@@ -80,7 +80,9 @@ const LOST = "they are lost, and who sent them is not told";
 /** What goes on this computer, a line each. */
 export function hereLines(h: Here): string[] {
   const how = (s: Here["seats"][number]) =>
-    [s.state, ...(s.started ? ["started by batolin: it is stopped"] : [])].map(visible).join(", ");
+    [s.state, ...(s.started ? ["batolin started it, and stops it now"] : [])]
+      .map(visible)
+      .join(", ");
   const open = h.seats.some((s) => !s.started && !["stopped", "failed"].includes(s.state));
   return [
     `line ${visible(h.line)} is removed from this computer, for good:`,

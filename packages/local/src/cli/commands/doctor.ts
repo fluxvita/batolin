@@ -936,7 +936,7 @@ export async function doctorReport(
     });
   }
   // A removal that stopped half-way (4.13): the line takes nothing meanwhile.
-  for (const r of stoppedRemovals(local as { stopped_removals?: unknown })) {
+  for (const r of stoppedRemovals(local)) {
     const message = stoppedRemovalText(r);
     checks.push({ level: "error", code: "line_removal_stopped", host: "local", message });
   }

@@ -1,6 +1,6 @@
 // The lines removed on another computer and still here (5.0 "line 被删除", local.status
 // `ending_lines`), as status and doctor say them: which, by whom, when they go, and what to do. And
-// the removals that stopped half-way here (4.13, `stopped_removals`), as doctor says them.
+// the removals that stopped half-way here (4.13, `stopped_removals`).
 
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { seen } from "../seen.ts";

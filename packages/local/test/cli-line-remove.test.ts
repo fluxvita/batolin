@@ -3,6 +3,8 @@
 // order it goes to the hub and clears here. Against a real one and a hub: hub/line-remove-shared.
 
 import assert from "node:assert/strict";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
 import { type CommandContext, UsageError } from "../src/cli/command.ts";
@@ -21,8 +23,13 @@ import {
   stoppedRemovalText,
 } from "../src/cli/ending-lines.ts";
 import { hubWaitHooks } from "../src/cli/hub-connection.ts";
+import { main } from "../src/cli/main.ts";
 import { LeftPending } from "../src/cli/proposal-wait.ts";
 import { type Client, RequestError } from "../src/client.ts";
+import { fileParts, openFileStores } from "../src/local/process.ts";
+import { storeFaults } from "../src/local/store/store.ts";
+import { identity, inProcessWithStore, Sandbox, until, writeFileSync } from "./helpers.ts";
+import { ok } from "./world.ts";
 
 const HERE = {
   ...{ line: "team", joined: false, view: null, current: false, queued: 0, declared: 0 },
@@ -158,7 +165,7 @@ describe("line remove: what is said before it is asked (4.13)", () => {
     const all = { ...HERE, seats: SEATS, sources: ["ci"], queued: 4, declared: 1 };
     assert.deepEqual(hereLines({ ...all, rules_file: "/d/lines/team/rules.json" }), [
       "line team is removed from this computer, for good:",
-      "  2 seats: dev (working, started by batolin: it is stopped); qa (idle)",
+      "  2 seats: dev (working, batolin started it, and stops it now); qa (idle)",
       "  sessions you opened go on, without a seat",
       "  1 source: ci",
       "  4 messages not delivered yet: they are lost, and who sent them is not told",
@@ -487,4 +494,49 @@ describe("a line removed elsewhere, and what is said of one removed", () => {
     assert.match(page, /names released:\n {4}dev \(seat\)/);
     assert.match(confirmSummary(content), /line "team" goes, for good$/);
   });
+});
+
+// Fails if a removal that stopped half-way, config.json broken under it, is not said by status and
+// by doctor (an error), as a real local process has it; or is still said once it has gone on.
+it("stopped half-way, for real: status and doctor say so until it is done", async (t) => {
+  const sb = new Sandbox(t);
+  const path = join(sb.home, "config.json");
+  mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
+  const start = { argv: ["claude"], cwd: "/tmp" };
+  const seat = { name: "bot", line: "old", kind: "claude-code", run: "manual", start };
+  const good = JSON.stringify({ version: 1, seats: [seat] });
+  writeFileSync(path, good, { mode: 0o600 });
+  const local = inProcessWithStore(t, sb, (store) =>
+    fileParts(openFileStores(sb.home, store, () => {})),
+  );
+  await local.start(identity(sb.home));
+  const op = await sb.raw();
+  t.after(() => op.close());
+  ok({ ...(await op.helloReply({ line: "old" })), result: {} });
+  ok(await op.request("seat.register", { name: "dev" }));
+  const cli = async (argv: string[]) => {
+    const [stdout, stderr] = [new PassThrough(), new PassThrough()];
+    const text: string[] = [];
+    stdout.on("data", (d: Buffer) => text.push(d.toString()));
+    const env = { BATOLIN_HOME: sb.home, HOME: sb.home, PATH: "/usr/bin:/bin" };
+    await main(argv, { env, stdin: Readable.from([]), stdout, stderr });
+    return text.join("");
+  };
+  storeFaults.midClear = () => writeFileSync(path, "{ broken", { mode: 0o600 });
+  t.after(() => {
+    storeFaults.midClear = null;
+  });
+  assert.equal((await op.request("line.remove", { line: "old" }))["ok"], false);
+  storeFaults.midClear = null;
+  const said = /removing line old stopped half-way: .*its seats and messages are gone already/;
+  assert.match(await cli(["status", "default"]), said);
+  const checks = async () =>
+    (JSON.parse(await cli(["doctor", "--json"])) as { checks: Record<string, string>[] }).checks;
+  const its = (await checks()).filter((c) => c["code"] === "line_removal_stopped");
+  assert.deepEqual([its.length, its[0]?.["level"]], [1, "error"]);
+  assert.match(its[0]?.["message"] ?? "", said);
+
+  writeFileSync(path, good, { mode: 0o600 });
+  await until(async () => !said.test(await cli(["status", "default"])), 10_000);
+  assert.ok(!(await checks()).some((c) => c["code"] === "line_removal_stopped"));
 });
