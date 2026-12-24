@@ -15,6 +15,10 @@ export interface LineEventsOptions {
   lines: () => readonly string[];
   /** Writes a run log event. */
   append: (event: RunEvent) => void;
+  /** A line is there: at the start, each that is; then each that appears. */
+  there?: (line: string) => void;
+  /** A line is there no more. */
+  gone?: (line: string) => void;
   now?: () => number;
   /** Timers (tests); none to check only when told. */
   timers?: {
@@ -31,6 +35,7 @@ export class LineEvents {
   constructor(options: LineEventsOptions) {
     this.o = options;
     this.known = new Set(options.lines());
+    for (const line of this.known) options.there?.(line);
     const timers =
       options.timers === undefined
         ? {
@@ -61,12 +66,21 @@ export class LineEvents {
     }
     const ts = this.ts();
     for (const line of [...now].sort()) {
-      if (!this.known.has(line)) this.o.append({ ts, type: "line", line, action: "appeared" });
+      if (this.known.has(line)) continue;
+      this.o.append({ ts, type: "line", line, action: "appeared" });
+      this.o.there?.(line);
     }
     for (const line of [...this.known].sort()) {
-      if (!now.has(line)) this.o.append({ ts, type: "line", line, action: "removed" });
+      if (now.has(line)) continue;
+      this.o.append({ ts, type: "line", line, action: "removed" });
+      this.o.gone?.(line);
     }
     this.known = now;
+  }
+
+  /** `line` was removed, and its event written with it (Store.finishRemoval): not told again. */
+  gone(line: string): void {
+    this.known.delete(line);
   }
 
   /** The current line became `line` (4.13 line.use). */

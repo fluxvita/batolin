@@ -195,8 +195,15 @@ Titled `<line>:<seat>` in the Antigravity app, a conversation keeps its seat.
 A conversation learns which seat it is from the first message batolin brings it, at the start of its next turn. Its subagents are not that seat: a `batolin join`, `send` or `reply` is for the conversation itself to run.
 
 **What reaches a conversation, and when.**
-- A conversation of the command line (`agy`), whether batolin started it, it joined, or its title is `<line>:<seat>`: a message for it wakes it. When it is idle, batolin runs one `agy` turn of its own on it with the message; when it is in a turn, the message waits for that turn to end. A window you have open on the conversation does not show that turn until you enter the conversation again.
+- A conversation of the command line (`agy`), whether batolin started it, it joined, or its title is `<line>:<seat>`: a message for it wakes it. When it is idle, batolin runs one `agy` turn of its own on it with the message; when it is in a turn, the message waits for that turn to end. A window you have open on the conversation does not show that turn until you enter the conversation again, unless it waits there (below).
 - Any conversation of the desktop app, and one that is not recognized as above: batolin cannot wake it. A message waits until the conversation's next turn starts, when you next write to it.
+
+**Messages in the window you have open.** Tell the conversation: "Join batolin's line default as dev, and wait for messages in this window" (or, once it is a seat: "Wait for batolin's messages in this window"). It leaves `batolin listen` running in the background; a message then starts its next turn in that window, where you see it. What you type is handled as before.
+- It is off until you ask for it: each message that needs no answer costs one more model call.
+- If the message is not taken in the window within 15 seconds (the window is closed, say), batolin handles it in a turn of its own, as without this.
+- `agy` may ask you before it runs a batolin command. With nobody there, an answer waits for that. In `agy`'s sandbox a command may also fail once before `agy` runs it outside, which costs another model call.
+- To stop: tell it to run `batolin listen --off`, or to leave the seat.
+- It is for the command line in a terminal only, not for the desktop app, nor for the seats batolin starts. It was tried on macOS.
 
 **A seat started by a message**, as in section 6, with `"kind": "antigravity"`:
 
@@ -425,6 +432,13 @@ this device takes part in team (confirmed)
 ```
 
 `btl device lines` lists the lines a device takes part in; `btl device lines remove <line>` leaves one.
+
+**Remove a line.** `btl line remove <line>` takes a line away whole: its seats, their messages and its declarations in `config.json`. It lists what goes, how many messages still wait among it, and asks once; it cannot be undone. The rules file is moved to `~/.batolin/removed/`, not deleted. Sessions you have open go on, without a seat.
+
+- A line you shared goes from the hub as well, confirmed with your passphrase. Your other computers say in `btl status` which line was removed and when they clear their part, 7 days after they hear of it. `btl line keep <line>` there keeps it, as a line of that computer alone; `btl line remove <line>` there clears it at once.
+- Computers of other people only leave the line. Nothing on them is cleared.
+- A line another person shared with you goes from this computer only.
+- A line of yours on the hub that this computer takes no part in: `btl line remove <line> --on-hub`.
 
 ### 8.5 Sessions on both computers
 

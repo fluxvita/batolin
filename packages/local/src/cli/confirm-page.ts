@@ -151,6 +151,9 @@ export function confirmPage(content: Record<string, unknown>): string[] {
     case "device.lines":
       lines.push(...deviceLinesLines(params));
       break;
+    case "line.remove":
+      lines.push(...lineRemoveLines(params));
+      break;
     default:
       for (const [k, v] of Object.entries(params)) lines.push(`  ${visible(k)}: ${json(v)}`);
   }
@@ -163,6 +166,10 @@ export function confirmPage(content: Record<string, unknown>): string[] {
  */
 export function confirmSummary(content: Record<string, unknown>): string {
   const head = `proposal ${text(content["proposal_id"])}, ${text(content["kind"])}`;
+  if (content["kind"] === "line.remove") {
+    const line = ((content["params"] ?? {}) as Record<string, unknown>)["line"];
+    return `${head}: line "${text(line)}" goes, for good`;
+  }
   if (content["kind"] !== "line.rules") return head;
   const params = (content["params"] ?? {}) as Record<string, unknown>;
   try {
@@ -195,6 +202,45 @@ function deviceLinesLines(params: Record<string, unknown>): string[] {
     );
   }
   return out;
+}
+
+/**
+ * line.remove (5.10, 0047): that it cannot be undone, and whom it is taken from: the owner's own
+ * devices, which clear theirs in 7 days, and the collaborators, who only leave.
+ */
+function lineRemoveLines(params: Record<string, unknown>): string[] {
+  const rows = (k: string) =>
+    Array.isArray(params[k]) ? (params[k] as Record<string, unknown>[]) : [];
+  const devices = rows("devices_shown");
+  const collaborators = rows("collaborators_shown");
+  const released = rows("names_released");
+  return [
+    `  REMOVE line "${text(params["line"])}", for good: its rules, its names and what waits on the hub; this cannot be undone`,
+    ...(devices.length === 0
+      ? ["  no device of yours takes part in it"]
+      : [
+          "  your devices on it, each clearing its own seats and queues 7 days after it hears of this (at once where you ran the command):",
+          ...devices.map(
+            (d) => `    ${device(String(d["device"]), [{ ...d, revoked: false } as Shown])}`,
+          ),
+        ]),
+    ...(collaborators.length === 0
+      ? []
+      : [
+          "  collaborators, who only leave it (nothing is cleared on their devices):",
+          ...collaborators.map(
+            (c) =>
+              `    ${c["name"] == null ? "" : `"${text(c["name"])}" `}${text(c["user"])}: ${text(c["devices"])} ${c["devices"] === 1 ? "device" : "devices"}, names starting ${text(c["prefix"])}`,
+          ),
+        ]),
+    ...(released.length === 0
+      ? []
+      : [
+          "  names released:",
+          ...released.map((n) => `    ${text(n["name"])} (${text(n["kind"])})`),
+        ]),
+    "  the line's name can be used again",
+  ];
 }
 
 /** line.create's joining (5.10): the device that submitted it takes part in the line too. */
