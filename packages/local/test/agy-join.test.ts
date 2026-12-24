@@ -65,7 +65,10 @@ test("joined under an ordinary title: not woken, and told so", async (t) => {
   };
   const plain = await run("join", "team:dev");
   assert.match(plain, /messages do not wake this conversation: .*another session that joins/);
-  assert.match(plain, /title it <line>:<name> in Antigravity's app \(agy itself cannot/);
+  assert.match(
+    plain,
+    /title it <line>:<name> in Antigravity's app .*if it is a conversation of agy, not of the app/,
+  );
   assert.doesNotMatch(plain, /has to join again/);
   assert.deepEqual(JSON.parse(await run("join", "team:dev", "--json")).push, []);
   assert.match(await run("leave"), /left team:dev/);

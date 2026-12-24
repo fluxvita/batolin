@@ -55,7 +55,7 @@ const notWoken = (ctx: CommandContext, r: Joined) =>
   r.push?.length === 0 && sessionHint(ctx.env)?.host === "antigravity";
 const NOT_WOKEN = [
   "messages do not wake this conversation: it sees them when its next turn starts; another session that joins this seat takes it",
-  "to be woken, and to keep the seat, title it <line>:<name> in Antigravity's app (agy itself cannot set a title)",
+  "to keep the seat, title it <line>:<name> in Antigravity's app (agy itself cannot set a title); messages then wake it too, if it is a conversation of agy, not of the app",
 ];
 
 /** Whose seat it was: a session closed for long (4.2). */
