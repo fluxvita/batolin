@@ -294,7 +294,13 @@ export class Confirming implements LanOps {
       | { name: string }
       | undefined;
     const r = this.o.proposals.confirm(as, id, on?.name ?? null);
-    if (r.ok) return { state: "confirmed" };
+    if (r.ok) {
+      // A pairing code goes to who confirmed, in this reply alone (5.11): nothing else says it.
+      return {
+        state: "confirmed",
+        ...(r.pair_code === undefined ? {} : { pair_code: r.pair_code }),
+      };
+    }
     return r.state === "failed" ? { state: "failed", reason: r.reason } : { state: "not_pending" };
   }
 }

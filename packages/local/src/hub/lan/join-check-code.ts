@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import { b64url } from "../jws.ts";
 
 const DOMAIN = "batolin-lan-pair-v1";
+const DEVICE_DOMAIN = "batolin-lan-device-v1";
 
 /** Crockford's base32 (as 5.10's check code). */
 const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -69,6 +70,28 @@ export function crockford50(digest: Buffer): string {
     out += CROCKFORD[v];
   }
   return `${out.slice(0, 5)}-${out.slice(5)}`;
+}
+
+/**
+ * The check code of a device that is in (5.11, decision 0053): the same at any time, on the device
+ * and on another, from what each has: the device's key, its confirm key and the hub's certificate.
+ * For telling whose device it is; a join's own code, with both sides' random values, is what keeps
+ * a hub in the middle out. Throws CheckCodeError.
+ */
+export function deviceCheckCode(i: Omit<JoinCheckInputs, "nD" | "nH">): string {
+  return crockford50(
+    createHash("sha256")
+      .update(
+        Buffer.concat([
+          Buffer.from(DEVICE_DOMAIN, "utf8"),
+          Buffer.from([0]),
+          bytes32("the device thumbprint", i.device),
+          bytes32("the confirm key thumbprint", i.confirmKey),
+          bytes32("the certificate fingerprint", i.certificate),
+        ]),
+      )
+      .digest(),
+  );
 }
 
 /** The check code of a join (5.11). Throws CheckCodeError. */

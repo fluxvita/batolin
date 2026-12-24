@@ -44,6 +44,7 @@ import { addNotice } from "../device/notices.ts";
 import { registerDeviceIn } from "../device/register.ts";
 import { checkTimes, JwsError, verifyJws } from "../jws.ts";
 import { namedDevice } from "../lan/device-param.ts";
+import type { UserAddParams } from "../lan/pairing.ts";
 import type { RejoinParams } from "../lan/rejoins.ts";
 import { hasUnsafe } from "../text.ts";
 import { canonicalize, JcsError } from "./jcs.ts";
@@ -100,6 +101,7 @@ export const PROPOSAL_KINDS = [
   "passkey.remove",
   "hub.handover",
   "device.rejoin",
+  "user.add",
 ] as const;
 export type ProposalKind = (typeof PROPOSAL_KINDS)[number];
 /**
@@ -117,6 +119,7 @@ const DEVICE_KINDS: readonly string[] = [
   "line.remove",
   "hub.handover",
   "device.rejoin",
+  "user.add",
 ];
 
 /** A join key's lifetime (5.10: initial value 1 hour), and the range one may be issued for. */
@@ -273,7 +276,8 @@ export type ProposalRequest =
   | { kind: "passkey.add"; params: PasskeyAddParams }
   | { kind: "passkey.remove"; params: { credential_id: string } }
   | { kind: "hub.handover"; params: { device: string } }
-  | { kind: "device.rejoin"; params: { device?: string; device_name?: string } };
+  | { kind: "device.rejoin"; params: { device?: string; device_name?: string } }
+  | { kind: "user.add"; params: UserAddParams };
 
 /**
  * The parameters as the content holds them: a target device's name as it was then, and what the
@@ -318,7 +322,8 @@ export type ProposalParams =
   | { kind: "passkey.add"; params: PasskeyAddParams }
   | { kind: "passkey.remove"; params: { credential_id: string } }
   | { kind: "hub.handover"; params: HandoverParams }
-  | { kind: "device.rejoin"; params: RejoinParams };
+  | { kind: "device.rejoin"; params: RejoinParams }
+  | { kind: "user.add"; params: UserAddParams };
 
 /**
  * hub.handover's parameters as the content holds them (5.11 "移交中枢"): the target device, its
@@ -372,7 +377,7 @@ export interface Decision {
  * result page once, never kept in the clear nor sent anywhere else (5.10).
  */
 export type Confirmation =
-  | { ok: true; join_key?: string; invite_url?: string }
+  | { ok: true; join_key?: string; invite_url?: string; pair_code?: string }
   | { ok: false; state: "failed"; reason: string; message: string }
   | { ok: false; state: "not_pending" };
 
@@ -382,6 +387,9 @@ interface Submitter {
   device: string | null;
   rulesVersions?: readonly number[];
 }
+
+/** What a confirmation gives, once, to who confirmed; the hub keeps its hash. */
+type Secret = { join_key: string } | { invite_url: string } | { pair_code: string };
 
 /**
  * A LAN hub's own kinds (5.11): hub.handover. A public deployment has none (not_allowed). The
@@ -405,6 +413,10 @@ export interface LanKinds {
   rejoin(proposalId: string, params: RejoinParams, now: number): void;
   /** A rejoin's device.approve carried out: the device still marked, its mark cleared (throws). */
   rejoined(device: string, now: number): void;
+  /** user.add's params submitted by `by`, checked (throws ControlError). */
+  checkUserAdd(by: { user: string }, params: Record<string, unknown>): UserAddParams;
+  /** Carries out a confirmed user.add: the account, and its pairing code (throws). */
+  addUser(params: UserAddParams, now: number): { pair_code: string };
 }
 
 /** What carries out a confirmed proposal: the control plane. */
@@ -752,7 +764,7 @@ export class Proposals {
     const voided: string[] = [];
     let initiator: string | null = null;
     let failure: ControlError | null = null;
-    let secret: { join_key: string } | { invite_url: string } | undefined;
+    let secret: Secret | undefined;
     try {
       this.o.control.inTransaction((ops) => {
         // user_id: the column confirmerOf reads; changing one changes the other.
@@ -1043,7 +1055,7 @@ export class Proposals {
     ops: ConfirmedOps,
     now: number,
     by: string | null = null,
-  ): { join_key: string } | { invite_url: string } | undefined {
+  ): Secret | undefined {
     switch (content.kind) {
       case "device.approve":
         // A rejoin (5.11): the device as it is, its mark cleared; nothing registered anew.
@@ -1163,6 +1175,8 @@ export class Proposals {
         this.lanKinds().rejoin(proposalId, content.params, now);
         return undefined;
       }
+      case "user.add":
+        return this.lanKinds().addUser(content.params, now);
     }
   }
 
@@ -1718,6 +1732,8 @@ export class Proposals {
         return this.lanKinds().checkHandover(by, given);
       case "device.rejoin":
         return this.lanKinds().checkRejoin(by, given);
+      case "user.add":
+        return this.lanKinds().checkUserAdd(by, given);
       default:
         throw new ControlError("bad_request", "unknown proposal kind");
     }

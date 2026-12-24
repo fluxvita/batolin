@@ -130,6 +130,13 @@ export function confirmPage(content: Record<string, unknown>): string[] {
         "  it then joins with its own keys and a check code someone of that account (or the administrator) compares",
       );
       break;
+    case "user.add":
+      lines.push(
+        `  add the account lan:${text(params["name"])} to this LAN hub, with a pairing code for its first device`,
+        "  the code is shown here once: hand it to the person yourself, by a way you trust",
+        "  whoever uses it first within 24 hours is that account; a code given for it before is void",
+      );
+      break;
     case "device.revoke":
       lines.push(
         `  revoke device "${text(params["device_name"])}" (${text(params["device"])}), for good:`,
