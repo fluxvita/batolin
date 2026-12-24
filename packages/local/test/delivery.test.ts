@@ -1637,7 +1637,7 @@ describe("what cannot be put in is tried again after a while (4.14)", () => {
     ["a part of that one", true],
   ] as const) {
     it(`one that was woken stays so when ${what} fails`, async (t) => {
-      const r = await rig(t, [20, 20], { idle: 50, busy: 700 }, "idle");
+      const r = await rig(t, [20, 20], { idle: 300, busy: 1200 }, "idle");
       const first = [await r.send("a"), await r.send("b")];
       await until(() => r.pushed.length === 1);
       assert.deepEqual(r.pushed[0]?.ids, first);
@@ -1654,7 +1654,7 @@ describe("what cannot be put in is tried again after a while (4.14)", () => {
       const later = await r.send("later");
       await until(() => r.pushed.some((p) => p.ids.includes(later)));
       const waited = (r.pushed.at(-1)?.at ?? 0) - sent;
-      assert.ok(waited >= 650, `${waited} ms: as for an idle one`);
+      assert.ok(waited >= 1100, `${waited} ms: as for an idle one`);
     });
   }
 
@@ -1764,6 +1764,8 @@ describe("what stopped at failed is tried once more (4.14)", () => {
     };
     renew();
     const pushed: { ids: string[]; text: string }[] = [];
+    /** What the states say; and what happens while a push is being written. */
+    const seen = { state: "working", observedAt: -1, writing: () => {} };
     const make = () => {
       const d = new Delivery({
         store: w.store,
@@ -1771,10 +1773,12 @@ describe("what stopped at failed is tried once more (4.14)", () => {
         port: {
           push: async (_l, _s, b) => {
             pushed.push({ ids: b.ids, text: b.text });
+            seen.writing();
             return true;
           },
         },
-        stateOf: () => "working",
+        stateOf: () => seen.state,
+        adapterObservedAt: () => seen.observedAt,
         gather: AT_ONCE,
         retryMs: [5, 5],
       });
@@ -1818,7 +1822,7 @@ describe("what stopped at failed is tried once more (4.14)", () => {
       at.d.pushFor("default", "dev");
       await sleep(40);
     };
-    return { w, at, make, renew, pushed, send, stage, ack, stop, told, settle };
+    return { w, at, seen, make, renew, pushed, send, stage, ack, stop, told, settle };
   }
 
   // Fails if it is tried on a push that has only been handed over (it may fail yet), goes after
@@ -1890,6 +1894,65 @@ describe("what stopped at failed is tried once more (4.14)", () => {
     r.at.d.reported("default", "dev");
     await until(() => r.pushed.length === 6);
     assert.deepEqual(r.pushed[5]?.ids, [a]);
+  });
+
+  // Fails if a turn that started before the push was noted as handed over is missed: the message
+  // would not count as arrived, nor the one that stopped go again, until some later turn (#605).
+  for (const how of ["the hook's", "the state's"]) {
+    it(`a turn that starts while its push is being written: ${how}`, async (t) => {
+      const r = await rig(t);
+      const a = await r.send("a");
+      await until(() => r.stage(a) === "handed");
+      await r.stop(a);
+      await sleep(5);
+      r.seen.state = "idle";
+      r.seen.writing = () => {
+        r.seen.writing = () => {};
+        r.seen.state = "working";
+        const { messaging } = r.w.store;
+        if (how === "the hook's") messaging.markTurnSeen("default", "dev");
+        else messaging.markBusyAfterIdle("default", "dev");
+        r.at.d.stateChanged("default", "dev", "working");
+      };
+      const b = await r.send("b");
+      await until(() => r.pushed.length === 5);
+      assert.deepEqual([r.pushed[3]?.ids[0], r.pushed[4]?.ids], [b, [a]]);
+      assert.equal(r.w.store.messaging.delivery(b, "dev")?.turnSeen, true);
+      const { woken } = r.at.d as unknown as { woken: Map<string, unknown> };
+      assert.equal(woken.size, 0, "once that turn ends, idle at once");
+    });
+  }
+
+  // Fails if a push that may have gone in (unconfirmed) counts as one that did not.
+  it("not known whether it arrived: the session counts as woken", async (t) => {
+    const r = await rig(t);
+    r.seen.state = "idle";
+    const a = await r.send("a");
+    await r.ack([a], { stage: "unconfirmed", reason: "write_error" });
+    assert.equal(r.stage(a), "unconfirmed");
+    const { woken } = r.at.d as unknown as { woken: Map<string, unknown> };
+    assert.equal(woken.size, 1);
+  });
+
+  // Fails if a turn nobody saw, too short for the adapter's looks, leaves what stopped waiting; or
+  // if a look from before the push counts.
+  it("idle still when looked at after a push that woke it: it went in", async (t) => {
+    const r = await rig(t);
+    const a = await r.send("a");
+    await until(() => r.stage(a) === "handed");
+    await r.stop(a);
+    await sleep(5);
+    r.seen.state = "idle";
+    r.seen.observedAt = Date.now();
+    const b = await r.send("b");
+    await until(() => r.stage(b) === "handed");
+    r.at.d.reported("default", "dev");
+    await r.settle();
+    assert.equal(r.stage(a), "failed", "looked at before the push");
+    r.seen.observedAt = Date.now() + 1;
+    r.at.d.reported("default", "dev");
+    await until(() => r.pushed.length === 5);
+    assert.deepEqual(r.pushed[4]?.ids, [a]);
   });
 
   // Fails if another instance does not get it, or it gets more than one round: at a further

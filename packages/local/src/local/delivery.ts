@@ -193,7 +193,10 @@ export class Delivery {
    * pushed as if to an idle seat. Until the state is seen to change, or the adapter reports
    * what it observed after the push (idle still: the turn ran between two of its scans).
    */
-  private readonly woken = new Map<string, { at: number; ids: readonly string[] }>();
+  private readonly woken = new Map<
+    string,
+    { at: number; ids: readonly string[]; pushedAt: string }
+  >();
   private readonly gather: GatherMs;
   /** Seats (line\0seat) whose queued messages wait for more: when to look again. */
   private readonly gathering = new Map<string, NodeJS.Timeout>();
@@ -632,9 +635,12 @@ export class Delivery {
         this.retryNow(k);
       }
       // Idle, and not already woken by a push the state has not caught up with.
-      const wokenAt = this.woken.get(k)?.at;
-      if (wokenAt !== undefined && (this.o.adapterObservedAt?.(line, seat) ?? -1) > wokenAt) {
+      const woken = this.woken.get(k);
+      if (woken !== undefined && (this.o.adapterObservedAt?.(line, seat) ?? -1) > woken.at) {
         this.woken.delete(k);
+        // Idle still, and it did not fail (notWoken): it went in, for a turn too short to be seen.
+        // Enough for what stopped at failed to be tried; the batch itself still waits for a turn.
+        if (state === "idle") this.hasEntered(k, woken.pushedAt);
       }
       const idle = state === "idle" && !this.woken.has(k);
       // 4.14: no more batches while MAX_PENDING_BATCHES are handed and not finished; the next
@@ -652,6 +658,7 @@ export class Delivery {
       if (!next.urgent) released = true;
       for (const h of next.handed) this.reserved.add(key(h.messageId, h.seat));
       const at = new Date(this.now()).toISOString();
+      const turns = this.o.store.messaging.turnsSeen(line, seat).n;
       let ok: boolean;
       try {
         ok = await port.push(line, seat, next.batch);
@@ -667,12 +674,23 @@ export class Delivery {
       const replaced = this.o.store.identities.seat(line, seat)?.instance?.seq !== instance.seq;
       this.handOver(line, next.handed, instance.capabilities.confirms, null, busy, replaced);
       if (replaced) return;
+      // The turn may have started before this went on (a busy computer): it was marked on what was
+      // handed by then, so not on this batch, and there would be no other start to see.
+      const seen = this.o.store.messaging.turnsSeen(line, seat);
+      if (!busy && seen.n > turns) this.o.store.messaging.markTurnSeen(line, seat, seen.at);
       const last = this.pushedTo.get(k);
       const batches = last?.instance === instance.seq ? last.batches : [];
       batches.push({ ids: next.handed.map((h) => h.messageId), at });
       this.pushedTo.set(k, { instance: instance.seq, batches, last: this.now() });
-      // On the clock reports' seq is cut to (States'), to be compared with it.
-      if (idle) this.woken.set(k, { at: (this.o.turnClock ?? this.now)(), ids: next.batch.ids });
+      // Not when that turn is under way already: its end is then seen by the state. On the clock
+      // reports' seq is cut to (States'), to be compared with it.
+      if (idle && this.o.stateOf?.(line, seat) === "idle") {
+        this.woken.set(k, {
+          at: (this.o.turnClock ?? this.now)(),
+          ids: next.batch.ids,
+          pushedAt: at,
+        });
+      }
       // Every push counts as a wake (4.10), idle or busy, now or turn.
       this.usage.wake(line, seat, next.senders);
       this.o.pushed?.(line, seat);
