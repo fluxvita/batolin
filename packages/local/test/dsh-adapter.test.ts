@@ -1339,7 +1339,7 @@ test("a plugin session's approval is a question, cleared when decided", async (t
 // --- the tool `batolin`: publish (decision 0039) --------------------------------------------------
 
 // Fails if a publish for a session not claimed is sent (it is not_seat), status is not the
-// claimed seat, send and reply do not go through adapter.publish as the held instance (a seat
+// claimed seat, send and reply do not go through adapter.publish as the held instance (urgent only when asked, a seat
 // name to seat.<name>, a subject as it is, a reply by reply_to), the local process's refusal is
 // not passed back as it is, or a publish missing its text or target reaches the local process.
 test("publish: as the claimed seat through adapter.publish; not_seat otherwise", async (t) => {
@@ -1394,9 +1394,12 @@ test("publish: as the claimed seat through adapter.publish; not_seat otherwise",
   const sent = await publish({ session_id: S2, action: "send", to: "orch", text: "hi" });
   assert.equal(sent["id"], "01JABCDEFGHJKMNPQRSTVWXYZ0");
   const several = await publish({ session_id: S2, action: "send", to: "topic.build", text: "hi" });
-  const reply = await publish({ session_id: S2, action: "reply", id: "WXYZ0", text: "done" });
+  const reply = await publish({
+    ...{ session_id: S2, action: "reply", id: "WXYZ0", text: "done", urgent: true },
+  });
   // Whom it went to, for the tool's card: one seat, never a guess among several.
   assert.deepEqual([reply["to"], several["to"]], ["orch", undefined]);
+  assert.deepEqual([reply["urgent"], several["urgent"]], [true, undefined]);
   // What the usage limits do to it (4.10), in words; nothing when there is plenty.
   assert.deepEqual(
     [reply["note"], several["note"]],
@@ -1406,7 +1409,10 @@ test("publish: as the claimed seat through adapter.publish; not_seat otherwise",
   assert.deepEqual(asked, [
     { line: "default", seat: "review", instance: "2.1", subject: "seat.orch", body: "hi" },
     { line: "default", seat: "review", instance: "2.1", subject: "topic.build", body: "hi" },
-    { line: "default", seat: "review", instance: "2.1", reply_to: "WXYZ0", body: "done" },
+    {
+      ...{ line: "default", seat: "review", instance: "2.1", reply_to: "WXYZ0", body: "done" },
+      urgent: true,
+    },
   ]);
   assert.deepEqual(
     (await publish({ session_id: S2, action: "send", to: "nobody", text: "x" }))["error"],
