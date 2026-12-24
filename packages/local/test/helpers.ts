@@ -26,6 +26,7 @@ import { LocalProcess, type Registry } from "../src/local/process.ts";
 import { processTableForTests } from "../src/local/proctree.ts";
 import { Store } from "../src/local/store/store.ts";
 import { LocalLog } from "../src/log.ts";
+import { startsOf, traceOf } from "./start-trace.ts";
 
 // The tests' own process tree may be a host session's (they may run inside one): the command
 // line's process tree check says operator unless a test passes its own (Io.inHostSession).
@@ -166,6 +167,9 @@ export function assertNotRoot(): void {
   }
 }
 
+/** A local process's start that takes this long is printed: a client waits 5 seconds. */
+const LONG_START_MS = 3000;
+
 export const HELLO = fileURLToPath(new URL("../scripts/hello.ts", import.meta.url));
 
 export interface Result {
@@ -200,7 +204,13 @@ export class Sandbox {
     this.home = realpathSync(mkdtempSync(join(tmpdir(), "bl-")));
     assertNotRealHome(this.home);
     this.paths = pathsFor(this.home);
-    t.after(() => this.cleanup());
+    t.after(async () => {
+      try {
+        await this.sayLongStart(t);
+      } finally {
+        this.cleanup();
+      }
+    });
     if (options.config !== false && !existsSync(join(this.home, "config.json"))) {
       writeFileSync(join(this.home, "config.json"), `${JSON.stringify(SANDBOX_CONFIG)}\n`, {
         mode: 0o600,
@@ -269,6 +279,21 @@ export class Sandbox {
     return RawConn.open(this.paths.socket, allowHalfOpen);
   }
 
+  /**
+   * Prints the steps of a local process's start that took long (#607), whether or not the test
+   * failed of it. One a client gave up on is given some time more: whether it comes up at all.
+   */
+  private async sayLongStart(t: TestContext): Promise<void> {
+    let starts = startsOf(this.home);
+    if (starts === null || starts.tookMs < LONG_START_MS) return;
+    const until = Date.now() + 10_000;
+    while (starts !== null && !starts.up && localPids(this.home).length > 0 && Date.now() < until) {
+      await sleep(50);
+      starts = startsOf(this.home);
+    }
+    t.diagnostic(`a local process was long in starting (#607):\n${starts?.text ?? ""}`);
+  }
+
   cleanup(): void {
     for (const child of this.children) child.kill("SIGKILL");
     for (const pid of [...localPids(this.home), ...adapterPidsWhere((h) => h === this.home)]) {
@@ -278,6 +303,7 @@ export class Sandbox {
         // Gone.
       }
     }
+    rmSync(traceOf(this.home), { force: true });
     removeTree(this.home);
   }
 }
