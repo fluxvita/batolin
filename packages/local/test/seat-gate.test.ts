@@ -4,8 +4,9 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
-import { messageFields } from "@fluxvita/batolin-protocol/message.ts";
+import type { RequestContext } from "../src/local/connections.ts";
 import { ALLOWED, gate, shownEvent, shownResult } from "../src/local/seat-gate.ts";
+import { identity, inProcessWithStore, Sandbox } from "./helpers.ts";
 
 const ME = { line: "team", name: "coder" };
 
@@ -100,23 +101,38 @@ describe("what a seat's own endpoint takes", () => {
 
   // Fails if a field a seat may publish with is neither taken here nor said here not to be: one
   // added to msg.publish later would be refused to a sandboxed seat without anybody having meant it.
-  it("every field of a publish: taken, or left out on purpose", () => {
+  it("every field of a publish: taken, or left out on purpose", async (t) => {
     const leftOut = {
       urgent: "interrupting others is not for a session in a sandbox (4.6)",
       dedup_key: "a source's",
       author: "a source's",
     };
+    const sb = new Sandbox(t);
+    const local = inProcessWithStore(t, sb);
+    await local.start(identity(sb.home));
+    const person = await sb.raw();
+    t.after(() => person.close());
+    await person.helloReply({ line: "default" });
+    for (const name of ["coder", "a"]) await person.request("seat.register", { name });
+    // What the real handler reads of a message that it takes.
     const read = new Set<string>();
-    const message: Record<string, unknown> = { subject: "seat.a", body: "b" };
-    messageFields(
-      new Proxy(message, {
+    const frame = new Proxy<Record<string, unknown>>(
+      { subject: "seat.a", body: "b" },
+      {
         get(of, field) {
           read.add(String(field));
           return of[String(field)];
         },
-      }),
-      "seat",
+        ownKeys: () => assert.fail("the frame is copied: what is read of a copy is not seen"),
+      },
     );
+    const publish = local.messages?.handlers().find(([op]) => op === "msg.publish")?.[1];
+    const caller = { kind: "seat", line: "default", name: "coder", instance: "1.1" };
+    const sent = await publish?.({
+      ...{ conn: {}, caller },
+      request: { id: "r", op: "msg.publish", frame },
+    } as unknown as RequestContext);
+    assert.equal(typeof (sent as { id?: unknown } | undefined)?.id, "string", "it was sent");
     const taken = ALLOWED["msg.publish"] ?? [];
     for (const field of read) {
       assert.notEqual(taken.includes(field), Object.hasOwn(leftOut, field), field);

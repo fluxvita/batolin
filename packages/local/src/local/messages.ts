@@ -298,10 +298,12 @@ export class Messages {
     if (caller.kind !== "seat" && caller.kind !== "source") {
       throw new ProtocolError("not_allowed", `a caller of kind ${caller.kind} cannot publish`);
     }
-    const frame = { ...ctx.request.frame };
+    // Read as it is given, not from a copy: a test records which fields are (seat-gate.test.ts).
+    let frame = ctx.request.frame;
     // A short reply_to (4.6, 0037): among the messages the seat was handed or sent.
     if (caller.kind === "seat" && typeof frame["reply_to"] === "string") {
-      frame["reply_to"] = this.replyTarget(caller.line, caller.name, frame["reply_to"]);
+      const reply_to = this.replyTarget(caller.line, caller.name, frame["reply_to"]);
+      frame = { ...frame, reply_to };
     }
     const {
       subject,
