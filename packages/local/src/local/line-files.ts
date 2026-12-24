@@ -51,7 +51,7 @@ export function defaultRulesText(): string {
       "No seats key: every seat may publish to seat.* and t.>, may answer the person who writes to it (person.*), and may subscribe to t.> and $sys.seat.*.",
     "$comment-sources": "No sources key: no source may publish.",
     "$comment-other": "No star, subscriptions, manage or devices keys: none of them apply.",
-    "$comment-limits": `Not in this list: person_seat_hour (your own messages to each seat an hour), ${person_seat_hour} which this version of batolin cannot change yet.`,
+    "$comment-limits": `Not in this list: person_seat_hour (your own messages to each seat an hour), ${person_seat_hour}, which this version of batolin cannot change yet.`,
     limits,
   };
   return `${JSON.stringify(doc, null, 2)}\n`;
