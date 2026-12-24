@@ -446,7 +446,7 @@ function report(e: unknown, command: Command, json: boolean, io: Io): number {
       const host = sessionHint(io.env)?.host;
       if (sandboxed && !own && host === "antigravity") {
         err(
-          "In Antigravity, a command is run outside the sandbox when Antigravity's own check allows it. Your user can allow batolin's commands for good: /permissions, command(batolin). Do not open the sandbox to batolin's socket or data directory.",
+          "In Antigravity, a command is run outside the sandbox when Antigravity's own check allows it. Your user can allow batolin's commands for good: /permissions, command(batolin) (business and enterprise accounts: unsandboxed(batolin)). Do not open the sandbox to batolin's socket or data directory.",
         );
       }
     }
