@@ -2,8 +2,11 @@
 // config.json enables Antigravity. A pure function; the states are cli/antigravity-plugin.ts's.
 
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
-import { pluginCheck } from "../src/cli/commands/doctor.ts";
+import { agyRuleCheck, pluginCheck } from "../src/cli/commands/doctor.ts";
 
 const DIR = "/home/someone/.gemini/config";
 
@@ -31,4 +34,43 @@ test("pluginCheck: the level for each state", () => {
     pluginCheck(DIR, true, "absent")?.message ?? "",
     /batolin account add --host antigravity/,
   );
+});
+
+// Fails if a rule that lets all of batolin's commands through is not told of, with the way to take it
+// out; if a narrower one, one that asks or denies, or a file that cannot be understood is; if
+// anything else in the settings is repeated; or if the file is changed.
+test("agyRuleCheck: a rule that lets batolin's commands through", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "bl-agy-rule-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "settings.json");
+  const check = (settings: unknown) => {
+    const text = typeof settings === "string" ? settings : JSON.stringify(settings);
+    writeFileSync(file, text);
+    const found = agyRuleCheck(file);
+    assert.equal(readFileSync(file, "utf8"), text, "left as it is");
+    return found;
+  };
+  assert.equal(agyRuleCheck(join(dir, "none.json")), null, "no such file");
+  const allowed = (...allow: unknown[]) => ({ model: "secret-model", permissions: { allow } });
+  for (const rule of ["command(batolin)", "unsandboxed(batolin)"]) {
+    const f = check(allowed("command(git push)", rule));
+    assert.deepEqual([f?.level, f?.code, f?.host], ["warning", "agy_allow_rule", "antigravity"]);
+    assert.ok(f?.message.startsWith(`${rule} is allowed in ${file}: it also lets`), f?.message);
+    assert.match(f?.message ?? "", /To take it out: in agy, \/permissions, Global/);
+    assert.doesNotMatch(f?.message ?? "", /git push|secret-model/);
+  }
+  const both = check(allowed("unsandboxed(batolin)", "command(batolin)"));
+  assert.match(both?.message ?? "", /^command\(batolin\) and unsandboxed\(batolin\) are allowed/);
+  for (const other of [
+    allowed("command(batolin status)", "command(git)", 7, null),
+    allowed(),
+    { permissions: { allow: "command(batolin)", ask: ["command(batolin)"] } },
+    { permissions: { deny: ["command(batolin)"] } },
+    { permissions: null },
+    {},
+    "null",
+    "{ not JSON: command(batolin)",
+  ]) {
+    assert.equal(check(other), null, JSON.stringify(other));
+  }
 });

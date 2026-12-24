@@ -19,6 +19,7 @@
 // Every finding has a level (4.13, checks.ts): error, warning or info; --json lists them all in
 // `checks`, each {level, code, message, …}. Only errors change the exit code (5).
 
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { type Check, checkText, countLevels, hasErrors, rulesChecks } from "../../checks.ts";
@@ -684,6 +685,37 @@ export interface DoctorJson {
   device_key: ReturnType<typeof deviceKeyJson>;
 }
 
+/** The rules of Antigravity's command line that let anything beginning with `batolin` through. */
+const AGY_RULES = ["command(batolin)", "unsandboxed(batolin)"];
+
+/**
+ * doctor's warning where a person has allowed batolin's commands in Antigravity's own settings (its
+ * command line's settings.json, `file`; 4.13, 8.2): such a rule lets a redirection through as well.
+ * Only whether `permissions.allow` has one of the two is taken from the file, and nothing is changed
+ * in it. Null when it has none, or cannot be read or understood: Antigravity says so itself.
+ */
+export function agyRuleCheck(file: string): Finding | null {
+  let allow: unknown;
+  try {
+    const { permissions } = JSON.parse(readFileSync(file, "utf8")) as {
+      permissions?: { allow?: unknown };
+    };
+    allow = permissions?.allow;
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(allow)) return null;
+  const found = AGY_RULES.filter((r) => allow.some((x) => typeof x === "string" && x.trim() === r));
+  if (found.length === 0) return null;
+  const [them, are] = found.length === 1 ? ["it", "is"] : ["each", "are"];
+  return {
+    level: "warning",
+    code: "agy_allow_rule",
+    host: "antigravity",
+    message: `${found.join(" and ")} ${are} allowed in ${file}: ${them} also lets a session write what batolin prints, other sessions' messages in it, into any file, outside the sandbox and without asking you. To take ${found.length === 1 ? "it" : "them"} out: in agy, /permissions, Global, the allow list, then D on the rule. Antigravity then decides about batolin's commands as about any other`,
+  };
+}
+
 /**
  * doctor's finding on batolin's Antigravity plugin (4.13), given whether config.json enables
  * Antigravity and the plugin's state (null: ~/.gemini/config is not there); null when fine.
@@ -976,6 +1008,11 @@ export async function doctorReport(
     pluginCurrent = state === "current";
     const plugin = pluginCheck(gemini, enabled, state);
     if (plugin !== null) checks.push(plugin);
+    // Only under this command's own HOME: a person's settings are not looked for elsewhere.
+    const rule = ctx.env["HOME"]
+      ? agyRuleCheck(join(ctx.env["HOME"], ".gemini", "antigravity-cli", "settings.json"))
+      : null;
+    if (rule !== null) checks.push(rule);
   }
   // The fixed entry those hooks run (4.13): there, its Node.js and entry file there, not in a
   // temporary place, this command line's version, paths that pass the ownership check.
