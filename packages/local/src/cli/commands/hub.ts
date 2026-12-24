@@ -700,7 +700,7 @@ async function sameUserConfirmed(
 ): Promise<boolean> {
   if (values["same-user"] === true || !(await attachedToHost(ctx))) return true;
   const consequence =
-    "the hub's data will be in this user's data directory, and this user's sessions (attached to a host account) can change it directly: approve devices, change rules (8.1). A separate operating system user for the hub is recommended.";
+    "the hub's data will be in this user's data directory, and this user's sessions (attached to a host account) can change it directly: approve devices, change rules. A separate operating system user for the hub is recommended.";
   if (!interactive(ctx)) {
     throw new UsageError(`${consequence} To go on anyway, give --same-user.`);
   }

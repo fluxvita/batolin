@@ -236,10 +236,7 @@ describe("what the step draws", () => {
       /\n\n\n◇ {2}This computer takes part in team\n/,
       "an empty line on each side",
     );
-    assert.match(
-      text,
-      /◇ {2}team is the default line {2}sessions already on another line stay there/,
-    );
+    assert.match(text, /◇ {2}team is the default line {2}sessions on another line stay there/);
   });
 
   // Fails if what is left to do is not said right once a part is done, or what was done already is

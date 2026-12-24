@@ -389,7 +389,7 @@ class Step {
     await this.run(lineUse, {}, [line], true);
     this.done.push(`${line} is the default line`);
     this.o.steps.step(`${line} is the default line`, [
-      `sessions already on another line stay there: rename each to ${line}:<name> to move it`,
+      `sessions on another line stay there; to move one, say in it: join batolin's line ${line} as <name>`,
     ]);
   }
 
@@ -470,7 +470,7 @@ class Step {
     const { steps } = this.o;
     const waits = (title: string, texts: string[]) => {
       steps.begin(title);
-      for (const text of [...texts, "Enter: stop waiting."]) steps.say(text);
+      for (const text of [...texts, "Enter: stop waiting; what is done stays."]) steps.say(text);
     };
     waits("Waiting for the other computer to join", [
       "There: install batolin, run batolin start, and choose “Join a hub that is there already”. It is asked about here as soon as it joins.",

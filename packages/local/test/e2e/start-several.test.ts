@@ -101,7 +101,7 @@ async function two(t: TestContext) {
         },
         pass("Passphrase of this computer, to confirm it"),
         {
-          when: /Waiting for it to choose its lines[\s\S]*Enter: stop waiting\.\n$/,
+          when: /Waiting for it to choose its lines[\s\S]*Enter: stop waiting; what is done stays\.\n$/,
           type: async () => {
             await other;
             return "";
@@ -167,7 +167,10 @@ describe("start --several, two computers from nothing", { skip: NOT_AMONG_FEW },
           when: /Which line do your computers share\?\n[^◇]*● .*team.* \(on the hub already\)[^◇]*$/,
           type: "",
         },
-        { when: /Waiting for the other computer to join\n[^◇]*Enter: stop waiting\.\n$/, type: "" },
+        {
+          when: /Waiting for the other computer to join\n[^◇]*Enter: stop waiting; what is done stays\.\n$/,
+          type: "",
+        },
       ]);
       assert.equal(again.code, 0, again.all);
       assert.equal((await hub(box)).pid, pid, "the same hub, running all along");

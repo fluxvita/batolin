@@ -2375,7 +2375,7 @@ export function checkCloudRules(
   if (rules.star !== null && boundDevice(rules, rules.star.hub) === null) {
     throw new ControlError(
       "bad_request",
-      `/star/hub: the hub ${rules.star.hub} must be bound to a device in devices (5.0)`,
+      `/star/hub: the hub ${rules.star.hub} must be bound to a device in devices`,
     );
   }
   for (const [i, d] of rules.devices.entries()) {
@@ -2411,7 +2411,7 @@ export function checkRulesAgainstList(db: DatabaseSync, text: string, line: stri
     const first = validated.problems.find((p) => p.severity === "error");
     throw new ControlError(
       "bad_request",
-      `the rules are not valid (4.15): ${first?.path || "/"}: ${first?.message ?? "invalid"}`,
+      `the rules are not valid: ${first?.path || "/"}: ${first?.message ?? "invalid"}`,
       { problems: validated.problems },
     );
   }
