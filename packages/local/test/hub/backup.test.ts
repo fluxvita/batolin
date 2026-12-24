@@ -45,7 +45,7 @@ describe("a hub's backup", () => {
   it("holds the network's identity and state of a hub that runs; nothing readable outside", async (t) => {
     const { dir } = await rig(t);
     const before = readdirSync(dir).sort();
-    const text = makeBackup(dir, PASS, new Date("2026-01-02T03:04:05Z"));
+    const text = makeBackup(dir, PASS, null, new Date("2026-01-02T03:04:05Z"));
     assert.deepEqual(readdirSync(dir).sort(), before, "no file made on the way");
     for (const word of ["julian", "maria", NETWORK, "PRIVATE KEY"]) {
       assert.ok(!text.includes(word), word);
@@ -77,7 +77,7 @@ describe("a hub's backup", () => {
     onControl(dir, (db) => {
       db.prepare("INSERT INTO rate_counts VALUES (?, 'k', 0, 1)").run(secret);
     });
-    const b = openBackup(makeBackup(dir, PASS), PASS);
+    const b = openBackup(makeBackup(dir, PASS, null), PASS);
     assert.equal(rowsOf(b, "rate_counts").length, 0);
     assert.ok(!b.control.includes("only-for-now-"));
   });
@@ -95,7 +95,7 @@ describe("a hub's backup", () => {
 
   it("opens only with its passphrase, unchanged, and says which it is not", async (t) => {
     const { dir } = await rig(t);
-    const text = makeBackup(dir, PASS);
+    const text = makeBackup(dir, PASS, null);
     const refused = (what: string, pass: string, why: RegExp) =>
       assert.throws(
         () => openBackup(what, pass),
@@ -116,7 +116,7 @@ describe("a hub's backup", () => {
     const made = newBackupPassphrase();
     assert.match(made, /^([0-9A-HJKMNP-TV-Z]{5}-){5}[0-9A-HJKMNP-TV-Z]$/);
     assert.notEqual(made, newBackupPassphrase());
-    const text = makeBackup(dir, made);
+    const text = makeBackup(dir, made, null);
     const typed = made.toLowerCase().replaceAll("-", " ").replaceAll("0", "o").replaceAll("1", "l");
     assert.equal(openBackup(text, typed).hub.network_id, NETWORK);
   });
@@ -144,13 +144,13 @@ describe("a hub's backup", () => {
         ).run(...columns.map((c) => (c.name === "state" ? state : c.type === "INTEGER" ? 1 : "x")));
       });
     put("moving");
-    assert.throws(() => makeBackup(dir, PASS), /being handed over/);
+    assert.throws(() => makeBackup(dir, PASS, null), /being handed over/);
     put("moved");
-    assert.throws(() => makeBackup(dir, PASS), /computer that has it now/);
+    assert.throws(() => makeBackup(dir, PASS, null), /computer that has it now/);
   });
 
   it("is not made where there is no hub", async (t) => {
     const { dir } = await rig(t);
-    assert.throws(() => makeBackup(join(dir, "none"), PASS), /no hub on this computer/);
+    assert.throws(() => makeBackup(join(dir, "none"), PASS, null), /no hub on this computer/);
   });
 });

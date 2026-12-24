@@ -41,7 +41,10 @@ async function network(t: TestContext) {
   await dev.send("ops", "before");
   await arrives(laptop, "ops", "before");
   const dir = hubDir(box.home);
-  const backup = openBackup(makeBackup(dir, "a passphrase of its own"), "a passphrase of its own");
+  const backup = openBackup(
+    makeBackup(dir, "a passphrase of its own", null),
+    "a passphrase of its own",
+  );
   const stop = async () => {
     await run(box, ["hub", "stop"]);
     assert.ok(await until(() => [box, laptop].every((c) => c.cloudState() !== "connected")));

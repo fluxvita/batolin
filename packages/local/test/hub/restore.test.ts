@@ -81,7 +81,7 @@ async function backedUp(t: TestContext) {
     db.prepare("INSERT INTO removed_lines VALUES ('gone', 9, ?)").run(at);
     db.prepare("UPDATE devices SET last_renewed = 1000 WHERE id = ?").run(spare.device.id);
   });
-  return { ...r, backup: openBackup(makeBackup(r.dir, PASS), PASS) };
+  return { ...r, backup: openBackup(makeBackup(r.dir, PASS, null), PASS) };
 }
 
 describe("a hub made again from its backup", () => {

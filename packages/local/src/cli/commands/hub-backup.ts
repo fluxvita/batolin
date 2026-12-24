@@ -6,6 +6,7 @@
 import { closeSync, constants, fsyncSync, lstatSync, rmSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { AdvisedError } from "../../client.ts";
+import { readDeviceKey } from "../../device-key.ts";
 import { createOwnFile, openOwnFile, readOwnFile, syncDirectory } from "../../files.ts";
 import {
   ASKED_BACK,
@@ -118,9 +119,15 @@ async function passphraseOf(
   return { passphrase, made: false };
 }
 
+/** This computer's device id, from its key in `home`; null when it has none. */
+export function ownDevice(home: string): string | null {
+  const key = readDeviceKey(home);
+  return key.kind === "present" ? key.key.thumbprint : null;
+}
+
 function sealed(dir: string, passphrase: string): string {
   try {
-    return makeBackup(dir, passphrase);
+    return makeBackup(dir, passphrase, ownDevice(dirname(dir)));
   } catch (err) {
     if (err instanceof BackupError) throw new AdvisedError("not_allowed", err.message, []);
     throw err;

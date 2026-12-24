@@ -15,19 +15,9 @@ import {
   randomBytes,
   X509Certificate,
 } from "node:crypto";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parseJson } from "@fluxvita/batolin-protocol/json-strict.ts";
-import {
-  deriveKey,
-  isKdf,
-  KDF_N,
-  KDF_P,
-  KDF_R,
-  type Kdf,
-  PASSPHRASE_MAX,
-} from "../../confirm-key.ts";
-import { readDeviceKey } from "../../device-key.ts";
 import { BUSY_TIMEOUT_MS } from "../../sqlite.ts";
 import { VERSION } from "../../version.ts";
 import { canonicalize } from "../proposals/jcs.ts";
@@ -37,6 +27,17 @@ import { certificateProblem, fingerprintOf } from "./certificate.ts";
 import { type HubFile, readHub } from "./hub-data.ts";
 import { type HubSchema, hubSchema, parseHubSchema } from "./hub-schema.ts";
 import { isNetworkId } from "./network-id.ts";
+import {
+  deriveKey,
+  isKdf,
+  KDF_N,
+  KDF_P,
+  KDF_R,
+  type Kdf,
+  KdfError,
+  PASSPHRASE_MAX,
+  SALT_BYTES,
+} from "./passphrase-kdf.ts";
 
 /** A backup that cannot be made, or read: why, for a person. */
 export class BackupError extends Error {}
@@ -167,9 +168,15 @@ function controlOf(dir: string): Buffer {
 
 /**
  * The backup of the hub in `dir`, as the file's text, under `passphrase`. The hub may be running:
- * its storage is read as it is at one moment.
+ * its storage is read as it is at one moment. `own` is this machine's device id, or null: the
+ * device's key is not the hub's to read (0028).
  */
-export function makeBackup(dir: string, passphrase: string, now: Date = new Date()): string {
+export function makeBackup(
+  dir: string,
+  passphrase: string,
+  own: string | null,
+  now: Date = new Date(),
+): string {
   const hub = readHub(dir);
   if (hub === null) throw new BackupError("there is no hub on this computer to back up");
   const accepting = readAcceptRecord(dir);
@@ -179,7 +186,7 @@ export function makeBackup(dir: string, passphrase: string, now: Date = new Date
   const content = {
     at: now.toISOString(),
     batolin: VERSION,
-    own: ownDevice(dir),
+    own,
     hub: hub.file,
     certificate: hub.der.toString("base64url"),
     key: hub.keyPem,
@@ -188,10 +195,10 @@ export function makeBackup(dir: string, passphrase: string, now: Date = new Date
   };
   const kdf: Kdf = {
     ...{ name: "scrypt", N: KDF_N, r: KDF_R, p: KDF_P },
-    salt: randomBytes(16).toString("base64url"),
+    salt: randomBytes(SALT_BYTES).toString("base64url"),
   };
   const nonce = randomBytes(NONCE_BYTES);
-  const key = deriveKey(asMeant(passphrase), kdf);
+  const key = keyOf(passphrase, kdf);
   const cipher = createCipheriv("aes-256-gcm", key, nonce);
   key.fill(0);
   cipher.setAAD(aad(kdf));
@@ -204,10 +211,13 @@ export function makeBackup(dir: string, passphrase: string, now: Date = new Date
   })}\n`;
 }
 
-/** This machine's device id, from its key: read here, as hubDeviceName (start.ts) reads its name. */
-function ownDevice(dir: string): string | null {
-  const key = readDeviceKey(dirname(dir));
-  return key.kind === "present" ? key.key.thumbprint : null;
+/** The key of a backup under `passphrase`; scrypt that could not run is said as a BackupError. */
+function keyOf(passphrase: string, kdf: Kdf): Buffer {
+  try {
+    return deriveKey(asMeant(passphrase), kdf);
+  } catch (e) {
+    throw e instanceof KdfError ? new BackupError(e.message) : e;
+  }
 }
 
 const aad = (kdf: Kdf) => Buffer.from(canonicalize({ version: 1, kdf }), "utf8");
@@ -241,7 +251,7 @@ export function openBackup(text: string, passphrase: string): Backup {
   ) {
     throw new BackupError("this is not a backup of a batolin hub");
   }
-  const key = deriveKey(asMeant(passphrase), kdf);
+  const key = keyOf(passphrase, kdf);
   let plain: Buffer;
   try {
     const decipher = createDecipheriv("aes-256-gcm", key, nonce);

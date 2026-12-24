@@ -24,7 +24,6 @@ import {
   type KeyObject,
   randomBytes,
   scrypt,
-  scryptSync,
   sign,
 } from "node:crypto";
 import {
@@ -52,6 +51,20 @@ import {
   confirmationPreimage,
   PreimageError,
 } from "./hub/lan/confirm-preimage.ts";
+import {
+  deriveKey as derive,
+  isKdf,
+  KDF_N,
+  KDF_P,
+  KDF_R,
+  type Kdf,
+  KdfError,
+  KEY_BYTES,
+  MAXMEM,
+  PASSPHRASE_MAX,
+  SALT_BYTES,
+  scryptProblem,
+} from "./hub/lan/passphrase-kdf.ts";
 import { canonicalize } from "./hub/proposals/jcs.ts";
 
 export const CONFIRM_KEY_FILE = "confirm-key.json";
@@ -81,25 +94,10 @@ export function retireConfirmKey(home: string, now: Date = new Date()): string |
   return name;
 }
 
-/** scrypt's parameters for a new key (5.11's initial values). */
-export const KDF_N = 2 ** 17;
-export const KDF_R = 8;
-export const KDF_P = 1;
-/** The bounds a file's parameters must be in (4.15): checked before scrypt runs. */
-export const KDF_N_MIN = 2 ** 14;
-export const KDF_N_MAX = 2 ** 18;
-const KDF_R_MAX = 16;
-const KDF_P_MAX = 4;
-const SALT_BYTES = 16;
 const NONCE_BYTES = 12;
 const TAG_BYTES = 16;
-const KEY_BYTES = 32;
-/** A passphrase's length in characters (code points, after NFC): at least, and at most. */
+/** A passphrase's length in characters (code points, after NFC): at least. */
 export const PASSPHRASE_MIN = 12;
-export const PASSPHRASE_MAX = 1024;
-
-/** Room for the largest parameters allowed: scrypt needs about 128·N·r bytes (plus some). */
-const MAXMEM = 128 * KDF_N_MAX * KDF_R_MAX + 32 * 1024 * 1024;
 
 /** The confirm key file, or the private key, cannot be used: one message for every reason. */
 export class ConfirmKeyError extends Error {}
@@ -113,14 +111,6 @@ export interface PublicJwk {
   crv: "P-256";
   x: string;
   y: string;
-}
-
-export interface Kdf {
-  name: "scrypt";
-  N: number;
-  r: number;
-  p: number;
-  salt: string;
 }
 
 export interface ConfirmKeyFile {
@@ -147,28 +137,13 @@ function aad(f: Pick<ConfirmKeyFile, "version" | "public_jwk" | "kdf">): Buffer 
   );
 }
 
-/**
- * The key derived from `passphrase` by the file's scrypt parameters. `maxmem` is room for the
- * largest parameters allowed (tests give less, to see what too little memory says).
- */
-export function deriveKey(passphrase: string, kdf: Kdf, maxmem: number = MAXMEM): Buffer {
+/** passphrase-kdf.ts's deriveKey, its failure as this file's own error. */
+export function deriveKey(passphrase: string, kdf: Kdf, maxmem?: number): Buffer {
   try {
-    return scryptSync(
-      Buffer.from(passphrase.normalize("NFC"), "utf8"),
-      Buffer.from(kdf.salt, "base64url"),
-      KEY_BYTES,
-      { N: kdf.N, r: kdf.r, p: kdf.p, maxmem },
-    );
+    return derive(passphrase, kdf, maxmem);
   } catch (e) {
-    throw scryptError(kdf, e as Error);
+    throw e instanceof KdfError ? new ConfirmKeyError(e.message) : e;
   }
-}
-
-/** Said plainly: the memory scrypt needs, not a passphrase that does not fit. */
-function scryptError(kdf: Kdf, e: Error): ConfirmKeyError {
-  return new ConfirmKeyError(
-    `the passphrase could not be checked: scrypt with N=${kdf.N}, r=${kdf.r} needs about ${Math.ceil((128 * kdf.N * kdf.r) / 1048576)} MiB (${e.message})`,
-  );
 }
 
 /** The public JWK of a P-256 key, its four members only. */
@@ -265,25 +240,6 @@ function exactKeys(o: Record<string, unknown>, keys: readonly string[]): boolean
   return have.length === keys.length && keys.every((k) => have.includes(k));
 }
 
-/** Whether `v` is scrypt's parameters within the bounds (4.15), checked before scrypt runs. */
-export function isKdf(v: unknown): v is Kdf {
-  const k = v as Record<string, unknown> | null;
-  if (k === null || typeof k !== "object" || !exactKeys(k, ["name", "N", "r", "p", "salt"])) {
-    return false;
-  }
-  const whole = (n: unknown, min: number, max: number): n is number =>
-    typeof n === "number" && Number.isInteger(n) && n >= min && n <= max;
-  const N = k["N"];
-  return (
-    k["name"] === "scrypt" &&
-    whole(N, KDF_N_MIN, KDF_N_MAX) &&
-    (N & (N - 1)) === 0 &&
-    whole(k["r"], 1, KDF_R_MAX) &&
-    whole(k["p"], 1, KDF_P_MAX) &&
-    b64(k["salt"], SALT_BYTES)
-  );
-}
-
 /** A file's contents checked (shape, bounds); null when it is not one. Nothing is derived. */
 export function parseConfirmKey(text: string): ConfirmKeyFile | null {
   let v: unknown;
@@ -345,7 +301,7 @@ export async function unlockConfirmKeyAsync(
       { N: file.kdf.N, r: file.kdf.r, p: file.kdf.p, maxmem: MAXMEM },
       (err, derived) => {
         if (err === null) resolve(derived);
-        else reject(scryptError(file.kdf, err));
+        else reject(new ConfirmKeyError(scryptProblem(file.kdf, err)));
       },
     );
   });

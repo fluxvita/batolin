@@ -6,11 +6,12 @@ import { it, type TestContext } from "node:test";
 import { EXIT } from "../../src/cli/command.ts";
 import { hubBackupHooks } from "../../src/cli/commands/hub-backup.ts";
 import { main } from "../../src/cli/main.ts";
+import { deviceKey } from "../../src/device-key.ts";
 import { HOME_ENV } from "../../src/home.ts";
 import { openBackup } from "../../src/hub/lan/backup.ts";
 import { hubDir, initializeHub } from "../../src/hub/lan/control.ts";
 import { readLastBackup } from "../../src/hub/lan/last-backup.ts";
-import { Sandbox, writeFileSync } from "../helpers.ts";
+import { readAll, Sandbox, writeFileSync } from "../helpers.ts";
 import { TEST_COMMANDS } from "../test-commands.ts";
 import { confirmJwk } from "./confirm-jwk.ts";
 
@@ -20,7 +21,7 @@ import { confirmJwk } from "./confirm-jwk.ts";
 function typesBack(how: (end: string) => string = (end) => end): typeof hubBackupHooks.line {
   return async (ctx) => {
     const screen = ctx.stderr as PassThrough;
-    const shown = String(screen.read() ?? "");
+    const shown = readAll(screen);
     screen.unshift(shown);
     return how(/^ {2}([0-9A-Z-]{31})$/m.exec(shown)?.[1]?.slice(-7) ?? "nothing shown");
   };
@@ -51,21 +52,24 @@ function place(t: TestContext, o: { hub?: boolean } = {}) {
       },
       TEST_COMMANDS,
     );
-    return { code, out: String(stdout.read() ?? ""), err: String(stderr.read() ?? "") };
+    return { code, out: readAll(stdout), err: readAll(stderr) };
   };
   return { home: sb.home, dir: hubDir(sb.home), to: join(sb.home, "kept.backup"), run };
 }
 
 // Fails if the passphrase made is not the file's, is on standard output (a file, a log) or kept on
-// the disk, or if anyone else can read the file.
+// the disk, if anyone else can read the file, or if it does not say which computer it is of.
 it("in a terminal: a passphrase made, shown there once, and on no disk", async (t) => {
   const p = place(t);
   hubBackupHooks.interactive = () => true;
   hubBackupHooks.line = typesBack();
+  const own = deviceKey(p.home).thumbprint;
   const r = await p.run([p.to]);
   assert.equal(r.code, EXIT.ok, r.err);
   const shown = /^ {2}([0-9A-Z-]{31})$/m.exec(r.err)?.[1] ?? "";
   const b = openBackup(readFileSync(p.to, "utf8"), shown);
+  // What a restore asks about: whether this very computer is lost.
+  assert.equal(b.own, own);
   assert.equal(statSync(p.to).mode & 0o777, 0o600);
   assert.ok(!r.out.includes(shown));
   for (const e of readdirSync(p.home, { recursive: true, withFileTypes: true })) {

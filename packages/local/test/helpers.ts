@@ -734,3 +734,10 @@ export const LAN_PIN = (() => {
 
 // After ps's constants: the user's local process holding the real data directory, at the start.
 const holderBefore = foreignHolder();
+
+/** All a stream holds now: from Node 26 on, one read() gives only the first piece written. */
+export function readAll(stream: { read(): unknown }): string {
+  let text = "";
+  for (let c = stream.read(); c !== null; c = stream.read()) text += String(c);
+  return text;
+}

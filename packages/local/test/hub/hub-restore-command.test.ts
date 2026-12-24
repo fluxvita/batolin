@@ -16,7 +16,7 @@ import { readHub } from "../../src/hub/lan/hub-data.ts";
 import { certificateCode } from "../../src/hub/lan/join-check-code.ts";
 import { readKeptMoved } from "../../src/hub/lan/kept-moved.ts";
 import { installRestored, restoreHub } from "../../src/hub/lan/restore.ts";
-import { Sandbox, writeFileSync } from "../helpers.ts";
+import { readAll, Sandbox, writeFileSync } from "../helpers.ts";
 import { TEST_COMMANDS } from "../test-commands.ts";
 import { confirmJwk } from "./confirm-jwk.ts";
 
@@ -48,7 +48,7 @@ function place(t: TestContext, change: (db: DatabaseSync, here: string) => void 
   const db = new DatabaseSync(join(hubDir(box.home), "control.db"));
   change(db, here);
   db.close();
-  const text = makeBackup(hubDir(box.home), PASS);
+  const text = makeBackup(hubDir(box.home), PASS, null);
   const files = { backup: join(box.home, "kept.backup"), pass: join(box.home, "pass") };
   writeFileSync(files.backup, text, { mode: 0o600 });
   writeFileSync(files.pass, `${PASS}\n`, { mode: 0o600 });
@@ -95,7 +95,7 @@ function place(t: TestContext, change: (db: DatabaseSync, here: string) => void 
     );
     // Whatever it said, none of these restores anything.
     assert.deepEqual(files0(), before, "nothing changed");
-    return { code, err: String(stderr.read() ?? "") };
+    return { code, err: readAll(stderr) };
   };
   return { spare: spare.home, here, backup, net, terminal, asked, run };
 }
