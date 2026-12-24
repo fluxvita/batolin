@@ -99,5 +99,7 @@ export function declaration(): AdapterDeclaration {
     // SessionStart's injectSteps do not reach the conversation (research §8): the local process
     // sends each new instance a claimed notice instead (4.6).
     session_start_hint: false,
+    // Those titled <line>:<seat>, those that are seats, and those asked for.
+    lists_some_sessions: true,
   };
 }

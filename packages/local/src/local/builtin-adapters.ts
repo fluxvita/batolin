@@ -27,6 +27,7 @@ import { DSH_RANGE } from "../adapters/dsh/plugin-files.ts";
 import { LocalLog } from "../log.ts";
 import { onPath } from "../path-lookup.ts";
 import type { HostLookup } from "./host-exe.ts";
+import { type HostProcess, runsManySessions } from "./proctree.ts";
 import { absolutePath } from "./writable.ts";
 
 /**
@@ -67,12 +68,25 @@ export function openByStatus(host: string, declared?: { open_by_status?: boolean
 
 /**
  * Whether a host's adapter lists only some of its sessions, and is asked for another that joins
- * (4.14 `look_for`): Antigravity's, those titled <line>:<seat> and those that are seats.
+ * (4.14 `lists_some_sessions`, `look_for`): of Antigravity's always, also before it has declared
+ * itself; of another host, as declared.
  */
-export const listsSome = (host: string): boolean => host === "antigravity";
+export function listsSome(host: string, declared?: { lists_some_sessions?: boolean }): boolean {
+  return host === "antigravity" || declared?.lists_some_sessions === true;
+}
 
-/** Whether this process of such a host may run several sessions at a time: none is asked for. */
-export const runsSeveralSessions = (exe: string, args: string): boolean => runsSeveral(exe, args);
+/**
+ * Whether this process of such a host may run several sessions at a time: none is asked for.
+ * Antigravity's by what batolin knows of it; another's as its adapter declares them.
+ */
+export function runsSeveralSessions(
+  host: string,
+  { exe, args }: { exe: string; args: string },
+  declared?: { host_process: HostProcess },
+): boolean {
+  if (host === "antigravity") return runsSeveral(exe, args);
+  return declared !== undefined && runsManySessions(exe, args, declared.host_process);
+}
 
 /** batolin's own adapters for a host with one login, before any has declared itself (4.14). */
 export const BUILTIN_SINGLE: readonly string[] = ["antigravity"];

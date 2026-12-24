@@ -1215,11 +1215,12 @@ export class Callers {
    * `look_for`): not when its command line cannot be read.
    */
   private async runsOne({ host, pid }: HostProcessRef): Promise<boolean> {
-    if (!listsSome(host)) return false;
+    const declared = this.o.declarations?.all().find((d) => d.host === host);
+    if (!listsSome(host, declared)) return false;
     const table = await this.o.snapshots.current();
     if (table === null) return false;
     const is = (await this.o.snapshots.commandsOf(table, [pid])).get(pid);
-    return is !== undefined && !runsSeveralSessions(is.exe, is.args);
+    return is !== undefined && !runsSeveralSessions(host, is, declared);
   }
 
   /**

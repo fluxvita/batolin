@@ -81,7 +81,7 @@ test("joined under an ordinary title: not woken, and told so", async (t) => {
 });
 
 /** batolin with Antigravity on, a raw connection as its adapter, and a made-up process table. */
-async function rig(t: TestContext, adapterConfig: object = {}) {
+async function rig(t: TestContext, adapterConfig: object = {}, declared = agy()) {
   const sb = new Sandbox(t);
   mkdirSync(join(sb.home, "lines", "team"), { recursive: true, mode: 0o700 });
   const config = { version: 1, adapters: { antigravity: { enabled: true, ...adapterConfig } } };
@@ -96,6 +96,10 @@ async function rig(t: TestContext, adapterConfig: object = {}) {
     row(320, 220, "node", "node batolin"),
     row(230, 1, "language_server", "/Applications/Antigravity.app/x/language_server --standalone"),
     row(330, 230, "node", "node batolin"),
+    row(240, 1, "other", "other"),
+    row(340, 240, "node", "node batolin"),
+    row(250, 1, "other", "other serve"),
+    row(350, 250, "node", "node batolin"),
     row(process.pid, 1, "zsh", "-zsh"),
   ].join("\n");
   const now = () => {
@@ -112,7 +116,7 @@ async function rig(t: TestContext, adapterConfig: object = {}) {
   const attach = async () => {
     const conn = await sb.raw();
     t.after(() => conn.close());
-    const hello = { client: { kind: "adapter", version: "1" }, adapter: agy() };
+    const hello = { client: { kind: "adapter", version: "1" }, adapter: declared };
     assert.equal((await conn.helloReply(hello))["ok"], true);
     ok(await conn.request("adapter.attach"));
     return conn;
@@ -125,7 +129,7 @@ async function rig(t: TestContext, adapterConfig: object = {}) {
   const inside = async (pid: number, id: string, client?: object) => {
     const conn = await sb.raw();
     t.after(() => conn.close());
-    const session_hint = { host: "antigravity", session_id: id };
+    const session_hint = { host: declared.host, session_id: id };
     await conn.helloReply({ pid, session_hint, ...(client === undefined ? {} : { client }) });
     return conn;
   };
@@ -253,4 +257,30 @@ test("declined: left out of two complete lists", async (t) => {
   await s.list();
   const r = ok(await joining) as Record<string, unknown>;
   assert.deepEqual([r["joined"], r["recorded"], r["push"]], [true, false, []]);
+});
+
+// Fails if only Antigravity's adapter is asked, and not another that declares that its lists leave
+// some out; if one that does not declare it is; or if a process it declares to run several is one.
+test("another host: asked as its adapter declares", async (t) => {
+  const { accounts: _one, transcript: _record, ...base } = agy();
+  const other = {
+    ...{ ...base, host: "other" },
+    host_process: {
+      ...{ exe: ["other"], exclude_args: ["serve"], resident_args: [] },
+      multi_session_args: ["serve"],
+    },
+  };
+  const s = await rig(t, {}, other);
+  await s.list();
+  const joining = s.join(340, ID);
+  assert.equal((await s.asked())?.["pid"], 240);
+  await s.list(ID);
+  assert.equal((ok(await joining) as Record<string, unknown>)["joined"], true);
+  ok(await s.join(350, OTHER, "qa"));
+  assert.equal(await s.asked(50), null, "of a process that runs several");
+  const { lists_some_sessions: _some, ...all } = other;
+  const plain = await rig(t, {}, all);
+  await plain.list();
+  ok(await plain.join(340, ID));
+  assert.equal(await plain.asked(50), null, "its lists leave none out");
 });
