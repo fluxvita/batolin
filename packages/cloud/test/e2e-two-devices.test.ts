@@ -19,6 +19,7 @@ import { pathsFor, prepareHome } from "@fluxvita/batolin/src/home.ts";
 import { LocalProcess, localParts } from "@fluxvita/batolin/src/local/process.ts";
 import { Store, type StoredMessage } from "@fluxvita/batolin/src/local/store/store.ts";
 import { LocalLog } from "@fluxvita/batolin/src/log.ts";
+import { encodeSegment } from "@fluxvita/batolin-protocol/subjects.ts";
 import { SESSION_COOKIE } from "../src/web/http.ts";
 import "./process-root.ts";
 import { confirm, ORIGIN, rig } from "./proposal-rig.ts";
@@ -317,6 +318,34 @@ test("two devices end to end: join, line, seats, messages, offline and back, ref
       bodies(a, "alice", "seat.alice").includes("hello alice"),
     );
 
+    // 4a. The person on A writes to bob on B, and bob answers them (0042): bob is told it is from
+    // their user, and the answer is there to read on both of the user's devices, waking no seat.
+    const asked = (await opsA.request("msg.publish", {
+      subject: "seat.bob",
+      body: "is it green?",
+    })) as { id: string; relayed: boolean };
+    assert.equal(asked.relayed, true);
+    await until("bob has the person's message", () =>
+      bodies(b, "bob", "seat.bob").includes("is it green?"),
+    );
+    const { from } = b.store.getMessage(asked.id) as StoredMessage;
+    assert.equal(from.kind, "person");
+    const me = `person.${encodeSegment((from as { user: string }).user)}`;
+    await bob.request("msg.publish", { subject: me, body: "it is", reply_to: asked.id });
+    for (const [d, op] of [
+      [a, opsA],
+      [b, opsB],
+    ] as const) {
+      await until("the answer is there for the person", async () => {
+        const got = (await op.request("msg.recent", { subject: me })) as {
+          messages: { body: string; reply_to: string }[];
+        };
+        return got.messages.some((m) => m.body === "it is" && m.reply_to === asked.id);
+      });
+      await until("taken by the device", () => relayItems(r, d.id) === 0);
+    }
+    assert.equal(bodies(a, "alice", me).length, 0);
+
     // 5. A Thread: subscribed on B, published on A.
     await bob.request("sub.add", { subject: "t.e2e.>" });
     await bob2.request("sub.add", { subject: "t.e2e.>" });
@@ -380,7 +409,11 @@ test("two devices end to end: join, line, seats, messages, offline and back, ref
     await bob.request("msg.publish", { subject: "t.e2e.z", body: "offline thread" });
     assert.deepEqual(bodies(b, "bob2", "t.e2e.z"), ["offline thread"], "bob2 has it here");
     assert.equal(b.store.cloudLines.outbox().length, 2, "both wait in B's outbox");
-    assert.deepEqual(bodies(b, "bob", "seat.bob"), ["hello bob"], "nothing new while away");
+    assert.deepEqual(
+      bodies(b, "bob", "seat.bob"),
+      ["hello bob", "is it green?"],
+      "nothing new while away",
+    );
 
     // 8. B back: the catch-up arrives once, B's outbox goes out, the Thread message reaches
     // alice and not bob2 a second time; the relay's queues, B's outbox are empty after.
@@ -401,7 +434,12 @@ test("two devices end to end: join, line, seats, messages, offline and back, ref
       () => relayItems(r, b.id) === 0 && relayItems(r, a.id) === 0,
     );
     await until("B's outbox is empty", () => b.store.cloudLines.outbox().length === 0);
-    assert.deepEqual(bodies(b, "bob", "seat.bob"), ["hello bob", "while away 1", "while away 2"]);
+    assert.deepEqual(bodies(b, "bob", "seat.bob"), [
+      "hello bob",
+      "is it green?",
+      "while away 1",
+      "while away 2",
+    ]);
     assert.deepEqual(bodies(b, "bob2", "t.e2e.z"), ["offline thread"], "bob2 has it once");
     assert.deepEqual(bodies(a, "alice", "t.e2e.z"), ["offline thread"]);
     assert.notEqual(b.store.cloudLines.cursor(b.id), null, "B's relay cursor made durable");

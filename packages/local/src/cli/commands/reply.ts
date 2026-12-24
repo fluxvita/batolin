@@ -83,7 +83,7 @@ export const reply: Command = {
       throw err;
     }
     emitSent(ctx, client, result);
-    whereAnswered(ctx, client);
+    await whereAnswered(ctx, client, result.id);
     return values["listen"] === true ? listenHere(ctx, true) : undefined;
   },
 };
