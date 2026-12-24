@@ -17,7 +17,13 @@ import { DatabaseSync } from "node:sqlite";
 import { checkOwnDir, readOwnFile, replaceOwnFile, syncDirectory } from "../../files.ts";
 import { HANDOVER_FILE, readAcceptRecord } from "./accept-record.ts";
 import { hubDir, lockPid, runningHub, stopHubProcess } from "./control.ts";
-import { type HandedOver, handedOverRecord } from "./handed-over.ts";
+import {
+  HANDED_OVER_FILE,
+  type HandedOver,
+  handedOverRecord,
+  readHandedOver,
+  writeHandedOver,
+} from "./handed-over.ts";
 import { HUB_FILE, KEY_FILE, readHub } from "./hub-data.ts";
 import {
   atOf,
@@ -111,8 +117,9 @@ function noHub(dir: string): boolean {
 }
 
 /**
- * Stops the hub handed over in `hub/` and sets it aside. Done already: nothing. Throws, with the
- * hub where it was, when it does not stop.
+ * Stops the hub handed over in `hub/` and sets it aside, with a record of its hand-over beside its
+ * storage: until when its key may live is then known whatever comes of the storage. Done already:
+ * nothing. Throws, with the hub where it was, when it does not stop.
  */
 export async function setAside(
   home: string,
@@ -126,6 +133,9 @@ export async function setAside(
   }
   // Started again meanwhile (alongside a command): left alone, tried again by the person.
   if (lockPid(dir) !== null) throw new Error("the hub handed over from here was started again");
+  const over = handedOverHub(dir);
+  if (over === null) throw new Error("the hub here was not handed over");
+  writeHandedOver(dir, over);
   renameSync(dir, setAsideDir(home));
   syncDirectory(home);
 }
@@ -144,6 +154,8 @@ export function putBack(home: string): boolean {
     else rmSync(dir, { recursive: true });
   }
   renameSync(setAsideDir(home), dir);
+  // A hub still there does not go by the record left when one is gone.
+  if (existsSync(join(dir, HUB_FILE))) rmSync(join(dir, HANDED_OVER_FILE), { force: true });
   syncDirectory(home);
   return true;
 }
@@ -178,7 +190,8 @@ export type Settled = "none" | "waiting" | "put_back" | "signed" | "retired";
 /**
  * Goes on with what is on the disk (5.11 "移回来", step 4), whatever was cut short: committed, the
  * hub set aside signs and goes; no hand-over in `hub/`, it is put back; one not yet committed, it
- * waits. Past its exp (Unix ms `now`) it retires wherever it stands.
+ * waits. Past its exp (Unix ms `now`), or when no exp can be read, it signs nothing and its key
+ * goes, wherever it stands.
  */
 export function settle(
   home: string,
@@ -188,14 +201,10 @@ export function settle(
   if (!isSetAside(home)) return "none";
   const dir = hubDir(home);
   const aside = setAsideDir(home);
-  // Not whole any more (its key removed, then cut short): gone on with all the same.
-  let over: HandedOver | null = null;
-  try {
-    over = handedOverHub(aside);
-  } catch (err) {
-    log(`hub: the hub set aside cannot be read whole: ${String(err)}`);
-  }
-  const past = over !== null && over.exp * 1000 <= now;
+  const over = readHandedOver(aside);
+  const past = over === null || over.exp * 1000 <= now;
+  // First, whatever keeps the rest from being done.
+  if (past) rmSync(join(aside, KEY_FILE), { force: true });
   const record = readAcceptRecord(dir);
   if (
     record?.moved !== undefined &&

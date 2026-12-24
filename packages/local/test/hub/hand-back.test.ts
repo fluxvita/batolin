@@ -27,6 +27,7 @@ import {
 } from "../../src/hub/lan/accept-record.ts";
 import { hubDir } from "../../src/hub/lan/control.ts";
 import {
+  handedOverHub,
   heldByHandedOver,
   isSetAside,
   leftBehind,
@@ -34,7 +35,7 @@ import {
   setAsideDir,
   settle,
 } from "../../src/hub/lan/hand-back.ts";
-import { readHandedOver } from "../../src/hub/lan/handed-over.ts";
+import { type HandedOver, readHandedOver, writeHandedOver } from "../../src/hub/lan/handed-over.ts";
 import { type Hub, initHub } from "../../src/hub/lan/hub-data.ts";
 import { keepMoved, readKeptMoved } from "../../src/hub/lan/kept-moved.ts";
 import {
@@ -45,7 +46,9 @@ import {
   signMoved,
 } from "../../src/hub/lan/moved.ts";
 import { openLanStores } from "../../src/hub/lan/start.ts";
+import { keepSettled } from "../../src/local/hub-accept.ts";
 import { lastRun } from "../../src/local/hub-standing.ts";
+import { until } from "../helpers.ts";
 
 const NET = "KioqKioqKioqKioqKioqKg";
 const NOW = Math.floor(Date.now() / 1000);
@@ -158,7 +161,11 @@ describe("the hub handed over from here, set aside for the network to come back 
     const before = all(m.dir);
     await setAside(m.home, none);
     assert.equal(existsSync(m.dir), false);
+    // With when its key is to go, beside its storage.
+    assert.equal(readHandedOver(m.aside)?.exp, NOW + MOVED_S);
+    rmSync(join(m.aside, "handed-over.json"));
     assert.deepEqual(all(m.aside), before);
+    writeHandedOver(m.aside, handedOverHub(m.aside) as HandedOver);
     await setAside(m.home, none);
     mkdirSync(m.dir, { mode: 0o700 });
     assert.equal(settle(m.home), "put_back");
@@ -189,8 +196,8 @@ describe("the hub handed over from here, set aside for the network to come back 
   it("not yet committed: it waits", async (t) => {
     for (const stage of ["initialized", "transferred", "committing"] as const) {
       const m = machine(t);
-      const before = all(m.dir);
       await setAside(m.home, none);
+      const before = all(m.aside);
       m.taking(stage);
       assert.equal(settle(m.home), "waiting", stage);
       assert.deepEqual(all(m.aside), before, stage);
@@ -280,6 +287,82 @@ describe("the network back here: the hub set aside signs the move, and goes (5.1
     assert.equal(existsSync(join(given.dir, "key.pem")), false);
     assert.equal(readHandedOver(given.dir)?.epoch, 2, "what it was is still told");
   });
+});
+
+// Fails if a hub set aside whose storage cannot be read signs past its exp, or keeps its key then;
+// or if one with no exp to be read at all does. Before its exp, a storage broken changes nothing.
+it("its storage broken: its key goes at its exp all the same", async (t) => {
+  const late = (NOW + MOVED_S + 1) * 1000;
+  for (const [what, record, now, signs] of [
+    ["past", true, late, false],
+    ["not yet", true, NOW * 1000, true],
+    ["no exp to read", false, NOW * 1000, false],
+  ] as const) {
+    for (const stage of ["committed", "committing"] as const) {
+      const m = machine(t);
+      await setAside(m.home, none);
+      writeFileSync(join(m.aside, "control.db"), "not a database at all");
+      if (!record) rmSync(join(m.aside, "handed-over.json"));
+      m.taking(stage);
+      settle(m.home, undefined, now);
+      const name = `${what}, ${stage}`;
+      if (stage === "committed") {
+        assert.equal(existsSync(m.aside), false, name);
+        assert.equal(readKeptMoved(m.dir)?.also !== undefined, signs, name);
+      } else {
+        assert.equal(existsSync(join(m.aside, "key.pem")), signs, name);
+      }
+    }
+  }
+});
+
+// Fails if the new hub's files, not to be read, keep the old one's key past its exp.
+it("the new hub's files broken: the old key goes at its exp all the same", async (t) => {
+  const m = machine(t);
+  await setAside(m.home, none);
+  m.taking("committed");
+  writeFileSync(join(m.dir, "hub.json"), "{");
+  assert.throws(() => settle(m.home, undefined, (NOW + MOVED_S + 1) * 1000));
+  assert.equal(existsSync(join(m.aside, "key.pem")), false);
+});
+
+// Fails if a hub set aside outlives its exp because the local process runs on; or is looked at
+// after the process has stopped.
+it("looked at again while the local process runs, until it stops", async (t) => {
+  const m = machine(t);
+  await setAside(m.home, none);
+  m.taking("committing");
+  const key = join(m.aside, "key.pem");
+  let now = NOW * 1000;
+  let looks = 0;
+  const end = keepSettled(m.home, {
+    log: () => {},
+    back: () => assert.fail("not back: the hand-over waits"),
+    everyMs: 5,
+    now: () => {
+      looks++;
+      return now;
+    },
+  });
+  t.after(end);
+  await until(() => looks > 2);
+  assert.equal(existsSync(key), true, "before its exp");
+  now = (NOW + MOVED_S + 1) * 1000;
+  await until(() => !existsSync(key));
+  end();
+  const then = looks;
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(looks, then);
+});
+
+// Fails if a device tries more than a few of the signatures it is shown.
+it("a device tries eight more signatures, no more", (t) => {
+  const m = machine(t);
+  const real = moved(keyOf(m.dir), m.away, 2);
+  const wrong = moved(keyOf(join(m.home, "..", "away")), m.away, 2);
+  const shown = (n: number) => ({ ...wrong, also: [...Array(n).fill(wrong), real] });
+  const takes = (n: number) => typeof checkAnyMoved(shown(n), pinned(m.first, 1), NOW) === "object";
+  assert.deepEqual([takes(7), takes(8)], [true, false]);
 });
 
 // Fails if, the hub coming back here for the second time, a device off since before the first is

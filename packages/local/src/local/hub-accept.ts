@@ -219,6 +219,33 @@ function comesBack(home: string, dir: string, record: AcceptRecord | null): bool
   return handedOverHub(dir) !== null;
 }
 
+/** How often a hub set aside is looked at while the local process runs (initial value). */
+const SETTLE_MS = 3600_000;
+
+/**
+ * Goes on with a hand-over back to this machine (hand-back.ts settle) now, and every `everyMs`: a
+ * hub set aside does not outlive its exp because this process runs on. Not while a hub.accept runs
+ * here: it does so itself. `back`: that hub is in its place again, to be started. Until the
+ * function returned is called.
+ */
+export function keepSettled(
+  home: string,
+  o: { log: (line: string) => void; back: () => void; everyMs?: number; now?: () => number },
+): () => void {
+  const look = () => {
+    if (underWay.has(hubDir(home))) return;
+    try {
+      if (settle(home, o.log, o.now?.()) === "put_back") o.back();
+    } catch (err) {
+      o.log(`hub: the hub handed over from here not settled: ${String(err)}`);
+    }
+  };
+  look();
+  const timer = setInterval(look, o.everyMs ?? SETTLE_MS);
+  timer.unref();
+  return () => clearInterval(timer);
+}
+
 /** What a hand-over made, removed; the hub set aside for it, put back and started (5.11). */
 async function undo(
   o: Pick<AcceptOptions, "home" | "spawn" | "log" | "now">,

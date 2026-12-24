@@ -24,6 +24,7 @@ import {
   acceptCheck,
   acceptHandover,
   type HubPort,
+  keepSettled,
 } from "../../src/local/hub-accept.ts";
 import { LOOPBACK_TOO } from "./lan-rig.ts";
 import { freePort } from "./ports.ts";
@@ -136,6 +137,27 @@ describe("a hub coming back whose hand-over does not come about (5.11)", () => {
       (e: unknown) => e instanceof ProtocolError && /cannot be listened on/.test(e.message),
     );
     m.asBefore("taken");
+  });
+
+  // Fails if the look at a hub set aside, now and then, puts it back under a hand-over that runs.
+  it("looked at while a hub.accept runs: left to it", async (t) => {
+    const m = await handedOver(t);
+    const backs: string[] = [];
+    let end = () => {};
+    t.after(() => end());
+    const slow = async (h: string) => {
+      await m.aside(h);
+      end = keepSettled(h, { log: () => {}, back: () => backs.push("back"), everyMs: 2 });
+      await new Promise((r) => setTimeout(r, 60));
+      assert.equal(isSetAside(h), true, "still aside");
+      end();
+    };
+    await assert.rejects(
+      acceptHandover({ ...m.o(gone), setAside: slow }, ID, LISTEN, m.port),
+      /the connection went/,
+    );
+    assert.deepEqual(backs, []);
+    m.asBefore("after it");
   });
 
   // Fails if the hand-over is begun though the old hub did not stop.

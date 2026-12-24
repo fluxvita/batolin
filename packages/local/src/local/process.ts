@@ -37,7 +37,6 @@ import {
   UnsafeHomeError,
 } from "../home.ts";
 import { CLI_ENTRY, writeHookEntry } from "../hook-entry.ts";
-import { settle } from "../hub/lan/hand-back.ts";
 import { type AddressCheck, movedAddressProblem } from "../hub/lan/moved.ts";
 import { startHubAlong } from "../hub/lan/start-along.ts";
 import { type AdapterPort, Launcher, NO_ADAPTERS } from "../launcher/driver.ts";
@@ -86,7 +85,7 @@ import {
 import { Delivery, type GatherMs, wakeSource } from "./delivery.ts";
 import { currentHosts, goneHost, HOSTS_FILE, readHosts, searchAgain } from "./host-exe.ts";
 import { type HostSessions, NO_HOST_SESSIONS } from "./host-sessions.ts";
-import { hubAcceptHandlers, ownMoved } from "./hub-accept.ts";
+import { hubAcceptHandlers, keepSettled, ownMoved } from "./hub-accept.ts";
 import { hubStanding, leftHub } from "./hub-standing.ts";
 import { REFUSED_MAX } from "./joined-sessions.ts";
 import { sweepLaunchSettings } from "./launch-settings-files.ts";
@@ -198,6 +197,7 @@ export class LocalProcess {
   readonly stopped: Promise<void>;
   private resolveStopped: () => void = () => {};
   private stopping: Promise<void> | null = null;
+  private readonly ends: (() => void)[] = [];
   private startedAt: string | null = null;
   private isStopped = false;
   /** The adapters that come with batolin, started and stopped with this process (4.13). */
@@ -1644,9 +1644,15 @@ export class LocalProcess {
     }
   }
 
+  /** `end` is called when this stops. */
+  endWith(end: () => void): void {
+    this.ends.push(end);
+  }
+
   stop(): void {
     if (this.isStopped) return;
     this.isStopped = true;
+    for (const end of this.ends) end();
     // SIGTERM to the adapters started here (sent at once: the entry point may exit next).
     void this.builtin?.stop();
     this.cloud?.stop();
@@ -2556,21 +2562,22 @@ export async function runLocalProcess(home: string): Promise<LocalProcess | null
     if (err instanceof UnsafeHomeError) log.write(`refusing to start: ${err.message}`);
     throw err;
   }
-  // A hand-over back to this machine cut short (5.11 "移回来"): gone on with, before the hub is
-  // looked for.
-  try {
-    settle(paths.home, (l) => log.write(l));
-  } catch (err) {
-    log.write(`hub: the hub handed over from here not settled: ${String(err)}`);
-  }
   // 5.11: an enabled LAN hub not running is started along (never awaited: it holds nothing up).
-  void startHubAlong(paths.home, {
-    log: (l) => log.write(l),
-    left: () => {
-      const s = hubStanding(paths.home);
-      return s.state === "left" ? leftHub(s) : null;
-    },
-  });
+  const along = () =>
+    void startHubAlong(paths.home, {
+      log: (l) => log.write(l),
+      left: () => {
+        const s = hubStanding(paths.home);
+        return s.state === "left" ? leftHub(s) : null;
+      },
+    });
+  // A hand-over back to this machine cut short (5.11 "移回来"): gone on with first.
+  let started = false;
+  local.endWith(
+    keepSettled(paths.home, { log: (l) => log.write(l), back: () => started && along() }),
+  );
+  started = true;
+  along();
   return local;
 }
 
