@@ -125,7 +125,9 @@ import {
 } from "./resident.ts";
 import { rulesDraftHandlers } from "./rules-draft.ts";
 import { adoptionFile, type FilesEvent, RulesStore } from "./rules-store.ts";
+import { guardedBy, sandboxCovers } from "./sandbox-cover.ts";
 import { seatControlHandlers } from "./seat-control.ts";
+import { sandboxFacts } from "./seat-session.ts";
 import { setupHandlers } from "./setup.ts";
 import { Signals } from "./signals.ts";
 import { States } from "./states.ts";
@@ -1405,6 +1407,7 @@ export class LocalProcess {
                   configuredAccounts(extra.config?.view().config ?? null, null, (h) =>
                     this.declarations.get(h),
                   ),
+                guarded: guardedBy(this.paths.home),
                 hostCheck: (config, host) => {
                   const d = this.declarations.get(host);
                   if (d === undefined) return null;
@@ -2269,6 +2272,8 @@ export function openLauncher(
     usage: NO_USAGE_LIMITS,
   },
 ): Launcher {
+  const guarded = guardedBy(paths.home);
+  const factsOf = (host: string) => sandboxFacts(host, shared.declarations.get(host));
   return new Launcher({
     disabled: () => isDisabled(paths.home),
     closed: (line) => store.lineRemovals.get(line) !== null,
@@ -2288,6 +2293,7 @@ export function openLauncher(
       );
     },
     notTakenIn: (kind, env, config) => notTakenIn(config, kind, shared.declarations.get(kind), env),
+    covers: (kind, start) => sandboxCovers(kind, factsOf(kind), start, guarded),
     accountName: (kind, env, config) =>
       spelledDefault(config, kind, shared.declarations.get(kind), env),
     records: store.launcher,
@@ -2313,6 +2319,7 @@ export function openLauncher(
     accountEnv: (host) => shared.declarations.get(host)?.account_env ?? [],
     seatEnv: (host, start, env) =>
       seatEnv(host, start, env, {
+        facts: factsOf(host),
         entryDir: join(paths.home, "bin"),
         hostExe: currentHosts(paths.home)[host]?.exe ?? null,
       }),
