@@ -278,7 +278,7 @@ const page = {
   /** @type {{ code: string, message?: string } | null} */
   transcriptError: null,
   /** @type {"all" | "chat" | "tools"} */
-  transcriptFilter: "all",
+  transcriptFilter: "chat",
   filters: { seat: "", subject: "" },
   /** @type {string | null} */
   queueSeat: null,
@@ -1147,7 +1147,7 @@ function onPush(m) {
         drawerCtrl.renderSeatTranscript();
       }
     } else if (ev["event"] === "synced") {
-      drawerCtrl.renderSeatTranscript();
+      drawerCtrl.renderSeatTranscript({ forceScrollBottom: true });
     }
   }
 }

@@ -880,6 +880,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     hidden: boolean;
     disabled: boolean;
     checked: boolean;
+    open: boolean;
     tabIndex: number;
     scrollTop: number;
     dataset: Record<string, string>;
@@ -937,6 +938,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         hidden: false,
         disabled: false,
         checked: false,
+        open: false,
         tabIndex: 0,
         scrollTop: 0,
         dataset: {},
@@ -2326,6 +2328,508 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       const inboxSrc = readFileSync(new URL("inbox-sheet.js", PAGE), "utf8");
       assert.equal(/\bparseLinks\b|\bparseSafeLinkUrl\b/.test(inboxSrc), false);
       assert.equal(/createElement\(\s*["']a["']\s*\)/.test(inboxSrc), false);
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("renders drafting-line transcript turns: separates batolin from user, surfaces unknown gaps in every view, labels folded messages+tools, promotes substantive mid-turn replies, shows waiting_for, formats cross-day dates, and preserves expanded folds across live updates", async () => {
+    const dom = installFakeDom([
+      "seat-drawer",
+      "drawer-backdrop",
+      "drawer-host-ic",
+      "drawer-seat-name",
+      "drawer-seat-state",
+      "drawer-seat-sub",
+      "drawer-actions",
+      "drawer-question-sec",
+      "drawer-health-sec",
+      "drawer-bg-sec",
+      "drawer-steps-sec",
+      "drawer-steps",
+      "drawer-result-sec",
+      "drawer-detail",
+      "drawer-ephemeral-sec",
+      "drawer-compose-input",
+      "drawer-compose-send",
+      "drawer-compose-attach",
+      "drawer-compose-now",
+      "drawer-compose-hint",
+      "drawer-queue",
+      "drawer-queue-cnt",
+      "drawer-tab-overview",
+      "drawer-tab-transcript",
+      "drawer-overview-pane",
+      "drawer-transcript-pane",
+      "drawer-tx-list",
+      "drawer-tx-notice",
+      "drawer-tx-badge",
+      "drawer-tx-scope",
+      "triage-dock",
+    ]);
+    try {
+      const copied: string[] = [];
+      const yesterdayIso = new Date(Date.now() - 36 * 60 * 60_000).toISOString();
+      const todayBase = Date.now() - 60_000;
+      const substantiveReply =
+        "Root cause identified in transcript layout: unknown markers were folded inside details and batolin deliveries shared the user role. Fixed both and verified scrolling.";
+      const devObj: Record<string, unknown> = {
+        seat: "dev",
+        state: "idle",
+        host: "codex",
+        user: "alice",
+        device_name: "laptop-a",
+        waiting_for: "",
+        signals: {
+          transcript: [
+            {
+              at: yesterdayIso,
+              kind: "batolin",
+              text: "[from orch] Audit the transcript view.",
+            },
+            {
+              at: new Date(todayBase).toISOString(),
+              kind: "assistant",
+              text: "Inspecting CSS first.",
+            },
+            {
+              at: new Date(todayBase + 1000).toISOString(),
+              kind: "tool_call",
+              tool: "read_file",
+              text: "app.css",
+            },
+            {
+              at: new Date(todayBase + 2000).toISOString(),
+              kind: "tool_result",
+              tool: "read_file",
+              text: "ok",
+            },
+            {
+              at: new Date(todayBase + 3000).toISOString(),
+              kind: "unknown",
+              text: "Skipped 1 host frame",
+            },
+            {
+              at: new Date(todayBase + 4000).toISOString(),
+              kind: "assistant",
+              text: substantiveReply,
+            },
+            {
+              at: new Date(todayBase + 5000).toISOString(),
+              kind: "tool_call",
+              tool: "run_command",
+              text: "git status",
+            },
+            {
+              at: new Date(todayBase + 6000).toISOString(),
+              kind: "tool_result",
+              tool: "run_command",
+              text: "clean",
+            },
+            {
+              at: new Date(todayBase + 7000).toISOString(),
+              kind: "assistant",
+              text: "Done.",
+            },
+            {
+              at: new Date(todayBase + 20_000).toISOString(),
+              kind: "user",
+              text: "Run the deploy script next.",
+            },
+            {
+              at: new Date(todayBase + 21_000).toISOString(),
+              kind: "tool_call",
+              tool: "shell_exec",
+              text: "deploy.sh",
+            },
+          ],
+        },
+      };
+      const page: Record<string, unknown> = {
+        line: "line-a",
+        connected: false,
+        nextId: 1,
+        me: "alice",
+        localDevice: "laptop-a",
+        status: { objects: new Map([["dev", devObj]]) },
+        allLines: new Map(),
+        queueSeat: null,
+        queueLine: null,
+        drawerTab: "transcript",
+        triageOpen: false,
+        transcriptId: null,
+        transcriptSeat: null,
+        transcriptEntries: [],
+        transcriptError: null,
+        transcriptFilter: "chat",
+        queueTickets: { begin: () => 1, current: () => true },
+      };
+      const drawerCtrl = createSeatDrawerController({
+        page: page as never,
+        el: dom.el as never,
+        ask: (async () => ({ ok: true as const, result: [] })) as never,
+        sendWs: () => false,
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
+        copyText: (text: string) => copied.push(text),
+        showReceipt: () => {},
+        recordHistory: () => {},
+        draw: () => {},
+      });
+
+      devObj["waiting_for"] = "Approve deploy.sh before continuing";
+      drawerCtrl.openSeatDrawer("dev", { tab: "transcript" });
+      await flush();
+
+      assert.equal(dom.el("drawer-result-sec").hidden, true);
+      assert.equal(dom.el("drawer-compose-input").disabled, true);
+      assert.equal(dom.el("drawer-compose-send").disabled, true);
+
+      const list = dom.el("drawer-tx-list");
+      const turns = dom.findAll(list, (n) => n.tag === "li" && n.className === "tx-turn");
+      assert.equal(turns.length, 2);
+
+      // 1. batolin vs user separation
+      const batolinRow = dom.findAll(list, (n) => n.className.includes("tx-batolin"))[0];
+      assert.ok(batolinRow !== undefined, "batolin entry renders with tx-batolin class");
+      assert.equal(
+        batolinRow.className.includes("is-batolin"),
+        true,
+        "batolin entry carries distinct is-batolin styling class",
+      );
+      assert.equal(
+        batolinRow.className.includes("is-user"),
+        false,
+        "batolin entry must not be styled as is-user",
+      );
+      const batolinRole = dom.findAll(batolinRow, (n) => n.className === "tx-role")[0];
+      assert.equal(
+        batolinRole?.textContent,
+        "Message via batolin",
+        "batolin entry must not be labelled You",
+      );
+      const userRow = dom.findAll(list, (n) => n.className.includes("tx-user"))[0];
+      assert.ok(userRow !== undefined);
+      assert.ok(userRow.className.includes("is-user"));
+      assert.equal(dom.findAll(userRow, (n) => n.className === "tx-role")[0]?.textContent, "You");
+
+      // 2. Cross-day date shown on yesterday's batolin timestamp; same-day user timestamp has no date
+      const batolinAt =
+        dom.findAll(batolinRow, (n) => n.className === "tx-at")[0]?.textContent ?? "";
+      assert.match(batolinAt, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+      const userAt = dom.findAll(userRow, (n) => n.className === "tx-at")[0]?.textContent ?? "";
+      assert.match(userAt, /^\d{2}:\d{2}:\d{2}$/);
+
+      // 3. Unknown gap is visible in-place OUTSIDE any <details> fold in Chat
+      const firstTurn = turns[0];
+      assert.ok(firstTurn !== undefined);
+      const directGap = firstTurn.children.find((n) => n.className.includes("tx-unknown"));
+      assert.ok(
+        directGap !== undefined,
+        "unknown gap must render directly in the turn, not inside a fold",
+      );
+      const foldsInFirstTurn = dom.findAll(
+        firstTurn,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      );
+      assert.equal(foldsInFirstTurn.length, 2);
+      for (const f of foldsInFirstTurn) {
+        assert.equal(
+          dom.findAll(f, (n) => n.className.includes("tx-unknown")).length,
+          0,
+          "unknown gap must never be buried inside a details fold",
+        );
+      }
+
+      // 4. Explicit fold label states messages + tool calls; substantive mid-turn answer is promoted visibly
+      const fold0 = foldsInFirstTurn[0];
+      const fold1 = foldsInFirstTurn[1];
+      assert.ok(fold0 !== undefined && fold1 !== undefined);
+      assert.equal(
+        dom.findAll(fold0, (n) => n.className === "tx-fold-lbl")[0]?.textContent,
+        "1 message · 1 tool call",
+      );
+      assert.equal(
+        dom.findAll(fold0, (n) => n.className === "tx-fold-tools")[0]?.textContent,
+        "read_file",
+      );
+      assert.equal(
+        dom.findAll(fold1, (n) => n.className === "tx-fold-lbl")[0]?.textContent,
+        "1 tool call",
+      );
+      const promotedRow = firstTurn.children.find((n) => n.className.includes("is-promoted"));
+      assert.ok(promotedRow !== undefined);
+      assert.ok(
+        dom.findAll(promotedRow, (n) => n.textContent.includes("Root cause identified")).length > 0,
+        "substantive earlier assistant answer must surface visibly before brief 'Done.'",
+      );
+      const copyBtns = dom.findAll(firstTurn, (n) => n.className === "tx-copy-btn");
+      assert.equal(copyBtns.length, 2, "both promoted and final replies expose copy button");
+      copyBtns[1]?.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
+      assert.deepEqual(copied, ["Done."]);
+
+      // 5. Stalled turn waiting on the user renders waiting_for line
+      const secondTurn = turns[1];
+      assert.ok(secondTurn !== undefined);
+      const waitingRow = dom.findAll(secondTurn, (n) => n.className.includes("tx-waiting"))[0];
+      assert.ok(waitingRow !== undefined, "stalled turn must show waiting_for line");
+      assert.ok(
+        dom.findAll(waitingRow, (n) =>
+          n.textContent.includes("Approve deploy.sh before continuing"),
+        ).length > 0,
+      );
+
+      // 6. Expanding a <details> fold persists across subsequent live transcript updates
+      const targetFold = foldsInFirstTurn[0];
+      assert.ok(targetFold !== undefined);
+      targetFold.open = true;
+      targetFold.listeners["toggle"]?.[0]?.({});
+      devObj["state"] = "working";
+      page["transcriptEntries"] = [
+        ...(devObj["signals"] as { transcript: Record<string, unknown>[] }).transcript,
+        {
+          at: new Date(todayBase + 25_000).toISOString(),
+          kind: "tool_result",
+          tool: "shell_exec",
+          text: "running...",
+        },
+      ];
+      drawerCtrl.renderSeatTranscript();
+      const rebuiltFold = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.attrs["data-fold-id"] === targetFold.attrs["data-fold-id"],
+      )[0];
+      assert.equal(
+        rebuiltFold?.open,
+        true,
+        "expanded details fold must remain open after live transcript updates rebuild the list",
+      );
+
+      // 7. Tools and All filters both preserve unknown gap markers in place
+      page["transcriptFilter"] = "tools";
+      drawerCtrl.renderSeatTranscript();
+      assert.equal(
+        dom.findAll(list, (n) => n.className.includes("tx-unknown")).length,
+        1,
+        "tools view must still surface unknown gap markers",
+      );
+
+      page["transcriptFilter"] = "all";
+      drawerCtrl.renderSeatTranscript();
+      assert.equal(dom.findAll(list, (n) => n.tag === "details").length, 0);
+      assert.equal(dom.findAll(list, (n) => n.className.includes("tx-unknown")).length, 1);
+      assert.equal(dom.findAll(list, (n) => n.className.includes("is-final")).length, 1);
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("keeps expanded transcript folds open past the 200-entry rolling window limit (both multi-turn eviction and single-turn overflow)", async () => {
+    const dom = installFakeDom([
+      "seat-drawer",
+      "drawer-backdrop",
+      "drawer-host-ic",
+      "drawer-seat-name",
+      "drawer-seat-state",
+      "drawer-seat-sub",
+      "drawer-actions",
+      "drawer-question-sec",
+      "drawer-health-sec",
+      "drawer-bg-sec",
+      "drawer-steps-sec",
+      "drawer-steps",
+      "drawer-result-sec",
+      "drawer-detail",
+      "drawer-ephemeral-sec",
+      "drawer-compose-input",
+      "drawer-compose-send",
+      "drawer-compose-attach",
+      "drawer-compose-now",
+      "drawer-compose-hint",
+      "drawer-queue",
+      "drawer-queue-cnt",
+      "drawer-tab-overview",
+      "drawer-tab-transcript",
+      "drawer-overview-pane",
+      "drawer-transcript-pane",
+      "drawer-tx-list",
+      "drawer-tx-notice",
+      "drawer-tx-badge",
+      "drawer-tx-scope",
+      "triage-dock",
+    ]);
+    try {
+      type LiveEntry = {
+        at: string;
+        kind: "batolin" | "user" | "assistant" | "tool_call" | "tool_result" | "unknown";
+        tool: string | null;
+        text: string;
+      };
+      const baseMs = Date.parse("2026-12-24T10:00:00Z");
+      let seq = 0;
+      const mkEntry = (
+        kind: LiveEntry["kind"],
+        text: string,
+        tool: string | null = null,
+      ): LiveEntry => ({
+        at: new Date(baseMs + seq++ * 1000).toISOString(),
+        kind,
+        tool,
+        text,
+      });
+
+      const liveEntries: LiveEntry[] = [];
+      const pushWithCap = (entry: LiveEntry) => {
+        liveEntries.push(entry);
+        if (liveEntries.length > 200) {
+          liveEntries.splice(0, liveEntries.length - 200);
+        }
+      };
+
+      const devObj: Record<string, unknown> = {
+        seat: "dev",
+        state: "working",
+        host: "codex",
+        user: "alice",
+        device_name: "laptop-a",
+        signals: {},
+      };
+      const page: Record<string, unknown> = {
+        line: "line-a",
+        connected: false,
+        nextId: 1,
+        me: "alice",
+        localDevice: "laptop-a",
+        status: { objects: new Map([["dev", devObj]]) },
+        allLines: new Map(),
+        queueSeat: null,
+        queueLine: null,
+        drawerTab: "transcript",
+        triageOpen: false,
+        transcriptId: null,
+        transcriptSeat: null,
+        transcriptEntries: liveEntries,
+        transcriptError: null,
+        transcriptFilter: "chat",
+        queueTickets: { begin: () => 1, current: () => true },
+      };
+      const drawerCtrl = createSeatDrawerController({
+        page: page as never,
+        el: dom.el as never,
+        ask: (async () => ({ ok: true as const, result: [] })) as never,
+        sendWs: () => false,
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
+        copyText: () => {},
+        showReceipt: () => {},
+        recordHistory: () => {},
+        draw: () => {},
+      });
+
+      drawerCtrl.openSeatDrawer("dev", { tab: "transcript" });
+      await flush();
+      // openSeatDrawer resets page.transcriptEntries = []; bind our capped array directly.
+      page["transcriptEntries"] = liveEntries;
+
+      // Case A: Multi-turn rolling eviction past 200 entries (older turns drop off, shifting turn indices).
+      for (let t = 0; t < 48; t++) {
+        pushWithCap(mkEntry("user", `prompt-${t}`));
+        pushWithCap(mkEntry("tool_call", `step-${t}`, "read_file"));
+        pushWithCap(mkEntry("tool_result", `out-${t}`, "read_file"));
+        pushWithCap(mkEntry("assistant", `reply-${t}`));
+      }
+      // 48 * 4 = 192 entries so far; add turn #48 (the one we will expand).
+      pushWithCap(mkEntry("user", "target-turn-prompt"));
+      pushWithCap(mkEntry("tool_call", "target-step-a", "edit_file"));
+      pushWithCap(mkEntry("tool_result", "target-out-a", "edit_file"));
+      pushWithCap(mkEntry("assistant", "target-turn-done"));
+      assert.equal(liveEntries.length, 196);
+      drawerCtrl.renderSeatTranscript();
+
+      const list = dom.el("drawer-tx-list");
+      const foldsBefore = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      );
+      const targetFold = foldsBefore[foldsBefore.length - 1];
+      assert.ok(targetFold !== undefined);
+      targetFold.open = true;
+      targetFold.listeners["toggle"]?.[0]?.({});
+
+      // Append 10 more turns (40 entries -> exceeds 200 and evicts early turns, shifting target turn's index).
+      for (let t = 0; t < 10; t++) {
+        pushWithCap(mkEntry("user", `later-${t}`));
+        pushWithCap(mkEntry("tool_call", `later-step-${t}`, "run_command"));
+        pushWithCap(mkEntry("tool_result", `later-out-${t}`, "run_command"));
+        pushWithCap(mkEntry("assistant", `later-reply-${t}`));
+        drawerCtrl.renderSeatTranscript();
+      }
+      assert.equal(liveEntries.length, 200);
+      const targetTurnLi = dom
+        .findAll(list, (n) => n.tag === "li" && n.className === "tx-turn")
+        .find(
+          (li) => dom.findAll(li, (n) => n.textContent.includes("target-turn-prompt")).length > 0,
+        );
+      assert.ok(targetTurnLi !== undefined, "target turn remains in the 200-entry rolling window");
+      const retainedFold = dom.findAll(
+        targetTurnLi,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      )[0];
+      assert.equal(
+        retainedFold?.open,
+        true,
+        "expanded fold must stay open after earlier turns roll off the 200-entry window and shift indices",
+      );
+
+      // Case B: Single working turn exceeding 200 entries (every entry present when opened rolls off).
+      pushWithCap(mkEntry("user", "long-single-turn"));
+      pushWithCap(mkEntry("tool_call", "long-step-0", "shell_exec"));
+      drawerCtrl.renderSeatTranscript();
+      const longTurnFold0 = dom
+        .findAll(list, (n) => n.tag === "details" && n.className.includes("tx-fold"))
+        .at(-1);
+      assert.ok(longTurnFold0 !== undefined);
+      longTurnFold0.open = true;
+      longTurnFold0.listeners["toggle"]?.[0]?.({});
+
+      for (let step = 1; step <= 230; step++) {
+        pushWithCap(
+          mkEntry(step % 2 === 1 ? "tool_result" : "tool_call", `long-step-${step}`, "shell_exec"),
+        );
+        drawerCtrl.renderSeatTranscript();
+      }
+      assert.equal(liveEntries.length, 200);
+      const longTurnFoldAfter = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      );
+      assert.equal(longTurnFoldAfter.length, 1);
+      assert.equal(
+        longTurnFoldAfter[0]?.open,
+        true,
+        "expanded fold in a >200-entry single working turn must stay open as older steps roll off",
+      );
+
+      // Case C: Manually collapsing that fold stays collapsed on further >200-entry updates.
+      const openFold = longTurnFoldAfter[0];
+      assert.ok(openFold !== undefined);
+      openFold.open = false;
+      openFold.listeners["toggle"]?.[0]?.({});
+      for (let step = 231; step <= 235; step++) {
+        pushWithCap(mkEntry("tool_call", `long-step-${step}`, "shell_exec"));
+        drawerCtrl.renderSeatTranscript();
+      }
+      const collapsedFold = dom.findAll(
+        list,
+        (n) => n.tag === "details" && n.className.includes("tx-fold"),
+      )[0];
+      assert.equal(
+        collapsedFold?.open,
+        false,
+        "manually collapsed fold must stay closed on subsequent >200-entry updates",
+      );
     } finally {
       dom.restore();
     }
