@@ -1018,7 +1018,7 @@ describe("the push path: one push at a time per seat (4.14 deliver)", () => {
 
   // Fails if what waits from a source stays behind when something else wakes the session (it
   // hardly ever came, #578), is mixed into the batch that wakes, comes before it, counts as a
-  // wake, takes the push past a batch's limit, or goes along for a host with a hook for it; or if
+  // wake, takes the push past a batch's limit, comes into a turn that runs, or goes along for a host with a hook for it; or if
   // a seat's passive message does not come along when a source wakes the session.
   it("passive ones of the other kind: a batch of their own in the same push", async (t) => {
     const setup = async (caps: Capabilities) => {
@@ -1029,20 +1029,21 @@ describe("the push path: one push at a time per seat (4.14 deliver)", () => {
       const pushes: Batch[] = [];
       const wakes: string[][] = [];
       let observed = 0;
+      const at = { state: "idle" };
       const messages = w.local.messages;
       assert.ok(messages);
       const d = new Delivery({
         ...{ store: w.store, messages, gather: AT_ONCE, truncateBytes: () => 300_000 },
         usage: { ...NO_USAGE_LIMITS, wake: (_l, _s, senders) => wakes.push([...senders]) },
         port: { push: (_l, _s, b) => Promise.resolve(pushes.push(b) > 0) },
-        stateOf: () => "idle",
+        stateOf: () => at.state,
         adapterObservedAt: () => observed,
       });
       t.after(() => d.stop());
       let n = 0;
       const id = (r: Record<string, unknown>) => ok(r)["id"] as string;
       return {
-        ...{ w, dev, wakes },
+        ...{ w, dev, wakes, at },
         seat: async (body: string, deliver: string) =>
           id(await orch.request("msg.publish", { subject: "seat.dev", body, deliver })),
         source: async (body: string, deliver = "passive") =>
@@ -1084,6 +1085,16 @@ describe("the push path: one push at a time per seat (4.14 deliver)", () => {
     const later = await r.seat("fyi again", "passive");
     const woke = await r.source("wake up", "turn");
     assert.deepEqual((await r.push()).ids, [woke, later]);
+
+    // Into a turn that runs nothing goes along; it comes with what wakes the session next.
+    ok(await r.dev.request("cap.set", { subject: "t.gh.>", deliver: "passive" }));
+    r.at.state = "working";
+    const waits = await r.source("while it works");
+    const now = await r.seat("into the turn", "now");
+    assert.deepEqual((await r.push()).ids, [now]);
+    r.at.state = "idle";
+    const next = await r.seat("next", "turn");
+    assert.deepEqual((await r.push()).ids, [next, waits]);
 
     // One batch's limit for both together: what wakes comes first, the rest waits.
     const big = "x".repeat(250_000);
