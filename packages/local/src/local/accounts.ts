@@ -83,6 +83,8 @@ export interface AccountsOptions {
   defaultAccount?: (host: string) => "implicit" | "explicit" | undefined;
   /** What there is of a declared seat now, for who is about to take its declaration out (4.14). */
   seatNow?: (line: string, name: string) => SeatNow;
+  /** A person took the declaration out, or confirmed that it is (seat.remove). */
+  seatReleased?: (line: string, name: string) => void;
   /** Called between reading config.json and checking it again before writing (tests). */
   beforeWrite?: () => void;
   /**
@@ -131,9 +133,16 @@ export interface SeatNow {
    * which it comes back as one that is not declared (4.2). Null: none.
    */
   session: { name: string | null; comes_back: boolean } | null;
+  /**
+   * Gone from config.json by hand already: when its name and messages go by themselves (Unix ms).
+   * Null: declared, or not here at all.
+   */
+  drops_at: number | null;
 }
 
-const NOTHING_NOW: SeatNow = { running: null, queued: 0, stays: false, session: null };
+const NOTHING_NOW: SeatNow = {
+  ...{ running: null, queued: 0, stays: false, session: null, drops_at: null },
+};
 
 /** seat.add's parameters (4.14). */
 const SEAT_ADD_PARAMS: ReadonlySet<string> = new Set([
@@ -645,6 +654,12 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
       (read, text) => {
         const seats = ((JSON.parse(text) as { seats?: unknown[] }).seats ?? []) as unknown[];
         const its = seats.find((e) => isSeat(e, line, name));
+        // Taken out by hand a while ago: nothing to write, only not to wait any longer.
+        if (its === undefined && now.drops_at !== null) {
+          hash = seenHash({ gone: `${line}:${name}` }, text);
+          if (seen !== undefined && seen !== hash) throw changedSince();
+          return null;
+        }
         if (its === undefined) throw seen === undefined ? none(read) : changedSince();
         hash = seenHash(its, text);
         if (seen !== undefined && seen !== hash) throw changedSince();
@@ -661,6 +676,7 @@ export function accountHandlers(o: AccountsOptions): [string, RequestHandler][] 
       check === true,
       seen === undefined ? undefined : changedSince,
     );
+    if (check !== true) o.seatReleased?.(line, name);
     return { ...done, ...now, sha256: hash };
   };
 

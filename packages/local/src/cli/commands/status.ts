@@ -18,6 +18,8 @@ import {
   endingLineText,
   stoppedRemovals,
   stoppedRemovalText,
+  undeclaredSeats,
+  undeclaredSeatText,
 } from "../ending-lines.ts";
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
 import { visible } from "../picker.ts";
@@ -206,6 +208,7 @@ async function localLines(
   let s: {
     joins_refused?: unknown;
     ending_lines?: unknown;
+    undeclared_seats?: unknown;
     stopped_removals?: unknown;
     unclaimed_names?: unknown;
     cloud?: { confirmable?: unknown };
@@ -237,6 +240,7 @@ async function localLines(
     tail: [
       ...stoppedRemovals(s).map(stoppedRemovalText),
       ...endingLines(s).map(endingLineText),
+      ...undeclaredSeats(s).map((u) => undeclaredSeatText(u)),
       ...tail,
       ...unclaimedNames(s).map(unclaimedNameLine),
     ],

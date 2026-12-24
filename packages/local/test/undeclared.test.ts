@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { localParts } from "../src/local/process.ts";
@@ -38,7 +38,8 @@ const LISTED = [{ [ACCOUNT]: "" }];
 /** Idle is believed once it has stayed so a little while. */
 const IDLE_MS = IDLE_SETTLE_MS + 5000;
 
-async function serve(t: TestContext, seats: unknown[], gather = AT_ONCE) {
+/** `keptMs`: how long a name taken out by hand keeps its queue; none, but for the tests of it. */
+async function serve(t: TestContext, seats: unknown[], gather = AT_ONCE, keptMs = 0) {
   const sb = new Sandbox(t);
   mkdirSync(join(sb.home, "lines", "default"), { recursive: true, mode: 0o700 });
   const file = join(sb.home, "config.json");
@@ -52,6 +53,7 @@ async function serve(t: TestContext, seats: unknown[], gather = AT_ONCE) {
     const local = inProcessWithStore(t, sb, (store) => ({
       ...localParts(sb.paths, store, () => {}),
       gather,
+      undeclaredKeptMs: keptMs,
     }));
     await local.start(identity(sb.home));
     const conns: RawConn[] = [];
@@ -334,6 +336,151 @@ describe("a seat gone from config.json (4.8, 0051)", () => {
     s.write([MANUAL]);
     ok(await again.send("two"));
     assert.equal(again.expired().length, 0);
+  });
+
+  // Fails if what waits for a seat taken out by hand is given up at once, or taken meanwhile; if it is
+  // not said; if put back within the time it is not as it was; or if the time does not end.
+  it("by hand: its messages kept for a while, and that is said", async (t) => {
+    const s = await serve(t, [DEV], AT_ONCE, 1500);
+    const p = await s.run();
+    ok(await p.op.request("seat.stop", { seat: "dev" }));
+    ok(await p.send("one"));
+    const queued = () => p.store.messaging.queueOf("default", "dev", ["queued"]).length;
+    const said = async () => (await p.reads())["undeclared_seats"] as Record<string, unknown>[];
+    assert.deepEqual(await said(), []);
+    const before = Date.now();
+    s.write([]);
+    assert.equal(code(await p.send("two")), "unknown_name");
+    await until(() => p.store.declaredNames.get("default", "dev")?.gone_at != null);
+    const [its] = await said();
+    assert.deepEqual([its?.["line"], its?.["seat"], its?.["queued"]], ["default", "dev", 1]);
+    const at = its?.["drops_at"] as number;
+    assert.ok(at >= before + 1500 && at <= Date.now() + 1500, String(at - before));
+    const orch = await p.open({
+      credential: p.store.identities.issueCredential("seat", "default", "orch").credential,
+    });
+    assert.equal("undeclared_seats" in ok(await orch.request("local.status")), false);
+    s.write([DEV]);
+    await p.reads();
+    await until(() => p.store.declaredNames.get("default", "dev")?.gone_at === null);
+    assert.deepEqual([queued(), p.store.launcher.seat("default", "dev").paused], [1, true]);
+    assert.deepEqual(await said(), []);
+    s.write([]);
+    await p.reads();
+    await until(() => p.expired().length === 1);
+    assert.ok(Date.now() >= before + 1500);
+    assert.equal(queued(), 0);
+    assert.deepEqual(await said(), []);
+  });
+
+  // Fails if a restart gives it the whole time again; if a clock put back keeps it for longer; or if
+  // what batolin started for it is not stopped at its next idle, but only once the time is over.
+  it("by hand: counted from when it was first seen gone; its instance not kept", async (t) => {
+    const s = await serve(t, [DEV], AT_ONCE, 60_000);
+    const p = await s.run();
+    const a = await p.adapter();
+    const next = a.conn.next((f) => f["event"] === "launch");
+    ok(await p.send("one"));
+    const { instance } = ok(
+      await a.conn.request("adapter.started", {
+        ...{ launch: (await next)["launch"], session_id: "s1", pid: 4242, capabilities: CAPS },
+      }),
+    );
+    await a.observed(instance, "busy");
+    const stop = a.conn.next((f) => f["event"] === "stop", IDLE_MS);
+    s.write([]);
+    await p.reads();
+    await a.observed(instance, "idle");
+    assert.equal((await stop)["instance"], instance);
+    ok(await a.conn.request("adapter.exited", { line: "default", seat: "dev", instance }));
+    await until(() => p.seat()?.instance?.ended !== null);
+    assert.notEqual(p.seat(), null, "its name is kept");
+    const { declaredNames } = p.store;
+    const gone = declaredNames.get("default", "dev")?.gone_at as number;
+    assert.ok(gone > 0);
+    declaredNames.setGone("default", "dev", gone - 30_000);
+    p.local.stop();
+    const again = await s.run();
+    const at = () => again.store.declaredNames.get("default", "dev")?.gone_at;
+    assert.equal(at(), gone - 30_000, "not begun anew");
+    again.store.declaredNames.setGone("default", "dev", Date.now() + 3_600_000);
+    again.local.undeclared?.look();
+    assert.ok((at() ?? 0) <= Date.now(), "a clock put back");
+    again.store.declaredNames.setGone("default", "dev", Date.now() - 60_001);
+    again.local.undeclared?.look();
+    assert.equal(again.seat(), null);
+  });
+
+  // Fails if seat.remove does not take a name gone from the file already, writes the file for it, or
+  // makes it wait; or if one it took out itself waits.
+  it("seat.remove: at once, also for one gone by hand", async (t) => {
+    const s = await serve(t, [DEV], AT_ONCE, 60_000);
+    const p = await s.run();
+    ok(await p.op.request("seat.stop", { seat: "dev" }));
+    ok(await p.send("one"));
+    const rm = (more: object) => p.op.request("seat.remove", { name: "dev", ...more });
+    s.write([]);
+    await p.reads();
+    await until(() => p.store.declaredNames.get("default", "dev")?.gone_at != null);
+    const text = readFileSync(s.file, "utf8");
+    const look = ok(await rm({ check: true }));
+    assert.deepEqual([look["changed"], look["queued"]], [false, 1]);
+    assert.ok((look["drops_at"] as number) > Date.now());
+    assert.equal(p.expired().length, 0);
+    ok(await rm({ sha256: look["sha256"] }));
+    await until(() => p.expired().length === 1);
+    assert.equal(readFileSync(s.file, "utf8"), text);
+    assert.equal(code(await rm({})), "not_found");
+    s.write([DEV]);
+    ok(await p.send("two"));
+    const own = ok(await rm({ check: true }));
+    assert.equal(own["drops_at"], null);
+    ok(await rm({ sha256: own["sha256"] }));
+    await until(() => p.expired().length === 2);
+  });
+
+  // Fails if what batolin started for it is idle already when it goes, and is stopped only once the
+  // launcher looks by itself.
+  it("its instance idle already: stopped at once", async (t) => {
+    const s = await serve(t, [DEV], AT_ONCE, 60_000);
+    const p = await s.run();
+    const a = await p.adapter();
+    const next = a.conn.next((f) => f["event"] === "launch");
+    ok(await p.send("one"));
+    const { instance } = ok(
+      await a.conn.request("adapter.started", {
+        ...{ launch: (await next)["launch"], session_id: "s1", pid: 4242, capabilities: CAPS },
+      }),
+    );
+    await a.observed(instance, "idle");
+    await until(() => p.local.states?.isIdle("default", "dev") === true, IDLE_MS);
+    await new Promise((r) => setTimeout(r, 100));
+    const stop = a.conn.next((f) => f["event"] === "stop", 3000);
+    s.write([]);
+    await p.reads();
+    assert.equal((await stop)["instance"], instance);
+  });
+
+  // Fails if a session that comes to the seat while its name is kept gets none of its messages.
+  it("by hand: a session that comes to it meanwhile has it", async (t) => {
+    const s = await serve(t, [MANUAL], AT_ONCE, 60_000);
+    const p = await s.run();
+    ok(await p.send("one"));
+    s.write([]);
+    await p.reads();
+    await until(() => p.store.declaredNames.get("default", "dev")?.gone_at != null);
+    await new Promise((r) => setTimeout(r, 5));
+    const a = await p.adapter();
+    ok(
+      await a.conn.request("adapter.claim", {
+        ...{ line: "default", seat: "dev", session_id: "s1", pid: 4242 },
+        host_env: LISTED[0],
+        capabilities: CAPS,
+      }),
+    );
+    await until(() => p.store.declaredNames.all().length === 0);
+    assert.equal(p.seat()?.registeredBy, "session");
+    ok(await p.send("two"));
   });
 
   // Fails if a declaration taken out while no local process ran leaves the name behind; or if

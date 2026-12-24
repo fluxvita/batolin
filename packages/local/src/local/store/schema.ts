@@ -750,12 +750,14 @@ const LINE_REMOVALS = `
 `;
 
 // The names config.json declares as seats, as last seen adopted, and who had registered the seat
-// before (null: nobody): one gone from the file since is let go (4.8, decision 0051).
+// before (null: nobody): one gone from the file since (gone_at, Unix ms when it was first seen so; 0:
+// taken out by a person who was asked) is let go (4.8, decision 0051).
 const DECLARED_NAMES = `
   CREATE TABLE declared_names (
     line          TEXT NOT NULL,
     name          TEXT NOT NULL,
     registered_by TEXT CHECK (registered_by IN ('operator', 'session')),
+    gone_at       INTEGER,
     PRIMARY KEY (line, name)
   ) STRICT;
 `;

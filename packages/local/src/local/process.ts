@@ -396,6 +396,17 @@ export class LocalProcess {
             },
             removed: isRemoving,
             joined: (line, name) => this.adapters?.joinedByItself(line, name) === true,
+            cameSince: (line, name, since) => {
+              const i = store.identities.seat(line, name)?.instance ?? null;
+              return (
+                i !== null &&
+                i.ended === null &&
+                Date.parse(i.created) > since &&
+                !store.launcher.active().some((l) => l.line === line && l.seat === name)
+              );
+            },
+            queued: (line, name) => store.messaging.unfinishedTo(line, name).length,
+            ...(extra.undeclaredKeptMs === undefined ? {} : { keptMs: extra.undeclaredKeptMs }),
             current: (line, name) => {
               // One about to start, or to be stopped, is the launcher's to end first.
               const ours = store.launcher
@@ -414,7 +425,6 @@ export class LocalProcess {
               void extra.declaredSeats?.reconcile();
               this.adapters?.nextFor(line, name);
             },
-            stopIdle: () => this.launcher?.poke(),
             log: (line) => log.write(line),
           });
     const undeclared = this.undeclared;
@@ -758,7 +768,7 @@ export class LocalProcess {
         delivery.stateChanged(v.line, v.seat, v.state);
         if (v.state !== "idle") return;
         this.undeclared?.lookSoon();
-        // What batolin started for a seat that stays without its declaration stops now (4.8).
+        // What batolin started for a seat no longer declared stops now (4.8).
         if (!policy.isDeclared(v.line, v.seat)) this.launcher?.poke();
       });
       this.states?.onReport((line, seat) => delivery.reported(line, seat));
@@ -1120,6 +1130,7 @@ export class LocalProcess {
           ? {
               joins_refused: this.adapters?.joined.refused().slice(0, REFUSED_MAX) ?? [],
               ending_lines: this.endingLines?.list() ?? [],
+              undeclared_seats: this.undeclared?.list() ?? [],
               stopped_removals: this.lineRemoval?.stopped() ?? [],
               unclaimed_names: this.adapters?.unclaimedNames() ?? [],
               host_plugins: this.adapters?.hostPlugins() ?? [],
@@ -1458,6 +1469,7 @@ export class LocalProcess {
                 },
                 defaultAccount: (host) => this.declarations.get(host)?.default_account,
                 seatNow: (line, name) => this.seatNow(line, name),
+                seatReleased: (line, name) => this.undeclared?.release(line, name),
                 ...(this.accountRefs === null
                   ? {}
                   : {
@@ -2003,7 +2015,7 @@ export class LocalProcess {
   /** What there is of a declared seat, for seat.remove (4.14). */
   private seatNow(line: string, name: string): SeatNow {
     const store = this.store;
-    const none = { running: null, queued: 0, stays: false, session: null };
+    const none = { running: null, queued: 0, stays: false, session: null, drops_at: null };
     if (store === null) return none;
     const launch = store.launcher
       .active()
@@ -2021,6 +2033,7 @@ export class LocalProcess {
             : (this.states?.deliveryState(line, name) ?? "unknown"),
       queued: store.messaging.unfinishedTo(line, name).length,
       stays,
+      drops_at: this.undeclared?.dropsAt(line, name) ?? null,
       session: theirs
         ? { name: session, comes_back: !stays && session === `${line}:${name}` }
         : null,
@@ -2083,6 +2096,8 @@ export interface Registry {
   truncateBytes: () => number;
   /** How long messages wait to go together (4.6; default GATHER_MS; tests). */
   gather: GatherMs;
+  /** How long a seat taken out of config.json by hand keeps its queue (UNDECLARED_KEPT_MS). */
+  undeclaredKeptMs: number;
   /** How long a seat at the limit of batches is waited for (4.14; tests). */
   fullMs: number;
   /** How long what woke a window may take to be taken there (default TAKE_IN_MS; tests). */

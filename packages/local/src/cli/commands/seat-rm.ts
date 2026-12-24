@@ -112,7 +112,11 @@ export const seatRm: Command = {
     const now = await request({ check: true });
     const config = join(resolveHome(ctx.env), "config.json");
     const say = (text: string) => ctx.stderr.write(`${seen(text)}\n`);
-    say(`${config}: take out the declared seat ${line}:${name}`);
+    say(
+      now.drops_at === null
+        ? `${config}: take out the declared seat ${line}:${name}`
+        : `${line}:${name} is out of ${config} already; its name and what waits for it go now, not only later`,
+    );
     for (const t of [...whatGoes(line, name, now), ...(await alsoNamed(ctx, line, name))]) {
       say(`  ${t}`);
     }

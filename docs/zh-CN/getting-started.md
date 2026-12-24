@@ -159,7 +159,7 @@ btl seat add tester --host claude-code --cwd /home/alice/projects/app
 }
 ```
 
-手写的话，执行 `batolin status`，让它马上被采用。在 `orch` 里说：
+手写的话，执行 `batolin status`，让它马上被采用。要暂停一个席位，用 `btl seat stop`；从文件里删掉它，10 分钟后它没送到的消息就作废了。在 `orch` 里说：
 
 > Ask the tester seat to run the unit tests and report the result, and wait for it.
 

@@ -157,7 +157,7 @@ To take a declared seat away again: `btl seat rm tester`. It says what goes with
 }
 ```
 
-Written by hand, run `batolin status` to have it taken up at once. In `orch`, ask:
+Written by hand, run `batolin status` to have it taken up at once. To pause a seat, use `btl seat stop`. Taking it out of the file drops its messages after ten minutes. In `orch`, ask:
 
 > Ask the tester seat to run the unit tests and report the result, and wait for it.
 

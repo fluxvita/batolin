@@ -91,7 +91,7 @@ describe("seat.remove (4.14, 0051)", () => {
     const rm = (more: object) => op.request("seat.remove", { name: "dev", ...more });
     const looked = ok(await rm({ check: true }));
     const { sha256, ...rest } = looked;
-    const nothing = { running: null, queued: 0, stays: false, session: null };
+    const nothing = { running: null, queued: 0, stays: false, session: null, drops_at: null };
     assert.deepEqual(rest, { changed: false, backup: null, ...nothing });
     assert.equal(readFileSync(s.file, "utf8"), before);
     writeFileSync(s.file, `${before}\n`, { mode: 0o600 });
@@ -217,7 +217,9 @@ test("batolin seat rm in a terminal: asked, and only as it was then", async (t) 
 
 // Fails if a person is not told what goes with the seat, or is told of what does not.
 test("whatGoes: what becomes of the seat", () => {
-  const none: SeatNow = { running: null, queued: 0, stays: false, session: null };
+  const none: SeatNow = {
+    ...{ running: null, queued: 0, stays: false, session: null, drops_at: null },
+  };
   const said = (now: Partial<SeatNow>) => whatGoes("team", "dev", { ...none, ...now }).join("\n");
   assert.equal(said({}), "new messages to it are refused at once");
   assert.match(said({ running: "working" }), /\(working\) ends its turn, then stops/);
