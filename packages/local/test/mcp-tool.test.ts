@@ -276,8 +276,8 @@ test("only its seat's endpoint: gone, it goes to no other", async (t) => {
   assert.equal(r.messaging.counts("default", "dev").undelivered, 0);
 });
 
-/** An endpoint that takes connections and says nothing, `answers` frames aside. */
-async function silent(t: TestContext, answers: object[] = []) {
+/** An endpoint that says nothing but `answers`, a frame each; "gone": it closes the connection. */
+async function silent(t: TestContext, answers: (object | "gone")[] = []) {
   const dir = mkdtempSync(join(tmpdir(), "bl-silent-"));
   const path = join(dir, "s.sock");
   const asked: string[] = [];
@@ -290,7 +290,8 @@ async function silent(t: TestContext, answers: object[] = []) {
         const { id, op } = JSON.parse(line) as { id?: unknown; op: string };
         asked.push(op);
         const answer = answers.shift();
-        if (answer !== undefined)
+        if (answer === "gone") socket.destroy();
+        else if (answer !== undefined)
           socket.write(`${JSON.stringify({ id: id ?? null, ...answer })}\n`);
       }
     });
@@ -333,9 +334,9 @@ test("batolin says nothing: the rest is answered, and it ends with its input", a
   assert.ok(performance.now() - from < 10_000);
 });
 
-test("batolin does not answer in time: said, and whether the message may be out", async (t) => {
+test("batolin does not answer, or goes: said, and whether the message may be out", async (t) => {
   const signal = new AbortController().signal;
-  const call = async (answers: object[]) => {
+  const call = async (answers: (object | "gone")[]) => {
     const { path, asked } = await silent(t, answers);
     const connect = (signal: AbortSignal) =>
       Client.connect({
@@ -350,10 +351,19 @@ test("batolin does not answer in time: said, and whether the message may be out"
   assert.match(never.text, /^Not done: batolin did not answer in time/);
   const limits = { frame: 1 << 20, body: 1 << 20, batch: 1 << 20 };
   const caller = { kind: "seat", line: "default", name: "coder" };
-  const after = await call([{ ok: true, v: 1, caller, limits }]);
-  assert.deepEqual([after.isError, after.asked], [true, ["hello", "msg.publish"]]);
-  assert.match(after.text, /it is not known whether the message was sent/);
-  assert.doesNotMatch(after.text, /not sent|not done/i);
+  const hello = { ok: true, v: 1, caller, limits };
+  // Once the message is given to batolin: whatever becomes of the connection.
+  for (const answers of [[hello], [hello, "gone" as const]]) {
+    const after = await call(answers);
+    assert.deepEqual([after.isError, after.asked], [true, ["hello", "msg.publish"]]);
+    assert.match(after.text, /it is not known whether the message was sent/);
+    assert.doesNotMatch(after.text, /not sent|not done/i);
+  }
+  // Gone before that, or refused, it was not sent.
+  assert.match((await call(["gone"])).text, /^Not done: /);
+  const error = { code: "not_allowed", message: "the rules do not let it" };
+  const refused = await call([hello, { ok: false, error }]);
+  assert.equal(refused.text, "not_allowed: the rules do not let it");
 });
 
 /** What the guide says to run, and the action of the tool for it; or why it has none (0056). */
