@@ -435,7 +435,6 @@ const flights = createMessageFlights({
     return sendWs({ follow: "log.follow", id, params: {}, line }) ? id : null;
   },
   unfollow: (id) => void sendWs({ unfollow: id }),
-  me: () => page.me,
   sent: (from, to, ts) => {
     const line = page.line ?? "";
     const sent = sentOn.get(line) ?? new Map();

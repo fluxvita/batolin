@@ -61,7 +61,6 @@ export function flightLine(page, hidden) {
  * @param {{
  *   follow: (line: string) => number | null,
  *   unfollow: (id: number) => void,
- *   me: () => string,
  *   sent: (from: string, to: string, ts: number) => void,
  *   fly: (f: { from: string, to: string, urgent: boolean, count: number }, onLanded: () => void) => void,
  *   ripple: (seat: string, urgent: boolean) => void,
@@ -128,7 +127,7 @@ export function createMessageFlights(deps) {
 
   /** @param {Record<string, unknown>} record */
   function accepted(record) {
-    const from = placeOf(record["from"], deps.me());
+    const from = placeOf(record["from"]);
     const to = recipient(record["subject"]);
     if (from === null || to === null || from === to) return;
     const ts = Date.parse(String(record["ts"]));

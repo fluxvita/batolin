@@ -2062,7 +2062,7 @@ export function activeFlowEdges(
     if (typeof raw["reply_to"] === "string") answered.add(raw["reply_to"]);
     const to = recipient(String(raw["subject"] ?? ""));
     if (to === null || to.kind !== "seat" || !states.has(to.name)) continue;
-    const from = placeOf(raw["from"], me);
+    const from = placeOf(raw["from"]);
     if (from === null || from === to.name || (from !== PERSON && !states.has(from))) continue;
 
     const tid = msgToThread.get(id) ?? id;
@@ -2110,16 +2110,18 @@ export function activeFlowEdges(
 }
 
 /**
- * Who sent it, by the name of their place on the board: a seat, a source, or the person whose page
- * it is; null for any other (batolin itself, another person), who has none.
- * @param {unknown} from @param {string} me
+ * Who sent it, by the name of their place on the board: a seat, a source, or the person; null for
+ * any other (batolin itself), who has none. A person in this computer's records is always the one
+ * whose page this is: a person writes to their own seats only, and the relay holds them to it (4.3,
+ * 5.10). Their `user` is no help: null on a line only here (0042).
+ * @param {unknown} from
  */
-export function placeOf(from, me) {
+export function placeOf(from) {
   if (from === null || typeof from !== "object") return null;
   const f = /** @type {Record<string, unknown>} */ (from);
-  const name = typeof f["name"] === "string" && f["name"] !== "" ? f["name"] : null;
-  if (f["kind"] === "seat" || f["kind"] === "source") return name;
-  return f["kind"] === "person" && me !== "" && (f["user"] ?? name) === me ? PERSON : null;
+  if (f["kind"] === "person") return PERSON;
+  const named = f["kind"] === "seat" || f["kind"] === "source";
+  return named && typeof f["name"] === "string" && f["name"] !== "" ? f["name"] : null;
 }
 
 /**

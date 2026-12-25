@@ -35,7 +35,6 @@ function board(o: { closed?: boolean } = {}) {
       return next++;
     },
     unfollow: (id) => said.push(`unfollow ${id}`),
-    me: () => "alice",
     sent: (from, to, ts) => lines.push([from, to, ts]),
     fly: (f, onLanded) => {
       said.push(`${f.from} > ${f.to}${f.count > 1 ? ` x${f.count}` : ""}${f.urgent ? " !" : ""}`);
@@ -147,11 +146,10 @@ describe("a message seen going from seat to seat", () => {
 
   // Fails if a recipient or a sender the record does not name is guessed; or if what is delivered of
   // such a message is not seen.
-  it("a Thread, batolin itself, another person: no bead, only the ripple", () => {
+  it("a Thread, batolin itself: no bead, only the ripple", () => {
     const b = following();
     b.accepted("orch", "dev", { subject: "t.release.notes" });
     b.accepted("", "dev", { from: { kind: "system", name: "batolin" } });
-    b.accepted("", "dev", { from: { kind: "person", user: "bob" } });
     b.accepted("", "dev", { from: null });
     b.accepted("dev", "dev");
     b.log({ type: "accepted", truncated: true });
@@ -161,10 +159,16 @@ describe("a message seen going from seat to seat", () => {
     b.handed("qa", "t1");
     b.pass(GATHER_MS);
     assert.deepEqual(b.since(), ["(dev)", "(qa)"]);
-    b.accepted("", "dev", { from: { kind: "person", user: "alice" } });
+    // As it is on a line only on this computer, and on one of several.
+    b.accepted("", "dev", { from: { kind: "person", user: null } });
+    b.accepted("", "qa", { from: { kind: "person", user: "lan:alice" } });
     b.accepted("", "dev", { from: { kind: "source", name: "github" } });
     b.pass(GATHER_MS);
-    assert.deepEqual(b.since(), ["__person__ > dev", "github > dev"], "these have a place");
+    assert.deepEqual(
+      b.since(),
+      ["__person__ > dev", "__person__ > qa", "github > dev"],
+      "these have a place",
+    );
   });
 
   // Fails if messages that waited while the hub was not reached, and come all at once when it is
@@ -514,19 +518,20 @@ describe("the lines between two that write to each other", () => {
     assert.deepEqual(drawn(lines([two, one])), at);
   });
 
-  // Fails if the person whose page it is, or a source, has no line of their own; or another person has.
+  // Fails if the person, on a line only on this computer or on one of several, or a source has no
+  // line of their own; or batolin itself has one.
   it("the person and the sources have lines too", () => {
     const s = states();
     s.set("github", { seat: "github", state: "connected", undelivered: 0 } as never);
     const from = [
-      msg({ kind: "person", user: "alice" }, "dev", 3),
+      msg({ kind: "person", user: null }, "dev", 4),
+      msg({ kind: "person", user: "lan:alice" }, "qa", 3),
       msg({ kind: "source", name: "github" }, "dev", 2),
-      msg({ kind: "person", user: "bob" }, "dev", 1),
       msg({ kind: "system", name: "batolin" }, "dev", 0),
     ];
     assert.deepEqual(
       lines(from, { states: s }).map((e) => e.id),
-      ["__person__->dev", "github->dev"],
+      ["__person__->dev", "__person__->qa", "github->dev"],
     );
   });
 
