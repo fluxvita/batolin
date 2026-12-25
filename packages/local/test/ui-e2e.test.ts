@@ -450,32 +450,119 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.click("#proposal-sheet .prop-head .ic-btn");
       await cdp.waitFor('document.getElementById("proposal-sheet").hidden');
 
-      // Collapse triage dock, open @ui seat drawer, verify disabled composer & read-only transcript
+      // Collapse triage dock, open @ui seat drawer, verify enabled 0042 person-sender composer & read-only transcript
       await cdp.click("#needs-pill");
       await cdp.clickReal('#territory-graph [data-seat="ui"]');
       await cdp.waitFor('!document.getElementById("seat-drawer").hidden');
       const composerState = await cdp.eval<{
         inputDisabled: boolean;
         sendDisabled: boolean;
-        hint: string;
+        turnChecked: boolean;
+        nowChecked: boolean;
+        nowNoteHidden: boolean;
       }>(`(() => ({
         inputDisabled: Boolean(document.getElementById("drawer-compose-input")?.disabled),
         sendDisabled: Boolean(document.getElementById("drawer-compose-send")?.disabled),
-        hint: document.getElementById("drawer-compose-hint")?.textContent ?? "",
+        turnChecked: Boolean(document.getElementById("drawer-compose-turn")?.checked),
+        nowChecked: Boolean(document.getElementById("drawer-compose-now")?.checked),
+        nowNoteHidden: Boolean(document.getElementById("drawer-compose-now-note")?.hidden),
       }))()`);
       assert.equal(
         composerState.inputDisabled,
-        true,
-        "composer input must be disabled under 0034 API",
+        false,
+        "composer input must be enabled for own seat",
       );
       assert.equal(
         composerState.sendDisabled,
         true,
-        "composer send button must be disabled under 0034 API",
+        "send button stays disabled when draft is empty",
+      );
+      assert.equal(
+        composerState.turnChecked,
+        true,
+        "default delivery must be 'when this turn ends'",
+      );
+      assert.equal(composerState.nowChecked, false, "'now' must never be pre-selected");
+      assert.equal(
+        composerState.nowNoteHidden,
+        true,
+        "'now' caveat stays hidden on default delivery",
+      );
+
+      await cdp.click("#drawer-compose-now");
+      await cdp.waitFor('!document.getElementById("drawer-compose-now-note").hidden');
+      const nowNoteText = await cdp.eval<string>(
+        'document.getElementById("drawer-compose-now-note")?.textContent ?? ""',
       );
       assert.ok(
-        composerState.hint.includes("not supported"),
-        `composer hint must explain unavailability: ${composerState.hint}`,
+        nowNoteText.includes("only when the command it is running is done"),
+        `unexpected 'now' caveat: ${nowNoteText}`,
+      );
+      await cdp.eval(`(() => {
+        const inp = document.getElementById("drawer-compose-input");
+        inp.value = "Ping from E2E";
+        inp.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await cdp.click("#drawer-compose-send");
+      await cdp.waitFor(
+        'document.querySelectorAll("#drawer-sent-list .drawer-sent-row").length >= 1 && (document.getElementById("drawer-sent-list")?.textContent ?? "").includes("Delivered")',
+      );
+      await cdp.waitFor(
+        '(document.getElementById("drawer-sent-list")?.textContent ?? "").includes("Received and looking at it now.")',
+      );
+      const afterSend = await cdp.eval<{ turnChecked: boolean; value: string }>(
+        `({ turnChecked: Boolean(document.getElementById("drawer-compose-turn")?.checked), value: document.getElementById("drawer-compose-input")?.value ?? "" })`,
+      );
+      assert.equal(
+        afterSend.turnChecked,
+        true,
+        "delivery resets to 'when this turn ends' after send",
+      );
+      assert.equal(afterSend.value, "", "draft clears after successful send");
+
+      // Open @copy (marked in demo rules.show.cannot_answer) and verify pre-send warning
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+      await cdp.clickReal('#territory-graph [data-seat="copy"]');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("copy")',
+      );
+      await cdp.waitFor('!document.getElementById("drawer-compose-warn").hidden');
+      const warnText = await cdp.eval<string>(
+        'document.getElementById("drawer-compose-warn")?.textContent ?? ""',
+      );
+      assert.ok(warnText.includes("cannot reply to you"), `unexpected warning: ${warnText}`);
+
+      // Open remote @api, send, and verify log.follow rejected flips the row to Not delivered
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+      await cdp.clickReal('#territory-graph [data-seat="api"]');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("api")',
+      );
+      await cdp.eval(`(() => {
+        const inp = document.getElementById("drawer-compose-input");
+        inp.value = "Check remote rejection";
+        inp.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await cdp.click("#drawer-compose-send");
+      await cdp.waitFor(
+        'Boolean(document.querySelector("#drawer-sent-list .drawer-sent-row.is-rejected"))',
+      );
+      const rejText = await cdp.eval<string>(
+        'document.querySelector("#drawer-sent-list .drawer-sent-row.is-rejected")?.textContent ?? ""',
+      );
+      assert.ok(
+        rejText.includes('The batolin on "alice-desktop" does not accept messages'),
+        `expected device-named rejection row, got: ${rejText}`,
+      );
+
+      // Re-open @ui for transcript assertions below
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+      await cdp.clickReal('#territory-graph [data-seat="ui"]');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("ui")',
       );
       await cdp.click("#drawer-tab-transcript");
       await cdp.waitFor('!document.getElementById("drawer-transcript-pane").hidden');
@@ -1521,6 +1608,46 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         [],
         `Console/CSP errors: ${cdp.consoleErrors.join("; ")}`,
       );
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  // Fails if app.js does not tell the note that another line is shown: it would come, or stay with
+  // the line before's words, up to a minute late (#702); or if the page's head lies over it.
+  it("a line whose wake-ups are used up says so at its top, another one does not", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.getElementById("line-select")?.options.length > 0',
+      );
+      const show = (line: string) =>
+        cdp.eval(`(() => {
+          const sel = document.getElementById("line-select");
+          sel.value = ${JSON.stringify(line)};
+          sel.dispatchEvent(new Event("change", { bubbles: true }));
+        })()`);
+      const note = 'document.getElementById("wakes-note")';
+      await show("my-fleet");
+      await cdp.waitFor("document.querySelector('#territory-graph [data-seat=\"ui\"]') !== null");
+      assert.equal(await cdp.eval<boolean>(`${note}.hidden`), true);
+      await show("solo-desk");
+      await cdp.waitFor(`!${note}.hidden`);
+      assert.match(
+        await cdp.eval<string>(`${note}.textContent`),
+        /^No wake-ups left on this line for this computer: all 1000 .* Limit: line_day in/,
+      );
+      const onTop = await cdp.eval<boolean>(`(() => {
+        const r = ${note}.getBoundingClientRect();
+        const at = (x, y) => document.elementFromPoint(x, y)?.closest("#wakes-note") !== null;
+        return [r.left + 8, (r.left + r.right) / 2, r.right - 8].every(
+          (x) => at(x, r.top + 3) && at(x, r.bottom - 3),
+        );
+      })()`);
+      assert.equal(onTop, true, "nothing lies over it");
+      await show("my-fleet");
+      await cdp.waitFor(`${note}.hidden`);
+      assert.deepEqual(cdp.pageErrors, []);
     } finally {
       await closePage(cdp, targetId);
     }

@@ -8,10 +8,13 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, it, type TestContext } from "node:test";
+import type { MessageFields } from "@fluxvita/batolin-protocol/message.ts";
+import type { SentResult } from "../src/cli/commands/send.ts";
 import type { RemoteAccount } from "../src/cloud/account-link.ts";
 import type { SeatNow } from "../src/local/accounts.ts";
 import type { AccountStatus } from "../src/local/admin.ts";
 import type { SeatSignals } from "../src/local/signals.ts";
+import type { RunEvent } from "../src/local/store/store.ts";
 import { quoted as quotedOnTheCommandLine } from "../src/names.ts";
 import { uiAssets } from "../src/ui/assets.ts";
 import {
@@ -23,12 +26,30 @@ import {
 } from "../src/ui/page/boot.js";
 import {
   accountEnvPayload,
+  buildPersonPublishParams,
+  CANNOT_ANSWER_WARNING,
+  DELIVER_NOW_NOTE,
+  extractHandedLogRecord,
+  extractRejectedLogRecord,
+  formatDeliveryLimitNotice,
+  formatForeignSeatNote,
+  formatPersonPublishError,
+  formatRejectedReason,
   handleBoardEnded,
   hasVersionChanged,
+  isSendingUnavailableError,
+  PERMISSION_WAIT_NOTE,
+  parseCannotAnswer,
+  parseMsgSentResult,
   parseSeatEnterResult,
   parseUiInfo,
+  RELAYED_SENT_MESSAGE,
+  RELAYED_TAKEN_MESSAGE,
+  RELAYED_WAITING_MESSAGE,
+  rememberSeatDeviceName,
+  SENDING_UNAVAILABLE_MESSAGE,
 } from "../src/ui/page/capabilities.js";
-import { renderRelations } from "../src/ui/page/collab.js";
+import { renderRelations, renderThread } from "../src/ui/page/collab.js";
 import { renderConstellationCosmos } from "../src/ui/page/constellation.js";
 import { normalizeTranscript, resumeTranscript } from "../src/ui/page/graph.js";
 import {
@@ -40,7 +61,7 @@ import {
   submitHubAccept,
   submitProposalDecision,
 } from "../src/ui/page/inbox-sheet.js";
-import { evictRemovedSeat, reconcileStatusObjects } from "../src/ui/page/model.js";
+import { evictRemovedSeat, latestOnly, reconcileStatusObjects } from "../src/ui/page/model.js";
 import {
   evaluateLiveNudges,
   HISTORICAL_NUDGE_GRACE_MS,
@@ -106,6 +127,7 @@ const EXPECTED_PAGE_SCRIPTS = [
   "threads.js",
   "timeline-rail.js",
   "triage-dock.js",
+  "wakes.js",
 ];
 
 describe("visible", () => {
@@ -272,7 +294,7 @@ describe("the page's scripts and assets", () => {
   // Fails if a page script uses any way of turning a string into HTML or code: innerHTML,
   // outerHTML, insertAdjacentHTML, document.write, eval, new Function, string timers,
   // DOMParser, createContextualFragment, srcdoc, or a localStorage/cookie credential.
-  it("no string becomes HTML or code, and no unlisted msg.publish or attach command construction", () => {
+  it("no string becomes HTML or code, and msg.publish lives strictly in the seat drawer", () => {
     const forbidden = [
       /\binnerHTML\b/,
       /\bouterHTML\b/,
@@ -287,7 +309,6 @@ describe("the page's scripts and assets", () => {
       /\blocalStorage\b/,
       /\bdocument\.cookie\b/,
       /\bserviceWorker\.register\b/,
-      /\bmsg\.publish\b/,
       /\bbatolin attach\b/,
       /\bopenArtifactPreview\b/,
     ];
@@ -296,6 +317,9 @@ describe("the page's scripts and assets", () => {
     for (const f of files) {
       const text = readFileSync(new URL(f, PAGE), "utf8");
       for (const re of forbidden) assert.ok(!re.test(text), `${f}: ${re}`);
+      if (f !== "seat-drawer.js" && f !== "capabilities.js") {
+        assert.ok(!/\bmsg\.publish\b/.test(text), `${f}: unexpected msg.publish reference`);
+      }
     }
   });
 
@@ -2760,7 +2784,8 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       await flush();
 
       assert.equal(dom.el("drawer-result-sec").hidden, true);
-      assert.equal(dom.el("drawer-compose-input").disabled, true);
+      assert.equal(dom.el("drawer-compose-input").disabled, false);
+      assert.equal(dom.el("drawer-compose-now").checked, false);
       assert.equal(dom.el("drawer-compose-send").disabled, true);
 
       const list = dom.el("drawer-tx-list");
@@ -7560,6 +7585,1340 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         ]);
         assert.equal(lineObjects.has("zombie"), false);
         assert.equal(lineObjects.get("orch")?.["state"], "working");
+      } finally {
+        dom.restore();
+      }
+    });
+  });
+
+  describe("0042 person sender in seat drawer (#534)", () => {
+    const DRAWER_IDS = [
+      "seat-drawer",
+      "drawer-backdrop",
+      "drawer-host-ic",
+      "drawer-seat-name",
+      "drawer-seat-state",
+      "drawer-seat-sub",
+      "drawer-actions",
+      "drawer-question-sec",
+      "drawer-health-sec",
+      "drawer-bg-sec",
+      "drawer-steps-sec",
+      "drawer-steps",
+      "drawer-result-sec",
+      "drawer-detail",
+      "drawer-ephemeral-sec",
+      "drawer-queue",
+      "drawer-queue-cnt",
+      "drawer-tab-overview",
+      "drawer-tab-transcript",
+      "drawer-overview-pane",
+      "drawer-transcript-pane",
+      "drawer-tx-list",
+      "drawer-tx-notice",
+      "drawer-tx-badge",
+      "drawer-tx-scope",
+      "drawer-compose-input",
+      "drawer-compose-send",
+      "drawer-compose-attach",
+      "drawer-compose-turn",
+      "drawer-compose-now",
+      "drawer-compose-now-note",
+      "drawer-compose-perm-note",
+      "drawer-compose-warn",
+      "drawer-compose-hint",
+      "drawer-sent-list",
+    ];
+
+    it("helpers match real protocol MessageFields/RunEvent, quote names like src/names.ts, and format refusals/limits as sentences", () => {
+      const turnParams: Omit<MessageFields, "reply_to" | "refs"> = buildPersonPublishParams({
+        seat: "dev",
+        body: "check logs",
+        deliverNow: false,
+      });
+      assert.deepEqual(turnParams, {
+        subject: "seat.dev",
+        body: "check logs",
+        deliver: "turn",
+      });
+
+      const nowParams: Omit<MessageFields, "reply_to" | "refs"> = buildPersonPublishParams({
+        seat: "dev",
+        body: "urgent check",
+        deliverNow: true,
+      });
+      assert.deepEqual(nowParams, {
+        subject: "seat.dev",
+        body: "urgent check",
+        deliver: "now",
+        urgent: true,
+      });
+
+      const cannot = parseCannotAnswer({ cannot_answer: ["qa", 42, ""] });
+      assert.deepEqual(cannot !== null ? [...cannot] : [], ["qa"]);
+      assert.equal(parseCannotAnswer({ rules: {} }), null);
+
+      for (const f of EXPECTED_PAGE_SCRIPTS) {
+        const src = readFileSync(new URL(f, PAGE), "utf8");
+        assert.equal(/\/[gimsuy]*v\b/.test(src), false, `${f} must not use regex v flag`);
+      }
+      const foreign = formatForeignSeatNote('bob"evil');
+      assert.equal(
+        foreign,
+        `This is ${quotedOnTheCommandLine('bob"evil')}'s seat. You can write only to your own.`,
+      );
+      assert.equal(foreign.includes("§"), false);
+
+      const rejEvent: RunEvent = {
+        type: "rejected",
+        line: "my-fleet",
+        seat: "api",
+        message_id: "01JF123",
+        reason: "the relay refused it: unsupported_target",
+        ts: "2026-12-25T07:00:00Z",
+      };
+      const rej = extractRejectedLogRecord(rejEvent as unknown as Record<string, unknown>);
+      assert.ok(rej !== null);
+      assert.equal(rej.messageId, "01JF123");
+      const unsup = formatRejectedReason(rej.reason, { deviceName: "laptop-2" });
+      assert.equal(
+        unsup,
+        'The batolin on "laptop-2" does not accept messages from a person yet; upgrade it there.',
+      );
+      assert.ok(formatRejectedReason("expired").includes("expired"));
+      assert.ok(formatRejectedReason("not_sent").includes("dropped before it reached the hub"));
+      assert.ok(formatRejectedReason("queue_full").includes("queue was full"));
+      assert.ok(formatRejectedReason("not_allowed").includes("did not allow"));
+      assert.ok(formatRejectedReason("left_line").includes("left the shared line"));
+
+      const handedEvent: RunEvent = {
+        type: "handed",
+        line: "my-fleet",
+        seat: "dev",
+        message_id: "01JF123",
+        ts: "2026-12-25T07:00:05Z",
+      };
+      const handed = extractHandedLogRecord(handedEvent as unknown as Record<string, unknown>);
+      assert.equal(handed?.messageId, "01JF123");
+
+      assert.equal(isSendingUnavailableError({ code: "not_listed" }), true);
+      assert.equal(
+        isSendingUnavailableError({
+          code: "not_allowed",
+          message: "a caller of kind x cannot publish",
+        }),
+        false,
+      );
+      assert.equal(formatPersonPublishError({ code: "not_listed" }), SENDING_UNAVAILABLE_MESSAGE);
+      assert.ok(
+        formatPersonPublishError({ code: "unreachable" }).includes(
+          "may have been sent all the same",
+        ),
+      );
+
+      // Exact records written by messages.ts relayOutcome & rules drop (branch on type before reason)
+      const notSentLine = extractRejectedLogRecord({
+        ts: "2026-12-25T07:03:00Z",
+        type: "not_sent",
+        line: "my-fleet",
+        subject: "seat.api",
+        message_id: "01JFNS1",
+        from: { kind: "person", user: "alice" },
+        reason: "left_line",
+      });
+      assert.equal(notSentLine?.type, "not_sent");
+      assert.ok(
+        formatRejectedReason(notSentLine?.reason ?? "", { type: notSentLine?.type }).includes(
+          "left the shared line",
+        ),
+      );
+
+      const notSentCloud = extractRejectedLogRecord({
+        ts: "2026-12-25T07:03:01Z",
+        type: "not_sent",
+        line: "my-fleet",
+        subject: "seat.api",
+        message_id: "01JFNS2",
+        from: { kind: "person", user: "alice" },
+        reason: "left_cloud",
+      });
+      assert.equal(notSentCloud?.type, "not_sent");
+      assert.ok(
+        formatRejectedReason(notSentCloud?.reason ?? "", { type: notSentCloud?.type }).includes(
+          "left the cloud",
+        ),
+      );
+
+      const expiredRec = extractRejectedLogRecord({
+        ts: "2026-12-25T07:03:02Z",
+        type: "expired",
+        line: "my-fleet",
+        subject: "seat.api",
+        message_id: "01JFEXP1",
+        from: { kind: "person", user: "alice" },
+        reason: "not sent to the relay within the line's retention",
+      });
+      assert.equal(expiredRec?.type, "expired");
+      assert.equal(
+        formatRejectedReason(expiredRec?.reason ?? "", { type: "expired" }),
+        "The message expired before it could be sent to the hub.",
+      );
+      assert.equal(
+        formatRejectedReason("unregistered", { type: "expired" }),
+        "The seat was removed before it got the message.",
+      );
+      assert.equal(
+        formatRejectedReason("other_reason", { type: "expired" }),
+        "The message expired before it was delivered.",
+      );
+      assert.ok(formatRejectedReason("not_sent").includes("dropped before it reached the hub"));
+      assert.ok(formatRejectedReason("expired").includes("expired"));
+
+      // Rules drop from the seat's computer names that computer (quoted) and does not blame the hub
+      const rulesDropped = formatRejectedReason(
+        "the rules no longer allow this seat to receive it",
+        { deviceName: 'laptop"2' },
+      );
+      assert.equal(
+        rulesDropped,
+        `The rules on ${quoted('laptop"2')} no longer allow this seat to receive it.`,
+      );
+      assert.equal(rulesDropped.includes("hub"), false);
+      assert.equal(
+        formatRejectedReason("the rules no longer allow this seat to receive it"),
+        "The rules on that computer no longer allow this seat to receive it.",
+      );
+
+      // Unknown reason preserves sanitized text via visible()
+      const unknownReason = formatRejectedReason("weird_code\u202eREV");
+      assert.ok(unknownReason.includes("weird_code⟨U+202E⟩REV"));
+
+      // Multi-seat refusal names the seat
+      assert.equal(
+        formatRejectedReason("queue_full", { seat: "api" }),
+        "For @api: The recipient's message queue was full.",
+      );
+
+      assert.ok(
+        formatDeliveryLimitNotice({
+          seat: "dev",
+          deliveries: [{ seat: "dev", mode: "passive", limited_by: "person_seat_hour" }],
+        })?.includes("within the hour"),
+      );
+      const localNow = new Date(2026, 11, 25, 14, 0, 0).getTime();
+      const sameDayReset = new Date(2026, 11, 25, 18, 5, 0);
+      const sameDayText = formatDeliveryLimitNotice({
+        seat: "dev",
+        deliveries: [{ seat: "dev", mode: "passive", limited_by: "line_day" }],
+        nearLimit: { limit: "line_day", resets_at: sameDayReset.toISOString() },
+        now: localNow,
+      });
+      assert.ok(
+        sameDayText?.includes("at 18:05.") && !sameDayText.includes("tomorrow"),
+        `expected local same-day HH:MM in ${sameDayText}`,
+      );
+      assert.equal(sameDayText?.includes("2026-12-25T"), false);
+
+      const nextDayReset = new Date(2026, 11, 26, 9, 7, 0);
+      const nextDayText = formatDeliveryLimitNotice({
+        seat: "dev",
+        deliveries: [{ seat: "dev", mode: "passive", limited_by: "line_day" }],
+        nearLimit: { limit: "line_day", resets_at: nextDayReset.toISOString() },
+        now: localNow,
+      });
+      assert.ok(
+        nextDayText?.includes("at tomorrow 09:07."),
+        `expected tomorrow HH:MM in ${nextDayText}`,
+      );
+      assert.equal(nextDayText?.includes("2026-12-26T"), false);
+      assert.equal(
+        formatDeliveryLimitNotice({
+          seat: "dev",
+          deliveries: [{ seat: "dev", mode: "passive", limited_by: "line_day" }],
+          nearLimit: { limit: "line_day", resets_at: "not-a-date" },
+          now: localNow,
+        })?.includes("comes back"),
+        false,
+      );
+    });
+
+    it("handles replies, handed->Delivered, relayed wording, per-seat drafts, cross-seat send race, limited_by, permission caveat, foreign seats, and not_listed", async () => {
+      const dom = installFakeDom(DRAWER_IDS);
+      try {
+        const sentCalls: Array<{
+          op: string;
+          params: Record<string, unknown>;
+          line: string | null;
+        }> = [];
+        const receipts: Array<{ msg: string; isError: boolean }> = [];
+        const pendingBox: { resolve?: (v: unknown) => void } = {};
+        let deferPublish = false;
+        let publishReply:
+          | { ok: true; result: SentResult }
+          | { ok: false; status: number; error: { code: string; message?: string } } = {
+          ok: true,
+          result: {
+            id: "01JFMSG1",
+            duplicate: false,
+            deliveries: [{ seat: "dev", mode: "turn" }],
+            relayed: false,
+          },
+        };
+        const objects = new Map<string, Record<string, unknown>>([
+          [
+            "dev",
+            {
+              seat: "dev",
+              state: "blocked",
+              host: "claude-code",
+              user: "alice",
+              attention: { kind: "permission", since: "2026-12-25T07:00:00Z" },
+            },
+          ],
+          ["qa", { seat: "qa", state: "idle", host: "dsh", user: "alice" }],
+          [
+            "api",
+            {
+              seat: "api",
+              state: "idle",
+              host: "codex",
+              user: "alice",
+              device_name: "laptop",
+            },
+          ],
+          ["bob-seat", { seat: "bob-seat", state: "working", host: "claude-code", user: "bob" }],
+        ]);
+        const messages = new Map<string, Record<string, unknown>>();
+        const handedMessages = new Map<
+          string,
+          { messageId: string; line: string; seat: string | null; ts: string }
+        >();
+        const rejectedMessages = new Map<
+          string,
+          { messageId: string; line: string; seat: string | null; reason: string; ts: string }
+        >();
+        const page: Record<string, unknown> = {
+          connected: true,
+          line: "my-fleet",
+          localDevice: "mac",
+          me: "alice",
+          capabilities: parseUiInfo({ api: 1, version: "0.3.0", presence: [] }),
+          status: { objects },
+          messages,
+          allLines: new Map(),
+          cannotAnswerByLine: new Map<string, Set<string>>(),
+          rejectedMessages,
+          handedMessages,
+          sendingUnavailableReason: null,
+          queueSeat: null,
+          queueLine: null,
+          queueTickets: latestOnly(),
+          drawerTab: "overview",
+          transcriptId: null,
+          transcriptSeat: null,
+          transcriptEntries: [],
+          transcriptError: null,
+          transcriptFilter: "chat",
+          nextId: 1,
+          triageOpen: false,
+        };
+        const drawerCtrl = createSeatDrawerController({
+          page,
+          el: dom.el as never,
+          ask: (async (
+            op: string,
+            params: Record<string, unknown> = {},
+            line: string | null = null,
+          ) => {
+            sentCalls.push({ op, params, line });
+            if (op === "rules.show") {
+              return { ok: true, result: { line: "my-fleet", cannot_answer: ["qa"] } };
+            }
+            if (op === "msg.publish") {
+              if (deferPublish) {
+                return await new Promise((resolve) => {
+                  pendingBox.resolve = resolve;
+                });
+              }
+              return publishReply;
+            }
+            return { ok: true, result: [] };
+          }) as never,
+          sendWs: () => false,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          closeMenus: () => {},
+          copyText: () => {},
+          showReceipt: (msg, isError = false) => {
+            receipts.push({ msg, isError });
+          },
+          recordHistory: () => {},
+          draw: () => {},
+        });
+
+        const flush = () => new Promise((r) => setTimeout(r, 0));
+        const sentText = () =>
+          dom
+            .findAll(dom.el("drawer-sent-list"), () => true)
+            .map((n: { textContent: string }) => n.textContent)
+            .join(" ");
+
+        // 1. Default turn delivery, permission-wait caveat, Now caveat, and reply + handed->Delivered
+        drawerCtrl.openSeatDrawer("dev");
+        await flush();
+        assert.equal(dom.el("drawer-compose-input").disabled, false);
+        assert.equal(dom.el("drawer-compose-turn").checked, true);
+        assert.equal(dom.el("drawer-compose-now").checked, false);
+        assert.equal(dom.el("drawer-compose-perm-note").hidden, false);
+        assert.equal(dom.el("drawer-compose-perm-note").textContent, PERMISSION_WAIT_NOTE);
+
+        drawerCtrl.setComposeDraft("stop after tests");
+        drawerCtrl.setComposeDeliverNow(true);
+        assert.equal(dom.el("drawer-compose-now-note").textContent, DELIVER_NOW_NOTE);
+        assert.equal(await drawerCtrl.sendSeatMessage(), true);
+        assert.equal(dom.el("drawer-compose-turn").checked, true);
+        assert.equal(dom.el("drawer-compose-input").value, "");
+
+        // Handed flips Queued -> Delivered (never "read")
+        applyLogRecord(
+          {
+            type: "handed",
+            line: "my-fleet",
+            seat: "dev",
+            message_id: "01JFMSG1",
+            ts: "2026-12-25T07:01:00Z",
+          },
+          "my-fleet",
+          true,
+          {
+            currentLine: "my-fleet",
+            queueSeat: "dev",
+            addLogRow: () => {},
+            queueMsgFetch: () => {},
+            onHanded: (ev) => {
+              handedMessages.set(ev.messageId, ev);
+              drawerCtrl.syncComposer();
+            },
+            onLineChange: () => {},
+            refreshQueue: () => {},
+          },
+        );
+        assert.ok(sentText().includes("Delivered"));
+        assert.equal(sentText().toLowerCase().includes("read"), false);
+
+        // Reply on person.local appears directly under the sent message
+        messages.set("01JFREPLY1", {
+          id: "01JFREPLY1",
+          line: "my-fleet",
+          ts: "2026-12-25T07:01:30Z",
+          subject: "person.local",
+          reply_to: "01JFMSG1",
+          from: { kind: "seat", name: "dev", instance: "1.1" },
+          body: "Done checking logs.",
+        });
+        drawerCtrl.syncComposer();
+        assert.ok(sentText().includes("Done checking logs."));
+        assert.ok(sentText().includes("Answered"));
+
+        // 2. Per-seat drafts survive switching seats + in-flight send clears ONLY the sent seat
+        drawerCtrl.openSeatDrawer("qa");
+        await flush();
+        assert.equal(dom.el("drawer-compose-warn").hidden, false);
+        assert.equal(dom.el("drawer-compose-warn").textContent, CANNOT_ANSWER_WARNING);
+        drawerCtrl.setComposeDraft("qa half draft");
+
+        drawerCtrl.openSeatDrawer("dev");
+        await flush();
+        assert.equal(dom.el("drawer-compose-input").value, "");
+        drawerCtrl.setComposeDraft("dev in-flight");
+        deferPublish = true;
+        const sendProm = drawerCtrl.sendSeatMessage();
+        drawerCtrl.openSeatDrawer("qa");
+        await flush();
+        assert.equal(dom.el("drawer-compose-input").value, "qa half draft");
+        deferPublish = false;
+        pendingBox.resolve?.({
+          ok: true,
+          result: {
+            id: "01JFMSG2",
+            duplicate: false,
+            deliveries: [{ seat: "dev", mode: "passive", limited_by: "seat_hour" }],
+            relayed: false,
+          },
+        });
+        await sendProm;
+        assert.equal(dom.el("drawer-compose-input").value, "qa half draft");
+        drawerCtrl.openSeatDrawer("dev");
+        await flush();
+        assert.equal(dom.el("drawer-compose-input").value, "");
+        assert.ok(
+          sentText().includes("cannot wake this seat now"),
+          `expected limited_by notice in ${sentText()}`,
+        );
+
+        // 3. Foreign seat keeps composer disabled with quoted owner name & no section numbers
+        drawerCtrl.openSeatDrawer("bob-seat");
+        await flush();
+        assert.equal(dom.el("drawer-compose-input").disabled, true);
+        assert.equal(
+          dom.el("drawer-compose-hint").textContent,
+          `This is ${quoted("bob")}'s seat. You can write only to your own.`,
+        );
+
+        // 4. Remote seat shows non-stale hub sentence then rejected naming device
+        publishReply = {
+          ok: true,
+          result: { id: "01JFREMOTE", duplicate: false, deliveries: [], relayed: true },
+        };
+        drawerCtrl.openSeatDrawer("api");
+        await flush();
+        drawerCtrl.setComposeDraft("status please");
+        assert.equal(await drawerCtrl.sendSeatMessage(), true);
+        assert.ok(sentText().includes(RELAYED_SENT_MESSAGE));
+
+        applyLogRecord(
+          {
+            type: "rejected",
+            line: "my-fleet",
+            seat: "api",
+            message_id: "01JFREMOTE",
+            reason: "the relay refused it: unsupported_target",
+            ts: "2026-12-25T07:02:00Z",
+          },
+          "my-fleet",
+          true,
+          {
+            currentLine: "my-fleet",
+            queueSeat: "api",
+            addLogRow: () => {},
+            queueMsgFetch: () => {},
+            onRejected: (rej) => {
+              rejectedMessages.set(rej.messageId, rej);
+              drawerCtrl.syncComposer();
+            },
+            onLineChange: () => {},
+            refreshQueue: () => {},
+          },
+        );
+        assert.ok(sentText().includes('The batolin on "laptop" does not accept messages'));
+
+        // 5. not_listed turns composer into unavailable state
+        publishReply = { ok: false, status: 403, error: { code: "not_listed" } };
+        drawerCtrl.openSeatDrawer("dev");
+        await flush();
+        drawerCtrl.setComposeDraft("hello");
+        assert.equal(await drawerCtrl.sendSeatMessage(), false);
+        assert.equal(dom.el("drawer-compose-input").disabled, true);
+        assert.equal(dom.el("drawer-compose-hint").textContent, SENDING_UNAVAILABLE_MESSAGE);
+        assert.ok(receipts.some((r) => r.isError && r.msg === SENDING_UNAVAILABLE_MESSAGE));
+
+        // 6. Reload history: remote seat uses hub sentence, local seat without handed shows no state
+        // (never "Queued"), and both local and remote seats flip to "Answered" once a reply exists.
+        const reloadedMessages = new Map<string, Record<string, unknown>>([
+          [
+            "01JFHIST_LOCAL",
+            {
+              id: "01JFHIST_LOCAL",
+              line: "my-fleet",
+              ts: "2026-12-25T06:00:00Z",
+              subject: "seat.dev",
+              from: { kind: "person", name: "alice" },
+              body: "local history note",
+            },
+          ],
+          [
+            "01JFHIST_REMOTE",
+            {
+              id: "01JFHIST_REMOTE",
+              line: "my-fleet",
+              ts: "2026-12-25T06:01:00Z",
+              subject: "seat.api",
+              from: { kind: "person", name: "alice" },
+              body: "remote history note",
+            },
+          ],
+        ]);
+        const reloadedPage: Record<string, unknown> = {
+          ...page,
+          sendingUnavailableReason: null,
+          messages: reloadedMessages,
+          handedMessages: new Map(),
+          rejectedMessages: new Map(),
+          queueSeat: null,
+          queueLine: null,
+        };
+        const reloadedCtrl = createSeatDrawerController({
+          page: reloadedPage,
+          el: dom.el as never,
+          ask: (async () => ({ ok: true, result: [] })) as never,
+          sendWs: () => false,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          closeMenus: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          recordHistory: () => {},
+          draw: () => {},
+        });
+        reloadedCtrl.openSeatDrawer("dev");
+        await flush();
+        assert.ok(sentText().includes("local history note"));
+        assert.equal(sentText().includes("Queued"), false);
+        assert.equal(
+          dom.findAll(dom.el("drawer-sent-list"), (n) => n.className.includes("drawer-sent-meta"))
+            .length,
+          0,
+        );
+
+        reloadedCtrl.openSeatDrawer("api");
+        await flush();
+        assert.ok(sentText().includes("remote history note"));
+        assert.ok(sentText().includes(RELAYED_SENT_MESSAGE));
+        assert.equal(sentText().includes("Queued"), false);
+
+        reloadedMessages.set("01JFHIST_LOCAL_REP", {
+          id: "01JFHIST_LOCAL_REP",
+          line: "my-fleet",
+          ts: "2026-12-25T06:02:00Z",
+          subject: "person.local",
+          reply_to: "01JFHIST_LOCAL",
+          from: { kind: "seat", name: "dev", instance: "1.1" },
+          body: "local reply",
+        });
+        reloadedMessages.set("01JFHIST_REMOTE_REP", {
+          id: "01JFHIST_REMOTE_REP",
+          line: "my-fleet",
+          ts: "2026-12-25T06:03:00Z",
+          subject: "person.local",
+          reply_to: "01JFHIST_REMOTE",
+          from: { kind: "seat", name: "api", instance: "1.1" },
+          body: "remote reply",
+        });
+        reloadedCtrl.syncComposer();
+        assert.ok(sentText().includes("Answered"));
+        assert.ok(sentText().includes("remote reply"));
+        assert.equal(sentText().includes(RELAYED_SENT_MESSAGE), false);
+
+        reloadedCtrl.openSeatDrawer("dev");
+        await flush();
+        assert.ok(sentText().includes("Answered"));
+        assert.ok(sentText().includes("local reply"));
+
+        // 7. msg.sent progression: waiting -> taken, refused, and composer hint cleared on update
+        let sentPollPhase: "waiting" | "taken" | "refused" | "unknown" = "waiting";
+        const sentCtrl = createSeatDrawerController({
+          page: {
+            ...page,
+            sendingUnavailableReason: null,
+            messages: new Map(),
+            handedMessages: new Map(),
+            rejectedMessages: new Map(),
+            queueSeat: null,
+            queueLine: null,
+          },
+          el: dom.el as never,
+          ask: (async (op: string) => {
+            if (op === "rules.show") return { ok: true, result: { line: "my-fleet" } };
+            if (op === "msg.publish") {
+              return {
+                ok: true,
+                result: { id: "01JFSENT1", duplicate: false, deliveries: [], relayed: true },
+              };
+            }
+            if (op === "msg.sent") {
+              if (sentPollPhase === "waiting") {
+                sentPollPhase = "taken";
+                return { ok: true, result: { state: "waiting", connected: true } };
+              }
+              if (sentPollPhase === "taken") return { ok: true, result: { state: "taken" } };
+              if (sentPollPhase === "refused") {
+                return {
+                  ok: true,
+                  result: { state: "refused", reason: "the relay refused it: unsupported_target" },
+                };
+              }
+              return { ok: true, result: { state: "unknown" } };
+            }
+            return { ok: true, result: [] };
+          }) as never,
+          sendWs: () => false,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          closeMenus: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          recordHistory: () => {},
+          draw: () => {},
+          sentPollMs: 5,
+        });
+        assert.deepEqual(parseMsgSentResult({ state: "waiting", connected: true }), {
+          state: "waiting",
+          connected: true,
+        });
+        assert.deepEqual(parseMsgSentResult({ state: "taken" }), { state: "taken" });
+        assert.deepEqual(parseMsgSentResult({ state: "refused", reason: "expired" }), {
+          state: "refused",
+          reason: "expired",
+        });
+        assert.deepEqual(parseMsgSentResult({ state: "unknown" }), { state: "unknown" });
+        assert.equal(parseMsgSentResult([]), null);
+
+        sentCtrl.openSeatDrawer("api");
+        await flush();
+        sentCtrl.setComposeDraft("ping remote");
+        assert.equal(await sentCtrl.sendSeatMessage(), true);
+        await new Promise((r) => setTimeout(r, 30));
+        assert.ok(
+          sentText().includes(RELAYED_TAKEN_MESSAGE),
+          `expected msg.sent taken text in ${sentText()}`,
+        );
+        assert.equal(
+          dom.el("drawer-compose-hint").textContent,
+          "",
+          "composer hint must clear once row advances to taken",
+        );
+        assert.equal(sentText().includes(RELAYED_WAITING_MESSAGE), false);
+        sentCtrl.closeDrawer();
+
+        // limited_by notice is shown once in the row and not repeated in composer hint
+        const limCtrl = createSeatDrawerController({
+          page: {
+            ...page,
+            sendingUnavailableReason: null,
+            messages: new Map(),
+            handedMessages: new Map(),
+            rejectedMessages: new Map(),
+            queueSeat: null,
+            queueLine: null,
+          },
+          el: dom.el as never,
+          ask: (async (op: string) => {
+            if (op === "rules.show") return { ok: true, result: { line: "my-fleet" } };
+            if (op === "msg.publish") {
+              return {
+                ok: true,
+                result: {
+                  id: "01JFLIM1",
+                  duplicate: false,
+                  deliveries: [{ seat: "dev", mode: "passive", limited_by: "seat_hour" }],
+                  relayed: false,
+                },
+              };
+            }
+            return { ok: true, result: [] };
+          }) as never,
+          sendWs: () => false,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          closeMenus: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          recordHistory: () => {},
+          draw: () => {},
+        });
+        limCtrl.openSeatDrawer("dev");
+        await flush();
+        limCtrl.setComposeDraft("hello limit");
+        assert.equal(await limCtrl.sendSeatMessage(), true);
+        assert.ok(sentText().includes("cannot wake this seat now"));
+        assert.equal(dom.el("drawer-compose-hint").textContent, "");
+
+        // Refused via msg.sent also updates row and keeps composer hint clean
+        sentPollPhase = "refused";
+        const refRejected = new Map<
+          string,
+          {
+            type?: "rejected" | "not_sent" | "expired";
+            messageId: string;
+            line: string;
+            seat: string | null;
+            reason: string;
+            ts: string;
+          }
+        >();
+        const refCtrl = createSeatDrawerController({
+          page: {
+            ...page,
+            sendingUnavailableReason: null,
+            messages: new Map([
+              [
+                "01JFREF1",
+                {
+                  id: "01JFREF1",
+                  line: "my-fleet",
+                  ts: "2026-12-25T06:00:00Z",
+                  subject: "seat.api",
+                  from: { kind: "person", user: "alice" },
+                  body: "refused check",
+                },
+              ],
+            ]),
+            handedMessages: new Map(),
+            rejectedMessages: refRejected,
+            queueSeat: null,
+            queueLine: null,
+          },
+          el: dom.el as never,
+          ask: (async (op: string) => {
+            if (op === "msg.sent") {
+              return {
+                ok: true,
+                result: { state: "refused", reason: "the relay refused it: unsupported_target" },
+              };
+            }
+            return { ok: true, result: [] };
+          }) as never,
+          sendWs: () => false,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          closeMenus: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          recordHistory: () => {},
+          draw: () => {},
+        });
+        refCtrl.openSeatDrawer("api");
+        await flush();
+        assert.ok(sentText().includes('Not delivered: The batolin on "laptop" does not accept'));
+
+        // applyLogRecord propagates not_sent and expired records to the drawer row
+        applyLogRecord(
+          {
+            ts: "2026-12-25T07:04:00Z",
+            type: "expired",
+            line: "my-fleet",
+            subject: "seat.api",
+            message_id: "01JFREF1",
+            from: { kind: "person", user: "alice" },
+            reason: "not sent to the relay within the line's retention",
+          },
+          "my-fleet",
+          true,
+          {
+            currentLine: "my-fleet",
+            queueSeat: "api",
+            addLogRow: () => {},
+            queueMsgFetch: () => {},
+            onRejected: (rej) => {
+              refRejected.set(rej.messageId, rej);
+              refCtrl.syncComposer();
+            },
+            onLineChange: () => {},
+            refreshQueue: () => {},
+          },
+        );
+        assert.ok(sentText().includes("The message expired before it could be sent to the hub."));
+
+        applyLogRecord(
+          {
+            ts: "2026-12-25T07:04:01Z",
+            type: "not_sent",
+            line: "my-fleet",
+            subject: "seat.api",
+            message_id: "01JFREF1",
+            from: { kind: "person", user: "alice" },
+            reason: "left_line",
+          },
+          "my-fleet",
+          true,
+          {
+            currentLine: "my-fleet",
+            queueSeat: "api",
+            addLogRow: () => {},
+            queueMsgFetch: () => {},
+            onRejected: (rej) => {
+              refRejected.set(rej.messageId, rej);
+              refCtrl.syncComposer();
+            },
+            onLineChange: () => {},
+            refreshQueue: () => {},
+          },
+        );
+        assert.ok(
+          sentText().includes(
+            "The message was not sent because this computer left the shared line.",
+          ),
+        );
+
+        // Remembered device_name survives transient hub disconnect (missing obj or remote_reason),
+        // and is forgotten once the seat moves to this computer (no device_name and no remote_reason).
+        const cacheStore: { knownDeviceNames?: Map<string, string> } = {};
+        assert.equal(
+          rememberSeatDeviceName(cacheStore, "my-fleet", "api", {
+            device_name: "laptop",
+            remote_reason: null,
+          }),
+          "laptop",
+        );
+        assert.equal(
+          rememberSeatDeviceName(cacheStore, "my-fleet", "api", {
+            state: "unknown",
+            device_name: null,
+            remote_reason: "offline",
+          }),
+          "laptop",
+        );
+        assert.equal(rememberSeatDeviceName(cacheStore, "my-fleet", "api", undefined), "laptop");
+        assert.equal(
+          rememberSeatDeviceName(cacheStore, "my-fleet", "api", {
+            seat: "api",
+            state: "idle",
+            device_name: null,
+          }),
+          null,
+        );
+        assert.equal(rememberSeatDeviceName(cacheStore, "my-fleet", "api", undefined), null);
+
+        // Full drawer scenario: seat moves from "laptop" to this computer -> next send is local
+        // ("Queued", never "Sent on to the other computer") and refusals no longer blame "laptop".
+        const moveObjects = new Map<string, Record<string, unknown>>([
+          [
+            "api",
+            {
+              seat: "api",
+              state: "idle",
+              host: "codex",
+              user: "alice",
+              device_name: "laptop",
+              remote_reason: null,
+            },
+          ],
+        ]);
+        const moveRejected = new Map<
+          string,
+          {
+            type?: "rejected" | "not_sent" | "expired";
+            messageId: string;
+            line: string;
+            seat: string | null;
+            reason: string;
+            ts: string;
+          }
+        >();
+        let moveRelayed = true;
+        let movePublishSeq = 0;
+        const moveCtrl = createSeatDrawerController({
+          page: {
+            ...page,
+            status: { objects: moveObjects },
+            knownDeviceNames: new Map(),
+            sendingUnavailableReason: null,
+            messages: new Map(),
+            handedMessages: new Map(),
+            rejectedMessages: moveRejected,
+            queueSeat: null,
+            queueLine: null,
+          },
+          el: dom.el as never,
+          ask: (async (op: string) => {
+            if (op === "rules.show") return { ok: true, result: { line: "my-fleet" } };
+            if (op === "msg.publish") {
+              movePublishSeq += 1;
+              return {
+                ok: true,
+                result: {
+                  id: `01JFMOVE${movePublishSeq}`,
+                  duplicate: false,
+                  deliveries: moveRelayed ? [] : [{ seat: "api", mode: "turn" }],
+                  relayed: moveRelayed,
+                },
+              };
+            }
+            if (op === "msg.sent") {
+              return { ok: true, result: { state: "taken" } };
+            }
+            return { ok: true, result: [] };
+          }) as never,
+          sendWs: () => false,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          closeMenus: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          recordHistory: () => {},
+          draw: () => {},
+        });
+        moveCtrl.openSeatDrawer("api");
+        await flush();
+        moveCtrl.setComposeDraft("while on laptop");
+        assert.equal(await moveCtrl.sendSeatMessage(), true);
+        await flush();
+        assert.ok(sentText().includes(RELAYED_TAKEN_MESSAGE));
+
+        // Now "api" moves to this computer (device_name: null, no remote_reason)
+        moveObjects.set("api", {
+          seat: "api",
+          state: "idle",
+          host: "codex",
+          user: "alice",
+          device_name: null,
+        });
+        moveRelayed = false;
+        moveCtrl.openSeatDrawer("api");
+        await flush();
+        moveCtrl.setComposeDraft("now on this computer");
+        assert.equal(await moveCtrl.sendSeatMessage(), true);
+        await flush();
+        const moveRow2 = () => {
+          const row = dom.findAll(
+            dom.el("drawer-sent-list"),
+            (n) => n.attrs["data-msg-id"] === "01JFMOVE2",
+          )[0];
+          return row
+            ? dom
+                .findAll(row, () => true)
+                .map((n) => n.textContent)
+                .join(" ")
+            : "";
+        };
+        const latestRowText = moveRow2();
+        assert.ok(latestRowText.includes("Queued"), `expected local Queued in ${latestRowText}`);
+        assert.equal(latestRowText.includes(RELAYED_TAKEN_MESSAGE), false);
+        assert.equal(latestRowText.includes(RELAYED_SENT_MESSAGE), false);
+
+        moveRejected.set("01JFMOVE2", {
+          type: "rejected",
+          messageId: "01JFMOVE2",
+          line: "my-fleet",
+          seat: "api",
+          reason: "the rules no longer allow this seat to receive it",
+          ts: "2026-12-25T07:06:00Z",
+        });
+        moveCtrl.syncComposer();
+        const rejAfterMove = moveRow2();
+        assert.equal(
+          rejAfterMove.includes('"laptop"'),
+          false,
+          `moved seat must not blame laptop: ${rejAfterMove}`,
+        );
+        moveCtrl.closeDrawer();
+
+        // Threads message headers show "You" (never "You (you)") and "→ You" (never "→ lan_3aalice")
+        const thMap = new Map([
+          [
+            "t1",
+            {
+              id: "t1",
+              title: "status",
+              opener: "You",
+              openerKind: "person",
+              messages: [
+                {
+                  id: "m1",
+                  ts: "2026-12-25T07:00:00Z",
+                  subject: "seat.api",
+                  from: { kind: "person", user: "lan_3aalice" },
+                  reply_to: null,
+                  refs: [],
+                  body: "ping",
+                },
+                {
+                  id: "m2",
+                  ts: "2026-12-25T07:00:05Z",
+                  subject: "person.lan_3aalice",
+                  from: { kind: "seat", name: "api" },
+                  reply_to: "m1",
+                  refs: [],
+                  body: "pong",
+                },
+              ],
+              participants: ["You", "api"],
+              assignees: ["api"],
+              status: "quiet" as const,
+              needsReason: null,
+              explicitDone: false,
+              closedManually: false,
+              updated: "2026-12-25T07:00:05Z",
+              parent: null,
+              children: [],
+            },
+          ],
+        ]);
+        const headHost = (
+          globalThis as unknown as { document: { createElement: (t: string) => unknown } }
+        ).document.createElement("div") as { textContent: string };
+        const bodyHost = (
+          globalThis as unknown as { document: { createElement: (t: string) => unknown } }
+        ).document.createElement("ol") as { textContent: string };
+        renderThread({ head: headHost as never, body: bodyHost as never }, {
+          threads: thMap as never,
+          line: "my-fleet",
+          states: objects,
+          deliveries: new Map(),
+          rejectedMessages: new Map(),
+          rules: null,
+          localDevice: "mac",
+          me: "alice",
+          selected: "t1",
+          now: Date.parse("2026-12-25T07:01:00Z"),
+          onSelect: () => {},
+          onEnterSeat: () => {},
+          onClear: () => {},
+          onToggleClose: () => {},
+          onFocusReply: () => {},
+        } as never);
+        const threadRendered = dom
+          .findAll(bodyHost as never, () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.equal(threadRendered.includes("You (you)"), false);
+        assert.equal(threadRendered.includes("lan_3aalice"), false);
+        assert.ok(threadRendered.includes("→ You"));
+
+        // assets.ts hides the duplicate right-hand #composer-send button in Threads
+        const html = Buffer.from(uiAssets().get("")?.body ?? "").toString("utf8");
+        assert.ok(/id="composer-send"[^>]*\bhidden\b/.test(html));
+        assert.equal(RELAYED_SENT_MESSAGE, "Passed on to the hub. If it is refused, this says so.");
+
+        // 8. Reconnect (connected()) resumes msg.sent polling AND refreshes log.query expired events
+        const reconnPage: Record<string, unknown> = {
+          ...page,
+          connected: true,
+          sendingUnavailableReason: null,
+          messages: new Map([
+            [
+              "01JFLOCAL_EXP",
+              {
+                id: "01JFLOCAL_EXP",
+                line: "my-fleet",
+                ts: "2026-12-25T06:00:00Z",
+                subject: "seat.dev",
+                from: { kind: "person", user: "alice" },
+                body: "waiting on local seat",
+              },
+            ],
+          ]),
+          handedMessages: new Map(),
+          rejectedMessages: new Map(),
+          queueSeat: null,
+          queueLine: null,
+        };
+        let reconnTaken = false;
+        let restartLogEvents: Array<Record<string, unknown>> = [];
+        const reconnCtrl = createSeatDrawerController({
+          page: reconnPage,
+          el: dom.el as never,
+          ask: (async (op: string) => {
+            if (op === "rules.show") return { ok: true, result: { line: "my-fleet" } };
+            if (op === "msg.publish") {
+              return {
+                ok: true,
+                result: { id: "01JFRECONN1", duplicate: false, deliveries: [], relayed: true },
+              };
+            }
+            if (op === "msg.sent") {
+              return reconnTaken
+                ? { ok: true, result: { state: "taken" } }
+                : { ok: true, result: { state: "waiting", connected: false } };
+            }
+            if (op === "log.query") {
+              return { ok: true, result: { events: restartLogEvents, next: null } };
+            }
+            return { ok: true, result: [] };
+          }) as never,
+          sendWs: () => false,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          closeMenus: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          recordHistory: () => {},
+          draw: () => {},
+          sentPollMs: 10,
+          sentPollMaxMs: 40,
+        });
+
+        const sentListNode = dom.el("drawer-sent-list") as unknown as {
+          scrollHeight: number;
+          scrollTop: number;
+        };
+        sentListNode.scrollHeight = 320;
+        sentListNode.scrollTop = 0;
+
+        reconnCtrl.openSeatDrawer("api");
+        await flush();
+        reconnCtrl.setComposeDraft("cross hub before drop");
+        assert.equal(await reconnCtrl.sendSeatMessage(), true);
+        assert.equal(sentListNode.scrollTop, 320, "new sent entry scrolls list to bottom");
+        await flush();
+        assert.ok(sentText().includes(RELAYED_WAITING_MESSAGE));
+
+        // Connection drops while hub takes message -> stays waiting until connected() fires
+        reconnPage["connected"] = false;
+        reconnCtrl.disconnected();
+        reconnTaken = true;
+        await new Promise((r) => setTimeout(r, 25));
+        assert.ok(sentText().includes(RELAYED_WAITING_MESSAGE));
+
+        // Connection returns -> connected() resumes msg.sent immediately without reopening drawer
+        reconnPage["connected"] = true;
+        reconnCtrl.connected();
+        await flush();
+        assert.ok(
+          sentText().includes(RELAYED_TAKEN_MESSAGE),
+          `expected taken after reconnect in ${sentText()}`,
+        );
+
+        // Local seat open across local process restart -> connected() fetches log.query and shows unregistered expiry
+        reconnCtrl.openSeatDrawer("dev");
+        await flush();
+        reconnPage["connected"] = false;
+        reconnCtrl.disconnected();
+        restartLogEvents = [
+          {
+            ts: "2026-12-25T07:05:00Z",
+            type: "expired",
+            line: "my-fleet",
+            seat: "dev",
+            subject: "seat.dev",
+            message_id: "01JFLOCAL_EXP",
+            reason: "unregistered",
+          },
+        ];
+        reconnPage["connected"] = true;
+        reconnCtrl.connected();
+        await flush();
+        assert.ok(
+          sentText().includes("The seat was removed before it got the message."),
+          `expected unregistered expiry after reconnect in ${sentText()}`,
+        );
+        reconnCtrl.closeDrawer();
+
+        // 9. With #711 in: declaring a new seat via seatFormCtrl opens its drawer with the composer ready at once
+        const createdObjects = new Map<string, Record<string, unknown>>();
+        const createdPublishes: Array<Record<string, unknown>> = [];
+        const createdPage: Record<string, unknown> = {
+          ...page,
+          line: "my-fleet",
+          lineOrder: ["my-fleet"],
+          connected: true,
+          sendingUnavailableReason: null,
+          status: { objects: createdObjects },
+          messages: new Map(),
+          handedMessages: new Map(),
+          rejectedMessages: new Map(),
+          queueSeat: null,
+          queueLine: null,
+        };
+        const newSeatChoices: SeatChoices = {
+          hosts: [
+            {
+              host: "claude-code",
+              accounts: [
+                {
+                  config_dir: "/home/a/.claude",
+                  label: "work",
+                  allows_batolin: true,
+                  profiles: null,
+                },
+              ],
+              permission_modes: ["manual"],
+              mode_required: true,
+              mode_default: "manual",
+              options: {},
+            },
+          ],
+          directories: ["/srv/app"],
+        };
+        const addFormDom = installFakeDom([...DRAWER_IDS, "seat-form-sheet", "seat-form-backdrop"]);
+        try {
+          const jointDrawer = createSeatDrawerController({
+            page: createdPage,
+            el: addFormDom.el as never,
+            ask: (async (op: string, params: Record<string, unknown> = {}) => {
+              if (op === "rules.show") return { ok: true, result: { line: "my-fleet" } };
+              if (op === "msg.publish") {
+                createdPublishes.push(params);
+                return {
+                  ok: true,
+                  result: {
+                    id: "01JFNEWSEAT1",
+                    duplicate: false,
+                    deliveries: [{ seat: "writer", mode: "turn" }],
+                    relayed: false,
+                  },
+                };
+              }
+              return { ok: true, result: [] };
+            }) as never,
+            sendWs: () => false,
+            captureFocusTarget: () => null,
+            restoreFocusTarget: () => {},
+            closeMenus: () => {},
+            copyText: () => {},
+            showReceipt: () => {},
+            recordHistory: () => {},
+            openRemoveSeatSheet: () => {},
+            draw: () => {},
+          });
+          const addFormCtrl = createSeatFormController({
+            page: createdPage,
+            ask: (async (op: string, params: Record<string, unknown> = {}) => {
+              if (op === "seat.choices") return { ok: true, result: newSeatChoices };
+              if (op === "seat.add") {
+                if (params["check"] === true) {
+                  return {
+                    ok: true,
+                    result: {
+                      declaration: { line: "my-fleet", name: "writer" },
+                      sha256: "sha-writer",
+                    },
+                  };
+                }
+                createdObjects.set("writer", {
+                  seat: "writer",
+                  host: "claude-code",
+                  state: "stopped",
+                  instance: null,
+                  launcher: { code: "waiting_for_message" },
+                  signals: {},
+                  device_name: "mac",
+                });
+                return { ok: true, result: { changed: true, sha256: "sha-writer" } };
+              }
+              return { ok: true, result: {} };
+            }) as never,
+            captureFocusTarget: () => null,
+            restoreFocusTarget: () => {},
+            copyText: () => {},
+            showReceipt: () => {},
+            onLinesChanged: () => {},
+            onSeatCreated: async (ln, st) => {
+              jointDrawer.openSeatDrawer(st, { line: ln });
+            },
+            onSeatRemoved: () => {},
+          });
+
+          await addFormCtrl.openNewSeatSheet({ line: "my-fleet" });
+          const formSheet = addFormDom.el("seat-form-sheet");
+          const nameField = addFormDom.findAll(formSheet, (n) => n.id === "sf-name")[0];
+          if (nameField !== undefined) {
+            nameField.value = "writer";
+            nameField.dispatch("input");
+          }
+          addFormDom.findAll(formSheet, (n) => n.id === "seat-form")[0]?.dispatch("submit");
+          await flush();
+          addFormDom.findAll(formSheet, (n) => n.id === "sf-confirm-add-btn")[0]?.dispatch("click");
+          await flush();
+
+          assert.equal(addFormDom.el("seat-drawer").hidden, false);
+          assert.equal(addFormDom.el("drawer-compose-input").disabled, false);
+          assert.equal(addFormDom.el("drawer-compose-input").placeholder, "Message @writer…");
+          assert.equal(addFormDom.el("drawer-compose-hint").textContent, "");
+          jointDrawer.setComposeDraft("first task for newly declared seat");
+          assert.equal(addFormDom.el("drawer-compose-send").disabled, false);
+          assert.equal(await jointDrawer.sendSeatMessage(), true);
+          assert.deepEqual(createdPublishes, [
+            {
+              subject: "seat.writer",
+              body: "first task for newly declared seat",
+              deliver: "turn",
+            },
+          ]);
+          jointDrawer.closeDrawer();
+        } finally {
+          addFormDom.restore();
+        }
       } finally {
         dom.restore();
       }

@@ -207,7 +207,20 @@ const solo = line(
     seat("backend", { account: "~/.claude" }),
     seat("tests", { host: "codex", account: "~/.codex" }),
     seat("docs", { account: "~/.claude", state: "stopped", instance: null, signals: {} }),
-    seat("review", { account: "~/.claude" }),
+    // The line's wake-ups of the day are used up: said at its top (#702).
+    seat("review", {
+      account: "~/.claude",
+      undelivered: 1,
+      usage: [
+        { limit: "seat_hour", left: 12, max: 30, resets_at: null },
+        {
+          limit: "line_day",
+          left: 0,
+          max: 1000,
+          resets_at: new Date(Date.now() + 3 * 3_600_000).toISOString(),
+        },
+      ],
+    }),
     source("github"),
   ],
 );
@@ -1689,6 +1702,7 @@ const backend: UiBackend = {
           source: `~/.batolin/lines/${target.name}/rules.json`,
           rules: { limits: { seat_hour: 60 }, ...target.rules },
           defaulted: [{ path: "/limits/seat_hour", written: false }],
+          cannot_answer: target.name === "my-fleet" ? ["copy"] : [],
         };
       }
       case "rules.read": {
@@ -1817,6 +1831,16 @@ const backend: UiBackend = {
         if (m === undefined) throw reqErr("not_found", "no such message");
         return m;
       }
+      case "msg.sent": {
+        const id = String(params["message_id"] ?? "");
+        const m = l.messages.get(id);
+        if (m === undefined) throw reqErr("not_found", `no message ${id}`);
+        const rej = l.log.find((r) => r["type"] === "rejected" && r["message_id"] === id);
+        if (rej !== undefined) {
+          return { state: "refused", reason: String(rej["reason"] ?? "refused") };
+        }
+        return { state: "taken" };
+      }
       case "log.query": {
         const limit = typeof params["limit"] === "number" ? Math.min(params["limit"], 500) : 200;
         const events = l.log
@@ -1866,6 +1890,53 @@ const backend: UiBackend = {
           );
         } else later(5000, () => setState(l, name, { state: "idle" }));
         return { cleared: true };
+      }
+      case "msg.publish": {
+        const subject = String(params["subject"] ?? "");
+        const body = typeof params["body"] === "string" ? params["body"] : "";
+        if (!subject.startsWith("seat.") || body.trim() === "") {
+          throw reqErr("bad_request", "subject must be seat.<name> and body must be non-empty");
+        }
+        const name = subject.slice("seat.".length);
+        const o = l.objects.get(name);
+        if (o === undefined) throw reqErr("unknown_name", `no seat ${name}`);
+        if (typeof o["user"] === "string" && o["user"] !== "" && o["user"] !== ME) {
+          throw reqErr("not_allowed", `${name} is another user's seat`);
+        }
+        const deliver = params["deliver"] === "now" ? "now" : "turn";
+        const mode = deliver;
+        const msg = send(l, { kind: "person", user: null }, subject, body, { mode });
+        const relayed = typeof o["device_name"] === "string" && o["device_name"] !== LOCAL;
+        if (relayed && name === "api") {
+          later(120, () => {
+            record(l, {
+              type: "rejected",
+              subject,
+              seat: name,
+              message_id: msg.id,
+              from: { kind: "person", user: null },
+              reason: "the relay refused it: unsupported_target",
+            });
+          });
+        } else if (!relayed && name === "ui") {
+          later(140, () => {
+            send(
+              l,
+              { kind: "seat", name: "ui", instance: "1.1" },
+              "person.local",
+              "Received and looking at it now.",
+              {
+                reply_to: msg.id,
+              },
+            );
+          });
+        }
+        return {
+          id: msg.id,
+          duplicate: false,
+          deliveries: relayed ? [] : [{ seat: name, mode }],
+          relayed,
+        };
       }
       case "seat.choices":
         return {
