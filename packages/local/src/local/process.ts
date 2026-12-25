@@ -651,7 +651,7 @@ export class LocalProcess {
                       ),
                     shared: (line: string) => shared({ lines: store.cloudLines }, line),
                     sent: () => void extra.outbox?.send(),
-                    user: () => store.cloudLines.selfUser(),
+                    user: (line: string) => store.cloudLines.selfUserOn(line),
                     partyOfUser: (line: string, user: string) =>
                       partyOfUser({ lines: store.cloudLines }, line, user),
                     takesPeople: () => cloud.takesPeople(),
@@ -1997,7 +1997,7 @@ export class LocalProcess {
     const parties = this.rules?.rules(line).parties ?? NO_PARTIES;
     const here = this.status?.seatNames(line) ?? [];
     if (!store.cloudLines.isJoined(line)) return { subject: LOCAL_PERSON, seats: here, parties };
-    const user = store.cloudLines.selfUser();
+    const user = store.cloudLines.selfUserOn(line);
     if (user === null) return null;
     // On their other computers too; another user's are not theirs to write to (6.2).
     const party = partyOfUser({ lines: store.cloudLines }, line, user);
@@ -2698,6 +2698,7 @@ export function localParts(
   const localChanges = new ChangeSignal();
   // One registration at most today; a second has parts of its own (0043).
   const hub = hubParts({
+    hub: "",
     dir: theRegistration(paths.home).dir,
     home: paths.home,
     store,

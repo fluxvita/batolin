@@ -44,6 +44,8 @@ const READY_RETRY_FIRST_MS = 5_000;
 const READY_RETRY_MAX_MS = 30 * 60_000;
 
 export interface HubPartsOptions {
+  /** What its rows in the store are kept under: '' for the first (schema.ts HUBS). */
+  hub: string;
   /** The registration's directory (registrations.ts): its files, and the lines it is leaving. */
   dir: string;
   /** The data directory. */
@@ -69,6 +71,8 @@ export type HubParts = ReturnType<typeof hubParts>;
 export function hubParts(o: HubPartsOptions) {
   const { dir, home, store, config, log, signals, accounts, localChanges, lineRemovedSink } = o;
   const { makeLink, addressCheck, findHub } = o;
+  // The cache of this registration's lines alone, and the prefixes held at it.
+  const lines = store.cloudLines.of(o.hub);
   // The cache of the cloud's lines (5.0, 5.10): kept from each connection's hello and events;
   // after the pulls at each hello, the declared seats are registered and unregistered (step
   // 3), then the subscription changes queued while offline are sent (step 4).
@@ -97,7 +101,7 @@ export function hubParts(o: HubPartsOptions) {
   // The connection is one registration's: its files and the lines left are in its directory (0043).
   const leaving = new LeavingLines(dir, log, () => deviceId());
   const sync = new CloudSync({
-    lines: store.cloudLines,
+    lines,
     leaving,
     log,
     // The rules file there, for the draft's base on a line newly taken part in (5.0).
@@ -114,9 +118,7 @@ export function hubParts(o: HubPartsOptions) {
     afterPull: async () => {
       // Lines joined before a crash between joining and adopting, or by an older version,
       // still have subscriptions here: adopted now (adopting again finds none).
-      step("adopting subscriptions", () =>
-        adoptLocalSubscriptions(store, store.cloudLines.joined()),
-      );
+      step("adopting subscriptions", () => adoptLocalSubscriptions(store, lines.joined()));
       cloudSubs?.bringWaiting();
       // Step 3, then step 4: a failure of one does not hold up the next (5.10).
       // The wildcard seats' prefixes first (5.10 name.hold), then the names.
@@ -168,7 +170,7 @@ export function hubParts(o: HubPartsOptions) {
   // held here once after sync.ready (step 6, a ready hook). The state objects come from the
   // local process's Status, made later (useStatus).
   const statusReporter = new StatusReporter({
-    lines: store.cloudLines,
+    lines,
     deviceId: () => cloud.deviceId(),
     send: (report) => cloud.request("status.report", { ...report }),
     log,
@@ -195,7 +197,7 @@ export function hubParts(o: HubPartsOptions) {
   // What the relay sends down (5.10): taken in order, made durable with the queue position,
   // acknowledged. Messages is the local process's (set there).
   const inbox = new CloudInbox({
-    lines: store.cloudLines,
+    lines,
     leaving: (line) => leaving.has(line),
     deviceId: () => cloud.deviceId(),
     request: (op, params) => cloud.request(op, params),
@@ -206,7 +208,7 @@ export function hubParts(o: HubPartsOptions) {
     log,
   });
   const outbox = new CloudOutbox({
-    lines: store.cloudLines,
+    lines,
     message: (id) => store.getMessage(id),
     request: (op, params) => cloud.request(op, params),
     connected: () => cloud.status().state === "connected",
@@ -214,7 +216,7 @@ export function hubParts(o: HubPartsOptions) {
     log,
   });
   // A line left while a message of it is out for the relay: its answer says what became of it.
-  store.cloudLines.sending = (id) => outbox.sending(id);
+  lines.sending = (id) => outbox.sending(id);
   sync.onReady(() => outbox.ready());
   sync.onReady(() => statusReporter.ready());
   // A line shared from here: its name and description, once it is on the hub (0058).
@@ -232,14 +234,14 @@ export function hubParts(o: HubPartsOptions) {
   // The wildcard seats' prefixes held on the cloud (5.10 name.hold, 4.8).
   const declaredHolds = new DeclaredHolds({
     request: (op, params) => cloud.request(op, params),
-    joined: () => store.cloudLines.joined(),
+    joined: () => lines.joined(),
     wildcards: () => {
       const c = config.view().config;
       return c === null
         ? null
         : c.wildcards.map((w) => ({ line: w.line, prefix: w.prefix, max_names: w.max_names }));
     },
-    held: store.cloudHolds,
+    held: store.cloudHolds.of(o.hub),
     log,
   });
   const confirmable = new Confirmable({
@@ -291,7 +293,7 @@ export function hubParts(o: HubPartsOptions) {
       void declaredHolds.reconcile().catch((err) => log(`cloud: the prefixes: ${String(err)}`));
     },
     // Where the relay's queue was made durable to (hello's queue).
-    queue: (deviceId) => store.cloudLines.cursor(deviceId),
+    queue: (deviceId) => lines.cursor(deviceId),
     ...(makeLink === undefined ? {} : { makeLink }),
     // When a connection was last accepted, kept across restarts (5.11 "中枢不在线").
     lastConnected: {
@@ -306,7 +308,7 @@ export function hubParts(o: HubPartsOptions) {
   deviceId = () => cloud.deviceId();
   const cloudNames = new CloudNames({
     upstream: () => cloud.upstream(),
-    lines: store.cloudLines,
+    lines,
     deviceId: () => cloud.deviceId(),
     request: (op, params) => cloud.request(op, params),
   });
@@ -315,7 +317,7 @@ export function hubParts(o: HubPartsOptions) {
     config.view().config?.seats.some((s) => s.line === line && s.name === seat) === true;
   const subs = new CloudSubs({
     upstream: () => cloud.upstream(),
-    lines: store.cloudLines,
+    lines,
     deviceId: () => cloud.deviceId(),
     request: (op, params) => cloud.request(op, params),
     unregistered: (line, seat) =>
@@ -329,14 +331,14 @@ export function hubParts(o: HubPartsOptions) {
   const remoteFollows = new RemoteFollows({ link: cloud, log });
   const remote = {
     seats: new RemoteSeats({
-      lines: store.cloudLines,
+      lines,
       deviceId: () => cloud.deviceId(),
       holds: (line, seat) => cloudNames.holds(line, "seat", seat),
       channel: cloud,
     }),
     follows: remoteFollows,
     notices: new RemoteSeatNotices({
-      lines: store.cloudLines,
+      lines,
       deviceId: () => cloud.deviceId(),
       subscriptions: (line) => subs.table(line),
       follow: (line, seat, listener) => remoteFollows.follow(line, seat, listener),
@@ -347,7 +349,7 @@ export function hubParts(o: HubPartsOptions) {
   sync.onReady(async () => remote.notices.ready());
   declaredSeats = new DeclaredSeats({
     names: cloudNames,
-    lines: store.cloudLines,
+    lines,
     // A seat registered here (seat.register, not declared) using the name.
     registeredHere: (line, name) => {
       const seat = store.identities.seat(line, name);
@@ -364,7 +366,7 @@ export function hubParts(o: HubPartsOptions) {
   });
   const existing = new ExistingSeats({
     names: cloudNames,
-    joined: () => store.cloudLines.joined(),
+    joined: () => lines.joined(),
     seats: (line) => store.identities.seatsOf(line),
     sources: (line) => store.identities.sourcesOf(line),
     onLineChanged: (listener) => void store.cloudLines.onLineChanged(listener),

@@ -807,6 +807,47 @@ const PARTS = `
   ALTER TABLE messages ADD COLUMN also_to TEXT;
 `;
 
+// Which registration's each is (decision 0043), by its place (registrations.ts); '' is the first, the
+// only one until now. What waits for a hub, or is held at one, says so itself, and not by its line
+// alone: it may outlast that (a name registered just as its line was left), and has to go with it.
+const HUBS = `
+  ALTER TABLE cloud_lines ADD COLUMN hub TEXT NOT NULL DEFAULT '';
+  ALTER TABLE cloud_sub_queue ADD COLUMN hub TEXT NOT NULL DEFAULT '';
+  ALTER TABLE cloud_outbox ADD COLUMN hub TEXT NOT NULL DEFAULT '';
+  -- Two hubs may each have one of the same name: the hub is in the key.
+  CREATE TABLE of_hub_declared (
+    hub TEXT NOT NULL, line TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (hub, line, name)
+  ) STRICT;
+  INSERT INTO of_hub_declared SELECT '', line, name FROM cloud_declared;
+  DROP TABLE cloud_declared;
+  ALTER TABLE of_hub_declared RENAME TO cloud_declared;
+  CREATE TABLE of_hub_holds (
+    hub TEXT NOT NULL, line TEXT NOT NULL, prefix TEXT NOT NULL, PRIMARY KEY (hub, line, prefix)
+  ) STRICT;
+  INSERT INTO of_hub_holds SELECT '', line, prefix FROM cloud_holds;
+  DROP TABLE cloud_holds;
+  ALTER TABLE of_hub_holds RENAME TO cloud_holds;
+  -- seq: the order they were left in, for which hub a line was last on.
+  CREATE TABLE of_hub_former (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    hub TEXT NOT NULL, line TEXT NOT NULL, version TEXT, UNIQUE (hub, line)
+  ) STRICT;
+  INSERT INTO of_hub_former (hub, line, version)
+    SELECT '', line, version FROM former_lines ORDER BY rowid;
+  DROP TABLE former_lines;
+  ALTER TABLE of_hub_former RENAME TO former_lines;
+  -- Whose the cache is, one row for each: before, one row in all.
+  CREATE TABLE cloud_owners (
+    hub       TEXT PRIMARY KEY,
+    origin    TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    user      TEXT
+  ) STRICT;
+  INSERT INTO cloud_owners (hub, origin, device_id, user)
+    SELECT '', origin, device_id, user FROM cloud_cache_owner;
+  DROP TABLE cloud_cache_owner;
+`;
+
 export const MIGRATIONS: readonly string[] = [
   // 1: messages (the 4.6 envelope plus what the local process fills in: line, ts,
   // redelivered), dedup records by dedup_key and by id (4.6; their `ts` is the arrival time),
@@ -980,6 +1021,7 @@ export const MIGRATIONS: readonly string[] = [
   LINE_DESCRIPTIONS,
   LINE_SHARES,
   PARTS,
+  HUBS,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

@@ -192,7 +192,7 @@ export interface RelayPort {
   /** Messages were put out for the relay (after their commit): send them. */
   sent(): void;
   /** The user this device is of there, by their stable identifier; null: not told yet. */
-  user(): string | null;
+  user(line: string): string | null;
   /** The party of `user` on `line` (6.2): null its owner, undefined not known there. */
   partyOfUser(line: string, user: string): string | null | undefined;
   /** Whether the hub said on this connection that it takes envelope version 2 (0042). */
@@ -818,7 +818,7 @@ export class Messages {
    */
   private userOn(line: string): string | null {
     if (this.o.relay?.isJoined(line) !== true) return null;
-    const user = this.o.relay.user();
+    const user = this.o.relay.user(line);
     if (user !== null) return user;
     throw new ProtocolError(
       "offline",
@@ -1588,7 +1588,7 @@ export class Messages {
     const store = this.o.store;
     const { line } = message;
     const window = store.cloudLines.deliveredWindow(line, store.retention().dedupMs);
-    const user = this.o.relay?.user() ?? null;
+    const user = this.o.relay?.user(line) ?? null;
     const theirs =
       message.from.kind === "seat" && user !== null && message.subject === personSubject(user);
     store.transaction(() => {
@@ -1645,7 +1645,7 @@ export class Messages {
     const across = by !== null && partyOf(by, parties) !== partyOf(seat, parties);
     if (message.from.kind === "person") {
       // Their own seats only, and every seat here is this device's user's (6.2).
-      if (message.from.user !== (this.o.relay?.user() ?? null)) return "not_allowed";
+      if (message.from.user !== (this.o.relay?.user(message.line) ?? null)) return "not_allowed";
     } else if (!(across && rules.view === "collaborator") && !senderMay(rules, message, parties)) {
       return "not_allowed";
     }
