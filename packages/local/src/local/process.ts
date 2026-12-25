@@ -101,6 +101,7 @@ import { hubAcceptHandlers, keepSettled, ownMoved } from "./hub-accept.ts";
 import { hubStanding, leftHub } from "./hub-standing.ts";
 import { REFUSED_MAX } from "./joined-sessions.ts";
 import { sweepLaunchSettings } from "./launch-settings-files.ts";
+import { LineDescribe } from "./line-describe.ts";
 import { LineEvents, type LineEventsOptions } from "./line-events.ts";
 import { DefaultRules, LINES_DIR, sweepTemporaryFiles } from "./line-files.ts";
 import { LineGone } from "./line-gone.ts";
@@ -193,6 +194,7 @@ export class LocalProcess {
   readonly queries: Queries | null;
   private readonly personInbox: PersonInbox | null;
   private readonly seatDescribe: SeatDescribe | null;
+  private readonly lineDescribe: LineDescribe | null;
   /** session.list (4.14, 0057): the open sessions here, for giving a seat to one. */
   private readonly openSessions: () => unknown;
   /** Batches, inbox.take and inbox.ack; null without a store. */
@@ -780,6 +782,14 @@ export class LocalProcess {
             isHere: (line, seat) =>
               store.identities.seat(line, seat) !== null || policy.isDeclared(line, seat),
           });
+    this.lineDescribe =
+      store === null
+        ? null
+        : new LineDescribe({
+            store,
+            listed: (line) => this.lineExists(line) || store.cloudLines.isJoined(line),
+            request: cloud === null ? null : (op, params) => cloud.request(op, params),
+          });
     this.personInbox =
       store === null || queries === null
         ? null
@@ -864,6 +874,8 @@ export class LocalProcess {
             declaredLines: () => (extra.config?.view().config?.seats ?? []).map((d) => d.line),
             lineDirs: () => extra.rules?.lineDirs() ?? [],
             joinedLines: () => store?.cloudLines.joined() ?? [],
+            lineDescribed: (line) =>
+              this.lineDescribe?.of(line) ?? { title: null, about: null, pending: false },
             ...(extra.rules === undefined
               ? {}
               : {
@@ -1429,6 +1441,7 @@ export class LocalProcess {
           ...(this.queries?.handlers() ?? []),
           ...(this.personInbox?.handlers() ?? []),
           ...(this.seatDescribe?.handlers() ?? []),
+          ...(this.lineDescribe?.handlers() ?? []),
           ...adminHandlers({
             upstream: () => this.cloud?.upstream() ?? upstreamIn(this.paths.home),
             rules: this.rules,
