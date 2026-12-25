@@ -30,9 +30,25 @@ export const FOR_PERSON = `
     WHERE from_kind = 'seat' AND subject LIKE 'person.%';
 `;
 
+/** Whether a seat here wrote it and it counts for the limit (4.10): decided when it is kept. */
+export const FOR_PERSON_COUNTED = `
+  ALTER TABLE for_person ADD COLUMN counted INTEGER NOT NULL DEFAULT 0;
+`;
+
+/** What the seats here may write to their user an hour (4.10, 0055): one seat; all of them. */
+export const SEAT_HOUR_MAX = 20;
+export const ALL_HOUR_MAX = 60;
+const HOUR_MS = 3600_000;
+
+/** Why a seat's message to its user is not taken, and when the next can be (Unix ms). */
+export interface OverLimit {
+  whose: "seat" | "all";
+  next: number;
+}
+
 /**
- * The run log's events by which a message did not arrive: refused, never sent, too late; dropped
- * while it waited here, the rules changed since (`rejected`) or its seat gone (`expired`).
+ * The run log's events by which a message did not arrive: refused (by the hub, or the rules of its
+ * seat's computer), never sent, or too late: its seat gone while it waited here, too.
  */
 const NOT_ARRIVED: ReadonlySet<string> = new Set(["rejected", "not_sent", "expired"]);
 
@@ -86,6 +102,51 @@ export class ForPerson {
       .prepare("INSERT OR IGNORE INTO person_answers (message_id, question) VALUES (?, ?)")
       .run(m.id, m.reply_to);
     this.onChange();
+  }
+
+  /**
+   * Counts `m`, a seat's here to its user, kept just now in the caller's transaction; or says why
+   * it may not be, and the caller rolls it back. The seat's first answer to a message its user
+   * wrote to it is free, by that message being here: another seat's, or anybody else's, is not one.
+   */
+  charge(m: StoredMessage, asked: StoredMessage | null, now: number): OverLimit | null {
+    if (m.from.kind !== "seat") return null;
+    const { name } = m.from;
+    const theirs =
+      asked !== null &&
+      asked.from.kind === "person" &&
+      asked.line === m.line &&
+      asked.subject === `seat.${name}` &&
+      this.db
+        .prepare(
+          `SELECT 1 FROM messages WHERE line = ? AND subject = ? AND from_kind = 'seat'
+             AND from_name = ? AND reply_to = ? AND id <> ?`,
+        )
+        .get(m.line, m.subject, name, asked.id, m.id) === undefined;
+    if (theirs) return null;
+    const since = new Date(now - HOUR_MS).toISOString();
+    const counted = (where: string, max: number, whose: OverLimit["whose"], ...args: string[]) => {
+      // The one the window has to leave behind before there is room again.
+      const r = this.db
+        .prepare(
+          `SELECT m.ts ${FROM} WHERE f.counted = 1 AND m.ts > ?${where}
+           ORDER BY m.ts DESC, m.id DESC LIMIT 1 OFFSET ?`,
+        )
+        .get(since, ...args, max - 1) as { ts: string } | undefined;
+      return r === undefined ? null : { whose, next: Date.parse(r.ts) + HOUR_MS };
+    };
+    const seat = counted(
+      " AND m.line = ? AND m.from_name = ?",
+      SEAT_HOUR_MAX,
+      "seat",
+      m.line,
+      name,
+    );
+    const all = counted("", ALL_HOUR_MAX, "all");
+    if (seat !== null && (all === null || seat.next >= all.next)) return seat;
+    if (all !== null) return all;
+    this.db.prepare("UPDATE for_person SET counted = 1 WHERE message_id = ?").run(m.id);
+    return null;
   }
 
   /**
