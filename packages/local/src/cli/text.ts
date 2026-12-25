@@ -3,6 +3,7 @@
 // simply not printed; the CLI filters nothing itself.
 
 import type { Client, LineChoice } from "../client.ts";
+import { SANDBOX_COVERS } from "../local/sandbox-cover.ts";
 import { seen } from "../seen.ts";
 import { UsageError } from "./command.ts";
 import { visible } from "./picker.ts";
@@ -182,6 +183,9 @@ export function startFailure(launcher: unknown, seat: string, line: string): str
   const l = launcher as Record<string, unknown>;
   if (typeof l["at"] !== "string") return null;
   const said = (v: unknown) => (typeof v === "string" && v !== "" ? visible(v) : null);
+  // Judged anew at every plan (4.8): it starts by itself once its declaration is mended.
+  if (l["reason"] === SANDBOX_COVERS)
+    return `is not started: ${said(l["message"]) ?? SANDBOX_COVERS}`;
   const why = [said(l["reason"]) ?? "no code", said(l["message"])].filter((x) => x !== null);
   const failed = `could not be started at ${visible(l["at"])} (${why.join(": ")})`;
   const clear = `batolin seat clear ${seat} --line ${line}`;

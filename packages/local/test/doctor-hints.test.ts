@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { seatChecks, turnChecks } from "../src/cli/commands/doctor.ts";
 import { seatKey } from "../src/cli/doctor-trust.ts";
+import { startFailure } from "../src/cli/text.ts";
+import { SANDBOX_COVERS } from "../src/local/sandbox-cover.ts";
 
 // doctor's onboarding hints (4.11, 4.13): a session a person opened without the hook and a seat
 // failed because the host was not trusted in its directory (warnings), and turn not available on
@@ -189,6 +191,13 @@ test("seatChecks: a seat whose launch failed (start_failed)", () => {
     one({ ...many, ...at }).join("|"),
     /^[^|]*\(not_logged_in: run codex login\) after 5 restarts within 10 minutes, and is failed: [^|]*seat clear tester --line default$/,
   );
+  // One that mending its declaration starts, with nothing else to run: no command is given for it.
+  const message = "it could write batolin's data; give it another working directory";
+  const covers = { code: "start_failed", retry: "none", ...at, reason: SANDBOX_COVERS, message };
+  assert.equal(startFailure(covers, "tester", "default"), `is not started: ${message}`);
+  assert.deepEqual(one(covers), [`seat tester on line default is not started: ${message}`]);
+  const { message: _m, ...toOthers } = covers;
+  assert.equal(startFailure(toOthers, "tester", "default"), `is not started: ${SANDBOX_COVERS}`);
   // It did start, each time: no failure to tell of, and still not nothing.
   assert.match(one(many).join("|"), /^[^|]*ended soon after each start \(5 restarts[^|]*$/);
   assert.deepEqual(one({ code: "backoff", until, restarts: 1 }), []);

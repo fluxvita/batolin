@@ -553,16 +553,13 @@ export function seatChecks(
     const failure = startFailure(o.launcher, o.seat, o.line);
     if (failure !== null && o.launcher !== null && o.launcher !== undefined) {
       const l = o.launcher;
-      // Judged anew at every plan: nothing to clear (4.8).
       const covers = l.reason === SANDBOX_COVERS;
       found.push({
         level: covers ? "error" : "warning",
         code: covers ? SANDBOX_COVERS : "start_failed",
         host: o.line,
         ...(covers ? { line: o.line, seat: o.seat } : {}),
-        message: covers
-          ? `${where} is not started${l.message ? `: ${shown(l.message)}` : ""}`
-          : `${where} ${failure}`,
+        message: `${where} ${failure}`,
       });
     } else if (o.launcher?.code === "too_many_restarts") {
       // Started, and gone again each time: nothing the launcher knows says why.
