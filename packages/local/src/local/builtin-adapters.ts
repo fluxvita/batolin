@@ -33,9 +33,10 @@ import { absolutePath } from "./writable.ts";
 /**
  * The hosts whose adapter comes with batolin (4.11). Antigravity's runs only once it is enabled
  * (`adapters.antigravity.enabled`, 4.15: a host with one login); dsh's only once an account of
- * it is taken in, `adapters.dsh.env` or an entry of its `scan` (4.14; process.ts builtinActive).
+ * it is taken in, `adapters.dsh.env` or an entry of its `scan` (4.14; process.ts builtinActive);
+ * Codex's likewise.
  */
-export const BUILTIN_HOSTS = ["claude-code", "antigravity", "dsh"] as const;
+export const BUILTIN_HOSTS = ["claude-code", "antigravity", "dsh", "codex"] as const;
 
 /**
  * 4.14 `default_account` of the hosts batolin has a builtin adapter for, known before any hello
@@ -45,6 +46,7 @@ const BUILTIN_DEFAULT_ACCOUNT: Record<string, "implicit" | "explicit"> = {
   "claude-code": "implicit",
   antigravity: "implicit",
   dsh: "explicit",
+  codex: "explicit",
 };
 
 /**
@@ -123,6 +125,7 @@ const HOST_COMMANDS: Record<string, string | null> = {
   "claude-code": "claude",
   antigravity: null,
   dsh: "dsh",
+  codex: "codex",
 };
 
 /**
@@ -133,7 +136,15 @@ const HOST_COMMANDS: Record<string, string | null> = {
 export const BUILTIN_HOST_LOOKUP: Record<string, HostLookup> = {
   "claude-code": { command: "claude", range: null, installDirs: [] },
   antigravity: { command: "agy", range: null, installDirs: [] },
-  dsh: { command: "dsh", range: DSH_RANGE, installDirs: ["~/.local/share/dsh/bin"] },
+  // A host whose default account a person takes in (4.14 `explicit`): its own is not touched to
+  // read a version. `codex --version` makes tmp/ in its CODEX_HOME (research/codex-probes §8).
+  dsh: {
+    command: "dsh",
+    range: DSH_RANGE,
+    installDirs: ["~/.local/share/dsh/bin"],
+    scratchEnv: "DSH_HOME",
+  },
+  codex: { command: "codex", range: null, installDirs: [], scratchEnv: "CODEX_HOME" },
 };
 
 /** Why a hello's install_dirs is refused: it differs from the builtin one; null when not. */

@@ -13,6 +13,7 @@ import { ForPerson } from "./for-person.ts";
 import { Identities } from "./identities.ts";
 import { Joins } from "./joins.ts";
 import { LauncherRecords } from "./launcher.ts";
+import { LineDescriptions } from "./line-descriptions.ts";
 import { LineGoneNotes } from "./line-gone.ts";
 import { LineRemovals } from "./line-removals.ts";
 import { Messaging, type NewDelivery } from "./messaging.ts";
@@ -180,6 +181,8 @@ export class Store {
   readonly forPerson: ForPerson;
   /** Seats' names and descriptions (0057). */
   readonly descriptions: Descriptions;
+  /** Lines' names and descriptions, as this computer last had them (0058). */
+  readonly lineDescriptions: LineDescriptions;
   /** The wakes the usage limits count (4.10). */
   readonly usage: UsageRecords;
   /** The cloud's lines this device takes part in, and their snapshots (5.0, 5.10). */
@@ -221,6 +224,7 @@ export class Store {
     this.messaging = new Messaging(db, now);
     this.forPerson = new ForPerson(db);
     this.descriptions = new Descriptions(db);
+    this.lineDescriptions = new LineDescriptions(db);
     this.messaging.onRemoved = (id) => this.forPerson.removed(id);
     this.usage = new UsageRecords(db, now);
     this.cloudLines = new CloudLines(db, now);

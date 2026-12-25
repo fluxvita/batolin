@@ -548,6 +548,7 @@ describe("batolin ui: the lists, as the specification has them", () => {
     assert.deepEqual([...CHANGES].sort(), [
       "account.add",
       "account.remove",
+      "line.describe",
       "line.use",
       "msg.publish",
       "person.mark",

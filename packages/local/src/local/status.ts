@@ -106,8 +106,9 @@ export interface SeatStatus {
    */
   follows_name: boolean | null;
   /**
-   * Why its session receives and cannot answer (4.14): `no_tool`, a dsh session without batolin's
-   * tool; null otherwise, and when it is not known here (another device's).
+   * Why its session cannot answer (4.14): the host's sandbox keeps it from batolin, or `no_tool`, a
+   * dsh session without batolin's tool; null otherwise, and when it is not known here (another
+   * device's).
    */
   reply_blocked: string | null;
   /** Its batches not finished, once at the limit and nothing more is pushed (4.14), or null. */
@@ -188,6 +189,12 @@ export interface StatusOptions {
   lineDirs?: () => string[];
   /** The lines this device takes part in on the control plane (cloud.lines, 4.15 "列出的 line"). */
   joinedLines?: () => readonly string[];
+  /** A line's name and description (0058), as this computer shows them. */
+  lineDescribed?: (line: string) => {
+    title: string | null;
+    about: string | null;
+    pending: boolean;
+  };
   /** A line's rules, for line.list (RulesStore.state); `ok` since never when absent. */
   rulesState?: (line: string) => RulesState;
   /** Same-name sessions an adapter could not claim for the seat (Adapters.sameName). */
@@ -195,6 +202,8 @@ export interface StatusOptions {
     line: string,
     seat: string,
   ) => { session_id: string; pid: number | null; name: string | null }[];
+  /** Why the seat's sessions cannot answer (4.14): its instance's mode, or its declaration's. */
+  replyBlocked?: (line: string, seat: string, instance: string | null) => string | null;
   /** The session name its host lists for its live instance (Adapters.sessionName). */
   sessionName?: (line: string, seat: string) => string | null;
   /** A seat's signals: its live instance's (by seq, or null) and its account's (4.7). */
@@ -208,8 +217,6 @@ export interface StatusOptions {
   nameMismatch?: (line: string, seat: string) => string | null;
   /** Whether the seat goes with its session's name (Adapters.followsName). */
   followsName?: (line: string, seat: string) => boolean | null;
-  /** Why its session cannot answer (Adapters.replyBlocked). */
-  replyBlocked?: (line: string, seat: string) => string | null;
   /** Its unfinished batches when at the limit (Delivery.batchesFull). */
   batchesFull?: (line: string, seat: string) => BatchesFull | null;
   /** The `open_command` its adapter declared for a host kind (4.14), or null. */
@@ -779,7 +786,7 @@ export class Status {
       same_name: this.o.sameName?.(line, seat) ?? [],
       name_mismatch: this.o.nameMismatch?.(line, seat) ?? null,
       follows_name: this.o.followsName?.(line, seat) ?? null,
-      reply_blocked: this.o.replyBlocked?.(line, seat) ?? null,
+      reply_blocked: this.o.replyBlocked?.(line, seat, instance?.instance ?? null) ?? null,
       batches_full: this.o.batchesFull?.(line, seat) ?? null,
       launcher,
       open: instance === null ? null : this.openOf(instance),
@@ -944,6 +951,7 @@ export class Status {
     const out = [];
     for (const line of lines) {
       const local = here.has(line);
+      const described = this.o.lineDescribed?.(line);
       const seats = local ? this.seatNames(line) : [];
       let blocked = 0;
       let failed = 0;
@@ -963,6 +971,9 @@ export class Status {
         blocked,
         failed,
         rules: this.o.rulesState?.(line) ?? { state: "ok", since: null },
+        title: described?.title ?? null,
+        about: described?.about ?? null,
+        pending: described?.pending ?? false,
       });
     }
     return out;
