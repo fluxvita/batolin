@@ -11,14 +11,6 @@ const surfaceHideTimers = new WeakMap();
 /** @type {WeakMap<HTMLElement, number>} */
 const surfaceShowRafs = new WeakMap();
 
-/** @param {HTMLElement | null} node */
-function cancelElementAnimations(node) {
-  if (node === null || typeof node.getAnimations !== "function") return;
-  for (const anim of node.getAnimations()) {
-    if (typeof anim?.cancel === "function") anim.cancel();
-  }
-}
-
 /**
  * Smoothly opens an animated overlay surface + optional backdrop.
  * @param {HTMLElement} surface
@@ -36,8 +28,6 @@ export function showOverlaySurface(surface, backdrop = null, onDepthSync) {
     cancelAnimationFrame(prevRaf);
     surfaceShowRafs.delete(surface);
   }
-  cancelElementAnimations(surface);
-  cancelElementAnimations(backdrop);
   const wasHidden = surface.hidden;
   if (backdrop !== null) backdrop.hidden = false;
   surface.hidden = false;
@@ -47,10 +37,8 @@ export function showOverlaySurface(surface, backdrop = null, onDepthSync) {
     backdrop?.classList.remove("is-open");
     const rafId = requestAnimationFrame(() => {
       surfaceShowRafs.delete(surface);
-      if (!surface.hidden) {
-        surface.classList.add("is-open");
-        backdrop?.classList.add("is-open");
-      }
+      surface.classList.add("is-open");
+      backdrop?.classList.add("is-open");
     });
     surfaceShowRafs.set(surface, rafId);
   } else {
@@ -66,14 +54,12 @@ export function showOverlaySurface(surface, backdrop = null, onDepthSync) {
  * @param {{ immediate?: boolean, onDepthSync?: () => void }} [opts]
  */
 export function hideOverlaySurface(surface, backdrop = null, opts = {}) {
+  opts.onDepthSync?.();
   const prevRaf = surfaceShowRafs.get(surface);
   if (prevRaf !== undefined) {
     cancelAnimationFrame(prevRaf);
     surfaceShowRafs.delete(surface);
   }
-  cancelElementAnimations(surface);
-  cancelElementAnimations(backdrop);
-  opts.onDepthSync?.();
   if (surface.hidden) return;
   surface.classList.remove("is-open");
   backdrop?.classList.remove("is-open");
