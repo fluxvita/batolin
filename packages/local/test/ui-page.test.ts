@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, it, type TestContext } from "node:test";
 import type { RemoteAccount } from "../src/cloud/account-link.ts";
+import type { SeatNow } from "../src/local/accounts.ts";
 import type { AccountStatus } from "../src/local/admin.ts";
 import type { SeatSignals } from "../src/local/signals.ts";
 import { quoted as quotedOnTheCommandLine } from "../src/names.ts";
@@ -54,6 +55,13 @@ import { joinBlocker, pruneOverlayDedupeKeys } from "../src/ui/page/overlay.js";
 import { renderTerritoryCanvas } from "../src/ui/page/overview.js";
 import { createPopoversController } from "../src/ui/page/popovers.js";
 import { createSeatDrawerController } from "../src/ui/page/seat-drawer.js";
+import {
+  buildSeatAddParams,
+  buildTerminalAddCommand,
+  createSeatFormController,
+  describeSeatRemovalImpact,
+  mapSeatAddErrorField,
+} from "../src/ui/page/seat-form.js";
 import { formatDurationShort, quoted, renderPlainText, visible } from "../src/ui/page/text.js";
 import {
   formatQuotaObservedAt,
@@ -62,6 +70,7 @@ import {
 } from "../src/ui/page/threads.js";
 import { renderTimelineRail } from "../src/ui/page/timeline-rail.js";
 import { renderTriageDock } from "../src/ui/page/triage-dock.js";
+import type { SeatChoices } from "../src/ui/seats.ts";
 
 const PAGE = new URL("../src/ui/page/", import.meta.url);
 const TOKEN = "BBBBBBBBBBBBBBBBBBBBBB";
@@ -90,6 +99,7 @@ const EXPECTED_PAGE_SCRIPTS = [
   "perm-inspector.js",
   "popovers.js",
   "seat-drawer.js",
+  "seat-form.js",
   "text.js",
   "threads.js",
   "timeline-rail.js",
@@ -6613,5 +6623,860 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     } finally {
       dom.restore();
     }
+  });
+
+  describe("0051 declare and remove seats from the page (#637)", () => {
+    it("keeps all page scripts free of regex v flags", () => {
+      for (const f of EXPECTED_PAGE_SCRIPTS) {
+        const src = readFileSync(new URL(f, PAGE), "utf8");
+        assert.equal(/\/[gimsuy]*v\b/.test(src), false, `${f} must not use regex v flag`);
+      }
+    });
+
+    it("builds typed seat.add params, terminal commands, field errors, and removal impact", () => {
+      const choices: SeatChoices = {
+        hosts: [
+          {
+            host: "claude-code",
+            accounts: [
+              {
+                config_dir: "/home/a/.claude",
+                label: "work",
+                allows_batolin: false,
+                profiles: null,
+              },
+            ],
+            permission_modes: ["manual"],
+            mode_required: true,
+            mode_default: "manual",
+            options: {},
+          },
+          {
+            host: "dsh",
+            accounts: [
+              {
+                config_dir: "/home/a/.dsh",
+                label: "dsh-acct",
+                allows_batolin: null,
+                profiles: ["batolin", "web"],
+              },
+            ],
+            permission_modes: ["read-only"],
+            mode_required: false,
+            mode_default: null,
+            options: { provider: ["deepseek"], model: ["deepseek-chat"] },
+          },
+        ],
+        directories: ["/srv/app"],
+      };
+
+      const dshParams = buildSeatAddParams(
+        {
+          line: "ops",
+          name: "qa",
+          host: "dsh",
+          cwd: "/srv/app",
+          run: "manual",
+          account: "/home/a/.dsh",
+          permission_mode: "",
+          provider: "deepseek",
+          model: "deepseek-chat",
+          profile: "web",
+          prompt: "Verify tests",
+        },
+        choices.hosts[1] ?? null,
+      );
+      assert.deepEqual(dshParams, {
+        line: "ops",
+        name: "qa",
+        host: "dsh",
+        cwd: "/srv/app",
+        run: "manual",
+        account: "/home/a/.dsh",
+        prompt: "Verify tests",
+        options: { provider: "deepseek", model: "deepseek-chat" },
+        argv: ["dsh", "--profile", "web"],
+      });
+
+      const defaultCmd = buildTerminalAddCommand({
+        line: "ops",
+        name: "qa",
+        host: "claude-code",
+        cwd: "/srv/my app",
+        run: "on_message",
+        account: "/home/a/.claude",
+        permission_mode: "manual",
+        provider: "",
+        model: "",
+        profile: "",
+        prompt: "Check builds",
+      });
+      assert.equal(defaultCmd.command.includes("--run always"), false);
+      assert.equal(/[<>]/.test(defaultCmd.command), false);
+      assert.equal(defaultCmd.placeholderNote, null);
+      assert.ok(defaultCmd.command.includes("--cwd '/srv/my app'"));
+      assert.ok(defaultCmd.command.includes("--prompt 'Check builds'"));
+      assert.equal(defaultCmd.promptNote, null);
+
+      const optedCmd = buildTerminalAddCommand(
+        {
+          line: "ops",
+          name: "qa",
+          host: "claude-code",
+          cwd: "/srv/my app",
+          run: "on_message",
+          account: "/home/a/.claude",
+          permission_mode: "manual",
+          provider: "",
+          model: "",
+          profile: "",
+          prompt: "Line 1\nLine 2",
+        },
+        { runAlways: true, skipPrompts: true, customArgv: true },
+      );
+      assert.equal(/[<>]/.test(optedCmd.command), false);
+      assert.ok(optedCmd.command.includes("batolin seat add ops:qa"));
+      assert.ok(optedCmd.command.includes("--run always"));
+      assert.ok(optedCmd.command.includes("--permission-mode MODE"));
+      assert.ok(optedCmd.command.includes("--prompt -"));
+      assert.ok(optedCmd.command.endsWith("-- COMMAND"));
+      assert.equal(optedCmd.placeholderNote, "Replace MODE and COMMAND before you run it.");
+      assert.ok(optedCmd.promptNote !== null);
+
+      const emptyDraftCmd = buildTerminalAddCommand(
+        {
+          line: "default",
+          name: "",
+          host: "",
+          cwd: "",
+          run: "on_message",
+          account: "",
+          permission_mode: "",
+          provider: "",
+          model: "",
+          profile: "",
+          prompt: "",
+        },
+        {},
+      );
+      assert.equal(/[<>]/.test(emptyDraftCmd.command), false);
+      assert.ok(emptyDraftCmd.command.includes("batolin seat add NAME --host HOST"));
+      assert.equal(emptyDraftCmd.placeholderNote, "Replace NAME and HOST before you run it.");
+
+      assert.equal(
+        mapSeatAddErrorField({ code: "bad_request", message: "cwd must be a directory" }).field,
+        "cwd",
+      );
+      assert.equal(
+        mapSeatAddErrorField({ code: "not_allowed", message: "there is no dsh profile at /x" })
+          .field,
+        "profile",
+      );
+      assert.ok(
+        mapSeatAddErrorField({
+          code: "not_allowed",
+          message: "there is no dsh profile at /x",
+        }).message.includes("--dsh-seat-profile"),
+      );
+
+      const now: SeatNow = {
+        running: "blocked",
+        queued: 2,
+        stays: false,
+        session: { name: 'evil"session', comes_back: true },
+        drops_at: null,
+      };
+      const impact = describeSeatRemovalImpact("ops", "qa", now);
+      assert.ok(impact.some((x) => x.text.includes("batolin seat stop qa --line ops")));
+      assert.ok(impact.some((x) => x.quotedName === quotedOnTheCommandLine('evil"session')));
+      assert.ok(impact.some((x) => x.text.includes("2 undelivered messages")));
+
+      const droppedImpact = describeSeatRemovalImpact("ops", "qa", {
+        ...now,
+        drops_at: Date.parse("2026-12-25T10:15:00Z"),
+      });
+      assert.ok(
+        droppedImpact.some((x) => x.text.includes("Nothing is written to config.json")),
+        "drops_at preview must state config.json is not changed",
+      );
+    });
+
+    it("preserves form draft on close, blocks close while writing, opens new seat drawer, and handles file_changed & seat.remove", async () => {
+      const dom = installFakeDom(["seat-form-sheet", "seat-form-backdrop"]);
+      try {
+        const calls: Array<{ op: string; params: Record<string, unknown> }> = [];
+        let addCalls = 0;
+        let removeCalls = 0;
+        const receipts: string[] = [];
+        let createdSeat: string | null = null;
+        let removed: string | null = null;
+        const writeGate: { resolve?: (v: unknown) => void } = {};
+        let deferWrite = false;
+        const choices: SeatChoices = {
+          hosts: [
+            {
+              host: "claude-code",
+              accounts: [
+                {
+                  config_dir: "/home/a/.claude",
+                  label: "work",
+                  allows_batolin: false,
+                  profiles: null,
+                },
+              ],
+              permission_modes: ["manual"],
+              mode_required: true,
+              mode_default: "manual",
+              options: {},
+            },
+          ],
+          directories: ["/srv/app"],
+        };
+        const ctrl = createSeatFormController({
+          page: { line: "default", lineOrder: ["default"] },
+          ask: (async (op: string, params: Record<string, unknown> = {}) => {
+            calls.push({ op, params });
+            if (op === "seat.choices") return { ok: true, result: choices };
+            if (op === "seat.add") {
+              if (params["check"] === true) {
+                addCalls += 1;
+                return {
+                  ok: true,
+                  result: {
+                    declaration: { name: params["name"], rev: addCalls },
+                    sha256: `sha-${addCalls}`,
+                  },
+                };
+              }
+              if (params["sha256"] === "sha-1") {
+                return { ok: false, status: 409, error: { code: "file_changed" } };
+              }
+              if (deferWrite) {
+                return await new Promise((resolve) => {
+                  writeGate.resolve = resolve;
+                });
+              }
+              return { ok: true, result: { changed: true, sha256: params["sha256"] } };
+            }
+            if (op === "seat.remove") {
+              if (params["check"] === true) {
+                removeCalls += 1;
+                return {
+                  ok: true,
+                  result: {
+                    running: null,
+                    queued: 1,
+                    stays: false,
+                    session: { name: "work session", comes_back: false },
+                    drops_at: Date.parse("2026-12-25T10:15:00Z"),
+                    sha256: `rm-sha-${removeCalls}`,
+                  },
+                };
+              }
+              return { ok: true, result: { changed: true, sha256: params["sha256"] } };
+            }
+            return { ok: true, result: {} };
+          }) as never,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          copyText: () => {},
+          showReceipt: (msg) => receipts.push(msg),
+          onLinesChanged: () => {},
+          onSeatCreated: (line, seat, run) => {
+            createdSeat = `${line}:${seat}:${run}`;
+          },
+          onSeatRemoved: (line, seat) => {
+            removed = `${line}:${seat}`;
+          },
+        });
+
+        await ctrl.openNewSeatSheet({ line: "default" });
+        const sheet = dom.el("seat-form-sheet");
+        const nameInp = dom.findAll(sheet, (n) => n.id === "sf-name")[0];
+        assert.ok(nameInp !== undefined);
+        nameInp.value = "qa";
+        nameInp.dispatch("input");
+
+        // Closing without Cancel keeps draft on reopen
+        ctrl.closeSeatFormSheet();
+        await ctrl.openNewSeatSheet({ line: "default" });
+        const restoredName = dom.findAll(sheet, (n) => n.id === "sf-name")[0];
+        assert.equal(restoredName?.value, "qa");
+
+        const form = dom.findAll(sheet, (n) => n.id === "seat-form")[0];
+        assert.ok(form !== undefined);
+        form.dispatch("submit");
+        await new Promise((r) => setTimeout(r, 0));
+
+        // First write hits file_changed -> automatically re-checks and shows sha-2
+        const confirmBtn1 = dom.findAll(sheet, (n) => n.id === "sf-confirm-add-btn")[0];
+        assert.ok(confirmBtn1 !== undefined);
+        confirmBtn1.dispatch("click");
+        await new Promise((r) => setTimeout(r, 0));
+
+        // Second write is deferred -> close is blocked while writing
+        deferWrite = true;
+        const confirmBtn2 = dom.findAll(sheet, (n) => n.id === "sf-confirm-add-btn")[0];
+        assert.ok(confirmBtn2 !== undefined);
+        confirmBtn2.dispatch("click");
+        assert.equal(ctrl.isSeatFormWriting(), true);
+        ctrl.closeSeatFormSheet();
+        assert.equal(ctrl.isSeatFormOpen(), true, "sheet must not close while writing");
+        writeGate.resolve?.({ ok: true, result: { changed: true, sha256: "sha-2" } });
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(ctrl.isSeatFormWriting(), false);
+        assert.equal(ctrl.isSeatFormOpen(), false);
+        assert.equal(createdSeat, "default:qa:on_message");
+        assert.ok(receipts.includes("Added default:qa. It starts when a message arrives."));
+
+        // Two-step removal preview quotes session name, explains drops_at, and sends sha256
+        await ctrl.openRemoveSeatSheet("qa", "default");
+        const rmText = dom
+          .findAll(sheet, () => true)
+          .map((n: { textContent: string }) => n.textContent)
+          .join(" ");
+        assert.ok(rmText.includes('"default:qa"'));
+        assert.ok(rmText.includes('"work session"'));
+        assert.ok(rmText.includes("Nothing is written to config.json"));
+        const rmConfirm = dom.findAll(sheet, (n) => n.id === "sf-confirm-remove-btn")[0];
+        assert.ok(rmConfirm !== undefined);
+        rmConfirm.dispatch("click");
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(removed, "default:qa");
+        assert.ok(
+          calls.some((c) => c.op === "seat.remove" && c.params["sha256"] === "rm-sha-1"),
+          "removal must pass back check sha256",
+        );
+      } finally {
+        dom.restore();
+      }
+    });
+
+    it("recovers cleanly after check and write refusals so a second try works immediately", async () => {
+      const dom = installFakeDom(["seat-form-sheet", "seat-form-backdrop"]);
+      try {
+        let phase: "check_fail" | "write_fail" | "ok" = "check_fail";
+        const choices: SeatChoices = {
+          hosts: [
+            {
+              host: "claude-code",
+              accounts: [
+                {
+                  config_dir: "/home/a/.claude",
+                  label: "work",
+                  allows_batolin: true,
+                  profiles: null,
+                },
+              ],
+              permission_modes: ["manual"],
+              mode_required: true,
+              mode_default: "manual",
+              options: {},
+            },
+          ],
+          directories: ["/srv/app"],
+        };
+        const ctrl = createSeatFormController({
+          page: { line: "default", lineOrder: ["default"] },
+          ask: (async (op: string, params: Record<string, unknown> = {}) => {
+            if (op === "seat.choices") return { ok: true, result: choices };
+            if (op === "seat.add") {
+              if (params["check"] === true) {
+                if (phase === "check_fail") {
+                  phase = "write_fail";
+                  return {
+                    ok: false,
+                    status: 400,
+                    error: { code: "bad_request", message: "cwd must be a directory" },
+                  };
+                }
+                return {
+                  ok: true,
+                  result: { declaration: { name: params["name"] }, sha256: "sha-retry" },
+                };
+              }
+              if (phase === "write_fail") {
+                phase = "ok";
+                return {
+                  ok: false,
+                  status: 400,
+                  error: { code: "bad_request", message: "cwd must be a directory" },
+                };
+              }
+              return { ok: true, result: { changed: true, sha256: "sha-retry" } };
+            }
+            return { ok: true, result: {} };
+          }) as never,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          onLinesChanged: () => {},
+          onSeatRemoved: () => {},
+        });
+
+        await ctrl.openNewSeatSheet({ line: "default" });
+        const sheet = dom.el("seat-form-sheet");
+        const nameInp = dom.findAll(sheet, (n) => n.id === "sf-name")[0];
+        const cwdInp = dom.findAll(sheet, (n) => n.id === "sf-cwd")[0];
+        assert.ok(nameInp && cwdInp);
+        nameInp.value = "qa";
+        nameInp.dispatch("input");
+        cwdInp.value = "/missing";
+        cwdInp.dispatch("input");
+
+        // 1. Check refusal: button re-enables immediately without closing or switching host
+        dom.findAll(sheet, (n) => n.id === "seat-form")[0]?.dispatch("submit");
+        await new Promise((r) => setTimeout(r, 0));
+        const btnAfterCheckFail = dom.findAll(sheet, (n) => n.id === "sf-preview-btn")[0];
+        assert.equal(btnAfterCheckFail?.disabled, false);
+        assert.equal(btnAfterCheckFail?.textContent, "Next: look it over");
+        assert.ok(
+          dom
+            .findAll(sheet, () => true)
+            .map((n) => n.textContent)
+            .join(" ")
+            .includes("cwd must be a directory"),
+        );
+
+        // 2. Second try passes check, write fails -> button re-enables immediately
+        dom.findAll(sheet, (n) => n.id === "seat-form")[0]?.dispatch("submit");
+        await new Promise((r) => setTimeout(r, 0));
+        dom.findAll(sheet, (n) => n.id === "sf-confirm-add-btn")[0]?.dispatch("click");
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(ctrl.isSeatFormWriting(), false);
+        const btnAfterWriteFail = dom.findAll(sheet, (n) => n.id === "sf-preview-btn")[0];
+        assert.equal(btnAfterWriteFail?.disabled, false);
+        assert.equal(btnAfterWriteFail?.textContent, "Next: look it over");
+
+        // 3. Third try succeeds and closes sheet
+        dom.findAll(sheet, (n) => n.id === "seat-form")[0]?.dispatch("submit");
+        await new Promise((r) => setTimeout(r, 0));
+        dom.findAll(sheet, (n) => n.id === "sf-confirm-add-btn")[0]?.dispatch("click");
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(ctrl.isSeatFormOpen(), false);
+      } finally {
+        dom.restore();
+      }
+    });
+
+    it("drops stale seat.choices, seat.add check, file_changed re-check, and slow write answers from earlier openings", async () => {
+      const dom = installFakeDom(["seat-form-sheet", "seat-form-backdrop"]);
+      try {
+        const pendingChoices: Array<(v: unknown) => void> = [];
+        const pendingAddCheck: Array<(v: unknown) => void> = [];
+        const pendingWrite: Array<(v: unknown) => void> = [];
+        let deferChoices = true;
+        let deferAddCheck = false;
+        let deferWrite = false;
+        const choices: SeatChoices = {
+          hosts: [
+            {
+              host: "claude-code",
+              accounts: [
+                {
+                  config_dir: "/home/a/.claude",
+                  label: "work",
+                  allows_batolin: true,
+                  profiles: null,
+                },
+              ],
+              permission_modes: ["manual"],
+              mode_required: true,
+              mode_default: "manual",
+              options: {},
+            },
+          ],
+          directories: ["/srv/app"],
+        };
+        const ctrl = createSeatFormController({
+          page: { line: "default", lineOrder: ["default"] },
+          ask: (async (op: string, params: Record<string, unknown> = {}) => {
+            if (op === "seat.choices") {
+              if (deferChoices) {
+                return await new Promise((resolve) => pendingChoices.push(resolve));
+              }
+              return { ok: true, result: choices };
+            }
+            if (op === "seat.add") {
+              if (params["check"] === true) {
+                if (deferAddCheck) {
+                  return await new Promise((resolve) => pendingAddCheck.push(resolve));
+                }
+                return {
+                  ok: true,
+                  result: { declaration: { name: params["name"] }, sha256: "sha-new" },
+                };
+              }
+              if (deferWrite) {
+                return await new Promise((resolve) => pendingWrite.push(resolve));
+              }
+              return { ok: true, result: { changed: true, sha256: "sha-new" } };
+            }
+            if (op === "seat.remove") {
+              return {
+                ok: true,
+                result: {
+                  running: null,
+                  queued: 0,
+                  stays: false,
+                  session: null,
+                  drops_at: null,
+                  sha256: "rm-sha-ok",
+                },
+              };
+            }
+            return { ok: true, result: {} };
+          }) as never,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          onLinesChanged: () => {},
+          onSeatRemoved: () => {},
+        });
+        const sheet = dom.el("seat-form-sheet");
+        const sheetText = () =>
+          dom
+            .findAll(sheet, () => true)
+            .map((n) => n.textContent)
+            .join(" ");
+        const flush = () => new Promise((r) => setTimeout(r, 0));
+
+        // 1. Slow seat.choices must not overwrite a Remove sheet opened after closing
+        const openChoicesProm = ctrl.openNewSeatSheet({ line: "default" });
+        ctrl.closeSeatFormSheet();
+        await ctrl.openRemoveSeatSheet("qa", "default");
+        pendingChoices.shift()?.({ ok: true, result: choices });
+        await openChoicesProm;
+        assert.ok(sheetText().includes("Remove declared seat?"));
+        assert.ok(dom.findAll(sheet, (n) => n.id === "sf-confirm-remove-btn").length === 1);
+
+        // 2. Slow seat.add check must not overwrite a Remove sheet opened after closing
+        ctrl.closeSeatFormSheet();
+        deferChoices = false;
+        await ctrl.openNewSeatSheet({ line: "default" });
+        deferAddCheck = true;
+        dom.findAll(sheet, (n) => n.id === "seat-form")[0]?.dispatch("submit");
+        ctrl.closeSeatFormSheet();
+        await ctrl.openRemoveSeatSheet("qa", "default");
+        pendingAddCheck.shift()?.({
+          ok: true,
+          result: { declaration: { name: "stale" }, sha256: "sha-stale" },
+        });
+        await flush();
+        assert.ok(sheetText().includes("Remove declared seat?"));
+        assert.ok(dom.findAll(sheet, (n) => n.id === "sf-confirm-remove-btn").length === 1);
+        assert.equal(dom.findAll(sheet, (n) => n.id === "sf-confirm-add-btn").length, 0);
+
+        // 3. Slow write finishing after a forced close + new Remove sheet must not close the new sheet
+        ctrl.closeSeatFormSheet();
+        deferAddCheck = false;
+        await ctrl.openNewSeatSheet({ line: "default" });
+        dom.findAll(sheet, (n) => n.id === "seat-form")[0]?.dispatch("submit");
+        await flush();
+        deferWrite = true;
+        dom.findAll(sheet, (n) => n.id === "sf-confirm-add-btn")[0]?.dispatch("click");
+        ctrl.closeSeatFormSheet(false, { force: true });
+        await ctrl.openRemoveSeatSheet("qa", "default");
+        pendingWrite.shift()?.({ ok: true, result: { changed: true, sha256: "sha-new" } });
+        await flush();
+        assert.equal(ctrl.isSeatFormOpen(), true);
+        assert.ok(sheetText().includes("Remove declared seat?"));
+      } finally {
+        dom.restore();
+      }
+    });
+
+    it("hides Remove for remote and clearly undeclared seats, and explains not_found on the sheet", async () => {
+      const ids = [
+        "seat-drawer",
+        "drawer-backdrop",
+        "drawer-host-ic",
+        "drawer-seat-name",
+        "drawer-seat-state",
+        "drawer-seat-sub",
+        "drawer-actions",
+        "drawer-question-sec",
+        "drawer-health-sec",
+        "drawer-bg-sec",
+        "drawer-steps-sec",
+        "drawer-steps",
+        "drawer-result-sec",
+        "drawer-detail",
+        "drawer-ephemeral-sec",
+        "drawer-queue",
+        "drawer-queue-cnt",
+        "drawer-tab-overview",
+        "drawer-tab-transcript",
+        "drawer-overview-pane",
+        "drawer-transcript-pane",
+        "drawer-tx-list",
+        "drawer-tx-notice",
+        "drawer-tx-badge",
+        "drawer-tx-scope",
+        "seat-form-sheet",
+        "seat-form-backdrop",
+      ];
+      const dom = installFakeDom(ids);
+      try {
+        const objects = new Map<string, Record<string, unknown>>([
+          ["declared", { seat: "declared", state: "idle", host: "claude-code", user: "alice" }],
+          [
+            "remote",
+            {
+              seat: "remote",
+              state: "idle",
+              host: "claude-code",
+              user: "alice",
+              device_name: "laptop",
+            },
+          ],
+          [
+            "adhoc",
+            {
+              seat: "adhoc",
+              state: "idle",
+              host: "claude-code",
+              user: "alice",
+              launcher: { code: "not_ours" },
+            },
+          ],
+          [
+            "dropping",
+            {
+              seat: "dropping",
+              state: "idle",
+              host: "claude-code",
+              user: "alice",
+              launcher: { code: "stop_when_idle" },
+            },
+          ],
+        ]);
+        const drawerCtrl = createSeatDrawerController({
+          page: {
+            line: "ops",
+            localDevice: "mac",
+            me: "alice",
+            connected: false,
+            status: { objects },
+            allLines: new Map(),
+            queueSeat: null,
+            queueLine: null,
+            queueTickets: { begin: () => 1, current: () => true },
+            drawerTab: "overview",
+            triageOpen: false,
+            transcriptId: null,
+            transcriptSeat: null,
+            transcriptEntries: [],
+            transcriptError: null,
+            transcriptFilter: "chat",
+          },
+          el: dom.el as never,
+          ask: (async () => ({ ok: true, result: [] })) as never,
+          sendWs: () => false,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          closeMenus: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          recordHistory: () => {},
+          draw: () => {},
+          openRemoveSeatSheet: () => {},
+        });
+        const hasRemoveBtn = () =>
+          dom.findAll(dom.el("drawer-actions"), (n) => n.id === "drawer-remove-seat-btn").length >
+          0;
+        drawerCtrl.openSeatDrawer("declared");
+        assert.equal(hasRemoveBtn(), true);
+        drawerCtrl.openSeatDrawer("dropping");
+        assert.equal(hasRemoveBtn(), true);
+        drawerCtrl.openSeatDrawer("remote");
+        assert.equal(hasRemoveBtn(), false);
+        drawerCtrl.openSeatDrawer("adhoc");
+        assert.equal(hasRemoveBtn(), false);
+
+        const formCtrl = createSeatFormController({
+          page: { line: "ops", lineOrder: ["ops"] },
+          ask: (async () => ({
+            ok: false,
+            status: 404,
+            error: { code: "not_found", message: "ops:ghost is not declared in config.json" },
+          })) as never,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          onLinesChanged: () => {},
+          onSeatRemoved: () => {},
+        });
+        await formCtrl.openRemoveSeatSheet("ghost", "ops");
+        assert.equal(formCtrl.isSeatFormOpen(), true);
+        const text = dom
+          .findAll(dom.el("seat-form-sheet"), () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.ok(text.includes("Nothing to remove"));
+        assert.ok(text.includes("ops:ghost is not declared in config.json"));
+      } finally {
+        dom.restore();
+      }
+    });
+
+    it("surfaces errors mapped to unrendered host fields, uses defined CSS tokens on seat-form-sheet, and notes star hub on removal", async () => {
+      const css = readFileSync(new URL("app.css", PAGE), "utf8");
+      const sheetRule = /\.seat-form-sheet\s*\{[^}]*\}/.exec(css)?.[0] ?? "";
+      assert.ok(sheetRule.length > 0);
+      assert.equal(sheetRule.includes("--bg-elevated"), false);
+      assert.equal(sheetRule.includes("--r-xl"), false);
+      assert.ok(sheetRule.includes("rgba(255, 255, 255, 0.96)"));
+      assert.ok(sheetRule.includes("var(--r-lg)"));
+
+      const dom = installFakeDom(["seat-form-sheet", "seat-form-backdrop"]);
+      try {
+        const choices: SeatChoices = {
+          hosts: [
+            {
+              host: "claude-code",
+              accounts: [
+                {
+                  config_dir: "/home/a/.claude",
+                  label: "work",
+                  allows_batolin: true,
+                  profiles: null,
+                },
+              ],
+              permission_modes: ["manual"],
+              mode_required: true,
+              mode_default: "manual",
+              options: {},
+            },
+          ],
+          directories: ["/srv/app"],
+        };
+        const ctrl = createSeatFormController({
+          page: { line: "default", lineOrder: ["default"] },
+          ask: (async (op: string, params: Record<string, unknown> = {}) => {
+            if (op === "seat.choices") return { ok: true, result: choices };
+            if (op === "seat.add" && params["check"] === true) {
+              return {
+                ok: false,
+                status: 400,
+                error: {
+                  code: "bad_request",
+                  message: "/tmp/provider-models does not exist",
+                },
+              };
+            }
+            if (op === "seat.remove" && params["check"] === true) {
+              return {
+                ok: true,
+                result: {
+                  running: null,
+                  queued: 0,
+                  stays: false,
+                  session: null,
+                  drops_at: null,
+                  sha256: "rm-star-sha",
+                },
+              };
+            }
+            if (op === "rules.show") {
+              return {
+                ok: true,
+                result: { rules: { star: { hub: "orch" } } },
+              };
+            }
+            return { ok: true, result: {} };
+          }) as never,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          onLinesChanged: () => {},
+          onSeatRemoved: () => {},
+        });
+
+        await ctrl.openNewSeatSheet({ line: "default" });
+        const sheet = dom.el("seat-form-sheet");
+        dom.findAll(sheet, (n) => n.id === "seat-form")[0]?.dispatch("submit");
+        await new Promise((r) => setTimeout(r, 0));
+        const formErrText = dom
+          .findAll(sheet, () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.ok(
+          formErrText.includes("/tmp/provider-models does not exist"),
+          "error mapped to dsh-only provider/model field must still render visibly on claude-code form",
+        );
+
+        ctrl.closeSeatFormSheet();
+        await ctrl.openRemoveSeatSheet("orch", "default");
+        const rmText = dom
+          .findAll(sheet, () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.ok(
+          rmText.includes(
+            "It is the seat every other writes to on line default (star, in its rules).",
+          ),
+          `expected star hub notice in ${rmText}`,
+        );
+
+        // Per-line confirmation JSON block aligns { and } at indent-0 and indents nested prompt deeper
+        let checkPhase = false;
+        const alignCtrl = createSeatFormController({
+          page: { line: "default", lineOrder: ["default"] },
+          ask: (async (op: string) => {
+            if (op === "seat.choices") return { ok: true, result: choices };
+            if (op === "seat.add") {
+              checkPhase = true;
+              return {
+                ok: true,
+                result: {
+                  declaration: {
+                    line: "default",
+                    name: "writer",
+                    start: {
+                      argv: ["claude"],
+                      prompt:
+                        "You are the writer seat. Run batolin guide, then handle every incoming brief carefully.",
+                    },
+                  },
+                  sha256: "sha-align",
+                },
+              };
+            }
+            return { ok: true, result: {} };
+          }) as never,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          onLinesChanged: () => {},
+          onSeatRemoved: () => {},
+        });
+        await alignCtrl.openNewSeatSheet({ line: "default" });
+        dom.findAll(sheet, (n) => n.id === "seat-form")[0]?.dispatch("submit");
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(checkPhase, true);
+        const jsonLines = dom.findAll(sheet, (n) => n.className.includes("seat-confirm-line"));
+        assert.ok(jsonLines.length >= 6, "JSON declaration renders one element per line");
+        assert.equal(jsonLines[0]?.textContent, "{");
+        assert.ok(jsonLines[0]?.className.includes("seat-confirm-indent-0"));
+        assert.equal(jsonLines[jsonLines.length - 1]?.textContent, "}");
+        assert.ok(
+          jsonLines[jsonLines.length - 1]?.className.includes("seat-confirm-indent-0"),
+          "opening { and closing } share the exact indent-0 class",
+        );
+        const promptLine = jsonLines.find((n) => n.textContent.startsWith('"prompt":'));
+        assert.ok(
+          promptLine?.className.includes("seat-confirm-indent-4"),
+          "nested prompt line uses indent-4 so wrapped continuation indents at 6ch (> 4ch key start)",
+        );
+      } finally {
+        dom.restore();
+      }
+    });
   });
 });

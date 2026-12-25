@@ -72,6 +72,7 @@ function hourMinute(ms) {
  *   copyText: (text: string, btn?: HTMLElement | null) => void,
  *   showReceipt: (msg: string, isError?: boolean) => void,
  *   recordHistory: (entry: { kind: "gov" | "seat" | "snooze", line: string, seat: string, summary: string }) => void,
+ *   openRemoveSeatSheet?: (seat: string, line: string) => void,
  *   draw: () => void,
  *   linkConfirmArmMs?: number,
  * }} deps
@@ -1214,6 +1215,25 @@ export function createSeatDrawerController(deps) {
           void lifecycleSeatAction("seat.clear", seat, line ?? "", clrBtn);
         });
         actions.append(clrBtn);
+      }
+      const launcherCode = /** @type {{ code?: unknown } | null | undefined} */ (o?.["launcher"])
+        ?.code;
+      const isRemoteSeat =
+        typeof o?.["device_name"] === "string" &&
+        o["device_name"] !== "" &&
+        o["device_name"] !== page.localDevice;
+      const isClearlyUndeclared = launcherCode === "not_declared" || launcherCode === "not_ours";
+      if (deps.openRemoveSeatSheet !== undefined && !isRemoteSeat && !isClearlyUndeclared) {
+        const rmBtn = document.createElement("button");
+        rmBtn.type = "button";
+        rmBtn.id = "drawer-remove-seat-btn";
+        rmBtn.className = "btn-subtle sm";
+        rmBtn.title = "Remove seat declaration";
+        rmBtn.append(iconEl(document, "close", { size: 11 }), t("span", "Remove"));
+        rmBtn.addEventListener("click", () => {
+          deps.openRemoveSeatSheet?.(seat, line ?? "");
+        });
+        actions.append(rmBtn);
       }
     }
 
