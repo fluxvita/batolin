@@ -57,6 +57,7 @@ import {
   type OptionValues,
   UsageError,
 } from "../command.ts";
+import { hubWaits } from "../doctor-lan.ts";
 import { accountEnvOf, runningAccounts } from "../host-accounts.ts";
 import { askWith, connectedWithin } from "../hub-connection.ts";
 import { type Renewed, renewHub } from "../hub-renew.ts";
@@ -635,6 +636,9 @@ function hubRenewed(
       warn(
         `this computer's hub was started with ${VERSION} (pid ${r.pid}) and has not answered yet: see batolin hub status`,
       );
+      return false;
+    case "waits":
+      warn(hubWaits(r.running));
       return false;
     case "started":
       say(`hub: was not running, started (pid ${r.pid})`);

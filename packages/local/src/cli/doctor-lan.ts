@@ -68,6 +68,17 @@ export function waitingProposals(confirmable: unknown): string | null {
 }
 
 /**
+ * What status (first) and start say on the computer of a hub that has seen another made with its
+ * key, and not been answered (5.11, 0052).
+ */
+export function hubWaits(running: boolean): string {
+  const how = running
+    ? "it goes on meanwhile, and does not start again before you answer"
+    : "it does not run until you answer";
+  return `this computer's hub waits for your answer, ${how}: another hub was made with its key, by you or by somebody else. Run batolin hub superseded in your own terminal`;
+}
+
+/**
  * This device on a LAN hub: offline is a warning (5.11 "中枢不在线"), with when it last connected
  * and where; offline past a hub.moved's life, the rejoin said too. Proposals waiting for this
  * device's confirmation (4.13): a warning. A user.reset notice (5.11 "忘了口令"; no level named: a

@@ -372,6 +372,12 @@ describe("a hub made again from its backup, every part a process of its own", {
       const { all: said } = await box.cli(["doctor"]);
       assert.match(said, /this one does not start until you answer/);
       assert.doesNotMatch(said, /enabled on this machine but not running/);
+      // Seen at once, without doctor: start and status say it, and which command.
+      const waits = /hub waits for your answer, it does not run until [^\n]*batolin hub superseded/;
+      assert.match((await box.ok(["status"])).all, waits);
+      const start = await box.cli(["start", "--yes"]);
+      assert.notEqual(start.code, 0);
+      assert.match(start.all, waits);
     });
     const hubOf = (d: Device) =>
       (JSON.parse(readFileSync(join(d.home, "cloud.json"), "utf8")) as CloudFile).origin;

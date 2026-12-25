@@ -5,6 +5,8 @@
 
 import type { Client, OpenStream } from "../../client.ts";
 import { AbortedError, RequestError } from "../../client.ts";
+import { resolveHome } from "../../home.ts";
+import { hubDir, hubStatus } from "../../hub/lan/control.ts";
 import type { WildcardStatus } from "../../local/wildcard.ts";
 import { quoted } from "../../names.ts";
 import { comeBack, dayOf, dayText, limitUse, nearStep } from "../../near-limit.ts";
@@ -12,7 +14,7 @@ import { table } from "../../render.ts";
 import { allSeen, seen } from "../../seen.ts";
 import { shellLine } from "../../ui/shell.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
-import { waitingProposals } from "../doctor-lan.ts";
+import { hubWaits, waitingProposals } from "../doctor-lan.ts";
 import { remoteWildcardLine, wildcardLine } from "../doctor-wildcard.ts";
 import {
   endingLines,
@@ -25,9 +27,11 @@ import {
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
 import { visible } from "../picker.ts";
 import { blockedNote } from "../reply-blocked.ts";
+import { isSession } from "../setup-run.ts";
 import { duration, onLine, str, waitingForSession } from "../text.ts";
 import { unclaimedNameLine, unclaimedNames } from "../unclaimed-names.ts";
 import { shown } from "./doctor.ts";
+import { othersToAnswer } from "./hub-superseded.ts";
 
 /** A state object (4.14): a seat's, or a source's (no `instance`). */
 type StateObject = Record<string, unknown> & {
@@ -178,6 +182,7 @@ export const status: Command = {
     const { head, tail } = ctx.json
       ? { head: [], tail: [] }
       : await localLines(client, objects, ctx.signal);
+    if (!ctx.json) head.unshift(...(await hubLines(ctx)));
     const day = dayOf(objects);
     const near = day === null ? null : dayText(day, objects[0]?.line ?? "default");
     ctx.emit(objects, () =>
@@ -194,6 +199,19 @@ export const status: Command = {
     return EXIT.ok;
   },
 };
+
+/** On a hub's own computer, to its person: that the hub waits for their answer (5.11, 0052). */
+async function hubLines(ctx: CommandContext): Promise<string[]> {
+  const dir = hubDir(resolveHome(ctx.env));
+  try {
+    if (othersToAnswer(dir).length === 0 || (await isSession(ctx, null))) return [];
+    const s = await hubStatus(dir);
+    return s === null || s.moved_away !== null ? [] : [hubWaits(s.running)];
+  } catch {
+    // The hub's files do not agree: doctor's to say.
+    return [];
+  }
+}
 
 /**
  * What status prints beside the seats (text only), from local.status. First: how many proposals
