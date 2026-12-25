@@ -17,7 +17,16 @@ import { createCollabViewController } from "./collab-view.js";
 import { isSeat, seatBackground, seatTitle, stateClass } from "./graph.js";
 import { hostIconName, iconEl } from "./icons.js";
 import { createInboxSheetController } from "./inbox-sheet.js";
-import { applyStatus, latestOnly, lineRows, logParams, refresher, statusView } from "./model.js";
+import {
+  applyStatus,
+  evictRemovedSeat,
+  latestOnly,
+  lineRows,
+  logParams,
+  reconcileStatusObjects,
+  refresher,
+  statusView,
+} from "./model.js";
 import {
   hideOverlaySurface,
   playNotificationChime as playChime,
@@ -45,6 +54,7 @@ import {
 } from "./overview.js";
 import { createPopoversController } from "./popovers.js";
 import { createSeatDrawerController } from "./seat-drawer.js";
+import { createSeatFormController } from "./seat-form.js";
 import { textElement, visible } from "./text.js";
 import {
   attentionItems,
@@ -735,7 +745,37 @@ const drawerCtrl = createSeatDrawerController({
     recordDecisionHistory(page.decisionHistory, entry);
     popoversCtrl.syncHistoryDot();
   },
+  openRemoveSeatSheet: (seat, line) => void seatFormCtrl.openRemoveSeatSheet(seat, line),
   draw,
+});
+
+const seatFormCtrl = createSeatFormController({
+  page,
+  ask,
+  captureFocusTarget,
+  restoreFocusTarget,
+  copyText,
+  showReceipt,
+  onLinesChanged: async () => {
+    await loadLines();
+    if (page.line !== null) void backfillLine(page.line);
+    draw();
+  },
+  onSeatCreated: async (line, seat, _run) => {
+    await loadLines();
+    if (page.line !== line) selectLine(line);
+    await backfillLine(line);
+    draw();
+    drawerCtrl.openSeatDrawer(seat, { line });
+  },
+  onSeatRemoved: (line, seat, stays = false) => {
+    if (page.queueSeat === seat && (page.queueLine ?? page.line) === line) {
+      drawerCtrl.closeDrawer();
+    }
+    evictRemovedSeat(page, line, seat, stays);
+    if (line !== page.line) void backfillLine(line);
+    draw();
+  },
 });
 
 const inboxCtrl = createInboxSheetController({
@@ -1018,11 +1058,13 @@ async function backfillLine(line) {
   ]);
   if (stRes.ok && Array.isArray(stRes.result)) {
     const snap = ensureLineSnap(line);
-    for (const o of stRes.result) {
-      if (o !== null && typeof o === "object" && typeof o["seat"] === "string") {
-        snap.objects.set(o["seat"], o);
-        if (line === page.line) page.status.objects.set(o["seat"], o);
-      }
+    reconcileStatusObjects(snap.objects, stRes.result);
+    snap.threads = buildThreads(snap.messages.values(), snap.objects, {
+      closedIds: page.closedThreads,
+    });
+    if (line === page.line) {
+      reconcileStatusObjects(page.status.objects, stRes.result);
+      page.threads = snap.threads;
     }
   }
   if (logRes.ok) {
@@ -2178,9 +2220,13 @@ function wire() {
     showReceipt(SENDING_UNAVAILABLE_MESSAGE, true);
   });
 
-  // Decision Inbox & External Link confirmation backdrops
+  // Decision Inbox, External Link & Seat Form confirmation backdrops
   el("proposal-backdrop").addEventListener("click", () => inboxCtrl.closeProposalSheet());
   el("link-confirm-backdrop").addEventListener("click", () => drawerCtrl.closeLinkConfirm());
+  el("seat-form-backdrop").addEventListener("click", () => {
+    if (!seatFormCtrl.isSeatFormWriting()) seatFormCtrl.closeSeatFormSheet();
+  });
+  el("new-seat-btn").addEventListener("click", () => void seatFormCtrl.openNewSeatSheet());
 
   // Collab view search & disabled composer
   el("tasks-search").addEventListener("input", (e) => {
@@ -2261,7 +2307,10 @@ function wire() {
       return;
     }
     if (e.key === "Escape") {
-      if (drawerCtrl.isLinkConfirmOpen()) {
+      if (seatFormCtrl.isSeatFormOpen()) {
+        e.preventDefault();
+        if (!seatFormCtrl.isSeatFormWriting()) seatFormCtrl.closeSeatFormSheet();
+      } else if (drawerCtrl.isLinkConfirmOpen()) {
         e.preventDefault();
         drawerCtrl.closeLinkConfirm();
       } else if (
