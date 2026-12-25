@@ -34,17 +34,25 @@ test("an adapter that throws at a launch: the launch has failed, and it is said 
     { home: sb.home },
   );
   t.after(() => link.close());
+  // The adapter's log is its standard error, which a person reads in a terminal.
+  let log = "";
+  const write = t.mock.method(process.stderr, "write", (text: string) => {
+    log += text;
+    return true;
+  });
   const seen: string[] = [];
   // Also when it throws before it has a promise to give.
   await link.attach((event: AdapterEvent) => {
     seen.push(event.event);
-    if (event.event === "launch") throw new TypeError("no such thing");
+    if (event.event === "launch") throw new TypeError("no \u001b[2Jsuch thing");
     return Promise.reject(new Error("another"));
   });
   const store = local.store as Store;
-  const said = () => store.events().filter((e) => JSON.stringify(e).includes("no such thing"));
+  const said = () => store.events().filter((e) => JSON.stringify(e).includes("such thing"));
   await until(() => said().length > 0);
+  write.mock.restore();
+  assert.match(log, / launch: no \?\[2Jsuch thing\n/);
   assert.ok(seen.includes("instances") && seen.includes("launch"), seen.join());
-  assert.match(JSON.stringify(said()[0]), /an error in batolin's adapter: no such thing/);
+  assert.match(JSON.stringify(said()[0]), /an error in batolin's adapter: no .*such thing/);
   assert.equal(JSON.stringify(store.events()).includes("another"), false);
 });

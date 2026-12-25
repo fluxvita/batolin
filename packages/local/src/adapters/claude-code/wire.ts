@@ -12,6 +12,7 @@ import { Client, RequestError as ClientRequestError } from "../../client.ts";
 import { readOwnFile, replaceOwnFile, sweepReplaceTemps, UnsafeFileError } from "../../files.ts";
 import { checkHome } from "../../home.ts";
 import { launchOfSettingsName } from "../../launch-settings.ts";
+import { seen } from "../../seen.ts";
 import type { Exchange, Reply } from "./hook/run.ts";
 import {
   type AdapterEvent,
@@ -20,6 +21,7 @@ import {
   RequestError,
   type WriteSettings,
 } from "./link.ts";
+import type { LaunchFailureCode } from "./types.ts";
 
 /** Where the endpoint is looked up: a data directory, or the environment (4.14 order). */
 export interface Endpoint {
@@ -61,12 +63,11 @@ async function handled(
     await onEvent(event);
   } catch (error) {
     const what = error instanceof Error ? error.message : String(error);
-    process.stderr.write(`${new Date().toISOString()} ${event.event}: ${what}\n`);
+    process.stderr.write(`${new Date().toISOString()} ${event.event}: ${seen(what)}\n`);
     if (event.event !== "launch") return;
     const reason = `an error in batolin's adapter: ${what}`;
-    await client
-      .request("adapter.failed", { launch: event.launch, reason, code: "adapter_error" })
-      .catch(() => {});
+    const code: LaunchFailureCode = "adapter_error";
+    await client.request("adapter.failed", { launch: event.launch, reason, code }).catch(() => {});
   }
 }
 

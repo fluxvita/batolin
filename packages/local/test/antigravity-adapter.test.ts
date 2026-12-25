@@ -1038,3 +1038,40 @@ test("look_for: listed only when that process runs it", async () => {
   assert.deepEqual(await ask({ by: "joined" }), [[id, null]], "checked when it joined");
   assert.deepEqual(await ask({ by: "joined" }, killed), []);
 });
+
+// Fails if the adapter keeps an error of its own to itself: the link would not report the launch
+// failed (adapter-wire.test.ts), and the seat would stay stopped with nothing said.
+test("what it throws at a launch goes to the link", async () => {
+  const r = await rig(() => null);
+  try {
+    const broken = { ...relaunch, resume: null, start: null };
+    await assert.rejects(r.adapter.onEvent(broken as never), TypeError);
+  } finally {
+    await r.done();
+  }
+});
+
+// Fails if a resume so broken off leaves its conversation as running, for later ones to wait on for
+// good; or one that waited its turn throws where nobody hears it, which ends the whole adapter.
+test("a resume that throws, at once or after its wait, can be tried again", async () => {
+  let release: (() => void) | null = null;
+  let calls = 0;
+  const r = await rig(() => null, Date.now, {
+    runBatch: async () => {
+      calls += 1;
+      if (calls === 1) await new Promise<void>((done) => (release = done));
+      throw new TypeError(`no such thing ${calls}`);
+    },
+  });
+  const first = r.adapter.onEvent(relaunch);
+  await tick();
+  const waited = r.adapter.onEvent({ ...relaunch, launch: "L3" });
+  await tick();
+  assert.equal(calls, 1, "the second waits");
+  (release as (() => void) | null)?.();
+  await assert.rejects(first, /no such thing/);
+  await r.adapter.scanOnce();
+  await assert.rejects(waited, /no such thing 2/);
+  await assert.rejects(r.adapter.onEvent(relaunch), /no such thing 3/);
+  await r.done();
+});

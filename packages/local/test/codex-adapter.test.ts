@@ -458,3 +458,10 @@ test("runInfo: the recorded codex for the bare name only; a path as written", ()
   assert.deepEqual([path.exe, path.extraArgs], ["/x/codex", ["--oss"]]);
   assert.equal(runInfo({ ...start, argv: [] }), "start.argv is empty");
 });
+
+// Fails if the adapter keeps an error of its own to itself: the link would not report the launch
+// failed (adapter-wire.test.ts), and the seat would stay stopped with nothing said.
+test("what it throws at a launch goes to the link", async (t) => {
+  const r = await rig(t);
+  await assert.rejects(r.adapter.onEvent({ ...launch(), start: null } as never), TypeError);
+});

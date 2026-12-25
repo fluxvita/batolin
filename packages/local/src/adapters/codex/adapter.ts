@@ -326,7 +326,9 @@ export class CodexAdapter {
         controller,
       );
     } catch (error) {
-      // Not left as running, or the session could never be gone on with. The link reports it.
+      // Not left as running, or the session could never be gone on with; and nothing of it runs on
+      // beside the next. The link reports it.
+      controller.abort();
       for (const [id, c] of this.batches) if (c === controller) this.batches.delete(id);
       throw error;
     }

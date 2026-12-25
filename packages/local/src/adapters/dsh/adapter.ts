@@ -433,20 +433,28 @@ export class DshAdapter {
     const controller = new AbortController();
     this.batches.set(sessionId, controller);
     let reported: Promise<unknown> = Promise.resolve();
-    const result = await this.o.runBatch({
-      ...batchBase(info),
-      ...this.approvalHooks(sessionId, info),
-      sessionId,
-      first: event.resume === null,
-      permissionMode: presetOf(event.start.permission_mode),
-      prompt: event.start.prompt === "" ? DEFAULT_START_PROMPT : event.start.prompt,
-      timeoutMs: this.o.batchTimeoutMs,
-      signal: controller.signal,
-      onRead: () => {
-        this.launched.set(sessionId, info);
-        reported = this.reportStarted(event, sessionId);
-      },
-    });
+    let result: BatchResult;
+    try {
+      result = await this.o.runBatch({
+        ...batchBase(info),
+        ...this.approvalHooks(sessionId, info),
+        sessionId,
+        first: event.resume === null,
+        permissionMode: presetOf(event.start.permission_mode),
+        prompt: event.start.prompt === "" ? DEFAULT_START_PROMPT : event.start.prompt,
+        timeoutMs: this.o.batchTimeoutMs,
+        signal: controller.signal,
+        onRead: () => {
+          this.launched.set(sessionId, info);
+          reported = this.reportStarted(event, sessionId);
+        },
+      });
+    } catch (error) {
+      // Not left as running, or the session could never be gone on with.
+      controller.abort();
+      if (this.batches.get(sessionId) === controller) this.batches.delete(sessionId);
+      throw error;
+    }
     await reported;
     if (!result.read) {
       await this.tryRequest("adapter.failed", {
