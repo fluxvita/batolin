@@ -59,7 +59,8 @@ export const sessionLs: Command = {
         s.session_name === null ? "-" : quoted(s.session_name),
         s.busy === null ? "-" : s.busy ? "busy" : "idle",
         s.seat === null ? "-" : `${s.seat.line}:${s.seat.seat}`,
-        s.cwd ?? "-",
+        // Quoted too: a directory can be named like the columns after it, the id among them.
+        s.cwd === null ? "-" : quoted(s.cwd),
         s.account_label === null ? "-" : quoted(s.account_label),
         s.session_id,
         s.why_not === null ? "" : (WHY_NOT[s.why_not] ?? s.why_not),

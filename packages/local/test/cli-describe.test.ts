@@ -177,7 +177,15 @@ describe("batolin session ls", () => {
     assert.equal(r.code, EXIT.ok, r.stderr);
     const rows = r.stdout.split("\n").map((l) => l.split(/ {2,}/));
     assert.deepEqual(rows[0], "HOST NAME STATE SEAT DIRECTORY ACCOUNT SESSION NOTE".split(" "));
-    assert.deepEqual(rows[1], ["claude-code", '"notes"', "idle", "-", "/srv/app", '"work"', "s1"]);
+    assert.deepEqual(rows[1], [
+      "claude-code",
+      '"notes"',
+      "idle",
+      "-",
+      '"/srv/app"',
+      '"work"',
+      "s1",
+    ]);
     assert.deepEqual(rows[2], ["claude-code", "-", "busy", "team:dev", "-", "-", "s2"]);
     assert.match(
       r.stdout,
@@ -185,6 +193,21 @@ describe("batolin session ls", () => {
     );
     const json = await cli(["session", "ls", "--json"], env);
     assert.deepEqual(JSON.parse(json.stdout), { sessions: list, more: 3 });
+  });
+
+  // Fails if a session's name, its directory or its account's name can be made to look like the
+  // columns after it: the id is there to be copied to seat rebind.
+  it("a name made to look like other columns stays one", async (t) => {
+    const odd = 'x  "work"  fake-9';
+    const list = [session({ session_name: odd, cwd: `/tmp/${odd}`, account_label: odd })];
+    const { env } = await seated(t, answers(list));
+    const r = await cli(["session", "ls"], env);
+    const cells = (r.stdout.split("\n")[1] ?? "").split(/ {2,}/);
+    const same = 'x \u2423\\"work\\" \u2423fake-9';
+    assert.deepEqual(cells, [
+      ...["claude-code", `"${same}"`, "-", "-"],
+      ...[`"/tmp/${same}"`, `"${same}"`, "s1"],
+    ]);
   });
 
   // Fails if a list that cannot be whole looks whole (4.11), or one that is whole does not.
