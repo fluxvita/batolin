@@ -644,6 +644,30 @@ describe("a person on a shared line (0042)", () => {
     );
   });
 
+  // Fails if a seat's `person.me` (0055) goes to the hub, or is kept or logged, as it is written; or
+  // another user keeps it from its user by a seat of theirs called me.
+  it("person.me: the user's own subject goes to the hub, whoever has a seat called me", async (t) => {
+    const s = await serve(t, { rules: DEFAULTS });
+    const dev = await s.seat("b-dev");
+    const cached = s.store.cloudLines.get("ops");
+    s.store.cloudLines.put({
+      ...{ line: "ops", version: 2, retention_days: 14 },
+      ...{ rulesText: cached?.goodRulesText ?? "{}", rulesProblem: null, subscriptions: [] },
+      names: [
+        ...(cached?.names ?? []),
+        { kind: "seat", name: "me", device: null, holder: 1, user: ALICE },
+      ],
+      ...{ view: "collaborator", owner: ALICE, collaborators: cached?.collaborators ?? [] },
+    });
+    const sent = ok(await dev.request("msg.publish", { subject: "person.me", body: "done" }));
+    await until(() => s.sent.length === 1);
+    assert.equal(s.sent[0]?.["subject"], ME);
+    const kept = s.store.getMessage(sent["id"] as string);
+    const log = s.store.queryEvents({ line: "ops", limit: 100 });
+    assert.equal(kept?.subject, ME);
+    assert.ok(!JSON.stringify([s.sent, kept, log]).includes("person.me"));
+  });
+
   // Fails if what the hub answered for a person's message cannot be had, or another's, or a seat's
   // own, can be asked about; or a seat elsewhere that may not answer is not among those.
   it("msg.sent; rules.show's cannot_answer", async (t) => {

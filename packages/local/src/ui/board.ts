@@ -99,6 +99,8 @@ export class Boards {
   private stopInbox: (() => void) | null = null;
   private forYouNow: ForYou | null = null;
   private stopForYou: (() => void) | null = null;
+  /** The first asking for it, over. */
+  private forYouFirst: Promise<void> = Promise.resolve();
   private allTimer: unknown = null;
   /** The log.follow telling of the device's lines changing, while a board follows "all". */
   private lineWatch: { close(): void } | null = null;
@@ -123,12 +125,19 @@ export class Boards {
         await this.refreshInbox(false);
       }
       if (this.stopForYou === null) {
+        // Asked once, and waited for by every board that opens meanwhile; a value pushed before the
+        // answer is there is the newer.
+        let pushed = false;
         this.stopForYou = this.source.onForYou((now) => {
+          pushed = true;
           this.forYouNow = now;
           for (const b of this.boards) b.emitForYou(now);
         });
-        this.forYouNow = await this.source.forYou();
+        this.forYouFirst = this.source.forYou().then((now) => {
+          if (!pushed) this.forYouNow = now;
+        });
       }
+      await this.forYouFirst;
       const lines = wanted === "all" ? await this.source.lines() : wanted;
       await board.follow(lines);
       await this.watchLines();

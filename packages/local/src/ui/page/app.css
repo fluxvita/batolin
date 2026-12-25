@@ -122,13 +122,14 @@ button {
   cursor: pointer;
   transition:
     transform 0.13s var(--ease),
+    scale 0.13s var(--ease),
     background 0.18s var(--ease),
     color 0.16s var(--ease),
     box-shadow 0.18s var(--ease),
     opacity 0.16s var(--ease);
 }
-button:not(:disabled):active {
-  transform: scale(0.965);
+:where(button:not(:disabled)):active {
+  scale: 0.965;
 }
 input,
 select,
@@ -2453,8 +2454,15 @@ body.has-depth-layer main {
     var(--el-3),
     0 8px 24px -8px rgba(14, 165, 233, 0.22);
 }
-.skydive-pill:active {
+button.skydive-pill:not(:disabled):active {
   transform: translateX(-50%) scale(0.965);
+  scale: 1;
+}
+.skydive-pill:focus-visible {
+  outline: none;
+  box-shadow:
+    var(--el-3),
+    0 0 0 2px rgba(14, 165, 233, 0.38);
 }
 .sk-dot {
   width: 7px;
@@ -4920,7 +4928,9 @@ body.has-depth-layer main {
   display: flex;
   flex-direction: column;
   background: rgba(255, 255, 255, 0.94);
-  box-shadow: var(--el-2);
+  box-shadow:
+    0 12px 30px -12px rgba(17, 19, 24, 0.14),
+    0 2px 6px rgba(17, 19, 24, 0.04);
   overflow: hidden;
   transition:
     flex-basis 0.22s var(--ease),
@@ -4933,7 +4943,12 @@ body.has-depth-layer main {
   flex-basis: 332px;
 }
 .timeline-dock.is-compact {
-  flex-basis: 112px;
+  flex: 0 0 auto;
+  min-height: 0;
+  max-height: none;
+}
+.timeline-dock.is-compact #tl-body {
+  display: none;
 }
 
 .tl-head {
@@ -4944,6 +4959,10 @@ body.has-depth-layer main {
   gap: 10px;
   padding: 7px 14px 5px;
   border-bottom: 1px solid var(--hair);
+}
+.timeline-dock.is-compact .tl-head {
+  border-bottom: 0;
+  padding-bottom: 7px;
 }
 .tl-head-left,
 .tl-head-right {
@@ -5054,29 +5073,25 @@ body.has-depth-layer main {
   gap: 12px;
   padding: 6px 10px;
   border-radius: var(--r);
-  background: rgba(242, 241, 236, 0.72);
-  box-shadow: inset 0 0 0 1px rgba(17, 19, 24, 0.045);
+  background: transparent;
+  box-shadow: none;
   cursor: pointer;
-  transition:
-    background 0.14s var(--ease),
-    box-shadow 0.14s var(--ease);
+  transition: background 0.14s var(--ease);
 }
 .tl-row:hover {
-  background: #ffffff;
-  box-shadow: var(--el-1);
+  background: rgba(17, 19, 24, 0.04);
+  box-shadow: none;
 }
 .tl-row.is-hi {
-  background: #ffffff;
-  box-shadow:
-    0 0 0 1.25px var(--ink-strong),
-    var(--el-1);
+  background: rgba(2, 132, 199, 0.08);
+  box-shadow: none;
 }
 .tl-row.st-needs_you {
-  background: rgba(255, 250, 236, 0.84);
-  box-shadow: inset 0 0 0 1px rgba(229, 161, 25, 0.24);
+  background: rgba(255, 248, 226, 0.72);
+  box-shadow: none;
 }
 .tl-row.st-active {
-  background: rgba(255, 255, 255, 0.72);
+  background: transparent;
 }
 .tl-row.st-done {
   opacity: 0.66;
@@ -5177,18 +5192,19 @@ body.has-depth-layer main {
   gap: 4px;
   padding: 2px 8px;
   border-radius: var(--r-xs);
-  background: #fff;
-  box-shadow: var(--el-1);
+  background: rgba(17, 19, 24, 0.045);
+  box-shadow: none;
   font: 600 11px var(--mono);
   color: var(--ink-2);
   white-space: nowrap;
   flex: none;
   transition:
-    box-shadow 0.12s,
+    background 0.12s,
     color 0.12s;
 }
 .tl-node:hover {
-  box-shadow: 0 0 0 1.2px var(--blue);
+  background: rgba(2, 132, 199, 0.11);
+  box-shadow: none;
   color: var(--ink);
 }
 .tl-node.is-done {
@@ -5814,11 +5830,10 @@ body.has-depth-layer main {
   gap: 10px;
   min-width: 0;
 }
+/* Whole, on more lines where it is narrow: it says what to do, or what went wrong. */
 .drawer-compose-left .hint {
   font-size: 11px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  min-width: 0;
 }
 .drawer-compose-warn {
   padding: 6px 9px;
@@ -6484,6 +6499,9 @@ body.has-depth-layer main {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+.drawer-pane[data-gone] > :not(#drawer-question-sec) {
+  display: none;
 }
 .drawer-pane[data-stale] > *,
 #drawer-seat-state[data-stale] {
