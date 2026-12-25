@@ -312,6 +312,13 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor('document.querySelectorAll("#territory-graph [data-seat]").length >= 5');
       await cdp.screenshot("02-spatial-canvas");
 
+      // Under the chosen button of each group is its ground, though none has been pressed yet (#751).
+      await cdp.waitFor(`["#lens-flow-btn", "#tool-pan-btn"].every((sel) => {
+        const button = document.querySelector(sel).getBoundingClientRect();
+        const ground = document.querySelector(sel).parentElement.querySelector(".seg-slider").getBoundingClientRect();
+        return button.width > 0 && Math.abs(ground.width - button.width) < 1 && Math.abs(ground.left - button.left) < 1;
+      })`);
+
       // Helper: assert NO element carrying `hidden` is rendered with display !== "none".
       const assertNoVisibleHidden = async (stage: string) => {
         const leaks = await cdp.eval<string[]>(`(() => {

@@ -2080,6 +2080,8 @@ function updateDefaultViewButton() {
 function wire() {
   hydrateStaticIcons();
   popoversCtrl.wireGlobalTooltips();
+  updateSegmentedSlider("lens-slider", `#lens-${page.canvasLens}-btn`);
+  updateSegmentedSlider("tool-slider", `#tool-${page.canvasTool}-btn`);
 
   // View nav tabs
   for (const b of document.querySelectorAll("nav.views button[data-view]")) {
