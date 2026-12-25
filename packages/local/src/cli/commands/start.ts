@@ -638,7 +638,7 @@ function hubRenewed(
       );
       return false;
     case "waits":
-      warn(hubWaits(r.running));
+      warn(hubWaits(r.works));
       return false;
     case "started":
       say(`hub: was not running, started (pid ${r.pid})`);

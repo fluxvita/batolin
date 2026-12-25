@@ -293,6 +293,7 @@ describe("the cloud link", () => {
       mode: null,
       last_connected_at: null,
       not_followed: null,
+      hub_waiting: false,
     });
     r.join();
     r.c.advance(CHECK_MS);
@@ -311,6 +312,7 @@ describe("the cloud link", () => {
       mode: "cloud",
       last_connected_at: null,
       not_followed: null,
+      hub_waiting: false,
     });
     l.skewNow = -1500;
     assert.equal(r.link.status().skew_ms, -1500, "the connection's skew");
@@ -345,6 +347,7 @@ describe("the cloud link", () => {
       mode: null,
       last_connected_at: null,
       not_followed: null,
+      hub_waiting: false,
     });
 
     const other = rig(t);
@@ -360,6 +363,7 @@ describe("the cloud link", () => {
       mode: null,
       last_connected_at: null,
       not_followed: null,
+      hub_waiting: false,
     });
     // Mended: connecting, no problem; gone: none.
     other.join();
@@ -377,6 +381,7 @@ describe("the cloud link", () => {
       mode: null,
       last_connected_at: null,
       not_followed: null,
+      hub_waiting: false,
     });
   });
 
@@ -1207,7 +1212,11 @@ describe("openStream: a stream's events to it alone, in order", () => {
 });
 
 /** A started link pinned to an old LAN hub; a hub.moved to epoch 2 it signed, to push. */
-function movedRig(t: TestContext, extra: Partial<CloudLinkOptions> = {}) {
+function movedRig(
+  t: TestContext,
+  extra: Partial<CloudLinkOptions> = {},
+  joined: { origin?: string } = {},
+) {
   const old = makeCertificate("old-hub");
   const r = rig(t, extra);
   r.join({
@@ -1216,6 +1225,7 @@ function movedRig(t: TestContext, extra: Partial<CloudLinkOptions> = {}) {
     fingerprint: certificateFingerprint(old.der),
     network_id: Buffer.alloc(16, 7).toString("base64url"),
     epoch: 1,
+    ...joined,
   });
   r.link.start();
   const at = Math.floor(r.c.now() / 1000);
@@ -1533,6 +1543,75 @@ describe("a LAN hub looked for by mDNS (5.11 地址变了)", () => {
     await tick();
     await tick();
     assert.equal(tried[0], "https://192.0.2.41:7443");
+  });
+
+  // Fails if another hub made with the pinned one's key is followed while the pinned one is there,
+  // wherever it is: whoever has a backup of it could take its devices (0052). Gone, it is followed.
+  it("the pinned certificate there, and another's hub.moved: stays; gone: follows", async (t) => {
+    const gone = new Error("nobody there");
+    for (const place of ["same", "elsewhere", "gone"]) {
+      const pinnedAt = place === "elsewhere" ? "https://192.0.2.40:7443" : null;
+      const m = movedRig(
+        t,
+        {
+          findHub: {
+            discover: async () => [
+              there("192.0.2.9", m.content.network_id),
+              // Advertised as the pinned one: tried first.
+              {
+                ...there("192.0.2.40", m.content.network_id),
+                fingerprint10: certificateFingerprint(m.old.der).slice(0, 10),
+              },
+            ],
+            observe: async (origin) => {
+              if (origin === "https://192.0.2.9:7443") {
+                return seen(m.neu.der, signMoved(m.old.keyPem, m.content)).observed;
+              }
+              const here = place === "same" ? origin === was?.origin : origin === pinnedAt;
+              if (!here) throw gone;
+              return seen(m.old.der, null).observed;
+            },
+          },
+        },
+        { origin: "https://192.0.2.7:7443" },
+      );
+      const now = () => {
+        const f = readCloudFile(m.r.sb.home);
+        return f.kind === "present" ? f.file : null;
+      };
+      const was = now();
+      await fail(m, 3);
+      for (let i = 0; i < 5; i++) await tick();
+      const { origin, fingerprint, epoch } = now() ?? {};
+      assert.deepEqual(
+        [origin, fingerprint, epoch],
+        place === "gone"
+          ? ["https://192.0.2.9:7443", m.content.fingerprint, 2]
+          : [pinnedAt ?? was?.origin, was?.fingerprint, 1],
+        place,
+      );
+    }
+  });
+
+  // Fails if a device whose hub answers that it waits for a person counts that as failures, and
+  // looks for another; or does not say so.
+  it("the hub waits for a person: not looked for, and said", async (t) => {
+    let looks = 0;
+    const discover = async () => {
+      looks++;
+      return [];
+    };
+    const m = movedRig(t, { findHub: { discover } });
+    const link = m.first as { hubWaits?: () => boolean };
+    link.hubWaits = () => true;
+    await fail(m, 6);
+    assert.deepEqual([looks, m.r.link.status().hub_waiting], [0, true]);
+    // Gone then: three failures, as ever.
+    link.hubWaits = () => false;
+    await fail(m, 2);
+    assert.deepEqual([looks, m.r.link.status().hub_waiting], [0, false]);
+    await fail(m, 1);
+    assert.equal(looks, 1);
   });
 
   // Fails if a hub of another network found is tried at all.

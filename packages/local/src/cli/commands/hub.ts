@@ -231,18 +231,22 @@ export function hubStatusLines(s: HubStatus): string[] {
   ];
 }
 
+/** It has seen another made with its key: the same question as hub superseded's (0052). */
+const askWhose = (ctx: CommandContext, home: string, dir: string) =>
+  answerSuperseded(ctx, { home, dir, others: othersToAnswer(dir) }, {});
+
 /** What hub status says of other hubs made with this one's key (0052). */
 function othersLines(s: HubStatus): string[] {
   if (s.others.length === 0) return [];
-  const mine = s.others.some((o) => !o.not_mine);
+  const unanswered = s.others.some((o) => !o.not_mine);
   return [
     "another hub of this network was seen, made with this one's key:",
     ...s.others.map(
       (o) =>
         `  certificate ${o.code}, at ${o.origin}, since ${new Date(o.at * 1000).toISOString()} by its own word${o.not_mine ? "; not yours, you said" : ""}`,
     ),
-    mine
-      ? `  ${s.running ? "This one goes on as it was" : "This one waits for your answer"}: batolin hub superseded`
+    unanswered
+      ? `  ${s.running && !s.waiting ? "This one goes on as it was" : "This one waits for your answer, and takes nothing until then"}: batolin hub superseded`
       : "  Somebody has a backup of this hub: batolin hub rekey, on a device of the administrator",
   ];
 }
@@ -474,6 +478,7 @@ export const hubStart: Command = {
       }
       enableHub(dir);
       const pid = await runningHub(dir);
+      if ((await hubStatus(dir))?.waiting === true) return askWhose(ctx, home, dir);
       if (pid !== null) {
         const allow = values["allow-idle-sleep"] === true;
         const changed = setAllowIdleSleep(dir, allow);
@@ -504,9 +509,6 @@ export const hubStart: Command = {
           message: `the hub did not start: its process from before (pid ${there.pid}) is there still and does not answer. batolin hub stop ends it; then batolin hub start`,
         });
       }
-      // It has seen another made with its key: the same question as hub superseded's (0052).
-      const others = othersToAnswer(dir);
-      if (others.length > 0) return answerSuperseded(ctx, { home, dir, others }, {});
       throw new RequestError({
         code: "internal",
         message: `the hub did not start: ${started.reason}`,
@@ -515,6 +517,7 @@ export const hubStart: Command = {
     const s = await hubStatus(dir);
     if (s === null)
       throw new RequestError({ code: "internal", message: "the hub's files are gone" });
+    if (s.waiting) return askWhose(ctx, home, dir);
     // The hub machine's own device reaches its hub through 127.0.0.1 (5.11), its certificate
     // pinned: cloud.json written once the port is known (the system's pick, for port 0).
     const hub = readHub(dir);

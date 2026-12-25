@@ -681,7 +681,7 @@ It says what the backup holds and what has to be done again, and asks: whether t
 
 A device that does not follow joins again as in 8.8. Messages that waited in the old hub are lost.
 
-If the old computer turns up again and its hub starts, it looks for the restored one first, and does not run beside it: it asks you. While it runs it looks too, and tells your devices. Answer in your own terminal, on the old computer:
+If the old computer turns up again and its hub starts, it looks for the restored one first, and does not work beside it: it waits, takes no messages, and asks you. Your devices wait with it, and `btl status` on each says so. While it runs it looks too, and tells your devices. Answer in your own terminal, on the old computer:
 
 ```sh
 btl hub superseded

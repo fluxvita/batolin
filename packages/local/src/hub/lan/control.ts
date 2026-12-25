@@ -262,6 +262,8 @@ export interface MovedAway {
 export interface HubStatus {
   /** Its process answered, as the hub's. */
   running: boolean;
+  /** It runs and does nothing until a person answers (0052, waiting.ts): `others` says of whom. */
+  waiting: boolean;
   /**
    * The lock's process is there and did not answer in time (busy, or stuck): not "not running".
    * Null when it answered, or none is there.
@@ -343,6 +345,7 @@ export async function hubStatus(dir: string): Promise<HubStatus | null> {
   const stored = readStored(dir, hub.file.epoch);
   return {
     running: pid !== null,
+    waiting: live?.waiting === true,
     not_answering: holder === null || holder.is === "other" ? null : { pid: holder.pid },
     pid,
     version: live?.version ?? null,
@@ -487,6 +490,7 @@ function askStatus(
   idle_sleep: AwakeState | null;
   epoch: number | null;
   version: string | null;
+  waiting: boolean;
 } | null> {
   return new Promise((resolve) => {
     const req = request(
@@ -519,6 +523,7 @@ function askStatus(
               idle_sleep?: unknown;
               epoch?: unknown;
               version?: unknown;
+              waiting?: unknown;
             };
             resolve(
               res.statusCode === 200 && typeof o.online_devices === "number"
@@ -531,6 +536,7 @@ function askStatus(
                     idle_sleep: awakeStateOf(o.idle_sleep),
                     epoch: typeof o.epoch === "number" ? o.epoch : null,
                     version: reportedVersion(o.version),
+                    waiting: o.waiting === true,
                   }
                 : null,
             );

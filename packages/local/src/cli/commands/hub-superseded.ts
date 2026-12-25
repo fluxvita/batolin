@@ -38,6 +38,9 @@ export const hubSupersededHooks = {
   now: () => new Date(),
 };
 
+/** How long the hub may take to go on once it is answered. */
+const GOES_ON_MS = 15_000;
+
 const refused = (message: string, advice: string[] = []) =>
   new AdvisedError("not_allowed", message, advice);
 
@@ -244,9 +247,24 @@ async function notMine(ctx: CommandContext, a: Asked): Promise<number> {
   const hub = readHub(dir);
   if (hub === null) throw refused("the hub's files are gone: nothing changed");
   const prints = others.map((o) => o.fingerprint);
-  answerNotMine(dir, hub, prints, hubSupersededHooks.addressCheck);
+  // Read before the answer is there: one that waits goes on as soon as it is.
   const before = await hubStatus(dir);
+  answerNotMine(dir, hub, prints, hubSupersededHooks.addressCheck);
   let running = before?.running === true;
+  // The one that waited goes on by itself, its answer being there (waiting.ts).
+  if (before?.waiting === true) {
+    const end = Date.now() + GOES_ON_MS;
+    for (let s = before; !s.running || s.waiting; s = (await hubStatus(dir)) ?? before) {
+      if (Date.now() >= end) {
+        throw new RequestError({
+          code: "internal",
+          message: `the answer is kept, and the hub has not gone on yet: batolin hub status (its log: ${s.log})`,
+        });
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    await connectHere(ctx);
+  }
   if (!running && hubEnabled(dir)) {
     const started = await spawnHub(home, ctx.env);
     if (!started.ok) {

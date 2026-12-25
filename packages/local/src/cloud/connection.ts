@@ -188,6 +188,16 @@ export class CloudConnection {
 
   /** The last hello reply taken; null before one. */
   private helloReply: Record<string, unknown> | null = null;
+  /** What the last try ended with (finish's code); null once connected, or without a code. */
+  private refusedWith: string | null = null;
+
+  /**
+   * Whether the pinned LAN hub is there and waits for a person's answer (0052, `hub_waiting`): it
+   * takes nothing meanwhile.
+   */
+  hubWaits(): boolean {
+    return this.refusedWith === "hub_waiting";
+  }
 
   /**
    * A LAN hub's `hub` in the last hello reply (0040): null before any reply, undefined when the
@@ -450,6 +460,7 @@ export class CloudConnection {
   private helloTaken(link: Link, reply: Record<string, unknown>): void {
     this.timers.clearTimeout(link.helloTimer);
     link.helloDone = true;
+    this.refusedWith = null;
     this.helloReply = reply;
     this.connections += 1;
     this.backoff = BACKOFF_FIRST_MS;
@@ -606,6 +617,7 @@ export class CloudConnection {
    */
   private finish(link: Link, code: string | null, retryAfterMs: number): void {
     this.forget(link);
+    this.refusedWith = code;
     if (code === "token_expired") {
       this.token = null;
       this.setState("offline");

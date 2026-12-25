@@ -27,6 +27,8 @@ export function newerThanThis(version: string | null): boolean {
   return version !== null && (compareVersions(version, VERSION) ?? 0) > 0;
 }
 
+const WAITS: Renewed = { state: "waits", works: false };
+
 /** Whether the hub waits for a person's word on another made with its key (0052). */
 const unansweredIn = (s: HubStatus): boolean =>
   s.moved_away === null && s.others.some((o) => !o.not_mine);
@@ -75,8 +77,11 @@ export type Renewed =
   /** A hand-over from here, or a take-over to here, is under way: left until it is done. */
   | { state: "busy"; version: string | null; what: "moving" | "accepting" | "unread" }
   | { state: "restarted"; version: string | null; pid: number }
-  /** It has seen another made with its key, and nobody has answered: neither started nor stopped. */
-  | { state: "waits"; running: boolean }
+  /**
+   * It has seen another made with its key, and nobody has answered: it takes nothing until then, or
+   * (`works`) goes on as it is, an older version too.
+   */
+  | { state: "waits"; works: boolean }
   /** Not stopped in time: it runs on as it was. */
   | { state: "not_stopped"; version: string | null; pid: number }
   /** Stopped before or now, and it did not start. */
@@ -106,9 +111,9 @@ export async function renewHub(
     if (!s.enabled || isDisabled(home) || s.handover !== null) return { state: "none" };
     // One left from before (5.11): doctor says so.
     if (hubStanding(home).state === "left") return { state: "none" };
-    if (unansweredIn(s)) return { state: "waits", running: false };
     return started(home, env, dir, null);
   }
+  if (s.waiting) return WAITS;
   // Not known what it runs: neither restarted for nothing, nor a newer one put back.
   if (!answered(s)) return { state: "unanswered", pid: s.pid };
   const { version } = s;
@@ -119,7 +124,7 @@ export async function renewHub(
   if (s.moved_away?.state === "moving") return { state: "busy", version, what: "moving" };
   if (s.handover !== null) return { state: "busy", version, what: "accepting" };
   // Stopped now, it would not start again until a person answers.
-  if (unansweredIn(s)) return { state: "waits", running: true };
+  if (unansweredIn(s)) return { state: "waits", works: true };
   const stopped = await stopHubProcess(dir, waitMs);
   if (stopped.state === "timeout" || stopped.state === "unsure")
     return { state: "not_stopped", version, pid: stopped.pid };
@@ -136,11 +141,9 @@ async function started(
   const up = (pid: number): Renewed =>
     was === null ? { state: "started", pid } : { state: "restarted", version: was.version, pid };
   const r = await spawnHub(home, env);
-  if (r.ok) return up(r.pid);
+  if (r.ok) return (await hubStatus(dir))?.waiting === true ? WAITS : up(r.pid);
   // Another may have started it meanwhile (a hook, along with the local process).
   const now = await hubStatus(dir);
-  // Seen only as it looked before it listened.
-  if (now !== null && !now.running && unansweredIn(now)) return { state: "waits", running: false };
   if (now?.running === true && now.pid !== null && now.version === VERSION) return up(now.pid);
   if (r.pid !== undefined) return { state: "not_answering", pid: r.pid };
   // Refused for one that has the directory still and does not answer: it is not stopped.

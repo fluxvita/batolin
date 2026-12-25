@@ -217,10 +217,21 @@ describe("a hub of another version (4.13, 5.11)", () => {
         close: () => {},
       }),
     });
-    assert.deepEqual(await renew(c, env), { state: "waits", running: true });
+    assert.deepEqual(await renew(c, env), { state: "waits", works: true });
     const said = await start(t, c);
     assert.match(said.text, /waits for your answer, it goes on meanwhile.*batolin hub superseded/);
     assert.equal((await status(c)).pid, pid);
+    // Started anew it waits, and is there; answered, the same process goes on, its device with it.
+    await runAs(c, VERSION);
+    const waits = await status(c);
+    assert.deepEqual([waits.running, waits.waiting], [true, true]);
+    assert.deepEqual(await renew(c, env), { state: "waits", works: false });
+    const r = await c.cli(["hub", "superseded", "--not-me"]);
+    assert.equal(r.code, EXIT.ok, r.stderr);
+    const on = await status(c);
+    assert.deepEqual([on.running, on.waiting, on.pid], [true, false, waits.pid]);
+    await c.request("device.connect");
+    assert.ok(await c.connected(30_000), c.cloudState());
   });
 
   // Fails if a hub is restarted while it is handed over, or while one is taken over here (at any

@@ -24,8 +24,8 @@ export const SUPERSEDED_FILE = "superseded.json";
 export const LOOK_MS = 10 * 60_000;
 
 /**
- * The most kept, and the most tried in one look: whoever has the key can make any number. Those a
- * person has answered for are not looked at again.
+ * The most kept unanswered, and the most tried in one look: whoever has the key can make any number.
+ * Those a person has answered for are not looked at again, and take no place.
  */
 const MOST = 8;
 
@@ -173,7 +173,7 @@ export async function lookForOthers(dir: string, hub: Own, o: Looking): Promise<
   // Read again: a person may have answered meanwhile.
   const kept = readKept(dir, hub);
   for (const s of seen) {
-    if (s === null || kept.length >= MOST) continue;
+    if (s === null || kept.filter((k) => !k.not_mine).length >= MOST) continue;
     const { content, signature } = s.moved;
     const k = {
       ...{ origin: s.origin, seen: (o.now ?? Date.now)(), not_mine: false },

@@ -14,7 +14,7 @@ import { table } from "../../render.ts";
 import { allSeen, seen } from "../../seen.ts";
 import { shellLine } from "../../ui/shell.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
-import { hubWaits, waitingProposals } from "../doctor-lan.ts";
+import { hubWaits, hubWaitsThere, waitingProposals } from "../doctor-lan.ts";
 import { remoteWildcardLine, wildcardLine } from "../doctor-wildcard.ts";
 import {
   endingLines,
@@ -179,10 +179,13 @@ export const status: Command = {
     )) as StateObject[];
     // First, in the text only (local.status, nothing asked of the hub for it): the proposals
     // waiting for this device's confirmation (4.13), then this device's wildcard seats (4.8).
-    const { head, tail } = ctx.json
-      ? { head: [], tail: [] }
+    const { head, tail, waits } = ctx.json
+      ? { head: [], tail: [], waits: [] }
       : await localLines(client, objects, ctx.signal);
-    if (!ctx.json) head.unshift(...(await hubLines(ctx)));
+    if (!ctx.json) {
+      const here = await hubLines(ctx);
+      head.unshift(...here, ...(here.length === 0 ? waits : []));
+    }
     const day = dayOf(objects);
     const near = day === null ? null : dayText(day, objects[0]?.line ?? "default");
     ctx.emit(objects, () =>
@@ -206,7 +209,7 @@ async function hubLines(ctx: CommandContext): Promise<string[]> {
   try {
     if (othersToAnswer(dir).length === 0 || (await isSession(ctx, null))) return [];
     const s = await hubStatus(dir);
-    return s === null || s.moved_away !== null ? [] : [hubWaits(s.running)];
+    return s === null || s.moved_away !== null ? [] : [hubWaits(s.running && !s.waiting)];
   } catch {
     // The hub's files do not agree: doctor's to say.
     return [];
@@ -223,21 +226,21 @@ async function localLines(
   client: Client,
   seats: readonly StateObject[],
   signal: AbortSignal,
-): Promise<{ head: string[]; tail: string[] }> {
+): Promise<{ head: string[]; tail: string[]; waits: string[] }> {
   let s: {
     joins_refused?: unknown;
     ending_lines?: unknown;
     undeclared_seats?: unknown;
     stopped_removals?: unknown;
     unclaimed_names?: unknown;
-    cloud?: { confirmable?: unknown };
+    cloud?: { confirmable?: unknown; hub_waiting?: unknown; origin?: unknown };
     wildcard_seats?: unknown;
     remote_wildcard_seats?: unknown;
   };
   try {
     s = (await client.request("local.status", {}, { signal })) as typeof s;
   } catch (err) {
-    if (err instanceof RequestError) return { head: [], tail: [] };
+    if (err instanceof RequestError) return { head: [], tail: [], waits: [] };
     throw err;
   }
   const waiting = waitingProposals(s.cloud?.confirmable);
@@ -254,8 +257,11 @@ async function localLines(
     const its = seats.find((o) => o["line"] === r.line && o["seat"] === r.seat)?.["session_name"];
     return joinRefusedLine(r, typeof its === "string" ? its : null);
   });
+  const at = s.cloud?.hub_waiting === true ? visible(String(s.cloud.origin)) : null;
   return {
     head,
+    // On another computer than the hub's: that its hub waits for its person.
+    waits: at === null ? [] : [hubWaitsThere(at)],
     tail: [
       ...stoppedRemovals(s).map(stoppedRemovalText),
       ...endingLines(s).map(endingLineText),

@@ -70,6 +70,10 @@ describe("this device on a LAN hub (5.11)", () => {
     const [told] = lanCloudChecks(lan({ hub_superseded_at: (NOW - DAY) / 1000 }), NOW);
     assert.match(told?.message ?? "", waits);
     assert.doesNotMatch(w?.message ?? "", waits);
+    // One that says itself that it waits: known, and not said to be off.
+    const [known, ...none] = lanCloudChecks(lan({ hub_waiting: true }), NOW);
+    assert.deepEqual([known?.code, none], ["hub_waiting", []]);
+    assert.match(known?.message ?? "", /On the hub's computer: batolin hub superseded/);
     assert.deepEqual(lanCloudChecks(lan({ mode: "cloud" }), NOW), []);
     assert.deepEqual(lanCloudChecks(lan({ state: "connected" }), NOW), []);
   });

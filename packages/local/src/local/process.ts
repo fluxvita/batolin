@@ -1180,6 +1180,7 @@ export class LocalProcess {
             mode: null,
             last_connected_at: null,
             not_followed: null,
+            hub_waiting: false,
           }),
           // The LAN hub restored from a backup, as this device saw it (0052), for doctor: Unix
           // seconds, or null.

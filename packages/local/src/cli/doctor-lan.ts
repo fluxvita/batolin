@@ -51,6 +51,7 @@ export interface LanCloud {
   user_reset_at?: number | null;
   hub_went_back_at?: number | null;
   hub_superseded_at?: number | null;
+  hub_waiting?: boolean;
   not_followed?: { origin: string; why: string } | null;
   /** Proposals waiting for this device's confirmation (4.13); null: not known. */
   confirmable?: number | null;
@@ -69,14 +70,18 @@ export function waitingProposals(confirmable: unknown): string | null {
 
 /**
  * What status (first) and start say on the computer of a hub that has seen another made with its
- * key, and not been answered (5.11, 0052).
+ * key, and not been answered (5.11, 0052). `works`: it goes on as before, met while it ran.
  */
-export function hubWaits(running: boolean): string {
-  const how = running
+export function hubWaits(works: boolean): string {
+  const how = works
     ? "it goes on meanwhile, and does not start again before you answer"
-    : "it does not run until you answer";
+    : "and takes nothing until then";
   return `this computer's hub waits for your answer, ${how}: another hub was made with its key, by you or by somebody else. Run batolin hub superseded in your own terminal`;
 }
+
+/** What status and doctor say on a device whose LAN hub, at `at`, waits for its person (0052). */
+export const hubWaitsThere = (at: string): string =>
+  `the LAN hub at ${at} waits for its person's answer and takes nothing until then: another hub was made with its key. On the hub's computer: batolin hub superseded`;
 
 /**
  * This device on a LAN hub: offline is a warning (5.11 "中枢不在线"), with when it last connected
@@ -88,7 +93,9 @@ export function lanCloudChecks(c: LanCloud | undefined, now: number): Finding[] 
   if (c === undefined || c.mode !== "lan") return [];
   const out: Finding[] = [];
   const at = visible(c.origin ?? "the hub");
-  if (c.state === "offline") {
+  if (c.hub_waiting === true) {
+    out.push({ level: "warning", code: "hub_waiting", host: "cloud", message: hubWaitsThere(at) });
+  } else if (c.state === "offline") {
     const refused = c.not_followed ?? null;
     const last = c.last_connected_at ?? null;
     const lastMs = last === null ? Number.NaN : Date.parse(last);
@@ -188,7 +195,7 @@ export async function hubMachineChecks(
       host,
       message: `the LAN hub here is ${s.running ? "running" : "enabled, and not started"}: ${leftHub(standing)}. If it is not wanted: ${s.running ? "batolin hub stop, then " : ""}batolin hub remove`,
     });
-  } else if (s.enabled && !s.running && !s.others.some((o) => !o.not_mine)) {
+  } else if (s.enabled && !s.running) {
     out.push({
       level: "error",
       code: "hub_not_running",
@@ -205,7 +212,7 @@ export async function hubMachineChecks(
       host,
       message: o.not_mine
         ? `${which}, and you said it is not yours: somebody has a backup of this hub. batolin hub rekey, on a device of the administrator, gives it a new certificate`
-        : `${which}: ${s.running ? "this one goes on as it was" : "this one does not start until you answer"}. batolin hub superseded asks whether it is one you restored`,
+        : `${which}: ${s.running && !s.waiting ? "this one goes on as it was" : "this one takes nothing until you answer"}. batolin hub superseded asks whether it is one you restored`,
     });
   }
   const other = otherVersion(s);

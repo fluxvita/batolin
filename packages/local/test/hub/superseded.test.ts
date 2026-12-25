@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readdirSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { PassThrough, Readable } from "node:stream";
@@ -9,23 +9,31 @@ import { hubMachineChecks } from "../../src/cli/doctor-lan.ts";
 import { main } from "../../src/cli/main.ts";
 import { noticesText } from "../../src/cli/notices.ts";
 import { parseNotice } from "../../src/cloud/notices.ts";
+import { pinnedTls } from "../../src/cloud/pinned.ts";
+import { dial } from "../../src/cloud/websocket.ts";
 import { HOME_ENV } from "../../src/home.ts";
 import { hubPutAside } from "../../src/hub/lan/backup.ts";
 import { makeCertificate } from "../../src/hub/lan/certificate.ts";
-import { disableHub, hubDir, initializeHub } from "../../src/hub/lan/control.ts";
+import { disableHub, hubDir, hubStatus, initializeHub } from "../../src/hub/lan/control.ts";
 import { type Hub, readHub } from "../../src/hub/lan/hub-data.ts";
 import { certificateCode } from "../../src/hub/lan/join-check-code.ts";
 import { readKeptMoved } from "../../src/hub/lan/kept-moved.ts";
 import type { Found, MdnsTransport } from "../../src/hub/lan/mdns/service.ts";
-import type { ObservedHub } from "../../src/hub/lan/observe.ts";
+import { type ObservedHub, observeHub, requestOver } from "../../src/hub/lan/observe.ts";
 import { installRestored, restoreHub } from "../../src/hub/lan/restore.ts";
-import { type LanHub, type LanHubOptions, startLanHub } from "../../src/hub/lan/start.ts";
-import { othersSeen } from "../../src/hub/lan/superseded.ts";
+import {
+  type LanHub,
+  type LanHubOptions,
+  LanHubWaits,
+  startLanHub,
+} from "../../src/hub/lan/start.ts";
+import { answerNotMine, othersSeen } from "../../src/hub/lan/superseded.ts";
+import { startWaitingHub } from "../../src/hub/lan/waiting.ts";
 import { Store } from "../../src/local/store/store.ts";
 import { readAll, Sandbox, until } from "../helpers.ts";
 import { TEST_COMMANDS } from "../test-commands.ts";
 import { confirmJwk } from "./confirm-jwk.ts";
-import { LAN, lanInterfaces, lanOnLoopback } from "./lan-on-loopback.ts";
+import { HERE, LAN, lanInterfaces, lanOnLoopback } from "./lan-on-loopback.ts";
 import { freePort } from "./ports.ts";
 
 // A hub that sees another of its network, made with its own key (5.11, decision 0052 section 6).
@@ -148,6 +156,73 @@ describe("another hub of the network, made with this one's key", () => {
     assert.deepEqual(p.seen(), [[other.code, true]]);
   });
 
+  // Fails if a hub that waits is gone for its devices, takes or changes anything, or does not go on
+  // once it is answered; or if one answered looks again first, its devices missing it meanwhile.
+  it("while it waits: there with its certificate, takes nothing, goes on once answered", async (t) => {
+    const p = await place(t);
+    p.restored("192.168.1.30");
+    await assert.rejects(p.start(), LanHubWaits);
+    const state = () =>
+      ["control.db", "relay.db", "hub.json"].map((f) => readFileSync(join(p.dir, f), "base64"));
+    const before = state();
+    let answered = 0;
+    const w = await startWaitingHub(p.dir, {
+      ...{ log: () => {}, mdns: NO_UDP, interfaces: lanInterfaces },
+      onAnswered: () => answered++,
+    });
+    t.after(() => w.close());
+    assert.deepEqual(p.listening, ["127.0.0.1", LAN.address]);
+    const s = await hubStatus(p.dir);
+    assert.deepEqual([s?.running, s?.waiting, s?.online_devices], [true, true, 0]);
+    const at = `https://[${HERE}]:${p.hub.file.port}`;
+    const seen = await observeHub(at);
+    t.after(() => seen.close());
+    assert.deepEqual(seen.certificate, p.hub.der);
+    assert.equal(await seen.moved(), null);
+    const pin = () =>
+      pinnedTls({
+        certificate: p.hub.der.toString("base64url"),
+        fingerprint: p.hub.file.certificate.fingerprint,
+      });
+    const asked = (path: string, init: RequestInit) => requestOver(`${at}${path}`, init, pin);
+    for (const path of ["/oauth/token", "/lan/join", "/v1/device", "/v1/hub/status"]) {
+      const r = await asked(path, { method: "POST", body: "x=1" });
+      const { error, batolin_error } = (await r.json()) as Record<string, unknown>;
+      assert.deepEqual([r.status, error, batolin_error], [503, "hub_waiting", "hub_waiting"], path);
+    }
+    const dialled = await dial({
+      ...{ url: `wss://[${HERE}]:${p.hub.file.port}/v1/device`, headers: {}, tls: pin() },
+      ...{ handlers: { message: () => {}, close: () => {}, ping: () => {} }, log: () => {} },
+    });
+    assert.ok(!dialled.ok && dialled.kind === "refused" && dialled.status === 503);
+    assert.deepEqual(state(), before);
+    assert.equal(answered, 0);
+    answerNotMine(
+      p.dir,
+      p.hub,
+      othersSeen(p.dir, p.hub).map((o) => o.fingerprint),
+    );
+    await until(() => answered > 0);
+    await w.close();
+    const looks = p.looks();
+    await p.start({ answered: true });
+    assert.equal(p.looks(), looks);
+  });
+
+  // Fails if whoever has the key keeps the hub restored by its person from being seen, with others
+  // already answered for.
+  it("those answered for take no place among the eight kept", async (t) => {
+    const p = await place(t);
+    const print = () => othersSeen(p.dir, p.hub).map((o) => o.fingerprint);
+    for (let i = 0; i < 8; i++) p.restored(`192.168.1.${30 + i}`);
+    await assert.rejects(p.start(), WAITS);
+    assert.equal(print().length, 8);
+    answerNotMine(p.dir, p.hub, print());
+    const mine = p.restored("192.168.1.50");
+    await assert.rejects(p.start(), WAITS);
+    assert.ok(print().includes(mine.fingerprint));
+  });
+
   it("restored long ago counts too: its hub.moved has expired", async (t) => {
     const p = await place(t);
     p.restored("192.168.1.30", new Date(Date.now() - 90 * 24 * 3600_000));
@@ -268,8 +343,13 @@ describe("batolin hub superseded", () => {
       );
     await assert.rejects(p.start(), WAITS);
     const [waits, ...more] = await found();
-    assert.deepEqual(more, []);
-    assert.match(waits?.message ?? "", /does not start until you answer/);
+    // Its process is to be there while it waits: here it is not.
+    assert.deepEqual(
+      more.map((f) => f.code),
+      ["hub_superseded"],
+    );
+    assert.equal(waits?.code, "hub_not_running");
+    assert.match(more[0]?.message ?? "", /takes nothing until you answer/);
     disableHub(p.dir);
     await p.run(["--not-me"]);
     const [said] = await found();

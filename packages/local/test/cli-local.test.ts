@@ -163,6 +163,7 @@ describe("batolin local status", () => {
           mode: null,
           last_connected_at: null,
           not_followed: null,
+          hub_waiting: false,
           user_reset_at: null,
           hub_went_back_at: null,
           hub_superseded_at: null,
