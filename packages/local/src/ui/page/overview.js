@@ -60,6 +60,7 @@ import { visible } from "./text.js";
 import {
   accountQuotaPools,
   activeFlowEdges,
+  descendants,
   evaluatePermissions,
   openGates,
   rootOf,
@@ -115,7 +116,7 @@ const TERRITORY_RENDER_CACHE = new WeakMap();
  *   nodeOffsets: Map<string, { dx: number, dy: number }>,
  *   primarySeats?: Set<string>,
  *   wildcardDevices?: Set<string>,
- *   ephemeralSeats?: ReadonlySet<string>,
+ *   ephemeralSeats?: ReadonlySet<string> | ReadonlyMap<string, { taskTitle?: string }>,
  *   replyBlockedCauses?: ReadonlyMap<string, string> | null,
  *   renderRev?: string,
  *   getCamera: () => { tx: number, ty: number, scale: number },
@@ -1589,6 +1590,10 @@ export function renderTerritoryCanvas(ctx) {
         ctx.permDryVerdict !== null;
 
       const isEphemeral = !n.isHub && !n.isBlackbox && Boolean(ctx.ephemeralSeats?.has(n.name));
+      const ephMeta =
+        isEphemeral && typeof (/** @type {any} */ (ctx.ephemeralSeats)?.get) === "function"
+          ? /** @type {any} */ (ctx.ephemeralSeats).get(n.name)
+          : undefined;
       const rbCause =
         ctx.replyBlockedCauses instanceof Map
           ? (ctx.replyBlockedCauses.get(`${ctx.line ?? ""}\0${n.name}`) ?? null)
