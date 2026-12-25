@@ -83,6 +83,7 @@ import { blockedFinding } from "../reply-blocked.ts";
 import { isSession } from "../setup-run.ts";
 import { type SkillState, skillState } from "../skill.ts";
 import { waitingForSession } from "../text.ts";
+import { paint, personLooks, signOf, waiting } from "../waiting.ts";
 import { hookState } from "./account.ts";
 import { geminiConfigDir } from "./antigravity-setup.ts";
 import { deviceKeyIn, deviceKeyJson, deviceKeyText } from "./device.ts";
@@ -1361,6 +1362,24 @@ export async function doctorReport(
   return { json, text, problems: hasErrors(all) };
 }
 
+/**
+ * doctor's lines with the mark of how each stands; an info has none. A problem of a rules file, or
+ * of config.json, has where it is before its level (formatProblems), and its mark before both.
+ */
+export function marked(text: string, env: Readonly<Record<string, string | undefined>>): string {
+  const [bad, look] = [signOf("failed", env), signOf("attention", env)];
+  return text
+    .replace(/^error: /gm, `${bad} error: `)
+    .replace(/^warning: /gm, `${look} warning: `)
+    .replace(/^ {2}(?=\S+\.json(:\d+)*: error: )/gm, `  ${bad} `)
+    .replace(/^ {2}(?=\S+\.json(:\d+)*: warning: )/gm, `  ${look} `)
+    .replace(/^(\d+) errors?, (\d+) warnings?, \d+ info$/gm, (all, errors, warnings) => {
+      // The last line counts them: marked as the worst it counts.
+      const good = signOf("done", env);
+      return `${errors !== "0" ? bad : warnings !== "0" ? look : good} ${all}`;
+    });
+}
+
 export const doctor: Command = {
   name: "doctor",
   summary:
@@ -1383,8 +1402,16 @@ export const doctor: Command = {
     ) {
       throw new UsageError("--yes, --cwd and --timeout go with --probe");
     }
-    const report = await doctorReport(ctx, values["verbose"] === true);
-    ctx.emit(report.json, report.text);
+    const report = await waiting(ctx, "Checking how batolin stands on this computer", () =>
+      doctorReport(ctx, values["verbose"] === true),
+    );
+    // Beside the words, for a person: which of the lines to look at (4.13).
+    const marks = await personLooks(ctx);
+    ctx.emit(
+      report.json,
+      () => (marks ? marked(report.text(), ctx.env) : report.text()),
+      marks ? paint(ctx.env, "(?: {2})?") : undefined,
+    );
     return report.problems ? EXIT.problems : EXIT.ok;
   },
 };

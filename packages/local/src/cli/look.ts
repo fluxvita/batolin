@@ -35,6 +35,16 @@ const WIDEST = 100;
 /** Some terminals say 0 for a width they do not know. */
 const UNKNOWN_WIDTH = 80;
 
+/** Whether this terminal is given plain characters only. */
+export function asciiOnly(env: Readonly<Record<string, string | undefined>>): boolean {
+  const locale = env["LC_ALL"] || env["LC_CTYPE"] || env["LANG"] || "UTF-8";
+  return env["TERM"] === "dumb" || env["TERM"] === "linux" || !/utf-?8/i.test(locale);
+}
+
+/** `~` for the home directory, wherever a path in `text` begins with it. */
+export const tilde = (text: string, home: string): string =>
+  home.length > 1 ? text.replaceAll(`${home}/`, "~/") : text;
+
 /** What is asked: its title, and what helps to answer before and after the choices. */
 export interface Question {
   title: string;
@@ -108,9 +118,7 @@ export class Steps {
     const out = term.output as { isTTY?: boolean };
     const dumb = env["TERM"] === "dumb";
     this.plain = out.isTTY !== true || dumb || (env["NO_COLOR"] ?? "") !== "";
-    const locale = env["LC_ALL"] || env["LC_CTYPE"] || env["LANG"] || "UTF-8";
-    const ascii = dumb || env["TERM"] === "linux" || !/utf-?8/i.test(locale);
-    this.sign = ascii ? ASCII : UNICODE;
+    this.sign = asciiOnly(env) ? ASCII : UNICODE;
   }
 
   /** The first line of the run. */
@@ -146,6 +154,20 @@ export class Steps {
   /** A line of ours under the last heading. */
   say(text: string): void {
     this.write(this.text(text));
+  }
+
+  /** What a line of this run begins with, for a wait drawn in it (waiting.ts). */
+  get bar(): string {
+    return this.row("");
+  }
+
+  /** What a check found, under the last heading: its mark, and the text beside it. */
+  found(mark: string, text: string): void {
+    this.write(
+      wrap(this.shown(text), this.room() - 2).map((l, i) =>
+        this.row(`${i === 0 ? mark : " "} ${l}`),
+      ),
+    );
   }
 
   /** An empty line with nothing drawn: what comes next, or came, is not ours. */
@@ -432,7 +454,7 @@ export class Steps {
 
   /** Text as it may go to the terminal, `~` for the home directory. */
   private shown(text: string): string {
-    return visible(this.home.length > 1 ? text.replaceAll(`${this.home}/`, "~/") : text);
+    return visible(tilde(text, this.home));
   }
 
   /** A mark and a title, in as many lines as it needs. */
