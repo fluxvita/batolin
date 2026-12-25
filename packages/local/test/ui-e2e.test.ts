@@ -704,6 +704,69 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor('document.getElementById("seat-drawer").hidden');
       await assertNoVisibleHidden("link-confirm-closed");
 
+      // 0051 Declare & remove a seat from the page (#637)
+      await cdp.click("#new-seat-btn");
+      await cdp.waitFor(
+        '!document.getElementById("seat-form-sheet").hidden && document.getElementById("sf-name") !== null',
+      );
+      const warnVisible = await cdp.eval<boolean>(
+        'document.getElementById("seat-form-sheet").textContent.includes("has not pre-allowed batolin commands")',
+      );
+      assert.equal(warnVisible, true, "must warn when Claude Code account lacks batolin allowlist");
+      await cdp.eval(`(() => {
+        const nameInp = document.getElementById("sf-name");
+        nameInp.value = "e2e-qa";
+        nameInp.dispatchEvent(new Event("input", { bubbles: true }));
+        const cwdInp = document.getElementById("sf-cwd");
+        cwdInp.value = "/srv/batolin";
+        cwdInp.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await cdp.click("#sf-preview-btn");
+      await cdp.waitFor('document.getElementById("sf-confirm-add-btn") !== null');
+      const confirmAddText = await cdp.eval<string>(
+        'document.getElementById("seat-form-sheet")?.textContent ?? ""',
+      );
+      assert.ok(
+        confirmAddText.includes('"my-fleet:e2e-qa"'),
+        "must quote seat name on its own line",
+      );
+      assert.ok(
+        confirmAddText.includes('"permission_mode": "manual"'),
+        "must show exact declaration",
+      );
+      await cdp.click("#sf-confirm-add-btn");
+      await cdp.waitFor('document.getElementById("seat-form-sheet").hidden');
+      await cdp.waitFor(
+        '(document.getElementById("now-receipt")?.textContent ?? "").includes("Added my-fleet:e2e-qa. It starts when a message arrives.")',
+      );
+      // Newly created seat drawer opens automatically in stopped state with matching account & no fake context
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("e2e-qa")',
+      );
+      const drawerText = await cdp.eval<string>(
+        'document.getElementById("seat-drawer")?.textContent ?? ""',
+      );
+      assert.equal(
+        drawerText.includes("36%"),
+        false,
+        "newly added seat must not show fake context",
+      );
+      await cdp.click("#drawer-remove-seat-btn");
+      await cdp.waitFor('document.getElementById("sf-confirm-remove-btn") !== null');
+      const confirmRmText = await cdp.eval<string>(
+        'document.getElementById("seat-form-sheet")?.textContent ?? ""',
+      );
+      assert.ok(confirmRmText.includes('"my-fleet:e2e-qa"'), "removal quotes declared seat");
+      assert.equal(
+        confirmRmText.includes("undelivered message"),
+        false,
+        "empty queue must not claim dropped messages",
+      );
+      await cdp.click("#sf-confirm-remove-btn");
+      await cdp.waitFor(
+        'document.getElementById("seat-form-sheet").hidden && document.getElementById("seat-drawer").hidden',
+      );
+
       // Cross-user boundary: foreign seat on team-line renders zero clickable links (plain text only)
       await cdp.eval(`(() => {
         const sel = document.getElementById("line-select");
