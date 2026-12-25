@@ -2,7 +2,7 @@
 // Capabilities are determined strictly from `ui.info` (`api`, `version`, `presence`) and real
 // request error codes — never from `local.status` fields or version-string heuristics.
 
-import { quoted } from "./text.js";
+import { quoted, visible } from "./text.js";
 
 /** Honest message shown wherever sending a message to a seat is not supported by the local process. */
 export const SENDING_UNAVAILABLE_MESSAGE =
@@ -92,34 +92,43 @@ export function formatPersonPublishError(error) {
       return "This seat is no longer registered on this line.";
     case "not_allowed":
       return message || "This message was refused by the line's rules or ownership boundary.";
+    case "unreachable":
+      return "The local process did not answer — the message may have been sent all the same. Check this seat before sending it again.";
     default:
       return message || `Could not send message (${code || "unknown error"}).`;
   }
 }
 
 /**
- * Extracts a `rejected` run-log record carrying a `message_id` (`log.query` / `log.follow`).
+ * Extracts a `rejected`, `not_sent`, or `expired` run-log record carrying a `message_id`
+ * (`log.query` / `log.follow`).
  * @param {Record<string, unknown> | null | undefined} record
- * @returns {{ messageId: string, line: string, seat: string | null, reason: string, ts: string } | null}
+ * @returns {{ type: "rejected" | "not_sent" | "expired", messageId: string, line: string, seat: string | null, reason: string, ts: string } | null}
  */
 export function extractRejectedLogRecord(record) {
-  if (record === null || record === undefined || record["type"] !== "rejected") return null;
+  if (record === null || record === undefined) return null;
+  const type = record["type"];
+  if (type !== "rejected" && type !== "not_sent" && type !== "expired") return null;
   const messageId = record["message_id"];
   if (typeof messageId !== "string" || messageId === "") return null;
   const line = typeof record["line"] === "string" ? record["line"] : "";
   const seat = typeof record["seat"] === "string" && record["seat"] !== "" ? record["seat"] : null;
+  const fallbackReason =
+    type === "expired" ? "expired" : type === "not_sent" ? "not_sent" : "refused";
   const reason =
     typeof record["reason"] === "string" && record["reason"].trim() !== ""
       ? record["reason"].trim()
-      : "refused";
+      : fallbackReason;
   const ts = typeof record["ts"] === "string" ? record["ts"] : "";
-  return { messageId, line, seat, reason, ts };
+  return { type, messageId, line, seat, reason, ts };
 }
 
 /**
- * Formats a `rejected` log reason into a plain-English sentence naming the remote computer when known.
+ * Formats a `rejected`, `not_sent`, or `expired` log entry into a plain-English sentence,
+ * branching on record `type` before `reason`, naming the remote computer or refusing seat when
+ * known, and preserving unrecognized reasons safely.
  * @param {string} reason
- * @param {{ deviceName?: string | null }} [opts]
+ * @param {{ deviceName?: string | null, type?: string | null, seat?: string | null }} [opts]
  * @returns {string}
  */
 export function formatRejectedReason(reason, opts = {}) {
@@ -128,34 +137,68 @@ export function formatRejectedReason(reason, opts = {}) {
     typeof opts.deviceName === "string" && opts.deviceName.trim() !== ""
       ? quoted(opts.deviceName.trim())
       : "the remote computer";
+  const seatLabel =
+    typeof opts.seat === "string" && opts.seat.trim() !== "" ? opts.seat.trim() : "";
+  /** @param {string} text */
+  const withSeat = (text) => (seatLabel !== "" ? `For @${visible(seatLabel)}: ${text}` : text);
+
+  if (opts.type === "expired") {
+    return withSeat("The message expired before it could be sent to the hub.");
+  }
+  if (opts.type === "not_sent") {
+    if (/\bleft_line\b/i.test(clean)) {
+      return withSeat("The message was not sent because this computer left the shared line.");
+    }
+    if (/\bleft_cloud\b/i.test(clean)) {
+      return withSeat("The message was not sent because this computer left the cloud.");
+    }
+    return withSeat("The message was dropped before it reached the hub.");
+  }
+
+  if (/rules no longer allow/i.test(clean)) {
+    const where =
+      typeof opts.deviceName === "string" && opts.deviceName.trim() !== ""
+        ? quoted(opts.deviceName.trim())
+        : "that computer";
+    return withSeat(`The rules on ${where} no longer allow this seat to receive it.`);
+  }
   if (/unsupported_target/i.test(clean)) {
-    return `The batolin on ${deviceLabel} does not accept messages from a person yet; upgrade it there.`;
+    return withSeat(
+      `The batolin on ${deviceLabel} does not accept messages from a person yet; upgrade it there.`,
+    );
   }
   if (/\bexpired\b/i.test(clean)) {
-    return "The message expired before it could be delivered.";
+    return withSeat("The message expired before it could be delivered.");
   }
-  if (/\bleft_cloud\b|\bleft_line\b/i.test(clean)) {
-    return "The message was not sent because this computer left the shared line or cloud.";
+  if (/\bleft_line\b/i.test(clean)) {
+    return withSeat("The message was not sent because this computer left the shared line.");
+  }
+  if (/\bleft_cloud\b/i.test(clean)) {
+    return withSeat("The message was not sent because this computer left the cloud.");
   }
   if (/\bnot_sent\b/i.test(clean)) {
-    return "The message was dropped before it reached the hub.";
+    return withSeat("The message was dropped before it reached the hub.");
   }
   if (/\bqueue_full\b/i.test(clean)) {
-    return "The recipient's message queue was full.";
+    return withSeat("The recipient's message queue was full.");
   }
   if (/\bnot_allowed\b/i.test(clean)) {
-    return "The rules or ownership settings did not allow this message.";
+    return withSeat("The rules or ownership settings did not allow this message.");
   }
   if (/\bunregistered\b/i.test(clean)) {
-    return "The seat is no longer registered on that computer.";
+    return withSeat("The seat is no longer registered on that computer.");
   }
   if (/\boffline\b/i.test(clean)) {
-    return "The hub could not be reached in time.";
+    return withSeat("The hub could not be reached in time.");
   }
   if (/\bbad_request\b/i.test(clean)) {
-    return "The hub or receiving device rejected the message format.";
+    return withSeat("The hub or receiving device rejected the message format.");
   }
-  return "The hub or receiving device refused the message.";
+  return withSeat(
+    clean !== ""
+      ? `The hub or receiving device refused the message (${visible(clean)}).`
+      : "The hub or receiving device refused the message.",
+  );
 }
 
 /**

@@ -440,7 +440,7 @@ export function createSeatDrawerController(deps) {
             const metaText = hasReply
               ? "Answered"
               : rej !== null
-                ? `Not delivered: ${formatRejectedReason(rej.reason, { deviceName })}`
+                ? `Not delivered: ${formatRejectedReason(rej.reason, { deviceName, type: rej.type, seat: rej.seat && rej.seat !== item.seat ? rej.seat : null })}`
                 : sentStatus?.state === "refused"
                   ? `Not delivered: ${formatRejectedReason(sentStatus.reason, { deviceName })}`
                   : isHanded

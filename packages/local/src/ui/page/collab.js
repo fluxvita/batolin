@@ -632,10 +632,16 @@ function message(m, v) {
     const targetSeat = to?.kind === "seat" ? v.states.get(to.name) : undefined;
     const deviceName =
       typeof targetSeat?.["device_name"] === "string" ? targetSeat["device_name"] : null;
+    const rejSeat =
+      rej.seat !== null && (to?.kind !== "seat" || to.name !== rej.seat) ? rej.seat : null;
     bubble.append(
-      t("p", `Not delivered: ${formatRejectedReason(rej.reason, { deviceName })}`, {
-        className: "msg-rejected",
-      }),
+      t(
+        "p",
+        `Not delivered: ${formatRejectedReason(rej.reason, { deviceName, type: rej.type, seat: rejSeat })}`,
+        {
+          className: "msg-rejected",
+        },
+      ),
     );
   }
   li.append(avatar(from, kindOf(v, from), fromLabel, seatAvOpts(v, from, 26, true)), bubble);

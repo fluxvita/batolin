@@ -47,7 +47,7 @@ function t(tag, text, o) {
  *   queueSeat: string | null,
  *   addLogRow: (record: Record<string, unknown>) => void,
  *   queueMsgFetch: (id: string, line: string) => void,
- *   onRejected?: (rej: { messageId: string, line: string, seat: string | null, reason: string, ts: string }) => void,
+ *   onRejected?: (rej: { type?: "rejected" | "not_sent" | "expired", messageId: string, line: string, seat: string | null, reason: string, ts: string }) => void,
  *   onHanded?: (handed: { messageId: string, line: string, seat: string | null, ts: string }) => void,
  *   onLineChange: (lc: { refetch: boolean, current?: string }) => void,
  *   refreshQueue: () => void,

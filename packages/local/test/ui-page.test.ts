@@ -6401,6 +6401,86 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         false,
       );
       assert.equal(formatPersonPublishError({ code: "not_listed" }), SENDING_UNAVAILABLE_MESSAGE);
+      assert.ok(
+        formatPersonPublishError({ code: "unreachable" }).includes(
+          "may have been sent all the same",
+        ),
+      );
+
+      // Exact records written by messages.ts relayOutcome & rules drop (branch on type before reason)
+      const notSentLine = extractRejectedLogRecord({
+        ts: "2026-12-25T07:03:00Z",
+        type: "not_sent",
+        line: "my-fleet",
+        subject: "seat.api",
+        message_id: "01JFNS1",
+        from: { kind: "person", user: "alice" },
+        reason: "left_line",
+      });
+      assert.equal(notSentLine?.type, "not_sent");
+      assert.ok(
+        formatRejectedReason(notSentLine?.reason ?? "", { type: notSentLine?.type }).includes(
+          "left the shared line",
+        ),
+      );
+
+      const notSentCloud = extractRejectedLogRecord({
+        ts: "2026-12-25T07:03:01Z",
+        type: "not_sent",
+        line: "my-fleet",
+        subject: "seat.api",
+        message_id: "01JFNS2",
+        from: { kind: "person", user: "alice" },
+        reason: "left_cloud",
+      });
+      assert.equal(notSentCloud?.type, "not_sent");
+      assert.ok(
+        formatRejectedReason(notSentCloud?.reason ?? "", { type: notSentCloud?.type }).includes(
+          "left the cloud",
+        ),
+      );
+
+      const expiredRec = extractRejectedLogRecord({
+        ts: "2026-12-25T07:03:02Z",
+        type: "expired",
+        line: "my-fleet",
+        subject: "seat.api",
+        message_id: "01JFEXP1",
+        from: { kind: "person", user: "alice" },
+        reason: "not sent to the relay within the line's retention",
+      });
+      assert.equal(expiredRec?.type, "expired");
+      assert.equal(
+        formatRejectedReason("queue_full", { type: "expired" }),
+        "The message expired before it could be sent to the hub.",
+      );
+      assert.ok(formatRejectedReason("not_sent").includes("dropped before it reached the hub"));
+      assert.ok(formatRejectedReason("expired").includes("expired"));
+
+      // Rules drop from the seat's computer names that computer (quoted) and does not blame the hub
+      const rulesDropped = formatRejectedReason(
+        "the rules no longer allow this seat to receive it",
+        { deviceName: 'laptop"2' },
+      );
+      assert.equal(
+        rulesDropped,
+        `The rules on ${quoted('laptop"2')} no longer allow this seat to receive it.`,
+      );
+      assert.equal(rulesDropped.includes("hub"), false);
+      assert.equal(
+        formatRejectedReason("the rules no longer allow this seat to receive it"),
+        "The rules on that computer no longer allow this seat to receive it.",
+      );
+
+      // Unknown reason preserves sanitized text via visible()
+      const unknownReason = formatRejectedReason("weird_code\u202eREV");
+      assert.ok(unknownReason.includes("weird_code⟨U+202E⟩REV"));
+
+      // Multi-seat refusal names the seat
+      assert.equal(
+        formatRejectedReason("queue_full", { seat: "api" }),
+        "For @api: The recipient's message queue was full.",
+      );
 
       assert.ok(
         formatDeliveryLimitNotice({
@@ -6928,6 +7008,17 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
 
         // Refused via msg.sent also updates row and keeps composer hint clean
         sentPollPhase = "refused";
+        const refRejected = new Map<
+          string,
+          {
+            type?: "rejected" | "not_sent" | "expired";
+            messageId: string;
+            line: string;
+            seat: string | null;
+            reason: string;
+            ts: string;
+          }
+        >();
         const refCtrl = createSeatDrawerController({
           page: {
             ...page,
@@ -6946,7 +7037,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
               ],
             ]),
             handedMessages: new Map(),
-            rejectedMessages: new Map(),
+            rejectedMessages: refRejected,
             queueSeat: null,
             queueLine: null,
           },
@@ -6972,6 +7063,65 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         refCtrl.openSeatDrawer("api");
         await flush();
         assert.ok(sentText().includes('Not delivered: The batolin on "laptop" does not accept'));
+
+        // applyLogRecord propagates not_sent and expired records to the drawer row
+        applyLogRecord(
+          {
+            ts: "2026-12-25T07:04:00Z",
+            type: "expired",
+            line: "my-fleet",
+            subject: "seat.api",
+            message_id: "01JFREF1",
+            from: { kind: "person", user: "alice" },
+            reason: "not sent to the relay within the line's retention",
+          },
+          "my-fleet",
+          true,
+          {
+            currentLine: "my-fleet",
+            queueSeat: "api",
+            addLogRow: () => {},
+            queueMsgFetch: () => {},
+            onRejected: (rej) => {
+              refRejected.set(rej.messageId, rej);
+              refCtrl.syncComposer();
+            },
+            onLineChange: () => {},
+            refreshQueue: () => {},
+          },
+        );
+        assert.ok(sentText().includes("The message expired before it could be sent to the hub."));
+
+        applyLogRecord(
+          {
+            ts: "2026-12-25T07:04:01Z",
+            type: "not_sent",
+            line: "my-fleet",
+            subject: "seat.api",
+            message_id: "01JFREF1",
+            from: { kind: "person", user: "alice" },
+            reason: "left_line",
+          },
+          "my-fleet",
+          true,
+          {
+            currentLine: "my-fleet",
+            queueSeat: "api",
+            addLogRow: () => {},
+            queueMsgFetch: () => {},
+            onRejected: (rej) => {
+              refRejected.set(rej.messageId, rej);
+              refCtrl.syncComposer();
+            },
+            onLineChange: () => {},
+            refreshQueue: () => {},
+          },
+        );
+        assert.ok(
+          sentText().includes(
+            "The message was not sent because this computer left the shared line.",
+          ),
+        );
       } finally {
         dom.restore();
       }
