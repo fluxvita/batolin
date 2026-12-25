@@ -16,6 +16,7 @@ import { join } from "node:path";
 import type { AdapterEvent, AdapterHello } from "../claude-code/link.ts";
 import { type AdapterLink, type Connect, RequestError } from "../claude-code/link.ts";
 import type { DeliverEvent, InstanceRef, LaunchEvent, LaunchStart } from "../claude-code/types.ts";
+import { cwdPart } from "../claude-code/types.ts";
 import { hostCommand } from "../host-command.ts";
 import { AmbiguousRecord, TranscriptStreams } from "../transcript.ts";
 import { type BatchOptions, type BatchResult, runBatch, SESSION_ID } from "./batch.ts";
@@ -499,6 +500,8 @@ export class CodexAdapter {
             status: null,
             state: null,
             host_env: this.envOf(i.session_id),
+            // Each batch runs there.
+            ...cwdPart(this.launched.get(i.session_id)?.cwd),
           })),
         listed: [],
       });

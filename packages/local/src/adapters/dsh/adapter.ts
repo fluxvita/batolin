@@ -24,6 +24,7 @@ import { parseSeatName } from "../claude-code/discover.ts";
 import type { AdapterEvent, AdapterHello } from "../claude-code/link.ts";
 import { type AdapterLink, type Connect, RequestError } from "../claude-code/link.ts";
 import type { DeliverEvent, InstanceRef, LaunchEvent, LaunchStart } from "../claude-code/types.ts";
+import { cwdPart } from "../claude-code/types.ts";
 import { hostCommand } from "../host-command.ts";
 import { AmbiguousRecord, TranscriptStreams } from "../transcript.ts";
 import {
@@ -689,6 +690,7 @@ export class DshAdapter {
               status: null,
               state: null,
               host_env: this.envOf(this.homeOf(i.session_id)),
+              ...cwdPart(this.launched.get(i.session_id)?.cwd),
               ...(this.channel?.mayBeOpen(this.homeOf(i.session_id)) === true
                 ? { may_be_open: true }
                 : {}),
@@ -701,6 +703,7 @@ export class DshAdapter {
             status: s.status ?? "idle",
             state: null,
             host_env: this.envOf(s.dshHome),
+            ...cwdPart(s.cwd),
             // It would receive and not answer (4.11 "dsh").
             ...(s.tool === false ? { reply_blocked: "no_tool" } : {}),
           })),
