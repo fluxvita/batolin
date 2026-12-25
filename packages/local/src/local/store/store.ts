@@ -7,6 +7,7 @@ import { openDatabase } from "../../sqlite.ts";
 import { CloudLines } from "./cloud-lines.ts";
 import { CloudNotices } from "./cloud-notices.ts";
 import { DeclaredNames } from "./declared-names.ts";
+import { ForPerson } from "./for-person.ts";
 import { Identities } from "./identities.ts";
 import { Joins } from "./joins.ts";
 import { LauncherRecords } from "./launcher.ts";
@@ -165,6 +166,8 @@ export class Store {
   readonly launcher: LauncherRecords;
   /** Subscriptions, caps, deliveries and host tags (4.4, 4.6, 4.10). */
   readonly messaging: Messaging;
+  /** What the seats wrote to the person here, and what became of it (0055). */
+  readonly forPerson: ForPerson;
   /** The wakes the usage limits count (4.10). */
   readonly usage: UsageRecords;
   /** The cloud's lines this device takes part in, and their snapshots (5.0, 5.10). */
@@ -204,6 +207,8 @@ export class Store {
     this.lineGone = new LineGoneNotes(db);
     this.windowListens = new WindowListens(db);
     this.messaging = new Messaging(db, now);
+    this.forPerson = new ForPerson(db);
+    this.messaging.onRemoved = (id) => this.forPerson.removed(id);
     this.usage = new UsageRecords(db, now);
     this.cloudLines = new CloudLines(db, now);
     this.cloudNotices = new CloudNotices(db, now);
@@ -330,6 +335,7 @@ export class Store {
       message.urgent === true ? 1 : 0,
       message.mark ?? null,
     );
+    this.forPerson.kept(message);
     // Arrival time, not the message's ts: a sender's slow clock cannot shorten the window.
     if (dedup !== null) this.stmt["upsertDedup"]?.run(...dedup, message.id, arrived);
     this.stmt["insertSeen"]?.run(message.id, arrived);
@@ -787,6 +793,7 @@ export class Store {
   }
 
   private insertEvent(e: RunEvent): void {
+    this.forPerson.logged(e.type, e.message_id);
     this.stmt["insertEvent"]?.run(
       e.ts,
       e.type,

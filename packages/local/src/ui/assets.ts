@@ -31,6 +31,7 @@ const SCRIPTS = [
   "perm-inspector.js",
   "popovers.js",
   "seat-drawer.js",
+  "seat-form.js",
   "text.js",
   "threads.js",
   "timeline-rail.js",
@@ -126,6 +127,7 @@ const SHELL = `<!doctype html>
 <button type="button" id="ctrl-smart-sort" class="ctrl-btn" title="Reorder seats by urgency (S)"><span class="btn-ic" data-icon="spark"></span></button>
 <button type="button" id="ctrl-reset-pos" class="ctrl-btn" title="Reset layout positions" hidden><span class="btn-ic" data-icon="reset-pos"></span></button>
 <button type="button" id="ctrl-clear-focus" class="ctrl-btn is-accent" title="Clear highlight and filter (Esc)" hidden><span class="btn-ic" data-icon="close"></span></button>
+<button type="button" id="new-seat-btn" class="btn-subtle sm" title="New seat"><span class="btn-ic" data-icon="plus"></span><span>New seat</span></button>
 </div>
 </div>
 
@@ -341,6 +343,9 @@ const SHELL = `<!doctype html>
 <!-- 0048 External Link Confirmation Dialog -->
 <div id="link-confirm-backdrop" class="drawer-backdrop link-confirm-backdrop" hidden></div>
 <section id="link-confirm-sheet" class="link-confirm-sheet" role="dialog" aria-modal="true" aria-label="Open external link" hidden></section>
+<!-- 0051 Declare / Remove Seat Dialog -->
+<div id="seat-form-backdrop" class="drawer-backdrop seat-form-backdrop" hidden></div>
+<section id="seat-form-sheet" class="seat-form-sheet" role="dialog" aria-modal="true" aria-label="Declare or remove seat" hidden></section>
 <section id="overlay-shell" class="overlay-shell" aria-label="Desktop overlay" hidden></section>
 <div id="morph-layer" class="morph-layer" aria-hidden="true"></div>
 <div id="ui-menu" class="ui-menu" role="listbox" hidden></div>

@@ -7069,6 +7069,204 @@ button.prio-tag:hover {
 .link-confirm-sheet:focus {
   outline: none;
 }
+.seat-form-backdrop {
+  z-index: 82;
+}
+.seat-form-sheet {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -48%) scale(0.96);
+  opacity: 0;
+  width: min(580px, calc(100vw - 28px));
+  max-height: min(86vh, 720px);
+  overflow-y: auto;
+  z-index: 83;
+  border-radius: var(--r-lg);
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(28px) saturate(165%);
+  -webkit-backdrop-filter: blur(28px) saturate(165%);
+  box-shadow: var(--el-3);
+  border: 1px solid rgba(17, 19, 24, 0.08);
+  padding: 20px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  transition:
+    opacity 0.18s var(--ease),
+    transform 0.22s var(--ease);
+}
+.seat-form-sheet.is-open {
+  opacity: 1;
+  transform: translate(-50%, -50%) scale(1);
+}
+.sf-form,
+.sf-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.sf-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+@media (max-width: 520px) {
+  .sf-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.sf-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.sf-label,
+.confirm-label {
+  margin: 0;
+  font: 600 11.5px / 1.3 var(--sans);
+  color: var(--ink-2);
+}
+.sf-field input,
+.sf-field select,
+.sf-field textarea {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid rgba(17, 19, 24, 0.14);
+  border-radius: 8px;
+  padding: 6px 9px;
+  font: 400 12.5px / 1.4 var(--sans);
+  background: rgba(255, 255, 255, 0.92);
+  color: var(--ink);
+}
+.sf-hint,
+.sf-note {
+  margin: 0;
+  font: 400 11.5px / 1.4 var(--sans);
+  color: var(--ink-3);
+}
+.sf-warn {
+  margin: 0;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: rgba(245, 184, 46, 0.14);
+  color: #7c4d03;
+  font: 500 11.5px / 1.45 var(--sans);
+}
+.sf-field-err {
+  margin: 0;
+  font: 500 11.5px / 1.4 var(--sans);
+  color: #be123c;
+}
+.sf-dir-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.sf-chip {
+  border: 1px solid rgba(17, 19, 24, 0.12);
+  background: rgba(17, 19, 24, 0.03);
+  color: var(--ink-2);
+  border-radius: 6px;
+  padding: 2px 6px;
+  font-size: 11px;
+  cursor: pointer;
+}
+.sf-term-box {
+  border-top: 1px solid rgba(17, 19, 24, 0.08);
+  padding-top: 8px;
+  font-size: 11.5px;
+  color: var(--ink-2);
+}
+.sf-term-opts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 10px;
+  margin: 6px 0;
+}
+.sf-term-cmd {
+  margin: 6px 0;
+  padding: 8px 10px 8px 20px;
+  text-indent: -8px;
+  border-radius: 8px;
+  background: var(--bg-well);
+  font-size: 11.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-x: auto;
+}
+.confirm-json {
+  margin: 6px 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg-well);
+  font-size: 11.5px;
+  line-height: 1.45;
+  overflow-x: auto;
+}
+.seat-confirm-line {
+  margin: 0;
+  text-indent: -2ch;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.seat-confirm-indent-0 {
+  padding-left: 2ch;
+}
+.seat-confirm-indent-2 {
+  padding-left: 4ch;
+}
+.seat-confirm-indent-4 {
+  padding-left: 6ch;
+}
+.seat-confirm-indent-6 {
+  padding-left: 8ch;
+}
+.seat-confirm-indent-8 {
+  padding-left: 10ch;
+}
+.confirm-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+/* PR #698 confirmation convention: external names quoted on their own line; wraps indent deeper */
+.confirm-quoted-name {
+  margin: 0;
+  padding-left: 1.75em;
+  text-indent: -0.75em;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--ink);
+  word-break: break-word;
+}
+.confirm-impact-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font: 400 12.5px / 1.45 var(--sans);
+  color: var(--ink-2);
+}
+.confirm-impact-item {
+  padding-left: 0.25em;
+}
+.btn-danger {
+  background: #be123c;
+  color: #fff;
+  border: 0;
+  border-radius: 8px;
+  padding: 6px 12px;
+  font: 600 12px var(--sans);
+  cursor: pointer;
+}
+.btn-danger:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
 .link-confirm-meta {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
