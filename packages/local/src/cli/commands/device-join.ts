@@ -9,7 +9,7 @@
 import { unlinkSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
-import { RequestError } from "../../client.ts";
+import { AbortedError, RequestError } from "../../client.ts";
 import { CloudAddressError, cloudAddress } from "../../cloud/address.ts";
 import {
   abortableSleep,
@@ -45,7 +45,7 @@ import { type Command, type CommandContext, EXIT, UsageError } from "../command.
 import { viaHub } from "../hub-connection.ts";
 import type { Question } from "../look.ts";
 import { askPassphrase } from "../passphrase.ts";
-import { visible } from "../picker.ts";
+import { readSecret, type Terminal, visible } from "../picker.ts";
 import { isSession } from "../setup-run.ts";
 
 /** How long to wait for the local process to connect, by default (seconds). */
@@ -484,14 +484,27 @@ async function pairCode(ctx: CommandContext, values: Record<string, unknown>): P
   for (const o of ["account", "rejoin"]) {
     if (values[o] !== undefined) throw new UsageError(`--pair says the account: no --${o}`);
   }
-  const code = readSecretCode(
-    values["pair"] === "-" ? await ctx.readStdin() : String(values["pair"]),
-  );
+  const given = values["pair"] === "-" ? await askedCode(ctx) : String(values["pair"]);
+  const code = readSecretCode(given);
   // Not echoed: it may be most of a code that is good.
   if (code === null) {
     throw new UsageError("--pair takes the whole pairing code the administrator gave you");
   }
   return code;
+}
+
+/** --pair -: asked for in a terminal, not echoed; else the whole of standard input. */
+async function askedCode(ctx: CommandContext): Promise<string> {
+  if (!isTerminal(ctx)) return ctx.readStdin();
+  const term = { input: ctx.stdin as Terminal["input"], output: ctx.stdout, signal: ctx.signal };
+  const r = await readSecret(term, "The pairing code (what you paste is not shown): ");
+  if (r === null || r === "interrupted" || r === "eof") {
+    throw new AbortedError("the pairing code's prompt", ctx.signal.reason);
+  }
+  if (r === "no_raw") {
+    throw new UsageError("this terminal cannot hide what is typed: give the code as --pair <code>");
+  }
+  return r;
 }
 
 interface OwnDevice {
@@ -511,7 +524,7 @@ async function ownDevices(ctx: CommandContext): Promise<OwnDevice[]> {
 export function pairedLines(account: string, code: string, devices: OwnDevice[]): string[] {
   const others = devices.filter((d) => d.check_code !== code);
   return [
-    `This computer is ${visible(account)}'s. If the administrator asks, its check code is ${visible(code)} (batolin device list shows it again).`,
+    `This computer is ${visible(account)}'s. Tell the administrator its check code, ${visible(code)}, so that they know it is you (batolin device list shows it again).`,
     ...(others.length === 0
       ? ["It is the account's only device."]
       : [

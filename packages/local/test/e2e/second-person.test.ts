@@ -32,9 +32,16 @@ describe("a second person on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     assert.notEqual(code, "", added.stdout);
     const at = ["device", "join", "--lan", `127.0.0.1:${port}`, "--pair"];
 
-    const joined = await laptop.ok([...at, code, "--name", "laptop"], { answers: NEW_PASS });
+    // As it is told to: the code asked for, not on the command line.
+    const joined = await laptop.ok([...at, "-", "--name", "laptop"], {
+      answers: [
+        { when: /The pairing code \(what you paste is not shown\): $/, type: code },
+        ...NEW_PASS,
+      ],
+    });
+    assert.ok(!joined.stdout.includes(code), "not echoed");
     assert.match(joined.stdout, /This computer is lan:alice's.*It is the account's only device/s);
-    const shown = /its check code is ([0-9A-Z]{5}-[0-9A-Z]{5})/.exec(joined.stdout)?.[1] ?? "none";
+    const shown = /its check code, ([0-9A-Z]{5}-[0-9A-Z]{5}),/.exec(joined.stdout)?.[1] ?? "none";
     await connected(all, laptop);
     const own = await laptop.json<{ name: string; check_code: string }[]>(["device", "list"]);
     assert.deepEqual(

@@ -31,12 +31,13 @@ function addressOf(ctx: CommandContext): string | null {
 /** What the administrator reads with the code: it is shown this once. */
 export function pairCodeText(name: string, code: string, address: string | null): string {
   return [
-    `added lan:${name}. Their pairing code, shown this once and good for 24 hours, once:`,
+    `added lan:${name}. This is their pairing code. It is shown only now, works once, and for 24 hours:`,
     "",
     `  ${code}`,
     "",
     `Give it to ${name} yourself, by a way you trust: whoever uses it first is lan:${name}. On their computer:`,
-    `  batolin device join --lan ${address ?? "<this hub's address>"} --pair <the code>`,
+    `  batolin device join --lan ${address ?? "<this hub's address>"} --pair -`,
+    "It asks for the code there, so that the code does not stay in the shell's history.",
     "You are told when it is used. Lost, or not used in time: run this command again for a new one.",
   ].join("\n");
 }
