@@ -1072,7 +1072,7 @@ flowchart LR
 
       页面发了看不懂的帧、跟清单之外的流、`update` 一条不是 `board.follow` 的流，连接关闭。积压：`board.follow` 里同一个名字只留最新的值；`log.follow` 读得慢时丢事件、推 `{"type": "lost", "count"}`（4.14 的 `lost`）；一条 WebSocket 待发的超过 8 MiB（初值）时以 `slow_consumer` 关闭，页面重连、重开流。
     - **可以跟的流**：
-      - `board.follow`，`params` `{"lines": [<line>…] 或 "all"}`：看板、决策收件箱、席位详情用的一条汇总的流，页面只开这一条，不论看几条 line。界面进程替页面跟每条选中的 line（每条 line 一条本机连接，上面一条按 line 的 `status.follow`，4.14），把事件合成这一条推给页面。开流时 `result` 是 `{"lines": [<正在跟的 line>…], "inbox": {"rev", "proposals", "joins"}}`。之后的事件（`event` 里的）：
+      - `board.follow`，`params` `{"lines": [<line>…] 或 "all"}`：看板、决策收件箱、席位详情用的一条汇总的流，页面只开这一条，不论看几条 line。界面进程替页面跟每条选中的 line（每条 line 一条本机连接，上面一条按 line 的 `status.follow`，4.14），把事件合成这一条推给页面。开流时 `result` 是 `{"lines": [<正在跟的 line>…], "inbox": {"rev", "proposals", "joins"}, "for_you": {"unread", "questions"}}`（`for_you` 见「给用户的消息」；本机进程的版本旧、没有这一项时为 `null`，页面不显示「给你的」）。之后的事件（`event` 里的）：
         - `{"type": "status", "line", "status": {状态对象}}`：一个名字的当前值；界面进程按名字合并，250 毫秒（初值）内同一个名字只推最后一个值；
         - `{"type": "gone", "line", "seat", "reason"}`：一个名字不在了（4.14）；
         - `{"type": "synced", "line"}`：这条 line 的当前值都给过了，页面据此一次画出首屏；
