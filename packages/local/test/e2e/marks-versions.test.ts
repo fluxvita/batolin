@@ -10,7 +10,7 @@ import { CONFIRMED, hubUp, joined, localsUp, seat, seats, teamShared } from "./s
 // released one that knows no marks: the message arrives, the mark does not. Every part a process of
 // its own (devices.ts); what a mark may be, and who may give one, is in ../mark.test.ts.
 
-const OLD = "v0.2.3";
+const OLD = "v0.2.4";
 
 interface Waiting {
   message: { body: string; mark?: string | null; from: { kind: string } };
