@@ -5636,11 +5636,10 @@ button.skydive-pill:not(:disabled):active {
   gap: 10px;
   min-width: 0;
 }
+/* Whole, on more lines where it is narrow: it says what to do, or what went wrong. */
 .drawer-compose-left .hint {
   font-size: 11px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  min-width: 0;
 }
 .drawer-compose-warn {
   padding: 6px 9px;
@@ -6306,6 +6305,9 @@ button.skydive-pill:not(:disabled):active {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+.drawer-pane[data-gone] > :not(#drawer-question-sec) {
+  display: none;
 }
 .drawer-pane[data-stale] > *,
 #drawer-seat-state[data-stale] {
