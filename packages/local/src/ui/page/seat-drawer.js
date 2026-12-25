@@ -396,7 +396,8 @@ export function createSeatDrawerController(deps) {
     lostAt ??= Date.now();
     sayStale();
     page.transcriptId = null;
-    if (page.queueSeat === null || page.transcriptError !== null) return;
+    // A gone seat's conversation is over: it is not connected again, and does not say it will be.
+    if (page.queueSeat === null || page.transcriptError !== null || subject === "gone") return;
     transcriptBroke(TX_BROKEN.connection);
   }
 

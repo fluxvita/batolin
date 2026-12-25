@@ -2175,6 +2175,26 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.equal(d.said(), "A seat has this name again.");
     });
 
+    // Fails if the connection lost after the seat is gone makes the drawer say that it connects
+    // again: it never does, and the words would stay.
+    it("gone, then the connection lost and there again: still the last of its conversation", (t) => {
+      const d = opened(t, span(1, 3));
+      (d.page["status"] as { objects: Map<string, unknown> }).objects.delete("dev");
+      d.drawer.renderSeatDrawer();
+      const over = "This is the last of its conversation.";
+      assert.equal(d.said(), over);
+      d.page["connected"] = false;
+      d.drawer.disconnected();
+      assert.equal(d.said(), over);
+      assert.equal(d.warns(), false);
+      assert.notEqual(d.stale("drawer-overview-pane") ?? null, null);
+      d.page["connected"] = true;
+      d.drawer.connected();
+      t.mock.timers.tick(60_000);
+      assert.equal(d.said(), over);
+      assert.equal(d.follows().length, 1);
+    });
+
     // Fails if another session under the same name takes the place of the one before without a
     // word, if the same one coming back is called another, or if it is said of the next seat.
     it("the name there again: whether it is the same session", (t) => {
