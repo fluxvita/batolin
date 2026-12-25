@@ -312,6 +312,11 @@ function messageNeedsReason(t, forYou = null) {
   }
   const kind = effectiveKind(last);
   if (kind === "question" || kind === "review") {
+    // Decision 0042 / 0055: a `question` mark asks its recipient to answer; questions between seats
+    // (`subject: "seat.*"`) wait on that seat rather than the person.
+    if (kind === "question" && lastTo?.kind !== "person") {
+      return null;
+    }
     return kind === "question" ? "Question" : "Review";
   }
   if (lastTo?.kind === "person" && last.from?.kind !== "person" && kind !== "progress") {

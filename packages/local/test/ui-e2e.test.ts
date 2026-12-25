@@ -546,16 +546,25 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
           stackRight: number;
           sendLeft: number;
           sendRight: number;
+          radioOverlap: boolean;
         }>(`(() => {
           const stack = document.querySelector("#triage-dock .triage-stack");
-          const send = document.querySelector('#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000001"] button.fy-send-btn');
+          const card = document.querySelector('#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000001"]');
+          const send = card.querySelector("button.fy-send-btn");
+          const delivery = card.querySelector(".drawer-compose-delivery");
+          const actions = card.querySelector(".fy-compose-actions");
           const sr = stack.getBoundingClientRect();
           const br = send.getBoundingClientRect();
+          const dr = delivery.getBoundingClientRect();
+          const ar = actions.getBoundingClientRect();
+          const horizOverlap = Math.min(dr.right, ar.right) - Math.max(dr.left, ar.left) > 1;
+          const vertOverlap = Math.min(dr.bottom, ar.bottom) - Math.max(dr.top, ar.top) > 1;
           return {
             stackLeft: sr.left,
             stackRight: sr.right,
             sendLeft: br.left,
             sendRight: br.right,
+            radioOverlap: horizOverlap && vertOverlap,
           };
         })()`);
         assert.ok(
@@ -565,6 +574,11 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         assert.ok(
           narrowRects.sendLeft >= 12 && narrowRects.sendRight <= 409,
           `420px Send button must stay inside window: ${JSON.stringify(narrowRects)}`,
+        );
+        assert.equal(
+          narrowRects.radioOverlap,
+          false,
+          `420px delivery options must wrap without overlapping Enter session: ${JSON.stringify(narrowRects)}`,
         );
       } finally {
         await cdp.send("Emulation.clearDeviceMetricsOverride", {});
@@ -584,13 +598,104 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       assert.equal(inlineReplyCheck.bodyVisible, true);
       assert.equal(inlineReplyCheck.warnVisible, true);
       assert.equal(inlineReplyCheck.windowCaveatCount, 0);
+
+      // Focus retention across live dock signature changes: type half a sentence with real keystrokes,
+      // let a `for_you` count update arrive (changing `#triage-dock[data-sig]`), then type words
+      // starting with global shortcut keys (`t`, `h`, `v`) and verify focus never leaves the textarea!
       await cdp.eval(`(() => {
-        const card = document.querySelector('#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000001"]');
-        const ta = card.querySelector("textarea.fy-compose-input");
-        ta.value = "Use com.example.app.beta";
-        ta.dispatchEvent(new Event("input", { bubbles: true }));
-        card.querySelector("button.fy-send-btn")?.click();
+        const ta = document.querySelector('#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000001"] textarea.fy-compose-input');
+        ta?.focus();
       })()`);
+      await cdp.waitFor(
+        "document.activeElement === document.querySelector('#for-you-sec .fy-card[data-for-you-id=\"01JF0000000000000000000001\"] textarea.fy-compose-input')",
+      );
+      const typeKeys = async (text: string) => {
+        for (const ch of text) {
+          await cdp.send("Input.dispatchKeyEvent", {
+            type: "keyDown",
+            key: ch,
+            text: ch,
+            unmodifiedText: ch,
+          });
+          await cdp.send("Input.dispatchKeyEvent", {
+            type: "keyUp",
+            key: ch,
+          });
+        }
+      };
+      await typeKeys("Use ");
+      const sigBefore = await cdp.eval<string>(`(() => {
+        const dock = document.getElementById("triage-dock");
+        const sec = document.getElementById("for-you-sec");
+        const ta = document.querySelector('#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000001"] textarea.fy-compose-input');
+        window.__forYouDetached = false;
+        window.__forYouInitialTa = ta;
+        const obs = new MutationObserver((records) => {
+          for (const rec of records) {
+            for (const removed of rec.removedNodes) {
+              if (
+                removed === sec ||
+                removed === ta ||
+                (removed instanceof Element && (removed.contains(sec) || removed.contains(ta)))
+              ) {
+                window.__forYouDetached = true;
+              }
+            }
+          }
+        });
+        obs.observe(dock, { childList: true, subtree: true });
+        window.__forYouDetachObs = obs;
+        return dock?.getAttribute("data-sig") ?? "";
+      })()`);
+      // Simulate another window marking an unread message read so `board.follow` pushes a new `for_you` count
+      await cdp.eval(`(async () => {
+        const cred = sessionStorage.getItem("batolin-ui-credential");
+        await fetch("api", {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: "Bearer " + cred },
+          body: JSON.stringify({ op: "person.mark", params: { message_ids: ["01JF0000000000000000000004"], as: "read" } }),
+        });
+      })()`);
+      await cdp.waitFor(
+        `(document.getElementById("triage-dock")?.getAttribute("data-sig") ?? "") !== ${JSON.stringify(sigBefore)}`,
+      );
+      // Continue typing starting with "the " ("t" is the panel collapse shortcut if focus dropped!)
+      await typeKeys("the com.example.app.beta");
+      const afterLiveType = await cdp.eval<{
+        dockHidden: boolean;
+        stillFocused: boolean;
+        sameTextarea: boolean;
+        everDetached: boolean;
+        val: string;
+      }>(`(() => {
+        window.__forYouDetachObs?.disconnect();
+        const dock = document.getElementById("triage-dock");
+        const ta = document.querySelector('#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000001"] textarea.fy-compose-input');
+        return {
+          dockHidden: Boolean(dock?.hidden) || dock?.querySelector(".triage-stack") === null,
+          stillFocused: document.activeElement === ta,
+          sameTextarea: ta === window.__forYouInitialTa,
+          everDetached: Boolean(window.__forYouDetached),
+          val: ta?.value ?? "",
+        };
+      })()`);
+      assert.equal(afterLiveType.dockHidden, false, "typing 't' must not collapse triage dock");
+      assert.equal(
+        afterLiveType.everDetached,
+        false,
+        "forYouElement and textarea must never be detached from the document (preserves IME composition)",
+      );
+      assert.equal(afterLiveType.sameTextarea, true);
+      assert.equal(
+        afterLiveType.stillFocused,
+        true,
+        "reply textarea must keep focus across dock update",
+      );
+      assert.equal(afterLiveType.val, "Use the com.example.app.beta");
+
+      await cdp.click(
+        '#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000001"] button.fy-send-btn',
+      );
       await cdp.waitFor(
         '(document.querySelector(\'#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000001"]\')?.textContent ?? "").includes("Question · Answered")',
       );

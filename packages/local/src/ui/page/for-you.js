@@ -966,13 +966,13 @@ export function createForYouController(deps) {
     hintEl.hidden = cfg.errorText === null || cfg.errorText === "";
 
     const foot = doc.createElement("div");
-    foot.className = "drawer-compose-foot";
+    foot.className = "drawer-compose-foot fy-compose-foot";
     const left = doc.createElement("div");
-    left.className = "drawer-compose-left";
+    left.className = "drawer-compose-left fy-compose-left";
     left.append(deliveryWrap, hintEl);
 
     const right = doc.createElement("div");
-    right.className = "dec-actions";
+    right.className = "dec-actions fy-compose-actions";
     if (caveats.windowPrompt !== null) {
       const enterBtn = doc.createElement("button");
       enterBtn.type = "button";

@@ -9763,6 +9763,40 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         "answered or dismissed For you question must no longer wait in timeline/threads",
       );
 
+      // Decision 0042: a question from one seat to another seat (`subject: "seat.orch"`, `mark: "question"`)
+      // asks that recipient seat — it must stay `quiet` and NEVER count as waiting for the user!
+      const seatToSeatStates = new Map<string, Record<string, unknown>>([
+        ["fixer", { seat: "fixer", state: "idle", instance: "1.0" }],
+        ["orch", { seat: "orch", state: "idle", instance: "1.0" }],
+      ]);
+      const seatToSeatThreads = buildThreads(
+        [
+          {
+            id: "01JFSEAT2SEATQ1",
+            line: "my-fleet",
+            ts: "2026-12-25T10:03:00Z",
+            subject: "seat.orch",
+            from: { kind: "seat", name: "fixer" },
+            origin: "session",
+            mark: "question",
+            reply_to: null,
+            refs: [],
+            body: "Should I retry the staging migration with --dry-run first?",
+          } as never,
+        ],
+        seatToSeatStates,
+      );
+      assert.equal(
+        seatToSeatThreads.get("01JFSEAT2SEATQ1")?.status,
+        "quiet",
+        "seat-to-seat mark=question must stay quiet rather than waiting on the user",
+      );
+      const seatToSeatAttn = attentionItems(seatToSeatStates, seatToSeatThreads, "mac");
+      assert.equal(seatToSeatAttn.length, 0, "seat-to-seat question must never enter Needs you");
+      const seatToSeatAlert = classifyWebAlertState(seatToSeatAttn, emptyGov, 0, 0, 0);
+      assert.equal(seatToSeatAlert.total, 0);
+      assert.equal(seatToSeatAlert.title, "batolin");
+
       // Waiting questions come FIRST (oldest first) and are NEVER folded even when consecutive
       // from the same (line, seat); remaining items come AFTER (newest first) and fold consecutive
       // messages from the same (line, seat).
@@ -10378,6 +10412,43 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           stackWhenWaiting?.children[1]?.id,
           "for-you-sec",
           "For you stands first right after stack header when questions wait",
+        );
+
+        // Changing triage dock counts / signature preserves the exact `.triage-stack` container
+        // without detaching or moving `#for-you-sec`
+        renderTriageDock({
+          doc: dom.doc as never,
+          dockEl: dom.el("triage-dock") as never,
+          needsPill: dom.el("needs-pill") as never,
+          forYouPill: dom.el("for-you-pill") as never,
+          objects: fleetObjects,
+          threads: new Map(),
+          localDevice: "mac",
+          archivedAlerts: new Set(),
+          otherLineBlockers: [
+            { line: "team-line", seat: "my-helper", kind: "failed", detail: "boom" },
+          ],
+          forYouSupported: true,
+          forYouCounts: { unread: 1, questions: 0 },
+          forYouElement: forYouCtrl.element as never,
+          triageOpen: true,
+          suppressDock: false,
+          activeIndex: 0,
+          now: Date.now(),
+          onToggleOpen: () => {},
+          onClear: () => {},
+          onOpenThread: () => {},
+          onInspectSeat: () => {},
+          onJumpOtherLine: () => {},
+        });
+        const stackAfterSigChange = dom.findAll(
+          dom.el("triage-dock"),
+          (n) => n.className === "triage-stack",
+        )[0];
+        assert.equal(
+          stackAfterSigChange,
+          stackWhenWaiting,
+          "triage-stack container persists across signature changes so focused For you inputs are never detached",
         );
 
         // Repeated render() with unchanged state preserves exact DOM nodes (focus & selection intact)

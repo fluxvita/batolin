@@ -6,6 +6,9 @@ import { iconEl } from "./icons.js";
 import { quoted, visible } from "./text.js";
 import { agoText, attentionItems, formatExpiryShort } from "./threads.js";
 
+/** @type {WeakMap<Element, () => void>} */
+const pillToggleHandlers = new WeakMap();
+
 /**
  * Floating Multi-Decision Triage Deck (`#triage-dock`).
  * @param {{
@@ -145,11 +148,35 @@ export function renderTriageDock(ctx) {
   }
   dockEl.setAttribute("data-sig", sig);
 
-  const pill = doc.createElement("button");
-  pill.type = "button";
+  const prevActive =
+    /** @type {(HTMLElement & { selectionStart?: number | null, selectionEnd?: number | null, setSelectionRange?: (s: number, e: number) => void }) | null} */ (
+      doc.activeElement
+    );
+  const hadDockFocus =
+    prevActive !== null &&
+    typeof dockEl.contains === "function" &&
+    dockEl.contains(/** @type {Node} */ (prevActive));
+  const prevSelStart =
+    hadDockFocus && typeof prevActive?.selectionStart === "number"
+      ? prevActive.selectionStart
+      : null;
+  const prevSelEnd =
+    hadDockFocus && typeof prevActive?.selectionEnd === "number" ? prevActive.selectionEnd : null;
+
+  let pill = /** @type {HTMLButtonElement | undefined} */ (
+    [...dockEl.children].find((c) => c.classList?.contains("triage-pill"))
+  );
+  if (pill === undefined) {
+    pill = doc.createElement("button");
+    pill.type = "button";
+    const createdPill = pill;
+    createdPill.addEventListener("click", () => {
+      pillToggleHandlers.get(createdPill)?.();
+    });
+  }
+  pillToggleHandlers.set(pill, ctx.onToggleOpen);
   pill.className = `triage-pill${hasBad ? " has-bad" : ""}`;
   pill.title = ctx.triageOpen ? "Collapse inbox (T)" : "Expand inbox (T)";
-  pill.addEventListener("click", ctx.onToggleOpen);
 
   const cnt = doc.createElement("span");
   cnt.className = "tr-cnt";
@@ -194,23 +221,46 @@ export function renderTriageDock(ctx) {
     );
     chips.append(oChip);
   }
-  pill.append(
+  pill.replaceChildren(
     cnt,
     chips,
     iconEl(doc, ctx.triageOpen ? "chevron-up" : "chevron-down", { size: 12 }),
   );
+  if (pill.parentNode !== dockEl || dockEl.children[0] !== pill) {
+    dockEl.insertBefore(pill, dockEl.children[0] ?? null);
+  }
 
   if (!ctx.triageOpen) {
-    dockEl.replaceChildren(pill);
+    for (const ch of [...dockEl.children]) {
+      if (ch !== pill) ch.remove();
+    }
     return { count: items.length + govCount + fyQuestions, totalAllLines: totalAll };
   }
 
-  const stack = doc.createElement("div");
-  stack.className = "triage-stack";
+  let stack = /** @type {HTMLElement | undefined} */ (
+    [...dockEl.children].find((c) => c.classList?.contains("triage-stack"))
+  );
+  if (stack === undefined) {
+    stack = doc.createElement("div");
+    stack.className = "triage-stack";
+    dockEl.append(stack);
+  }
 
-  const head = doc.createElement("div");
-  head.className = "tr-stack-head";
-  head.append(
+  let head = /** @type {HTMLElement | undefined} */ (
+    [...stack.children].find((c) => c.classList?.contains("tr-stack-head"))
+  );
+  if (head === undefined) {
+    head = doc.createElement("div");
+    head.className = "tr-stack-head";
+    stack.insertBefore(head, stack.children[0] ?? null);
+  }
+  const closeBtn = doc.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "ic-btn sm";
+  closeBtn.title = "Collapse (T)";
+  closeBtn.append(iconEl(doc, "close", { size: 12 }));
+  closeBtn.addEventListener("click", ctx.onToggleOpen);
+  head.replaceChildren(
     te(
       doc,
       "span",
@@ -220,20 +270,11 @@ export function renderTriageDock(ctx) {
           ? `Line clear · other lines (${other.length})`
           : "Inbox",
     ),
+    closeBtn,
   );
-  const closeBtn = doc.createElement("button");
-  closeBtn.type = "button";
-  closeBtn.className = "ic-btn sm";
-  closeBtn.title = "Collapse (T)";
-  closeBtn.append(iconEl(doc, "close", { size: 12 }));
-  closeBtn.addEventListener("click", ctx.onToggleOpen);
-  head.append(closeBtn);
-  stack.append(head);
 
-  if (forYouFirst && ctx.forYouElement !== null && ctx.forYouElement !== undefined) {
-    ctx.forYouElement.classList.add("is-first");
-    stack.append(ctx.forYouElement);
-  }
+  /** @type {HTMLElement[]} */
+  const restNodes = [];
 
   const activeIdx =
     items.length > 0 ? ((ctx.activeIndex % items.length) + items.length) % items.length : 0;
@@ -384,7 +425,7 @@ export function renderTriageDock(ctx) {
       row.append(acts);
       card.append(row);
     }
-    stack.append(card);
+    restNodes.push(card);
   });
 
   // 0034 / #383 Decision Inbox: LAN Hub Governance Proposals & Device Join Requests
@@ -452,7 +493,7 @@ export function renderTriageDock(ctx) {
       btn.addEventListener("click", () => ctx.onOpenJoin?.(j));
       gSec.append(btn);
     }
-    stack.append(gSec);
+    restNodes.push(gSec);
   }
 
   if (other.length > 0) {
@@ -473,19 +514,57 @@ export function renderTriageDock(ctx) {
       btn.addEventListener("click", () => ctx.onJumpOtherLine(o.line, o.seat));
       sec.append(btn);
     }
-    stack.append(sec);
+    restNodes.push(sec);
+  }
+
+  // Update sibling cards around `ctx.forYouElement` in place so `forYouElement` (and any focused
+  // reply textarea inside it) is never detached or reparented when counts or board items change.
+  const fyEl =
+    fySupported && ctx.forYouElement !== null && ctx.forYouElement !== undefined
+      ? ctx.forYouElement
+      : null;
+  for (const ch of [...stack.children]) {
+    if (ch !== head && (fyEl === null || ch !== fyEl)) {
+      ch.remove();
+    }
+  }
+  if (fyEl !== null) {
+    fyEl.classList.toggle("is-first", forYouFirst);
+    if (fyEl.parentNode !== stack) {
+      stack.append(fyEl);
+    }
+    if (forYouFirst) {
+      stack.append(...restNodes);
+    } else {
+      for (const n of restNodes) {
+        stack.insertBefore(n, fyEl);
+      }
+    }
+  } else {
+    stack.append(...restNodes);
   }
 
   if (
-    fySupported &&
-    !forYouFirst &&
-    ctx.forYouElement !== null &&
-    ctx.forYouElement !== undefined
+    hadDockFocus &&
+    prevActive !== null &&
+    doc.activeElement !== prevActive &&
+    typeof dockEl.contains === "function" &&
+    dockEl.contains(/** @type {Node} */ (prevActive)) &&
+    typeof prevActive.focus === "function"
   ) {
-    ctx.forYouElement.classList.remove("is-first");
-    stack.append(ctx.forYouElement);
+    prevActive.focus({ preventScroll: true });
+    if (
+      prevSelStart !== null &&
+      prevSelEnd !== null &&
+      typeof prevActive.setSelectionRange === "function"
+    ) {
+      try {
+        prevActive.setSelectionRange(prevSelStart, prevSelEnd);
+      } catch {
+        // Non-text element.
+      }
+    }
   }
 
-  dockEl.replaceChildren(pill, stack);
   return { count: items.length + govCount + fyQuestions, totalAllLines: totalAll };
 }

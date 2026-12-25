@@ -5803,6 +5803,7 @@ button.skydive-pill:not(:disabled):active {
 .dec-actions {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 5px;
 }
 
@@ -5991,12 +5992,14 @@ button.skydive-pill:not(:disabled):active {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 8px 10px;
 }
 .drawer-compose-left {
   display: flex;
   align-items: center;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 8px 10px;
   min-width: 0;
 }
 /* Whole, on more lines where it is narrow: it says what to do, or what went wrong. */
