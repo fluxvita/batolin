@@ -53,6 +53,7 @@ import {
   updateSegmentedSlider,
 } from "./motion.js";
 import { postNativeOverlay } from "./overlay.js";
+import { OTHER_SESSION_DRAFT, PERHAPS_OTHER_DRAFT } from "./same-seat.js";
 import { renderPlainText, textElement, visible } from "./text.js";
 import { parseLinks, parseSafeLinkUrl } from "./threads.js";
 
@@ -99,6 +100,8 @@ function hourMinute(ms) {
  *   showReceipt: (msg: string, isError?: boolean) => void,
  *   recordHistory: (entry: { kind: "gov" | "seat" | "snooze", line: string, seat: string, summary: string }) => void,
  *   openRemoveSeatSheet?: (seat: string, line: string) => void,
+ *   whyGone?: (seat: string) => string | null,
+ *   onSubject?: () => void,
  *   draw: () => void,
  *   linkConfirmArmMs?: number,
  *   sentPollMs?: number,
@@ -144,6 +147,8 @@ export function createSeatDrawerController(deps) {
   /** The session the seat had last, to tell whether it is the same one that comes back. */
   /** @type {string | null} */
   let lastSession = null;
+  /** The computer the seat was on last ("": this one). */
+  let lastDevice = "";
   /** Said above the conversation once the name is there again (empty: nothing to say). */
   let backNote = "";
   /** The same beside a draft: it was written to the one before. */
@@ -154,6 +159,8 @@ export function createSeatDrawerController(deps) {
   /** @type {ReturnType<typeof setTimeout> | null} */
   let txRetry = null;
   let txRetryMs = TX_RETRY_MIN_MS;
+  /** The session last asked for after a refusal: followOnceThere. */
+  let txAskedFor = "";
   /** When it was last live from its start on (ms). */
   let txLiveAt = 0;
   /** @type {HTMLElement | null} */
@@ -1192,6 +1199,25 @@ export function createSeatDrawerController(deps) {
     });
   }
 
+  /**
+   * A seat opened before it had a session, as one just added has none: its conversation is asked for
+   * once it has one. Once for each, so that one that cannot be read is not asked for again and again.
+   * @param {Record<string, unknown>} o its state object
+   * @param {string} seat
+   * @param {string | null} line
+   */
+  function followOnceThere(o, seat, line) {
+    if (page.transcriptError?.code !== "no_instance" || page.transcriptId !== null) return;
+    // One that is being started has an instance before its session is known: too early to ask.
+    if (typeof o["instance"] !== "string" || typeof o["session_id"] !== "string") return;
+    const session = [line, seat, o["instance"], o["session_id"]].join("\n");
+    if (session === txAskedFor) return;
+    txAskedFor = session;
+    followSeatTranscript(seat, line);
+    // What was said of it does not hold any more, whatever comes of asking.
+    renderSeatTranscript();
+  }
+
   /** The seat is gone: its conversation stays as it is, and is not asked for any more. */
   function transcriptOver() {
     if (page.transcriptId !== null) deps.sendWs({ unfollow: page.transcriptId });
@@ -1414,6 +1440,7 @@ export function createSeatDrawerController(deps) {
     stopSentPoll();
     showOverlaySurface(el("seat-drawer"), el("drawer-backdrop"));
     renderSeatDrawer();
+    deps.onSubject?.();
     void loadQueue();
     syncComposerRules(targetLine, seat);
     void checkRelayedStatuses(targetLine, seat, true);
@@ -1431,6 +1458,7 @@ export function createSeatDrawerController(deps) {
     composeStatusMsgId = null;
     page.queueSeat = null;
     page.queueLine = null;
+    deps.onSubject?.();
     hideOverlaySurface(el("seat-drawer"), el("drawer-backdrop"));
     const prev = lastFocusBeforeDrawer;
     lastFocusBeforeDrawer = null;
@@ -1559,7 +1587,9 @@ export function createSeatDrawerController(deps) {
       const msg =
         errCode === "not_local"
           ? `Runs on ${dev} (not_local): transcripts are readable locally only. Click Enter to copy the attach command.`
-          : `Unable to read transcript (${errCode}${errMsg ? `: ${errMsg}` : ""}).`;
+          : errCode === "no_instance"
+            ? "This seat has no session yet. Its conversation appears here once it has one."
+            : `Unable to read transcript (${errCode}${errMsg ? `: ${errMsg}` : ""}).`;
       const enterBtn = document.createElement("button");
       enterBtn.type = "button";
       enterBtn.className = "btn-subtle sm";
@@ -1960,26 +1990,38 @@ export function createSeatDrawerController(deps) {
         transcriptOver();
       }
     } else {
-      const back = subject === "gone";
+      const at = typeof o["device_name"] === "string" ? o["device_name"] : "";
+      // One of another computer that the hub cannot say now: where it was.
+      const known = subject === "unknown" || at !== "" || !("remote_reason" in o);
+      const device = !known ? lastDevice : at === page.localDevice ? "" : at;
+      const moved = subject !== "unknown" && device !== lastDevice;
+      lastDevice = device;
+      if (moved && subject === "known") {
+        // From one moment to the next the name is another computer's seat's.
+        composeDeliverNow = false;
+        transcriptOver();
+      }
+      const back = subject === "gone" || moved;
       const session = typeof o["session_id"] === "string" ? o["session_id"] : null;
       subject = "known";
       if (back) {
         // The name may be another session's now: never changed for the person without a word.
-        const same = session === null || lastSession === null ? "unknown" : session === lastSession;
+        const same = moved
+          ? false
+          : session === null || lastSession === null
+            ? "unknown"
+            : session === lastSession;
         [backNote, backDraftNote] =
           same === true
             ? ["", ""]
             : same === false
               ? [
                   "A new session has this name now. What was above was another one's.",
-                  "A new session has this name now: read what you wrote before you send it.",
+                  OTHER_SESSION_DRAFT,
                 ]
-              : [
-                  "A seat has this name again.",
-                  "A seat has this name again, perhaps another session: read what you wrote before you send it.",
-                ];
+              : ["A seat has this name again.", PERHAPS_OTHER_DRAFT];
         followSeatTranscript(seat, line);
-      }
+      } else followOnceThere(o, seat, line);
       lastSession = session;
     }
     const gone = subject === "gone";
@@ -2076,6 +2118,7 @@ export function createSeatDrawerController(deps) {
 
     // Question section
     const qSec = el("drawer-question-sec");
+    const refusedHere = line === page.line ? (deps.whyGone?.(seat) ?? null) : null;
     const sq = !isForeign ? seatQuestion(o) : null;
     if (gone) {
       qSec.hidden = false;
@@ -2083,9 +2126,14 @@ export function createSeatDrawerController(deps) {
         t("div", "This seat is gone", { className: "drawer-subhead" }),
         t(
           "p",
-          `@${visible(seat)} is no longer on line ${visible(line ?? "")}: it was removed, or has another name now.`,
+          refusedHere ??
+            `@${visible(seat)} is no longer on line ${visible(line ?? "")}: it was removed, or has another name now.`,
         ),
       );
+    } else if (sq === null && refusedHere !== null) {
+      // The seat shown is another computer's; this one's of the same name was refused.
+      qSec.hidden = false;
+      qSec.replaceChildren(t("p", refusedHere));
     } else if (sq !== null) {
       qSec.hidden = false;
       qSec.replaceChildren(

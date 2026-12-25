@@ -49,6 +49,8 @@ const PART_BYTES = 64 * 1024;
 const RECENT_MAX = 200;
 const LOG_DEFAULT = 100;
 const LOG_MAX = 1000;
+/** log.query, log.follow: the most `types` at once. */
+const LOG_TYPES_MAX = 32;
 /** Room left in a frame for the reply around the listed items. */
 export const FRAME_MARGIN = 64 * 1024;
 /** Rows read at a time when msg.recent scans a line for a pattern. */
@@ -330,6 +332,7 @@ export class Queries {
         ...(f.from === undefined ? {} : { from: f.from }),
         ...(f.to === undefined ? {} : { to: f.to }),
         ...(f.seat === undefined ? {} : { seat: f.seat }),
+        ...(f.types === undefined ? {} : { types: f.types }),
         ...(before === undefined ? {} : { before }),
         limit: SCAN_PAGE,
       });
@@ -520,8 +523,15 @@ function logFilter(p: Record<string, unknown>): {
   to?: string;
   seat?: string;
   subject?: string;
+  types?: string[];
 } {
-  const out: { from?: string; to?: string; seat?: string; subject?: string } = {};
+  const out: {
+    from?: string;
+    to?: string;
+    seat?: string;
+    subject?: string;
+    types?: string[];
+  } = {};
   for (const k of ["from", "to"] as const) {
     const v = p[k];
     if (v === undefined) continue;
@@ -539,6 +549,18 @@ function logFilter(p: Record<string, unknown>): {
     if (typeof subject !== "string" || !isPattern(subject))
       throw bad("subject must be a subject or a pattern");
     out.subject = subject;
+  }
+  const types = p["types"];
+  if (types !== undefined) {
+    if (
+      !Array.isArray(types) ||
+      types.length === 0 ||
+      types.length > LOG_TYPES_MAX ||
+      !types.every((x) => typeof x === "string" && /^[a-z_]{1,32}$/.test(x))
+    ) {
+      throw bad(`types must be 1 to ${LOG_TYPES_MAX} types of run log events`);
+    }
+    out.types = types as string[];
   }
   return out;
 }

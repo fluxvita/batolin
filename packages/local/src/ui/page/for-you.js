@@ -20,6 +20,7 @@ import {
 } from "./capabilities.js";
 import { isSeat } from "./graph.js";
 import { iconEl } from "./icons.js";
+import { watchSeat } from "./same-seat.js";
 import { textElement, visible } from "./text.js";
 import { agoText, clock, parseLinks } from "./threads.js";
 
@@ -497,6 +498,36 @@ export function createForYouController(deps) {
   /** @type {Set<string>} */
   const rulesRequestedLines = new Set();
   let lastRenderSig = "";
+  /**
+   * The seat each draft is written to, as it was when its box was opened (same-seat.js): kept as
+   * long as the draft, by the question answered or the seat written to.
+   * @type {Map<string, { line: string, seat: string, watch: ReturnType<typeof watchSeat>, draft: () => string, told: number }>}
+   */
+  const watches = new Map();
+  /**
+   * The boxes shown now, by the same keys: what to do when their seat was looked at again.
+   * @type {Map<string, () => void>}
+   */
+  const shownBoxes = new Map();
+
+  /**
+   * Looks at the seats of all drafts again; a box shown says it in place, also while typed in.
+   * At every draw of the page, the list shown or not: a seat gone for a moment is seen only then.
+   */
+  function lookAtSeats() {
+    for (const w of watches.values()) {
+      const { seatObj, lineKnown } = seatObjectFor(w.line, w.seat);
+      if (seatObj !== undefined || lineKnown) w.watch.see(seatObj, page.localDevice);
+    }
+    for (const update of shownBoxes.values()) update();
+  }
+
+  /** Once the boxes are made anew: a seat nobody writes to any more is not watched. */
+  function forgetUnwritten() {
+    for (const [key, w] of watches) {
+      if (!shownBoxes.has(key) && w.draft().trim() === "") watches.delete(key);
+    }
+  }
 
   /** @param {string} line @param {string} seat */
   function seatObjectFor(line, seat) {
@@ -890,6 +921,31 @@ export function createForYouController(deps) {
       }
     };
 
+    const watchKey = replyMsgId ?? `new\0${cfg.line}\0${cfg.seat}`;
+    if (!watches.has(watchKey)) {
+      const { line, seat } = cfg;
+      watches.set(watchKey, { line, seat, watch: watchSeat(), draft: getDraft, told: 0 });
+      lookAtSeats();
+    }
+    const watched = watches.get(watchKey);
+    const otherSeat = textElement(doc, "div", "", { className: "fy-other-seat" });
+    otherSeat.setAttribute("role", "alert");
+    const tellOther = () => {
+      const note = getDraft().trim() === "" ? "" : (watched?.watch.note() ?? "");
+      const times = watched?.watch.times() ?? 0;
+      if (watched !== undefined && note !== "" && times !== watched.told) {
+        watched.told = times;
+        // "Now" was meant for the session that was there.
+        cfg.onDeliverChange(false);
+        turnInp.checked = true;
+        nowInp.checked = false;
+        nowNote.hidden = true;
+      }
+      if (otherSeat.textContent !== note) otherSeat.textContent = note;
+      otherSeat.className = note === "" ? "fy-other-seat" : "fy-other-seat drawer-compose-warn";
+      otherSeat.hidden = note === "";
+    };
+
     const ta = doc.createElement("textarea");
     ta.className = "drawer-compose-input fy-compose-input";
     ta.rows = 2;
@@ -959,6 +1015,7 @@ export function createForYouController(deps) {
 
     ta.addEventListener("input", () => {
       setDraft(ta.value);
+      tellOther();
       sendBtn.disabled = disabled || ta.value.trim() === "";
     });
 
@@ -994,10 +1051,16 @@ export function createForYouController(deps) {
     right.append(sendBtn);
     foot.append(left, right);
 
-    form.append(ta, nowNote, foot);
+    form.append(otherSeat, ta, nowNote, foot);
+    shownBoxes.set(watchKey, tellOther);
+    tellOther();
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       if (ta.value.trim() === "") return;
+      // Told only at this moment that the name is another's: read first, then sent.
+      const before = watched?.told;
+      lookAtSeats();
+      if (watched?.told !== before) return;
       cfg.onError(null);
       sendBtn.disabled = true;
       const res = await drawerCtrl.publishToSeat({
@@ -1015,6 +1078,7 @@ export function createForYouController(deps) {
       if (replyMsgId !== null) {
         replyDraftsByMessageId.delete(replyMsgId);
       }
+      watches.delete(watchKey);
       cfg.onSent({
         messageId: res.messageId,
         relayed: res.relayed,
@@ -1118,6 +1182,7 @@ export function createForYouController(deps) {
       lastRenderSig = "";
       return;
     }
+    lookAtSeats();
     if (opts.force !== true) {
       const activeEl = /** @type {{ tagName?: string, tag?: string } | null} */ (doc.activeElement);
       const activeTag = String(activeEl?.tagName ?? activeEl?.tag ?? "").toUpperCase();
@@ -1148,6 +1213,7 @@ export function createForYouController(deps) {
     lastRenderSig = sig;
 
     rootEl.hidden = false;
+    shownBoxes.clear();
     rootEl.replaceChildren();
 
     const counts = page.forYouCounts ?? { unread: 0, questions: 0 };
@@ -1649,6 +1715,7 @@ export function createForYouController(deps) {
       moreWrap.append(moreBtn);
       rootEl.append(moreWrap);
     }
+    forgetUnwritten();
   }
 
   return {
@@ -1658,6 +1725,7 @@ export function createForYouController(deps) {
     markMessages,
     openNewMessage,
     getThreadDecisionState,
+    lookAtSeats,
     render,
   };
 }

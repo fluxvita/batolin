@@ -142,6 +142,7 @@ export function reconcileStatusObjects(objects, list) {
  *   line?: string | null,
  *   status?: { objects?: Map<string, Record<string, unknown>> },
  *   allLines?: Map<string, { objects?: Map<string, Record<string, unknown>> }>,
+ *   selectedNodes?: Set<string>,
  * }} page
  * @param {string} line
  * @param {string} seat
@@ -155,6 +156,10 @@ export function evictRemovedSeat(page, line, seat, stays = false) {
   }
   if (page.line === line && page.status?.objects instanceof Map) {
     removed = page.status.objects.delete(seat) || removed;
+  }
+  if (page.line === line && page.selectedNodes instanceof Set) {
+    page.selectedNodes.delete(seat);
+    page.selectedNodes.delete(`src:${seat}`);
   }
   return removed;
 }
