@@ -247,6 +247,17 @@ export class LineRemovals {
   }
 
   /**
+   * The registration `line` was last on, of those it is on no more: one shared at another since is
+   * that one's, and its line. Null: it was on none.
+   */
+  lastHubOf(line: string): string | null {
+    const r = this.db
+      .prepare("SELECT hub FROM former_lines WHERE line = ? ORDER BY rowid DESC LIMIT 1")
+      .get(line) as { hub: string } | undefined;
+    return r?.hub ?? null;
+  }
+
+  /**
    * `line` went from here some other way (its directory deleted by hand): one made since under the
    * name was never shared, and does not end.
    */

@@ -1081,7 +1081,7 @@ export class LocalProcess {
         : this.endingLinesOver(store, this.lineRemoval, extra);
     if (extra.lineRemovedSink !== undefined && this.endingLines !== null) {
       const ending = this.endingLines;
-      extra.lineRemovedSink.take = (n) => ending.take(n);
+      extra.lineRemovedSink.take = (n, from) => ending.take(n, from);
       // Joined again, by a person: it does not end (5.0).
       store?.cloudLines.onLineChanged((line) => {
         if (store.cloudLines.isJoined(line)) ending.keep(line);
@@ -2063,13 +2063,7 @@ export class LocalProcess {
   ): EndingLines {
     return new EndingLines({
       removals: store.lineRemovals,
-      lines: store.cloudLines,
-      deviceId: () => this.cloud?.deviceId() ?? null,
-      leaving: {
-        has: (line) => extra.leaving?.has(line) ?? false,
-        remove: (line) => extra.leaving?.remove(line),
-      },
-      gone: (line) => extra.cloudSync?.gone?.(line),
+      isJoined: (line) => store.cloudLines.isJoined(line),
       exists: (line) => this.lineExists(line),
       tell: (line, clearsAt) => this.messages?.lineEndingNotice(line, clearsAt),
       clear: async (line) => {
