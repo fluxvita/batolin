@@ -193,6 +193,66 @@ describe("after hello", () => {
   });
 });
 
+describe("a message that waited for a hub restored from an older backup (5.11)", () => {
+  /** This device on ops, one message of it waiting; what is sent to the hub, by id. */
+  const waiting = async (t: TestContext) => {
+    const id = `01JF${"1".padStart(22, "0")}`;
+    const s = await serve(t, {
+      setup: (store, device) => {
+        store.cloudLines.claim(ORIGIN, device);
+        store.cloudLines.setJoined(["ops"]);
+        const ts = new Date().toISOString();
+        store.accept(
+          {
+            id,
+            line: "ops",
+            ts,
+            subject: "seat.ops",
+            from: { kind: "seat", name: "dev", instance: "1.1" },
+            origin: "session",
+            deliver: "turn",
+            reply_to: null,
+            refs: [],
+            body: "waited",
+            sig: null,
+          },
+          [],
+          [],
+          () => store.cloudLines.outboxAdd(id, "ops", ts),
+        );
+      },
+    });
+    const ready = async (lines: string[], times: number) => {
+      await s.hello(lines);
+      const done = () => s.cloud.ops.filter((o) => o.startsWith("sync.ready")).length === times;
+      await until(done, 10_000);
+    };
+    const sends = () => s.cloud.ops.filter((o) => o.startsWith("msg.send")).length;
+    return { s, ready, sends, left: () => s.store.cloudLines.outbox().length };
+  };
+
+  // Fails if it is not sent where the line is still taken part in: the next one proves nothing then.
+  it("the line there: sent, after sync.ready", async (t) => {
+    const w = await waiting(t);
+    await w.ready(["ops"], 1);
+    await until(() => w.sends() === 1, 10_000);
+    const ops = w.s.cloud.ops;
+    const at = (op: string) => ops.findIndex((o) => o.startsWith(op));
+    assert.ok(at("sync.ready") < at("msg.send"), ops.join());
+  });
+
+  // Fails if it is sent to a hub that does not have this device on the line, or is kept and gets
+  // into a line of that name shared later.
+  it("the line not there: let go before anything is sent; not in one of that name later", async (t) => {
+    const w = await waiting(t);
+    await w.ready([], 1);
+    assert.equal(w.left(), 0);
+    await w.ready(["ops"], 2);
+    await w.s.hello(["ops"]);
+    assert.equal(w.sends(), 0, w.s.cloud.ops.join());
+  });
+});
+
 describe("a line joined while connected", () => {
   // Fails if a line joined by lines.changed while connected does not have its subscriptions
   // here sent at once (only at the next hello), or later changes on it are queued behind them
