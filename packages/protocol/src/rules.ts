@@ -21,6 +21,7 @@ import {
   matches,
   mayPublish,
   maySubscribe,
+  OWN_PERSON,
   parsePattern,
   parseSubject,
   type Verdict,
@@ -473,6 +474,9 @@ function entryOf(
         }
         if (which === "publish" && namesPeople(p) && version < PERSON_VERSION) {
           c.error(where, `person.… in a publish list needs version ${PERSON_VERSION}`);
+        }
+        if (which === "publish" && p === OWN_PERSON) {
+          c.error(where, `${OWN_PERSON} is no address: write person.* for the seats' own user`);
         }
         if (which === "subscribe") {
           const segs = p.split(".");
