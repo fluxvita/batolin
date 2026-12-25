@@ -13,6 +13,7 @@ import {
   inProcessWithStore,
   type RawConn,
   Sandbox,
+  STAND_IN_PID,
   testDeclaration,
   writeFileSync,
 } from "./helpers.ts";
@@ -34,7 +35,7 @@ const CLAIM = {
   line: "default",
   seat: "dev",
   session_id: "s1",
-  pid: 4242,
+  pid: STAND_IN_PID,
   host_env: { [ACCOUNT]: "/acct" },
   capabilities: { push: ["now"], confirms: false },
 };
@@ -185,7 +186,9 @@ describe("seat.transcript.follow (4.14, 0036)", () => {
     ok(await a.conn.request("adapter.exited", { line: "default", seat: "dev", instance }));
     assert.equal((await second.event("end"))?.["reason"], "instance_changed");
     // The adapter goes: adapter_offline.
-    ok(await a.conn.request("adapter.claim", { ...CLAIM, session_id: "s2", pid: 4343 }));
+    ok(
+      await a.conn.request("adapter.claim", { ...CLAIM, session_id: "s2", pid: STAND_IN_PID + 1 }),
+    );
     const third = await follow(op, { seat: "dev" });
     await a.event("transcript.open");
     a.conn.close();
