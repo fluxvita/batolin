@@ -505,6 +505,73 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       );
       assert.equal(afterSend.value, "", "draft clears after successful send");
 
+      // Verify drawer hairline scope tabs & two-plane trackpad pinch/spread zoom (Single-Seat <-> Line Confluence)
+      const confZoomCheck = await cdp.eval<{
+        scopeVisible: boolean;
+        zoomedOutConfluence: boolean;
+        singleHiddenInConfluence: boolean;
+        hasConfluenceRows: boolean;
+        zoomedBackSingle: boolean;
+        confHiddenInSingle: boolean;
+      }>(`(async () => {
+        const drawer = document.getElementById("seat-drawer");
+        const scopeBar = document.getElementById("drawer-scope-bar");
+        const singlePlane = document.getElementById("drawer-single-plane");
+        const confWrap = document.getElementById("drawer-confluence-wrap");
+        const scopeVisible = !scopeBar.hidden;
+
+        drawer.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, ctrlKey: true, deltaY: 48 }));
+        await new Promise((r) => setTimeout(r, 360));
+        const zoomedOutConfluence = !confWrap.hidden && drawer.classList.contains("is-confluence");
+        const singleHiddenInConfluence = singlePlane.hidden;
+        const hasConfluenceRows =
+          document.querySelectorAll("#drawer-confluence-pane .conf-row, #drawer-confluence-pane .conf-empty").length >= 1;
+
+        const uiSeatTab = scopeBar.querySelector('[data-scope-seat="ui"]');
+        if (uiSeatTab) uiSeatTab.click();
+        await new Promise((r) => setTimeout(r, 360));
+        const zoomedBackSingle = !singlePlane.hidden && !drawer.classList.contains("is-confluence");
+        const confHiddenInSingle = confWrap.hidden;
+        return {
+          scopeVisible,
+          zoomedOutConfluence,
+          singleHiddenInConfluence,
+          hasConfluenceRows,
+          zoomedBackSingle,
+          confHiddenInSingle,
+        };
+      })()`);
+      assert.equal(
+        confZoomCheck.scopeVisible,
+        true,
+        "drawer scope bar must be visible on multi-seat line",
+      );
+      assert.equal(
+        confZoomCheck.zoomedOutConfluence,
+        true,
+        "ctrl+wheel pinch must zoom out to Line Confluence",
+      );
+      assert.equal(
+        confZoomCheck.singleHiddenInConfluence,
+        true,
+        "single-seat plane must hide after zoom-out",
+      );
+      assert.equal(
+        confZoomCheck.hasConfluenceRows,
+        true,
+        "Line Confluence pane must render stream content",
+      );
+      assert.equal(
+        confZoomCheck.zoomedBackSingle,
+        true,
+        "clicking seat tab must dive back into Single-Seat Focus",
+      );
+      assert.equal(
+        confZoomCheck.confHiddenInSingle,
+        true,
+        "Line Confluence plane must hide after diving back",
+      );
+
       // Open @copy (marked in demo rules.show.cannot_answer) and verify pre-send warning
       await cdp.click("#drawer-close");
       await cdp.waitFor('document.getElementById("seat-drawer").hidden');

@@ -51,6 +51,14 @@ import {
 } from "../src/ui/page/capabilities.js";
 import { renderRelations, renderThread } from "../src/ui/page/collab.js";
 import { renderConstellationCosmos } from "../src/ui/page/constellation.js";
+import {
+  bindDrawerPinchZoom,
+  buildLineConfluenceEvents,
+  classifyProtocolRelayPacket,
+  clearPlaneAnimations,
+  extractStarHubSeat,
+  resolveLineConfluenceScope,
+} from "../src/ui/page/drawer-confluence.js";
 import { normalizeTranscript, resumeTranscript } from "../src/ui/page/graph.js";
 import { hostIconName } from "../src/ui/page/icons.js";
 import {
@@ -114,6 +122,7 @@ const EXPECTED_PAGE_SCRIPTS = [
   "constellation-interior.js",
   "constellation.js",
   "dom.js",
+  "drawer-confluence.js",
   "graph.js",
   "icons.js",
   "inbox-sheet.js",
@@ -9562,6 +9571,313 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         } finally {
           addFormDom.restore();
         }
+      } finally {
+        dom.restore();
+      }
+    });
+  });
+
+  describe("drawer-embedded read-only cross-seat Line Confluence & trackpad pinch zoom", () => {
+    it("merges line messages and own-seat 0036 turns chronologically while excluding $sys notices, tool steps, and foreign transcripts", () => {
+      const objects = new Map<string, Record<string, unknown>>([
+        ["router", { seat: "router", instance: "i-r", user: "alice", state: "idle", host: "dsh" }],
+        [
+          "ui",
+          {
+            seat: "ui",
+            instance: "i-ui",
+            user: "alice",
+            state: "idle",
+            host: "codex",
+            signals: {
+              transcript: [
+                { kind: "user", text: "Polish the drawer tabs", at: "2026-12-25T10:02:00Z" },
+                {
+                  kind: "tool_call",
+                  tool: "edit_file",
+                  text: "editing app.css",
+                  at: "2026-12-25T10:02:10Z",
+                },
+                {
+                  kind: "assistant",
+                  text: "Updated flush 1px hairline tabs.",
+                  at: "2026-12-25T10:03:00Z",
+                },
+              ],
+            },
+          },
+        ],
+        [
+          "bob-seat",
+          {
+            seat: "bob-seat",
+            instance: "i-b",
+            user: "bob",
+            state: "idle",
+            host: "codex",
+            signals: {
+              transcript: [
+                { kind: "user", text: "Private bob prompt", at: "2026-12-25T10:01:00Z" },
+                { kind: "assistant", text: "Private bob reply", at: "2026-12-25T10:01:30Z" },
+              ],
+            },
+          },
+        ],
+        ["feishu", { seat: "feishu", state: "connected" }],
+      ]);
+
+      assert.equal(extractStarHubSeat({ star: { hub: "router" } }), "router");
+      const scope = resolveLineConfluenceScope({
+        focalSeat: "ui",
+        hubSeat: "router",
+        objects,
+        excludedSeats: new Set(),
+      });
+      assert.deepEqual(scope.candidateSeats, ["router", "bob-seat", "ui"]);
+      assert.equal(scope.candidateSeats.includes("feishu"), false);
+
+      const messages = new Map<string, Record<string, unknown>>([
+        [
+          "m0",
+          {
+            id: "m0",
+            ts: "2026-12-25T10:00:00Z",
+            subject: "$sys.notice.ui",
+            from: { kind: "seat", name: "router" },
+            body: "routine notice",
+          },
+        ],
+        [
+          "m1",
+          {
+            id: "m1",
+            ts: "2026-12-25T10:00:30Z",
+            subject: "seat.router",
+            from: { kind: "person", user: "alice" },
+            body: "Kick off release verification",
+          },
+        ],
+        [
+          "m2",
+          {
+            id: "m2",
+            ts: "2026-12-25T10:01:45Z",
+            subject: "seat.router",
+            from: { kind: "seat", name: "ui" },
+            body: "[Context Handover 91%] Handing off clean state",
+          },
+        ],
+      ]);
+
+      const proto = classifyProtocolRelayPacket(
+        "[Context Handover 91%] Handing off clean state",
+        "@ui",
+      );
+      assert.ok(proto !== null);
+      assert.ok(proto.summary.includes("91%"));
+
+      const events = buildLineConfluenceEvents({
+        activeSeats: scope.activeSeats,
+        hubSeat: scope.hubSeat,
+        objects,
+        messages,
+        transcriptsBySeat: null,
+        me: "alice",
+      });
+      assert.equal(
+        events.some((e) => e.body.includes("routine notice")),
+        false,
+        "$sys.* notices must not enter confluence",
+      );
+      assert.equal(
+        events.some((e) => e.body.includes("editing app.css")),
+        false,
+        "tool_call steps must be stripped from confluence",
+      );
+      assert.equal(
+        events.some((e) => e.body.includes("Private bob")),
+        false,
+        "foreign user transcripts must never be read (§6.2)",
+      );
+      assert.deepEqual(
+        events.map((e) => e.eventKind),
+        ["inbound", "protocol", "inbound", "outbound"],
+      );
+    });
+
+    it("switches planes via setConfluenceMode and trackpad ctrl+wheel pinch/spread while clearing WAAPI animations", async () => {
+      const dom = installFakeDom([
+        "seat-drawer",
+        "drawer-backdrop",
+        "drawer-host-ic",
+        "drawer-seat-name",
+        "drawer-seat-state",
+        "drawer-seat-sub",
+        "drawer-actions",
+        "drawer-scope-bar",
+        "drawer-scope-filter-pop",
+        "drawer-body-stage",
+        "drawer-single-plane",
+        "drawer-confluence-wrap",
+        "drawer-confluence-pane",
+        "drawer-confluence-rail",
+        "drawer-question-sec",
+        "drawer-health-sec",
+        "drawer-bg-sec",
+        "drawer-steps-sec",
+        "drawer-steps",
+        "drawer-result-sec",
+        "drawer-detail",
+        "drawer-ephemeral-sec",
+        "drawer-queue",
+        "drawer-queue-cnt",
+        "drawer-tab-overview",
+        "drawer-tab-transcript",
+        "drawer-overview-pane",
+        "drawer-transcript-pane",
+        "drawer-tx-list",
+        "drawer-tx-notice",
+        "drawer-tx-badge",
+        "drawer-tx-scope",
+        "drawer-compose-input",
+        "drawer-compose-send",
+        "drawer-compose-attach",
+        "drawer-compose-turn",
+        "drawer-compose-now",
+        "drawer-compose-now-note",
+        "drawer-compose-perm-note",
+        "drawer-compose-warn",
+        "drawer-compose-hint",
+        "drawer-sent-list",
+      ]);
+      try {
+        const objects = new Map<string, Record<string, unknown>>([
+          [
+            "router",
+            { seat: "router", instance: "i-r", user: "alice", state: "idle", host: "dsh" },
+          ],
+          ["ui", { seat: "ui", instance: "i-u", user: "alice", state: "working", host: "codex" }],
+        ]);
+        const page: Record<string, unknown> = {
+          connected: true,
+          line: "my-fleet",
+          localDevice: "mac",
+          me: "alice",
+          capabilities: parseUiInfo({ api: 1, version: "0.3.0", presence: [] }),
+          status: { objects },
+          rules: { star: { hub: "router" } },
+          messages: new Map([
+            [
+              "m1",
+              {
+                id: "m1",
+                ts: "2026-12-25T10:00:00Z",
+                subject: "seat.ui",
+                from: { kind: "person", user: "alice" },
+                body: "First instruction",
+              },
+            ],
+            [
+              "m2",
+              {
+                id: "m2",
+                ts: "2026-12-25T10:05:00Z",
+                subject: "seat.router",
+                from: { kind: "person", user: "alice" },
+                body: "Second instruction",
+              },
+            ],
+          ]),
+          allLines: new Map(),
+          cannotAnswerByLine: new Map(),
+          rejectedMessages: new Map(),
+          handedMessages: new Map(),
+          sendingUnavailableReason: null,
+          queueSeat: null,
+          queueLine: null,
+          queueTickets: latestOnly(),
+          drawerTab: "overview",
+          transcriptId: null,
+          transcriptSeat: null,
+          transcriptEntries: [],
+          transcriptError: null,
+          transcriptFilter: "chat",
+          nextId: 1,
+          triageOpen: false,
+        };
+        const ctrl = createSeatDrawerController({
+          page,
+          el: dom.el as never,
+          ask: (async (op: string) => {
+            if (op === "queue.list") return { ok: true, result: [] };
+            return { ok: true, result: {} };
+          }) as never,
+          sendWs: () => true,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          closeMenus: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          recordHistory: () => {},
+          draw: () => {},
+        });
+
+        const drawerEl = dom.el("seat-drawer");
+        bindDrawerPinchZoom(drawerEl as unknown as Parameters<typeof bindDrawerPinchZoom>[0], {
+          isOpen: () => page["queueSeat"] !== null,
+          isConfluence: () => ctrl.isConfluenceMode(),
+          onZoomOut: () => ctrl.setConfluenceMode(true, { animate: false }),
+          onZoomIn: ({ seat }) =>
+            ctrl.setConfluenceMode(false, { targetSeat: seat, animate: false }),
+        });
+
+        ctrl.openSeatDrawer("ui");
+        await flush();
+        assert.equal(ctrl.isConfluenceMode(), false);
+        assert.equal(dom.el("drawer-single-plane").hidden, false);
+        assert.equal(dom.el("drawer-confluence-wrap").hidden, true);
+        assert.equal(dom.el("drawer-scope-bar").hidden, false);
+
+        // Trackpad pinch-in (ctrlKey + positive deltaY) zooms out to Line Confluence
+        drawerEl.listeners["wheel"]?.[0]?.({
+          ctrlKey: true,
+          deltaY: 32,
+          preventDefault: () => {},
+        } as never);
+        assert.equal(ctrl.isConfluenceMode(), true);
+        assert.equal(dom.el("drawer-single-plane").hidden, true);
+        assert.equal(dom.el("drawer-confluence-wrap").hidden, false);
+        assert.equal(
+          dom.el("drawer-confluence-rail").hidden,
+          false,
+          "2 human turns must show dotted jump rail",
+        );
+
+        // Verify clearPlaneAnimations cancels active WAAPI animations and clears inline styles
+        let cancelled = false;
+        const fakeNode = {
+          classList: { remove: () => {} },
+          style: { opacity: "0", transform: "scale(0.8)", transformOrigin: "50% 50%" },
+          getAnimations: () => [
+            {
+              cancel: () => {
+                cancelled = true;
+              },
+            },
+          ],
+        };
+        clearPlaneAnimations(fakeNode as unknown as Parameters<typeof clearPlaneAnimations>[0]);
+        assert.equal(cancelled, true);
+        assert.equal(fakeNode.style.opacity, "");
+        assert.equal(fakeNode.style.transform, "");
+
+        ctrl.setConfluenceMode(false, { targetSeat: "router", animate: false });
+        await flush();
+        assert.equal(ctrl.isConfluenceMode(), false);
+        assert.equal(page["queueSeat"], "router");
+        assert.equal(dom.el("drawer-single-plane").hidden, false);
+        assert.equal(dom.el("drawer-confluence-wrap").hidden, true);
+        ctrl.closeDrawer();
       } finally {
         dom.restore();
       }

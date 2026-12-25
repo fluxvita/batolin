@@ -15,6 +15,7 @@ import {
   WRITE_FROM_DETAILS_MESSAGE,
 } from "./capabilities.js";
 import { createCollabViewController } from "./collab-view.js";
+import { bindDrawerPinchZoom } from "./drawer-confluence.js";
 import { isSeat, seatBackground, seatTitle, stateClass } from "./graph.js";
 import { hostIconName, iconEl } from "./icons.js";
 import { createInboxSheetController } from "./inbox-sheet.js";
@@ -2281,6 +2282,17 @@ function wire() {
   // Seat Drawer
   el("drawer-backdrop").addEventListener("click", () => drawerCtrl.closeDrawer());
   el("drawer-close").addEventListener("click", () => drawerCtrl.closeDrawer());
+  bindDrawerPinchZoom(el("seat-drawer"), {
+    isOpen: () => page.queueSeat !== null,
+    isConfluence: () => drawerCtrl.isConfluenceMode(),
+    onZoomOut: (pt) => drawerCtrl.setConfluenceMode(true, { animate: true, originPoint: pt }),
+    onZoomIn: ({ seat, pt }) =>
+      drawerCtrl.setConfluenceMode(false, {
+        targetSeat: seat,
+        animate: true,
+        originPoint: pt,
+      }),
+  });
   el("drawer-tab-overview").addEventListener("click", () => drawerCtrl.setDrawerTab("overview"));
   el("drawer-tab-transcript").addEventListener("click", () =>
     drawerCtrl.setDrawerTab("transcript"),
@@ -2388,6 +2400,9 @@ function wire() {
     ) {
       popoversCtrl.closeAllTopPopovers();
     }
+    if (target.closest("#drawer-scope-filter-pop, #drawer-scope-filter-btn") === null) {
+      drawerCtrl.closeScopeFilterPopover();
+    }
   });
 
   // Global keyboard shortcuts
@@ -2405,6 +2420,24 @@ function wire() {
       setEntryMode(!page.entryMode);
       return;
     }
+    if (
+      page.queueSeat !== null &&
+      (e.metaKey || e.ctrlKey) &&
+      !e.shiftKey &&
+      !e.altKey &&
+      !isEditableTarget(e.target)
+    ) {
+      if (e.key === "-" && !drawerCtrl.isConfluenceMode()) {
+        e.preventDefault();
+        drawerCtrl.setConfluenceMode(true, { animate: true });
+        return;
+      }
+      if ((e.key === "=" || e.key === "+") && drawerCtrl.isConfluenceMode()) {
+        e.preventDefault();
+        drawerCtrl.setConfluenceMode(false, { animate: true });
+        return;
+      }
+    }
     if (e.key === "Escape") {
       if (seatFormCtrl.isSeatFormOpen()) {
         e.preventDefault();
@@ -2412,6 +2445,9 @@ function wire() {
       } else if (drawerCtrl.isLinkConfirmOpen()) {
         e.preventDefault();
         drawerCtrl.closeLinkConfirm();
+      } else if (drawerCtrl.isScopeFilterOpen()) {
+        e.preventDefault();
+        drawerCtrl.closeScopeFilterPopover();
       } else if (
         page.activeProposal !== null ||
         page.activeJoin !== null ||
