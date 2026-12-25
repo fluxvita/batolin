@@ -164,7 +164,7 @@ describe("a line on the hub", () => {
   });
 
   // Fails if words this computer has for a line of its own are shown, or sent, as those of a line
-  // of the same name that others made; or if they are lost by taking part in it.
+  // of the same name that others made.
   it("a line of the same name taken part in: this computer's words are not its", async (t) => {
     const s = onHub(t);
     s.store.cloudLines.setJoined([]);
@@ -174,15 +174,23 @@ describe("a line on the hub", () => {
     await s.pulled({});
     assert.deepEqual(s.lines.of("team"), NONE);
     assert.deepEqual(s.asked, []);
-    s.store.cloudLines.setJoined([]);
-    assert.equal(s.lines.of("team").title, SAID.title, "still this computer's");
   });
 
-  // Fails if the last the hub had is gone with the hub.
-  it("left: as last seen", async (t) => {
-    const s = onHub(t);
-    await s.pulled(hubs());
-    s.store.cloudLines.setJoined([]);
-    assert.deepEqual(s.lines.of("team"), { ...SAID, by: "box", at: AT, pending: false });
+  // Fails if, the line left, what the hub had is gone, or this computer's words from before are back
+  // over it; or if, of a line the hub had none for, this computer's are not shown again.
+  it("left: the last the hub had; it had none: this computer's again", async (t) => {
+    const mine = { title: "Mine", about: "From before." };
+    for (const [there, after] of [
+      [hubs(), { ...SAID, by: "box" }],
+      [{}, { ...mine, by: null }],
+    ] as const) {
+      const s = onHub(t);
+      s.store.cloudLines.setJoined([]);
+      s.store.lineDescriptions.set("team", { ...mine, by: null, at: AT });
+      s.store.cloudLines.setJoined(["team"]);
+      await s.pulled(there);
+      s.store.cloudLines.setJoined([]);
+      assert.deepEqual(s.lines.of("team"), { ...after, at: AT, pending: false });
+    }
   });
 });
