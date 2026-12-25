@@ -16,6 +16,8 @@ const after = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 interface Of {
   tty?: boolean;
+  /** Standard output goes elsewhere, a pager say; standard error is the terminal's. */
+  piped?: boolean;
   columns?: number;
   env?: Record<string, string>;
   json?: boolean;
@@ -36,9 +38,11 @@ function terminal(o: Of = {}) {
     return w;
   };
   const stop = new AbortController();
+  const [stdout, stderr] = [make(), make()];
+  if (o.piped) delete stdout.isTTY;
   const ctx = {
     ...{ env: { LANG: "en_US.UTF-8", TERM: "xterm", NO_COLOR: "1", ...o.env } },
-    ...{ stdout: make(), stderr: make(), signal: stop.signal, json: o.json === true },
+    ...{ stdout, stderr, signal: stop.signal, json: o.json === true },
     ...(o.session === null ? {} : { inHostSession: async () => o.session === true }),
   };
   const left = () =>
@@ -80,6 +84,7 @@ describe("a wait at a terminal", () => {
   it("nobody at a terminal: not a byte", async () => {
     for (const [why, o] of Object.entries({
       "no terminal": { tty: false },
+      "standard output elsewhere": { piped: true },
       "--json": { json: true },
       dumb: { env: { TERM: "dumb" } },
       "a session's variables": { env: { CLAUDE_CODE_SESSION_ID: "s" } },

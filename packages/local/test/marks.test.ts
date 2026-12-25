@@ -50,7 +50,7 @@ it("status and doctor: marks for a person; the same bytes for all others", async
     await dev.request("seat.report", {
       seq: Date.now(),
       state: "blocked",
-      waiting_for: "a person",
+      waiting_for: "a person  ✗ failed",
     }),
   );
   await w.seat("idle");
@@ -60,17 +60,20 @@ it("status and doctor: marks for a person; the same bytes for all others", async
   for (const argv of [["status"], ["doctor"]]) {
     const what = argv.join(" ");
     const pipe = await as("a pipe", argv, env);
-    assert.doesNotMatch(stripVTControlCharacters(pipe), /[✓✗⠋]/, what);
+    assert.doesNotMatch(stripVTControlCharacters(pipe).replace("✗ failed", ""), /[✓✗⠋]/, what);
     assert.equal(stripVTControlCharacters(pipe), pipe, `${what}: no colour`);
     assert.equal(await as("a session without its variables", argv, env), pipe, what);
-    assert.doesNotMatch(await as("--json", argv, env), /[✓✗⠋]/, what);
+    const json = (await as("--json", argv, env)).replace("✗ failed", "");
+    assert.doesNotMatch(json, /[✓✗⠋]/, what);
     const session = await as("a session", argv, env);
     assert.equal(stripVTControlCharacters(session), session, what);
-    assert.doesNotMatch(session, /[✓✗⠋]|^! /m, what);
+    assert.doesNotMatch(session.replace("✗ failed", ""), /[✓✗⠋]|^! /m, what);
 
     const person = await as("a person", argv, env);
     const plain = await as("a person", argv, { ...env, NO_COLOR: "1" });
     assert.notEqual(person, plain, `${what}: in colour`);
+    // A sign in what a session wrote is not made to look like one of ours.
+    if (what === "status") assert.match(person, /a person {2}✗ failed/);
     assert.equal(stripVTControlCharacters(person), plain, `${what}: the marks stay without`);
     if (what === "status") {
       assert.match(plain, /^dev +seat +! blocked /m);
