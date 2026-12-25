@@ -50,6 +50,7 @@ import { readSecret, type Terminal, visible } from "../picker.ts";
 import { secretCodeGiven } from "../secret-code-asked.ts";
 import { isSession } from "../setup-run.ts";
 import { waiting } from "../waiting.ts";
+import { askAboutInvites } from "./invites.ts";
 
 /** How long to wait for the local process to connect, by default (seconds). */
 export const CONNECT_WAIT_S = 60;
@@ -395,6 +396,8 @@ async function joinLanCommand(
   const into = account ?? (ctx.json ? "lan:<name>" : null);
   const already = rejoin ? null : joinedAlready(home, origin, into);
   let joined: LanJoined;
+  // Of this command alone: what they may confirm right after with it (askAboutInvites).
+  let passphrase: string | null = null;
   if (already !== null) {
     joined = already;
   } else {
@@ -405,6 +408,7 @@ async function joinLanCommand(
       ctx.stderr.write("batolin: nothing sent\n");
       return EXIT.ok;
     }
+    passphrase = key.passphrase;
     let approved = false;
     try {
       if (pair !== null && pin !== null) {
@@ -484,6 +488,10 @@ async function joinLanCommand(
         ...(own === null ? [] : pairedLines(account ?? "", checked ?? "", own)),
       ].join("\n"),
   );
+  if (pair !== null && passphrase !== null) {
+    const terminal = tty && values["passphrase-file"] === undefined;
+    await askAboutInvites(ctx, passphrase, { terminal });
+  }
   return EXIT.ok;
 }
 
@@ -539,7 +547,7 @@ async function confirmKeyFor(
   ctx: CommandContext,
   dir: string,
   file: string | undefined,
-): Promise<{ jwk: PublicJwk; made: boolean } | null> {
+): Promise<{ jwk: PublicJwk; made: boolean; passphrase: string } | null> {
   let had: ReturnType<typeof readConfirmKey>;
   try {
     had = readConfirmKey(dir);
@@ -571,7 +579,7 @@ async function confirmKeyFor(
       }
       throw e;
     }
-    return { jwk: had.public_jwk, made: false };
+    return { jwk: had.public_jwk, made: false, passphrase };
   }
   const passphrase = await askPassphrase(ctx, {
     prompt: "New batolin passphrase for this computer",
@@ -583,7 +591,7 @@ async function confirmKeyFor(
   const problem = passphraseProblem(passphrase);
   if (problem !== null) throw new UsageError(problem);
   try {
-    return { jwk: createConfirmKey(dir, passphrase), made: true };
+    return { jwk: createConfirmKey(dir, passphrase), made: true, passphrase };
   } catch (e) {
     if (e instanceof ConfirmKeyError) {
       throw new RequestError({ code: "bad_request", message: e.message });

@@ -337,6 +337,93 @@ describe("whose computer it is, first", () => {
   });
 });
 
+describe('an account and an invitation in one confirmation (5.11 "一次做完")', () => {
+  const along = { line: "team", prefix: "alice-", expires_in: WEEK_S };
+  const add = (h: Hub, invite: unknown, name = "alice") =>
+    h.ask(h.admin, "user.add", { name, invite });
+  const invitesOf = async (h: Hub) =>
+    result(await h.admin.ch.ask("invite.list"))["sent"] as Record<string, unknown>[];
+
+  it("both made; the code brings them in to an invitation that waits for the owner", async (t) => {
+    const h = await hub(t);
+    const asked = await add(h, { ...along, open: OPEN });
+    const page = (await h.content(h.admin, asked))["invite"] as Record<string, unknown>;
+    assert.deepEqual([page["replaces"], page["open"], page["devices"]], [null, OPEN, undefined]);
+    const done = result(await h.decide(h.admin, asked));
+    assert.deepEqual(Object.keys(done).sort(), ["pair_code", "state"]);
+    assert.deepEqual(
+      (await invitesOf(h)).map((i) => [i["line"], i["user"], i["prefix"]]),
+      [["team", "lan:alice", "alice-"]],
+    );
+    const alice = await (await h.pair(done["pair_code"] as string, "laptop")).side();
+    assert.equal(h.told("alice", "invite.waiting").length, 1);
+    await h.done(alice, "invite.accept", { line: "team", join: true });
+    assert.equal(h.rules().open, undefined);
+    assert.equal((await h.opening(h.admin)).length, 1);
+  });
+
+  // Fails if half of it is done: an account with a code and no invitation, or the other way round.
+  it("one that cannot be done: neither is", async (t) => {
+    const h = await hub(t);
+    const asked = await add(h, along);
+    // Taken since: by another invitation with the same names.
+    addLanUser(h.db, "bob");
+    await h.done(h.admin, "invite.create", h.invite({ open: undefined, bind: "lan:bob" }));
+    assert.match(JSON.stringify(await h.decide(h.admin, asked)), /name_taken/);
+    assert.equal(lanUser(h.db, "alice"), null, "no account");
+    assert.equal(h.db.prepare("SELECT count(*) AS n FROM lan_pair_codes").get()?.["n"], 0);
+    // Another person's line, one that is not there, and what an invitation does not have.
+    addLanUser(h.db, "carol");
+    const carol = await h.device(h.user("carol"), "carols");
+    await h.done(carol, "line.create", { name: "hers", rules: RULES });
+    for (const [over, why] of [
+      [{ line: "hers" }, "not_joined"],
+      [{ line: "nowhere" }, "not_joined"],
+      [{ bind: "lan:bob" }, "bad_request"],
+      [{ prefix: "a b" }, "bad_request"],
+      [{ expires_in: 1 }, "bad_request"],
+      [{ open: { match: ["alice-x"], wake: false } }, "bad_request"],
+    ] as const)
+      assert.equal(code(await add(h, { ...along, ...over })), why, JSON.stringify(over));
+    assert.notEqual((await h.ask(carol, "user.add", { name: "dan", invite: along }))["ok"], true);
+  });
+
+  // Fails if a computer that is let go in the same step counts as theirs: what was chosen would be
+  // opened as they accept, on a computer nobody has compared.
+  it("a computer that never connected: gone first, and what is opened waits", async (t) => {
+    const h = await hub(t);
+    const first = await h.pair(await h.added("alice"), "lost");
+    assert.equal(first.status, 200);
+    const asked = await add(h, { ...along, open: OPEN });
+    const page = await h.content(h.admin, asked);
+    assert.equal((page["never_connected"] as unknown[]).length, 1);
+    assert.equal((page["invite"] as Record<string, unknown>)["devices"], undefined);
+    const text = result(await h.decide(h.admin, asked))["pair_code"] as string;
+    const alice = await (await h.pair(text, "laptop")).side();
+    const accept = await h.ask(alice, "invite.accept", { line: "team", join: true });
+    const { open } = (await h.content(alice, accept)) as { open: { at_once: boolean } };
+    assert.equal(open.at_once, false);
+  });
+
+  it("a new code alone: the invitation from before is still there; with one, another", async (t) => {
+    const h = await hub(t);
+    result(await h.decide(h.admin, await add(h, along)));
+    await h.added("alice");
+    assert.deepEqual(
+      (await invitesOf(h)).map((i) => i["prefix"]),
+      ["alice-"],
+    );
+    const asked = await add(h, { ...along, prefix: "al-" });
+    const page = (await h.content(h.admin, asked))["invite"] as Record<string, unknown>;
+    assert.equal((page["replaces"] as Record<string, unknown>)["prefix"], "alice-");
+    result(await h.decide(h.admin, asked));
+    assert.deepEqual(
+      (await invitesOf(h)).map((i) => i["prefix"]),
+      ["al-"],
+    );
+  });
+});
+
 describe("no way in past it", () => {
   const letIn = () =>
     JSON.stringify({ version: 3, open: [{ from: HERS, to: { match: ["api"] }, deliver: "turn" }] });

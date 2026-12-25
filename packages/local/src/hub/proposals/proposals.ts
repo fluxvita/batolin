@@ -464,6 +464,12 @@ export interface LanInvites {
     params: { line: string; bind: string | null; prefix: string; open?: unknown },
     now: number,
   ): Pick<InviteCreateParams, "has_device" | "replaces" | "open" | "devices">;
+  /** One that goes along with user.add, to an account that may not be there yet. */
+  checkAlong(
+    by: { user: string },
+    params: { line: string; name: string; prefix: string; open?: unknown },
+    now: number,
+  ): Pick<InviteCreateParams, "replaces" | "open">;
   /** Carries out a confirmed one. */
   invite(
     ops: ConfirmedOps,
@@ -1266,13 +1272,35 @@ export class Proposals {
         return undefined;
       }
       case "user.add":
-        return this.lanKinds().addUser(content.params, now);
+        return this.addUser(proposalId, content.params, user, ops, now);
       case "user.reset":
         return this.lanKinds().resetUser(content.params, now, by);
       case "invite.open":
         this.lanKinds().invites.open(ops, user, content.params, now);
         return undefined;
     }
+  }
+
+  /**
+   * user.add, and the invitation asked for along with it (5.11 "一次做完"), in the one transaction: the
+   * devices that never connected gone and the code made first, so that nothing is opened at once on
+   * account of a computer that is let go here.
+   */
+  private addUser(
+    proposalId: string,
+    params: UserAddParams,
+    user: string,
+    ops: ConfirmedOps,
+    now: number,
+  ): Secret {
+    const lan = this.lanKinds();
+    const secret = lan.addUser(params, now);
+    if (params.invite !== undefined) {
+      const bind = `lan:${params.name}`;
+      const whole = { ...params.invite, bind, bind_shown: params.name, devices: [] };
+      lan.invites.invite(ops, user, whole, proposalId, now);
+    }
+    return secret;
   }
 
   /** `device` takes part in `line` too, besides the lines it does already. */
@@ -1699,28 +1727,10 @@ export class Proposals {
           ...["line", "prefix", "bind", "expires_in"],
           ...(this.o.lanKinds !== undefined && "open" in given ? ["open"] : []),
         ]);
-        const { line, prefix, bind, expires_in, open } = given;
-        if (typeof line !== "string" || !isName(line)) {
-          throw new ControlError("bad_request", "params.line is not a line name");
-        }
-        if (by.device !== null) this.joinedAndOwned(by.device, user, line);
-        else this.owned(user, line);
-        if (typeof prefix !== "string" || !isName(prefix)) {
-          throw new ControlError("bad_request", "params.prefix is a name prefix: [a-z0-9_-]+");
-        }
+        const { bind, open } = given;
+        const { line, prefix, expires_in } = this.inviteAsked(by, user, given);
         if (bind !== null && !isStableUser(bind)) {
           throw new ControlError("bad_request", "params.bind is null or <provider id>:<account>");
-        }
-        if (
-          typeof expires_in !== "number" ||
-          !Number.isSafeInteger(expires_in) ||
-          expires_in < INVITE_MIN_S ||
-          expires_in > INVITE_MAX_S
-        ) {
-          throw new ControlError(
-            "bad_request",
-            `params.expires_in is whole seconds, ${INVITE_MIN_S} to ${INVITE_MAX_S}`,
-          );
         }
         return {
           line,
@@ -1857,7 +1867,7 @@ export class Proposals {
       case "device.rejoin":
         return this.lanKinds().checkRejoin(by, given);
       case "user.add":
-        return this.lanKinds().checkUserAdd(by, given);
+        return this.userAddAsked(by, user, given);
       case "user.reset":
         return this.lanKinds().checkUserReset(by, given);
       case "invite.open": {
@@ -1927,6 +1937,53 @@ export class Proposals {
   private joinedAndOwned(device: string, user: string, line: string): void {
     this.joined(device, line);
     this.owned(user, line);
+  }
+
+  /** The line, the prefix and the time of an invitation as `by` gives them, checked (5.10). */
+  private inviteAsked(
+    by: Submitter,
+    user: string,
+    given: Record<string, unknown>,
+  ): { line: string; prefix: string; expires_in: number } {
+    const { line, prefix, expires_in } = given;
+    if (typeof line !== "string" || !isName(line)) {
+      throw new ControlError("bad_request", "params.line is not a line name");
+    }
+    if (by.device !== null) this.joinedAndOwned(by.device, user, line);
+    else this.owned(user, line);
+    if (typeof prefix !== "string" || !isName(prefix)) {
+      throw new ControlError("bad_request", "params.prefix is a name prefix: [a-z0-9_-]+");
+    }
+    if (
+      typeof expires_in !== "number" ||
+      !Number.isSafeInteger(expires_in) ||
+      expires_in < INVITE_MIN_S ||
+      expires_in > INVITE_MAX_S
+    ) {
+      throw new ControlError(
+        "bad_request",
+        `params.expires_in is whole seconds, ${INVITE_MIN_S} to ${INVITE_MAX_S}`,
+      );
+    }
+    return { line, prefix, expires_in };
+  }
+
+  /** user.add's params, with those of the invitation that goes along when there is one. */
+  private userAddAsked(by: Submitter, user: string, given: Record<string, unknown>): UserAddParams {
+    const lan = this.lanKinds();
+    const { invite, ...rest } = given;
+    const params = lan.checkUserAdd(by, rest);
+    if (invite === undefined) return params;
+    if (invite === null || typeof invite !== "object" || Array.isArray(invite)) {
+      throw new ControlError("bad_request", "params.invite is an object");
+    }
+    const { line, prefix, expires_in, open, ...more } = invite as Record<string, unknown>;
+    if (Object.keys(more).length > 0) {
+      throw new ControlError("bad_request", `unknown params of invite: ${Object.keys(more)}`);
+    }
+    const asked = this.inviteAsked(by, user, { line, prefix, expires_in });
+    const along = lan.invites.checkAlong(by, { ...asked, name: params.name, open }, this.now());
+    return { ...params, invite: { ...asked, ...along } };
   }
 
   /** The device takes part in the line, or not_joined. */

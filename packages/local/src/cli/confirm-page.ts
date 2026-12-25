@@ -152,14 +152,25 @@ export function confirmPage(content: Record<string, unknown>): string[] {
       lines.push(...invitePage(kind, content, say));
       break;
     }
-    case "user.add":
+    case "user.add": {
+      const along = params["invite"] as Record<string, unknown> | undefined;
+      if (along !== undefined) lines.push("  FIRST, the account:");
       lines.push(
         `  add the account lan:${text(params["name"])} to this LAN hub, with a pairing code for its first device`,
         "  the code is shown here once: hand it to the person yourself, by a way you trust",
         "  whoever uses it first within 24 hours is that account; a code given for it before is void",
         ...neverConnectedLines(params["never_connected"]),
       );
+      if (along !== undefined) {
+        // None of theirs is there yet: those that never connected go before it is made.
+        const bind = `lan:${String(params["name"])}`;
+        const whole = { ...along, bind, has_device: false, devices: [] };
+        const say = { line: lineName, user, prefix: lineName };
+        lines.push("", "  AND, at the same time, the invitation:");
+        lines.push(...invitePage("invite.create", { ...content, params: whole }, say));
+      }
       break;
+    }
     case "user.reset": {
       const devices = Array.isArray(params["devices"]) ? params["devices"] : [];
       lines.push(

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { PassThrough } from "node:stream";
 import { describe, it } from "node:test";
-import { askedToOpen } from "../src/cli/commands/invites.ts";
+import { askAboutInvites, askedToOpen } from "../src/cli/commands/invites.ts";
 import { confirmPage } from "../src/cli/confirm-page.ts";
 import { noticesText } from "../src/cli/notices.ts";
 import {
@@ -148,6 +148,23 @@ describe('the pages of what is opened (5.11 "放开")', () => {
     assert.ok(rules.includes(CODE) && !rules.includes("\n  ok"), rules);
   });
 
+  // Fails if whoever confirms cannot see that it is two things, or a computer is shown as theirs.
+  it("user.add with an invitation: both, each under its own word", () => {
+    const invite = { line: "ops", prefix: "bob-", expires_in: 3600, replaces: null, open };
+    const text = page("user.add", { name: "bob", invite });
+    assert.match(
+      text,
+      /FIRST, the account:\n {2}add the account lan:bob[\s\S]*\n\n {2}AND, at the same/,
+    );
+    assert.match(
+      text,
+      /AND, at the same time, the invitation:\n {2}invite lan:bob to the line "ops"/,
+    );
+    assert.match(text, /opened only once you have confirmed which computer is theirs/);
+    assert.doesNotMatch(text, /its check code/);
+    assert.doesNotMatch(page("user.add", { name: "bob" }), /FIRST|AND, at/);
+  });
+
   it("--open: names, and prefixes with a star", () => {
     assert.deepEqual(namesToOpen(["api", "qa-*"]), ["api", { prefix: "qa-" }]);
     for (const bad of ["*", "a b", "A", "a**", ""]) assert.equal(namesToOpen([bad]), null, bad);
@@ -200,6 +217,24 @@ describe("which seats are opened, asked at a terminal no list is drawn on", () =
     assert.deepEqual((await ask("api", "y")).got, { match: ["api"], wake: true });
     for (const other of ["carol-y", "gh"])
       await assert.rejects(ask(other), /these are your seats on ops: api, dev, qa-1$/);
+  });
+});
+
+describe('asked about as they join (5.11 "一次做完")', () => {
+  // Fails if whatever goes wrong after joining is thrown: the command would say that joining failed.
+  it("the hub does not say whether there are any: said, and never thrown", async () => {
+    let said = "";
+    const ctx = {
+      stderr: { write: (s: string) => (said += s) },
+      ...{ stdout: {}, stdin: {}, env: {}, json: false, signal: new AbortController().signal },
+      ...{ inHostSession: async () => false, connect: () => Promise.reject(new Error("gone")) },
+    };
+    await askAboutInvites(ctx as never, "a passphrase of theirs", { terminal: true });
+    assert.match(
+      said,
+      /^this computer has joined\. Whether you are invited to a line could not be/,
+    );
+    assert.doesNotMatch(said, /passphrase/);
   });
 });
 

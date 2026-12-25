@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { bindable, freePort } from "../hub/ports.ts";
@@ -360,6 +360,160 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     const back = await box.ok(["invite", "revoke", "team", "--to", "alice"], { answers: MINE });
     assert.match(back.stdout, /the invitation of lan:alice to team is taken back/);
     assert.deepEqual((await invites(laptop)).received, []);
+    all.done();
+  });
+
+  // Fails if it takes the owner or the person invited more than a command each; if anything is
+  // accepted by Enter alone, or turned down by it; or an account is left without its invitation.
+  it("the account and the invitation at once, asked about as they join", {
+    timeout: 240_000,
+  }, async (t) => {
+    const all = devices(t);
+    const [box, laptop, tablet] = ["box", "laptop", "tablet"].map((n) => all.device(n)) as [
+      Device,
+      Device,
+      Device,
+    ];
+    const port = await freePort("127.0.0.1");
+    const at = `127.0.0.1:${port}`;
+    await localsUp(all, [box, laptop, tablet]);
+    await hubUp(all, box, port);
+    await shared(box);
+    for (const [args, said] of [
+      [["--open", "dev"], /are about an invitation: they go with --line/],
+      [["--line", "nowhere"], /this computer does not take part in nowhere: nothing was done/],
+    ] as const) {
+      const r = await box.cli(["hub", "user", "add", "alice", ...args], { answers: [] });
+      assert.notEqual(r.code, 0);
+      assert.match(r.stderr, said);
+    }
+    const add = (name: string, ...more: string[]) =>
+      box.cli(["hub", "user", "add", name, "--line", "team", ...more], { answers: MINE });
+    const codeOf = (out: string) => /\n {2}([0-9A-Z-]{92})\n/.exec(out)?.[1] ?? "";
+    const made = await add("alice");
+    assert.equal(made.code, 0, made.stderr);
+    assert.match(made.stderr, /FIRST, the account:[\s\S]*AND, at the same time, the invitation:/);
+    assert.match(
+      made.stdout,
+      /They are invited to team, too: once they have joined with this code/,
+    );
+    // Names that are taken: nothing at all is done.
+    const taken = await add("bob", "--prefix", "alice-");
+    assert.notEqual(taken.code, 0);
+    assert.match(taken.stderr, /are taken on team.*Nothing was done, and no account was added/);
+    const users = await box.json<{ name: string }[]>(["hub", "user", "ls"]);
+    assert.deepEqual(
+      users.map((u) => u.name),
+      ["alice", "julian"],
+    );
+
+    const join = (d: Device, code: string, accept: string) =>
+      d.cli(["device", "join", "--lan", at, "--pair", "-", "--name", d.name], {
+        answers: [
+          { when: /not shown\): $/, type: code },
+          ...NEW_PASS,
+          {
+            when: /Accept this invitation\? Your passphrase of just now confirms it\.[^◇]*$/,
+            type: accept,
+          },
+        ],
+      });
+    const joined = await join(laptop, codeOf(made.stdout), "y");
+    assert.equal(joined.code, 0, joined.stderr);
+    assert.match(
+      joined.stderr,
+      /You are invited to a line\. It is not accepted unless you say so\./,
+    );
+    assert.match(joined.stderr, /accept the invitation of lan:julian to the line "team"/);
+    assert.match(joined.stderr, /you take part in team, with this computer/);
+    assert.ok(
+      !`${joined.stdout}${joined.stderr}`.includes(PASS),
+      "the passphrase is shown nowhere",
+    );
+    assert.deepEqual(await linesOf(laptop), ["team"]);
+
+    // Enter alone: neither accepted nor turned down.
+    const second = await add("bob");
+    const left = await join(tablet, codeOf(second.stdout), "");
+    assert.equal(left.code, 0, left.stderr);
+    assert.match(
+      left.stderr,
+      /not accepted; the invitation is still there until .*invite accept team, or/,
+    );
+    assert.deepEqual(await linesOf(tablet), []);
+    assert.deepEqual(
+      (await invites(tablet)).received.map((i) => i.line),
+      ["team"],
+    );
+    // Nothing of it is left behind to confirm by mistake.
+    await all.wait("no proposal waits there", async () =>
+      /waits? for this device's confirm/.test((await tablet.ok(["status"])).stdout) ? null : true,
+    );
+    assert.ok(!(await box.ok(["invite", "ls"])).stderr.includes("lan:bob declined"));
+    all.done();
+  });
+
+  // Fails if joining is said to have failed, or anything is accepted, for want of somebody to ask.
+  it("joined with nobody there to ask, or with a line of that name: joined all the same", {
+    timeout: 240_000,
+  }, async (t) => {
+    const all = devices(t);
+    const [box, laptop] = [all.device("box"), all.device("laptop")];
+    const port = await freePort("127.0.0.1");
+    await localsUp(all, [box, laptop]);
+    await hubUp(all, box, port);
+    await shared(box);
+    // Taken back by its owner while the page is read: accepting fails, joining did not.
+    const first = await box.ok(["hub", "user", "add", "dora", "--line", "team"], { answers: MINE });
+    const desk = all.device("desk");
+    await localsUp(all, [desk]);
+    const late = await desk.cli(
+      ["device", "join", "--lan", `127.0.0.1:${port}`, "--pair", "-", "--name", "desk"],
+      {
+        answers: [
+          { when: /not shown\): $/, type: /\n {2}([0-9A-Z-]{92})\n/.exec(first.stdout)?.[1] ?? "" },
+          ...NEW_PASS,
+          {
+            when: /Accept this invitation\?[^◇]*$/,
+            type: async () => {
+              await box.ok(["invite", "revoke", "team", "--to", "dora"], { answers: MINE });
+              return "y";
+            },
+          },
+        ],
+      },
+    );
+    assert.equal(late.code, 0, late.stderr);
+    assert.match(late.stderr, /not accepted: that invitation to team is not there any more/);
+    assert.match(
+      late.stderr,
+      /this computer has joined all the same; to try again: batolin invite/,
+    );
+    const made = await box.ok(["hub", "user", "add", "alice", "--line", "team"], { answers: MINE });
+    const code = /\n {2}([0-9A-Z-]{92})\n/.exec(made.stdout)?.[1] ?? "";
+    const file = join(laptop.home, "..", "pass");
+    writeFileSync(file, `${PASS}\n`, { mode: 0o600 });
+    const joined = await laptop.cli(
+      [
+        ...["device", "join", "--lan", `127.0.0.1:${port}`, "--pair", "-", "--name", "laptop"],
+        ...["--passphrase-file", file],
+      ],
+      { input: `${code}\n` },
+    );
+    assert.equal(joined.code, 0, joined.stderr);
+    assert.match(
+      joined.stderr,
+      /Not accepted here, as nobody is there to ask: batolin invite accept/,
+    );
+    assert.equal((await invites(laptop)).received.length, 1);
+    assert.deepEqual(await linesOf(laptop), []);
+    // A code again, alone: the invitation from before is said to be there still.
+    const again = await box.cli(["hub", "user", "add", "carol", "--line", "team"], {
+      answers: MINE,
+    });
+    assert.equal(again.code, 0, again.stderr);
+    const alone = await box.ok(["hub", "user", "add", "carol"], { answers: MINE });
+    assert.match(alone.stdout, /Their invitation to team is still there, until /);
     all.done();
   });
 });
