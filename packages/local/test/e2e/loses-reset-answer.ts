@@ -6,9 +6,8 @@ import { existsSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { join } from "node:path";
 
-const HERE =
-  '    await device.control("confirm_key.reset", { reset_key: code.secret, confirm_jwk: jwk });\n';
-const LOST = `${HERE}    if (globalThis.loseTheAnswer()) throw new RequestError({ code: "offline", message: "the connection went", sent: true });\n`;
+const HERE = "      await give(key.jwk);\n    } catch (err) {\n      if (made";
+const LOST = `      await give(key.jwk);\n      if (globalThis.loseTheAnswer()) throw new RequestError({ code: "offline", message: "the connection went", sent: true });\n    } catch (err) {\n      if (made`;
 
 (globalThis as Record<string, unknown>)["loseTheAnswer"] = () => {
   const lost = join(process.env["BATOLIN_HOME"] as string, "answer-lost");

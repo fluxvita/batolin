@@ -242,6 +242,14 @@ export class ResetCodes implements LanOps {
         "this reset code is no longer valid (it lasts an hour, and not after five wrong ones): ask the hub's administrator for a new one",
       );
     }
+    // Registered before and void since (a reset after the one whose answer was lost): the device has
+    // to make another, and the code is not spent on it. A code of its own, for the command to tell.
+    if (db.prepare("SELECT 1 FROM confirm_keys WHERE thumbprint = ?").get(o.key) !== undefined) {
+      return new ProtocolError(
+        "taken",
+        "this confirm key was registered before and is void: make a new one, and give the same code again",
+      );
+    }
     try {
       // By no device: what allowed it is the code (5.11).
       replaceConfirmKey(db, {

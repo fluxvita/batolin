@@ -109,4 +109,23 @@ describe("every passphrase forgotten", { skip: NOT_AMONG_FEW }, () => {
     assert.equal(shared.code, 0, shared.stderr);
     a.all.done();
   });
+
+  // Fails if a person whose answer was lost, and whose account the administrator then reset once
+  // more, is refused with every code from then on; or loses the file of the first key.
+  it("the answer lost, then reset again: the new code works", { timeout: 240_000 }, async (t) => {
+    const a = await alice(t);
+    const { code } = await a.given("reset");
+    a.laptop.also(new URL("./loses-reset-answer.ts", import.meta.url).href);
+    assert.notEqual((await a.use(code)).code, 0);
+    const kept = a.old();
+    const second = await a.given("reset");
+    const third = "a third passphrase, for this one";
+    const done = await a.use(second.code, fresh(third));
+    assert.equal(done.code, 0, done.stderr);
+    assert.match(done.stderr, /it is void since the account was reset again/);
+    assert.deepEqual(a.old(), kept, "the first key's file alone");
+    const shared = await a.shares("hers", third);
+    assert.equal(shared.code, 0, shared.stderr);
+    a.all.done();
+  });
 });

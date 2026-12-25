@@ -177,6 +177,20 @@ describe("confirm_key.reset", () => {
     assert.deepEqual(h.key(), jwk);
   });
 
+  // Fails if a key that was registered and is void since is taken again, spends the code, or is
+  // refused in a way the command cannot tell from any other.
+  it("a key void since: taken, and the code still good for another", async (t) => {
+    const h = await hub(t);
+    const jwk = newKey();
+    result(await h.give(codeOf(await h.reset()), jwk));
+    const text = codeOf(await h.reset());
+    assert.equal(h.key(), null);
+    assert.equal(code(await h.give(text, jwk)), "taken");
+    const other = newKey();
+    assert.deepEqual(result(await h.give(text, other)), {});
+    assert.deepEqual(h.key(), other);
+  });
+
   // Fails if a code is taken twice: with another key on the same device, or on another device; or
   // who comes second is not told where it was used.
   it("another key, or another device: used already", async (t) => {
