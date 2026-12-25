@@ -1910,13 +1910,36 @@ body.has-depth-layer main {
 /* =====================================================================
    FLOATING MULTI-DECISION TRIAGE DECK (Top-Left, handles 1..N blockers!)
    ===================================================================== */
-.triage-dock {
+.canvas-top-bar {
   position: absolute;
   top: 64px;
   bottom: 12px;
   left: 12px;
+  right: 16px;
   z-index: 18;
-  max-width: min(510px, calc(100vw - 24px));
+  display: flex;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 8px 12px;
+  pointer-events: none;
+}
+.canvas-top-left {
+  flex: 0 1 auto;
+  min-width: 0;
+  min-height: 0;
+  max-width: min(510px, 100%);
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+}
+.triage-dock {
+  flex: 0 1 auto;
+  min-width: 0;
+  min-height: 0;
+  max-width: 100%;
+  max-height: 100%;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -1925,6 +1948,10 @@ body.has-depth-layer main {
 .triage-pill {
   pointer-events: auto;
   align-self: flex-start;
+  flex: 0 0 auto;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -1952,7 +1979,11 @@ body.has-depth-layer main {
     var(--el-2),
     inset 3px 0 0 var(--bad);
 }
+.triage-pill > svg {
+  flex: 0 0 auto;
+}
 .tr-cnt {
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -1967,6 +1998,8 @@ body.has-depth-layer main {
   color: var(--bad);
 }
 .tr-chips {
+  flex: 0 1 auto;
+  min-width: 0;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -2362,13 +2395,16 @@ body.has-depth-layer main {
    FLOATING TOP-RIGHT CONTROLS + ZOOM HUD + SKYDIVE COMMAND PILL
    ===================================================================== */
 .canvas-float-tr {
-  position: absolute;
-  top: 64px;
-  right: 16px;
-  z-index: 12;
-  display: inline-flex;
+  flex: 0 0 auto;
+  align-self: flex-start;
+  margin-left: auto;
+  max-width: 100%;
+  pointer-events: auto;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
-  gap: 8px;
+  gap: 6px 8px;
 }
 .canvas-meta,
 .canvas-controls {
@@ -3713,11 +3749,11 @@ button.skydive-pill:not(:disabled):active {
 }
 
 .perm-inspector {
-  position: absolute;
-  top: 64px;
-  left: 16px;
-  z-index: 15;
+  flex: 0 0 auto;
+  pointer-events: auto;
   width: min(274px, calc(100vw - 32px));
+  max-width: 100%;
+  box-sizing: border-box;
   padding: 12px 14px;
   border-radius: var(--r-lg);
   background: rgba(255, 255, 255, 0.86);
@@ -4506,20 +4542,55 @@ button.skydive-pill:not(:disabled):active {
 .canvas-stage.has-attn-lane .territory-viewport {
   margin-left: var(--attn-lane-w, 252px);
 }
-.canvas-stage.has-attn-lane .triage-dock {
+.canvas-stage.has-attn-lane .canvas-top-bar {
   left: calc(var(--attn-lane-w, 252px) + 14px);
-  max-width: min(490px, calc(100vw - var(--attn-lane-w, 252px) - 26px));
+}
+.canvas-stage.has-attn-lane .triage-dock {
+  max-width: min(490px, 100%);
+}
+@media (max-width: 1040px) {
+  .canvas-stage.has-attn-lane .canvas-top-bar {
+    flex-direction: column;
+    justify-content: flex-start;
+  }
+  .canvas-stage.has-attn-lane .canvas-float-tr {
+    order: -1;
+    width: 100%;
+  }
+}
+@media (max-width: 880px) {
+  .canvas-top-bar {
+    flex-direction: column;
+    justify-content: flex-start;
+  }
+  .canvas-float-tr {
+    order: -1;
+    width: 100%;
+  }
 }
 @media (max-width: 820px) {
-  .triage-dock,
-  .canvas-stage.has-attn-lane .triage-dock {
+  .canvas-top-bar,
+  .canvas-stage.has-attn-lane .canvas-top-bar {
     left: 12px;
     right: 12px;
-    max-width: calc(100vw - 24px);
+  }
+  .canvas-top-left,
+  .triage-dock,
+  .canvas-stage.has-attn-lane .triage-dock {
+    width: 100%;
+    max-width: 100%;
   }
   .triage-stack {
     width: 100%;
     max-width: 100%;
+  }
+  .attn-swimlane {
+    top: 144px;
+  }
+}
+@media (max-width: 470px) {
+  .attn-swimlane {
+    top: 178px;
   }
 }
 .canvas-stage.has-attn-lane .canvas-left-dock {
@@ -10319,6 +10390,7 @@ body.is-entry-mode #quiet-toggle-btn,
 body.is-entry-mode #desk-toggle-btn,
 body.is-entry-mode #overview-toggle-btn,
 body.is-entry-mode #quick-dispatch-btn,
+body.is-entry-mode .canvas-stage .canvas-top-bar,
 body.is-entry-mode .canvas-float-tr,
 body.is-entry-mode #attention-swimlane,
 body.is-entry-mode #canvas-tools,
@@ -14151,6 +14223,7 @@ html[data-batolin-surface="overlay"] .undo-toast {
 }
 
 body.is-constellation-mode #territory-viewport,
+body.is-constellation-mode .canvas-stage .canvas-top-bar,
 body.is-constellation-mode .canvas-float-tr,
 body.is-constellation-mode #attention-swimlane,
 body.is-constellation-mode #canvas-left-dock,

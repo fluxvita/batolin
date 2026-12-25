@@ -155,14 +155,17 @@ export function devices(t: TestContext): Devices {
   const logs = () =>
     [...homes]
       .flatMap(([name, home]) =>
-        [join(home, "local.log"), join(home, "adapter-dsh.log"), join(hubDir(home), "hub.log")].map(
-          (file) => {
-            const text = textOf(file).trimEnd().split("\n").slice(-15).join("\n");
-            return text === ""
-              ? ""
-              : `--- ${name}: ${file.slice(home.length + 1)} (its end)\n${text}`;
-          },
-        ),
+        [
+          join(home, "local.log"),
+          join(home, "adapter-dsh.log"),
+          join(home, "adapter-codex.log"),
+          join(hubDir(home), "hub.log"),
+        ].map((file) => {
+          const text = textOf(file).trimEnd().split("\n").slice(-15).join("\n");
+          return text === ""
+            ? ""
+            : `--- ${name}: ${file.slice(home.length + 1)} (its end)\n${text}`;
+        }),
       )
       .filter((x) => x !== "")
       .join("\n");

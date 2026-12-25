@@ -121,11 +121,12 @@ const SHELL = `<!doctype html>
 </div>
 </section>
 
-<!-- Decision Inbox & Permission Inspector -->
+<!-- Top Canvas HUD Bar (Decision Inbox, Permission Inspector, & Board Controls) -->
+<div class="canvas-top-bar">
+<div class="canvas-top-left">
 <div id="triage-dock" class="triage-dock" hidden></div>
 <div id="perm-inspector" class="perm-inspector" hidden></div>
-
-<!-- Top-Right Canvas Controls -->
+</div>
 <div class="canvas-float-tr">
 <div id="lens-switch" class="lens-switch" role="tablist" aria-label="Canvas lens switch">
 <span id="lens-slider" class="seg-slider" aria-hidden="true"></span>
@@ -140,6 +141,7 @@ const SHELL = `<!doctype html>
 <button type="button" id="ctrl-reset-pos" class="ctrl-btn" title="Reset layout positions" hidden><span class="btn-ic" data-icon="reset-pos"></span></button>
 <button type="button" id="ctrl-clear-focus" class="ctrl-btn is-accent" title="Clear highlight and filter (Esc)" hidden><span class="btn-ic" data-icon="close"></span></button>
 <button type="button" id="new-seat-btn" class="btn-subtle sm" title="New seat"><span class="btn-ic" data-icon="plus"></span><span>New seat</span></button>
+</div>
 </div>
 </div>
 

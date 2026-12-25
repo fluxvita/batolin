@@ -17,6 +17,7 @@ import {
 import type { LaunchEvent } from "../src/adapters/claude-code/types.ts";
 import {
   contextOf,
+  DEFAULT_START_PROMPT,
   DshAdapter,
   type DshOptions,
   runInfo,
@@ -146,6 +147,15 @@ test("the declaration: per_batch, DSH_HOME, start_options, node running dsh, no 
   assert.deepEqual(d.read_only_permission_modes, ["read-only"]);
   assert.deepEqual(d.session_permission_modes, ["read-only"]);
   assert.deepEqual(d.default_capabilities.push, ["turn", "passive"]);
+});
+
+// Fails if a seat with no prompt in its declaration, for which an empty text comes, begins with
+// nothing: a session that has had no turn is not there to go on with.
+test("a launch with no prompt: batolin's own", async (t) => {
+  const r = await rig(t, (op) => (op === "adapter.started" ? { instance: "1.1" } : {}));
+  const { start } = launch();
+  await r.adapter.onEvent({ event: "launch", ...launch({ start: { ...start, prompt: "" } }) });
+  assert.equal(r.batches[0]?.prompt, DEFAULT_START_PROMPT);
 });
 
 test("a launch: a new session with start.prompt and the preset, reported started", async (t) => {
@@ -389,7 +399,12 @@ test("the scan lists sessions still on disk, and a working then idle state", asy
   mkdirSync(join(r.dshHome, "sessions", "-work-", S1), { recursive: true });
   await r.adapter.scanOnce();
   assert.deepEqual(r.ops("adapter.sessions").at(-1)?.params, {
-    sessions: [{ session_id: S1, pid: null, name: null, status: null, state: null, host_env: {} }],
+    sessions: [
+      {
+        ...{ session_id: S1, pid: null, name: null, status: null, state: null, host_env: {} },
+        cwd: "/work",
+      },
+    ],
     listed: [{}],
   });
   const states = r
@@ -583,7 +598,7 @@ test("a plugin session titled <line>:<seat> is listed and claimed, now and turn,
     type: "sessions",
     sessions: [
       { session_id: S2, title: "default:review", status: "idle", cwd: "/w" },
-      { session_id: S1, title: "Fix the login page", status: "idle", cwd: "/w" },
+      { session_id: S1, title: "Fix the login page", status: "idle" },
     ],
   });
   for (let i = 0; i < 200 && p.ops("adapter.claim").length === 0; i++) {
@@ -600,6 +615,11 @@ test("a plugin session titled <line>:<seat> is listed and claimed, now and turn,
       [S1, null],
     ],
     "other titles stay here",
+  );
+  // The directory as its plugin has it; none said, none told.
+  assert.deepEqual(
+    listed.map((s) => ("cwd" in s ? s.cwd : "none")),
+    ["/w", "none"],
   );
   assert.deepEqual(p.ops("adapter.claim")[0]?.params, {
     line: "default",
@@ -997,6 +1017,7 @@ test("a session under another DSH_HOME is looked for there only, with that envir
         status: null,
         state: null,
         host_env: { DSH_HOME: other },
+        cwd: "/work",
       },
     ],
     listed: [{ DSH_HOME: other }],
@@ -1772,4 +1793,30 @@ test("the plugins loaded are reported with the sessions, and none once the dsh i
     await p.adapter.scanOnce();
   }
   assert.equal(told(), undefined);
+});
+
+// Fails if the adapter keeps an error of its own to itself: the link would not report the launch
+// failed (adapter-wire.test.ts), and the seat would stay stopped with nothing said.
+test("what it throws at a launch goes to the link", async (t) => {
+  const r = await rig(t, () => ({}));
+  await assert.rejects(
+    r.adapter.onEvent({ event: "launch", ...launch(), start: null } as never),
+    TypeError,
+  );
+});
+
+// Fails if a resume so broken off leaves its session as running: every later one would be refused
+// as still_running, until the adapter starts anew.
+test("a resume that throws can be tried again", async (t) => {
+  let broken = true;
+  const r = await rig(t, () => ({}), {
+    runBatch: () => {
+      if (broken) throw new TypeError("no such thing");
+      return Promise.reject(new Error("tried again"));
+    },
+  });
+  const event = { event: "launch" as const, ...launch({ resume: S2 }) };
+  await assert.rejects(r.adapter.onEvent(event), /no such thing/);
+  broken = false;
+  await assert.rejects(r.adapter.onEvent(event), /tried again/);
 });

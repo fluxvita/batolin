@@ -7,7 +7,39 @@ import { WRITE_FROM_DETAILS_MESSAGE } from "./capabilities.js";
 import { renderRelations, renderRoster, renderTasks, renderThread } from "./collab.js";
 import { isSeat } from "./graph.js";
 import { textElement } from "./text.js";
-import { buildThreads, filterThreads, threadOrder } from "./threads.js";
+import {
+  buildThreads,
+  filterThreads,
+  recipient,
+  systemSubjectSeat,
+  threadOrder,
+} from "./threads.js";
+
+/**
+ * Picks the seat on this line that the chosen thread involves so the recipient box
+ * (`#composer-to-label`) and `"Open @<seat> details"` always name the same seat, or `null`
+ * when no thread is chosen or the thread involves no seat on the line (#753).
+ * @param {import("./threads.js").Thread | null} thread
+ * @param {readonly string[]} seatNames
+ * @returns {string | null}
+ */
+export function resolveThreadTargetSeat(thread, seatNames) {
+  if (thread === null || seatNames.length === 0) return null;
+  const known = new Set(seatNames);
+  const assigned = thread.assignees.find((s) => known.has(s));
+  if (assigned !== undefined) return assigned;
+  if (thread.openerKind === "seat" && known.has(thread.opener)) return thread.opener;
+  for (let i = thread.messages.length - 1; i >= 0; i--) {
+    const m = thread.messages[i];
+    if (m === undefined) continue;
+    if (m.from?.kind === "seat" && typeof m.from.name === "string" && known.has(m.from.name)) {
+      return m.from.name;
+    }
+    const to = recipient(m.subject) ?? systemSubjectSeat(m.subject);
+    if (to !== null && known.has(to.name)) return to.name;
+  }
+  return null;
+}
 
 /** @param {string} tag @param {unknown} text @param {{ className?: string }} [o] */
 function t(tag, text, o) {
@@ -134,6 +166,8 @@ export function createCollabViewController(deps) {
     renderRelations({ map: el("rel-map"), list: el("rel-list"), people: el("participants") }, view);
 
     // Composer is read-only / disabled under the shipped 0034 UI page API.
+    const selectedThread = view.selected !== null ? (threadsMap.get(view.selected) ?? null) : null;
+    const targetSeat = resolveThreadTargetSeat(selectedThread, seatNames);
     const toSel = /** @type {HTMLSelectElement} */ (el("composer-to"));
     toSel.replaceChildren(
       ...seatNames.map((s) => {
@@ -143,9 +177,12 @@ export function createCollabViewController(deps) {
         return opt;
       }),
     );
+    if (targetSeat !== null) {
+      toSel.value = targetSeat;
+    }
     const toBtn = /** @type {HTMLButtonElement} */ (el("composer-to-btn"));
     toBtn.disabled = true;
-    el("composer-to-label").textContent = seatNames[0] ? `@${seatNames[0]}` : "—";
+    el("composer-to-label").textContent = targetSeat !== null ? `@${targetSeat}` : "—";
     el("composer-cc-wrap").hidden = true;
     const nowChk = /** @type {HTMLInputElement} */ (el("composer-now-mode"));
     nowChk.disabled = true;
@@ -157,8 +194,6 @@ export function createCollabViewController(deps) {
     sendBtn.disabled = true;
     sendBtn.hidden = true;
     const note = el("composer-note");
-    const targetSeat =
-      activeThread?.assignees.find((s) => seatNames.includes(s)) ?? seatNames[0] ?? null;
     if (targetSeat !== null) {
       const openBtn = document.createElement("button");
       openBtn.type = "button";

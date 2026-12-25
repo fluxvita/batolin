@@ -39,6 +39,10 @@ export interface AdapterSession {
   cwd?: string;
 }
 
+/** `cwd` as a listed session has it: known, or not there at all; never guessed at (4.14). */
+export const cwdPart = (cwd: string | null | undefined): Pick<AdapterSession, "cwd"> =>
+  cwd == null || cwd === "" ? {} : { cwd };
+
 /** The `adapter` field of `hello` (specification 4.14, "版本与握手"). */
 export interface AdapterDeclaration {
   host: string;
@@ -121,7 +125,8 @@ export type LaunchFailureCode =
   | "resume_copy"
   | "bad_resume"
   | "not_logged_in"
-  | "settings_unwritable";
+  | "settings_unwritable"
+  | "adapter_error";
 
 export interface InstanceRef {
   line: string;
