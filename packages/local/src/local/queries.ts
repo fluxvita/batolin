@@ -157,7 +157,7 @@ export class Queries {
     }
     // On a sandboxed seat's own endpoint (4.14); before anything is marked as read.
     if (ctx.conn.launch !== null && caller.kind === "seat") mayRead(message.subject, caller.name);
-    const part = parts && seen === "full" ? partOf(message.body, from, most) : undefined;
+    const part = parts && seen === "full" ? partOf(message, from, most) : undefined;
     if (part === null) throw bad(`the message ends before offset ${from}`);
     // A recipient reading it: the read receipt (4.14), and how a held message leaves the queue;
     // not with mark_read false (batolin reply looking up the sender, 4.6).
