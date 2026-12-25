@@ -50,6 +50,7 @@ import { type LauncherView, launcherNoticeFields } from "../launcher/view.ts";
 import type { Capabilities } from "../protocol/hello.ts";
 import { ulid } from "../ulid.ts";
 import type { RequestContext } from "./connections.ts";
+import type { EndedTurns } from "./ended-turns.ts";
 import { FINISH_WAITS_MAX, type FinishWaits } from "./finish.ts";
 import { type ClaimedHow, type Notice, notice } from "./format.ts";
 import { GivenMarkers } from "./given-markers.ts";
@@ -227,6 +228,8 @@ export class Messages {
   readonly markers = new GivenMarkers();
   /** What senders wait for to finish (4.14 `notify`); set once the states are served. */
   finish: FinishWaits | null = null;
+  /** Whose turn took a person's message and ended (4.14 `turn_ended`); set with it. */
+  endedTurns: EndedTurns | null = null;
   /**
    * The seats' current states, for `$sys.seat` (4.7: a subscriber first gets the current
    * value); set once the states are served. `seats` lists the seat names on a line.

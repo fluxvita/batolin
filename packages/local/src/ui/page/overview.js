@@ -60,6 +60,7 @@ import { quoted, visible } from "./text.js";
 import {
   accountQuotaPools,
   activeFlowEdges,
+  descendants,
   evaluatePermissions,
   openGates,
   rootOf,
@@ -1587,6 +1588,10 @@ export function renderTerritoryCanvas(ctx) {
         ctx.permDryVerdict !== null;
 
       const isEphemeral = !n.isHub && !n.isBlackbox && Boolean(ctx.ephemeralSeats?.has(n.name));
+      const ephMeta =
+        isEphemeral && typeof ctx.ephemeralSeats?.get === "function"
+          ? ctx.ephemeralSeats.get(n.name)
+          : undefined;
 
       const ng = svgEl(doc, "g", {
         class: [
