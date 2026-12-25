@@ -28,6 +28,11 @@ import {
   tokenFromHash,
 } from "../src/ui/page/boot.js";
 import {
+  collectMarqueeContainedKeys,
+  initCanvasPanZoom,
+  pruneStaleSelectedNodes,
+} from "../src/ui/page/canvas-camera.js";
+import {
   accountEnvPayload,
   buildPersonPublishParams,
   CANNOT_ANSWER_WARNING,
@@ -79,6 +84,7 @@ import {
   submitProposalDecision,
 } from "../src/ui/page/inbox-sheet.js";
 import { evictRemovedSeat, latestOnly, reconcileStatusObjects } from "../src/ui/page/model.js";
+import { hideOverlaySurface, showOverlaySurface } from "../src/ui/page/motion.js";
 import {
   evaluateLiveNudges,
   fireForYouDesktopNotification,
@@ -134,6 +140,7 @@ const EXPECTED_PAGE_SCRIPTS = [
   "constellation-interior.js",
   "constellation.js",
   "dom.js",
+  "ending-lines.js",
   "for-you.js",
   "graph.js",
   "icons.js",
@@ -141,12 +148,14 @@ const EXPECTED_PAGE_SCRIPTS = [
   "message-flight.js",
   "model.js",
   "motion.js",
+  "not-delivered.js",
   "notify.js",
   "ops-view.js",
   "overlay.js",
   "overview.js",
   "perm-inspector.js",
   "popovers.js",
+  "same-seat.js",
   "seat-drawer.js",
   "seat-form.js",
   "text.js",
@@ -2137,6 +2146,48 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.equal(d.said(), "");
     });
 
+    // Fails if a seat opened before it has a session, as one just added is, says so in codes, or does
+    // not show its conversation once a message has started it, until its details are opened again; or
+    // if one that cannot be read is asked for over and over.
+    it("opened before it has a session: its conversation comes once it has one", (t) => {
+      const d = opened(t, []);
+      const has = (instance: string | null, session_id: string | null = null) => {
+        const objects = (d.page["status"] as { objects: Map<string, unknown> }).objects;
+        objects.set("dev", { seat: "dev", state: "idle", user: "alice", instance, session_id });
+        d.drawer.renderSeatDrawer();
+      };
+      const refused = () =>
+        d.drawer.transcriptEnded({ error: { code: "no_instance", message: "dev has none now" } });
+      has(null);
+      d.drawer.openSeatDrawer("dev", { tab: "transcript" });
+      refused();
+      const notice = () =>
+        d.dom
+          .findAll(d.dom.el("drawer-tx-notice"), (n) => n.tag === "span")
+          .map((n) => n.textContent);
+      assert.deepEqual(notice(), [
+        "This seat has no session yet. Its conversation appears here once it has one.",
+        "Get attach command",
+      ]);
+      const before = d.follows().length;
+      has(null);
+      t.mock.timers.tick(60_000);
+      assert.equal(d.follows().length, before, "nothing to ask for");
+      has("1.1");
+      assert.equal(d.follows().length, before, "being started: its session is not known yet");
+      has("1.1", "s1");
+      assert.equal(d.follows().length, before + 1);
+      assert.deepEqual(notice(), ["No transcript entries yet."], "it has one now");
+      refused();
+      has("1.1", "s1");
+      assert.equal(d.follows().length, before + 1, "once for each session");
+      has("2.1", "s1");
+      assert.equal(d.follows().length, before + 2);
+      d.give(span(1, 2));
+      d.drawer.transcriptEvent({ event: "synced" });
+      assert.deepEqual(d.texts(), texts(1, 2));
+    });
+
     // Fails if the page being connected again while it is already read anew opens a second stream,
     // and with it every entry twice.
     it("connected again while it is read anew: one stream", (t) => {
@@ -2352,6 +2403,34 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       objects.set("ops", { seat: "ops", state: "idle", user: "alice" });
       d.drawer.openSeatDrawer("ops", { tab: "transcript" });
       assert.equal(d.said(), "");
+    });
+
+    // Fails if the drawer goes over to the seat of that name on another computer without a word: a
+    // draft for the one that was here would go to it.
+    it("the name is another computer's from one moment to the next: said", (t) => {
+      const d = opened(t, span(1, 3));
+      const objects = (d.page["status"] as { objects: Map<string, unknown> }).objects;
+      const hint = () => d.dom.el("drawer-compose-hint").textContent;
+      const there = { seat: "dev", state: "idle", user: "alice", device_name: "laptop" };
+      d.drawer.setComposeDraft("look at the build");
+      d.drawer.setComposeDeliverNow(true);
+      objects.set("dev", there);
+      d.drawer.renderSeatDrawer();
+      assert.match(d.said(), /^A new session has this name now\./);
+      assert.match(hint(), /read what you wrote before you send it/);
+      assert.equal(d.dom.el("drawer-compose-now").checked, false);
+      // It stays that seat while the hub cannot say where it is, and as it changes.
+      const follows = d.follows().length;
+      objects.set("dev", {
+        seat: "dev",
+        state: "unknown",
+        user: "alice",
+        remote_reason: "offline",
+      });
+      d.drawer.renderSeatDrawer();
+      objects.set("dev", { ...there, state: "working" });
+      d.drawer.renderSeatDrawer();
+      assert.equal(d.follows().length, follows);
     });
 
     // Fails if a seat of which nothing has come yet is said to be gone, or breaks the script.
@@ -9614,6 +9693,143 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     });
   });
 
+  describe("board marquee full-containment selection and tool mode sync", () => {
+    it("selects only board cards whose inner box is contained in the marquee rect", () => {
+      type FakeItem = {
+        attrs: Record<string, string>;
+        boxRect: {
+          left: number;
+          top: number;
+          right: number;
+          bottom: number;
+          width: number;
+          height: number;
+        };
+        outerRect: {
+          left: number;
+          top: number;
+          right: number;
+          bottom: number;
+          width: number;
+          height: number;
+        };
+      };
+      const makeNode = (item: FakeItem) => ({
+        getAttribute: (k: string) => item.attrs[k] ?? null,
+        getBoundingClientRect: () => item.outerRect,
+        querySelector: () => ({
+          getBoundingClientRect: () => item.boxRect,
+        }),
+      });
+      const host = {
+        querySelectorAll: () => [
+          makeNode({
+            attrs: { "data-drag-key": "architect", "data-seat": "architect" },
+            boxRect: { left: 100, top: 100, right: 260, bottom: 180, width: 160, height: 80 },
+            outerRect: { left: 88, top: 88, right: 272, bottom: 192, width: 184, height: 104 },
+          }),
+          makeNode({
+            attrs: { "data-drag-key": "neighbor", "data-seat": "neighbor" },
+            boxRect: { left: 290, top: 100, right: 450, bottom: 180, width: 160, height: 80 },
+            outerRect: { left: 250, top: 88, right: 462, bottom: 192, width: 212, height: 104 },
+          }),
+          makeNode({
+            attrs: { "data-ghost-seat": "ui" },
+            boxRect: { left: 100, top: 200, right: 260, bottom: 260, width: 160, height: 60 },
+            outerRect: { left: 100, top: 200, right: 260, bottom: 260, width: 160, height: 60 },
+          }),
+          makeNode({
+            attrs: { "data-drag-key": "src:github" },
+            boxRect: { left: 96, top: 280, right: 240, bottom: 320, width: 144, height: 40 },
+            outerRect: { left: 96, top: 280, right: 240, bottom: 320, width: 144, height: 40 },
+          }),
+        ],
+      };
+
+      // Marquee encloses architect + ui + src:github (within 6px tolerance), while grazing neighbor's outer halo & left edge.
+      const selected = collectMarqueeContainedKeys(
+        host as unknown as Parameters<typeof collectMarqueeContainedKeys>[0],
+        {
+          left: 98,
+          top: 96,
+          right: 305,
+          bottom: 322,
+        },
+      );
+      assert.deepEqual(selected, ["architect", "ui", "src:github"]);
+    });
+
+    it("syncToolMode toggles .is-select-mode on the board viewport when switching pan/select tools", () => {
+      const dom = installFakeDom([
+        "territory-viewport",
+        "territory-world",
+        "constellation-view",
+        "marquee-box",
+      ]);
+      try {
+        const win = (globalThis as Record<string, unknown>)["window"] as Record<string, unknown>;
+        win["addEventListener"] = () => {};
+        let toolMode: "pan" | "select" = "pan";
+        const vp = dom.el("territory-viewport");
+        type CamEl = Parameters<typeof initCanvasPanZoom>[0];
+        const ctrl = initCanvasPanZoom(
+          vp as unknown as CamEl,
+          dom.el("territory-world") as unknown as CamEl,
+          dom.el("constellation-view") as unknown as CamEl,
+          dom.el("marquee-box") as unknown as CamEl,
+          {
+            isConstellation: () => false,
+            getToolMode: () => toolMode,
+            onEnterConstellation: () => {},
+            onExitConstellation: () => {},
+            onCameraChange: () => {},
+            onMarqueeSelect: () => {},
+            onClearSelection: () => {},
+          },
+        );
+        assert.equal(vp.classList.contains("is-select-mode"), false);
+        toolMode = "select";
+        ctrl.syncToolMode();
+        assert.equal(vp.classList.contains("is-select-mode"), true);
+        toolMode = "pan";
+        ctrl.syncToolMode();
+        assert.equal(vp.classList.contains("is-select-mode"), false);
+      } finally {
+        dom.restore();
+      }
+    });
+
+    it("prunes gone seats, sources, and dissolved pools from selectedNodes so selection count drops", () => {
+      const objects = new Map<string, Record<string, unknown>>([
+        ["architect", { seat: "architect", instance: "i-a", state: "idle" }],
+        ["gone-seat", { seat: "gone-seat", instance: "i-g", state: "idle" }],
+        ["feishu", { seat: "feishu", state: "connected" }],
+      ]);
+      const selectedNodes = new Set(["architect", "gone-seat", "src:feishu", "pool:mac|worker-"]);
+
+      // Seat goes away via status/board gone event and pool dissolves
+      objects.delete("gone-seat");
+      const changed = pruneStaleSelectedNodes(selectedNodes, objects, []);
+      assert.equal(changed, true);
+      assert.deepEqual([...selectedNodes], ["architect", "src:feishu"]);
+
+      // Seat removed via evictRemovedSeat (stays === false) also drops it from page.selectedNodes
+      const pageState = {
+        line: "my-fleet",
+        status: { objects },
+        allLines: new Map([["my-fleet", { objects: new Map(objects) }]]),
+        selectedNodes,
+      };
+      assert.equal(evictRemovedSeat(pageState, "my-fleet", "architect", false), true);
+      assert.deepEqual([...selectedNodes], ["src:feishu"]);
+
+      // Source removed
+      objects.delete("feishu");
+      assert.equal(pruneStaleSelectedNodes(selectedNodes, objects, null), true);
+      assert.equal(selectedNodes.size, 0);
+    });
+  });
+
   describe("0055 For you cross-line messages list (#715)", () => {
     type RealInboxRow = { message: StoredMessage } & InboxState;
 
@@ -10004,6 +10220,193 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.equal(permOnlyCav.windowPrompt, null);
       assert.equal(permOnlyCav.permissionWait, PERMISSION_WAIT_NOTE);
     });
+
+    // Fails if an answer half written goes to whoever has the seat's name now without a word: said
+    // too late (the list is not drawn again while one types in it), not looked at as it is sent,
+    // "Now" kept for the other, or what was written lost.
+    for (const drawn of [false, true])
+      it(`an answer half written when the seat's name goes to another computer: told first${drawn ? ", while one types" : ""}`, async (t) => {
+        const DRAWER_IDS = [
+          "triage-dock",
+          "needs-pill",
+          "for-you-pill",
+          "seat-drawer",
+          "drawer-backdrop",
+          "drawer-host-ic",
+          "drawer-seat-name",
+          "drawer-seat-state",
+          "drawer-seat-sub",
+          "drawer-actions",
+          "drawer-question-sec",
+          "drawer-health-sec",
+          "drawer-bg-sec",
+          "drawer-steps-sec",
+          "drawer-steps",
+          "drawer-result-sec",
+          "drawer-detail",
+          "drawer-ephemeral-sec",
+          "drawer-queue",
+          "drawer-queue-cnt",
+          "drawer-tab-overview",
+          "drawer-tab-transcript",
+          "drawer-overview-pane",
+          "drawer-transcript-pane",
+          "drawer-tx-list",
+          "drawer-tx-notice",
+          "drawer-tx-badge",
+          "drawer-tx-scope",
+          "drawer-compose-input",
+          "drawer-compose-send",
+          "drawer-compose-attach",
+          "drawer-compose-turn",
+          "drawer-compose-now",
+          "drawer-compose-now-note",
+          "drawer-compose-perm-note",
+          "drawer-compose-warn",
+          "drawer-compose-hint",
+          "drawer-sent-list",
+          "link-confirm-sheet",
+          "link-confirm-backdrop",
+        ];
+        const dom = installFakeDom(DRAWER_IDS);
+        t.after(() => dom.restore());
+        const asked: { op: string; params: Record<string, unknown> }[] = [];
+        const mine = {
+          seat: "dev",
+          state: "idle",
+          user: "alice",
+          session_id: "one",
+          instance: "1",
+        };
+        const objects = new Map<string, Record<string, unknown>>([["dev", mine]]);
+        const page = {
+          line: "team",
+          connected: true,
+          nextId: 1,
+          me: "alice",
+          localDevice: "desk",
+          capabilities: { supportsApiV1: true },
+          sendingUnavailableReason: null,
+          cannotAnswerByLine: new Map(),
+          rejectedMessages: new Map(),
+          handedMessages: new Map(),
+          queueSeat: null,
+          queueLine: null,
+          messages: new Map(),
+          lineOrder: ["team"],
+          status: { objects },
+          allLines: new Map([["team", { objects, messages: new Map(), threads: new Map() }]]),
+          forYouSupported: true,
+          forYouCounts: { unread: 1, questions: 1 },
+        };
+        const question = {
+          message: {
+            id: "01JF0000000000000000000002",
+            line: "team",
+            ts: "2026-12-25T09:30:00.000Z",
+            from: { kind: "seat", name: "dev" },
+            subject: "person.lan:alice",
+            mark: "question",
+            body: "Which port?",
+          },
+          read: true,
+          answered: false,
+          dismissed: false,
+        };
+        const ask = async (op: string, params: Record<string, unknown> = {}) => {
+          asked.push({ op, params });
+          if (op === "person.inbox")
+            return { ok: true, result: { messages: [question], next: null } };
+          if (op === "msg.publish") return { ok: true, result: { id: "01JFPUB1", deliveries: [] } };
+          if (op === "rules.show") return { ok: true, result: { rules: {}, cannot_answer: [] } };
+          return { ok: true, result: [] };
+        };
+        const drawerCtrl = createSeatDrawerController({
+          page: page as never,
+          el: dom.el as never,
+          ask: ask as never,
+          sendWs: () => false,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          closeMenus: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          recordHistory: () => {},
+          draw: () => {},
+        });
+        const list = createForYouController({
+          doc: dom.doc as never,
+          page: page as never,
+          ask: ask as never,
+          drawerCtrl,
+          draw: () => {},
+        });
+        const all = (pred: (n: FakeEl) => boolean) => dom.findAll(list.element as never, pred);
+        const one = (pred: (n: FakeEl) => boolean) => {
+          const n = all(pred)[0];
+          assert.ok(n !== undefined);
+          return n;
+        };
+        const words = (n: FakeEl): string =>
+          `${n.textContent}${n.children.map((c) => words(c as FakeEl)).join("")}`;
+        const box = () => one((n) => n.tag === "textarea");
+        const told = () => {
+          const n = one((x) => x.className.includes("fy-other-seat"));
+          return n.hidden ? "" : n.textContent;
+        };
+        const now = () => one((n) => n.tag === "input" && n.value === "now");
+        const press = async () => {
+          await one((n) => n.tag === "form").dispatch("submit");
+          await new Promise((r) => setTimeout(r, 0));
+        };
+        const published = () => asked.filter((a) => a.op === "msg.publish");
+
+        await list.refreshInbox({ initial: true });
+        await one((n) => n.tag === "button" && words(n) === "Reply").dispatch("click");
+        now().checked = true;
+        await now().dispatch("change");
+        box().value = "8080, and restart it";
+        await box().dispatch("input");
+        assert.equal(told(), "");
+
+        // The name is another computer's; the person is typing, and nothing is drawn yet as they send.
+        (dom.doc as { activeElement?: unknown }).activeElement = box();
+        objects.set("dev", { seat: "dev", state: "idle", user: "alice", device_name: "box" });
+        (list.element as unknown as { contains: () => boolean }).contains = () => true;
+        const typedIn = box();
+        if (drawn) list.render();
+        else await press();
+        assert.equal(box(), typedIn, "the box one types in is not made anew");
+        assert.equal(published().length, 0, "told first");
+        assert.match(told(), /^A new session has this name now: read what you wrote/);
+        assert.equal(box().value, "8080, and restart it");
+        assert.equal(now().checked, false);
+        list.render();
+        assert.match(told(), /^A new session has this name now/, "and it stays");
+
+        // Read, "Now" chosen again for this one, drawn anew: it is theirs to send.
+        now().checked = true;
+        await now().dispatch("change");
+        (dom.doc as { activeElement?: unknown }).activeElement = null;
+        list.render({ force: true });
+        assert.equal(now().checked, true, "not taken back again");
+        await press();
+        assert.equal(published().length, 1);
+        assert.equal(published()[0]?.params["reply_to"], question.message.id);
+
+        // Written again, the list put away: the seat goes, and another session here has the name.
+        await list.refreshInbox();
+        await one((n) => n.tag === "button" && words(n) === "Reply").dispatch("click");
+        box().value = "one more thing";
+        await box().dispatch("input");
+        assert.equal(told(), "", "to the one that has it now");
+        objects.delete("dev");
+        list.lookAtSeats();
+        objects.set("dev", { ...mine, session_id: "two" });
+        list.lookAtSeats();
+        list.render({ force: true });
+        assert.match(told(), /has this name (now|again)/);
+      });
 
     it("reuses #707 composer for inline reply_to and cross-line New message, paginates older messages, handles delivery refusal revert, and enforces plain-text + 0048 link guardrails", async () => {
       const DRAWER_IDS = [
@@ -11272,6 +11675,68 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       );
       assert.equal(cronTip.includes("Not connected."), false);
     } finally {
+      dom.restore();
+    }
+  });
+
+  it("guards showOverlaySurface/hideOverlaySurface against same-frame rAF races and cancels active WAAPI animations", () => {
+    const dom = installFakeDom(["test-surface", "test-backdrop"]);
+    const g = globalThis as Record<string, unknown>;
+    const origRaf = g["requestAnimationFrame"];
+    const origCancel = g["cancelAnimationFrame"];
+    const origWin = g["window"];
+    try {
+      const queued = new Map<number, (ts: number) => void>();
+      let nextId = 1;
+      g["requestAnimationFrame"] = (cb: (ts: number) => void) => {
+        const id = nextId++;
+        queued.set(id, cb);
+        return id;
+      };
+      g["cancelAnimationFrame"] = (id: number) => {
+        queued.delete(id);
+      };
+      g["window"] = {
+        matchMedia: () => ({ matches: true }),
+        setTimeout,
+        clearTimeout,
+      };
+
+      const surface = dom.el("test-surface");
+      const backdrop = dom.el("test-backdrop");
+      surface.hidden = true;
+      backdrop.hidden = true;
+      let cancelledAnims = 0;
+      (surface as unknown as { getAnimations: () => Array<{ cancel: () => void }> }).getAnimations =
+        () => [
+          {
+            cancel: () => {
+              cancelledAnims++;
+            },
+          },
+        ];
+
+      showOverlaySurface(surface as never, backdrop as never);
+      assert.equal(surface.hidden, false);
+      assert.equal(queued.size, 1);
+      assert.equal(cancelledAnims, 1);
+
+      // Immediate same-frame close cancels pending rAF and hides surface cleanly
+      hideOverlaySurface(surface as never, backdrop as never, { immediate: true });
+      assert.equal(queued.size, 0);
+      assert.equal(surface.hidden, true);
+      assert.equal(surface.classList.contains("is-open"), false);
+      assert.equal(cancelledAnims, 2);
+
+      // Even if surface.hidden becomes true directly before rAF fires, callback must not add .is-open
+      showOverlaySurface(surface as never, backdrop as never);
+      surface.hidden = true;
+      for (const cb of queued.values()) cb(16);
+      assert.equal(surface.classList.contains("is-open"), false);
+    } finally {
+      g["requestAnimationFrame"] = origRaf;
+      g["cancelAnimationFrame"] = origCancel;
+      g["window"] = origWin;
       dom.restore();
     }
   });

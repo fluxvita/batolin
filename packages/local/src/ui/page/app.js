@@ -7,6 +7,7 @@
 //   - Pure DOM rendering, sessionStorage-only preferences, zero demo bypasses, zero non-spec ops.
 
 import { call, PROBLEM_TEXT, startSession } from "./boot.js";
+import { collectMarqueeContainedKeys, pruneStaleSelectedNodes } from "./canvas-camera.js";
 import {
   handleBoardEnded,
   hasVersionChanged,
@@ -15,6 +16,7 @@ import {
   WRITE_FROM_DETAILS_MESSAGE,
 } from "./capabilities.js";
 import { createCollabViewController } from "./collab-view.js";
+import { renderEndingLines } from "./ending-lines.js";
 import {
   createForYouController,
   formatForYouQuestionNotification,
@@ -40,6 +42,12 @@ import {
   showOverlaySurface,
   updateSegmentedSlider,
 } from "./motion.js";
+import {
+  createLostBlock,
+  createRefusedNote,
+  failedCountStale,
+  isSeatHere,
+} from "./not-delivered.js";
 import {
   evaluateLiveNudges,
   fireBackgroundDesktopNotification,
@@ -819,6 +827,21 @@ const popoversCtrl = createPopoversController({
   setQuietMode,
 });
 
+const refusedNote = createRefusedNote({
+  ask,
+  box: el("refused-names"),
+  line: () => page.line,
+  // Until the line's seats have come none of them is known to be missing.
+  isHere: (seat) =>
+    !page.backfillDone || isSeatHere(page.status.objects.get(seat), page.localDevice),
+});
+
+const lostBlock = createLostBlock({
+  ask,
+  box: el("drawer-lost"),
+  open: () => ({ line: page.queueLine ?? page.line, seat: page.queueSeat }),
+});
+
 const wakesNote = createWakesNote({
   ask,
   box: el("wakes-note"),
@@ -828,6 +851,8 @@ const wakesNote = createWakesNote({
 
 const drawerCtrl = createSeatDrawerController({
   page,
+  whyGone: (seat) => refusedNote.whyGone(seat),
+  onSubject: () => lostBlock.changed(),
   el,
   ask,
   sendWs,
@@ -1116,6 +1141,7 @@ function selectLine(line) {
   page.backfillDone = false;
   page.lineActivatedAt = Date.now();
   page.selectedNodes.clear();
+  syncSelectionBadge();
   page.highlightedThread = null;
   page.highlightAccount = null;
   page.selectedThread = null;
@@ -1133,6 +1159,7 @@ function selectLine(line) {
 
   void opsCtrl.loadRules();
   wakesNote.lineChanged();
+  void refusedNote.refresh();
   void backfillLine(line);
   followLineLog();
   draw();
@@ -1208,7 +1235,12 @@ async function backfillLine(line) {
 
 /** @param {Record<string, unknown>} record @param {string} line @param {boolean} live */
 function ingestLogRecord(record, line, live) {
-  if (live && line === page.line) wakesNote.onRecord(record);
+  if (live) {
+    if (line === page.line) wakesNote.onRecord(record);
+    refusedNote.onRecord(line, record);
+    lostBlock.onRecord(line, record);
+    void refreshFailedCount(line, record);
+  }
   applyLogRecord(record, line, live, {
     currentLine: page.line,
     queueSeat: page.queueSeat,
@@ -1341,6 +1373,12 @@ function onPush(m) {
       const snap = ensureLineSnap(ev["line"]);
       snap.objects.delete(ev["seat"]);
       if (ev["line"] === page.line) page.status.objects.delete(ev["seat"]);
+      // Seen now, not at the next draw: a tab in the background draws nothing, and the name may be
+      // another session's by then.
+      forYouCtrl.lookAtSeats();
+      if (ev["line"] === (page.queueLine ?? page.line) && page.queueSeat === ev["seat"]) {
+        drawerCtrl.renderSeatDrawer();
+      }
       draw();
     } else if (kind === "inbox") {
       applyDecisionInbox(normalizeDecisionInbox(ev));
@@ -1408,7 +1446,33 @@ function applyLocalStatus(raw) {
     page.localDevice = raw["device_name"];
   }
   if (page.rawAccountsList.length > 0) opsCtrl.renderAccountsRack();
+  drawEndingLines();
   draw();
+}
+
+/**
+ * A seat's count of messages that could not be put into its session, on its card: read again when
+ * it may have changed.
+ * @param {string} line @param {Record<string, unknown>} record
+ */
+async function refreshFailedCount(line, record) {
+  const seat = typeof record["seat"] === "string" ? record["seat"] : "";
+  const objects = line === page.line ? page.status.objects : ensureLineSnap(line).objects;
+  if (!failedCountStale(record, objects.get(seat))) return;
+  const r = await ask("status.get", { seat }, line);
+  const now = r.ok && Array.isArray(r.result) ? r.result[0] : undefined;
+  const before = objects.get(seat);
+  if (now === undefined || before === undefined || now["seat"] !== seat) return;
+  objects.set(seat, { ...before, failed_deliveries: now["failed_deliveries"] });
+  draw();
+}
+
+/** The lines this computer is about to clear, at the top of the page. */
+function drawEndingLines() {
+  renderEndingLines(el("ending-lines"), page.localRawStatus?.["ending_lines"], {
+    now: Date.now(),
+    copyText,
+  });
 }
 
 const STATE_TEXT = { connected: "live", disconnected: "reconnecting", disabled: "off" };
@@ -1453,6 +1517,8 @@ async function onState(state) {
   await loadLines();
   followStreams();
   void wakesNote.refresh();
+  void refusedNote.refresh();
+  void lostBlock.refresh();
   drawerCtrl.connected();
   void loadPrimarySeats();
   void refreshInbox().then(() => draw());
@@ -1696,6 +1762,9 @@ function renderBackgroundPill() {
 
 function renderAll() {
   const now = Date.now();
+  drawEndingLines();
+  refusedNote.draw();
+  forYouCtrl.lookAtSeats();
   const forYouThreadState = forYouCtrl.getThreadDecisionState();
   page.threads = buildThreads(page.messages.values(), page.status.objects, {
     closedIds: page.closedThreads,
@@ -1901,6 +1970,8 @@ function renderAll() {
   });
 
   if (page.view === "now") {
+    pruneStaleSelectedNodes(page.selectedNodes, page.status.objects);
+    syncSelectionBadge();
     renderEntryDesk();
     if (page.entryMode || page.constellationMode) {
       el("attention-swimlane").hidden = true;
@@ -2044,6 +2115,7 @@ function renderAll() {
         onToggleNodeSelect: (key) => {
           if (page.selectedNodes.has(key)) page.selectedNodes.delete(key);
           else page.selectedNodes.add(key);
+          syncSelectionBadge();
           draw();
         },
         onPortConnect: (_fromSeat, toSeat) => {
@@ -2113,6 +2185,9 @@ function renderAll() {
       if (page.canvasLens === "perm") {
         page.permDryTarget = permRes.target;
         page.permDryVerdict = permRes.verdict;
+      }
+      if (pruneStaleSelectedNodes(page.selectedNodes, page.status.objects, page.lastLayout.pools)) {
+        syncSelectionBadge();
       }
     }
 
@@ -2219,11 +2294,24 @@ function setCanvasLens(lens) {
   draw();
 }
 
+function syncSelectionBadge() {
+  const badge = document.getElementById("sel-count-badge");
+  if (badge === null) return;
+  const count = page.selectedNodes.size;
+  badge.hidden = count === 0;
+  badge.textContent = count > 0 ? `${count} selected ×` : "";
+}
+
 /** @param {"pan" | "select"} tool */
 function setCanvasTool(tool) {
   page.canvasTool = tool;
   el("tool-pan-btn").classList.toggle("is-on", tool === "pan");
   el("tool-select-btn").classList.toggle("is-on", tool === "select");
+  if (panZoom !== null) {
+    panZoom.syncToolMode();
+  } else {
+    el("territory-viewport").classList.toggle("is-select-mode", tool === "select");
+  }
   requestAnimationFrame(() => updateSegmentedSlider("tool-slider", `#tool-${tool}-btn`, ""));
 }
 
@@ -2237,6 +2325,8 @@ function updateDefaultViewButton() {
 function wire() {
   hydrateStaticIcons();
   popoversCtrl.wireGlobalTooltips();
+  updateSegmentedSlider("lens-slider", `#lens-${page.canvasLens}-btn`);
+  updateSegmentedSlider("tool-slider", `#tool-${page.canvasTool}-btn`);
 
   // View nav tabs
   for (const b of document.querySelectorAll("nav.views button[data-view]")) {
@@ -2405,6 +2495,12 @@ function wire() {
   });
   el("tool-pan-btn").addEventListener("click", () => setCanvasTool("pan"));
   el("tool-select-btn").addEventListener("click", () => setCanvasTool("select"));
+  el("sel-count-badge").addEventListener("click", () => {
+    if (page.selectedNodes.size === 0) return;
+    page.selectedNodes.clear();
+    syncSelectionBadge();
+    draw();
+  });
   el("zoom-out-btn").addEventListener("click", () => panZoom?.zoomBy(0.84));
   el("zoom-in-btn").addEventListener("click", () => panZoom?.zoomBy(1.18));
   el("zoom-pct-btn").addEventListener("click", () => panZoom?.resetView());
@@ -2601,6 +2697,11 @@ function wire() {
       } else if (page.queueSeat !== null) {
         e.preventDefault();
         drawerCtrl.closeDrawer();
+      } else if (page.selectedNodes.size > 0) {
+        e.preventDefault();
+        page.selectedNodes.clear();
+        syncSelectionBadge();
+        draw();
       } else {
         popoversCtrl.closeAllTopPopovers();
       }
@@ -2644,23 +2745,17 @@ function wire() {
         },
         onMarqueeSelect: (rect, additive) => {
           const next = additive ? new Set(page.selectedNodes) : new Set();
-          for (const node of el("territory-graph").querySelectorAll("[data-seat]")) {
-            const seat = node.getAttribute("data-seat");
-            if (!seat) continue;
-            const r = node.getBoundingClientRect();
-            const overlaps =
-              r.right >= rect.left &&
-              r.left <= rect.right &&
-              r.bottom >= rect.top &&
-              r.top <= rect.bottom;
-            if (overlaps) next.add(seat);
+          for (const key of collectMarqueeContainedKeys(el("territory-graph"), rect)) {
+            next.add(key);
           }
           page.selectedNodes = next;
+          syncSelectionBadge();
           draw();
         },
         onClearSelection: () => {
           if (page.selectedNodes.size > 0) {
             page.selectedNodes.clear();
+            syncSelectionBadge();
             draw();
           }
         },

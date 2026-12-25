@@ -18,6 +18,7 @@ const SCRIPTS = [
   "constellation-interior.js",
   "constellation.js",
   "dom.js",
+  "ending-lines.js",
   "for-you.js",
   "graph.js",
   "icons.js",
@@ -25,12 +26,14 @@ const SCRIPTS = [
   "message-flight.js",
   "model.js",
   "motion.js",
+  "not-delivered.js",
   "notify.js",
   "ops-view.js",
   "overlay.js",
   "overview.js",
   "perm-inspector.js",
   "popovers.js",
+  "same-seat.js",
   "seat-drawer.js",
   "seat-form.js",
   "text.js",
@@ -87,7 +90,11 @@ const SHELL = `<!doctype html>
 <div id="live-nudge-bar" class="live-nudge-bar" role="status" aria-live="polite" hidden></div>
 
 <main>
-<div id="wakes-note" class="wakes-note" role="status" hidden></div>
+<div class="top-notes">
+<div id="ending-lines" class="top-note-list" role="status" hidden></div>
+<div id="refused-names" class="top-note is-warn" role="status" hidden></div>
+<div id="wakes-note" class="top-note is-warn" role="status" hidden></div>
+</div>
 <div id="view-now" class="workspace-shell">
 <section id="canvas-stage" class="canvas-stage" aria-label="Board canvas">
 <canvas id="canvas-ambient" class="canvas-ambient" aria-hidden="true"></canvas>
@@ -170,6 +177,7 @@ const SHELL = `<!doctype html>
 <span id="tool-slider" class="seg-slider" aria-hidden="true"></span>
 <button type="button" id="tool-pan-btn" class="zh-btn is-on" title="Pan tool (H)"><span class="btn-ic" data-icon="hand"></span></button>
 <button type="button" id="tool-select-btn" class="zh-btn" title="Box select tool (V)"><span class="btn-ic" data-icon="cursor"></span></button>
+<button type="button" id="sel-count-badge" class="sel-badge" title="Clear selection (Esc)" hidden></button>
 </div>
 </div>
 
@@ -309,6 +317,7 @@ const SHELL = `<!doctype html>
 </section>
 <div class="drawer-sec-head"><span class="drawer-subhead">Queue and delivery</span><span id="drawer-queue-cnt" class="badge-muted mono">0</span></div>
 <ul id="drawer-queue" class="queue"></ul>
+<section id="drawer-lost" class="drawer-sec" hidden></section>
 <details class="drawer-meta-fold" open>
 <summary class="drawer-subhead">State object fields</summary>
 <dl id="drawer-detail" class="detail"></dl>

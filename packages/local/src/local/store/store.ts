@@ -397,7 +397,7 @@ export class Store {
 
   /**
    * Run log events for log.query (4.14), newest first: the line's and the device-wide ones
-   * without a line; optionally from/to (RFC 3339, inclusive), one seat, events with a
+   * without a line; optionally from/to (RFC 3339, inclusive), one seat, some types, events with a
    * sequence number below `before`. Each comes with its sequence number (the page token).
    */
   queryEvents(filter: {
@@ -405,6 +405,7 @@ export class Store {
     from?: string;
     to?: string;
     seat?: string;
+    types?: readonly string[];
     before?: number;
     limit: number;
   }): { seq: number; event: RunEvent }[] {
@@ -424,6 +425,10 @@ export class Store {
     if (filter.seat !== undefined) {
       where.push("seat = ?");
       args.push(filter.seat);
+    }
+    if (filter.types !== undefined) {
+      where.push(`type IN (${filter.types.map(() => "?").join(", ")})`);
+      args.push(...filter.types);
     }
     if (filter.before !== undefined) {
       where.push("seq < ?");

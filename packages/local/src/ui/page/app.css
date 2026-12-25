@@ -2487,7 +2487,7 @@ body.has-depth-layer main {
 .skydive-pill {
   position: absolute;
   left: 50%;
-  bottom: 44px;
+  bottom: 48px;
   transform: translateX(-50%);
   z-index: 12;
   display: inline-flex;
@@ -2547,7 +2547,7 @@ button.skydive-pill:not(:disabled):active {
 .canvas-left-dock {
   position: absolute;
   left: 14px;
-  bottom: 44px;
+  bottom: 48px;
   z-index: 14;
   display: inline-flex;
   align-items: flex-end;
@@ -2620,7 +2620,7 @@ button.skydive-pill:not(:disabled):active {
 .canvas-minimap {
   position: absolute;
   right: 14px;
-  bottom: 84px;
+  bottom: 88px;
   z-index: 12;
   width: 158px;
   height: 94px;
@@ -2655,7 +2655,7 @@ button.skydive-pill:not(:disabled):active {
 .zoom-hud {
   position: absolute;
   right: 14px;
-  bottom: 44px;
+  bottom: 48px;
   z-index: 12;
   display: inline-flex;
   align-items: center;
@@ -3417,6 +3417,17 @@ button.skydive-pill:not(:disabled):active {
 .t-ctx-fill.is-crit,
 .t-ctx-fill.is-critical {
   fill: var(--bad);
+}
+.t-lost circle {
+  fill: #d92d20;
+  stroke: #fff;
+  stroke-width: 1.5;
+}
+.t-lost-n {
+  fill: #fff;
+  font-size: 8.5px;
+  font-weight: 700;
+  text-anchor: middle;
 }
 .t-ctx-health-dot.is-warm {
   fill: var(--gold);
@@ -4516,6 +4527,24 @@ button.skydive-pill:not(:disabled):active {
 }
 .canvas-stage.has-attn-lane .skydive-pill {
   left: calc(50% + var(--attn-lane-w, 252px) / 2);
+}
+.canvas-stage:has(> #account-rail[hidden]) .canvas-left-dock,
+.canvas-stage:has(> #account-rail[hidden]) .skydive-pill,
+.canvas-stage:has(> #account-rail[hidden]) .zoom-hud {
+  bottom: 14px;
+}
+.canvas-stage:has(> #account-rail[hidden]) .canvas-minimap {
+  bottom: 54px;
+}
+@media (max-width: 980px) {
+  .canvas-stage.has-attn-lane .skydive-pill .sk-kbd {
+    display: none;
+  }
+  .canvas-stage.has-attn-lane .skydive-pill .sk-label {
+    max-width: 124px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
 }
 .t-ghost-slot {
   cursor: pointer;
@@ -12364,22 +12393,61 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
   }
 }
 
-/* Below the floating header, whose height every view leaves free at its own top: taken back. */
-.wakes-note {
+/* What concerns the person whatever they look at. Below the floating header, whose height every
+   view leaves free at its own top: taken back. */
+.top-notes {
   position: relative;
   z-index: 5;
   flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 14px;
+}
+.top-notes:has(> :not([hidden])) {
   margin: 60px 14px -52px;
+}
+.top-note-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 30vh;
+  overflow-y: auto;
+}
+.top-note {
   padding: 8px 14px;
   border-radius: var(--r-md);
-  background: rgba(255, 250, 234, 0.92);
-  box-shadow: inset 0 0 0 1px rgba(229, 161, 25, 0.28);
-  color: var(--gold-ink);
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow: inset 0 0 0 1px var(--hair);
+  color: var(--ink-2);
   font-size: 12px;
   line-height: 1.55;
 }
-.wakes-note p {
+.top-note.is-warn {
+  background: rgba(255, 250, 234, 0.92);
+  box-shadow: inset 0 0 0 1px rgba(229, 161, 25, 0.28);
+  color: var(--gold-ink);
+}
+.top-note p {
   margin: 0;
+}
+.top-note summary {
+  cursor: pointer;
+}
+.top-note > .top-note {
+  margin-top: 6px;
+}
+.lost-list {
+  margin: 0 0 6px;
+  padding-left: 16px;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.top-note code {
+  user-select: all;
+}
+.top-note .btn-subtle {
+  margin-left: 8px;
 }
 .live-nudge-bar {
   position: fixed;
@@ -13649,47 +13717,98 @@ html[data-batolin-surface="overlay"] .undo-toast {
   padding: 8px 11px 10px;
 }
 
-@media (max-width: 560px) {
+/*
+ * The page's head in a narrow window: every button in reach and nothing over anything else. One
+ * row as long as it fits, without the name and the line's badges, then the views as icons (their
+ * words stay for a screen reader); below that two rows, and all that is under it moved down by the
+ * second one's height, for every view leaves only the first one free at its top.
+ */
+.conn {
+  flex: none;
+  white-space: nowrap;
+}
+@media (max-width: 1100px) {
   .top {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    height: auto;
-    gap: 6px;
-    padding: 8px 10px 6px;
+    grid-template-columns: minmax(0, 1fr) auto auto;
   }
-  .top-left-group {
-    flex: 1 1 auto;
-    min-width: 0;
-  }
-  .top-left {
-    max-width: 100%;
-    overflow: hidden;
-  }
+  .brand h1,
   .top-sep {
     display: none;
   }
-  .line-picker-btn {
-    max-width: 120px;
+}
+@media (max-width: 1040px) {
+  .line-badges {
+    display: none;
+  }
+}
+@media (max-width: 920px) {
+  .views .nav-ic + span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+@media (max-width: 800px) {
+  .top {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    height: auto;
+    gap: 6px;
+    padding: 8px 10px 0;
+  }
+  /* The first row for it and the views, however narrow: the others go below. */
+  .top-left-group {
+    flex: 1 1 calc(100% - 118px);
   }
   .top-right {
-    flex: 0 0 auto;
+    flex: 0 1 auto;
+    order: 3;
     max-width: 100%;
+    margin-left: auto;
     overflow-x: auto;
     scrollbar-width: none;
   }
-  .views {
-    order: 3;
-    width: 100%;
-    justify-content: center;
+  main {
+    padding-top: 40px;
   }
-  .views button {
-    flex: 1 1 0;
-    justify-content: center;
+  .top ~ .bg-popover,
+  .top ~ .history-popover {
+    top: 96px;
   }
+  .top ~ .notify-popover {
+    top: 92px;
+  }
+  .top ~ .live-nudge-bar {
+    top: 94px;
+  }
+  .top ~ .toast-receipt {
+    top: 98px;
+  }
+  .top ~ .history-popover {
+    max-height: min(520px, calc(100vh - 124px));
+  }
+}
+@media (max-width: 560px) {
+  /* Not connected: its word is longer, and the first thing to know. */
+  .conn:not(.on) {
+    order: -1;
+  }
+}
+@media (max-width: 500px) {
+  /* While it is connected its dot says it, the word stays for a screen reader; not connected, the
+     word is there for everybody: that is when it is looked at. */
+  .conn.on {
+    gap: 0;
+    font-size: 0;
+  }
+}
+
+@media (max-width: 560px) {
   .room.dev {
-    padding: 104px 10px 18px;
+    padding: 62px 10px 18px;
     grid-template-columns: minmax(0, 1fr);
   }
   .room.dev > *,
@@ -13710,9 +13829,6 @@ html[data-batolin-surface="overlay"] .undo-toast {
   .acct-dir {
     min-width: 0;
     overflow-wrap: anywhere;
-  }
-  .collab {
-    padding-top: 104px;
   }
 }
 
