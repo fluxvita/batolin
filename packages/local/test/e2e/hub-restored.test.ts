@@ -223,6 +223,9 @@ describe("a hub made again from its backup, every part a process of its own", {
         assert.equal(typeof revokedAt, "string", "bob's device cannot connect");
         assert.match(r.all, running ? /Yet to come: laptop\./ : /Yet to come: .*laptop/);
         assert.match(r.all, /connected to the other hub does not[^\n]* marked to join again/);
+        // Said before it is done, and at the end again: only its person can stop the one on box.
+        const toStop = r.all.match(/the hub on \S+ itself is yours to stop/g) ?? [];
+        assert.equal(toStop.length, running ? 0 : 2, r.all);
         await connected(all, spare);
         const listed = await spare.json<{ name: string; self: boolean; revoked: boolean }[]>([
           "device",
@@ -245,6 +248,19 @@ describe("a hub made again from its backup, every part a process of its own", {
       await rejoined(all, spare, laptop, `${LAN}:${next}`);
       assert.equal(hubOf(laptop), `https://${LAN}:${next}`);
       await onTeam(all, laptop);
+      if (!running) {
+        await all.step(
+          "box, as it was told: its hub stopped, joined; the old one does not start",
+          async () => {
+            await box.ok(["hub", "stop"]);
+            await rejoined(all, spare, box, `${LAN}:${next}`);
+            await onTeam(all, box);
+            assert.notEqual((await box.cli(["hub", "start", "--allow-idle-sleep"])).code, 0);
+            assert.equal((await box.json<{ running: boolean }>(["hub", "status"])).running, false);
+            assert.equal(hubOf(box), `https://${LAN}:${next}`);
+          },
+        );
+      }
       all.done();
     });
   }

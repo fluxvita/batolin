@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { CloudFile } from "../../src/cloud/cloud-file.ts";
 import { type Answer, type Device, type Devices, PASS } from "./devices.ts";
 
 // The steps the tests of several devices share (devices.ts), each as a person takes it: the hub
@@ -92,13 +95,13 @@ export const USER_CODE = /[ :]([0-9A-Z]{4}-[0-9A-Z]{4})\n/;
 export const CHECK_CODE = /[ :]([0-9A-Z]{5}-[0-9A-Z]{5})\n/;
 
 /** The join of `d` approved on `on`, the check code compared with the one `d` shows. */
-const approved = (on: Device, d: Device, userCode: string, shown: string) =>
+const approved = (on: Device, name: string, userCode: string, shown: string) =>
   on.ok(["device", "approve", userCode], {
     answers: [
       {
         when: /Is "(.+)" at hand, and does it show the check code (\S+)\?[^◇]*$/,
         type: (m) => {
-          assert.deepEqual([m[1], m[2]], [d.name, shown], `as ${d.name} shows it`);
+          assert.deepEqual([m[1], m[2]], [name, shown], `as ${name} shows it`);
           return "y";
         },
       },
@@ -106,9 +109,9 @@ const approved = (on: Device, d: Device, userCode: string, shown: string) =>
     ],
   });
 
-const onceShown = (on: Device, d: Device) => (text: string) => {
+const onceShown = (on: Device, name: string) => (text: string) => {
   const [user, check] = [USER_CODE.exec(text)?.[1], CHECK_CODE.exec(text)?.[1]];
-  return user === undefined || check === undefined ? null : approved(on, d, user, check);
+  return user === undefined || check === undefined ? null : approved(on, name, user, check);
 };
 
 /**
@@ -117,9 +120,12 @@ const onceShown = (on: Device, d: Device) => (text: string) => {
  */
 export function rejoined(all: Devices, on: Device, d: Device, address: string): Promise<void> {
   return all.step(`${d.name} rejoins at ${address}, ${on.name} approves`, async () => {
+    // As the hub has it: a hub's own computer is in it by the computer's name.
+    const name = (JSON.parse(readFileSync(join(d.home, "cloud.json"), "utf8")) as CloudFile)
+      .device_name;
     await d.ok(["device", "join", "--lan", address, "--rejoin"], {
       answers: [{ when: /Your batolin passphrase on this computer: $/, type: PASS }],
-      onOutput: onceShown(on, d),
+      onOutput: onceShown(on, name),
     });
     await connected(all, d);
   });
@@ -154,7 +160,7 @@ export function joined(
             },
           },
         ],
-        onOutput: onceShown(box, laptop),
+        onOutput: onceShown(box, laptop.name),
       },
     );
     assert.match(ran.stdout, /joined the LAN hub .* connected/);

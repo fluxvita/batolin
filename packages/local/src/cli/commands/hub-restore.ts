@@ -20,6 +20,7 @@ import { fingerprintOf } from "../../hub/lan/certificate.ts";
 import { type HubStatus, hubStatus, spawnHub } from "../../hub/lan/control.ts";
 import { isSetAside } from "../../hub/lan/hand-back.ts";
 import type { Listen } from "../../hub/lan/hub-data.ts";
+import { keepsRemovedLinesOut, parseHubSchema } from "../../hub/lan/hub-schema.ts";
 import { certificateCode } from "../../hub/lan/join-check-code.ts";
 import { discover } from "../../hub/lan/mdns/service.ts";
 import { madeFrom, movedAddressProblem } from "../../hub/lan/moved.ts";
@@ -233,6 +234,7 @@ async function restore(ctx: CommandContext, a: Asked): Promise<number> {
               : []),
             `One that does not: batolin device rejoin <device> here, then batolin device join --lan ${address.includes(":") ? `[${address}]` : address}:${file.port} --rejoin, on it.`,
           ]),
+      ...(taken && old?.lost === false ? [`Not yet done here: ${stopTheirOwn(old)}`] : []),
       "Backups made before are of no use any more. Make a new one now: batolin hub backup <file>",
     ].join("\n"),
   );
@@ -320,8 +322,8 @@ interface Registered {
   /** Whether it is one of the administrator's. */
   admins: boolean;
   last_seen: number | null;
-  /** The batolin it last said it had. */
-  version: string | null;
+  /** Its batolin stays out of the lines removed on it (keepsRemovedLinesOut). */
+  keepsOut: boolean;
 }
 
 function devicesOf(backup: Backup): Registered[] {
@@ -330,20 +332,22 @@ function devicesOf(backup: Backup): Registered[] {
     db.deserialize(backup.control);
     const rows = db
       .prepare(
-        `SELECT d.id, d.user, d.name, d.revoked_at, d.last_seen, s.version, a.name AS account,
+        `SELECT d.id, d.user, d.name, d.revoked_at, d.last_seen, s.hub_schema, a.name AS account,
            d.user = (SELECT value FROM meta WHERE key = 'lan_admin') AS admins
          FROM devices d LEFT JOIN lan_device_schemas s ON s.device = d.id
            LEFT JOIN lan_accounts a ON a.user_id = d.user
          ORDER BY d.name, d.id`,
       )
-      .all() as unknown as (Omit<Registered, "revoked" | "admins"> & {
+      .all() as unknown as (Omit<Registered, "revoked" | "admins" | "keepsOut"> & {
+      hub_schema: string | null;
       revoked_at: string | null;
       admins: number;
     })[];
-    return rows.map(({ revoked_at, admins, ...d }) => ({
+    return rows.map(({ revoked_at, admins, hub_schema: said, ...d }) => ({
       ...d,
       revoked: revoked_at !== null,
       admins: admins === 1,
+      keepsOut: keepsRemovedLinesOut(said === null ? null : parseHubSchema(JSON.parse(said))),
     }));
   } finally {
     db.close();
@@ -443,9 +447,6 @@ async function removedSince(
   return accounts.filter((_, i) => at.includes(i));
 }
 
-/** Before 0.4.0 a device takes part again in a line it had removed (decision 0052, section 4). */
-const tooOld = (version: string | null) => version === null || /^0\.[0-3]\./.test(version);
-
 function summary(backup: Backup, devices: Registered[], me: string): string[] {
   const db = new DatabaseSync(":memory:");
   let admin: string;
@@ -463,7 +464,7 @@ function summary(backup: Backup, devices: Registered[], me: string): string[] {
     db.close();
   }
   const there = devices.filter((d) => !d.revoked);
-  const old = there.filter((d) => d.id !== me && tooOld(d.version)).map((d) => visible(d.name));
+  const old = there.filter((d) => d.id !== me && !d.keepsOut).map((d) => visible(d.name));
   const n = (count: number, what: string) => `${count} ${what}${count === 1 ? "" : "s"}`;
   return [
     `The backup is of network ${backup.hub.network_id}, made at ${backup.at.toISOString()} by batolin ${visible(backup.batolin)}: administrator ${visible(admin)}, ${n(there.length, "device")}, ${n(lines, "line")}.`,
@@ -477,7 +478,7 @@ function summary(backup: Backup, devices: Registered[], me: string): string[] {
     ...(old.length === 0
       ? []
       : [
-          `With a batolin before 0.4.0, or not known which: ${old.join(", ")}. A line removed since the backup comes back on them: upgrade them first, or remove the line again afterwards.`,
+          `With an older batolin than a restore needs when the backup was made, or not known which: ${old.join(", ")}. A line removed since the backup comes back on them: upgrade them first, if they are not yet, or remove the line again afterwards.`,
         ]),
   ];
 }
@@ -617,6 +618,7 @@ async function outOfTheirHands(
             `- the device of the computer it was on (${visible(old.name)}) is revoked, before yours starts`,
           ]
         : []),
+      ...(old?.lost === false ? [`- ${stopTheirOwn(old)}`] : []),
       "If it is still yours, do not restore: hand it over (batolin hub handover), or renew its certificate (batolin hub rekey).",
       "",
     ].join("\n"),
@@ -626,6 +628,10 @@ async function outOfTheirHands(
     "Is it, or its key, in somebody else's hands (stolen, or opened from this backup)?";
   if (!(await hubRestoreHooks.yes(ctx, question))) throw no;
 }
+
+/** The hub on a computer its person still has: they alone can stop it, whoever else has its key. */
+const stopTheirOwn = (old: OldComputer) =>
+  `the hub on ${visible(old.name)} itself is yours to stop, or it runs again once that computer is on: batolin hub stop, on it. Then have it join yours, as any other`;
 
 /** The computer the hub was on, when it is another than this one, its device in the backup. */
 interface OldComputer {
@@ -638,7 +644,7 @@ interface OldComputer {
 /**
  * What became of the computer the hub was on, asked before anything else about the old hub: its
  * answer says already in whose hands that is. Null when there is no other computer to ask about, or
- * its device is to be revoked by --revoke anyway.
+ * its device is to be revoked by --revoke, with nothing said of the computer.
  */
 async function oldComputer(
   ctx: CommandContext,
@@ -649,10 +655,11 @@ async function oldComputer(
 ): Promise<OldComputer | null> {
   const d = devices.find((x) => x.id === backup.own && !x.revoked && x.id !== me);
   const named = (values["revoke"] as string[] | undefined) ?? [];
-  if (d === undefined || named.includes(d.id) || named.includes(d.name)) return null;
+  if (d === undefined) return null;
   const { id, name } = d;
   const said = values["old-computer"];
   if (said !== undefined) return { id, name, lost: said === "lost" };
+  if (named.includes(id) || named.includes(name)) return null;
   if (!hubRestoreHooks.interactive(ctx)) {
     throw new UsageError(
       `not in a terminal: say what became of the computer the hub was on (${visible(name)}), with --old-computer lost or --old-computer kept`,

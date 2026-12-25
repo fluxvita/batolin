@@ -16,6 +16,7 @@ import { readHub } from "../../src/hub/lan/hub-data.ts";
 import { certificateCode } from "../../src/hub/lan/join-check-code.ts";
 import { readKeptMoved } from "../../src/hub/lan/kept-moved.ts";
 import { installRestored, restoreHub } from "../../src/hub/lan/restore.ts";
+import { CONTROL_MIGRATIONS, VERSIONS_FLOOR } from "../../src/hub/storage.ts";
 import { readAll, Sandbox, writeFileSync } from "../helpers.ts";
 import { TEST_COMMANDS } from "../test-commands.ts";
 import { confirmJwk } from "./confirm-jwk.ts";
@@ -251,13 +252,21 @@ describe("batolin hub restore, before anything is changed", () => {
       const kept = await p.run(args);
       assert.match(kept.err, /still there.* While it runs:/);
       assert.doesNotMatch(kept.err, revoked);
+      assert.match(kept.err, /the hub on box itself is yours to stop[^\n]*batolin hub stop, on it/);
       const first = args.length === 0 ? ["lost or stolen"] : [];
       assert.deepEqual(topics(), [...first, "in somebody else"]);
     }
     p.asked.length = 0;
     p.terminal({ "lost or stolen": true });
-    assert.match((await p.run()).err, revoked);
+    const lost = (await p.run()).err;
+    assert.match(lost, revoked);
+    assert.doesNotMatch(lost, /yours to stop/);
     assert.deepEqual(topics(), ["lost or stolen"]);
+    // Named by --revoke too: what was said of the computer holds all the same.
+    p.terminal({});
+    p.asked.length = 0;
+    assert.match((await p.run(["--revoke", "box", "--old-computer", "lost"])).err, revoked);
+    assert.deepEqual(topics(), []);
   });
 
   // Fails if a person who restores on the very computer the hub was on cannot say that somebody
@@ -369,25 +378,31 @@ describe("batolin hub restore, before anything is changed", () => {
     }
   });
 
+  // Fails if a device is judged by its version, whose number moves with the plans for a release: by
+  // the storage step it reports only. One that has not that step, or did not say, is named.
   it("names a device with a batolin that takes part again in a line removed", async (t) => {
+    const step = CONTROL_MIGRATIONS.indexOf(VERSIONS_FLOOR);
+    assert.ok(step > 0);
+    const schema = (core: number) => JSON.stringify({ core, lan: 1, relay: 1 });
     const p = place(t, (db) => {
-      for (const [id, name, version] of [
-        ["B".repeat(43), "old", "0.3.1"],
-        ["C".repeat(43), "new", "0.4.0"],
+      for (const [id, name, version, said] of [
+        ["B".repeat(43), "old", "9.9.9", schema(step)],
+        ["C".repeat(43), "new", "0.0.1", schema(step + 1)],
+        ["D".repeat(43), "silent", "9.9.9", null],
       ] as const) {
         device(db, id, admin(db));
         db.prepare("UPDATE devices SET name = ? WHERE id = ?").run(name, id);
-        const cols = (
-          db.prepare("PRAGMA table_info(lan_device_schemas)").all() as { name: string }[]
-        ).map((c) => c.name);
         db.prepare(
-          `INSERT INTO lan_device_schemas (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`,
-        ).run(...cols.map((c) => (c === "device" ? id : c === "version" ? version : 1)));
+          "INSERT INTO lan_device_schemas (device, version, hub_schema, seen) VALUES (?, ?, ?, 1)",
+        ).run(id, version, said);
       }
     });
     const { err } = await p.run();
-    const said = /With a batolin before 0\.4\.0, or not known which: ([^.]*)\./.exec(err)?.[1];
-    assert.ok(said?.split(", ").includes("old"), err);
+    const said =
+      /With an older batolin than a restore needs when the backup was made, or not known which: ([^.]*)\./.exec(
+        err,
+      )?.[1];
+    for (const d of ["old", "silent"]) assert.ok(said?.split(", ").includes(d), err);
     assert.ok(!said?.split(", ").includes("new"), err);
   });
 });
