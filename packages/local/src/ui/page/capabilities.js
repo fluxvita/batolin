@@ -2,6 +2,8 @@
 // Capabilities are determined strictly from `ui.info` (`api`, `version`, `presence`) and real
 // request error codes — never from `local.status` fields or version-string heuristics.
 
+import { quoted } from "./text.js";
+
 /** Honest message shown wherever sending a message to a seat is not supported by the local process. */
 export const SENDING_UNAVAILABLE_MESSAGE =
   "Sending messages from this page is not available on this local process yet. Click Enter to continue in the host terminal.";
@@ -18,37 +20,13 @@ export const CANNOT_ANSWER_WARNING =
 export const PERMISSION_WAIT_NOTE =
   "This does not answer the question it is waiting for: enter the session for that.";
 
-const UNSEEN_RE =
-  /[\p{Cc}\p{Zl}\p{Zp}\u{FFF9}-\u{FFFB}\u115F\u1160\u3164\uFFA0]|[[\p{Cf}&&\p{Default_Ignorable_Code_Point}]--[\u200C\u200D]]/gv;
-const UNSEEN_TOO_RE = /[\p{Default_Ignorable_Code_Point}--[\u200C\u200D\uFE0E\uFE0F]]/gv;
-const MARKS_RE = /[\p{Quotation_Mark}\u2033\u2036\u02ba\u02dd\u02ee\u05f4\u3003\\]/gu;
-const SINGLE_RE = /['\u2018\u2019\u201a\u201b\u2039\u203a\uff07]/;
-const PAIR_RE = /(?<=['\u2018\u2019\u201a\u201b\uff07])['\u2018\u2019\u201a\u201b\uff07]/gu;
-const BLANKS_RE = /(?<=[\p{Zs}\u2800])[\p{Zs}\u2800]/gu;
-
-/**
- * Quotes an external name (person, device, session, account) identically to `src/names.ts` `quoted`.
- * @param {unknown} name
- * @returns {string}
- */
-export function quoteExternalName(name) {
-  const inside = String(name)
-    .replace(UNSEEN_RE, "?")
-    .replace(UNSEEN_TOO_RE, "?")
-    .replace(MARKS_RE, (c) => (SINGLE_RE.test(c) ? c : `\\${c}`))
-    .replace(PAIR_RE, (c) => `\\${c}`)
-    .replace(BLANKS_RE, "\u2423");
-  return `"${inside}"`;
-}
-
 /**
  * Formats the notice shown when opening another user's seat on a shared line.
  * @param {unknown} owner
  * @returns {string}
  */
 export function formatForeignSeatNote(owner) {
-  const name =
-    typeof owner === "string" && owner !== "" ? quoteExternalName(owner) : "another user";
+  const name = typeof owner === "string" && owner !== "" ? quoted(owner) : "another user";
   return `This is ${name}'s seat. You can write only to your own.`;
 }
 
@@ -145,7 +123,7 @@ export function formatRejectedReason(reason, opts = {}) {
   const clean = reason.trim();
   const deviceLabel =
     typeof opts.deviceName === "string" && opts.deviceName.trim() !== ""
-      ? quoteExternalName(opts.deviceName.trim())
+      ? quoted(opts.deviceName.trim())
       : "the remote computer";
   if (/unsupported_target/i.test(clean)) {
     return `The batolin on ${deviceLabel} does not accept messages from a person yet; upgrade it there.`;

@@ -40,6 +40,31 @@ export function visible(s, options = {}) {
 }
 
 /**
+ * Unseen characters replaced with "?" in quoted external names (matches `src/names.ts`, without
+ * the regex `v` flag so older browsers can still parse this module; aligned with #698).
+ */
+const UNSEEN =
+  /(?!\u200c|\u200d|\ufe0e|\ufe0f)[\p{Cc}\p{Zl}\p{Zp}\ufff9-\ufffb\p{Default_Ignorable_Code_Point}]/gu;
+const MARKS = /[\p{Quotation_Mark}\u2033\u2036\u02ba\u02dd\u02ee\u05f4\u3003\\]/gu;
+const SINGLE = /['\u2018\u2019\u201a\u201b\u2039\u203a\uff07]/;
+const PAIR = /(?<=['\u2018\u2019\u201a\u201b\uff07])['\u2018\u2019\u201a\u201b\uff07]/gu;
+const BLANKS = /(?<=[\p{Zs}\u2800])[\p{Zs}\u2800]/gu;
+
+/**
+ * Quotes a name chosen outside batolin (device, session, account, seat) identically to `src/names.ts`.
+ * @param {unknown} name
+ * @returns {string}
+ */
+export function quoted(name) {
+  const inside = String(name)
+    .replace(UNSEEN, "?")
+    .replace(MARKS, (c) => (SINGLE.test(c) ? c : `\\${c}`))
+    .replace(PAIR, (c) => `\\${c}`)
+    .replace(BLANKS, "\u2423");
+  return `"${inside}"`;
+}
+
+/**
  * A new element with `text` as its only content, made visible.
  * @param {Document} doc
  * @param {string} tag

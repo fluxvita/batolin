@@ -41,7 +41,6 @@ import {
   parseCannotAnswer,
   parseSeatEnterResult,
   parseUiInfo,
-  quoteExternalName,
   SENDING_UNAVAILABLE_MESSAGE,
 } from "../src/ui/page/capabilities.js";
 import { renderRelations } from "../src/ui/page/collab.js";
@@ -71,7 +70,12 @@ import { pruneOverlayDedupeKeys } from "../src/ui/page/overlay.js";
 import { renderTerritoryCanvas } from "../src/ui/page/overview.js";
 import { createPopoversController } from "../src/ui/page/popovers.js";
 import { createSeatDrawerController } from "../src/ui/page/seat-drawer.js";
-import { formatDurationShort, renderPlainText, visible } from "../src/ui/page/text.js";
+import {
+  formatDurationShort,
+  quoted as pageQuoted,
+  renderPlainText,
+  visible,
+} from "../src/ui/page/text.js";
 import {
   formatQuotaObservedAt,
   normalizeDecisionInbox,
@@ -6179,7 +6183,11 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.equal(parseCannotAnswer({ rules: {} }), null);
 
       for (const s of ['bob"evil', "alice\u2019s", "a   b\u202eREV", "two''singles"]) {
-        assert.equal(quoteExternalName(s), quoted(s));
+        assert.equal(pageQuoted(s), quoted(s));
+      }
+      for (const f of EXPECTED_PAGE_SCRIPTS) {
+        const src = readFileSync(new URL(f, PAGE), "utf8");
+        assert.equal(/\/[gimsuy]*v\b/.test(src), false, `${f} must not use regex v flag`);
       }
       const foreign = formatForeignSeatNote('bob"evil');
       assert.equal(
