@@ -827,10 +827,13 @@ const HUBS = `
   INSERT INTO of_hub_holds SELECT '', line, prefix FROM cloud_holds;
   DROP TABLE cloud_holds;
   ALTER TABLE of_hub_holds RENAME TO cloud_holds;
+  -- seq: the order they were left in, for which hub a line was last on.
   CREATE TABLE of_hub_former (
-    hub TEXT NOT NULL, line TEXT NOT NULL, version TEXT, PRIMARY KEY (hub, line)
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    hub TEXT NOT NULL, line TEXT NOT NULL, version TEXT, UNIQUE (hub, line)
   ) STRICT;
-  INSERT INTO of_hub_former SELECT '', line, version FROM former_lines;
+  INSERT INTO of_hub_former (hub, line, version)
+    SELECT '', line, version FROM former_lines ORDER BY rowid;
   DROP TABLE former_lines;
   ALTER TABLE of_hub_former RENAME TO former_lines;
   -- Whose the cache is, one row for each: before, one row in all.
