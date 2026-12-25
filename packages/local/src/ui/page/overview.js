@@ -915,6 +915,7 @@ export function renderTerritoryCanvas(ctx) {
         const t2 = svgEl(doc, "text", { x: ex + 170, y: ey + 109, "text-anchor": "middle" });
         t2.textContent = "Import seats";
         b2.append(t2);
+        b2.addEventListener("pointerdown", (ev) => ev.stopPropagation());
         b2.addEventListener("click", (ev) => {
           ev.stopPropagation();
           ctx.onImportSeats?.();

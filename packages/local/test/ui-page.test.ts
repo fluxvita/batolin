@@ -31,6 +31,7 @@ import {
 import { renderRelations } from "../src/ui/page/collab.js";
 import { renderConstellationCosmos } from "../src/ui/page/constellation.js";
 import { normalizeTranscript, resumeTranscript } from "../src/ui/page/graph.js";
+import { hostIconName } from "../src/ui/page/icons.js";
 import {
   claimPendingJoin,
   createInboxSheetController,
@@ -7478,5 +7479,148 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         dom.restore();
       }
     });
+  });
+
+  it("keeps skydive-pill centered on active press, skips canvas capture on empty-line CTAs, avoids claude icon fallback for unknown hosts, and tracks spine labels on resource drags", () => {
+    // 1. Centered skydive-pill keeps translateX(-50%) on active press and exposes a focus-visible ring.
+    const appCss = readFileSync(new URL("../src/ui/page/app.css", import.meta.url), "utf8");
+    assert.equal(
+      /button:not\(:disabled\):active\s*\{\s*transform:/.test(appCss),
+      false,
+      "global button:active must not overwrite transform: translateX(-50%) on centered pills",
+    );
+    assert.match(appCss, /:where\(button:not\(:disabled\)\):active\s*\{\s*scale:\s*0\.965;/);
+    assert.match(
+      appCss,
+      /button\.skydive-pill:not\(:disabled\):active\s*\{[^}]*translateX\(-50%\)\s*scale\(0\.965\)[^}]*scale:\s*1;/,
+    );
+    assert.match(appCss, /\.skydive-pill:focus-visible\s*\{/);
+
+    // 2. Empty-line CTA buttons are skipped in all three skipCanvasDragSel branches and stop pointerdown.
+    const cameraJs = readFileSync(
+      new URL("../src/ui/page/canvas-camera.js", import.meta.url),
+      "utf8",
+    );
+    const skipMatches = cameraJs.match(/\.t-sel-cta,\s*\.t-empty-btn/g) ?? [];
+    assert.equal(
+      skipMatches.length,
+      3,
+      "all three skipCanvasDragSel branches in canvas-camera.js must skip .t-empty-btn",
+    );
+    const overviewJs = readFileSync(new URL("../src/ui/page/overview.js", import.meta.url), "utf8");
+    assert.match(
+      overviewJs,
+      /b2\.addEventListener\("pointerdown",\s*\(ev\)\s*=>\s*ev\.stopPropagation\(\)\)/,
+    );
+
+    // 3. Unknown or unreported hosts fall back to neutral "server" rather than "claude".
+    assert.equal(hostIconName(null), "server");
+    assert.equal(hostIconName(""), "server");
+    assert.equal(hostIconName("opencode"), "server");
+    assert.equal(hostIconName("custom-host"), "server");
+    assert.equal(hostIconName("claude-code"), "claude");
+    assert.equal(hostIconName("anthropic"), "claude");
+    assert.equal(hostIconName("codex"), "codex");
+    assert.equal(hostIconName("antigravity"), "antigravity");
+    assert.equal(hostIconName("dsh"), "dsh");
+
+    // 4. Spine section label follows dragged device cards live.
+    const dom = installFakeDom(["cosmos-viewport", "cosmos-stage", "cosmos-tooltip"]);
+    try {
+      const vp = dom.el("cosmos-viewport") as unknown as Record<string, unknown>;
+      const stage = dom.el("cosmos-stage");
+      const tip = dom.el("cosmos-tooltip") as unknown as Record<string, unknown>;
+      vp["clientWidth"] = 1200;
+      vp["clientHeight"] = 620;
+      vp["getBoundingClientRect"] = () => ({ left: 0, top: 0, width: 1200, height: 620 });
+      tip["style"] = {};
+      tip["offsetWidth"] = 200;
+      tip["offsetHeight"] = 48;
+
+      renderConstellationCosmos({
+        doc: (globalThis as Record<string, unknown>)["document"] as never,
+        viewportEl: vp as never,
+        stageEl: stage as never,
+        tooltipEl: tip as never,
+        currentLine: "alpha",
+        islands: [
+          {
+            line: "alpha",
+            mode: "star",
+            team: false,
+            hubName: "hub",
+            seats: [{ seat: "hub", state: "idle" }],
+            blockedCount: 0,
+            workingCount: 0,
+            waitCount: 0,
+            doneTasks: 0,
+            totalTasks: 0,
+          },
+        ],
+        resources: {
+          devices: [
+            {
+              id: "dev:mac",
+              kind: "device",
+              label: "mac-studio",
+              sub: "LOCAL",
+              level: "ok",
+              local: true,
+              contended: false,
+              totalSeats: 1,
+              lines: [{ line: "alpha", seats: 1, working: 0, blocked: 0 }],
+            },
+          ],
+          quotas: [],
+        },
+        offsets: new Map(),
+        focusKey: null,
+        onFocusChange: () => {},
+        onSelectLine: () => {},
+        onQuickDispatchLine: () => {},
+      });
+
+      const svg = stage.children[0];
+      assert.ok(svg !== undefined && svg.tag === "svg");
+      (svg as unknown as Record<string, unknown>)["getBoundingClientRect"] = () => ({
+        left: 0,
+        top: 0,
+        width: 1200,
+        height: 620,
+      });
+      const resEl = dom.findAll(svg, (n) => n.attrs["data-cosmos-res"] === "dev:mac")[0];
+      const lblEl = dom.findAll(svg, (n) => n.attrs["class"] === "c-spine-lbl")[0];
+      assert.ok(resEl && lblEl);
+      const startLblX = Number(lblEl.attrs["x"]);
+      const startLblY = Number(lblEl.attrs["y"]);
+
+      resEl.listeners["pointerdown"]?.[0]?.({
+        button: 0,
+        pointerId: 1,
+        clientX: 600,
+        clientY: 500,
+        preventDefault: () => {},
+        stopPropagation: () => {},
+      } as never);
+      resEl.listeners["pointermove"]?.[0]?.({
+        pointerId: 1,
+        pointerType: "mouse",
+        buttons: 1,
+        clientX: 720,
+        clientY: 460,
+      } as never);
+      resEl.listeners["pointerup"]?.[0]?.({ pointerId: 1 } as never);
+
+      assert.ok(
+        Number(lblEl.attrs["x"]) > startLblX + 100,
+        `spine label X must follow dragged device card (${startLblX} -> ${lblEl.attrs["x"]})`,
+      );
+      assert.ok(
+        Number(lblEl.attrs["y"]) < startLblY - 20,
+        `spine label Y must follow dragged device card (${startLblY} -> ${lblEl.attrs["y"]})`,
+      );
+    } finally {
+      dom.restore();
+    }
   });
 });
