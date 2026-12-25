@@ -66,6 +66,8 @@ test("agyRuleCheck: a rule that lets batolin's commands through", (t) => {
       f?.message ?? "",
       /To take it out: \/permissions in agy, or delete that entry from this file\./,
     );
+    // Taken out, it is no promise that a person is asked.
+    assert.match(f?.message ?? "", /in its auto mode it may still not ask/);
     assert.doesNotMatch(f?.message ?? "", /git push|secret-model/);
   }
   const both = check(allowed("unsandboxed(batolin)", "command(batolin)"));
