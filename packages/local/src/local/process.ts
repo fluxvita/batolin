@@ -27,6 +27,7 @@ import { CloudNames } from "../cloud/names.ts";
 import { helloNotices, type LineRemovedNotice, makeNoticeKeeper } from "../cloud/notices.ts";
 import { CloudOutbox } from "../cloud/outbox.ts";
 import { partiesFor, partyOfUser, shared } from "../cloud/parties.ts";
+import { theRegistration } from "../cloud/registrations.ts";
 import { RemoteFollows } from "../cloud/remote-follow.ts";
 import { RemoteSeatNotices, remoteCurrent, remoteSeatNames } from "../cloud/remote-notices.ts";
 import { RemoteSeats, StatusReporter } from "../cloud/status-link.ts";
@@ -2670,7 +2671,9 @@ export function localParts(
   // The lines this device is leaving without the hub (0035): left here, told when it can be.
   // Bound to this device (cloud.json's id), known once the link below is made.
   let deviceId: () => string | null = () => null;
-  const leaving = new LeavingLines(paths.home, log, () => deviceId());
+  // The connection is one registration's: its files and the lines left are in its directory (0043).
+  const { dir } = theRegistration(paths.home);
+  const leaving = new LeavingLines(dir, log, () => deviceId());
   const sync = new CloudSync({
     lines: store.cloudLines,
     leaving,
@@ -2845,7 +2848,7 @@ export function localParts(
     changed: () => localChanges.touch(),
   });
   const cloud: CloudLink = new CloudLink({
-    home: paths.home,
+    home: dir,
     version: VERSION,
     log,
     // The cache keeps itself from each connection's hello and events; further handlers

@@ -6,6 +6,7 @@
 import { closeSync, constants, fsyncSync, lstatSync, rmSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { AdvisedError } from "../../client.ts";
+import { usableRegistrations } from "../../cloud/registrations.ts";
 import { readDeviceKey } from "../../device-key.ts";
 import { createOwnFile, openOwnFile, readOwnFile, syncDirectory } from "../../files.ts";
 import {
@@ -17,6 +18,7 @@ import {
   ownPassphraseProblem,
   writtenDown,
 } from "../../hub/lan/backup.ts";
+import { readHubFile } from "../../hub/lan/hub-data.ts";
 import { writeLastBackup } from "../../hub/lan/last-backup.ts";
 import { readLine } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
@@ -119,15 +121,17 @@ async function passphraseOf(
   return { passphrase, made: false };
 }
 
-/** This computer's device id, from its key in `home`; null when it has none. */
-export function ownDevice(home: string): string | null {
-  const key = readDeviceKey(home);
+/** This computer's device id in the hub's own network; null when it is not in it. */
+function ownDevice(home: string, network: string | undefined): string | null {
+  const here = usableRegistrations(home).find((r) => r.file.network_id === network);
+  if (here === undefined) return null;
+  const key = readDeviceKey(here.dir);
   return key.kind === "present" ? key.key.thumbprint : null;
 }
 
 function sealed(dir: string, passphrase: string): string {
   try {
-    return makeBackup(dir, passphrase, ownDevice(dirname(dir)));
+    return makeBackup(dir, passphrase, ownDevice(dirname(dir), readHubFile(dir)?.network_id));
   } catch (err) {
     if (err instanceof BackupError) throw new AdvisedError("not_allowed", err.message, []);
     throw err;

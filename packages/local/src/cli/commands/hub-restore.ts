@@ -9,13 +9,9 @@ import { networkInterfaces } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { AdvisedError, RequestError } from "../../client.ts";
-import {
-  CLOUD_FILE,
-  type CloudFile,
-  readCloudFile,
-  writeCloudFile,
-} from "../../cloud/cloud-file.ts";
+import { CLOUD_FILE, type CloudFile, writeCloudFile } from "../../cloud/cloud-file.ts";
 import { observeHub } from "../../cloud/pinned.ts";
+import { newRegistrationDir, theRegistration } from "../../cloud/registrations.ts";
 import { createConfirmKey, readConfirmKey } from "../../confirm-key.ts";
 import { deviceKey } from "../../device-key.ts";
 import { prepareHome, resolveHome } from "../../home.ts";
@@ -120,9 +116,9 @@ async function restore(ctx: CommandContext, a: Asked): Promise<number> {
   const backup = await opened(ctx, a);
   const here = await hubStatus(dir);
   checkHere(home, dir, here, backup);
-  const cloud = memberOf(home, backup, values["stale"] === true);
+  const { place, cloud } = memberOf(home, backup, values["stale"] === true);
   const devices = devicesOf(backup);
-  const key = deviceKey(home);
+  const key = deviceKey(place);
   const known = devices.find((d) => d.id === key.thumbprint);
   if (known?.revoked === true) {
     throw refused("this computer's device was revoked in the backup, for good", [
@@ -162,7 +158,7 @@ async function restore(ctx: CommandContext, a: Asked): Promise<number> {
   const where = await listenOn(ctx, backup, values["listen"] as string | undefined);
 
   // Its confirm key as it is now: one it had when the backup was made may have been reset since.
-  const own = await confirmKeyHere(ctx, home, values);
+  const own = await confirmKeyHere(ctx, place, values);
   let made: ReturnType<typeof restoreHub>;
   const name = cloud?.device_name ?? machineName();
   try {
@@ -171,11 +167,11 @@ async function restore(ctx: CommandContext, a: Asked): Promise<number> {
       ...{ revoke, removed: [...gone], rejoin: taken },
       now,
       addressCheck: hubRestoreHooks.addressCheck,
-      ...(cloud === null ? {} : { seen: statSync(join(home, CLOUD_FILE)).mtimeMs }),
+      ...(cloud === null ? {} : { seen: statSync(join(place, CLOUD_FILE)).mtimeMs }),
       register: { device: key.thumbprint, name, confirmKey: own.publicKey },
     });
   } catch (err) {
-    if (own.fresh) removeConfirmKey(home);
+    if (own.fresh) removeConfirmKey(place);
     throw err;
   }
   // From here on this again finishes it: what is in hub.restoring/ is made anew, and a hub of the
@@ -183,7 +179,7 @@ async function restore(ctx: CommandContext, a: Asked): Promise<number> {
   const aside = here === null ? null : await putAside(home, dir, here);
   installRestored(home);
   const { file, der } = made;
-  writeCloudFile(home, {
+  writeCloudFile(place, {
     origin: `https://127.0.0.1:${file.port}`,
     device_id: key.thumbprint,
     device_name: name,
@@ -281,10 +277,17 @@ function checkHere(home: string, dir: string, s: HubStatus | null, backup: Backu
   }
 }
 
-/** This computer's registration when it is in the backup's network; null when it is in none. */
-function memberOf(home: string, backup: Backup, stale: boolean): CloudFile | null {
-  const cloud = readCloudFile(home);
-  if (cloud.kind === "absent") return null;
+/**
+ * This computer's registration when it is in the backup's network, and the directory it is in; null
+ * when it is in none, with where a new one goes.
+ */
+function memberOf(
+  home: string,
+  backup: Backup,
+  stale: boolean,
+): { place: string; cloud: CloudFile | null } {
+  const { dir: place, cloud } = theRegistration(home);
+  if (cloud.kind === "absent") return { place: newRegistrationDir(home), cloud: null };
   if (cloud.kind === "unusable") throw refused(`cloud.json cannot be used: ${cloud.reason}`);
   const { file } = cloud;
   if (file.network_id !== backup.hub.network_id) {
@@ -301,7 +304,7 @@ function memberOf(home: string, backup: Backup, stale: boolean): CloudFile | nul
       ],
     );
   }
-  return file;
+  return { place, cloud: file };
 }
 
 interface Registered {
@@ -701,10 +704,10 @@ async function listenOn(
 /** This computer's confirm key's public half: the one it has, or one made now. */
 async function confirmKeyHere(
   ctx: CommandContext,
-  home: string,
+  place: string,
   values: Record<string, unknown>,
 ): Promise<{ publicKey: unknown; fresh: boolean }> {
-  const has = readConfirmKey(home);
+  const has = readConfirmKey(place);
   if (has !== null) return { publicKey: has.public_jwk, fresh: false };
   const passphrase = await hubRestoreHooks.passphrase(ctx, {
     prompt: "New batolin passphrase for this computer",
@@ -712,5 +715,5 @@ async function confirmKeyHere(
     file: values["passphrase-file"] as string | undefined,
   });
   if (passphrase === null) throw new Declined();
-  return { publicKey: createConfirmKey(home, passphrase), fresh: true };
+  return { publicKey: createConfirmKey(place, passphrase), fresh: true };
 }

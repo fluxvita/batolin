@@ -24,9 +24,9 @@ import { join } from "node:path";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { type Check, checkText, countLevels, hasErrors, rulesChecks } from "../../checks.ts";
 import { type Client, RequestError } from "../../client.ts";
-import { readCloudFile } from "../../cloud/cloud-file.ts";
 import { type Upstream, upstreamOf } from "../../cloud/deployment.ts";
 import type { Registering } from "../../cloud/existing.ts";
+import { theRegistration } from "../../cloud/registrations.ts";
 import { existingDataDirId } from "../../data-id.ts";
 import { readOwnFile } from "../../files.ts";
 import { isDisabled, resolveEndpoint, resolveHome } from "../../home.ts";
@@ -943,7 +943,7 @@ export async function doctorReport(
   // 5.11's LAN checks: the look for two hubs advertising this network goes on while the rest
   // are made (2 s of mDNS), for a device on a LAN hub or the hub's machine.
   const lanNetwork = (() => {
-    const c = readCloudFile(home);
+    const c = theRegistration(home).cloud;
     if (c.kind === "present" && c.file.mode === "lan" && c.file.network_id)
       return c.file.network_id;
     return readHub(hubDir(home))?.file.network_id ?? null;

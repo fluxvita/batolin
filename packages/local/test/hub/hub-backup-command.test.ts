@@ -6,10 +6,12 @@ import { it, type TestContext } from "node:test";
 import { EXIT } from "../../src/cli/command.ts";
 import { hubBackupHooks } from "../../src/cli/commands/hub-backup.ts";
 import { main } from "../../src/cli/main.ts";
+import { writeCloudFile } from "../../src/cloud/cloud-file.ts";
 import { deviceKey } from "../../src/device-key.ts";
 import { HOME_ENV } from "../../src/home.ts";
 import { openBackup } from "../../src/hub/lan/backup.ts";
 import { hubDir, initializeHub } from "../../src/hub/lan/control.ts";
+import { readHub } from "../../src/hub/lan/hub-data.ts";
 import { readLastBackup } from "../../src/hub/lan/last-backup.ts";
 import { readAll, Sandbox, writeFileSync } from "../helpers.ts";
 import { TEST_COMMANDS } from "../test-commands.ts";
@@ -64,6 +66,18 @@ it("in a terminal: a passphrase made, shown there once, and on no disk", async (
   hubBackupHooks.interactive = () => true;
   hubBackupHooks.line = typesBack();
   const own = deviceKey(p.home).thumbprint;
+  const hub = readHub(p.dir);
+  assert.ok(hub !== null);
+  writeCloudFile(p.home, {
+    origin: "https://127.0.0.1:7443",
+    device_id: own,
+    device_name: "box",
+    mode: "lan",
+    certificate: hub.der.toString("base64url"),
+    fingerprint: hub.file.certificate.fingerprint,
+    network_id: hub.file.network_id,
+    epoch: hub.file.epoch,
+  });
   const r = await p.run([p.to]);
   assert.equal(r.code, EXIT.ok, r.err);
   const shown = /^ {2}([0-9A-Z-]{31})$/m.exec(r.err)?.[1] ?? "";

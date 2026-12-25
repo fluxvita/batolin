@@ -6,7 +6,7 @@
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { type Client, RequestError } from "../../client.ts";
-import { readCloudFile } from "../../cloud/cloud-file.ts";
+import { theRegistration } from "../../cloud/registrations.ts";
 import { prepareHome, resolveHome } from "../../home.ts";
 import { hubDir } from "../../hub/lan/control.ts";
 import { readHubFile } from "../../hub/lan/hub-data.ts";
@@ -111,7 +111,7 @@ interface Seen {
 
 /** The hub this device pins: its epoch and certificate. */
 function pinned(home: string): { epoch: number; fingerprint: string } | null {
-  const c = readCloudFile(home);
+  const c = theRegistration(home).cloud;
   if (c.kind !== "present") return null;
   return { epoch: c.file.epoch ?? 0, fingerprint: c.file.fingerprint ?? "" };
 }
@@ -121,7 +121,7 @@ function pinned(home: string): { epoch: number; fingerprint: string } | null {
  * computer; this account's elsewhere, which is all the hub tells.
  */
 async function seen(ctx: CommandContext, client: Client, home: string): Promise<Seen[]> {
-  const cloud = readCloudFile(home);
+  const { cloud } = theRegistration(home);
   const dir = hubDir(home);
   if (
     cloud.kind === "present" &&

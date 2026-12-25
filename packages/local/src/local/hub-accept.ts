@@ -36,7 +36,8 @@ import { createServer } from "node:net";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
-import { type CloudFile, readCloudFile, writeCloudFile } from "../cloud/cloud-file.ts";
+import { type CloudFile, writeCloudFile } from "../cloud/cloud-file.ts";
+import { theRegistration } from "../cloud/registrations.ts";
 import type { StreamHandlers } from "../cloud/streams.ts";
 import { prepareHome } from "../home.ts";
 import {
@@ -208,7 +209,7 @@ function comesBack(home: string, dir: string, record: AcceptRecord | null): bool
   if (record !== null && record.stage !== "started") return false;
   const hub = readHub(dir);
   if (hub === null) return false;
-  const cloud = readCloudFile(home);
+  const cloud = theRegistration(home).cloud;
   const network = cloud.kind === "present" ? cloud.file.network_id : undefined;
   if (network !== undefined && hub.file.network_id !== network) {
     throw new ProtocolError(
@@ -372,7 +373,7 @@ export async function acceptHandover(
   port: number,
 ): Promise<{ address: string; fingerprint: string; epoch: number; pid: number }> {
   const log = o.log ?? (() => {});
-  const cloud = readCloudFile(o.home);
+  const cloud = theRegistration(o.home).cloud;
   if (cloud.kind !== "present" || cloud.file.mode !== "lan") {
     throw new ProtocolError("not_found", "this device has not joined a LAN hub");
   }
@@ -634,7 +635,7 @@ async function commit(o: AcceptOptions, dir: string, r: AcceptRecord): Promise<A
 
 /** A hub.moved for this hand-over, checked and recorded (`committed`); throws if not ours. */
 function committed(o: AcceptOptions, dir: string, r: AcceptRecord, moved: unknown): AcceptRecord {
-  const network = readCloudFile(o.home);
+  const network = theRegistration(o.home).cloud;
   const networkId = network.kind === "present" ? (network.file.network_id as string) : "";
   const now = Math.floor((o.now ?? Date.now)() / 1000);
   const c = checkMoved(
@@ -724,7 +725,7 @@ async function finish(
     // The network is here all the same: gone on with when the local process next starts.
     log(`hub: the hub handed over from here is not removed yet: ${String(err)}`);
   }
-  const cloud = readCloudFile(o.home);
+  const { dir: place, cloud } = theRegistration(o.home);
   if (cloud.kind !== "present") throw failed("cloud.json is gone");
   const stores = openLanStores(dir);
   try {
@@ -766,7 +767,7 @@ async function finish(
     if (late === null) throw failed(`the new hub did not start: ${started.reason}`);
     started = { ok: true, pid: atEpoch(late) };
   }
-  writeCloudFile(o.home, {
+  writeCloudFile(place, {
     ...cloud.file,
     origin: `https://127.0.0.1:${r.port}`,
     certificate: content.certificate,
@@ -814,7 +815,7 @@ function sameHubSchema(home: string, hub: HubPort): void {
   }
   const s = (typeof said === "object" ? said : {}) as Record<string, unknown>;
   const text = (v: unknown) => (typeof v === "string" ? v : null);
-  const cloud = readCloudFile(home);
+  const cloud = theRegistration(home).cloud;
   const m = mismatch(
     {
       device_name: text(s["device_name"]),
