@@ -340,7 +340,8 @@ export async function askedToOpen(
   )) as { collaborators: { prefix: string }[] };
   const theirs = [prefix, ...collaborators.map((c) => c.prefix)];
   const seats = states
-    .filter((s) => s.line === line && isName(s.seat))
+    // A source has its name there too, and no `instance`; a seat has the key, null or not (4.14).
+    .filter((s) => s.line === line && isName(s.seat) && "instance" in s)
     .map((s) => s.seat as string)
     .filter((s) => !theirs.some((p) => s.startsWith(p)));
   const mine = [...new Set(seats)].sort();

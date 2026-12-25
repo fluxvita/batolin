@@ -169,7 +169,13 @@ describe("which seats are opened, asked at a terminal no list is drawn on", () =
     const request = async (op: string) =>
       op === "collaborator.list"
         ? { collaborators: [{ prefix: "carol-" }] }
-        : ["dev", "api", "qa-1", "bob-x", "carol-y"].map((seat) => ({ line: "ops", seat }));
+        : [
+            ...["dev", "api", "qa-1", "bob-x", "carol-y"].map((seat) => ({
+              ...{ line: "ops", seat, instance: null },
+            })),
+            // A source: nothing of it is a seat's.
+            { line: "ops", seat: "gh", state: "connected" },
+          ];
     const got = await askedToOpen(
       { ...ctx, signal: new AbortController().signal } as never,
       { request } as never,
@@ -192,7 +198,8 @@ describe("which seats are opened, asked at a terminal no list is drawn on", () =
       wake: false,
     });
     assert.deepEqual((await ask("api", "y")).got, { match: ["api"], wake: true });
-    await assert.rejects(ask("carol-y"), /these are your seats on ops: api, dev, qa-1/);
+    for (const other of ["carol-y", "gh"])
+      await assert.rejects(ask(other), /these are your seats on ops: api, dev, qa-1$/);
   });
 });
 
