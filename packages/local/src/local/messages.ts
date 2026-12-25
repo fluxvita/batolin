@@ -393,6 +393,7 @@ export class Messages {
       dedup_key: dedupKey,
       author,
       urgent,
+      mark,
     } = messageFields(frame, person ? "person" : caller.kind);
     const notify = notifyAsked(frame["notify"], { kind: caller.kind, name }, subject);
     const size = bytes(body);
@@ -568,6 +569,7 @@ export class Messages {
       // (an unknown parameter, ignored as 4.14 says); null on the local layer.
       sig: null,
       ...(urgent === undefined ? {} : { urgent }),
+      ...(mark === undefined ? {} : { mark }),
       ...(typeof author === "string" ? { author } : {}),
       ...(typeof dedupKey === "string" ? { dedup_key: dedupKey } : {}),
     };
@@ -680,8 +682,9 @@ export class Messages {
         for (const d of deliveries) store.cloudLines.markDelivered(message.id, d.seat, line, at);
       }
       for (const d of publisher === null ? [] : deliveries) {
-        // One that does not wake it is no answer to a seat that went to sleep for it (4.14).
-        if (d.ceiling === "now" || d.ceiling === "turn") {
+        // One that does not wake it is no answer to a seat that went to sleep for it (4.14); nor is
+        // one that says it is only on the way.
+        if (mark !== "progress" && (d.ceiling === "now" || d.ceiling === "turn")) {
           this.finish?.replied(line, name, d.seat, message.reply_to);
         }
         if (notify) this.finish?.add(line, message.id, name, d.seat);
@@ -705,6 +708,7 @@ export class Messages {
       // 4.14 as of !233: what was handed to the relay is not listed in deliveries.
       relayed: !accepted.duplicate && relayed,
       ...(notify ? { notify: true } : {}),
+      ...(mark === undefined ? {} : { mark }),
       // The person may be at another of their computers, which it does not reach (0042).
       ...(toPerson && oldHub ? { kept_here: true } : {}),
       ...(near === null ? {} : { near_limit: near }),
