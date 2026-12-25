@@ -151,6 +151,18 @@ describe("a hub handed over, every part a process of its own", { skip: NOT_AMONG
         (await got("laptop")).filter((b) => b.startsWith("before tablet")),
         ["before tablet found the hub"],
       );
+      // Its sender is not told that it was not sent, as it was when the message was dropped here.
+      const docs = await tablet.json<{ message: { body: string; from: { kind: string } } }[]>([
+        "queue",
+        "docs",
+        "--line",
+        "team",
+      ]);
+      const told = docs.map((e) => e.message).filter((m) => m.from.kind === "system");
+      assert.deepEqual(
+        told.map((m) => m.body).filter((b) => /not.sent|left/i.test(b)),
+        [],
+      );
     });
     all.done();
   });
