@@ -28,7 +28,6 @@ import {
   RELAYED_TAKEN_MESSAGE,
   RELAYED_WAITING_MESSAGE,
   rememberSeatDeviceName,
-  resolvePartsSupport,
   SENDING_UNAVAILABLE_MESSAGE,
 } from "./capabilities.js";
 import {
@@ -203,10 +202,38 @@ export function createSeatDrawerController(deps) {
   const extraRecipientsBySeat = new Map();
   /**
    * When a multi-seat send succeeds for some seats and fails for others, keeps only the unsent
-   * failed seats active for retry (even if the open drawer's primary seat already succeeded).
-   * @type {Map<string, string[]>}
+   * failed seats active for retry of that draft while remembering the full recipient cohort so
+   * `also_to` on retry still names every other recipient (including those already reached, 0059 §4).
+   * Scoped strictly to that draft: cleared once the text is emptied, once the drawer is closed and
+   * a new message is begun, or once `"For you"` sends/clears the shared seat draft.
+   * @type {Map<string, { remaining: string[], allRecipients: string[], body: string, closedOnce: boolean }>}
    */
-  const retryTargetsBySeat = new Map();
+  const retryBySeat = new Map();
+
+  /** @param {string} key */
+  function clearComposerExtras(key) {
+    partsBySeat.delete(key);
+    pendingSecretsBySeat.delete(key);
+    confirmedSecretsBySeat.delete(key);
+    extraRecipientsBySeat.delete(key);
+    retryBySeat.delete(key);
+  }
+
+  function markActiveRetryClosed() {
+    if (page.queueSeat === null) return;
+    const curKey = seatKey(drawerLine(), page.queueSeat);
+    const curRetry = retryBySeat.get(curKey);
+    if (curRetry !== undefined) {
+      if (
+        (draftsBySeat.get(curKey) ?? "").trim() === "" &&
+        (partsBySeat.get(curKey)?.length ?? 0) === 0
+      ) {
+        clearComposerExtras(curKey);
+      } else {
+        curRetry.closedOnce = true;
+      }
+    }
+  }
   /** @type {Map<string, import("./drawer-compose.js").StagedComposerPart[]>} */
   const partsBySeat = new Map();
   /** @type {Map<string, Extract<import("./drawer-compose.js").StagedComposerPart, { kind: "file" }>[]>} */
@@ -380,32 +407,14 @@ export function createSeatDrawerController(deps) {
    * @returns {string[]}
    */
   function activeTargetsForKey(key, primarySeat) {
-    const retry = retryTargetsBySeat.get(key);
-    if (Array.isArray(retry) && retry.length > 0) {
-      return [...retry];
+    const retry = retryBySeat.get(key);
+    if (retry !== undefined && retry.remaining.length > 0) {
+      return [...retry.remaining];
     }
     const extra = [...(extraRecipientsBySeat.get(key) ?? [])]
       .filter((s) => s !== primarySeat)
       .slice(0, MAX_RECIPIENTS - 1);
     return [primarySeat, ...extra];
-  }
-
-  /**
-   * Checks whether `parts` (quotes and attached files, envelope version 3) are supported along the
-   * path to all active target seats on `line`.
-   * @param {string | null} line
-   * @param {readonly string[]} targets
-   */
-  function currentPartsSupport(line, targets) {
-    if (line === null || line === "") return { supported: true, reason: null };
-    return resolvePartsSupport({
-      targets,
-      objects: objectsForLine(line),
-      localDevice: page.localDevice ?? "",
-      localRawStatus: page.localRawStatus ?? null,
-      knownDeviceNames: page.knownDeviceNames,
-      line,
-    });
   }
 
   function closeRefPopover() {
@@ -494,14 +503,9 @@ export function createSeatDrawerController(deps) {
    */
   function stageMessageQuotePart(line, seat, info) {
     const key = seatKey(line, seat);
-    const targets = activeTargetsForKey(key, seat);
-    const support = currentPartsSupport(line, targets);
-    if (!support.supported) {
-      const msg = support.reason ?? "Quotes are not supported on the target computer yet.";
-      composeStatus = { kind: "error", text: msg };
-      deps.showReceipt(msg, true);
-      syncComposer();
-      return false;
+    if (retryBySeat.get(key)?.closedOnce === true) {
+      draftsBySeat.delete(key);
+      clearComposerExtras(key);
     }
     const existing = [...(partsBySeat.get(key) ?? [])];
     const pending = pendingSecretsBySeat.get(key) ?? [];
@@ -548,23 +552,27 @@ export function createSeatDrawerController(deps) {
     if (seat === null || line === null || targetSeat === "") return;
     const key = seatKey(line, seat);
 
-    const retryList = retryTargetsBySeat.get(key);
-    if (Array.isArray(retryList) && retryList.length > 0) {
-      if (retryList.includes(targetSeat)) {
-        const nextRetry = retryList.filter((s) => s !== targetSeat);
-        if (nextRetry.length === 0) {
-          retryTargetsBySeat.delete(key);
-          extraRecipientsBySeat.delete(key);
+    const retry = retryBySeat.get(key);
+    if (retry !== undefined && retry.remaining.length > 0) {
+      if (retry.remaining.includes(targetSeat)) {
+        const nextRemaining = retry.remaining.filter((s) => s !== targetSeat);
+        const nextAll = retry.allRecipients.filter((s) => s !== targetSeat);
+        if (nextRemaining.length === 0) {
+          clearComposerExtras(key);
         } else {
-          retryTargetsBySeat.set(key, nextRetry);
-          const nextExtra = new Set(nextRetry.filter((s) => s !== seat));
+          retryBySeat.set(key, {
+            ...retry,
+            remaining: nextRemaining,
+            allRecipients: nextAll,
+          });
+          const nextExtra = new Set(nextRemaining.filter((s) => s !== seat));
           if (nextExtra.size > 0) extraRecipientsBySeat.set(key, nextExtra);
           else extraRecipientsBySeat.delete(key);
         }
         syncComposer();
         return;
       }
-      retryTargetsBySeat.delete(key);
+      retryBySeat.delete(key);
     }
 
     if (targetSeat === seat) return;
@@ -667,14 +675,9 @@ export function createSeatDrawerController(deps) {
       return false;
     }
     const key = seatKey(line, seat);
-    const targets = activeTargetsForKey(key, seat);
-    const support = currentPartsSupport(line, targets);
-    if (!support.supported) {
-      const msg = support.reason ?? "Quotes are not supported on the target computer yet.";
-      composeStatus = { kind: "error", text: msg };
-      deps.showReceipt(msg, true);
-      syncComposer();
-      return false;
+    if (retryBySeat.get(key)?.closedOnce === true) {
+      draftsBySeat.delete(key);
+      clearComposerExtras(key);
     }
     const existing = [...(partsBySeat.get(key) ?? [])];
     const pending = pendingSecretsBySeat.get(key) ?? [];
@@ -717,14 +720,9 @@ export function createSeatDrawerController(deps) {
     const line = drawerLine();
     if (seat === null || line === null || !files || files.length === 0) return false;
     const key = seatKey(line, seat);
-    const targets = activeTargetsForKey(key, seat);
-    const support = currentPartsSupport(line, targets);
-    if (!support.supported) {
-      const msg = support.reason ?? "Attached files are not supported on the target computer yet.";
-      composeStatus = { kind: "error", text: msg };
-      deps.showReceipt(msg, true);
-      syncComposer();
-      return false;
+    if (retryBySeat.get(key)?.closedOnce === true) {
+      draftsBySeat.delete(key);
+      clearComposerExtras(key);
     }
     const existing = [...(partsBySeat.get(key) ?? [])];
     const pending = [...(pendingSecretsBySeat.get(key) ?? [])];
@@ -797,6 +795,14 @@ export function createSeatDrawerController(deps) {
     const next = (pendingSecretsBySeat.get(key) ?? []).filter((p) => p.id !== partId);
     if (next.length === 0) pendingSecretsBySeat.delete(key);
     else pendingSecretsBySeat.set(key, next);
+    if (
+      retryBySeat.has(key) &&
+      (draftsBySeat.get(key) ?? "").trim() === "" &&
+      (partsBySeat.get(key)?.length ?? 0) === 0 &&
+      next.length === 0
+    ) {
+      clearComposerExtras(key);
+    }
     syncComposer();
   }
 
@@ -809,6 +815,14 @@ export function createSeatDrawerController(deps) {
     const next = (partsBySeat.get(key) ?? []).filter((item) => item.id !== partId);
     if (next.length === 0) partsBySeat.delete(key);
     else partsBySeat.set(key, next);
+    if (
+      retryBySeat.has(key) &&
+      (draftsBySeat.get(key) ?? "").trim() === "" &&
+      next.length === 0 &&
+      (pendingSecretsBySeat.get(key)?.length ?? 0) === 0
+    ) {
+      clearComposerExtras(key);
+    }
     syncComposer();
   }
 
@@ -831,8 +845,6 @@ export function createSeatDrawerController(deps) {
       return;
     }
     const key = seatKey(line, seat);
-    const targets = activeTargetsForKey(key, seat);
-    const partsSupport = currentPartsSupport(line, targets);
     const staged = partsBySeat.get(key) ?? [];
     const pending = pendingSecretsBySeat.get(key) ?? [];
     const items = buildDrawerReferenceItems({
@@ -850,7 +862,6 @@ export function createSeatDrawerController(deps) {
       stagedPartsCount: staged.length + pending.length,
       stagedPartsBytes:
         staged.reduce((s, p) => s + p.sizeBytes, 0) + pending.reduce((s, p) => s + p.sizeBytes, 0),
-      partsUnavailableReason: partsSupport.supported ? null : partsSupport.reason,
     });
     const firstEnabled = items.findIndex((x) => !x.disabled);
     refPopState.open = items.length > 0;
@@ -1070,8 +1081,10 @@ export function createSeatDrawerController(deps) {
     const hintEl = el("drawer-compose-hint");
 
     const activeTargets = activeTargetsForKey(key, seat);
-    const isRetrySubset = retryTargetsBySeat.has(key);
-    const multiRecipient = activeTargets.length > 1;
+    const retryState = retryBySeat.get(key) ?? null;
+    const isRetrySubset = retryState !== null;
+    const multiRecipient =
+      activeTargets.length > 1 || (retryState !== null && retryState.allRecipients.length > 1);
     if (multiRecipient && composeDeliverNow) {
       composeDeliverNow = false;
     }
@@ -1079,14 +1092,10 @@ export function createSeatDrawerController(deps) {
     const pendingSecrets = pendingSecretsBySeat.get(key) ?? [];
     const cannotSet = cannotAnswerSetForLine(line);
     const otherOwnSeats = countOtherOwnSeats(objectsForLine(line), seat, page.me ?? "");
-    const partsSupport = currentPartsSupport(line, activeTargets);
 
     attachBtn.hidden = disabled;
-    attachBtn.disabled = disabled || sendingHere || !partsSupport.supported;
-    attachBtn.title =
-      !partsSupport.supported && partsSupport.reason
-        ? partsSupport.reason
-        : "Attach or paste UTF-8 plain-text files";
+    attachBtn.disabled = disabled || sendingHere;
+    attachBtn.title = "Attach or paste UTF-8 plain-text files";
     if (atBtn !== null) {
       atBtn.hidden = disabled || otherOwnSeats === 0;
       atBtn.disabled = disabled || sendingHere || composeDeliverNow;
@@ -1140,7 +1149,7 @@ export function createSeatDrawerController(deps) {
       !disabled &&
       !sendingHere &&
       pendingSecrets.length === 0 &&
-      (draft.trim() !== "" || (stagedParts.length > 0 && partsSupport.supported));
+      (draft.trim() !== "" || stagedParts.length > 0);
     sendBtn.disabled = !canSend;
     const sendLabel = sendBtn.querySelector("span:last-child");
     const nextBtnText =
@@ -1203,8 +1212,6 @@ export function createSeatDrawerController(deps) {
       hintEl.textContent = foreignNote;
     } else if (unavailable !== null) {
       hintEl.textContent = unavailable;
-    } else if (!partsSupport.supported && partsSupport.reason !== null) {
-      hintEl.textContent = visible(partsSupport.reason);
     } else if (composeStatus !== null) {
       hintEl.textContent = visible(composeStatus.text);
     } else {
@@ -1334,6 +1341,14 @@ export function createSeatDrawerController(deps) {
   /** @param {string | null} line @param {string} seat @param {string} value */
   function setSeatDraft(line, seat, value) {
     const key = seatKey(line, seat);
+    const retry = retryBySeat.get(key);
+    if (retry !== undefined) {
+      if (value.trim() === "" || (retry.closedOnce && value !== retry.body)) {
+        clearComposerExtras(key);
+      } else {
+        retry.body = value;
+      }
+    }
     if (value === "") draftsBySeat.delete(key);
     else draftsBySeat.set(key, value);
     if (page.queueSeat === seat && drawerLine() === line) {
@@ -1412,8 +1427,10 @@ export function createSeatDrawerController(deps) {
     const seat = page.queueSeat;
     const line = drawerLine();
     if (isNow && seat !== null && line !== null) {
-      const targets = activeTargetsForKey(seatKey(line, seat), seat);
-      if (targets.length > 1) {
+      const key = seatKey(line, seat);
+      const targets = activeTargetsForKey(key, seat);
+      const retry = retryBySeat.get(key);
+      if (targets.length > 1 || (retry !== undefined && retry.allRecipients.length > 1)) {
         const msg = '"Now" cannot be used when sending to several seats.';
         composeStatus = { kind: "error", text: msg };
         deps.showReceipt(msg, true);
@@ -1506,8 +1523,17 @@ export function createSeatDrawerController(deps) {
       return { ok: false, messageId: null, relayed: false, limitNotice: null, errorText: null };
     }
 
+    const retryState = fromDrawer ? (retryBySeat.get(sendKey) ?? null) : null;
     const targets = fromDrawer ? activeTargetsForKey(sendKey, sentSeat) : [sentSeat];
-    if (targets.length === 0 || targets.length > MAX_RECIPIENTS) {
+    const allRecipients =
+      retryState !== null && retryState.allRecipients.length > 0
+        ? [...retryState.allRecipients]
+        : [...targets];
+    if (
+      targets.length === 0 ||
+      targets.length > MAX_RECIPIENTS ||
+      allRecipients.length > MAX_RECIPIENTS
+    ) {
       const msg = `At most ${MAX_RECIPIENTS} seats can be addressed in one message.`;
       if (stillHere()) {
         composeStatus = { kind: "error", text: msg };
@@ -1518,7 +1544,7 @@ export function createSeatDrawerController(deps) {
     }
 
     const deliverNow = Boolean(opts.deliverNow);
-    if (targets.length > 1 && deliverNow) {
+    if ((targets.length > 1 || allRecipients.length > 1) && deliverNow) {
       const msg = '"Now" cannot be used when sending to several seats.';
       if (stillHere()) {
         composeStatus = { kind: "error", text: msg };
@@ -1529,17 +1555,6 @@ export function createSeatDrawerController(deps) {
     }
 
     if (stagedParts.length > 0) {
-      const support = currentPartsSupport(sentLine, targets);
-      if (!support.supported) {
-        const msg =
-          support.reason ?? "Quotes and attached files are not supported on the target computer.";
-        if (stillHere()) {
-          composeStatus = { kind: "error", text: msg };
-          syncComposer();
-        }
-        deps.showReceipt(msg, true);
-        return { ok: false, messageId: null, relayed: false, limitNotice: null, errorText: msg };
-      }
       for (const p of stagedParts) {
         if ((p.kind === "quote_msg" || p.kind === "quote_tx") && p.line !== sentLine) {
           const msg = `Only messages on "${sentLine}" can be quoted to @${sentSeat}.`;
@@ -1624,7 +1639,7 @@ export function createSeatDrawerController(deps) {
       const failed = [];
       for (const targetSeat of targets) {
         const targetObj = drawerObject(sentLine, targetSeat);
-        const others = targets.filter((s) => s !== targetSeat);
+        const others = allRecipients.filter((s) => s !== targetSeat);
         const params = buildPersonPublishParams({
           seat: targetSeat,
           body,
@@ -1729,17 +1744,19 @@ export function createSeatDrawerController(deps) {
       }
 
       if (failed.length > 0) {
-        // Decision 0059 §4: keep the draft and staged parts with ONLY the unsent failed seats left.
+        // Decision 0059 §4: keep the draft and staged parts with ONLY the unsent failed seats left
+        // for this draft, while keeping the full recipient cohort so retry `also_to` still names
+        // every other recipient (including those already reached).
         const failedSeats = failed.map((f) => f.seat);
-        if (failedSeats.includes(sentSeat)) {
-          retryTargetsBySeat.delete(sendKey);
-          const restExtras = new Set(failedSeats.filter((s) => s !== sentSeat));
-          if (restExtras.size > 0) extraRecipientsBySeat.set(sendKey, restExtras);
-          else extraRecipientsBySeat.delete(sendKey);
-        } else {
-          retryTargetsBySeat.set(sendKey, failedSeats);
-          extraRecipientsBySeat.set(sendKey, new Set(failedSeats));
-        }
+        retryBySeat.set(sendKey, {
+          remaining: failedSeats,
+          allRecipients,
+          body,
+          closedOnce: false,
+        });
+        const restExtras = new Set(failedSeats.filter((s) => s !== sentSeat));
+        if (restExtras.size > 0) extraRecipientsBySeat.set(sendKey, restExtras);
+        else extraRecipientsBySeat.delete(sendKey);
         const okList = succeeded.map((x) => `@${x.seat}`).join(", ");
         const failDesc = failed.map((f) => `@${f.seat} (${f.errorText})`).join("; ");
         const summary = `Not sent to ${failDesc}. Sent to ${okList}; draft kept for remaining ${failedSeats.length === 1 ? "seat" : "seats"}.`;
@@ -1756,13 +1773,9 @@ export function createSeatDrawerController(deps) {
 
       if (!explicitBody) {
         draftsBySeat.delete(sendKey);
-      }
-      if (fromDrawer) {
-        partsBySeat.delete(sendKey);
-        pendingSecretsBySeat.delete(sendKey);
-        confirmedSecretsBySeat.delete(sendKey);
-        extraRecipientsBySeat.delete(sendKey);
-        retryTargetsBySeat.delete(sendKey);
+        clearComposerExtras(sendKey);
+      } else if (fromDrawer) {
+        clearComposerExtras(sendKey);
       }
 
       if (targets.length === 1) {
@@ -2386,6 +2399,9 @@ export function createSeatDrawerController(deps) {
       el("triage-dock").removeAttribute("data-sig");
     }
     const targetLine = opts.line && opts.line !== "" ? opts.line : page.line;
+    if (page.queueSeat !== null && (page.queueSeat !== seat || drawerLine() !== targetLine)) {
+      markActiveRetryClosed();
+    }
     page.queueLine = targetLine;
     page.queueSeat = seat;
     page.drawerTab = opts.tab ?? "overview";
@@ -2409,6 +2425,7 @@ export function createSeatDrawerController(deps) {
   }
 
   function closeDrawer() {
+    markActiveRetryClosed();
     closeLinkConfirm(false);
     closeRefPopover();
     backNote = "";
@@ -2703,12 +2720,10 @@ export function createSeatDrawerController(deps) {
       if (entry.at !== "") {
         head.append(t("span", formatTranscriptTime(entry.at), { className: "tx-at" }));
       }
-      const txPartsSupport = currentPartsSupport(line, [seat]);
       const localTranscriptSeat = isSeatHere(o, page.localDevice ?? null);
       if (
         !isForeign &&
         localTranscriptSeat &&
-        txPartsSupport.supported &&
         entry.text.trim() !== "" &&
         isAgent &&
         !extraCls.includes("is-nested")

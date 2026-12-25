@@ -680,7 +680,6 @@ export function stripReferenceTriggerToken(value, caretPos, trigger) {
  *   extraTargets: ReadonlySet<string>,
  *   stagedPartsCount?: number,
  *   stagedPartsBytes?: number,
- *   partsUnavailableReason?: string | null,
  * }} opts
  * @returns {DrawerReferenceItem[]}
  */
@@ -690,17 +689,6 @@ export function buildDrawerReferenceItems(opts) {
   const items = [];
 
   if (opts.kind === "hash") {
-    if (typeof opts.partsUnavailableReason === "string" && opts.partsUnavailableReason !== "") {
-      return [
-        {
-          key: "info:parts-unavailable",
-          action: "info",
-          disabled: true,
-          label: "Quotes are unavailable",
-          sub: opts.partsUnavailableReason,
-        },
-      ];
-    }
     const crossLineNoMessages =
       opts.activeBoardLine !== undefined &&
       opts.activeBoardLine !== null &&

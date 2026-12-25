@@ -59,7 +59,6 @@ import {
   RELAYED_TAKEN_MESSAGE,
   RELAYED_WAITING_MESSAGE,
   rememberSeatDeviceName,
-  resolvePartsSupport,
   SENDING_UNAVAILABLE_MESSAGE,
 } from "../src/ui/page/capabilities.js";
 import {
@@ -10022,48 +10021,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         new RegExp(String(MAX_PARTS_BYTES / 1024)),
       );
 
-      // 4. Version negotiation (`resolvePartsSupport` & `formatRejectedReason` for `hub_unsupported` / `unsupported_target`)
-      const remoteSeatMap = new Map<string, Record<string, unknown>>([
-        [
-          "remote-api",
-          {
-            seat: "remote-api",
-            instance: "i-r",
-            user: "alice",
-            device_name: "studio-box",
-            envelope_versions: [1, 2],
-          },
-        ],
-      ]);
-      const oldDeviceSupport = resolvePartsSupport({
-        targets: ["remote-api"],
-        objects: remoteSeatMap,
-        localDevice: "macbook",
-      });
-      assert.equal(oldDeviceSupport.supported, false);
-      assert.match(oldDeviceSupport.reason ?? "", /"studio-box"/);
-
-      const oldHubSupport = resolvePartsSupport({
-        targets: ["remote-api"],
-        objects: new Map([
-          [
-            "remote-api",
-            {
-              seat: "remote-api",
-              instance: "i-r",
-              user: "alice",
-              device_name: "studio-box",
-              envelope_versions: [1, 2, 3],
-            },
-          ],
-        ]),
-        localDevice: "macbook",
-        localRawStatus: {
-          cloud: { hub_device_name: "lan-mini", envelope_versions: [1, 2] },
-        },
-      });
-      assert.equal(oldHubSupport.supported, false);
-      assert.match(oldHubSupport.reason ?? "", /"lan-mini" \(the hub\)/);
+      // 4. Older batolin refusal wording (`formatRejectedReason` & `lostRows` for `hub_unsupported` / `unsupported_target`)
       assert.match(
         formatRejectedReason("hub_unsupported", { type: "not_sent" }),
         /hub's batolin is too old for quotes and files.*Upgrade batolin on the hub's computer/i,
@@ -10320,7 +10278,8 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           "only the unsent failed seat remains on retry",
         );
 
-        // Retry sends ONLY to `@builder` (does NOT double-send to `@ui` or `@qa`), then clears draft & parts
+        // Retry sends ONLY to `@builder` (does NOT double-send to `@ui` or `@qa`), while `also_to`
+        // still names all other recipients (`["ui", "qa"]`, 0059 §4), then clears draft & parts
         published.length = 0;
         assert.equal(await ctrl.sendSeatMessage(), true);
         assert.equal(published.length, 1);
@@ -10328,6 +10287,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           subject: "seat.builder",
           body: "Is this safe?",
           deliver: "turn",
+          also_to: ["ui", "qa"],
           parts: [
             { kind: "quote", seat: "builder", text: "Check shared contract" },
             { kind: "quote", message_id: idC },
@@ -10337,6 +10297,103 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         assert.equal(dom.el("drawer-compose-input").value, "");
         assert.equal(dom.el("drawer-fanout-bar").hidden, true);
         assert.equal(dom.el("drawer-attach-tray").hidden, true);
+
+        // Half-failed send abandoned by emptying text and closing drawer resets recipients to `@ui`
+        // and clears old quotes/files when `@ui`'s drawer is reopened for a new message.
+        assert.equal(ctrl.quoteIntoComposer("builder", "Old passage"), true);
+        await ctrl.attachPlainTextFiles([
+          {
+            name: "old.txt",
+            type: "text/plain",
+            size: 3,
+            text: async () => "old",
+          },
+        ]);
+        ctrl.toggleFanoutRecipient("builder");
+        ctrl.toggleFanoutRecipient("qa");
+        ctrl.setComposeDraft("Half-failed message");
+        failBuilderOnce = true;
+        assert.equal(await ctrl.sendSeatMessage(), false);
+        assert.equal(dom.el("drawer-compose-send").textContent, "Send to @builder");
+        published.length = 0;
+
+        ctrl.setComposeDraft("");
+        ctrl.closeDrawer();
+        ctrl.openSeatDrawer("ui");
+        await flush();
+        assert.equal(dom.el("drawer-fanout-bar").hidden, true);
+        assert.equal(dom.el("drawer-attach-tray").hidden, true);
+        assert.equal(dom.el("drawer-compose-send").textContent, "Send");
+        ctrl.setComposeDraft("Fresh message for @ui");
+        assert.equal(await ctrl.sendSeatMessage(), true);
+        assert.equal(published.length, 1);
+        assert.deepEqual(published[0], {
+          subject: "seat.ui",
+          body: "Fresh message for @ui",
+          deliver: "turn",
+        });
+        published.length = 0;
+
+        // Half-failed send abandoned by closing drawer (without emptying text first) and beginning
+        // a new message on reopen also resets recipients to `@ui` and drops old attachments.
+        assert.equal(ctrl.quoteIntoComposer("builder", "Stale quote"), true);
+        ctrl.toggleFanoutRecipient("builder");
+        ctrl.setComposeDraft("First attempt");
+        failBuilderOnce = true;
+        assert.equal(await ctrl.sendSeatMessage(), false);
+        assert.equal(dom.el("drawer-compose-send").textContent, "Send to @builder");
+        published.length = 0;
+
+        ctrl.closeDrawer();
+        ctrl.openSeatDrawer("ui");
+        await flush();
+        ctrl.setComposeDraft("Replaced after reopen");
+        assert.equal(dom.el("drawer-fanout-bar").hidden, true);
+        assert.equal(dom.el("drawer-attach-tray").hidden, true);
+        assert.equal(dom.el("drawer-compose-send").textContent, "Send");
+        assert.equal(await ctrl.sendSeatMessage(), true);
+        assert.equal(published.length, 1);
+        assert.deepEqual(published[0], {
+          subject: "seat.ui",
+          body: "Replaced after reopen",
+          deliver: "turn",
+        });
+        published.length = 0;
+
+        // Half-failed send followed by sending to `@ui` from `"For you"` (shared per-seat draft,
+        // `fromDrawer` omitted) clears both the draft text and the stale retry recipients/parts.
+        assert.equal(ctrl.quoteIntoComposer("builder", "Before For you"), true);
+        ctrl.toggleFanoutRecipient("builder");
+        ctrl.setComposeDraft("Shared draft sent via For you");
+        failBuilderOnce = true;
+        assert.equal(await ctrl.sendSeatMessage(), false);
+        assert.equal(dom.el("drawer-compose-send").textContent, "Send to @builder");
+        ctrl.closeDrawer();
+        published.length = 0;
+
+        const fyRes = await ctrl.publishToSeat({ line: "my-fleet", seat: "ui" });
+        assert.equal(fyRes.ok, true);
+        assert.equal(published.length, 1);
+        assert.deepEqual(published[0], {
+          subject: "seat.ui",
+          body: "Shared draft sent via For you",
+          deliver: "turn",
+        });
+        published.length = 0;
+
+        ctrl.openSeatDrawer("ui");
+        await flush();
+        assert.equal(dom.el("drawer-compose-input").value, "");
+        assert.equal(dom.el("drawer-fanout-bar").hidden, true);
+        assert.equal(dom.el("drawer-attach-tray").hidden, true);
+        ctrl.setComposeDraft("Next drawer message");
+        assert.equal(await ctrl.sendSeatMessage(), true);
+        assert.equal(published.length, 1);
+        assert.deepEqual(published[0], {
+          subject: "seat.ui",
+          body: "Next drawer message",
+          deliver: "turn",
+        });
 
         // Remote seat transcript passage cannot be quoted as `{ kind: "quote", seat, text }` (must be on this computer, #774)
         drawerObjects.set("remote-seat", {
