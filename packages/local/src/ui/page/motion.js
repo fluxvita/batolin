@@ -83,15 +83,38 @@ export function hideOverlaySurface(surface, backdrop = null, opts = {}) {
 }
 
 /**
- * Slides any segmented pill slider cleanly beneath its active button (transform-immune layout metrics).
+ * The groups whose ground is kept in place: what is to be under it, by the ground.
+ * @type {WeakMap<HTMLElement, { activeSelector: string, extraClass: string }>}
+ */
+const grounds = new WeakMap();
+
+/**
+ * Puts the ground of a group of buttons under the chosen one, and keeps it there when the group is
+ * shown only later or its size changes.
  * @param {string} sliderId
  * @param {string} activeSelector
  * @param {string} [extraClass]
  */
 export function updateSegmentedSlider(sliderId, activeSelector, extraClass = "") {
   const slider = document.getElementById(sliderId);
+  if (slider === null) return;
+  const watched = grounds.has(slider);
+  grounds.set(slider, { activeSelector, extraClass });
+  placeGround(slider, sliderId);
+  const group = slider.parentElement;
+  if (watched || group === null || typeof ResizeObserver !== "function") return;
+  const ro = new ResizeObserver(() => placeGround(slider, sliderId));
+  // The buttons too: one may get another width in a group that keeps its own.
+  for (const x of [group, ...group.children]) if (x !== slider) ro.observe(x);
+}
+
+/** @param {HTMLElement} slider @param {string} sliderId */
+function placeGround(slider, sliderId) {
+  const chosen = grounds.get(slider);
+  if (chosen === undefined) return;
+  const { activeSelector, extraClass } = chosen;
   const active = document.querySelector(activeSelector);
-  if (slider === null || !(active instanceof HTMLElement)) return;
+  if (!(active instanceof HTMLElement)) return;
   const w = active.offsetWidth;
   if (w <= 0) {
     slider.style.opacity = "0";

@@ -312,6 +312,13 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor('document.querySelectorAll("#territory-graph [data-seat]").length >= 5');
       await cdp.screenshot("02-spatial-canvas");
 
+      // Under the chosen button of each group is its ground, though none has been pressed yet (#751).
+      await cdp.waitFor(`["#lens-flow-btn", "#tool-pan-btn"].every((sel) => {
+        const button = document.querySelector(sel).getBoundingClientRect();
+        const ground = document.querySelector(sel).parentElement.querySelector(".seg-slider").getBoundingClientRect();
+        return button.width > 0 && Math.abs(ground.width - button.width) < 1 && Math.abs(ground.left - button.left) < 1;
+      })`);
+
       // The lines between two that have not written to each other for ten minutes are gone, and stay
       // gone when the board is drawn anew: how far they have faded has to get past the page's CSP.
       const FLOWS = "#territory-graph .t-flow";
