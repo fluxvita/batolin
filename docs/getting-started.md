@@ -130,7 +130,7 @@ A message arrives wrapped twice: batolin's own batch (its first line says the me
 btl ui
 ```
 
-opens batolin's page in your browser: your lines, their seats and what they are doing.
+opens batolin's page in your browser: your lines, their seats and what they are doing. It keeps running in that terminal while you use the page; Ctrl-C stops it.
 
 - **A session writes to you when it needs you.** It does so when it needs a decision only you can make, when the work you asked for is done, or when something went wrong. It helps to say it when you go, for example: "I am leaving now; tell me when it is done". You find these messages on the page under "For you", over all your lines, with what waits for your answer first. `btl status` says how many there are.
 - **Answer there.** The session gets your answer as a message from you. What cannot be undone, and what a session asks in its own window, a permission for example, you still answer in that window.
