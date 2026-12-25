@@ -886,6 +886,9 @@ export class CloudLink {
           this.o.log(`cloud: the hub at ${origin} not followed: it is not the hub.moved's`);
           return "no";
         }
+        // The pinned one may have been away for a moment only (started anew): looked at once more
+        // where it was, before anything is given up for another certificate.
+        if (origin !== file.origin && (await this.pinnedIsBack(file))) return "pinned";
         next = {
           ...file,
           origin,
@@ -921,6 +924,18 @@ export class CloudLink {
       return pinned ? "pinned" : "no";
     } finally {
       seen.close();
+    }
+  }
+
+  /** Whether the pinned certificate is presented at the address this device has. */
+  private async pinnedIsBack(file: CloudFile): Promise<boolean> {
+    if ((this.o.movedAddress ?? movedAddressProblem)(file.origin) !== null) return false;
+    try {
+      const at = await (this.o.findHub?.observe ?? ((o) => observeHub(o)))(file.origin);
+      at.close();
+      return certificateFingerprint(at.certificate) === file.fingerprint;
+    } catch {
+      return false;
     }
   }
 

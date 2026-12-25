@@ -24,7 +24,7 @@ import { keepAwake } from "./awake.ts";
 import { readHub } from "./hub-data.ts";
 import { LanHubStartError, Listening } from "./listening.ts";
 import { holderRoute, holdHub, type LanHubOptions, movedRoute, STATUS_REQUEST } from "./start.ts";
-import { othersSeen, unanswered } from "./superseded.ts";
+import { answerTo } from "./superseded.ts";
 
 /** What a waiting hub answers a device with, in both the forms devices read a refusal's code. */
 export const HUB_WAITING = "hub_waiting";
@@ -62,6 +62,7 @@ export async function startWaitingHub(
     const { address } = hub.file.listen;
     const wrong = address === null ? null : listenProblem(address);
     if (wrong !== null) throw new LanHubStartError(`cannot listen on ${address}: ${wrong}`);
+    const isAnswered = answerTo(held.path, hub, options.addressCheck);
     const key = newHolderKey();
     // Awake as a hub that works: asleep, it is gone for its devices.
     const awake = keepAwake({ allow: hub.file.allow_idle_sleep === true, log });
@@ -102,8 +103,16 @@ export async function startWaitingHub(
     recordAddr(held.path, { pid: process.pid, host: "127.0.0.1", port, key, tls: true });
     cleanup.push(() => removeOwnAddr(held.path, key));
     log(`waiting for a person's answer on ${network.origins().join(", ")}: nothing is taken`);
+    let said = "";
     const answered = setInterval(() => {
-      if (unanswered(othersSeen(held.path, hub, options.addressCheck)).length > 0) return;
+      try {
+        if (!isAnswered()) return;
+      } catch (err) {
+        // Not an answer: it waits on. Said once for each reason.
+        if (said !== String(err)) log(`looking for the answer: ${String(err)}`);
+        said = String(err);
+        return;
+      }
       clearInterval(answered);
       options.onAnswered?.();
     }, ANSWERED_MS);

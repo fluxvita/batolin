@@ -104,6 +104,23 @@ function write(dir: string, hub: Own, others: Kept["others"]): void {
   replaceOwnFile(dir, SUPERSEDED_FILE, `${JSON.stringify(kept)}\n`);
 }
 
+/**
+ * For the hub that waits (waiting.ts): whether a person has answered, asked again and again. Only a
+ * record in which every one is answered for is an answer. One that is gone or cannot be read is
+ * none: it is put back as it was, so that it can be answered. Throws when there is none to begin
+ * with.
+ */
+export function answerTo(dir: string, hub: Own, addressCheck?: AddressCheck): () => boolean {
+  const first = readKept(dir, hub);
+  if (first.length === 0) throw new Error(`${SUPERSEDED_FILE} cannot be read`);
+  return () => {
+    const others = othersSeen(dir, hub, addressCheck);
+    if (others.length > 0) return unanswered(others).length === 0;
+    write(dir, hub, first);
+    return false;
+  };
+}
+
 /** A person said that none of the hubs in `fingerprints` is theirs. */
 export function answerNotMine(
   dir: string,

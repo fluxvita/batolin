@@ -1549,7 +1549,9 @@ describe("a LAN hub looked for by mDNS (5.11 地址变了)", () => {
   // wherever it is: whoever has a backup of it could take its devices (0052). Gone, it is followed.
   it("the pinned certificate there, and another's hub.moved: stays; gone: follows", async (t) => {
     const gone = new Error("nobody there");
-    for (const place of ["same", "elsewhere", "gone"]) {
+    // "back": not there at first, and there again when the other one has been found.
+    for (const place of ["same", "elsewhere", "back", "gone"]) {
+      let asked = 0;
       const pinnedAt = place === "elsewhere" ? "https://192.0.2.40:7443" : null;
       const m = movedRig(
         t,
@@ -1567,7 +1569,9 @@ describe("a LAN hub looked for by mDNS (5.11 地址变了)", () => {
               if (origin === "https://192.0.2.9:7443") {
                 return seen(m.neu.der, signMoved(m.old.keyPem, m.content)).observed;
               }
-              const here = place === "same" ? origin === was?.origin : origin === pinnedAt;
+              const own = origin === was?.origin;
+              const back = place === "back" && own && ++asked > 1;
+              const here = back || (place === "same" ? own : origin === pinnedAt);
               if (!here) throw gone;
               return seen(m.old.der, null).observed;
             },

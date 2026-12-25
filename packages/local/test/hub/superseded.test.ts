@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { PassThrough, Readable } from "node:stream";
@@ -30,7 +30,7 @@ import {
 import { answerNotMine, othersSeen } from "../../src/hub/lan/superseded.ts";
 import { startWaitingHub } from "../../src/hub/lan/waiting.ts";
 import { Store } from "../../src/local/store/store.ts";
-import { readAll, Sandbox, until } from "../helpers.ts";
+import { readAll, Sandbox, until, writeFileSync } from "../helpers.ts";
 import { TEST_COMMANDS } from "../test-commands.ts";
 import { confirmJwk } from "./confirm-jwk.ts";
 import { HERE, LAN, lanInterfaces, lanOnLoopback } from "./lan-on-loopback.ts";
@@ -196,6 +196,14 @@ describe("another hub of the network, made with this one's key", () => {
     });
     assert.ok(!dialled.ok && dialled.kind === "refused" && dialled.status === 503);
     assert.deepEqual(state(), before);
+    // Its record damaged, or gone, is no answer: put back, to be answered.
+    const record = join(p.dir, "superseded.json");
+    for (const spoil of [() => writeFileSync(record, "{"), () => rmSync(record)]) {
+      spoil();
+      await until(() => p.seen().length === 1);
+      assert.deepEqual(p.seen()[0]?.[1], false);
+    }
+    await new Promise((r) => setTimeout(r, 1_200));
     assert.equal(answered, 0);
     answerNotMine(
       p.dir,
