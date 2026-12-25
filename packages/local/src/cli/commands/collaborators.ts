@@ -107,13 +107,12 @@ export function inviteCreateCommand(deps: WaitDeps = {}): Command {
     name: "invite create",
     summary: "invite another person to a line of yours",
     usage:
-      "batolin invite create <line> --to <name> [--prefix <prefix>] [--expires <12h|7d>] [--passphrase-file <file>]   (on a LAN hub)\n" +
+      "batolin invite create <line> --to <name> [--prefix <prefix>] [--expires <12h|7d>] [--open <seat or prefix*>]... [--wake] [--passphrase-file <file>]   (on a LAN hub)\n" +
       "       batolin invite create <line> --prefix <prefix> [--bind <user>] [--expires <12h|7d>] [--timeout <seconds>]   (on a public deployment, confirmed on its page)",
     options: {
       to: { type: "string" },
       "passphrase-file": { type: "string" },
-      // Not there yet (0053): taken, so that it is said.
-      open: { type: "string" },
+      open: { type: "string", multiple: true },
       wake: { type: "boolean" },
       prefix: { type: "string" },
       bind: { type: "string" },

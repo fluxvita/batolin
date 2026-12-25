@@ -231,10 +231,13 @@ export function accepted(
   inviteId: string,
   now: number,
 ): void {
-  const i = db.prepare("SELECT line, inviter, bind FROM invites WHERE id = ?").get(inviteId) as {
+  const i = db
+    .prepare("SELECT line, inviter, bind, expires FROM invites WHERE id = ?")
+    .get(inviteId) as {
     line: string;
     inviter: string;
     bind: string;
+    expires: number;
   };
   const open = openingOf(db, inviteId);
   const them = userOfStableId(db, i.bind)?.userId ?? "";
@@ -250,8 +253,10 @@ export function accepted(
     {
       ...{ event: "invite.accepted", line: i.line, account: i.bind },
       opens: open === null ? "none" : waits ? "waiting" : "now",
+      ...(open === null ? {} : { match: open.match }),
       ...(waits
         ? {
+            until: i.expires,
             devices: devicesFor(db, i.inviter, them)
               .filter((d) => !d.known)
               .map((d) => ({ device_name: d.name, check_code: checkCode(d.device) })),

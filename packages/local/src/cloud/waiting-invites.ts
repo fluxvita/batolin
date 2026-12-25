@@ -6,8 +6,10 @@
 
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { isStableUser } from "@fluxvita/batolin-protocol/rules.ts";
+import type { DeviceToAskOf } from "../local/store/cloud-notices.ts";
 import type { CloudHandler } from "./cloud-link.ts";
 import type { ConnectionState } from "./connection.ts";
+import { devicesToAskOf } from "./notices.ts";
 
 export interface WaitingInvite {
   line: string;
@@ -16,6 +18,18 @@ export interface WaitingInvite {
   prefix: string;
   /** Unix ms. */
   expires: number;
+}
+
+/** What is opened once a line's owner has said whose computer it is (5.11 "放开"). */
+export interface WaitingOpening {
+  line: string;
+  /** The other one: whom it is opened to for the owner, the owner for the one invited. */
+  user: string;
+  role: "owner" | "invited";
+  /** Unix ms. */
+  until: number;
+  /** The owner's only: the computers to ask about. */
+  devices?: DeviceToAskOf[];
 }
 
 export interface WaitingInvitesOptions {
@@ -36,6 +50,7 @@ export class WaitingInvites implements CloudHandler {
   private readonly o: WaitingInvitesOptions;
   private readonly now: () => number;
   private known: WaitingInvite[] = [];
+  private waiting: WaitingOpening[] = [];
   private connected = false;
   /** When they were last asked for. */
   private asked = 0;
@@ -49,9 +64,18 @@ export class WaitingInvites implements CloudHandler {
   }
 
   list(): WaitingInvite[] {
-    // One taken back is told to nobody: whoever looks gets the ones there are the next time.
-    if (this.connected && this.now() - this.asked > LOOK_AGAIN_MS) this.refresh();
+    this.lookAgain();
     return this.o.lan() ? this.known.filter((i) => i.expires > this.now()) : [];
+  }
+
+  openings(): WaitingOpening[] {
+    this.lookAgain();
+    return this.o.lan() ? this.waiting.filter((w) => w.until > this.now()) : [];
+  }
+
+  /** One taken back is told to nobody: whoever looks gets the ones there are the next time. */
+  private lookAgain(): void {
+    if (this.connected && this.now() - this.asked > LOOK_AGAIN_MS) this.refresh();
   }
 
   state(state: ConnectionState): void {
@@ -78,7 +102,8 @@ export class WaitingInvites implements CloudHandler {
     void this.ask()
       .then((got) => {
         if (got === null) return;
-        this.known = got;
+        this.known = got.received;
+        this.waiting = got.opening;
         this.o.changed?.();
       })
       .finally(() => {
@@ -93,7 +118,7 @@ export class WaitingInvites implements CloudHandler {
    * Those received; null when there is no answer. A hub that refuses to say has none: one of an
    * earlier batolin, which this computer joined after another whose invitations are still known here.
    */
-  private async ask(): Promise<WaitingInvite[] | null> {
+  private async ask(): Promise<{ received: WaitingInvite[]; opening: WaitingOpening[] } | null> {
     let reply: Record<string, unknown>;
     try {
       reply = await this.o.request("invite.list", {});
@@ -101,13 +126,22 @@ export class WaitingInvites implements CloudHandler {
       this.o.log(`cloud: invite.list failed: ${String(err)}`);
       return null;
     }
-    const received = (reply["result"] as { received?: unknown } | undefined)?.received;
-    if (reply["ok"] !== true || !Array.isArray(received)) return [];
-    return received.flatMap((i: Record<string, unknown> | null) => {
+    const r = (reply["result"] ?? {}) as { received?: unknown; opening?: unknown };
+    if (reply["ok"] !== true || !Array.isArray(r.received)) return { received: [], opening: [] };
+    const received = r.received.flatMap((i: Record<string, unknown> | null) => {
       const { line, inviter, prefix, expires } = i ?? {};
       return isName(line) && isStableUser(inviter) && isName(prefix) && Number.isFinite(expires)
         ? [{ line, inviter, prefix, expires: expires as number }]
         : [];
     });
+    const list = Array.isArray(r.opening) ? r.opening : [];
+    const opening = list.flatMap((o: Record<string, unknown> | null): WaitingOpening[] => {
+      const { line, user, role, until, devices } = o ?? {};
+      if (!isName(line) || !isStableUser(user) || !Number.isFinite(until)) return [];
+      const of = { line, user, until: until as number };
+      if (role === "invited") return [{ ...of, role }];
+      return role === "owner" ? [{ ...of, role, devices: devicesToAskOf(devices) }] : [];
+    });
+    return { received, opening };
   }
 }

@@ -11,6 +11,7 @@ import { theRegistration } from "../cloud/registrations.ts";
 import { readConfirmKey } from "../confirm-key.ts";
 import { thumbprint } from "../hub/jws.ts";
 import { inCurly } from "../names.ts";
+import { acceptedWaits, namesOpened } from "./opened.ts";
 
 /** What each notice says. */
 const SAYS: Record<string, (device: string, how: string, by: string, line: string) => string> = {
@@ -53,12 +54,28 @@ const OF_CODES: Record<string, (account: string, on: string) => string> = {
     `the reset code you gave ${account} is void: five wrong ones were given, the last on ${on}. Ask them whether that was them. If it was not, somebody else has that device: have them use the new code on another one, and revoke that one there at once. For a new code: batolin hub user reset ${account.replace(/^lan:/, "")}`,
 };
 
+const NOTHING_OPENED = (account: string, line: string) =>
+  `${account} accepted your invitation to ${line}. Their seats and yours cannot write to each other until you allow it in the line's rules.`;
+
 /** Of invitations (5.11 "邀请"): the other person's account, and the line. */
-const OF_INVITES: Record<string, (account: string, line: string) => string> = {
+const OF_INVITES: Record<
+  string,
+  (account: string, line: string, n: Record<string, unknown>) => string
+> = {
   "invite.waiting": (account, line) =>
     `${account} invites you to the line ${line}: batolin invite accept ${line}, or batolin invite decline ${line}`,
-  "invite.accepted": (account, line) =>
-    `${account} accepted your invitation to ${line}. Their seats and yours cannot write to each other until you allow it in the line's rules.`,
+  "invite.opened": (account, line) =>
+    `${account} confirmed your computer: seats of theirs and yours on ${line} can write to each other now`,
+  "invite.accepted": (account, line, n) => {
+    if (n["opens"] === "waiting") {
+      const devices = Array.isArray(n["devices"]) ? n["devices"] : [];
+      return acceptedWaits(line, account, devices, n["until"] as number | undefined);
+    }
+    if (n["opens"] === "now") {
+      return `${account} accepted your invitation to ${line}: your seats ${namesOpened(n["match"])} and theirs can write to each other now`;
+    }
+    return NOTHING_OPENED(account, line);
+  },
   "invite.declined": (account, line) => `${account} declined your invitation to ${line}`,
   "invite.expired": (account, line) =>
     `your invitation of ${account} to ${line} was not accepted in time. To ask again: batolin invite create ${line} --to ${account.replace(/^lan:/, "")}`,
@@ -131,7 +148,7 @@ export function noticesText(
     const says = SAYS[action];
     const what =
       OF_INVITES[action] !== undefined
-        ? OF_INVITES[action](plain(n["account"]), plain(n["line"]))
+        ? OF_INVITES[action](plain(n["account"]), plain(n["line"]), n)
         : OF_CODES[action] !== undefined
           ? OF_CODES[action](
               plain(n["account"]),

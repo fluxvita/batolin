@@ -254,7 +254,7 @@ export async function confirmHere(
     /** Tests only: the passphrase typed, "" for Enter alone, null given up. */
     passphrase?: () => Promise<string | null>;
     /** Given the hub's answer to the decision: what a confirmation gives only there (5.11). */
-    onAnswer?: (answer: Record<string, unknown>) => void;
+    onAnswer?: (answer: Record<string, unknown>, content: Record<string, unknown>) => void;
   },
 ): Promise<
   "public" | "left" | "not_ours" | Choice | "confirmed" | "rejected" | "pending" | "sent" | "failed"
@@ -344,7 +344,7 @@ export async function confirmHere(
     throw err;
   }
   if (decided === null) return left();
-  o.onAnswer?.(decided);
+  o.onAnswer?.(decided, content);
   const state = String(decided["state"]);
   // Confirmed here, another confirmation to come: only a hub.handover has one (its target's,
   // 5.11 confirm_by); pending after any other is not taken for done.

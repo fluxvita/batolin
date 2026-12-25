@@ -52,7 +52,13 @@ import { hubAccept, hubStart, hubStatusCommand, hubStop, hubUserReset } from "./
 import { hubHandoverCommand } from "./commands/hub-handover.ts";
 import { hubRemove } from "./commands/hub-remove.ts";
 import { hubUserAdd, hubUserLs } from "./commands/hub-user.ts";
-import { inviteAccept, inviteDecline, inviteLs, inviteRevoke } from "./commands/invites.ts";
+import {
+  inviteAccept,
+  inviteDecline,
+  inviteLs,
+  inviteOpen,
+  inviteRevoke,
+} from "./commands/invites.ts";
 import { join, leave } from "./commands/join.ts";
 import { lineInit, lineLs, lineUse } from "./commands/line.ts";
 import { lineDescribe, lineShow } from "./commands/line-describe.ts";
@@ -188,6 +194,7 @@ export const COMMANDS: readonly Command[] = [
   inviteLs,
   inviteAccept,
   inviteDecline,
+  inviteOpen,
   collaboratorLs,
   collaboratorRm,
   lineLeave,

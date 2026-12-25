@@ -15,7 +15,15 @@
 // line shows (it can run the command line, or change the data directory).
 
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
-import type { CloudNotices, Notice, NoticeEvent, NoticeKey } from "../local/store/cloud-notices.ts";
+import type {
+  CloudNotices,
+  DeviceToAskOf,
+  Notice,
+  NoticeEvent,
+  NoticeInvite,
+  NoticeKey,
+  OpenedName,
+} from "../local/store/cloud-notices.ts";
 import type { RunEvent, Store } from "../local/store/store.ts";
 import { deviceNameProblem } from "./join.ts";
 
@@ -39,6 +47,7 @@ export const NOTICE_EVENTS: readonly NoticeEvent[] = [
   "invite.accepted",
   "invite.declined",
   "invite.expired",
+  "invite.opened",
 ];
 
 /** To a LAN hub's administrator, of a code they gave: whose, and on which device (0053). */
@@ -119,6 +128,36 @@ function lineRemoved(f: Record<string, unknown>, seq: number, at: number): Notic
   return { seq, event: "line.removed", at, device_name: by, method: null, removed };
 }
 
+const CHECK_CODE = /^[0-9A-Z]{5}-[0-9A-Z]{5}$/;
+
+/** Devices to ask their person of, each checked; those that are not so are left out. */
+export function devicesToAskOf(v: unknown): DeviceToAskOf[] {
+  return (Array.isArray(v) ? v : []).flatMap((d: Record<string, unknown> | null) => {
+    const { device_name: name, check_code: code } = d ?? {};
+    return typeof name === "string" &&
+      deviceNameProblem(name) === null &&
+      typeof code === "string" &&
+      CHECK_CODE.test(code)
+      ? [{ device_name: name, check_code: code }]
+      : [];
+  });
+}
+
+/** What an invite.accepted says was opened; nothing of a hub that does not say, or not so. */
+function openedOf(f: Record<string, unknown>): Partial<NoticeInvite> {
+  const { opens, match, devices, until } = f;
+  if (opens !== "now" && opens !== "waiting") return {};
+  const names = (Array.isArray(match) ? match : []).flatMap((m: unknown): OpenedName[] => {
+    const prefix = (m as { prefix?: unknown } | null)?.prefix;
+    return isName(m) ? [m] : isName(prefix) ? [{ prefix }] : [];
+  });
+  return {
+    ...{ opens, match: names },
+    ...(opens === "waiting" ? { devices: devicesToAskOf(devices) } : {}),
+    ...(opens === "waiting" && Number.isSafeInteger(until) ? { until: until as number } : {}),
+  };
+}
+
 /** A notice from its frame (an event, or an item of hello's notices), or why it is not one. */
 export function parseNotice(f: Record<string, unknown>): Notice | string {
   const event = f["event"];
@@ -141,7 +180,7 @@ export function parseNotice(f: Record<string, unknown>): Notice | string {
     if (typeof account !== "string" || !LOCAL_ACCOUNT.test(account)) {
       return `${event} ${seq}: account is not a local account`;
     }
-    const about = { invite: { line, account } };
+    const about = { invite: { line, account, ...openedOf(f) } };
     return { seq, event: event as NoticeEvent, at, device_name: null, method: null, ...about };
   }
   if (CODE_EVENTS.includes(event)) {
@@ -152,7 +191,7 @@ export function parseNotice(f: Record<string, unknown>): Notice | string {
     if (typeof device !== "string" || deviceNameProblem(device) !== null) {
       return `${event} ${seq}: device_name is not a device name`;
     }
-    if (typeof check_code !== "string" || !/^[0-9A-Z]{5}-[0-9A-Z]{5}$/.test(check_code)) {
+    if (typeof check_code !== "string" || !CHECK_CODE.test(check_code)) {
       return `${event} ${seq}: check_code is not one`;
     }
     const pairing = { account, check_code };
@@ -397,6 +436,11 @@ export interface HelloNotice {
   /** CODE_EVENTS: whose account, and the device's check code. */
   account?: string;
   check_code?: string;
+  /** invite.accepted (NoticeInvite). */
+  opens?: string;
+  match?: OpenedName[];
+  devices?: DeviceToAskOf[];
+  until?: number;
 }
 
 /**

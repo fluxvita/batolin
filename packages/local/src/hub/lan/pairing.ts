@@ -114,7 +114,7 @@ function mayPair(db: DatabaseSync, name: string): string | null {
   if (lines.length > 0) {
     throw new ControlError(
       "not_allowed",
-      `the rules of ${lines.join(", ")} let lan:${name} in: whoever used a new code would be let in at once. The line's owner takes them out of the rules first`,
+      `lan:${name} is let through in the rules of: ${lines.join(", ")}. A new code would let whoever uses it reach seats there. The owner of each line takes lan:${name} out of its rules first, and lets them in again once they are back`,
       { lines },
     );
   }

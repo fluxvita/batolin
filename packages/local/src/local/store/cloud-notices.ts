@@ -25,7 +25,8 @@ export type NoticeEvent =
   | "invite.waiting"
   | "invite.accepted"
   | "invite.declined"
-  | "invite.expired";
+  | "invite.expired"
+  | "invite.opened";
 
 /** A notice as the cloud sent it, checked. */
 export interface Notice {
@@ -56,6 +57,22 @@ export interface Notice {
 export interface NoticeInvite {
   line: string;
   account: string;
+  /** invite.accepted: what it opened (`now`), or will once the owner said whose computer it is. */
+  opens?: "now" | "waiting" | "none";
+  /** The owner's own names it is about, as the rules have them. */
+  match?: OpenedName[];
+  /** `waiting`: the computers nobody has compared, and until when it waits (Unix ms). */
+  devices?: DeviceToAskOf[];
+  until?: number;
+}
+
+/** A name, or all that begin with a prefix (4.15). */
+export type OpenedName = string | { prefix: string };
+
+/** A computer whose person is to be asked for its check code. */
+export interface DeviceToAskOf {
+  device_name: string;
+  check_code: string;
 }
 
 /** What a notice of a code the administrator gave is of (5.11). */

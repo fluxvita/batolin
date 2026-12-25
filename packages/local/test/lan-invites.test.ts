@@ -1,10 +1,19 @@
 import assert from "node:assert/strict";
+import { PassThrough } from "node:stream";
 import { describe, it } from "node:test";
+import { askedToOpen } from "../src/cli/commands/invites.ts";
 import { confirmPage } from "../src/cli/confirm-page.ts";
 import { noticesText } from "../src/cli/notices.ts";
+import {
+  namesOpened,
+  namesToOpen,
+  waitingOpeningLine,
+  waitingOpenings,
+} from "../src/cli/opened.ts";
 import { waitingInviteLine, waitingInvites } from "../src/cli/waiting-invites.ts";
 import { parseNotice } from "../src/cloud/notices.ts";
 import { LOOK_AGAIN_MS, WaitingInvites } from "../src/cloud/waiting-invites.ts";
+import { checkCode } from "../src/hub/device/register.ts";
 
 // Invitations on a LAN hub (5.11 "邀请", decision 0053) on a person's computer: what they read
 // before they confirm, the notices, and the ones that wait. The commands with a hub: e2e/invited.
@@ -70,6 +79,123 @@ describe("the pages of an invitation", () => {
   });
 });
 
+describe('the pages of what is opened (5.11 "放开")', () => {
+  const DEVICE = "A".repeat(43);
+  const CODE = checkCode(DEVICE);
+  const open = { match: ["api", { prefix: "qa-" }], wake: false };
+  const laptop = { device: DEVICE, name: "bob-laptop", joined: CREATED, known: false };
+  const create = (over: object = {}) =>
+    page("invite.create", {
+      ...{ line: "ops", prefix: "bob-", bind: "lan:bob", expires_in: 7 * 86_400 },
+      ...{ bind_shown: "bob", has_device: true, replaces: null, open, devices: [laptop] },
+      ...over,
+    });
+
+  // Fails if the owner is not shown the check code of a computer nobody compared, or is told that
+  // nothing passes where it will.
+  it("the owner's: which seats, whether they wake, whose computer to ask about", () => {
+    const text = create();
+    assert.match(
+      text,
+      /these seats of yours and all of theirs can write to each other: api, qa-\*\n/,
+    );
+    assert.match(text, /such messages do not wake a session/);
+    assert.match(text, /ASK THEM FIRST, in person or by phone, not by batolin/);
+    assert.ok(text.includes(`"bob-laptop"\n  its check code: ${CODE}, joined at `), text);
+    assert.match(text, /Do not confirm, and tell this hub's administrator/);
+    assert.doesNotMatch(text, /still cannot write|only once you have confirmed/);
+    assert.match(create({ open: { ...open, wake: true } }), /such messages WAKE sessions on both/);
+    assert.doesNotMatch(create({ devices: [{ ...laptop, known: true }] }), /ASK THEM|check code/);
+    const none = create({ has_device: false, devices: [] });
+    assert.match(
+      none,
+      /opened only once you have confirmed which computer is theirs \(batolin invite open ops --to bob\)/,
+    );
+  });
+
+  it("the invited person's: what they agree to, at once or not", () => {
+    const text = (over: object) =>
+      page("invite.accept", {
+        ...{ line: "ops", invite_id: "i", prefix: "bob-", joining: null },
+        inviter: { user: "lan:alice", name: "alice" },
+        open: { ...open, at_once: true, ...over },
+      });
+    assert.match(
+      text({}),
+      /from then on these seats of lan:alice and all of yours can write .*: api, qa-\*/,
+    );
+    assert.match(text({}), /can open more later, WITHOUT ASKING YOU AGAIN/);
+    assert.doesNotMatch(text({}), /not at once|WAKE|nobody's seats and yours/);
+    assert.match(text({ wake: true }), /WAKE your sessions, which uses your usage/);
+    assert.match(text({ at_once: false }), /not at once: lan:alice first asks you which computer/);
+  });
+
+  it("invite.open's, and the rules': the check code made here, from the device itself", () => {
+    const until = CREATED + 86_400;
+    const said = page("invite.open", {
+      ...{ line: "ops", user: "lan:bob", invite_id: "i", open, until },
+      devices: [{ ...laptop, check_code: "FAKED-CODES" }],
+    });
+    assert.match(said, /let these seats of yours and all of lan:bob's on the line "ops" write/);
+    assert.ok(said.includes(`its check code: ${CODE}`) && !said.includes("FAKED"), said);
+    const rules = page("line.rules", {
+      ...{ line: "ops", base: "b", previous: '{"version":3}', rules: '{"version":3,"open":[]}' },
+      unknown_devices_shown: [
+        { user: "lan:bob", device: DEVICE, name: "x\n  ok", joined: CREATED },
+      ],
+    });
+    assert.match(rules, /let messages of lan:bob's through, and nobody has checked yet/);
+    assert.ok(rules.includes(CODE) && !rules.includes("\n  ok"), rules);
+  });
+
+  it("--open: names, and prefixes with a star", () => {
+    assert.deepEqual(namesToOpen(["api", "qa-*"]), ["api", { prefix: "qa-" }]);
+    for (const bad of ["*", "a b", "A", "a**", ""]) assert.equal(namesToOpen([bad]), null, bad);
+    assert.equal(namesOpened(["api", { prefix: "qa-" }]), "api, qa-*");
+  });
+});
+
+describe("which seats are opened, asked at a terminal no list is drawn on", () => {
+  const ask = async (...typed: string[]) => {
+    const stdin = new PassThrough();
+    let said = "";
+    const stderr = new PassThrough();
+    stderr.on("data", (d: Buffer) => {
+      said += d.toString();
+      // One answer for each question.
+      if (/[)\]] $/.test(d.toString())) stdin.write(`${typed.shift() ?? ""}\n`);
+    });
+    const ctx = { stdin, stderr, stdout: stderr, env: {}, json: false };
+    const request = async (op: string) =>
+      op === "collaborator.list"
+        ? { collaborators: [{ prefix: "carol-" }] }
+        : ["dev", "api", "qa-1", "bob-x", "carol-y"].map((seat) => ({ line: "ops", seat }));
+    const got = await askedToOpen(
+      { ...ctx, signal: new AbortController().signal } as never,
+      { request } as never,
+      ...(["ops", "bob", "bob-"] as const),
+    );
+    return { got, said };
+  };
+
+  // Fails if somebody else's seats are offered as one's own, or anything is opened by Enter alone.
+  it("one's own, typed; Enter alone opens nothing; not to wake by default", async () => {
+    const none = await ask("");
+    assert.equal(none.got, null);
+    assert.match(
+      none.said,
+      /can write to bob's, .*\(api, dev, qa-1; Enter alone: nothing is opened\)/,
+    );
+    assert.doesNotMatch(none.said, /wake/);
+    assert.deepEqual((await ask("dev, qa-*", "")).got, {
+      match: ["dev", { prefix: "qa-" }],
+      wake: false,
+    });
+    assert.deepEqual((await ask("api", "y")).got, { match: ["api"], wake: true });
+    await assert.rejects(ask("carol-y"), /these are your seats on ops: api, dev, qa-1/);
+  });
+});
+
 describe("the notices of invitations", () => {
   const frame = { seq: 3, at: CREATED, line: "ops", account: "lan:bob" };
 
@@ -88,6 +214,35 @@ describe("the notices of invitations", () => {
     assert.match(say("invite.declined"), /lan:bob declined your invitation to ops/);
     assert.match(say("invite.expired"), /batolin invite create ops --to bob\n/);
     assert.match(say("invite.waiting", "user.reset"), /if this was not you/);
+  });
+
+  // Fails if the owner is told that messages pass where they do not yet, or not whom to ask.
+  it("accepted, and opened or not yet", () => {
+    const say = (f: object) => {
+      const n = parseNotice({ event: "invite.accepted", ...frame, ...f }) as { invite: object };
+      return noticesText([{ action: "invite.accepted", at: CREATED, ...n.invite }], "the hub");
+    };
+    const match = ["api", { prefix: "qa-" }];
+    assert.match(
+      say({ opens: "now", match }),
+      /your seats api, qa-\* and theirs can write to each/,
+    );
+    const devices = [
+      { device_name: "bob-laptop", check_code: "7KQ2M-X4T9P" },
+      { device_name: "x", check_code: "\u001b[2J" },
+    ];
+    const until = Date.now() + 86_400_000;
+    const waits = say({ opens: "waiting", match, devices, until });
+    assert.match(
+      waits,
+      /accepted ops, on "bob-laptop" \(check code 7KQ2M-X4T9P\): ask them whether it is theirs, then: batolin invite open ops --to bob\. Until then, no message passes; after \d{4}-/,
+    );
+    assert.match(say({ opens: "none" }), /cannot write to each other until you allow it/);
+    const opened = noticesText(
+      [{ action: "invite.opened", at: CREATED, line: "ops", account: "lan:alice" }],
+      "the hub",
+    );
+    assert.match(opened, /lan:alice confirmed your computer: seats of theirs and yours on ops can/);
   });
 
   it("taken only when they name a line and an account", () => {
@@ -117,9 +272,13 @@ describe("the invitations that wait (local.status `invites`)", () => {
     const received = (...of: (object | null)[]) => {
       reply = { ok: true, result: { sent: [], received: of } };
     };
+    const opening = (...of: object[]) => {
+      reply = { ok: true, result: { sent: [], received: [], opening: of } };
+    };
     return {
       w,
       received,
+      opening,
       asked: () => asked,
       later: (ms: number) => (clock += ms),
       refuse: () => (reply = { ok: false, error: { code: "unknown_op" } }),
@@ -180,6 +339,26 @@ describe("the invitations that wait (local.status `invites`)", () => {
     m.w.state("connected");
     await settle();
     assert.deepEqual(m.w.list(), []);
+  });
+
+  it("what waits to be opened: each side's own words, and no code for the invited one", async () => {
+    const m = make();
+    const own = { line: "ops", user: "lan:bob", role: "owner", until: 1_060_000 };
+    const devices = [{ device_name: "bob-laptop", check_code: "7KQ2M-X4T9P" }];
+    m.opening(
+      { ...own, devices },
+      { ...own, role: "invited", user: "lan:alice", devices },
+      { line: 1 },
+    );
+    m.w.state("connected");
+    await settle();
+    const [mine, theirs, ...more] = m.w.openings();
+    assert.deepEqual([mine, more], [{ ...own, devices }, []]);
+    assert.equal("devices" in (theirs ?? {}), false);
+    assert.match(waitingOpeningLine(theirs as never), /^ops: lan:alice still has to confirm which/);
+    m.later(60_000);
+    assert.deepEqual(m.w.openings(), []);
+    assert.deepEqual(waitingOpenings({}), []);
   });
 
   it("a line of status for each, with both commands", () => {

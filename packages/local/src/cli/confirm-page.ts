@@ -13,7 +13,7 @@ import { checkCode } from "../hub/device/register.ts";
 import { type RulesChange, rulesChanges } from "../hub/proposals/rules-diff.ts";
 import { isDefaultRules } from "../local/line-files.ts";
 import { quoted } from "../names.ts";
-import { invitePage } from "./invite-page.ts";
+import { invitePage, unknownDevices } from "./invite-page.ts";
 import { nameLines, short } from "./names.ts";
 import { personTime } from "./person-time.ts";
 import { visible } from "./picker.ts";
@@ -145,7 +145,8 @@ export function confirmPage(content: Record<string, unknown>): string[] {
       break;
     case "invite.create":
     case "invite.accept":
-    case "invite.revoke": {
+    case "invite.revoke":
+    case "invite.open": {
       // A prefix is a name's beginning: in quotes, and whole when it is one.
       const say = { line: lineName, user, prefix: lineName };
       lines.push(...invitePage(kind, content, say));
@@ -399,6 +400,7 @@ function rulesLines(params: Record<string, unknown>): string[] {
     ...changes.raising.map(show),
   );
   if (changes.other.length > 0) lines.push("  other changes:", ...changes.other.map(show));
+  lines.push(...unknownDevices(params["unknown_devices_shown"], user));
   const released = (params["names_released"] ?? []) as Record<string, unknown>[];
   if (released.length > 0) {
     lines.push(

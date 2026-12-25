@@ -26,6 +26,7 @@ import { forYouLine } from "../for-you.ts";
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
 import { askLineWords } from "../line-words.ts";
 import { short } from "../names.ts";
+import { waitingOpeningLine, waitingOpenings } from "../opened.ts";
 import { visible } from "../picker.ts";
 import { blockedNote } from "../reply-blocked.ts";
 import { duration, onLine, str, waitingForSession } from "../text.ts";
@@ -275,6 +276,7 @@ async function localLines(
     unclaimed_names?: unknown;
     for_you?: unknown;
     invites?: unknown;
+    openings?: unknown;
     cloud?: { confirmable?: unknown };
     wildcard_seats?: unknown;
     remote_wildcard_seats?: unknown;
@@ -295,6 +297,7 @@ async function localLines(
     ...(forYou === null ? [] : [forYou]),
     ...(waiting === null ? [] : [waiting]),
     ...waitingInvites(s).map(waitingInviteLine),
+    ...waitingOpenings(s).map(waitingOpeningLine),
     ...wildcards.map(wildcardLine),
     ...remote.map(remoteWildcardLine),
   ];

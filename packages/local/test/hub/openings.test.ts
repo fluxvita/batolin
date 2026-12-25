@@ -356,7 +356,7 @@ describe("no way in past it", () => {
     revokeAll(h);
     const refused = await h.ask(h.admin, "user.add", { name: "alice" });
     assert.equal(code(refused), "not_allowed");
-    assert.match(JSON.stringify(refused), /the rules of team let lan:alice in/);
+    assert.match(JSON.stringify(refused), /lan:alice is let through in the rules of: team\. /);
     // Out of the rules: a code again, and the other line's invitation waits for its owner now.
     await h.done(h.admin, "line.rules", { line: "team", base: h.base(), rules: RULES });
     const text = await h.added("alice");
