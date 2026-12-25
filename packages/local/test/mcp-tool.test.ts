@@ -206,6 +206,11 @@ test("parts of a message: where the next begins, and its refs with the first alo
   assert.equal("next" in last, false);
   assert.match(String(last["text"]), /\n456789\n/);
   assert.doesNotMatch(String(last["text"]), /refs|example\.com/);
+  // Characters are code points; one at least, however few bytes are asked for.
+  const wide = await r.publish("a\u{1f600}b");
+  const one = await r.get(wide, { offset: 1, max_bytes: 1 });
+  assert.equal(one["next"], 2);
+  assert.match(String(one["text"]), /^part: characters 1 to 2 of 3,[\s\S]*\n\u{1f600}\n/mu);
   // Whole, as before, where no part is asked for.
   assert.doesNotMatch(String((await r.get(id, {}))["text"]), /^part:/m);
 });

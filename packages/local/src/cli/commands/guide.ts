@@ -69,7 +69,8 @@ action: reply, "batolin msg get <id>" is action: get, "batolin send <to>" is act
 
 See the seats and their states
   action: status                      which seat you are, and the seats on your line, other
-                                      devices' too: state, undelivered, which device a seat is on`,
+                                      devices' too: state, and which device a seat is on;
+                                      undelivered only for yourself`,
 )}
   States include idle (waiting for work), working, blocked (waiting for a person) and unknown.
 
