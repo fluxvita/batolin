@@ -15,6 +15,7 @@ import { isDefaultRules } from "../local/line-files.ts";
 import { quoted } from "../names.ts";
 import { nameLines, short } from "./names.ts";
 import { visible } from "./picker.ts";
+import { localTime as time } from "./text.ts";
 
 interface Shown {
   device: string;
@@ -22,20 +23,6 @@ interface Shown {
   revoked: boolean;
 }
 
-/**
- * A content's time (5.10: `created`, `exp` are Unix seconds) as the person's clock shows it, with
- * its date when that is not today.
- */
-const time = (s: unknown) => {
-  if (typeof s !== "number" || !Number.isFinite(s)) return "?";
-  const [at, today] = [new Date(s * 1000), new Date()];
-  if (Number.isNaN(at.getTime())) return "?";
-  const two = (n: number) => String(n).padStart(2, "0");
-  const clock = `${two(at.getHours())}:${two(at.getMinutes())}`;
-  return at.toDateString() === today.toDateString()
-    ? clock
-    : `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${clock}`;
-};
 const text = (v: unknown) => visible(typeof v === "string" ? v : (JSON.stringify(v) ?? "?"));
 /** A stable user identifier, which has no space in it (4.15); what is not one, as a name. */
 const user = (v: unknown) =>

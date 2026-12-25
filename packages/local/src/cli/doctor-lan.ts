@@ -12,6 +12,7 @@ import { hubContents, hubStanding, leftHub } from "../local/hub-standing.ts";
 import { VERSION } from "../version.ts";
 import { newerThanThis } from "./hub-renew.ts";
 import { visible } from "./picker.ts";
+import { localTime } from "./text.ts";
 
 type Finding = Check & { host: string };
 
@@ -100,7 +101,7 @@ export function otherHubs(others: readonly OtherHub[] | undefined): string | nul
     "If batolin hub status on that computer shows the same code, batolin device connect here goes to it now";
   return o.until === null
     ? `${its}: this device went back from it, and does not follow it by itself. ${now}`
-    : `${its}: this device looks for the hub it knows first, and goes to the other one after ${visible(o.until)} at the soonest. ${now}`;
+    : `${its}: this device looks for the hub it knows first, and goes to the other one after ${localTime(Date.parse(o.until) / 1000)} at the soonest. ${now}`;
 }
 
 /** Of a device that went over to a hub with another certificate: which, and how to go back. */
@@ -110,7 +111,7 @@ export const hubFollowedText = (f: {
   certificate: string;
   until: string;
 }): string =>
-  `this device went over to another hub of your network, made with your hub's key: certificate ${visible(f.certificate)}, at ${visible(f.to)} (before: ${visible(f.from)}). It is yours if batolin hub status on that computer shows the same code. If not, somebody has a backup of your hub and can read what this device sends: batolin device connect --back here, until ${visible(f.until)}`;
+  `this device went over to another hub of your network, made with your hub's key: certificate ${visible(f.certificate)}, at ${visible(f.to)} (before: ${visible(f.from)}). It is yours if batolin hub status on that computer shows the same code. If not, somebody has a backup of your hub and can read what this device sends: batolin device connect --back here, until ${localTime(Date.parse(f.until) / 1000)}`;
 
 /**
  * This device on a LAN hub: offline is a warning (5.11 "中枢不在线"), with when it last connected

@@ -169,3 +169,17 @@ export function waitingForSession(launcher: unknown, seat: string, line: string)
     `or give its conversation up and start a new one with batolin seat start ${at} --new-session`
   );
 }
+
+/**
+ * A time (Unix seconds) as the person's clock shows it, with its date when that is not today.
+ */
+export const localTime = (s: unknown): string => {
+  if (typeof s !== "number" || !Number.isFinite(s)) return "?";
+  const [at, today] = [new Date(s * 1000), new Date()];
+  if (Number.isNaN(at.getTime())) return "?";
+  const two = (n: number) => String(n).padStart(2, "0");
+  const clock = `${two(at.getHours())}:${two(at.getMinutes())}`;
+  return at.toDateString() === today.toDateString()
+    ? clock
+    : `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${clock}`;
+};
