@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { RemoteAccount } from "../src/cloud/account-link.ts";
 import type { AccountStatus } from "../src/local/admin.ts";
+import { notice } from "../src/local/format.ts";
 import type { SeatSignals } from "../src/local/signals.ts";
 import {
   classifyInteriorTier,
@@ -72,7 +73,9 @@ import {
   fleetTier,
   formatQuotaObservedAt,
   formatQuotaResetShort,
+  isRoutineSystemNotice,
   isStaleQuiet,
+  isSystemNoticeThread,
   isThreadRelevantToMe,
   isValidSeatName,
   MAX_SAFE_LINK_LENGTH,
@@ -99,6 +102,7 @@ import {
   sharedResourceGraph,
   shouldNudgeInQuietMode,
   subtreeImpact,
+  systemSubjectSeat,
   taskTreeSummary,
   threadOrder,
   titleOf,
@@ -2520,6 +2524,119 @@ describe("batolin ui: collab archive search & urgency smart sort", () => {
     }
     assert.equal(dropped[0]?.x, 100, "pinned lone island must stay at dropped X");
     assert.equal(dropped[0]?.y, 100, "pinned lone island must stay at dropped Y");
+
+    // 9. Issue #658: a dragged/pinned pebble holds its exact drop spot while neighbors make way
+    const overlapPair = [
+      { x: 500, y: 220, vx: 0, vy: 0, r: 80, pinned: true, pinOrder: 1 },
+      { x: 540, y: 220, vx: 0, vy: 0, r: 64, pinned: false, pinOrder: 0 },
+    ];
+    for (let step = 0; step < 240; step++) {
+      const res = stepSoftCosmosPhysics(overlapPair, 1 / 60, { x: 520, y: 220 }, dropBounds, {
+        breatheIdx: 0,
+        elapsedSec: step / 60,
+      });
+      if (res.settled) break;
+    }
+    assert.equal(overlapPair[0]?.x, 500, "dragged pebble X must not be pushed by neighbor");
+    assert.equal(overlapPair[0]?.y, 220, "dragged pebble Y must not be pushed by neighbor");
+    assert.ok((overlapPair[1]?.x ?? 0) > 610, "unpinned neighbor must make way for dragged pebble");
+
+    // 10. Chain priority: newly dragged node beats previously dragged node, which beats unpinned node
+    const chain = [
+      { x: 460, y: 220, vx: 0, vy: 0, r: 60, pinned: true, pinOrder: 2 },
+      { x: 480, y: 220, vx: 0, vy: 0, r: 60, pinned: true, pinOrder: 1 },
+      { x: 540, y: 220, vx: 0, vy: 0, r: 60, pinned: false, pinOrder: 0 },
+    ];
+    for (let step = 0; step < 240; step++) {
+      const res = stepSoftCosmosPhysics(chain, 1 / 60, { x: 480, y: 220 }, dropBounds, {
+        elapsedSec: step / 60,
+      });
+      if (res.settled) break;
+    }
+    assert.equal(chain[0]?.x, 460, "most recently dragged pebble holds exact X");
+    assert.equal(chain[0]?.y, 220, "most recently dragged pebble holds exact Y");
+    assert.ok((chain[1]?.x ?? 0) > 540, "older pinned pebble makes way for newer dragged pebble");
+    assert.ok((chain[2]?.x ?? 0) > (chain[1]?.x ?? 0) + 80, "unpinned neighbor also makes way");
+
+    // 11. Immediate post-open drag (only 24 pre-steps, live neighbor velocity + hover breathe)
+    const fleetLay = constellationLayout({
+      width: 1470,
+      height: 760,
+      islands: ["starter", "my-fleet", "scale-fleet", "solo-desk", "team-line"].map(
+        (line, idx) => ({
+          line,
+          mode: line === "solo-desk" ? ("mesh" as const) : ("star" as const),
+          team: false,
+          hubName: line === "solo-desk" ? null : "hub",
+          seats: Array.from({ length: [2, 6, 12, 1, 4][idx] ?? 2 }, (_, j) => ({
+            seat: j === 0 ? "hub" : `s${j}`,
+            state: "idle",
+          })),
+          workingCount: 0,
+          blockedCount: 0,
+          waitCount: 0,
+          doneTasks: 0,
+          totalTasks: 0,
+        }),
+      ),
+      devices: [],
+      quotas: [],
+    });
+    for (const targetLine of ["starter", "my-fleet", "scale-fleet"]) {
+      const simNodes = fleetLay.islands.map((isl) => ({
+        line: isl.line,
+        x: isl.cx,
+        y: isl.cy,
+        vx: 0,
+        vy: 0,
+        r: isl.r,
+        pinned: false,
+        pinOrder: 0,
+      }));
+      for (let s = 0; s < 24; s++) {
+        stepSoftCosmosPhysics(
+          simNodes,
+          1 / 60,
+          { x: fleetLay.centerX, y: fleetLay.centerY },
+          fleetLay.bounds,
+          { elapsedSec: s / 60 },
+        );
+      }
+      const idx = simNodes.findIndex((nd) => nd.line === targetLine);
+      const startX = simNodes[idx]?.x ?? 0;
+      const startY = simNodes[idx]?.y ?? 0;
+      for (let s = 1; s <= 6; s++) {
+        const nd = simNodes[idx];
+        if (!nd) continue;
+        nd.pinned = true;
+        nd.pinOrder = 1;
+        nd.x = Math.max(fleetLay.bounds.left + nd.r + 4, startX - s * 45);
+        nd.y = Math.max(fleetLay.bounds.top + nd.r + 4, startY - s * 4);
+        nd.vx = 0;
+        nd.vy = 0;
+        stepSoftCosmosPhysics(
+          simNodes,
+          1 / 60,
+          { x: fleetLay.centerX, y: fleetLay.centerY },
+          fleetLay.bounds,
+          { draggedIdx: idx },
+        );
+      }
+      const dropX = simNodes[idx]?.x ?? 0;
+      const dropY = simNodes[idx]?.y ?? 0;
+      for (let s = 1; s <= 240; s++) {
+        const res = stepSoftCosmosPhysics(
+          simNodes,
+          1 / 60,
+          { x: fleetLay.centerX, y: fleetLay.centerY },
+          fleetLay.bounds,
+          { breatheIdx: idx, elapsedSec: s / 60 },
+        );
+        if (res.settled) break;
+      }
+      assert.equal(simNodes[idx]?.x, dropX, `${targetLine} must hold X after immediate drag`);
+      assert.equal(simNodes[idx]?.y, dropY, `${targetLine} must hold Y after immediate drag`);
+    }
   });
 
   it("classifies 3-tier seat-arc layouts purely by seat count and aligns working arcs with busy count", () => {
@@ -3335,6 +3452,187 @@ describe("batolin ui: collab archive search & urgency smart sort", () => {
       99,
       "attentionLane item pct must display 99 for 99.6% context",
     );
+  });
+
+  it("filters routine $sys.seat.* and $sys.notice.* claim notices while keeping warning notices out of taskTreeSummary and attributed to their seat", () => {
+    assert.deepEqual(systemSubjectSeat("$sys.notice.ui"), { channel: "notice", name: "ui" });
+    assert.deepEqual(systemSubjectSeat("$sys.seat.worker-1"), {
+      channel: "seat",
+      name: "worker-1",
+    });
+    assert.equal(systemSubjectSeat("seat.ui"), null);
+
+    const claimNotice = {
+      id: "01JSYSCLAIM1",
+      ts: "2026-12-25T09:15:00Z",
+      subject: "$sys.notice.ui",
+      from: { kind: "system" },
+      origin: "system",
+      reply_to: null,
+      refs: [],
+      body: "this session is now seat ui on line batolin; for how to use batolin, run: batolin guide\n",
+    };
+    const seatStateNotice = {
+      id: "01JSYSSEAT1",
+      ts: "2026-12-25T09:15:01Z",
+      subject: "$sys.seat.ui",
+      from: { kind: "system" },
+      origin: "system",
+      reply_to: null,
+      refs: [],
+      body: "seat ui is idle\n",
+    };
+    const warningNotice = {
+      id: "01JSYSWARN1",
+      ts: "2026-12-25T09:15:02Z",
+      subject: "$sys.notice.api",
+      from: { kind: "system" },
+      origin: "system",
+      reply_to: null,
+      refs: [],
+      body: "the rules no longer allow seat api to receive messages on t.deploy; 1 queued message was dropped\n",
+    };
+    const realTask = {
+      id: "01JTASK1",
+      ts: "2026-12-25T09:16:00Z",
+      subject: "seat.ui",
+      from: { kind: "seat", name: "router" },
+      reply_to: null,
+      refs: [],
+      body: "Implement timeline collapse",
+    };
+
+    assert.equal(isRoutineSystemNotice(claimNotice as never), true);
+    assert.equal(isRoutineSystemNotice(seatStateNotice as never), true);
+    assert.equal(isRoutineSystemNotice(warningNotice as never), false);
+    assert.equal(isRoutineSystemNotice(realTask as never), false);
+
+    const states = new Map<string, Record<string, unknown>>([
+      ["ui", { seat: "ui", state: "working", instance: "1.1" }],
+      ["api", { seat: "api", state: "idle", instance: "1.2" }],
+      ["router", { seat: "router", state: "idle", instance: "1.0" }],
+    ]);
+    const threads = buildThreads(
+      [claimNotice, seatStateNotice, warningNotice, realTask] as never,
+      states,
+    );
+    // Routine claim & $sys.seat notices must never create threads
+    assert.equal(threads.has("01JSYSCLAIM1"), false);
+    assert.equal(threads.has("01JSYSSEAT1"), false);
+
+    // Non-routine system warning remains inspectable in Threads, attributed to @api (never @batolin),
+    // and stays excluded from taskTreeSummary (bottom timeline rail) & task roots
+    const warnThread = threads.get("01JSYSWARN1");
+    assert.ok(warnThread !== undefined);
+    assert.equal(isSystemNoticeThread(warnThread), true);
+    assert.deepEqual(warnThread.participants, ["api"]);
+    assert.deepEqual(warnThread.assignees, ["api"]);
+    assert.equal(taskTreeSummary("01JSYSWARN1", threads, states), null);
+
+    // Real task thread renders normally in taskTreeSummary
+    const taskThread = threads.get("01JTASK1");
+    assert.ok(taskThread !== undefined);
+    assert.equal(isSystemNoticeThread(taskThread), false);
+    const summary = taskTreeSummary("01JTASK1", threads, states);
+    assert.equal(summary?.events[0]?.seat, "ui");
+
+    // Drift guard: verify actual notice() templates produced by the local process in format.ts
+    for (const raw of [
+      notice({ kind: "claimed", seat: "ui", line: "batolin" }),
+      notice({ kind: "claimed", seat: "ui", line: "batolin", again: true, ownEndpoint: true }),
+      notice({ kind: "seat_state", seat: "ui", state: "working" }),
+    ]) {
+      assert.equal(
+        isRoutineSystemNotice({
+          id: "01JREALFMT",
+          ts: "2026-12-25T09:16:00Z",
+          subject: raw.subject,
+          from: { kind: "system" },
+          origin: "system",
+          reply_to: null,
+          refs: [],
+          body: raw.body,
+        } as never),
+        true,
+        `expected format.ts notice (${raw.subject}) to be recognized as routine: ${raw.body}`,
+      );
+    }
+    const rejectedFmt = notice({
+      kind: "message_rejected",
+      seat: "ui",
+      id: "01JF0000000000000000000000",
+      reason: "not_allowed",
+    });
+    assert.equal(
+      isRoutineSystemNotice({
+        id: "01JREALREJ",
+        ts: "2026-12-25T09:16:01Z",
+        subject: rejectedFmt.subject,
+        from: { kind: "system" },
+        origin: "system",
+        reply_to: null,
+        refs: [],
+        body: rejectedFmt.body,
+      } as never),
+      false,
+    );
+
+    // Regression: a newer $sys.notice.<seat> must NEVER steal blocked (`needs_you`) or `working`
+    // (`active`) status from the seat's real open task thread.
+    const blockedTask = {
+      id: "01JBLKTASK",
+      ts: "2026-12-25T09:20:00Z",
+      subject: "seat.ui",
+      from: { kind: "seat", name: "router" },
+      reply_to: null,
+      refs: [],
+      body: "Run browser test",
+    };
+    const laterNotice = {
+      id: "01JBLKNOTICE",
+      ts: "2026-12-25T09:21:00Z",
+      subject: "$sys.notice.ui",
+      from: { kind: "system" },
+      origin: "system",
+      reply_to: null,
+      refs: [],
+      body: rejectedFmt.body,
+    };
+    const blockedStates = new Map<string, Record<string, unknown>>([
+      [
+        "ui",
+        {
+          seat: "ui",
+          state: "blocked",
+          instance: "1.1",
+          attention: { kind: "permission", since: "2026-12-25T09:20:30Z" },
+        },
+      ],
+      ["router", { seat: "router", state: "idle", instance: "1.0" }],
+    ]);
+    const blockedThreads = buildThreads([blockedTask, laterNotice] as never, blockedStates);
+    assert.equal(blockedThreads.get("01JBLKTASK")?.status, "needs_you");
+    assert.equal(blockedThreads.get("01JBLKNOTICE")?.status, "quiet");
+    assert.deepEqual(blockedThreads.get("01JBLKNOTICE")?.assignees, ["ui"]);
+    const blockedSummary = taskTreeSummary("01JBLKTASK", blockedThreads, blockedStates);
+    assert.equal(blockedSummary?.root.status, "needs_you");
+    assert.deepEqual(blockedSummary?.blockedSeats, ["ui"]);
+
+    const workingStates = new Map<string, Record<string, unknown>>([
+      ["ui", { seat: "ui", state: "working", instance: "1.1" }],
+      ["router", { seat: "router", state: "idle", instance: "1.0" }],
+    ]);
+    const workingThreads = buildThreads(
+      new Map<string, unknown>([
+        [blockedTask.id, blockedTask],
+        [laterNotice.id, laterNotice],
+      ]).values() as never,
+      workingStates,
+    );
+    assert.equal(workingThreads.get("01JBLKTASK")?.status, "active");
+    assert.equal(workingThreads.get("01JBLKNOTICE")?.status, "quiet");
+    const workingSummary = taskTreeSummary("01JBLKTASK", workingThreads, workingStates);
+    assert.equal(workingSummary?.root.status, "active");
   });
 
   it("normalizes from.kind=person and person.<id> replies into a single You participant (#707)", () => {

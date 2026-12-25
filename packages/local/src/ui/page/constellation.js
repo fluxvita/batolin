@@ -180,11 +180,24 @@ function sampleTetherPoint(sx, sy, tx, ty, kind, t) {
 }
 
 /**
+ * Ignores spurious `lostpointercapture` events fired by Blink while the primary mouse button is
+ * still held; window-level listeners remain attached to finish or cancel the drag cleanly.
+ * @param {PointerEvent} ev
+ * @param {number} activePid
+ */
+function isSpuriousLostCapture(ev, activePid) {
+  if (activePid === -1) return true;
+  if (typeof ev.pointerId === "number" && ev.pointerId !== activePid) return true;
+  return ev.pointerType === "mouse" && typeof ev.buttons === "number" && (ev.buttons & 1) !== 0;
+}
+
+/**
  * @typedef {{
  *   id: string,
  *   isGhost: boolean,
  *   x: number, y: number, vx: number, vy: number, r: number,
  *   pinned: boolean,
+ *   pinOrder: number,
  *   hueKey: string,
  *   loadRatio: number | null,
  *   hasFail: boolean,
@@ -239,11 +252,12 @@ function sampleTetherPoint(sx, sy, tx, ty, kind, t) {
  *   bounds: { left: number, right: number, top: number, bottom: number },
  *   nodes: PebbleNodeRuntime[],
  *   tetherEls: TetherRuntime[],
- *   resEls: { el: SVGElement, id: string, x: number, y: number, baseX: number, baseY: number, w: number, h: number }[],
+ *   resEls: { el: SVGElement, id: string, kind: "device" | "quota", x: number, y: number, baseX: number, baseY: number, w: number, h: number }[],
  *   rafId: number,
  *   lastTs: number,
  *   nonDragElapsedSec: number,
  *   draggedIdx: number,
+ *   nextPinOrder: number,
  *   draggedResId: string | null,
  *   hoveredIdx: number,
  *   pinnedFocus: string | null,
@@ -368,6 +382,10 @@ export function renderConstellationCosmos(ctx) {
   defs.append(grainDefs.flt, grainDefs.pat);
   svg.append(defs);
 
+  /** @type {SVGElement | null} */
+  let devSpineLbl = null;
+  /** @type {SVGElement | null} */
+  let quotaSpineLbl = null;
   /** @type {TetherRuntime[]} */
   const tetherEls = [];
   /** @type {CosmosRuntime["resEls"]} */
@@ -394,6 +412,7 @@ export function renderConstellationCosmos(ctx) {
     lastTs: 0,
     nonDragElapsedSec: 0,
     draggedIdx: -1,
+    nextPinOrder: prevRuntime?.nextPinOrder ?? 0,
     draggedResId: null,
     hoveredIdx: -1,
     pinnedFocus: prevRuntime?.pinnedFocus ?? null,
@@ -756,6 +775,28 @@ export function renderConstellationCosmos(ctx) {
       t.ty = ty;
       t.el.setAttribute("d", cosmosTetherPath(sx, sy, tx, ty, t.kind));
     }
+
+    // Keep spine section labels centered beneath their respective cards during and after drags.
+    if (devSpineLbl !== null) {
+      const devs = runtime.resEls.filter((r) => r.kind === "device");
+      if (devs.length > 0) {
+        const minX = Math.min(...devs.map((d) => d.x));
+        const maxR = Math.max(...devs.map((d) => d.x + d.w));
+        const maxB = Math.max(...devs.map((d) => d.y + d.h));
+        devSpineLbl.setAttribute("x", ((minX + maxR) / 2).toFixed(1));
+        devSpineLbl.setAttribute("y", (maxB + 18).toFixed(1));
+      }
+    }
+    if (quotaSpineLbl !== null) {
+      const qts = runtime.resEls.filter((r) => r.kind === "quota");
+      if (qts.length > 0) {
+        const minX = Math.min(...qts.map((q) => q.x));
+        const maxR = Math.max(...qts.map((q) => q.x + q.w));
+        const maxB = Math.max(...qts.map((q) => q.y + q.h));
+        quotaSpineLbl.setAttribute("x", ((minX + maxR) / 2).toFixed(1));
+        quotaSpineLbl.setAttribute("y", (maxB + 18).toFixed(1));
+      }
+    }
   };
 
   let pendingPersist = false;
@@ -891,6 +932,7 @@ export function renderConstellationCosmos(ctx) {
     });
     dl.textContent = "Shared devices";
     svg.append(dl);
+    devSpineLbl = dl;
   }
   if (lay.quotas.length > 0) {
     const q0 = /** @type {import("./graph.js").CosmosResource} */ (lay.quotas[0]);
@@ -906,6 +948,7 @@ export function renderConstellationCosmos(ctx) {
     });
     ql.textContent = "Shared account quotas";
     svg.append(ql);
+    quotaSpineLbl = ql;
   }
 
   for (const res of [...lay.devices, ...lay.quotas]) {
@@ -971,6 +1014,7 @@ export function renderConstellationCosmos(ctx) {
     const resItem = {
       el: rg,
       id: res.id,
+      kind: res.kind,
       x: res.x,
       y: res.y,
       baseX: res.x,
@@ -1118,7 +1162,9 @@ export function renderConstellationCosmos(ctx) {
     rg.addEventListener("pointermove", onResMove);
     rg.addEventListener("pointerup", onResUp);
     rg.addEventListener("pointercancel", onResCancel);
-    rg.addEventListener("lostpointercapture", onResCancel);
+    rg.addEventListener("lostpointercapture", (e) => {
+      if (!isSpuriousLostCapture(e, resPid)) onResCancel();
+    });
     rg.addEventListener("click", (e) => e.stopPropagation());
   }
   svg.append(resLayer);
@@ -1339,6 +1385,7 @@ export function renderConstellationCosmos(ctx) {
       vy: prevNd !== undefined ? prevNd.vy : 0,
       r: isl.r,
       pinned: restoredPinned,
+      pinOrder: prevNd !== undefined ? prevNd.pinOrder : 0,
       hueKey,
       loadRatio,
       hasFail,
@@ -1389,8 +1436,12 @@ export function renderConstellationCosmos(ctx) {
       if (!dragged && Math.hypot(e.clientX - dragStartClientX, e.clientY - dragStartClientY) < 5) {
         return;
       }
-      dragged = true;
-      nd.pinned = true;
+      if (!dragged) {
+        dragged = true;
+        runtime.nextPinOrder += 1;
+        nd.pinned = true;
+        nd.pinOrder = runtime.nextPinOrder;
+      }
       hideTip();
       const pt = toSvgCoords(e);
       const spanX = Math.max(1, runtime.bounds.right - runtime.bounds.left);
@@ -1455,6 +1506,8 @@ export function renderConstellationCosmos(ctx) {
         ctx.onSelectLine(isl.line, { cx: ib.left + ib.width / 2, cy: ib.top + ib.height / 2 });
       } else if (dragged) {
         nd.pinned = true;
+        nd.vx = 0;
+        nd.vy = 0;
         if (reducedMotion) {
           for (let s = 0; s < 16; s++) {
             const { settled } = stepSoftCosmosPhysics(
@@ -1522,7 +1575,9 @@ export function renderConstellationCosmos(ctx) {
     ig.addEventListener("pointermove", onDragMove);
     ig.addEventListener("pointerup", onDragUp);
     ig.addEventListener("pointercancel", onDragCancel);
-    ig.addEventListener("lostpointercapture", onDragCancel);
+    ig.addEventListener("lostpointercapture", (e) => {
+      if (!isSpuriousLostCapture(e, activePointerId)) onDragCancel();
+    });
 
     const islTipTitle = `${displayLabel}${displayLabel !== isl.line ? ` (${isl.line})` : ""} · ${isl.mode}${isl.team ? " · team" : ""}`;
     const seatUnit = isl.seats.length === 1 ? "seat" : "seats";
@@ -1598,6 +1653,7 @@ export function renderConstellationCosmos(ctx) {
         prevGhost !== undefined
           ? prevGhost.pinned
           : (ctx.savedPositions?.has("__add_ghost__") ?? false),
+      pinOrder: prevGhost !== undefined ? prevGhost.pinOrder : 0,
       hueKey: "slate",
       loadRatio: null,
       hasFail: false,

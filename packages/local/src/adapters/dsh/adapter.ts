@@ -16,6 +16,7 @@ import { randomUUID } from "node:crypto";
 import { lstatSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { OWN_PERSON } from "@fluxvita/batolin-protocol/subjects.ts";
 import { lineGoneOf } from "../../line-gone.ts";
 import type { ProcessSnapshots } from "../../local/proctree.ts";
 import { type Sent, sentNotes } from "../../near-limit.ts";
@@ -953,7 +954,10 @@ export class DshAdapter {
     let target: Record<string, string>;
     if (p.action === "send") {
       if (p.to === null || p.to === "") return bad("send needs to: a seat or a subject");
-      target = { subject: p.to.includes(".") ? p.to : `seat.${p.to}` };
+      // `me` is the session's user (0055), as in batolin send.
+      target = {
+        subject: p.to === "me" ? OWN_PERSON : p.to.includes(".") ? p.to : `seat.${p.to}`,
+      };
     } else {
       if (p.id === null || p.id === "") return bad("reply needs id: the message answered");
       target = { reply_to: p.id };
