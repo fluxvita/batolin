@@ -157,6 +157,15 @@ export class Steps {
     return this.row("");
   }
 
+  /** What a check found, under the last heading: its mark, and the text beside it. */
+  found(mark: string, text: string): void {
+    this.write(
+      wrap(this.shown(text), this.room() - 2).map((l, i) =>
+        this.row(`${i === 0 ? mark : " "} ${l}`),
+      ),
+    );
+  }
+
   /** An empty line with nothing drawn: what comes next, or came, is not ours. */
   apart(): void {
     this.write([""]);

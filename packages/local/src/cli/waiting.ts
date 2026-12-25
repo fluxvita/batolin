@@ -40,12 +40,26 @@ export function markOf(state: State, env: Env): string {
   return coloured(env, m.style, asciiOnly(env) ? m.ascii : m.sign);
 }
 
+/** The mark alone, for text that goes through CommandContext.emit; `paint` gives it its colour. */
+export const signOf = (state: State, env: Env): string =>
+  asciiOnly(env) ? MARKS[state].ascii : MARKS[state].sign;
+
+/** Colours the marks (signOf) that lines begin with, or have before their word in a table. */
+export function paint(env: Env): (text: string) => string {
+  const states = Object.keys(MARKS) as State[];
+  return (text) =>
+    text.replace(/(^| {2})([✓✗!+x])(?= \p{L}| {1,2}\d)/gmu, (all, before: string, sign: string) => {
+      const state = states.find((s) => signOf(s, env) === sign);
+      return state === undefined ? all : `${before}${markOf(state, env)}`;
+    });
+}
+
 /** Whether both outputs are a terminal that can be drawn on, and no session is known to read it. */
 function mayDraw(ctx: Drawn): boolean {
   return (
     !ctx.json &&
-    (ctx.stdout as Screen).isTTY === true &&
-    (ctx.stderr as Screen).isTTY === true &&
+    (ctx.stdout as Screen | undefined)?.isTTY === true &&
+    (ctx.stderr as Screen | undefined)?.isTTY === true &&
     ctx.env["TERM"] !== "dumb" &&
     sessionHint(ctx.env) === null
   );

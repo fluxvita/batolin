@@ -82,6 +82,7 @@ import { blockedFinding } from "../reply-blocked.ts";
 import { isSession } from "../setup-run.ts";
 import { type SkillState, skillState } from "../skill.ts";
 import { waitingForSession } from "../text.ts";
+import { paint, personLooks, signOf, waiting } from "../waiting.ts";
 import { hookState } from "./account.ts";
 import { geminiConfigDir } from "./antigravity-setup.ts";
 import { deviceKeyIn, deviceKeyJson, deviceKeyText } from "./device.ts";
@@ -1360,6 +1361,14 @@ export async function doctorReport(
   return { json, text, problems: hasErrors(all) };
 }
 
+/** doctor's lines with the mark of how each stands; an info has none. */
+export function marked(text: string, env: Readonly<Record<string, string | undefined>>): string {
+  return text
+    .replace(/^error: /gm, `${signOf("failed", env)} error: `)
+    .replace(/^warning: /gm, `${signOf("attention", env)} warning: `)
+    .replace(/^0 errors, 0 warnings, /gm, `${signOf("done", env)} 0 errors, 0 warnings, `);
+}
+
 export const doctor: Command = {
   name: "doctor",
   summary:
@@ -1382,8 +1391,16 @@ export const doctor: Command = {
     ) {
       throw new UsageError("--yes, --cwd and --timeout go with --probe");
     }
-    const report = await doctorReport(ctx, values["verbose"] === true);
-    ctx.emit(report.json, report.text);
+    const report = await waiting(ctx, "Checking how batolin stands on this computer", () =>
+      doctorReport(ctx, values["verbose"] === true),
+    );
+    // Beside the words, for a person: which of the lines to look at (4.13).
+    const marks = await personLooks(ctx);
+    ctx.emit(
+      report.json,
+      () => (marks ? marked(report.text(), ctx.env) : report.text()),
+      marks ? paint(ctx.env) : undefined,
+    );
     return report.problems ? EXIT.problems : EXIT.ok;
   },
 };

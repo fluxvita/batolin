@@ -26,6 +26,7 @@ import { visible } from "../picker.ts";
 import { blockedNote } from "../reply-blocked.ts";
 import { duration, onLine, str, waitingForSession } from "../text.ts";
 import { unclaimedNameLine, unclaimedNames } from "../unclaimed-names.ts";
+import { paint, personLooks, type State, signOf } from "../waiting.ts";
 import { shown } from "./doctor.ts";
 
 /** A state object (4.14): a seat's, or a source's (no `instance`). */
@@ -76,6 +77,9 @@ function launcherText(view: unknown): string | null {
   const rest = Object.entries(params).map(([k, v]) => `${k} ${seen(String(v))}`);
   return rest.length === 0 ? seen(String(code)) : `${seen(String(code))} (${rest.join(", ")})`;
 }
+
+/** The states a person has something to do about, or to know of, marked for them. */
+const STATE_MARKS: Readonly<Record<string, State>> = { failed: "failed", blocked: "attention" };
 
 /** What a seat's row notes: waiting for a person, the launcher's account, unconfirmed ones. */
 function note(o: StateObject): string {
@@ -179,16 +183,25 @@ export const status: Command = {
       : await localLines(client, objects, ctx.signal);
     const day = dayOf(objects);
     const near = day === null ? null : dayText(day, objects[0]?.line ?? "default");
-    ctx.emit(objects, () =>
-      [
-        ...head,
-        ...(near === null ? [] : [near]),
-        onLine(
-          client,
-          objects.length === 0 ? "no seats or sources" : table(HEADER, objects.map(row)),
-        ),
-        ...tail,
-      ].join("\n"),
+    const person = await personLooks(ctx);
+    const state = HEADER.indexOf("STATE");
+    const rows = () =>
+      objects.map((o) => {
+        const cells = row(o);
+        const mark = person ? STATE_MARKS[String(o["state"])] : undefined;
+        if (mark !== undefined) cells[state] = `${signOf(mark, ctx.env)} ${cells[state]}`;
+        return cells;
+      });
+    ctx.emit(
+      objects,
+      () =>
+        [
+          ...head,
+          ...(near === null ? [] : [near]),
+          onLine(client, objects.length === 0 ? "no seats or sources" : table(HEADER, rows())),
+          ...tail,
+        ].join("\n"),
+      person ? paint(ctx.env) : undefined,
     );
     return EXIT.ok;
   },

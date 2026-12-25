@@ -293,6 +293,7 @@ describe("batolin send by a person", () => {
       const asked: string[] = [];
       const ctx = {
         stderr: { write: (s: string) => (err += s) },
+        ...{ stdout: {}, env: {}, json: false },
         signal: new AbortController().signal,
       } as unknown as Parameters<typeof settled>[0];
       const client = {

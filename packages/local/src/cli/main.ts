@@ -329,11 +329,11 @@ export async function main(
       }
       return client;
     },
-    emit(result, text) {
+    emit(result, text, paint = (t) => t) {
       // Every command's text, whatever it holds of others': nothing a terminal would act on.
       // A command keeps what is on one line of its own to that line (seen).
       if (globals.json) io.stdout.write(`${JSON.stringify(result)}\n`);
-      else out(seenText(text()));
+      else out(paint(seenText(text())));
     },
     readStdin: () => readAll(io.stdin),
   };

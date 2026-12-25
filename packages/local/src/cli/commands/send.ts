@@ -14,6 +14,7 @@ import { type Sent, sentNotes } from "../../near-limit.ts";
 import { type Command, type CommandContext, UsageError } from "../command.ts";
 import { listenHere, onlyAgy } from "../listening.ts";
 import { visible } from "../picker.ts";
+import { waiting } from "../waiting.ts";
 
 interface Delivery {
   seat: string;
@@ -137,14 +138,25 @@ export async function sayNoAnswer(
  * by a notice instead, and does not wait.
  */
 export async function settled(
-  ctx: Pick<CommandContext, "stderr" | "signal">,
+  ctx: CommandContext,
   client: Pick<Client, "caller" | "request">,
   result: SentResult,
   seat: string,
   waitMs = HUB_ANSWER_MS,
 ): Promise<void> {
   if (client.caller.kind !== "operator" || result.relayed !== true) return;
-  const end = Date.now() + waitMs;
+  await waiting(ctx, "Sent: waiting for the hub's answer", () =>
+    hubAnswer(ctx, client, result, seat, Date.now() + waitMs),
+  );
+}
+
+async function hubAnswer(
+  ctx: Pick<CommandContext, "stderr" | "signal">,
+  client: Pick<Client, "request">,
+  result: SentResult,
+  seat: string,
+  end: number,
+): Promise<void> {
   for (;;) {
     let r: { state: string; reason?: string; connected?: boolean };
     try {
