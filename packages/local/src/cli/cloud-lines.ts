@@ -89,6 +89,8 @@ export async function proposeAndWait(
     command: string;
     kind: string;
     params: Record<string, unknown>;
+    /** line.create: when the name and description shown were last changed (0058). */
+    described?: string;
     /** What it does, after "To …, confirm at:" ("put team on the cloud"). */
     doing: string;
     /** For the wait's messages ("putting team on the cloud", "team stays this device's own"). */
@@ -102,6 +104,7 @@ export async function proposeAndWait(
   const submitted = (await viaHub(ctx, client, "cloud.propose", {
     kind: o.kind,
     params: o.params,
+    ...(o.described === undefined ? {} : { described: o.described }),
   })) as Submitted;
   if (!showable(submitted)) {
     throw new RequestError({

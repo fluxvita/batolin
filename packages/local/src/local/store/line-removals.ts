@@ -49,6 +49,7 @@ export const CLEARED: readonly string[] = [
   "launcher_seats",
   "launches",
   "line_descriptions",
+  "line_shares",
   "messages",
   "seat_descriptions",
   "seats",

@@ -13,7 +13,7 @@ import {
   deviceLinesRemove,
 } from "../src/cli/commands/device-lines.ts";
 import { checkShared, lineShare, lineShareCommand } from "../src/cli/commands/line-share.ts";
-import type { Client, RequestError } from "../src/client.ts";
+import { type Client, RequestError } from "../src/client.ts";
 import { RULES_TEXT_MAX_BYTES } from "../src/rules-text.ts";
 import { Sandbox } from "./helpers.ts";
 
@@ -158,7 +158,7 @@ describe("line share and device lines: who, and the file (4.13, 4.2)", () => {
 function pulling(
   t: TestContext,
   pendingFor: number,
-  o: { lines?: string[]; decided?: Record<string, unknown> } = {},
+  o: { lines?: string[]; decided?: Record<string, unknown>; words?: object | null } = {},
 ) {
   const r = runner(t);
   const asked: string[] = [];
@@ -173,6 +173,10 @@ function pulling(
         return {
           cloud: { device_id: K1, lines: [...(o.lines ?? []), ...(joined ? ["team"] : [])] },
         };
+      }
+      if (op === "line.describe") {
+        if (o.words === null) throw new RequestError({ code: "unknown_op", message: "unknown" });
+        return o.words ?? { title: null, about: null, by: null, at: null, pending: false };
       }
       if (op === "cloud.propose") {
         proposed.push(params as Record<string, unknown>);
@@ -215,6 +219,39 @@ describe("waiting for a line's rules to be pulled here (5.0)", () => {
     const share = lineShareCommand({ sleep: async () => {} });
     await share.run(p.ctx, { values: {} as never, positionals: ["team"] });
     assert.equal(p.asked.filter((o) => o === "line.list").length, 3);
+  });
+
+  // Fails if the line's name and description are not shown in full, with who will see them, before
+  // the share is submitted; if the share does not say which it showed; or if it says so of none.
+  it("line share shows the name and description that go with it", async (t) => {
+    const about = `Ships "it" ${"x".repeat(300)}`;
+    const at = "2026-12-26T10:00:00.000Z";
+    const run = async (words: object | null) => {
+      const p = pulling(t, 0, { words });
+      writeFileSync(p.rulesFile("team"), '{"version": 1}', { mode: 0o600 });
+      const err: string[] = [];
+      let before = "";
+      const { client } = p;
+      const request = client.request.bind(client);
+      client.request = (async (op: string, params?: Record<string, unknown>) => {
+        if (op === "cloud.propose") before = err.join("");
+        return request(op, params);
+      }) as Client["request"];
+      const ctx = { ...p.ctx, stderr: { write: (t: string) => err.push(t) } } as never;
+      await lineShareCommand({ sleep: async () => {} }).run(ctx, {
+        values: {} as never,
+        positionals: ["team"],
+      });
+      return { before, described: p.proposed[0]?.["described"] };
+    };
+    const some = await run({ title: "Release team", about, by: null, at, pending: false });
+    assert.equal(some.described, at);
+    assert.ok(some.before.includes('  name: "Release team"\n'), some.before);
+    assert.ok(some.before.includes(`  about: "Ships \\"it\\" ${"x".repeat(300)}"\n`), some.before);
+    assert.match(some.before, /Everyone who takes part in the line sees them/);
+    for (const none of [null, { title: null, about: null, by: null, at, pending: false }]) {
+      assert.deepEqual(await run(none), { before: "", described: undefined });
+    }
   });
 
   // Fails if device lines add returns before the line's rules are pulled here.

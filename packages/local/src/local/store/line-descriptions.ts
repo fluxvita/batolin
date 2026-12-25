@@ -17,6 +17,21 @@ export const LINE_DESCRIPTIONS = `
   ALTER TABLE cloud_lines ADD COLUMN described TEXT;
 `;
 
+/**
+ * The proposals of this computer's to share a line whose words the person was shown first (0058),
+ * until each is decided; then the words are to be sent (`to_send`), or not.
+ */
+export const LINE_SHARES = `
+  CREATE TABLE line_shares (
+    proposal_id TEXT PRIMARY KEY,
+    line        TEXT NOT NULL,
+    at          INTEGER NOT NULL
+  ) STRICT;
+`;
+
+/** How long one not decided is remembered: as long as the hub keeps its notice (5.10). */
+const SHARE_KEPT_MS = 90 * 24 * 60 * 60 * 1000;
+
 /** Null for what is not set. `by`: the device it was changed on; null here, and when not told. */
 export interface LineDescription {
   title: string | null;
@@ -44,6 +59,47 @@ export class LineDescriptions {
       .get(line) as (LineDescription & { to_send: number }) | undefined;
     if (r === undefined) return null;
     return { title: r.title, about: r.about, by: r.by, at: r.at, toSend: r.to_send === 1 };
+  }
+
+  /** `proposal`, submitted just now, shares `line`, whose words the person has seen. */
+  shared(proposal: string, line: string, now = Date.now()): void {
+    this.db.prepare("DELETE FROM line_shares WHERE at < ?").run(now - SHARE_KEPT_MS);
+    this.db
+      .prepare("INSERT OR REPLACE INTO line_shares (proposal_id, line, at) VALUES (?, ?, ?)")
+      .run(proposal, line, now);
+  }
+
+  /** Those not known to be decided, the oldest first. */
+  shares(): { proposal: string; line: string }[] {
+    return this.db
+      .prepare("SELECT proposal_id AS proposal, line FROM line_shares ORDER BY at, rowid")
+      .all() as unknown as { proposal: string; line: string }[];
+  }
+
+  /** `proposal` is decided: the words of `line` are to be sent; null: it was not confirmed. */
+  decided(proposal: string, line: string | null): void {
+    this.db.prepare("DELETE FROM line_shares WHERE proposal_id = ?").run(proposal);
+    if (line === null) return;
+    this.db
+      .prepare(
+        `UPDATE line_descriptions SET to_send = 1
+         WHERE line = ? AND (title IS NOT NULL OR about IS NOT NULL)`,
+      )
+      .run(line);
+  }
+
+  /** The lines whose words are to be sent. */
+  toSend(): string[] {
+    const all = this.db
+      .prepare("SELECT line FROM line_descriptions WHERE to_send = 1 ORDER BY line")
+      .all() as unknown as { line: string }[];
+    return all.map((r) => r.line);
+  }
+
+  notToSend(line: string): void {
+    this.db
+      .prepare("UPDATE line_descriptions SET to_send = 0 WHERE line = ? AND to_send = 1")
+      .run(line);
   }
 
   /** Keeps `d` as the line's; with it, nothing is left to send. */

@@ -54,6 +54,7 @@ function rig(
     mode?: "cloud" | "lan";
   } = {},
   approved?: ProposalOptions["approved"],
+  more: Partial<ProposalOptions> = {},
 ): Rig {
   const home = prepareHome(join(new Sandbox(t).home, "home"), undefined, { socket: false }).path;
   const key = deviceKey(home);
@@ -88,6 +89,7 @@ function rig(
       ...(lines === undefined ? {} : { lines }),
       ...(connected === undefined ? {} : { connected }),
       ...(approved === undefined ? {} : { approved }),
+      ...more,
     }),
   );
   const call = async (op: string, frame: Record<string, unknown>, caller = OPERATOR) =>
@@ -650,4 +652,28 @@ describe("cloud.devices (4.14, 5.10 device.list)", () => {
     await assert.rejects(n.call("cloud.devices", {}), refusedWith("not_found"));
     assert.equal(n.sent.length, 0);
   });
+});
+
+// Fails if a line is shared with other words than the person was shown, or the share is not kept to
+// send them; or if words are taken along with anything but a line shared (0058).
+it("cloud.propose: described, the words shown", async (t) => {
+  const kept: string[][] = [];
+  const r = rig(t, {}, undefined, {
+    describedAt: (line) => (line === "team" ? "then" : null),
+    shared: (proposal, line) => kept.push([proposal, line]),
+  });
+  const id = "P".repeat(22);
+  const share = (described: unknown, name = "team", kind = "line.create") => {
+    r.replies.splice(0, 9, { proposal_id: id, confirm_url: `${ORIGIN}/confirm/${id}` });
+    return r.call("cloud.propose", { kind, params: { name, rules: "{}" }, described });
+  };
+  await assert.rejects(share("before"), refusedWith("bad_request", /changed since it was shown/));
+  await assert.rejects(share("then", "other"), refusedWith("bad_request", /changed since/));
+  await assert.rejects(share("then", "team", "line.remove"), refusedWith("bad_request"));
+  await assert.rejects(share(7), refusedWith("bad_request"));
+  assert.deepEqual([r.sent, kept], [[], []]);
+  await share("then");
+  assert.deepEqual(kept, [[id, "team"]]);
+  await share(undefined);
+  assert.equal(kept.length, 1);
 });
