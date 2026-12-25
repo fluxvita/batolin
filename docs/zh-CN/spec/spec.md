@@ -875,8 +875,8 @@ flowchart LR
 | 局域网中枢上：用这台设备的确认密钥确认一份提案；批准自己的一台新设备（只在交互终端里）；改本机口令；用重设码登记新的确认密钥（5.11「人在场」「忘了口令」）。只有操作者能用 | `batolin confirm [<proposal_id>] [--reject]`、`batolin device approve [<用户码>]`、`batolin device approve --list`、`batolin device approve --reject <序号>`、`batolin device passphrase`、`batolin device confirm-key reset --code <重设码>` |
 | 被另一条连接顶替（`replaced`）之后重新连上云端（5.10） | `batolin device connect` |
 | 看本设备的标识（设备公钥的 JWK 指纹，5.10）：只读，还没有密钥时说还没有、不生成；密钥文件被拒（格式或权限不对）时退出码 `5`，`batolin doctor` 同样报这一项，按 `error` 级 | `batolin device show` |
-| 邀请一位协作者到这条联网的 line（6.1）：交 `invite.create` 提案。公网部署打印确认地址，邀请链接只在网页上确认之后的结果页上出现；局域网中枢上用 `--to` 指明账号，没有链接（5.11「邀请」） | 公网：`batolin invite create <line> --prefix <前缀> [--bind <用户>] [--expires <时长>]`；局域网：`batolin invite create <line> --to <名字> [--prefix <前缀>] [--expires <时长>]` |
-| 局域网中枢上的邀请（5.11「邀请」）：作废我发出的；列出我发出的和发给我的；接受，这台设备一并参加；谢绝。只有操作者能用 | `batolin invite revoke <line> --to <名字>`、`batolin invite ls`、`batolin invite accept <line>`、`batolin invite decline <line>` |
+| 邀请一位协作者到这条联网的 line（6.1）：交 `invite.create` 提案。公网部署打印确认地址，邀请链接只在网页上确认之后的结果页上出现；局域网中枢上用 `--to` 指明账号，没有链接（5.11「邀请」） | 公网：`batolin invite create <line> --prefix <前缀> [--bind <用户>] [--expires <时长>]`；局域网：`batolin invite create <line> --to <名字> [--prefix <前缀>] [--expires <时长>] [--open <席位或前缀>]… [--wake]` |
+| 局域网中枢上的邀请（5.11「邀请」）：作废我发出的；列出我发出的和发给我的；接受，这台设备一并参加；谢绝；放开邀请里选好、在等我认人的那几项。只有操作者能用 | `batolin invite revoke <line> --to <名字>`、`batolin invite ls`、`batolin invite accept <line>`、`batolin invite decline <line>`、`batolin invite open <line> --to <名字>` |
 | 看这条 line 的协作者：所有者看到全部，协作者只看到自己（`sync.pull` 的 `collaborators`） | `batolin collaborator ls [<line>]` |
 | 移除一位协作者，或者协作者自己离开（6.1，`collaborator.remove`） | `batolin collaborator rm <line> <用户>`、`batolin line leave <line>` |
 | 给会话里的 Agent 看的用法说明，以及改规则和配置时读的规则参考（见下） | `batolin guide [--host <宿主>] [--for-session]`、`batolin guide rules`、`batolin guide skill` |
@@ -1072,11 +1072,12 @@ flowchart LR
   - 在终端里（不是会话）执行：用法错误，说明它给会话用，操作者用 `seat rebind`。
   - `batolin leave`：离开席位、去掉加入记录，会话照常继续；会话名还是 `<line>:<席位>` 的也真的离开，不会马上又被认领（4.2「离开」）。登记的席位名和队列留着，等下一个会话。
 - **会话把自己登记成席位**：`batolin seat register [<line>:]<名字>`。写了 `<line>:` 就登到那条 line 上（连本机进程时 `hello` 带这个 line）；同时又经 `--line` 或 `BATOLIN_LINE` 给了另一条 line 时是用法错误（退出码 `2`），一样时照常；不写时，未认领的会话落在 `default`（当前 line 只对操作者生效）。这是会话成为席位的另一条路，不必请人改会话名：登记时会话名是什么都行；之后人把会话名改成另一个 `<line>:<席位>` 时跟随（4.2），会话结束时照 4.1 处理。只认得出是哪种宿主、认不出是哪一个会话的（4.2），登记不了，提示改用这种宿主的认领办法（dsh 是把会话标题改成 `<line>:<席位>`）。line 不存在时不建，和 `batolin join` 一样列出已有的，要新建加 `--new-line`；操作者在交互终端里执行的，问一次。`default` 每台设备都有（4.2），不算不存在；当前 line（4.13「当前 line」）也不算，哪怕上面还什么都没有：它是特意选定的。
-- **协作者的几条命令**（`invite create`、`invite revoke`、`invite ls`、`invite accept`、`invite decline`、`collaborator ls`、`collaborator rm`、`line leave`）：只有操作者能用，会话里执行回 `not_allowed`，`batolin guide` 里不写；这道限制和 4.2 的认定一样是护栏。真正拦住这些提案的，是人在网页上用通行密钥确认（5.1），以及云端对提案的检查（5.10），后者是边界。
+- **协作者的几条命令**（`invite create`、`invite revoke`、`invite ls`、`invite accept`、`invite decline`、`invite open`、`collaborator ls`、`collaborator rm`、`line leave`）：只有操作者能用，会话里执行回 `not_allowed`，`batolin guide` 里不写；这道限制和 4.2 的认定一样是护栏。真正拦住这些提案的，是人在网页上用通行密钥确认（5.1），以及云端对提案的检查（5.10），后者是边界。
   - `invite create` 和 `collaborator rm` 经 `cloud.propose` 交提案（5.10 的 `invite.create`、`collaborator.remove`），打印确认地址，之后和 `rules push` 一样用 `cloud.proposal` 等到结果：默认一直等，`--timeout` 可以改，超时退出码 `3`；`rejected`、`expired`、`failed`、`cancelled` 的退出码 `1`，带上状态和原因；被中断时 `130`；`--json` 的输出同 `device reset-key`。
   - `invite create`：`--prefix` 必填，要合名字的语法；`--bind` 是稳定的用户标识（`<提供方 id>:<账号标识>`，第一个冒号两边都不能为空），命令行不替人把用户名或邮箱解析成标识，要按名字找人用网页；`--expires` 是时长，写成整数加单位 `h` 或 `d`（例如 `12h`、`7d`），换算成 `expires_in` 的秒数，要在 1 小时到 30 天之间（5.10 `invite.create`），不写时是网页的默认（7 天）。这几项不合格都是用法错误（退出码 `2`），不交给云端，和 `device join` 的 `--name` 一样。打印确认地址时，绑定的用户只打印稳定标识，不把人输入的东西说成核实过的名字；名字由确认页按 `bind_shown` 显示。邀请链接只在确认之后的结果页上出现，命令行拿不到，也不打印（5.10）；确认之后命令行提示去那一页复制链接。邀请的列表和作废只在网页上（5.10 `invite.revoke`）。
   - **局域网中枢上的 `invite`**（5.11「邀请」）：
-    - `create`：`--to` 必填，写账号的名字；`--prefix` 不写时用名字加 `-`，名字里的 `.` 换成 `-`；`--expires` 同上。用了 `--bind` 的是用法错误，指向 `--to`；公网部署上用了 `--to` 的指向 `--bind`。邀请时一并放开席位（决定记录 0053 第 4 节的 `--open`、`--wake`）这一版还没有：带了的是用法错误，写明还不能，什么都不交。前缀已经有人用的（`name_taken`），请人用 `--prefix` 另给一个。确认之后写明：对方在自己的电脑上会看到，用 `batolin invite accept <line>` 接受；现在两边的席位还不能互发。
+    - `create`：`--to` 必填，写账号的名字；`--prefix` 不写时用名字加 `-`，名字里的 `.` 换成 `-`；`--expires` 同上。用了 `--bind` 的是用法错误，指向 `--to`；公网部署上用了 `--to` 的指向 `--bind`。`--open` 可以重复，写我的一个席位名，或者以 `*` 结尾的前缀；`--wake` 只和 `--open` 一起用。在终端里没写 `--open` 的，分开问两件事：我的哪些席位可以和他的互发（列出这条 line 上我的席位来选，默认一个都不选）；选了的，再问互发的消息能不能唤醒对方的席位（默认不能）。不在终端里没写就是不放开。前缀已经有人用的（`name_taken`），请人用 `--prefix` 另给一个。确认之后写明：对方在自己的电脑上会看到，用 `batolin invite accept <line>` 接受；现在两边的席位还不能互发。
+    - `open`：列出这个账号此刻的全部设备和各自的核对码、要放开的几项，写明先向本人问核对码，再确认。没有在等的回 `not_found`。
     - `accept`：先列出谁邀请、哪条 line、什么前缀、几时过期，和这台设备会不会参加，再在同一条命令里确认（同 `hub user add`）。这台设备上已经有同名的 line 时，不参加，只成为协作者，写明怎么办：先处理那条同名的 line，再 `batolin device lines add <line>`。
     - `decline` 不要确认；`revoke` 要。`ls` 分两段：我发出的（line、给谁、前缀、几时过期）和发给我的（line、谁邀请、前缀、几时过期），只列还有效的。
     - 等着这个人处理的邀请，`batolin status`、`batolin doctor` 都写一行，直到处理或过期。
@@ -2408,7 +2409,7 @@ sequenceDiagram
 | `device.revoke` | 网页，或设备的 `proposal.submit`（本机经 `batolin device revoke`、`device reset-key`） | 设备归属的用户 | 设备交的给 `device`（设备标识）或 `device_name`（本账号里的设备名）二选一；云端创建提案时存设备标识和那一刻它的名字（见下） |
 | `join_key.issue` | 网页，或设备的 `proposal.submit` | 登录的用户 | `{device_name, expires_in}`：绑定的设备名（字符串或 `null`）、有效期（整数秒，60 到 86400，网页上默认 3600）；设备交的两项都要写 |
 | `line.create` | 网页，或设备的 `proposal.submit`（本机经 `batolin line share`） | 登录的用户（成为所有者） | `{name, rules}`：line 名、第一份规则的原文；云端创建提案时加上 `devices_shown` 和 `joining`（见下） |
-| `line.rules` | 只能由设备的 `proposal.submit` 交（本机经 `rules.push`，4.14） | 这条 line 的所有者 | 设备交 `{line, base, rules}`：line 名、所基于的规则版本（`sync.pull` 的 `rules_version`）、新规则的原文；云端创建提案时加上 `previous`（`base` 那一版规则的原文）、`devices_shown`、`users_shown` 和 `names_released` |
+| `line.rules` | 只能由设备的 `proposal.submit` 交（本机经 `rules.push`，4.14） | 这条 line 的所有者 | 设备交 `{line, base, rules}`：line 名、所基于的规则版本（`sync.pull` 的 `rules_version`）、新规则的原文；云端创建提案时加上 `previous`（`base` 那一版规则的原文）、`devices_shown`、`users_shown` 和 `names_released`；局域网中枢上另有 `unknown_devices_shown`（5.11「放开」） |
 | `device.lines` | 网页，或设备的 `proposal.submit`（本机经 `batolin device lines add`、`remove`） | 设备归属的用户 | 设备标识和创建提案那一刻它的名字、它参加的 line 的完整列表（`lines`），以及交的一方当时看到的列表（`base`，见下） |
 | `line.remove` | 只能由设备的 `proposal.submit` 交（本机经 `batolin line remove`） | 这条 line 的所有者 | 设备交 `{line}`；云端创建提案时加上 `devices_shown`、`collaborators_shown` 和 `names_released`（见下，决定记录 0047） |
 | `passkey.add` | 只能在网页上 | 已有通行密钥的用户，用已有的一把确认 | 新凭据的标识、公钥（COSE 编码后 base64url）、`alg`、AAGUID、BE 和 BS 标志、`transports`；执行时存下的都取自这里 |
@@ -2597,7 +2598,8 @@ sequenceDiagram
 | `schema_mismatch` | 移交局域网中枢时，旧中枢和目标设备的中枢存储版本不同（5.11「移交中枢」，决定记录 0040）；`details` 写明先升级哪台设备上的 batolin |
 | `internal` | 云端自己的错误；也是提案执行时出了不该出的问题时 `failed` 的 `reason`（例如 `collaborator.remove` 重写后的规则校验不过） |
 | `invite_invalid` | 邀请不存在、已经用掉、作废或过期（`invite.accept` 的 `failed` 的 `reason`）；邀请链接的页面对这几种只显示同一句话 |
-| `rules_changed` | 改规则的提案所基于的 `rules_version` 已经不是当前的（`line.rules`）；提交时是请求的错误码，确认时是 `failed` 的 `reason`。4.14 里也有它 |
+| `rules_changed` | 改规则的提案所基于的 `rules_version` 已经不是当前的（`line.rules`）；提交时是请求的错误码，确认时是 `failed` 的 `reason`。局域网中枢上，邀请里选的放开放不进当前的规则时也是它（5.11「放开」）。4.14 里也有它 |
+| `devices_changed` | 局域网中枢：确认 `invite.open` 时，那个账号的设备已经和页面上列的不同（`failed` 的 `reason`，5.11「放开」） |
 | `lines_changed` | 设备参加的 line 在 `device.lines` 提交之后变了（`failed` 的 `reason`，5.10 `device.lines`）；或者 `line.remove` 提交之后，参加那条 line 的设备、协作者变了 |
 
 - `stale_holder`、`expired`、`queue_full`、`duplicate_id`、`unregistered`、`unsupported_target` 只出现在 `msg.send` 回复和队列项的 `reason` 里，不是请求的错误码。
@@ -2644,7 +2646,7 @@ sequenceDiagram
   - `passkey.add`、`passkey.remove` 不用。确认密钥随设备走：设备批准时一并登记它的确认密钥（公钥在 `device.approve` 的参数里），设备吊销时一并作废；怀疑一把泄露，就吊销那台设备、重新加入。一把确认密钥作废时，它签过、中枢还没执行的确认一并作废；`pending` 的提案不受影响，用别的设备确认。
   - 局域网中枢不接受的种类，交来回 `not_allowed`：
     - `join_key.issue`：局域网没有入网密钥的兑换路径（`/oauth/token` 在局域网里只认设备码和配对码），签出来也用不了。
-  - 只在局域网有的种类，都从设备的 `proposal.submit` 交：`user.add`（`{name}`，只有管理员能交、由他确认；账号有过设备的回 `not_allowed`，见「配对码」）、`user.reset`（`{name}`，管理员确认，下面「忘了口令」）、`hub.handover`（管理员确认，之后由目标设备本身再确认一次：经目标设备的连接、用它自己的确认密钥签，也就是由 `batolin hub accept` 做；目标账号的其他设备不能代它确认，只能拒绝）、`device.rejoin`（设备归属的那个人确认，下面「移交中枢」）。这两种的参数指定一台设备，二选一：`device`（设备标识）或者 `device_name`（调用方账号下的设备名，在账号内唯一）；两个都给或者都不给回 `bad_request`，按名字找不到回 `not_found`。中枢解析之后，提案内容里一律存 `device`（标识），另加 `device_name` 和 `account`，供确认时显示。替别的账号的设备交（管理员替人交 `device.rejoin`，或者 `hub.handover` 的目标在别的账号下）只能给 `device`：名字只在账号内唯一。按 `device` 交 `device.rejoin` 时，设备不属于调用方的账号、调用方又不是管理员，一律回 `not_found`，和设备不存在一样，不让人拿它探测别人有哪些设备。
+  - 只在局域网有的种类，都从设备的 `proposal.submit` 交：`user.add`（`{name}`，只有管理员能交、由他确认；账号有过设备的回 `not_allowed`，见「配对码」）、`user.reset`（`{name}`，管理员确认，下面「忘了口令」）、`invite.open`（`{line, user}`，line 的所有者确认，下面「放开」）、`hub.handover`（管理员确认，之后由目标设备本身再确认一次：经目标设备的连接、用它自己的确认密钥签，也就是由 `batolin hub accept` 做；目标账号的其他设备不能代它确认，只能拒绝）、`device.rejoin`（设备归属的那个人确认，下面「移交中枢」）。这两种的参数指定一台设备，二选一：`device`（设备标识）或者 `device_name`（调用方账号下的设备名，在账号内唯一）；两个都给或者都不给回 `bad_request`，按名字找不到回 `not_found`。中枢解析之后，提案内容里一律存 `device`（标识），另加 `device_name` 和 `account`，供确认时显示。替别的账号的设备交（管理员替人交 `device.rejoin`，或者 `hub.handover` 的目标在别的账号下）只能给 `device`：名字只在账号内唯一。按 `device` 交 `device.rejoin` 时，设备不属于调用方的账号、调用方又不是管理员，一律回 `not_found`，和设备不存在一样，不让人拿它探测别人有哪些设备。
   - 通知（5.10）在局域网里加上这几种，推给这个账号的所有设备：
     - `confirm_key.added`、`confirm_key.revoked`：`{device_name, at, by}`，`confirm_key.added` 另带 `device_id`、`key`（这把公钥的 JWK 指纹，RFC 7638，同设备标识的写法）、`first`（这台设备的记录上是不是第一把），凭重设码登记的再带 `how`，值为 `reset_code`。`device_name` 是确认密钥所在的那台设备；`by` 是确认了这件事的那台设备的名字，没有别的设备确认时为 `null`（中枢那台在 `hub start` 时登记、配对码加入、设备放弃自己、`--local` 重设）。有了 `by`，本人看得出是不是自己的哪台设备干的。
     - **这台设备自己刚登记的那一把，在这台设备上不提示**：人刚在这里起了中枢或者加入，再说「不是你就去吊销」只会吓着他。显示通知的一方（命令行、`batolin ui`）在三样都对上时略过它：`device_id` 是这台设备，`first` 为 `true`，`key` 等于本机 `confirm-key.json` 里 `public_jwk` 的指纹。略过的照常确认收到、留在运行记录里。
@@ -2657,14 +2659,14 @@ sequenceDiagram
     - `pair_code.used`：`{account, device_name, check_code, at}`，只推给管理员的设备：有人用掉了一个配对码（决定记录 0053）。`check_code` 是那台设备的核对码，就是 `batolin device list` 给它列的那个（5.10，由设备公钥算出，随时能再看），在哪台设备上看都一样。命令行写明请管理员向本人问：不是同一个，就是别人拿到了这个账号。
     - `reset_code.used`、`reset_code.spoilt`：内容同 `pair_code.used`，也只推给管理员的设备：重设码用掉了，或者输错满 5 次作废了（下面「忘了口令」）。`device_name`、`check_code` 是用掉它的、或者交来最后一次错码的那台设备的。
     - `user.reset`：`{at, by}`，`by` 同上（管理员确认时是管理员那台设备的名字，`--local` 时为 `null`）。
-    - `invite.waiting`：`{line, account, prefix, expires, at}`，推给被邀请的人的所有设备，`account` 是邀请人；还没有设备的，等第一台加入时推。`invite.accepted`、`invite.declined`、`invite.expired`：`{line, account, at}`，推给所有者的所有设备，`account` 是被邀请的人；每份邀请只告诉一次。
+    - `invite.waiting`：`{line, account, prefix, expires, at}`，推给被邀请的人的所有设备，`account` 是邀请人；还没有设备的，等第一台加入时推。`invite.accepted`、`invite.declined`、`invite.expired`：`{line, account, at}`，推给所有者的所有设备，`account` 是被邀请的人；每份邀请只告诉一次。`invite.accepted` 另带 `opens`：`now`（接受的同时放开了）、`waiting`（选了放开，在等所有者认人）、`none`；为 `waiting` 的再带 `devices`：`[{device_name, check_code}]`，这个账号没认过的设备。`invite.opened`：`{line, account, at}`，推给被邀请的人的所有设备，`account` 是所有者：所有者认过人，放开生效了。
 - 改口令只在本机：`batolin device passphrase` 输入旧口令解开私钥，再用新口令加密存回，中枢不知道也不用知道。
 
 **邀请**
 
 决定记录 0053。公网部署的邀请是一条链接，谁拿到都能接受；局域网中枢上，邀请总是指明给哪个账号，没有代号，也没有任何要转交的秘密。执行时的检查照 5.10（前缀不重叠、同一条 line 上的几种执行互斥），下面只写不同的。
 
-- `invite.create`：`bind` 必须是 `lan:<名字>`，不写或者是 `null` 回 `bad_request`；没有这个账号回 `not_found`，命令行请人先 `batolin hub user add`；是所有者自己、或者已经是这条 line 的协作者，回 `not_allowed`。只能由设备交。确认的回复里没有链接。
+- `invite.create`：`bind` 必须是 `lan:<名字>`，不写或者是 `null` 回 `bad_request`；没有这个账号回 `not_found`，命令行请人先 `batolin hub user add`；是所有者自己、或者已经是这条 line 的协作者，回 `not_allowed`。只能由设备交。可选 `open`（下面「放开」）。确认的回复里没有链接。
   - 每条 line 对每个人同时最多一份有效的邀请：再邀请一次，执行时旧的作废、换成新的；检查前缀时不算那份旧的。对方已经为旧的那份交了 `invite.accept`、还没确认的，确认时落成 `failed`，`reason` 为 `invite_invalid`，不按旧的前缀进来。再邀请的提案确认之前，对方已经接受了的，落成 `failed`，`reason` 为 `not_allowed`；会换掉的那一份和确认页上写的（`replaces`）不同了的，`reason` 为 `invite_invalid`。
   - 中枢创建提案时加上 `has_device`（那一刻这个账号有没有没吊销的设备）和 `replaces`（会换掉的那一份的 `{prefix, created}`，`created` 是 Unix 秒，没有为 `null`），设备自己带了这两项回 `bad_request`。确认页写明这两样；另写明接受之后所有者看得到对方在这条 line 上的席位，消息仍不互通。
   - 所有者试得出一个账号在不在：这个中枢上的人都是管理员放进来的，接受这一点。
@@ -2675,8 +2677,32 @@ sequenceDiagram
   - **`joining` 不是 `null` 的，只能在那台设备上确认**，由中枢执行：`confirm_by` 的 `device_name` 写它的名字，别的设备确认回 `not_allowed`，写明该到哪台去；拒绝在哪台都行。不然在别处确认，就跳过了上面那次检查。`joining` 为 `null` 的，在他的哪台设备上确认都行。
   - 确认页写明：谁邀请、哪条 line、什么前缀；你的设备可以在这个前缀里登记名字；所有者看得到你在这条 line 上的席位，名字和状态（5.10「谁能看」），你看不到别人的；现在你的席位和别人的不能互发，**所有者以后可以改规则放开，还能让这些消息唤醒你的会话（花的是你的额度），不会再来问你**：同意接受，就是同意这一点；怎么离开；这台设备会不会参加（不参加的，写出是哪台设备上有同名的 line：这一份可能在他的另一台设备上确认）。
 - `invite.decline`（「控制通道里多出来的操作」）：被邀请的人谢绝，不要确认：它只放弃，不给出什么。邀请作废，告诉所有者；另一台设备上交了、还没确认的 `invite.accept`，确认时落成 `failed`，`reason` 为 `invite_invalid`。
-- 接受之后两边的席位仍然不通，要所有者在规则里另行放开（6.1、6.2）。邀请里还不能写要放开什么：`invite.create` 带了 `open` 或 `wake` 回 `bad_request`，不收下不说。
-- 有效的邀请随移交交给新中枢，也进备份：里面没有秘密。
+- 没有选放开的，接受之后两边的席位仍然不通，要所有者在规则里另行放开（6.1、6.2）。
+- 有效的邀请、还在等的放开、哪些设备认过，都随移交交给新中枢，也进备份：里面没有秘密。
+
+**放开**：邀请时选好，认过人才生效
+
+决定记录 0053 第 4 节。
+
+- **选什么**：`invite.create` 的 `open` 是 `{match, wake}`：`match` 是所有者一侧的名字和前缀，非空，写法和限制同 `open` 项的 `match`（4.15）；`wake` 是布尔值。不写就是不放开。写进规则的是两项，方向相反：一侧是所有者的 `match`，另一侧是他的整个前缀；`deliver` 在 `wake` 为 `true` 时是 `turn`，否则是 `passive`，不给 `now`。不写 `grants`：他仍然不能往 Thread 发布。
+  - 提案内容里写明这几项。所有者确认的、对方看到的、执行的，是同一份。
+  - 执行时像 `collaborator.remove` 那样重写规则：解析当前的规则，`open` 里加上这两项，`version` 低于 `3` 的写成 `3`，重新写成 2 空格缩进的 JSON，对照名单整份校验，`rules_version` 变。有协作者的 line 本来就至少按版本 `3` 下发（4.15），所以升版本不另外影响哪台设备。当前的规则已经容不下这两项的（例如 `match` 里的名字现在和别的协作者的前缀重叠），落成 `failed`，`reason` 为 `rules_changed`，一项都不写。规则变过、但这两项仍然合格的，照写。
+- **什么时候生效，看邀请确认的那一刻这个账号有没有设备**，中枢在执行 `invite.create` 时判断并记下：
+  - 有：确认页列出他的设备、各自加入的时间，没认过的另带核对码（下面）。接受的同时，在同一个事务里放开。
+  - 一台都没有：接受之后两边仍然不通，等所有者再确认一次（`invite.open`）。到邀请原来的过期时刻还没确认的，当作没有选放开；以后要放开，照平常改规则。
+- **对方接受之前看得到**：他的席位能到达所有者的哪些席位、那些席位能到达他的席位、能不能唤醒；在等所有者认人的，写明要等。同意接受，就是同意这些。能互发的两边，名字和状态互相看得到（6.2），也写明。
+- **`invite.open`**：设备交 `{line, user}`，中枢换成 `{line, user, open, until, devices}`：`devices` 是这个账号此刻没吊销的全部设备，`[{device, name, joined, known}]`。没有在等的回 `not_found`。不由会话替人点，所以和 `device.approve` 一样要所有者用确认密钥确认。确认页把每台的核对码列出来，写明：向本人问，TA 的电脑上 `batolin device list` 显示的是不是同一个；不是同一个，就不要确认，告诉管理员。
+  - 执行时：还在等、没过期，否则 `failed`，`reason` 为 `invite_invalid`；他的设备和页面上列的不同了（多了一台没列过的），`failed`，`reason` 为 `devices_changed`，请人重新来，看清新的那台。
+- **认过的设备**：中枢记着哪些设备的核对码有人对过，只有这几种算认过：
+  1. `hub start` 时登记的管理员那台；
+  2. 由认过的设备比对核对码批准进来的（`device.approve`，由谁确认的看执行那一刻的设备）；
+  3. 列在一份由所有者确认了的页面上的：`invite.open`、选了放开的 `invite.create`、新写进 `open` 或 `grants` 的 `line.rules`。
+  - 别的一律没认过：凭配对码加入的，由没认过的设备批准的，和这一条之前就在中枢上、查不出是谁批准的。对过一次就够，以后不再列。吊销的不再算，同一台重新加入（`device.rejoin`）不变。
+  - `line.rules`：新规则的 `open` 或 `grants` 里出现了旧规则没有的用户，而他有没认过的设备时，中枢加上 `unknown_devices_shown`：`[{user, device, name, joined}]`，确认页照 `invite.open` 那样列出来。没有的为空数组；设备自己带了它回 `bad_request`。
+  - 没有选放开的邀请不列，也不因此算认过：那时没有什么要人当心，人不会真的去问。
+- **在等的两边都看得到**：所有者的 `status`、`doctor` 写明对方用哪台设备加入、核对码是什么、执行哪条命令；对方的写明在等所有者。`invite.list` 的回复另有 `opening`：`[{line, user, role, devices, until}]`，`role` 是 `owner` 或 `invited`，只有 `owner` 的带 `devices`。
+- 移除协作者、他离开、line 删除时，在等的一并作废。
+- **这道确认是边界**：中枢在它之前不写规则，抢先用掉配对码的人到不了别人的席位。认不认得出那台设备是不是本人的，靠人去问，是护栏。
 
 **忘了口令**
 
@@ -2831,7 +2857,7 @@ sequenceDiagram
 | `line.available` | — | `[{line, view}]`：调用方这台设备所属的用户是所有者或协作者的全部 line，`view` 是 `owner` 或 `collaborator`（同 `sync.pull`）；不论这台设备参加了没有。只读，只给他自己的：别人的 line 不列，也不说有。`btl start` 选要参加的 line 时用（4.13） |
 | `line.contents` | `line` | `{line, devices, collaborators, queued}`：删除之前给人看的（4.13，决定记录 0047），只读。`devices` 是参加着的、所有者自己的 `[{device_name, connected, seats, sources}]`，`collaborators` 是 `[{user, name, prefix, devices, seats, sources}]`，`devices` 是他参加着的设备有几台，不给设备名（6.2），`queued` 是中继里这条 line 还没送到的消息数，不给内容。只有所有者能问；不是所有者、没有这条 line，都回 `not_allowed` |
 | `user.list` | — | `[{name, admin, created, devices, pairing_until}]`：中枢上的账号，按名字排；`devices` 是没吊销的设备有几台，`pairing_until` 是还没用的配对码几时过期（Unix 毫秒），没有的为 `null`。只有管理员能问，别人回 `not_allowed` |
-| `invite.list` | — | `{sent, received}`：只列还有效的邀请。`sent` 是调用方拥有的 line 上发出的：`[{line, user, prefix, created, expires}]`；`received` 是发给调用方的：`[{line, inviter, prefix, created, expires}]`。`user`、`inviter` 是稳定标识，时刻是 Unix 毫秒 |
+| `invite.list` | — | `{sent, received, opening}`：只列还有效的邀请；`opening` 是在等所有者认人的放开（「放开」）。`sent` 是调用方拥有的 line 上发出的：`[{line, user, prefix, created, expires}]`；`received` 是发给调用方的：`[{line, inviter, prefix, created, expires}]`。`user`、`inviter` 是稳定标识，时刻是 Unix 毫秒 |
 | `invite.decline` | `line` | `{}`：谢绝发给调用方的邀请（「邀请」）；没有有效的邀请回 `not_found` |
 | `confirm_key.reset` | `reset_key`、`confirm_jwk` | `{}`：交重设码，给调用方这台设备登记新的确认公钥（上面「忘了口令」）。`reset_key` 是码里 128 位随机的 base64url，`confirm_jwk` 是新确认公钥（JWK）。中枢先看这台设备此刻的确认公钥是不是就是交来的这一把，是就回 `{}`，什么都不变，也不再通知，不论码过没过期：那是答复丢了又来一次。不是这个账号的码回 `bad_credential`，`message` 说还能试几次；用过、过期、已作废的回 `not_allowed`，用过的说明是在哪台设备上；这把公钥登记过、已经不在用了的回 `taken`，码不算用掉；公钥不合格或者和设备公钥相同的回 `bad_request`；移交中回 `hub_moving` |
 | `join.list` | — | 待批的加入请求（已经 reveal 的）：`[{index, device_name, address, created, rejoin}]`，不给用户码（5.11「设备加入」）。`index` 是中枢给的序号，在这条请求过期之前不变 |
@@ -2898,6 +2924,7 @@ sequenceDiagram
 - **接受**：对方在浏览器里打开链接，用这个部署开启的任一身份提供方登录，看到是谁邀请、哪条 line、给了什么名字前缀，用通行密钥确认后成为协作者（提案 `invite.accept`）。新用户在这一步登记第一把通行密钥（5.1）。
 - **链接泄露的后果**：链接本身就是凭据。拿到的人看得到邀请人和 line 的名字；没有绑定账号时，他可以抢先接受成为协作者（第 8 章）。绑定了账号的邀请只有那个账号接受得了，由控制面执行，是边界。这时他到达不了任何别人的席位，也看不到别人有哪些席位（6.2），前提是下面这条。
 - **跨用户的放开只能在接受之后建立，绑定的是用户的身份（身份提供方加其中的账号标识），不是前缀或显示名。** 协作者列表显示这个稳定的标识和已验证的邮箱，所有者放开之前据此核对是不是本人。移除协作者时这些放开一并删除，同一个前缀再给别人也不会继承。
+  - 局域网中枢上，账号在邀请之前就定了，所以邀请时可以一并选好放开什么：他已经有设备的，所有者在邀请的确认页上对过，接受的同时生效；还没有设备的，等所有者对过核对码、再确认一次（5.11「放开」）。
 - **之后在自己的设备上**：登记设备（5.1，已登记过的不必再做）；在网页上选自己的哪些设备参加这条 line（设备参加哪些 line 由设备的用户决定，不由所有者决定）；在名字前缀内登记自己的席位和来源；想让 batolin 启动它们，就在本机配置里写启动方式。
 - **所有者还要做一步**：核对身份之后，在规则里放开跨用户的消息（4.15 的 `open`，改规则按 5.10 `line.rules`），需要的话在 `grants` 里给他的名字定规则（例如往哪些 Thread 发布）。不做这一步，协作者加入后收发不到任何别人的东西。
 - 启动方式只在席位所在的设备上（5.2），所以所有者不能决定别人的设备上启动什么。
@@ -3051,6 +3078,7 @@ flowchart LR
 | 被注入的会话对别的设备 | 以本设备名下的席位和来源的身份向别的设备发消息；读到整条 line 里本用户的席位和模板的名字与状态（5.8）；本设备持有的席位被别的设备的模板接受时，在那台设备上按模板的上限生成会话，并给它们任意的任务（5.9）；**不能**改 line 的规则、不能把席位换到自己的设备上、不能登记带权限的名字、不能签发入网密钥（都要人用通行密钥确认，5.1） | 云端的规则检查；收件方的送达上限；用量上限。对远程生成，起作用的只有目标设备本机的接受名单和模板上限，以及云端对管理权限和同一用户的检查。公网部署里，确认只有在通行密钥放在会话够不着的地方时才是边界（5.1）；会话改写确认页、哄人去确认，挡不住。局域网中枢上，确认密钥就在这台设备上，口令在这台设备的终端里输入：被注入的会话能换掉 `PATH` 里的 `batolin`、改显示的提案、截下口令，之后能以这个人的名义确认任何事，只是护栏（5.11） |
 | 协作者或他被注入的会话 | 向所有者明确放开的席位发消息，在放开的上限和他自己的用量之内 | 中继执行的默认隔离（6.2） |
 | 一个没绑定账号的邀请链接落到了别人手里 | 抢先接受，成为协作者：在给定的前缀里登记名字，按默认在自己的名字之间收发；看得到邀请人和 line 的名字 | 局域网中枢上没有这一条：邀请指明账号，只有那个账号接受得了，由中枢执行，是边界（5.11）。公网部署：链接只用一次、会过期、可以作废；绑定账号的邀请只有那个账号接受得了（边界）；接受后到达不了别人、看不到别人，直到所有者放开（6.2）；所有者放开之前核对协作者的稳定标识和已验证的邮箱（6.1） |
+| 局域网中枢的配对码落到了别人手里（决定记录 0053） | 抢先成为这个账号，在给定的前缀里登记名字。到不了别人的任何席位，也看不到有哪些 | 所有者用确认密钥点头之前，放开不生效，由中枢执行，是边界（5.11「放开」）；先进来、之后才邀请或改规则放开的，同一次确认里列出没认过的设备和核对码。认不认得出，靠人向本人问，是护栏；用掉时管理员收到通知，码 24 小时过期、一次有效，也是护栏 |
 | 托管的连接器被攻破，或入站通道的密钥泄露 | 向授权过它的 line 的指定 Thread 前缀发布任意外部内容；用掉这些 line 里 `external` 的用量 | 前缀限制；`external` 默认不唤醒；所有者撤销授权或作废密钥 |
 | 云端被攻破 | 5.6 里列的全部 | **不能**让设备启动本机没有声明的东西、不能改启动方式（5.2）。能在写了接受名单的模板上按模板的上限生成会话，并给它们任意的第一条消息：这时管理权限、同一用户、名字归谁都由云端说了算，只剩模板上限和固定的启动方式。其余挡不住 |
 | 设备被偷或被攻破 | 那个本机进程名下的全部席位和来源；本机日志里的消息全文；上一行列的全部 | 吊销设备。吊销前它仍能收发、仍能在接受它的模板上生成。要人确认的操作它做不了，前提是：公网部署里，通行密钥不在这台设备上，或者对方过不了它的用户验证；唯一的一把就在被偷的电脑上、对方又知道开机密码时，这一条不成立，所以要有第二把放在别处（5.1）。局域网中枢上，对方要猜出这台设备的口令（离线猜，速度只受 scrypt 限制）；只拿到设备私钥的人不能给设备另登记一把确认密钥，也确认不了、拒绝不了提案（都要确认密钥），但能让那台设备放弃自己（`device.withdraw`，它要重新加入，护栏）（5.11）；人曾在被攻破的设备上输入过口令时，这个人的全部确认都失守，要从他另一台设备吊销这台（5.11）。吊销时别的设备回收它生成的席位（5.9） |
