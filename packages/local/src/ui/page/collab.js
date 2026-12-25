@@ -10,7 +10,7 @@
 // - Keyed DOM updates via `dom.js` to preserve scroll/focus/disclosures.
 
 import { createCritterPeekSvg, getSeatAvatar } from "./avatars.js";
-import { formatRejectedReason } from "./capabilities.js";
+import { formatRejectedReason, rememberSeatDeviceName } from "./capabilities.js";
 import { keyedList } from "./dom.js";
 import { clip, isSeat, seatQuestion, seatTitle, stateClass, topology } from "./graph.js";
 import { iconEl } from "./icons.js";
@@ -601,9 +601,9 @@ function message(m, v) {
   const li = h("li", `msg${mine ? " mine" : ""}${needsReply ? " asks" : ""}`);
   const bubble = h("div", "bubble");
   const top = h("p", "msg-top");
-  top.append(t("b", mine ? `${fromLabel} (you)` : fromLabel));
+  top.append(t("b", mine && fromLabel !== "You" ? `${fromLabel} (you)` : fromLabel));
   if (to !== null) {
-    const toLabel = to.name === v.me ? "you" : seatLabel(v, to.name);
+    const toLabel = to.kind === "person" || to.name === v.me ? "You" : seatLabel(v, to.name);
     top.append(t("span", `→ ${toLabel}`, { className: "to" }));
   }
   if (kind !== null) {
@@ -629,9 +629,10 @@ function message(m, v) {
   );
   const rej = v.rejectedMessages?.get(m.id) ?? null;
   if (rej !== null) {
-    const targetSeat = to?.kind === "seat" ? v.states.get(to.name) : undefined;
+    const seatKey = to?.kind === "seat" ? to.name : (rej.seat ?? "");
+    const targetSeat = seatKey !== "" ? v.states.get(seatKey) : undefined;
     const deviceName =
-      typeof targetSeat?.["device_name"] === "string" ? targetSeat["device_name"] : null;
+      seatKey !== "" ? rememberSeatDeviceName(v, v.line, seatKey, targetSeat) : null;
     const rejSeat =
       rej.seat !== null && (to?.kind !== "seat" || to.name !== rej.seat) ? rej.seat : null;
     bubble.append(

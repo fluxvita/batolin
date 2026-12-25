@@ -34,6 +34,31 @@ export function formatForeignSeatNote(owner) {
 }
 
 /**
+ * Resolves and caches a seat's last known non-empty `device_name` so transient hub disconnects
+ * do not flip `"laptop"` to `"the remote computer"` and back.
+ * @param {{ knownDeviceNames?: Map<string, string> }} store
+ * @param {string | null | undefined} line
+ * @param {string} seat
+ * @param {Record<string, unknown> | null | undefined} obj
+ * @returns {string | null}
+ */
+export function rememberSeatDeviceName(store, line, seat, obj) {
+  if (!(store.knownDeviceNames instanceof Map)) {
+    store.knownDeviceNames = new Map();
+  }
+  const key = `${line ?? ""}\0${seat}`;
+  const cur =
+    typeof obj?.["device_name"] === "string" && obj["device_name"].trim() !== ""
+      ? obj["device_name"].trim()
+      : null;
+  if (cur !== null) {
+    store.knownDeviceNames.set(key, cur);
+    return cur;
+  }
+  return store.knownDeviceNames.get(key) ?? null;
+}
+
+/**
  * Extracts `cannot_answer` seat names strictly from a `rules.show` response.
  * Never parses rules client-side.
  * @param {unknown} raw

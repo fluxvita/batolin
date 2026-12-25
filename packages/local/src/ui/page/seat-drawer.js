@@ -25,6 +25,7 @@ import {
   RELAYED_SENT_MESSAGE,
   RELAYED_TAKEN_MESSAGE,
   RELAYED_WAITING_MESSAGE,
+  rememberSeatDeviceName,
   SENDING_UNAVAILABLE_MESSAGE,
 } from "./capabilities.js";
 import {
@@ -137,7 +138,7 @@ export function createSeatDrawerController(deps) {
     if (!page.connected || line === null || line === "" || seat === "") return;
     if (page.queueSeat !== seat || drawerLine() !== line) return;
     const o = drawerObject(line, seat);
-    const dev = typeof o?.["device_name"] === "string" ? o["device_name"] : null;
+    const dev = rememberSeatDeviceName(page, line, seat, o);
     const isRemoteSeat = dev !== null && dev !== "" && dev !== page.localDevice;
     const { items, repliesById } = collectSentAndReplies(line, seat);
     const targets = items.filter((item) => {
@@ -294,7 +295,7 @@ export function createSeatDrawerController(deps) {
     const owner = typeof o?.["user"] === "string" ? o["user"] : "";
     const isForeign = owner !== "" && owner !== page.me;
     const foreignNote = isForeign ? formatForeignSeatNote(owner) : "";
-    const deviceName = typeof o?.["device_name"] === "string" ? o["device_name"] : null;
+    const deviceName = rememberSeatDeviceName(page, line, seat, o);
     const isRemoteSeat =
       deviceName !== null && deviceName !== "" && deviceName !== page.localDevice;
     const unavailable =
@@ -558,7 +559,7 @@ export function createSeatDrawerController(deps) {
           r.result ?? {}
         );
       const msgId = typeof res.id === "string" ? res.id : "";
-      const sentDevice = typeof o?.["device_name"] === "string" ? o["device_name"] : null;
+      const sentDevice = rememberSeatDeviceName(page, sentLine, sentSeat, o);
       const isRemoteSent =
         sentDevice !== null && sentDevice !== "" && sentDevice !== page.localDevice;
       const relayed = res.relayed === true || isRemoteSent;

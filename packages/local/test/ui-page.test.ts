@@ -45,9 +45,10 @@ import {
   RELAYED_SENT_MESSAGE,
   RELAYED_TAKEN_MESSAGE,
   RELAYED_WAITING_MESSAGE,
+  rememberSeatDeviceName,
   SENDING_UNAVAILABLE_MESSAGE,
 } from "../src/ui/page/capabilities.js";
-import { renderRelations } from "../src/ui/page/collab.js";
+import { renderRelations, renderThread } from "../src/ui/page/collab.js";
 import { renderConstellationCosmos } from "../src/ui/page/constellation.js";
 import {
   claimPendingJoin,
@@ -7122,6 +7123,91 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
             "The message was not sent because this computer left the shared line.",
           ),
         );
+
+        // Remembered device_name survives transient hub disconnect (device_name missing)
+        const cacheStore: { knownDeviceNames?: Map<string, string> } = {};
+        assert.equal(
+          rememberSeatDeviceName(cacheStore, "my-fleet", "api", { device_name: "laptop" }),
+          "laptop",
+        );
+        assert.equal(rememberSeatDeviceName(cacheStore, "my-fleet", "api", {}), "laptop");
+        assert.equal(rememberSeatDeviceName(cacheStore, "my-fleet", "api", undefined), "laptop");
+
+        // Threads message headers show "You" (never "You (you)") and "→ You" (never "→ lan_3aalice")
+        const thMap = new Map([
+          [
+            "t1",
+            {
+              id: "t1",
+              title: "status",
+              opener: "You",
+              openerKind: "person",
+              messages: [
+                {
+                  id: "m1",
+                  ts: "2026-12-25T07:00:00Z",
+                  subject: "seat.api",
+                  from: { kind: "person", user: "lan_3aalice" },
+                  reply_to: null,
+                  refs: [],
+                  body: "ping",
+                },
+                {
+                  id: "m2",
+                  ts: "2026-12-25T07:00:05Z",
+                  subject: "person.lan_3aalice",
+                  from: { kind: "seat", name: "api" },
+                  reply_to: "m1",
+                  refs: [],
+                  body: "pong",
+                },
+              ],
+              participants: ["You", "api"],
+              assignees: ["api"],
+              status: "quiet" as const,
+              needsReason: null,
+              explicitDone: false,
+              closedManually: false,
+              updated: "2026-12-25T07:00:05Z",
+              parent: null,
+              children: [],
+            },
+          ],
+        ]);
+        const headHost = (
+          globalThis as unknown as { document: { createElement: (t: string) => unknown } }
+        ).document.createElement("div") as { textContent: string };
+        const bodyHost = (
+          globalThis as unknown as { document: { createElement: (t: string) => unknown } }
+        ).document.createElement("ol") as { textContent: string };
+        renderThread({ head: headHost as never, body: bodyHost as never }, {
+          threads: thMap as never,
+          line: "my-fleet",
+          states: objects,
+          deliveries: new Map(),
+          rejectedMessages: new Map(),
+          rules: null,
+          localDevice: "mac",
+          me: "alice",
+          selected: "t1",
+          now: Date.parse("2026-12-25T07:01:00Z"),
+          onSelect: () => {},
+          onEnterSeat: () => {},
+          onClear: () => {},
+          onToggleClose: () => {},
+          onFocusReply: () => {},
+        } as never);
+        const threadRendered = dom
+          .findAll(bodyHost as never, () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.equal(threadRendered.includes("You (you)"), false);
+        assert.equal(threadRendered.includes("lan_3aalice"), false);
+        assert.ok(threadRendered.includes("→ You"));
+
+        // assets.ts hides the duplicate right-hand #composer-send button in Threads
+        const html = Buffer.from(uiAssets().get("")?.body ?? "").toString("utf8");
+        assert.ok(/id="composer-send"[^>]*\bhidden\b/.test(html));
       } finally {
         dom.restore();
       }

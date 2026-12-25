@@ -86,6 +86,7 @@ export function createCollabViewController(deps) {
       threads: threadsMap,
       line: page.line,
       states: page.status.objects,
+      knownDeviceNames: page.knownDeviceNames,
       deliveries: new Map(),
       rejectedMessages: page.rejectedMessages,
       rules: page.rules,
@@ -145,6 +146,7 @@ export function createCollabViewController(deps) {
     ta.placeholder = WRITE_FROM_DETAILS_MESSAGE;
     const sendBtn = /** @type {HTMLButtonElement} */ (el("composer-send"));
     sendBtn.disabled = true;
+    sendBtn.hidden = true;
     const note = el("composer-note");
     const targetSeat =
       activeThread?.assignees.find((s) => seatNames.includes(s)) ?? seatNames[0] ?? null;
