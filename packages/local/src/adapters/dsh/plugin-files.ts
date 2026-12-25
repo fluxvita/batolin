@@ -516,7 +516,7 @@ export function apply(ctx, config = {}) {
       seat: { type: "string", description: "join: the seat to be, <line>:<name>." },
       new_line: { type: "boolean", description: "join: make the line when it is not there; only when your user wants a new one." },
       to: { type: "string", description: "send: a seat name, a subject, or me: your user, who reads it later, on batolin's page. When they are not at this session (they said they are going, or a message began this turn), send to me before your turn ends, without being asked to: you need something only they know or decide (mark question), the work they asked for is done (mark done), or something went wrong. One message, no progress. Not when they have just typed here, and not for work another seat gave you: answer that seat. For what cannot be undone, spends money or gives something out, ask in the session and send only that a question waits there." },
-      id: { type: "string", description: "reply: the id of the message answered." },
+      id: { type: "string", description: "reply: the id of the message answered: in its first line, after batolin reply. Never the marker after <<<." },
       text: { type: "string", description: "send and reply: the message's text." },
       urgent: { type: "boolean", description: "send and reply, to a seat: do not wait for its turn to end. It interrupts: only when it must stop or is doing the wrong thing now, and say in full what is to stop." },
       mark: { type: "string", enum: ["progress", "question", "done"], description: "send and reply: what this message is. question: you need an answer; done: what you were asked is finished; progress: on the way, not finished." },

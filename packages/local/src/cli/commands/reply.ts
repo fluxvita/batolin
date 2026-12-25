@@ -11,6 +11,7 @@ import { encodeSegment, LOCAL_PERSON } from "@fluxvita/batolin-protocol/subjects
 import { RequestError } from "../../client.ts";
 import { type Command, UsageError } from "../command.ts";
 import { listenHere, onlyAgy } from "../listening.ts";
+import { withCommand } from "../marker-for-id.ts";
 import {
   asWhom,
   bodyOrRefused,
@@ -60,7 +61,7 @@ export const reply: Command = {
       if (err instanceof RequestError && err.code === "not_allowed") {
         throw new RequestError({ code: "not_found", message: `no message ${id}` });
       }
-      throw err;
+      throw withCommand(err, "reply");
     }
     const from = message.from;
     const to = answered(from);

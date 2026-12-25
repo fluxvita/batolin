@@ -450,6 +450,256 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.click("#proposal-sheet .prop-head .ic-btn");
       await cdp.waitFor('document.getElementById("proposal-sheet").hidden');
 
+      // 0055 "For you" cross-line messages list (#715): top entry, first-in-panel when waiting,
+      // disclaimer, folding, exact 0048 host chip, real ages, dismiss, inline reply_to, New message
+      // empty default, and 420px narrow-window reachability.
+      await cdp.waitFor(
+        'document.getElementById("for-you-sec") !== null && !document.getElementById("for-you-sec").hidden && document.querySelectorAll("#for-you-sec .fy-card").length >= 3',
+      );
+      const fySnapshot = await cdp.eval<{
+        topPillText: string;
+        isFirstInStack: boolean;
+        disclaimer: string;
+        cardIds: string[];
+        foldLabel: string;
+        hasWindowCaveat: boolean;
+        safeLinkText: string;
+        agesHaveNaN: boolean;
+      }>(`(() => {
+        const sec = document.getElementById("for-you-sec");
+        const stack = document.querySelector("#triage-dock .triage-stack");
+        const ages = Array.from(sec.querySelectorAll(".tr-card-age")).map((a) => a.textContent ?? "");
+        return {
+          topPillText: (document.getElementById("for-you-pill")?.textContent ?? "").trim(),
+          isFirstInStack: stack?.children[1]?.id === "for-you-sec",
+          disclaimer: sec.querySelector(".fy-disclaimer")?.textContent ?? "",
+          cardIds: Array.from(sec.querySelectorAll(".fy-card")).map((c) => c.getAttribute("data-for-you-id") ?? ""),
+          foldLabel: sec.querySelector(".fy-fold-toggle")?.textContent ?? "",
+          hasWindowCaveat: Boolean(sec.querySelector(".fy-window-caveat")?.textContent?.includes("session window")),
+          safeLinkText: (sec.querySelector(".safe-link-btn")?.textContent ?? "").trim(),
+          agesHaveNaN: ages.length === 0 || ages.some((t) => t.includes("NaN")),
+        };
+      })()`);
+      assert.equal(fySnapshot.topPillText, "For you · 2");
+      assert.equal(fySnapshot.isFirstInStack, true, "For you stands first when questions wait");
+      assert.equal(fySnapshot.disclaimer, "Written by your sessions — not verified by batolin.");
+      assert.deepEqual(
+        fySnapshot.cardIds.slice(0, 3),
+        ["01JF0000000000000000000001", "01JF0000000000000000000002", "01JF0000000000000000000004"],
+        "waiting questions come first (oldest first), followed by newest done message with consecutive same-seat fold",
+      );
+      assert.ok(fySnapshot.foldLabel.includes("+1 more from @orch"));
+      assert.equal(fySnapshot.hasWindowCaveat, true);
+      assert.equal(fySnapshot.safeLinkText, "github.com");
+      assert.equal(fySnapshot.agesHaveNaN, false);
+
+      // "New message" starts on "Choose a seat" with Send disabled and active line's seats first
+      await cdp.click("#fy-new-msg-btn");
+      const newMsgInit = await cdp.eval<{
+        val: string;
+        firstOpt: string;
+        secondOpt: string;
+        sendDisabled: boolean;
+      }>(`(() => {
+        const sel = document.getElementById("fy-new-seat-select");
+        const send = document.querySelector("#for-you-sec .fy-new-box button.fy-send-btn");
+        return {
+          val: sel?.value ?? "missing",
+          firstOpt: sel?.options?.[0]?.textContent ?? "",
+          secondOpt: sel?.options?.[1]?.textContent ?? "",
+          sendDisabled: Boolean(send?.disabled),
+        };
+      })()`);
+      assert.equal(newMsgInit.val, "");
+      assert.equal(newMsgInit.firstOpt, "Choose a seat");
+      assert.ok(newMsgInit.secondOpt.startsWith("my-fleet · @"));
+      assert.equal(newMsgInit.sendDisabled, true);
+      await cdp.click("#fy-new-msg-btn");
+
+      // Dismiss cross-line waiting question on solo-desk:lead ("No answer needed")
+      await cdp.click(
+        '#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000002"] .fy-dismiss-btn',
+      );
+      await cdp.waitFor(
+        '(document.querySelector(\'#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000002"]\')?.textContent ?? "").includes("No answer needed")',
+      );
+
+      // Reply inline to my-fleet:ios waiting question while keeping original message visible above,
+      // and verify at 420px narrow window the panel stays inside with 12px margins and Send reachable
+      await cdp.eval(`(() => {
+        const card = document.querySelector('#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000001"]');
+        const btn = Array.from(card.querySelectorAll("button")).find((b) => b.textContent?.includes("Reply"));
+        btn?.click();
+      })()`);
+      await cdp.waitFor(
+        "document.querySelector('#for-you-sec .fy-card[data-for-you-id=\"01JF0000000000000000000001\"] textarea.fy-compose-input') !== null",
+      );
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 420,
+        height: 800,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      try {
+        const narrowRects = await cdp.eval<{
+          stackLeft: number;
+          stackRight: number;
+          sendLeft: number;
+          sendRight: number;
+          radioOverlap: boolean;
+        }>(`(() => {
+          const stack = document.querySelector("#triage-dock .triage-stack");
+          const card = document.querySelector('#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000001"]');
+          const send = card.querySelector("button.fy-send-btn");
+          const delivery = card.querySelector(".drawer-compose-delivery");
+          const actions = card.querySelector(".fy-compose-actions");
+          const sr = stack.getBoundingClientRect();
+          const br = send.getBoundingClientRect();
+          const dr = delivery.getBoundingClientRect();
+          const ar = actions.getBoundingClientRect();
+          const horizOverlap = Math.min(dr.right, ar.right) - Math.max(dr.left, ar.left) > 1;
+          const vertOverlap = Math.min(dr.bottom, ar.bottom) - Math.max(dr.top, ar.top) > 1;
+          return {
+            stackLeft: sr.left,
+            stackRight: sr.right,
+            sendLeft: br.left,
+            sendRight: br.right,
+            radioOverlap: horizOverlap && vertOverlap,
+          };
+        })()`);
+        assert.ok(
+          narrowRects.stackLeft >= 11 && narrowRects.stackRight <= 409,
+          `420px panel must leave 12px free on each side: ${JSON.stringify(narrowRects)}`,
+        );
+        assert.ok(
+          narrowRects.sendLeft >= 12 && narrowRects.sendRight <= 409,
+          `420px Send button must stay inside window: ${JSON.stringify(narrowRects)}`,
+        );
+        assert.equal(
+          narrowRects.radioOverlap,
+          false,
+          `420px delivery options must wrap without overlapping Enter session: ${JSON.stringify(narrowRects)}`,
+        );
+      } finally {
+        await cdp.send("Emulation.clearDeviceMetricsOverride", {});
+      }
+      const inlineReplyCheck = await cdp.eval<{
+        bodyVisible: boolean;
+        warnVisible: boolean;
+        windowCaveatCount: number;
+      }>(`(() => {
+        const card = document.querySelector('#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000001"]');
+        return {
+          bodyVisible: (card?.querySelector(".fy-body-text")?.textContent ?? "").includes("TestFlight"),
+          warnVisible: (card?.querySelector(".drawer-compose-warn")?.textContent ?? "").includes("does not answer that prompt"),
+          windowCaveatCount: card?.querySelectorAll(".fy-window-caveat").length ?? 0,
+        };
+      })()`);
+      assert.equal(inlineReplyCheck.bodyVisible, true);
+      assert.equal(inlineReplyCheck.warnVisible, true);
+      assert.equal(inlineReplyCheck.windowCaveatCount, 0);
+
+      // Focus retention across live dock signature changes: type half a sentence with real keystrokes,
+      // let a `for_you` count update arrive (changing `#triage-dock[data-sig]`), then type words
+      // starting with global shortcut keys (`t`, `h`, `v`) and verify focus never leaves the textarea!
+      await cdp.eval(`(() => {
+        const ta = document.querySelector('#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000001"] textarea.fy-compose-input');
+        ta?.focus();
+      })()`);
+      await cdp.waitFor(
+        "document.activeElement === document.querySelector('#for-you-sec .fy-card[data-for-you-id=\"01JF0000000000000000000001\"] textarea.fy-compose-input')",
+      );
+      const typeKeys = async (text: string) => {
+        for (const ch of text) {
+          await cdp.send("Input.dispatchKeyEvent", {
+            type: "keyDown",
+            key: ch,
+            text: ch,
+            unmodifiedText: ch,
+          });
+          await cdp.send("Input.dispatchKeyEvent", {
+            type: "keyUp",
+            key: ch,
+          });
+        }
+      };
+      await typeKeys("Use ");
+      const sigBefore = await cdp.eval<string>(`(() => {
+        const dock = document.getElementById("triage-dock");
+        const sec = document.getElementById("for-you-sec");
+        const ta = document.querySelector('#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000001"] textarea.fy-compose-input');
+        window.__forYouDetached = false;
+        window.__forYouInitialTa = ta;
+        const obs = new MutationObserver((records) => {
+          for (const rec of records) {
+            for (const removed of rec.removedNodes) {
+              if (
+                removed === sec ||
+                removed === ta ||
+                (removed instanceof Element && (removed.contains(sec) || removed.contains(ta)))
+              ) {
+                window.__forYouDetached = true;
+              }
+            }
+          }
+        });
+        obs.observe(dock, { childList: true, subtree: true });
+        window.__forYouDetachObs = obs;
+        return dock?.getAttribute("data-sig") ?? "";
+      })()`);
+      // Simulate another window marking an unread message read so `board.follow` pushes a new `for_you` count
+      await cdp.eval(`(async () => {
+        const cred = sessionStorage.getItem("batolin-ui-credential");
+        await fetch("api", {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: "Bearer " + cred },
+          body: JSON.stringify({ op: "person.mark", params: { message_ids: ["01JF0000000000000000000004"], as: "read" } }),
+        });
+      })()`);
+      await cdp.waitFor(
+        `(document.getElementById("triage-dock")?.getAttribute("data-sig") ?? "") !== ${JSON.stringify(sigBefore)}`,
+      );
+      // Continue typing starting with "the " ("t" is the panel collapse shortcut if focus dropped!)
+      await typeKeys("the com.example.app.beta");
+      const afterLiveType = await cdp.eval<{
+        dockHidden: boolean;
+        stillFocused: boolean;
+        sameTextarea: boolean;
+        everDetached: boolean;
+        val: string;
+      }>(`(() => {
+        window.__forYouDetachObs?.disconnect();
+        const dock = document.getElementById("triage-dock");
+        const ta = document.querySelector('#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000001"] textarea.fy-compose-input');
+        return {
+          dockHidden: Boolean(dock?.hidden) || dock?.querySelector(".triage-stack") === null,
+          stillFocused: document.activeElement === ta,
+          sameTextarea: ta === window.__forYouInitialTa,
+          everDetached: Boolean(window.__forYouDetached),
+          val: ta?.value ?? "",
+        };
+      })()`);
+      assert.equal(afterLiveType.dockHidden, false, "typing 't' must not collapse triage dock");
+      assert.equal(
+        afterLiveType.everDetached,
+        false,
+        "forYouElement and textarea must never be detached from the document (preserves IME composition)",
+      );
+      assert.equal(afterLiveType.sameTextarea, true);
+      assert.equal(
+        afterLiveType.stillFocused,
+        true,
+        "reply textarea must keep focus across dock update",
+      );
+      assert.equal(afterLiveType.val, "Use the com.example.app.beta");
+
+      await cdp.click(
+        '#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000001"] button.fy-send-btn',
+      );
+      await cdp.waitFor(
+        '(document.querySelector(\'#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000001"]\')?.textContent ?? "").includes("Question · Answered")',
+      );
+
       // Collapse triage dock, open @ui seat drawer from its Needs-you card on the left, verify enabled 0042 person-sender composer & read-only transcript
       await cdp.click("#needs-pill");
       await cdp.clickReal('#attention-swimlane .attn-card[data-seat="ui"]');
