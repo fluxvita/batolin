@@ -1706,6 +1706,7 @@ flowchart LR
 | `delivery_failed` | `seat.wait` 等的那条消息停在送入失败 |
 | `delivery_unconfirmed` | `seat.wait` 等的那条消息被标为未确认 |
 | `rules_changed` | 联网的 line 上，改规则的提案所基于的规则版本已经不是云端当前的（5.10 `line.rules`）；先 `rules pull` 再改 |
+| `instance_changed` | `seat.rebind` 带了 `expect_instance`，而席位此刻的实例不是它：什么都没动，重新看过再做（决定记录 0057） |
 | `file_changed` | `rules.write` 时，规则文件在读出之后被别的东西改过了（`base_hash` 对不上）；重新读、再改 |
 | `not_joined` | 设备没有参加这条联网的 line：`cloud.leave` 时这台设备本来就不在那条 line 上（包括没有加入任何中枢）；也是云端回的 `not_joined`（5.10）照原样转给调用方 |
 | `internal` | 本机进程或云端自己的错误 |
