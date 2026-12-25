@@ -17,6 +17,7 @@ import { type Sent, sentNotes } from "../../near-limit.ts";
 import { type Command, type CommandContext, UsageError } from "../command.ts";
 import { listenHere, onlyAgy } from "../listening.ts";
 import { visible } from "../picker.ts";
+import { waiting } from "../waiting.ts";
 
 interface Delivery {
   seat: string;
@@ -162,14 +163,29 @@ export async function sayNoAnswer(
  * by a notice instead, and does not wait.
  */
 export async function settled(
-  ctx: Pick<CommandContext, "stderr" | "signal">,
+  ctx: CommandContext,
   client: Pick<Client, "caller" | "request">,
   result: SentResult,
   seat: string,
   waitMs = HUB_ANSWER_MS,
 ): Promise<void> {
   if (client.caller.kind !== "operator" || result.relayed !== true) return;
-  const end = Date.now() + waitMs;
+  await waiting(
+    ctx,
+    "Waiting for the hub's answer",
+    () => hubAnswer(ctx, client, result, seat, Date.now() + waitMs),
+    { done: (taken) => (taken ? { state: "done", text: "Sent: the hub has it" } : null) },
+  );
+}
+
+/** Whether the hub took it; what else came of it is said here, or thrown. */
+async function hubAnswer(
+  ctx: Pick<CommandContext, "stderr" | "signal">,
+  client: Pick<Client, "request">,
+  result: SentResult,
+  seat: string,
+  end: number,
+): Promise<boolean> {
   for (;;) {
     let r: { state: string; reason?: string; connected?: boolean };
     try {
@@ -177,20 +193,20 @@ export async function settled(
         state: string;
       };
     } catch (err) {
-      if (err instanceof RequestError) return;
+      if (err instanceof RequestError) return false;
       throw err;
     }
-    if (r.state === "taken") return;
+    if (r.state === "taken") return true;
     if (r.state === "refused") throw await refusedBy(ctx, client, r.reason ?? "unknown", seat);
     if (r.connected === false) {
       ctx.stderr.write(
         "batolin: accepted here; the hub cannot be reached now, and it goes there once it can\n",
       );
-      return;
+      return false;
     }
     if (r.state === "unknown" || Date.now() >= end) {
       ctx.stderr.write("batolin: accepted here; the hub has not answered yet, see batolin log\n");
-      return;
+      return false;
     }
     await new Promise((resolve) => setTimeout(resolve, ASK_EVERY_MS));
   }
