@@ -325,7 +325,10 @@ describe("batolin doctor: the cloud", () => {
     assert.deepEqual(
       warns.map((w) => [w.level, w.message.split(":")[0]]),
       [
-        ["warning", "seat w-1 on line ops is declared here, but your device laptop holds the name"],
+        [
+          "warning",
+          'seat w-1 on line ops is declared here, but your device "laptop" holds the name',
+        ],
         ["warning", "seat w-2 on line ops is declared here, but another device holds the name"],
       ],
     );

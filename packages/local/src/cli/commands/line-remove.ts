@@ -4,6 +4,7 @@
 
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { AdvisedError, type Client, RequestError } from "../../client.ts";
+import { quoted } from "../../names.ts";
 import { drawn, yesNo } from "../asking.ts";
 import { cloudLines, proposeAndWait, timeoutOf } from "../cloud-lines.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
@@ -152,7 +153,7 @@ export function hubLines(
       : [
           `  your other ${others.length === 1 ? "computer" : "computers"}, each clearing its own in 7 days unless you keep the line there (batolin line keep ${visible(line)}):`,
           ...others.map(
-            (d) => `    ${visible(d.device_name)}${d.connected ? "" : " (off now)"}: ${names(d)}`,
+            (d) => `    ${quoted(d.device_name)}${d.connected ? "" : " (off now)"}: ${names(d)}`,
           ),
         ]),
     ...(h.collaborators.length === 0
@@ -160,7 +161,8 @@ export function hubLines(
       : [
           "  collaborators, who only leave it; nothing is cleared on their computers:",
           ...h.collaborators.map(
-            (c) => `    ${visible(c.name ?? c.user)}: ${count(c.devices, "computer")}, ${names(c)}`,
+            (c) =>
+              `    ${c.name === null ? visible(c.user) : quoted(c.name)}: ${count(c.devices, "computer")}, ${names(c)}`,
           ),
         ]),
   ];
