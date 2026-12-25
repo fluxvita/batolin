@@ -123,7 +123,14 @@ export function createCollabViewController(deps) {
 
     renderTasks(el("tasks"), covBanner, view);
     renderRoster(el("roster"), view);
-    renderThread({ head: el("thread-head"), body: el("thread-body") }, view);
+    renderThread(
+      {
+        head: el("thread-head"),
+        body: el("thread-body"),
+        rail: document.getElementById("thread-jump-rail"),
+      },
+      view,
+    );
     renderRelations({ map: el("rel-map"), list: el("rel-list"), people: el("participants") }, view);
 
     // Composer is read-only / disabled under the shipped 0034 UI page API.
