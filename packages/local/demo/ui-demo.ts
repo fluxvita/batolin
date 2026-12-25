@@ -1981,30 +1981,27 @@ const backend: UiBackend = {
         }
         const acctLabel =
           acctDir === "~/.claude-work" ? "work" : acctDir === "~/.dsh" ? "dsh-main" : acctDir;
-        const acctRef =
-          acctDir === "~/.claude-work"
-            ? "acct_claude_work"
-            : acctDir === "~/.claude"
-              ? "acct_claude_default"
-              : null;
-        target.objects.set(
-          name,
-          seat(name, {
-            host,
-            state: "stopped",
-            account: acctDir,
-            account_label: acctLabel,
-            account_ref: acctRef,
-            session_name: null,
-            session_id: null,
-            instance: null,
-            undelivered: 0,
-            unconfirmed: 0,
-            launcher: { code: run === "manual" ? "paused" : "waiting_for_message" },
-            signals: {},
-            device_name: LOCAL,
-          }),
-        );
+        const created = seat(name, {
+          host,
+          state: "stopped",
+          account: acctDir,
+          account_label: acctLabel,
+          session_name: null,
+          session_id: null,
+          instance: null,
+          undelivered: 0,
+          unconfirmed: 0,
+          launcher: { code: run === "manual" ? "paused" : "waiting_for_message" },
+          signals: {},
+          device_name: LOCAL,
+        });
+        target.objects.set(name, created);
+        for (const li of listeners.get(target.name) ?? []) {
+          if (li.kind === "status") li.onEvent({ event: "state", status: { ...created } });
+        }
+        for (const onBoard of boardListeners) {
+          onBoard({ type: "status", line: target.name, status: { ...created } });
+        }
         return { changed: true, backup: null, declaration, sha256: hash };
       }
       case "seat.remove": {
@@ -2040,6 +2037,12 @@ const backend: UiBackend = {
           throw reqErr("file_changed", "config.json changed since check");
         }
         target.objects.delete(name);
+        for (const li of listeners.get(target.name) ?? []) {
+          if (li.kind === "status") li.onEvent({ event: "gone", seat: name });
+        }
+        for (const onBoard of boardListeners) {
+          onBoard({ type: "gone", line: target.name, seat: name });
+        }
         return { changed: true, backup: null, ...now, sha256: hash };
       }
       case "proposals.list":

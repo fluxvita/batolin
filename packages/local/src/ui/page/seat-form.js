@@ -331,7 +331,7 @@ function emptyDraft(line = "default") {
  *   showReceipt: (msg: string, isError?: boolean) => void,
  *   onLinesChanged: () => Promise<void> | void,
  *   onSeatCreated?: (line: string, seat: string, run: "on_message" | "manual") => Promise<void> | void,
- *   onSeatRemoved: (line: string, seat: string) => void,
+ *   onSeatRemoved: (line: string, seat: string, stays?: boolean) => void,
  * }} deps
  */
 export function createSeatFormController(deps) {
@@ -1190,8 +1190,9 @@ export function createSeatFormController(deps) {
         }
         writing = false;
         busy = false;
+        const stays = Boolean(/** @type {{ stays?: unknown }} */ (wr.result)?.stays);
         closeSeatFormSheet(true, { force: true });
-        deps.onSeatRemoved(line, name);
+        deps.onSeatRemoved(line, name, stays);
         deps.showReceipt(`Removed declaration ${line}:${name}`);
         await deps.onLinesChanged();
       } catch (err) {
