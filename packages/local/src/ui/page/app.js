@@ -48,11 +48,13 @@ import { createOverlayController, isOverlaySurface, postNativeOverlay } from "./
 import {
   initAmbientCanvas,
   initCanvasPanZoom,
+  nextTimelineSize,
   renderConstellationCosmos,
   renderPermissionInspector,
   renderTerritoryCanvas,
   renderTimelineRail,
   renderTriageDock,
+  syncTimelineDockSize,
 } from "./overview.js";
 import { createPopoversController } from "./popovers.js";
 import { createSeatDrawerController } from "./seat-drawer.js";
@@ -64,6 +66,7 @@ import {
   classifyWebAlertState,
   computeUrgencyLayoutOffsets,
   dryRunDispatch,
+  isSystemNoticeThread,
   normalizeDecisionInbox,
   normalizeWildcardPools,
   sharedResourceGraph,
@@ -386,7 +389,8 @@ const page = {
   triageOpen: false,
   /** @type {"all" | "needs" | "mine"} */
   timelineFilter: "all",
-  timelineExpanded: false,
+  /** @type {"normal" | "compact" | "expanded"} */
+  timelineSize: "normal",
   /** @type {string | null} */
   highlightedThread: null,
   /** @type {string | null} */
@@ -1754,7 +1758,9 @@ function renderAll() {
         const objs = [...s.objects.values()];
         const seats = objs.filter(isSeat);
         const hubName = hubOfRules(s.rules);
-        const roots = [...s.threads.values()].filter((th) => th.parent === null);
+        const roots = [...s.threads.values()].filter(
+          (th) => th.parent === null && !isSystemNoticeThread(th),
+        );
         const users = new Set(
           seats
             .map((o) => (typeof o["user"] === "string" && o["user"] !== "" ? o["user"] : page.me))
@@ -1989,6 +1995,18 @@ function renderAll() {
       ...(multiRows !== undefined ? { multiLineRows: multiRows } : {}),
       onFilterChange: (f) => {
         page.timelineFilter = f;
+        const nextSize = nextTimelineSize(page.timelineSize, "filter");
+        if (nextSize !== page.timelineSize) {
+          page.timelineSize = nextSize;
+          syncTimelineDockSize(
+            document,
+            el("timeline-dock"),
+            el("tl-body"),
+            el("tl-toggle-size"),
+            page.timelineSize,
+            document.getElementById("tl-toggle-tall"),
+          );
+        }
         draw();
       },
       onHighlightThread: (rootId) => {
@@ -2223,10 +2241,42 @@ function wire() {
   });
   el("zoom-const-btn").addEventListener("click", () => setConstellationMode(true));
 
-  // Timeline dock resize toggle
-  el("tl-toggle-size").addEventListener("click", () => {
-    page.timelineExpanded = !page.timelineExpanded;
-    el("timeline-dock").classList.toggle("is-expanded", page.timelineExpanded);
+  // Timeline dock collapse / expand controls
+  const applyTimelineSize = (/** @type {"normal" | "compact" | "expanded"} */ nextSize) => {
+    page.timelineSize = nextSize;
+    syncTimelineDockSize(
+      document,
+      el("timeline-dock"),
+      el("tl-body"),
+      el("tl-toggle-size"),
+      page.timelineSize,
+      document.getElementById("tl-toggle-tall"),
+    );
+    window.setTimeout(() => {
+      ambient?.redraw();
+      draw();
+    }, 200);
+  };
+  syncTimelineDockSize(
+    document,
+    el("timeline-dock"),
+    el("tl-body"),
+    el("tl-toggle-size"),
+    page.timelineSize,
+    document.getElementById("tl-toggle-tall"),
+  );
+  el("tl-toggle-tall").addEventListener("click", (e) => {
+    e.stopPropagation();
+    applyTimelineSize(nextTimelineSize(page.timelineSize, "tall"));
+  });
+  el("tl-toggle-size").addEventListener("click", (e) => {
+    e.stopPropagation();
+    applyTimelineSize(nextTimelineSize(page.timelineSize, "toggle"));
+  });
+  document.querySelector("#timeline-dock .tl-head")?.addEventListener("dblclick", (e) => {
+    const target = /** @type {Element | null} */ (e.target);
+    if (target !== null && target.closest("button") !== null) return;
+    applyTimelineSize(nextTimelineSize(page.timelineSize, "dblclick"));
   });
 
   // Seat Drawer
