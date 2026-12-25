@@ -310,11 +310,20 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor(
         `${of("#territory-graph [data-seat]")} >= 5 && ${of("#tl-body .tl-row")} > 0`,
       );
-      const rows = await cdp.eval<number>(of("#tl-body .tl-row"));
+      // The line's messages come in one after another, and its threads with them: until none has for
+      // a while, the row that is pressed may move away.
+      let rows = 0;
+      for (let same = 0; same < 5; ) {
+        const now = await cdp.eval<number>(of("#tl-body .tl-row"));
+        same = now > 0 && now === rows ? same + 1 : 0;
+        rows = now;
+        await new Promise((r) => setTimeout(r, 200));
+      }
       assert.deepEqual(await cdp.eval([hi, dim, chosen].join(" + ")), 0);
       await cdp.clickReal("#tl-body .tl-row");
       await cdp.waitFor(`${chosen} === 1 && ${hi} > 0 && ${dim} > 0`);
-      assert.equal(await cdp.eval<number>(of("#tl-body .tl-row")), rows, "the timeline is there");
+      const after = await cdp.eval<number>(of("#tl-body .tl-row"));
+      assert.ok(after >= rows, `the timeline is there: ${after} of ${rows}`);
       await cdp.screenshot("02-thread-chosen");
       await cdp.clickReal("#tl-body .tl-row.is-hi");
       await cdp.waitFor(`${chosen} === 0 && ${hi} === 0 && ${dim} === 0`);
