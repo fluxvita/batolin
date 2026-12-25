@@ -145,18 +145,22 @@ export async function settled(
   waitMs = HUB_ANSWER_MS,
 ): Promise<void> {
   if (client.caller.kind !== "operator" || result.relayed !== true) return;
-  await waiting(ctx, "Sent: waiting for the hub's answer", () =>
-    hubAnswer(ctx, client, result, seat, Date.now() + waitMs),
+  await waiting(
+    ctx,
+    "Waiting for the hub's answer",
+    () => hubAnswer(ctx, client, result, seat, Date.now() + waitMs),
+    { done: (taken) => (taken ? { state: "done", text: "Sent: the hub has it" } : null) },
   );
 }
 
+/** Whether the hub took it; what else came of it is said here, or thrown. */
 async function hubAnswer(
   ctx: Pick<CommandContext, "stderr" | "signal">,
   client: Pick<Client, "request">,
   result: SentResult,
   seat: string,
   end: number,
-): Promise<void> {
+): Promise<boolean> {
   for (;;) {
     let r: { state: string; reason?: string; connected?: boolean };
     try {
@@ -164,20 +168,20 @@ async function hubAnswer(
         state: string;
       };
     } catch (err) {
-      if (err instanceof RequestError) return;
+      if (err instanceof RequestError) return false;
       throw err;
     }
-    if (r.state === "taken") return;
+    if (r.state === "taken") return true;
     if (r.state === "refused") throw await refusedBy(ctx, client, r.reason ?? "unknown", seat);
     if (r.connected === false) {
       ctx.stderr.write(
         "batolin: accepted here; the hub cannot be reached now, and it goes there once it can\n",
       );
-      return;
+      return false;
     }
     if (r.state === "unknown" || Date.now() >= end) {
       ctx.stderr.write("batolin: accepted here; the hub has not answered yet, see batolin log\n");
-      return;
+      return false;
     }
     await new Promise((resolve) => setTimeout(resolve, ASK_EVERY_MS));
   }

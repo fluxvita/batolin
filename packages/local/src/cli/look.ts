@@ -41,6 +41,10 @@ export function asciiOnly(env: Readonly<Record<string, string | undefined>>): bo
   return env["TERM"] === "dumb" || env["TERM"] === "linux" || !/utf-?8/i.test(locale);
 }
 
+/** `~` for the home directory, wherever a path in `text` begins with it. */
+export const tilde = (text: string, home: string): string =>
+  home.length > 1 ? text.replaceAll(`${home}/`, "~/") : text;
+
 /** What is asked: its title, and what helps to answer before and after the choices. */
 export interface Question {
   title: string;
@@ -450,7 +454,7 @@ export class Steps {
 
   /** Text as it may go to the terminal, `~` for the home directory. */
   private shown(text: string): string {
-    return visible(this.home.length > 1 ? text.replaceAll(`${this.home}/`, "~/") : text);
+    return visible(tilde(text, this.home));
   }
 
   /** A mark and a title, in as many lines as it needs. */

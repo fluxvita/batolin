@@ -119,7 +119,9 @@ export const waitText = () => `up to ${Math.ceil(hubWaitHooks.waitMs / 1000)} s`
 export const forHub =
   (ctx: CommandContext, plain: string): Around =>
   (wait) =>
-    waiting(ctx, `Not connected to the hub now: waiting for it, ${waitText()}`, wait, { plain });
+    waiting(ctx, `Waiting for the hub, ${Math.ceil(hubWaitHooks.waitMs / 1000)} s at most`, wait, {
+      plain,
+    });
 
 /** `client`'s requests, ended with the command. */
 export const askWith =

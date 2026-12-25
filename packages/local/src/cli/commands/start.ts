@@ -61,7 +61,7 @@ import { accountEnvOf, runningAccounts } from "../host-accounts.ts";
 import { askWith, connectedWithin } from "../hub-connection.ts";
 import { type Renewed, renewHub } from "../hub-renew.ts";
 import { OPEN_AGAIN_MS, openDshs, pluginsAtEnd } from "../loaded-plugins.ts";
-import { Steps } from "../look.ts";
+import { Steps, tilde } from "../look.ts";
 import type { Terminal } from "../picker.ts";
 import {
   isSession,
@@ -1100,7 +1100,7 @@ export function startCommand(deps: StartDeps = {}): Command {
         // the caller, so not checked again (4.13: "它给出的任何目录").
         let hook: { code: number; result: unknown };
         try {
-          hook = await during(`Setting up ${a.config_dir}`, () =>
+          hook = await during(`Setting up ${tilde(a.config_dir, homeDir)}`, () =>
             quietly(ctx, hookInstall, {
               "config-dir": [a.config_dir],
               yes: true,
@@ -1261,7 +1261,7 @@ export function startCommand(deps: StartDeps = {}): Command {
 
       // 4. doctor.
       const marks = drawn !== null && (await personLooks(ctx));
-      const check = await during("Checking that all is well", () => quietly(ctx, doctor, {}));
+      const check = await during("Checking the setup", () => quietly(ctx, doctor, {}));
       const found = doctorFindings(check.result);
       drawn?.pause();
       if (found.length === 0 && drawn !== null) drawn.step("Check", ["no problems"]);
@@ -1315,15 +1315,17 @@ export function startCommand(deps: StartDeps = {}): Command {
       const { profiles = [] } = dshPlugin ?? {};
       const updated = profiles.some((p) => p.plugin === "updated");
       last.push(
-        ...(await during("Waiting for the open dsh to connect again", () =>
-          pluginsAtEnd({
-            ask: async () =>
-              (await client.request("local.status", {}, { signal: ctx.signal })) as object,
-            version: VERSION,
-            upgraded: updated || (replaced && profiles.some((p) => p.plugin === "installed")),
-            open: openDshs(table, process.getuid?.() ?? -1, DSH_PROCESS),
-            until: setUpAt + (deps.openAgainMs ?? OPEN_AGAIN_MS),
-          }),
+        ...(await during(
+          `Waiting for dsh to load the new plugin, ${Math.ceil((deps.openAgainMs ?? OPEN_AGAIN_MS) / 1000)} s at most`,
+          () =>
+            pluginsAtEnd({
+              ask: async () =>
+                (await client.request("local.status", {}, { signal: ctx.signal })) as object,
+              version: VERSION,
+              upgraded: updated || (replaced && profiles.some((p) => p.plugin === "installed")),
+              open: openDshs(table, process.getuid?.() ?? -1, DSH_PROCESS),
+              until: setUpAt + (deps.openAgainMs ?? OPEN_AGAIN_MS),
+            }),
         )),
       );
       if (hint) last.push(`Several computers used together: ${SEVERAL}`);
