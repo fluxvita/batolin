@@ -3,7 +3,7 @@
 import { te } from "./canvas-shared.js";
 import { clip, hostCapabilities, seatTitle } from "./graph.js";
 import { iconEl } from "./icons.js";
-import { visible } from "./text.js";
+import { quoted, visible } from "./text.js";
 import { agoText, attentionItems, formatExpiryShort } from "./threads.js";
 
 /**
@@ -382,9 +382,8 @@ export function renderTriageDock(ctx) {
       );
       main.append(
         top,
-        te(doc, "span", `${j.device_name}${j.address ? ` · ${j.address}` : ""}`, {
-          className: "tr-gov-title",
-        }),
+        te(doc, "span", quoted(j.device_name), { className: "tr-gov-title" }),
+        ...(j.address ? [te(doc, "span", j.address, { className: "tr-gov-sub" })] : []),
         te(doc, "span", `Request #${j.index} · claim to view code`, { className: "tr-gov-sub" }),
       );
       btn.append(main, te(doc, "span", "Claim", { className: "btn-subtle sm" }));

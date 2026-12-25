@@ -402,6 +402,36 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor(
         '(document.getElementById("proposal-sheet")?.textContent ?? "").includes("A7F2-91C4")',
       );
+      // A line that goes on in a second row goes on further in than any line begins (4 spaces at
+      // most): a long name cannot look like a line of the page's own. Nor does it run out of the sheet.
+      const rows = await cdp.eval<{ left: number[]; begins: number; over: number }>(`(() => {
+        const sheet = document.getElementById("proposal-sheet");
+        const ul = sheet.querySelector(".prop-lines ul");
+        const li = (text) => { const e = document.createElement("li"); e.textContent = text; ul.append(e); return e; };
+        /** The left edge of each row. */
+        const lefts = (e) => {
+          const r = document.createRange();
+          r.selectNodeContents(e);
+          const rows = new Map();
+          for (const x of r.getClientRects()) {
+            const top = Math.round(x.top);
+            rows.set(top, Math.min(x.left, rows.get(top) ?? Infinity));
+          }
+          return [...rows.values()];
+        };
+        const long = li('  name: "' + "mac ".repeat(40) + "x".repeat(120) + '"');
+        const deepest = li("    begins");
+        const r = document.createRange(); r.setStart(deepest.firstChild, 4); r.setEnd(deepest.firstChild, 5);
+        const out = { left: lefts(long), begins: r.getBoundingClientRect().left, over: sheet.scrollWidth - sheet.clientWidth };
+        long.remove(); deepest.remove();
+        return out;
+      })()`);
+      assert.ok(rows.left.length > 2, JSON.stringify(rows));
+      assert.ok(
+        rows.left.slice(1).every((x) => x > rows.begins + 1),
+        JSON.stringify(rows),
+      );
+      assert.ok(rows.over <= 1, JSON.stringify(rows));
       await cdp.click("#proposal-sheet .prop-head .ic-btn");
       await cdp.waitFor('document.getElementById("proposal-sheet").hidden');
 
