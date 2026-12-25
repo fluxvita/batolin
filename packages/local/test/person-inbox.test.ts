@@ -123,6 +123,24 @@ describe("person.inbox", () => {
     assert.deepEqual(await r.forYou(), { unread: 0, questions: 1 });
   });
 
+  // Fails if an answer that was dropped while it waited here, its seat unregistered before its session
+  // had it, still counts; or one the session had does not any more. (The rules here never drop one:
+  // a seat's own inbox is not theirs to close. Those of another computer refuse it: `rejected`.)
+  it("an answer dropped while it waited: the question waits again", async (t) => {
+    const gone = await rig(t);
+    await gone.answer(await gone.ask("merge it?"));
+    assert.deepEqual(await gone.forYou(), { unread: 0, questions: 0 });
+    ok(await gone.op.request("seat.unregister", { seat: "dev" }));
+    assert.deepEqual(await gone.forYou(), { unread: 0, questions: 1 });
+    const r = await rig(t);
+    const q = await r.ask("merge it?");
+    const id = await r.answer(q);
+    ok(await r.dev.request("inbox.take", { at: "turn_start" }));
+    const dropped = { type: "expired" as const, line: "default", seat: "dev", message_id: id };
+    r.w.store.appendEvent({ ts: new Date().toISOString(), ...dropped });
+    assert.deepEqual(await r.forYou(), { unread: 0, questions: 0 }, "it had it");
+  });
+
   // Fails if pages overlap, leave one out, or go on for ever; or what is asked wrongly is taken.
   it("page by page", async (t) => {
     const r = await rig(t);

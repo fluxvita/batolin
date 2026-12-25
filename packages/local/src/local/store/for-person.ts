@@ -30,7 +30,10 @@ export const FOR_PERSON = `
     WHERE from_kind = 'seat' AND subject LIKE 'person.%';
 `;
 
-/** The run log's events by which a message did not arrive. */
+/**
+ * The run log's events by which a message did not arrive: refused, never sent, too late; dropped
+ * while it waited here, the rules changed since (`rejected`) or its seat gone (`expired`).
+ */
 const NOT_ARRIVED: ReadonlySet<string> = new Set(["rejected", "not_sent", "expired"]);
 
 export type MarkAs = "read" | "dismissed";
@@ -85,10 +88,18 @@ export class ForPerson {
     this.onChange();
   }
 
-  /** The run log took an event of message `id`: an answer that did not arrive answers nothing. */
+  /**
+   * The run log took an event of message `id`: an answer that did not arrive answers nothing. One
+   * handed to its session did, whatever is dropped of it later (an ack that never came).
+   */
   logged(type: string, id: string | undefined): void {
     if (id === undefined || !NOT_ARRIVED.has(type)) return;
-    const r = this.db.prepare("UPDATE person_answers SET failed = 1 WHERE message_id = ?").run(id);
+    const r = this.db
+      .prepare(
+        `UPDATE person_answers SET failed = 1 WHERE message_id = ?1
+           AND NOT EXISTS (SELECT 1 FROM events WHERE message_id = ?1 AND type = 'handed')`,
+      )
+      .run(id);
     if (Number(r.changes) > 0) this.onChange();
   }
 
