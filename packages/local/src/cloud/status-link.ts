@@ -2,7 +2,8 @@
 // status.report): each change of a seat's state object, while the connection is ready (after
 // sync.ready, step 5 of "重连之后的顺序"), and every such seat once each time it becomes ready
 // (step 6). Only what other devices are shown goes: state, since, instance, waiting_for (at most
-// 256 bytes) and capabilities. Nothing is queued while offline: the report at the next step 6
+// 256 bytes), capabilities, and its name and description (0057; the cloud gives those to the
+// user's own devices only). Nothing is queued while offline: the report at the next step 6
 // carries the state then. The cloud keeps states in memory only (5.10), so this is all it has.
 
 import { isErrorCode, ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
@@ -11,7 +12,7 @@ import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import type { SeatSignals } from "../local/signals.ts";
 import { SEAT_STATES, type SeatStatus, type StatusObject } from "../local/status.ts";
 import type { CachedLine } from "../local/store/cloud-lines.ts";
-import { NOT_DESCRIBED } from "../local/store/descriptions.ts";
+import { type Description, describedIn, NOT_DESCRIBED } from "../protocol/description.ts";
 import { type Capabilities, parseCapabilities } from "../protocol/hello.ts";
 import type { Upstream } from "./deployment.ts";
 
@@ -19,7 +20,7 @@ import type { Upstream } from "./deployment.ts";
 export const REPORT_WAITING_FOR_BYTES = 256;
 
 /** What status.report carries of a state object (5.10). */
-export interface StatusReport {
+export interface StatusReport extends Partial<Description> {
   line: string;
   seat: string;
   state: string;
@@ -144,6 +145,7 @@ export class StatusReporter {
       waiting_for:
         s.waiting_for === null ? null : cutBytes(s.waiting_for, REPORT_WAITING_FOR_BYTES),
       capabilities: s.capabilities,
+      ...describedIn({ ...s }),
     };
   }
 
@@ -291,7 +293,8 @@ export type RemoteReason = "offline" | "not_reported" | "holder_offline" | "sour
 
 /**
  * A seat on another device as the local protocol gives it (4.14, !227): the shape of a seat's
- * state object, with only line, seat, state, since, instance, waiting_for and capabilities
+ * state object, with only line, seat, state, since, instance, waiting_for, capabilities and (for
+ * the user's own devices only) its name and description
  * filled in, and device_name (the holding device's, for the user's own devices only) and
  * remote_reason; the rest null, arrays empty. `since` is null while the cloud has had no report.
  */
@@ -384,8 +387,9 @@ export function remoteObject(
     undelivered: null,
     unconfirmed: null,
     failed_deliveries: null,
-    // Its device does not say them yet (0057).
+    // 0057: of the user's own devices only, as the cloud gives them; checked again here.
     ...NOT_DESCRIBED,
+    ...describedIn(r),
     usage: [],
     waiting_for: waitingFor === null ? null : cutBytes(waitingFor, REPORT_WAITING_FOR_BYTES),
     same_name: [],
@@ -536,7 +540,7 @@ function offlineSeat(line: string, seat: string): RemoteSeatStatus {
     undelivered: null,
     unconfirmed: null,
     failed_deliveries: null,
-    // Its device does not say them yet (0057).
+    // Not known without the cloud (0057).
     ...NOT_DESCRIBED,
     usage: [],
     waiting_for: null,

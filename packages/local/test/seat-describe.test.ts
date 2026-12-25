@@ -4,7 +4,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { RequestContext } from "../src/local/connections.ts";
-import { describeProblem, SESSION_HOUR_MAX, SeatDescribe } from "../src/local/describe.ts";
+import { SESSION_HOUR_MAX, SeatDescribe } from "../src/local/describe.ts";
+import { describeProblem } from "../src/protocol/description.ts";
 import { assertNotRoot, type RawConn } from "./helpers.ts";
 import { ok, world } from "./world.ts";
 

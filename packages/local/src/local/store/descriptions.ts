@@ -2,6 +2,7 @@
 // name, whatever session has it; gone when the name is unregistered, or its line removed.
 
 import type { DatabaseSync } from "node:sqlite";
+import { type Description, NOT_DESCRIBED } from "../../protocol/description.ts";
 
 export const SEAT_DESCRIPTIONS = `
   CREATE TABLE seat_descriptions (
@@ -14,23 +15,6 @@ export const SEAT_DESCRIPTIONS = `
     PRIMARY KEY (line, seat)
   ) STRICT;
 `;
-
-export type DescribedBy = "person" | "session";
-
-/** As the state object has it: null for what is not set. */
-export interface Description {
-  title: string | null;
-  title_by: DescribedBy | null;
-  about: string | null;
-  about_by: DescribedBy | null;
-}
-
-export const NOT_DESCRIBED: Description = {
-  title: null,
-  title_by: null,
-  about: null,
-  about_by: null,
-};
 
 export class Descriptions {
   private readonly db: DatabaseSync;
