@@ -13,6 +13,7 @@ import {
   extractRejectedLogRecord,
   parseCannotAnswer,
 } from "./capabilities.js";
+import { renderMessageExtras } from "./drawer-compose.js";
 import { hostIconName, iconEl } from "./icons.js";
 import { doctorGroups, lineChange, logRow, queueStale, rulesView } from "./model.js";
 import { triggerShake } from "./motion.js";
@@ -268,12 +269,21 @@ export function createOpsViewController(deps) {
     close.append(iconEl(document, "close", { size: 12 }));
     close.addEventListener("click", closeMessageInspector);
     head.append(t("strong", `${String(m["subject"] ?? "")} (${id.slice(0, 10)})`), close);
-    target.replaceChildren(
-      head,
-      t("pre", typeof m["body"] === "string" ? m["body"] : JSON.stringify(m, null, 2), {
-        multiline: true,
-      }),
-    );
+    const allLineIds = page.messages instanceof Map ? [...page.messages.keys()] : [];
+    const extras = renderMessageExtras(document, m, { allLineIds });
+    const hasBody = typeof m["body"] === "string";
+    /** @type {HTMLElement[]} */
+    const nodes = [head];
+    if (hasBody) {
+      if (String(m["body"]).trim() !== "" || extras === null) {
+        nodes.push(t("pre", m["body"], { multiline: true }));
+      }
+      if (extras !== null) nodes.push(extras);
+    } else {
+      if (extras !== null) nodes.push(extras);
+      nodes.push(t("pre", JSON.stringify(m, null, 2), { multiline: true }));
+    }
+    target.replaceChildren(...nodes);
   }
 
   /** @param {boolean} ok @param {string} msg @param {string} [detail] */

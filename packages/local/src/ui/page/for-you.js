@@ -18,6 +18,7 @@ import {
   PERMISSION_WAIT_NOTE,
   SENDING_UNAVAILABLE_MESSAGE,
 } from "./capabilities.js";
+import { normalizeAlsoTo, normalizePartsCount, renderMessageExtras } from "./drawer-compose.js";
 import { isSeat } from "./graph.js";
 import { iconEl } from "./icons.js";
 import { watchSeat } from "./same-seat.js";
@@ -41,6 +42,9 @@ export const FOR_YOU_MARK_MAX = 100;
  *   answered: boolean,
  *   dismissed: boolean,
  *   isWaitingQuestion: boolean,
+ *   parts?: unknown[],
+ *   parts_count?: number,
+ *   also_to?: string[],
  * }} ForYouItem
  *
  * @typedef {{
@@ -123,6 +127,9 @@ export function normalizePersonInboxPage(raw) {
       answered,
       dismissed,
       isWaitingQuestion: mark === "question" && !answered && !dismissed,
+      ...(Array.isArray(msg["parts"]) ? { parts: msg["parts"] } : {}),
+      ...(typeof msg["parts_count"] === "number" ? { parts_count: msg["parts_count"] } : {}),
+      ...(Array.isArray(msg["also_to"]) ? { also_to: normalizeAlsoTo(msg["also_to"]) } : {}),
     });
   }
   return { items, next };
@@ -1137,12 +1144,13 @@ export function createForYouController(deps) {
                 ? 1
                 : 0;
             const st = String(seatObj?.["state"] ?? (lineKnown ? "gone" : "unk"));
+            const pSig = `${normalizePartsCount(it)}:${it.also_to?.length ?? 0}`;
             const tr = replySentByQuestion.get(it.id);
             const outText =
               tr !== undefined
                 ? drawerCtrl.getSentOutcome(tr.messageId, tr.line, tr.seat, tr.relayed).text
                 : "";
-            return `${it.id}:${it.read ? 1 : 0}:${it.answered ? 1 : 0}:${it.dismissed ? 1 : 0}:${it.isWaitingQuestion ? 1 : 0}:${st}:${win}:${perm}:${cannot}:${outText}`;
+            return `${it.id}:${it.read ? 1 : 0}:${it.answered ? 1 : 0}:${it.dismissed ? 1 : 0}:${it.isWaitingQuestion ? 1 : 0}:${st}:${win}:${perm}:${cannot}:${pSig}:${outText}`;
           })
           .join(";"),
       )
@@ -1371,6 +1379,16 @@ export function createForYouController(deps) {
             }),
           );
         } else {
+          if (chosen.line !== page.line) {
+            box.append(
+              textElement(
+                doc,
+                "p",
+                `Quoting messages is not offered here because @${chosen.seat} is on another line (${chosen.line}); open its details on ${chosen.line} to quote messages from that line.`,
+                { className: "hint fy-cross-line-quote-note" },
+              ),
+            );
+          }
           if (newMsgSent !== null && newMsgSent.messageId !== "") {
             const out = drawerCtrl.getSentOutcome(
               newMsgSent.messageId,
@@ -1524,17 +1542,23 @@ export function createForYouController(deps) {
         expandedItems.has(item.id);
       const bodyWrap = doc.createElement("div");
       bodyWrap.className = "fy-body-wrap";
-      renderForYouMessageBody(
-        doc,
-        bodyWrap,
-        item.body,
-        {
-          line: item.line,
-          seat: item.seat,
-          openLinkConfirm: drawerCtrl.openLinkConfirm,
-        },
-        { maxChars: isExpanded ? null : 240 },
-      );
+      const extrasEl = renderMessageExtras(doc, item);
+      if (item.body.trim() !== "" || extrasEl === null) {
+        renderForYouMessageBody(
+          doc,
+          bodyWrap,
+          item.body,
+          {
+            line: item.line,
+            seat: item.seat,
+            openLinkConfirm: drawerCtrl.openLinkConfirm,
+          },
+          { maxChars: isExpanded ? null : 240 },
+        );
+      }
+      if (extrasEl !== null) {
+        bodyWrap.append(extrasEl);
+      }
       card.append(bodyWrap);
 
       // Show live delivery / non-delivery outcome if a reply was sent in this session (including

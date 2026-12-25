@@ -38,7 +38,7 @@ export const STALE_QUIET_MIN = 24 * 60;
  * @typedef {"progress" | "question" | "review" | "done"} EnvelopeKind
  * @typedef {{ id: string, ts: string, subject: string, from: { kind?: string, name?: string },
  *   origin?: string, kind?: string | null, reply_to: string | null, refs: string[], body: string,
- *   delivery?: string }} Envelope
+ *   parts?: unknown[], parts_count?: number, also_to?: string[], delivery?: string }} Envelope
  * @typedef {"needs_you" | "active" | "quiet" | "done"} ThreadStatus
  * @typedef {{ id: string, title: string, opener: string, openerKind: string,
  *   messages: Envelope[], participants: string[], assignees: string[], status: ThreadStatus,
@@ -117,11 +117,42 @@ export function effectiveKind(m) {
   return /** @type {EnvelopeKind} */ (raw);
 }
 
-/** A thread's title: the first non-empty line of its first message, without a leading `#`. @param {string} body */
-export function titleOf(body) {
-  const line = body.split("\n").find((l) => l.trim() !== "") ?? "(no text)";
-  const t = line.replace(/^#+\s*/, "").trim();
-  return t.length > 90 ? `${t.slice(0, 89)}…` : t;
+/**
+ * A thread's title: the first non-empty line of its first message, without a leading `#`; falls
+ * back to its first structured part / attachment count when `body` is empty (0059).
+ * @param {string} body
+ * @param {unknown} [parts]
+ * @param {unknown} [partsCount]
+ */
+export function titleOf(body, parts, partsCount) {
+  const firstLine = body.split("\n").find((l) => l.trim() !== "");
+  if (firstLine !== undefined) {
+    const t = firstLine.replace(/^#+\s*/, "").trim();
+    if (t !== "") return t.length > 90 ? `${t.slice(0, 89)}…` : t;
+  }
+  if (Array.isArray(parts) && parts.length > 0) {
+    const first = /** @type {Record<string, unknown> | null} */ (parts[0] ?? null);
+    if (first !== null && typeof first === "object") {
+      if (first["kind"] === "file" && typeof first["name"] === "string" && first["name"] !== "") {
+        return `File "${first["name"]}"${parts.length > 1 ? ` (+${parts.length - 1})` : ""}`;
+      }
+      if (first["kind"] === "quote") {
+        const from = /** @type {Record<string, unknown> | undefined} */ (first["from"]);
+        const who =
+          from?.["kind"] === "seat" && typeof from["name"] === "string"
+            ? `@${from["name"]}`
+            : from?.["kind"] === "source" && typeof from["name"] === "string"
+              ? `source ${from["name"]}`
+              : "earlier message";
+        return `Quote from ${who}${parts.length > 1 ? ` (+${parts.length - 1})` : ""}`;
+      }
+    }
+  }
+  if (typeof partsCount === "number" && Number.isFinite(partsCount) && partsCount > 0) {
+    const n = Math.floor(partsCount);
+    return `${n} ${n === 1 ? "quote or file" : "quotes/files"}`;
+  }
+  return "(no text)";
 }
 
 /** Whether a seat's hard state counts as abnormal / requiring attention. @param {unknown} state */
@@ -193,7 +224,7 @@ export function buildThreads(messages, states, opts = {}) {
     if (t === undefined) {
       t = {
         id: root.id,
-        title: titleOf(root.body),
+        title: titleOf(root.body, root.parts, root.parts_count),
         opener: senderName(root),
         openerKind: String(root.from?.kind ?? "seat"),
         messages: [],
@@ -3287,7 +3318,19 @@ export function filterThreads(roots, query, statusFilter = "all", allThreads) {
           th.opener,
           ...th.assignees,
           ...th.participants,
-          ...th.messages.map((m) => m.body),
+          ...th.messages.map((m) => {
+            const also = Array.isArray(m.also_to) ? m.also_to.join(" ") : "";
+            const partWords = Array.isArray(m.parts)
+              ? m.parts
+                  .map((p) => {
+                    if (p === null || typeof p !== "object") return "";
+                    const rec = /** @type {Record<string, unknown>} */ (p);
+                    return `${typeof rec["name"] === "string" ? rec["name"] : ""} ${typeof rec["text"] === "string" ? rec["text"] : ""}`;
+                  })
+                  .join(" ")
+              : "";
+            return `${m.body} ${also} ${partWords}`;
+          }),
         ].join(" "),
       )
       .join(" ")
