@@ -120,6 +120,7 @@ const EXPECTED_PAGE_SCRIPTS = [
   "inbox-sheet.js",
   "model.js",
   "motion.js",
+  "not-delivered.js",
   "notify.js",
   "ops-view.js",
   "overlay.js",

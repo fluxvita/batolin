@@ -1147,7 +1147,7 @@ flowchart LR
       - 展开一条就记成看过；答过的、人标成「不用答」的，不再算等答复。
       - 桌面通知（页面开着时）：只对新来的 `question`，默认关，只写哪个席位在问，不写正文。
     - 人在场的证明：确认、拒绝和批准都要人在场（5.11「人在场」）。在界面里用通行密钥（签名模型见 `process/decisions/` 里随实测定下的那份）；用不了通行密钥时（Linux 上没有、没登记），页面里输这台设备的口令，界面进程用确认密钥签，和命令行同一份代码。口令只经界面进程的内存，不写盘、不进运行记录。连的是公网部署时，打开云端的确认地址。
-  - **席位详情**：点看板的一行打开。只显示 batolin 自己知道的：状态对象的全部字段；`attention`；状态变化的时间线（这个席位的 `state`、`exited`、`attention` 运行记录）；收发的消息（`log.query` 按席位，点开看正文）；排队和送达（下面）。会话本身的内容经「进入」去宿主那里看，界面里不显示（§1「不做壳」）。开着的时候席位没了（注销、去掉、换了名字），写明它没了，能操作它的都收起，已经显示的对话留着；同名的席位再出现时恢复，不是同一个会话的写明。
+  - **席位详情**：点看板的一行打开。只显示 batolin 自己知道的：状态对象的全部字段；`attention`；状态变化的时间线（这个席位的 `state`、`exited`、`attention` 运行记录）；收发的消息（`log.query` 按席位，点开看正文）；排队和送达（下面）。会话本身的内容经「进入」去宿主那里看，界面里不显示（§1「不做壳」）。开着的时候席位没了（注销、去掉、换了名字），写明它没了，能操作它的都收起，已经显示的对话留着；同名的席位再出现时恢复，不是同一个会话的写明。最近 24 小时里没有送到的消息单列一块，发给它的和它发出的分开（运行记录的 `rejected`、`expired`、`not_sent`，以及 `queue.list` 里停在 `failed` 的；batolin 自己的通知不算）：时刻、对方、正文第一行（别人写的，放引号里、截短）、原因，最多 5 条，其余写明还有几条。看板上，席位的 `failed_deliveries` 不为 0 时在它的卡片上标出条数。因为名字被中枢拒绝而放掉的席位（5.0），24 小时内在它的 line 的顶部写明名字、谁占着（知道时）和换个名字的办法；开着它的详情时也写这一句。
     - 每个席位的排队和送达：先用 `queue.list` 取一次，之后收到和这个席位有关的运行记录事件（`accepted`、`handed`、`confirmed`、`failed`、`unconfirmed`、`expired`、`lost`、`state`、`exited` 等）和 `files` 事件时，重新取一次 `queue.list`，不按事件自己推算阶段（事件对不出全部变化：交出后被标为未确认、`hold` 和排队之间的来回、一轮边界上自然结束的）；短时间里的多个事件合并成一次重取（例如 300 毫秒内的，初值），另外每 30 秒（初值）也重取一次；
     - 账号和 hook，按宿主分组（同 `account ls`）；
     - `doctor` 的结果，按 `error`、`warning`、`info` 分组；
@@ -1475,7 +1475,7 @@ flowchart LR
 | `seat.rebind` | O | `seat`；可选 `create`；`session_id` 或 `pid`（宿主不列出的会话只能用 `pid`）。`instances` 为 `per_batch` 的宿主只按 `session_id` 改绑；给 `pid` 的，只有这个进程号此刻正列在宿主的会话列表里、带着会话 ID 时才接受，否则回 `bad_request`：不然改绑出来的实例既没有会话 ID、也没有进程号，谁也认不出它，它永远不会退出，在那个进程里执行的命令还会被当成操作者 | —，见下面「改绑」 | 4.2 |
 | `seat.unregister` | O；S 只能注销自己 | `seat` | `{taken_by}`：有在排队的会话接手时是 `{session_name}`，否则为 `null`；见下面「注销」 | 4.1、5.0 |
 | `queue.list` | S、U、O | `seat` | `[{message, stage, mode}]`，`stage` 是下面之一：`queued`（排着队，等推送或取）；`hold`（按此刻算出的送达方式只能留着等查询，4.6 第 4、5 项变了会回到 `queued`）；`handed`（交出去了，还没结束：给得出确认的在等确认，给不出确认的在等一轮的边界，见「收件的各步」的「结束」）；`unconfirmed`（交出去后标为未确认，可以补读）；`failed`（送入失败，不再送）。已经结束的不列出（给不出确认的宿主上，经 `inbox.take` 交出的在交出时即已结束） | 4.13 |
-| `log.query` | S、U、O | 可选 `from`、`to`、`seat`、`subject`、`limit`、`before` | `{events, next}`：运行记录事件的数组 | 4.12 |
+| `log.query` | S、U、O | 可选 `from`、`to`、`seat`、`subject`、`types`（只要这几种 `type` 的事件，1 到 32 个）、`limit`、`before` | `{events, next}`：运行记录事件的数组 | 4.12 |
 | `log.follow` | S、U、O | 可选 `seat`、`subject` | 开流：`log` 事件 `{"event":"log","stream":…,"record":{运行记录事件}}` | 4.12 |
 | `rules.check` | S、U、O | — （两份文件都查：所有规则文件和本机配置） | `{ok, problems: [{file, severity, path, line?, column?, message}]}`：`severity` 是 `error`（拒收）或 `warning`（提示），`path` 是 JSON Pointer，只有语法错误才有行和列（4.15） | 4.13 |
 | `line.use` | S、U、O | `line` | —：设定当前 line（4.13「当前 line」），之后 `local.status` 的 `current_line` 就是它（不再为 `null`）。之后不带 `line` 的 `hello` 用它，已经连着的连接不变 | 4.13 |
@@ -1550,7 +1550,7 @@ flowchart LR
   - `files`：规则文件或本机配置的采用状态变了（4.15），`reason` 是 `adopted`、`stale`、`invalid`、`conflict`、`forgotten` 之一，另带 `file`。
   - `attention`：席位的 `attention` 变了，或者为它做了一件事（4.16）。`reason` 是 `permission`、`question`、`host_error`、`quota`、`account`（进入）、`cleared`（清掉）、`recover`（推了一次恢复的文案）、`exhausted`（恢复的次数用完）、`paused`、`resumed`（这个席位所在的账号暂停、解除）之一。
   - `expired`：一条消息超过保留期还没结束，被清掉了（4.10「队列里的消息有多久」）。带 `message_id`，`reason` 是它被清掉时所处的阶段：`queued`、`hold`、`handed`、`unconfirmed`、`failed` 之一；收件席位被注销时清掉的，`reason` 是 `unregistered`。它不是送入失败：`failed` 那一种事件只记宿主拒收或送不进去。`reason` 为 `handed` 的，是交出之后一直没等到确认（宿主给得出确认的）或一轮的开始（给不出确认的），不是正常投递的结果。
-  - `registration`：联网的 line 上，连上后自动登记事先声明的席位、或者注销配置里已经删掉的事先声明席位失败了（5.10「重连之后的顺序」第 3 步）；`action` 是 `register` 或 `unregister`。`reason` 是云端回的错误码（例如 `name_taken`、`not_allowed`、`internal`）；`name_taken` 而占用者是同一个用户时带 `device`（那台设备的名字）。
+  - `registration`：联网的 line 上，席位的名字登记不上：连上后自动登记事先声明的席位、或者注销配置里已经删掉的事先声明席位失败了（5.10「重连之后的顺序」第 3 步），或者 line 联网之前就在这里的席位登记被拒、因此放掉（5.0）；`action` 是 `register` 或 `unregister`。`reason` 是云端回的错误码（例如 `name_taken`、`not_allowed`、`internal`）；`name_taken` 而占用者是同一个用户时带 `device`（那台设备的名字）。
   - `notice`：收到了云端给用户所有设备的通知（5.10，例如 `passkey.added`）。`action` 是通知的事件名；`device` 是通知里的设备名（有的话）；`reason` 是通知里的方式（例如 `device.added` 的 `method`）。
   - `subscription`：联网的 line 上，重连后提交的订阅改动被控制面拒绝了（5.10「重连之后的顺序」第 4 步）。`action` 是 `add` 或 `remove`，`subject` 是订阅写法，`reason` 是云端回的错误码；同时给席位发 `subscription_rejected` 的系统通知（4.6）。
   - `not_sent`：本机待发出里的一条消息没有发出去就被丢掉了，因为设备离开了云端（5.10「云端登记」）。带 `message_id`，`reason` 是 `left_cloud`。它不是中继拒收，中继从没见过这条消息。

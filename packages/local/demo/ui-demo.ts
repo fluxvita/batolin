@@ -205,7 +205,7 @@ const solo = line(
     }),
     seat("frontend", { host: "antigravity", account: "antigravity" }),
     seat("backend", { account: "~/.claude" }),
-    seat("tests", { host: "codex", account: "~/.codex" }),
+    seat("tests", { host: "codex", account: "~/.codex", failed_deliveries: 2 }),
     seat("docs", { account: "~/.claude", state: "stopped", instance: null, signals: {} }),
     // The line's wake-ups of the day are used up: said at its top (#702).
     seat("review", {
@@ -1089,6 +1089,8 @@ function seedFleet() {
     "打 0.2.0 release 包\n从 main 打，产物放 dist/，顺便算校验和。",
     { refs: [t1.id], ago: 37 },
   );
+  // Not delivered: to @ui, and from @orch (its details say so, #731).
+  record(l, { type: "expired", seat: "ui", message_id: b.id, reason: "expired" });
   const be = send(
     l,
     S("orch"),
@@ -1417,6 +1419,14 @@ function seedScale() {
 }
 
 seedFleet();
+// A seat the hub refused as the line was shared (#731).
+record(lineOf("solo-desk"), {
+  type: "registration",
+  seat: "helper",
+  action: "register",
+  reason: "name_taken",
+  device: "alice-desktop",
+});
 seedSolo();
 seedTeam();
 seedDefault();
@@ -1839,8 +1849,10 @@ const backend: UiBackend = {
       }
       case "log.query": {
         const limit = typeof params["limit"] === "number" ? Math.min(params["limit"], 500) : 200;
+        const types = params["types"];
         const events = l.log
           .filter((r) => matches(params, r))
+          .filter((r) => !Array.isArray(types) || types.includes(r["type"]))
           .slice(-limit)
           .reverse();
         return { events, next: null };

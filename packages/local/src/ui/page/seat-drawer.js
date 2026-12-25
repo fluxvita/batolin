@@ -99,6 +99,8 @@ function hourMinute(ms) {
  *   showReceipt: (msg: string, isError?: boolean) => void,
  *   recordHistory: (entry: { kind: "gov" | "seat" | "snooze", line: string, seat: string, summary: string }) => void,
  *   openRemoveSeatSheet?: (seat: string, line: string) => void,
+ *   whyGone?: (seat: string) => string | null,
+ *   onSubject?: () => void,
  *   draw: () => void,
  *   linkConfirmArmMs?: number,
  *   sentPollMs?: number,
@@ -1274,6 +1276,7 @@ export function createSeatDrawerController(deps) {
     stopSentPoll();
     showOverlaySurface(el("seat-drawer"), el("drawer-backdrop"));
     renderSeatDrawer();
+    deps.onSubject?.();
     void loadQueue();
     syncComposerRules(targetLine, seat);
     void checkRelayedStatuses(targetLine, seat, true);
@@ -1291,6 +1294,7 @@ export function createSeatDrawerController(deps) {
     composeStatusMsgId = null;
     page.queueSeat = null;
     page.queueLine = null;
+    deps.onSubject?.();
     hideOverlaySurface(el("seat-drawer"), el("drawer-backdrop"));
     const prev = lastFocusBeforeDrawer;
     lastFocusBeforeDrawer = null;
@@ -1943,7 +1947,8 @@ export function createSeatDrawerController(deps) {
         t("div", "This seat is gone", { className: "drawer-subhead" }),
         t(
           "p",
-          `@${visible(seat)} is no longer on line ${visible(line ?? "")}: it was removed, or has another name now.`,
+          (line === page.line ? deps.whyGone?.(seat) : null) ??
+            `@${visible(seat)} is no longer on line ${visible(line ?? "")}: it was removed, or has another name now.`,
         ),
       );
     } else if (sq !== null) {

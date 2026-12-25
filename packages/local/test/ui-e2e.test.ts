@@ -1790,6 +1790,48 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     }
   });
 
+  // Fails if app.js does not ask for a line's refused names as it is shown, or for what was not
+  // delivered as a seat's details open, or a seat's card does not show its count (#731).
+  it("what was not delivered: in the seat's details, on its card, at the top of its line", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.getElementById("line-select")?.options.length > 0',
+      );
+      const show = (line: string) =>
+        cdp.eval(`(() => {
+          const sel = document.getElementById("line-select");
+          sel.value = ${JSON.stringify(line)};
+          sel.dispatchEvent(new Event("change", { bubbles: true }));
+        })()`);
+      const refused = 'document.getElementById("refused-names")';
+      await show("solo-desk");
+      await cdp.waitFor(`!${refused}.hidden`);
+      assert.match(
+        await cdp.eval<string>(`${refused}.textContent`),
+        /^@helper is no longer a seat of this line here: your computer "alice-desktop" has that/,
+      );
+      await cdp.waitFor('document.querySelector(".t-lost title") !== null');
+      assert.equal(
+        await cdp.eval<string>('document.querySelector(".t-lost title").textContent'),
+        "2 messages could not be put into this session",
+      );
+      await show("my-fleet");
+      await cdp.waitFor(`${refused}.hidden`);
+      await cdp.waitFor("document.querySelector('#territory-graph [data-seat=\"ui\"]') !== null");
+      await cdp.clickReal('#territory-graph [data-seat="ui"]');
+      const lost = 'document.getElementById("drawer-lost")';
+      await cdp.waitFor(`!${lost}.hidden`);
+      assert.match(
+        await cdp.eval<string>(`${lost}.textContent`),
+        /To this seat.* · from @orch · "/,
+      );
+      assert.deepEqual(cdp.pageErrors, []);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
   it("Overlay (/overlay): 3 tabs (needs/active/all), bead morph, zero console errors", async () => {
     const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/overlay`);
     try {

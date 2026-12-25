@@ -3150,6 +3150,17 @@ button.skydive-pill:not(:disabled):active {
 .t-ctx-fill.is-critical {
   fill: var(--bad);
 }
+.t-lost circle {
+  fill: #d92d20;
+  stroke: #fff;
+  stroke-width: 1.5;
+}
+.t-lost-n {
+  fill: #fff;
+  font-size: 8.5px;
+  font-weight: 700;
+  text-anchor: middle;
+}
 .t-ctx-health-dot.is-warm {
   fill: var(--gold);
 }
@@ -12043,6 +12054,12 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
 }
 .top-note > .top-note {
   margin-top: 6px;
+}
+.lost-list {
+  margin: 0 0 6px;
+  padding-left: 16px;
+  font-size: 12px;
+  line-height: 1.55;
 }
 .top-note code {
   user-select: all;

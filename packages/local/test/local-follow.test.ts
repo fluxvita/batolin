@@ -113,6 +113,33 @@ describe("local.follow (4.14)", () => {
     assert.deepEqual(await f.next(), { ending_lines: [] });
   });
 
+  // Fails if a line cleared here goes on being pushed as one about to be cleared.
+  it("a line about to be cleared: cleared, and pushed as no more", async (t) => {
+    const w = await serve(t);
+    const op = await w.open();
+    ok(await op.request("line.use", { line: "default" }));
+    const now = Date.now();
+    const at = Math.floor(now / 1000);
+    w.store.lineRemovals.ending({
+      line: "proj",
+      by: "box",
+      at,
+      learned_at: now,
+      clears_at: now + 6e8,
+    });
+    const f = await follow(op);
+    const first = (await f.next()) as { ending_lines?: unknown[] } | null;
+    assert.equal(first?.ending_lines?.length, 1);
+    ok(await op.request("line.remove", { line: "proj" }));
+    let last: unknown[] | undefined;
+    while (last === undefined || last.length > 0) {
+      const next = (await f.next()) as { ending_lines?: unknown[] } | null;
+      assert.ok(next !== null, "never pushed");
+      if (next.ending_lines !== undefined) last = next.ending_lines;
+    }
+    assert.deepEqual(last, []);
+  });
+
   // Fails if several touches within MERGE_MS give more than one look, or a touch that changed
   // nothing gives an event.
   it("merged within MERGE_MS; nothing changed: nothing sent", async () => {

@@ -1914,6 +1914,18 @@ export function renderTerritoryCanvas(ctx) {
         ng.append(sub);
       }
 
+      // Messages that could not be put into its session (4.14 failed_deliveries): on the avatar.
+      const lost = Number(n.obj["failed_deliveries"] ?? 0);
+      if (!n.isBlackbox && lost > 0) {
+        const g = svgEl(doc, "g", { class: "t-lost" });
+        const say = svgEl(doc, "title", {});
+        say.textContent = `${lost} ${lost === 1 ? "message" : "messages"} could not be put into this session`;
+        const count = svgEl(doc, "text", { x: n.x + 10, y: n.y + 12.6, class: "t-lost-n" });
+        count.textContent = lost > 9 ? "9+" : String(lost);
+        g.append(say, svgEl(doc, "circle", { cx: n.x + 10, cy: n.y + 9.5, r: 7 }), count);
+        ng.append(g);
+      }
+
       // Right-Edge Port Handle (drag wire to another seat to open pre-wired conditional dispatch!)
       if (!isPerm) {
         const px = n.x + n.w;

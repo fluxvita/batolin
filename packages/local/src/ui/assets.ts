@@ -24,6 +24,7 @@ const SCRIPTS = [
   "inbox-sheet.js",
   "model.js",
   "motion.js",
+  "not-delivered.js",
   "notify.js",
   "ops-view.js",
   "overlay.js",
@@ -87,6 +88,7 @@ const SHELL = `<!doctype html>
 <main>
 <div class="top-notes">
 <div id="ending-lines" class="top-note-list" role="status" hidden></div>
+<div id="refused-names" class="top-note is-warn" role="status" hidden></div>
 <div id="wakes-note" class="top-note is-warn" role="status" hidden></div>
 </div>
 <div id="view-now" class="workspace-shell">
@@ -310,6 +312,7 @@ const SHELL = `<!doctype html>
 </section>
 <div class="drawer-sec-head"><span class="drawer-subhead">Queue and delivery</span><span id="drawer-queue-cnt" class="badge-muted mono">0</span></div>
 <ul id="drawer-queue" class="queue"></ul>
+<section id="drawer-lost" class="drawer-sec" hidden></section>
 <details class="drawer-meta-fold" open>
 <summary class="drawer-subhead">State object fields</summary>
 <dl id="drawer-detail" class="detail"></dl>
