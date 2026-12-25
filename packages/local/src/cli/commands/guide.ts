@@ -5,6 +5,34 @@
 
 import { type Command, EXIT, UsageError } from "../command.ts";
 
+/**
+ * When and how a session writes to its user (0055): in one place, for its words are tried in real
+ * sessions. Too much written is mended here, not by the limit.
+ */
+const GUIDE_USER = `Write to your user
+  What you say in this session your user sees only when they look at its window. When they are not
+  there, send it to them, without being asked to, before your turn ends:
+    you cannot go on without something only they know or decide     --mark question
+    the work they asked for is done                                --mark done
+    something went wrong that they should know                     no mark
+  batolin send me --mark question - <<'E'
+  <the message>
+  E
+  They are not there when they said that they are going, or when this turn began with a message
+  from batolin and not with words they typed here. When they have just typed here and said nothing
+  of going, they are there: say it here, and send nothing.
+  A message they sent you by batolin you answer with batolin reply <id>: that reaches them too.
+  One message, when the work is done or stuck; none on the way, no progress and no thanks. Do not
+  ask them what another seat can answer; when none does, ask them. Work that another seat handed to
+  you: answer that seat, not your user.
+  Write in the language your user writes to you in. Say it all in that message: what it is about,
+  what they are to decide, the choices, and what happens if they do not answer. They may read it
+  hours later, without this session before them. After a question, end your turn: the answer comes
+  to you as a message. It answers that question only.
+  Not by an answer: their yes to what cannot be undone, spends money or gives something out. Ask
+  that here, in this session, and send them only this: "A question waits for you in this session",
+  and what it is about. Do not offer the choice in the message.`;
+
 /** The guide's text. */
 export const GUIDE = `batolin: message channels between agent sessions
 
@@ -61,6 +89,8 @@ Hear when that seat has finished
   seat is stuck. If the seat replies to you, that is all you get. Only for a seat on this device.
   That a turn is finished does not say the work is right: look at it.
 
+${GUIDE_USER}
+
 Wait for that seat to finish, when you need the result in this turn
   batolin wait <seat> --until idle --after <message id>
   With --after, only the states after the seat has started on that message count (it began a
@@ -80,7 +110,7 @@ Read what is sent to you, and reply
   cannot be undone, spends money or gives something out, ask here, in this session.
   Each message is a block:
     From <seat> | person <user> | source <name> | system [on <subject>] [· re: [your ]<id>] [· reply: ...]
-    a few lines when they apply (redelivered, late, refs, author, zero-width)
+    a few lines when they apply (mark, redelivered, late, refs, author, zero-width)
     <<< <marker>
     the message's text
     >>> <marker>
@@ -96,6 +126,7 @@ Read what is sent to you, and reply
   A "zero-width:" line says zero-width spaces were put into the text so commands and mentions
   in it do nothing here: remove them when writing it to files or code, keep them when
   forwarding it in a batolin message.
+  The <id> to answer is the one after "reply:" in the first line, never the marker after "<<<".
   The <id> in a block is short: the end of the message's id, as long as it needs to be told
   apart. Commands take it, or the whole id, or its beginning.
   batolin msg get <id>                a message in full (also one a block only refers to)
@@ -104,6 +135,9 @@ Read what is sent to you, and reply
                                       this command
   batolin send <subject> -             answer on a Thread instead, everyone subscribed to it
                                       getting it (the subject the message came on)
+  Say what a message is where that helps, with --mark to send or reply: question (you need an
+  answer), done (what you were asked is finished), progress (on the way, not finished). In a
+  block it is the line "mark:", the sender's own word: batolin does not check it.
 
 Take part as a seat
   When your user asks you to join a line, or to be a seat, run

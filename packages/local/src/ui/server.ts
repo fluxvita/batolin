@@ -66,6 +66,9 @@ export const READ_ONLY: ReadonlySet<string> = new Set([
   "status.get",
   "queue.list",
   "msg.get",
+  "msg.sent",
+  // What seats wrote to the person (0055), over every line.
+  "person.inbox",
   "log.query",
   "rules.show",
   "rules.check",
@@ -95,6 +98,8 @@ export const CHANGES: ReadonlySet<string> = new Set([
   "seat.remove",
   // A person's message to a seat (0042): the local process holds it to that.
   "msg.publish",
+  // What the person has read of what seats wrote to them.
+  "person.mark",
 ]);
 
 /**

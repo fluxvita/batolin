@@ -38,7 +38,7 @@ function rig(answers: Record<string, unknown>) {
   return { ctx, asked, out };
 }
 
-const run = (ctx: CommandContext, id = ID, values: Record<string, boolean> = {}) =>
+const run = (ctx: CommandContext, id = ID, values: Record<string, boolean | string> = {}) =>
   reply.run(ctx, { values, positionals: [id] }) as Promise<unknown>;
 
 const refused = (code: string, re?: RegExp) => (e: unknown) =>
@@ -64,6 +64,9 @@ describe("batolin reply", () => {
     });
     await run(r.ctx, ID, { urgent: true });
     assert.equal(r.asked.at(-1)?.params["urgent"], true);
+    assert.equal(Object.hasOwn(r.asked.at(-1)?.params ?? {}, "mark"), false);
+    await run(r.ctx, ID, { mark: "done" });
+    assert.equal(r.asked.at(-1)?.params["mark"], "done");
   });
 
   // Fails if a source's or system's message may be replied to (they cannot receive), or

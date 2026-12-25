@@ -39,6 +39,7 @@ import {
   isPattern,
   LOCAL_PERSON,
   matches,
+  OWN_PERSON,
   parseSubject,
 } from "@fluxvita/batolin-protocol/subjects.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
@@ -55,6 +56,7 @@ import { resolveMessageId } from "./message-ids.ts";
 import { type NamePolicy, removingRefusal } from "./policy.ts";
 import type { SeatState } from "./states.ts";
 import type { SubChange } from "./store/cloud-lines.ts";
+import { ALL_HOUR_MAX, type OverLimit, SEAT_HOUR_MAX } from "./store/for-person.ts";
 import type { Delivery, NewDelivery, Sender, StoredSubscription } from "./store/messaging.ts";
 import { knownUndelivered, owesOutcome } from "./store/messaging.ts";
 import type { RunEvent, Store, StoredMessage } from "./store/store.ts";
@@ -194,6 +196,16 @@ export interface RelayPort {
   /** Whether the hub said on this connection that it takes envelope version 2 (0042). */
   takesPeople(): boolean;
 }
+
+/** `at` as a clock on this computer shows it, at most a day on from `now`. */
+function clockTime(at: number, now: number): string {
+  const d = new Date(at);
+  const time = d.toTimeString().slice(0, 5);
+  return d.toDateString() === new Date(now).toDateString() ? time : `${time} tomorrow`;
+}
+
+/** Rolls back a message to the seat's user that is over the limit (4.10). */
+class OverUserLimit extends Error {}
 
 /** One delivery as msg.publish reports it (4.14): an estimate at accept time. */
 export interface DeliveryReport {
@@ -385,7 +397,7 @@ export class Messages {
       frame = { ...frame, reply_to };
     }
     const {
-      subject,
+      subject: given,
       body,
       deliver,
       reply_to: replyTo,
@@ -393,7 +405,9 @@ export class Messages {
       dedup_key: dedupKey,
       author,
       urgent,
+      mark,
     } = messageFields(frame, person ? "person" : caller.kind);
+    const subject = given === OWN_PERSON ? this.ownPerson(caller) : given;
     const notify = notifyAsked(frame["notify"], { kind: caller.kind, name }, subject);
     const size = bytes(body);
 
@@ -568,6 +582,7 @@ export class Messages {
       // (an unknown parameter, ignored as 4.14 says); null on the local layer.
       sig: null,
       ...(urgent === undefined ? {} : { urgent }),
+      ...(mark === undefined ? {} : { mark }),
       ...(typeof author === "string" ? { author } : {}),
       ...(typeof dedupKey === "string" ? { dedup_key: dedupKey } : {}),
     };
@@ -672,21 +687,37 @@ export class Messages {
     // Out for the relay with it, all or nothing (5.3: kept here until the relay answers); the
     // deliveries made here recorded by (id, seat), so the relay sending it back to this device
     // does not deliver them twice (5.10).
-    const accepted = store.accept(message, deliveries, limited, () => {
-      if (relayed) {
-        store.cloudLines.outboxAdd(message.id, line, message.ts);
-        // Kept from now; moved on when the relay takes it (it may be much later).
-        const at = this.now();
-        for (const d of deliveries) store.cloudLines.markDelivered(message.id, d.seat, line, at);
-      }
-      for (const d of publisher === null ? [] : deliveries) {
-        // One that does not wake it is no answer to a seat that went to sleep for it (4.14).
-        if (d.ceiling === "now" || d.ceiling === "turn") {
-          this.finish?.replied(line, name, d.seat, message.reply_to);
+    let over: OverLimit | null = null;
+    const keep = () =>
+      store.accept(message, deliveries, limited, () => {
+        // Counted as it is kept (4.10): over the limit, all of it is rolled back.
+        if (toPerson) {
+          const asked = message.reply_to === null ? null : store.getMessage(message.reply_to);
+          over = store.forPerson.charge(message, asked, this.now());
+          if (over !== null) throw new OverUserLimit();
         }
-        if (notify) this.finish?.add(line, message.id, name, d.seat);
-      }
-    });
+        if (relayed) {
+          store.cloudLines.outboxAdd(message.id, line, message.ts);
+          // Kept from now; moved on when the relay takes it (it may be much later).
+          const at = this.now();
+          for (const d of deliveries) store.cloudLines.markDelivered(message.id, d.seat, line, at);
+        }
+        for (const d of publisher === null ? [] : deliveries) {
+          // One that does not wake it is no answer to a seat that went to sleep for it (4.14); nor is
+          // one that says it is only on the way.
+          if (mark !== "progress" && (d.ceiling === "now" || d.ceiling === "turn")) {
+            this.finish?.replied(line, name, d.seat, message.reply_to);
+          }
+          if (notify) this.finish?.add(line, message.id, name, d.seat);
+        }
+      });
+    let accepted: ReturnType<typeof keep>;
+    try {
+      accepted = keep();
+    } catch (err) {
+      if (!(err instanceof OverUserLimit) || over === null) throw err;
+      throw this.overUserLimit(message, over);
+    }
     if (!accepted.duplicate && deliveries.length > 0) {
       this.onQueued(
         line,
@@ -705,10 +736,48 @@ export class Messages {
       // 4.14 as of !233: what was handed to the relay is not listed in deliveries.
       relayed: !accepted.duplicate && relayed,
       ...(notify ? { notify: true } : {}),
+      ...(mark === undefined ? {} : { mark }),
       // The person may be at another of their computers, which it does not reach (0042).
       ...(toPerson && oldHub ? { kept_here: true } : {}),
       ...(near === null ? {} : { near_limit: near }),
     };
+  }
+
+  /**
+   * The subject a seat's `person.me` stands for (0055): its own user's. Refused when that user has a
+   * seat called `me` there, for it could be meant: never guessed. Another user's does not count, or
+   * by such a name they would keep others from writing to theirs.
+   */
+  private ownPerson(caller: Caller): string {
+    if (caller.kind !== "seat") {
+      throw bad(`${OWN_PERSON} is a session's own user: only a seat writes to it`);
+    }
+    const { line } = caller;
+    const user = this.userOn(line);
+    const own = personSubject(user);
+    const there = this.seatExists(line, "me") || this.o.relay?.named(line, "me") === true;
+    if (there && this.isUsers(line, user, "me", this.partiesOf(line))) {
+      throw bad(
+        `line ${line} has a seat called me: nothing was sent. For that seat, write to seat.me; for your user, to ${own}`,
+      );
+    }
+    return own;
+  }
+
+  /** A seat's message to its user not taken (4.10): on record, and said with when there is room. */
+  private overUserLimit(message: StoredMessage, over: OverLimit): ProtocolError {
+    const { line, subject, from } = message;
+    const next = clockTime(over.next, this.now());
+    const reason =
+      over.whose === "seat"
+        ? `a seat writes to its user ${SEAT_HOUR_MAX} times an hour at most, not counting its first answer to each message of theirs`
+        : `the seats on this computer write to their user ${ALL_HOUR_MAX} times an hour at most, all together`;
+    const ts = new Date(this.now()).toISOString();
+    this.record({ ts, type: "rejected", line, subject, from, reason });
+    return new ProtocolError(
+      "limit_reached",
+      `not sent: ${reason}. The next can go at ${next}: put what is left to say into that one`,
+    );
   }
 
   /**

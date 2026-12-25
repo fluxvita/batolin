@@ -271,10 +271,11 @@ export class CloudSync {
 
   /**
    * The cache is for this cloud and device from now on: what it held for another (cloud.json
-   * naming another cloud or device, also across restarts) is forgotten.
+   * naming another cloud or device, also across restarts) is forgotten. A LAN hub at another
+   * address is the same one: what waits for it is sent there (CloudLines.claim).
    */
-  claim(origin: string, deviceId: string): void {
-    if (this.o.lines.claim(origin, deviceId)) {
+  claim(cloud: string, deviceId: string, origin?: string): void {
+    if (this.o.lines.claim(cloud, deviceId, origin)) {
       this.newEpoch();
       this.joinings.clear();
     }

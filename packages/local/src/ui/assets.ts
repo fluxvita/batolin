@@ -15,6 +15,7 @@ const SCRIPTS = [
   "capabilities.js",
   "collab-view.js",
   "collab.js",
+  "constellation-interior.js",
   "constellation.js",
   "dom.js",
   "graph.js",
@@ -29,10 +30,12 @@ const SCRIPTS = [
   "perm-inspector.js",
   "popovers.js",
   "seat-drawer.js",
+  "seat-form.js",
   "text.js",
   "threads.js",
   "timeline-rail.js",
   "triage-dock.js",
+  "wakes.js",
 ] as const;
 
 const SHELL = `<!doctype html>
@@ -81,6 +84,7 @@ const SHELL = `<!doctype html>
 <div id="live-nudge-bar" class="live-nudge-bar" role="status" aria-live="polite" hidden></div>
 
 <main>
+<div id="wakes-note" class="wakes-note" role="status" hidden></div>
 <div id="view-now" class="workspace-shell">
 <section id="canvas-stage" class="canvas-stage" aria-label="Board canvas">
 <canvas id="canvas-ambient" class="canvas-ambient" aria-hidden="true"></canvas>
@@ -91,14 +95,14 @@ const SHELL = `<!doctype html>
 <div id="entry-presence" class="ed-presence"></div>
 <form id="entry-form" class="ed-card">
 <div class="ed-input-wrap">
-<textarea id="entry-text" rows="2" disabled placeholder="Sending messages from the web UI is not supported yet (requires person-sender protocol); enter the seat below or switch to Board."></textarea>
+<textarea id="entry-text" rows="2" disabled placeholder="Write to a seat from its details."></textarea>
 </div>
 <div id="entry-note" class="cmd-note-row"></div>
 <div class="ed-foot">
 <div class="ed-foot-left">
 <button type="button" id="entry-open-board-btn" class="btn-subtle sm"><span>Open board</span></button>
 </div>
-<button type="submit" id="entry-send-btn" class="btn-gold" disabled title="Sending from the web UI is not supported yet"><span class="btn-ic" data-icon="send"></span><span>Send unavailable</span></button>
+<button type="submit" id="entry-send-btn" class="btn-gold" disabled title="Write to a seat from its details."><span class="btn-ic" data-icon="send"></span><span>Open a seat</span></button>
 </div>
 </form>
 <div id="entry-zero-bar" class="ed-zero-bar" hidden></div>
@@ -124,6 +128,7 @@ const SHELL = `<!doctype html>
 <button type="button" id="ctrl-smart-sort" class="ctrl-btn" title="Reorder seats by urgency (S)"><span class="btn-ic" data-icon="spark"></span></button>
 <button type="button" id="ctrl-reset-pos" class="ctrl-btn" title="Reset layout positions" hidden><span class="btn-ic" data-icon="reset-pos"></span></button>
 <button type="button" id="ctrl-clear-focus" class="ctrl-btn is-accent" title="Clear highlight and filter (Esc)" hidden><span class="btn-ic" data-icon="close"></span></button>
+<button type="button" id="new-seat-btn" class="btn-subtle sm" title="New seat"><span class="btn-ic" data-icon="plus"></span><span>New seat</span></button>
 </div>
 </div>
 
@@ -214,10 +219,10 @@ const SHELL = `<!doctype html>
 <div id="thread-head" class="thread-headwrap"></div>
 <ol id="thread-body" class="timeline"></ol>
 <form id="composer" class="composer">
-<div class="composer-to"><select id="composer-to" class="sr-only-sel" tabindex="-1" aria-hidden="true"></select><button type="button" id="composer-to-btn" class="ui-picker-btn is-composer" disabled title="Sending from the web UI is not supported yet" aria-haspopup="listbox" aria-expanded="false"><span class="btn-ic" data-icon="send"></span><span id="composer-to-label">…</span><span class="ui-picker-chev" data-icon="chevron-down"></span></button><span id="composer-mode" class="composer-mode-pill">Read-only</span><label id="composer-cc-wrap" class="check-pill cc" hidden><input type="checkbox" id="composer-cc" disabled><span>CC</span></label><label class="check-pill"><input type="checkbox" id="composer-now-mode" disabled><span>now</span></label><div id="composer-risks" class="cmd-risks" hidden></div></div>
+<div class="composer-to"><select id="composer-to" class="sr-only-sel" tabindex="-1" aria-hidden="true"></select><button type="button" id="composer-to-btn" class="ui-picker-btn is-composer" disabled title="Write to a seat from its details." aria-haspopup="listbox" aria-expanded="false"><span class="btn-ic" data-icon="send"></span><span id="composer-to-label">…</span><span class="ui-picker-chev" data-icon="chevron-down"></span></button><span id="composer-mode" class="composer-mode-pill">From details</span><label id="composer-cc-wrap" class="check-pill cc" hidden><input type="checkbox" id="composer-cc" disabled><span>CC</span></label><label class="check-pill"><input type="checkbox" id="composer-now-mode" disabled><span>now</span></label><div id="composer-risks" class="cmd-risks" hidden></div></div>
 <p id="composer-guard" class="cmd-guard" hidden></p>
-<textarea id="composer-text" rows="2" disabled placeholder="Sending messages from the web UI is not supported yet (requires person-sender protocol)."></textarea>
-<div class="composer-foot"><p id="composer-note" class="hint"></p><button type="submit" id="composer-send" class="btn-gold sm" disabled title="Sending from the web UI is not supported yet"><span class="btn-ic" data-icon="send"></span><span>Send unavailable</span></button></div>
+<textarea id="composer-text" rows="2" disabled placeholder="Write to a seat from its details."></textarea>
+<div class="composer-foot"><p id="composer-note" class="hint"></p><button type="submit" id="composer-send" class="btn-gold sm" disabled hidden title="Write to a seat from its details."><span class="btn-ic" data-icon="send"></span><span>Open details</span></button></div>
 </form>
 </section>
 <aside class="context">
@@ -261,7 +266,7 @@ const SHELL = `<!doctype html>
 <button type="button" id="pal-use-line-btn" class="btn-subtle sm" title="Set selected line as the local active line (line.use)">Set active line</button>
 </div>
 <div class="pal-submit-wrap">
-<button type="submit" id="now-send" class="btn-gold" disabled title="Sending from the web UI is not supported yet"><span class="btn-ic" data-icon="send"></span><span>Send unavailable</span></button>
+<button type="submit" id="now-send" class="btn-gold" disabled title="Write to a seat from its details."><span class="btn-ic" data-icon="send"></span><span>Open seat</span></button>
 </div>
 </div>
 </form>
@@ -315,19 +320,27 @@ const SHELL = `<!doctype html>
 </div>
 <span id="drawer-tx-scope" class="badge-muted"><span class="btn-ic" data-icon="lock"></span><span>Read-only</span></span>
 </div>
+<div id="drawer-tx-broken" class="tx-notice is-warn" role="status" hidden></div>
 <div id="drawer-tx-notice" class="tx-notice" hidden></div>
 <ul id="drawer-tx-list" class="tx-list"></ul>
 </div>
 </div>
 <form id="drawer-composer" class="drawer-composer">
-<textarea id="drawer-compose-input" class="drawer-compose-input" rows="2" disabled placeholder="Sending messages from the web UI is not supported yet."></textarea>
+<div id="drawer-compose-warn" class="drawer-compose-warn" role="alert" hidden></div>
+<p id="drawer-compose-perm-note" class="drawer-compose-perm-note" hidden></p>
+<ul id="drawer-sent-list" class="drawer-sent-list" aria-label="Messages sent from this page" hidden></ul>
+<textarea id="drawer-compose-input" class="drawer-compose-input" rows="2" placeholder="Write a message to this seat…"></textarea>
+<p id="drawer-compose-now-note" class="drawer-compose-now-note" hidden></p>
 <div class="drawer-compose-foot">
 <div class="drawer-compose-left">
-<button type="button" id="drawer-compose-attach" class="btn-subtle sm drawer-compose-attach-btn" disabled><span class="btn-ic" data-icon="paperclip"></span><span>Attach</span></button>
-<label class="check-inline"><input type="checkbox" id="drawer-compose-now" disabled><span>now</span></label>
-<span id="drawer-compose-hint" class="hint">Sending messages from the web UI is not supported yet</span>
+<button type="button" id="drawer-compose-attach" class="btn-subtle sm drawer-compose-attach-btn" hidden disabled><span class="btn-ic" data-icon="paperclip"></span><span>Attach</span></button>
+<div id="drawer-compose-delivery" class="drawer-compose-delivery" role="radiogroup" aria-label="Delivery timing">
+<label class="radio-inline"><input type="radio" id="drawer-compose-turn" name="drawer-compose-deliver" value="turn" checked><span>When this turn ends</span></label>
+<label class="radio-inline"><input type="radio" id="drawer-compose-now" name="drawer-compose-deliver" value="now"><span>Now</span></label>
 </div>
-<button type="submit" id="drawer-compose-send" class="btn-gold sm" disabled><span class="btn-ic" data-icon="send"></span><span>Send unavailable</span></button>
+<span id="drawer-compose-hint" class="hint"></span>
+</div>
+<button type="submit" id="drawer-compose-send" class="btn-gold sm"><span class="btn-ic" data-icon="send"></span><span>Send</span></button>
 </div>
 </form>
 </aside>
@@ -338,6 +351,9 @@ const SHELL = `<!doctype html>
 <!-- 0048 External Link Confirmation Dialog -->
 <div id="link-confirm-backdrop" class="drawer-backdrop link-confirm-backdrop" hidden></div>
 <section id="link-confirm-sheet" class="link-confirm-sheet" role="dialog" aria-modal="true" aria-label="Open external link" hidden></section>
+<!-- 0051 Declare / Remove Seat Dialog -->
+<div id="seat-form-backdrop" class="drawer-backdrop seat-form-backdrop" hidden></div>
+<section id="seat-form-sheet" class="seat-form-sheet" role="dialog" aria-modal="true" aria-label="Declare or remove seat" hidden></section>
 <section id="overlay-shell" class="overlay-shell" aria-label="Desktop overlay" hidden></section>
 <div id="morph-layer" class="morph-layer" aria-hidden="true"></div>
 <div id="ui-menu" class="ui-menu" role="listbox" hidden></div>

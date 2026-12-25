@@ -10,14 +10,24 @@ import { call, PROBLEM_TEXT, startSession } from "./boot.js";
 import {
   handleBoardEnded,
   hasVersionChanged,
+  parseCannotAnswer,
   parseUiInfo,
-  SENDING_UNAVAILABLE_MESSAGE,
+  WRITE_FROM_DETAILS_MESSAGE,
 } from "./capabilities.js";
 import { createCollabViewController } from "./collab-view.js";
-import { isSeat, normalizeTranscript, seatBackground, seatTitle, stateClass } from "./graph.js";
+import { isSeat, seatBackground, seatTitle, stateClass } from "./graph.js";
 import { hostIconName, iconEl } from "./icons.js";
 import { createInboxSheetController } from "./inbox-sheet.js";
-import { applyStatus, latestOnly, lineRows, logParams, refresher, statusView } from "./model.js";
+import {
+  applyStatus,
+  evictRemovedSeat,
+  latestOnly,
+  lineRows,
+  logParams,
+  reconcileStatusObjects,
+  refresher,
+  statusView,
+} from "./model.js";
 import {
   hideOverlaySurface,
   playNotificationChime as playChime,
@@ -45,6 +55,7 @@ import {
 } from "./overview.js";
 import { createPopoversController } from "./popovers.js";
 import { createSeatDrawerController } from "./seat-drawer.js";
+import { createSeatFormController } from "./seat-form.js";
 import { textElement, visible } from "./text.js";
 import {
   attentionItems,
@@ -59,6 +70,7 @@ import {
   taskTreeSummary,
   threadOrder,
 } from "./threads.js";
+import { createWakesNote } from "./wakes.js";
 
 const MAX_LOG_ROWS = 500;
 const MSG_FETCH_CONCURRENCY = 4;
@@ -256,6 +268,14 @@ const page = {
   status: statusView(),
   /** @type {Record<string, unknown> | null} */
   rules: null,
+  /** @type {Map<string, Set<string>>} */
+  cannotAnswerByLine: new Map(),
+  /** @type {Map<string, { messageId: string, line: string, seat: string | null, reason: string, ts: string }>} */
+  rejectedMessages: new Map(),
+  /** @type {Map<string, { messageId: string, line: string, seat: string | null, ts: string }>} */
+  handedMessages: new Map(),
+  /** @type {string | null} */
+  sendingUnavailableReason: null,
   rulesRev: 0,
   rulesSourceHeading: "",
   rulesRawJson: "",
@@ -718,6 +738,13 @@ const popoversCtrl = createPopoversController({
   setQuietMode,
 });
 
+const wakesNote = createWakesNote({
+  ask,
+  box: el("wakes-note"),
+  line: () => page.line,
+  connected: () => page.connected,
+});
+
 const drawerCtrl = createSeatDrawerController({
   page,
   el,
@@ -735,7 +762,37 @@ const drawerCtrl = createSeatDrawerController({
     recordDecisionHistory(page.decisionHistory, entry);
     popoversCtrl.syncHistoryDot();
   },
+  openRemoveSeatSheet: (seat, line) => void seatFormCtrl.openRemoveSeatSheet(seat, line),
   draw,
+});
+
+const seatFormCtrl = createSeatFormController({
+  page,
+  ask,
+  captureFocusTarget,
+  restoreFocusTarget,
+  copyText,
+  showReceipt,
+  onLinesChanged: async () => {
+    await loadLines();
+    if (page.line !== null) void backfillLine(page.line);
+    draw();
+  },
+  onSeatCreated: async (line, seat, _run) => {
+    await loadLines();
+    if (page.line !== line) selectLine(line);
+    await backfillLine(line);
+    draw();
+    drawerCtrl.openSeatDrawer(seat, { line });
+  },
+  onSeatRemoved: (line, seat, stays = false) => {
+    if (page.queueSeat === seat && (page.queueLine ?? page.line) === line) {
+      drawerCtrl.closeDrawer();
+    }
+    evictRemovedSeat(page, line, seat, stays);
+    if (line !== page.line) void backfillLine(line);
+    draw();
+  },
 });
 
 const inboxCtrl = createInboxSheetController({
@@ -856,6 +913,8 @@ async function fetchLineSnapshot(line) {
   if (rulesRes.ok && rulesRes.result !== null && typeof rulesRes.result === "object") {
     const rObj = /** @type {{ rules?: Record<string, unknown> | null }} */ (rulesRes.result);
     snap.rules = rObj.rules ?? null;
+    const cannot = parseCannotAnswer(rulesRes.result);
+    if (cannot !== null) page.cannotAnswerByLine.set(line, cannot);
   }
   if (logRes.ok) {
     const events = logQueryEvents(logRes.result);
@@ -964,6 +1023,7 @@ function selectLine(line) {
   if (page.queueSeat !== null) drawerCtrl.closeDrawer();
 
   void opsCtrl.loadRules();
+  wakesNote.lineChanged();
   void backfillLine(line);
   followLineLog();
   draw();
@@ -998,6 +1058,7 @@ function pumpMsgFetchQueue() {
             page.messages = snap.messages;
             page.threads = snap.threads;
           }
+          if (job.line === (page.queueLine ?? page.line)) drawerCtrl.syncComposer();
           draw();
         }
       })
@@ -1018,11 +1079,13 @@ async function backfillLine(line) {
   ]);
   if (stRes.ok && Array.isArray(stRes.result)) {
     const snap = ensureLineSnap(line);
-    for (const o of stRes.result) {
-      if (o !== null && typeof o === "object" && typeof o["seat"] === "string") {
-        snap.objects.set(o["seat"], o);
-        if (line === page.line) page.status.objects.set(o["seat"], o);
-      }
+    reconcileStatusObjects(snap.objects, stRes.result);
+    snap.threads = buildThreads(snap.messages.values(), snap.objects, {
+      closedIds: page.closedThreads,
+    });
+    if (line === page.line) {
+      reconcileStatusObjects(page.status.objects, stRes.result);
+      page.threads = snap.threads;
     }
   }
   if (logRes.ok) {
@@ -1036,11 +1099,21 @@ async function backfillLine(line) {
 
 /** @param {Record<string, unknown>} record @param {string} line @param {boolean} live */
 function ingestLogRecord(record, line, live) {
+  if (live && line === page.line) wakesNote.onRecord(record);
   applyLogRecord(record, line, live, {
     currentLine: page.line,
     queueSeat: page.queueSeat,
     addLogRow: opsCtrl.addLogRow,
     queueMsgFetch,
+    onRejected: (rej) => {
+      page.rejectedMessages.set(rej.messageId, rej);
+      drawerCtrl.syncComposer();
+      draw();
+    },
+    onHanded: (handed) => {
+      page.handedMessages.set(handed.messageId, handed);
+      drawerCtrl.syncComposer();
+    },
     onLineChange: (lc) => {
       if (lc.current !== undefined) page.current = lc.current;
       void loadLines();
@@ -1107,11 +1180,7 @@ function onPush(m) {
   if (handleBoardEnded(page, m, { say, showReceipt, draw })) return;
 
   if (type === "ended" && id === page.transcriptId) {
-    page.transcriptId = null;
-    if (m["error"] !== undefined && typeof m["error"] === "object" && m["error"] !== null) {
-      page.transcriptError = /** @type {{ code: string, message?: string }} */ (m["error"]);
-      drawerCtrl.renderSeatTranscript();
-    }
+    drawerCtrl.transcriptEnded(m);
     return;
   }
 
@@ -1194,18 +1263,7 @@ function onPush(m) {
   }
 
   if (id === page.transcriptId) {
-    if (ev["event"] === "entry" && ev["entry"] && typeof ev["entry"] === "object") {
-      const parsed = normalizeTranscript([ev["entry"]]);
-      if (parsed.length > 0) {
-        page.transcriptEntries.push(...parsed);
-        if (page.transcriptEntries.length > 200) {
-          page.transcriptEntries.splice(0, page.transcriptEntries.length - 200);
-        }
-        drawerCtrl.renderSeatTranscript();
-      }
-    } else if (ev["event"] === "synced") {
-      drawerCtrl.renderSeatTranscript({ forceScrollBottom: true, replaySynced: true });
-    }
+    drawerCtrl.transcriptEvent(ev);
   }
 }
 
@@ -1229,6 +1287,7 @@ async function onState(state) {
   page.connected = state === "connected";
   if (!page.connected) {
     say(STATE_TEXT[/** @type {keyof typeof STATE_TEXT} */ (state)] ?? state, "off");
+    drawerCtrl.disconnected();
     return;
   }
   if (was) return;
@@ -1261,6 +1320,8 @@ async function onState(state) {
   say("live", "on");
   await loadLines();
   followStreams();
+  void wakesNote.refresh();
+  drawerCtrl.connected();
   void loadPrimarySeats();
   void refreshInbox().then(() => draw());
   void opsCtrl.loadAccounts();
@@ -1302,6 +1363,7 @@ function connect(delay) {
     page.logId = null;
     page.transcriptId = null;
     if (page.over) return;
+    drawerCtrl.disconnected();
     page.wsFailCount += 1;
     if (isOverlaySurface && page.wsFailCount >= 2) {
       postNativeOverlay({ type: "reconnect", reason: "ws_closed" });
@@ -1328,7 +1390,7 @@ function renderEntryDesk() {
     t("h2", `line: ${page.line ?? "—"}`),
     t("p", `${allObjs.length} seats · ${working} working`, { className: "hint" }),
   );
-  el("entry-note").replaceChildren(t("span", SENDING_UNAVAILABLE_MESSAGE, { className: "hint" }));
+  el("entry-note").replaceChildren(t("span", WRITE_FROM_DETAILS_MESSAGE, { className: "hint" }));
 
   const zeroBar = el("entry-zero-bar");
   zeroBar.hidden = allObjs.length > 0;
@@ -1416,7 +1478,7 @@ function setConstellationMode(on) {
 function renderPaletteResults() {
   const host = el("pal-results");
   const q = page.paletteQuery.trim().toLowerCase();
-  el("now-note").textContent = SENDING_UNAVAILABLE_MESSAGE;
+  el("now-note").textContent = WRITE_FROM_DETAILS_MESSAGE;
   /** @type {{ line: string, seat: string, state: string, title: string | null }[]} */
   const matches = [];
   for (const snap of collectAllLineSnapshots()) {
@@ -2026,7 +2088,7 @@ function wire() {
   el("entry-open-board-btn").addEventListener("click", () => setEntryMode(false));
   el("entry-form").addEventListener("submit", (e) => {
     e.preventDefault();
-    showReceipt(SENDING_UNAVAILABLE_MESSAGE, true);
+    showReceipt(WRITE_FROM_DETAILS_MESSAGE);
   });
 
   // Line selector menu (refresh line.list on open so newly created lines appear without reload)
@@ -2185,14 +2247,35 @@ function wire() {
       }
     });
   }
+  el("drawer-compose-input").addEventListener("input", (e) => {
+    drawerCtrl.setComposeDraft(/** @type {HTMLTextAreaElement} */ (e.target).value);
+  });
+  el("drawer-compose-input").addEventListener("keydown", (e) => {
+    const ke = /** @type {KeyboardEvent} */ (e);
+    if (isImeComposing(ke)) return;
+    if ((ke.metaKey || ke.ctrlKey) && ke.key === "Enter") {
+      ke.preventDefault();
+      void drawerCtrl.sendSeatMessage();
+    }
+  });
+  el("drawer-compose-turn").addEventListener("change", (e) => {
+    if (/** @type {HTMLInputElement} */ (e.target).checked) drawerCtrl.setComposeDeliverNow(false);
+  });
+  el("drawer-compose-now").addEventListener("change", (e) => {
+    if (/** @type {HTMLInputElement} */ (e.target).checked) drawerCtrl.setComposeDeliverNow(true);
+  });
   el("drawer-composer").addEventListener("submit", (e) => {
     e.preventDefault();
-    showReceipt(SENDING_UNAVAILABLE_MESSAGE, true);
+    void drawerCtrl.sendSeatMessage();
   });
 
-  // Decision Inbox & External Link confirmation backdrops
+  // Decision Inbox, External Link & Seat Form confirmation backdrops
   el("proposal-backdrop").addEventListener("click", () => inboxCtrl.closeProposalSheet());
   el("link-confirm-backdrop").addEventListener("click", () => drawerCtrl.closeLinkConfirm());
+  el("seat-form-backdrop").addEventListener("click", () => {
+    if (!seatFormCtrl.isSeatFormWriting()) seatFormCtrl.closeSeatFormSheet();
+  });
+  el("new-seat-btn").addEventListener("click", () => void seatFormCtrl.openNewSeatSheet());
 
   // Collab view search & disabled composer
   el("tasks-search").addEventListener("input", (e) => {
@@ -2201,7 +2284,7 @@ function wire() {
   });
   el("composer").addEventListener("submit", (e) => {
     e.preventDefault();
-    showReceipt(SENDING_UNAVAILABLE_MESSAGE, true);
+    showReceipt(WRITE_FROM_DETAILS_MESSAGE);
   });
 
   // Ops view (`#view-dev`)
@@ -2273,7 +2356,10 @@ function wire() {
       return;
     }
     if (e.key === "Escape") {
-      if (drawerCtrl.isLinkConfirmOpen()) {
+      if (seatFormCtrl.isSeatFormOpen()) {
+        e.preventDefault();
+        if (!seatFormCtrl.isSeatFormWriting()) seatFormCtrl.closeSeatFormSheet();
+      } else if (drawerCtrl.isLinkConfirmOpen()) {
         e.preventDefault();
         drawerCtrl.closeLinkConfirm();
       } else if (

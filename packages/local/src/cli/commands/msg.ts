@@ -4,6 +4,7 @@
 
 import { seenText } from "../../seen.ts";
 import { type Command, UsageError } from "../command.ts";
+import { noteRead } from "../for-you.ts";
 
 export const msgGet: Command = {
   name: "msg get",
@@ -24,6 +25,12 @@ export const msgGet: Command = {
     const terminal = (ctx.stdout as { isTTY?: boolean }).isTTY === true;
     if (ctx.json) ctx.emit(result, () => "");
     else ctx.stdout.write(terminal ? seenText(text) : text);
+    if (terminal && !ctx.json && client.caller.kind === "operator") {
+      // Its whole id and whose it is, which the text does not say.
+      const p = { message_id: id, as: "object", mark_read: false };
+      const m = await client.request("msg.get", p, { signal: ctx.signal }).catch(() => null);
+      if (m !== null) await noteRead(ctx, client, [m as Parameters<typeof noteRead>[2][number]]);
+    }
     return undefined;
   },
 };
