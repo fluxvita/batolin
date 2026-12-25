@@ -143,105 +143,92 @@ export function emitTargetRipple(fxSvg, lay, seatName, tone = "blue") {
   }, 680);
 }
 
+/** For how long two cards are marked where nothing may move. */
+const MARK_MS = 900;
+
 /**
- * Launches a luminous cometary signal pulse + glowing trajectory arc on the persistent FX layer
- * (`#canvas-fx-layer`) between two anchors (`__person__` or seat -> target seat), ending with
- * a blooming arrival ripple! Immune to WebSocket re-renders so send animations NEVER drop!
+ * Marks cards with a frame that stands still and goes again: what is shown of a message where the
+ * person's system asks for less motion.
  * @param {SVGElement | null} fxSvg
  * @param {import("./graph.js").TerritoryLayout | null} lay
- * @param {string} fromKey
- * @param {string} toKey
+ * @param {string[]} keys
  * @param {"gold" | "blue"} [tone]
  */
-export function launchSignalPulse(fxSvg, lay, fromKey, toKey, tone = "blue") {
-  if (prefersReducedMotion() || fxSvg === null || lay === null) return;
-  const a = lay.anchors.get(fromKey);
-  const b = lay.anchors.get(toKey);
-  if (a === undefined || b === undefined) return;
-  const doc = fxSvg.ownerDocument;
-  if (fxSvg.querySelector("#bat-fx-grad") === null) {
-    const defs = svgEl(doc, "defs", {});
-    const g = svgEl(doc, "linearGradient", {
-      id: "bat-fx-grad",
-      x1: "0%",
-      y1: "0%",
-      x2: "100%",
-      y2: "0%",
+export function markSeats(fxSvg, lay, keys, tone = "blue") {
+  if (fxSvg === null || lay === null) return;
+  for (const key of keys) {
+    const b = lay.anchors.get(key);
+    if (b === undefined) continue;
+    const frame = svgEl(fxSvg.ownerDocument, "rect", {
+      x: Math.round(b.x - 3),
+      y: Math.round(b.y - 3),
+      width: Math.round(b.w + 6),
+      height: Math.round(b.h + 6),
+      rx: 10,
+      class: `fx-seat-mark${tone === "gold" ? " is-gold" : ""}`,
     });
-    g.append(
-      svgEl(doc, "stop", { offset: "0%", "stop-color": "#38bdf8" }),
-      svgEl(doc, "stop", { offset: "55%", "stop-color": "#0ea5e9" }),
-      svgEl(doc, "stop", { offset: "100%", "stop-color": "#f5b82e" }),
-    );
-    defs.append(g);
-    fxSvg.prepend(defs);
+    fxSvg.append(frame);
+    setTimeout(() => frame.remove(), MARK_MS);
   }
-  const sx = a.x + a.w / 2;
-  const sy = a.y + a.h / 2;
-  const ex = b.x + b.w / 2;
-  const ey = b.y + b.h / 2;
-  const mx = (sx + ex) / 2;
-  const my = Math.min(sy, ey) - Math.max(32, Math.abs(ex - sx) * 0.14);
-  const d = `M ${Math.round(sx)} ${Math.round(sy)} Q ${Math.round(mx)} ${Math.round(my)} ${Math.round(ex)} ${Math.round(ey)}`;
-  const isGold = tone === "gold";
-  const trail = svgEl(doc, "path", {
-    d,
-    class: `fx-trail${isGold ? " is-gold" : ""}`,
-  });
-  const halo = svgEl(doc, "circle", {
-    cx: sx,
-    cy: sy,
-    r: 11,
-    class: `fx-bead-halo${isGold ? " is-gold" : ""}`,
-  });
-  const bead = svgEl(doc, "circle", {
-    cx: sx,
-    cy: sy,
-    r: 5.5,
-    class: `fx-bead${isGold ? " is-gold" : ""}`,
-  });
-  fxSvg.append(trail, halo, bead);
-  const svgPath = /** @type {SVGPathElement} */ (trail);
-  const total = typeof svgPath.getTotalLength === "function" ? svgPath.getTotalLength() : 0;
-  if (total <= 1) {
-    trail.remove();
-    halo.remove();
-    bead.remove();
-    emitTargetRipple(fxSvg, lay, toKey, tone);
-    return;
+}
+
+/** For how long a bead is on its way: short, and long enough for the eye to follow. */
+const FLIGHT_MS = 900;
+
+/**
+ * A bead that goes along a line of the board, from its beginning to its end, with a number where it
+ * stands for several; the line is brighter meanwhile. It is drawn on the persistent FX layer
+ * (`#canvas-fx-layer`, over the board and with the same measures), but goes by the line as it is on
+ * the board now, looked for anew each time: the board is drawn again, and its cards are moved, while
+ * the bead is on its way.
+ *
+ * It only lands: the ripple is emitTargetRipple's, for what is delivered (message-flight.js).
+ * @param {SVGElement | null} fxSvg
+ * @param {() => SVGPathElement | null} line the line on the board, or null when it has none
+ * @param {{ tone?: "gold" | "blue", count?: number, onLanded?: () => void }} [o] `onLanded`: called
+ *   once, also when there is nothing to go along.
+ */
+export function launchSignalPulse(fxSvg, line, o = {}) {
+  const landed = o.onLanded ?? (() => {});
+  if (fxSvg === null || line() === null) return landed();
+  const doc = fxSvg.ownerDocument;
+  const gold = o.tone === "gold";
+  const cls = gold ? " is-gold" : "";
+  const bead = svgEl(doc, "g", {});
+  bead.append(
+    svgEl(doc, "circle", { cx: 0, cy: 0, r: 11, class: `fx-bead-halo${cls}` }),
+    svgEl(doc, "circle", { cx: 0, cy: 0, r: 5.5, class: `fx-bead${cls}` }),
+  );
+  const count = o.count ?? 1;
+  if (count > 1) {
+    const n = svgEl(doc, "text", { x: 12, y: -9, class: "fx-count" });
+    n.textContent = `×${count}`;
+    bead.append(n);
   }
-  trail.setAttribute("stroke-dasharray", `${total.toFixed(1)} ${total.toFixed(1)}`);
-  trail.setAttribute("stroke-dashoffset", total.toFixed(1));
+  const carrying = ["is-carrying", ...(gold ? ["is-urgent"] : [])];
+  /** @param {number} e how far along, 0 to 1 */
+  const place = (e) => {
+    const path = line();
+    // Gone from the board (its card folded away): the bead stays where it was, for what is left.
+    if (path === null) return;
+    path.classList.add(...carrying);
+    const pt = path.getPointAtLength(path.getTotalLength() * e);
+    bead.setAttribute("transform", `translate(${pt.x.toFixed(1)} ${pt.y.toFixed(1)})`);
+  };
+  place(0);
+  fxSvg.append(bead);
   const t0 = performance.now();
-  const dur = 480;
-  let rippled = false;
   const tick = (/** @type {number} */ now) => {
-    const p = Math.min(1, (now - t0) / dur);
-    const e = 1 - (1 - p) ** 3;
-    const pt = svgPath.getPointAtLength(total * e);
-    const cx = String(Math.round(pt.x));
-    const cy = String(Math.round(pt.y));
-    bead.setAttribute("cx", cx);
-    bead.setAttribute("cy", cy);
-    halo.setAttribute("cx", cx);
-    halo.setAttribute("cy", cy);
-    trail.setAttribute("stroke-dashoffset", (total * (1 - e)).toFixed(1));
-    const fade = p > 0.78 ? Math.max(0, (1 - p) / 0.22) : 1;
-    bead.setAttribute("opacity", fade.toFixed(2));
-    halo.setAttribute("opacity", fade.toFixed(2));
-    trail.setAttribute("opacity", (p > 0.65 ? Math.max(0, (1 - p) / 0.35) : 0.88).toFixed(2));
-    if (p >= 0.88 && !rippled) {
-      rippled = true;
-      emitTargetRipple(fxSvg, lay, toKey, tone);
-    }
-    if (p < 1) {
-      requestAnimationFrame(tick);
-    } else {
-      trail.remove();
-      halo.remove();
+    const p = Math.min(1, Math.max(0, (now - t0) / FLIGHT_MS));
+    if (p === 1) {
       bead.remove();
-      if (!rippled) emitTargetRipple(fxSvg, lay, toKey, tone);
+      line()?.classList.remove(...carrying);
+      landed();
+      return;
     }
+    // Slow at both ends, so that where it comes from is seen too.
+    place(p < 0.5 ? 4 * p ** 3 : 1 - (-2 * p + 2) ** 3 / 2);
+    requestAnimationFrame(tick);
   };
   requestAnimationFrame(tick);
 }

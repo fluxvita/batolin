@@ -135,6 +135,29 @@ describe("board.follow (4.13)", () => {
     assert.equal(src.followsForYou(), 0);
   });
 
+  // Fails if a board that opens while the first asks is given nothing; or the answer, asked for
+  // before, takes the place of a value pushed meanwhile.
+  it("for_you: two boards opening at once; a value pushed before the answer", async () => {
+    for (const pushed of [false, true]) {
+      const src = source();
+      let answer: () => void = () => {};
+      src.s.forYou = () =>
+        new Promise((r) => {
+          answer = () => r({ unread: 1, questions: 1 });
+        });
+      const boards = new Boards(src.s, clock().timers);
+      const both = [1, 2].map(() => boards.open({ lines: ["a"] }, () => {}));
+      await settle();
+      if (pushed) src.setForYou({ unread: 5, questions: 0 });
+      answer();
+      const now = pushed ? { unread: 5, questions: 0 } : { unread: 1, questions: 1 };
+      for (const o of await Promise.all(both)) {
+        assert.deepEqual((o.result as Event)["for_you"], now);
+        o.board.close();
+      }
+    }
+  });
+
   // Fails if the result is not the lines followed and the inbox, a name's values within
   // BOARD_MERGE_MS are not merged into the last, synced does not send what waits first, or a gone
   // name's waiting value is sent after it.
