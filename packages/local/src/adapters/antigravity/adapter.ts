@@ -143,7 +143,7 @@ export class AntigravityAdapter {
   /** Turn batches waiting for their conversation to be idle, by its id, in order. */
   private readonly pending = new Map<string, DeliverEvent[]>();
   /** A launch resuming a conversation, waiting for it to be idle (it goes before turn batches). */
-  private readonly pendingLaunch = new Map<string, LaunchEvent>();
+  private readonly pendingLaunch = new Map<string, () => void>();
   /** The records being followed for the local process (4.14 `transcript.open`). */
   private readonly transcripts: TranscriptStreams;
   /** How batolin's own instances run their batches (from their launch), by conversation id. */
@@ -400,7 +400,11 @@ export class AntigravityAdapter {
     // Going on with a conversation: one batch at a time in it, as for turn batches. A batch
     // still ending (a stop's grace) or a turn the host runs is waited for.
     if (event.resume !== null && !this.idle(event.resume)) {
-      this.pendingLaunch.set(event.resume, event);
+      const id = event.resume;
+      // What it throws once its turn comes is this event's too.
+      await new Promise<void>((done, failed) => {
+        this.pendingLaunch.set(id, () => void this.launch(event).then(done, failed));
+      });
       return;
     }
     await this.runLaunch(event, exe);
@@ -419,20 +423,29 @@ export class AntigravityAdapter {
     else this.starting.add(controller);
     let named: string | null = null;
     let reported: Promise<unknown> = Promise.resolve();
-    const result = await this.o.runBatch({
-      ...this.withHost(info),
-      conversation: event.resume,
-      prompt: event.start.prompt === "" ? DEFAULT_START_PROMPT : event.start.prompt,
-      timeoutMs: this.o.batchTimeoutMs,
-      signal: controller.signal,
-      onInit: (id) => {
-        named = id;
-        this.starting.delete(controller);
-        this.batches.set(id, controller);
-        this.launched.set(id, info);
-        reported = this.reportStarted(event, id);
-      },
-    });
+    let result: BatchResult;
+    try {
+      result = await this.o.runBatch({
+        ...this.withHost(info),
+        conversation: event.resume,
+        prompt: event.start.prompt === "" ? DEFAULT_START_PROMPT : event.start.prompt,
+        timeoutMs: this.o.batchTimeoutMs,
+        signal: controller.signal,
+        onInit: (id) => {
+          named = id;
+          this.starting.delete(controller);
+          this.batches.set(id, controller);
+          this.launched.set(id, info);
+          reported = this.reportStarted(event, id);
+        },
+      });
+    } catch (error) {
+      // Not left as running, or the conversation could never be gone on with.
+      controller.abort();
+      this.starting.delete(controller);
+      for (const [id, c] of this.batches) if (c === controller) this.batches.delete(id);
+      throw error;
+    }
     this.starting.delete(controller);
     await reported;
     if (named === null) {
@@ -589,7 +602,7 @@ export class AntigravityAdapter {
     const launch = this.pendingLaunch.get(id);
     if (launch !== undefined) {
       this.pendingLaunch.delete(id);
-      void this.launch(launch);
+      launch();
       return;
     }
     const queue = this.pending.get(id);

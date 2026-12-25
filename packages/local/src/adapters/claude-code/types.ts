@@ -121,7 +121,8 @@ export type LaunchFailureCode =
   | "resume_copy"
   | "bad_resume"
   | "not_logged_in"
-  | "settings_unwritable";
+  | "settings_unwritable"
+  | "adapter_error";
 
 export interface InstanceRef {
   line: string;
