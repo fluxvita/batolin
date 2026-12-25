@@ -444,6 +444,7 @@ export class CloudLines {
       if (owner.origin === cloud) return false;
       if (owner.origin === origin) {
         this.db.prepare("UPDATE cloud_cache_owner SET origin = ? WHERE id = 1").run(cloud);
+        this.db.prepare("UPDATE for_person SET cloud = ? WHERE cloud = ?").run(cloud, origin);
         return false;
       }
     }

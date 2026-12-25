@@ -17,7 +17,16 @@ import { createCollabViewController } from "./collab-view.js";
 import { isSeat, seatBackground, seatTitle, stateClass } from "./graph.js";
 import { hostIconName, iconEl } from "./icons.js";
 import { createInboxSheetController } from "./inbox-sheet.js";
-import { applyStatus, latestOnly, lineRows, logParams, refresher, statusView } from "./model.js";
+import {
+  applyStatus,
+  evictRemovedSeat,
+  latestOnly,
+  lineRows,
+  logParams,
+  reconcileStatusObjects,
+  refresher,
+  statusView,
+} from "./model.js";
 import {
   hideOverlaySurface,
   playNotificationChime as playChime,
@@ -763,10 +772,13 @@ const seatFormCtrl = createSeatFormController({
     draw();
     drawerCtrl.openSeatDrawer(seat, { line });
   },
-  onSeatRemoved: (line, seat) => {
+  onSeatRemoved: (line, seat, stays = false) => {
     if (page.queueSeat === seat && (page.queueLine ?? page.line) === line) {
       drawerCtrl.closeDrawer();
     }
+    evictRemovedSeat(page, line, seat, stays);
+    if (line !== page.line) void backfillLine(line);
+    draw();
   },
 });
 
@@ -1050,11 +1062,13 @@ async function backfillLine(line) {
   ]);
   if (stRes.ok && Array.isArray(stRes.result)) {
     const snap = ensureLineSnap(line);
-    for (const o of stRes.result) {
-      if (o !== null && typeof o === "object" && typeof o["seat"] === "string") {
-        snap.objects.set(o["seat"], o);
-        if (line === page.line) page.status.objects.set(o["seat"], o);
-      }
+    reconcileStatusObjects(snap.objects, stRes.result);
+    snap.threads = buildThreads(snap.messages.values(), snap.objects, {
+      closedIds: page.closedThreads,
+    });
+    if (line === page.line) {
+      reconcileStatusObjects(page.status.objects, stRes.result);
+      page.threads = snap.threads;
     }
   }
   if (logRes.ok) {

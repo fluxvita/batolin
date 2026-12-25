@@ -4753,12 +4753,8 @@ body.has-depth-layer main {
   min-height: 0;
   max-height: none;
 }
-.timeline-dock.is-compact .tl-head {
-  border-bottom: 0;
-  padding-bottom: 7px;
-}
 .timeline-dock.is-compact #tl-body {
-  display: none !important;
+  display: none;
 }
 
 .tl-head {
@@ -4769,6 +4765,10 @@ body.has-depth-layer main {
   gap: 10px;
   padding: 7px 14px 5px;
   border-bottom: 1px solid var(--hair);
+}
+.timeline-dock.is-compact .tl-head {
+  border-bottom: 0;
+  padding-bottom: 7px;
 }
 .tl-head-left,
 .tl-head-right {

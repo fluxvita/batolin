@@ -142,9 +142,10 @@ export function isWorkingState(state) {
  */
 export function buildThreads(messages, states, opts = {}) {
   const closedIds = opts.closedIds ?? new Set();
+  const list = Array.isArray(messages) ? messages : [...messages];
   /** @type {Set<string>} */
   const referencedIds = new Set();
-  for (const m of messages) {
+  for (const m of list) {
     if (typeof m.reply_to === "string" && m.reply_to !== "") referencedIds.add(m.reply_to);
     if (Array.isArray(m.refs)) {
       for (const r of m.refs) {
@@ -154,7 +155,7 @@ export function buildThreads(messages, states, opts = {}) {
   }
   /** @type {Map<string, Envelope>} */
   const byId = new Map();
-  for (const m of messages) {
+  for (const m of list) {
     if (isRoutineSystemNotice(m) && !referencedIds.has(m.id)) continue;
     byId.set(m.id, m);
   }

@@ -3509,7 +3509,13 @@ describe("batolin ui: collab archive search & urgency smart sort", () => {
       ["ui", { seat: "ui", state: "working", instance: "1.1" }],
       ["router", { seat: "router", state: "idle", instance: "1.0" }],
     ]);
-    const workingThreads = buildThreads([blockedTask, laterNotice] as never, workingStates);
+    const workingThreads = buildThreads(
+      new Map<string, unknown>([
+        [blockedTask.id, blockedTask],
+        [laterNotice.id, laterNotice],
+      ]).values() as never,
+      workingStates,
+    );
     assert.equal(workingThreads.get("01JBLKTASK")?.status, "active");
     assert.equal(workingThreads.get("01JBLKNOTICE")?.status, "quiet");
     const workingSummary = taskTreeSummary("01JBLKTASK", workingThreads, workingStates);
