@@ -120,6 +120,8 @@ export function duration(value: unknown, name: string): number {
 export function onLine(
   client: Pick<Client, "caller"> & { lineChoice?: LineChoice },
   text: string,
+  /** The line's name and what it is for (line-words.ts), where they are said. */
+  words: string | null = null,
 ): string {
   const c = client.caller;
   if (!("line" in c)) return text;
@@ -128,7 +130,8 @@ export function onLine(
       ? " (that of the seats in the host process this runs in: which session this is cannot be told)"
       : "";
   const unknown = unknownSession(client);
-  return `line ${c.line}${why}\n${unknown === null ? "" : `${unknown}\n`}${text}`;
+  const its = words === null ? "" : `, its owner's words: ${words}`;
+  return `line ${c.line}${why}${its}\n${unknown === null ? "" : `${unknown}\n`}${text}`;
 }
 
 /**

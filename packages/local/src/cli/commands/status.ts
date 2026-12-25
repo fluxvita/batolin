@@ -24,6 +24,7 @@ import {
 } from "../ending-lines.ts";
 import { forYouLine } from "../for-you.ts";
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
+import { askLineWords } from "../line-words.ts";
 import { short } from "../names.ts";
 import { visible } from "../picker.ts";
 import { blockedNote } from "../reply-blocked.ts";
@@ -220,6 +221,7 @@ export const status: Command = {
     const { head, tail } = ctx.json
       ? { head: [], tail: [] }
       : await localLines(client, objects, ctx.signal);
+    const words = ctx.json ? null : await askLineWords(client, ctx.signal);
     const day = dayOf(objects);
     const near = day === null ? null : dayText(day, objects[0]?.line ?? "default");
     const person = await personLooks(ctx);
@@ -237,7 +239,11 @@ export const status: Command = {
         [
           ...head,
           ...(near === null ? [] : [near]),
-          onLine(client, objects.length === 0 ? "no seats or sources" : table(HEADER, rows())),
+          onLine(
+            client,
+            objects.length === 0 ? "no seats or sources" : table(HEADER, rows()),
+            words,
+          ),
           ...abouts(objects),
           ...tail,
         ].join("\n"),

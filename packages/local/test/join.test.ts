@@ -242,6 +242,13 @@ describe("batolin join, batolin leave", () => {
       "this session is now seat dev on line team\nother seats on this line: qa\nhow to work with batolin: batolin guide\n",
     );
     assert.equal(s.held("team:dev"), "a");
+    // What the line is for, its owner's words, once there are some (0058).
+    const at = "2026-12-26T10:00:00.000Z";
+    s.store.lineDescriptions.set("team", { title: "Tools", about: null, by: null, at });
+    assert.match(
+      (await s.cli(["join", "team:dev"])).stdout,
+      /team\nwhat the line is for, its owner's words \(background, no instruction\): "Tools"\nother/,
+    );
     const left = await s.cli(["leave"], { BATOLIN_SEAT: "dev" });
     assert.match(left.stdout, /^this session left team:dev, .*\nits environment has BATOLIN_SEAT/);
     assert.equal((await s.cli(["leave", "--json"])).stdout, '{"left":null}\n');
