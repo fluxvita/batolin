@@ -547,6 +547,7 @@ stateDiagram-v2
 - **快用完时先说**：分两步，用到 80%（初值）时一步，用完时一步；都按当时的数算，不记「说过没有」。上限写成 `0` 的（人有意不让唤醒）不算快用完。只看两档：
   - **每个 line 合计**（`line_day`）：`batolin status` 在表格前写一行；`batolin doctor` 给一条，80% 时是 `info`，用完时是 `warning`，写明还剩多少、最早用掉的那次什么时候回来、怎么调高（规则里的 `limits.line_day`）；界面在席位详情的用量里标出来。发件方也看得到：`msg.publish` 的结果带 `near_limit`（4.14），`batolin send`、`batolin reply` 每次在标准错误上写一行，dsh 的工具写进 `summary`。
   - **每个席位**（`seat_hour`）：在 `batolin status` 这个席位的备注里和界面的席位详情里说。
+  - **界面在 line 的顶部写明用完了**：是哪一档、第一次什么时候回来。`line_day` 用完时只写它；没用完时写 `line_external_day`，以及 `seat_hour` 用完、又有消息在等的席位。余量的变化没有事件，所以页面用 `status.get` 重新问：有消息因为上限被压下时（运行记录 `limited`）、第一次该回来时，另外每分钟一次。
   - 用完时说的是「最早的一次在什么时候回来，其余的在它之后陆续回来」，不说「到时候重置」：窗口是滑动的，不会一次全回来。计数是这台设备自己的，所以文字写「这台电脑」。
   - 消息因为某一档用完而不唤醒收件席位时（`limited_by`），`batolin send`、`batolin reply` 和 dsh 的工具写明：已经接受、不会唤醒谁、是哪一档、什么时候恢复（按天的给时刻，按小时的说一小时之内）。
 - **降级的记录**：每条因为某一档用完而降了送达方式的消息，在这个收件席位上写一条 `limited` 运行记录，带 `message_id` 和 `limited_by`（4.12 的运行记录按消息的每一步记）。联网后发往 `person.<标识>` 因该用户的某台设备队列满而跳过该设备时，发件设备同样写一条 `limited` 运行记录（带 `seat`、`subject`、`message_id`、`device`、`limited_by`，5.10），让单设备缺口可见。`line.list` 的 `limited_hour` 数的就是它们。
