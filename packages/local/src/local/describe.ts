@@ -5,35 +5,13 @@
 
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
+import { type DescribedBy, type Description, describeProblem } from "../protocol/description.ts";
 import type { RequestContext, RequestHandler } from "./connections.ts";
-import type { DescribedBy, Description } from "./store/descriptions.ts";
 import type { Store } from "./store/store.ts";
 
-export const TITLE_MAX = { chars: 64, bytes: 256 };
-export const ABOUT_MAX = { chars: 500, bytes: 2048 };
 /** How often a session changes its seat's in an hour (initial value, a guardrail). */
 export const SESSION_HOUR_MAX = 10;
 const HOUR_MS = 3600_000;
-
-// Control and invisible characters, but for the joiners and the two selectors that emoji and
-// Persian are written with (5.1).
-const UNSEEN =
-  /[[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\p{Default_Ignorable_Code_Point}]--[\u200C\u200D\uFE0E\uFE0F]]/v;
-
-// What shows nothing when there is nothing else: those too, and the empty Braille pattern.
-const BLANK = /^[\p{White_Space}\p{Default_Ignorable_Code_Point}\u2800]*$/u;
-
-/** Why `v` cannot be a seat's (or a line's) `what`, or null when it can. */
-export function describeProblem(what: "title" | "about", v: string): string | null {
-  const max = what === "title" ? TITLE_MAX : ABOUT_MAX;
-  if (BLANK.test(v)) return `${what} is empty: null takes it away`;
-  if ([...v].length > max.chars || Buffer.byteLength(v) > max.bytes) {
-    return `${what} is at most ${max.chars} characters and ${max.bytes} bytes`;
-  }
-  return UNSEEN.test(v)
-    ? `${what} is one line, without control characters and characters that cannot be seen`
-    : null;
-}
 
 export interface SeatDescribeOptions {
   store: Store;
