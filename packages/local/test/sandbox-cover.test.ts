@@ -56,6 +56,8 @@ describe("whether a sandbox could write batolin's own", () => {
       const why = p.covers(p.at(cwd)) ?? "";
       assert.ok(why.includes(what), `${cwd}: ${why}`);
       assert.match(why, /^give it another working directory/, "the remedy first");
+      // Nobody is told to do without the sandbox.
+      assert.match(why, /, or a read-only mode if it changes no files: from /);
     }
     mkdirSync(p.at("home/.batolin-notes"));
     for (const cwd of ["home/work", "home/.batolin-notes"]) assert.equal(p.covers(p.at(cwd)), null);
