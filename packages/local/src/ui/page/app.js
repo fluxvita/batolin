@@ -1957,6 +1957,7 @@ function renderAll() {
             el("tl-body"),
             el("tl-toggle-size"),
             page.timelineSize,
+            document.getElementById("tl-toggle-tall"),
           );
         }
         draw();
@@ -2202,6 +2203,7 @@ function wire() {
       el("tl-body"),
       el("tl-toggle-size"),
       page.timelineSize,
+      document.getElementById("tl-toggle-tall"),
     );
     window.setTimeout(() => {
       ambient?.redraw();
@@ -2214,7 +2216,12 @@ function wire() {
     el("tl-body"),
     el("tl-toggle-size"),
     page.timelineSize,
+    document.getElementById("tl-toggle-tall"),
   );
+  el("tl-toggle-tall").addEventListener("click", (e) => {
+    e.stopPropagation();
+    applyTimelineSize(nextTimelineSize(page.timelineSize, "tall"));
+  });
   el("tl-toggle-size").addEventListener("click", (e) => {
     e.stopPropagation();
     applyTimelineSize(nextTimelineSize(page.timelineSize, "toggle"));

@@ -17,32 +17,37 @@ import {
  * Computes the next timeline dock size state (`"normal" | "compact" | "expanded"`).
  * - `"toggle"`: single-click on `#tl-toggle-size` collapses to a single header bar (`"compact"`)
  *   from `"normal"` or `"expanded"`, and restores `"normal"` from `"compact"`.
- * - `"dblclick"`: double-click on `.tl-head` toggles tall `"expanded"` view vs `"normal"`.
+ * - `"tall"`: visible `"Taller"` / `"Normal height"` button toggles `"expanded"` vs `"normal"`.
+ * - `"dblclick"`: double-click on `.tl-head` shortcut toggles `"expanded"` vs `"normal"`.
  * - `"filter"`: clicking a filter button while collapsed opens `"normal"` so matching rows show.
  * @typedef {"normal" | "compact" | "expanded"} TimelineSize
  * @param {TimelineSize} current
- * @param {"toggle" | "dblclick" | "filter"} action
+ * @param {"toggle" | "tall" | "dblclick" | "filter"} action
  * @returns {TimelineSize}
  */
 export function nextTimelineSize(current, action) {
   if (action === "toggle") return current === "compact" ? "normal" : "compact";
-  if (action === "dblclick") return current === "expanded" ? "normal" : "expanded";
+  if (action === "tall" || action === "dblclick") {
+    return current === "expanded" ? "normal" : "expanded";
+  }
   return current === "compact" ? "normal" : current;
 }
 
 /**
- * Synchronizes `#timeline-dock`, `#tl-body`, and `#tl-toggle-size` DOM attributes & chevron icon
- * with the active `TimelineSize`.
+ * Synchronizes `#timeline-dock`, `#tl-body`, `#tl-toggle-size`, and optional `#tl-toggle-tall`
+ * DOM attributes & labels with the active `TimelineSize`.
  * @param {Document} doc
  * @param {HTMLElement} dockEl
  * @param {HTMLElement} bodyEl
  * @param {HTMLElement} toggleBtn
  * @param {TimelineSize} size
+ * @param {HTMLElement | null} [tallBtn]
  */
-export function syncTimelineDockSize(doc, dockEl, bodyEl, toggleBtn, size) {
+export function syncTimelineDockSize(doc, dockEl, bodyEl, toggleBtn, size, tallBtn = null) {
   const isCompact = size === "compact";
+  const isExpanded = size === "expanded";
   dockEl.classList.toggle("is-compact", isCompact);
-  dockEl.classList.toggle("is-expanded", size === "expanded");
+  dockEl.classList.toggle("is-expanded", isExpanded);
   bodyEl.hidden = isCompact;
   const label = isCompact ? "Expand timeline" : "Collapse timeline";
   toggleBtn.title = label;
@@ -55,6 +60,18 @@ export function syncTimelineDockSize(doc, dockEl, bodyEl, toggleBtn, size) {
     null;
   if (icSlot !== null && icSlot !== undefined) {
     icSlot.replaceChildren(iconEl(doc, isCompact ? "chevron-up" : "chevron-down", { size: 13 }));
+  }
+  if (tallBtn !== null && tallBtn !== undefined) {
+    const tallLabel = isExpanded ? "Normal height" : "Taller";
+    tallBtn.title = isExpanded ? "Restore normal timeline height" : "Switch to taller timeline";
+    tallBtn.setAttribute("aria-pressed", String(isExpanded));
+    const textSlot =
+      (typeof tallBtn.querySelector === "function" ? tallBtn.querySelector("span") : null) ??
+      tallBtn.firstElementChild ??
+      tallBtn.children?.[0] ??
+      null;
+    if (textSlot !== null && textSlot !== undefined) textSlot.textContent = tallLabel;
+    else tallBtn.textContent = tallLabel;
   }
 }
 

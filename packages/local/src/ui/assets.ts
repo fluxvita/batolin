@@ -201,6 +201,7 @@ const SHELL = `<!doctype html>
 </div>
 <div class="tl-head-right">
 <span id="tl-hint" class="tl-hint"></span>
+<button type="button" id="tl-toggle-tall" class="btn-subtle sm" title="Switch to taller timeline" aria-pressed="false"><span>Taller</span></button>
 <button type="button" id="tl-toggle-size" class="ic-btn sm" title="Collapse timeline" aria-label="Collapse timeline" aria-expanded="true"><span class="btn-ic" data-icon="chevron-down"></span></button>
 </div>
 </div>

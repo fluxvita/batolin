@@ -236,7 +236,7 @@ export function buildThreads(messages, states, opts = {}) {
   const seatsWithMessageNeeds = new Set();
   const byUpdated = [...threads.values()].sort((a, b) => cmpStr(a.updated, b.updated));
   for (const t of byUpdated) {
-    if (t.explicitDone) continue;
+    if (t.explicitDone || isSystemNoticeThread(t)) continue;
     for (const seat of t.assignees) latestOpenBySeat.set(seat, t.id);
     if (messageNeedsReason(t) !== null) {
       const last = t.messages[t.messages.length - 1];
@@ -290,6 +290,9 @@ function messageNeedsReason(t) {
 function classifyThread(t, states, threads, latestOpenBySeat, seatsWithMessageNeeds) {
   // 1. Explicit done (valid kind=done or manual close) wins unconditionally.
   if (t.explicitDone) return { status: "done", reason: null, source: null };
+  // System notices keep @<seat> attribution for display in Threads, never take seat status away
+  // from real tasks.
+  if (isSystemNoticeThread(t)) return { status: "quiet", reason: null, source: null };
 
   // 2. Latest message explicitly asks/requests review, or is an unlabeled direct message to person
   //    (explicit `kind=progress` updates to person are informational, NEVER a hard blocker).

@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { RemoteAccount } from "../src/cloud/account-link.ts";
 import type { AccountStatus } from "../src/local/admin.ts";
+import { notice } from "../src/local/format.ts";
 import type { SeatSignals } from "../src/local/signals.ts";
 import {
   classifyInteriorTier,
@@ -3421,5 +3422,97 @@ describe("batolin ui: collab archive search & urgency smart sort", () => {
     assert.equal(isSystemNoticeThread(taskThread), false);
     const summary = taskTreeSummary("01JTASK1", threads, states);
     assert.equal(summary?.events[0]?.seat, "ui");
+
+    // Drift guard: verify actual notice() templates produced by the local process in format.ts
+    for (const raw of [
+      notice({ kind: "claimed", seat: "ui", line: "batolin" }),
+      notice({ kind: "claimed", seat: "ui", line: "batolin", again: true, ownEndpoint: true }),
+      notice({ kind: "seat_state", seat: "ui", state: "working" }),
+    ]) {
+      assert.equal(
+        isRoutineSystemNotice({
+          id: "01JREALFMT",
+          ts: "2026-12-25T09:16:00Z",
+          subject: raw.subject,
+          from: { kind: "system" },
+          origin: "system",
+          reply_to: null,
+          refs: [],
+          body: raw.body,
+        } as never),
+        true,
+        `expected format.ts notice (${raw.subject}) to be recognized as routine: ${raw.body}`,
+      );
+    }
+    const rejectedFmt = notice({
+      kind: "message_rejected",
+      seat: "ui",
+      id: "01JF0000000000000000000000",
+      reason: "not_allowed",
+    });
+    assert.equal(
+      isRoutineSystemNotice({
+        id: "01JREALREJ",
+        ts: "2026-12-25T09:16:01Z",
+        subject: rejectedFmt.subject,
+        from: { kind: "system" },
+        origin: "system",
+        reply_to: null,
+        refs: [],
+        body: rejectedFmt.body,
+      } as never),
+      false,
+    );
+
+    // Regression: a newer $sys.notice.<seat> must NEVER steal blocked (`needs_you`) or `working`
+    // (`active`) status from the seat's real open task thread.
+    const blockedTask = {
+      id: "01JBLKTASK",
+      ts: "2026-12-25T09:20:00Z",
+      subject: "seat.ui",
+      from: { kind: "seat", name: "router" },
+      reply_to: null,
+      refs: [],
+      body: "Run browser test",
+    };
+    const laterNotice = {
+      id: "01JBLKNOTICE",
+      ts: "2026-12-25T09:21:00Z",
+      subject: "$sys.notice.ui",
+      from: { kind: "system" },
+      origin: "system",
+      reply_to: null,
+      refs: [],
+      body: rejectedFmt.body,
+    };
+    const blockedStates = new Map<string, Record<string, unknown>>([
+      [
+        "ui",
+        {
+          seat: "ui",
+          state: "blocked",
+          instance: "1.1",
+          attention: { kind: "permission", since: "2026-12-25T09:20:30Z" },
+        },
+      ],
+      ["router", { seat: "router", state: "idle", instance: "1.0" }],
+    ]);
+    const blockedThreads = buildThreads([blockedTask, laterNotice] as never, blockedStates);
+    assert.equal(blockedThreads.get("01JBLKTASK")?.status, "needs_you");
+    assert.equal(blockedThreads.get("01JBLKNOTICE")?.status, "quiet");
+    assert.deepEqual(blockedThreads.get("01JBLKNOTICE")?.assignees, ["ui"]);
+    const blockedSummary = taskTreeSummary("01JBLKTASK", blockedThreads, blockedStates);
+    assert.equal(blockedSummary?.root.status, "needs_you");
+    assert.deepEqual(blockedSummary?.blockedSeats, ["ui"]);
+
+    const workingStates = new Map<string, Record<string, unknown>>([
+      ["ui", { seat: "ui", state: "working", instance: "1.1" }],
+      ["router", { seat: "router", state: "idle", instance: "1.0" }],
+    ]);
+    const workingThreads = buildThreads([blockedTask, laterNotice] as never, workingStates);
+    assert.equal(workingThreads.get("01JBLKTASK")?.status, "active");
+    assert.equal(workingThreads.get("01JBLKNOTICE")?.status, "quiet");
+    const workingSummary = taskTreeSummary("01JBLKTASK", workingThreads, workingStates);
+    assert.equal(workingSummary?.root.status, "active");
   });
 });
