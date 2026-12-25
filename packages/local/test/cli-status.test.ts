@@ -212,6 +212,8 @@ describe("batolin seat show", () => {
       lines.map((l) => l.split(":")[0]),
       [
         "seat",
+        "name",
+        "about",
         "line",
         "state",
         "instance",
@@ -231,9 +233,9 @@ describe("batolin seat show", () => {
       ],
     );
     assert.equal(lines[0], "seat: bot");
-    assert.match(lines[2] ?? "", /^state: idle \(since \S+\)$/);
+    assert.match(lines[4] ?? "", /^state: idle \(since \S+\)$/);
     assert.match(
-      lines[7] ?? "",
+      lines[9] ?? "",
       /^capabilities: push none; take now, turn, passive; no confirmation$/,
     );
     assert.equal(lines.at(-2), "open: -");
