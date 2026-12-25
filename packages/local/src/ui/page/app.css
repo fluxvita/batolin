@@ -2239,7 +2239,7 @@ body.has-depth-layer main {
 .skydive-pill {
   position: absolute;
   left: 50%;
-  bottom: 44px;
+  bottom: 48px;
   transform: translateX(-50%);
   z-index: 12;
   display: inline-flex;
@@ -2292,7 +2292,7 @@ body.has-depth-layer main {
 .canvas-left-dock {
   position: absolute;
   left: 14px;
-  bottom: 44px;
+  bottom: 48px;
   z-index: 14;
   display: inline-flex;
   align-items: flex-end;
@@ -2365,7 +2365,7 @@ body.has-depth-layer main {
 .canvas-minimap {
   position: absolute;
   right: 14px;
-  bottom: 84px;
+  bottom: 88px;
   z-index: 12;
   width: 158px;
   height: 94px;
@@ -2400,7 +2400,7 @@ body.has-depth-layer main {
 .zoom-hud {
   position: absolute;
   right: 14px;
-  bottom: 44px;
+  bottom: 48px;
   z-index: 12;
   display: inline-flex;
   align-items: center;
@@ -4195,6 +4195,24 @@ body.has-depth-layer main {
 }
 .canvas-stage.has-attn-lane .skydive-pill {
   left: calc(50% + var(--attn-lane-w, 252px) / 2);
+}
+.canvas-stage:has(> #account-rail[hidden]) .canvas-left-dock,
+.canvas-stage:has(> #account-rail[hidden]) .skydive-pill,
+.canvas-stage:has(> #account-rail[hidden]) .zoom-hud {
+  bottom: 14px;
+}
+.canvas-stage:has(> #account-rail[hidden]) .canvas-minimap {
+  bottom: 54px;
+}
+@media (max-width: 980px) {
+  .canvas-stage.has-attn-lane .skydive-pill .sk-kbd {
+    display: none;
+  }
+  .canvas-stage.has-attn-lane .skydive-pill .sk-label {
+    max-width: 124px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
 }
 .t-ghost-slot {
   cursor: pointer;

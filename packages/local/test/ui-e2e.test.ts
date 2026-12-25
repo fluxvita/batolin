@@ -1201,6 +1201,88 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.click("#lens-perm-btn");
       await cdp.waitFor('!document.getElementById("perm-inspector").hidden');
       await cdp.click("#lens-flow-btn");
+
+      // Verify Box Select mode (.is-select-mode), full-containment marquee selection, count badge, Esc clear, and dock non-overlap
+      await cdp.click("#tool-select-btn");
+      const marqueeCheck = await cdp.eval<{
+        selectModeClass: boolean;
+        dockClearOfRail: boolean;
+        dockClearOfSkydive: boolean;
+        selectedCountText: string;
+        hasGroupBox: boolean;
+        clearedAfterEsc: boolean;
+      }>(`(() => {
+        const vp = document.getElementById("territory-viewport");
+        const selectModeClass = vp.classList.contains("is-select-mode");
+        const dockR = document.getElementById("canvas-left-dock").getBoundingClientRect();
+        const railEl = document.getElementById("account-rail");
+        const railR = railEl.getBoundingClientRect();
+        const skyR = document.getElementById("skydive-pill").getBoundingClientRect();
+        const overlaps = (a, b) =>
+          a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0 &&
+          a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+        const dockClearOfRail = railEl.hidden || !overlaps(dockR, railR);
+        const dockClearOfSkydive = !overlaps(dockR, skyR);
+
+        const boxes = Array.from(document.querySelectorAll("#territory-graph .t-node:not(.is-hub)"))
+          .map((g) => ({
+            seat: g.getAttribute("data-seat"),
+            rect: (g.querySelector(".t-node-box") || g).getBoundingClientRect(),
+          }))
+          .filter((x) => x.seat && x.rect.width > 20 && x.rect.height > 20)
+          .sort((a, b) => a.rect.left - b.rect.left || a.rect.top - b.rect.top);
+        const target = boxes[0];
+        const neighbor = boxes.find((b) => b.seat !== target.seat && b.rect.left > target.rect.right - 4);
+        const x1 = Math.floor(target.rect.left - 3);
+        const y1 = Math.floor(target.rect.top - 3);
+        const x2 = Math.ceil(neighbor ? Math.min(neighbor.rect.left + 14, neighbor.rect.right - 20) : target.rect.right + 3);
+        const y2 = Math.ceil(target.rect.bottom + 3);
+        vp.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 41, button: 0, clientX: x1, clientY: y1 }));
+        vp.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 41, button: 0, clientX: x2, clientY: y2 }));
+        vp.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 41, button: 0, clientX: x2, clientY: y2 }));
+        return new Promise((resolve) => requestAnimationFrame(() => {
+          const badge = document.getElementById("sel-count-badge");
+          const selectedCountText = badge.hidden ? "" : badge.textContent;
+          const hasGroupBox = document.querySelector("#territory-graph .t-sel-group-box") !== null;
+          window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+          requestAnimationFrame(() => {
+            const clearedAfterEsc =
+              badge.hidden && document.querySelector("#territory-graph .t-sel-group-box") === null;
+            resolve({
+              selectModeClass,
+              dockClearOfRail,
+              dockClearOfSkydive,
+              selectedCountText,
+              hasGroupBox,
+              clearedAfterEsc,
+            });
+          });
+        }));
+      })()`);
+      assert.equal(
+        marqueeCheck.selectModeClass,
+        true,
+        "Box Select tool must apply .is-select-mode",
+      );
+      assert.equal(
+        marqueeCheck.dockClearOfRail,
+        true,
+        "canvas-left-dock must not overlap account-rail",
+      );
+      assert.equal(
+        marqueeCheck.dockClearOfSkydive,
+        true,
+        "canvas-left-dock must not overlap skydive-pill",
+      );
+      assert.match(marqueeCheck.selectedCountText, /^\d+ selected ×$/);
+      assert.equal(
+        marqueeCheck.hasGroupBox,
+        true,
+        "marquee selection must render .t-sel-group-box",
+      );
+      assert.equal(marqueeCheck.clearedAfterEsc, true, "Escape must clear board multi-selection");
+      await cdp.click("#tool-pan-btn");
+
       await cdp.click("#overview-toggle-btn");
       await cdp.waitFor('!document.getElementById("constellation-view").hidden');
       const cosmosCheck = await cdp.eval<{

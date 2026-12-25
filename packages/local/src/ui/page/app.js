@@ -7,6 +7,7 @@
 //   - Pure DOM rendering, sessionStorage-only preferences, zero demo bypasses, zero non-spec ops.
 
 import { call, PROBLEM_TEXT, startSession } from "./boot.js";
+import { collectMarqueeContainedKeys } from "./canvas-camera.js";
 import {
   handleBoardEnded,
   hasVersionChanged,
@@ -1007,6 +1008,7 @@ function selectLine(line) {
   page.backfillDone = false;
   page.lineActivatedAt = Date.now();
   page.selectedNodes.clear();
+  syncSelectionBadge();
   page.highlightedThread = null;
   page.highlightAccount = null;
   page.selectedThread = null;
@@ -1881,6 +1883,7 @@ function renderAll() {
         onToggleNodeSelect: (key) => {
           if (page.selectedNodes.has(key)) page.selectedNodes.delete(key);
           else page.selectedNodes.add(key);
+          syncSelectionBadge();
           draw();
         },
         onPortConnect: (_fromSeat, toSeat) => {
@@ -2044,11 +2047,24 @@ function setCanvasLens(lens) {
   draw();
 }
 
+function syncSelectionBadge() {
+  const badge = document.getElementById("sel-count-badge");
+  if (badge === null) return;
+  const count = page.selectedNodes.size;
+  badge.hidden = count === 0;
+  badge.textContent = count > 0 ? `${count} selected ×` : "";
+}
+
 /** @param {"pan" | "select"} tool */
 function setCanvasTool(tool) {
   page.canvasTool = tool;
   el("tool-pan-btn").classList.toggle("is-on", tool === "pan");
   el("tool-select-btn").classList.toggle("is-on", tool === "select");
+  if (panZoom !== null) {
+    panZoom.syncToolMode();
+  } else {
+    el("territory-viewport").classList.toggle("is-select-mode", tool === "select");
+  }
   requestAnimationFrame(() => updateSegmentedSlider("tool-slider", `#tool-${tool}-btn`, ""));
 }
 
@@ -2211,6 +2227,12 @@ function wire() {
   });
   el("tool-pan-btn").addEventListener("click", () => setCanvasTool("pan"));
   el("tool-select-btn").addEventListener("click", () => setCanvasTool("select"));
+  el("sel-count-badge").addEventListener("click", () => {
+    if (page.selectedNodes.size === 0) return;
+    page.selectedNodes.clear();
+    syncSelectionBadge();
+    draw();
+  });
   el("zoom-out-btn").addEventListener("click", () => panZoom?.zoomBy(0.84));
   el("zoom-in-btn").addEventListener("click", () => panZoom?.zoomBy(1.18));
   el("zoom-pct-btn").addEventListener("click", () => panZoom?.resetView());
@@ -2375,6 +2397,11 @@ function wire() {
       } else if (page.queueSeat !== null) {
         e.preventDefault();
         drawerCtrl.closeDrawer();
+      } else if (page.selectedNodes.size > 0) {
+        e.preventDefault();
+        page.selectedNodes.clear();
+        syncSelectionBadge();
+        draw();
       } else {
         popoversCtrl.closeAllTopPopovers();
       }
@@ -2418,23 +2445,17 @@ function wire() {
         },
         onMarqueeSelect: (rect, additive) => {
           const next = additive ? new Set(page.selectedNodes) : new Set();
-          for (const node of el("territory-graph").querySelectorAll("[data-seat]")) {
-            const seat = node.getAttribute("data-seat");
-            if (!seat) continue;
-            const r = node.getBoundingClientRect();
-            const overlaps =
-              r.right >= rect.left &&
-              r.left <= rect.right &&
-              r.bottom >= rect.top &&
-              r.top <= rect.bottom;
-            if (overlaps) next.add(seat);
+          for (const key of collectMarqueeContainedKeys(el("territory-graph"), rect)) {
+            next.add(key);
           }
           page.selectedNodes = next;
+          syncSelectionBadge();
           draw();
         },
         onClearSelection: () => {
           if (page.selectedNodes.size > 0) {
             page.selectedNodes.clear();
+            syncSelectionBadge();
             draw();
           }
         },

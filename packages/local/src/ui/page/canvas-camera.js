@@ -172,6 +172,41 @@ export function initAmbientCanvas(canvas) {
 }
 
 /**
+ * Collects board item keys whose card/shape bounding boxes fall inside a marquee selection rect
+ * (within `tolerance` px), avoiding accidental selection when a drag merely grazes an outer halo.
+ *
+ * @param {ParentNode} graphHost
+ * @param {{ left: number, top: number, right: number, bottom: number }} rect
+ * @param {number} [tolerance]
+ * @returns {string[]}
+ */
+export function collectMarqueeContainedKeys(graphHost, rect, tolerance = 6) {
+  /** @type {string[]} */
+  const matched = [];
+  const seen = new Set();
+  for (const item of graphHost.querySelectorAll(
+    "[data-drag-key], .t-ghost-slot[data-ghost-seat]",
+  )) {
+    const key = item.getAttribute("data-drag-key") ?? item.getAttribute("data-ghost-seat");
+    if (!key || seen.has(key)) continue;
+    const boxEl =
+      item.querySelector(".t-node-box, .t-ghost-box, .t-pool-box, .t-src-shape") ?? item;
+    const b = boxEl.getBoundingClientRect();
+    if (b.width <= 0 || b.height <= 0) continue;
+    const contained =
+      b.left >= rect.left - tolerance &&
+      b.right <= rect.right + tolerance &&
+      b.top >= rect.top - tolerance &&
+      b.bottom <= rect.bottom + tolerance;
+    if (contained) {
+      seen.add(key);
+      matched.push(key);
+    }
+  }
+  return matched;
+}
+
+/**
  * Infinite spatial camera controller supporting pan, zoom, Space-hold pan, Shift/Select marquee,
  * MiniMap teleport, and semantic zoom-out into Multi-Line Orbital Cosmos.
  *
@@ -321,10 +356,13 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
       viewportEl.classList.remove("is-select-mode");
     }
   });
+  const syncToolMode = () => {
+    viewportEl.classList.toggle("is-select-mode", !spaceHeld && opts.getToolMode() === "select");
+  };
   const resetSpacePan = () => {
     if (!spaceHeld) return;
     spaceHeld = false;
-    viewportEl.classList.toggle("is-select-mode", opts.getToolMode() === "select");
+    syncToolMode();
   };
   window.addEventListener("keyup", (e) => {
     if (e.code !== "Space") return;
@@ -506,11 +544,13 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
     }
   });
 
+  syncToolMode();
   apply();
 
   return {
     getCamera: () => ({ tx, ty, scale }),
     getScale: () => scale,
+    syncToolMode,
     /** @param {number} factor @param {boolean} [animate] */
     zoomBy: (factor, animate = true) => {
       const next = scale * factor;
