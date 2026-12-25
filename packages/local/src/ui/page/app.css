@@ -13716,10 +13716,23 @@ html[data-batolin-surface="overlay"] .undo-toast {
   .top ~ .live-nudge-bar {
     top: 94px;
   }
+  .top ~ .toast-receipt {
+    top: 98px;
+  }
+  .top ~ .history-popover {
+    max-height: min(520px, calc(100vh - 124px));
+  }
+}
+@media (max-width: 560px) {
+  /* Not connected: its word is longer, and the first thing to know. */
+  .conn:not(.on) {
+    order: -1;
+  }
 }
 @media (max-width: 500px) {
-  /* Its dot says it; the word stays for a screen reader. */
-  .conn {
+  /* While it is connected its dot says it, the word stays for a screen reader; not connected, the
+     word is there for everybody: that is when it is looked at. */
+  .conn.on {
     gap: 0;
     font-size: 0;
   }

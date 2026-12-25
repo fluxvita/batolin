@@ -2191,6 +2191,20 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
           const head = Math.max(...[...document.querySelectorAll("header.top > *")].map((e) => e.getBoundingClientRect().bottom));
           const under = document.querySelector(".canvas-controls").getBoundingClientRect().top;
           if (under < head) out.push("the board's controls under the head");
+          // What comes over the page at a place of its own, below the head.
+          for (const id of ["now-receipt", "history-popover", "notify-popover", "bg-popover", "live-nudge-bar"]) {
+            const e = document.getElementById(id);
+            const was = e.hidden;
+            e.hidden = false;
+            // Where it comes to rest: some of them drop in from above.
+            if (parseFloat(getComputedStyle(e).top) < head) out.push(id + " over the head");
+            e.hidden = was;
+          }
+          const was = [status.className, status.textContent];
+          [status.className, status.textContent] = ["conn off", "reconnecting"];
+          check(status, "status, not connected,");
+          if (parseFloat(getComputedStyle(status).fontSize) === 0) out.push("no word for not connected");
+          [status.className, status.textContent] = was;
           return out;
         })()`);
         assert.deepEqual(bad, [], `at ${width} px`);
