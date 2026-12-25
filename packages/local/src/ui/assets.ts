@@ -320,14 +320,20 @@ const SHELL = `<!doctype html>
 </div>
 </div>
 <form id="drawer-composer" class="drawer-composer">
-<textarea id="drawer-compose-input" class="drawer-compose-input" rows="2" disabled placeholder="Sending messages from the web UI is not supported yet."></textarea>
+<div id="drawer-compose-warn" class="drawer-compose-warn" role="alert" hidden></div>
+<ul id="drawer-sent-list" class="drawer-sent-list" aria-label="Messages sent from this page" hidden></ul>
+<textarea id="drawer-compose-input" class="drawer-compose-input" rows="2" placeholder="Write a message to this seat…"></textarea>
+<p id="drawer-compose-now-note" class="drawer-compose-now-note" hidden></p>
 <div class="drawer-compose-foot">
 <div class="drawer-compose-left">
-<button type="button" id="drawer-compose-attach" class="btn-subtle sm drawer-compose-attach-btn" disabled><span class="btn-ic" data-icon="paperclip"></span><span>Attach</span></button>
-<label class="check-inline"><input type="checkbox" id="drawer-compose-now" disabled><span>now</span></label>
-<span id="drawer-compose-hint" class="hint">Sending messages from the web UI is not supported yet</span>
+<button type="button" id="drawer-compose-attach" class="btn-subtle sm drawer-compose-attach-btn" hidden disabled><span class="btn-ic" data-icon="paperclip"></span><span>Attach</span></button>
+<div id="drawer-compose-delivery" class="drawer-compose-delivery" role="radiogroup" aria-label="Delivery timing">
+<label class="radio-inline"><input type="radio" id="drawer-compose-turn" name="drawer-compose-deliver" value="turn" checked><span>When this turn ends</span></label>
+<label class="radio-inline"><input type="radio" id="drawer-compose-now" name="drawer-compose-deliver" value="now"><span>Now</span></label>
 </div>
-<button type="submit" id="drawer-compose-send" class="btn-gold sm" disabled><span class="btn-ic" data-icon="send"></span><span>Send unavailable</span></button>
+<span id="drawer-compose-hint" class="hint"></span>
+</div>
+<button type="submit" id="drawer-compose-send" class="btn-gold sm"><span class="btn-ic" data-icon="send"></span><span>Send</span></button>
 </div>
 </form>
 </aside>

@@ -2,9 +2,122 @@
 // Capabilities are determined strictly from `ui.info` (`api`, `version`, `presence`) and real
 // request error codes — never from `local.status` fields or version-string heuristics.
 
-/** Honest message shown wherever sending a message to a seat is not supported by the 0034 API. */
+/** Honest message shown wherever sending a message to a seat is not supported by the local process. */
 export const SENDING_UNAVAILABLE_MESSAGE =
-  "Sending messages from the web UI is not supported yet (requires person-sender protocol). Click Enter to continue in the host terminal.";
+  "Sending messages from this page is not available on this local process yet. Click Enter to continue in the host terminal.";
+
+/** Shown whenever the user selects "Now" delivery in the seat composer (spec §4.13, decision 0042). */
+export const DELIVER_NOW_NOTE =
+  "The session sees the message only when the command it is running is done. To stop a running command, enter the session and interrupt it.";
+
+/** Shown when `rules.show.cannot_answer` lists the selected seat (spec §4.13, decision 0042). */
+export const CANNOT_ANSWER_WARNING =
+  "This seat cannot reply to you under the current rules. You can still send; to allow replies, add person.* to its publish.allow in version 4 rules.";
+
+/** Shown when opening another user's seat on a shared line (spec §6.2). */
+export const FOREIGN_SEAT_COMPOSE_NOTE =
+  "Cross-user boundary (§6.2): you can only send messages to your own seats.";
+
+/**
+ * Extracts `cannot_answer` seat names strictly from a `rules.show` response.
+ * Never parses rules client-side.
+ * @param {unknown} raw
+ * @returns {Set<string> | null}
+ */
+export function parseCannotAnswer(raw) {
+  if (raw === null || raw === undefined || typeof raw !== "object") return null;
+  const arr = /** @type {Record<string, unknown>} */ (raw)["cannot_answer"];
+  if (!Array.isArray(arr)) return null;
+  return new Set(arr.filter((x) => typeof x === "string" && x !== ""));
+}
+
+/**
+ * Builds the `msg.publish` request params for a person message to a seat (spec §4.14, decision 0042).
+ * "When this turn ends" sends `deliver: "turn"`; "Now" sends `deliver: "now"` with `urgent: true`.
+ * @param {{ seat: string, body: string, deliverNow: boolean }} input
+ * @returns {{ subject: string, body: string, deliver: "turn" | "now", urgent?: true }}
+ */
+export function buildPersonPublishParams(input) {
+  const subject = `seat.${input.seat}`;
+  if (input.deliverNow) {
+    return { subject, body: input.body, deliver: "now", urgent: true };
+  }
+  return { subject, body: input.body, deliver: "turn" };
+}
+
+/**
+ * Returns true when an error from `msg.publish` indicates the connected UI or local process
+ * does not support sending from the page yet (spec §4.13).
+ * @param {{ code?: unknown, message?: unknown } | null | undefined} error
+ * @returns {boolean}
+ */
+export function isSendingUnavailableError(error) {
+  const code = typeof error?.code === "string" ? error.code : "";
+  if (code === "not_listed") return true;
+  if (code === "not_allowed" && typeof error?.message === "string") {
+    return /cannot publish/i.test(error.message);
+  }
+  return false;
+}
+
+/**
+ * Formats a `msg.publish` failure for display without exposing cryptic raw codes when avoidable.
+ * @param {{ code?: unknown, message?: unknown } | null | undefined} error
+ * @returns {string}
+ */
+export function formatPersonPublishError(error) {
+  if (isSendingUnavailableError(error)) return SENDING_UNAVAILABLE_MESSAGE;
+  const code = typeof error?.code === "string" ? error.code : "";
+  const message = typeof error?.message === "string" ? error.message.trim() : "";
+  switch (code) {
+    case "offline":
+      return message || "This shared line is offline right now. Try again once connected.";
+    case "queue_full":
+      return "This seat's message queue is full right now. Try again after it processes queued messages.";
+    case "limit_reached":
+      return message || "Rate or naming limit reached for this seat. Try again later.";
+    case "body_too_large":
+      return "This message is too large to send. Shorten it and try again.";
+    case "unknown_name":
+      return "This seat is no longer registered on this line.";
+    case "not_allowed":
+      return message || "This message was refused by the line's rules or ownership boundary.";
+    default:
+      return message || `Could not send message (${code || "unknown error"}).`;
+  }
+}
+
+/**
+ * Extracts a `rejected` run-log record carrying a `message_id` (`log.query` / `log.follow`).
+ * @param {Record<string, unknown> | null | undefined} record
+ * @returns {{ messageId: string, line: string, seat: string | null, reason: string, ts: string } | null}
+ */
+export function extractRejectedLogRecord(record) {
+  if (record === null || record === undefined || record["type"] !== "rejected") return null;
+  const messageId = record["message_id"];
+  if (typeof messageId !== "string" || messageId === "") return null;
+  const line = typeof record["line"] === "string" ? record["line"] : "";
+  const seat = typeof record["seat"] === "string" && record["seat"] !== "" ? record["seat"] : null;
+  const reason =
+    typeof record["reason"] === "string" && record["reason"].trim() !== ""
+      ? record["reason"].trim()
+      : "refused";
+  const ts = typeof record["ts"] === "string" ? record["ts"] : "";
+  return { messageId, line, seat, reason, ts };
+}
+
+/**
+ * Formats a `rejected` log reason into concise plain English for the affected message.
+ * @param {string} reason
+ * @returns {string}
+ */
+export function formatRejectedReason(reason) {
+  const clean = reason.trim();
+  if (/unsupported_target/i.test(clean)) {
+    return "The remote device's batolin does not accept messages from a person yet; upgrade it there.";
+  }
+  return clean || "Refused by the hub or receiving device.";
+}
 
 /**
  * @typedef {{

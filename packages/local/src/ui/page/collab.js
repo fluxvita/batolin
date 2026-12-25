@@ -10,6 +10,7 @@
 // - Keyed DOM updates via `dom.js` to preserve scroll/focus/disclosures.
 
 import { createCritterPeekSvg, getSeatAvatar } from "./avatars.js";
+import { formatRejectedReason } from "./capabilities.js";
 import { keyedList } from "./dom.js";
 import { clip, isSeat, seatQuestion, seatTitle, stateClass, topology } from "./graph.js";
 import { iconEl } from "./icons.js";
@@ -626,6 +627,14 @@ function message(m, v) {
       className: "msg-body",
     }),
   );
+  const rej = v.rejectedMessages?.get(m.id) ?? null;
+  if (rej !== null) {
+    bubble.append(
+      t("p", `Not delivered: ${formatRejectedReason(rej.reason)}`, {
+        className: "msg-rejected",
+      }),
+    );
+  }
   li.append(avatar(from, kindOf(v, from), fromLabel, seatAvOpts(v, from, 26, true)), bubble);
   return li;
 }

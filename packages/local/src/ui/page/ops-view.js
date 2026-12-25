@@ -7,7 +7,7 @@
 //   - Doctor (`doctor` grouped by `error` / `warning` / `info`)
 // Pure DOM nodes only; 100% CSP safe.
 
-import { accountEnvPayload } from "./capabilities.js";
+import { accountEnvPayload, extractRejectedLogRecord, parseCannotAnswer } from "./capabilities.js";
 import { hostIconName, iconEl } from "./icons.js";
 import { doctorGroups, lineChange, logRow, queueStale, rulesView } from "./model.js";
 import { triggerShake } from "./motion.js";
@@ -42,12 +42,15 @@ function t(tag, text, o) {
  *   queueSeat: string | null,
  *   addLogRow: (record: Record<string, unknown>) => void,
  *   queueMsgFetch: (id: string, line: string) => void,
+ *   onRejected?: (rej: { messageId: string, line: string, seat: string | null, reason: string, ts: string }) => void,
  *   onLineChange: (lc: { refetch: boolean, current?: string }) => void,
  *   refreshQueue: () => void,
  * }} ctx
  */
 export function applyLogRecord(record, line, live, ctx) {
   if (line === ctx.currentLine) ctx.addLogRow(record);
+  const rej = extractRejectedLogRecord(record);
+  if (rej !== null) ctx.onRejected?.({ ...rej, line: rej.line || line });
   const msgId = typeof record["message_id"] === "string" ? record["message_id"] : null;
   if (msgId !== null) ctx.queueMsgFetch(msgId, line);
   if (!live) return;
@@ -972,6 +975,10 @@ export function createOpsViewController(deps) {
     }
     const shown = /** @type {{ rules: Record<string, unknown> | null }} */ (r.result);
     page.rules = shown.rules;
+    const cannot = parseCannotAnswer(r.result);
+    if (cannot !== null && page.cannotAnswerByLine instanceof Map) {
+      page.cannotAnswerByLine.set(line, cannot);
+    }
     page.rulesRev++;
     const v = rulesView(/** @type {never} */ (r.result));
     lastShownLine = line;

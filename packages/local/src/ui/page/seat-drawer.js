@@ -3,10 +3,24 @@
 //   - When `seat.enter` returns `{ opened: false, command }`, copies and surfaces `command.shell`.
 //   - Supports `seat.start`, `seat.stop`, `seat.clear` with `{ seat }` only.
 //   - Follows `seat.transcript.follow` for local seats and displays `queue.list` + state object fields.
-//   - Composer is clearly disabled until person-sender support ships.
+//   - Enables the seat composer for the user's own seats (decision 0042, spec §4.13/§4.14):
+//     defaults to "When this turn ends" (`deliver: "turn"`), offers "Now" (`deliver: "now"`,
+//     `urgent: true`) with an explicit caveat, surfaces `rules.show.cannot_answer`, reflects
+//     `log.follow` `rejected` entries in-place, and falls back gracefully if sending is unavailable.
 // Pure DOM nodes only; 100% CSP safe.
 
-import { parseSeatEnterResult, SENDING_UNAVAILABLE_MESSAGE } from "./capabilities.js";
+import {
+  buildPersonPublishParams,
+  CANNOT_ANSWER_WARNING,
+  DELIVER_NOW_NOTE,
+  FOREIGN_SEAT_COMPOSE_NOTE,
+  formatPersonPublishError,
+  formatRejectedReason,
+  isSendingUnavailableError,
+  parseCannotAnswer,
+  parseSeatEnterResult,
+  SENDING_UNAVAILABLE_MESSAGE,
+} from "./capabilities.js";
 import {
   context,
   contextHealth,
@@ -84,6 +98,253 @@ export function createSeatDrawerController(deps) {
   let linkConfirmArmTimer = null;
   /** @type {((ev: KeyboardEvent) => void) | null} */
   let linkConfirmKeyHandler = null;
+  let composeDraft = "";
+  let composeDeliverNow = false;
+  let composeSending = false;
+  /** @type {{ kind: "ok" | "error", text: string } | null} */
+  let composeStatus = null;
+  let composeRulesSeq = 0;
+  /** @type {Map<string, { id: string, line: string, seat: string, body: string, ts: string, deliver: "turn" | "now", urgent: boolean, relayed: boolean }[]>} */
+  const sentBySeat = new Map();
+
+  /** @param {string | null} line @param {string} seat */
+  function seatKey(line, seat) {
+    return `${line ?? ""}\0${seat}`;
+  }
+
+  /** @param {string | null} line @param {string} seat */
+  function isCannotAnswerSeat(line, seat) {
+    if (line === null || line === "") return false;
+    const set = page.cannotAnswerByLine?.get(line);
+    return set instanceof Set && set.has(seat);
+  }
+
+  /** @param {string | null} line @param {string} seat */
+  function syncComposerRules(line, seat) {
+    if (!page.connected || line === null || line === "" || seat === "") return;
+    const mySeq = ++composeRulesSeq;
+    void deps.ask("rules.show", { line }, line).then((r) => {
+      if (mySeq !== composeRulesSeq) return;
+      if (!r.ok) return;
+      const cannot = parseCannotAnswer(r.result);
+      if (cannot !== null && page.cannotAnswerByLine instanceof Map) {
+        page.cannotAnswerByLine.set(line, cannot);
+      }
+      if (page.queueSeat === seat && drawerLine() === line) {
+        syncComposer();
+      }
+    });
+  }
+
+  /** Updates only the composer & sent-status rows without clobbering focus or typed draft. */
+  function syncComposer() {
+    const seat = page.queueSeat;
+    if (seat === null) return;
+    const line = drawerLine();
+    const o = drawerObject(line, seat);
+    const isForeign = typeof o?.["user"] === "string" && o["user"] !== "" && o["user"] !== page.me;
+    const unavailable =
+      page.sendingUnavailableReason !== null && page.sendingUnavailableReason !== undefined
+        ? String(page.sendingUnavailableReason)
+        : page.capabilities?.supportsApiV1 === false
+          ? SENDING_UNAVAILABLE_MESSAGE
+          : null;
+    const disabled = isForeign || unavailable !== null;
+
+    const inp = /** @type {HTMLTextAreaElement} */ (el("drawer-compose-input"));
+    const sendBtn = /** @type {HTMLButtonElement} */ (el("drawer-compose-send"));
+    const attachBtn = /** @type {HTMLButtonElement} */ (el("drawer-compose-attach"));
+    const nowRadio = /** @type {HTMLInputElement} */ (el("drawer-compose-now"));
+    const turnRadio = /** @type {HTMLInputElement | null} */ (
+      document.getElementById("drawer-compose-turn")
+    );
+    const warnEl = document.getElementById("drawer-compose-warn");
+    const nowNoteEl = document.getElementById("drawer-compose-now-note");
+    const sentListEl = document.getElementById("drawer-sent-list");
+    const hintEl = el("drawer-compose-hint");
+
+    attachBtn.disabled = true;
+    attachBtn.hidden = true;
+
+    inp.disabled = disabled || composeSending;
+    if (inp.value !== composeDraft) inp.value = composeDraft;
+    inp.placeholder = isForeign
+      ? FOREIGN_SEAT_COMPOSE_NOTE
+      : unavailable !== null
+        ? unavailable
+        : `Message @${seat}…`;
+
+    const effectiveNow = !disabled && composeDeliverNow;
+    nowRadio.disabled = disabled || composeSending;
+    nowRadio.checked = effectiveNow;
+    if (turnRadio !== null) {
+      turnRadio.disabled = disabled || composeSending;
+      turnRadio.checked = !effectiveNow;
+    }
+
+    const canSend = !disabled && !composeSending && composeDraft.trim() !== "";
+    sendBtn.disabled = !canSend;
+    const sendLabel = sendBtn.querySelector("span:last-child");
+    const nextBtnText =
+      unavailable !== null ? "Send unavailable" : composeSending ? "Sending…" : "Send";
+    if (sendLabel !== null) sendLabel.textContent = nextBtnText;
+    else sendBtn.textContent = nextBtnText;
+
+    if (nowNoteEl !== null) {
+      nowNoteEl.hidden = !effectiveNow;
+      nowNoteEl.textContent = effectiveNow ? DELIVER_NOW_NOTE : "";
+    }
+
+    if (warnEl !== null) {
+      if (!disabled && isCannotAnswerSeat(line, seat)) {
+        warnEl.hidden = false;
+        warnEl.textContent = CANNOT_ANSWER_WARNING;
+      } else {
+        warnEl.hidden = true;
+        warnEl.textContent = "";
+      }
+    }
+
+    if (isForeign) {
+      hintEl.textContent = FOREIGN_SEAT_COMPOSE_NOTE;
+    } else if (unavailable !== null) {
+      hintEl.textContent = unavailable;
+    } else if (composeStatus !== null) {
+      hintEl.textContent = visible(composeStatus.text);
+    } else {
+      hintEl.textContent = "";
+    }
+
+    if (sentListEl !== null) {
+      const sent = sentBySeat.get(seatKey(line, seat)) ?? [];
+      if (sent.length === 0) {
+        sentListEl.hidden = true;
+        sentListEl.replaceChildren();
+      } else {
+        sentListEl.hidden = false;
+        sentListEl.replaceChildren(
+          ...sent.slice(-4).map((item) => {
+            const rej = page.rejectedMessages?.get(item.id) ?? null;
+            const li = document.createElement("li");
+            li.className = `drawer-sent-row${rej !== null ? " is-rejected" : ""}`;
+            li.setAttribute("data-msg-id", item.id);
+            const snippet = item.body.replace(/\s+/g, " ").trim();
+            const clipped = snippet.length > 72 ? `${snippet.slice(0, 71)}…` : snippet;
+            const metaText =
+              rej !== null
+                ? `Not delivered: ${formatRejectedReason(rej.reason)}`
+                : item.relayed
+                  ? item.deliver === "now"
+                    ? "Now · sent to hub"
+                    : "Sent to hub"
+                  : item.deliver === "now"
+                    ? "Now · queued"
+                    : "Queued";
+            li.append(
+              t("span", clipped, { className: "drawer-sent-body" }),
+              t("span", metaText, { className: "drawer-sent-meta" }),
+            );
+            return li;
+          }),
+        );
+      }
+    }
+  }
+
+  /** @param {string} value */
+  function setComposeDraft(value) {
+    composeDraft = value;
+    if (composeStatus?.kind === "error") composeStatus = null;
+    syncComposer();
+  }
+
+  /** @param {boolean} isNow */
+  function setComposeDeliverNow(isNow) {
+    composeDeliverNow = Boolean(isNow);
+    syncComposer();
+  }
+
+  /** Sends the current drawer draft as the person (decision 0042, spec §4.14). */
+  async function sendSeatMessage() {
+    const seat = page.queueSeat;
+    const line = drawerLine();
+    if (seat === null || line === null || line === "" || composeSending) return false;
+    const o = drawerObject(line, seat);
+    const isForeign = typeof o?.["user"] === "string" && o["user"] !== "" && o["user"] !== page.me;
+    if (isForeign) {
+      composeStatus = { kind: "error", text: FOREIGN_SEAT_COMPOSE_NOTE };
+      syncComposer();
+      return false;
+    }
+    if (
+      (page.sendingUnavailableReason !== null && page.sendingUnavailableReason !== undefined) ||
+      page.capabilities?.supportsApiV1 === false
+    ) {
+      const msg = String(page.sendingUnavailableReason ?? SENDING_UNAVAILABLE_MESSAGE);
+      composeStatus = { kind: "error", text: msg };
+      deps.showReceipt(msg, true);
+      syncComposer();
+      return false;
+    }
+    const body = composeDraft;
+    if (body.trim() === "") return false;
+    const deliverNow = composeDeliverNow;
+    const params = buildPersonPublishParams({ seat, body, deliverNow });
+    composeSending = true;
+    composeStatus = null;
+    syncComposer();
+    try {
+      const r = await deps.ask("msg.publish", params, line);
+      if (!r.ok) {
+        if (isSendingUnavailableError(r.error)) {
+          page.sendingUnavailableReason = SENDING_UNAVAILABLE_MESSAGE;
+        }
+        const errText = formatPersonPublishError(r.error);
+        composeStatus = { kind: "error", text: errText };
+        deps.showReceipt(errText, true);
+        return false;
+      }
+      const res = /** @type {{ id?: unknown, relayed?: unknown }} */ (r.result ?? {});
+      const msgId = typeof res.id === "string" ? res.id : "";
+      const relayed = res.relayed === true;
+      if (msgId !== "") {
+        const key = seatKey(line, seat);
+        const list = sentBySeat.get(key) ?? [];
+        list.push({
+          id: msgId,
+          line,
+          seat,
+          body,
+          ts: new Date().toISOString(),
+          deliver: deliverNow ? "now" : "turn",
+          urgent: deliverNow,
+          relayed,
+        });
+        sentBySeat.set(key, list.slice(-20));
+      }
+      composeDraft = "";
+      composeDeliverNow = false;
+      composeStatus = {
+        kind: "ok",
+        text: relayed
+          ? "Sent to hub; waiting for delivery."
+          : deliverNow
+            ? "Queued for delivery now."
+            : "Queued for when this turn ends.",
+      };
+      deps.showReceipt(
+        relayed
+          ? `Sent to @${seat} via hub`
+          : deliverNow
+            ? `Sent to @${seat} (now)`
+            : `Sent to @${seat}`,
+      );
+      return true;
+    } finally {
+      composeSending = false;
+      syncComposer();
+    }
+  }
 
   /**
    * Opens the in-page external link confirmation dialog (spec §4.13 "链接", decision 0048).
@@ -429,12 +690,17 @@ export function createSeatDrawerController(deps) {
       el("triage-dock").removeAttribute("data-sig");
     }
     const targetLine = opts.line && opts.line !== "" ? opts.line : page.line;
+    const sameSeat = page.queueLine === targetLine && page.queueSeat === seat;
     page.queueLine = targetLine;
     page.queueSeat = seat;
     page.drawerTab = opts.tab ?? "overview";
+    composeDeliverNow = false;
+    composeStatus = null;
+    if (!sameSeat) composeDraft = "";
     showOverlaySurface(el("seat-drawer"), el("drawer-backdrop"));
     renderSeatDrawer();
     void loadQueue();
+    syncComposerRules(targetLine, seat);
     followSeatTranscript(seat, targetLine);
     setDrawerTab(page.drawerTab);
     deps.draw();
@@ -1154,18 +1420,8 @@ export function createSeatDrawerController(deps) {
     ephSec.hidden = true;
     ephSec.replaceChildren();
 
-    // Composer: disabled cleanly (sending not listed in 0034 API)
-    const inp = /** @type {HTMLTextAreaElement} */ (el("drawer-compose-input"));
-    const sendBtn = /** @type {HTMLButtonElement} */ (el("drawer-compose-send"));
-    const attachBtn = /** @type {HTMLButtonElement} */ (el("drawer-compose-attach"));
-    const nowChk = /** @type {HTMLInputElement} */ (el("drawer-compose-now"));
-    inp.disabled = true;
-    inp.value = "";
-    inp.placeholder = SENDING_UNAVAILABLE_MESSAGE;
-    sendBtn.disabled = true;
-    attachBtn.disabled = true;
-    nowChk.disabled = true;
-    el("drawer-compose-hint").textContent = SENDING_UNAVAILABLE_MESSAGE;
+    // Composer (decision 0042, spec §4.13/§4.14): preserves typed draft and delivery choice across live redraws.
+    syncComposer();
   }
 
   return {
@@ -1181,5 +1437,9 @@ export function createSeatDrawerController(deps) {
     enterSeatAction,
     lifecycleSeatAction,
     loadQueue,
+    syncComposer,
+    setComposeDraft,
+    setComposeDeliverNow,
+    sendSeatMessage,
   };
 }

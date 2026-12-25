@@ -8,6 +8,8 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import type { MessageFields } from "@fluxvita/batolin-protocol/message.ts";
+import type { SentResult } from "../src/cli/commands/send.ts";
 import type { RemoteAccount } from "../src/cloud/account-link.ts";
 import type { AccountStatus } from "../src/local/admin.ts";
 import type { SeatSignals } from "../src/local/signals.ts";
@@ -21,10 +23,19 @@ import {
 } from "../src/ui/page/boot.js";
 import {
   accountEnvPayload,
+  buildPersonPublishParams,
+  CANNOT_ANSWER_WARNING,
+  DELIVER_NOW_NOTE,
+  extractRejectedLogRecord,
+  FOREIGN_SEAT_COMPOSE_NOTE,
+  formatPersonPublishError,
+  formatRejectedReason,
   handleBoardEnded,
   hasVersionChanged,
+  parseCannotAnswer,
   parseSeatEnterResult,
   parseUiInfo,
+  SENDING_UNAVAILABLE_MESSAGE,
 } from "../src/ui/page/capabilities.js";
 import { renderRelations } from "../src/ui/page/collab.js";
 import { renderConstellationCosmos } from "../src/ui/page/constellation.js";
@@ -37,6 +48,7 @@ import {
   submitHubAccept,
   submitProposalDecision,
 } from "../src/ui/page/inbox-sheet.js";
+import { latestOnly } from "../src/ui/page/model.js";
 import {
   evaluateLiveNudges,
   HISTORICAL_NUDGE_GRACE_MS,
@@ -257,7 +269,7 @@ describe("the page's scripts and assets", () => {
   // Fails if a page script uses any way of turning a string into HTML or code: innerHTML,
   // outerHTML, insertAdjacentHTML, document.write, eval, new Function, string timers,
   // DOMParser, createContextualFragment, srcdoc, or a localStorage/cookie credential.
-  it("no string becomes HTML or code, and no unlisted msg.publish or attach command construction", () => {
+  it("no string becomes HTML or code, and msg.publish lives strictly in the seat drawer", () => {
     const forbidden = [
       /\binnerHTML\b/,
       /\bouterHTML\b/,
@@ -272,7 +284,6 @@ describe("the page's scripts and assets", () => {
       /\blocalStorage\b/,
       /\bdocument\.cookie\b/,
       /\bserviceWorker\.register\b/,
-      /\bmsg\.publish\b/,
       /\bbatolin attach\b/,
       /\bopenArtifactPreview\b/,
     ];
@@ -281,6 +292,9 @@ describe("the page's scripts and assets", () => {
     for (const f of files) {
       const text = readFileSync(new URL(f, PAGE), "utf8");
       for (const re of forbidden) assert.ok(!re.test(text), `${f}: ${re}`);
+      if (f !== "seat-drawer.js" && f !== "capabilities.js") {
+        assert.ok(!/\bmsg\.publish\b/.test(text), `${f}: unexpected msg.publish reference`);
+      }
     }
   });
 
@@ -2495,7 +2509,8 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       await flush();
 
       assert.equal(dom.el("drawer-result-sec").hidden, true);
-      assert.equal(dom.el("drawer-compose-input").disabled, true);
+      assert.equal(dom.el("drawer-compose-input").disabled, false);
+      assert.equal(dom.el("drawer-compose-now").checked, false);
       assert.equal(dom.el("drawer-compose-send").disabled, true);
 
       const list = dom.el("drawer-tx-list");
@@ -6087,5 +6102,287 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     } finally {
       dom.restore();
     }
+  });
+
+  describe("0042 person sender in seat drawer (#534)", () => {
+    const DRAWER_IDS = [
+      "seat-drawer",
+      "drawer-backdrop",
+      "drawer-host-ic",
+      "drawer-seat-name",
+      "drawer-seat-state",
+      "drawer-seat-sub",
+      "drawer-actions",
+      "drawer-question-sec",
+      "drawer-health-sec",
+      "drawer-bg-sec",
+      "drawer-steps-sec",
+      "drawer-steps",
+      "drawer-result-sec",
+      "drawer-detail",
+      "drawer-ephemeral-sec",
+      "drawer-queue",
+      "drawer-queue-cnt",
+      "drawer-tab-overview",
+      "drawer-tab-transcript",
+      "drawer-overview-pane",
+      "drawer-transcript-pane",
+      "drawer-tx-list",
+      "drawer-tx-notice",
+      "drawer-tx-badge",
+      "drawer-tx-scope",
+      "drawer-compose-input",
+      "drawer-compose-send",
+      "drawer-compose-attach",
+      "drawer-compose-turn",
+      "drawer-compose-now",
+      "drawer-compose-now-note",
+      "drawer-compose-warn",
+      "drawer-compose-hint",
+      "drawer-sent-list",
+    ];
+
+    it("helpers match real protocol MessageFields and format errors/rejections cleanly", () => {
+      const turnParams: Omit<MessageFields, "reply_to" | "refs"> = buildPersonPublishParams({
+        seat: "dev",
+        body: "check logs",
+        deliverNow: false,
+      });
+      assert.deepEqual(turnParams, {
+        subject: "seat.dev",
+        body: "check logs",
+        deliver: "turn",
+      });
+
+      const nowParams: Omit<MessageFields, "reply_to" | "refs"> = buildPersonPublishParams({
+        seat: "dev",
+        body: "urgent check",
+        deliverNow: true,
+      });
+      assert.deepEqual(nowParams, {
+        subject: "seat.dev",
+        body: "urgent check",
+        deliver: "now",
+        urgent: true,
+      });
+
+      const cannot = parseCannotAnswer({ cannot_answer: ["qa", 42, ""] });
+      assert.deepEqual(cannot !== null ? [...cannot] : [], ["qa"]);
+      assert.equal(parseCannotAnswer({ rules: {} }), null);
+
+      const rej = extractRejectedLogRecord({
+        type: "rejected",
+        line: "my-fleet",
+        seat: "api",
+        message_id: "01JF123",
+        reason: "the relay refused it: unsupported_target",
+        ts: "2026-12-25T07:00:00Z",
+      });
+      assert.ok(rej !== null);
+      assert.equal(rej.messageId, "01JF123");
+      assert.ok(formatRejectedReason(rej.reason).includes("upgrade it there"));
+      assert.equal(formatPersonPublishError({ code: "not_listed" }), SENDING_UNAVAILABLE_MESSAGE);
+      assert.equal(
+        formatPersonPublishError({
+          code: "not_allowed",
+          message: "a caller of kind x cannot publish",
+        }),
+        SENDING_UNAVAILABLE_MESSAGE,
+      );
+    });
+
+    it("defaults to turn, warns for now and cannot_answer, surfaces rejected, blocks foreign seats, and falls back when unavailable", async () => {
+      const dom = installFakeDom(DRAWER_IDS);
+      try {
+        const sentCalls: Array<{
+          op: string;
+          params: Record<string, unknown>;
+          line: string | null;
+        }> = [];
+        const receipts: Array<{ msg: string; isError: boolean }> = [];
+        let publishReply:
+          | { ok: true; result: SentResult }
+          | { ok: false; status: number; error: { code: string; message?: string } } = {
+          ok: true,
+          result: {
+            id: "01JFMSG1",
+            duplicate: false,
+            deliveries: [{ seat: "dev", mode: "turn" }],
+            relayed: false,
+          },
+        };
+        const objects = new Map<string, Record<string, unknown>>([
+          ["dev", { seat: "dev", state: "working", host: "claude-code", user: "alice" }],
+          ["qa", { seat: "qa", state: "idle", host: "dsh", user: "alice" }],
+          [
+            "api",
+            { seat: "api", state: "idle", host: "codex", user: "alice", device_name: "laptop" },
+          ],
+          ["bob-seat", { seat: "bob-seat", state: "working", host: "claude-code", user: "bob" }],
+        ]);
+        const page: Record<string, unknown> = {
+          connected: true,
+          line: "my-fleet",
+          localDevice: "mac",
+          me: "alice",
+          capabilities: parseUiInfo({ api: 1, version: "0.3.0", presence: [] }),
+          status: { objects },
+          allLines: new Map(),
+          cannotAnswerByLine: new Map<string, Set<string>>(),
+          rejectedMessages: new Map<
+            string,
+            { messageId: string; line: string; seat: string | null; reason: string; ts: string }
+          >(),
+          sendingUnavailableReason: null,
+          queueSeat: null,
+          queueLine: null,
+          queueTickets: latestOnly(),
+          drawerTab: "overview",
+          transcriptId: null,
+          transcriptSeat: null,
+          transcriptEntries: [],
+          transcriptError: null,
+          transcriptFilter: "chat",
+          nextId: 1,
+          triageOpen: false,
+        };
+        const drawerCtrl = createSeatDrawerController({
+          page,
+          el: dom.el as never,
+          ask: (async (
+            op: string,
+            params: Record<string, unknown> = {},
+            line: string | null = null,
+          ) => {
+            sentCalls.push({ op, params, line });
+            if (op === "rules.show") {
+              return { ok: true, result: { line: "my-fleet", cannot_answer: ["qa"] } };
+            }
+            if (op === "msg.publish") return publishReply;
+            return { ok: true, result: [] };
+          }) as never,
+          sendWs: () => false,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          closeMenus: () => {},
+          copyText: () => {},
+          showReceipt: (msg, isError = false) => {
+            receipts.push({ msg, isError });
+          },
+          recordHistory: () => {},
+          draw: () => {},
+        });
+
+        const flush = () => new Promise((r) => setTimeout(r, 0));
+
+        // 1. Own seat defaults to "When this turn ends", empty send disabled
+        drawerCtrl.openSeatDrawer("dev");
+        await flush();
+        assert.equal(dom.el("drawer-compose-input").disabled, false);
+        assert.equal(dom.el("drawer-compose-turn").checked, true);
+        assert.equal(dom.el("drawer-compose-now").checked, false);
+        assert.equal(dom.el("drawer-compose-now-note").hidden, true);
+        assert.equal(dom.el("drawer-compose-warn").hidden, true);
+        assert.equal(dom.el("drawer-compose-send").disabled, true);
+
+        // 2. Selecting "Now" reveals caveat and sends deliver: "now", urgent: true; resets afterward
+        drawerCtrl.setComposeDraft("stop after tests");
+        drawerCtrl.setComposeDeliverNow(true);
+        assert.equal(dom.el("drawer-compose-now").checked, true);
+        assert.equal(dom.el("drawer-compose-now-note").hidden, false);
+        assert.equal(dom.el("drawer-compose-now-note").textContent, DELIVER_NOW_NOTE);
+        assert.equal(await drawerCtrl.sendSeatMessage(), true);
+        const nowCall = sentCalls.find((c) => c.op === "msg.publish");
+        assert.deepEqual(nowCall?.params, {
+          subject: "seat.dev",
+          body: "stop after tests",
+          deliver: "now",
+          urgent: true,
+        });
+        assert.equal(dom.el("drawer-compose-turn").checked, true);
+        assert.equal(dom.el("drawer-compose-now").checked, false);
+        assert.equal(dom.el("drawer-compose-now-note").hidden, true);
+        assert.equal(dom.el("drawer-compose-input").value, "");
+
+        // 3. cannot_answer warning comes strictly from rules.show response
+        drawerCtrl.openSeatDrawer("qa");
+        await flush();
+        assert.equal(dom.el("drawer-compose-warn").hidden, false);
+        assert.equal(dom.el("drawer-compose-warn").textContent, CANNOT_ANSWER_WARNING);
+
+        // 4. Foreign seat keeps composer disabled and refuses send
+        drawerCtrl.openSeatDrawer("bob-seat");
+        await flush();
+        assert.equal(dom.el("drawer-compose-input").disabled, true);
+        assert.equal(dom.el("drawer-compose-send").disabled, true);
+        assert.equal(dom.el("drawer-compose-hint").textContent, FOREIGN_SEAT_COMPOSE_NOTE);
+        drawerCtrl.setComposeDraft("should not send");
+        assert.equal(await drawerCtrl.sendSeatMessage(), false);
+
+        // 5. Remote seat relayed -> log.follow rejected flips message row in-place
+        publishReply = {
+          ok: true,
+          result: {
+            id: "01JFREMOTE",
+            duplicate: false,
+            deliveries: [],
+            relayed: true,
+          },
+        };
+        drawerCtrl.openSeatDrawer("api");
+        await flush();
+        drawerCtrl.setComposeDraft("status please");
+        assert.equal(await drawerCtrl.sendSeatMessage(), true);
+        let seenRejected: { messageId: string; reason: string } | null = null;
+        applyLogRecord(
+          {
+            type: "rejected",
+            line: "my-fleet",
+            seat: "api",
+            message_id: "01JFREMOTE",
+            reason: "the relay refused it: unsupported_target",
+            ts: "2026-12-25T07:01:00Z",
+          },
+          "my-fleet",
+          true,
+          {
+            currentLine: "my-fleet",
+            queueSeat: "api",
+            addLogRow: () => {},
+            queueMsgFetch: () => {},
+            onRejected: (rej) => {
+              seenRejected = rej;
+              (page["rejectedMessages"] as Map<string, unknown>).set(rej.messageId, rej);
+              drawerCtrl.syncComposer();
+            },
+            onLineChange: () => {},
+            refreshQueue: () => {},
+          },
+        );
+        assert.ok(seenRejected !== null);
+        const sentText = dom
+          .findAll(dom.el("drawer-sent-list"), () => true)
+          .map((n: { textContent: string }) => n.textContent)
+          .join(" ");
+        assert.ok(sentText.includes("Not delivered"), `expected Not delivered in: ${sentText}`);
+        assert.ok(sentText.includes("upgrade it there"), `expected upgrade hint in: ${sentText}`);
+
+        // 6. Older process returning not_listed switches composer gracefully to unavailable state
+        publishReply = { ok: false, status: 403, error: { code: "not_listed" } };
+        drawerCtrl.openSeatDrawer("dev");
+        await flush();
+        drawerCtrl.setComposeDraft("hello");
+        assert.equal(await drawerCtrl.sendSeatMessage(), false);
+        assert.equal(dom.el("drawer-compose-input").disabled, true);
+        assert.equal(dom.el("drawer-compose-send").disabled, true);
+        assert.equal(dom.el("drawer-compose-hint").textContent, SENDING_UNAVAILABLE_MESSAGE);
+        assert.ok(
+          receipts.some((r) => r.isError && r.msg === SENDING_UNAVAILABLE_MESSAGE),
+          "expected unavailable receipt",
+        );
+      } finally {
+        dom.restore();
+      }
+    });
   });
 });

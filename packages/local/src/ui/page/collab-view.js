@@ -87,6 +87,7 @@ export function createCollabViewController(deps) {
       line: page.line,
       states: page.status.objects,
       deliveries: new Map(),
+      rejectedMessages: page.rejectedMessages,
       rules: page.rules,
       localDevice: page.localDevice,
       me: page.me,
