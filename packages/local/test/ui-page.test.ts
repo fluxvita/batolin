@@ -14,7 +14,7 @@ import type { RemoteAccount } from "../src/cloud/account-link.ts";
 import type { AccountStatus } from "../src/local/admin.ts";
 import type { SeatSignals } from "../src/local/signals.ts";
 import type { RunEvent } from "../src/local/store/store.ts";
-import { quoted } from "../src/names.ts";
+import { quoted as quotedOnTheCommandLine } from "../src/names.ts";
 import { uiAssets } from "../src/ui/assets.ts";
 import {
   call,
@@ -41,6 +41,7 @@ import {
   parseCannotAnswer,
   parseSeatEnterResult,
   parseUiInfo,
+  RELAYED_SENT_MESSAGE,
   SENDING_UNAVAILABLE_MESSAGE,
 } from "../src/ui/page/capabilities.js";
 import { renderRelations } from "../src/ui/page/collab.js";
@@ -66,16 +67,11 @@ import {
   createOpsViewController,
   parseRulesCheckJudged,
 } from "../src/ui/page/ops-view.js";
-import { pruneOverlayDedupeKeys } from "../src/ui/page/overlay.js";
+import { joinBlocker, pruneOverlayDedupeKeys } from "../src/ui/page/overlay.js";
 import { renderTerritoryCanvas } from "../src/ui/page/overview.js";
 import { createPopoversController } from "../src/ui/page/popovers.js";
 import { createSeatDrawerController } from "../src/ui/page/seat-drawer.js";
-import {
-  formatDurationShort,
-  quoted as pageQuoted,
-  renderPlainText,
-  visible,
-} from "../src/ui/page/text.js";
+import { formatDurationShort, quoted, renderPlainText, visible } from "../src/ui/page/text.js";
 import {
   formatQuotaObservedAt,
   normalizeDecisionInbox,
@@ -1473,7 +1469,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.ok(
         dom
           .findAll(sheet, (n) => n.className === "prop-err" && !n.hidden)
-          .some((e) => e.textContent.includes("backup-mac")),
+          .some((e) => e.textContent.includes('(confirm_by: "lan:alice" / "backup-mac")')),
       );
 
       // target_here missing/null -> fail closed: no confirm button, no hub.addresses, reject still works
@@ -3378,6 +3374,174 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       "ov-preview-dock",
     ]) {
       assert.equal(overlaySrc.includes(banned), false, `overlay.js must not contain ${banned}`);
+    }
+  });
+
+  // Fails if the page's rule for names (text.js) is not the command line's (names.ts): in any
+  // character, or in two or three of those the rule is about beside each other.
+  it("writes a name as the command line does", () => {
+    const odd: string[] = [];
+    for (let code = 0; code <= 0x10ffff; code++) {
+      const name = `a${String.fromCodePoint(code)}b`;
+      if (quoted(name) !== quotedOnTheCommandLine(name)) odd.push(code.toString(16));
+    }
+    assert.deepEqual(odd, []);
+    const some = [
+      "a",
+      " ",
+      "\u00a0",
+      "\u3000",
+      "\u2800",
+      "\n",
+      "\u202e",
+      "\u200b",
+      "\u200d",
+      "\ufe0f",
+    ];
+    some.push("'", "\u2019", "\uff07", "\u2039", '"', "\u201d", "\u2033", "\\", "\r\n", "\ud800");
+    for (const x of some)
+      for (const y of some)
+        for (const z of some)
+          assert.equal(
+            quoted(x + y + z),
+            quotedOnTheCommandLine(x + y + z),
+            JSON.stringify(x + y + z),
+          );
+  });
+
+  it("a device that asks to join: its name is quoted and alone, never in the page's own words", async () => {
+    // What tries to end the name early, to add an address, and to turn the text round.
+    const name = 'mac" · 192.168.1.9 \u201d\\ \u202ex';
+    const said = '"mac\\" · 192.168.1.9 \\\u201d\\\\ ?x"';
+    assert.equal(quoted(name), said);
+    const join = {
+      index: 3,
+      device_name: name,
+      address: "192.168.1.20",
+      created: "",
+      rejoin: false,
+    };
+
+    // Among what needs the person: not a seat's name, which the page would look up.
+    const b = joinBlocker(join, "P1");
+    assert.deepEqual([b.seat, b.seatTitle], ["join #3", said]);
+    assert.ok(!b.detail.includes("mac"));
+
+    const dom = installFakeDom([
+      "proposal-sheet",
+      "proposal-backdrop",
+      "triage-dock",
+      "needs-pill",
+    ]);
+    try {
+      renderTriageDock({
+        doc: dom.doc as never,
+        dockEl: dom.el("triage-dock") as never,
+        needsPill: dom.el("needs-pill") as never,
+        objects: new Map(),
+        threads: new Map(),
+        inbox: { rev: 1, proposals: [], joins: [join] },
+        localDevice: "local",
+        archivedAlerts: new Set(),
+        otherLineBlockers: [],
+        triageOpen: true,
+        suppressDock: false,
+        activeIndex: 0,
+        now: 0,
+        onToggleOpen: () => {},
+        onClear: () => {},
+        onOpenThread: () => {},
+        onInspectSeat: () => {},
+        onJumpOtherLine: () => {},
+      });
+      /** The texts, each an element's own, that have something of the name in them. */
+      const withName = (id: string) =>
+        dom
+          .findAll(dom.el(id), (n) => n.children.length === 0 && n.textContent.includes("mac"))
+          .map((n) => n.textContent);
+      assert.deepEqual(withName("triage-dock"), [said]);
+      const dock = dom.findAll(dom.el("triage-dock"), () => true).map((n) => n.textContent);
+      assert.ok(dock.includes("192.168.1.20"), "the address is on a line of its own");
+
+      const receipts: string[] = [];
+      const history: { seat: string; summary: string }[] = [];
+      const ctrl = createInboxSheetController({
+        page: { activeProposal: null, activeJoin: null, activeDecision: null },
+        el: dom.el as never,
+        ask: (async (op: string) =>
+          op === "proposal.confirm"
+            ? {
+                ok: true as const,
+                result: {
+                  state: "pending",
+                  confirm_by: { account: "lan:maria", device_name: name },
+                },
+              }
+            : op === "proposal.show"
+              ? {
+                  ok: true as const,
+                  result: {
+                    proposal_id: "p",
+                    kind: "hub.handover",
+                    may_confirm: true,
+                    target_here: false,
+                    content_sha256: "f".repeat(43),
+                    page: { title: "Hand over", widens: [], lines: [] },
+                  },
+                }
+              : { ok: true as const, result: {} }) as never,
+        isOverlaySurface: false,
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
+        draw: () => {},
+        renderOverlay: () => {},
+        refreshInbox: async () => {},
+        recordHistory: (e) => history.push(e),
+        showReceipt: (m) => receipts.push(m),
+        enterSeatAction: async () => {},
+        openSeatDrawer: () => {},
+        snoozeBlocker: () => {},
+      });
+      ctrl.openJoinSheet(join);
+      const sheet = dom.el("proposal-sheet");
+      const title = () => dom.findAll(sheet, (n) => n.tag === "h2")[0]?.textContent;
+      assert.equal(title(), "A new device asks to join");
+      assert.deepEqual(withName("proposal-sheet"), [`device_name: ${said}`]);
+      await dom.findAll(sheet, (n) => n.textContent === "Reject join")[0]?.dispatch("click");
+      await flush();
+      assert.deepEqual(receipts, [`Rejected join request #3, device ${said}`]);
+      assert.deepEqual(
+        history.map((h) => [h.seat, h.summary]),
+        [["join #3", "Rejected join request #3"]],
+      );
+      ctrl.openJoinSheet({ ...join, rejoin: true });
+      assert.equal(title(), "A device asks to join again");
+
+      // An option a session wrote: the page's mark is a tag of its own, before the session's words.
+      const option = { id: "o", desc: "", target_route: null, action_scope: null };
+      ctrl.openDecisionSheet({
+        ...{ key: "k", line: "team", seat: "dev", priority: "P1", title: "Which", detail: "" },
+        question: {
+          optionItems: [
+            { ...option, label: "Rebase", recommended: true },
+            { ...option, label: "Force push (recommended)", recommended: false },
+          ],
+        } as never,
+      });
+      const options = dom.findAll(sheet, (n) => n.tag === "li");
+      assert.deepEqual(
+        options.map((li) => li.children.map((c) => [c.className, c.textContent])),
+        [
+          [
+            ["prop-rec", "Recommended"],
+            ["", "Rebase"],
+          ],
+          [["", "Force push (recommended)"]],
+        ],
+      );
+    } finally {
+      dom.restore();
     }
   });
 
@@ -6182,9 +6346,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.deepEqual(cannot !== null ? [...cannot] : [], ["qa"]);
       assert.equal(parseCannotAnswer({ rules: {} }), null);
 
-      for (const s of ['bob"evil', "alice\u2019s", "a   b\u202eREV", "two''singles"]) {
-        assert.equal(pageQuoted(s), quoted(s));
-      }
       for (const f of EXPECTED_PAGE_SCRIPTS) {
         const src = readFileSync(new URL(f, PAGE), "utf8");
         assert.equal(/\/[gimsuy]*v\b/.test(src), false, `${f} must not use regex v flag`);
@@ -6192,7 +6353,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       const foreign = formatForeignSeatNote('bob"evil');
       assert.equal(
         foreign,
-        `This is ${quoted('bob"evil')}'s seat. You can write only to your own.`,
+        `This is ${quotedOnTheCommandLine('bob"evil')}'s seat. You can write only to your own.`,
       );
       assert.equal(foreign.includes("§"), false);
 
@@ -6244,12 +6405,40 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           deliveries: [{ seat: "dev", mode: "passive", limited_by: "person_seat_hour" }],
         })?.includes("within the hour"),
       );
+      const localNow = new Date(2026, 11, 25, 14, 0, 0).getTime();
+      const sameDayReset = new Date(2026, 11, 25, 18, 5, 0);
+      const sameDayText = formatDeliveryLimitNotice({
+        seat: "dev",
+        deliveries: [{ seat: "dev", mode: "passive", limited_by: "line_day" }],
+        nearLimit: { limit: "line_day", resets_at: sameDayReset.toISOString() },
+        now: localNow,
+      });
       assert.ok(
+        sameDayText?.includes("at 18:05.") && !sameDayText.includes("tomorrow"),
+        `expected local same-day HH:MM in ${sameDayText}`,
+      );
+      assert.equal(sameDayText?.includes("2026-12-25T"), false);
+
+      const nextDayReset = new Date(2026, 11, 26, 9, 7, 0);
+      const nextDayText = formatDeliveryLimitNotice({
+        seat: "dev",
+        deliveries: [{ seat: "dev", mode: "passive", limited_by: "line_day" }],
+        nearLimit: { limit: "line_day", resets_at: nextDayReset.toISOString() },
+        now: localNow,
+      });
+      assert.ok(
+        nextDayText?.includes("at tomorrow 09:07."),
+        `expected tomorrow HH:MM in ${nextDayText}`,
+      );
+      assert.equal(nextDayText?.includes("2026-12-26T"), false);
+      assert.equal(
         formatDeliveryLimitNotice({
           seat: "dev",
           deliveries: [{ seat: "dev", mode: "passive", limited_by: "line_day" }],
-          nearLimit: { limit: "line_day", resets_at: "2026-12-26T00:00:00Z" },
-        })?.includes("2026-12-26T00:00:00Z"),
+          nearLimit: { limit: "line_day", resets_at: "not-a-date" },
+          now: localNow,
+        })?.includes("comes back"),
+        false,
       );
     });
 
@@ -6429,6 +6618,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         });
         drawerCtrl.syncComposer();
         assert.ok(sentText().includes("Done checking logs."));
+        assert.ok(sentText().includes("Answered"));
 
         // 2. Per-seat drafts survive switching seats + in-flight send clears ONLY the sent seat
         drawerCtrl.openSeatDrawer("qa");
@@ -6475,7 +6665,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           `This is ${quoted("bob")}'s seat. You can write only to your own.`,
         );
 
-        // 4. Remote seat shows "Accepted here, waiting for the hub" then rejected naming device
+        // 4. Remote seat shows non-stale hub sentence then rejected naming device
         publishReply = {
           ok: true,
           result: { id: "01JFREMOTE", duplicate: false, deliveries: [], relayed: true },
@@ -6484,7 +6674,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         await flush();
         drawerCtrl.setComposeDraft("status please");
         assert.equal(await drawerCtrl.sendSeatMessage(), true);
-        assert.ok(sentText().includes("Accepted here, waiting for the hub"));
+        assert.ok(sentText().includes(RELAYED_SENT_MESSAGE));
 
         applyLogRecord(
           {
@@ -6521,6 +6711,98 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         assert.equal(dom.el("drawer-compose-input").disabled, true);
         assert.equal(dom.el("drawer-compose-hint").textContent, SENDING_UNAVAILABLE_MESSAGE);
         assert.ok(receipts.some((r) => r.isError && r.msg === SENDING_UNAVAILABLE_MESSAGE));
+
+        // 6. Reload history: remote seat uses hub sentence, local seat without handed shows no state
+        // (never "Queued"), and both local and remote seats flip to "Answered" once a reply exists.
+        const reloadedMessages = new Map<string, Record<string, unknown>>([
+          [
+            "01JFHIST_LOCAL",
+            {
+              id: "01JFHIST_LOCAL",
+              line: "my-fleet",
+              ts: "2026-12-25T06:00:00Z",
+              subject: "seat.dev",
+              from: { kind: "person", name: "alice" },
+              body: "local history note",
+            },
+          ],
+          [
+            "01JFHIST_REMOTE",
+            {
+              id: "01JFHIST_REMOTE",
+              line: "my-fleet",
+              ts: "2026-12-25T06:01:00Z",
+              subject: "seat.api",
+              from: { kind: "person", name: "alice" },
+              body: "remote history note",
+            },
+          ],
+        ]);
+        const reloadedPage: Record<string, unknown> = {
+          ...page,
+          sendingUnavailableReason: null,
+          messages: reloadedMessages,
+          handedMessages: new Map(),
+          rejectedMessages: new Map(),
+          queueSeat: null,
+          queueLine: null,
+        };
+        const reloadedCtrl = createSeatDrawerController({
+          page: reloadedPage,
+          el: dom.el as never,
+          ask: (async () => ({ ok: true, result: [] })) as never,
+          sendWs: () => false,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          closeMenus: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          recordHistory: () => {},
+          draw: () => {},
+        });
+        reloadedCtrl.openSeatDrawer("dev");
+        await flush();
+        assert.ok(sentText().includes("local history note"));
+        assert.equal(sentText().includes("Queued"), false);
+        assert.equal(
+          dom.findAll(dom.el("drawer-sent-list"), (n) => n.className.includes("drawer-sent-meta"))
+            .length,
+          0,
+        );
+
+        reloadedCtrl.openSeatDrawer("api");
+        await flush();
+        assert.ok(sentText().includes("remote history note"));
+        assert.ok(sentText().includes(RELAYED_SENT_MESSAGE));
+        assert.equal(sentText().includes("Queued"), false);
+
+        reloadedMessages.set("01JFHIST_LOCAL_REP", {
+          id: "01JFHIST_LOCAL_REP",
+          line: "my-fleet",
+          ts: "2026-12-25T06:02:00Z",
+          subject: "person.local",
+          reply_to: "01JFHIST_LOCAL",
+          from: { kind: "seat", name: "dev", instance: "1.1" },
+          body: "local reply",
+        });
+        reloadedMessages.set("01JFHIST_REMOTE_REP", {
+          id: "01JFHIST_REMOTE_REP",
+          line: "my-fleet",
+          ts: "2026-12-25T06:03:00Z",
+          subject: "person.local",
+          reply_to: "01JFHIST_REMOTE",
+          from: { kind: "seat", name: "api", instance: "1.1" },
+          body: "remote reply",
+        });
+        reloadedCtrl.syncComposer();
+        assert.ok(sentText().includes("Answered"));
+        assert.ok(sentText().includes("remote reply"));
+        assert.equal(sentText().includes(RELAYED_SENT_MESSAGE), false);
+
+        reloadedCtrl.openSeatDrawer("dev");
+        await flush();
+        assert.ok(sentText().includes("Answered"));
+        assert.ok(sentText().includes("local reply"));
       } finally {
         dom.restore();
       }

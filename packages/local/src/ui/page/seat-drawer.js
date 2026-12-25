@@ -21,6 +21,7 @@ import {
   PERMISSION_WAIT_NOTE,
   parseCannotAnswer,
   parseSeatEnterResult,
+  RELAYED_SENT_MESSAGE,
   SENDING_UNAVAILABLE_MESSAGE,
 } from "./capabilities.js";
 import {
@@ -108,7 +109,7 @@ export function createSeatDrawerController(deps) {
   /** @type {{ kind: "ok" | "error", text: string } | null} */
   let composeStatus = null;
   let composeRulesSeq = 0;
-  /** @type {Map<string, { id: string, line: string, seat: string, body: string, ts: string, deliver: "turn" | "now", urgent: boolean, relayed: boolean, limitNotice: string | null }[]>} */
+  /** @type {Map<string, { id: string, line: string, seat: string, body: string, ts: string, deliver: "turn" | "now", urgent: boolean, relayed: boolean, fromHistory: boolean, limitNotice: string | null }[]>} */
   const sentBySeat = new Map();
 
   /** @param {string | null} line @param {string} seat */
@@ -152,7 +153,7 @@ export function createSeatDrawerController(deps) {
    * @param {string | null} line @param {string} seat */
   function collectSentAndReplies(line, seat) {
     const key = seatKey(line, seat);
-    /** @type {Map<string, { id: string, line: string, seat: string, body: string, ts: string, deliver: "turn" | "now", urgent: boolean, relayed: boolean, limitNotice: string | null }>} */
+    /** @type {Map<string, { id: string, line: string, seat: string, body: string, ts: string, deliver: "turn" | "now", urgent: boolean, relayed: boolean, fromHistory: boolean, limitNotice: string | null }>} */
     const byId = new Map();
     for (const item of sentBySeat.get(key) ?? []) byId.set(item.id, item);
     const msgs = messagesForLine(line);
@@ -175,6 +176,7 @@ export function createSeatDrawerController(deps) {
             deliver: m["urgent"] === true ? "now" : "turn",
             urgent: m["urgent"] === true,
             relayed: false,
+            fromHistory: true,
             limitNotice: null,
           });
         }
@@ -222,6 +224,8 @@ export function createSeatDrawerController(deps) {
     const isForeign = owner !== "" && owner !== page.me;
     const foreignNote = isForeign ? formatForeignSeatNote(owner) : "";
     const deviceName = typeof o?.["device_name"] === "string" ? o["device_name"] : null;
+    const isRemoteSeat =
+      deviceName !== null && deviceName !== "" && deviceName !== page.localDevice;
     const unavailable =
       page.sendingUnavailableReason !== null && page.sendingUnavailableReason !== undefined
         ? String(page.sendingUnavailableReason)
@@ -318,9 +322,12 @@ export function createSeatDrawerController(deps) {
             const rej = page.rejectedMessages?.get(item.id) ?? null;
             const handed = page.handedMessages?.get(item.id) ?? null;
             const isHanded = handed !== null && (handed.seat === null || handed.seat === item.seat);
+            const replies = repliesById.get(item.id) ?? [];
+            const hasReply = replies.length > 0;
             const li = document.createElement("li");
-            const stateCls =
-              rej !== null
+            const stateCls = hasReply
+              ? " is-delivered"
+              : rej !== null
                 ? " is-rejected"
                 : isHanded
                   ? " is-delivered"
@@ -331,28 +338,30 @@ export function createSeatDrawerController(deps) {
             li.setAttribute("data-msg-id", item.id);
             const snippet = item.body.replace(/\s+/g, " ").trim();
             const clipped = snippet.length > 72 ? `${snippet.slice(0, 71)}…` : snippet;
-            const metaText =
-              rej !== null
+            const metaText = hasReply
+              ? "Answered"
+              : rej !== null
                 ? `Not delivered: ${formatRejectedReason(rej.reason, { deviceName })}`
                 : isHanded
                   ? "Delivered"
                   : item.limitNotice !== null
                     ? item.limitNotice
-                    : item.relayed
-                      ? "Accepted here, waiting for the hub"
-                      : item.deliver === "now"
-                        ? "Now · queued"
-                        : "Queued";
+                    : item.relayed || isRemoteSeat
+                      ? RELAYED_SENT_MESSAGE
+                      : item.fromHistory
+                        ? ""
+                        : item.deliver === "now"
+                          ? "Now · queued"
+                          : "Queued";
             const head = document.createElement("div");
             head.className = "drawer-sent-head";
-            head.append(
-              t("span", clipped, { className: "drawer-sent-body" }),
-              t("span", metaText, { className: "drawer-sent-meta" }),
-            );
+            head.append(t("span", clipped, { className: "drawer-sent-body" }));
+            if (metaText !== "") {
+              head.append(t("span", metaText, { className: "drawer-sent-meta" }));
+            }
             li.append(head);
 
-            const replies = repliesById.get(item.id) ?? [];
-            if (replies.length > 0) {
+            if (hasReply) {
               const repWrap = document.createElement("div");
               repWrap.className = "drawer-sent-replies";
               for (const rep of replies) {
@@ -443,7 +452,10 @@ export function createSeatDrawerController(deps) {
           r.result ?? {}
         );
       const msgId = typeof res.id === "string" ? res.id : "";
-      const relayed = res.relayed === true;
+      const sentDevice = typeof o?.["device_name"] === "string" ? o["device_name"] : null;
+      const isRemoteSent =
+        sentDevice !== null && sentDevice !== "" && sentDevice !== page.localDevice;
+      const relayed = res.relayed === true || isRemoteSent;
       const limitNotice = formatDeliveryLimitNotice({
         seat: sentSeat,
         deliveries: Array.isArray(res.deliveries) ? res.deliveries : [],
@@ -463,6 +475,7 @@ export function createSeatDrawerController(deps) {
           deliver: deliverNow ? "now" : "turn",
           urgent: deliverNow,
           relayed,
+          fromHistory: false,
           limitNotice,
         });
         sentBySeat.set(sendKey, list.slice(-20));
@@ -477,7 +490,7 @@ export function createSeatDrawerController(deps) {
             limitNotice !== null
               ? limitNotice
               : relayed
-                ? "Accepted here, waiting for the hub."
+                ? RELAYED_SENT_MESSAGE
                 : deliverNow
                   ? "Queued for delivery now."
                   : "Queued for when this turn ends.",
@@ -487,7 +500,7 @@ export function createSeatDrawerController(deps) {
         limitNotice !== null
           ? limitNotice
           : relayed
-            ? `Accepted for @${sentSeat}; waiting for the hub`
+            ? `Accepted for @${sentSeat} and passed on through the hub. If it is refused, this says so.`
             : deliverNow
               ? `Sent to @${sentSeat} (now)`
               : `Sent to @${sentSeat}`,

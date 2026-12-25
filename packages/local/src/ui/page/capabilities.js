@@ -170,6 +170,25 @@ export function extractHandedLogRecord(record) {
   return { messageId, line, seat, ts };
 }
 
+/** Shown for a message sent through the hub to a seat on another computer (decision 0042). */
+export const RELAYED_SENT_MESSAGE =
+  "Accepted here and passed on through the hub. If it is refused, this says so.";
+
+/**
+ * Formats a timestamp as local HH:MM, prefixed with "tomorrow " when not on `now`'s local date
+ * (matching #712).
+ * @param {unknown} at
+ * @param {number} [now]
+ * @returns {string | null}
+ */
+function clock(at, now = Date.now()) {
+  const ms = typeof at === "string" ? Date.parse(at) : Number.NaN;
+  if (!Number.isFinite(ms)) return null;
+  const d = new Date(ms);
+  const time = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  return d.toDateString() === new Date(now).toDateString() ? time : `tomorrow ${time}`;
+}
+
 /**
  * Formats a `msg.publish` wake-up limit notice from `deliveries[].limited_by` and `near_limit`,
  * matching `packages/local/src/near-limit.ts`. Returns `null` when the seat was not rate-limited.
@@ -177,6 +196,7 @@ export function extractHandedLogRecord(record) {
  *   seat: string,
  *   deliveries?: readonly { seat?: unknown, mode?: unknown, limited_by?: unknown }[] | null,
  *   nearLimit?: { limit?: unknown, resets_at?: unknown } | null,
+ *   now?: number,
  * }} input
  * @returns {string | null}
  */
@@ -185,10 +205,6 @@ export function formatDeliveryLimitNotice(input) {
   const d = deliveries.find((row) => row?.seat === input.seat);
   const limitedBy = typeof d?.limited_by === "string" && d.limited_by !== "" ? d.limited_by : null;
   if (limitedBy === null) return null;
-  const resetsAt =
-    typeof input.nearLimit?.resets_at === "string" && input.nearLimit.resets_at.trim() !== ""
-      ? input.nearLimit.resets_at.trim()
-      : null;
   switch (limitedBy) {
     case "seat_hour":
       return "Accepted, but it cannot wake this seat now: woken as often as the limit for one hour allows. It can wake again within the hour.";
@@ -196,10 +212,12 @@ export function formatDeliveryLimitNotice(input) {
       return "Accepted, but it cannot wake this seat now: woken by you as often as the limit for one hour allows. It can wake again within the hour.";
     case "person_seat_hour":
       return "Accepted, but it cannot wake this seat now: woken by your own messages as often as the limit for one hour allows. It can wake again within the hour.";
-    case "line_day":
-      return resetsAt !== null
-        ? `Accepted, but it cannot wake this seat now: this line has used all wake-ups for the last 24 hours. The earliest comes back at ${resetsAt}.`
+    case "line_day": {
+      const back = clock(input.nearLimit?.resets_at, input.now);
+      return back !== null
+        ? `Accepted, but it cannot wake this seat now: this line has used all wake-ups for the last 24 hours. The earliest comes back at ${back}.`
         : "Accepted, but it cannot wake this seat now: this line has used all wake-ups for the last 24 hours.";
+    }
     default:
       return "Accepted, but it cannot wake this seat right now because a queue or rate limit was reached.";
   }
