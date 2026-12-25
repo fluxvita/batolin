@@ -2163,11 +2163,46 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       t.mock.timers.tick(60_000);
       assert.equal(d.follows().length, 1);
 
+      assert.equal(d.dom.el("drawer-overview-pane").getAttribute("data-gone"), "");
+
       objects.set("dev", dev);
       d.drawer.renderSeatDrawer();
+      assert.equal(d.dom.el("drawer-overview-pane").getAttribute("data-gone") ?? null, null);
       assert.equal(d.dom.el("drawer-seat-state").textContent, "idle");
       assert.equal(said.hidden, true);
       assert.equal(d.follows().length, 2);
+      // Which session it was is not known here.
+      assert.equal(d.said(), "A seat has this name again.");
+    });
+
+    // Fails if another session under the same name takes the place of the one before without a
+    // word, if the same one coming back is called another, or if it is said of the next seat.
+    it("the name there again: whether it is the same session", (t) => {
+      const d = opened(t, span(1, 3));
+      const objects = (d.page["status"] as { objects: Map<string, unknown> }).objects;
+      const has = (session: string) => {
+        objects.set("dev", { seat: "dev", state: "idle", user: "alice", session_id: session });
+        d.drawer.renderSeatDrawer();
+      };
+      const leaves = () => {
+        objects.delete("dev");
+        d.drawer.renderSeatDrawer();
+      };
+      has("one");
+      leaves();
+      has("one");
+      assert.equal(d.said(), "");
+      leaves();
+      has("two");
+      const other = /^A new session has this name now\. What was above was another one's\.$/;
+      assert.match(d.said(), other);
+      assert.equal(d.warns(), false);
+      d.give(span(7, 8));
+      d.drawer.transcriptEvent({ event: "synced" });
+      assert.deepEqual(d.texts(), texts(7, 8));
+      assert.match(d.said(), other, "still there with the new conversation");
+      objects.set("ops", { seat: "ops", state: "idle", user: "alice" });
+      d.drawer.openSeatDrawer("ops", { tab: "transcript" });
       assert.equal(d.said(), "");
     });
 

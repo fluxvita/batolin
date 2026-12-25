@@ -6166,6 +6166,9 @@ body.has-depth-layer main {
   flex-direction: column;
   gap: 8px;
 }
+.drawer-pane[data-gone] > :not(#drawer-question-sec) {
+  display: none;
+}
 .drawer-pane[data-stale] > *,
 #drawer-seat-state[data-stale] {
   filter: grayscale(1);

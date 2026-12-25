@@ -116,6 +116,11 @@ export function createSeatDrawerController(deps) {
    * @type {"unknown" | "known" | "gone"}
    */
   let subject = "unknown";
+  /** The session the seat had last, to tell whether it is the same one that comes back. */
+  /** @type {string | null} */
+  let lastSession = null;
+  /** Said above the conversation once the name is there again (empty: nothing to say). */
+  let backNote = "";
   /** The entries read anew after a break, until all are there (null: not reading anew). */
   /** @type {import("./graph.js").TranscriptItem[] | null} */
   let txAgain = null;
@@ -344,11 +349,11 @@ export function createSeatDrawerController(deps) {
     if (box === null) return;
     const text =
       why === null || TX_PLAIN.has(why)
-        ? (why ?? "")
+        ? (why ?? backNote)
         : `Not live since ${hourMinute(txBrokenAt)}: ${why}`;
-    box.className = why !== null && TX_PLAIN.has(why) ? "tx-notice" : "tx-notice is-warn";
+    box.className = why === null || TX_PLAIN.has(why) ? "tx-notice" : "tx-notice is-warn";
     if (box.textContent !== text) box.textContent = text;
-    box.hidden = why === null;
+    box.hidden = text === "";
   }
 
   /**
@@ -641,6 +646,7 @@ export function createSeatDrawerController(deps) {
     page.queueSeat = seat;
     page.drawerTab = opts.tab ?? "overview";
     subject = "unknown";
+    backNote = "";
     showOverlaySurface(el("seat-drawer"), el("drawer-backdrop"));
     renderSeatDrawer();
     void loadQueue();
@@ -651,6 +657,7 @@ export function createSeatDrawerController(deps) {
 
   function closeDrawer() {
     closeLinkConfirm(false);
+    backNote = "";
     stopSeatTranscript();
     page.queueSeat = null;
     page.queueLine = null;
@@ -1180,10 +1187,25 @@ export function createSeatDrawerController(deps) {
       }
     } else {
       const back = subject === "gone";
+      const session = typeof o["session_id"] === "string" ? o["session_id"] : null;
       subject = "known";
-      if (back) followSeatTranscript(seat, line);
+      if (back) {
+        // The name may be another session's now: never changed for the person without a word.
+        backNote =
+          session === null || lastSession === null
+            ? "A seat has this name again."
+            : session === lastSession
+              ? ""
+              : "A new session has this name now. What was above was another one's.";
+        followSeatTranscript(seat, line);
+      }
+      lastSession = session;
     }
     const gone = subject === "gone";
+    // What there was of it (its queue, its fields) is no more: hidden (app.css).
+    const pane = document.getElementById("drawer-overview-pane");
+    if (gone) pane?.setAttribute("data-gone", "");
+    else pane?.removeAttribute("data-gone");
     const st = gone ? "gone" : stateClass(o?.["state"]);
     const caps = hostCapabilities(o);
     const title = seatTitle(o, seat);
