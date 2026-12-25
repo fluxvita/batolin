@@ -435,32 +435,119 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.click("#proposal-sheet .prop-head .ic-btn");
       await cdp.waitFor('document.getElementById("proposal-sheet").hidden');
 
-      // Collapse triage dock, open @ui seat drawer, verify disabled composer & read-only transcript
+      // Collapse triage dock, open @ui seat drawer, verify enabled 0042 person-sender composer & read-only transcript
       await cdp.click("#needs-pill");
       await cdp.clickReal('#territory-graph [data-seat="ui"]');
       await cdp.waitFor('!document.getElementById("seat-drawer").hidden');
       const composerState = await cdp.eval<{
         inputDisabled: boolean;
         sendDisabled: boolean;
-        hint: string;
+        turnChecked: boolean;
+        nowChecked: boolean;
+        nowNoteHidden: boolean;
       }>(`(() => ({
         inputDisabled: Boolean(document.getElementById("drawer-compose-input")?.disabled),
         sendDisabled: Boolean(document.getElementById("drawer-compose-send")?.disabled),
-        hint: document.getElementById("drawer-compose-hint")?.textContent ?? "",
+        turnChecked: Boolean(document.getElementById("drawer-compose-turn")?.checked),
+        nowChecked: Boolean(document.getElementById("drawer-compose-now")?.checked),
+        nowNoteHidden: Boolean(document.getElementById("drawer-compose-now-note")?.hidden),
       }))()`);
       assert.equal(
         composerState.inputDisabled,
-        true,
-        "composer input must be disabled under 0034 API",
+        false,
+        "composer input must be enabled for own seat",
       );
       assert.equal(
         composerState.sendDisabled,
         true,
-        "composer send button must be disabled under 0034 API",
+        "send button stays disabled when draft is empty",
+      );
+      assert.equal(
+        composerState.turnChecked,
+        true,
+        "default delivery must be 'when this turn ends'",
+      );
+      assert.equal(composerState.nowChecked, false, "'now' must never be pre-selected");
+      assert.equal(
+        composerState.nowNoteHidden,
+        true,
+        "'now' caveat stays hidden on default delivery",
+      );
+
+      await cdp.click("#drawer-compose-now");
+      await cdp.waitFor('!document.getElementById("drawer-compose-now-note").hidden');
+      const nowNoteText = await cdp.eval<string>(
+        'document.getElementById("drawer-compose-now-note")?.textContent ?? ""',
       );
       assert.ok(
-        composerState.hint.includes("not supported"),
-        `composer hint must explain unavailability: ${composerState.hint}`,
+        nowNoteText.includes("only when the command it is running is done"),
+        `unexpected 'now' caveat: ${nowNoteText}`,
+      );
+      await cdp.eval(`(() => {
+        const inp = document.getElementById("drawer-compose-input");
+        inp.value = "Ping from E2E";
+        inp.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await cdp.click("#drawer-compose-send");
+      await cdp.waitFor(
+        'document.querySelectorAll("#drawer-sent-list .drawer-sent-row").length >= 1 && (document.getElementById("drawer-sent-list")?.textContent ?? "").includes("Delivered")',
+      );
+      await cdp.waitFor(
+        '(document.getElementById("drawer-sent-list")?.textContent ?? "").includes("Received and looking at it now.")',
+      );
+      const afterSend = await cdp.eval<{ turnChecked: boolean; value: string }>(
+        `({ turnChecked: Boolean(document.getElementById("drawer-compose-turn")?.checked), value: document.getElementById("drawer-compose-input")?.value ?? "" })`,
+      );
+      assert.equal(
+        afterSend.turnChecked,
+        true,
+        "delivery resets to 'when this turn ends' after send",
+      );
+      assert.equal(afterSend.value, "", "draft clears after successful send");
+
+      // Open @copy (marked in demo rules.show.cannot_answer) and verify pre-send warning
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+      await cdp.clickReal('#territory-graph [data-seat="copy"]');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("copy")',
+      );
+      await cdp.waitFor('!document.getElementById("drawer-compose-warn").hidden');
+      const warnText = await cdp.eval<string>(
+        'document.getElementById("drawer-compose-warn")?.textContent ?? ""',
+      );
+      assert.ok(warnText.includes("cannot reply to you"), `unexpected warning: ${warnText}`);
+
+      // Open remote @api, send, and verify log.follow rejected flips the row to Not delivered
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+      await cdp.clickReal('#territory-graph [data-seat="api"]');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("api")',
+      );
+      await cdp.eval(`(() => {
+        const inp = document.getElementById("drawer-compose-input");
+        inp.value = "Check remote rejection";
+        inp.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await cdp.click("#drawer-compose-send");
+      await cdp.waitFor(
+        'Boolean(document.querySelector("#drawer-sent-list .drawer-sent-row.is-rejected"))',
+      );
+      const rejText = await cdp.eval<string>(
+        'document.querySelector("#drawer-sent-list .drawer-sent-row.is-rejected")?.textContent ?? ""',
+      );
+      assert.ok(
+        rejText.includes('The batolin on "alice-desktop" does not accept messages'),
+        `expected device-named rejection row, got: ${rejText}`,
+      );
+
+      // Re-open @ui for transcript assertions below
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+      await cdp.clickReal('#territory-graph [data-seat="ui"]');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("ui")',
       );
       await cdp.click("#drawer-tab-transcript");
       await cdp.waitFor('!document.getElementById("drawer-transcript-pane").hidden');
@@ -1431,14 +1518,25 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       );
       assert.equal(dimAfterLeave, 0, "leaving a pebble island must clear every dimmed node (#568)");
 
-      // Real pointer drag 270px to the left: must STAY where dropped (not pulled back to center!) and persist
-      const dragBefore = await cdp.eval<{ line: string; x: number; y: number }>(`(() => {
+      // Real pointer drag 270px to the left: must HOLD its exact drop point (neither pushed back nor pushed on) and persist
+      const dragBefore = await cdp.eval<{
+        line: string;
+        x: number;
+        y: number;
+        nx: number;
+        ny: number;
+      }>(`(() => {
         const isl = document.querySelector("#cosmos-stage [data-const-line]");
+        const line = isl.getAttribute("data-const-line") ?? "";
         const b = isl.querySelector(".c-pebble-hit").getBoundingClientRect();
+        const surf = document.querySelector('#cosmos-stage [data-pebble-surface="' + line + '"] > g');
+        const m = (surf?.getAttribute("transform") || "").match(/translate\\(([-\\d.]+) ([-\\d.]+)\\)/);
         return {
-          line: isl.getAttribute("data-const-line") ?? "",
+          line,
           x: b.left + b.width / 2,
           y: b.top + b.height / 2,
+          nx: m ? Number(m[1]) : 0,
+          ny: m ? Number(m[2]) : 0,
         };
       })()`);
       await cdp.send("Input.dispatchMouseEvent", {
@@ -1471,22 +1569,49 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         button: "left",
         clickCount: 1,
       });
-      // Wait 550ms to verify physics does NOT pull the dropped island back toward center
-      await new Promise((r) => setTimeout(r, 550));
-      const afterDrag = await cdp.eval<{ cx: number; persisted: boolean }>(`(() => {
-        const isl = document.querySelector('#cosmos-stage [data-const-line="' + ${JSON.stringify(dragBefore.line)} + '"]');
-        const b = isl.querySelector(".c-pebble-hit").getBoundingClientRect();
+      const atDrop = await cdp.eval<{ nx: number; ny: number }>(`(() => {
+        const surf = document.querySelector('#cosmos-stage [data-pebble-surface="' + ${JSON.stringify(dragBefore.line)} + '"] > g');
+        const m = (surf?.getAttribute("transform") || "").match(/translate\\(([-\\d.]+) ([-\\d.]+)\\)/);
+        return { nx: m ? Number(m[1]) : 0, ny: m ? Number(m[2]) : 0 };
+      })()`);
+      // Wait 750ms to verify neighbours make way without pushing the dropped pebble off its spot (#658)
+      await new Promise((r) => setTimeout(r, 750));
+      const afterDrag = await cdp.eval<{
+        nx: number;
+        ny: number;
+        persisted: boolean;
+        saved: { x: number; y: number } | null;
+      }>(`(() => {
+        const line = ${JSON.stringify(dragBefore.line)};
+        const surf = document.querySelector('#cosmos-stage [data-pebble-surface="' + line + '"] > g');
+        const m = (surf?.getAttribute("transform") || "").match(/translate\\(([-\\d.]+) ([-\\d.]+)\\)/);
+        const raw = sessionStorage.getItem("batolin.ui.cosmos.pos.v1");
+        const parsed = raw ? JSON.parse(raw) : null;
         return {
-          cx: b.left + b.width / 2,
-          persisted: Boolean(sessionStorage.getItem("batolin.ui.cosmos.pos.v1")),
+          nx: m ? Number(m[1]) : 0,
+          ny: m ? Number(m[2]) : 0,
+          persisted: Boolean(raw),
+          saved: parsed?.[line] ?? null,
         };
       })()`);
-      const movedLeftPx = dragBefore.x - afterDrag.cx;
+      const movedLeftPx = dragBefore.nx - afterDrag.nx;
+      const driftX = Math.abs(afterDrag.nx - atDrop.nx);
+      const driftY = Math.abs(afterDrag.ny - atDrop.ny);
       assert.ok(
-        movedLeftPx >= 230,
-        `dragged pebble island (${dragBefore.line}) must stay near its drop point instead of springing back (movedLeft=${movedLeftPx.toFixed(1)}px)`,
+        driftX <= 1 && driftY <= 1,
+        `dragged pebble island (${dragBefore.line}) must hold its exact drop point instead of being pushed by neighbours (driftX=${driftX.toFixed(1)}px, driftY=${driftY.toFixed(1)}px)`,
+      );
+      assert.ok(
+        movedLeftPx >= 255 && movedLeftPx <= 285,
+        `dragged pebble island (${dragBefore.line}) must rest near the 270px drop displacement (movedLeft=${movedLeftPx.toFixed(1)}px)`,
       );
       assert.equal(afterDrag.persisted, true, "dragged pebble positions persist in sessionStorage");
+      assert.ok(
+        afterDrag.saved !== null &&
+          Math.abs(afterDrag.saved.x - afterDrag.nx) <= 2 &&
+          Math.abs(afterDrag.saved.y - afterDrag.ny) <= 2,
+        `persisted coordinate must match resting pebble center (${JSON.stringify(afterDrag.saved)} vs ${afterDrag.nx},${afterDrag.ny})`,
+      );
       await cdp.send("Emulation.clearDeviceMetricsOverride");
 
       await cdp.click("#const-exit-btn");
