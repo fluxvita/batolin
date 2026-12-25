@@ -92,6 +92,7 @@ import {
   type StreamHandler,
 } from "./connections.ts";
 import { Delivery, type GatherMs, wakeSource } from "./delivery.ts";
+import { SeatDescribe } from "./describe.ts";
 import { EndingLines } from "./ending-lines.ts";
 import { FinishWaits } from "./finish.ts";
 import { currentHosts, goneHost, HOSTS_FILE, readHosts, searchAgain } from "./host-exe.ts";
@@ -191,6 +192,7 @@ export class LocalProcess {
   /** msg.get, msg.recent, queue.list, log.*; null without a store. */
   readonly queries: Queries | null;
   private readonly personInbox: PersonInbox | null;
+  private readonly seatDescribe: SeatDescribe | null;
   /** Batches, inbox.take and inbox.ack; null without a store. */
   readonly delivery: Delivery | null;
   /** What sessions are told of a line removed under them (4.13): `note(line)` as it goes. */
@@ -758,6 +760,15 @@ export class LocalProcess {
               : { turnClock: () => this.states?.clock() ?? Date.now() }),
           });
     const { queries } = this;
+    this.seatDescribe =
+      store === null
+        ? null
+        : new SeatDescribe({
+            store,
+            isRemote: (line, seat) => extra.remote?.seats.isRemote(line, seat) === true,
+            isHere: (line, seat) =>
+              store.identities.seat(line, seat) !== null || policy.isDeclared(line, seat),
+          });
     this.personInbox =
       store === null || queries === null
         ? null
@@ -1404,6 +1415,7 @@ export class LocalProcess {
           ...(this.messages?.handlers() ?? []),
           ...(this.queries?.handlers() ?? []),
           ...(this.personInbox?.handlers() ?? []),
+          ...(this.seatDescribe?.handlers() ?? []),
           ...adminHandlers({
             upstream: () => this.cloud?.upstream() ?? upstreamIn(this.paths.home),
             rules: this.rules,

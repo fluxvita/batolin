@@ -11,6 +11,7 @@ import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import type { SeatSignals } from "../local/signals.ts";
 import { SEAT_STATES, type SeatStatus, type StatusObject } from "../local/status.ts";
 import type { CachedLine } from "../local/store/cloud-lines.ts";
+import { NOT_DESCRIBED } from "../local/store/descriptions.ts";
 import { type Capabilities, parseCapabilities } from "../protocol/hello.ts";
 import type { Upstream } from "./deployment.ts";
 
@@ -383,6 +384,8 @@ export function remoteObject(
     undelivered: null,
     unconfirmed: null,
     failed_deliveries: null,
+    // Its device does not say them yet (0057).
+    ...NOT_DESCRIBED,
     usage: [],
     waiting_for: waitingFor === null ? null : cutBytes(waitingFor, REPORT_WAITING_FOR_BYTES),
     same_name: [],
@@ -532,6 +535,8 @@ function offlineSeat(line: string, seat: string): RemoteSeatStatus {
     undelivered: null,
     unconfirmed: null,
     failed_deliveries: null,
+    // Its device does not say them yet (0057).
+    ...NOT_DESCRIBED,
     usage: [],
     waiting_for: null,
     same_name: [],

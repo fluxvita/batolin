@@ -41,7 +41,11 @@ const OWN_SEAT: ReadonlySet<string> = new Set(["sub.list", "queue.list", "rules.
 const STATES: ReadonlySet<string> = new Set(["status.get", "seat.wait"]);
 
 /** What such a session sees of another seat, or of a source: who is there, and whether it hears. */
-const SEEN_OF_OTHERS = ["line", "seat", "state", "since", "device_name", "reply_blocked"] as const;
+const SEEN_OF_OTHERS = [
+  ...["line", "seat", "state", "since", "device_name", "reply_blocked"],
+  // To see whom to give work to (0057).
+  ...["title", "about"],
+] as const;
 
 function refused(why: string): ProtocolError {
   return new ProtocolError("not_allowed", `${why}: this is a sandboxed seat's own endpoint`);

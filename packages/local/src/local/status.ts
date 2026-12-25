@@ -25,6 +25,7 @@ import { resolveMessageId } from "./message-ids.ts";
 import type { RulesState } from "./rules-store.ts";
 import type { SeatSignals } from "./signals.ts";
 import type { SeatState, States } from "./states.ts";
+import { type DescribedBy, NOT_DESCRIBED } from "./store/descriptions.ts";
 import type { InstanceRecord, SeatRecord } from "./store/identities.ts";
 import type { Store } from "./store/store.ts";
 import type { UsageLeft, UsageLimits } from "./usage.ts";
@@ -85,6 +86,14 @@ export interface SeatStatus {
   failed_deliveries: number;
   /** What is left of the usage limits (4.10). */
   usage: UsageLeft[];
+  /**
+   * The seat's name and description (0057), and who wrote each last; null for none. To every
+   * caller here and the same user's other devices, never to a collaborator's.
+   */
+  title: string | null;
+  about: string | null;
+  title_by: DescribedBy | null;
+  about_by: DescribedBy | null;
   waiting_for: string | null;
   /** Unclaimed sessions of the same name (4.2). */
   /** `pid` is null for a per_batch host's conversation with no process now (4.14). */
@@ -374,6 +383,7 @@ function unknownObject(line: string, seat: string, kind: "seat" | "source"): unk
     unconfirmed: null,
     failed_deliveries: null,
     usage: null,
+    ...NOT_DESCRIBED,
     waiting_for: null,
     same_name: null,
     name_mismatch: null,
@@ -756,6 +766,7 @@ export class Status {
       unconfirmed: counts.unconfirmed,
       failed_deliveries: counts.failed,
       usage: this.o.usage?.seatLeft(line, seat) ?? [],
+      ...store.descriptions.get(line, seat),
       waiting_for: state === "blocked" ? (view?.waitingFor ?? null) : null,
       same_name: this.o.sameName?.(line, seat) ?? [],
       name_mismatch: this.o.nameMismatch?.(line, seat) ?? null,
@@ -1632,7 +1643,10 @@ export class Status {
 /** What status.follow follows of an object (4.14): a change of any of these is an event. */
 function followSignature(o: StatusObject): string {
   return "instance" in o
-    ? JSON.stringify([o.state, o.waiting_for, o.instance, o.capabilities, o.launcher])
+    ? JSON.stringify([
+        ...[o.state, o.waiting_for, o.instance, o.capabilities, o.launcher],
+        ...[o.title, o.title_by, o.about, o.about_by],
+      ])
     : JSON.stringify([o.state, o.since]);
 }
 
