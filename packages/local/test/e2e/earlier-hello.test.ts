@@ -82,7 +82,7 @@ describe("batolin 0.2.0 on one end, this version on the other", {
         await all.step("a hand-over to it: refused, laptop to be upgraded", async () => {
           const r = await box.cli(["hub", "handover", "laptop"]);
           assert.equal(r.code, 1, r.all);
-          assert.match(r.all, /upgrade batolin on laptop first/);
+          assert.match(r.all, /upgrade batolin on "?laptop"? first/);
           assert.match(r.all, /the target: "laptop" \([^)]*hub storage not reported\)/);
         });
       }
