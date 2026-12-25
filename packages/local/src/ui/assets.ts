@@ -33,6 +33,7 @@ const SCRIPTS = [
   "overview.js",
   "perm-inspector.js",
   "popovers.js",
+  "same-seat.js",
   "seat-drawer.js",
   "seat-form.js",
   "text.js",

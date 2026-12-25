@@ -155,6 +155,7 @@ const EXPECTED_PAGE_SCRIPTS = [
   "overview.js",
   "perm-inspector.js",
   "popovers.js",
+  "same-seat.js",
   "seat-drawer.js",
   "seat-form.js",
   "text.js",
@@ -10177,6 +10178,180 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.equal(permOnlyCav.windowPrompt, null);
       assert.equal(permOnlyCav.permissionWait, PERMISSION_WAIT_NOTE);
     });
+
+    // Fails if an answer half written goes to whoever has the seat's name now without a word: said
+    // too late (the list is not drawn again while one types in it), not looked at as it is sent,
+    // "Now" kept for the other, or what was written lost.
+    for (const drawn of [false, true])
+      it(`an answer half written when the seat's name goes to another computer: told first${drawn ? ", while one types" : ""}`, async (t) => {
+        const DRAWER_IDS = [
+          "triage-dock",
+          "needs-pill",
+          "for-you-pill",
+          "seat-drawer",
+          "drawer-backdrop",
+          "drawer-host-ic",
+          "drawer-seat-name",
+          "drawer-seat-state",
+          "drawer-seat-sub",
+          "drawer-actions",
+          "drawer-question-sec",
+          "drawer-health-sec",
+          "drawer-bg-sec",
+          "drawer-steps-sec",
+          "drawer-steps",
+          "drawer-result-sec",
+          "drawer-detail",
+          "drawer-ephemeral-sec",
+          "drawer-queue",
+          "drawer-queue-cnt",
+          "drawer-tab-overview",
+          "drawer-tab-transcript",
+          "drawer-overview-pane",
+          "drawer-transcript-pane",
+          "drawer-tx-list",
+          "drawer-tx-notice",
+          "drawer-tx-badge",
+          "drawer-tx-scope",
+          "drawer-compose-input",
+          "drawer-compose-send",
+          "drawer-compose-attach",
+          "drawer-compose-turn",
+          "drawer-compose-now",
+          "drawer-compose-now-note",
+          "drawer-compose-perm-note",
+          "drawer-compose-warn",
+          "drawer-compose-hint",
+          "drawer-sent-list",
+          "link-confirm-sheet",
+          "link-confirm-backdrop",
+        ];
+        const dom = installFakeDom(DRAWER_IDS);
+        t.after(() => dom.restore());
+        const asked: { op: string; params: Record<string, unknown> }[] = [];
+        const mine = {
+          seat: "dev",
+          state: "idle",
+          user: "alice",
+          session_id: "one",
+          instance: "1",
+        };
+        const objects = new Map<string, Record<string, unknown>>([["dev", mine]]);
+        const page = {
+          line: "team",
+          connected: true,
+          nextId: 1,
+          me: "alice",
+          localDevice: "desk",
+          capabilities: { supportsApiV1: true },
+          sendingUnavailableReason: null,
+          cannotAnswerByLine: new Map(),
+          rejectedMessages: new Map(),
+          handedMessages: new Map(),
+          queueSeat: null,
+          queueLine: null,
+          messages: new Map(),
+          lineOrder: ["team"],
+          status: { objects },
+          allLines: new Map([["team", { objects, messages: new Map(), threads: new Map() }]]),
+          forYouSupported: true,
+          forYouCounts: { unread: 1, questions: 1 },
+        };
+        const question = {
+          message: {
+            id: "01JF0000000000000000000002",
+            line: "team",
+            ts: "2026-12-25T09:30:00.000Z",
+            from: { kind: "seat", name: "dev" },
+            subject: "person.lan:alice",
+            mark: "question",
+            body: "Which port?",
+          },
+          read: true,
+          answered: false,
+          dismissed: false,
+        };
+        const ask = async (op: string, params: Record<string, unknown> = {}) => {
+          asked.push({ op, params });
+          if (op === "person.inbox")
+            return { ok: true, result: { messages: [question], next: null } };
+          if (op === "msg.publish") return { ok: true, result: { id: "01JFPUB1", deliveries: [] } };
+          if (op === "rules.show") return { ok: true, result: { rules: {}, cannot_answer: [] } };
+          return { ok: true, result: [] };
+        };
+        const drawerCtrl = createSeatDrawerController({
+          page: page as never,
+          el: dom.el as never,
+          ask: ask as never,
+          sendWs: () => false,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          closeMenus: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          recordHistory: () => {},
+          draw: () => {},
+        });
+        const list = createForYouController({
+          doc: dom.doc as never,
+          page: page as never,
+          ask: ask as never,
+          drawerCtrl,
+          draw: () => {},
+        });
+        const all = (pred: (n: FakeEl) => boolean) => dom.findAll(list.element as never, pred);
+        const one = (pred: (n: FakeEl) => boolean) => {
+          const n = all(pred)[0];
+          assert.ok(n !== undefined);
+          return n;
+        };
+        const words = (n: FakeEl): string =>
+          `${n.textContent}${n.children.map((c) => words(c as FakeEl)).join("")}`;
+        const box = () => one((n) => n.tag === "textarea");
+        const told = () => {
+          const n = one((x) => x.className.includes("fy-other-seat"));
+          return n.hidden ? "" : n.textContent;
+        };
+        const now = () => one((n) => n.tag === "input" && n.value === "now");
+        const press = async () => {
+          await one((n) => n.tag === "form").dispatch("submit");
+          await new Promise((r) => setTimeout(r, 0));
+        };
+        const published = () => asked.filter((a) => a.op === "msg.publish");
+
+        await list.refreshInbox({ initial: true });
+        await one((n) => n.tag === "button" && words(n) === "Reply").dispatch("click");
+        now().checked = true;
+        await now().dispatch("change");
+        box().value = "8080, and restart it";
+        await box().dispatch("input");
+        assert.equal(told(), "");
+
+        // The name is another computer's; the person is typing, and nothing is drawn yet as they send.
+        (dom.doc as { activeElement?: unknown }).activeElement = box();
+        objects.set("dev", { seat: "dev", state: "idle", user: "alice", device_name: "box" });
+        (list.element as unknown as { contains: () => boolean }).contains = () => true;
+        const typedIn = box();
+        if (drawn) list.render();
+        else await press();
+        assert.equal(box(), typedIn, "the box one types in is not made anew");
+        assert.equal(published().length, 0, "told first");
+        assert.match(told(), /^A new session has this name now: read what you wrote/);
+        assert.equal(box().value, "8080, and restart it");
+        assert.equal(now().checked, false);
+        list.render();
+        assert.match(told(), /^A new session has this name now/, "and it stays");
+
+        // Read, "Now" chosen again for this one, drawn anew: it is theirs to send.
+        now().checked = true;
+        await now().dispatch("change");
+        (dom.doc as { activeElement?: unknown }).activeElement = null;
+        list.render({ force: true });
+        assert.equal(now().checked, true, "not taken back again");
+        await press();
+        assert.equal(published().length, 1);
+        assert.equal(published()[0]?.params["reply_to"], question.message.id);
+      });
 
     it("reuses #707 composer for inline reply_to and cross-line New message, paginates older messages, handles delivery refusal revert, and enforces plain-text + 0048 link guardrails", async () => {
       const DRAWER_IDS = [
