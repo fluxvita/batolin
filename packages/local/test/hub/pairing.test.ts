@@ -185,7 +185,8 @@ describe("user.add", () => {
   it("a device that never connected: named, let go, in again with the new code", async (t) => {
     const h = await hub(t);
     const device = await h.device();
-    const first = await h.pair((await h.added("alice"))["pair_code"] as string, device);
+    const before = (await h.added("alice"))["pair_code"] as string;
+    const first = await h.pair(before, device);
     assert.equal(first.status, 200);
     const id = result(await h.add("alice"))["proposal_id"] as string;
     const shown = result(await h.admin.ask("proposal.show", { proposal_id: id }));
@@ -202,6 +203,9 @@ describe("user.add", () => {
     const rows = (table: string, by: string) =>
       h.db.prepare(`SELECT count(*) AS n FROM ${table} WHERE ${by} = ?`).get(device.id)?.["n"];
     assert.deepEqual([rows("devices", "id"), rows("access_tokens", "device")], [0, 0]);
+    // The first code, tried once more: replaced, not used by somebody.
+    const old = await h.pair(before, device);
+    assert.equal(old.json["batolin_error"], "pair_code_expired");
     assert.equal((await h.pair(got["pair_code"] as string, device)).status, 200);
   });
 });

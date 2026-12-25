@@ -366,10 +366,11 @@ function goodCode(db: DatabaseSync, code: TakenCode, device: string, now: number
   if (row === undefined) {
     throw new GrantError(400, "invalid_grant", "not a pairing code of this hub");
   }
-  // Taken by this very device, which never got in with it and is late: not somebody else's doing.
+  // Taken by this very device, which never got in with it and is late, or was let go since: not
+  // somebody else's doing.
   const late =
     row.used_by === device &&
-    db.prepare("SELECT 1 FROM devices WHERE id = ? AND last_seen IS NULL").get(device) !==
+    db.prepare("SELECT 1 FROM devices WHERE id = ? AND last_seen IS NOT NULL").get(device) ===
       undefined;
   if (row.used !== null && !late) {
     throw new GrantError(
