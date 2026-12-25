@@ -97,12 +97,15 @@ export async function callTool(args: unknown, o: ToolOptions): Promise<ToolAnswe
       return { text: "Not done: batolin cannot tell which session called.", isError: true };
     return { text: await act(action, given, client, signal, went), isError: false };
   } catch (err) {
-    if (late.aborted) {
-      const text = went.out
-        ? "batolin did not answer in time: it is not known whether the message was sent. Do not send it again before you know: tell your user."
-        : "Not done: batolin did not answer in time. Tell your user.";
+    // Given to batolin, and nothing answered: out of time, or the connection went (batolin start
+    // puts another in its place). It may have been taken; sent again, it would be there twice.
+    if (went.out && !(err instanceof RequestError)) {
+      const text =
+        "batolin did not answer: it is not known whether the message was sent. Do not send it again before you know: tell your user.";
       return { text, isError: true };
     }
+    if (late.aborted)
+      return { text: "Not done: batolin did not answer in time. Tell your user.", isError: true };
     return { text: said(err), isError: true };
   } finally {
     client?.close();
