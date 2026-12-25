@@ -293,6 +293,46 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     }
   });
 
+  // Fails if choosing a thread in the timeline under the board stops the page from being drawn: the
+  // board and the timeline then stay as they were, whatever happens on the line (#810).
+  it("a thread chosen under the board: its seats stand out, until it is chosen again", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor('document.getElementById("line-select")?.options.length > 0');
+      await cdp.eval(`(() => {
+        const sel = document.getElementById("line-select");
+        sel.value = "my-fleet";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      const of = (sel: string) => `document.querySelectorAll('${sel}').length`;
+      const [hi, dim] = ["is-hi", "is-dim"].map((c) => of(`#territory-graph [data-seat].${c}`));
+      const chosen = of("#tl-body .tl-row.is-hi");
+      await cdp.waitFor(
+        `${of("#territory-graph [data-seat]")} >= 5 && ${of("#tl-body .tl-row")} > 0`,
+      );
+      // The line's messages come in one after another, and its threads with them: until none has for
+      // a while, the row that is pressed may move away.
+      let rows = 0;
+      for (let same = 0; same < 5; ) {
+        const now = await cdp.eval<number>(of("#tl-body .tl-row"));
+        same = now > 0 && now === rows ? same + 1 : 0;
+        rows = now;
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      assert.deepEqual(await cdp.eval([hi, dim, chosen].join(" + ")), 0);
+      await cdp.clickReal("#tl-body .tl-row");
+      await cdp.waitFor(`${chosen} === 1 && ${hi} > 0 && ${dim} > 0`);
+      const after = await cdp.eval<number>(of("#tl-body .tl-row"));
+      assert.ok(after >= rows, `the timeline is there: ${after} of ${rows}`);
+      await cdp.screenshot("02-thread-chosen");
+      await cdp.clickReal("#tl-body .tl-row.is-hi");
+      await cdp.waitFor(`${chosen} === 0 && ${hi} === 0 && ${dim} === 0`);
+      assert.deepEqual([cdp.pageErrors, cdp.consoleErrors], [[], []]);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
   it("Web App: 0034 decision inbox (proposal.show + join.claim), seat drawer, and operations view", async () => {
     const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
     try {
