@@ -310,19 +310,26 @@ export class CodexAdapter {
     const controller = new AbortController();
     if (event.resume !== null) this.batches.set(event.resume, controller);
     let reported: Promise<unknown> = Promise.resolve();
-    const result = await this.runOne(
-      {
-        ...info,
-        resume: event.resume,
-        prompt: event.start.prompt.trim() === "" ? DEFAULT_START_PROMPT : event.start.prompt,
-        onRead: (id) => {
-          this.batches.set(id, controller);
-          this.launched.set(id, info);
-          reported = this.reportStarted(event, id);
+    let result: BatchResult;
+    try {
+      result = await this.runOne(
+        {
+          ...info,
+          resume: event.resume,
+          prompt: event.start.prompt.trim() === "" ? DEFAULT_START_PROMPT : event.start.prompt,
+          onRead: (id) => {
+            this.batches.set(id, controller);
+            this.launched.set(id, info);
+            reported = this.reportStarted(event, id);
+          },
         },
-      },
-      controller,
-    );
+        controller,
+      );
+    } catch (error) {
+      // Not left as running, or the session could never be gone on with. The link reports it.
+      for (const [id, c] of this.batches) if (c === controller) this.batches.delete(id);
+      throw error;
+    }
     await reported;
     if (!result.read) {
       const why = result.error ?? "Codex did not take the first batch";

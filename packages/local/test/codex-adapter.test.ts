@@ -261,6 +261,25 @@ test("a launch that began no turn fails with its class; one that cannot run runs
   assert.equal(r.batches.length, 1);
 });
 
+// Fails if a resume an error of the adapter's own broke off leaves its session as running: every
+// later one would be refused as still_running, until the adapter starts anew.
+test("a resume that throws can be tried again", async (t) => {
+  let broken = true;
+  const r = await rig(t, {
+    runBatch: async () => {
+      if (broken) throw new TypeError("no such thing");
+      return refused({ failure: "bad_resume", error: "no rollout found" });
+    },
+  });
+  await assert.rejects(r.adapter.onEvent(launch({}, S1)), /no such thing/);
+  broken = false;
+  await r.adapter.onEvent(launch({}, S1));
+  assert.deepEqual(
+    r.ops("adapter.failed").map((p) => p["code"]),
+    ["bad_resume"],
+  );
+});
+
 test("turn batches resume the session one at a time, in order; other modes are refused", async (t) => {
   const release: (() => void)[] = [];
   const r = await rig(t, {

@@ -48,6 +48,29 @@ function toLinkError(error: unknown): unknown {
 }
 
 /**
+ * One event, handled. What the loop did not foresee (it logs and reports its own failures) is
+ * logged, and a launch it broke off is reported failed: else the seat stays stopped, with nothing
+ * said anywhere. One that has a result already takes no other (4.14).
+ */
+async function handled(
+  client: Client,
+  event: AdapterEvent,
+  onEvent: (event: AdapterEvent) => Promise<void>,
+): Promise<void> {
+  try {
+    await onEvent(event);
+  } catch (error) {
+    const what = error instanceof Error ? error.message : String(error);
+    process.stderr.write(`${new Date().toISOString()} ${event.event}: ${what}\n`);
+    if (event.event !== "launch") return;
+    const reason = `an error in batolin's adapter: ${what}`;
+    await client
+      .request("adapter.failed", { launch: event.launch, reason, code: "adapter_error" })
+      .catch(() => {});
+  }
+}
+
+/**
  * Connects as the adapter (hello with the declaration, no credential, never autospawning) and
  * returns the AdapterLink the main loop runs on. Rejects like Client.connect: RequestError for a
  * refused hello (`not_allowed`, `taken`), LocalUnavailable when nothing answers, UnsafeHomeError
@@ -86,8 +109,7 @@ export async function connectAdapter(
       try {
         stream = await client.stream("adapter.attach", {}, (event) => {
           const { stream: _stream, ...fields } = event;
-          // The loop handles each event's work on its own; failures there are logged by it.
-          void onEvent(fields as unknown as AdapterEvent).catch(() => {});
+          void handled(client, fields as unknown as AdapterEvent, onEvent);
         });
       } catch (error) {
         throw toLinkError(error);
