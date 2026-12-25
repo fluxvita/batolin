@@ -44,14 +44,15 @@ export function wholeParts(
 
 /**
  * Whose words a message is. A person's only when it is the one who writes: "an earlier message of
- * your user" is batolin's word for it (4.6). One kept without a user is from before its line was on
- * a hub, when nobody but this computer's user could write.
+ * your user" is batolin's word for it (4.6). Without a user on either side, the line was only here
+ * then or is now: a person's message goes to their own seats alone, so what is kept here is this
+ * computer's user's.
  */
 function writer(m: StoredMessage, user: string | null): QuoteFrom {
   if (m.from.kind === "system") throw bad("a notice of batolin's cannot be quoted");
   if (m.from.kind === "person") {
-    if (m.from.user !== null && m.from.user !== user) {
-      throw bad("another user's message cannot be quoted");
+    if (m.from.user !== null && user !== null && m.from.user !== user) {
+      throw bad("a message written under another account cannot be quoted");
     }
     return { kind: "person" };
   }

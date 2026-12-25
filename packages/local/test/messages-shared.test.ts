@@ -813,7 +813,7 @@ describe("a person on a shared line (0042)", () => {
     ]);
     const refused = await quote(bobs);
     assert.equal(code(refused), "bad_request");
-    assert.match(JSON.stringify(refused), /another user's message cannot be quoted/);
+    assert.match(JSON.stringify(refused), /written under another account/);
   });
 
   // Fails if one written while the hub cannot be reached is refused by what is not known.

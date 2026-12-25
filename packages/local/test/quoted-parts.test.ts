@@ -134,8 +134,12 @@ describe("the parts as they are sent", () => {
     const person = (user: string | null) => ({ from: { kind: "person" as const, user } });
     assert.deepEqual(quoted(person("corp:alice")).from, { kind: "person" });
     assert.deepEqual(quoted(person(null)).from, { kind: "person" });
-    assert.throws(() => quoted(person("corp:bob")), refused);
-    assert.throws(() => quoted(person("corp:bob"), null), refused);
+    // The line was on a hub when it was written, and is only here again.
+    assert.deepEqual(quoted(person("corp:alice"), null).from, { kind: "person" });
+    assert.throws(() => quoted(person("corp:bob")), {
+      ...refused,
+      message: "a message written under another account cannot be quoted",
+    });
     assert.throws(() => quoted({ from: { kind: "system" } }), refused);
     assert.deepEqual(quoted({ from: { kind: "source", name: "github" } }).from, {
       kind: "source",
