@@ -791,6 +791,31 @@ describe("a person on a shared line (0042)", () => {
     );
   });
 
+  // Fails if what this user wrote before the line was on a hub, kept without a user, is no longer
+  // theirs once others are on it; or if another's is said to be theirs (0059).
+  it("quoting what a person wrote: one's own from before the hub; never a collaborator's", async (t) => {
+    const s = await serve(t, { role: "owner" });
+    await s.seat("a-dev");
+    const [before, bobs] = ["01JK000000000000000000000A", "01JK000000000000000000000B"];
+    const old = person(ALICE, before, "seat.a-dev");
+    s.store.accept({ ...old, from: { kind: "person", user: null }, body: "before" });
+    s.store.accept(person(BOB, bobs, "seat.b-two"));
+    const quote = (message_id: string) =>
+      s.op.request("msg.publish", {
+        ...{ subject: "seat.a-dev", body: "x" },
+        parts: [{ kind: "quote", message_id }],
+      });
+    const id = ok(await quote(before))["id"] as string;
+    const m = s.store.getMessage(id);
+    assert.deepEqual(m?.from, { kind: "person", user: ALICE });
+    assert.deepEqual(m?.parts, [
+      { kind: "quote", from: { kind: "person" }, message_id: before, text: "before" },
+    ]);
+    const refused = await quote(bobs);
+    assert.equal(code(refused), "bad_request");
+    assert.match(JSON.stringify(refused), /another user's message cannot be quoted/);
+  });
+
   // Fails if one written while the hub cannot be reached is refused by what is not known.
   it("offline: kept for the hub", async (t) => {
     const s = await serve(t, { people: false, rules: DEFAULTS });
