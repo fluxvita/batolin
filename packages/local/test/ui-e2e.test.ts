@@ -2581,6 +2581,108 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     }
   });
 
+  // Fails if `.triage-dock` lies over `.canvas-float-tr` (lens switch, seat counts, or board
+  // controls) or either cannot be seen and clicked at narrower widths (#770).
+  it("a narrower window: the triage bar and the board's buttons stay clear of each other (#770)", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && !document.getElementById("triage-dock").hidden',
+      );
+      await cdp.eval(`(() => {
+        const sel = document.getElementById("line-select");
+        sel.value = "my-fleet";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await cdp.waitFor(
+        '!document.getElementById("triage-dock").hidden && document.querySelectorAll("#canvas-meta .cm-pill").length >= 3',
+      );
+
+      for (const width of [1470, 1100, 1020, 900, 850, 800, 640, 480, 420]) {
+        await cdp.send("Emulation.setDeviceMetricsOverride", {
+          width,
+          height: 847,
+          deviceScaleFactor: 1,
+          mobile: false,
+        });
+        await cdp.waitFor(`window.innerWidth === ${width}`);
+        const bad = await cdp.eval<string[]>(`(() => {
+          const out = [];
+          const pill = document.querySelector("#triage-dock .triage-pill");
+          const floatTr = document.querySelector(".canvas-float-tr");
+          if (!pill || !floatTr) return ["missing triage-pill or canvas-float-tr"];
+          const pb = pill.getBoundingClientRect();
+          const fb = floatTr.getBoundingClientRect();
+          const overlaps =
+            pb.left < fb.right - 0.5 &&
+            pb.right > fb.left + 0.5 &&
+            pb.top < fb.bottom - 0.5 &&
+            pb.bottom > fb.top + 0.5;
+          if (overlaps) out.push("triage-pill overlaps canvas-float-tr");
+
+          const checkReachable = (e, name) => {
+            if (!e || e.hidden) return;
+            const b = e.getBoundingClientRect();
+            if (b.width === 0 || b.height === 0) return;
+            if (b.left < -0.5 || b.right > innerWidth + 0.5) {
+              out.push(name + " outside viewport");
+              return;
+            }
+            const at = document.elementFromPoint((b.left + b.right) / 2, (b.top + b.bottom) / 2);
+            if (at === null || (at !== e && !e.contains(at))) {
+              out.push(name + " covered");
+            }
+          };
+
+          checkReachable(pill, "triage-pill");
+          for (const e of document.querySelectorAll(
+            ".canvas-float-tr button:not([hidden]), #canvas-meta .cm-pill",
+          )) {
+            checkReachable(e, e.id || e.textContent?.trim() || "float-tr-item");
+          }
+          return out;
+        })()`);
+        assert.deepEqual(bad, [], `at ${width} px`);
+      }
+
+      // Actually click both `.triage-pill` and `#lens-perm-btn` / `#lens-flow-btn` at 850 px and 480 px
+      for (const width of [850, 480]) {
+        await cdp.send("Emulation.setDeviceMetricsOverride", {
+          width,
+          height: 847,
+          deviceScaleFactor: 1,
+          mobile: false,
+        });
+        await cdp.waitFor(`window.innerWidth === ${width}`);
+        await cdp.clickReal("#lens-perm-btn");
+        await cdp.waitFor(
+          'document.getElementById("lens-perm-btn").classList.contains("is-on") && !document.getElementById("perm-inspector").hidden',
+        );
+        await cdp.clickReal("#lens-flow-btn");
+        await cdp.waitFor(
+          'document.getElementById("lens-flow-btn").classList.contains("is-on") && document.getElementById("perm-inspector").hidden && document.getElementById("canvas-stage").classList.contains("has-attn-lane")',
+        );
+        await cdp.clickReal("#triage-dock .triage-pill");
+        await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") !== null');
+        // Board controls remain clickable even while `.triage-stack` is expanded
+        await cdp.clickReal("#ctrl-active-only");
+        await cdp.waitFor(
+          'document.getElementById("ctrl-active-only").classList.contains("is-on") && !document.getElementById("ctrl-clear-focus").hidden',
+        );
+        await cdp.clickReal("#ctrl-active-only");
+        await cdp.waitFor(
+          '!document.getElementById("ctrl-active-only").classList.contains("is-on") && document.getElementById("ctrl-clear-focus").hidden',
+        );
+        await cdp.clickReal("#triage-dock .triage-pill");
+        await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") === null');
+      }
+
+      assert.deepEqual(cdp.pageErrors, []);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
   it("Signal Bead Lab (/signal-lab): alabaster default, zero borders, zero console errors", async () => {
     const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/signal-lab`);
     try {
