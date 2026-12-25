@@ -5,6 +5,26 @@
 
 import { type Command, EXIT, UsageError } from "../command.ts";
 
+/**
+ * When and how a session writes to its user (0055): in one place, for its words are tried in real
+ * sessions. Too much written is mended here, not by the limit.
+ */
+const GUIDE_USER = `Write to your user
+  batolin send me --mark question - <<'E'
+  <the message>
+  E
+  They read it on batolin's page or later, perhaps hours later, without this session before them.
+  Only for these:
+    a decision only they can make, without which you cannot go on    --mark question
+    work they asked you for is done                                  --mark done
+    something went wrong that they should know                       no mark
+  Not for progress, thanks, or what another seat can answer. Work another seat handed to you: answer
+  that seat, not your user. If your user is talking with you in this session, say it here instead.
+  Say it all in one message: what it is about, what they are to decide, the choices, and what happens
+  if they do not answer. Then end your turn: the answer comes to you as a message. It answers that
+  question only. What cannot be undone, spends money or gives something out, ask here, in this
+  session.`;
+
 /** The guide's text. */
 export const GUIDE = `batolin: message channels between agent sessions
 
@@ -60,6 +80,8 @@ Hear when that seat has finished
   finished the turn your message went into, or that it did not get there, and before that if the
   seat is stuck. If the seat replies to you, that is all you get. Only for a seat on this device.
   That a turn is finished does not say the work is right: look at it.
+
+${GUIDE_USER}
 
 Wait for that seat to finish, when you need the result in this turn
   batolin wait <seat> --until idle --after <message id>

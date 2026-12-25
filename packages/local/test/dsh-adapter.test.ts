@@ -1469,6 +1469,9 @@ test("publish: as the claimed seat through adapter.publish; not_seat otherwise",
   assert.equal(code(await publish({ session_id: S2, action: "send", to: "orch" })), "bad_request");
   assert.equal(code(await publish({ session_id: S2, action: "reply", text: "x" })), "bad_request");
   assert.equal(p.ops("adapter.publish").length, 4, "the bad ones never reached the local process");
+  // `me` is the session's user (0055), not a seat of that name.
+  await publish({ session_id: S2, action: "send", to: "me", text: "x", mark: "question" });
+  assert.equal(p.ops("adapter.publish").at(-1)?.params["subject"], "person.me");
   // The local process gone: status says so, still answered by the adapter.
   p.dropLink();
   for (let i = 0; i < 100; i++) await new Promise((x) => setTimeout(x, 2));

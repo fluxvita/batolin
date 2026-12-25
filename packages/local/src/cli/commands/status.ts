@@ -22,6 +22,7 @@ import {
   undeclaredSeats,
   undeclaredSeatText,
 } from "../ending-lines.ts";
+import { forYouLine } from "../for-you.ts";
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
 import { visible } from "../picker.ts";
 import { blockedNote } from "../reply-blocked.ts";
@@ -212,6 +213,7 @@ async function localLines(
     undeclared_seats?: unknown;
     stopped_removals?: unknown;
     unclaimed_names?: unknown;
+    for_you?: unknown;
     cloud?: { confirmable?: unknown };
     wildcard_seats?: unknown;
     remote_wildcard_seats?: unknown;
@@ -227,7 +229,9 @@ async function localLines(
   const remote = Array.isArray(s.remote_wildcard_seats)
     ? (s.remote_wildcard_seats as { line: string; prefix: string }[])
     : [];
+  const forYou = forYouLine(s.for_you);
   const head = [
+    ...(forYou === null ? [] : [forYou]),
     ...(waiting === null ? [] : [waiting]),
     ...wildcards.map(wildcardLine),
     ...remote.map(remoteWildcardLine),
