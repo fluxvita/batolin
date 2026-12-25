@@ -89,8 +89,10 @@ export class LineDescribe {
     const { store } = this.o;
     const was = this.of(line);
     if (store.cloudLines.isJoined(line)) {
-      // Words not sent yet go along with the change: else the hub would have only half of them.
-      const all = was.pending ? { title: was.title, about: was.about, ...change } : change;
+      // Words not sent yet go along with the change, or the hub would have only half of them; but
+      // not over what the hub has had meanwhile from another computer: then the change alone.
+      const along = was.pending && (await this.ask(line, {})) === null;
+      const all = along ? { title: was.title, about: was.about, ...change } : change;
       const is = await this.ask(line, all);
       if (is === null) return this.of(line);
       // Kept as the hub's now, before its snapshot comes: that is then no news here.

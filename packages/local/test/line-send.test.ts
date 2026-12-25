@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
+import type { RequestContext } from "../src/local/connections.ts";
 import { LineDescribe } from "../src/local/line-describe.ts";
 import { LineSender } from "../src/local/line-send.ts";
 import { Store } from "../src/local/store/store.ts";
@@ -27,6 +28,16 @@ function rig(t: TestContext) {
     ...{ up: true, old: false, state: "confirmed", hub: NEVER },
     changes: [] as object[],
   };
+  const request = async (op: string, { line, ...p }: Record<string, unknown>) => {
+    assert.deepEqual([op, line], ["line.describe", "team"]);
+    if (!h.up) throw new ProtocolError("offline", "not now");
+    if (h.old) return { ok: false, error: { code: "unknown_op" } };
+    if (Object.keys(p).length > 0) {
+      h.changes.push(p);
+      h.hub = { ...h.hub, ...p, by: "box", at: LATER };
+    }
+    return { ok: true, result: h.hub };
+  };
   const make = () =>
     new LineSender({
       store,
@@ -35,24 +46,20 @@ function rig(t: TestContext) {
         if (!h.up) throw new ProtocolError("offline", "not now");
         return { state: h.state };
       },
-      request: async (op, { line, ...p }) => {
-        assert.deepEqual([op, line], ["line.describe", "team"]);
-        if (!h.up) throw new ProtocolError("offline", "not now");
-        if (h.old) return { ok: false, error: { code: "unknown_op" } };
-        if (Object.keys(p).length > 0) {
-          h.changes.push(p);
-          h.hub = { ...h.hub, ...p, by: "box", at: LATER };
-        }
-        return { ok: true, result: h.hub };
-      },
+      request,
     });
-  const lines = new LineDescribe({ store, listed: () => true, request: null });
+  const lines = new LineDescribe({ store, listed: () => true, request });
+  const change = (p: object) =>
+    lines.handlers()[0]?.[1]({
+      caller: { kind: "operator", line: "team" },
+      request: { frame: p },
+    } as unknown as RequestContext);
   const join = (on = true) => store.cloudLines.setJoined(on ? ["team"] : []);
   const shown = () => {
     const { title, pending } = lines.of("team");
     return [title, pending];
   };
-  return { store, h, make, join, shown };
+  return { store, h, make, join, shown, change };
 }
 
 describe("the words of a line shared from here", () => {
@@ -125,6 +132,27 @@ describe("the words of a line shared from here", () => {
       r.join();
       await s.look();
       assert.deepEqual([r.h.changes, r.shown()], [[], [title, false]]);
+    }
+  });
+
+  // Fails if, words waiting to be sent, a change the person makes takes them over what another
+  // computer has set meanwhile; or if, the hub having none, only the change is there.
+  it("changed while they wait: the hub asked first", async (t) => {
+    for (const there of [NEVER, { title: "Tools", about: "Theirs.", by: "laptop", at: LATER }]) {
+      const r = rig(t);
+      const s = r.make();
+      r.store.lineDescriptions.shared("p1", "team");
+      r.h.old = true;
+      r.join();
+      await s.look();
+      r.h.old = false;
+      r.h.hub = there;
+      await r.change({ title: "New" });
+      const about = there === NEVER ? SAID.about : "Theirs.";
+      assert.deepEqual([r.h.hub.title, r.h.hub.about], ["New", about]);
+      assert.deepEqual(r.shown(), ["New", false]);
+      await s.look();
+      assert.equal(r.h.changes.length, 1);
     }
   });
 

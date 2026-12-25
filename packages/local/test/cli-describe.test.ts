@@ -115,7 +115,7 @@ describe("batolin line describe and line show", () => {
       /^line: default\nname: "Tools"\nabout: "The team's tools\."\nlast changed: \S+\neveryone who takes part/,
     );
     const shown = await cli(["line", "show", "default"], env);
-    assert.match(shown.stdout, /\nname: "Tools"\n[^]*\non the hub: no[^\n]*\nseats here: 2\n/);
+    assert.match(shown.stdout, /\nname: "Tools"\n(?:.*\n)*on the hub: no[^\n]*\nseats here: 2\n/);
     const read = await cli(["line", "describe"], env);
     assert.doesNotMatch(read.stdout, /everyone/);
     done(await cli(["line", "describe", "default", "--no-name", "--no-about"], env));

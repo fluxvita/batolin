@@ -3,7 +3,8 @@
 // confirmed: the proposal is remembered, not the line, so that a line of the same name that others
 // made, taken part in some other way, never gets what this computer had for its own.
 
-import type { LineDescription } from "./store/line-descriptions.ts";
+import { hubWords } from "../cloud/line-words.ts";
+import type { HubDescription } from "./store/cloud-lines.ts";
 import type { Store } from "./store/store.ts";
 
 export interface LineSenderOptions {
@@ -86,9 +87,7 @@ export class LineSender {
 }
 
 /** What the hub has, from its answer; null when it never had any. */
-function described(reply: Record<string, unknown>): (LineDescription & { at: string }) | null {
-  const { title, about, by, at } = (reply["result"] ?? {}) as Record<string, unknown>;
-  if (typeof at !== "string") return null;
-  const text = (v: unknown) => (typeof v === "string" ? v : null);
-  return { title: text(title), about: text(about), by: text(by), at };
+function described(reply: Record<string, unknown>): HubDescription | null {
+  const result = (reply["result"] ?? {}) as Record<string, unknown>;
+  return hubWords(result, result);
 }
