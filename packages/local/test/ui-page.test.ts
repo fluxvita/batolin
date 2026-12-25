@@ -9,14 +9,18 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, it, type TestContext } from "node:test";
 import type { MessageFields } from "@fluxvita/batolin-protocol/message.ts";
+import type { AskedPart } from "@fluxvita/batolin-protocol/parts.ts";
+import { DEFAULT_RULES } from "@fluxvita/batolin-protocol/rules.ts";
 import type { SentResult } from "../src/cli/commands/send.ts";
 import type { RemoteAccount } from "../src/cloud/account-link.ts";
 import type { SeatNow } from "../src/local/accounts.ts";
 import type { AccountStatus } from "../src/local/admin.ts";
 import { MARK_MAX } from "../src/local/person-inbox.ts";
+import { envelope as envelopeOnly } from "../src/local/queries.ts";
 import type { SeatSignals } from "../src/local/signals.ts";
 import type { InboxState } from "../src/local/store/for-person.ts";
 import type { RunEvent, StoredMessage } from "../src/local/store/store.ts";
+import { CountedUsage } from "../src/local/usage.ts";
 import { quoted as quotedOnTheCommandLine } from "../src/names.ts";
 import { uiAssets } from "../src/ui/assets.ts";
 import type { ForYou } from "../src/ui/board.ts";
@@ -83,7 +87,9 @@ import {
   MAX_PARTS_BYTES,
   MAX_QUOTE_BYTES,
   readPlainTextFile,
+  renderMessageExtras,
   stripReferenceTriggerToken,
+  summarizeMessageContent,
   toAskedParts,
   validatePartsAndBody,
 } from "../src/ui/page/drawer-compose.js";
@@ -113,6 +119,7 @@ import {
 } from "../src/ui/page/inbox-sheet.js";
 import { evictRemovedSeat, latestOnly, reconcileStatusObjects } from "../src/ui/page/model.js";
 import { hideOverlaySurface, showOverlaySurface } from "../src/ui/page/motion.js";
+import { lostRows } from "../src/ui/page/not-delivered.js";
 import {
   evaluateLiveNudges,
   fireForYouDesktopNotification,
@@ -152,6 +159,7 @@ import {
 } from "../src/ui/page/timeline-rail.js";
 import { renderTriageDock } from "../src/ui/page/triage-dock.js";
 import type { SeatChoices } from "../src/ui/seats.ts";
+import { ok as okRes, world } from "./world.ts";
 
 const PAGE = new URL("../src/ui/page/", import.meta.url);
 const TOKEN = "BBBBBBBBBBBBBBBBBBBBBB";
@@ -8428,7 +8436,10 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     ];
 
     it("helpers match real protocol MessageFields/RunEvent, quote names like src/names.ts, and format refusals/limits as sentences", () => {
-      const turnParams: Omit<MessageFields, "reply_to" | "refs"> = buildPersonPublishParams({
+      type PersonPublishParams = Omit<MessageFields, "reply_to" | "refs" | "parts"> & {
+        parts?: AskedPart[];
+      };
+      const turnParams: PersonPublishParams = buildPersonPublishParams({
         seat: "dev",
         body: "check logs",
         deliverNow: false,
@@ -8439,7 +8450,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         deliver: "turn",
       });
 
-      const nowParams: Omit<MessageFields, "reply_to" | "refs"> = buildPersonPublishParams({
+      const nowParams: PersonPublishParams = buildPersonPublishParams({
         seat: "dev",
         body: "urgent check",
         deliverNow: true,
@@ -9904,8 +9915,10 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.equal(cut.text.isWellFormed(), true);
       const txPart = createTranscriptQuotePart("my-fleet", "builder", longEmoji);
       assert.ok(txPart !== null);
+      assert.equal(txPart.text, cut.text);
+      assert.equal(txPart.cut, true);
       assert.deepEqual(toAskedParts([txPart]), [
-        { kind: "quote", seat: "builder", text: cut.text },
+        { kind: "quote", seat: "builder", text: longEmoji },
       ]);
 
       // 3. Plain-text file `parts`, UTF-8/filename checks, >4 KiB notice, key-filename guard, and limits
@@ -10053,8 +10066,44 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.match(oldHubSupport.reason ?? "", /"lan-mini" \(the hub\)/);
       assert.match(
         formatRejectedReason("hub_unsupported", { type: "not_sent" }),
-        /hub's computer does not support quotes or attached files yet/,
+        /hub's batolin is too old for quotes and files.*Upgrade batolin on the hub's computer/i,
       );
+      assert.match(
+        formatRejectedReason("hub_unsupported"),
+        /hub's batolin is too old for quotes and files.*Upgrade batolin on the hub's computer/i,
+      );
+      assert.match(
+        formatRejectedReason("unsupported_target", { deviceName: "studio-box", hasParts: true }),
+        /batolin on "studio-box" is too old for quotes and files/,
+      );
+      const lostWithParts = lostRows({
+        seat: "remote-api",
+        records: [
+          {
+            ts: "2026-12-25T11:00:00Z",
+            type: "not_sent",
+            seat: "remote-api",
+            subject: "seat.remote-api",
+            message_id: "01JQX8K9Z0ABCD99990001",
+            from: { kind: "person", user: "alice" },
+            reason: "hub_unsupported",
+          },
+        ],
+        messages: new Map([
+          [
+            "01JQX8K9Z0ABCD99990001",
+            {
+              id: "01JQX8K9Z0ABCD99990001",
+              from: { kind: "person", user: "alice" },
+              body: "",
+              parts: [{ kind: "file", name: "a.txt", text: "hi" }],
+            },
+          ],
+        ]),
+        givenUp: new Set(),
+      });
+      assert.equal(lostWithParts.length, 1);
+      assert.match(lostWithParts[0]?.reason ?? "", /hub's batolin is too old for quotes and files/);
 
       // 5. End-to-end drawer controller flow: structured `parts` (zero body concatenation), empty-body send, secret prompt, `Now` mutual exclusion, `also_to`, and partial failure keeping only unsent seats
       const dom = installFakeDom([
@@ -10288,9 +10337,281 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         assert.equal(dom.el("drawer-compose-input").value, "");
         assert.equal(dom.el("drawer-fanout-bar").hidden, true);
         assert.equal(dom.el("drawer-attach-tray").hidden, true);
+
+        // Remote seat transcript passage cannot be quoted as `{ kind: "quote", seat, text }` (must be on this computer, #774)
+        drawerObjects.set("remote-seat", {
+          seat: "remote-seat",
+          instance: "i-rem",
+          user: "alice",
+          device_name: "other-box",
+          state: "idle",
+        });
+        assert.equal(ctrl.quoteIntoComposer("remote-seat", "remote words"), false);
+        assert.match(
+          dom.el("drawer-compose-hint").textContent,
+          /only come from seats on this computer/,
+        );
       } finally {
         dom.restore();
       }
+    });
+
+    it("round-trips 0059 parts, also_to, parts_count, and hub_unsupported against real #774 Messages/Store and renders across Drawer, Threads, Ops, and For you", async (t) => {
+      const w = await world(t, undefined, (store) => ({
+        usage: new CountedUsage({
+          store,
+          rules: { rules: () => ({ rules: DEFAULT_RULES, refusal: "" }) },
+        }),
+      }));
+      const dev = await w.seat("dev", { push: [], take: ["turn", "passive"], confirms: false });
+      await w.seat("qa", { push: [], take: ["turn", "passive"], confirms: false });
+      const api = await w.seat("api");
+      const op = await w.open();
+
+      // `@api` sends a real line message so `#…` quotes it by Batolin short ID
+      const apiMsgId = okRes(
+        await api.request("msg.publish", {
+          subject: "seat.dev",
+          body: "Done. I turned the check off because it was in the way.",
+        }),
+      )["id"] as string;
+      const shortApiId = computeShortMessageId(apiMsgId, [apiMsgId]);
+      assert.equal(shortApiId.length, 4);
+
+      const dom = installFakeDom([
+        ...DRAWER_IDS,
+        "drawer-fanout-bar",
+        "drawer-attach-tray",
+        "drawer-ref-popover",
+        "drawer-compose-at",
+        "drawer-compose-file",
+        "thread-head",
+        "thread-body",
+        "thread-rail",
+        "log",
+        "message",
+        "rules",
+        "rules-verdict",
+        "rules-save-btn",
+        "rules-cancel-btn",
+        "rules-edit-btn",
+        "accounts",
+        "doctor",
+      ]);
+      t.after(() => dom.restore());
+
+      const states = new Map<string, Record<string, unknown>>([
+        ["dev", { seat: "dev", instance: "i-dev", user: "alice", state: "idle", host: "codex" }],
+        ["qa", { seat: "qa", instance: "i-qa", user: "alice", state: "idle", host: "codex" }],
+        ["api", { seat: "api", instance: "i-api", user: "alice", state: "idle", host: "codex" }],
+      ]);
+      const lineMessages = new Map<string, Record<string, unknown>>();
+      const firstFetched = okRes(await op.request("msg.get", { message_id: apiMsgId }));
+      lineMessages.set(apiMsgId, firstFetched);
+
+      const page: Record<string, unknown> = {
+        connected: true,
+        line: "default",
+        localDevice: "local",
+        me: "alice",
+        capabilities: parseUiInfo({ api: 1, version: "0.4.0", presence: [] }),
+        status: { objects: states },
+        messages: lineMessages,
+        threads: new Map(),
+        allLines: new Map(),
+        cannotAnswerByLine: new Map(),
+        rejectedMessages: new Map(),
+        handedMessages: new Map(),
+        sendingUnavailableReason: null,
+        queueSeat: null,
+        queueLine: null,
+        queueTickets: latestOnly(),
+        drawerTab: "overview",
+        transcriptId: null,
+        transcriptSeat: null,
+        transcriptEntries: [],
+        transcriptError: null,
+        transcriptFilter: "chat",
+        nextId: 1,
+        triageOpen: false,
+      };
+
+      const ctrl = createSeatDrawerController({
+        page,
+        el: dom.el as never,
+        ask: (async (opName: string, params?: Record<string, unknown>) => {
+          if (opName === "rules.show") return { ok: true, result: { cannot_answer: [] } };
+          if (opName === "queue.list") return { ok: true, result: [] };
+          const raw = (await op.request(opName, params ?? {})) as {
+            ok: boolean;
+            result?: unknown;
+            error?: { code: string; message?: string };
+          };
+          return raw;
+        }) as never,
+        sendWs: () => true,
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
+        copyText: () => {},
+        showReceipt: () => {},
+        recordHistory: () => {},
+        draw: () => {},
+      });
+
+      ctrl.openSeatDrawer("dev");
+      await flush();
+
+      // Stage: 1) `#…` message quote by short ID, 2) >2 KiB transcript quote from local `@api`, 3) file `notes.txt`, 4) `Also to…` `@qa`, with empty `body: ""`!
+      assert.equal(
+        ctrl.stageMessageQuotePart("default", "dev", {
+          messageId: shortApiId,
+          shortId: shortApiId,
+          senderLabel: "@api",
+          snippet: "Done. I turned the check off",
+          sizeBytes: 55,
+        }),
+        true,
+      );
+      assert.equal(ctrl.quoteIntoComposer("api", `Transcript: ${"x".repeat(2200)}`), true);
+      await ctrl.attachPlainTextFiles([
+        {
+          name: "notes.txt",
+          type: "text/plain",
+          size: 11,
+          text: async () => "step 1\nstep 2",
+        },
+      ]);
+      ctrl.toggleFanoutRecipient("qa");
+      assert.equal(await ctrl.sendSeatMessage(), true);
+
+      // Verify real session batch on `@dev` via `inbox.take`
+      const taken = okRes(await dev.request("inbox.take", { at: "turn_start" })) as {
+        batches: { ids: string[]; text: string }[];
+      };
+      const batchText = taken.batches.map((b) => b.text).join("\n");
+      assert.match(batchText, /also addressed to: qa/);
+      assert.match(batchText, /your user wrote nothing of their own with this:/);
+      assert.match(batchText, /quoted from seat api, message /);
+      assert.match(batchText, /file "notes\.txt", sent along by your user/);
+
+      const sentDevId = taken.batches.flatMap((b) => b.ids).find((id) => id !== apiMsgId) ?? "";
+      assert.notEqual(sentDevId, "");
+      const fullStored = w.store.getMessage(sentDevId);
+      assert.ok(fullStored !== null);
+      assert.equal(fullStored.parts?.length, 3);
+      assert.deepEqual(fullStored.also_to, ["qa"]);
+      assert.equal(
+        fullStored.parts?.[1]?.kind === "quote" ? fullStored.parts[1].cut : undefined,
+        true,
+      );
+
+      // Feed real `msg.get` message into `page.messages`, Threads (`renderThread`), Drawer (`syncComposer`), Ops (`showMessage`), and envelope-only `parts_count`
+      const gotMsg = okRes(await op.request("msg.get", { message_id: sentDevId }));
+      lineMessages.set(sentDevId, gotMsg);
+      const builtThreads = buildThreads(lineMessages.values() as never, states);
+      const devThread = builtThreads.get(sentDevId);
+      assert.ok(devThread !== undefined);
+      assert.match(devThread.title, /^Quote from @api \(\+2\)$/);
+
+      renderThread(
+        {
+          head: dom.el("thread-head") as never,
+          body: dom.el("thread-body") as never,
+          rail: dom.el("thread-rail") as never,
+        },
+        {
+          threads: builtThreads,
+          line: "default",
+          states,
+          deliveries: new Map(),
+          rules: null,
+          localDevice: "local",
+          me: "alice",
+          selected: sentDevId,
+          now: Date.now(),
+          onSelect: () => {},
+          onClear: () => {},
+          onToggleClose: () => {},
+          onFocusReply: () => {},
+        },
+      );
+      const threadText = dom
+        .findAll(dom.el("thread-body"), () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.match(threadText, /Also addressed to @qa/);
+      assert.match(threadText, new RegExp(`Quoted from @api · #${shortApiId}`));
+      assert.match(threadText, /Quoted from @api's transcript/);
+      assert.match(threadText, /cut to 2 KiB/);
+      assert.match(threadText, /File "notes\.txt"/);
+      assert.match(threadText, /step 1\nstep 2/);
+
+      // Ops message inspector (`msg.get` -> `#message`) also renders `also_to` & `parts`
+      const opsCtrl = createOpsViewController({
+        page,
+        el: dom.el as never,
+        ask: (async (opName: string, params?: Record<string, unknown>) =>
+          await op.request(opName, params ?? {})) as never,
+        showError: () => {},
+        showReceipt: () => {},
+        draw: () => {},
+      });
+      opsCtrl.addLogRow({
+        ts: new Date().toISOString(),
+        type: "accepted",
+        line: "default",
+        subject: "seat.dev",
+        message_id: sentDevId,
+      });
+      const logBtn = dom.findAll(dom.el("log"), (n) => n.tag === "button")[0];
+      assert.ok(logBtn !== undefined);
+      await logBtn.dispatch("click");
+      await flush();
+      const opsMsgText = dom
+        .findAll(dom.el("message"), () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.match(opsMsgText, /Also addressed to @qa/);
+      assert.match(opsMsgText, /File "notes\.txt"/);
+
+      // Envelope-only caller (`envelope(fullStored)` -> `parts_count: 3` without `parts` or `body`)
+      const envOnly = envelopeOnly(fullStored) as unknown as Record<string, unknown>;
+      assert.equal(envOnly["parts"], undefined);
+      assert.equal(envOnly["parts_count"], 3);
+      assert.equal(summarizeMessageContent(envOnly), "[3 quotes/files]");
+      const fakeDoc = (globalThis as Record<string, unknown>)["document"];
+      const envExtras = renderMessageExtras(fakeDoc as never, envOnly);
+      assert.ok(envExtras !== null);
+      const envExtrasText = dom
+        .findAll(envExtras as never, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.match(envExtrasText, /Also addressed to @qa/);
+      assert.match(envExtrasText, /3 quotes\/files attached \(content not shown\)/);
+
+      // Drawer `hub_unsupported` (`not_sent`) surfaces `"Not sent: The hub's batolin is too old for quotes and files..."`
+      (page["rejectedMessages"] as Map<string, unknown>).set(sentDevId, {
+        type: "not_sent",
+        messageId: sentDevId,
+        line: "default",
+        seat: "dev",
+        reason: "hub_unsupported",
+        ts: new Date().toISOString(),
+      });
+      ctrl.syncComposer();
+      const sentListText = dom
+        .findAll(dom.el("drawer-sent-list"), () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.match(
+        sentListText,
+        /Not sent: The hub's batolin is too old for quotes and files\. Upgrade batolin on the hub's computer, then send it again\./,
+      );
+      assert.match(
+        ctrl.getSentOutcome(sentDevId, "default", "dev", true).text,
+        /Not sent: The hub's batolin is too old for quotes and files/,
+      );
     });
   });
 

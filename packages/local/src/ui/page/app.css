@@ -14160,6 +14160,91 @@ body.is-constellation-mode #account-rail {
   display: none;
 }
 
+.msg-extras {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
+.msg-extras.is-compact {
+  gap: 4px;
+  margin-top: 4px;
+}
+.msg-also-to,
+.msg-parts-count {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--ink-3);
+}
+.msg-parts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.msg-part {
+  border-radius: 7px;
+  background: rgba(17, 19, 24, 0.035);
+  box-shadow: inset 0 0 0 1px rgba(17, 19, 24, 0.07);
+  padding: 6px 8px;
+}
+.msg-part.is-quote {
+  border-left: 2.5px solid rgba(14, 165, 233, 0.55);
+}
+.msg-part-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--ink-2);
+}
+details.msg-part > summary.msg-part-head {
+  cursor: pointer;
+  user-select: none;
+}
+.msg-part-title {
+  font-weight: 600;
+  color: var(--ink-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.msg-part-meta {
+  margin-left: auto;
+  color: var(--ink-3);
+  font-size: 10.5px;
+  flex: none;
+}
+.msg-part-cut {
+  margin-left: auto;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(245, 184, 46, 0.18);
+  color: var(--gold-ink);
+  font-size: 10px;
+  flex: none;
+}
+.msg-part-quote-body {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+.msg-part-file-body {
+  margin: 6px 0 0;
+  padding: 6px 8px;
+  max-height: 220px;
+  overflow: auto;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.72);
+  font-size: 11px;
+  line-height: 1.42;
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* Global hidden state (must beat two-class layout rules like `.room.dev`) & panning pause */
 html body [hidden] {
   display: none !important;

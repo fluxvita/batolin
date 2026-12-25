@@ -892,6 +892,9 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor(
         'document.getElementById("drawer-fanout-bar").hidden && document.getElementById("drawer-attach-tray").hidden',
       );
+      await cdp.waitFor(
+        '(document.getElementById("drawer-sent-list")?.textContent ?? "").includes("Also addressed to") && (document.getElementById("drawer-sent-list")?.textContent ?? "").includes("checklist.md")',
+      );
 
       // Open @copy (marked in demo rules.show.cannot_answer) and verify pre-send warning
       await cdp.click("#drawer-close");
@@ -930,15 +933,23 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       })()`);
       await cdp.click("#drawer-compose-send");
       await cdp.waitFor(
-        'Boolean(document.querySelector("#drawer-sent-list .drawer-sent-row.is-rejected"))',
+        'Array.from(document.querySelectorAll("#drawer-sent-list .drawer-sent-row.is-rejected")).some((r) => (r.textContent ?? "").includes("Check remote rejection"))',
       );
-      const rejText = await cdp.eval<string>(
-        'document.querySelector("#drawer-sent-list .drawer-sent-row.is-rejected")?.textContent ?? ""',
+      const rejRows = await cdp.eval<string[]>(
+        'Array.from(document.querySelectorAll("#drawer-sent-list .drawer-sent-row.is-rejected")).map((r) => r.textContent ?? "")',
       );
+      const plainRej = rejRows.find((t) => t.includes("Check remote rejection")) ?? "";
       assert.ok(
-        rejText.includes('The batolin on "alice-desktop" does not accept messages'),
-        `expected device-named rejection row, got: ${rejText}`,
+        plainRej.includes('The batolin on "alice-desktop" does not accept messages'),
+        `expected device-named rejection row, got: ${plainRej}`,
       );
+      const partsRej = rejRows.find((t) => t.includes("checklist.md")) ?? "";
+      if (partsRej !== "") {
+        assert.ok(
+          partsRej.includes('The batolin on "alice-desktop" is too old for quotes and files'),
+          `expected parts-specific unsupported_target upgrade guidance, got: ${partsRej}`,
+        );
+      }
 
       // Re-open @ui from its Needs-you card on the left for transcript assertions below
       await cdp.click("#drawer-close");

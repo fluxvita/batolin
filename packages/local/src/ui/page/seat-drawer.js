@@ -42,11 +42,15 @@ import {
   MAX_PARTS,
   MAX_PARTS_BYTES,
   MAX_RECIPIENTS,
+  normalizeAlsoTo,
+  normalizePartsCount,
   readPlainTextFile,
   renderDrawerFanoutBar,
   renderDrawerPartsTray,
   renderDrawerRefPopover,
+  renderMessageExtras,
   stripReferenceTriggerToken,
+  summarizeMessageContent,
   summarizeStagedParts,
   toAskedParts,
   validatePartsAndBody,
@@ -74,6 +78,7 @@ import {
   triggerShake,
   updateSegmentedSlider,
 } from "./motion.js";
+import { isSeatHere } from "./not-delivered.js";
 import { postNativeOverlay } from "./overlay.js";
 import { OTHER_SESSION_DRAFT, PERHAPS_OTHER_DRAFT } from "./same-seat.js";
 import { renderPlainText, textElement, visible } from "./text.js";
@@ -235,7 +240,7 @@ export function createSeatDrawerController(deps) {
   const SENT_POLL_MIN_MS = deps.sentPollMs ?? 1500;
   const SENT_POLL_MAX_MS = deps.sentPollMaxMs ?? 30_000;
   let sentPollDelayMs = SENT_POLL_MIN_MS;
-  /** @type {Map<string, { id: string, line: string, seat: string, body: string, ts: string, deliver: "turn" | "now", urgent: boolean, relayed: boolean, fromHistory: boolean, limitNotice: string | null }[]>} */
+  /** @type {Map<string, { id: string, line: string, seat: string, body: string, ts: string, deliver: "turn" | "now", urgent: boolean, relayed: boolean, fromHistory: boolean, limitNotice: string | null, hasParts?: boolean, also_to?: string[], parts?: unknown[], parts_count?: number }[]>} */
   const sentBySeat = new Map();
 
   function stopSentPoll() {
@@ -653,6 +658,14 @@ export function createSeatDrawerController(deps) {
     if (seat === null || line === null) return false;
     const cleanSeat = whoSeat.startsWith("@") ? whoSeat.slice(1) : whoSeat;
     if (cleanSeat === "" || cleanSeat.toLowerCase() === "you") return false;
+    const whoObj = drawerObject(line, cleanSeat);
+    if (!isSeatHere(whoObj, page.localDevice ?? null)) {
+      const msg = `Transcript quotes can only come from seats on this computer (@${cleanSeat} is on another computer).`;
+      composeStatus = { kind: "error", text: msg };
+      deps.showReceipt(msg, true);
+      syncComposer();
+      return false;
+    }
     const key = seatKey(line, seat);
     const targets = activeTargetsForKey(key, seat);
     const support = currentPartsSupport(line, targets);
@@ -915,10 +928,31 @@ export function createSeatDrawerController(deps) {
    * @param {string | null} line @param {string} seat */
   function collectSentAndReplies(line, seat) {
     const key = seatKey(line, seat);
-    /** @type {Map<string, { id: string, line: string, seat: string, body: string, ts: string, deliver: "turn" | "now", urgent: boolean, relayed: boolean, fromHistory: boolean, limitNotice: string | null }>} */
-    const byId = new Map();
-    for (const item of sentBySeat.get(key) ?? []) byId.set(item.id, item);
     const msgs = messagesForLine(line);
+    const allLineIds = msgs !== null ? [...msgs.keys()] : [];
+    /** @type {Map<string, { id: string, line: string, seat: string, body: string, ts: string, deliver: "turn" | "now", urgent: boolean, relayed: boolean, fromHistory: boolean, limitNotice: string | null, hasParts?: boolean, also_to?: string[], parts?: unknown[], parts_count?: number }>} */
+    const byId = new Map();
+    for (const item of sentBySeat.get(key) ?? []) {
+      const stored = msgs?.get(item.id);
+      if (stored !== undefined) {
+        byId.set(item.id, {
+          ...item,
+          body: summarizeMessageContent(stored, allLineIds) || item.body,
+          hasParts: item.hasParts === true || normalizePartsCount(stored) > 0,
+          also_to: normalizeAlsoTo(stored["also_to"] ?? item.also_to),
+          ...(Array.isArray(stored["parts"])
+            ? { parts: stored["parts"] }
+            : item.parts !== undefined
+              ? { parts: item.parts }
+              : {}),
+          ...(typeof stored["parts_count"] === "number"
+            ? { parts_count: stored["parts_count"] }
+            : {}),
+        });
+      } else {
+        byId.set(item.id, item);
+      }
+    }
     if (msgs !== null) {
       for (const m of msgs.values()) {
         const id = typeof m["id"] === "string" ? m["id"] : "";
@@ -933,13 +967,17 @@ export function createSeatDrawerController(deps) {
             id,
             line: line ?? "",
             seat,
-            body: typeof m["body"] === "string" ? m["body"] : "",
+            body: summarizeMessageContent(m, allLineIds),
             ts: typeof m["ts"] === "string" ? m["ts"] : "",
             deliver: m["urgent"] === true ? "now" : "turn",
             urgent: m["urgent"] === true,
             relayed: false,
             fromHistory: true,
             limitNotice: null,
+            hasParts: normalizePartsCount(m) > 0,
+            also_to: normalizeAlsoTo(m["also_to"]),
+            ...(Array.isArray(m["parts"]) ? { parts: m["parts"] } : {}),
+            ...(typeof m["parts_count"] === "number" ? { parts_count: m["parts_count"] } : {}),
           });
         }
       }
@@ -1204,12 +1242,21 @@ export function createSeatDrawerController(deps) {
           li.setAttribute("data-msg-id", item.id);
           const snippet = item.body.replace(/\s+/g, " ").trim();
           const clipped = snippet.length > 72 ? `${snippet.slice(0, 71)}…` : snippet;
+          const hasParts = Boolean(item.hasParts);
+          const rejPrefix = /hub_unsupported/i.test(rej?.reason ?? "")
+            ? "Not sent"
+            : "Not delivered";
+          const sentPrefix = /hub_unsupported/i.test(
+            sentStatus?.state === "refused" ? sentStatus.reason : "",
+          )
+            ? "Not sent"
+            : "Not delivered";
           const metaText = hasReply
             ? "Answered"
             : rej !== null
-              ? `Not delivered: ${formatRejectedReason(rej.reason, { deviceName, type: rej.type, seat: rej.seat && rej.seat !== item.seat ? rej.seat : null })}`
+              ? `${rejPrefix}: ${formatRejectedReason(rej.reason, { deviceName, type: rej.type, seat: rej.seat && rej.seat !== item.seat ? rej.seat : null, hasParts })}`
               : sentStatus?.state === "refused"
-                ? `Not delivered: ${formatRejectedReason(sentStatus.reason, { deviceName })}`
+                ? `${sentPrefix}: ${formatRejectedReason(sentStatus.reason, { deviceName, hasParts })}`
                 : isHanded
                   ? "Delivered"
                   : item.limitNotice !== null
@@ -1232,6 +1279,12 @@ export function createSeatDrawerController(deps) {
             head.append(t("span", metaText, { className: "drawer-sent-meta" }));
           }
           li.append(head);
+          const lineMsgMap = messagesForLine(line);
+          const extrasEl = renderMessageExtras(document, item, {
+            allLineIds: lineMsgMap !== null ? lineMsgMap.keys() : [],
+            compact: true,
+          });
+          if (extrasEl !== null) li.append(extrasEl);
 
           if (hasReply) {
             const repWrap = document.createElement("div");
@@ -1306,22 +1359,29 @@ export function createSeatDrawerController(deps) {
   function getSentOutcome(messageId, line, seat, relayed) {
     const o = drawerObject(line, seat);
     const deviceName = rememberSeatDeviceName(page, line, seat, o);
+    const sKey = seatKey(line, seat);
+    const sentEntry = (sentBySeat.get(sKey) ?? []).find((x) => x.id === messageId);
+    const storedMsg = messagesForLine(line)?.get(messageId);
+    const hasParts = Boolean(sentEntry?.hasParts) || normalizePartsCount(storedMsg) > 0;
     const rej = page.rejectedMessages?.get(messageId) ?? null;
     if (rej !== null) {
+      const prefix = /hub_unsupported/i.test(rej.reason) ? "Not sent" : "Not delivered";
       return {
         state: "refused",
-        text: `Not delivered: ${formatRejectedReason(rej.reason, {
+        text: `${prefix}: ${formatRejectedReason(rej.reason, {
           deviceName,
           type: rej.type,
           seat: rej.seat && rej.seat !== seat ? rej.seat : null,
+          hasParts,
         })}`,
       };
     }
     const sentStatus = sentCheckState.get(messageId) ?? null;
     if (sentStatus?.state === "refused") {
+      const prefix = /hub_unsupported/i.test(sentStatus.reason) ? "Not sent" : "Not delivered";
       return {
         state: "refused",
-        text: `Not delivered: ${formatRejectedReason(sentStatus.reason, { deviceName })}`,
+        text: `${prefix}: ${formatRejectedReason(sentStatus.reason, { deviceName, hasParts })}`,
       };
     }
     const handed = page.handedMessages?.get(messageId) ?? null;
@@ -1491,21 +1551,21 @@ export function createSeatDrawerController(deps) {
           return { ok: false, messageId: null, relayed: false, limitNotice: null, errorText: msg };
         }
       }
-      const sizeErr = validatePartsAndBody(stagedParts, body);
-      if (sizeErr !== null) {
-        if (stillHere()) {
-          composeStatus = { kind: "error", text: sizeErr };
-          syncComposer();
-        }
-        deps.showReceipt(sizeErr, true);
-        return {
-          ok: false,
-          messageId: null,
-          relayed: false,
-          limitNotice: null,
-          errorText: sizeErr,
-        };
+    }
+    const sizeErr = validatePartsAndBody(stagedParts, body);
+    if (sizeErr !== null) {
+      if (stillHere()) {
+        composeStatus = { kind: "error", text: sizeErr };
+        syncComposer();
       }
+      deps.showReceipt(sizeErr, true);
+      return {
+        ok: false,
+        messageId: null,
+        relayed: false,
+        limitNotice: null,
+        errorText: sizeErr,
+      };
     }
 
     if (fromDrawer) {
@@ -1601,6 +1661,39 @@ export function createSeatDrawerController(deps) {
         });
         const tKey = seatKey(sentLine, targetSeat);
         if (msgId !== "") {
+          const previewParts = stagedParts.map((p) => {
+            if (p.kind === "file") return { kind: "file", name: p.name, text: p.text };
+            if (p.kind === "quote_tx") {
+              return {
+                kind: "quote",
+                from: { kind: "seat", name: p.seat },
+                text: p.text,
+                ...(p.cut ? { cut: true } : {}),
+              };
+            }
+            const refMsg = messagesForLine(sentLine)?.get(p.messageId);
+            const refFrom = /** @type {Record<string, unknown> | undefined} */ (refMsg?.["from"]);
+            return {
+              kind: "quote",
+              from:
+                refFrom?.["kind"] === "source"
+                  ? {
+                      kind: "source",
+                      ...(typeof refFrom["name"] === "string" ? { name: refFrom["name"] } : {}),
+                    }
+                  : refFrom?.["kind"] === "person"
+                    ? { kind: "person" }
+                    : {
+                        kind: "seat",
+                        name:
+                          typeof refFrom?.["name"] === "string"
+                            ? refFrom["name"]
+                            : p.senderLabel.replace(/^@/, ""),
+                      },
+              message_id: p.messageId,
+              text: typeof refMsg?.["body"] === "string" ? refMsg["body"] : p.snippet,
+            };
+          });
           const list = sentBySeat.get(tKey) ?? [];
           list.push({
             id: msgId,
@@ -1613,6 +1706,9 @@ export function createSeatDrawerController(deps) {
             relayed,
             fromHistory: false,
             limitNotice,
+            hasParts: stagedParts.length > 0,
+            ...(others.length > 0 ? { also_to: others } : {}),
+            ...(previewParts.length > 0 ? { parts: previewParts } : {}),
           });
           sentBySeat.set(tKey, list.slice(-20));
         }
@@ -2608,8 +2704,10 @@ export function createSeatDrawerController(deps) {
         head.append(t("span", formatTranscriptTime(entry.at), { className: "tx-at" }));
       }
       const txPartsSupport = currentPartsSupport(line, [seat]);
+      const localTranscriptSeat = isSeatHere(o, page.localDevice ?? null);
       if (
         !isForeign &&
+        localTranscriptSeat &&
         txPartsSupport.supported &&
         entry.text.trim() !== "" &&
         isAgent &&

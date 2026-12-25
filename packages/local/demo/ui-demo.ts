@@ -16,6 +16,13 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
+import {
+  alsoTo as checkAlsoTo,
+  askedParts as checkAskedParts,
+  checkSizes,
+  type Part,
+  quoteText,
+} from "@fluxvita/batolin-protocol/parts.ts";
 import { EMPTY_DIRECTORY, validateRules } from "@fluxvita/batolin-protocol/rules.ts";
 import { canonicalize } from "../src/hub/proposals/jcs.ts";
 import { rulesChanges } from "../src/hub/proposals/rules-diff.ts";
@@ -39,6 +46,8 @@ interface Msg {
   reply_to: string | null;
   refs: string[];
   body: string;
+  parts?: Part[];
+  also_to?: string[];
 }
 
 interface DemoProposal {
@@ -1070,6 +1079,8 @@ function send(
     urgent?: boolean;
     /** Handed over only after so many ms, as to a session in a turn. */
     wait?: number;
+    parts?: Part[] | null;
+    also_to?: string[] | null;
   } = {},
 ): Msg {
   const ts = new Date(Date.now() - (o.ago ?? 0) * 60_000).toISOString();
@@ -1085,6 +1096,8 @@ function send(
     reply_to: o.reply_to ?? null,
     refs: o.refs ?? [],
     body,
+    ...(o.parts !== undefined && o.parts !== null ? { parts: o.parts } : {}),
+    ...(o.also_to !== undefined && o.also_to !== null ? { also_to: o.also_to } : {}),
   };
   l.messages.set(m.id, m);
   const seatName = to.startsWith("seat.") ? to.slice(5) : undefined;
@@ -2048,15 +2061,24 @@ const backend: UiBackend = {
       case "msg.publish": {
         const subject = String(params["subject"] ?? "");
         const body = typeof params["body"] === "string" ? params["body"] : "";
-        const parts = Array.isArray(params["parts"]) ? params["parts"] : [];
-        const alsoTo = Array.isArray(params["also_to"]) ? params["also_to"] : [];
-        if (!subject.startsWith("seat.") || (body.trim() === "" && parts.length === 0)) {
+        let asked: ReturnType<typeof checkAskedParts> = null;
+        let others: string[] | null = null;
+        try {
+          asked = checkAskedParts(params["parts"]);
+          others = subject.startsWith("seat.")
+            ? checkAlsoTo(params["also_to"], subject.slice("seat.".length))
+            : null;
+        } catch (err) {
+          const e = err as { code?: string; message?: string };
+          throw reqErr(e.code ?? "bad_request", e.message ?? "invalid parts or also_to");
+        }
+        if (!subject.startsWith("seat.") || (body.trim() === "" && asked === null)) {
           throw reqErr(
             "bad_request",
             "subject must be seat.<name> and body or parts must be non-empty",
           );
         }
-        if (alsoTo.length > 0 && (params["deliver"] === "now" || params["urgent"] === true)) {
+        if (others !== null && (params["deliver"] === "now" || params["urgent"] === true)) {
           throw reqErr("bad_request", "also_to cannot be combined with deliver: now");
         }
         const name = subject.slice("seat.".length);
@@ -2065,12 +2087,57 @@ const backend: UiBackend = {
         if (typeof o["user"] === "string" && o["user"] !== "" && o["user"] !== ME) {
           throw reqErr("not_allowed", `${name} is another user's seat`);
         }
+        let resolvedParts: Part[] | null = null;
+        if (asked !== null) {
+          resolvedParts = asked.map((p): Part => {
+            if (p.kind === "file") return p;
+            if ("seat" in p) {
+              const sObj = l.objects.get(p.seat);
+              const dev = typeof sObj?.["device_name"] === "string" ? sObj["device_name"] : LOCAL;
+              if (sObj === undefined || dev !== LOCAL) {
+                throw reqErr("unknown_name", `there is no seat ${p.seat} on this computer`);
+              }
+              return {
+                kind: "quote",
+                from: { kind: "seat", name: p.seat },
+                ...quoteText(p.text.trimStart()),
+              };
+            }
+            const found =
+              l.messages.get(p.message_id) ??
+              [...l.messages.values()].find((cand) => cand.id.endsWith(p.message_id));
+            if (found === undefined) throw reqErr("not_found", `no message ${p.message_id}`);
+            if (found.subject.startsWith("$sys.")) {
+              throw reqErr("bad_request", "a notice of batolin's cannot be quoted");
+            }
+            const qFrom =
+              found.from.kind === "person"
+                ? ({ kind: "person" } as const)
+                : found.from.kind === "source"
+                  ? ({ kind: "source", name: found.from.name } as const)
+                  : ({ kind: "seat", name: found.from.name } as const);
+            return {
+              kind: "quote",
+              from: qFrom,
+              message_id: found.id,
+              ...quoteText(found.body.trimStart()),
+            };
+          });
+          try {
+            checkSizes(resolvedParts, body);
+          } catch (err) {
+            const e = err as { code?: string; message?: string };
+            throw reqErr(e.code ?? "body_too_large", e.message ?? "message too large");
+          }
+        }
         const deliver = params["deliver"] === "now" ? "now" : "turn";
         const mode = deliver;
         const replyTo = typeof params["reply_to"] === "string" ? params["reply_to"] : undefined;
-        const msg = send(l, { kind: "person", user: null }, subject, body, {
+        const msg = send(l, { kind: "person", name: ME }, subject, body, {
           mode,
           ...(replyTo !== undefined ? { reply_to: replyTo } : {}),
+          parts: resolvedParts,
+          also_to: others,
         });
         if (replyTo !== undefined) {
           const fyItem = demoForYou.find((item) => item.message["id"] === replyTo);

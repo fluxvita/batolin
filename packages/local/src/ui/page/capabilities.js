@@ -104,7 +104,7 @@ export function parseCannotAnswer(raw) {
  *   deliver: "turn" | "now",
  *   urgent?: true,
  *   reply_to?: string,
- *   parts?: readonly import("./drawer-compose.js").AskedPart[],
+ *   parts?: import("./drawer-compose.js").AskedPart[],
  *   also_to?: string[],
  * }}
  */
@@ -113,7 +113,7 @@ export function buildPersonPublishParams(input) {
   const reply =
     typeof input.replyTo === "string" && input.replyTo !== "" ? { reply_to: input.replyTo } : {};
   const partsField =
-    Array.isArray(input.parts) && input.parts.length > 0 ? { parts: input.parts } : {};
+    Array.isArray(input.parts) && input.parts.length > 0 ? { parts: [...input.parts] } : {};
   const others = Array.isArray(input.alsoTo)
     ? [
         ...new Set(
@@ -245,18 +245,24 @@ export function formatPersonPublishError(error) {
     case "limit_reached":
       return message || "Rate or naming limit reached for this seat. Try again later.";
     case "body_too_large":
-      return "This message is too large to send. Shorten it and try again.";
+      return "This message (with its quotes and files) exceeds the 256 KiB limit. Shorten it and try again.";
     case "unknown_name":
-      return "This seat is no longer registered on this line.";
+      return /on this computer/i.test(message)
+        ? message
+        : "This seat is no longer registered on this line.";
+    case "not_found":
+      return message
+        ? `A quoted message could not be found on this line (${message}).`
+        : "A quoted message could not be found on this line.";
     case "hub_unsupported":
       return (
         message ||
-        "The hub's computer is running an older batolin that does not support quotes or attached files yet; upgrade batolin there."
+        "Not sent: the hub's batolin is too old for quotes and files. Upgrade batolin on the hub's computer, then send it again."
       );
     case "unsupported_target":
       return (
         message ||
-        "The receiving computer is running an older batolin that does not support this message yet; upgrade batolin there."
+        "The receiving computer's batolin is too old for this message; upgrade batolin on that computer, then send it again."
       );
     case "not_allowed":
       return message || "This message was refused by the line's rules or ownership boundary.";
@@ -296,7 +302,7 @@ export function extractRejectedLogRecord(record) {
  * branching on record `type` before `reason`, naming the remote computer or refusing seat when
  * known, and preserving unrecognized reasons safely.
  * @param {string} reason
- * @param {{ deviceName?: string | null, type?: string | null, seat?: string | null }} [opts]
+ * @param {{ deviceName?: string | null, type?: string | null, seat?: string | null, hasParts?: boolean }} [opts]
  * @returns {string}
  */
 export function formatRejectedReason(reason, opts = {}) {
@@ -319,12 +325,12 @@ export function formatRejectedReason(reason, opts = {}) {
     }
     return withSeat("The message expired before it was delivered.");
   }
+  if (/hub_unsupported/i.test(clean)) {
+    return withSeat(
+      "The hub's batolin is too old for quotes and files. Upgrade batolin on the hub's computer, then send it again.",
+    );
+  }
   if (opts.type === "not_sent") {
-    if (/hub_unsupported/i.test(clean)) {
-      return withSeat(
-        "The batolin on the hub's computer does not support quotes or attached files yet; upgrade it there.",
-      );
-    }
     if (/\bleft_line\b/i.test(clean)) {
       return withSeat("The message was not sent because this computer left the shared line.");
     }
@@ -341,15 +347,10 @@ export function formatRejectedReason(reason, opts = {}) {
         : "that computer";
     return withSeat(`The rules on ${where} no longer allow this seat to receive it.`);
   }
-  if (/hub_unsupported/i.test(clean)) {
-    return withSeat(
-      "The batolin on the hub's computer does not support quotes or attached files yet; upgrade it there.",
-    );
-  }
   if (/unsupported_target/i.test(clean)) {
-    if (/\bparts\b|envelope.*3|quote|file/i.test(clean)) {
+    if (opts.hasParts === true || /\bparts\b|envelope.*3|quote|file/i.test(clean)) {
       return withSeat(
-        `The batolin on ${deviceLabel} does not accept quotes or attached files yet; upgrade it there.`,
+        `The batolin on ${deviceLabel} is too old for quotes and files. Upgrade batolin on ${deviceLabel}, then send it again.`,
       );
     }
     return withSeat(

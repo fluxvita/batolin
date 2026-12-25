@@ -14,7 +14,7 @@
 
 import { isSeat, seatTitle, stateClass } from "./graph.js";
 import { iconEl } from "./icons.js";
-import { quoted, textElement, visible } from "./text.js";
+import { quoted, renderPlainText, textElement, visible } from "./text.js";
 
 /** Envelope version required for `parts` (spec §5.10, decision 0059). */
 export const PARTS_ENVELOPE = 3;
@@ -168,6 +168,7 @@ const SAFE_ENV_SUFFIXES = new Set([".example", ".sample", ".template", ".dist"])
  *   line: string,
  *   seat: string,
  *   text: string,
+ *   askedText?: string,
  *   cut: boolean,
  *   snippet: string,
  *   sizeBytes: number,
@@ -237,14 +238,20 @@ export function computeShortMessageId(id, allLineIds) {
  * @param {string} text
  * @returns {{ text: string, cut: boolean, sizeBytes: number }}
  */
-export function cutQuoteText(text) {
+/**
+ * Cuts `text` to at most `maxBytes` UTF-8 bytes on a whole Unicode character boundary.
+ * @param {string} text
+ * @param {number} maxBytes
+ * @returns {{ text: string, cut: boolean, sizeBytes: number }}
+ */
+function cutUtf8Clean(text, maxBytes) {
   const total = utf8Bytes(text);
-  if (total <= MAX_QUOTE_BYTES) return { text, cut: false, sizeBytes: total };
+  if (total <= maxBytes) return { text, cut: false, sizeBytes: total };
   let size = 0;
   let end = 0;
   for (const ch of text) {
     const b = utf8Bytes(ch);
-    if (size + b > MAX_QUOTE_BYTES) break;
+    if (size + b > maxBytes) break;
     size += b;
     end += ch.length;
   }
@@ -252,9 +259,20 @@ export function cutQuoteText(text) {
 }
 
 /**
+ * Cuts a transcript quote's text to at most `MAX_QUOTE_BYTES` (2 KiB) on a whole Unicode character
+ * boundary, matching `quoteText` in `@fluxvita/batolin-protocol/parts.ts`.
+ * @param {string} text
+ * @returns {{ text: string, cut: boolean, sizeBytes: number }}
+ */
+export function cutQuoteText(text) {
+  return cutUtf8Clean(text, MAX_QUOTE_BYTES);
+}
+
+/**
  * Converts staged UI composer parts into protocol `AskedPart[]` for person publish requests:
  *   - Message quote -> `{ kind: "quote", message_id }` ONLY (never sends `seat`, `text`, or `from`).
- *   - Transcript quote -> `{ kind: "quote", seat, text }`.
+ *   - Transcript quote -> `{ kind: "quote", seat, text }` (passes `askedText` > 2 KiB when the
+ *     passage exceeded 2 KiB so `wholeParts` on the local process cuts it at 2 KiB and sets `cut: true`).
  *   - File -> `{ kind: "file", name, text }`.
  * @param {readonly StagedComposerPart[]} parts
  * @returns {AskedPart[]}
@@ -265,7 +283,7 @@ export function toAskedParts(parts) {
       return { kind: "quote", message_id: p.messageId };
     }
     if (p.kind === "quote_tx") {
-      return { kind: "quote", seat: p.seat, text: p.text };
+      return { kind: "quote", seat: p.seat, text: p.askedText ?? p.text };
     }
     return { kind: "file", name: p.name, text: p.text };
   });
@@ -533,12 +551,14 @@ export function createTranscriptQuotePart(line, seat, rawText) {
   }
   const cutRes = cutQuoteText(trimmed);
   if (cutRes.text.trim() === "") return null;
+  const askedBound = cutUtf8Clean(trimmed, 16 * 1024);
   return {
     id: `part-qtx-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     kind: "quote_tx",
     line,
     seat,
     text: cutRes.text,
+    askedText: askedBound.text,
     cut: cutRes.cut,
     snippet: stripQuoteSnippet(cutRes.text, 96),
     sizeBytes: cutRes.sizeBytes,
@@ -573,7 +593,7 @@ export function isQuotableMessage(msg, seatLine, me) {
     const fUser = typeof from.user === "string" ? from.user : "";
     if (fUser !== "" && me !== "" && fUser !== me) return false;
   }
-  const body = typeof msg["body"] === "string" ? msg["body"].trim() : "";
+  const body = typeof msg["body"] === "string" ? msg["body"].replaceAll("\0", "").trim() : "";
   return body !== "";
 }
 
@@ -1093,6 +1113,273 @@ export function summarizeStagedParts(parts) {
     return `quote @${p.seat}`;
   });
   return `[${labels.join(", ")}]`;
+}
+
+/**
+ * @typedef {{
+ *   kind: "quote",
+ *   fromKind: "seat" | "source" | "person",
+ *   fromName: string,
+ *   messageId: string | null,
+ *   text: string,
+ *   cut: boolean,
+ * } | {
+ *   kind: "file",
+ *   name: string,
+ *   text: string,
+ *   sizeBytes: number,
+ * }} NormalizedMessagePart
+ */
+
+/**
+ * Normalizes stored / received `msg.parts` (spec §4.14, decision 0059, #774).
+ * @param {unknown} rawParts
+ * @returns {NormalizedMessagePart[]}
+ */
+export function normalizeMessageParts(rawParts) {
+  if (!Array.isArray(rawParts)) return [];
+  /** @type {NormalizedMessagePart[]} */
+  const out = [];
+  for (const item of rawParts) {
+    if (item === null || typeof item !== "object") continue;
+    const rec = /** @type {Record<string, unknown>} */ (item);
+    if (rec["kind"] === "file") {
+      const name = typeof rec["name"] === "string" ? rec["name"] : "";
+      const text = typeof rec["text"] === "string" ? rec["text"] : "";
+      if (name === "") continue;
+      out.push({
+        kind: "file",
+        name,
+        text,
+        sizeBytes: utf8Bytes(text),
+      });
+    } else if (rec["kind"] === "quote") {
+      const from =
+        rec["from"] !== null && typeof rec["from"] === "object"
+          ? /** @type {Record<string, unknown>} */ (rec["from"])
+          : null;
+      const rawKind = from?.["kind"];
+      const fromKind =
+        rawKind === "seat" || rawKind === "source" || rawKind === "person" ? rawKind : "seat";
+      const fromName = typeof from?.["name"] === "string" ? from["name"] : "";
+      const messageId =
+        typeof rec["message_id"] === "string" && rec["message_id"] !== ""
+          ? rec["message_id"]
+          : null;
+      const text = typeof rec["text"] === "string" ? rec["text"] : "";
+      if (text.trim() === "") continue;
+      out.push({
+        kind: "quote",
+        fromKind,
+        fromName,
+        messageId,
+        text,
+        cut: rec["cut"] === true,
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * Normalizes `msg.also_to` into unique non-empty seat names.
+ * @param {unknown} rawAlsoTo
+ * @returns {string[]}
+ */
+export function normalizeAlsoTo(rawAlsoTo) {
+  if (!Array.isArray(rawAlsoTo)) return [];
+  return [...new Set(rawAlsoTo.filter((x) => typeof x === "string" && x.trim() !== ""))];
+}
+
+/**
+ * Returns how many quotes/files a message carries (`parts.length` when `parts` is visible, or
+ * `parts_count` when an envelope-only caller may not see the body; spec §4.14, #774).
+ * @param {Record<string, unknown> | null | undefined} msg
+ * @returns {number}
+ */
+export function normalizePartsCount(msg) {
+  if (msg === null || msg === undefined || typeof msg !== "object") return 0;
+  if (Array.isArray(msg["parts"])) {
+    return normalizeMessageParts(msg["parts"]).length;
+  }
+  const raw = msg["parts_count"];
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+    return Math.floor(raw);
+  }
+  return 0;
+}
+
+/**
+ * Formats a concise single-line summary for a message whose `body` may be `""` when `parts` or
+ * `parts_count` is present (used for sent-history headers, thread titles, and jump-rail tooltips).
+ * @param {Record<string, unknown> | null | undefined} msg
+ * @param {Iterable<string>} [allLineIds]
+ * @returns {string}
+ */
+export function summarizeMessageContent(msg, allLineIds) {
+  if (msg === null || msg === undefined || typeof msg !== "object") return "";
+  const body = typeof msg["body"] === "string" ? msg["body"] : "";
+  if (body.trim() !== "") return body;
+  const parts = normalizeMessageParts(msg["parts"]);
+  if (parts.length > 0) {
+    const labels = parts.map((p) => {
+      if (p.kind === "file") return `file ${quoted(p.name)}`;
+      const shortId =
+        p.messageId !== null
+          ? allLineIds !== undefined
+            ? computeShortMessageId(p.messageId, allLineIds)
+            : p.messageId.slice(-SHORT_ID_MIN)
+          : null;
+      if (p.fromKind === "seat" && p.fromName !== "") {
+        return shortId !== null ? `quote @${p.fromName} #${shortId}` : `quote @${p.fromName}`;
+      }
+      if (p.fromKind === "source") {
+        return `quote ${p.fromName ? `source ${quoted(p.fromName)}` : "source"}${shortId ? ` #${shortId}` : ""}`;
+      }
+      return shortId !== null ? `quote #${shortId}` : "quote";
+    });
+    return `[${labels.join(", ")}]`;
+  }
+  const count = normalizePartsCount(msg);
+  if (count > 0) {
+    return `[${count} ${count === 1 ? "quote or file" : "quotes/files"}]`;
+  }
+  return "";
+}
+
+/**
+ * Formats the quote attribution line matching spec §4.6 (`quoted from seat …, message …`).
+ * @param {Extract<NormalizedMessagePart, { kind: "quote" }>} part
+ * @param {Iterable<string>} [allLineIds]
+ * @returns {string}
+ */
+export function formatQuoteAttribution(part, allLineIds) {
+  const shortId =
+    part.messageId !== null
+      ? allLineIds !== undefined
+        ? computeShortMessageId(part.messageId, allLineIds)
+        : part.messageId.slice(-SHORT_ID_MIN)
+      : null;
+  if (part.fromKind === "person") {
+    return shortId !== null
+      ? `Quoted from your earlier message · #${shortId}`
+      : "Quoted from your earlier message";
+  }
+  if (part.fromKind === "source") {
+    const srcLabel = part.fromName !== "" ? `source ${quoted(part.fromName)}` : "a source";
+    return shortId !== null ? `Quoted from ${srcLabel} · #${shortId}` : `Quoted from ${srcLabel}`;
+  }
+  const who = part.fromName !== "" ? `@${part.fromName}` : "a seat";
+  return shortId !== null ? `Quoted from ${who} · #${shortId}` : `Quoted from ${who}'s transcript`;
+}
+
+/**
+ * Renders read-only structured `also_to`, `parts` (quotes with `cut` badge and collapsible UTF-8
+ * files), or envelope-only `parts_count` for any displayed message object (Threads, Seat Drawer,
+ * Operations message inspector, and `"For you"`). Returns `null` when none are present.
+ * @param {Document} doc
+ * @param {Record<string, unknown> | null | undefined} msg
+ * @param {{
+ *   allLineIds?: Iterable<string>,
+ *   showAlsoTo?: boolean,
+ *   compact?: boolean,
+ * }} [opts]
+ * @returns {HTMLElement | null}
+ */
+export function renderMessageExtras(doc, msg, opts = {}) {
+  if (msg === null || msg === undefined || typeof msg !== "object") return null;
+  const showAlsoTo = opts.showAlsoTo !== false;
+  const compact = opts.compact === true;
+  const alsoTo = showAlsoTo ? normalizeAlsoTo(msg["also_to"]) : [];
+  const parts = normalizeMessageParts(msg["parts"]);
+  const partsCount = parts.length > 0 ? 0 : normalizePartsCount(msg);
+  if (alsoTo.length === 0 && parts.length === 0 && partsCount === 0) return null;
+
+  const root = doc.createElement("div");
+  root.className = `msg-extras${compact ? " is-compact" : ""}`;
+
+  if (alsoTo.length > 0) {
+    const alsoRow = textElement(
+      doc,
+      "p",
+      `Also addressed to ${alsoTo.map((s) => `@${s}`).join(", ")}`,
+      { className: "msg-also-to mono" },
+    );
+    alsoRow.setAttribute("data-also-to", alsoTo.join(","));
+    root.append(alsoRow);
+  }
+
+  if (parts.length > 0) {
+    const list = doc.createElement("div");
+    list.className = "msg-parts-list";
+    for (const part of parts) {
+      if (part.kind === "quote") {
+        const card = doc.createElement("div");
+        card.className = "msg-part is-quote";
+        card.setAttribute("data-msg-part", "quote");
+        const head = doc.createElement("div");
+        head.className = "msg-part-head";
+        head.append(
+          iconEl(doc, "reply", { size: 10 }),
+          textElement(doc, "span", formatQuoteAttribution(part, opts.allLineIds), {
+            className: "msg-part-title mono",
+          }),
+        );
+        if (part.cut) {
+          head.append(
+            textElement(doc, "span", "cut to 2 KiB", {
+              className: "msg-part-cut mono",
+            }),
+          );
+        }
+        card.append(
+          head,
+          renderPlainText(doc, part.text, {
+            className: "msg-part-quote-body",
+          }),
+        );
+        list.append(card);
+      } else {
+        const det = doc.createElement("details");
+        det.className = "msg-part is-file";
+        det.setAttribute("data-msg-part", "file");
+        if (!compact && part.sizeBytes <= 800 && part.text.split("\n").length <= 12) {
+          det.open = true;
+        }
+        const sum = doc.createElement("summary");
+        sum.className = "msg-part-head";
+        sum.append(
+          iconEl(doc, "paperclip", { size: 10 }),
+          textElement(doc, "span", `File ${quoted(part.name)}`, {
+            className: "msg-part-title mono",
+          }),
+          textElement(doc, "span", formatByteSizeShort(part.sizeBytes), {
+            className: "msg-part-meta mono",
+          }),
+        );
+        det.append(
+          sum,
+          textElement(doc, "pre", part.text, {
+            multiline: true,
+            className: "msg-part-file-body mono",
+          }),
+        );
+        list.append(det);
+      }
+    }
+    root.append(list);
+  } else if (partsCount > 0) {
+    const countNote = textElement(
+      doc,
+      "p",
+      `${partsCount} ${partsCount === 1 ? "quote or file" : "quotes/files"} attached (content not shown)`,
+      { className: "msg-parts-count mono" },
+    );
+    countNote.setAttribute("data-parts-count", String(partsCount));
+    root.append(countNote);
+  }
+
+  return root;
 }
 
 /**
