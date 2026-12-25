@@ -16,6 +16,7 @@ import {
   WRITE_FROM_DETAILS_MESSAGE,
 } from "./capabilities.js";
 import { createCollabViewController } from "./collab-view.js";
+import { renderEndingLines } from "./ending-lines.js";
 import {
   createForYouController,
   formatForYouQuestionNotification,
@@ -41,6 +42,12 @@ import {
   showOverlaySurface,
   updateSegmentedSlider,
 } from "./motion.js";
+import {
+  createLostBlock,
+  createRefusedNote,
+  failedCountStale,
+  isSeatHere,
+} from "./not-delivered.js";
 import {
   evaluateLiveNudges,
   fireBackgroundDesktopNotification,
@@ -820,6 +827,21 @@ const popoversCtrl = createPopoversController({
   setQuietMode,
 });
 
+const refusedNote = createRefusedNote({
+  ask,
+  box: el("refused-names"),
+  line: () => page.line,
+  // Until the line's seats have come none of them is known to be missing.
+  isHere: (seat) =>
+    !page.backfillDone || isSeatHere(page.status.objects.get(seat), page.localDevice),
+});
+
+const lostBlock = createLostBlock({
+  ask,
+  box: el("drawer-lost"),
+  open: () => ({ line: page.queueLine ?? page.line, seat: page.queueSeat }),
+});
+
 const wakesNote = createWakesNote({
   ask,
   box: el("wakes-note"),
@@ -829,6 +851,8 @@ const wakesNote = createWakesNote({
 
 const drawerCtrl = createSeatDrawerController({
   page,
+  whyGone: (seat) => refusedNote.whyGone(seat),
+  onSubject: () => lostBlock.changed(),
   el,
   ask,
   sendWs,
@@ -1135,6 +1159,7 @@ function selectLine(line) {
 
   void opsCtrl.loadRules();
   wakesNote.lineChanged();
+  void refusedNote.refresh();
   void backfillLine(line);
   followLineLog();
   draw();
@@ -1210,7 +1235,12 @@ async function backfillLine(line) {
 
 /** @param {Record<string, unknown>} record @param {string} line @param {boolean} live */
 function ingestLogRecord(record, line, live) {
-  if (live && line === page.line) wakesNote.onRecord(record);
+  if (live) {
+    if (line === page.line) wakesNote.onRecord(record);
+    refusedNote.onRecord(line, record);
+    lostBlock.onRecord(line, record);
+    void refreshFailedCount(line, record);
+  }
   applyLogRecord(record, line, live, {
     currentLine: page.line,
     queueSeat: page.queueSeat,
@@ -1410,7 +1440,33 @@ function applyLocalStatus(raw) {
     page.localDevice = raw["device_name"];
   }
   if (page.rawAccountsList.length > 0) opsCtrl.renderAccountsRack();
+  drawEndingLines();
   draw();
+}
+
+/**
+ * A seat's count of messages that could not be put into its session, on its card: read again when
+ * it may have changed.
+ * @param {string} line @param {Record<string, unknown>} record
+ */
+async function refreshFailedCount(line, record) {
+  const seat = typeof record["seat"] === "string" ? record["seat"] : "";
+  const objects = line === page.line ? page.status.objects : ensureLineSnap(line).objects;
+  if (!failedCountStale(record, objects.get(seat))) return;
+  const r = await ask("status.get", { seat }, line);
+  const now = r.ok && Array.isArray(r.result) ? r.result[0] : undefined;
+  const before = objects.get(seat);
+  if (now === undefined || before === undefined || now["seat"] !== seat) return;
+  objects.set(seat, { ...before, failed_deliveries: now["failed_deliveries"] });
+  draw();
+}
+
+/** The lines this computer is about to clear, at the top of the page. */
+function drawEndingLines() {
+  renderEndingLines(el("ending-lines"), page.localRawStatus?.["ending_lines"], {
+    now: Date.now(),
+    copyText,
+  });
 }
 
 const STATE_TEXT = { connected: "live", disconnected: "reconnecting", disabled: "off" };
@@ -1455,6 +1511,8 @@ async function onState(state) {
   await loadLines();
   followStreams();
   void wakesNote.refresh();
+  void refusedNote.refresh();
+  void lostBlock.refresh();
   drawerCtrl.connected();
   void loadPrimarySeats();
   void refreshInbox().then(() => draw());
@@ -1698,6 +1756,8 @@ function renderBackgroundPill() {
 
 function renderAll() {
   const now = Date.now();
+  drawEndingLines();
+  refusedNote.draw();
   const forYouThreadState = forYouCtrl.getThreadDecisionState();
   page.threads = buildThreads(page.messages.values(), page.status.objects, {
     closedIds: page.closedThreads,

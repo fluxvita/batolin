@@ -2234,6 +2234,112 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     }
   });
 
+  // Fails if app.js does not draw what local.follow pushes of the lines about to be cleared here
+  // (#731), or the page's head or a view lies over it.
+  it("a line about to be cleared here is said at the top, and gone once it is kept", async () => {
+    const { cdp, targetId } = await openPage("about:blank");
+    try {
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const Real = window.WebSocket;
+          window.WebSocket = class extends Real {
+            send(frame) {
+              try {
+                const m = JSON.parse(frame);
+                if (m.follow === "local.follow") window.__local = { ws: this, id: m.id };
+              } catch {}
+              super.send(frame);
+            }
+          };
+          window.__push = (status) => window.__local.ws.dispatchEvent(new MessageEvent("message", {
+            data: JSON.stringify({ type: "event", id: window.__local.id, event: { status } }),
+          }));
+        })();`,
+      });
+      await cdp.send("Page.navigate", { url: `http://127.0.0.1:${demoPort}/` });
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && window.__local !== undefined',
+      );
+      const note = 'document.getElementById("ending-lines")';
+      assert.equal(await cdp.eval<boolean>(`${note}.hidden`), true);
+      const at = Date.now();
+      const line = {
+        line: "old-line",
+        by: "box",
+        at: at / 1000,
+        learned_at: at,
+        clears_at: at + 6e8,
+      };
+      await cdp.eval(`window.__push(${JSON.stringify({ ending_lines: [line] })})`);
+      await cdp.waitFor(`!${note}.hidden`);
+      const text = await cdp.eval<string>(`${note}.textContent`);
+      assert.match(text, /"old-line" was removed on your computer "box"/);
+      assert.match(text, /batolin line keep old-line/);
+      for (const view of ["now", "collab", "dev"]) {
+        await cdp.click(`[data-view="${view}"]`);
+        const onTop = await cdp.eval<boolean>(`(() => {
+          const r = ${note}.getBoundingClientRect();
+          return [r.left + 8, (r.left + r.right) / 2, r.right - 8].every((x) =>
+            [r.top + 3, r.bottom - 3].every(
+              (y) => document.elementFromPoint(x, y)?.closest("#ending-lines") !== null,
+            ),
+          );
+        })()`);
+        assert.equal(onTop, true, `nothing lies over it in ${view}`);
+      }
+      await cdp.eval("window.__push({ ending_lines: [] })");
+      await cdp.waitFor(`${note}.hidden`);
+      assert.deepEqual(cdp.pageErrors, []);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  // Fails if app.js does not ask for a line's refused names as it is shown, or for what was not
+  // delivered as a seat's details open, or a seat's card does not show its count (#731).
+  it("what was not delivered: in the seat's details, on its card, at the top of its line", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.getElementById("line-select")?.options.length > 0',
+      );
+      const show = (line: string) =>
+        cdp.eval(`(() => {
+          const sel = document.getElementById("line-select");
+          sel.value = ${JSON.stringify(line)};
+          sel.dispatchEvent(new Event("change", { bubbles: true }));
+        })()`);
+      const refused = 'document.getElementById("refused-names")';
+      await show("solo-desk");
+      await cdp.waitFor(`!${refused}.hidden`);
+      assert.match(
+        await cdp.eval<string>(`${refused}.textContent`),
+        /^@helper is no longer a seat of this line here: your computer "alice-desktop" has that/,
+      );
+      await cdp.waitFor('document.querySelector(".t-lost title") !== null');
+      assert.equal(
+        await cdp.eval<string>('document.querySelector(".t-lost title").textContent'),
+        "2 messages could not be put into this session",
+      );
+      await show("my-fleet");
+      await cdp.waitFor(`${refused}.hidden`);
+      await cdp.waitFor("document.querySelector('#territory-graph [data-seat=\"ui\"]') !== null");
+      const card = '#attention-swimlane .attn-card[data-seat="ui"]';
+      await cdp.waitFor(`document.querySelector(${JSON.stringify(card)}) !== null`);
+      await cdp.clickReal(card);
+      await cdp.waitFor('!document.getElementById("seat-drawer").hidden');
+      const lost = 'document.getElementById("drawer-lost")';
+      await cdp.waitFor(`!${lost}.hidden`);
+      assert.match(
+        await cdp.eval<string>(`${lost}.textContent`),
+        /To this seat.* · from @orch · "/,
+      );
+      assert.deepEqual(cdp.pageErrors, []);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
   it("Overlay (/overlay): 3 tabs (needs/active/all), bead morph, zero console errors", async () => {
     const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/overlay`);
     try {
