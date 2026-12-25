@@ -583,6 +583,20 @@ describe("probing, line scope, read receipts and paging", () => {
       logs.events.map((e) => `${e.type} ${e.subject}`),
       ["state t.want.a", "accepted t.want.b", "accepted t.want.a"],
     );
+    // By type, past the noise too; device-wide ones like the line's.
+    store.appendEvent({ ts: "2026-12-01T00:00:02.000Z", type: "files", reason: "x" });
+    const typed = ok(await op.request("log.query", { types: ["accepted", "files"], limit: 3 })) as {
+      events: { type: string }[];
+      next: string | null;
+    };
+    assert.deepEqual(
+      typed.events.map((e) => e.type),
+      ["files", "accepted", "accepted"],
+    );
+    for (const types of ["accepted", [], ["a b"], [1], Array.from({ length: 33 }, () => "x")]) {
+      const r = await op.request("log.query", { types });
+      assert.equal((r["error"] as { code?: string } | undefined)?.code, "bad_request");
+    }
   });
 
   // Fails if log.query's page can exceed the frame limit. Against a small frame, as above.

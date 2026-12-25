@@ -48,7 +48,7 @@ import {
 import { CLI_ENTRY, writeHookEntry } from "../hook-entry.ts";
 import { type AddressCheck, movedAddressProblem } from "../hub/lan/moved.ts";
 import { startHubAlong } from "../hub/lan/start-along.ts";
-import { type AdapterPort, Launcher, NO_ADAPTERS } from "../launcher/driver.ts";
+import { type AdapterPort, Launcher, NO_ADAPTERS, parseRunSpec } from "../launcher/driver.ts";
 import { LocalLog } from "../log.ts";
 import { CONFIG_DEFAULTS, type Config, checkAgainstAdapter } from "../protocol/config.ts";
 import { perBatch } from "../protocol/hello.ts";
@@ -82,7 +82,7 @@ import {
 import { Callers } from "./callers.ts";
 import { Cleanup, DAY_MS, type Retention } from "./cleanup.ts";
 import { cloudLeaveHandlers } from "./cloud-leave.ts";
-import { proposalHandlers, proposalState } from "./cloud-proposals.ts";
+import { operatorOnly, proposalHandlers, proposalState } from "./cloud-proposals.ts";
 import { guardConfig, readOnlyModes } from "./config-guard.ts";
 import { ConfigStore, type DeclaredPart } from "./config-store.ts";
 import {
@@ -92,6 +92,7 @@ import {
   type StreamHandler,
 } from "./connections.ts";
 import { Delivery, type GatherMs, wakeSource } from "./delivery.ts";
+import { SeatDescribe } from "./describe.ts";
 import { EndingLines } from "./ending-lines.ts";
 import { FinishWaits } from "./finish.ts";
 import { currentHosts, goneHost, HOSTS_FILE, readHosts, searchAgain } from "./host-exe.ts";
@@ -191,6 +192,9 @@ export class LocalProcess {
   /** msg.get, msg.recent, queue.list, log.*; null without a store. */
   readonly queries: Queries | null;
   private readonly personInbox: PersonInbox | null;
+  private readonly seatDescribe: SeatDescribe | null;
+  /** session.list (4.14, 0057): the open sessions here, for giving a seat to one. */
+  private readonly openSessions: () => unknown;
   /** Batches, inbox.take and inbox.ack; null without a store. */
   readonly delivery: Delivery | null;
   /** What sessions are told of a line removed under them (4.13): `note(line)` as it goes. */
@@ -504,6 +508,7 @@ export class LocalProcess {
           }),
       upstream: () => this.cloud?.upstream() ?? upstreamIn(this.paths.home),
       hostOff: hostOffWith(() => extra.config?.view().config ?? null, this.declarations),
+      starHub: (line) => extra.rules?.rules(line).rules?.star?.hub ?? null,
       hintless: hintlessWith(this.declarations),
       ...(wildcards === null
         ? {}
@@ -759,6 +764,23 @@ export class LocalProcess {
               : { turnClock: () => this.states?.clock() ?? Date.now() }),
           });
     const { queries } = this;
+    const configNow = () => extra.config?.view().config ?? null;
+    this.openSessions = () =>
+      this.adapters?.openSessions({
+        label: (host, env) =>
+          accountRefOf(configNow(), this.accountRefs, host, env, (h) => this.declarations.get(h))
+            ?.label ?? null,
+        hostOff: hostOffWith(configNow, this.declarations),
+      }) ?? { sessions: [], more: 0 };
+    this.seatDescribe =
+      store === null
+        ? null
+        : new SeatDescribe({
+            store,
+            isRemote: (line, seat) => extra.remote?.seats.isRemote(line, seat) === true,
+            isHere: (line, seat) =>
+              store.identities.seat(line, seat) !== null || policy.isDeclared(line, seat),
+          });
     this.personInbox =
       store === null || queries === null
         ? null
@@ -841,6 +863,10 @@ export class LocalProcess {
                 .filter((d) => d.line === line)
                 .map((d) => d.name),
             declaredLines: () => (extra.config?.view().config?.seats ?? []).map((d) => d.line),
+            replyBlocked: (line, seat, instance) =>
+              this.launcher?.replyBlocked(line, seat, instance) ??
+              this.adapters?.replyBlocked(line, seat) ??
+              null,
             lineDirs: () => extra.rules?.lineDirs() ?? [],
             joinedLines: () => store?.cloudLines.joined() ?? [],
             ...(extra.rules === undefined
@@ -878,8 +904,8 @@ export class LocalProcess {
                     this.adapters?.sameName(line, seat) ?? [],
                   nameMismatch: (line: string, seat: string) =>
                     this.adapters?.nameMismatch(line, seat) ?? null,
-                  replyBlocked: (line: string, seat: string) =>
-                    this.adapters?.replyBlocked(line, seat) ?? null,
+                  followsName: (line: string, seat: string) =>
+                    this.adapters?.followsName(line, seat) ?? null,
                   sessionName: (line: string, seat: string) =>
                     this.adapters?.sessionName(line, seat) ?? null,
                 }),
@@ -1408,6 +1434,7 @@ export class LocalProcess {
           ...(this.messages?.handlers() ?? []),
           ...(this.queries?.handlers() ?? []),
           ...(this.personInbox?.handlers() ?? []),
+          ...(this.seatDescribe?.handlers() ?? []),
           ...adminHandlers({
             upstream: () => this.cloud?.upstream() ?? upstreamIn(this.paths.home),
             rules: this.rules,
@@ -1595,6 +1622,13 @@ export class LocalProcess {
           ...(this.states?.handlers() ?? []),
           ...(this.status?.handlers() ?? []),
           ...(this.adapters?.handlers() ?? []),
+          [
+            "session.list",
+            (ctx) => {
+              operatorOnly(ctx.caller, "session.list");
+              return this.openSessions();
+            },
+          ],
           ...(this.transcripts?.handlers() ?? []),
           ...(extra.requests ?? []),
         ]),

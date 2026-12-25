@@ -7,6 +7,7 @@ import { openDatabase } from "../../sqlite.ts";
 import { CloudLines } from "./cloud-lines.ts";
 import { CloudNotices } from "./cloud-notices.ts";
 import { DeclaredNames } from "./declared-names.ts";
+import { Descriptions } from "./descriptions.ts";
 import { ForPerson } from "./for-person.ts";
 import { Identities } from "./identities.ts";
 import { Joins } from "./joins.ts";
@@ -168,6 +169,8 @@ export class Store {
   readonly messaging: Messaging;
   /** What the seats wrote to the person here, and what became of it (0055). */
   readonly forPerson: ForPerson;
+  /** Seats' names and descriptions (0057). */
+  readonly descriptions: Descriptions;
   /** The wakes the usage limits count (4.10). */
   readonly usage: UsageRecords;
   /** The cloud's lines this device takes part in, and their snapshots (5.0, 5.10). */
@@ -208,6 +211,7 @@ export class Store {
     this.windowListens = new WindowListens(db);
     this.messaging = new Messaging(db, now);
     this.forPerson = new ForPerson(db);
+    this.descriptions = new Descriptions(db);
     this.messaging.onRemoved = (id) => this.forPerson.removed(id);
     this.usage = new UsageRecords(db, now);
     this.cloudLines = new CloudLines(db, now);
@@ -397,7 +401,7 @@ export class Store {
 
   /**
    * Run log events for log.query (4.14), newest first: the line's and the device-wide ones
-   * without a line; optionally from/to (RFC 3339, inclusive), one seat, events with a
+   * without a line; optionally from/to (RFC 3339, inclusive), one seat, some types, events with a
    * sequence number below `before`. Each comes with its sequence number (the page token).
    */
   queryEvents(filter: {
@@ -405,6 +409,7 @@ export class Store {
     from?: string;
     to?: string;
     seat?: string;
+    types?: readonly string[];
     before?: number;
     limit: number;
   }): { seq: number; event: RunEvent }[] {
@@ -424,6 +429,10 @@ export class Store {
     if (filter.seat !== undefined) {
       where.push("seat = ?");
       args.push(filter.seat);
+    }
+    if (filter.types !== undefined) {
+      where.push(`type IN (${filter.types.map(() => "?").join(", ")})`);
+      args.push(...filter.types);
     }
     if (filter.before !== undefined) {
       where.push("seq < ?");

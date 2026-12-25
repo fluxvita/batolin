@@ -541,6 +541,7 @@ describe("batolin ui: the lists, as the specification has them", () => {
       "rules.read",
       "rules.show",
       "seat.choices",
+      "session.list",
       "status.get",
       "ui.info",
     ]);
@@ -553,7 +554,9 @@ describe("batolin ui: the lists, as the specification has them", () => {
       "rules.write",
       "seat.add",
       "seat.clear",
+      "seat.describe",
       "seat.enter",
+      "seat.rebind",
       "seat.remove",
       "seat.start",
       "seat.stop",

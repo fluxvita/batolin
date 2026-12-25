@@ -109,6 +109,12 @@ const HOSTS: Record<string, HostWords> = {
     without: "the sessions you open in dsh cannot take part",
     several: true,
   },
+  codex: {
+    name: "Codex",
+    here: (s) => `Codex is on this computer (${s.config_dir ?? "~/.codex"}).`,
+    without: "batolin cannot start Codex sessions",
+    several: true,
+  },
 };
 
 /** How an account was found, in words for the list. */

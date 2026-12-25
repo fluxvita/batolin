@@ -2,4 +2,4 @@
 "@fluxvita/batolin": patch
 ---
 
-Fixes three small UI glitches on the canvas and overview: empty-line CTA clicks are no longer swallowed by canvas drag/marquee capture, centered command-pill presses keep their horizontal alignment (`scale` instead of clobbering `translateX(-50%)`), unknown hosts render the neutral server icon instead of Claude's, and overview resource spine labels follow dragged cards.
+On the page, the buttons of an empty line can be clicked again, a host the page does not know no longer has Claude's icon, and the labels of an account follow its card when you drag it.
