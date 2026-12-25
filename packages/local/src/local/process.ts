@@ -93,6 +93,7 @@ import {
 } from "./connections.ts";
 import { Delivery, type GatherMs, wakeSource } from "./delivery.ts";
 import { SeatDescribe } from "./describe.ts";
+import { EndedTurns } from "./ended-turns.ts";
 import { EndingLines } from "./ending-lines.ts";
 import { FinishWaits } from "./finish.ts";
 import { currentHosts, goneHost, HOSTS_FILE, readHosts, searchAgain } from "./host-exe.ts";
@@ -231,6 +232,7 @@ export class LocalProcess {
   private readonly addressCheck: AddressCheck;
   /** The state objects: status.get, status.follow, seat.wait, `$sys.seat`; null without a store. */
   readonly status: Status | null;
+  private endedTurns: EndedTurns | null = null;
   /** Seats' sessions' own records, read-only (4.14 seat.transcript.follow, 0036). */
   readonly transcripts: Transcripts | null;
   /** local.follow (4.14): local.status pushed where it changes. */
@@ -846,17 +848,34 @@ export class LocalProcess {
         log: (line) => log.write(line),
       });
       messages.finish = finish;
-      states.onChange((v) => finish.lookAt(v.line, v.seat));
-      states.onReport((line, seat) => finish.lookAt(line, seat));
+      // Whose turn took a person's message, and ended without an answer to it (4.14 `turn_ended`).
+      const ended = new EndedTurns({
+        store,
+        view: (line, seat) => states.view(line, seat),
+        hasTranscript: (host) => this.declarations.get(host)?.transcript === true,
+        now: () => states.clock(),
+        log: (line) => log.write(line),
+      });
+      this.endedTurns = ended;
+      const lookAt = (line: string, seat: string) => {
+        finish.lookAt(line, seat);
+        ended.lookAt(line, seat);
+      };
+      const soon = () => {
+        finish.soon();
+        ended.soon();
+      };
+      states.onChange((v) => lookAt(v.line, v.seat));
+      states.onReport(lookAt);
       // These may be inside a transaction.
-      store.identities.onSeatChange(() => finish.soon());
+      store.identities.onSeatChange(soon);
       const unconfirmed = store.messaging.onUnconfirmed;
       store.messaging.onUnconfirmed = () => {
         unconfirmed();
-        finish.soon();
+        soon();
       };
       // What an earlier local process waited for.
-      finish.soon();
+      soon();
     }
     this.status =
       store === null || states === null
@@ -2216,6 +2235,7 @@ export class LocalProcess {
     // Late connection-close callbacks must not write once the store is closed.
     this.delivery?.stop();
     this.messages?.finish?.stop();
+    this.endedTurns?.stop();
     // The store closes first: a client finding no socket starts another local process, which
     // must not open the store while this one has it open. The socket is removed while this
     // process still listens on it, so until then it answers and no other process can take the
