@@ -241,6 +241,11 @@ describe("an invitation on a LAN hub", () => {
     assert.match(JSON.stringify(await h.decide(revoke)), /invite_invalid/);
     const open = async () => (await h.list()).received.map((i) => i["prefix"]);
     assert.deepEqual(await open(), ["m2-"]);
+    // Two asked for, the first confirmed: the second was shown nothing of it.
+    const [one, two] = [await h.create({ prefix: "m3-" }), await h.create({ prefix: "m4-" })];
+    result(await h.decide(one));
+    assert.match(JSON.stringify(await h.decide(two)), /invite_invalid/);
+    assert.deepEqual(await open(), ["m3-"]);
     // Accepted on one computer, turned down on another.
     const accepting = await h.accept();
     result(await h.maria.ask("invite.decline", { line: "team" }));
@@ -248,7 +253,7 @@ describe("an invitation on a LAN hub", () => {
     assert.deepEqual([h.collaborators(), h.takesPart()], [[], []]);
     // Made again, but accepted meanwhile.
     await h.invited();
-    const again = await h.create({ prefix: "m3-" });
+    const again = await h.create({ prefix: "m5-" });
     result(await h.decide(await h.accept(), "other"));
     assert.match(JSON.stringify(await h.decide(again)), /not_allowed/);
     assert.deepEqual([await open(), h.collaborators().length], [[], 1]);

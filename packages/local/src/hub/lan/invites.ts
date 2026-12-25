@@ -85,7 +85,12 @@ export function invite(
   now: number,
 ): void {
   // The account as it is now: it may have gone since, or taken part in another way.
-  checkInvite(db, { user }, p, now);
+  const { replaces } = checkInvite(db, { user }, p, now);
+  // The one that goes is the one that was shown: another was made, or it was turned down, since.
+  const same = (x: InviteCreateParams["replaces"]) => `${x?.prefix} ${x?.created}`;
+  if (same(replaces) !== same(p.replaces)) {
+    throw new ControlError("invite_invalid", "the invitation this would replace changed since");
+  }
   db.prepare(
     "UPDATE invites SET state = 'revoked' WHERE line = ? AND bind = ? AND state = 'open'",
   ).run(p.line, p.bind);

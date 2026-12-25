@@ -2665,7 +2665,7 @@ sequenceDiagram
 决定记录 0053。公网部署的邀请是一条链接，谁拿到都能接受；局域网中枢上，邀请总是指明给哪个账号，没有代号，也没有任何要转交的秘密。执行时的检查照 5.10（前缀不重叠、同一条 line 上的几种执行互斥），下面只写不同的。
 
 - `invite.create`：`bind` 必须是 `lan:<名字>`，不写或者是 `null` 回 `bad_request`；没有这个账号回 `not_found`，命令行请人先 `batolin hub user add`；是所有者自己、或者已经是这条 line 的协作者，回 `not_allowed`。只能由设备交。确认的回复里没有链接。
-  - 每条 line 对每个人同时最多一份有效的邀请：再邀请一次，执行时旧的作废、换成新的；检查前缀时不算那份旧的。对方已经为旧的那份交了 `invite.accept`、还没确认的，确认时落成 `failed`，`reason` 为 `invite_invalid`，不按旧的前缀进来。再邀请的提案确认之前，对方已经接受了的，落成 `failed`，`reason` 为 `not_allowed`。
+  - 每条 line 对每个人同时最多一份有效的邀请：再邀请一次，执行时旧的作废、换成新的；检查前缀时不算那份旧的。对方已经为旧的那份交了 `invite.accept`、还没确认的，确认时落成 `failed`，`reason` 为 `invite_invalid`，不按旧的前缀进来。再邀请的提案确认之前，对方已经接受了的，落成 `failed`，`reason` 为 `not_allowed`；会换掉的那一份和确认页上写的（`replaces`）不同了的，`reason` 为 `invite_invalid`。
   - 中枢创建提案时加上 `has_device`（那一刻这个账号有没有没吊销的设备）和 `replaces`（会换掉的那一份的 `{prefix, created}`，`created` 是 Unix 秒，没有为 `null`），设备自己带了这两项回 `bad_request`。确认页写明这两样；另写明接受之后所有者看得到对方在这条 line 上的席位，消息仍不互通。
   - 所有者试得出一个账号在不在：这个中枢上的人都是管理员放进来的，接受这一点。
 - `invite.revoke`：设备交 `{line, user}`，中枢换成 `{line, invite_id, user}`；没有有效的邀请回 `not_found`。所有者确认；确认时那一份已经不是有效的（被接受、谢绝、过期，或者换成了新的），落成 `failed`，`reason` 为 `invite_invalid`：换上的新的那份还在，人要看得到没有作废成。
