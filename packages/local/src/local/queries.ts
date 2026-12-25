@@ -22,9 +22,11 @@ import {
   parseSubject,
 } from "@fluxvita/batolin-protocol/subjects.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
+import { markersIn } from "../markers.ts";
 import type { Conn, RequestContext, StreamHandler } from "./connections.ts";
 import { formatRetrieved, shortIds } from "./format.ts";
-import { resolveMessageId } from "./message-ids.ts";
+import { GivenMarkers } from "./given-markers.ts";
+import { notTheMarker, resolveMessageId } from "./message-ids.ts";
 import { currentMode, type RulesSource } from "./messages.ts";
 import { mayRead } from "./seat-gate.ts";
 import { ownSetupEvent, type SessionOf } from "./setup.ts";
@@ -53,6 +55,8 @@ export const FRAME_MARGIN = 64 * 1024;
 const SCAN_PAGE = 500;
 
 export interface QueriesOptions {
+  /** The markers each seat was given (4.6), Messages' own; absent, its own. */
+  markers?: GivenMarkers;
   store: Store;
   /** The session a connection was identified as (4.2): whose setup events it sees. */
   sessionOf?: SessionOf;
@@ -80,10 +84,12 @@ type Reader = Extract<Caller, { kind: "seat" | "unclaimed" | "operator" }>;
 export class Queries {
   private readonly o: QueriesOptions;
   private readonly now: () => number;
+  private readonly markers: GivenMarkers;
 
   constructor(options: QueriesOptions) {
     this.o = options;
     this.now = options.now ?? Date.now;
+    this.markers = options.markers ?? new GivenMarkers();
   }
 
   /** How many bytes of listed items a page takes at most: the frame less the reply's own. */
@@ -118,13 +124,17 @@ export class Queries {
     const markRead = p["mark_read"] ?? true;
     if (typeof markRead !== "boolean") throw bad("mark_read must be true or false");
     // A short id (4.6, 0037): a prefix or suffix unique among the messages the caller sees.
-    const id = resolveMessageId(
-      given,
-      (part, limit) => this.o.store.messageIdsMatching(caller.line, part, limit),
-      (found) => {
-        const m = this.o.store.getMessage(found);
-        return m !== null && this.sight(caller, m) !== "none";
-      },
+    const seat = caller.kind === "seat" ? caller.name : null;
+    const { line } = caller;
+    const id = notTheMarker(this.o.store, this.markers, { line, seat, given }, () =>
+      resolveMessageId(
+        given,
+        (part, limit) => this.o.store.messageIdsMatching(line, part, limit),
+        (found) => {
+          const m = this.o.store.getMessage(found);
+          return m !== null && this.sight(caller, m) !== "none";
+        },
+      ),
     );
     const notFound = new ProtocolError("not_found", `no message ${given}`);
     if (!isCanonicalUlid(id)) throw notFound;
@@ -151,6 +161,10 @@ export class Queries {
         ...(caller.kind === "seat" ? { recipient: caller.name } : {}),
       });
       if (text === null) throw notFound;
+      if (seat !== null) {
+        const marked = markersIn(text).map((m) => [m, message.id] as const);
+        this.markers.gave(line, seat, marked);
+      }
       return { text };
     }
     return seen === "full" ? message : envelope(message);

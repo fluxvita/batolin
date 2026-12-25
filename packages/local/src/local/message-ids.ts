@@ -47,3 +47,29 @@ export function resolveMessageId(
   }
   return found[0] as string;
 }
+
+/**
+ * `resolve`, but where it finds no message for what `seat` gave and that is the marker of one it was
+ * given (4.6), not_found names the message by its short id, `id` in the details too. Another
+ * seat's marker is as anything else that is no id: nothing is said of it.
+ */
+export function notTheMarker(
+  store: { shortId(line: string, id: string): string; getMessage(id: string): unknown },
+  markers: { messageOf(line: string, seat: string, given: string): string | null },
+  o: { line: string; seat: string | null; given: string },
+  resolve: () => string,
+): string {
+  try {
+    return resolve();
+  } catch (err) {
+    if (!(err instanceof ProtocolError) || err.code !== "not_found" || o.seat === null) throw err;
+    const its = markers.messageOf(o.line, o.seat, o.given);
+    if (its === null || store.getMessage(its) === null) throw err;
+    const id = store.shortId(o.line, its);
+    throw new ProtocolError(
+      "not_found",
+      `${o.given} is the marker of a message, not its id: ${id}`,
+      { id },
+    );
+  }
+}

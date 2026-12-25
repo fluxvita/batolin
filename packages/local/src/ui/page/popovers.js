@@ -333,7 +333,10 @@ export function createPopoversController(deps) {
       (e) => {
         const target = e.target instanceof Element ? e.target.closest("[data-ui-tip]") : null;
         if (target instanceof HTMLElement && target.dataset["uiTip"]) {
-          target.setAttribute("title", target.dataset["uiTip"]);
+          // Unless it was given other words meanwhile, by a click say: those stay.
+          if (target.getAttribute("title") === null) {
+            target.setAttribute("title", target.dataset["uiTip"]);
+          }
           delete target.dataset["uiTip"];
         }
         hideUiTooltip();
