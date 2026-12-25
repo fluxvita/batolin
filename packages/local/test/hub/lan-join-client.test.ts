@@ -330,9 +330,9 @@ describe("a rejoin approved, then a token reply not right (5.11 移交中枢)", 
         epoch: 4,
       };
       writeCloudFile(d.sb.home, had);
-      const e = (await joinLan(d.options({ rejoin: had })).catch((x: LanJoinError) => x)) as
-        | LanJoinError
-        | undefined;
+      const e = (await joinLan(d.options({ rejoin: { dir: d.sb.home, file: had } })).catch(
+        (x: LanJoinError) => x,
+      )) as LanJoinError | undefined;
       assert.ok(e instanceof Error, "refused");
       assert.match(e.message, /cloud.json is as it was/);
       assert.equal(hub.upgrades(), 0, "no withdrawal tried");

@@ -1365,6 +1365,9 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
           type: "mouseMoved",
           x: dragBefore.x - s * 45,
           y: dragBefore.y - s * 4,
+          // Both, as a real mouse's: without the button Chrome takes it for let go of, and the pebble
+          // loses the pointer as soon as a frame falls between two moves.
+          button: "left",
           buttons: 1,
         });
       }

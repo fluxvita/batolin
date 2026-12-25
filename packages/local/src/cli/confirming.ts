@@ -7,9 +7,9 @@
 
 import { createHash, type KeyObject } from "node:crypto";
 import { RequestError } from "../client.ts";
-import { readCloudFile } from "../cloud/cloud-file.ts";
 import { confirmByOf } from "../cloud/confirm-by.ts";
 import { SUBMISSION_MAX_S } from "../cloud/proofs.ts";
+import { theRegistration } from "../cloud/registrations.ts";
 import {
   ConfirmKeyError,
   type ConfirmKind,
@@ -19,11 +19,13 @@ import {
 } from "../confirm-key.ts";
 import { prepareHome, resolveHome } from "../home.ts";
 import { canonicalize } from "../hub/proposals/jcs.ts";
+import { quoted } from "../names.ts";
+import { drawn, readLine } from "./asking.ts";
 import type { CommandContext } from "./command.ts";
 import { confirmPage, confirmSummary } from "./confirm-page.ts";
 import { viaHub } from "./hub-connection.ts";
 import { askPassphrase } from "./passphrase.ts";
-import { type Terminal, typeLine, visible } from "./picker.ts";
+import { visible } from "./picker.ts";
 import type { Submitted } from "./proposal-wait.ts";
 import { isSession } from "./setup-run.ts";
 
@@ -34,7 +36,8 @@ export type Control = (
 ) => Promise<Record<string, unknown>>;
 
 export interface LanDevice {
-  home: string;
+  /** The directory of the registration it is there by, its confirm key in it (registrations.ts). */
+  dir: string;
   networkId: string;
   /** This device's id (cloud.json's device_id). */
   deviceId: string;
@@ -57,7 +60,7 @@ export async function lanDevice(
     });
   }
   const home = prepareHome(resolveHome(ctx.env)).path;
-  const cloud = readCloudFile(home);
+  const { dir, cloud } = theRegistration(home);
   if (cloud.kind !== "present" || cloud.file.mode !== "lan" || !cloud.file.network_id) {
     throw new RequestError({
       code: "not_found",
@@ -65,7 +68,7 @@ export async function lanDevice(
         "this device has not joined a LAN hub: proposals are confirmed with a confirm key on a LAN hub only (on a public deployment, on its web page)",
     });
   }
-  if (needsKey && readConfirmKey(home) === null) {
+  if (needsKey && readConfirmKey(dir) === null) {
     throw new RequestError({
       code: "not_found",
       message:
@@ -78,7 +81,7 @@ export async function lanDevice(
       string,
       unknown
     >;
-  return { home, networkId: cloud.file.network_id, deviceId: cloud.file.device_id, control };
+  return { dir, networkId: cloud.file.network_id, deviceId: cloud.file.device_id, control };
 }
 
 /**
@@ -140,7 +143,7 @@ export async function pendingContent(
  */
 export async function decide(
   ctx: CommandContext,
-  d: Pick<LanDevice, "home" | "networkId" | "control">,
+  d: Pick<LanDevice, "dir" | "networkId" | "control">,
   o: {
     id: string;
     content: Record<string, unknown>;
@@ -166,7 +169,7 @@ export async function decide(
   if (passphrase === null || (o.orNotNow === true && passphrase === "")) return null;
   let key: KeyObject;
   try {
-    const file = readConfirmKey(d.home);
+    const file = readConfirmKey(d.dir);
     if (file === null) throw new ConfirmKeyError("this device's confirm key is gone");
     key = unlockConfirmKey(file, passphrase);
   } catch (e) {
@@ -284,9 +287,7 @@ export async function confirmHere(
   const typed = o.ask !== null && o.passphraseFile === undefined;
   if (o.ask !== null && !typed) {
     try {
-      choice = await o.ask(
-        "Confirm it now with this device's confirm key? y: confirm, r: reject, anything else: leave it pending",
-      );
+      choice = await o.ask("Confirm it now with this device's confirm key?");
     } catch {
       // Interrupted while asked: left as it is.
       choice = "leave";
@@ -353,24 +354,31 @@ function clock(ms: number): string {
 export function whoConfirms(by: { account: string; device_name: string | null } | null): string {
   if (by === null) return "To be confirmed by the account that confirms it now, which runs";
   const where =
-    by.device_name === null
-      ? "on one of its devices"
-      : `on the device ${JSON.stringify(visible(by.device_name))}`;
+    by.device_name === null ? "on one of its devices" : `on the device ${quoted(by.device_name)}`;
   return `To be confirmed by ${by.account} ${where}, who runs`;
 }
 
-/** The person's choice in the terminal: y confirms, r rejects, anything else leaves it. */
+/** The person's choice in the terminal; left as it is unless they choose otherwise. */
 export async function askInTerminal(ctx: CommandContext, question: string): Promise<Choice> {
-  const term: Terminal = {
-    input: ctx.stdin as Terminal["input"],
-    output: ctx.stdout,
-    signal: ctx.signal,
-  };
-  const answer = await typeLine(term, `${question} [y/r/N] `);
-  if (typeof answer !== "string") return "leave";
-  if (/^y(es)?$/i.test(answer)) return "confirm";
-  if (/^r(eject)?$/i.test(answer)) return "reject";
-  return "leave";
+  const all: [Choice, string, string][] = [
+    ["confirm", "Confirm it", "yes"],
+    ["reject", "Reject it", "reject"],
+    ["leave", "Not now: leave it pending", "no"],
+  ];
+  const at = await drawn(
+    ctx,
+    { title: question },
+    all.map(([, label, word]) => ({ label, word })),
+    { cursor: 2, otherwise: 2 },
+  );
+  if (at !== "no_raw") return at === null ? "leave" : (all[at] as (typeof all)[number])[0];
+  const answer = await readLine(
+    ctx,
+    `${question} y: confirm, r: reject, anything else: leave it pending [y/r/N] `,
+    true,
+  );
+  if (answer !== null && /^y(es)?$/i.test(answer)) return "confirm";
+  return answer !== null && /^r(eject)?$/i.test(answer) ? "reject" : "leave";
 }
 
 /**

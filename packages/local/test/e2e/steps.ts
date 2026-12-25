@@ -102,9 +102,11 @@ export function joined(
       box.ok(["device", "approve", userCode], {
         answers: [
           {
-            when: /Is "(.+)" at hand, and does it show the check code (\S+)\? \[y\/N\] $/,
+            // Up to 0.2.4 the question has the name in it; since then it is on the page above.
+            when: /(?:Is "(.+)" at hand|the name it gives itself:\n {2}│ "(.+)"\n[^◇]*Is that device at hand), and does it show the check code (\S+)\?[^◇]*$/,
             type: (m) => {
-              assert.deepEqual([m[1], m[2]], [laptop.name, shown], `as ${laptop.name} shows it`);
+              const said = [m[1] ?? m[2], m[3]];
+              assert.deepEqual(said, [laptop.name, shown], `as ${laptop.name} shows it`);
               return "y";
             },
           },
@@ -124,7 +126,7 @@ export function joined(
             type: PASS,
           },
           {
-            when: /This device was approved into the account (\S+)\. Is it yours\? \[y\/N\] $/,
+            when: /This device was approved into the account (\S+)\. Is it yours\?[^◇]*$/,
             type: (m) => {
               assert.equal(m[1], "lan:julian");
               return "y";

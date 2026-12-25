@@ -279,6 +279,22 @@ describe("msg.publish on a line on the cloud", () => {
     assert.deepEqual(theirs["deliveries"], []);
   });
 
+  // Fails if a person who is not known yet on a shared line (no hello has said whose this device is)
+  // writes as nobody; or a seat's answer is taken for one.
+  it("a person before this device was told whose it is: refused, nothing sent", async (t) => {
+    const s = await serve(t, () => ({ accepted: true }));
+    const dev = await s.seat("dev");
+    const op = await s.raw({ line: "ops" });
+    for (const [conn, subject] of [
+      [op, "seat.dev"],
+      [dev, "person.local"],
+    ] as const) {
+      const r = await conn.request("msg.publish", { subject, body: "x" });
+      assert.equal(code(r), "offline", subject);
+    }
+    assert.deepEqual(s.sent, []);
+  });
+
   // Fails if a Thread is delivered here while connected (the relay decides, 5.3), or is not
   // delivered to the subscribers here while the relay cannot be reached (still kept for it).
   it("a Thread: the relay's; offline, also the subscribers here", async (t) => {

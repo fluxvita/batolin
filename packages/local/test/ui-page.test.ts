@@ -8,6 +8,7 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import type { RemoteAccount } from "../src/cloud/account-link.ts";
 import type { AccountStatus } from "../src/local/admin.ts";
 import type { SeatSignals } from "../src/local/signals.ts";
 import { uiAssets } from "../src/ui/assets.ts";
@@ -2343,7 +2344,9 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     }
   });
 
-  it("renders drafting-line transcript turns: separates batolin from user, surfaces unknown gaps in every view, labels folded messages+tools, promotes substantive mid-turn replies, shows waiting_for, formats cross-day dates, and preserves expanded folds across live updates", async () => {
+  it("renders drafting-line transcript turns: separates batolin from user, surfaces unknown gaps in every view, labels folded messages+tools, promotes substantive mid-turn replies, shows waiting_for, formats cross-day dates, and preserves expanded folds across live updates", async (t) => {
+    // Midday here: what was said a minute ago is today's, whenever this runs.
+    t.mock.timers.enable({ apis: ["Date"], now: new Date(2026, 11, 25, 12, 0, 0) });
     const dom = installFakeDom([
       "seat-drawer",
       "drawer-backdrop",
@@ -5813,6 +5816,380 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         rows[1]?.title.includes(personalPath),
         `ops row title must include ${personalPath}`,
       );
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("renders <label> · <device> for remote accounts alongside same-named local accounts and floors 99.6% context in attention card and drawer (#650)", async () => {
+    const dom = installFakeDom([
+      "territory-graph",
+      "canvas-viewport",
+      "canvas-minimap",
+      "canvas-tooltip",
+      "canvas-meta",
+      "account-rail",
+      "line-badges",
+      "attention-swimlane",
+      "canvas-stage",
+      "ctrl-clear-focus",
+      "ctrl-reset-pos",
+      "cosmos-viewport",
+      "cosmos-stage",
+      "cosmos-tooltip",
+      "seat-drawer",
+      "drawer-backdrop",
+      "drawer-host-ic",
+      "drawer-seat-name",
+      "drawer-seat-state",
+      "drawer-seat-sub",
+      "drawer-actions",
+      "drawer-question-sec",
+      "drawer-health-sec",
+      "drawer-bg-sec",
+      "drawer-steps-sec",
+      "drawer-steps",
+      "drawer-result-sec",
+      "drawer-detail",
+      "drawer-ephemeral-sec",
+      "drawer-compose-input",
+      "drawer-compose-send",
+      "drawer-compose-attach",
+      "drawer-compose-now",
+      "drawer-compose-hint",
+      "drawer-queue",
+      "drawer-queue-cnt",
+      "drawer-tab-overview",
+      "drawer-tab-transcript",
+      "drawer-overview-pane",
+      "drawer-transcript-pane",
+      "drawer-tx-list",
+      "drawer-tx-notice",
+      "drawer-tx-badge",
+      "drawer-tx-scope",
+      "triage-dock",
+    ]);
+    try {
+      const tvp = Object.assign(dom.el("canvas-viewport"), {
+        clientWidth: 1100,
+        clientHeight: 620,
+      });
+      const cvp = Object.assign(dom.el("cosmos-viewport"), {
+        clientWidth: 1100,
+        clientHeight: 620,
+      });
+      const now = Date.now();
+      const obsIso = new Date(now - 2 * 60_000).toISOString();
+      const workPath = "/Users/alice/.claude-work";
+      const personalPath = "/Users/alice/.claude-personal";
+      const localAccounts: AccountStatus[] = [
+        {
+          account_ref: "ref_local_work",
+          host: "claude-code",
+          account_label: "work",
+          config_dir: workPath,
+          quota: {
+            state: "known",
+            level: "ok",
+            source: "statusline",
+            observed_at: obsIso,
+            windows: [{ group: null, name: "five_hour", used_percent: 42, resets_at: null }],
+          },
+        },
+        {
+          account_ref: "ref_local_personal",
+          host: "claude-code",
+          account_label: "personal",
+          config_dir: personalPath,
+          quota: {
+            state: "known",
+            level: "ok",
+            source: "statusline",
+            observed_at: obsIso,
+            windows: [{ group: null, name: "five_hour", used_percent: 18, resets_at: null }],
+          },
+        },
+      ];
+      const remoteAccounts: RemoteAccount[] = [
+        {
+          account_ref: "ref_laptop_work",
+          host: "claude-code",
+          account_label: "work",
+          device_name: "laptop",
+          quota: {
+            state: "known",
+            level: "near",
+            source: "statusline",
+            observed_at: obsIso,
+            windows: [{ group: null, name: "five_hour", used_percent: 81, resets_at: null }],
+          },
+        },
+      ];
+      const combinedAccounts = [...localAccounts, ...remoteAccounts];
+
+      const ctx996: SeatSignals = {
+        question: null,
+        context: {
+          state: "known",
+          used_percent: 99.6,
+          window_tokens: 200_000,
+          source: "statusline",
+          observed_at: obsIso,
+        },
+        background: { state: "unknown", reason: "not_read" },
+        quota_level: "ok",
+      };
+      const objs = new Map<string, Record<string, unknown>>([
+        [
+          "hub",
+          {
+            seat: "hub",
+            user: "alice",
+            host: "claude-code",
+            account: workPath,
+            account_label: "work",
+            account_ref: "ref_local_work",
+            state: "idle",
+            instance: "i0",
+          },
+        ],
+        [
+          "s-near-full",
+          {
+            seat: "s-near-full",
+            user: "alice",
+            host: "claude-code",
+            account: workPath,
+            account_label: "work",
+            account_ref: "ref_local_work",
+            state: "working",
+            instance: "i1",
+            signals: ctx996,
+          },
+        ],
+        [
+          "s-personal",
+          {
+            seat: "s-personal",
+            user: "alice",
+            host: "claude-code",
+            account: personalPath,
+            account_label: "personal",
+            account_ref: "ref_local_personal",
+            state: "idle",
+            instance: "i2",
+          },
+        ],
+        [
+          "s-remote",
+          {
+            seat: "s-remote",
+            user: "alice",
+            host: null,
+            device_name: "laptop",
+            account: null,
+            account_label: null,
+            account_ref: "ref_laptop_work",
+            state: "working",
+            instance: "laptop.1",
+          },
+        ],
+        [
+          "s-idle-a",
+          {
+            seat: "s-idle-a",
+            user: "alice",
+            host: "claude-code",
+            account: personalPath,
+            account_label: "personal",
+            account_ref: "ref_local_personal",
+            state: "idle",
+            instance: "i4",
+          },
+        ],
+        [
+          "s-idle-b",
+          {
+            seat: "s-idle-b",
+            user: "alice",
+            host: "claude-code",
+            account: personalPath,
+            account_label: "personal",
+            account_ref: "ref_local_personal",
+            state: "idle",
+            instance: "i5",
+          },
+        ],
+      ]);
+
+      // 1. Overview #account-rail distinguishes "work · laptop" (81%) from local "work" (42%) & "personal" (18%)
+      //    and #attention-swimlane displays 99% (never 100%) for 99.6% context
+      renderTerritoryCanvas({
+        doc: (globalThis as Record<string, unknown>)["document"] as never,
+        viewportEl: tvp as never,
+        graphHost: dom.el("territory-graph") as never,
+        minimapEl: dom.el("canvas-minimap") as never,
+        tooltipEl: dom.el("canvas-tooltip") as never,
+        metaEl: dom.el("canvas-meta") as never,
+        accountRailEl: dom.el("account-rail") as never,
+        lineBadgesEl: dom.el("line-badges") as never,
+        swimlaneEl: dom.el("attention-swimlane") as never,
+        stageEl: dom.el("canvas-stage") as never,
+        clearFocusBtn: dom.el("ctrl-clear-focus") as never,
+        resetPosBtn: dom.el("ctrl-reset-pos") as never,
+        objects: objs,
+        line: "alpha",
+        rules: { version: 2, star: { hub: "hub" } },
+        messages: new Map(),
+        threads: new Map(),
+        seenPairs: new Set(),
+        localDevice: "desktop",
+        me: "alice",
+        localAccounts: combinedAccounts as never,
+        lens: "flow",
+        permActor: "__person__",
+        permDryVerdict: null,
+        showRules: false,
+        activeOnly: false,
+        selectedSeat: null,
+        selectedNodes: new Set(),
+        highlightedThread: null,
+        highlightAccount: null,
+        expandedPools: new Set(),
+        collabVisibility: new Map(),
+        nodeOffsets: new Map(),
+        getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
+        onPanToSvg: () => {},
+        onInteractionChange: () => {},
+        onOffsetsChanged: () => {},
+        onSelectSeat: () => {},
+        onClickOperator: () => {},
+        onSelectPermActor: () => {},
+        onInspectAirlock: () => {},
+        onToggleNodeSelect: () => {},
+        onPortConnect: () => {},
+        onTogglePool: () => {},
+        onToggleCollabVis: () => {},
+        onHoverAccount: () => {},
+        onClickAccount: () => {},
+      });
+      const chips = dom.findAll(dom.el("account-rail"), (n) => n.className.includes("ar-chip"));
+      assert.equal(chips.length, 3);
+      const chipMap = new Map(
+        chips.map((c) => [
+          c.children[1]?.textContent ?? "",
+          {
+            quota: dom.findAll(c, (n) => n.className.includes("ar-quota"))[0]?.textContent ?? "",
+            title: c.title,
+          },
+        ]),
+      );
+      assert.ok(chipMap.get("work · laptop")?.quota.includes("81%"));
+      assert.ok(chipMap.get("work")?.quota.includes("42%"));
+      assert.ok(chipMap.get("work")?.title.includes(workPath));
+      assert.ok(chipMap.get("personal")?.quota.includes("18%"));
+      assert.ok(chipMap.get("personal")?.title.includes(personalPath));
+
+      const attnTags = dom
+        .findAll(dom.el("attention-swimlane"), (n) => n.className.includes("attn-tag"))
+        .map((n) => n.textContent);
+      assert.ok(
+        attnTags.includes("99%"),
+        `attention card must show 99% for 99.6% context, got: ${JSON.stringify(attnTags)}`,
+      );
+      assert.equal(attnTags.includes("100%"), false);
+
+      // 2. Star-Island .c-res cards show "work · laptop", "work", and "personal" untruncated
+      const resLive = sharedResourceGraph(
+        [{ line: "alpha", objects: objs }],
+        "desktop",
+        "alice",
+        combinedAccounts as never,
+        now,
+      );
+      renderConstellationCosmos({
+        doc: (globalThis as Record<string, unknown>)["document"] as never,
+        viewportEl: cvp as never,
+        stageEl: dom.el("cosmos-stage") as never,
+        tooltipEl: dom.el("cosmos-tooltip") as never,
+        currentLine: "alpha",
+        islands: [
+          {
+            line: "alpha",
+            mode: "star",
+            team: false,
+            hubName: "hub",
+            seats: [...objs.values()],
+            blockedCount: 0,
+            workingCount: 2,
+            waitCount: 0,
+            doneTasks: 0,
+            totalTasks: 0,
+          },
+        ],
+        resources: resLive,
+        offsets: new Map(),
+        focusKey: null,
+        onFocusChange: () => {},
+        onSelectLine: () => {},
+        onQuickDispatchLine: () => {},
+      });
+      const cosmosSvg = dom.el("cosmos-stage").children[0];
+      assert.ok(cosmosSvg !== undefined);
+      const remoteCard = dom.findAll(
+        cosmosSvg,
+        (n) => n.attrs["data-cosmos-res"] === "quota:claude-code|ref_laptop_work",
+      )[0];
+      assert.ok(remoteCard !== undefined);
+      assert.equal(
+        dom.findAll(remoteCard, (n) => n.attrs["class"] === "c-res-name")[0]?.textContent,
+        "work · laptop",
+      );
+
+      // 3. Seat Drawer renders "Context 99% · critical" for 99.6% context (never 100%)
+      const drawerPage: Record<string, unknown> = {
+        line: "alpha",
+        connected: false,
+        nextId: 1,
+        me: "alice",
+        localDevice: "desktop",
+        status: { objects: objs },
+        allLines: new Map(),
+        queueSeat: null,
+        queueLine: null,
+        drawerTab: "overview",
+        triageOpen: false,
+        transcriptId: null,
+        transcriptSeat: null,
+        transcriptEntries: [],
+        transcriptError: null,
+        transcriptFilter: "chat",
+        queueTickets: { begin: () => 1, current: () => true },
+      };
+      const drawerCtrl = createSeatDrawerController({
+        page: drawerPage as never,
+        el: dom.el as never,
+        ask: (async () => ({ ok: true as const, result: [] })) as never,
+        sendWs: () => false,
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
+        copyText: () => {},
+        showReceipt: () => {},
+        recordHistory: () => {},
+        draw: () => {},
+      });
+      drawerCtrl.openSeatDrawer("s-near-full");
+      await new Promise((r) => setTimeout(r, 0));
+      const healthText = dom
+        .findAll(dom.el("drawer-health-sec"), () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(
+        healthText.includes("Context 99%"),
+        `seat drawer must display Context 99% for 99.6%, got: ${healthText}`,
+      );
+      assert.equal(healthText.includes("100%"), false);
     } finally {
       dom.restore();
     }

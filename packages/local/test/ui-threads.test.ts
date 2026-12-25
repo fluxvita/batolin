@@ -24,6 +24,7 @@ import {
   constellationLayout,
   context,
   contextHealth,
+  floorSubHundredPercent,
   formatTranscriptTime,
   groupTranscriptTurns,
   hostCapabilities,
@@ -33,6 +34,7 @@ import {
   pebbleRadiusForSeats,
   polygonToFilletedPath,
   SOFT_COSMOS_CONFIG,
+  seatLines,
   seatQuestion,
   seatTitle,
   stepSoftCosmosPhysics,
@@ -75,6 +77,7 @@ import {
   isValidSeatName,
   MAX_SAFE_LINK_LENGTH,
   matchLocalAccountQuota,
+  matchLocalAccountRecord,
   nextPriority,
   nextWildcardSeatName,
   normalizeAccountQuota,
@@ -3011,7 +3014,7 @@ describe("batolin ui: collab archive search & urgency smart sort", () => {
     assert.equal(workPool?.accountPath, "/Users/alice/.claude-work");
     assert.equal(personalPool?.label, "personal");
     assert.equal(personalPool?.accountPath, "/Users/alice/.claude-personal");
-    assert.equal(remotePool?.label, "lab-codex");
+    assert.equal(remotePool?.label, "lab-codex · lab-linux");
     assert.equal(remotePool?.accountPath, null);
 
     const graph = sharedResourceGraph(
@@ -3028,7 +3031,7 @@ describe("batolin ui: collab archive search & urgency smart sort", () => {
     assert.equal(qWork?.accountPath, "/Users/alice/.claude-work");
     assert.equal(qPersonal?.label, "personal");
     assert.equal(qPersonal?.accountPath, "/Users/alice/.claude-personal");
-    assert.equal(qRemote?.label, "lab-codex");
+    assert.equal(qRemote?.label, "lab-codex · lab-linux");
     assert.equal(qRemote?.accountPath, undefined);
 
     const lay = constellationLayout({
@@ -3046,5 +3049,291 @@ describe("batolin ui: collab archive search & urgency smart sort", () => {
     const attn = attentionItems(objs, new Map(), "mac-mini");
     const quotaAlert = attn.find((a) => a.kind === "quota");
     assert.equal(quotaAlert?.title, "s-work · work");
+  });
+
+  it("distinguishes same-named local vs remote accounts (<label> · <device>), never borrows on unmatched account_ref, and rounds context < 100% down (#650)", () => {
+    const now = Date.parse("2026-12-24T12:00:00Z");
+    const localAccounts: AccountStatus[] = [
+      {
+        account_ref: "acct_local_work",
+        host: "claude-code",
+        account_label: "work",
+        config_dir: "/Users/alice/.claude-work",
+        quota: {
+          state: "known",
+          level: "ok",
+          source: "statusline",
+          observed_at: "2026-12-24T11:55:00Z",
+          windows: [{ group: null, name: "five_hour", used_percent: 42, resets_at: null }],
+        },
+      },
+      {
+        account_ref: "acct_local_personal",
+        host: "claude-code",
+        account_label: "personal",
+        config_dir: "/Users/alice/.claude-personal",
+        quota: {
+          state: "known",
+          level: "ok",
+          source: "statusline",
+          observed_at: "2026-12-24T11:55:00Z",
+          windows: [{ group: null, name: "five_hour", used_percent: 18, resets_at: null }],
+        },
+      },
+    ];
+    const remoteAccounts: RemoteAccount[] = [
+      {
+        account_ref: "acct_laptop_work",
+        host: "claude-code",
+        account_label: "work",
+        device_name: "laptop",
+        quota: {
+          state: "known",
+          level: "near",
+          source: "statusline",
+          observed_at: "2026-12-24T11:56:00Z",
+          windows: [{ group: null, name: "five_hour", used_percent: 81, resets_at: null }],
+        },
+      },
+      {
+        account_ref: "acct_laptop_personal",
+        host: "claude-code",
+        account_label: "personal",
+        device_name: "laptop",
+        quota: {
+          state: "known",
+          level: "ok",
+          source: "statusline",
+          observed_at: "2026-12-24T11:56:00Z",
+          windows: [{ group: null, name: "five_hour", used_percent: 33, resets_at: null }],
+        },
+      },
+    ];
+    const allAccounts = [...localAccounts, ...remoteAccounts];
+
+    const objs = new Map<string, Record<string, unknown>>([
+      [
+        "local-work",
+        {
+          seat: "local-work",
+          user: "alice",
+          host: "claude-code",
+          account: "/Users/alice/.claude-work",
+          account_label: "work",
+          account_ref: "acct_local_work",
+          state: "working",
+          instance: "i1",
+        },
+      ],
+      [
+        "local-personal",
+        {
+          seat: "local-personal",
+          user: "alice",
+          host: "claude-code",
+          account: "/Users/alice/.claude-personal",
+          account_label: "personal",
+          account_ref: "acct_local_personal",
+          state: "idle",
+          instance: "i2",
+        },
+      ],
+      [
+        // Real RemoteSeatStatus shape: host/account/account_label are null; account_ref + device_name identify it.
+        "remote-work",
+        {
+          seat: "remote-work",
+          user: "alice",
+          host: null,
+          device_name: "laptop",
+          account: null,
+          account_label: null,
+          account_ref: "acct_laptop_work",
+          state: "working",
+          instance: "laptop.1",
+          signals: {
+            question: null,
+            context: { state: "unknown", reason: "not_read" },
+            background: { state: "unknown", reason: "not_read" },
+            quota_level: "at",
+          } satisfies SeatSignals,
+        },
+      ],
+      [
+        "remote-personal",
+        {
+          seat: "remote-personal",
+          user: "alice",
+          host: null,
+          device_name: "laptop",
+          account: null,
+          account_label: null,
+          account_ref: "acct_laptop_personal",
+          state: "idle",
+          instance: "laptop.2",
+        },
+      ],
+    ]);
+
+    const pools = accountQuotaPools(objs.values(), "alice", allAccounts as never, now);
+    assert.equal(pools.length, 4, "local and remote same-named accounts stay in 4 distinct pools");
+    const byId = new Map(pools.map((p) => [p.id, p]));
+    assert.equal(byId.get("claude-code|acct_local_work")?.label, "work");
+    assert.equal(byId.get("claude-code|acct_local_work")?.usedPct, 42);
+    assert.equal(byId.get("claude-code|acct_local_work")?.accountPath, "/Users/alice/.claude-work");
+    assert.equal(byId.get("claude-code|acct_local_personal")?.label, "personal");
+    assert.equal(byId.get("claude-code|acct_local_personal")?.usedPct, 18);
+    assert.equal(byId.get("claude-code|acct_laptop_work")?.label, "work · laptop");
+    assert.equal(byId.get("claude-code|acct_laptop_work")?.host, "claude-code");
+    assert.equal(byId.get("claude-code|acct_laptop_work")?.usedPct, 81);
+    assert.equal(byId.get("claude-code|acct_laptop_work")?.accountPath, null);
+    assert.equal(byId.get("claude-code|acct_laptop_personal")?.label, "personal · laptop");
+    assert.equal(byId.get("claude-code|acct_laptop_personal")?.usedPct, 33);
+
+    const graph = sharedResourceGraph(
+      [{ line: "alpha", objects: objs }],
+      "desktop",
+      "alice",
+      allAccounts as never,
+      now,
+    );
+    assert.equal(graph.quotas.length, 4);
+    const qById = new Map(graph.quotas.map((q) => [q.id, q]));
+    assert.equal(qById.get("quota:claude-code|acct_local_work")?.label, "work");
+    assert.equal(qById.get("quota:claude-code|acct_local_work")?.usedPct, 42);
+    assert.equal(qById.get("quota:claude-code|acct_laptop_work")?.label, "work · laptop");
+    assert.equal(qById.get("quota:claude-code|acct_laptop_work")?.usedPct, 81);
+    assert.equal(qById.get("quota:claude-code|acct_laptop_personal")?.label, "personal · laptop");
+    assert.equal(qById.get("quota:claude-code|acct_laptop_personal")?.usedPct, 33);
+
+    const attn = attentionItems(objs, new Map(), "desktop", new Map(), allAccounts as never);
+    assert.equal(attn.find((a) => a.kind === "quota")?.title, "remote-work · work · laptop");
+
+    // Unmatched account_ref must NEVER fall back to matching a same-named account by label or path
+    assert.equal(
+      matchLocalAccountRecord(
+        "claude-code",
+        "/Users/alice/.claude-work",
+        "acct_missing",
+        allAccounts as never,
+        {
+          accountLabel: "work",
+        },
+      ),
+      null,
+      "unmatched account_ref must return null instead of borrowing same-named local account",
+    );
+    const unmatchedPools = accountQuotaPools(
+      [
+        {
+          seat: "orphan-remote",
+          user: "alice",
+          host: null,
+          device_name: "laptop",
+          account: null,
+          account_label: null,
+          account_ref: "acct_missing_remote",
+          state: "idle",
+          instance: "laptop.9",
+        },
+        {
+          seat: "orphan-same-label",
+          user: "alice",
+          host: "claude-code",
+          account: null,
+          account_label: "work",
+          account_ref: "acct_missing_work",
+          state: "idle",
+          instance: "i9",
+        },
+      ],
+      "alice",
+      allAccounts as never,
+      now,
+    );
+    const orphanRemote = unmatchedPools.find((p) => p.id === "unknown|acct_missing_remote");
+    const orphanSameLabel = unmatchedPools.find((p) => p.id === "claude-code|acct_missing_work");
+    assert.equal(orphanRemote?.label, "unknown");
+    assert.equal(orphanRemote?.usedPct, null);
+    assert.equal(orphanRemote?.sub, "unreported");
+    assert.equal(orphanSameLabel?.label, "work");
+    assert.equal(
+      orphanSameLabel?.usedPct,
+      null,
+      "unmatched account_ref with same label must not borrow local work quota (42%)",
+    );
+
+    // Context rounding: < 100 rounds down (99.6 -> 99%, never 100%); exact 100 stays 100%; IEEE-754 integers stay exact
+    const nearFullSig: SeatSignals = {
+      question: null,
+      context: {
+        state: "known",
+        used_percent: 99.6,
+        window_tokens: 200_000,
+        source: "statusline",
+        observed_at: "2026-12-24T11:58:00Z",
+      },
+      background: { state: "unknown", reason: "not_read" },
+      quota_level: "ok",
+    };
+    const fullSig: SeatSignals = {
+      ...nearFullSig,
+      context: {
+        state: "known",
+        used_percent: 100,
+        window_tokens: 200_000,
+        source: "statusline",
+        observed_at: "2026-12-24T11:58:00Z",
+      },
+    };
+    const seatNearFull = {
+      seat: "ctx-99",
+      user: "alice",
+      host: "claude-code",
+      state: "working",
+      instance: "i10",
+      signals: nearFullSig,
+    };
+    const seatFull = {
+      seat: "ctx-100",
+      user: "alice",
+      host: "claude-code",
+      state: "working",
+      instance: "i11",
+      signals: fullSig,
+    };
+    assert.equal(floorSubHundredPercent(99.6), 99);
+    assert.equal(floorSubHundredPercent(99.99), 99);
+    assert.equal(floorSubHundredPercent(100), 100);
+    assert.equal(floorSubHundredPercent(0.57 * 100), 57);
+    assert.equal(contextHealth(seatNearFull)?.pct, 99);
+    assert.equal(contextHealth(0.996)?.pct, 99);
+    assert.equal(contextHealth(seatFull)?.pct, 100);
+    assert.equal(contextHealth(1)?.pct, 100);
+    assert.equal(contextHealth(0.57)?.pct, 57);
+    assert.ok(
+      seatLines(seatNearFull).meta.includes("context 99%"),
+      `seatLines must not round 99.6 up to 100%, got: ${seatLines(seatNearFull).meta}`,
+    );
+
+    const lay = territoryLayout({
+      objects: [
+        { seat: "hub", user: "alice", state: "idle", instance: "i0" },
+        seatNearFull,
+        { seat: "idle-1", user: "alice", state: "idle", instance: "i1" },
+        { seat: "idle-2", user: "alice", state: "idle", instance: "i2" },
+        { seat: "idle-3", user: "alice", state: "idle", instance: "i3" },
+        { seat: "idle-4", user: "alice", state: "idle", instance: "i4" },
+      ],
+      rules: { version: 2, star: { hub: "hub" } },
+      localDevice: "desktop",
+      me: "alice",
+      width: 1100,
+    });
+    assert.equal(
+      lay.attentionLane?.items.find((it) => it.seat === "ctx-99")?.pct,
+      99,
+      "attentionLane item pct must display 99 for 99.6% context",
+    );
   });
 });

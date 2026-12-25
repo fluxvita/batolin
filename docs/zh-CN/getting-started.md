@@ -118,6 +118,8 @@ batolin status
 
 `orch` 用 `batolin send review -` 发出去，拿到一个消息 id，再用 `batolin wait review --until idle --after <id>` 等。消息在 `review` 会话里出现在一个以 `[batolin]` 开头的批里，是一个第一行为 `From orch · reply: batolin reply <id>` 的块（`<id>` 是短的，取消息 id 的末尾几位）；`review` 做完后用这条命令回复（回复的内容从标准输入给），回复同样送到 `orch`。`review` 正在一轮里时发给它的消息，等这一轮结束再一起送到，最多等两分钟；要它停下时加 `--urgent`，那一条马上送。
 
+`orch` 不必占着自己的一轮等。用 `batolin send review --notify -` 发，它就可以结束这一轮：`review` 做完了，或者没收到这条消息，batolin 发一条消息叫醒它；`review` 卡住了，例如在等你批准，之前也会说一次。`review` 回复了的，只收到回复。这只能用在同一台电脑上的席位。
+
 一条消息送到时包了两层：batolin 自己的一批（第一行说明消息来自别的 Agent 或来源，不是你），以及 Claude Code 的说明（它来自另一个会话，不是你对任何事的批准）。两层都是为了让收到它的模型把它当成同事的请求，而不是你在说话。
 
 `batolin log` 显示每一步（接受、交给会话、读了）。`batolin queue <席位>` 显示一个席位还没处理完的消息。
@@ -140,6 +142,8 @@ btl seat add tester --host claude-code --cwd /home/alice/projects/app
 
 它先列出要写什么、问一次（不在终端里要带 `--yes`），备份 `config.json`，batolin 立即采用这个席位。不带 `--cwd` 时是当前目录；`--run always` 或 `manual` 改它什么时候起；`--prompt`、`--account <配置目录>` 设其余的；自己的启动命令写在 `--` 之后。`btl seat add` 往 `~/.batolin/config.json` 里写的是下面这些，你也可以手写：
 
+不要这个席位了：`btl seat rm tester`。它先说明会没掉什么、问一次；正在做的一轮先做完，新消息马上不收，没送到的消息会告诉发件方。
+
 ```json
 {
   "seats": [
@@ -157,7 +161,7 @@ btl seat add tester --host claude-code --cwd /home/alice/projects/app
 }
 ```
 
-手写的话，执行 `batolin status`，让它马上被采用。在 `orch` 里说：
+手写的话，执行 `batolin status`，让它马上被采用。要暂停一个席位，用 `btl seat stop`；从文件里删掉它，10 分钟后它没送到的消息就作废了。在 `orch` 里说：
 
 > Ask the tester seat to run the unit tests and report the result, and wait for it.
 
@@ -293,7 +297,7 @@ btl seat add coder --host dsh --cwd /home/alice/projects/app --provider <provide
 
 **审批。** 这样的一轮里没有人来批准工具调用，所以本来会问你的，dsh 当场拒绝；Agent 拿到错误接着做，你在席位的会话记录里看得到（见下）。在 `batolin` 这个 profile 里放开席位要用的权限，或者在 `start` 里把 `"permission_mode"` 设成 dsh 的预设之一：`read-only` 或 `workspace-write`。
 
-**可写的席位在 `PATH` 上找得到什么。** 在 `workspace-write` 里的席位（`start` 没写 `permission_mode` 时也是它），拿到的是你的 `PATH` 去掉会话写得到的目录（它的工作目录、临时目录）和相对路径的项。项目自己的工具写路径执行，或者用 `pnpm exec`、`npx`。去掉了哪些，`btl doctor` 会列出来。不要拿主目录当这种席位的工作目录：它可能连 batolin 都找不到，回不了消息；这时 `btl doctor` 会提醒。
+**可写的席位在 `PATH` 上找得到什么。** 在 `workspace-write` 里的席位（`start` 没写 `permission_mode` 时也是它），拿到的是你的 `PATH` 去掉会话写得到的目录（它的工作目录、临时目录）和相对路径的项。项目自己的工具写路径执行，或者用 `pnpm exec`、`npx`。去掉了哪些，`btl doctor` 会列出来。不要拿主目录当这种席位的工作目录：会话写得到 batolin 自己的文件或 dsh 的程序的，batolin 不启动它，`btl doctor` 和 `btl status` 会写明是哪一样。
 
 **席位干过活的仓库，你自己在里面跑 git 之前**，先看一眼 `.git/hooks` 和 `.git/config`：dsh 的沙箱允许会话改它们，而你的 git 会在沙箱外面执行它们指明的程序。
 
@@ -343,7 +347,7 @@ other devices join with: batolin device join --lan 192.168.1.20
 
 中枢运行时，请求电脑不要因为空闲而睡眠（合上盖子照样睡）；请求不了的地方，`btl hub status` 把空闲睡眠显示为不可用，中枢照样跑。`--allow-idle-sleep` 让电脑可以睡眠。`btl hub status` 显示中枢的情况，`btl hub stop` 停掉它，`btl hub start` 按原样再起来。
 
-**同一个用户。** 如果跑中枢的用户还有被 batolin 接入的 Claude 账号（第 2 节），这些账号的会话能直接改中枢的数据：批准设备、改规则。`hub start` 会说明这一点，并在继续之前问（`Go on? [y/N]`）；不在终端里时，`--same-user` 就是答「是」。别人要依靠的中枢，用一个没有 Claude 账号的单独的操作系统用户来跑。
+**同一个用户。** 如果跑中枢的用户还有被 batolin 接入的 Claude 账号（第 2 节），这些账号的会话能直接改中枢的数据：批准设备、改规则。`hub start` 会说明这一点，并在继续之前问（`Go on?`）；不在终端里时，`--same-user` 就是答「是」。别人要依靠的中枢，用一个没有 Claude 账号的单独的操作系统用户来跑。
 
 ### 8.2 让另一台电脑加入（在 laptop 上）
 
@@ -374,15 +378,23 @@ btl device approve
 
 ```
 Proposal yqRGhACfYejyI_wnRoIu8Q: device.approve
-  a new device that calls itself "laptop" asks to join lan:julian; compare the check code (at 2026-12-13T05:24:11.000Z, expires 2026-12-13T05:29:11.000Z)
-  approve device "laptop" into your account
+  a new device asks to join lan:julian; compare the check code (asked for at 13:24, open until 13:29)
+  approve it into your account
+  the name it gives itself:
+  │ "laptop"
   its key: o9Y3dLOgd_96kPCV8zgz6MqEtl1FCmwFVM7ta9J64mo
   its confirm key: h5IAI0sW0pByARZVSilCwIZ6B0CG0Zqdj_VpJ-F6wTM
   check code: V6PEC-1MKA2 (refuse if the device is not at hand)
-Is "laptop" at hand, and does it show the check code V6PEC-1MKA2? [y/N]
+
+◆  Is that device at hand, and does it show the check code V6PEC-1MKA2?
+│  ○ Yes
+│  ● No
+│
+│  ↑↓ or y/n move · enter choose
+└
 ```
 
-只有 laptop 就在你面前、而且显示的是同一个核对码时，才答 `y`。然后输入 box 的口令。批准的回答是 `approved: "laptop" joins your account`。在 laptop 上，`device join` 问 `This device was approved into the account lan:julian. Is it yours? [y/N]`，你答 `y` 之后：
+只有 laptop 就在你面前、而且显示的是同一个核对码时，才选 Yes（按 `y` 再回车）。然后输入 box 的口令。批准的回答是 `approved, it joins your account: "laptop"`。在 laptop 上，`device join` 问 `This device was approved into the account lan:julian. Is it yours?`，你答 `y` 之后：
 
 ```
 joined the LAN hub https://192.168.1.20:7443 as “laptop” (o9Y3dLOgd_96kPCV8zgz6MqEtl1FCmwFVM7ta9J64mo); connected
@@ -615,8 +627,13 @@ btl device revoke desk
 
 ```
 Proposal mZX7aO6t35fRAX7gkw8zcg: device.revoke
-  proposed by lan:julian on device "laptop" at 2026-12-13T07:01:57.000Z, expires 2026-12-13T07:16:57.000Z
-  revoke device "desk" (0CrwbDQnftcYBkP_4HN_mpxXla1VN8uzOlMJIgc_oAE), for good:
+  proposed by lan:julian, asked for at 15:01, open until 15:16
+  on the device named:
+  │ "laptop"
+  revoke a device, for good:
+  device name:
+  │ "desk"
+  its key: 0CrwbDQnftcYBkP_4HN_mpxXla1VN8uzOlMJIgc_oAE
   its names on every line released, what the relay holds for it dropped, its token and its confirm key void
   to be used again, it joins anew
 ...

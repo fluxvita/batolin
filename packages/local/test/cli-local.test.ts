@@ -138,6 +138,7 @@ describe("batolin local status", () => {
         paused_accounts: [],
         joins_refused: [],
         ending_lines: [],
+        undeclared_seats: [],
         stopped_removals: [],
         unclaimed_names: [],
         host_plugins: [],

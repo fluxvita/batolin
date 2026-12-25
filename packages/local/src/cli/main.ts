@@ -76,6 +76,7 @@ import { seatAdd } from "./commands/seat-add.ts";
 import { seatClear, seatStart, seatStop } from "./commands/seat-control.ts";
 import { seatRebind } from "./commands/seat-rebind.ts";
 import { seatRegister } from "./commands/seat-register.ts";
+import { seatRm } from "./commands/seat-rm.ts";
 import { seatUnregister } from "./commands/seat-unregister.ts";
 import { send } from "./commands/send.ts";
 import { start } from "./commands/start.ts";
@@ -85,7 +86,7 @@ import { statuslineInstall, statuslineUninstall } from "./commands/statusline-se
 import { subAdd, subLs, subRm } from "./commands/sub.ts";
 import { ui } from "./commands/ui.ts";
 import { uninstall } from "./commands/uninstall.ts";
-import { noticesText, thisDevice, worthTelling } from "./notices.ts";
+import { noticesText, slowStart, thisDevice, worthTelling } from "./notices.ts";
 import { visible } from "./picker.ts";
 import { LeftPending } from "./proposal-wait.ts";
 import { inHostSession, processTreeForTests, sessionHint } from "./session-env.ts";
@@ -154,6 +155,7 @@ export const COMMANDS: readonly Command[] = [
   seatRebind,
   seatRegister,
   seatAdd,
+  seatRm,
   seatUnregister,
   seatShow,
   seatStart,
@@ -302,6 +304,7 @@ export async function main(
         autospawn: options.autospawn ?? true,
         stoppingWaitMs: options.stoppingWaitMs ?? LOCAL_STOP_WAIT_MS,
         ...(options.ignoreDisabled === true ? { ignoreDisabled: true } : {}),
+        ...slowStart(io.stderr, globals.json),
         signal,
         ...(hint === null ? {} : { sessionHint: hint }),
         ...(credential === undefined || credential === "" ? {} : { credential }),

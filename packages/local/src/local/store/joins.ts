@@ -99,6 +99,18 @@ export class Joins {
     return row === undefined ? null : { line: row.line, seat: row.seat };
   }
 
+  /** The sessions that joined the seat by themselves and are it again once open, by their ids. */
+  comesBack(line: string, seat: string): string[] {
+    return (
+      this.db
+        .prepare(
+          `SELECT session_id FROM joins
+           WHERE line = ? AND seat = ? AND joined_by = 'session' AND superseded_by IS NULL`,
+        )
+        .all(line, seat) as { session_id: string }[]
+    ).map((r) => r.session_id);
+  }
+
   drop(k: SessionKey): boolean {
     return this.db.prepare(`DELETE FROM joins WHERE ${WHERE}`).run(...key(k)).changes > 0;
   }

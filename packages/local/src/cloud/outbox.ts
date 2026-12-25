@@ -32,7 +32,13 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** What became of a message the relay answered for, or that expired before it could. */
 export type OutboxOutcome =
-  | { kind: "limited"; message: StoredMessage; seats: string[] }
+  | {
+      kind: "limited";
+      message: StoredMessage;
+      seats: string[];
+      /** Devices of the person it is to that were skipped (0042). */
+      devices?: { device: string; limited_by: string }[];
+    }
   | { kind: "rejected"; message: StoredMessage; reason: string }
   | { kind: "expired"; message: StoredMessage }
   /**
@@ -207,7 +213,10 @@ export class CloudOutbox {
       const limited = Array.isArray(result["limited"])
         ? result["limited"].filter((s): s is string => typeof s === "string")
         : [];
-      if (limited.length > 0) this.tell({ kind: "limited", message, seats: limited });
+      const devices = limitedDevices(result["limited_devices"]);
+      if (limited.length > 0 || devices.length > 0) {
+        this.tell({ kind: "limited", message, seats: limited, devices });
+      }
     }
     this.schedule();
   }
@@ -265,6 +274,15 @@ export class CloudOutbox {
       this.o.log(`cloud: telling what became of message ${o.message.id} failed: ${String(err)}`);
     }
   }
+}
+
+/** `limited_devices` of the relay's answer (5.10), whatever is not of its form left out. */
+function limitedDevices(v: unknown): { device: string; limited_by: string }[] {
+  return (Array.isArray(v) ? v : []).flatMap((d: { device?: unknown; limited_by?: unknown }) =>
+    typeof d?.device === "string" && typeof d.limited_by === "string"
+      ? [{ device: d.device, limited_by: d.limited_by }]
+      : [],
+  );
 }
 
 /** The envelope msg.send carries (5.10): the message as accepted here, but `redelivered`. */

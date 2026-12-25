@@ -2,8 +2,8 @@
 // seat.start, seat.stop, seat.clear): an operator starts, stops or clears a declared seat. Who
 // may is the local process's to decide.
 
+import { yesNo } from "../asking.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
-import { confirm } from "./hook-setup.ts";
 
 function control(name: "stop" | "clear", summary: string, done: (seat: string) => string): Command {
   return {
@@ -43,7 +43,7 @@ export const seatStart: Command = {
       ctx.stderr.write(
         `${seat} starts in a new session: what was said in its last one is not carried over (that session is left as it is).\n`,
       );
-      if (!(await confirm(ctx, "Start a new session?"))) {
+      if (!(await yesNo(ctx, "Start a new session?", true))) {
         ctx.emit({}, () => "nothing done: you said no");
         return EXIT.ok;
       }

@@ -6,7 +6,7 @@
 import { statSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { readCloudFile } from "../cloud/cloud-file.ts";
+import { theRegistration, usableRegistrations } from "../cloud/registrations.ts";
 import { readDeviceKey } from "../device-key.ts";
 import { HUB_LOG, hubDir } from "../hub/lan/control.ts";
 import { type Hub, readHub } from "../hub/lan/hub-data.ts";
@@ -53,15 +53,13 @@ export type Standing =
       joined: Membership;
     };
 
-/**
- * The networks this device is registered in: one at most today. Only here is the file read for
- * it, for a device that is registered in several (decision 0043).
- */
+/** The networks this device is registered in, each registration that can be used (0043). */
 export function memberships(home: string): Membership[] {
-  const cloud = readCloudFile(home);
-  if (cloud.kind !== "present") return [];
-  const { origin, network_id, epoch } = cloud.file;
-  return [{ origin, network_id: network_id ?? null, epoch: epoch ?? null }];
+  return usableRegistrations(home).map(({ file: { origin, network_id, epoch } }) => ({
+    origin,
+    network_id: network_id ?? null,
+    epoch: epoch ?? null,
+  }));
 }
 
 /** The hub's storage looked into; null when it cannot be read. */
@@ -69,7 +67,7 @@ export function hubContents(home: string): HubContents | null {
   let db: DatabaseSync | null = null;
   try {
     // Only looked at: a key is made by what registers with it.
-    const key = readDeviceKey(home);
+    const key = readDeviceKey(theRegistration(home).dir);
     const me = key.kind === "present" ? key.key.thumbprint : "";
     db = new DatabaseSync(join(hubDir(home), "control.db"), {
       readOnly: true,

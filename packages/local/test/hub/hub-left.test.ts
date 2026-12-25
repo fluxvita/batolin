@@ -141,12 +141,16 @@ async function cli(t: TestContext, home: string, argv: string[], typed?: (string
       text += d.toString();
     });
   }
-  const { interactive, ask } = hubRemoveHooks;
-  t.after(() => Object.assign(hubRemoveHooks, { interactive, ask }));
+  const { interactive, ask, yes } = hubRemoveHooks;
+  t.after(() => Object.assign(hubRemoveHooks, { interactive, ask, yes }));
   hubRemoveHooks.interactive = () => typed !== undefined;
   hubRemoveHooks.ask = async (_ctx, q) => {
     text += q;
     return typed?.shift() ?? null;
+  };
+  hubRemoveHooks.yes = async (_ctx, q) => {
+    text += q;
+    return typed?.shift() === "y";
   };
   const io = {
     env: { [HOME_ENV]: home, PATH: process.env["PATH"] ?? "" },
@@ -278,7 +282,7 @@ describe("hub remove (5.11)", () => {
     });
     for (const [h, why] of [
       [run, /the hub is running.*\n.*hub stop first/],
-      [moving, /handed over to desk.*\n.*hub accept/],
+      [moving, /handed over to "desk".*\n.*hub accept/],
       ...taking.map((x) => [x, /taken over here.*\n.*hub accept/] as const),
     ] as const) {
       const got = await cli(t, h.home, ["hub", "remove", "--yes"], ["y", "y"]);
@@ -348,7 +352,7 @@ describe("hub remove (5.11)", () => {
     const r = await spawnHub(h.home);
     assert.ok(r.ok, r.ok ? "" : r.reason);
     const no = await cli(t, h.home, ["hub", "remove"], ["n"]);
-    assert.match(no.text, /handed over to desk.*join again/);
+    assert.match(no.text, /handed over to "desk".*join again/);
     assert.equal(processAlive(r.pid), true);
     const yes = await cli(t, h.home, ["hub", "remove"], ["y"]);
     assert.equal(yes.code, EXIT.ok, yes.text);

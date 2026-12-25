@@ -1,5 +1,5 @@
 // Interactive lists on a terminal (4.13 start, step 2): a checklist moved through with the arrow
-// keys, toggled with space, confirmed with Enter; a list to choose one from; a line typed in.
+// keys, toggled with space, confirmed with Enter; a line typed in.
 // Node's own keypress events and the terminal's raw mode, no dependency. Whatever ends them (a
 // key, the input ending, an error, a signal), the terminal goes back to the mode it was in.
 //
@@ -201,41 +201,6 @@ export async function checklist(
   // Anything but confirming: the list goes from the screen (it is drawn again if it comes back).
   if (ending !== "done") erase(term.output, drawn);
   return { ending, cursor: at };
-}
-
-/** Choosing one of `options` (Enter), or none (Ctrl-C, Ctrl-D: null). */
-export async function chooseOne(
-  term: Terminal,
-  title: string,
-  options: readonly string[],
-  /** Lines under the options: what helps to choose. */
-  note: readonly string[] = [],
-): Promise<number | null | "eof" | "interrupted" | "no_raw"> {
-  let at = 0;
-  let drawn = 0;
-  const draw = () => {
-    erase(term.output, drawn);
-    const lines = [
-      visible(title),
-      ...options.map((o, i) => `${i === at ? ">" : " "} ${visible(o)}`),
-      ...note.map(visible),
-    ];
-    drawn = writeLines(term.output, lines);
-  };
-  const r = await rawKeys<{ index: number | null }>(
-    term,
-    (_text, key) => {
-      if (quits(key)) return { index: null };
-      if (key.name === "up") at = (at + options.length - 1) % options.length;
-      else if (key.name === "down") at = (at + 1) % options.length;
-      else if (key.name === "return" || key.name === "enter") return { index: at };
-      else return undefined;
-      draw();
-      return undefined;
-    },
-    draw,
-  );
-  return typeof r === "string" ? r : r.index;
 }
 
 /**

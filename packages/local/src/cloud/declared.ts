@@ -59,6 +59,11 @@ interface Failure {
 export class DeclaredSeats {
   /** A name's registration failed for the first time, and is retried. Set by the local process. */
   retrying: (line: string, seat: string, code: string) => void = () => {};
+  /**
+   * A seat no longer declared that is not done with here (4.8: its last turn, or whether it stays as
+   * registered besides): its name waits. Set by the local process.
+   */
+  endingHere: (line: string, name: string) => boolean = () => false;
   private readonly o: DeclaredSeatsOptions;
   private readonly now: () => number;
   private running: Promise<void> | null = null;
@@ -175,6 +180,7 @@ export class DeclaredSeats {
         this.o.lines.removeDeclared(line, name);
         continue;
       }
+      if (this.endingHere(line, name)) continue;
       if (this.waiting("unregister", line, name)) continue;
       try {
         // Under the name's lock: a session's seat.register of it waits, and then asks the cloud

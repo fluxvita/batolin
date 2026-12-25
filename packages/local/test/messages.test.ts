@@ -198,14 +198,14 @@ describe("the publish checks, in 4.15's order", () => {
     ok(await reply(toDev.id));
   });
 
-  // Fails if a caller that is not a seat or a source can publish, or a rejection by the rules
-  // leaves no run log entry.
-  it("only seats and sources publish; rule rejections are recorded", async (t) => {
+  // Fails if a session that is no seat can publish (an operator is a person: person.test.ts), or a
+  // rejection by the rules leaves no run log entry.
+  it("an unclaimed session publishes nothing; rule rejections are recorded", async (t) => {
     const w = await world(t, { version: 1, sources: GH });
     await w.seat("dev");
-    const op = await w.open();
+    const session = await w.open({ session_hint: { host: "claude-code", session_id: "u1" } });
     assert.equal(
-      code(await op.request("msg.publish", { subject: "seat.dev", body: "x" })),
+      code(await session.request("msg.publish", { subject: "seat.dev", body: "x" })),
       "not_allowed",
     );
     const gh = await w.source("gh");

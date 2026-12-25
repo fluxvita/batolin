@@ -280,7 +280,7 @@ export function renderTerritoryCanvas(ctx) {
               const wins = Array.isArray(q?.["windows"])
                 ? q["windows"].map((w) => String(w?.["used_percent"] ?? "")).join("/")
                 : "";
-              return `${String(a["account_ref"] ?? a["config_dir"] ?? "")}:${String(a["account_label"] ?? "")}:${String(q?.["state"] ?? "")}:${String(q?.["observed_at"] ?? q?.["since"] ?? "")}:${wins}`;
+              return `${String(a["account_ref"] ?? a["config_dir"] ?? "")}:${String(a["account_label"] ?? "")}:${String(a["device_name"] ?? "")}:${String(q?.["state"] ?? "")}:${String(q?.["observed_at"] ?? q?.["since"] ?? "")}:${wins}`;
             })
             .join(",")
         : "",

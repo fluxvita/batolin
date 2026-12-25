@@ -5,13 +5,13 @@
 import { existsSync, rmSync, unlinkSync } from "node:fs";
 import { hostname, networkInterfaces } from "node:os";
 import { join } from "node:path";
-import { AdvisedError, type Client, RequestError } from "../../client.ts";
+import { AdvisedError, RequestError } from "../../client.ts";
 import {
   certificateFingerprint,
   MAX_DEVICE_NAME_BYTES,
-  readCloudFile,
   writeCloudFile,
 } from "../../cloud/cloud-file.ts";
+import { newRegistrationDir, theRegistration } from "../../cloud/registrations.ts";
 import { CONFIRM_KEY_FILE, ConfirmKeyError, createConfirmKey } from "../../confirm-key.ts";
 import { readResetFile } from "../../confirm-key-reset.ts";
 import { deviceKey } from "../../device-key.ts";
@@ -46,6 +46,8 @@ import { HANDED_OVER_FILE, type HandedOver, readHandedOver } from "../../hub/lan
 import { type Listen, readHub, setAllowIdleSleep, writeHubFile } from "../../hub/lan/hub-data.ts";
 import { listenProblemNow } from "../../local/hub-accept.ts";
 import { hubStanding, leftHub } from "../../local/hub-standing.ts";
+import { quoted } from "../../names.ts";
+import { drawn, readLine, yesNo } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { confirmPage } from "../confirm-page.ts";
 import { decide, inTerminal, pendingContent } from "../confirming.ts";
@@ -54,7 +56,6 @@ import { askWith, connectedWithin, oldHubWithin, viaHub, waitText } from "../hub
 import { askPassphrase } from "../passphrase.ts";
 import { visible } from "../picker.ts";
 import { isSession } from "../setup-run.ts";
-import { askInTerminal } from "./device-approve.ts";
 
 function noArguments(positionals: string[]): void {
   if (positionals.length > 0) throw new UsageError(`unexpected argument ${positionals[0]}`);
@@ -72,7 +73,7 @@ export async function operatorHubDir(ctx: CommandContext, what: string): Promise
 }
 
 /** What hub stop asks; replaced by tests. */
-export const hubStopHooks = { ask: askInTerminal, waitMs: STOP_WAIT_MS };
+export const hubStopHooks = { ask: yesNo, waitMs: STOP_WAIT_MS };
 
 export const hubStop: Command = {
   name: "hub stop",
@@ -223,7 +224,7 @@ export function hubStatusLines(s: HubStatus): string[] {
 
 /** What hub status says on a machine whose hub was handed over and retired (5.11 step 4). */
 export function handedOverLines(r: HandedOver): string[] {
-  const to = r.to.device_name === null ? "another device" : `device "${visible(r.to.device_name)}"`;
+  const to = r.to.device_name === null ? "another device" : `device ${quoted(r.to.device_name)}`;
   return [
     `no hub on this machine: it was handed over to ${to}${r.to.address === null ? "" : ` at ${visible(r.to.address)}`} at ${new Date(r.at * 1000).toISOString()} (epoch ${r.epoch}), and retired at ${new Date(r.exp * 1000).toISOString()}`,
     "this device is now a member of that hub; batolin hub start here makes a new network",
@@ -233,7 +234,7 @@ export function handedOverLines(r: HandedOver): string[] {
 /** What hub status says of this hub handed over to another device (5.11), first. */
 export function movedAwayLines(m: HubStatus["moved_away"]): string[] {
   if (m === null) return [];
-  const to = `device ${m.device_name === null ? "" : `"${visible(m.device_name)}" `}(${m.device})`;
+  const to = `device ${m.device_name === null ? "" : `${quoted(m.device_name)} `}(${m.device})`;
   const where = m.address === null ? "" : ` at ${visible(m.address)}`;
   return m.state === "moving"
     ? [`handing over to ${to}${where}, epoch ${m.epoch}: this hub is frozen meanwhile`]
@@ -307,31 +308,6 @@ export const hubUserReset: Command = {
   },
 };
 
-/** A line typed on the terminal after `question` (on stderr); null at the input's end. */
-export async function readLine(ctx: CommandContext, question: string): Promise<string | null> {
-  ctx.stderr.write(question);
-  return new Promise<string | null>((done) => {
-    let text = "";
-    const onData = (chunk: Buffer | string) => {
-      text += chunk.toString();
-      if (text.includes("\n")) finish(text.slice(0, text.indexOf("\n")));
-    };
-    const onEnd = () => finish(text === "" ? null : text);
-    const onAbort = () => finish(null);
-    const finish = (a: string | null) => {
-      ctx.stdin.off("data", onData);
-      ctx.stdin.off("end", onEnd);
-      ctx.signal.removeEventListener("abort", onAbort);
-      ctx.stdin.pause();
-      done(a === null ? null : a.trim());
-    };
-    ctx.stdin.on("data", onData);
-    ctx.stdin.on("end", onEnd);
-    ctx.signal.addEventListener("abort", onAbort, { once: true });
-    ctx.stdin.resume();
-  });
-}
-
 export function interactive(ctx: CommandContext): boolean {
   return (
     (ctx.stdin as { isTTY?: boolean }).isTTY === true &&
@@ -384,11 +360,18 @@ async function chooseListen(
         `several addresses could be listened on (${found.map((c) => `${c.address} on ${c.interface}`).join(", ")}): choose one with --listen`,
       );
     }
-    ctx.stderr.write(
-      `${found.map((c, i) => `  ${i + 1}. ${c.address} on ${c.interface} (${c.network})`).join("\n")}\n`,
+    const labels = found.map((c) => `${c.address} on ${c.interface} (${c.network})`);
+    const at = await drawn(
+      ctx,
+      { title: "Listen on which address?" },
+      labels.map((label) => ({ label })),
     );
-    const answer = await readLine(ctx, `Listen on which address? [1-${found.length}] `);
-    const n = answer === null ? Number.NaN : Number(answer);
+    let n = typeof at === "number" ? at + 1 : Number.NaN;
+    if (at === "no_raw") {
+      ctx.stderr.write(`${labels.map((l, i) => `  ${i + 1}. ${l}`).join("\n")}\n`);
+      const answer = await readLine(ctx, `Listen on which address? [1-${found.length}] `);
+      n = answer === null ? Number.NaN : Number(answer);
+    }
     if (!Number.isInteger(n) || n < 1 || n > found.length) {
       throw new UsageError("no address chosen: give one with --listen");
     }
@@ -507,13 +490,13 @@ export const hubStart: Command = {
     // The hub machine's own device reaches its hub through 127.0.0.1 (5.11), its certificate
     // pinned: cloud.json written once the port is known (the system's pick, for port 0).
     const hub = readHub(dir);
-    const key = deviceKey(home);
-    const cloud = readCloudFile(home);
+    const { dir: place, cloud } = theRegistration(home);
+    const key = deviceKey(place);
     // Only for a device the hub knows: with a new key since (device reset-key) it is none.
     const standing = hubStanding(home);
     const member = standing.state === "ours" ? standing.member : null;
     if (hub !== null && cloud.kind === "absent" && member === true) {
-      writeCloudFile(home, {
+      writeCloudFile(place, {
         origin: `https://127.0.0.1:${s.port}`,
         device_id: key.thumbprint,
         device_name: machineName(),
@@ -581,10 +564,10 @@ async function relisten(
   }
   writeHubFile(dir, { ...hub.file, port, listen: where.listen });
   if (port !== hub.file.port) {
-    const cloud = readCloudFile(home);
+    const { dir: place, cloud } = theRegistration(home);
     const own = `https://127.0.0.1:${hub.file.port}`;
     if (cloud.kind === "present" && cloud.file.origin === own) {
-      writeCloudFile(home, { ...cloud.file, origin: `https://127.0.0.1:${port}` });
+      writeCloudFile(place, { ...cloud.file, origin: `https://127.0.0.1:${port}` });
     }
   }
 }
@@ -606,7 +589,7 @@ async function firstStart(
   values: Record<string, unknown>,
 ): Promise<boolean> {
   // One cloud per device (5.10): a device already joined elsewhere does not become a hub.
-  const cloud = readCloudFile(home);
+  const cloud = theRegistration(home).cloud;
   if (cloud.kind === "present") {
     throw new AdvisedError(
       "not_allowed",
@@ -622,7 +605,8 @@ async function firstStart(
     );
   }
   // Any file there, usable or not: this device's key is not replaced here (a reset does that).
-  if (existsSync(join(home, CONFIRM_KEY_FILE))) {
+  const dir = newRegistrationDir(home);
+  if (existsSync(join(dir, CONFIRM_KEY_FILE))) {
     throw new RequestError({
       code: "not_allowed",
       message:
@@ -655,10 +639,10 @@ async function firstStart(
     ctx.stderr.write("batolin: nothing changed\n");
     return false;
   }
-  const key = deviceKey(home);
+  const key = deviceKey(dir);
   let confirmKey: unknown;
   try {
-    confirmKey = createConfirmKey(home, passphrase);
+    confirmKey = createConfirmKey(dir, passphrase);
   } catch (err) {
     if (err instanceof ConfirmKeyError) throw new UsageError(err.message);
     throw err;
@@ -673,16 +657,16 @@ async function firstStart(
       device: { id: key.thumbprint, name: machineName(), confirmKey },
     });
   } catch (err) {
-    removeConfirmKey(home);
+    removeConfirmKey(dir);
     throw err;
   }
   return true;
 }
 
 /** Removes a confirm key just made and registered nowhere (a first start that failed). */
-function removeConfirmKey(home: string): void {
+function removeConfirmKey(dir: string): void {
   try {
-    unlinkSync(join(home, CONFIRM_KEY_FILE));
+    unlinkSync(join(dir, CONFIRM_KEY_FILE));
   } catch {
     // Gone already.
   }
@@ -700,12 +684,12 @@ async function sameUserConfirmed(
 ): Promise<boolean> {
   if (values["same-user"] === true || !(await attachedToHost(ctx))) return true;
   const consequence =
-    "the hub's data will be in this user's data directory, and this user's sessions (attached to a host account) can change it directly: approve devices, change rules. A separate operating system user for the hub is recommended.";
+    "Sessions of this user can change the hub's data directly: approve devices, change rules. Safer: run the hub as a separate user of this computer.";
   if (!interactive(ctx)) {
     throw new UsageError(`${consequence} To go on anyway, give --same-user.`);
   }
-  const answer = await readLine(ctx, `${consequence} Go on? [y/N] `);
-  if (answer === null || !["y", "yes"].includes(answer.toLowerCase())) {
+  ctx.stderr.write(`${consequence}\n`);
+  if (!(await yesNo(ctx, "Go on?"))) {
     ctx.stderr.write("batolin: nothing changed\n");
     return false;
   }
@@ -780,7 +764,7 @@ export const hubAccept: Command = {
     }
     const dir = await operatorHubDir(ctx, "hub accept");
     const home = prepareHome(resolveHome(ctx.env)).path;
-    const cloud = readCloudFile(home);
+    const { dir: place, cloud } = theRegistration(home);
     if (cloud.kind !== "present" || cloud.file.mode !== "lan" || !cloud.file.network_id) {
       throw new RequestError({
         code: "not_found",
@@ -852,7 +836,7 @@ export const hubAccept: Command = {
       ctx.stderr.write(`${confirmPage(content).join("\n")}\n`);
       const decided = await decide(
         ctx,
-        { home, networkId: cloud.file.network_id, control },
+        { dir: place, networkId: cloud.file.network_id, control },
         {
           id,
           content,
@@ -992,8 +976,8 @@ async function abandon(
       if (!interactive(ctx)) {
         throw new UsageError(`${GONE_CONSEQUENCE} To give it up anyway, give --old-hub-gone.`);
       }
-      const answer = await readLine(ctx, `${GONE_CONSEQUENCE} Give it up? [y/N] `);
-      if (answer === null || !["y", "yes"].includes(answer.toLowerCase())) {
+      ctx.stderr.write(`${GONE_CONSEQUENCE}\n`);
+      if (!(await yesNo(ctx, "Give it up?"))) {
         ctx.stderr.write("batolin: nothing changed\n");
         return EXIT.ok;
       }

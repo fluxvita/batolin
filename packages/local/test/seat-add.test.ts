@@ -191,8 +191,13 @@ describe("batolin seat add", () => {
     const { env, calls } = fakeDsh(sb.home);
     const dshHome = join(sb.home, ".dsh");
     mkdirSync(join(dshHome, "profiles"), { recursive: true });
+    // Without a sandbox: a test's data directory is in a temporary one (4.8).
+    const open = ["--permission-mode", "danger-full-access"];
     const add = (more: string[]) =>
-      cli(["seat", "add", "team:coder", "--host", "dsh", "--cwd", sb.home, "--yes", ...more], env);
+      cli(
+        ["seat", "add", "team:coder", "--host", "dsh", "--cwd", sb.home, "--yes", ...open, ...more],
+        env,
+      );
     const none = await add([]);
     assert.equal(none.code, EXIT.usage);
     assert.match(none.stderr, /needs --provider/);
@@ -245,6 +250,8 @@ describe("seat.add from a session (4.13, 4.14; decision 0041)", () => {
     adapters?: Record<string, unknown>;
     facts?: Facts;
     hostCheck?: () => string | null;
+    /** Between config.json's being read and written. */
+    beforeWrite?: (home: string) => void;
   }
   type Kind = "operator" | "unclaimed" | "seat";
   /**
@@ -271,6 +278,7 @@ describe("seat.add from a session (4.13, 4.14; decision 0041)", () => {
         adoption: (p.rules as NonNullable<typeof p.rules>).adoption,
         accountEnv: () => undefined,
         configured: () => configuredAccounts(p.config.view().config),
+        beforeWrite: () => o.beforeWrite?.(sb.home),
         ...(o.facts === undefined ? {} : { seatFacts: o.facts }),
         ...(o.hostCheck === undefined ? {} : { hostCheck: o.hostCheck }),
       }),
@@ -502,7 +510,10 @@ describe("seat.add from a session (4.13, 4.14; decision 0041)", () => {
   it("check: every refusal, nothing written", async (t) => {
     const ok = await add(t, "operator", { ...PLAIN, check: true });
     assert.deepEqual([ok.code, ok.seats], [null, undefined]);
-    assert.deepEqual(ok.r, { changed: false, backup: null });
+    const { declaration, sha256, ...rest } = ok.r as Record<string, unknown>;
+    assert.deepEqual(rest, { changed: false, backup: null });
+    assert.deepEqual((declaration as { name: string }).name, "dev");
+    assert.match(String(sha256), /^[0-9a-f]{64}$/);
     assert.equal(existsSync(join(ok.home, "config.json.bak")), false);
     const start = { argv: ["claude"], cwd: "/tmp/w", prompt: "old" };
     const before = [{ line: "team", name: "dev", kind: "claude-code", run: "manual", start }];
@@ -579,9 +590,113 @@ describe("seat.add from a session (4.13, 4.14; decision 0041)", () => {
     assert.equal(over.seats?.length, 1);
     assert.notDeepEqual(over.seats, before);
     const backup = join(over.home, "config.json.bak");
-    assert.deepEqual(over.r, { changed: true, backup });
+    const { declaration, sha256: _, ...rest } = over.r as Record<string, unknown>;
+    assert.deepEqual(rest, { changed: true, backup });
+    assert.deepEqual(over.seats, [declaration], "what was written");
     assert.equal(existsSync(backup), true);
     assert.deepEqual(JSON.parse(readFileSync(backup, "utf8")).seats, before);
+  });
+
+  // Fails if an operator's connection that asks for a session's limits (the page, 0051) may declare
+  // what a session may not; is not made to write the permission mode out where the host has one
+  // that asks; writes without what the check gave; or if a session's is held to more by it.
+  it("limited: as a session, the mode written out, what was seen", async (t) => {
+    const cwd = realpathSync(new Sandbox(t).home);
+    const page = { ...PLAIN, cwd, limited: true, permission_mode: "manual" };
+    const no = async (params: Record<string, unknown>, code: string) => {
+      const r = await add(t, "operator", { ...page, check: true, ...params });
+      assert.deepEqual([r.code, r.seats], [code, undefined], JSON.stringify(params));
+    };
+    for (const more of [
+      { run: "always" },
+      { argv: ["claude", "--allowedTools", "Bash(batolin:*)"] },
+      { env: { A: "b" } },
+      { env_pass: ["A"] },
+      { replace: true },
+      { permission_mode: "auto" },
+      { permission_mode: "bypassPermissions" },
+      { account: "/tmp" },
+    ]) {
+      await no(more, "not_allowed");
+    }
+    await no({ permission_mode: undefined }, "bad_request");
+    await no({ limited: "yes" }, "bad_request");
+    writeFileSync(join(cwd, "file"), "");
+    for (const bad of [join(cwd, "none"), join(cwd, "file"), "relative", undefined]) {
+      await no({ cwd: bad }, "bad_request");
+    }
+    symlinkSync(cwd, join(cwd, "link"));
+    const link = { ...page, cwd: join(cwd, "link"), check: true };
+    assert.equal((await add(t, "operator", link)).code, null, "a link to one");
+    await no({ sha256: "x" }, "bad_request");
+    await no({ check: false }, "bad_request");
+    const on = rig(t);
+    const seen = on("operator", { ...page, check: true });
+    assert.equal(seen.code, null);
+    const { sha256, declaration } = seen.r as unknown as {
+      sha256: string;
+      declaration: object;
+    };
+    // Another seat than the one looked at.
+    const other = on("operator", { ...page, prompt: "other", sha256 });
+    assert.deepEqual([other.code, other.seats], ["file_changed", undefined]);
+    const written = on("operator", { ...page, sha256 });
+    assert.deepEqual([written.code, written.seats], [null, [declaration]]);
+    assert.deepEqual((declaration as { start: { argv: string[] } }).start.argv, ["claude"]);
+    // The same again: config.json is another by now, said before that it is declared.
+    assert.equal(on("operator", { ...page, sha256 }).code, "file_changed");
+    // A session's: the mode need not be written out, nor what was seen.
+    assert.equal((await add(t, "unclaimed", PLAIN)).code, null);
+    assert.equal((await add(t, "unclaimed", { ...PLAIN, limited: true })).code, null);
+    assert.equal((await add(t, "operator", { ...PLAIN, run: "always" })).code, null);
+  });
+
+  // Fails if the page's dsh seat is taken at the check with a profile that is not there: nobody
+  // makes it afterwards, as the command line does.
+  it("limited: the dsh profile there at the check already", async (t) => {
+    const account = join(realpathSync(new Sandbox(t).home), "dsh");
+    const adapters = { dsh: { scan: [{ DSH_HOME: account }] } };
+    mkdirSync(join(account, "profiles"), { recursive: true });
+    const options = { provider: "p", model: "m" };
+    const params = {
+      ...PLAIN,
+      cwd: account,
+      host: "dsh",
+      account,
+      options,
+      limited: true,
+      check: true,
+    };
+    const none = await add(t, "operator", params, { adapters });
+    assert.deepEqual([none.code, none.seats], ["not_allowed", undefined]);
+    mkdirSync(join(account, "profiles", "batolin"));
+    // dsh has no mode that asks: it need not be written out.
+    assert.equal((await add(t, "operator", params, { adapters })).code, null);
+  });
+
+  // Fails if config.json changed after it was looked at is written over: changed before the
+  // request, or between its being read and written.
+  it("sha256: config.json changed since is left as it is", async (t) => {
+    const on = rig(t);
+    const looked = on("operator", { ...PLAIN, check: true });
+    const file = join(looked.home, "config.json");
+    const { sha256 } = looked.r as unknown as { sha256: string };
+    const text = `${readFileSync(file, "utf8")}\n`;
+    writeFileSync(file, text, { mode: 0o600 });
+    assert.equal(on("operator", { ...PLAIN, sha256 }).code, "file_changed");
+    assert.equal(readFileSync(file, "utf8"), text);
+    // Between its being read and written: seen or not, not written over.
+    const theirs = JSON.stringify({ version: 1, seats: [] });
+    const beforeWrite = (home: string) => writeFileSync(join(home, "config.json"), theirs);
+    for (const [seen, code] of [
+      [true, "file_changed"],
+      [false, "bad_request"],
+    ] as const) {
+      const racing = rig(t, { beforeWrite });
+      const at = racing("operator", { ...PLAIN, check: true }).r as unknown as { sha256: string };
+      const r = racing("operator", { ...PLAIN, ...(seen ? { sha256: at.sha256 } : {}) });
+      assert.deepEqual([r.code, r.seats], [code, []]);
+    }
   });
 
   // Fails if the local process as it runs does not hold a session's connection to this (the
@@ -737,6 +852,30 @@ describe("batolin seat add as a session", () => {
     assert.deepEqual(written?.start.argv, ["claude"]);
   });
 
+  // Fails if a dsh seat that would never start, its sandbox writing batolin's data directory, is
+  // written, a profile made for it, or a person's is let through; or one elsewhere is refused.
+  it("a sandbox that could write batolin's own: not declared", async (t) => {
+    const sb = await serve(t);
+    const home = realpathSync(sb.home);
+    const { env, calls } = fakeDsh(home);
+    const add = (cwd: string, ...more: string[]) =>
+      cli(
+        [
+          ...["seat", "add", "team:dev", "--host", "dsh", "--cwd", cwd, "--yes"],
+          ...["--provider", "p", "--model", "m", ...more],
+        ],
+        env,
+      );
+    for (const cwd of [home, join(home, "..")]) {
+      const r = await add(cwd);
+      assert.equal(r.code, EXIT.usage, r.stderr);
+      assert.match(r.stderr, /give it another working directory.*workspace-write.*data directory/);
+      assert.equal(seatsOf(home), undefined);
+      assert.equal(existsSync(calls), false, "dsh not run");
+    }
+    assert.equal((await add(home, "--permission-mode", "read-only")).code, EXIT.ok);
+  });
+
   // Fails if what a session may not declare is written, or a dsh profile, a backup or a record is
   // left behind, when only the command line can tell that it is a session's (its variables
   // cleared: the local process takes the connection for an operator's); or if a person's seat
@@ -760,7 +899,11 @@ describe("batolin seat add as a session", () => {
     writeFileSync(join(home, "config.json"), config, { mode: 0o600 });
     const run = (session: boolean, target: string, host: string, more: string[]) =>
       cli(
-        ["seat", "add", target, "--host", host, "--cwd", home, "--yes", ...more],
+        [
+          ...["seat", "add", target, "--host", host, "--cwd", home, "--yes", ...more],
+          // A person's without a sandbox: a test's data directory is in a temporary one (4.8).
+          ...(session || host !== "dsh" ? [] : ["--permission-mode", "danger-full-access"]),
+        ],
         env,
         "",
         session,
@@ -822,10 +965,6 @@ describe("batolin seat add as a session", () => {
     // line of its own.
     const none = await run(false, "team:none", "dsh", model);
     assert.equal(none.stderr.match(/not taken in/g)?.length, 1, none.stderr);
-    // Where it works is batolin's data directory here (4.13): said, a read-only one apart.
-    const covers = /^batolin: seat team:none works in .*, which is your home directory/m;
-    assert.match(none.stderr, covers);
-    assert.doesNotMatch(ok.stderr, /its sandbox does not keep it/);
     assert.doesNotMatch(none.stderr, /\?/);
     assert.ok(
       none.stderr.includes(`its account: ${join(home, ".dsh")} (the host's own`),
