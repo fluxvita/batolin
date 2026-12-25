@@ -109,7 +109,10 @@ describe("a second person on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
       let good = code;
       if (by === "a new code") {
         const again = await add();
-        assert.match(again.said, /"laptop" \(check code .*never connected/);
+        assert.match(
+          again.said,
+          /never connected: it is let go.*\n {2}device name:\n {2}│ "laptop"\n {2}its check code: /,
+        );
         good = again.code;
       }
       const joined = await join(good);

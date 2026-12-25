@@ -189,9 +189,9 @@ describe("line remove: what is said before it is asked (4.13)", () => {
       "line team is removed from the hub, for good: its rules and its names go, and the name can be used again",
       "  3 messages on the hub, not delivered yet: they are lost",
       "  your other computer, each clearing its own in 7 days unless you keep the line there (batolin line keep team):",
-      "    laptop (off now): seat ops; source ci",
+      '    "laptop" (off now): seat ops; source ci',
       "  collaborators, who only leave it; nothing is cleared on their computers:",
-      "    Bo: 2 computers, seat bo-dev",
+      '    "Bo": 2 computers, seat bo-dev',
       "    lan:cy: 1 computer, no seats",
     ]);
     // Two computers of one name: the other one is there, whichever comes first.
@@ -207,7 +207,7 @@ describe("line remove: what is said before it is asked (4.13)", () => {
     ]) {
       const alike = { ...ON_HUB, devices } as typeof ON_HUB;
       const said = hubLines("team", alike, "mac", here).join("\n");
-      assert.match(said, /your other computer, [^\n]*\n {4}mac: seat ops; source ci\n/);
+      assert.match(said, /your other computer, [^\n]*\n {4}"mac": seat ops; source ci\n/);
       assert.doesNotMatch(said, /mac: seats dev, qa/);
     }
     const evil = { ...ON_HUB, collaborators: [{ ...ON_HUB.collaborators[0], name: "a\u001b[2J" }] };
@@ -313,9 +313,9 @@ describe("line remove: a line on the hub", () => {
     assert.deepEqual(r.last(), { line: "team", proposal_id: ID });
     assert.match(
       r.err,
-      /Bo: 2 computers, seat bo-dev[\s\S]*line team is removed from this computer/,
+      /"Bo": 2 computers, seat bo-dev[\s\S]*line team is removed from this computer/,
     );
-    assert.match(r.err, /your other computer, [^\n]*\n {4}laptop/, "this one is not another");
+    assert.match(r.err, /your other computer, [^\n]*\n {4}"laptop"/, "this one is not another");
     assert.match(r.out, /removed from the hub and this computer/);
   });
 

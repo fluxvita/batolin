@@ -194,11 +194,13 @@ describe("user.add", () => {
     assert.deepEqual(content.params["never_connected"], [
       { device: device.id, device_name: "alice-laptop" },
     ]);
-    assert.ok(
-      confirmPage(content)
-        .join("\n")
-        .includes(`(check code ${checkCode(device.id)})`),
-    );
+    const said = confirmPage(content);
+    const at = said.findIndex((l) => l.includes("never connected"));
+    assert.deepEqual(said.slice(at + 1, at + 4), [
+      "  device name:",
+      '  │ "alice-laptop"',
+      `  its check code: ${checkCode(device.id)}`,
+    ]);
     const got = result(await h.r.decide(h.admin, h.r.members.admin, id));
     const rows = (table: string, by: string) =>
       h.db.prepare(`SELECT count(*) AS n FROM ${table} WHERE ${by} = ?`).get(device.id)?.["n"];

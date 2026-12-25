@@ -91,13 +91,13 @@ describe("a line removed, every part a process of its own", { skip: NOT_AMONG_FE
           answers: [{ when: /Remove it\?[^◇]*$/, type: "n" }],
         });
         assert.match(no.stderr, /nothing changed/);
-        return /^ {4}tablet \(off now\)/m.test(no.stderr) ? true : null;
+        return /^ {4}"tablet" \(off now\)/m.test(no.stderr) ? true : null;
       });
       assert.deepEqual((await cloud(box)).lines, ["team"], "no: nothing gone");
       assert.ok((await seats(box)).has("dev"));
       const r = await box.ok(["line", "remove", "team"], { answers: REMOVED });
-      assert.match(r.stderr, /^ {4}laptop: seat ops$/m);
-      assert.match(r.stderr, /^ {4}tablet \(off now\): seat docs$/m);
+      assert.match(r.stderr, /^ {4}"laptop": seat ops$/m);
+      assert.match(r.stderr, /^ {4}"tablet" \(off now\): seat docs$/m);
       assert.deepEqual(await lines(box), []);
       assert.equal(setAside(box).length, 1, "its rules file kept");
       assert.deepEqual((await cloud(box)).lines, []);

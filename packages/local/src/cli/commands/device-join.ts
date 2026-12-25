@@ -40,6 +40,7 @@ import { checkCode } from "../../hub/device/register.ts";
 import { DEFAULT_PORT } from "../../hub/lan/addresses.ts";
 import { discover, type Found } from "../../hub/lan/mdns/service.ts";
 import { readSecretCode, type SecretCode } from "../../hub/lan/secret-code.ts";
+import { inCurly, quoted } from "../../names.ts";
 import { CHECK_CODE, pickOne, yesNo } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { viaHub } from "../hub-connection.ts";
@@ -155,13 +156,13 @@ export function deviceJoinCommand(deps: JoinDeps = {}): Command {
       if (joined.already) {
         ctx.stderr.write(`batolin: this device is registered with ${origin} already\n`);
         if (name !== deviceName) {
-          ctx.stderr.write(`batolin: its name stays the registered one, “${deviceName}”\n`);
+          ctx.stderr.write(`batolin: its name stays the registered one, ${inCurly(deviceName)}\n`);
         }
       }
       await waitConnected(ctx, timeoutS * 1000, deps);
       ctx.emit(
         { state: "connected", origin, device_id: deviceId, device_name: deviceName },
-        () => `registered with ${origin} as “${deviceName}” (${deviceId}); connected`,
+        () => `registered with ${origin} as ${inCurly(deviceName)} (${deviceId}); connected`,
       );
       return EXIT.ok;
     },
@@ -472,7 +473,7 @@ async function joinLanCommand(
     },
     () =>
       [
-        `joined the LAN hub ${origin} as “${deviceName}” (${deviceId}); connected`,
+        `joined the LAN hub ${origin} as ${inCurly(deviceName)} (${deviceId}); connected`,
         ...(own === null ? [] : pairedLines(account ?? "", checked ?? "", own)),
       ].join("\n"),
   );
@@ -530,7 +531,7 @@ export function pairedLines(account: string, code: string, devices: OwnDevice[])
     ...(others.length === 0
       ? ["It is the account's only device."]
       : [
-          `The account has other devices too: ${others.map((d) => `"${visible(String(d.name))}"`).join(", ")}. One you do not know: tell the administrator at once.`,
+          `The account has other devices too: ${others.map((d) => quoted(d.name)).join(", ")}. One you do not know: tell the administrator at once.`,
         ]),
   ];
 }

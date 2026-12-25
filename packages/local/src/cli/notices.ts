@@ -10,6 +10,7 @@ import { UNSEEN } from "../cloud/join.ts";
 import { theRegistration } from "../cloud/registrations.ts";
 import { readConfirmKey } from "../confirm-key.ts";
 import { thumbprint } from "../hub/jws.ts";
+import { inCurly } from "../names.ts";
 
 /** What each notice says. */
 const SAYS: Record<string, (device: string, how: string, by: string, line: string) => string> = {
@@ -18,15 +19,15 @@ const SAYS: Record<string, (device: string, how: string, by: string, line: strin
   "passkey.reset": () => "your passkeys were reset by the deployment's administrator",
   "passkey.counter_regressed": () =>
     "a passkey's signature counter went back (it may have been copied); its confirmation was refused",
-  "device.added": (device, how) => `device “${device}” was registered on your account${how}`,
+  "device.added": (device, how) => `device ${device} was registered on your account${how}`,
   "confirm_key.added": (device, _how, by) =>
-    `a confirm key was registered for your device “${device}”${by}`,
+    `a confirm key was registered for your device ${device}${by}`,
   "confirm_key.revoked": (device, _how, by) =>
-    `the confirm key of your device “${device}” was revoked${by}: it confirms nothing until it has another`,
+    `the confirm key of your device ${device} was revoked${by}: it confirms nothing until it has another`,
   "user.reset": (_device, _how, by) =>
     `your account's confirm keys were reset${by || " on the hub's machine"}: your devices confirm nothing until each has a new one`,
   "line.removed": (device, _how, _by, line) =>
-    `the line “${line}” was removed${device === "" ? " by its owner" : ` (confirmed on your device “${device}”)`}`,
+    `the line ${line} was removed${device === "" ? " by its owner" : ` (confirmed on your device ${device})`}`,
 };
 
 const HOW: Record<string, string> = {
@@ -107,17 +108,19 @@ export function noticesText(
     const says = SAYS[action];
     const what =
       action === "pair_code.used"
-        ? `${plain(n["account"])} joined with the pairing code you gave, on “${plain(n["device"])}”, check code ${plain(n["check_code"])}: ask them whether it is the one their computer shows (batolin device list there). If it is not, somebody else has the account`
+        ? `${plain(n["account"])} joined with the pairing code you gave, on ${inCurly(plain(n["device"]))}, check code ${plain(n["check_code"])}: ask them whether it is the one their computer shows (batolin device list there). If it is not, somebody else has the account`
         : says === undefined
           ? `notice ${action}`
           : says(
-              plain(n["device"]),
+              typeof n["device"] === "string" && n["device"] !== ""
+                ? inCurly(plain(n["device"]))
+                : "",
               (lan ? LAN_HOW : HOW)[plain(n["reason"])] ?? "",
               // The device it was confirmed on (a LAN hub's notices' by), when there was one.
               typeof n["reason"] === "string" && n["reason"] !== ""
-                ? ` (confirmed on your device “${plain(n["reason"])}”)`
+                ? ` (confirmed on your device ${inCurly(plain(n["reason"]))})`
                 : "",
-              plain(n["line"]),
+              inCurly(plain(n["line"])),
             );
     return `batolin: !! ${at}: ${what}`;
   });
