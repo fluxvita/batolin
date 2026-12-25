@@ -2,10 +2,13 @@
 // marker after "<<<" for a message's id. Kept for that alone, so that a command given one says whose
 // it is and the id; never taken for the id. In memory only, for the seat they were given to only.
 
+import { MAX_PARTS } from "@fluxvita/batolin-protocol/parts.ts";
 import { MARKER } from "../markers.ts";
 
 /** How many messages' markers are kept for a seat (4.6, initial value). */
 export const MARKERS_KEPT = 64;
+/** And how many markers: as many messages with every part they may have (0059). */
+export const MARKERS_MAX = MARKERS_KEPT * (1 + MAX_PARTS);
 
 export class GivenMarkers {
   /** By line and seat: each marker's message, the oldest first. */
@@ -21,9 +24,14 @@ export class GivenMarkers {
       its.delete(marker);
       its.set(marker, messageId);
     }
-    for (const oldest of its.keys()) {
-      if (its.size <= MARKERS_KEPT) break;
-      its.delete(oldest);
+    // A message has several when it quotes or has files (0059), and new ones each time it is given
+    // again: the message is counted once, so its own oldest go when there are too many.
+    const messages = new Set<string>();
+    let markers = 0;
+    for (const [marker, messageId] of [...its].reverse()) {
+      messages.add(messageId);
+      markers += 1;
+      if (messages.size > MARKERS_KEPT || markers > MARKERS_MAX) its.delete(marker);
     }
   }
 
