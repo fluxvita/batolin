@@ -1119,9 +1119,56 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
           const nameEl = isl.querySelector(".c-isl-name");
           const metaEl = isl.querySelector(".c-isl-meta");
           const badgeEl = isl.querySelector(".c-isl-badge rect");
-          const dotsEl = isl.querySelector(".c-isl-dots");
-          const ovEl = isl.querySelector(".c-seat-overflow");
+          const celestialEl = isl.querySelector(".c-isl-celestial");
           const jumpEl = isl.querySelector(".cc-quick-btn rect");
+
+          // Verify seat-arc interior: 4-point center emblem, zero solid circle seat dots, legible !/× shapes, and busy-count parity
+          if (!celestialEl) {
+            geometryIssues.push(line + ": missing .c-isl-celestial interior");
+          } else {
+            if (celestialEl.querySelectorAll(".c-star-glyph").length < 1) {
+              geometryIssues.push(line + ": missing .c-star-glyph inside celestial interior");
+            }
+            // Verify non-color geometric shape cues appear for failed (cross) and blocked (exclamation) seats
+            if (line === "scale-fleet") {
+              const shapes = new Set(Array.from(celestialEl.querySelectorAll("[data-seat-shape]")).map((el) => el.getAttribute("data-seat-shape")));
+              for (const need of ["cross", "exclamation", "solid-arc", "open-arc"]) {
+                if (!shapes.has(need)) {
+                  geometryIssues.push(line + ": missing non-color shape " + need + " (got " + [...shapes].join(",") + ")");
+                }
+              }
+            }
+            for (const ex of celestialEl.querySelectorAll('[data-seat-shape="exclamation"]')) {
+              const er = ex.getBoundingClientRect();
+              if (er.height < 9 || er.width < 3) {
+                geometryIssues.push(line + ": exclamation glyph too small (" + er.width.toFixed(1) + "x" + er.height.toFixed(1) + "px)");
+              }
+            }
+            for (const c of celestialEl.querySelectorAll("circle")) {
+              if (!c.classList.contains("c-nebula-veil")) {
+                geometryIssues.push(line + ": unexpected solid circle inside celestial interior");
+              }
+            }
+            // Verify working solid-arc count matches "N busy" count on every island (including team-line)
+            const workingArcCount = celestialEl.querySelectorAll('[data-seat-shape="solid-arc"]').length;
+            const metaText = metaEl?.textContent ?? "";
+            const busyMatch = /(\\d+)\\s+busy/.exec(metaText);
+            const busyTextCount = busyMatch ? Number(busyMatch[1]) : 0;
+            if (workingArcCount !== busyTextCount) {
+              geometryIssues.push(line + ": working arcs (" + workingArcCount + ") !== meta busy (" + busyTextCount + " in '" + metaText + "')");
+            }
+          }
+
+          // Verify no premature truncation on starter and my-fleet
+          if (line === "starter" && (nameEl?.textContent ?? "") !== "starter") {
+            geometryIssues.push("starter: name truncated to '" + (nameEl?.textContent ?? "") + "'");
+          }
+          if (line === "my-fleet") {
+            const mt = metaEl?.textContent ?? "";
+            if (!mt.includes("3 busy") || mt.includes("…")) {
+              geometryIssues.push("my-fleet: meta truncated to '" + mt + "'");
+            }
+          }
 
           // 1. No flat bottom/top cut against the pebble's bounding radius or resource spine
           for (const res of svg.querySelectorAll(".c-res")) {
@@ -1151,8 +1198,8 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
             if (nr.left < pr.left + 2 || nr.right > pr.right - 2) {
               geometryIssues.push(line + ": name overflows pebble (" + nr.left.toFixed(1) + ".." + nr.right.toFixed(1) + " vs " + pr.left.toFixed(1) + ".." + pr.right.toFixed(1) + ")");
             }
-            if (dotsEl && overlaps(dotsEl.getBoundingClientRect(), nr, 0.5)) {
-              geometryIssues.push(line + ": seat dots overlap line name");
+            if (celestialEl && overlaps(celestialEl.getBoundingClientRect(), nr, 0.5)) {
+              geometryIssues.push(line + ": celestial interior overlaps line name");
             }
           }
           if (metaEl) {
@@ -1161,11 +1208,11 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
               geometryIssues.push(line + ": meta overflows pebble");
             }
           }
-          // 3. Badge must never overlap seat dots, line name, or jump button
+          // 3. Badge must never overlap celestial interior, line name, or jump button
           if (badgeEl) {
             const br = badgeEl.getBoundingClientRect();
-            if (dotsEl && overlaps(dotsEl.getBoundingClientRect(), br, 0.5)) {
-              geometryIssues.push(line + ": badge covers seat dots");
+            if (celestialEl && overlaps(celestialEl.getBoundingClientRect(), br, 0.5)) {
+              geometryIssues.push(line + ": badge covers celestial interior");
             }
             if (nameEl && overlaps(nameEl.getBoundingClientRect(), br, 0.5)) {
               geometryIssues.push(line + ": badge covers line name");
@@ -1174,8 +1221,20 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
               geometryIssues.push(line + ": badge covers Jump button");
             }
           }
-          if (ovEl && dotsEl && overlaps(dotsEl.getBoundingClientRect(), ovEl.getBoundingClientRect(), 0.5)) {
-            geometryIssues.push(line + ": +N overflow overlaps seat dots");
+        }
+
+        // Verify every resource card's name & subtitle keep >= 6px margin from the right card border
+        for (const res of svg.querySelectorAll(".c-res")) {
+          const box = res.querySelector(".c-res-box")?.getBoundingClientRect();
+          if (!box) continue;
+          const rid = res.getAttribute("data-cosmos-res") ?? "";
+          for (const cls of [".c-res-name", ".c-res-sub"]) {
+            const te = res.querySelector(cls);
+            if (!te) continue;
+            const tr = te.getBoundingClientRect();
+            if (tr.right > box.right - 6) {
+              geometryIssues.push(rid + " " + cls + " ('" + (te.textContent ?? "") + "') too close to right border (gap=" + (box.right - tr.right).toFixed(1) + "px)");
+            }
           }
         }
 
@@ -1422,6 +1481,59 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         [],
         `Console/CSP errors: ${cdp.consoleErrors.join("; ")}`,
       );
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  // Fails if app.js does not tell the drawer that its connection is gone, or is there again: the
+  // conversation would stop without a word, or stay "not live" for good (#701).
+  it("a conversation goes on after the page's connection was lost, nothing in it twice", async () => {
+    const { cdp, targetId } = await openPage("about:blank");
+    try {
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const Real = window.WebSocket;
+          window.__sockets = [];
+          window.WebSocket = class extends Real {
+            constructor(...args) {
+              super(...args);
+              window.__sockets.push(this);
+            }
+          };
+        })();`,
+      });
+      await cdp.send("Page.navigate", { url: `http://127.0.0.1:${demoPort}/` });
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.getElementById("line-select")?.options.length > 0',
+      );
+      await cdp.eval(`(() => {
+        const sel = document.getElementById("line-select");
+        sel.value = "my-fleet";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await cdp.waitFor("document.querySelector('#territory-graph [data-seat=\"ui\"]') !== null");
+      await cdp.clickReal('#territory-graph [data-seat="ui"]');
+      const count =
+        '(document.getElementById("drawer-tx-scope").textContent.match(/\\((\\d+)\\)/) ?? [])[1]';
+      await cdp.waitFor(count);
+      const before = await cdp.eval<string>(count);
+      const broken = 'document.getElementById("drawer-tx-broken")';
+      const stale = 'document.getElementById("drawer-overview-pane").hasAttribute("data-stale")';
+      assert.equal(await cdp.eval<boolean>(`${broken}.hidden`), true);
+
+      const sockets = await cdp.eval<number>("window.__sockets.length");
+      await cdp.eval("window.__sockets.at(-1).close()");
+      await cdp.waitFor(`!${broken}.hidden && ${stale}`);
+      assert.match(
+        await cdp.eval<string>(`${broken}.textContent`),
+        /^Not live since \d\d:\d\d: the connection to batolin was lost/,
+      );
+      assert.equal(await cdp.eval<string>(count), before, "what is shown stays");
+
+      await cdp.waitFor(`window.__sockets.length > ${sockets} && ${broken}.hidden && !${stale}`);
+      assert.equal(await cdp.eval<string>(count), before, "nothing twice");
+      assert.deepEqual(cdp.pageErrors, []);
     } finally {
       await closePage(cdp, targetId);
     }

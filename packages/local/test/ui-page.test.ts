@@ -7,7 +7,7 @@
 
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import type { RemoteAccount } from "../src/cloud/account-link.ts";
 import type { AccountStatus } from "../src/local/admin.ts";
 import type { SeatSignals } from "../src/local/signals.ts";
@@ -29,6 +29,7 @@ import {
 } from "../src/ui/page/capabilities.js";
 import { renderRelations } from "../src/ui/page/collab.js";
 import { renderConstellationCosmos } from "../src/ui/page/constellation.js";
+import { normalizeTranscript, resumeTranscript } from "../src/ui/page/graph.js";
 import {
   claimPendingJoin,
   createInboxSheetController,
@@ -74,6 +75,7 @@ const EXPECTED_PAGE_SCRIPTS = [
   "capabilities.js",
   "collab-view.js",
   "collab.js",
+  "constellation-interior.js",
   "constellation.js",
   "dom.js",
   "graph.js",
@@ -1868,6 +1870,256 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     } finally {
       dom.restore();
     }
+  });
+
+  describe("a conversation whose stream broke off (#701)", () => {
+    const entry = (n: number) => ({
+      at: new Date(Date.UTC(2026, 0, 1, 0, 0, n)).toISOString(),
+      kind: n % 2 === 0 ? "user" : "assistant",
+      text: `turn ${n}`,
+    });
+    const span = (from: number, to: number) =>
+      Array.from({ length: to - from + 1 }, (_, i) => entry(from + i));
+
+    /** The drawer open on seat dev, its conversation followed and `shown` given. */
+    function opened(t: TestContext, shown: ReturnType<typeof entry>[]) {
+      t.mock.timers.enable({
+        apis: ["setTimeout", "Date"],
+        now: new Date(2026, 0, 5, 15, 49).getTime(),
+      });
+      const dom = installFakeDom([
+        "seat-drawer",
+        "drawer-backdrop",
+        "drawer-host-ic",
+        "drawer-seat-name",
+        "drawer-seat-state",
+        "drawer-seat-sub",
+        "drawer-actions",
+        "drawer-question-sec",
+        "drawer-health-sec",
+        "drawer-steps-sec",
+        "drawer-steps",
+        "drawer-result-sec",
+        "drawer-detail",
+        "drawer-queue",
+        "drawer-queue-cnt",
+        "drawer-tab-overview",
+        "drawer-tab-transcript",
+        "drawer-overview-pane",
+        "drawer-transcript-pane",
+        "drawer-tx-list",
+        "drawer-tx-notice",
+        "drawer-tx-badge",
+        "drawer-tx-scope",
+        "triage-dock",
+        "proposal-sheet",
+        "proposal-backdrop",
+        "drawer-tx-broken",
+      ]);
+      t.after(() => dom.restore());
+      const frames: Record<string, unknown>[] = [];
+      const page: Record<string, unknown> = {
+        line: "team",
+        connected: true,
+        nextId: 1,
+        me: "alice",
+        localDevice: "box",
+        status: { objects: new Map([["dev", { seat: "dev", state: "idle", user: "alice" }]]) },
+        allLines: new Map(),
+        queueSeat: null,
+        queueLine: null,
+        drawerTab: "transcript",
+        triageOpen: false,
+        transcriptId: null,
+        transcriptSeat: null,
+        transcriptEntries: [],
+        transcriptError: null,
+        transcriptFilter: "all",
+        queueTickets: { begin: () => 1, current: () => true },
+        capabilities: {},
+      };
+      const drawer = createSeatDrawerController({
+        page: page as never,
+        el: dom.el as never,
+        ask: (async () => ({ ok: true as const, result: [] })) as never,
+        sendWs: (frame) => {
+          frames.push(frame);
+          return true;
+        },
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
+        copyText: () => {},
+        showReceipt: () => {},
+        recordHistory: () => {},
+        draw: () => {},
+      });
+      const give = (entries: ReturnType<typeof entry>[]) => {
+        for (const e of entries) drawer.transcriptEvent({ event: "entry", entry: e });
+      };
+      const follows = () => frames.filter((f) => f["follow"] === "seat.transcript.follow");
+      drawer.openSeatDrawer("dev", { tab: "transcript" });
+      give(shown);
+      drawer.transcriptEvent({ event: "synced" });
+      return {
+        page,
+        drawer,
+        frames,
+        give,
+        follows,
+        entries: () => page["transcriptEntries"] as { text: string }[],
+        stale: (id: string) => dom.el(id).getAttribute("data-stale"),
+        warns: () => dom.el("drawer-tx-broken").className.includes("is-warn"),
+        texts: () => (page["transcriptEntries"] as { text: string }[]).map((e) => e.text),
+        said: () =>
+          dom.el("drawer-tx-broken").hidden ? "" : dom.el("drawer-tx-broken").textContent,
+      };
+    }
+    const texts = (from: number, to: number) => span(from, to).map((e) => e.text);
+
+    // Fails if the drawer does not say so and since when, drops what it shows, does not follow again once
+    // connected, or then has a turn twice or lacks one of those that came meanwhile.
+    it("the page's connection lost: said, followed again, no turn twice or missing", (t) => {
+      const d = opened(t, span(1, 5));
+      assert.equal(d.said(), "");
+      const kept = d.entries()[2];
+
+      d.page["connected"] = false;
+      d.drawer.disconnected();
+      assert.match(d.said(), /^Not live since 15:49: the connection to batolin was lost/);
+      assert.deepEqual(d.texts(), texts(1, 5));
+      t.mock.timers.tick(60_000);
+      assert.equal(d.follows().length, 1, "not asked for while there is no connection");
+      d.drawer.disconnected();
+      assert.match(d.said(), /^Not live since 15:49:/, "since it broke, not since the last try");
+      for (const id of ["drawer-overview-pane", "drawer-seat-state"]) {
+        assert.equal(d.stale(id), "As of 15:49: not live", id);
+      }
+
+      d.page["connected"] = true;
+      d.drawer.connected();
+      assert.equal(d.follows().length, 2);
+      assert.deepEqual(d.follows()[1]?.["params"], { seat: "dev", tail: 200 });
+      assert.equal(d.stale("drawer-overview-pane") ?? null, null);
+      assert.equal(d.follows()[1]?.["line"], "team");
+      d.give(span(1, 8));
+      assert.deepEqual(d.texts(), texts(1, 5), "as it was until all of it is there");
+      assert.notEqual(d.said(), "");
+      d.drawer.transcriptEvent({ event: "synced" });
+      assert.deepEqual(d.texts(), texts(1, 8));
+      assert.equal(d.entries()[2], kept, "the same entry: its fold stays as it was");
+      assert.equal(d.said(), "");
+      d.give(span(9, 9));
+      assert.deepEqual(d.texts(), texts(1, 9), "live again");
+    });
+
+    // Fails if a stream that ends by itself is not followed again, is asked for without a growing
+    // wait, or if a refusal meanwhile takes away what is shown.
+    it("the stream ended while connected: tried again, with a growing wait", (t) => {
+      const d = opened(t, span(1, 3));
+      d.drawer.transcriptEnded({ reason: "adapter_offline" });
+      assert.match(d.said(), /^Not live since 15:49: the conversation cannot be read right now/);
+      t.mock.timers.tick(999);
+      assert.equal(d.follows().length, 1);
+      t.mock.timers.tick(1);
+      assert.equal(d.follows().length, 2);
+
+      d.drawer.transcriptEnded({ error: { code: "no_instance", message: "no session" } });
+      assert.match(d.said(), /^This seat has no session now\. This is its last one;/);
+      assert.equal(d.warns(), false, "not a fault");
+      assert.deepEqual(d.texts(), texts(1, 3));
+      t.mock.timers.tick(1_999);
+      assert.equal(d.follows().length, 2);
+      t.mock.timers.tick(1);
+      assert.equal(d.follows().length, 3);
+      d.give(span(1, 4));
+      d.drawer.transcriptEvent({ event: "synced" });
+      assert.deepEqual(d.texts(), texts(1, 4));
+      assert.equal(d.said(), "");
+    });
+
+    // Fails if the page being connected again while it is already read anew opens a second stream,
+    // and with it every entry twice.
+    it("connected again while it is read anew: one stream", (t) => {
+      const d = opened(t, span(1, 3));
+      d.drawer.transcriptEnded({ reason: "adapter_offline" });
+      t.mock.timers.tick(1_000);
+      assert.equal(d.follows().length, 2);
+      d.give(span(1, 2));
+      d.drawer.connected();
+      assert.equal(d.follows().length, 2);
+      d.give(span(3, 4));
+      d.drawer.transcriptEvent({ event: "synced" });
+      assert.deepEqual(d.texts(), texts(1, 4));
+    });
+
+    // Fails if one that breaks off again and again is read whole every second, or if one that held
+    // is waited for as long as those.
+    it("the wait: short again only once it held for a while", (t) => {
+      const d = opened(t, span(1, 3));
+      const breaks = (wait: number) => {
+        const n = d.follows().length;
+        d.drawer.transcriptEvent({ event: "lost" });
+        t.mock.timers.tick(wait - 1);
+        assert.equal(d.follows().length, n, `not before ${wait} ms`);
+        t.mock.timers.tick(1);
+        assert.equal(d.follows().length, n + 1, `after ${wait} ms`);
+        d.give(span(1, 3));
+        d.drawer.transcriptEvent({ event: "synced" });
+      };
+      breaks(1_000);
+      breaks(2_000);
+      breaks(4_000);
+      t.mock.timers.tick(30_000);
+      breaks(1_000);
+    });
+
+    // Fails if events dropped on the way leave a hole in what is shown.
+    it("entries lost on the way: read again", (t) => {
+      const d = opened(t, span(1, 3));
+      const id = d.page["transcriptId"];
+      d.drawer.transcriptEvent({ event: "lost" });
+      assert.deepEqual(d.frames.at(-1), { unfollow: id });
+      t.mock.timers.tick(1_000);
+      d.give(span(1, 6));
+      d.drawer.transcriptEvent({ event: "synced" });
+      assert.deepEqual(d.texts(), texts(1, 6));
+    });
+
+    // Fails if a drawer closed meanwhile is followed again, or keeps saying it is not live.
+    it("closed meanwhile: not followed again", (t) => {
+      const d = opened(t, span(1, 3));
+      d.drawer.transcriptEnded({ reason: "adapter_offline" });
+      d.drawer.closeDrawer();
+      t.mock.timers.tick(60_000);
+      d.drawer.connected();
+      assert.equal(d.follows().length, 1);
+      assert.equal(d.said(), "");
+    });
+
+    // Fails if a drawer opened while there was no connection stays empty once there is one.
+    it("opened without a connection: followed once there is one", (t) => {
+      const d = opened(t, []);
+      d.drawer.closeDrawer();
+      d.page["connected"] = false;
+      d.drawer.openSeatDrawer("dev", { tab: "transcript" });
+      assert.equal(d.follows().length, 1);
+      d.page["connected"] = true;
+      d.drawer.connected();
+      assert.equal(d.follows().length, 2);
+    });
+
+    // Fails if turns that say the same are taken for one, if older ones come in above the first
+    // shown, or if another conversation is mixed with the one before it.
+    it("what is read again is what is shown", () => {
+      const same = { at: "", kind: "user" as const, tool: null, text: "yes" };
+      const three = [{ ...same }, { ...same }, { ...same }];
+      assert.equal(resumeTranscript([{ ...same }, { ...same }], three).length, 3);
+      const n = (from: number, to: number) => normalizeTranscript(span(from, to));
+      assert.deepEqual(resumeTranscript(n(5, 7), n(1, 9)), n(5, 9));
+      assert.deepEqual(resumeTranscript(n(5, 7), n(1, 2)), n(1, 2));
+      assert.deepEqual(resumeTranscript(n(1, 3), n(20, 30)), n(20, 30));
+    });
   });
 
   it("latches editingLine across rules.read, rules.check, and rules.write when switching lines", async () => {
@@ -4869,7 +5121,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     }
   });
 
-  it("constellation sorts seats by urgency with +N overflow, encodes 4 distinct shapes, splits failed/blocked badges, omits fake progress arcs, respects prefers-reduced-motion, and keeps near/at tethers styled at rest", () => {
+  it("constellation renders 3-tier seat-arc interiors (zero circle seat dots, distinct non-color state shapes, busy-count parity with working arcs), splits failed/blocked badges, omits fake progress arcs, respects prefers-reduced-motion, and keeps near/at tethers styled at rest", () => {
     const dom = installFakeDom(["cosmos-viewport", "cosmos-stage", "cosmos-tooltip"]);
     const g = globalThis as Record<string, unknown>;
     const prevMatchMedia = g["window"]
@@ -4887,17 +5139,25 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       tip["offsetWidth"] = 220;
       tip["offsetHeight"] = 52;
 
-      // 17 non-hub seats where late entries are failed & blocked -> urgency sort must promote them first + render "+7"
-      const manySeats = [
+      // Tier 3 island (12 seats -> dual concentric rings): 1 failed, 2 blocked, 1 working, 1 starting (waiting), 7 idle
+      const fleetSeats = [
         { seat: "hub", state: "working" },
-        ...Array.from({ length: 13 }, (_, i) => ({
+        { seat: "mia-docs", state: "starting" },
+        { seat: "qa", state: "blocked", waiting_for: "review" },
+        ...Array.from({ length: 7 }, (_, i) => ({
           seat: `idle-${String(i).padStart(2, "0")}`,
           state: "idle",
         })),
-        { seat: "work-01", state: "working" },
         { seat: "late-blk-1", state: "blocked" },
-        { seat: "late-blk-2", state: "blocked" },
         { seat: "late-fail-1", state: "failed" },
+      ];
+      // Tier 2 island: 5 seats (single glowing arc ring)
+      const midSeats = [
+        { seat: "lead", state: "working" },
+        { seat: "a", state: "idle" },
+        { seat: "b", state: "idle" },
+        { seat: "c", state: "blocked" },
+        { seat: "d", state: "idle" },
       ];
 
       let rafCount = 0;
@@ -4925,15 +5185,27 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
             mode: "star",
             team: false,
             hubName: "hub",
-            seats: manySeats,
+            seats: fleetSeats,
             blockedCount: 3,
-            workingCount: 2,
+            workingCount: 1,
             waitCount: 0,
             doneTasks: 2,
             totalTasks: 5,
           },
           {
-            line: "quiet",
+            line: "mid",
+            mode: "star",
+            team: false,
+            hubName: "lead",
+            seats: midSeats,
+            blockedCount: 1,
+            workingCount: 1,
+            waitCount: 0,
+            doneTasks: 0,
+            totalTasks: 0,
+          },
+          {
+            line: "starter",
             mode: "mesh",
             team: false,
             hubName: null,
@@ -4953,14 +5225,15 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
               kind: "quota",
               label: "claude",
               sub: "100%",
+              observedLabel: "01:18",
               level: "at",
               usedPct: 100,
               host: "claude-code",
               contended: true,
               totalSeats: 18,
               lines: [
-                { line: "fleet", seats: 17, working: 2, blocked: 3 },
-                { line: "quiet", seats: 1, working: 0, blocked: 0 },
+                { line: "fleet", seats: 12, working: 1, blocked: 3 },
+                { line: "starter", seats: 1, working: 0, blocked: 0 },
               ],
             },
           ],
@@ -4982,37 +5255,121 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       const svg = stage.children[0];
       assert.ok(svg !== undefined);
       const fleetIsl = dom.findAll(svg, (n) => n.attrs["data-const-line"] === "fleet")[0];
-      assert.ok(fleetIsl !== undefined);
+      const midIsl = dom.findAll(svg, (n) => n.attrs["data-const-line"] === "mid")[0];
+      const quietIsl = dom.findAll(svg, (n) => n.attrs["data-const-line"] === "starter")[0];
+      assert.ok(fleetIsl !== undefined && midIsl !== undefined && quietIsl !== undefined);
 
-      // Urgency-sorted seat shapes (failed cross, blocked exclamation, working filled, idle hollow) + "+7"
-      const shapes = dom.findAll(fleetIsl, (n) => n.attrs["data-seat-shape"] !== undefined);
-      assert.equal(shapes.length, 10, "at most 10 seat shapes render around the core");
+      // Verify 3-tier seat-count classification and zero solid circle seat dots across all islands
       assert.equal(
-        shapes[0]?.attrs["data-seat-shape"],
-        "cross",
-        "failed seat sorts first as cross",
+        dom.findAll(fleetIsl, (n) => n.attrs["data-interior-tier"] === "3").length,
+        1,
+        "12-seat island renders Tier 3 dual concentric arc rings",
       );
       assert.equal(
-        shapes[1]?.attrs["data-seat-shape"],
+        dom.findAll(midIsl, (n) => n.attrs["data-interior-tier"] === "2").length,
+        1,
+        "5-seat island renders Tier 2 single glowing arc ring",
+      );
+      assert.equal(
+        dom.findAll(quietIsl, (n) => n.attrs["data-interior-tier"] === "1").length,
+        1,
+        "1-seat island renders Tier 1 airy star + crescent arc",
+      );
+      assert.equal(
+        dom.findAll(svg, (n) => (n.attrs["class"] ?? "").includes("c-const-group")).length,
+        0,
+        "no unspec'd linked constellation groups are rendered",
+      );
+
+      // Zero solid circle seat dots inside any celestial interior (only center depth veil circle)
+      for (const isl of [fleetIsl, midIsl, quietIsl]) {
+        const celestial = dom.findAll(isl, (n) =>
+          (n.attrs["class"] ?? "").includes("c-isl-celestial"),
+        )[0];
+        assert.ok(celestial !== undefined);
+        const strayCircles = dom.findAll(
+          celestial,
+          (n) => n.tag === "circle" && !(n.attrs["class"] ?? "").includes("c-nebula-veil"),
+        );
+        assert.equal(
+          strayCircles.length,
+          0,
+          "no solid circle seat dots inside star-island interior",
+        );
+        assert.ok(
+          dom.findAll(celestial, (n) => (n.attrs["class"] ?? "").includes("c-star-glyph")).length >=
+            1,
+          "every island renders a 4-point sparkle star emblem",
+        );
+      }
+
+      // Tier 3 (12 seats): urgency-sorted non-color shapes + starting rendered as dashed-arc (NOT solid-arc),
+      // so working solid-arc count (1) matches "1 busy" in meta text 1:1
+      const fleetArcs = dom.findAll(fleetIsl, (n) =>
+        (n.attrs["class"] ?? "").includes("c-seat-arc"),
+      );
+      assert.equal(fleetArcs.length, 12, "all 12 seats render as arc/glyph slots");
+      assert.equal(fleetArcs[0]?.attrs["data-seat-shape"], "cross", "failed seat sorts first as ×");
+      assert.equal(
+        fleetArcs[1]?.attrs["data-seat-shape"],
         "exclamation",
-        "blocked seats follow failed as exclamation marks",
-      );
-      assert.equal(shapes[2]?.attrs["data-seat-shape"], "exclamation");
-      assert.equal(
-        shapes[3]?.attrs["data-seat-shape"],
-        "filled",
-        "working seat renders as filled circle",
+        "blocked seat sorts next as !",
       );
       assert.equal(
-        shapes[4]?.attrs["data-seat-shape"],
-        "hollow",
-        "idle seats render as hollow rings",
+        fleetArcs[2]?.attrs["data-seat-shape"],
+        "exclamation",
+        "second blocked seat sorts next as !",
       );
-      const overflowEl = dom.findAll(
-        fleetIsl,
-        (n) => n.attrs["data-seat-overflow"] !== undefined,
-      )[0];
-      assert.equal(overflowEl?.textContent, "+7", "17 non-hub seats show +7 overflow");
+      assert.equal(
+        fleetArcs[3]?.attrs["data-seat-shape"],
+        "solid-arc",
+        "working seat renders as bold solid-arc with spark",
+      );
+      assert.equal(
+        fleetArcs[4]?.attrs["data-seat-shape"],
+        "dashed-arc",
+        "starting seat renders as dashed-arc (waiting), never working",
+      );
+      assert.equal(
+        fleetArcs.filter((n) => n.attrs["data-seat-shape"] === "solid-arc").length,
+        1,
+        "working arc count matches exactly 1 busy seat",
+      );
+      const fleetMetaText = dom.findAll(fleetIsl, (n) =>
+        (n.attrs["class"] ?? "").includes("c-isl-meta"),
+      )[0]?.textContent;
+      assert.ok(
+        fleetMetaText?.includes("1 busy"),
+        `fleet meta must report 1 busy matching its 1 working arc, got: ${fleetMetaText}`,
+      );
+
+      // Tier 2 & Tier 1 arc counts + distinct working solid-arc vs blocked exclamation vs idle open-arc shapes
+      const midArcs = dom.findAll(midIsl, (n) => (n.attrs["class"] ?? "").includes("c-seat-arc"));
+      assert.equal(midArcs.length, 5, "Tier 2 renders 1 slot per seat");
+      assert.equal(
+        midArcs[0]?.attrs["data-seat-shape"],
+        "exclamation",
+        "blocked seat sorts first as exclamation",
+      );
+      assert.equal(
+        midArcs[1]?.attrs["data-seat-shape"],
+        "solid-arc",
+        "working seat renders as solid-arc with spark",
+      );
+      assert.equal(
+        midArcs[2]?.attrs["data-seat-shape"],
+        "open-arc",
+        "idle seat renders as open-arc",
+      );
+      assert.equal(
+        dom.findAll(quietIsl, (n) => (n.attrs["class"] ?? "").includes("c-seat-arc")).length,
+        1,
+        "Tier 1 renders 1 side crescent arc for a 1-seat island",
+      );
+      const starterNameText = dom.findAll(quietIsl, (n) =>
+        (n.attrs["class"] ?? "").includes("c-isl-name"),
+      )[0]?.textContent;
+      assert.equal(starterNameText, "starter", "starter name must not truncate to star…");
 
       // Split failed vs blocked badge
       const badgeEl = dom.findAll(fleetIsl, (n) => n.attrs["data-isl-badge"] !== undefined)[0];
@@ -5020,7 +5377,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
 
       // Real progress arc renders when totalTasks > 0, and is omitted when totalTasks === 0
       const fleetOrbit = dom.findAll(svg, (n) => n.attrs["data-pebble-orbit"] === "fleet")[0];
-      const quietOrbit = dom.findAll(svg, (n) => n.attrs["data-pebble-orbit"] === "quiet")[0];
+      const quietOrbit = dom.findAll(svg, (n) => n.attrs["data-pebble-orbit"] === "starter")[0];
       assert.equal(fleetOrbit?.attrs["data-has-progress"], "1");
       assert.equal(fleetOrbit?.attrs["visibility"], undefined);
       assert.equal(quietOrbit?.attrs["data-has-progress"], "0");

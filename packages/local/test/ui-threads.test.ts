@@ -11,6 +11,11 @@ import { describe, it } from "node:test";
 import type { RemoteAccount } from "../src/cloud/account-link.ts";
 import type { AccountStatus } from "../src/local/admin.ts";
 import type { SeatSignals } from "../src/local/signals.ts";
+import {
+  classifyInteriorTier,
+  fourPointStarD,
+  seatVisualState,
+} from "../src/ui/page/constellation-interior.js";
 import { keyedList } from "../src/ui/page/dom.js";
 import {
   analyzeCoastlineExposure,
@@ -2628,6 +2633,41 @@ describe("batolin ui: collab archive search & urgency smart sort", () => {
       assert.equal(simNodes[idx]?.x, dropX, `${targetLine} must hold X after immediate drag`);
       assert.equal(simNodes[idx]?.y, dropY, `${targetLine} must hold Y after immediate drag`);
     }
+  });
+
+  it("classifies 3-tier seat-arc layouts purely by seat count and aligns working arcs with busy count", () => {
+    const d = fourPointStarD(10, 20, 6);
+    assert.ok(d.startsWith("M ") && d.includes(" Q ") && d.endsWith(" Z"));
+    assert.equal(seatVisualState({ state: "working" }), "working");
+    assert.equal(seatVisualState({ state: "running" }), "working");
+    assert.equal(
+      seatVisualState({ state: "starting" }),
+      "waiting",
+      "starting seats must not draw as working/busy arcs",
+    );
+    assert.equal(seatVisualState({ state: "blocked" }), "blocked");
+    assert.equal(seatVisualState({ state: "offline" }), "waiting");
+    assert.equal(seatVisualState({ state: "failed" }), "failed");
+    assert.equal(seatVisualState({ state: "start_failed" }), "failed");
+    assert.equal(seatVisualState({ state: "idle" }), "idle");
+
+    const t1 = classifyInteriorTier([{ seat: "a", state: "idle" }]);
+    assert.equal(t1.tier, 1);
+    const t2 = classifyInteriorTier([
+      { seat: "a", state: "idle" },
+      { seat: "b", state: "working" },
+      { seat: "c", state: "blocked" },
+    ]);
+    assert.equal(t2.tier, 2);
+    assert.equal(t2.seats[0]?.["seat"], "c", "blocked seat sorts ahead of working/idle");
+    const t3 = classifyInteriorTier(
+      Array.from({ length: 9 }, (_, i) => ({
+        seat: `s-${i}`,
+        state: i === 8 ? "failed" : i === 7 ? "starting" : i === 6 ? "working" : "idle",
+      })),
+    );
+    assert.equal(t3.tier, 3);
+    assert.equal(t3.seats[0]?.["seat"], "s-8", "failed seat sorts first on 8+ seat dual ring");
   });
 
   it("reads real local-process SeatSignals and AccountStatus without fabricating percentages, account paths, or P1 tags (#646)", () => {

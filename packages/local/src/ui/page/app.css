@@ -3812,12 +3812,25 @@ body.has-depth-layer main {
 .c-isl-content {
   pointer-events: auto;
 }
-.c-isl-inner-orbit {
-  fill: none;
-  stroke-opacity: 0.34;
-  stroke-width: 1;
-  stroke-dasharray: 2.2 3.6;
+/* Star-Island Interior: glowing seat arcs + non-color geometric state shapes */
+.c-isl-celestial {
   pointer-events: none;
+}
+.c-nebula-veil,
+.c-star-glyph,
+.c-seat-arc {
+  pointer-events: none;
+}
+.c-isl-actions {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.18s var(--ease);
+}
+.c-island:hover .c-isl-actions,
+.c-island.is-hi .c-isl-actions,
+.c-island:focus-within .c-isl-actions {
+  opacity: 1;
+  pointer-events: auto;
 }
 /* Adaptive outer star-orbit + enclosed inner-orbit relay */
 .c-isl-outer-orbit {
@@ -3873,7 +3886,8 @@ body.has-depth-layer main {
   font-size: 10.5px;
 }
 .c-isl-meta {
-  font: 600 9.5px var(--mono);
+  font: 600 8.8px var(--sans);
+  font-variant-numeric: tabular-nums;
   fill: #3c4657;
 }
 .c-seat-overflow {
@@ -3894,8 +3908,8 @@ body.has-depth-layer main {
   cursor: pointer;
 }
 .c-isl-quick rect {
-  fill: rgba(255, 255, 255, 0.76);
-  stroke: rgba(27, 34, 48, 0.08);
+  fill: rgba(255, 255, 255, 0.92);
+  stroke: rgba(27, 34, 48, 0.1);
   stroke-width: 0.8;
   transition:
     fill 0.15s var(--ease),
@@ -4624,7 +4638,7 @@ body.has-depth-layer main {
   fill: var(--ink);
 }
 .c-res-sub {
-  font: 600 9.5px var(--mono);
+  font: 600 9px var(--mono);
   fill: var(--ink-3);
 }
 .c-res.is-near .c-res-sub {
@@ -6151,6 +6165,16 @@ body.has-depth-layer main {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+.drawer-pane[data-stale] > *,
+#drawer-seat-state[data-stale] {
+  filter: grayscale(1);
+  opacity: 0.55;
+}
+.drawer-pane[data-stale]::before {
+  content: attr(data-stale);
+  color: var(--ink-3);
+  font-size: 12px;
 }
 .tx-notice.is-warn {
   padding: 10px 12px;

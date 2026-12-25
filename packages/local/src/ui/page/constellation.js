@@ -1,7 +1,8 @@
 // Bounded Soft-Body Power-Voronoi Pebble Islands renderer & 60fps spring-damped physics engine.
 // Pure DOM & SVG node construction — zero string-to-HTML, zero blur filters, 100% CSP compliant.
 
-import { octagonPoints, svgEl, te } from "./canvas-shared.js";
+import { svgEl, te } from "./canvas-shared.js";
+import { fourPointStarD, renderStarIslandInterior } from "./constellation-interior.js";
 import {
   analyzeCoastlineExposure,
   arcPathD,
@@ -38,183 +39,9 @@ export {
   stepSoftCosmosPhysics,
 };
 
-const MAX_SHOWN_SEATS = 10;
-
 /** @param {string | undefined} c */
 function hueOf(c) {
   return MORANDI_HUES[/** @type {keyof typeof MORANDI_HUES} */ (c ?? "sky")] ?? MORANDI_HUES.sky;
-}
-
-/**
- * Urgency sort rank for seat status indicators so abnormal/active seats are never dropped when
- * a line exceeds `MAX_SHOWN_SEATS`.
- * @param {Record<string, unknown>} s
- */
-function seatUrgencyRank(s) {
-  const st = stateClass(s["state"]);
-  if (st === "failed" || st === "start_failed") return 0;
-  if (st === "blocked") return 1;
-  if (st === "working" || st === "starting") return 2;
-  return 3;
-}
-
-/**
- * Appends a distinct geometric shape per seat state so states are never encoded by color alone:
- * - `failed` / `start_failed`: cross (`×`) in red
- * - `blocked`: exclamation mark (`!`) in amber
- * - `working` / `starting`: filled circle in blue
- * - `idle` / other: hollow ring in green / slate
- * @param {Document} doc
- * @param {SVGElement} parent
- * @param {number} ox
- * @param {number} oy
- * @param {string} st
- */
-function appendSeatStatusShape(doc, parent, ox, oy, st) {
-  const xStr = ox.toFixed(1);
-  const yStr = oy.toFixed(1);
-  if (st === "failed" || st === "start_failed") {
-    const g = svgEl(doc, "g", {
-      "data-seat-state": st,
-      "data-seat-shape": "cross",
-    });
-    const d = `M ${(ox - 3.1).toFixed(1)} ${(oy - 3.1).toFixed(1)} L ${(ox + 3.1).toFixed(1)} ${(oy + 3.1).toFixed(1)} M ${(ox + 3.1).toFixed(1)} ${(oy - 3.1).toFixed(1)} L ${(ox - 3.1).toFixed(1)} ${(oy + 3.1).toFixed(1)}`;
-    g.append(
-      svgEl(doc, "path", {
-        d,
-        fill: "none",
-        stroke: "#fbfaf7",
-        "stroke-width": 3.4,
-        "stroke-linecap": "round",
-      }),
-      svgEl(doc, "path", {
-        d,
-        fill: "none",
-        stroke: "#dc2626",
-        "stroke-width": 1.9,
-        "stroke-linecap": "round",
-      }),
-    );
-    parent.append(g);
-    return;
-  }
-  if (st === "blocked") {
-    const g = svgEl(doc, "g", {
-      "data-seat-state": "blocked",
-      "data-seat-shape": "exclamation",
-    });
-    const barD = `M ${xStr} ${(oy - 4.1).toFixed(1)} L ${xStr} ${(oy + 0.6).toFixed(1)}`;
-    g.append(
-      svgEl(doc, "path", {
-        d: barD,
-        fill: "none",
-        stroke: "#fbfaf7",
-        "stroke-width": 3.5,
-        "stroke-linecap": "round",
-      }),
-      svgEl(doc, "circle", { cx: xStr, cy: (oy + 3.3).toFixed(1), r: 2.1, fill: "#fbfaf7" }),
-      svgEl(doc, "path", {
-        d: barD,
-        fill: "none",
-        stroke: "#b45309",
-        "stroke-width": 2,
-        "stroke-linecap": "round",
-      }),
-      svgEl(doc, "circle", { cx: xStr, cy: (oy + 3.3).toFixed(1), r: 1.25, fill: "#b45309" }),
-    );
-    parent.append(g);
-    return;
-  }
-  if (st === "working" || st === "starting") {
-    parent.append(
-      svgEl(doc, "circle", {
-        cx: xStr,
-        cy: yStr,
-        r: 3.4,
-        fill: "#0284c7",
-        stroke: "#fbfaf7",
-        "stroke-width": 0.9,
-        "data-seat-state": st,
-        "data-seat-shape": "filled",
-      }),
-    );
-    return;
-  }
-  parent.append(
-    svgEl(doc, "circle", {
-      cx: xStr,
-      cy: yStr,
-      r: 3.1,
-      fill: "none",
-      stroke: st === "idle" ? "#059669" : "#64748b",
-      "stroke-width": 1.6,
-      "data-seat-state": st,
-      "data-seat-shape": "hollow",
-    }),
-  );
-}
-
-/**
- * Computes strictly disjoint vertical interior bands for a pebble of radius `R` so seat dots,
- * line name, meta summary, attention badge, and quick action buttons never collide.
- * @param {number} R
- * @param {boolean} hasBadge
- */
-function computePebbleBands(R, hasBadge) {
-  if (R <= 62) {
-    if (hasBadge) {
-      return {
-        isSmall: true,
-        coreY: -27,
-        coreR: 10,
-        nameY: 1,
-        metaY: 13,
-        badgeY: 17,
-        badgeH: 14,
-        btnY: 35,
-        btnH: 15,
-        labelFontPx: 10.5,
-      };
-    }
-    return {
-      isSmall: true,
-      coreY: -21,
-      coreR: 12,
-      nameY: 8,
-      metaY: 20,
-      badgeY: 0,
-      badgeH: 0,
-      btnY: 27,
-      btnH: 16,
-      labelFontPx: 10.5,
-    };
-  }
-  if (R <= 84) {
-    return {
-      isSmall: false,
-      coreY: -Math.round(R * 0.43),
-      coreR: Math.max(15, Math.round(R * 0.23)),
-      nameY: 7,
-      metaY: 21,
-      badgeY: 26,
-      badgeH: 15,
-      btnY: hasBadge ? 46 : 31,
-      btnH: 16,
-      labelFontPx: 12,
-    };
-  }
-  return {
-    isSmall: false,
-    coreY: -Math.round(R * 0.44),
-    coreR: Math.min(23, Math.round(R * 0.22)),
-    nameY: 4,
-    metaY: 18,
-    badgeY: 24,
-    badgeH: 15,
-    btnY: hasBadge ? 45 : 30,
-    btnH: 16,
-    labelFontPx: 12,
-  };
 }
 
 /**
@@ -227,27 +54,36 @@ function computePebbleBands(R, hasBadge) {
  * @param {number} maxWidthPx
  */
 function applyFittedSvgText(textEl, raw, r, fontPx, maxWidthPx) {
-  let fitted = visible(fitPebbleLabel(raw, r, fontPx, maxWidthPx));
-  textEl.textContent = fitted;
+  const full = visible(raw);
   const measure = /** @type {{ getComputedTextLength?: () => number }} */ (
     /** @type {unknown} */ (textEl)
   ).getComputedTextLength;
   if (typeof measure === "function") {
     try {
-      let curLen = measure.call(textEl);
-      if (curLen > maxWidthPx && raw.length > 2) {
-        let cut = Math.min(raw.length - 1, Math.max(2, fitted.length - 1));
-        while (cut >= 2 && curLen > maxWidthPx) {
-          fitted = `${visible(raw.slice(0, cut).trimEnd())}…`;
-          textEl.textContent = fitted;
-          curLen = measure.call(textEl);
-          cut -= 1;
+      textEl.textContent = full;
+      if (measure.call(textEl) <= maxWidthPx) return;
+      if (raw.length <= 2) return;
+      let lo = 2;
+      let hi = raw.length - 1;
+      let best = `${visible(raw.slice(0, 2).trimEnd())}…`;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        const cand = `${visible(raw.slice(0, mid).trimEnd())}…`;
+        textEl.textContent = cand;
+        if (measure.call(textEl) <= maxWidthPx) {
+          best = cand;
+          lo = mid + 1;
+        } else {
+          hi = mid - 1;
         }
       }
+      textEl.textContent = best;
+      return;
     } catch {
       // Unattached or synthetic SVG nodes may throw on getComputedTextLength.
     }
   }
+  textEl.textContent = visible(fitPebbleLabel(raw, r, fontPx, maxWidthPx));
 }
 
 /**
@@ -459,7 +295,8 @@ function destroyCosmosRuntime(rt) {
  *   islands: {
  *     line: string, displayName?: string, color?: string,
  *     mode: "star" | "mesh", team: boolean, hubName: string | null,
- *     seats: Record<string, unknown>[], blockedCount: number, workingCount: number, waitCount: number,
+ *     seats: Record<string, unknown>[],
+ *     blockedCount: number, workingCount: number, waitCount: number,
  *     doneTasks: number, totalTasks: number,
  *   }[],
  *   resources: { devices: import("./threads.js").SharedResourceNode[], quotas: import("./threads.js").SharedResourceNode[] },
@@ -854,23 +691,23 @@ export function renderConstellationCosmos(ctx) {
       nd.contentGroup.setAttribute("transform", contentTx);
 
       if (!nd.isGhost) {
-        // Fit line label and meta strictly inside the live polygon chord at each baseline
+        // Fit line label and meta strictly inside the live polygon chord at each text band's midpoint
         if (nd.nameTxt !== null) {
-          const chord = polygonChordAtY(poly, contentCy + nd.nameY);
+          const chord = polygonChordAtY(poly, contentCy + nd.nameY - nd.labelFontPx * 0.32);
           const safeHalf =
             chord !== null
-              ? Math.min(contentCx - chord.left, chord.right - contentCx) - 10
-              : nd.r * 0.72;
-          const maxW = Math.max(38, safeHalf * 2);
+              ? Math.min(contentCx - chord.left, chord.right - contentCx) - 6
+              : nd.r * 0.78;
+          const maxW = Math.max(40, safeHalf * 2);
           applyFittedSvgText(nd.nameTxt, nd.fullLabel, nd.r, nd.labelFontPx, maxW);
         }
         if (nd.metaTxt !== null) {
-          const chord = polygonChordAtY(poly, contentCy + nd.metaY);
+          const chord = polygonChordAtY(poly, contentCy + nd.metaY - 3);
           const safeHalf =
             chord !== null
-              ? Math.min(contentCx - chord.left, chord.right - contentCx) - 8
-              : nd.r * 0.74;
-          const maxW = Math.max(38, safeHalf * 2);
+              ? Math.min(contentCx - chord.left, chord.right - contentCx) - 5
+              : nd.r * 0.8;
+          const maxW = Math.max(40, safeHalf * 2);
           applyFittedSvgText(nd.metaTxt, nd.fullMeta, nd.r, 8.8, maxW);
         }
 
@@ -909,8 +746,9 @@ export function renderConstellationCosmos(ctx) {
             const inStart = -Math.PI * 0.85;
             const inEnd = inStart + inSpan;
             nd.innerHi.setAttribute("d", arcPathD(0, nd.coreY, nd.coreR, inStart, inEnd));
-            nd.innerSat.setAttribute("cx", (Math.cos(inEnd) * nd.coreR).toFixed(1));
-            nd.innerSat.setAttribute("cy", (nd.coreY + Math.sin(inEnd) * nd.coreR).toFixed(1));
+            const sx = Math.cos(inEnd) * nd.coreR;
+            const sy = nd.coreY + Math.sin(inEnd) * nd.coreR;
+            nd.innerSat.setAttribute("d", fourPointStarD(sx, sy, 4.2));
           }
         }
       }
@@ -1052,6 +890,8 @@ export function renderConstellationCosmos(ctx) {
 
   // 3. Lower Shared Physical Machines & Quota Pools Spine (freely draggable cards with live tethers)
   const resLayer = svgEl(doc, "g", { class: "c-layer-resources" });
+  /** @type {{ nm: SVGElement, fullName: string, sub: SVGElement, fullSub: string, maxW: number }[]} */
+  const resTextJobs = [];
   if (lay.devices.length > 0) {
     const d0 = /** @type {import("./graph.js").CosmosResource} */ (lay.devices[0]);
     const dLast = /** @type {import("./graph.js").CosmosResource} */ (
@@ -1116,11 +956,13 @@ export function renderConstellationCosmos(ctx) {
     const lineUnit = res.lines.length === 1 ? "line" : "lines";
     const sub = svgEl(doc, "text", { x: res.x + 27, y: res.y + 35, class: "c-res-sub" });
     const quotaSub = res.observedLabel ? `${res.sub} · ${res.observedLabel}` : res.sub;
-    sub.textContent =
+    const fullSub =
       res.kind === "device"
         ? `${res.lines.length} ${lineUnit} · ${res.sub}`
         : `${quotaSub} · ${res.lines.length} ${lineUnit}`;
+    sub.textContent = visible(fullSub);
     rg.append(sub);
+    resTextJobs.push({ nm, fullName: res.label, sub, fullSub, maxW: Math.max(72, res.w - 37) });
 
     if (res.kind === "quota" && typeof res.usedPct === "number") {
       const bx = res.x + 10;
@@ -1465,196 +1307,38 @@ export function renderConstellationCosmos(ctx) {
     const hitPath = svgEl(doc, "path", { class: "c-pebble-hit" });
     ig.append(hitPath);
 
-    // 4c. Disjoint 5-band Island Interior Group (Core -> Name -> Meta -> Badge -> Jump/Edit)
+    // 4c. Island Interior (glowing seat arcs + non-color geometric state cues)
     const contentGroup = svgEl(doc, "g", { class: "c-isl-content" });
-    const R = isl.r;
-    const bands = computePebbleBands(R, hasBadge);
-    const { coreY, coreR, isSmall, nameY, metaY, badgeY, badgeH, btnY, btnH, labelFontPx } = bands;
-
-    contentGroup.append(
-      svgEl(doc, "circle", {
-        cx: 0,
-        cy: coreY,
-        r: coreR,
-        stroke: hue.orbit,
-        class: "c-isl-inner-orbit",
-      }),
-    );
-
-    const innerRelay = svgEl(doc, "g", { class: "c-isl-inner-relay" });
-    const innerHi = svgEl(doc, "path", {
-      fill: "none",
-      stroke: orbitColor,
-      "stroke-width": 2.2,
-      "stroke-linecap": "round",
-      class: "c-inner-orbit-hi",
-    });
-    const innerSat = svgEl(doc, "circle", {
-      r: 3.3,
-      fill: orbitColor,
-      stroke: hue.fillA,
-      "stroke-width": 1.1,
-      class: "c-inner-orbit-sat",
-    });
-    innerRelay.append(innerHi, innerSat);
-    contentGroup.append(innerRelay);
-
-    // Band 1: Urgency-sorted orbiting seat status shapes + "+N" overflow label
-    const nonHub = isl.seats.filter((s) => String(s["seat"]) !== isl.hubName);
-    const sortedNonHub = [...nonHub].sort(
-      (a, b) =>
-        seatUrgencyRank(a) - seatUrgencyRank(b) ||
-        String(a["seat"] ?? "").localeCompare(String(b["seat"] ?? "")),
-    );
-    if (sortedNonHub.length > 0) {
-      const shown = sortedNonHub.slice(0, MAX_SHOWN_SEATS);
-      const dotsGroup = svgEl(doc, "g", { class: "c-isl-dots" });
-      shown.forEach((s, i) => {
-        const a = -Math.PI / 2 + (i / Math.max(1, shown.length)) * Math.PI * 2;
-        const ox = Math.cos(a) * coreR;
-        const oy = coreY + Math.sin(a) * coreR;
-        appendSeatStatusShape(doc, dotsGroup, ox, oy, stateClass(s["state"]));
-      });
-      contentGroup.append(dotsGroup);
-
-      const overflow = sortedNonHub.length - shown.length;
-      if (overflow > 0) {
-        const ovTxt = svgEl(doc, "text", {
-          x: coreR + 8,
-          y: coreY + 3,
-          "text-anchor": "start",
-          class: "c-seat-overflow",
-          "data-seat-overflow": String(overflow),
-        });
-        ovTxt.textContent = `+${overflow}`;
-        contentGroup.append(ovTxt);
-      }
-    }
-
-    // Center hub emblem (dark-ink octagon + amber core for star; monochrome star for mesh)
-    if (isl.mode === "star") {
-      const hubSz = isSmall ? 13 : 16;
-      const halfHub = hubSz / 2;
-      contentGroup.append(
-        svgEl(doc, "polygon", {
-          points: octagonPoints(-halfHub, coreY - halfHub, hubSz, hubSz, isSmall ? 3.6 : 4.5),
-          fill: "#1e2430",
-        }),
-      );
-      contentGroup.append(
-        svgEl(doc, "circle", { cx: 0, cy: coreY, r: isSmall ? 2.5 : 3, fill: "#f5b82e" }),
-      );
-    } else {
-      const s = isSmall ? 5.5 : 6.8;
-      const inner = s * 0.3;
-      contentGroup.append(
-        svgEl(doc, "polygon", {
-          points: `0,${coreY - s} ${inner},${coreY - inner} ${s},${coreY} ${inner},${coreY + inner} 0,${coreY + s} ${-inner},${coreY + inner} ${-s},${coreY} ${-inner},${coreY - inner}`,
-          fill: hue.hubAccent,
-          opacity: isl.seats.length === 0 ? "0.55" : "0.88",
-        }),
-      );
-    }
-
-    // Band 2: Line Title (re-fitted dynamically to actual polygon chord width in syncGeometryFrame)
     const displayLabel = isl.displayName && isl.displayName !== "" ? isl.displayName : isl.line;
-    const nameTxt = svgEl(doc, "text", {
-      x: 0,
-      y: nameY,
-      "text-anchor": "middle",
-      class: `c-isl-name${isSmall ? " is-sm" : ""}`,
+    const {
+      coreY,
+      coreR,
+      nameY,
+      metaY,
+      labelFontPx,
+      fullLabel,
+      fullMeta,
+      nameTxt,
+      metaTxt,
+      innerRelay,
+      innerHi,
+      innerSat,
+    } = renderStarIslandInterior({
+      doc,
+      defs,
+      contentGroup,
+      isl,
+      hue,
+      orbitColor,
+      hasFail,
+      hasBadge,
+      failedCount,
+      blockedOnlyCount,
+      canEditProj: typeof ctx.onEditProject === "function",
+      onQuickDispatchLine: ctx.onQuickDispatchLine,
+      onEditProject: ctx.onEditProject,
+      hideTip,
     });
-    nameTxt.textContent = visible(fitPebbleLabel(displayLabel, R, labelFontPx));
-    contentGroup.append(nameTxt);
-
-    // Band 3: Seat Summary Meta
-    const seatUnit = isl.seats.length === 1 ? "seat" : "seats";
-    const metaBits = [`${isl.seats.length} ${seatUnit}`];
-    if (isl.workingCount > 0) metaBits.push(`${isl.workingCount} busy`);
-    if (isl.waitCount > 0) metaBits.push(`${isl.waitCount} wait`);
-    const fullMeta = metaBits.join(" · ");
-    const metaTxt = svgEl(doc, "text", {
-      x: 0,
-      y: metaY,
-      "text-anchor": "middle",
-      class: "c-isl-meta",
-    });
-    metaTxt.textContent = fullMeta;
-    contentGroup.append(metaTxt);
-
-    // Band 4: Split Attention Badge ("1 failed · 2 blocked" / "1 failed" / "2 blocked") in its own band
-    if (hasBadge) {
-      const badgeParts = [];
-      if (failedCount > 0) badgeParts.push(`${failedCount} failed`);
-      if (blockedOnlyCount > 0) badgeParts.push(`${blockedOnlyCount} blocked`);
-      const badgeText = badgeParts.join(" · ");
-      const badgeW = Math.min(
-        Math.round(R * 1.66),
-        Math.max(46, Math.ceil(badgeText.length * 5.2 + 12)),
-      );
-      const bg = svgEl(doc, "g", {
-        class: `c-isl-badge${hasFail ? " is-bad" : ""}`,
-        "data-isl-badge": badgeText,
-      });
-      bg.append(
-        svgEl(doc, "rect", {
-          x: Math.round(-badgeW / 2),
-          y: badgeY,
-          width: badgeW,
-          height: badgeH,
-          rx: badgeH / 2,
-        }),
-      );
-      const bt = svgEl(doc, "text", {
-        x: 0,
-        y: badgeY + badgeH - 4,
-        "text-anchor": "middle",
-      });
-      bt.textContent = badgeText;
-      bg.append(bt);
-      contentGroup.append(bg);
-    }
-
-    // Band 5: Quick Action ("Jump" + optional Edit)
-    const canEditProj = typeof ctx.onEditProject === "function";
-    const qx = canEditProj ? -32 : -21;
-    const qBtn = svgEl(doc, "g", { class: "c-isl-quick cc-quick-btn" });
-    qBtn.append(svgEl(doc, "rect", { x: qx, y: btnY, width: 42, height: btnH, rx: btnH / 2 }));
-    const qt = svgEl(doc, "text", {
-      x: qx + 21,
-      y: btnY + btnH - 4.8,
-      "text-anchor": "middle",
-    });
-    qt.textContent = "Jump";
-    qBtn.append(qt);
-    qBtn.addEventListener("pointerdown", (e) => {
-      e.stopPropagation();
-      e.preventDefault();
-    });
-    qBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      hideTip();
-      ctx.onQuickDispatchLine(isl.line, qBtn);
-    });
-    contentGroup.append(qBtn);
-
-    if (canEditProj) {
-      const eBtn = svgEl(doc, "g", { class: "c-isl-quick c-isl-edit" });
-      eBtn.append(
-        svgEl(doc, "rect", { x: qx + 46, y: btnY, width: 20, height: btnH, rx: btnH / 2 }),
-      );
-      appendSvgIcon(doc, eBtn, "edit", qx + 51, btnY + 2.8, 10.5, "c-isl-edit-ic");
-      eBtn.addEventListener("pointerdown", (e) => {
-        e.stopPropagation();
-        e.preventDefault();
-      });
-      eBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        hideTip();
-        ctx.onEditProject?.(isl.line);
-      });
-      contentGroup.append(eBtn);
-    }
 
     ig.append(contentGroup);
     islandsLayer.append(ig);
@@ -1679,7 +1363,7 @@ export function renderConstellationCosmos(ctx) {
       failedCount,
       blockedOnlyCount,
       workingCount: isl.workingCount,
-      fullLabel: displayLabel,
+      fullLabel,
       fullMeta,
       labelFontPx,
       nameY,
@@ -1867,6 +1551,7 @@ export function renderConstellationCosmos(ctx) {
     });
 
     const islTipTitle = `${displayLabel}${displayLabel !== isl.line ? ` (${isl.line})` : ""} · ${isl.mode}${isl.team ? " · team" : ""}`;
+    const seatUnit = isl.seats.length === 1 ? "seat" : "seats";
     const tipStatusBits = [`${isl.seats.length} ${seatUnit}`, `${isl.workingCount} working`];
     if (failedCount > 0) tipStatusBits.push(`${failedCount} failed`);
     if (blockedOnlyCount > 0) tipStatusBits.push(`${blockedOnlyCount} blocked`);
@@ -2031,6 +1716,10 @@ export function renderConstellationCosmos(ctx) {
 
   COSMOS_RUNTIMES.set(stageEl, runtime);
   stageEl.replaceChildren(svg);
+  for (const job of resTextJobs) {
+    applyFittedSvgText(job.nm, job.fullName, 0, 10.5, job.maxW);
+    applyFittedSvgText(job.sub, job.fullSub, 0, 9, job.maxW);
+  }
   syncGeometryFrame();
   applySpotlight();
 
