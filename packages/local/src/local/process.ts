@@ -13,26 +13,25 @@ import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { SUPPORTED_VERSIONS } from "@fluxvita/batolin-protocol/limits.ts";
 import { NO_PARTIES, partyOf, type SeatDirectory } from "@fluxvita/batolin-protocol/rules.ts";
 import { LOCAL_PERSON } from "@fluxvita/batolin-protocol/subjects.ts";
-import { AccountLink } from "../cloud/account-link.ts";
-import { CloudLink, type CloudLinkOptions } from "../cloud/cloud-link.ts";
-import { Confirmable } from "../cloud/confirmable.ts";
-import { DeclaredSeats } from "../cloud/declared.ts";
-import { DeclaredHolds } from "../cloud/declared-holds.ts";
+import type { AccountLink } from "../cloud/account-link.ts";
+import type { CloudLink, CloudLinkOptions } from "../cloud/cloud-link.ts";
+import type { Confirmable } from "../cloud/confirmable.ts";
+import type { DeclaredSeats } from "../cloud/declared.ts";
+import type { DeclaredHolds } from "../cloud/declared-holds.ts";
 import { upstreamIn } from "../cloud/deployment.ts";
-import { ExistingSeats } from "../cloud/existing.ts";
-import { CloudInbox } from "../cloud/inbox.ts";
-import { LanInbox } from "../cloud/lan-inbox.ts";
-import { LeavingLines } from "../cloud/leaving.ts";
+import type { ExistingSeats } from "../cloud/existing.ts";
+import type { CloudInbox } from "../cloud/inbox.ts";
+import type { LanInbox } from "../cloud/lan-inbox.ts";
+import type { LeavingLines } from "../cloud/leaving.ts";
 import { CloudNames } from "../cloud/names.ts";
-import { helloNotices, type LineRemovedNotice, makeNoticeKeeper } from "../cloud/notices.ts";
-import { CloudOutbox } from "../cloud/outbox.ts";
+import { helloNotices } from "../cloud/notices.ts";
+import type { CloudOutbox } from "../cloud/outbox.ts";
 import { partiesFor, partyOfUser, shared } from "../cloud/parties.ts";
 import { theRegistration } from "../cloud/registrations.ts";
 import { RemoteFollows } from "../cloud/remote-follow.ts";
-import { RemoteSeatNotices, remoteCurrent, remoteSeatNames } from "../cloud/remote-notices.ts";
-import { RemoteSeats, StatusReporter } from "../cloud/status-link.ts";
-import { adoptLocalSubscriptions, CloudSubs, keepSubscriptions } from "../cloud/subscriptions.ts";
-import { CloudSync } from "../cloud/sync.ts";
+import { type RemoteSeatNotices, remoteCurrent, remoteSeatNames } from "../cloud/remote-notices.ts";
+import { RemoteSeats, type StatusReporter } from "../cloud/status-link.ts";
+import { type CloudSubs, keepSubscriptions } from "../cloud/subscriptions.ts";
 import { BUILTIN_SESSION_VARIABLES, clearSessionOnly, SESSION_VARIABLES } from "../env.ts";
 import { checkOwnSocket } from "../files.ts";
 import {
@@ -48,11 +47,10 @@ import {
 import { CLI_ENTRY, writeHookEntry } from "../hook-entry.ts";
 import { type AddressCheck, movedAddressProblem } from "../hub/lan/moved.ts";
 import { startHubAlong } from "../hub/lan/start-along.ts";
-import { type AdapterPort, Launcher, NO_ADAPTERS, parseRunSpec } from "../launcher/driver.ts";
+import { type AdapterPort, Launcher, NO_ADAPTERS } from "../launcher/driver.ts";
 import { LocalLog } from "../log.ts";
 import { CONFIG_DEFAULTS, type Config, checkAgainstAdapter } from "../protocol/config.ts";
 import { perBatch } from "../protocol/hello.ts";
-import { readRulesFile } from "../rules-text.ts";
 import { VERSION } from "../version.ts";
 import { AccountRefs } from "./account-refs.ts";
 import { accountHandlers, configEditor, type SeatNow } from "./accounts.ts";
@@ -97,7 +95,8 @@ import { EndingLines } from "./ending-lines.ts";
 import { FinishWaits } from "./finish.ts";
 import { currentHosts, goneHost, HOSTS_FILE, readHosts, searchAgain } from "./host-exe.ts";
 import { type HostSessions, NO_HOST_SESSIONS } from "./host-sessions.ts";
-import { hubAcceptHandlers, keepSettled, ownMoved } from "./hub-accept.ts";
+import { hubAcceptHandlers, keepSettled } from "./hub-accept.ts";
+import { hubParts, type LineRemovedSink } from "./hub-parts.ts";
 import { hubStanding, leftHub } from "./hub-standing.ts";
 import { REFUSED_MAX } from "./joined-sessions.ts";
 import { sweepLaunchSettings } from "./launch-settings-files.ts";
@@ -108,7 +107,6 @@ import { LineGone } from "./line-gone.ts";
 import { HAND_OVER_MS, LineRemoval, removalPreflight, undeclareLine } from "./line-removal.ts";
 import { type LineRemoveOptions, lineRemoveHandlers } from "./line-remove-requests.ts";
 import { lineRequestHandlers } from "./line-requests.ts";
-import { LineSender } from "./line-send.ts";
 import { ChangeSignal, LocalFollow } from "./local-follow.ts";
 import { acquireLock, releaseLock, socketAlive, tryUnlink } from "./lock.ts";
 import {
@@ -2341,11 +2339,6 @@ export interface Registry {
   inbox: CloudInbox;
 }
 
-/** What rules.pull needs of the cloud's sync (CloudSync). */
-export interface LineRemovedSink {
-  take: (n: LineRemovedNotice) => { own: boolean };
-}
-
 export interface CloudSyncPort {
   pull(line: string): Promise<void>;
   /** Leaves `line` here and tells the hub if it is there (0035); absent in some tests. */
@@ -2594,10 +2587,6 @@ export function openLauncher(
   });
 }
 
-/** A refused sync.ready: connecting again after this at the least, doubling, up to the most. */
-const READY_RETRY_FIRST_MS = 5_000;
-const READY_RETRY_MAX_MS = 30 * 60_000;
-
 /**
  * What the local process is built from over its data directory: the file stores, what the
  * callers take from them, and the launcher, which plans again whenever config.json or a rules
@@ -2700,354 +2689,46 @@ export function localParts(
     },
     log,
   });
-  // The cache of the cloud's lines (5.0, 5.10): kept from each connection's hello and events;
-  // after the pulls at each hello, the declared seats are registered and unregistered (step
-  // 3), then the subscription changes queued while offline are sent (step 4).
-  let declaredSeats: DeclaredSeats | null = null;
-  let existingSeats: ExistingSeats | null = null;
-  let cloudSubs: CloudSubs | null = null;
-  /** sync.ready refused this many times in a row. */
-  let readyRefusals = 0;
-  const step = (what: string, fn: () => void) => {
-    try {
-      fn();
-    } catch (err) {
-      log(`cloud: ${what}: ${String(err)}`);
-    }
-  };
-  const stepAsync = async (what: string, fn: () => Promise<void> | undefined) => {
-    try {
-      await fn();
-    } catch (err) {
-      log(`cloud: ${what}: ${String(err)}`);
-    }
-  };
-  // The lines this device is leaving without the hub (0035): left here, told when it can be.
-  // Bound to this device (cloud.json's id), known once the link below is made.
-  let deviceId: () => string | null = () => null;
-  // The connection is one registration's: its files and the lines left are in its directory (0043).
-  const { dir } = theRegistration(paths.home);
-  const leaving = new LeavingLines(dir, log, () => deviceId());
-  const sync = new CloudSync({
-    lines: store.cloudLines,
-    leaving,
-    log,
-    // The rules file there, for the draft's base on a line newly taken part in (5.0).
-    draftText: (line) => {
-      // Its size looked at first (rules-text.ts); one that cannot be read (too large, not the
-      // owner's regular file) is no draft to compare.
-      try {
-        return readRulesFile(join(paths.home, LINES_DIR, line, "rules.json"));
-      } catch {
-        return null;
-      }
-    },
-    // A new hello: seats that failed are tried again.
-    afterPull: async () => {
-      // Lines joined before a crash between joining and adopting, or by an older version,
-      // still have subscriptions here: adopted now (adopting again finds none).
-      step("adopting subscriptions", () =>
-        adoptLocalSubscriptions(store, store.cloudLines.joined()),
-      );
-      cloudSubs?.bringWaiting();
-      // Step 3, then step 4: a failure of one does not hold up the next (5.10).
-      // The wildcard seats' prefixes first (5.10 name.hold), then the names.
-      await stepAsync("step 3, the prefixes", () => declaredHolds.reconcile());
-      await stepAsync("step 3", () => declaredSeats?.afterHello());
-      await stepAsync("step 3, the seats here before", () => existingSeats?.afterHello());
-      await stepAsync("step 4", () => cloudSubs?.flush());
-    },
-    // Step 5 (5.10 sync.ready): the relay starts sending down; the ready hooks follow.
-    ready: async (port) => {
-      const reply = await port.request("sync.ready", {});
-      if (reply["ok"] === true) {
-        readyRefusals = 0;
-        return true;
-      }
-      // Taken as the connection failing: made again, so the steps start over; later each time
-      // in a row (a cloud that never takes it is not looped on).
-      const afterMs = Math.min(READY_RETRY_FIRST_MS * 2 ** readyRefusals, READY_RETRY_MAX_MS);
-      readyRefusals++;
-      log(
-        `cloud: sync.ready refused (${JSON.stringify(reply["error"] ?? null)}); connecting again`,
-      );
-      cloud.reconnectLater("sync.ready refused", afterMs);
-      return false;
-    },
-    afterJoin: async () => {
-      await stepAsync("step 3's prefixes for lines joined", () => declaredHolds.reconcile());
-      await stepAsync("step 3 for lines joined", () => declaredSeats?.reconcile());
-      await stepAsync("step 3 for the seats there", () => existingSeats?.reconcile());
-      await stepAsync("step 4 for lines joined", () => cloudSubs?.flush());
-    },
-    // 5.0 "第一次参加一条 line": the line's own subscriptions here become requests to the
-    // control plane (queued, sent at step 4); the local table keeps none for it.
-    joined: (lines) => {
-      adoptLocalSubscriptions(store, lines);
-      cloudSubs?.bring(lines);
-    },
-  });
-  // The cloud's notices to this user's devices (5.10): kept once, acknowledged, recorded in the
-  // run log (notice), shown to the operator (helloExtra). On the cloud link made just below.
-  // What a line.removed notice does here is the local process's (EndingLines, set there).
   const lineRemovedSink: LineRemovedSink = {
     take: () => {
       throw new Error("the local process is not ready");
     },
   };
-  const notices = makeNoticeKeeper(
+  // What local.follow follows changed, from the parts made here (4.14).
+  const localChanges = new ChangeSignal();
+  // One registration at most today; a second has parts of its own (0043).
+  const hub = hubParts({
+    dir: theRegistration(paths.home).dir,
+    home: paths.home,
     store,
-    () => cloud,
+    config: stores.config,
     log,
-    (n) => lineRemovedSink.take(n),
-  );
-  // This device's seat states (5.10 status.report): each change while ready, and every seat
-  // held here once after sync.ready (step 6, a ready hook). The state objects come from the
-  // local process's Status, made later (useStatus).
-  const statusReporter = new StatusReporter({
-    lines: store.cloudLines,
-    deviceId: () => cloud.deviceId(),
-    send: (report) => cloud.request("status.report", { ...report }),
-    log,
-  });
-  // The accounts' quotas (5.10 account.report, 0033): each once per connection, and on change;
-  // the other devices' for local.status's remote_accounts (account.list).
-  const accountLink = new AccountLink({
+    signals,
     accounts: () =>
       accountStatuses(
         configuredAccounts(stores.config.view().config, accountRefs, (h) => declarations.get(h)),
         false,
         (ref) => signals.quota(ref),
       ),
-    request: (op, params) => cloud.request(op, params),
-    log,
-  });
-  signals.onQuota(() => {
-    accountLink.changed().catch((err: Error) => log(`cloud: account.report: ${err.message}`));
-  });
-  // A pull landing: seats it shows held here for the first time are reported then.
-  store.cloudLines.onLineChanged((line) => {
-    statusReporter.lineChanged(line).catch((err: Error) => {
-      log(`cloud: status.report after a pull: ${err.message}`);
-    });
-  });
-  // The messages accepted for the relay (5.3 "本机待发出"): sent at once while connected, and
-  // all again at step 6 (the first ready hook, before the states are reported). The ready hooks
-  // run once sync.ready is sent, which comes with the relay's messages being taken (MR4b).
-  // What the relay sends down (5.10): taken in order, made durable with the queue position,
-  // acknowledged. Messages is the local process's (set there).
-  const inbox = new CloudInbox({
-    lines: store.cloudLines,
-    leaving: (line) => leaving.has(line),
-    deviceId: () => cloud.deviceId(),
-    request: (op, params) => cloud.request(op, params),
-    ensureVersion: (line, version) => sync.ensureVersion(line, version),
-    holds: (line, seat) => cloudNames.holds(line, "seat", seat),
-    transaction: (fn) => store.transaction(fn),
-    reconnect: (afterMs) => cloud.reconnectLater("a relay item keeps failing", afterMs),
-    log,
-  });
-  const outbox = new CloudOutbox({
-    lines: store.cloudLines,
-    message: (id) => store.getMessage(id),
-    request: (op, params) => cloud.request(op, params),
-    connected: () => cloud.status().state === "connected",
-    takesParts: () => cloud.takesParts(),
-    log,
-  });
-  // A line left while a message of it is out for the relay: its answer says what became of it.
-  store.cloudLines.sending = (id) => outbox.sending(id);
-  sync.onReady(() => outbox.ready());
-  sync.onReady(() => statusReporter.ready());
-  // A line shared from here: its name and description, once it is on the hub (0058).
-  const lineSender = new LineSender({
-    store,
-    proposalState: (id) =>
-      proposalState(paths.home, { request: (op, params) => cloud.request(op, params) }, id),
-    request: (op, params) => cloud.request(op, params),
-    log,
-  });
-  sync.onReady(() => lineSender.look());
-  sync.onReady(() => accountLink.ready());
-  // How many proposals wait for this device's confirmation (4.13): asked at each connection
-  // and on each proposals.changed (5.11).
-  // The wildcard seats' prefixes held on the cloud (5.10 name.hold, 4.8).
-  const declaredHolds = new DeclaredHolds({
-    request: (op, params) => cloud.request(op, params),
-    joined: () => store.cloudLines.joined(),
-    wildcards: () => {
-      const c = stores.config.view().config;
-      return c === null
-        ? null
-        : c.wildcards.map((w) => ({ line: w.line, prefix: w.prefix, max_names: w.max_names }));
-    },
-    held: store.cloudHolds,
-    log,
-  });
-  // What local.follow follows changed, from the parts made here (4.14).
-  const localChanges = new ChangeSignal();
-  const confirmable = new Confirmable({
-    request: (op, params) => cloud.request(op, params),
-    lan: () => cloud.status().mode === "lan",
-    log,
-    changed: () => localChanges.touch(),
-  });
-  // The decision inbox's counts on a LAN hub (local.status cloud.joins_waiting, inbox_rev).
-  const lanInbox = new LanInbox({
-    request: (op, params) => cloud.request(op, params),
-    lan: () => cloud.status().mode === "lan",
-    log,
-    changed: () => localChanges.touch(),
-  });
-  const cloud: CloudLink = new CloudLink({
-    home: dir,
-    version: VERSION,
-    log,
-    // The cache keeps itself from each connection's hello and events; further handlers
-    // (notices, messages, status) hang on the same list.
-    cache: sync,
-    handlers: [
-      // Before sync: a line removed is known to be before the lines of the same hello (5.0).
-      notices.first,
-      sync,
-      notices,
-      { state: (s) => statusReporter.state(s) },
-      // Revoked: nothing is left to tell the hub of the lines it was leaving (0035).
-      { state: (s) => (s === "revoked" ? leaving.clear() : undefined) },
-      { state: (s) => accountLink.state(s), event: (f) => accountLink.event(f) },
-      { state: (s) => outbox.state(s) },
-      { state: (s) => (s === "connected" ? undefined : declaredHolds.offline()) },
-      inbox,
-      // The connection's state is in local.status's cloud (local.follow).
-      { state: () => localChanges.touch() },
-      // Before Confirmable: it sees proposals.changed too (and leaves it to Confirmable).
-      lanInbox,
-      confirmable,
-    ],
-    // Declarations changed while connected: registered or unregistered then too.
-    onConnectedLook: () => {
-      void (async () => {
-        await stepAsync("the declared seats", () => declaredSeats?.reconcile());
-        await stepAsync("the seats here before", () => existingSeats?.reconcile());
-        // What waited for a name registered since (here, by a claim or seat.register).
-        await stepAsync("the subscriptions", () => cloudSubs?.flush());
-      })();
-      void declaredHolds.reconcile().catch((err) => log(`cloud: the prefixes: ${String(err)}`));
-    },
-    // Where the relay's queue was made durable to (hello's queue).
-    queue: (deviceId) => store.cloudLines.cursor(deviceId),
+    localChanges,
+    lineRemovedSink,
     ...(makeLink === undefined ? {} : { makeLink }),
-    // When a connection was last accepted, kept across restarts (5.11 "中枢不在线").
-    lastConnected: {
-      get: (link) => store.lastConnectedAt(link),
-      set: (link, ms) => store.setLastConnectedAt(link, ms),
-    },
-    // This machine's own hand-over (5.11): its hub.moved claimed, and 127.0.0.1 followed.
-    ownMoved: (moved, content) => ownMoved(paths.home, moved, content, addressCheck),
-    ...(addressCheck === undefined ? {} : { movedAddress: addressCheck }),
+    ...(addressCheck === undefined ? {} : { addressCheck }),
     ...(findHub === undefined ? {} : { findHub }),
   });
-  deviceId = () => cloud.deviceId();
-  const cloudNames = new CloudNames({
-    upstream: () => cloud.upstream(),
-    lines: store.cloudLines,
-    deviceId: () => cloud.deviceId(),
-    request: (op, params) => cloud.request(op, params),
-  });
-
-  const isDeclared = (line: string, seat: string) =>
-    stores.config.view().config?.seats.some((s) => s.line === line && s.name === seat) === true;
-  const subs = new CloudSubs({
-    upstream: () => cloud.upstream(),
-    lines: store.cloudLines,
-    deviceId: () => cloud.deviceId(),
-    request: (op, params) => cloud.request(op, params),
-    unregistered: (line, seat) =>
-      !cloudNames.holds(line, "seat", seat) &&
-      (store.identities.seat(line, seat) !== null || isDeclared(line, seat)),
-    log,
-  });
-  cloudSubs = subs;
-  // Seats on other devices (5.10); the $sys.seat notices of those subscribed to here are
-  // followed again at step 6 (what an offline ended).
-  const remoteFollows = new RemoteFollows({ link: cloud, log });
-  const remote = {
-    seats: new RemoteSeats({
-      lines: store.cloudLines,
-      deviceId: () => cloud.deviceId(),
-      holds: (line, seat) => cloudNames.holds(line, "seat", seat),
-      channel: cloud,
-    }),
-    follows: remoteFollows,
-    notices: new RemoteSeatNotices({
-      lines: store.cloudLines,
-      deviceId: () => cloud.deviceId(),
-      subscriptions: (line) => subs.table(line),
-      follow: (line, seat, listener) => remoteFollows.follow(line, seat, listener),
-      record: (event) => store.appendEvent(event),
-      log,
-    }),
-  };
-  sync.onReady(async () => remote.notices.ready());
-  declaredSeats = new DeclaredSeats({
-    names: cloudNames,
-    lines: store.cloudLines,
-    // A seat registered here (seat.register, not declared) using the name.
-    registeredHere: (line, name) => {
-      const seat = store.identities.seat(line, name);
-      return seat !== null && seat.registeredBy !== "declared";
-    },
-    declared: () => {
-      const config = stores.config.view().config;
-      return config === null ? null : config.seats.map((s) => ({ line: s.line, name: s.name }));
-    },
-    record: (event) => store.appendEvent(event),
-    // Its name gone on the cloud: so are its subscriptions there (5.0), and what was queued.
-    unregistered: (line, name) => subs.forgetSeat(line, name),
-    log,
-  });
-  const ds = declaredSeats;
-  const existing = new ExistingSeats({
-    names: cloudNames,
-    joined: () => store.cloudLines.joined(),
-    seats: (line) => store.identities.seatsOf(line),
-    sources: (line) => store.identities.sourcesOf(line),
-    onLineChanged: (listener) => void store.cloudLines.onLineChanged(listener),
-    inUse: (line, seat) =>
-      store.identities.seat(line, seat)?.instance?.ended === null ||
-      store.messaging.unfinishedTo(line, seat).length > 0,
-    declared: isDeclared,
-    record: (event) => store.appendEvent(event),
-    log,
-  });
-  existingSeats = existing;
   launcher = openLauncher(paths, store, stores, log, port ?? adapters, {
     ...shared,
-    notRegistered: (line, seat) => ds.notRegistered(line, seat),
-    lastRegistrationError: (line, seat) => ds.lastError(line, seat),
+    notRegistered: (line, seat) => hub.declaredSeats.notRegistered(line, seat),
+    lastRegistrationError: (line, seat) => hub.declaredSeats.lastError(line, seat),
   });
   adapters.setLauncher(launcher);
   return {
     ...fileParts(stores),
     launcher,
     adapters,
-    cloud,
-    cloudNames,
-    declaredSeats: ds,
-    existingSeats: existing,
-    cloudSubs: subs,
-    statusReporter,
-    accountLink,
-    cloudSync: sync,
+    ...hub,
     lineRemovedSink,
-    leaving,
-    remote,
-    confirmable,
-    lanInbox,
     localChanges,
-    declaredHolds,
-    outbox,
-    inbox,
     ...(addressCheck === undefined ? {} : { addressCheck }),
     ...shared,
   };
