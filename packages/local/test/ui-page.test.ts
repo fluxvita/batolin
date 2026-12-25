@@ -9846,6 +9846,19 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         toolMode = "pan";
         ctrl.syncToolMode();
         assert.equal(vp.classList.contains("is-select-mode"), false);
+
+        // User-adjusted camera tracking for automatic timeline height re-fitting (#739)
+        assert.equal(ctrl.hasUserAdjusted(), false);
+        ctrl.zoomBy(1.18, false);
+        assert.equal(ctrl.hasUserAdjusted(), true);
+        ctrl.fitToView({}, false);
+        assert.equal(ctrl.hasUserAdjusted(), false, "fitToView restores auto-fitted camera state");
+        ctrl.resetView(false);
+        assert.equal(ctrl.hasUserAdjusted(), true);
+        ctrl.fitToView({}, false);
+        assert.equal(ctrl.hasUserAdjusted(), false);
+        ctrl.panToSvgPoint(120, 80, 800, 400, false);
+        assert.equal(ctrl.hasUserAdjusted(), true);
       } finally {
         dom.restore();
       }
@@ -12039,6 +12052,148 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       ctrl.selectThread("01JTH3", true);
       assert.equal(dom.el("composer-to-label").textContent, "—");
       assert.equal(noteButtonText(), "");
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("highlights root and descendant thread participants on the Board canvas when highlightedThread is set", () => {
+    const dom = installFakeDom([
+      "territory-viewport",
+      "territory-graph",
+      "canvas-minimap",
+      "canvas-tooltip",
+      "canvas-meta",
+      "account-rail",
+      "line-badges",
+      "attention-swimlane",
+      "canvas-stage",
+      "ctrl-clear-focus",
+      "ctrl-reset-pos",
+    ]);
+    try {
+      const objs = new Map<string, Record<string, unknown>>([
+        [
+          "hub",
+          { seat: "hub", user: "alice", device_name: "desktop", state: "idle", instance: "i0" },
+        ],
+        [
+          "api",
+          { seat: "api", user: "alice", device_name: "desktop", state: "working", instance: "i1" },
+        ],
+        [
+          "ui",
+          { seat: "ui", user: "alice", device_name: "desktop", state: "idle", instance: "i2" },
+        ],
+        [
+          "docs",
+          { seat: "docs", user: "alice", device_name: "desktop", state: "idle", instance: "i3" },
+        ],
+      ]);
+      const msgs = new Map<string, Record<string, unknown>>([
+        [
+          "t-root",
+          {
+            id: "t-root",
+            ts: "2026-12-25T10:00:00Z",
+            subject: "seat.api",
+            from: { kind: "seat", name: "hub" },
+            origin: "session",
+            reply_to: null,
+            refs: [],
+            body: "Ship v0.4.0 endpoint",
+          },
+        ],
+        [
+          "t-child",
+          {
+            id: "t-child",
+            ts: "2026-12-25T10:02:00Z",
+            subject: "seat.ui",
+            from: { kind: "seat", name: "api" },
+            origin: "session",
+            reply_to: null,
+            refs: ["t-root"],
+            body: "Wire UI client to new endpoint",
+          },
+        ],
+      ]);
+      const threads = buildThreads(msgs.values() as never, objs);
+
+      renderTerritoryCanvas({
+        doc: dom.doc as never,
+        viewportEl: dom.el("territory-viewport") as never,
+        graphHost: dom.el("territory-graph") as never,
+        minimapEl: dom.el("canvas-minimap") as never,
+        tooltipEl: dom.el("canvas-tooltip") as never,
+        metaEl: dom.el("canvas-meta") as never,
+        accountRailEl: dom.el("account-rail") as never,
+        lineBadgesEl: dom.el("line-badges") as never,
+        swimlaneEl: dom.el("attention-swimlane") as never,
+        stageEl: dom.el("canvas-stage") as never,
+        clearFocusBtn: dom.el("ctrl-clear-focus") as never,
+        resetPosBtn: dom.el("ctrl-reset-pos") as never,
+        objects: objs,
+        line: "my-fleet",
+        rules: { version: 2, star: { hub: "hub" } },
+        messages: msgs as never,
+        threads,
+        seenPairs: new Set(),
+        localDevice: "desktop",
+        me: "alice",
+        lens: "flow",
+        permActor: "__person__",
+        permDryVerdict: null,
+        showRules: true,
+        activeOnly: false,
+        selectedSeat: null,
+        selectedNodes: new Set(),
+        highlightedThread: "t-child",
+        highlightAccount: null,
+        expandedPools: new Set(),
+        ephemeralSeats: new Map([["docs", { taskTitle: "Quick doc review" }]]) as never,
+        collabVisibility: new Map(),
+        nodeOffsets: new Map(),
+        renderRev: "r-hi-1",
+        getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
+        onPanToSvg: () => {},
+        onInteractionChange: () => {},
+        onOffsetsChanged: () => {},
+        onSelectSeat: () => {},
+        onClickOperator: () => {},
+        onSelectPermActor: () => {},
+        onInspectAirlock: () => {},
+        onToggleNodeSelect: () => {},
+        onPortConnect: () => {},
+        onTogglePool: () => {},
+        onToggleCollabVis: () => {},
+        onHoverAccount: () => {},
+        onClickAccount: () => {},
+      });
+
+      assert.equal(dom.el("ctrl-clear-focus").hidden, false);
+      const graph = dom.el("territory-graph");
+      const nodeOf = (seat: string) => dom.findAll(graph, (n) => n.attrs["data-seat"] === seat)[0];
+      const hasSvgClass = (seat: string, cls: string) =>
+        (nodeOf(seat)?.attrs["class"] ?? "").split(/\s+/).includes(cls);
+      assert.equal(hasSvgClass("hub", "is-hi"), true);
+      assert.equal(hasSvgClass("api", "is-hi"), true);
+      assert.equal(hasSvgClass("ui", "is-hi"), true);
+      assert.equal(hasSvgClass("docs", "is-dim"), true);
+
+      // Hovering ephemeral badge uses ephMeta cleanly without ReferenceError
+      const flame = dom.findAll(graph, (n) => n.attrs["data-ephemeral-seat"] === "docs")[0];
+      assert.ok(flame !== undefined);
+      flame.listeners["mousemove"]?.[0]?.({
+        clientX: 100,
+        clientY: 80,
+        stopPropagation: () => {},
+      } as never);
+      const tipText = dom
+        .findAll(dom.el("canvas-tooltip"), () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(tipText.includes("Quick doc review"));
     } finally {
       dom.restore();
     }

@@ -32,6 +32,7 @@ import { parseSeatName } from "../claude-code/discover.ts";
 import type { AdapterEvent, AdapterHello, LookForEvent } from "../claude-code/link.ts";
 import { type AdapterLink, type Connect, RequestError } from "../claude-code/link.ts";
 import type { DeliverEvent, InstanceRef, LaunchEvent } from "../claude-code/types.ts";
+import { cwdPart } from "../claude-code/types.ts";
 import { hostCommand } from "../host-command.ts";
 import { TranscriptStreams } from "../transcript.ts";
 import { type BatchOptions, type BatchResult, runBatch } from "./batch.ts";
@@ -788,6 +789,8 @@ export class AntigravityAdapter {
             host_env: {},
             // 4.11: only a CLI conversation can be attached to (agy --conversation <id>).
             ...(c.appDataDir === CLI_DIR ? { host_id: c.id } : {}),
+            // Its workspace as its index has it; else where batolin runs its batches.
+            ...cwdPart(c.workspace || this.launched.get(c.id)?.cwd),
           })),
         listed: listing.listed ? [{}] : [],
       });

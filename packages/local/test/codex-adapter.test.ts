@@ -407,6 +407,7 @@ test("a scan lists the sessions under their account, and no account in full", as
         status: null,
         state: null,
         host_env: { CODEX_HOME: "/home/alice/.codex-work" },
+        cwd: "/work",
       },
     ],
     listed: [],
