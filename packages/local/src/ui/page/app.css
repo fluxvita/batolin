@@ -122,13 +122,14 @@ button {
   cursor: pointer;
   transition:
     transform 0.13s var(--ease),
+    scale 0.13s var(--ease),
     background 0.18s var(--ease),
     color 0.16s var(--ease),
     box-shadow 0.18s var(--ease),
     opacity 0.16s var(--ease);
 }
-button:not(:disabled):active {
-  transform: scale(0.965);
+:where(button:not(:disabled)):active {
+  scale: 0.965;
 }
 input,
 select,
@@ -2267,8 +2268,15 @@ body.has-depth-layer main {
     var(--el-3),
     0 8px 24px -8px rgba(14, 165, 233, 0.22);
 }
-.skydive-pill:active {
+button.skydive-pill:not(:disabled):active {
   transform: translateX(-50%) scale(0.965);
+  scale: 1;
+}
+.skydive-pill:focus-visible {
+  outline: none;
+  box-shadow:
+    var(--el-3),
+    0 0 0 2px rgba(14, 165, 233, 0.38);
 }
 .sk-dot {
   width: 7px;
@@ -2725,6 +2733,7 @@ body.has-depth-layer main {
   stroke-dasharray: 5 4;
   animation: flow-march 1.6s linear infinite;
   opacity: 0.76;
+  --flow-opacity: 0.76;
 }
 .t-flow.is-live {
   stroke: url(#bat-flow-grad);
@@ -2747,6 +2756,26 @@ body.has-depth-layer main {
 .t-flow.is-dim {
   opacity: 0.03;
   animation: none;
+}
+/* A message goes along it just now. */
+.t-flow.is-carrying {
+  stroke: var(--blue-bright);
+  stroke-width: 2.2;
+  opacity: 0.85;
+}
+.t-flow.is-carrying.is-urgent {
+  stroke: var(--gold);
+}
+/* No message between the two for ten minutes (threads.js QUIET_PAIR_MS): gone in six seconds, from
+   when that was, whatever is drawn again meanwhile. */
+.t-flow.is-quiet {
+  opacity: 0;
+  animation: flow-fade 6s linear backwards;
+}
+@keyframes flow-fade {
+  from {
+    opacity: var(--flow-opacity, 0.2);
+  }
 }
 .t-svg.is-seat-hover .t-bus,
 .t-svg.is-seat-hover .t-rule {
@@ -3215,6 +3244,15 @@ body.has-depth-layer main {
   fill: var(--ink-3);
 }
 
+.t-src-heading {
+  font: 600 10px / 1 var(--sans);
+  letter-spacing: 0.03em;
+  fill: var(--ink-3);
+  pointer-events: none;
+}
+.t-src-heading.is-dim {
+  opacity: 0.25;
+}
 .t-src {
   cursor: grab;
   transition: opacity 0.16s;
@@ -4095,7 +4133,9 @@ body.has-depth-layer main {
   border-color: rgba(220, 38, 38, 0.22);
 }
 .attn-card:hover,
+.attn-card:focus-visible,
 .attn-card.is-hi {
+  outline: none;
   transform: translateX(2px);
   background: #ffffff;
   border-color: rgba(229, 161, 25, 0.56);
@@ -4105,12 +4145,34 @@ body.has-depth-layer main {
 }
 .attn-card.is-failed:hover,
 .attn-card.is-critical:hover,
+.attn-card.is-failed:focus-visible,
+.attn-card.is-critical:focus-visible,
 .attn-card.is-failed.is-hi,
 .attn-card.is-critical.is-hi {
   border-color: rgba(220, 38, 38, 0.48);
   box-shadow:
     0 4px 12px -3px rgba(220, 38, 38, 0.14),
     0 0 0 1px rgba(220, 38, 38, 0.12);
+}
+@keyframes bat-attn-jump {
+  0% {
+    box-shadow:
+      0 0 0 0 rgba(229, 161, 25, 0.48),
+      0 4px 12px -3px rgba(229, 161, 25, 0.22);
+  }
+  50% {
+    box-shadow:
+      0 0 0 4px rgba(229, 161, 25, 0.26),
+      0 6px 16px -3px rgba(229, 161, 25, 0.28);
+  }
+  100% {
+    box-shadow:
+      0 4px 12px -3px rgba(229, 161, 25, 0.16),
+      0 0 0 1px rgba(229, 161, 25, 0.16);
+  }
+}
+.attn-card.is-jump-target {
+  animation: bat-attn-jump 0.52s var(--ease);
 }
 .attn-card-top {
   display: flex;
@@ -4198,34 +4260,76 @@ body.has-depth-layer main {
 }
 .t-ghost-slot {
   cursor: pointer;
+  outline: none;
   transition: opacity 0.18s var(--ease);
 }
 .t-ghost-box {
-  fill: rgba(255, 255, 255, 0.24);
-  stroke: rgba(17, 19, 24, 0.11);
-  stroke-width: 1;
-  stroke-dasharray: 4 4;
+  fill: rgba(238, 241, 246, 0.88);
+  stroke: rgba(100, 116, 139, 0.34);
+  stroke-width: 1.1;
+  stroke-dasharray: 4 3;
   transition:
     fill 0.16s var(--ease),
     stroke 0.16s var(--ease);
 }
+.t-ghost-avatar {
+  filter: grayscale(0.85);
+  opacity: 0.72;
+  transition:
+    filter 0.16s var(--ease),
+    opacity 0.16s var(--ease);
+}
+.t-ghost-ic {
+  color: var(--ink-3);
+  opacity: 0.52;
+}
+.t-ghost-name {
+  font: 600 11.5px var(--sans);
+  fill: #475569;
+  transition: fill 0.16s var(--ease);
+}
 .t-ghost-lbl {
-  font: 500 10.5px var(--sans);
-  fill: var(--ink-3);
-  opacity: 0.66;
+  font: 500 8.9px var(--sans);
+  letter-spacing: -0.01em;
+  fill: #64748b;
+  opacity: 0.92;
   transition:
     fill 0.16s var(--ease),
     opacity 0.16s var(--ease);
 }
 .t-ghost-slot:hover .t-ghost-box,
+.t-ghost-slot:focus-visible .t-ghost-box,
 .t-ghost-slot.is-hi .t-ghost-box {
-  fill: rgba(255, 250, 236, 0.66);
-  stroke: rgba(229, 161, 25, 0.52);
+  fill: rgba(255, 250, 236, 0.86);
+  stroke: rgba(229, 161, 25, 0.62);
+}
+.t-ghost-slot:where(.is-failed, .is-critical):hover .t-ghost-box,
+.t-ghost-slot:where(.is-failed, .is-critical):focus-visible .t-ghost-box,
+.t-ghost-slot:where(.is-failed, .is-critical).is-hi .t-ghost-box {
+  fill: rgba(254, 242, 242, 0.86);
+  stroke: rgba(220, 38, 38, 0.52);
+}
+.t-ghost-slot:hover .t-ghost-avatar,
+.t-ghost-slot:focus-visible .t-ghost-avatar,
+.t-ghost-slot.is-hi .t-ghost-avatar {
+  filter: grayscale(0.25);
+  opacity: 0.95;
+}
+.t-ghost-slot:hover .t-ghost-name,
+.t-ghost-slot:focus-visible .t-ghost-name,
+.t-ghost-slot.is-hi .t-ghost-name {
+  fill: var(--ink);
 }
 .t-ghost-slot:hover .t-ghost-lbl,
+.t-ghost-slot:focus-visible .t-ghost-lbl,
 .t-ghost-slot.is-hi .t-ghost-lbl {
   fill: var(--gold-ink);
   opacity: 1;
+}
+.t-ghost-slot:where(.is-failed, .is-critical):hover .t-ghost-lbl,
+.t-ghost-slot:where(.is-failed, .is-critical):focus-visible .t-ghost-lbl,
+.t-ghost-slot:where(.is-failed, .is-critical).is-hi .t-ghost-lbl {
+  fill: var(--bad);
 }
 
 /* ── Empty-Line Canvas Card ── */
@@ -4734,7 +4838,9 @@ body.has-depth-layer main {
   display: flex;
   flex-direction: column;
   background: rgba(255, 255, 255, 0.94);
-  box-shadow: var(--el-2);
+  box-shadow:
+    0 12px 30px -12px rgba(17, 19, 24, 0.14),
+    0 2px 6px rgba(17, 19, 24, 0.04);
   overflow: hidden;
   transition:
     flex-basis 0.22s var(--ease),
@@ -4747,7 +4853,12 @@ body.has-depth-layer main {
   flex-basis: 332px;
 }
 .timeline-dock.is-compact {
-  flex-basis: 112px;
+  flex: 0 0 auto;
+  min-height: 0;
+  max-height: none;
+}
+.timeline-dock.is-compact #tl-body {
+  display: none;
 }
 
 .tl-head {
@@ -4758,6 +4869,10 @@ body.has-depth-layer main {
   gap: 10px;
   padding: 7px 14px 5px;
   border-bottom: 1px solid var(--hair);
+}
+.timeline-dock.is-compact .tl-head {
+  border-bottom: 0;
+  padding-bottom: 7px;
 }
 .tl-head-left,
 .tl-head-right {
@@ -4868,29 +4983,25 @@ body.has-depth-layer main {
   gap: 12px;
   padding: 6px 10px;
   border-radius: var(--r);
-  background: rgba(242, 241, 236, 0.72);
-  box-shadow: inset 0 0 0 1px rgba(17, 19, 24, 0.045);
+  background: transparent;
+  box-shadow: none;
   cursor: pointer;
-  transition:
-    background 0.14s var(--ease),
-    box-shadow 0.14s var(--ease);
+  transition: background 0.14s var(--ease);
 }
 .tl-row:hover {
-  background: #ffffff;
-  box-shadow: var(--el-1);
+  background: rgba(17, 19, 24, 0.04);
+  box-shadow: none;
 }
 .tl-row.is-hi {
-  background: #ffffff;
-  box-shadow:
-    0 0 0 1.25px var(--ink-strong),
-    var(--el-1);
+  background: rgba(2, 132, 199, 0.08);
+  box-shadow: none;
 }
 .tl-row.st-needs_you {
-  background: rgba(255, 250, 236, 0.84);
-  box-shadow: inset 0 0 0 1px rgba(229, 161, 25, 0.24);
+  background: rgba(255, 248, 226, 0.72);
+  box-shadow: none;
 }
 .tl-row.st-active {
-  background: rgba(255, 255, 255, 0.72);
+  background: transparent;
 }
 .tl-row.st-done {
   opacity: 0.66;
@@ -4991,18 +5102,19 @@ body.has-depth-layer main {
   gap: 4px;
   padding: 2px 8px;
   border-radius: var(--r-xs);
-  background: #fff;
-  box-shadow: var(--el-1);
+  background: rgba(17, 19, 24, 0.045);
+  box-shadow: none;
   font: 600 11px var(--mono);
   color: var(--ink-2);
   white-space: nowrap;
   flex: none;
   transition:
-    box-shadow 0.12s,
+    background 0.12s,
     color 0.12s;
 }
 .tl-node:hover {
-  box-shadow: 0 0 0 1.2px var(--blue);
+  background: rgba(2, 132, 199, 0.11);
+  box-shadow: none;
   color: var(--ink);
 }
 .tl-node.is-done {
@@ -5628,11 +5740,10 @@ body.has-depth-layer main {
   gap: 10px;
   min-width: 0;
 }
+/* Whole, on more lines where it is narrow: it says what to do, or what went wrong. */
 .drawer-compose-left .hint {
   font-size: 11px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  min-width: 0;
 }
 .drawer-compose-warn {
   padding: 6px 9px;
@@ -6308,6 +6419,9 @@ body.has-depth-layer main {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+.drawer-pane[data-gone] > :not(#drawer-question-sec) {
+  display: none;
 }
 .drawer-pane[data-stale] > *,
 #drawer-seat-state[data-stale] {
@@ -8334,6 +8448,9 @@ button.prio-tag:hover {
   gap: 0;
   padding: 6px 22px 14px 4px;
 }
+.timeline > li {
+  flex-shrink: 0;
+}
 .msg,
 .turn {
   display: flex;
@@ -8375,6 +8492,11 @@ button.prio-tag:hover {
   right: 5px;
   width: 0;
   border-right: 1.5px dotted rgba(17, 19, 24, 0.22);
+}
+.tx-rail-dots {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
 }
 .tx-rail-dot {
   position: absolute;
@@ -8528,9 +8650,10 @@ button.prio-tag:hover {
   box-shadow: none;
 }
 .msg.asks .bubble {
-  padding-left: 10px;
+  padding: 7px 10px;
   border-left: 2px solid rgba(217, 119, 6, 0.62);
-  background: transparent;
+  border-radius: 0 var(--r-xs) var(--r-xs) 0;
+  background: rgba(255, 249, 232, 0.72);
   box-shadow: none;
 }
 .msg-top {
@@ -9694,6 +9817,7 @@ button.prio-tag:hover {
 }
 @media (prefers-reduced-motion: reduce) {
   .t-flow,
+  .t-flow.is-quiet,
   .t-beacon,
   .t-working-beam,
   .t-perm-edge,
@@ -10367,17 +10491,6 @@ body.is-entry-mode #timeline-dock {
 }
 
 /* Persistent Canvas FX Layer (Cerulean <-> Sunlit Gold Comets, 100% immune to WS redraws!) */
-.fx-trail {
-  fill: none;
-  stroke: url(#bat-fx-grad);
-  stroke-width: 2.8;
-  stroke-linecap: round;
-  filter: drop-shadow(0 0 8px rgba(14, 165, 233, 0.55));
-}
-.fx-trail.is-gold {
-  stroke: var(--gold);
-  filter: drop-shadow(0 0 9px rgba(245, 184, 46, 0.62));
-}
 .fx-bead-halo {
   fill: rgba(56, 189, 248, 0.32);
   filter: drop-shadow(0 0 11px rgba(14, 165, 233, 0.65));
@@ -10393,6 +10506,22 @@ body.is-entry-mode #timeline-dock {
 }
 .fx-bead.is-gold {
   fill: var(--gold);
+}
+.fx-count {
+  font: 700 12px var(--mono);
+  fill: var(--ink);
+  stroke: #ffffff;
+  stroke-width: 3;
+  paint-order: stroke;
+}
+/* Less motion asked for: the cards of a message are marked, and nothing moves. */
+.fx-seat-mark {
+  fill: none;
+  stroke: var(--blue-bright);
+  stroke-width: 3;
+}
+.fx-seat-mark.is-gold {
+  stroke: var(--gold);
 }
 .fx-seat-bloom {
   fill: none;

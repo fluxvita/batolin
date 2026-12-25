@@ -252,7 +252,7 @@ function isSpuriousLostCapture(ev, activePid) {
  *   bounds: { left: number, right: number, top: number, bottom: number },
  *   nodes: PebbleNodeRuntime[],
  *   tetherEls: TetherRuntime[],
- *   resEls: { el: SVGElement, id: string, x: number, y: number, baseX: number, baseY: number, w: number, h: number }[],
+ *   resEls: { el: SVGElement, id: string, kind: "device" | "quota", x: number, y: number, baseX: number, baseY: number, w: number, h: number }[],
  *   rafId: number,
  *   lastTs: number,
  *   nonDragElapsedSec: number,
@@ -382,6 +382,10 @@ export function renderConstellationCosmos(ctx) {
   defs.append(grainDefs.flt, grainDefs.pat);
   svg.append(defs);
 
+  /** @type {SVGElement | null} */
+  let devSpineLbl = null;
+  /** @type {SVGElement | null} */
+  let quotaSpineLbl = null;
   /** @type {TetherRuntime[]} */
   const tetherEls = [];
   /** @type {CosmosRuntime["resEls"]} */
@@ -771,6 +775,28 @@ export function renderConstellationCosmos(ctx) {
       t.ty = ty;
       t.el.setAttribute("d", cosmosTetherPath(sx, sy, tx, ty, t.kind));
     }
+
+    // Keep spine section labels centered beneath their respective cards during and after drags.
+    if (devSpineLbl !== null) {
+      const devs = runtime.resEls.filter((r) => r.kind === "device");
+      if (devs.length > 0) {
+        const minX = Math.min(...devs.map((d) => d.x));
+        const maxR = Math.max(...devs.map((d) => d.x + d.w));
+        const maxB = Math.max(...devs.map((d) => d.y + d.h));
+        devSpineLbl.setAttribute("x", ((minX + maxR) / 2).toFixed(1));
+        devSpineLbl.setAttribute("y", (maxB + 18).toFixed(1));
+      }
+    }
+    if (quotaSpineLbl !== null) {
+      const qts = runtime.resEls.filter((r) => r.kind === "quota");
+      if (qts.length > 0) {
+        const minX = Math.min(...qts.map((q) => q.x));
+        const maxR = Math.max(...qts.map((q) => q.x + q.w));
+        const maxB = Math.max(...qts.map((q) => q.y + q.h));
+        quotaSpineLbl.setAttribute("x", ((minX + maxR) / 2).toFixed(1));
+        quotaSpineLbl.setAttribute("y", (maxB + 18).toFixed(1));
+      }
+    }
   };
 
   let pendingPersist = false;
@@ -906,6 +932,7 @@ export function renderConstellationCosmos(ctx) {
     });
     dl.textContent = "Shared devices";
     svg.append(dl);
+    devSpineLbl = dl;
   }
   if (lay.quotas.length > 0) {
     const q0 = /** @type {import("./graph.js").CosmosResource} */ (lay.quotas[0]);
@@ -921,6 +948,7 @@ export function renderConstellationCosmos(ctx) {
     });
     ql.textContent = "Shared account quotas";
     svg.append(ql);
+    quotaSpineLbl = ql;
   }
 
   for (const res of [...lay.devices, ...lay.quotas]) {
@@ -986,6 +1014,7 @@ export function renderConstellationCosmos(ctx) {
     const resItem = {
       el: rg,
       id: res.id,
+      kind: res.kind,
       x: res.x,
       y: res.y,
       baseX: res.x,

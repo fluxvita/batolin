@@ -453,6 +453,7 @@ function stateWord(o) {
 
 /**
  * @typedef {{
+ *   key?: string,
  *   el: HTMLElement,
  *   time: string,
  *   preview: string,
@@ -460,16 +461,66 @@ function stateWord(o) {
  * }} MessageRailAnchor
  */
 
+const RAIL_MAX_DOTS = 40;
+
 /** @type {WeakMap<HTMLElement, () => void>} */
 const railCleanupByScroll = new WeakMap();
+/** @type {WeakMap<Element, { scrollEl: HTMLElement, el: HTMLElement, key: string }>} */
+const railBtnTarget = new WeakMap();
+/** @type {WeakMap<HTMLElement, string>} */
+const focusedKeyByRail = new WeakMap();
+/** @type {WeakSet<HTMLElement>} */
+const wiredKeydownRails = new WeakSet();
+
+/**
+ * Downsamples long message lists (`> 40`) while keeping every message that asks for an answer,
+ * the first and last messages, and one in every `step` of the remaining messages.
+ * @param {readonly MessageRailAnchor[]} anchors
+ * @param {number} [maxDots]
+ */
+export function sampleRailAnchors(anchors, maxDots = RAIL_MAX_DOTS) {
+  const entries = anchors.map((anc, origIdx) => ({
+    ...anc,
+    origIdx,
+    key: typeof anc.key === "string" && anc.key !== "" ? anc.key : `idx:${origIdx}`,
+  }));
+  if (entries.length <= maxDots) return entries;
+  const askCount = entries.filter((a) => a.isAsk === true).length;
+  const budget = Math.max(8, maxDots - askCount);
+  const step = Math.max(2, Math.ceil(entries.length / budget));
+  return entries.filter(
+    (a, i) => i === 0 || i === entries.length - 1 || a.isAsk === true || i % step === 0,
+  );
+}
+
+/**
+ * Scrolls `scrollEl` smoothly to `targetEl` and flashes the message row briefly.
+ * @param {HTMLElement} scrollEl
+ * @param {HTMLElement} targetEl
+ */
+function jumpToRailAnchor(scrollEl, targetEl) {
+  const topTarget = Math.max(0, (targetEl.offsetTop ?? 0) - 10);
+  if (typeof scrollEl.scrollTo === "function") {
+    scrollEl.scrollTo({ top: topTarget, behavior: "smooth" });
+  } else {
+    scrollEl.scrollTop = topTarget;
+  }
+  targetEl.classList?.remove("is-rail-flash");
+  void targetEl.offsetWidth;
+  targetEl.classList?.add("is-rail-flash");
+  setTimeout(() => targetEl.classList?.remove("is-rail-flash"), 1050);
+}
 
 /**
  * Mounts and live-syncs the right-edge dotted drafting jump rail (`.tx-jump-rail`) alongside a
  * message scroll container (`#thread-body`).
  *
- * - Hides automatically when fewer than 2 message anchors exist.
- * - Keeps `pointer-events: none` on the rail track so wheel/trackpad scrolling is unobstructed,
- *   with `pointer-events: auto` strictly on clickable anchor pips.
+ * - Hides automatically when fewer than 2 message anchors exist OR when the container needs no
+ *   vertical scrolling (`scrollHeight <= clientHeight + 4`).
+ * - Preserves `.tx-rail-dot` button DOM instances across live redraws via `keyedList` so hover
+ *   previews never flicker and keyboard focus is never dropped.
+ * - Samples lists above 40 messages (keeping every question/ask message + spaced checkpoints) and
+ *   exposes the rail as a single `Tab` stop (`roving tabindex`) navigable with arrow/Home/End keys.
  * - Uses plain-text `visible()` escaping for all hover tooltips and `aria-label` attributes.
  *
  * @param {Document} doc
@@ -485,52 +536,135 @@ export function syncMessageJumpRail(doc, scrollEl, railEl, anchors) {
   }
   if (railEl === null || railEl === undefined) return;
 
+  let dotsHost =
+    /** @type {HTMLElement | undefined} */ (
+      [...railEl.children].find(
+        (ch) => ch.className === "tx-rail-dots" || ch.classList?.contains("tx-rail-dots"),
+      )
+    ) ?? null;
   if (anchors.length < 2) {
     railEl.hidden = true;
-    railEl.replaceChildren();
+    dotsHost?.replaceChildren();
     return;
   }
 
-  railEl.hidden = false;
-  railEl.replaceChildren();
+  if (dotsHost === null) {
+    railEl.replaceChildren();
+    const axis = doc.createElement("span");
+    axis.className = "tx-rail-axis";
+    axis.setAttribute("aria-hidden", "true");
+    dotsHost = doc.createElement("div");
+    dotsHost.className = "tx-rail-dots";
+    railEl.append(axis, dotsHost);
+  }
 
-  const axis = doc.createElement("span");
-  axis.className = "tx-rail-axis";
-  axis.setAttribute("aria-hidden", "true");
-  railEl.append(axis);
-
-  /** @type {HTMLButtonElement[]} */
-  const dotBtns = [];
-
-  anchors.forEach((anc, idx) => {
-    const cleanSnip = clip(anc.preview.replace(/\s+/g, " ").trim(), 36);
-    const tipLabel = `${anc.time ? `${anc.time} · ` : ""}${cleanSnip || `Message ${idx + 1}`}`;
-    const safeTip = visible(tipLabel);
-    const btn = doc.createElement("button");
-    btn.type = "button";
-    btn.className = `tx-rail-dot${anc.isAsk ? " is-ask" : ""}`;
-    btn.setAttribute("data-rail-idx", String(idx));
-    btn.setAttribute("aria-label", visible(`Jump to message ${idx + 1}: ${tipLabel}`));
-    const pip = doc.createElement("i");
-    pip.className = "tx-rail-pip";
-    const tip = textElement(doc, "span", safeTip, { className: "tx-rail-tip" });
-    btn.append(pip, tip);
-    btn.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      const topTarget = Math.max(0, (anc.el.offsetTop ?? 0) - 10);
-      if (typeof scrollEl.scrollTo === "function") {
-        scrollEl.scrollTo({ top: topTarget, behavior: "smooth" });
-      } else {
-        scrollEl.scrollTop = topTarget;
+  if (!wiredKeydownRails.has(railEl)) {
+    wiredKeydownRails.add(railEl);
+    railEl.addEventListener("keydown", (ev) => {
+      if (
+        ev.key !== "ArrowDown" &&
+        ev.key !== "ArrowRight" &&
+        ev.key !== "ArrowUp" &&
+        ev.key !== "ArrowLeft" &&
+        ev.key !== "Home" &&
+        ev.key !== "End"
+      ) {
+        return;
       }
-      anc.el.classList?.remove("is-rail-flash");
-      void anc.el.offsetWidth;
-      anc.el.classList?.add("is-rail-flash");
-      setTimeout(() => anc.el.classList?.remove("is-rail-flash"), 1050);
+      const host = [...railEl.children].find(
+        (c) => c.className === "tx-rail-dots" || c.classList?.contains("tx-rail-dots"),
+      );
+      const btns = /** @type {HTMLButtonElement[]} */ (
+        host
+          ? [...host.children].filter(
+              (c) =>
+                String(c.className ?? "").includes("tx-rail-dot") ||
+                c.classList?.contains("tx-rail-dot"),
+            )
+          : []
+      );
+      if (btns.length === 0) return;
+      ev.preventDefault();
+      let curIdx = btns.indexOf(/** @type {HTMLButtonElement} */ (doc.activeElement));
+      if (curIdx < 0) curIdx = btns.findIndex((b) => b.tabIndex === 0);
+      if (curIdx < 0) curIdx = 0;
+      const nextIdx =
+        ev.key === "Home"
+          ? 0
+          : ev.key === "End"
+            ? btns.length - 1
+            : ev.key === "ArrowDown" || ev.key === "ArrowRight"
+              ? Math.min(btns.length - 1, curIdx + 1)
+              : Math.max(0, curIdx - 1);
+      for (let j = 0; j < btns.length; j++) {
+        const b = btns[j];
+        if (b !== undefined) b.tabIndex = j === nextIdx ? 0 : -1;
+      }
+      const nextBtn = btns[nextIdx];
+      if (nextBtn !== undefined) {
+        const st = railBtnTarget.get(nextBtn);
+        if (st !== undefined) {
+          focusedKeyByRail.set(railEl, st.key);
+          jumpToRailAnchor(st.scrollEl, st.el);
+        }
+        nextBtn.focus?.();
+      }
     });
-    railEl.append(btn);
-    dotBtns.push(btn);
-  });
+  }
+
+  const sampled = sampleRailAnchors(anchors);
+
+  keyedList(
+    dotsHost,
+    sampled,
+    (item) => item.key,
+    () => {
+      const btn = doc.createElement("button");
+      btn.type = "button";
+      btn.className = "tx-rail-dot";
+      const pip = doc.createElement("i");
+      pip.className = "tx-rail-pip";
+      const tip = doc.createElement("span");
+      tip.className = "tx-rail-tip";
+      btn.append(pip, tip);
+      btn.addEventListener("focus", () => {
+        const st = railBtnTarget.get(btn);
+        if (st !== undefined) focusedKeyByRail.set(railEl, st.key);
+      });
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const st = railBtnTarget.get(btn);
+        if (st !== undefined) {
+          focusedKeyByRail.set(railEl, st.key);
+          jumpToRailAnchor(st.scrollEl, st.el);
+        }
+      });
+      return btn;
+    },
+    (node, item) => {
+      const btn = /** @type {HTMLButtonElement} */ (node);
+      railBtnTarget.set(btn, { scrollEl, el: item.el, key: item.key });
+      const cleanSnip = clip(item.preview.replace(/\s+/g, " ").trim(), 36);
+      const tipLabel = `${item.time ? `${item.time} · ` : ""}${cleanSnip || `Message ${item.origIdx + 1}`}`;
+      const safeTip = visible(tipLabel);
+      const aria = visible(`Jump to message ${item.origIdx + 1}: ${tipLabel}`);
+      const wasActive = btn.className.includes("is-active");
+      const nextCls = `tx-rail-dot${item.isAsk ? " is-ask" : ""}${wasActive ? " is-active" : ""}`;
+      if (btn.className !== nextCls) btn.className = nextCls;
+      if (btn.getAttribute("data-rail-idx") !== String(item.origIdx)) {
+        btn.setAttribute("data-rail-idx", String(item.origIdx));
+      }
+      if (btn.getAttribute("aria-label") !== aria) {
+        btn.setAttribute("aria-label", aria);
+      }
+      const tipEl = btn.children[1];
+      if (tipEl !== undefined && tipEl.textContent !== safeTip) {
+        tipEl.textContent = safeTip;
+      }
+    },
+  );
+
+  const dotBtns = /** @type {HTMLButtonElement[]} */ ([...dotsHost.children]);
 
   let rafId = 0;
   const reqFrame =
@@ -542,19 +676,23 @@ export function syncMessageJumpRail(doc, scrollEl, railEl, anchors) {
 
   const layoutAndSync = () => {
     rafId = 0;
-    const sh = Math.max(1, scrollEl.scrollHeight || 1);
-    const ch = Math.max(1, scrollEl.clientHeight || 1);
+    const rawSh = scrollEl.scrollHeight || 0;
+    const rawCh = scrollEl.clientHeight || 0;
+    if (rawCh <= 0 || rawSh <= rawCh + 4) {
+      railEl.hidden = true;
+      return;
+    }
+    railEl.hidden = false;
+    const sh = Math.max(1, rawSh);
+    const ch = Math.max(1, rawCh);
     const st = scrollEl.scrollTop || 0;
     const railH = Math.max(48, railEl.clientHeight || ch - 16);
     const padY = 6;
     const usableH = Math.max(20, railH - padY * 2);
-    const minGap = anchors.length > 1 ? Math.min(12, usableH / anchors.length) : 12;
+    const minGap = sampled.length > 1 ? Math.min(12, usableH / sampled.length) : 12;
 
     /** @type {number[]} */
-    const ys = anchors.map((anc, idx) => {
-      if (sh <= ch + 4 && anchors.length > 1) {
-        return padY + (idx / (anchors.length - 1)) * usableH;
-      }
+    const ys = sampled.map((anc) => {
       const rawRatio = Math.max(0, Math.min(1, (anc.el.offsetTop || 0) / Math.max(1, sh - 24)));
       return padY + rawRatio * usableH;
     });
@@ -575,21 +713,34 @@ export function syncMessageJumpRail(doc, scrollEl, railEl, anchors) {
 
     const focusY = st + ch * 0.28;
     let activeIdx = 0;
-    for (let i = 0; i < anchors.length; i++) {
-      const anc = anchors[i];
+    for (let i = 0; i < sampled.length; i++) {
+      const anc = sampled[i];
       if (anc !== undefined && (anc.el.offsetTop || 0) <= focusY + 24) {
         activeIdx = i;
       }
     }
-    if (sh > ch + 4 && st >= sh - ch - 12) {
-      activeIdx = anchors.length - 1;
+    if (st >= sh - ch - 12) {
+      activeIdx = sampled.length - 1;
     }
+
+    let rovingIdx = dotBtns.indexOf(/** @type {HTMLButtonElement} */ (doc.activeElement));
+    if (rovingIdx < 0) {
+      const savedKey = focusedKeyByRail.get(railEl);
+      if (savedKey !== undefined) {
+        rovingIdx = sampled.findIndex((s) => s.key === savedKey);
+      }
+    }
+    if (rovingIdx < 0) rovingIdx = activeIdx;
 
     for (let i = 0; i < dotBtns.length; i++) {
       const btn = dotBtns[i];
       if (btn === undefined) continue;
-      btn.style.top = `${(ys[i] ?? padY).toFixed(1)}px`;
-      btn.classList.toggle("is-active", i === activeIdx);
+      const nextTop = `${(ys[i] ?? padY).toFixed(1)}px`;
+      if (btn.style.top !== nextTop) btn.style.top = nextTop;
+      const nextCls = `tx-rail-dot${btn.className.includes("is-ask") ? " is-ask" : ""}${i === activeIdx ? " is-active" : ""}`;
+      if (btn.className !== nextCls) btn.className = nextCls;
+      const wantTab = i === rovingIdx ? 0 : -1;
+      if (btn.tabIndex !== wantTab) btn.tabIndex = wantTab;
     }
   };
 
@@ -602,8 +753,17 @@ export function syncMessageJumpRail(doc, scrollEl, railEl, anchors) {
   };
 
   scrollEl.addEventListener("scroll", scheduleSync, { passive: true });
+  /** @type {ResizeObserver | null} */
+  let ro = null;
+  if (typeof ResizeObserver === "function") {
+    ro = new ResizeObserver(scheduleSync);
+    ro.observe(scrollEl);
+  }
   railCleanupByScroll.set(scrollEl, () => {
-    scrollEl.removeEventListener("scroll", scheduleSync);
+    if (typeof scrollEl.removeEventListener === "function") {
+      scrollEl.removeEventListener("scroll", scheduleSync);
+    }
+    ro?.disconnect();
     if (rafId !== 0 && cancelFrame !== null) cancelFrame(rafId);
   });
 
@@ -744,6 +904,7 @@ export function renderThread(target, v) {
       kind === "review" ||
       (to?.kind === "person" && !mine && kind !== "done");
     anchors.push({
+      key: it.m.id,
       el: rowEl,
       time: clock(it.m.ts),
       preview: `${seatLabel(v, senderName(it.m))}: ${it.m.body}`,

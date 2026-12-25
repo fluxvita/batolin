@@ -2,4 +2,4 @@
 "@fluxvita/batolin": patch
 ---
 
-Refine Threads and transcript filter surfaces to borderless drafting-line rows and flush hairline scope tabs, add a dotted message jump rail on multi-message threads, and guard overlay surface animations against same-frame open/close races.
+Refine Threads and transcript filter surfaces to borderless drafting-line rows with a light warm ground on messages waiting for the person, flush hairline scope tabs, and a single-Tab-stop keyed message jump rail on scrollable threads.
