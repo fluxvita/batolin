@@ -1188,6 +1188,78 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         '(document.getElementById("thread-body")?.textContent ?? "").trim().length',
       );
       assert.ok(threadBodyLen > 0, "Threads view must render message body content");
+      // Select a 2-message non-scrolling thread (`改落地页`) -> jump rail stays hidden, while
+      // waiting message carries a light warm ground; when `#thread-body` overflows, rail appears
+      // with a single roving Tab stop.
+      await cdp.eval(`(() => {
+        const btn = Array.from(document.querySelectorAll("#tasks button.task")).find(
+          (b) => (b.textContent ?? "").includes("落地页") || (b.textContent ?? "").includes("0.2.0"),
+        );
+        btn?.click();
+      })()`);
+      await cdp.waitFor('document.querySelectorAll("#thread-body li.msg").length >= 2');
+      const draftingCheck = await cdp.eval<{
+        bubbleShadow: string;
+        asksBg: string;
+        pillShadow: string;
+        nonScrollHidden: boolean;
+        scrollVisible: boolean;
+        railDots: number;
+        tabStops: number;
+      }>(`(async () => {
+        const body = document.getElementById("thread-body");
+        const rail = document.getElementById("thread-jump-rail");
+        const b = document.querySelector("#thread-body .bubble");
+        const asksB = document.querySelector("#thread-body li.msg.asks .bubble");
+        const p = document.querySelector("#tasks-status-pills .tasks-st-pill.is-on");
+        const nonScrollHidden = body.scrollHeight <= body.clientHeight + 4 ? Boolean(rail?.hidden) : true;
+        const prevMaxH = body.style.maxHeight;
+        const prevFlex = body.style.flex;
+        body.style.maxHeight = "96px";
+        body.style.flex = "0 0 96px";
+        body.dispatchEvent(new Event("scroll"));
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const scrollVisible = !rail.hidden;
+        const dots = Array.from(document.querySelectorAll("#thread-jump-rail .tx-rail-dot"));
+        const railDots = dots.length;
+        const tabStops = dots.filter((d) => d.tabIndex === 0).length;
+        body.style.maxHeight = prevMaxH;
+        body.style.flex = prevFlex;
+        body.dispatchEvent(new Event("scroll"));
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        return {
+          bubbleShadow: b ? getComputedStyle(b).boxShadow : "",
+          asksBg: asksB ? getComputedStyle(asksB).backgroundColor : "",
+          pillShadow: p ? getComputedStyle(p).boxShadow : "",
+          nonScrollHidden,
+          scrollVisible,
+          railDots,
+          tabStops,
+        };
+      })()`);
+      assert.equal(
+        draftingCheck.bubbleShadow,
+        "none",
+        "thread messages use borderless drafting rows",
+      );
+      assert.notEqual(
+        draftingCheck.asksBg,
+        "rgba(0, 0, 0, 0)",
+        "message waiting on the person keeps a light ground",
+      );
+      assert.equal(draftingCheck.pillShadow, "none", "thread status tabs use flush hairline tabs");
+      assert.equal(
+        draftingCheck.nonScrollHidden,
+        true,
+        "jump rail hides when messages fit without scrolling",
+      );
+      assert.equal(
+        draftingCheck.scrollVisible,
+        true,
+        "jump rail mounts when thread body overflows vertically",
+      );
+      assert.ok(draftingCheck.railDots >= 2, "overflowing thread mounts dotted jump rail pips");
+      assert.equal(draftingCheck.tabStops, 1, "jump rail exposes a single Tab stop");
       await assertNoVisibleHidden("threads");
 
       // Narrow viewports on Threads: message timeline stays readable above composer; no horizontal overflow at 420px

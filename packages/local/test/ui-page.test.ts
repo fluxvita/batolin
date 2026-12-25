@@ -57,7 +57,12 @@ import {
   rememberSeatDeviceName,
   SENDING_UNAVAILABLE_MESSAGE,
 } from "../src/ui/page/capabilities.js";
-import { renderRelations, renderThread } from "../src/ui/page/collab.js";
+import {
+  renderRelations,
+  renderThread,
+  sampleRailAnchors,
+  syncMessageJumpRail,
+} from "../src/ui/page/collab.js";
 import { renderConstellationCosmos } from "../src/ui/page/constellation.js";
 import {
   chunkMarkIds,
@@ -9827,6 +9832,134 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       objects.delete("feishu");
       assert.equal(pruneStaleSelectedNodes(selectedNodes, objects, null), true);
       assert.equal(selectedNodes.size, 0);
+    });
+  });
+
+  describe("borderless drafting-line surfaces and keyed message jump rail", () => {
+    it("renders borderless drafting-line CSS rules with light ground on waiting messages, hides rail when non-scrolling, preserves dot DOM across draws, samples >40 messages, and uses a single roving Tab stop", () => {
+      const css = readFileSync(new URL("app.css", PAGE), "utf8");
+      for (const pat of [
+        /\.bubble\s*\{[^}]*box-shadow:\s*none/,
+        /\.msg\.mine\s+\.bubble\s*\{[^}]*background:\s*transparent/,
+        /\.msg\.asks\s+\.bubble\s*\{[^}]*background:\s*rgba\(255,\s*249,\s*232,\s*0\.72\)/,
+        /\.tasks\s+\.task\.selected\s*\{[^}]*box-shadow:\s*none/,
+        /\.tasks-st-pill\.is-on\s*\{[^}]*box-shadow:\s*none/,
+        /\.tx-filter\.is-on\s*\{[^}]*box-shadow:\s*none/,
+      ]) {
+        assert.ok(pat.test(css), `expected drafting-line CSS rule matching ${String(pat)}`);
+      }
+
+      const dom = installFakeDom(["thread-body", "thread-jump-rail"]);
+      try {
+        const scrollEl = dom.el("thread-body");
+        const railEl = dom.el("thread-jump-rail");
+        const m1 = dom.doc.createElement("li");
+        const m2 = dom.doc.createElement("li");
+        (m1 as unknown as { offsetTop: number }).offsetTop = 0;
+        (m2 as unknown as { offsetTop: number }).offsetTop = 180;
+
+        // 1. Two messages that need NO scrolling (`scrollHeight <= clientHeight + 4`) -> rail hidden!
+        (scrollEl as unknown as { scrollHeight: number; clientHeight: number }).scrollHeight = 200;
+        (scrollEl as unknown as { scrollHeight: number; clientHeight: number }).clientHeight = 200;
+        syncMessageJumpRail(dom.doc as never, scrollEl as never, railEl as never, [
+          { key: "m1", el: m1 as never, time: "10:01", preview: "You: first task" },
+          { key: "m2", el: m2 as never, time: "10:05", preview: "ios: short reply" },
+        ]);
+        assert.equal(railEl.hidden, true, "no jump rail where nothing scrolls");
+
+        // 2. Scrollable 2+ anchors -> renders pips, single Tab stop (roving tabindex), and preserves
+        //    the exact button DOM instances across repeated draws!
+        (scrollEl as unknown as { scrollHeight: number; clientHeight: number }).scrollHeight = 420;
+        let scrolledTo = -1;
+        (scrollEl as unknown as { scrollTo: (o: { top: number }) => void }).scrollTo = (o) => {
+          scrolledTo = o.top;
+        };
+        const twoAnchors = [
+          { key: "m1", el: m1 as never, time: "10:01", preview: "You: first task" },
+          {
+            key: "m2",
+            el: m2 as never,
+            time: "10:05",
+            preview: "ios: bundle\u202eid?",
+            isAsk: true,
+          },
+        ];
+        syncMessageJumpRail(dom.doc as never, scrollEl as never, railEl as never, twoAnchors);
+        assert.equal(railEl.hidden, false);
+        const dotsFirstDraw = dom.findAll(
+          railEl,
+          (n) => n.tag === "button" && n.className.includes("tx-rail-dot"),
+        );
+        assert.equal(dotsFirstDraw.length, 2);
+        assert.ok(dotsFirstDraw[1]?.className.includes("is-ask"));
+        assert.ok(dotsFirstDraw[1]?.attrs["aria-label"]?.includes("⟨U+202E⟩"));
+        assert.equal(
+          dotsFirstDraw.filter((d) => d.tabIndex === 0).length,
+          1,
+          "entire jump rail is a single Tab stop",
+        );
+        assert.equal(dotsFirstDraw.filter((d) => d.tabIndex === -1).length, 1);
+
+        // Second draw with unchanged messages keeps exact `<button>` instances (focus & hover preserved)
+        syncMessageJumpRail(dom.doc as never, scrollEl as never, railEl as never, twoAnchors);
+        const dotsSecondDraw = dom.findAll(
+          railEl,
+          (n) => n.tag === "button" && n.className.includes("tx-rail-dot"),
+        );
+        assert.equal(
+          dotsSecondDraw[0],
+          dotsFirstDraw[0],
+          "first dot DOM node preserved across draw",
+        );
+        assert.equal(
+          dotsSecondDraw[1],
+          dotsFirstDraw[1],
+          "second dot DOM node preserved across draw",
+        );
+
+        // ArrowDown / ArrowUp move roving tabindex focus along the rail and jump to message
+        (dom.doc as unknown as { activeElement: unknown }).activeElement = dotsSecondDraw[0];
+        try {
+          let focusedDot: unknown = dotsSecondDraw[0];
+          for (const d of dotsSecondDraw) {
+            (d as unknown as { focus: () => void }).focus = () => {
+              focusedDot = d;
+              (dom.doc as unknown as { activeElement: unknown }).activeElement = d;
+            };
+          }
+          railEl.listeners["keydown"]?.[0]?.({
+            key: "ArrowDown",
+            preventDefault: () => {},
+          } as never);
+          assert.equal(focusedDot, dotsSecondDraw[1]);
+          assert.equal(dotsSecondDraw[0]?.tabIndex, -1);
+          assert.equal(dotsSecondDraw[1]?.tabIndex, 0);
+          assert.equal(scrolledTo, 170);
+        } finally {
+          (dom.doc as unknown as { activeElement: unknown }).activeElement = null;
+        }
+
+        // 3. Above 40 messages: keeps every ask message + first/last + spaced samples (<= ~40 total)
+        const manyAnchors = Array.from({ length: 120 }, (_, i) => ({
+          key: `msg-${i}`,
+          el: m1 as never,
+          time: "10:00",
+          preview: `Message ${i}`,
+          isAsk: i === 17 || i === 53 || i === 91,
+        }));
+        const sampled = sampleRailAnchors(manyAnchors);
+        assert.ok(sampled.length <= 42, `expected downsampled rail count, got ${sampled.length}`);
+        assert.equal(sampled[0]?.origIdx, 0);
+        assert.equal(sampled[sampled.length - 1]?.origIdx, 119);
+        for (const askIdx of [17, 53, 91]) {
+          assert.ok(
+            sampled.some((s) => s.origIdx === askIdx),
+            `must preserve ask message at index ${askIdx}`,
+          );
+        }
+      } finally {
+        dom.restore();
+      }
     });
   });
 
