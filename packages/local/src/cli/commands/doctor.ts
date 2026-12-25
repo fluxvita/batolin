@@ -392,6 +392,7 @@ interface SeatObject {
     message?: string;
   } | null;
   name_mismatch?: string | null;
+  follows_name?: boolean | null;
   reply_blocked?: string | null;
   batches_full?: { batches: number; since: string; launched: boolean } | null;
   failed_deliveries?: number | null;
@@ -418,7 +419,7 @@ export function dayCheck(line: string, objects: readonly object[]): Finding[] {
 }
 
 /** Whether a session's name is a seat's, `<line>:<seat>` (4.2). */
-function namesSeat(name: string): boolean {
+export function namesSeat(name: string): boolean {
   const at = name.indexOf(":");
   return at >= 0 && isName(name.slice(0, at)) && isName(name.slice(at + 1));
 }
@@ -495,14 +496,18 @@ export function seatChecks(
         message: `${where} is a session you opened without ${what} (or it has not had a turn since it was taken): messages it should take at the start of a turn are held, and it gets no hint at its start; ${fix}`,
       });
     }
-    // 4.2: named as another seat, and still this one. Any other name is no mistake (a session
-    // rebound or registered may have any).
-    if (typeof o.name_mismatch === "string" && namesSeat(o.name_mismatch)) {
+    // 4.2: named as another seat, and did not go there though it follows its name. Any
+    // other stays whatever it is named (0057): no mistake. An older local process does not say.
+    if (
+      typeof o.name_mismatch === "string" &&
+      namesSeat(o.name_mismatch) &&
+      (o.follows_name === undefined || o.follows_name === true)
+    ) {
       found.push({
         level: "warning",
         code: "name_mismatch",
         host: o.host ?? o.line,
-        message: `${where} is a session now named ${shown(o.name_mismatch)}, and still this seat: that seat has a live instance, or its name may not be taken by a rename (the rules or ${upstream} do not allow it, it has management rights, it is under a wildcard seat, or it is declared and this session registered itself), or this session does not follow renames (batolin started it, it was declared by BATOLIN_SEAT, or it became the seat under an older batolin); to move it, use batolin seat rebind or batolin seat unregister`,
+        message: `${where} is a session now named ${shown(o.name_mismatch)}, and still this seat: that seat has a live instance, or its name may not be taken by a rename (the rules or ${upstream} do not allow it, it has management rights, or it is under a wildcard seat); to move it, use batolin seat rebind or batolin seat unregister`,
       });
     }
     // It cannot answer: who writes to it would wait for nothing.

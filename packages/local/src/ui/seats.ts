@@ -147,3 +147,33 @@ export async function writeSeat(
     throw err;
   }
 }
+
+const REBIND = ["line", "seat", "session_id", "expect_instance"] as const;
+
+/**
+ * seat.rebind as the page may ask it (4.13, decision 0057): these four, all of them, and nothing
+ * else (no `create`, no `pid`), always with the page's limits; so that what was looked at is what
+ * is done, whatever the page is made to say.
+ */
+export function rebindParams(given: Record<string, unknown>): {
+  line: string;
+  seat: string;
+  session_id: string;
+  expect_instance: string | null;
+  limited: true;
+} {
+  const { line, seat, session_id, expect_instance } = given;
+  if (
+    Object.keys(given).some((k) => !(REBIND as readonly string[]).includes(k)) ||
+    typeof line !== "string" ||
+    typeof seat !== "string" ||
+    typeof session_id !== "string" ||
+    (expect_instance !== null && typeof expect_instance !== "string")
+  ) {
+    throw new RequestError({
+      code: "bad_request",
+      message: `seat.rebind from the page takes ${REBIND.join(", ")}: all of them, and nothing else`,
+    });
+  }
+  return { line, seat, session_id, expect_instance, limited: true };
+}

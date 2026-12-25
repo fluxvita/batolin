@@ -227,6 +227,12 @@ test("seatChecks: a session named otherwise than its seat", () => {
     seatChecks([seat({ instance: "1.1", host: "claude-code", open: {}, name_mismatch: null })]),
     [],
   );
+  // Only one that follows its name should have gone there (0057); an older process does not say.
+  const by = (follows_name: boolean | null) =>
+    seatChecks([
+      seat({ instance: "1.1", host: "claude-code", name_mismatch: "default:qa", follows_name }),
+    ]).filter((w) => w.code === "name_mismatch").length;
+  assert.deepEqual([by(true), by(false), by(null)], [1, 0, 0]);
 });
 
 // Fails if a seat named source (from before 0037 reserved it) is not a warning telling to rename

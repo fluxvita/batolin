@@ -35,6 +35,8 @@ export interface AdapterSession {
   host_env?: HostEnv;
   /** The host's own id for the session (the short id `claude agents` lists), when it has one. */
   host_id?: string;
+  /** The directory it works in, when the host lists it (4.14). */
+  cwd?: string;
 }
 
 /** The `adapter` field of `hello` (specification 4.14, "版本与握手"). */
