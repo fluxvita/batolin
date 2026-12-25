@@ -1078,26 +1078,6 @@ export function createSeatFormController(deps) {
         const seatLine = String(params["line"]);
         const seatName = String(params["name"]);
         const seatRun = params["run"] === "manual" ? "manual" : "on_message";
-        if (page.declaredSeatModes instanceof Map) {
-          const wrDecl =
-            wr.result !== null && typeof wr.result === "object"
-              ? /** @type {{ declaration?: { start?: { permission_mode?: unknown } } }} */ (
-                  wr.result
-                ).declaration
-              : undefined;
-          const baseDecl =
-            declaration !== null && typeof declaration === "object"
-              ? /** @type {{ start?: { permission_mode?: unknown } }} */ (declaration)
-              : undefined;
-          const declMode = wrDecl?.start?.permission_mode ?? baseDecl?.start?.permission_mode;
-          const recordedMode =
-            typeof declMode === "string" && declMode !== ""
-              ? declMode
-              : typeof params["permission_mode"] === "string" && params["permission_mode"] !== ""
-                ? params["permission_mode"]
-                : null;
-          page.declaredSeatModes.set(`${seatLine}\0${seatName}`, recordedMode);
-        }
         const nextHint =
           seatRun === "manual" ? "Press Start to run it." : "It starts when a message arrives.";
         writing = false;
@@ -1272,9 +1252,6 @@ export function createSeatFormController(deps) {
         }
         writing = false;
         busy = false;
-        if (page.declaredSeatModes instanceof Map) {
-          page.declaredSeatModes.delete(`${line}\0${name}`);
-        }
         const stays = Boolean(/** @type {{ stays?: unknown }} */ (wr.result)?.stays);
         closeSeatFormSheet(true, { force: true });
         deps.onSeatRemoved(line, name, stays);

@@ -295,8 +295,6 @@ const page = {
   rules: null,
   /** @type {Map<string, Set<string>>} */
   cannotAnswerByLine: new Map(),
-  /** @type {Map<string, string | null>} */
-  declaredSeatModes: new Map(),
   /** @type {Map<string, string>} */
   replyBlockedCauses: new Map(),
   /** @type {Map<string, { messageId: string, line: string, seat: string | null, reason: string, ts: string }>} */

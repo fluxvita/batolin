@@ -215,7 +215,6 @@ function formatOpenCommand(raw) {
  *   line?: string | null,
  *   adapters?: readonly unknown[] | null,
  *   wildcardSeats?: readonly Record<string, unknown>[] | null,
- *   declaredSeatModes?: ReadonlyMap<string, string | null> | null,
  *   replyBlockedCause?: string | null,
  * }} [opts]
  * @returns {{ name: string, kind: "seat" | "source", cells: [string, string][] }}

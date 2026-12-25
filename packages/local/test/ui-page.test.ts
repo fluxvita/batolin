@@ -12323,13 +12323,53 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       ),
       null,
     );
-    // Reads explicit permission_mode, wildcard prefix, and page-declared modes
+    // Reads explicit permission_mode on state object
     for (const mode of ["read-only", "workspace-write", "danger-full-access"]) {
       assert.deepEqual(
         resolveSeatSandbox({ seat: "cx", host: "codex", permission_mode: mode }, { adapters }),
         { mode, isSandbox: true },
       );
     }
+    // Wildcard matching uses `names` (registered under the wildcard) and requires `host === w.kind`,
+    // never guessing by prefix: an independently declared `w-main` ("danger-full-access" in config,
+    // whose SeatStatus carries no permission_mode) must NOT be misreported as wildcard `w-`'s "read-only".
+    const codexWildcard = {
+      line: "ops",
+      prefix: "w-",
+      kind: "codex",
+      permission_mode: "read-only",
+      names: ["w-1", "w-2"],
+    };
+    assert.deepEqual(
+      resolveSeatSandbox(
+        { seat: "w-1", host: "codex" },
+        { line: "ops", adapters, wildcardSeats: [codexWildcard] },
+      ),
+      { mode: "read-only", isSandbox: true },
+    );
+    assert.equal(
+      resolveSeatSandbox(
+        { seat: "w-main", host: "codex" },
+        { line: "ops", adapters, wildcardSeats: [codexWildcard] },
+      ),
+      null,
+      "independently declared w-main must never inherit wildcard w-'s read-only mode by prefix",
+    );
+    assert.deepEqual(
+      resolveSeatSandbox(
+        { seat: "w-main", host: "codex", permission_mode: "danger-full-access" },
+        { line: "ops", adapters, wildcardSeats: [codexWildcard] },
+      ),
+      { mode: "danger-full-access", isSandbox: true },
+    );
+    assert.equal(
+      resolveSeatSandbox(
+        { seat: "w-1", host: "claude-code" },
+        { line: "ops", adapters, wildcardSeats: [codexWildcard] },
+      ),
+      null,
+      "wildcard mode applies only when the seat's host matches the wildcard's kind",
+    );
     assert.deepEqual(
       resolveSeatSandbox(
         { seat: "worker-3", host: "codex" },
@@ -12337,17 +12377,15 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           line: "scale",
           adapters,
           wildcardSeats: [
-            { line: "scale", prefix: "worker-", kind: "codex", permission_mode: null },
+            {
+              line: "scale",
+              prefix: "worker-",
+              kind: "codex",
+              permission_mode: null,
+              names: ["worker-3"],
+            },
           ],
         },
-      ),
-      { mode: "read-only", isSandbox: true },
-    );
-    const declaredModes = new Map<string, string | null>([["ops\0cx-new", null]]);
-    assert.deepEqual(
-      resolveSeatSandbox(
-        { seat: "cx-new", host: "codex" },
-        { line: "ops", adapters, declaredSeatModes: declaredModes },
       ),
       { mode: "read-only", isSandbox: true },
     );
@@ -12628,7 +12666,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         status: { objects },
         cannotAnswerByLine: new Map(),
         replyBlockedCauses,
-        declaredSeatModes: new Map(),
         rejectedMessages: new Map(),
         handedMessages: new Map(),
         sendingUnavailableReason: null,
@@ -12813,14 +12850,15 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.equal(cmd.command.includes("--provider"), false);
       assert.equal(cmd.command.includes("--profile"), false);
 
-      const declaredSeatModes = new Map<string, string | null>();
+      let addCalls = 0;
       const ctrl = createSeatFormController({
-        page: { line: "default", lineOrder: ["default"], declaredSeatModes },
+        page: { line: "default", lineOrder: ["default"] },
         ask: (async (op: string, reqParams: Record<string, unknown> = {}) => {
           if (op === "seat.choices") {
             return { ok: true, result: { hosts: [codexChoice], directories: ["/srv/repo"] } };
           }
           if (op === "seat.add") {
+            addCalls += 1;
             const declaration = {
               line: reqParams["line"],
               name: reqParams["name"],
@@ -12886,7 +12924,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       const confirmBtn = dom.findAll(sheet, (n) => n.id === "sf-confirm-add-btn")[0];
       confirmBtn?.dispatch("click");
       await new Promise((r) => setTimeout(r, 0));
-      assert.equal(declaredSeatModes.get("default\0cx-review"), "read-only");
+      assert.equal(addCalls, 2);
     } finally {
       dom.restore();
     }

@@ -623,18 +623,17 @@ export function accountEnvPayload(host, configDir, adapters = []) {
 const KNOWN_SANDBOX_MODES = new Set(["read-only", "workspace-write", "danger-full-access"]);
 
 /**
- * Resolves a seat's known sandbox or permission mode strictly from reported data (never guessing
- * a default when the seat's declaration was not reported):
+ * Resolves a seat's known sandbox or permission mode strictly from live reported data (never
+ * guessing by prefix or caching across edits to config.json):
  *   1. `o.sandbox` or `o.permission_mode` on the seat's state object;
- *   2. a matching wildcard prefix in `local.status.wildcard_seats` (`w.permission_mode` or the
- *      online adapter's `default_permission_mode` when the wildcard omitted `permission_mode`);
- *   3. a seat declared from this page session (`declaredSeatModes` map keyed by `line\0seat`).
+ *   2. an entry in `local.status.wildcard_seats` on `line` whose `names` list explicitly contains
+ *      `seat` and whose `kind` equals `o.host` (`w.permission_mode`, or the online adapter's
+ *      `default_permission_mode` when the wildcard omitted `permission_mode`).
  * @param {Record<string, unknown> | null | undefined} o
  * @param {{
  *   line?: string | null,
  *   adapters?: readonly unknown[] | null,
  *   wildcardSeats?: readonly Record<string, unknown>[] | null,
- *   declaredSeatModes?: ReadonlyMap<string, string | null> | null,
  * }} [opts]
  * @returns {{ mode: string, isSandbox: boolean } | null}
  */
@@ -656,33 +655,26 @@ export function resolveSeatSandbox(o, opts = {}) {
     mode = o["sandbox"].trim();
   } else if (typeof o["permission_mode"] === "string" && o["permission_mode"].trim() !== "") {
     mode = o["permission_mode"].trim();
-  } else if (seat !== "" && Array.isArray(opts.wildcardSeats)) {
+  } else if (
+    seat !== "" &&
+    host !== "" &&
+    !("remote_reason" in o) &&
+    Array.isArray(opts.wildcardSeats)
+  ) {
     const wc = opts.wildcardSeats.find(
       (w) =>
         w !== null &&
         typeof w === "object" &&
         (line === "" || w["line"] === line) &&
-        typeof w["prefix"] === "string" &&
-        w["prefix"] !== "" &&
-        seat.startsWith(w["prefix"]),
+        w["kind"] === host &&
+        Array.isArray(w["names"]) &&
+        w["names"].includes(seat),
     );
     if (wc !== undefined) {
-      const wcHost = typeof wc["kind"] === "string" ? wc["kind"] : host;
-      const wcAd = wcHost !== host ? findAdapterDeclaration(wcHost, opts.adapters) : ad;
       mode =
         typeof wc["permission_mode"] === "string" && wc["permission_mode"].trim() !== ""
           ? wc["permission_mode"].trim()
-          : (wcAd?.defaultPermissionMode ?? null);
-    }
-  }
-  if (mode === null && seat !== "" && line !== "" && opts.declaredSeatModes instanceof Map) {
-    const key = `${line}\0${seat}`;
-    if (opts.declaredSeatModes.has(key)) {
-      const recorded = opts.declaredSeatModes.get(key) ?? null;
-      mode =
-        typeof recorded === "string" && recorded.trim() !== ""
-          ? recorded.trim()
-          : (ad?.defaultPermissionMode ?? (host === "codex" ? "read-only" : null));
+          : (ad?.defaultPermissionMode ?? null);
     }
   }
   if (mode === null || mode === "") return null;

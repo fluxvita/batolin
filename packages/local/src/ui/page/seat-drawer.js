@@ -2118,7 +2118,6 @@ export function createSeatDrawerController(deps) {
           line,
           adapters,
           wildcardSeats: wildcardSeatsList(),
-          declaredSeatModes: page.declaredSeatModes instanceof Map ? page.declaredSeatModes : null,
         })
       : null;
     const rbCause = replyBlockedCauseFor(line, seat);
@@ -2352,7 +2351,6 @@ export function createSeatDrawerController(deps) {
         line,
         adapters,
         wildcardSeats: wildcardSeatsList(),
-        declaredSeatModes: page.declaredSeatModes instanceof Map ? page.declaredSeatModes : null,
         replyBlockedCause: rbCause,
       });
       for (const [k, v] of row.cells) {
