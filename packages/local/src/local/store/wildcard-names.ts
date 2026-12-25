@@ -113,6 +113,8 @@ export class CloudHolds {
   }
 
   remove(line: string, prefix: string): void {
-    this.db.prepare("DELETE FROM cloud_holds WHERE line = ? AND prefix = ?").run(line, prefix);
+    this.db
+      .prepare("DELETE FROM cloud_holds WHERE line = ? AND prefix = ? AND hub IS coalesce(?, hub)")
+      .run(line, prefix, this.hub);
   }
 }

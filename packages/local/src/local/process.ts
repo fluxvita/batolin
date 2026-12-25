@@ -651,7 +651,7 @@ export class LocalProcess {
                       ),
                     shared: (line: string) => shared({ lines: store.cloudLines }, line),
                     sent: () => void extra.outbox?.send(),
-                    user: () => store.cloudLines.selfUser(),
+                    user: (line: string) => store.cloudLines.selfUserOn(line),
                     partyOfUser: (line: string, user: string) =>
                       partyOfUser({ lines: store.cloudLines }, line, user),
                     takesPeople: () => cloud.takesPeople(),

@@ -812,11 +812,27 @@ const PARTS = `
 // alone: it may outlast that (a name registered just as its line was left), and has to go with it.
 const HUBS = `
   ALTER TABLE cloud_lines ADD COLUMN hub TEXT NOT NULL DEFAULT '';
-  ALTER TABLE cloud_declared ADD COLUMN hub TEXT NOT NULL DEFAULT '';
   ALTER TABLE cloud_sub_queue ADD COLUMN hub TEXT NOT NULL DEFAULT '';
   ALTER TABLE cloud_outbox ADD COLUMN hub TEXT NOT NULL DEFAULT '';
-  ALTER TABLE cloud_holds ADD COLUMN hub TEXT NOT NULL DEFAULT '';
-  ALTER TABLE former_lines ADD COLUMN hub TEXT NOT NULL DEFAULT '';
+  -- Two hubs may each have one of the same name: the hub is in the key.
+  CREATE TABLE of_hub_declared (
+    hub TEXT NOT NULL, line TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (hub, line, name)
+  ) STRICT;
+  INSERT INTO of_hub_declared SELECT '', line, name FROM cloud_declared;
+  DROP TABLE cloud_declared;
+  ALTER TABLE of_hub_declared RENAME TO cloud_declared;
+  CREATE TABLE of_hub_holds (
+    hub TEXT NOT NULL, line TEXT NOT NULL, prefix TEXT NOT NULL, PRIMARY KEY (hub, line, prefix)
+  ) STRICT;
+  INSERT INTO of_hub_holds SELECT '', line, prefix FROM cloud_holds;
+  DROP TABLE cloud_holds;
+  ALTER TABLE of_hub_holds RENAME TO cloud_holds;
+  CREATE TABLE of_hub_former (
+    hub TEXT NOT NULL, line TEXT NOT NULL, version TEXT, PRIMARY KEY (hub, line)
+  ) STRICT;
+  INSERT INTO of_hub_former SELECT '', line, version FROM former_lines;
+  DROP TABLE former_lines;
+  ALTER TABLE of_hub_former RENAME TO former_lines;
   -- Whose the cache is, one row for each: before, one row in all.
   CREATE TABLE cloud_owners (
     hub       TEXT PRIMARY KEY,

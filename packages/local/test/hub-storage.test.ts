@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
+import { localParts } from "../src/local/process.ts";
 import type { CloudLines, PulledSnapshot } from "../src/local/store/cloud-lines.ts";
 import { MIGRATIONS } from "../src/local/store/schema.ts";
 import { Store, type StoredMessage } from "../src/local/store/store.ts";
@@ -40,7 +41,9 @@ function two(t: TestContext) {
     ...{ joined: hub.joined(), user: hub.selfUser(), device: hub.ownerDevice() },
     ...{ declared: hub.declared().length, queued: hub.queued().length },
     outbox: hub.outbox().map((i) => i.messageId),
-    former: ["alpha-left", "beta-left"].filter((l) => store.lineRemovals.formerVersion(l) === 1),
+    former: ["alpha-left", "beta-left"].filter((l) =>
+      ["", "second"].some((h) => store.lineRemovals.formerVersion(l, h) === 1),
+    ),
   });
   return { path, store, all, a, b, of };
 }
@@ -109,6 +112,72 @@ describe("two hubs in one store", () => {
     assert.deepEqual([s.a.declared().length, s.a.queued().length], [1, 1]);
     s.b.clear();
     assert.deepEqual([s.all.declared().length, s.all.queued().length], [1, 1]);
+  });
+
+  // Fails if a message out for a hub's relay now, its answer awaited, is taken for unsent and its
+  // sender told so, when the line is removed elsewhere: the hub may have it. By whichever view, and
+  // as the local process has it wired: the removal is told to the cache of all.
+  it("a message on its way out: not dropped with its line", (t) => {
+    const s = two(t);
+    const dropped: string[] = [];
+    s.all.onOutboxDropped((ids) => dropped.push(...ids));
+    s.b.sending = (id) => id === "m-beta";
+    for (const view of [s.all, s.b]) view.dropOutboxUpTo("beta", 9);
+    s.b.setJoined([]);
+    assert.deepEqual([dropped, s.of(s.b).outbox], [[], ["m-beta"]]);
+    s.all.dropOutboxUpTo("alpha", 9);
+    assert.deepEqual(dropped, ["m-alpha"], "one that only waits is");
+
+    const sb = new Sandbox(t);
+    const store = Store.open(sb.paths.store, { fullfsync: false });
+    t.after(() => store.close());
+    const parts = localParts(sb.paths, store, () => {});
+    parts.outbox.sending = () => true;
+    store.cloudLines.setJoined(["team"]);
+    store.cloudLines.outboxAdd("m1", "team", "2026-12-26T10:00:00.000Z");
+    store.cloudLines.dropOutboxUpTo("team", 9);
+    assert.equal(store.cloudLines.outbox().length, 1);
+  });
+
+  // Fails if through one hub's view what is kept for a line that is another's can be taken out,
+  // read or added to.
+  it("what waits for another hub's line: not to be reached", (t) => {
+    const s = two(t);
+    const before = s.of(s.a);
+    s.b.dropOutboxUpTo("alpha", 9);
+    s.b.dequeueSeat("alpha", "dev");
+    s.b.removeDeclared("alpha", "dev");
+    s.b.addDeclared("alpha", "mine");
+    s.b.enqueue("alpha", { action: "remove", seat: "dev", subject: "t.x", fallback: false });
+    assert.deepEqual(s.of(s.a), before);
+    assert.deepEqual([s.b.queued("alpha"), s.b.hereBefore("alpha", 0)], [[], false]);
+    assert.deepEqual([s.a.queued("alpha").length, s.a.hereBefore("alpha", 0)], [1, true]);
+    assert.deepEqual(s.of(s.b).declared, 1);
+  });
+
+  // Fails if of two hubs that each had a line of one name, or hold a prefix or a declared name on
+  // one, only one is kept.
+  it("the same names at two hubs, one after the other: both kept", (t) => {
+    const { store, a, b } = two(t);
+    for (const hub of [a, b]) {
+      hub.setJoined(["same"]);
+      hub.put(snapshot("same", "x"));
+      hub.addDeclared("same", "dev");
+      hub.setJoined([]);
+      hub.addDeclared("same", "late");
+    }
+    const { lineRemovals, cloudHolds } = store;
+    assert.deepEqual(
+      [lineRemovals.formerVersion("same"), lineRemovals.formerVersion("same", "second")],
+      [1, 1],
+    );
+    assert.deepEqual([a.declared().length, b.declared().length], [1, 1]);
+    for (const hub of ["", "second"]) cloudHolds.of(hub).add("same", "dev");
+    cloudHolds.of("second").remove("same", "dev");
+    assert.deepEqual(
+      [cloudHolds.of("").all().length, cloudHolds.of("second").all().length],
+      [1, 0],
+    );
   });
 
   // Fails if one hub can take over, change or take out a line that is another's, by having one of
