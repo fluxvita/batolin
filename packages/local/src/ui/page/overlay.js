@@ -5,7 +5,7 @@
 // Pure DOM nodes only; 100% CSP safe.
 
 import { createAvatarMedallion, getSeatAvatar } from "./avatars.js";
-import { SENDING_UNAVAILABLE_MESSAGE } from "./capabilities.js";
+import { WRITE_FROM_DETAILS_MESSAGE } from "./capabilities.js";
 import {
   context,
   contextHealth,
@@ -2338,7 +2338,7 @@ export function createOverlayController(deps) {
           composeWrap.className = "ov-insp-compose-wrap";
           const noteRow = document.createElement("div");
           noteRow.className = "ov-insp-compose";
-          noteRow.append(t("span", SENDING_UNAVAILABLE_MESSAGE, { className: "hint" }));
+          noteRow.append(t("span", WRITE_FROM_DETAILS_MESSAGE, { className: "hint" }));
           composeWrap.append(noteRow);
           wrap.append(composeWrap);
 
@@ -2606,7 +2606,7 @@ export function createOverlayController(deps) {
 
                 const unavail = document.createElement("div");
                 unavail.className = "ov-inline-actions";
-                unavail.append(t("span", SENDING_UNAVAILABLE_MESSAGE, { className: "hint" }));
+                unavail.append(t("span", WRITE_FROM_DETAILS_MESSAGE, { className: "hint" }));
                 if (b.canAttach !== false) {
                   const enterBtn = document.createElement("button");
                   enterBtn.type = "button";

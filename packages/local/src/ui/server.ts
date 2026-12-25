@@ -66,6 +66,7 @@ export const READ_ONLY: ReadonlySet<string> = new Set([
   "status.get",
   "queue.list",
   "msg.get",
+  "msg.sent",
   // What seats wrote to the person (0055), over every line.
   "person.inbox",
   "log.query",
