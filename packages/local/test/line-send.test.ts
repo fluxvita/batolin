@@ -29,6 +29,8 @@ function rig(t: TestContext) {
     changes: [] as object[],
   };
   const request = async (op: string, { line, ...p }: Record<string, unknown>) => {
+    // On its way: what else asks meanwhile gets there too.
+    await new Promise((r) => setImmediate(r));
     assert.deepEqual([op, line], ["line.describe", "team"]);
     if (!h.up) throw new ProtocolError("offline", "not now");
     if (h.old) return { ok: false, error: { code: "unknown_op" } };
@@ -42,8 +44,10 @@ function rig(t: TestContext) {
     new LineSender({
       store,
       log: () => {},
-      proposalState: async () => {
+      proposalState: async (id) => {
         if (!h.up) throw new ProtocolError("offline", "not now");
+        if (id === "lost") throw new ProtocolError("not_found", "no such proposal");
+        if (id === "odd") throw new ProtocolError("internal", "not one");
         return { state: h.state };
       },
       request,
@@ -154,6 +158,51 @@ describe("the words of a line shared from here", () => {
       await s.look();
       assert.equal(r.h.changes.length, 1);
     }
+  });
+
+  // Fails if a proposal the hub does not know, or cannot say of, keeps the words of another line
+  // from being sent; or if one it does not know is asked for again and again.
+  it("one proposal the hub does not know holds up no other", async (t) => {
+    const r = rig(t);
+    r.store.lineDescriptions.shared("lost", "old");
+    r.store.lineDescriptions.shared("odd", "older");
+    r.store.lineDescriptions.shared("p1", "team");
+    r.join();
+    await r.make().look();
+    assert.deepEqual(r.h.changes, [SAID]);
+    assert.deepEqual(
+      r.store.lineDescriptions.shares().map((s) => s.proposal),
+      ["odd"],
+    );
+  });
+
+  // Fails if, the person changing them just as they are sent, the old words are written over the
+  // new, in either order of the two.
+  it("changed at the moment they are sent: the person's stand", async (t) => {
+    for (const first of ["person", "sender"]) {
+      const r = rig(t);
+      const s = r.make();
+      r.store.lineDescriptions.shared("p1", "team");
+      r.h.old = true;
+      r.join();
+      await s.look();
+      r.h.old = false;
+      const run = { person: () => r.change({ title: "New" }), sender: () => s.look() };
+      const second = first === "person" ? "sender" : "person";
+      await Promise.all([run[first as "person"](), run[second]()]);
+      assert.deepEqual([r.h.hub.title, r.h.hub.about], ["New", SAID.about], first);
+      assert.deepEqual(r.shown(), ["New", false], first);
+    }
+  });
+
+  // Fails if words the person changed after the share, before it was confirmed, go as they were.
+  it("changed between the share and its confirmation: as last written", async (t) => {
+    const r = rig(t);
+    r.store.lineDescriptions.shared("p1", "team");
+    await r.change({ title: "Tools" });
+    r.join();
+    await r.make().look();
+    assert.deepEqual(r.h.changes, [{ title: "Tools", about: SAID.about }]);
   });
 
   // Fails if the hub's being away, or batolin's being started again, loses what is to be sent.

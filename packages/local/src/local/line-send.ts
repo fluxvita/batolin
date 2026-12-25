@@ -3,6 +3,7 @@
 // confirmed: the proposal is remembered, not the line, so that a line of the same name that others
 // made, taken part in some other way, never gets what this computer had for its own.
 
+import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { hubWords } from "../cloud/line-words.ts";
 import type { HubDescription } from "./store/cloud-lines.ts";
 import type { Store } from "./store/store.ts";
@@ -51,13 +52,31 @@ export class LineSender {
       if (!cloudLines.isJoined(line)) lineDescriptions.notToSend(line);
     }
     for (const { proposal, line } of lineDescriptions.shares()) {
-      const { state } = await this.o.proposalState(proposal);
+      const state = await this.stateOf(proposal);
       if (state === "pending") continue;
       // Confirmed, and not on this computer yet: its snapshot is on the way.
       if (state === "confirmed" && !cloudLines.isJoined(line)) continue;
       lineDescriptions.decided(proposal, state === "confirmed" ? line : null);
     }
-    for (const line of lineDescriptions.toSend()) await this.send(line);
+    for (const line of lineDescriptions.toSend()) {
+      await lineDescriptions.inTurn(line, () => this.send(line));
+    }
+  }
+
+  /**
+   * What became of a proposal. One the hub does not know (cleared there, or another hub's) will not
+   * be confirmed any more; one it could not say of is asked for again, and holds up no other. Only
+   * without the hub nothing goes on.
+   */
+  private async stateOf(proposal: string): Promise<string> {
+    try {
+      return (await this.o.proposalState(proposal)).state;
+    } catch (err) {
+      if (!(err instanceof ProtocolError) || err.code === "offline") throw err;
+      if (err.code === "not_found") return "gone";
+      this.o.log(`the proposal ${proposal} to share a line: ${err.message}`);
+      return "pending";
+    }
   }
 
   /** Asks first: what the hub has had, from another computer or taken away there, stands. */
@@ -66,7 +85,8 @@ export class LineSender {
     const has = await this.o.request("line.describe", { line });
     if (!this.taken(line, has)) return;
     const there = described(has);
-    // Read again after the wait: changed here meanwhile, or the line left.
+    // Read only now: changed by the person while this waited its turn (they went with that), or the
+    // line left meanwhile.
     const own = lineDescriptions.get(line);
     if (own?.toSend !== true || !cloudLines.isJoined(line)) return;
     if (there !== null) return cloudLines.setDescribed(line, there);
