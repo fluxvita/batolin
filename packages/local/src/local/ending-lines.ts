@@ -8,7 +8,9 @@
 //
 // A name can be used again before the notice comes, so which line it is about is never told by the
 // name: one on the hub by its version (one made again goes on from the removed one's, 5.10); one
-// here by that it was shared once, up to that version. A line made here since never was.
+// here by that it was shared once, up to that version. A line made here since never was. Nor by the
+// name whose it is (decision 0043): a hub speaks of its own line only, and another hub may have one
+// of the same name; the line here is that hub's it is on, or was last on.
 
 import type { LineRemovedNotice } from "../cloud/notices.ts";
 import { ENDING_KEEP_MS } from "./line-removal.ts";
@@ -25,14 +27,23 @@ export const COMMAND_GRACE_MS = 30_000;
 /** How often the lines whose time is up are looked for. */
 export const ENDING_CHECK_MS = 60_000;
 
-export interface EndingLinesOptions {
-  removals: LineRemovals;
+/** The registration a notice came by: what is that hub's, and nothing of another's. */
+export interface NoticeFrom {
+  /** What its rows in the store are kept under. */
+  hub: string;
+  /** Its view of the lines (CloudLines.of). */
   lines: Pick<CloudLines, "get" | "isJoined" | "dropOutboxUpTo">;
-  /** This device's id on the hub now, or null. */
+  /** This device's id on it now, or null. */
   deviceId: () => string | null;
   leaving: { has(line: string): boolean; remove(line: string): void };
   /** The line is on the hub no more: not taken part in from now on (CloudSync.gone). */
   gone: (line: string) => void;
+}
+
+export interface EndingLinesOptions {
+  removals: LineRemovals;
+  /** Whether the line is one of any hub's here. */
+  isJoined: (line: string) => boolean;
   /** Whether there is such a line here. */
   exists: (line: string) => boolean;
   /** Tells the line's seats (4.6); `clearsAt` null: it is not cleared by itself. */
@@ -57,30 +68,35 @@ export class EndingLines {
   }
 
   /** Acts on the notice; whether the removal was asked for on this computer. Throws: not done. */
-  take(n: LineRemovedNotice): { own: boolean } {
+  take(n: LineRemovedNotice, from: NoticeFrom): { own: boolean } {
     const { line, version } = n.removed;
     const proposal = this.o.removals.proposalOf(n.removed.proposal_id);
     const own = proposal !== null && proposal.line === line;
-    const device = this.o.deviceId();
+    const device = from.deviceId();
     // This computer took no part in it: a line of that name here has nothing to do with it.
     if (device === null || !n.removed.devices.includes(device)) return { own };
     // What waits to be sent to the removed line never goes to another of its name.
-    this.o.lines.dropOutboxUpTo(line, version);
+    from.lines.dropOutboxUpTo(line, version);
     // Cleared here by this very proposal: what is here under the name now is another.
     if (own && proposal.done) return { own };
-    if (this.o.leaving.has(line)) {
+    if (from.leaving.has(line)) {
       // It had left already, the hub not told yet: nothing is left to tell, nothing ends here.
-      this.o.leaving.remove(line);
+      from.leaving.remove(line);
       return { own };
     }
-    if (this.o.lines.isJoined(line)) {
+    if (from.lines.isJoined(line)) {
       // Its version not known yet (joined just now), or a later one: the line made again.
-      const now = this.o.lines.get(line)?.version;
+      const now = from.lines.get(line)?.version;
       if (typeof now !== "number" || now > version) return { own };
-      this.o.gone(line);
+      from.gone(line);
     }
+    // The line of that name here is another hub's: nothing of it ends.
+    if (this.o.isJoined(line)) return { own };
     if (this.o.removals.get(line) !== null || !this.o.exists(line)) return { own };
-    const former = this.o.removals.formerVersion(line);
+    const former =
+      this.o.removals.lastHubOf(line) === from.hub
+        ? this.o.removals.formerVersion(line, from.hub)
+        : null;
     if (former === null || former > version) return { own };
     const learned = this.now();
     const soon = own && n.at * 1000 - (proposal?.at ?? 0) <= OWN_REMOVAL_MS;
@@ -129,7 +145,7 @@ export class EndingLines {
   async check(): Promise<void> {
     for (const { line, clears_at } of this.list()) {
       if (clears_at === null || clears_at > this.now()) continue;
-      if (this.o.lines.isJoined(line)) {
+      if (this.o.isJoined(line)) {
         this.keep(line);
         continue;
       }

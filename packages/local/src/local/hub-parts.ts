@@ -27,6 +27,7 @@ import { VERSION } from "../version.ts";
 import type { AccountStatus } from "./admin.ts";
 import { proposalState } from "./cloud-proposals.ts";
 import type { ConfigStore } from "./config-store.ts";
+import type { NoticeFrom } from "./ending-lines.ts";
 import { ownMoved } from "./hub-accept.ts";
 import { LINES_DIR } from "./line-files.ts";
 import { LineSender } from "./line-send.ts";
@@ -36,7 +37,7 @@ import type { Store } from "./store/store.ts";
 
 /** What rules.pull needs of the cloud's sync (CloudSync). */
 export interface LineRemovedSink {
-  take: (n: LineRemovedNotice) => { own: boolean };
+  take: (n: LineRemovedNotice, from: NoticeFrom) => { own: boolean };
 }
 
 /** A refused sync.ready: connecting again after this at the least, doubling, up to the most. */
@@ -164,7 +165,14 @@ export function hubParts(o: HubPartsOptions) {
     store,
     () => cloud,
     log,
-    (n) => lineRemovedSink.take(n),
+    (n) =>
+      lineRemovedSink.take(n, {
+        hub: o.hub,
+        lines,
+        deviceId: () => cloud.deviceId(),
+        leaving,
+        gone: (line) => sync.gone(line),
+      }),
   );
   // This device's seat states (5.10 status.report): each change while ready, and every seat
   // held here once after sync.ready (step 6, a ready hook). The state objects come from the

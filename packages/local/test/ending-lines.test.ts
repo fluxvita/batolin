@@ -27,13 +27,7 @@ function world(t: TestContext) {
   let changes = 0;
   const ending = new EndingLines({
     removals: store.lineRemovals,
-    lines: store.cloudLines,
-    deviceId: () => ME,
-    leaving: { has: (l) => leaving.has(l), remove: (l) => void leaving.delete(l) },
-    gone: (line) => {
-      did.push(`gone ${line}`);
-      store.cloudLines.setJoined(store.cloudLines.joined().filter((l) => l !== line));
-    },
+    isJoined: (line) => store.cloudLines.isJoined(line),
     exists: () => here,
     tell: (line, at) => void did.push(`told ${line} ${at === null ? "never" : at - now}`),
     clear: async (line) => {
@@ -45,11 +39,24 @@ function world(t: TestContext) {
     log: (l) => void did.push(`log ${l}`),
     now: () => now,
   });
+  /** A notice as it comes by one registration: '' the first, any other name another. */
+  const take = (n: LineRemovedNotice, hub = "") => {
+    const lines = store.cloudLines.of(hub);
+    return ending.take(n, {
+      ...{ hub, lines, deviceId: () => ME },
+      leaving: { has: (l) => leaving.has(l), remove: (l) => void leaving.delete(l) },
+      gone: (line) => {
+        did.push(`gone ${line}`);
+        lines.setJoined(lines.joined().filter((l) => l !== line));
+      },
+    });
+  };
   /** This computer takes part in `team`, at `version` (null: not pulled yet). */
-  const join = (version: number | null) => {
-    store.cloudLines.setJoined(["team"]);
+  const join = (version: number | null, hub = "") => {
+    const lines = store.cloudLines.of(hub);
+    lines.setJoined(["team"]);
     if (version === null) return;
-    store.cloudLines.put({
+    lines.put({
       line: "team",
       version,
       retention_days: 14,
@@ -84,6 +91,7 @@ function world(t: TestContext) {
   return {
     store,
     ending,
+    take,
     did,
     dropped,
     leaving,
@@ -113,7 +121,7 @@ describe("a line removed on another computer", () => {
     w.join(6);
     const n = w.notice();
     w.later(30 * 24 * 3600_000);
-    w.ending.take(n);
+    w.take(n);
     assert.equal(w.changes(), 1, "announced, for the page");
     assert.deepEqual(w.did, ["gone team", `told team ${ENDING_KEEP_MS}`]);
     assert.deepEqual(
@@ -133,10 +141,10 @@ describe("a line removed on another computer", () => {
   it("the notice given again changes nothing", (t) => {
     const w = world(t);
     w.join(6);
-    w.ending.take(w.notice());
+    w.take(w.notice());
     const before = w.ending.list();
     w.later(5 * 24 * 3600_000);
-    w.ending.take(w.notice());
+    w.take(w.notice());
     assert.deepEqual(w.ending.list(), before);
     assert.equal(w.did.filter((d) => d.startsWith("told")).length, 1);
   });
@@ -145,7 +153,7 @@ describe("a line removed on another computer", () => {
   it("a collaborator's: told, never cleared", async (t) => {
     const w = world(t);
     w.join(6);
-    w.ending.take(w.notice({ owner: false }));
+    w.take(w.notice({ owner: false }));
     assert.equal(w.did.at(-1), "told team never");
     w.later(1000 * 24 * 3600_000);
     await w.ending.check();
@@ -158,7 +166,7 @@ describe("a line removed on another computer", () => {
     const w = world(t);
     w.join(6);
     const id = w.queue();
-    w.ending.take(w.notice({ devices: ["X".repeat(43)] }));
+    w.take(w.notice({ devices: ["X".repeat(43)] }));
     assert.deepEqual([w.did, w.ending.list(), w.waiting()], [[], [], [id]]);
   });
 
@@ -166,10 +174,10 @@ describe("a line removed on another computer", () => {
   it("kept, or joined again: not cleared", async (t) => {
     const w = world(t);
     w.join(6);
-    w.ending.take(w.notice());
+    w.take(w.notice());
     assert.equal(w.ending.keep("team"), true);
     assert.equal(w.ending.keep("team"), false);
-    w.ending.take(w.notice());
+    w.take(w.notice());
     w.join(9);
     w.later(ENDING_KEEP_MS);
     await w.ending.check();
@@ -182,7 +190,7 @@ describe("a line removed on another computer", () => {
   it("cannot be cleared yet: tried again, said once", async (t) => {
     const w = world(t);
     w.join(6);
-    w.ending.take(w.notice());
+    w.take(w.notice());
     w.later(ENDING_KEEP_MS);
     w.block("config.json is broken");
     await w.ending.check();
@@ -198,7 +206,7 @@ describe("a line removed on another computer", () => {
   it("leaving it already: the leave is dropped, nothing ends", (t) => {
     const w = world(t);
     w.leaving.add("team");
-    w.ending.take(w.notice());
+    w.take(w.notice());
     assert.deepEqual([[...w.leaving], w.ending.list()], [[], []]);
   });
 });
@@ -212,7 +220,7 @@ describe("a line made again under the name", () => {
     const old = w.queue();
     w.join(9);
     const fresh = w.queue();
-    w.ending.take(w.notice());
+    w.take(w.notice());
     assert.deepEqual(w.waiting(), [fresh]);
     assert.deepEqual(w.dropped, [old]);
     assert.deepEqual([w.did, w.ending.list()], [[], []], "the new line goes on");
@@ -225,7 +233,7 @@ describe("a line made again under the name", () => {
     const w = world(t);
     w.join(null);
     const id = w.queue();
-    w.ending.take(w.notice());
+    w.take(w.notice());
     assert.deepEqual([w.waiting(), w.dropped], [[], [id]]);
     assert.equal(w.store.cloudLines.isJoined("team"), true, "just joined: not known to be the old");
   });
@@ -258,7 +266,7 @@ describe("a line made here since, never shared", () => {
     w.join(6);
     w.store.lineRemovals.proposed(P, "team");
     removedAndMadeAnew(w);
-    assert.deepEqual(w.ending.take(w.notice()), { own: true });
+    assert.deepEqual(w.take(w.notice()), { own: true });
     await untouched(w);
   });
 
@@ -267,7 +275,7 @@ describe("a line made here since, never shared", () => {
     const w = world(t);
     w.join(6);
     removedAndMadeAnew(w);
-    assert.deepEqual(w.ending.take(w.notice()), { own: false });
+    assert.deepEqual(w.take(w.notice()), { own: false });
     await untouched(w);
   });
 
@@ -277,7 +285,7 @@ describe("a line made here since, never shared", () => {
     w.join(6);
     w.store.cloudLines.setJoined([]);
     w.store.lineRemovals.notFormer("team");
-    w.ending.take(w.notice());
+    w.take(w.notice());
     await untouched(w);
   });
 
@@ -285,7 +293,7 @@ describe("a line made here since, never shared", () => {
   it("deleted by hand within the seven days: the new one is left alone", async (t) => {
     const w = world(t);
     w.join(6);
-    w.ending.take(w.notice());
+    w.take(w.notice());
     w.store.lineRemovals.notFormer("team");
     w.did.length = 0;
     await untouched(w);
@@ -298,7 +306,7 @@ describe("a line made here since, never shared", () => {
     w.store.cloudLines.setJoined([]);
     w.join(9);
     w.store.cloudLines.setJoined([]);
-    w.ending.take(w.notice());
+    w.take(w.notice());
     await untouched(w);
   });
 
@@ -308,7 +316,7 @@ describe("a line made here since, never shared", () => {
     const w = world(t);
     w.join(6);
     w.store.cloudLines.setJoined([]);
-    w.ending.take(w.notice());
+    w.take(w.notice());
     assert.deepEqual(w.did, [`told team ${ENDING_KEEP_MS}`]);
   });
 });
@@ -321,7 +329,7 @@ describe("removed from this computer", () => {
     w.join(6);
     w.store.lineRemovals.proposed(P, "team");
     w.later(60_000);
-    assert.deepEqual(w.ending.take(w.notice()), { own: true });
+    assert.deepEqual(w.take(w.notice()), { own: true });
     assert.deepEqual(w.did, ["gone team"], "nobody told: it goes now");
     await w.ending.check();
     assert.ok(!w.did.includes("cleared team"));
@@ -335,7 +343,7 @@ describe("removed from this computer", () => {
     w.join(6);
     w.store.lineRemovals.proposed(P, "team");
     w.later(OWN_REMOVAL_MS + 1000);
-    w.ending.take(w.notice());
+    w.take(w.notice());
     assert.equal(w.did.at(-1), `told team ${ENDING_KEEP_MS}`);
   });
 
@@ -343,7 +351,48 @@ describe("removed from this computer", () => {
   it("the line gone already: nothing", (t) => {
     const w = world(t);
     w.empty();
-    w.ending.take(w.notice());
+    w.take(w.notice());
     assert.deepEqual([w.did, w.ending.list()], [[], []]);
+  });
+});
+
+describe("the same name at two hubs (0043)", () => {
+  // Fails if the word of one hub, that its line was removed, ends the line another hub has of that
+  // name here: taken off it, or cleared in time, with what waits to go out there.
+  it("another hub's: nothing of it ends", (t) => {
+    const w = world(t);
+    w.join(3);
+    const id = w.queue();
+    w.take(w.notice(), "second");
+    assert.deepEqual([w.did, w.ending.list(), w.waiting()], [[], [], [id]]);
+    assert.ok(w.store.cloudLines.isJoined("team"));
+    w.take(w.notice());
+    assert.equal(w.did[0], "gone team", "its own hub's word is taken");
+    assert.equal(w.ending.list().length, 1);
+  });
+
+  // Fails if a line now on one hub ends by the word of another it was on before.
+  it("on another before: its word ends nothing of what is here now", (t) => {
+    const w = world(t);
+    w.join(3, "second");
+    w.store.cloudLines.of("second").setJoined([]);
+    w.join(3);
+    w.take(w.notice(), "second");
+    assert.deepEqual([w.did, w.ending.list()], [[], []]);
+    assert.ok(w.store.cloudLines.isJoined("team"));
+  });
+
+  // Fails if a line that was on one hub, and since on another, ends by the word of the first, when
+  // it is on neither now; or does not by that of the one it was last on.
+  it("on one, then on another: only the last one's word ends it", (t) => {
+    const w = world(t);
+    w.join(3);
+    w.store.cloudLines.of("").setJoined([]);
+    w.join(3, "second");
+    w.store.cloudLines.of("second").setJoined([]);
+    w.take(w.notice());
+    assert.deepEqual(w.ending.list(), []);
+    w.take(w.notice(), "second");
+    assert.equal(w.ending.list().length, 1);
   });
 });
