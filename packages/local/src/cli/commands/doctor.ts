@@ -784,7 +784,7 @@ export function agyRuleCheck(file: string): Finding | null {
     level: "warning",
     code: "agy_allow_rule",
     host: "antigravity",
-    message: `${found.join(" and ")} ${one ? "is" : "are"} allowed in ${file}: ${one ? "it" : "each"} also lets a session write what batolin prints, other sessions' messages in it, into any file, outside the sandbox and without asking you. To take ${one ? "it" : "them"} out: /permissions in agy, or delete ${one ? "that entry" : "those entries"} from this file. Antigravity then decides about batolin's commands as about any other. Rules added under Project or Shared are not looked at here`,
+    message: `${found.join(" and ")} ${one ? "is" : "are"} allowed in ${file}: ${one ? "it" : "each"} also lets a session write what batolin prints, other sessions' messages in it, into any file, outside the sandbox and without asking you. To take ${one ? "it" : "them"} out: /permissions in agy, or delete ${one ? "that entry" : "those entries"} from this file. Antigravity then decides about batolin's commands as about any other, each time; in its auto mode it may still not ask. Rules added under Project or Shared are not looked at here`,
   };
 }
 
