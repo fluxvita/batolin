@@ -21,6 +21,7 @@ const SCRIPTS = [
   "graph.js",
   "icons.js",
   "inbox-sheet.js",
+  "message-flight.js",
   "model.js",
   "motion.js",
   "notify.js",

@@ -2733,6 +2733,7 @@ button.skydive-pill:not(:disabled):active {
   stroke-dasharray: 5 4;
   animation: flow-march 1.6s linear infinite;
   opacity: 0.76;
+  --flow-opacity: 0.76;
 }
 .t-flow.is-live {
   stroke: url(#bat-flow-grad);
@@ -2755,6 +2756,26 @@ button.skydive-pill:not(:disabled):active {
 .t-flow.is-dim {
   opacity: 0.03;
   animation: none;
+}
+/* A message goes along it just now. */
+.t-flow.is-carrying {
+  stroke: var(--blue-bright);
+  stroke-width: 2.2;
+  opacity: 0.85;
+}
+.t-flow.is-carrying.is-urgent {
+  stroke: var(--gold);
+}
+/* No message between the two for ten minutes (threads.js QUIET_PAIR_MS): gone in six seconds, from
+   when that was, whatever is drawn again meanwhile. */
+.t-flow.is-quiet {
+  opacity: 0;
+  animation: flow-fade 6s linear backwards;
+}
+@keyframes flow-fade {
+  from {
+    opacity: var(--flow-opacity, 0.2);
+  }
 }
 .t-svg.is-seat-hover .t-bus,
 .t-svg.is-seat-hover .t-rule {
@@ -9673,6 +9694,7 @@ button.prio-tag:hover {
 }
 @media (prefers-reduced-motion: reduce) {
   .t-flow,
+  .t-flow.is-quiet,
   .t-beacon,
   .t-working-beam,
   .t-perm-edge,
@@ -10346,17 +10368,6 @@ body.is-entry-mode #timeline-dock {
 }
 
 /* Persistent Canvas FX Layer (Cerulean <-> Sunlit Gold Comets, 100% immune to WS redraws!) */
-.fx-trail {
-  fill: none;
-  stroke: url(#bat-fx-grad);
-  stroke-width: 2.8;
-  stroke-linecap: round;
-  filter: drop-shadow(0 0 8px rgba(14, 165, 233, 0.55));
-}
-.fx-trail.is-gold {
-  stroke: var(--gold);
-  filter: drop-shadow(0 0 9px rgba(245, 184, 46, 0.62));
-}
 .fx-bead-halo {
   fill: rgba(56, 189, 248, 0.32);
   filter: drop-shadow(0 0 11px rgba(14, 165, 233, 0.65));
@@ -10372,6 +10383,22 @@ body.is-entry-mode #timeline-dock {
 }
 .fx-bead.is-gold {
   fill: var(--gold);
+}
+.fx-count {
+  font: 700 12px var(--mono);
+  fill: var(--ink);
+  stroke: #ffffff;
+  stroke-width: 3;
+  paint-order: stroke;
+}
+/* Less motion asked for: the cards of a message are marked, and nothing moves. */
+.fx-seat-mark {
+  fill: none;
+  stroke: var(--blue-bright);
+  stroke-width: 3;
+}
+.fx-seat-mark.is-gold {
+  stroke: var(--gold);
 }
 .fx-seat-bloom {
   fill: none;
