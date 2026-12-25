@@ -649,6 +649,7 @@ export class LocalProcess {
                     partyOfUser: (line: string, user: string) =>
                       partyOfUser({ lines: store.cloudLines }, line, user),
                     takesPeople: () => cloud.takesPeople(),
+                    takesParts: () => cloud.takesParts(),
                   },
                 }),
           });
@@ -2801,6 +2802,7 @@ export function localParts(
     message: (id) => store.getMessage(id),
     request: (op, params) => cloud.request(op, params),
     connected: () => cloud.status().state === "connected",
+    takesParts: () => cloud.takesParts(),
     log,
   });
   // A line left while a message of it is out for the relay: its answer says what became of it.

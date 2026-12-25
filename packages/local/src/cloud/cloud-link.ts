@@ -92,6 +92,7 @@ export interface Link {
   hubOfHello?(): unknown;
   /** Whether the last hello reply says messages from and to people are taken (0042). */
   takesPeople?(): boolean;
+  takesParts?(): boolean;
   /** Dropped and made again after `afterMs` at the least, backing off (CloudConnection). */
   reconnectLater?(why: string, afterMs: number): void;
   /**
@@ -598,6 +599,11 @@ export class CloudLink {
   /** Whether the hub said, on the last connection, that it takes people's messages (0042). */
   takesPeople(): boolean {
     return this.current?.link?.takesPeople?.() === true;
+  }
+
+  /** Whether it said that it takes quotes and files with them (0059). */
+  takesParts(): boolean {
+    return this.current?.link?.takesParts?.() === true;
   }
 
   status(): CloudStatus {

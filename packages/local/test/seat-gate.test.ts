@@ -116,6 +116,8 @@ describe("what a seat's own endpoint takes", () => {
       urgent: "interrupting others is not for a session in a sandbox (4.6)",
       dedup_key: "a source's",
       author: "a source's",
+      parts: "a person's (0059)",
+      also_to: "a person's (0059)",
     };
     const sb = new Sandbox(t);
     const local = inProcessWithStore(t, sb);
