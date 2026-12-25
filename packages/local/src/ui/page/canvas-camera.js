@@ -207,6 +207,43 @@ export function collectMarqueeContainedKeys(graphHost, rect, tolerance = 6) {
 }
 
 /**
+ * Drops any selected board keys whose seat, inbound source (`src:<name>`), or folded wildcard pool
+ * (`pool:<key>`) is no longer present on the active line, returning true if `selectedNodes` changed.
+ *
+ * @param {Set<string>} selectedNodes
+ * @param {ReadonlyMap<string, Record<string, unknown>>} objects
+ * @param {readonly { key: string }[] | null} [pools]
+ * @returns {boolean}
+ */
+export function pruneStaleSelectedNodes(selectedNodes, objects, pools = null) {
+  if (selectedNodes.size === 0) return false;
+  const poolKeys = pools !== null ? new Set(pools.map((p) => `pool:${p.key}`)) : null;
+  let changed = false;
+  for (const key of [...selectedNodes]) {
+    if (key.startsWith("src:")) {
+      const name = key.slice(4);
+      const obj = objects.get(name);
+      if (obj === undefined || "instance" in obj) {
+        selectedNodes.delete(key);
+        changed = true;
+      }
+    } else if (key.startsWith("pool:")) {
+      if (poolKeys !== null && !poolKeys.has(key)) {
+        selectedNodes.delete(key);
+        changed = true;
+      }
+    } else {
+      const obj = objects.get(key);
+      if (obj === undefined || !("instance" in obj)) {
+        selectedNodes.delete(key);
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
+/**
  * Infinite spatial camera controller supporting pan, zoom, Space-hold pan, Shift/Select marquee,
  * MiniMap teleport, and semantic zoom-out into Multi-Line Orbital Cosmos.
  *
@@ -375,10 +412,10 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
     if (e.button !== 0 && e.button !== 1) return;
     const target = /** @type {Element | null} */ (e.target);
     const skipCanvasDragSel = e.shiftKey
-      ? ".t-node, .t-operator, .t-port, .t-pool, .t-vis-btn, .t-cond-pill, .t-airlock, .t-src, .t-sel-cta"
+      ? ".t-node, .t-operator, .t-port, .t-pool, .t-vis-btn, .t-cond-pill, .t-airlock, .t-src, .t-sel-cta, .t-empty-btn"
       : opts.getToolMode() === "select"
-        ? ".t-node, .t-operator, .t-port, .t-pool, .t-vis-btn, .t-cond-pill, .t-airlock, .t-src, .t-sel-cta"
-        : ".t-node, .t-operator, .t-port, .t-encl-group, .t-pool, .t-vis-btn, .t-cond-pill, .t-airlock, .t-src, .t-sel-cta";
+        ? ".t-node, .t-operator, .t-port, .t-pool, .t-vis-btn, .t-cond-pill, .t-airlock, .t-src, .t-sel-cta, .t-empty-btn"
+        : ".t-node, .t-operator, .t-port, .t-encl-group, .t-pool, .t-vis-btn, .t-cond-pill, .t-airlock, .t-src, .t-sel-cta, .t-empty-btn";
     if (e.button === 0 && target !== null && target.closest(skipCanvasDragSel) !== null) {
       return;
     }

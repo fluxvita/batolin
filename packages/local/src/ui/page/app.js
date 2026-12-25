@@ -7,7 +7,7 @@
 //   - Pure DOM rendering, sessionStorage-only preferences, zero demo bypasses, zero non-spec ops.
 
 import { call, PROBLEM_TEXT, startSession } from "./boot.js";
-import { collectMarqueeContainedKeys } from "./canvas-camera.js";
+import { collectMarqueeContainedKeys, pruneStaleSelectedNodes } from "./canvas-camera.js";
 import {
   handleBoardEnded,
   hasVersionChanged,
@@ -19,6 +19,7 @@ import { createCollabViewController } from "./collab-view.js";
 import { isSeat, seatBackground, seatTitle, stateClass } from "./graph.js";
 import { hostIconName, iconEl } from "./icons.js";
 import { createInboxSheetController } from "./inbox-sheet.js";
+import { createMessageFlights, flightLine } from "./message-flight.js";
 import {
   applyStatus,
   evictRemovedSeat,
@@ -46,13 +47,19 @@ import {
 import { applyLogRecord, createOpsViewController } from "./ops-view.js";
 import { createOverlayController, isOverlaySurface, postNativeOverlay } from "./overlay.js";
 import {
+  emitTargetRipple,
   initAmbientCanvas,
   initCanvasPanZoom,
+  launchSignalPulse,
+  markSeats,
+  nextTimelineSize,
+  prefersReducedMotion,
   renderConstellationCosmos,
   renderPermissionInspector,
   renderTerritoryCanvas,
   renderTimelineRail,
   renderTriageDock,
+  syncTimelineDockSize,
 } from "./overview.js";
 import { createPopoversController } from "./popovers.js";
 import { createSeatDrawerController } from "./seat-drawer.js";
@@ -64,6 +71,8 @@ import {
   classifyWebAlertState,
   computeUrgencyLayoutOffsets,
   dryRunDispatch,
+  isSystemNoticeThread,
+  nextQuietAt,
   normalizeDecisionInbox,
   normalizeWildcardPools,
   sharedResourceGraph,
@@ -386,7 +395,8 @@ const page = {
   triageOpen: false,
   /** @type {"all" | "needs" | "mine"} */
   timelineFilter: "all",
-  timelineExpanded: false,
+  /** @type {"normal" | "compact" | "expanded"} */
+  timelineSize: "normal",
   /** @type {string | null} */
   highlightedThread: null,
   /** @type {string | null} */
@@ -423,12 +433,71 @@ let panZoom = null;
 let drawPending = false;
 let cameraInteracting = false;
 
+/** Messages seen going from seat to seat, on the board that is seen now (message-flight.js). */
+const flights = createMessageFlights({
+  follow: (line) => {
+    const id = page.nextId++;
+    return sendWs({ follow: "log.follow", id, params: {}, line }) ? id : null;
+  },
+  unfollow: (id) => void sendWs({ unfollow: id }),
+  sent: (from, to, ts) => {
+    const line = page.line ?? "";
+    const sent = sentOn.get(line) ?? new Map();
+    sentOn.set(line, sent.set(`${from}->${to}`, { from, to, ts }));
+    draw();
+  },
+  fly: (f, onLanded) => {
+    const line = () => flowLine(f.from, f.to);
+    const tone = f.urgent ? "gold" : "blue";
+    if (!prefersReducedMotion()) {
+      launchSignalPulse(fxLayer(), line, { tone, count: f.count, onLanded });
+      return;
+    }
+    if (line() !== null) markSeats(fxLayer(), page.lastLayout, [f.from, f.to], tone);
+    onLanded();
+  },
+  ripple: (seat, urgent) => {
+    const tone = urgent ? "gold" : "blue";
+    if (prefersReducedMotion()) markSeats(fxLayer(), page.lastLayout, [seat], tone);
+    else emitTargetRipple(fxLayer(), page.lastLayout, seat, tone);
+  },
+  clear: () => fxLayer()?.replaceChildren(),
+});
+const fxLayer = () =>
+  /** @type {SVGElement | null} */ (
+    /** @type {unknown} */ (document.getElementById("canvas-fx-layer"))
+  );
+/**
+ * The last message of each pair told of just now, by line: the line between them is drawn at once,
+ * before the message itself is fetched.
+ * @type {Map<string, Map<string, { from: string, to: string, ts: number }>>}
+ */
+const sentOn = new Map();
+/** The line from one card to the other as it is on the board now. @param {string} from @param {string} to */
+const flowLine = (from, to) =>
+  /** @type {SVGPathElement | null} */ (
+    document.querySelector(
+      `#territory-graph .t-flow[data-from="${CSS.escape(from)}"][data-to="${CSS.escape(to)}"]`,
+    )
+  );
+let quietTimer = 0;
+/** Draws the board again when the next line on it is to fade. */
+function drawWhenQuiet() {
+  clearTimeout(quietTimer);
+  const at = nextQuietAt(page.lastLayout?.flowPaths ?? [], Date.now());
+  if (at !== null) quietTimer = window.setTimeout(draw, at - Date.now() + 20);
+}
+const syncFlights = () => flights.sync(isOverlaySurface ? null : flightLine(page, document.hidden));
+document.addEventListener("visibilitychange", syncFlights);
+
 function draw() {
   if (drawPending) return;
   drawPending = true;
   requestAnimationFrame(() => {
     drawPending = false;
     renderAll();
+    syncFlights();
+    drawWhenQuiet();
   });
 }
 
@@ -1160,6 +1229,7 @@ function followStreams() {
 
 /** @param {Record<string, unknown>} m */
 function onPush(m) {
+  if (flights.push(m)) return;
   const type = m["type"];
   const id = m["id"];
 
@@ -1364,6 +1434,7 @@ function connect(delay) {
     page.statusId = null;
     page.logId = null;
     page.transcriptId = null;
+    flights.disconnected();
     if (page.over) return;
     drawerCtrl.disconnected();
     page.wsFailCount += 1;
@@ -1743,6 +1814,8 @@ function renderAll() {
   });
 
   if (page.view === "now") {
+    pruneStaleSelectedNodes(page.selectedNodes, page.status.objects);
+    syncSelectionBadge();
     renderEntryDesk();
     if (page.entryMode || page.constellationMode) {
       el("attention-swimlane").hidden = true;
@@ -1755,7 +1828,9 @@ function renderAll() {
         const objs = [...s.objects.values()];
         const seats = objs.filter(isSeat);
         const hubName = hubOfRules(s.rules);
-        const roots = [...s.threads.values()].filter((th) => th.parent === null);
+        const roots = [...s.threads.values()].filter(
+          (th) => th.parent === null && !isSystemNoticeThread(th),
+        );
         const users = new Set(
           seats
             .map((o) => (typeof o["user"] === "string" && o["user"] !== "" ? o["user"] : page.me))
@@ -1827,6 +1902,7 @@ function renderAll() {
         messages: page.messages,
         threads: page.threads,
         seenPairs: page.seenPairs,
+        sent: sentOn.get(page.line ?? "")?.values() ?? [],
         localDevice: page.localDevice,
         me: page.me,
         localAccounts: liveQuotaAccounts,
@@ -1954,6 +2030,9 @@ function renderAll() {
         page.permDryTarget = permRes.target;
         page.permDryVerdict = permRes.verdict;
       }
+      if (pruneStaleSelectedNodes(page.selectedNodes, page.status.objects, page.lastLayout.pools)) {
+        syncSelectionBadge();
+      }
     }
 
     // Bottom thread timeline rail
@@ -1991,6 +2070,18 @@ function renderAll() {
       ...(multiRows !== undefined ? { multiLineRows: multiRows } : {}),
       onFilterChange: (f) => {
         page.timelineFilter = f;
+        const nextSize = nextTimelineSize(page.timelineSize, "filter");
+        if (nextSize !== page.timelineSize) {
+          page.timelineSize = nextSize;
+          syncTimelineDockSize(
+            document,
+            el("timeline-dock"),
+            el("tl-body"),
+            el("tl-toggle-size"),
+            page.timelineSize,
+            document.getElementById("tl-toggle-tall"),
+          );
+        }
         draw();
       },
       onHighlightThread: (rootId) => {
@@ -2244,10 +2335,42 @@ function wire() {
   });
   el("zoom-const-btn").addEventListener("click", () => setConstellationMode(true));
 
-  // Timeline dock resize toggle
-  el("tl-toggle-size").addEventListener("click", () => {
-    page.timelineExpanded = !page.timelineExpanded;
-    el("timeline-dock").classList.toggle("is-expanded", page.timelineExpanded);
+  // Timeline dock collapse / expand controls
+  const applyTimelineSize = (/** @type {"normal" | "compact" | "expanded"} */ nextSize) => {
+    page.timelineSize = nextSize;
+    syncTimelineDockSize(
+      document,
+      el("timeline-dock"),
+      el("tl-body"),
+      el("tl-toggle-size"),
+      page.timelineSize,
+      document.getElementById("tl-toggle-tall"),
+    );
+    window.setTimeout(() => {
+      ambient?.redraw();
+      draw();
+    }, 200);
+  };
+  syncTimelineDockSize(
+    document,
+    el("timeline-dock"),
+    el("tl-body"),
+    el("tl-toggle-size"),
+    page.timelineSize,
+    document.getElementById("tl-toggle-tall"),
+  );
+  el("tl-toggle-tall").addEventListener("click", (e) => {
+    e.stopPropagation();
+    applyTimelineSize(nextTimelineSize(page.timelineSize, "tall"));
+  });
+  el("tl-toggle-size").addEventListener("click", (e) => {
+    e.stopPropagation();
+    applyTimelineSize(nextTimelineSize(page.timelineSize, "toggle"));
+  });
+  document.querySelector("#timeline-dock .tl-head")?.addEventListener("dblclick", (e) => {
+    const target = /** @type {Element | null} */ (e.target);
+    if (target !== null && target.closest("button") !== null) return;
+    applyTimelineSize(nextTimelineSize(page.timelineSize, "dblclick"));
   });
 
   // Seat Drawer

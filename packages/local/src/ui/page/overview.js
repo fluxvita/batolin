@@ -11,13 +11,18 @@ export {
   captureSvgRects,
   emitTargetRipple,
   launchSignalPulse,
+  markSeats,
   playSvgFlip,
   prefersReducedMotion,
   SEAT_STATE_TEXT,
 } from "./canvas-shared.js";
 export { renderConstellationCosmos } from "./constellation.js";
 export { renderPermissionInspector } from "./perm-inspector.js";
-export { renderTimelineRail } from "./timeline-rail.js";
+export {
+  nextTimelineSize,
+  renderTimelineRail,
+  syncTimelineDockSize,
+} from "./timeline-rail.js";
 export { renderTriageDock } from "./triage-dock.js";
 
 import {
@@ -59,7 +64,13 @@ import {
   rootOf,
 } from "./threads.js";
 
-/** @type {WeakMap<HTMLElement, { sig: string, lay: import("./graph.js").TerritoryLayout }>} */
+/**
+ * @type {WeakMap<HTMLElement, {
+ *   sig: string,
+ *   lay: import("./graph.js").TerritoryLayout,
+ *   setHover: ((seatName: string | null) => void) | null,
+ * }>}
+ */
 const TERRITORY_RENDER_CACHE = new WeakMap();
 
 /**
@@ -83,6 +94,7 @@ const TERRITORY_RENDER_CACHE = new WeakMap();
  *   messages: Map<string, import("./threads.js").Envelope>,
  *   threads: Map<string, import("./threads.js").Thread>,
  *   seenPairs: Set<string>,
+ *   sent?: Iterable<{ from: string, to: string, ts: number }>,
  *   localDevice: string,
  *   me: string,
  *   localAccounts?: readonly Record<string, unknown>[],
@@ -234,6 +246,8 @@ export function renderTerritoryCanvas(ctx) {
 
       card.addEventListener("mouseenter", () => activeSetHover?.(item.seat));
       card.addEventListener("mouseleave", () => activeSetHover?.(null));
+      card.addEventListener("focus", () => activeSetHover?.(item.seat));
+      card.addEventListener("blur", () => activeSetHover?.(null));
       card.addEventListener("click", (ev) => {
         ev.stopPropagation();
         ctx.onSelectSeat(item.seat);
@@ -287,6 +301,7 @@ export function renderTerritoryCanvas(ctx) {
     ].join("|");
     const hit = TERRITORY_RENDER_CACHE.get(graphHost);
     if (hit !== undefined && hit.sig === sig && graphHost.firstChild !== null) {
+      activeSetHover = hit.setHover;
       syncAttentionSwimlane(hit.lay);
       return hit.lay;
     }
@@ -309,6 +324,7 @@ export function renderTerritoryCanvas(ctx) {
     ctx.objects,
     ctx.me,
     ctx.localDevice,
+    { sent: ctx.sent ?? [] },
   );
   const acctPools = accountQuotaPools(allObjs, ctx.me, ctx.localAccounts);
   const permMatrix = isPerm
@@ -915,6 +931,7 @@ export function renderTerritoryCanvas(ctx) {
         const t2 = svgEl(doc, "text", { x: ex + 170, y: ey + 109, "text-anchor": "middle" });
         t2.textContent = "Import seats";
         b2.append(t2);
+        b2.addEventListener("pointerdown", (ev) => ev.stopPropagation());
         b2.addEventListener("click", (ev) => {
           ev.stopPropagation();
           ctx.onImportSeats?.();
@@ -1062,6 +1079,7 @@ export function renderTerritoryCanvas(ctx) {
             hiSeats !== null &&
             !hiSeats.has(fp.from) &&
             !hiSeats.has(fp.to));
+        const quiet = fp.quietMs ?? null;
         const cls = [
           "t-flow",
           fp.conditional ? "is-cond" : "",
@@ -1073,6 +1091,7 @@ export function renderTerritoryCanvas(ctx) {
           fp.live && !fp.conditional ? "is-live" : "",
           fp.highlighted ? "is-hi" : "",
           isDim ? "is-dim" : "",
+          quiet !== null ? "is-quiet" : "",
         ]
           .filter(Boolean)
           .join(" ");
@@ -1082,15 +1101,19 @@ export function renderTerritoryCanvas(ctx) {
           : fp.boundary === "cross_user"
             ? "url(#arr-gold)"
             : "url(#arr-blue)";
-        flowLayer.append(
-          svgEl(doc, "path", {
-            d: fp.d,
-            class: cls,
-            "data-from": fp.from,
-            "data-to": fp.to,
-            ...(showArrow ? { "marker-end": marker } : {}),
-          }),
-        );
+        const line = svgEl(doc, "path", {
+          d: fp.d,
+          class: cls,
+          "data-from": fp.from,
+          "data-to": fp.to,
+          ...(showArrow ? { "marker-end": marker } : {}),
+        });
+        // The board is drawn anew all the time: how far it has faded goes by when that began. Not as
+        // a `style` attribute, which the page's Content-Security-Policy drops.
+        if (quiet !== null) {
+          line.style.setProperty("animation-delay", `-${Math.round(quiet)}ms`);
+        }
+        flowLayer.append(line);
       }
     }
     svg.append(flowLayer);
@@ -1178,7 +1201,19 @@ export function renderTerritoryCanvas(ctx) {
     opg.addEventListener("mouseleave", hideTip);
     svg.append(opg);
 
-    // 8. Inbound Sources — Pointed Signal Intake Wedges (NOT boxes!)
+    // 8. Inbound Sources — Pointed Signal Intake Wedges (NOT boxes!) + "Sources" heading
+    if (lay.sources.length > 0) {
+      const minSrcX = Math.min(...lay.sources.map((s) => s.x));
+      const minSrcY = Math.min(...lay.sources.map((s) => s.y));
+      const srcHead = svgEl(doc, "text", {
+        x: minSrcX + 4,
+        y: Math.max(12, minSrcY - 8),
+        class: `t-src-heading${isPerm ? " is-dim" : ""}`,
+        "data-sources-heading": "1",
+      });
+      srcHead.textContent = "Sources";
+      svg.append(srcHead);
+    }
     for (const s of lay.sources) {
       const off = s.obj["state"] !== "connected";
       const dim = isPerm || (hiSeats !== null && !hiSeats.has(s.name));
@@ -1217,10 +1252,11 @@ export function renderTerritoryCanvas(ctx) {
       });
       sg.addEventListener("mousemove", (e) => {
         if (viewportEl.classList.contains("is-dragging-node")) return;
+        const connLabel = off ? "not connected" : "connected";
         showTip(
           e,
-          `External source · ${s.name}`,
-          off ? "Disconnected (inbound source)" : "Connected (inbound source)",
+          `${s.name} · ${connLabel}`,
+          "A source: a script, a timer or a connector that sends messages here. Nothing can be sent to it.",
         );
       });
       sg.addEventListener("mouseleave", hideTip);
@@ -1367,14 +1403,21 @@ export function renderTerritoryCanvas(ctx) {
     };
     activeSetHover = setHoverSeatFocus;
 
-    // 9b. Fixed Spatial Ghost Footprints for seats elevated into the Top Full-Width Swimlane
+    // 9b. Recognizable Grey Seat Placeholders for seats currently standing in "Needs you" on the left
     if (lay.attentionGhosts.length > 0 && !isPerm) {
       const ghostLayer = svgEl(doc, "g", { class: "t-layer-ghosts" });
+      let ghostClipIdx = 0;
       for (const gh of lay.attentionGhosts) {
+        const reasonLabel = gh.reasonLabel || gh.reason;
         const gg = svgEl(doc, "g", {
-          class: `t-ghost-slot${ctx.selectedNodes.has(gh.seat) ? " is-multi-sel" : ""}`,
+          class: `t-ghost-slot is-${gh.reason}${ctx.selectedNodes.has(gh.seat) ? " is-multi-sel" : ""}`,
           "data-seat": gh.seat,
           "data-ghost-seat": gh.seat,
+          tabindex: "0",
+          role: "button",
+          "aria-label": visible(
+            `${gh.title} — in Needs you (${reasonLabel}). Click to go to its card on the left.`,
+          ),
         });
         gg.append(
           svgEl(doc, "rect", {
@@ -1386,29 +1429,113 @@ export function renderTerritoryCanvas(ctx) {
             class: "t-ghost-box",
           }),
         );
+
+        const cid = `bat-gclip-${ghostClipIdx++}`;
+        const cp = svgEl(doc, "clipPath", { id: cid });
+        cp.append(
+          svgEl(doc, "rect", {
+            x: gh.x + 3,
+            y: gh.y + 2,
+            width: Math.max(10, gh.w - 6),
+            height: Math.max(10, gh.h - 4),
+            rx: 6,
+          }),
+        );
+        defs.append(cp);
+
+        const inner = svgEl(doc, "g", {
+          "clip-path": `url(#${cid})`,
+          "pointer-events": "none",
+        });
+        const avPadY = 11;
+        const avSize = Math.max(24, gh.h - avPadY * 2);
+        const avX = gh.x + 8;
+        const avY = gh.y + avPadY;
+        const textLeft = avX + avSize + 7;
+        const avWrap = svgEl(doc, "g", { class: "t-ghost-avatar" });
+        const avCfg = getSeatAvatar(gh.seat, {
+          line: ctx.line ?? null,
+          title: gh.title,
+          isHub: false,
+        });
+        appendSvgPeekingAvatar(doc, avWrap, avCfg, {
+          x: avX,
+          y: avY,
+          w: avSize,
+          h: avSize,
+          rx: 6,
+          state: gh.reason === "failed" ? "failed" : "blocked",
+          seat: gh.seat,
+        });
+        inner.append(avWrap);
+
+        const hostKey = hostIconName(typeof gh.obj?.["host"] === "string" ? gh.obj["host"] : null);
+        appendSvgIcon(doc, inner, hostKey, gh.x + gh.w - 21, gh.y + 11, 12, "t-ghost-ic");
+
+        const gn = svgEl(doc, "text", {
+          x: textLeft,
+          y: gh.y + 22,
+          class: "t-ghost-name",
+        });
+        gn.textContent = visible(clip(gh.title, 11));
         const gt = svgEl(doc, "text", {
-          x: gh.x + gh.w / 2,
-          y: gh.y + gh.h / 2 + 3.5,
-          "text-anchor": "middle",
+          x: textLeft,
+          y: gh.y + 39,
           class: "t-ghost-lbl",
         });
-        gt.textContent = `↑ ${clip(gh.title, 14)}`;
-        gg.append(gt);
+        gt.textContent = visible(`← Needs you · ${reasonLabel}`);
+        inner.append(gn, gt);
+        gg.append(inner);
+
+        const jumpToLeftCard = () => {
+          hideTip();
+          if (swimlaneEl !== null) {
+            for (const cEl of swimlaneEl.querySelectorAll(".attn-card[data-seat]")) {
+              if (cEl.getAttribute("data-seat") === gh.seat) {
+                const btn = /** @type {HTMLElement} */ (cEl);
+                btn.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+                btn.classList.remove("is-jump-target");
+                void btn.offsetWidth;
+                btn.classList.add("is-jump-target");
+                btn.focus?.();
+                setHoverSeatFocus(gh.seat);
+                return;
+              }
+            }
+          }
+          ctx.onSelectSeat(gh.seat);
+        };
+
         gg.addEventListener("mouseenter", () => setHoverSeatFocus(gh.seat));
         gg.addEventListener("mouseleave", () => {
           setHoverSeatFocus(null);
           hideTip();
         });
+        gg.addEventListener("focus", () => setHoverSeatFocus(gh.seat));
+        gg.addEventListener("blur", () => {
+          setHoverSeatFocus(null);
+          hideTip();
+        });
         gg.addEventListener("mousemove", (e) => {
-          showTip(e, `${gh.title} · pinned to Needs you`, "Click to open details");
+          showTip(
+            e,
+            `${gh.title} · ← Needs you (${reasonLabel})`,
+            `${clip(gh.subtitle || reasonLabel, 96)} · Click to go to its card on the left`,
+          );
         });
         gg.addEventListener("pointerdown", (e) => {
           e.stopPropagation();
         });
         gg.addEventListener("click", (e) => {
           e.stopPropagation();
-          hideTip();
-          ctx.onSelectSeat(gh.seat);
+          jumpToLeftCard();
+        });
+        gg.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            e.stopPropagation();
+            jumpToLeftCard();
+          }
         });
         ghostLayer.append(gg);
       }
@@ -2289,7 +2416,7 @@ export function renderTerritoryCanvas(ctx) {
   }
   const doneSig = graphHost.dataset["pendingSig"];
   if (doneSig !== undefined && doneSig !== "") {
-    TERRITORY_RENDER_CACHE.set(graphHost, { sig: doneSig, lay });
+    TERRITORY_RENDER_CACHE.set(graphHost, { sig: doneSig, lay, setHover: activeSetHover });
   }
   return lay;
 }
