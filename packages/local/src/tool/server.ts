@@ -4,7 +4,7 @@
 // (guardrails), and past a limit it ends.
 
 import type { Readable, Writable } from "node:stream";
-import { DEFINITION, GUIDE_FIRST, TOOL_NAME, type ToolAnswer } from "./tool.ts";
+import { type definition, GUIDE_FIRST, TOOL_NAME, type ToolAnswer } from "./tool.ts";
 
 /** The revisions of MCP it speaks, the newest first: for what it has, they do not differ. */
 export const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"] as const;
@@ -15,6 +15,7 @@ export interface ServerOptions {
   input: Readable;
   output: Writable;
   version: string;
+  tool: ReturnType<typeof definition>;
   /** `signal`: aborted once the input has ended, when nobody waits for the answer any more. */
   call: (args: unknown, signal: AbortSignal) => Promise<ToolAnswer>;
   /** Whether this call waits for those before it that do too; every other one is done at once. */
@@ -55,7 +56,7 @@ export async function serve(o: ServerOptions): Promise<string | null> {
       case "ping":
         return send({ id, result: {} });
       case "tools/list":
-        return send({ id, result: { tools: [DEFINITION] } });
+        return send({ id, result: { tools: [o.tool] } });
       case "tools/call": {
         if (params["name"] !== TOOL_NAME) return fail(id, -32602, "no such tool");
         const { text, isError } = await o.call(params["arguments"], ended.signal);

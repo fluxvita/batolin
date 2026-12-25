@@ -159,8 +159,11 @@ export interface OpenStream {
 }
 
 export interface ConnectOptions {
-  /** Sent as `client` in hello: `kind` (e.g. `cli`, `hook`, `adapter`, `harness`) and version. */
-  client: { kind: string; version?: string };
+  /**
+   * Sent as `client` in hello: `kind` (e.g. `cli`, `hook`, `adapter`, `harness`) and version;
+   * `agent`: it calls for an agent, and is never an operator (4.2). See `Client.agent`.
+   */
+  client: { kind: string; version?: string; agent?: true };
   /**
    * Data directory to use instead of looking up the endpoint. Without it the endpoint is found
    * from `env` in the order of 4.14: BATOLIN_SOCKET, BATOLIN_HOME, `~/.batolin`.
@@ -295,6 +298,8 @@ export class Client {
   readonly superseded: unknown;
   /** This session's line and seat, removed under it and said once (4.13 `line_removed`); as it came. */
   readonly lineRemoved: unknown;
+  /** Whether the local process knows `client.agent`, which was sent; an older one passes it over. */
+  readonly agent: boolean;
   private readonly conn: Connection;
 
   private constructor(
@@ -307,6 +312,7 @@ export class Client {
     lineChoice: LineChoice,
     superseded: unknown,
     lineRemoved: unknown,
+    agent: boolean,
   ) {
     this.conn = conn;
     this.caller = caller;
@@ -317,6 +323,7 @@ export class Client {
     this.lineChoice = lineChoice;
     this.superseded = superseded;
     this.lineRemoved = lineRemoved;
+    this.agent = agent;
   }
 
   /**
@@ -404,6 +411,7 @@ export class Client {
       },
       reply["superseded"] ?? null,
       reply["line_removed"] ?? null,
+      reply["agent"] === true,
     );
   }
 
