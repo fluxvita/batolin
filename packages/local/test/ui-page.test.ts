@@ -63,6 +63,7 @@ import {
   sampleRailAnchors,
   syncMessageJumpRail,
 } from "../src/ui/page/collab.js";
+import { createCollabViewController, resolveThreadTargetSeat } from "../src/ui/page/collab-view.js";
 import { renderConstellationCosmos } from "../src/ui/page/constellation.js";
 import {
   chunkMarkIds,
@@ -990,6 +991,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     readonly nextElementSibling: FakeEl | null;
     appendChild: (n: FakeEl) => FakeEl;
     append: (...ns: FakeEl[]) => void;
+    prepend: (...ns: FakeEl[]) => void;
     insertBefore: (n: FakeEl, ref: FakeEl | null) => FakeEl;
     remove: () => void;
     replaceChildren: (...ns: FakeEl[]) => void;
@@ -1070,6 +1072,10 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
             node.children.push(n);
           }
         },
+        prepend: (...ns) => {
+          for (const n of ns) n.parentNode = node;
+          node.children.unshift(...ns);
+        },
         insertBefore: (n, ref) => {
           n.remove();
           n.parentNode = node;
@@ -1116,7 +1122,37 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           if (other === node) return true;
           return node.children.some((c) => c.contains(other));
         },
-        querySelector: () => null,
+        querySelector: (sel: string) => {
+          const direct = sel.startsWith(":scope >");
+          const rest = direct ? sel.slice(8).trim() : sel.trim();
+          const tagMatch = /^([a-zA-Z0-9-]+)/.exec(rest);
+          const wantTag = tagMatch !== null ? (tagMatch[1] ?? "") : "";
+          const clsMatches = [...rest.matchAll(/\.([A-Za-z0-9_-]+)/g)].map((m) => m[1] ?? "");
+          const attrMatches = [...rest.matchAll(/\[([A-Za-z0-9_-]+)(?:="([^"]*)")?\]/g)].map(
+            (m) => ({ k: m[1] ?? "", v: m[2] }),
+          );
+          if (wantTag === "" && clsMatches.length === 0 && attrMatches.length === 0) return null;
+          const hasCls = (el: FakeEl, c: string) =>
+            el.classList.contains(c) ||
+            el.className.split(/\s+/).includes(c) ||
+            (el.attrs["class"] ?? "").split(/\s+/).includes(c);
+          const matches = (ch: FakeEl) =>
+            (wantTag === "" || ch.tag === wantTag) &&
+            clsMatches.every((c) => hasCls(ch, c)) &&
+            attrMatches.every(({ k, v }) =>
+              v === undefined ? ch.attrs[k] !== undefined : ch.attrs[k] === v,
+            );
+          if (direct) return node.children.find(matches) ?? null;
+          const findRec = (cur: FakeEl): FakeEl | null => {
+            for (const ch of cur.children) {
+              if (matches(ch)) return ch;
+              const sub = findRec(ch);
+              if (sub !== null) return sub;
+            }
+            return null;
+          };
+          return findRec(node);
+        },
         querySelectorAll: (sel: string) => {
           const clsMatches = [...sel.matchAll(/\.([A-Za-z0-9_-]+)/g)].map((m) => m[1] ?? "");
           const attrMatches = [...sel.matchAll(/\[([A-Za-z0-9_-]+)(?:="([^"]*)")?\]/g)].map(
@@ -11883,6 +11919,129 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       g["requestAnimationFrame"] = origRaf;
       g["cancelAnimationFrame"] = origCancel;
       g["window"] = origWin;
+      dom.restore();
+    }
+  });
+
+  it("matches Threads recipient box (#composer-to-label) to the chosen thread's seat or none (#753)", () => {
+    const dom = installFakeDom([
+      "tasks-status-pills",
+      "tasks-coverage",
+      "tasks",
+      "roster",
+      "thread-head",
+      "thread-body",
+      "thread-jump-rail",
+      "rel-map",
+      "rel-list",
+      "participants",
+      "composer-to",
+      "composer-to-btn",
+      "composer-to-label",
+      "composer-cc-wrap",
+      "composer-now-mode",
+      "composer-text",
+      "composer-send",
+      "composer-note",
+      "composer-guard",
+      "composer-risks",
+    ]);
+    try {
+      const states = new Map<string, Record<string, unknown>>([
+        ["api", { seat: "api", instance: "1.0", state: "idle" }],
+        ["copy", { seat: "copy", instance: "1.0", state: "idle" }],
+        ["orch", { seat: "orch", instance: "1.0", state: "working" }],
+      ]);
+      const messages = new Map<string, Record<string, unknown>>([
+        [
+          "01JTH1",
+          {
+            id: "01JTH1",
+            ts: "2026-12-25T10:00:00Z",
+            subject: "seat.copy",
+            from: { kind: "seat", name: "orch" },
+            origin: "session",
+            reply_to: null,
+            refs: [],
+            body: "Draft landing page headline",
+          },
+        ],
+        [
+          "01JTH2",
+          {
+            id: "01JTH2",
+            ts: "2026-12-25T10:12:00Z",
+            subject: "person.alice",
+            from: { kind: "seat", name: "orch" },
+            origin: "session",
+            mark: "question",
+            reply_to: null,
+            refs: [],
+            body: "Approve release schedule?",
+          },
+        ],
+        [
+          "01JTH3",
+          {
+            id: "01JTH3",
+            ts: "2026-12-25T10:02:00Z",
+            subject: "person.local",
+            from: { kind: "source", name: "disk-watch" },
+            origin: "external",
+            reply_to: null,
+            refs: [],
+            body: "Disk usage above 90%",
+          },
+        ],
+      ]);
+
+      assert.equal(resolveThreadTargetSeat(null, ["api", "copy", "orch"]), null);
+
+      const pageState: Record<string, unknown> = {
+        line: "my-fleet",
+        status: { objects: states },
+        messages,
+        threads: new Map(),
+        closedThreads: new Set<string>(),
+        knownDeviceNames: new Set<string>(),
+        rejectedMessages: new Map(),
+        rules: null,
+        localDevice: "mac",
+        me: "alice",
+        selectedThread: null,
+        selectedExplicit: false,
+        collabSearch: "",
+        collabStatus: "all",
+      };
+      const ctrl = createCollabViewController({
+        page: pageState,
+        el: (id) => dom.el(id) as never,
+        effectiveHiddenAlertKeys: () => new Set(),
+        enterSeatAction: async () => {},
+        clearSeat: async () => {},
+        openSeatDrawer: () => {},
+        closeThreadLocally: () => {},
+        draw: () => ctrl.renderCollabView(Date.parse("2026-12-25T10:15:00Z")),
+      });
+
+      const noteButtonText = () =>
+        dom.findAll(dom.el("composer-note"), (n) => n.tag === "button")[0]?.textContent ?? "";
+
+      // 1. Auto-selected thread on initial open (`01JTH2`, from `@orch` -> `person.alice`): must show `@orch`, not `@api`
+      ctrl.renderCollabView(Date.parse("2026-12-25T10:15:00Z"));
+      assert.equal(dom.el("composer-to-label").textContent, "@orch");
+      assert.equal(noteButtonText(), "Open @orch details");
+
+      // 2. Selecting `01JTH1` (`orch` -> `seat.copy`) updates both `#composer-to-label` and button to `@copy`
+      ctrl.selectThread("01JTH1", true);
+      assert.equal(dom.el("composer-to-label").textContent, "@copy");
+      assert.equal(noteButtonText(), "Open @copy details");
+
+      // 3. Selecting source-only thread `01JTH3` (`disk-watch` -> `person.local`) names no seat (`—`) instead of `@api`
+      ctrl.selectThread("01JTH3", true);
+      assert.equal(dom.el("composer-to-label").textContent, "—");
+      assert.equal(noteButtonText(), "");
+    } finally {
       dom.restore();
     }
   });

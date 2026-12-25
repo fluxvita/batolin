@@ -28,7 +28,7 @@ import { askLineWords } from "../line-words.ts";
 import { short } from "../names.ts";
 import { visible } from "../picker.ts";
 import { blockedNote } from "../reply-blocked.ts";
-import { duration, onLine, str, waitingForSession } from "../text.ts";
+import { duration, onLine, startFailure, str, waitingForSession } from "../text.ts";
 import { unclaimedNameLine, unclaimedNames } from "../unclaimed-names.ts";
 import { paint, personLooks, type State, signOf } from "../waiting.ts";
 import { namesSeat, shown } from "./doctor.ts";
@@ -82,6 +82,16 @@ function launcherText(view: unknown): string | null {
   return rest.length === 0 ? seen(String(code)) : `${seen(String(code))} (${rest.join(", ")})`;
 }
 
+/** The launcher's account of a seat, in a sentence where there is something to do about it. */
+function launcherSays(o: StateObject): string | null {
+  const { launcher } = o as { launcher?: unknown };
+  return (
+    waitingForSession(launcher, o.seat, o.line) ??
+    startFailure(launcher, o.seat, o.line) ??
+    launcherText(launcher)
+  );
+}
+
 /** The states a person has something to do about, or to know of, marked for them. */
 const STATE_MARKS: Readonly<Record<string, State>> = { failed: "failed", blocked: "attention" };
 
@@ -103,7 +113,7 @@ function note(o: StateObject): string {
     }
   }
   if (typeof o["reply_blocked"] === "string") parts.push(blockedNote(o["reply_blocked"]));
-  const launcher = waitingForSession(o["launcher"], o.seat, o.line) ?? launcherText(o["launcher"]);
+  const launcher = launcherSays(o);
   if (launcher !== null) parts.push(`launcher: ${launcher}`);
   if (typeof o["unconfirmed"] === "number" && o["unconfirmed"] > 0) {
     parts.push(`${o["unconfirmed"]} unconfirmed`);
@@ -464,7 +474,7 @@ export function showSeat(o: StateObject): string {
     `same-name sessions: ${list(sameName.map((s) => `${quoted(s.name)} (session ${seen(s.session_id)}${s.pid === null ? "" : `, pid ${s.pid}`})`))}`,
     `session name: ${typeof o["name_mismatch"] === "string" ? `${quoted(o["name_mismatch"])} (not this seat's)` : "-"}`,
     ...(typeof o["reply_blocked"] === "string" ? [blockedNote(o["reply_blocked"])] : []),
-    `launcher: ${waitingForSession(o["launcher"], o.seat, o.line) ?? launcherText(o["launcher"]) ?? "-"}`,
+    `launcher: ${launcherSays(o) ?? "-"}`,
     `open: ${open === null ? "-" : openText(open)}`,
     ...(attach === undefined ? [] : [`attach: ${attach === null ? "-" : openText(attach)}`]),
   ].join("\n");

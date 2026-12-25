@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { seatChecks, turnChecks } from "../src/cli/commands/doctor.ts";
 import { seatKey } from "../src/cli/doctor-trust.ts";
+import { startFailure } from "../src/cli/text.ts";
+import { SANDBOX_COVERS } from "../src/local/sandbox-cover.ts";
 
 // doctor's onboarding hints (4.11, 4.13): a session a person opened without the hook and a seat
 // failed because the host was not trusted in its directory (warnings), and turn not available on
@@ -167,11 +169,38 @@ test("seatChecks: a seat whose launch failed (start_failed)", () => {
   assert.equal(none?.level, "warning");
   assert.match(
     none?.message ?? "",
-    /tester on line default failed: .*2026-12-18T10:00:00.000Z \(spawn_failed: claude: not found\) .*not tried again.*batolin seat clear tester --line default/,
+    /tester on line default could not be started at 2026-12-18T10:00:00.000Z \(spawn_failed: claude: not found\) .*not tried again.*batolin seat clear tester --line default/,
   );
   const [onMessage] = seatChecks([failed("on_message", "x\u001b[2J")]);
   assert.match(onMessage?.message ?? "", /tried again when a message can wake it/);
   assert.equal((onMessage?.message ?? "").includes("\u001b"), false);
+  // While it backs off, and once it has given up: the same, not a word less.
+  const at = {
+    at: "2026-12-18T10:00:00.000Z",
+    reason: "not_logged_in",
+    message: "run codex login",
+  };
+  const one = (launcher: object) =>
+    seatChecks([{ line: "default", seat: "tester", launcher } as never]).map((f) => f.message);
+  const until = "2026-12-18T10:00:04.000Z";
+  assert.deepEqual(one({ code: "backoff", until, restarts: 2, ...at }), [
+    "seat tester on line default could not be started at 2026-12-18T10:00:00.000Z (not_logged_in: run codex login); it is tried again at 2026-12-18T10:00:04.000Z, or now with batolin seat clear tester --line default",
+  ]);
+  const many = { code: "too_many_restarts", restarts: 5, window_ms: 600_000 };
+  assert.match(
+    one({ ...many, ...at }).join("|"),
+    /^[^|]*\(not_logged_in: run codex login\) after 5 restarts within 10 minutes, and is failed: [^|]*seat clear tester --line default$/,
+  );
+  // One that mending its declaration starts, with nothing else to run: no command is given for it.
+  const message = "it could write batolin's data; give it another working directory";
+  const covers = { code: "start_failed", retry: "none", ...at, reason: SANDBOX_COVERS, message };
+  assert.equal(startFailure(covers, "tester", "default"), `is not started: ${message}`);
+  assert.deepEqual(one(covers), [`seat tester on line default is not started: ${message}`]);
+  const { message: _m, ...toOthers } = covers;
+  assert.equal(startFailure(toOthers, "tester", "default"), `is not started: ${SANDBOX_COVERS}`);
+  // It did start, each time: no failure to tell of, and still not nothing.
+  assert.match(one(many).join("|"), /^[^|]*ended soon after each start \(5 restarts[^|]*$/);
+  assert.deepEqual(one({ code: "backoff", until, restarts: 1 }), []);
 });
 
 // Fails if an adapter without turn in its default capabilities is not told to probe, as info

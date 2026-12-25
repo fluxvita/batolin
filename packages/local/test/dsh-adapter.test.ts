@@ -1783,3 +1783,29 @@ test("the plugins loaded are reported with the sessions, and none once the dsh i
   }
   assert.equal(told(), undefined);
 });
+
+// Fails if the adapter keeps an error of its own to itself: the link would not report the launch
+// failed (adapter-wire.test.ts), and the seat would stay stopped with nothing said.
+test("what it throws at a launch goes to the link", async (t) => {
+  const r = await rig(t, () => ({}));
+  await assert.rejects(
+    r.adapter.onEvent({ event: "launch", ...launch(), start: null } as never),
+    TypeError,
+  );
+});
+
+// Fails if a resume so broken off leaves its session as running: every later one would be refused
+// as still_running, until the adapter starts anew.
+test("a resume that throws can be tried again", async (t) => {
+  let broken = true;
+  const r = await rig(t, () => ({}), {
+    runBatch: () => {
+      if (broken) throw new TypeError("no such thing");
+      return Promise.reject(new Error("tried again"));
+    },
+  });
+  const event = { event: "launch" as const, ...launch({ resume: S2 }) };
+  await assert.rejects(r.adapter.onEvent(event), /no such thing/);
+  broken = false;
+  await assert.rejects(r.adapter.onEvent(event), /tried again/);
+});

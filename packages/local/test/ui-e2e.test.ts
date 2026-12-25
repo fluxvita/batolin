@@ -1260,6 +1260,32 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       );
       assert.ok(draftingCheck.railDots >= 2, "overflowing thread mounts dotted jump rail pips");
       assert.equal(draftingCheck.tabStops, 1, "jump rail exposes a single Tab stop");
+
+      // Issue #753: across the first five threads on my-fleet, #composer-to-label and the
+      // "Open @<seat> details" button always name the same seat (or "—" when no seat applies).
+      const boxMatches = await cdp.eval<Array<{ label: string; btn: string }>>(`(() => {
+        const rows = Array.from(document.querySelectorAll("#tasks button.task")).slice(0, 5);
+        const out = [];
+        for (const row of rows) {
+          row.click();
+          const label = (document.getElementById("composer-to-label")?.textContent ?? "").trim();
+          const btn = (document.querySelector("#composer-note button")?.textContent ?? "").trim();
+          out.push({ label, btn });
+        }
+        return out;
+      })()`);
+      assert.ok(boxMatches.length >= 3, "expected multiple threads on my-fleet");
+      for (const item of boxMatches) {
+        if (item.btn !== "") {
+          assert.equal(
+            item.btn,
+            `Open ${item.label} details`,
+            `#composer-to-label (${item.label}) must match button (${item.btn})`,
+          );
+        } else {
+          assert.equal(item.label, "—");
+        }
+      }
       await assertNoVisibleHidden("threads");
 
       // Narrow viewports on Threads: message timeline stays readable above composer; no horizontal overflow at 420px
@@ -2555,6 +2581,108 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     }
   });
 
+  // Fails if `.triage-dock` lies over `.canvas-float-tr` (lens switch, seat counts, or board
+  // controls) or either cannot be seen and clicked at narrower widths (#770).
+  it("a narrower window: the triage bar and the board's buttons stay clear of each other (#770)", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && !document.getElementById("triage-dock").hidden',
+      );
+      await cdp.eval(`(() => {
+        const sel = document.getElementById("line-select");
+        sel.value = "my-fleet";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await cdp.waitFor(
+        '!document.getElementById("triage-dock").hidden && document.querySelectorAll("#canvas-meta .cm-pill").length >= 3',
+      );
+
+      for (const width of [1470, 1100, 1020, 900, 850, 800, 640, 480, 420]) {
+        await cdp.send("Emulation.setDeviceMetricsOverride", {
+          width,
+          height: 847,
+          deviceScaleFactor: 1,
+          mobile: false,
+        });
+        await cdp.waitFor(`window.innerWidth === ${width}`);
+        const bad = await cdp.eval<string[]>(`(() => {
+          const out = [];
+          const pill = document.querySelector("#triage-dock .triage-pill");
+          const floatTr = document.querySelector(".canvas-float-tr");
+          if (!pill || !floatTr) return ["missing triage-pill or canvas-float-tr"];
+          const pb = pill.getBoundingClientRect();
+          const fb = floatTr.getBoundingClientRect();
+          const overlaps =
+            pb.left < fb.right - 0.5 &&
+            pb.right > fb.left + 0.5 &&
+            pb.top < fb.bottom - 0.5 &&
+            pb.bottom > fb.top + 0.5;
+          if (overlaps) out.push("triage-pill overlaps canvas-float-tr");
+
+          const checkReachable = (e, name) => {
+            if (!e || e.hidden) return;
+            const b = e.getBoundingClientRect();
+            if (b.width === 0 || b.height === 0) return;
+            if (b.left < -0.5 || b.right > innerWidth + 0.5) {
+              out.push(name + " outside viewport");
+              return;
+            }
+            const at = document.elementFromPoint((b.left + b.right) / 2, (b.top + b.bottom) / 2);
+            if (at === null || (at !== e && !e.contains(at))) {
+              out.push(name + " covered");
+            }
+          };
+
+          checkReachable(pill, "triage-pill");
+          for (const e of document.querySelectorAll(
+            ".canvas-float-tr button:not([hidden]), #canvas-meta .cm-pill",
+          )) {
+            checkReachable(e, e.id || e.textContent?.trim() || "float-tr-item");
+          }
+          return out;
+        })()`);
+        assert.deepEqual(bad, [], `at ${width} px`);
+      }
+
+      // Actually click both `.triage-pill` and `#lens-perm-btn` / `#lens-flow-btn` at 850 px and 480 px
+      for (const width of [850, 480]) {
+        await cdp.send("Emulation.setDeviceMetricsOverride", {
+          width,
+          height: 847,
+          deviceScaleFactor: 1,
+          mobile: false,
+        });
+        await cdp.waitFor(`window.innerWidth === ${width}`);
+        await cdp.clickReal("#lens-perm-btn");
+        await cdp.waitFor(
+          'document.getElementById("lens-perm-btn").classList.contains("is-on") && !document.getElementById("perm-inspector").hidden',
+        );
+        await cdp.clickReal("#lens-flow-btn");
+        await cdp.waitFor(
+          'document.getElementById("lens-flow-btn").classList.contains("is-on") && document.getElementById("perm-inspector").hidden && document.getElementById("canvas-stage").classList.contains("has-attn-lane")',
+        );
+        await cdp.clickReal("#triage-dock .triage-pill");
+        await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") !== null');
+        // Board controls remain clickable even while `.triage-stack` is expanded
+        await cdp.clickReal("#ctrl-active-only");
+        await cdp.waitFor(
+          'document.getElementById("ctrl-active-only").classList.contains("is-on") && !document.getElementById("ctrl-clear-focus").hidden',
+        );
+        await cdp.clickReal("#ctrl-active-only");
+        await cdp.waitFor(
+          '!document.getElementById("ctrl-active-only").classList.contains("is-on") && document.getElementById("ctrl-clear-focus").hidden',
+        );
+        await cdp.clickReal("#triage-dock .triage-pill");
+        await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") === null');
+      }
+
+      assert.deepEqual(cdp.pageErrors, []);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
   // Fails if making the timeline taller covers the top of the board ("YOU") under the bar of
   // buttons in an 813 px window, or if resizing the timeline resets a board the person moved or
   // zoomed themselves (#739).
@@ -2579,11 +2707,53 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         'document.querySelectorAll("#territory-graph .t-node").length >= 3 && document.getElementById("timeline-dock") !== null',
       );
 
+      const waitTimelineSettled = async (expanded: boolean) => {
+        await cdp.waitFor(
+          `(() => {
+            const dock = document.getElementById("timeline-dock");
+            const btn = document.getElementById("tl-toggle-tall");
+            if (!dock || !btn) return false;
+            if (dock.classList.contains("is-expanded") !== ${expanded}) return false;
+            const b = btn.getBoundingClientRect();
+            if (b.width <= 0 || b.height <= 0) return false;
+            const hit = document.elementFromPoint((b.left + b.right) / 2, (b.top + b.bottom) / 2);
+            return hit !== null && (hit === btn || btn.contains(hit));
+          })()`,
+        );
+        const snap = () =>
+          cdp.eval<{ top: number; height: number; transform: string }>(`(() => {
+            const dock = document.getElementById("timeline-dock");
+            const btn = document.getElementById("tl-toggle-tall");
+            const world = document.getElementById("territory-world");
+            return {
+              top: Math.round((btn?.getBoundingClientRect().top ?? 0) * 10),
+              height: Math.round((dock?.getBoundingClientRect().height ?? 0) * 10),
+              transform: world?.style.transform ?? "",
+            };
+          })()`);
+        let prev = await snap();
+        let stableCount = 0;
+        for (let i = 0; i < 30 && stableCount < 2; i += 1) {
+          await new Promise((r) => setTimeout(r, 80));
+          const cur = await snap();
+          if (
+            cur.top === prev.top &&
+            cur.height === prev.height &&
+            cur.transform === prev.transform
+          ) {
+            stableCount += 1;
+          } else {
+            stableCount = 0;
+          }
+          prev = cur;
+        }
+      };
+
+      await waitTimelineSettled(false);
+
       // 1. Person has not moved or zoomed the board: clicking "Taller" re-fits so "YOU" stays clear of the top buttons.
       await cdp.clickReal("#tl-toggle-tall");
-      await cdp.waitFor(
-        'document.getElementById("timeline-dock").classList.contains("is-expanded")',
-      );
+      await waitTimelineSettled(true);
       await cdp.waitFor(
         `(() => {
           const op = document.querySelector("#territory-graph .t-operator");
@@ -2608,11 +2778,11 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
 
       // Clicking "Shorter" back to normal height re-fits automatically as well.
       await cdp.clickReal("#tl-toggle-tall");
-      await cdp.waitFor(
-        '!document.getElementById("timeline-dock").classList.contains("is-expanded")',
-      );
-      await cdp.waitFor(
-        `document.getElementById("territory-world").style.transform !== ${JSON.stringify(afterTallerTransform)}`,
+      await waitTimelineSettled(false);
+      assert.notEqual(
+        await cdp.eval<string>('document.getElementById("territory-world").style.transform'),
+        afterTallerTransform,
+        "board should re-fit again when timeline returns to normal height",
       );
 
       // 2. Person zooms and pans the board themselves: changing timeline height leaves their camera untouched.
@@ -2652,10 +2822,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       );
 
       await cdp.clickReal("#tl-toggle-tall");
-      await cdp.waitFor(
-        'document.getElementById("timeline-dock").classList.contains("is-expanded")',
-      );
-      await new Promise((r) => setTimeout(r, 420));
+      await waitTimelineSettled(true);
       assert.equal(
         await cdp.eval<string>('document.getElementById("territory-world").style.transform'),
         userTransform,
