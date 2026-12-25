@@ -16,6 +16,12 @@ export const GATHER_MS = 160;
 export const MAX_FLIGHTS = 8;
 /** The most cards that ripple at once. */
 export const MAX_RIPPLES = 12;
+/**
+ * An `accepted` record older than this is of a message that waited elsewhere, for the hub to be
+ * reached again, say: it was not sent just now. Its `ts` is the sender's clock, so there is room for
+ * two computers' clocks to differ.
+ */
+const OLD_MS = 60_000;
 /** For how long a card counts as rippling. */
 export const RIPPLE_MS = 700;
 
@@ -73,11 +79,13 @@ export function flightLine(page, hidden) {
  *   ripple: (seat: string, urgent: boolean) => void,
  *   clear: () => void,
  *   later?: (fn: () => void, ms: number) => unknown,
+ *   now?: () => number,
  * }} deps `follow` opens the line's stream and gives its id; `fly` calls `onLanded` once, also when
  *   it has nothing to draw.
  */
 export function createMessageFlights(deps) {
   const later = deps.later ?? ((fn, ms) => setTimeout(fn, ms));
+  const now = deps.now ?? Date.now;
   /** @type {string | null} */
   let line = null;
   /** @type {number | null} */
@@ -134,6 +142,7 @@ export function createMessageFlights(deps) {
     const from = sender(record["from"], deps.me());
     const to = recipient(record["subject"]);
     if (from === null || to === null || from === to) return;
+    if (now() - Date.parse(String(record["ts"])) > OLD_MS) return;
     const pair = `${from}\n${to}`;
     let f = gathering.get(pair);
     if (f === undefined) {

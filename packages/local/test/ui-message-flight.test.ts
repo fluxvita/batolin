@@ -14,7 +14,7 @@ import {
 // drawn, when, and what is not. The time is the test's.
 
 function board(o: { closed?: boolean } = {}) {
-  let now = 0;
+  let now = Date.parse("2026-12-25T12:00:00Z");
   let timers: { at: number; fn: () => void }[] = [];
   const said: string[] = [];
   const landing: (() => void)[] = [];
@@ -35,6 +35,7 @@ function board(o: { closed?: boolean } = {}) {
     ripple: (seat, urgent) => said.push(`(${seat})${urgent ? " !" : ""}`),
     clear: () => said.push("clear"),
     later: (fn, ms) => timers.push({ at: now + ms, fn }),
+    now: () => now,
   });
   const pass = (ms: number) => {
     now += ms;
@@ -50,9 +51,10 @@ function board(o: { closed?: boolean } = {}) {
   let n = 0;
   return {
     ...{ flights, pass, since, log, conn, land: () => landing.shift()?.() },
-    accepted: (a: string, b: string, more: Record<string, unknown> = {}) => {
+    accepted: (a: string, b: string, more: Record<string, unknown> = {}, ago = 0) => {
       const message_id = `m${++n}`;
-      log({ type: "accepted", from: from(a), subject: `seat.${b}`, message_id, ...more });
+      const ts = new Date(now - ago).toISOString();
+      log({ type: "accepted", ts, from: from(a), subject: `seat.${b}`, message_id, ...more });
       return message_id;
     },
     handed: (seat: string, message_id: string, more: Record<string, unknown> = {}) =>
@@ -149,6 +151,23 @@ describe("a message seen going from seat to seat", () => {
     b.accepted("", "dev", { from: { kind: "source", name: "github" } });
     b.pass(GATHER_MS);
     assert.deepEqual(b.since(), ["__person__ > dev", "github > dev"], "these have a place");
+  });
+
+  // Fails if messages that waited while the hub was not reached, and come all at once when it is
+  // again, look as if they were sent now; if their delivery is not seen; or if one sent now by a
+  // computer whose clock is somewhat off, either way, is not.
+  it("one sent long ago that arrives now: no bead, the ripple when it is delivered", () => {
+    const b = following();
+    const id = b.accepted("orch", "dev", {}, 600_000);
+    b.pass(GATHER_MS);
+    assert.deepEqual(b.since(), []);
+    b.handed("dev", id);
+    b.pass(GATHER_MS);
+    assert.deepEqual(b.since(), ["(dev)"]);
+    b.accepted("orch", "dev", {}, 30_000);
+    b.accepted("orch", "qa", {}, -300_000);
+    b.pass(GATHER_MS);
+    assert.deepEqual(b.since(), ["orch > dev", "orch > qa"]);
   });
 
   // Fails if there is no end to what is drawn at once, or none is drawn any more after such a time.
