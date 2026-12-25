@@ -46,8 +46,12 @@ export const MAX_BODY_BYTES = 64 * 1024;
 export const MAX_LARGE_BODY_BYTES = 1024 * 1024;
 /** How long a refused request's body is still thrown away before the connection is cut. */
 const UNREAD_MS = 500;
-/** The requests that carry a rules file's text. */
-export const LARGE_OPS: ReadonlySet<string> = new Set(["rules.check", "rules.write"]);
+/** The requests that carry a rules file's text, or a person's files (0059). */
+export const LARGE_OPS: ReadonlySet<string> = new Set([
+  "rules.check",
+  "rules.write",
+  "msg.publish",
+]);
 /** The streams one WebSocket may follow at once (guardrail). */
 export const MAX_FOLLOWS = 16;
 /** The WebSockets one session may have open at once (initial value, guardrail; 4.13). */

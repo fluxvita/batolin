@@ -437,6 +437,8 @@ function envelope(
         ...(env.mark === undefined ? {} : { mark: env.mark }),
         ...(env.author === undefined ? {} : { author: env.author }),
         ...(env.dedup_key === undefined ? {} : { dedup_key: env.dedup_key }),
+        ...(env.parts === undefined ? {} : { parts: env.parts }),
+        ...(env.also_to === undefined ? {} : { also_to: env.also_to }),
         ...(e["redelivered"] === true ? { redelivered: true } : {}),
       },
     };

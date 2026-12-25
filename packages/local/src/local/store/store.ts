@@ -1,6 +1,7 @@
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { parseJson } from "@fluxvita/batolin-protocol/json-strict.ts";
 import { isMark, type Mark } from "@fluxvita/batolin-protocol/message.ts";
+import { type Part, partsBytes } from "@fluxvita/batolin-protocol/parts.ts";
 import { sessionOnlyRefusal } from "../../env.ts";
 import { type AdapterDeclaration, parseAdapter } from "../../protocol/hello.ts";
 import { openDatabase } from "../../sqlite.ts";
@@ -58,6 +59,10 @@ export interface StoredMessage {
   author?: string;
   dedup_key?: string;
   body: string;
+  /** What a person's message quotes and sends along (0059); absent for none. */
+  parts?: Part[];
+  /** The other seats a person wrote it to (0059); absent for none. */
+  also_to?: string[];
   /**
    * The sending device's signature (5.6), a string or null: always null while there is only
    * the local layer. Filled by the sending device's local process, never by the caller; kept
@@ -66,6 +71,10 @@ export interface StoredMessage {
   sig: string | null;
   redelivered?: boolean;
 }
+
+/** What a message counts for in a queue (4.10): its body and its parts (0059). */
+export const messageBytes = (m: Pick<StoredMessage, "body" | "parts">): number =>
+  Buffer.byteLength(m.body) + partsBytes(m.parts ?? []);
 
 /** A run log event (4.14). */
 export interface RunEvent {
@@ -238,8 +247,8 @@ export class Store {
       ),
       insertMessage: db.prepare(
         `INSERT INTO messages (id, line, ts, subject, from_kind, from_name, from_instance, origin,
-           deliver, reply_to, refs, author, dedup_key, body, redelivered, sig, urgent, mark)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           deliver, reply_to, refs, author, dedup_key, body, redelivered, sig, urgent, mark, parts, also_to)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ),
       upsertDedup: db.prepare(
         `INSERT INTO dedup (line, source, subject, dedup_key, message_id, ts) VALUES (?, ?, ?, ?, ?, ?)
@@ -342,6 +351,8 @@ export class Store {
       message.sig,
       message.urgent === true ? 1 : 0,
       message.mark ?? null,
+      message.parts === undefined ? null : JSON.stringify(message.parts),
+      message.also_to === undefined ? null : JSON.stringify(message.also_to),
     );
     this.forPerson.kept(message);
     // Arrival time, not the message's ts: a sender's slow clock cannot shorten the window.
@@ -907,5 +918,7 @@ function toMessage(r: Row): StoredMessage {
   if (r["redelivered"] === 1) m.redelivered = true;
   if (r["urgent"] === 1) m.urgent = true;
   if (isMark(r["mark"])) m.mark = r["mark"];
+  if (typeof r["parts"] === "string") m.parts = JSON.parse(r["parts"]) as Part[];
+  if (typeof r["also_to"] === "string") m.also_to = JSON.parse(r["also_to"]) as string[];
   return m;
 }

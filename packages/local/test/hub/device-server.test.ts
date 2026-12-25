@@ -171,7 +171,7 @@ describe("hello (5.10)", () => {
       user: "corp:alice",
       server_time: NOW,
       limits: { frame: 4194304, body: 262144, batch: 1048576, inflight_sends: 64 },
-      envelope_versions: [1, 2],
+      envelope_versions: [1, 2, 3],
       lines: ["team"],
       notices: [{ event: "device.added", at: "x", device_name: "desktop", method: "device_code" }],
     });
