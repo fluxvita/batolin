@@ -23,6 +23,7 @@ function t(tag, text, o) {
  *   clearSeat: (seat: string) => Promise<void>,
  *   openSeatDrawer: (seat: string) => void,
  *   closeThreadLocally: (rootId: string) => void,
+ *   getForYouThreadState?: () => import("./threads.js").ForYouThreadState | null,
  *   draw: () => void,
  * }} deps
  */
@@ -46,6 +47,7 @@ export function createCollabViewController(deps) {
 
     const threadsMap = buildThreads(page.messages.values(), page.status.objects, {
       closedIds: page.closedThreads,
+      forYou: deps.getForYouThreadState?.() ?? null,
     });
     page.threads = threadsMap;
 

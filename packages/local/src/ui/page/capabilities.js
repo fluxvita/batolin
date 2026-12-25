@@ -81,17 +81,20 @@ export function parseCannotAnswer(raw) {
 }
 
 /**
- * Builds the `msg.publish` request params for a person message to a seat (spec §4.14, decision 0042).
+ * Builds the `msg.publish` request params for a person message to a seat (spec §4.14, decision 0042/0055).
  * "When this turn ends" sends `deliver: "turn"`; "Now" sends `deliver: "now"` with `urgent: true`.
- * @param {{ seat: string, body: string, deliverNow: boolean }} input
- * @returns {{ subject: string, body: string, deliver: "turn" | "now", urgent?: true }}
+ * Optional `replyTo` sets `reply_to` when replying from `"For you"`.
+ * @param {{ seat: string, body: string, deliverNow: boolean, replyTo?: string | null }} input
+ * @returns {{ subject: string, body: string, deliver: "turn" | "now", urgent?: true, reply_to?: string }}
  */
 export function buildPersonPublishParams(input) {
   const subject = `seat.${input.seat}`;
+  const reply =
+    typeof input.replyTo === "string" && input.replyTo !== "" ? { reply_to: input.replyTo } : {};
   if (input.deliverNow) {
-    return { subject, body: input.body, deliver: "now", urgent: true };
+    return { subject, body: input.body, deliver: "now", urgent: true, ...reply };
   }
-  return { subject, body: input.body, deliver: "turn" };
+  return { subject, body: input.body, deliver: "turn", ...reply };
 }
 
 /**
