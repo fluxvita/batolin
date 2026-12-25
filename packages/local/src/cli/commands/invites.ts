@@ -169,7 +169,7 @@ export async function inviteOnLan(
         open === null
           ? "You are told when they do. Their seats and yours cannot write to each other yet."
           : waits
-            ? `You are told when they do, and asked then which computer is theirs. Until you have confirmed it, no message passes.`
+            ? "You are told when they do. Then ask them whether that computer is theirs, and confirm it: until you have, no message passes."
             : `Once they accept, your seats ${namesOpened(open.match)} and theirs can write to each other. You are told when they do.`,
       ].join("\n");
     },
