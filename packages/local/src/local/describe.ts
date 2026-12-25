@@ -20,10 +20,13 @@ const HOUR_MS = 3600_000;
 const UNSEEN =
   /[[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\p{Default_Ignorable_Code_Point}]--[\u200C\u200D\uFE0E\uFE0F]]/v;
 
+// What shows nothing when there is nothing else: those too, and the empty Braille pattern.
+const BLANK = /^[\p{White_Space}\p{Default_Ignorable_Code_Point}\u2800]*$/u;
+
 /** Why `v` cannot be a seat's (or a line's) `what`, or null when it can. */
 export function describeProblem(what: "title" | "about", v: string): string | null {
   const max = what === "title" ? TITLE_MAX : ABOUT_MAX;
-  if (v.trim() === "") return `${what} is empty: null takes it away`;
+  if (BLANK.test(v)) return `${what} is empty: null takes it away`;
   if ([...v].length > max.chars || Buffer.byteLength(v) > max.bytes) {
     return `${what} is at most ${max.chars} characters and ${max.bytes} bytes`;
   }

@@ -3,7 +3,8 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { describeProblem, SESSION_HOUR_MAX } from "../src/local/describe.ts";
+import type { RequestContext } from "../src/local/connections.ts";
+import { describeProblem, SESSION_HOUR_MAX, SeatDescribe } from "../src/local/describe.ts";
 import { assertNotRoot, type RawConn } from "./helpers.ts";
 import { ok, world } from "./world.ts";
 
@@ -38,6 +39,8 @@ describe("what a name and a description may be", () => {
       "x\u200by",
       "\ud800",
       "a".repeat(65),
+      // Nothing to see: joiners, a selector, the empty Braille pattern.
+      ...["\u200d", "\u200c\u200c\u200c", "\ufe0f", "\u2800", " \u200d\u2800 "],
     ]) {
       assert.notEqual(describeProblem("title", bad), null, JSON.stringify(bad));
     }
@@ -112,6 +115,24 @@ describe("seat.describe", () => {
     const op = await w.open();
     ok(await op.request("seat.describe", { seat: "dev", title: "by hand" }));
     assert.equal((await stateOf(op, "dev"))["title"], "by hand");
+  });
+
+  // Fails if one on another device is taken for one that is not there, or is described here.
+  it("on another device: not_local", async (t) => {
+    const w = await world(t);
+    const [handler] = new SeatDescribe({
+      store: w.store,
+      isRemote: (_line, seat) => seat === "far",
+      isHere: () => false,
+    }).handlers();
+    const ask = (seat: string) =>
+      handler?.[1]({
+        caller: { kind: "operator", line: "default" },
+        request: { frame: { seat, title: "x" } },
+      } as unknown as RequestContext);
+    assert.throws(() => ask("far"), { code: "not_local" });
+    assert.throws(() => ask("ghost"), { code: "not_found" });
+    assert.equal(w.store.descriptions.get("default", "far").title, null);
   });
 
   // Fails if they go with the session, or stay for the next seat that gets the name.

@@ -445,12 +445,13 @@ export class Identities {
    * (revokeSeatCredentials). False when there was no such seat.
    */
   removeSeat(line: string, name: string): boolean {
+    // Its name and description are the seat's (0057): the next of that name says its own. One
+    // declared and never started has no record, and may have them all the same.
+    this.db.prepare("DELETE FROM seat_descriptions WHERE line = ? AND seat = ?").run(line, name);
     const seat = this.seat(line, name);
     if (seat === null) return false;
     if (seat.instance !== null && seat.instance.ended === null) this.endInstance(seat.instance.seq);
     this.db.prepare("DELETE FROM seats WHERE line = ? AND name = ?").run(line, name);
-    // Its name and description are the seat's (0057): the next of that name says its own.
-    this.db.prepare("DELETE FROM seat_descriptions WHERE line = ? AND seat = ?").run(line, name);
     this.rev++;
     this.changed(line, name);
     return true;

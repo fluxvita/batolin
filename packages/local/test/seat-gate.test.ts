@@ -184,9 +184,11 @@ describe("what a seat's own endpoint shows", () => {
   const whole = (seat: string, line = "team") => ({
     ...{ line, seat, state: "idle", since: "2026-12-24", reply_blocked: null },
     ...{ open: ["claude", "--resume"], launcher: { cwd: "/home/alice" }, later: "added" },
+    ...{ title: "API", title_by: "person", about: "The API.", about_by: "session" },
   });
   const little = (seat: string, line = "team") => ({
     ...{ line, seat, state: "idle", since: "2026-12-24", reply_blocked: null },
+    ...{ title: "API", about: "The API." },
   });
 
   // Fails if another's state object has more than the few keys, one added later included; its own

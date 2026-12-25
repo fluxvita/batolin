@@ -8,7 +8,7 @@ import { writeCloudFile } from "../src/cloud/cloud-file.ts";
 import type { Link } from "../src/cloud/cloud-link.ts";
 import { deviceKey } from "../src/device-key.ts";
 import { AdapterDeclarations } from "../src/local/adapter-declarations.ts";
-import { Adapters } from "../src/local/adapters.ts";
+import { Adapters, SESSION_LIST_MAX } from "../src/local/adapters.ts";
 import type { Conn, RequestContext } from "../src/local/connections.ts";
 import { MAX_PENDING_BATCHES } from "../src/local/delivery.ts";
 import { DEFAULT_POLICY, type NamePolicy } from "../src/local/policy.ts";
@@ -1896,6 +1896,35 @@ describe("seat.rebind by session id (4.2, 4.14)", () => {
     assert.equal(code(r), "not_allowed");
     assert.match(JSON.stringify(r), /batolin seat rebind dev <session> --line default/);
     ok(await s.op.request("seat.rebind", ask));
+  });
+
+  // Fails if one that manages other seats is changed with the page's limits (no rules file can
+  // give management rights yet), or can no longer be without them.
+  it("limited: not one that manages other seats", async (t) => {
+    const s = await twoSessions(t);
+    const { o } = s.local.callers as unknown as { o: { policy: object } };
+    const manages = (_line: string, name: string) => name === "dev";
+    Object.defineProperty(o.policy, "hasAdmin", { value: manages });
+    const ask = { seat: "dev", session_id: "s2", expect_instance: s.old };
+    const r = await s.op.request("seat.rebind", { ...ask, limited: true });
+    assert.equal(code(r), "not_allowed");
+    assert.equal(s.store.identities.seat("default", "dev")?.instance?.instance, s.old);
+    ok(await s.op.request("seat.rebind", ask));
+  });
+
+  // Fails if the list is cut without saying how many more there are, those that can be given a
+  // seat are what is cut, or it is not cut.
+  it("session.list: 200 at most, those that can be given a seat first", async (t) => {
+    const s = await twoSessions(t);
+    const of = { status: "idle", state: null, host_env: { [ACCOUNT]: "/me" } };
+    const many = Array.from({ length: SESSION_LIST_MAX + 4 }, (_, i) => ({
+      ...{ ...of, session_id: `m${i}`, pid: 5000 + i, name: `m${i}` },
+    }));
+    const dev = { ...of, session_id: "s1", pid: 4242, name: "default:dev" };
+    ok(await s.a.conn.request("adapter.sessions", { listed: LISTED, sessions: [dev, ...many] }));
+    const r = ok(await s.op.request("session.list", {})) as { sessions: object[]; more: number };
+    assert.deepEqual([r.sessions.length, r.more], [SESSION_LIST_MAX, 5]);
+    assert.ok(r.sessions.every((x) => (x as { why_not: unknown }).why_not === null));
   });
 
   // Fails if a session that cannot be given a seat looks as if it could, or what tells them apart
