@@ -168,7 +168,13 @@ export function formatRejectedReason(reason, opts = {}) {
   const withSeat = (text) => (seatLabel !== "" ? `For @${visible(seatLabel)}: ${text}` : text);
 
   if (opts.type === "expired") {
-    return withSeat("The message expired before it could be sent to the hub.");
+    if (/\bunregistered\b/i.test(clean)) {
+      return withSeat("The seat was removed before it got the message.");
+    }
+    if (/not sent to the relay within the line's retention/i.test(clean)) {
+      return withSeat("The message expired before it could be sent to the hub.");
+    }
+    return withSeat("The message expired before it was delivered.");
   }
   if (opts.type === "not_sent") {
     if (/\bleft_line\b/i.test(clean)) {
@@ -248,8 +254,7 @@ export const RELAYED_WAITING_MESSAGE = "Accepted here, waiting for the hub";
 export const RELAYED_TAKEN_MESSAGE = "Sent on to the other computer";
 
 /** Fallback shown when `msg.sent` returns `unknown` or is unavailable for a remote seat (decision 0042). */
-export const RELAYED_SENT_MESSAGE =
-  "Accepted here and passed on through the hub. If it is refused, this says so.";
+export const RELAYED_SENT_MESSAGE = "Passed on to the hub. If it is refused, this says so.";
 
 /**
  * Parses a `msg.sent` response (spec §4.14, decision 0042).

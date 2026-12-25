@@ -6703,8 +6703,16 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       });
       assert.equal(expiredRec?.type, "expired");
       assert.equal(
-        formatRejectedReason("queue_full", { type: "expired" }),
+        formatRejectedReason(expiredRec?.reason ?? "", { type: "expired" }),
         "The message expired before it could be sent to the hub.",
+      );
+      assert.equal(
+        formatRejectedReason("unregistered", { type: "expired" }),
+        "The seat was removed before it got the message.",
+      );
+      assert.equal(
+        formatRejectedReason("other_reason", { type: "expired" }),
+        "The message expired before it was delivered.",
       );
       assert.ok(formatRejectedReason("not_sent").includes("dropped before it reached the hub"));
       assert.ok(formatRejectedReason("expired").includes("expired"));
@@ -7459,6 +7467,121 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         // assets.ts hides the duplicate right-hand #composer-send button in Threads
         const html = Buffer.from(uiAssets().get("")?.body ?? "").toString("utf8");
         assert.ok(/id="composer-send"[^>]*\bhidden\b/.test(html));
+        assert.equal(RELAYED_SENT_MESSAGE, "Passed on to the hub. If it is refused, this says so.");
+
+        // 8. Reconnect (connected()) resumes msg.sent polling AND refreshes log.query expired events
+        const reconnPage: Record<string, unknown> = {
+          ...page,
+          connected: true,
+          sendingUnavailableReason: null,
+          messages: new Map([
+            [
+              "01JFLOCAL_EXP",
+              {
+                id: "01JFLOCAL_EXP",
+                line: "my-fleet",
+                ts: "2026-12-25T06:00:00Z",
+                subject: "seat.dev",
+                from: { kind: "person", user: "alice" },
+                body: "waiting on local seat",
+              },
+            ],
+          ]),
+          handedMessages: new Map(),
+          rejectedMessages: new Map(),
+          queueSeat: null,
+          queueLine: null,
+        };
+        let reconnTaken = false;
+        let restartLogEvents: Array<Record<string, unknown>> = [];
+        const reconnCtrl = createSeatDrawerController({
+          page: reconnPage,
+          el: dom.el as never,
+          ask: (async (op: string) => {
+            if (op === "rules.show") return { ok: true, result: { line: "my-fleet" } };
+            if (op === "msg.publish") {
+              return {
+                ok: true,
+                result: { id: "01JFRECONN1", duplicate: false, deliveries: [], relayed: true },
+              };
+            }
+            if (op === "msg.sent") {
+              return reconnTaken
+                ? { ok: true, result: { state: "taken" } }
+                : { ok: true, result: { state: "waiting", connected: false } };
+            }
+            if (op === "log.query") {
+              return { ok: true, result: { events: restartLogEvents, next: null } };
+            }
+            return { ok: true, result: [] };
+          }) as never,
+          sendWs: () => false,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          closeMenus: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          recordHistory: () => {},
+          draw: () => {},
+          sentPollMs: 10,
+          sentPollMaxMs: 40,
+        });
+
+        const sentListNode = dom.el("drawer-sent-list") as unknown as {
+          scrollHeight: number;
+          scrollTop: number;
+        };
+        sentListNode.scrollHeight = 320;
+        sentListNode.scrollTop = 0;
+
+        reconnCtrl.openSeatDrawer("api");
+        await flush();
+        reconnCtrl.setComposeDraft("cross hub before drop");
+        assert.equal(await reconnCtrl.sendSeatMessage(), true);
+        assert.equal(sentListNode.scrollTop, 320, "new sent entry scrolls list to bottom");
+        await flush();
+        assert.ok(sentText().includes(RELAYED_WAITING_MESSAGE));
+
+        // Connection drops while hub takes message -> stays waiting until connected() fires
+        reconnPage["connected"] = false;
+        reconnCtrl.disconnected();
+        reconnTaken = true;
+        await new Promise((r) => setTimeout(r, 25));
+        assert.ok(sentText().includes(RELAYED_WAITING_MESSAGE));
+
+        // Connection returns -> connected() resumes msg.sent immediately without reopening drawer
+        reconnPage["connected"] = true;
+        reconnCtrl.connected();
+        await flush();
+        assert.ok(
+          sentText().includes(RELAYED_TAKEN_MESSAGE),
+          `expected taken after reconnect in ${sentText()}`,
+        );
+
+        // Local seat open across local process restart -> connected() fetches log.query and shows unregistered expiry
+        reconnCtrl.openSeatDrawer("dev");
+        await flush();
+        reconnPage["connected"] = false;
+        reconnCtrl.disconnected();
+        restartLogEvents = [
+          {
+            ts: "2026-12-25T07:05:00Z",
+            type: "expired",
+            line: "my-fleet",
+            seat: "dev",
+            subject: "seat.dev",
+            message_id: "01JFLOCAL_EXP",
+            reason: "unregistered",
+          },
+        ];
+        reconnPage["connected"] = true;
+        reconnCtrl.connected();
+        await flush();
+        assert.ok(
+          sentText().includes("The seat was removed before it got the message."),
+          `expected unregistered expiry after reconnect in ${sentText()}`,
+        );
+        reconnCtrl.closeDrawer();
       } finally {
         dom.restore();
       }

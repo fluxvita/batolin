@@ -13,6 +13,8 @@ import {
   buildPersonPublishParams,
   CANNOT_ANSWER_WARNING,
   DELIVER_NOW_NOTE,
+  extractHandedLogRecord,
+  extractRejectedLogRecord,
   formatDeliveryLimitNotice,
   formatForeignSeatNote,
   formatPersonPublishError,
@@ -96,6 +98,7 @@ function hourMinute(ms) {
  *   draw: () => void,
  *   linkConfirmArmMs?: number,
  *   sentPollMs?: number,
+ *   sentPollMaxMs?: number,
  * }} deps
  */
 export function createSeatDrawerController(deps) {
@@ -158,7 +161,11 @@ export function createSeatDrawerController(deps) {
   let sentPollTimer = null;
   /** @type {Map<string, { state: "waiting", connected: boolean } | { state: "taken" } | { state: "refused", reason: string } | { state: "unknown" }>} */
   const sentCheckState = new Map();
-  const SENT_POLL_MS = deps.sentPollMs ?? 1500;
+  /** @type {Map<string, string>} */
+  const lastSentRowSig = new Map();
+  const SENT_POLL_MIN_MS = deps.sentPollMs ?? 1500;
+  const SENT_POLL_MAX_MS = deps.sentPollMaxMs ?? 30_000;
+  let sentPollDelayMs = SENT_POLL_MIN_MS;
   /** @type {Map<string, { id: string, line: string, seat: string, body: string, ts: string, deliver: "turn" | "now", urgent: boolean, relayed: boolean, fromHistory: boolean, limitNotice: string | null }[]>} */
   const sentBySeat = new Map();
 
@@ -168,6 +175,31 @@ export function createSeatDrawerController(deps) {
       clearTimeout(sentPollTimer);
       sentPollTimer = null;
     }
+  }
+
+  /** @param {string | null} line @param {string} seat */
+  async function refreshOpenDrawerSentEvents(line, seat) {
+    if (!page.connected || line === null || line === "" || seat === "") return;
+    const r = await deps.ask("log.query", { limit: 80 }, line);
+    if (!r.ok || page.queueSeat !== seat || drawerLine() !== line) return;
+    const raw = /** @type {{ events?: unknown } | unknown[]} */ (r.result);
+    const events = Array.isArray(raw) ? raw : Array.isArray(raw?.events) ? raw.events : [];
+    let updated = false;
+    for (const ev of events) {
+      if (ev === null || typeof ev !== "object") continue;
+      const rec = /** @type {Record<string, unknown>} */ (ev);
+      const rej = extractRejectedLogRecord(rec);
+      if (rej !== null && page.rejectedMessages instanceof Map) {
+        if (!page.rejectedMessages.has(rej.messageId)) updated = true;
+        page.rejectedMessages.set(rej.messageId, { ...rej, line: rej.line || line });
+      }
+      const handed = extractHandedLogRecord(rec);
+      if (handed !== null && page.handedMessages instanceof Map) {
+        if (!page.handedMessages.has(handed.messageId)) updated = true;
+        page.handedMessages.set(handed.messageId, { ...handed, line: handed.line || line });
+      }
+    }
+    if (updated) syncComposer();
   }
 
   /** @param {string | null} line @param {string} seat @param {boolean} forceRefresh */
@@ -214,10 +246,12 @@ export function createSeatDrawerController(deps) {
     }
     if (changed) syncComposer();
     if (stillWaiting && mySeq === sentPollSeq && page.queueSeat === seat && drawerLine() === line) {
+      const delay = sentPollDelayMs;
+      sentPollDelayMs = Math.min(SENT_POLL_MAX_MS, delay * 2);
       sentPollTimer = setTimeout(() => {
         sentPollTimer = null;
         void checkRelayedStatuses(line, seat, true);
-      }, SENT_POLL_MS);
+      }, delay);
     }
   }
 
@@ -453,78 +487,95 @@ export function createSeatDrawerController(deps) {
         sentListEl.replaceChildren();
       } else {
         sentListEl.hidden = false;
-        sentListEl.replaceChildren(
-          ...items.map((item) => {
-            const rej = page.rejectedMessages?.get(item.id) ?? null;
-            const sentStatus = sentCheckState.get(item.id) ?? null;
-            const handed = page.handedMessages?.get(item.id) ?? null;
-            const isHanded = handed !== null && (handed.seat === null || handed.seat === item.seat);
-            const replies = repliesById.get(item.id) ?? [];
-            const hasReply = replies.length > 0;
-            const li = document.createElement("li");
-            const stateCls = hasReply
-              ? " is-delivered"
-              : rej !== null || sentStatus?.state === "refused"
-                ? " is-rejected"
-                : isHanded || sentStatus?.state === "taken"
-                  ? " is-delivered"
+        /** @type {HTMLElement | null} */
+        let scrollTarget = null;
+        let scrollLast = false;
+        const rows = items.map((item, idx) => {
+          const rej = page.rejectedMessages?.get(item.id) ?? null;
+          const sentStatus = sentCheckState.get(item.id) ?? null;
+          const handed = page.handedMessages?.get(item.id) ?? null;
+          const isHanded = handed !== null && (handed.seat === null || handed.seat === item.seat);
+          const replies = repliesById.get(item.id) ?? [];
+          const hasReply = replies.length > 0;
+          const li = document.createElement("li");
+          const stateCls = hasReply
+            ? " is-delivered"
+            : rej !== null || sentStatus?.state === "refused"
+              ? " is-rejected"
+              : isHanded || sentStatus?.state === "taken"
+                ? " is-delivered"
+                : item.limitNotice !== null
+                  ? " is-limited"
+                  : "";
+          li.className = `drawer-sent-row${stateCls}`;
+          li.setAttribute("data-msg-id", item.id);
+          const snippet = item.body.replace(/\s+/g, " ").trim();
+          const clipped = snippet.length > 72 ? `${snippet.slice(0, 71)}…` : snippet;
+          const metaText = hasReply
+            ? "Answered"
+            : rej !== null
+              ? `Not delivered: ${formatRejectedReason(rej.reason, { deviceName, type: rej.type, seat: rej.seat && rej.seat !== item.seat ? rej.seat : null })}`
+              : sentStatus?.state === "refused"
+                ? `Not delivered: ${formatRejectedReason(sentStatus.reason, { deviceName })}`
+                : isHanded
+                  ? "Delivered"
                   : item.limitNotice !== null
-                    ? " is-limited"
-                    : "";
-            li.className = `drawer-sent-row${stateCls}`;
-            li.setAttribute("data-msg-id", item.id);
-            const snippet = item.body.replace(/\s+/g, " ").trim();
-            const clipped = snippet.length > 72 ? `${snippet.slice(0, 71)}…` : snippet;
-            const metaText = hasReply
-              ? "Answered"
-              : rej !== null
-                ? `Not delivered: ${formatRejectedReason(rej.reason, { deviceName, type: rej.type, seat: rej.seat && rej.seat !== item.seat ? rej.seat : null })}`
-                : sentStatus?.state === "refused"
-                  ? `Not delivered: ${formatRejectedReason(sentStatus.reason, { deviceName })}`
-                  : isHanded
-                    ? "Delivered"
-                    : item.limitNotice !== null
-                      ? item.limitNotice
-                      : sentStatus?.state === "taken"
-                        ? RELAYED_TAKEN_MESSAGE
-                        : sentStatus?.state === "waiting"
-                          ? RELAYED_WAITING_MESSAGE
-                          : item.relayed || isRemoteSeat
-                            ? RELAYED_SENT_MESSAGE
-                            : item.fromHistory
-                              ? ""
-                              : item.deliver === "now"
-                                ? "Now · queued"
-                                : "Queued";
-            const head = document.createElement("div");
-            head.className = "drawer-sent-head";
-            head.append(t("span", clipped, { className: "drawer-sent-body" }));
-            if (metaText !== "") {
-              head.append(t("span", metaText, { className: "drawer-sent-meta" }));
-            }
-            li.append(head);
+                    ? item.limitNotice
+                    : sentStatus?.state === "taken"
+                      ? RELAYED_TAKEN_MESSAGE
+                      : sentStatus?.state === "waiting"
+                        ? RELAYED_WAITING_MESSAGE
+                        : item.relayed || isRemoteSeat
+                          ? RELAYED_SENT_MESSAGE
+                          : item.fromHistory
+                            ? ""
+                            : item.deliver === "now"
+                              ? "Now · queued"
+                              : "Queued";
+          const head = document.createElement("div");
+          head.className = "drawer-sent-head";
+          head.append(t("span", clipped, { className: "drawer-sent-body" }));
+          if (metaText !== "") {
+            head.append(t("span", metaText, { className: "drawer-sent-meta" }));
+          }
+          li.append(head);
 
-            if (hasReply) {
-              const repWrap = document.createElement("div");
-              repWrap.className = "drawer-sent-replies";
-              for (const rep of replies) {
-                const repRow = document.createElement("div");
-                repRow.className = "drawer-sent-reply";
-                repRow.setAttribute("data-reply-id", rep.id);
-                const when = rep.ts !== "" ? formatTranscriptTime(rep.ts) : "";
-                repRow.append(
-                  t("span", when !== "" ? `Reply · ${when}` : "Reply", {
-                    className: "drawer-sent-reply-meta",
-                  }),
-                  renderPlainText(document, rep.body, { className: "drawer-sent-reply-body" }),
-                );
-                repWrap.append(repRow);
-              }
-              li.append(repWrap);
+          if (hasReply) {
+            const repWrap = document.createElement("div");
+            repWrap.className = "drawer-sent-replies";
+            for (const rep of replies) {
+              const repRow = document.createElement("div");
+              repRow.className = "drawer-sent-reply";
+              repRow.setAttribute("data-reply-id", rep.id);
+              const when = rep.ts !== "" ? formatTranscriptTime(rep.ts) : "";
+              repRow.append(
+                t("span", when !== "" ? `Reply · ${when}` : "Reply", {
+                  className: "drawer-sent-reply-meta",
+                }),
+                renderPlainText(document, rep.body, { className: "drawer-sent-reply-body" }),
+              );
+              repWrap.append(repRow);
             }
-            return li;
-          }),
-        );
+            li.append(repWrap);
+          }
+          const sigKey = `${key}\0${item.id}`;
+          const nextSig = `${metaText}\0${replies.length}`;
+          if (lastSentRowSig.get(sigKey) !== nextSig) {
+            lastSentRowSig.set(sigKey, nextSig);
+            scrollTarget = li;
+            scrollLast = idx === items.length - 1;
+          }
+          return li;
+        });
+        sentListEl.replaceChildren(...rows);
+        if (scrollTarget !== null) {
+          if (typeof scrollTarget.scrollIntoView === "function") {
+            scrollTarget.scrollIntoView({ block: "nearest" });
+          }
+          if (scrollLast) {
+            sentListEl.scrollTop = sentListEl.scrollHeight;
+          }
+        }
       }
     }
   }
@@ -648,12 +699,13 @@ export function createSeatDrawerController(deps) {
         limitNotice !== null
           ? limitNotice
           : relayed
-            ? `Accepted for @${sentSeat} and passed on through the hub. If it is refused, this says so.`
+            ? `Passed on to the hub for @${sentSeat}. If it is refused, this says so.`
             : deliverNow
               ? `Sent to @${sentSeat} (now)`
               : `Sent to @${sentSeat}`,
       );
       if (relayed && stillHere()) {
+        sentPollDelayMs = SENT_POLL_MIN_MS;
         void checkRelayedStatuses(sentLine, sentSeat, true);
       }
       return true;
@@ -920,6 +972,7 @@ export function createSeatDrawerController(deps) {
   /** The page lost its connection: its streams are gone with it. */
   function disconnected() {
     lostAt ??= Date.now();
+    stopSentPoll();
     sayStale();
     page.transcriptId = null;
     if (page.queueSeat === null || page.transcriptError !== null) return;
@@ -931,6 +984,13 @@ export function createSeatDrawerController(deps) {
     lostAt = null;
     sayStale();
     resumeSeatTranscript();
+    const seat = page.queueSeat;
+    const line = drawerLine();
+    if (seat !== null && line !== null && line !== "") {
+      sentPollDelayMs = SENT_POLL_MIN_MS;
+      void checkRelayedStatuses(line, seat, true);
+      void refreshOpenDrawerSentEvents(line, seat);
+    }
   }
 
   /** Follows the open drawer's conversation again, going on from what is shown. */
@@ -1160,6 +1220,7 @@ export function createSeatDrawerController(deps) {
     composeDeliverNow = false;
     composeStatus = null;
     composeStatusMsgId = null;
+    sentPollDelayMs = SENT_POLL_MIN_MS;
     stopSentPoll();
     showOverlaySurface(el("seat-drawer"), el("drawer-backdrop"));
     renderSeatDrawer();
