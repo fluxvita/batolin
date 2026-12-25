@@ -3170,4 +3170,80 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await closePage(cdp, targetId);
     }
   });
+
+  it("0058 line.describe pairs line title with <line> across switcher, header, and overview islands (#736)", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.querySelectorAll("#territory-graph [data-seat]").length >= 1',
+      );
+      await cdp.eval(`(() => {
+        const sel = document.getElementById("line-select");
+        sel.value = "solo-desk";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await cdp.waitFor(
+        '(document.getElementById("line-picker-label")?.textContent ?? "").includes("solo-desk")',
+      );
+
+      // 1. Open line menu, click "Name & description (solo-desk)…", and verify explicit participant visibility notice
+      await cdp.click("#line-picker-btn");
+      await cdp.waitFor(
+        '!document.getElementById("ui-menu").hidden && document.querySelector(\'#ui-menu [data-value="__describe__"]\') !== null',
+      );
+      await cdp.click('#ui-menu [data-value="__describe__"]');
+      await cdp.waitFor(
+        '!document.getElementById("line-describe-sheet").hidden && document.getElementById("ld-title-input") !== null',
+      );
+      const visText = await cdp.eval<string>(
+        'document.getElementById("line-describe-sheet")?.textContent ?? ""',
+      );
+      assert.ok(
+        visText.includes("Everyone who takes part in this line sees its name and description."),
+        `editor must warn about participant visibility (got: ${visText})`,
+      );
+
+      // 2. Save line title and description via line.describe and verify switcher + header bar pair title with (solo-desk)
+      await cdp.eval(`(() => {
+        const t = document.getElementById("ld-title-input");
+        const a = document.getElementById("ld-about-input");
+        t.value = "Core Desk";
+        t.dispatchEvent(new Event("input", { bubbles: true }));
+        a.value = "Backend API and release triage.";
+        a.dispatchEvent(new Event("input", { bubbles: true }));
+        document.getElementById("ld-form").requestSubmit();
+      })()`);
+      await cdp.waitFor('document.getElementById("line-describe-sheet").hidden');
+      await cdp.waitFor(
+        '(document.getElementById("line-picker-label")?.textContent ?? "") === \'"Core Desk" (solo-desk)\'',
+      );
+      await cdp.waitFor('!document.getElementById("line-about-bar").hidden');
+      const aboutBarText = await cdp.eval<string>(
+        'document.getElementById("line-about-bar")?.textContent ?? ""',
+      );
+      assert.ok(
+        aboutBarText.includes('"Core Desk" (solo-desk)') &&
+          aboutBarText.includes("Backend API and release triage."),
+        `header bar must show line title + id + about (got: ${aboutBarText})`,
+      );
+
+      // 3. Switch to All-Lines overview (G) and verify the solo-desk pebble island shows both "Core Desk" and solo-desk
+      await cdp.click("#overview-toggle-btn");
+      await cdp.waitFor(
+        '!document.getElementById("constellation-view").hidden && document.querySelector(\'#cosmos-stage [data-const-line="solo-desk"]\') !== null',
+      );
+      const islandText = await cdp.eval<string>(
+        'document.querySelector(\'#cosmos-stage [data-const-line="solo-desk"]\')?.textContent ?? ""',
+      );
+      assert.ok(
+        islandText.includes("Core Desk") && islandText.includes("solo-desk"),
+        `pebble island must show both line title and fixed line id (got: ${islandText})`,
+      );
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
 });

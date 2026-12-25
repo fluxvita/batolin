@@ -25,7 +25,7 @@ import {
 } from "./graph.js";
 import { appendSvgIcon, deviceIconName, hostIconName } from "./icons.js";
 import { prefersReducedMotion } from "./motion.js";
-import { visible } from "./text.js";
+import { quoted, visible } from "./text.js";
 
 export {
   analyzeCoastlineExposure,
@@ -293,7 +293,7 @@ function destroyCosmosRuntime(rt) {
  *   tooltipEl: HTMLElement,
  *   currentLine: string | null,
  *   islands: {
- *     line: string, displayName?: string, color?: string,
+ *     line: string, displayName?: string, about?: string | null, pending?: boolean, color?: string,
  *     mode: "star" | "mesh", team: boolean, hubName: string | null,
  *     seats: Record<string, unknown>[],
  *     blockedCount: number, workingCount: number, waitCount: number,
@@ -1338,7 +1338,6 @@ export function renderConstellationCosmos(ctx) {
 
     // 4c. Island Interior (glowing seat arcs + non-color geometric state cues)
     const contentGroup = svgEl(doc, "g", { class: "c-isl-content" });
-    const displayLabel = isl.displayName && isl.displayName !== "" ? isl.displayName : isl.line;
     const {
       coreY,
       coreR,
@@ -1363,7 +1362,7 @@ export function renderConstellationCosmos(ctx) {
       hasBadge,
       failedCount,
       blockedOnlyCount,
-      canEditProj: typeof ctx.onEditProject === "function",
+      canEditProj: isl.canEdit !== false && typeof ctx.onEditProject === "function",
       onQuickDispatchLine: ctx.onQuickDispatchLine,
       onEditProject: ctx.onEditProject,
       hideTip,
@@ -1579,12 +1578,19 @@ export function renderConstellationCosmos(ctx) {
       if (!isSpuriousLostCapture(e, activePointerId)) onDragCancel();
     });
 
-    const islTipTitle = `${displayLabel}${displayLabel !== isl.line ? ` (${isl.line})` : ""} · ${isl.mode}${isl.team ? " · team" : ""}`;
+    const hasCustomName = Boolean(
+      isl.displayName && isl.displayName !== "" && isl.displayName !== isl.line,
+    );
+    const islTipTitle = `${hasCustomName ? `${quoted(isl.displayName)} (${isl.line})` : isl.line} · ${isl.mode}${isl.team ? " · team" : ""}${isl.pending ? " · not on the hub yet" : ""}`;
     const seatUnit = isl.seats.length === 1 ? "seat" : "seats";
     const tipStatusBits = [`${isl.seats.length} ${seatUnit}`, `${isl.workingCount} working`];
     if (failedCount > 0) tipStatusBits.push(`${failedCount} failed`);
     if (blockedOnlyCount > 0) tipStatusBits.push(`${blockedOnlyCount} blocked`);
-    const islTipSub = `${tipStatusBits.join(" · ")}. Click to open or drag to reposition.`;
+    const aboutPrefix =
+      typeof isl.about === "string" && isl.about.trim() !== ""
+        ? `${quoted(clip(isl.about, 110))}${isl.canEdit === false ? " (from the line's owner)" : ""} — `
+        : "";
+    const islTipSub = `${aboutPrefix}${tipStatusBits.join(" · ")}. Click to open or drag to reposition.`;
     ig.addEventListener("mouseenter", () => {
       runtime.hoveredIdx = nodeIdx;
       runtime.hoverFocus = `line:${isl.line}`;

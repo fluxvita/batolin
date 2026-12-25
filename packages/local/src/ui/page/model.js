@@ -3,6 +3,7 @@
 // tests run it in Node.
 
 import { describeReplyBlocked, resolveSeatSandbox } from "./capabilities.js";
+import { quoted } from "./text.js";
 
 /**
  * @typedef {{ message: Record<string, unknown>, stage: string, mode: string }} Queued
@@ -50,26 +51,43 @@ export function queueStale(event, seat) {
 
 /**
  * The line list: line.list's rows, the current line marked, then changed by `line` events.
- * @param {{ line: string, seats: number, sources: number, rules?: { state?: string } }[]} list
+ * When a line carries a `title` (0058), pairs `"title" (<line>)` so fixed `<line>` stays visible.
+ * @param {{ line: string, seats: number, sources: number, title?: string | null, about?: string | null, pending?: boolean, rules?: { state?: string } }[]} list
  * @param {string | null} current local.status's current_line (null: never set, `default` used)
  */
 export function lineRows(list, current) {
   const shown = current ?? "default";
-  return list.map((l) => ({
-    line: l.line,
-    current: l.line === shown,
-    text: `${l.line}${l.line === shown ? " (current)" : ""}: ${l.seats} seat${l.seats === 1 ? "" : "s"}, ${l.sources} source${l.sources === 1 ? "" : "s"}${l.rules?.state !== undefined && l.rules.state !== "ok" ? `, rules ${l.rules.state}` : ""}`,
-  }));
+  return list.map((l) => {
+    const title = typeof l.title === "string" && l.title.trim() !== "" ? l.title : null;
+    const about = typeof l.about === "string" && l.about.trim() !== "" ? l.about : null;
+    const pending = l.pending === true;
+    const head = title !== null ? `${quoted(title)} (${l.line})` : l.line;
+    return {
+      line: l.line,
+      title,
+      about,
+      pending,
+      current: l.line === shown,
+      text: `${head}${l.line === shown ? " (current)" : ""}: ${l.seats} seat${l.seats === 1 ? "" : "s"}, ${l.sources} source${l.sources === 1 ? "" : "s"}${l.rules?.state !== undefined && l.rules.state !== "ok" ? `, rules ${l.rules.state}` : ""}${pending ? " (not on the hub yet)" : ""}`,
+    };
+  });
 }
 
 /**
- * What a `line` run log event changes: the line list to fetch again, the current line to
- * change. A current line not in the list is kept as it is (line use may name a line with
- * nothing yet).
+ * What a `line` or line-level `described` run log event changes: the line list to fetch again,
+ * the current line to change. A current line not in the list is kept as it is (line use may name
+ * a line with nothing yet).
  * @param {Record<string, unknown>} record
  * @returns {{ refetch: boolean, current?: string }}
  */
 export function lineChange(record) {
+  if (
+    record["type"] === "described" &&
+    typeof record["line"] === "string" &&
+    record["seat"] === undefined
+  ) {
+    return { refetch: true };
+  }
   if (record["type"] !== "line" || typeof record["line"] !== "string") return { refetch: false };
   if (record["action"] === "current") return { refetch: true, current: record["line"] };
   return { refetch: true };

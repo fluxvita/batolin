@@ -26,6 +26,7 @@ import {
 import { EMPTY_DIRECTORY, validateRules } from "@fluxvita/batolin-protocol/rules.ts";
 import { canonicalize } from "../src/hub/proposals/jcs.ts";
 import { rulesChanges } from "../src/hub/proposals/rules-diff.ts";
+import { describeProblem } from "../src/protocol/description.ts";
 import { uiAssets } from "../src/ui/assets.ts";
 import { type UiBackend, UiServer } from "../src/ui/server.ts";
 
@@ -140,6 +141,9 @@ function source(name: string, state = "connected"): Obj {
 
 interface Line {
   name: string;
+  title: string | null;
+  about: string | null;
+  pending: boolean;
   rules: Obj;
   rulesText: string;
   objects: Map<string, Obj>;
@@ -153,6 +157,9 @@ function line(name: string, rules: Obj, objs: Obj[]): Line {
   const fullRules = { limits: { seat_hour: 60 }, ...rules };
   const l: Line = {
     name,
+    title: null,
+    about: null,
+    pending: false,
     rules,
     rulesText: `${JSON.stringify(fullRules, null, 2)}\n`,
     objects: new Map(objs.map((o) => [String(o["seat"]), o])),
@@ -1933,8 +1940,49 @@ const backend: UiBackend = {
         return lines.map((x) => {
           const all = [...x.objects.values()];
           const seats = all.filter((o) => "instance" in o).length;
-          return { line: x.name, seats, sources: all.length - seats, rules: { state: "ok" } };
+          return {
+            line: x.name,
+            seats,
+            sources: all.length - seats,
+            rules: { state: "ok" },
+            title: x.title,
+            about: x.about,
+            pending: x.pending,
+          };
         });
+      case "line.describe": {
+        const targetName = typeof params["line"] === "string" ? params["line"] : l.name;
+        const target = lines.find((x) => x.name === targetName);
+        if (target === undefined) throw reqErr("not_found", `no line ${targetName} here`);
+        const hasWrite = "title" in params || "about" in params;
+        if (hasWrite) {
+          for (const what of ["title", "about"] as const) {
+            if (!(what in params) || params[what] === undefined) continue;
+            const val = params[what];
+            if (val !== null && typeof val !== "string") {
+              throw reqErr("bad_request", `${what} must be a string or null`);
+            }
+            if (typeof val === "string") {
+              const prob = describeProblem(what, val);
+              if (prob !== null) throw reqErr("bad_request", prob);
+            }
+            target[what] = val;
+          }
+          record(target, {
+            type: "described",
+            line: target.name,
+            from: { kind: "person", user: null },
+            action: "title about",
+          });
+        }
+        return {
+          title: target.title,
+          about: target.about,
+          by: target.title !== null || target.about !== null ? ME : null,
+          at: target.title !== null || target.about !== null ? new Date().toISOString() : null,
+          pending: target.pending,
+        };
+      }
       case "rules.show": {
         const target = lineOf(typeof params["line"] === "string" ? params["line"] : lineName);
         return {
