@@ -2152,6 +2152,55 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     }
   });
 
+  // Fails if in a window of some width a button of the page's head, or its status, lies under
+  // something or outside, or the head lies over what the views have at their top (#713).
+  it("a narrow window: all of the page's head in reach, nothing under it", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && !document.getElementById("for-you-pill").hidden && !document.getElementById("needs-pill").hidden',
+      );
+      await cdp.eval(`(() => {
+        const sel = document.getElementById("line-select");
+        sel.value = "my-fleet";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await cdp.waitFor('document.getElementById("line-badges").childElementCount > 0');
+      for (const width of [1470, 1100, 1040, 961, 960, 920, 801, 800, 640, 560, 480]) {
+        await cdp.send("Emulation.setDeviceMetricsOverride", {
+          width,
+          height: 847,
+          deviceScaleFactor: 1,
+          mobile: false,
+        });
+        await cdp.waitFor(`window.innerWidth === ${width}`);
+        const bad = await cdp.eval<string[]>(`(() => {
+          const out = [];
+          const check = (e, name) => {
+            const b = e.getBoundingClientRect();
+            if (b.width === 0) return;
+            const at = document.elementFromPoint((b.left + b.right) / 2, (b.top + b.bottom) / 2);
+            if (b.left < 0 || b.right > innerWidth + 0.5) out.push(name + " outside");
+            else if (at === null || (at !== e && !e.contains(at))) out.push(name + " covered");
+          };
+          for (const e of document.querySelectorAll("header.top button, header.top #status")) {
+            check(e, e.id || e.dataset.view);
+          }
+          const status = document.getElementById("status");
+          if (status.scrollHeight > status.clientHeight + 1) out.push("status on several lines");
+          const head = Math.max(...[...document.querySelectorAll("header.top > *")].map((e) => e.getBoundingClientRect().bottom));
+          const under = document.querySelector(".canvas-controls").getBoundingClientRect().top;
+          if (under < head) out.push("the board's controls under the head");
+          return out;
+        })()`);
+        assert.deepEqual(bad, [], `at ${width} px`);
+      }
+      assert.deepEqual(cdp.pageErrors, []);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
   it("Overlay (/overlay): 3 tabs (needs/active/all), bead morph, zero console errors", async () => {
     const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/overlay`);
     try {
