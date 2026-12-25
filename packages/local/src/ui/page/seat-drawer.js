@@ -180,6 +180,8 @@ export function createSeatDrawerController(deps) {
   /** @type {ReturnType<typeof setTimeout> | null} */
   let txRetry = null;
   let txRetryMs = TX_RETRY_MIN_MS;
+  /** The session last asked for after a refusal: followOnceThere. */
+  let txAskedFor = "";
   /** When it was last live from its start on (ms). */
   let txLiveAt = 0;
   /** @type {HTMLElement | null} */
@@ -2058,6 +2060,25 @@ export function createSeatDrawerController(deps) {
     });
   }
 
+  /**
+   * A seat opened before it had a session, as one just added has none: its conversation is asked for
+   * once it has one. Once for each, so that one that cannot be read is not asked for again and again.
+   * @param {Record<string, unknown>} o its state object
+   * @param {string} seat
+   * @param {string | null} line
+   */
+  function followOnceThere(o, seat, line) {
+    if (page.transcriptError?.code !== "no_instance" || page.transcriptId !== null) return;
+    // One that is being started has an instance before its session is known: too early to ask.
+    if (typeof o["instance"] !== "string" || typeof o["session_id"] !== "string") return;
+    const session = [line, seat, o["instance"], o["session_id"]].join("\n");
+    if (session === txAskedFor) return;
+    txAskedFor = session;
+    followSeatTranscript(seat, line);
+    // What was said of it does not hold any more, whatever comes of asking.
+    renderSeatTranscript();
+  }
+
   /** The seat is gone: its conversation stays as it is, and is not asked for any more. */
   function transcriptOver() {
     if (page.transcriptId !== null) deps.sendWs({ unfollow: page.transcriptId });
@@ -2429,7 +2450,9 @@ export function createSeatDrawerController(deps) {
       const msg =
         errCode === "not_local"
           ? `Runs on ${dev} (not_local): transcripts are readable locally only. Click Enter to copy the attach command.`
-          : `Unable to read transcript (${errCode}${errMsg ? `: ${errMsg}` : ""}).`;
+          : errCode === "no_instance"
+            ? "This seat has no session yet. Its conversation appears here once it has one."
+            : `Unable to read transcript (${errCode}${errMsg ? `: ${errMsg}` : ""}).`;
       const enterBtn = document.createElement("button");
       enterBtn.type = "button";
       enterBtn.className = "btn-subtle sm";
@@ -2884,7 +2907,7 @@ export function createSeatDrawerController(deps) {
                   "A seat has this name again, perhaps another session: read what you wrote before you send it.",
                 ];
         followSeatTranscript(seat, line);
-      }
+      } else followOnceThere(o, seat, line);
       lastSession = session;
     }
     const gone = subject === "gone";

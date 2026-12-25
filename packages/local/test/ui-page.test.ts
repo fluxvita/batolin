@@ -2169,6 +2169,48 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.equal(d.said(), "");
     });
 
+    // Fails if a seat opened before it has a session, as one just added is, says so in codes, or does
+    // not show its conversation once a message has started it, until its details are opened again; or
+    // if one that cannot be read is asked for over and over.
+    it("opened before it has a session: its conversation comes once it has one", (t) => {
+      const d = opened(t, []);
+      const has = (instance: string | null, session_id: string | null = null) => {
+        const objects = (d.page["status"] as { objects: Map<string, unknown> }).objects;
+        objects.set("dev", { seat: "dev", state: "idle", user: "alice", instance, session_id });
+        d.drawer.renderSeatDrawer();
+      };
+      const refused = () =>
+        d.drawer.transcriptEnded({ error: { code: "no_instance", message: "dev has none now" } });
+      has(null);
+      d.drawer.openSeatDrawer("dev", { tab: "transcript" });
+      refused();
+      const notice = () =>
+        d.dom
+          .findAll(d.dom.el("drawer-tx-notice"), (n) => n.tag === "span")
+          .map((n) => n.textContent);
+      assert.deepEqual(notice(), [
+        "This seat has no session yet. Its conversation appears here once it has one.",
+        "Get attach command",
+      ]);
+      const before = d.follows().length;
+      has(null);
+      t.mock.timers.tick(60_000);
+      assert.equal(d.follows().length, before, "nothing to ask for");
+      has("1.1");
+      assert.equal(d.follows().length, before, "being started: its session is not known yet");
+      has("1.1", "s1");
+      assert.equal(d.follows().length, before + 1);
+      assert.deepEqual(notice(), ["No transcript entries yet."], "it has one now");
+      refused();
+      has("1.1", "s1");
+      assert.equal(d.follows().length, before + 1, "once for each session");
+      has("2.1", "s1");
+      assert.equal(d.follows().length, before + 2);
+      d.give(span(1, 2));
+      d.drawer.transcriptEvent({ event: "synced" });
+      assert.deepEqual(d.texts(), texts(1, 2));
+    });
+
     // Fails if the page being connected again while it is already read anew opens a second stream,
     // and with it every entry twice.
     it("connected again while it is read anew: one stream", (t) => {
