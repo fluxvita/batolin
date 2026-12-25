@@ -322,6 +322,10 @@ describe("whose computer it is, first", () => {
     // By no device of hers, or a name two of hers have: nobody's word.
     approvedBy(h.db, third, "box");
     assert.deepEqual(known(j), ["laptop", "second"]);
+    h.db.prepare("UPDATE devices SET name = 'laptop' WHERE id = ?").run(second);
+    approvedBy(h.db, third, "laptop");
+    assert.equal(known(j).length, 2);
+    h.db.prepare("UPDATE devices SET name = 'second' WHERE id = ?").run(second);
     forgetKnown(h.db, second);
     assert.deepEqual(known(j), ["laptop"]);
     // The administrator's, from hub start: everybody's; the one there from before, nobody's.
@@ -389,6 +393,32 @@ describe("no way in past it", () => {
     assert.notEqual(late.status, 200);
     assert.match(JSON.stringify(late.json), /pair_code_expired/);
   });
+
+  // Fails if a code that waits is still good once her seats are let in, by either way.
+  for (const at of ["accepting", "invite.open"] as const)
+    it(`opened by ${at}: a code nobody used is void`, async (t) => {
+      const h = await hub(t);
+      const first = at === "accepting" ? null : await h.added("alice");
+      const before = first === null ? await withLaptop(h) : null;
+      await h.done(h.admin, "invite.create", h.invite());
+      const alice = before ?? (await (await h.pair(first ?? "", "laptop")).side());
+      // As one given while she had no computer, by whichever order things happened in.
+      h.db
+        .prepare(
+          "INSERT INTO lan_pair_codes (key_hash, user_id, created, expires, fingerprint) VALUES ('h', ?, 0, ?, 'f')",
+        )
+        .run(h.user("alice"), Date.now() + 3600_000);
+      const good = () =>
+        h.db
+          .prepare("SELECT 1 FROM lan_pair_codes WHERE key_hash = 'h' AND replaced IS NULL")
+          .get() !== undefined;
+      await h.done(alice, "invite.accept", { line: "team", join: true });
+      assert.equal(good(), at === "invite.open", "good for as long as nothing is opened");
+      if (at === "invite.open")
+        await h.done(h.admin, "invite.open", { line: "team", user: "lan:alice" });
+      assert.notEqual(h.rules().open, undefined);
+      assert.equal(good(), false);
+    });
 
   // Fails if whoever was in the rules already is never asked about: from before this was kept.
   it("in the rules already, a computer nobody compared: listed at the next change", async (t) => {
