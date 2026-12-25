@@ -3,6 +3,8 @@
 // never edited once released. Those not yet applied run in one transaction (sqlite.ts runSteps,
 // which says what a step may therefore not hold).
 
+import { FOR_PERSON } from "./for-person.ts";
+
 /**
  * The run log's `file` field, and `line` made optional (4.14): `files` events name the
  * rules file or the local configuration whose adoption state changed, and device-wide events
@@ -963,6 +965,7 @@ export const MIGRATIONS: readonly string[] = [
   FINISH_WAITS,
   CLOUD_NOTICES_NUMBERING,
   MARK,
+  FOR_PERSON,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */
