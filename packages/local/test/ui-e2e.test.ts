@@ -1985,7 +1985,10 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await show("my-fleet");
       await cdp.waitFor(`${refused}.hidden`);
       await cdp.waitFor("document.querySelector('#territory-graph [data-seat=\"ui\"]') !== null");
-      await cdp.clickReal('#territory-graph [data-seat="ui"]');
+      const card = '#attention-swimlane .attn-card[data-seat="ui"]';
+      await cdp.waitFor(`document.querySelector(${JSON.stringify(card)}) !== null`);
+      await cdp.clickReal(card);
+      await cdp.waitFor('!document.getElementById("seat-drawer").hidden');
       const lost = 'document.getElementById("drawer-lost")';
       await cdp.waitFor(`!${lost}.hidden`);
       assert.match(
