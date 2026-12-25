@@ -3223,6 +3223,15 @@ button.skydive-pill:not(:disabled):active {
   fill: var(--ink-3);
 }
 
+.t-src-heading {
+  font: 600 10px / 1 var(--sans);
+  letter-spacing: 0.03em;
+  fill: var(--ink-3);
+  pointer-events: none;
+}
+.t-src-heading.is-dim {
+  opacity: 0.25;
+}
 .t-src {
   cursor: grab;
   transition: opacity 0.16s;
@@ -4103,7 +4112,9 @@ button.skydive-pill:not(:disabled):active {
   border-color: rgba(220, 38, 38, 0.22);
 }
 .attn-card:hover,
+.attn-card:focus-visible,
 .attn-card.is-hi {
+  outline: none;
   transform: translateX(2px);
   background: #ffffff;
   border-color: rgba(229, 161, 25, 0.56);
@@ -4113,12 +4124,34 @@ button.skydive-pill:not(:disabled):active {
 }
 .attn-card.is-failed:hover,
 .attn-card.is-critical:hover,
+.attn-card.is-failed:focus-visible,
+.attn-card.is-critical:focus-visible,
 .attn-card.is-failed.is-hi,
 .attn-card.is-critical.is-hi {
   border-color: rgba(220, 38, 38, 0.48);
   box-shadow:
     0 4px 12px -3px rgba(220, 38, 38, 0.14),
     0 0 0 1px rgba(220, 38, 38, 0.12);
+}
+@keyframes bat-attn-jump {
+  0% {
+    box-shadow:
+      0 0 0 0 rgba(229, 161, 25, 0.48),
+      0 4px 12px -3px rgba(229, 161, 25, 0.22);
+  }
+  50% {
+    box-shadow:
+      0 0 0 4px rgba(229, 161, 25, 0.26),
+      0 6px 16px -3px rgba(229, 161, 25, 0.28);
+  }
+  100% {
+    box-shadow:
+      0 4px 12px -3px rgba(229, 161, 25, 0.16),
+      0 0 0 1px rgba(229, 161, 25, 0.16);
+  }
+}
+.attn-card.is-jump-target {
+  animation: bat-attn-jump 0.52s var(--ease);
 }
 .attn-card-top {
   display: flex;
@@ -4206,34 +4239,76 @@ button.skydive-pill:not(:disabled):active {
 }
 .t-ghost-slot {
   cursor: pointer;
+  outline: none;
   transition: opacity 0.18s var(--ease);
 }
 .t-ghost-box {
-  fill: rgba(255, 255, 255, 0.24);
-  stroke: rgba(17, 19, 24, 0.11);
-  stroke-width: 1;
-  stroke-dasharray: 4 4;
+  fill: rgba(238, 241, 246, 0.88);
+  stroke: rgba(100, 116, 139, 0.34);
+  stroke-width: 1.1;
+  stroke-dasharray: 4 3;
   transition:
     fill 0.16s var(--ease),
     stroke 0.16s var(--ease);
 }
+.t-ghost-avatar {
+  filter: grayscale(0.85);
+  opacity: 0.72;
+  transition:
+    filter 0.16s var(--ease),
+    opacity 0.16s var(--ease);
+}
+.t-ghost-ic {
+  color: var(--ink-3);
+  opacity: 0.52;
+}
+.t-ghost-name {
+  font: 600 11.5px var(--sans);
+  fill: #475569;
+  transition: fill 0.16s var(--ease);
+}
 .t-ghost-lbl {
-  font: 500 10.5px var(--sans);
-  fill: var(--ink-3);
-  opacity: 0.66;
+  font: 500 8.9px var(--sans);
+  letter-spacing: -0.01em;
+  fill: #64748b;
+  opacity: 0.92;
   transition:
     fill 0.16s var(--ease),
     opacity 0.16s var(--ease);
 }
 .t-ghost-slot:hover .t-ghost-box,
+.t-ghost-slot:focus-visible .t-ghost-box,
 .t-ghost-slot.is-hi .t-ghost-box {
-  fill: rgba(255, 250, 236, 0.66);
-  stroke: rgba(229, 161, 25, 0.52);
+  fill: rgba(255, 250, 236, 0.86);
+  stroke: rgba(229, 161, 25, 0.62);
+}
+.t-ghost-slot:where(.is-failed, .is-critical):hover .t-ghost-box,
+.t-ghost-slot:where(.is-failed, .is-critical):focus-visible .t-ghost-box,
+.t-ghost-slot:where(.is-failed, .is-critical).is-hi .t-ghost-box {
+  fill: rgba(254, 242, 242, 0.86);
+  stroke: rgba(220, 38, 38, 0.52);
+}
+.t-ghost-slot:hover .t-ghost-avatar,
+.t-ghost-slot:focus-visible .t-ghost-avatar,
+.t-ghost-slot.is-hi .t-ghost-avatar {
+  filter: grayscale(0.25);
+  opacity: 0.95;
+}
+.t-ghost-slot:hover .t-ghost-name,
+.t-ghost-slot:focus-visible .t-ghost-name,
+.t-ghost-slot.is-hi .t-ghost-name {
+  fill: var(--ink);
 }
 .t-ghost-slot:hover .t-ghost-lbl,
+.t-ghost-slot:focus-visible .t-ghost-lbl,
 .t-ghost-slot.is-hi .t-ghost-lbl {
   fill: var(--gold-ink);
   opacity: 1;
+}
+.t-ghost-slot:where(.is-failed, .is-critical):hover .t-ghost-lbl,
+.t-ghost-slot:where(.is-failed, .is-critical):focus-visible .t-ghost-lbl,
+.t-ghost-slot:where(.is-failed, .is-critical).is-hi .t-ghost-lbl {
+  fill: var(--bad);
 }
 
 /* ── Empty-Line Canvas Card ── */

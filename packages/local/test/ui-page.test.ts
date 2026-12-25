@@ -968,6 +968,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     blur: () => void;
     contains: (other: FakeEl | null) => boolean;
     querySelector: (sel: string) => FakeEl | null;
+    querySelectorAll: (sel: string) => FakeEl[];
     getBoundingClientRect: () => { width: number; height: number; top: number; left: number };
     dispatch: (ev: string) => Promise<void>;
   };
@@ -1080,6 +1081,29 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           return node.children.some((c) => c.contains(other));
         },
         querySelector: () => null,
+        querySelectorAll: (sel: string) => {
+          const clsMatches = [...sel.matchAll(/\.([A-Za-z0-9_-]+)/g)].map((m) => m[1] ?? "");
+          const attrMatches = [...sel.matchAll(/\[([A-Za-z0-9_-]+)(?:="([^"]*)")?\]/g)].map(
+            (m) => ({ k: m[1] ?? "", v: m[2] }),
+          );
+          const hasCls = (el: FakeEl, c: string) =>
+            el.classList.contains(c) ||
+            el.className.split(/\s+/).includes(c) ||
+            (el.attrs["class"] ?? "").split(/\s+/).includes(c);
+          const out: FakeEl[] = [];
+          const walk = (cur: FakeEl) => {
+            for (const ch of cur.children) {
+              const okCls = clsMatches.every((c) => hasCls(ch, c));
+              const okAttr = attrMatches.every(({ k, v }) =>
+                v === undefined ? ch.attrs[k] !== undefined : ch.attrs[k] === v,
+              );
+              if (okCls && okAttr) out.push(ch);
+              walk(ch);
+            }
+          };
+          walk(node);
+          return out;
+        },
         getBoundingClientRect: () => ({ width: 80, height: 28, top: 0, left: 0 }),
         dispatch: async (ev) => {
           for (const fn of node.listeners[ev] ?? []) {
@@ -9566,5 +9590,191 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         dom.restore();
       }
     });
+  });
+
+  it("renders recognizable grey Needs-you placeholders with bidirectional hover/click jump and Sources heading/explanation (#732)", () => {
+    const dom = installFakeDom([
+      "territory-viewport",
+      "territory-graph",
+      "canvas-minimap",
+      "canvas-tooltip",
+      "canvas-meta",
+      "account-rail",
+      "line-badges",
+      "attention-swimlane",
+      "canvas-stage",
+      "ctrl-clear-focus",
+      "ctrl-reset-pos",
+    ]);
+    try {
+      const tvp = dom.el("territory-viewport") as unknown as Record<string, unknown>;
+      tvp["clientWidth"] = 1280;
+      tvp["clientHeight"] = 720;
+      const tip = dom.el("canvas-tooltip");
+
+      const objs = new Map<string, Record<string, unknown>>([
+        ["hub", { seat: "hub", user: "alice", host: "claude-code", state: "idle", instance: "i0" }],
+        [
+          "api",
+          {
+            seat: "api",
+            user: "alice",
+            host: "codex",
+            state: "blocked",
+            instance: "i1",
+            signals: { question: { kind: "question", text: "Choose rate-limit cache fallback?" } },
+          },
+        ],
+        ["w1", { seat: "w1", user: "alice", host: "claude-code", state: "idle", instance: "i2" }],
+        ["w2", { seat: "w2", user: "alice", host: "claude-code", state: "idle", instance: "i3" }],
+        ["w3", { seat: "w3", user: "alice", host: "claude-code", state: "idle", instance: "i4" }],
+        ["w4", { seat: "w4", user: "alice", host: "claude-code", state: "idle", instance: "i5" }],
+        ["feishu", { seat: "feishu", state: "connected" }],
+        ["cron", { seat: "cron", state: "disconnected" }],
+      ]);
+
+      const openedSeats: string[] = [];
+      const drawOnce = (rev: string) =>
+        renderTerritoryCanvas({
+          doc: (globalThis as Record<string, unknown>)["document"] as never,
+          viewportEl: tvp as never,
+          graphHost: dom.el("territory-graph") as never,
+          minimapEl: dom.el("canvas-minimap") as never,
+          tooltipEl: tip as never,
+          metaEl: dom.el("canvas-meta") as never,
+          accountRailEl: dom.el("account-rail") as never,
+          lineBadgesEl: dom.el("line-badges") as never,
+          swimlaneEl: dom.el("attention-swimlane") as never,
+          stageEl: dom.el("canvas-stage") as never,
+          clearFocusBtn: dom.el("ctrl-clear-focus") as never,
+          resetPosBtn: dom.el("ctrl-reset-pos") as never,
+          objects: objs,
+          line: "my-fleet",
+          rules: { version: 2, star: { hub: "hub" } },
+          messages: new Map(),
+          threads: new Map(),
+          seenPairs: new Set(),
+          localDevice: "desktop",
+          me: "alice",
+          lens: "flow",
+          permActor: "__person__",
+          permDryVerdict: null,
+          showRules: true,
+          activeOnly: false,
+          selectedSeat: null,
+          selectedNodes: new Set(),
+          highlightedThread: null,
+          highlightAccount: null,
+          expandedPools: new Set(),
+          collabVisibility: new Map(),
+          nodeOffsets: new Map(),
+          renderRev: rev,
+          getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
+          onPanToSvg: () => {},
+          onInteractionChange: () => {},
+          onOffsetsChanged: () => {},
+          onSelectSeat: (s) => openedSeats.push(s),
+          onClickOperator: () => {},
+          onSelectPermActor: () => {},
+          onInspectAirlock: () => {},
+          onToggleNodeSelect: () => {},
+          onPortConnect: () => {},
+          onTogglePool: () => {},
+          onToggleCollabVis: () => {},
+          onHoverAccount: () => {},
+          onClickAccount: () => {},
+        });
+
+      drawOnce("r1");
+      // Second draw with identical renderRev hits TERRITORY_RENDER_CACHE; swimlane hover must still work!
+      drawOnce("r1");
+
+      const graph = dom.el("territory-graph");
+      const swim = dom.el("attention-swimlane");
+      const ghost = dom.findAll(graph, (n) => n.attrs["data-ghost-seat"] === "api")[0];
+      const leftCard = dom.findAll(swim, (n) => n.attrs["data-seat"] === "api")[0];
+      assert.ok(ghost && leftCard, "both grey placeholder and left Needs-you card must mount");
+
+      // 1. Recognizable grey card: picture (.t-ghost-avatar), name ("api"), and "← Needs you · question"
+      const avatarGroup = dom.findAll(ghost, (n) => n.attrs["class"] === "t-ghost-avatar")[0];
+      assert.ok(avatarGroup && avatarGroup.children.length > 0, "ghost card renders seat picture");
+      const ghostTexts = dom.findAll(ghost, (n) => n.tag === "text").map((n) => n.textContent);
+      assert.deepEqual(ghostTexts, ["api", "← Needs you · question"]);
+
+      // 2. Bidirectional hover mark (including after cache hit!)
+      leftCard.listeners["mouseenter"]?.[0]?.({});
+      assert.equal(
+        ghost.classList.contains("is-hi"),
+        true,
+        "pointing at left card marks placeholder",
+      );
+      assert.equal(leftCard.classList.contains("is-hi"), true);
+      leftCard.listeners["mouseleave"]?.[0]?.({});
+      assert.equal(ghost.classList.contains("is-hi"), false);
+
+      ghost.listeners["mouseenter"]?.[0]?.({});
+      assert.equal(
+        leftCard.classList.contains("is-hi"),
+        true,
+        "pointing at placeholder marks left card",
+      );
+      ghost.listeners["mouseleave"]?.[0]?.({});
+      assert.equal(leftCard.classList.contains("is-hi"), false);
+
+      // 3. Clicking the grey placeholder leads to the left card (focus + pulse + highlight) instead of opening drawer
+      ghost.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
+      const activeEl = (
+        (globalThis as Record<string, unknown>)["document"] as { activeElement: unknown }
+      ).activeElement;
+      assert.equal(activeEl, leftCard, "clicking placeholder focuses the card in Needs you");
+      assert.equal(leftCard.classList.contains("is-jump-target"), true);
+      assert.equal(leftCard.classList.contains("is-hi"), true);
+      assert.deepEqual(
+        openedSeats,
+        [],
+        "placeholder click leads to left card without opening drawer",
+      );
+
+      // Clicking the left card opens the seat drawer as before
+      leftCard.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
+      assert.deepEqual(openedSeats, ["api"]);
+
+      // 4. "Sources" heading and exact hover explanation + connected status
+      const srcHeading = dom.findAll(graph, (n) => n.attrs["data-sources-heading"] === "1")[0];
+      assert.ok(srcHeading, "Sources heading must be rendered");
+      assert.equal(srcHeading.textContent, "Sources");
+
+      const feishuEl = dom.findAll(graph, (n) => n.attrs["data-source"] === "feishu")[0];
+      const cronEl = dom.findAll(graph, (n) => n.attrs["data-source"] === "cron")[0];
+      assert.ok(feishuEl && cronEl);
+
+      feishuEl.listeners["mousemove"]?.[0]?.({ clientX: 40, clientY: 40 } as never);
+      const feishuTip = dom
+        .findAll(tip, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(feishuTip.includes("feishu · connected"), `expected heading in: ${feishuTip}`);
+      assert.ok(
+        feishuTip.includes(
+          "A source: a script, a timer or a connector that sends messages here. Nothing can be sent to it.",
+        ),
+      );
+      assert.equal(feishuTip.includes("Connected."), false);
+
+      cronEl.listeners["mousemove"]?.[0]?.({ clientX: 40, clientY: 80 } as never);
+      const cronTip = dom
+        .findAll(tip, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(cronTip.includes("cron · not connected"), `expected heading in: ${cronTip}`);
+      assert.ok(
+        cronTip.includes(
+          "A source: a script, a timer or a connector that sends messages here. Nothing can be sent to it.",
+        ),
+      );
+      assert.equal(cronTip.includes("Not connected."), false);
+    } finally {
+      dom.restore();
+    }
   });
 });
