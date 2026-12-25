@@ -50,7 +50,7 @@ const OF_CODES: Record<string, (account: string, on: string) => string> = {
   "reset_code.used": (account, on) =>
     `the reset code you gave ${account} was used, on ${on}: ask them whether that was them, on the computer that shows this code (batolin device list there). If it was not, somebody else confirms in their name: reset the account again, and have them revoke that device`,
   "reset_code.spoilt": (account, on) =>
-    `the reset code you gave ${account} is void: five wrong ones were given, the last on ${on}. Ask them whether that was them; if it was not, somebody else has that device. A new code: batolin hub user reset ${account.replace(/^lan:/, "")}`,
+    `the reset code you gave ${account} is void: five wrong ones were given, the last on ${on}. Ask them whether that was them. A new code: batolin hub user reset ${account.replace(/^lan:/, "")}. If it was not them, somebody else has that device: have them use the new code on another one, and revoke that one there at once`,
 };
 
 /** Text without characters that are not seen as they are (as device names): nothing a

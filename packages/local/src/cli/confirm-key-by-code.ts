@@ -159,7 +159,7 @@ export async function resetByCode(
     () =>
       [
         "This device confirms with its new passphrase now.",
-        ...(kept === null ? [] : [`The old key, good for nothing any more, is kept as ${kept}.`]),
+        ...(kept === null ? [] : [`The old key is of no use any more; it is kept as ${kept}.`]),
         "Your other devices send and receive as before, but confirm nothing. For one to confirm again, revoke it here (batolin device revoke <name>), then on it: batolin device reset-key, and batolin device join --lan.",
       ].join("\n"),
   );
