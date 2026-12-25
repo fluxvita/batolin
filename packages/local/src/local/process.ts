@@ -1391,7 +1391,11 @@ export class LocalProcess {
           // session: where there are seats, so an empty line is not taken for nobody there.
           const choice = this.callers.lineChoice(conn);
           // 4.14: that it knows `client.agent`; an earlier one does not say.
-          const agent = conn.hello?.client.agent === true ? { agent: true } : {};
+          const session = this.callers.agentSession(conn);
+          const agent =
+            conn.hello?.client.agent === true
+              ? { agent: true, ...(session === null ? {} : { session }) }
+              : {};
           if (choice === null || !("line" in caller))
             return "agent" in agent ? { ...extra, fields: { ...extra?.fields, ...agent } } : extra;
           const fields = {

@@ -300,6 +300,8 @@ export class Client {
   readonly lineRemoved: unknown;
   /** Whether the local process knows `client.agent`, which was sent; an older one passes it over. */
   readonly agent: boolean;
+  /** With `agent`, for a caller that is no seat: what is known of its session (4.14); as it came. */
+  readonly session: unknown;
   private readonly conn: Connection;
 
   private constructor(
@@ -313,6 +315,7 @@ export class Client {
     superseded: unknown,
     lineRemoved: unknown,
     agent: boolean,
+    session: unknown,
   ) {
     this.conn = conn;
     this.caller = caller;
@@ -324,6 +327,7 @@ export class Client {
     this.superseded = superseded;
     this.lineRemoved = lineRemoved;
     this.agent = agent;
+    this.session = session;
   }
 
   /**
@@ -412,6 +416,7 @@ export class Client {
       reply["superseded"] ?? null,
       reply["line_removed"] ?? null,
       reply["agent"] === true,
+      reply["session"] ?? null,
     );
   }
 

@@ -1125,12 +1125,19 @@ describe("a program that calls for an agent", () => {
       ["env", "/usr/bin/env node x"],
       ["node", "node /a/b/bin/btl mcp"],
       ["node", "node /repo/packages/local/src/cli/main.ts mcp"],
+      ["node", "node /opt/lib/node_modules/@fluxvita/batolin/dist/cli/main.js mcp"],
+      ["zsh", "/bin/zsh -l"],
+      ["bash", "bash /opt/lib/bin/batolin mcp"],
       ["node", "node /opt/lib/node_modules/npm/bin/npx-cli.js -y @fluxvita/batolin mcp"],
       ["npm exec @fluxvi", "npm exec @fluxvita/batolin mcp"],
     ] as const)
       assert.ok(is(exe, args), args);
     for (const [exe, args] of [
       ["node", "node /opt/host/main.js /a/bin/batolin"],
+      ["node", "node /opt/homebrew/lib/node_modules/other-agent/dist/cli/main.js"],
+      ["node", "node /Users/alice/other-agent/src/cli/main.ts chat"],
+      ["bash", "bash /usr/local/bin/other-agent"],
+      ["sh", "/bin/sh -e /usr/local/bin/other-agent chat"],
       ["node", "node"],
       ["python3", "python3 -m host"],
       ["bashful", "bashful"],

@@ -136,6 +136,7 @@ export async function callTool(args: unknown, o: ToolOptions): Promise<ToolAnswe
     const client = await connect(signal);
     const who = whose(client);
     if (who === "unknown" && action !== "status") return { text: UNKNOWN, isError: true };
+    if (who === "unsure" && action !== "status") return { text: UNSURE, isError: true };
     if (action === "join")
       return { text: await joined(given, client, () => connect(signal), signal), isError: false };
     if (action === "leave") {
@@ -163,15 +164,16 @@ export async function callTool(args: unknown, o: ToolOptions): Promise<ToolAnswe
 // Said as what cannot be done from here, or it is tried again and again.
 const UNKNOWN =
   "Not done, and it cannot be from this program now: batolin cannot tell which of its sessions called, so none can send, reply, join or leave here. Do not try again: tell your user.";
+const UNSURE =
+  "Not done: batolin cannot tell just now which session called. Try once more in a moment; if it says this again, tell your user.";
 const NO_SEAT =
   "Not done: this session is no seat yet. When your user wants it to take part, use action: join with the seat they name; do not make up a name.";
 
-/** Whether the session is a seat, is known and none, or cannot be told (4.2). */
-function whose({ caller, lineChoice }: Client): "seat" | "no seat" | "unknown" {
+/** Whether the session is a seat, is known and none, or cannot be told: from here, or this time. */
+function whose({ caller, session }: Client): "seat" | "no seat" | "unsure" | "unknown" {
   if (caller.kind === "seat") return "seat";
-  // One of the sessions of its host's process, or of none that batolin knows.
-  const some = lineChoice.from === "process" || lineChoice.lines !== null;
-  return caller.kind === "unclaimed" && !some ? "no seat" : "unknown";
+  if (caller.kind !== "unclaimed") return "unknown";
+  return session === "known" ? "no seat" : session === "unsure" ? "unsure" : "unknown";
 }
 
 /** session.join, and what `batolin join` says of it. */
@@ -301,7 +303,9 @@ async function statusText(client: Client, signal: AbortSignal): Promise<string> 
       ? `This session is seat ${caller.name} on line ${caller.line}.`
       : who === "unknown"
         ? "batolin cannot tell which session of this program called, so from here you can only look: nothing can be sent."
-        : "This session is no seat yet: action: join, when your user wants it to be one.";
+        : who === "unsure"
+          ? "batolin cannot tell just now which session called; ask again in a moment."
+          : "This session is no seat yet: action: join, when your user wants it to be one.";
   return `${me}\n${out}`.trimEnd();
 }
 

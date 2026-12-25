@@ -2508,6 +2508,18 @@ export class Callers {
   }
 
   /**
+   * What is known of the session a program calls for (4.14 `client.agent`), when it is no seat:
+   * `known`, `none` above it that batolin knows, or `unsure`: which it is cannot be told this time.
+   */
+  agentSession(conn: Conn): "known" | "none" | "unsure" | null {
+    const identity = this.identities.get(conn);
+    if (identity?.caller.kind !== "unclaimed") return null;
+    const { session, unknownOrigin } = identity;
+    if (unknownOrigin === "no_session" || unknownOrigin === "no_pid") return "none";
+    return unknownOrigin === undefined && session?.sessionId != null ? "known" : "unsure";
+  }
+
+  /**
    * The host session ID a connection was identified as (4.2: the process tree first, the
    * session hint only without one), or null. setup events name an unclaimed caller by it.
    */

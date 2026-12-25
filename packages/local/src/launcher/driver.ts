@@ -778,7 +778,9 @@ export class Launcher implements AdapterListener {
   ownEndpointOnly(line: string, seat: string): boolean {
     const l = this.o.records.active().find((r) => r.line === line && r.seat === seat);
     const spec = l === undefined ? null : parseRunSpec(l.runSpec);
-    if (l === undefined || spec === null) return false;
+    if (l === undefined) return false;
+    // Not known how it was started: not let in, rather than past what decides whether it may send.
+    if (spec === null) return true;
     return this.access?.needs(l.kind, spec.permission_mode) === true;
   }
 

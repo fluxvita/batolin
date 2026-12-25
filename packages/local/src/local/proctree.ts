@@ -211,22 +211,39 @@ export function runsManySessions(exe: string, args: string, hostProcess: HostPro
   return words !== null && beginWith(words, hostProcess.multi_session_args ?? []);
 }
 
-/** What starts a program for another, by name: shells, `env` and `npx`. */
-const STARTERS = ["sh", "bash", "zsh", "dash", "ksh", "fish", "env", "npx"];
-/** The scripts by which a `node` is batolin, or `npx`. */
-const OWN_SCRIPTS = ["bin/batolin", "bin/btl", "cli/main.js", "cli/main.ts", "npx-cli.js", "npx"];
+const SHELLS = ["sh", "bash", "zsh", "dash", "ksh", "fish"];
+/**
+ * The scripts by which a `node` is batolin (as installed, and from a checkout) or `npx`. Told by as
+ * much of the path as is batolin's alone: many programs have a `cli/main.js`.
+ */
+const OWN_SCRIPTS = [
+  ...["bin/batolin", "bin/btl", "@fluxvita/batolin/dist/cli/main.js"],
+  ...["packages/local/src/cli/main.ts", "npx-cli.js", "npx"],
+];
+const isOwnScript = (script: string) =>
+  OWN_SCRIPTS.some((x) => script === x || script.endsWith(`/${x}`));
 
 /**
  * Whether a process between a tool's server and its host only starts it (4.2, `client.agent`): a
- * shell, `env`, `npx`, or the node that runs batolin. Any other is a program of its own.
+ * shell, `env`, `npx`, or the node that runs batolin. Any other is a program of its own, one
+ * written as a shell script too.
  */
 export function startsTheTool({ exe, args }: Pick<CommandProcess, "exe" | "args">): boolean {
   // A login shell's name begins with a dash; npx names itself after what it does.
-  if (STARTERS.some((name) => namedAsHost(exe.replace(/^-/, ""), args, [name]))) return true;
-  if (/^npm exec( |$)/.test(args)) return true;
-  if (!namedAsHost(exe, args, ["node"])) return false;
+  const is = (name: string) => namedAsHost(exe.replace(/^-/, ""), args, [name]);
+  if (is("env") || is("npx") || /^npm exec( |$)/.test(args)) return true;
+  const shell = SHELLS.find(is);
+  if (shell !== undefined) {
+    for (const word of commandLine(shell, args, false).rest) {
+      // Commands given to it (`-c`, `-lc`); each program among them is a process of its own.
+      if (/^-[A-Za-z]*c/.test(word) || word.startsWith("--command")) return true;
+      if (!word.startsWith("-")) return isOwnScript(word);
+    }
+    return true;
+  }
+  if (!is("node")) return false;
   const { script } = commandLine("node", args, true);
-  return script !== null && OWN_SCRIPTS.some((x) => script === x || script.endsWith(`/${x}`));
+  return script !== null && isOwnScript(script);
 }
 
 /** Whether a process is one of the host's resident ones (4.11 `resident_args`). */
