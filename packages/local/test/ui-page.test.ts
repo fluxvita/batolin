@@ -91,7 +91,11 @@ import {
   normalizeDecisionInbox,
   sharedResourceGraph,
 } from "../src/ui/page/threads.js";
-import { renderTimelineRail } from "../src/ui/page/timeline-rail.js";
+import {
+  nextTimelineSize,
+  renderTimelineRail,
+  syncTimelineDockSize,
+} from "../src/ui/page/timeline-rail.js";
 import { renderTriageDock } from "../src/ui/page/triage-dock.js";
 import type { SeatChoices } from "../src/ui/seats.ts";
 
@@ -7904,6 +7908,99 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           promptLine?.className.includes("seat-confirm-indent-4"),
           "nested prompt line uses indent-4 so wrapped continuation indents at 6ch (> 4ch key start)",
         );
+      } finally {
+        dom.restore();
+      }
+    });
+
+    it("collapses timeline-dock to a single header bar on click, switches height via visible Taller button, expands on filter, and hides #tl-body in CSS", () => {
+      assert.equal(nextTimelineSize("normal", "toggle"), "compact");
+      assert.equal(nextTimelineSize("expanded", "toggle"), "compact");
+      assert.equal(nextTimelineSize("compact", "toggle"), "normal");
+      assert.equal(nextTimelineSize("normal", "tall"), "expanded");
+      assert.equal(nextTimelineSize("compact", "tall"), "expanded");
+      assert.equal(nextTimelineSize("expanded", "tall"), "normal");
+      assert.equal(nextTimelineSize("normal", "dblclick"), "expanded");
+      assert.equal(nextTimelineSize("expanded", "dblclick"), "normal");
+      assert.equal(nextTimelineSize("compact", "filter"), "normal");
+      assert.equal(nextTimelineSize("expanded", "filter"), "expanded");
+
+      const html = Buffer.from(uiAssets().get("")?.body ?? "").toString("utf8");
+      assert.ok(html.includes('id="tl-toggle-tall"'));
+
+      const css = readFileSync(new URL("app.css", PAGE), "utf8");
+      const compactRule = /\.timeline-dock\.is-compact\s*\{[^}]*\}/.exec(css)?.[0] ?? "";
+      assert.ok(compactRule.includes("flex: 0 0 auto"));
+      assert.ok(compactRule.includes("min-height: 0"));
+      assert.ok(/\.timeline-dock\.is-compact\s+#tl-body\s*\{[^}]*display:\s*none/.test(css));
+      const rowRule = /\.tl-row\s*\{[^}]*\}/.exec(css)?.[0] ?? "";
+      assert.ok(rowRule.includes("box-shadow: none"));
+
+      const dom = installFakeDom(["timeline-dock", "tl-body", "tl-toggle-size", "tl-toggle-tall"]);
+      try {
+        const dock = dom.el("timeline-dock");
+        const body = dom.el("tl-body");
+        const btn = dom.el("tl-toggle-size");
+        const tallBtn = dom.el("tl-toggle-tall");
+        const icSlot = (
+          globalThis as unknown as {
+            document: { createElement: (t: string) => { className: string } };
+          }
+        ).document.createElement("span");
+        icSlot.className = "btn-ic";
+        (btn as unknown as { append: (n: unknown) => void }).append(icSlot);
+        const tallSpan = (
+          globalThis as unknown as {
+            document: { createElement: (t: string) => { textContent: string } };
+          }
+        ).document.createElement("span");
+        (tallBtn as unknown as { append: (n: unknown) => void }).append(tallSpan);
+
+        syncTimelineDockSize(
+          dom.doc as never,
+          dock as never,
+          body as never,
+          btn as never,
+          "compact",
+          tallBtn as never,
+        );
+        assert.equal(dock.classList.contains("is-compact"), true);
+        assert.equal(dock.classList.contains("is-expanded"), false);
+        assert.equal(body.hidden, true);
+        assert.equal(btn.attrs["aria-expanded"], "false");
+        assert.equal(btn.title, "Expand timeline");
+        assert.equal(tallBtn.attrs["aria-pressed"], "false");
+        assert.equal(tallSpan.textContent, "Taller");
+
+        syncTimelineDockSize(
+          dom.doc as never,
+          dock as never,
+          body as never,
+          btn as never,
+          "expanded",
+          tallBtn as never,
+        );
+        assert.equal(dock.classList.contains("is-compact"), false);
+        assert.equal(dock.classList.contains("is-expanded"), true);
+        assert.equal(body.hidden, false);
+        assert.equal(tallBtn.attrs["aria-pressed"], "true");
+        assert.equal(tallSpan.textContent, "Normal height");
+
+        syncTimelineDockSize(
+          dom.doc as never,
+          dock as never,
+          body as never,
+          btn as never,
+          "normal",
+          tallBtn as never,
+        );
+        assert.equal(dock.classList.contains("is-compact"), false);
+        assert.equal(dock.classList.contains("is-expanded"), false);
+        assert.equal(body.hidden, false);
+        assert.equal(btn.attrs["aria-expanded"], "true");
+        assert.equal(btn.title, "Collapse timeline");
+        assert.equal(tallBtn.attrs["aria-pressed"], "false");
+        assert.equal(tallSpan.textContent, "Taller");
       } finally {
         dom.restore();
       }
