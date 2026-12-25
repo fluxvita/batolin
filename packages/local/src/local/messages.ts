@@ -52,7 +52,8 @@ import { ulid } from "../ulid.ts";
 import type { RequestContext } from "./connections.ts";
 import { FINISH_WAITS_MAX, type FinishWaits } from "./finish.ts";
 import { type ClaimedHow, type Notice, notice } from "./format.ts";
-import { resolveMessageId } from "./message-ids.ts";
+import { GivenMarkers } from "./given-markers.ts";
+import { notTheMarker, resolveMessageId } from "./message-ids.ts";
 import { type NamePolicy, removingRefusal } from "./policy.ts";
 import type { SeatState } from "./states.ts";
 import type { SubChange } from "./store/cloud-lines.ts";
@@ -219,6 +220,8 @@ export class Messages {
   private readonly now: () => number;
   /** Told after a commit that queued deliveries for these seats (wakes waiting takes). */
   onQueued: (line: string, seats: readonly string[]) => void = () => {};
+  /** The markers each seat was given lately (4.6): what a wrong id may be. */
+  readonly markers = new GivenMarkers();
   /** What senders wait for to finish (4.14 `notify`); set once the states are served. */
   finish: FinishWaits | null = null;
   /**
@@ -308,10 +311,12 @@ export class Messages {
    * see, or one on another line.
    */
   private replyTarget(line: string, seat: string | null, given: string): string {
-    const id = resolveMessageId(
-      given,
-      (part, limit) => this.o.store.messageIdsMatching(line, part, limit),
-      (m) => seat === null || this.handedOrSent(m, seat),
+    const id = notTheMarker(this.o.store, this.markers, { line, seat, given }, () =>
+      resolveMessageId(
+        given,
+        (part, limit) => this.o.store.messageIdsMatching(line, part, limit),
+        (m) => seat === null || this.handedOrSent(m, seat),
+      ),
     );
     // Not an id at all: the fields' own check refuses it (bad_request).
     if (!isCanonicalUlid(id)) return id;
