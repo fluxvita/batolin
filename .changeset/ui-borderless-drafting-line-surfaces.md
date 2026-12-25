@@ -2,4 +2,4 @@
 "@fluxvita/batolin": patch
 ---
 
-Refine Threads and transcript filter surfaces to borderless drafting-line rows with a light warm ground on messages waiting for the person, flush hairline scope tabs, and a single-Tab-stop keyed message jump rail on scrollable threads.
+The page's Threads view has a calmer look: messages are rows with thin lines between them, no longer boxes, and one that waits for you stands on a light ground. Beside a thread that is longer than the window there is a rail of dots for its messages: rest the pointer on one to see how that message begins, click it to go there.
