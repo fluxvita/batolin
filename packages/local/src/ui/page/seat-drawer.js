@@ -20,8 +20,11 @@ import {
   isSendingUnavailableError,
   PERMISSION_WAIT_NOTE,
   parseCannotAnswer,
+  parseMsgSentResult,
   parseSeatEnterResult,
   RELAYED_SENT_MESSAGE,
+  RELAYED_TAKEN_MESSAGE,
+  RELAYED_WAITING_MESSAGE,
   SENDING_UNAVAILABLE_MESSAGE,
 } from "./capabilities.js";
 import {
@@ -70,6 +73,7 @@ const LINK_CONFIRM_ARM_MS = 400;
  *   recordHistory: (entry: { kind: "gov" | "seat" | "snooze", line: string, seat: string, summary: string }) => void,
  *   draw: () => void,
  *   linkConfirmArmMs?: number,
+ *   sentPollMs?: number,
  * }} deps
  */
 export function createSeatDrawerController(deps) {
@@ -108,9 +112,76 @@ export function createSeatDrawerController(deps) {
   const inFlightSeats = new Set();
   /** @type {{ kind: "ok" | "error", text: string } | null} */
   let composeStatus = null;
+  /** @type {string | null} */
+  let composeStatusMsgId = null;
   let composeRulesSeq = 0;
+  let sentPollSeq = 0;
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let sentPollTimer = null;
+  /** @type {Map<string, { state: "waiting", connected: boolean } | { state: "taken" } | { state: "refused", reason: string } | { state: "unknown" }>} */
+  const sentCheckState = new Map();
+  const SENT_POLL_MS = deps.sentPollMs ?? 1500;
   /** @type {Map<string, { id: string, line: string, seat: string, body: string, ts: string, deliver: "turn" | "now", urgent: boolean, relayed: boolean, fromHistory: boolean, limitNotice: string | null }[]>} */
   const sentBySeat = new Map();
+
+  function stopSentPoll() {
+    sentPollSeq += 1;
+    if (sentPollTimer !== null) {
+      clearTimeout(sentPollTimer);
+      sentPollTimer = null;
+    }
+  }
+
+  /** @param {string | null} line @param {string} seat @param {boolean} forceRefresh */
+  async function checkRelayedStatuses(line, seat, forceRefresh = false) {
+    if (!page.connected || line === null || line === "" || seat === "") return;
+    if (page.queueSeat !== seat || drawerLine() !== line) return;
+    const o = drawerObject(line, seat);
+    const dev = typeof o?.["device_name"] === "string" ? o["device_name"] : null;
+    const isRemoteSeat = dev !== null && dev !== "" && dev !== page.localDevice;
+    const { items, repliesById } = collectSentAndReplies(line, seat);
+    const targets = items.filter((item) => {
+      if (item.id === "") return false;
+      if (!isRemoteSeat && !item.relayed) return false;
+      if ((repliesById.get(item.id) ?? []).length > 0) return false;
+      if (page.rejectedMessages?.get(item.id)) return false;
+      const cur = sentCheckState.get(item.id);
+      if (cur === undefined) return true;
+      return forceRefresh ? cur.state === "waiting" : cur.state === "waiting";
+    });
+    if (targets.length === 0) return;
+    const mySeq = ++sentPollSeq;
+    if (sentPollTimer !== null) {
+      clearTimeout(sentPollTimer);
+      sentPollTimer = null;
+    }
+    let stillWaiting = false;
+    let changed = false;
+    for (const item of targets) {
+      const r = await deps.ask("msg.sent", { message_id: item.id }, line);
+      if (mySeq !== sentPollSeq || page.queueSeat !== seat || drawerLine() !== line) return;
+      const next = r.ok ? parseMsgSentResult(r.result) : null;
+      const resolved = next ?? { state: /** @type {const} */ ("unknown") };
+      const prev = sentCheckState.get(item.id);
+      if (
+        prev?.state !== resolved.state ||
+        (prev?.state === "waiting" &&
+          resolved.state === "waiting" &&
+          prev.connected !== resolved.connected)
+      ) {
+        changed = true;
+      }
+      sentCheckState.set(item.id, resolved);
+      if (resolved.state === "waiting") stillWaiting = true;
+    }
+    if (changed) syncComposer();
+    if (stillWaiting && mySeq === sentPollSeq && page.queueSeat === seat && drawerLine() === line) {
+      sentPollTimer = setTimeout(() => {
+        sentPollTimer = null;
+        void checkRelayedStatuses(line, seat, true);
+      }, SENT_POLL_MS);
+    }
+  }
 
   /** @param {string | null} line @param {string} seat */
   function seatKey(line, seat) {
@@ -300,6 +371,33 @@ export function createSeatDrawerController(deps) {
       }
     }
 
+    if (sentListEl !== null) {
+      const { items, repliesById } = collectSentAndReplies(line, seat);
+      if (composeStatusMsgId !== null) {
+        const tracked = items.find((x) => x.id === composeStatusMsgId);
+        if (tracked !== undefined) {
+          const tHasReply = (repliesById.get(tracked.id) ?? []).length > 0;
+          const tRej = page.rejectedMessages?.get(tracked.id) ?? null;
+          const tHanded = page.handedMessages?.get(tracked.id) ?? null;
+          const tIsHanded =
+            tHanded !== null && (tHanded.seat === null || tHanded.seat === tracked.seat);
+          const tSent = sentCheckState.get(tracked.id) ?? null;
+          if (
+            tHasReply ||
+            tRej !== null ||
+            tSent?.state === "refused" ||
+            tSent?.state === "taken" ||
+            tIsHanded
+          ) {
+            composeStatus = null;
+            composeStatusMsgId = null;
+          } else if (tSent?.state === "waiting") {
+            composeStatus = { kind: "ok", text: RELAYED_WAITING_MESSAGE };
+          }
+        }
+      }
+    }
+
     if (isForeign) {
       hintEl.textContent = foreignNote;
     } else if (unavailable !== null) {
@@ -320,6 +418,7 @@ export function createSeatDrawerController(deps) {
         sentListEl.replaceChildren(
           ...items.map((item) => {
             const rej = page.rejectedMessages?.get(item.id) ?? null;
+            const sentStatus = sentCheckState.get(item.id) ?? null;
             const handed = page.handedMessages?.get(item.id) ?? null;
             const isHanded = handed !== null && (handed.seat === null || handed.seat === item.seat);
             const replies = repliesById.get(item.id) ?? [];
@@ -327,9 +426,9 @@ export function createSeatDrawerController(deps) {
             const li = document.createElement("li");
             const stateCls = hasReply
               ? " is-delivered"
-              : rej !== null
+              : rej !== null || sentStatus?.state === "refused"
                 ? " is-rejected"
-                : isHanded
+                : isHanded || sentStatus?.state === "taken"
                   ? " is-delivered"
                   : item.limitNotice !== null
                     ? " is-limited"
@@ -342,17 +441,23 @@ export function createSeatDrawerController(deps) {
               ? "Answered"
               : rej !== null
                 ? `Not delivered: ${formatRejectedReason(rej.reason, { deviceName })}`
-                : isHanded
-                  ? "Delivered"
-                  : item.limitNotice !== null
-                    ? item.limitNotice
-                    : item.relayed || isRemoteSeat
-                      ? RELAYED_SENT_MESSAGE
-                      : item.fromHistory
-                        ? ""
-                        : item.deliver === "now"
-                          ? "Now · queued"
-                          : "Queued";
+                : sentStatus?.state === "refused"
+                  ? `Not delivered: ${formatRejectedReason(sentStatus.reason, { deviceName })}`
+                  : isHanded
+                    ? "Delivered"
+                    : item.limitNotice !== null
+                      ? item.limitNotice
+                      : sentStatus?.state === "taken"
+                        ? RELAYED_TAKEN_MESSAGE
+                        : sentStatus?.state === "waiting"
+                          ? RELAYED_WAITING_MESSAGE
+                          : item.relayed || isRemoteSeat
+                            ? RELAYED_SENT_MESSAGE
+                            : item.fromHistory
+                              ? ""
+                              : item.deliver === "now"
+                                ? "Now · queued"
+                                : "Queued";
             const head = document.createElement("div");
             head.className = "drawer-sent-head";
             head.append(t("span", clipped, { className: "drawer-sent-body" }));
@@ -434,6 +539,7 @@ export function createSeatDrawerController(deps) {
     const params = buildPersonPublishParams({ seat: sentSeat, body, deliverNow });
     inFlightSeats.add(sendKey);
     composeStatus = null;
+    composeStatusMsgId = null;
     syncComposer();
     const stillHere = () => page.queueSeat === sentSeat && drawerLine() === sentLine;
     try {
@@ -484,17 +590,21 @@ export function createSeatDrawerController(deps) {
       draftsBySeat.delete(sendKey);
       if (stillHere()) {
         composeDeliverNow = false;
-        composeStatus = {
-          kind: limitNotice !== null ? "error" : "ok",
-          text:
-            limitNotice !== null
-              ? limitNotice
-              : relayed
-                ? RELAYED_SENT_MESSAGE
-                : deliverNow
-                  ? "Queued for delivery now."
-                  : "Queued for when this turn ends.",
-        };
+        if (limitNotice !== null) {
+          // Row already displays the full limit notice; do not repeat it beside the composer.
+          composeStatus = null;
+          composeStatusMsgId = null;
+        } else {
+          composeStatusMsgId = msgId !== "" ? msgId : null;
+          composeStatus = {
+            kind: "ok",
+            text: relayed
+              ? RELAYED_SENT_MESSAGE
+              : deliverNow
+                ? "Queued for delivery now."
+                : "Queued for when this turn ends.",
+          };
+        }
       }
       deps.showReceipt(
         limitNotice !== null
@@ -505,6 +615,9 @@ export function createSeatDrawerController(deps) {
               ? `Sent to @${sentSeat} (now)`
               : `Sent to @${sentSeat}`,
       );
+      if (relayed && stillHere()) {
+        void checkRelayedStatuses(sentLine, sentSeat, true);
+      }
       return true;
     } finally {
       inFlightSeats.delete(sendKey);
@@ -861,10 +974,13 @@ export function createSeatDrawerController(deps) {
     page.drawerTab = opts.tab ?? "overview";
     composeDeliverNow = false;
     composeStatus = null;
+    composeStatusMsgId = null;
+    stopSentPoll();
     showOverlaySurface(el("seat-drawer"), el("drawer-backdrop"));
     renderSeatDrawer();
     void loadQueue();
     syncComposerRules(targetLine, seat);
+    void checkRelayedStatuses(targetLine, seat, true);
     followSeatTranscript(seat, targetLine);
     setDrawerTab(page.drawerTab);
     deps.draw();
@@ -872,7 +988,10 @@ export function createSeatDrawerController(deps) {
 
   function closeDrawer() {
     closeLinkConfirm(false);
+    stopSentPoll();
     stopSeatTranscript();
+    composeStatus = null;
+    composeStatusMsgId = null;
     page.queueSeat = null;
     page.queueLine = null;
     hideOverlaySurface(el("seat-drawer"), el("drawer-backdrop"));

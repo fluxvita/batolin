@@ -12,7 +12,7 @@ import {
   hasVersionChanged,
   parseCannotAnswer,
   parseUiInfo,
-  SENDING_UNAVAILABLE_MESSAGE,
+  WRITE_FROM_DETAILS_MESSAGE,
 } from "./capabilities.js";
 import { createCollabViewController } from "./collab-view.js";
 import { isSeat, normalizeTranscript, seatBackground, seatTitle, stateClass } from "./graph.js";
@@ -1349,7 +1349,7 @@ function renderEntryDesk() {
     t("h2", `line: ${page.line ?? "—"}`),
     t("p", `${allObjs.length} seats · ${working} working`, { className: "hint" }),
   );
-  el("entry-note").replaceChildren(t("span", SENDING_UNAVAILABLE_MESSAGE, { className: "hint" }));
+  el("entry-note").replaceChildren(t("span", WRITE_FROM_DETAILS_MESSAGE, { className: "hint" }));
 
   const zeroBar = el("entry-zero-bar");
   zeroBar.hidden = allObjs.length > 0;
@@ -1437,7 +1437,7 @@ function setConstellationMode(on) {
 function renderPaletteResults() {
   const host = el("pal-results");
   const q = page.paletteQuery.trim().toLowerCase();
-  el("now-note").textContent = SENDING_UNAVAILABLE_MESSAGE;
+  el("now-note").textContent = WRITE_FROM_DETAILS_MESSAGE;
   /** @type {{ line: string, seat: string, state: string, title: string | null }[]} */
   const matches = [];
   for (const snap of collectAllLineSnapshots()) {
@@ -2047,7 +2047,7 @@ function wire() {
   el("entry-open-board-btn").addEventListener("click", () => setEntryMode(false));
   el("entry-form").addEventListener("submit", (e) => {
     e.preventDefault();
-    showReceipt(SENDING_UNAVAILABLE_MESSAGE, true);
+    showReceipt(WRITE_FROM_DETAILS_MESSAGE);
   });
 
   // Line selector menu (refresh line.list on open so newly created lines appear without reload)
@@ -2239,7 +2239,7 @@ function wire() {
   });
   el("composer").addEventListener("submit", (e) => {
     e.preventDefault();
-    showReceipt(SENDING_UNAVAILABLE_MESSAGE, true);
+    showReceipt(WRITE_FROM_DETAILS_MESSAGE);
   });
 
   // Ops view (`#view-dev`)

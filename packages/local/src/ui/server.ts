@@ -66,6 +66,7 @@ export const READ_ONLY: ReadonlySet<string> = new Set([
   "status.get",
   "queue.list",
   "msg.get",
+  "msg.sent",
   "log.query",
   "rules.show",
   "rules.check",

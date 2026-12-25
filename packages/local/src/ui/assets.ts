@@ -91,14 +91,14 @@ const SHELL = `<!doctype html>
 <div id="entry-presence" class="ed-presence"></div>
 <form id="entry-form" class="ed-card">
 <div class="ed-input-wrap">
-<textarea id="entry-text" rows="2" disabled placeholder="Sending messages from the web UI is not supported yet (requires person-sender protocol); enter the seat below or switch to Board."></textarea>
+<textarea id="entry-text" rows="2" disabled placeholder="Write to a seat from its details."></textarea>
 </div>
 <div id="entry-note" class="cmd-note-row"></div>
 <div class="ed-foot">
 <div class="ed-foot-left">
 <button type="button" id="entry-open-board-btn" class="btn-subtle sm"><span>Open board</span></button>
 </div>
-<button type="submit" id="entry-send-btn" class="btn-gold" disabled title="Sending from the web UI is not supported yet"><span class="btn-ic" data-icon="send"></span><span>Send unavailable</span></button>
+<button type="submit" id="entry-send-btn" class="btn-gold" disabled title="Write to a seat from its details."><span class="btn-ic" data-icon="send"></span><span>Open a seat</span></button>
 </div>
 </form>
 <div id="entry-zero-bar" class="ed-zero-bar" hidden></div>
@@ -214,10 +214,10 @@ const SHELL = `<!doctype html>
 <div id="thread-head" class="thread-headwrap"></div>
 <ol id="thread-body" class="timeline"></ol>
 <form id="composer" class="composer">
-<div class="composer-to"><select id="composer-to" class="sr-only-sel" tabindex="-1" aria-hidden="true"></select><button type="button" id="composer-to-btn" class="ui-picker-btn is-composer" disabled title="Sending from the web UI is not supported yet" aria-haspopup="listbox" aria-expanded="false"><span class="btn-ic" data-icon="send"></span><span id="composer-to-label">…</span><span class="ui-picker-chev" data-icon="chevron-down"></span></button><span id="composer-mode" class="composer-mode-pill">Read-only</span><label id="composer-cc-wrap" class="check-pill cc" hidden><input type="checkbox" id="composer-cc" disabled><span>CC</span></label><label class="check-pill"><input type="checkbox" id="composer-now-mode" disabled><span>now</span></label><div id="composer-risks" class="cmd-risks" hidden></div></div>
+<div class="composer-to"><select id="composer-to" class="sr-only-sel" tabindex="-1" aria-hidden="true"></select><button type="button" id="composer-to-btn" class="ui-picker-btn is-composer" disabled title="Write to a seat from its details." aria-haspopup="listbox" aria-expanded="false"><span class="btn-ic" data-icon="send"></span><span id="composer-to-label">…</span><span class="ui-picker-chev" data-icon="chevron-down"></span></button><span id="composer-mode" class="composer-mode-pill">From details</span><label id="composer-cc-wrap" class="check-pill cc" hidden><input type="checkbox" id="composer-cc" disabled><span>CC</span></label><label class="check-pill"><input type="checkbox" id="composer-now-mode" disabled><span>now</span></label><div id="composer-risks" class="cmd-risks" hidden></div></div>
 <p id="composer-guard" class="cmd-guard" hidden></p>
-<textarea id="composer-text" rows="2" disabled placeholder="Sending messages from the web UI is not supported yet (requires person-sender protocol)."></textarea>
-<div class="composer-foot"><p id="composer-note" class="hint"></p><button type="submit" id="composer-send" class="btn-gold sm" disabled title="Sending from the web UI is not supported yet"><span class="btn-ic" data-icon="send"></span><span>Send unavailable</span></button></div>
+<textarea id="composer-text" rows="2" disabled placeholder="Write to a seat from its details."></textarea>
+<div class="composer-foot"><p id="composer-note" class="hint"></p><button type="submit" id="composer-send" class="btn-gold sm" disabled title="Write to a seat from its details."><span class="btn-ic" data-icon="send"></span><span>Open details</span></button></div>
 </form>
 </section>
 <aside class="context">
@@ -261,7 +261,7 @@ const SHELL = `<!doctype html>
 <button type="button" id="pal-use-line-btn" class="btn-subtle sm" title="Set selected line as the local active line (line.use)">Set active line</button>
 </div>
 <div class="pal-submit-wrap">
-<button type="submit" id="now-send" class="btn-gold" disabled title="Sending from the web UI is not supported yet"><span class="btn-ic" data-icon="send"></span><span>Send unavailable</span></button>
+<button type="submit" id="now-send" class="btn-gold" disabled title="Write to a seat from its details."><span class="btn-ic" data-icon="send"></span><span>Open seat</span></button>
 </div>
 </div>
 </form>

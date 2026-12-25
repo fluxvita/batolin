@@ -39,9 +39,12 @@ import {
   isSendingUnavailableError,
   PERMISSION_WAIT_NOTE,
   parseCannotAnswer,
+  parseMsgSentResult,
   parseSeatEnterResult,
   parseUiInfo,
   RELAYED_SENT_MESSAGE,
+  RELAYED_TAKEN_MESSAGE,
+  RELAYED_WAITING_MESSAGE,
   SENDING_UNAVAILABLE_MESSAGE,
 } from "../src/ui/page/capabilities.js";
 import { renderRelations } from "../src/ui/page/collab.js";
@@ -6803,6 +6806,172 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         await flush();
         assert.ok(sentText().includes("Answered"));
         assert.ok(sentText().includes("local reply"));
+
+        // 7. msg.sent progression: waiting -> taken, refused, and composer hint cleared on update
+        let sentPollPhase: "waiting" | "taken" | "refused" | "unknown" = "waiting";
+        const sentCtrl = createSeatDrawerController({
+          page: {
+            ...page,
+            sendingUnavailableReason: null,
+            messages: new Map(),
+            handedMessages: new Map(),
+            rejectedMessages: new Map(),
+            queueSeat: null,
+            queueLine: null,
+          },
+          el: dom.el as never,
+          ask: (async (op: string) => {
+            if (op === "rules.show") return { ok: true, result: { line: "my-fleet" } };
+            if (op === "msg.publish") {
+              return {
+                ok: true,
+                result: { id: "01JFSENT1", duplicate: false, deliveries: [], relayed: true },
+              };
+            }
+            if (op === "msg.sent") {
+              if (sentPollPhase === "waiting") {
+                sentPollPhase = "taken";
+                return { ok: true, result: { state: "waiting", connected: true } };
+              }
+              if (sentPollPhase === "taken") return { ok: true, result: { state: "taken" } };
+              if (sentPollPhase === "refused") {
+                return {
+                  ok: true,
+                  result: { state: "refused", reason: "the relay refused it: unsupported_target" },
+                };
+              }
+              return { ok: true, result: { state: "unknown" } };
+            }
+            return { ok: true, result: [] };
+          }) as never,
+          sendWs: () => false,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          closeMenus: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          recordHistory: () => {},
+          draw: () => {},
+          sentPollMs: 5,
+        });
+        assert.deepEqual(parseMsgSentResult({ state: "waiting", connected: true }), {
+          state: "waiting",
+          connected: true,
+        });
+        assert.deepEqual(parseMsgSentResult({ state: "taken" }), { state: "taken" });
+        assert.deepEqual(parseMsgSentResult({ state: "refused", reason: "expired" }), {
+          state: "refused",
+          reason: "expired",
+        });
+        assert.deepEqual(parseMsgSentResult({ state: "unknown" }), { state: "unknown" });
+        assert.equal(parseMsgSentResult([]), null);
+
+        sentCtrl.openSeatDrawer("api");
+        await flush();
+        sentCtrl.setComposeDraft("ping remote");
+        assert.equal(await sentCtrl.sendSeatMessage(), true);
+        await new Promise((r) => setTimeout(r, 30));
+        assert.ok(
+          sentText().includes(RELAYED_TAKEN_MESSAGE),
+          `expected msg.sent taken text in ${sentText()}`,
+        );
+        assert.equal(
+          dom.el("drawer-compose-hint").textContent,
+          "",
+          "composer hint must clear once row advances to taken",
+        );
+        assert.equal(sentText().includes(RELAYED_WAITING_MESSAGE), false);
+        sentCtrl.closeDrawer();
+
+        // limited_by notice is shown once in the row and not repeated in composer hint
+        const limCtrl = createSeatDrawerController({
+          page: {
+            ...page,
+            sendingUnavailableReason: null,
+            messages: new Map(),
+            handedMessages: new Map(),
+            rejectedMessages: new Map(),
+            queueSeat: null,
+            queueLine: null,
+          },
+          el: dom.el as never,
+          ask: (async (op: string) => {
+            if (op === "rules.show") return { ok: true, result: { line: "my-fleet" } };
+            if (op === "msg.publish") {
+              return {
+                ok: true,
+                result: {
+                  id: "01JFLIM1",
+                  duplicate: false,
+                  deliveries: [{ seat: "dev", mode: "passive", limited_by: "seat_hour" }],
+                  relayed: false,
+                },
+              };
+            }
+            return { ok: true, result: [] };
+          }) as never,
+          sendWs: () => false,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          closeMenus: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          recordHistory: () => {},
+          draw: () => {},
+        });
+        limCtrl.openSeatDrawer("dev");
+        await flush();
+        limCtrl.setComposeDraft("hello limit");
+        assert.equal(await limCtrl.sendSeatMessage(), true);
+        assert.ok(sentText().includes("cannot wake this seat now"));
+        assert.equal(dom.el("drawer-compose-hint").textContent, "");
+
+        // Refused via msg.sent also updates row and keeps composer hint clean
+        sentPollPhase = "refused";
+        const refCtrl = createSeatDrawerController({
+          page: {
+            ...page,
+            sendingUnavailableReason: null,
+            messages: new Map([
+              [
+                "01JFREF1",
+                {
+                  id: "01JFREF1",
+                  line: "my-fleet",
+                  ts: "2026-12-25T06:00:00Z",
+                  subject: "seat.api",
+                  from: { kind: "person", user: "alice" },
+                  body: "refused check",
+                },
+              ],
+            ]),
+            handedMessages: new Map(),
+            rejectedMessages: new Map(),
+            queueSeat: null,
+            queueLine: null,
+          },
+          el: dom.el as never,
+          ask: (async (op: string) => {
+            if (op === "msg.sent") {
+              return {
+                ok: true,
+                result: { state: "refused", reason: "the relay refused it: unsupported_target" },
+              };
+            }
+            return { ok: true, result: [] };
+          }) as never,
+          sendWs: () => false,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          closeMenus: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          recordHistory: () => {},
+          draw: () => {},
+        });
+        refCtrl.openSeatDrawer("api");
+        await flush();
+        assert.ok(sentText().includes('Not delivered: The batolin on "laptop" does not accept'));
       } finally {
         dom.restore();
       }

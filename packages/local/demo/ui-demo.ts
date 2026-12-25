@@ -1814,6 +1814,16 @@ const backend: UiBackend = {
         if (m === undefined) throw reqErr("not_found", "no such message");
         return m;
       }
+      case "msg.sent": {
+        const id = String(params["message_id"] ?? "");
+        const m = l.messages.get(id);
+        if (m === undefined) throw reqErr("not_found", `no message ${id}`);
+        const rej = l.log.find((r) => r["type"] === "rejected" && r["message_id"] === id);
+        if (rej !== undefined) {
+          return { state: "refused", reason: String(rej["reason"] ?? "refused") };
+        }
+        return { state: "taken" };
+      }
       case "log.query": {
         const limit = typeof params["limit"] === "number" ? Math.min(params["limit"], 500) : 200;
         const events = l.log

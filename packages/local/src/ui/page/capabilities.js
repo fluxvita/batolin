@@ -8,6 +8,9 @@ import { quoted } from "./text.js";
 export const SENDING_UNAVAILABLE_MESSAGE =
   "Sending messages from this page is not available on this local process yet. Click Enter to continue in the host terminal.";
 
+/** Shown outside the seat drawer where direct inline sending is not placed (decision 0042). */
+export const WRITE_FROM_DETAILS_MESSAGE = "Write to a seat from its details.";
+
 /** Shown whenever the user selects "Now" delivery in the seat composer (decision 0042). */
 export const DELIVER_NOW_NOTE =
   "The session sees the message only when the command it is running is done. To stop a running command, enter the session and interrupt it.";
@@ -170,9 +173,43 @@ export function extractHandedLogRecord(record) {
   return { messageId, line, seat, ts };
 }
 
-/** Shown for a message sent through the hub to a seat on another computer (decision 0042). */
+/** Shown while `msg.sent` reports `waiting` for the hub to accept a relayed message. */
+export const RELAYED_WAITING_MESSAGE = "Accepted here, waiting for the hub";
+
+/** Shown once `msg.sent` reports `taken` (the hub accepted the relayed message). */
+export const RELAYED_TAKEN_MESSAGE = "Sent on to the other computer";
+
+/** Fallback shown when `msg.sent` returns `unknown` or is unavailable for a remote seat (decision 0042). */
 export const RELAYED_SENT_MESSAGE =
   "Accepted here and passed on through the hub. If it is refused, this says so.";
+
+/**
+ * Parses a `msg.sent` response (spec §4.14, decision 0042).
+ * @param {unknown} raw
+ * @returns {{ state: "waiting", connected: boolean } | { state: "taken" } | { state: "refused", reason: string } | { state: "unknown" } | null}
+ */
+export function parseMsgSentResult(raw) {
+  if (raw === null || raw === undefined || typeof raw !== "object") return null;
+  const obj = /** @type {Record<string, unknown>} */ (raw);
+  switch (obj["state"]) {
+    case "waiting":
+      return { state: "waiting", connected: obj["connected"] === true };
+    case "taken":
+      return { state: "taken" };
+    case "refused":
+      return {
+        state: "refused",
+        reason:
+          typeof obj["reason"] === "string" && obj["reason"].trim() !== ""
+            ? obj["reason"].trim()
+            : "refused",
+      };
+    case "unknown":
+      return { state: "unknown" };
+    default:
+      return null;
+  }
+}
 
 /**
  * Formats a timestamp as local HH:MM, prefixed with "tomorrow " when not on `now`'s local date
