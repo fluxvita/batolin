@@ -304,6 +304,18 @@ async function silent(t: TestContext, answers: object[] = []) {
   return { path, asked };
 }
 
+test("a message waits for the one before it", async (t) => {
+  const { path, asked } = await silent(t);
+  const s = server(t, ["--seat-socket", path]);
+  void s.call({ action: "send", to: "dev", text: "one" });
+  void s.call({ action: "reply", id: "ABCD", text: "two" });
+  // Asked after both, and it does reach batolin: the second would have by then.
+  void s.call({ action: "status" });
+  await until(() => asked.length >= 2);
+  await new Promise((done) => setTimeout(done, 300));
+  assert.deepEqual(asked, ["hello", "hello"]);
+});
+
 test("batolin says nothing: the rest is answered, and it ends with its input", async (t) => {
   const { path, asked } = await silent(t);
   const s = server(t, ["--seat-socket", path]);
@@ -314,8 +326,11 @@ test("batolin says nothing: the rest is answered, and it ends with its input", a
   assert.deepEqual((await s.request("tools/list")).result, { tools: [DEFINITION] });
   assert.match((await s.call({ action: "guide" })).text, /^batolin: message channels/);
   await until(() => asked.length === 2);
+  const from = performance.now();
   s.stdin.end();
   assert.equal(await s.code, 0);
+  // Not once the time of its calls is up.
+  assert.ok(performance.now() - from < 10_000);
 });
 
 test("batolin does not answer in time: said, and whether the message may be out", async (t) => {
