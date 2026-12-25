@@ -35,6 +35,7 @@ import {
   groupTranscriptTurns,
   hostCapabilities,
   normalizeTranscript,
+  resumeTranscript,
   seatBackground,
   seatQuestion,
   seatTitle,
@@ -59,6 +60,26 @@ function t(tag, text, o) {
 }
 
 const LINK_CONFIRM_ARM_MS = 400;
+
+/** The entries of a conversation kept on the page; as many as one stream gives first (4.14). */
+const TX_KEPT = 200;
+/** The first and the longest wait before a conversation is followed again (ms). */
+const TX_RETRY_MIN_MS = 1_000;
+const TX_RETRY_MAX_MS = 30_000;
+/** Why a conversation is not live, in the drawer's words. */
+const TX_BROKEN = {
+  connection: "the connection to batolin was lost. Connecting again…",
+  reading: "the conversation cannot be read right now. Trying again…",
+  // Not a fault: said as it is, without a since.
+  noSession:
+    "This seat has no session now. This is its last one; a new one appears here by itself.",
+};
+
+/** A time of this computer's day, HH:MM. @param {number} ms */
+function hourMinute(ms) {
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
 
 /**
  * @param {{
@@ -99,6 +120,22 @@ export function createSeatDrawerController(deps) {
   let lastRenderWasLive = false;
   let transcriptReplaySynced = false;
   let txRenderGen = 0;
+  /** Why the conversation shown is not live now (null: it is, or none is followed). */
+  /** @type {string | null} */
+  let txBroken = null;
+  /** Since when (ms); kept while it is not, whatever the reason has become. */
+  let txBrokenAt = 0;
+  /** Since when the page has no connection (null: it has one). */
+  /** @type {number | null} */
+  let lostAt = null;
+  /** The entries read anew after a break, until all are there (null: not reading anew). */
+  /** @type {import("./graph.js").TranscriptItem[] | null} */
+  let txAgain = null;
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let txRetry = null;
+  let txRetryMs = TX_RETRY_MIN_MS;
+  /** When it was last live from its start on (ms). */
+  let txLiveAt = 0;
   /** @type {HTMLElement | null} */
   let lastFocusBeforeLinkConfirm = null;
   let linkConfirmOpen = false;
@@ -822,6 +859,153 @@ export function createSeatDrawerController(deps) {
     lastRenderWasLive = false;
     transcriptReplaySynced = false;
     txRenderGen += 1;
+    txAgain = null;
+    txRetryMs = TX_RETRY_MIN_MS;
+    if (txRetry !== null) clearTimeout(txRetry);
+    txRetry = null;
+    sayTranscriptBroken(null);
+  }
+
+  /** Says above the conversation that it is not live, and why (null: it is again). */
+  /** @param {string | null} why */
+  function sayTranscriptBroken(why) {
+    if (why !== null && txBroken === null) txBrokenAt = Date.now();
+    txBroken = why;
+    const box = document.getElementById("drawer-tx-broken");
+    if (box === null) return;
+    const text =
+      why === null || why === TX_BROKEN.noSession
+        ? (why ?? "")
+        : `Not live since ${hourMinute(txBrokenAt)}: ${why}`;
+    box.className = why === TX_BROKEN.noSession ? "tx-notice" : "tx-notice is-warn";
+    if (box.textContent !== text) box.textContent = text;
+    box.hidden = why === null;
+  }
+
+  /**
+   * The stream of the conversation shown broke off: said, what is shown stays, and it is followed
+   * again: once the page is (connected), or after a while when it is.
+   * @param {string} why
+   */
+  function transcriptBroke(why) {
+    page.transcriptId = null;
+    txAgain = null;
+    sayTranscriptBroken(why);
+    if (txRetry !== null) clearTimeout(txRetry);
+    txRetry = null;
+    if (!page.connected) return;
+    // The wait is short again only once it held for a while: one that breaks off as soon as it is
+    // there would be read whole every second.
+    if (txLiveAt !== 0 && Date.now() - txLiveAt >= TX_RETRY_MAX_MS) txRetryMs = TX_RETRY_MIN_MS;
+    txLiveAt = 0;
+    txRetry = setTimeout(() => {
+      txRetry = null;
+      resumeSeatTranscript();
+    }, txRetryMs);
+    txRetryMs = Math.min(txRetryMs * 2, TX_RETRY_MAX_MS);
+  }
+
+  /** The seat's state and figures are as old as the lost connection: greyed, and said. */
+  function sayStale() {
+    const pane = document.getElementById("drawer-overview-pane");
+    const state = document.getElementById("drawer-seat-state");
+    if (pane === null || state === null) return;
+    const text = lostAt === null ? "" : `As of ${hourMinute(lostAt)}: not live`;
+    for (const node of [pane, state]) {
+      if (lostAt === null) node.removeAttribute("data-stale");
+      else node.setAttribute("data-stale", text);
+    }
+  }
+
+  /** The page lost its connection: its streams are gone with it. */
+  function disconnected() {
+    lostAt ??= Date.now();
+    sayStale();
+    page.transcriptId = null;
+    if (page.queueSeat === null || page.transcriptError !== null) return;
+    transcriptBroke(TX_BROKEN.connection);
+  }
+
+  /** The page is connected again: the drawer's figures come anew, its conversation goes on. */
+  function connected() {
+    lostAt = null;
+    sayStale();
+    resumeSeatTranscript();
+  }
+
+  /** Follows the open drawer's conversation again, going on from what is shown. */
+  function resumeSeatTranscript() {
+    const seat = page.queueSeat;
+    const line = drawerLine();
+    if (!page.connected || page.transcriptId !== null || seat === null) return;
+    if (txBroken === null) {
+      // Never followed (opened while there was no connection), or refused then: from the start.
+      followSeatTranscript(seat, line);
+      return;
+    }
+    if (line === null || line === "") return;
+    if (txRetry !== null) clearTimeout(txRetry);
+    txRetry = null;
+    txAgain = [];
+    page.transcriptSeat = seat;
+    page.transcriptId = page.nextId++;
+    deps.sendWs({
+      follow: "seat.transcript.follow",
+      id: page.transcriptId,
+      params: { seat, tail: TX_KEPT },
+      line,
+    });
+  }
+
+  /** The followed conversation's stream ended (server.ts `ended`). */
+  /** @param {{ error?: unknown, reason?: unknown }} m */
+  function transcriptEnded(m) {
+    page.transcriptId = null;
+    const error =
+      m.error !== null && typeof m.error === "object"
+        ? /** @type {{ code: string, message?: string }} */ (m.error)
+        : null;
+    if (error !== null && (txBroken === null || error.code === "not_local")) {
+      // Refused when first asked for: there is nothing to go on from.
+      stopSeatTranscript();
+      page.transcriptError = error;
+      renderSeatTranscript();
+      return;
+    }
+    const code = error?.code ?? String(m.reason ?? "");
+    transcriptBroke(
+      code === "no_instance"
+        ? TX_BROKEN.noSession
+        : page.connected && code !== "disconnected"
+          ? TX_BROKEN.reading
+          : TX_BROKEN.connection,
+    );
+  }
+
+  /** An event of the followed conversation (4.14 `entry`, `synced`, `lost`). */
+  /** @param {Record<string, unknown>} ev */
+  function transcriptEvent(ev) {
+    if (ev["event"] === "entry" && ev["entry"] && typeof ev["entry"] === "object") {
+      const parsed = normalizeTranscript([ev["entry"]]);
+      if (parsed.length === 0) return;
+      const into = txAgain ?? page.transcriptEntries;
+      into.push(...parsed);
+      if (into.length > TX_KEPT) into.splice(0, into.length - TX_KEPT);
+      if (txAgain === null) renderSeatTranscript();
+    } else if (ev["event"] === "synced") {
+      const again = txAgain;
+      if (again !== null) {
+        txAgain = null;
+        page.transcriptEntries = resumeTranscript(page.transcriptEntries, again);
+      }
+      txLiveAt = Date.now();
+      sayTranscriptBroken(null);
+      renderSeatTranscript({ forceScrollBottom: again === null, replaySynced: true });
+    } else if (ev["event"] === "lost" && page.transcriptId !== null) {
+      // Entries were dropped on the way: read again.
+      deps.sendWs({ unfollow: page.transcriptId });
+      transcriptBroke(TX_BROKEN.reading);
+    }
   }
 
   /** Resolves the line currently held by the drawer (defaults to the active canvas line). */
@@ -1718,6 +1902,10 @@ export function createSeatDrawerController(deps) {
     renderSeatTranscript,
     followSeatTranscript,
     stopSeatTranscript,
+    connected,
+    disconnected,
+    transcriptEnded,
+    transcriptEvent,
     enterSeatAction,
     lifecycleSeatAction,
     loadQueue,

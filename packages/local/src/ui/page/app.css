@@ -6285,6 +6285,16 @@ body.has-depth-layer main {
   flex-direction: column;
   gap: 8px;
 }
+.drawer-pane[data-stale] > *,
+#drawer-seat-state[data-stale] {
+  filter: grayscale(1);
+  opacity: 0.55;
+}
+.drawer-pane[data-stale]::before {
+  content: attr(data-stale);
+  color: var(--ink-3);
+  font-size: 12px;
+}
 .tx-notice.is-warn {
   padding: 10px 12px;
   border-bottom: 0;
