@@ -175,6 +175,23 @@ describe("keeping the note", () => {
     assert.equal(s.asked.length, 3);
   });
 
+  // Fails if a question that got no answer is the last one, or takes away what is said.
+  it("no answer: what is said stays, asked again after a minute", async (t) => {
+    const { s, box, ctrl, settle, usedUp } = note(t);
+    s.answer = usedUp(at(5));
+    await ctrl.refresh();
+    s.answer = () => Promise.resolve({ ok: false, error: { code: "timeout" } });
+    t.mock.timers.tick(WAKES_POLL_MS);
+    await settle();
+    assert.equal(s.asked.length, 2);
+    assert.equal(box.hidden, false);
+    s.answer = () => Promise.resolve({ ok: true, result: [] });
+    t.mock.timers.tick(WAKES_POLL_MS);
+    await settle();
+    assert.equal(s.asked.length, 3);
+    assert.equal(box.hidden, true);
+  });
+
   // Fails if what was asked of one line is said of another.
   it("another line shown meanwhile: its own only", async (t) => {
     const { s, box, ctrl, settle, usedUp } = note(t);
