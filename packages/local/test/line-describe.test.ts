@@ -145,6 +145,28 @@ describe("a line on the hub", () => {
     }
   });
 
+  // Fails if what a hub answers to a change is taken unchecked, as its snapshots are not: words that
+  // could not be a line's, a device's name that acts on a terminal, no time; or if taking away what
+  // was never there is an error.
+  it("the hub's answer to a change: checked as its snapshots are", async (t) => {
+    const answer = (more: object) => () => ({
+      ok: true,
+      result: { ...SAID, by: "box", at: AT, ...more },
+    });
+    const odd = onHub(t, answer({ title: "a\u202eb", by: "bo\u001b[2Jx" }));
+    await odd.pulled({});
+    assert.deepEqual(await odd.describeLine(SAID), {
+      ...{ title: null, about: SAID.about, by: "bo?[2Jx", at: AT, pending: false },
+    });
+    const when = onHub(t, answer({ at: "soon" }));
+    await when.pulled({});
+    await assert.rejects(when.describeLine(SAID), { code: "internal" });
+    assert.deepEqual(when.lines.of("team"), NONE);
+    const never = onHub(t, answer({ title: null, about: null, by: null, at: null }));
+    await never.pulled({});
+    assert.deepEqual(await never.describeLine({ title: null }), NONE);
+  });
+
   // Fails if a change made on another device is not in this one's run log, with the device; if the
   // first pull of a line is taken for a change; or if what is not right in a snapshot is shown.
   it("changed on another device: shown, and in the run log here", async (t) => {

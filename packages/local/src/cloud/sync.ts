@@ -27,7 +27,6 @@
 // One pull per line at a time (asked again meanwhile, it pulls once more after), and at most
 // MAX_PULLING lines at a time.
 
-import { isRfc3339 } from "@fluxvita/batolin-protocol/message.ts";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { isStableUser, validateRules } from "@fluxvita/batolin-protocol/rules.ts";
 import type {
@@ -36,12 +35,10 @@ import type {
   CachedName,
   CachedSubscription,
   CloudLines,
-  HubDescription,
   LineView,
 } from "../local/store/cloud-lines.ts";
-import { describedIn } from "../protocol/description.ts";
-import { seen } from "../seen.ts";
 import { ConnectionLost, DEVICE_RULES_VERSIONS } from "./connection.ts";
+import { hubWords } from "./line-words.ts";
 
 /** What the sync needs of the connection (CloudConnection.request). */
 export interface SyncPort {
@@ -659,7 +656,7 @@ export class CloudSync {
         subscriptions,
         ...parties,
         holds,
-        described: checkDescribed(first),
+        described: hubWords(first, (first["described"] ?? {}) as Record<string, unknown>),
         ...(this.o.draftText === undefined
           ? {}
           : { draftText: () => this.o.draftText?.(line) ?? null }),
@@ -687,20 +684,6 @@ export class CloudSync {
     }
     return out;
   }
-}
-
-/**
- * The line's name and description (5.10 sync.pull `title`, `about`, `described`; 0058): null when
- * there are none, from a hub before them too. One that is not right is as if it were not there: the
- * rest of the snapshot does not depend on it.
- */
-function checkDescribed(first: Record<string, unknown>): HubDescription | null {
-  const d = first["described"] as Record<string, unknown> | null | undefined;
-  if (d === null || typeof d !== "object") return null;
-  const { by, at } = d;
-  if (typeof at !== "string" || at.length > 40 || !isRfc3339(at)) return null;
-  const { title = null, about = null } = describedIn(first);
-  return { title, about, by: typeof by === "string" ? seen(by).slice(0, 256) : null, at };
 }
 
 /**

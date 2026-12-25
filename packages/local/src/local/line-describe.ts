@@ -5,8 +5,10 @@
 
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
+import { hubWords } from "../cloud/line-words.ts";
 import { describeProblem } from "../protocol/description.ts";
 import type { RequestContext, RequestHandler } from "./connections.ts";
+import type { HubDescription } from "./store/cloud-lines.ts";
 import { LINE_NOT_DESCRIBED, type LineDescription } from "./store/line-descriptions.ts";
 import type { Store } from "./store/store.ts";
 
@@ -90,6 +92,7 @@ export class LineDescribe {
       // Words not sent yet go along with the change: else the hub would have only half of them.
       const all = was.pending ? { title: was.title, about: was.about, ...change } : change;
       const is = await this.ask(line, all);
+      if (is === null) return this.of(line);
       // Kept as the hub's now, before its snapshot comes: that is then no news here.
       store.transaction(() => {
         store.cloudLines.setDescribed(line, is);
@@ -108,7 +111,7 @@ export class LineDescribe {
   }
 
   /** The hub's line.describe: what it has after it. */
-  private async ask(line: string, change: object): Promise<LineDescription & { at: string }> {
+  private async ask(line: string, change: object): Promise<HubDescription | null> {
     const { request } = this.o;
     if (request === null) throw new ProtocolError("offline", "not connected to the hub");
     const reply = await request("line.describe", { line, ...change });
@@ -125,12 +128,13 @@ export class LineDescribe {
       const known = REFUSALS.find((c) => c === code);
       throw new ProtocolError(known ?? "internal", message, known ? {} : { cloud_code: code });
     }
-    const { title, about, by, at } = (reply["result"] ?? {}) as Record<string, unknown>;
-    const text = (v: unknown) => (typeof v === "string" ? v : null);
-    return {
-      ...{ title: text(title), about: text(about), by: text(by) },
-      at: text(at) ?? new Date(this.now()).toISOString(),
-    };
+    const result = (reply["result"] ?? {}) as Record<string, unknown>;
+    const is = hubWords(result, result);
+    // None still: taken away from a line that never had any.
+    if (is === null && result["at"] !== null) {
+      throw new ProtocolError("internal", "the hub's answer to line.describe is not one");
+    }
+    return is;
   }
 
   /** The run log: which of the two changed, never the text (4.14). */
