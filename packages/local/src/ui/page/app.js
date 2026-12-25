@@ -17,7 +17,16 @@ import { createCollabViewController } from "./collab-view.js";
 import { isSeat, seatBackground, seatTitle, stateClass } from "./graph.js";
 import { hostIconName, iconEl } from "./icons.js";
 import { createInboxSheetController } from "./inbox-sheet.js";
-import { applyStatus, latestOnly, lineRows, logParams, refresher, statusView } from "./model.js";
+import {
+  applyStatus,
+  evictRemovedSeat,
+  latestOnly,
+  lineRows,
+  logParams,
+  reconcileStatusObjects,
+  refresher,
+  statusView,
+} from "./model.js";
 import {
   hideOverlaySurface,
   playNotificationChime as playChime,
@@ -60,6 +69,7 @@ import {
   taskTreeSummary,
   threadOrder,
 } from "./threads.js";
+import { createWakesNote } from "./wakes.js";
 
 const MAX_LOG_ROWS = 500;
 const MSG_FETCH_CONCURRENCY = 4;
@@ -719,6 +729,13 @@ const popoversCtrl = createPopoversController({
   setQuietMode,
 });
 
+const wakesNote = createWakesNote({
+  ask,
+  box: el("wakes-note"),
+  line: () => page.line,
+  connected: () => page.connected,
+});
+
 const drawerCtrl = createSeatDrawerController({
   page,
   el,
@@ -759,10 +776,13 @@ const seatFormCtrl = createSeatFormController({
     draw();
     drawerCtrl.openSeatDrawer(seat, { line });
   },
-  onSeatRemoved: (line, seat) => {
+  onSeatRemoved: (line, seat, stays = false) => {
     if (page.queueSeat === seat && (page.queueLine ?? page.line) === line) {
       drawerCtrl.closeDrawer();
     }
+    evictRemovedSeat(page, line, seat, stays);
+    if (line !== page.line) void backfillLine(line);
+    draw();
   },
 });
 
@@ -992,6 +1012,7 @@ function selectLine(line) {
   if (page.queueSeat !== null) drawerCtrl.closeDrawer();
 
   void opsCtrl.loadRules();
+  wakesNote.lineChanged();
   void backfillLine(line);
   followLineLog();
   draw();
@@ -1046,11 +1067,13 @@ async function backfillLine(line) {
   ]);
   if (stRes.ok && Array.isArray(stRes.result)) {
     const snap = ensureLineSnap(line);
-    for (const o of stRes.result) {
-      if (o !== null && typeof o === "object" && typeof o["seat"] === "string") {
-        snap.objects.set(o["seat"], o);
-        if (line === page.line) page.status.objects.set(o["seat"], o);
-      }
+    reconcileStatusObjects(snap.objects, stRes.result);
+    snap.threads = buildThreads(snap.messages.values(), snap.objects, {
+      closedIds: page.closedThreads,
+    });
+    if (line === page.line) {
+      reconcileStatusObjects(page.status.objects, stRes.result);
+      page.threads = snap.threads;
     }
   }
   if (logRes.ok) {
@@ -1064,6 +1087,7 @@ async function backfillLine(line) {
 
 /** @param {Record<string, unknown>} record @param {string} line @param {boolean} live */
 function ingestLogRecord(record, line, live) {
+  if (live && line === page.line) wakesNote.onRecord(record);
   applyLogRecord(record, line, live, {
     currentLine: page.line,
     queueSeat: page.queueSeat,
@@ -1275,6 +1299,7 @@ async function onState(state) {
   say("live", "on");
   await loadLines();
   followStreams();
+  void wakesNote.refresh();
   drawerCtrl.connected();
   void loadPrimarySeats();
   void refreshInbox().then(() => draw());

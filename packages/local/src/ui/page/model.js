@@ -115,6 +115,51 @@ export function applyStatus(view, event) {
 }
 
 /**
+ * Replaces `objects` in place with the authoritative `status.get` array so seats that were
+ * removed while a stream was reconnecting or between polls do not linger in `page.status` or
+ * `page.allLines`.
+ * @param {Map<string, Record<string, unknown>>} objects
+ * @param {readonly unknown[]} list
+ */
+export function reconcileStatusObjects(objects, list) {
+  objects.clear();
+  for (const item of list) {
+    if (item !== null && typeof item === "object") {
+      const rec = /** @type {Record<string, unknown>} */ (item);
+      if (typeof rec["seat"] === "string" && rec["seat"] !== "") {
+        objects.set(rec["seat"], rec);
+      }
+    }
+  }
+}
+
+/**
+ * Immediately evicts a removed seat from both the active line's `status.objects` and the
+ * cross-line `allLines` overview snapshot when `seat.remove` reports `stays === false`.
+ * When `stays === true` (a live session continues running undeclared), the object is kept
+ * until `status.get` / `status.follow` updates its launcher state.
+ * @param {{
+ *   line?: string | null,
+ *   status?: { objects?: Map<string, Record<string, unknown>> },
+ *   allLines?: Map<string, { objects?: Map<string, Record<string, unknown>> }>,
+ * }} page
+ * @param {string} line
+ * @param {string} seat
+ * @param {boolean} [stays]
+ */
+export function evictRemovedSeat(page, line, seat, stays = false) {
+  if (stays) return false;
+  let removed = false;
+  if (page.allLines instanceof Map) {
+    removed = (page.allLines.get(line)?.objects?.delete(seat) ?? false) || removed;
+  }
+  if (page.line === line && page.status?.objects instanceof Map) {
+    removed = page.status.objects.delete(seat) || removed;
+  }
+  return removed;
+}
+
+/**
  * What is left of one limit; from 80 % used it says so (4.10; the queue's are no wake-ups).
  * @param {{ limit: string, left: number, max?: number }} u
  */
