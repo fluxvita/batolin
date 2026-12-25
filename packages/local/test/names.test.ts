@@ -266,6 +266,8 @@ describe("other places names are said", () => {
   it("status of a seat: sessions'", () => {
     const said = showSeat({
       ...{ seat: "dev", line: "team", state: "idle", host: "claude-code", session_id: "s" },
+      ...{ since: null, instance: null, last_active: null, capabilities: null, usage: [] },
+      ...{ waiting_for: null, launcher: null, open: null },
       ...{ same_name: [{ session_id: "t", pid: null, name: NAME }], name_mismatch: NAME },
     } as unknown as Parameters<typeof showSeat>[0]);
     assert.equal(said.split(`"${SHOWN}"`).length - 1, 2, said);
