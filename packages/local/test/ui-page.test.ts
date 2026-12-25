@@ -1950,9 +1950,16 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         "proposal-sheet",
         "proposal-backdrop",
         "drawer-tx-broken",
+        "drawer-compose-input",
+        "drawer-compose-send",
+        "drawer-compose-attach",
+        "drawer-compose-now",
+        "drawer-compose-turn",
+        "drawer-compose-hint",
       ]);
       t.after(() => dom.restore());
       const frames: Record<string, unknown>[] = [];
+      const asked: string[] = [];
       const page: Record<string, unknown> = {
         line: "team",
         connected: true,
@@ -1976,7 +1983,10 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       const drawer = createSeatDrawerController({
         page: page as never,
         el: dom.el as never,
-        ask: (async () => ({ ok: true as const, result: [] })) as never,
+        ask: (async (op: string) => {
+          asked.push(op);
+          return { ok: true as const, result: [] };
+        }) as never,
         sendWs: (frame) => {
           frames.push(frame);
           return true;
@@ -2001,6 +2011,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         page,
         drawer,
         frames,
+        asked,
         give,
         follows,
         entries: () => page["transcriptEntries"] as { text: string }[],
@@ -2197,6 +2208,45 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.equal(d.follows().length, 2);
       // Which session it was is not known here.
       assert.equal(d.said(), "A seat has this name again.");
+    });
+
+    // Fails if a person can write to, or send to, a seat that is gone; if what they had written is
+    // lost, or sent when the name is there again; or if another session under that name is not told
+    // from the one it was written to, right beside it.
+    it("a message half written when the seat goes: kept, not to be sent; again once it is back", async (t) => {
+      const d = opened(t, span(1, 3));
+      const objects = (d.page["status"] as { objects: Map<string, unknown> }).objects;
+      const has = (session: string) => {
+        objects.set("dev", { seat: "dev", state: "idle", user: "alice", session_id: session });
+        d.drawer.renderSeatDrawer();
+      };
+      const input = d.dom.el("drawer-compose-input");
+      const send = d.dom.el("drawer-compose-send");
+      const hint = () => d.dom.el("drawer-compose-hint").textContent;
+      const published = () => d.asked.filter((op) => op === "msg.publish").length;
+      has("one");
+      d.drawer.setComposeDraft("have a look at the build");
+      d.drawer.setComposeDeliverNow(true);
+      assert.deepEqual([input.disabled, send.disabled], [false, false]);
+
+      // Gone, and the drawer not drawn again yet: a press of the button at that very moment.
+      objects.delete("dev");
+      assert.equal(await d.drawer.sendSeatMessage(), false);
+      d.drawer.renderSeatDrawer();
+      assert.equal(await d.drawer.sendSeatMessage(), false);
+      assert.equal(published(), 0);
+      assert.deepEqual([input.disabled, send.disabled], [true, true]);
+      assert.equal(input.value, "have a look at the build");
+      assert.equal(hint(), "This seat is gone. What you have written stays here, not sent.");
+
+      has("two");
+      assert.deepEqual([input.disabled, send.disabled], [false, false]);
+      assert.equal(input.value, "have a look at the build");
+      assert.equal(published(), 0, "sent only by the person");
+      assert.equal(hint(), "A new session has this name now.");
+      assert.equal(d.dom.el("drawer-compose-now").checked, false, "Now was for the one before");
+      assert.equal(await d.drawer.sendSeatMessage(), true);
+      assert.equal(published(), 1);
     });
 
     // Fails if the connection lost after the seat is gone makes the drawer say that it connects

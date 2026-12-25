@@ -371,6 +371,15 @@ export function createSeatDrawerController(deps) {
     return { items: items.slice(-6), repliesById };
   }
 
+  /**
+   * Whether the drawer's seat is gone: said already, or its object went and the drawer is not
+   * drawn again yet.
+   * @param {string | null} line @param {string} seat
+   */
+  function isGone(line, seat) {
+    return subject === "gone" || (subject === "known" && drawerObject(line, seat) === undefined);
+  }
+
   /** Updates only the composer & sent-status rows without clobbering focus or typed draft. */
   function syncComposer() {
     const seat = page.queueSeat;
@@ -385,15 +394,16 @@ export function createSeatDrawerController(deps) {
     const deviceName = rememberSeatDeviceName(page, line, seat, o);
     const isRemoteSeat =
       deviceName !== null && deviceName !== "" && deviceName !== page.localDevice;
-    const unavailable =
-      page.sendingUnavailableReason !== null && page.sendingUnavailableReason !== undefined
+    const draft = draftsBySeat.get(key) ?? "";
+    const unavailable = isGone(line, seat)
+      ? `This seat is gone.${draft.trim() === "" ? "" : " What you have written stays here, not sent."}`
+      : page.sendingUnavailableReason !== null && page.sendingUnavailableReason !== undefined
         ? String(page.sendingUnavailableReason)
         : page.capabilities?.supportsApiV1 === false
           ? SENDING_UNAVAILABLE_MESSAGE
           : null;
     const disabled = isForeign || unavailable !== null;
     const sendingHere = inFlightSeats.has(key);
-    const draft = draftsBySeat.get(key) ?? "";
     const sq = !isForeign ? seatQuestion(o) : null;
     const att = /** @type {{ kind?: unknown } | undefined} */ (o?.["attention"]);
     const waitingPermission =
@@ -493,7 +503,8 @@ export function createSeatDrawerController(deps) {
     } else if (composeStatus !== null) {
       hintEl.textContent = visible(composeStatus.text);
     } else {
-      hintEl.textContent = "";
+      // Written to the one before: seen beside the draft too that the name is another's now.
+      hintEl.textContent = draft.trim() === "" ? "" : backNote.replace(/ What was .*/, "");
     }
 
     if (sentListEl !== null) {
@@ -620,6 +631,10 @@ export function createSeatDrawerController(deps) {
     if (sentSeat === null || sentLine === null || sentLine === "") return false;
     const sendKey = seatKey(sentLine, sentSeat);
     if (inFlightSeats.has(sendKey)) return false;
+    if (isGone(sentLine, sentSeat)) {
+      syncComposer();
+      return false;
+    }
     const o = drawerObject(sentLine, sentSeat);
     const owner = typeof o?.["user"] === "string" ? o["user"] : "";
     const isForeign = owner !== "" && owner !== page.me;
@@ -1796,6 +1811,10 @@ export function createSeatDrawerController(deps) {
     if (o === undefined) {
       if (subject === "known") {
         subject = "gone";
+        // "Now" was meant for the session that was there.
+        composeDeliverNow = false;
+        composeStatus = null;
+        composeStatusMsgId = null;
         transcriptOver();
       }
     } else {
