@@ -1,0 +1,1076 @@
+// Declaring a seat and removing a declaration from the page (spec §4.13/§4.14, decision 0051).
+// Pure DOM nodes only; 100% CSP safe.
+// External names (device, session, account, seat) are formatted with `quoteExternalName`
+// matching `packages/local/src/names.ts` and displayed in quotes on their own line (#698).
+
+import { iconEl } from "./icons.js";
+import { hideOverlaySurface, showOverlaySurface } from "./motion.js";
+import { textElement, visible } from "./text.js";
+
+/** @param {string} tag @param {unknown} text @param {{ className?: string, multiline?: boolean }} [o] */
+function t(tag, text, o) {
+  return textElement(document, tag, text, o);
+}
+
+const UNSEEN_RE =
+  /[\p{Cc}\p{Zl}\p{Zp}\u{FFF9}-\u{FFFB}\u115F\u1160\u3164\uFFA0]|[[\p{Cf}&&\p{Default_Ignorable_Code_Point}]--[\u200C\u200D]]/gv;
+const UNSEEN_TOO_RE = /[\p{Default_Ignorable_Code_Point}--[\u200C\u200D\uFE0E\uFE0F]]/gv;
+const MARKS_RE = /[\p{Quotation_Mark}\u2033\u2036\u02ba\u02dd\u02ee\u05f4\u3003\\]/gu;
+const SINGLE_RE = /['\u2018\u2019\u201a\u201b\u2039\u203a\uff07]/;
+const PAIR_RE = /(?<=['\u2018\u2019\u201a\u201b\uff07])['\u2018\u2019\u201a\u201b\uff07]/gu;
+const BLANKS_RE = /(?<=[\p{Zs}\u2800])[\p{Zs}\u2800]/gu;
+
+/**
+ * Quotes an external name (device, session, account, seat) identically to `src/names.ts` `quoted`.
+ * @param {unknown} name
+ * @returns {string}
+ */
+export function quoteExternalName(name) {
+  const inside = String(name)
+    .replace(UNSEEN_RE, "?")
+    .replace(UNSEEN_TOO_RE, "?")
+    .replace(MARKS_RE, (c) => (SINGLE_RE.test(c) ? c : `\\${c}`))
+    .replace(PAIR_RE, (c) => `\\${c}`)
+    .replace(BLANKS_RE, "\u2423");
+  return `"${inside}"`;
+}
+
+/**
+ * Quotes a single POSIX shell argument cleanly for copyable terminal commands.
+ * @param {string} word
+ * @returns {string}
+ */
+export function quoteShellWord(word) {
+  if (/^[A-Za-z0-9._/:=-]+$/.test(word)) return word;
+  return `'${word.replaceAll("'", "'\\''")}'`;
+}
+
+/** @param {string} tag @param {string} cls */
+function h(tag, cls) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  return node;
+}
+
+/**
+ * @typedef {{
+ *   line: string,
+ *   name: string,
+ *   host: string,
+ *   cwd: string,
+ *   run: "on_message" | "manual",
+ *   account: string,
+ *   permission_mode: string,
+ *   provider: string,
+ *   model: string,
+ *   profile: string,
+ *   prompt: string,
+ * }} SeatFormDraft
+ */
+
+/**
+ * @typedef {{
+ *   config_dir: string | null,
+ *   label: string | null,
+ *   allows_batolin: boolean | null,
+ *   profiles: string[] | null,
+ * }} AccountChoice
+ */
+
+/**
+ * @typedef {{
+ *   host: string,
+ *   accounts: AccountChoice[],
+ *   permission_modes: string[],
+ *   mode_required: boolean,
+ *   mode_default: string | null,
+ *   options: Record<string, string[]>,
+ * }} HostChoice
+ */
+
+/**
+ * @typedef {{
+ *   hosts: HostChoice[],
+ *   directories: string[],
+ * }} SeatChoices
+ */
+
+/**
+ * @typedef {{
+ *   running: string | null,
+ *   queued: number,
+ *   stays: boolean,
+ *   session: { name: string | null, comes_back: boolean } | null,
+ *   drops_at: number | null,
+ * }} SeatNowLike
+ */
+
+/**
+ * Builds `seat.add` params strictly from the user's draft (never sending `limited: false`).
+ * @param {SeatFormDraft} draft
+ * @param {HostChoice | null} hostChoice
+ * @returns {Record<string, unknown>}
+ */
+export function buildSeatAddParams(draft, hostChoice = null) {
+  /** @type {Record<string, unknown>} */
+  const params = {
+    line: draft.line.trim() || "default",
+    name: draft.name.trim(),
+    host: draft.host.trim(),
+    cwd: draft.cwd.trim(),
+    run: draft.run === "manual" ? "manual" : "on_message",
+  };
+  if (draft.account.trim() !== "") params["account"] = draft.account.trim();
+  const mode = draft.permission_mode.trim();
+  if (mode !== "") params["permission_mode"] = mode;
+  else if (hostChoice?.mode_required && hostChoice.mode_default) {
+    params["permission_mode"] = hostChoice.mode_default;
+  }
+  if (draft.prompt.trim() !== "") params["prompt"] = draft.prompt;
+  if (draft.host === "dsh") {
+    /** @type {Record<string, string>} */
+    const options = {};
+    if (draft.provider.trim() !== "") options["provider"] = draft.provider.trim();
+    if (draft.model.trim() !== "") options["model"] = draft.model.trim();
+    if (Object.keys(options).length > 0) params["options"] = options;
+    const profile = draft.profile.trim();
+    if (profile !== "") params["argv"] = ["dsh", "--profile", profile];
+  }
+  return params;
+}
+
+/**
+ * Builds the copyable `batolin seat add ...` terminal command for options outside the page guardrails.
+ * @param {SeatFormDraft} draft
+ * @param {{ runAlways?: boolean, skipPrompts?: boolean, replace?: boolean }} [opts]
+ * @returns {string}
+ */
+export function buildTerminalAddCommand(draft, opts = {}) {
+  const line = draft.line.trim() || "default";
+  const name = draft.name.trim() || "<name>";
+  const target = line === "default" ? name : `${line}:${name}`;
+  const parts = ["batolin seat add", quoteShellWord(target)];
+  parts.push("--host", quoteShellWord(draft.host.trim() || "<host>"));
+  if (draft.cwd.trim() !== "") parts.push("--cwd", quoteShellWord(draft.cwd.trim()));
+  if (opts.runAlways) parts.push("--run always");
+  else if (draft.run === "manual") parts.push("--run manual");
+  if (draft.account.trim() !== "") parts.push("--account", quoteShellWord(draft.account.trim()));
+  if (opts.skipPrompts) parts.push("--permission-mode <mode>");
+  else if (draft.permission_mode.trim() !== "") {
+    parts.push("--permission-mode", quoteShellWord(draft.permission_mode.trim()));
+  }
+  if (draft.host === "dsh") {
+    if (draft.provider.trim() !== "")
+      parts.push("--provider", quoteShellWord(draft.provider.trim()));
+    if (draft.model.trim() !== "") parts.push("--model", quoteShellWord(draft.model.trim()));
+    if (draft.profile.trim() !== "") parts.push("--profile", quoteShellWord(draft.profile.trim()));
+  }
+  if (opts.replace) parts.push("--replace");
+  return parts.join(" ");
+}
+
+/**
+ * Maps a `seat.add` backend error to the closest form field with concise guidance.
+ * @param {{ code?: unknown, message?: unknown } | null | undefined} error
+ * @returns {{ field: string, message: string }}
+ */
+export function mapSeatAddErrorField(error) {
+  const code = typeof error?.code === "string" ? error.code : "error";
+  const msg = typeof error?.message === "string" ? error.message.trim() : "";
+  const raw = msg || code;
+  if (/dsh profile/i.test(raw)) {
+    return {
+      field: "profile",
+      message: `${raw} Run batolin start --dsh-seat-profile in a terminal to create it.`,
+    };
+  }
+  if (/provider/i.test(raw)) return { field: "provider", message: raw };
+  if (/model/i.test(raw)) return { field: "model", message: raw };
+  if (/permission_mode|permission mode/i.test(raw))
+    return { field: "permission_mode", message: raw };
+  if (/\bcwd\b|directory|trust|sandbox/i.test(raw)) return { field: "cwd", message: raw };
+  if (/account/i.test(raw)) return { field: "account", message: raw };
+  if (/wildcard|declared already|name/i.test(raw)) return { field: "name", message: raw };
+  if (/\bhost\b|adapter|dsh.*old/i.test(raw)) return { field: "host", message: raw };
+  if (/\brun\b/i.test(raw)) return { field: "run", message: raw };
+  return { field: "form", message: raw };
+}
+
+/**
+ * Describes what happens when removing a declared seat (decision 0051, matching `seat-rm.ts`).
+ * External names are isolated into `quotedName` so the UI renders them on their own line (#698).
+ * @param {string} line
+ * @param {string} name
+ * @param {SeatNowLike} now
+ * @returns {{ text: string, quotedName?: string }[]}
+ */
+export function describeSeatRemovalImpact(line, name, now) {
+  /** @type {{ text: string, quotedName?: string }[]} */
+  const items = [];
+  if (now.stays) {
+    items.push({
+      text: "It stays a seat with its name and messages because it was also registered or joined by a session. batolin stops starting it; batolin seat unregister gives its name up.",
+    });
+    if (now.running !== null) {
+      items.push({
+        text: `What batolin started for it (${now.running}) ends its turn, then stops; messages wait for the next session.`,
+      });
+    }
+    return items;
+  }
+  items.push({ text: "New messages to it are refused at once." });
+  if (now.running === "blocked") {
+    items.push({
+      text: `It is waiting for an answer; until answered it does not stop. To stop it now, run: batolin seat stop ${name} --line ${line}`,
+    });
+  } else if (now.running !== null) {
+    items.push({
+      text: `What batolin started for it (${now.running}) ends its turn, then stops.`,
+    });
+  }
+  if (now.session !== null) {
+    if (now.session.name !== null) {
+      items.push({
+        text: "The session that holds this seat continues until it is idle:",
+        quotedName: quoteExternalName(now.session.name),
+      });
+    } else {
+      items.push({ text: "The session that holds this seat continues until it is idle." });
+    }
+    if (now.session.comes_back) {
+      items.push({
+        text: `A session named ${line}:${name} will come back as an undeclared seat; rename it or run batolin leave inside it.`,
+      });
+    }
+  }
+  if (now.queued > 0) {
+    items.push({
+      text:
+        now.queued === 1
+          ? "1 undelivered message is dropped, and its sender is told."
+          : `${now.queued} undelivered messages are dropped, and their senders are told.`,
+    });
+  }
+  return items;
+}
+
+/**
+ * Renders a quoted external name on its own indented line per PR #698 confirmation convention.
+ * @param {string} rawName
+ * @param {string} [extraCls]
+ */
+function quotedNameLine(rawName, extraCls = "") {
+  const p = t("p", quoteExternalName(rawName), {
+    className: `confirm-quoted-name mono${extraCls ? ` ${extraCls}` : ""}`,
+  });
+  return p;
+}
+
+/**
+ * @param {{
+ *   page: any,
+ *   ask: (op: string, params?: Record<string, unknown>, line?: string | null) => Promise<any>,
+ *   captureFocusTarget: () => HTMLElement | null,
+ *   restoreFocusTarget: (node: HTMLElement | null) => void,
+ *   copyText: (text: string, btn?: HTMLElement | null) => void,
+ *   showReceipt: (msg: string, isError?: boolean) => void,
+ *   onLinesChanged: () => Promise<void> | void,
+ *   onSeatRemoved: (line: string, seat: string) => void,
+ * }} deps
+ */
+export function createSeatFormController(deps) {
+  const { page } = deps;
+  /** @type {HTMLElement | null} */
+  let lastFocus = null;
+  let open = false;
+  let busy = false;
+  /** @type {SeatChoices | null} */
+  let choices = null;
+  /** @type {Record<string, string>} */
+  let fieldErrors = {};
+  /** @type {SeatFormDraft} */
+  let draft = {
+    line: "default",
+    name: "",
+    host: "",
+    cwd: "",
+    run: "on_message",
+    account: "",
+    permission_mode: "",
+    provider: "",
+    model: "",
+    profile: "",
+    prompt: "",
+  };
+
+  function sheetEl() {
+    return document.getElementById("seat-form-sheet");
+  }
+  function backdropEl() {
+    return document.getElementById("seat-form-backdrop");
+  }
+
+  function isSeatFormOpen() {
+    return open;
+  }
+
+  /** @param {boolean} [restoreFocus] */
+  function closeSeatFormSheet(restoreFocus = true) {
+    const sheet = sheetEl();
+    const backdrop = backdropEl();
+    const wasOpen = open;
+    open = false;
+    busy = false;
+    if (sheet !== null) {
+      hideOverlaySurface(sheet, backdrop, { immediate: true });
+      sheet.replaceChildren();
+    } else if (backdrop !== null) {
+      backdrop.hidden = true;
+    }
+    const prev = lastFocus;
+    lastFocus = null;
+    if (wasOpen && restoreFocus) deps.restoreFocusTarget(prev);
+  }
+
+  /** @param {string} title @param {string} eyebrow */
+  function buildHeader(eyebrow, title) {
+    const head = h("div", "prop-head");
+    const info = h("div", "");
+    info.append(
+      t("p", eyebrow, { className: "eyebrow" }),
+      t("h2", title, { className: "prop-title" }),
+    );
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "ic-btn";
+    closeBtn.title = "Close (Esc)";
+    closeBtn.setAttribute("aria-label", "Close dialog");
+    closeBtn.append(iconEl(document, "close", { size: 14 }));
+    closeBtn.addEventListener("click", () => closeSeatFormSheet());
+    head.append(info, closeBtn);
+    return head;
+  }
+
+  /** @returns {HostChoice | null} */
+  function selectedHostChoice() {
+    if (choices === null) return null;
+    return choices.hosts.find((x) => x.host === draft.host) ?? choices.hosts[0] ?? null;
+  }
+
+  /** @param {HostChoice | null} hc @returns {AccountChoice | null} */
+  function selectedAccountChoice(hc) {
+    if (hc === null || hc.accounts.length === 0) return null;
+    return (
+      hc.accounts.find((a) => (a.config_dir ?? "") === draft.account) ?? hc.accounts[0] ?? null
+    );
+  }
+
+  /** @param {HostChoice} hc */
+  function applyHostDefaults(hc) {
+    draft.host = hc.host;
+    const firstAcct = hc.accounts[0];
+    draft.account = firstAcct?.config_dir ?? "";
+    draft.permission_mode = hc.mode_default ?? "";
+    if (hc.host === "dsh") {
+      draft.profile = firstAcct?.profiles?.[0] ?? "batolin";
+      if (draft.provider === "" && (hc.options["provider"]?.length ?? 0) > 0) {
+        draft.provider = hc.options["provider"]?.[0] ?? "";
+      }
+      if (draft.model === "" && (hc.options["model"]?.length ?? 0) > 0) {
+        draft.model = hc.options["model"]?.[0] ?? "";
+      }
+    } else {
+      draft.profile = "";
+      draft.provider = "";
+      draft.model = "";
+    }
+  }
+
+  /** @param {string} field @param {HTMLElement} control @param {string} labelText @param {HTMLElement} [extra] */
+  function makeField(field, labelText, control, extra) {
+    const wrap = h("div", "sf-field");
+    wrap.setAttribute("data-field", field);
+    const lbl = t("label", labelText, { className: "sf-label" });
+    if (control.id) lbl.setAttribute("for", control.id);
+    wrap.append(lbl, control);
+    if (extra !== undefined) wrap.append(extra);
+    const err = fieldErrors[field];
+    if (err) {
+      const eEl = t("p", err, { className: "sf-field-err" });
+      eEl.setAttribute("data-field-err", field);
+      wrap.append(eEl);
+    }
+    return wrap;
+  }
+
+  function renderUnavailable(msg) {
+    const sheet = sheetEl();
+    if (sheet === null) return;
+    const foot = h("div", "prop-foot");
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "btn-subtle sm";
+    closeBtn.textContent = "Close";
+    closeBtn.addEventListener("click", () => closeSeatFormSheet());
+    foot.append(closeBtn);
+    sheet.replaceChildren(
+      buildHeader("NEW SEAT", "Declare a seat"),
+      t("p", msg, { className: "sf-note" }),
+      foot,
+    );
+  }
+
+  function renderForm() {
+    const sheet = sheetEl();
+    if (sheet === null || choices === null) return;
+    const hc = selectedHostChoice();
+    if (hc === null) {
+      renderUnavailable(
+        "No supported host accounts are configured on this computer yet. Add one in a terminal (for example, batolin account add or batolin start) and try again.",
+      );
+      return;
+    }
+    const acct = selectedAccountChoice(hc);
+
+    const form = document.createElement("form");
+    form.className = "sf-form";
+    form.id = "seat-form";
+
+    const lineInp = document.createElement("input");
+    lineInp.type = "text";
+    lineInp.id = "sf-line";
+    lineInp.value = draft.line;
+    lineInp.setAttribute("list", "sf-line-list");
+    lineInp.addEventListener("input", () => {
+      draft.line = lineInp.value;
+      updateTermCmd();
+    });
+    const lineList = document.createElement("datalist");
+    lineList.id = "sf-line-list";
+    for (const ln of page.lineOrder ?? []) {
+      const opt = document.createElement("option");
+      opt.value = ln;
+      lineList.append(opt);
+    }
+
+    const nameInp = document.createElement("input");
+    nameInp.type = "text";
+    nameInp.id = "sf-name";
+    nameInp.required = true;
+    nameInp.placeholder = "e.g. dev, qa, review";
+    nameInp.value = draft.name;
+    nameInp.addEventListener("input", () => {
+      draft.name = nameInp.value;
+      delete fieldErrors["name"];
+      updateTermCmd();
+    });
+
+    const hostSel = document.createElement("select");
+    hostSel.id = "sf-host";
+    for (const hItem of choices.hosts) {
+      const opt = document.createElement("option");
+      opt.value = hItem.host;
+      opt.textContent = hItem.host;
+      opt.selected = hItem.host === hc.host;
+      hostSel.append(opt);
+    }
+    hostSel.addEventListener("change", () => {
+      const next = choices?.hosts.find((x) => x.host === hostSel.value);
+      if (next !== undefined) {
+        applyHostDefaults(next);
+        fieldErrors = {};
+        renderForm();
+      }
+    });
+
+    const acctSel = document.createElement("select");
+    acctSel.id = "sf-account";
+    for (const aItem of hc.accounts) {
+      const opt = document.createElement("option");
+      opt.value = aItem.config_dir ?? "";
+      opt.textContent =
+        aItem.config_dir === null
+          ? aItem.label
+            ? `${quoteExternalName(aItem.label)} (single login)`
+            : "Default login"
+          : aItem.label
+            ? `${quoteExternalName(aItem.label)} — ${aItem.config_dir}`
+            : aItem.config_dir;
+      opt.selected = (aItem.config_dir ?? "") === draft.account;
+      acctSel.append(opt);
+    }
+    acctSel.addEventListener("change", () => {
+      draft.account = acctSel.value;
+      const nextAcct = selectedAccountChoice(hc);
+      if (hc.host === "dsh") {
+        draft.profile = nextAcct?.profiles?.[0] ?? "batolin";
+      }
+      renderForm();
+    });
+    const acctNote =
+      hc.host === "claude-code" && acct?.allows_batolin === false
+        ? t(
+            "p",
+            "This Claude Code account has not pre-allowed batolin commands. Sessions started from this page will pause and ask before replying.",
+            { className: "sf-warn" },
+          )
+        : undefined;
+
+    const cwdInp = document.createElement("input");
+    cwdInp.type = "text";
+    cwdInp.id = "sf-cwd";
+    cwdInp.required = true;
+    cwdInp.placeholder = "/absolute/path/to/repo";
+    cwdInp.value = draft.cwd;
+    cwdInp.setAttribute("list", "sf-dir-list");
+    cwdInp.addEventListener("input", () => {
+      draft.cwd = cwdInp.value;
+      delete fieldErrors["cwd"];
+      updateTermCmd();
+    });
+    const dirList = document.createElement("datalist");
+    dirList.id = "sf-dir-list";
+    for (const d of choices.directories) {
+      const opt = document.createElement("option");
+      opt.value = d;
+      dirList.append(opt);
+    }
+    const dirHelp =
+      choices.directories.length > 0
+        ? h("div", "sf-dir-chips")
+        : t("p", "Type an absolute path (the page cannot browse your disk).", {
+            className: "sf-hint",
+          });
+    if (choices.directories.length > 0) {
+      dirHelp.append(t("span", "Used by declared seats:", { className: "sf-hint" }));
+      for (const d of choices.directories.slice(0, 6)) {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "sf-chip mono";
+        chip.textContent = visible(d);
+        chip.addEventListener("click", () => {
+          draft.cwd = d;
+          cwdInp.value = d;
+          delete fieldErrors["cwd"];
+          updateTermCmd();
+        });
+        dirHelp.append(chip);
+      }
+    }
+
+    const runSel = document.createElement("select");
+    runSel.id = "sf-run";
+    for (const [val, lbl] of [
+      ["on_message", "on_message — start when a message arrives"],
+      ["manual", "manual — start only when you press Start"],
+    ]) {
+      const opt = document.createElement("option");
+      opt.value = val;
+      opt.textContent = lbl;
+      opt.selected = val === draft.run;
+      runSel.append(opt);
+    }
+    runSel.addEventListener("change", () => {
+      draft.run = runSel.value === "manual" ? "manual" : "on_message";
+      updateTermCmd();
+    });
+    const runHint = t("p", "always cannot be set from the page; use the terminal command below.", {
+      className: "sf-hint",
+    });
+
+    const modeSel = document.createElement("select");
+    modeSel.id = "sf-permission-mode";
+    if (!hc.mode_required) {
+      const defOpt = document.createElement("option");
+      defOpt.value = "";
+      defOpt.textContent = "Account / profile default (no mode written)";
+      defOpt.selected = draft.permission_mode === "";
+      modeSel.append(defOpt);
+    }
+    for (const m of hc.permission_modes) {
+      const opt = document.createElement("option");
+      opt.value = m;
+      opt.textContent = m;
+      opt.selected = draft.permission_mode === m;
+      modeSel.append(opt);
+    }
+    modeSel.addEventListener("change", () => {
+      draft.permission_mode = modeSel.value;
+      updateTermCmd();
+    });
+    const modeNote = t(
+      "p",
+      hc.mode_required
+        ? "Required on this host so the seat asks before sensitive actions. Modes that skip prompts stay in the terminal."
+        : "This host has no always-ask mode on the page; leaving default uses the account or profile default, and batolin does not guarantee it will ask.",
+      { className: hc.mode_required ? "sf-hint" : "sf-warn" },
+    );
+
+    const grid = h("div", "sf-grid");
+    grid.append(
+      makeField("line", "Line", lineInp, lineList),
+      makeField("name", "Seat name", nameInp),
+      makeField("host", "Host", hostSel),
+      makeField("account", "Account", acctSel, acctNote),
+    );
+    form.append(
+      grid,
+      makeField("cwd", "Working directory", cwdInp, h("div", "sf-cwd-extra")),
+      makeField("run", "When it runs", runSel, runHint),
+      makeField("permission_mode", "Permission mode", modeSel, modeNote),
+    );
+    const cwdExtra = form.querySelector(".sf-cwd-extra");
+    cwdExtra?.append(dirList, dirHelp);
+
+    if (hc.host === "dsh") {
+      const profList = acct?.profiles ?? [];
+      const profControl = document.createElement("input");
+      profControl.type = "text";
+      profControl.id = "sf-profile";
+      profControl.value = draft.profile;
+      profControl.placeholder = "batolin";
+      profControl.setAttribute("list", "sf-profile-list");
+      profControl.addEventListener("input", () => {
+        draft.profile = profControl.value;
+        updateTermCmd();
+      });
+      const profDl = document.createElement("datalist");
+      profDl.id = "sf-profile-list";
+      for (const p of profList) {
+        const opt = document.createElement("option");
+        opt.value = p;
+        profDl.append(opt);
+      }
+      const profExtra = h("div", "");
+      profExtra.append(profDl);
+      if (profList.length === 0) {
+        profExtra.append(
+          t(
+            "p",
+            "No dsh profile found on this account yet. Create one in a terminal with: batolin start --dsh-seat-profile",
+            { className: "sf-warn" },
+          ),
+        );
+      }
+      const provInp = document.createElement("input");
+      provInp.type = "text";
+      provInp.id = "sf-provider";
+      provInp.value = draft.provider;
+      provInp.placeholder = "dsh provider name";
+      provInp.setAttribute("list", "sf-provider-list");
+      provInp.addEventListener("input", () => {
+        draft.provider = provInp.value;
+        updateTermCmd();
+      });
+      const provDl = document.createElement("datalist");
+      provDl.id = "sf-provider-list";
+      for (const p of hc.options["provider"] ?? []) {
+        const opt = document.createElement("option");
+        opt.value = p;
+        provDl.append(opt);
+      }
+      const modelInp = document.createElement("input");
+      modelInp.type = "text";
+      modelInp.id = "sf-model";
+      modelInp.value = draft.model;
+      modelInp.placeholder = "dsh model name";
+      modelInp.setAttribute("list", "sf-model-list");
+      modelInp.addEventListener("input", () => {
+        draft.model = modelInp.value;
+        updateTermCmd();
+      });
+      const modelDl = document.createElement("datalist");
+      modelDl.id = "sf-model-list";
+      for (const m of hc.options["model"] ?? []) {
+        const opt = document.createElement("option");
+        opt.value = m;
+        modelDl.append(opt);
+      }
+      const dshGrid = h("div", "sf-grid");
+      dshGrid.append(
+        makeField("provider", "dsh provider", provInp, provDl),
+        makeField("model", "dsh model", modelInp, modelDl),
+      );
+      form.append(makeField("profile", "dsh profile", profControl, profExtra), dshGrid);
+    }
+
+    const promptInp = document.createElement("textarea");
+    promptInp.id = "sf-prompt";
+    promptInp.rows = 2;
+    promptInp.placeholder = "Optional initial prompt (max 8 KiB)";
+    promptInp.value = draft.prompt;
+    promptInp.addEventListener("input", () => {
+      draft.prompt = promptInp.value;
+    });
+    form.append(makeField("prompt", "Initial prompt (optional)", promptInp));
+
+    if (fieldErrors["form"]) {
+      const formErr = t("p", fieldErrors["form"], { className: "sf-field-err" });
+      formErr.setAttribute("data-field-err", "form");
+      form.append(formErr);
+    }
+
+    // Terminal command helper for anything outside page guardrails
+    const termBox = document.createElement("details");
+    termBox.className = "sf-term-box";
+    termBox.append(t("summary", "Need always, custom start command, or skip-prompts mode?"));
+    termBox.append(
+      t("p", "Those settings stay in the terminal. Copy and adjust this command:", {
+        className: "sf-hint",
+      }),
+    );
+    const termCmd = t("pre", buildTerminalAddCommand(draft, { runAlways: true }), {
+      className: "sf-term-cmd mono",
+    });
+    termCmd.id = "sf-term-cmd";
+    const copyCmdBtn = document.createElement("button");
+    copyCmdBtn.type = "button";
+    copyCmdBtn.className = "btn-subtle sm";
+    copyCmdBtn.append(iconEl(document, "copy", { size: 11 }), t("span", "Copy command"));
+    copyCmdBtn.addEventListener("click", () => {
+      deps.copyText(termCmd.textContent ?? "", copyCmdBtn);
+    });
+    termBox.append(termCmd, copyCmdBtn);
+    form.append(termBox);
+
+    function updateTermCmd() {
+      termCmd.textContent = buildTerminalAddCommand(draft, { runAlways: true });
+    }
+
+    const foot = h("div", "prop-foot");
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "btn-subtle sm";
+    cancelBtn.textContent = "Cancel";
+    cancelBtn.addEventListener("click", () => closeSeatFormSheet());
+    const previewBtn = document.createElement("button");
+    previewBtn.type = "submit";
+    previewBtn.id = "sf-preview-btn";
+    previewBtn.className = "btn-gold sm";
+    previewBtn.disabled = busy;
+    previewBtn.textContent = busy ? "Checking…" : "Preview declaration";
+    foot.append(cancelBtn, previewBtn);
+    form.append(foot);
+
+    form.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      void runAddCheck();
+    });
+
+    sheet.replaceChildren(buildHeader("NEW SEAT", "Declare a seat"), form);
+  }
+
+  async function runAddCheck() {
+    if (busy) return;
+    const hc = selectedHostChoice();
+    const params = buildSeatAddParams(draft, hc);
+    busy = true;
+    fieldErrors = {};
+    renderForm();
+    try {
+      const r = await deps.ask("seat.add", { ...params, check: true }, String(params["line"]));
+      if (!r.ok) {
+        if (r.error.code === "not_listed") {
+          renderUnavailable("Declaring seats from the page is not available on this UI process.");
+          return;
+        }
+        const mapped = mapSeatAddErrorField(r.error);
+        fieldErrors = { [mapped.field]: mapped.message };
+        renderForm();
+        return;
+      }
+      const res = /** @type {{ declaration?: unknown, sha256?: unknown }} */ (r.result ?? {});
+      const sha256 = typeof res.sha256 === "string" ? res.sha256 : "";
+      if (sha256 === "" || res.declaration === undefined) {
+        fieldErrors = { form: "Unrecognized seat.add check response." };
+        renderForm();
+        return;
+      }
+      renderAddConfirm(params, res.declaration, sha256, hc, false);
+    } finally {
+      busy = false;
+    }
+  }
+
+  /**
+   * @param {Record<string, unknown>} params
+   * @param {unknown} declaration
+   * @param {string} sha256
+   * @param {HostChoice | null} hc
+   * @param {boolean} reloadedAfterChange
+   */
+  function renderAddConfirm(params, declaration, sha256, hc, reloadedAfterChange) {
+    const sheet = sheetEl();
+    if (sheet === null) return;
+    const acct = selectedAccountChoice(hc);
+    const meta = h("div", "confirm-lines");
+    meta.append(t("p", "Seat to declare:", { className: "confirm-label" }));
+    meta.append(quotedNameLine(`${String(params["line"])}:${String(params["name"])}`));
+    meta.append(t("p", "Working directory:", { className: "confirm-label" }));
+    meta.append(quotedNameLine(String(params["cwd"])));
+    if (acct?.label) {
+      meta.append(t("p", "Account:", { className: "confirm-label" }));
+      meta.append(quotedNameLine(acct.label));
+    }
+
+    const body = h("div", "sf-confirm");
+    if (reloadedAfterChange) {
+      body.append(
+        t(
+          "p",
+          "config.json changed since the last preview. Review this updated declaration before confirming.",
+          { className: "sf-warn" },
+        ),
+      );
+    }
+    body.append(meta);
+    if (hc?.host === "claude-code" && acct?.allows_batolin === false) {
+      body.append(
+        t(
+          "p",
+          "This Claude Code account has not pre-allowed batolin commands; the seat will pause and ask before replying.",
+          { className: "sf-warn" },
+        ),
+      );
+    } else if (hc !== null && !hc.mode_required && !params["permission_mode"]) {
+      body.append(
+        t(
+          "p",
+          "No permission mode is written; this seat uses the account or profile default, and batolin does not guarantee it will ask.",
+          { className: "sf-warn" },
+        ),
+      );
+    }
+    body.append(
+      t("p", "Exact entry to write to config.json:", { className: "sf-label" }),
+      t("pre", JSON.stringify(declaration, null, 2), {
+        className: "confirm-json mono",
+        multiline: true,
+      }),
+    );
+
+    const foot = h("div", "prop-foot");
+    const backBtn = document.createElement("button");
+    backBtn.type = "button";
+    backBtn.className = "btn-subtle sm";
+    backBtn.textContent = "Back";
+    backBtn.addEventListener("click", () => renderForm());
+    const confirmBtn = document.createElement("button");
+    confirmBtn.type = "button";
+    confirmBtn.id = "sf-confirm-add-btn";
+    confirmBtn.className = "btn-gold sm";
+    confirmBtn.textContent = "Declare seat";
+    confirmBtn.addEventListener("click", async () => {
+      if (busy) return;
+      busy = true;
+      confirmBtn.disabled = true;
+      confirmBtn.textContent = "Writing…";
+      try {
+        const wr = await deps.ask("seat.add", { ...params, sha256 }, String(params["line"]));
+        if (!wr.ok) {
+          if (wr.error.code === "file_changed") {
+            const re = await deps.ask(
+              "seat.add",
+              { ...params, check: true },
+              String(params["line"]),
+            );
+            if (re.ok) {
+              const rr = /** @type {{ declaration?: unknown, sha256?: unknown }} */ (
+                re.result ?? {}
+              );
+              if (typeof rr.sha256 === "string" && rr.declaration !== undefined) {
+                renderAddConfirm(params, rr.declaration, rr.sha256, hc, true);
+                return;
+              }
+            }
+          }
+          const mapped = mapSeatAddErrorField(wr.error);
+          fieldErrors = { [mapped.field]: mapped.message };
+          renderForm();
+          return;
+        }
+        const seatId = `${String(params["line"])}:${String(params["name"])}`;
+        closeSeatFormSheet();
+        deps.showReceipt(`Declared ${seatId}`);
+        await deps.onLinesChanged();
+      } finally {
+        busy = false;
+      }
+    });
+    foot.append(backBtn, confirmBtn);
+    sheet.replaceChildren(buildHeader("CONFIRM", "Write this seat declaration?"), body, foot);
+  }
+
+  /** @param {{ line?: string }} [opts] */
+  async function openNewSeatSheet(opts = {}) {
+    const sheet = sheetEl();
+    const backdrop = backdropEl();
+    if (sheet === null || backdrop === null) return;
+    lastFocus = deps.captureFocusTarget();
+    open = true;
+    fieldErrors = {};
+    draft = {
+      line: opts.line || page.line || "default",
+      name: "",
+      host: "",
+      cwd: "",
+      run: "on_message",
+      account: "",
+      permission_mode: "",
+      provider: "",
+      model: "",
+      profile: "",
+      prompt: "",
+    };
+    sheet.replaceChildren(
+      buildHeader("NEW SEAT", "Declare a seat"),
+      t("p", "Loading available hosts and accounts…", { className: "sf-note" }),
+    );
+    showOverlaySurface(sheet, backdrop);
+    const r = await deps.ask("seat.choices", {});
+    if (!open) return;
+    if (!r.ok) {
+      if (r.error.code === "not_listed") {
+        renderUnavailable(
+          "Declaring seats from the page is not available on this UI process yet. Use batolin seat add in a terminal.",
+        );
+      } else {
+        renderUnavailable(`Could not load seat choices (${r.error.message || r.error.code}).`);
+      }
+      return;
+    }
+    const raw = /** @type {SeatChoices} */ (r.result ?? { hosts: [], directories: [] });
+    choices = {
+      hosts: Array.isArray(raw.hosts) ? raw.hosts : [],
+      directories: Array.isArray(raw.directories) ? raw.directories : [],
+    };
+    const firstHost = choices.hosts[0];
+    if (firstHost !== undefined) {
+      applyHostDefaults(firstHost);
+      if (choices.directories.length === 1) draft.cwd = choices.directories[0] ?? "";
+    }
+    renderForm();
+  }
+
+  /**
+   * @param {string} line
+   * @param {string} name
+   * @param {SeatNowLike & { sha256: string }} now
+   * @param {boolean} reloadedAfterChange
+   */
+  function renderRemoveConfirm(line, name, now, reloadedAfterChange) {
+    const sheet = sheetEl();
+    if (sheet === null) return;
+    const body = h("div", "sf-confirm");
+    if (reloadedAfterChange) {
+      body.append(
+        t(
+          "p",
+          "config.json changed since the last preview. Review this updated impact before removing.",
+          { className: "sf-warn" },
+        ),
+      );
+    }
+    body.append(t("p", "Declared seat to remove:", { className: "confirm-label" }));
+    body.append(quotedNameLine(`${line}:${name}`));
+    const list = document.createElement("ul");
+    list.className = "confirm-impact-list";
+    for (const item of describeSeatRemovalImpact(line, name, now)) {
+      const li = h("li", "confirm-impact-item");
+      li.append(t("span", item.text));
+      if (item.quotedName !== undefined) {
+        li.append(t("p", item.quotedName, { className: "confirm-quoted-name mono" }));
+      }
+      list.append(li);
+    }
+    body.append(list);
+
+    const foot = h("div", "prop-foot");
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "btn-subtle sm";
+    cancelBtn.textContent = "Cancel";
+    cancelBtn.addEventListener("click", () => closeSeatFormSheet());
+    const rmBtn = document.createElement("button");
+    rmBtn.type = "button";
+    rmBtn.id = "sf-confirm-remove-btn";
+    rmBtn.className = "btn-danger sm";
+    rmBtn.textContent = "Remove declaration";
+    rmBtn.addEventListener("click", async () => {
+      if (busy) return;
+      busy = true;
+      rmBtn.disabled = true;
+      rmBtn.textContent = "Removing…";
+      try {
+        const wr = await deps.ask("seat.remove", { line, name, sha256: now.sha256 }, line);
+        if (!wr.ok) {
+          if (wr.error.code === "file_changed") {
+            const re = await deps.ask("seat.remove", { line, name, check: true }, line);
+            if (re.ok) {
+              const rr = /** @type {SeatNowLike & { sha256?: string }} */ (re.result ?? {});
+              if (typeof rr.sha256 === "string") {
+                renderRemoveConfirm(line, name, { ...rr, sha256: rr.sha256 }, true);
+                return;
+              }
+            }
+          }
+          deps.showReceipt(`Remove failed (${wr.error.message || wr.error.code})`, true);
+          closeSeatFormSheet();
+          return;
+        }
+        closeSeatFormSheet();
+        deps.onSeatRemoved(line, name);
+        deps.showReceipt(`Removed declaration ${line}:${name}`);
+        await deps.onLinesChanged();
+      } finally {
+        busy = false;
+      }
+    });
+    foot.append(cancelBtn, rmBtn);
+    sheet.replaceChildren(buildHeader("CONFIRM REMOVAL", "Remove declared seat?"), body, foot);
+  }
+
+  /** @param {string} seat @param {string} line */
+  async function openRemoveSeatSheet(seat, line) {
+    const targetLine = line || page.line || "default";
+    const sheet = sheetEl();
+    const backdrop = backdropEl();
+    if (sheet === null || backdrop === null) return;
+    lastFocus = deps.captureFocusTarget();
+    open = true;
+    sheet.replaceChildren(
+      buildHeader("REMOVE SEAT", "Remove declared seat?"),
+      t("p", "Checking what will change…", { className: "sf-note" }),
+    );
+    showOverlaySurface(sheet, backdrop);
+    const r = await deps.ask(
+      "seat.remove",
+      { line: targetLine, name: seat, check: true },
+      targetLine,
+    );
+    if (!open) return;
+    if (!r.ok) {
+      closeSeatFormSheet();
+      const msg =
+        r.error.code === "not_listed"
+          ? "Removing declarations from the page is not available on this UI process yet."
+          : r.error.message || `Could not check removal (${r.error.code}).`;
+      deps.showReceipt(msg, true);
+      return;
+    }
+    const res = /** @type {SeatNowLike & { sha256?: string }} */ (r.result ?? {});
+    if (typeof res.sha256 !== "string" || res.sha256 === "") {
+      closeSeatFormSheet();
+      deps.showReceipt("Unrecognized seat.remove check response.", true);
+      return;
+    }
+    renderRemoveConfirm(targetLine, seat, { ...res, sha256: res.sha256 }, false);
+  }
+
+  return {
+    openNewSeatSheet,
+    openRemoveSeatSheet,
+    closeSeatFormSheet,
+    isSeatFormOpen,
+  };
+}

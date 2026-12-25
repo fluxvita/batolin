@@ -9,8 +9,10 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import type { RemoteAccount } from "../src/cloud/account-link.ts";
+import type { SeatNow } from "../src/local/accounts.ts";
 import type { AccountStatus } from "../src/local/admin.ts";
 import type { SeatSignals } from "../src/local/signals.ts";
+import { quoted } from "../src/names.ts";
 import { uiAssets } from "../src/ui/assets.ts";
 import {
   call,
@@ -52,6 +54,14 @@ import { pruneOverlayDedupeKeys } from "../src/ui/page/overlay.js";
 import { renderTerritoryCanvas } from "../src/ui/page/overview.js";
 import { createPopoversController } from "../src/ui/page/popovers.js";
 import { createSeatDrawerController } from "../src/ui/page/seat-drawer.js";
+import {
+  buildSeatAddParams,
+  buildTerminalAddCommand,
+  createSeatFormController,
+  describeSeatRemovalImpact,
+  mapSeatAddErrorField,
+  quoteExternalName,
+} from "../src/ui/page/seat-form.js";
 import { formatDurationShort, renderPlainText, visible } from "../src/ui/page/text.js";
 import {
   formatQuotaObservedAt,
@@ -60,6 +70,7 @@ import {
 } from "../src/ui/page/threads.js";
 import { renderTimelineRail } from "../src/ui/page/timeline-rail.js";
 import { renderTriageDock } from "../src/ui/page/triage-dock.js";
+import type { SeatChoices } from "../src/ui/seats.ts";
 
 const PAGE = new URL("../src/ui/page/", import.meta.url);
 const TOKEN = "BBBBBBBBBBBBBBBBBBBBBB";
@@ -87,6 +98,7 @@ const EXPECTED_PAGE_SCRIPTS = [
   "perm-inspector.js",
   "popovers.js",
   "seat-drawer.js",
+  "seat-form.js",
   "text.js",
   "threads.js",
   "timeline-rail.js",
@@ -6087,5 +6099,264 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     } finally {
       dom.restore();
     }
+  });
+
+  describe("0051 declare and remove seats from the page (#637)", () => {
+    it("quoteExternalName matches src/names.ts quoted across adversarial characters", () => {
+      const samples = [
+        "plain",
+        'say "hi" \\ now',
+        "a\u201cb\u201dc",
+        "two''singles",
+        "alice\u2019s mac",
+        "a   b\u202eREV\nnext",
+        "emoji 😀 and \u200bzwsp",
+      ];
+      for (const s of samples) {
+        assert.equal(quoteExternalName(s), quoted(s), `mismatch for ${JSON.stringify(s)}`);
+      }
+    });
+
+    it("builds typed seat.add params, terminal commands, field errors, and removal impact", () => {
+      const choices: SeatChoices = {
+        hosts: [
+          {
+            host: "claude-code",
+            accounts: [
+              {
+                config_dir: "/home/a/.claude",
+                label: "work",
+                allows_batolin: false,
+                profiles: null,
+              },
+            ],
+            permission_modes: ["manual"],
+            mode_required: true,
+            mode_default: "manual",
+            options: {},
+          },
+          {
+            host: "dsh",
+            accounts: [
+              {
+                config_dir: "/home/a/.dsh",
+                label: "dsh-acct",
+                allows_batolin: null,
+                profiles: ["batolin", "web"],
+              },
+            ],
+            permission_modes: ["read-only"],
+            mode_required: false,
+            mode_default: null,
+            options: { provider: ["deepseek"], model: ["deepseek-chat"] },
+          },
+        ],
+        directories: ["/srv/app"],
+      };
+
+      const dshParams = buildSeatAddParams(
+        {
+          line: "ops",
+          name: "qa",
+          host: "dsh",
+          cwd: "/srv/app",
+          run: "manual",
+          account: "/home/a/.dsh",
+          permission_mode: "",
+          provider: "deepseek",
+          model: "deepseek-chat",
+          profile: "web",
+          prompt: "Verify tests",
+        },
+        choices.hosts[1] ?? null,
+      );
+      assert.deepEqual(dshParams, {
+        line: "ops",
+        name: "qa",
+        host: "dsh",
+        cwd: "/srv/app",
+        run: "manual",
+        account: "/home/a/.dsh",
+        prompt: "Verify tests",
+        options: { provider: "deepseek", model: "deepseek-chat" },
+        argv: ["dsh", "--profile", "web"],
+      });
+
+      const cmd = buildTerminalAddCommand(
+        {
+          line: "ops",
+          name: "qa",
+          host: "claude-code",
+          cwd: "/srv/my app",
+          run: "on_message",
+          account: "/home/a/.claude",
+          permission_mode: "manual",
+          provider: "",
+          model: "",
+          profile: "",
+          prompt: "",
+        },
+        { runAlways: true },
+      );
+      assert.ok(cmd.includes("batolin seat add ops:qa"));
+      assert.ok(cmd.includes("--cwd '/srv/my app'"));
+      assert.ok(cmd.includes("--run always"));
+
+      assert.equal(
+        mapSeatAddErrorField({ code: "bad_request", message: "cwd must be a directory" }).field,
+        "cwd",
+      );
+      assert.equal(
+        mapSeatAddErrorField({ code: "not_allowed", message: "there is no dsh profile at /x" })
+          .field,
+        "profile",
+      );
+      assert.ok(
+        mapSeatAddErrorField({
+          code: "not_allowed",
+          message: "there is no dsh profile at /x",
+        }).message.includes("--dsh-seat-profile"),
+      );
+
+      const now: SeatNow = {
+        running: "blocked",
+        queued: 2,
+        stays: false,
+        session: { name: 'evil"session', comes_back: true },
+        drops_at: null,
+      };
+      const impact = describeSeatRemovalImpact("ops", "qa", now);
+      assert.ok(impact.some((x) => x.text.includes("batolin seat stop qa --line ops")));
+      assert.ok(impact.some((x) => x.quotedName === quoted('evil"session')));
+      assert.ok(impact.some((x) => x.text.includes("2 undelivered messages")));
+    });
+
+    it("handles seat.add check -> sha256 confirm -> file_changed re-preview and seat.remove confirm", async () => {
+      const dom = installFakeDom(["seat-form-sheet", "seat-form-backdrop"]);
+      try {
+        const calls: Array<{ op: string; params: Record<string, unknown> }> = [];
+        let addCalls = 0;
+        let removeCalls = 0;
+        const receipts: string[] = [];
+        let removed: string | null = null;
+        const choices: SeatChoices = {
+          hosts: [
+            {
+              host: "claude-code",
+              accounts: [
+                {
+                  config_dir: "/home/a/.claude",
+                  label: "work",
+                  allows_batolin: false,
+                  profiles: null,
+                },
+              ],
+              permission_modes: ["manual"],
+              mode_required: true,
+              mode_default: "manual",
+              options: {},
+            },
+          ],
+          directories: ["/srv/app"],
+        };
+        const ctrl = createSeatFormController({
+          page: { line: "default", lineOrder: ["default"] },
+          ask: (async (op: string, params: Record<string, unknown> = {}) => {
+            calls.push({ op, params });
+            if (op === "seat.choices") return { ok: true, result: choices };
+            if (op === "seat.add") {
+              if (params["check"] === true) {
+                addCalls += 1;
+                return {
+                  ok: true,
+                  result: {
+                    declaration: { name: params["name"], rev: addCalls },
+                    sha256: `sha-${addCalls}`,
+                  },
+                };
+              }
+              if (params["sha256"] === "sha-1") {
+                return { ok: false, status: 409, error: { code: "file_changed" } };
+              }
+              return { ok: true, result: { changed: true, sha256: params["sha256"] } };
+            }
+            if (op === "seat.remove") {
+              if (params["check"] === true) {
+                removeCalls += 1;
+                return {
+                  ok: true,
+                  result: {
+                    running: null,
+                    queued: 1,
+                    stays: false,
+                    session: { name: "work session", comes_back: false },
+                    drops_at: null,
+                    sha256: `rm-sha-${removeCalls}`,
+                  },
+                };
+              }
+              return { ok: true, result: { changed: true, sha256: params["sha256"] } };
+            }
+            return { ok: true, result: {} };
+          }) as never,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          copyText: () => {},
+          showReceipt: (msg) => receipts.push(msg),
+          onLinesChanged: () => {},
+          onSeatRemoved: (line, seat) => {
+            removed = `${line}:${seat}`;
+          },
+        });
+
+        await ctrl.openNewSeatSheet({ line: "default" });
+        const sheet = dom.el("seat-form-sheet");
+        const nameInp = dom.findAll(sheet, (n) => n.id === "sf-name")[0];
+        assert.ok(nameInp !== undefined);
+        nameInp.value = "qa";
+        nameInp.dispatch("input");
+        const form = dom.findAll(sheet, (n) => n.id === "seat-form")[0];
+        assert.ok(form !== undefined);
+        form.dispatch("submit");
+        await new Promise((r) => setTimeout(r, 0));
+
+        // Confirmation displays verbatim declaration & allows_batolin warning
+        const confirmBtn1 = dom.findAll(sheet, (n) => n.id === "sf-confirm-add-btn")[0];
+        assert.ok(confirmBtn1 !== undefined);
+        // First write hits file_changed -> automatically re-checks and shows sha-2
+        confirmBtn1.dispatch("click");
+        await new Promise((r) => setTimeout(r, 0));
+        const confirmBtn2 = dom.findAll(sheet, (n) => n.id === "sf-confirm-add-btn")[0];
+        assert.ok(confirmBtn2 !== undefined);
+        confirmBtn2.dispatch("click");
+        await new Promise((r) => setTimeout(r, 0));
+
+        const writeCall = calls.filter(
+          (c) => c.op === "seat.add" && c.params["sha256"] === "sha-2",
+        );
+        assert.equal(writeCall.length, 1);
+        assert.ok(receipts.includes("Declared default:qa"));
+
+        // Two-step removal preview quotes session name on its own line and sends sha256
+        await ctrl.openRemoveSeatSheet("qa", "default");
+        const rmText = dom
+          .findAll(sheet, () => true)
+          .map((n: { textContent: string }) => n.textContent)
+          .join(" ");
+        assert.ok(rmText.includes('"default:qa"'));
+        assert.ok(rmText.includes('"work session"'));
+        const rmConfirm = dom.findAll(sheet, (n) => n.id === "sf-confirm-remove-btn")[0];
+        assert.ok(rmConfirm !== undefined);
+        rmConfirm.dispatch("click");
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(removed, "default:qa");
+        assert.ok(
+          calls.some((c) => c.op === "seat.remove" && c.params["sha256"] === "rm-sha-1"),
+          "removal must pass back check sha256",
+        );
+      } finally {
+        dom.restore();
+      }
+    });
   });
 });

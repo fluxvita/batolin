@@ -1863,6 +1863,142 @@ const backend: UiBackend = {
         } else later(5000, () => setState(l, name, { state: "idle" }));
         return { cleared: true };
       }
+      case "seat.choices":
+        return {
+          hosts: [
+            {
+              host: "claude-code",
+              accounts: [
+                {
+                  config_dir: "/home/alice/.claude-work",
+                  label: "work",
+                  allows_batolin: false,
+                  profiles: null,
+                },
+              ],
+              permission_modes: ["manual"],
+              mode_required: true,
+              mode_default: "manual",
+              options: {},
+            },
+            {
+              host: "dsh",
+              accounts: [
+                {
+                  config_dir: "/home/alice/.dsh",
+                  label: "dsh-main",
+                  allows_batolin: null,
+                  profiles: ["batolin", "web"],
+                },
+              ],
+              permission_modes: ["read-only"],
+              mode_required: false,
+              mode_default: null,
+              options: { provider: ["deepseek"], model: ["deepseek-chat"] },
+            },
+            {
+              host: "antigravity",
+              accounts: [
+                {
+                  config_dir: null,
+                  label: null,
+                  allows_batolin: null,
+                  profiles: null,
+                },
+              ],
+              permission_modes: [],
+              mode_required: false,
+              mode_default: null,
+              options: {},
+            },
+          ],
+          directories: ["/srv/batolin", "/srv/docs"],
+        };
+      case "seat.add": {
+        const line = String(params["line"] ?? l.name);
+        const name = String(params["name"] ?? "").trim();
+        const host = String(params["host"] ?? "").trim();
+        const cwd = String(params["cwd"] ?? "").trim();
+        const run = String(params["run"] ?? "on_message");
+        if (name === "") throw reqErr("bad_request", "name must be a seat name");
+        if (cwd === "" || !cwd.startsWith("/")) {
+          throw reqErr("bad_request", "cwd must be a directory that is there");
+        }
+        if (run === "always") {
+          throw reqErr("not_allowed", "the page may not give run always");
+        }
+        if (host === "claude-code" && !params["permission_mode"]) {
+          throw reqErr("bad_request", "permission_mode must be given for claude-code");
+        }
+        const target = lineOf(line);
+        if (target.objects.has(name)) {
+          throw reqErr("bad_request", `${line}:${name} is declared already`);
+        }
+        const argv = Array.isArray(params["argv"])
+          ? params["argv"]
+          : host === "dsh"
+            ? ["dsh", "--profile", "batolin"]
+            : host === "antigravity"
+              ? ["agy"]
+              : ["claude"];
+        const declaration = {
+          line,
+          name,
+          kind: host,
+          run,
+          start: {
+            argv,
+            cwd,
+            ...(params["permission_mode"] ? { permission_mode: params["permission_mode"] } : {}),
+            ...(params["options"] ? { options: params["options"] } : {}),
+            prompt:
+              typeof params["prompt"] === "string" && params["prompt"] !== ""
+                ? params["prompt"]
+                : `You are the ${name} seat. Run batolin guide, then do what the messages ask.`,
+          },
+        };
+        const hash = sha256Hex(JSON.stringify(declaration));
+        if (params["check"] === true) {
+          return { changed: false, backup: null, declaration, sha256: hash };
+        }
+        if (params["sha256"] !== hash) {
+          throw reqErr("file_changed", "config.json changed since check");
+        }
+        target.objects.set(
+          name,
+          seat(name, {
+            host,
+            state: "stopped",
+            instance: null,
+            device_name: LOCAL,
+          }),
+        );
+        return { changed: true, backup: null, declaration, sha256: hash };
+      }
+      case "seat.remove": {
+        const line = String(params["line"] ?? l.name);
+        const name = String(params["name"] ?? "");
+        const target = lineOf(line);
+        if (!target.objects.has(name)) {
+          throw reqErr("not_found", `${line}:${name} is not declared in config.json`);
+        }
+        const now = {
+          running: target.objects.get(name)?.["state"] === "stopped" ? null : "working",
+          queued: 1,
+          stays: false,
+          session: { name: `Demo session ${name}`, comes_back: false },
+          drops_at: null,
+        };
+        const hash = sha256Hex(`rm:${line}:${name}`);
+        if (params["check"] === true) {
+          return { changed: false, backup: null, ...now, sha256: hash };
+        }
+        if (params["sha256"] !== hash) {
+          throw reqErr("file_changed", "config.json changed since check");
+        }
+        target.objects.delete(name);
+        return { changed: true, backup: null, ...now, sha256: hash };
+      }
       case "proposals.list":
         return proposalListRows();
       case "proposal.show": {

@@ -51,6 +51,7 @@ const LINK_CONFIRM_ARM_MS = 400;
  *   copyText: (text: string, btn?: HTMLElement | null) => void,
  *   showReceipt: (msg: string, isError?: boolean) => void,
  *   recordHistory: (entry: { kind: "gov" | "seat" | "snooze", line: string, seat: string, summary: string }) => void,
+ *   openRemoveSeatSheet?: (seat: string, line: string) => void,
  *   draw: () => void,
  *   linkConfirmArmMs?: number,
  * }} deps
@@ -1030,6 +1031,18 @@ export function createSeatDrawerController(deps) {
           void lifecycleSeatAction("seat.clear", seat, line ?? "", clrBtn);
         });
         actions.append(clrBtn);
+      }
+      if (deps.openRemoveSeatSheet !== undefined) {
+        const rmBtn = document.createElement("button");
+        rmBtn.type = "button";
+        rmBtn.id = "drawer-remove-seat-btn";
+        rmBtn.className = "btn-subtle sm";
+        rmBtn.title = "Remove seat declaration (seat.remove)";
+        rmBtn.append(iconEl(document, "close", { size: 11 }), t("span", "Remove"));
+        rmBtn.addEventListener("click", () => {
+          deps.openRemoveSeatSheet?.(seat, line ?? "");
+        });
+        actions.append(rmBtn);
       }
     }
 
