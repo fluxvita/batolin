@@ -115,11 +115,10 @@ describe("a marker given for an id", () => {
   // Fails if they are kept without end, or the latest go first.
   it("the last ones of a seat's", async (t) => {
     const r = await rig(t);
-    const id = await r.send("dev");
     const { markers } = r.w.local.messages as NonNullable<LocalProcess["messages"]>;
     const hex = (n: number) => n.toString(16).padStart(8, "0");
-    for (let i = 0; i <= MARKERS_KEPT; i++) markers.gave("default", "dev", [[hex(i), id]]);
+    for (let i = 0; i <= MARKERS_KEPT; i++) markers.gave("default", "dev", [[hex(i), `m${i}`]]);
     const of = (n: number) => markers.messageOf("default", "dev", hex(n));
-    assert.deepEqual([of(0), of(1), of(MARKERS_KEPT)], [null, id, id]);
+    assert.deepEqual([of(0), of(1), of(MARKERS_KEPT)], [null, "m1", `m${MARKERS_KEPT}`]);
   });
 });
