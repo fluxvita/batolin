@@ -28,6 +28,7 @@ import {
   currentConfirmKey,
   replaceConfirmKey,
 } from "./confirm-keys.ts";
+import { tellWaiting } from "./invites.ts";
 import { newSecretCode, secretHash } from "./secret-code.ts";
 
 /**
@@ -305,6 +306,7 @@ export async function pairCodeGrant(
         const told = { account: `lan:${account.name}`, device_name: name, check_code };
         addNotice(tx, admin, { event: "pair_code.used", ...told }, now);
       }
+      tellWaiting(tx, user, now);
     });
     return { ...given, body: { ...given.body, ...o.extras(device.jkt) } };
   } catch (err) {

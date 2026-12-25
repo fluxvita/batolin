@@ -60,6 +60,16 @@ import { HANDOVER_OPS, Handover } from "./handover.ts";
 import { ownStart } from "./holder.ts";
 import { type Listen, readHub, writeHubFile } from "./hub-data.ts";
 import { hubSchema } from "./hub-schema.ts";
+import {
+  checkAccept,
+  checkInvite,
+  checkRevoke,
+  Invites,
+  invite,
+  stillOpen,
+  sweepInvites,
+  tellInviter,
+} from "./invites.ts";
 import { Joining } from "./joining.ts";
 import { expOf, readKeptMoved } from "./kept-moved.ts";
 import { LineContentsOps } from "./line-contents.ts";
@@ -331,6 +341,15 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
         checkUserReset: (by, params) => checkUserReset(db, by, params),
         resetUser: (params, at, by) =>
           resetUser(db, params, hub.file.certificate.fingerprint, at, by),
+        // 5.11 "邀请", invites.ts.
+        invites: {
+          check: (by, params, at) => checkInvite(db, by, params, at),
+          invite: (ops, user, params, id, at) => invite(db, ops, user, params, id, at),
+          checkRevoke: (params, at) => checkRevoke(db, params, at),
+          stillOpen: (id, at) => stillOpen(db, id, at),
+          checkAccept: (by, params, at) => checkAccept(db, by, params, at),
+          accepted: (id, at) => tellInviter(db, id, "invite.accepted", at),
+        },
       },
       log,
       ...now,
@@ -443,6 +462,7 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
         confirming,
         joining,
         new LinesAvailable(db),
+        new Invites(db, options.now ?? Date.now),
         new Users(db, hub.file.certificate.fingerprint, options.now ?? Date.now),
         new ResetCodes({
           db,
@@ -760,6 +780,7 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
             ? []
             : ([
                 ["proposals", () => proposals.sweep()],
+                ["invites", () => sweepInvites(db, options.now?.() ?? Date.now())],
                 ["notices", () => notices.purge()],
                 ["relay", () => relay.sweep()],
               ] as [string, () => void][])),
