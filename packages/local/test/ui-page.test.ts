@@ -6355,6 +6355,8 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         prompt: "Check builds",
       });
       assert.equal(defaultCmd.command.includes("--run always"), false);
+      assert.equal(/[<>]/.test(defaultCmd.command), false);
+      assert.equal(defaultCmd.placeholderNote, null);
       assert.ok(defaultCmd.command.includes("--cwd '/srv/my app'"));
       assert.ok(defaultCmd.command.includes("--prompt 'Check builds'"));
       assert.equal(defaultCmd.promptNote, null);
@@ -6373,13 +6375,36 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           profile: "",
           prompt: "Line 1\nLine 2",
         },
-        { runAlways: true, customArgv: true },
+        { runAlways: true, skipPrompts: true, customArgv: true },
       );
+      assert.equal(/[<>]/.test(optedCmd.command), false);
       assert.ok(optedCmd.command.includes("batolin seat add ops:qa"));
       assert.ok(optedCmd.command.includes("--run always"));
+      assert.ok(optedCmd.command.includes("--permission-mode MODE"));
       assert.ok(optedCmd.command.includes("--prompt -"));
-      assert.ok(optedCmd.command.endsWith("-- <command>"));
+      assert.ok(optedCmd.command.endsWith("-- COMMAND"));
+      assert.equal(optedCmd.placeholderNote, "Replace MODE and COMMAND before you run it.");
       assert.ok(optedCmd.promptNote !== null);
+
+      const emptyDraftCmd = buildTerminalAddCommand(
+        {
+          line: "default",
+          name: "",
+          host: "",
+          cwd: "",
+          run: "on_message",
+          account: "",
+          permission_mode: "",
+          provider: "",
+          model: "",
+          profile: "",
+          prompt: "",
+        },
+        {},
+      );
+      assert.equal(/[<>]/.test(emptyDraftCmd.command), false);
+      assert.ok(emptyDraftCmd.command.includes("batolin seat add NAME --host HOST"));
+      assert.equal(emptyDraftCmd.placeholderNote, "Replace NAME and HOST before you run it.");
 
       assert.equal(
         mapSeatAddErrorField({ code: "bad_request", message: "cwd must be a directory" }).field,
@@ -7036,7 +7061,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           .join(" ");
         assert.ok(
           rmText.includes(
-            "it is the seat every other writes to on line default (star, in its rules)",
+            "It is the seat every other writes to on line default (star, in its rules).",
           ),
           `expected star hub notice in ${rmText}`,
         );

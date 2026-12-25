@@ -118,23 +118,31 @@ export function buildSeatAddParams(draft, hostChoice = null) {
 
 /**
  * Builds the copyable `batolin seat add ...` terminal command containing ONLY the options the
- * user opted into. Includes the typed initial prompt when present (`--prompt -` for multiline).
+ * user opted into. Uses uppercase placeholders with no angle brackets (safe to paste into a shell)
+ * and includes the typed initial prompt when present (`--prompt -` for multiline).
  * @param {SeatFormDraft} draft
  * @param {{ runAlways?: boolean, skipPrompts?: boolean, customArgv?: boolean, replace?: boolean }} [opts]
- * @returns {{ command: string, promptNote: string | null }}
+ * @returns {{ command: string, promptNote: string | null, placeholderNote: string | null }}
  */
 export function buildTerminalAddCommand(draft, opts = {}) {
   const line = draft.line.trim() || "default";
-  const name = draft.name.trim() || "<name>";
+  /** @type {string[]} */
+  const placeholders = [];
+  const name = draft.name.trim() || "NAME";
+  if (draft.name.trim() === "") placeholders.push("NAME");
   const target = line === "default" ? name : `${line}:${name}`;
   const parts = ["batolin seat add", quoteShellWord(target)];
-  parts.push("--host", quoteShellWord(draft.host.trim() || "<host>"));
+  const host = draft.host.trim() || "HOST";
+  if (draft.host.trim() === "") placeholders.push("HOST");
+  parts.push("--host", quoteShellWord(host));
   if (draft.cwd.trim() !== "") parts.push("--cwd", quoteShellWord(draft.cwd.trim()));
   if (opts.runAlways) parts.push("--run always");
   else if (draft.run === "manual") parts.push("--run manual");
   if (draft.account.trim() !== "") parts.push("--account", quoteShellWord(draft.account.trim()));
-  if (opts.skipPrompts) parts.push("--permission-mode <mode>");
-  else if (draft.permission_mode.trim() !== "") {
+  if (opts.skipPrompts) {
+    parts.push("--permission-mode MODE");
+    placeholders.push("MODE");
+  } else if (draft.permission_mode.trim() !== "") {
     parts.push("--permission-mode", quoteShellWord(draft.permission_mode.trim()));
   }
   if (draft.host === "dsh") {
@@ -154,8 +162,19 @@ export function buildTerminalAddCommand(draft, opts = {}) {
       parts.push("--prompt", quoteShellWord(draft.prompt));
     }
   }
-  if (opts.customArgv) parts.push("-- <command>");
-  return { command: parts.join(" "), promptNote };
+  if (opts.customArgv) {
+    parts.push("-- COMMAND");
+    placeholders.push("COMMAND");
+  }
+  const placeholderNote =
+    placeholders.length === 0
+      ? null
+      : placeholders.length === 1
+        ? `Replace ${placeholders[0]} before you run it.`
+        : placeholders.length === 2
+          ? `Replace ${placeholders[0]} and ${placeholders[1]} before you run it.`
+          : `Replace ${placeholders.slice(0, -1).join(", ")}, and ${placeholders[placeholders.length - 1]} before you run it.`;
+  return { command: parts.join(" "), promptNote, placeholderNote };
 }
 
 /**
@@ -200,7 +219,7 @@ export function describeSeatRemovalImpact(line, name, now) {
     const dt = new Date(now.drops_at);
     const pad = (/** @type {number} */ n) => String(n).padStart(2, "0");
     const when = Number.isFinite(dt.getTime())
-      ? ` (would otherwise drop at ${pad(dt.getHours())}:${pad(dt.getMinutes())})`
+      ? ` (otherwise at ${pad(dt.getHours())}:${pad(dt.getMinutes())})`
       : "";
     items.push({
       text: `Already taken out of config.json by hand. Nothing is written to config.json; its name and undelivered messages are removed now${when}.`,
@@ -778,6 +797,9 @@ export function createSeatFormController(deps) {
       className: "sf-term-cmd mono",
     });
     termCmd.id = "sf-term-cmd";
+    const termPlaceholderNote = t("p", initialCmd.placeholderNote ?? "", { className: "sf-hint" });
+    termPlaceholderNote.id = "sf-term-placeholder-note";
+    termPlaceholderNote.hidden = initialCmd.placeholderNote === null;
     const termPromptNote = t("p", initialCmd.promptNote ?? "", { className: "sf-hint" });
     termPromptNote.id = "sf-term-prompt-note";
     termPromptNote.hidden = initialCmd.promptNote === null;
@@ -788,13 +810,15 @@ export function createSeatFormController(deps) {
     copyCmdBtn.addEventListener("click", () => {
       deps.copyText(termCmd.textContent ?? "", copyCmdBtn);
     });
-    termBox.append(optGrid, termCmd, termPromptNote, copyCmdBtn);
+    termBox.append(optGrid, termCmd, termPlaceholderNote, termPromptNote, copyCmdBtn);
     form.append(termBox);
 
     function updateTermCmd() {
       hasSavedDraft = true;
       const next = buildTerminalAddCommand(draft, termOpts);
       termCmd.textContent = next.command;
+      termPlaceholderNote.textContent = next.placeholderNote ?? "";
+      termPlaceholderNote.hidden = next.placeholderNote === null;
       termPromptNote.textContent = next.promptNote ?? "";
       termPromptNote.hidden = next.promptNote === null;
     }
@@ -1099,7 +1123,7 @@ export function createSeatFormController(deps) {
     if (isStarHub) {
       const starLi = h("li", "confirm-impact-item");
       starLi.append(
-        t("span", `it is the seat every other writes to on line ${line} (star, in its rules)`),
+        t("span", `It is the seat every other writes to on line ${line} (star, in its rules).`),
       );
       list.append(starLi);
     }
