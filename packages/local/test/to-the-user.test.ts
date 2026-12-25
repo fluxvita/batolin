@@ -116,8 +116,17 @@ describe("how often (4.10)", () => {
     for (let i = 0; i < SEAT_HOUR_MAX; i++) ok(await r.say(r.dev));
     const no = await r.say(r.dev);
     assert.equal(code(no), "limit_reached");
-    const next = Date.parse(/The next can go at (\S+):/.exec(message(no))?.[1] ?? "");
-    assert.ok(next >= from + 3600_000 && next <= Date.now() + 3600_000, message(no));
+    // As a clock here shows it: an hour after the first.
+    const says = /The next can go at (\d\d:\d\d)( tomorrow)?: put/.exec(message(no));
+    const hours = [from, Date.now()].map((ms) => new Date(ms + 3600_000));
+    assert.ok(
+      hours.some((d) => d.toTimeString().startsWith(says?.[1] ?? "none")),
+      message(no),
+    );
+    assert.equal(
+      says?.[2] !== undefined,
+      hours.every((d) => d.toDateString() !== new Date().toDateString()),
+    );
     assert.deepEqual(await r.forYou(), { unread: SEAT_HOUR_MAX, questions: 0 });
     const [last] = r.w.store.queryEvents({ line: "default", limit: 1 });
     assert.deepEqual([last?.event.type, last?.event.subject], ["rejected", "person.local"]);
@@ -134,7 +143,10 @@ describe("how often (4.10)", () => {
     }
     const no = await r.say(r.dev);
     assert.equal(code(no), "limit_reached");
-    assert.match(message(no), /all of them together/);
+    assert.match(
+      message(no),
+      /not sent: the seats on this computer write to their user 60 times an hour at most, all together\. The next/,
+    );
   });
 
   // Fails if a seat cannot answer its user for having written much; answers more than once for one
@@ -206,16 +218,19 @@ describe("the command line", () => {
     ok(await r.say(r.dev, { mark: "question", body: "drop the table?" }));
     ok(await r.say(r.dev));
     const mine = await r.cli(["status"]);
-    const first =
-      "from your sessions: 2 messages to you not read, 1 question waits for your answer: batolin ui";
+    const first = "2 messages from your sessions not read, 1 waits for your answer: batolin ui";
     assert.equal(
-      mine.out.split("\n").find((l) => l.startsWith("from")),
+      mine.out.split("\n").find((l) => l.includes("from your sessions")),
       first,
     );
     assert.ok(mine.out.indexOf(first) < mine.out.indexOf("SEAT"));
     assert.ok(!mine.out.includes("drop the table"));
     const { credential } = r.w.store.identities.issueCredential("seat", "default", "dev");
     assert.ok(!(await r.cli(["status"], { credential })).out.includes("from your sessions"));
+    const line = (unread: number, questions: number) => forYouLine({ unread, questions });
+    assert.equal(line(1, 0), "1 message from your sessions not read: batolin ui");
+    assert.equal(line(0, 2), "2 messages from your sessions wait for your answer: batolin ui");
+    assert.equal(line(0, 1), "1 message from your sessions waits for your answer: batolin ui");
     for (const none of [undefined, null, {}, { unread: 0, questions: 0 }, { unread: "9" }]) {
       assert.equal(forYouLine(none), null);
     }

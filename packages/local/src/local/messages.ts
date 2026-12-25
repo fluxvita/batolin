@@ -197,6 +197,13 @@ export interface RelayPort {
   takesPeople(): boolean;
 }
 
+/** `at` as a clock on this computer shows it, at most a day on from `now`. */
+function clockTime(at: number, now: number): string {
+  const d = new Date(at);
+  const time = d.toTimeString().slice(0, 5);
+  return d.toDateString() === new Date(now).toDateString() ? time : `${time} tomorrow`;
+}
+
 /** Rolls back a message to the seat's user that is over the limit (4.10). */
 class OverUserLimit extends Error {}
 
@@ -760,11 +767,11 @@ export class Messages {
   /** A seat's message to its user not taken (4.10): on record, and said with when there is room. */
   private overUserLimit(message: StoredMessage, over: OverLimit): ProtocolError {
     const { line, subject, from } = message;
-    const next = new Date(over.next).toISOString();
+    const next = clockTime(over.next, this.now());
     const reason =
       over.whose === "seat"
         ? `a seat writes to its user ${SEAT_HOUR_MAX} times an hour at most, not counting its first answer to each message of theirs`
-        : `the seats of this computer write to their user ${ALL_HOUR_MAX} times an hour at most, all of them together`;
+        : `the seats on this computer write to their user ${ALL_HOUR_MAX} times an hour at most, all together`;
     const ts = new Date(this.now()).toISOString();
     this.record({ ts, type: "rejected", line, subject, from, reason });
     return new ProtocolError(
