@@ -15,6 +15,7 @@ import {
 } from "./capabilities.js";
 import { renderMessageExtras } from "./drawer-compose.js";
 import { hostIconName, iconEl } from "./icons.js";
+import { classifyLineRole } from "./line-describe.js";
 import { doctorGroups, lineChange, logRow, queueStale, rulesView } from "./model.js";
 import { triggerShake } from "./motion.js";
 import { textElement, visible } from "./text.js";
@@ -988,8 +989,15 @@ export function createOpsViewController(deps) {
     const r = await deps.ask("rules.show", { line }, line);
     if (loadSeq !== myLoad || page.line !== line) return;
     if (!r.ok) {
+      if (page.lineRoles instanceof Map) {
+        page.lineRoles.set(line, "unknown");
+        deps.draw();
+      }
       if (!isEditorMountedFor(line)) deps.showError(target, r);
       return;
+    }
+    if (page.lineRoles instanceof Map) {
+      page.lineRoles.set(line, classifyLineRole(r.result));
     }
     const shown = /** @type {{ rules: Record<string, unknown> | null }} */ (r.result);
     page.rules = shown.rules;

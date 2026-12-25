@@ -14335,3 +14335,42 @@ body.is-panning.is-panning .t-ctx-health-dot,
 body.is-panning.is-panning .c-sat-pulse {
   animation-play-state: paused;
 }
+
+/* 0058 Line name & description bar and dialog (#736) */
+.line-about-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.line-about-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.line-about-texts {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.line-about-text,
+.line-about-pending {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.line-about-prefix {
+  font-size: 11px;
+  color: var(--ink-3);
+}
+.line-about-pending {
+  color: var(--gold-ink);
+  font-weight: 500;
+}
+.ld-visibility-box {
+  line-height: 1.45;
+}
