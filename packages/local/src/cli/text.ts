@@ -3,6 +3,7 @@
 // simply not printed; the CLI filters nothing itself.
 
 import type { Client, LineChoice } from "../client.ts";
+import { SANDBOX_COVERS } from "../local/sandbox-cover.ts";
 import { seen } from "../seen.ts";
 import { UsageError } from "./command.ts";
 import { visible } from "./picker.ts";
@@ -170,4 +171,36 @@ export function waitingForSession(launcher: unknown, seat: string, line: string)
     `close it there and the seat goes on in it; or give that session the seat with batolin seat rebind; ` +
     `or give its conversation up and start a new one with batolin seat start ${at} --new-session`
   );
+}
+
+/**
+ * A seat whose last launch failed (4.14 launcher `start_failed`; `backoff` and `too_many_restarts`
+ * with that failure): when, why, whether it is tried again, and what a person can do; null for any
+ * other account. A session is not given the adapter's words, only the class.
+ */
+export function startFailure(launcher: unknown, seat: string, line: string): string | null {
+  if (typeof launcher !== "object" || launcher === null) return null;
+  const l = launcher as Record<string, unknown>;
+  if (typeof l["at"] !== "string") return null;
+  const said = (v: unknown) => (typeof v === "string" && v !== "" ? visible(v) : null);
+  // Judged anew at every plan (4.8): it starts by itself once its declaration is mended.
+  if (l["reason"] === SANDBOX_COVERS)
+    return `is not started: ${said(l["message"]) ?? SANDBOX_COVERS}`;
+  const why = [said(l["reason"]) ?? "no code", said(l["message"])].filter((x) => x !== null);
+  const failed = `could not be started at ${visible(l["at"])} (${why.join(": ")})`;
+  const clear = `batolin seat clear ${seat} --line ${line}`;
+  // Said as `failed` too: that is the state it is in.
+  const dealtWith = `is failed: it is not tried again; once the cause is dealt with, run ${clear}`;
+  switch (l["code"]) {
+    case "backoff":
+      return `${failed}; it is tried again at ${visible(String(l["until"]))}, or now with ${clear}`;
+    case "too_many_restarts":
+      return `${failed} after ${String(l["restarts"])} restarts within ${Number(l["window_ms"]) / 60_000} minutes, and ${dealtWith}`;
+    case "start_failed":
+      return l["retry"] === "on_message"
+        ? `${failed}; it is tried again when a message can wake it, or now with ${clear}`
+        : `${failed} and ${dealtWith}`;
+    default:
+      return null;
+  }
 }
