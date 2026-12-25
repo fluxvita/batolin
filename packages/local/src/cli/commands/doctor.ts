@@ -45,6 +45,7 @@ import { builtinSeatFacts } from "../../local/seat-session.ts";
 import type { RunEvent } from "../../local/store/store.ts";
 import type { WildcardStatus } from "../../local/wildcard.ts";
 import { NO_BATOLIN, type SandboxFacts, writingSandbox } from "../../local/writable.ts";
+import { quoted } from "../../names.ts";
 import { comeBack, dayOf, dayText, nearStep } from "../../near-limit.ts";
 import {
   type Config,
@@ -1213,7 +1214,7 @@ export async function doctorReport(
     }
   ).declared_elsewhere;
   for (const { line, seat, device_name } of elsewhere ?? []) {
-    const holder = device_name == null ? "another device" : `your device ${shown(device_name)}`;
+    const holder = device_name == null ? "another device" : `your device ${quoted(device_name)}`;
     checks.push({
       level: "warning",
       code: "not_registered",

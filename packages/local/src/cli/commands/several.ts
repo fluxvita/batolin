@@ -14,6 +14,7 @@ import { readOwnFile, replaceOwnFile } from "../../files.ts";
 import { hubDir, hubStatus, runningHub } from "../../hub/lan/control.ts";
 import { readHub } from "../../hub/lan/hub-data.ts";
 import { linesTaken } from "../../local/hub-standing.ts";
+import { inCurly } from "../../names.ts";
 import { terminalOf } from "../asking.ts";
 import { cloudLines } from "../cloud-lines.ts";
 import { type Command, type CommandContext, EXIT, type OptionValues } from "../command.ts";
@@ -566,7 +567,7 @@ class Step {
       }
       for (const x of came.fresh) {
         told.add(key(x));
-        steps.say(`“${visible(x.name)}” takes part in ${x.line} now`);
+        steps.say(`${inCurly(x.name)} takes part in ${x.line} now`);
       }
       if (came.fresh.length > 0) {
         steps.say("Press Enter if no other computer is to join.");
