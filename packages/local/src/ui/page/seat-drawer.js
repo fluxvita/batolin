@@ -1032,7 +1032,14 @@ export function createSeatDrawerController(deps) {
         });
         actions.append(clrBtn);
       }
-      if (deps.openRemoveSeatSheet !== undefined) {
+      const launcherCode = /** @type {{ code?: unknown } | null | undefined} */ (o?.["launcher"])
+        ?.code;
+      const isRemoteSeat =
+        typeof o?.["device_name"] === "string" &&
+        o["device_name"] !== "" &&
+        o["device_name"] !== page.localDevice;
+      const isClearlyUndeclared = launcherCode === "not_declared" || launcherCode === "not_ours";
+      if (deps.openRemoveSeatSheet !== undefined && !isRemoteSeat && !isClearlyUndeclared) {
         const rmBtn = document.createElement("button");
         rmBtn.type = "button";
         rmBtn.id = "drawer-remove-seat-btn";

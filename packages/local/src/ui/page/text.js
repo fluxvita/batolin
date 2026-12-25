@@ -39,21 +39,23 @@ export function visible(s, options = {}) {
   return out;
 }
 
-/**
- * Unseen characters replaced with "?" in quoted external names (matches `src/names.ts`, without
- * the regex `v` flag so older browsers can still parse this module; aligned with #698).
- */
+// A name somebody else chose, as src/names.ts has it: the page's own copy, for it cannot load that
+// one. Written without the `v` flag, which would keep an older browser from loading the page at all;
+// a test holds the two against each other, character by character.
+
+/** What is not seen, but for the joiners and selectors that emoji and Persian are written with. */
 const UNSEEN =
   /(?!\u200c|\u200d|\ufe0e|\ufe0f)[\p{Cc}\p{Zl}\p{Zp}\ufff9-\ufffb\p{Default_Ignorable_Code_Point}]/gu;
+/** What could pass for the closing mark, and the backslash; two single marks together, too. */
 const MARKS = /[\p{Quotation_Mark}\u2033\u2036\u02ba\u02dd\u02ee\u05f4\u3003\\]/gu;
 const SINGLE = /['\u2018\u2019\u201a\u201b\u2039\u203a\uff07]/;
 const PAIR = /(?<=['\u2018\u2019\u201a\u201b\uff07])['\u2018\u2019\u201a\u201b\uff07]/gu;
+/** A blank after another one. */
 const BLANKS = /(?<=[\p{Zs}\u2800])[\p{Zs}\u2800]/gu;
 
 /**
- * Quotes a name chosen outside batolin (device, session, account, seat) identically to `src/names.ts`.
+ * A name somebody else chose, in quotes: where it ends is seen, whatever is in it.
  * @param {unknown} name
- * @returns {string}
  */
 export function quoted(name) {
   const inside = String(name)

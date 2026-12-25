@@ -300,6 +300,7 @@ export function createSeatFormController(deps) {
   /** @type {HTMLElement | null} */
   let lastFocus = null;
   let open = false;
+  let openSeq = 0;
   let busy = false;
   let writing = false;
   let hasSavedDraft = false;
@@ -337,8 +338,10 @@ export function createSeatFormController(deps) {
     const sheet = sheetEl();
     const backdrop = backdropEl();
     const wasOpen = open;
+    openSeq += 1;
     open = false;
     busy = false;
+    if (opts.force === true) writing = false;
     if (opts.clearDraft === true) {
       hasSavedDraft = false;
       fieldErrors = {};
@@ -410,8 +413,12 @@ export function createSeatFormController(deps) {
     }
   }
 
+  /** @type {Set<string>} */
+  let renderedFields = new Set();
+
   /** @param {string} field @param {HTMLElement} control @param {string} labelText @param {HTMLElement} [extra] */
   function makeField(field, labelText, control, extra) {
+    renderedFields.add(field);
     const wrap = h("div", "sf-field");
     wrap.setAttribute("data-field", field);
     const lbl = t("label", labelText, { className: "sf-label" });
@@ -427,7 +434,8 @@ export function createSeatFormController(deps) {
     return wrap;
   }
 
-  function renderUnavailable(msg) {
+  /** @param {string} eyebrow @param {string} title @param {string} msg */
+  function renderSheetMessage(eyebrow, title, msg) {
     const sheet = sheetEl();
     if (sheet === null) return;
     const foot = h("div", "prop-foot");
@@ -437,16 +445,17 @@ export function createSeatFormController(deps) {
     closeBtn.textContent = "Close";
     closeBtn.addEventListener("click", () => closeSeatFormSheet());
     foot.append(closeBtn);
-    sheet.replaceChildren(
-      buildHeader("NEW SEAT", "New seat"),
-      t("p", msg, { className: "sf-note" }),
-      foot,
-    );
+    sheet.replaceChildren(buildHeader(eyebrow, title), t("p", msg, { className: "sf-note" }), foot);
+  }
+
+  function renderUnavailable(msg) {
+    renderSheetMessage("NEW SEAT", "New seat", msg);
   }
 
   function renderForm() {
     const sheet = sheetEl();
     if (sheet === null || choices === null) return;
+    renderedFields = new Set();
     const hc = selectedHostChoice();
     if (hc === null) {
       renderUnavailable(
@@ -729,9 +738,11 @@ export function createSeatFormController(deps) {
     });
     form.append(makeField("prompt", "Initial prompt (optional)", promptInp));
 
-    if (fieldErrors["form"]) {
-      const formErr = t("p", fieldErrors["form"], { className: "sf-field-err" });
-      formErr.setAttribute("data-field-err", "form");
+    // Surface every error whose target field is unknown or not rendered for the active host.
+    for (const [k, msg] of Object.entries(fieldErrors)) {
+      if (!msg || renderedFields.has(k)) continue;
+      const formErr = t("p", msg, { className: "sf-field-err" });
+      formErr.setAttribute("data-field-err", k);
       form.append(formErr);
     }
 
@@ -814,6 +825,7 @@ export function createSeatFormController(deps) {
 
   async function runAddCheck() {
     if (busy) return;
+    const mySeq = openSeq;
     const hc = selectedHostChoice();
     const params = buildSeatAddParams(draft, hc);
     busy = true;
@@ -821,6 +833,9 @@ export function createSeatFormController(deps) {
     renderForm();
     try {
       const r = await deps.ask("seat.add", { ...params, check: true }, String(params["line"]));
+      if (!open || mySeq !== openSeq) return;
+      // Clear busy before rendering so error/refusal states immediately re-enable the button.
+      busy = false;
       if (!r.ok) {
         if (r.error.code === "not_listed") {
           renderUnavailable("Declaring seats from the page is not available on this UI process.");
@@ -839,8 +854,15 @@ export function createSeatFormController(deps) {
         return;
       }
       renderAddConfirm(params, res.declaration, sha256, hc, false);
-    } finally {
+    } catch (err) {
+      if (!open || mySeq !== openSeq) return;
       busy = false;
+      fieldErrors = {
+        form: err instanceof Error ? err.message : "Could not check seat declaration.",
+      };
+      renderForm();
+    } finally {
+      if (mySeq === openSeq) busy = false;
     }
   }
 
@@ -914,6 +936,7 @@ export function createSeatFormController(deps) {
     confirmBtn.textContent = "Declare seat";
     confirmBtn.addEventListener("click", async () => {
       if (busy || writing) return;
+      const mySeq = openSeq;
       busy = true;
       writing = true;
       backBtn.disabled = true;
@@ -921,6 +944,7 @@ export function createSeatFormController(deps) {
       confirmBtn.textContent = "Writing…";
       try {
         const wr = await deps.ask("seat.add", { ...params, sha256 }, String(params["line"]));
+        if (!open || mySeq !== openSeq) return;
         if (!wr.ok) {
           if (wr.error.code === "file_changed") {
             const re = await deps.ask(
@@ -928,16 +952,21 @@ export function createSeatFormController(deps) {
               { ...params, check: true },
               String(params["line"]),
             );
+            if (!open || mySeq !== openSeq) return;
             if (re.ok) {
               const rr = /** @type {{ declaration?: unknown, sha256?: unknown }} */ (
                 re.result ?? {}
               );
               if (typeof rr.sha256 === "string" && rr.declaration !== undefined) {
+                writing = false;
+                busy = false;
                 renderAddConfirm(params, rr.declaration, rr.sha256, hc, true);
                 return;
               }
             }
           }
+          writing = false;
+          busy = false;
           const mapped = mapSeatAddErrorField(wr.error);
           fieldErrors = { [mapped.field]: mapped.message };
           renderForm();
@@ -948,6 +977,8 @@ export function createSeatFormController(deps) {
         const seatRun = params["run"] === "manual" ? "manual" : "on_message";
         const nextHint =
           seatRun === "manual" ? "Press Start to run it." : "It starts when a message arrives.";
+        writing = false;
+        busy = false;
         closeSeatFormSheet(true, { clearDraft: true, force: true });
         deps.showReceipt(`Added ${seatLine}:${seatName}. ${nextHint}`);
         if (deps.onSeatCreated !== undefined) {
@@ -955,10 +986,20 @@ export function createSeatFormController(deps) {
         } else {
           await deps.onLinesChanged();
         }
-      } finally {
+      } catch (err) {
+        if (!open || mySeq !== openSeq) return;
         writing = false;
         busy = false;
-        backBtn.disabled = false;
+        fieldErrors = {
+          form: err instanceof Error ? err.message : "Could not write seat declaration.",
+        };
+        renderForm();
+      } finally {
+        if (mySeq === openSeq) {
+          writing = false;
+          busy = false;
+          backBtn.disabled = false;
+        }
       }
     });
     foot.append(backBtn, confirmBtn);
@@ -970,8 +1011,11 @@ export function createSeatFormController(deps) {
     const sheet = sheetEl();
     const backdrop = backdropEl();
     if (sheet === null || backdrop === null) return;
+    const mySeq = ++openSeq;
     lastFocus = deps.captureFocusTarget();
     open = true;
+    busy = false;
+    writing = false;
     fieldErrors = {};
     if (!hasSavedDraft) {
       draft = emptyDraft(opts.line || page.line || "default");
@@ -983,7 +1027,7 @@ export function createSeatFormController(deps) {
     );
     showOverlaySurface(sheet, backdrop);
     const r = await deps.ask("seat.choices", {});
-    if (!open) return;
+    if (!open || mySeq !== openSeq) return;
     if (!r.ok) {
       if (r.error.code === "not_listed") {
         renderUnavailable(
@@ -1017,8 +1061,9 @@ export function createSeatFormController(deps) {
    * @param {string} name
    * @param {SeatNowLike & { sha256: string }} now
    * @param {boolean} reloadedAfterChange
+   * @param {boolean} [isStarHub]
    */
-  function renderRemoveConfirm(line, name, now, reloadedAfterChange) {
+  function renderRemoveConfirm(line, name, now, reloadedAfterChange, isStarHub = false) {
     const sheet = sheetEl();
     if (sheet === null) return;
     const body = h("div", "sf-confirm");
@@ -1051,6 +1096,13 @@ export function createSeatFormController(deps) {
       }
       list.append(li);
     }
+    if (isStarHub) {
+      const starLi = h("li", "confirm-impact-item");
+      starLi.append(
+        t("span", `it is the seat every other writes to on line ${line} (star, in its rules)`),
+      );
+      list.append(starLi);
+    }
     body.append(list);
 
     const foot = h("div", "prop-foot");
@@ -1066,6 +1118,7 @@ export function createSeatFormController(deps) {
     rmBtn.textContent = "Remove declaration";
     rmBtn.addEventListener("click", async () => {
       if (busy || writing) return;
+      const mySeq = openSeq;
       busy = true;
       writing = true;
       cancelBtn.disabled = true;
@@ -1073,29 +1126,48 @@ export function createSeatFormController(deps) {
       rmBtn.textContent = "Removing…";
       try {
         const wr = await deps.ask("seat.remove", { line, name, sha256: now.sha256 }, line);
+        if (!open || mySeq !== openSeq) return;
         if (!wr.ok) {
           if (wr.error.code === "file_changed") {
             const re = await deps.ask("seat.remove", { line, name, check: true }, line);
+            if (!open || mySeq !== openSeq) return;
             if (re.ok) {
               const rr = /** @type {SeatNowLike & { sha256?: string }} */ (re.result ?? {});
               if (typeof rr.sha256 === "string") {
-                renderRemoveConfirm(line, name, { ...rr, sha256: rr.sha256 }, true);
+                writing = false;
+                busy = false;
+                renderRemoveConfirm(line, name, { ...rr, sha256: rr.sha256 }, true, isStarHub);
                 return;
               }
             }
           }
+          writing = false;
+          busy = false;
           deps.showReceipt(`Remove failed (${wr.error.message || wr.error.code})`, true);
           closeSeatFormSheet(true, { force: true });
           return;
         }
+        writing = false;
+        busy = false;
         closeSeatFormSheet(true, { force: true });
         deps.onSeatRemoved(line, name);
         deps.showReceipt(`Removed declaration ${line}:${name}`);
         await deps.onLinesChanged();
-      } finally {
+      } catch (err) {
+        if (!open || mySeq !== openSeq) return;
         writing = false;
         busy = false;
-        cancelBtn.disabled = false;
+        renderSheetMessage(
+          "REMOVE SEAT",
+          "Cannot remove seat",
+          err instanceof Error ? err.message : "Could not remove seat declaration.",
+        );
+      } finally {
+        if (mySeq === openSeq) {
+          writing = false;
+          busy = false;
+          cancelBtn.disabled = false;
+        }
       }
     });
     foot.append(cancelBtn, rmBtn);
@@ -1115,35 +1187,48 @@ export function createSeatFormController(deps) {
     const sheet = sheetEl();
     const backdrop = backdropEl();
     if (sheet === null || backdrop === null) return;
+    const mySeq = ++openSeq;
     lastFocus = deps.captureFocusTarget();
     open = true;
+    busy = false;
+    writing = false;
     sheet.replaceChildren(
       buildHeader("REMOVE SEAT", "Remove declared seat?"),
       t("p", "Checking what will change…", { className: "sf-note" }),
     );
     showOverlaySurface(sheet, backdrop);
-    const r = await deps.ask(
-      "seat.remove",
-      { line: targetLine, name: seat, check: true },
-      targetLine,
-    );
-    if (!open) return;
+    const [r, rulesRes] = await Promise.all([
+      deps.ask("seat.remove", { line: targetLine, name: seat, check: true }, targetLine),
+      deps.ask("rules.show", { line: targetLine }, targetLine).catch(() => null),
+    ]);
+    if (!open || mySeq !== openSeq) return;
     if (!r.ok) {
-      closeSeatFormSheet();
       const msg =
         r.error.code === "not_listed"
           ? "Removing declarations from the page is not available on this UI process yet."
           : r.error.message || `Could not check removal (${r.error.code}).`;
-      deps.showReceipt(msg, true);
+      renderSheetMessage(
+        "REMOVE SEAT",
+        r.error.code === "not_found" ? "Nothing to remove" : "Cannot remove seat",
+        msg,
+      );
       return;
     }
     const res = /** @type {SeatNowLike & { sha256?: string }} */ (r.result ?? {});
     if (typeof res.sha256 !== "string" || res.sha256 === "") {
-      closeSeatFormSheet();
-      deps.showReceipt("Unrecognized seat.remove check response.", true);
+      renderSheetMessage(
+        "REMOVE SEAT",
+        "Cannot remove seat",
+        "Unrecognized seat.remove check response.",
+      );
       return;
     }
-    renderRemoveConfirm(targetLine, seat, { ...res, sha256: res.sha256 }, false);
+    const starHub = rulesRes?.ok
+      ? /** @type {{ rules?: { star?: { hub?: unknown } | null } | null } | null | undefined} */ (
+          rulesRes.result
+        )?.rules?.star?.hub
+      : null;
+    renderRemoveConfirm(targetLine, seat, { ...res, sha256: res.sha256 }, false, starHub === seat);
   }
 
   return {

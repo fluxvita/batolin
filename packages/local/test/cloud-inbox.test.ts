@@ -182,10 +182,11 @@ describe("msg.deliver", () => {
   // acknowledged; or the line not pulled first when its version is not the cached one.
   it("delivered, the cursor moved, acknowledged; another version pulled first", async (t) => {
     const r = await rig(t);
-    const m = envelope({ subject: "seat.dev", urgent: true });
+    const m = envelope({ subject: "seat.dev", urgent: true, mark: "question" });
     r.deliver(m, ["dev"], 1, { line_version: 2 });
     await until(() => r.acks().length === 1);
     assert.equal(r.w.store.getMessage(m.id)?.urgent, true, "as it was sent (4.6)");
+    assert.equal(r.w.store.getMessage(m.id)?.mark, "question");
     assert.deepEqual(r.queued("dev"), [m.id]);
     assert.deepEqual(r.w.store.cloudLines.cursor(ME), { id: "q1", seq: 1 });
     assert.deepEqual(r.acks(), [1]);

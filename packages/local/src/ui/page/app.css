@@ -6521,6 +6521,22 @@ body.has-depth-layer main {
   font: 500 11.5px / 1.55 var(--mono);
   color: var(--ink);
 }
+/* The page's own mark on an option: a tag, unlike anything a session can write. */
+.prop-rec {
+  margin-right: 6px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(245, 184, 46, 0.2);
+  color: var(--gold-ink);
+}
+/* Where a line goes on, it is further in than any line begins: it cannot pass for one of its own. */
+.prop-widens li,
+.prop-lines li {
+  padding-left: 8ch;
+  text-indent: -8ch;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .prop-lines {
   flex: none;
   padding: 11px 13px;
@@ -7042,8 +7058,10 @@ button.prio-tag:hover {
   max-height: min(86vh, 720px);
   overflow-y: auto;
   z-index: 83;
-  border-radius: var(--r-xl);
-  background: var(--bg-elevated);
+  border-radius: var(--r-lg);
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(28px) saturate(165%);
+  -webkit-backdrop-filter: blur(28px) saturate(165%);
   box-shadow: var(--el-3);
   border: 1px solid rgba(17, 19, 24, 0.08);
   padding: 20px 22px;
