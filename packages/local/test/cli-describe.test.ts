@@ -8,6 +8,7 @@ import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { EXIT } from "../src/cli/command.ts";
 import { wordsText } from "../src/cli/commands/line-describe.ts";
 import { abouts, showSeat } from "../src/cli/commands/status.ts";
+import { lineWords } from "../src/cli/line-words.ts";
 import { main } from "../src/cli/main.ts";
 import { assertNotRoot } from "./helpers.ts";
 import { world } from "./world.ts";
@@ -147,6 +148,51 @@ describe("batolin line describe and line show", () => {
       ...['name: "Tools"', "about: -", 'last changed: 2026-12-26T10:00:00Z on "box"'],
       "not on the hub yet: other computers do not see them",
     ]);
+  });
+});
+
+describe("what is said of the line where it is named", () => {
+  // Fails if status does not say it where it names the line, says it is anybody's but the owner's,
+  // adds a word when there is none, or asks for it when only the states are wanted.
+  it("status: the line, its owner's words", async (t) => {
+    const { env, asDev } = await seated(t);
+    assert.match((await cli(["status"], env)).stdout, /^line default\nSEAT/);
+    done(await cli(["line", "describe", "--name", "Tools", "-"], env, "The team's tools."));
+    for (const who of [env, asDev]) {
+      const { stdout } = await cli(["status"], who);
+      assert.match(
+        stdout,
+        /^line default, called "Tools" by its owner, who says of it: "The team's tools\."\nSEAT/,
+      );
+    }
+    assert.ok(Array.isArray(JSON.parse((await cli(["status", "--json"], env)).stdout)));
+  });
+
+  // Fails if a long one is not cut, or one with a quotation mark can end its quotes.
+  it("cut, and in quotes", () => {
+    assert.equal(lineWords({}), null);
+    assert.equal(lineWords({ title: 'a" b', about: null }), ', called "a\\" b" by its owner');
+    const all = "字".repeat(200);
+    assert.equal(lineWords({ title: null, about: all }), `, its owner says of it: "${all}"`);
+    assert.equal(
+      lineWords({ title: "T", about: `${all}字` }),
+      `, called "T" by its owner, who says of it: "${all}\u2026"`,
+    );
+  });
+
+  // Fails if a batolin that does not know of them keeps status from being shown.
+  it("an older batolin: status as before", async (t) => {
+    const { env } = await seated(t, {
+      requests: [
+        [
+          "line.describe",
+          () => {
+            throw new ProtocolError("unknown_op", "unknown op");
+          },
+        ],
+      ],
+    });
+    assert.match((await cli(["status"], env)).stdout, /^line default\nSEAT/);
   });
 });
 
