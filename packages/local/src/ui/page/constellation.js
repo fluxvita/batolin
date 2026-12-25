@@ -180,11 +180,24 @@ function sampleTetherPoint(sx, sy, tx, ty, kind, t) {
 }
 
 /**
+ * Ignores spurious `lostpointercapture` events fired by Blink while the primary mouse button is
+ * still held; window-level listeners remain attached to finish or cancel the drag cleanly.
+ * @param {PointerEvent} ev
+ * @param {number} activePid
+ */
+function isSpuriousLostCapture(ev, activePid) {
+  if (activePid === -1) return true;
+  if (typeof ev.pointerId === "number" && ev.pointerId !== activePid) return true;
+  return ev.pointerType === "mouse" && typeof ev.buttons === "number" && (ev.buttons & 1) !== 0;
+}
+
+/**
  * @typedef {{
  *   id: string,
  *   isGhost: boolean,
  *   x: number, y: number, vx: number, vy: number, r: number,
  *   pinned: boolean,
+ *   pinOrder: number,
  *   hueKey: string,
  *   loadRatio: number | null,
  *   hasFail: boolean,
@@ -244,6 +257,7 @@ function sampleTetherPoint(sx, sy, tx, ty, kind, t) {
  *   lastTs: number,
  *   nonDragElapsedSec: number,
  *   draggedIdx: number,
+ *   nextPinOrder: number,
  *   draggedResId: string | null,
  *   hoveredIdx: number,
  *   pinnedFocus: string | null,
@@ -394,6 +408,7 @@ export function renderConstellationCosmos(ctx) {
     lastTs: 0,
     nonDragElapsedSec: 0,
     draggedIdx: -1,
+    nextPinOrder: prevRuntime?.nextPinOrder ?? 0,
     draggedResId: null,
     hoveredIdx: -1,
     pinnedFocus: prevRuntime?.pinnedFocus ?? null,
@@ -1118,7 +1133,9 @@ export function renderConstellationCosmos(ctx) {
     rg.addEventListener("pointermove", onResMove);
     rg.addEventListener("pointerup", onResUp);
     rg.addEventListener("pointercancel", onResCancel);
-    rg.addEventListener("lostpointercapture", onResCancel);
+    rg.addEventListener("lostpointercapture", (e) => {
+      if (!isSpuriousLostCapture(e, resPid)) onResCancel();
+    });
     rg.addEventListener("click", (e) => e.stopPropagation());
   }
   svg.append(resLayer);
@@ -1339,6 +1356,7 @@ export function renderConstellationCosmos(ctx) {
       vy: prevNd !== undefined ? prevNd.vy : 0,
       r: isl.r,
       pinned: restoredPinned,
+      pinOrder: prevNd !== undefined ? prevNd.pinOrder : 0,
       hueKey,
       loadRatio,
       hasFail,
@@ -1389,8 +1407,12 @@ export function renderConstellationCosmos(ctx) {
       if (!dragged && Math.hypot(e.clientX - dragStartClientX, e.clientY - dragStartClientY) < 5) {
         return;
       }
-      dragged = true;
-      nd.pinned = true;
+      if (!dragged) {
+        dragged = true;
+        runtime.nextPinOrder += 1;
+        nd.pinned = true;
+        nd.pinOrder = runtime.nextPinOrder;
+      }
       hideTip();
       const pt = toSvgCoords(e);
       const spanX = Math.max(1, runtime.bounds.right - runtime.bounds.left);
@@ -1455,6 +1477,8 @@ export function renderConstellationCosmos(ctx) {
         ctx.onSelectLine(isl.line, { cx: ib.left + ib.width / 2, cy: ib.top + ib.height / 2 });
       } else if (dragged) {
         nd.pinned = true;
+        nd.vx = 0;
+        nd.vy = 0;
         if (reducedMotion) {
           for (let s = 0; s < 16; s++) {
             const { settled } = stepSoftCosmosPhysics(
@@ -1522,7 +1546,9 @@ export function renderConstellationCosmos(ctx) {
     ig.addEventListener("pointermove", onDragMove);
     ig.addEventListener("pointerup", onDragUp);
     ig.addEventListener("pointercancel", onDragCancel);
-    ig.addEventListener("lostpointercapture", onDragCancel);
+    ig.addEventListener("lostpointercapture", (e) => {
+      if (!isSpuriousLostCapture(e, activePointerId)) onDragCancel();
+    });
 
     const islTipTitle = `${displayLabel}${displayLabel !== isl.line ? ` (${isl.line})` : ""} · ${isl.mode}${isl.team ? " · team" : ""}`;
     const seatUnit = isl.seats.length === 1 ? "seat" : "seats";
@@ -1598,6 +1624,7 @@ export function renderConstellationCosmos(ctx) {
         prevGhost !== undefined
           ? prevGhost.pinned
           : (ctx.savedPositions?.has("__add_ghost__") ?? false),
+      pinOrder: prevGhost !== undefined ? prevGhost.pinOrder : 0,
       hueKey: "slate",
       loadRatio: null,
       hasFail: false,
