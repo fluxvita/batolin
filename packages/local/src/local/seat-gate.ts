@@ -15,7 +15,7 @@ export interface GateSeat {
 export const ALLOWED: Readonly<Record<string, readonly string[]>> = {
   // Not `urgent`: interrupting others is not for a session in a sandbox (4.6).
   "msg.publish": ["subject", "body", "deliver", "reply_to", "refs", "mark", "notify"],
-  "msg.get": ["message_id", "as", "mark_read"],
+  "msg.get": ["message_id", "as", "mark_read", "offset", "max_bytes"],
   "msg.recent": ["subject", "limit", "before"],
   "inbox.take": ["at", "max_bytes", "wait_ms"],
   "inbox.ack": ["ids", "stage", "reason"],
@@ -41,7 +41,11 @@ const OWN_SEAT: ReadonlySet<string> = new Set(["sub.list", "queue.list", "rules.
 const STATES: ReadonlySet<string> = new Set(["status.get", "seat.wait"]);
 
 /** What such a session sees of another seat, or of a source: who is there, and whether it hears. */
-const SEEN_OF_OTHERS = ["line", "seat", "state", "since", "device_name", "reply_blocked"] as const;
+const SEEN_OF_OTHERS = [
+  ...["line", "seat", "state", "since", "device_name", "reply_blocked"],
+  // What tells a seat from a source: a source has none (4.14).
+  "instance",
+] as const;
 
 function refused(why: string): ProtocolError {
   return new ProtocolError("not_allowed", `${why}: this is a sandboxed seat's own endpoint`);
