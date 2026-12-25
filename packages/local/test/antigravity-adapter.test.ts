@@ -509,6 +509,20 @@ const relaunch = {
   first_launch: "L1",
 };
 
+// Fails if a seat with no prompt in its declaration, for which an empty text comes, begins with
+// nothing: agy has no conversation without a first message.
+test("a launch with no prompt: batolin's own", async () => {
+  const p = played();
+  const r = await rig(() => null, Date.now, { runBatch: p.runBatch });
+  void r.adapter.onEvent({ ...relaunch, resume: null, first_launch: "L2" });
+  await tick();
+  const [first] = p.calls;
+  p.release();
+  await tick();
+  await r.done();
+  assert.equal(first?.prompt, DEFAULT_START_PROMPT);
+});
+
 // Fails if two agy runs can be in one conversation at once: two turn batches, a launch going on
 // with it while a turn batch runs, or a launch while a stopped batch is still ending. A batch
 // that ends after another took the conversation must not free it, and a stop must end the new one.

@@ -17,6 +17,7 @@ import {
 import type { LaunchEvent } from "../src/adapters/claude-code/types.ts";
 import {
   contextOf,
+  DEFAULT_START_PROMPT,
   DshAdapter,
   type DshOptions,
   runInfo,
@@ -146,6 +147,15 @@ test("the declaration: per_batch, DSH_HOME, start_options, node running dsh, no 
   assert.deepEqual(d.read_only_permission_modes, ["read-only"]);
   assert.deepEqual(d.session_permission_modes, ["read-only"]);
   assert.deepEqual(d.default_capabilities.push, ["turn", "passive"]);
+});
+
+// Fails if a seat with no prompt in its declaration, for which an empty text comes, begins with
+// nothing: a session that has had no turn is not there to go on with.
+test("a launch with no prompt: batolin's own", async (t) => {
+  const r = await rig(t, (op) => (op === "adapter.started" ? { instance: "1.1" } : {}));
+  const { start } = launch();
+  await r.adapter.onEvent({ event: "launch", ...launch({ start: { ...start, prompt: "" } }) });
+  assert.equal(r.batches[0]?.prompt, DEFAULT_START_PROMPT);
 });
 
 test("a launch: a new session with start.prompt and the preset, reported started", async (t) => {
