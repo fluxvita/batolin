@@ -2,6 +2,8 @@
 // nobody else. What a session or a program reads is the same text, to the byte.
 
 import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { it } from "node:test";
 import { stripVTControlCharacters } from "node:util";
@@ -51,6 +53,8 @@ it("status and doctor: marks for a person; the same bytes for all others", async
     }),
   );
   await w.seat("idle");
+  mkdirSync(join(w.sb.home, "lines", "bad"), { mode: 0o700 });
+  writeFileSync(join(w.sb.home, "lines", "bad", "rules.json"), "{ broken", { mode: 0o600 });
   const env = { BATOLIN_HOME: w.sb.home, HOME: w.sb.home };
   for (const argv of [["status"], ["doctor"]]) {
     const what = argv.join(" ");
@@ -72,8 +76,11 @@ it("status and doctor: marks for a person; the same bytes for all others", async
       assert.match(plain, /^idle +seat +[a-z]+ /m);
     } else {
       assert.match(plain, /^(✗ error|! warning): /m);
-      assert.doesNotMatch(plain, /^(error|warning): /m);
-      assert.equal(plain.replace(/^[✗!✓] /gm, ""), pipe, "nothing else is changed");
+      assert.match(plain, /^ {2}✗ lines\/bad\/rules\.json:1:\d+: error: /m);
+      for (const l of plain.split("\n")) {
+        if (/(^|: )(error|warning): /.test(l)) assert.match(l, /^( {2})?[✗!] /, l);
+      }
+      assert.equal(plain.replace(/^( {2})?[✗!✓] /gm, "$1"), pipe, "nothing else is changed");
     }
   }
   const ascii = await as("a person", ["doctor"], { ...env, NO_COLOR: "1", LANG: "C" });

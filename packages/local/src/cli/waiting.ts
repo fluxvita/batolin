@@ -203,6 +203,8 @@ export async function waiting<T>(
     done?: (result: T) => { state: State; text: string } | null;
     plain?: string;
     bar?: string;
+    /** Says nothing within another wait, whose words tell more. */
+    aside?: boolean;
   } = {},
 ): Promise<T> {
   // With something to say in its place, who looks is asked before; else only once it is slow.
@@ -216,7 +218,7 @@ export async function waiting<T>(
   if (outer === undefined) {
     under.set(ctx.stderr, line);
     line.start();
-  } else line.say(text);
+  } else if (o.aside !== true) line.say(text);
   let result: T;
   try {
     result = await work((t) => line.say(t));

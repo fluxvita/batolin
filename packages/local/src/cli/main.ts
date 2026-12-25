@@ -299,19 +299,23 @@ export async function main(
       const hint = sessionHint(io.env);
       const line = options.line ?? globals.line;
       const credential = io.env["BATOLIN_CREDENTIAL"];
-      const client = await waiting(ctx, "Starting batolin", (say) =>
-        Client.connect({
-          client: { kind: "cli", version: VERSION },
-          env: io.env,
-          autospawn: options.autospawn ?? true,
-          stoppingWaitMs: options.stoppingWaitMs ?? LOCAL_STOP_WAIT_MS,
-          ...(options.ignoreDisabled === true ? { ignoreDisabled: true } : {}),
-          ...slowStart(io.stderr, globals.json, say),
-          signal,
-          ...(hint === null ? {} : { sessionHint: hint }),
-          ...(credential === undefined || credential === "" ? {} : { credential }),
-          ...(line === undefined ? {} : { line }),
-        }),
+      const client = await waiting(
+        ctx,
+        "Connecting to batolin",
+        (say) =>
+          Client.connect({
+            client: { kind: "cli", version: VERSION },
+            env: io.env,
+            autospawn: options.autospawn ?? true,
+            stoppingWaitMs: options.stoppingWaitMs ?? LOCAL_STOP_WAIT_MS,
+            ...(options.ignoreDisabled === true ? { ignoreDisabled: true } : {}),
+            ...slowStart(io.stderr, globals.json, say),
+            signal,
+            ...(hint === null ? {} : { sessionHint: hint }),
+            ...(credential === undefined || credential === "" ? {} : { credential }),
+            ...(line === undefined ? {} : { line }),
+          }),
+        { aside: true },
       );
       clients.push(client);
       // 4.14: the cloud's notices, shown prominently on standard error (also with --json).

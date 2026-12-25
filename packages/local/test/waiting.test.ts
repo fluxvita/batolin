@@ -144,11 +144,12 @@ describe("a wait at a terminal", () => {
     await waiting(s.ctx, "Outer", async (say) => {
       await after(450);
       await waiting(s.ctx, "Inner", () => after(250));
+      await waiting(s.ctx, "Aside", () => after(250), { aside: true });
       await after(150);
       say("Last");
       await after(150);
     });
-    const said = s.out().match(/Outer|Inner|Last/g) ?? [];
+    const said = s.out().match(/Outer|Inner|Aside|Last/g) ?? [];
     assert.deepEqual(
       said.filter((w, i) => w !== said[i - 1]),
       ["Outer", "Inner", "Outer", "Last"],

@@ -1361,11 +1361,17 @@ export async function doctorReport(
   return { json, text, problems: hasErrors(all) };
 }
 
-/** doctor's lines with the mark of how each stands; an info has none. */
+/**
+ * doctor's lines with the mark of how each stands; an info has none. A problem of a rules file, or
+ * of config.json, has where it is before its level (formatProblems), and its mark before both.
+ */
 export function marked(text: string, env: Readonly<Record<string, string | undefined>>): string {
+  const [bad, look] = [signOf("failed", env), signOf("attention", env)];
   return text
-    .replace(/^error: /gm, `${signOf("failed", env)} error: `)
-    .replace(/^warning: /gm, `${signOf("attention", env)} warning: `)
+    .replace(/^error: /gm, `${bad} error: `)
+    .replace(/^warning: /gm, `${look} warning: `)
+    .replace(/^ {2}(?=\S+\.json(:\d+)*: error: )/gm, `  ${bad} `)
+    .replace(/^ {2}(?=\S+\.json(:\d+)*: warning: )/gm, `  ${look} `)
     .replace(/^0 errors, 0 warnings, /gm, `${signOf("done", env)} 0 errors, 0 warnings, `);
 }
 
