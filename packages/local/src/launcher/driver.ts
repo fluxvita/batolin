@@ -44,7 +44,8 @@ export interface LaunchEvent {
     argv: string[];
     cwd: string;
     permission_mode: string | null;
-    prompt: string | null;
+    /** Empty when the declaration has none, never null: the adapter then sends its host none. */
+    prompt: string;
     env: Record<string, string>;
     /** 4.15 `start.options`, as checked against the adapter's declaration. */
     options: Record<string, string>;
@@ -1138,7 +1139,7 @@ export class Launcher implements AdapterListener {
         argv: [...spec.argv],
         cwd: spec.cwd,
         permission_mode: spec.permission_mode,
-        prompt: spec.prompt,
+        prompt: spec.prompt ?? "",
         options: { ...spec.options },
         env: this.outsideWritable(
           l,
@@ -1276,7 +1277,7 @@ export class Launcher implements AdapterListener {
         argv: [...start.argv],
         cwd: start.cwd,
         permission_mode: start.permission_mode,
-        prompt: start.prompt,
+        prompt: start.prompt ?? "",
         env,
         options: { ...start.options },
       },
