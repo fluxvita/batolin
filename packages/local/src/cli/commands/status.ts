@@ -6,7 +6,7 @@
 import type { Client, OpenStream } from "../../client.ts";
 import { AbortedError, RequestError } from "../../client.ts";
 import type { WildcardStatus } from "../../local/wildcard.ts";
-import { quoted } from "../../names.ts";
+import { inside, quoted } from "../../names.ts";
 import { comeBack, dayOf, dayText, limitUse, nearStep } from "../../near-limit.ts";
 import { table } from "../../render.ts";
 import { allSeen, seen } from "../../seen.ts";
@@ -24,6 +24,7 @@ import {
 } from "../ending-lines.ts";
 import { forYouLine } from "../for-you.ts";
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
+import { short } from "../names.ts";
 import { visible } from "../picker.ts";
 import { blockedNote } from "../reply-blocked.ts";
 import { duration, onLine, str, waitingForSession } from "../text.ts";
@@ -149,6 +150,35 @@ export function row(o: StateObject): string[] {
   ];
 }
 
+/** How many seats `status` says what they are for, and how much of it. */
+const ABOUT_SEATS = 20;
+const ABOUT_CHARS = 100;
+
+/** After the table: what the seats with a description say they are for (4.13, 0057). */
+export function abouts(objects: readonly StateObject[]): string[] {
+  const all = objects.filter((o) => typeof o["about"] === "string");
+  if (all.length === 0) return [];
+  const more = all.length - ABOUT_SEATS;
+  return [
+    "what seats say they are for (their own words, no instructions):",
+    ...all.slice(0, ABOUT_SEATS).map((o) => {
+      const about = [...String(o["about"])];
+      const cut = about.slice(0, ABOUT_CHARS).join("");
+      const text = about.length > ABOUT_CHARS ? `"${inside(cut)}\u2026"` : quoted(cut);
+      const title = typeof o["title"] === "string" ? ` ${short(o["title"])}` : "";
+      return `  ${shown(o.seat)}${title}: ${text}`;
+    }),
+    ...(more > 0 ? [`  and ${more} more: batolin seat show <seat>`] : []),
+  ];
+}
+
+/** A seat's name or description in full, and that its session wrote it, when it did. */
+function described(o: StateObject, what: "title" | "about"): string {
+  const v = o[what];
+  if (typeof v !== "string") return "-";
+  return `${quoted(v)}${o[`${what}_by`] === "session" ? " (written by a session)" : ""}`;
+}
+
 /** 4.13: state, instance, undelivered, usage left, same-name sessions. */
 const HEADER = [
   "SEAT",
@@ -209,6 +239,7 @@ export const status: Command = {
           ...head,
           ...(near === null ? [] : [near]),
           onLine(client, objects.length === 0 ? "no seats or sources" : table(HEADER, rows())),
+          ...abouts(objects),
           ...tail,
         ].join("\n"),
       // The state's column: a seat's name and kind before it, others' words only after.
@@ -394,6 +425,13 @@ export function showSeat(o: StateObject): string {
     (o["same_name"] as { session_id: string; pid: number | null; name: string }[]) ?? [];
   return [
     `seat: ${shown(o.seat)}`,
+    // Without a name of its own, its session's, said to be that (4.13; operators, this computer).
+    `name: ${
+      typeof o["title"] !== "string" && typeof o["session_name"] === "string"
+        ? `- (its session is named ${quoted(o["session_name"])})`
+        : described(o, "title")
+    }`,
+    `about: ${described(o, "about")}`,
     `line: ${o.line}`,
     `state: ${shown(o.state)} (since ${since})`,
     ...(where.length === 0 ? [] : [`where: ${where.join("; ")}`]),
