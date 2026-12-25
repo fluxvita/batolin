@@ -1243,7 +1243,7 @@ export function renderTerritoryCanvas(ctx) {
         showTip(
           e,
           `${s.name} · ${connLabel}`,
-          `A source: a script, a timer or a connector that sends in. It cannot receive. ${connSentence}`,
+          `A source: a script, a timer or a connector that sends messages here. Nothing can be sent to it. ${connSentence}`,
         );
       });
       sg.addEventListener("mouseleave", hideTip);

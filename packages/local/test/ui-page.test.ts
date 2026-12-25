@@ -9111,7 +9111,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         .join(" ");
       assert.ok(
         feishuTip.includes(
-          "A source: a script, a timer or a connector that sends in. It cannot receive.",
+          "A source: a script, a timer or a connector that sends messages here. Nothing can be sent to it.",
         ),
       );
       assert.ok(feishuTip.includes("Connected."), `expected Connected. in: ${feishuTip}`);
@@ -9123,7 +9123,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         .join(" ");
       assert.ok(
         cronTip.includes(
-          "A source: a script, a timer or a connector that sends in. It cannot receive.",
+          "A source: a script, a timer or a connector that sends messages here. Nothing can be sent to it.",
         ),
       );
       assert.ok(cronTip.includes("Not connected."), `expected Not connected. in: ${cronTip}`);

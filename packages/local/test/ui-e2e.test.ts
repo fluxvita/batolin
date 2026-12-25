@@ -1321,7 +1321,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       );
       assert.ok(
         feishuTip.includes(
-          "A source: a script, a timer or a connector that sends in. It cannot receive.",
+          "A source: a script, a timer or a connector that sends messages here. Nothing can be sent to it.",
         ) && feishuTip.includes("Connected."),
         `unexpected feishu source tooltip: ${feishuTip}`,
       );
@@ -1338,7 +1338,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       );
       assert.ok(
         cronTip.includes(
-          "A source: a script, a timer or a connector that sends in. It cannot receive.",
+          "A source: a script, a timer or a connector that sends messages here. Nothing can be sent to it.",
         ) && cronTip.includes("Not connected."),
         `unexpected cron source tooltip: ${cronTip}`,
       );
