@@ -58,6 +58,7 @@ import {
   classifyWebAlertState,
   computeUrgencyLayoutOffsets,
   dryRunDispatch,
+  nextQuietAt,
   normalizeDecisionInbox,
   normalizeWildcardPools,
   sharedResourceGraph,
@@ -416,12 +417,22 @@ const flights = createMessageFlights({
   },
   unfollow: (id) => void sendWs({ unfollow: id }),
   me: () => page.me,
-  fly: (f, onLanded) =>
-    launchSignalPulse(fxLayer(), page.lastLayout, f.from, f.to, {
-      tone: f.urgent ? "gold" : "blue",
-      count: f.count,
-      onLanded,
-    }),
+  sent: (from, to, ts) => {
+    const line = page.line ?? "";
+    const sent = sentOn.get(line) ?? new Map();
+    sentOn.set(line, sent.set(`${from}->${to}`, { from, to, ts }));
+    draw();
+  },
+  fly: (f, onLanded) => {
+    const line = () => flowLine(f.from, f.to);
+    const tone = f.urgent ? "gold" : "blue";
+    if (!prefersReducedMotion()) {
+      launchSignalPulse(fxLayer(), line, { tone, count: f.count, onLanded });
+      return;
+    }
+    if (line() !== null) markSeats(fxLayer(), page.lastLayout, [f.from, f.to], tone);
+    onLanded();
+  },
   ripple: (seat, urgent) => {
     const tone = urgent ? "gold" : "blue";
     if (prefersReducedMotion()) markSeats(fxLayer(), page.lastLayout, [seat], tone);
@@ -433,6 +444,26 @@ const fxLayer = () =>
   /** @type {SVGElement | null} */ (
     /** @type {unknown} */ (document.getElementById("canvas-fx-layer"))
   );
+/**
+ * The last message of each pair told of just now, by line: the line between them is drawn at once,
+ * before the message itself is fetched.
+ * @type {Map<string, Map<string, { from: string, to: string, ts: number }>>}
+ */
+const sentOn = new Map();
+/** The line from one card to the other as it is on the board now. @param {string} from @param {string} to */
+const flowLine = (from, to) =>
+  /** @type {SVGPathElement | null} */ (
+    document.querySelector(
+      `#territory-graph .t-flow[data-from="${CSS.escape(from)}"][data-to="${CSS.escape(to)}"]`,
+    )
+  );
+let quietTimer = 0;
+/** Draws the board again when the next line on it is to fade. */
+function drawWhenQuiet() {
+  clearTimeout(quietTimer);
+  const at = nextQuietAt(page.lastLayout?.flowPaths ?? [], Date.now());
+  if (at !== null) quietTimer = window.setTimeout(draw, at - Date.now() + 20);
+}
 const syncFlights = () => flights.sync(isOverlaySurface ? null : flightLine(page, document.hidden));
 document.addEventListener("visibilitychange", syncFlights);
 
@@ -443,6 +474,7 @@ function draw() {
     drawPending = false;
     renderAll();
     syncFlights();
+    drawWhenQuiet();
   });
 }
 
@@ -1815,6 +1847,7 @@ function renderAll() {
         messages: page.messages,
         threads: page.threads,
         seenPairs: page.seenPairs,
+        sent: sentOn.get(page.line ?? "")?.values() ?? [],
         localDevice: page.localDevice,
         me: page.me,
         localAccounts: liveQuotaAccounts,

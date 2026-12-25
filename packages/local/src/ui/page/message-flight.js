@@ -1,6 +1,6 @@
 // A message seen going from one seat to the other on the board, as it happens (issue #624; drawn
 // from batolin's own run log, 4.14, and from nothing a session wrote):
-//   - `accepted`: a bead goes from the sender's card to the recipient's: sent.
+//   - `accepted`: a bead goes along the line from the sender's card to the recipient's: sent.
 //   - `handed`: a ripple on the recipient's card: delivered (given to the host, not read). It may be
 //     minutes later, for a session in a turn. One that comes while the bead is on its way is shown
 //     when the bead lands.
@@ -9,6 +9,8 @@
 // the records do not say is not guessed: a Thread's recipients, a message between other computers.
 //
 // What it is drawn with is given to it (canvas-shared.js), so this is tested without a page.
+
+import { placeOf } from "./threads.js";
 
 /** What goes from one card to another within this time is one bead, with a number. */
 export const GATHER_MS = 160;
@@ -25,9 +27,6 @@ const OLD_MS = 60_000;
 /** For how long a card counts as rippling. */
 export const RIPPLE_MS = 700;
 
-/** The person's place on the board (graph.js). */
-const PERSON = "__person__";
-
 /**
  * @typedef {{
  *   from: string, to: string, urgent: boolean, count: number,
@@ -40,18 +39,6 @@ const text = (v) => (typeof v === "string" && v !== "" ? v : null);
 
 /** @param {Record<string, unknown>} record: treated as urgent, not only marked so (4.6). */
 const isUrgent = (record) => record["urgent"] === true && record["urgent_ignored"] !== true;
-
-/**
- * Who sent it, as the board names them: a seat, a source, or the person whose page this is; null
- * for any other (batolin itself, another person), who has no card.
- * @param {unknown} from @param {string} me
- */
-function sender(from, me) {
-  if (from === null || typeof from !== "object") return null;
-  const f = /** @type {Record<string, unknown>} */ (from);
-  if (f["kind"] === "seat" || f["kind"] === "source") return text(f["name"]);
-  return f["kind"] === "person" && me !== "" && (f["user"] ?? f["name"]) === me ? PERSON : null;
-}
 
 /** The seat a message is for; null for a Thread, or a person. @param {unknown} subject */
 function recipient(subject) {
@@ -75,12 +62,14 @@ export function flightLine(page, hidden) {
  *   follow: (line: string) => number | null,
  *   unfollow: (id: number) => void,
  *   me: () => string,
+ *   sent: (from: string, to: string, ts: number) => void,
  *   fly: (f: { from: string, to: string, urgent: boolean, count: number }, onLanded: () => void) => void,
  *   ripple: (seat: string, urgent: boolean) => void,
  *   clear: () => void,
  *   later?: (fn: () => void, ms: number) => unknown,
  *   now?: () => number,
- * }} deps `follow` opens the line's stream and gives its id; `fly` calls `onLanded` once, also when
+ * }} deps `follow` opens the line's stream and gives its id;
+ *   `sent` is told of a message at once, for its line to be there when the bead goes; `fly` calls `onLanded` once, also when
  *   it has nothing to draw.
  */
 export function createMessageFlights(deps) {
@@ -139,10 +128,12 @@ export function createMessageFlights(deps) {
 
   /** @param {Record<string, unknown>} record */
   function accepted(record) {
-    const from = sender(record["from"], deps.me());
+    const from = placeOf(record["from"], deps.me());
     const to = recipient(record["subject"]);
     if (from === null || to === null || from === to) return;
-    if (now() - Date.parse(String(record["ts"])) > OLD_MS) return;
+    const ts = Date.parse(String(record["ts"]));
+    if (now() - ts > OLD_MS) return;
+    deps.sent(from, to, ts);
     const pair = `${from}\n${to}`;
     let f = gathering.get(pair);
     if (f === undefined) {

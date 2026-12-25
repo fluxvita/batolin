@@ -312,6 +312,21 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor('document.querySelectorAll("#territory-graph [data-seat]").length >= 5');
       await cdp.screenshot("02-spatial-canvas");
 
+      // The lines between two that have not written to each other for ten minutes are gone, and stay
+      // gone when the board is drawn anew: how far they have faded has to get past the page's CSP.
+      const FLOWS = "#territory-graph .t-flow";
+      await cdp.waitFor(
+        `document.querySelector("${FLOWS}.is-quiet") !== null && document.querySelector("${FLOWS}:not(.is-quiet)") !== null`,
+      );
+      const opacities = await cdp.eval<{ quiet: number[]; others: number[] }>(`(() => {
+        const of = (sel) => [...document.querySelectorAll(sel)].map((e) => Number(getComputedStyle(e).opacity));
+        return { quiet: of("${FLOWS}.is-quiet"), others: of("${FLOWS}:not(.is-quiet)") };
+      })()`);
+      assert.ok(
+        opacities.quiet.every((o) => o === 0) && opacities.others.every((o) => o > 0),
+        JSON.stringify(opacities),
+      );
+
       // Helper: assert NO element carrying `hidden` is rendered with display !== "none".
       const assertNoVisibleHidden = async (stage: string) => {
         const leaks = await cdp.eval<string[]>(`(() => {

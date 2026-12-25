@@ -1552,6 +1552,7 @@ const T_PAD = 24;
  *   toUser: string, maxDeliver: string, seats: string[] }} TGate
  * @typedef {{ id: string, from: string, to: string, boundary: string, conditional: boolean,
  *   condId: string | null, waitCount: number, live: boolean, highlighted: boolean,
+ *   last?: number, quietMs?: number | null,
  *   d: string, mx: number, my: number }} TFlowPath
  * @typedef {{ x: number, y: number, w: number, h: number, cx: number, cy: number, r: number,
  *   name: string, linkPath: string | null }} TOperator
@@ -1645,7 +1646,8 @@ function foldDeviceSeats(seats, deviceKey, expandedPools) {
  *   collabVisibility?: ReadonlyMap<string, "blackbox" | "transparent">,
  *   openGatesList?: { id: string, fromUser: string, toUser: string, maxDeliver: string, seats: string[] }[],
  *   flowEdges?: { id: string, from: string, to: string, boundary: string, conditional: boolean,
- *     condId: string | null, waitCount: number, live: boolean, highlighted: boolean }[],
+ *     condId: string | null, waitCount: number, live: boolean, highlighted: boolean,
+ *     last?: number, quietMs?: number | null }[],
  *   nodeOffsets?: ReadonlyMap<string, { dx: number, dy: number }>,
  * }} opts
  * @returns {TerritoryLayout}

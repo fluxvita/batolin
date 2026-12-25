@@ -2302,21 +2302,29 @@ const backend: UiBackend = {
 
 // --- chatter ----------------------------------------------------------------------------------
 // With UI_DEMO_CHATTER=1: messages between the seats of my-fleet, one after the other, for as long as
-// the demo runs, to look at how they are seen going (#624).
+// the demo runs, to look at how they are seen going (#624). And every half minute one from copy to
+// crawler that is nearly ten minutes old: the line between them is there for some seconds and fades.
 
 if (process.env["UI_DEMO_CHATTER"] === "1") {
   const l = lineOf("my-fleet");
-  const names = [...l.objects].filter(([, o]) => typeof o["host"] === "string").map(([k]) => k);
+  const quiet = ["copy", "crawler"];
+  const names = [...l.objects]
+    .filter(([name, o]) => typeof o["host"] === "string" && !quiet.includes(name))
+    .map(([name]) => name);
   const at = (n: number) => names[n % names.length] as string;
   let n = 0;
   setInterval(() => {
     n += 1;
     const [a, b] = [at(n), at(n * 3 + 1)];
     if (a === b) return;
-    if (n % 6 === 0) for (let i = 0; i < 4; i++) send(l, S(a), `seat.${b}`, `note ${i}`);
+    if (n % 7 === 5) send(l, P, `seat.${b}`, `from you ${n}`);
+    else if (n % 6 === 0) for (let i = 0; i < 4; i++) send(l, S(a), `seat.${b}`, `note ${i}`);
     else if (n % 6 === 3) send(l, S(a), `seat.${b}`, "stop: wrong branch", { urgent: true });
     else send(l, S(a), `seat.${b}`, `note ${n}`, n % 2 === 0 ? { wait: 2500 } : {});
   }, 1800);
+  const old = () => send(l, S("copy"), "seat.crawler", "long ago", { ago: 9.8 });
+  later(4000, old);
+  setInterval(old, 30_000);
 }
 
 // --- the launcher ---------------------------------------------------------------------------

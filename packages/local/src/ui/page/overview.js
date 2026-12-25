@@ -84,6 +84,7 @@ const TERRITORY_RENDER_CACHE = new WeakMap();
  *   messages: Map<string, import("./threads.js").Envelope>,
  *   threads: Map<string, import("./threads.js").Thread>,
  *   seenPairs: Set<string>,
+ *   sent?: Iterable<{ from: string, to: string, ts: number }>,
  *   localDevice: string,
  *   me: string,
  *   localAccounts?: readonly Record<string, unknown>[],
@@ -310,6 +311,7 @@ export function renderTerritoryCanvas(ctx) {
     ctx.objects,
     ctx.me,
     ctx.localDevice,
+    { sent: ctx.sent ?? [] },
   );
   const acctPools = accountQuotaPools(allObjs, ctx.me, ctx.localAccounts);
   const permMatrix = isPerm
@@ -1063,6 +1065,7 @@ export function renderTerritoryCanvas(ctx) {
             hiSeats !== null &&
             !hiSeats.has(fp.from) &&
             !hiSeats.has(fp.to));
+        const quiet = fp.quietMs ?? null;
         const cls = [
           "t-flow",
           fp.conditional ? "is-cond" : "",
@@ -1074,6 +1077,7 @@ export function renderTerritoryCanvas(ctx) {
           fp.live && !fp.conditional ? "is-live" : "",
           fp.highlighted ? "is-hi" : "",
           isDim ? "is-dim" : "",
+          quiet !== null ? "is-quiet" : "",
         ]
           .filter(Boolean)
           .join(" ");
@@ -1083,15 +1087,19 @@ export function renderTerritoryCanvas(ctx) {
           : fp.boundary === "cross_user"
             ? "url(#arr-gold)"
             : "url(#arr-blue)";
-        flowLayer.append(
-          svgEl(doc, "path", {
-            d: fp.d,
-            class: cls,
-            "data-from": fp.from,
-            "data-to": fp.to,
-            ...(showArrow ? { "marker-end": marker } : {}),
-          }),
-        );
+        const line = svgEl(doc, "path", {
+          d: fp.d,
+          class: cls,
+          "data-from": fp.from,
+          "data-to": fp.to,
+          ...(showArrow ? { "marker-end": marker } : {}),
+        });
+        // The board is drawn anew all the time: how far it has faded goes by when that began. Not as
+        // a `style` attribute, which the page's Content-Security-Policy drops.
+        if (quiet !== null) {
+          line.style.setProperty("animation-delay", `-${Math.round(quiet)}ms`);
+        }
+        flowLayer.append(line);
       }
     }
     svg.append(flowLayer);

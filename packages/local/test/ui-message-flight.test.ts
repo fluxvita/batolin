@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import { emitTargetRipple, launchSignalPulse, markSeats } from "../src/ui/page/canvas-shared.js";
+import { territoryLayout } from "../src/ui/page/graph.js";
 import {
   createMessageFlights,
   flightLine,
@@ -9,6 +10,12 @@ import {
   MAX_RIPPLES,
   RIPPLE_MS,
 } from "../src/ui/page/message-flight.js";
+import {
+  activeFlowEdges,
+  buildThreads,
+  nextQuietAt,
+  QUIET_PAIR_MS,
+} from "../src/ui/page/threads.js";
 
 // A message seen going from one seat to the other on the board (#624): what of the run log is
 // drawn, when, and what is not. The time is the test's.
@@ -17,6 +24,7 @@ function board(o: { closed?: boolean } = {}) {
   let now = Date.parse("2026-12-25T12:00:00Z");
   let timers: { at: number; fn: () => void }[] = [];
   const said: string[] = [];
+  const lines: [string, string, number][] = [];
   const landing: (() => void)[] = [];
   let next = 100;
   const conn = { open: o.closed !== true };
@@ -28,6 +36,7 @@ function board(o: { closed?: boolean } = {}) {
     },
     unfollow: (id) => said.push(`unfollow ${id}`),
     me: () => "alice",
+    sent: (from, to, ts) => lines.push([from, to, ts]),
     fly: (f, onLanded) => {
       said.push(`${f.from} > ${f.to}${f.count > 1 ? ` x${f.count}` : ""}${f.urgent ? " !" : ""}`);
       landing.push(onLanded);
@@ -50,7 +59,7 @@ function board(o: { closed?: boolean } = {}) {
   const from = (name: string) => ({ kind: "seat", name });
   let n = 0;
   return {
-    ...{ flights, pass, since, log, conn, land: () => landing.shift()?.() },
+    ...{ flights, pass, since, log, conn, lines, land: () => landing.shift()?.() },
     accepted: (a: string, b: string, more: Record<string, unknown> = {}, ago = 0) => {
       const message_id = `m${++n}`;
       const ts = new Date(now - ago).toISOString();
@@ -75,6 +84,11 @@ describe("a message seen going from seat to seat", () => {
   it("sent: a bead; delivered later: a ripple then", () => {
     const b = following();
     const id = b.accepted("orch", "dev");
+    assert.deepEqual(
+      b.lines,
+      [["orch", "dev", Date.parse("2026-12-25T12:00:00Z")]],
+      "told of at once, for its line to be there",
+    );
     b.pass(GATHER_MS);
     assert.deepEqual(b.since(), ["orch > dev"]);
     b.land();
@@ -259,11 +273,8 @@ interface Node {
 }
 
 describe("drawing it", () => {
-  /** A layer to draw on, the frames that were asked for, and whether less motion is. */
-  function layer(
-    t: { after: (fn: () => void) => void; mock: typeof import("node:test").mock },
-    reduced: boolean,
-  ) {
+  /** A layer to draw on, the frames that were asked for, and lines to go along. */
+  function layer(t: TestContext, reduced = false) {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const g = globalThis as Record<string, unknown>;
     const was = { window: g["window"], raf: g["requestAnimationFrame"] };
@@ -290,25 +301,40 @@ describe("drawing it", () => {
           const all = node.parent?.children ?? [];
           if (all.includes(node)) all.splice(all.indexOf(node), 1);
         },
-        getTotalLength: () => 100,
-        getPointAtLength: (at: number) => ({ x: at, y: 0 }),
       };
       return node;
     };
     const doc = { createElementNS: (_: string, tag: string) => make(tag) };
     const svg = make("svg");
     const box = (x: number) => ({ x, y: 0, w: 40, h: 20 });
-    const pool = box(300);
     const lay = {
       anchors: new Map([
         ["a", box(0)],
         ["b", box(100)],
-        ["c", pool],
-        ["d", pool],
       ]),
     };
+    /** A line of the board, straight, at height `y`. */
+    const line = (y: number) => {
+      const classes = new Set<string>();
+      const path = {
+        classList: {
+          add: (...c: string[]) => {
+            for (const x of c) classes.add(x);
+          },
+          remove: (...c: string[]) => {
+            for (const x of c) classes.delete(x);
+          },
+        },
+        getTotalLength: () => 100,
+        getPointAtLength: (at: number) => ({ x: at, y }),
+      };
+      return { classes, path: path as never };
+    };
+    const t0 = performance.now();
     return {
-      ...{ svg: svg as never, lay: lay as never, frames },
+      ...{ svg: svg as never, lay: lay as never, frames, line },
+      /** The next frame, `ms` after the start. */
+      frame: (ms: number) => frames.shift()?.(t0 + ms),
       drawn: () => {
         const all = (n: Node): Node[] => [n, ...n.children.flatMap(all)];
         return all(svg as unknown as Node).slice(1);
@@ -316,58 +342,203 @@ describe("drawing it", () => {
     };
   }
 
-  // Fails if the bead never lands or lands twice, leaves something behind, or ripples by itself; or
-  // if the number is missing, or there for a single one.
-  it("a bead lands once and leaves nothing", (t) => {
-    const l = layer(t, false);
+  // Fails if the bead goes another way than along the line of the board; if it stays on a line that
+  // was drawn anew, or moved, meanwhile; if it does not end at the end, never lands or lands twice;
+  // or leaves itself or the line's brightness behind.
+  it("a bead goes along the line on the board, also when that is drawn anew", (t) => {
+    const l = layer(t);
+    const [before, after] = [l.line(10), l.line(70)];
+    let now = before;
     let landed = 0;
-    launchSignalPulse(l.svg, l.lay, "a", "b", { count: 3, tone: "gold", onLanded: () => landed++ });
+    launchSignalPulse(l.svg, () => now.path, {
+      ...{ count: 3, tone: "gold", onLanded: () => landed++ },
+    });
+    const at = () => l.drawn().find((n) => n.attrs["transform"] !== undefined)?.attrs["transform"];
+    assert.equal(at(), "translate(0.0 10.0)");
+    assert.deepEqual([...before.classes], ["is-carrying", "is-urgent"]);
     assert.ok(l.drawn().some((n) => n.textContent === "×3"));
     assert.ok(l.drawn().some((n) => n.attrs["class"] === "fx-bead is-gold"));
-    const t0 = performance.now();
-    for (let i = 0; l.frames.length > 0 && i < 100; i++) l.frames.shift()?.(t0 + i * 50);
+    assert.ok(!l.drawn().some((n) => n.tag === "path"), "no line of its own");
+    now = after;
+    l.frame(450);
+    assert.match(at() ?? "", /^translate\((4\d|5\d)\.\d 70\.0\)$/);
+    assert.ok(after.classes.has("is-carrying"));
+    for (let i = 10; l.frames.length > 0 && i < 100; i++) l.frame(i * 50);
     assert.equal(landed, 1);
     assert.deepEqual(l.drawn(), []);
-    launchSignalPulse(l.svg, l.lay, "a", "b");
+    assert.deepEqual([...after.classes], []);
+    launchSignalPulse(l.svg, () => now.path);
     assert.ok(!l.drawn().some((n) => n.tag === "text"));
   });
 
-  // Fails if one that cannot be drawn is never said to have landed: it would count for ever.
-  it("a card that is not there, or both in one folded group: landed at once, nothing drawn", (t) => {
-    const l = layer(t, false);
+  // Fails if one that cannot be drawn is never said to have landed: it would count for ever; or if
+  // the bead is stuck, or fails, when its line goes from the board on the way.
+  it("no line on the board: landed at once, nothing drawn; gone on the way: it still lands", (t) => {
+    const l = layer(t);
     let landed = 0;
-    for (const [from, to] of [
-      ["a", "gone"],
-      ["gone", "a"],
-      ["c", "d"],
-    ] as const) {
-      launchSignalPulse(l.svg, l.lay, from, to, { onLanded: () => landed++ });
-    }
-    launchSignalPulse(null, null, "a", "b", { onLanded: () => landed++ });
-    assert.equal(landed, 4);
+    launchSignalPulse(l.svg, () => null, { onLanded: () => landed++ });
+    launchSignalPulse(null, () => l.line(1).path, { onLanded: () => landed++ });
+    assert.equal(landed, 2);
     assert.deepEqual(l.drawn(), []);
     assert.equal(l.frames.length, 0);
+    let there = true;
+    const line = l.line(1);
+    launchSignalPulse(l.svg, () => (there ? line.path : null), { onLanded: () => landed++ });
+    there = false;
+    for (let i = 1; l.frames.length > 0 && i < 100; i++) l.frame(i * 50);
+    assert.equal(landed, 3);
+    assert.deepEqual(l.drawn(), []);
   });
 
-  // Fails if something moves where less motion is asked for, or nothing is shown at all.
-  it("less motion: the two cards marked, nothing moves", (t) => {
+  // Fails if something moves where less motion is asked for, or a mark stays.
+  it("less motion: a ripple is not drawn, a mark stands still and goes", (t) => {
     const l = layer(t, true);
-    let landed = 0;
-    launchSignalPulse(l.svg, l.lay, "a", "b", { onLanded: () => landed++ });
-    assert.equal(landed, 1);
-    assert.equal(l.frames.length, 0);
+    emitTargetRipple(l.svg, l.lay, "b");
+    assert.deepEqual(l.drawn(), []);
+    markSeats(l.svg, l.lay, ["a", "b", "gone"], "gold");
     assert.deepEqual(
       l.drawn().map((n) => n.attrs["class"]),
-      ["fx-seat-mark", "fx-seat-mark"],
+      ["fx-seat-mark is-gold", "fx-seat-mark is-gold"],
     );
     t.mock.timers.tick(1000);
     assert.deepEqual(l.drawn(), []);
-    emitTargetRipple(l.svg, l.lay, "b");
-    assert.deepEqual(l.drawn(), []);
-    markSeats(l.svg, l.lay, ["b", "gone"], "gold");
-    assert.deepEqual(
-      l.drawn().map((n) => n.attrs["class"]),
-      ["fx-seat-mark is-gold"],
+  });
+});
+
+describe("the lines between two that write to each other", () => {
+  const NOW = Date.parse("2026-12-25T12:00:00Z");
+  const ago = (ms: number) => new Date(NOW - ms).toISOString();
+  let n = 0;
+  const msg = (from: string | Record<string, unknown>, to: string, ms: number, more = {}) => ({
+    ...{ id: `m${++n}`, line: "team", ts: ago(ms), subject: `seat.${to}`, body: "x", refs: [] },
+    from: typeof from === "string" ? { kind: "seat", name: from } : from,
+    ...{ origin: "session", reply_to: null, ...more },
+  });
+  const states = (more: Record<string, Record<string, unknown>> = {}) =>
+    new Map(
+      ["orch", "dev", "qa"].map((seat) => [
+        seat,
+        { seat, state: "idle", instance: {}, undelivered: 0, ...more[seat] },
+      ]),
     );
+  const lines = (
+    messages: ReturnType<typeof msg>[],
+    o: {
+      states?: Map<string, Record<string, unknown>>;
+      highlight?: string;
+      now?: number;
+      sent?: { from: string; to: string; ts: number }[];
+    } = {},
+  ) => {
+    const s = o.states ?? states();
+    const threads = buildThreads(messages as never, s);
+    return activeFlowEdges(messages, threads, o.highlight ?? null, s, "alice", "box", {
+      now: o.now ?? NOW,
+      sent: o.sent ?? [],
+    });
+  };
+  const shown = (edges: ReturnType<typeof lines>) =>
+    edges.filter((e) => e.quietMs === null).map((e) => e.id);
+
+  // Fails if ten minutes are not ten minutes, are counted from another time than the messages', or
+  // one direction goes before the other.
+  it("ten minutes without a message, either way: both go", () => {
+    const talk = [msg("orch", "dev", 3 * QUIET_PAIR_MS), msg("dev", "orch", QUIET_PAIR_MS - 1)];
+    assert.deepEqual(shown(lines(talk)), ["orch->dev", "dev->orch"]);
+    assert.deepEqual(
+      lines(talk, { now: NOW + 1 }).map((e) => e.quietMs),
+      [0, 0],
+    );
+    assert.deepEqual(
+      lines(talk, { now: NOW + 3001 }).map((e) => e.quietMs),
+      [3000, 3000],
+    );
+    assert.deepEqual(
+      shown(lines([...talk, msg("orch", "dev", -5000)], { now: NOW + 5000 })),
+      ["orch->dev", "dev->orch"],
+      "one more message: both again",
+    );
+    assert.equal(QUIET_PAIR_MS, 600_000);
+  });
+
+  // Fails if a line goes while something between the two waits, or stays when it no longer does.
+  it("what waits keeps the line: not delivered, not answered, a Thread that goes on or is highlighted", () => {
+    const old = 2 * QUIET_PAIR_MS;
+    const [m, other] = [msg("orch", "dev", old), msg("qa", "dev", 2 * old)];
+    assert.deepEqual(shown(lines([m, other])), []);
+    assert.deepEqual(
+      shown(lines([m, other], { states: states({ dev: { undelivered: 1 } }) })),
+      ["orch->dev"],
+      "the last one waits, not the one before",
+    );
+    assert.deepEqual(
+      shown(lines([m, other], { states: states({ dev: { undelivered: null } }) })),
+      [],
+      "not known, as of a seat elsewhere",
+    );
+    assert.deepEqual(shown(lines([m, other], { highlight: m.id })), ["orch->dev"]);
+    assert.deepEqual(shown(lines([m], { states: states({ dev: { state: "working" } }) })), [
+      "orch->dev",
+    ]);
+    const q = msg("orch", "dev", old, { mark: "question" });
+    assert.deepEqual(shown(lines([q])), ["orch->dev"]);
+    assert.deepEqual(shown(lines([q, msg("dev", "orch", old - 1, { reply_to: q.id })])), []);
+  });
+
+  // Fails if the line that is drawn before its message is fetched is another one than the line after,
+  // beside the other way's too, in whatever order the two are fetched; or if it is drawn for one not
+  // on the board.
+  it("drawn at once for a message just told of: the same line as later", () => {
+    const one = msg("orch", "dev", 200);
+    const two = msg("dev", "orch", 100);
+    const sent = [
+      { from: "orch", to: "dev", ts: NOW - 200 },
+      { from: "dev", to: "orch", ts: NOW - 100 },
+      { from: "orch", to: "gone", ts: NOW },
+    ];
+    const drawn = (edges: ReturnType<typeof lines>) => {
+      const s = states();
+      const lay = territoryLayout({
+        ...{ objects: [...s.values()], rules: { version: 1 }, localDevice: "box", me: "alice" },
+        ...{ width: 1200, flowEdges: edges },
+      } as never);
+      return lay.flowPaths.map((p) => [p.from, p.to, p.d]);
+    };
+    assert.deepEqual(shown(lines([], { sent })), ["orch->dev", "dev->orch"]);
+    const at = drawn(lines([], { sent }));
+    assert.equal(at.length, 2);
+    assert.notEqual(at[0]?.[2], at[1]?.[2]);
+    for (const fetched of [[one], [two], [one, two], [two, one]]) {
+      assert.deepEqual(drawn(lines(fetched, { sent })), at);
+    }
+    assert.deepEqual(drawn(lines([two, one])), at);
+  });
+
+  // Fails if the person whose page it is, or a source, has no line of their own; or another person has.
+  it("the person and the sources have lines too", () => {
+    const s = states();
+    s.set("github", { seat: "github", state: "connected", undelivered: 0 } as never);
+    const from = [
+      msg({ kind: "person", user: "alice" }, "dev", 3),
+      msg({ kind: "source", name: "github" }, "dev", 2),
+      msg({ kind: "person", user: "bob" }, "dev", 1),
+      msg({ kind: "system", name: "batolin" }, "dev", 0),
+    ];
+    assert.deepEqual(
+      lines(from, { states: s }).map((e) => e.id),
+      ["__person__->dev", "github->dev"],
+    );
+  });
+
+  // Fails if nobody draws the board when the next line is to go, or it is drawn again for ever.
+  it("when the next one goes", () => {
+    const edges = lines([
+      msg("orch", "dev", 60_000),
+      msg("orch", "qa", 5000),
+      msg("dev", "qa", 2 * QUIET_PAIR_MS),
+    ]);
+    assert.equal(nextQuietAt(edges, NOW), NOW + QUIET_PAIR_MS - 60_000);
+    assert.equal(nextQuietAt(edges, NOW + 2 * QUIET_PAIR_MS), null);
+    assert.equal(nextQuietAt([], NOW), null);
   });
 });

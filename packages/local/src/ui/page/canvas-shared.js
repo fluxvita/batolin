@@ -176,68 +176,58 @@ export function markSeats(fxSvg, lay, keys, tone = "blue") {
 const FLIGHT_MS = 900;
 
 /**
- * A bead that goes from one card to another on the persistent FX layer (`#canvas-fx-layer`, which
- * drawing the board again does not touch), with a trail, and a number where it stands for several.
+ * A bead that goes along a line of the board, from its beginning to its end, with a number where it
+ * stands for several; the line is brighter meanwhile. It is drawn on the persistent FX layer
+ * (`#canvas-fx-layer`, over the board and with the same measures), but goes by the line as it is on
+ * the board now, looked for anew each time: the board is drawn again, and its cards are moved, while
+ * the bead is on its way.
+ *
  * It only lands: the ripple is emitTargetRipple's, for what is delivered (message-flight.js).
  * @param {SVGElement | null} fxSvg
- * @param {import("./graph.js").TerritoryLayout | null} lay
- * @param {string} fromKey `__person__`, or a seat
- * @param {string} toKey
+ * @param {() => SVGPathElement | null} line the line on the board, or null when it has none
  * @param {{ tone?: "gold" | "blue", count?: number, onLanded?: () => void }} [o] `onLanded`: called
- *   once, also when nothing can be drawn (a card not on the board, or both in one folded group).
+ *   once, also when there is nothing to go along.
  */
-export function launchSignalPulse(fxSvg, lay, fromKey, toKey, o = {}) {
+export function launchSignalPulse(fxSvg, line, o = {}) {
   const landed = o.onLanded ?? (() => {});
-  const a = lay?.anchors.get(fromKey);
-  const b = lay?.anchors.get(toKey);
-  if (fxSvg === null || a === undefined || b === undefined || a === b) return landed();
-  if (prefersReducedMotion()) {
-    markSeats(fxSvg, lay, [fromKey, toKey], o.tone);
-    return landed();
-  }
+  if (fxSvg === null || line() === null) return landed();
   const doc = fxSvg.ownerDocument;
-  const gold = o.tone === "gold" ? " is-gold" : "";
-  const sx = a.x + a.w / 2;
-  const sy = a.y + a.h / 2;
-  const ex = b.x + b.w / 2;
-  const ey = b.y + b.h / 2;
-  const mx = (sx + ex) / 2;
-  const my = Math.min(sy, ey) - Math.max(32, Math.abs(ex - sx) * 0.14);
-  const trail = svgEl(doc, "path", {
-    d: `M ${Math.round(sx)} ${Math.round(sy)} Q ${Math.round(mx)} ${Math.round(my)} ${Math.round(ex)} ${Math.round(ey)}`,
-    class: `fx-trail${gold}`,
-  });
-  const halo = svgEl(doc, "circle", { cx: 0, cy: 0, r: 11, class: `fx-bead-halo${gold}` });
-  const bead = svgEl(doc, "circle", { cx: 0, cy: 0, r: 5.5, class: `fx-bead${gold}` });
-  const group = svgEl(doc, "g", {});
-  const head = svgEl(doc, "g", { transform: `translate(${Math.round(sx)} ${Math.round(sy)})` });
-  head.append(halo, bead);
+  const gold = o.tone === "gold";
+  const cls = gold ? " is-gold" : "";
+  const bead = svgEl(doc, "g", {});
+  bead.append(
+    svgEl(doc, "circle", { cx: 0, cy: 0, r: 11, class: `fx-bead-halo${cls}` }),
+    svgEl(doc, "circle", { cx: 0, cy: 0, r: 5.5, class: `fx-bead${cls}` }),
+  );
   const count = o.count ?? 1;
   if (count > 1) {
     const n = svgEl(doc, "text", { x: 12, y: -9, class: "fx-count" });
     n.textContent = `×${count}`;
-    head.append(n);
+    bead.append(n);
   }
-  group.append(trail, head);
-  fxSvg.append(group);
-  const path = /** @type {SVGPathElement} */ (trail);
-  const total = path.getTotalLength();
-  trail.setAttribute("stroke-dasharray", `${total.toFixed(1)} ${total.toFixed(1)}`);
-  trail.setAttribute("stroke-dashoffset", total.toFixed(1));
+  const carrying = ["is-carrying", ...(gold ? ["is-urgent"] : [])];
+  /** @param {number} e how far along, 0 to 1 */
+  const place = (e) => {
+    const path = line();
+    // Gone from the board (its card folded away): the bead stays where it was, for what is left.
+    if (path === null) return;
+    path.classList.add(...carrying);
+    const pt = path.getPointAtLength(path.getTotalLength() * e);
+    bead.setAttribute("transform", `translate(${pt.x.toFixed(1)} ${pt.y.toFixed(1)})`);
+  };
+  place(0);
+  fxSvg.append(bead);
   const t0 = performance.now();
   const tick = (/** @type {number} */ now) => {
     const p = Math.min(1, Math.max(0, (now - t0) / FLIGHT_MS));
     if (p === 1) {
-      group.remove();
+      bead.remove();
+      line()?.classList.remove(...carrying);
       landed();
       return;
     }
     // Slow at both ends, so that where it comes from is seen too.
-    const e = p < 0.5 ? 4 * p ** 3 : 1 - (-2 * p + 2) ** 3 / 2;
-    const pt = path.getPointAtLength(total * e);
-    head.setAttribute("transform", `translate(${pt.x.toFixed(1)} ${pt.y.toFixed(1)})`);
-    trail.setAttribute("stroke-dashoffset", (total * (1 - e)).toFixed(1));
-    trail.setAttribute("opacity", (p > 0.7 ? (1 - p) / 0.3 : 0.88).toFixed(2));
+    place(p < 0.5 ? 4 * p ** 3 : 1 - (-2 * p + 2) ** 3 / 2);
     requestAnimationFrame(tick);
   };
   requestAnimationFrame(tick);
