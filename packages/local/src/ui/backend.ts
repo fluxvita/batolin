@@ -25,7 +25,14 @@ import { listenProblemNow } from "../local/hub-accept.ts";
 import { FOLLOWED_FIELDS } from "../local/local-follow.ts";
 import { type Config, validateConfig } from "../protocol/config.ts";
 import { VERSION } from "../version.ts";
-import { BOARD_LINES_MAX, type BoardSource, Boards, type Inbox, linesParam } from "./board.ts";
+import {
+  BOARD_LINES_MAX,
+  type BoardSource,
+  Boards,
+  type ForYou,
+  type Inbox,
+  linesParam,
+} from "./board.ts";
 import { INBOX_OPS, PRESENCE, UiInbox } from "./inbox.ts";
 import { Presence } from "./presence.ts";
 import { RulesGuard } from "./rules-guard.ts";
@@ -286,9 +293,12 @@ export class CliBackend implements UiBackend {
   private boardSource(): BoardSource {
     let inboxRev: unknown;
     const listeners = new Set<() => void>();
+    const forYou = new Set<(now: ForYou) => void>();
     let following: { close(): void } | null = null;
     const followLocal = async () => {
       const s = await this.localFollow((e) => {
+        const now = (e["status"] as { for_you?: ForYou } | undefined)?.for_you;
+        if (now !== undefined && now !== null) for (const l of [...forYou]) l(now);
         const cloud = (e["status"] as { cloud?: { inbox_rev?: unknown } } | undefined)?.cloud;
         if (cloud === undefined || cloud.inbox_rev === inboxRev) return;
         inboxRev = cloud.inbox_rev;
@@ -296,6 +306,11 @@ export class CliBackend implements UiBackend {
       });
       inboxRev = (s.result as { cloud?: { inbox_rev?: unknown } } | null)?.cloud?.inbox_rev;
       following = s;
+    };
+    const unwatched = () => {
+      if (listeners.size > 0 || forYou.size > 0) return;
+      following?.close();
+      following = null;
     };
     return {
       follow: async (line, onEvent) => {
@@ -322,10 +337,22 @@ export class CliBackend implements UiBackend {
         if (following === null) void followLocal().catch(() => {});
         return () => {
           listeners.delete(listener);
-          if (listeners.size === 0) {
-            following?.close();
-            following = null;
-          }
+          unwatched();
+        };
+      },
+      forYou: async () => {
+        const { client } = await this.clientFor(null);
+        const s = (await client.request("local.status", {}, { signal: this.o.ctx.signal })) as {
+          for_you?: ForYou;
+        };
+        return s.for_you ?? null;
+      },
+      // On the same local.follow as the inbox's: a board follows both.
+      onForYou: (listener) => {
+        forYou.add(listener);
+        return () => {
+          forYou.delete(listener);
+          unwatched();
         };
       },
     };
