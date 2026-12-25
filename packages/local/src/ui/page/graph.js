@@ -3517,14 +3517,14 @@ export function arcPathD(cx, cy, r, startRad, endRad) {
  * Mutates `nodes` in place and returns `{ maxSpeed, settled }`.
  *
  * - Nodes marked `pinned: true` (user-dragged or restored from saved positions) receive neither
- *   `CENTER_PULL` nor `NEAR_ATTRACT_K`; they move only to resolve genuine neighbor overlap or
- *   stay inside bounds.
+ *   `CENTER_PULL` nor `NEAR_ATTRACT_K`. On overlap, a pinned node holds its place while unpinned
+ *   or lower-`pinOrder` neighbors make way for it; equal-priority nodes share the push.
  * - Under dense packing (e.g. 20–40 lines in a compact box), effective packing scales down and
  *   boundary clamps are strictly inelastic (zero bounce) so crowded clusters converge cleanly.
  * - When `opts.elapsedSec >= cfg.MAX_SETTLE_SEC` without an active drag, all velocities zero and
  *   the loop sleeps immediately.
  *
- * @param {{ x: number, y: number, vx: number, vy: number, r: number, pinned?: boolean }[]} nodes
+ * @param {{ x: number, y: number, vx: number, vy: number, r: number, pinned?: boolean, pinOrder?: number }[]} nodes
  * @param {number} rawDtSec
  * @param {{ x: number, y: number }} center
  * @param {{ left: number, right: number, top: number, bottom: number }} bounds
@@ -3566,6 +3566,8 @@ export function stepSoftCosmosPhysics(nodes, rawDtSec, center, bounds, opts = {}
   const effDampRate = crowding < 1 ? cfg.DAMPING_RATE + (1 - crowding) * 6 : cfg.DAMPING_RATE;
   const damp = Math.exp(-effDampRate * dt);
   const effRepulsionK = cfg.REPULSION_K * (crowding < 1 ? Math.max(0.45, crowding) : 1);
+  /** @param {{ pinned?: boolean, pinOrder?: number }} node */
+  const pinRank = (node) => (node.pinned ? Math.max(0, node.pinOrder ?? 0) : -1);
 
   /** @type {number[]} */
   const fx = new Array(n).fill(0);
@@ -3574,7 +3576,7 @@ export function stepSoftCosmosPhysics(nodes, rawDtSec, center, bounds, opts = {}
 
   for (let i = 0; i < n; i++) {
     const a =
-      /** @type {{ x: number, y: number, vx: number, vy: number, r: number, pinned?: boolean }} */ (
+      /** @type {{ x: number, y: number, vx: number, vy: number, r: number, pinned?: boolean, pinOrder?: number }} */ (
         nodes[i]
       );
     if (i !== draggedIdx && !a.pinned && crowding >= 1) {
@@ -3583,7 +3585,7 @@ export function stepSoftCosmosPhysics(nodes, rawDtSec, center, bounds, opts = {}
     }
     for (let j = i + 1; j < n; j++) {
       const b =
-        /** @type {{ x: number, y: number, vx: number, vy: number, r: number, pinned?: boolean }} */ (
+        /** @type {{ x: number, y: number, vx: number, vy: number, r: number, pinned?: boolean, pinOrder?: number }} */ (
           nodes[j]
         );
       const dx = b.x - a.x;
@@ -3597,11 +3599,13 @@ export function stepSoftCosmosPhysics(nodes, rawDtSec, center, bounds, opts = {}
       const target = (a.r + b.r) * packFactor + breatheExtra;
       if (d < target) {
         const push = (target - d) * effRepulsionK;
-        if (i !== draggedIdx) {
+        const aFixed = i === draggedIdx || (j !== draggedIdx && pinRank(a) > pinRank(b));
+        const bFixed = j === draggedIdx || (i !== draggedIdx && pinRank(b) > pinRank(a));
+        if (!aFixed) {
           fx[i] -= nx * push;
           fy[i] -= ny * push;
         }
-        if (j !== draggedIdx) {
+        if (!bFixed) {
           fx[j] += nx * push;
           fy[j] += ny * push;
         }

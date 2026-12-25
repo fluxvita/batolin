@@ -780,6 +780,7 @@ export function createSeatDrawerController(deps) {
       if (stillHere()) {
         composeDeliverNow = false;
         if (limitNotice !== null) {
+          // Row already displays the full limit notice; do not repeat it beside the composer.
           composeStatus = null;
           composeStatusMsgId = null;
         } else {

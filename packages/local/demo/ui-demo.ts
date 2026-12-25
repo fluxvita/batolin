@@ -207,7 +207,20 @@ const solo = line(
     seat("backend", { account: "~/.claude" }),
     seat("tests", { host: "codex", account: "~/.codex" }),
     seat("docs", { account: "~/.claude", state: "stopped", instance: null, signals: {} }),
-    seat("review", { account: "~/.claude" }),
+    // The line's wake-ups of the day are used up: said at its top (#702).
+    seat("review", {
+      account: "~/.claude",
+      undelivered: 1,
+      usage: [
+        { limit: "seat_hour", left: 12, max: 30, resets_at: null },
+        {
+          limit: "line_day",
+          left: 0,
+          max: 1000,
+          resets_at: new Date(Date.now() + 3 * 3_600_000).toISOString(),
+        },
+      ],
+    }),
     source("github"),
   ],
 );

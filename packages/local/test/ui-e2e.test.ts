@@ -1588,14 +1588,25 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       );
       assert.equal(dimAfterLeave, 0, "leaving a pebble island must clear every dimmed node (#568)");
 
-      // Real pointer drag 270px to the left: must STAY where dropped (not pulled back to center!) and persist
-      const dragBefore = await cdp.eval<{ line: string; x: number; y: number }>(`(() => {
+      // Real pointer drag 270px to the left: must HOLD its exact drop point (neither pushed back nor pushed on) and persist
+      const dragBefore = await cdp.eval<{
+        line: string;
+        x: number;
+        y: number;
+        nx: number;
+        ny: number;
+      }>(`(() => {
         const isl = document.querySelector("#cosmos-stage [data-const-line]");
+        const line = isl.getAttribute("data-const-line") ?? "";
         const b = isl.querySelector(".c-pebble-hit").getBoundingClientRect();
+        const surf = document.querySelector('#cosmos-stage [data-pebble-surface="' + line + '"] > g');
+        const m = (surf?.getAttribute("transform") || "").match(/translate\\(([-\\d.]+) ([-\\d.]+)\\)/);
         return {
-          line: isl.getAttribute("data-const-line") ?? "",
+          line,
           x: b.left + b.width / 2,
           y: b.top + b.height / 2,
+          nx: m ? Number(m[1]) : 0,
+          ny: m ? Number(m[2]) : 0,
         };
       })()`);
       await cdp.send("Input.dispatchMouseEvent", {
@@ -1628,22 +1639,49 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         button: "left",
         clickCount: 1,
       });
-      // Wait 550ms to verify physics does NOT pull the dropped island back toward center
-      await new Promise((r) => setTimeout(r, 550));
-      const afterDrag = await cdp.eval<{ cx: number; persisted: boolean }>(`(() => {
-        const isl = document.querySelector('#cosmos-stage [data-const-line="' + ${JSON.stringify(dragBefore.line)} + '"]');
-        const b = isl.querySelector(".c-pebble-hit").getBoundingClientRect();
+      const atDrop = await cdp.eval<{ nx: number; ny: number }>(`(() => {
+        const surf = document.querySelector('#cosmos-stage [data-pebble-surface="' + ${JSON.stringify(dragBefore.line)} + '"] > g');
+        const m = (surf?.getAttribute("transform") || "").match(/translate\\(([-\\d.]+) ([-\\d.]+)\\)/);
+        return { nx: m ? Number(m[1]) : 0, ny: m ? Number(m[2]) : 0 };
+      })()`);
+      // Wait 750ms to verify neighbours make way without pushing the dropped pebble off its spot (#658)
+      await new Promise((r) => setTimeout(r, 750));
+      const afterDrag = await cdp.eval<{
+        nx: number;
+        ny: number;
+        persisted: boolean;
+        saved: { x: number; y: number } | null;
+      }>(`(() => {
+        const line = ${JSON.stringify(dragBefore.line)};
+        const surf = document.querySelector('#cosmos-stage [data-pebble-surface="' + line + '"] > g');
+        const m = (surf?.getAttribute("transform") || "").match(/translate\\(([-\\d.]+) ([-\\d.]+)\\)/);
+        const raw = sessionStorage.getItem("batolin.ui.cosmos.pos.v1");
+        const parsed = raw ? JSON.parse(raw) : null;
         return {
-          cx: b.left + b.width / 2,
-          persisted: Boolean(sessionStorage.getItem("batolin.ui.cosmos.pos.v1")),
+          nx: m ? Number(m[1]) : 0,
+          ny: m ? Number(m[2]) : 0,
+          persisted: Boolean(raw),
+          saved: parsed?.[line] ?? null,
         };
       })()`);
-      const movedLeftPx = dragBefore.x - afterDrag.cx;
+      const movedLeftPx = dragBefore.nx - afterDrag.nx;
+      const driftX = Math.abs(afterDrag.nx - atDrop.nx);
+      const driftY = Math.abs(afterDrag.ny - atDrop.ny);
       assert.ok(
-        movedLeftPx >= 230,
-        `dragged pebble island (${dragBefore.line}) must stay near its drop point instead of springing back (movedLeft=${movedLeftPx.toFixed(1)}px)`,
+        driftX <= 1 && driftY <= 1,
+        `dragged pebble island (${dragBefore.line}) must hold its exact drop point instead of being pushed by neighbours (driftX=${driftX.toFixed(1)}px, driftY=${driftY.toFixed(1)}px)`,
+      );
+      assert.ok(
+        movedLeftPx >= 255 && movedLeftPx <= 285,
+        `dragged pebble island (${dragBefore.line}) must rest near the 270px drop displacement (movedLeft=${movedLeftPx.toFixed(1)}px)`,
       );
       assert.equal(afterDrag.persisted, true, "dragged pebble positions persist in sessionStorage");
+      assert.ok(
+        afterDrag.saved !== null &&
+          Math.abs(afterDrag.saved.x - afterDrag.nx) <= 2 &&
+          Math.abs(afterDrag.saved.y - afterDrag.ny) <= 2,
+        `persisted coordinate must match resting pebble center (${JSON.stringify(afterDrag.saved)} vs ${afterDrag.nx},${afterDrag.ny})`,
+      );
       await cdp.send("Emulation.clearDeviceMetricsOverride");
 
       await cdp.click("#const-exit-btn");
@@ -1663,6 +1701,46 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         [],
         `Console/CSP errors: ${cdp.consoleErrors.join("; ")}`,
       );
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  // Fails if app.js does not tell the note that another line is shown: it would come, or stay with
+  // the line before's words, up to a minute late (#702); or if the page's head lies over it.
+  it("a line whose wake-ups are used up says so at its top, another one does not", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.getElementById("line-select")?.options.length > 0',
+      );
+      const show = (line: string) =>
+        cdp.eval(`(() => {
+          const sel = document.getElementById("line-select");
+          sel.value = ${JSON.stringify(line)};
+          sel.dispatchEvent(new Event("change", { bubbles: true }));
+        })()`);
+      const note = 'document.getElementById("wakes-note")';
+      await show("my-fleet");
+      await cdp.waitFor("document.querySelector('#territory-graph [data-seat=\"ui\"]') !== null");
+      assert.equal(await cdp.eval<boolean>(`${note}.hidden`), true);
+      await show("solo-desk");
+      await cdp.waitFor(`!${note}.hidden`);
+      assert.match(
+        await cdp.eval<string>(`${note}.textContent`),
+        /^No wake-ups left on this line for this computer: all 1000 .* Limit: line_day in/,
+      );
+      const onTop = await cdp.eval<boolean>(`(() => {
+        const r = ${note}.getBoundingClientRect();
+        const at = (x, y) => document.elementFromPoint(x, y)?.closest("#wakes-note") !== null;
+        return [r.left + 8, (r.left + r.right) / 2, r.right - 8].every(
+          (x) => at(x, r.top + 3) && at(x, r.bottom - 3),
+        );
+      })()`);
+      assert.equal(onTop, true, "nothing lies over it");
+      await show("my-fleet");
+      await cdp.waitFor(`${note}.hidden`);
+      assert.deepEqual(cdp.pageErrors, []);
     } finally {
       await closePage(cdp, targetId);
     }
