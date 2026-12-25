@@ -7,6 +7,7 @@
 //   - Pure DOM rendering, sessionStorage-only preferences, zero demo bypasses, zero non-spec ops.
 
 import { call, PROBLEM_TEXT, startSession } from "./boot.js";
+import { collectMarqueeContainedKeys, pruneStaleSelectedNodes } from "./canvas-camera.js";
 import {
   handleBoardEnded,
   hasVersionChanged,
@@ -15,9 +16,16 @@ import {
   WRITE_FROM_DETAILS_MESSAGE,
 } from "./capabilities.js";
 import { createCollabViewController } from "./collab-view.js";
+import { renderEndingLines } from "./ending-lines.js";
+import {
+  createForYouController,
+  formatForYouQuestionNotification,
+  parseForYouCounts,
+} from "./for-you.js";
 import { isSeat, seatBackground, seatTitle, stateClass } from "./graph.js";
 import { hostIconName, iconEl } from "./icons.js";
 import { createInboxSheetController } from "./inbox-sheet.js";
+import { createMessageFlights, flightLine } from "./message-flight.js";
 import {
   applyStatus,
   evictRemovedSeat,
@@ -35,8 +43,15 @@ import {
   updateSegmentedSlider,
 } from "./motion.js";
 import {
+  createLostBlock,
+  createRefusedNote,
+  failedCountStale,
+  isSeatHere,
+} from "./not-delivered.js";
+import {
   evaluateLiveNudges,
   fireBackgroundDesktopNotification,
+  fireForYouDesktopNotification,
   isSnoozed,
   makeAlertSeatOpener,
   recordDecisionHistory,
@@ -45,13 +60,19 @@ import {
 import { applyLogRecord, createOpsViewController } from "./ops-view.js";
 import { createOverlayController, isOverlaySurface, postNativeOverlay } from "./overlay.js";
 import {
+  emitTargetRipple,
   initAmbientCanvas,
   initCanvasPanZoom,
+  launchSignalPulse,
+  markSeats,
+  nextTimelineSize,
+  prefersReducedMotion,
   renderConstellationCosmos,
   renderPermissionInspector,
   renderTerritoryCanvas,
   renderTimelineRail,
   renderTriageDock,
+  syncTimelineDockSize,
 } from "./overview.js";
 import { createPopoversController } from "./popovers.js";
 import { createSeatDrawerController } from "./seat-drawer.js";
@@ -63,6 +84,8 @@ import {
   classifyWebAlertState,
   computeUrgencyLayoutOffsets,
   dryRunDispatch,
+  isSystemNoticeThread,
+  nextQuietAt,
   normalizeDecisionInbox,
   normalizeWildcardPools,
   sharedResourceGraph,
@@ -153,16 +176,17 @@ function readSetPref(key) {
 
 function loadNotifyPrefs() {
   const raw = readPref(PREF_NOTIFY);
-  if (!raw) return { sound: true, desktop: false, sla: true };
+  if (!raw) return { sound: true, desktop: false, forYouDesktop: false, sla: true };
   try {
     const p = JSON.parse(raw);
     return {
       sound: p.sound !== false,
       desktop: p.desktop === true,
+      forYouDesktop: p.forYouDesktop === true,
       sla: p.sla !== false,
     };
   } catch {
-    return { sound: true, desktop: false, sla: true };
+    return { sound: true, desktop: false, forYouDesktop: false, sla: true };
   }
 }
 
@@ -297,6 +321,9 @@ const page = {
   seenPairs: new Set(),
   /** @type {import("./threads.js").DecisionInbox} */
   inbox: { rev: null, proposals: [], joins: [] },
+  forYouSupported: false,
+  /** @type {{ unread: number, questions: number } | null} */
+  forYouCounts: null,
   /** @type {any} */
   activeProposal: null,
   /** @type {import("./threads.js").DecisionJoin | null} */
@@ -383,9 +410,11 @@ const page = {
   activeOnly: false,
   showMiniMap: true,
   triageOpen: false,
+  triageFocusForYou: false,
   /** @type {"all" | "needs" | "mine"} */
   timelineFilter: "all",
-  timelineExpanded: false,
+  /** @type {"normal" | "compact" | "expanded"} */
+  timelineSize: "normal",
   /** @type {string | null} */
   highlightedThread: null,
   /** @type {string | null} */
@@ -422,12 +451,71 @@ let panZoom = null;
 let drawPending = false;
 let cameraInteracting = false;
 
+/** Messages seen going from seat to seat, on the board that is seen now (message-flight.js). */
+const flights = createMessageFlights({
+  follow: (line) => {
+    const id = page.nextId++;
+    return sendWs({ follow: "log.follow", id, params: {}, line }) ? id : null;
+  },
+  unfollow: (id) => void sendWs({ unfollow: id }),
+  sent: (from, to, ts) => {
+    const line = page.line ?? "";
+    const sent = sentOn.get(line) ?? new Map();
+    sentOn.set(line, sent.set(`${from}->${to}`, { from, to, ts }));
+    draw();
+  },
+  fly: (f, onLanded) => {
+    const line = () => flowLine(f.from, f.to);
+    const tone = f.urgent ? "gold" : "blue";
+    if (!prefersReducedMotion()) {
+      launchSignalPulse(fxLayer(), line, { tone, count: f.count, onLanded });
+      return;
+    }
+    if (line() !== null) markSeats(fxLayer(), page.lastLayout, [f.from, f.to], tone);
+    onLanded();
+  },
+  ripple: (seat, urgent) => {
+    const tone = urgent ? "gold" : "blue";
+    if (prefersReducedMotion()) markSeats(fxLayer(), page.lastLayout, [seat], tone);
+    else emitTargetRipple(fxLayer(), page.lastLayout, seat, tone);
+  },
+  clear: () => fxLayer()?.replaceChildren(),
+});
+const fxLayer = () =>
+  /** @type {SVGElement | null} */ (
+    /** @type {unknown} */ (document.getElementById("canvas-fx-layer"))
+  );
+/**
+ * The last message of each pair told of just now, by line: the line between them is drawn at once,
+ * before the message itself is fetched.
+ * @type {Map<string, Map<string, { from: string, to: string, ts: number }>>}
+ */
+const sentOn = new Map();
+/** The line from one card to the other as it is on the board now. @param {string} from @param {string} to */
+const flowLine = (from, to) =>
+  /** @type {SVGPathElement | null} */ (
+    document.querySelector(
+      `#territory-graph .t-flow[data-from="${CSS.escape(from)}"][data-to="${CSS.escape(to)}"]`,
+    )
+  );
+let quietTimer = 0;
+/** Draws the board again when the next line on it is to fade. */
+function drawWhenQuiet() {
+  clearTimeout(quietTimer);
+  const at = nextQuietAt(page.lastLayout?.flowPaths ?? [], Date.now());
+  if (at !== null) quietTimer = window.setTimeout(draw, at - Date.now() + 20);
+}
+const syncFlights = () => flights.sync(isOverlaySurface ? null : flightLine(page, document.hidden));
+document.addEventListener("visibilitychange", syncFlights);
+
 function draw() {
   if (drawPending) return;
   drawPending = true;
   requestAnimationFrame(() => {
     drawPending = false;
     renderAll();
+    syncFlights();
+    drawWhenQuiet();
   });
 }
 
@@ -682,6 +770,7 @@ function collectOtherLineBlockers() {
       page.localDevice,
       page.priorityOverrides,
       liveAccounts,
+      { skipPersonMessages: page.forYouSupported },
     ).filter((it) => !archived.has(it.key) && !isSnoozed(page.snoozedUntil, it.key, nowMs));
     for (const it of items) {
       out.push({
@@ -738,6 +827,21 @@ const popoversCtrl = createPopoversController({
   setQuietMode,
 });
 
+const refusedNote = createRefusedNote({
+  ask,
+  box: el("refused-names"),
+  line: () => page.line,
+  // Until the line's seats have come none of them is known to be missing.
+  isHere: (seat) =>
+    !page.backfillDone || isSeatHere(page.status.objects.get(seat), page.localDevice),
+});
+
+const lostBlock = createLostBlock({
+  ask,
+  box: el("drawer-lost"),
+  open: () => ({ line: page.queueLine ?? page.line, seat: page.queueSeat }),
+});
+
 const wakesNote = createWakesNote({
   ask,
   box: el("wakes-note"),
@@ -747,6 +851,8 @@ const wakesNote = createWakesNote({
 
 const drawerCtrl = createSeatDrawerController({
   page,
+  whyGone: (seat) => refusedNote.whyGone(seat),
+  onSubject: () => lostBlock.changed(),
   el,
   ask,
   sendWs,
@@ -763,6 +869,32 @@ const drawerCtrl = createSeatDrawerController({
     popoversCtrl.syncHistoryDot();
   },
   openRemoveSeatSheet: (seat, line) => void seatFormCtrl.openRemoveSeatSheet(seat, line),
+  draw,
+});
+
+const forYouCtrl = createForYouController({
+  page,
+  ask,
+  drawerCtrl,
+  onNotifyQuestion: (item) => {
+    const copy = formatForYouQuestionNotification(item.seat, item.line);
+    fireForYouDesktopNotification({
+      enabled: Boolean(page.notifyPrefs.forYouDesktop),
+      isOverlay: isOverlaySurface,
+      title: copy.title,
+      body: copy.body,
+      tag: `for-you:${item.id}`,
+      onAction: () => {
+        showView("now");
+        setEntryMode(false);
+        setConstellationMode(false);
+        page.triageOpen = true;
+        page.triageFocusForYou = true;
+        el("triage-dock").removeAttribute("data-sig");
+        draw();
+      },
+    });
+  },
   draw,
 });
 
@@ -830,6 +962,7 @@ const collabCtrl = createCollabViewController({
     page.closedThreads.add(rootId);
     draw();
   },
+  getForYouThreadState: () => forYouCtrl.getThreadDecisionState(),
   draw,
 });
 
@@ -927,6 +1060,7 @@ async function fetchLineSnapshot(line) {
   }
   snap.threads = buildThreads(snap.messages.values(), snap.objects, {
     closedIds: page.closedThreads,
+    forYou: forYouCtrl.getThreadDecisionState(),
   });
 }
 
@@ -1007,6 +1141,7 @@ function selectLine(line) {
   page.backfillDone = false;
   page.lineActivatedAt = Date.now();
   page.selectedNodes.clear();
+  syncSelectionBadge();
   page.highlightedThread = null;
   page.highlightAccount = null;
   page.selectedThread = null;
@@ -1024,6 +1159,7 @@ function selectLine(line) {
 
   void opsCtrl.loadRules();
   wakesNote.lineChanged();
+  void refusedNote.refresh();
   void backfillLine(line);
   followLineLog();
   draw();
@@ -1099,7 +1235,12 @@ async function backfillLine(line) {
 
 /** @param {Record<string, unknown>} record @param {string} line @param {boolean} live */
 function ingestLogRecord(record, line, live) {
-  if (live && line === page.line) wakesNote.onRecord(record);
+  if (live) {
+    if (line === page.line) wakesNote.onRecord(record);
+    refusedNote.onRecord(line, record);
+    lostBlock.onRecord(line, record);
+    void refreshFailedCount(line, record);
+  }
   applyLogRecord(record, line, live, {
     currentLine: page.line,
     queueSeat: page.queueSeat,
@@ -1158,14 +1299,28 @@ function followStreams() {
 
 /** @param {Record<string, unknown>} m */
 function onPush(m) {
+  if (flights.push(m)) return;
   const type = m["type"];
   const id = m["id"];
 
   if (type === "following" && id === page.boardId) {
-    const res = /** @type {{ lines?: unknown, inbox?: unknown } | null} */ (m["result"] ?? null);
+    const res = /** @type {{ lines?: unknown, inbox?: unknown, for_you?: unknown } | null} */ (
+      m["result"] ?? null
+    );
     if (res?.inbox !== undefined) {
       applyDecisionInbox(normalizeDecisionInbox(res.inbox));
     }
+    const fy = parseForYouCounts(res?.for_you);
+    if (fy !== null) {
+      page.forYouSupported = true;
+      page.forYouCounts = fy;
+      void forYouCtrl.refreshInbox({ initial: true });
+    } else {
+      page.forYouSupported = false;
+      page.forYouCounts = null;
+      forYouCtrl.render();
+    }
+    el("triage-dock").removeAttribute("data-sig");
     draw();
     return;
   }
@@ -1218,11 +1373,26 @@ function onPush(m) {
       const snap = ensureLineSnap(ev["line"]);
       snap.objects.delete(ev["seat"]);
       if (ev["line"] === page.line) page.status.objects.delete(ev["seat"]);
+      // Seen now, not at the next draw: a tab in the background draws nothing, and the name may be
+      // another session's by then.
+      forYouCtrl.lookAtSeats();
+      if (ev["line"] === (page.queueLine ?? page.line) && page.queueSeat === ev["seat"]) {
+        drawerCtrl.renderSeatDrawer();
+      }
       draw();
     } else if (kind === "inbox") {
       applyDecisionInbox(normalizeDecisionInbox(ev));
       el("triage-dock").removeAttribute("data-sig");
       draw();
+    } else if (kind === "for_you") {
+      const fy = parseForYouCounts(ev);
+      if (fy !== null) {
+        page.forYouSupported = true;
+        page.forYouCounts = fy;
+        el("triage-dock").removeAttribute("data-sig");
+        void forYouCtrl.refreshInbox();
+        draw();
+      }
     } else if (kind === "lines") {
       void loadLines();
     } else if (kind === "synced") {
@@ -1276,7 +1446,33 @@ function applyLocalStatus(raw) {
     page.localDevice = raw["device_name"];
   }
   if (page.rawAccountsList.length > 0) opsCtrl.renderAccountsRack();
+  drawEndingLines();
   draw();
+}
+
+/**
+ * A seat's count of messages that could not be put into its session, on its card: read again when
+ * it may have changed.
+ * @param {string} line @param {Record<string, unknown>} record
+ */
+async function refreshFailedCount(line, record) {
+  const seat = typeof record["seat"] === "string" ? record["seat"] : "";
+  const objects = line === page.line ? page.status.objects : ensureLineSnap(line).objects;
+  if (!failedCountStale(record, objects.get(seat))) return;
+  const r = await ask("status.get", { seat }, line);
+  const now = r.ok && Array.isArray(r.result) ? r.result[0] : undefined;
+  const before = objects.get(seat);
+  if (now === undefined || before === undefined || now["seat"] !== seat) return;
+  objects.set(seat, { ...before, failed_deliveries: now["failed_deliveries"] });
+  draw();
+}
+
+/** The lines this computer is about to clear, at the top of the page. */
+function drawEndingLines() {
+  renderEndingLines(el("ending-lines"), page.localRawStatus?.["ending_lines"], {
+    now: Date.now(),
+    copyText,
+  });
 }
 
 const STATE_TEXT = { connected: "live", disconnected: "reconnecting", disabled: "off" };
@@ -1321,6 +1517,8 @@ async function onState(state) {
   await loadLines();
   followStreams();
   void wakesNote.refresh();
+  void refusedNote.refresh();
+  void lostBlock.refresh();
   drawerCtrl.connected();
   void loadPrimarySeats();
   void refreshInbox().then(() => draw());
@@ -1362,6 +1560,7 @@ function connect(delay) {
     page.statusId = null;
     page.logId = null;
     page.transcriptId = null;
+    flights.disconnected();
     if (page.over) return;
     drawerCtrl.disconnected();
     page.wsFailCount += 1;
@@ -1563,9 +1762,22 @@ function renderBackgroundPill() {
 
 function renderAll() {
   const now = Date.now();
+  drawEndingLines();
+  refusedNote.draw();
+  forYouCtrl.lookAtSeats();
+  const forYouThreadState = forYouCtrl.getThreadDecisionState();
   page.threads = buildThreads(page.messages.values(), page.status.objects, {
     closedIds: page.closedThreads,
+    forYou: forYouThreadState,
   });
+  for (const snap of page.allLines.values()) {
+    if (snap.line !== page.line) {
+      snap.threads = buildThreads(snap.messages.values(), snap.objects, {
+        closedIds: page.closedThreads,
+        forYou: forYouThreadState,
+      });
+    }
+  }
   const hiddenAlerts = effectiveHiddenAlertKeys(now);
   const gov = visibleDecisionInbox();
   const otherBlockers = collectOtherLineBlockers();
@@ -1578,11 +1790,19 @@ function renderAll() {
     page.localDevice,
     page.priorityOverrides,
     liveQuotaAccounts,
+    { skipPersonMessages: page.forYouSupported },
   ).filter((it) => !hiddenAlerts.has(it.key));
   const workingCount = [...page.status.objects.values()].filter(
     (o) => isSeat(o) && stateClass(o["state"]) === "working",
   ).length;
-  const alertState = classifyWebAlertState(lineItems, gov, otherBlockers.length, workingCount);
+  const fyQuestions = page.forYouSupported ? (page.forYouCounts?.questions ?? 0) : 0;
+  const alertState = classifyWebAlertState(
+    lineItems,
+    gov,
+    otherBlockers.length,
+    workingCount,
+    fyQuestions,
+  );
   if (document.title !== alertState.title) document.title = alertState.title;
   const fav = /** @type {HTMLLinkElement | null} */ (document.getElementById("app-favicon"));
   if (fav !== null && !fav.href.endsWith(alertState.favicon)) fav.href = alertState.favicon;
@@ -1684,10 +1904,14 @@ function renderAll() {
   );
 
   // Triage dock & top-bar needs pill
+  if (page.forYouSupported && page.triageOpen) {
+    forYouCtrl.render();
+  }
   renderTriageDock({
     doc: document,
     dockEl: el("triage-dock"),
     needsPill: /** @type {HTMLButtonElement} */ (el("needs-pill")),
+    forYouPill: /** @type {HTMLButtonElement | null} */ (document.getElementById("for-you-pill")),
     objects: page.status.objects,
     threads: page.threads,
     localDevice: page.localDevice,
@@ -1695,6 +1919,10 @@ function renderAll() {
     archivedAlerts: hiddenAlerts,
     otherLineBlockers: otherBlockers,
     inbox: gov,
+    forYouSupported: page.forYouSupported,
+    forYouCounts: page.forYouCounts,
+    forYouElement: forYouCtrl.element,
+    focusForYou: page.triageFocusForYou,
     priorityOverrides: page.priorityOverrides,
     triageOpen: page.triageOpen,
     suppressDock: page.entryMode || page.constellationMode,
@@ -1702,6 +1930,7 @@ function renderAll() {
     now,
     onToggleOpen: () => {
       page.triageOpen = !page.triageOpen;
+      if (!page.triageOpen) page.triageFocusForYou = false;
       el("triage-dock").removeAttribute("data-sig");
       draw();
     },
@@ -1741,6 +1970,8 @@ function renderAll() {
   });
 
   if (page.view === "now") {
+    pruneStaleSelectedNodes(page.selectedNodes, page.status.objects);
+    syncSelectionBadge();
     renderEntryDesk();
     if (page.entryMode || page.constellationMode) {
       el("attention-swimlane").hidden = true;
@@ -1753,7 +1984,9 @@ function renderAll() {
         const objs = [...s.objects.values()];
         const seats = objs.filter(isSeat);
         const hubName = hubOfRules(s.rules);
-        const roots = [...s.threads.values()].filter((th) => th.parent === null);
+        const roots = [...s.threads.values()].filter(
+          (th) => th.parent === null && !isSystemNoticeThread(th),
+        );
         const users = new Set(
           seats
             .map((o) => (typeof o["user"] === "string" && o["user"] !== "" ? o["user"] : page.me))
@@ -1825,6 +2058,7 @@ function renderAll() {
         messages: page.messages,
         threads: page.threads,
         seenPairs: page.seenPairs,
+        sent: sentOn.get(page.line ?? "")?.values() ?? [],
         localDevice: page.localDevice,
         me: page.me,
         localAccounts: liveQuotaAccounts,
@@ -1881,6 +2115,7 @@ function renderAll() {
         onToggleNodeSelect: (key) => {
           if (page.selectedNodes.has(key)) page.selectedNodes.delete(key);
           else page.selectedNodes.add(key);
+          syncSelectionBadge();
           draw();
         },
         onPortConnect: (_fromSeat, toSeat) => {
@@ -1951,6 +2186,9 @@ function renderAll() {
         page.permDryTarget = permRes.target;
         page.permDryVerdict = permRes.verdict;
       }
+      if (pruneStaleSelectedNodes(page.selectedNodes, page.status.objects, page.lastLayout.pools)) {
+        syncSelectionBadge();
+      }
     }
 
     // Bottom thread timeline rail
@@ -1988,6 +2226,18 @@ function renderAll() {
       ...(multiRows !== undefined ? { multiLineRows: multiRows } : {}),
       onFilterChange: (f) => {
         page.timelineFilter = f;
+        const nextSize = nextTimelineSize(page.timelineSize, "filter");
+        if (nextSize !== page.timelineSize) {
+          page.timelineSize = nextSize;
+          syncTimelineDockSize(
+            document,
+            el("timeline-dock"),
+            el("tl-body"),
+            el("tl-toggle-size"),
+            page.timelineSize,
+            document.getElementById("tl-toggle-tall"),
+          );
+        }
         draw();
       },
       onHighlightThread: (rootId) => {
@@ -2044,11 +2294,24 @@ function setCanvasLens(lens) {
   draw();
 }
 
+function syncSelectionBadge() {
+  const badge = document.getElementById("sel-count-badge");
+  if (badge === null) return;
+  const count = page.selectedNodes.size;
+  badge.hidden = count === 0;
+  badge.textContent = count > 0 ? `${count} selected ×` : "";
+}
+
 /** @param {"pan" | "select"} tool */
 function setCanvasTool(tool) {
   page.canvasTool = tool;
   el("tool-pan-btn").classList.toggle("is-on", tool === "pan");
   el("tool-select-btn").classList.toggle("is-on", tool === "select");
+  if (panZoom !== null) {
+    panZoom.syncToolMode();
+  } else {
+    el("territory-viewport").classList.toggle("is-select-mode", tool === "select");
+  }
   requestAnimationFrame(() => updateSegmentedSlider("tool-slider", `#tool-${tool}-btn`, ""));
 }
 
@@ -2062,6 +2325,8 @@ function updateDefaultViewButton() {
 function wire() {
   hydrateStaticIcons();
   popoversCtrl.wireGlobalTooltips();
+  updateSegmentedSlider("lens-slider", `#lens-${page.canvasLens}-btn`);
+  updateSegmentedSlider("tool-slider", `#tool-${page.canvasTool}-btn`);
 
   // View nav tabs
   for (const b of document.querySelectorAll("nav.views button[data-view]")) {
@@ -2125,11 +2390,30 @@ function wire() {
   });
 
   // Topbar popovers
+  document.getElementById("for-you-pill")?.addEventListener("click", () => {
+    showView("now");
+    setEntryMode(false);
+    setConstellationMode(false);
+    if (page.triageOpen && page.triageFocusForYou) {
+      page.triageOpen = false;
+      page.triageFocusForYou = false;
+    } else {
+      page.triageOpen = true;
+      page.triageFocusForYou = true;
+    }
+    el("triage-dock").removeAttribute("data-sig");
+    draw();
+    if (page.triageOpen) {
+      const stackEl = el("triage-dock").querySelector(".triage-stack");
+      if (stackEl instanceof HTMLElement) stackEl.scrollTop = 0;
+    }
+  });
   el("needs-pill").addEventListener("click", () => {
     showView("now");
     setEntryMode(false);
     setConstellationMode(false);
     page.triageOpen = !page.triageOpen;
+    page.triageFocusForYou = false;
     el("triage-dock").removeAttribute("data-sig");
     draw();
   });
@@ -2211,6 +2495,12 @@ function wire() {
   });
   el("tool-pan-btn").addEventListener("click", () => setCanvasTool("pan"));
   el("tool-select-btn").addEventListener("click", () => setCanvasTool("select"));
+  el("sel-count-badge").addEventListener("click", () => {
+    if (page.selectedNodes.size === 0) return;
+    page.selectedNodes.clear();
+    syncSelectionBadge();
+    draw();
+  });
   el("zoom-out-btn").addEventListener("click", () => panZoom?.zoomBy(0.84));
   el("zoom-in-btn").addEventListener("click", () => panZoom?.zoomBy(1.18));
   el("zoom-pct-btn").addEventListener("click", () => panZoom?.resetView());
@@ -2222,10 +2512,42 @@ function wire() {
   });
   el("zoom-const-btn").addEventListener("click", () => setConstellationMode(true));
 
-  // Timeline dock resize toggle
-  el("tl-toggle-size").addEventListener("click", () => {
-    page.timelineExpanded = !page.timelineExpanded;
-    el("timeline-dock").classList.toggle("is-expanded", page.timelineExpanded);
+  // Timeline dock collapse / expand controls
+  const applyTimelineSize = (/** @type {"normal" | "compact" | "expanded"} */ nextSize) => {
+    page.timelineSize = nextSize;
+    syncTimelineDockSize(
+      document,
+      el("timeline-dock"),
+      el("tl-body"),
+      el("tl-toggle-size"),
+      page.timelineSize,
+      document.getElementById("tl-toggle-tall"),
+    );
+    window.setTimeout(() => {
+      ambient?.redraw();
+      draw();
+    }, 200);
+  };
+  syncTimelineDockSize(
+    document,
+    el("timeline-dock"),
+    el("tl-body"),
+    el("tl-toggle-size"),
+    page.timelineSize,
+    document.getElementById("tl-toggle-tall"),
+  );
+  el("tl-toggle-tall").addEventListener("click", (e) => {
+    e.stopPropagation();
+    applyTimelineSize(nextTimelineSize(page.timelineSize, "tall"));
+  });
+  el("tl-toggle-size").addEventListener("click", (e) => {
+    e.stopPropagation();
+    applyTimelineSize(nextTimelineSize(page.timelineSize, "toggle"));
+  });
+  document.querySelector("#timeline-dock .tl-head")?.addEventListener("dblclick", (e) => {
+    const target = /** @type {Element | null} */ (e.target);
+    if (target !== null && target.closest("button") !== null) return;
+    applyTimelineSize(nextTimelineSize(page.timelineSize, "dblclick"));
   });
 
   // Seat Drawer
@@ -2375,6 +2697,11 @@ function wire() {
       } else if (page.queueSeat !== null) {
         e.preventDefault();
         drawerCtrl.closeDrawer();
+      } else if (page.selectedNodes.size > 0) {
+        e.preventDefault();
+        page.selectedNodes.clear();
+        syncSelectionBadge();
+        draw();
       } else {
         popoversCtrl.closeAllTopPopovers();
       }
@@ -2418,23 +2745,17 @@ function wire() {
         },
         onMarqueeSelect: (rect, additive) => {
           const next = additive ? new Set(page.selectedNodes) : new Set();
-          for (const node of el("territory-graph").querySelectorAll("[data-seat]")) {
-            const seat = node.getAttribute("data-seat");
-            if (!seat) continue;
-            const r = node.getBoundingClientRect();
-            const overlaps =
-              r.right >= rect.left &&
-              r.left <= rect.right &&
-              r.bottom >= rect.top &&
-              r.top <= rect.bottom;
-            if (overlaps) next.add(seat);
+          for (const key of collectMarqueeContainedKeys(el("territory-graph"), rect)) {
+            next.add(key);
           }
           page.selectedNodes = next;
+          syncSelectionBadge();
           draw();
         },
         onClearSelection: () => {
           if (page.selectedNodes.size > 0) {
             page.selectedNodes.clear();
+            syncSelectionBadge();
             draw();
           }
         },

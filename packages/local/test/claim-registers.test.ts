@@ -13,6 +13,7 @@ import {
   inProcessWithStore,
   type RawConn,
   Sandbox,
+  STAND_IN_PID,
   testDeclaration,
   until,
 } from "./helpers.ts";
@@ -133,13 +134,13 @@ describe("claimed by its name on a line on the cloud (4.2, 5.0)", () => {
   // once the control plane registered it.
   it("registered first, then claimed", async (t) => {
     const s = await serve(t);
-    await s.list([{ id: "s1", pid: 4242, name: "team:dev" }]);
-    const r = ok(await s.claim("dev", "s1", 4242));
+    await s.list([{ id: "s1", pid: STAND_IN_PID, name: "team:dev" }]);
+    const r = ok(await s.claim("dev", "s1", STAND_IN_PID));
     assert.match(String(r["instance"]), /^1\./, "the control plane's holder");
     assert.deepEqual(s.asked, ["team:dev"]);
     assert.ok(s.live("dev"));
     // Held now: claimed again without asking.
-    assert.equal(ok(await s.claim("dev", "s1", 4242))["instance"], r["instance"]);
+    assert.equal(ok(await s.claim("dev", "s1", STAND_IN_PID))["instance"], r["instance"]);
     assert.deepEqual(s.asked, ["team:dev"]);
   });
 
@@ -148,7 +149,7 @@ describe("claimed by its name on a line on the cloud (4.2, 5.0)", () => {
   it("offline: offline, nothing claimed", async (t) => {
     const s = await serve(t);
     s.control.answer = "offline";
-    assert.equal(code(await s.claim("dev", "s1", 4242)), "offline");
+    assert.equal(code(await s.claim("dev", "s1", STAND_IN_PID)), "offline");
     assert.equal(s.store.identities.seat("team", "dev"), null);
   });
 
@@ -159,17 +160,17 @@ describe("claimed by its name on a line on the cloud (4.2, 5.0)", () => {
     t.mock.timers.enable({ apis: ["Date"], now: 1_800_000_000_000 });
     const s = await serve(t);
     s.control.answer = "name_taken";
-    assert.equal(code(await s.claim("dev", "s1", 4242)), "name_taken");
-    assert.equal(code(await s.claim("dev", "s1", 4242)), "name_taken");
+    assert.equal(code(await s.claim("dev", "s1", STAND_IN_PID)), "name_taken");
+    assert.equal(code(await s.claim("dev", "s1", STAND_IN_PID)), "name_taken");
     assert.deepEqual(s.asked, ["team:dev"], "asked once");
     assert.equal(s.store.identities.seat("team", "dev"), null);
     t.mock.timers.tick(REFUSAL_MS + 1);
-    assert.equal(code(await s.claim("dev", "s1", 4242)), "name_taken");
+    assert.equal(code(await s.claim("dev", "s1", STAND_IN_PID)), "name_taken");
     assert.equal(s.asked.length, 2, "asked again once the time passed");
     // The line changed (a pull landing): asked again at once, and claimed now.
     s.control.answer = "ok";
     s.pulled(2);
-    assert.ok(ok(await s.claim("dev", "s1", 4242))["instance"]);
+    assert.ok(ok(await s.claim("dev", "s1", STAND_IN_PID))["instance"]);
     assert.equal(s.asked.length, 3);
   });
 
@@ -178,10 +179,10 @@ describe("claimed by its name on a line on the cloud (4.2, 5.0)", () => {
   it("with seat.register at once: one gets the seat, the other taken", async (t) => {
     const s = await serve(t);
     s.control.delay = 50;
-    await s.list([{ id: "s1", pid: 4242, name: "team:dev" }]);
+    await s.list([{ id: "s1", pid: STAND_IN_PID, name: "team:dev" }]);
     const op = await s.open({ client: { kind: "cli" }, line: "team" });
     const [claimed, registered] = await Promise.all([
-      s.claim("dev", "s1", 4242),
+      s.claim("dev", "s1", STAND_IN_PID),
       op.request("seat.register", { name: "dev" }),
     ]);
     const outcomes = [claimed, registered].map((f) =>
@@ -198,8 +199,11 @@ describe("claimed by its name on a line on the cloud (4.2, 5.0)", () => {
   it("one session's claims at once: one seat; the same seat twice: one instance", async (t) => {
     const s = await serve(t);
     s.control.delay = 50;
-    await s.list([{ id: "s1", pid: 4242, name: "team:dev" }]);
-    const [dev, rev] = await Promise.all([s.claim("dev", "s1", 4242), s.claim("rev", "s1", 4242)]);
+    await s.list([{ id: "s1", pid: STAND_IN_PID, name: "team:dev" }]);
+    const [dev, rev] = await Promise.all([
+      s.claim("dev", "s1", STAND_IN_PID),
+      s.claim("rev", "s1", STAND_IN_PID),
+    ]);
     const outcomes = [dev, rev].map((f) =>
       f["ok"] === true ? "ok" : (f["error"] as { code: string }).code,
     );
@@ -207,8 +211,11 @@ describe("claimed by its name on a line on the cloud (4.2, 5.0)", () => {
     assert.equal([s.live("dev"), s.live("rev")].filter((x) => x !== null).length, 1, "one seat");
     const t2 = await serve(t);
     t2.control.delay = 50;
-    await t2.list([{ id: "s1", pid: 4242, name: "team:dev" }]);
-    const [a, b] = await Promise.all([t2.claim("dev", "s1", 4242), t2.claim("dev", "s1", 4242)]);
+    await t2.list([{ id: "s1", pid: STAND_IN_PID, name: "team:dev" }]);
+    const [a, b] = await Promise.all([
+      t2.claim("dev", "s1", STAND_IN_PID),
+      t2.claim("dev", "s1", STAND_IN_PID),
+    ]);
     assert.equal(ok(a)["instance"], ok(b)["instance"], "one instance");
   });
 
@@ -216,7 +223,7 @@ describe("claimed by its name on a line on the cloud (4.2, 5.0)", () => {
   // control plane before it is refused here.
   it("a name no session may take: refused here, nothing asked", async (t) => {
     const s = await serve(t);
-    assert.equal(code(await s.claim("system", "s1", 4242)), "not_allowed");
+    assert.equal(code(await s.claim("system", "s1", STAND_IN_PID)), "not_allowed");
     assert.deepEqual(s.asked, []);
   });
 });
@@ -226,10 +233,10 @@ describe("a rename followed on a line on the cloud (4.2, 5.0)", () => {
   // it, or not followed once it did: the old instance exits, the session is the new seat's.
   it("the new name registered first, then followed", async (t) => {
     const s = await serve(t);
-    await s.list([{ id: "s1", pid: 4242, name: "team:dev" }]);
-    ok(await s.claim("dev", "s1", 4242));
+    await s.list([{ id: "s1", pid: STAND_IN_PID, name: "team:dev" }]);
+    ok(await s.claim("dev", "s1", STAND_IN_PID));
     s.control.delay = 30;
-    await s.list([{ id: "s1", pid: 4242, name: "team:rev" }]);
+    await s.list([{ id: "s1", pid: STAND_IN_PID, name: "team:rev" }]);
     assert.ok(s.live("dev"), "not followed before the name is registered");
     // Followed once registered (until throws otherwise).
     await until(() => s.live("rev") !== null);
@@ -242,10 +249,10 @@ describe("a rename followed on a line on the cloud (4.2, 5.0)", () => {
   it("refused or offline: stays as it was, name_mismatch", async (t) => {
     for (const answer of ["name_taken", "offline"] as const) {
       const s = await serve(t);
-      await s.list([{ id: "s1", pid: 4242, name: "team:dev" }]);
-      ok(await s.claim("dev", "s1", 4242));
+      await s.list([{ id: "s1", pid: STAND_IN_PID, name: "team:dev" }]);
+      ok(await s.claim("dev", "s1", STAND_IN_PID));
       s.control.answer = answer;
-      await s.list([{ id: "s1", pid: 4242, name: "team:rev" }]);
+      await s.list([{ id: "s1", pid: STAND_IN_PID, name: "team:rev" }]);
       await until(() => s.asked.length === 2);
       await new Promise((r) => setTimeout(r, 50));
       assert.ok(s.live("dev"), `${answer}: still dev's`);
@@ -261,7 +268,7 @@ describe("a rename followed on a line on the cloud (4.2, 5.0)", () => {
 });
 
 describe("seat rebind to a new seat on a line on the hub (4.14 create, 5.0)", () => {
-  const S1 = { id: "s1", pid: 4242 };
+  const S1 = { id: "s1", pid: STAND_IN_PID };
   /** An operator's rebind of s1 to the new seat fresh, the hub slow to answer. */
   async function slow(t: TestContext) {
     const s = await serve(t);
@@ -276,17 +283,17 @@ describe("seat rebind to a new seat on a line on the hub (4.14 create, 5.0)", ()
   }
 
   // Fails if the seat is made before the hub has its name, or not made after; or if, renamed to
-  // another seat's name since, it does not follow, that name registered first too.
-  it("its name registered first; renamed, it follows", async (t) => {
+  // another seat's name since, the session leaves the seat it was given, or that name is registered.
+  it("its name registered first; renamed, it stays", async (t) => {
     const s = await slow(t);
     assert.equal(s.store.identities.seat("team", "fresh"), null, "not before the answer");
     ok(await s.done);
     assert.equal(s.live("fresh")?.sessionId, "s1");
     await s.list([{ ...S1, name: "team:qa" }]);
-    await until(() => s.live("qa") !== null, 5_000).catch(() => {});
-    assert.equal(s.live("qa")?.sessionId, "s1");
-    assert.equal(s.live("fresh"), null);
-    assert.deepEqual(s.asked, ["team:fresh", "team:qa"]);
+    await until(() => s.live("qa") !== null, 1_000).catch(() => {});
+    assert.equal(s.live("fresh")?.sessionId, "s1");
+    assert.equal(s.live("qa"), null);
+    assert.deepEqual(s.asked, ["team:fresh"]);
     assert.deepEqual(s.released, []);
   });
 
@@ -295,7 +302,7 @@ describe("seat rebind to a new seat on a line on the hub (4.14 create, 5.0)", ()
   it("claimed for another seat meanwhile: taken, the name given back", async (t) => {
     const s = await slow(t);
     await s.list([{ ...S1, name: "team:dev" }]);
-    ok(await s.claim("dev", "s1", 4242));
+    ok(await s.claim("dev", "s1", STAND_IN_PID));
     assert.equal(code(await s.done), "taken");
     assert.equal(s.live("dev")?.sessionId, "s1");
     assert.equal(s.store.identities.seat("team", "fresh"), null);

@@ -33,6 +33,7 @@
 // hello's reply and the events, and makes requests.
 
 import { ENVELOPE_VERSIONS, PERSON_ENVELOPE } from "@fluxvita/batolin-protocol/message.ts";
+import { PARTS_ENVELOPE } from "@fluxvita/batolin-protocol/parts.ts";
 import type { DeviceKey } from "../device-key.ts";
 import { hubSchema } from "../hub/lan/hub-schema.ts";
 
@@ -199,8 +200,17 @@ export class CloudConnection {
 
   /** Whether the last hello reply says the hub takes messages from and to people (0042). */
   takesPeople(): boolean {
+    return this.hubReads(PERSON_ENVELOPE);
+  }
+
+  /** Whether it says so of what goes with a person's message: quotes and files (0059). */
+  takesParts(): boolean {
+    return this.hubReads(PARTS_ENVELOPE);
+  }
+
+  private hubReads(version: number): boolean {
     const versions = this.helloReply?.["envelope_versions"];
-    return Array.isArray(versions) && versions.includes(PERSON_ENVELOPE);
+    return Array.isArray(versions) && versions.includes(version);
   }
 
   /** Starts connecting (and keeping connected). */

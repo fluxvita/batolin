@@ -193,6 +193,32 @@ describe("msg.deliver", () => {
     assert.deepEqual(r.ensured, [2]);
   });
 
+  // Fails if the device drops, on the way in, what a person quoted and sent along (0059).
+  it("a person's quotes and files are handed on, and whom else it was written to", async (t) => {
+    const r = await rig(t);
+    const given: StoredMessage[] = [];
+    r.inbox.messages = {
+      receiveRelayed: (m: StoredMessage) => {
+        given.push(m);
+        return [];
+      },
+    } as unknown as typeof r.inbox.messages;
+    const parts = [{ kind: "file" as const, name: "a", text: "x" }];
+    const m = envelope({
+      subject: "seat.dev",
+      from: { kind: "person", user: "corp:alice" },
+      origin: "person",
+      parts,
+      also_to: ["dev2"],
+    });
+    r.deliver(m, ["dev"], 1);
+    await until(() => r.acks().length === 1);
+    assert.deepEqual(
+      given.map((g) => [g.id, g.parts, g.also_to]),
+      [[m.id, parts, ["dev2"]]],
+    );
+  });
+
   // Fails if an item sent again (the same queue, at or before the cursor) is delivered again
   // instead of only acknowledged, or one replayed in a realigned queue (a new id) is delivered
   // again (the records cover the retention).

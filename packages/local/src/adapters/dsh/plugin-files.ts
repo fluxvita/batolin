@@ -13,6 +13,7 @@
 // in the inbox (research/dsh-probes §8). A guardrail, with a test that every message sent has it.
 
 import { UNSEEN } from "../../seen.ts";
+import { PARAMETERS, TOOL_TIMEOUT_MS } from "../../tool/words.ts";
 import { PLUGIN_SOURCE } from "./transcript.ts";
 
 /** The dsh versions the plugin is for: 0.3, its prereleases included. */
@@ -72,7 +73,7 @@ export const SOURCE = ${JSON.stringify(PLUGIN_SOURCE)};
 const RETRY_MIN_MS = 1000;
 const RETRY_MAX_MS = 60000;
 /** The tool's longest wait for the adapter (decision 0039); dsh's cancel signal stops it sooner. */
-export const TOOL_TIMEOUT_MS = 30000;
+export const TOOL_TIMEOUT_MS = ${TOOL_TIMEOUT_MS};
 /** How far up a subagent's parents the tool looks for its root session. */
 const PARENT_HOPS = 16;
 const TOOL_DESCRIPTION =
@@ -513,14 +514,14 @@ export function apply(ctx, config = {}) {
     timeoutMs: config.toolTimeoutMs ?? TOOL_TIMEOUT_MS,
     parameters: {
       action: { type: "string", required: true, enum: ["send", "reply", "status", "join", "leave"], description: "send, reply, status, join or leave." },
-      seat: { type: "string", description: "join: the seat to be, <line>:<name>." },
-      new_line: { type: "boolean", description: "join: make the line when it is not there; only when your user wants a new one." },
-      to: { type: "string", description: "send: a seat name, a subject, or me: your user, who reads it later, on batolin's page. When they are not at this session (they said they are going, or a message began this turn), send to me before your turn ends, without being asked to: you need something only they know or decide (mark question), the work they asked for is done (mark done), or something went wrong. One message, no progress. Not when they have just typed here, and not for work another seat gave you: answer that seat. For what cannot be undone, spends money or gives something out, ask in the session and send only that a question waits there." },
-      id: { type: "string", description: "reply: the id of the message answered." },
-      text: { type: "string", description: "send and reply: the message's text." },
+      seat: { type: "string", description: ${JSON.stringify(PARAMETERS.seat)} },
+      new_line: { type: "boolean", description: ${JSON.stringify(PARAMETERS.new_line)} },
+      to: { type: "string", description: ${JSON.stringify(PARAMETERS.to)} },
+      id: { type: "string", description: ${JSON.stringify(PARAMETERS.id)} },
+      text: { type: "string", description: ${JSON.stringify(PARAMETERS.text)} },
       urgent: { type: "boolean", description: "send and reply, to a seat: do not wait for its turn to end. It interrupts: only when it must stop or is doing the wrong thing now, and say in full what is to stop." },
-      mark: { type: "string", enum: ["progress", "question", "done"], description: "send and reply: what this message is. question: you need an answer; done: what you were asked is finished; progress: on the way, not finished." },
-      notify: { type: "boolean", description: "send, to a seat: a message tells you when it has answered, or has finished without an answer. Then you need not wait: end your turn, or go on with other work." },
+      mark: { type: "string", enum: ["progress", "question", "done"], description: ${JSON.stringify(PARAMETERS.mark)} },
+      notify: { type: "boolean", description: ${JSON.stringify(PARAMETERS.notify)} },
     },
     output: {
       schema: {

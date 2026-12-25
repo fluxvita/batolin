@@ -13,10 +13,13 @@ import type { SentResult } from "../src/cli/commands/send.ts";
 import type { RemoteAccount } from "../src/cloud/account-link.ts";
 import type { SeatNow } from "../src/local/accounts.ts";
 import type { AccountStatus } from "../src/local/admin.ts";
+import { MARK_MAX } from "../src/local/person-inbox.ts";
 import type { SeatSignals } from "../src/local/signals.ts";
-import type { RunEvent } from "../src/local/store/store.ts";
+import type { InboxState } from "../src/local/store/for-person.ts";
+import type { RunEvent, StoredMessage } from "../src/local/store/store.ts";
 import { quoted as quotedOnTheCommandLine } from "../src/names.ts";
 import { uiAssets } from "../src/ui/assets.ts";
+import type { ForYou } from "../src/ui/board.ts";
 import {
   call,
   STORAGE_KEY,
@@ -24,6 +27,11 @@ import {
   startSession,
   tokenFromHash,
 } from "../src/ui/page/boot.js";
+import {
+  collectMarqueeContainedKeys,
+  initCanvasPanZoom,
+  pruneStaleSelectedNodes,
+} from "../src/ui/page/canvas-camera.js";
 import {
   accountEnvPayload,
   buildPersonPublishParams,
@@ -49,9 +57,28 @@ import {
   rememberSeatDeviceName,
   SENDING_UNAVAILABLE_MESSAGE,
 } from "../src/ui/page/capabilities.js";
-import { renderRelations, renderThread } from "../src/ui/page/collab.js";
+import {
+  renderRelations,
+  renderThread,
+  sampleRailAnchors,
+  syncMessageJumpRail,
+} from "../src/ui/page/collab.js";
 import { renderConstellationCosmos } from "../src/ui/page/constellation.js";
+import {
+  chunkMarkIds,
+  collectOwnedSeatsAcrossLines,
+  createForYouController,
+  describeForYouSeatCaveats,
+  FOR_YOU_DISCLAIMER,
+  FOR_YOU_MARK_MAX,
+  formatForYouQuestionNotification,
+  normalizePersonInboxPage,
+  parseForYouCounts,
+  renderForYouMessageBody,
+  sortAndFoldForYouItems,
+} from "../src/ui/page/for-you.js";
 import { normalizeTranscript, resumeTranscript } from "../src/ui/page/graph.js";
+import { hostIconName } from "../src/ui/page/icons.js";
 import {
   claimPendingJoin,
   createInboxSheetController,
@@ -62,8 +89,10 @@ import {
   submitProposalDecision,
 } from "../src/ui/page/inbox-sheet.js";
 import { evictRemovedSeat, latestOnly, reconcileStatusObjects } from "../src/ui/page/model.js";
+import { hideOverlaySurface, showOverlaySurface } from "../src/ui/page/motion.js";
 import {
   evaluateLiveNudges,
+  fireForYouDesktopNotification,
   HISTORICAL_NUDGE_GRACE_MS,
   MAX_SEEN_NUDGE_KEYS,
   makeAlertSeatOpener,
@@ -86,11 +115,18 @@ import {
 } from "../src/ui/page/seat-form.js";
 import { formatDurationShort, quoted, renderPlainText, visible } from "../src/ui/page/text.js";
 import {
+  attentionItems,
+  buildThreads,
+  classifyWebAlertState,
   formatQuotaObservedAt,
   normalizeDecisionInbox,
   sharedResourceGraph,
 } from "../src/ui/page/threads.js";
-import { renderTimelineRail } from "../src/ui/page/timeline-rail.js";
+import {
+  nextTimelineSize,
+  renderTimelineRail,
+  syncTimelineDockSize,
+} from "../src/ui/page/timeline-rail.js";
 import { renderTriageDock } from "../src/ui/page/triage-dock.js";
 import type { SeatChoices } from "../src/ui/seats.ts";
 
@@ -109,17 +145,22 @@ const EXPECTED_PAGE_SCRIPTS = [
   "constellation-interior.js",
   "constellation.js",
   "dom.js",
+  "ending-lines.js",
+  "for-you.js",
   "graph.js",
   "icons.js",
   "inbox-sheet.js",
+  "message-flight.js",
   "model.js",
   "motion.js",
+  "not-delivered.js",
   "notify.js",
   "ops-view.js",
   "overlay.js",
   "overview.js",
   "perm-inspector.js",
   "popovers.js",
+  "same-seat.js",
   "seat-drawer.js",
   "seat-form.js",
   "text.js",
@@ -963,6 +1004,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     blur: () => void;
     contains: (other: FakeEl | null) => boolean;
     querySelector: (sel: string) => FakeEl | null;
+    querySelectorAll: (sel: string) => FakeEl[];
     getBoundingClientRect: () => { width: number; height: number; top: number; left: number };
     dispatch: (ev: string) => Promise<void>;
   };
@@ -1075,6 +1117,29 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           return node.children.some((c) => c.contains(other));
         },
         querySelector: () => null,
+        querySelectorAll: (sel: string) => {
+          const clsMatches = [...sel.matchAll(/\.([A-Za-z0-9_-]+)/g)].map((m) => m[1] ?? "");
+          const attrMatches = [...sel.matchAll(/\[([A-Za-z0-9_-]+)(?:="([^"]*)")?\]/g)].map(
+            (m) => ({ k: m[1] ?? "", v: m[2] }),
+          );
+          const hasCls = (el: FakeEl, c: string) =>
+            el.classList.contains(c) ||
+            el.className.split(/\s+/).includes(c) ||
+            (el.attrs["class"] ?? "").split(/\s+/).includes(c);
+          const out: FakeEl[] = [];
+          const walk = (cur: FakeEl) => {
+            for (const ch of cur.children) {
+              const okCls = clsMatches.every((c) => hasCls(ch, c));
+              const okAttr = attrMatches.every(({ k, v }) =>
+                v === undefined ? ch.attrs[k] !== undefined : ch.attrs[k] === v,
+              );
+              if (okCls && okAttr) out.push(ch);
+              walk(ch);
+            }
+          };
+          walk(node);
+          return out;
+        },
         getBoundingClientRect: () => ({ width: 80, height: 28, top: 0, left: 0 }),
         dispatch: async (ev) => {
           for (const fn of node.listeners[ev] ?? []) {
@@ -1950,9 +2015,16 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         "proposal-sheet",
         "proposal-backdrop",
         "drawer-tx-broken",
+        "drawer-compose-input",
+        "drawer-compose-send",
+        "drawer-compose-attach",
+        "drawer-compose-now",
+        "drawer-compose-turn",
+        "drawer-compose-hint",
       ]);
       t.after(() => dom.restore());
       const frames: Record<string, unknown>[] = [];
+      const asked: string[] = [];
       const page: Record<string, unknown> = {
         line: "team",
         connected: true,
@@ -1976,7 +2048,10 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       const drawer = createSeatDrawerController({
         page: page as never,
         el: dom.el as never,
-        ask: (async () => ({ ok: true as const, result: [] })) as never,
+        ask: (async (op: string) => {
+          asked.push(op);
+          return { ok: true as const, result: [] };
+        }) as never,
         sendWs: (frame) => {
           frames.push(frame);
           return true;
@@ -1988,6 +2063,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         showReceipt: () => {},
         recordHistory: () => {},
         draw: () => {},
+        openRemoveSeatSheet: () => {},
       });
       const give = (entries: ReturnType<typeof entry>[]) => {
         for (const e of entries) drawer.transcriptEvent({ event: "entry", entry: e });
@@ -2000,9 +2076,11 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         page,
         drawer,
         frames,
+        asked,
         give,
         follows,
         entries: () => page["transcriptEntries"] as { text: string }[],
+        dom,
         stale: (id: string) => dom.el(id).getAttribute("data-stale"),
         warns: () => dom.el("drawer-tx-broken").className.includes("is-warn"),
         texts: () => (page["transcriptEntries"] as { text: string }[]).map((e) => e.text),
@@ -2071,6 +2149,48 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       d.drawer.transcriptEvent({ event: "synced" });
       assert.deepEqual(d.texts(), texts(1, 4));
       assert.equal(d.said(), "");
+    });
+
+    // Fails if a seat opened before it has a session, as one just added is, says so in codes, or does
+    // not show its conversation once a message has started it, until its details are opened again; or
+    // if one that cannot be read is asked for over and over.
+    it("opened before it has a session: its conversation comes once it has one", (t) => {
+      const d = opened(t, []);
+      const has = (instance: string | null, session_id: string | null = null) => {
+        const objects = (d.page["status"] as { objects: Map<string, unknown> }).objects;
+        objects.set("dev", { seat: "dev", state: "idle", user: "alice", instance, session_id });
+        d.drawer.renderSeatDrawer();
+      };
+      const refused = () =>
+        d.drawer.transcriptEnded({ error: { code: "no_instance", message: "dev has none now" } });
+      has(null);
+      d.drawer.openSeatDrawer("dev", { tab: "transcript" });
+      refused();
+      const notice = () =>
+        d.dom
+          .findAll(d.dom.el("drawer-tx-notice"), (n) => n.tag === "span")
+          .map((n) => n.textContent);
+      assert.deepEqual(notice(), [
+        "This seat has no session yet. Its conversation appears here once it has one.",
+        "Get attach command",
+      ]);
+      const before = d.follows().length;
+      has(null);
+      t.mock.timers.tick(60_000);
+      assert.equal(d.follows().length, before, "nothing to ask for");
+      has("1.1");
+      assert.equal(d.follows().length, before, "being started: its session is not known yet");
+      has("1.1", "s1");
+      assert.equal(d.follows().length, before + 1);
+      assert.deepEqual(notice(), ["No transcript entries yet."], "it has one now");
+      refused();
+      has("1.1", "s1");
+      assert.equal(d.follows().length, before + 1, "once for each session");
+      has("2.1", "s1");
+      assert.equal(d.follows().length, before + 2);
+      d.give(span(1, 2));
+      d.drawer.transcriptEvent({ event: "synced" });
+      assert.deepEqual(d.texts(), texts(1, 2));
     });
 
     // Fails if the page being connected again while it is already read anew opens a second stream,
@@ -2142,6 +2262,191 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       d.page["connected"] = true;
       d.drawer.connected();
       assert.equal(d.follows().length, 2);
+    });
+
+    // Fails if the page's script breaks off once the seat is gone (every later draw with it), the
+    // drawer does not say so, offers to start or enter it, or goes on asking for its conversation.
+    it("the seat gone while its drawer is open: said; back again: as before", (t) => {
+      const d = opened(t, span(1, 3));
+      const objects = (d.page["status"] as { objects: Map<string, unknown> }).objects;
+      const dev = objects.get("dev");
+      const buttons = () => d.dom.findAll(d.dom.el("drawer-actions"), (n) => n.tag === "button");
+      assert.ok(buttons().length > 0);
+
+      const list = d.dom.el("drawer-tx-list");
+      const live = () => d.dom.findAll(list, (n) => n.className.includes("is-live")).length;
+      objects.set("dev", { ...(dev as object), state: "working" });
+      d.page["transcriptFilter"] = "chat";
+      d.drawer.transcriptEvent({
+        event: "entry",
+        entry: { at: null, kind: "tool_call", tool: "read", text: "a file" },
+      });
+      d.drawer.renderSeatDrawer();
+      assert.ok(live() > 0, "its last turn is worked on");
+
+      objects.delete("dev");
+      d.drawer.renderSeatDrawer();
+      assert.equal(d.dom.el("drawer-seat-state").textContent, "gone");
+      assert.equal(live(), 0, "and is not any more");
+      assert.equal(d.dom.el("drawer-seat-sub").textContent, "team");
+      assert.equal(d.dom.el("drawer-tx-scope").textContent, "read-only (4)");
+      const said = d.dom.el("drawer-question-sec");
+      const words = (n: typeof said): string =>
+        `${n.textContent}${n.children.map((c) => words(c as typeof said)).join(" ")}`;
+      assert.equal(said.hidden, false);
+      assert.match(words(said), /This seat is gone/);
+      assert.match(words(said), /no longer on line team/);
+      assert.equal(buttons().length, 0);
+      assert.deepEqual(d.texts(), [...texts(1, 3), "a file"], "what is shown stays");
+      assert.match(d.said(), /the last of its conversation/);
+      assert.equal(d.warns(), false);
+      assert.ok(d.frames.some((f) => f["unfollow"] !== undefined));
+      d.drawer.connected();
+      t.mock.timers.tick(60_000);
+      assert.equal(d.follows().length, 1);
+
+      assert.equal(d.dom.el("drawer-overview-pane").getAttribute("data-gone"), "");
+
+      objects.set("dev", dev);
+      d.drawer.renderSeatDrawer();
+      assert.equal(d.dom.el("drawer-overview-pane").getAttribute("data-gone") ?? null, null);
+      assert.equal(d.dom.el("drawer-seat-state").textContent, "idle");
+      assert.equal(said.hidden, true);
+      assert.equal(d.follows().length, 2);
+      // Which session it was is not known here.
+      assert.equal(d.said(), "A seat has this name again.");
+    });
+
+    // Fails if a person can write to, or send to, a seat that is gone; if what they had written is
+    // lost, or sent when the name is there again; or if another session under that name is not told
+    // from the one it was written to, right beside it.
+    it("a message half written when the seat goes: kept, not to be sent; again once it is back", async (t) => {
+      const d = opened(t, span(1, 3));
+      const objects = (d.page["status"] as { objects: Map<string, unknown> }).objects;
+      const has = (session: string) => {
+        objects.set("dev", { seat: "dev", state: "idle", user: "alice", session_id: session });
+        d.drawer.renderSeatDrawer();
+      };
+      const input = d.dom.el("drawer-compose-input");
+      const send = d.dom.el("drawer-compose-send");
+      const hint = () => d.dom.el("drawer-compose-hint").textContent;
+      const published = () => d.asked.filter((op) => op === "msg.publish").length;
+      has("one");
+      d.drawer.setComposeDraft("have a look at the build");
+      d.drawer.setComposeDeliverNow(true);
+      assert.deepEqual([input.disabled, send.disabled], [false, false]);
+
+      // Gone, and the drawer not drawn again yet: a press of the button at that very moment.
+      objects.delete("dev");
+      assert.equal(await d.drawer.sendSeatMessage(), false);
+      d.drawer.renderSeatDrawer();
+      assert.equal(await d.drawer.sendSeatMessage(), false);
+      assert.equal(published(), 0);
+      assert.deepEqual([input.disabled, send.disabled], [true, true]);
+      assert.equal(input.value, "have a look at the build");
+      assert.equal(hint(), "This seat is gone. What you have written stays here, not sent.");
+
+      has("two");
+      assert.deepEqual([input.disabled, send.disabled], [false, false]);
+      assert.equal(input.value, "have a look at the build");
+      assert.equal(published(), 0, "sent only by the person");
+      assert.equal(
+        hint(),
+        "A new session has this name now: read what you wrote before you send it.",
+      );
+      assert.equal(d.dom.el("drawer-compose-now").checked, false, "Now was for the one before");
+      assert.equal(await d.drawer.sendSeatMessage(), true);
+      assert.equal(published(), 1);
+    });
+
+    // Fails if the connection lost after the seat is gone makes the drawer say that it connects
+    // again: it never does, and the words would stay.
+    it("gone, then the connection lost and there again: still the last of its conversation", (t) => {
+      const d = opened(t, span(1, 3));
+      (d.page["status"] as { objects: Map<string, unknown> }).objects.delete("dev");
+      d.drawer.renderSeatDrawer();
+      const over = "This is the last of its conversation.";
+      assert.equal(d.said(), over);
+      d.page["connected"] = false;
+      d.drawer.disconnected();
+      assert.equal(d.said(), over);
+      assert.equal(d.warns(), false);
+      assert.notEqual(d.stale("drawer-overview-pane") ?? null, null);
+      d.page["connected"] = true;
+      d.drawer.connected();
+      t.mock.timers.tick(60_000);
+      assert.equal(d.said(), over);
+      assert.equal(d.follows().length, 1);
+    });
+
+    // Fails if another session under the same name takes the place of the one before without a
+    // word, if the same one coming back is called another, or if it is said of the next seat.
+    it("the name there again: whether it is the same session", (t) => {
+      const d = opened(t, span(1, 3));
+      const objects = (d.page["status"] as { objects: Map<string, unknown> }).objects;
+      const has = (session: string) => {
+        objects.set("dev", { seat: "dev", state: "idle", user: "alice", session_id: session });
+        d.drawer.renderSeatDrawer();
+      };
+      const leaves = () => {
+        objects.delete("dev");
+        d.drawer.renderSeatDrawer();
+      };
+      has("one");
+      leaves();
+      has("one");
+      assert.equal(d.said(), "");
+      leaves();
+      has("two");
+      const other = /^A new session has this name now\. What was above was another one's\.$/;
+      assert.match(d.said(), other);
+      assert.equal(d.warns(), false);
+      d.give(span(7, 8));
+      d.drawer.transcriptEvent({ event: "synced" });
+      assert.deepEqual(d.texts(), texts(7, 8));
+      assert.match(d.said(), other, "still there with the new conversation");
+      objects.set("ops", { seat: "ops", state: "idle", user: "alice" });
+      d.drawer.openSeatDrawer("ops", { tab: "transcript" });
+      assert.equal(d.said(), "");
+    });
+
+    // Fails if the drawer goes over to the seat of that name on another computer without a word: a
+    // draft for the one that was here would go to it.
+    it("the name is another computer's from one moment to the next: said", (t) => {
+      const d = opened(t, span(1, 3));
+      const objects = (d.page["status"] as { objects: Map<string, unknown> }).objects;
+      const hint = () => d.dom.el("drawer-compose-hint").textContent;
+      const there = { seat: "dev", state: "idle", user: "alice", device_name: "laptop" };
+      d.drawer.setComposeDraft("look at the build");
+      d.drawer.setComposeDeliverNow(true);
+      objects.set("dev", there);
+      d.drawer.renderSeatDrawer();
+      assert.match(d.said(), /^A new session has this name now\./);
+      assert.match(hint(), /read what you wrote before you send it/);
+      assert.equal(d.dom.el("drawer-compose-now").checked, false);
+      // It stays that seat while the hub cannot say where it is, and as it changes.
+      const follows = d.follows().length;
+      objects.set("dev", {
+        seat: "dev",
+        state: "unknown",
+        user: "alice",
+        remote_reason: "offline",
+      });
+      d.drawer.renderSeatDrawer();
+      objects.set("dev", { ...there, state: "working" });
+      d.drawer.renderSeatDrawer();
+      assert.equal(d.follows().length, follows);
+    });
+
+    // Fails if a seat of which nothing has come yet is said to be gone, or breaks the script.
+    it("a seat not known yet is not gone", (t) => {
+      const d = opened(t, []);
+      (d.page["status"] as { objects: Map<string, unknown> }).objects.delete("dev");
+      d.drawer.renderSeatDrawer();
+      d.drawer.openSeatDrawer("later", { tab: "overview" });
+      d.drawer.renderSeatDrawer();
+      assert.notEqual(d.dom.el("drawer-seat-state").textContent, "gone");
+      assert.equal(d.dom.el("drawer-question-sec").hidden, true);
     });
 
     // Fails if turns that say the same are taken for one, if older ones come in above the first
@@ -7738,6 +8043,99 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       }
     });
 
+    it("collapses timeline-dock to a single header bar on click, switches height via visible Taller button, expands on filter, and hides #tl-body in CSS", () => {
+      assert.equal(nextTimelineSize("normal", "toggle"), "compact");
+      assert.equal(nextTimelineSize("expanded", "toggle"), "compact");
+      assert.equal(nextTimelineSize("compact", "toggle"), "normal");
+      assert.equal(nextTimelineSize("normal", "tall"), "expanded");
+      assert.equal(nextTimelineSize("compact", "tall"), "expanded");
+      assert.equal(nextTimelineSize("expanded", "tall"), "normal");
+      assert.equal(nextTimelineSize("normal", "dblclick"), "expanded");
+      assert.equal(nextTimelineSize("expanded", "dblclick"), "normal");
+      assert.equal(nextTimelineSize("compact", "filter"), "normal");
+      assert.equal(nextTimelineSize("expanded", "filter"), "expanded");
+
+      const html = Buffer.from(uiAssets().get("")?.body ?? "").toString("utf8");
+      assert.ok(html.includes('id="tl-toggle-tall"'));
+
+      const css = readFileSync(new URL("app.css", PAGE), "utf8");
+      const compactRule = /\.timeline-dock\.is-compact\s*\{[^}]*\}/.exec(css)?.[0] ?? "";
+      assert.ok(compactRule.includes("flex: 0 0 auto"));
+      assert.ok(compactRule.includes("min-height: 0"));
+      assert.ok(/\.timeline-dock\.is-compact\s+#tl-body\s*\{[^}]*display:\s*none/.test(css));
+      const rowRule = /\.tl-row\s*\{[^}]*\}/.exec(css)?.[0] ?? "";
+      assert.ok(rowRule.includes("box-shadow: none"));
+
+      const dom = installFakeDom(["timeline-dock", "tl-body", "tl-toggle-size", "tl-toggle-tall"]);
+      try {
+        const dock = dom.el("timeline-dock");
+        const body = dom.el("tl-body");
+        const btn = dom.el("tl-toggle-size");
+        const tallBtn = dom.el("tl-toggle-tall");
+        const icSlot = (
+          globalThis as unknown as {
+            document: { createElement: (t: string) => { className: string } };
+          }
+        ).document.createElement("span");
+        icSlot.className = "btn-ic";
+        (btn as unknown as { append: (n: unknown) => void }).append(icSlot);
+        const tallSpan = (
+          globalThis as unknown as {
+            document: { createElement: (t: string) => { textContent: string } };
+          }
+        ).document.createElement("span");
+        (tallBtn as unknown as { append: (n: unknown) => void }).append(tallSpan);
+
+        syncTimelineDockSize(
+          dom.doc as never,
+          dock as never,
+          body as never,
+          btn as never,
+          "compact",
+          tallBtn as never,
+        );
+        assert.equal(dock.classList.contains("is-compact"), true);
+        assert.equal(dock.classList.contains("is-expanded"), false);
+        assert.equal(body.hidden, true);
+        assert.equal(btn.attrs["aria-expanded"], "false");
+        assert.equal(btn.title, "Expand timeline");
+        assert.equal(tallBtn.attrs["aria-pressed"], "false");
+        assert.equal(tallSpan.textContent, "Taller");
+
+        syncTimelineDockSize(
+          dom.doc as never,
+          dock as never,
+          body as never,
+          btn as never,
+          "expanded",
+          tallBtn as never,
+        );
+        assert.equal(dock.classList.contains("is-compact"), false);
+        assert.equal(dock.classList.contains("is-expanded"), true);
+        assert.equal(body.hidden, false);
+        assert.equal(tallBtn.attrs["aria-pressed"], "true");
+        assert.equal(tallSpan.textContent, "Normal height");
+
+        syncTimelineDockSize(
+          dom.doc as never,
+          dock as never,
+          body as never,
+          btn as never,
+          "normal",
+          tallBtn as never,
+        );
+        assert.equal(dock.classList.contains("is-compact"), false);
+        assert.equal(dock.classList.contains("is-expanded"), false);
+        assert.equal(body.hidden, false);
+        assert.equal(btn.attrs["aria-expanded"], "true");
+        assert.equal(btn.title, "Collapse timeline");
+        assert.equal(tallBtn.attrs["aria-pressed"], "false");
+        assert.equal(tallSpan.textContent, "Taller");
+      } finally {
+        dom.restore();
+      }
+    });
+
     it("evicts removed seats from allLines and active line snapshots when stays is false, and reconciles status.get snapshots", async () => {
       const dom = installFakeDom(["seat-form-sheet", "seat-form-backdrop"]);
       try {
@@ -7821,6 +8219,149 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         dom.restore();
       }
     });
+  });
+
+  it("keeps skydive-pill centered on active press, skips canvas capture on empty-line CTAs, avoids claude icon fallback for unknown hosts, and tracks spine labels on resource drags", () => {
+    // 1. Centered skydive-pill keeps translateX(-50%) on active press and exposes a focus-visible ring.
+    const appCss = readFileSync(new URL("../src/ui/page/app.css", import.meta.url), "utf8");
+    assert.equal(
+      /button:not\(:disabled\):active\s*\{\s*transform:/.test(appCss),
+      false,
+      "global button:active must not overwrite transform: translateX(-50%) on centered pills",
+    );
+    assert.match(appCss, /:where\(button:not\(:disabled\)\):active\s*\{\s*scale:\s*0\.965;/);
+    assert.match(
+      appCss,
+      /button\.skydive-pill:not\(:disabled\):active\s*\{[^}]*translateX\(-50%\)\s*scale\(0\.965\)[^}]*scale:\s*1;/,
+    );
+    assert.match(appCss, /\.skydive-pill:focus-visible\s*\{/);
+
+    // 2. Empty-line CTA buttons are skipped in all three skipCanvasDragSel branches and stop pointerdown.
+    const cameraJs = readFileSync(
+      new URL("../src/ui/page/canvas-camera.js", import.meta.url),
+      "utf8",
+    );
+    const skipMatches = cameraJs.match(/\.t-sel-cta,\s*\.t-empty-btn/g) ?? [];
+    assert.equal(
+      skipMatches.length,
+      3,
+      "all three skipCanvasDragSel branches in canvas-camera.js must skip .t-empty-btn",
+    );
+    const overviewJs = readFileSync(new URL("../src/ui/page/overview.js", import.meta.url), "utf8");
+    assert.match(
+      overviewJs,
+      /b2\.addEventListener\("pointerdown",\s*\(ev\)\s*=>\s*ev\.stopPropagation\(\)\)/,
+    );
+
+    // 3. Unknown or unreported hosts fall back to neutral "server" rather than "claude".
+    assert.equal(hostIconName(null), "server");
+    assert.equal(hostIconName(""), "server");
+    assert.equal(hostIconName("opencode"), "server");
+    assert.equal(hostIconName("custom-host"), "server");
+    assert.equal(hostIconName("claude-code"), "claude");
+    assert.equal(hostIconName("anthropic"), "claude");
+    assert.equal(hostIconName("codex"), "codex");
+    assert.equal(hostIconName("antigravity"), "antigravity");
+    assert.equal(hostIconName("dsh"), "dsh");
+
+    // 4. Spine section label follows dragged device cards live.
+    const dom = installFakeDom(["cosmos-viewport", "cosmos-stage", "cosmos-tooltip"]);
+    try {
+      const vp = dom.el("cosmos-viewport") as unknown as Record<string, unknown>;
+      const stage = dom.el("cosmos-stage");
+      const tip = dom.el("cosmos-tooltip") as unknown as Record<string, unknown>;
+      vp["clientWidth"] = 1200;
+      vp["clientHeight"] = 620;
+      vp["getBoundingClientRect"] = () => ({ left: 0, top: 0, width: 1200, height: 620 });
+      tip["style"] = {};
+      tip["offsetWidth"] = 200;
+      tip["offsetHeight"] = 48;
+
+      renderConstellationCosmos({
+        doc: (globalThis as Record<string, unknown>)["document"] as never,
+        viewportEl: vp as never,
+        stageEl: stage as never,
+        tooltipEl: tip as never,
+        currentLine: "alpha",
+        islands: [
+          {
+            line: "alpha",
+            mode: "star",
+            team: false,
+            hubName: "hub",
+            seats: [{ seat: "hub", state: "idle" }],
+            blockedCount: 0,
+            workingCount: 0,
+            waitCount: 0,
+            doneTasks: 0,
+            totalTasks: 0,
+          },
+        ],
+        resources: {
+          devices: [
+            {
+              id: "dev:mac",
+              kind: "device",
+              label: "mac-studio",
+              sub: "LOCAL",
+              level: "ok",
+              local: true,
+              contended: false,
+              totalSeats: 1,
+              lines: [{ line: "alpha", seats: 1, working: 0, blocked: 0 }],
+            },
+          ],
+          quotas: [],
+        },
+        offsets: new Map(),
+        focusKey: null,
+        onFocusChange: () => {},
+        onSelectLine: () => {},
+        onQuickDispatchLine: () => {},
+      });
+
+      const svg = stage.children[0];
+      assert.ok(svg !== undefined && svg.tag === "svg");
+      (svg as unknown as Record<string, unknown>)["getBoundingClientRect"] = () => ({
+        left: 0,
+        top: 0,
+        width: 1200,
+        height: 620,
+      });
+      const resEl = dom.findAll(svg, (n) => n.attrs["data-cosmos-res"] === "dev:mac")[0];
+      const lblEl = dom.findAll(svg, (n) => n.attrs["class"] === "c-spine-lbl")[0];
+      assert.ok(resEl && lblEl);
+      const startLblX = Number(lblEl.attrs["x"]);
+      const startLblY = Number(lblEl.attrs["y"]);
+
+      resEl.listeners["pointerdown"]?.[0]?.({
+        button: 0,
+        pointerId: 1,
+        clientX: 600,
+        clientY: 500,
+        preventDefault: () => {},
+        stopPropagation: () => {},
+      } as never);
+      resEl.listeners["pointermove"]?.[0]?.({
+        pointerId: 1,
+        pointerType: "mouse",
+        buttons: 1,
+        clientX: 720,
+        clientY: 460,
+      } as never);
+      resEl.listeners["pointerup"]?.[0]?.({ pointerId: 1 } as never);
+
+      assert.ok(
+        Number(lblEl.attrs["x"]) > startLblX + 100,
+        `spine label X must follow dragged device card (${startLblX} -> ${lblEl.attrs["x"]})`,
+      );
+      assert.ok(
+        Number(lblEl.attrs["y"]) < startLblY - 20,
+        `spine label Y must follow dragged device card (${startLblY} -> ${lblEl.attrs["y"]})`,
+      );
+    } finally {
+      dom.restore();
+    }
   });
 
   describe("0042 person sender in seat drawer (#534)", () => {
@@ -9155,5 +9696,2181 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         dom.restore();
       }
     });
+  });
+
+  describe("board marquee full-containment selection and tool mode sync", () => {
+    it("selects only board cards whose inner box is contained in the marquee rect", () => {
+      type FakeItem = {
+        attrs: Record<string, string>;
+        boxRect: {
+          left: number;
+          top: number;
+          right: number;
+          bottom: number;
+          width: number;
+          height: number;
+        };
+        outerRect: {
+          left: number;
+          top: number;
+          right: number;
+          bottom: number;
+          width: number;
+          height: number;
+        };
+      };
+      const makeNode = (item: FakeItem) => ({
+        getAttribute: (k: string) => item.attrs[k] ?? null,
+        getBoundingClientRect: () => item.outerRect,
+        querySelector: () => ({
+          getBoundingClientRect: () => item.boxRect,
+        }),
+      });
+      const host = {
+        querySelectorAll: () => [
+          makeNode({
+            attrs: { "data-drag-key": "architect", "data-seat": "architect" },
+            boxRect: { left: 100, top: 100, right: 260, bottom: 180, width: 160, height: 80 },
+            outerRect: { left: 88, top: 88, right: 272, bottom: 192, width: 184, height: 104 },
+          }),
+          makeNode({
+            attrs: { "data-drag-key": "neighbor", "data-seat": "neighbor" },
+            boxRect: { left: 290, top: 100, right: 450, bottom: 180, width: 160, height: 80 },
+            outerRect: { left: 250, top: 88, right: 462, bottom: 192, width: 212, height: 104 },
+          }),
+          makeNode({
+            attrs: { "data-ghost-seat": "ui" },
+            boxRect: { left: 100, top: 200, right: 260, bottom: 260, width: 160, height: 60 },
+            outerRect: { left: 100, top: 200, right: 260, bottom: 260, width: 160, height: 60 },
+          }),
+          makeNode({
+            attrs: { "data-drag-key": "src:github" },
+            boxRect: { left: 96, top: 280, right: 240, bottom: 320, width: 144, height: 40 },
+            outerRect: { left: 96, top: 280, right: 240, bottom: 320, width: 144, height: 40 },
+          }),
+        ],
+      };
+
+      // Marquee encloses architect + ui + src:github (within 6px tolerance), while grazing neighbor's outer halo & left edge.
+      const selected = collectMarqueeContainedKeys(
+        host as unknown as Parameters<typeof collectMarqueeContainedKeys>[0],
+        {
+          left: 98,
+          top: 96,
+          right: 305,
+          bottom: 322,
+        },
+      );
+      assert.deepEqual(selected, ["architect", "ui", "src:github"]);
+    });
+
+    it("syncToolMode toggles .is-select-mode on the board viewport when switching pan/select tools", () => {
+      const dom = installFakeDom([
+        "territory-viewport",
+        "territory-world",
+        "constellation-view",
+        "marquee-box",
+      ]);
+      try {
+        const win = (globalThis as Record<string, unknown>)["window"] as Record<string, unknown>;
+        win["addEventListener"] = () => {};
+        let toolMode: "pan" | "select" = "pan";
+        const vp = dom.el("territory-viewport");
+        type CamEl = Parameters<typeof initCanvasPanZoom>[0];
+        const ctrl = initCanvasPanZoom(
+          vp as unknown as CamEl,
+          dom.el("territory-world") as unknown as CamEl,
+          dom.el("constellation-view") as unknown as CamEl,
+          dom.el("marquee-box") as unknown as CamEl,
+          {
+            isConstellation: () => false,
+            getToolMode: () => toolMode,
+            onEnterConstellation: () => {},
+            onExitConstellation: () => {},
+            onCameraChange: () => {},
+            onMarqueeSelect: () => {},
+            onClearSelection: () => {},
+          },
+        );
+        assert.equal(vp.classList.contains("is-select-mode"), false);
+        toolMode = "select";
+        ctrl.syncToolMode();
+        assert.equal(vp.classList.contains("is-select-mode"), true);
+        toolMode = "pan";
+        ctrl.syncToolMode();
+        assert.equal(vp.classList.contains("is-select-mode"), false);
+      } finally {
+        dom.restore();
+      }
+    });
+
+    it("prunes gone seats, sources, and dissolved pools from selectedNodes so selection count drops", () => {
+      const objects = new Map<string, Record<string, unknown>>([
+        ["architect", { seat: "architect", instance: "i-a", state: "idle" }],
+        ["gone-seat", { seat: "gone-seat", instance: "i-g", state: "idle" }],
+        ["feishu", { seat: "feishu", state: "connected" }],
+      ]);
+      const selectedNodes = new Set(["architect", "gone-seat", "src:feishu", "pool:mac|worker-"]);
+
+      // Seat goes away via status/board gone event and pool dissolves
+      objects.delete("gone-seat");
+      const changed = pruneStaleSelectedNodes(selectedNodes, objects, []);
+      assert.equal(changed, true);
+      assert.deepEqual([...selectedNodes], ["architect", "src:feishu"]);
+
+      // Seat removed via evictRemovedSeat (stays === false) also drops it from page.selectedNodes
+      const pageState = {
+        line: "my-fleet",
+        status: { objects },
+        allLines: new Map([["my-fleet", { objects: new Map(objects) }]]),
+        selectedNodes,
+      };
+      assert.equal(evictRemovedSeat(pageState, "my-fleet", "architect", false), true);
+      assert.deepEqual([...selectedNodes], ["src:feishu"]);
+
+      // Source removed
+      objects.delete("feishu");
+      assert.equal(pruneStaleSelectedNodes(selectedNodes, objects, null), true);
+      assert.equal(selectedNodes.size, 0);
+    });
+  });
+
+  describe("borderless drafting-line surfaces and keyed message jump rail", () => {
+    it("renders borderless drafting-line CSS rules with light ground on waiting messages, hides rail when non-scrolling, preserves dot DOM across draws, samples >40 messages, and uses a single roving Tab stop", () => {
+      const css = readFileSync(new URL("app.css", PAGE), "utf8");
+      for (const pat of [
+        /\.bubble\s*\{[^}]*box-shadow:\s*none/,
+        /\.msg\.mine\s+\.bubble\s*\{[^}]*background:\s*transparent/,
+        /\.msg\.asks\s+\.bubble\s*\{[^}]*background:\s*rgba\(255,\s*249,\s*232,\s*0\.72\)/,
+        /\.tasks\s+\.task\.selected\s*\{[^}]*box-shadow:\s*none/,
+        /\.tasks-st-pill\.is-on\s*\{[^}]*box-shadow:\s*none/,
+        /\.tx-filter\.is-on\s*\{[^}]*box-shadow:\s*none/,
+      ]) {
+        assert.ok(pat.test(css), `expected drafting-line CSS rule matching ${String(pat)}`);
+      }
+
+      const dom = installFakeDom(["thread-body", "thread-jump-rail"]);
+      try {
+        const scrollEl = dom.el("thread-body");
+        const railEl = dom.el("thread-jump-rail");
+        const m1 = dom.doc.createElement("li");
+        const m2 = dom.doc.createElement("li");
+        (m1 as unknown as { offsetTop: number }).offsetTop = 0;
+        (m2 as unknown as { offsetTop: number }).offsetTop = 180;
+
+        // 1. Two messages that need NO scrolling (`scrollHeight <= clientHeight + 4`) -> rail hidden!
+        (scrollEl as unknown as { scrollHeight: number; clientHeight: number }).scrollHeight = 200;
+        (scrollEl as unknown as { scrollHeight: number; clientHeight: number }).clientHeight = 200;
+        syncMessageJumpRail(dom.doc as never, scrollEl as never, railEl as never, [
+          { key: "m1", el: m1 as never, time: "10:01", preview: "You: first task" },
+          { key: "m2", el: m2 as never, time: "10:05", preview: "ios: short reply" },
+        ]);
+        assert.equal(railEl.hidden, true, "no jump rail where nothing scrolls");
+
+        // 2. Scrollable 2+ anchors -> renders pips, single Tab stop (roving tabindex), and preserves
+        //    the exact button DOM instances across repeated draws!
+        (scrollEl as unknown as { scrollHeight: number; clientHeight: number }).scrollHeight = 420;
+        let scrolledTo = -1;
+        (scrollEl as unknown as { scrollTo: (o: { top: number }) => void }).scrollTo = (o) => {
+          scrolledTo = o.top;
+        };
+        const twoAnchors = [
+          { key: "m1", el: m1 as never, time: "10:01", preview: "You: first task" },
+          {
+            key: "m2",
+            el: m2 as never,
+            time: "10:05",
+            preview: "ios: bundle\u202eid?",
+            isAsk: true,
+          },
+        ];
+        syncMessageJumpRail(dom.doc as never, scrollEl as never, railEl as never, twoAnchors);
+        assert.equal(railEl.hidden, false);
+        const dotsFirstDraw = dom.findAll(
+          railEl,
+          (n) => n.tag === "button" && n.className.includes("tx-rail-dot"),
+        );
+        assert.equal(dotsFirstDraw.length, 2);
+        assert.ok(dotsFirstDraw[1]?.className.includes("is-ask"));
+        assert.ok(dotsFirstDraw[1]?.attrs["aria-label"]?.includes("⟨U+202E⟩"));
+        assert.equal(
+          dotsFirstDraw.filter((d) => d.tabIndex === 0).length,
+          1,
+          "entire jump rail is a single Tab stop",
+        );
+        assert.equal(dotsFirstDraw.filter((d) => d.tabIndex === -1).length, 1);
+
+        // Second draw with unchanged messages keeps exact `<button>` instances (focus & hover preserved)
+        syncMessageJumpRail(dom.doc as never, scrollEl as never, railEl as never, twoAnchors);
+        const dotsSecondDraw = dom.findAll(
+          railEl,
+          (n) => n.tag === "button" && n.className.includes("tx-rail-dot"),
+        );
+        assert.equal(
+          dotsSecondDraw[0],
+          dotsFirstDraw[0],
+          "first dot DOM node preserved across draw",
+        );
+        assert.equal(
+          dotsSecondDraw[1],
+          dotsFirstDraw[1],
+          "second dot DOM node preserved across draw",
+        );
+
+        // ArrowDown / ArrowUp move roving tabindex focus along the rail and jump to message
+        (dom.doc as unknown as { activeElement: unknown }).activeElement = dotsSecondDraw[0];
+        try {
+          let focusedDot: unknown = dotsSecondDraw[0];
+          for (const d of dotsSecondDraw) {
+            (d as unknown as { focus: () => void }).focus = () => {
+              focusedDot = d;
+              (dom.doc as unknown as { activeElement: unknown }).activeElement = d;
+            };
+          }
+          railEl.listeners["keydown"]?.[0]?.({
+            key: "ArrowDown",
+            preventDefault: () => {},
+          } as never);
+          assert.equal(focusedDot, dotsSecondDraw[1]);
+          assert.equal(dotsSecondDraw[0]?.tabIndex, -1);
+          assert.equal(dotsSecondDraw[1]?.tabIndex, 0);
+          assert.equal(scrolledTo, 170);
+        } finally {
+          (dom.doc as unknown as { activeElement: unknown }).activeElement = null;
+        }
+
+        // 3. Above 40 messages: keeps every ask message + first/last + spaced samples (<= ~40 total)
+        const manyAnchors = Array.from({ length: 120 }, (_, i) => ({
+          key: `msg-${i}`,
+          el: m1 as never,
+          time: "10:00",
+          preview: `Message ${i}`,
+          isAsk: i === 17 || i === 53 || i === 91,
+        }));
+        const sampled = sampleRailAnchors(manyAnchors);
+        assert.ok(sampled.length <= 42, `expected downsampled rail count, got ${sampled.length}`);
+        assert.equal(sampled[0]?.origIdx, 0);
+        assert.equal(sampled[sampled.length - 1]?.origIdx, 119);
+        for (const askIdx of [17, 53, 91]) {
+          assert.ok(
+            sampled.some((s) => s.origIdx === askIdx),
+            `must preserve ask message at index ${askIdx}`,
+          );
+        }
+      } finally {
+        dom.restore();
+      }
+    });
+  });
+
+  describe("0055 For you cross-line messages list (#715)", () => {
+    type RealInboxRow = { message: StoredMessage } & InboxState;
+
+    function inboxRow(
+      overrides: {
+        id: string;
+        line: string;
+        seat: string;
+        body: string;
+        ts?: string;
+        subject?: string;
+        from?: StoredMessage["from"];
+        origin?: StoredMessage["origin"];
+        deliver?: StoredMessage["deliver"];
+        mark?: StoredMessage["mark"];
+        reply_to?: string | null;
+        refs?: string[];
+      },
+      state: InboxState = { read: false, answered: false, dismissed: false },
+    ): RealInboxRow {
+      return {
+        message: {
+          id: overrides.id,
+          line: overrides.line,
+          ts: overrides.ts ?? "2026-12-25T10:00:00.000Z",
+          subject: overrides.subject ?? "person.local",
+          from: overrides.from ?? { kind: "seat", name: overrides.seat, instance: "1.0" },
+          origin: overrides.origin ?? "session",
+          deliver: overrides.deliver ?? "turn",
+          sig: null,
+          ...(overrides.mark !== undefined ? { mark: overrides.mark } : {}),
+          reply_to: overrides.reply_to ?? null,
+          refs: overrides.refs ?? [],
+          body: overrides.body,
+        },
+        ...state,
+      };
+    }
+
+    it("matches backend PersonInbox/ForYou shapes, hides on older local processes, orders waiting questions oldest-first and remaining newest-first with same-seat folding, and counts only waiting questions in page title", () => {
+      assert.equal(FOR_YOU_MARK_MAX, MARK_MAX);
+      assert.equal(parseForYouCounts(null), null);
+      assert.equal(parseForYouCounts(undefined), null);
+      const validCounts: ForYou = { unread: 3, questions: 2 };
+      assert.deepEqual(parseForYouCounts(validCounts), { unread: 3, questions: 2 });
+
+      // Only waiting questions count toward page title / decision count (spec §4.13).
+      const emptyGov = { rev: 1, proposals: [], joins: [] };
+      const unreadOnlyAlert = classifyWebAlertState([], emptyGov, 0, 0, 0);
+      assert.equal(unreadOnlyAlert.total, 0);
+      assert.equal(unreadOnlyAlert.title, "batolin");
+
+      const waitingQuestionsAlert = classifyWebAlertState([], emptyGov, 0, 0, 2);
+      assert.equal(waitingQuestionsAlert.total, 2);
+      assert.equal(waitingQuestionsAlert.title, "❓ (2 pending) batolin");
+
+      // Thread-level `person_msg` items are suppressed ONLY for seat -> person.* messages when 0055
+      // `For you` is active; `source` -> `person.*` alerts (not in `person.inbox`) remain visible!
+      const thMap = buildThreads(
+        [
+          {
+            id: "01JFTHQ1",
+            line: "my-fleet",
+            ts: "2026-12-25T10:00:00Z",
+            subject: "person.alice",
+            from: { kind: "seat", name: "copy" },
+            origin: "session",
+            kind: "question",
+            reply_to: null,
+            refs: [],
+            body: "Review hero copy?",
+          } as never,
+          {
+            id: "01JFSRC1",
+            line: "my-fleet",
+            ts: "2026-12-25T10:01:00Z",
+            subject: "person.local",
+            from: { kind: "source", name: "disk-watch" },
+            origin: "external",
+            reply_to: null,
+            refs: [],
+            body: "disk is full",
+          } as never,
+        ],
+        new Map([["copy", { seat: "copy", state: "idle", instance: "1.0" }]]),
+      );
+      assert.equal(attentionItems(new Map(), thMap, "mac").length, 2);
+      const filteredAttn = attentionItems(new Map(), thMap, "mac", new Map(), [], {
+        skipPersonMessages: true,
+      });
+      assert.equal(filteredAttn.length, 1, "source -> person.local alert must remain visible");
+      assert.equal(filteredAttn[0]?.detail, "disk is full");
+
+      // "For you" decides whether a seat -> person.* message waits in the timeline / threads:
+      // answered or "no answer needed" waits nowhere; read and not answered still waits.
+      const readUnansweredThreads = buildThreads(
+        [
+          {
+            id: "01JFFYQ1",
+            line: "my-fleet",
+            ts: "2026-12-25T10:00:00Z",
+            subject: "person.alice",
+            from: { kind: "seat", name: "ios" },
+            origin: "session",
+            mark: "question",
+            reply_to: null,
+            refs: [],
+            body: "Read but still waiting for an answer",
+          } as never,
+        ],
+        new Map([["ios", { seat: "ios", state: "idle", instance: "1.0" }]]),
+        {
+          forYou: {
+            waitingIds: new Set(["01JFFYQ1"]),
+            resolvedIds: new Set(),
+          },
+        },
+      );
+      assert.equal(readUnansweredThreads.get("01JFFYQ1")?.status, "needs_you");
+
+      const dismissedOrAnsweredThreads = buildThreads(
+        [
+          {
+            id: "01JFFYQ1",
+            line: "my-fleet",
+            ts: "2026-12-25T10:00:00Z",
+            subject: "person.alice",
+            from: { kind: "seat", name: "ios" },
+            origin: "session",
+            mark: "question",
+            reply_to: null,
+            refs: [],
+            body: "Answered or dismissed in For you",
+          } as never,
+        ],
+        new Map([["ios", { seat: "ios", state: "idle", instance: "1.0" }]]),
+        {
+          forYou: {
+            waitingIds: new Set(),
+            resolvedIds: new Set(["01JFFYQ1"]),
+          },
+        },
+      );
+      assert.equal(
+        dismissedOrAnsweredThreads.get("01JFFYQ1")?.status,
+        "quiet",
+        "answered or dismissed For you question must no longer wait in timeline/threads",
+      );
+
+      // Decision 0042: a question from one seat to another seat (`subject: "seat.orch"`, `mark: "question"`)
+      // asks that recipient seat — it must stay `quiet` and NEVER count as waiting for the user!
+      const seatToSeatStates = new Map<string, Record<string, unknown>>([
+        ["fixer", { seat: "fixer", state: "idle", instance: "1.0" }],
+        ["orch", { seat: "orch", state: "idle", instance: "1.0" }],
+      ]);
+      const seatToSeatThreads = buildThreads(
+        [
+          {
+            id: "01JFSEAT2SEATQ1",
+            line: "my-fleet",
+            ts: "2026-12-25T10:03:00Z",
+            subject: "seat.orch",
+            from: { kind: "seat", name: "fixer" },
+            origin: "session",
+            mark: "question",
+            reply_to: null,
+            refs: [],
+            body: "Should I retry the staging migration with --dry-run first?",
+          } as never,
+        ],
+        seatToSeatStates,
+      );
+      assert.equal(
+        seatToSeatThreads.get("01JFSEAT2SEATQ1")?.status,
+        "quiet",
+        "seat-to-seat mark=question must stay quiet rather than waiting on the user",
+      );
+      const seatToSeatAttn = attentionItems(seatToSeatStates, seatToSeatThreads, "mac");
+      assert.equal(seatToSeatAttn.length, 0, "seat-to-seat question must never enter Needs you");
+      const seatToSeatAlert = classifyWebAlertState(seatToSeatAttn, emptyGov, 0, 0, 0);
+      assert.equal(seatToSeatAlert.total, 0);
+      assert.equal(seatToSeatAlert.title, "batolin");
+
+      // Waiting questions come FIRST (oldest first) and are NEVER folded even when consecutive
+      // from the same (line, seat); remaining items come AFTER (newest first) and fold consecutive
+      // messages from the same (line, seat).
+      const rows: RealInboxRow[] = [
+        inboxRow({
+          id: "01JF0000000000000000000010",
+          line: "solo-desk",
+          seat: "lead",
+          ts: "2026-12-25T09:50:00.000Z",
+          mark: "question",
+          body: "Newer waiting question",
+        }),
+        inboxRow({
+          id: "01JF0000000000000000000006",
+          line: "my-fleet",
+          seat: "orch",
+          ts: "2026-12-25T09:12:00.000Z",
+          mark: "question",
+          body: "Second consecutive waiting question from orch (must not fold!)",
+        }),
+        inboxRow({
+          id: "01JF0000000000000000000005",
+          line: "my-fleet",
+          seat: "orch",
+          ts: "2026-12-25T09:10:00.000Z",
+          mark: "question",
+          body: "Oldest waiting question from orch",
+        }),
+        inboxRow({
+          id: "01JF0000000000000000000020",
+          line: "my-fleet",
+          seat: "orch",
+          ts: "2026-12-25T10:05:00.000Z",
+          mark: "done",
+          body: "Orch done #1 (older of two consecutive)",
+        }),
+        inboxRow({
+          id: "01JF0000000000000000000021",
+          line: "my-fleet",
+          seat: "orch",
+          ts: "2026-12-25T10:08:00.000Z",
+          mark: "done",
+          body: "Orch done #2 (newest of two consecutive)",
+        }),
+        inboxRow(
+          {
+            id: "01JF0000000000000000000015",
+            line: "my-fleet",
+            seat: "api",
+            ts: "2026-12-25T10:02:00.000Z",
+            mark: "question",
+            body: "Dismissed question goes to non-waiting section",
+          },
+          { read: true, answered: false, dismissed: true },
+        ),
+      ];
+      const normalized = normalizePersonInboxPage({ messages: rows, next: null });
+      const groups = sortAndFoldForYouItems(normalized.items);
+      assert.equal(groups.length, 5);
+      assert.equal(
+        groups[0]?.lead.id,
+        "01JF0000000000000000000005",
+        "oldest waiting question first",
+      );
+      assert.equal(groups[0]?.extra.length, 0, "waiting questions must never fold");
+      assert.equal(
+        groups[1]?.lead.id,
+        "01JF0000000000000000000006",
+        "second consecutive waiting question from same seat stands directly unpacked",
+      );
+      assert.equal(groups[1]?.extra.length, 0, "consecutive waiting question must not fold");
+      assert.equal(groups[2]?.lead.id, "01JF0000000000000000000010", "third waiting question next");
+      assert.equal(groups[2]?.isWaitingSection, true);
+      assert.equal(
+        groups[3]?.lead.id,
+        "01JF0000000000000000000021",
+        "newest non-waiting message leads folded group",
+      );
+      assert.equal(groups[3]?.isWaitingSection, false);
+      assert.deepEqual(
+        groups[3]?.extra.map((x) => x.id),
+        ["01JF0000000000000000000020"],
+        "consecutive non-waiting message from same (line, seat) folds under lead",
+      );
+      assert.equal(
+        groups[4]?.lead.id,
+        "01JF0000000000000000000015",
+        "dismissed question ordered by time below",
+      );
+
+      // chunkMarkIds splits > 100 IDs into <= 100 batches
+      const manyIds = Array.from({ length: 245 }, (_, i) => `01JF${String(i).padStart(22, "0")}`);
+      const chunks = chunkMarkIds(manyIds);
+      assert.deepEqual(
+        chunks.map((c) => c.length),
+        [100, 100, 45],
+      );
+
+      // Privacy-preserving desktop notifications: off by default, seat + line only, zero message body text
+      const copy = formatForYouQuestionNotification("ios", "my-fleet");
+      assert.deepEqual(copy, { title: "@ios is asking you", body: "Line my-fleet" });
+      let firedCount = 0;
+      const origNotif = (globalThis as Record<string, unknown>)["Notification"];
+      try {
+        class FakeNotification {
+          static permission = "granted";
+          title: string;
+          opts: { body?: string };
+          onclick: (() => void) | null = null;
+          constructor(title: string, opts: { body?: string }) {
+            this.title = title;
+            this.opts = opts;
+            firedCount++;
+            assert.equal(title.includes("TestFlight"), false);
+            assert.equal((opts.body ?? "").includes("TestFlight"), false);
+          }
+          close() {}
+        }
+        (globalThis as Record<string, unknown>)["Notification"] = FakeNotification;
+        fireForYouDesktopNotification({
+          enabled: false,
+          isOverlay: false,
+          title: copy.title,
+          body: copy.body,
+          tag: "fy-1",
+        });
+        assert.equal(firedCount, 0, "default-off toggle must not fire desktop notification");
+        fireForYouDesktopNotification({
+          enabled: true,
+          isOverlay: false,
+          title: copy.title,
+          body: copy.body,
+          tag: "fy-1",
+        });
+        assert.equal(firedCount, 1);
+      } finally {
+        (globalThis as Record<string, unknown>)["Notification"] = origNotif;
+      }
+
+      // Caveats cover gone seat, stopped without wake-up, active window prompt, permission wait, and cannot_answer
+      const goneCav = describeForYouSeatCaveats({
+        line: "my-fleet",
+        seat: "vanished",
+        seatObj: undefined,
+        lineKnown: true,
+        cannotAnswer: false,
+      });
+      assert.ok(goneCav.seatGone?.includes("no longer on line my-fleet"));
+
+      const stoppedCav = describeForYouSeatCaveats({
+        line: "my-fleet",
+        seat: "manual-worker",
+        seatObj: {
+          seat: "manual-worker",
+          state: "stopped",
+          instance: null,
+          launcher: { code: "paused" },
+        },
+        lineKnown: true,
+        cannotAnswer: true,
+      });
+      assert.ok(stoppedCav.seatStopped?.includes("does not start when a message arrives"));
+      assert.equal(stoppedCav.cannotAnswer, CANNOT_ANSWER_WARNING);
+
+      const promptCav = describeForYouSeatCaveats({
+        line: "my-fleet",
+        seat: "ios",
+        seatObj: {
+          seat: "ios",
+          state: "blocked",
+          instance: "1.1",
+          attention: { kind: "permission" },
+          signals: {
+            question: {
+              kind: "permission",
+              tool: "Bash",
+              text: "Approve codesign?",
+              options: null,
+            },
+          },
+        },
+        lineKnown: true,
+        cannotAnswer: false,
+      });
+      assert.ok(promptCav.windowPrompt?.includes("does not answer that prompt"));
+      assert.equal(
+        promptCav.permissionWait,
+        null,
+        "windowPrompt alone suffices without repeating permissionWait",
+      );
+
+      const permOnlyCav = describeForYouSeatCaveats({
+        line: "my-fleet",
+        seat: "ios",
+        seatObj: {
+          seat: "ios",
+          state: "blocked",
+          instance: "1.1",
+          attention: { kind: "permission" },
+          signals: {},
+        },
+        lineKnown: true,
+        cannotAnswer: false,
+      });
+      assert.equal(permOnlyCav.windowPrompt, null);
+      assert.equal(permOnlyCav.permissionWait, PERMISSION_WAIT_NOTE);
+    });
+
+    // Fails if an answer half written goes to whoever has the seat's name now without a word: said
+    // too late (the list is not drawn again while one types in it), not looked at as it is sent,
+    // "Now" kept for the other, or what was written lost.
+    for (const drawn of [false, true])
+      it(`an answer half written when the seat's name goes to another computer: told first${drawn ? ", while one types" : ""}`, async (t) => {
+        const DRAWER_IDS = [
+          "triage-dock",
+          "needs-pill",
+          "for-you-pill",
+          "seat-drawer",
+          "drawer-backdrop",
+          "drawer-host-ic",
+          "drawer-seat-name",
+          "drawer-seat-state",
+          "drawer-seat-sub",
+          "drawer-actions",
+          "drawer-question-sec",
+          "drawer-health-sec",
+          "drawer-bg-sec",
+          "drawer-steps-sec",
+          "drawer-steps",
+          "drawer-result-sec",
+          "drawer-detail",
+          "drawer-ephemeral-sec",
+          "drawer-queue",
+          "drawer-queue-cnt",
+          "drawer-tab-overview",
+          "drawer-tab-transcript",
+          "drawer-overview-pane",
+          "drawer-transcript-pane",
+          "drawer-tx-list",
+          "drawer-tx-notice",
+          "drawer-tx-badge",
+          "drawer-tx-scope",
+          "drawer-compose-input",
+          "drawer-compose-send",
+          "drawer-compose-attach",
+          "drawer-compose-turn",
+          "drawer-compose-now",
+          "drawer-compose-now-note",
+          "drawer-compose-perm-note",
+          "drawer-compose-warn",
+          "drawer-compose-hint",
+          "drawer-sent-list",
+          "link-confirm-sheet",
+          "link-confirm-backdrop",
+        ];
+        const dom = installFakeDom(DRAWER_IDS);
+        t.after(() => dom.restore());
+        const asked: { op: string; params: Record<string, unknown> }[] = [];
+        const mine = {
+          seat: "dev",
+          state: "idle",
+          user: "alice",
+          session_id: "one",
+          instance: "1",
+        };
+        const objects = new Map<string, Record<string, unknown>>([["dev", mine]]);
+        const page = {
+          line: "team",
+          connected: true,
+          nextId: 1,
+          me: "alice",
+          localDevice: "desk",
+          capabilities: { supportsApiV1: true },
+          sendingUnavailableReason: null,
+          cannotAnswerByLine: new Map(),
+          rejectedMessages: new Map(),
+          handedMessages: new Map(),
+          queueSeat: null,
+          queueLine: null,
+          messages: new Map(),
+          lineOrder: ["team"],
+          status: { objects },
+          allLines: new Map([["team", { objects, messages: new Map(), threads: new Map() }]]),
+          forYouSupported: true,
+          forYouCounts: { unread: 1, questions: 1 },
+        };
+        const question = {
+          message: {
+            id: "01JF0000000000000000000002",
+            line: "team",
+            ts: "2026-12-25T09:30:00.000Z",
+            from: { kind: "seat", name: "dev" },
+            subject: "person.lan:alice",
+            mark: "question",
+            body: "Which port?",
+          },
+          read: true,
+          answered: false,
+          dismissed: false,
+        };
+        const ask = async (op: string, params: Record<string, unknown> = {}) => {
+          asked.push({ op, params });
+          if (op === "person.inbox")
+            return { ok: true, result: { messages: [question], next: null } };
+          if (op === "msg.publish") return { ok: true, result: { id: "01JFPUB1", deliveries: [] } };
+          if (op === "rules.show") return { ok: true, result: { rules: {}, cannot_answer: [] } };
+          return { ok: true, result: [] };
+        };
+        const drawerCtrl = createSeatDrawerController({
+          page: page as never,
+          el: dom.el as never,
+          ask: ask as never,
+          sendWs: () => false,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          closeMenus: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          recordHistory: () => {},
+          draw: () => {},
+        });
+        const list = createForYouController({
+          doc: dom.doc as never,
+          page: page as never,
+          ask: ask as never,
+          drawerCtrl,
+          draw: () => {},
+        });
+        const all = (pred: (n: FakeEl) => boolean) => dom.findAll(list.element as never, pred);
+        const one = (pred: (n: FakeEl) => boolean) => {
+          const n = all(pred)[0];
+          assert.ok(n !== undefined);
+          return n;
+        };
+        const words = (n: FakeEl): string =>
+          `${n.textContent}${n.children.map((c) => words(c as FakeEl)).join("")}`;
+        const box = () => one((n) => n.tag === "textarea");
+        const told = () => {
+          const n = one((x) => x.className.includes("fy-other-seat"));
+          return n.hidden ? "" : n.textContent;
+        };
+        const now = () => one((n) => n.tag === "input" && n.value === "now");
+        const press = async () => {
+          await one((n) => n.tag === "form").dispatch("submit");
+          await new Promise((r) => setTimeout(r, 0));
+        };
+        const published = () => asked.filter((a) => a.op === "msg.publish");
+
+        await list.refreshInbox({ initial: true });
+        await one((n) => n.tag === "button" && words(n) === "Reply").dispatch("click");
+        now().checked = true;
+        await now().dispatch("change");
+        box().value = "8080, and restart it";
+        await box().dispatch("input");
+        assert.equal(told(), "");
+
+        // The name is another computer's; the person is typing, and nothing is drawn yet as they send.
+        (dom.doc as { activeElement?: unknown }).activeElement = box();
+        objects.set("dev", { seat: "dev", state: "idle", user: "alice", device_name: "box" });
+        (list.element as unknown as { contains: () => boolean }).contains = () => true;
+        const typedIn = box();
+        if (drawn) list.render();
+        else await press();
+        assert.equal(box(), typedIn, "the box one types in is not made anew");
+        assert.equal(published().length, 0, "told first");
+        assert.match(told(), /^A new session has this name now: read what you wrote/);
+        assert.equal(box().value, "8080, and restart it");
+        assert.equal(now().checked, false);
+        list.render();
+        assert.match(told(), /^A new session has this name now/, "and it stays");
+
+        // Read, "Now" chosen again for this one, drawn anew: it is theirs to send.
+        now().checked = true;
+        await now().dispatch("change");
+        (dom.doc as { activeElement?: unknown }).activeElement = null;
+        list.render({ force: true });
+        assert.equal(now().checked, true, "not taken back again");
+        await press();
+        assert.equal(published().length, 1);
+        assert.equal(published()[0]?.params["reply_to"], question.message.id);
+
+        // Written again, the list put away: the seat goes, and another session here has the name.
+        await list.refreshInbox();
+        await one((n) => n.tag === "button" && words(n) === "Reply").dispatch("click");
+        box().value = "one more thing";
+        await box().dispatch("input");
+        assert.equal(told(), "", "to the one that has it now");
+        objects.delete("dev");
+        list.lookAtSeats();
+        objects.set("dev", { ...mine, session_id: "two" });
+        list.lookAtSeats();
+        list.render({ force: true });
+        assert.match(told(), /has this name (now|again)/);
+      });
+
+    it("reuses #707 composer for inline reply_to and cross-line New message, paginates older messages, handles delivery refusal revert, and enforces plain-text + 0048 link guardrails", async () => {
+      const DRAWER_IDS = [
+        "triage-dock",
+        "needs-pill",
+        "for-you-pill",
+        "seat-drawer",
+        "drawer-backdrop",
+        "drawer-host-ic",
+        "drawer-seat-name",
+        "drawer-seat-state",
+        "drawer-seat-sub",
+        "drawer-actions",
+        "drawer-question-sec",
+        "drawer-health-sec",
+        "drawer-bg-sec",
+        "drawer-steps-sec",
+        "drawer-steps",
+        "drawer-result-sec",
+        "drawer-detail",
+        "drawer-ephemeral-sec",
+        "drawer-queue",
+        "drawer-queue-cnt",
+        "drawer-tab-overview",
+        "drawer-tab-transcript",
+        "drawer-overview-pane",
+        "drawer-transcript-pane",
+        "drawer-tx-list",
+        "drawer-tx-notice",
+        "drawer-tx-badge",
+        "drawer-tx-scope",
+        "drawer-compose-input",
+        "drawer-compose-send",
+        "drawer-compose-attach",
+        "drawer-compose-turn",
+        "drawer-compose-now",
+        "drawer-compose-now-note",
+        "drawer-compose-perm-note",
+        "drawer-compose-warn",
+        "drawer-compose-hint",
+        "drawer-sent-list",
+        "link-confirm-sheet",
+        "link-confirm-backdrop",
+      ];
+      const dom = installFakeDom(DRAWER_IDS);
+      try {
+        const fleetObjects = new Map<string, Record<string, unknown>>([
+          [
+            "ios",
+            {
+              seat: "ios",
+              host: "claude-code",
+              state: "blocked",
+              instance: "1.1",
+              device_name: "alice-desktop",
+              signals: {
+                question: {
+                  kind: "question",
+                  tool: "ask_question",
+                  text: "Window prompt in IDE",
+                  options: null,
+                },
+              },
+            },
+          ],
+          [
+            "orch",
+            {
+              seat: "orch",
+              host: "claude-code",
+              state: "idle",
+              instance: "1.0",
+              device_name: "mac",
+            },
+          ],
+        ]);
+        const teamObjects = new Map<string, Record<string, unknown>>([
+          [
+            "my-helper",
+            {
+              seat: "my-helper",
+              host: "codex",
+              state: "idle",
+              instance: "2.0",
+              user: "alice",
+              device_name: "mac",
+            },
+          ],
+          [
+            "sam-core",
+            {
+              seat: "sam-core",
+              host: "claude-code",
+              state: "idle",
+              instance: "3.0",
+              user: "sam",
+              device_name: "sam-mac",
+            },
+          ],
+          ["feishu", { source: "feishu", state: "connected" }],
+        ]);
+        const pageState: Record<string, unknown> = {
+          connected: true,
+          me: "alice",
+          localDevice: "mac",
+          line: "my-fleet",
+          lineOrder: ["my-fleet", "team-line"],
+          queueSeat: null,
+          queueLine: null,
+          queueTickets: latestOnly(),
+          queueRefresh: { start: () => {}, stop: () => {}, soon: () => {} },
+          transcriptId: null,
+          transcriptFilter: "chat",
+          capabilities: { supportsApiV1: true, version: "0.3.0", presenceKinds: ["passphrase"] },
+          sendingUnavailableReason: null,
+          cannotAnswerByLine: new Map<string, Set<string>>(),
+          knownDeviceNames: new Map<string, string>(),
+          rejectedMessages: new Map<
+            string,
+            { seat: string | null; reason: string; type?: string }
+          >(),
+          handedMessages: new Map<string, { seat: string | null }>(),
+          messages: new Map(),
+          status: { objects: fleetObjects },
+          allLines: new Map([
+            [
+              "my-fleet",
+              { objects: fleetObjects, messages: new Map(), threads: new Map(), rules: null },
+            ],
+            [
+              "team-line",
+              { objects: teamObjects, messages: new Map(), threads: new Map(), rules: null },
+            ],
+          ]),
+          forYouSupported: false,
+          forYouCounts: null,
+        };
+
+        // Owned seats across lines exclude foreign user seats and sources, and put activeLine first
+        const owned = collectOwnedSeatsAcrossLines(
+          pageState["allLines"] as never,
+          "team-line",
+          teamObjects,
+          "alice",
+        );
+        assert.deepEqual(
+          owned.map((s) => `${s.line}:${s.seat}`),
+          ["team-line:my-helper", "my-fleet:ios", "my-fleet:orch"],
+          "seats of the currently viewed line come first",
+        );
+
+        const storeRows: RealInboxRow[] = [
+          inboxRow({
+            id: "01JF0000000000000000000002",
+            line: "my-fleet",
+            seat: "ios",
+            ts: "2026-12-25T09:30:00.000Z",
+            mark: "question",
+            body: "Which bundle ID? <button>Fake HTML</button> https://docs.example/migration",
+          }),
+          inboxRow({
+            id: "01JF0000000000000000000003",
+            line: "team-line",
+            seat: "my-helper",
+            ts: "2026-12-25T09:40:00.000Z",
+            mark: "question",
+            body: "Should I archive old logs?",
+          }),
+          inboxRow({
+            id: "01JF0000000000000000000001",
+            line: "my-fleet",
+            seat: "orch",
+            ts: "2026-12-25T08:00:00.000Z",
+            mark: "done",
+            body: "Older page message loaded via before cursor.",
+          }),
+        ];
+        const markCalls: Array<{ message_ids: string[]; as: string }> = [];
+        const publishCalls: Array<{ line: string | null; params: Record<string, unknown> }> = [];
+        const logQueryLines: Array<string | null> = [];
+        const logEventsByLine = new Map<string, Array<Record<string, unknown>>>();
+        let pubSeq = 1;
+
+        const ask = async (
+          op: string,
+          params: Record<string, unknown> = {},
+          line: string | null = null,
+        ) => {
+          if (op === "person.inbox") {
+            const waiting = params["waiting"] === true;
+            const before = typeof params["before"] === "string" ? params["before"] : undefined;
+            if (waiting) {
+              return {
+                ok: true,
+                result: {
+                  messages: storeRows.filter(
+                    (r) => r.message.mark === "question" && !r.answered && !r.dismissed,
+                  ),
+                  next: null,
+                },
+              };
+            }
+            if (before !== undefined) {
+              return {
+                ok: true,
+                result: {
+                  messages: storeRows.filter((r) => r.message.id < before),
+                  next: null,
+                },
+              };
+            }
+            // Page 1 returns newest rows (excluding 000001 so 000001 stays on page 2 via before cursor)
+            const newest = [...storeRows]
+              .filter((r) => r.message.id !== "01JF0000000000000000000001")
+              .sort((a, b) => (a.message.id < b.message.id ? 1 : -1));
+            return {
+              ok: true,
+              result: {
+                messages: newest,
+                next: "01JF0000000000000000000002",
+              },
+            };
+          }
+          if (op === "person.mark") {
+            const ids = params["message_ids"] as string[];
+            const as = String(params["as"]);
+            markCalls.push({ message_ids: ids, as });
+            for (const id of ids) {
+              const row = storeRows.find((r) => r.message.id === id);
+              if (row !== undefined) {
+                row.read = true;
+                if (as === "dismissed") row.dismissed = true;
+              }
+            }
+            return { ok: true, result: {} };
+          }
+          if (op === "msg.publish") {
+            publishCalls.push({ line, params });
+            const id = `01JFPUB${String(pubSeq++).padStart(19, "0")}`;
+            const replyTo = typeof params["reply_to"] === "string" ? params["reply_to"] : null;
+            if (replyTo !== null) {
+              const row = storeRows.find((r) => r.message.id === replyTo);
+              if (row !== undefined) {
+                row.read = true;
+                row.answered = true;
+              }
+            }
+            const isRemote = line === "my-fleet" && params["subject"] === "seat.ios";
+            return {
+              ok: true,
+              result: {
+                id,
+                duplicate: false,
+                deliveries: isRemote
+                  ? []
+                  : [{ seat: String(params["subject"]).slice(5), mode: "turn" }],
+                relayed: isRemote,
+              },
+            };
+          }
+          if (op === "msg.sent") {
+            return { ok: true, result: { state: "taken" } };
+          }
+          if (op === "rules.show") {
+            return { ok: true, result: { rules: {}, cannot_answer: [] } };
+          }
+          if (op === "log.query") {
+            logQueryLines.push(line);
+            return {
+              ok: true,
+              result: { events: logEventsByLine.get(line ?? "") ?? [], next: null },
+            };
+          }
+          return { ok: true, result: [] };
+        };
+
+        const drawerCtrl = createSeatDrawerController({
+          page: pageState,
+          el: (id: string) => dom.el(id) as never,
+          ask: ask as never,
+          sendWs: () => false,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          closeMenus: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          recordHistory: () => {},
+          draw: () => {},
+        });
+        const forYouCtrl = createForYouController({
+          doc: dom.doc as never,
+          page: pageState,
+          ask: ask as never,
+          drawerCtrl,
+          draw: () => {},
+        });
+        const flush = () => new Promise((r) => setTimeout(r, 0));
+
+        // 1. Legacy fallback: hidden when forYouSupported is false
+        forYouCtrl.render();
+        assert.equal(forYouCtrl.element.hidden, true);
+        renderTriageDock({
+          doc: dom.doc as never,
+          dockEl: dom.el("triage-dock") as never,
+          needsPill: dom.el("needs-pill") as never,
+          objects: new Map(),
+          threads: new Map(),
+          localDevice: "mac",
+          archivedAlerts: new Set(),
+          otherLineBlockers: [],
+          forYouSupported: false,
+          forYouCounts: null,
+          forYouElement: forYouCtrl.element as never,
+          triageOpen: false,
+          suppressDock: false,
+          activeIndex: 0,
+          now: Date.now(),
+          onToggleOpen: () => {},
+          onClear: () => {},
+          onOpenThread: () => {},
+          onInspectSeat: () => {},
+          onJumpOtherLine: () => {},
+        });
+        assert.equal(dom.el("needs-pill").hidden, true);
+
+        // 2. Enable 0055 For you and fetch inbox
+        pageState["forYouSupported"] = true;
+        pageState["forYouCounts"] = { unread: 3, questions: 2 };
+        await forYouCtrl.refreshInbox({ initial: true });
+        assert.equal(forYouCtrl.element.hidden, false);
+        const allText = dom
+          .findAll(forYouCtrl.element as never, () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.ok(allText.includes(FOR_YOU_DISCLAIMER), "must display session-prose disclaimer");
+        assert.ok(
+          allText.includes("<button>Fake HTML</button>"),
+          "HTML in session prose must render literally as plain text",
+        );
+        const safeLinkBtns = dom.findAll(
+          forYouCtrl.element as never,
+          (n) => n.tag === "button" && n.className.includes("safe-link-btn"),
+        );
+        assert.equal(safeLinkBtns.length, 1, "only 0048 HTTPS link renders as button");
+        assert.equal(safeLinkBtns[0]?.attrs["data-safe-link-host"], "docs.example");
+        const linkVisibleText = dom
+          .findAll(safeLinkBtns[0] as never, (n) => n.tag === "span")
+          .map((n) => n.textContent)
+          .join("");
+        assert.equal(
+          linkVisibleText,
+          "docs.example",
+          "link chip must show exact 0048 host to the letter (never 'docs.examplemigration')",
+        );
+
+        // Age lines must pass `now` to `agoText` and never read "NaNd ago"
+        const ageNodes = dom.findAll(forYouCtrl.element as never, (n) =>
+          n.className.includes("tr-card-age"),
+        );
+        assert.ok(ageNodes.length >= 2);
+        for (const ageNode of ageNodes) {
+          assert.equal(
+            ageNode.textContent.includes("NaN"),
+            false,
+            `age must never contain NaN: ${ageNode.textContent}`,
+          );
+          assert.match(ageNode.textContent, /(?:\d+[smhd] ago|just now)$/);
+        }
+
+        // Dedicated top-bar "For you · 2" pill & "For you" placed FIRST when waiting questions > 0
+        renderTriageDock({
+          doc: dom.doc as never,
+          dockEl: dom.el("triage-dock") as never,
+          needsPill: dom.el("needs-pill") as never,
+          forYouPill: dom.el("for-you-pill") as never,
+          objects: fleetObjects,
+          threads: new Map(),
+          localDevice: "mac",
+          archivedAlerts: new Set(),
+          otherLineBlockers: [],
+          forYouSupported: true,
+          forYouCounts: { unread: 3, questions: 2 },
+          forYouElement: forYouCtrl.element as never,
+          triageOpen: true,
+          suppressDock: false,
+          activeIndex: 0,
+          now: Date.now(),
+          onToggleOpen: () => {},
+          onClear: () => {},
+          onOpenThread: () => {},
+          onInspectSeat: () => {},
+          onJumpOtherLine: () => {},
+        });
+        assert.equal(dom.el("for-you-pill").hidden, false);
+        const pillText = dom
+          .findAll(dom.el("for-you-pill"), () => true)
+          .map((n) => n.textContent)
+          .join("")
+          .trim();
+        assert.equal(pillText, "For you · 2");
+        const stackWhenWaiting = dom.findAll(
+          dom.el("triage-dock"),
+          (n) => n.className === "triage-stack",
+        )[0];
+        assert.equal(
+          stackWhenWaiting?.children[1]?.id,
+          "for-you-sec",
+          "For you stands first right after stack header when questions wait",
+        );
+
+        // Changing triage dock counts / signature preserves the exact `.triage-stack` container
+        // without detaching or moving `#for-you-sec`
+        renderTriageDock({
+          doc: dom.doc as never,
+          dockEl: dom.el("triage-dock") as never,
+          needsPill: dom.el("needs-pill") as never,
+          forYouPill: dom.el("for-you-pill") as never,
+          objects: fleetObjects,
+          threads: new Map(),
+          localDevice: "mac",
+          archivedAlerts: new Set(),
+          otherLineBlockers: [
+            { line: "team-line", seat: "my-helper", kind: "failed", detail: "boom" },
+          ],
+          forYouSupported: true,
+          forYouCounts: { unread: 1, questions: 0 },
+          forYouElement: forYouCtrl.element as never,
+          triageOpen: true,
+          suppressDock: false,
+          activeIndex: 0,
+          now: Date.now(),
+          onToggleOpen: () => {},
+          onClear: () => {},
+          onOpenThread: () => {},
+          onInspectSeat: () => {},
+          onJumpOtherLine: () => {},
+        });
+        const stackAfterSigChange = dom.findAll(
+          dom.el("triage-dock"),
+          (n) => n.className === "triage-stack",
+        )[0];
+        assert.equal(
+          stackAfterSigChange,
+          stackWhenWaiting,
+          "triage-stack container persists across signature changes so focused For you inputs are never detached",
+        );
+
+        // Repeated render() with unchanged state preserves exact DOM nodes (focus & selection intact)
+        const replyBtnBeforeDraw = dom.findAll(
+          forYouCtrl.element as never,
+          (n) => n.tag === "button" && n.className.includes("fy-reply-btn"),
+        )[0];
+        forYouCtrl.render();
+        const replyBtnAfterDraw = dom.findAll(
+          forYouCtrl.element as never,
+          (n) => n.tag === "button" && n.className.includes("fy-reply-btn"),
+        )[0];
+        assert.equal(
+          replyBtnAfterDraw,
+          replyBtnBeforeDraw,
+          "unchanged board draw must not rebuild #for-you-sec DOM nodes",
+        );
+
+        // 3. Dismiss question #3 ("No answer needed") -> calls person.mark with as: "dismissed"
+        const dismissBtns = dom.findAll(
+          forYouCtrl.element as never,
+          (n) => n.tag === "button" && n.className.includes("fy-dismiss-btn"),
+        );
+        assert.equal(dismissBtns.length, 2);
+        dismissBtns[1]?.dispatch("click");
+        await flush();
+        assert.deepEqual(markCalls[0], {
+          message_ids: ["01JF0000000000000000000003"],
+          as: "dismissed",
+        });
+
+        // 4. Click Reply on @ios waiting question -> marks read, keeps original question visible,
+        //    warns about active window prompt, shares draft with drawerCtrl, sends reply_to
+        const replyBtns = dom.findAll(
+          forYouCtrl.element as never,
+          (n) => n.tag === "button" && n.className.includes("fy-reply-btn"),
+        );
+        replyBtns[0]?.dispatch("click");
+        await flush();
+        assert.ok(
+          markCalls.some(
+            (c) => c.as === "read" && c.message_ids.includes("01JF0000000000000000000002"),
+          ),
+        );
+        const iosCard = dom.findAll(
+          forYouCtrl.element as never,
+          (n) => n.dataset["forYouId"] === "01JF0000000000000000000002",
+        )[0];
+        assert.ok(iosCard !== undefined);
+        const iosCardText = dom
+          .findAll(iosCard, () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.ok(
+          iosCardText.includes("Which bundle ID?"),
+          "original question must stay visible alongside inline reply box",
+        );
+        assert.ok(
+          iosCardText.includes("does not answer that prompt"),
+          "must warn that replying here does not answer the session's active window prompt",
+        );
+        const replyTa = dom.findAll(
+          iosCard,
+          (n) => n.tag === "textarea" && n.className.includes("fy-compose-input"),
+        )[0];
+        assert.ok(replyTa !== undefined);
+        replyTa.value = "Use com.example.app.beta";
+        replyTa.dispatch("input");
+        assert.equal(
+          drawerCtrl.getSeatDraft("my-fleet", "ios"),
+          "",
+          "inline reply draft is isolated by message.id and never pollutes per-seat New message/drawer draft",
+        );
+        const replyForm = dom.findAll(iosCard, (n) => n.tag === "form")[0];
+        assert.ok(replyForm !== undefined);
+        replyForm.dispatch("submit");
+        await flush();
+        assert.deepEqual(publishCalls[0], {
+          line: "my-fleet",
+          params: {
+            subject: "seat.ios",
+            body: "Use com.example.app.beta",
+            deliver: "turn",
+            reply_to: "01JF0000000000000000000002",
+          },
+        });
+        assert.equal(drawerCtrl.getSeatDraft("my-fleet", "ios"), "");
+
+        // 5. Simulate relay refusal reverting `answered` back to false -> question returns to waiting with refusal reason
+        if (storeRows[0] !== undefined) storeRows[0].answered = false;
+        (pageState["rejectedMessages"] as Map<string, unknown>).set("01JFPUB0000000000000000001", {
+          seat: "ios",
+          reason: "the relay refused it: unsupported_target",
+          type: "rejected",
+        });
+        await forYouCtrl.refreshInbox();
+        const afterRefusalText = dom
+          .findAll(forYouCtrl.element as never, () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.ok(
+          afterRefusalText.includes("Needs answer"),
+          "question returns to waiting state when reply fails to arrive",
+        );
+        assert.ok(
+          afterRefusalText.includes('The batolin on "alice-desktop" does not accept messages'),
+          "refusal reason surfaces directly on the For you card",
+        );
+
+        // 6. Paginate older messages via `before: next`, open Reply on the older unread item,
+        //    and verify `refreshInbox()` (triggered by the read `for_you` push) keeps the older
+        //    message AND its open reply box + draft!
+        const moreBtn = dom.findAll(
+          forYouCtrl.element as never,
+          (n) => n.id === "fy-load-more-btn",
+        )[0];
+        assert.ok(moreBtn !== undefined);
+        moreBtn.dispatch("click");
+        await flush();
+        const olderCard = dom.findAll(
+          forYouCtrl.element as never,
+          (n) => n.dataset["forYouId"] === "01JF0000000000000000000001",
+        )[0];
+        assert.ok(olderCard !== undefined);
+        dom.findAll(olderCard, (n) => n.className.includes("fy-reply-btn"))[0]?.dispatch("click");
+        await flush();
+        const olderCardOpen = dom.findAll(
+          forYouCtrl.element as never,
+          (n) => n.dataset["forYouId"] === "01JF0000000000000000000001",
+        )[0];
+        assert.ok(olderCardOpen !== undefined);
+        const olderTa = dom.findAll(olderCardOpen, (n) => n.tag === "textarea")[0];
+        assert.ok(olderTa !== undefined);
+        olderTa.value = "Draft on older loaded message";
+        olderTa.dispatch("input");
+        await forYouCtrl.refreshInbox();
+        const olderCardAfterRefresh = dom.findAll(
+          forYouCtrl.element as never,
+          (n) => n.dataset["forYouId"] === "01JF0000000000000000000001",
+        )[0];
+        assert.ok(
+          olderCardAfterRefresh !== undefined,
+          "older paginated message must not disappear when refreshInbox() runs",
+        );
+        const olderTaAfterRefresh = dom.findAll(
+          olderCardAfterRefresh,
+          (n) => n.tag === "textarea",
+        )[0];
+        assert.equal(
+          olderTaAfterRefresh?.value,
+          "Draft on older loaded message",
+          "active reply composer and draft on older message stay open across refreshInbox()",
+        );
+        dom
+          .findAll(olderCardAfterRefresh, (n) => n.className.includes("fy-reply-btn"))[0]
+          ?.dispatch("click");
+        await flush();
+
+        // 7. Cross-line "New message": starts on "Choose a seat" (no sending without choosing),
+        //    and changing seat WHILE focus remains on `<select>` still binds composer to the new seat!
+        const newBtn = dom.findAll(
+          forYouCtrl.element as never,
+          (n) => n.id === "fy-new-msg-btn",
+        )[0];
+        assert.ok(newBtn !== undefined);
+        newBtn.dispatch("click");
+        const seatSel = dom.findAll(
+          forYouCtrl.element as never,
+          (n) => n.id === "fy-new-seat-select",
+        )[0];
+        assert.ok(seatSel !== undefined);
+        assert.equal(seatSel.value, "", "New message must start on empty 'Choose a seat' option");
+        assert.equal(seatSel.children[0]?.textContent, "Choose a seat");
+        assert.ok(
+          seatSel.children[1]?.textContent.startsWith("my-fleet · @"),
+          "seats of active line my-fleet come first in picker",
+        );
+        const initialNewBox = dom.findAll(
+          forYouCtrl.element as never,
+          (n) => n.className === "fy-new-box",
+        )[0];
+        assert.ok(initialNewBox !== undefined);
+        const unchosenSend = dom.findAll(
+          initialNewBox,
+          (n) => n.tag === "button" && n.className.includes("fy-send-btn"),
+        )[0];
+        assert.equal(unchosenSend?.disabled, true, "cannot send before choosing a seat");
+        dom.findAll(initialNewBox, (n) => n.tag === "form")[0]?.dispatch("submit");
+        await flush();
+        assert.equal(publishCalls.length, 1, "submitting without a chosen seat publishes nothing");
+
+        // First pick my-fleet:ios, then keep focus on `<select>` and switch to team-line:my-helper
+        seatSel.value = "my-fleet\0ios";
+        seatSel.dispatch("change");
+        const seatSelAfterFirst = dom.findAll(
+          forYouCtrl.element as never,
+          (n) => n.id === "fy-new-seat-select",
+        )[0];
+        assert.ok(seatSelAfterFirst !== undefined);
+        (dom.doc as unknown as { activeElement: unknown }).activeElement = seatSelAfterFirst;
+        try {
+          seatSelAfterFirst.value = "team-line\0my-helper";
+          seatSelAfterFirst.dispatch("change");
+        } finally {
+          (dom.doc as unknown as { activeElement: unknown }).activeElement = null;
+        }
+        const newBox = dom.findAll(
+          forYouCtrl.element as never,
+          (n) => n.className === "fy-new-box",
+        )[0];
+        assert.ok(newBox !== undefined);
+        const newTa = dom.findAll(newBox, (n) => n.tag === "textarea")[0];
+        assert.ok(newTa !== undefined);
+        newTa.value = "Cross-line task from For you";
+        newTa.dispatch("input");
+        dom.findAll(newBox, (n) => n.tag === "form")[0]?.dispatch("submit");
+        await flush();
+        assert.deepEqual(publishCalls[1], {
+          line: "team-line",
+          params: {
+            subject: "seat.my-helper",
+            body: "Cross-line task from For you",
+            deliver: "turn",
+          },
+        });
+        drawerCtrl.openSeatDrawer("my-helper", { line: "team-line" });
+        const drawerSentText = dom
+          .findAll(dom.el("drawer-sent-list"), () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.ok(
+          drawerSentText.includes("Cross-line task from For you"),
+          "message sent from For you New message must appear in that seat's details drawer",
+        );
+        drawerCtrl.closeDrawer();
+        await flush();
+
+        // 7b. Cross-line answer dropped (`not_sent` / `left_line`) while viewing `my-fleet`:
+        //     asks `log.query` once for `team-line` and shows exact refusal reason immediately!
+        storeRows.push(
+          inboxRow({
+            id: "01JF0000000000000000000009",
+            line: "team-line",
+            seat: "my-helper",
+            ts: "2026-12-25T09:45:00.000Z",
+            mark: "question",
+            body: "Cross-line question on team-line?",
+          }),
+        );
+        await forYouCtrl.refreshInbox();
+        const teamQCard = dom.findAll(
+          forYouCtrl.element as never,
+          (n) => n.dataset["forYouId"] === "01JF0000000000000000000009",
+        )[0];
+        assert.ok(teamQCard !== undefined);
+        dom.findAll(teamQCard, (n) => n.className.includes("fy-reply-btn"))[0]?.dispatch("click");
+        await flush();
+        const teamQCardOpen = dom.findAll(
+          forYouCtrl.element as never,
+          (n) => n.dataset["forYouId"] === "01JF0000000000000000000009",
+        )[0];
+        assert.ok(teamQCardOpen !== undefined);
+        const teamReplyTa = dom.findAll(teamQCardOpen, (n) => n.tag === "textarea")[0];
+        assert.ok(teamReplyTa !== undefined);
+        teamReplyTa.value = "Answer on team-line while viewing my-fleet";
+        teamReplyTa.dispatch("input");
+        dom.findAll(teamQCardOpen, (n) => n.tag === "form")[0]?.dispatch("submit");
+        await flush();
+        const teamAnswerMsgId = `01JFPUB${String(pubSeq - 1).padStart(19, "0")}`;
+        const teamRow = storeRows.find((r) => r.message.id === "01JF0000000000000000000009");
+        if (teamRow !== undefined) teamRow.answered = false;
+        logEventsByLine.set("team-line", [
+          {
+            type: "not_sent",
+            message_id: teamAnswerMsgId,
+            line: "team-line",
+            seat: "my-helper",
+            reason: "left_line",
+            ts: "2026-12-25T09:46:00.000Z",
+          },
+        ]);
+        logQueryLines.length = 0;
+        await forYouCtrl.refreshInbox();
+        assert.deepEqual(
+          logQueryLines,
+          ["team-line"],
+          "asks log.query once for the answer's own line when dropped",
+        );
+        const teamQAfterDrop = dom.findAll(
+          forYouCtrl.element as never,
+          (n) => n.dataset["forYouId"] === "01JF0000000000000000000009",
+        )[0];
+        const teamDropText = dom
+          .findAll(teamQAfterDrop as never, () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.ok(
+          teamDropText.includes(
+            "Not delivered: The message was not sent because this computer left the shared line.",
+          ),
+          `expected left_line not_sent notice without switching lines, got: ${teamDropText}`,
+        );
+        dom
+          .findAll(teamQAfterDrop as never, (n) => n.className.includes("fy-dismiss-btn"))[0]
+          ?.dispatch("click");
+        await flush();
+
+        // 7c. Long message link crossing character 240 is never turned into a truncated link button,
+        //     and "Mark read" marks ONLY items currently shown (ignoring closed folds & Waiting filter).
+        const prefix230 = "A".repeat(230);
+        const crossingUrl = "https://docs.example/very-long-migration-guide-path";
+        const hostEl = dom.doc.createElement("div");
+        renderForYouMessageBody(
+          dom.doc as never,
+          hostEl as never,
+          `${prefix230} ${crossingUrl} trailing text after link`,
+          {
+            line: "my-fleet",
+            seat: "orch",
+            openLinkConfirm: drawerCtrl.openLinkConfirm,
+          },
+          { maxChars: 240 },
+        );
+        assert.equal(
+          dom.findAll(hostEl, (n) => n.className.includes("safe-link-btn")).length,
+          0,
+          "a link crossing the 240-char preview cut must stay plain text instead of opening a cut URL",
+        );
+        renderForYouMessageBody(
+          dom.doc as never,
+          hostEl as never,
+          `${prefix230} ${crossingUrl} trailing text after link`,
+          {
+            line: "my-fleet",
+            seat: "orch",
+            openLinkConfirm: drawerCtrl.openLinkConfirm,
+          },
+          { maxChars: null },
+        );
+        assert.equal(
+          dom.findAll(hostEl, (n) => n.className.includes("safe-link-btn")).length,
+          1,
+          "expanded full message renders the complete link button",
+        );
+
+        storeRows.push(
+          inboxRow({
+            id: "01JF0000000000000000000030",
+            line: "my-fleet",
+            seat: "orch",
+            ts: "2026-12-25T10:10:00.000Z",
+            mark: "done",
+            body: "Older folded unread message from orch (hidden inside closed fold)",
+          }),
+          inboxRow({
+            id: "01JF0000000000000000000031",
+            line: "my-fleet",
+            seat: "orch",
+            ts: "2026-12-25T10:12:00.000Z",
+            mark: "done",
+            body: "Newest visible lead unread message from orch",
+          }),
+        );
+        await forYouCtrl.refreshInbox();
+        const prevMarkLen = markCalls.length;
+        dom
+          .findAll(forYouCtrl.element as never, (n) => n.id === "fy-mark-all-read-btn")[0]
+          ?.dispatch("click");
+        await flush();
+        const markedIds = markCalls.slice(prevMarkLen).flatMap((c) => c.message_ids);
+        assert.equal(
+          markedIds.includes("01JF0000000000000000000031"),
+          true,
+          "visible lead unread item is marked read",
+        );
+        assert.equal(
+          markedIds.includes("01JF0000000000000000000030"),
+          false,
+          "unread item hidden inside closed fold must NOT be marked read",
+        );
+
+        // 8. Verify side-by-side "All" & "Waiting for you" filter buttons, per-message draft isolation
+        //    across two questions from the SAME seat, multi-page `waiting: true` pagination,
+        //    `person.mark` failure rollback, `"You have no seats yet."`, and popover setting wording.
+        const popSrc = readFileSync(new URL("popovers.js", PAGE), "utf8");
+        assert.ok(
+          popSrc.includes("Notify me when a session asks me something (without its text)"),
+          "settings label matches 0055 exact wording",
+        );
+        const filterAll = dom.findAll(
+          forYouCtrl.element as never,
+          (n) => n.id === "fy-filter-all-btn",
+        )[0];
+        const filterWait = dom.findAll(
+          forYouCtrl.element as never,
+          (n) => n.id === "fy-filter-waiting-btn",
+        )[0];
+        assert.equal(filterAll?.textContent, "All");
+        assert.equal(filterAll?.attrs["aria-pressed"], "true");
+        assert.equal(filterWait?.textContent, "Waiting for you");
+        assert.equal(filterWait?.attrs["aria-pressed"], "false");
+
+        // Add a second waiting question from the SAME seat `my-fleet:ios` and test per-message drafts
+        storeRows.push(
+          inboxRow({
+            id: "01JF0000000000000000000004",
+            line: "my-fleet",
+            seat: "ios",
+            ts: "2026-12-25T09:35:00.000Z",
+            mark: "question",
+            body: "Second question from ios: sign with automatic or manual provisioning?",
+          }),
+        );
+        await forYouCtrl.refreshInbox();
+
+        // Both waiting questions from `my-fleet:ios` (000002 and 000004) are directly visible (unfolded)
+        const cardA = dom.findAll(
+          forYouCtrl.element as never,
+          (n) => n.dataset["forYouId"] === "01JF0000000000000000000002",
+        )[0];
+        const cardB = dom.findAll(
+          forYouCtrl.element as never,
+          (n) => n.dataset["forYouId"] === "01JF0000000000000000000004",
+        )[0];
+        assert.ok(
+          cardA !== undefined && cardB !== undefined,
+          "both same-seat waiting questions stand unpacked",
+        );
+
+        // Type half an answer on question A, then open question B of the same seat -> B is empty!
+        drawerCtrl.setSeatDraft("my-fleet", "ios", "Unrelated New message draft");
+        dom.findAll(cardA, (n) => n.className.includes("fy-reply-btn"))[0]?.dispatch("click");
+        await flush();
+        const cardAAfterOpen = dom.findAll(
+          forYouCtrl.element as never,
+          (n) => n.dataset["forYouId"] === "01JF0000000000000000000002",
+        )[0];
+        assert.ok(cardAAfterOpen !== undefined);
+        // Only one window-prompt warning inside cardAAfterOpen (no duplicate .fy-window-caveat + .drawer-compose-warn)
+        assert.equal(
+          dom.findAll(cardAAfterOpen, (n) => n.className.includes("fy-window-caveat")).length,
+          0,
+        );
+        assert.equal(
+          dom.findAll(cardAAfterOpen, (n) => n.className.includes("drawer-compose-warn")).length,
+          1,
+        );
+        const taA = dom.findAll(cardAAfterOpen, (n) => n.tag === "textarea")[0];
+        assert.ok(taA !== undefined);
+        assert.equal(
+          taA.value,
+          "",
+          "question A starts empty despite existing per-seat New message draft",
+        );
+        taA.value = "Half answer for question A";
+        taA.dispatch("input");
+
+        // Switch inline reply to question B of the SAME seat `my-fleet:ios`
+        const cardBNow = dom.findAll(
+          forYouCtrl.element as never,
+          (n) => n.dataset["forYouId"] === "01JF0000000000000000000004",
+        )[0];
+        assert.ok(cardBNow !== undefined);
+        dom.findAll(cardBNow, (n) => n.className.includes("fy-reply-btn"))[0]?.dispatch("click");
+        await flush();
+        const cardBAfterOpen = dom.findAll(
+          forYouCtrl.element as never,
+          (n) => n.dataset["forYouId"] === "01JF0000000000000000000004",
+        )[0];
+        assert.ok(cardBAfterOpen !== undefined);
+        const taB = dom.findAll(cardBAfterOpen, (n) => n.tag === "textarea")[0];
+        assert.ok(taB !== undefined);
+        assert.equal(
+          taB.value,
+          "",
+          "question B must NEVER inherit question A's half-written draft",
+        );
+        taB.value = "Manual provisioning for B";
+        taB.dispatch("input");
+        dom.findAll(cardBAfterOpen, (n) => n.tag === "form")[0]?.dispatch("submit");
+        await flush();
+        assert.deepEqual(publishCalls[publishCalls.length - 1], {
+          line: "my-fleet",
+          params: {
+            subject: "seat.ios",
+            body: "Manual provisioning for B",
+            deliver: "turn",
+            reply_to: "01JF0000000000000000000004",
+          },
+        });
+        assert.equal(
+          drawerCtrl.getSeatDraft("my-fleet", "ios"),
+          "Unrelated New message draft",
+          "sending reply B leaves per-seat New message draft untouched",
+        );
+
+        // Re-open question A -> A's half-written draft is still intact!
+        const cardAReopen = dom.findAll(
+          forYouCtrl.element as never,
+          (n) => n.dataset["forYouId"] === "01JF0000000000000000000002",
+        )[0];
+        assert.ok(cardAReopen !== undefined);
+        dom.findAll(cardAReopen, (n) => n.className.includes("fy-reply-btn"))[0]?.dispatch("click");
+        await flush();
+        const cardAReopened = dom.findAll(
+          forYouCtrl.element as never,
+          (n) => n.dataset["forYouId"] === "01JF0000000000000000000002",
+        )[0];
+        assert.ok(cardAReopened !== undefined);
+        const taAReopen = dom.findAll(cardAReopened, (n) => n.tag === "textarea")[0];
+        assert.equal(taAReopen?.value, "Half answer for question A");
+
+        // 9. Test `person.mark` failure rollback + multi-page `waiting: true` pagination + `"You have no seats yet."`
+        const pagedWaitRows: RealInboxRow[] = [
+          inboxRow({
+            id: "01JF0000000000000000000103",
+            line: "my-fleet",
+            seat: "orch",
+            ts: "2026-12-25T09:50:00.000Z",
+            mark: "question",
+            body: "Newest waiting page 1",
+          }),
+          inboxRow({
+            id: "01JF0000000000000000000102",
+            line: "my-fleet",
+            seat: "orch",
+            ts: "2026-12-25T09:30:00.000Z",
+            mark: "question",
+            body: "Middle waiting page 2",
+          }),
+          inboxRow({
+            id: "01JF0000000000000000000101",
+            line: "my-fleet",
+            seat: "orch",
+            ts: "2026-12-25T09:10:00.000Z",
+            mark: "question",
+            body: "Oldest waiting page 3",
+          }),
+        ];
+        let failMark = true;
+        const emptySeatsPage: Record<string, unknown> = {
+          ...pageState,
+          status: { objects: new Map() },
+          allLines: new Map(),
+          forYouSupported: true,
+          forYouCounts: { unread: 3, questions: 3 },
+        };
+        const pagedAsk = async (op: string, params: Record<string, unknown> = {}) => {
+          if (op === "person.inbox") {
+            if (params["waiting"] === true) {
+              const b = params["before"];
+              if (b === undefined) {
+                return {
+                  ok: true,
+                  result: { messages: [pagedWaitRows[0]], next: "01JF0000000000000000000103" },
+                };
+              }
+              if (b === "01JF0000000000000000000103") {
+                return {
+                  ok: true,
+                  result: { messages: [pagedWaitRows[1]], next: "01JF0000000000000000000102" },
+                };
+              }
+              return { ok: true, result: { messages: [pagedWaitRows[2]], next: null } };
+            }
+            return { ok: true, result: { messages: [pagedWaitRows[0]], next: null } };
+          }
+          if (op === "person.mark" && failMark) {
+            return { ok: false, error: { code: "disconnected", message: "lost connection" } };
+          }
+          return { ok: true, result: {} };
+        };
+        const pagedCtrl = createForYouController({
+          doc: dom.doc as never,
+          page: emptySeatsPage,
+          drawerCtrl,
+          draw: () => {},
+          ask: pagedAsk as never,
+        });
+        await pagedCtrl.refreshInbox({ initial: true });
+        const pagedCards = dom.findAll(
+          pagedCtrl.element as never,
+          (n) => typeof n.dataset["forYouId"] === "string",
+        );
+        assert.deepEqual(
+          pagedCards.map((c) => c.dataset["forYouId"]),
+          [
+            "01JF0000000000000000000101",
+            "01JF0000000000000000000102",
+            "01JF0000000000000000000103",
+          ],
+          "follows `waiting: true` `before: next` to the end so the oldest waiting question stands first",
+        );
+
+        // When capped before reaching `next === null`, reports exact count of older waiting questions
+        const cappedCtrl = createForYouController({
+          doc: dom.doc as never,
+          page: emptySeatsPage,
+          drawerCtrl,
+          maxWaitingPages: 2,
+          draw: () => {},
+          ask: pagedAsk as never,
+        });
+        await cappedCtrl.refreshInbox({ initial: true });
+        const cappedText = dom
+          .findAll(cappedCtrl.element as never, () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.ok(cappedText.includes("1 older question waiting for your answer"));
+
+        // Failing `person.mark` ("No answer needed") rolls back dismissed & read state
+        dom
+          .findAll(pagedCtrl.element as never, (n) => n.className.includes("fy-dismiss-btn"))[0]
+          ?.dispatch("click");
+        await flush();
+        const rolledBackCard = dom.findAll(
+          pagedCtrl.element as never,
+          (n) => n.dataset["forYouId"] === "01JF0000000000000000000101",
+        )[0];
+        assert.ok(rolledBackCard?.className.includes("is-unread"), "failed mark rolls back read");
+        assert.ok(
+          rolledBackCard?.className.includes("is-waiting"),
+          "failed mark rolls back dismissed",
+        );
+
+        // Empty owned seats shows exact copy "You have no seats yet."
+        dom
+          .findAll(pagedCtrl.element as never, (n) => n.id === "fy-new-msg-btn")[0]
+          ?.dispatch("click");
+        const emptyNewText = dom
+          .findAll(pagedCtrl.element as never, () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.ok(emptyNewText.includes("You have no seats yet."));
+        failMark = false;
+      } finally {
+        dom.restore();
+      }
+    });
+  });
+
+  it("renders recognizable grey Needs-you placeholders with bidirectional hover/click jump and Sources heading/explanation (#732)", () => {
+    const dom = installFakeDom([
+      "territory-viewport",
+      "territory-graph",
+      "canvas-minimap",
+      "canvas-tooltip",
+      "canvas-meta",
+      "account-rail",
+      "line-badges",
+      "attention-swimlane",
+      "canvas-stage",
+      "ctrl-clear-focus",
+      "ctrl-reset-pos",
+    ]);
+    try {
+      const tvp = dom.el("territory-viewport") as unknown as Record<string, unknown>;
+      tvp["clientWidth"] = 1280;
+      tvp["clientHeight"] = 720;
+      const tip = dom.el("canvas-tooltip");
+
+      const objs = new Map<string, Record<string, unknown>>([
+        ["hub", { seat: "hub", user: "alice", host: "claude-code", state: "idle", instance: "i0" }],
+        [
+          "api",
+          {
+            seat: "api",
+            user: "alice",
+            host: "codex",
+            state: "blocked",
+            instance: "i1",
+            signals: { question: { kind: "question", text: "Choose rate-limit cache fallback?" } },
+          },
+        ],
+        ["w1", { seat: "w1", user: "alice", host: "claude-code", state: "idle", instance: "i2" }],
+        ["w2", { seat: "w2", user: "alice", host: "claude-code", state: "idle", instance: "i3" }],
+        ["w3", { seat: "w3", user: "alice", host: "claude-code", state: "idle", instance: "i4" }],
+        ["w4", { seat: "w4", user: "alice", host: "claude-code", state: "idle", instance: "i5" }],
+        ["feishu", { seat: "feishu", state: "connected" }],
+        ["cron", { seat: "cron", state: "disconnected" }],
+      ]);
+
+      const openedSeats: string[] = [];
+      const drawOnce = (rev: string) =>
+        renderTerritoryCanvas({
+          doc: (globalThis as Record<string, unknown>)["document"] as never,
+          viewportEl: tvp as never,
+          graphHost: dom.el("territory-graph") as never,
+          minimapEl: dom.el("canvas-minimap") as never,
+          tooltipEl: tip as never,
+          metaEl: dom.el("canvas-meta") as never,
+          accountRailEl: dom.el("account-rail") as never,
+          lineBadgesEl: dom.el("line-badges") as never,
+          swimlaneEl: dom.el("attention-swimlane") as never,
+          stageEl: dom.el("canvas-stage") as never,
+          clearFocusBtn: dom.el("ctrl-clear-focus") as never,
+          resetPosBtn: dom.el("ctrl-reset-pos") as never,
+          objects: objs,
+          line: "my-fleet",
+          rules: { version: 2, star: { hub: "hub" } },
+          messages: new Map(),
+          threads: new Map(),
+          seenPairs: new Set(),
+          localDevice: "desktop",
+          me: "alice",
+          lens: "flow",
+          permActor: "__person__",
+          permDryVerdict: null,
+          showRules: true,
+          activeOnly: false,
+          selectedSeat: null,
+          selectedNodes: new Set(),
+          highlightedThread: null,
+          highlightAccount: null,
+          expandedPools: new Set(),
+          collabVisibility: new Map(),
+          nodeOffsets: new Map(),
+          renderRev: rev,
+          getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
+          onPanToSvg: () => {},
+          onInteractionChange: () => {},
+          onOffsetsChanged: () => {},
+          onSelectSeat: (s) => openedSeats.push(s),
+          onClickOperator: () => {},
+          onSelectPermActor: () => {},
+          onInspectAirlock: () => {},
+          onToggleNodeSelect: () => {},
+          onPortConnect: () => {},
+          onTogglePool: () => {},
+          onToggleCollabVis: () => {},
+          onHoverAccount: () => {},
+          onClickAccount: () => {},
+        });
+
+      drawOnce("r1");
+      // Second draw with identical renderRev hits TERRITORY_RENDER_CACHE; swimlane hover must still work!
+      drawOnce("r1");
+
+      const graph = dom.el("territory-graph");
+      const swim = dom.el("attention-swimlane");
+      const ghost = dom.findAll(graph, (n) => n.attrs["data-ghost-seat"] === "api")[0];
+      const leftCard = dom.findAll(swim, (n) => n.attrs["data-seat"] === "api")[0];
+      assert.ok(ghost && leftCard, "both grey placeholder and left Needs-you card must mount");
+
+      // 1. Recognizable grey card: picture (.t-ghost-avatar), name ("api"), and "← Needs you · question"
+      const avatarGroup = dom.findAll(ghost, (n) => n.attrs["class"] === "t-ghost-avatar")[0];
+      assert.ok(avatarGroup && avatarGroup.children.length > 0, "ghost card renders seat picture");
+      const ghostTexts = dom.findAll(ghost, (n) => n.tag === "text").map((n) => n.textContent);
+      assert.deepEqual(ghostTexts, ["api", "← Needs you · question"]);
+
+      // 2. Bidirectional hover mark (including after cache hit!)
+      leftCard.listeners["mouseenter"]?.[0]?.({});
+      assert.equal(
+        ghost.classList.contains("is-hi"),
+        true,
+        "pointing at left card marks placeholder",
+      );
+      assert.equal(leftCard.classList.contains("is-hi"), true);
+      leftCard.listeners["mouseleave"]?.[0]?.({});
+      assert.equal(ghost.classList.contains("is-hi"), false);
+
+      ghost.listeners["mouseenter"]?.[0]?.({});
+      assert.equal(
+        leftCard.classList.contains("is-hi"),
+        true,
+        "pointing at placeholder marks left card",
+      );
+      ghost.listeners["mouseleave"]?.[0]?.({});
+      assert.equal(leftCard.classList.contains("is-hi"), false);
+
+      // 3. Clicking the grey placeholder leads to the left card (focus + pulse + highlight) instead of opening drawer
+      ghost.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
+      const activeEl = (
+        (globalThis as Record<string, unknown>)["document"] as { activeElement: unknown }
+      ).activeElement;
+      assert.equal(activeEl, leftCard, "clicking placeholder focuses the card in Needs you");
+      assert.equal(leftCard.classList.contains("is-jump-target"), true);
+      assert.equal(leftCard.classList.contains("is-hi"), true);
+      assert.deepEqual(
+        openedSeats,
+        [],
+        "placeholder click leads to left card without opening drawer",
+      );
+
+      // Clicking the left card opens the seat drawer as before
+      leftCard.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
+      assert.deepEqual(openedSeats, ["api"]);
+
+      // 4. "Sources" heading and exact hover explanation + connected status
+      const srcHeading = dom.findAll(graph, (n) => n.attrs["data-sources-heading"] === "1")[0];
+      assert.ok(srcHeading, "Sources heading must be rendered");
+      assert.equal(srcHeading.textContent, "Sources");
+
+      const feishuEl = dom.findAll(graph, (n) => n.attrs["data-source"] === "feishu")[0];
+      const cronEl = dom.findAll(graph, (n) => n.attrs["data-source"] === "cron")[0];
+      assert.ok(feishuEl && cronEl);
+
+      feishuEl.listeners["mousemove"]?.[0]?.({ clientX: 40, clientY: 40 } as never);
+      const feishuTip = dom
+        .findAll(tip, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(feishuTip.includes("feishu · connected"), `expected heading in: ${feishuTip}`);
+      assert.ok(
+        feishuTip.includes(
+          "A source: a script, a timer or a connector that sends messages here. Nothing can be sent to it.",
+        ),
+      );
+      assert.equal(feishuTip.includes("Connected."), false);
+
+      cronEl.listeners["mousemove"]?.[0]?.({ clientX: 40, clientY: 80 } as never);
+      const cronTip = dom
+        .findAll(tip, () => true)
+        .map((n) => n.textContent)
+        .join(" ");
+      assert.ok(cronTip.includes("cron · not connected"), `expected heading in: ${cronTip}`);
+      assert.ok(
+        cronTip.includes(
+          "A source: a script, a timer or a connector that sends messages here. Nothing can be sent to it.",
+        ),
+      );
+      assert.equal(cronTip.includes("Not connected."), false);
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("guards showOverlaySurface/hideOverlaySurface against same-frame rAF races and cancels active WAAPI animations", () => {
+    const dom = installFakeDom(["test-surface", "test-backdrop"]);
+    const g = globalThis as Record<string, unknown>;
+    const origRaf = g["requestAnimationFrame"];
+    const origCancel = g["cancelAnimationFrame"];
+    const origWin = g["window"];
+    try {
+      const queued = new Map<number, (ts: number) => void>();
+      let nextId = 1;
+      g["requestAnimationFrame"] = (cb: (ts: number) => void) => {
+        const id = nextId++;
+        queued.set(id, cb);
+        return id;
+      };
+      g["cancelAnimationFrame"] = (id: number) => {
+        queued.delete(id);
+      };
+      g["window"] = {
+        matchMedia: () => ({ matches: true }),
+        setTimeout,
+        clearTimeout,
+      };
+
+      const surface = dom.el("test-surface");
+      const backdrop = dom.el("test-backdrop");
+      surface.hidden = true;
+      backdrop.hidden = true;
+      let cancelledAnims = 0;
+      (surface as unknown as { getAnimations: () => Array<{ cancel: () => void }> }).getAnimations =
+        () => [
+          {
+            cancel: () => {
+              cancelledAnims++;
+            },
+          },
+        ];
+
+      showOverlaySurface(surface as never, backdrop as never);
+      assert.equal(surface.hidden, false);
+      assert.equal(queued.size, 1);
+      assert.equal(cancelledAnims, 1);
+
+      // Immediate same-frame close cancels pending rAF and hides surface cleanly
+      hideOverlaySurface(surface as never, backdrop as never, { immediate: true });
+      assert.equal(queued.size, 0);
+      assert.equal(surface.hidden, true);
+      assert.equal(surface.classList.contains("is-open"), false);
+      assert.equal(cancelledAnims, 2);
+
+      // Even if surface.hidden becomes true directly before rAF fires, callback must not add .is-open
+      showOverlaySurface(surface as never, backdrop as never);
+      surface.hidden = true;
+      for (const cb of queued.values()) cb(16);
+      assert.equal(surface.classList.contains("is-open"), false);
+    } finally {
+      g["requestAnimationFrame"] = origRaf;
+      g["cancelAnimationFrame"] = origCancel;
+      g["window"] = origWin;
+      dom.restore();
+    }
   });
 });

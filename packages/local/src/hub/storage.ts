@@ -429,6 +429,18 @@ export const NOTICES_NUMBERING = `
 `;
 
 /**
+ * A line's name and description (5.10 line.describe, decision 0058), with the line: they go when it
+ * is removed, and along in a hand-over and a backup. `described_by`: the name of the device they
+ * were last changed on, as it was then; it and `described_at` are null until they are first set.
+ */
+export const LINE_DESCRIPTIONS = `
+  ALTER TABLE lines ADD COLUMN title TEXT;
+  ALTER TABLE lines ADD COLUMN about TEXT;
+  ALTER TABLE lines ADD COLUMN described_by TEXT;
+  ALTER TABLE lines ADD COLUMN described_at TEXT;
+`;
+
+/**
  * control.db's core chain (decision 0028): what the hub needs, LAN or public; counted in
  * user_version. Its third step marks the database as having two chains.
  */
@@ -450,6 +462,7 @@ export const CONTROL_MIGRATIONS: readonly string[] = [
   REMOVED_LINES,
   NAME_HOLDS_HANDED_OVER,
   NOTICES_NUMBERING,
+  LINE_DESCRIPTIONS,
 ];
 
 /**

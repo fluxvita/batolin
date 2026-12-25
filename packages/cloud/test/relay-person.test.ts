@@ -16,6 +16,7 @@ const OPEN = [
   { from: { user: "corp:bob", match: ["bobs"] }, to: { match: ["dev", "ops"] } },
 ];
 const NEW = [1, 2];
+const PARTS = [1, 2, 3];
 
 /** alice's a1 (dev) and a2 (ops), bob's b1 (bobs); each said in its hello what it reads. */
 function rig(t: TestContext, reads: Record<string, number[] | undefined>, rules?: object) {
@@ -148,6 +149,50 @@ describe("a person's message", () => {
       [told?.event, told?.message_id, told?.seat, told?.reason],
       ["msg.rejected", sent["id"], "ops", "unsupported_target"],
     );
+  });
+
+  // Fails if one with quotes or files goes to a device that would drop them and say nothing
+  // (0059): when it is taken, for a new name of a wildcard seat, or once the device went back to an
+  // earlier batolin with it waiting; or if one without them no longer goes there.
+  it("with parts: only to a device that reads version 3, looked at both times", (t) => {
+    const s = rig(t, { a1: PARTS, a2: NEW });
+    const parts = [{ kind: "file", name: "a", text: "x" }];
+    const send = (over: Record<string, unknown> = {}) =>
+      s.r.relay.send(A1, s.person("corp:alice", { parts, ...over }));
+    const refused = send();
+    assert.equal(reason(refused), "unsupported_target");
+    assert.match((refused as { message: string }).message, /does not take quotes and files yet/);
+    assert.equal(reason(send({ parts: undefined, also_to: ["dev"] })), "accepted");
+    s.r.cp.nameHold(A2, { line: "team", prefix: "wk", max_names: 4 });
+    assert.equal(reason(send({ subject: "seat.wk1" })), "unsupported_target");
+    const named = () => s.r.cp.snapshot("team")?.names.some((n) => n.name === "wk1");
+    assert.equal(named(), false, "no name is taken for what cannot be delivered");
+    s.connect("a2", PARTS);
+    assert.equal(reason(send({ subject: "seat.wk1" })), "accepted");
+    assert.equal(reason(send()), "accepted");
+    const items = s.r.items("a2") as unknown as DeliverPayload[];
+    assert.deepEqual(items.at(-1)?.envelope.parts, parts);
+    s.r.relay.ready(s.connect("a2", NEW));
+    const got = (s.pushed["a2"] ?? []).filter((e) => e.event === "msg.deliver");
+    assert.equal(got.length, 1, "the one without parts");
+    s.r.relay.ready(s.connect("a1", PARTS));
+    const told = s.pushed["a1"] as Extract<QueueEvent, { event: "msg.rejected" }>[];
+    assert.deepEqual(
+      told.map((e) => [e.event, e.reason]),
+      Array(2).fill(["msg.rejected", "unsupported_target"]),
+    );
+  });
+
+  // Fails if the hub leaves the parts' limits to the devices (5.10: a boundary).
+  it("with parts that are not as they must be: refused by the hub", (t) => {
+    const s = rig(t, { a1: PARTS, a2: PARTS });
+    const file = { kind: "file", name: "a", text: "x" };
+    const send = (over: Record<string, unknown>) =>
+      reason(s.r.relay.send(A1, s.person("corp:alice", over)));
+    assert.equal(send({ parts: [{ ...file, name: "a/b" }] }), "bad_request");
+    assert.equal(send({ parts: Array(9).fill(file) }), "bad_request");
+    assert.equal(send({ parts: [{ ...file, text: "x".repeat(64 * 1024 + 1) }] }), "body_too_large");
+    assert.equal(reason(s.r.relay.send(A1, env({ parts: [file] }))), "bad_request");
   });
 
   // Fails if whoever is not among the collaborators is taken for the owner, who may do the most: bob

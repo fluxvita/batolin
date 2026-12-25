@@ -257,7 +257,7 @@ describe("connecting", () => {
         device: {
           version: "0.0.0-test",
           rules_versions: [1, 2, 3, 4],
-          envelope_versions: [1, 2],
+          envelope_versions: [1, 2, 3],
           hub_schema: hubSchema(),
         },
         queue: { id: "q-1", seq: 7 },

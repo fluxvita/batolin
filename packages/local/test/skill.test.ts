@@ -57,8 +57,8 @@ function remove(dir: string, id: string | null = ID) {
 
 describe("the skill's text (4.13)", () => {
   // Fails if the file is not a skill with name and description, does not carry the version and
-  // data directory's identifier, does not send the agent to batolin guide, or names anything
-  // the guide may not (a command that lifts a limit, rules, configuration).
+  // data directory's identifier, does not send the agent to batolin guide (when its user is away
+  // too), or names anything the guide may not (a command that lifts a limit, rules, configuration).
   it("frontmatter, the batolin field, guide; nothing more", () => {
     const text = skillText("0.1.0", ID);
     assert.match(
@@ -67,6 +67,13 @@ describe("the skill's text (4.13)", () => {
     );
     assert.deepEqual(skillOwner(text), { version: "0.1.0", dataId: ID });
     assert.match(text, /`batolin guide`/);
+    // One line, as frontmatter takes it: nothing in it that would end the value or start another.
+    const description = /^description: (.+)$/m.exec(text)?.[1] ?? "";
+    assert.doesNotMatch(description, /: | #/);
+    assert.match(
+      description,
+      /if this session is a seat, before your turn ends when the work is done/,
+    );
     for (const forbidden of [
       /\bcap\b/,
       /\brules\b/,

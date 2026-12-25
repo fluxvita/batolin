@@ -110,6 +110,11 @@ describe("PATH of a seat whose sandbox writes", () => {
     const other = { ...o, facts: builtinSeatFacts("claude-code") };
     assert.deepEqual(seatEnv("claude-code", start, path, other), { env: path, left: "" });
     assert.deepEqual(seatEnv("dsh", start, { A: "1" }, o), { env: { A: "1" }, left: "" });
+    // Codex reads only when no mode is written.
+    const codex = { ...o, facts: builtinSeatFacts("codex") };
+    assert.equal(seatEnv("codex", start, path, codex).left, "");
+    const writes = { ...start, permission_mode: "workspace-write" };
+    assert.match(seatEnv("codex", writes, path, codex).env["PATH"] ?? "", /^\/bin(:|$)/);
   });
 
   // Fails if an adapter still looks a host up from the directory batolin was first run in.

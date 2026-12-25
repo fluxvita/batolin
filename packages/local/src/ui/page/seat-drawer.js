@@ -53,6 +53,7 @@ import {
   updateSegmentedSlider,
 } from "./motion.js";
 import { postNativeOverlay } from "./overlay.js";
+import { OTHER_SESSION_DRAFT, PERHAPS_OTHER_DRAFT } from "./same-seat.js";
 import { renderPlainText, textElement, visible } from "./text.js";
 import { parseLinks, parseSafeLinkUrl } from "./threads.js";
 
@@ -75,7 +76,10 @@ const TX_BROKEN = {
   // Not a fault: said as it is, without a since.
   noSession:
     "This seat has no session now. This is its last one; a new one appears here by itself.",
+  gone: "This is the last of its conversation.",
 };
+/** What is said without a since and not as a fault. */
+const TX_PLAIN = new Set([TX_BROKEN.noSession, TX_BROKEN.gone]);
 
 /** A time of this computer's day, HH:MM. @param {number} ms */
 function hourMinute(ms) {
@@ -96,6 +100,8 @@ function hourMinute(ms) {
  *   showReceipt: (msg: string, isError?: boolean) => void,
  *   recordHistory: (entry: { kind: "gov" | "seat" | "snooze", line: string, seat: string, summary: string }) => void,
  *   openRemoveSeatSheet?: (seat: string, line: string) => void,
+ *   whyGone?: (seat: string) => string | null,
+ *   onSubject?: () => void,
  *   draw: () => void,
  *   linkConfirmArmMs?: number,
  *   sentPollMs?: number,
@@ -132,12 +138,29 @@ export function createSeatDrawerController(deps) {
   /** Since when the page has no connection (null: it has one). */
   /** @type {number | null} */
   let lostAt = null;
+  /**
+   * What the drawer has of its seat: nothing yet, its state object, or none any more (it was
+   * removed, or has another name).
+   * @type {"unknown" | "known" | "gone"}
+   */
+  let subject = "unknown";
+  /** The session the seat had last, to tell whether it is the same one that comes back. */
+  /** @type {string | null} */
+  let lastSession = null;
+  /** The computer the seat was on last ("": this one). */
+  let lastDevice = "";
+  /** Said above the conversation once the name is there again (empty: nothing to say). */
+  let backNote = "";
+  /** The same beside a draft: it was written to the one before. */
+  let backDraftNote = "";
   /** The entries read anew after a break, until all are there (null: not reading anew). */
   /** @type {import("./graph.js").TranscriptItem[] | null} */
   let txAgain = null;
   /** @type {ReturnType<typeof setTimeout> | null} */
   let txRetry = null;
   let txRetryMs = TX_RETRY_MIN_MS;
+  /** The session last asked for after a refusal: followOnceThere. */
+  let txAskedFor = "";
   /** When it was last live from its start on (ms). */
   let txLiveAt = 0;
   /** @type {HTMLElement | null} */
@@ -178,11 +201,17 @@ export function createSeatDrawerController(deps) {
     }
   }
 
-  /** @param {string | null} line @param {string} seat */
-  async function refreshOpenDrawerSentEvents(line, seat) {
-    if (!page.connected || line === null || line === "" || seat === "") return;
+  /**
+   * Queries `log.query` once on `line` to populate `page.rejectedMessages` (`rejected`,
+   * `not_sent`, `expired`) and `page.handedMessages` (`handed`), even when `line` is not the
+   * currently viewed board line (`log.follow` only follows `page.line`).
+   * @param {string | null} line
+   * @returns {Promise<boolean>}
+   */
+  async function refreshLineSentEvents(line) {
+    if (!page.connected || line === null || line === "") return false;
     const r = await deps.ask("log.query", { limit: 80 }, line);
-    if (!r.ok || page.queueSeat !== seat || drawerLine() !== line) return;
+    if (!r.ok) return false;
     const raw = /** @type {{ events?: unknown } | unknown[]} */ (r.result);
     const events = Array.isArray(raw) ? raw : Array.isArray(raw?.events) ? raw.events : [];
     let updated = false;
@@ -200,7 +229,16 @@ export function createSeatDrawerController(deps) {
         page.handedMessages.set(handed.messageId, { ...handed, line: handed.line || line });
       }
     }
-    if (updated) syncComposer();
+    if (updated && page.queueSeat !== null && drawerLine() === line) {
+      syncComposer();
+    }
+    return updated;
+  }
+
+  /** @param {string | null} line @param {string} seat */
+  async function refreshOpenDrawerSentEvents(line, seat) {
+    if (seat === "") return;
+    await refreshLineSentEvents(line);
   }
 
   /** @param {string | null} line @param {string} seat @param {boolean} forceRefresh */
@@ -357,6 +395,15 @@ export function createSeatDrawerController(deps) {
     return { items: items.slice(-6), repliesById };
   }
 
+  /**
+   * Whether the drawer's seat is gone: said already, or its object went and the drawer is not
+   * drawn again yet.
+   * @param {string | null} line @param {string} seat
+   */
+  function isGone(line, seat) {
+    return subject === "gone" || (subject === "known" && drawerObject(line, seat) === undefined);
+  }
+
   /** Updates only the composer & sent-status rows without clobbering focus or typed draft. */
   function syncComposer() {
     const seat = page.queueSeat;
@@ -371,15 +418,16 @@ export function createSeatDrawerController(deps) {
     const deviceName = rememberSeatDeviceName(page, line, seat, o);
     const isRemoteSeat =
       deviceName !== null && deviceName !== "" && deviceName !== page.localDevice;
-    const unavailable =
-      page.sendingUnavailableReason !== null && page.sendingUnavailableReason !== undefined
+    const draft = draftsBySeat.get(key) ?? "";
+    const unavailable = isGone(line, seat)
+      ? `This seat is gone.${draft.trim() === "" ? "" : " What you have written stays here, not sent."}`
+      : page.sendingUnavailableReason !== null && page.sendingUnavailableReason !== undefined
         ? String(page.sendingUnavailableReason)
         : page.capabilities?.supportsApiV1 === false
           ? SENDING_UNAVAILABLE_MESSAGE
           : null;
     const disabled = isForeign || unavailable !== null;
     const sendingHere = inFlightSeats.has(key);
-    const draft = draftsBySeat.get(key) ?? "";
     const sq = !isForeign ? seatQuestion(o) : null;
     const att = /** @type {{ kind?: unknown } | undefined} */ (o?.["attention"]);
     const waitingPermission =
@@ -479,7 +527,7 @@ export function createSeatDrawerController(deps) {
     } else if (composeStatus !== null) {
       hintEl.textContent = visible(composeStatus.text);
     } else {
-      hintEl.textContent = "";
+      hintEl.textContent = draft.trim() === "" ? "" : backDraftNote;
     }
 
     if (sentListEl !== null) {
@@ -582,15 +630,78 @@ export function createSeatDrawerController(deps) {
     }
   }
 
+  /** @param {string | null} line @param {string} seat */
+  function getSeatDraft(line, seat) {
+    return draftsBySeat.get(seatKey(line, seat)) ?? "";
+  }
+
+  /** @param {string | null} line @param {string} seat @param {string} value */
+  function setSeatDraft(line, seat, value) {
+    const key = seatKey(line, seat);
+    if (value === "") draftsBySeat.delete(key);
+    else draftsBySeat.set(key, value);
+    if (page.queueSeat === seat && drawerLine() === line) {
+      if (composeStatus?.kind === "error") composeStatus = null;
+      syncComposer();
+    }
+  }
+
+  /** @param {string | null} line @param {string} seat */
+  function isSeatInFlight(line, seat) {
+    return inFlightSeats.has(seatKey(line, seat));
+  }
+
+  /**
+   * Returns live delivery / refusal outcome text for a sent `messageId` (used by both the drawer
+   * and `"For you"` so non-delivery refusals surface identically everywhere).
+   * @param {string} messageId
+   * @param {string | null} line
+   * @param {string} seat
+   * @param {boolean} relayed
+   * @returns {{ state: "handed" | "taken" | "waiting" | "refused" | "sent", text: string }}
+   */
+  function getSentOutcome(messageId, line, seat, relayed) {
+    const o = drawerObject(line, seat);
+    const deviceName = rememberSeatDeviceName(page, line, seat, o);
+    const rej = page.rejectedMessages?.get(messageId) ?? null;
+    if (rej !== null) {
+      return {
+        state: "refused",
+        text: `Not delivered: ${formatRejectedReason(rej.reason, {
+          deviceName,
+          type: rej.type,
+          seat: rej.seat && rej.seat !== seat ? rej.seat : null,
+        })}`,
+      };
+    }
+    const sentStatus = sentCheckState.get(messageId) ?? null;
+    if (sentStatus?.state === "refused") {
+      return {
+        state: "refused",
+        text: `Not delivered: ${formatRejectedReason(sentStatus.reason, { deviceName })}`,
+      };
+    }
+    const handed = page.handedMessages?.get(messageId) ?? null;
+    if (handed !== null && (handed.seat === null || handed.seat === seat)) {
+      return { state: "handed", text: "Delivered" };
+    }
+    if (sentStatus?.state === "taken") {
+      return { state: "taken", text: RELAYED_TAKEN_MESSAGE };
+    }
+    if (sentStatus?.state === "waiting") {
+      return { state: "waiting", text: RELAYED_WAITING_MESSAGE };
+    }
+    return {
+      state: "sent",
+      text: relayed ? RELAYED_SENT_MESSAGE : "Queued",
+    };
+  }
+
   /** @param {string} value */
   function setComposeDraft(value) {
     const seat = page.queueSeat;
     if (seat === null) return;
-    const key = seatKey(drawerLine(), seat);
-    if (value === "") draftsBySeat.delete(key);
-    else draftsBySeat.set(key, value);
-    if (composeStatus?.kind === "error") composeStatus = null;
-    syncComposer();
+    setSeatDraft(drawerLine(), seat, value);
   }
 
   /** @param {boolean} isNow */
@@ -599,40 +710,81 @@ export function createSeatDrawerController(deps) {
     syncComposer();
   }
 
-  /** Sends the current drawer draft as the person (decision 0042, spec §4.14). */
-  async function sendSeatMessage() {
-    const sentSeat = page.queueSeat;
-    const sentLine = drawerLine();
-    if (sentSeat === null || sentLine === null || sentLine === "") return false;
+  /**
+   * Shared person-to-seat send pipeline (decisions 0042 & 0055, spec §4.13/§4.14): used by both
+   * the seat drawer composer and `"For you"` (inline replies with `replyTo` and `"New message"`),
+   * sharing per-seat drafts, `sentBySeat` history, `msg.sent` polling, and refusal reporting.
+   * @param {{
+   *   line: string | null,
+   *   seat: string | null,
+   *   body?: string,
+   *   deliverNow?: boolean,
+   *   replyTo?: string | null,
+   * }} opts
+   * @returns {Promise<{ ok: boolean, messageId: string | null, relayed: boolean, limitNotice: string | null, errorText: string | null }>}
+   */
+  async function publishToSeat(opts) {
+    const sentSeat = opts.seat;
+    const sentLine = opts.line;
+    if (sentSeat === null || sentSeat === "" || sentLine === null || sentLine === "") {
+      return { ok: false, messageId: null, relayed: false, limitNotice: null, errorText: null };
+    }
     const sendKey = seatKey(sentLine, sentSeat);
-    if (inFlightSeats.has(sendKey)) return false;
+    const stillHere = () => page.queueSeat === sentSeat && drawerLine() === sentLine;
+    if (inFlightSeats.has(sendKey)) {
+      return { ok: false, messageId: null, relayed: false, limitNotice: null, errorText: null };
+    }
+    if (stillHere() && isGone(sentLine, sentSeat)) {
+      syncComposer();
+      return {
+        ok: false,
+        messageId: null,
+        relayed: false,
+        limitNotice: null,
+        errorText: "This seat is gone.",
+      };
+    }
     const o = drawerObject(sentLine, sentSeat);
     const owner = typeof o?.["user"] === "string" ? o["user"] : "";
     const isForeign = owner !== "" && owner !== page.me;
     if (isForeign) {
-      composeStatus = { kind: "error", text: formatForeignSeatNote(owner) };
-      syncComposer();
-      return false;
+      const errText = formatForeignSeatNote(owner);
+      if (stillHere()) {
+        composeStatus = { kind: "error", text: errText };
+        syncComposer();
+      }
+      return { ok: false, messageId: null, relayed: false, limitNotice: null, errorText: errText };
     }
     if (
       (page.sendingUnavailableReason !== null && page.sendingUnavailableReason !== undefined) ||
       page.capabilities?.supportsApiV1 === false
     ) {
       const msg = String(page.sendingUnavailableReason ?? SENDING_UNAVAILABLE_MESSAGE);
-      composeStatus = { kind: "error", text: msg };
+      if (stillHere()) {
+        composeStatus = { kind: "error", text: msg };
+        syncComposer();
+      }
       deps.showReceipt(msg, true);
-      syncComposer();
-      return false;
+      return { ok: false, messageId: null, relayed: false, limitNotice: null, errorText: msg };
     }
-    const body = draftsBySeat.get(sendKey) ?? "";
-    if (body.trim() === "") return false;
-    const deliverNow = composeDeliverNow;
-    const params = buildPersonPublishParams({ seat: sentSeat, body, deliverNow });
+    const explicitBody = typeof opts.body === "string";
+    const body = explicitBody ? opts.body : (draftsBySeat.get(sendKey) ?? "");
+    if (body.trim() === "") {
+      return { ok: false, messageId: null, relayed: false, limitNotice: null, errorText: null };
+    }
+    const deliverNow = Boolean(opts.deliverNow);
+    const params = buildPersonPublishParams({
+      seat: sentSeat,
+      body,
+      deliverNow,
+      ...(opts.replyTo ? { replyTo: opts.replyTo } : {}),
+    });
     inFlightSeats.add(sendKey);
-    composeStatus = null;
-    composeStatusMsgId = null;
-    syncComposer();
-    const stillHere = () => page.queueSeat === sentSeat && drawerLine() === sentLine;
+    if (stillHere()) {
+      composeStatus = null;
+      composeStatusMsgId = null;
+      syncComposer();
+    }
     try {
       const r = await deps.ask("msg.publish", params, sentLine);
       if (!r.ok) {
@@ -642,7 +794,13 @@ export function createSeatDrawerController(deps) {
         const errText = formatPersonPublishError(r.error);
         if (stillHere()) composeStatus = { kind: "error", text: errText };
         deps.showReceipt(errText, true);
-        return false;
+        return {
+          ok: false,
+          messageId: null,
+          relayed: false,
+          limitNotice: null,
+          errorText: errText,
+        };
       }
       const res =
         /** @type {{ id?: unknown, relayed?: unknown, deliveries?: unknown, near_limit?: unknown }} */ (
@@ -677,8 +835,11 @@ export function createSeatDrawerController(deps) {
         });
         sentBySeat.set(sendKey, list.slice(-20));
       }
-      // Clear only the draft of the seat that was actually sent, never a seat switched to mid-flight.
-      draftsBySeat.delete(sendKey);
+      // Clear only the draft of the seat that was actually sent when using per-seat drafts
+      // (inline replies by message.id manage their own per-message draft map).
+      if (!explicitBody) {
+        draftsBySeat.delete(sendKey);
+      }
       if (stillHere()) {
         composeDeliverNow = false;
         if (limitNotice !== null) {
@@ -706,15 +867,31 @@ export function createSeatDrawerController(deps) {
               ? `Sent to @${sentSeat} (now)`
               : `Sent to @${sentSeat}`,
       );
-      if (relayed && stillHere()) {
+      if (relayed && msgId !== "") {
         sentPollDelayMs = SENT_POLL_MIN_MS;
         void checkRelayedStatuses(sentLine, sentSeat, true);
       }
-      return true;
+      return {
+        ok: true,
+        messageId: msgId !== "" ? msgId : null,
+        relayed,
+        limitNotice,
+        errorText: null,
+      };
     } finally {
       inFlightSeats.delete(sendKey);
-      syncComposer();
+      if (stillHere()) syncComposer();
     }
+  }
+
+  /** Sends the current drawer draft as the person (decision 0042, spec §4.14). */
+  async function sendSeatMessage() {
+    const out = await publishToSeat({
+      line: drawerLine(),
+      seat: page.queueSeat,
+      deliverNow: composeDeliverNow,
+    });
+    return out.ok;
   }
 
   /**
@@ -928,12 +1105,12 @@ export function createSeatDrawerController(deps) {
     const box = document.getElementById("drawer-tx-broken");
     if (box === null) return;
     const text =
-      why === null || why === TX_BROKEN.noSession
-        ? (why ?? "")
+      why === null || TX_PLAIN.has(why)
+        ? (why ?? backNote)
         : `Not live since ${hourMinute(txBrokenAt)}: ${why}`;
-    box.className = why === TX_BROKEN.noSession ? "tx-notice" : "tx-notice is-warn";
+    box.className = why === null || TX_PLAIN.has(why) ? "tx-notice" : "tx-notice is-warn";
     if (box.textContent !== text) box.textContent = text;
-    box.hidden = why === null;
+    box.hidden = text === "";
   }
 
   /**
@@ -977,7 +1154,8 @@ export function createSeatDrawerController(deps) {
     stopSentPoll();
     sayStale();
     page.transcriptId = null;
-    if (page.queueSeat === null || page.transcriptError !== null) return;
+    // A gone seat's conversation is over: it is not connected again, and does not say it will be.
+    if (page.queueSeat === null || page.transcriptError !== null || subject === "gone") return;
     transcriptBroke(TX_BROKEN.connection);
   }
 
@@ -999,7 +1177,9 @@ export function createSeatDrawerController(deps) {
   function resumeSeatTranscript() {
     const seat = page.queueSeat;
     const line = drawerLine();
-    if (!page.connected || page.transcriptId !== null || seat === null) return;
+    if (!page.connected || page.transcriptId !== null || seat === null || subject === "gone") {
+      return;
+    }
     if (txBroken === null) {
       // Never followed (opened while there was no connection), or refused then: from the start.
       followSeatTranscript(seat, line);
@@ -1017,6 +1197,37 @@ export function createSeatDrawerController(deps) {
       params: { seat, tail: TX_KEPT },
       line,
     });
+  }
+
+  /**
+   * A seat opened before it had a session, as one just added has none: its conversation is asked for
+   * once it has one. Once for each, so that one that cannot be read is not asked for again and again.
+   * @param {Record<string, unknown>} o its state object
+   * @param {string} seat
+   * @param {string | null} line
+   */
+  function followOnceThere(o, seat, line) {
+    if (page.transcriptError?.code !== "no_instance" || page.transcriptId !== null) return;
+    // One that is being started has an instance before its session is known: too early to ask.
+    if (typeof o["instance"] !== "string" || typeof o["session_id"] !== "string") return;
+    const session = [line, seat, o["instance"], o["session_id"]].join("\n");
+    if (session === txAskedFor) return;
+    txAskedFor = session;
+    followSeatTranscript(seat, line);
+    // What was said of it does not hold any more, whatever comes of asking.
+    renderSeatTranscript();
+  }
+
+  /** The seat is gone: its conversation stays as it is, and is not asked for any more. */
+  function transcriptOver() {
+    if (page.transcriptId !== null) deps.sendWs({ unfollow: page.transcriptId });
+    page.transcriptId = null;
+    txAgain = null;
+    if (txRetry !== null) clearTimeout(txRetry);
+    txRetry = null;
+    sayTranscriptBroken(page.transcriptEntries.length > 0 ? TX_BROKEN.gone : null);
+    // Drawn again: its last turn is not being worked on any more.
+    renderSeatTranscript();
   }
 
   /** The followed conversation's stream ended (server.ts `ended`). */
@@ -1219,6 +1430,9 @@ export function createSeatDrawerController(deps) {
     page.queueLine = targetLine;
     page.queueSeat = seat;
     page.drawerTab = opts.tab ?? "overview";
+    subject = "unknown";
+    backNote = "";
+    backDraftNote = "";
     composeDeliverNow = false;
     composeStatus = null;
     composeStatusMsgId = null;
@@ -1226,6 +1440,7 @@ export function createSeatDrawerController(deps) {
     stopSentPoll();
     showOverlaySurface(el("seat-drawer"), el("drawer-backdrop"));
     renderSeatDrawer();
+    deps.onSubject?.();
     void loadQueue();
     syncComposerRules(targetLine, seat);
     void checkRelayedStatuses(targetLine, seat, true);
@@ -1236,12 +1451,14 @@ export function createSeatDrawerController(deps) {
 
   function closeDrawer() {
     closeLinkConfirm(false);
+    backNote = "";
     stopSentPoll();
     stopSeatTranscript();
     composeStatus = null;
     composeStatusMsgId = null;
     page.queueSeat = null;
     page.queueLine = null;
+    deps.onSubject?.();
     hideOverlaySurface(el("seat-drawer"), el("drawer-backdrop"));
     const prev = lastFocusBeforeDrawer;
     lastFocusBeforeDrawer = null;
@@ -1328,10 +1545,9 @@ export function createSeatDrawerController(deps) {
     badge.textContent = String(rawEntries.length);
 
     const caps = hostCapabilities(o);
+    const of = caps.host === "" ? "" : `${caps.host} · `;
     scopeEl.textContent =
-      rawEntries.length > 0
-        ? `${caps.host} · read-only (${rawEntries.length})`
-        : `${caps.host} · read-only`;
+      rawEntries.length > 0 ? `${of}read-only (${rawEntries.length})` : `${of}read-only`;
 
     if (isForeign) {
       const nextSig = `foreign|${line ?? ""}|${seat}`;
@@ -1371,7 +1587,9 @@ export function createSeatDrawerController(deps) {
       const msg =
         errCode === "not_local"
           ? `Runs on ${dev} (not_local): transcripts are readable locally only. Click Enter to copy the attach command.`
-          : `Unable to read transcript (${errCode}${errMsg ? `: ${errMsg}` : ""}).`;
+          : errCode === "no_instance"
+            ? "This seat has no session yet. Its conversation appears here once it has one."
+            : `Unable to read transcript (${errCode}${errMsg ? `: ${errMsg}` : ""}).`;
       const enterBtn = document.createElement("button");
       enterBtn.type = "button";
       enterBtn.className = "btn-subtle sm";
@@ -1762,7 +1980,56 @@ export function createSeatDrawerController(deps) {
     if (seat === null) return;
     const line = drawerLine();
     const o = drawerObject(line, seat);
-    const st = stateClass(o?.["state"]);
+    if (o === undefined) {
+      if (subject === "known") {
+        subject = "gone";
+        // "Now" was meant for the session that was there.
+        composeDeliverNow = false;
+        composeStatus = null;
+        composeStatusMsgId = null;
+        transcriptOver();
+      }
+    } else {
+      const at = typeof o["device_name"] === "string" ? o["device_name"] : "";
+      // One of another computer that the hub cannot say now: where it was.
+      const known = subject === "unknown" || at !== "" || !("remote_reason" in o);
+      const device = !known ? lastDevice : at === page.localDevice ? "" : at;
+      const moved = subject !== "unknown" && device !== lastDevice;
+      lastDevice = device;
+      if (moved && subject === "known") {
+        // From one moment to the next the name is another computer's seat's.
+        composeDeliverNow = false;
+        transcriptOver();
+      }
+      const back = subject === "gone" || moved;
+      const session = typeof o["session_id"] === "string" ? o["session_id"] : null;
+      subject = "known";
+      if (back) {
+        // The name may be another session's now: never changed for the person without a word.
+        const same = moved
+          ? false
+          : session === null || lastSession === null
+            ? "unknown"
+            : session === lastSession;
+        [backNote, backDraftNote] =
+          same === true
+            ? ["", ""]
+            : same === false
+              ? [
+                  "A new session has this name now. What was above was another one's.",
+                  OTHER_SESSION_DRAFT,
+                ]
+              : ["A seat has this name again.", PERHAPS_OTHER_DRAFT];
+        followSeatTranscript(seat, line);
+      } else followOnceThere(o, seat, line);
+      lastSession = session;
+    }
+    const gone = subject === "gone";
+    // What there was of it (its queue, its fields) is no more: hidden (app.css).
+    const pane = document.getElementById("drawer-overview-pane");
+    if (gone) pane?.setAttribute("data-gone", "");
+    else pane?.removeAttribute("data-gone");
+    const st = gone ? "gone" : stateClass(o?.["state"]);
     const caps = hostCapabilities(o);
     const title = seatTitle(o, seat);
     const hostName = typeof o?.["host"] === "string" && o["host"] !== "" ? o["host"] : "";
@@ -1778,12 +2045,12 @@ export function createSeatDrawerController(deps) {
     statePill.className = `state-pill st-${st}`;
     statePill.textContent = st;
     el("drawer-seat-sub").textContent = visible(
-      `${line ?? ""} · ${hostName || "unknown host"} · ${dev}`,
+      gone ? `${line ?? ""}` : `${line ?? ""} · ${hostName || "unknown host"} · ${dev}`,
     );
 
     const actions = el("drawer-actions");
     actions.replaceChildren();
-    if (caps.canAttach && !isForeign) {
+    if (caps.canAttach && !isForeign && !gone) {
       const enterBtn = document.createElement("button");
       enterBtn.type = "button";
       enterBtn.className = "btn-gold sm";
@@ -1794,7 +2061,7 @@ export function createSeatDrawerController(deps) {
       });
       actions.append(enterBtn);
     }
-    if (!isForeign) {
+    if (!isForeign && !gone) {
       if (st === "stopped" || st === "idle") {
         const startBtn = document.createElement("button");
         startBtn.type = "button";
@@ -1851,8 +2118,23 @@ export function createSeatDrawerController(deps) {
 
     // Question section
     const qSec = el("drawer-question-sec");
+    const refusedHere = line === page.line ? (deps.whyGone?.(seat) ?? null) : null;
     const sq = !isForeign ? seatQuestion(o) : null;
-    if (sq !== null) {
+    if (gone) {
+      qSec.hidden = false;
+      qSec.replaceChildren(
+        t("div", "This seat is gone", { className: "drawer-subhead" }),
+        t(
+          "p",
+          refusedHere ??
+            `@${visible(seat)} is no longer on line ${visible(line ?? "")}: it was removed, or has another name now.`,
+        ),
+      );
+    } else if (sq === null && refusedHere !== null) {
+      // The seat shown is another computer's; this one's of the same name was refused.
+      qSec.hidden = false;
+      qSec.replaceChildren(t("p", refusedHere));
+    } else if (sq !== null) {
       qSec.hidden = false;
       qSec.replaceChildren(
         t("div", sq.title || "Waiting for input", { className: "drawer-subhead" }),
@@ -1872,7 +2154,7 @@ export function createSeatDrawerController(deps) {
 
     // Context health & reference links (strictly from spec signals)
     const healthSec = el("drawer-health-sec");
-    const ctxVal = !isForeign ? context(o) : null;
+    const ctxVal = !isForeign && o !== undefined ? context(o) : null;
     const health = ctxVal !== null ? contextHealth(ctxVal) : null;
     const refLinks =
       !isForeign && typeof o?.["waiting_for"] === "string" ? parseLinks(o["waiting_for"]) : [];
@@ -1992,6 +2274,14 @@ export function createSeatDrawerController(deps) {
     lifecycleSeatAction,
     loadQueue,
     syncComposer,
+    syncComposerRules,
+    getSeatDraft,
+    setSeatDraft,
+    isSeatInFlight,
+    getSentOutcome,
+    refreshLineSentEvents,
+    publishToSeat,
+    openLinkConfirm,
     setComposeDraft,
     setComposeDeliverNow,
     sendSeatMessage,

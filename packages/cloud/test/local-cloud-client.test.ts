@@ -1004,6 +1004,7 @@ test("a message up from one device, down to another after sync.ready, acknowledg
     message: (id) => aDevice.store.getMessage(id),
     request: (op, params) => aDevice.link.request(op, params),
     connected: () => aDevice.link.status().state === "connected",
+    takesParts: () => aDevice.link.takesParts(),
     log: () => {},
   });
   // Connected first: claiming the cache for this cloud forgets what it held for another.
