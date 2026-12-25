@@ -6257,4 +6257,237 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       dom.restore();
     }
   });
+
+  it("holds dragged pebble place under neighbor overlap, orders successive drags by recency, and ignores spurious mouse lostpointercapture (#658)", () => {
+    const dom = installFakeDom(["cosmos-viewport", "cosmos-stage", "cosmos-tooltip"]);
+    const g = globalThis as Record<string, unknown>;
+    const win = g["window"] as Record<string, unknown>;
+    const prevMatchMedia = win["matchMedia"];
+    try {
+      // Reduced motion runs synchronous settle steps on drag move & release, making drift assertions deterministic.
+      win["matchMedia"] = (q: string) => ({
+        matches: q.includes("prefers-reduced-motion"),
+        media: q,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      });
+      const vp = dom.el("cosmos-viewport") as unknown as Record<string, unknown>;
+      const stage = dom.el("cosmos-stage");
+      const tip = dom.el("cosmos-tooltip") as unknown as Record<string, unknown>;
+      vp["clientWidth"] = 1200;
+      vp["clientHeight"] = 620;
+      vp["getBoundingClientRect"] = () => ({ left: 0, top: 0, width: 1200, height: 620 });
+      tip["style"] = {};
+      tip["offsetWidth"] = 200;
+      tip["offsetHeight"] = 48;
+
+      const savedLog: Map<string, { x: number; y: number }>[] = [];
+      renderConstellationCosmos({
+        doc: g["document"] as never,
+        viewportEl: vp as never,
+        stageEl: stage as never,
+        tooltipEl: tip as never,
+        currentLine: "alpha",
+        islands: [
+          {
+            line: "alpha",
+            mode: "star",
+            team: false,
+            hubName: "hub",
+            seats: [
+              { seat: "hub", state: "working" },
+              { seat: "ui", state: "idle" },
+            ],
+            blockedCount: 0,
+            workingCount: 1,
+            waitCount: 0,
+            doneTasks: 1,
+            totalTasks: 2,
+          },
+          {
+            line: "beta",
+            mode: "mesh",
+            team: false,
+            hubName: null,
+            seats: [{ seat: "qa", state: "idle" }],
+            blockedCount: 0,
+            workingCount: 0,
+            waitCount: 0,
+            doneTasks: 0,
+            totalTasks: 0,
+          },
+        ],
+        resources: {
+          devices: [
+            {
+              id: "dev:mac",
+              kind: "device",
+              label: "mac-studio",
+              sub: "LOCAL",
+              level: "ok",
+              local: true,
+              contended: true,
+              totalSeats: 3,
+              lines: [
+                { line: "alpha", seats: 2, working: 1, blocked: 0 },
+                { line: "beta", seats: 1, working: 0, blocked: 0 },
+              ],
+            },
+          ],
+          quotas: [],
+        },
+        offsets: new Map(),
+        focusKey: null,
+        onPositionsChange: (m) => savedLog.push(new Map(m)),
+        onFocusChange: () => {},
+        onSelectLine: () => {},
+        onQuickDispatchLine: () => {},
+      });
+
+      const svg = stage.children[0];
+      assert.ok(svg !== undefined && svg.tag === "svg");
+      (svg as unknown as Record<string, unknown>)["getBoundingClientRect"] = () => ({
+        left: 0,
+        top: 0,
+        width: 1200,
+        height: 620,
+      });
+
+      const alphaEl = dom.findAll(svg, (n) => n.attrs["data-const-line"] === "alpha")[0];
+      const betaEl = dom.findAll(svg, (n) => n.attrs["data-const-line"] === "beta")[0];
+      const resEl = dom.findAll(svg, (n) => n.attrs["data-cosmos-res"] === "dev:mac")[0];
+      const alphaPaint = dom.findAll(svg, (n) => n.attrs["data-pebble-surface"] === "alpha")[0]
+        ?.children[0];
+      const betaPaint = dom.findAll(svg, (n) => n.attrs["data-pebble-surface"] === "beta")[0]
+        ?.children[0];
+      assert.ok(alphaEl && betaEl && resEl && alphaPaint && betaPaint);
+
+      const parsePos = (el: { attrs: Record<string, string> }) => {
+        const m = (el.attrs["transform"] ?? "").match(/translate\(([-\d.]+) ([-\d.]+)\)/);
+        assert.ok(m !== null, `missing translate transform: ${el.attrs["transform"]}`);
+        return { x: Number(m[1]), y: Number(m[2]) };
+      };
+
+      // 1. Drag alpha directly onto beta; spurious lostpointercapture with buttons===1 must NOT abort drag.
+      const a0 = parsePos(alphaPaint);
+      const b0 = parsePos(betaPaint);
+      alphaEl.listeners["pointerdown"]?.[0]?.({
+        button: 0,
+        pointerId: 7,
+        target: null,
+        clientX: a0.x,
+        clientY: a0.y,
+        preventDefault: () => {},
+        stopPropagation: () => {},
+      } as never);
+      alphaEl.listeners["pointermove"]?.[0]?.({
+        pointerId: 7,
+        pointerType: "mouse",
+        buttons: 1,
+        clientX: (a0.x + b0.x) / 2,
+        clientY: b0.y,
+      } as never);
+      alphaEl.listeners["lostpointercapture"]?.[0]?.({
+        pointerId: 7,
+        pointerType: "mouse",
+        buttons: 1,
+      } as never);
+      alphaEl.listeners["pointermove"]?.[0]?.({
+        pointerId: 7,
+        pointerType: "mouse",
+        buttons: 1,
+        clientX: b0.x,
+        clientY: b0.y,
+      } as never);
+      alphaEl.listeners["pointerup"]?.[0]?.({ pointerId: 7 } as never);
+
+      const a1 = parsePos(alphaPaint);
+      const b1 = parsePos(betaPaint);
+      assert.ok(Math.abs(a1.x - b0.x) <= 0.2, `alpha must hold dropped X (${a1.x} vs ${b0.x})`);
+      assert.ok(Math.abs(a1.y - b0.y) <= 0.2, `alpha must hold dropped Y (${a1.y} vs ${b0.y})`);
+      assert.ok(Math.hypot(b1.x - a1.x, b1.y - a1.y) > 40, "beta must make way for dragged alpha");
+
+      // 2. Genuine lostpointercapture (buttons===0) still cancels an in-progress drag without persisting.
+      const savesBeforeCancel = savedLog.length;
+      betaEl.listeners["pointerdown"]?.[0]?.({
+        button: 0,
+        pointerId: 8,
+        target: null,
+        clientX: b1.x,
+        clientY: b1.y,
+        preventDefault: () => {},
+        stopPropagation: () => {},
+      } as never);
+      betaEl.listeners["lostpointercapture"]?.[0]?.({
+        pointerId: 8,
+        pointerType: "mouse",
+        buttons: 0,
+      } as never);
+      betaEl.listeners["pointermove"]?.[0]?.({
+        pointerId: 8,
+        pointerType: "mouse",
+        buttons: 1,
+        clientX: b1.x + 80,
+        clientY: b1.y,
+      } as never);
+      betaEl.listeners["pointerup"]?.[0]?.({ pointerId: 8 } as never);
+      assert.equal(savedLog.length, savesBeforeCancel, "real lostpointercapture must cancel drag");
+
+      // 3. Dragging beta back onto alpha gives beta higher recency priority: beta holds, alpha yields.
+      betaEl.listeners["pointerdown"]?.[0]?.({
+        button: 0,
+        pointerId: 9,
+        target: null,
+        clientX: b1.x,
+        clientY: b1.y,
+        preventDefault: () => {},
+        stopPropagation: () => {},
+      } as never);
+      betaEl.listeners["pointermove"]?.[0]?.({
+        pointerId: 9,
+        pointerType: "mouse",
+        buttons: 1,
+        clientX: a1.x,
+        clientY: a1.y,
+      } as never);
+      betaEl.listeners["pointerup"]?.[0]?.({ pointerId: 9 } as never);
+
+      const a2 = parsePos(alphaPaint);
+      const b2 = parsePos(betaPaint);
+      assert.ok(Math.abs(b2.x - a1.x) <= 0.2, `beta must hold dropped X (${b2.x} vs ${a1.x})`);
+      assert.ok(Math.abs(b2.y - a1.y) <= 0.2, `beta must hold dropped Y (${b2.y} vs ${a1.y})`);
+      assert.ok(Math.hypot(a2.x - b2.x, a2.y - b2.y) > 40, "alpha must make way for newer beta");
+
+      // 4. Resource card drag also ignores spurious lostpointercapture while primary button is held.
+      const savesBeforeRes = savedLog.length;
+      resEl.listeners["pointerdown"]?.[0]?.({
+        button: 0,
+        pointerId: 10,
+        clientX: 600,
+        clientY: 500,
+        preventDefault: () => {},
+        stopPropagation: () => {},
+      } as never);
+      resEl.listeners["lostpointercapture"]?.[0]?.({
+        pointerId: 10,
+        pointerType: "mouse",
+        buttons: 1,
+      } as never);
+      resEl.listeners["pointermove"]?.[0]?.({
+        pointerId: 10,
+        pointerType: "mouse",
+        buttons: 1,
+        clientX: 660,
+        clientY: 480,
+      } as never);
+      resEl.listeners["pointerup"]?.[0]?.({ pointerId: 10 } as never);
+      assert.ok(
+        savedLog.length > savesBeforeRes,
+        "resource card drag must survive spurious lostpointercapture with buttons===1",
+      );
+    } finally {
+      win["matchMedia"] = prevMatchMedia;
+      dom.restore();
+    }
+  });
 });

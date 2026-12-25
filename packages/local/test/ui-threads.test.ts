@@ -2515,6 +2515,119 @@ describe("batolin ui: collab archive search & urgency smart sort", () => {
     }
     assert.equal(dropped[0]?.x, 100, "pinned lone island must stay at dropped X");
     assert.equal(dropped[0]?.y, 100, "pinned lone island must stay at dropped Y");
+
+    // 9. Issue #658: a dragged/pinned pebble holds its exact drop spot while neighbors make way
+    const overlapPair = [
+      { x: 500, y: 220, vx: 0, vy: 0, r: 80, pinned: true, pinOrder: 1 },
+      { x: 540, y: 220, vx: 0, vy: 0, r: 64, pinned: false, pinOrder: 0 },
+    ];
+    for (let step = 0; step < 240; step++) {
+      const res = stepSoftCosmosPhysics(overlapPair, 1 / 60, { x: 520, y: 220 }, dropBounds, {
+        breatheIdx: 0,
+        elapsedSec: step / 60,
+      });
+      if (res.settled) break;
+    }
+    assert.equal(overlapPair[0]?.x, 500, "dragged pebble X must not be pushed by neighbor");
+    assert.equal(overlapPair[0]?.y, 220, "dragged pebble Y must not be pushed by neighbor");
+    assert.ok((overlapPair[1]?.x ?? 0) > 610, "unpinned neighbor must make way for dragged pebble");
+
+    // 10. Chain priority: newly dragged node beats previously dragged node, which beats unpinned node
+    const chain = [
+      { x: 460, y: 220, vx: 0, vy: 0, r: 60, pinned: true, pinOrder: 2 },
+      { x: 480, y: 220, vx: 0, vy: 0, r: 60, pinned: true, pinOrder: 1 },
+      { x: 540, y: 220, vx: 0, vy: 0, r: 60, pinned: false, pinOrder: 0 },
+    ];
+    for (let step = 0; step < 240; step++) {
+      const res = stepSoftCosmosPhysics(chain, 1 / 60, { x: 480, y: 220 }, dropBounds, {
+        elapsedSec: step / 60,
+      });
+      if (res.settled) break;
+    }
+    assert.equal(chain[0]?.x, 460, "most recently dragged pebble holds exact X");
+    assert.equal(chain[0]?.y, 220, "most recently dragged pebble holds exact Y");
+    assert.ok((chain[1]?.x ?? 0) > 540, "older pinned pebble makes way for newer dragged pebble");
+    assert.ok((chain[2]?.x ?? 0) > (chain[1]?.x ?? 0) + 80, "unpinned neighbor also makes way");
+
+    // 11. Immediate post-open drag (only 24 pre-steps, live neighbor velocity + hover breathe)
+    const fleetLay = constellationLayout({
+      width: 1470,
+      height: 760,
+      islands: ["starter", "my-fleet", "scale-fleet", "solo-desk", "team-line"].map(
+        (line, idx) => ({
+          line,
+          mode: line === "solo-desk" ? ("mesh" as const) : ("star" as const),
+          team: false,
+          hubName: line === "solo-desk" ? null : "hub",
+          seats: Array.from({ length: [2, 6, 12, 1, 4][idx] ?? 2 }, (_, j) => ({
+            seat: j === 0 ? "hub" : `s${j}`,
+            state: "idle",
+          })),
+          workingCount: 0,
+          blockedCount: 0,
+          waitCount: 0,
+          doneTasks: 0,
+          totalTasks: 0,
+        }),
+      ),
+      devices: [],
+      quotas: [],
+    });
+    for (const targetLine of ["starter", "my-fleet", "scale-fleet"]) {
+      const simNodes = fleetLay.islands.map((isl) => ({
+        line: isl.line,
+        x: isl.cx,
+        y: isl.cy,
+        vx: 0,
+        vy: 0,
+        r: isl.r,
+        pinned: false,
+        pinOrder: 0,
+      }));
+      for (let s = 0; s < 24; s++) {
+        stepSoftCosmosPhysics(
+          simNodes,
+          1 / 60,
+          { x: fleetLay.centerX, y: fleetLay.centerY },
+          fleetLay.bounds,
+          { elapsedSec: s / 60 },
+        );
+      }
+      const idx = simNodes.findIndex((nd) => nd.line === targetLine);
+      const startX = simNodes[idx]?.x ?? 0;
+      const startY = simNodes[idx]?.y ?? 0;
+      for (let s = 1; s <= 6; s++) {
+        const nd = simNodes[idx];
+        if (!nd) continue;
+        nd.pinned = true;
+        nd.pinOrder = 1;
+        nd.x = Math.max(fleetLay.bounds.left + nd.r + 4, startX - s * 45);
+        nd.y = Math.max(fleetLay.bounds.top + nd.r + 4, startY - s * 4);
+        nd.vx = 0;
+        nd.vy = 0;
+        stepSoftCosmosPhysics(
+          simNodes,
+          1 / 60,
+          { x: fleetLay.centerX, y: fleetLay.centerY },
+          fleetLay.bounds,
+          { draggedIdx: idx },
+        );
+      }
+      const dropX = simNodes[idx]?.x ?? 0;
+      const dropY = simNodes[idx]?.y ?? 0;
+      for (let s = 1; s <= 240; s++) {
+        const res = stepSoftCosmosPhysics(
+          simNodes,
+          1 / 60,
+          { x: fleetLay.centerX, y: fleetLay.centerY },
+          fleetLay.bounds,
+          { breatheIdx: idx, elapsedSec: s / 60 },
+        );
+        if (res.settled) break;
+      }
+      assert.equal(simNodes[idx]?.x, dropX, `${targetLine} must hold X after immediate drag`);
+      assert.equal(simNodes[idx]?.y, dropY, `${targetLine} must hold Y after immediate drag`);
+    }
   });
 
   it("reads real local-process SeatSignals and AccountStatus without fabricating percentages, account paths, or P1 tags (#646)", () => {
