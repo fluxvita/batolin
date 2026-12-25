@@ -50,6 +50,7 @@ export interface LanCloud {
   last_connected_at?: string | null;
   user_reset_at?: number | null;
   hub_went_back_at?: number | null;
+  hub_superseded_at?: number | null;
   not_followed?: { origin: string; why: string } | null;
   /** Proposals waiting for this device's confirmation (4.13); null: not known. */
   confirmable?: number | null;
@@ -88,6 +89,10 @@ export function lanCloudChecks(c: LanCloud | undefined, now: number): Finding[] 
       host: "cloud",
       message:
         `the LAN hub at ${at} is not online (${when}): its machine may be asleep or off` +
+        // It told of another hub made with its key: started again, it waits for an answer.
+        ((c.hub_superseded_at ?? null) !== null
+          ? ", or it waits for an answer: batolin hub superseded, on the hub's computer"
+          : "") +
         (refused !== null
           ? `. A hub of its network at ${visible(refused.origin)} was found and is not followed (${visible(refused.why)}): waiting does not help. If it is yours, have this device marked to join again (batolin device rejoin on another of your devices), then batolin device join --lan <address> --rejoin here`
           : long

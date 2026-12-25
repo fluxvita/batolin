@@ -779,7 +779,8 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
           const admin = lanAdmin(db);
           if (closed || admin === null) continue;
           const { code, origin: address, at: since } = o;
-          const event = { event: "hub.superseded", code, address, since };
+          const of = hub.file.certificate.fingerprint;
+          const event = { event: "hub.superseded", of, code, address, since };
           addNotice(db, admin, event, options.now?.() ?? Date.now());
         }
       } catch (err) {

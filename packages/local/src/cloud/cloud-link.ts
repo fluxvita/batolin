@@ -651,6 +651,11 @@ export class CloudLink {
     };
   }
 
+  /** The pinned certificate's fingerprint, a LAN hub's; null without one. */
+  pinned(): string | null {
+    return this.current?.file.fingerprint ?? null;
+  }
+
   /** What the connection is to (linkOf); null without one. */
   linkName(): string | null {
     return this.current === null ? null : linkOf(this.current.file);

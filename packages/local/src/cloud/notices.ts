@@ -105,8 +105,11 @@ function lineRemoved(f: Record<string, unknown>, seq: number, at: number): Notic
 
 /** hub.superseded (5.11, 0052): another hub made with this one's key, by its certificate's code. */
 function superseded(f: Record<string, unknown>, seq: number, at: number): Notice | string {
-  const { code, address, since } = f;
+  const { of, code, address, since } = f;
   const why = (what: string) => `hub.superseded ${seq}: ${what}`;
+  if (typeof of !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(of)) {
+    return why("of is not a certificate's fingerprint");
+  }
   if (typeof code !== "string" || !/^[0-9A-Z]{5}(-[0-9A-Z]{5}){3}$/.test(code)) {
     return why("code is not a certificate's");
   }
@@ -120,7 +123,7 @@ function superseded(f: Record<string, unknown>, seq: number, at: number): Notice
   if (typeof since !== "number" || !Number.isSafeInteger(since) || since < 0 || since > MAX_AT_S) {
     return why("since must be Unix seconds");
   }
-  const other = { code, address, since };
+  const other = { of, code, address, since };
   return { seq, event: "hub.superseded", at, device_name: null, method: code, other };
 }
 

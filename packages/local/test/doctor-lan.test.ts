@@ -65,6 +65,11 @@ describe("this device on a LAN hub (5.11)", () => {
       w?.message ?? "",
       /192\.168\.1\.20:7443 is not online \(last connected 2026-12-13T00:00:00\.000Z\): its machine may be asleep or off\. .*batolin device connect looks now$/,
     );
+    // One that told of another hub made with its key may wait for a person; no guess otherwise.
+    const waits = /waits for an answer: batolin hub superseded, on the hub's computer/;
+    const [told] = lanCloudChecks(lan({ hub_superseded_at: (NOW - DAY) / 1000 }), NOW);
+    assert.match(told?.message ?? "", waits);
+    assert.doesNotMatch(w?.message ?? "", waits);
     assert.deepEqual(lanCloudChecks(lan({ mode: "cloud" }), NOW), []);
     assert.deepEqual(lanCloudChecks(lan({ state: "connected" }), NOW), []);
   });

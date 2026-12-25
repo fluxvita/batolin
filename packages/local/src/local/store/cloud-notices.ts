@@ -43,6 +43,8 @@ export interface Notice {
 
 /** The other hub a hub.superseded notice is of: its certificate's code, and its own word. */
 export interface NoticeOther {
+  /** The certificate (its fingerprint) of the hub that told of it. */
+  of: string;
   code: string;
   address: string;
   /** Since when it runs (Unix seconds). */
@@ -321,6 +323,20 @@ export class CloudNotices {
   latest(deviceId: string, event: NoticeEvent): number | null {
     const r = this.st("latest").get(deviceId, event) as { at: number | null } | undefined;
     return r?.at ?? null;
+  }
+
+  /**
+   * When the hub with the certificate `fingerprint` last told of another made with its key
+   * (hub.superseded; Unix seconds), or null. One of an earlier certificate is over.
+   */
+  supersededAt(deviceId: string, fingerprint: string): number | null {
+    const r = this.db
+      .prepare(
+        `SELECT MAX(at) AS at FROM cloud_notices
+         WHERE device_id = ? AND event = 'hub.superseded' AND key_json ->> 'of' = ?`,
+      )
+      .get(deviceId, fingerprint) as { at: number | null };
+    return r.at;
   }
 
   /** Removes notices received before the retention; returns how many. */

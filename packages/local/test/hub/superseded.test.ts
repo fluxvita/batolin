@@ -21,6 +21,7 @@ import type { ObservedHub } from "../../src/hub/lan/observe.ts";
 import { installRestored, restoreHub } from "../../src/hub/lan/restore.ts";
 import { type LanHub, type LanHubOptions, startLanHub } from "../../src/hub/lan/start.ts";
 import { othersSeen } from "../../src/hub/lan/superseded.ts";
+import { Store } from "../../src/local/store/store.ts";
 import { readAll, Sandbox, until } from "../helpers.ts";
 import { TEST_COMMANDS } from "../test-commands.ts";
 import { confirmJwk } from "./confirm-jwk.ts";
@@ -205,6 +206,13 @@ describe("another hub of the network, made with this one's key", () => {
       [kept.other?.code, kept.other?.address],
       [other.code, "https://192.168.1.30:7443"],
     );
+    // Kept by a device, it counts for this certificate of the hub's alone (doctor's word on it).
+    const store = Store.open(join(p.home, "notices.db"));
+    t.after(() => store.close());
+    store.cloudNotices.keep("laptop", kept);
+    const of = p.hub.file.certificate.fingerprint;
+    assert.equal(store.cloudNotices.supersededAt("laptop", of), kept.at);
+    assert.equal(store.cloudNotices.supersededAt("laptop", "N".repeat(43)), null);
     const said = noticesText(
       [{ ...kept.other, action: kept.event, at: kept.at, device: null, reason: kept.method }],
       "the hub",
