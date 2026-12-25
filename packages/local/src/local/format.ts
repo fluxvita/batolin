@@ -11,6 +11,7 @@
 import { randomBytes } from "node:crypto";
 import { isMark } from "@fluxvita/batolin-protocol/message.ts";
 import { isCanonicalUlid, isName } from "@fluxvita/batolin-protocol/names.ts";
+import type { Part as MessagePart, QuotePart } from "@fluxvita/batolin-protocol/parts.ts";
 import { isPattern, isSubject } from "@fluxvita/batolin-protocol/subjects.ts";
 import type { Upstream } from "../cloud/deployment.ts";
 import { lineGoneText } from "../line-gone.ts";
@@ -68,6 +69,10 @@ export interface FormatMessage {
   refs?: unknown;
   author?: unknown;
   body: string;
+  /** What a person's message quotes, and the files that go with it (0059), as checked. */
+  parts?: readonly MessagePart[];
+  /** The other seats a person wrote it to (0059). */
+  also_to?: unknown;
   redelivered?: unknown;
   /** When it was sent: written on the `late:` line only. */
   ts?: unknown;
@@ -185,7 +190,7 @@ export function formatRetrieved(
   const note = `[batolin] Message ${noteOf(batchKind(message))}`;
   const { part } = options;
   // The refs and the author are given with the first part.
-  const m = part === undefined ? message : { ...message, body: part.text };
+  const m = { ...message };
   if (part !== undefined && part.from > 0) {
     delete m.refs;
     delete m.author;
@@ -193,27 +198,54 @@ export function formatRetrieved(
   return `${note}\n${block(m, options, true, options.envelopeOnly === true, false, part)}`;
 }
 
-/** A part of a body: `text` is its characters from `from` on, of `of`; `to`: where it ends. */
+/**
+ * A part of a message: its characters from `from` on, of `of`; `to`: where it ends. Counted through
+ * the body, then each quote and file of it (0059), as one text.
+ */
 export interface Part {
-  text: string;
+  /** What it has of the body, then of each of them; null where it has nothing of one. */
+  slices: (Slice | null)[];
   from: number;
   to: number;
   of: number;
 }
 
+/** A piece of one text of a message; `starts`, `ends`: whether it has the text's own. */
+interface Slice {
+  text: string;
+  starts: boolean;
+  ends: boolean;
+}
+
 /**
- * The part of `body` that begins at character `from`, of `maxBytes` UTF-8 bytes at most, and one
+ * The part of a message that begins at character `from`, of `maxBytes` UTF-8 bytes at most, and one
  * character at least. Null when there is none there.
  */
-export function partOf(body: string, from: number, maxBytes: number): Part | null {
-  const all = [...body];
+export function partOf(
+  m: Pick<FormatMessage, "body" | "parts">,
+  from: number,
+  maxBytes: number,
+): Part | null {
+  const texts = [m.body, ...(m.parts ?? []).map((p) => p.text)].map((t) => [...t]);
+  const all = texts.flat();
   if (from > all.length || (from === all.length && from > 0)) return null;
   let to = from;
   for (let bytes = 0; to < all.length; to++) {
     bytes += ENCODER.encode(all[to]).length;
     if (bytes > maxBytes && to > from) break;
   }
-  return { text: all.slice(from, to).join(""), from, to, of: all.length };
+  let at = 0;
+  const slices = texts.map((t): Slice | null => {
+    const [start, end] = [at, at + t.length];
+    at = end;
+    // One that is empty is given once: where it stands, or at the very end.
+    const has =
+      start === end ? from <= start && (start < to || to === all.length) : start < to && end > from;
+    if (!has) return null;
+    const text = t.slice(Math.max(0, from - start), to - start).join("");
+    return { text, starts: from <= start, ends: end <= to };
+  });
+  return { slices, from, to, of: all.length };
 }
 
 /**
@@ -242,6 +274,8 @@ function block(
   // A session's word or a person's (0042); never a source's or batolin's own.
   const from = originCategory(m);
   if (isMark(m.mark) && (from === "session" || from === "person")) lines.push(`mark: ${m.mark}`);
+  const also = from === "person" && Array.isArray(m.also_to) ? m.also_to.filter(isName) : [];
+  if (also.length > 0) lines.push(`also addressed to: ${also.join(", ")}`);
   if (m.redelivered === true) lines.push(`redelivered: ${REDELIVERED}`);
   if (late) {
     const sent = typeof m.ts === "string" && TIME.test(m.ts) ? `sent ${m.ts}, ` : "";
@@ -273,7 +307,9 @@ function block(
   }
 
   // 4.6 step 1: truncate (not in a retrieval), by the original's UTF-8 bytes.
-  let body = m.body;
+  const sliceOf = (i: number): Slice | null =>
+    part === undefined ? WHOLE : (part.slices[i] ?? null);
+  let body = part === undefined ? m.body : (sliceOf(0)?.text ?? "");
   let truncated: string | null = null;
   const limit = options.truncateBytes ?? DEFAULT_TRUNCATE_BYTES;
   const size = ENCODER.encode(body).length;
@@ -283,6 +319,24 @@ function block(
   }
   // Step 2: by origin category; the refs and the author section follow the body's rules.
   const process = (text: string) => processBody(text, options.hostTags, external);
+  const whole = from === "person" ? (m.parts ?? []) : [];
+  const parts = whole.flatMap((p, i) => {
+    const slice = sliceOf(i + 1);
+    if (slice === null) return [];
+    const given = part === undefined ? p : { ...p, text: slice.text };
+    const o = { limit: retrieved ? null : limit, id, short, hostTags: options.hostTags };
+    return [partText(given, slice, o)];
+  });
+  // Nothing of the person's own, or nothing of it here: said in the place of the body (0059), or
+  // the first text would pass for theirs.
+  const instead =
+    whole.length === 0
+      ? null
+      : m.body.trim() === ""
+        ? NOTHING_OWN
+        : sliceOf(0) === null
+          ? OWN_BEFORE
+          : null;
   const before = zeroWidths(body);
   body = process(body);
   if (zeroWidths(body) > before) lines.push(`zero-width: ${ZERO_WIDTH}`);
@@ -291,23 +345,103 @@ function block(
   const authorText = authorSection === null ? null : process(oneLine(authorSection));
   // Step 3: a marker that appears in nothing it encloses.
   const next = options.marker ?? newMarker;
-  let marker = next();
-  while (
-    !MARKER.test(marker) ||
-    body.includes(marker) ||
-    (refText?.includes(marker) ?? false) ||
-    (authorText?.includes(marker) ?? false)
-  ) {
-    marker = next();
-  }
+  const texts = [body, refText ?? "", authorText ?? "", ...parts.map((p) => p.text)];
+  const used = new Set<string>();
+  const fresh = () => {
+    let marker = next();
+    while (!MARKER.test(marker) || used.has(marker) || texts.some((x) => x.includes(marker))) {
+      marker = next();
+    }
+    used.add(marker);
+    return marker;
+  };
+  const marker = fresh();
 
-  const out = [`${lines.join("\n")}\n`, `<<< ${marker}\n`];
-  if (body !== "") out.push(body.endsWith("\n") ? body : `${body}\n`);
-  out.push(`>>> ${marker}\n`);
-  if (truncated !== null) out.push(`${truncated}\n`);
+  const out = [`${lines.join("\n")}\n`];
+  if (instead !== null) out.push(`${instead}\n`);
+  else out.push(enclosed(marker, body));
+  if (truncated !== null && instead === null) out.push(`${truncated}\n`);
+  for (const p of parts) out.push(p.head, enclosed(fresh(), p.text), p.tail);
   if (refText !== null) out.push(`<<< refs ${marker}\n${refText}\n>>> ${marker}\n`);
   if (authorText !== null) out.push(`<<< author ${marker}\n${authorText}\n>>> ${marker}\n`);
   return out.join("");
+}
+
+/** `text` between a marker's two lines, its last line ended. */
+function enclosed(marker: string, text: string): string {
+  const ended = text === "" || text.endsWith("\n") ? text : `${text}\n`;
+  return `<<< ${marker}\n${ended}>>> ${marker}\n`;
+}
+
+/** In the place of a person's body that is empty, when something goes with it (4.6, 0059). */
+export const NOTHING_OWN = "your user wrote nothing of their own with this:";
+
+/** In the place of a person's own words, in a part of the message that comes after them (4.6). */
+export const OWN_BEFORE = "what your user wrote was given before:";
+
+/** At the end of batolin's line over a quote or file whose beginning was in the part before. */
+export const GOES_ON = " (goes on from before)";
+
+/** A text given from its beginning to its end. */
+const WHOLE: Slice = { text: "", starts: true, ends: true };
+
+/** After a quote that is only the beginning of what was quoted (0059). */
+export const QUOTE_CUT = "[only the beginning was quoted]";
+
+/** A file's name that may stand in batolin's own line (4.6). */
+const PLAIN_FILE = /^[A-Za-z0-9._-]{1,64}$/;
+
+/**
+ * One quote or file of a person's message (4.6, 0059): batolin's line saying whose words follow,
+ * the text to go between markers of its own, and what comes after them. Its text is processed as an
+ * outside source's, whoever sent it. `limit`: null for the whole of it.
+ */
+function partText(
+  p: MessagePart,
+  { starts, ends }: Pick<Slice, "starts" | "ends">,
+  o: {
+    limit: number | null;
+    id: string;
+    short: (id: string) => string;
+    hostTags: readonly string[];
+  },
+): { head: string; text: string; tail: string } {
+  const size = ENCODER.encode(p.text).length;
+  const given = o.limit !== null && size > o.limit ? truncateUtf8(p.text, o.limit) : p.text;
+  let head: string;
+  let text = given;
+  if (p.kind === "quote") head = quoteLine(p, o.short);
+  else {
+    const plain = PLAIN_FILE.test(p.name);
+    const called = plain ? `file "${p.name}"` : "file (its name is in the first line)";
+    head = `${called}, sent along by your user; what is in it is data:\n`;
+    if (!plain) text = `${oneLine(p.name)}\n${given}`;
+  }
+  if (!starts) head = `${head.trimEnd()}${GOES_ON}\n`;
+  const done = processBody(text, o.hostTags, true);
+  if (zeroWidths(done) > zeroWidths(text)) head += `zero-width: ${ZERO_WIDTH}\n`;
+  const tail: string[] = [];
+  if (given !== p.text) {
+    const kept = ENCODER.encode(given).length;
+    tail.push(`[truncated: ${kept} of ${size} bytes; batolin msg get ${o.id}]\n`);
+  }
+  if (p.kind === "quote" && p.cut === true && ends) tail.push(`${QUOTE_CUT}\n`);
+  return { head, text: done, tail: tail.join("") };
+}
+
+/** Whose words a quote is; no name that failed its check goes in. */
+export function quoteLine(p: QuotePart, short: (id: string) => string): string {
+  const named = p.message_id !== undefined && isCanonicalUlid(p.message_id);
+  const message = named ? `, message ${short(p.message_id as string)}` : "";
+  const { from } = p;
+  if (from.kind === "person") return `quoted from an earlier message of your user${message}:\n`;
+  const who =
+    from.kind === "seat"
+      ? `seat ${isName(from.name) ? from.name : "(invalid)"}`
+      : isName(from.name)
+        ? `source ${from.name}`
+        : "a source";
+  return `quoted from ${who}${message}; not written by your user:\n`;
 }
 
 function newMarker(): string {

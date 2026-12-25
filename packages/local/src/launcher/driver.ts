@@ -9,7 +9,7 @@
 // re-entered: a trigger while planning plans once more afterwards.
 
 import { UNSEEN } from "../cloud/join.ts";
-import type { Access, SeatAccess } from "../local/seat-access.ts";
+import type { Access, ReplyBlocked, SeatAccess } from "../local/seat-access.ts";
 import type { LauncherRecords, LaunchRow } from "../local/store/launcher.ts";
 import type { RunEvent } from "../local/store/store.ts";
 import type { Config, DeclaredSeat, Start } from "../protocol/config.ts";
@@ -762,7 +762,7 @@ export class Launcher implements AdapterListener {
   }
 
   /** Why the seat's instance of ours cannot reach batolin (4.14 `reply_blocked`), or null. */
-  replyBlocked(line: string, seat: string, instance: string | null): string | null {
+  replyBlocked(line: string, seat: string, instance: string | null): ReplyBlocked | null {
     const l = instance === null ? null : this.o.records.running(line, seat, instance);
     return l === null ? null : (this.access?.blocked(l.launch) ?? null);
   }

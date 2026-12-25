@@ -5,6 +5,7 @@
 
 import { SEAT_DESCRIPTIONS } from "./descriptions.ts";
 import { FOR_PERSON, FOR_PERSON_COUNTED } from "./for-person.ts";
+import { LINE_DESCRIPTIONS } from "./line-descriptions.ts";
 
 /**
  * The run log's `file` field, and `line` made optional (4.14): `files` events name the
@@ -969,6 +970,7 @@ export const MIGRATIONS: readonly string[] = [
   FOR_PERSON,
   FOR_PERSON_COUNTED,
   SEAT_DESCRIPTIONS,
+  LINE_DESCRIPTIONS,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */
