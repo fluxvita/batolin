@@ -99,6 +99,8 @@ function hourMinute(ms) {
  *   showReceipt: (msg: string, isError?: boolean) => void,
  *   recordHistory: (entry: { kind: "gov" | "seat" | "snooze", line: string, seat: string, summary: string }) => void,
  *   openRemoveSeatSheet?: (seat: string, line: string) => void,
+ *   whyGone?: (seat: string) => string | null,
+ *   onSubject?: () => void,
  *   draw: () => void,
  *   linkConfirmArmMs?: number,
  *   sentPollMs?: number,
@@ -144,6 +146,8 @@ export function createSeatDrawerController(deps) {
   /** The session the seat had last, to tell whether it is the same one that comes back. */
   /** @type {string | null} */
   let lastSession = null;
+  /** The computer the seat was on last ("": this one). */
+  let lastDevice = "";
   /** Said above the conversation once the name is there again (empty: nothing to say). */
   let backNote = "";
   /** The same beside a draft: it was written to the one before. */
@@ -1414,6 +1418,7 @@ export function createSeatDrawerController(deps) {
     stopSentPoll();
     showOverlaySurface(el("seat-drawer"), el("drawer-backdrop"));
     renderSeatDrawer();
+    deps.onSubject?.();
     void loadQueue();
     syncComposerRules(targetLine, seat);
     void checkRelayedStatuses(targetLine, seat, true);
@@ -1431,6 +1436,7 @@ export function createSeatDrawerController(deps) {
     composeStatusMsgId = null;
     page.queueSeat = null;
     page.queueLine = null;
+    deps.onSubject?.();
     hideOverlaySurface(el("seat-drawer"), el("drawer-backdrop"));
     const prev = lastFocusBeforeDrawer;
     lastFocusBeforeDrawer = null;
@@ -1960,12 +1966,27 @@ export function createSeatDrawerController(deps) {
         transcriptOver();
       }
     } else {
-      const back = subject === "gone";
+      const at = typeof o["device_name"] === "string" ? o["device_name"] : "";
+      // One of another computer that the hub cannot say now: where it was.
+      const known = subject === "unknown" || at !== "" || !("remote_reason" in o);
+      const device = !known ? lastDevice : at === page.localDevice ? "" : at;
+      const moved = subject !== "unknown" && device !== lastDevice;
+      lastDevice = device;
+      if (moved && subject === "known") {
+        // From one moment to the next the name is another computer's seat's.
+        composeDeliverNow = false;
+        transcriptOver();
+      }
+      const back = subject === "gone" || moved;
       const session = typeof o["session_id"] === "string" ? o["session_id"] : null;
       subject = "known";
       if (back) {
         // The name may be another session's now: never changed for the person without a word.
-        const same = session === null || lastSession === null ? "unknown" : session === lastSession;
+        const same = moved
+          ? false
+          : session === null || lastSession === null
+            ? "unknown"
+            : session === lastSession;
         [backNote, backDraftNote] =
           same === true
             ? ["", ""]
@@ -2076,6 +2097,7 @@ export function createSeatDrawerController(deps) {
 
     // Question section
     const qSec = el("drawer-question-sec");
+    const refusedHere = line === page.line ? (deps.whyGone?.(seat) ?? null) : null;
     const sq = !isForeign ? seatQuestion(o) : null;
     if (gone) {
       qSec.hidden = false;
@@ -2083,9 +2105,14 @@ export function createSeatDrawerController(deps) {
         t("div", "This seat is gone", { className: "drawer-subhead" }),
         t(
           "p",
-          `@${visible(seat)} is no longer on line ${visible(line ?? "")}: it was removed, or has another name now.`,
+          refusedHere ??
+            `@${visible(seat)} is no longer on line ${visible(line ?? "")}: it was removed, or has another name now.`,
         ),
       );
+    } else if (sq === null && refusedHere !== null) {
+      // The seat shown is another computer's; this one's of the same name was refused.
+      qSec.hidden = false;
+      qSec.replaceChildren(t("p", refusedHere));
     } else if (sq !== null) {
       qSec.hidden = false;
       qSec.replaceChildren(

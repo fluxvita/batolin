@@ -1622,6 +1622,88 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.click("#lens-perm-btn");
       await cdp.waitFor('!document.getElementById("perm-inspector").hidden');
       await cdp.click("#lens-flow-btn");
+
+      // Verify Box Select mode (.is-select-mode), full-containment marquee selection, count badge, Esc clear, and dock non-overlap
+      await cdp.click("#tool-select-btn");
+      const marqueeCheck = await cdp.eval<{
+        selectModeClass: boolean;
+        dockClearOfRail: boolean;
+        dockClearOfSkydive: boolean;
+        selectedCountText: string;
+        hasGroupBox: boolean;
+        clearedAfterEsc: boolean;
+      }>(`(() => {
+        const vp = document.getElementById("territory-viewport");
+        const selectModeClass = vp.classList.contains("is-select-mode");
+        const dockR = document.getElementById("canvas-left-dock").getBoundingClientRect();
+        const railEl = document.getElementById("account-rail");
+        const railR = railEl.getBoundingClientRect();
+        const skyR = document.getElementById("skydive-pill").getBoundingClientRect();
+        const overlaps = (a, b) =>
+          a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0 &&
+          a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+        const dockClearOfRail = railEl.hidden || !overlaps(dockR, railR);
+        const dockClearOfSkydive = !overlaps(dockR, skyR);
+
+        const boxes = Array.from(document.querySelectorAll("#territory-graph .t-node:not(.is-hub)"))
+          .map((g) => ({
+            seat: g.getAttribute("data-seat"),
+            rect: (g.querySelector(".t-node-box") || g).getBoundingClientRect(),
+          }))
+          .filter((x) => x.seat && x.rect.width > 20 && x.rect.height > 20)
+          .sort((a, b) => a.rect.left - b.rect.left || a.rect.top - b.rect.top);
+        const target = boxes[0];
+        const neighbor = boxes.find((b) => b.seat !== target.seat && b.rect.left > target.rect.right - 4);
+        const x1 = Math.floor(target.rect.left - 3);
+        const y1 = Math.floor(target.rect.top - 3);
+        const x2 = Math.ceil(neighbor ? Math.min(neighbor.rect.left + 14, neighbor.rect.right - 20) : target.rect.right + 3);
+        const y2 = Math.ceil(target.rect.bottom + 3);
+        vp.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 41, button: 0, clientX: x1, clientY: y1 }));
+        vp.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 41, button: 0, clientX: x2, clientY: y2 }));
+        vp.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 41, button: 0, clientX: x2, clientY: y2 }));
+        return new Promise((resolve) => requestAnimationFrame(() => {
+          const badge = document.getElementById("sel-count-badge");
+          const selectedCountText = badge.hidden ? "" : badge.textContent;
+          const hasGroupBox = document.querySelector("#territory-graph .t-sel-group-box") !== null;
+          window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+          requestAnimationFrame(() => {
+            const clearedAfterEsc =
+              badge.hidden && document.querySelector("#territory-graph .t-sel-group-box") === null;
+            resolve({
+              selectModeClass,
+              dockClearOfRail,
+              dockClearOfSkydive,
+              selectedCountText,
+              hasGroupBox,
+              clearedAfterEsc,
+            });
+          });
+        }));
+      })()`);
+      assert.equal(
+        marqueeCheck.selectModeClass,
+        true,
+        "Box Select tool must apply .is-select-mode",
+      );
+      assert.equal(
+        marqueeCheck.dockClearOfRail,
+        true,
+        "canvas-left-dock must not overlap account-rail",
+      );
+      assert.equal(
+        marqueeCheck.dockClearOfSkydive,
+        true,
+        "canvas-left-dock must not overlap skydive-pill",
+      );
+      assert.match(marqueeCheck.selectedCountText, /^\d+ selected ×$/);
+      assert.equal(
+        marqueeCheck.hasGroupBox,
+        true,
+        "marquee selection must render .t-sel-group-box",
+      );
+      assert.equal(marqueeCheck.clearedAfterEsc, true, "Escape must clear board multi-selection");
+      await cdp.click("#tool-pan-btn");
+
       await cdp.click("#overview-toggle-btn");
       await cdp.waitFor('!document.getElementById("constellation-view").hidden');
       const cosmosCheck = await cdp.eval<{
@@ -2152,6 +2234,134 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     }
   });
 
+  // Fails if app.js does not draw what local.follow pushes of the lines about to be cleared here
+  // (#731), or the page's head or a view lies over it.
+  it("a line about to be cleared here is said at the top, and gone once it is kept", async () => {
+    const { cdp, targetId } = await openPage("about:blank");
+    try {
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const Real = window.WebSocket;
+          window.WebSocket = class extends Real {
+            send(frame) {
+              try {
+                const m = JSON.parse(frame);
+                if (m.follow === "local.follow") window.__local = { ws: this, id: m.id };
+              } catch {}
+              super.send(frame);
+            }
+          };
+          window.__push = (status) => window.__local.ws.dispatchEvent(new MessageEvent("message", {
+            data: JSON.stringify({ type: "event", id: window.__local.id, event: { status } }),
+          }));
+        })();`,
+      });
+      await cdp.send("Page.navigate", { url: `http://127.0.0.1:${demoPort}/` });
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && window.__local !== undefined',
+      );
+      const note = 'document.getElementById("ending-lines")';
+      assert.equal(await cdp.eval<boolean>(`${note}.hidden`), true);
+      const at = Date.now();
+      const line = {
+        line: "old-line",
+        by: "box",
+        at: at / 1000,
+        learned_at: at,
+        clears_at: at + 6e8,
+      };
+      await cdp.eval(`window.__push(${JSON.stringify({ ending_lines: [line] })})`);
+      await cdp.waitFor(`!${note}.hidden`);
+      const text = await cdp.eval<string>(`${note}.textContent`);
+      assert.match(text, /"old-line" was removed on your computer "box"/);
+      assert.match(text, /batolin line keep old-line/);
+      for (const view of ["now", "collab", "dev"]) {
+        await cdp.click(`[data-view="${view}"]`);
+        const onTop = await cdp.eval<boolean>(`(() => {
+          const r = ${note}.getBoundingClientRect();
+          return [r.left + 8, (r.left + r.right) / 2, r.right - 8].every((x) =>
+            [r.top + 3, r.bottom - 3].every(
+              (y) => document.elementFromPoint(x, y)?.closest("#ending-lines") !== null,
+            ),
+          );
+        })()`);
+        assert.equal(onTop, true, `nothing lies over it in ${view}`);
+      }
+      await cdp.eval("window.__push({ ending_lines: [] })");
+      await cdp.waitFor(`${note}.hidden`);
+      assert.deepEqual(cdp.pageErrors, []);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  // Fails if app.js does not ask for a line's refused names as it is shown, or for what was not
+  // delivered as a seat's details open, or a seat's card does not show its count (#731).
+  it("what was not delivered: in the seat's details, on its card, at the top of its line", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.getElementById("line-select")?.options.length > 0',
+      );
+      const show = (line: string) =>
+        cdp.eval(`(() => {
+          const sel = document.getElementById("line-select");
+          sel.value = ${JSON.stringify(line)};
+          sel.dispatchEvent(new Event("change", { bubbles: true }));
+        })()`);
+      const refused = 'document.getElementById("refused-names")';
+      await show("solo-desk");
+      await cdp.waitFor(`!${refused}.hidden`);
+      assert.match(
+        await cdp.eval<string>(`${refused}.textContent`),
+        /^@helper is no longer a seat of this line here: your computer "alice-desktop" has that/,
+      );
+      await cdp.waitFor('document.querySelector(".t-lost title") !== null');
+      assert.equal(
+        await cdp.eval<string>('document.querySelector(".t-lost title").textContent'),
+        "2 messages could not be put into this session",
+      );
+      await show("my-fleet");
+      await cdp.waitFor(`${refused}.hidden`);
+      await cdp.waitFor("document.querySelector('#territory-graph [data-seat=\"ui\"]') !== null");
+      const card = '#attention-swimlane .attn-card[data-seat="ui"]';
+      await cdp.waitFor(`document.querySelector(${JSON.stringify(card)}) !== null`);
+      await cdp.clickReal(card);
+      await cdp.waitFor('!document.getElementById("seat-drawer").hidden');
+      const lost = 'document.getElementById("drawer-lost")';
+      await cdp.waitFor(`!${lost}.hidden`);
+      assert.match(
+        await cdp.eval<string>(`${lost}.textContent`),
+        /To this seat.* · from @orch · "/,
+      );
+      assert.deepEqual(cdp.pageErrors, []);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  it("Overlay (/overlay): 3 tabs (needs/active/all), bead morph, zero console errors", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/overlay`);
+    try {
+      await cdp.waitFor('document.getElementById("ov-vessel") !== null');
+      assert.equal(
+        await cdp.eval<boolean>('document.getElementById("ov-tab-review") === null'),
+        true,
+        "review tab must not exist under 0034 API",
+      );
+      await cdp.eval('window.__batolinOverlay.onCommand("bead")');
+      await cdp.waitFor('document.getElementById("ov-vessel").classList.contains("is-bead")');
+      assert.deepEqual(cdp.pageErrors, [], `Overlay page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(
+        cdp.consoleErrors,
+        [],
+        `Overlay console errors: ${cdp.consoleErrors.join("; ")}`,
+      );
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
   // Fails if in a window of some width a button of the page's head, or its status, lies under
   // something or outside, or the head lies over what the views have at their top (#713).
   it("a narrow window: all of the page's head in reach, nothing under it", async () => {
@@ -2210,28 +2420,6 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         assert.deepEqual(bad, [], `at ${width} px`);
       }
       assert.deepEqual(cdp.pageErrors, []);
-    } finally {
-      await closePage(cdp, targetId);
-    }
-  });
-
-  it("Overlay (/overlay): 3 tabs (needs/active/all), bead morph, zero console errors", async () => {
-    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/overlay`);
-    try {
-      await cdp.waitFor('document.getElementById("ov-vessel") !== null');
-      assert.equal(
-        await cdp.eval<boolean>('document.getElementById("ov-tab-review") === null'),
-        true,
-        "review tab must not exist under 0034 API",
-      );
-      await cdp.eval('window.__batolinOverlay.onCommand("bead")');
-      await cdp.waitFor('document.getElementById("ov-vessel").classList.contains("is-bead")');
-      assert.deepEqual(cdp.pageErrors, [], `Overlay page errors: ${cdp.pageErrors.join("; ")}`);
-      assert.deepEqual(
-        cdp.consoleErrors,
-        [],
-        `Overlay console errors: ${cdp.consoleErrors.join("; ")}`,
-      );
     } finally {
       await closePage(cdp, targetId);
     }
