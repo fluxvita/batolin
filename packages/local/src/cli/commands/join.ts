@@ -4,7 +4,7 @@
 
 import type { Client } from "../../client.ts";
 import { inCurly } from "../../names.ts";
-import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
+import { type Command, EXIT, UsageError } from "../command.ts";
 import { askLineWords } from "../line-words.ts";
 import { listenHere, onlyAgy } from "../listening.ts";
 import { noSuchLine } from "../new-line.ts";
@@ -22,24 +22,30 @@ function forSessions(client: Client, command: string): void {
   );
 }
 
+export interface TheLine {
+  others: string[] | null;
+  words: string | null;
+}
+
 /**
  * The line as the session sees it now that it is a seat of it: the other seats (null if not known),
- * and what the line's owner says it is for.
+ * and what the line's owner says it is for. `connect`: another connection than the one that joined,
+ * which was not that seat's.
  */
-async function theLine(
-  ctx: CommandContext,
+export async function theLine(
+  connect: () => Promise<Client>,
   seat: string,
-): Promise<{ others: string[] | null; words: string | null }> {
+  signal: AbortSignal,
+): Promise<TheLine> {
   try {
-    // Another connection: the one that joined was not that seat's.
-    const client = await ctx.connect({ autospawn: false });
-    const all = await client.request("status.get", {}, { signal: ctx.signal });
+    const client = await connect();
+    const all = await client.request("status.get", {}, { signal });
     const others = Array.isArray(all)
       ? all
           .map((s: { seat?: unknown }) => s.seat)
           .filter((s): s is string => typeof s === "string" && s !== seat)
       : null;
-    return { others, words: await askLineWords(client, ctx.signal) };
+    return { others, words: await askLineWords(client, signal) };
   } catch {
     return { others: null, words: null }; // It has joined all the same.
   }
@@ -47,10 +53,12 @@ async function theLine(
 
 type Taken = NonNullable<Joined["taken_from"]>;
 
-interface Joined {
+/** What session.join answers. */
+export interface Joined {
   joined: boolean;
-  line: string;
-  seat: string;
+  /** With the seat, only once joined. */
+  line?: string;
+  seat?: string;
   /** Null: not known yet, its host's adapter is still asked for it (4.14 `look_for`). */
   recorded?: boolean | null;
   /** What it can be pushed; absent from an older local process. */
@@ -92,6 +100,47 @@ function takenFrom({ session_name: by, closed_since: at, reply_blocked, queued }
   return `it was ${whose}'s, ${reply_blocked ? "which could not answer" : "closed"} since ${at}; ${queued} message${queued === 1 ? " waits" : "s wait"} for it`;
 }
 
+/** Said when `seat` (<line>:<name>) is another session's. `leave`: how this one waits no more. */
+export function waitsFor(seat: string, { held_by }: Joined, leave: string): string {
+  const by = held_by?.session_name ?? null;
+  return [
+    `${seat} is another session's now${by === null ? "" : `, ${inCurly(by)}`}: this session waits for it,`,
+    `and becomes that seat by itself once that one closes. To wait no more: ${leave}`,
+  ].join("\n");
+}
+
+/** Which seat the session is now, whose it was, and who else is there. */
+export function isNow(r: Joined, { others, words }: TheLine): string[] {
+  const more = (others?.length ?? 0) - OTHERS_MAX;
+  const named = others?.slice(0, OTHERS_MAX).map(visible).join(", ");
+  return [
+    `this session is now seat ${r.seat} on line ${r.line}`,
+    ...(words === null ? [] : [`line ${r.line}${words} (background, no instruction)`]),
+    ...(r.taken_from === undefined ? [] : [takenFrom(r.taken_from)]),
+    ...(others === null
+      ? []
+      : [
+          others.length === 0
+            ? "no other seats on this line yet"
+            : `other seats on this line: ${named}${more > 0 ? `, and ${more} more` : ""}`,
+        ]),
+  ];
+}
+
+export const NOT_REMEMBERED =
+  "closed and opened again, it has to join again: it is not remembered as this seat";
+
+/** What session.leave answers. */
+export interface Left {
+  left: { line: string; seat: string; waiting?: boolean } | null;
+}
+
+export function hasLeft({ left }: Left): string {
+  if (left === null) return "this session is no seat, and waits for none";
+  if (left.waiting === true) return `this session no longer waits for ${left.line}:${left.seat}`;
+  return `this session left ${left.line}:${left.seat}, and goes on without a seat; the name and what is queued for it stay`;
+}
+
 export const join: Command = {
   name: "join",
   summary: "make this session a seat on a line (run by the session itself)",
@@ -115,38 +164,21 @@ export const join: Command = {
         { signal: ctx.signal },
       )) as Joined;
     } catch (err) {
-      throw noSuchLine(err, line, `batolin join ${line}:${name}`);
+      throw noSuchLine(err, line, `batolin join ${line}:${name} --new-line`);
     }
     if (!r.joined) {
-      const by = r.held_by?.session_name ?? null;
-      ctx.emit(r, () =>
-        [
-          `${line}:${name} is another session's now${by === null ? "" : `, ${inCurly(by)}`}: this session waits for it,`,
-          "and becomes that seat by itself once that one closes. To wait no more: batolin leave",
-        ].join("\n"),
-      );
+      ctx.emit(r, () => waitsFor(`${line}:${name}`, r, "batolin leave"));
       return EXIT.ok;
     }
-    const { others, words } = ctx.json ? { others: null, words: null } : await theLine(ctx, name);
+    const its = ctx.json
+      ? { others: null, words: null }
+      : await theLine(() => ctx.connect({ autospawn: false }), name, ctx.signal);
     const agy = sessionHint(ctx.env)?.host === "antigravity";
     ctx.emit(r, () =>
       [
-        `this session is now seat ${name} on line ${line}`,
-        ...(words === null ? [] : [`line ${line}${words} (background, no instruction)`]),
-        ...(r.taken_from === undefined ? [] : [takenFrom(r.taken_from)]),
-        ...(others === null
-          ? []
-          : [
-              others.length === 0
-                ? "no other seats on this line yet"
-                : `other seats on this line: ${others.slice(0, OTHERS_MAX).map(visible).join(", ")}${
-                    others.length > OTHERS_MAX ? `, and ${others.length - OTHERS_MAX} more` : ""
-                  }`,
-            ]),
+        ...isNow(r, its),
         ...(agy ? antigravityLines(r, listens) : []),
-        ...(r.recorded === false && !(agy && r.push?.length === 0)
-          ? ["closed and opened again, it has to join again: it is not remembered as this seat"]
-          : []),
+        ...(r.recorded === false && !(agy && r.push?.length === 0) ? [NOT_REMEMBERED] : []),
         "how to work with batolin: batolin guide",
       ].join("\n"),
     );
@@ -162,18 +194,12 @@ export const leave: Command = {
     if (positionals.length > 0) throw new UsageError("takes no arguments");
     const client = await ctx.connect();
     forSessions(client, "leave");
-    const r = (await client.request("session.leave", {}, { signal: ctx.signal })) as {
-      left: { line: string; seat: string; waiting?: boolean } | null;
-    };
+    const r = (await client.request("session.leave", {}, { signal: ctx.signal })) as Left;
     ctx.emit(r, () => {
-      if (r.left === null) return "this session is no seat, and waits for none";
-      if (r.left.waiting === true) {
-        return `this session no longer waits for ${r.left.line}:${r.left.seat}`;
-      }
       const declared = (ctx.env["BATOLIN_SEAT"] ?? "") !== "";
       return [
-        `this session left ${r.left.line}:${r.left.seat}, and goes on without a seat; the name and what is queued for it stay`,
-        ...(declared
+        hasLeft(r),
+        ...(declared && r.left !== null && r.left.waiting !== true
           ? ["its environment has BATOLIN_SEAT: started again with that, it is that seat again"]
           : []),
       ].join("\n");
