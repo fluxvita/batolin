@@ -11,6 +11,7 @@ export {
   captureSvgRects,
   emitTargetRipple,
   launchSignalPulse,
+  markSeats,
   playSvgFlip,
   prefersReducedMotion,
   SEAT_STATE_TEXT,

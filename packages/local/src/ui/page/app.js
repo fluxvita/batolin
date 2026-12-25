@@ -17,6 +17,7 @@ import { createCollabViewController } from "./collab-view.js";
 import { isSeat, seatBackground, seatTitle, stateClass } from "./graph.js";
 import { hostIconName, iconEl } from "./icons.js";
 import { createInboxSheetController } from "./inbox-sheet.js";
+import { createMessageFlights, flightLine } from "./message-flight.js";
 import { applyStatus, latestOnly, lineRows, logParams, refresher, statusView } from "./model.js";
 import {
   hideOverlaySurface,
@@ -35,8 +36,12 @@ import {
 import { applyLogRecord, createOpsViewController } from "./ops-view.js";
 import { createOverlayController, isOverlaySurface, postNativeOverlay } from "./overlay.js";
 import {
+  emitTargetRipple,
   initAmbientCanvas,
   initCanvasPanZoom,
+  launchSignalPulse,
+  markSeats,
+  prefersReducedMotion,
   renderConstellationCosmos,
   renderPermissionInspector,
   renderTerritoryCanvas,
@@ -402,12 +407,41 @@ let panZoom = null;
 let drawPending = false;
 let cameraInteracting = false;
 
+/** Messages seen going from seat to seat, on the board that is seen now (message-flight.js). */
+const flights = createMessageFlights({
+  follow: (line) => {
+    const id = page.nextId++;
+    return sendWs({ follow: "log.follow", id, params: {}, line }) ? id : null;
+  },
+  unfollow: (id) => void sendWs({ unfollow: id }),
+  me: () => page.me,
+  fly: (f, onLanded) =>
+    launchSignalPulse(fxLayer(), page.lastLayout, f.from, f.to, {
+      tone: f.urgent ? "gold" : "blue",
+      count: f.count,
+      onLanded,
+    }),
+  ripple: (seat, urgent) => {
+    const tone = urgent ? "gold" : "blue";
+    if (prefersReducedMotion()) markSeats(fxLayer(), page.lastLayout, [seat], tone);
+    else emitTargetRipple(fxLayer(), page.lastLayout, seat, tone);
+  },
+  clear: () => fxLayer()?.replaceChildren(),
+});
+const fxLayer = () =>
+  /** @type {SVGElement | null} */ (
+    /** @type {unknown} */ (document.getElementById("canvas-fx-layer"))
+  );
+const syncFlights = () => flights.sync(isOverlaySurface ? null : flightLine(page, document.hidden));
+document.addEventListener("visibilitychange", syncFlights);
+
 function draw() {
   if (drawPending) return;
   drawPending = true;
   requestAnimationFrame(() => {
     drawPending = false;
     renderAll();
+    syncFlights();
   });
 }
 
@@ -1085,6 +1119,7 @@ function followStreams() {
 
 /** @param {Record<string, unknown>} m */
 function onPush(m) {
+  if (flights.push(m)) return;
   const type = m["type"];
   const id = m["id"];
 
@@ -1288,6 +1323,7 @@ function connect(delay) {
     page.statusId = null;
     page.logId = null;
     page.transcriptId = null;
+    flights.disconnected();
     if (page.over) return;
     drawerCtrl.disconnected();
     page.wsFailCount += 1;

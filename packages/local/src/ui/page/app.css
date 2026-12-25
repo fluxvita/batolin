@@ -9924,7 +9924,7 @@ body.is-entry-mode #timeline-dock {
 /* Persistent Canvas FX Layer (Cerulean <-> Sunlit Gold Comets, 100% immune to WS redraws!) */
 .fx-trail {
   fill: none;
-  stroke: url(#bat-fx-grad);
+  stroke: var(--blue-bright);
   stroke-width: 2.8;
   stroke-linecap: round;
   filter: drop-shadow(0 0 8px rgba(14, 165, 233, 0.55));
@@ -9948,6 +9948,22 @@ body.is-entry-mode #timeline-dock {
 }
 .fx-bead.is-gold {
   fill: var(--gold);
+}
+.fx-count {
+  font: 700 12px var(--mono);
+  fill: var(--ink);
+  stroke: #ffffff;
+  stroke-width: 3;
+  paint-order: stroke;
+}
+/* Less motion asked for: the cards of a message are marked, and nothing moves. */
+.fx-seat-mark {
+  fill: none;
+  stroke: var(--blue-bright);
+  stroke-width: 3;
+}
+.fx-seat-mark.is-gold {
+  stroke: var(--gold);
 }
 .fx-seat-bloom {
   fill: none;
