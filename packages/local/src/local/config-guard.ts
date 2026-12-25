@@ -12,6 +12,11 @@ import {
   READ_ONLY_PERMISSION_MODES as CLAUDE_CODE_READ_ONLY,
 } from "../adapters/claude-code/declaration.ts";
 import {
+  HOST as CODEX,
+  DEFAULT_PERMISSION_MODE as CODEX_DEFAULT_MODE,
+  READ_ONLY_PERMISSION_MODES as CODEX_READ_ONLY,
+} from "../adapters/codex/declaration.ts";
+import {
   HOST as DSH,
   READ_ONLY_PERMISSION_MODES as DSH_READ_ONLY,
 } from "../adapters/dsh/declaration.ts";
@@ -38,7 +43,11 @@ export const CONFIG_REQUESTS: ReadonlySet<string> = new Set([
 const BUILTIN_READ_ONLY: Readonly<Record<string, readonly string[]>> = {
   [CLAUDE_CODE]: CLAUDE_CODE_READ_ONLY,
   [DSH]: DSH_READ_ONLY,
+  [CODEX]: CODEX_READ_ONLY,
 };
+
+/** The mode a seat that writes none runs in, of the hosts whose adapter gives it one (4.11). */
+const DEFAULT_MODE: Readonly<Record<string, string>> = { [CODEX]: CODEX_DEFAULT_MODE };
 
 /**
  * Which permission modes of a host are read-only: as its adapter online says; with none online, a
@@ -52,6 +61,11 @@ export function readOnlyModes(
 ): readonly string[] {
   if (!online && Object.hasOwn(BUILTIN_READ_ONLY, host)) return BUILTIN_READ_ONLY[host] ?? [];
   return declared?.read_only_permission_modes ?? [];
+}
+
+/** The mode a seat of `host` runs in when it writes `mode`; null: the host's own default. */
+export function modeOf(host: string, mode: string | null): string | null {
+  return mode ?? (Object.hasOwn(DEFAULT_MODE, host) ? (DEFAULT_MODE[host] ?? null) : null);
 }
 
 export interface ConfigGuardOptions {
@@ -85,7 +99,7 @@ export function guardConfig(
     throw refusal("not for a caller of which nothing tells where it comes from");
   }
   const readOnly = (l: LaunchRow) => {
-    const mode = parseRunSpec(l.runSpec)?.permission_mode ?? null;
+    const mode = modeOf(l.kind, parseRunSpec(l.runSpec)?.permission_mode ?? null);
     return mode !== null && o.readOnlyModes(l.kind).includes(mode);
   };
   const active = (o.launches?.active() ?? []).filter(readOnly);

@@ -48,7 +48,7 @@ import {
 import { CLI_ENTRY, writeHookEntry } from "../hook-entry.ts";
 import { type AddressCheck, movedAddressProblem } from "../hub/lan/moved.ts";
 import { startHubAlong } from "../hub/lan/start-along.ts";
-import { type AdapterPort, Launcher, NO_ADAPTERS } from "../launcher/driver.ts";
+import { type AdapterPort, Launcher, NO_ADAPTERS, parseRunSpec } from "../launcher/driver.ts";
 import { LocalLog } from "../log.ts";
 import { CONFIG_DEFAULTS, type Config, checkAgainstAdapter } from "../protocol/config.ts";
 import { perBatch } from "../protocol/hello.ts";
@@ -862,6 +862,10 @@ export class LocalProcess {
                 .filter((d) => d.line === line)
                 .map((d) => d.name),
             declaredLines: () => (extra.config?.view().config?.seats ?? []).map((d) => d.line),
+            replyBlocked: (line, seat, instance) =>
+              this.launcher?.replyBlocked(line, seat, instance) ??
+              this.adapters?.replyBlocked(line, seat) ??
+              null,
             lineDirs: () => extra.rules?.lineDirs() ?? [],
             joinedLines: () => store?.cloudLines.joined() ?? [],
             ...(extra.rules === undefined
@@ -901,8 +905,6 @@ export class LocalProcess {
                     this.adapters?.nameMismatch(line, seat) ?? null,
                   followsName: (line: string, seat: string) =>
                     this.adapters?.followsName(line, seat) ?? null,
-                  replyBlocked: (line: string, seat: string) =>
-                    this.adapters?.replyBlocked(line, seat) ?? null,
                   sessionName: (line: string, seat: string) =>
                     this.adapters?.sessionName(line, seat) ?? null,
                 }),

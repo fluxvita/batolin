@@ -291,6 +291,36 @@ describe("batolin's own hosts", () => {
     for (const m of [null, "plan", "acceptEdits"]) assert.equal(judge("claude-code", m), false);
   });
 
+  // Fails if a Codex seat that may write its working directory is started with its own CODEX_HOME,
+  // named or the host's, or its codex in there; or a read-only one, its own default, is judged.
+  it("Codex in its workspace-write: its CODEX_HOME and codex", (t) => {
+    const p = place(t);
+    for (const d of ["home/.codex", "home/work/acc", "home/work/bin"]) {
+      mkdirSync(p.at(d), { recursive: true });
+    }
+    writeFileSync(p.at("home/work/bin/codex"), "");
+    const guarded = {
+      ...guardedBy(p.at("home/.batolin"), { HOME: p.at("home"), PATH: "/nowhere" }),
+      ...{ own: p.own, hostExe: () => null, tmp: p.at("tmp") },
+    };
+    const from = (cwd: string, mode: string | null, env = {}, argv = ["codex"]) =>
+      sandboxCovers(
+        "codex",
+        sandboxFacts("codex", undefined),
+        { argv, cwd: p.at(cwd), permission_mode: mode, env },
+        guarded,
+      );
+    const inWork = { CODEX_HOME: p.at("home/work/acc") };
+    assert.equal(from("home/work", "workspace-write"), null);
+    assert.match(from("home/work", "workspace-write", inWork) ?? "", /its account directory, /);
+    assert.match(from("home/.codex", "workspace-write") ?? "", /its account directory, /);
+    const itself = [p.at("home/work/bin/codex")];
+    assert.match(from("home/work", "workspace-write", {}, itself) ?? "", /the codex it runs, /);
+    for (const mode of [null, "read-only", "danger-full-access"]) {
+      assert.equal(from("home/work", mode, inWork), null, String(mode));
+    }
+  });
+
   // Fails if a mode in dsh's own variable decides (whether it does anything is the profile's), or
   // the person is not told where to write it; or is with nothing there, or a mode written.
   it("a mode in the host's own variable: not read, but said", (t) => {
