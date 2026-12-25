@@ -14,6 +14,7 @@
 import { createHash, randomBytes, verify } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
+import { quoted } from "../../names.ts";
 import type { DeviceConnection, LanOps } from "../device/server.ts";
 import { b64url, publicKey } from "../jws.ts";
 import { canonicalize } from "../proposals/jcs.ts";
@@ -236,7 +237,7 @@ export class Confirming implements LanOps {
       if (joining !== null) {
         throw new ProtocolError(
           "not_allowed",
-          `confirm this on "${joining.name}", the computer that is to take part: batolin confirm ${id} there`,
+          `confirm this on ${quoted(joining.name)}, the computer that is to take part: batolin confirm ${id} there`,
         );
       }
       throw new ProtocolError("not_allowed", `this device's account may not decide ${id} now`);

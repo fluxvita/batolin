@@ -285,6 +285,14 @@ describe("an invitation on a LAN hub", () => {
     const refused = await h.r.decide(there, second, id);
     assert.equal(code(refused), "not_allowed");
     assert.match(JSON.stringify(refused), /confirm this on \\"other\\", the computer that is to/);
+    // A device's name is whoever's made it: nothing in it passes for batolin's words.
+    h.db
+      .prepare("UPDATE devices SET name = ? WHERE id = ?")
+      .run('x", here\u202e', h.r.members.other.device.id);
+    const odd = result(await h.accept())["proposal_id"] as string;
+    const said = (await h.r.decide(there, second, odd))["error"] as { message: string };
+    assert.ok(said.message.startsWith('confirm this on "x\\", here'), said.message);
+    assert.ok(!said.message.includes("\u202e"));
     assert.deepEqual(h.collaborators(), []);
     // Refused there, it goes all the same; and one with which no device joins is anywhere's.
     assert.deepEqual(result(await h.r.decide(there, second, id, "reject")), { state: "rejected" });
