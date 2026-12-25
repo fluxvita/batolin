@@ -53,7 +53,7 @@ export const deviceConnect: Command = {
       // This very command is what doctor says of it: here it was taken again just now.
       const message =
         s.state === "replaced"
-          ? "another connection took this device's place again: this data directory is in use on another computer too, or somebody has its key. If it is not you, batolin device revoke this device on another of yours"
+          ? "another connection took this device's place again: this data directory is in use on another computer too, or somebody has its key. If it is not you, revoke this device from another of yours: batolin device revoke <this device>"
           : why.message;
       throw new RequestError({ code: "not_allowed", message });
     }
