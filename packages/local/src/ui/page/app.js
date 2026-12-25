@@ -1214,6 +1214,7 @@ async function onState(state) {
   page.connected = state === "connected";
   if (!page.connected) {
     say(STATE_TEXT[/** @type {keyof typeof STATE_TEXT} */ (state)] ?? state, "off");
+    drawerCtrl.disconnected();
     return;
   }
   if (was) return;
@@ -1246,7 +1247,7 @@ async function onState(state) {
   say("live", "on");
   await loadLines();
   followStreams();
-  drawerCtrl.resumeSeatTranscript();
+  drawerCtrl.connected();
   void loadPrimarySeats();
   void refreshInbox().then(() => draw());
   void opsCtrl.loadAccounts();
@@ -1288,7 +1289,7 @@ function connect(delay) {
     page.logId = null;
     page.transcriptId = null;
     if (page.over) return;
-    drawerCtrl.transcriptDisconnected();
+    drawerCtrl.disconnected();
     page.wsFailCount += 1;
     if (isOverlaySurface && page.wsFailCount >= 2) {
       postNativeOverlay({ type: "reconnect", reason: "ws_closed" });

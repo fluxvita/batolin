@@ -49,8 +49,16 @@ const TX_RETRY_MAX_MS = 30_000;
 const TX_BROKEN = {
   connection: "the connection to batolin was lost. Connecting again…",
   reading: "the conversation cannot be read right now. Trying again…",
-  noSession: "this seat has no session right now. It goes on here once there is one.",
+  // Not a fault: said as it is, without a since.
+  noSession:
+    "This seat has no session now. This is its last one; a new one appears here by itself.",
 };
+
+/** A time of this computer's day, HH:MM. @param {number} ms */
+function hourMinute(ms) {
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
 
 /**
  * @param {{
@@ -93,12 +101,19 @@ export function createSeatDrawerController(deps) {
   /** Why the conversation shown is not live now (null: it is, or none is followed). */
   /** @type {string | null} */
   let txBroken = null;
+  /** Since when (ms); kept while it is not, whatever the reason has become. */
+  let txBrokenAt = 0;
+  /** Since when the page has no connection (null: it has one). */
+  /** @type {number | null} */
+  let lostAt = null;
   /** The entries read anew after a break, until all are there (null: not reading anew). */
   /** @type {import("./graph.js").TranscriptItem[] | null} */
   let txAgain = null;
   /** @type {ReturnType<typeof setTimeout> | null} */
   let txRetry = null;
   let txRetryMs = TX_RETRY_MIN_MS;
+  /** When it was last live from its start on (ms). */
+  let txLiveAt = 0;
   /** @type {HTMLElement | null} */
   let lastFocusBeforeLinkConfirm = null;
   let linkConfirmOpen = false;
@@ -313,17 +328,22 @@ export function createSeatDrawerController(deps) {
   /** Says above the conversation that it is not live, and why (null: it is again). */
   /** @param {string | null} why */
   function sayTranscriptBroken(why) {
+    if (why !== null && txBroken === null) txBrokenAt = Date.now();
     txBroken = why;
     const box = document.getElementById("drawer-tx-broken");
     if (box === null) return;
-    const text = why === null ? "" : `Not live: ${why}`;
+    const text =
+      why === null || why === TX_BROKEN.noSession
+        ? (why ?? "")
+        : `Not live since ${hourMinute(txBrokenAt)}: ${why}`;
+    box.className = why === TX_BROKEN.noSession ? "tx-notice" : "tx-notice is-warn";
     if (box.textContent !== text) box.textContent = text;
     box.hidden = why === null;
   }
 
   /**
    * The stream of the conversation shown broke off: said, what is shown stays, and it is followed
-   * again: once the page is connected (resumeSeatTranscript), or after a while when it is.
+   * again: once the page is (connected), or after a while when it is.
    * @param {string} why
    */
   function transcriptBroke(why) {
@@ -333,6 +353,10 @@ export function createSeatDrawerController(deps) {
     if (txRetry !== null) clearTimeout(txRetry);
     txRetry = null;
     if (!page.connected) return;
+    // The wait is short again only once it held for a while: one that breaks off as soon as it is
+    // there would be read whole every second.
+    if (txLiveAt !== 0 && Date.now() - txLiveAt >= TX_RETRY_MAX_MS) txRetryMs = TX_RETRY_MIN_MS;
+    txLiveAt = 0;
     txRetry = setTimeout(() => {
       txRetry = null;
       resumeSeatTranscript();
@@ -340,11 +364,32 @@ export function createSeatDrawerController(deps) {
     txRetryMs = Math.min(txRetryMs * 2, TX_RETRY_MAX_MS);
   }
 
+  /** The seat's state and figures are as old as the lost connection: greyed, and said. */
+  function sayStale() {
+    const pane = document.getElementById("drawer-overview-pane");
+    const state = document.getElementById("drawer-seat-state");
+    if (pane === null || state === null) return;
+    const text = lostAt === null ? "" : `As of ${hourMinute(lostAt)}: not live`;
+    for (const node of [pane, state]) {
+      if (lostAt === null) node.removeAttribute("data-stale");
+      else node.setAttribute("data-stale", text);
+    }
+  }
+
   /** The page lost its connection: its streams are gone with it. */
-  function transcriptDisconnected() {
+  function disconnected() {
+    lostAt ??= Date.now();
+    sayStale();
     page.transcriptId = null;
     if (page.queueSeat === null || page.transcriptError !== null) return;
     transcriptBroke(TX_BROKEN.connection);
+  }
+
+  /** The page is connected again: the drawer's figures come anew, its conversation goes on. */
+  function connected() {
+    lostAt = null;
+    sayStale();
+    resumeSeatTranscript();
   }
 
   /** Follows the open drawer's conversation again, going on from what is shown. */
@@ -412,7 +457,7 @@ export function createSeatDrawerController(deps) {
         txAgain = null;
         page.transcriptEntries = resumeTranscript(page.transcriptEntries, again);
       }
-      txRetryMs = TX_RETRY_MIN_MS;
+      txLiveAt = Date.now();
       sayTranscriptBroken(null);
       renderSeatTranscript({ forceScrollBottom: again === null, replaySynced: true });
     } else if (ev["event"] === "lost" && page.transcriptId !== null) {
@@ -1317,8 +1362,8 @@ export function createSeatDrawerController(deps) {
     renderSeatTranscript,
     followSeatTranscript,
     stopSeatTranscript,
-    transcriptDisconnected,
-    resumeSeatTranscript,
+    connected,
+    disconnected,
     transcriptEnded,
     transcriptEvent,
     enterSeatAction,

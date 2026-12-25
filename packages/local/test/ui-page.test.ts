@@ -1881,7 +1881,10 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
 
     /** The drawer open on seat dev, its conversation followed and `shown` given. */
     function opened(t: TestContext, shown: ReturnType<typeof entry>[]) {
-      t.mock.timers.enable({ apis: ["setTimeout"] });
+      t.mock.timers.enable({
+        apis: ["setTimeout", "Date"],
+        now: new Date(2026, 0, 5, 15, 49).getTime(),
+      });
       const dom = installFakeDom([
         "seat-drawer",
         "drawer-backdrop",
@@ -1963,6 +1966,8 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         give,
         follows,
         entries: () => page["transcriptEntries"] as { text: string }[],
+        stale: (id: string) => dom.el(id).getAttribute("data-stale"),
+        warns: () => dom.el("drawer-tx-broken").className.includes("is-warn"),
         texts: () => (page["transcriptEntries"] as { text: string }[]).map((e) => e.text),
         said: () =>
           dom.el("drawer-tx-broken").hidden ? "" : dom.el("drawer-tx-broken").textContent,
@@ -1970,7 +1975,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     }
     const texts = (from: number, to: number) => span(from, to).map((e) => e.text);
 
-    // Fails if the drawer does not say so, drops what it shows, does not follow again once
+    // Fails if the drawer does not say so and since when, drops what it shows, does not follow again once
     // connected, or then has a turn twice or lacks one of those that came meanwhile.
     it("the page's connection lost: said, followed again, no turn twice or missing", (t) => {
       const d = opened(t, span(1, 5));
@@ -1978,16 +1983,22 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       const kept = d.entries()[2];
 
       d.page["connected"] = false;
-      d.drawer.transcriptDisconnected();
-      assert.match(d.said(), /^Not live: the connection to batolin was lost/);
+      d.drawer.disconnected();
+      assert.match(d.said(), /^Not live since 15:49: the connection to batolin was lost/);
       assert.deepEqual(d.texts(), texts(1, 5));
       t.mock.timers.tick(60_000);
       assert.equal(d.follows().length, 1, "not asked for while there is no connection");
+      d.drawer.disconnected();
+      assert.match(d.said(), /^Not live since 15:49:/, "since it broke, not since the last try");
+      for (const id of ["drawer-overview-pane", "drawer-seat-state"]) {
+        assert.equal(d.stale(id), "As of 15:49: not live", id);
+      }
 
       d.page["connected"] = true;
-      d.drawer.resumeSeatTranscript();
+      d.drawer.connected();
       assert.equal(d.follows().length, 2);
       assert.deepEqual(d.follows()[1]?.["params"], { seat: "dev", tail: 200 });
+      assert.equal(d.stale("drawer-overview-pane") ?? null, null);
       assert.equal(d.follows()[1]?.["line"], "team");
       d.give(span(1, 8));
       assert.deepEqual(d.texts(), texts(1, 5), "as it was until all of it is there");
@@ -2005,14 +2016,15 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     it("the stream ended while connected: tried again, with a growing wait", (t) => {
       const d = opened(t, span(1, 3));
       d.drawer.transcriptEnded({ reason: "adapter_offline" });
-      assert.match(d.said(), /^Not live: the conversation cannot be read right now/);
+      assert.match(d.said(), /^Not live since 15:49: the conversation cannot be read right now/);
       t.mock.timers.tick(999);
       assert.equal(d.follows().length, 1);
       t.mock.timers.tick(1);
       assert.equal(d.follows().length, 2);
 
       d.drawer.transcriptEnded({ error: { code: "no_instance", message: "no session" } });
-      assert.match(d.said(), /^Not live: this seat has no session right now/);
+      assert.match(d.said(), /^This seat has no session now\. This is its last one;/);
+      assert.equal(d.warns(), false, "not a fault");
       assert.deepEqual(d.texts(), texts(1, 3));
       t.mock.timers.tick(1_999);
       assert.equal(d.follows().length, 2);
@@ -2022,6 +2034,42 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       d.drawer.transcriptEvent({ event: "synced" });
       assert.deepEqual(d.texts(), texts(1, 4));
       assert.equal(d.said(), "");
+    });
+
+    // Fails if the page being connected again while it is already read anew opens a second stream,
+    // and with it every entry twice.
+    it("connected again while it is read anew: one stream", (t) => {
+      const d = opened(t, span(1, 3));
+      d.drawer.transcriptEnded({ reason: "adapter_offline" });
+      t.mock.timers.tick(1_000);
+      assert.equal(d.follows().length, 2);
+      d.give(span(1, 2));
+      d.drawer.connected();
+      assert.equal(d.follows().length, 2);
+      d.give(span(3, 4));
+      d.drawer.transcriptEvent({ event: "synced" });
+      assert.deepEqual(d.texts(), texts(1, 4));
+    });
+
+    // Fails if one that breaks off again and again is read whole every second, or if one that held
+    // is waited for as long as those.
+    it("the wait: short again only once it held for a while", (t) => {
+      const d = opened(t, span(1, 3));
+      const breaks = (wait: number) => {
+        const n = d.follows().length;
+        d.drawer.transcriptEvent({ event: "lost" });
+        t.mock.timers.tick(wait - 1);
+        assert.equal(d.follows().length, n, `not before ${wait} ms`);
+        t.mock.timers.tick(1);
+        assert.equal(d.follows().length, n + 1, `after ${wait} ms`);
+        d.give(span(1, 3));
+        d.drawer.transcriptEvent({ event: "synced" });
+      };
+      breaks(1_000);
+      breaks(2_000);
+      breaks(4_000);
+      t.mock.timers.tick(30_000);
+      breaks(1_000);
     });
 
     // Fails if events dropped on the way leave a hole in what is shown.
@@ -2042,7 +2090,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       d.drawer.transcriptEnded({ reason: "adapter_offline" });
       d.drawer.closeDrawer();
       t.mock.timers.tick(60_000);
-      d.drawer.resumeSeatTranscript();
+      d.drawer.connected();
       assert.equal(d.follows().length, 1);
       assert.equal(d.said(), "");
     });
@@ -2055,7 +2103,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       d.drawer.openSeatDrawer("dev", { tab: "transcript" });
       assert.equal(d.follows().length, 1);
       d.page["connected"] = true;
-      d.drawer.resumeSeatTranscript();
+      d.drawer.connected();
       assert.equal(d.follows().length, 2);
     });
 
