@@ -44,13 +44,17 @@ export function markOf(state: State, env: Env): string {
 export const signOf = (state: State, env: Env): string =>
   asciiOnly(env) ? MARKS[state].ascii : MARKS[state].sign;
 
-/** Colours the marks (signOf) that lines begin with, or have before their word in a table. */
-export function paint(env: Env): (text: string) => string {
+/**
+ * Colours the marks (signOf) a line has right after `before`, the pattern of what is there of ours:
+ * a sign in another's words, further on, is theirs and stays as it is.
+ */
+export function paint(env: Env, before: string): (text: string) => string {
   const states = Object.keys(MARKS) as State[];
+  const at = new RegExp(`^(${before})([✓✗!+x])(?= )`, "gm");
   return (text) =>
-    text.replace(/(^| {2})([✓✗!+x])(?= \p{L}| {1,2}\d)/gmu, (all, before: string, sign: string) => {
+    text.replace(at, (all, head: string, sign: string) => {
       const state = states.find((s) => signOf(s, env) === sign);
-      return state === undefined ? all : `${before}${markOf(state, env)}`;
+      return state === undefined ? all : `${head}${markOf(state, env)}`;
     });
 }
 

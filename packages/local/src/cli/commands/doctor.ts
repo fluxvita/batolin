@@ -1409,7 +1409,7 @@ export const doctor: Command = {
     ctx.emit(
       report.json,
       () => (marks ? marked(report.text(), ctx.env) : report.text()),
-      marks ? paint(ctx.env) : undefined,
+      marks ? paint(ctx.env, "(?: {2})?") : undefined,
     );
     return report.problems ? EXIT.problems : EXIT.ok;
   },

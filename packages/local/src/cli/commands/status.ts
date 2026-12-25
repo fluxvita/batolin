@@ -201,7 +201,8 @@ export const status: Command = {
           onLine(client, objects.length === 0 ? "no seats or sources" : table(HEADER, rows())),
           ...tail,
         ].join("\n"),
-      person ? paint(ctx.env) : undefined,
+      // The state's column: a seat's name and kind before it, others' words only after.
+      person ? paint(ctx.env, "\\S+ +(?:seat|source) +") : undefined,
     );
     return EXIT.ok;
   },
