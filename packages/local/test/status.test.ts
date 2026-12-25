@@ -135,6 +135,10 @@ describe("the state object (4.14)", () => {
         reply_blocked: null,
         batches_full: null,
         failed_deliveries: 0,
+        title: null,
+        about: null,
+        title_by: null,
+        about_by: null,
         launcher: null,
         open: null,
         // An operator's only (4.14): no host session here, so none is known.

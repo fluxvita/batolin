@@ -1664,6 +1664,8 @@ describe("a launch through the adapter (4.8, 4.14)", () => {
   });
 });
 
+const DEFAULT_CAPS: Capabilities = { push: [], take: [], confirms: false };
+
 describe("seat.rebind by session id (4.2, 4.14)", () => {
   /** dev started through the adapter (s1), and a session s2 listed beside it. */
   async function twoSessions(t: TestContext, config: Record<string, unknown> = {}) {
@@ -1840,6 +1842,144 @@ describe("seat.rebind by session id (4.2, 4.14)", () => {
     ok(await s.list(null));
     await until(() => s.store.events().some((e) => e.type === "exited" && e.seat === "dev"));
     assert.equal(s.store.launcher.seat("default", "dev").lastExit, null, "not the seat's exit");
+  });
+
+  // Fails if a seat that has another session than the one a person looked at is changed all the
+  // same (0057); also when it changed hands while the request was being looked at.
+  it("expect_instance: only while the seat is as it was looked at", async (t) => {
+    const s = await twoSessions(t);
+    const now = () => s.store.identities.seat("default", "dev")?.instance?.instance;
+    const to = (session_id: string, expect_instance: unknown) =>
+      s.op.request("seat.rebind", { seat: "dev", session_id, expect_instance });
+    assert.equal(code(await to("s2", "1.999")), "instance_changed");
+    assert.equal(code(await to("s2", null)), "instance_changed", "it has one");
+    assert.equal(code(await to("s2", 7)), "bad_request");
+    assert.equal(now(), s.old);
+    // It gets another one after the first look, while the processes are read.
+    const { identities } = s.store;
+    const seat = identities.seat.bind(identities);
+    let looks = 0;
+    identities.seat = (line, name) => {
+      const found = seat(line, name);
+      if (++looks === 1) {
+        queueMicrotask(() =>
+          identities.newInstance("default", "dev", "session", DEFAULT_CAPS, {
+            ...{ host: null, sessionId: null, hostPid: null, hostStart: null },
+          }),
+        );
+      }
+      return found;
+    };
+    assert.equal(code(await to("s2", s.old)), "instance_changed");
+    identities.seat = seat;
+    const taken = now();
+    assert.notEqual(taken, s.old);
+    ok(await to("s2", taken));
+    assert.equal(s.store.identities.seat("default", "dev")?.instance?.sessionId, "s2");
+  });
+
+  // Fails if one that manages other seats, or is its line's hub, is changed with the page's limits,
+  // or can no longer be without them; or if the way to do it is not said.
+  it("limited: not the hub of the line", async (t) => {
+    const s = await twoSessions(t);
+    writeFileSync(
+      join(s.sb.home, "lines/default/rules.json"),
+      JSON.stringify({ version: 1, star: { hub: "dev" } }),
+      { mode: 0o600 },
+    );
+    await until(async () => {
+      const r = ok(await s.op.request("rules.show", {})) as { rules?: { star?: object } | null };
+      return r.rules?.star !== undefined;
+    });
+    const ask = { seat: "dev", session_id: "s2", expect_instance: s.old };
+    const r = await s.op.request("seat.rebind", { ...ask, limited: true });
+    assert.equal(code(r), "not_allowed");
+    assert.match(JSON.stringify(r), /batolin seat rebind dev <session> --line default/);
+    ok(await s.op.request("seat.rebind", ask));
+  });
+
+  // Fails if a session that cannot be given a seat looks as if it could, or what tells them apart
+  // (name, directory, busy, whose seat) is missing.
+  it("session.list: the open ones, and why a seat cannot be given to one", async (t) => {
+    const s = await twoSessions(t);
+    const list = async () =>
+      (ok(await s.op.request("session.list", {})) as { sessions: Record<string, unknown>[] })
+        .sessions;
+    const why = (of: Record<string, unknown>[]) => of.map((x) => [x["session_id"], x["why_not"]]);
+    assert.deepEqual(why(await list()), [
+      ["s2", null],
+      ["s1", "is_seat"],
+    ]);
+    ok(
+      await s.a.conn.request("adapter.sessions", {
+        listed: LISTED,
+        sessions: [
+          { session_id: "s1", pid: 4242, name: "default:dev", status: "busy", state: null },
+          {
+            session_id: "s2",
+            pid: 4343,
+            name: "mine",
+            status: "idle",
+            state: "idle",
+            cwd: "/srv/a",
+          },
+        ],
+      }),
+    );
+    const [s2, s1] = await list();
+    assert.deepEqual(s2, {
+      host: "claude-code",
+      session_id: "s2",
+      session_name: "mine",
+      account_label: null,
+      cwd: "/srv/a",
+      busy: false,
+      seat: null,
+      why_not: null,
+    });
+    assert.deepEqual([s1?.["seat"], s1?.["busy"]], [{ line: "default", seat: "dev" }, true]);
+    ok(await s.op.request("seat.rebind", { seat: "dev", session_id: "s2" }));
+    assert.deepEqual(why(await list()).sort(), [
+      ["s1", "started_by_batolin"],
+      ["s2", "is_seat"],
+    ]);
+    const { credential } = s.store.identities.issueCredential("seat", "default", "orch");
+    const orch = await s.open({ credential });
+    assert.equal(code(await orch.request("session.list", {})), "not_allowed");
+  });
+
+  // Fails if a closed session is offered, or one open without a process of its own, or perhaps
+  // open, is not; or if one of a host that is not enabled is offered.
+  it("session.list: closed ones left out; a host not enabled", async (t) => {
+    const s = await serve(t);
+    // One login for the whole computer, and not taken in here.
+    const a = await s.adapter(
+      testDeclaration("antigravity", {
+        account_env: [],
+        accounts: "single",
+        instances: "per_batch",
+      }),
+    );
+    const of = { pid: null, state: null, host_env: {} };
+    ok(
+      await a.conn.request("adapter.sessions", {
+        listed: [{}],
+        sessions: [
+          { ...of, session_id: "closed", name: "a", status: null },
+          { ...of, session_id: "open", name: "b", status: "idle" },
+          { ...of, session_id: "perhaps", name: "c", status: null, may_be_open: true },
+        ],
+      }),
+    );
+    const op = await s.open();
+    const r = ok(await op.request("session.list", {})) as { sessions: Record<string, unknown>[] };
+    assert.deepEqual(
+      r.sessions.map((x) => [x["session_id"], x["why_not"]]),
+      [
+        ["open", "host_off"],
+        ["perhaps", "host_off"],
+      ],
+    );
   });
 
   // Fails if rebinding a seat to the session it has already, or back to a session it was

@@ -82,7 +82,7 @@ import {
 import { Callers } from "./callers.ts";
 import { Cleanup, DAY_MS, type Retention } from "./cleanup.ts";
 import { cloudLeaveHandlers } from "./cloud-leave.ts";
-import { proposalHandlers, proposalState } from "./cloud-proposals.ts";
+import { operatorOnly, proposalHandlers, proposalState } from "./cloud-proposals.ts";
 import { guardConfig, readOnlyModes } from "./config-guard.ts";
 import { ConfigStore, type DeclaredPart } from "./config-store.ts";
 import {
@@ -193,6 +193,8 @@ export class LocalProcess {
   readonly queries: Queries | null;
   private readonly personInbox: PersonInbox | null;
   private readonly seatDescribe: SeatDescribe | null;
+  /** session.list (4.14, 0057): the open sessions here, for giving a seat to one. */
+  private readonly openSessions: () => unknown;
   /** Batches, inbox.take and inbox.ack; null without a store. */
   readonly delivery: Delivery | null;
   /** What sessions are told of a line removed under them (4.13): `note(line)` as it goes. */
@@ -505,6 +507,7 @@ export class LocalProcess {
           }),
       upstream: () => this.cloud?.upstream() ?? upstreamIn(this.paths.home),
       hostOff: hostOffWith(() => extra.config?.view().config ?? null, this.declarations),
+      starHub: (line) => extra.rules?.rules(line).rules?.star?.hub ?? null,
       hintless: hintlessWith(this.declarations),
       ...(wildcards === null
         ? {}
@@ -760,6 +763,14 @@ export class LocalProcess {
               : { turnClock: () => this.states?.clock() ?? Date.now() }),
           });
     const { queries } = this;
+    const configNow = () => extra.config?.view().config ?? null;
+    this.openSessions = () =>
+      this.adapters?.openSessions({
+        label: (host, env) =>
+          accountRefOf(configNow(), this.accountRefs, host, env, (h) => this.declarations.get(h))
+            ?.label ?? null,
+        hostOff: hostOffWith(configNow, this.declarations),
+      }) ?? { sessions: [], more: 0 };
     this.seatDescribe =
       store === null
         ? null
@@ -1603,6 +1614,13 @@ export class LocalProcess {
           ...(this.states?.handlers() ?? []),
           ...(this.status?.handlers() ?? []),
           ...(this.adapters?.handlers() ?? []),
+          [
+            "session.list",
+            (ctx) => {
+              operatorOnly(ctx.caller, "session.list");
+              return this.openSessions();
+            },
+          ],
           ...(this.transcripts?.handlers() ?? []),
           ...(extra.requests ?? []),
         ]),
