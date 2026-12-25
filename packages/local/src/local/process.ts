@@ -747,6 +747,7 @@ export class LocalProcess {
         ? null
         : new Queries({
             store,
+            markers: messages.markers,
             rules: extra.rules ?? DEFAULT_RULES_SOURCE,
             sync: (line) => messages.sync(line),
             sessionOf: (conn) => this.callers.sessionIdOf(conn),

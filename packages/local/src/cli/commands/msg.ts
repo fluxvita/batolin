@@ -5,6 +5,7 @@
 import { seenText } from "../../seen.ts";
 import { type Command, UsageError } from "../command.ts";
 import { noteRead } from "../for-you.ts";
+import { withCommand } from "../marker-for-id.ts";
 
 export const msgGet: Command = {
   name: "msg get",
@@ -14,11 +15,15 @@ export const msgGet: Command = {
     const [id, ...rest] = positionals;
     if (id === undefined || rest.length > 0) throw new UsageError("give one message id");
     const client = await ctx.connect();
-    const result = (await client.request(
-      "msg.get",
-      { message_id: id, as: ctx.json ? "object" : "text" },
-      { signal: ctx.signal },
-    )) as { text?: string };
+    const result = (await client
+      .request(
+        "msg.get",
+        { message_id: id, as: ctx.json ? "object" : "text" },
+        { signal: ctx.signal },
+      )
+      .catch((err) => {
+        throw withCommand(err, "msg get");
+      })) as { text?: string };
     // The text is printed exactly as given: it already ends with LF (4.6). Only on a terminal is
     // what it would act on shown as "?": a session that reads it, or a pipe, gets the message.
     const text = result.text ?? "";
