@@ -7065,6 +7065,58 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           ),
           `expected star hub notice in ${rmText}`,
         );
+
+        // Per-line confirmation JSON block aligns { and } at indent-0 and indents nested prompt deeper
+        let checkPhase = false;
+        const alignCtrl = createSeatFormController({
+          page: { line: "default", lineOrder: ["default"] },
+          ask: (async (op: string) => {
+            if (op === "seat.choices") return { ok: true, result: choices };
+            if (op === "seat.add") {
+              checkPhase = true;
+              return {
+                ok: true,
+                result: {
+                  declaration: {
+                    line: "default",
+                    name: "writer",
+                    start: {
+                      argv: ["claude"],
+                      prompt:
+                        "You are the writer seat. Run batolin guide, then handle every incoming brief carefully.",
+                    },
+                  },
+                  sha256: "sha-align",
+                },
+              };
+            }
+            return { ok: true, result: {} };
+          }) as never,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          onLinesChanged: () => {},
+          onSeatRemoved: () => {},
+        });
+        await alignCtrl.openNewSeatSheet({ line: "default" });
+        dom.findAll(sheet, (n) => n.id === "seat-form")[0]?.dispatch("submit");
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(checkPhase, true);
+        const jsonLines = dom.findAll(sheet, (n) => n.className.includes("seat-confirm-line"));
+        assert.ok(jsonLines.length >= 6, "JSON declaration renders one element per line");
+        assert.equal(jsonLines[0]?.textContent, "{");
+        assert.ok(jsonLines[0]?.className.includes("seat-confirm-indent-0"));
+        assert.equal(jsonLines[jsonLines.length - 1]?.textContent, "}");
+        assert.ok(
+          jsonLines[jsonLines.length - 1]?.className.includes("seat-confirm-indent-0"),
+          "opening { and closing } share the exact indent-0 class",
+        );
+        const promptLine = jsonLines.find((n) => n.textContent.startsWith('"prompt":'));
+        assert.ok(
+          promptLine?.className.includes("seat-confirm-indent-4"),
+          "nested prompt line uses indent-4 so wrapped continuation indents at 6ch (> 4ch key start)",
+        );
       } finally {
         dom.restore();
       }

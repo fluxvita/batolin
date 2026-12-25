@@ -739,9 +739,17 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor(
         '(document.getElementById("now-receipt")?.textContent ?? "").includes("Added my-fleet:e2e-qa. It starts when a message arrives.")',
       );
-      // Newly created seat drawer opens automatically so the user can send its first message
+      // Newly created seat drawer opens automatically in stopped state with matching account & no fake context
       await cdp.waitFor(
         '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("e2e-qa")',
+      );
+      const drawerText = await cdp.eval<string>(
+        'document.getElementById("seat-drawer")?.textContent ?? ""',
+      );
+      assert.equal(
+        drawerText.includes("36%"),
+        false,
+        "newly added seat must not show fake context",
       );
       await cdp.click("#drawer-remove-seat-btn");
       await cdp.waitFor('document.getElementById("sf-confirm-remove-btn") !== null');
@@ -749,7 +757,11 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         'document.getElementById("seat-form-sheet")?.textContent ?? ""',
       );
       assert.ok(confirmRmText.includes('"my-fleet:e2e-qa"'), "removal quotes declared seat");
-      assert.ok(confirmRmText.includes('"Demo session e2e-qa"'), "removal quotes session name");
+      assert.equal(
+        confirmRmText.includes("undelivered message"),
+        false,
+        "empty queue must not claim dropped messages",
+      );
       await cdp.click("#sf-confirm-remove-btn");
       await cdp.waitFor(
         'document.getElementById("seat-form-sheet").hidden && document.getElementById("seat-drawer").hidden',

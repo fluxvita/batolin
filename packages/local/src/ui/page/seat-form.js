@@ -284,6 +284,26 @@ function quotedNameLine(rawName, extraCls = "") {
   return p;
 }
 
+/**
+ * Renders a JSON declaration as one element per line so `{` and `}` align strictly on the left
+ * and any wrapped long line (such as `"prompt"`) indents deeper than its own key.
+ * @param {unknown} declaration
+ */
+function renderDeclarationBlock(declaration) {
+  const box = h("div", "confirm-json mono");
+  const lines = JSON.stringify(declaration, null, 2).split("\n");
+  for (const rawLine of lines) {
+    const lead = Math.min(8, /^ */.exec(rawLine)?.[0].length ?? 0);
+    const bucket = lead - (lead % 2);
+    box.append(
+      t("div", rawLine.slice(lead), {
+        className: `seat-confirm-line seat-confirm-indent-${bucket}`,
+      }),
+    );
+  }
+  return box;
+}
+
 /** @returns {SeatFormDraft} */
 function emptyDraft(line = "default") {
   return {
@@ -941,10 +961,7 @@ export function createSeatFormController(deps) {
     }
     body.append(
       t("p", "Exact entry to write to config.json:", { className: "sf-label" }),
-      t("pre", JSON.stringify(declaration, null, 2), {
-        className: "confirm-json mono",
-        multiline: true,
-      }),
+      renderDeclarationBlock(declaration),
     );
 
     const foot = h("div", "prop-foot");

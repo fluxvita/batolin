@@ -7161,8 +7161,7 @@ button.prio-tag:hover {
   gap: 6px 10px;
   margin: 6px 0;
 }
-.sf-term-cmd,
-.confirm-json {
+.sf-term-cmd {
   margin: 6px 0;
   padding: 8px 10px 8px 20px;
   text-indent: -8px;
@@ -7173,6 +7172,36 @@ button.prio-tag:hover {
   white-space: pre-wrap;
   word-break: break-word;
   overflow-x: auto;
+}
+.confirm-json {
+  margin: 6px 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg-well);
+  font-size: 11.5px;
+  line-height: 1.45;
+  overflow-x: auto;
+}
+.seat-confirm-line {
+  margin: 0;
+  text-indent: -2ch;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.seat-confirm-indent-0 {
+  padding-left: 2ch;
+}
+.seat-confirm-indent-2 {
+  padding-left: 4ch;
+}
+.seat-confirm-indent-4 {
+  padding-left: 6ch;
+}
+.seat-confirm-indent-6 {
+  padding-left: 8ch;
+}
+.seat-confirm-indent-8 {
+  padding-left: 10ch;
 }
 .confirm-lines {
   display: flex;

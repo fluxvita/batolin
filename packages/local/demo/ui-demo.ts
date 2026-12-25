@@ -1539,7 +1539,7 @@ function localStatusSnapshot(): Obj {
       {
         account_ref: "acct_claude_work",
         host: "claude-code",
-        account_label: "~/.claude-work",
+        account_label: "work",
         config_dir: "~/.claude-work",
         quota: {
           state: "known",
@@ -1870,9 +1870,15 @@ const backend: UiBackend = {
               host: "claude-code",
               accounts: [
                 {
-                  config_dir: "/home/alice/.claude-work",
+                  config_dir: "~/.claude-work",
                   label: "work",
                   allows_batolin: false,
+                  profiles: null,
+                },
+                {
+                  config_dir: "~/.claude",
+                  label: "~/.claude",
+                  allows_batolin: true,
                   profiles: null,
                 },
               ],
@@ -1885,7 +1891,7 @@ const backend: UiBackend = {
               host: "dsh",
               accounts: [
                 {
-                  config_dir: "/home/alice/.dsh",
+                  config_dir: "~/.dsh",
                   label: "dsh-main",
                   allows_batolin: null,
                   profiles: ["batolin", "web"],
@@ -1941,11 +1947,16 @@ const backend: UiBackend = {
             : host === "antigravity"
               ? ["agy"]
               : ["claude"];
+        const acctDir =
+          typeof params["account"] === "string" && params["account"].trim() !== ""
+            ? params["account"].trim()
+            : null;
         const declaration = {
           line,
           name,
           kind: host,
           run,
+          ...(acctDir !== null ? { account: acctDir } : {}),
           start: {
             argv,
             cwd,
@@ -1964,12 +1975,29 @@ const backend: UiBackend = {
         if (params["sha256"] !== hash) {
           throw reqErr("file_changed", "config.json changed since check");
         }
+        const acctLabel =
+          acctDir === "~/.claude-work" ? "work" : acctDir === "~/.dsh" ? "dsh-main" : acctDir;
+        const acctRef =
+          acctDir === "~/.claude-work"
+            ? "acct_claude_work"
+            : acctDir === "~/.claude"
+              ? "acct_claude_default"
+              : null;
         target.objects.set(
           name,
           seat(name, {
             host,
             state: "stopped",
+            account: acctDir,
+            account_label: acctLabel,
+            account_ref: acctRef,
+            session_name: null,
+            session_id: null,
             instance: null,
+            undelivered: 0,
+            unconfirmed: 0,
+            launcher: { code: run === "manual" ? "paused" : "waiting_for_message" },
+            signals: {},
             device_name: LOCAL,
           }),
         );
@@ -1979,14 +2007,25 @@ const backend: UiBackend = {
         const line = String(params["line"] ?? l.name);
         const name = String(params["name"] ?? "");
         const target = lineOf(line);
-        if (!target.objects.has(name)) {
+        const existing = target.objects.get(name);
+        if (existing === undefined) {
           throw reqErr("not_found", `${line}:${name} is not declared in config.json`);
         }
+        const isStopped = existing["state"] === "stopped" || existing["instance"] === null;
+        const qLen =
+          target.queues.get(name)?.length ??
+          (typeof existing["undelivered"] === "number" ? existing["undelivered"] : 0);
+        const sessName =
+          !isStopped &&
+          typeof existing["session_name"] === "string" &&
+          existing["session_name"] !== ""
+            ? existing["session_name"]
+            : null;
         const now = {
-          running: target.objects.get(name)?.["state"] === "stopped" ? null : "working",
-          queued: 1,
+          running: isStopped ? null : String(existing["state"] ?? "working"),
+          queued: qLen,
           stays: false,
-          session: { name: `Demo session ${name}`, comes_back: false },
+          session: isStopped ? null : { name: sessName, comes_back: false },
           drops_at: null,
         };
         const hash = sha256Hex(`rm:${line}:${name}`);
