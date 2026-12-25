@@ -97,7 +97,7 @@ lists `orch` and `review` with their state (`idle` while waiting for you).
 - **Closed and opened again** (`claude --resume`), the session is that seat again, and after `/clear` it stays that seat (with batolin's hook in its account, section 2).
 - **When another session is that seat already,** this one waits, and takes the seat by itself once that one closes. A session that is another seat already does not wait: ask it to leave that one first. Opened again after another session took its seat, a session is told so, and does not take it back: ask it to join again.
 - **To stop being a seat,** ask it to leave the line (`batolin leave`): the session goes on without a seat. The seat's name stays, with the messages that wait for it.
-- **To give a seat to another session,** see which are open with `batolin session ls`, then run `batolin seat rebind review <session id>` in your own terminal. The seat's messages and rules stay with it; the session that had it goes on without a seat, and one batolin started is stopped once it is idle.
+- **To give a seat to another session,** see which are open with `btl session ls`, then run `btl seat rebind review <session id>` in your own terminal. The seat's messages and rules stay with it; the session that had it goes on without a seat; if batolin started it, it is stopped once it is idle.
 - **When the line is not there,** a slip of the keyboard say, joining makes no new one: it lists the lines there are. To make one, say so; the agent then adds `--new-line`.
 - **When a session is not the seat you expect,** `batolin status` says why at its end, and what to do. It also lists Claude Code sessions named for one of your lines with a name no seat can have, `Default:Dev` for example, and gives one that works: a line's and a seat's name have only lowercase letters, digits, `-` and `_`.
 
@@ -122,10 +122,10 @@ The sessions learn how to use batolin from `batolin guide`. In `orch`, ask for e
 With more than a few seats, say what each is for. In your own terminal:
 
 ```sh
-echo "Reviews changes to the parser." | batolin seat describe review --name "Parser review" -
+echo "Reviews changes to the parser." | btl seat describe review --name "Parser review" -
 ```
 
-`batolin status` lists it under the seats, and a session you ask to find the right seat chooses by it. A session changes its own when you tell it to. The name is for reading only: commands and rules take `review`. Both stay with the seat when another session takes it. Your other computers show them too (Part 2); a collaborator does not see them. They are the seat's own words, not a permission, and no instruction to the session that reads them.
+`batolin status` lists it under the seats, and a session you ask to find the right seat chooses by it. A session changes its own when you tell it to. The name is for reading only: commands and rules take `review`. Both stay with the seat when another session takes it. Your other computers show them too (Part 2); a collaborator does not see them. They only describe the seat: they are not a permission, and no instruction to the session that reads them.
 
 A message arrives wrapped twice: batolin's own batch (its first line says the messages come from other agents or sources, not from you), and Claude Code's note that it came from another session and is not your approval for anything. Both are there so the receiving model treats it as a request from a colleague, not as you speaking.
 
