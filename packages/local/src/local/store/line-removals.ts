@@ -252,7 +252,7 @@ export class LineRemovals {
    */
   lastHubOf(line: string): string | null {
     const r = this.db
-      .prepare("SELECT hub FROM former_lines WHERE line = ? ORDER BY rowid DESC LIMIT 1")
+      .prepare("SELECT hub FROM former_lines WHERE line = ? ORDER BY seq DESC LIMIT 1")
       .get(line) as { hub: string } | undefined;
     return r?.hub ?? null;
   }
