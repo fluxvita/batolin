@@ -22,12 +22,19 @@ import { deviceJwk, deviceName, GrantError, type Registration } from "../device/
 import { JwsError, type PublicJwk, publicKey, thumbprint } from "../jws.ts";
 import { LAN_NAME } from "./account-name.ts";
 import { addLanUser, lanAdmin, lanUser } from "./account-rows.ts";
-import { addConfirmKey, ConfirmKeyRefused, currentConfirmKey } from "./confirm-keys.ts";
+import {
+  addConfirmKey,
+  ConfirmKeyRefused,
+  currentConfirmKey,
+  replaceConfirmKey,
+} from "./confirm-keys.ts";
 import { newSecretCode, secretHash } from "./secret-code.ts";
 
 /**
  * The LAN chain's step for pairing codes: kept by their hash, a used or replaced one too, so that
- * who comes with it later is told which it is.
+ * who comes with it later is told which it is. `fingerprint`: of the certificate the code carries;
+ * of another one, the hub's having been changed since, it is good for nothing. `used_by`: the
+ * device that took it.
  */
 export const LAN_PAIR_CODES = `
   CREATE TABLE lan_pair_codes (
@@ -35,7 +42,9 @@ export const LAN_PAIR_CODES = `
     user_id  TEXT NOT NULL REFERENCES users (id),
     created  INTEGER NOT NULL,
     expires  INTEGER NOT NULL,
+    fingerprint TEXT NOT NULL,
     used     INTEGER,
+    used_by  TEXT,
     replaced INTEGER
   ) STRICT;
   CREATE INDEX lan_pair_codes_by_user ON lan_pair_codes (user_id);
@@ -46,19 +55,46 @@ export const PAIR_CODE_MS = 24 * 3600_000;
 /** Codes handed over a minute per source address (as joins; a guardrail). */
 export const PAIRS_PER_MINUTE = 10;
 
-/** user.add's parameters, as submitted and as the content holds them. */
+/** Where a device that never connected has rows besides its own: nothing else is made for it. */
+const DEVICE_ROWS = ["access_tokens", "confirm_keys", "device_notice_cursors"] as const;
+
+/** user.add's parameters as the content holds them. */
 export interface UserAddParams {
   name: string;
+  /**
+   * The hub's to add: devices that came in by a code given before and never connected, whose
+   * records go. Absent when there are none.
+   */
+  never_connected?: { device: string; device_name: string }[];
 }
 
-/** Whether account `user` ever had a device: one that did is not paired again by a code. */
+/** Whether a device of account `user` ever connected: then it is not paired again by a code. */
 function hadDevice(db: DatabaseSync, user: string): boolean {
-  return db.prepare("SELECT 1 FROM devices WHERE user = ? LIMIT 1").get(user) !== undefined;
+  return (
+    db
+      .prepare("SELECT 1 FROM devices WHERE user = ? AND last_seen IS NOT NULL LIMIT 1")
+      .get(user) !== undefined
+  );
+}
+
+/** The devices of account `user` that never connected, by their ids. */
+function neverConnected(db: DatabaseSync, user: string | null) {
+  return user === null
+    ? []
+    : (db
+        .prepare(
+          "SELECT id AS device, name AS device_name FROM devices WHERE user = ? AND last_seen IS NULL ORDER BY id",
+        )
+        .all(user)
+        .map((r) => ({ ...r })) as { device: string; device_name: string }[]);
 }
 
 /** The account as it may be given a code now: none yet, or one no device ever came into. */
 function mayPair(db: DatabaseSync, name: string): string | null {
   const user = lanUser(db, name);
+  if (user !== null && user === lanAdmin(db)) {
+    throw new ControlError("not_allowed", `lan:${name} is this hub's administrator`);
+  }
   if (user !== null && hadDevice(db, user)) {
     throw new ControlError(
       "not_allowed",
@@ -86,8 +122,8 @@ export function checkUserAdd(
       'params.name is 1 to 32 of a-z, 0-9, ".", "_", "-", a letter or digit first',
     );
   }
-  mayPair(db, name);
-  return { name };
+  const never = neverConnected(db, mayPair(db, name));
+  return never.length === 0 ? { name } : { name, never_connected: never };
 }
 
 /**
@@ -101,13 +137,30 @@ export function addUser(
   now: number,
 ): { pair_code: string } {
   const user = mayPair(db, params.name) ?? addLanUser(db, params.name, new Date(now));
+  const never = neverConnected(db, user);
+  // Those the administrator was shown, and no others: one that came in since is looked at first.
+  const ids = (list: { device: string }[]) => list.map((d) => d.device).join();
+  if (ids(never) !== ids(params.never_connected ?? [])) {
+    throw new ControlError(
+      "not_allowed",
+      `another device came into lan:${params.name} since this was asked for: ask again`,
+    );
+  }
+  // Their records go, their tokens with them; not revoked, for a revoked key never comes in again
+  // and it may be the person's own computer, whose answer was lost.
+  for (const { device } of never) {
+    for (const table of DEVICE_ROWS) {
+      db.prepare(`DELETE FROM ${table} WHERE device = ?`).run(device);
+    }
+    db.prepare("DELETE FROM devices WHERE id = ?").run(device);
+  }
   db.prepare(
     "UPDATE lan_pair_codes SET replaced = ? WHERE user_id = ? AND used IS NULL AND replaced IS NULL",
   ).run(now, user);
   const { secret, code } = newSecretCode(fingerprint);
   db.prepare(
-    "INSERT INTO lan_pair_codes (key_hash, user_id, created, expires) VALUES (?, ?, ?, ?)",
-  ).run(secretHash(secret), user, now, now + PAIR_CODE_MS);
+    "INSERT INTO lan_pair_codes (key_hash, user_id, created, expires, fingerprint) VALUES (?, ?, ?, ?, ?)",
+  ).run(secretHash(secret), user, now, now + PAIR_CODE_MS, fingerprint);
   return { pair_code: code };
 }
 
@@ -121,17 +174,18 @@ export interface ListedUser {
   pairing_until: number | null;
 }
 
-export function listUsers(db: DatabaseSync, now: number): ListedUser[] {
+export function listUsers(db: DatabaseSync, fingerprint: string, now: number): ListedUser[] {
   const admin = lanAdmin(db);
   const rows = db
     .prepare(
       `SELECT a.user_id, a.name, a.created,
          (SELECT count(*) FROM devices d WHERE d.user = a.user_id AND d.revoked_at IS NULL) AS devices,
          (SELECT max(expires) FROM lan_pair_codes p
-           WHERE p.user_id = a.user_id AND p.used IS NULL AND p.replaced IS NULL AND p.expires > ?) AS until
+           WHERE p.user_id = a.user_id AND p.used IS NULL AND p.replaced IS NULL
+             AND p.expires > ? AND p.fingerprint = ?) AS until
        FROM lan_accounts a ORDER BY a.name`,
     )
-    .all(now) as {
+    .all(now, fingerprint) as {
     user_id: string;
     name: string;
     created: string;
@@ -200,7 +254,10 @@ export async function pairCodeGrant(
     if (!rememberProof(db, device.proof, now)) {
       throw new GrantError(400, "invalid_dpop_proof", "the proof was used already");
     }
-    const refusal = keyRefusal(db, device.jkt, now);
+    const secret = form.get("pair_key") ?? "";
+    // The answer to it lost on the way, the same device comes again with the same code.
+    const again = takenBefore(db, { secret, fingerprint: o.fingerprint }, device.jkt, now);
+    const refusal = again === null ? keyRefusal(db, device.jkt, now) : null;
     if (refusal !== null) {
       throw new GrantError(400, "access_denied", "this device's key cannot be registered", refusal);
     }
@@ -210,17 +267,25 @@ export async function pairCodeGrant(
       throw new GrantError(400, "invalid_request", "the confirm key is the device key: two keys");
     }
     const given = registration.give(device.jkt, (tx, ops) => {
-      const user = takeCode(tx, form.get("pair_key") ?? "", device.jkt, now);
-      registerDeviceIn(tx, ops, { device: device.jkt, user, name, by: "pair_code", now });
-      if (currentConfirmKey(tx, device.jkt)?.thumbprint !== confirmKey) {
-        try {
-          addConfirmKey(tx, { device: device.jkt, jwk: confirm, now: new Date(now) });
-        } catch (err) {
-          if (err instanceof ConfirmKeyRefused) {
-            throw new GrantError(400, "invalid_request", err.message);
+      const change = { device: device.jkt, jwk: confirm, now: new Date(now) };
+      try {
+        if (again !== null) {
+          // As it was recorded, but for what its person may have made anew: nobody is told twice.
+          tx.prepare("UPDATE devices SET name = ? WHERE id = ?").run(name, device.jkt);
+          if (currentConfirmKey(tx, device.jkt)?.thumbprint !== confirmKey) {
+            replaceConfirmKey(tx, change);
           }
-          throw err;
+          return;
         }
+      } catch (err) {
+        throw refusedKey(err);
+      }
+      const user = takeCode(tx, { secret, fingerprint: o.fingerprint }, device.jkt, now);
+      registerDeviceIn(tx, ops, { device: device.jkt, user, name, by: "pair_code", now });
+      try {
+        if (currentConfirmKey(tx, device.jkt)?.thumbprint !== confirmKey) addConfirmKey(tx, change);
+      } catch (err) {
+        throw refusedKey(err);
       }
       const admin = lanAdmin(tx);
       const account = tx.prepare("SELECT name FROM lan_accounts WHERE user_id = ?").get(user) as {
@@ -239,25 +304,61 @@ export async function pairCodeGrant(
   }
 }
 
+/** A confirm key the hub does not take, as the grant's refusal. */
+const refusedKey = (err: unknown) =>
+  err instanceof ConfirmKeyRefused ? new GrantError(400, "invalid_request", err.message) : err;
+
+interface CodeRow {
+  user_id: string;
+  expires: number;
+  used: number | null;
+  used_by: string | null;
+  replaced: number | null;
+  fingerprint: string;
+}
+
+/** A code as it is taken: its secret, and the fingerprint of the certificate the hub has now. */
+interface TakenCode {
+  secret: string;
+  fingerprint: string;
+}
+
+/** By the hash of a 128-bit secret: how long the lookup takes tells nothing of it. */
+function codeRow(db: DatabaseSync, secret: string): CodeRow | undefined {
+  return db
+    .prepare(
+      "SELECT user_id, expires, used, used_by, replaced, fingerprint FROM lan_pair_codes WHERE key_hash = ?",
+    )
+    .get(secretHash(secret)) as CodeRow | undefined;
+}
+
 /**
- * The code taken once, in the transaction: its account. The device that took it and never got its
- * token (the answer lost) may take it again. Looked up by the hash of a 128-bit secret: a timing
- * tells nothing of it.
+ * The account of `device`, when it took this very code, still in its time, and has never connected
+ * since: the answer with its token was lost. Else null.
  */
-function takeCode(db: DatabaseSync, secret: string, device: string, now: number): string {
-  const hash = secretHash(secret);
-  const row = db
-    .prepare("SELECT user_id, expires, used, replaced FROM lan_pair_codes WHERE key_hash = ?")
-    .get(hash) as
-    | { user_id: string; expires: number; used: number | null; replaced: number | null }
-    | undefined;
-  if (row === undefined)
+function takenBefore(
+  db: DatabaseSync,
+  code: TakenCode,
+  device: string,
+  now: number,
+): string | null {
+  const row = codeRow(db, code.secret);
+  if (row === undefined || row.used_by !== device || now >= row.expires) return null;
+  const waiting = db
+    .prepare(
+      "SELECT 1 FROM devices WHERE id = ? AND user = ? AND last_seen IS NULL AND revoked_at IS NULL",
+    )
+    .get(device, row.user_id);
+  return waiting === undefined ? null : row.user_id;
+}
+
+/** The code taken, once, in the transaction: its account. */
+function takeCode(db: DatabaseSync, code: TakenCode, device: string, now: number): string {
+  const row = codeRow(db, code.secret);
+  if (row === undefined) {
     throw new GrantError(400, "invalid_grant", "not a pairing code of this hub");
+  }
   if (row.used !== null) {
-    const mine = db
-      .prepare("SELECT 1 FROM devices WHERE id = ? AND user = ? AND last_renewed IS NULL")
-      .get(device, row.user_id);
-    if (mine !== undefined) return row.user_id;
     throw new GrantError(
       400,
       "invalid_grant",
@@ -265,16 +366,20 @@ function takeCode(db: DatabaseSync, secret: string, device: string, now: number)
       "pair_code_used",
     );
   }
-  if (row.replaced !== null || now >= row.expires) {
+  // One of an earlier certificate (the hub's changed since) is as one replaced.
+  const replaced = row.replaced !== null || row.fingerprint !== code.fingerprint;
+  if (replaced || now >= row.expires) {
     throw new GrantError(
       400,
       "invalid_grant",
-      row.replaced !== null
-        ? "a newer pairing code replaced this one"
-        : "this pairing code expired",
+      replaced ? "a newer pairing code replaced this one" : "this pairing code expired",
       "pair_code_expired",
     );
   }
-  db.prepare("UPDATE lan_pair_codes SET used = ? WHERE key_hash = ?").run(now, hash);
+  db.prepare("UPDATE lan_pair_codes SET used = ?, used_by = ? WHERE key_hash = ?").run(
+    now,
+    device,
+    secretHash(code.secret),
+  );
   return row.user_id;
 }

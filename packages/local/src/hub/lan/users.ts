@@ -12,10 +12,13 @@ export const USER_LIST = "user.list";
 export class Users implements LanOps {
   readonly ops: ReadonlySet<string> = new Set([USER_LIST]);
   private readonly db: DatabaseSync;
+  /** The hub certificate's, now: a code that carries another is not one waiting. */
+  private readonly fingerprint: string;
   private readonly now: () => number;
 
-  constructor(db: DatabaseSync, now: () => number = Date.now) {
+  constructor(db: DatabaseSync, fingerprint: string, now: () => number = Date.now) {
     this.db = db;
+    this.fingerprint = fingerprint;
     this.now = now;
   }
 
@@ -26,6 +29,6 @@ export class Users implements LanOps {
     if (lanAdmin(this.db) !== c.user) {
       throw new ProtocolError("not_allowed", "only the administrator lists the accounts");
     }
-    return listUsers(this.db, this.now());
+    return listUsers(this.db, this.fingerprint, this.now());
   }
 }

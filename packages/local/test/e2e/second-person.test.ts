@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import { freePort } from "../hub/ports.ts";
 import { devices, PASS } from "./devices.ts";
 import { NOT_AMONG_FEW } from "./few.ts";
-import { connected, hubUp, localsUp, PASSPHRASE } from "./steps.ts";
+import { CONFIRMED, connected, hubUp, localsUp, PASSPHRASE } from "./steps.ts";
 
 // A second person on a LAN hub (5.11, decision 0053), each part a process of its own (devices.ts):
 // the administrator adds an account and gives its pairing code, the person's computer joins with it.
@@ -74,4 +74,50 @@ describe("a second person on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     assert.match(wrong.stderr, /not the one this pairing code was made on: nothing was sent/);
     all.done();
   });
+
+  // Fails if a computer whose answer was lost on the way (the hub has recorded it, it does not know)
+  // cannot come in: with the same code, or with a new one; or then cannot confirm what is its
+  // person's to confirm, the hub having another confirm key of it.
+  for (const by of ["the same code", "a new code"] as const) {
+    it(`the answer lost on the way: in with ${by}`, { timeout: 240_000 }, async (t) => {
+      const all = devices(t);
+      const box = all.device("box");
+      const laptop = all.device("laptop");
+      const port = await freePort("127.0.0.1");
+      await localsUp(all, [box, laptop]);
+      await hubUp(all, box, port);
+      const add = async () => {
+        const r = await box.ok(["hub", "user", "add", "alice"], {
+          answers: [{ when: PASSPHRASE, type: PASS }],
+        });
+        return { said: r.stderr, code: /\n {2}([0-9A-Z-]{92})\n/.exec(r.stdout)?.[1] ?? "" };
+      };
+      const { code } = await add();
+      laptop.also(new URL("./loses-answer.ts", import.meta.url).href);
+      const join = (c: string) =>
+        laptop.cli(
+          ["device", "join", "--lan", `127.0.0.1:${port}`, "--pair", "-", "--name", "laptop"],
+          {
+            answers: [{ when: /not shown\): $/, type: c }, ...NEW_PASS],
+          },
+        );
+      const lost = await join(code);
+      assert.notEqual(lost.code, 0);
+      assert.match(lost.stderr, /run the same command again/);
+      const users = await box.json<{ name: string; devices: number }[]>(["hub", "user", "ls"]);
+      assert.equal(users.find((u) => u.name === "alice")?.devices, 1, "recorded all the same");
+      let good = code;
+      if (by === "a new code") {
+        const again = await add();
+        assert.match(again.said, /"laptop" \(check code .*never connected/);
+        good = again.code;
+      }
+      const joined = await join(good);
+      assert.equal(joined.code, 0, joined.stderr);
+      await connected(all, laptop);
+      await laptop.ok(["line", "init", "hers"]);
+      await laptop.ok(["line", "share", "hers"], { answers: CONFIRMED });
+      all.done();
+    });
+  }
 });

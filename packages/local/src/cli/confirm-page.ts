@@ -135,6 +135,7 @@ export function confirmPage(content: Record<string, unknown>): string[] {
         `  add the account lan:${text(params["name"])} to this LAN hub, with a pairing code for its first device`,
         "  the code is shown here once: hand it to the person yourself, by a way you trust",
         "  whoever uses it first within 24 hours is that account; a code given for it before is void",
+        ...neverConnectedLines(params["never_connected"]),
       );
       break;
     case "device.revoke":
@@ -374,4 +375,13 @@ const block = (t: unknown) =>
 
 function fullTexts(params: Record<string, unknown>): string[] {
   return ["  new rules:", ...block(params["rules"]), "  rules now:", ...block(params["previous"])];
+}
+
+/** user.add's devices that came in by an earlier code and never connected: their records go. */
+function neverConnectedLines(devices: unknown): string[] {
+  if (!Array.isArray(devices)) return [];
+  return devices.map((d: { device?: unknown; device_name?: unknown }) => {
+    const code = checkCode(String(d.device));
+    return `  "${text(d.device_name)}" (check code ${text(code)}) came in by a code given before and never connected: it is let go, and may come in with the new one`;
+  });
 }

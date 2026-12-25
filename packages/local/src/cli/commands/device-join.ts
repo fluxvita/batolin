@@ -502,7 +502,9 @@ async function askedCode(ctx: CommandContext): Promise<string> {
     throw new AbortedError("the pairing code's prompt", ctx.signal.reason);
   }
   if (r === "no_raw") {
-    throw new UsageError("this terminal cannot hide what is typed: give the code as --pair <code>");
+    throw new UsageError(
+      "this terminal cannot hide what is typed: put the code in a file, and give that as standard input to --pair - (with --passphrase-file)",
+    );
   }
   return r;
 }

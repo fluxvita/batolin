@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { describe, it, type TestContext } from "node:test";
+import { confirmPage } from "../../src/cli/confirm-page.ts";
 import { checkCode } from "../../src/hub/device/register.ts";
 import { thumbprint } from "../../src/hub/jws.ts";
+import { addLanDevice } from "../../src/hub/lan/accounts.ts";
 import { PAIR_CODE_GRANT } from "../../src/hub/lan/pair-grant.ts";
-import { PAIR_CODE_MS } from "../../src/hub/lan/pairing.ts";
+import { PAIR_CODE_MS, PAIRS_PER_MINUTE } from "../../src/hub/lan/pairing.ts";
 import { readSecretCode, writeSecretCode } from "../../src/hub/lan/secret-code.ts";
 import { FakeDevice } from "./fake-device.ts";
 import { code, result, rig } from "./lan-rig.ts";
@@ -58,10 +60,16 @@ async function hub(t: TestContext) {
     return result(await r.decide(admin, r.members.admin, id));
   };
   /** `device` hands a code over, as device join --pair does. */
-  const pair = async (text: string, device: FakeDevice, name = "alice-laptop") => {
+  const pair = async (
+    text: string,
+    device: FakeDevice,
+    name = "alice-laptop",
+    own?: { kty: "EC"; crv: "P-256"; x: string; y: string },
+  ) => {
     const { publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
     const { kty, crv, x, y } = publicKey.export({ format: "jwk" });
-    const confirm = { kty, crv, x, y } as { kty: "EC"; crv: "P-256"; x: string; y: string };
+    const confirm =
+      own ?? ({ kty, crv, x, y } as { kty: "EC"; crv: "P-256"; x: string; y: string });
     const got = await r.post(
       "/oauth/token",
       {
@@ -91,7 +99,21 @@ async function hub(t: TestContext) {
     >[];
   /** A device whose clock is the hub's. */
   const device = () => FakeDevice.create(() => clock);
-  return { r, db, admin, add, added, pair, notices, device, later: (ms: number) => (clock += ms) };
+  /** As a device's hello taken records it. */
+  const seen = (d: FakeDevice) =>
+    db.prepare("UPDATE devices SET last_seen = 1 WHERE id = ?").run(d.id);
+  return {
+    r,
+    db,
+    admin,
+    add,
+    added,
+    pair,
+    notices,
+    device,
+    seen,
+    later: (ms: number) => (clock += ms),
+  };
 }
 
 describe("user.add", () => {
@@ -142,12 +164,45 @@ describe("user.add", () => {
     }
   });
 
-  // Fails if an account that has devices is given a code, by which another person could come in.
-  it("not for an account that has had a device", async (t) => {
+  // Fails if an account a device of which has been in is given a code, by which another person could
+  // come in; or the administrator is, whose device is the hub's own.
+  it("not for an account that has had a device, nor the administrator", async (t) => {
     const h = await hub(t);
     const { pair_code } = await h.added("alice");
-    assert.equal((await h.pair(pair_code as string, await h.device())).status, 200);
+    const device = await h.device();
+    assert.equal((await h.pair(pair_code as string, device)).status, 200);
+    h.seen(device);
     assert.equal(code(await h.add("alice")), "not_allowed");
+    h.db.prepare("UPDATE devices SET revoked_at = 'x' WHERE id = ?").run(device.id);
+    assert.equal(code(await h.add("alice")), "not_allowed", "revoked since, too");
+    // Also when no device of theirs has connected yet, as right after hub start.
+    h.db.prepare("UPDATE devices SET last_seen = NULL").run();
+    assert.equal(code(await h.add("julian")), "not_allowed");
+  });
+
+  // Fails if a device that never connected keeps its person out: its record stays or is revoked (a
+  // revoked key never comes in again); its token goes on; or the administrator is not shown it.
+  it("a device that never connected: named, let go, in again with the new code", async (t) => {
+    const h = await hub(t);
+    const device = await h.device();
+    const first = await h.pair((await h.added("alice"))["pair_code"] as string, device);
+    assert.equal(first.status, 200);
+    const id = result(await h.add("alice"))["proposal_id"] as string;
+    const shown = result(await h.admin.ask("proposal.show", { proposal_id: id }));
+    const content = shown["content"] as { params: Record<string, unknown> };
+    assert.deepEqual(content.params["never_connected"], [
+      { device: device.id, device_name: "alice-laptop" },
+    ]);
+    assert.ok(
+      confirmPage(content)
+        .join("\n")
+        .includes(`(check code ${checkCode(device.id)})`),
+    );
+    const got = result(await h.r.decide(h.admin, h.r.members.admin, id));
+    const rows = (table: string, by: string) =>
+      h.db.prepare(`SELECT count(*) AS n FROM ${table} WHERE ${by} = ?`).get(device.id)?.["n"];
+    assert.deepEqual([rows("devices", "id"), rows("access_tokens", "device")], [0, 0]);
+    assert.equal((await h.pair(got["pair_code"] as string, device)).status, 200);
   });
 });
 
@@ -181,6 +236,16 @@ describe("a device by a pairing code", () => {
     const { pair_code } = await h.added("alice");
     assert.equal((await h.pair(pair_code as string, await h.device())).status, 200);
     const late = await h.device();
+    // Another device of the account's, that never connected either: not the one that took it.
+    const { user } = h.db.prepare("SELECT user FROM devices WHERE name = 'alice-laptop'").get() as {
+      user: string;
+    };
+    const second = await h.device();
+    addLanDevice(h.db, { id: second.id, user, name: "second" });
+    assert.equal(
+      (await h.pair(pair_code as string, second)).json["batolin_error"],
+      "pair_code_used",
+    );
     const again = await h.pair(pair_code as string, late);
     assert.deepEqual([again.status, again.json["batolin_error"]], [400, "pair_code_used"]);
     assert.equal(h.db.prepare("SELECT 1 FROM devices WHERE id = ?").get(late.id), undefined);
@@ -199,5 +264,94 @@ describe("a device by a pairing code", () => {
     h.later(PAIR_CODE_MS);
     assert.equal((await h.pair(second, device)).json["batolin_error"], "pair_code_expired");
     assert.equal(h.db.prepare("SELECT 1 FROM devices WHERE id = ?").get(device.id), undefined);
+  });
+
+  // Fails if a device whose answer was lost on the way cannot come again with the same code, by when
+  // its person has made another confirm key; the administrator is told twice; or it can once it has
+  // connected, or another device can.
+  it("the answer lost: the same device again, until it has connected", async (t) => {
+    const h = await hub(t);
+    const pair_code = (await h.added("alice"))["pair_code"] as string;
+    const device = await h.device();
+    assert.equal((await h.pair(pair_code, device)).status, 200, "and its answer lost");
+    h.later(5000);
+    const again = await h.pair(pair_code, device, "alice-air");
+    assert.equal(again.status, 200, JSON.stringify(again.json));
+    const row = h.db
+      .prepare(
+        `SELECT d.name, k.thumbprint FROM devices d JOIN confirm_keys k ON k.device = d.id
+         WHERE d.id = ? AND k.revoked_at IS NULL`,
+      )
+      .all(device.id);
+    assert.deepEqual(
+      row.map((x) => ({ ...x })),
+      [{ name: "alice-air", thumbprint: thumbprint(again.confirm) }],
+    );
+    assert.equal(h.notices("pair_code.used").length, 1);
+    h.seen(device);
+    assert.notEqual((await h.pair(pair_code, device)).status, 200, "it is in: no way back by it");
+  });
+
+  // Fails if an account that got a device while the administrator was asked is given a code still.
+  it("looked at again when it is confirmed", async (t) => {
+    const h = await hub(t);
+    let again = "";
+    const pair_code = (await h.added("alice"))["pair_code"] as string;
+    for (const connected of [false, true]) {
+      const id = result(await h.add("alice"))["proposal_id"] as string;
+      const device = await h.device();
+      const by = connected ? again : pair_code;
+      assert.equal((await h.pair(by, device)).status, 200);
+      if (connected) h.seen(device);
+      const got = result(await h.r.decide(h.admin, h.r.members.admin, id));
+      assert.deepEqual(
+        [got["state"], got["reason"], got["pair_code"]],
+        ["failed", "not_allowed", undefined],
+      );
+      if (!connected) again = (await h.added("alice"))["pair_code"] as string;
+    }
+  });
+
+  // Fails if a device is recorded on a hub that is handing its state over, where it would stay behind;
+  // or the device key is taken for the confirm key, which would leave the passphrase guarding nothing.
+  it("not while the hub is handed over; two keys", async (t) => {
+    const h = await hub(t);
+    const pair_code = (await h.added("alice"))["pair_code"] as string;
+    const device = await h.device();
+    const { kty, crv, x, y } = device.jwk as { kty: "EC"; crv: "P-256"; x: string; y: string };
+    const one = await h.pair(pair_code, device, "laptop", { kty, crv, x, y });
+    assert.deepEqual([one.status, one.json["error"]], [400, "invalid_request"]);
+    h.db
+      .prepare(
+        `INSERT INTO lan_handovers (proposal_id, target_device, target_user, state, staged_at, started_at)
+         VALUES ('p', 'd', 'u', 'moving', 0, ?)`,
+      )
+      .run(Date.now());
+    const moving = await h.pair(pair_code, device);
+    assert.deepEqual([moving.status, moving.json["batolin_error"]], [503, "hub_moving"]);
+    h.db.prepare("DELETE FROM lan_handovers").run();
+    assert.equal((await h.pair(pair_code, device)).status, 200, "the code is as it was");
+  });
+
+  // Fails if codes can be tried from one address without end.
+  it("so many a minute from one address", async (t) => {
+    const h = await hub(t);
+    const wrong = writeSecretCode({ secret: b64(9, 16), fingerprint: h.r.fingerprint });
+    const device = await h.device();
+    const got: number[] = [];
+    for (let i = 0; i <= PAIRS_PER_MINUTE; i++) got.push((await h.pair(wrong, device)).status);
+    assert.deepEqual(got, [...Array(PAIRS_PER_MINUTE).fill(400), 429]);
+  });
+
+  // Fails if a code made with a certificate the hub no longer has is still said to be waiting.
+  it("a code of an earlier certificate: not waiting", async (t) => {
+    const h = await hub(t);
+    await h.added("alice");
+    h.db.prepare("UPDATE lan_pair_codes SET fingerprint = ?").run(b64(1, 32));
+    const made = (await h.added("alice"))["pair_code"] as string;
+    h.db.prepare("UPDATE lan_pair_codes SET fingerprint = ?").run(b64(1, 32));
+    assert.equal((await h.pair(made, await h.device())).json["batolin_error"], "pair_code_expired");
+    const [alice] = result(await h.admin.ask("user.list")) as unknown as Record<string, unknown>[];
+    assert.deepEqual([alice?.["name"], alice?.["pairing_until"]], ["alice", null]);
   });
 });

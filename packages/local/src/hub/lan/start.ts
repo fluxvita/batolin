@@ -438,7 +438,7 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
         confirming,
         joining,
         new LinesAvailable(db),
-        new Users(db, options.now ?? Date.now),
+        new Users(db, hub.file.certificate.fingerprint, options.now ?? Date.now),
         new LineContentsOps({
           db,
           connected: (device) => deviceServer.connectionOf(device) !== null,

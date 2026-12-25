@@ -853,7 +853,7 @@ flowchart LR
 | 换设备的密钥：删掉旧的、生成新的，之后要重新登记（5.10） | `batolin device reset-key` |
 | 列出自己账号下的设备，吊销其中的一台（例如丢了、被偷了的，5.10 `device.revoke`）。只有操作者能用 | `batolin device list`、`batolin device revoke <设备名>`、`batolin device revoke --id=<设备标识>` |
 | 局域网中枢上，把自己的一台设备标为「待重新加入」（移交时离线、过了期限才回来的设备，5.11「移交中枢」）：经 `cloud.propose` 交 `device.rejoin`，当场确认（下面「局域网上交了就当场确认」）。只有操作者能用 | `batolin device rejoin <设备名>`、`batolin device rejoin --id=<设备标识>` |
-| 把这台设备登记到一个云端（5.10）：走设备码流程，打印用户码、确认地址和核对码；带 `--join-key` 时用入网密钥；带 `--lan` 时连局域网中枢（5.11），走带承诺的核对码，另带 `--pair <配对码>` 时用配对码，带 `--rejoin` 时重新加入。只有操作者能用，会话里执行回 `not_allowed`（同 4.13 别的 `device` 命令）：加入局域网要生成或解开确认密钥，会话若能自己带 `--passphrase-file` 生成，它就知道口令，等于能以本人的名义确认一切；`--account` 是给操作者在脚本里用的。拿到令牌后写 `cloud.json`（4.15），等本机进程连上云端（`local.status` 的 `cloud.state` 为 `connected`）才报成功 | `batolin device join <云端地址>`、`batolin device join --lan [<地址>[:<端口>]] [--pair <配对码> | --rejoin] [--account lan:<名字>]`（`--pair -` 在终端里问配对码、不显示，不在终端里从标准输入读，码不留在命令历史里；`hub user add` 给人看的就是这种写法；`--pair` 不和 `--account`、`--rejoin` 同用） |
+| 把这台设备登记到一个云端（5.10）：走设备码流程，打印用户码、确认地址和核对码；带 `--join-key` 时用入网密钥；带 `--lan` 时连局域网中枢（5.11），走带承诺的核对码，另带 `--pair <配对码>` 时用配对码，带 `--rejoin` 时重新加入。只有操作者能用，会话里执行回 `not_allowed`（同 4.13 别的 `device` 命令）：加入局域网要生成或解开确认密钥，会话若能自己带 `--passphrase-file` 生成，它就知道口令，等于能以本人的名义确认一切；`--account` 是给操作者在脚本里用的。拿到令牌后写 `cloud.json`（4.15），等本机进程连上云端（`local.status` 的 `cloud.state` 为 `connected`）才报成功 | `batolin device join <云端地址>`、`batolin device join --lan [<地址>[:<端口>]] [--pair <配对码> | --rejoin] [--account lan:<名字>]`（`--pair -` 在终端里问配对码、不显示，不在终端里或终端藏不住输入时，用管道或文件给标准输入，码不留在命令历史里；`hub user add` 给人看的就是这种写法；`--pair` 不和 `--account`、`--rejoin` 同用） |
 | 局域网中枢（5.11）：在这台设备上起中枢并建管理员账号（已经建好的中枢，停着时用 `hub start --listen` 换地址，5.11「地址与监听」）；停中枢、看中枢的状态；建账号并生成配对码；重设一个账号的确认密钥；移交、接受移交、强制接管；备份与恢复。只有操作者能用 | `batolin hub start [--listen <地址>[:<端口>]] [--admin <名字>] [--same-user] [--allow-idle-sleep] [--passphrase-file <文件>]`、`batolin hub stop [--force]`、`batolin hub status`、`batolin hub user add <名字>`、`batolin hub user ls`、`batolin hub user reset <名字> [--local]`、`batolin hub handover <设备>`、`batolin hub accept [--listen <地址>[:<端口>]] [--same-user] [--passphrase-file <文件>] [--] [<proposal_id>]`、`batolin hub accept --abandon [--old-hub-gone] [<proposal_id>]`、`batolin hub remove [--yes]`、`batolin hub takeover --force`、`batolin hub backup <文件>`、`batolin hub restore <文件>` |
 | 局域网中枢上：用这台设备的确认密钥确认一份提案；批准自己的一台新设备（只在交互终端里）；改本机口令；用重设码登记新的确认密钥（5.11「人在场」「忘了口令」）。只有操作者能用 | `batolin confirm [<proposal_id>] [--reject]`、`batolin device approve [<用户码>]`、`batolin device approve --list`、`batolin device approve --reject <序号>`、`batolin device passphrase`、`batolin device confirm-key reset --code <重设码>` |
 | 被另一条连接顶替（`replaced`）之后重新连上云端（5.10） | `batolin device connect` |
@@ -2597,10 +2597,11 @@ sequenceDiagram
 **配对码**
 
 - `batolin hub user add <名字>` 给新账号生成一个配对码，由两部分组成：一个 128 位的随机密钥，和中枢证书的完整指纹（256 位），合起来按 Crockford base32 编码（约 77 个字符，5 个一组，用连字符隔开；读的时候不分大小写，不计空白和连字符，`O` 当 `0`，`I`、`L` 当 `1`）。它只在那一次确认的回复（`proposal.confirm` 的 `pair_code`）里给，显示在确认的那个终端里，中枢只存密钥的 SHA-256，不进事件、日志和运行记录；`batolin ui` 不确认 `user.add`，指向终端。管理员当面或经可信的渠道把它交给那个人。有效期 24 小时（初值），只能用一次。
-- **作废和再要一个**：对从没有过设备的账号再执行一次 `hub user add <名字>`，照样要确认：以前给的没用过的码作废，出新码。丢了、过期了、确认的回复没收到，都这样办。账号有过设备的，这一版拒绝。
+- **作废和再要一个**：对没有过设备的账号再执行一次 `hub user add <名字>`，照样要确认：以前给的没用过的码作废，出新码。丢了、过期了、确认的回复没收到，都这样办。账号有过设备的、管理员自己的账号，这一版拒绝。
+  - 账号名下只有从没连上过的设备时，不算有过设备：它们的登记删掉、令牌作废，出新码。是删掉，不是吊销：吊销过的钥匙再也进不来，而那可能正是本人的电脑，只是答复没收到。提案内容由中枢加上 `never_connected`（`[{device, device_name}]`），确认页写明是哪台、核对码是多少；确认时和当时列的不同，落成 `failed`，`reason` 为 `not_allowed`。
 - 那个人在自己的设备上执行 `batolin device join --lan <地址> --pair <配对码>`：设备先核对中枢出示的证书 DER 的 SHA-256 和配对码里的指纹一致（4.15 `cloud.json`「加入的那一次连接」），不一致就停，什么都不交出去；一致才让人设口令、生成确认密钥，再在这条已经认准的连接上交出配对密钥和确认公钥。先核对指纹再让人设口令，这一步在一条单独的连接上只看证书，什么都不发。中枢核对后，这台设备和它的确认密钥在同一个事务里登记到这个账号，设备把这张证书写进 `cloud.json`；命令行向本人列出这台设备的核对码和这个账号已登记的其他设备（上面「人」）。
 - **谁先用掉配对码，谁就是这个账号**，所以用掉的那一刻通知管理员（`pair_code.used`）。码用过了、过期或作废的，拒绝时分开说：用过了的，`device join` 写明已经有人用它加入了，请马上告诉管理员，不说成码写错了。
-- 配对码不按账号计错，只按来源地址限速（初值每分钟 10 次）：128 位猜不出来，按账号计错，别人就能故意输错让它作废。中枢正在移交时不收，回 `temporarily_unavailable`。移交之后旧中枢给的码作废：里面是旧中枢的证书指纹。
+- 配对码不按账号计错，只按来源地址限速（初值每分钟 10 次）：128 位猜不出来，按账号计错，别人就能故意输错让它作废。中枢正在移交时不收，回 `temporarily_unavailable`。码里是中枢证书的指纹，所以移交、换证书之后，以前给的码都作废，`hub user ls` 也不再说它们等着用。
 - 指纹是完整的 256 位，冒充不了中枢；密钥只在认准中枢之后才交出，中间人拿不到它。配对码泄露的后果同 6.1 的邀请链接：拿到的人在过期前能抢先用它，成为这个账号。
 
 **移交中枢**
@@ -2705,7 +2706,7 @@ sequenceDiagram
 | `POST /lan/join/reveal` | 参数：`join_id`、`n_d`。带 DPoP 证明，公钥必须就是这个 `join_id` 在 commit 时报的 `device_jwk`，否则回 `invalid_dpop_proof`、这条加入不受影响（知道 `join_id` 的别人作废不了它）。中枢核对 `SHA-256(n_d)` 等于 `commit`，不等回 `invalid_grant`、这条加入作废。成功回 `{device_code, user_code, check_code, interval, expires_in}`，同 5.10 的 `device_authorization`，`expires_in` 初值 300 秒；`check_code` 是中枢按 5.11「设备加入」的公式算的，设备自己也算一遍，不一致就放弃。 |
 
 - 之后设备照 5.10 在 `/oauth/token` 上用设备码轮询。批准之后的回复除了 5.10 的各项，另带 `account`（`lan:<名字>`）和 `network_id`、`epoch`、`fingerprint`。设备核对：`fingerprint` 等于它在这次加入的第一个请求时记下的指纹，`network_id` 等于 commit 回复里的，不一致就放弃（用 `device.withdraw` 退掉、什么都不写）。之后照 5.11 先让本人确认账号，再写 `cloud.json`；写进去的证书和指纹是设备自己观察到的那张。
-- 一个人的第一台设备用配对码时，不走这两个端点：`/oauth/token` 另有一种 `grant_type`，`urn:batolin:params:oauth:grant-type:pair_code`，参数 `pair_key`、`device_jwk`、`confirm_jwk`、`device_name`，带 DPoP 证明。`pair_key` 是配对码里 16 字节随机密钥的 base64url。设备在发这个请求之前，先核对证书指纹等于配对码里的指纹。回复同设备码的，另带账号、`network_id`、纪元号和指纹。拒绝时 `error` 为 `invalid_grant`，`batolin_error` 是 `pair_code_used`（用过了）或 `pair_code_expired`（过期，或者被更新的码作废），都不是的不带；拿走码、却没收到令牌的那台设备，可以用同一个码再来。
+- 一个人的第一台设备用配对码时，不走这两个端点：`/oauth/token` 另有一种 `grant_type`，`urn:batolin:params:oauth:grant-type:pair_code`，参数 `pair_key`、`device_jwk`、`confirm_jwk`、`device_name`，带 DPoP 证明。`pair_key` 是配对码里 16 字节随机密钥的 base64url。设备在发这个请求之前，先核对证书指纹等于配对码里的指纹。回复同设备码的，另带账号、`network_id`、纪元号和指纹。拒绝时 `error` 为 `invalid_grant`，`batolin_error` 是 `pair_code_used`（用过了）或 `pair_code_expired`（过期，或者被更新的码作废），都不是的不带；用掉了码、却没收到答复的那台设备，可以用同一把设备钥匙、同一个码再来，只要它还从没连上过中枢（没有成功的 `hello`），而且码还在 24 小时之内：中枢再答一次，不再登记、不再通知管理员；以这一次交来的确认密钥为准，替换原来的。连上过的，同一个码回 `pair_code_used`。
 - 中枢那台机器自己的成员设备在 `hub start` 时登记，不走这些端点。
 
 **控制通道里多出来的操作**（只在 `lan` 模式下有，其余照 5.10）
