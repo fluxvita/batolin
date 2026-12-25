@@ -52,6 +52,7 @@ import {
 import { renderRelations, renderThread } from "../src/ui/page/collab.js";
 import { renderConstellationCosmos } from "../src/ui/page/constellation.js";
 import { normalizeTranscript, resumeTranscript } from "../src/ui/page/graph.js";
+import { hostIconName } from "../src/ui/page/icons.js";
 import {
   claimPendingJoin,
   createInboxSheetController,
@@ -90,7 +91,11 @@ import {
   normalizeDecisionInbox,
   sharedResourceGraph,
 } from "../src/ui/page/threads.js";
-import { renderTimelineRail } from "../src/ui/page/timeline-rail.js";
+import {
+  nextTimelineSize,
+  renderTimelineRail,
+  syncTimelineDockSize,
+} from "../src/ui/page/timeline-rail.js";
 import { renderTriageDock } from "../src/ui/page/triage-dock.js";
 import type { SeatChoices } from "../src/ui/seats.ts";
 
@@ -1950,9 +1955,16 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         "proposal-sheet",
         "proposal-backdrop",
         "drawer-tx-broken",
+        "drawer-compose-input",
+        "drawer-compose-send",
+        "drawer-compose-attach",
+        "drawer-compose-now",
+        "drawer-compose-turn",
+        "drawer-compose-hint",
       ]);
       t.after(() => dom.restore());
       const frames: Record<string, unknown>[] = [];
+      const asked: string[] = [];
       const page: Record<string, unknown> = {
         line: "team",
         connected: true,
@@ -1976,7 +1988,10 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       const drawer = createSeatDrawerController({
         page: page as never,
         el: dom.el as never,
-        ask: (async () => ({ ok: true as const, result: [] })) as never,
+        ask: (async (op: string) => {
+          asked.push(op);
+          return { ok: true as const, result: [] };
+        }) as never,
         sendWs: (frame) => {
           frames.push(frame);
           return true;
@@ -1988,6 +2003,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         showReceipt: () => {},
         recordHistory: () => {},
         draw: () => {},
+        openRemoveSeatSheet: () => {},
       });
       const give = (entries: ReturnType<typeof entry>[]) => {
         for (const e of entries) drawer.transcriptEvent({ event: "entry", entry: e });
@@ -2000,9 +2016,11 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         page,
         drawer,
         frames,
+        asked,
         give,
         follows,
         entries: () => page["transcriptEntries"] as { text: string }[],
+        dom,
         stale: (id: string) => dom.el(id).getAttribute("data-stale"),
         warns: () => dom.el("drawer-tx-broken").className.includes("is-warn"),
         texts: () => (page["transcriptEntries"] as { text: string }[]).map((e) => e.text),
@@ -2142,6 +2160,163 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       d.page["connected"] = true;
       d.drawer.connected();
       assert.equal(d.follows().length, 2);
+    });
+
+    // Fails if the page's script breaks off once the seat is gone (every later draw with it), the
+    // drawer does not say so, offers to start or enter it, or goes on asking for its conversation.
+    it("the seat gone while its drawer is open: said; back again: as before", (t) => {
+      const d = opened(t, span(1, 3));
+      const objects = (d.page["status"] as { objects: Map<string, unknown> }).objects;
+      const dev = objects.get("dev");
+      const buttons = () => d.dom.findAll(d.dom.el("drawer-actions"), (n) => n.tag === "button");
+      assert.ok(buttons().length > 0);
+
+      const list = d.dom.el("drawer-tx-list");
+      const live = () => d.dom.findAll(list, (n) => n.className.includes("is-live")).length;
+      objects.set("dev", { ...(dev as object), state: "working" });
+      d.page["transcriptFilter"] = "chat";
+      d.drawer.transcriptEvent({
+        event: "entry",
+        entry: { at: null, kind: "tool_call", tool: "read", text: "a file" },
+      });
+      d.drawer.renderSeatDrawer();
+      assert.ok(live() > 0, "its last turn is worked on");
+
+      objects.delete("dev");
+      d.drawer.renderSeatDrawer();
+      assert.equal(d.dom.el("drawer-seat-state").textContent, "gone");
+      assert.equal(live(), 0, "and is not any more");
+      assert.equal(d.dom.el("drawer-seat-sub").textContent, "team");
+      assert.equal(d.dom.el("drawer-tx-scope").textContent, "read-only (4)");
+      const said = d.dom.el("drawer-question-sec");
+      const words = (n: typeof said): string =>
+        `${n.textContent}${n.children.map((c) => words(c as typeof said)).join(" ")}`;
+      assert.equal(said.hidden, false);
+      assert.match(words(said), /This seat is gone/);
+      assert.match(words(said), /no longer on line team/);
+      assert.equal(buttons().length, 0);
+      assert.deepEqual(d.texts(), [...texts(1, 3), "a file"], "what is shown stays");
+      assert.match(d.said(), /the last of its conversation/);
+      assert.equal(d.warns(), false);
+      assert.ok(d.frames.some((f) => f["unfollow"] !== undefined));
+      d.drawer.connected();
+      t.mock.timers.tick(60_000);
+      assert.equal(d.follows().length, 1);
+
+      assert.equal(d.dom.el("drawer-overview-pane").getAttribute("data-gone"), "");
+
+      objects.set("dev", dev);
+      d.drawer.renderSeatDrawer();
+      assert.equal(d.dom.el("drawer-overview-pane").getAttribute("data-gone") ?? null, null);
+      assert.equal(d.dom.el("drawer-seat-state").textContent, "idle");
+      assert.equal(said.hidden, true);
+      assert.equal(d.follows().length, 2);
+      // Which session it was is not known here.
+      assert.equal(d.said(), "A seat has this name again.");
+    });
+
+    // Fails if a person can write to, or send to, a seat that is gone; if what they had written is
+    // lost, or sent when the name is there again; or if another session under that name is not told
+    // from the one it was written to, right beside it.
+    it("a message half written when the seat goes: kept, not to be sent; again once it is back", async (t) => {
+      const d = opened(t, span(1, 3));
+      const objects = (d.page["status"] as { objects: Map<string, unknown> }).objects;
+      const has = (session: string) => {
+        objects.set("dev", { seat: "dev", state: "idle", user: "alice", session_id: session });
+        d.drawer.renderSeatDrawer();
+      };
+      const input = d.dom.el("drawer-compose-input");
+      const send = d.dom.el("drawer-compose-send");
+      const hint = () => d.dom.el("drawer-compose-hint").textContent;
+      const published = () => d.asked.filter((op) => op === "msg.publish").length;
+      has("one");
+      d.drawer.setComposeDraft("have a look at the build");
+      d.drawer.setComposeDeliverNow(true);
+      assert.deepEqual([input.disabled, send.disabled], [false, false]);
+
+      // Gone, and the drawer not drawn again yet: a press of the button at that very moment.
+      objects.delete("dev");
+      assert.equal(await d.drawer.sendSeatMessage(), false);
+      d.drawer.renderSeatDrawer();
+      assert.equal(await d.drawer.sendSeatMessage(), false);
+      assert.equal(published(), 0);
+      assert.deepEqual([input.disabled, send.disabled], [true, true]);
+      assert.equal(input.value, "have a look at the build");
+      assert.equal(hint(), "This seat is gone. What you have written stays here, not sent.");
+
+      has("two");
+      assert.deepEqual([input.disabled, send.disabled], [false, false]);
+      assert.equal(input.value, "have a look at the build");
+      assert.equal(published(), 0, "sent only by the person");
+      assert.equal(
+        hint(),
+        "A new session has this name now: read what you wrote before you send it.",
+      );
+      assert.equal(d.dom.el("drawer-compose-now").checked, false, "Now was for the one before");
+      assert.equal(await d.drawer.sendSeatMessage(), true);
+      assert.equal(published(), 1);
+    });
+
+    // Fails if the connection lost after the seat is gone makes the drawer say that it connects
+    // again: it never does, and the words would stay.
+    it("gone, then the connection lost and there again: still the last of its conversation", (t) => {
+      const d = opened(t, span(1, 3));
+      (d.page["status"] as { objects: Map<string, unknown> }).objects.delete("dev");
+      d.drawer.renderSeatDrawer();
+      const over = "This is the last of its conversation.";
+      assert.equal(d.said(), over);
+      d.page["connected"] = false;
+      d.drawer.disconnected();
+      assert.equal(d.said(), over);
+      assert.equal(d.warns(), false);
+      assert.notEqual(d.stale("drawer-overview-pane") ?? null, null);
+      d.page["connected"] = true;
+      d.drawer.connected();
+      t.mock.timers.tick(60_000);
+      assert.equal(d.said(), over);
+      assert.equal(d.follows().length, 1);
+    });
+
+    // Fails if another session under the same name takes the place of the one before without a
+    // word, if the same one coming back is called another, or if it is said of the next seat.
+    it("the name there again: whether it is the same session", (t) => {
+      const d = opened(t, span(1, 3));
+      const objects = (d.page["status"] as { objects: Map<string, unknown> }).objects;
+      const has = (session: string) => {
+        objects.set("dev", { seat: "dev", state: "idle", user: "alice", session_id: session });
+        d.drawer.renderSeatDrawer();
+      };
+      const leaves = () => {
+        objects.delete("dev");
+        d.drawer.renderSeatDrawer();
+      };
+      has("one");
+      leaves();
+      has("one");
+      assert.equal(d.said(), "");
+      leaves();
+      has("two");
+      const other = /^A new session has this name now\. What was above was another one's\.$/;
+      assert.match(d.said(), other);
+      assert.equal(d.warns(), false);
+      d.give(span(7, 8));
+      d.drawer.transcriptEvent({ event: "synced" });
+      assert.deepEqual(d.texts(), texts(7, 8));
+      assert.match(d.said(), other, "still there with the new conversation");
+      objects.set("ops", { seat: "ops", state: "idle", user: "alice" });
+      d.drawer.openSeatDrawer("ops", { tab: "transcript" });
+      assert.equal(d.said(), "");
+    });
+
+    // Fails if a seat of which nothing has come yet is said to be gone, or breaks the script.
+    it("a seat not known yet is not gone", (t) => {
+      const d = opened(t, []);
+      (d.page["status"] as { objects: Map<string, unknown> }).objects.delete("dev");
+      d.drawer.renderSeatDrawer();
+      d.drawer.openSeatDrawer("later", { tab: "overview" });
+      d.drawer.renderSeatDrawer();
+      assert.notEqual(d.dom.el("drawer-seat-state").textContent, "gone");
+      assert.equal(d.dom.el("drawer-question-sec").hidden, true);
     });
 
     // Fails if turns that say the same are taken for one, if older ones come in above the first
@@ -7738,6 +7913,99 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       }
     });
 
+    it("collapses timeline-dock to a single header bar on click, switches height via visible Taller button, expands on filter, and hides #tl-body in CSS", () => {
+      assert.equal(nextTimelineSize("normal", "toggle"), "compact");
+      assert.equal(nextTimelineSize("expanded", "toggle"), "compact");
+      assert.equal(nextTimelineSize("compact", "toggle"), "normal");
+      assert.equal(nextTimelineSize("normal", "tall"), "expanded");
+      assert.equal(nextTimelineSize("compact", "tall"), "expanded");
+      assert.equal(nextTimelineSize("expanded", "tall"), "normal");
+      assert.equal(nextTimelineSize("normal", "dblclick"), "expanded");
+      assert.equal(nextTimelineSize("expanded", "dblclick"), "normal");
+      assert.equal(nextTimelineSize("compact", "filter"), "normal");
+      assert.equal(nextTimelineSize("expanded", "filter"), "expanded");
+
+      const html = Buffer.from(uiAssets().get("")?.body ?? "").toString("utf8");
+      assert.ok(html.includes('id="tl-toggle-tall"'));
+
+      const css = readFileSync(new URL("app.css", PAGE), "utf8");
+      const compactRule = /\.timeline-dock\.is-compact\s*\{[^}]*\}/.exec(css)?.[0] ?? "";
+      assert.ok(compactRule.includes("flex: 0 0 auto"));
+      assert.ok(compactRule.includes("min-height: 0"));
+      assert.ok(/\.timeline-dock\.is-compact\s+#tl-body\s*\{[^}]*display:\s*none/.test(css));
+      const rowRule = /\.tl-row\s*\{[^}]*\}/.exec(css)?.[0] ?? "";
+      assert.ok(rowRule.includes("box-shadow: none"));
+
+      const dom = installFakeDom(["timeline-dock", "tl-body", "tl-toggle-size", "tl-toggle-tall"]);
+      try {
+        const dock = dom.el("timeline-dock");
+        const body = dom.el("tl-body");
+        const btn = dom.el("tl-toggle-size");
+        const tallBtn = dom.el("tl-toggle-tall");
+        const icSlot = (
+          globalThis as unknown as {
+            document: { createElement: (t: string) => { className: string } };
+          }
+        ).document.createElement("span");
+        icSlot.className = "btn-ic";
+        (btn as unknown as { append: (n: unknown) => void }).append(icSlot);
+        const tallSpan = (
+          globalThis as unknown as {
+            document: { createElement: (t: string) => { textContent: string } };
+          }
+        ).document.createElement("span");
+        (tallBtn as unknown as { append: (n: unknown) => void }).append(tallSpan);
+
+        syncTimelineDockSize(
+          dom.doc as never,
+          dock as never,
+          body as never,
+          btn as never,
+          "compact",
+          tallBtn as never,
+        );
+        assert.equal(dock.classList.contains("is-compact"), true);
+        assert.equal(dock.classList.contains("is-expanded"), false);
+        assert.equal(body.hidden, true);
+        assert.equal(btn.attrs["aria-expanded"], "false");
+        assert.equal(btn.title, "Expand timeline");
+        assert.equal(tallBtn.attrs["aria-pressed"], "false");
+        assert.equal(tallSpan.textContent, "Taller");
+
+        syncTimelineDockSize(
+          dom.doc as never,
+          dock as never,
+          body as never,
+          btn as never,
+          "expanded",
+          tallBtn as never,
+        );
+        assert.equal(dock.classList.contains("is-compact"), false);
+        assert.equal(dock.classList.contains("is-expanded"), true);
+        assert.equal(body.hidden, false);
+        assert.equal(tallBtn.attrs["aria-pressed"], "true");
+        assert.equal(tallSpan.textContent, "Normal height");
+
+        syncTimelineDockSize(
+          dom.doc as never,
+          dock as never,
+          body as never,
+          btn as never,
+          "normal",
+          tallBtn as never,
+        );
+        assert.equal(dock.classList.contains("is-compact"), false);
+        assert.equal(dock.classList.contains("is-expanded"), false);
+        assert.equal(body.hidden, false);
+        assert.equal(btn.attrs["aria-expanded"], "true");
+        assert.equal(btn.title, "Collapse timeline");
+        assert.equal(tallBtn.attrs["aria-pressed"], "false");
+        assert.equal(tallSpan.textContent, "Taller");
+      } finally {
+        dom.restore();
+      }
+    });
+
     it("evicts removed seats from allLines and active line snapshots when stays is false, and reconciles status.get snapshots", async () => {
       const dom = installFakeDom(["seat-form-sheet", "seat-form-backdrop"]);
       try {
@@ -7821,6 +8089,149 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         dom.restore();
       }
     });
+  });
+
+  it("keeps skydive-pill centered on active press, skips canvas capture on empty-line CTAs, avoids claude icon fallback for unknown hosts, and tracks spine labels on resource drags", () => {
+    // 1. Centered skydive-pill keeps translateX(-50%) on active press and exposes a focus-visible ring.
+    const appCss = readFileSync(new URL("../src/ui/page/app.css", import.meta.url), "utf8");
+    assert.equal(
+      /button:not\(:disabled\):active\s*\{\s*transform:/.test(appCss),
+      false,
+      "global button:active must not overwrite transform: translateX(-50%) on centered pills",
+    );
+    assert.match(appCss, /:where\(button:not\(:disabled\)\):active\s*\{\s*scale:\s*0\.965;/);
+    assert.match(
+      appCss,
+      /button\.skydive-pill:not\(:disabled\):active\s*\{[^}]*translateX\(-50%\)\s*scale\(0\.965\)[^}]*scale:\s*1;/,
+    );
+    assert.match(appCss, /\.skydive-pill:focus-visible\s*\{/);
+
+    // 2. Empty-line CTA buttons are skipped in all three skipCanvasDragSel branches and stop pointerdown.
+    const cameraJs = readFileSync(
+      new URL("../src/ui/page/canvas-camera.js", import.meta.url),
+      "utf8",
+    );
+    const skipMatches = cameraJs.match(/\.t-sel-cta,\s*\.t-empty-btn/g) ?? [];
+    assert.equal(
+      skipMatches.length,
+      3,
+      "all three skipCanvasDragSel branches in canvas-camera.js must skip .t-empty-btn",
+    );
+    const overviewJs = readFileSync(new URL("../src/ui/page/overview.js", import.meta.url), "utf8");
+    assert.match(
+      overviewJs,
+      /b2\.addEventListener\("pointerdown",\s*\(ev\)\s*=>\s*ev\.stopPropagation\(\)\)/,
+    );
+
+    // 3. Unknown or unreported hosts fall back to neutral "server" rather than "claude".
+    assert.equal(hostIconName(null), "server");
+    assert.equal(hostIconName(""), "server");
+    assert.equal(hostIconName("opencode"), "server");
+    assert.equal(hostIconName("custom-host"), "server");
+    assert.equal(hostIconName("claude-code"), "claude");
+    assert.equal(hostIconName("anthropic"), "claude");
+    assert.equal(hostIconName("codex"), "codex");
+    assert.equal(hostIconName("antigravity"), "antigravity");
+    assert.equal(hostIconName("dsh"), "dsh");
+
+    // 4. Spine section label follows dragged device cards live.
+    const dom = installFakeDom(["cosmos-viewport", "cosmos-stage", "cosmos-tooltip"]);
+    try {
+      const vp = dom.el("cosmos-viewport") as unknown as Record<string, unknown>;
+      const stage = dom.el("cosmos-stage");
+      const tip = dom.el("cosmos-tooltip") as unknown as Record<string, unknown>;
+      vp["clientWidth"] = 1200;
+      vp["clientHeight"] = 620;
+      vp["getBoundingClientRect"] = () => ({ left: 0, top: 0, width: 1200, height: 620 });
+      tip["style"] = {};
+      tip["offsetWidth"] = 200;
+      tip["offsetHeight"] = 48;
+
+      renderConstellationCosmos({
+        doc: (globalThis as Record<string, unknown>)["document"] as never,
+        viewportEl: vp as never,
+        stageEl: stage as never,
+        tooltipEl: tip as never,
+        currentLine: "alpha",
+        islands: [
+          {
+            line: "alpha",
+            mode: "star",
+            team: false,
+            hubName: "hub",
+            seats: [{ seat: "hub", state: "idle" }],
+            blockedCount: 0,
+            workingCount: 0,
+            waitCount: 0,
+            doneTasks: 0,
+            totalTasks: 0,
+          },
+        ],
+        resources: {
+          devices: [
+            {
+              id: "dev:mac",
+              kind: "device",
+              label: "mac-studio",
+              sub: "LOCAL",
+              level: "ok",
+              local: true,
+              contended: false,
+              totalSeats: 1,
+              lines: [{ line: "alpha", seats: 1, working: 0, blocked: 0 }],
+            },
+          ],
+          quotas: [],
+        },
+        offsets: new Map(),
+        focusKey: null,
+        onFocusChange: () => {},
+        onSelectLine: () => {},
+        onQuickDispatchLine: () => {},
+      });
+
+      const svg = stage.children[0];
+      assert.ok(svg !== undefined && svg.tag === "svg");
+      (svg as unknown as Record<string, unknown>)["getBoundingClientRect"] = () => ({
+        left: 0,
+        top: 0,
+        width: 1200,
+        height: 620,
+      });
+      const resEl = dom.findAll(svg, (n) => n.attrs["data-cosmos-res"] === "dev:mac")[0];
+      const lblEl = dom.findAll(svg, (n) => n.attrs["class"] === "c-spine-lbl")[0];
+      assert.ok(resEl && lblEl);
+      const startLblX = Number(lblEl.attrs["x"]);
+      const startLblY = Number(lblEl.attrs["y"]);
+
+      resEl.listeners["pointerdown"]?.[0]?.({
+        button: 0,
+        pointerId: 1,
+        clientX: 600,
+        clientY: 500,
+        preventDefault: () => {},
+        stopPropagation: () => {},
+      } as never);
+      resEl.listeners["pointermove"]?.[0]?.({
+        pointerId: 1,
+        pointerType: "mouse",
+        buttons: 1,
+        clientX: 720,
+        clientY: 460,
+      } as never);
+      resEl.listeners["pointerup"]?.[0]?.({ pointerId: 1 } as never);
+
+      assert.ok(
+        Number(lblEl.attrs["x"]) > startLblX + 100,
+        `spine label X must follow dragged device card (${startLblX} -> ${lblEl.attrs["x"]})`,
+      );
+      assert.ok(
+        Number(lblEl.attrs["y"]) < startLblY - 20,
+        `spine label Y must follow dragged device card (${startLblY} -> ${lblEl.attrs["y"]})`,
+      );
+    } finally {
+      dom.restore();
+    }
   });
 
   describe("0042 person sender in seat drawer (#534)", () => {

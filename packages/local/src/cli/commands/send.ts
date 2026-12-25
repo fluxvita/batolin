@@ -1,7 +1,8 @@
 // `batolin send <seat|subject> [--reply-to <id>] [--deliver <mode>] [--urgent] [--mark <mark>] -` (4.6, 4.13): publishes
 // the standard input to seat.<seat>, or to a subject (a Thread's: 4.6 says to answer on a
 // Thread with batolin send <subject>). A seat's name has no dot, a subject has: no ambiguity.
-// The body from standard input, so the shell expands nothing in it.
+// In a session `me` is its own user (0055). The body from standard input, so the shell expands
+// nothing in it.
 //
 // Run by a person, outside any session, it is their own message (0042): in a terminal, or with
 // --as-person where there is none, so that a script does not speak for them without being told to
@@ -9,7 +10,7 @@
 
 import { isMark, MARKS, type Mark } from "@fluxvita/batolin-protocol/message.ts";
 import { MODES } from "@fluxvita/batolin-protocol/rules.ts";
-import { encodeSegment, LOCAL_PERSON } from "@fluxvita/batolin-protocol/subjects.ts";
+import { encodeSegment, LOCAL_PERSON, OWN_PERSON } from "@fluxvita/batolin-protocol/subjects.ts";
 import { type Client, RequestError } from "../../client.ts";
 import { quoted } from "../../names.ts";
 import { type Sent, sentNotes } from "../../near-limit.ts";
@@ -268,7 +269,13 @@ export const send: Command = {
     const result = (await client.request(
       "msg.publish",
       {
-        subject: seat.includes(".") ? seat : `seat.${seat}`,
+        // A session's `me` is its user (0055); a person's, a seat of that name.
+        subject:
+          seat === "me" && client.caller.kind === "seat"
+            ? OWN_PERSON
+            : seat.includes(".")
+              ? seat
+              : `seat.${seat}`,
         body,
         ...(typeof replyTo === "string" ? { reply_to: replyTo } : {}),
         ...(typeof deliver === "string" ? { deliver } : {}),
