@@ -34,6 +34,34 @@ export function bodyOrRefused(body: string): string {
   return body;
 }
 
+/**
+ * The text was given as an argument, where the shell runs what is in it: how it is given instead,
+ * with what else was written. `to`: the seat, subject or message id, shown where it looks like one.
+ * The text itself is not repeated.
+ */
+export function asInput(
+  command: "send" | "reply",
+  to: string,
+  values: Record<string, unknown>,
+): UsageError {
+  const plain = (v: unknown): v is string =>
+    typeof v === "string" && /^[A-Za-z0-9_.][A-Za-z0-9_.-]{0,199}$/.test(v);
+  const given = plain(to) ? to : command === "send" ? "<seat>" : "<id>";
+  const options = [
+    ...["reply-to", "deliver", "mark"].flatMap((o) =>
+      plain(values[o]) ? [`--${o} ${values[o]}`] : [],
+    ),
+    ...["urgent", "notify", "as-person", "listen"].flatMap((o) =>
+      values[o] === true ? [`--${o}`] : [],
+    ),
+  ];
+  const line = ["batolin", command, given, ...options, ...(command === "send" ? ["-"] : [])];
+  const what = command === "send" ? "message" : "answer";
+  return new UsageError(
+    `the ${what} is read from standard input, not given as an argument; nothing was sent. Write:\n${line.join(" ")} <<'E'\nyour ${what}\nE`,
+  );
+}
+
 /** `--mark` (0042), as msg.publish takes it. */
 export function markOf(values: Record<string, unknown>): { mark?: Mark } {
   const mark = values["mark"];
@@ -251,7 +279,9 @@ export const send: Command = {
   },
   async run(ctx, { values, positionals }) {
     const [seat, dash, ...rest] = positionals;
-    if (seat === undefined || dash !== "-" || rest.length > 0) {
+    if (seat !== undefined && (dash !== "-" || rest.length > 0))
+      throw asInput("send", seat, values);
+    if (seat === undefined) {
       throw new UsageError("give a seat or subject and - (the body is read from standard input)");
     }
     const deliver = values["deliver"];

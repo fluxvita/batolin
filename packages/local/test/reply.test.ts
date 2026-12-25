@@ -108,6 +108,55 @@ describe("batolin reply", () => {
   });
 });
 
+describe("a text given as an argument (#776)", () => {
+  const TEXT = "It asks $(id) 50 times a day.";
+  const told = async (go: (r: ReturnType<typeof rig>) => Promise<unknown>) => {
+    const r = rig({});
+    let said = "";
+    await assert.rejects(go(r), (e: unknown) => {
+      said = (e as Error).message;
+      return e instanceof UsageError;
+    });
+    assert.deepEqual(r.asked, [], "nothing is asked of batolin");
+    // Not repeated: it may be another's words, for the shell to run.
+    assert.ok(!said.includes("50 times") && !said.includes("$("), said);
+    return said;
+  };
+
+  // Fails if a session that has not read the guide is not told how to answer, with its own id.
+  it("reply and send say how it is given, with what else was written", async () => {
+    const replied = await told((r) =>
+      reply.run(r.ctx, { values: { mark: "done" }, positionals: ["K7QD", TEXT] }),
+    );
+    assert.equal(
+      replied,
+      "the answer is read from standard input, not given as an argument; nothing was sent. Write:\nbatolin reply K7QD --mark done <<'E'\nyour answer\nE",
+    );
+    const values = { notify: true, "reply-to": "ABCD", deliver: "turn" };
+    for (const positionals of [
+      ["orch", TEXT],
+      ["orch", "-", TEXT],
+      ["orch", "It", "asks"],
+      ["orch"],
+    ])
+      assert.match(
+        await told((r) => send.run(r.ctx, { values, positionals })),
+        /^the message is .*\nbatolin send orch --reply-to ABCD --deliver turn --notify - <<'E'\nyour message\nE$/,
+      );
+  });
+
+  // Fails if words that are no id, a seat's name or an option's value get into a line to copy.
+  it("only what looks like an id or a name is in the line", async () => {
+    for (const id of ["$(id)", "a b", "`x`", "a;b", "-x", "x'y", "a\nb"]) {
+      const values = { mark: "$(id)" };
+      const said = await told((r) => reply.run(r.ctx, { values, positionals: [id, TEXT] }));
+      assert.ok(said.includes("\nbatolin reply <id> <<'E'\n"), said);
+      const sent = await told((r) => send.run(r.ctx, { values, positionals: [id, TEXT] }));
+      assert.ok(sent.includes("\nbatolin send <seat> - <<'E'\n"), sent);
+    }
+  });
+});
+
 describe("an empty body (4.6)", () => {
   // Fails if send or reply sends a message whose body on standard input is empty (no bytes, or
   // white space only: a command that went wrong in the shell), instead of a usage error that says

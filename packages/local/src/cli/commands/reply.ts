@@ -13,6 +13,7 @@ import { type Command, UsageError } from "../command.ts";
 import { listenHere, onlyAgy } from "../listening.ts";
 import { withCommand } from "../marker-for-id.ts";
 import {
+  asInput,
   asWhom,
   bodyOrRefused,
   emitSent,
@@ -45,7 +46,8 @@ export const reply: Command = {
   },
   async run(ctx, { values, positionals }) {
     const [id, ...rest] = positionals;
-    if (id === undefined || rest.length > 0) throw new UsageError("give one message id");
+    if (id === undefined) throw new UsageError("give one message id");
+    if (rest.length > 0) throw asInput("reply", id, values);
     if (values["listen"] === true) onlyAgy(ctx, "--listen");
     const mark = markOf(values);
     const client = await ctx.connect();
