@@ -35,7 +35,12 @@ const LISTEN = {
 };
 
 /** box's hub, its backup, and another computer to restore on, the network and the person faked. */
-function place(t: TestContext, change: (db: DatabaseSync, here: string) => void = () => {}) {
+function place(
+  t: TestContext,
+  change: (db: DatabaseSync, here: string) => void = () => {},
+  /** The device of the computer the hub was on, given this one's; null: the backup does not say. */
+  own: (here: string) => string | null = () => null,
+) {
   const [box, spare] = [new Sandbox(t), new Sandbox(t)];
   mkdirSync(spare.home, { recursive: true, mode: 0o700 });
   initializeHub(box.home, {
@@ -48,7 +53,7 @@ function place(t: TestContext, change: (db: DatabaseSync, here: string) => void 
   const db = new DatabaseSync(join(hubDir(box.home), "control.db"));
   change(db, here);
   db.close();
-  const text = makeBackup(hubDir(box.home), PASS, null);
+  const text = makeBackup(hubDir(box.home), PASS, own(here));
   const files = { backup: join(box.home, "kept.backup"), pass: join(box.home, "pass") };
   writeFileSync(files.backup, text, { mode: 0o600 });
   writeFileSync(files.pass, `${PASS}\n`, { mode: 0o600 });
@@ -170,31 +175,29 @@ describe("batolin hub restore, before anything is changed", () => {
     assert.notEqual(off.code, 0);
     assert.match(off.err, /the hub is still there, at https:\/\/192\.0\.2\.7:7443/);
     assert.match(off.err, /--old-hub-taken/);
-    p.terminal({ "out of your hands": false, "": true });
+    p.terminal({ "in somebody else": false, "": true });
     const no = await p.run(["--stale", "--old-hub-gone"]);
     assert.notEqual(no.code, 0);
     assert.match(no.err, /nothing is to be restored/);
     assert.equal(p.asked.length, 1);
     // Yes: told what it means, not asked whether it is stopped, and on to the next question.
     p.asked.length = 0;
-    p.terminal({ "out of your hands": true });
+    p.terminal({ "in somebody else": true });
     const yes = await p.run();
     assert.equal(yes.code, 0, yes.err);
     assert.match(yes.err, /does not come to yours by itself/);
     assert.match(yes.err, /What it sends meanwhile can be read there/);
     assert.deepEqual(
-      p.asked.map((q) => /out of your hands|stopped for good|by number/.exec(q)?.[0]),
-      ["out of your hands", "by number"],
+      p.asked.map((q) => /in somebody else|stopped for good|by number/.exec(q)?.[0]),
+      ["in somebody else", "by number"],
     );
     // Off a terminal, by the option alone; one made from the backup too is still asked about.
     p.asked.length = 0;
     Object.assign(hubRestoreHooks, { interactive: () => false });
     const said = await p.run(["--old-hub-taken"]);
     assert.match(said.err, /give --same-user/);
-    for (const other of [["--old-hub-gone"], ["--old-computer", "kept"]]) {
-      const both = await p.run(["--old-hub-taken", ...other]);
-      assert.match(both.err, /usage: --old-hub-taken is for/);
-    }
+    const both = await p.run(["--old-hub-taken", "--old-hub-gone"]);
+    assert.match(both.err, /usage: --old-hub-taken is for/);
     another(t, p);
     p.net.set("https://127.0.0.1:7443", { certificate: p.backup.der });
     member(p, { origin: "https://127.0.0.1:7443" });
@@ -202,6 +205,78 @@ describe("batolin hub restore, before anything is changed", () => {
       (await p.run(["--old-hub-taken"])).err,
       /another hub of this network is running: nothing changed/,
     );
+  });
+
+  // Fails if a stolen computer that is asleep keeps the owner from restoring, or is taken for gone.
+  it("in somebody else's hands, though it does not answer now: by the option", async (t) => {
+    const p = place(t);
+    assert.match((await p.run()).err, /or --old-hub-taken when somebody else has it/);
+    const off = await p.run(["--old-hub-taken"]);
+    assert.match(off.err, /not found now\. It may come back/);
+    assert.match(off.err, /What it sends meanwhile can be read there/);
+    // The backup does not say which computer it was on.
+    assert.doesNotMatch(off.err, /the device of the computer it was on/);
+    assert.match(off.err, /give --same-user/);
+    p.terminal({});
+    assert.equal((await p.run(["--old-hub-taken"])).code, 0);
+    assert.deepEqual(
+      p.asked.map((q) => /stopped for good|by number/.exec(q)?.[0]),
+      ["by number"],
+    );
+  });
+
+  // Fails if a person is asked twice about a stolen computer, or stopped for having said so; if the
+  // device of one they still have is said to be revoked; or if one is guessed about off a terminal.
+  it("the computer it was on: asked about first, and stolen is in somebody else's hands", async (t) => {
+    const p = place(t, undefined, () => BOX);
+    const topics = () =>
+      p.asked.map((q) => /lost or stolen|in somebody else|stopped for good|by number/.exec(q)?.[0]);
+    const revoked = /the device of the computer it was on \(box\) is revoked/;
+    for (const extra of [[], ["--old-hub-taken"], ["--old-hub-gone"]]) {
+      assert.match(
+        (await p.run(extra)).err,
+        /say what became of the computer the hub was on \(box\)/,
+      );
+    }
+    p.terminal({ "lost or stolen": true });
+    const silent = await p.run();
+    assert.match(silent.err, /not found now\. It may come back/);
+    assert.match(silent.err, revoked);
+    assert.deepEqual(topics(), ["lost or stolen"]);
+    // Not lost, and one answers: somebody may have opened it from the backup.
+    p.net.set("https://192.0.2.7:7443", { certificate: p.backup.der });
+    for (const args of [[], ["--old-computer", "kept"]]) {
+      p.asked.length = 0;
+      p.terminal({ "in somebody else": true });
+      const kept = await p.run(args);
+      assert.match(kept.err, /still there.* While it runs:/);
+      assert.doesNotMatch(kept.err, revoked);
+      const first = args.length === 0 ? ["lost or stolen"] : [];
+      assert.deepEqual(topics(), [...first, "in somebody else"]);
+    }
+    p.asked.length = 0;
+    p.terminal({ "lost or stolen": true });
+    assert.match((await p.run()).err, revoked);
+    assert.deepEqual(topics(), ["lost or stolen"]);
+  });
+
+  // Fails if a person who restores on the very computer the hub was on cannot say that somebody
+  // else opened one from the backup, or is told that this computer's own device goes.
+  it("on the computer it was on, with one opened from the backup elsewhere", async (t) => {
+    const p = place(
+      t,
+      (db, here) => device(db, here, admin(db)),
+      (here) => here,
+    );
+    p.net.set("https://192.0.2.7:7443", { certificate: p.backup.der });
+    assert.match((await p.run()).err, /nothing is to be restored/);
+    const off = await p.run(["--old-hub-taken"]);
+    assert.match(off.err, /give --same-user/);
+    assert.doesNotMatch(off.err, /is revoked, before yours starts/);
+    p.terminal({ "in somebody else": true });
+    await p.run();
+    assert.doesNotMatch(p.asked.join(), /lost or stolen|stopped for good/);
+    assert.match(p.asked[0] ?? "", /in somebody else/);
   });
 
   it("one made from the backup already: shows its code, and asks whose it is", async (t) => {
@@ -282,6 +357,12 @@ describe("batolin hub restore, before anything is changed", () => {
     assert.doesNotMatch(gone, /bobs, of lan:bob/);
     answers("2");
     assert.match((await p.run()).err, /2 is none of them: nothing changed/);
+    Object.assign(hubRestoreHooks, { interactive: () => false });
+    const off = (await p.run(["--old-hub-gone"])).err;
+    assert.match(
+      off,
+      /Not asked which accounts were removed since the backup: lan:bob valid again/,
+    );
     for (const name of ["julian", "nobody"]) {
       const r = await p.run(["--old-hub-gone", "--removed-user", name]);
       assert.match(r.err, /the backup has no such account beside the administrator's/);

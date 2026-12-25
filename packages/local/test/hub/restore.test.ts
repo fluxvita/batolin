@@ -18,6 +18,7 @@ import {
 } from "../../src/hub/lan/restore.ts";
 import { startLanHub } from "../../src/hub/lan/start.ts";
 import { removeTree } from "../helpers.ts";
+import { confirmJwk } from "./confirm-jwk.ts";
 import { fetchPinned, NETWORK, rig } from "./lan-rig.ts";
 
 const PASS = "correct horse battery staple";
@@ -235,19 +236,21 @@ describe("a hub made again from its backup", () => {
     );
   });
 
-  // Fails if a device is not marked, one revoked is, or any is when nothing was said of the old hub.
+  // Fails if a device is not marked, one revoked or this computer's own is, or any is when nothing was said of the old hub.
   it("marks the devices to join again, when the old hub runs in other hands", async (t) => {
     const { backup, members } = await backedUp(t);
+    const here = "H".repeat(43);
+    const register = { device: here, name: "here", confirmKey: confirmJwk() };
     const marked = (o: object) => {
       const home = place(t);
-      restoreHub(home, backup, { ...where, ...o });
+      restoreHub(home, backup, { ...where, register, ...o });
       const dir = installRestored(home);
       const is = (id: string) =>
         one(dir, "SELECT count(*) AS n FROM lan_rejoins WHERE device = ?", id)["n"];
-      return [is(members.other.device.id), is(members.spare.device.id)];
+      return [is(members.other.device.id), is(members.spare.device.id), is(here)];
     };
-    assert.deepEqual(marked({ rejoin: true, revoke: [members.spare.device.id] }), [1, 0]);
-    assert.deepEqual(marked({}), [0, 0]);
+    assert.deepEqual(marked({ rejoin: true, revoke: [members.spare.device.id] }), [1, 0, 0]);
+    assert.deepEqual(marked({}), [0, 0, 0]);
   });
 
   it("leaves nothing when it cannot be made, and never takes a hub's place", async (t) => {

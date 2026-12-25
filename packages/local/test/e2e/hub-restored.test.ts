@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import type { CloudFile } from "../../src/cloud/cloud-file.ts";
 import { writeFileSync } from "../helpers.ts";
@@ -24,6 +25,16 @@ import {
 // it: the new hub is at the address the old one had.
 
 const LAN = "192.168.77.1";
+
+/** `f` on the control.db of the hub on `d`. */
+function onHub<T>(d: Device, f: (db: DatabaseSync) => T): T {
+  const db = new DatabaseSync(join(d.home, "hub", "control.db"), { timeout: 5000 });
+  try {
+    return f(db);
+  } finally {
+    db.close();
+  }
+}
 
 describe("a hub made again from its backup, every part a process of its own", {
   skip: NOT_AMONG_FEW,
@@ -83,7 +94,8 @@ describe("a hub made again from its backup, every part a process of its own", {
       const r = await spare.cli(["hub", "restore", file, ...listen], {
         answers: [
           { when: /The backup's passphrase: $/, type: passphrase },
-          { when: /out of your hands[^◇]*$/, type: "n" },
+          { when: /Is that computer lost or stolen\?[^◇]*$/, type: "n" },
+          { when: /in somebody else's hands[^◇]*$/, type: "n" },
         ],
       });
       assert.notEqual(r.code, 0);
@@ -102,7 +114,6 @@ describe("a hub made again from its backup, every part a process of its own", {
       const r = await spare.ok(["hub", "restore", file, ...listen], {
         answers: [
           { when: /The backup's passphrase: $/, type: passphrase },
-          { when: /Is the old hub stopped for good, or gone\?[^◇]*$/, type: "y" },
           { when: /Is that computer lost or stolen\?[^◇]*$/, type: "y" },
           { when: /by number \(Enter for none\): $/, type: "" },
           { when: /New batolin passphrase for this computer: $/, type: PASS },
@@ -139,62 +150,96 @@ describe("a hub made again from its backup, every part a process of its own", {
   });
 
   // Fails if the owner cannot restore the hub while the old one runs in somebody else's hands; if
-  // box is not revoked, or is asked about; or if laptop, connected to the old one all along, cannot
+  // box is not revoked, or is asked about; if a device of bob's, removed since, is not; or if laptop, connected to the old one all along, cannot
   // be brought over.
-  it("box stolen, its hub running: on spare, laptop brought over by hand", {
-    timeout: 300_000,
-  }, async (t) => {
-    const all = devices(t);
-    const [box, laptop, spare] = ["box", "laptop", "spare"].map((n) => all.device(n)) as [
-      Device,
-      Device,
-      Device,
-    ];
-    const on = (await bindable("::1", 0)) ? "::1" : "127.0.0.2";
-    const port = await freePort("127.0.0.1", on);
-    const next = await freePort("127.0.0.1", on);
-    for (const d of [box, laptop, spare]) {
-      d.also("./one-lan.ts", { BL_E2E_LAN_ON: on, BL_E2E_LAN_PORT: String(port) });
-    }
-    await localsUp(all, [box, laptop, spare]);
-    await hubUp(all, box, port, LAN);
-    await joined(all, box, laptop, port, LAN);
-    await teamShared(all, box, laptop);
-    const [file, pass, own] = ["kept.backup", "pass", "own"].map((f) => join(all.root, f)) as [
-      string,
-      string,
-      string,
-    ];
-    writeFileSync(pass, "twenty characters it is\n", { mode: 0o600 });
-    writeFileSync(own, `${PASS}\n`, { mode: 0o600 });
-    await box.ok(["hub", "backup", file, "--passphrase-file", pass]);
-    await all.step("spare restores it, beside the one that runs", async () => {
-      const argv = ["hub", "restore", file, "--backup-passphrase-file", pass];
-      argv.push("--passphrase-file", own, "--listen", `${LAN}:${next}`, "--same-user");
-      const no = await spare.cli([...argv, "--stale", "--old-hub-gone", "--old-computer", "lost"]);
-      assert.notEqual(no.code, 0);
-      const r = await spare.ok([...argv, "--old-hub-taken"], { ms: 60_000 });
-      assert.match(r.all, /Yet to come: laptop\./);
-      assert.match(r.all, /still connected to the other hub does not[^\n]* marked to join again/);
-      await connected(all, spare);
-      const listed = await spare.json<{ name: string; self: boolean; revoked: boolean }[]>([
-        "device",
-        "list",
+  for (const running of [true, false]) {
+    const name = running
+      ? "box stolen, its hub running: on spare, laptop brought over by hand"
+      : "a hub of the old key silent, back afterwards: laptop brought over by hand, box kept";
+    it(name, { timeout: 300_000 }, async (t) => {
+      const all = devices(t);
+      const [box, laptop, spare] = ["box", "laptop", "spare"].map((n) => all.device(n)) as [
+        Device,
+        Device,
+        Device,
+      ];
+      const on = (await bindable("::1", 0)) ? "::1" : "127.0.0.2";
+      const port = await freePort("127.0.0.1", on);
+      const next = await freePort("127.0.0.1", on);
+      for (const d of [box, laptop, spare]) {
+        d.also("./one-lan.ts", { BL_E2E_LAN_ON: on, BL_E2E_LAN_PORT: String(port) });
+      }
+      await localsUp(all, [box, laptop, spare]);
+      await hubUp(all, box, port, LAN);
+      await joined(all, box, laptop, port, LAN);
+      await teamShared(all, box, laptop);
+      const [file, pass, own] = ["kept.backup", "pass", "own"].map((f) => join(all.root, f)) as [
+        string,
+        string,
+        string,
+      ];
+      writeFileSync(pass, "twenty characters it is\n", { mode: 0o600 });
+      writeFileSync(own, `${PASS}\n`, { mode: 0o600 });
+      // Another account, with a device: written into the hub, as it was before it was removed.
+      const bobs = "B".repeat(43);
+      onHub(box, (db) => {
+        const at = "2026-01-01T00:00:00.000Z";
+        db.prepare("INSERT INTO users (id, created) VALUES ('u-bob', ?)").run(at);
+        db.prepare("INSERT INTO lan_accounts VALUES ('u-bob', 'bob', ?)").run(at);
+        db.prepare(
+          "INSERT INTO devices (id, user, name, created) VALUES (?, 'u-bob', 'bobs', ?)",
+        ).run(bobs, at);
+      });
+      await box.ok(["hub", "backup", file, "--passphrase-file", pass]);
+      if (!running) await box.ok(["hub", "stop"]);
+      await all.step("spare restores it, the old one in other hands", async () => {
+        const argv = ["hub", "restore", file, "--backup-passphrase-file", pass];
+        argv.push("--passphrase-file", own, "--listen", `${LAN}:${next}`, "--same-user");
+        argv.push("--old-computer", running ? "lost" : "kept");
+        if (running) {
+          const kept = argv.map((a) => (a === "lost" ? "kept" : a));
+          const no = await spare.cli([...kept, "--stale", "--old-hub-gone"]);
+          assert.notEqual(no.code, 0);
+        }
+        const r = await spare.ok([...argv, "--old-hub-taken", "--removed-user", "bob"], {
+          ms: 60_000,
+        });
+        assert.match(r.all, /Every device of lan:bob is revoked/);
+        const revokedAt = onHub(
+          spare,
+          (db) =>
+            db.prepare("SELECT revoked_at FROM devices WHERE id = ?").get(bobs)?.["revoked_at"],
+        );
+        assert.equal(typeof revokedAt, "string", "bob's device cannot connect");
+        assert.match(r.all, running ? /Yet to come: laptop\./ : /Yet to come: .*laptop/);
+        assert.match(r.all, /connected to the other hub does not[^\n]* marked to join again/);
+        await connected(all, spare);
+        const listed = await spare.json<{ name: string; self: boolean; revoked: boolean }[]>([
+          "device",
+          "list",
+        ]);
+        // box's, by this computer's name: revoked when that computer is lost, and only then.
+        const revoked = listed.filter((d) => d.revoked);
+        assert.equal(revoked.length, running ? 1 : 0, JSON.stringify(listed));
+        if (running) assert.ok(revoked[0]?.self === false && revoked[0].name !== "laptop");
+      });
+      const hubOf = (d: Device) =>
+        (JSON.parse(readFileSync(join(d.home, "cloud.json"), "utf8")) as CloudFile).origin;
+      if (!running) {
+        // Not found before: laptop looks at the address it knows, and the old one is there again.
+        await box.ok(["hub", "start", "--allow-idle-sleep"]);
+        await connected(all, laptop, 120_000);
+      }
+      assert.equal((await cloud(laptop)).state, "connected");
+      assert.equal(hubOf(laptop), `https://${LAN}:${port}`, "still with the old one");
+      await rejoined(all, spare, laptop, `${LAN}:${next}`);
+      assert.equal(hubOf(laptop), `https://${LAN}:${next}`);
+      assert.deepEqual((await laptop.json<{ lines: string[] }>(["device", "lines"])).lines, [
+        "team",
       ]);
-      // box's, by this computer's name: revoked, without being asked about.
-      const revoked = listed.filter((d) => d.revoked);
-      assert.equal(revoked.length, 1, JSON.stringify(listed));
-      assert.ok(revoked[0]?.self === false && revoked[0].name !== "laptop");
+      all.done();
     });
-    const hubOf = (d: Device) =>
-      (JSON.parse(readFileSync(join(d.home, "cloud.json"), "utf8")) as CloudFile).origin;
-    assert.equal((await cloud(laptop)).state, "connected");
-    assert.equal(hubOf(laptop), `https://${LAN}:${port}`, "still with the old one");
-    await rejoined(all, spare, laptop, `${LAN}:${next}`);
-    assert.equal(hubOf(laptop), `https://${LAN}:${next}`);
-    assert.deepEqual((await laptop.json<{ lines: string[] }>(["device", "lines"])).lines, ["team"]);
-    all.done();
-  });
+  }
 
   // Fails if the computer the hub was on, in it already, cannot restore it with options alone;
   // if the hub that was there is deleted, not put aside; if its device is asked about as lost; or

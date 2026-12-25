@@ -84,9 +84,9 @@ export const hubRestore: Command = {
     if (lost !== undefined && lost !== "lost" && lost !== "kept") {
       throw new UsageError("--old-computer is lost or kept");
     }
-    if (values["old-hub-taken"] === true && (lost === "kept" || values["old-hub-gone"] === true)) {
+    if (values["old-hub-taken"] === true && values["old-hub-gone"] === true) {
       throw new UsageError(
-        "--old-hub-taken is for a hub that runs in somebody else's hands: not with --old-hub-gone or --old-computer kept",
+        "--old-hub-taken is for a hub in somebody else's hands, which may come back: not with --old-hub-gone",
       );
     }
     const dir = await operatorHubDir(ctx, "hub restore");
@@ -140,20 +140,23 @@ async function restore(ctx: CommandContext, a: Asked): Promise<number> {
       null,
     );
   }
-  const taken = await lookForOld(ctx, backup, cloud, values);
-  // One that runs in somebody else's hands cannot be stopped: that was said, and answered.
+  const old = await oldComputer(ctx, backup, devices, key.thumbprint, values);
+  const taken = await lookForOld(ctx, backup, cloud, { values, old });
+  // One in somebody else's hands cannot be stopped, whether it runs now or not: that was said.
   if (!taken) {
     await agreed(
       ctx,
-      "Two hubs of one network at once lose messages: the old one must not run any more, and not come back.",
+      "Two hubs of one network at once lose messages: the old one must not run any more, and not come back. If somebody else has its computer or its key, answer no, and run this again with --old-hub-taken.",
       "Is the old hub stopped for good, or gone?",
-      values["old-hub-gone"] === true ? "" : "--old-hub-gone",
+      values["old-hub-gone"] === true
+        ? ""
+        : "--old-hub-gone, or --old-hub-taken when somebody else has it",
     );
   }
   const removed = await removedSince(ctx, accountsOf(backup), devices, values);
   const gone = new Set(removed.map((a) => a.user));
   const left = devices.filter((d) => !gone.has(d.user));
-  const revoke = await toRevoke(ctx, backup, left, { me: key.thumbprint, taken, values });
+  const revoke = await toRevoke(ctx, left, { me: key.thumbprint, old, values });
   if (!(await sameUserConfirmed(ctx, values))) return EXIT.ok;
   const where = await listenOn(ctx, backup, values["listen"] as string | undefined);
 
@@ -225,7 +228,7 @@ async function restore(ctx: CommandContext, a: Asked): Promise<number> {
             `Yet to come: ${others.map((d) => visible(d.name)).join(", ")}. They follow by themselves within 30 days, once they are on and find it on the network.`,
             ...(taken
               ? [
-                  "One still connected to the other hub does not, and what it sends is read there. They are marked to join again, for 24 hours: until then the first of the two commands is not needed.",
+                  "One connected to the other hub does not, and what it sends is read there. They are marked to join again, for 24 hours: until then the first of the two commands is not needed.",
                 ]
               : []),
             `One that does not: batolin device rejoin <device> here, then batolin device join --lan ${address.includes(":") ? `[${address}]` : address}:${file.port} --rejoin, on it.`,
@@ -413,7 +416,13 @@ async function removedSince(
       return a;
     });
   }
-  if (accounts.length === 0 || !hubRestoreHooks.interactive(ctx)) return [];
+  if (accounts.length === 0) return [];
+  if (!hubRestoreHooks.interactive(ctx)) {
+    ctx.stderr.write(
+      `Not asked which accounts were removed since the backup: ${accounts.map((a) => `lan:${visible(a.name)}`).join(", ")} valid again. For one that was: --removed-user <name>\n`,
+    );
+    return [];
+  }
   const of = (a: Account) => {
     const own = devices.filter((d) => d.user === a.user && !d.revoked);
     if (own.length === 0) return "no device";
@@ -460,7 +469,7 @@ function summary(backup: Backup, devices: Registered[], me: string): string[] {
     `The backup is of network ${backup.hub.network_id}, made at ${backup.at.toISOString()} by batolin ${visible(backup.batolin)}: administrator ${visible(admin)}, ${n(there.length, "device")}, ${n(lines, "line")}.`,
     "The network goes back to then. What was changed since is not in it, and is to be done again:",
     "- a device revoked, a collaborator removed, rules made stricter: as before that change, until it is made again",
-    "- an account removed: valid again, and its devices with it: say so when asked, and they are revoked",
+    "- an account removed: valid again, and its devices with it: say so when asked (or with --removed-user), and they are revoked",
     "- a line removed: there again, until its owner removes it again",
     "- a line, an account or a device added: not there; the line stays on its computers and can be shared again",
     "- a name given up and taken again: its session is let go once, and what it had waiting to be sent is refused",
@@ -504,8 +513,9 @@ async function lookForOld(
   ctx: CommandContext,
   backup: Backup,
   cloud: CloudFile | null,
-  values: Record<string, unknown>,
+  o: { values: Record<string, unknown>; old: OldComputer | null },
 ): Promise<boolean> {
+  const { values, old } = o;
   const { hub, der } = backup;
   const at = (address: string, port: number) =>
     `https://${address.includes(":") ? `[${address}]` : address}:${port}`;
@@ -541,8 +551,10 @@ async function lookForOld(
       }
     }),
   );
-  const taken = alive.length > 0;
-  if (taken) await outOfTheirHands(ctx, alive.sort(), values["old-hub-taken"] === true);
+  // Said, it holds though the hub does not answer now: a stolen computer may be asleep.
+  const said = values["old-hub-taken"] === true || old?.lost === true;
+  const taken = said || alive.length > 0;
+  if (taken) await outOfTheirHands(ctx, alive.sort(), said, old);
   if (later.length === 0) return taken;
   ctx.stderr.write(
     [
@@ -576,13 +588,15 @@ async function lookForOld(
 }
 
 /**
- * The hub answers with the backup's own certificate: refused, unless the person says that it is not
- * theirs any more. Not by --stale, which says something else.
+ * The hub answers with the backup's own certificate, at `origins`: refused, unless the person says
+ * that it is not theirs any more. Not by --stale, which says something else. `said` beforehand, it
+ * may be at none. `old`: the computer it was on; its device is revoked when that is lost.
  */
 async function outOfTheirHands(
   ctx: CommandContext,
   origins: string[],
   said: boolean,
+  old: OldComputer | null,
 ): Promise<void> {
   const there = `the hub is still there, at ${origins.join(" and ")}`;
   const no = refused(`${there}: nothing is to be restored`, [
@@ -593,54 +607,75 @@ async function outOfTheirHands(
   if (!said && !hubRestoreHooks.interactive(ctx)) throw no;
   ctx.stderr.write(
     [
-      `${there[0]?.toUpperCase()}${there.slice(1)}. While it runs:`,
+      origins.length === 0
+        ? "The old hub was not found now. It may come back, and while it runs:"
+        : `${there[0]?.toUpperCase()}${there.slice(1)}. While it runs:`,
       "- a device connected to it stays with it, and does not come to yours by itself. What it sends meanwhile can be read there",
       "- on each of them, once yours runs: batolin device join --lan <address of yours> --rejoin, approved here. They are marked for it for 24 hours, and listed at the end",
-      "- the device of the computer it was on is revoked, before yours starts",
+      ...(old?.lost === true
+        ? [
+            `- the device of the computer it was on (${visible(old.name)}) is revoked, before yours starts`,
+          ]
+        : []),
       "If it is still yours, do not restore: hand it over (batolin hub handover), or renew its certificate (batolin hub rekey).",
       "",
     ].join("\n"),
   );
   if (said) return;
   const question =
-    "Is that computer, or the hub's key, out of your hands (stolen, or somebody has this backup)?";
+    "Is it, or its key, in somebody else's hands (stolen, or opened from this backup)?";
   if (!(await hubRestoreHooks.yes(ctx, question))) throw no;
 }
 
-/** The devices revoked before the hub starts: the old computer's, asked by itself, and others. */
-async function toRevoke(
+/** The computer the hub was on, when it is another than this one, its device in the backup. */
+interface OldComputer {
+  id: string;
+  name: string;
+  /** Lost or stolen: its device is revoked, and the hub on it is in somebody else's hands. */
+  lost: boolean;
+}
+
+/**
+ * What became of the computer the hub was on, asked before anything else about the old hub: its
+ * answer says already in whose hands that is. Null when there is no other computer to ask about, or
+ * its device is to be revoked by --revoke anyway.
+ */
+async function oldComputer(
   ctx: CommandContext,
   backup: Backup,
   devices: Registered[],
-  o: { me: string; taken: boolean; values: Record<string, unknown> },
+  me: string,
+  values: Record<string, unknown>,
+): Promise<OldComputer | null> {
+  const d = devices.find((x) => x.id === backup.own && !x.revoked && x.id !== me);
+  const named = (values["revoke"] as string[] | undefined) ?? [];
+  if (d === undefined || named.includes(d.id) || named.includes(d.name)) return null;
+  const { id, name } = d;
+  const said = values["old-computer"];
+  if (said !== undefined) return { id, name, lost: said === "lost" };
+  if (!hubRestoreHooks.interactive(ctx)) {
+    throw new UsageError(
+      `not in a terminal: say what became of the computer the hub was on (${visible(name)}), with --old-computer lost or --old-computer kept`,
+    );
+  }
+  const question = `The hub was on ${visible(name)}. Is that computer lost or stolen? Its device is revoked then`;
+  return { id, name, lost: await hubRestoreHooks.yes(ctx, question) };
+}
+
+/** The devices revoked before the hub starts: the old computer's when it is lost, and others. */
+async function toRevoke(
+  ctx: CommandContext,
+  devices: Registered[],
+  o: { me: string; old: OldComputer | null; values: Record<string, unknown> },
 ): Promise<string[]> {
-  const { me, taken, values } = o;
+  const { me, old, values } = o;
   const there = devices.filter((d) => !d.revoked && d.id !== me);
   const chosen = new Set<string>();
   for (const given of (values["revoke"] as string[] | undefined) ?? []) {
     chosen.add(named(there, given));
   }
-  const old = there.find((d) => d.id === backup.own);
   const interactiveHere = hubRestoreHooks.interactive(ctx);
-  if (taken && old !== undefined) {
-    // Out of the person's hands: said already, and not asked again.
-    chosen.add(old.id);
-  } else if (old !== undefined && !chosen.has(old.id)) {
-    const said = values["old-computer"];
-    if (said === undefined && !interactiveHere) {
-      throw new UsageError(
-        `not in a terminal: say what became of the computer the hub was on (${visible(old.name)}), with --old-computer lost or --old-computer kept`,
-      );
-    }
-    const lost =
-      said === undefined
-        ? await hubRestoreHooks.yes(
-            ctx,
-            `The hub was on ${visible(old.name)}. Is that computer lost or stolen? Its device is revoked then`,
-          )
-        : said === "lost";
-    if (lost) chosen.add(old.id);
-  }
+  if (old?.lost === true) chosen.add(old.id);
   const rest = there.filter((d) => !chosen.has(d.id) && d.id !== old?.id);
   if (values["revoke"] === undefined && interactiveHere && rest.length > 0) {
     ctx.stderr.write(
