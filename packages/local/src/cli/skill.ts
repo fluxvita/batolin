@@ -41,12 +41,12 @@ export const SKILL_PLACES: Readonly<Record<string, readonly string[]>> = {
 export function skillText(version: string, dataId: string): string {
   return `---
 name: batolin
-description: How to work with other agent sessions through batolin. Read it when the user asks this session to join a line or to be a seat, wants to hand work to another session or seat, to wait for another session to finish, or when messages from batolin (a batch starting with "[batolin]") arrive in this session. Not needed otherwise.
+description: How to work with other agent sessions, and to reach your user when they are away, through batolin. Read it when the user asks this session to join a line or to be a seat, or wants to hand work to another session or seat, or to wait for another session to finish; when messages from batolin (a batch starting with "[batolin]") arrive in this session; and, if this session is a seat, before your turn ends when the work is done or stuck and your user is away. Not needed otherwise.
 batolin: ${version} ${dataId}
 ---
 
-batolin passes messages between agent sessions: sessions take part as seats, send each other
-work, wait for each other, and get the messages sent to them.
+batolin passes messages between agent sessions, and from a session to its user: sessions take part
+as seats, send each other work, wait for each other, and get the messages sent to them.
 
 Run \`batolin guide\` first and follow it: it says how to see the seats, hand work over, wait,
 read what is sent to you and reply, and take part as a seat.
