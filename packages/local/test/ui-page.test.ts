@@ -7,10 +7,11 @@
 
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import type { RemoteAccount } from "../src/cloud/account-link.ts";
 import type { AccountStatus } from "../src/local/admin.ts";
 import type { SeatSignals } from "../src/local/signals.ts";
+import { quoted as quotedOnTheCommandLine } from "../src/names.ts";
 import { uiAssets } from "../src/ui/assets.ts";
 import {
   call,
@@ -28,6 +29,7 @@ import {
 } from "../src/ui/page/capabilities.js";
 import { renderRelations } from "../src/ui/page/collab.js";
 import { renderConstellationCosmos } from "../src/ui/page/constellation.js";
+import { normalizeTranscript, resumeTranscript } from "../src/ui/page/graph.js";
 import {
   claimPendingJoin,
   createInboxSheetController,
@@ -48,11 +50,11 @@ import {
   createOpsViewController,
   parseRulesCheckJudged,
 } from "../src/ui/page/ops-view.js";
-import { pruneOverlayDedupeKeys } from "../src/ui/page/overlay.js";
+import { joinBlocker, pruneOverlayDedupeKeys } from "../src/ui/page/overlay.js";
 import { renderTerritoryCanvas } from "../src/ui/page/overview.js";
 import { createPopoversController } from "../src/ui/page/popovers.js";
 import { createSeatDrawerController } from "../src/ui/page/seat-drawer.js";
-import { formatDurationShort, renderPlainText, visible } from "../src/ui/page/text.js";
+import { formatDurationShort, quoted, renderPlainText, visible } from "../src/ui/page/text.js";
 import {
   formatQuotaObservedAt,
   normalizeDecisionInbox,
@@ -1449,7 +1451,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.ok(
         dom
           .findAll(sheet, (n) => n.className === "prop-err" && !n.hidden)
-          .some((e) => e.textContent.includes("backup-mac")),
+          .some((e) => e.textContent.includes('(confirm_by: "lan:alice" / "backup-mac")')),
       );
 
       // target_here missing/null -> fail closed: no confirm button, no hub.addresses, reject still works
@@ -1868,6 +1870,256 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     } finally {
       dom.restore();
     }
+  });
+
+  describe("a conversation whose stream broke off (#701)", () => {
+    const entry = (n: number) => ({
+      at: new Date(Date.UTC(2026, 0, 1, 0, 0, n)).toISOString(),
+      kind: n % 2 === 0 ? "user" : "assistant",
+      text: `turn ${n}`,
+    });
+    const span = (from: number, to: number) =>
+      Array.from({ length: to - from + 1 }, (_, i) => entry(from + i));
+
+    /** The drawer open on seat dev, its conversation followed and `shown` given. */
+    function opened(t: TestContext, shown: ReturnType<typeof entry>[]) {
+      t.mock.timers.enable({
+        apis: ["setTimeout", "Date"],
+        now: new Date(2026, 0, 5, 15, 49).getTime(),
+      });
+      const dom = installFakeDom([
+        "seat-drawer",
+        "drawer-backdrop",
+        "drawer-host-ic",
+        "drawer-seat-name",
+        "drawer-seat-state",
+        "drawer-seat-sub",
+        "drawer-actions",
+        "drawer-question-sec",
+        "drawer-health-sec",
+        "drawer-steps-sec",
+        "drawer-steps",
+        "drawer-result-sec",
+        "drawer-detail",
+        "drawer-queue",
+        "drawer-queue-cnt",
+        "drawer-tab-overview",
+        "drawer-tab-transcript",
+        "drawer-overview-pane",
+        "drawer-transcript-pane",
+        "drawer-tx-list",
+        "drawer-tx-notice",
+        "drawer-tx-badge",
+        "drawer-tx-scope",
+        "triage-dock",
+        "proposal-sheet",
+        "proposal-backdrop",
+        "drawer-tx-broken",
+      ]);
+      t.after(() => dom.restore());
+      const frames: Record<string, unknown>[] = [];
+      const page: Record<string, unknown> = {
+        line: "team",
+        connected: true,
+        nextId: 1,
+        me: "alice",
+        localDevice: "box",
+        status: { objects: new Map([["dev", { seat: "dev", state: "idle", user: "alice" }]]) },
+        allLines: new Map(),
+        queueSeat: null,
+        queueLine: null,
+        drawerTab: "transcript",
+        triageOpen: false,
+        transcriptId: null,
+        transcriptSeat: null,
+        transcriptEntries: [],
+        transcriptError: null,
+        transcriptFilter: "all",
+        queueTickets: { begin: () => 1, current: () => true },
+        capabilities: {},
+      };
+      const drawer = createSeatDrawerController({
+        page: page as never,
+        el: dom.el as never,
+        ask: (async () => ({ ok: true as const, result: [] })) as never,
+        sendWs: (frame) => {
+          frames.push(frame);
+          return true;
+        },
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
+        copyText: () => {},
+        showReceipt: () => {},
+        recordHistory: () => {},
+        draw: () => {},
+      });
+      const give = (entries: ReturnType<typeof entry>[]) => {
+        for (const e of entries) drawer.transcriptEvent({ event: "entry", entry: e });
+      };
+      const follows = () => frames.filter((f) => f["follow"] === "seat.transcript.follow");
+      drawer.openSeatDrawer("dev", { tab: "transcript" });
+      give(shown);
+      drawer.transcriptEvent({ event: "synced" });
+      return {
+        page,
+        drawer,
+        frames,
+        give,
+        follows,
+        entries: () => page["transcriptEntries"] as { text: string }[],
+        stale: (id: string) => dom.el(id).getAttribute("data-stale"),
+        warns: () => dom.el("drawer-tx-broken").className.includes("is-warn"),
+        texts: () => (page["transcriptEntries"] as { text: string }[]).map((e) => e.text),
+        said: () =>
+          dom.el("drawer-tx-broken").hidden ? "" : dom.el("drawer-tx-broken").textContent,
+      };
+    }
+    const texts = (from: number, to: number) => span(from, to).map((e) => e.text);
+
+    // Fails if the drawer does not say so and since when, drops what it shows, does not follow again once
+    // connected, or then has a turn twice or lacks one of those that came meanwhile.
+    it("the page's connection lost: said, followed again, no turn twice or missing", (t) => {
+      const d = opened(t, span(1, 5));
+      assert.equal(d.said(), "");
+      const kept = d.entries()[2];
+
+      d.page["connected"] = false;
+      d.drawer.disconnected();
+      assert.match(d.said(), /^Not live since 15:49: the connection to batolin was lost/);
+      assert.deepEqual(d.texts(), texts(1, 5));
+      t.mock.timers.tick(60_000);
+      assert.equal(d.follows().length, 1, "not asked for while there is no connection");
+      d.drawer.disconnected();
+      assert.match(d.said(), /^Not live since 15:49:/, "since it broke, not since the last try");
+      for (const id of ["drawer-overview-pane", "drawer-seat-state"]) {
+        assert.equal(d.stale(id), "As of 15:49: not live", id);
+      }
+
+      d.page["connected"] = true;
+      d.drawer.connected();
+      assert.equal(d.follows().length, 2);
+      assert.deepEqual(d.follows()[1]?.["params"], { seat: "dev", tail: 200 });
+      assert.equal(d.stale("drawer-overview-pane") ?? null, null);
+      assert.equal(d.follows()[1]?.["line"], "team");
+      d.give(span(1, 8));
+      assert.deepEqual(d.texts(), texts(1, 5), "as it was until all of it is there");
+      assert.notEqual(d.said(), "");
+      d.drawer.transcriptEvent({ event: "synced" });
+      assert.deepEqual(d.texts(), texts(1, 8));
+      assert.equal(d.entries()[2], kept, "the same entry: its fold stays as it was");
+      assert.equal(d.said(), "");
+      d.give(span(9, 9));
+      assert.deepEqual(d.texts(), texts(1, 9), "live again");
+    });
+
+    // Fails if a stream that ends by itself is not followed again, is asked for without a growing
+    // wait, or if a refusal meanwhile takes away what is shown.
+    it("the stream ended while connected: tried again, with a growing wait", (t) => {
+      const d = opened(t, span(1, 3));
+      d.drawer.transcriptEnded({ reason: "adapter_offline" });
+      assert.match(d.said(), /^Not live since 15:49: the conversation cannot be read right now/);
+      t.mock.timers.tick(999);
+      assert.equal(d.follows().length, 1);
+      t.mock.timers.tick(1);
+      assert.equal(d.follows().length, 2);
+
+      d.drawer.transcriptEnded({ error: { code: "no_instance", message: "no session" } });
+      assert.match(d.said(), /^This seat has no session now\. This is its last one;/);
+      assert.equal(d.warns(), false, "not a fault");
+      assert.deepEqual(d.texts(), texts(1, 3));
+      t.mock.timers.tick(1_999);
+      assert.equal(d.follows().length, 2);
+      t.mock.timers.tick(1);
+      assert.equal(d.follows().length, 3);
+      d.give(span(1, 4));
+      d.drawer.transcriptEvent({ event: "synced" });
+      assert.deepEqual(d.texts(), texts(1, 4));
+      assert.equal(d.said(), "");
+    });
+
+    // Fails if the page being connected again while it is already read anew opens a second stream,
+    // and with it every entry twice.
+    it("connected again while it is read anew: one stream", (t) => {
+      const d = opened(t, span(1, 3));
+      d.drawer.transcriptEnded({ reason: "adapter_offline" });
+      t.mock.timers.tick(1_000);
+      assert.equal(d.follows().length, 2);
+      d.give(span(1, 2));
+      d.drawer.connected();
+      assert.equal(d.follows().length, 2);
+      d.give(span(3, 4));
+      d.drawer.transcriptEvent({ event: "synced" });
+      assert.deepEqual(d.texts(), texts(1, 4));
+    });
+
+    // Fails if one that breaks off again and again is read whole every second, or if one that held
+    // is waited for as long as those.
+    it("the wait: short again only once it held for a while", (t) => {
+      const d = opened(t, span(1, 3));
+      const breaks = (wait: number) => {
+        const n = d.follows().length;
+        d.drawer.transcriptEvent({ event: "lost" });
+        t.mock.timers.tick(wait - 1);
+        assert.equal(d.follows().length, n, `not before ${wait} ms`);
+        t.mock.timers.tick(1);
+        assert.equal(d.follows().length, n + 1, `after ${wait} ms`);
+        d.give(span(1, 3));
+        d.drawer.transcriptEvent({ event: "synced" });
+      };
+      breaks(1_000);
+      breaks(2_000);
+      breaks(4_000);
+      t.mock.timers.tick(30_000);
+      breaks(1_000);
+    });
+
+    // Fails if events dropped on the way leave a hole in what is shown.
+    it("entries lost on the way: read again", (t) => {
+      const d = opened(t, span(1, 3));
+      const id = d.page["transcriptId"];
+      d.drawer.transcriptEvent({ event: "lost" });
+      assert.deepEqual(d.frames.at(-1), { unfollow: id });
+      t.mock.timers.tick(1_000);
+      d.give(span(1, 6));
+      d.drawer.transcriptEvent({ event: "synced" });
+      assert.deepEqual(d.texts(), texts(1, 6));
+    });
+
+    // Fails if a drawer closed meanwhile is followed again, or keeps saying it is not live.
+    it("closed meanwhile: not followed again", (t) => {
+      const d = opened(t, span(1, 3));
+      d.drawer.transcriptEnded({ reason: "adapter_offline" });
+      d.drawer.closeDrawer();
+      t.mock.timers.tick(60_000);
+      d.drawer.connected();
+      assert.equal(d.follows().length, 1);
+      assert.equal(d.said(), "");
+    });
+
+    // Fails if a drawer opened while there was no connection stays empty once there is one.
+    it("opened without a connection: followed once there is one", (t) => {
+      const d = opened(t, []);
+      d.drawer.closeDrawer();
+      d.page["connected"] = false;
+      d.drawer.openSeatDrawer("dev", { tab: "transcript" });
+      assert.equal(d.follows().length, 1);
+      d.page["connected"] = true;
+      d.drawer.connected();
+      assert.equal(d.follows().length, 2);
+    });
+
+    // Fails if turns that say the same are taken for one, if older ones come in above the first
+    // shown, or if another conversation is mixed with the one before it.
+    it("what is read again is what is shown", () => {
+      const same = { at: "", kind: "user" as const, tool: null, text: "yes" };
+      const three = [{ ...same }, { ...same }, { ...same }];
+      assert.equal(resumeTranscript([{ ...same }, { ...same }], three).length, 3);
+      const n = (from: number, to: number) => normalizeTranscript(span(from, to));
+      assert.deepEqual(resumeTranscript(n(5, 7), n(1, 9)), n(5, 9));
+      assert.deepEqual(resumeTranscript(n(5, 7), n(1, 2)), n(1, 2));
+      assert.deepEqual(resumeTranscript(n(1, 3), n(20, 30)), n(20, 30));
+    });
   });
 
   it("latches editingLine across rules.read, rules.check, and rules.write when switching lines", async () => {
@@ -3353,6 +3605,174 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       "ov-preview-dock",
     ]) {
       assert.equal(overlaySrc.includes(banned), false, `overlay.js must not contain ${banned}`);
+    }
+  });
+
+  // Fails if the page's rule for names (text.js) is not the command line's (names.ts): in any
+  // character, or in two or three of those the rule is about beside each other.
+  it("writes a name as the command line does", () => {
+    const odd: string[] = [];
+    for (let code = 0; code <= 0x10ffff; code++) {
+      const name = `a${String.fromCodePoint(code)}b`;
+      if (quoted(name) !== quotedOnTheCommandLine(name)) odd.push(code.toString(16));
+    }
+    assert.deepEqual(odd, []);
+    const some = [
+      "a",
+      " ",
+      "\u00a0",
+      "\u3000",
+      "\u2800",
+      "\n",
+      "\u202e",
+      "\u200b",
+      "\u200d",
+      "\ufe0f",
+    ];
+    some.push("'", "\u2019", "\uff07", "\u2039", '"', "\u201d", "\u2033", "\\", "\r\n", "\ud800");
+    for (const x of some)
+      for (const y of some)
+        for (const z of some)
+          assert.equal(
+            quoted(x + y + z),
+            quotedOnTheCommandLine(x + y + z),
+            JSON.stringify(x + y + z),
+          );
+  });
+
+  it("a device that asks to join: its name is quoted and alone, never in the page's own words", async () => {
+    // What tries to end the name early, to add an address, and to turn the text round.
+    const name = 'mac" · 192.168.1.9 \u201d\\ \u202ex';
+    const said = '"mac\\" · 192.168.1.9 \\\u201d\\\\ ?x"';
+    assert.equal(quoted(name), said);
+    const join = {
+      index: 3,
+      device_name: name,
+      address: "192.168.1.20",
+      created: "",
+      rejoin: false,
+    };
+
+    // Among what needs the person: not a seat's name, which the page would look up.
+    const b = joinBlocker(join, "P1");
+    assert.deepEqual([b.seat, b.seatTitle], ["join #3", said]);
+    assert.ok(!b.detail.includes("mac"));
+
+    const dom = installFakeDom([
+      "proposal-sheet",
+      "proposal-backdrop",
+      "triage-dock",
+      "needs-pill",
+    ]);
+    try {
+      renderTriageDock({
+        doc: dom.doc as never,
+        dockEl: dom.el("triage-dock") as never,
+        needsPill: dom.el("needs-pill") as never,
+        objects: new Map(),
+        threads: new Map(),
+        inbox: { rev: 1, proposals: [], joins: [join] },
+        localDevice: "local",
+        archivedAlerts: new Set(),
+        otherLineBlockers: [],
+        triageOpen: true,
+        suppressDock: false,
+        activeIndex: 0,
+        now: 0,
+        onToggleOpen: () => {},
+        onClear: () => {},
+        onOpenThread: () => {},
+        onInspectSeat: () => {},
+        onJumpOtherLine: () => {},
+      });
+      /** The texts, each an element's own, that have something of the name in them. */
+      const withName = (id: string) =>
+        dom
+          .findAll(dom.el(id), (n) => n.children.length === 0 && n.textContent.includes("mac"))
+          .map((n) => n.textContent);
+      assert.deepEqual(withName("triage-dock"), [said]);
+      const dock = dom.findAll(dom.el("triage-dock"), () => true).map((n) => n.textContent);
+      assert.ok(dock.includes("192.168.1.20"), "the address is on a line of its own");
+
+      const receipts: string[] = [];
+      const history: { seat: string; summary: string }[] = [];
+      const ctrl = createInboxSheetController({
+        page: { activeProposal: null, activeJoin: null, activeDecision: null },
+        el: dom.el as never,
+        ask: (async (op: string) =>
+          op === "proposal.confirm"
+            ? {
+                ok: true as const,
+                result: {
+                  state: "pending",
+                  confirm_by: { account: "lan:maria", device_name: name },
+                },
+              }
+            : op === "proposal.show"
+              ? {
+                  ok: true as const,
+                  result: {
+                    proposal_id: "p",
+                    kind: "hub.handover",
+                    may_confirm: true,
+                    target_here: false,
+                    content_sha256: "f".repeat(43),
+                    page: { title: "Hand over", widens: [], lines: [] },
+                  },
+                }
+              : { ok: true as const, result: {} }) as never,
+        isOverlaySurface: false,
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
+        draw: () => {},
+        renderOverlay: () => {},
+        refreshInbox: async () => {},
+        recordHistory: (e) => history.push(e),
+        showReceipt: (m) => receipts.push(m),
+        enterSeatAction: async () => {},
+        openSeatDrawer: () => {},
+        snoozeBlocker: () => {},
+      });
+      ctrl.openJoinSheet(join);
+      const sheet = dom.el("proposal-sheet");
+      const title = () => dom.findAll(sheet, (n) => n.tag === "h2")[0]?.textContent;
+      assert.equal(title(), "A new device asks to join");
+      assert.deepEqual(withName("proposal-sheet"), [`device_name: ${said}`]);
+      await dom.findAll(sheet, (n) => n.textContent === "Reject join")[0]?.dispatch("click");
+      await flush();
+      assert.deepEqual(receipts, [`Rejected join request #3, device ${said}`]);
+      assert.deepEqual(
+        history.map((h) => [h.seat, h.summary]),
+        [["join #3", "Rejected join request #3"]],
+      );
+      ctrl.openJoinSheet({ ...join, rejoin: true });
+      assert.equal(title(), "A device asks to join again");
+
+      // An option a session wrote: the page's mark is a tag of its own, before the session's words.
+      const option = { id: "o", desc: "", target_route: null, action_scope: null };
+      ctrl.openDecisionSheet({
+        ...{ key: "k", line: "team", seat: "dev", priority: "P1", title: "Which", detail: "" },
+        question: {
+          optionItems: [
+            { ...option, label: "Rebase", recommended: true },
+            { ...option, label: "Force push (recommended)", recommended: false },
+          ],
+        } as never,
+      });
+      const options = dom.findAll(sheet, (n) => n.tag === "li");
+      assert.deepEqual(
+        options.map((li) => li.children.map((c) => [c.className, c.textContent])),
+        [
+          [
+            ["prop-rec", "Recommended"],
+            ["", "Rebase"],
+          ],
+          [["", "Force push (recommended)"]],
+        ],
+      );
+    } finally {
+      dom.restore();
     }
   });
 

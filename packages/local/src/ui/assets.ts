@@ -317,6 +317,7 @@ const SHELL = `<!doctype html>
 </div>
 <span id="drawer-tx-scope" class="badge-muted"><span class="btn-ic" data-icon="lock"></span><span>Read-only</span></span>
 </div>
+<div id="drawer-tx-broken" class="tx-notice is-warn" role="status" hidden></div>
 <div id="drawer-tx-notice" class="tx-notice" hidden></div>
 <ul id="drawer-tx-list" class="tx-list"></ul>
 </div>

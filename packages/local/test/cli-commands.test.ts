@@ -48,17 +48,31 @@ describe("batolin send (4.6, 4.13)", () => {
     const first = await cli(["send", "dev", "-"], env, "first\n");
     const parent = first.stdout.split("\n")[0] as string;
     const r = await cli(
-      ["send", "dev", "--reply-to", parent, "--deliver", "turn", "--urgent", "-"],
+      [
+        "send",
+        "dev",
+        "--reply-to",
+        parent,
+        "--deliver",
+        "turn",
+        "--urgent",
+        "--mark",
+        "question",
+        "-",
+      ],
       env,
       "line 1\n$HOME `x`\n",
     );
-    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual([r.code, r.stderr], [0, ""]);
     const [id, delivery] = r.stdout.trimEnd().split("\n");
     assert.equal(delivery, "dev turn");
     const m = w.store.getMessage(id as string);
     assert.equal(m?.body, "line 1\n$HOME `x`\n");
     assert.equal(m?.reply_to, parent);
     assert.equal(m?.urgent, true);
+    assert.equal(m?.mark, "question");
+    const wrong = await cli(["send", "dev", "--mark", "blocked", "-"], env, "x");
+    assert.deepEqual([wrong.code, /one of progress, question, done/.test(wrong.stderr)], [2, true]);
     assert.equal(m?.subject, "seat.dev");
     const json = await cli(["send", "dev", "-", "--json"], env, "x");
     assert.deepEqual(Object.keys(JSON.parse(json.stdout)).sort(), [
@@ -85,6 +99,10 @@ describe("batolin send (4.6, 4.13)", () => {
     const old = await cli(["send", "dev", "--notify", "-"], older, "x\n");
     assert.equal(old.code, 0);
     assert.match(old.stderr, /sent, but you will not be told .* older than this command/);
+    // Nor does it know a mark (0042): the message went without it.
+    const unmarked = await cli(["send", "dev", "--mark", "done", "-"], older, "x\n");
+    assert.equal(unmarked.code, 0);
+    assert.match(unmarked.stderr, /sent without its mark: .* older than this command/);
   });
 
   // Fails if a subject (a Thread's, with a dot) is taken as a seat's name: 4.6 answers on a

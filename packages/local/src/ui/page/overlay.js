@@ -27,6 +27,7 @@ import { activeSnoozeEntries, formatHistoryTime, isSnoozed } from "./notify.js";
 import {
   formatDurationShort,
   formatRelativeShort,
+  quoted,
   renderPlainText,
   textElement,
   visible,
@@ -89,6 +90,27 @@ export function pruneOverlayDedupeKeys(seenKeys, resolvedKeys, activeVisibleKeys
   for (const k of resolvedKeys) {
     if (!rawBlockerKeys.has(k)) resolvedKeys.delete(k);
   }
+}
+
+/**
+ * A device waiting to join, among what needs the person. Its name is its own choice: quoted, and
+ * never taken for a seat's (`join #3` cannot be one).
+ * @param {import("./threads.js").DecisionJoin} j
+ * @param {"P0" | "P1" | "P2"} priority
+ * @returns {OverlayBlocker}
+ */
+export function joinBlocker(j, priority) {
+  return {
+    key: `join|${j.index}`,
+    line: "LAN Hub",
+    seat: `join #${j.index}`,
+    seatTitle: quoted(j.device_name),
+    kind: "join",
+    priority,
+    detail: `${j.rejoin ? "Rejoin" : "Join"} · request #${j.index}`,
+    bad: false,
+    join: j,
+  };
 }
 
 /**
@@ -405,16 +427,12 @@ export function createOverlayController(deps) {
       const key = `join|${j.index}`;
       rawBlockerKeys.add(key);
       if (state.resolvedKeys.has(key) || isSnoozed(page.snoozedUntil, key, nowMs)) continue;
-      blockers.push({
-        key,
-        line: "LAN Hub",
-        seat: j.device_name,
-        kind: "join",
-        priority: deriveDecisionPriority({ kind: "join" }, page.priorityOverrides.get(key) ?? null),
-        detail: `${j.rejoin ? "Rejoin" : "Join"} · request #${j.index}`,
-        bad: false,
-        join: j,
-      });
+      blockers.push(
+        joinBlocker(
+          j,
+          deriveDecisionPriority({ kind: "join" }, page.priorityOverrides.get(key) ?? null),
+        ),
+      );
     }
 
     const liveQuotaAccounts = [

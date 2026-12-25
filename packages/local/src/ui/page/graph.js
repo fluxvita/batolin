@@ -1049,6 +1049,37 @@ export function normalizeTranscript(raw) {
 }
 
 /**
+ * A transcript followed again after its stream broke off: `again` is its last entries read anew,
+ * which is what is shown from then on, so nothing is there twice and nothing is missing. An entry
+ * already shown stays the same object (its fold stays as it was), and no older ones come in above
+ * the first one shown.
+ * @param {TranscriptItem[]} shown
+ * @param {TranscriptItem[]} again
+ * @returns {TranscriptItem[]}
+ */
+export function resumeTranscript(shown, again) {
+  /** @param {TranscriptItem} e */
+  const keyOf = (e) => JSON.stringify([e.at, e.kind, e.tool, e.text]);
+  /** @type {Map<string, TranscriptItem[]>} */
+  const known = new Map();
+  for (const e of shown) {
+    const k = keyOf(e);
+    const same = known.get(k);
+    if (same === undefined) known.set(k, [e]);
+    else same.push(e);
+  }
+  const out = [...again];
+  for (let i = out.length - 1; i >= 0; i--) {
+    const e = /** @type {TranscriptItem} */ (out[i]);
+    out[i] = known.get(keyOf(e))?.pop() ?? e;
+  }
+  const first = shown[0];
+  if (first === undefined || first.at === "" || !out.includes(first)) return out;
+  const from = out.findIndex((e) => e.at === "" || e.at >= first.at);
+  return out.slice(from);
+}
+
+/**
  * Formats an ISO timestamp for transcript entries.
  * Same local calendar day renders `HH:MM:SS`; any other day includes `YYYY-MM-DD`.
  * @param {string} rawAt

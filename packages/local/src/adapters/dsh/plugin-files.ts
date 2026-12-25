@@ -167,10 +167,14 @@ function summaryOf(args, r) {
   const plain = args.urgent === true && r.urgent !== true
     ? " It was not sent as urgent: the batolin that runs is older than this plugin. Ask your user to run batolin start."
     : "";
+  // Nor does one from before marks say so.
+  const unmarked = typeof args.mark === "string" && r.mark !== args.mark
+    ? " It was sent without its mark: the batolin that runs is older than this plugin. Ask your user to run batolin start."
+    : "";
   const untold = args.action === "send" && args.notify === true && r.notify !== true
     ? " You will not be told when it is finished: the batolin that runs is older than this plugin. Ask your user to run batolin start."
     : "";
-  const note = (typeof r.note === "string" ? \` \${r.note}\` : "") + plain + untold;
+  const note = (typeof r.note === "string" ? \` \${r.note}\` : "") + plain + untold + unmarked;
   return args.action === "reply" ? \`Replied (id \${r.id}).\${note}\` : \`Sent to \${args.to} (id \${r.id}).\${note}\`;
 }
 
@@ -491,6 +495,7 @@ export function apply(ctx, config = {}) {
         seat: typeof args.seat === "string" ? args.seat : null,
         new_line: args.new_line === true,
         urgent: args.urgent === true,
+        mark: typeof args.mark === "string" ? args.mark : null,
         notify: args.action === "send" && args.notify === true,
       });
     });
@@ -514,6 +519,7 @@ export function apply(ctx, config = {}) {
       id: { type: "string", description: "reply: the id of the message answered." },
       text: { type: "string", description: "send and reply: the message's text." },
       urgent: { type: "boolean", description: "send and reply, to a seat: do not wait for its turn to end. It interrupts: only when it must stop or is doing the wrong thing now, and say in full what is to stop." },
+      mark: { type: "string", enum: ["progress", "question", "done"], description: "send and reply: what this message is. question: you need an answer; done: what you were asked is finished; progress: on the way, not finished." },
       notify: { type: "boolean", description: "send, to a seat: a message tells you when it has answered, or has finished without an answer. Then you need not wait: end your turn, or go on with other work." },
     },
     output: {

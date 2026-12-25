@@ -298,6 +298,30 @@ describe("an answer", () => {
     });
   }
 
+  // Fails if "I am on it" ends the wait, so that the sender never hears of the end; or if an answer
+  // that says it is done, or asks something back, does not (4.14, 0042).
+  it("one marked progress is none; done and question are", async (t) => {
+    const s = await setup(t);
+    const ids = [await s.send(), await s.send(), await s.send()] as const;
+    const reply = async (to: string, mark: string) =>
+      ok(
+        await s.dev.request("msg.publish", {
+          ...{ subject: "seat.orch", body: "r", reply_to: to, mark },
+        }),
+      );
+    s.push(ids[0]);
+    await report(s.dev, "working");
+    await reply(ids[0], "progress");
+    assert.equal(s.waits(), 3);
+    await reply(ids[1], "done");
+    assert.equal(s.waits(), 2);
+    await reply(ids[2], "question");
+    assert.equal(s.waits(), 1);
+    await report(s.dev, "idle");
+    await until(() => s.told().length > 0);
+    assert.match(s.told()[0] ?? "", done(ids[0]));
+  });
+
   // Fails if what the recipient sends to a third seat about it counts as the sender's answer.
   it("one to another seat is none", async (t) => {
     const s = await setup(t);

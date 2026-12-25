@@ -6152,6 +6152,16 @@ body.has-depth-layer main {
   flex-direction: column;
   gap: 8px;
 }
+.drawer-pane[data-stale] > *,
+#drawer-seat-state[data-stale] {
+  filter: grayscale(1);
+  opacity: 0.55;
+}
+.drawer-pane[data-stale]::before {
+  content: attr(data-stale);
+  color: var(--ink-3);
+  font-size: 12px;
+}
 .tx-notice.is-warn {
   padding: 10px 12px;
   border-bottom: 0;
@@ -6520,6 +6530,22 @@ body.has-depth-layer main {
   gap: 4px;
   font: 500 11.5px / 1.55 var(--mono);
   color: var(--ink);
+}
+/* The page's own mark on an option: a tag, unlike anything a session can write. */
+.prop-rec {
+  margin-right: 6px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(245, 184, 46, 0.2);
+  color: var(--gold-ink);
+}
+/* Where a line goes on, it is further in than any line begins: it cannot pass for one of its own. */
+.prop-widens li,
+.prop-lines li {
+  padding-left: 8ch;
+  text-indent: -8ch;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .prop-lines {
   flex: none;

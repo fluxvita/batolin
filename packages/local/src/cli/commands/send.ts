@@ -1,4 +1,4 @@
-// `batolin send <seat|subject> [--reply-to <id>] [--deliver <mode>] [--urgent] -` (4.6, 4.13): publishes
+// `batolin send <seat|subject> [--reply-to <id>] [--deliver <mode>] [--urgent] [--mark <mark>] -` (4.6, 4.13): publishes
 // the standard input to seat.<seat>, or to a subject (a Thread's: 4.6 says to answer on a
 // Thread with batolin send <subject>). A seat's name has no dot, a subject has: no ambiguity.
 // The body from standard input, so the shell expands nothing in it.
@@ -7,6 +7,7 @@
 // --as-person where there is none, so that a script does not speak for them without being told to
 // (it is a source's to send: batolin publish).
 
+import { isMark, MARKS, type Mark } from "@fluxvita/batolin-protocol/message.ts";
 import { MODES } from "@fluxvita/batolin-protocol/rules.ts";
 import { encodeSegment, LOCAL_PERSON } from "@fluxvita/batolin-protocol/subjects.ts";
 import { type Client, RequestError } from "../../client.ts";
@@ -15,6 +16,7 @@ import { type Sent, sentNotes } from "../../near-limit.ts";
 import { type Command, type CommandContext, UsageError } from "../command.ts";
 import { listenHere, onlyAgy } from "../listening.ts";
 import { visible } from "../picker.ts";
+import { waiting } from "../waiting.ts";
 
 interface Delivery {
   seat: string;
@@ -31,6 +33,26 @@ export function bodyOrRefused(body: string): string {
   return body;
 }
 
+/** `--mark` (0042), as msg.publish takes it. */
+export function markOf(values: Record<string, unknown>): { mark?: Mark } {
+  const mark = values["mark"];
+  if (mark === undefined) return {};
+  if (!isMark(mark)) throw new UsageError(`--mark is one of ${MARKS.join(", ")}`);
+  return { mark };
+}
+
+/** Said when the batolin that runs, an earlier one, passed `mark` over. */
+export function sayUnmarked(
+  ctx: Pick<CommandContext, "stderr">,
+  mark: Mark | undefined,
+  r: SentResult,
+) {
+  if (mark === undefined || r.mark === mark) return;
+  ctx.stderr.write(
+    "batolin: sent without its mark: the batolin that runs is older than this command; batolin start replaces it\n",
+  );
+}
+
 /** What msg.publish answers a sender (4.14). */
 export interface SentResult extends Sent {
   id: string;
@@ -40,6 +62,8 @@ export interface SentResult extends Sent {
   deliveries: Delivery[];
   /** Its sender will be told how it ended (4.14). Absent from a batolin that does not know it. */
   notify?: true;
+  /** The mark it was taken with (0042); absent from an earlier batolin, which knows none. */
+  mark?: Mark;
 }
 
 /** What send and reply print: the result, and on standard error what the limits do to it (4.10). */
@@ -138,14 +162,29 @@ export async function sayNoAnswer(
  * by a notice instead, and does not wait.
  */
 export async function settled(
-  ctx: Pick<CommandContext, "stderr" | "signal">,
+  ctx: CommandContext,
   client: Pick<Client, "caller" | "request">,
   result: SentResult,
   seat: string,
   waitMs = HUB_ANSWER_MS,
 ): Promise<void> {
   if (client.caller.kind !== "operator" || result.relayed !== true) return;
-  const end = Date.now() + waitMs;
+  await waiting(
+    ctx,
+    "Waiting for the hub's answer",
+    () => hubAnswer(ctx, client, result, seat, Date.now() + waitMs),
+    { done: (taken) => (taken ? { state: "done", text: "Sent: the hub has it" } : null) },
+  );
+}
+
+/** Whether the hub took it; what else came of it is said here, or thrown. */
+async function hubAnswer(
+  ctx: Pick<CommandContext, "stderr" | "signal">,
+  client: Pick<Client, "request">,
+  result: SentResult,
+  seat: string,
+  end: number,
+): Promise<boolean> {
   for (;;) {
     let r: { state: string; reason?: string; connected?: boolean };
     try {
@@ -153,20 +192,20 @@ export async function settled(
         state: string;
       };
     } catch (err) {
-      if (err instanceof RequestError) return;
+      if (err instanceof RequestError) return false;
       throw err;
     }
-    if (r.state === "taken") return;
+    if (r.state === "taken") return true;
     if (r.state === "refused") throw await refusedBy(ctx, client, r.reason ?? "unknown", seat);
     if (r.connected === false) {
       ctx.stderr.write(
         "batolin: accepted here; the hub cannot be reached now, and it goes there once it can\n",
       );
-      return;
+      return false;
     }
     if (r.state === "unknown" || Date.now() >= end) {
       ctx.stderr.write("batolin: accepted here; the hub has not answered yet, see batolin log\n");
-      return;
+      return false;
     }
     await new Promise((resolve) => setTimeout(resolve, ASK_EVERY_MS));
   }
@@ -199,13 +238,14 @@ export const send: Command = {
   name: "send",
   summary: "send standard input to a seat, or to a subject (a Thread)",
   usage:
-    "batolin send <seat|subject> [--reply-to <id>] [--deliver now|turn|passive|hold] [--urgent] [--notify] [--as-person] [--listen] -",
+    "batolin send <seat|subject> [--reply-to <id>] [--deliver now|turn|passive|hold] [--urgent] [--notify] [--mark progress|question|done] [--as-person] [--listen] -",
   options: {
     "as-person": { type: "boolean" },
     listen: { type: "boolean" },
     "reply-to": { type: "string" },
     deliver: { type: "string" },
     urgent: { type: "boolean" },
+    mark: { type: "string" },
     notify: { type: "boolean" },
   },
   async run(ctx, { values, positionals }) {
@@ -219,6 +259,7 @@ export const send: Command = {
     }
     if (values["listen"] === true) onlyAgy(ctx, "--listen");
     const replyTo = values["reply-to"];
+    const mark = markOf(values);
     const body = bodyOrRefused(await ctx.readStdin());
     const client = await ctx.connect();
     asWhom(ctx, client, values["as-person"] === true);
@@ -232,6 +273,7 @@ export const send: Command = {
         ...(typeof replyTo === "string" ? { reply_to: replyTo } : {}),
         ...(typeof deliver === "string" ? { deliver } : {}),
         ...(values["urgent"] === true ? { urgent: true } : {}),
+        ...mark,
         ...(values["notify"] === true ? { notify: true } : {}),
       },
       { signal: ctx.signal },
@@ -240,6 +282,7 @@ export const send: Command = {
     // One recipient: it either gets the message (with the mode estimated at accept) or the
     // publish fails with queue_full. A message to oneself has no delivery.
     emitSent(ctx, client, result);
+    sayUnmarked(ctx, mark.mark, result);
     await whereAnswered(ctx, client, result.id);
     if (values["notify"] === true && result.notify !== true) {
       ctx.stderr.write(
