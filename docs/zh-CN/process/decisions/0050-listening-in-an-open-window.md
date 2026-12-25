@@ -33,7 +33,7 @@
 
 大上下文里，`reply --listen` 比只回复多约 400 个输入 token、约 120 个输出 token，读缓存的差不多。
 
-没有测过的：电脑睡眠之后；人中断一轮时 `Stop` hook 触不触发。挂几个小时的正在测，影响断了怎么接，不影响做不做。
+没有测过的：电脑睡眠之后；人中断一轮时 `Stop` hook 触不触发。挂 14 小时以后仍然叫得醒（没有睡眠，做了一次，`research/antigravity-probes.md` §14）。`batolin listen` 自己不设时长上限。
 
 ## 补测：真的 `batolin` 命令
 
