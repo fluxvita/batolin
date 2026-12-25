@@ -18,7 +18,7 @@ import {
   PERMISSION_WAIT_NOTE,
   SENDING_UNAVAILABLE_MESSAGE,
 } from "./capabilities.js";
-import { formatSeatHeading, isSeat, seatDisplayInfo } from "./graph.js";
+import { formatSeatAddressFirst, formatSeatHeading, isSeat, seatDisplayInfo } from "./graph.js";
 import { iconEl } from "./icons.js";
 import { watchSeat } from "./same-seat.js";
 import { textElement, visible } from "./text.js";
@@ -1335,10 +1335,10 @@ export function createForYouController(deps) {
         sel.append(emptyOpt);
         for (const s of owned) {
           const { seatObj: ownObj } = seatObjectFor(s.line, s.seat);
-          const seatHeading = formatSeatHeading(ownObj, s.seat, page.localDevice);
+          const seatRecipient = formatSeatAddressFirst(ownObj, s.seat, page.localDevice);
           const opt = doc.createElement("option");
           opt.value = s.key;
-          opt.textContent = visible(`${s.line} · ${seatHeading} (${s.state})`);
+          opt.textContent = visible(`${s.line} · ${seatRecipient} (${s.state})`);
           opt.selected = s.key === newMsgTarget;
           sel.append(opt);
         }

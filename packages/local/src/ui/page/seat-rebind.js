@@ -83,9 +83,9 @@ export function describeDisabledSessionReason(session, targetLine, targetSeat) {
       return `Already the session of ${targetLine}:${targetSeat}.`;
     }
     if (heldLine !== "" && heldSeat !== "") {
-      return `Already seat ${heldLine}:${heldSeat} — run batolin leave in that session first.`;
+      return `Already seat ${heldLine}:${heldSeat} — ask that session to leave its line first.`;
     }
-    return "Already holding another seat — run batolin leave in that session first.";
+    return "Already holding another seat — ask that session to leave its line first.";
   }
   if (session.why_not === "started_by_batolin") {
     return "Started by batolin for a declared seat — cannot be moved to another seat.";
@@ -119,19 +119,26 @@ export function describeSeatRebindConsequences(line, seat, seatObj) {
     launcherCode !== null &&
     launcherCode !== "not_declared" &&
     launcherCode !== "not_ours";
-  const startedByBatolin =
+  const knownStartedByBatolin =
     hasInstance && (seatObj?.["open"] != null || Boolean(isDeclaredLauncher));
+  const knownOpenedByPerson =
+    hasInstance && (launcherCode === "not_ours" || launcherCode === "not_declared");
   const rawPrevName =
     typeof seatObj?.["session_name"] === "string" ? seatObj["session_name"].trim() : "";
 
-  if (startedByBatolin) {
+  if (knownStartedByBatolin) {
     items.push({
       text: "The session batolin started stops once its current turn is idle. batolin only starts a declared session again after this new session closes or leaves.",
       ...(rawPrevName !== "" ? { quotedName: quoted(rawPrevName) } : {}),
     });
-  } else if (hasInstance) {
+  } else if (knownOpenedByPerson) {
     items.push({
       text: `The previous session stays open and is no longer seat ${line}:${seat}.`,
+      ...(rawPrevName !== "" ? { quotedName: quoted(rawPrevName) } : {}),
+    });
+  } else if (hasInstance) {
+    items.push({
+      text: "If batolin started the session that is there now, it stops once it is idle. If you opened it, it stays open and is no longer this seat.",
       ...(rawPrevName !== "" ? { quotedName: quoted(rawPrevName) } : {}),
     });
   } else if (isDeclaredLauncher) {
@@ -149,11 +156,13 @@ export function describeSeatRebindConsequences(line, seat, seatObj) {
   });
 
   const unconfirmed = Number(seatObj?.["unconfirmed"] ?? 0);
+  const unconfirmedTail =
+    " It is not known whether that session read them, and they are not sent again.";
   items.push({
     text:
       unconfirmed > 0
-        ? `Messages already handed to the previous session and not yet confirmed (${unconfirmed} currently unconfirmed) are marked unconfirmed.`
-        : "Messages already handed to the previous session and not yet confirmed are marked unconfirmed.",
+        ? `Messages already handed to the previous session and not yet confirmed (${unconfirmed} currently unconfirmed) are marked unconfirmed.${unconfirmedTail}`
+        : `Messages already handed to the previous session and not yet confirmed are marked unconfirmed.${unconfirmedTail}`,
   });
 
   return items;
@@ -406,7 +415,7 @@ export function createSeatRebindController(deps) {
 
     // 0057 §2: Seat address `<line>:<seat>` is primary; seat name is secondary context only.
     body.append(
-      t("p", "Target seat (address is authoritative):", { className: "confirm-label" }),
+      t("p", "Seat:", { className: "confirm-label" }),
       t("p", `${state.line}:${state.seat}`, { className: "confirm-quoted-name mono" }),
     );
     if (info.title !== null) {
@@ -546,8 +555,16 @@ export function createSeatRebindController(deps) {
           return;
         }
         if (r?.error?.code === "not_allowed") {
-          renderTerminalOnly(state.line, state.seat, "not_allowed", r.error?.message);
-          return;
+          const curRules =
+            state.line === page.line && page.rules && typeof page.rules === "object"
+              ? /** @type {Record<string, unknown>} */ (page.rules)
+              : null;
+          const guard = isProtectedRebindSeat(curRules, state.seat);
+          const errMsg = typeof r?.error?.message === "string" ? r.error.message : "";
+          if (guard.protected || errMsg.includes("its session is changed in a terminal")) {
+            renderTerminalOnly(state.line, state.seat, guard.reason ?? "not_allowed", errMsg);
+            return;
+          }
         }
         renderConfirmStep({
           ...state,

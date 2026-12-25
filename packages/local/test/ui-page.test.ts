@@ -80,6 +80,7 @@ import {
   sortAndFoldForYouItems,
 } from "../src/ui/page/for-you.js";
 import {
+  formatSeatAddressFirst,
   formatSeatHeading,
   isProtectedRebindSeat,
   normalizeTranscript,
@@ -11964,14 +11965,16 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         ["about", "tab\there"],
       ];
       for (const [what, val] of samples) {
-        assert.equal(
-          validateDescriptionField(what, val),
-          describeProblem(what, val),
-          `mismatch on ${what}: ${JSON.stringify(val)}`,
-        );
+        const protoProb = describeProblem(what, val);
+        const pageProb = validateDescriptionField(what, val);
+        if (protoProb?.endsWith("is empty: null takes it away")) {
+          assert.equal(pageProb, "Write something, or leave it empty to clear it.");
+        } else {
+          assert.equal(pageProb, protoProb, `mismatch on ${what}: ${JSON.stringify(val)}`);
+        }
       }
 
-      // Named seat shows quoted title + @seat across all devices
+      // Named seat shows quoted title + @seat across all devices, and escapes inner quotes via quoted()
       const namedRemote = {
         seat: "api",
         title: "Auth & Billing",
@@ -11987,20 +11990,34 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.equal(remoteInfo.titleBy, "session");
       assert.equal(remoteInfo.about, "Owns checkout webhooks.");
       assert.equal(formatSeatHeading(namedRemote, "api", "my-laptop"), '"Auth & Billing" (@api)');
+      assert.equal(
+        formatSeatAddressFirst(namedRemote, "api", "my-laptop"),
+        '@api "Auth & Billing"',
+      );
+
+      // Anti-spoofing: a session naming its seat `x" (@lead)` cannot spoof `@lead`
+      const spoofSeat = { seat: "dev", title: 'x" (@lead)', title_by: "session" };
+      assert.equal(formatSeatHeading(spoofSeat, "dev", "my-laptop"), '"x\\" (@lead)" (@dev)');
+      assert.equal(formatSeatAddressFirst(spoofSeat, "dev", "my-laptop"), '@dev "x\\" (@lead)"');
 
       // Unnamed seat shows session_name marked as session ONLY on local device, never on remote device
       const unnamedSeat = {
         seat: "dev2",
         title: null,
         about: null,
-        session_name: "Fix flaky migration",
+        session_name: 'Fix "flaky" migration',
         device_name: "build-box",
       };
       assert.equal(
         formatSeatHeading(unnamedSeat, "dev2", "build-box"),
-        '@dev2 · session "Fix flaky migration"',
+        '@dev2 · session "Fix \\"flaky\\" migration"',
+      );
+      assert.equal(
+        formatSeatAddressFirst(unnamedSeat, "dev2", "build-box"),
+        '@dev2 · session "Fix \\"flaky\\" migration"',
       );
       assert.equal(formatSeatHeading(unnamedSeat, "dev2", "my-laptop"), "@dev2");
+      assert.equal(formatSeatAddressFirst(unnamedSeat, "dev2", "my-laptop"), "@dev2");
 
       // buildRebindParams passes seats.ts rebindParams strictly
       const params = buildRebindParams("solo-desk", "frontend", "sess-open-1", "inst-frontend");
@@ -12048,7 +12065,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           "solo-desk",
           "frontend",
         ),
-        /Already seat ops:qa.*batolin leave/,
+        /Already seat ops:qa.*ask that session to leave its line first/,
       );
       const batolinConseq = describeSeatRebindConsequences("solo-desk", "docs", {
         instance: "inst-1",
@@ -12058,7 +12075,35 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       });
       assert.equal(batolinConseq.length, 3);
       assert.match(batolinConseq[0]?.text ?? "", /stops once its current turn is idle/);
-      assert.match(batolinConseq[2]?.text ?? "", /2 currently unconfirmed/);
+      assert.match(
+        batolinConseq[2]?.text ?? "",
+        /2 currently unconfirmed.*It is not known whether that session read them, and they are not sent again\./,
+      );
+
+      // When open is null (Codex, dsh) and launcher is null, the page cannot tell whether batolin started it
+      const openNullConseq = describeSeatRebindConsequences("solo-desk", "codex-worker", {
+        instance: "inst-codex-1",
+        open: null,
+        launcher: null,
+        session_name: "codex-run",
+        unconfirmed: 0,
+      });
+      assert.equal(
+        openNullConseq[0]?.text,
+        "If batolin started the session that is there now, it stops once it is idle. If you opened it, it stays open and is no longer this seat.",
+      );
+      assert.equal(openNullConseq[0]?.quotedName, '"codex-run"');
+
+      // When launcher explicitly marks not_ours, the page knows the person opened it
+      const personConseq = describeSeatRebindConsequences("solo-desk", "docs", {
+        instance: "inst-person-1",
+        open: null,
+        launcher: { code: "not_ours" },
+      });
+      assert.equal(
+        personConseq[0]?.text,
+        "The previous session stays open and is no longer seat solo-desk:docs.",
+      );
     });
 
     it("edits seat.describe in drawer, shows remote read-only device note, and handles session.list / seat.rebind instance_changed reload", async () => {
@@ -12169,6 +12214,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         };
 
         let failInstanceOnce = true;
+        let failHostOffOnce = false;
         const ask = async (op: string, params?: Record<string, unknown>, line?: string | null) => {
           asks.push({ op, ...(line !== undefined ? { line } : {}), ...(params ? { params } : {}) });
           if (op === "session.list") {
@@ -12202,11 +12248,19 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
             };
           }
           if (op === "seat.describe") {
+            if ("title" in (params ?? {})) {
+              frontendObj["title"] = (params?.["title"] as string | null) ?? null;
+              frontendObj["title_by"] = frontendObj["title"] === null ? null : "person";
+            }
+            if ("about" in (params ?? {})) {
+              frontendObj["about"] = (params?.["about"] as string | null) ?? null;
+              frontendObj["about_by"] = frontendObj["about"] === null ? null : "person";
+            }
             return {
               ok: true as const,
               result: {
-                title: (params?.["title"] as string | null) ?? null,
-                about: (params?.["about"] as string | null) ?? null,
+                title: (frontendObj["title"] as string | null) ?? null,
+                about: (frontendObj["about"] as string | null) ?? null,
               },
             };
           }
@@ -12216,6 +12270,17 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           if (op === "seat.rebind") {
             // Verify exact 4-key contract
             const checked = rebindParams(params ?? {});
+            if (failHostOffOnce) {
+              failHostOffOnce = false;
+              return {
+                ok: false as const,
+                error: {
+                  code: "not_allowed",
+                  message:
+                    "codex is not enabled: its conversations do not take seats (batolin account add --host codex)",
+                },
+              };
+            }
             if (failInstanceOnce) {
               failInstanceOnce = false;
               frontendObj["instance"] = "inst-v2";
@@ -12316,20 +12381,56 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           (n) => n.id === "drawer-describe-form",
         )[0];
         assert.ok(titleInp && aboutInp && formEl);
+        // Blank whitespace-only input shows plain page wording instead of protocol language
+        titleInp.value = "   ";
+        await titleInp.dispatch("input");
+        await formEl.dispatch("submit");
+        await flush();
+        const errAfterBlank = dom.findAll(
+          dom.el("drawer-describe-sec"),
+          (n) => n.id === "drawer-describe-error",
+        )[0];
+        assert.equal(errAfterBlank?.textContent, "Write something, or leave it empty to clear it.");
+        assert.equal(
+          asks.filter((a) => a.op === "seat.describe").length,
+          0,
+          "invalid blank field must not call seat.describe",
+        );
+
+        // Simulate concurrent session update to `about` while the edit form is open:
+        // changing ONLY `title` must omit `about` from `seat.describe` so the session's new description is kept!
+        frontendObj["about"] = "Updated concurrently by session.";
+        frontendObj["about_by"] = "session";
         titleInp.value = "Page & Sheets";
         await titleInp.dispatch("input");
-        aboutInp.value = "";
-        await aboutInp.dispatch("input");
         await formEl.dispatch("submit");
         await flush();
 
-        const descCall = asks.find((a) => a.op === "seat.describe");
-        assert.deepEqual(descCall?.params, {
+        const descCalls = asks.filter((a) => a.op === "seat.describe");
+        assert.equal(descCalls.length, 1);
+        assert.deepEqual(descCalls[0]?.params, {
           seat: "frontend",
           title: "Page & Sheets",
-          about: null,
         });
         assert.equal(dom.el("drawer-seat-name").textContent, '"Page & Sheets" (@frontend)');
+        assert.equal(frontendObj["about"], "Updated concurrently by session.");
+        assert.equal(frontendObj["about_by"], "session");
+
+        // Saving without changing any field does not issue a redundant seat.describe call
+        const editBtnAgain = dom.findAll(
+          dom.el("drawer-describe-sec"),
+          (n) => n.id === "drawer-describe-edit-btn",
+        )[0];
+        assert.ok(editBtnAgain !== undefined);
+        await editBtnAgain.dispatch("click");
+        const unchangedForm = dom.findAll(
+          dom.el("drawer-describe-sec"),
+          (n) => n.id === "drawer-describe-form",
+        )[0];
+        assert.ok(unchangedForm !== undefined);
+        await unchangedForm.dispatch("submit");
+        await flush();
+        assert.equal(asks.filter((a) => a.op === "seat.describe").length, 1);
 
         // 3. Hub seat shows copyable terminal command instead of page rebind confirmation
         await rebindCtrl.openRebindSeatSheet("lead", "solo-desk");
@@ -12344,14 +12445,15 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         );
         rebindCtrl.closeRebindSeatSheet();
 
-        // 4. Normal seat rebind: shows disabled is_seat reason, 3 more sessions note, handles instance_changed reload, then succeeds
+        // 4. Normal seat rebind: shows disabled is_seat reason, 3 more sessions note, handles non-hub not_allowed without terminal command, handles instance_changed reload, then succeeds
+        failHostOffOnce = true;
         await rebindCtrl.openRebindSeatSheet("frontend", "solo-desk");
         await flush();
         const pickText = dom
           .findAll(dom.el("seat-rebind-sheet"), () => true)
           .map((n) => n.textContent)
           .join(" ");
-        assert.ok(pickText.includes("Already seat solo-desk:lead"));
+        assert.ok(pickText.includes("Already seat solo-desk:lead — ask that session to leave"));
         assert.ok(pickText.includes("3 more open sessions are not shown"));
 
         const reviewBtn = dom.findAll(
@@ -12360,13 +12462,42 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         )[0];
         assert.ok(reviewBtn !== undefined);
         await reviewBtn.dispatch("click");
+        const confirmStepText = dom
+          .findAll(dom.el("seat-rebind-sheet"), () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.ok(confirmStepText.includes("Seat:"));
+        assert.ok(
+          confirmStepText.includes(
+            "It is not known whether that session read them, and they are not sent again.",
+          ),
+        );
 
+        // Non-hub `not_allowed` (e.g. disabled host) shows error message without offering terminal command
         let confirmBtn = dom.findAll(
           dom.el("seat-rebind-sheet"),
           (n) => n.id === "sr-confirm-rebind-btn",
         )[0];
         assert.ok(confirmBtn !== undefined);
-        // First click triggers instance_changed -> reloads status.get & session.list without closing
+        await confirmBtn.dispatch("click");
+        await flush();
+        const hostOffText = dom
+          .findAll(dom.el("seat-rebind-sheet"), () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.ok(hostOffText.includes("codex is not enabled"));
+        assert.equal(
+          hostOffText.includes("batolin seat rebind"),
+          false,
+          "non-hub not_allowed must not show terminal rebind command",
+        );
+
+        confirmBtn = dom.findAll(
+          dom.el("seat-rebind-sheet"),
+          (n) => n.id === "sr-confirm-rebind-btn",
+        )[0];
+        assert.ok(confirmBtn !== undefined);
+        // Next click triggers instance_changed -> reloads status.get & session.list without closing
         await confirmBtn.dispatch("click");
         await flush();
         assert.equal(rebindCtrl.isRebindSeatOpen(), true);
@@ -12505,6 +12636,12 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       ctrl.selectThread("01JTH1", true);
       assert.equal(dom.el("composer-to-label").textContent, "@copy");
       assert.equal(noteButtonText(), "Open @copy details");
+
+      // Named seat in Threads recipient picker puts `@seat` address FIRST, then quoted name (`@copy "Copywriter"`)
+      states.set("copy", { seat: "copy", instance: "1.0", state: "idle", title: "Copywriter" });
+      ctrl.renderCollabView(Date.parse("2026-12-25T10:15:00Z"));
+      assert.equal(dom.el("composer-to-label").textContent, '@copy "Copywriter"');
+      assert.equal(noteButtonText(), 'Open @copy "Copywriter" details');
 
       // 3. Selecting source-only thread `01JTH3` (`disk-watch` -> `person.local`) names no seat (`—`) instead of `@api`
       ctrl.selectThread("01JTH3", true);

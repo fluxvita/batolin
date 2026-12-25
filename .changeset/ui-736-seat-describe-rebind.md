@@ -2,4 +2,5 @@
 "@fluxvita/batolin": minor
 ---
 
-Show and edit seat names and descriptions (`seat.describe`) across the UI page and add the `"Change session"` (`session.list` / `seat.rebind`) dialog in seat details (decision 0057, #736).
+On the page, seats have their names and what they are for, always beside the seat's own name, and you can change them there. "Change session" gives a seat to another session that is open on this computer: it shows what happens to both before you confirm.
+

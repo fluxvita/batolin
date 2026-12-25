@@ -11,7 +11,7 @@
 //
 // Plain data and plain numbers here, no DOM, so tests run it directly in Node; app.js draws it.
 
-import { visible } from "./text.js";
+import { quoted, visible } from "./text.js";
 
 /** Seat node size and gaps (px, in SVG units). */
 export const NODE_W = 196;
@@ -84,7 +84,7 @@ const UTF8_ENCODER = new TextEncoder();
  */
 export function validateDescriptionField(what, value) {
   const max = what === "title" ? SEAT_TITLE_MAX : SEAT_ABOUT_MAX;
-  if (DESC_BLANK_RE.test(value)) return `${what} is empty: null takes it away`;
+  if (DESC_BLANK_RE.test(value)) return "Write something, or leave it empty to clear it.";
   if ([...value].length > max.chars || UTF8_ENCODER.encode(value).length > max.bytes) {
     return `${what} is at most ${max.chars} characters and ${max.bytes} bytes`;
   }
@@ -193,10 +193,31 @@ export function formatSeatHeading(obj, seatName, localDevice = null) {
   const info = seatDisplayInfo(obj, seatName, localDevice);
   const cleanSeat = visible(seatName);
   if (info.kind === "title" && info.title !== null) {
-    return `"${info.title}" (@${cleanSeat})`;
+    return `${quoted(info.title)} (@${cleanSeat})`;
   }
   if (info.kind === "session" && info.sessionName !== null) {
-    return `@${cleanSeat} · session "${info.sessionName}"`;
+    return `@${cleanSeat} · session ${quoted(info.sessionName)}`;
+  }
+  return `@${cleanSeat}`;
+}
+
+/**
+ * Formats a seat with its `@<seat>` address first, then its quoted `title` or local `session_name`
+ * (`@api "Interface"` / `@api · session "Draft"` / `@api`), so a long name never pushes the
+ * address out of sight where a person chooses whom to write to ("New message", Threads).
+ * @param {StateObject | null | undefined} obj
+ * @param {string} seatName
+ * @param {string | null} [localDevice]
+ * @returns {string}
+ */
+export function formatSeatAddressFirst(obj, seatName, localDevice = null) {
+  const info = seatDisplayInfo(obj, seatName, localDevice);
+  const cleanSeat = visible(seatName);
+  if (info.kind === "title" && info.title !== null) {
+    return `@${cleanSeat} ${quoted(info.title)}`;
+  }
+  if (info.kind === "session" && info.sessionName !== null) {
+    return `@${cleanSeat} · session ${quoted(info.sessionName)}`;
   }
   return `@${cleanSeat}`;
 }

@@ -317,9 +317,9 @@ export function renderTriageDock(ctx) {
     const seatInfo = seatName ? seatDisplayInfo(seatObj, seatName, ctx.localDevice) : null;
     const displaySeat = seatName
       ? seatInfo?.kind === "title" && seatInfo.title !== null
-        ? `"${clip(seatInfo.title, 20)}" (@${seatName})`
+        ? `${quoted(clip(seatInfo.title, 20))} (@${seatName})`
         : seatInfo?.kind === "session" && seatInfo.sessionName !== null
-          ? `@${seatName} · session "${clip(seatInfo.sessionName, 16)}"`
+          ? `@${seatName} · session ${quoted(clip(seatInfo.sessionName, 16))}`
           : `@${seatName}`
       : item.badge;
     const fullHeading = seatName

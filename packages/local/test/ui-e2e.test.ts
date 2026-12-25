@@ -2893,7 +2893,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         document.getElementById("drawer-describe-form").requestSubmit();
       })()`);
       await cdp.waitFor(
-        '(document.getElementById("drawer-seat-name")?.textContent ?? "").includes(\'"Web Console" (@frontend)\')',
+        '(document.getElementById("drawer-seat-name")?.textContent ?? "").includes(\'"Web Console" (@frontend)\') && (document.querySelector(\'#territory-graph [data-seat="frontend"]\')?.textContent ?? "").includes("Web Console")',
       );
       const boardCardText = await cdp.eval<string>(
         'document.querySelector(\'#territory-graph [data-seat="frontend"]\')?.textContent ?? ""',

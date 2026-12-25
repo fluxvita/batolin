@@ -14,6 +14,7 @@ import { formatRejectedReason, rememberSeatDeviceName } from "./capabilities.js"
 import { keyedList } from "./dom.js";
 import {
   clip,
+  formatSeatAddressFirst,
   formatSeatHeading,
   isSeat,
   seatDisplayInfo,
@@ -22,7 +23,7 @@ import {
   topology,
 } from "./graph.js";
 import { iconEl } from "./icons.js";
-import { renderPlainText, textElement, visible } from "./text.js";
+import { quoted, renderPlainText, textElement, visible } from "./text.js";
 import {
   agoText,
   clock,
@@ -374,7 +375,7 @@ export function renderRoster(target, v) {
   const member = (o, hub) => {
     const name = String(o["seat"]);
     const info = seatDisplayInfo(o, name, v.localDevice);
-    const heading = formatSeatHeading(o, name, v.localDevice);
+    const addrFirst = formatSeatAddressFirst(o, name, v.localDevice);
     const avatarSeed = info.title ?? info.sessionName ?? name;
     const st = stateClass(o["state"]);
     const b = h("button", `member st-${st}${hub ? " hub" : ""}`);
@@ -388,13 +389,11 @@ export function renderRoster(target, v) {
           : stateWord(o);
     const text = h("span", "member-text");
     const primaryLine =
-      info.kind === "title" && info.title !== null ? `"${info.title}"` : `@${name}`;
+      info.kind === "title" && info.title !== null ? `@${name} ${quoted(info.title)}` : `@${name}`;
     const sub =
-      info.kind === "title"
-        ? `@${name} · ${clip(what, 24)}`
-        : info.kind === "session" && info.sessionName !== null
-          ? `session "${clip(info.sessionName, 14)}" · ${clip(what, 18)}`
-          : clip(what, 32);
+      info.kind === "session" && info.sessionName !== null
+        ? `session ${quoted(clip(info.sessionName, 14))} · ${clip(what, 18)}`
+        : clip(what, 32);
     text.append(t("b", primaryLine), t("small", sub));
     b.append(
       avatar(name, kindOf(v, name), avatarSeed, seatAvOpts(v, name, 26, true)),
@@ -412,8 +411,8 @@ export function renderRoster(target, v) {
     const aboutTail = info.about ? ` — ${clip(info.about, 80)}` : "";
     b.title = visible(
       latest !== undefined
-        ? `Open latest thread for ${heading}${aboutTail}`
-        : `Send to ${heading}${aboutTail}`,
+        ? `Open latest thread for ${addrFirst}${aboutTail}`
+        : `Send to ${addrFirst}${aboutTail}`,
     );
     b.addEventListener("click", () => {
       if (latest !== undefined) v.onSelect(latest.id);

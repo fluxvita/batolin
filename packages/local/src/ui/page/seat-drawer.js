@@ -200,6 +200,10 @@ export function createSeatDrawerController(deps) {
   const sentBySeat = new Map();
   /** @type {string | null} */
   let describeEditKey = null;
+  /** @type {string | null} */
+  let describeInitialTitle = null;
+  /** @type {string | null} */
+  let describeInitialAbout = null;
   let describeDraftTitle = "";
   let describeDraftAbout = "";
   let describeSaving = false;
@@ -2269,7 +2273,9 @@ export function createSeatDrawerController(deps) {
             if (describeSaving) return;
             const nextTitle = describeDraftTitle === "" ? null : describeDraftTitle;
             const nextAbout = describeDraftAbout === "" ? null : describeDraftAbout;
-            if (nextTitle !== null) {
+            const titleChanged = nextTitle !== describeInitialTitle;
+            const aboutChanged = nextAbout !== describeInitialAbout;
+            if (titleChanged && nextTitle !== null) {
               const prob = validateDescriptionField("title", nextTitle);
               if (prob !== null) {
                 describeError = prob;
@@ -2278,7 +2284,7 @@ export function createSeatDrawerController(deps) {
                 return;
               }
             }
-            if (nextAbout !== null) {
+            if (aboutChanged && nextAbout !== null) {
               const prob = validateDescriptionField("about", nextAbout);
               if (prob !== null) {
                 describeError = prob;
@@ -2287,6 +2293,17 @@ export function createSeatDrawerController(deps) {
                 return;
               }
             }
+            if (!titleChanged && !aboutChanged) {
+              describeEditKey = null;
+              describeError = null;
+              descSec.replaceChildren();
+              renderSeatDrawer();
+              return;
+            }
+            /** @type {Record<string, unknown>} */
+            const reqParams = { seat };
+            if (titleChanged) reqParams["title"] = nextTitle;
+            if (aboutChanged) reqParams["about"] = nextAbout;
             describeSaving = true;
             describeError = null;
             errEl.hidden = true;
@@ -2295,11 +2312,7 @@ export function createSeatDrawerController(deps) {
             cancelBtn.disabled = true;
             saveBtn.disabled = true;
             saveBtn.textContent = "Saving…";
-            const r = await deps.ask(
-              "seat.describe",
-              { seat, title: nextTitle, about: nextAbout },
-              line,
-            );
+            const r = await deps.ask("seat.describe", reqParams, line);
             describeSaving = false;
             if (page.queueSeat !== seat || drawerLine() !== line) return;
             if (!r?.ok) {
@@ -2322,16 +2335,25 @@ export function createSeatDrawerController(deps) {
             const res = /** @type {{ title?: unknown, about?: unknown } | undefined} */ (r.result);
             const savedTitle = typeof res?.title === "string" ? res.title : null;
             const savedAbout = typeof res?.about === "string" ? res.about : null;
+            const targets = new Set();
             const curObj = drawerObject(line, seat);
-            if (curObj !== undefined) {
-              const titleChanged =
-                savedTitle !== (typeof curObj["title"] === "string" ? curObj["title"] : null);
-              const aboutChanged =
-                savedAbout !== (typeof curObj["about"] === "string" ? curObj["about"] : null);
-              curObj["title"] = savedTitle;
-              curObj["about"] = savedAbout;
-              if (titleChanged) curObj["title_by"] = savedTitle === null ? null : "person";
-              if (aboutChanged) curObj["about_by"] = savedAbout === null ? null : "person";
+            if (curObj !== undefined) targets.add(curObj);
+            if (line === page.line && page.status?.objects instanceof Map) {
+              const direct = page.status.objects.get(seat);
+              if (direct !== undefined) targets.add(direct);
+            }
+            const snapObj =
+              line !== null && page.allLines instanceof Map
+                ? page.allLines.get(line)?.objects?.get(seat)
+                : undefined;
+            if (snapObj !== undefined) targets.add(snapObj);
+            for (const obj of targets) {
+              obj["title"] = savedTitle;
+              obj["about"] = savedAbout;
+              if (titleChanged) obj["title_by"] = savedTitle === null ? null : "person";
+              else if (savedTitle === null) obj["title_by"] = null;
+              if (aboutChanged) obj["about_by"] = savedAbout === null ? null : "person";
+              else if (savedAbout === null) obj["about_by"] = null;
             }
             describeEditKey = null;
             describeError = null;
@@ -2355,8 +2377,10 @@ export function createSeatDrawerController(deps) {
               seatInfo.title !== null || seatInfo.about !== null ? "Edit" : "Add";
             editBtn.addEventListener("click", () => {
               describeEditKey = curSeatKey;
-              describeDraftTitle = typeof o["title"] === "string" ? o["title"] : "";
-              describeDraftAbout = typeof o["about"] === "string" ? o["about"] : "";
+              describeInitialTitle = typeof o["title"] === "string" ? o["title"] : null;
+              describeInitialAbout = typeof o["about"] === "string" ? o["about"] : null;
+              describeDraftTitle = describeInitialTitle ?? "";
+              describeDraftAbout = describeInitialAbout ?? "";
               describeError = null;
               renderSeatDrawer();
             });
@@ -2369,7 +2393,7 @@ export function createSeatDrawerController(deps) {
             const nameRow = document.createElement("div");
             nameRow.className = "drawer-describe-row";
             nameRow.append(
-              t("strong", `"${seatInfo.title}"`, { className: "drawer-describe-title" }),
+              t("strong", quoted(seatInfo.title), { className: "drawer-describe-title" }),
               t("span", `@${seat}`, { className: "mono hint" }),
               ...(seatInfo.titleBy === "session"
                 ? [t("span", "written by session", { className: "badge-muted" })]
@@ -2380,7 +2404,7 @@ export function createSeatDrawerController(deps) {
             content.append(
               t(
                 "p",
-                `No seat name set — showing session name "${seatInfo.sessionName}" on this computer.`,
+                `No seat name set — showing session name ${quoted(seatInfo.sessionName)} on this computer.`,
                 { className: "hint" },
               ),
             );

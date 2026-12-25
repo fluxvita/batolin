@@ -2,6 +2,8 @@
 // "看到什么"), as plain data: rows of strings the page then puts in as text. No DOM here, so the
 // tests run it in Node.
 
+import { quoted } from "./text.js";
+
 /**
  * @typedef {{ message: Record<string, unknown>, stage: string, mode: string }} Queued
  * @typedef {{ host: string, config_dir: string, default: boolean, hook: string,
@@ -208,14 +210,14 @@ export function seatRow(o) {
     rawTitle === null
       ? "-"
       : o["title_by"] === "session"
-        ? `${rawTitle} (written by session)`
-        : rawTitle;
+        ? `${quoted(rawTitle)} (written by session)`
+        : quoted(rawTitle);
   const aboutCell =
     rawAbout === null
       ? "-"
       : o["about_by"] === "session"
-        ? `${rawAbout} (written by session)`
-        : rawAbout;
+        ? `${quoted(rawAbout)} (written by session)`
+        : quoted(rawAbout);
   const titleRows =
     rawTitle === null ? /** @type {[string, string][]} */ ([]) : [["title", titleCell]];
   const aboutRows =

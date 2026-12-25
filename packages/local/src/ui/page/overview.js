@@ -56,7 +56,7 @@ import {
   hostIconName,
   iconEl,
 } from "./icons.js";
-import { visible } from "./text.js";
+import { quoted, visible } from "./text.js";
 import {
   accountQuotaPools,
   activeFlowEdges,
@@ -288,6 +288,14 @@ export function renderTerritoryCanvas(ctx) {
         .join(","),
       ctx.primarySeats ? [...ctx.primarySeats].sort().join(",") : "",
       ctx.wildcardDevices ? [...ctx.wildcardDevices].sort().join(",") : "",
+      [...ctx.objects.values()]
+        .filter((o) => "instance" in o)
+        .map(
+          (o) =>
+            `${String(o["seat"] ?? "")}:${String(o["title"] ?? "")}:${String(o["title_by"] ?? "")}:${String(o["about"] ?? "")}:${String(o["about_by"] ?? "")}:${String(o["session_name"] ?? "")}`,
+        )
+        .sort()
+        .join(";"),
       Array.isArray(ctx.localAccounts)
         ? ctx.localAccounts
             .map((a) => {
@@ -1767,7 +1775,7 @@ export function renderTerritoryCanvas(ctx) {
           class: "t-node-name",
         });
         if (seatInfo?.kind === "title" && seatInfo.title !== null) {
-          nm.textContent = visible(`"${clipVisual(seatInfo.title, n.isHub ? 18 : 13)}"`);
+          nm.textContent = visible(quoted(clipVisual(seatInfo.title, n.isHub ? 18 : 13)));
           ng.append(nm);
           const idTxt = svgEl(doc, "text", {
             x: textLeft,
@@ -1785,7 +1793,7 @@ export function renderTerritoryCanvas(ctx) {
             class: "t-node-sub t-node-handle",
           });
           sessTxt.textContent = visible(
-            `session "${clipVisual(seatInfo.sessionName, n.isHub ? 12 : 7)}"`,
+            `session ${quoted(clipVisual(seatInfo.sessionName, n.isHub ? 12 : 7))}`,
           );
           ng.append(sessTxt);
         } else {
