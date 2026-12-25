@@ -72,7 +72,9 @@ import {
   fleetTier,
   formatQuotaObservedAt,
   formatQuotaResetShort,
+  isRoutineSystemNotice,
   isStaleQuiet,
+  isSystemNoticeThread,
   isThreadRelevantToMe,
   isValidSeatName,
   MAX_SAFE_LINK_LENGTH,
@@ -99,6 +101,7 @@ import {
   sharedResourceGraph,
   shouldNudgeInQuietMode,
   subtreeImpact,
+  systemSubjectSeat,
   taskTreeSummary,
   threadOrder,
   titleOf,
@@ -3335,5 +3338,88 @@ describe("batolin ui: collab archive search & urgency smart sort", () => {
       99,
       "attentionLane item pct must display 99 for 99.6% context",
     );
+  });
+
+  it("filters routine $sys.seat.* and $sys.notice.* claim notices while keeping warning notices out of taskTreeSummary and attributed to their seat", () => {
+    assert.deepEqual(systemSubjectSeat("$sys.notice.ui"), { channel: "notice", name: "ui" });
+    assert.deepEqual(systemSubjectSeat("$sys.seat.worker-1"), {
+      channel: "seat",
+      name: "worker-1",
+    });
+    assert.equal(systemSubjectSeat("seat.ui"), null);
+
+    const claimNotice = {
+      id: "01JSYSCLAIM1",
+      ts: "2026-12-25T09:15:00Z",
+      subject: "$sys.notice.ui",
+      from: { kind: "system" },
+      origin: "system",
+      reply_to: null,
+      refs: [],
+      body: "this session is now seat ui on line batolin; for how to use batolin, run: batolin guide\n",
+    };
+    const seatStateNotice = {
+      id: "01JSYSSEAT1",
+      ts: "2026-12-25T09:15:01Z",
+      subject: "$sys.seat.ui",
+      from: { kind: "system" },
+      origin: "system",
+      reply_to: null,
+      refs: [],
+      body: "seat ui is idle\n",
+    };
+    const warningNotice = {
+      id: "01JSYSWARN1",
+      ts: "2026-12-25T09:15:02Z",
+      subject: "$sys.notice.api",
+      from: { kind: "system" },
+      origin: "system",
+      reply_to: null,
+      refs: [],
+      body: "the rules no longer allow seat api to receive messages on t.deploy; 1 queued message was dropped\n",
+    };
+    const realTask = {
+      id: "01JTASK1",
+      ts: "2026-12-25T09:16:00Z",
+      subject: "seat.ui",
+      from: { kind: "seat", name: "router" },
+      reply_to: null,
+      refs: [],
+      body: "Implement timeline collapse",
+    };
+
+    assert.equal(isRoutineSystemNotice(claimNotice as never), true);
+    assert.equal(isRoutineSystemNotice(seatStateNotice as never), true);
+    assert.equal(isRoutineSystemNotice(warningNotice as never), false);
+    assert.equal(isRoutineSystemNotice(realTask as never), false);
+
+    const states = new Map<string, Record<string, unknown>>([
+      ["ui", { seat: "ui", state: "working", instance: "1.1" }],
+      ["api", { seat: "api", state: "idle", instance: "1.2" }],
+      ["router", { seat: "router", state: "idle", instance: "1.0" }],
+    ]);
+    const threads = buildThreads(
+      [claimNotice, seatStateNotice, warningNotice, realTask] as never,
+      states,
+    );
+    // Routine claim & $sys.seat notices must never create threads
+    assert.equal(threads.has("01JSYSCLAIM1"), false);
+    assert.equal(threads.has("01JSYSSEAT1"), false);
+
+    // Non-routine system warning remains inspectable in Threads, attributed to @api (never @batolin),
+    // and stays excluded from taskTreeSummary (bottom timeline rail) & task roots
+    const warnThread = threads.get("01JSYSWARN1");
+    assert.ok(warnThread !== undefined);
+    assert.equal(isSystemNoticeThread(warnThread), true);
+    assert.deepEqual(warnThread.participants, ["api"]);
+    assert.deepEqual(warnThread.assignees, ["api"]);
+    assert.equal(taskTreeSummary("01JSYSWARN1", threads, states), null);
+
+    // Real task thread renders normally in taskTreeSummary
+    const taskThread = threads.get("01JTASK1");
+    assert.ok(taskThread !== undefined);
+    assert.equal(isSystemNoticeThread(taskThread), false);
+    const summary = taskTreeSummary("01JTASK1", threads, states);
+    assert.equal(summary?.events[0]?.seat, "ui");
   });
 });

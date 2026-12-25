@@ -17,7 +17,11 @@ export {
 } from "./canvas-shared.js";
 export { renderConstellationCosmos } from "./constellation.js";
 export { renderPermissionInspector } from "./perm-inspector.js";
-export { renderTimelineRail } from "./timeline-rail.js";
+export {
+  nextTimelineSize,
+  renderTimelineRail,
+  syncTimelineDockSize,
+} from "./timeline-rail.js";
 export { renderTriageDock } from "./triage-dock.js";
 
 import {

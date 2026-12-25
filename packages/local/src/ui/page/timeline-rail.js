@@ -14,6 +14,51 @@ import {
 } from "./threads.js";
 
 /**
+ * Computes the next timeline dock size state (`"normal" | "compact" | "expanded"`).
+ * - `"toggle"`: single-click on `#tl-toggle-size` collapses to a single header bar (`"compact"`)
+ *   from `"normal"` or `"expanded"`, and restores `"normal"` from `"compact"`.
+ * - `"dblclick"`: double-click on `.tl-head` toggles tall `"expanded"` view vs `"normal"`.
+ * - `"filter"`: clicking a filter button while collapsed opens `"normal"` so matching rows show.
+ * @typedef {"normal" | "compact" | "expanded"} TimelineSize
+ * @param {TimelineSize} current
+ * @param {"toggle" | "dblclick" | "filter"} action
+ * @returns {TimelineSize}
+ */
+export function nextTimelineSize(current, action) {
+  if (action === "toggle") return current === "compact" ? "normal" : "compact";
+  if (action === "dblclick") return current === "expanded" ? "normal" : "expanded";
+  return current === "compact" ? "normal" : current;
+}
+
+/**
+ * Synchronizes `#timeline-dock`, `#tl-body`, and `#tl-toggle-size` DOM attributes & chevron icon
+ * with the active `TimelineSize`.
+ * @param {Document} doc
+ * @param {HTMLElement} dockEl
+ * @param {HTMLElement} bodyEl
+ * @param {HTMLElement} toggleBtn
+ * @param {TimelineSize} size
+ */
+export function syncTimelineDockSize(doc, dockEl, bodyEl, toggleBtn, size) {
+  const isCompact = size === "compact";
+  dockEl.classList.toggle("is-compact", isCompact);
+  dockEl.classList.toggle("is-expanded", size === "expanded");
+  bodyEl.hidden = isCompact;
+  const label = isCompact ? "Expand timeline" : "Collapse timeline";
+  toggleBtn.title = label;
+  toggleBtn.setAttribute("aria-label", label);
+  toggleBtn.setAttribute("aria-expanded", String(!isCompact));
+  const icSlot =
+    (typeof toggleBtn.querySelector === "function" ? toggleBtn.querySelector(".btn-ic") : null) ??
+    toggleBtn.firstElementChild ??
+    toggleBtn.children?.[0] ??
+    null;
+  if (icSlot !== null && icSlot !== undefined) {
+    icSlot.replaceChildren(iconEl(doc, isCompact ? "chevron-up" : "chevron-down", { size: 13 }));
+  }
+}
+
+/**
  * Layer 3: Bottom Interactive Task Timeline Rail (Single-Line & Multi-Line Parallel mode).
  *
  * @param {{

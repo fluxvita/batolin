@@ -54,6 +54,48 @@ export function recipient(subject) {
   return m === null ? null : { kind: /** @type {"seat" | "person"} */ (m[1]), name: m[2] ?? "" };
 }
 
+/**
+ * Extracts the target seat of a `$sys.notice.<seat>` or `$sys.seat.<seat>` system subject.
+ * @param {unknown} subject
+ * @returns {{ channel: "notice" | "seat", name: string } | null}
+ */
+export function systemSubjectSeat(subject) {
+  if (typeof subject !== "string") return null;
+  const m = /^\$sys\.(notice|seat)\.(.+)$/.exec(subject);
+  return m === null || m[2] === undefined || m[2] === ""
+    ? null
+    : { channel: /** @type {"notice" | "seat"} */ (m[1]), name: m[2] };
+}
+
+/**
+ * Returns true for synthesized seat-state broadcasts (`$sys.seat.<seat>`) and routine session
+ * seat-claim notices (`$sys.notice.<seat>` `"this session is now/again seat ..."`).
+ * These system notifications are session plumbing rather than work threads.
+ * @param {Envelope} m
+ */
+export function isRoutineSystemNotice(m) {
+  const sys = systemSubjectSeat(m.subject);
+  if (sys === null) return false;
+  if (sys.channel === "seat") return true;
+  if (m.from?.kind !== "system" && m.origin !== "system") return false;
+  const body = typeof m.body === "string" ? m.body.trim() : "";
+  return /^this session is (?:now|again) seat \S+ on line \S+\b/.test(body);
+}
+
+/**
+ * Returns true when a thread consists exclusively of `$sys.*` system notices (no `seat.*`,
+ * `person.*`, or `t.*` task messages). Non-routine system notices (e.g. delivery or rule
+ * refusals) remain inspectable in Threads while staying out of the task timeline and island
+ * task progress counts.
+ * @param {Thread} thread
+ */
+export function isSystemNoticeThread(thread) {
+  return (
+    thread.messages.length > 0 &&
+    thread.messages.every((m) => typeof m.subject === "string" && m.subject.startsWith("$sys."))
+  );
+}
+
 /** The sender's name, whatever kind. @param {Envelope} m */
 export function senderName(m) {
   if (m.from?.kind === "system") return "batolin";
@@ -100,9 +142,22 @@ export function isWorkingState(state) {
  */
 export function buildThreads(messages, states, opts = {}) {
   const closedIds = opts.closedIds ?? new Set();
+  /** @type {Set<string>} */
+  const referencedIds = new Set();
+  for (const m of messages) {
+    if (typeof m.reply_to === "string" && m.reply_to !== "") referencedIds.add(m.reply_to);
+    if (Array.isArray(m.refs)) {
+      for (const r of m.refs) {
+        if (typeof r === "string" && r !== "") referencedIds.add(r);
+      }
+    }
+  }
   /** @type {Map<string, Envelope>} */
   const byId = new Map();
-  for (const m of messages) byId.set(m.id, m);
+  for (const m of messages) {
+    if (isRoutineSystemNotice(m) && !referencedIds.has(m.id)) continue;
+    byId.set(m.id, m);
+  }
 
   /** @param {Envelope} m */
   const chainRoot = (m) => {
@@ -147,7 +202,10 @@ export function buildThreads(messages, states, opts = {}) {
     t.messages.push(m);
     t.updated = m.ts;
     const from = senderName(m);
-    const to = recipient(m.subject);
+    const sysTarget = systemSubjectSeat(m.subject);
+    const to =
+      recipient(m.subject) ??
+      (sysTarget !== null ? { kind: /** @type {const} */ ("seat"), name: sysTarget.name } : null);
     for (const n of [from, to?.name]) {
       if (n !== undefined && n !== "batolin" && !t.participants.includes(n)) t.participants.push(n);
     }
@@ -2064,6 +2122,7 @@ export function taskTreeSummary(rootId, threads, states) {
   const root = threads.get(rootId);
   if (root === undefined) return null;
   const desc = descendants(threads, rootId).map((d) => d.thread);
+  if (desc.length === 0 && isSystemNoticeThread(root)) return null;
   const all = [root, ...desc];
 
   const anchorSource =
