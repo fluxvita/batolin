@@ -79,7 +79,7 @@ async function wordsAlong(
   return {
     at: w.at,
     said: [
-      `The name and description of ${line} go with it. Everyone who takes part in the line sees them:`,
+      `When you share ${line}, its name and description go along. Everyone who takes part in the line sees them:`,
       ...(w.title === null ? [] : [`  name: ${quoted(w.title)}`]),
       ...(w.about === null ? [] : [`  about: ${quoted(w.about)}`]),
       `To change them, do not confirm this: run batolin line describe ${line}, then share it again.`,
