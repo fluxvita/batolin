@@ -10,6 +10,7 @@
 import { MODES } from "@fluxvita/batolin-protocol/rules.ts";
 import { encodeSegment, LOCAL_PERSON } from "@fluxvita/batolin-protocol/subjects.ts";
 import { type Client, RequestError } from "../../client.ts";
+import { quoted } from "../../names.ts";
 import { type Sent, sentNotes } from "../../near-limit.ts";
 import { type Command, type CommandContext, UsageError } from "../command.ts";
 import { listenHere, onlyAgy } from "../listening.ts";
@@ -187,7 +188,7 @@ async function refusedBy(
   const at = (await client
     .request("status.get", { seat }, { signal: ctx.signal })
     .catch(() => [])) as { device_name?: string }[];
-  const where = at[0]?.device_name === undefined ? "the computer" : visible(at[0].device_name);
+  const where = at[0]?.device_name === undefined ? "the computer" : quoted(at[0].device_name);
   return new RequestError({
     code: "not_allowed",
     message: `not sent: the batolin on ${where}, where ${seat} is, does not take a person's messages yet: upgrade it there`,
