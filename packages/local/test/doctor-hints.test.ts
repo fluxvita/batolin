@@ -167,11 +167,31 @@ test("seatChecks: a seat whose launch failed (start_failed)", () => {
   assert.equal(none?.level, "warning");
   assert.match(
     none?.message ?? "",
-    /tester on line default failed: .*2026-12-18T10:00:00.000Z \(spawn_failed: claude: not found\) .*not tried again.*batolin seat clear tester --line default/,
+    /tester on line default could not be started at 2026-12-18T10:00:00.000Z \(spawn_failed: claude: not found\) .*not tried again.*batolin seat clear tester --line default/,
   );
   const [onMessage] = seatChecks([failed("on_message", "x\u001b[2J")]);
   assert.match(onMessage?.message ?? "", /tried again when a message can wake it/);
   assert.equal((onMessage?.message ?? "").includes("\u001b"), false);
+  // While it backs off, and once it has given up: the same, not a word less.
+  const at = {
+    at: "2026-12-18T10:00:00.000Z",
+    reason: "not_logged_in",
+    message: "run codex login",
+  };
+  const one = (launcher: object) =>
+    seatChecks([{ line: "default", seat: "tester", launcher } as never]).map((f) => f.message);
+  const until = "2026-12-18T10:00:04.000Z";
+  assert.deepEqual(one({ code: "backoff", until, restarts: 2, ...at }), [
+    "seat tester on line default could not be started at 2026-12-18T10:00:00.000Z (not_logged_in: run codex login); it is tried again at 2026-12-18T10:00:04.000Z, or now with batolin seat clear tester --line default",
+  ]);
+  const many = { code: "too_many_restarts", restarts: 5, window_ms: 600_000 };
+  assert.match(
+    one({ ...many, ...at }).join("|"),
+    /^[^|]*\(not_logged_in: run codex login\) after 5 restarts within 10 minutes, and is failed: [^|]*seat clear tester --line default$/,
+  );
+  // It did start, each time: no failure to tell of, and still not nothing.
+  assert.match(one(many).join("|"), /^[^|]*ended soon after each start \(5 restarts[^|]*$/);
+  assert.deepEqual(one({ code: "backoff", until, restarts: 1 }), []);
 });
 
 // Fails if an adapter without turn in its default capabilities is not told to probe, as info

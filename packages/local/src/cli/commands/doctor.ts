@@ -92,7 +92,7 @@ import { visible } from "../picker.ts";
 import { blockedFinding, blockPasses } from "../reply-blocked.ts";
 import { isSession } from "../setup-run.ts";
 import { type SkillState, skillState } from "../skill.ts";
-import { waitingForSession } from "../text.ts";
+import { startFailure, waitingForSession } from "../text.ts";
 import { paint, personLooks, signOf, waiting } from "../waiting.ts";
 import { hookState } from "./account.ts";
 import { geminiConfigDir } from "./antigravity-setup.ts";
@@ -390,6 +390,8 @@ interface SeatObject {
     reason?: string | null;
     retry?: string;
     message?: string;
+    restarts?: number;
+    window_ms?: number;
   } | null;
   name_mismatch?: string | null;
   follows_name?: boolean | null;
@@ -547,10 +549,10 @@ export function seatChecks(
         message: `${where} did not get ${n === 1 ? "1 message" : `${n} messages`}: its session could not take ${n === 1 ? "it" : "them"}. See which with batolin queue ${o.seat} --line ${o.line}`,
       });
     }
-    // 4.14 start_failed: its launch failed and the launcher does not try again by itself.
-    if (o.launcher?.code === "start_failed") {
+    // 4.14: its last launch failed, whether the launcher tries again by itself or not.
+    const failure = startFailure(o.launcher, o.seat, o.line);
+    if (failure !== null && o.launcher !== null && o.launcher !== undefined) {
       const l = o.launcher;
-      const why = `${shown(l.reason ?? "no code")}${l.message ? `: ${shown(l.message)}` : ""}`;
       // Judged anew at every plan: nothing to clear (4.8).
       const covers = l.reason === SANDBOX_COVERS;
       found.push({
@@ -560,9 +562,15 @@ export function seatChecks(
         ...(covers ? { line: o.line, seat: o.seat } : {}),
         message: covers
           ? `${where} is not started${l.message ? `: ${shown(l.message)}` : ""}`
-          : l.retry === "on_message"
-            ? `${where} could not be started at ${shown(l.at ?? "-")} (${why}); it is tried again when a message can wake it, or now with batolin seat clear ${o.seat} --line ${o.line}`
-            : `${where} failed: it could not be started at ${shown(l.at ?? "-")} (${why}) and is not tried again; once the cause is dealt with, run batolin seat clear ${o.seat} --line ${o.line}`,
+          : `${where} ${failure}`,
+      });
+    } else if (o.launcher?.code === "too_many_restarts") {
+      // Started, and gone again each time: nothing the launcher knows says why.
+      found.push({
+        level: "warning",
+        code: "too_many_restarts",
+        host: o.line,
+        message: `${where} failed: it ended soon after each start (${String(o.launcher.restarts)} restarts within ${Number(o.launcher.window_ms) / 60_000} minutes) and is not started again; see batolin log, and once the cause is dealt with, run batolin seat clear ${o.seat} --line ${o.line}`,
       });
     }
     // 4.8: no failure, but nobody else ends it, and its messages wait.

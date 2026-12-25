@@ -214,6 +214,18 @@ test("more than 5 restarts in 10 minutes: failed", () => {
     seat: "dev",
     reason: { code: "too_many_restarts", restarts: 5, window_ms: BACKOFF.windowMs },
   });
+  // With why, when the last of them was a launch that failed; so too while it backs off.
+  const startFailed = { at: T - 60_000, reason: "not_started", message: "no such file" };
+  const { reason } = only([seat({ history: { ...five, startFailed } })]) as { reason: object };
+  assert.deepEqual(reason, {
+    ...{ code: "too_many_restarts", restarts: 5, window_ms: BACKOFF.windowMs },
+    ...startFailed,
+  });
+  const lastExit = { at: T - 500, abnormal: true };
+  assert.deepEqual(
+    (only([seat({ history: history({ lastExit, startFailed }) })]) as { reason: object }).reason,
+    { code: "backoff", until: T + 500, restarts: 0, ...startFailed },
+  );
   const fourInWindow = history({
     lastExit: { at: T - 60_000, abnormal: true },
     restarts: [T - 11 * 60_000, ...[1, 2, 3, 4].map((i) => T - i * 60_000)],
