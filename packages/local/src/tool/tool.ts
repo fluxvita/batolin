@@ -12,7 +12,7 @@ import { withCommand } from "../cli/marker-for-id.ts";
 import { type Client, LocalUnavailable, RequestError } from "../client.ts";
 import { sentNotes } from "../near-limit.ts";
 import { seenText } from "../seen.ts";
-import { PARAMETERS } from "./words.ts";
+import { PARAMETERS, TOOL_TIMEOUT_MS } from "./words.ts";
 
 export const TOOL_NAME = "batolin";
 export const GUIDE_FIRST = "Read action: guide before you first use it.";
@@ -68,13 +68,23 @@ export interface ToolOptions {
   /** Why this session cannot reach batolin: said to every call but the guide's, and nothing done. */
   blocked?: string;
   signal: AbortSignal;
+  timeoutMs?: number;
 }
 
 const OLDER = "the batolin that runs is older than this tool. Ask your user to run batolin start.";
 
-/** Runs one call; never rejects. */
+/** Whether calls like this one are done in the order they come: what is sent goes in that order. */
+export function inOrder(args: unknown): boolean {
+  const action = typeof args === "object" && args !== null && "action" in args ? args.action : null;
+  return action === "send" || action === "reply";
+}
+
+/** Runs one call; never rejects, and takes no longer than its time. */
 export async function callTool(args: unknown, o: ToolOptions): Promise<ToolAnswer> {
   let client: Client | null = null;
+  const late = AbortSignal.timeout(o.timeoutMs ?? TOOL_TIMEOUT_MS);
+  const signal = AbortSignal.any([o.signal, late]);
+  const went = { out: false };
   try {
     const { action, ...given } = checked(args);
     if (action === "guide") return { text: guideFor("tool").trimEnd(), isError: false };
@@ -82,11 +92,17 @@ export async function callTool(args: unknown, o: ToolOptions): Promise<ToolAnswe
       const text = `Not done: this seat cannot reach batolin: ${o.blocked}. Tell your user.`;
       return { text, isError: true };
     }
-    client = await o.connect(o.signal);
+    client = await o.connect(signal);
     if (client.caller.kind !== "seat")
       return { text: "Not done: batolin cannot tell which session called.", isError: true };
-    return { text: await act(action, given, client, o.signal), isError: false };
+    return { text: await act(action, given, client, signal, went), isError: false };
   } catch (err) {
+    if (late.aborted) {
+      const text = went.out
+        ? "batolin did not answer in time: it is not known whether the message was sent. Do not send it again before you know: tell your user."
+        : "Not done: batolin did not answer in time. Tell your user.";
+      return { text, isError: true };
+    }
     return { text: said(err), isError: true };
   } finally {
     client?.close();
@@ -132,6 +148,8 @@ async function act(
   { to = "", id = "", text = "", mark, notify, offset = 0 }: Given,
   client: Client,
   signal: AbortSignal,
+  /** `out`: set once a message is given to batolin, whatever is answered. */
+  went: { out: boolean },
 ): Promise<string> {
   if (action === "status") return await statusText(client, signal);
   if (action === "get") {
@@ -143,6 +161,7 @@ async function act(
   }
   const body = bodyOrRefused(text);
   const answered = action === "reply" ? await answeredBy(client, id, signal, "reply") : null;
+  went.out = true;
   const r = (await client.request(
     "msg.publish",
     {

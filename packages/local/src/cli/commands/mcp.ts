@@ -4,7 +4,7 @@
 
 import { Client } from "../../client.ts";
 import { serve } from "../../tool/server.ts";
-import { callTool } from "../../tool/tool.ts";
+import { callTool, inOrder } from "../../tool/tool.ts";
 import { VERSION } from "../../version.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
 
@@ -26,7 +26,8 @@ export const mcp: Command = {
       throw new UsageError("this is for a session's host to run, not for a terminal");
     const over = await serve({
       ...{ input: ctx.stdin, output: ctx.stdout, version: VERSION },
-      call: (args) =>
+      inOrder,
+      call: (args, ended) =>
         callTool(args, {
           connect: (signal) =>
             Client.connect({
@@ -35,7 +36,7 @@ export const mcp: Command = {
               ...{ env: { BATOLIN_SOCKET: String(socket) }, autospawn: false, pid: null, signal },
             }),
           ...(typeof none === "string" ? { blocked: none } : {}),
-          signal: ctx.signal,
+          signal: AbortSignal.any([ctx.signal, ended]),
         }),
     });
     if (over === null) return EXIT.ok;

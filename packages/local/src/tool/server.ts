@@ -15,7 +15,10 @@ export interface ServerOptions {
   input: Readable;
   output: Writable;
   version: string;
-  call: (args: unknown) => Promise<ToolAnswer>;
+  /** `signal`: aborted once the input has ended, when nobody waits for the answer any more. */
+  call: (args: unknown, signal: AbortSignal) => Promise<ToolAnswer>;
+  /** Whether this call waits for those before it that do too; every other one is done at once. */
+  inOrder: (args: unknown) => boolean;
 }
 
 type Json = Record<string, unknown>;
@@ -29,6 +32,7 @@ export async function serve(o: ServerOptions): Promise<string | null> {
   };
   const fail = (id: unknown, code: number, message: string) =>
     send({ id, error: { code, message } });
+  const ended = new AbortController();
   const handle = async (m: unknown) => {
     if (!isObject(m) || m["jsonrpc"] !== "2.0") return fail(null, -32600, "not a request");
     const { id, method } = m;
@@ -54,7 +58,7 @@ export async function serve(o: ServerOptions): Promise<string | null> {
         return send({ id, result: { tools: [DEFINITION] } });
       case "tools/call": {
         if (params["name"] !== TOOL_NAME) return fail(id, -32602, "no such tool");
-        const { text, isError } = await o.call(params["arguments"]);
+        const { text, isError } = await o.call(params["arguments"], ended.signal);
         return send({ id, result: { content: [{ type: "text", text }], isError } });
       }
       default:
@@ -62,7 +66,7 @@ export async function serve(o: ServerOptions): Promise<string | null> {
     }
   };
 
-  // One after the other: a session's messages go in the order it sent them.
+  // A session's messages go in the order it sent them; nothing else waits for them.
   let last: Promise<void> = Promise.resolve();
   let parts: Buffer[] = [];
   let size = 0;
@@ -80,7 +84,9 @@ export async function serve(o: ServerOptions): Promise<string | null> {
       fail(null, -32700, "not JSON");
       return;
     }
-    last = last.then(() => handle(m));
+    const params = isObject(m) && m["method"] === "tools/call" ? m["params"] : null;
+    if (isObject(params) && o.inOrder(params["arguments"])) last = last.then(() => handle(m));
+    else void handle(m);
   };
   reading: for await (const chunk of o.input) {
     let rest = Buffer.from(chunk as Buffer);
@@ -98,7 +104,8 @@ export async function serve(o: ServerOptions): Promise<string | null> {
       rest = rest.subarray(nl + 1);
     }
   }
-  await last;
+  // The session is gone: what still waits is given up, or this would stay without it.
+  ended.abort();
   return over;
 }
 

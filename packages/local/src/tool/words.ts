@@ -2,6 +2,9 @@
 // words for `batolin mcp` and for the tool of batolin's dsh plugin, so that a session does the same
 // with either. How to use it well is in the guide; here, what each parameter is.
 
+/** The longest a call waits for batolin. */
+export const TOOL_TIMEOUT_MS = 30_000;
+
 /** What each parameter is, by its name; those a tool does not have are left out of it. */
 export const PARAMETERS = {
   seat: "join: the seat to be, <line>:<name>.",

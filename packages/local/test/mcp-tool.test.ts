@@ -2,16 +2,19 @@
 // a real local process, over the endpoint of a seat batolin started.
 
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Socket } from "node:net";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { type TestContext, test } from "node:test";
 import { GUIDE, guideFor } from "../src/cli/commands/guide.ts";
 import { main } from "../src/cli/main.ts";
+import { Client } from "../src/client.ts";
 import { localParts } from "../src/local/process.ts";
 import type { Store } from "../src/local/store/store.ts";
-import { DEFINITION } from "../src/tool/tool.ts";
-import { identity, inProcessWithStore, RawConn, Sandbox } from "./helpers.ts";
+import { callTool, DEFINITION } from "../src/tool/tool.ts";
+import { identity, inProcessWithStore, RawConn, Sandbox, until } from "./helpers.ts";
 import { ok } from "./world.ts";
 
 const PUSH = { push: ["turn" as const], take: [], confirms: false };
@@ -26,32 +29,27 @@ interface Answer {
 function server(t: TestContext, argv: string[], env: NodeJS.ProcessEnv = {}) {
   const [stdin, stdout, stderr] = [new PassThrough(), new PassThrough(), new PassThrough()];
   const code = main(["mcp", ...argv], { ...{ env, stdin, stdout, stderr } });
-  const answers: Answer[] = [];
-  const waiting: ((a: Answer) => void)[] = [];
+  // By their ids: answers come as they are ready. Those to no request of its, in turn.
+  const waiting = new Map<unknown, (a: Answer) => void>();
+  const others: ((a: Answer) => void)[] = [];
   let rest = "";
   stdout.on("data", (d: Buffer) => {
     const lines = (rest + d.toString()).split("\n");
     rest = lines.pop() ?? "";
     for (const line of lines) {
       const a = JSON.parse(line) as Answer;
-      const next = waiting.shift();
-      if (next === undefined) answers.push(a);
-      else next(a);
+      (a.id === null ? others.shift() : waiting.get(a.id))?.(a);
     }
   });
   t.after(() => stdin.end());
-  const next = () =>
-    new Promise<Answer>((done) => {
-      const a = answers.shift();
-      if (a === undefined) waiting.push(done);
-      else done(a);
-    });
+  const next = () => new Promise<Answer>((done) => void others.push(done));
   const raw = (text: string) => void stdin.write(text);
   let id = 0;
   const request = (method: string, params: object = {}) => {
     id += 1;
+    const answered = new Promise<Answer>((done) => void waiting.set(id, done));
     raw(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
-    return next();
+    return answered;
   };
   const call = async (args: unknown) => {
     const r = await request("tools/call", { name: "batolin", arguments: args });
@@ -105,10 +103,12 @@ test("speaks MCP: what it is, its one tool, and no more", async (t) => {
   assert.deepEqual((await s.request("ping")).result, {});
   assert.equal((await s.request("resources/list")).error?.code, -32601);
   assert.equal((await s.request("tools/call", { name: "other" })).error?.code, -32602);
+  const one = s.next();
   s.raw("not json\n");
-  assert.equal((await s.next()).error?.code, -32700);
+  assert.equal((await one).error?.code, -32700);
+  const two = s.next();
   s.raw("[]\n");
-  assert.equal((await s.next()).error?.code, -32600);
+  assert.equal((await two).error?.code, -32600);
   s.stdin.end();
   assert.equal(await s.code, 0);
 });
@@ -215,15 +215,12 @@ test("parts of a message: where the next begins, and its refs with the first alo
   assert.doesNotMatch(String((await r.get(id, {}))["text"]), /^part:/m);
 });
 
-test("calls are done one after the other, and answered so", async (t) => {
+test("messages go in the order they were sent", async (t) => {
   const r = await rig(t);
   const s = server(t, ["--seat-socket", r.path]);
   const all = ["one", "two", "three"].map((text) => s.call({ action: "send", to: "dev", text }));
-  // The guide connects to nothing: it would be the first to answer.
-  const guide = s.call({ action: "guide" });
   const answers = await Promise.all(all);
   for (const { text } of answers) assert.match(text, /^Sent to dev/);
-  assert.match((await guide).text, /^batolin: message channels/);
   const ids = answers.map(({ text }) => idIn(text));
   assert.deepEqual(ids, [...ids].sort());
   assert.deepEqual(await Promise.all(ids.map(async (id) => (await r.stored(id))["body"])), [
@@ -277,6 +274,71 @@ test("only its seat's endpoint: gone, it goes to no other", async (t) => {
   const { text, isError } = await s.call({ action: "send", to: "dev", text: "x" });
   assert.deepEqual([isError, /does not answer this session now/.test(text)], [true, true]);
   assert.equal(r.messaging.counts("default", "dev").undelivered, 0);
+});
+
+/** An endpoint that takes connections and says nothing, `answers` frames aside. */
+async function silent(t: TestContext, answers: object[] = []) {
+  const dir = mkdtempSync(join(tmpdir(), "bl-silent-"));
+  const path = join(dir, "s.sock");
+  const asked: string[] = [];
+  const open = new Set<Socket>();
+  const server = createServer((socket) => {
+    open.add(socket);
+    socket.on("error", () => {});
+    socket.on("data", (d) => {
+      for (const line of d.toString().trim().split("\n")) {
+        const { id, op } = JSON.parse(line) as { id?: unknown; op: string };
+        asked.push(op);
+        const answer = answers.shift();
+        if (answer !== undefined)
+          socket.write(`${JSON.stringify({ id: id ?? null, ...answer })}\n`);
+      }
+    });
+  });
+  await new Promise<void>((done) => server.listen(path, done));
+  t.after(() => {
+    for (const socket of open) socket.destroy();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return { path, asked };
+}
+
+test("batolin says nothing: the rest is answered, and it ends with its input", async (t) => {
+  const { path, asked } = await silent(t);
+  const s = server(t, ["--seat-socket", path]);
+  void s.call({ action: "send", to: "dev", text: "x" });
+  void s.call({ action: "status" });
+  // None of these goes to batolin: a host that pings would take it for dead.
+  assert.deepEqual((await s.request("ping")).result, {});
+  assert.deepEqual((await s.request("tools/list")).result, { tools: [DEFINITION] });
+  assert.match((await s.call({ action: "guide" })).text, /^batolin: message channels/);
+  await until(() => asked.length === 2);
+  s.stdin.end();
+  assert.equal(await s.code, 0);
+});
+
+test("batolin does not answer in time: said, and whether the message may be out", async (t) => {
+  const signal = new AbortController().signal;
+  const call = async (answers: object[]) => {
+    const { path, asked } = await silent(t, answers);
+    const connect = (signal: AbortSignal) =>
+      Client.connect({
+        client: { kind: "mcp" },
+        ...{ env: { BATOLIN_SOCKET: path }, autospawn: false, pid: null, signal },
+      });
+    const args = { action: "send", to: "dev", text: "x" };
+    return { ...(await callTool(args, { connect, signal, timeoutMs: 300 })), asked };
+  };
+  const never = await call([]);
+  assert.deepEqual([never.isError, never.asked], [true, ["hello"]]);
+  assert.match(never.text, /^Not done: batolin did not answer in time/);
+  const limits = { frame: 1 << 20, body: 1 << 20, batch: 1 << 20 };
+  const caller = { kind: "seat", line: "default", name: "coder" };
+  const after = await call([{ ok: true, v: 1, caller, limits }]);
+  assert.deepEqual([after.isError, after.asked], [true, ["hello", "msg.publish"]]);
+  assert.match(after.text, /it is not known whether the message was sent/);
+  assert.doesNotMatch(after.text, /not sent|not done/i);
 });
 
 /** What the guide says to run, and the action of the tool for it; or why it has none (0056). */

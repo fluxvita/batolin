@@ -13,7 +13,7 @@
 // in the inbox (research/dsh-probes §8). A guardrail, with a test that every message sent has it.
 
 import { UNSEEN } from "../../seen.ts";
-import { PARAMETERS } from "../../tool/words.ts";
+import { PARAMETERS, TOOL_TIMEOUT_MS } from "../../tool/words.ts";
 import { PLUGIN_SOURCE } from "./transcript.ts";
 
 /** The dsh versions the plugin is for: 0.3, its prereleases included. */
@@ -73,7 +73,7 @@ export const SOURCE = ${JSON.stringify(PLUGIN_SOURCE)};
 const RETRY_MIN_MS = 1000;
 const RETRY_MAX_MS = 60000;
 /** The tool's longest wait for the adapter (decision 0039); dsh's cancel signal stops it sooner. */
-export const TOOL_TIMEOUT_MS = 30000;
+export const TOOL_TIMEOUT_MS = ${TOOL_TIMEOUT_MS};
 /** How far up a subagent's parents the tool looks for its root session. */
 const PARENT_HOPS = 16;
 const TOOL_DESCRIPTION =
