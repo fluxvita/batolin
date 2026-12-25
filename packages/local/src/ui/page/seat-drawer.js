@@ -209,6 +209,7 @@ export function createSeatDrawerController(deps) {
    * @type {Map<string, { remaining: string[], allRecipients: string[], body: string, closedOnce: boolean }>}
    */
   const retryBySeat = new Map();
+  let drawerOpenGen = 0;
 
   /** @param {string} key */
   function clearComposerExtras(key) {
@@ -504,7 +505,6 @@ export function createSeatDrawerController(deps) {
   function stageMessageQuotePart(line, seat, info) {
     const key = seatKey(line, seat);
     if (retryBySeat.get(key)?.closedOnce === true) {
-      draftsBySeat.delete(key);
       clearComposerExtras(key);
     }
     const existing = [...(partsBySeat.get(key) ?? [])];
@@ -676,7 +676,6 @@ export function createSeatDrawerController(deps) {
     }
     const key = seatKey(line, seat);
     if (retryBySeat.get(key)?.closedOnce === true) {
-      draftsBySeat.delete(key);
       clearComposerExtras(key);
     }
     const existing = [...(partsBySeat.get(key) ?? [])];
@@ -721,7 +720,6 @@ export function createSeatDrawerController(deps) {
     if (seat === null || line === null || !files || files.length === 0) return false;
     const key = seatKey(line, seat);
     if (retryBySeat.get(key)?.closedOnce === true) {
-      draftsBySeat.delete(key);
       clearComposerExtras(key);
     }
     const existing = [...(partsBySeat.get(key) ?? [])];
@@ -1625,6 +1623,7 @@ export function createSeatDrawerController(deps) {
     const historyBody =
       body.trim() !== "" ? body : summarizeStagedParts(stagedParts) || "(attachment)";
     const targetKeys = [...new Set([sendKey, ...targets.map((s) => seatKey(sentLine, s))])];
+    const sendOpenGen = drawerOpenGen;
     if (fromDrawer) closeRefPopover();
     for (const k of targetKeys) inFlightSeats.add(k);
     if (stillHere()) {
@@ -1752,7 +1751,7 @@ export function createSeatDrawerController(deps) {
           remaining: failedSeats,
           allRecipients,
           body,
-          closedOnce: false,
+          closedOnce: !stillHere() || drawerOpenGen !== sendOpenGen,
         });
         const restExtras = new Set(failedSeats.filter((s) => s !== sentSeat));
         if (restExtras.size > 0) extraRecipientsBySeat.set(sendKey, restExtras);
@@ -2399,6 +2398,9 @@ export function createSeatDrawerController(deps) {
       el("triage-dock").removeAttribute("data-sig");
     }
     const targetLine = opts.line && opts.line !== "" ? opts.line : page.line;
+    if (page.queueSeat === null || page.queueSeat !== seat || drawerLine() !== targetLine) {
+      drawerOpenGen += 1;
+    }
     if (page.queueSeat !== null && (page.queueSeat !== seat || drawerLine() !== targetLine)) {
       markActiveRetryClosed();
     }
@@ -2425,6 +2427,7 @@ export function createSeatDrawerController(deps) {
   }
 
   function closeDrawer() {
+    drawerOpenGen += 1;
     markActiveRetryClosed();
     closeLinkConfirm(false);
     closeRefPopover();

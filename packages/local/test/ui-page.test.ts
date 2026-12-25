@@ -10119,6 +10119,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           triageOpen: false,
         };
         let seq = 0;
+        let deferBuilderFail: (() => void) | null = null;
         const ctrl = createSeatDrawerController({
           page,
           el: dom.el as never,
@@ -10126,6 +10127,13 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
             if (op === "rules.show") return { ok: true, result: { cannot_answer: ["copy"] } };
             if (op === "queue.list") return { ok: true, result: [] };
             if (op === "msg.publish") {
+              if (deferBuilderFail !== null && params?.["subject"] === "seat.builder") {
+                await new Promise<void>((resolve) => {
+                  deferBuilderFail = resolve;
+                });
+                deferBuilderFail = null;
+                return { ok: false, error: { code: "queue_full", message: "queue is full" } };
+              }
               if (failBuilderOnce && params?.["subject"] === "seat.builder") {
                 failBuilderOnce = false;
                 return { ok: false, error: { code: "queue_full", message: "queue is full" } };
@@ -10394,6 +10402,100 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           body: "Next drawer message",
           deliver: "turn",
         });
+        published.length = 0;
+
+        // 1) Closing the drawer WHILE a multi-seat send is still in flight, before @builder fails,
+        //    marks the stored retry `closedOnce: true` so reopening @ui and typing a new message
+        //    resets to @ui rather than sending only to @builder.
+        ctrl.toggleFanoutRecipient("builder");
+        ctrl.setComposeDraft("In-flight before close");
+        deferBuilderFail = () => {};
+        const inFlightPromise = ctrl.sendSeatMessage();
+        await flush();
+        ctrl.closeDrawer();
+        assert.ok(deferBuilderFail !== null);
+        (deferBuilderFail as () => void)();
+        assert.equal(await inFlightPromise, false);
+        published.length = 0;
+
+        ctrl.openSeatDrawer("ui");
+        await flush();
+        ctrl.setComposeDraft("Typed after in-flight close");
+        assert.equal(dom.el("drawer-fanout-bar").hidden, true);
+        assert.equal(dom.el("drawer-compose-send").textContent, "Send");
+        assert.equal(await ctrl.sendSeatMessage(), true);
+        assert.equal(published.length, 1);
+        assert.deepEqual(published[0], {
+          subject: "seat.ui",
+          body: "Typed after in-flight close",
+          deliver: "turn",
+        });
+        published.length = 0;
+
+        // 2) After a half-failed send, closing and reopening the drawer keeps the visible text
+        //    when the person attaches a file or quotes a message/passage, while clearing the old
+        //    retry recipients and old parts (across quoteIntoComposer, stageMessageQuotePart, and
+        //    attachPlainTextFiles).
+        for (const kind of ["tx_quote", "msg_quote", "file"] as const) {
+          assert.equal(ctrl.quoteIntoComposer("builder", "Old part"), true);
+          ctrl.toggleFanoutRecipient("builder");
+          ctrl.setComposeDraft(`Keep my text (${kind})`);
+          failBuilderOnce = true;
+          assert.equal(await ctrl.sendSeatMessage(), false);
+          assert.equal(dom.el("drawer-compose-send").textContent, "Send to @builder");
+          published.length = 0;
+
+          ctrl.closeDrawer();
+          ctrl.openSeatDrawer("ui");
+          await flush();
+          assert.equal(dom.el("drawer-compose-input").value, `Keep my text (${kind})`);
+
+          if (kind === "tx_quote") {
+            assert.equal(ctrl.quoteIntoComposer("builder", "New quote"), true);
+          } else if (kind === "msg_quote") {
+            assert.equal(
+              ctrl.stageMessageQuotePart("my-fleet", "ui", {
+                messageId: idC,
+                shortId: "K7QD",
+                senderLabel: "@builder",
+                snippet: "Fresh message quote",
+                sizeBytes: 32,
+              }),
+              true,
+            );
+          } else {
+            await ctrl.attachPlainTextFiles([
+              {
+                name: "fresh.txt",
+                type: "text/plain",
+                size: 5,
+                text: async () => "fresh",
+              },
+            ]);
+          }
+
+          assert.equal(
+            dom.el("drawer-compose-input").value,
+            `Keep my text (${kind})`,
+            `visible text must not be deleted when staging ${kind}`,
+          );
+          assert.equal(dom.el("drawer-fanout-bar").hidden, true);
+          assert.equal(dom.el("drawer-compose-send").textContent, "Send");
+          assert.equal(await ctrl.sendSeatMessage(), true);
+          assert.equal(published.length, 1);
+          assert.equal(published[0]?.["subject"], "seat.ui");
+          assert.equal(published[0]?.["body"], `Keep my text (${kind})`);
+          assert.equal("also_to" in (published[0] ?? {}), false);
+          assert.deepEqual(
+            published[0]?.["parts"],
+            kind === "tx_quote"
+              ? [{ kind: "quote", seat: "builder", text: "New quote" }]
+              : kind === "msg_quote"
+                ? [{ kind: "quote", message_id: idC }]
+                : [{ kind: "file", name: "fresh.txt", text: "fresh" }],
+          );
+          published.length = 0;
+        }
 
         // Remote seat transcript passage cannot be quoted as `{ kind: "quote", seat, text }` (must be on this computer, #774)
         drawerObjects.set("remote-seat", {
