@@ -81,17 +81,141 @@ export function parseCannotAnswer(raw) {
 }
 
 /**
- * Builds the `msg.publish` request params for a person message to a seat (spec §4.14, decision 0042).
- * "When this turn ends" sends `deliver: "turn"`; "Now" sends `deliver: "now"` with `urgent: true`.
- * @param {{ seat: string, body: string, deliverNow: boolean }} input
- * @returns {{ subject: string, body: string, deliver: "turn" | "now", urgent?: true }}
+ * Builds the `msg.publish` request params for a person message to a seat (spec §4.14, decisions
+ * 0042, 0055, 0059, #771).
+ * - "When this turn ends" sends `deliver: "turn"`; "Now" sends `deliver: "now"` with `urgent: true`
+ *   (and cannot be combined with `alsoTo`).
+ * - Optional `replyTo` sets `reply_to` when replying from `"For you"`.
+ * - Optional `parts` carries 1..8 structured `AskedPart` items (`{ kind: "quote", message_id }`,
+ *   `{ kind: "quote", seat, text }`, or `{ kind: "file", name, text }`); omitted when empty.
+ * - Optional `alsoTo` carries 1..4 other own seat names on the same line (excluding `input.seat`);
+ *   omitted when empty.
+ * @param {{
+ *   seat: string,
+ *   body: string,
+ *   deliverNow: boolean,
+ *   replyTo?: string | null,
+ *   parts?: readonly import("./drawer-compose.js").AskedPart[] | null,
+ *   alsoTo?: readonly string[] | null,
+ * }} input
+ * @returns {{
+ *   subject: string,
+ *   body: string,
+ *   deliver: "turn" | "now",
+ *   urgent?: true,
+ *   reply_to?: string,
+ *   parts?: readonly import("./drawer-compose.js").AskedPart[],
+ *   also_to?: string[],
+ * }}
  */
 export function buildPersonPublishParams(input) {
   const subject = `seat.${input.seat}`;
-  if (input.deliverNow) {
-    return { subject, body: input.body, deliver: "now", urgent: true };
+  const reply =
+    typeof input.replyTo === "string" && input.replyTo !== "" ? { reply_to: input.replyTo } : {};
+  const partsField =
+    Array.isArray(input.parts) && input.parts.length > 0 ? { parts: input.parts } : {};
+  const others = Array.isArray(input.alsoTo)
+    ? [
+        ...new Set(
+          input.alsoTo.filter((s) => typeof s === "string" && s !== "" && s !== input.seat),
+        ),
+      ]
+    : [];
+  const alsoField = others.length > 0 ? { also_to: others } : {};
+  if (input.deliverNow && others.length === 0) {
+    return {
+      subject,
+      body: input.body,
+      deliver: "now",
+      urgent: true,
+      ...reply,
+      ...partsField,
+    };
   }
-  return { subject, body: input.body, deliver: "turn" };
+  return {
+    subject,
+    body: input.body,
+    deliver: "turn",
+    ...reply,
+    ...partsField,
+    ...alsoField,
+  };
+}
+
+/**
+ * Checks whether structured `parts` (envelope version 3, decision 0059 §3) can be sent to the
+ * active target seat(s), returning `{ supported: false, reason }` naming the hub or remote computer
+ * to upgrade whenever an older batolin is detected along the path.
+ * @param {{
+ *   targets: readonly string[],
+ *   objects: ReadonlyMap<string, Record<string, unknown>>,
+ *   localDevice: string,
+ *   localRawStatus?: Record<string, unknown> | null,
+ *   knownDeviceNames?: Map<string, string>,
+ *   line?: string | null,
+ * }} opts
+ * @returns {{ supported: boolean, reason: string | null }}
+ */
+export function resolvePartsSupport(opts) {
+  const rawCloud =
+    opts.localRawStatus !== null &&
+    opts.localRawStatus !== undefined &&
+    typeof opts.localRawStatus["cloud"] === "object"
+      ? /** @type {Record<string, unknown> | null} */ (opts.localRawStatus["cloud"])
+      : null;
+
+  /** @param {unknown} versions */
+  const lacksEnvelopeV3 = (versions) =>
+    Array.isArray(versions) && versions.length > 0 && !versions.includes(3);
+
+  const hubComputer =
+    typeof rawCloud?.["hub_device_name"] === "string" && rawCloud["hub_device_name"].trim() !== ""
+      ? rawCloud["hub_device_name"].trim()
+      : typeof rawCloud?.["hub_device"] === "string" && rawCloud["hub_device"].trim() !== ""
+        ? rawCloud["hub_device"].trim()
+        : null;
+  const hubTooOld =
+    rawCloud !== null &&
+    (rawCloud["takes_parts"] === false ||
+      lacksEnvelopeV3(rawCloud["envelope_versions"]) ||
+      lacksEnvelopeV3(rawCloud["hub_envelope_versions"]));
+
+  for (const seat of opts.targets) {
+    const obj = opts.objects.get(seat);
+    const dev = rememberSeatDeviceName(
+      { knownDeviceNames: opts.knownDeviceNames },
+      opts.line ?? null,
+      seat,
+      obj,
+    );
+    const isRemote =
+      (dev !== null && dev !== "" && dev !== opts.localDevice) ||
+      Boolean(obj && "remote_reason" in obj && obj["remote_reason"] !== undefined);
+    if (isRemote && hubTooOld) {
+      const where =
+        hubComputer !== null ? `${quoted(hubComputer)} (the hub)` : "the hub's computer";
+      return {
+        supported: false,
+        reason: `Quotes and attached files are not supported on the way to @${seat}: upgrade batolin on ${where}.`,
+      };
+    }
+    const caps =
+      obj !== undefined && obj["capabilities"] !== null && typeof obj["capabilities"] === "object"
+        ? /** @type {Record<string, unknown>} */ (obj["capabilities"])
+        : null;
+    const seatTooOld =
+      obj?.["takes_parts"] === false ||
+      lacksEnvelopeV3(obj?.["envelope_versions"]) ||
+      lacksEnvelopeV3(caps?.["envelope_versions"]);
+    if (isRemote && seatTooOld) {
+      const where = dev !== null && dev !== "" ? quoted(dev) : "that computer";
+      return {
+        supported: false,
+        reason: `Quotes and attached files are not supported for @${seat}: upgrade batolin on ${where}.`,
+      };
+    }
+  }
+  return { supported: true, reason: null };
 }
 
 /**
@@ -124,6 +248,16 @@ export function formatPersonPublishError(error) {
       return "This message is too large to send. Shorten it and try again.";
     case "unknown_name":
       return "This seat is no longer registered on this line.";
+    case "hub_unsupported":
+      return (
+        message ||
+        "The hub's computer is running an older batolin that does not support quotes or attached files yet; upgrade batolin there."
+      );
+    case "unsupported_target":
+      return (
+        message ||
+        "The receiving computer is running an older batolin that does not support this message yet; upgrade batolin there."
+      );
     case "not_allowed":
       return message || "This message was refused by the line's rules or ownership boundary.";
     case "unreachable":
@@ -186,6 +320,11 @@ export function formatRejectedReason(reason, opts = {}) {
     return withSeat("The message expired before it was delivered.");
   }
   if (opts.type === "not_sent") {
+    if (/hub_unsupported/i.test(clean)) {
+      return withSeat(
+        "The batolin on the hub's computer does not support quotes or attached files yet; upgrade it there.",
+      );
+    }
     if (/\bleft_line\b/i.test(clean)) {
       return withSeat("The message was not sent because this computer left the shared line.");
     }
@@ -202,7 +341,17 @@ export function formatRejectedReason(reason, opts = {}) {
         : "that computer";
     return withSeat(`The rules on ${where} no longer allow this seat to receive it.`);
   }
+  if (/hub_unsupported/i.test(clean)) {
+    return withSeat(
+      "The batolin on the hub's computer does not support quotes or attached files yet; upgrade it there.",
+    );
+  }
   if (/unsupported_target/i.test(clean)) {
+    if (/\bparts\b|envelope.*3|quote|file/i.test(clean)) {
+      return withSeat(
+        `The batolin on ${deviceLabel} does not accept quotes or attached files yet; upgrade it there.`,
+      );
+    }
     return withSeat(
       `The batolin on ${deviceLabel} does not accept messages from a person yet; upgrade it there.`,
     );

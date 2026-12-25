@@ -24,6 +24,7 @@ function world(t: TestContext) {
   const leaving = new Set<string>();
   let here = true;
   let blocked: string | null = null;
+  let changes = 0;
   const ending = new EndingLines({
     removals: store.lineRemovals,
     lines: store.cloudLines,
@@ -40,7 +41,7 @@ function world(t: TestContext) {
       did.push(`cleared ${line}`);
       ending.keep(line);
     },
-    changed: () => {},
+    changed: () => void changes++,
     log: (l) => void did.push(`log ${l}`),
     now: () => now,
   });
@@ -93,6 +94,7 @@ function world(t: TestContext) {
     later: (ms: number) => {
       now += ms;
     },
+    changes: () => changes,
     empty: () => {
       here = false;
     },
@@ -112,6 +114,7 @@ describe("a line removed on another computer", () => {
     const n = w.notice();
     w.later(30 * 24 * 3600_000);
     w.ending.take(n);
+    assert.equal(w.changes(), 1, "announced, for the page");
     assert.deepEqual(w.did, ["gone team", `told team ${ENDING_KEEP_MS}`]);
     assert.deepEqual(
       w.ending.list().map((e) => [e.line, e.by, e.at * 1000]),

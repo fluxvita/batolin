@@ -22,9 +22,11 @@ import {
   parseSubject,
 } from "@fluxvita/batolin-protocol/subjects.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
+import { markersIn } from "../markers.ts";
 import type { Conn, RequestContext, StreamHandler } from "./connections.ts";
 import { formatRetrieved, shortIds } from "./format.ts";
-import { resolveMessageId } from "./message-ids.ts";
+import { GivenMarkers } from "./given-markers.ts";
+import { notTheMarker, resolveMessageId } from "./message-ids.ts";
 import { currentMode, type RulesSource } from "./messages.ts";
 import { mayRead } from "./seat-gate.ts";
 import { ownSetupEvent, type SessionOf } from "./setup.ts";
@@ -45,12 +47,16 @@ const RECENT_DEFAULT = 20;
 const RECENT_MAX = 200;
 const LOG_DEFAULT = 100;
 const LOG_MAX = 1000;
+/** log.query, log.follow: the most `types` at once. */
+const LOG_TYPES_MAX = 32;
 /** Room left in a frame for the reply around the listed items. */
 export const FRAME_MARGIN = 64 * 1024;
 /** Rows read at a time when msg.recent scans a line for a pattern. */
 const SCAN_PAGE = 500;
 
 export interface QueriesOptions {
+  /** The markers each seat was given (4.6), Messages' own; absent, its own. */
+  markers?: GivenMarkers;
   store: Store;
   /** The session a connection was identified as (4.2): whose setup events it sees. */
   sessionOf?: SessionOf;
@@ -78,10 +84,12 @@ type Reader = Extract<Caller, { kind: "seat" | "unclaimed" | "operator" }>;
 export class Queries {
   private readonly o: QueriesOptions;
   private readonly now: () => number;
+  private readonly markers: GivenMarkers;
 
   constructor(options: QueriesOptions) {
     this.o = options;
     this.now = options.now ?? Date.now;
+    this.markers = options.markers ?? new GivenMarkers();
   }
 
   /** How many bytes of listed items a page takes at most: the frame less the reply's own. */
@@ -116,13 +124,17 @@ export class Queries {
     const markRead = p["mark_read"] ?? true;
     if (typeof markRead !== "boolean") throw bad("mark_read must be true or false");
     // A short id (4.6, 0037): a prefix or suffix unique among the messages the caller sees.
-    const id = resolveMessageId(
-      given,
-      (part, limit) => this.o.store.messageIdsMatching(caller.line, part, limit),
-      (found) => {
-        const m = this.o.store.getMessage(found);
-        return m !== null && this.sight(caller, m) !== "none";
-      },
+    const seat = caller.kind === "seat" ? caller.name : null;
+    const { line } = caller;
+    const id = notTheMarker(this.o.store, this.markers, { line, seat, given }, () =>
+      resolveMessageId(
+        given,
+        (part, limit) => this.o.store.messageIdsMatching(line, part, limit),
+        (found) => {
+          const m = this.o.store.getMessage(found);
+          return m !== null && this.sight(caller, m) !== "none";
+        },
+      ),
     );
     const notFound = new ProtocolError("not_found", `no message ${given}`);
     if (!isCanonicalUlid(id)) throw notFound;
@@ -149,6 +161,10 @@ export class Queries {
         ...(caller.kind === "seat" ? { recipient: caller.name } : {}),
       });
       if (text === null) throw notFound;
+      if (seat !== null) {
+        const marked = markersIn(text).map((m) => [m, message.id] as const);
+        this.markers.gave(line, seat, marked);
+      }
       return { text };
     }
     return seen === "full" ? message : envelope(message);
@@ -306,6 +322,7 @@ export class Queries {
         ...(f.from === undefined ? {} : { from: f.from }),
         ...(f.to === undefined ? {} : { to: f.to }),
         ...(f.seat === undefined ? {} : { seat: f.seat }),
+        ...(f.types === undefined ? {} : { types: f.types }),
         ...(before === undefined ? {} : { before }),
         limit: SCAN_PAGE,
       });
@@ -496,8 +513,15 @@ function logFilter(p: Record<string, unknown>): {
   to?: string;
   seat?: string;
   subject?: string;
+  types?: string[];
 } {
-  const out: { from?: string; to?: string; seat?: string; subject?: string } = {};
+  const out: {
+    from?: string;
+    to?: string;
+    seat?: string;
+    subject?: string;
+    types?: string[];
+  } = {};
   for (const k of ["from", "to"] as const) {
     const v = p[k];
     if (v === undefined) continue;
@@ -515,6 +539,18 @@ function logFilter(p: Record<string, unknown>): {
     if (typeof subject !== "string" || !isPattern(subject))
       throw bad("subject must be a subject or a pattern");
     out.subject = subject;
+  }
+  const types = p["types"];
+  if (types !== undefined) {
+    if (
+      !Array.isArray(types) ||
+      types.length === 0 ||
+      types.length > LOG_TYPES_MAX ||
+      !types.every((x) => typeof x === "string" && /^[a-z_]{1,32}$/.test(x))
+    ) {
+      throw bad(`types must be 1 to ${LOG_TYPES_MAX} types of run log events`);
+    }
+    out.types = types as string[];
   }
   return out;
 }

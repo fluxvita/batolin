@@ -19,11 +19,15 @@ const SCRIPTS = [
   "constellation.js",
   "dom.js",
   "drawer-compose.js",
+  "ending-lines.js",
+  "for-you.js",
   "graph.js",
   "icons.js",
   "inbox-sheet.js",
+  "message-flight.js",
   "model.js",
   "motion.js",
+  "not-delivered.js",
   "notify.js",
   "ops-view.js",
   "overlay.js",
@@ -69,6 +73,7 @@ const SHELL = `<!doctype html>
 </nav>
 <div class="top-right">
 <button type="button" id="bg-pill" class="bg-pill-btn" title="Background tasks summary" hidden></button>
+<button type="button" id="for-you-pill" class="needs-btn is-for-you-pill" title="Messages for you from your sessions" hidden></button>
 <button type="button" id="needs-pill" class="needs-btn" title="Decision inbox and seats needing attention" hidden></button>
 <button type="button" id="history-toggle-btn" class="hdr-btn is-icon-only" title="Session activity" aria-label="Session activity" aria-expanded="false"><span class="btn-ic" data-icon="clock"></span></button>
 <button type="button" id="notify-toggle-btn" class="hdr-btn is-icon-only" title="Notification settings" aria-label="Notification settings" aria-expanded="false"><span class="btn-ic" data-icon="bell"></span></button>
@@ -85,7 +90,11 @@ const SHELL = `<!doctype html>
 <div id="live-nudge-bar" class="live-nudge-bar" role="status" aria-live="polite" hidden></div>
 
 <main>
-<div id="wakes-note" class="wakes-note" role="status" hidden></div>
+<div class="top-notes">
+<div id="ending-lines" class="top-note-list" role="status" hidden></div>
+<div id="refused-names" class="top-note is-warn" role="status" hidden></div>
+<div id="wakes-note" class="top-note is-warn" role="status" hidden></div>
+</div>
 <div id="view-now" class="workspace-shell">
 <section id="canvas-stage" class="canvas-stage" aria-label="Board canvas">
 <canvas id="canvas-ambient" class="canvas-ambient" aria-hidden="true"></canvas>
@@ -168,6 +177,7 @@ const SHELL = `<!doctype html>
 <span id="tool-slider" class="seg-slider" aria-hidden="true"></span>
 <button type="button" id="tool-pan-btn" class="zh-btn is-on" title="Pan tool (H)"><span class="btn-ic" data-icon="hand"></span></button>
 <button type="button" id="tool-select-btn" class="zh-btn" title="Box select tool (V)"><span class="btn-ic" data-icon="cursor"></span></button>
+<button type="button" id="sel-count-badge" class="sel-badge" title="Clear selection (Esc)" hidden></button>
 </div>
 </div>
 
@@ -307,6 +317,7 @@ const SHELL = `<!doctype html>
 </section>
 <div class="drawer-sec-head"><span class="drawer-subhead">Queue and delivery</span><span id="drawer-queue-cnt" class="badge-muted mono">0</span></div>
 <ul id="drawer-queue" class="queue"></ul>
+<section id="drawer-lost" class="drawer-sec" hidden></section>
 <details class="drawer-meta-fold" open>
 <summary class="drawer-subhead">State object fields</summary>
 <dl id="drawer-detail" class="detail"></dl>
@@ -340,7 +351,7 @@ const SHELL = `<!doctype html>
 <div class="drawer-compose-foot">
 <div class="drawer-compose-left">
 <button type="button" id="drawer-compose-attach" class="btn-subtle sm drawer-compose-attach-btn" title="Attach or paste plain-text files" hidden disabled><span class="btn-ic" data-icon="paperclip"></span><span>Attach</span></button>
-<button type="button" id="drawer-compose-at" class="btn-subtle sm drawer-compose-attach-btn" title="Also send to other own seats (@)" hidden disabled><span class="btn-ic" data-icon="at"></span><span>Also to…</span></button>
+<button type="button" id="drawer-compose-at" class="btn-subtle sm drawer-compose-attach-btn" title="Also send to other own seats on this line" hidden disabled><span class="btn-ic" data-icon="at"></span><span>Also to…</span></button>
 <div id="drawer-compose-delivery" class="drawer-compose-delivery" role="radiogroup" aria-label="Delivery timing">
 <label class="radio-inline"><input type="radio" id="drawer-compose-turn" name="drawer-compose-deliver" value="turn" checked><span>When this turn ends</span></label>
 <label class="radio-inline"><input type="radio" id="drawer-compose-now" name="drawer-compose-deliver" value="now"><span>Now</span></label>

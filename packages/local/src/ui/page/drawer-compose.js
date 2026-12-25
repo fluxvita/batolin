@@ -1,21 +1,55 @@
-// Seat drawer composer helpers:
-//   - `@seat` and `#message` / `#thread` reference autocomplete & transcript quote formatting,
-//     strictly scoped to the operator's own seats on the active line (decision 0042).
-//   - Explicit multi-seat recipient chip rendering for 1-to-N person fan-out (with `cannot_answer`
-//     seats clearly marked disabled).
-//   - Client-side plain-text / source-code file attachment validation and safe fenced formatting
-//     (zero binary uploads, zero non-spec fields).
-// Pure DOM nodes only; 100% CSP safe.
+// Seat drawer composer helpers (spec §4.6, §4.13, §4.14; decisions 0037, 0042, 0059):
+//   - Structured `parts` staging for message quotes (`{ kind: "quote", message_id }`), transcript
+//     quotes (`{ kind: "quote", seat, text }` cut cleanly at 2 KiB), and UTF-8 plain-text files
+//     (`{ kind: "file", name, text }` up to 64 KiB; 8 parts and 128 KiB total; zero concatenation
+//     into `body`).
+//   - Batolin short message IDs (`0037` shortest unique suffix >= 4 chars) for `#…` quoting on the
+//     seat's own line (excluding `$sys.*` notices and other users' messages).
+//   - Inline `@name` mention completion in prose (completes name only; adds zero recipients).
+//   - Explicit `"Also to…"` multi-seat picker (up to 5 own seats on the same line, `also_to`
+//     carrying 1..4 other seats, mutually exclusive with `"Now"`, naming all recipients on Send).
+//   - Retention (14 days), > 4 KiB inline-batch truncation notice, and one-time confirmation for
+//     filenames that look like keys or credentials (`.env`, `id_rsa`, `*.pem`, etc.).
+// Pure DOM nodes only; 100% CSP safe; written without the regex `v` flag.
 
-import { isSeat, seatQuestion, seatTitle, stateClass } from "./graph.js";
+import { isSeat, seatTitle, stateClass } from "./graph.js";
 import { iconEl } from "./icons.js";
-import { textElement, visible } from "./text.js";
+import { quoted, textElement, visible } from "./text.js";
 
-export const MAX_TEXT_ATTACHMENT_BYTES = 64 * 1024;
-export const MAX_TOTAL_TEXT_ATTACHMENT_BYTES = 128 * 1024;
-export const MAX_TEXT_ATTACHMENTS = 5;
+/** Envelope version required for `parts` (spec §5.10, decision 0059). */
+export const PARTS_ENVELOPE = 3;
+
+/** Protocol limits for `parts` and `also_to` (spec §4.14, decision 0059, #771). */
+export const MAX_PARTS = 8;
+export const MAX_QUOTE_BYTES = 2 * 1024;
+export const MAX_FILE_BYTES = 64 * 1024;
+export const MAX_PARTS_BYTES = 128 * 1024;
+export const MAX_BODY_BYTES = 256 * 1024;
+export const MAX_FILE_NAME_BYTES = 255;
+export const INLINE_PREVIEW_BYTES = 4 * 1024;
+export const MAX_ALSO_TO = 4;
+export const MAX_RECIPIENTS = 1 + MAX_ALSO_TO;
+export const SHORT_ID_MIN = 4;
+
+/** Backward-compatible aliases for byte-limit constants. */
+export const MAX_TEXT_ATTACHMENT_BYTES = MAX_FILE_BYTES;
+export const MAX_TOTAL_TEXT_ATTACHMENT_BYTES = MAX_PARTS_BYTES;
+
 export const BINARY_ATTACHMENT_UNSUPPORTED_NOTE =
-  "Only plain-text files can be attached inline (binary and image uploads are not supported).";
+  "Only UTF-8 plain-text files can be attached (binary and image files are not supported).";
+export const FILE_RETENTION_NOTE = "Kept as long as the message (14 days).";
+export const FILE_TRUNCATION_NOTE =
+  "Over 4 KiB: the session sees the beginning first and has to fetch the rest.";
+
+const ENCODER = new TextEncoder();
+
+/** @param {string} text */
+export function utf8Bytes(text) {
+  return ENCODER.encode(text).byteLength;
+}
+
+/** Disallowed filename characters (`parts.ts` `NOT_IN_A_NAME`, using `u` without the `v` flag). */
+const NOT_IN_A_NAME = /[/\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u;
 
 const SUPPORTED_TEXT_MIMES = new Set([
   "application/json",
@@ -33,59 +67,64 @@ const SUPPORTED_TEXT_MIMES = new Set([
   "image/svg+xml",
 ]);
 
-/** @type {ReadonlyMap<string, string>} */
-const EXT_TO_LANG = new Map([
-  ["txt", "text"],
-  ["log", "log"],
-  ["md", "md"],
-  ["markdown", "md"],
-  ["json", "json"],
-  ["jsonl", "json"],
-  ["yaml", "yaml"],
-  ["yml", "yaml"],
-  ["toml", "toml"],
-  ["ini", "ini"],
-  ["cfg", "ini"],
-  ["conf", "ini"],
-  ["csv", "csv"],
-  ["tsv", "tsv"],
-  ["diff", "diff"],
-  ["patch", "diff"],
-  ["ts", "ts"],
-  ["tsx", "tsx"],
-  ["mts", "ts"],
-  ["cts", "ts"],
-  ["js", "js"],
-  ["jsx", "jsx"],
-  ["mjs", "js"],
-  ["cjs", "js"],
-  ["css", "css"],
-  ["scss", "scss"],
-  ["html", "html"],
-  ["htm", "html"],
-  ["xml", "xml"],
-  ["svg", "xml"],
-  ["py", "py"],
-  ["rs", "rs"],
-  ["go", "go"],
-  ["rb", "rb"],
-  ["java", "java"],
-  ["kt", "kt"],
-  ["swift", "swift"],
-  ["c", "c"],
-  ["cc", "cpp"],
-  ["cpp", "cpp"],
-  ["h", "c"],
-  ["hpp", "cpp"],
-  ["cs", "cs"],
-  ["php", "php"],
-  ["sh", "sh"],
-  ["bash", "sh"],
-  ["zsh", "sh"],
-  ["fish", "sh"],
-  ["sql", "sql"],
-  ["graphql", "graphql"],
-  ["proto", "proto"],
+const SUPPORTED_TEXT_EXTS = new Set([
+  "txt",
+  "log",
+  "md",
+  "markdown",
+  "json",
+  "jsonl",
+  "yaml",
+  "yml",
+  "toml",
+  "ini",
+  "cfg",
+  "conf",
+  "env",
+  "pem",
+  "key",
+  "pub",
+  "crt",
+  "csr",
+  "csv",
+  "tsv",
+  "diff",
+  "patch",
+  "ts",
+  "tsx",
+  "mts",
+  "cts",
+  "js",
+  "jsx",
+  "mjs",
+  "cjs",
+  "css",
+  "scss",
+  "html",
+  "htm",
+  "xml",
+  "svg",
+  "py",
+  "rs",
+  "go",
+  "rb",
+  "java",
+  "kt",
+  "swift",
+  "c",
+  "cc",
+  "cpp",
+  "h",
+  "hpp",
+  "cs",
+  "php",
+  "sh",
+  "bash",
+  "zsh",
+  "fish",
+  "sql",
+  "graphql",
+  "proto",
 ]);
 
 const SPECIAL_TEXT_FILENAMES = new Set([
@@ -95,16 +134,52 @@ const SPECIAL_TEXT_FILENAMES = new Set([
   ".gitignore",
   ".gitattributes",
   ".editorconfig",
+  ".env",
+  ".npmrc",
+  ".netrc",
+  ".pypirc",
+  "id_rsa",
+  "id_dsa",
+  "id_ecdsa",
+  "id_ed25519",
 ]);
+
+const SAFE_ENV_SUFFIXES = new Set([".example", ".sample", ".template", ".dist"]);
+
+/**
+ * @typedef {{ kind: "quote", message_id: string }
+ *   | { kind: "quote", seat: string, text: string }
+ *   | { kind: "file", name: string, text: string }} AskedPart
+ */
 
 /**
  * @typedef {{
  *   id: string,
- *   name: string,
+ *   kind: "quote_msg",
+ *   line: string,
+ *   messageId: string,
+ *   shortId: string,
+ *   senderLabel: string,
+ *   snippet: string,
  *   sizeBytes: number,
- *   lang: string,
- *   content: string,
- * }} TextAttachmentItem
+ * } | {
+ *   id: string,
+ *   kind: "quote_tx",
+ *   line: string,
+ *   seat: string,
+ *   text: string,
+ *   cut: boolean,
+ *   snippet: string,
+ *   sizeBytes: number,
+ * } | {
+ *   id: string,
+ *   kind: "file",
+ *   name: string,
+ *   text: string,
+ *   sizeBytes: number,
+ *   overInlineLimit: boolean,
+ *   secretConfirmed?: boolean,
+ * }} StagedComposerPart
  */
 
 /**
@@ -119,19 +194,122 @@ const SPECIAL_TEXT_FILENAMES = new Set([
 /**
  * @typedef {{
  *   key: string,
- *   action: "fanout" | "insert",
+ *   action: "fanout" | "mention" | "quote_msg" | "info",
  *   seat?: string,
+ *   messageId?: string,
+ *   shortId?: string,
+ *   senderLabel?: string,
+ *   snippet?: string,
+ *   estimatedBytes?: number,
+ *   insertText?: string,
  *   label: string,
  *   sub: string,
- *   insertText?: string,
  *   disabled?: boolean,
  *   active?: boolean,
  * }} DrawerReferenceItem
  */
 
+/**
+ * Computes Batolin's short message ID (spec §4.6, decision 0037, `Store.shortId`):
+ * the shortest suffix of at least 4 characters (`SHORT_ID_MIN`) that no other message ID kept on
+ * the line ends with; returns `id` itself if no shorter suffix is unique.
+ * @param {string} id
+ * @param {Iterable<string>} allLineIds
+ * @returns {string}
+ */
+export function computeShortMessageId(id, allLineIds) {
+  if (typeof id !== "string" || id.length <= SHORT_ID_MIN) return String(id ?? "");
+  /** @type {string[]} */
+  const others = [];
+  for (const other of allLineIds) {
+    if (typeof other === "string" && other !== "" && other !== id) others.push(other);
+  }
+  for (let k = SHORT_ID_MIN; k < id.length; k += 1) {
+    const suffix = id.slice(-k);
+    if (!others.some((o) => o.endsWith(suffix))) return suffix;
+  }
+  return id;
+}
+
+/**
+ * Cuts a transcript quote's text to at most `MAX_QUOTE_BYTES` (2 KiB) on a whole Unicode character
+ * boundary, matching `quoteText` in `@fluxvita/batolin-protocol/parts.ts`.
+ * @param {string} text
+ * @returns {{ text: string, cut: boolean, sizeBytes: number }}
+ */
+export function cutQuoteText(text) {
+  const total = utf8Bytes(text);
+  if (total <= MAX_QUOTE_BYTES) return { text, cut: false, sizeBytes: total };
+  let size = 0;
+  let end = 0;
+  for (const ch of text) {
+    const b = utf8Bytes(ch);
+    if (size + b > MAX_QUOTE_BYTES) break;
+    size += b;
+    end += ch.length;
+  }
+  return { text: text.slice(0, end), cut: true, sizeBytes: size };
+}
+
+/**
+ * Converts staged UI composer parts into protocol `AskedPart[]` for person publish requests:
+ *   - Message quote -> `{ kind: "quote", message_id }` ONLY (never sends `seat`, `text`, or `from`).
+ *   - Transcript quote -> `{ kind: "quote", seat, text }`.
+ *   - File -> `{ kind: "file", name, text }`.
+ * @param {readonly StagedComposerPart[]} parts
+ * @returns {AskedPart[]}
+ */
+export function toAskedParts(parts) {
+  return parts.map((p) => {
+    if (p.kind === "quote_msg") {
+      return { kind: "quote", message_id: p.messageId };
+    }
+    if (p.kind === "quote_tx") {
+      return { kind: "quote", seat: p.seat, text: p.text };
+    }
+    return { kind: "file", name: p.name, text: p.text };
+  });
+}
+
+/**
+ * Checks `parts` count and UTF-8 byte totals together with `body` against §4.14 limits.
+ * @param {readonly StagedComposerPart[]} parts
+ * @param {string} body
+ * @returns {string | null} null when valid; plain-English error otherwise.
+ */
+export function validatePartsAndBody(parts, body) {
+  if (parts.length > MAX_PARTS) {
+    return `At most ${MAX_PARTS} quotes and files can be attached per message.`;
+  }
+  let partsTotal = 0;
+  for (const p of parts) {
+    const limit = p.kind === "file" ? MAX_FILE_BYTES : MAX_QUOTE_BYTES;
+    if (p.sizeBytes > limit) {
+      return p.kind === "file"
+        ? `${quoted(p.name)} exceeds the ${formatByteSizeShort(MAX_FILE_BYTES)} file limit.`
+        : `Quote exceeds the ${formatByteSizeShort(MAX_QUOTE_BYTES)} limit.`;
+    }
+    partsTotal += p.sizeBytes;
+  }
+  if (partsTotal > MAX_PARTS_BYTES) {
+    return `Quotes and files together exceed ${formatByteSizeShort(MAX_PARTS_BYTES)}.`;
+  }
+  const bodyBytes = utf8Bytes(body);
+  if (partsTotal + bodyBytes > MAX_BODY_BYTES) {
+    return `The message and its quotes/files exceed ${formatByteSizeShort(MAX_BODY_BYTES)}.`;
+  }
+  return null;
+}
+
+/** @param {string} rawName */
+function cleanBaseFilename(rawName) {
+  const parts = rawName.trim().split(/[\\/]/);
+  return parts[parts.length - 1]?.trim() ?? "";
+}
+
 /** @param {string} name */
 function inferFileExtension(name) {
-  const base = name.trim().split(/[\\/]/).pop()?.toLowerCase() ?? "";
+  const base = cleanBaseFilename(name).toLowerCase();
   if (SPECIAL_TEXT_FILENAMES.has(base)) return base.replace(/^\./, "");
   const dot = base.lastIndexOf(".");
   if (dot <= 0 || dot === base.length - 1) return "";
@@ -139,21 +317,82 @@ function inferFileExtension(name) {
 }
 
 /**
- * Returns true if `file` has a recognized plain-text / source-code MIME type or filename extension.
+ * Returns true when a filename looks like a key, token, or credentials file (decision 0059 §5:
+ * `.env`, `id_rsa`, `*.pem`, etc.) so the composer asks once before staging it.
+ * @param {string} rawName
+ * @returns {boolean}
+ */
+export function isLikelySecretFilename(rawName) {
+  const base = cleanBaseFilename(rawName).toLowerCase();
+  if (base === "") return false;
+  if (base === ".env" || base.startsWith(".env.")) {
+    for (const safe of SAFE_ENV_SUFFIXES) {
+      if (base.endsWith(safe)) return false;
+    }
+    return true;
+  }
+  if (
+    base === "id_rsa" ||
+    base === "id_dsa" ||
+    base === "id_ecdsa" ||
+    base === "id_ed25519" ||
+    base.startsWith("id_rsa.") ||
+    base.startsWith("id_ed25519.") ||
+    base.startsWith("id_ecdsa.")
+  ) {
+    return !base.endsWith(".pub");
+  }
+  if (
+    base === ".npmrc" ||
+    base === ".netrc" ||
+    base === ".pypirc" ||
+    base === "credentials.json" ||
+    base === "client_secret.json" ||
+    /^service[-_]account.*\.json$/.test(base)
+  ) {
+    return true;
+  }
+  const ext = inferFileExtension(base);
+  if (
+    ext === "pem" ||
+    ext === "key" ||
+    ext === "p12" ||
+    ext === "pfx" ||
+    ext === "keystore" ||
+    ext === "jks" ||
+    ext === "kdbx"
+  ) {
+    return true;
+  }
+  if (/(?:^|[-_.])(secret|secrets|apikey|api_key|private_key)(?:$|[-_.])/.test(base)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Returns true if `file` has a recognized UTF-8 plain-text MIME type or filename extension.
  * @param {{ name?: unknown, type?: unknown }} file
  */
 export function isSupportedPlainTextFile(file) {
   const mime =
     typeof file?.type === "string" ? (file.type.split(";")[0]?.trim().toLowerCase() ?? "") : "";
-  const name = typeof file?.name === "string" ? file.name : "";
-  const ext = inferFileExtension(name);
+  const rawName = typeof file?.name === "string" ? file.name : "";
+  const base = cleanBaseFilename(rawName).toLowerCase();
+  const ext = inferFileExtension(rawName);
   if (mime.startsWith("image/") && mime !== "image/svg+xml") return false;
   if (mime.startsWith("audio/") || mime.startsWith("video/")) return false;
   if (mime === "application/pdf" || mime === "application/zip" || mime === "application/gzip") {
     return false;
   }
   if (mime.startsWith("text/") || SUPPORTED_TEXT_MIMES.has(mime)) return true;
-  if (EXT_TO_LANG.has(ext) || SPECIAL_TEXT_FILENAMES.has(name.trim().toLowerCase())) return true;
+  if (
+    SUPPORTED_TEXT_EXTS.has(ext) ||
+    SPECIAL_TEXT_FILENAMES.has(base) ||
+    base.startsWith(".env.")
+  ) {
+    return true;
+  }
   return false;
 }
 
@@ -162,7 +401,7 @@ export function formatByteSizeShort(bytes) {
   const n = Math.max(0, Math.round(bytes));
   if (n < 1024) return `${n} B`;
   const kb = n / 1024;
-  return `${kb >= 10 ? Math.round(kb) : kb.toFixed(1)} KB`;
+  return `${kb >= 10 ? Math.round(kb) : kb.toFixed(1)} KiB`;
 }
 
 /** @param {Blob} file @returns {Promise<string>} */
@@ -180,30 +419,41 @@ function readBlobTextFallback(file) {
 }
 
 /**
- * Validates and reads a plain-text file completely on the client without touching the server.
+ * Validates and reads a plain-text file on the client into a structured `file` part candidate
+ * (strictly UTF-8 without NUL, valid filename <= 255 bytes without `/` or unseen chars, <= 64 KiB,
+ * total parts <= 8 and <= 128 KiB).
  * @param {{ name?: string, type?: string, size?: number, text?: () => Promise<string> }} file
- * @param {number} [existingTotalBytes]
- * @param {number} [existingCount]
- * @returns {Promise<{ ok: true, item: TextAttachmentItem } | { ok: false, error: string }>}
+ * @param {number} [existingPartsBytes]
+ * @param {number} [existingPartsCount]
+ * @returns {Promise<{ ok: true, item: Extract<StagedComposerPart, { kind: "file" }>, needsSecretConfirm: boolean } | { ok: false, error: string }>}
  */
-export async function readPlainTextFile(file, existingTotalBytes = 0, existingCount = 0) {
-  if (existingCount >= MAX_TEXT_ATTACHMENTS) {
+export async function readPlainTextFile(file, existingPartsBytes = 0, existingPartsCount = 0) {
+  if (existingPartsCount >= MAX_PARTS) {
     return {
       ok: false,
-      error: `Up to ${MAX_TEXT_ATTACHMENTS} plain-text files can be attached per message.`,
+      error: `At most ${MAX_PARTS} quotes and files can be attached per message.`,
     };
   }
-  const safeName = visible(
-    typeof file?.name === "string" && file.name.trim() !== "" ? file.name.trim() : "snippet.txt",
-  );
-  if (!isSupportedPlainTextFile(file)) {
+  const rawName = typeof file?.name === "string" ? file.name : "";
+  const baseName = cleanBaseFilename(rawName) || "snippet.txt";
+  if (
+    utf8Bytes(baseName) > MAX_FILE_NAME_BYTES ||
+    NOT_IN_A_NAME.test(baseName) ||
+    (typeof baseName.isWellFormed === "function" && !baseName.isWellFormed())
+  ) {
+    return {
+      ok: false,
+      error: "File name is invalid (at most 255 bytes, with no slashes or control characters).",
+    };
+  }
+  if (!isSupportedPlainTextFile({ name: baseName, type: file?.type })) {
     return { ok: false, error: BINARY_ATTACHMENT_UNSUPPORTED_NOTE };
   }
   const declaredSize = typeof file?.size === "number" && Number.isFinite(file.size) ? file.size : 0;
-  if (declaredSize > MAX_TEXT_ATTACHMENT_BYTES) {
+  if (declaredSize > MAX_FILE_BYTES) {
     return {
       ok: false,
-      error: `${safeName} exceeds the ${formatByteSizeShort(MAX_TEXT_ATTACHMENT_BYTES)} inline text attachment limit.`,
+      error: `${quoted(baseName)} exceeds the ${formatByteSizeShort(MAX_FILE_BYTES)} file limit.`,
     };
   }
   let rawText = "";
@@ -214,73 +464,47 @@ export async function readPlainTextFile(file, existingTotalBytes = 0, existingCo
       rawText = await readBlobTextFallback(/** @type {unknown as Blob} */ (file));
     }
   } catch {
-    return { ok: false, error: `Could not read ${safeName}.` };
+    return { ok: false, error: `Could not read ${quoted(baseName)}.` };
   }
-  if (rawText.includes("\0")) {
+  if (
+    rawText.includes("\0") ||
+    (typeof rawText.isWellFormed === "function" && !rawText.isWellFormed())
+  ) {
     return { ok: false, error: BINARY_ATTACHMENT_UNSUPPORTED_NOTE };
   }
-  const normalized = rawText.replace(/\r\n?/g, "\n");
-  const byteLen = new TextEncoder().encode(normalized).byteLength;
-  if (byteLen > MAX_TEXT_ATTACHMENT_BYTES) {
+  const byteLen = utf8Bytes(rawText);
+  if (byteLen > MAX_FILE_BYTES) {
     return {
       ok: false,
-      error: `${safeName} exceeds the ${formatByteSizeShort(MAX_TEXT_ATTACHMENT_BYTES)} inline text attachment limit.`,
+      error: `${quoted(baseName)} exceeds the ${formatByteSizeShort(MAX_FILE_BYTES)} file limit.`,
     };
   }
-  if (existingTotalBytes + byteLen > MAX_TOTAL_TEXT_ATTACHMENT_BYTES) {
+  if (existingPartsBytes + byteLen > MAX_PARTS_BYTES) {
     return {
       ok: false,
-      error: `Total inline text attachments exceed ${formatByteSizeShort(MAX_TOTAL_TEXT_ATTACHMENT_BYTES)}.`,
+      error: `Quotes and files together exceed ${formatByteSizeShort(MAX_PARTS_BYTES)}.`,
     };
   }
-  const ext = inferFileExtension(safeName);
-  const lang = EXT_TO_LANG.get(ext) ?? "";
   return {
     ok: true,
+    needsSecretConfirm: isLikelySecretFilename(baseName),
     item: {
-      id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      name: safeName,
+      id: `part-file-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      kind: "file",
+      name: baseName,
+      text: rawText,
       sizeBytes: byteLen,
-      lang,
-      content: normalized,
+      overInlineLimit: byteLen > INLINE_PREVIEW_BYTES,
     },
   };
 }
 
-/** @param {string} content */
-function chooseSafeFence(content) {
-  let maxRun = 2;
-  for (const m of content.matchAll(/`+/g)) {
-    if (m[0].length > maxRun) maxRun = m[0].length;
-  }
-  return "`".repeat(maxRun + 1);
-}
-
 /**
- * Formats a composer draft together with staged plain-text files into a standard string body.
- * Dynamically lengthens backtick fences so file contents containing triple backticks never escape.
- *
- * @param {string} draft
- * @param {readonly TextAttachmentItem[]} attachments
- * @returns {string}
- */
-export function composeMessageWithTextAttachments(draft, attachments) {
-  if (!attachments || attachments.length === 0) return draft;
-  const blocks = attachments.map((att) => {
-    const fence = chooseSafeFence(att.content);
-    const body = att.content.endsWith("\n") ? att.content.slice(0, -1) : att.content;
-    return `File: ${att.name}\n${fence}${att.lang}\n${body}\n${fence}`;
-  });
-  const trimmed = draft.trimEnd();
-  return trimmed === "" ? blocks.join("\n\n") : `${trimmed}\n\n${blocks.join("\n\n")}`;
-}
-
-/**
- * Produces a single-line plain-text snippet suitable for inline quotes and autocomplete subtitles.
+ * Produces a single-line plain-text snippet for UI chips and autocomplete previews.
  * @param {unknown} raw
  * @param {number} [maxLen]
  */
-export function stripQuoteSnippet(raw, maxLen = 140) {
+export function stripQuoteSnippet(raw, maxLen = 120) {
   const flat = visible(
     String(raw ?? "")
       .replace(/\s+/g, " ")
@@ -291,17 +515,70 @@ export function stripQuoteSnippet(raw, maxLen = 140) {
 }
 
 /**
- * Formats a transcript quote block ready to insert into the drawer composer.
- * @param {string} who
+ * Builds a staged transcript quote part (`{ kind: "quote", seat, text }`), cutting `rawText`
+ * cleanly at 2 KiB (`MAX_QUOTE_BYTES`). Returns `null` when `rawText` is blank.
+ * @param {string} line
+ * @param {string} seat
  * @param {string} rawText
+ * @returns {Extract<StagedComposerPart, { kind: "quote_tx" }> | null}
  */
-export function formatTranscriptQuoteBlock(who, rawText) {
-  const snippet = stripQuoteSnippet(rawText, 140);
-  return snippet === "" ? "" : `> [${visible(who)}] ${snippet}\n`;
+export function createTranscriptQuotePart(line, seat, rawText) {
+  const trimmed = String(rawText ?? "").trim();
+  if (trimmed === "" || seat.trim() === "") return null;
+  if (
+    trimmed.includes("\0") ||
+    (typeof trimmed.isWellFormed === "function" && !trimmed.isWellFormed())
+  ) {
+    return null;
+  }
+  const cutRes = cutQuoteText(trimmed);
+  if (cutRes.text.trim() === "") return null;
+  return {
+    id: `part-qtx-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    kind: "quote_tx",
+    line,
+    seat,
+    text: cutRes.text,
+    cut: cutRes.cut,
+    snippet: stripQuoteSnippet(cutRes.text, 96),
+    sizeBytes: cutRes.sizeBytes,
+  };
 }
 
 /**
- * Detects an active `@<query>` or `#<query>` reference token immediately preceding `caretPos`.
+ * Checks whether a stored line message can be quoted in a person's message on `seatLine` (0059 §1):
+ *   - Must belong to `seatLine` (messages of another line cannot be quoted).
+ *   - Cannot be a `batolin` system notice (`$sys.*` subject or `from.kind === "system"`).
+ *   - Cannot be a message sent by another user (`from.kind === "person"` with `from.user !== me`).
+ *   - Must have a non-empty `id` and non-empty plain-text `body`.
+ * @param {Record<string, unknown>} msg
+ * @param {string} seatLine
+ * @param {string} me
+ * @returns {boolean}
+ */
+export function isQuotableMessage(msg, seatLine, me) {
+  if (msg === null || typeof msg !== "object") return false;
+  const id = typeof msg["id"] === "string" ? msg["id"] : "";
+  if (id === "") return false;
+  const msgLine = typeof msg["line"] === "string" ? msg["line"] : "";
+  if (msgLine !== "" && seatLine !== "" && msgLine !== seatLine) return false;
+  const subj = typeof msg["subject"] === "string" ? msg["subject"] : "";
+  if (subj.startsWith("$sys.")) return false;
+  const from = /** @type {{ kind?: unknown, name?: unknown, user?: unknown } | undefined} */ (
+    msg["from"]
+  );
+  if (from === null || from === undefined || typeof from !== "object") return false;
+  if (from.kind !== "seat" && from.kind !== "source" && from.kind !== "person") return false;
+  if (from.kind === "person") {
+    const fUser = typeof from.user === "string" ? from.user : "";
+    if (fUser !== "" && me !== "" && fUser !== me) return false;
+  }
+  const body = typeof msg["body"] === "string" ? msg["body"].trim() : "";
+  return body !== "";
+}
+
+/**
+ * Detects an active `@<query>` or `#<query>` token immediately preceding `caretPos`.
  * @param {string} value
  * @param {number} caretPos
  * @returns {ReferenceTrigger | null}
@@ -323,20 +600,20 @@ export function detectReferenceTrigger(value, caretPos) {
 }
 
 /**
- * Replaces an active `@`/`#` trigger token with `insertText` on its own quote line.
+ * Completes an inline `@<seat>` mention right at the caret without adding extra newlines or
+ * mutating recipients (decision 0059 §4).
  * @param {string} value
  * @param {number} caretPos
  * @param {ReferenceTrigger | null} trigger
- * @param {string} insertText
+ * @param {string} mentionText e.g. `"@review"`
  */
-export function applyReferenceInsertion(value, caretPos, trigger, insertText) {
+export function applyInlineMentionCompletion(value, caretPos, trigger, mentionText) {
   const start = trigger !== null ? trigger.tokenStart : caretPos;
   const end = trigger !== null ? trigger.tokenEnd : caretPos;
   const before = value.slice(0, start);
   const after = value.slice(end);
-  const lead = before === "" || before.endsWith("\n") ? "" : "\n";
-  const trail = after.startsWith("\n") ? "" : "\n";
-  const inserted = `${before}${lead}${insertText}${trail}`;
+  const needsSpace = after === "" || !/^[\s.,!?;:)\]]/.test(after);
+  const inserted = `${before}${mentionText}${needsSpace ? " " : ""}`;
   return {
     value: `${inserted}${after}`,
     caret: inserted.length,
@@ -344,7 +621,7 @@ export function applyReferenceInsertion(value, caretPos, trigger, insertText) {
 }
 
 /**
- * Removes the typed `@query` trigger token after adding a seat to the explicit fan-out chip bar.
+ * Removes a typed `#<query>` trigger token from `body` once the message is staged into `parts`.
  * @param {string} value
  * @param {number} caretPos
  * @param {ReferenceTrigger | null} trigger
@@ -352,30 +629,38 @@ export function applyReferenceInsertion(value, caretPos, trigger, insertText) {
 export function stripReferenceTriggerToken(value, caretPos, trigger) {
   if (trigger === null) return { value, caret: caretPos };
   const before = value.slice(0, trigger.tokenStart);
-  const after = value.slice(trigger.tokenEnd).replace(/^ +/, "");
+  const after = value.slice(trigger.tokenEnd);
+  const cleanAfter = before.endsWith(" ") && after.startsWith(" ") ? after.slice(1) : after;
   return {
-    value: `${before}${after}`,
+    value: `${before}${cleanAfter}`,
     caret: before.length,
   };
 }
 
 /**
- * Builds keyboard-navigable autocomplete items for `#seat-drawer`:
- *   - `@` strictly lists the operator's own seats on the line (excluding foreign seats and
- *     inbound `source` objects per decision 0042), marking `cannot_answer` seats disabled.
- *   - `#` lists recent line threads and messages for plain-text quoting.
+ * Builds keyboard-navigable items for `#drawer-ref-popover`:
+ *   - `@` in prose (`pickerOnly: false`): completes `@<seat>` inline ONLY (adds nobody to `also_to`).
+ *   - `"Also to…"` (`pickerOnly: true`): toggles own seats on the same line (up to 5 total seats;
+ *     `cannot_answer` marked disabled).
+ *   - `#` in prose (`kind: "hash"`): lists same-line quotable messages using Batolin's short ID
+ *     (the last >= 4 characters, decision 0037) to stage `{ kind: "quote", message_id }` into
+ *     `parts`; explains clearly when quoting is unavailable (cross-line seat or older computer).
  *
  * @param {{
  *   kind: "at" | "hash",
  *   query: string,
  *   pickerOnly?: boolean,
  *   currentSeat: string,
+ *   seatLine: string,
+ *   activeBoardLine?: string | null,
  *   me: string,
  *   objects: ReadonlyMap<string, Record<string, unknown>>,
  *   cannotAnswer: ReadonlySet<string> | null,
- *   threads?: ReadonlyMap<string, { id: string, title?: string, updatedTs?: string, messages?: readonly { id?: string, body?: string, from?: string, ts?: string }[] }> | null,
  *   messages?: ReadonlyMap<string, Record<string, unknown>> | null,
  *   extraTargets: ReadonlySet<string>,
+ *   stagedPartsCount?: number,
+ *   stagedPartsBytes?: number,
+ *   partsUnavailableReason?: string | null,
  * }} opts
  * @returns {DrawerReferenceItem[]}
  */
@@ -385,136 +670,194 @@ export function buildDrawerReferenceItems(opts) {
   const items = [];
 
   if (opts.kind === "hash") {
-    const seenIds = new Set();
-    if (opts.threads instanceof Map) {
-      const thList = [...opts.threads.values()].sort((a, b) =>
-        String(b.updatedTs ?? "").localeCompare(String(a.updatedTs ?? "")),
-      );
-      for (const th of thList) {
-        const lastMsg =
-          Array.isArray(th.messages) && th.messages.length > 0
-            ? th.messages[th.messages.length - 1]
-            : undefined;
-        const msgId = typeof lastMsg?.id === "string" && lastMsg.id !== "" ? lastMsg.id : th.id;
-        const shortId = msgId.slice(0, 12);
-        const title = visible(th.title ?? shortId);
-        const snip = stripQuoteSnippet(lastMsg?.body ?? title, 100);
-        if (
-          q !== "" &&
-          !msgId.toLowerCase().includes(q) &&
-          !title.toLowerCase().includes(q) &&
-          !snip.toLowerCase().includes(q)
-        ) {
-          continue;
-        }
-        seenIds.add(msgId);
-        items.push({
-          key: `th:${th.id}`,
-          action: "insert",
-          label: `#${shortId} · ${stripQuoteSnippet(title, 36)}`,
-          sub: snip || "Thread reference",
-          insertText: `> [#${shortId} · ${stripQuoteSnippet(title, 36)}]${snip ? ` ${snip}` : ""}`,
-        });
-        if (items.length >= 8) return items;
+    if (typeof opts.partsUnavailableReason === "string" && opts.partsUnavailableReason !== "") {
+      return [
+        {
+          key: "info:parts-unavailable",
+          action: "info",
+          disabled: true,
+          label: "Quotes are unavailable",
+          sub: opts.partsUnavailableReason,
+        },
+      ];
+    }
+    const crossLineNoMessages =
+      opts.activeBoardLine !== undefined &&
+      opts.activeBoardLine !== null &&
+      opts.activeBoardLine !== "" &&
+      opts.seatLine !== "" &&
+      opts.seatLine !== opts.activeBoardLine &&
+      (!(opts.messages instanceof Map) || opts.messages.size === 0);
+    if (crossLineNoMessages) {
+      return [
+        {
+          key: "info:cross-line",
+          action: "info",
+          disabled: true,
+          label: `Only messages on ${quoted(opts.seatLine)} can be quoted`,
+          sub: `@${opts.currentSeat} is on line ${quoted(opts.seatLine)}; switch to that line to quote its messages.`,
+        },
+      ];
+    }
+    if (!(opts.messages instanceof Map) || opts.messages.size === 0) {
+      return [
+        {
+          key: "info:no-messages",
+          action: "info",
+          disabled: true,
+          label: "No quotable messages on this line yet",
+          sub: `Only messages on ${quoted(opts.seatLine || "this line")} (excluding batolin notices) can be quoted.`,
+        },
+      ];
+    }
+
+    const partsCount = opts.stagedPartsCount ?? 0;
+    const partsBytes = opts.stagedPartsBytes ?? 0;
+    const atCap = partsCount >= MAX_PARTS;
+
+    // All message IDs kept on `seatLine` participate in short-id suffix uniqueness (0037).
+    /** @type {string[]} */
+    const allLineIds = [];
+    /** @type {Record<string, unknown>[]} */
+    const quotable = [];
+    for (const m of opts.messages.values()) {
+      const id = typeof m["id"] === "string" ? m["id"] : "";
+      const mLine = typeof m["line"] === "string" ? m["line"] : "";
+      if (id !== "" && (mLine === "" || mLine === opts.seatLine)) {
+        allLineIds.push(id);
+      }
+      if (isQuotableMessage(m, opts.seatLine, opts.me)) {
+        quotable.push(m);
       }
     }
-    if (opts.messages instanceof Map) {
-      const msgList = [...opts.messages.values()].sort((a, b) =>
-        String(b["ts"] ?? "").localeCompare(String(a["ts"] ?? "")),
-      );
-      for (const m of msgList) {
-        const id = typeof m["id"] === "string" ? m["id"] : "";
-        if (id === "" || seenIds.has(id)) continue;
-        const subj = typeof m["subject"] === "string" ? m["subject"] : "";
-        if (subj.startsWith("$sys.")) continue;
-        const fromObj = /** @type {{ kind?: unknown, name?: unknown } | undefined} */ (m["from"]);
-        const sender =
-          fromObj?.kind === "person"
-            ? "You"
+    quotable.sort((a, b) => String(b["ts"] ?? "").localeCompare(String(a["ts"] ?? "")));
+
+    for (const m of quotable) {
+      const id = String(m["id"]);
+      const shortId = computeShortMessageId(id, allLineIds);
+      const fromObj = /** @type {{ kind?: unknown, name?: unknown } | undefined} */ (m["from"]);
+      const senderLabel =
+        fromObj?.kind === "person"
+          ? "you"
+          : fromObj?.kind === "source"
+            ? `source ${typeof fromObj.name === "string" && fromObj.name !== "" ? fromObj.name : ""}`.trim()
             : typeof fromObj?.name === "string" && fromObj.name !== ""
               ? `@${fromObj.name}`
               : "message";
-        const snip = stripQuoteSnippet(m["body"] ?? subj, 100);
-        if (
-          q !== "" &&
-          !id.toLowerCase().includes(q) &&
-          !sender.toLowerCase().includes(q) &&
-          !snip.toLowerCase().includes(q)
-        ) {
-          continue;
-        }
-        const shortId = id.slice(0, 12);
-        seenIds.add(id);
-        items.push({
-          key: `msg:${id}`,
-          action: "insert",
-          label: `#${shortId} · ${sender}`,
-          sub: snip || subj,
-          insertText: `> [#${shortId} · ${sender}]${snip ? ` ${snip}` : ""}`,
-        });
-        if (items.length >= 8) break;
+      const bodyStr = typeof m["body"] === "string" ? m["body"] : "";
+      const snip = stripQuoteSnippet(bodyStr, 100);
+      if (
+        q !== "" &&
+        !shortId.toLowerCase().includes(q) &&
+        !id.toLowerCase().endsWith(q) &&
+        !senderLabel.toLowerCase().includes(q) &&
+        !snip.toLowerCase().includes(q)
+      ) {
+        continue;
       }
+      const estBytes = Math.min(MAX_QUOTE_BYTES, utf8Bytes(bodyStr));
+      const overTotal = partsBytes + estBytes > MAX_PARTS_BYTES;
+      const disabled = atCap || overTotal;
+      items.push({
+        key: `msg:${id}`,
+        action: "quote_msg",
+        messageId: id,
+        shortId,
+        senderLabel,
+        snippet: snip,
+        estimatedBytes: estBytes,
+        disabled,
+        label: `#${shortId} · ${senderLabel}`,
+        sub: atCap
+          ? `At most ${MAX_PARTS} quotes and files per message`
+          : overTotal
+            ? `Exceeds ${formatByteSizeShort(MAX_PARTS_BYTES)} total parts limit`
+            : snip,
+      });
+      if (items.length >= 8) break;
     }
     return items;
   }
 
-  // `kind === "at"`: strictly own seats only (never foreign seats, never inbound `source` connectors).
-  const ownSeats = [...opts.objects.values()]
-    .filter((o) => {
-      if (!isSeat(o)) return false;
-      const owner = typeof o["user"] === "string" ? o["user"] : "";
-      if (owner !== "" && opts.me !== "" && owner !== opts.me) return false;
-      return typeof o["seat"] === "string" && o["seat"] !== "";
-    })
-    .sort((a, b) => String(a["seat"]).localeCompare(String(b["seat"])));
+  // `pickerOnly === true` ("Also to…"): strictly own seats on the same line, up to 5 total seats.
+  if (opts.pickerOnly) {
+    const ownSeats = [...opts.objects.values()]
+      .filter((o) => {
+        if (!isSeat(o)) return false;
+        const owner = typeof o["user"] === "string" ? o["user"] : "";
+        if (owner !== "" && opts.me !== "" && owner !== opts.me) return false;
+        const name = typeof o["seat"] === "string" ? o["seat"] : "";
+        return name !== "" && name !== opts.currentSeat;
+      })
+      .sort((a, b) => String(a["seat"]).localeCompare(String(b["seat"])));
 
-  for (const s of ownSeats) {
-    const name = String(s["seat"]);
-    const title = seatTitle(s, name);
-    if (q !== "" && !name.toLowerCase().includes(q) && !title?.toLowerCase().includes(q)) {
-      continue;
-    }
-    const st = stateClass(s["state"]);
-    const cannotReply = Boolean(opts.cannotAnswer?.has(name));
-    const selected = opts.extraTargets.has(name);
-
-    if (name !== opts.currentSeat) {
+    const totalSelected = 1 + opts.extraTargets.size;
+    for (const s of ownSeats) {
+      const name = String(s["seat"]);
+      const title = seatTitle(s, name);
+      if (q !== "" && !name.toLowerCase().includes(q) && !title?.toLowerCase().includes(q)) {
+        continue;
+      }
+      const st = stateClass(s["state"]);
+      const cannotReply = Boolean(opts.cannotAnswer?.has(name));
+      const selected = opts.extraTargets.has(name);
+      const capReached = !selected && totalSelected >= MAX_RECIPIENTS;
+      const disabled = (cannotReply && !selected) || capReached;
       items.push({
         key: `fanout:${name}`,
         action: "fanout",
         seat: name,
-        disabled: cannotReply && !selected,
+        disabled,
         active: selected,
-        label: selected ? `Remove @${name} from recipients` : `Also send to @${name}`,
+        label: selected ? `Remove @${name}` : `Also send to @${name}`,
         sub:
           cannotReply && !selected
             ? "Cannot answer you under current rules"
-            : `${title ? `${title} · ` : ""}${st}`,
+            : capReached
+              ? `At most ${MAX_RECIPIENTS} seats per message`
+              : `${title ? `${title} · ` : ""}${st}`,
       });
     }
-
-    if (!opts.pickerOnly) {
-      const sq = seatQuestion(s);
-      const waitTxt = typeof s["waiting_for"] === "string" ? s["waiting_for"] : "";
-      const errTxt = typeof s["error"] === "string" ? s["error"] : "";
-      const contextRaw = sq?.text || waitTxt || errTxt || title || st;
-      const snip = stripQuoteSnippet(contextRaw, 96);
-      items.push({
-        key: `quote:${name}`,
-        action: "insert",
-        seat: name,
-        label: `Quote @${name}`,
-        sub: snip,
-        insertText: `> [@${name}]${snip ? ` ${snip}` : ""}`,
-      });
-    }
+    return items;
   }
 
-  return items.slice(0, 10);
+  // `@<query>` in prose (`pickerOnly === false`): name completion ONLY (never adds a recipient!).
+  const lineSeats = [...opts.objects.values()]
+    .filter((o) => isSeat(o) && typeof o["seat"] === "string" && o["seat"] !== "")
+    .sort((a, b) => {
+      const aOwn =
+        typeof a["user"] !== "string" || a["user"] === "" || a["user"] === opts.me ? 0 : 1;
+      const bOwn =
+        typeof b["user"] !== "string" || b["user"] === "" || b["user"] === opts.me ? 0 : 1;
+      return aOwn - bOwn || String(a["seat"]).localeCompare(String(b["seat"]));
+    });
+
+  for (const s of lineSeats) {
+    const name = String(s["seat"]);
+    const owner = typeof s["user"] === "string" ? s["user"] : "";
+    const isForeign = owner !== "" && opts.me !== "" && owner !== opts.me;
+    const title = !isForeign ? seatTitle(s, name) : null;
+    if (q !== "" && !name.toLowerCase().includes(q) && !title?.toLowerCase().includes(q)) {
+      continue;
+    }
+    const st = stateClass(s["state"]);
+    items.push({
+      key: `mention:${name}`,
+      action: "mention",
+      seat: name,
+      insertText: `@${name}`,
+      label: `@${name}`,
+      sub: isForeign
+        ? `Mention @${name} in text (@${owner} · does not add recipient)`
+        : `${title ? `${title} · ` : ""}${st} · mention in text`,
+    });
+    if (items.length >= 10) break;
+  }
+  return items;
 }
 
 /**
- * Counts how many other own seats exist on the line so `#drawer-compose-at` only shows when fan-out is meaningful.
+ * Counts how many other own seats exist on the line so `"Also to…"` only shows when meaningful.
  * @param {ReadonlyMap<string, Record<string, unknown>>} objects
  * @param {string} currentSeat
  * @param {string} me
@@ -533,32 +876,47 @@ export function countOtherOwnSeats(objects, currentSeat, me) {
 }
 
 /**
- * Renders the explicit 1-to-N recipient bar (`To: @primary` + removable `@extra ×` chips).
+ * Formats the Send button label (decision 0059 §4: names all recipients when sending to more than
+ * one seat, or when retrying a partial send whose remaining recipient differs from `drawerSeat`).
+ * @param {readonly string[]} targets
+ * @param {string} drawerSeat
+ * @returns {string}
+ */
+export function formatSendButtonLabel(targets, drawerSeat) {
+  if (targets.length === 0) return "Send";
+  if (targets.length === 1 && targets[0] === drawerSeat) return "Send";
+  return `Send to ${targets.map((s) => `@${s}`).join(", ")}`;
+}
+
+/**
+ * Renders the explicit 1-to-N recipient bar (`To @primary + @extra ×`, or `Remaining: @failed ×`
+ * after a partial multi-seat failure).
  * @param {Document} doc
  * @param {HTMLElement} hostEl
- * @param {string} primarySeat
- * @param {readonly string[]} extraSeats
- * @param {ReadonlySet<string> | null} cannotAnswer
- * @param {(seat: string) => void} onRemove
+ * @param {{
+ *   primarySeat: string,
+ *   targets: readonly string[],
+ *   isRetrySubset: boolean,
+ *   cannotAnswer: ReadonlySet<string> | null,
+ *   onRemove: (seat: string) => void,
+ * }} opts
  */
-export function renderDrawerFanoutBar(
-  doc,
-  hostEl,
-  primarySeat,
-  extraSeats,
-  cannotAnswer,
-  onRemove,
-) {
-  if (extraSeats.length === 0) {
+export function renderDrawerFanoutBar(doc, hostEl, opts) {
+  const { primarySeat, targets, isRetrySubset, cannotAnswer, onRemove } = opts;
+  if (!isRetrySubset && targets.length <= 1) {
     hostEl.hidden = true;
     hostEl.replaceChildren();
     return;
   }
   hostEl.hidden = false;
-  const label = textElement(doc, "span", `To @${primarySeat} +`, {
-    className: "drawer-fanout-lbl mono",
-  });
-  const chips = extraSeats.map((seat) => {
+  const shownChips = isRetrySubset ? targets : targets.filter((s) => s !== primarySeat);
+  const label = textElement(
+    doc,
+    "span",
+    isRetrySubset ? "Remaining unsent:" : `To @${primarySeat} +`,
+    { className: "drawer-fanout-lbl mono" },
+  );
+  const chips = shownChips.map((seat) => {
     const blocked = Boolean(cannotAnswer?.has(seat));
     const chip = doc.createElement("span");
     chip.className = `drawer-chip is-seat${blocked ? " is-warn" : ""}`;
@@ -582,48 +940,163 @@ export function renderDrawerFanoutBar(
 }
 
 /**
- * Renders staged plain-text attachment chips (`filename · size ×`).
+ * Renders staged `parts` chips (message quotes, transcript quotes, plain-text files), one-time
+ * key-filename confirmation prompts, and §4.6 / §5 file retention & >4 KiB truncation notices.
  * @param {Document} doc
  * @param {HTMLElement} hostEl
- * @param {readonly TextAttachmentItem[]} items
- * @param {(id: string) => void} onRemove
+ * @param {{
+ *   parts: readonly StagedComposerPart[],
+ *   pendingSecrets: readonly Extract<StagedComposerPart, { kind: "file" }>[],
+ *   onRemovePart: (id: string) => void,
+ *   onConfirmSecret: (id: string) => void,
+ *   onCancelSecret: (id: string) => void,
+ * }} opts
  */
-export function renderDrawerAttachTray(doc, hostEl, items, onRemove) {
-  if (items.length === 0) {
+export function renderDrawerPartsTray(doc, hostEl, opts) {
+  const { parts, pendingSecrets, onRemovePart, onConfirmSecret, onCancelSecret } = opts;
+  if (parts.length === 0 && pendingSecrets.length === 0) {
     hostEl.hidden = true;
     hostEl.replaceChildren();
     return;
   }
   hostEl.hidden = false;
-  const chips = items.map((item) => {
-    const chip = doc.createElement("span");
-    chip.className = "drawer-chip is-file";
-    chip.setAttribute("data-attach-id", item.id);
-    chip.append(
-      iconEl(doc, "paperclip", { size: 10 }),
-      textElement(doc, "span", item.name, { className: "drawer-chip-name mono" }),
-      textElement(doc, "span", formatByteSizeShort(item.sizeBytes), {
-        className: "drawer-chip-meta mono",
-      }),
+  /** @type {HTMLElement[]} */
+  const nodes = [];
+
+  for (const sec of pendingSecrets) {
+    const prompt = doc.createElement("div");
+    prompt.className = "drawer-secret-prompt";
+    prompt.setAttribute("data-secret-prompt", sec.name);
+    prompt.append(
+      textElement(
+        doc,
+        "span",
+        `Attach ${quoted(sec.name)}? Its name looks like a key or secret file, and files are kept as long as the message (14 days).`,
+        { className: "drawer-secret-text" },
+      ),
     );
-    const rmBtn = doc.createElement("button");
-    rmBtn.type = "button";
-    rmBtn.className = "drawer-chip-rm";
-    rmBtn.title = `Remove ${item.name}`;
-    rmBtn.setAttribute("aria-label", `Remove ${item.name}`);
-    rmBtn.append(iconEl(doc, "close", { size: 9 }));
-    rmBtn.addEventListener("click", (ev) => {
+    const acts = doc.createElement("div");
+    acts.className = "drawer-secret-acts";
+    const okBtn = doc.createElement("button");
+    okBtn.type = "button";
+    okBtn.className = "btn-gold sm";
+    okBtn.setAttribute("data-confirm-secret", sec.id);
+    okBtn.textContent = "Attach file";
+    okBtn.addEventListener("click", (ev) => {
       ev.stopPropagation();
-      onRemove(item.id);
+      onConfirmSecret(sec.id);
     });
-    chip.append(rmBtn);
-    return chip;
-  });
-  hostEl.replaceChildren(...chips);
+    const cancelBtn = doc.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "btn-subtle sm";
+    cancelBtn.setAttribute("data-cancel-secret", sec.id);
+    cancelBtn.textContent = "Cancel";
+    cancelBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      onCancelSecret(sec.id);
+    });
+    acts.append(okBtn, cancelBtn);
+    prompt.append(acts);
+    nodes.push(prompt);
+  }
+
+  if (parts.length > 0) {
+    const chipRow = doc.createElement("div");
+    chipRow.className = "drawer-parts-chips";
+    for (const part of parts) {
+      const chip = doc.createElement("span");
+      chip.setAttribute("data-part-id", part.id);
+      if (part.kind === "file") {
+        chip.className = `drawer-chip is-file${part.overInlineLimit ? " is-over-4k" : ""}`;
+        chip.setAttribute("data-attach-id", part.id);
+        const metaTxt = part.overInlineLimit
+          ? `${formatByteSizeShort(part.sizeBytes)} · >4 KiB`
+          : formatByteSizeShort(part.sizeBytes);
+        chip.title = part.overInlineLimit
+          ? `${part.name} (${formatByteSizeShort(part.sizeBytes)}) · ${FILE_RETENTION_NOTE} ${FILE_TRUNCATION_NOTE}`
+          : `${part.name} (${formatByteSizeShort(part.sizeBytes)}) · ${FILE_RETENTION_NOTE}`;
+        chip.append(
+          iconEl(doc, "paperclip", { size: 10 }),
+          textElement(doc, "span", part.name, { className: "drawer-chip-name mono" }),
+          textElement(doc, "span", metaTxt, { className: "drawer-chip-meta mono" }),
+        );
+      } else if (part.kind === "quote_msg") {
+        chip.className = "drawer-chip is-quote";
+        chip.title = `Quoted message #${part.shortId} (${part.senderLabel}): ${part.snippet}`;
+        chip.append(
+          iconEl(doc, "reply", { size: 10 }),
+          textElement(doc, "span", `#${part.shortId} · ${part.senderLabel}`, {
+            className: "drawer-chip-name mono",
+          }),
+          textElement(doc, "span", stripQuoteSnippet(part.snippet, 34), {
+            className: "drawer-chip-meta",
+          }),
+        );
+      } else {
+        chip.className = "drawer-chip is-quote";
+        const cutTag = part.cut ? " (cut to 2 KiB)" : "";
+        chip.title = `Quoted from @${part.seat}'s transcript${cutTag}: ${part.snippet}`;
+        chip.append(
+          iconEl(doc, "reply", { size: 10 }),
+          textElement(doc, "span", `@${part.seat}${cutTag}`, {
+            className: "drawer-chip-name mono",
+          }),
+          textElement(doc, "span", stripQuoteSnippet(part.snippet, 34), {
+            className: "drawer-chip-meta",
+          }),
+        );
+      }
+      const rmBtn = doc.createElement("button");
+      rmBtn.type = "button";
+      rmBtn.className = "drawer-chip-rm";
+      const rmLabel =
+        part.kind === "file"
+          ? `Remove ${part.name}`
+          : part.kind === "quote_msg"
+            ? `Remove quote #${part.shortId}`
+            : `Remove quote from @${part.seat}`;
+      rmBtn.title = rmLabel;
+      rmBtn.setAttribute("aria-label", rmLabel);
+      rmBtn.append(iconEl(doc, "close", { size: 9 }));
+      rmBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        onRemovePart(part.id);
+      });
+      chip.append(rmBtn);
+      chipRow.append(chip);
+    }
+    nodes.push(chipRow);
+  }
+
+  const fileParts = parts.filter((p) => p.kind === "file");
+  if (fileParts.length > 0) {
+    const anyOver4k = fileParts.some((p) => p.kind === "file" && p.overInlineLimit);
+    const noteText = anyOver4k
+      ? `${FILE_RETENTION_NOTE} ${FILE_TRUNCATION_NOTE}`
+      : FILE_RETENTION_NOTE;
+    nodes.push(textElement(doc, "p", noteText, { className: "drawer-parts-note" }));
+  }
+
+  hostEl.replaceChildren(...nodes);
 }
 
 /**
- * Renders the keyboard-navigable `@seat` / `#message` reference popover inside `#drawer-composer`.
+ * Summarizes staged parts for local sent-history rows when `body` is empty.
+ * @param {readonly StagedComposerPart[]} parts
+ * @returns {string}
+ */
+export function summarizeStagedParts(parts) {
+  if (parts.length === 0) return "";
+  const labels = parts.map((p) => {
+    if (p.kind === "file") return `file ${quoted(p.name)}`;
+    if (p.kind === "quote_msg") return `quote #${p.shortId}`;
+    return `quote @${p.seat}`;
+  });
+  return `[${labels.join(", ")}]`;
+}
+
+/**
+ * Renders the keyboard-navigable `@` / `#` / `"Also to…"` popover inside `#drawer-composer`.
  * @param {Document} doc
  * @param {HTMLElement} hostEl
  * @param {{ open: boolean, items: readonly DrawerReferenceItem[], idx: number }} state
@@ -646,13 +1119,19 @@ export function renderDrawerRefPopover(doc, hostEl, state, onPick) {
       btn.disabled = true;
       btn.setAttribute("aria-disabled", "true");
     }
-    btn.className = `drawer-ref-item${i === state.idx ? " is-active" : ""}${
+    btn.className = `drawer-ref-item${i === state.idx && !item.disabled ? " is-active" : ""}${
       item.active ? " is-selected" : ""
     }${item.disabled ? " is-disabled" : ""}`;
     const main = doc.createElement("div");
     main.className = "drawer-ref-main";
+    const icName =
+      item.action === "fanout" || item.action === "mention"
+        ? "at"
+        : item.action === "quote_msg"
+          ? "reply"
+          : "alert";
     main.append(
-      iconEl(doc, item.action === "fanout" ? "at" : "reply", { size: 11 }),
+      iconEl(doc, icName, { size: 11 }),
       textElement(doc, "span", item.label, { className: "drawer-ref-lbl" }),
     );
     btn.append(main);
@@ -660,7 +1139,6 @@ export function renderDrawerRefPopover(doc, hostEl, state, onPick) {
       btn.append(textElement(doc, "span", item.sub, { className: "drawer-ref-sub" }));
     }
     btn.addEventListener("pointerdown", (ev) => {
-      // Keep focus inside textarea when clicking an autocomplete row.
       ev.preventDefault();
     });
     btn.addEventListener("click", (ev) => {

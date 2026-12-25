@@ -2,4 +2,4 @@
 "@fluxvita/batolin": minor
 ---
 
-Add `@seat` and `#message` reference autocomplete, transcript quote insertion, explicit own-seat 1-to-N fan-out, and inline plain-text file attachments in the seat drawer composer.
+Support structured `parts` (short-ID `#…` message quotes, transcript quotes, and UTF-8 plain-text file attachments with 14-day retention, `> 4 KiB` truncation, and key-filename warnings), inline `@seat` mention completion, and `"Also to…"` multi-seat sending (`also_to`) in the seat drawer composer (0059).

@@ -946,6 +946,23 @@ textarea {
   background: rgba(229, 161, 25, 0.22);
   transform: translateY(-1px);
 }
+.needs-btn.is-for-you-pill {
+  background: rgba(17, 19, 24, 0.055);
+  color: var(--ink-2);
+  box-shadow: inset 0 0 0 1px rgba(17, 19, 24, 0.09);
+}
+.needs-btn.is-for-you-pill:hover {
+  background: rgba(17, 19, 24, 0.095);
+  color: var(--ink);
+}
+.needs-btn.is-for-you-pill.has-waiting {
+  background: var(--gold-soft);
+  color: var(--gold-ink);
+  box-shadow: inset 0 0 0 1px rgba(229, 161, 25, 0.26);
+}
+.needs-btn.is-for-you-pill.has-waiting:hover {
+  background: rgba(229, 161, 25, 0.22);
+}
 
 /* Global Background Tasks Dream Cloud Pill & Popover */
 .bg-pill-btn {
@@ -1896,14 +1913,17 @@ body.has-depth-layer main {
 .triage-dock {
   position: absolute;
   top: 64px;
-  left: 16px;
-  z-index: 14;
-  max-width: min(510px, calc(100vw - 260px));
+  bottom: 12px;
+  left: 12px;
+  z-index: 18;
+  max-width: min(510px, calc(100vw - 24px));
   display: flex;
   flex-direction: column;
   gap: 6px;
+  pointer-events: none;
 }
 .triage-pill {
+  pointer-events: auto;
   align-self: flex-start;
   display: inline-flex;
   align-items: center;
@@ -1969,10 +1989,16 @@ body.has-depth-layer main {
 }
 
 .triage-stack {
-  width: min(490px, calc(100vw - 28px));
-  max-height: min(360px, 54vh);
-  overflow: auto;
+  pointer-events: auto;
+  flex: 0 1 auto;
+  min-height: 0;
+  width: min(490px, calc(100vw - 24px));
+  max-width: 100%;
+  max-height: calc(100% - 38px);
+  overflow-y: auto;
+  overflow-x: hidden;
   padding: 8px;
+  box-sizing: border-box;
   border-radius: var(--r-lg);
   background: rgba(255, 255, 255, 0.94);
   backdrop-filter: blur(20px);
@@ -2066,6 +2092,227 @@ body.has-depth-layer main {
   outline: none;
   border-color: var(--blue);
   box-shadow: 0 0 0 2.5px var(--blue-soft);
+}
+
+/* === 0055 "For you" cross-line messages from sessions === */
+.tr-foryou-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  padding-top: 8px;
+  border-top: 1px solid var(--hair);
+}
+.tr-foryou-sec.is-first {
+  padding-top: 2px;
+  border-top: 0;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--hair);
+}
+.fy-head {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.fy-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.fy-title-left,
+.fy-head-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.fy-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.fy-disclaimer {
+  margin: 0;
+  font-size: 11px;
+  color: var(--ink-3);
+}
+.fy-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.fy-fold-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.fy-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: var(--r);
+  background: rgba(255, 255, 255, 0.86);
+  box-shadow: var(--el-1);
+}
+.fy-card.is-waiting {
+  background: rgba(255, 251, 238, 0.94);
+  box-shadow:
+    inset 2.5px 0 0 var(--gold),
+    var(--el-1);
+}
+.fy-card.is-nested {
+  margin-left: 10px;
+}
+.fy-card-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.fy-meta-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.fy-unread-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--blue);
+  flex: none;
+}
+.fy-body-wrap {
+  min-width: 0;
+}
+.fy-body-text {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.fy-window-caveat {
+  margin: 0;
+  padding: 5px 8px;
+  border-radius: var(--r-xs);
+  background: var(--gold-soft);
+  color: var(--gold-ink);
+  font-size: 11.5px;
+}
+.fy-sent-note {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--ink-2);
+}
+.fy-sent-note.is-error {
+  color: var(--bad);
+}
+.fy-card-acts {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.fy-fold-toggle {
+  align-self: flex-start;
+  margin-left: 8px;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: var(--r-xs);
+  background: rgba(17, 19, 24, 0.05);
+  color: var(--ink-2);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.fy-fold-toggle:hover {
+  background: rgba(17, 19, 24, 0.09);
+  color: var(--ink);
+}
+.fy-new-box {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: var(--r);
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow: var(--el-1);
+}
+.fy-seat-pick-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.fy-pick-lbl {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.fy-seat-select {
+  flex: 1 1 160px;
+  min-width: 0;
+  max-width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--hair-mid);
+  border-radius: var(--r-xs);
+  background: #fff;
+  font-size: 12px;
+  color: var(--ink);
+}
+.fy-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  padding-top: 6px;
+  border-top: 1px dashed var(--hair-mid);
+}
+.fy-compose-foot,
+.fy-compose-left,
+.fy-compose-delivery,
+.fy-compose-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+.fy-compose-foot {
+  justify-content: space-between;
+}
+.fy-card,
+.fy-new-box {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.fy-safe-link {
+  display: inline-flex;
+  vertical-align: baseline;
+  margin: 0 2px;
+}
+.fy-more-row {
+  display: flex;
+  justify-content: center;
+  padding-top: 2px;
+}
+.fy-empty {
+  margin: 0;
+  padding: 6px 2px;
 }
 .tr-cmd-row {
   display: flex;
@@ -2240,7 +2487,7 @@ body.has-depth-layer main {
 .skydive-pill {
   position: absolute;
   left: 50%;
-  bottom: 44px;
+  bottom: 48px;
   transform: translateX(-50%);
   z-index: 12;
   display: inline-flex;
@@ -2300,7 +2547,7 @@ button.skydive-pill:not(:disabled):active {
 .canvas-left-dock {
   position: absolute;
   left: 14px;
-  bottom: 44px;
+  bottom: 48px;
   z-index: 14;
   display: inline-flex;
   align-items: flex-end;
@@ -2373,7 +2620,7 @@ button.skydive-pill:not(:disabled):active {
 .canvas-minimap {
   position: absolute;
   right: 14px;
-  bottom: 84px;
+  bottom: 88px;
   z-index: 12;
   width: 158px;
   height: 94px;
@@ -2408,7 +2655,7 @@ button.skydive-pill:not(:disabled):active {
 .zoom-hud {
   position: absolute;
   right: 14px;
-  bottom: 44px;
+  bottom: 48px;
   z-index: 12;
   display: inline-flex;
   align-items: center;
@@ -2733,6 +2980,7 @@ button.skydive-pill:not(:disabled):active {
   stroke-dasharray: 5 4;
   animation: flow-march 1.6s linear infinite;
   opacity: 0.76;
+  --flow-opacity: 0.76;
 }
 .t-flow.is-live {
   stroke: url(#bat-flow-grad);
@@ -2755,6 +3003,26 @@ button.skydive-pill:not(:disabled):active {
 .t-flow.is-dim {
   opacity: 0.03;
   animation: none;
+}
+/* A message goes along it just now. */
+.t-flow.is-carrying {
+  stroke: var(--blue-bright);
+  stroke-width: 2.2;
+  opacity: 0.85;
+}
+.t-flow.is-carrying.is-urgent {
+  stroke: var(--gold);
+}
+/* No message between the two for ten minutes (threads.js QUIET_PAIR_MS): gone in six seconds, from
+   when that was, whatever is drawn again meanwhile. */
+.t-flow.is-quiet {
+  opacity: 0;
+  animation: flow-fade 6s linear backwards;
+}
+@keyframes flow-fade {
+  from {
+    opacity: var(--flow-opacity, 0.2);
+  }
 }
 .t-svg.is-seat-hover .t-bus,
 .t-svg.is-seat-hover .t-rule {
@@ -3150,6 +3418,17 @@ button.skydive-pill:not(:disabled):active {
 .t-ctx-fill.is-critical {
   fill: var(--bad);
 }
+.t-lost circle {
+  fill: #d92d20;
+  stroke: #fff;
+  stroke-width: 1.5;
+}
+.t-lost-n {
+  fill: #fff;
+  font-size: 8.5px;
+  font-weight: 700;
+  text-anchor: middle;
+}
 .t-ctx-health-dot.is-warm {
   fill: var(--gold);
 }
@@ -3223,6 +3502,15 @@ button.skydive-pill:not(:disabled):active {
   fill: var(--ink-3);
 }
 
+.t-src-heading {
+  font: 600 10px / 1 var(--sans);
+  letter-spacing: 0.03em;
+  fill: var(--ink-3);
+  pointer-events: none;
+}
+.t-src-heading.is-dim {
+  opacity: 0.25;
+}
 .t-src {
   cursor: grab;
   transition: opacity 0.16s;
@@ -4103,7 +4391,9 @@ button.skydive-pill:not(:disabled):active {
   border-color: rgba(220, 38, 38, 0.22);
 }
 .attn-card:hover,
+.attn-card:focus-visible,
 .attn-card.is-hi {
+  outline: none;
   transform: translateX(2px);
   background: #ffffff;
   border-color: rgba(229, 161, 25, 0.56);
@@ -4113,12 +4403,34 @@ button.skydive-pill:not(:disabled):active {
 }
 .attn-card.is-failed:hover,
 .attn-card.is-critical:hover,
+.attn-card.is-failed:focus-visible,
+.attn-card.is-critical:focus-visible,
 .attn-card.is-failed.is-hi,
 .attn-card.is-critical.is-hi {
   border-color: rgba(220, 38, 38, 0.48);
   box-shadow:
     0 4px 12px -3px rgba(220, 38, 38, 0.14),
     0 0 0 1px rgba(220, 38, 38, 0.12);
+}
+@keyframes bat-attn-jump {
+  0% {
+    box-shadow:
+      0 0 0 0 rgba(229, 161, 25, 0.48),
+      0 4px 12px -3px rgba(229, 161, 25, 0.22);
+  }
+  50% {
+    box-shadow:
+      0 0 0 4px rgba(229, 161, 25, 0.26),
+      0 6px 16px -3px rgba(229, 161, 25, 0.28);
+  }
+  100% {
+    box-shadow:
+      0 4px 12px -3px rgba(229, 161, 25, 0.16),
+      0 0 0 1px rgba(229, 161, 25, 0.16);
+  }
+}
+.attn-card.is-jump-target {
+  animation: bat-attn-jump 0.52s var(--ease);
 }
 .attn-card-top {
   display: flex;
@@ -4196,7 +4508,19 @@ button.skydive-pill:not(:disabled):active {
 }
 .canvas-stage.has-attn-lane .triage-dock {
   left: calc(var(--attn-lane-w, 252px) + 14px);
-  max-width: min(460px, calc(100vw - var(--attn-lane-w, 252px) - 270px));
+  max-width: min(490px, calc(100vw - var(--attn-lane-w, 252px) - 26px));
+}
+@media (max-width: 820px) {
+  .triage-dock,
+  .canvas-stage.has-attn-lane .triage-dock {
+    left: 12px;
+    right: 12px;
+    max-width: calc(100vw - 24px);
+  }
+  .triage-stack {
+    width: 100%;
+    max-width: 100%;
+  }
 }
 .canvas-stage.has-attn-lane .canvas-left-dock {
   left: calc(var(--attn-lane-w, 252px) + 14px);
@@ -4204,36 +4528,96 @@ button.skydive-pill:not(:disabled):active {
 .canvas-stage.has-attn-lane .skydive-pill {
   left: calc(50% + var(--attn-lane-w, 252px) / 2);
 }
+.canvas-stage:has(> #account-rail[hidden]) .canvas-left-dock,
+.canvas-stage:has(> #account-rail[hidden]) .skydive-pill,
+.canvas-stage:has(> #account-rail[hidden]) .zoom-hud {
+  bottom: 14px;
+}
+.canvas-stage:has(> #account-rail[hidden]) .canvas-minimap {
+  bottom: 54px;
+}
+@media (max-width: 980px) {
+  .canvas-stage.has-attn-lane .skydive-pill .sk-kbd {
+    display: none;
+  }
+  .canvas-stage.has-attn-lane .skydive-pill .sk-label {
+    max-width: 124px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
 .t-ghost-slot {
   cursor: pointer;
+  outline: none;
   transition: opacity 0.18s var(--ease);
 }
 .t-ghost-box {
-  fill: rgba(255, 255, 255, 0.24);
-  stroke: rgba(17, 19, 24, 0.11);
-  stroke-width: 1;
-  stroke-dasharray: 4 4;
+  fill: rgba(238, 241, 246, 0.88);
+  stroke: rgba(100, 116, 139, 0.34);
+  stroke-width: 1.1;
+  stroke-dasharray: 4 3;
   transition:
     fill 0.16s var(--ease),
     stroke 0.16s var(--ease);
 }
+.t-ghost-avatar {
+  filter: grayscale(0.85);
+  opacity: 0.72;
+  transition:
+    filter 0.16s var(--ease),
+    opacity 0.16s var(--ease);
+}
+.t-ghost-ic {
+  color: var(--ink-3);
+  opacity: 0.52;
+}
+.t-ghost-name {
+  font: 600 11.5px var(--sans);
+  fill: #475569;
+  transition: fill 0.16s var(--ease);
+}
 .t-ghost-lbl {
-  font: 500 10.5px var(--sans);
-  fill: var(--ink-3);
-  opacity: 0.66;
+  font: 500 8.9px var(--sans);
+  letter-spacing: -0.01em;
+  fill: #64748b;
+  opacity: 0.92;
   transition:
     fill 0.16s var(--ease),
     opacity 0.16s var(--ease);
 }
 .t-ghost-slot:hover .t-ghost-box,
+.t-ghost-slot:focus-visible .t-ghost-box,
 .t-ghost-slot.is-hi .t-ghost-box {
-  fill: rgba(255, 250, 236, 0.66);
-  stroke: rgba(229, 161, 25, 0.52);
+  fill: rgba(255, 250, 236, 0.86);
+  stroke: rgba(229, 161, 25, 0.62);
+}
+.t-ghost-slot:where(.is-failed, .is-critical):hover .t-ghost-box,
+.t-ghost-slot:where(.is-failed, .is-critical):focus-visible .t-ghost-box,
+.t-ghost-slot:where(.is-failed, .is-critical).is-hi .t-ghost-box {
+  fill: rgba(254, 242, 242, 0.86);
+  stroke: rgba(220, 38, 38, 0.52);
+}
+.t-ghost-slot:hover .t-ghost-avatar,
+.t-ghost-slot:focus-visible .t-ghost-avatar,
+.t-ghost-slot.is-hi .t-ghost-avatar {
+  filter: grayscale(0.25);
+  opacity: 0.95;
+}
+.t-ghost-slot:hover .t-ghost-name,
+.t-ghost-slot:focus-visible .t-ghost-name,
+.t-ghost-slot.is-hi .t-ghost-name {
+  fill: var(--ink);
 }
 .t-ghost-slot:hover .t-ghost-lbl,
+.t-ghost-slot:focus-visible .t-ghost-lbl,
 .t-ghost-slot.is-hi .t-ghost-lbl {
   fill: var(--gold-ink);
   opacity: 1;
+}
+.t-ghost-slot:where(.is-failed, .is-critical):hover .t-ghost-lbl,
+.t-ghost-slot:where(.is-failed, .is-critical):focus-visible .t-ghost-lbl,
+.t-ghost-slot:where(.is-failed, .is-critical).is-hi .t-ghost-lbl {
+  fill: var(--bad);
 }
 
 /* ── Empty-Line Canvas Card ── */
@@ -5448,6 +5832,7 @@ button.skydive-pill:not(:disabled):active {
 .dec-actions {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 5px;
 }
 
@@ -5599,8 +5984,48 @@ button.skydive-pill:not(:disabled):active {
   flex-wrap: wrap;
   gap: 6px;
 }
+.drawer-compose-tray {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 2px 4px;
+}
 .drawer-compose-tray[hidden] {
   display: none;
+}
+.drawer-parts-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+}
+.drawer-parts-note {
+  margin: 2px 0 0;
+  width: 100%;
+  font: 500 10.5px var(--sans);
+  color: var(--ink-3);
+  line-height: 1.38;
+}
+.drawer-secret-prompt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(245, 184, 46, 0.16);
+  color: var(--gold-ink);
+  font: 500 11px var(--sans);
+  line-height: 1.4;
+}
+.drawer-secret-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 .drawer-compose-attach-btn {
   padding: 3px 8px;
@@ -5632,6 +6057,14 @@ button.skydive-pill:not(:disabled):active {
 .drawer-chip.is-seat.is-warn {
   background: rgba(245, 184, 46, 0.18);
   color: #7c4d03;
+}
+.drawer-chip.is-quote {
+  max-width: 300px;
+  background: rgba(2, 132, 199, 0.09);
+  color: var(--ink);
+}
+.drawer-chip.is-file.is-over-4k {
+  background: rgba(245, 184, 46, 0.14);
 }
 .drawer-chip-name {
   overflow: hidden;
@@ -5758,12 +6191,14 @@ button.skydive-pill:not(:disabled):active {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 8px 10px;
 }
 .drawer-compose-left {
   display: flex;
   align-items: center;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 8px 10px;
   min-width: 0;
 }
 /* Whole, on more lines where it is narrow: it says what to do, or what went wrong. */
@@ -9720,6 +10155,7 @@ button.prio-tag:hover {
 }
 @media (prefers-reduced-motion: reduce) {
   .t-flow,
+  .t-flow.is-quiet,
   .t-beacon,
   .t-working-beam,
   .t-perm-edge,
@@ -10393,17 +10829,6 @@ body.is-entry-mode #timeline-dock {
 }
 
 /* Persistent Canvas FX Layer (Cerulean <-> Sunlit Gold Comets, 100% immune to WS redraws!) */
-.fx-trail {
-  fill: none;
-  stroke: url(#bat-fx-grad);
-  stroke-width: 2.8;
-  stroke-linecap: round;
-  filter: drop-shadow(0 0 8px rgba(14, 165, 233, 0.55));
-}
-.fx-trail.is-gold {
-  stroke: var(--gold);
-  filter: drop-shadow(0 0 9px rgba(245, 184, 46, 0.62));
-}
 .fx-bead-halo {
   fill: rgba(56, 189, 248, 0.32);
   filter: drop-shadow(0 0 11px rgba(14, 165, 233, 0.65));
@@ -10419,6 +10844,22 @@ body.is-entry-mode #timeline-dock {
 }
 .fx-bead.is-gold {
   fill: var(--gold);
+}
+.fx-count {
+  font: 700 12px var(--mono);
+  fill: var(--ink);
+  stroke: #ffffff;
+  stroke-width: 3;
+  paint-order: stroke;
+}
+/* Less motion asked for: the cards of a message are marked, and nothing moves. */
+.fx-seat-mark {
+  fill: none;
+  stroke: var(--blue-bright);
+  stroke-width: 3;
+}
+.fx-seat-mark.is-gold {
+  stroke: var(--gold);
 }
 .fx-seat-bloom {
   fill: none;
@@ -12122,22 +12563,61 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
   }
 }
 
-/* Below the floating header, whose height every view leaves free at its own top: taken back. */
-.wakes-note {
+/* What concerns the person whatever they look at. Below the floating header, whose height every
+   view leaves free at its own top: taken back. */
+.top-notes {
   position: relative;
   z-index: 5;
   flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 14px;
+}
+.top-notes:has(> :not([hidden])) {
   margin: 60px 14px -52px;
+}
+.top-note-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 30vh;
+  overflow-y: auto;
+}
+.top-note {
   padding: 8px 14px;
   border-radius: var(--r-md);
-  background: rgba(255, 250, 234, 0.92);
-  box-shadow: inset 0 0 0 1px rgba(229, 161, 25, 0.28);
-  color: var(--gold-ink);
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow: inset 0 0 0 1px var(--hair);
+  color: var(--ink-2);
   font-size: 12px;
   line-height: 1.55;
 }
-.wakes-note p {
+.top-note.is-warn {
+  background: rgba(255, 250, 234, 0.92);
+  box-shadow: inset 0 0 0 1px rgba(229, 161, 25, 0.28);
+  color: var(--gold-ink);
+}
+.top-note p {
   margin: 0;
+}
+.top-note summary {
+  cursor: pointer;
+}
+.top-note > .top-note {
+  margin-top: 6px;
+}
+.lost-list {
+  margin: 0 0 6px;
+  padding-left: 16px;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.top-note code {
+  user-select: all;
+}
+.top-note .btn-subtle {
+  margin-left: 8px;
 }
 .live-nudge-bar {
   position: fixed;
