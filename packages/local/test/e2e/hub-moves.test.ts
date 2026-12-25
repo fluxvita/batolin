@@ -27,8 +27,9 @@ interface Hub {
 describe("a hub handed over, every part a process of its own", { skip: NOT_AMONG_FEW }, () => {
   // Fails if the hub does not run on laptop after it was handed over and accepted: the same
   // network, a new certificate, the epoch one later; if box, or tablet, which was off all along,
-  // does not follow it by itself; if a message to tablet sent while it was off is lost or comes
-  // twice; or if one does not go from each of the three to the next afterwards.
+  // does not follow it by itself; if a message to tablet sent while it was off, or one tablet sent
+  // before it found where the hub went, is lost or comes twice; or if one does not go from each of
+  // the three to the next afterwards.
   it("box's to laptop: all follow, the one that was off too, no message lost", {
     timeout: 240_000,
   }, async (t) => {
@@ -118,19 +119,37 @@ describe("a hub handed over, every part a process of its own", { skip: NOT_AMONG
       assert.notEqual(old.moved_away, null);
       assert.ok(existsSync(join(laptop.home, "hub", "hub.json")));
     });
-    await all.step("box and tablet follow by themselves", async () => {
+    const follows = async (d: Device) => {
+      await connected(all, d);
+      await all.wait(`${d.name} at laptop's`, async () => {
+        const { cloud } = await d.json<{ cloud: { origin: string } }>(["local", "status"]);
+        return cloud.origin.endsWith(`:${ports[1]}`) ? true : null;
+      });
+    };
+    await all.step("box follows; tablet, back with no hub in reach, writes", async () => {
+      await follows(box);
+      await box.ok(["hub", "stop"]);
       await localsUp(all, [tablet]);
-      for (const d of [box, laptop, tablet]) {
-        await connected(all, d);
-        await all.wait(`${d.name} at laptop's`, async () => {
-          const { cloud } = await d.json<{ cloud: { origin: string } }>(["local", "status"]);
-          return cloud.origin.endsWith(`:${ports[1]}`) ? true : null;
-        });
-      }
+      await sent("tablet", "laptop", "before tablet found the hub");
+      const { cloud } = await tablet.json<{ cloud: { state: string; origin: string } }>([
+        "local",
+        "status",
+      ]);
+      assert.notEqual(cloud.state, "connected");
+      assert.ok(cloud.origin.endsWith(`:${ports[0]}`), cloud.origin);
+      await box.ok(["hub", "start", "--allow-idle-sleep"]);
+    });
+    await all.step("tablet follows by itself; what it wrote arrives once", async () => {
+      for (const d of [box, laptop, tablet]) await follows(d);
       await everyWay("after");
       assert.deepEqual(
         (await got("tablet")).filter((b) => b === "while tablet was off"),
         ["while tablet was off"],
+      );
+      // "after" went from laptop to tablet and from tablet to box later: all of it was sent by now.
+      assert.deepEqual(
+        (await got("laptop")).filter((b) => b.startsWith("before tablet")),
+        ["before tablet found the hub"],
       );
     });
     all.done();
