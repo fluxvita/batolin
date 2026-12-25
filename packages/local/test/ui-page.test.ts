@@ -9799,6 +9799,19 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         toolMode = "pan";
         ctrl.syncToolMode();
         assert.equal(vp.classList.contains("is-select-mode"), false);
+
+        // User-adjusted camera tracking for automatic timeline height re-fitting (#739)
+        assert.equal(ctrl.hasUserAdjusted(), false);
+        ctrl.zoomBy(1.18, false);
+        assert.equal(ctrl.hasUserAdjusted(), true);
+        ctrl.fitToView({}, false);
+        assert.equal(ctrl.hasUserAdjusted(), false, "fitToView restores auto-fitted camera state");
+        ctrl.resetView(false);
+        assert.equal(ctrl.hasUserAdjusted(), true);
+        ctrl.fitToView({}, false);
+        assert.equal(ctrl.hasUserAdjusted(), false);
+        ctrl.panToSvgPoint(120, 80, 800, 400, false);
+        assert.equal(ctrl.hasUserAdjusted(), true);
       } finally {
         dom.restore();
       }
