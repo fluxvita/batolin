@@ -141,6 +141,11 @@ describe("a person's message with quotes and files", () => {
   it("a quote cut before it was sent says so", () => {
     const got = block(msg({ parts: [quote({ cut: true })] }));
     assert.ok(got.endsWith(`Done.\n>>> 00000002\n${QUOTE_CUT}\n`));
+    const both = block(msg({ body: "x", parts: [quote({ cut: true })] }), undefined, 3);
+    assert.ok(
+      both.endsWith(`[truncated: 3 of 5 bytes; batolin msg get C0XA]\n${QUOTE_CUT}\n`),
+      both,
+    );
   });
 
   it("only a person's message has them, and only names stand among the seats", () => {
