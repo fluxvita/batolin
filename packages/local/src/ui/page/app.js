@@ -26,6 +26,14 @@ import {
 import { formatSeatHeading, isSeat, seatBackground, seatDisplayInfo, stateClass } from "./graph.js";
 import { hostIconName, iconEl } from "./icons.js";
 import { createInboxSheetController } from "./inbox-sheet.js";
+import {
+  classifyLineRole,
+  createLineDescribeController,
+  formatLineHeading,
+  LINE_PENDING_NOTE,
+  normalizeLineMeta,
+  renderLineAboutBar,
+} from "./line-describe.js";
 import { createMessageFlights, flightLine } from "./message-flight.js";
 import {
   applyStatus,
@@ -79,7 +87,7 @@ import { createPopoversController } from "./popovers.js";
 import { createSeatDrawerController } from "./seat-drawer.js";
 import { createSeatFormController } from "./seat-form.js";
 import { createSeatRebindController } from "./seat-rebind.js";
-import { textElement, visible } from "./text.js";
+import { quoted, textElement, visible } from "./text.js";
 import {
   attentionItems,
   buildThreads,
@@ -283,6 +291,10 @@ const page = {
   line: null,
   /** @type {string[]} */
   lineOrder: [],
+  /** @type {Map<string, import("./line-describe.js").LineMeta>} */
+  lineMeta: new Map(),
+  /** @type {Map<string, import("./line-describe.js").LineRole>} */
+  lineRoles: new Map(),
   /** @type {Map<string, { line: string, objects: Map<string, Record<string, unknown>>, messages: Map<string, import("./threads.js").Envelope>, threads: Map<string, import("./threads.js").Thread>, rules: Record<string, unknown> | null }>} */
   allLines: new Map(),
   /** @type {Map<string, Set<string>>} */
@@ -947,6 +959,19 @@ const seatRebindCtrl = createSeatRebindController({
   draw,
 });
 
+const lineDescribeCtrl = createLineDescribeController({
+  page,
+  ask,
+  captureFocusTarget,
+  restoreFocusTarget,
+  showReceipt,
+  onLineDescribed: async () => {
+    syncLinePickerButton();
+    await loadLines();
+    draw();
+  },
+});
+
 const inboxCtrl = createInboxSheetController({
   page,
   el,
@@ -1015,11 +1040,22 @@ const overlayCtrl = createOverlayController({
 
 // --- Lines, Streams & Backfill -----------------------------------------------------------------
 
+/** @param {string | null} [lineName] */
+function currentLineMeta(lineName = page.line) {
+  return lineName ? (page.lineMeta.get(lineName) ?? null) : null;
+}
+
 function syncLinePickerButton() {
+  const meta = currentLineMeta();
+  const compact = formatLineHeading(page.line, meta, { maxTitleChars: 18 });
+  const full = formatLineHeading(page.line, meta);
   const lbl = el("line-picker-label");
-  lbl.textContent = page.line ?? "—";
+  lbl.textContent = compact;
+  el("line-picker-btn").title = visible(
+    meta?.about ? `${full} — ${quoted(meta.about)}` : `Switch active line (${full})`,
+  );
   const palLbl = el("pal-line-label");
-  palLbl.textContent = page.line ?? "—";
+  palLbl.textContent = compact;
 }
 
 function hydrateStaticIcons() {
@@ -1066,8 +1102,11 @@ async function fetchLineSnapshot(line) {
   if (rulesRes.ok && rulesRes.result !== null && typeof rulesRes.result === "object") {
     const rObj = /** @type {{ rules?: Record<string, unknown> | null }} */ (rulesRes.result);
     snap.rules = rObj.rules ?? null;
+    page.lineRoles.set(line, classifyLineRole(rulesRes.result));
     const cannot = parseCannotAnswer(rulesRes.result);
     if (cannot !== null) page.cannotAnswerByLine.set(line, cannot);
+  } else {
+    page.lineRoles.set(line, "unknown");
   }
   if (logRes.ok) {
     const events = logQueryEvents(logRes.result);
@@ -1090,6 +1129,14 @@ async function loadLines() {
     if (page.line === null && !page.over) selectLine(page.current ?? "default");
     return;
   }
+  const rawList = Array.isArray(r.result) ? r.result : [];
+  const nextMeta = new Map();
+  for (const item of rawList) {
+    if (item !== null && typeof item === "object" && typeof item.line === "string") {
+      nextMeta.set(item.line, normalizeLineMeta(item));
+    }
+  }
+  page.lineMeta = nextMeta;
   const rows = lineRows(/** @type {never} */ (r.result), page.current);
   page.lineOrder = rows.map((row) => row.line);
 
@@ -1606,8 +1653,22 @@ function renderEntryDesk() {
   const pres = el("entry-presence");
   const allObjs = [...page.status.objects.values()].filter(isSeat);
   const working = allObjs.filter((o) => stateClass(o["state"]) === "working").length;
+  const lMeta = currentLineMeta();
+  const activeRole = page.line !== null ? (page.lineRoles.get(page.line) ?? "unknown") : "unknown";
   pres.replaceChildren(
-    t("h2", `line: ${page.line ?? "—"}`),
+    t("h2", `line: ${formatLineHeading(page.line ?? "—", lMeta)}`),
+    ...(lMeta?.about
+      ? [
+          t(
+            "p",
+            activeRole === "collaborator"
+              ? `${quoted(lMeta.about)} (from the line's owner)`
+              : quoted(lMeta.about),
+            { className: "hint" },
+          ),
+        ]
+      : []),
+    ...(lMeta?.pending ? [t("p", LINE_PENDING_NOTE, { className: "hint" })] : []),
     t("p", `${allObjs.length} seats · ${working} working`, { className: "hint" }),
   );
   el("entry-note").replaceChildren(t("span", WRITE_FROM_DETAILS_MESSAGE, { className: "hint" }));
@@ -1699,18 +1760,20 @@ function renderPaletteResults() {
   const host = el("pal-results");
   const q = page.paletteQuery.trim().toLowerCase();
   el("now-note").textContent = WRITE_FROM_DETAILS_MESSAGE;
-  /** @type {{ line: string, seat: string, state: string, heading: string }[]} */
+  /** @type {{ line: string, lineLabel: string, seat: string, state: string, heading: string }[]} */
   const matches = [];
   for (const snap of collectAllLineSnapshots()) {
+    const lMeta = page.lineMeta.get(snap.line) ?? null;
+    const lineLabel = formatLineHeading(snap.line, lMeta, { maxTitleChars: 22 });
     for (const o of snap.objects.values()) {
       if (!isSeat(o)) continue;
       const seat = String(o["seat"]);
       const info = seatDisplayInfo(o, seat, page.localDevice);
       const heading = formatSeatHeading(o, seat, page.localDevice);
       const hay =
-        `${snap.line} ${seat} ${info.title ?? ""} ${info.sessionName ?? ""} ${info.about ?? ""}`.toLowerCase();
+        `${snap.line} ${lMeta?.title ?? ""} ${lMeta?.about ?? ""} ${seat} ${info.title ?? ""} ${info.sessionName ?? ""} ${info.about ?? ""}`.toLowerCase();
       if (q && !hay.includes(q)) continue;
-      matches.push({ line: snap.line, seat, state: stateClass(o["state"]), heading });
+      matches.push({ line: snap.line, lineLabel, seat, state: stateClass(o["state"]), heading });
     }
   }
   if (matches.length === 0) {
@@ -1724,7 +1787,7 @@ function renderPaletteResults() {
       const openBtn = document.createElement("button");
       openBtn.type = "button";
       openBtn.className = "btn-subtle sm";
-      openBtn.textContent = visible(`${m.line} / ${m.heading} · ${m.state}`);
+      openBtn.textContent = visible(`${m.lineLabel} / ${m.heading} · ${m.state}`);
       openBtn.addEventListener("click", () => {
         closePalette();
         if (m.line !== page.line) selectLine(m.line);
@@ -1783,6 +1846,13 @@ function renderBackgroundPill() {
 
 function renderAll() {
   const now = Date.now();
+  renderLineAboutBar(
+    document.getElementById("line-about-bar"),
+    page.line,
+    currentLineMeta(),
+    (ln) => void lineDescribeCtrl.openLineDescribeSheet(ln),
+    { role: page.line !== null ? (page.lineRoles.get(page.line) ?? "unknown") : "unknown" },
+  );
   drawEndingLines();
   refusedNote.draw();
   forYouCtrl.lookAtSeats();
@@ -2013,8 +2083,14 @@ function renderAll() {
             .map((o) => (typeof o["user"] === "string" && o["user"] !== "" ? o["user"] : page.me))
             .filter((u) => u !== ""),
         );
+        const lMeta = page.lineMeta.get(s.line) ?? null;
+        const lRole = page.lineRoles.get(s.line) ?? "unknown";
         return {
           line: s.line,
+          ...(lMeta?.title ? { displayName: lMeta.title } : {}),
+          about: lMeta?.about ?? null,
+          pending: lMeta?.pending ?? false,
+          canEdit: lRole !== "collaborator",
           mode: /** @type {"star" | "mesh"} */ (hubName !== null ? "star" : "mesh"),
           team: users.size > 1,
           hubName,
@@ -2055,6 +2131,9 @@ function renderAll() {
           selectLine(ln);
           setConstellationMode(false);
           openPalette();
+        },
+        onEditProject: (ln) => {
+          void lineDescribeCtrl.openLineDescribeSheet(ln);
         },
       });
     } else if (!page.entryMode && !cameraInteracting) {
@@ -2426,17 +2505,42 @@ function wire() {
   });
 
   // Line selector menu (refresh line.list on open so newly created lines appear without reload)
-  const buildLineMenuItems = () =>
-    page.lineOrder.map((ln) => ({
-      value: ln,
-      label: ln,
-      meta: ln === page.current ? "current" : "",
-      selected: ln === page.line,
-      onSelect: () => {
-        selectLine(ln);
-        if (page.paletteOpen) renderPaletteResults();
-      },
-    }));
+  const buildLineMenuItems = () => {
+    const activeRole =
+      page.line !== null ? (page.lineRoles.get(page.line) ?? "unknown") : "unknown";
+    return [
+      ...page.lineOrder.map((ln) => {
+        const meta = page.lineMeta.get(ln) ?? null;
+        const tags = [];
+        if (ln === page.current) tags.push("current");
+        if (meta?.pending) tags.push("not on the hub yet");
+        return {
+          value: ln,
+          label: formatLineHeading(ln, meta, { maxTitleChars: 24 }),
+          meta: tags.join(" · "),
+          selected: ln === page.line,
+          onSelect: () => {
+            selectLine(ln);
+            if (page.paletteOpen) renderPaletteResults();
+          },
+        };
+      }),
+      ...(page.line !== null && activeRole !== "collaborator"
+        ? [
+            {
+              value: "__describe__",
+              label: `Name & description (${page.line})…`,
+              meta: "",
+              selected: false,
+              onSelect: () => {
+                if (page.paletteOpen) closePalette();
+                void lineDescribeCtrl.openLineDescribeSheet(page.line ?? "default");
+              },
+            },
+          ]
+        : []),
+    ];
+  };
   const openLineMenu = (/** @type {HTMLElement} */ trigger) => {
     popoversCtrl.openPorcelainMenu(trigger, buildLineMenuItems());
     if (trigger.getAttribute("aria-expanded") !== "true") return;
@@ -2712,6 +2816,9 @@ function wire() {
   document.getElementById("seat-rebind-backdrop")?.addEventListener("click", () => {
     if (!seatRebindCtrl.isRebindSeatWriting()) seatRebindCtrl.closeRebindSeatSheet();
   });
+  document.getElementById("line-describe-backdrop")?.addEventListener("click", () => {
+    if (!lineDescribeCtrl.isLineDescribeWriting()) lineDescribeCtrl.closeLineDescribeSheet();
+  });
   el("new-seat-btn").addEventListener("click", () => void seatFormCtrl.openNewSeatSheet());
 
   // Collab view search & disabled composer
@@ -2799,6 +2906,9 @@ function wire() {
       if (seatRebindCtrl.isRebindSeatOpen()) {
         e.preventDefault();
         if (!seatRebindCtrl.isRebindSeatWriting()) seatRebindCtrl.closeRebindSeatSheet();
+      } else if (lineDescribeCtrl.isLineDescribeOpen()) {
+        e.preventDefault();
+        if (!lineDescribeCtrl.isLineDescribeWriting()) lineDescribeCtrl.closeLineDescribeSheet();
       } else if (seatFormCtrl.isSeatFormOpen()) {
         e.preventDefault();
         if (!seatFormCtrl.isSeatFormWriting()) seatFormCtrl.closeSeatFormSheet();
