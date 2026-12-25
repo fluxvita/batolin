@@ -2368,10 +2368,11 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       );
       const seatOf = 'document.querySelector(".fy-composer")?.dataset.fyComposeSeat';
       await cdp.click("#for-you-pill");
-      await cdp.waitFor('document.querySelector(".fy-card.is-waiting") !== null');
-      await cdp.eval(
-        '[...document.querySelectorAll(".fy-card.is-waiting button")].find((b) => b.textContent === "Reply").click()',
-      );
+      // The demo's message of @ios: another test may have answered it by now, and that is no matter.
+      const card = '.fy-card[data-for-you-id="01JF0000000000000000000001"]';
+      const reply = `[...document.querySelectorAll('${card} button')].find((b) => b.textContent === "Reply")`;
+      await cdp.waitFor(reply);
+      await cdp.eval(`${reply}.click()`);
       await cdp.waitFor(seatOf);
       // The demo's @ios, on alice-desktop: it stays there, so that only the moment without tells.
       const [line, seat] = (await cdp.eval<string>(seatOf)).split(":");
