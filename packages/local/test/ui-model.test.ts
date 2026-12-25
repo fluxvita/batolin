@@ -66,8 +66,13 @@ describe("the lines", () => {
     );
     assert.equal(
       namedRows[0]?.text,
-      '"Release Team" (ops) (current): 2 seats, 0 sources (not on hub yet)',
+      '"Release Team" (ops) (current): 2 seats, 0 sources (not on the hub yet)',
     );
+    const spoofRows = lineRows(
+      [{ line: "ops", title: 'x" (other)', pending: false, seats: 1, sources: 0 }],
+      "default",
+    );
+    assert.equal(spoofRows[0]?.text, '"x\\" (other)" (ops): 1 seat, 0 sources');
   });
 });
 

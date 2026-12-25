@@ -4,7 +4,7 @@
 import { clip } from "./graph.js";
 import { iconEl } from "./icons.js";
 import { hideOverlaySurface, showOverlaySurface } from "./motion.js";
-import { textElement, visible } from "./text.js";
+import { quoted, textElement, visible } from "./text.js";
 
 /** @param {string} tag @param {unknown} text @param {{ className?: string, multiline?: boolean }} [o] */
 function t(tag, text, o) {
@@ -26,8 +26,10 @@ export const LINE_VISIBILITY_NOTICE =
   "Everyone who takes part in this line sees its name and description.";
 
 /** Shown when `pending === true`: local words have not reached the hub yet (decision 0058 §4). */
-export const LINE_PENDING_NOTE =
-  "Not on the hub yet — other computers do not see this name or description until connected.";
+export const LINE_PENDING_NOTE = "Not on the hub yet: other computers do not see them.";
+
+/** Shown when ownership cannot be confirmed on the page, or when a collaborator views the sheet (0058 §3). */
+export const LINE_OWNER_ONLY_NOTICE = "Only the line's owner can change these.";
 
 const LINE_DESC_BLANK_RE = /^[\p{White_Space}\p{Default_Ignorable_Code_Point}\u2800]*$/u;
 const LINE_DESC_UNSEEN_RE = /^[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]$/u;
@@ -35,14 +37,15 @@ const UTF8_ENCODER = new TextEncoder();
 
 /**
  * Validates `title` or `about` identically to `src/protocol/description.ts` (`describeProblem`),
- * written without regex set-notation flags for broad browser compatibility.
+ * written without regex set-notation flags for broad browser compatibility, and using plain page
+ * wording for blank whitespace-only values.
  * @param {"title" | "about"} what
  * @param {string} value
  * @returns {string | null}
  */
 export function validateLineDescriptionField(what, value) {
   const max = what === "title" ? LINE_TITLE_MAX : LINE_ABOUT_MAX;
-  if (LINE_DESC_BLANK_RE.test(value)) return `${what} is empty: null takes it away`;
+  if (LINE_DESC_BLANK_RE.test(value)) return "Write something, or leave it empty to clear it.";
   if ([...value].length > max.chars || UTF8_ENCODER.encode(value).length > max.bytes) {
     return `${what} is at most ${max.chars} characters and ${max.bytes} bytes`;
   }
@@ -54,6 +57,31 @@ export function validateLineDescriptionField(what, value) {
     }
   }
   return null;
+}
+
+/**
+ * @typedef {"owner" | "collaborator" | "unknown"} LineRole
+ */
+
+/**
+ * Classifies whether this computer is the line's `"owner"`, a `"collaborator"` (`rules.show`
+ * `source === "view"` / `view === "collaborator"`), or `"unknown"` (`stale`, `invalid`, or unread).
+ * @param {unknown} rulesShown
+ * @returns {LineRole}
+ */
+export function classifyLineRole(rulesShown) {
+  if (rulesShown === null || typeof rulesShown !== "object") return "unknown";
+  const rec = /** @type {Record<string, unknown>} */ (rulesShown);
+  if (rec["source"] === "view" || rec["view"] === "collaborator") return "collaborator";
+  if (
+    rec["source"] === "file" ||
+    rec["source"] === "default" ||
+    rec["source"] === "cloud" ||
+    rec["view"] === "owner"
+  ) {
+    return "owner";
+  }
+  return "unknown";
 }
 
 /**
@@ -92,7 +120,8 @@ export function normalizeLineMeta(raw, fallbackLine = "") {
 }
 
 /**
- * Formats a line's display heading so fixed `<line>` ALWAYS appears beside `title` (0058 §5).
+ * Formats a line's display heading so fixed `<line>` ALWAYS appears beside `title`, quoted with
+ * `quoted()` from `text.js` so no name can pass for another line's (0058 §5).
  * When `maxTitleChars` is given (e.g. for compact header buttons), truncates `title` while
  * keeping `(<line>)` intact.
  * @param {string | null | undefined} line
@@ -109,18 +138,21 @@ export function formatLineHeading(line, meta, opts = {}) {
     typeof opts.maxTitleChars === "number" && opts.maxTitleChars > 0
       ? clip(meta.title, opts.maxTitleChars)
       : meta.title;
-  return `"${shownTitle}" (${cleanLine})`;
+  return `${quoted(shownTitle)} (${cleanLine})`;
 }
 
 /**
  * Renders the top-of-page `#line-about-bar` showing the active line's description and/or
- * `pending` indicator (`0058` §4 & §5).
+ * `pending` indicator (`0058` §3, §4 & §5).
+ * For collaborators (`role === "collaborator"`), attributes the words (`from the line's owner`)
+ * and omits `"Edit"`.
  * @param {HTMLElement | null} barEl
  * @param {string | null} line
  * @param {LineMeta | null | undefined} meta
  * @param {(line: string) => void} onEdit
+ * @param {{ role?: LineRole }} [opts]
  */
-export function renderLineAboutBar(barEl, line, meta, onEdit) {
+export function renderLineAboutBar(barEl, line, meta, onEdit, opts = {}) {
   if (barEl === null) return;
   if (!line || !meta || (meta.about === null && !meta.pending)) {
     barEl.hidden = true;
@@ -128,7 +160,8 @@ export function renderLineAboutBar(barEl, line, meta, onEdit) {
     barEl.replaceChildren();
     return;
   }
-  const sig = `${line}|${meta.title ?? ""}|${meta.about ?? ""}|${meta.pending ? 1 : 0}`;
+  const role = opts.role ?? "unknown";
+  const sig = `${line}|${meta.title ?? ""}|${meta.about ?? ""}|${meta.pending ? 1 : 0}|${role}`;
   if (barEl.getAttribute("data-sig") === sig) return;
   barEl.setAttribute("data-sig", sig);
   barEl.hidden = false;
@@ -138,23 +171,29 @@ export function renderLineAboutBar(barEl, line, meta, onEdit) {
   const textCol = h("div", "line-about-texts");
   if (meta.about !== null) {
     const p = h("p", "line-about-text");
+    const attribution = role === "collaborator" ? " (from the line's owner)" : "";
     p.append(
-      t("span", `${formatLineHeading(line, meta)}: `, { className: "line-about-prefix mono" }),
-      t("span", `"${meta.about}"`),
+      t("span", `${formatLineHeading(line, meta)}${attribution}: `, {
+        className: "line-about-prefix mono",
+      }),
+      t("span", quoted(meta.about)),
     );
     textCol.append(p);
   }
   if (meta.pending) {
     textCol.append(t("p", LINE_PENDING_NOTE, { className: "line-about-pending" }));
   }
-  const editBtn = document.createElement("button");
-  editBtn.type = "button";
-  editBtn.id = "line-about-edit-btn";
-  editBtn.className = "btn-subtle sm";
-  editBtn.textContent = "Edit";
-  const targetLine = line;
-  editBtn.addEventListener("click", () => onEdit(targetLine));
-  mainRow.append(textCol, editBtn);
+  mainRow.append(textCol);
+  if (role !== "collaborator") {
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.id = "line-about-edit-btn";
+    editBtn.className = "btn-subtle sm";
+    editBtn.textContent = "Edit";
+    const targetLine = line;
+    editBtn.addEventListener("click", () => onEdit(targetLine));
+    mainRow.append(editBtn);
+  }
   barEl.replaceChildren(mainRow);
 }
 
@@ -225,19 +264,94 @@ export function createLineDescribeController(deps) {
   }
 
   /**
+   * Renders an error state when reading `line.describe` failed, with `"Try again"` and NO `"Save"`
+   * so an unreadable line's remote fields can never be accidentally overwritten.
+   * @param {string} targetLine
+   * @param {string} errorMessage
+   */
+  function renderReadError(targetLine, errorMessage) {
+    const sheet = sheetEl();
+    if (sheet === null) return;
+    const body = h("div", "sf-confirm");
+    const errEl = t("p", errorMessage, { className: "sf-field-err" });
+    errEl.id = "ld-read-error";
+    errEl.setAttribute("role", "alert");
+    body.append(errEl);
+
+    const foot = h("div", "prop-foot");
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "btn-subtle sm";
+    closeBtn.textContent = "Close";
+    closeBtn.addEventListener("click", () => closeLineDescribeSheet());
+
+    const retryBtn = document.createElement("button");
+    retryBtn.type = "button";
+    retryBtn.id = "ld-retry-btn";
+    retryBtn.className = "btn-gold sm";
+    retryBtn.textContent = "Try again";
+    retryBtn.addEventListener("click", () => {
+      void loadAndRender(targetLine);
+    });
+    foot.append(closeBtn, retryBtn);
+
+    sheet.replaceChildren(
+      buildHeader("LINE NAME & DESCRIPTION", `Name & description for ${targetLine}`),
+      body,
+      foot,
+    );
+  }
+
+  /**
+   * Renders a read-only sheet when `rules.show` reveals that this computer is a collaborator.
+   * @param {string} targetLine
+   * @param {LineMeta} meta
+   */
+  function renderCollaboratorReadOnly(targetLine, meta) {
+    const sheet = sheetEl();
+    if (sheet === null) return;
+    const body = h("div", "sf-confirm");
+    body.append(t("p", LINE_OWNER_ONLY_NOTICE, { className: "sf-warn" }));
+    if (meta.title !== null) {
+      body.append(
+        t("p", "Name (from the line's owner):", { className: "confirm-label" }),
+        t("p", quoted(meta.title), { className: "confirm-quoted-name mono" }),
+      );
+    }
+    if (meta.about !== null) {
+      body.append(
+        t("p", "Description (from the line's owner):", { className: "confirm-label" }),
+        t("p", quoted(meta.about), { className: "confirm-quoted-name mono" }),
+      );
+    }
+    const foot = h("div", "prop-foot");
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "btn-subtle sm";
+    closeBtn.textContent = "Close";
+    closeBtn.addEventListener("click", () => closeLineDescribeSheet());
+    foot.append(closeBtn);
+    sheet.replaceChildren(
+      buildHeader("LINE NAME & DESCRIPTION", `Name & description for ${targetLine}`),
+      body,
+      foot,
+    );
+  }
+
+  /**
    * @param {{
    *   line: string,
-   *   initialTitle: string,
-   *   initialAbout: string,
+   *   initialTitle: string | null,
+   *   initialAbout: string | null,
    *   pending: boolean,
-   *   readError: string | null,
+   *   role: "owner" | "unknown",
    * }} state
    */
   function renderEditor(state) {
     const sheet = sheetEl();
     if (sheet === null) return;
-    let draftTitle = state.initialTitle;
-    let draftAbout = state.initialAbout;
+    let draftTitle = state.initialTitle ?? "";
+    let draftAbout = state.initialAbout ?? "";
 
     const form = /** @type {HTMLFormElement} */ (h("form", "sf-form"));
     form.id = "ld-form";
@@ -253,16 +367,16 @@ export function createLineDescribeController(deps) {
     );
     form.append(visNote);
 
+    if (state.role !== "owner") {
+      const ownerEl = t("p", LINE_OWNER_ONLY_NOTICE, { className: "sf-warn" });
+      ownerEl.id = "ld-owner-only-note";
+      form.append(ownerEl);
+    }
+
     if (state.pending) {
       const pendEl = t("p", LINE_PENDING_NOTE, { className: "sf-warn" });
       pendEl.id = "ld-pending-note";
       form.append(pendEl);
-    }
-
-    if (state.readError !== null) {
-      const readErrEl = t("p", state.readError, { className: "sf-field-err" });
-      readErrEl.setAttribute("role", "alert");
-      form.append(readErrEl);
     }
 
     const addrRow = h("div", "sf-field");
@@ -340,7 +454,9 @@ export function createLineDescribeController(deps) {
       if (writing) return;
       const nextTitle = draftTitle === "" ? null : draftTitle;
       const nextAbout = draftAbout === "" ? null : draftAbout;
-      if (nextTitle !== null) {
+      const titleChanged = nextTitle !== state.initialTitle;
+      const aboutChanged = nextAbout !== state.initialAbout;
+      if (titleChanged && nextTitle !== null) {
         const prob = validateLineDescriptionField("title", nextTitle);
         if (prob !== null) {
           errEl.hidden = false;
@@ -348,7 +464,7 @@ export function createLineDescribeController(deps) {
           return;
         }
       }
-      if (nextAbout !== null) {
+      if (aboutChanged && nextAbout !== null) {
         const prob = validateLineDescriptionField("about", nextAbout);
         if (prob !== null) {
           errEl.hidden = false;
@@ -356,6 +472,15 @@ export function createLineDescribeController(deps) {
           return;
         }
       }
+      if (!titleChanged && !aboutChanged) {
+        closeLineDescribeSheet(true);
+        return;
+      }
+      /** @type {Record<string, unknown>} */
+      const reqParams = { line: state.line };
+      if (titleChanged) reqParams["title"] = nextTitle;
+      if (aboutChanged) reqParams["about"] = nextAbout;
+
       const mySeq = openSeq;
       writing = true;
       errEl.hidden = true;
@@ -365,11 +490,7 @@ export function createLineDescribeController(deps) {
       saveBtn.disabled = true;
       saveBtn.textContent = "Saving…";
 
-      const r = await deps.ask(
-        "line.describe",
-        { line: state.line, title: nextTitle, about: nextAbout },
-        state.line,
-      );
+      const r = await deps.ask("line.describe", reqParams, state.line);
       if (!open || mySeq !== openSeq) return;
       writing = false;
       if (!r?.ok) {
@@ -408,31 +529,38 @@ export function createLineDescribeController(deps) {
     );
   }
 
-  /**
-   * Opens the `"Name & description"` dialog for `lineName`.
-   * @param {string} [lineName]
-   */
-  async function openLineDescribeSheet(lineName) {
-    const targetLine = lineName || page.line || "default";
+  /** @param {string} targetLine */
+  async function loadAndRender(targetLine) {
     const sheet = sheetEl();
-    const backdrop = backdropEl();
-    if (sheet === null || backdrop === null) return;
+    if (sheet === null) return;
     const mySeq = ++openSeq;
-    lastFocus = deps.captureFocusTarget();
-    open = true;
     writing = false;
     sheet.replaceChildren(
       buildHeader("LINE NAME & DESCRIPTION", `Name & description for ${targetLine}`),
       t("p", "Loading line description…", { className: "sf-note" }),
     );
-    showOverlaySurface(sheet, backdrop);
 
-    const cached =
-      page.lineMeta instanceof Map
-        ? /** @type {LineMeta | undefined} */ (page.lineMeta.get(targetLine))
+    const cachedRole =
+      page.lineRoles instanceof Map
+        ? /** @type {LineRole | undefined} */ (page.lineRoles.get(targetLine))
         : undefined;
-    const r = await deps.ask("line.describe", { line: targetLine }, targetLine);
+    const needRoleFetch = cachedRole !== "owner" && cachedRole !== "collaborator";
+    const [r, rulesRes] = await Promise.all([
+      deps.ask("line.describe", { line: targetLine }, targetLine),
+      needRoleFetch
+        ? deps.ask("rules.show", { line: targetLine }, targetLine).catch(() => null)
+        : Promise.resolve(null),
+    ]);
     if (!open || mySeq !== openSeq) return;
+
+    /** @type {LineRole} */
+    let role = cachedRole ?? "unknown";
+    if (rulesRes?.ok) {
+      role = classifyLineRole(rulesRes.result);
+      if (page.lineRoles instanceof Map) {
+        page.lineRoles.set(targetLine, role);
+      }
+    }
 
     if (!r?.ok) {
       const code = r?.error?.code;
@@ -442,13 +570,7 @@ export function createLineDescribeController(deps) {
           : code === "unknown_op" || code === "not_listed"
             ? "This running batolin process does not support line.describe yet. Run batolin start in a terminal to restart batolin."
             : String(code || "Could not read line description.");
-      renderEditor({
-        line: targetLine,
-        initialTitle: cached?.title ?? "",
-        initialAbout: cached?.about ?? "",
-        pending: cached?.pending ?? false,
-        readError: errMsg,
-      });
+      renderReadError(targetLine, errMsg);
       return;
     }
 
@@ -459,13 +581,32 @@ export function createLineDescribeController(deps) {
     if (page.lineMeta instanceof Map) {
       page.lineMeta.set(targetLine, meta);
     }
+    if (role === "collaborator") {
+      renderCollaboratorReadOnly(targetLine, meta);
+      return;
+    }
     renderEditor({
       line: targetLine,
-      initialTitle: typeof res.title === "string" ? res.title : "",
-      initialAbout: typeof res.about === "string" ? res.about : "",
+      initialTitle: typeof res.title === "string" ? res.title : null,
+      initialAbout: typeof res.about === "string" ? res.about : null,
       pending: Boolean(res.pending),
-      readError: null,
+      role,
     });
+  }
+
+  /**
+   * Opens the `"Name & description"` dialog for `lineName`.
+   * @param {string} [lineName]
+   */
+  async function openLineDescribeSheet(lineName) {
+    const targetLine = lineName || page.line || "default";
+    const sheet = sheetEl();
+    const backdrop = backdropEl();
+    if (sheet === null || backdrop === null) return;
+    lastFocus = deps.captureFocusTarget();
+    open = true;
+    showOverlaySurface(sheet, backdrop);
+    await loadAndRender(targetLine);
   }
 
   return {

@@ -5,7 +5,7 @@
 import { svgEl } from "./canvas-shared.js";
 import { arcPathD, fitPebbleLabel, stateClass } from "./graph.js";
 import { appendSvgIcon } from "./icons.js";
-import { visible } from "./text.js";
+import { quoted, visible } from "./text.js";
 
 const BUSY_ORANGE = "#E06D34";
 const BLOCKED_AMBER = "#B45309";
@@ -538,7 +538,7 @@ export function renderStarIslandInterior(opts) {
   const hasDistinctTitle = Boolean(
     isl.displayName && isl.displayName !== "" && isl.displayName !== isl.line,
   );
-  const displayLabel = hasDistinctTitle ? `"${isl.displayName}"` : isl.line;
+  const displayLabel = hasDistinctTitle ? quoted(isl.displayName) : isl.line;
   const nameTxt = svgEl(doc, "text", {
     x: 0,
     y: nameY,

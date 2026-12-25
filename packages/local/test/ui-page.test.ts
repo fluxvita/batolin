@@ -91,8 +91,10 @@ import {
   submitProposalDecision,
 } from "../src/ui/page/inbox-sheet.js";
 import {
+  classifyLineRole,
   createLineDescribeController,
   formatLineHeading,
+  LINE_OWNER_ONLY_NOTICE,
   LINE_PENDING_NOTE,
   LINE_VISIBILITY_NOTICE,
   normalizeLineMeta,
@@ -12213,12 +12215,24 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         ["about", "x".repeat(501)],
       ];
       for (const [what, val] of samples) {
-        assert.equal(
-          validateLineDescriptionField(what, val),
-          describeProblem(what, val),
-          `mismatch on ${what}: ${JSON.stringify(val)}`,
-        );
+        const protoProb = describeProblem(what, val);
+        const pageProb = validateLineDescriptionField(what, val);
+        if (protoProb?.endsWith("is empty: null takes it away")) {
+          assert.equal(pageProb, "Write something, or leave it empty to clear it.");
+        } else {
+          assert.equal(pageProb, protoProb, `mismatch on ${what}: ${JSON.stringify(val)}`);
+        }
       }
+
+      assert.equal(LINE_PENDING_NOTE, "Not on the hub yet: other computers do not see them.");
+      assert.equal(classifyLineRole({ source: "view" }), "collaborator");
+      assert.equal(classifyLineRole({ view: "collaborator" }), "collaborator");
+      assert.equal(classifyLineRole({ source: "cloud" }), "owner");
+      assert.equal(classifyLineRole({ source: "file" }), "owner");
+      assert.equal(classifyLineRole({ source: "default" }), "owner");
+      assert.equal(classifyLineRole({ source: "invalid" }), "unknown");
+      assert.equal(classifyLineRole({ source: "stale" }), "unknown");
+      assert.equal(classifyLineRole(null), "unknown");
 
       const meta = normalizeLineMeta({
         line: "team",
@@ -12231,10 +12245,15 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         formatLineHeading("team", { ...meta, title: "A".repeat(40) }, { maxTitleChars: 12 }),
         `"${"A".repeat(12)}…" (team)`,
       );
+      // Anti-spoofing: quoted() escapes embedded quotes so a line title cannot pass for another line
+      assert.equal(
+        formatLineHeading("team", normalizeLineMeta({ line: "team", title: 'x" (prod)' })),
+        '"x\\" (prod)" (team)',
+      );
       assert.equal(formatLineHeading("team", normalizeLineMeta({ line: "team" })), "team");
     });
 
-    it("shows collaborator visibility notice, pending indicator, and verbatim refusal errors (not_allowed / offline / hub_moving) in line.describe editor", async () => {
+    it("handles partial line.describe writes, read-error Try again without Save, collaborator read-only bar/attribution, and refusal errors", async () => {
       const dom = installFakeDom([
         "line-about-bar",
         "line-describe-backdrop",
@@ -12243,20 +12262,24 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       try {
         const asks: Array<{ op: string; line?: string | null; params?: Record<string, unknown> }> =
           [];
+        let readFailure: { code: string; message: string } | null = null;
         let writeFailure: { code: string; message: string } | null = {
           code: "not_allowed",
           message: "only the line owner's devices can change its name and description",
         };
+        let rulesSource: string | null = "invalid";
         let stored = {
           title: "Release Ops" as string | null,
-          about: "Release train coordination." as string | null,
+          about: 'Release "train" coordination.' as string | null,
           pending: true,
         };
         const page: Record<string, unknown> = {
           line: "team-line",
           lineMeta: new Map(),
+          lineRoles: new Map(),
         };
 
+        // 1. Collaborator bar omits Edit and attributes words ("from the line's owner") with quoted()
         let editClickedFor: string | null = null;
         renderLineAboutBar(
           dom.el("line-about-bar") as never,
@@ -12265,6 +12288,29 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           (ln) => {
             editClickedFor = ln;
           },
+          { role: "collaborator" },
+        );
+        const collabBarText = dom
+          .findAll(dom.el("line-about-bar"), () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.ok(collabBarText.includes("from the line's owner"));
+        assert.ok(collabBarText.includes('"Release \\"train\\" coordination."'));
+        assert.equal(
+          dom.findAll(dom.el("line-about-bar"), (n) => n.id === "line-about-edit-btn").length,
+          0,
+          "collaborator must not see Edit button in #line-about-bar",
+        );
+
+        // 2. Owner bar renders Edit button and pending note
+        renderLineAboutBar(
+          dom.el("line-about-bar") as never,
+          "team-line",
+          normalizeLineMeta({ line: "team-line", ...stored }),
+          (ln) => {
+            editClickedFor = ln;
+          },
+          { role: "owner" },
         );
         assert.equal(dom.el("line-about-bar").hidden, false);
         const barText = dom
@@ -12272,7 +12318,6 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           .map((n) => n.textContent)
           .join(" ");
         assert.ok(barText.includes('"Release Ops" (team-line)'));
-        assert.ok(barText.includes("Release train coordination."));
         assert.ok(barText.includes(LINE_PENDING_NOTE));
         const barEditBtn = dom.findAll(
           dom.el("line-about-bar"),
@@ -12290,16 +12335,25 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
               ...(line !== undefined ? { line } : {}),
               ...(params ? { params } : {}),
             });
+            if (op === "rules.show") {
+              return rulesSource === null
+                ? { ok: false as const, error: { code: "offline", message: "offline" } }
+                : { ok: true as const, result: { line: line ?? "team-line", source: rulesSource } };
+            }
             if (op === "line.describe") {
               if (params && ("title" in params || "about" in params)) {
                 if (writeFailure !== null) {
                   return { ok: false as const, error: writeFailure };
                 }
-                stored = {
-                  title: (params["title"] as string | null) ?? null,
-                  about: (params["about"] as string | null) ?? null,
-                  pending: false,
-                };
+                if ("title" in params) {
+                  stored.title = (params["title"] as string | null) ?? null;
+                }
+                if ("about" in params) {
+                  stored.about = (params["about"] as string | null) ?? null;
+                }
+                stored.pending = false;
+              } else if (readFailure !== null) {
+                return { ok: false as const, error: readFailure };
               }
               return {
                 ok: true as const,
@@ -12315,13 +12369,39 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           },
         });
 
+        // 3. Failed line.describe read shows error + "Try again", with NO "Save" button and NO inputs
+        readFailure = { code: "offline", message: "not connected to the hub" };
         await ctrl.openLineDescribeSheet("team-line");
+        await flush();
+        assert.equal(
+          dom.findAll(dom.el("line-describe-sheet"), (n) => n.id === "ld-save-btn").length,
+          0,
+          "must not show Save when reading line.describe failed",
+        );
+        assert.equal(
+          dom.findAll(dom.el("line-describe-sheet"), (n) => n.id === "ld-title-input").length,
+          0,
+          "must not open empty saveable inputs when reading failed",
+        );
+        const retryBtn = dom.findAll(
+          dom.el("line-describe-sheet"),
+          (n) => n.id === "ld-retry-btn",
+        )[0];
+        assert.equal(retryBtn?.textContent, "Try again");
+
+        // Recovering via "Try again" when ownership is unknown ("invalid") shows LINE_OWNER_ONLY_NOTICE in form
+        readFailure = null;
+        await retryBtn?.dispatch("click");
         await flush();
         const sheetText = dom
           .findAll(dom.el("line-describe-sheet"), () => true)
           .map((n) => n.textContent)
           .join(" ");
         assert.ok(sheetText.includes(LINE_VISIBILITY_NOTICE));
+        assert.ok(
+          sheetText.includes(LINE_OWNER_ONLY_NOTICE),
+          "when the page cannot tell ownership, the form must state 'Only the line's owner can change these.'",
+        );
         assert.ok(sheetText.includes(LINE_PENDING_NOTE));
 
         const titleInp = dom.findAll(
@@ -12335,40 +12415,62 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         const form = dom.findAll(dom.el("line-describe-sheet"), (n) => n.id === "ld-form")[0];
         assert.ok(titleInp && aboutInp && form);
 
-        // 1. Collaborator / non-owner refusal surfaces verbatim error without closing sheet
+        // 4. Blank whitespace-only input uses plain page wording
+        titleInp.value = "   ";
+        await titleInp.dispatch("input");
+        await form.dispatch("submit");
+        await flush();
+        const errEl = dom.findAll(dom.el("line-describe-sheet"), (n) => n.id === "ld-error")[0];
+        assert.equal(errEl?.textContent, "Write something, or leave it empty to clear it.");
+
+        // 5. Collaborator / non-owner refusal surfaces verbatim error without closing sheet
         titleInp.value = "Updated Team";
         await titleInp.dispatch("input");
         await form.dispatch("submit");
         await flush();
         assert.equal(ctrl.isLineDescribeOpen(), true);
-        const errEl = dom.findAll(dom.el("line-describe-sheet"), (n) => n.id === "ld-error")[0];
         assert.equal(
           errEl?.textContent,
           "only the line owner's devices can change its name and description",
         );
 
-        // 2. Offline refusal surfaces verbatim error
+        // 6. Offline refusal surfaces verbatim error
         writeFailure = { code: "offline", message: "not connected to the hub" };
         await form.dispatch("submit");
         await flush();
         assert.equal(errEl?.textContent, "not connected to the hub");
 
-        // 3. Clearing description (`""` -> `null`) and saving succeeds
+        // 7. Partial write: concurrent change to `about` on another computer while form is open is NOT overwritten when only `title` was edited
         writeFailure = null;
-        aboutInp.value = "";
-        await aboutInp.dispatch("input");
+        stored.about = "Changed on another computer meanwhile.";
         await form.dispatch("submit");
         await flush();
         assert.equal(ctrl.isLineDescribeOpen(), false);
         const writeCalls = asks.filter(
-          (a) => a.op === "line.describe" && a.params && "title" in a.params,
+          (a) =>
+            a.op === "line.describe" && a.params && ("title" in a.params || "about" in a.params),
         );
         assert.deepEqual(writeCalls[writeCalls.length - 1]?.params, {
           line: "team-line",
           title: "Updated Team",
-          about: null,
         });
+        assert.equal(stored.about, "Changed on another computer meanwhile.");
         assert.ok(receipts.some((r) => r.includes("team-line")));
+
+        // 8. Known collaborator (`rules.show` `source: "view"`) renders read-only sheet with no Save
+        rulesSource = "view";
+        await ctrl.openLineDescribeSheet("team-line");
+        await flush();
+        assert.equal(
+          dom.findAll(dom.el("line-describe-sheet"), (n) => n.id === "ld-save-btn").length,
+          0,
+          "collaborator must never be offered Save",
+        );
+        const collabSheetText = dom
+          .findAll(dom.el("line-describe-sheet"), () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.ok(collabSheetText.includes(LINE_OWNER_ONLY_NOTICE));
       } finally {
         dom.restore();
       }

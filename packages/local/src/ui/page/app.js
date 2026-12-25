@@ -26,6 +26,7 @@ import { isSeat, seatBackground, seatTitle, stateClass } from "./graph.js";
 import { hostIconName, iconEl } from "./icons.js";
 import { createInboxSheetController } from "./inbox-sheet.js";
 import {
+  classifyLineRole,
   createLineDescribeController,
   formatLineHeading,
   LINE_PENDING_NOTE,
@@ -84,7 +85,7 @@ import {
 import { createPopoversController } from "./popovers.js";
 import { createSeatDrawerController } from "./seat-drawer.js";
 import { createSeatFormController } from "./seat-form.js";
-import { textElement, visible } from "./text.js";
+import { quoted, textElement, visible } from "./text.js";
 import {
   attentionItems,
   buildThreads,
@@ -290,6 +291,8 @@ const page = {
   lineOrder: [],
   /** @type {Map<string, import("./line-describe.js").LineMeta>} */
   lineMeta: new Map(),
+  /** @type {Map<string, import("./line-describe.js").LineRole>} */
+  lineRoles: new Map(),
   /** @type {Map<string, { line: string, objects: Map<string, Record<string, unknown>>, messages: Map<string, import("./threads.js").Envelope>, threads: Map<string, import("./threads.js").Thread>, rules: Record<string, unknown> | null }>} */
   allLines: new Map(),
   /** @type {Map<string, Set<string>>} */
@@ -1029,7 +1032,7 @@ function syncLinePickerButton() {
   const lbl = el("line-picker-label");
   lbl.textContent = compact;
   el("line-picker-btn").title = visible(
-    meta?.about ? `${full} — "${meta.about}"` : `Switch active line (${full})`,
+    meta?.about ? `${full} — ${quoted(meta.about)}` : `Switch active line (${full})`,
   );
   const palLbl = el("pal-line-label");
   palLbl.textContent = compact;
@@ -1079,8 +1082,11 @@ async function fetchLineSnapshot(line) {
   if (rulesRes.ok && rulesRes.result !== null && typeof rulesRes.result === "object") {
     const rObj = /** @type {{ rules?: Record<string, unknown> | null }} */ (rulesRes.result);
     snap.rules = rObj.rules ?? null;
+    page.lineRoles.set(line, classifyLineRole(rulesRes.result));
     const cannot = parseCannotAnswer(rulesRes.result);
     if (cannot !== null) page.cannotAnswerByLine.set(line, cannot);
+  } else {
+    page.lineRoles.set(line, "unknown");
   }
   if (logRes.ok) {
     const events = logQueryEvents(logRes.result);
@@ -1627,9 +1633,20 @@ function renderEntryDesk() {
   const allObjs = [...page.status.objects.values()].filter(isSeat);
   const working = allObjs.filter((o) => stateClass(o["state"]) === "working").length;
   const lMeta = currentLineMeta();
+  const activeRole = page.line !== null ? (page.lineRoles.get(page.line) ?? "unknown") : "unknown";
   pres.replaceChildren(
     t("h2", `line: ${formatLineHeading(page.line ?? "—", lMeta)}`),
-    ...(lMeta?.about ? [t("p", `"${lMeta.about}"`, { className: "hint" })] : []),
+    ...(lMeta?.about
+      ? [
+          t(
+            "p",
+            activeRole === "collaborator"
+              ? `${quoted(lMeta.about)} (from the line's owner)`
+              : quoted(lMeta.about),
+            { className: "hint" },
+          ),
+        ]
+      : []),
     ...(lMeta?.pending ? [t("p", LINE_PENDING_NOTE, { className: "hint" })] : []),
     t("p", `${allObjs.length} seats · ${working} working`, { className: "hint" }),
   );
@@ -1814,6 +1831,7 @@ function renderAll() {
     page.line,
     currentLineMeta(),
     (ln) => void lineDescribeCtrl.openLineDescribeSheet(ln),
+    { role: page.line !== null ? (page.lineRoles.get(page.line) ?? "unknown") : "unknown" },
   );
   drawEndingLines();
   refusedNote.draw();
@@ -2046,11 +2064,13 @@ function renderAll() {
             .filter((u) => u !== ""),
         );
         const lMeta = page.lineMeta.get(s.line) ?? null;
+        const lRole = page.lineRoles.get(s.line) ?? "unknown";
         return {
           line: s.line,
           ...(lMeta?.title ? { displayName: lMeta.title } : {}),
           about: lMeta?.about ?? null,
           pending: lMeta?.pending ?? false,
+          canEdit: lRole !== "collaborator",
           mode: /** @type {"star" | "mesh"} */ (hubName !== null ? "star" : "mesh"),
           team: users.size > 1,
           hubName,
@@ -2465,38 +2485,42 @@ function wire() {
   });
 
   // Line selector menu (refresh line.list on open so newly created lines appear without reload)
-  const buildLineMenuItems = () => [
-    ...page.lineOrder.map((ln) => {
-      const meta = page.lineMeta.get(ln) ?? null;
-      const tags = [];
-      if (ln === page.current) tags.push("current");
-      if (meta?.pending) tags.push("not on hub yet");
-      return {
-        value: ln,
-        label: formatLineHeading(ln, meta, { maxTitleChars: 24 }),
-        meta: tags.join(" · "),
-        selected: ln === page.line,
-        onSelect: () => {
-          selectLine(ln);
-          if (page.paletteOpen) renderPaletteResults();
-        },
-      };
-    }),
-    ...(page.line !== null
-      ? [
-          {
-            value: "__describe__",
-            label: `Name & description (${page.line})…`,
-            meta: "",
-            selected: false,
-            onSelect: () => {
-              if (page.paletteOpen) closePalette();
-              void lineDescribeCtrl.openLineDescribeSheet(page.line ?? "default");
-            },
+  const buildLineMenuItems = () => {
+    const activeRole =
+      page.line !== null ? (page.lineRoles.get(page.line) ?? "unknown") : "unknown";
+    return [
+      ...page.lineOrder.map((ln) => {
+        const meta = page.lineMeta.get(ln) ?? null;
+        const tags = [];
+        if (ln === page.current) tags.push("current");
+        if (meta?.pending) tags.push("not on the hub yet");
+        return {
+          value: ln,
+          label: formatLineHeading(ln, meta, { maxTitleChars: 24 }),
+          meta: tags.join(" · "),
+          selected: ln === page.line,
+          onSelect: () => {
+            selectLine(ln);
+            if (page.paletteOpen) renderPaletteResults();
           },
-        ]
-      : []),
-  ];
+        };
+      }),
+      ...(page.line !== null && activeRole !== "collaborator"
+        ? [
+            {
+              value: "__describe__",
+              label: `Name & description (${page.line})…`,
+              meta: "",
+              selected: false,
+              onSelect: () => {
+                if (page.paletteOpen) closePalette();
+                void lineDescribeCtrl.openLineDescribeSheet(page.line ?? "default");
+              },
+            },
+          ]
+        : []),
+    ];
+  };
   const openLineMenu = (/** @type {HTMLElement} */ trigger) => {
     popoversCtrl.openPorcelainMenu(trigger, buildLineMenuItems());
     if (trigger.getAttribute("aria-expanded") !== "true") return;

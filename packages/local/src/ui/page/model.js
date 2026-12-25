@@ -2,6 +2,8 @@
 // "看到什么"), as plain data: rows of strings the page then puts in as text. No DOM here, so the
 // tests run it in Node.
 
+import { quoted } from "./text.js";
+
 /**
  * @typedef {{ message: Record<string, unknown>, stage: string, mode: string }} Queued
  * @typedef {{ host: string, config_dir: string, default: boolean, hook: string,
@@ -58,14 +60,14 @@ export function lineRows(list, current) {
     const title = typeof l.title === "string" && l.title.trim() !== "" ? l.title : null;
     const about = typeof l.about === "string" && l.about.trim() !== "" ? l.about : null;
     const pending = l.pending === true;
-    const head = title !== null ? `"${title}" (${l.line})` : l.line;
+    const head = title !== null ? `${quoted(title)} (${l.line})` : l.line;
     return {
       line: l.line,
       title,
       about,
       pending,
       current: l.line === shown,
-      text: `${head}${l.line === shown ? " (current)" : ""}: ${l.seats} seat${l.seats === 1 ? "" : "s"}, ${l.sources} source${l.sources === 1 ? "" : "s"}${l.rules?.state !== undefined && l.rules.state !== "ok" ? `, rules ${l.rules.state}` : ""}${pending ? " (not on hub yet)" : ""}`,
+      text: `${head}${l.line === shown ? " (current)" : ""}: ${l.seats} seat${l.seats === 1 ? "" : "s"}, ${l.sources} source${l.sources === 1 ? "" : "s"}${l.rules?.state !== undefined && l.rules.state !== "ok" ? `, rules ${l.rules.state}` : ""}${pending ? " (not on the hub yet)" : ""}`,
     };
   });
 }
