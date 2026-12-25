@@ -40,16 +40,19 @@ describe("what a line's note says of its wake-ups", () => {
     assert.equal(texts.length, 1);
     assert.match(
       texts[0] ?? "",
-      /all 1000 wake-ups of the last 24 hours on this line \(line_day\)/,
+      /^No wake-ups left on this line for this computer: all 1000 of the last 24 hours are used\./,
     );
-    assert.match(texts[0] ?? "", /The first comes back at 14:05, the others after it\.$/);
+    assert.match(
+      texts[0] ?? "",
+      / Wake-ups return from 14:05 on\. Limit: line_day in the line's rules\.$/,
+    );
     assert.equal(next, Date.parse(at(2, 5)));
   });
 
   // Fails if a time of the next day reads like one of today.
   it("a time that is not today", () => {
     const { texts } = wakesUsedUp([seat("dev", [use("line_day", 0, 1000, at(20))])], NOW);
-    assert.match(texts[0] ?? "", /comes back tomorrow at 08:00,/);
+    assert.match(texts[0] ?? "", /return from tomorrow 08:00 on\./);
   });
 
   // Fails if the limit of outside sources is not told from the line's own.
@@ -59,7 +62,10 @@ describe("what a line's note says of its wake-ups", () => {
     ];
     const { texts } = wakesUsedUp(o, NOW);
     assert.equal(texts.length, 1);
-    assert.match(texts[0] ?? "", /all 200 wake-ups by outside sources .*\(line_external_day\)/);
+    assert.match(
+      texts[0] ?? "",
+      /^No wake-ups left for outside sources .* all 200 .* Limit: line_external_day in/,
+    );
   });
 
   // Fails if a seat with nothing waiting is named, the time is not the earliest, or a name's
@@ -77,8 +83,11 @@ describe("what a line's note says of its wake-ups", () => {
       NOW,
     );
     assert.equal(texts.length, 1);
-    assert.match(texts[0] ?? "", /\(seat_hour\): @a, @b⟨U\+202E⟩, @c and 1 more\./);
-    assert.match(texts[0] ?? "", /comes back at 12:20,/);
+    assert.match(
+      texts[0] ?? "",
+      /^No wake-ups left this hour for @a, @b⟨U\+202E⟩, @c and 1 more\./,
+    );
+    assert.match(texts[0] ?? "", /return from 12:20 on\. Limit: seat_hour in/);
     assert.equal(next, Date.parse(at(0, 20)));
   });
 });

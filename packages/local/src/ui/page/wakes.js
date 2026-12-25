@@ -30,7 +30,7 @@ function clock(at, now) {
   if (!Number.isFinite(ms)) return null;
   const d = new Date(ms);
   const time = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-  return d.toDateString() === new Date(now).toDateString() ? `at ${time}` : `tomorrow at ${time}`;
+  return d.toDateString() === new Date(now).toDateString() ? time : `tomorrow ${time}`;
 }
 
 /**
@@ -60,7 +60,7 @@ export function wakesUsedUp(objects, now) {
   /** @param {string | null | undefined} at */
   const back = (at) => {
     const when = clock(at, now);
-    return when === null ? "" : ` The first comes back ${when}, the others after it.`;
+    return when === null ? "" : ` Wake-ups return from ${when} on.`;
   };
   /** @type {string[]} */
   const texts = [];
@@ -69,14 +69,14 @@ export function wakesUsedUp(objects, now) {
   if (day !== null) {
     said.push(day);
     texts.push(
-      `This computer has used all ${day.max} wake-ups of the last 24 hours on this line (line_day): messages wake no session here and wait for its next turn.${back(day.resets_at)}`,
+      `No wake-ups left on this line for this computer: all ${day.max} of the last 24 hours are used. Messages wait for a session's next turn.${back(day.resets_at)} Limit: line_day in the line's rules.`,
     );
   } else {
     // The line's day used up, nothing wakes at all: the finer limits would only add words.
     if (external !== null) {
       said.push(external);
       texts.push(
-        `This computer has used all ${external.max} wake-ups by outside sources of the last 24 hours on this line (line_external_day): their messages wake no session here and wait for its next turn.${back(external.resets_at)}`,
+        `No wake-ups left for outside sources on this line for this computer: all ${external.max} of the last 24 hours are used. Their messages wait for a session's next turn.${back(external.resets_at)} Limit: line_external_day in the line's rules.`,
       );
     }
     if (seats.length > 0) {
@@ -90,7 +90,7 @@ export function wakesUsedUp(objects, now) {
         .filter((at) => typeof at === "string")
         .sort()[0];
       texts.push(
-        `Wake-ups of the last hour used up (seat_hour): ${names.join(", ")}${more > 0 ? ` and ${more} more` : ""}. Messages wait there for the next turn.${back(first)}`,
+        `No wake-ups left this hour for ${names.join(", ")}${more > 0 ? ` and ${more} more` : ""}. Messages wait there for the next turn.${back(first)} Limit: seat_hour in the line's rules.`,
       );
     }
   }
