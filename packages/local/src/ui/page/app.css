@@ -6521,6 +6521,14 @@ body.has-depth-layer main {
   font: 500 11.5px / 1.55 var(--mono);
   color: var(--ink);
 }
+/* Where a line goes on, it is further in than any line begins: it cannot pass for one of its own. */
+.prop-widens li,
+.prop-lines li {
+  padding-left: 8ch;
+  text-indent: -8ch;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .prop-lines {
   flex: none;
   padding: 11px 13px;

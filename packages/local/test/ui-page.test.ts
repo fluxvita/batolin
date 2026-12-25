@@ -48,11 +48,11 @@ import {
   createOpsViewController,
   parseRulesCheckJudged,
 } from "../src/ui/page/ops-view.js";
-import { pruneOverlayDedupeKeys } from "../src/ui/page/overlay.js";
+import { joinBlocker, pruneOverlayDedupeKeys } from "../src/ui/page/overlay.js";
 import { renderTerritoryCanvas } from "../src/ui/page/overview.js";
 import { createPopoversController } from "../src/ui/page/popovers.js";
 import { createSeatDrawerController } from "../src/ui/page/seat-drawer.js";
-import { formatDurationShort, renderPlainText, visible } from "../src/ui/page/text.js";
+import { formatDurationShort, quoted, renderPlainText, visible } from "../src/ui/page/text.js";
 import {
   formatQuotaObservedAt,
   normalizeDecisionInbox,
@@ -1448,7 +1448,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.ok(
         dom
           .findAll(sheet, (n) => n.className === "prop-err" && !n.hidden)
-          .some((e) => e.textContent.includes("backup-mac")),
+          .some((e) => e.textContent.includes('(confirm_by: "lan:alice" / "backup-mac")')),
       );
 
       // target_here missing/null -> fail closed: no confirm button, no hub.addresses, reject still works
@@ -3352,6 +3352,121 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       "ov-preview-dock",
     ]) {
       assert.equal(overlaySrc.includes(banned), false, `overlay.js must not contain ${banned}`);
+    }
+  });
+
+  it("a device that asks to join: its name is quoted and alone, never in the page's own words", async () => {
+    // What tries to end the name early, to add an address, and to turn the text round.
+    const name = 'mac" · 192.168.1.9 \u201d\\ \u202ex';
+    const said = '"mac\\" · 192.168.1.9 \\\u201d\\\\ ⟨U+202E⟩x"';
+    assert.equal(quoted(name), said);
+    assert.equal(quoted("Sam\u2019s MacBook"), '"Sam\u2019s MacBook"');
+    assert.equal(quoted("a''b"), "\"a'\\'b\"");
+    const join = {
+      index: 3,
+      device_name: name,
+      address: "192.168.1.20",
+      created: "",
+      rejoin: false,
+    };
+
+    // Among what needs the person: not a seat's name, which the page would look up.
+    const b = joinBlocker(join, "P1");
+    assert.deepEqual([b.seat, b.seatTitle], ["join #3", said]);
+    assert.ok(!b.detail.includes("mac"));
+
+    const dom = installFakeDom([
+      "proposal-sheet",
+      "proposal-backdrop",
+      "triage-dock",
+      "needs-pill",
+    ]);
+    try {
+      renderTriageDock({
+        doc: dom.doc as never,
+        dockEl: dom.el("triage-dock") as never,
+        needsPill: dom.el("needs-pill") as never,
+        objects: new Map(),
+        threads: new Map(),
+        inbox: { rev: 1, proposals: [], joins: [join] },
+        localDevice: "local",
+        archivedAlerts: new Set(),
+        otherLineBlockers: [],
+        triageOpen: true,
+        suppressDock: false,
+        activeIndex: 0,
+        now: 0,
+        onToggleOpen: () => {},
+        onClear: () => {},
+        onOpenThread: () => {},
+        onInspectSeat: () => {},
+        onJumpOtherLine: () => {},
+      });
+      /** The texts, each an element's own, that have something of the name in them. */
+      const withName = (id: string) =>
+        dom
+          .findAll(dom.el(id), (n) => n.children.length === 0 && n.textContent.includes("mac"))
+          .map((n) => n.textContent);
+      assert.deepEqual(withName("triage-dock"), [said]);
+      const dock = dom.findAll(dom.el("triage-dock"), () => true).map((n) => n.textContent);
+      assert.ok(dock.includes("192.168.1.20"), "the address is on a line of its own");
+
+      const receipts: string[] = [];
+      const history: { seat: string; summary: string }[] = [];
+      const ctrl = createInboxSheetController({
+        page: { activeProposal: null, activeJoin: null, activeDecision: null },
+        el: dom.el as never,
+        ask: (async (op: string) =>
+          op === "proposal.confirm"
+            ? {
+                ok: true as const,
+                result: {
+                  state: "pending",
+                  confirm_by: { account: "lan:maria", device_name: name },
+                },
+              }
+            : op === "proposal.show"
+              ? {
+                  ok: true as const,
+                  result: {
+                    proposal_id: "p",
+                    kind: "hub.handover",
+                    may_confirm: true,
+                    target_here: false,
+                    content_sha256: "f".repeat(43),
+                    page: { title: "Hand over", widens: [], lines: [] },
+                  },
+                }
+              : { ok: true as const, result: {} }) as never,
+        isOverlaySurface: false,
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
+        draw: () => {},
+        renderOverlay: () => {},
+        refreshInbox: async () => {},
+        recordHistory: (e) => history.push(e),
+        showReceipt: (m) => receipts.push(m),
+        enterSeatAction: async () => {},
+        openSeatDrawer: () => {},
+        snoozeBlocker: () => {},
+      });
+      ctrl.openJoinSheet(join);
+      const sheet = dom.el("proposal-sheet");
+      const title = () => dom.findAll(sheet, (n) => n.tag === "h2")[0]?.textContent;
+      assert.equal(title(), "A new device asks to join");
+      assert.deepEqual(withName("proposal-sheet"), [`device_name: ${said}`]);
+      await dom.findAll(sheet, (n) => n.textContent === "Reject join")[0]?.dispatch("click");
+      await flush();
+      assert.deepEqual(receipts, [`Rejected join request #3, device ${said}`]);
+      assert.deepEqual(
+        history.map((h) => [h.seat, h.summary]),
+        [["join #3", "Rejected join request #3"]],
+      );
+      ctrl.openJoinSheet({ ...join, rejoin: true });
+      assert.equal(title(), "A device asks to join again");
+    } finally {
+      dom.restore();
     }
   });
 

@@ -39,6 +39,23 @@ export function visible(s, options = {}) {
   return out;
 }
 
+/** What could pass for a closing double quotation mark, and the backslash (cli/names.ts has the same). */
+const MARKS = /[\p{Quotation_Mark}\u2033\u2036\u02ba\u02dd\u02ee\u05f4\u3003\\]/gu;
+const SINGLE = /['\u2018\u2019\u201a\u201b\u2039\u203a\uff07]/;
+const PAIR = /(?<=['\u2018\u2019\u201a\u201b\uff07])['\u2018\u2019\u201a\u201b\uff07]/gu;
+
+/**
+ * A name somebody else chose, in quotes, so that where it ends is seen: made visible, and with a
+ * backslash before what could pass for the closing mark.
+ * @param {unknown} name
+ */
+export function quoted(name) {
+  const inside = visible(name)
+    .replace(MARKS, (c) => (SINGLE.test(c) ? c : `\\${c}`))
+    .replace(PAIR, (c) => `\\${c}`);
+  return `"${inside}"`;
+}
+
 /**
  * A new element with `text` as its only content, made visible.
  * @param {Document} doc
