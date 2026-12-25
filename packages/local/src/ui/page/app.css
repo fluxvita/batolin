@@ -5628,11 +5628,10 @@ body.has-depth-layer main {
   gap: 10px;
   min-width: 0;
 }
+/* Whole, on more lines where it is narrow: it says what to do, or what went wrong. */
 .drawer-compose-left .hint {
   font-size: 11px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  min-width: 0;
 }
 .drawer-compose-warn {
   padding: 6px 9px;

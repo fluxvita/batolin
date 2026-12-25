@@ -2243,7 +2243,10 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.deepEqual([input.disabled, send.disabled], [false, false]);
       assert.equal(input.value, "have a look at the build");
       assert.equal(published(), 0, "sent only by the person");
-      assert.equal(hint(), "A new session has this name now.");
+      assert.equal(
+        hint(),
+        "A new session has this name now: read what you wrote before you send it.",
+      );
       assert.equal(d.dom.el("drawer-compose-now").checked, false, "Now was for the one before");
       assert.equal(await d.drawer.sendSeatMessage(), true);
       assert.equal(published(), 1);

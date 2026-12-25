@@ -146,6 +146,8 @@ export function createSeatDrawerController(deps) {
   let lastSession = null;
   /** Said above the conversation once the name is there again (empty: nothing to say). */
   let backNote = "";
+  /** The same beside a draft: it was written to the one before. */
+  let backDraftNote = "";
   /** The entries read anew after a break, until all are there (null: not reading anew). */
   /** @type {import("./graph.js").TranscriptItem[] | null} */
   let txAgain = null;
@@ -503,8 +505,7 @@ export function createSeatDrawerController(deps) {
     } else if (composeStatus !== null) {
       hintEl.textContent = visible(composeStatus.text);
     } else {
-      // Written to the one before: seen beside the draft too that the name is another's now.
-      hintEl.textContent = draft.trim() === "" ? "" : backNote.replace(/ What was .*/, "");
+      hintEl.textContent = draft.trim() === "" ? "" : backDraftNote;
     }
 
     if (sentListEl !== null) {
@@ -1265,6 +1266,7 @@ export function createSeatDrawerController(deps) {
     page.drawerTab = opts.tab ?? "overview";
     subject = "unknown";
     backNote = "";
+    backDraftNote = "";
     composeDeliverNow = false;
     composeStatus = null;
     composeStatusMsgId = null;
@@ -1823,12 +1825,19 @@ export function createSeatDrawerController(deps) {
       subject = "known";
       if (back) {
         // The name may be another session's now: never changed for the person without a word.
-        backNote =
-          session === null || lastSession === null
-            ? "A seat has this name again."
-            : session === lastSession
-              ? ""
-              : "A new session has this name now. What was above was another one's.";
+        const same = session === null || lastSession === null ? "unknown" : session === lastSession;
+        [backNote, backDraftNote] =
+          same === true
+            ? ["", ""]
+            : same === false
+              ? [
+                  "A new session has this name now. What was above was another one's.",
+                  "A new session has this name now: read what you wrote before you send it.",
+                ]
+              : [
+                  "A seat has this name again.",
+                  "A seat has this name again, perhaps another session: read what you wrote before you send it.",
+                ];
         followSeatTranscript(seat, line);
       }
       lastSession = session;
