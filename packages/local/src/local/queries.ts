@@ -506,6 +506,7 @@ export const ENVELOPE_FIELDS = [
   "deliver",
   "urgent",
   "mark",
+  "also_to",
   "reply_to",
   "sig",
   "redelivered",
@@ -515,6 +516,8 @@ export const ENVELOPE_FIELDS = [
 export function envelope(m: StoredMessage): Partial<StoredMessage> {
   const out: Record<string, unknown> = {};
   for (const k of ENVELOPE_FIELDS) if (m[k] !== undefined) out[k] = m[k];
+  // How many quotes and files, nothing of them: they are seen as the body is (0059).
+  if (m.parts !== undefined) out["parts_count"] = m.parts.length;
   return out as Partial<StoredMessage>;
 }
 

@@ -800,6 +800,13 @@ const CLOUD_NOTICES_NUMBERING = `
   ) STRICT;
 `;
 
+// What a person's message quotes and sends along, and the other seats it was written to (4.14
+// `parts`, `also_to`, 0059), as JSON; null for none.
+const PARTS = `
+  ALTER TABLE messages ADD COLUMN parts TEXT;
+  ALTER TABLE messages ADD COLUMN also_to TEXT;
+`;
+
 export const MIGRATIONS: readonly string[] = [
   // 1: messages (the 4.6 envelope plus what the local process fills in: line, ts,
   // redelivered), dedup records by dedup_key and by id (4.6; their `ts` is the arrival time),
@@ -972,6 +979,7 @@ export const MIGRATIONS: readonly string[] = [
   SEAT_DESCRIPTIONS,
   LINE_DESCRIPTIONS,
   LINE_SHARES,
+  PARTS,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

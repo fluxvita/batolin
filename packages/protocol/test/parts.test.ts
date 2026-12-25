@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { LIMITS } from "../src/limits.ts";
-import { ENVELOPE_VERSIONS } from "../src/message.ts";
+import { ENVELOPE_VERSIONS, messageFields } from "../src/message.ts";
 import {
   alsoTo,
   askedParts,
@@ -32,9 +32,13 @@ const bad = refused("bad_request");
 const large = refused("body_too_large");
 
 describe("parts of a message", () => {
-  // Fails if hello says version 3 while nothing checks the parts: they would be dropped unsaid.
-  it("version 3 is not spoken before the parts are checked", () => {
-    assert.equal(ENVELOPE_VERSIONS.includes(PARTS_ENVELOPE), false);
+  // Fails if version 3 is spoken while an envelope's parts are not read: they would be dropped
+  // unsaid.
+  it("version 3 is spoken, and an envelope's parts are read", () => {
+    assert.equal(ENVELOPE_VERSIONS.includes(PARTS_ENVELOPE), true);
+    const p = { subject: "seat.dev", body: "", parts: [file("a")] };
+    assert.deepEqual(messageFields(p, "person", true).parts, [file("a")]);
+    assert.deepEqual(messageFields(p, "person").asked_parts, [file("a")]);
   });
 
   it("none given is none; an empty list, nine, and what is no object are refused", () => {
