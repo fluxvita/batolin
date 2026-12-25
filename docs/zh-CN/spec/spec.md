@@ -866,7 +866,7 @@ flowchart LR
 | 邀请一位协作者到这条联网的 line（6.1）：交 `invite.create` 提案，打印确认地址；邀请链接只在网页上确认之后的结果页上出现 | `batolin invite create <line> --prefix <前缀> [--bind <用户>] [--expires <时长>]` |
 | 看这条 line 的协作者：所有者看到全部，协作者只看到自己（`sync.pull` 的 `collaborators`） | `batolin collaborator ls [<line>]` |
 | 移除一位协作者，或者协作者自己离开（6.1，`collaborator.remove`） | `batolin collaborator rm <line> <用户>`、`batolin line leave <line>` |
-| 给会话里的 Agent 看的用法说明，以及改规则和配置时读的规则参考（见下） | `batolin guide [--host <宿主>]`、`batolin guide rules`、`batolin guide skill` |
+| 给会话里的 Agent 看的用法说明，以及改规则和配置时读的规则参考（见下） | `batolin guide [--host <宿主>] [--for-session]`、`batolin guide rules`、`batolin guide skill` |
 | 给会话一个 batolin 的工具，由认 MCP 的宿主起（下面「MCP 工具」） | `batolin mcp` |
 | 上手：拉起或更新本机进程，找出这台机器上的账号、确认一次、接入（写进本机配置并装好 hook），选定当前 line，自检（见下）。第一次用、升级之后、加了账号，都是它 | `batolin start` |
 | 换当前 line：不写 line 的命令默认作用于它（见下） | `batolin line use <line>` |
@@ -891,8 +891,8 @@ flowchart LR
 - **会话怎么知道 batolin**：
   - **guide 按宿主给**（决定记录 0056）：`batolin guide` 是公共的一份，加上这个宿主的一份（只写它和别的宿主不一样的地方，只写实测过的，写在自带适配器旁边；自带的宿主每种都要有，没有不一样的明写没有；外部适配器没有）。
     - 会话里执行时自己认宿主：命令行沿父进程往上找第一个认得的宿主会话进程（4.2，用内置的声明，不连本机进程），找不到看宿主的会话标记，都没有就只给公共的，末尾写明各宿主的用 `--host` 看。只决定给哪几句话，不当作调用方的认定。
-    - `--host` 点名，值同 `seat add --host`；`agy` 是 `antigravity` 的别名，`claude` 是 `claude-code` 的，凡是收 `--host` 的命令都认；别名只在命令行上有，写进本机配置、交给本机进程之前就换成正式的，适配器在 `hello` 里报的宿主种类是别名的回 `bad_request`。`--host none` 不论输出是不是终端，都给会话的公共那份。没有这种宿主的，以用法错误退出，列出有哪些。
-    - 不在会话里、输出是终端的，给人看的，跟随系统语言（决定记录 0054）：没写 `--host` 是一页，常做的事各用哪条命令、指南在哪里；写了的是这种宿主的：怎么接入、对会话说什么它就加入并等消息、会被问到什么、花不花额度、什么做不了。给人的那页第一行写明给会话读的用 `batolin guide --host none`。输出不是终端的给会话的那份。
+    - `--host` 点名，值同 `seat add --host`；`agy` 是 `antigravity` 的别名，`claude` 是 `claude-code` 的，凡是收 `--host` 的命令都认；别名只在命令行上有，写进本机配置、交给本机进程之前就换成正式的，适配器在 `hello` 里报的宿主种类是别名的回 `bad_request`。没有这种宿主的，以用法错误退出，列出有哪些。
+    - 不在会话里、输出是终端的，给人看的，跟随系统语言（决定记录 0054）：没写 `--host` 是一页，常做的事各用哪条命令、指南在哪里；写了的是这种宿主的：怎么接入、对会话说什么它就加入并等消息、会被问到什么、花不花额度、什么做不了。两种的第一行都写明给会话读的用 `batolin guide --for-session`。输出不是终端的，或者写了 `--for-session` 的（不看终端，可以和 `--host` 一起用），给会话的那份。
     - 工具的 `guide` 动作同样加上这个宿主的一份；batolin 启动的席位由适配器在参数里写明是哪种宿主（`batolin mcp --host <宿主>`）。
   - **MCP 工具**（决定记录 0056）：`batolin mcp` 是一个 MCP 服务器，走标准输入输出，由宿主起，标准输入关了就退出。标准输入是终端时以用法错误退出，说明它是给宿主起的。只有一个工具 `batolin`，和会话平常用的那部分命令行对齐（对照表见决定记录 0056；guide 里的每条命令在表里都要有着落，由测试守着）：
     - 参数：`action`（`guide`、`send`、`reply`、`status`、`get`，没带 `--seat-socket`、`--no-seat-socket` 时另有 `join`、`leave`，必填）；`seat`、`new_line`（`join`）；`to`（`send`：席位名、主题，或 `me`）；`id`（`reply`、`get`）；`text`（`send`、`reply`）；`mark`（`send`、`reply`）；`notify`（`send`）；`offset`（`get`，从第几个字符起）。含义同对应的命令；说明的文字和 dsh 插件的工具（4.11「dsh」）出自同一处。没有的动作、多余的参数回错误，什么都不做。没有 `urgent`（决定记录 0056）。工具不标成只读。
