@@ -53,6 +53,17 @@ const OF_CODES: Record<string, (account: string, on: string) => string> = {
     `the reset code you gave ${account} is void: five wrong ones were given, the last on ${on}. Ask them whether that was them. If it was not, somebody else has that device: have them use the new code on another one, and revoke that one there at once. For a new code: batolin hub user reset ${account.replace(/^lan:/, "")}`,
 };
 
+/** Of invitations (5.11 "邀请"): the other person's account, and the line. */
+const OF_INVITES: Record<string, (account: string, line: string) => string> = {
+  "invite.waiting": (account, line) =>
+    `${account} invites you to the line ${line}: batolin invite accept ${line}, or batolin invite decline ${line}`,
+  "invite.accepted": (account, line) =>
+    `${account} accepted your invitation to ${line}. Their seats and yours cannot write to each other until you allow it in the line's rules.`,
+  "invite.declined": (account, line) => `${account} declined your invitation to ${line}`,
+  "invite.expired": (account, line) =>
+    `your invitation of ${account} to ${line} was not accepted in time. To ask again: batolin invite create ${line} --to ${account.replace(/^lan:/, "")}`,
+};
+
 /** Text without characters that are not seen as they are (as device names): nothing a
  * terminal would act on, nothing hidden. */
 function plain(value: unknown): string {
@@ -119,28 +130,34 @@ export function noticesText(
     const at = when(n["at"]);
     const says = SAYS[action];
     const what =
-      OF_CODES[action] !== undefined
-        ? OF_CODES[action](
-            plain(n["account"]),
-            `${inCurly(plain(n["device"]))}, check code ${plain(n["check_code"])}`,
-          )
-        : says === undefined
-          ? `notice ${action}`
-          : says(
-              typeof n["device"] === "string" && n["device"] !== ""
-                ? inCurly(plain(n["device"]))
-                : "",
-              (lan ? LAN_HOW : HOW)[plain(n["reason"])] ?? "",
-              // The device it was confirmed on (a LAN hub's notices' by), when there was one.
-              n["how"] === "reset_code"
-                ? " (with the reset code of your account)"
-                : typeof n["reason"] === "string" && n["reason"] !== ""
-                  ? ` (confirmed on ${action === "user.reset" ? "their" : "your"} device ${inCurly(plain(n["reason"]))})`
+      OF_INVITES[action] !== undefined
+        ? OF_INVITES[action](plain(n["account"]), plain(n["line"]))
+        : OF_CODES[action] !== undefined
+          ? OF_CODES[action](
+              plain(n["account"]),
+              `${inCurly(plain(n["device"]))}, check code ${plain(n["check_code"])}`,
+            )
+          : says === undefined
+            ? `notice ${action}`
+            : says(
+                typeof n["device"] === "string" && n["device"] !== ""
+                  ? inCurly(plain(n["device"]))
                   : "",
-              inCurly(plain(n["line"])),
-            );
+                (lan ? LAN_HOW : HOW)[plain(n["reason"])] ?? "",
+                // The device it was confirmed on (a LAN hub's notices' by), when there was one.
+                n["how"] === "reset_code"
+                  ? " (with the reset code of your account)"
+                  : typeof n["reason"] === "string" && n["reason"] !== ""
+                    ? ` (confirmed on ${action === "user.reset" ? "their" : "your"} device ${inCurly(plain(n["reason"]))})`
+                    : "",
+                inCurly(plain(n["line"])),
+              );
     return `batolin: !! ${at}: ${what}`;
   });
+  // An invitation is nothing done to the account: no warning goes with it.
+  if (notices.every((n) => OF_INVITES[plain(n["action"])] !== undefined)) {
+    return [`batolin: !! notices from ${upstream}:`, ...lines, ""].join("\n");
+  }
   return [
     `batolin: !! notices from ${upstream} about your account:`,
     ...lines,

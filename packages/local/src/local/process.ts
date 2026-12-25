@@ -33,6 +33,7 @@ import { RemoteSeatNotices, remoteCurrent, remoteSeatNames } from "../cloud/remo
 import { RemoteSeats, StatusReporter } from "../cloud/status-link.ts";
 import { adoptLocalSubscriptions, CloudSubs, keepSubscriptions } from "../cloud/subscriptions.ts";
 import { CloudSync } from "../cloud/sync.ts";
+import { WaitingInvites } from "../cloud/waiting-invites.ts";
 import { BUILTIN_SESSION_VARIABLES, clearSessionOnly, SESSION_VARIABLES } from "../env.ts";
 import { checkOwnSocket } from "../files.ts";
 import {
@@ -1214,6 +1215,7 @@ export class LocalProcess {
               ending_lines: this.endingLines?.list() ?? [],
               undeclared_seats: this.undeclared?.list() ?? [],
               for_you: store?.forPerson.counts() ?? { unread: 0, questions: 0 },
+              invites: extra.waitingInvites?.list() ?? [],
               stopped_removals: this.lineRemoval?.stopped() ?? [],
               unclaimed_names: this.adapters?.unclaimedNames() ?? [],
               host_plugins: this.adapters?.hostPlugins() ?? [],
@@ -1494,6 +1496,8 @@ export class LocalProcess {
                   describedAt: (line) => store.lineDescriptions.get(line)?.at ?? null,
                   shared: (p, line) => store.lineDescriptions.shared(p, line),
                 }),
+            lineHere: (line) => line === "default" || this.lineExists(line),
+            invitesChanged: () => extra.waitingInvites?.refresh(),
             home: this.paths.home,
             channel:
               cloud === null
@@ -2329,6 +2333,7 @@ export interface Registry {
   remote: { seats: RemoteSeats; follows: RemoteFollows; notices: RemoteSeatNotices };
   /** The proposals waiting for this device's confirmation on a LAN hub (4.13, 5.11). */
   confirmable: Confirmable;
+  waitingInvites: WaitingInvites;
   /** The decision inbox's counts on a LAN hub (cloud.joins_waiting, cloud.inbox_rev). */
   lanInbox: LanInbox;
   /** Touched when something local.follow follows changed, in the parts made with the process. */
@@ -2649,6 +2654,7 @@ export function localParts(
   | "lineRemovedSink"
   | "leaving"
   | "confirmable"
+  | "waitingInvites"
   | "lanInbox"
   | "localChanges"
   | "declaredHolds"
@@ -2892,6 +2898,12 @@ export function localParts(
     log,
     changed: () => localChanges.touch(),
   });
+  const waitingInvites = new WaitingInvites({
+    request: (op, params) => cloud.request(op, params),
+    lan: () => cloud.status().mode === "lan",
+    log,
+    changed: () => localChanges.touch(),
+  });
   // The decision inbox's counts on a LAN hub (local.status cloud.joins_waiting, inbox_rev).
   const lanInbox = new LanInbox({
     request: (op, params) => cloud.request(op, params),
@@ -2910,6 +2922,8 @@ export function localParts(
       // Before sync: a line removed is known to be before the lines of the same hello (5.0).
       notices.first,
       sync,
+      // Before the notices, which take those of an invitation.
+      waitingInvites,
       notices,
       { state: (s) => statusReporter.state(s) },
       // Revoked: nothing is left to tell the hub of the lines it was leaving (0035).
@@ -2920,7 +2934,7 @@ export function localParts(
       inbox,
       // The connection's state is in local.status's cloud (local.follow).
       { state: () => localChanges.touch() },
-      // Before Confirmable: it sees proposals.changed too (and leaves it to Confirmable).
+      // Before Confirmable: they see proposals.changed too (and leave it to Confirmable).
       lanInbox,
       confirmable,
     ],
@@ -3043,6 +3057,7 @@ export function localParts(
     leaving,
     remote,
     confirmable,
+    waitingInvites,
     lanInbox,
     localChanges,
     declaredHolds,

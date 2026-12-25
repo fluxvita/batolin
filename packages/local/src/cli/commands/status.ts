@@ -31,6 +31,7 @@ import { blockedNote } from "../reply-blocked.ts";
 import { duration, onLine, str, waitingForSession } from "../text.ts";
 import { unclaimedNameLine, unclaimedNames } from "../unclaimed-names.ts";
 import { paint, personLooks, type State, signOf } from "../waiting.ts";
+import { waitingInviteLine, waitingInvites } from "../waiting-invites.ts";
 import { namesSeat, shown } from "./doctor.ts";
 
 /** A state object (4.14): a seat's, or a source's (no `instance`). */
@@ -273,6 +274,7 @@ async function localLines(
     stopped_removals?: unknown;
     unclaimed_names?: unknown;
     for_you?: unknown;
+    invites?: unknown;
     cloud?: { confirmable?: unknown };
     wildcard_seats?: unknown;
     remote_wildcard_seats?: unknown;
@@ -292,6 +294,7 @@ async function localLines(
   const head = [
     ...(forYou === null ? [] : [forYou]),
     ...(waiting === null ? [] : [waiting]),
+    ...waitingInvites(s).map(waitingInviteLine),
     ...wildcards.map(wildcardLine),
     ...remote.map(remoteWildcardLine),
   ];

@@ -20,7 +20,12 @@ export type NoticeEvent =
   | "pair_code.used"
   /** To the administrator: a reset code was used, or spoilt by wrong ones (0053). */
   | "reset_code.used"
-  | "reset_code.spoilt";
+  | "reset_code.spoilt"
+  /** Of invitations (5.11 "邀请"): to whom it is for, then to the line's owner. */
+  | "invite.waiting"
+  | "invite.accepted"
+  | "invite.declined"
+  | "invite.expired";
 
 /** A notice as the cloud sent it, checked. */
 export interface Notice {
@@ -43,6 +48,14 @@ export interface Notice {
   removed?: NoticeRemoved;
   /** pair_code.used, reset_code.used, reset_code.spoilt: whose account it is, and the device's check code. */
   pairing?: NoticePairing;
+  /** invite.*: which line, and the other person's account. */
+  invite?: NoticeInvite;
+}
+
+/** What a notice of an invitation is of (5.11). */
+export interface NoticeInvite {
+  line: string;
+  account: string;
 }
 
 /** What a notice of a code the administrator gave is of (5.11). */
@@ -330,7 +343,7 @@ export class CloudNotices {
 }
 
 function detailOf(n: Notice): string | null {
-  const detail = n.key ?? n.approval ?? n.removed ?? n.pairing;
+  const detail = n.key ?? n.approval ?? n.removed ?? n.pairing ?? n.invite;
   return detail === undefined ? null : JSON.stringify(detail);
 }
 
@@ -338,11 +351,12 @@ function detailOf(n: Notice): string | null {
 function more(
   event: unknown,
   json: unknown,
-): Pick<Notice, "key" | "approval" | "removed" | "pairing"> {
+): Pick<Notice, "key" | "approval" | "removed" | "pairing" | "invite"> {
   if (typeof json !== "string") return {};
   if (event === "line.removed") return { removed: JSON.parse(json) as NoticeRemoved };
   if (event === "pair_code.used" || String(event).startsWith("reset_code."))
     return { pairing: JSON.parse(json) as NoticePairing };
+  if (String(event).startsWith("invite.")) return { invite: JSON.parse(json) as NoticeInvite };
   return event === "device.added"
     ? { approval: JSON.parse(json) as NoticeApproval }
     : { key: JSON.parse(json) as NoticeKey };

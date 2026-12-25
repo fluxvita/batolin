@@ -35,6 +35,10 @@ export const NOTICE_EVENTS: readonly NoticeEvent[] = [
   "pair_code.used",
   "reset_code.used",
   "reset_code.spoilt",
+  "invite.waiting",
+  "invite.accepted",
+  "invite.declined",
+  "invite.expired",
 ];
 
 /** To a LAN hub's administrator, of a code they gave: whose, and on which device (0053). */
@@ -67,6 +71,9 @@ function noticeKey(f: Record<string, unknown>): NoticeKey | null {
   if (!thumbprint(device) || !thumbprint(key) || typeof first !== "boolean") return null;
   return { device_id: device, key, first, ...(how === "reset_code" ? { how } : {}) };
 }
+
+/** An account of a LAN hub's, as a notice names it. */
+const LOCAL_ACCOUNT = /^lan:[a-z0-9][a-z0-9._-]{0,31}$/;
 
 /** A line.removed notice as the hub gave it (5.10), before it is kept. */
 export interface LineRemovedNotice extends Notice {
@@ -128,9 +135,18 @@ export function parseNotice(f: Record<string, unknown>): Notice | string {
     return `${event} ${seq}: at must be Unix seconds`;
   }
   if (event === "line.removed") return lineRemoved(f, seq, at);
+  if (event.startsWith("invite.")) {
+    const { line, account } = f;
+    if (!isName(line)) return `${event} ${seq}: line is not a line name`;
+    if (typeof account !== "string" || !LOCAL_ACCOUNT.test(account)) {
+      return `${event} ${seq}: account is not a local account`;
+    }
+    const about = { invite: { line, account } };
+    return { seq, event: event as NoticeEvent, at, device_name: null, method: null, ...about };
+  }
   if (CODE_EVENTS.includes(event)) {
     const { account, device_name: device, check_code } = f;
-    if (typeof account !== "string" || !/^lan:[a-z0-9][a-z0-9._-]{0,31}$/.test(account)) {
+    if (typeof account !== "string" || !LOCAL_ACCOUNT.test(account)) {
       return `${event} ${seq}: account is not a local account`;
     }
     if (typeof device !== "string" || deviceNameProblem(device) !== null) {
@@ -359,6 +375,7 @@ export function noticeRunEvent(n: Notice, ts: string): RunEvent {
     ...(n.device_name === null ? {} : { device: n.device_name }),
     ...(n.method === null ? {} : { reason: n.method }),
     ...(n.removed === undefined ? {} : { line: n.removed.line }),
+    ...(n.invite === undefined ? {} : { line: n.invite.line }),
   };
 }
 
@@ -403,6 +420,7 @@ export function helloNotices(
         ...n.key,
         ...(n.removed === undefined ? {} : { line: n.removed.line }),
         ...n.pairing,
+        ...n.invite,
         // Done on this device: the command line does not warn of it (5.11).
         ...(notices.approvedHere(n) ? { approved_here: true } : {}),
       })),

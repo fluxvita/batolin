@@ -94,6 +94,7 @@ import { isSession } from "../setup-run.ts";
 import { type SkillState, skillState } from "../skill.ts";
 import { waitingForSession } from "../text.ts";
 import { paint, personLooks, signOf, waiting } from "../waiting.ts";
+import { waitingInviteLine, waitingInvites } from "../waiting-invites.ts";
 import { hookState } from "./account.ts";
 import { geminiConfigDir } from "./antigravity-setup.ts";
 import { deviceKeyIn, deviceKeyJson, deviceKeyText } from "./device.ts";
@@ -1094,6 +1095,15 @@ export async function doctorReport(
       host: "local",
       message:
         "batolin is disabled (batolin uninstall left it so): nothing starts the local process by itself, and hooks keep quiet; batolin start enables it again",
+    });
+  }
+
+  for (const i of waitingInvites(local)) {
+    checks.push({
+      level: "info",
+      code: "invite_waiting",
+      host: "local",
+      message: waitingInviteLine(i),
     });
   }
 

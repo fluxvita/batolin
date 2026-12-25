@@ -140,6 +140,7 @@ describe("batolin local status", () => {
         ending_lines: [],
         undeclared_seats: [],
         for_you: { unread: 0, questions: 0 },
+        invites: [],
         stopped_removals: [],
         unclaimed_names: [],
         host_plugins: [],

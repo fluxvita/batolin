@@ -13,7 +13,9 @@ import { checkCode } from "../hub/device/register.ts";
 import { type RulesChange, rulesChanges } from "../hub/proposals/rules-diff.ts";
 import { isDefaultRules } from "../local/line-files.ts";
 import { quoted } from "../names.ts";
+import { invitePage } from "./invite-page.ts";
 import { nameLines, short } from "./names.ts";
+import { personTime } from "./person-time.ts";
 import { visible } from "./picker.ts";
 
 interface Shown {
@@ -22,20 +24,8 @@ interface Shown {
   revoked: boolean;
 }
 
-/**
- * A content's time (5.10: `created`, `exp` are Unix seconds) as the person's clock shows it, with
- * its date when that is not today.
- */
-const time = (s: unknown) => {
-  if (typeof s !== "number" || !Number.isFinite(s)) return "?";
-  const [at, today] = [new Date(s * 1000), new Date()];
-  if (Number.isNaN(at.getTime())) return "?";
-  const two = (n: number) => String(n).padStart(2, "0");
-  const clock = `${two(at.getHours())}:${two(at.getMinutes())}`;
-  return at.toDateString() === today.toDateString()
-    ? clock
-    : `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${clock}`;
-};
+/** A content's times are Unix seconds (5.10: `created`, `exp`). */
+const time = personTime;
 const text = (v: unknown) => visible(typeof v === "string" ? v : (JSON.stringify(v) ?? "?"));
 /** A stable user identifier, which has no space in it (4.15); what is not one, as a name. */
 const user = (v: unknown) =>
@@ -153,6 +143,14 @@ export function confirmPage(content: Record<string, unknown>): string[] {
         "  it then joins with its own keys and a check code someone of that account (or the administrator) compares",
       );
       break;
+    case "invite.create":
+    case "invite.accept":
+    case "invite.revoke": {
+      // A prefix is a name's beginning: in quotes, and whole when it is one.
+      const say = { line: lineName, user, prefix: lineName };
+      lines.push(...invitePage(kind, content, say));
+      break;
+    }
     case "user.add":
       lines.push(
         `  add the account lan:${text(params["name"])} to this LAN hub, with a pairing code for its first device`,
