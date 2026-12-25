@@ -791,6 +791,69 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor('document.getElementById("seat-drawer").hidden');
       await assertNoVisibleHidden("link-confirm-closed");
 
+      // 0051 Declare & remove a seat from the page (#637)
+      await cdp.click("#new-seat-btn");
+      await cdp.waitFor(
+        '!document.getElementById("seat-form-sheet").hidden && document.getElementById("sf-name") !== null',
+      );
+      const warnVisible = await cdp.eval<boolean>(
+        'document.getElementById("seat-form-sheet").textContent.includes("has not pre-allowed batolin commands")',
+      );
+      assert.equal(warnVisible, true, "must warn when Claude Code account lacks batolin allowlist");
+      await cdp.eval(`(() => {
+        const nameInp = document.getElementById("sf-name");
+        nameInp.value = "e2e-qa";
+        nameInp.dispatchEvent(new Event("input", { bubbles: true }));
+        const cwdInp = document.getElementById("sf-cwd");
+        cwdInp.value = "/srv/batolin";
+        cwdInp.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await cdp.click("#sf-preview-btn");
+      await cdp.waitFor('document.getElementById("sf-confirm-add-btn") !== null');
+      const confirmAddText = await cdp.eval<string>(
+        'document.getElementById("seat-form-sheet")?.textContent ?? ""',
+      );
+      assert.ok(
+        confirmAddText.includes('"my-fleet:e2e-qa"'),
+        "must quote seat name on its own line",
+      );
+      assert.ok(
+        confirmAddText.includes('"permission_mode": "manual"'),
+        "must show exact declaration",
+      );
+      await cdp.click("#sf-confirm-add-btn");
+      await cdp.waitFor('document.getElementById("seat-form-sheet").hidden');
+      await cdp.waitFor(
+        '(document.getElementById("now-receipt")?.textContent ?? "").includes("Added my-fleet:e2e-qa. It starts when a message arrives.")',
+      );
+      // Newly created seat drawer opens automatically in stopped state with matching account & no fake context
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("e2e-qa")',
+      );
+      const drawerText = await cdp.eval<string>(
+        'document.getElementById("seat-drawer")?.textContent ?? ""',
+      );
+      assert.equal(
+        drawerText.includes("36%"),
+        false,
+        "newly added seat must not show fake context",
+      );
+      await cdp.click("#drawer-remove-seat-btn");
+      await cdp.waitFor('document.getElementById("sf-confirm-remove-btn") !== null');
+      const confirmRmText = await cdp.eval<string>(
+        'document.getElementById("seat-form-sheet")?.textContent ?? ""',
+      );
+      assert.ok(confirmRmText.includes('"my-fleet:e2e-qa"'), "removal quotes declared seat");
+      assert.equal(
+        confirmRmText.includes("undelivered message"),
+        false,
+        "empty queue must not claim dropped messages",
+      );
+      await cdp.click("#sf-confirm-remove-btn");
+      await cdp.waitFor(
+        'document.getElementById("seat-form-sheet").hidden && document.getElementById("seat-drawer").hidden',
+      );
+
       // Cross-user boundary: foreign seat on team-line renders zero clickable links (plain text only)
       await cdp.eval(`(() => {
         const sel = document.getElementById("line-select");
@@ -1206,9 +1269,56 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
           const nameEl = isl.querySelector(".c-isl-name");
           const metaEl = isl.querySelector(".c-isl-meta");
           const badgeEl = isl.querySelector(".c-isl-badge rect");
-          const dotsEl = isl.querySelector(".c-isl-dots");
-          const ovEl = isl.querySelector(".c-seat-overflow");
+          const celestialEl = isl.querySelector(".c-isl-celestial");
           const jumpEl = isl.querySelector(".cc-quick-btn rect");
+
+          // Verify seat-arc interior: 4-point center emblem, zero solid circle seat dots, legible !/× shapes, and busy-count parity
+          if (!celestialEl) {
+            geometryIssues.push(line + ": missing .c-isl-celestial interior");
+          } else {
+            if (celestialEl.querySelectorAll(".c-star-glyph").length < 1) {
+              geometryIssues.push(line + ": missing .c-star-glyph inside celestial interior");
+            }
+            // Verify non-color geometric shape cues appear for failed (cross) and blocked (exclamation) seats
+            if (line === "scale-fleet") {
+              const shapes = new Set(Array.from(celestialEl.querySelectorAll("[data-seat-shape]")).map((el) => el.getAttribute("data-seat-shape")));
+              for (const need of ["cross", "exclamation", "solid-arc", "open-arc"]) {
+                if (!shapes.has(need)) {
+                  geometryIssues.push(line + ": missing non-color shape " + need + " (got " + [...shapes].join(",") + ")");
+                }
+              }
+            }
+            for (const ex of celestialEl.querySelectorAll('[data-seat-shape="exclamation"]')) {
+              const er = ex.getBoundingClientRect();
+              if (er.height < 9 || er.width < 3) {
+                geometryIssues.push(line + ": exclamation glyph too small (" + er.width.toFixed(1) + "x" + er.height.toFixed(1) + "px)");
+              }
+            }
+            for (const c of celestialEl.querySelectorAll("circle")) {
+              if (!c.classList.contains("c-nebula-veil")) {
+                geometryIssues.push(line + ": unexpected solid circle inside celestial interior");
+              }
+            }
+            // Verify working solid-arc count matches "N busy" count on every island (including team-line)
+            const workingArcCount = celestialEl.querySelectorAll('[data-seat-shape="solid-arc"]').length;
+            const metaText = metaEl?.textContent ?? "";
+            const busyMatch = /(\\d+)\\s+busy/.exec(metaText);
+            const busyTextCount = busyMatch ? Number(busyMatch[1]) : 0;
+            if (workingArcCount !== busyTextCount) {
+              geometryIssues.push(line + ": working arcs (" + workingArcCount + ") !== meta busy (" + busyTextCount + " in '" + metaText + "')");
+            }
+          }
+
+          // Verify no premature truncation on starter and my-fleet
+          if (line === "starter" && (nameEl?.textContent ?? "") !== "starter") {
+            geometryIssues.push("starter: name truncated to '" + (nameEl?.textContent ?? "") + "'");
+          }
+          if (line === "my-fleet") {
+            const mt = metaEl?.textContent ?? "";
+            if (!mt.includes("3 busy") || mt.includes("…")) {
+              geometryIssues.push("my-fleet: meta truncated to '" + mt + "'");
+            }
+          }
 
           // 1. No flat bottom/top cut against the pebble's bounding radius or resource spine
           for (const res of svg.querySelectorAll(".c-res")) {
@@ -1238,8 +1348,8 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
             if (nr.left < pr.left + 2 || nr.right > pr.right - 2) {
               geometryIssues.push(line + ": name overflows pebble (" + nr.left.toFixed(1) + ".." + nr.right.toFixed(1) + " vs " + pr.left.toFixed(1) + ".." + pr.right.toFixed(1) + ")");
             }
-            if (dotsEl && overlaps(dotsEl.getBoundingClientRect(), nr, 0.5)) {
-              geometryIssues.push(line + ": seat dots overlap line name");
+            if (celestialEl && overlaps(celestialEl.getBoundingClientRect(), nr, 0.5)) {
+              geometryIssues.push(line + ": celestial interior overlaps line name");
             }
           }
           if (metaEl) {
@@ -1248,11 +1358,11 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
               geometryIssues.push(line + ": meta overflows pebble");
             }
           }
-          // 3. Badge must never overlap seat dots, line name, or jump button
+          // 3. Badge must never overlap celestial interior, line name, or jump button
           if (badgeEl) {
             const br = badgeEl.getBoundingClientRect();
-            if (dotsEl && overlaps(dotsEl.getBoundingClientRect(), br, 0.5)) {
-              geometryIssues.push(line + ": badge covers seat dots");
+            if (celestialEl && overlaps(celestialEl.getBoundingClientRect(), br, 0.5)) {
+              geometryIssues.push(line + ": badge covers celestial interior");
             }
             if (nameEl && overlaps(nameEl.getBoundingClientRect(), br, 0.5)) {
               geometryIssues.push(line + ": badge covers line name");
@@ -1261,8 +1371,20 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
               geometryIssues.push(line + ": badge covers Jump button");
             }
           }
-          if (ovEl && dotsEl && overlaps(dotsEl.getBoundingClientRect(), ovEl.getBoundingClientRect(), 0.5)) {
-            geometryIssues.push(line + ": +N overflow overlaps seat dots");
+        }
+
+        // Verify every resource card's name & subtitle keep >= 6px margin from the right card border
+        for (const res of svg.querySelectorAll(".c-res")) {
+          const box = res.querySelector(".c-res-box")?.getBoundingClientRect();
+          if (!box) continue;
+          const rid = res.getAttribute("data-cosmos-res") ?? "";
+          for (const cls of [".c-res-name", ".c-res-sub"]) {
+            const te = res.querySelector(cls);
+            if (!te) continue;
+            const tr = te.getBoundingClientRect();
+            if (tr.right > box.right - 6) {
+              geometryIssues.push(rid + " " + cls + " ('" + (te.textContent ?? "") + "') too close to right border (gap=" + (box.right - tr.right).toFixed(1) + "px)");
+            }
           }
         }
 

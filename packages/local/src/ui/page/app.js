@@ -46,6 +46,7 @@ import {
 } from "./overview.js";
 import { createPopoversController } from "./popovers.js";
 import { createSeatDrawerController } from "./seat-drawer.js";
+import { createSeatFormController } from "./seat-form.js";
 import { textElement, visible } from "./text.js";
 import {
   attentionItems,
@@ -744,7 +745,34 @@ const drawerCtrl = createSeatDrawerController({
     recordDecisionHistory(page.decisionHistory, entry);
     popoversCtrl.syncHistoryDot();
   },
+  openRemoveSeatSheet: (seat, line) => void seatFormCtrl.openRemoveSeatSheet(seat, line),
   draw,
+});
+
+const seatFormCtrl = createSeatFormController({
+  page,
+  ask,
+  captureFocusTarget,
+  restoreFocusTarget,
+  copyText,
+  showReceipt,
+  onLinesChanged: async () => {
+    await loadLines();
+    if (page.line !== null) void backfillLine(page.line);
+    draw();
+  },
+  onSeatCreated: async (line, seat, _run) => {
+    await loadLines();
+    if (page.line !== line) selectLine(line);
+    await backfillLine(line);
+    draw();
+    drawerCtrl.openSeatDrawer(seat, { line });
+  },
+  onSeatRemoved: (line, seat) => {
+    if (page.queueSeat === seat && (page.queueLine ?? page.line) === line) {
+      drawerCtrl.closeDrawer();
+    }
+  },
 });
 
 const inboxCtrl = createInboxSheetController({
@@ -2216,9 +2244,13 @@ function wire() {
     void drawerCtrl.sendSeatMessage();
   });
 
-  // Decision Inbox & External Link confirmation backdrops
+  // Decision Inbox, External Link & Seat Form confirmation backdrops
   el("proposal-backdrop").addEventListener("click", () => inboxCtrl.closeProposalSheet());
   el("link-confirm-backdrop").addEventListener("click", () => drawerCtrl.closeLinkConfirm());
+  el("seat-form-backdrop").addEventListener("click", () => {
+    if (!seatFormCtrl.isSeatFormWriting()) seatFormCtrl.closeSeatFormSheet();
+  });
+  el("new-seat-btn").addEventListener("click", () => void seatFormCtrl.openNewSeatSheet());
 
   // Collab view search & disabled composer
   el("tasks-search").addEventListener("input", (e) => {
@@ -2299,7 +2331,10 @@ function wire() {
       return;
     }
     if (e.key === "Escape") {
-      if (drawerCtrl.isLinkConfirmOpen()) {
+      if (seatFormCtrl.isSeatFormOpen()) {
+        e.preventDefault();
+        if (!seatFormCtrl.isSeatFormWriting()) seatFormCtrl.closeSeatFormSheet();
+      } else if (drawerCtrl.isLinkConfirmOpen()) {
         e.preventDefault();
         drawerCtrl.closeLinkConfirm();
       } else if (
