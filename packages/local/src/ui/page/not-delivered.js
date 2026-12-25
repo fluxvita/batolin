@@ -15,6 +15,8 @@ const RECORDS_MAX = 200;
 const MESSAGES_MAX = 60;
 /** The seats asked whether what they could not take was given up. */
 const QUEUES_MAX = 8;
+/** The messages kept once read: what a message says does not change. */
+const KEPT_MAX = 500;
 /** Several entries at once are one question. */
 const SOON_MS = 500;
 /** A name on the wire (4.3): what is not one is never put in a command. */
@@ -144,6 +146,9 @@ export function createLostBlock(deps) {
   let asked = 0;
   /** @type {ReturnType<typeof setTimeout> | null} */
   let soon = null;
+  /** The messages read already, by line and id. */
+  /** @type {Map<string, Rec>} */
+  const kept = new Map();
 
   /** Reads what was not delivered to and from the seat whose details are open. */
   async function refresh() {
@@ -155,13 +160,31 @@ export function createLostBlock(deps) {
       return mine === asked && o.line === line && o.seat === seat;
     };
     const from = new Date(now() - DAY_MS).toISOString();
-    const r = await deps.ask("log.query", { types: LOST_TYPES, from, limit: RECORDS_MAX }, line);
-    if (!still() || !r.ok) return;
-    /** @type {Rec[]} */
-    const records = (Array.isArray(r.result?.events) ? r.result.events : []).filter(
-      (/** @type {Rec} */ e) => LOST_TYPES.includes(str(e["type"])) && str(e["message_id"]) !== "",
+    // Its own asked for by themselves: another seat's, however many, do not push them out.
+    const params = { types: LOST_TYPES, from, limit: RECORDS_MAX };
+    const answers = await Promise.all([
+      deps.ask("log.query", { ...params, seat }, line),
+      deps.ask("log.query", params, line),
+    ]);
+    if (!still() || !answers.some((r) => r.ok)) return;
+    const [own, all] = answers.map((r) =>
+      (r.ok && Array.isArray(r.result?.events) ? r.result.events : []).filter(
+        (/** @type {Rec} */ e) =>
+          LOST_TYPES.includes(str(e["type"])) && str(e["message_id"]) !== "",
+      ),
     );
-    const ids = [...new Set(records.map((e) => str(e["message_id"])))].slice(0, MESSAGES_MAX);
+    /** @type {Rec[]} */
+    const records = [
+      ...own,
+      // Of the others', not those known to be sent by somebody else.
+      ...all.filter((/** @type {Rec} */ e) => {
+        const by = /** @type {Rec | undefined} */ (e["from"]);
+        return by === undefined || (by["kind"] === "seat" && by["name"] === seat);
+      }),
+    ].sort((a, b) => (str(a["ts"]) < str(b["ts"]) ? 1 : str(a["ts"]) > str(b["ts"]) ? -1 : 0));
+    const keyOf = (/** @type {string} */ id) => `${line}\0${id}`;
+    const wanted = [...new Set([...own, ...records].map((e) => str(e["message_id"])))];
+    const ids = wanted.filter((id) => !kept.has(keyOf(id))).slice(0, MESSAGES_MAX);
     const unsure = [
       ...new Set(records.filter((e) => e["type"] === "failed").map(recipientOf)),
     ].slice(0, QUEUES_MAX);
@@ -172,7 +195,8 @@ export function createLostBlock(deps) {
     await Promise.all([
       ...ids.map(async (id) => {
         const m = await deps.ask("msg.get", { message_id: id }, line);
-        if (m.ok && m.result !== null && typeof m.result === "object") messages.set(id, m.result);
+        if (m.ok && m.result !== null && typeof m.result === "object")
+          kept.set(keyOf(id), m.result);
       }),
       ...unsure.map(async (to) => {
         const q = await deps.ask("queue.list", { seat: to }, line);
@@ -181,6 +205,14 @@ export function createLostBlock(deps) {
         }
       }),
     ]);
+    for (const id of wanted) {
+      const m = kept.get(keyOf(id));
+      if (m !== undefined) messages.set(id, m);
+    }
+    for (const k of kept.keys()) {
+      if (kept.size <= KEPT_MAX) break;
+      kept.delete(k);
+    }
     if (still()) renderLost(deps.box, seat, lostRows({ seat, records, messages, givenUp }));
   }
 
@@ -235,6 +267,18 @@ export function refusedSeats(line, records, isHere, now) {
     out.push({ line, seat, code, device: str(r["device"]) });
   }
   return out;
+}
+
+/**
+ * Whether a state object is of a seat on this computer: one of the same name on another carries
+ * its `device_name`, and it is the one that has the name when the hub refused it here.
+ * @param {Rec | undefined} o @param {string | null} localDevice
+ */
+export function isSeatHere(o, localDevice) {
+  if (o === undefined) return false;
+  const device = str(o["device_name"]);
+  // One of another computer that the hub cannot say now has a reason in its place.
+  return device === "" ? !("remote_reason" in o) : device === localDevice;
 }
 
 /** What is said of one, at the top of its line and in its open details. @param {Refused} r */

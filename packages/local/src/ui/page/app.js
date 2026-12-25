@@ -35,7 +35,12 @@ import {
   showOverlaySurface,
   updateSegmentedSlider,
 } from "./motion.js";
-import { createLostBlock, createRefusedNote, failedCountStale } from "./not-delivered.js";
+import {
+  createLostBlock,
+  createRefusedNote,
+  failedCountStale,
+  isSeatHere,
+} from "./not-delivered.js";
 import {
   evaluateLiveNudges,
   fireBackgroundDesktopNotification,
@@ -749,7 +754,8 @@ const refusedNote = createRefusedNote({
   box: el("refused-names"),
   line: () => page.line,
   // Until the line's seats have come none of them is known to be missing.
-  isHere: (seat) => !page.backfillDone || page.status.objects.has(seat),
+  isHere: (seat) =>
+    !page.backfillDone || isSeatHere(page.status.objects.get(seat), page.localDevice),
 });
 
 const lostBlock = createLostBlock({

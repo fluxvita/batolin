@@ -2310,6 +2310,34 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.equal(d.said(), "");
     });
 
+    // Fails if the drawer goes over to the seat of that name on another computer without a word: a
+    // draft for the one that was here would go to it.
+    it("the name is another computer's from one moment to the next: said", (t) => {
+      const d = opened(t, span(1, 3));
+      const objects = (d.page["status"] as { objects: Map<string, unknown> }).objects;
+      const hint = () => d.dom.el("drawer-compose-hint").textContent;
+      const there = { seat: "dev", state: "idle", user: "alice", device_name: "laptop" };
+      d.drawer.setComposeDraft("look at the build");
+      d.drawer.setComposeDeliverNow(true);
+      objects.set("dev", there);
+      d.drawer.renderSeatDrawer();
+      assert.match(d.said(), /^A new session has this name now\./);
+      assert.match(hint(), /read what you wrote before you send it/);
+      assert.equal(d.dom.el("drawer-compose-now").checked, false);
+      // It stays that seat while the hub cannot say where it is, and as it changes.
+      const follows = d.follows().length;
+      objects.set("dev", {
+        seat: "dev",
+        state: "unknown",
+        user: "alice",
+        remote_reason: "offline",
+      });
+      d.drawer.renderSeatDrawer();
+      objects.set("dev", { ...there, state: "working" });
+      d.drawer.renderSeatDrawer();
+      assert.equal(d.follows().length, follows);
+    });
+
     // Fails if a seat of which nothing has come yet is said to be gone, or breaks the script.
     it("a seat not known yet is not gone", (t) => {
       const d = opened(t, []);

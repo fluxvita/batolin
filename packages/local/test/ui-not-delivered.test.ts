@@ -7,6 +7,7 @@ import {
   createLostBlock,
   createRefusedNote,
   failedCountStale,
+  isSeatHere,
   lostRows,
   refusedSeats,
   refusedText,
@@ -168,16 +169,45 @@ describe("the block in a seat's details", () => {
     assert.equal(lines.at(-1), "and 2 more: batolin log --seat dev");
   });
 
+  // Fails if what other seats did not get pushes out what this one did not, or if a message is read
+  // again each time something else is not delivered.
+  it("its own asked for by themselves; a message read once", async (t) => {
+    const { box, said } = fakePage(t);
+    const read: string[] = [];
+    const others = Array.from({ length: 200 }, (_, i) => record("expired", `x${i}`, "ops"));
+    const block = createLostBlock({
+      ask: async (op, params) => {
+        if (op === "log.query") {
+          const events = params?.["seat"] === "dev" ? [record("expired", "a", "dev")] : others;
+          return { ok: true, result: { events } };
+        }
+        const id = String(params?.["message_id"]);
+        read.push(id);
+        return { ok: true, result: message(id, seat("orch"), id === "a" ? "dev" : "ops")[1] };
+      },
+      box: box as never,
+      open: () => ({ line: "team", seat: "dev" }),
+      now: () => NOW,
+    });
+    await block.refresh();
+    assert.equal(read[0], "a");
+    assert.equal(read.length, 60);
+    assert.match(said()[2] ?? "", /"body of a"/);
+    await block.refresh();
+    assert.equal(read.filter((id) => id === "a").length, 1);
+    assert.equal(new Set(read).size, read.length);
+  });
+
   // Fails if what was read for one seat is shown in another's details, or stays when they close.
   it("other details open meanwhile: theirs only", async (t) => {
     const { box } = fakePage(t);
     let open: { line: string | null; seat: string | null } = { line: "team", seat: "dev" };
-    let answer: (v: unknown) => void = () => {};
+    const answers: ((v: unknown) => void)[] = [];
     const block = createLostBlock({
       ask: (op, params) =>
         op === "log.query"
           ? new Promise((resolve) => {
-              answer = resolve;
+              answers.push(resolve);
             })
           : Promise.resolve({
               ok: true,
@@ -190,7 +220,9 @@ describe("the block in a seat's details", () => {
     const first = block.refresh();
     open = { line: null, seat: null };
     block.changed();
-    answer({ ok: true, result: { events: [record("expired", "a", "dev")] } });
+    for (const answer of answers) {
+      answer({ ok: true, result: { events: [record("expired", "a", "dev")] } });
+    }
     await first;
     assert.equal(box.hidden, true);
   });
@@ -221,6 +253,16 @@ describe("a seat whose name the hub refused", () => {
     assert.deepEqual(seats([refused({ line: "other" })]), []);
     assert.deepEqual(seats([refused({ ts: ago(24 * 60 + 1) })]), []);
     assert.deepEqual(seats([refused({ seat: "a; rm -rf ~" })]), []);
+  });
+
+  // Fails if the seat of that name on the computer that has it, which the page shows, is taken for
+  // this computer's: nothing would be said just when another computer has the name.
+  it("a seat of the same name on another computer is not here", () => {
+    assert.equal(isSeatHere({ seat: "dev", device_name: "box" }, "desk"), false);
+    assert.equal(isSeatHere({ seat: "dev", remote_reason: "offline" }, "desk"), false);
+    assert.equal(isSeatHere({ seat: "dev", device_name: "desk" }, "desk"), true);
+    assert.equal(isSeatHere({ seat: "dev" }, "desk"), true);
+    assert.equal(isSeatHere(undefined, "desk"), false);
   });
 
   // Fails if who has the name, or how to take part under another, is not said.

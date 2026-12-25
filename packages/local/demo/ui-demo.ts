@@ -221,6 +221,8 @@ const solo = line(
         },
       ],
     }),
+    // This computer's @helper was refused: the name is this one's (below).
+    seat("helper", { device_name: "alice-desktop", user: ME }),
     source("github"),
   ],
 );
