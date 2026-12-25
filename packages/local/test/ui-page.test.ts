@@ -63,6 +63,7 @@ import {
   submitProposalDecision,
 } from "../src/ui/page/inbox-sheet.js";
 import { evictRemovedSeat, latestOnly, reconcileStatusObjects } from "../src/ui/page/model.js";
+import { hideOverlaySurface, showOverlaySurface } from "../src/ui/page/motion.js";
 import {
   evaluateLiveNudges,
   HISTORICAL_NUDGE_GRACE_MS,
@@ -9774,6 +9775,68 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       );
       assert.equal(cronTip.includes("Not connected."), false);
     } finally {
+      dom.restore();
+    }
+  });
+
+  it("guards showOverlaySurface/hideOverlaySurface against same-frame rAF races and cancels active WAAPI animations", () => {
+    const dom = installFakeDom(["test-surface", "test-backdrop"]);
+    const g = globalThis as Record<string, unknown>;
+    const origRaf = g["requestAnimationFrame"];
+    const origCancel = g["cancelAnimationFrame"];
+    const origWin = g["window"];
+    try {
+      const queued = new Map<number, (ts: number) => void>();
+      let nextId = 1;
+      g["requestAnimationFrame"] = (cb: (ts: number) => void) => {
+        const id = nextId++;
+        queued.set(id, cb);
+        return id;
+      };
+      g["cancelAnimationFrame"] = (id: number) => {
+        queued.delete(id);
+      };
+      g["window"] = {
+        matchMedia: () => ({ matches: true }),
+        setTimeout,
+        clearTimeout,
+      };
+
+      const surface = dom.el("test-surface");
+      const backdrop = dom.el("test-backdrop");
+      surface.hidden = true;
+      backdrop.hidden = true;
+      let cancelledAnims = 0;
+      (surface as unknown as { getAnimations: () => Array<{ cancel: () => void }> }).getAnimations =
+        () => [
+          {
+            cancel: () => {
+              cancelledAnims++;
+            },
+          },
+        ];
+
+      showOverlaySurface(surface as never, backdrop as never);
+      assert.equal(surface.hidden, false);
+      assert.equal(queued.size, 1);
+      assert.equal(cancelledAnims, 1);
+
+      // Immediate same-frame close cancels pending rAF and hides surface cleanly
+      hideOverlaySurface(surface as never, backdrop as never, { immediate: true });
+      assert.equal(queued.size, 0);
+      assert.equal(surface.hidden, true);
+      assert.equal(surface.classList.contains("is-open"), false);
+      assert.equal(cancelledAnims, 2);
+
+      // Even if surface.hidden becomes true directly before rAF fires, callback must not add .is-open
+      showOverlaySurface(surface as never, backdrop as never);
+      surface.hidden = true;
+      for (const cb of queued.values()) cb(16);
+      assert.equal(surface.classList.contains("is-open"), false);
+    } finally {
+      g["requestAnimationFrame"] = origRaf;
+      g["cancelAnimationFrame"] = origCancel;
+      g["window"] = origWin;
       dom.restore();
     }
   });
