@@ -13,10 +13,12 @@ import {
   buildPersonPublishParams,
   CANNOT_ANSWER_WARNING,
   DELIVER_NOW_NOTE,
-  FOREIGN_SEAT_COMPOSE_NOTE,
+  formatDeliveryLimitNotice,
+  formatForeignSeatNote,
   formatPersonPublishError,
   formatRejectedReason,
   isSendingUnavailableError,
+  PERMISSION_WAIT_NOTE,
   parseCannotAnswer,
   parseSeatEnterResult,
   SENDING_UNAVAILABLE_MESSAGE,
@@ -98,18 +100,28 @@ export function createSeatDrawerController(deps) {
   let linkConfirmArmTimer = null;
   /** @type {((ev: KeyboardEvent) => void) | null} */
   let linkConfirmKeyHandler = null;
-  let composeDraft = "";
+  /** @type {Map<string, string>} */
+  const draftsBySeat = new Map();
   let composeDeliverNow = false;
-  let composeSending = false;
+  /** @type {Set<string>} */
+  const inFlightSeats = new Set();
   /** @type {{ kind: "ok" | "error", text: string } | null} */
   let composeStatus = null;
   let composeRulesSeq = 0;
-  /** @type {Map<string, { id: string, line: string, seat: string, body: string, ts: string, deliver: "turn" | "now", urgent: boolean, relayed: boolean }[]>} */
+  /** @type {Map<string, { id: string, line: string, seat: string, body: string, ts: string, deliver: "turn" | "now", urgent: boolean, relayed: boolean, limitNotice: string | null }[]>} */
   const sentBySeat = new Map();
 
   /** @param {string | null} line @param {string} seat */
   function seatKey(line, seat) {
     return `${line ?? ""}\0${seat}`;
+  }
+
+  /** @param {string | null} line @returns {Map<string, Record<string, unknown>> | null} */
+  function messagesForLine(line) {
+    if (line !== null && line !== page.line) {
+      return page.allLines?.get(line)?.messages ?? null;
+    }
+    return page.messages instanceof Map ? page.messages : null;
   }
 
   /** @param {string | null} line @param {string} seat */
@@ -136,13 +148,80 @@ export function createSeatDrawerController(deps) {
     });
   }
 
+  /** Returns merged person-sent messages (live sends + fetched history) and their replies from `seat`.
+   * @param {string | null} line @param {string} seat */
+  function collectSentAndReplies(line, seat) {
+    const key = seatKey(line, seat);
+    /** @type {Map<string, { id: string, line: string, seat: string, body: string, ts: string, deliver: "turn" | "now", urgent: boolean, relayed: boolean, limitNotice: string | null }>} */
+    const byId = new Map();
+    for (const item of sentBySeat.get(key) ?? []) byId.set(item.id, item);
+    const msgs = messagesForLine(line);
+    if (msgs !== null) {
+      for (const m of msgs.values()) {
+        const id = typeof m["id"] === "string" ? m["id"] : "";
+        const from = /** @type {{ kind?: unknown } | undefined} */ (m["from"]);
+        if (
+          id !== "" &&
+          !byId.has(id) &&
+          from?.kind === "person" &&
+          m["subject"] === `seat.${seat}`
+        ) {
+          byId.set(id, {
+            id,
+            line: line ?? "",
+            seat,
+            body: typeof m["body"] === "string" ? m["body"] : "",
+            ts: typeof m["ts"] === "string" ? m["ts"] : "",
+            deliver: m["urgent"] === true ? "now" : "turn",
+            urgent: m["urgent"] === true,
+            relayed: false,
+            limitNotice: null,
+          });
+        }
+      }
+    }
+    const items = [...byId.values()].sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0));
+    /** @type {Map<string, { id: string, body: string, ts: string }[]>} */
+    const repliesById = new Map();
+    if (msgs !== null && items.length > 0) {
+      for (const m of msgs.values()) {
+        const subj = typeof m["subject"] === "string" ? m["subject"] : "";
+        const replyTo = typeof m["reply_to"] === "string" ? m["reply_to"] : "";
+        const from = /** @type {{ kind?: unknown, name?: unknown } | undefined} */ (m["from"]);
+        if (
+          !subj.startsWith("person.") ||
+          !byId.has(replyTo) ||
+          from?.kind !== "seat" ||
+          from?.name !== seat
+        ) {
+          continue;
+        }
+        const list = repliesById.get(replyTo) ?? [];
+        list.push({
+          id: typeof m["id"] === "string" ? m["id"] : "",
+          body: typeof m["body"] === "string" ? m["body"] : "",
+          ts: typeof m["ts"] === "string" ? m["ts"] : "",
+        });
+        repliesById.set(replyTo, list);
+      }
+      for (const list of repliesById.values()) {
+        list.sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0));
+      }
+    }
+    return { items: items.slice(-6), repliesById };
+  }
+
   /** Updates only the composer & sent-status rows without clobbering focus or typed draft. */
   function syncComposer() {
     const seat = page.queueSeat;
     if (seat === null) return;
     const line = drawerLine();
+    const key = seatKey(line, seat);
     const o = drawerObject(line, seat);
-    const isForeign = typeof o?.["user"] === "string" && o["user"] !== "" && o["user"] !== page.me;
+    const owner = typeof o?.["user"] === "string" ? o["user"] : "";
+    const isForeign = owner !== "" && owner !== page.me;
+    const foreignNote = isForeign ? formatForeignSeatNote(owner) : "";
+    const deviceName = typeof o?.["device_name"] === "string" ? o["device_name"] : null;
     const unavailable =
       page.sendingUnavailableReason !== null && page.sendingUnavailableReason !== undefined
         ? String(page.sendingUnavailableReason)
@@ -150,6 +229,12 @@ export function createSeatDrawerController(deps) {
           ? SENDING_UNAVAILABLE_MESSAGE
           : null;
     const disabled = isForeign || unavailable !== null;
+    const sendingHere = inFlightSeats.has(key);
+    const draft = draftsBySeat.get(key) ?? "";
+    const sq = !isForeign ? seatQuestion(o) : null;
+    const att = /** @type {{ kind?: unknown } | undefined} */ (o?.["attention"]);
+    const waitingPermission =
+      !disabled && (sq?.kind === "permission" || att?.kind === "permission");
 
     const inp = /** @type {HTMLTextAreaElement} */ (el("drawer-compose-input"));
     const sendBtn = /** @type {HTMLButtonElement} */ (el("drawer-compose-send"));
@@ -159,6 +244,7 @@ export function createSeatDrawerController(deps) {
       document.getElementById("drawer-compose-turn")
     );
     const warnEl = document.getElementById("drawer-compose-warn");
+    const permNoteEl = document.getElementById("drawer-compose-perm-note");
     const nowNoteEl = document.getElementById("drawer-compose-now-note");
     const sentListEl = document.getElementById("drawer-sent-list");
     const hintEl = el("drawer-compose-hint");
@@ -166,33 +252,38 @@ export function createSeatDrawerController(deps) {
     attachBtn.disabled = true;
     attachBtn.hidden = true;
 
-    inp.disabled = disabled || composeSending;
-    if (inp.value !== composeDraft) inp.value = composeDraft;
+    inp.disabled = disabled || sendingHere;
+    if (inp.value !== draft) inp.value = draft;
     inp.placeholder = isForeign
-      ? FOREIGN_SEAT_COMPOSE_NOTE
+      ? foreignNote
       : unavailable !== null
         ? unavailable
         : `Message @${seat}…`;
 
     const effectiveNow = !disabled && composeDeliverNow;
-    nowRadio.disabled = disabled || composeSending;
+    nowRadio.disabled = disabled || sendingHere;
     nowRadio.checked = effectiveNow;
     if (turnRadio !== null) {
-      turnRadio.disabled = disabled || composeSending;
+      turnRadio.disabled = disabled || sendingHere;
       turnRadio.checked = !effectiveNow;
     }
 
-    const canSend = !disabled && !composeSending && composeDraft.trim() !== "";
+    const canSend = !disabled && !sendingHere && draft.trim() !== "";
     sendBtn.disabled = !canSend;
     const sendLabel = sendBtn.querySelector("span:last-child");
     const nextBtnText =
-      unavailable !== null ? "Send unavailable" : composeSending ? "Sending…" : "Send";
+      unavailable !== null ? "Send unavailable" : sendingHere ? "Sending…" : "Send";
     if (sendLabel !== null) sendLabel.textContent = nextBtnText;
     else sendBtn.textContent = nextBtnText;
 
     if (nowNoteEl !== null) {
       nowNoteEl.hidden = !effectiveNow;
       nowNoteEl.textContent = effectiveNow ? DELIVER_NOW_NOTE : "";
+    }
+
+    if (permNoteEl !== null) {
+      permNoteEl.hidden = !waitingPermission;
+      permNoteEl.textContent = waitingPermission ? PERMISSION_WAIT_NOTE : "";
     }
 
     if (warnEl !== null) {
@@ -206,7 +297,7 @@ export function createSeatDrawerController(deps) {
     }
 
     if (isForeign) {
-      hintEl.textContent = FOREIGN_SEAT_COMPOSE_NOTE;
+      hintEl.textContent = foreignNote;
     } else if (unavailable !== null) {
       hintEl.textContent = unavailable;
     } else if (composeStatus !== null) {
@@ -216,34 +307,69 @@ export function createSeatDrawerController(deps) {
     }
 
     if (sentListEl !== null) {
-      const sent = sentBySeat.get(seatKey(line, seat)) ?? [];
-      if (sent.length === 0) {
+      const { items, repliesById } = collectSentAndReplies(line, seat);
+      if (items.length === 0) {
         sentListEl.hidden = true;
         sentListEl.replaceChildren();
       } else {
         sentListEl.hidden = false;
         sentListEl.replaceChildren(
-          ...sent.slice(-4).map((item) => {
+          ...items.map((item) => {
             const rej = page.rejectedMessages?.get(item.id) ?? null;
+            const handed = page.handedMessages?.get(item.id) ?? null;
+            const isHanded = handed !== null && (handed.seat === null || handed.seat === item.seat);
             const li = document.createElement("li");
-            li.className = `drawer-sent-row${rej !== null ? " is-rejected" : ""}`;
+            const stateCls =
+              rej !== null
+                ? " is-rejected"
+                : isHanded
+                  ? " is-delivered"
+                  : item.limitNotice !== null
+                    ? " is-limited"
+                    : "";
+            li.className = `drawer-sent-row${stateCls}`;
             li.setAttribute("data-msg-id", item.id);
             const snippet = item.body.replace(/\s+/g, " ").trim();
             const clipped = snippet.length > 72 ? `${snippet.slice(0, 71)}…` : snippet;
             const metaText =
               rej !== null
-                ? `Not delivered: ${formatRejectedReason(rej.reason)}`
-                : item.relayed
-                  ? item.deliver === "now"
-                    ? "Now · sent to hub"
-                    : "Sent to hub"
-                  : item.deliver === "now"
-                    ? "Now · queued"
-                    : "Queued";
-            li.append(
+                ? `Not delivered: ${formatRejectedReason(rej.reason, { deviceName })}`
+                : isHanded
+                  ? "Delivered"
+                  : item.limitNotice !== null
+                    ? item.limitNotice
+                    : item.relayed
+                      ? "Accepted here, waiting for the hub"
+                      : item.deliver === "now"
+                        ? "Now · queued"
+                        : "Queued";
+            const head = document.createElement("div");
+            head.className = "drawer-sent-head";
+            head.append(
               t("span", clipped, { className: "drawer-sent-body" }),
               t("span", metaText, { className: "drawer-sent-meta" }),
             );
+            li.append(head);
+
+            const replies = repliesById.get(item.id) ?? [];
+            if (replies.length > 0) {
+              const repWrap = document.createElement("div");
+              repWrap.className = "drawer-sent-replies";
+              for (const rep of replies) {
+                const repRow = document.createElement("div");
+                repRow.className = "drawer-sent-reply";
+                repRow.setAttribute("data-reply-id", rep.id);
+                const when = rep.ts !== "" ? formatTranscriptTime(rep.ts) : "";
+                repRow.append(
+                  t("span", when !== "" ? `Reply · ${when}` : "Reply", {
+                    className: "drawer-sent-reply-meta",
+                  }),
+                  renderPlainText(document, rep.body, { className: "drawer-sent-reply-body" }),
+                );
+                repWrap.append(repRow);
+              }
+              li.append(repWrap);
+            }
             return li;
           }),
         );
@@ -253,7 +379,11 @@ export function createSeatDrawerController(deps) {
 
   /** @param {string} value */
   function setComposeDraft(value) {
-    composeDraft = value;
+    const seat = page.queueSeat;
+    if (seat === null) return;
+    const key = seatKey(drawerLine(), seat);
+    if (value === "") draftsBySeat.delete(key);
+    else draftsBySeat.set(key, value);
     if (composeStatus?.kind === "error") composeStatus = null;
     syncComposer();
   }
@@ -266,13 +396,16 @@ export function createSeatDrawerController(deps) {
 
   /** Sends the current drawer draft as the person (decision 0042, spec §4.14). */
   async function sendSeatMessage() {
-    const seat = page.queueSeat;
-    const line = drawerLine();
-    if (seat === null || line === null || line === "" || composeSending) return false;
-    const o = drawerObject(line, seat);
-    const isForeign = typeof o?.["user"] === "string" && o["user"] !== "" && o["user"] !== page.me;
+    const sentSeat = page.queueSeat;
+    const sentLine = drawerLine();
+    if (sentSeat === null || sentLine === null || sentLine === "") return false;
+    const sendKey = seatKey(sentLine, sentSeat);
+    if (inFlightSeats.has(sendKey)) return false;
+    const o = drawerObject(sentLine, sentSeat);
+    const owner = typeof o?.["user"] === "string" ? o["user"] : "";
+    const isForeign = owner !== "" && owner !== page.me;
     if (isForeign) {
-      composeStatus = { kind: "error", text: FOREIGN_SEAT_COMPOSE_NOTE };
+      composeStatus = { kind: "error", text: formatForeignSeatNote(owner) };
       syncComposer();
       return false;
     }
@@ -286,62 +419,82 @@ export function createSeatDrawerController(deps) {
       syncComposer();
       return false;
     }
-    const body = composeDraft;
+    const body = draftsBySeat.get(sendKey) ?? "";
     if (body.trim() === "") return false;
     const deliverNow = composeDeliverNow;
-    const params = buildPersonPublishParams({ seat, body, deliverNow });
-    composeSending = true;
+    const params = buildPersonPublishParams({ seat: sentSeat, body, deliverNow });
+    inFlightSeats.add(sendKey);
     composeStatus = null;
     syncComposer();
+    const stillHere = () => page.queueSeat === sentSeat && drawerLine() === sentLine;
     try {
-      const r = await deps.ask("msg.publish", params, line);
+      const r = await deps.ask("msg.publish", params, sentLine);
       if (!r.ok) {
         if (isSendingUnavailableError(r.error)) {
           page.sendingUnavailableReason = SENDING_UNAVAILABLE_MESSAGE;
         }
         const errText = formatPersonPublishError(r.error);
-        composeStatus = { kind: "error", text: errText };
+        if (stillHere()) composeStatus = { kind: "error", text: errText };
         deps.showReceipt(errText, true);
         return false;
       }
-      const res = /** @type {{ id?: unknown, relayed?: unknown }} */ (r.result ?? {});
+      const res =
+        /** @type {{ id?: unknown, relayed?: unknown, deliveries?: unknown, near_limit?: unknown }} */ (
+          r.result ?? {}
+        );
       const msgId = typeof res.id === "string" ? res.id : "";
       const relayed = res.relayed === true;
+      const limitNotice = formatDeliveryLimitNotice({
+        seat: sentSeat,
+        deliveries: Array.isArray(res.deliveries) ? res.deliveries : [],
+        nearLimit:
+          res.near_limit !== null && typeof res.near_limit === "object"
+            ? /** @type {{ limit?: unknown, resets_at?: unknown }} */ (res.near_limit)
+            : null,
+      });
       if (msgId !== "") {
-        const key = seatKey(line, seat);
-        const list = sentBySeat.get(key) ?? [];
+        const list = sentBySeat.get(sendKey) ?? [];
         list.push({
           id: msgId,
-          line,
-          seat,
+          line: sentLine,
+          seat: sentSeat,
           body,
           ts: new Date().toISOString(),
           deliver: deliverNow ? "now" : "turn",
           urgent: deliverNow,
           relayed,
+          limitNotice,
         });
-        sentBySeat.set(key, list.slice(-20));
+        sentBySeat.set(sendKey, list.slice(-20));
       }
-      composeDraft = "";
-      composeDeliverNow = false;
-      composeStatus = {
-        kind: "ok",
-        text: relayed
-          ? "Sent to hub; waiting for delivery."
-          : deliverNow
-            ? "Queued for delivery now."
-            : "Queued for when this turn ends.",
-      };
+      // Clear only the draft of the seat that was actually sent, never a seat switched to mid-flight.
+      draftsBySeat.delete(sendKey);
+      if (stillHere()) {
+        composeDeliverNow = false;
+        composeStatus = {
+          kind: limitNotice !== null ? "error" : "ok",
+          text:
+            limitNotice !== null
+              ? limitNotice
+              : relayed
+                ? "Accepted here, waiting for the hub."
+                : deliverNow
+                  ? "Queued for delivery now."
+                  : "Queued for when this turn ends.",
+        };
+      }
       deps.showReceipt(
-        relayed
-          ? `Sent to @${seat} via hub`
-          : deliverNow
-            ? `Sent to @${seat} (now)`
-            : `Sent to @${seat}`,
+        limitNotice !== null
+          ? limitNotice
+          : relayed
+            ? `Accepted for @${sentSeat}; waiting for the hub`
+            : deliverNow
+              ? `Sent to @${sentSeat} (now)`
+              : `Sent to @${sentSeat}`,
       );
       return true;
     } finally {
-      composeSending = false;
+      inFlightSeats.delete(sendKey);
       syncComposer();
     }
   }
@@ -690,13 +843,11 @@ export function createSeatDrawerController(deps) {
       el("triage-dock").removeAttribute("data-sig");
     }
     const targetLine = opts.line && opts.line !== "" ? opts.line : page.line;
-    const sameSeat = page.queueLine === targetLine && page.queueSeat === seat;
     page.queueLine = targetLine;
     page.queueSeat = seat;
     page.drawerTab = opts.tab ?? "overview";
     composeDeliverNow = false;
     composeStatus = null;
-    if (!sameSeat) composeDraft = "";
     showOverlaySurface(el("seat-drawer"), el("drawer-backdrop"));
     renderSeatDrawer();
     void loadQueue();

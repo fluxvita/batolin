@@ -261,6 +261,8 @@ const page = {
   cannotAnswerByLine: new Map(),
   /** @type {Map<string, { messageId: string, line: string, seat: string | null, reason: string, ts: string }>} */
   rejectedMessages: new Map(),
+  /** @type {Map<string, { messageId: string, line: string, seat: string | null, ts: string }>} */
+  handedMessages: new Map(),
   /** @type {string | null} */
   sendingUnavailableReason: null,
   rulesRev: 0,
@@ -1007,6 +1009,7 @@ function pumpMsgFetchQueue() {
             page.messages = snap.messages;
             page.threads = snap.threads;
           }
+          if (job.line === (page.queueLine ?? page.line)) drawerCtrl.syncComposer();
           draw();
         }
       })
@@ -1054,6 +1057,10 @@ function ingestLogRecord(record, line, live) {
       page.rejectedMessages.set(rej.messageId, rej);
       drawerCtrl.syncComposer();
       draw();
+    },
+    onHanded: (handed) => {
+      page.handedMessages.set(handed.messageId, handed);
+      drawerCtrl.syncComposer();
     },
     onLineChange: (lc) => {
       if (lc.current !== undefined) page.current = lc.current;

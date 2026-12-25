@@ -321,6 +321,7 @@ const SHELL = `<!doctype html>
 </div>
 <form id="drawer-composer" class="drawer-composer">
 <div id="drawer-compose-warn" class="drawer-compose-warn" role="alert" hidden></div>
+<p id="drawer-compose-perm-note" class="drawer-compose-perm-note" hidden></p>
 <ul id="drawer-sent-list" class="drawer-sent-list" aria-label="Messages sent from this page" hidden></ul>
 <textarea id="drawer-compose-input" class="drawer-compose-input" rows="2" placeholder="Write a message to this seat…"></textarea>
 <p id="drawer-compose-now-note" class="drawer-compose-now-note" hidden></p>

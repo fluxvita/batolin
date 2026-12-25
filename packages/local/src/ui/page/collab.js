@@ -629,8 +629,11 @@ function message(m, v) {
   );
   const rej = v.rejectedMessages?.get(m.id) ?? null;
   if (rej !== null) {
+    const targetSeat = to?.kind === "seat" ? v.states.get(to.name) : undefined;
+    const deviceName =
+      typeof targetSeat?.["device_name"] === "string" ? targetSeat["device_name"] : null;
     bubble.append(
-      t("p", `Not delivered: ${formatRejectedReason(rej.reason)}`, {
+      t("p", `Not delivered: ${formatRejectedReason(rej.reason, { deviceName })}`, {
         className: "msg-rejected",
       }),
     );

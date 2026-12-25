@@ -460,7 +460,10 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       })()`);
       await cdp.click("#drawer-compose-send");
       await cdp.waitFor(
-        'document.querySelectorAll("#drawer-sent-list .drawer-sent-row").length === 1',
+        'document.querySelectorAll("#drawer-sent-list .drawer-sent-row").length >= 1 && (document.getElementById("drawer-sent-list")?.textContent ?? "").includes("Delivered")',
+      );
+      await cdp.waitFor(
+        '(document.getElementById("drawer-sent-list")?.textContent ?? "").includes("Received and looking at it now.")',
       );
       const afterSend = await cdp.eval<{ turnChecked: boolean; value: string }>(
         `({ turnChecked: Boolean(document.getElementById("drawer-compose-turn")?.checked), value: document.getElementById("drawer-compose-input")?.value ?? "" })`,
@@ -504,7 +507,10 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       const rejText = await cdp.eval<string>(
         'document.querySelector("#drawer-sent-list .drawer-sent-row.is-rejected")?.textContent ?? ""',
       );
-      assert.ok(rejText.includes("Not delivered"), `expected Not delivered row, got: ${rejText}`);
+      assert.ok(
+        rejText.includes('The batolin on "alice-desktop" does not accept messages'),
+        `expected device-named rejection row, got: ${rejText}`,
+      );
 
       // Re-open @ui for transcript assertions below
       await cdp.click("#drawer-close");

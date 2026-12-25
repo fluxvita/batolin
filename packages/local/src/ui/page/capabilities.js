@@ -6,17 +6,51 @@
 export const SENDING_UNAVAILABLE_MESSAGE =
   "Sending messages from this page is not available on this local process yet. Click Enter to continue in the host terminal.";
 
-/** Shown whenever the user selects "Now" delivery in the seat composer (spec §4.13, decision 0042). */
+/** Shown whenever the user selects "Now" delivery in the seat composer (decision 0042). */
 export const DELIVER_NOW_NOTE =
   "The session sees the message only when the command it is running is done. To stop a running command, enter the session and interrupt it.";
 
-/** Shown when `rules.show.cannot_answer` lists the selected seat (spec §4.13, decision 0042). */
+/** Shown when `rules.show.cannot_answer` lists the selected seat (decision 0042). */
 export const CANNOT_ANSWER_WARNING =
   "This seat cannot reply to you under the current rules. You can still send; to allow replies, add person.* to its publish.allow in version 4 rules.";
 
-/** Shown when opening another user's seat on a shared line (spec §6.2). */
-export const FOREIGN_SEAT_COMPOSE_NOTE =
-  "Cross-user boundary (§6.2): you can only send messages to your own seats.";
+/** Shown in the composer when the seat is waiting at a permission question (decision 0042). */
+export const PERMISSION_WAIT_NOTE =
+  "This does not answer the question it is waiting for: enter the session for that.";
+
+const UNSEEN_RE =
+  /[\p{Cc}\p{Zl}\p{Zp}\u{FFF9}-\u{FFFB}\u115F\u1160\u3164\uFFA0]|[[\p{Cf}&&\p{Default_Ignorable_Code_Point}]--[\u200C\u200D]]/gv;
+const UNSEEN_TOO_RE = /[\p{Default_Ignorable_Code_Point}--[\u200C\u200D\uFE0E\uFE0F]]/gv;
+const MARKS_RE = /[\p{Quotation_Mark}\u2033\u2036\u02ba\u02dd\u02ee\u05f4\u3003\\]/gu;
+const SINGLE_RE = /['\u2018\u2019\u201a\u201b\u2039\u203a\uff07]/;
+const PAIR_RE = /(?<=['\u2018\u2019\u201a\u201b\uff07])['\u2018\u2019\u201a\u201b\uff07]/gu;
+const BLANKS_RE = /(?<=[\p{Zs}\u2800])[\p{Zs}\u2800]/gu;
+
+/**
+ * Quotes an external name (person, device, session, account) identically to `src/names.ts` `quoted`.
+ * @param {unknown} name
+ * @returns {string}
+ */
+export function quoteExternalName(name) {
+  const inside = String(name)
+    .replace(UNSEEN_RE, "?")
+    .replace(UNSEEN_TOO_RE, "?")
+    .replace(MARKS_RE, (c) => (SINGLE_RE.test(c) ? c : `\\${c}`))
+    .replace(PAIR_RE, (c) => `\\${c}`)
+    .replace(BLANKS_RE, "\u2423");
+  return `"${inside}"`;
+}
+
+/**
+ * Formats the notice shown when opening another user's seat on a shared line.
+ * @param {unknown} owner
+ * @returns {string}
+ */
+export function formatForeignSeatNote(owner) {
+  const name =
+    typeof owner === "string" && owner !== "" ? quoteExternalName(owner) : "another user";
+  return `This is ${name}'s seat. You can write only to your own.`;
+}
 
 /**
  * Extracts `cannot_answer` seat names strictly from a `rules.show` response.
@@ -46,18 +80,13 @@ export function buildPersonPublishParams(input) {
 }
 
 /**
- * Returns true when an error from `msg.publish` indicates the connected UI or local process
- * does not support sending from the page yet (spec §4.13).
+ * Returns true when an error from `msg.publish` indicates the connected UI process does not list
+ * `msg.publish` yet (never matches English error text so a single refusal cannot lock the page).
  * @param {{ code?: unknown, message?: unknown } | null | undefined} error
  * @returns {boolean}
  */
 export function isSendingUnavailableError(error) {
-  const code = typeof error?.code === "string" ? error.code : "";
-  if (code === "not_listed") return true;
-  if (code === "not_allowed" && typeof error?.message === "string") {
-    return /cannot publish/i.test(error.message);
-  }
-  return false;
+  return error?.code === "not_listed";
 }
 
 /**
@@ -107,16 +136,95 @@ export function extractRejectedLogRecord(record) {
 }
 
 /**
- * Formats a `rejected` log reason into concise plain English for the affected message.
+ * Formats a `rejected` log reason into a plain-English sentence naming the remote computer when known.
  * @param {string} reason
+ * @param {{ deviceName?: string | null }} [opts]
  * @returns {string}
  */
-export function formatRejectedReason(reason) {
+export function formatRejectedReason(reason, opts = {}) {
   const clean = reason.trim();
+  const deviceLabel =
+    typeof opts.deviceName === "string" && opts.deviceName.trim() !== ""
+      ? quoteExternalName(opts.deviceName.trim())
+      : "the remote computer";
   if (/unsupported_target/i.test(clean)) {
-    return "The remote device's batolin does not accept messages from a person yet; upgrade it there.";
+    return `The batolin on ${deviceLabel} does not accept messages from a person yet; upgrade it there.`;
   }
-  return clean || "Refused by the hub or receiving device.";
+  if (/\bexpired\b/i.test(clean)) {
+    return "The message expired before it could be delivered.";
+  }
+  if (/\bleft_cloud\b|\bleft_line\b/i.test(clean)) {
+    return "The message was not sent because this computer left the shared line or cloud.";
+  }
+  if (/\bnot_sent\b/i.test(clean)) {
+    return "The message was dropped before it reached the hub.";
+  }
+  if (/\bqueue_full\b/i.test(clean)) {
+    return "The recipient's message queue was full.";
+  }
+  if (/\bnot_allowed\b/i.test(clean)) {
+    return "The rules or ownership settings did not allow this message.";
+  }
+  if (/\bunregistered\b/i.test(clean)) {
+    return "The seat is no longer registered on that computer.";
+  }
+  if (/\boffline\b/i.test(clean)) {
+    return "The hub could not be reached in time.";
+  }
+  if (/\bbad_request\b/i.test(clean)) {
+    return "The hub or receiving device rejected the message format.";
+  }
+  return "The hub or receiving device refused the message.";
+}
+
+/**
+ * Extracts a `handed` run-log record carrying a `message_id` (`log.query` / `log.follow`).
+ * @param {Record<string, unknown> | null | undefined} record
+ * @returns {{ messageId: string, line: string, seat: string | null, ts: string } | null}
+ */
+export function extractHandedLogRecord(record) {
+  if (record === null || record === undefined || record["type"] !== "handed") return null;
+  const messageId = record["message_id"];
+  if (typeof messageId !== "string" || messageId === "") return null;
+  const line = typeof record["line"] === "string" ? record["line"] : "";
+  const seat = typeof record["seat"] === "string" && record["seat"] !== "" ? record["seat"] : null;
+  const ts = typeof record["ts"] === "string" ? record["ts"] : "";
+  return { messageId, line, seat, ts };
+}
+
+/**
+ * Formats a `msg.publish` wake-up limit notice from `deliveries[].limited_by` and `near_limit`,
+ * matching `packages/local/src/near-limit.ts`. Returns `null` when the seat was not rate-limited.
+ * @param {{
+ *   seat: string,
+ *   deliveries?: readonly { seat?: unknown, mode?: unknown, limited_by?: unknown }[] | null,
+ *   nearLimit?: { limit?: unknown, resets_at?: unknown } | null,
+ * }} input
+ * @returns {string | null}
+ */
+export function formatDeliveryLimitNotice(input) {
+  const deliveries = Array.isArray(input.deliveries) ? input.deliveries : [];
+  const d = deliveries.find((row) => row?.seat === input.seat);
+  const limitedBy = typeof d?.limited_by === "string" && d.limited_by !== "" ? d.limited_by : null;
+  if (limitedBy === null) return null;
+  const resetsAt =
+    typeof input.nearLimit?.resets_at === "string" && input.nearLimit.resets_at.trim() !== ""
+      ? input.nearLimit.resets_at.trim()
+      : null;
+  switch (limitedBy) {
+    case "seat_hour":
+      return "Accepted, but it cannot wake this seat now: woken as often as the limit for one hour allows. It can wake again within the hour.";
+    case "sender_seat_hour":
+      return "Accepted, but it cannot wake this seat now: woken by you as often as the limit for one hour allows. It can wake again within the hour.";
+    case "person_seat_hour":
+      return "Accepted, but it cannot wake this seat now: woken by your own messages as often as the limit for one hour allows. It can wake again within the hour.";
+    case "line_day":
+      return resetsAt !== null
+        ? `Accepted, but it cannot wake this seat now: this line has used all wake-ups for the last 24 hours. The earliest comes back at ${resetsAt}.`
+        : "Accepted, but it cannot wake this seat now: this line has used all wake-ups for the last 24 hours.";
+    default:
+      return "Accepted, but it cannot wake this seat right now because a queue or rate limit was reached.";
+  }
 }
 
 /**

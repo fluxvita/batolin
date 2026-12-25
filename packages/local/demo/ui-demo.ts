@@ -1891,6 +1891,18 @@ const backend: UiBackend = {
               reason: "the relay refused it: unsupported_target",
             });
           });
+        } else if (!relayed && name === "ui") {
+          later(140, () => {
+            send(
+              l,
+              { kind: "seat", name: "ui", instance: "1.1" },
+              "person.local",
+              "Received and looking at it now.",
+              {
+                reply_to: msg.id,
+              },
+            );
+          });
         }
         return {
           id: msg.id,
