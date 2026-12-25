@@ -274,11 +274,15 @@ describe("dsh's scan list (4.11 dsh)", () => {
           name: "rev",
           kind: "dsh",
           run: "always",
-          start: { argv: ["dsh"], cwd: "/srv", env: { DSH_HOME: "/seat-home" } },
+          // Without a sandbox: a test's data directory is in a temporary one (4.8).
+          start: {
+            ...{ argv: ["dsh"], cwd: "/srv", env: { DSH_HOME: "/seat-home" } },
+            permission_mode: "danger-full-access",
+          },
         },
       ],
     });
-    const a = await s.adapter(DSH);
+    const a = await s.adapter({ ...DSH, permission_modes: ["danger-full-access"] });
     assert.deepEqual((await a.event("instances"))["scan"], [{ DSH_HOME: "/work" }]);
     // A seat of batolin's under an environment not taken in is not started (4.8), and its
     // environment is not scanned either.
@@ -3938,8 +3942,10 @@ describe("adapter.publish (4.14, decision 0039)", () => {
         instance: orch,
         subject: "seat.dev",
         body: "please look",
+        notify: true,
       }),
-    ) as { id: string };
+    ) as { id: string; notify?: boolean };
+    assert.equal(sent.notify, true, "told when dev has finished (4.14)");
     const stored = s.store.getMessage(sent.id);
     assert.deepEqual(stored?.from, { kind: "seat", name: "orch", instance: orch });
     assert.equal(stored?.origin, "session");

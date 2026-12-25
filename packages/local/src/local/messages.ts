@@ -17,6 +17,7 @@ import {
   exists,
   type LimitName,
   limitsFor,
+  type MessageOrigin,
   MODES,
   mayAskExists,
   mayPublishByRules,
@@ -32,7 +33,14 @@ import {
   routeAcrossUsers,
   type Subscription,
 } from "@fluxvita/batolin-protocol/rules.ts";
-import { isPattern, matches, parseSubject } from "@fluxvita/batolin-protocol/subjects.ts";
+import {
+  type Actor,
+  encodeSegment,
+  isPattern,
+  LOCAL_PERSON,
+  matches,
+  parseSubject,
+} from "@fluxvita/batolin-protocol/subjects.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import type { Upstream } from "../cloud/deployment.ts";
 import type { OutboxOutcome } from "../cloud/outbox.ts";
@@ -41,6 +49,7 @@ import { type LauncherView, launcherNoticeFields } from "../launcher/view.ts";
 import type { Capabilities } from "../protocol/hello.ts";
 import { ulid } from "../ulid.ts";
 import type { RequestContext } from "./connections.ts";
+import { FINISH_WAITS_MAX, type FinishWaits } from "./finish.ts";
 import { type ClaimedHow, type Notice, notice } from "./format.ts";
 import { resolveMessageId } from "./message-ids.ts";
 import { type NamePolicy, removingRefusal } from "./policy.ts";
@@ -106,6 +115,8 @@ export interface MessagesOptions {
   rules: RulesSource;
   /** Whether a seat is declared in the local configuration (4.1: such a name exists). */
   policy: Pick<NamePolicy, "isDeclared">;
+  /** A seat no longer declared, on its way out (4.8): no message is taken for it. */
+  withdrawn?: (line: string, seat: string) => boolean;
   /** The usage limits, for what msg.publish estimates (4.6 item 5). */
   usage?: Pick<UsageLimits, "limitedBy" | "nearDay">;
   /**
@@ -140,6 +151,20 @@ export interface MessagesOptions {
   now?: () => number;
 }
 
+/** A finish wait asked for on a message (4.14 `notify`): only a seat's, to another seat. */
+function notifyAsked(value: unknown, caller: { kind: string; name: string }, subject: string) {
+  if (value === undefined) return false;
+  if (caller.kind !== "seat") throw bad("notify is for seats");
+  if (typeof value !== "boolean") throw bad("notify must be true or false");
+  if (!value) return false;
+  if (!subject.startsWith("seat.")) throw bad("notify is for a message to a seat, not to a Thread");
+  if (subject === `seat.${caller.name}`) throw bad("notify is for a message to another seat");
+  return true;
+}
+
+/** How many of a person's messages msg.sent can tell of: it is asked right after. */
+const OF_PERSON_KEPT = 256;
+
 /** What msg.publish needs of the relay (5.3 "谁决定一条消息投给谁"). */
 export interface RelayPort {
   /** Whether `line` is one this device takes part in on the cloud. */
@@ -162,6 +187,12 @@ export interface RelayPort {
   shared?(line: string): boolean;
   /** Messages were put out for the relay (after their commit): send them. */
   sent(): void;
+  /** The user this device is of there, by their stable identifier; null: not told yet. */
+  user(): string | null;
+  /** The party of `user` on `line` (6.2): null its owner, undefined not known there. */
+  partyOfUser(line: string, user: string): string | null | undefined;
+  /** Whether the hub said on this connection that it takes envelope version 2 (0042). */
+  takesPeople(): boolean;
 }
 
 /** One delivery as msg.publish reports it (4.14): an estimate at accept time. */
@@ -176,6 +207,8 @@ export class Messages {
   private readonly now: () => number;
   /** Told after a commit that queued deliveries for these seats (wakes waiting takes). */
   onQueued: (line: string, seats: readonly string[]) => void = () => {};
+  /** What senders wait for to finish (4.14 `notify`); set once the states are served. */
+  finish: FinishWaits | null = null;
   /**
    * The seats' current states, for `$sys.seat` (4.7: a subscriber first gets the current
    * value); set once the states are served. `seats` lists the seat names on a line.
@@ -206,6 +239,7 @@ export class Messages {
   handlers(): [string, (ctx: RequestContext) => unknown][] {
     return [
       ["msg.publish", (ctx) => this.publish(ctx)],
+      ["msg.sent", (ctx) => this.sent(ctx)],
       ["adapter.publish", (ctx) => this.adapterPublish(ctx)],
       ["sub.add", (ctx) => this.subAdd(ctx)],
       ["sub.remove", (ctx) => this.subRemove(ctx)],
@@ -247,10 +281,9 @@ export class Messages {
     if (frame["subject"] === undefined && typeof frame["reply_to"] === "string") {
       const id = this.replyTarget(line, seat, frame["reply_to"]);
       const from = this.o.store.getMessage(id)?.from;
-      if (from?.kind !== "seat") {
-        throw bad("a message from a source or the system cannot be replied to");
-      }
-      frame["subject"] = `seat.${from.name}`;
+      const back = from === undefined ? null : answerTo(from);
+      if (back === null) throw bad("a message from a source or the system cannot be replied to");
+      frame["subject"] = back;
       frame["reply_to"] = id;
     }
     return this.publish({ ...ctx, caller: as, request: { ...ctx.request, frame } });
@@ -258,20 +291,20 @@ export class Messages {
 
   /**
    * The message a seat replies to (4.6, 0037): a whole id or a short one, among the messages on
-   * its line it was handed or sent; any other, or none, is not_found, as batolin reply's msg.get
+   * its line it was handed or sent (`seat` null, an operator: any on the line); any other, or none, is not_found, as batolin reply's msg.get
    * says. A whole id is checked as a short one is: it never tells of a message the seat does not
    * see, or one on another line.
    */
-  private replyTarget(line: string, seat: string, given: string): string {
+  private replyTarget(line: string, seat: string | null, given: string): string {
     const id = resolveMessageId(
       given,
       (part, limit) => this.o.store.messageIdsMatching(line, part, limit),
-      (m) => this.handedOrSent(m, seat),
+      (m) => seat === null || this.handedOrSent(m, seat),
     );
     // Not an id at all: the fields' own check refuses it (bad_request).
     if (!isCanonicalUlid(id)) return id;
     const m = this.o.store.getMessage(id);
-    if (m === null || m.line !== line || !this.handedOrSent(id, seat)) {
+    if (m === null || m.line !== line || (seat !== null && !this.handedOrSent(id, seat))) {
       throw new ProtocolError("not_found", `no message ${given}`);
     }
     return id;
@@ -284,6 +317,48 @@ export class Messages {
     return from?.kind === "seat" && from.name === seat;
   }
 
+  // ---- msg.sent ----
+
+  /**
+   * A person's messages given to the relay since this process started, the last ones: why each did
+   * not go, or null (none known). No notice tells a person of it.
+   */
+  private readonly ofPerson = new Map<string, string | null>();
+
+  /** Kept of a person's message `id`: given to the relay (null), or why it did not go. */
+  private noteOfPerson(id: string, reason: string | null): void {
+    const [oldest] = this.ofPerson.keys();
+    if (oldest !== undefined && !this.ofPerson.has(id) && this.ofPerson.size >= OF_PERSON_KEPT) {
+      this.ofPerson.delete(oldest);
+    }
+    this.ofPerson.set(id, reason);
+  }
+
+  /**
+   * msg.sent (4.14, 0042): what became of a person's message on its way to another computer. An
+   * operator asks, as no seat of theirs is told: `waiting` for the hub's answer (`connected`:
+   * whether it can come now), `taken`, `refused` with its reason (never sent, too: `expired`,
+   * `not_sent`), or `unknown`: given to it before this process started, or too long ago.
+   */
+  private sent(ctx: RequestContext): unknown {
+    const { caller } = ctx;
+    if (caller.kind !== "operator") throw new ProtocolError("not_allowed", "for a person only");
+    const id = ctx.request.frame["message_id"];
+    if (!isCanonicalUlid(id)) throw bad("message_id must be a message's whole id");
+    const m = this.o.store.getMessage(id);
+    if (m === null || m.line !== caller.line || m.from.kind !== "person") {
+      throw new ProtocolError("not_found", `no message ${id} of yours`);
+    }
+    const reason = this.ofPerson.get(id);
+    if (typeof reason === "string") return { state: "refused", reason };
+    if (this.o.store.cloudLines.outbox().some((i) => i.messageId === id)) {
+      return { state: "waiting", connected: this.o.relay?.connected() === true };
+    }
+    // Delivered to a seat here, it was never the relay's to take.
+    const here = this.o.store.messaging.deliveriesOf(id).length > 0;
+    return { state: reason === null || here ? "taken" : "unknown" };
+  }
+
   // ---- msg.publish ----
 
   /**
@@ -291,17 +366,23 @@ export class Messages {
    * body's size (`body_too_large`), on a shared line on the cloud whether the recipient is seen
    * (`not_allowed`, 6.2), the rules (`not_allowed`), the recipient's name
    * (`unknown_name`), dedup (the original's id, `duplicate: true`), the recipients' queues
-   * (`queue_full` only when every recipient is full, 4.10).
+   * (`queue_full` only when every recipient is full, 4.10). An operator's is a person's (0042): to a
+   * seat only, `from` and `origin` filled in here, whatever the request says.
    */
   private publish(ctx: RequestContext): unknown {
-    const caller = ctx.caller;
-    if (caller.kind !== "seat" && caller.kind !== "source") {
+    const { caller } = ctx;
+    if (caller.kind !== "seat" && caller.kind !== "source" && caller.kind !== "operator") {
       throw new ProtocolError("not_allowed", `a caller of kind ${caller.kind} cannot publish`);
     }
-    const frame = { ...ctx.request.frame };
-    // A short reply_to (4.6, 0037): among the messages the seat was handed or sent.
-    if (caller.kind === "seat" && typeof frame["reply_to"] === "string") {
-      frame["reply_to"] = this.replyTarget(caller.line, caller.name, frame["reply_to"]);
+    const person = caller.kind === "operator";
+    const name = person ? "" : caller.name;
+    // Read as it is given, not from a copy: a test records which fields are (seat-gate.test.ts).
+    let frame = ctx.request.frame;
+    // A short reply_to (4.6, 0037): among the messages the seat was handed or sent, or the
+    // person's line holds.
+    if (caller.kind !== "source" && typeof frame["reply_to"] === "string") {
+      const reply_to = this.replyTarget(caller.line, person ? null : name, frame["reply_to"]);
+      frame = { ...frame, reply_to };
     }
     const {
       subject,
@@ -312,12 +393,18 @@ export class Messages {
       dedup_key: dedupKey,
       author,
       urgent,
-    } = messageFields(frame, caller.kind);
+    } = messageFields(frame, person ? "person" : caller.kind);
+    const notify = notifyAsked(frame["notify"], { kind: caller.kind, name }, subject);
     const size = bytes(body);
 
     const line = caller.line;
+    const toPerson = subject.startsWith("person.");
+    // Who the person is (0042): the user this device is of, on a line on the cloud; nobody else's
+    // on a line only here.
+    const user = person || toPerson ? this.userOn(line) : null;
+    const from = caller.kind === "operator" ? { kind: "person" as const, user } : fromOf(caller);
     if (caller.kind === "seat") this.registered(line, caller.name);
-    else this.sourceRegistered(line, caller.name);
+    else if (caller.kind === "source") this.sourceRegistered(line, caller.name);
     // 4.15 "发布的判断顺序", 6.2: on a line on the cloud shared with collaborators, a recipient
     // name not in the cache is not seen, answered as not there (not_allowed, before the rules,
     // never unknown_name). A name this device holds, or declares, is not this step's.
@@ -333,14 +420,16 @@ export class Messages {
         type: "rejected",
         line,
         subject,
-        from: fromOf(caller),
+        from,
         reason,
       });
       throw new ProtocolError("not_allowed", reason);
     }
     const rules = this.rulesOf(line);
     const parties = this.partiesOf(line);
-    const actor = { kind: caller.kind, name: caller.name };
+    const actor: Actor = person
+      ? { kind: "operator" }
+      : { kind: caller.kind as "seat" | "source", name: caller.name };
     const verdict = mayPublishByRules(rules, actor, subject, parties);
     if (!verdict.ok) {
       this.record({
@@ -348,10 +437,21 @@ export class Messages {
         type: "rejected",
         line,
         subject,
-        from: fromOf(caller),
+        from,
         reason: verdict.reason,
       });
       throw new ProtocolError("not_allowed", verdict.reason);
+    }
+    // Only to its own user (6.2), who on a line only here is this one.
+    if (toPerson && subject !== personSubject(user)) {
+      throw new ProtocolError(
+        "not_allowed",
+        `on line ${line} a seat here writes to its own user only: ${personSubject(user)}`,
+      );
+    }
+    // And a person to their own seats only, whatever the rules open (the relay's to hold to).
+    if (person && to !== null && !this.isUsers(line, user, to, parties)) {
+      throw new ProtocolError("not_allowed", `${to} on line ${line} is another user's seat`);
     }
     const parsed = parseSubject(subject);
     const inbox = parsed.ok && parsed.value.kind === "seat" ? parsed.value.seat : null;
@@ -415,10 +515,33 @@ export class Messages {
     ) {
       throw new ProtocolError("unknown_name", `there is no seat ${inbox} on line ${line}`);
     }
-    const relayed = relay !== null && !here;
+    // A hub of an earlier batolin takes neither (0042): a person is told now, and a seat's answer
+    // stays here, where its person may read it. Not connected, it is not known: kept, and the
+    // refusal told when it comes.
+    const oldHub = relay !== null && relay.connected() && !relay.takesPeople();
+    if (person && !here && oldHub) {
+      throw new ProtocolError(
+        "not_allowed",
+        `${inbox} is on another computer, and the batolin on the hub's computer does not carry a person's messages yet: upgrade batolin there`,
+      );
+    }
+    const relayed = relay !== null && !here && !(toPerson && oldHub);
+    if (notify && relayed) {
+      throw new ProtocolError(
+        "not_allowed",
+        `${inbox} is on another device, which does not report when it has finished with a message: send it without notify (--notify)`,
+      );
+    }
+    if (notify && this.finish === null) throw new ProtocolError("internal", "no states are kept");
+    if (notify && this.finish?.full(line, name) === true) {
+      throw new ProtocolError(
+        "limit_reached",
+        `${name} waits for ${FINISH_WAITS_MAX} messages sent with notify already, the most at a time`,
+      );
+    }
     // A Thread the relay delivers: not taken while a subscriber here is not one there yet. With
     // the relay out of reach it is delivered here by the table, those subscriptions included.
-    if (relayed && inbox === null && relay?.connected() === true) {
+    if (relayed && inbox === null && !toPerson && relay?.connected() === true) {
       const missing = this.o.unreached?.(line, subject) ?? [];
       if (missing.length > 0) {
         throw new ProtocolError(
@@ -435,8 +558,8 @@ export class Messages {
       line,
       ts,
       subject,
-      from: fromOf(caller),
-      origin: caller.kind === "seat" ? "session" : "external",
+      from,
+      origin: ORIGIN[from.kind],
       deliver: deliver as DeliveryMode,
       reply_to: replyTo as string | null,
       refs: refs as string[],
@@ -461,14 +584,16 @@ export class Messages {
     // here only; the others are the relay's, once it can be reached.
     let elsewhere = 0;
     let recipients: string[];
-    if (here) recipients = [inbox as string];
+    // To a person: kept in the run log and for the page to read; nobody is woken (4.3).
+    if (toPerson) recipients = [];
+    else if (here) recipients = [inbox as string];
     else if (inbox !== null || (relay !== null && relay.connected())) recipients = [];
     else if (relay !== null) {
       const all = this.route(
         rules,
         subject,
         this.subscriptionsOf(line),
-        caller.name,
+        name,
         publisher,
         parties,
       ).filter((s) => s !== publisher);
@@ -479,11 +604,13 @@ export class Messages {
         rules,
         subject,
         this.liveSubscriptions(line),
-        caller.name,
+        name,
         publisher,
         parties,
       );
-    const sender: Sender = `${caller.kind}:${caller.name}`;
+    const sender: Sender = person
+      ? `person:${user ?? "local"}`
+      : `${caller.kind as "seat" | "source"}:${name}`;
     const deliveries: NewDelivery[] = [];
     const reports: DeliveryReport[] = [];
     const limited: RunEvent[] = [];
@@ -491,7 +618,7 @@ export class Messages {
     // this device's user's, as is the publisher, so none is another user's to need `open`; were
     // one to be (a name not in the cache, taken as nobody's known), it is not delivered here.
     for (const seat of recipients.filter(
-      (s) => s !== publisher && reachable(rules, parties, caller.name, s),
+      (s) => s !== publisher && (person || reachable(rules, parties, name, s)),
     )) {
       const full = this.queueFull(line, seat, sender, rules, parties);
       if (full !== null) {
@@ -515,16 +642,23 @@ export class Messages {
           subject,
           {
             deliver: message.deliver as DeliveryMode,
-            origin: message.origin as "session" | "external",
+            origin: message.origin as MessageOrigin,
             capSet: store.messaging.caps(line, seat),
           },
           parties,
         ),
         rules,
         parties,
-        caller.name,
+        // A person's are to their own seats (6.2).
+        person ? seat : name,
         seat,
       );
+      if (notify && top === "hold") {
+        throw new ProtocolError(
+          "not_allowed",
+          `a message to ${seat} is held, never handed over, so it does not finish: send it without notify (--notify)`,
+        );
+      }
       const hurry = urgentHere(message, seat, parties);
       deliveries.push({ seat, sender, bytes: size, ceiling: top, urgent: hurry });
       reports.push({ seat, ...this.estimate(line, seat, top, sender) });
@@ -538,26 +672,28 @@ export class Messages {
     // Out for the relay with it, all or nothing (5.3: kept here until the relay answers); the
     // deliveries made here recorded by (id, seat), so the relay sending it back to this device
     // does not deliver them twice (5.10).
-    const accepted = store.accept(
-      message,
-      deliveries,
-      limited,
-      relayed
-        ? () => {
-            store.cloudLines.outboxAdd(message.id, line, message.ts);
-            // Kept from now; moved on when the relay takes it (it may be much later).
-            const at = this.now();
-            for (const d of deliveries)
-              store.cloudLines.markDelivered(message.id, d.seat, line, at);
-          }
-        : undefined,
-    );
+    const accepted = store.accept(message, deliveries, limited, () => {
+      if (relayed) {
+        store.cloudLines.outboxAdd(message.id, line, message.ts);
+        // Kept from now; moved on when the relay takes it (it may be much later).
+        const at = this.now();
+        for (const d of deliveries) store.cloudLines.markDelivered(message.id, d.seat, line, at);
+      }
+      for (const d of publisher === null ? [] : deliveries) {
+        // One that does not wake it is no answer to a seat that went to sleep for it (4.14).
+        if (d.ceiling === "now" || d.ceiling === "turn") {
+          this.finish?.replied(line, name, d.seat, message.reply_to);
+        }
+        if (notify) this.finish?.add(line, message.id, name, d.seat);
+      }
+    });
     if (!accepted.duplicate && deliveries.length > 0) {
       this.onQueued(
         line,
         deliveries.map((d) => d.seat),
       );
     }
+    if (!accepted.duplicate && relayed && person) this.noteOfPerson(message.id, null);
     if (!accepted.duplicate && relayed) relay?.sent();
     // 4.10: said to whoever sends to a seat here; one elsewhere spends that device's wake-ups.
     const near =
@@ -568,8 +704,31 @@ export class Messages {
       deliveries: accepted.duplicate ? [] : reports,
       // 4.14 as of !233: what was handed to the relay is not listed in deliveries.
       relayed: !accepted.duplicate && relayed,
+      ...(notify ? { notify: true } : {}),
+      // The person may be at another of their computers, which it does not reach (0042).
+      ...(toPerson && oldHub ? { kept_here: true } : {}),
       ...(near === null ? {} : { near_limit: near }),
     };
+  }
+
+  /**
+   * The user a person is on `line` (0042): by their stable identifier on one on the cloud, null on
+   * one only here. Throws while this device has not been told whose it is.
+   */
+  private userOn(line: string): string | null {
+    if (this.o.relay?.isJoined(line) !== true) return null;
+    const user = this.o.relay.user();
+    if (user !== null) return user;
+    throw new ProtocolError(
+      "offline",
+      `line ${line} is shared with other computers, and ${this.o.upstream?.() ?? "the cloud"} has not said yet whose this one is, which a person's message needs: try again once it is connected`,
+    );
+  }
+
+  /** Whether `seat` on `line` is `user`'s (6.2), as this device was told. */
+  private isUsers(line: string, user: string | null, seat: string, parties: Parties): boolean {
+    if (user === null || this.o.relay === undefined) return true;
+    return this.o.relay.partyOfUser(line, user) === partyOf(seat, parties);
   }
 
   /**
@@ -637,9 +796,12 @@ export class Messages {
     return relay?.isJoined(line) === true && relay.named(line, seat) && !relay.holds(line, seat);
   }
 
-  /** Whether `seat` is a seat here: not one another device holds, though a record is here. */
+  /**
+   * Whether `seat` is a seat here: not one another device holds, though a record is here, nor one
+   * gone from config.json that ends its last turn (4.8, 0051).
+   */
   private seatExists(line: string, seat: string): boolean {
-    if (this.heldElsewhere(line, seat)) return false;
+    if (this.heldElsewhere(line, seat) || this.o.withdrawn?.(line, seat) === true) return false;
     return (
       this.o.store.identities.seat(line, seat) !== null || this.o.policy.isDeclared(line, seat)
     );
@@ -911,8 +1073,13 @@ export class Messages {
       for (const c of counts.values()) notices.push({ kind: "queued_dropped", ...c });
       // Their senders too, each once, but for what they know already will not be delivered (4.4).
       const gone = new Map<string, { id: string; recipient: string }[]>();
+      const waited = this.finish?.ended(
+        line,
+        dropped.map((d) => ({ id: d.messageId, how: "not_allowed" as const })),
+      );
+      noticed.push(...(waited?.told ?? []));
       for (const d of dropped) {
-        if (knownUndelivered(d)) continue;
+        if (knownUndelivered(d) || waited?.ids.has(d.messageId) === true) continue;
         const seat = this.senderHere(line, d.messageId, d.seat);
         if (seat === null) continue;
         gone.set(seat, [...(gone.get(seat) ?? []), { id: d.messageId, recipient: d.seat }]);
@@ -991,6 +1158,12 @@ export class Messages {
     this.sendNotice(line, rules, { kind: "claimed", seat, line, ...how });
   }
 
+  /** A sandboxed seat's session no longer reaches batolin: somebody joined its line (4.11). */
+  replyClosedNotice(line: string, seat: string): void {
+    const rules = this.o.rules.rules(line).rules ?? DEFAULT_RULES;
+    this.sendNotice(line, rules, { kind: "reply_closed", seat, line });
+  }
+
   /**
    * A seat's state changed (4.7): a `$sys.seat.<seat>` notice to the seats whose subscriptions
    * the rules let it reach (`to`: only these, for a new subscriber's current value). Not limited
@@ -1038,9 +1211,11 @@ export class Messages {
 
   /**
    * The seat here that sent `messageId`, to be told what became of it at `recipient`; null when a
-   * source or the system did, the recipient itself, or a seat of another device.
+   * source or the system did, the recipient itself, a seat of another device, or one that sent it
+   * with `notify` and is told how it ended by that alone (4.14), unless `waiting`.
    */
-  senderHere(line: string, messageId: string, recipient: string): string | null {
+  senderHere(line: string, messageId: string, recipient: string, waiting = false): string | null {
+    if (!waiting && this.o.store.messaging.finishWait(messageId) !== null) return null;
     const from = this.o.store.getMessage(messageId)?.from;
     if (from?.kind !== "seat" || from.name === recipient) return null;
     return this.seatExists(line, from.name) ? from.name : null;
@@ -1066,17 +1241,21 @@ export class Messages {
       body,
       sig: null,
     };
-    const top = ceiling(
-      rules,
-      to,
-      subject,
-      {
-        deliver: "now",
-        origin: "system",
-        capSet: this.o.store.messaging.caps(line, to),
-      },
-      this.partiesOf(line),
-    );
+    // What the seat asked to be told wakes it, by whatever it set for notices (4.14 `notify`).
+    const top =
+      n.kind === "finish"
+        ? "turn"
+        : ceiling(
+            rules,
+            to,
+            subject,
+            {
+              deliver: "now",
+              origin: "system",
+              capSet: this.o.store.messaging.caps(line, to),
+            },
+            this.partiesOf(line),
+          );
     return {
       message,
       delivery: { seat: to, sender: "system", bytes: bytes(body), ceiling: top },
@@ -1139,18 +1318,25 @@ export class Messages {
   }
 
   /**
-   * `rows` go with their seat, unregistered or let go (4.14, 5.0): their senders here are told, in
+   * `rows` go with their seat `gone`, unregistered or let go (4.14, 5.0): their senders here are told, in
    * the caller's transaction; those told are returned, for wake() after the commit. One never
    * handed over is refused, unless its sender knows already that it will not be delivered. One that
    * may be in the session is not told of, except to a sender that was told to wait for it.
    */
-  goneWithSeat(line: string, rows: readonly Delivery[]): string[] {
-    const told: string[] = [];
+  goneWithSeat(line: string, gone: string, rows: readonly Delivery[]): string[] {
+    const isNever = (d: Delivery) => d.stage === "queued" || d.stage === "failed";
+    const waited = this.finish?.seatGone(
+      line,
+      gone,
+      rows.map((d) => ({ messageId: d.messageId, never: isNever(d) })),
+    );
+    const told: string[] = [...(waited?.told ?? [])];
     for (const d of rows) {
       const { messageId: id, seat: recipient } = d;
+      if (waited?.ids.has(id) === true) continue;
       const seat = this.senderHere(line, id, recipient);
       if (seat === null) continue;
-      const never = d.stage === "queued" || d.stage === "failed";
+      const never = isNever(d);
       if (never ? knownUndelivered(d) : !owesOutcome(d)) continue;
       const arrived = d.stage === "handed" && !d.awaitsAck && d.turnSeen;
       this.noticeInTransaction(
@@ -1207,7 +1393,8 @@ export class Messages {
    * within the longer of the dedup window and the line's retention) is skipped, or, refused
    * before, refused again. Otherwise refused (5.3 as of !242) when this device does not hold the
    * seat or has no such seat, or the rules here do not let it receive the subject or the sender
-   * send it (not_allowed); when the relay accepted it longer ago than that window (expired); or
+   * send it (not_allowed); when the seat is on its way out, no longer declared (unregistered, 4.8);
+   * when the relay accepted it longer ago than that window (expired); or
    * when its queue is full (queue_full, 4.10). The others are delivered, with their records, in one
    * transaction with `also` (the queue cursor, when nothing is refused). Returns the refused,
    * for msg.reject; the caller records them (markRefused) once the relay has them.
@@ -1222,11 +1409,18 @@ export class Messages {
   ): { seat: string; reason: string }[] {
     const store = this.o.store;
     const line = message.line;
+    const { from } = message;
+    if (message.subject.startsWith("person.")) {
+      this.receiveAnswer(message, acceptedAt, () => also?.([]));
+      return [];
+    }
     const refused: { seat: string; reason: string }[] = [];
     const { rules, parties = NO_PARTIES } = this.o.rules.rules(line);
     const window = store.cloudLines.deliveredWindow(line, store.retention().dedupMs);
     const sender: Sender =
-      message.from.kind === "system" ? "system" : `${message.from.kind}:${message.from.name}`;
+      from.kind === "system"
+        ? "system"
+        : `${from.kind}:${from.kind === "person" ? from.user : from.name}`;
     const deliveries: NewDelivery[] = [];
     const records: string[] = [];
     if (rules !== null) this.sync(line);
@@ -1252,15 +1446,16 @@ export class Messages {
           message.subject,
           {
             deliver: message.deliver as DeliveryMode,
-            origin: message.origin as "session" | "external",
+            origin: message.origin as MessageOrigin,
             capSet: store.messaging.caps(line, seat),
           },
           parties,
         ),
         rules as Rules,
         parties,
-        // A notice of the system's is no user's to cap across (refused above if not here).
-        message.from.kind === "system" ? seat : message.from.name,
+        // A notice of the system's is no user's to cap across (refused above if not here); a
+        // person's are to their own seats.
+        "name" in from ? from.name : seat,
         seat,
       );
       const urgent = urgentHere(message, seat, parties);
@@ -1281,6 +1476,27 @@ export class Messages {
     });
     if (deliveries.length > 0) this.onQueued(line, records);
     return refused;
+  }
+
+  /**
+   * A seat's answer to a person, from the relay (0042): kept, for its person to read here, and
+   * nobody woken. For this device's user only (a guardrail: the relay holds to it), once, and not
+   * past the retention.
+   */
+  private receiveAnswer(message: StoredMessage, acceptedAt: number, also: () => void): void {
+    const store = this.o.store;
+    const { line } = message;
+    const window = store.cloudLines.deliveredWindow(line, store.retention().dedupMs);
+    const user = this.o.relay?.user() ?? null;
+    const theirs =
+      message.from.kind === "seat" && user !== null && message.subject === personSubject(user);
+    store.transaction(() => {
+      if (theirs && this.now() - acceptedAt <= window) {
+        // Seen before, it is not kept twice (its id).
+        store.acceptInTransaction(message, []);
+      }
+      also();
+    });
   }
 
   /** Refused deliveries the relay has been told of (msg.reject answered): recorded. */
@@ -1311,21 +1527,25 @@ export class Messages {
     parties: Parties,
   ): string | null {
     if (!holds(seat)) return "not_allowed";
+    // No rule forbids it: its declaration is gone, its name on the hub only until it has stopped.
+    if (this.o.withdrawn?.(message.line, seat) === true) return "unregistered";
     if (!this.seatExists(message.line, seat)) return "not_allowed";
     // The rules here, as the device's own check (5.3): no rules (invalid, not pulled) refuse.
     if (rules === null || !mayReceive(rules, seat, message.subject, parties)) return "not_allowed";
     // Across users only where an open entry lets this sender reach this seat (6.2): a name not
     // known is nobody's known, so it reaches no one of another user.
-    if (message.from.kind !== "system" && !reachable(rules, parties, message.from.name, seat)) {
+    const by = "name" in message.from ? message.from.name : null;
+    if (by !== null && !reachable(rules, parties, by, seat)) {
       return "not_allowed";
     }
     // The sender's own rules, except across users on a collaborator's device: its view has no
     // rules of another user's names (they allow nothing there), and what lets them in is `open`
     // alone, checked below (6.2).
-    const across =
-      message.from.kind !== "system" &&
-      partyOf(message.from.name, parties) !== partyOf(seat, parties);
-    if (!(across && rules.view === "collaborator") && !senderMay(rules, message, parties)) {
+    const across = by !== null && partyOf(by, parties) !== partyOf(seat, parties);
+    if (message.from.kind === "person") {
+      // Their own seats only, and every seat here is this device's user's (6.2).
+      if (message.from.user !== (this.o.relay?.user() ?? null)) return "not_allowed";
+    } else if (!(across && rules.view === "collaborator") && !senderMay(rules, message, parties)) {
       return "not_allowed";
     }
     if (this.now() - acceptedAt > window) return "expired";
@@ -1418,6 +1638,7 @@ export class Messages {
         from: m.from,
         reason: `the relay refused it: ${reason}`,
       });
+      if (m.from.kind === "person") this.noteOfPerson(m.id, reason);
       if (seat !== null) {
         this.sendNotice(m.line, rules, {
           kind: "message_rejected",
@@ -1441,6 +1662,7 @@ export class Messages {
         // Which way it was left: the cloud (its cache forgotten), or its line (0035).
         reason: o.why ?? "left_cloud",
       });
+      if (m.from.kind === "person") this.noteOfPerson(m.id, "not_sent");
       if (seat !== null) {
         this.sendNotice(m.line, rules, {
           kind: "not_sent",
@@ -1462,6 +1684,7 @@ export class Messages {
         from: m.from,
         reason: "not sent to the relay within the line's retention",
       });
+      if (m.from.kind === "person") this.noteOfPerson(m.id, "expired");
       if (seat !== null) {
         this.sendNotice(m.line, rules, {
           kind: "expired",
@@ -1471,6 +1694,21 @@ export class Messages {
         });
       }
       return;
+    }
+    // To a person (0042): the device of theirs skipped, so that an answer missing there is seen.
+    for (const d of o.devices ?? []) {
+      this.record({
+        ts,
+        type: "limited",
+        line: m.line,
+        ...(seat === null ? {} : { seat }),
+        subject: m.subject,
+        message_id: m.id,
+        from: m.from,
+        device: d.device,
+        limited_by: d.limited_by,
+        reason: "the queue of that device in the relay is full",
+      });
     }
     const seats = o.seats.filter((s) => isName(s));
     for (const s of seats) {
@@ -1631,14 +1869,15 @@ function stillReaches(
   parties: Parties,
   d: { sender: Sender; seat: string },
 ): boolean {
-  if (d.sender === "system") return true;
+  // A person writes to their own seats only (6.2).
+  if (d.sender === "system" || d.sender.startsWith("person:")) return true;
   const name = d.sender.slice(d.sender.indexOf(":") + 1);
   return reachable(rules, parties, name, d.seat);
 }
 
 function senderMay(rules: Rules, message: StoredMessage, parties: Parties): boolean {
   const f = message.from;
-  if (f.kind === "system") return false;
+  if (f.kind === "system" || f.kind === "person") return false;
   return mayPublishByRules(rules, { kind: f.kind, name: f.name }, message.subject, parties).ok;
 }
 
@@ -1650,6 +1889,11 @@ function mayReceive(rules: Rules, seat: string, subject: string, parties: Partie
   );
 }
 
+/** `origin` as the kind of sender gives it (4.14). */
+const ORIGIN: Record<StoredMessage["from"]["kind"], MessageOrigin> = {
+  ...{ seat: "session", source: "external", person: "person", system: "system" },
+};
+
 function fromOf(caller: {
   kind: "seat" | "source";
   name: string;
@@ -1660,16 +1904,30 @@ function fromOf(caller: {
     : { kind: "source", name: caller.name };
 }
 
+/** The subject an answer to a message goes to (4.6): its sender's; null for one that takes none. */
+export function answerTo(from: StoredMessage["from"]): string | null {
+  if (from.kind === "seat") return `seat.${from.name}`;
+  return from.kind === "person" ? personSubject(from.user) : null;
+}
+
+/** The subject a person is written to on (4.3): null, the person of a line only here. */
+export function personSubject(user: string | null): string {
+  return user === null ? LOCAL_PERSON : `person.${encodeSegment(user)}`;
+}
+
 function bad(message: string): ProtocolError {
   return new ProtocolError("bad_request", message);
 }
 
 /**
  * Whether `seat` here takes the message as urgent (4.6): marked so, and from a seat of the same
- * user. Whether a person's session is interrupted at once is not another user's to say (6.2).
+ * user, or the person themselves (0042). Whether a person's session is interrupted at once is not another user's to say (6.2).
  */
 function urgentHere(message: StoredMessage, seat: string, parties: Parties): boolean {
   const { from } = message;
-  if (message.urgent !== true || from.kind !== "seat") return false;
+  if (message.urgent !== true) return false;
+  // A person writes to their own seats only (6.2).
+  if (from.kind === "person") return true;
+  if (from.kind !== "seat") return false;
   return partyOf(from.name, parties) === partyOf(seat, parties);
 }

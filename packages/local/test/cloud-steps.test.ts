@@ -83,7 +83,7 @@ function fakeCloud(device: () => string) {
 
 async function serve(
   t: TestContext,
-  o: { declared?: string[]; setup?: (s: Store, device: string) => void },
+  o: { declared?: string[]; setup?: (s: Store, device: string) => void; keptMs?: number },
 ) {
   const sb = new Sandbox(t);
   mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
@@ -131,6 +131,7 @@ async function serve(
       ...parts,
       snapshots: new ProcessSnapshots({ read: async () => "" }),
       envReader: async () => null,
+      ...(o.keptMs === undefined ? {} : { undeclaredKeptMs: o.keptMs }),
     };
   });
   await local.start(identity(sb.home));
@@ -230,10 +231,11 @@ describe("a line joined while connected", () => {
 });
 
 describe("a declared seat unregistered", () => {
-  // Fails if a declared seat removed from config.json is unregistered on the cloud but its
-  // queued subscription changes are kept, to be sent for a name no longer this device's.
+  // Fails if a declared seat removed from config.json by hand loses its name on the cloud before its
+  // time is over (4.8), or keeps it after; or if its queued subscription changes are kept, to be
+  // sent for a name no longer this device's.
   it("its queued subscription changes go", async (t) => {
-    const s = await serve(t, { declared: ["w-1"] });
+    const s = await serve(t, { declared: ["w-1"], keptMs: 1000 });
     await s.hello(["ops"]);
     await until(() => s.store.cloudLines.declared().length === 1, 10_000);
     s.store.cloudLines.enqueue("ops", {
@@ -245,7 +247,9 @@ describe("a declared seat unregistered", () => {
     writeFileSync(join(s.home, "config.json"), JSON.stringify({ version: 1, seats: [] }), {
       mode: 0o600,
     });
+    const at = Date.now();
     await until(() => s.cloud.ops.includes("name.unregister ops"), 10_000);
+    assert.ok(Date.now() - at >= 900, "not before its time");
     await until(() => s.store.cloudLines.queued().length === 0, 10_000);
   });
 });

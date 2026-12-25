@@ -142,6 +142,7 @@ describe("local.status (4.14)", () => {
         paused_accounts: [],
         joins_refused: [],
         ending_lines: [],
+        undeclared_seats: [],
         stopped_removals: [],
         unclaimed_names: [],
         host_plugins: [],

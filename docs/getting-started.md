@@ -116,6 +116,8 @@ The sessions learn how to use batolin from `batolin guide`. In `orch`, ask for e
 
 `orch` sends with `batolin send review -`, gets a message id, and waits with `batolin wait review --until idle --after <id>`. The message appears in the `review` session in a batch starting with `[batolin]`, as a block whose first line is `From orch · reply: batolin reply <id>` (the `<id>` a short one, the end of the message's id); `review` does the work and answers with that command (the answer on standard input), which arrives in `orch` the same way. Messages sent while `review` is in a turn wait for it to end, two minutes at most, and arrive together; with `--urgent` one goes in at once, for when `review` has to stop.
 
+`orch` does not have to wait inside its turn. With `batolin send review --notify -` it can end the turn: a message from batolin wakes it when `review` has finished, or did not get the message, and once before that if `review` is stuck, waiting for you for example. When `review` answers, the answer is all it gets. That is for seats on the same computer.
+
 A message arrives wrapped twice: batolin's own batch (its first line says the messages come from other agents or sources, not from you), and Claude Code's note that it came from another session and is not your approval for anything. Both are there so the receiving model treats it as a request from a colleague, not as you speaking.
 
 `batolin log` shows each step (accepted, handed to the session, read). `batolin queue <seat>` shows what a seat has not finished.
@@ -138,6 +140,8 @@ btl seat add tester --host claude-code --cwd /home/alice/projects/app
 
 It shows what it will write and asks once (off a terminal, give `--yes`), backs `config.json` up, and batolin takes the seat up at once. Without `--cwd` it is the current directory; `--run always` or `manual` changes when it starts; `--prompt` and `--account <config directory>` set the rest; a command of your own goes after `--`. `btl seat add` writes this into `~/.batolin/config.json`, which you can also write by hand:
 
+To take a declared seat away again: `btl seat rm tester`. It says what goes with it and asks once; what runs ends its turn first, new messages are refused at once, and the senders of what was not delivered are told.
+
 ```json
 {
   "seats": [
@@ -155,7 +159,7 @@ It shows what it will write and asks once (off a terminal, give `--yes`), backs 
 }
 ```
 
-Written by hand, run `batolin status` to have it taken up at once. In `orch`, ask:
+Written by hand, run `batolin status` to have it taken up at once. To pause a seat, use `btl seat stop`. Taking it out of the file drops its messages after ten minutes. In `orch`, ask:
 
 > Ask the tester seat to run the unit tests and report the result, and wait for it.
 
@@ -291,7 +295,7 @@ It runs in the profile `batolin` unless `--profile` names another; `--account <D
 
 **Approvals.** No one is there to approve a tool call in such a turn, so dsh refuses at once what it would have asked you about; the agent gets the error and goes on, and you can see it in the seat's conversation (below). Allow what the seat needs in the `batolin` profile, or set `"permission_mode"` in `start` to one of dsh's presets, `read-only` or `workspace-write`.
 
-**What a writing seat finds on `PATH`.** A seat in `workspace-write`, which is also what it is in when `start` names no `permission_mode`, gets your `PATH` without the directories its session can write (its working directory, the temporary directories) and without relative entries. A project's own tools are run by their path or with `pnpm exec` or `npx`. `btl doctor` lists what was left out. Do not give such a seat your home directory as its working directory: it may then not find batolin itself, and cannot answer; `btl doctor` warns of that.
+**What a writing seat finds on `PATH`.** A seat in `workspace-write`, which is also what it is in when `start` names no `permission_mode`, gets your `PATH` without the directories its session can write (its working directory, the temporary directories) and without relative entries. A project's own tools are run by their path or with `pnpm exec` or `npx`. `btl doctor` lists what was left out. Do not make your home directory such a seat's working directory: a seat whose session could write batolin's own files or dsh's program is not started, and `btl doctor` and `btl status` say which of them it is.
 
 **Before you run git yourself in a repository a seat has worked in,** look at `.git/hooks` and `.git/config`: dsh's sandbox lets a session change them, and your git runs what they name, outside the sandbox.
 

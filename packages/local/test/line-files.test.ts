@@ -35,13 +35,17 @@ assertNotRoot();
 const home = (t: TestContext) => new Sandbox(t).home;
 
 describe("the default rules file", () => {
-  // Fails if the file is not a valid rules file with every limit at its initial value and the
-  // $comment notes, or it has any other key (it must say what no file would).
+  // Fails if the file is not a valid rules file of version 1, which every batolin reads, with the
+  // limits that version has at their initial values and the $comment notes (the one it has not told
+  // of there); or it has any other key (it must say what no file would).
   it("valid; the limits at their initial values; the rest in $comment notes", () => {
     const text = defaultRulesText();
     const v = validateRules(text, "ops", rulesFileOf("ops"), undefined, { localOnly: true });
     assert.deepEqual(v.problems, []);
-    assert.deepEqual(v.rules?.limits, INITIAL_LIMITS);
+    const { person_seat_hour, ...limits } = INITIAL_LIMITS;
+    assert.deepEqual(v.rules?.limits, limits);
+    const said = /person_seat_hour \(your own messages to each seat an hour\), (\d+)\b/.exec(text);
+    assert.equal(said?.[1], String(person_seat_hour));
     const doc = JSON.parse(text) as Record<string, unknown>;
     assert.deepEqual(
       Object.keys(doc).filter((k) => !k.startsWith("$comment")),

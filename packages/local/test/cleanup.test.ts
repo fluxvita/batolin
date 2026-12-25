@@ -392,7 +392,11 @@ describe("WakeSource (4.8 on_message)", () => {
   // Fails if a new delivery does not poke the launcher (an on_message seat may start for it).
   it("new deliveries poke the launcher", async (t) => {
     let pokes = 0;
-    const launcher = { start() {}, stop() {}, poke: () => pokes++ } as unknown as Launcher;
+    const nothing = () => {};
+    const launcher = {
+      ...{ start: nothing, stop: nothing, useSeatAccess: nothing },
+      poke: () => pokes++,
+    } as unknown as Launcher;
     const w = await world(t, { version: 1 }, { launcher });
     await w.seat("dev");
     const orch = await w.seat("orch");

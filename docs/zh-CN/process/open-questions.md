@@ -25,6 +25,7 @@
 ## 12. 还没有依据的地方
 
 - Codex 的入口实测，挡 0.3.0：[#35](https://github.com/fluxvita/batolin/issues/35)。静态部分见 `research/codex-probes.md` §8–10，还差 B 档实测
+- 用户的管理策略不许自定义权限档案时，Codex 启动会报什么，没有测过（4.11「沙箱里的席位怎么回消息」）。现在按 `bad_start` 说明；测过再定要不要单列一种 `reply_blocked` 的原因。
 - 所有标「初值」的数字：[#36](https://github.com/fluxvita/batolin/issues/36)
 - Claude Code 的行为大多只在 2.1.326、2.1.330 上测过一次，1.0 之前在当时的版本上重测：[#37](https://github.com/fluxvita/batolin/issues/37)
 - `acceptEdits`、`dontAsk` 会不会扣住经收件 socket 送入的消息：[#38](https://github.com/fluxvita/batolin/issues/38)

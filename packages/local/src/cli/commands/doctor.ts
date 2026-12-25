@@ -24,9 +24,9 @@ import { join } from "node:path";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { type Check, checkText, countLevels, hasErrors, rulesChecks } from "../../checks.ts";
 import { type Client, RequestError } from "../../client.ts";
-import { readCloudFile } from "../../cloud/cloud-file.ts";
 import { type Upstream, upstreamOf } from "../../cloud/deployment.ts";
 import type { Registering } from "../../cloud/existing.ts";
+import { theRegistration } from "../../cloud/registrations.ts";
 import { existingDataDirId } from "../../data-id.ts";
 import { readOwnFile } from "../../files.ts";
 import { isDisabled, resolveEndpoint, resolveHome } from "../../home.ts";
@@ -34,10 +34,17 @@ import { hookEntryProblems } from "../../hook-entry.ts";
 import { hubDir } from "../../hub/lan/control.ts";
 import { readHub } from "../../hub/lan/hub-data.ts";
 import type { LocalStatus } from "../../local/admin.ts";
-import { currentHosts, goneHost } from "../../local/host-exe.ts";
+import { goneHost } from "../../local/host-exe.ts";
+import {
+  type Guarded,
+  guardedBy,
+  SANDBOX_COVERS,
+  sandboxCovers,
+} from "../../local/sandbox-cover.ts";
+import { builtinSeatFacts } from "../../local/seat-session.ts";
 import type { RunEvent } from "../../local/store/store.ts";
 import type { WildcardStatus } from "../../local/wildcard.ts";
-import { NO_BATOLIN, sandboxWrites } from "../../local/writable.ts";
+import { NO_BATOLIN, type SandboxFacts, writingSandbox } from "../../local/writable.ts";
 import { comeBack, dayOf, dayText, nearStep } from "../../near-limit.ts";
 import {
   type Config,
@@ -57,7 +64,6 @@ import {
   type LanCloud,
   lanCloudChecks,
 } from "../doctor-lan.ts";
-import { sandboxChecks } from "../doctor-sandbox.ts";
 import { seatKey, type UntrustedSeat, untrustedSeats } from "../doctor-trust.ts";
 import { wildcardChecks } from "../doctor-wildcard.ts";
 import {
@@ -65,10 +71,13 @@ import {
   endingLineText,
   stoppedRemovals,
   stoppedRemovalText,
+  undeclaredSeats,
+  undeclaredSeatText,
 } from "../ending-lines.ts";
 import { hookChecks } from "../hook-check.ts";
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
 import { otherPlugins } from "../loaded-plugins.ts";
+import { visible } from "../picker.ts";
 import { blockedFinding } from "../reply-blocked.ts";
 import { isSession } from "../setup-run.ts";
 import { type SkillState, skillState } from "../skill.ts";
@@ -422,15 +431,15 @@ export function seatChecks(
   const found: Finding[] = [];
   for (const o of objects) {
     const where = `seat ${o.seat} on line ${o.line}`;
-    // A seat named source from before the name was reserved (4.3, 0037): a seat's object has
+    // A seat named source or person from before the name was reserved (4.3, 0037, 0042): a seat's object has
     // `instance` (null or not); a source's has none, and a source may be named source.
-    if (o.seat === "source" && "instance" in o) {
+    if ((o.seat === "source" || o.seat === "person") && "instance" in o) {
       found.push({
         level: "warning",
         code: "reserved_seat_name",
         host: o.host ?? o.line,
         message:
-          `${where}: source is reserved (\`From source <name>\` names a source); the seat goes on ` +
+          `${where}: ${o.seat} is reserved (${o.seat === "source" ? "`From source <name>` names a source" : "`From person <user>` names a person"}); the seat goes on ` +
           "working until it is released or unregistered, and cannot be taken again: give it another name",
       });
     }
@@ -519,12 +528,16 @@ export function seatChecks(
     if (o.launcher?.code === "start_failed") {
       const l = o.launcher;
       const why = `${shown(l.reason ?? "no code")}${l.message ? `: ${shown(l.message)}` : ""}`;
+      // Judged anew at every plan: nothing to clear (4.8).
+      const covers = l.reason === SANDBOX_COVERS;
       found.push({
-        level: "warning",
-        code: "start_failed",
+        level: covers ? "error" : "warning",
+        code: covers ? SANDBOX_COVERS : "start_failed",
         host: o.line,
-        message:
-          l.retry === "on_message"
+        ...(covers ? { line: o.line, seat: o.seat } : {}),
+        message: covers
+          ? `${where} is not started${l.message ? `: ${shown(l.message)}` : ""}`
+          : l.retry === "on_message"
             ? `${where} could not be started at ${shown(l.at ?? "-")} (${why}); it is tried again when a message can wake it, or now with batolin seat clear ${o.seat} --line ${o.line}`
             : `${where} failed: it could not be started at ${shown(l.at ?? "-")} (${why}) and is not tried again; once the cause is dealt with, run batolin seat clear ${o.seat} --line ${o.line}`,
       });
@@ -577,6 +590,35 @@ export function modeInArgvChecks(
       host: "claude-code",
       message: `the seat ${line}:${name} gives --permission-mode in start.argv, which batolin does not read: write it as start.permission_mode, or a read-only seat is not kept from changing batolin's configuration`,
     }));
+}
+
+/**
+ * Declared seats, wildcard ones too, whose sandbox could write batolin's own: not started (4.8).
+ * Before one is tried; the state object of one that is declared says the same.
+ */
+export function coveringChecks(
+  config: Pick<Config, "seats" | "wildcards">,
+  guarded: Guarded,
+  factsOf: (host: string) => SandboxFacts | undefined = builtinSeatFacts,
+): Finding[] {
+  return [
+    ...config.seats.map((s) => ({ ...s, named: s.name })),
+    ...config.wildcards.map((w) => ({ ...w, named: `${w.prefix}…` })),
+  ].flatMap(({ line, named, kind, start }) => {
+    const why = start === null ? null : sandboxCovers(kind, factsOf(kind), start, guarded);
+    return why === null
+      ? []
+      : [
+          {
+            level: "error" as const,
+            code: SANDBOX_COVERS,
+            host: kind,
+            line,
+            seat: named,
+            message: `seat ${shown(named)} on line ${line} is not started: ${seen(why)}`,
+          },
+        ];
+  });
 }
 
 /** How far back doctor looks for callers whose processes could not be read. */
@@ -901,7 +943,7 @@ export async function doctorReport(
   // 5.11's LAN checks: the look for two hubs advertising this network goes on while the rest
   // are made (2 s of mDNS), for a device on a LAN hub or the hub's machine.
   const lanNetwork = (() => {
-    const c = readCloudFile(home);
+    const c = theRegistration(home).cloud;
     if (c.kind === "present" && c.file.mode === "lan" && c.file.network_id)
       return c.file.network_id;
     return readHub(hubDir(home))?.file.network_id ?? null;
@@ -995,6 +1037,11 @@ export async function doctorReport(
     const message = stoppedRemovalText(r);
     checks.push({ level: "error", code: "line_removal_stopped", host: "local", message });
   }
+  // Seats somebody took out of config.json by hand, their messages here for a while (4.8).
+  for (const u of undeclaredSeats(local)) {
+    const message = undeclaredSeatText(u);
+    checks.push({ level: "info", code: "seat_undeclared", host: "local", message });
+  }
   // An open dsh that goes on with the plugin of another version (4.13).
   for (const { refused, message } of otherPlugins(local, VERSION)) {
     checks.push({
@@ -1046,12 +1093,6 @@ export async function doctorReport(
       config = text === null ? null : (validateConfig(text).config ?? null);
       enabled = config?.adapters.get("antigravity")?.enabled === true;
       checks.push(...accountChecks(config, ctx.env));
-      checks.push(
-        ...sandboxChecks(config, {
-          ...{ dataDir: own.home, env: ctx.env },
-          dsh: currentHosts(own.home)["dsh"]?.exe ?? null,
-        }),
-      );
       checks.push(...modeInArgvChecks(config?.seats ?? []));
     } catch {
       // Not readable: the rules checks say why.
@@ -1112,7 +1153,9 @@ export async function doctorReport(
     // last events.
     for (const { seat } of objects) {
       const mine = (d: { line: string; start: Start | null; kind: string }) =>
-        d.line === line && d.start !== null && sandboxWrites(d.kind, d.start.permission_mode);
+        d.line === line &&
+        d.start !== null &&
+        writingSandbox(builtinSeatFacts(d.kind), d.start.permission_mode) !== null;
       const declared =
         config?.seats.some((d) => d.name === seat && mine(d)) ||
         config?.wildcards.some((d) => seat.startsWith(d.prefix) && mine(d));
@@ -1144,6 +1187,22 @@ export async function doctorReport(
     }
   };
   for (const { line } of seated) await onLine(line, lookAt(line));
+  // Seats whose rules do not let them answer their person (4.13, 0042): said before one is asked.
+  for (const { line } of seated) {
+    const shown = (await client.request("rules.show", { line }).catch((err: unknown) => {
+      // Said elsewhere: a line not to be looked at, rules that cannot be read.
+      if (err instanceof RequestError) return {};
+      throw err;
+    })) as { cannot_answer?: string[] } | undefined;
+    const none = shown?.cannot_answer ?? [];
+    if (none.length === 0) continue;
+    checks.push({
+      level: "info",
+      code: "cannot_answer_you",
+      host: line,
+      message: `on line ${line}, the rules do not let ${none.map((s) => visible(s)).join(", ")} answer you when you write to ${none.length === 1 ? "it" : "them"} (batolin send): to allow it, give the rules version 4 and add person.* to publish.allow`,
+    });
+  }
 
   // Declared here, the name another device's: the seat's state is that device's, so this is
   // told apart from the lines' state objects (4.14 declared_elsewhere).
@@ -1197,6 +1256,15 @@ export async function doctorReport(
     });
   }
 
+  // Every declared seat, wildcard ones too, in full: a state object keeps the beginning only.
+  if (config !== null) {
+    const covering = coveringChecks(config, guardedBy(own.home, ctx.env));
+    const said = new Set(covering.map((c) => `${c["line"]}:${c["seat"]}`));
+    const others = checks.filter(
+      (c) => c.code !== SANDBOX_COVERS || !said.has(`${c["line"]}:${c["seat"]}`),
+    );
+    checks.splice(0, checks.length, ...others, ...covering);
+  }
   // Recorded on `default` too where a caller named no line; a seat's caller is on its own alone.
   const { caller } = client;
   const bound = caller.kind === "seat" || caller.kind === "source";

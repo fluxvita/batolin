@@ -43,6 +43,8 @@ async function rig(t: TestContext, dsh: unknown, env: Record<string, string> = {
     const path = join(sb.home, "config.json");
     const start = {
       argv: ["dsh", "--profile", "batolin"],
+      // A test's data directory is in a temporary one, which dsh's sandbox writes (4.8).
+      permission_mode: "danger-full-access",
       cwd: dir,
       prompt: "begin",
       env: seatEnv,

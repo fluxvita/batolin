@@ -5,16 +5,17 @@
 
 import { existsSync } from "node:fs";
 import { upstreamForEnv } from "../../cloud/deployment.ts";
+import { theRegistration } from "../../cloud/registrations.ts";
 import { type DeviceKeyState, readDeviceKey } from "../../device-key.ts";
 import { checkHome, resolveHome } from "../../home.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
 
-/** The device key in the data directory this environment names (checked as 4.2 says). */
+/** This device's key where it is registered, or will be (the data directory checked, 4.2). */
 export function deviceKeyIn(env: NodeJS.ProcessEnv): DeviceKeyState {
   const home = resolveHome(env);
   // No data directory yet: no key either.
   if (!existsSync(home)) return { kind: "absent" };
-  return readDeviceKey(checkHome(home).path);
+  return readDeviceKey(theRegistration(checkHome(home).path).dir);
 }
 
 /** The device key in words, for doctor and device show. */

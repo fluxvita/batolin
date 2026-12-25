@@ -545,6 +545,26 @@ const WINDOW_LISTENS = `
   ) STRICT;
 `;
 
+/**
+ * Messages whose sender is to be told when the recipient has finished (4.14 `notify`, 0046): until
+ * when that is waited for (Unix ms); when the turn it went into started, and in which instance (its
+ * seq), null until then: kept here, as a finished delivery may be pruned while that turn goes on;
+ * and whether the sender was told that the recipient is stuck.
+ */
+const FINISH_WAITS = `
+  CREATE TABLE finish_waits (
+    message_id TEXT PRIMARY KEY,
+    line       TEXT NOT NULL,
+    sender     TEXT NOT NULL,
+    recipient  TEXT NOT NULL,
+    until      INTEGER NOT NULL,
+    started    TEXT,
+    instance   INTEGER,
+    stuck_told INTEGER NOT NULL DEFAULT 0
+  ) STRICT;
+  CREATE INDEX finish_waits_by_recipient ON finish_waits (line, recipient);
+`;
+
 // A confirm_key.added notice's key (5.11): JSON {device_id, key, first}, null when the hub did not
 // say (an older one), and for every other notice.
 const CLOUD_NOTICE_KEY = `
@@ -749,6 +769,28 @@ const LINE_REMOVALS = `
   ) STRICT;
 `;
 
+// The names config.json declares as seats, as last seen adopted, and who had registered the seat
+// before (null: nobody): one gone from the file since (gone_at, Unix ms when it was first seen so; 0:
+// taken out by a person who was asked) is let go (4.8, decision 0051).
+const DECLARED_NAMES = `
+  CREATE TABLE declared_names (
+    line          TEXT NOT NULL,
+    name          TEXT NOT NULL,
+    registered_by TEXT CHECK (registered_by IN ('operator', 'session')),
+    gone_at       INTEGER,
+    PRIMARY KEY (line, name)
+  ) STRICT;
+`;
+
+// What the hub calls the numbering of its notices (5.10 hello's `notices_id`), as it last said, by
+// this device's id there. Another one: its storage went back, and it gives the numbers again.
+const CLOUD_NOTICES_NUMBERING = `
+  CREATE TABLE cloud_notice_numbering (
+    device_id  TEXT PRIMARY KEY,
+    notices_id TEXT NOT NULL
+  ) STRICT;
+`;
+
 export const MIGRATIONS: readonly string[] = [
   // 1: messages (the 4.6 envelope plus what the local process fills in: line, ts,
   // redelivered), dedup records by dedup_key and by id (4.6; their `ts` is the arrival time),
@@ -912,6 +954,9 @@ export const MIGRATIONS: readonly string[] = [
   LINE_GONE,
   LINE_REMOVALS,
   WINDOW_LISTENS,
+  DECLARED_NAMES,
+  FINISH_WAITS,
+  CLOUD_NOTICES_NUMBERING,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

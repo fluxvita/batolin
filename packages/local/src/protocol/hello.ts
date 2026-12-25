@@ -75,6 +75,21 @@ export interface AdapterDeclaration {
    */
   read_only_permission_modes?: string[];
   /**
+   * 4.14 `seat_socket_modes`, optional, each in `permission_modes`: the modes whose sandbox keeps a
+   * session from batolin's endpoint, and can let it reach one of its own.
+   */
+  seat_socket_modes?: string[];
+  /**
+   * 4.14 `sandbox_write_modes`, optional, each in `permission_modes`: those that are a sandbox which
+   * can write the working directory (4.8). Absent means none; kept absent when left out.
+   */
+  sandbox_write_modes?: string[];
+  /**
+   * 4.14 `default_permission_mode`, optional, one of `permission_modes`: the mode the host runs in
+   * when a seat writes none. Kept absent when the declaration leaves it out.
+   */
+  default_permission_mode?: string;
+  /**
    * 4.14 `session_permission_modes`, optional: the modes a session may declare a seat with (4.13
    * "声明一个席位"): each asks as much as the default, or more. Absent means none: a session then
    * leaves the mode out. Kept absent when the declaration leaves it out.
@@ -399,6 +414,13 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
   }
   within("session_env", "session_only_env");
   within("skip_permission_modes", "permission_modes");
+  const socketModes = optionalStrings(value, "seat_socket_modes", "adapter.seat_socket_modes");
+  const notOne = socketModes?.find((mode) => !lists.permission_modes.includes(mode));
+  if (notOne !== undefined) {
+    throw bad(
+      `adapter.seat_socket_modes has ${echo(notOne)}, which adapter.permission_modes does not list`,
+    );
+  }
   const readOnly = optionalStrings(
     value,
     "read_only_permission_modes",
@@ -433,6 +455,22 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
   if (hint !== undefined && typeof hint !== "boolean") {
     throw bad(`adapter.session_start_hint must be true or false, not ${echo(hint)}`);
   }
+  const writeModes = optionalStrings(value, "sandbox_write_modes", "adapter.sandbox_write_modes");
+  const strange = writeModes?.find((mode) => !lists.permission_modes.includes(mode));
+  if (strange !== undefined) {
+    throw bad(
+      `adapter.sandbox_write_modes has ${echo(strange)}, which adapter.permission_modes does not list`,
+    );
+  }
+  const usual = value["default_permission_mode"];
+  if (
+    usual !== undefined &&
+    (typeof usual !== "string" || !lists.permission_modes.includes(usual))
+  ) {
+    throw bad(
+      `adapter.default_permission_mode must be one of adapter.permission_modes, not ${echo(usual)}`,
+    );
+  }
   const startOptions = optionalStrings(value, "start_options", "adapter.start_options");
   const installDirs = optionalStrings(value, "install_dirs", "adapter.install_dirs");
   const transcript = value["transcript"];
@@ -465,6 +503,9 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
     ),
     ...lists,
     ...(readOnly === undefined ? {} : { read_only_permission_modes: readOnly }),
+    ...(socketModes === undefined ? {} : { seat_socket_modes: socketModes }),
+    ...(writeModes === undefined ? {} : { sandbox_write_modes: writeModes }),
+    ...(usual === undefined ? {} : { default_permission_mode: usual }),
     open_command: openCommand(value["open_command"], Object.hasOwn(value, "open_command")),
     ...attachField(value),
     ...(accounts === undefined ? {} : { accounts }),

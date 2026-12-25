@@ -20,10 +20,11 @@
 import { isErrorCode, ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
-import { type CloudFile, readCloudFile } from "../cloud/cloud-file.ts";
+import type { CloudFile } from "../cloud/cloud-file.ts";
 import { confirmByOf } from "../cloud/confirm-by.ts";
 import { lookForIt, type Upstream, upstreamIn } from "../cloud/deployment.ts";
 import { proposalSubmission } from "../cloud/proofs.ts";
+import { theRegistration } from "../cloud/registrations.ts";
 import { type DeviceKey, readDeviceKey } from "../device-key.ts";
 import type { RequestContext, RequestHandler } from "./connections.ts";
 import type { CloudLines } from "./store/cloud-lines.ts";
@@ -165,14 +166,14 @@ export function operatorOnly(caller: Caller, op: string): void {
 
 /** The cloud this device joined and its key; not_found when it has not, or they are refused. */
 export function joined(home: string): { file: CloudFile; key: DeviceKey } {
-  const cloud = readCloudFile(home);
+  const { dir, cloud } = theRegistration(home);
   if (cloud.kind === "absent") {
     throw new ProtocolError(
       "not_found",
       "this device has not joined a cloud or a LAN hub (no cloud.json)",
     );
   }
-  const key = readDeviceKey(home);
+  const key = readDeviceKey(dir);
   if (
     cloud.kind === "unusable" ||
     key.kind !== "present" ||

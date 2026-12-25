@@ -1,5 +1,5 @@
 // The usage limits, counted (4.10). A wake is counted against the seat's tier, each waking
-// sender's tier to that seat, the line's, and the line's external tier when a source's message
+// sender's tier to that seat (a person's its own, person_seat_hour), the line's, and the line's external tier when a source's message
 // woke it. Every tier looks back over a sliding window (the last hour, the last 24 hours), so
 // each refills on its own. The finest tier is checked first; once any tier a message would
 // count against is used up, it goes as passive and wakes nothing, so it spends nothing of the
@@ -148,7 +148,7 @@ export class CountedUsage implements UsageLimits {
     return [
       ...senders.map(
         (sender): Tier => ({
-          name: "sender_seat_hour",
+          name: sender.startsWith("person:") ? "person_seat_hour" : "sender_seat_hour",
           scope: { kind: "sender", line, seat, sender },
           windowMs: HOUR_MS,
         }),

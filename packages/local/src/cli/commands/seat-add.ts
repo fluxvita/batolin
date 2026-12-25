@@ -17,7 +17,6 @@ import { RequestError } from "../../client.ts";
 import { readOwnFile } from "../../files.ts";
 import { resolveHome } from "../../home.ts";
 import { readOnlyModes } from "../../local/config-guard.ts";
-import { currentHosts } from "../../local/host-exe.ts";
 import {
   DEFAULT_DSH_PROFILE,
   defaultArgv,
@@ -36,7 +35,6 @@ import { quoteWord } from "../../ui/shell.ts";
 import { readLine, yesNo } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { accountChecks } from "../doctor-accounts.ts";
-import { sandboxChecks } from "../doctor-sandbox.ts";
 import { seatKey, untrustedSeats } from "../doctor-trust.ts";
 import { isSession, SetupRecorder } from "../setup-run.ts";
 import { createDshProfile, findDsh, hasDshProfile } from "./dsh-account.ts";
@@ -66,22 +64,14 @@ function realOr(path: string): string {
 
 /**
  * What doctor would say of the seat just declared, which is declared all the same: its account not
- * taken in (4.8 "账号要先接入"), its directory not trusted yet (4.13 "还没被信任的目录"), its
- * sandbox no protection for batolin (4.13).
+ * taken in (4.8 "账号要先接入"), its directory not trusted yet (4.13 "还没被信任的目录").
  */
 function saidOf(ctx: CommandContext, line: string, name: string): string[] {
   try {
     const home = resolveHome(ctx.env);
     const text = readOwnFile(join(home, "config.json"));
     const config = text === null ? null : (validateConfig(text).config ?? null);
-    const its = [
-      ...accountChecks(config, ctx.env),
-      ...sandboxChecks(config, {
-        dataDir: home,
-        env: ctx.env,
-        dsh: currentHosts(home)["dsh"]?.exe ?? null,
-      }),
-    ]
+    const its = accountChecks(config, ctx.env)
       .filter((c) => c.line === line && c.seat === name)
       .map((c) => c.message);
     const u = untrustedSeats(config, ctx.env).get(seatKey(line, name));

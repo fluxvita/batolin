@@ -970,7 +970,8 @@ export class DshAdapter {
         ...target,
         body: p.text,
         ...(p.urgent ? { urgent: true } : {}),
-      })) as { id?: unknown } & Sent;
+        ...(p.action === "send" && p.notify ? { notify: true } : {}),
+      })) as { id?: unknown; notify?: unknown } & Sent;
       // Whom a reply went to: its arguments name only the message, the tool's card the seat.
       const [d, more] = Array.isArray(r.deliveries) ? r.deliveries : [];
       const to = more === undefined && typeof d?.seat === "string" ? d.seat : null;
@@ -978,6 +979,7 @@ export class DshAdapter {
       return {
         ...{ ok: true, id: typeof r.id === "string" ? r.id : null, to, status: null },
         ...(p.urgent ? { urgent: true as const } : {}),
+        ...(r.notify === true ? { notify: true as const } : {}),
         ...(note === "" ? {} : { note: `${note[0]?.toUpperCase()}${note.slice(1)}.` }),
       };
     } catch (error) {

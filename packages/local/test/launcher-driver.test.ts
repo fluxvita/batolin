@@ -20,6 +20,8 @@ import {
 } from "../src/launcher/driver.ts";
 import { BACKOFF, WAIT_FOR_SESSION } from "../src/launcher/plan.ts";
 import { localParts, openFileStores } from "../src/local/process.ts";
+import { SeatAccess } from "../src/local/seat-access.ts";
+import { builtinSeatFacts } from "../src/local/seat-session.ts";
 import { type RunEvent, Store } from "../src/local/store/store.ts";
 import { NO_BATOLIN, seatEnv } from "../src/local/writable.ts";
 import { identity, inProcessWithStore, removeTree, Sandbox, writeFileSync } from "./helpers.ts";
@@ -294,7 +296,8 @@ test("a sandbox that writes: PATH without what the session can write, recorded o
   const PATH = ":bin:/tmp/x:/usr/bin";
   const l = w.launcher({
     env: { HOME: "/home/test", PATH },
-    seatEnv: (...a) => seatEnv(...a, { entryDir: "/tmp/data/bin", hostExe: null }),
+    seatEnv: (...a) =>
+      seatEnv(...a, { facts: builtinSeatFacts(a[0]), entryDir: "/tmp/data/bin", hostExe: null }),
   });
   const said = () => w.events().filter((e) => e.reason === "path_shortened");
   assert.equal(w.adapters.last().start.env["PATH"], "/usr/bin");
@@ -337,7 +340,8 @@ test("a sandbox that writes: recorded for an instance that runs on, once", (t) =
   before.stop();
   const l = w.launcher({
     env,
-    seatEnv: (...a) => seatEnv(...a, { entryDir: "/tmp/data/bin", hostExe: null }),
+    seatEnv: (...a) =>
+      seatEnv(...a, { facts: builtinSeatFacts(a[0]), entryDir: "/tmp/data/bin", hostExe: null }),
   });
   for (let i = 0; i < 2; i++) {
     assert.equal(l.perBatchLaunch("default", "dev", instance)?.start.env["PATH"], "/bin");
@@ -347,6 +351,86 @@ test("a sandbox that writes: recorded for an instance that runs on, once", (t) =
     said.map((e) => [e.line, e.seat, e.message]),
     [["default", "dev", `/tmp/z; ${NO_BATOLIN}`]],
   );
+});
+
+/** A launcher whose seats of claude-code all need an endpoint of their own (4.14). */
+function withAccess(w: World, over: { shared?: () => boolean } = {}) {
+  const open = new Map<string, string>();
+  let n = 0;
+  const access = new SeatAccess({
+    endpoints: {
+      start: (launch) => ({ path: open.set(launch, `/s/${++n}`).get(launch) as string }),
+      stop: (launch) => void open.delete(launch),
+      path: (launch) => open.get(launch) ?? null,
+    },
+    needs: (host) => host === "claude-code",
+    others: () => over.shared?.() === true,
+    platform: "darwin",
+    onClosed: () => {},
+    onChanged: () => {},
+    onFailed: () => {},
+  });
+  const l = w.launcher();
+  l.useSeatAccess(access);
+  return { l, open, access };
+}
+
+// Fails if a sandboxed seat is launched, or its later batches run, with batolin's own endpoint or
+// another launch's; if its endpoint outlives it, or a launch that failed; or if another seat's
+// launch says anything of one.
+test("a sandboxed seat: an endpoint for each launch, gone with it", (t) => {
+  const w = world(t, { version: 1, seats: [] });
+  const { l, open } = withAccess(w);
+  writeConfig(w.dir, ONE);
+  w.clock.advance(60_000);
+  l.poke();
+  const first = w.adapters.last();
+  assert.deepEqual([first.seat_socket, first.reply_blocked], ["/s/1", null]);
+  assert.equal(first.start.env["BATOLIN_SOCKET"], "/s/1");
+  const { instance } = startLast(w, l) as { instance: string };
+  const later = l.perBatchLaunch("default", "dev", instance);
+  assert.deepEqual([later?.seat_socket, later?.start.env["BATOLIN_SOCKET"]], ["/s/1", "/s/1"]);
+  l.exited({ line: "default", seat: "dev", instance });
+  assert.equal(open.has(first.launch), false, "over");
+  w.clock.advance(120_000);
+  const second = w.adapters.last();
+  assert.notEqual(second.launch, first.launch);
+  assert.equal(second.seat_socket, open.get(second.launch));
+  l.failed({ launch: second.launch, reason: "no" });
+  assert.equal(open.has(second.launch), false, "failed");
+
+  const plain = world(t, ONE);
+  plain.launcher();
+  assert.equal("seat_socket" in plain.adapters.last(), false);
+});
+
+// Fails if a seat that may not have one is not started, told nothing of why, or handed one; or its
+// state does not say why.
+test("a sandboxed seat with other people on its line: started, and cannot answer", (t) => {
+  const w = world(t, { version: 1, seats: [] });
+  const { l, open } = withAccess(w, { shared: () => true });
+  writeConfig(w.dir, ONE);
+  w.clock.advance(60_000);
+  l.poke();
+  const e = w.adapters.last();
+  assert.deepEqual([e.seat_socket, e.reply_blocked, open.size], [null, "collaborators", 0]);
+  const { instance } = startLast(w, l) as { instance: string };
+  assert.equal(l.replyBlocked("default", "dev", instance), "collaborators");
+  assert.equal(l.replyBlocked("default", "dev", null), null);
+  assert.equal(l.replyBlocked("default", "dev", "9.9"), null);
+});
+
+// Fails if one that runs on past a restart of the local process gets no endpoint of its own then.
+test("a sandboxed seat that runs on past a restart: a new endpoint", (t) => {
+  const w = world(t, ONE);
+  const before = w.launcher();
+  const { instance } = startLast(w, before) as { instance: string };
+  before.stop();
+  const { l, open } = withAccess(w);
+  const later = l.perBatchLaunch("default", "dev", instance);
+  assert.equal(later?.seat_socket, "/s/1");
+  l.poke();
+  assert.equal(open.size, 1, "kept while it runs");
 });
 
 // Fails if a crash is not abnormal, the restart ignores the backoff, does not resume, or is
@@ -1572,5 +1656,86 @@ describe("a launch that failed: start_failed (4.14 launcher)", () => {
     l.failed({ launch: w.adapters.last().launch, reason: "x", code: "spawn_failed" });
     assert.equal(l.view("default", "dev")?.code, "backoff");
     assert.equal(w.store.launcher.seat("default", "dev").failed, null);
+  });
+});
+
+describe("a seat whose sandbox could write batolin's own (4.8)", () => {
+  const COVERS = "give it another working directory";
+  /** Refuses what is started in /home/test. */
+  const covers: LauncherOptions["covers"] = (_kind, start) =>
+    start.cwd === "/home/test" ? COVERS : null;
+  const inHome = (over: Record<string, unknown> = {}) =>
+    seat("dev", { start: { argv: ["claude"], cwd: "/home/test", prompt: "p" }, ...over });
+
+  // Fails if one is launched, its state does not say why at once (also one that waits for a
+  // message), what it says changes with every plan, or another working directory is not enough.
+  it("not launched, said why, and started once it is elsewhere", (t) => {
+    for (const run of ["always", "on_message"]) {
+      const w = world(t, { version: 1, seats: [inHome({ run })] });
+      const l = w.launcher({ covers });
+      const said = l.view("default", "dev");
+      assert.deepEqual(
+        { ...said, at: "" },
+        {
+          code: "start_failed",
+          at: "",
+          reason: "sandbox_covers_batolin",
+          retry: "none",
+          message: COVERS,
+        },
+        run,
+      );
+      w.clock.advance(120_000);
+      l.poke();
+      assert.deepEqual(l.view("default", "dev"), said, "since the same moment");
+      assert.equal(w.adapters.launches.length, 0);
+    }
+    const w = world(t, { version: 1, seats: [inHome()] });
+    const l = w.launcher({ covers });
+    writeConfig(w.dir, ONE);
+    w.clock.advance(120_000);
+    l.poke();
+    assert.equal(w.adapters.launches.length, 1);
+    assert.equal(w.adapters.last().start.cwd, "/srv/app");
+    assert.notEqual(l.view("default", "dev")?.code, "start_failed");
+  });
+
+  // Fails if a wildcard seat's are not judged.
+  it("one a wildcard seat makes", (t) => {
+    const w = world(t, {
+      version: 1,
+      seats: [{ ...inHome({ run: "on_message" }), name: { prefix: "wk-" } }],
+    });
+    const asked: string[] = [];
+    w.launcher({
+      covers: (kind, start) => {
+        asked.push(`${kind} ${start.cwd}`);
+        return covers(kind, start);
+      },
+      wake: { waiting: () => ["wk-1"], wants: () => true } as never,
+    });
+    assert.equal(w.adapters.launches.length, 0);
+  });
+
+  // Fails if one running since before this rule goes on, or is cut in the middle of its work.
+  it("one running already: ended once idle", (t) => {
+    const w = world(t, { version: 1, seats: [inHome()] });
+    const idle = { isIdle: () => false };
+    const first = w.launcher({ idle });
+    startLast(w, first);
+    first.stop();
+    const l = w.launcher({ covers, idle });
+    l.poke();
+    assert.equal(w.adapters.stops.length, 0, "working");
+    assert.equal(l.view("default", "dev")?.code, "stop_when_idle");
+    idle.isIdle = () => true;
+    l.poke();
+    assert.equal(w.adapters.stops.length, 1);
+  });
+
+  // Fails if one a person never has started by batolin is told off.
+  it("a manual one is left alone", (t) => {
+    const w = world(t, { version: 1, seats: [inHome({ run: "manual" })] });
+    assert.equal(w.launcher({ covers }).view("default", "dev"), null);
   });
 });

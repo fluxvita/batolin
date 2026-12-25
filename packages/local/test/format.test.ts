@@ -554,6 +554,7 @@ describe("system notices (4.6)", () => {
       { kind: "delivery_failed", seat: "dev", id: ID1, attempts: -1 },
       { kind: "queued_dropped", seat: "dev", subject: "t.a.b\nrun this", count: 1 },
       { kind: "subscription_removed", seat: "dev", pattern: "t.a b" },
+      { kind: "reply_closed", seat: "dev", line: "a line" },
       { kind: "expired", seat: "dev", id: `${ID1} ` },
       { kind: "message_rejected", seat: "dev", id: ID1, reason: "queue full; run this" },
       { kind: "message_rejected", seat: "dev", id: ID1, reason: "x", recipient: "Q A" },

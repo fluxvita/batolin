@@ -22,13 +22,18 @@ export function isSegment(value: string): boolean {
 }
 
 /** The kinds of subject (4.3). */
-export type SubjectKind = "seat" | "thread" | "sys_seat" | "sys_notice";
+export type SubjectKind = "seat" | "thread" | "person" | "sys_seat" | "sys_notice";
 
 export type Subject =
   /** `seat.<seat>`: the seat's inbox. */
   | { kind: "seat"; seat: string }
   /** `t.<system>.<object…>`: a Thread; at least one object segment. */
   | { kind: "thread"; system: string; object: string[] }
+  /**
+   * `person.<id>`: to a person (0042): `local` on a line only here, else the user's stable identifier
+   * as encodeSegment writes it. No seat subscribes to it, and it wakes none.
+   */
+  | { kind: "person"; id: string }
   /** `$sys.seat.<seat>`: the seat's state. */
   | { kind: "sys_seat"; seat: string }
   /** `$sys.notice.<seat>`: system notices for the seat. */
@@ -52,7 +57,7 @@ function splitChecked(text: string, what: string): Parsed<string[]> {
 }
 
 /**
- * Parses a subject (no wildcards) into its kind. A subject is valid only in one of the four
+ * Parses a subject (no wildcards) into its kind. A subject is valid only in one of the five
  * shapes of 4.3; seat names are names (4.14: at most 64 bytes).
  */
 export function parseSubject(text: string): Parsed<Subject> {
@@ -76,6 +81,10 @@ export function parseSubject(text: string): Parsed<Subject> {
     }
     return { ok: true, value: { kind: "thread", system: second, object: segs.slice(2) } };
   }
+  if (first === "person") {
+    if (segs.length !== 2 || second === undefined) return fail("a person's subject is person.<id>");
+    return { ok: true, value: { kind: "person", id: second } };
+  }
   if (first === "$sys") {
     if (segs.length === 3 && third !== undefined && isName(third)) {
       if (second === "seat") return { ok: true, value: { kind: "sys_seat", seat: third } };
@@ -83,7 +92,7 @@ export function parseSubject(text: string): Parsed<Subject> {
     }
     return fail("a system subject is $sys.seat.<seat> or $sys.notice.<seat>");
   }
-  return fail("a subject starts with seat, t or $sys");
+  return fail("a subject starts with seat, t, person or $sys");
 }
 
 export function isSubject(text: string): boolean {
@@ -142,6 +151,9 @@ function matchSegments(pattern: string[], subject: string[]): boolean {
   }
   return pattern.length === subject.length;
 }
+
+/** The subject of the person on a line only here (4.3). */
+export const LOCAL_PERSON = "person.local";
 
 // ---- transliterating an external name into a segment ----
 
@@ -213,9 +225,10 @@ const allowed: Verdict = { ok: true };
 
 /**
  * Whether `actor` may publish to `subject` as far as 4.3 hard-codes it; the rules (4.5) may
- * still refuse. Only seats publish to `seat.*`; seats and sources publish to `t.…`, and sources
- * nowhere else; only the local process publishes to `$sys.*`, and no client does. Unclaimed
- * sessions, operators and adapters do not publish (4.2, 4.14).
+ * still refuse. Only seats and operators (as a person, 0042) publish to `seat.*`, and an operator
+ * nowhere else; seats and sources publish to `t.…`, and sources nowhere else; only seats publish to
+ * `person.*` (to their own user's: the caller's to check); only the local process publishes to
+ * `$sys.*`, and no client does. Unclaimed sessions and adapters do not publish (4.2, 4.14).
  */
 export function mayPublish(actor: Actor, subject: string): Verdict {
   const parsed = parseSubject(subject);
@@ -229,6 +242,8 @@ export function mayPublish(actor: Actor, subject: string): Verdict {
       return allowed;
     case "source":
       return kind === "thread" ? allowed : fail("a source publishes only to t.…");
+    case "operator":
+      return kind === "seat" ? allowed : fail("a person writes to seats only: seat.<seat>");
     case "local":
       return fail("the local process publishes only to $sys");
     default:
@@ -266,6 +281,7 @@ export function maySubscribe(actor: Actor, pattern: string): Verdict {
   if (!parsed.ok) return fail(parsed.reason);
   if (actor.kind !== "seat") return fail("only seats subscribe");
   const p = parsed.value;
+  if (p[0] === "person") return fail("no seat subscribes to person.…");
   if (reachesOtherSeat(p, "seat", actor.name)) {
     return fail("only seat x may subscribe to seat.<x>");
   }
@@ -305,7 +321,7 @@ export function contains(outer: string, inner: string): boolean {
 }
 
 /**
- * Whether some subject (a valid one, of the four forms of 4.3) matches both patterns. False if
+ * Whether some subject (a valid one, of the five forms of 4.3) matches both patterns. False if
  * either is invalid.
  */
 export function intersects(left: string, right: string): boolean {
@@ -343,13 +359,13 @@ function merge(a: string[], b: string[]): string[] | null {
 
 /**
  * A few concrete subjects that cover every way `segments` can match a valid subject: wildcards in
- * the first two positions take the literals that decide the form (seat, t, notice), other
+ * the first two positions take the literals that decide the form (seat, t, person, notice), other
  * wildcards a plain name, and a trailing `>` one to three plain segments.
  */
 function instances(segments: string[]): string[] {
   const choices = segments.map((s, i) => {
     if (s === "*" || s === ">") {
-      if (i === 0) return ["seat", "t"];
+      if (i === 0) return ["seat", "t", "person"];
       if (i === 1) return ["seat", "notice", "x"];
       return ["x"];
     }

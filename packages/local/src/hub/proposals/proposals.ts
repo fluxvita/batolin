@@ -35,6 +35,7 @@ import {
   type ConfirmedOps,
   checkCloudRules,
   checkNewLine,
+  leftOutFor,
   type NameKind,
   namesLost,
 } from "../control/plane.ts";
@@ -375,6 +376,13 @@ export type Confirmation =
   | { ok: false; state: "failed"; reason: string; message: string }
   | { ok: false; state: "not_pending" };
 
+/** Who makes a proposal: from a web page (`device` null), or a device that reads these rules. */
+interface Submitter {
+  user: string;
+  device: string | null;
+  rulesVersions?: readonly number[];
+}
+
 /**
  * A LAN hub's own kinds (5.11): hub.handover. A public deployment has none (not_allowed). The
  * confirmations (who confirms, in which stage) are the LAN hub's confirming's; this only checks
@@ -552,9 +560,13 @@ export class Proposals {
    * header; its thumbprint must be `device`), payload {kind, params, aud, iat, exp, jti}. Throws
    * ControlError: bad_credential (the signature or the key), bad_request (the payload, a jti
    * used before), not_allowed (a kind a device may not submit, parameters it may not ask for),
-   * not_found, line_taken.
+   * not_found, line_taken. `rulesVersions`: those the device reads, from its hello (not given: [1]).
    */
-  async submitProposal(device: string, jws: unknown): Promise<Submitted> {
+  async submitProposal(
+    device: string,
+    jws: unknown,
+    rulesVersions: readonly number[] = [1],
+  ): Promise<Submitted> {
     if (typeof jws !== "string" || Buffer.byteLength(jws) > MAX_SUBMISSION_BYTES) {
       throw new ControlError(
         "bad_request",
@@ -619,7 +631,7 @@ export class Proposals {
     // canonical) before its jti is spent: a submission refused for its content may come again.
     const prepared = this.prepare(
       { kind, params } as ProposalRequest,
-      { user: standing.user, device },
+      { user: standing.user, device, rulesVersions },
       exp * 1000,
     );
     return this.insert(prepared, { jti, until: Math.max(exp * 1000, now + 1000) });
@@ -874,7 +886,7 @@ export class Proposals {
    */
   private prepare(
     p: ProposalRequest,
-    by: { user: string; device: string | null },
+    by: Submitter,
     notAfter: number,
     reservedId?: string,
   ): {
@@ -1291,10 +1303,7 @@ export class Proposals {
    * rules the control plane takes (checkCloudRules); lines the user owns. Returns them as the
    * content holds them.
    */
-  private checkParams(
-    p: ProposalRequest,
-    by: { user: string; device: string | null },
-  ): ProposalParams["params"] {
+  private checkParams(p: ProposalRequest, by: Submitter): ProposalParams["params"] {
     const user = by.user;
     const params = p.params as unknown;
     if (typeof params !== "object" || params === null || Array.isArray(params)) {
@@ -1427,6 +1436,14 @@ export class Proposals {
           throw new ControlError(
             "rules_changed",
             `the rules of ${line} changed since ${base}: pull them and edit again`,
+          );
+        }
+        // What this device was not given is not in what it sends either, and nobody would see that
+        // it went (4.15).
+        if (leftOutFor(l.text, by.rulesVersions ?? [1])) {
+          throw new ControlError(
+            "not_allowed",
+            `the rules of ${line} have parts that the batolin on this device cannot read, and changing them from here would remove those: upgrade batolin on this device, or change them from one that is up to date`,
           );
         }
         const next = checkCloudRules(this.o.db, rules, line, l.owner);

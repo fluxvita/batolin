@@ -5,6 +5,7 @@ import { type AdapterDeclaration, parseAdapter } from "../../protocol/hello.ts";
 import { openDatabase } from "../../sqlite.ts";
 import { CloudLines } from "./cloud-lines.ts";
 import { CloudNotices } from "./cloud-notices.ts";
+import { DeclaredNames } from "./declared-names.ts";
 import { Identities } from "./identities.ts";
 import { Joins } from "./joins.ts";
 import { LauncherRecords } from "./launcher.ts";
@@ -39,6 +40,8 @@ export interface StoredMessage {
   from:
     | { kind: "seat"; name: string; instance: string }
     | { kind: "source"; name: string }
+    /** A person (0042): their stable identifier, null on a line only here. */
+    | { kind: "person"; user: string | null }
     | { kind: "system" };
   origin: string;
   deliver: string;
@@ -167,6 +170,8 @@ export class Store {
   readonly cloudNotices: CloudNotices;
   /** The names wildcard seats made seats of (4.8). */
   readonly wildcardNames: WildcardNames;
+  /** The names config.json declares, as last seen (4.8, 0051). */
+  readonly declaredNames: DeclaredNames;
   /** The prefixes this device holds on the cloud (5.10 name.hold). */
   readonly cloudHolds: CloudHolds;
   /** The lines being removed from this device, and those that were (4.13, 0047). */
@@ -200,6 +205,7 @@ export class Store {
     this.cloudLines = new CloudLines(db, now);
     this.cloudNotices = new CloudNotices(db, now);
     this.wildcardNames = new WildcardNames(db, now);
+    this.declaredNames = new DeclaredNames(db);
     this.cloudHolds = new CloudHolds(db);
     this.lineRemovals = new LineRemovals(db, now);
     // Launches an earlier local process left pending can no longer be reported to this one.
@@ -307,7 +313,7 @@ export class Store {
       message.ts,
       message.subject,
       from.kind,
-      from.kind === "system" ? null : from.name,
+      from.kind === "system" ? null : from.kind === "person" ? from.user : from.name,
       from.kind === "seat" ? from.instance : null,
       message.origin,
       message.deliver,
@@ -856,7 +862,9 @@ function toMessage(r: Row): StoredMessage {
       ? { kind, name: r["from_name"] as string, instance: r["from_instance"] as string }
       : kind === "source"
         ? { kind, name: r["from_name"] as string }
-        : { kind: "system" };
+        : kind === "person"
+          ? { kind, user: r["from_name"] as string | null }
+          : { kind: "system" };
   const m: StoredMessage = {
     id: r["id"] as string,
     line: r["line"] as string,

@@ -18,7 +18,7 @@ import { doctorReport } from "../cli/commands/doctor.ts";
 import { visible } from "../cli/picker.ts";
 import { sessionHint } from "../cli/session-env.ts";
 import { Client, DisabledError, RequestError } from "../client.ts";
-import { readCloudFile } from "../cloud/cloud-file.ts";
+import { theRegistration } from "../cloud/registrations.ts";
 import { readOwnFile } from "../files.ts";
 import { isDisabled } from "../home.ts";
 import { listenProblemNow } from "../local/hub-accept.ts";
@@ -29,6 +29,7 @@ import { BOARD_LINES_MAX, type BoardSource, Boards, type Inbox, linesParam } fro
 import { INBOX_OPS, PRESENCE, UiInbox } from "./inbox.ts";
 import { Presence } from "./presence.ts";
 import { RulesGuard } from "./rules-guard.ts";
+import { type StatusForChoices, seatChoices, writeSeat } from "./seats.ts";
 import type { Timers, UiBackend, UpstreamState } from "./server.ts";
 import { shellLine } from "./shell.ts";
 import type { Terminals } from "./terminal.ts";
@@ -145,6 +146,17 @@ export class CliBackend implements UiBackend {
     const { client } = await this.clientFor(line);
     if (op === "account.list") return accountRows(this.o.ctx, client);
     if (op === "primary.list") return this.primary(client);
+    if (op === "seat.choices") {
+      const signal = this.o.ctx.signal;
+      const status = (await client.request("local.status", {}, { signal })) as StatusForChoices;
+      return seatChoices(status, this.config());
+    }
+    if (op === "seat.add" || op === "seat.remove") {
+      const request = (o: string, p: Record<string, unknown>) =>
+        client.request(o, p, { signal: this.o.ctx.signal });
+      const file = this.o.home === null ? null : join(this.o.home, "config.json");
+      return writeSeat({ request, file }, op, params);
+    }
     if (op === "rules.write") return this.rulesGuard(client).write(params);
     if (op === "rules.check" && RulesGuard.asks(params)) {
       return this.rulesGuard(client).check(params);
@@ -540,7 +552,7 @@ export class CliBackend implements UiBackend {
   /** This device's name (cloud.json's), or null when it has joined nothing. */
   private deviceName(): string | null {
     if (this.o.home === null) return null;
-    const c = readCloudFile(this.o.home);
+    const c = theRegistration(this.o.home).cloud;
     return c.kind === "present" ? c.file.device_name : null;
   }
 
