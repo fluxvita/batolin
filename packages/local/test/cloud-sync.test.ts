@@ -730,14 +730,19 @@ describe("review: what the cloud gives is checked, nothing loops, nothing is los
   // another network at the same address, or this device made anew, finds the cache there.
   it("claim: a LAN hub is known by its network, not its address", async (t) => {
     const r = rig(t);
-    r.cloud.lines.set("ops", { version: 1, rules: RULES, names: [], subscriptions: [] });
+    for (const l of ["ops", "left"]) {
+      r.cloud.lines.set(l, { version: 1, rules: RULES, names: [], subscriptions: [] });
+    }
     const [a, b] = ["https://192.0.2.7:7443", "https://192.0.2.8:7443"];
     r.sync.claim(a, "dev-1");
+    await r.sync.connected(r.cloud, { lines: ["ops", "left"] });
     await r.sync.connected(r.cloud, { lines: ["ops"] });
     r.sync.claim("lan:N", "dev-1", a);
     assert.deepEqual(r.cache.joined(), ["ops"], "kept by an earlier batolin");
     r.sync.claim("lan:N", "dev-1", b);
     assert.deepEqual(r.cache.joined(), ["ops"], "moved");
+    // Else the hub's word that it was removed, which may come after the move, is not known for it.
+    assert.equal(r.store.lineRemovals.formerVersion("left"), 1, "what a line left before was");
     r.sync.claim("lan:M", "dev-1", b);
     assert.deepEqual(r.cache.joined(), [], "another network at the same address");
     await r.sync.connected(r.cloud, { lines: ["ops"] });
