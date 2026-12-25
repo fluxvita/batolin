@@ -293,6 +293,37 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     }
   });
 
+  // Fails if choosing a thread in the timeline under the board stops the page from being drawn: the
+  // board and the timeline then stay as they were, whatever happens on the line (#810).
+  it("a thread chosen under the board: its seats stand out, until it is chosen again", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor('document.getElementById("line-select")?.options.length > 0');
+      await cdp.eval(`(() => {
+        const sel = document.getElementById("line-select");
+        sel.value = "my-fleet";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      const of = (sel: string) => `document.querySelectorAll('${sel}').length`;
+      const [hi, dim] = ["is-hi", "is-dim"].map((c) => of(`#territory-graph [data-seat].${c}`));
+      const chosen = of("#tl-body .tl-row.is-hi");
+      await cdp.waitFor(
+        `${of("#territory-graph [data-seat]")} >= 5 && ${of("#tl-body .tl-row")} > 0`,
+      );
+      const rows = await cdp.eval<number>(of("#tl-body .tl-row"));
+      assert.deepEqual(await cdp.eval([hi, dim, chosen].join(" + ")), 0);
+      await cdp.clickReal("#tl-body .tl-row");
+      await cdp.waitFor(`${chosen} === 1 && ${hi} > 0 && ${dim} > 0`);
+      assert.equal(await cdp.eval<number>(of("#tl-body .tl-row")), rows, "the timeline is there");
+      await cdp.screenshot("02-thread-chosen");
+      await cdp.clickReal("#tl-body .tl-row.is-hi");
+      await cdp.waitFor(`${chosen} === 0 && ${hi} === 0 && ${dim} === 0`);
+      assert.deepEqual([cdp.pageErrors, cdp.consoleErrors], [[], []]);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
   it("Web App: 0034 decision inbox (proposal.show + join.claim), seat drawer, and operations view", async () => {
     const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
     try {
