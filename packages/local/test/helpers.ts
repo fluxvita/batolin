@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process";
+import { subscribe } from "node:diagnostics_channel";
 import * as fs from "node:fs";
 import {
   existsSync,
@@ -559,16 +560,19 @@ export function alive(pid: number): boolean {
  */
 export const STAND_IN_PID = 2 ** 22 + 1;
 
-/** The pids deadPid gave. */
-const exited = new Set<number>();
+/** Every process this one has started, ended or not: Node.js says each as it is made. */
+const started: ChildProcess[] = [];
+subscribe("child_process", (message) => {
+  started.push((message as { process: ChildProcess }).process);
+});
 
-/** Whether `pid` is this process, one it started, or one of those (deadPid) that ended. */
+/** Whether `pid` is this process, one it started (ended by now or not), or one below those. */
 function ofThisTest(pid: number): boolean {
-  if (pid === process.pid || exited.has(pid)) return true;
+  const own = new Set([process.pid, ...started.map((c) => c.pid)]);
   for (let at = pid; at > 1; ) {
+    if (own.has(at)) return true;
     const r = spawnSync("/bin/ps", ["-o", "ppid=", "-p", String(at)], { encoding: "utf8" });
     at = Number.parseInt(r.stdout, 10) || 0;
-    if (at === process.pid) return true;
   }
   return false;
 }
@@ -602,7 +606,6 @@ function standInPidsOnly(t: TestContext, local: LocalProcess, extra: Partial<Reg
 export async function deadPid(): Promise<number> {
   const child = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
   await new Promise((resolve) => child.once("exit", resolve));
-  exited.add(child.pid as number);
   return child.pid as number;
 }
 
