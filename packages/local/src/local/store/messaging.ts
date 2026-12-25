@@ -29,7 +29,7 @@ export type Stage = "queued" | "handed" | "confirmed" | "failed" | "unconfirmed"
 export const COUNTED: readonly Stage[] = ["queued"];
 
 /** Who a delivery counts against in the queue share: a seat, a source, or nobody (system). */
-export type Sender = `seat:${string}` | `source:${string}` | "system";
+export type Sender = `seat:${string}` | `source:${string}` | `person:${string}` | "system";
 
 /** A delivery to write when a message is accepted. */
 export interface NewDelivery {
@@ -125,6 +125,8 @@ const COUNTED_SQL = COUNTED.map((s) => `'${s}'`).join(", ");
 export class Messaging {
   /** Deliveries were marked unconfirmed (4.14); maybe inside a transaction not committed yet. */
   onUnconfirmed: () => void = () => {};
+  /** Told of each message removed as finished, in the transaction (removeFinishedMessages). */
+  onRemoved: (messageId: string) => void = () => {};
   private readonly db: DatabaseSync;
   private readonly now: () => number;
 
@@ -703,6 +705,7 @@ export class Messaging {
     for (const id of ids) {
       delDeliveries.run(id);
       delMessage.run(id);
+      this.onRemoved(id);
     }
     return ids.length;
   }

@@ -9,11 +9,12 @@ import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { AbortedError, AdvisedError, Client, RequestError } from "../../client.ts";
-import { readCloudFile } from "../../cloud/cloud-file.ts";
+import { theRegistration } from "../../cloud/registrations.ts";
 import { readOwnFile, replaceOwnFile } from "../../files.ts";
 import { hubDir, hubStatus, runningHub } from "../../hub/lan/control.ts";
 import { readHub } from "../../hub/lan/hub-data.ts";
 import { linesTaken } from "../../local/hub-standing.ts";
+import { inCurly } from "../../names.ts";
 import { terminalOf } from "../asking.ts";
 import { cloudLines } from "../cloud-lines.ts";
 import { type Command, type CommandContext, EXIT, type OptionValues } from "../command.ts";
@@ -21,6 +22,7 @@ import { viaHub } from "../hub-connection.ts";
 import type { Choice, Question, Steps } from "../look.ts";
 import { enterWithin, visible } from "../picker.ts";
 import { A_LINE } from "../start-questions.ts";
+import { waiting } from "../waiting.ts";
 import { deviceApprove } from "./device-approve.ts";
 import { deviceJoin, nearbyHubs, WHICH_HUB } from "./device-join.ts";
 import { deviceLinesAdd } from "./device-lines.ts";
@@ -530,13 +532,26 @@ class Step {
     const key = (x: { device: string; line: string }) => `${x.device} ${x.line}`;
     const told = new Set(taken().map(key));
     let deadline = Date.now() + this.d.joinsWaitMs;
-    while (!this.ctx.signal.aborted && Date.now() < deadline) {
-      const joins = await this.control("join.list").catch((err: unknown) => {
-        // The connection went, and is not back yet: only read, so asked again.
-        if (err instanceof RequestError && err.code === "offline") return null;
-        throw err;
-      });
-      if (Array.isArray(joins) && joins.length > 0) {
+    /** Until there is something to say or do: a join, a computer in a line, Enter, the wait's end. */
+    const next = async () => {
+      while (!this.ctx.signal.aborted && Date.now() < deadline) {
+        const joins = await this.control("join.list").catch((err: unknown) => {
+          // The connection went, and is not back yet: only read, so asked again.
+          if (err instanceof RequestError && err.code === "offline") return null;
+          throw err;
+        });
+        const joining = Array.isArray(joins) && joins.length > 0;
+        // The other computer is done once it takes part in a line: said, for the person is there.
+        const fresh = taken().filter((x) => !told.has(key(x)));
+        if (joining || fresh.length > 0) return { joining, fresh };
+        if (await this.d.pause(this.ctx, JOINS_LOOK_MS)) return null;
+      }
+      return null;
+    };
+    for (;;) {
+      const came = await waiting(this.ctx, "Waiting", next, { bar: steps.bar });
+      if (came === null) break;
+      if (came.joining) {
         try {
           const r = await this.run(deviceApprove, {}, []);
           if (r["state"] === "confirmed") {
@@ -550,16 +565,15 @@ class Step {
         }
         deadline = Date.now() + this.d.joinsWaitMs;
       }
-      // The other computer is done once it takes part in a line: said, for the person is there.
-      const fresh = taken().filter((x) => !told.has(key(x)));
-      for (const x of fresh) {
+      for (const x of came.fresh) {
         told.add(key(x));
-        steps.say(`“${visible(x.name)}” takes part in ${x.line} now`);
+        steps.say(`${inCurly(x.name)} takes part in ${x.line} now`);
       }
-      if (fresh.length > 0) {
+      if (came.fresh.length > 0) {
         steps.say("Press Enter if no other computer is to join.");
         deadline = Date.now() + this.d.joinsWaitMs;
       }
+      // One left as it was is not asked about again at once, and Enter can stop it.
       if (await this.d.pause(this.ctx, JOINS_LOOK_MS)) break;
     }
     steps.pause();
@@ -576,7 +590,7 @@ class Step {
       const address = await this.hubAddress();
       this.doing = {
         what: "this computer has joined the hub",
-        done: async () => readCloudFile(this.o.home).kind === "present",
+        done: async () => theRegistration(this.o.home).cloud.kind === "present",
         next: "batolin device lines add <line>",
       };
       await this.run(deviceJoin, { lan: true }, [address]);
@@ -606,7 +620,7 @@ class Step {
   /** The hub's address: one found nearby, or typed. */
   private async hubAddress(): Promise<string> {
     this.o.steps.begin("Looking for hubs on the local network…");
-    const hubs = await this.d.nearby(this.ctx);
+    const hubs = await this.d.nearby(this.ctx, {}, this.o.steps.bar);
     if (hubs.length === 0) this.o.steps.say("none answered");
     this.o.steps.pause();
     if (hubs.length > 0) {

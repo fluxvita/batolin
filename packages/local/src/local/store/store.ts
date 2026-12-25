@@ -1,11 +1,14 @@
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { parseJson } from "@fluxvita/batolin-protocol/json-strict.ts";
+import { isMark, type Mark } from "@fluxvita/batolin-protocol/message.ts";
 import { sessionOnlyRefusal } from "../../env.ts";
 import { type AdapterDeclaration, parseAdapter } from "../../protocol/hello.ts";
 import { openDatabase } from "../../sqlite.ts";
 import { CloudLines } from "./cloud-lines.ts";
 import { CloudNotices } from "./cloud-notices.ts";
 import { DeclaredNames } from "./declared-names.ts";
+import { Descriptions } from "./descriptions.ts";
+import { ForPerson } from "./for-person.ts";
 import { Identities } from "./identities.ts";
 import { Joins } from "./joins.ts";
 import { LauncherRecords } from "./launcher.ts";
@@ -40,11 +43,15 @@ export interface StoredMessage {
   from:
     | { kind: "seat"; name: string; instance: string }
     | { kind: "source"; name: string }
+    /** A person (0042): their stable identifier, null on a line only here. */
+    | { kind: "person"; user: string | null }
     | { kind: "system" };
   origin: string;
   deliver: string;
   /** Only when true (4.6): not to wait to go along with others. */
   urgent?: true;
+  /** What its sender says it is (0042); absent for none. */
+  mark?: Mark;
   reply_to: string | null;
   refs: string[];
   author?: string;
@@ -160,6 +167,10 @@ export class Store {
   readonly launcher: LauncherRecords;
   /** Subscriptions, caps, deliveries and host tags (4.4, 4.6, 4.10). */
   readonly messaging: Messaging;
+  /** What the seats wrote to the person here, and what became of it (0055). */
+  readonly forPerson: ForPerson;
+  /** Seats' names and descriptions (0057). */
+  readonly descriptions: Descriptions;
   /** The wakes the usage limits count (4.10). */
   readonly usage: UsageRecords;
   /** The cloud's lines this device takes part in, and their snapshots (5.0, 5.10). */
@@ -199,6 +210,9 @@ export class Store {
     this.lineGone = new LineGoneNotes(db);
     this.windowListens = new WindowListens(db);
     this.messaging = new Messaging(db, now);
+    this.forPerson = new ForPerson(db);
+    this.descriptions = new Descriptions(db);
+    this.messaging.onRemoved = (id) => this.forPerson.removed(id);
     this.usage = new UsageRecords(db, now);
     this.cloudLines = new CloudLines(db, now);
     this.cloudNotices = new CloudNotices(db, now);
@@ -220,8 +234,8 @@ export class Store {
       ),
       insertMessage: db.prepare(
         `INSERT INTO messages (id, line, ts, subject, from_kind, from_name, from_instance, origin,
-           deliver, reply_to, refs, author, dedup_key, body, redelivered, sig, urgent)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           deliver, reply_to, refs, author, dedup_key, body, redelivered, sig, urgent, mark)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ),
       upsertDedup: db.prepare(
         `INSERT INTO dedup (line, source, subject, dedup_key, message_id, ts) VALUES (?, ?, ?, ?, ?, ?)
@@ -311,7 +325,7 @@ export class Store {
       message.ts,
       message.subject,
       from.kind,
-      from.kind === "system" ? null : from.name,
+      from.kind === "system" ? null : from.kind === "person" ? from.user : from.name,
       from.kind === "seat" ? from.instance : null,
       message.origin,
       message.deliver,
@@ -323,7 +337,9 @@ export class Store {
       message.redelivered === true ? 1 : 0,
       message.sig,
       message.urgent === true ? 1 : 0,
+      message.mark ?? null,
     );
+    this.forPerson.kept(message);
     // Arrival time, not the message's ts: a sender's slow clock cannot shorten the window.
     if (dedup !== null) this.stmt["upsertDedup"]?.run(...dedup, message.id, arrived);
     this.stmt["insertSeen"]?.run(message.id, arrived);
@@ -385,7 +401,7 @@ export class Store {
 
   /**
    * Run log events for log.query (4.14), newest first: the line's and the device-wide ones
-   * without a line; optionally from/to (RFC 3339, inclusive), one seat, events with a
+   * without a line; optionally from/to (RFC 3339, inclusive), one seat, some types, events with a
    * sequence number below `before`. Each comes with its sequence number (the page token).
    */
   queryEvents(filter: {
@@ -393,6 +409,7 @@ export class Store {
     from?: string;
     to?: string;
     seat?: string;
+    types?: readonly string[];
     before?: number;
     limit: number;
   }): { seq: number; event: RunEvent }[] {
@@ -412,6 +429,10 @@ export class Store {
     if (filter.seat !== undefined) {
       where.push("seat = ?");
       args.push(filter.seat);
+    }
+    if (filter.types !== undefined) {
+      where.push(`type IN (${filter.types.map(() => "?").join(", ")})`);
+      args.push(...filter.types);
     }
     if (filter.before !== undefined) {
       where.push("seq < ?");
@@ -781,6 +802,7 @@ export class Store {
   }
 
   private insertEvent(e: RunEvent): void {
+    this.forPerson.logged(e.type, e.message_id);
     this.stmt["insertEvent"]?.run(
       e.ts,
       e.type,
@@ -860,7 +882,9 @@ function toMessage(r: Row): StoredMessage {
       ? { kind, name: r["from_name"] as string, instance: r["from_instance"] as string }
       : kind === "source"
         ? { kind, name: r["from_name"] as string }
-        : { kind: "system" };
+        : kind === "person"
+          ? { kind, user: r["from_name"] as string | null }
+          : { kind: "system" };
   const m: StoredMessage = {
     id: r["id"] as string,
     line: r["line"] as string,
@@ -878,5 +902,6 @@ function toMessage(r: Row): StoredMessage {
   if (r["dedup_key"] !== null) m.dedup_key = r["dedup_key"] as string;
   if (r["redelivered"] === 1) m.redelivered = true;
   if (r["urgent"] === 1) m.urgent = true;
+  if (isMark(r["mark"])) m.mark = r["mark"];
   return m;
 }

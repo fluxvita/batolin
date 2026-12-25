@@ -8,7 +8,7 @@ import { writeCloudFile } from "../src/cloud/cloud-file.ts";
 import type { Link } from "../src/cloud/cloud-link.ts";
 import { deviceKey } from "../src/device-key.ts";
 import { AdapterDeclarations } from "../src/local/adapter-declarations.ts";
-import { Adapters } from "../src/local/adapters.ts";
+import { Adapters, SESSION_LIST_MAX } from "../src/local/adapters.ts";
 import type { Conn, RequestContext } from "../src/local/connections.ts";
 import { MAX_PENDING_BATCHES } from "../src/local/delivery.ts";
 import { DEFAULT_POLICY, type NamePolicy } from "../src/local/policy.ts";
@@ -1664,6 +1664,8 @@ describe("a launch through the adapter (4.8, 4.14)", () => {
   });
 });
 
+const DEFAULT_CAPS: Capabilities = { push: [], take: [], confirms: false };
+
 describe("seat.rebind by session id (4.2, 4.14)", () => {
   /** dev started through the adapter (s1), and a session s2 listed beside it. */
   async function twoSessions(t: TestContext, config: Record<string, unknown> = {}) {
@@ -1840,6 +1842,173 @@ describe("seat.rebind by session id (4.2, 4.14)", () => {
     ok(await s.list(null));
     await until(() => s.store.events().some((e) => e.type === "exited" && e.seat === "dev"));
     assert.equal(s.store.launcher.seat("default", "dev").lastExit, null, "not the seat's exit");
+  });
+
+  // Fails if a seat that has another session than the one a person looked at is changed all the
+  // same (0057); also when it changed hands while the request was being looked at.
+  it("expect_instance: only while the seat is as it was looked at", async (t) => {
+    const s = await twoSessions(t);
+    const now = () => s.store.identities.seat("default", "dev")?.instance?.instance;
+    const to = (session_id: string, expect_instance: unknown) =>
+      s.op.request("seat.rebind", { seat: "dev", session_id, expect_instance });
+    assert.equal(code(await to("s2", "1.999")), "instance_changed");
+    assert.equal(code(await to("s2", null)), "instance_changed", "it has one");
+    assert.equal(code(await to("s2", 7)), "bad_request");
+    assert.equal(now(), s.old);
+    // It gets another one after the first look, while the processes are read.
+    const { identities } = s.store;
+    const seat = identities.seat.bind(identities);
+    let looks = 0;
+    identities.seat = (line, name) => {
+      const found = seat(line, name);
+      if (++looks === 1) {
+        queueMicrotask(() =>
+          identities.newInstance("default", "dev", "session", DEFAULT_CAPS, {
+            ...{ host: null, sessionId: null, hostPid: null, hostStart: null },
+          }),
+        );
+      }
+      return found;
+    };
+    assert.equal(code(await to("s2", s.old)), "instance_changed");
+    identities.seat = seat;
+    const taken = now();
+    assert.notEqual(taken, s.old);
+    ok(await to("s2", taken));
+    assert.equal(s.store.identities.seat("default", "dev")?.instance?.sessionId, "s2");
+  });
+
+  // Fails if one that manages other seats, or is its line's hub, is changed with the page's limits,
+  // or can no longer be without them; or if the way to do it is not said.
+  it("limited: not the hub of the line", async (t) => {
+    const s = await twoSessions(t);
+    writeFileSync(
+      join(s.sb.home, "lines/default/rules.json"),
+      JSON.stringify({ version: 1, star: { hub: "dev" } }),
+      { mode: 0o600 },
+    );
+    await until(async () => {
+      const r = ok(await s.op.request("rules.show", {})) as { rules?: { star?: object } | null };
+      return r.rules?.star !== undefined;
+    });
+    const ask = { seat: "dev", session_id: "s2", expect_instance: s.old };
+    const r = await s.op.request("seat.rebind", { ...ask, limited: true });
+    assert.equal(code(r), "not_allowed");
+    assert.match(JSON.stringify(r), /batolin seat rebind dev <session> --line default/);
+    ok(await s.op.request("seat.rebind", ask));
+  });
+
+  // Fails if one that manages other seats is changed with the page's limits (no rules file can
+  // give management rights yet), or can no longer be without them.
+  it("limited: not one that manages other seats", async (t) => {
+    const s = await twoSessions(t);
+    const { o } = s.local.callers as unknown as { o: { policy: object } };
+    const manages = (_line: string, name: string) => name === "dev";
+    Object.defineProperty(o.policy, "hasAdmin", { value: manages });
+    const ask = { seat: "dev", session_id: "s2", expect_instance: s.old };
+    const r = await s.op.request("seat.rebind", { ...ask, limited: true });
+    assert.equal(code(r), "not_allowed");
+    assert.equal(s.store.identities.seat("default", "dev")?.instance?.instance, s.old);
+    ok(await s.op.request("seat.rebind", ask));
+  });
+
+  // Fails if the list is cut without saying how many more there are, those that can be given a
+  // seat are what is cut, or it is not cut.
+  it("session.list: 200 at most, those that can be given a seat first", async (t) => {
+    const s = await twoSessions(t);
+    const of = { status: "idle", state: null, host_env: { [ACCOUNT]: "/me" } };
+    const many = Array.from({ length: SESSION_LIST_MAX + 4 }, (_, i) => ({
+      ...{ ...of, session_id: `m${i}`, pid: 5000 + i, name: `m${i}` },
+    }));
+    const dev = { ...of, session_id: "s1", pid: 4242, name: "default:dev" };
+    ok(await s.a.conn.request("adapter.sessions", { listed: LISTED, sessions: [dev, ...many] }));
+    const r = ok(await s.op.request("session.list", {})) as { sessions: object[]; more: number };
+    assert.deepEqual([r.sessions.length, r.more], [SESSION_LIST_MAX, 5]);
+    assert.ok(r.sessions.every((x) => (x as { why_not: unknown }).why_not === null));
+  });
+
+  // Fails if a session that cannot be given a seat looks as if it could, or what tells them apart
+  // (name, directory, busy, whose seat) is missing.
+  it("session.list: the open ones, and why a seat cannot be given to one", async (t) => {
+    const s = await twoSessions(t);
+    const list = async () =>
+      (ok(await s.op.request("session.list", {})) as { sessions: Record<string, unknown>[] })
+        .sessions;
+    const why = (of: Record<string, unknown>[]) => of.map((x) => [x["session_id"], x["why_not"]]);
+    assert.deepEqual(why(await list()), [
+      ["s2", null],
+      ["s1", "is_seat"],
+    ]);
+    ok(
+      await s.a.conn.request("adapter.sessions", {
+        listed: LISTED,
+        sessions: [
+          { session_id: "s1", pid: 4242, name: "default:dev", status: "busy", state: null },
+          {
+            session_id: "s2",
+            pid: 4343,
+            name: "mine",
+            status: "idle",
+            state: "idle",
+            cwd: "/srv/a",
+          },
+        ],
+      }),
+    );
+    const [s2, s1] = await list();
+    assert.deepEqual(s2, {
+      host: "claude-code",
+      session_id: "s2",
+      session_name: "mine",
+      account_label: null,
+      cwd: "/srv/a",
+      busy: false,
+      seat: null,
+      why_not: null,
+    });
+    assert.deepEqual([s1?.["seat"], s1?.["busy"]], [{ line: "default", seat: "dev" }, true]);
+    ok(await s.op.request("seat.rebind", { seat: "dev", session_id: "s2" }));
+    assert.deepEqual(why(await list()).sort(), [
+      ["s1", "started_by_batolin"],
+      ["s2", "is_seat"],
+    ]);
+    const { credential } = s.store.identities.issueCredential("seat", "default", "orch");
+    const orch = await s.open({ credential });
+    assert.equal(code(await orch.request("session.list", {})), "not_allowed");
+  });
+
+  // Fails if a closed session is offered, or one open without a process of its own, or perhaps
+  // open, is not; or if one of a host that is not enabled is offered.
+  it("session.list: closed ones left out; a host not enabled", async (t) => {
+    const s = await serve(t);
+    // One login for the whole computer, and not taken in here.
+    const a = await s.adapter(
+      testDeclaration("antigravity", {
+        account_env: [],
+        accounts: "single",
+        instances: "per_batch",
+      }),
+    );
+    const of = { pid: null, state: null, host_env: {} };
+    ok(
+      await a.conn.request("adapter.sessions", {
+        listed: [{}],
+        sessions: [
+          { ...of, session_id: "closed", name: "a", status: null },
+          { ...of, session_id: "open", name: "b", status: "idle" },
+          { ...of, session_id: "perhaps", name: "c", status: null, may_be_open: true },
+        ],
+      }),
+    );
+    const op = await s.open();
+    const r = ok(await op.request("session.list", {})) as { sessions: Record<string, unknown>[] };
+    assert.deepEqual(
+      r.sessions.map((x) => [x["session_id"], x["why_not"]]),
+      [
+        ["open", "host_off"],
+        ["perhaps", "host_off"],
+      ],
+    );
   });
 
   // Fails if rebinding a seat to the session it has already, or back to a session it was
@@ -3011,82 +3180,81 @@ describe("a session renamed after it was claimed (4.2, 4.14)", () => {
       .map((x) => x.seat)
       .join();
 
-  // Fails if a session rebound to a seat does not follow a rename to another seat's name; if a
-  // name it had all along, one that is no seat's, or none, moves it or takes its seat away; or
-  // if, once named as its seat, it is not as one claimed by that name (no colon: it leaves).
-  it("rebound: its name as it was moves nothing; another seat's name, it follows", async (t) => {
+  // Fails if a session that was given its seat, by an operator or by joining it itself, is moved by
+  // a name, or loses its seat by one (0057); if one named as its seat meanwhile counts as claimed
+  // by that name from then on; or if what the state object says of it is not so.
+  it("given its seat: no name moves it", async (t) => {
     const s = await serve(t, { version: 1, seats: [{ ...DEV, name: "decl", run: "manual" }] });
     const a = await s.adapter();
     await a.event("instances");
-    await list(a, session("default:other"));
-    ok(await claim(a, "first", "s-x", 4700));
-    ok(
-      await a.conn.request("adapter.exited", {
-        line: "default",
-        seat: "first",
-        instance: live(s, "first")?.instance,
-      }),
-    );
-    ok(await rebind(s, "first"));
-    for (const name of ["default:other", null, "my notes", "Not:A Seat", "default:other"]) {
-      await list(a, session(name));
-      assert.equal(seatNow(s), "first", String(name));
-    }
-    // A declared seat too: an operator gave the session its seat.
-    await list(a, session("default:decl"));
-    assert.equal(seatNow(s), "decl");
-    await list(a, session("plain"));
-    assert.equal(seatNow(s), "", "followed once: as claimed by its name, it leaves");
-    // Named as its seat: the same instance, claimed by that name from then on.
-    await list(a, session("x"));
-    ok(await rebind(s, "first"));
-    const before = live(s, "first")?.instance;
-    await list(a, session("default:first"));
-    assert.equal(live(s, "first")?.instance, before);
-    await list(a, session("plain"));
-    assert.equal(seatNow(s), "");
+    await list(a, session("notes"));
+    const op = await s.open();
+    const follows = async (seat: string) => {
+      const o = ok(await op.request("status.get", { seat })) as unknown as Record<
+        string,
+        unknown
+      >[];
+      return o[0]?.["follows_name"];
+    };
+    const stays = async (seat: string) => {
+      const before = live(s, seat)?.instance;
+      for (const name of ["default:two", "default:decl", "plain", `default:${seat}`, null, "x:y"]) {
+        await list(a, session(name));
+        assert.equal(live(s, seat)?.instance, before, String(name));
+        assert.equal(seatNow(s), seat, String(name));
+        assert.equal(await follows(seat), false);
+      }
+    };
+    ok(await rebind(s, "one", { create: true }));
+    await stays("one");
+    // As 0.3 left one that joined and was named as its seat since: claimed by that name.
+    const { seq } = s.store.identities.seat("default", "one")?.instance ?? {};
+    s.store.identities.setClaimedName(seq as number, "default:one");
+    s.store.identities.setBecame(seq as number, null);
+    await stays("one");
+    ok(await op.request("seat.unregister", { seat: "one" }));
+    await list(a, session("notes"));
+    ok(await register(s, "three", "command"));
+    await stays("three");
   });
 
-  // Fails if a session with no name yet when it was rebound is moved by the first it is given.
-  it("rebound before the host gave a name: the first one is what it is renamed from", async (t) => {
+  // Fails if a session that 0.3 had follow its name to another seat, its record along with it, is
+  // moved once more, or leaves that seat by a name that is no seat's (0057).
+  it("followed once under 0.3: from now on it stays", async (t) => {
     const s = await serve(t, { version: 1 });
     const a = await s.adapter();
     await a.event("instances");
-    await list(a, session(null));
-    ok(await rebind(s, "one", { create: true }));
-    await list(a, session("default:two"));
-    assert.equal(seatNow(s), "one");
-    await list(a, session("default:three"));
-    assert.equal(seatNow(s), "three");
+    await list(a, session("notes"));
+    ok(await rebind(s, "two", { create: true }));
+    const [record] = s.store.joins.ofHost("claude-code");
+    assert.ok(record);
+    s.store.joins.put({ ...record, name: "default:two" });
+    const now = live(s, "two");
+    s.store.identities.setBecame(now?.seq as number, null);
+    s.store.identities.setClaimedName(now?.seq as number, "default:two");
+    const op = await s.open();
+    const [state] = ok(await op.request("status.get", { seat: "two" })) as unknown as object[];
+    assert.equal((state as { follows_name?: unknown }).follows_name, false, "at once, as it is");
+    for (const name of ["default:three", "plain", "default:two"]) {
+      await list(a, session(name));
+      assert.equal(live(s, "two")?.instance, now?.instance, name);
+      assert.equal(seatNow(s), "two", name);
+    }
   });
 
-  // Fails if a session that registered itself does not follow to another name it could register;
-  // if by one rename, or two, it gets what it could not (a declared seat, an operator's); or
-  // if one that did not say it was the command that registered it (a
-  // hook, an older batolin) follows.
-  it("registered by itself: only to what it could register, however often", async (t) => {
-    const s = await serve(t, { version: 1, seats: [{ ...DEV, name: "decl", run: "manual" }] });
+  // Fails if one claimed by its name that joins its seat as well still leaves with its name.
+  it("claimed by its name, then joined: it stays", async (t) => {
+    const s = await serve(t, { version: 1 });
     const a = await s.adapter();
     await a.event("instances");
+    await list(a, session("default:one"));
+    await until(() => seatNow(s) === "one" || claim(a, "one").then(() => seatNow(s) === "one"));
     const op = await s.open();
-    ok(await op.request("seat.register", { name: "ops" }));
-    const { instance } = s.store.identities.seat("default", "ops") ?? {};
-    s.store.identities.endInstance(instance?.seq as number);
-    await list(a, session("notes"));
-    ok(await register(s, "one", "command"));
-    // Named as its own seat first: no way around either.
-    for (const name of ["default:decl", "default:ops", "plain", "default:one", "default:decl"]) {
-      await list(a, session(name));
-      assert.equal(seatNow(s), "one", name);
-    }
+    const o = ok(await op.request("status.get", { seat: "one" })) as unknown as object[];
+    assert.equal((o[0] as { follows_name?: unknown }).follows_name, true);
+    ok(await rebind(s, "one"));
     await list(a, session("default:two"));
-    assert.equal(seatNow(s), "two");
-    for (const name of ["default:decl", "default:ops", "plain", "default:two"]) {
-      await list(a, session(name));
-      assert.equal(seatNow(s), "two", `after one rename: ${name}`);
-    }
-    await list(a, session("default:decl"));
-    assert.equal(seatNow(s), "two", "named as its seat, then again");
+    assert.equal(seatNow(s), "one");
   });
 
   it("registered by a hook, or not said how: it does not follow", async (t) => {
@@ -3218,6 +3386,10 @@ describe("a session renamed after it was claimed (4.2, 4.14)", () => {
     assert.equal(live(s, "dev")?.instance, started.instance, "not followed");
     assert.equal(live(s, "qa"), null);
     assert.equal(await mismatch(s, "dev"), "default:qa");
+    // Not said to be given it: batolin join does not move this one (0057).
+    const op = await s.open();
+    const [now] = ok(await op.request("status.get", { seat: "dev" })) as unknown as object[];
+    assert.equal((now as { follows_name?: unknown }).follows_name, null);
   });
 });
 
@@ -4426,10 +4598,9 @@ describe("a session that joined a seat (4.2, 0045)", () => {
     assert.deepEqual(joined(s), ["b default:dev"]);
   });
 
-  // Fails if a session renamed to another seat while it was closed does not go there, or to one it
-  // may not be goes nowhere; if its name comes before what it joined; or renamed while open, its
-  // record stays with the seat it left.
-  it("names: another seat's moves the record; the record before the name", async (t) => {
+  // Fails if a session that joined a seat goes to another by its name, renamed while it was closed
+  // or while open (0057); or if its name comes before what it joined.
+  it("names: none moves the record; the record before the name", async (t) => {
     const s = await rig(t);
     boss(s);
     await s.list(session("a"));
@@ -4442,12 +4613,12 @@ describe("a session that joined a seat (4.2, 0045)", () => {
       "closed: by its record all the same",
     );
     await s.list(session("a", "default:qa"));
-    assert.deepEqual([s.held("qa"), s.held("dev"), joined(s)], ["a", null, ["a default:qa"]]);
+    assert.deepEqual([s.held("qa"), s.held("dev"), joined(s)], [null, "a", ["a default:dev"]]);
     await s.list(session("a", "default:rev"));
-    assert.deepEqual([s.held("rev"), s.held("qa"), joined(s)], ["a", null, ["a default:rev"]]);
+    assert.deepEqual([s.held("rev"), s.held("dev"), joined(s)], [null, "a", ["a default:dev"]]);
     await s.only();
     await s.list(session("a", "default:boss"));
-    assert.deepEqual([s.held("boss"), s.held("rev")], [null, "a"]);
+    assert.deepEqual([s.held("boss"), s.held("dev")], [null, "a"]);
   });
 
   // Fails if a seat with management rights is had again by opening an old session (a session can,

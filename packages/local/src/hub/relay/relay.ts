@@ -14,20 +14,23 @@ import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import {
   instanceHolder,
   isRfc3339,
+  PERSON_ENVELOPE,
   type Envelope as ProtocolEnvelope,
   parseEnvelope,
 } from "@fluxvita/batolin-protocol/message.ts";
 import { isCanonicalUlid, isName } from "@fluxvita/batolin-protocol/names.ts";
 import {
   deliverable,
+  INITIAL_LIMITS,
   limitsFor,
   mayPublishByRules,
   type Parties,
+  partyOf,
   type Rules,
   reachable,
   routeAcrossUsers,
 } from "@fluxvita/batolin-protocol/rules.ts";
-import { parseSubject } from "@fluxvita/batolin-protocol/subjects.ts";
+import { encodeSegment, parseSubject } from "@fluxvita/batolin-protocol/subjects.ts";
 import { ControlError } from "../control/errors.ts";
 import type {
   Caller,
@@ -49,11 +52,20 @@ export type SendRefusal =
   | "queue_full"
   | "duplicate_id"
   /** A name under a held prefix past that device's max_names (5.10 name.hold). */
-  | "limit_reached";
+  | "limit_reached"
+  /** From or to a person, and no device it would go to reads envelope version 2 (0042). */
+  | "unsupported_target";
+
+/** A device of the person a message to them skipped, its queue being full (5.10). */
+export interface LimitedDevice {
+  /** Its name: the sender's user's own device. */
+  device: string;
+  limited_by: "queue_messages" | "queue_bytes";
+}
 
 /** A `msg.send` reply (5.10). A temporary failure is thrown instead (an `ok: false` reply). */
 export type SendResult =
-  | { accepted: true; limited?: string[]; duplicate?: true }
+  | { accepted: true; limited?: string[]; limited_devices?: LimitedDevice[]; duplicate?: true }
   | { accepted: false; reason: SendRefusal; message?: string };
 
 /** The envelope as the relay passes it on: only the fields 4.14 defines (5.10). */
@@ -310,7 +322,8 @@ export class Relay {
     if (Date.parse(env.ts) + snap.retention_days * DAY_MS < at) {
       throw new Refused("expired", `older than the line's ${snap.retention_days} days`);
     }
-    const own = snap.names.find((n) => n.name === env.from.name);
+    if (env.from.kind === "person") return this.acceptPerson(c, snap, env, env.from.user, at);
+    const own = snap.names.find((n) => n.name === (env.from as { name: string }).name);
     if (own === undefined || own.kind !== env.from.kind || own.device !== c.device) {
       throw new Refused("not_owner", `${env.from.name} is not this device's ${env.from.kind}`);
     }
@@ -328,10 +341,20 @@ export class Relay {
       parties,
     );
     if (!verdict.ok) throw new Refused("not_allowed", verdict.reason);
+    const target = parseSubject(env.subject);
+    if (target.ok && target.value.kind === "person") {
+      return this.acceptToPerson(
+        c,
+        snap,
+        env,
+        target.value.id,
+        `${env.from.name}#${own.holder}`,
+        at,
+      );
+    }
     // `seat.<x>` registered by no device, under a prefix a device holds (5.10 name.hold):
     // registered for that device first, then routed to as any seat. The control plane's database
     // is not the relay's: it is committed before this transaction is.
-    const target = parseSubject(env.subject);
     let routed = snap;
     if (
       target.ok &&
@@ -346,15 +369,7 @@ export class Relay {
       if (!reachable(snap.rules, parties, env.from.name, target.value.seat)) {
         throw new Refused("not_allowed", `no seat ${target.value.seat} this sender may reach`);
       }
-      const held = this.view.registerHeld?.(env.line, target.value.seat) ?? null;
-      if (held !== null && "refused" in held) {
-        // As a message to a name registered nowhere: not_allowed, or limit_reached (5.10).
-        throw new Refused(
-          held.refused === "limit_reached" ? "limit_reached" : "not_allowed",
-          held.message,
-        );
-      }
-      if (held !== null) routed = this.view.snapshot(env.line) ?? snap;
+      routed = this.registerHeld(snap, target.value.seat);
     }
     const seats = this.recipients(routed, env, parties);
     // 4.6 (after the rules and the recipient's name, 4.15's order): a source's dedup_key seen
@@ -377,6 +392,140 @@ export class Relay {
     return limited.length > 0 ? { accepted: true, limited } : { accepted: true };
   }
 
+  /** `seat` of no device registered for the device holding its prefix, if one does (name.hold). */
+  private registerHeld(
+    snap: LineSnapshot,
+    seat: string,
+    takes?: (device: string) => boolean,
+  ): LineSnapshot {
+    const held = this.view.registerHeld?.(snap.line, seat, takes) ?? null;
+    if (held === null) return snap;
+    if ("refused" in held) {
+      // As a message to a name registered nowhere: not_allowed, or limit_reached (5.10).
+      const { refused, message } = held;
+      const said = refused === "limit_reached" || refused === "unsupported_target";
+      throw new Refused(said ? refused : "not_allowed", message);
+    }
+    return this.view.snapshot(snap.line) ?? snap;
+  }
+
+  /**
+   * A person's message (envelope version 2, 0042): theirs whose device sends it, to a seat of
+   * their own, whatever `open` says (6.2, a boundary), on a device that reads such envelopes.
+   */
+  private acceptPerson(
+    c: Caller,
+    snap: LineSnapshot,
+    env: Envelope,
+    user: string,
+    at: number,
+  ): SendResult {
+    if (this.view.stableUser(c.user) !== user) {
+      throw new Refused("not_allowed", "a person's message is sent from their own devices only");
+    }
+    const parsed = parseSubject(env.subject);
+    const seat = parsed.ok && parsed.value.kind === "seat" ? parsed.value.seat : "";
+    const parties = this.view.parties(env.line);
+    const none = new Refused("not_allowed", `no seat ${seat} this sender may reach`);
+    if (!this.isUsers(env.line, user, seat, parties)) throw none;
+    const seatIn = (s: LineSnapshot) => s.names.find((n) => n.kind === "seat" && n.name === seat);
+    const to = seatIn(snap) ?? seatIn(this.registerHeld(snap, seat, (d) => this.readsPeople(d)));
+    if (to === undefined) throw none;
+    if (!this.readsPeople(to.device)) {
+      throw new Refused(
+        "unsupported_target",
+        `the batolin on the device of ${seat} does not take messages from a person yet`,
+      );
+    }
+    const sender = `person:${user}`;
+    if (this.queueFull(snap.rules, env.line, seat, sender, parties)) {
+      throw new Refused("queue_full", `the queue of ${seat} is full`);
+    }
+    this.enqueue(c, snap, env, [to], sender, byteSize(env), at);
+    return { accepted: true };
+  }
+
+  /**
+   * A seat's message to a person (`person.<id>`, 0042): only to the seat's own user (6.2, a
+   * boundary), queued for each of their devices on the line that reads such envelopes, for no seat
+   * (`to` empty). A device with a full queue is skipped, and said.
+   */
+  private acceptToPerson(
+    c: Caller,
+    snap: LineSnapshot,
+    env: Envelope,
+    id: string,
+    sender: string,
+    at: number,
+  ): SendResult {
+    const user = this.view.stableUser(c.user);
+    if (user === null || encodeSegment(user) !== id) {
+      throw new Refused("not_allowed", "a seat writes to its own user only");
+    }
+    const devices = this.view.devicesOf(env.line).filter((d) => this.isTheirs(d, c.user));
+    if (devices.length === 0) {
+      throw new Refused(
+        "unsupported_target",
+        "no device of the user takes messages to a person yet",
+      );
+    }
+    const limited: LimitedDevice[] = [];
+    const room = devices.filter((d) => {
+      const full = this.personQueueFull(d);
+      if (full !== null) {
+        limited.push({ device: this.view.deviceInfo(d)?.name ?? d, limited_by: full });
+      }
+      return full === null;
+    });
+    if (room.length === 0) {
+      throw new Refused("queue_full", "the queue of every device of the user is full");
+    }
+    for (const d of room) this.queueItem(c, snap, env, d, [], sender, byteSize(env), at);
+    return limited.length > 0 ? { accepted: true, limited_devices: limited } : { accepted: true };
+  }
+
+  /**
+   * Whether the name `seat` is of `user` (6.2, a boundary): the line's owner by their own
+   * identifier, never whoever is no collaborator, as one removed since is neither.
+   */
+  private isUsers(line: string, user: string, seat: string, parties: Parties): boolean {
+    const party = partyOf(seat, parties);
+    if (party !== null) return party === user;
+    return this.view.ownerOf(line) === user;
+  }
+
+  /** Whether `device` is `user`'s, not revoked, and reads messages from and to people. */
+  private isTheirs(device: string, user: string): boolean {
+    const info = this.view.deviceInfo(device);
+    return info !== null && !info.revoked && info.user === user && this.readsPeople(device);
+  }
+
+  /** Whether `device` said in its last hello that it reads envelope version 2 (0042). */
+  private readsPeople(device: string): boolean {
+    const r = this.db
+      .prepare("SELECT envelope_versions FROM relay_devices WHERE device = ?")
+      .get(device) as { envelope_versions: string } | undefined;
+    return (
+      r !== undefined && (JSON.parse(r.envelope_versions) as number[]).includes(PERSON_ENVELOPE)
+    );
+  }
+
+  /**
+   * Which limit the messages to a person waiting for `device` are at, or null (5.10): they count
+   * for no seat (`to` empty), so apart, at a seat's initial limits (4.10).
+   */
+  private personQueueFull(device: string): LimitedDevice["limited_by"] | null {
+    const use = this.db
+      .prepare(
+        `SELECT count(*) AS n, coalesce(sum(length(CAST(payload AS BLOB))), 0) AS b FROM items i
+         WHERE i.device = ? AND i.kind = 'deliver' AND NOT EXISTS
+           (SELECT 1 FROM item_seats s WHERE s.device = i.device AND s.seq = i.seq)`,
+      )
+      .get(device) as { n: number; b: number };
+    if (Number(use.n) >= INITIAL_LIMITS.queue_messages) return "queue_messages";
+    return Number(use.b) >= INITIAL_LIMITS.queue_bytes ? "queue_bytes" : null;
+  }
+
   /**
    * The seats a message goes to (5.3, 4.10, 6.2): `seat.<x>`'s holder; a Thread's subscribers by
    * the subscription table (fallback included). Across users only where an `open` entry lets the
@@ -387,9 +536,11 @@ export class Relay {
    * none their fallback ones: one user's subscriptions never take another's fallback's message.
    */
   private recipients(snap: LineSnapshot, env: Envelope, parties: Parties): NameRecord[] {
+    if (env.from.kind === "person") return [];
+    const from = env.from.name;
     const seatOf = (name: string) => snap.names.find((n) => n.kind === "seat" && n.name === name);
     const publisher = env.from.kind === "seat" ? env.from.name : null;
-    const reaches = (seat: string) => reachable(snap.rules, parties, env.from.name, seat);
+    const reaches = (seat: string) => reachable(snap.rules, parties, from, seat);
     const parsed = parseSubject(env.subject);
     if (parsed.ok && parsed.value.kind === "seat") {
       const to = seatOf(parsed.value.seat);
@@ -400,7 +551,7 @@ export class Relay {
     }
     // Only the seats registered now: a subscription of one released is not routed to.
     const registered = snap.subscriptions.filter((s) => seatOf(s.seat) !== undefined);
-    return routeAcrossUsers(snap.rules, env.subject, registered, env.from.name, publisher, parties)
+    return routeAcrossUsers(snap.rules, env.subject, registered, from, publisher, parties)
       .map(seatOf)
       .filter((n): n is NameRecord => n !== undefined);
   }
@@ -445,23 +596,37 @@ export class Relay {
   ): void {
     const byDevice = new Map<string, NameRecord[]>();
     for (const s of seats) byDevice.set(s.device, [...(byDevice.get(s.device) ?? []), s]);
-    const expires = iso(at + snap.retention_days * DAY_MS);
     for (const [device, to] of byDevice) {
-      const seq = this.nextSeq(device);
-      const payload: DeliverPayload = { envelope: env, to: to.map((s) => s.name) };
-      this.db
-        .prepare(
-          `INSERT INTO items (device, seq, kind, line, message_id, sender_device, accepted_at,
-             expires_at, payload) VALUES (?, ?, 'deliver', ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(device, seq, env.line, env.id, c.device, iso(at), expires, JSON.stringify(payload));
-      const seat = this.db.prepare(
-        `INSERT INTO item_seats (device, seq, line, seat, holder, sender, bytes)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      );
-      for (const s of to) seat.run(device, seq, env.line, s.name, s.holder, sender, bytes);
-      this.touched.add(device);
+      this.queueItem(c, snap, env, device, to, sender, bytes, at);
     }
+  }
+
+  /** One `msg.deliver` for `device`, for the seats `to` there (none: to a person). */
+  private queueItem(
+    c: Caller,
+    snap: LineSnapshot,
+    env: Envelope,
+    device: string,
+    to: NameRecord[],
+    sender: string,
+    bytes: number,
+    at: number,
+  ): void {
+    const expires = iso(at + snap.retention_days * DAY_MS);
+    const seq = this.nextSeq(device);
+    const payload: DeliverPayload = { envelope: env, to: to.map((s) => s.name) };
+    this.db
+      .prepare(
+        `INSERT INTO items (device, seq, kind, line, message_id, sender_device, accepted_at,
+           expires_at, payload) VALUES (?, ?, 'deliver', ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(device, seq, env.line, env.id, c.device, iso(at), expires, JSON.stringify(payload));
+    const seat = this.db.prepare(
+      `INSERT INTO item_seats (device, seq, line, seat, holder, sender, bytes)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    );
+    for (const s of to) seat.run(device, seq, env.line, s.name, s.holder, sender, bytes);
+    this.touched.add(device);
   }
 
   // ---- 下行 (5.10): connect, push, ack, msg.reject ----
@@ -472,9 +637,25 @@ export class Relay {
    * where it last acknowledged: the same queue id and a sequence number not past the highest
    * pushed under it go on after it, and what it covers counts as acknowledged (as an ack
    * would); otherwise (another id, past that, or null) the queue gets a new id and is pushed
-   * from its start, the device absorbing what it already has by dedup.
+   * from its start, the device absorbing what it already has by dedup. `envelopes`: the envelope
+   * versions its hello says it reads (not given: [1]), kept for when it is not connected.
    */
-  connect(device: string, at: QueuePosition | null, sink: QueueSink): Downlink {
+  connect(
+    device: string,
+    at: QueuePosition | null,
+    sink: QueueSink,
+    envelopes: readonly number[] = [1],
+  ): Downlink {
+    // Not while handing over (5.11): the new hub is told by the device's hello there.
+    if (!this.paused()) {
+      this.db
+        .prepare(
+          `INSERT INTO relay_devices (device, max_seq, envelope_versions) VALUES (?, 0, ?)
+           ON CONFLICT (device) DO UPDATE SET envelope_versions = excluded.envelope_versions
+           WHERE envelope_versions != excluded.envelope_versions`,
+        )
+        .run(device, JSON.stringify(envelopes));
+    }
     const current = this.queueId(device);
     const resume =
       at !== null &&
@@ -963,14 +1144,32 @@ export class Relay {
       ).map((r) => [r.seat, Number(r.holder)]),
     );
     const parties = this.view.parties(row.line);
+    const { from } = env;
     const publishOk =
       snap !== null &&
-      mayPublishByRules(
-        snap.rules,
-        { kind: env.from.kind, name: env.from.name },
-        env.subject,
-        parties,
-      ).ok;
+      (from.kind === "person" ||
+        mayPublishByRules(snap.rules, { kind: from.kind, name: from.name }, env.subject, parties)
+          .ok);
+    if (payload.to.length === 0) {
+      // To a person (0042): the device still theirs, on the line, and reading it. No seat of the
+      // sender's is told: the answer is in the run log of the device that sent it.
+      const user =
+        row.sender_device === null ? null : this.view.deviceInfo(row.sender_device)?.user;
+      const theirs =
+        user != null &&
+        this.view.devicesOf(row.line).includes(device) &&
+        this.isTheirs(device, user);
+      if (publishOk && theirs) {
+        return { line_version: snap.version, accepted_at: row.accepted_at, to: [], envelope: env };
+      }
+      this.db.prepare("DELETE FROM items WHERE device = ? AND seq = ?").run(device, seq);
+      return null;
+    }
+    /** Whether the sender may reach `seat`: a person their own only, whatever `open` says. */
+    const reaches = (rules: Rules, seat: string) =>
+      from.kind === "person"
+        ? this.isUsers(row.line, from.user, seat, parties)
+        : reachable(rules, parties, from.name, seat);
     const keep: string[] = [];
     for (const seat of payload.to) {
       const held = snap?.names.find((n) => n.kind === "seat" && n.name === seat);
@@ -980,9 +1179,12 @@ export class Relay {
       } else if (
         !publishOk ||
         !deliverable((snap as LineSnapshot).rules, seat, env.subject, parties) ||
-        !reachable((snap as LineSnapshot).rules, parties, env.from.name, seat)
+        !reaches((snap as LineSnapshot).rules, seat)
       ) {
         why = "not_allowed";
+      } else if (from.kind === "person" && !this.readsPeople(device)) {
+        // Its batolin went back to an earlier one since.
+        why = "unsupported_target";
       }
       if (why === null) {
         keep.push(seat);

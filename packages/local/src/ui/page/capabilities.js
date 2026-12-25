@@ -2,9 +2,348 @@
 // Capabilities are determined strictly from `ui.info` (`api`, `version`, `presence`) and real
 // request error codes — never from `local.status` fields or version-string heuristics.
 
-/** Honest message shown wherever sending a message to a seat is not supported by the 0034 API. */
+import { quoted, visible } from "./text.js";
+
+/** Honest message shown wherever sending a message to a seat is not supported by the local process. */
 export const SENDING_UNAVAILABLE_MESSAGE =
-  "Sending messages from the web UI is not supported yet (requires person-sender protocol). Click Enter to continue in the host terminal.";
+  "Sending messages from this page is not available on this local process yet. Click Enter to continue in the host terminal.";
+
+/** Shown outside the seat drawer where direct inline sending is not placed (decision 0042). */
+export const WRITE_FROM_DETAILS_MESSAGE = "Write to a seat from its details.";
+
+/** Shown whenever the user selects "Now" delivery in the seat composer (decision 0042). */
+export const DELIVER_NOW_NOTE =
+  "The session sees the message only when the command it is running is done. To stop a running command, enter the session and interrupt it.";
+
+/** Shown when `rules.show.cannot_answer` lists the selected seat (decision 0042). */
+export const CANNOT_ANSWER_WARNING =
+  "This seat cannot reply to you under the current rules. You can still send; to allow replies, add person.* to its publish.allow in version 4 rules.";
+
+/** Shown in the composer when the seat is waiting at a permission question (decision 0042). */
+export const PERMISSION_WAIT_NOTE =
+  "This does not answer the question it is waiting for: enter the session for that.";
+
+/**
+ * Formats the notice shown when opening another user's seat on a shared line.
+ * @param {unknown} owner
+ * @returns {string}
+ */
+export function formatForeignSeatNote(owner) {
+  const name = typeof owner === "string" && owner !== "" ? quoted(owner) : "another user";
+  return `This is ${name}'s seat. You can write only to your own.`;
+}
+
+/**
+ * Resolves and caches a seat's last known non-empty `device_name` so transient hub disconnects
+ * do not flip `"laptop"` to `"the remote computer"` and back. Uses the remembered name only when
+ * the state object is missing or carries `remote_reason`; once a seat moves to this computer
+ * (`obj` present without `device_name` or `remote_reason`), forgets the old name.
+ * @param {{ knownDeviceNames?: Map<string, string> }} store
+ * @param {string | null | undefined} line
+ * @param {string} seat
+ * @param {Record<string, unknown> | null | undefined} obj
+ * @returns {string | null}
+ */
+export function rememberSeatDeviceName(store, line, seat, obj) {
+  if (!(store.knownDeviceNames instanceof Map)) {
+    store.knownDeviceNames = new Map();
+  }
+  const key = `${line ?? ""}\0${seat}`;
+  if (obj === null || obj === undefined) {
+    return store.knownDeviceNames.get(key) ?? null;
+  }
+  const cur =
+    typeof obj["device_name"] === "string" && obj["device_name"].trim() !== ""
+      ? obj["device_name"].trim()
+      : null;
+  if (cur !== null) {
+    store.knownDeviceNames.set(key, cur);
+    return cur;
+  }
+  if ("remote_reason" in obj && obj["remote_reason"] !== undefined) {
+    return store.knownDeviceNames.get(key) ?? null;
+  }
+  store.knownDeviceNames.delete(key);
+  return null;
+}
+
+/**
+ * Extracts `cannot_answer` seat names strictly from a `rules.show` response.
+ * Never parses rules client-side.
+ * @param {unknown} raw
+ * @returns {Set<string> | null}
+ */
+export function parseCannotAnswer(raw) {
+  if (raw === null || raw === undefined || typeof raw !== "object") return null;
+  const arr = /** @type {Record<string, unknown>} */ (raw)["cannot_answer"];
+  if (!Array.isArray(arr)) return null;
+  return new Set(arr.filter((x) => typeof x === "string" && x !== ""));
+}
+
+/**
+ * Builds the `msg.publish` request params for a person message to a seat (spec §4.14, decision 0042/0055).
+ * "When this turn ends" sends `deliver: "turn"`; "Now" sends `deliver: "now"` with `urgent: true`.
+ * Optional `replyTo` sets `reply_to` when replying from `"For you"`.
+ * @param {{ seat: string, body: string, deliverNow: boolean, replyTo?: string | null }} input
+ * @returns {{ subject: string, body: string, deliver: "turn" | "now", urgent?: true, reply_to?: string }}
+ */
+export function buildPersonPublishParams(input) {
+  const subject = `seat.${input.seat}`;
+  const reply =
+    typeof input.replyTo === "string" && input.replyTo !== "" ? { reply_to: input.replyTo } : {};
+  if (input.deliverNow) {
+    return { subject, body: input.body, deliver: "now", urgent: true, ...reply };
+  }
+  return { subject, body: input.body, deliver: "turn", ...reply };
+}
+
+/**
+ * Returns true when an error from `msg.publish` indicates the connected UI process does not list
+ * `msg.publish` yet (never matches English error text so a single refusal cannot lock the page).
+ * @param {{ code?: unknown, message?: unknown } | null | undefined} error
+ * @returns {boolean}
+ */
+export function isSendingUnavailableError(error) {
+  return error?.code === "not_listed";
+}
+
+/**
+ * Formats a `msg.publish` failure for display without exposing cryptic raw codes when avoidable.
+ * @param {{ code?: unknown, message?: unknown } | null | undefined} error
+ * @returns {string}
+ */
+export function formatPersonPublishError(error) {
+  if (isSendingUnavailableError(error)) return SENDING_UNAVAILABLE_MESSAGE;
+  const code = typeof error?.code === "string" ? error.code : "";
+  const message = typeof error?.message === "string" ? error.message.trim() : "";
+  switch (code) {
+    case "offline":
+      return message || "This shared line is offline right now. Try again once connected.";
+    case "queue_full":
+      return "This seat's message queue is full right now. Try again after it processes queued messages.";
+    case "limit_reached":
+      return message || "Rate or naming limit reached for this seat. Try again later.";
+    case "body_too_large":
+      return "This message is too large to send. Shorten it and try again.";
+    case "unknown_name":
+      return "This seat is no longer registered on this line.";
+    case "not_allowed":
+      return message || "This message was refused by the line's rules or ownership boundary.";
+    case "unreachable":
+      return "The local process did not answer — the message may have been sent all the same. Check this seat before sending it again.";
+    default:
+      return message || `Could not send message (${code || "unknown error"}).`;
+  }
+}
+
+/**
+ * Extracts a `rejected`, `not_sent`, or `expired` run-log record carrying a `message_id`
+ * (`log.query` / `log.follow`).
+ * @param {Record<string, unknown> | null | undefined} record
+ * @returns {{ type: "rejected" | "not_sent" | "expired", messageId: string, line: string, seat: string | null, reason: string, ts: string } | null}
+ */
+export function extractRejectedLogRecord(record) {
+  if (record === null || record === undefined) return null;
+  const type = record["type"];
+  if (type !== "rejected" && type !== "not_sent" && type !== "expired") return null;
+  const messageId = record["message_id"];
+  if (typeof messageId !== "string" || messageId === "") return null;
+  const line = typeof record["line"] === "string" ? record["line"] : "";
+  const seat = typeof record["seat"] === "string" && record["seat"] !== "" ? record["seat"] : null;
+  const fallbackReason =
+    type === "expired" ? "expired" : type === "not_sent" ? "not_sent" : "refused";
+  const reason =
+    typeof record["reason"] === "string" && record["reason"].trim() !== ""
+      ? record["reason"].trim()
+      : fallbackReason;
+  const ts = typeof record["ts"] === "string" ? record["ts"] : "";
+  return { type, messageId, line, seat, reason, ts };
+}
+
+/**
+ * Formats a `rejected`, `not_sent`, or `expired` log entry into a plain-English sentence,
+ * branching on record `type` before `reason`, naming the remote computer or refusing seat when
+ * known, and preserving unrecognized reasons safely.
+ * @param {string} reason
+ * @param {{ deviceName?: string | null, type?: string | null, seat?: string | null }} [opts]
+ * @returns {string}
+ */
+export function formatRejectedReason(reason, opts = {}) {
+  const clean = reason.trim();
+  const deviceLabel =
+    typeof opts.deviceName === "string" && opts.deviceName.trim() !== ""
+      ? quoted(opts.deviceName.trim())
+      : "the remote computer";
+  const seatLabel =
+    typeof opts.seat === "string" && opts.seat.trim() !== "" ? opts.seat.trim() : "";
+  /** @param {string} text */
+  const withSeat = (text) => (seatLabel !== "" ? `For @${visible(seatLabel)}: ${text}` : text);
+
+  if (opts.type === "expired") {
+    if (/\bunregistered\b/i.test(clean)) {
+      return withSeat("The seat was removed before it got the message.");
+    }
+    if (/not sent to the relay within the line's retention/i.test(clean)) {
+      return withSeat("The message expired before it could be sent to the hub.");
+    }
+    return withSeat("The message expired before it was delivered.");
+  }
+  if (opts.type === "not_sent") {
+    if (/\bleft_line\b/i.test(clean)) {
+      return withSeat("The message was not sent because this computer left the shared line.");
+    }
+    if (/\bleft_cloud\b/i.test(clean)) {
+      return withSeat("The message was not sent because this computer left the cloud.");
+    }
+    return withSeat("The message was dropped before it reached the hub.");
+  }
+
+  if (/rules no longer allow/i.test(clean)) {
+    const where =
+      typeof opts.deviceName === "string" && opts.deviceName.trim() !== ""
+        ? quoted(opts.deviceName.trim())
+        : "that computer";
+    return withSeat(`The rules on ${where} no longer allow this seat to receive it.`);
+  }
+  if (/unsupported_target/i.test(clean)) {
+    return withSeat(
+      `The batolin on ${deviceLabel} does not accept messages from a person yet; upgrade it there.`,
+    );
+  }
+  if (/\bexpired\b/i.test(clean)) {
+    return withSeat("The message expired before it could be delivered.");
+  }
+  if (/\bleft_line\b/i.test(clean)) {
+    return withSeat("The message was not sent because this computer left the shared line.");
+  }
+  if (/\bleft_cloud\b/i.test(clean)) {
+    return withSeat("The message was not sent because this computer left the cloud.");
+  }
+  if (/\bnot_sent\b/i.test(clean)) {
+    return withSeat("The message was dropped before it reached the hub.");
+  }
+  if (/\bqueue_full\b/i.test(clean)) {
+    return withSeat("The recipient's message queue was full.");
+  }
+  if (/\bnot_allowed\b/i.test(clean)) {
+    return withSeat("The rules or ownership settings did not allow this message.");
+  }
+  if (/\bunregistered\b/i.test(clean)) {
+    return withSeat("The seat is no longer registered on that computer.");
+  }
+  if (/\boffline\b/i.test(clean)) {
+    return withSeat("The hub could not be reached in time.");
+  }
+  if (/\bbad_request\b/i.test(clean)) {
+    return withSeat("The hub or receiving device rejected the message format.");
+  }
+  return withSeat(
+    clean !== ""
+      ? `The hub or receiving device refused the message (${visible(clean)}).`
+      : "The hub or receiving device refused the message.",
+  );
+}
+
+/**
+ * Extracts a `handed` run-log record carrying a `message_id` (`log.query` / `log.follow`).
+ * @param {Record<string, unknown> | null | undefined} record
+ * @returns {{ messageId: string, line: string, seat: string | null, ts: string } | null}
+ */
+export function extractHandedLogRecord(record) {
+  if (record === null || record === undefined || record["type"] !== "handed") return null;
+  const messageId = record["message_id"];
+  if (typeof messageId !== "string" || messageId === "") return null;
+  const line = typeof record["line"] === "string" ? record["line"] : "";
+  const seat = typeof record["seat"] === "string" && record["seat"] !== "" ? record["seat"] : null;
+  const ts = typeof record["ts"] === "string" ? record["ts"] : "";
+  return { messageId, line, seat, ts };
+}
+
+/** Shown while `msg.sent` reports `waiting` for the hub to accept a relayed message. */
+export const RELAYED_WAITING_MESSAGE = "Accepted here, waiting for the hub";
+
+/** Shown once `msg.sent` reports `taken` (the hub accepted the relayed message). */
+export const RELAYED_TAKEN_MESSAGE = "Sent on to the other computer";
+
+/** Fallback shown when `msg.sent` returns `unknown` or is unavailable for a remote seat (decision 0042). */
+export const RELAYED_SENT_MESSAGE = "Passed on to the hub. If it is refused, this says so.";
+
+/**
+ * Parses a `msg.sent` response (spec §4.14, decision 0042).
+ * @param {unknown} raw
+ * @returns {{ state: "waiting", connected: boolean } | { state: "taken" } | { state: "refused", reason: string } | { state: "unknown" } | null}
+ */
+export function parseMsgSentResult(raw) {
+  if (raw === null || raw === undefined || typeof raw !== "object") return null;
+  const obj = /** @type {Record<string, unknown>} */ (raw);
+  switch (obj["state"]) {
+    case "waiting":
+      return { state: "waiting", connected: obj["connected"] === true };
+    case "taken":
+      return { state: "taken" };
+    case "refused":
+      return {
+        state: "refused",
+        reason:
+          typeof obj["reason"] === "string" && obj["reason"].trim() !== ""
+            ? obj["reason"].trim()
+            : "refused",
+      };
+    case "unknown":
+      return { state: "unknown" };
+    default:
+      return null;
+  }
+}
+
+/**
+ * Formats a timestamp as local HH:MM, prefixed with "tomorrow " when not on `now`'s local date
+ * (matching #712).
+ * @param {unknown} at
+ * @param {number} [now]
+ * @returns {string | null}
+ */
+function clock(at, now = Date.now()) {
+  const ms = typeof at === "string" ? Date.parse(at) : Number.NaN;
+  if (!Number.isFinite(ms)) return null;
+  const d = new Date(ms);
+  const time = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  return d.toDateString() === new Date(now).toDateString() ? time : `tomorrow ${time}`;
+}
+
+/**
+ * Formats a `msg.publish` wake-up limit notice from `deliveries[].limited_by` and `near_limit`,
+ * matching `packages/local/src/near-limit.ts`. Returns `null` when the seat was not rate-limited.
+ * @param {{
+ *   seat: string,
+ *   deliveries?: readonly { seat?: unknown, mode?: unknown, limited_by?: unknown }[] | null,
+ *   nearLimit?: { limit?: unknown, resets_at?: unknown } | null,
+ *   now?: number,
+ * }} input
+ * @returns {string | null}
+ */
+export function formatDeliveryLimitNotice(input) {
+  const deliveries = Array.isArray(input.deliveries) ? input.deliveries : [];
+  const d = deliveries.find((row) => row?.seat === input.seat);
+  const limitedBy = typeof d?.limited_by === "string" && d.limited_by !== "" ? d.limited_by : null;
+  if (limitedBy === null) return null;
+  switch (limitedBy) {
+    case "seat_hour":
+      return "Accepted, but it cannot wake this seat now: woken as often as the limit for one hour allows. It can wake again within the hour.";
+    case "sender_seat_hour":
+      return "Accepted, but it cannot wake this seat now: woken by you as often as the limit for one hour allows. It can wake again within the hour.";
+    case "person_seat_hour":
+      return "Accepted, but it cannot wake this seat now: woken by your own messages as often as the limit for one hour allows. It can wake again within the hour.";
+    case "line_day": {
+      const back = clock(input.nearLimit?.resets_at, input.now);
+      return back !== null
+        ? `Accepted, but it cannot wake this seat now: this line has used all wake-ups for the last 24 hours. The earliest comes back at ${back}.`
+        : "Accepted, but it cannot wake this seat now: this line has used all wake-ups for the last 24 hours.";
+    }
+    default:
+      return "Accepted, but it cannot wake this seat right now because a queue or rate limit was reached.";
+  }
+}
 
 /**
  * @typedef {{

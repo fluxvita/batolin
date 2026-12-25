@@ -205,9 +205,24 @@ const solo = line(
     }),
     seat("frontend", { host: "antigravity", account: "antigravity" }),
     seat("backend", { account: "~/.claude" }),
-    seat("tests", { host: "codex", account: "~/.codex" }),
+    seat("tests", { host: "codex", account: "~/.codex", failed_deliveries: 2 }),
     seat("docs", { account: "~/.claude", state: "stopped", instance: null, signals: {} }),
-    seat("review", { account: "~/.claude" }),
+    // The line's wake-ups of the day are used up: said at its top (#702).
+    seat("review", {
+      account: "~/.claude",
+      undelivered: 1,
+      usage: [
+        { limit: "seat_hour", left: 12, max: 30, resets_at: null },
+        {
+          limit: "line_day",
+          left: 0,
+          max: 1000,
+          resets_at: new Date(Date.now() + 3 * 3_600_000).toISOString(),
+        },
+      ],
+    }),
+    // This computer's @helper was refused: the name is this one's (below).
+    seat("helper", { device_name: "alice-desktop", user: ME }),
     source("github"),
   ],
 );
@@ -806,6 +821,100 @@ const demoJoins: DemoJoin[] = [
   },
 ];
 
+interface DemoForYouRow {
+  message: Obj;
+  read: boolean;
+  answered: boolean;
+  dismissed: boolean;
+}
+
+const demoForYou: DemoForYouRow[] = [
+  {
+    message: {
+      id: "01JF0000000000000000000001",
+      line: "my-fleet",
+      ts: new Date(Date.now() - 25 * 60_000).toISOString(),
+      subject: "person.local",
+      from: { kind: "seat", name: "ios", instance: "1.1" },
+      origin: "session",
+      mark: "question",
+      reply_to: null,
+      refs: [],
+      body: "Which bundle identifier should we sign for TestFlight: com.example.app or com.example.app.beta?",
+    },
+    read: false,
+    answered: false,
+    dismissed: false,
+  },
+  {
+    message: {
+      id: "01JF0000000000000000000002",
+      line: "solo-desk",
+      ts: new Date(Date.now() - 12 * 60_000).toISOString(),
+      subject: "person.local",
+      from: { kind: "seat", name: "lead", instance: "1.0" },
+      origin: "session",
+      mark: "question",
+      reply_to: null,
+      refs: [],
+      body: "Should batolin seat enter open Terminal.app or iTerm2 by default on macOS?",
+    },
+    read: false,
+    answered: false,
+    dismissed: false,
+  },
+  {
+    message: {
+      id: "01JF0000000000000000000003",
+      line: "my-fleet",
+      ts: new Date(Date.now() - 8 * 60_000).toISOString(),
+      subject: "person.local",
+      from: { kind: "seat", name: "orch", instance: "1.0" },
+      origin: "session",
+      mark: "done",
+      reply_to: null,
+      refs: [],
+      body: "Benchmark suite finished (+18% throughput across 30 seats).",
+    },
+    read: false,
+    answered: false,
+    dismissed: false,
+  },
+  {
+    message: {
+      id: "01JF0000000000000000000004",
+      line: "my-fleet",
+      ts: new Date(Date.now() - 3 * 60_000).toISOString(),
+      subject: "person.local",
+      from: { kind: "seat", name: "orch", instance: "1.0" },
+      origin: "session",
+      mark: "done",
+      reply_to: null,
+      refs: [],
+      body: "Release notes draft ready for review at https://github.com/example/batolin/releases/tag/v0.3.0",
+    },
+    read: false,
+    answered: false,
+    dismissed: false,
+  },
+];
+
+function demoForYouCounts(): { unread: number; questions: number } {
+  return {
+    unread: demoForYou.filter((x) => !x.read).length,
+    questions: demoForYou.filter(
+      (x) => x.message["mark"] === "question" && !x.answered && !x.dismissed,
+    ).length,
+  };
+}
+
+function emitDemoForYou(): void {
+  const counts = demoForYouCounts();
+  for (const onBoard of boardListeners) {
+    onBoard({ type: "for_you", ...counts });
+  }
+}
+
 const demoHubAddresses = [
   { address: "192.168.1.20:7420", interface: "en0" },
   { address: "10.0.0.15:7420", interface: "utun0" },
@@ -958,6 +1067,9 @@ function send(
     ago?: number;
     kind?: MsgKind;
     mode?: string;
+    urgent?: boolean;
+    /** Handed over only after so many ms, as to a session in a turn. */
+    wait?: number;
   } = {},
 ): Msg {
   const ts = new Date(Date.now() - (o.ago ?? 0) * 60_000).toISOString();
@@ -981,11 +1093,12 @@ function send(
     q.push({ message: { id: m.id, subject: to }, stage: "handed", mode: o.mode ?? "turn" });
     l.queues.set(seatName, q.slice(-8));
   }
-  record(
-    l,
-    { type: "handed", seat: seatName, subject: to, from, message_id: m.id, mode: o.mode ?? "turn" },
-    ts,
-  );
+  const said = { subject: to, from, message_id: m.id, ...(o.urgent ? { urgent: true } : {}) };
+  record(l, { type: "accepted", ...said }, ts);
+  const handed = () =>
+    record(l, { type: "handed", seat: seatName, ...said, mode: o.mode ?? "turn" }, ts);
+  if (o.wait === undefined) handed();
+  else later(o.wait, handed);
   return m;
 }
 
@@ -1076,6 +1189,8 @@ function seedFleet() {
     "打 0.2.0 release 包\n从 main 打，产物放 dist/，顺便算校验和。",
     { refs: [t1.id], ago: 37 },
   );
+  // Not delivered: to @ui, and from @orch (its details say so, #731).
+  record(l, { type: "expired", seat: "ui", message_id: b.id, reason: "expired" });
   const be = send(
     l,
     S("orch"),
@@ -1404,6 +1519,14 @@ function seedScale() {
 }
 
 seedFleet();
+// A seat the hub refused as the line was shared (#731).
+record(lineOf("solo-desk"), {
+  type: "registration",
+  seat: "helper",
+  action: "register",
+  reason: "name_taken",
+  device: "alice-desktop",
+});
 seedSolo();
 seedTeam();
 seedDefault();
@@ -1539,7 +1662,7 @@ function localStatusSnapshot(): Obj {
       {
         account_ref: "acct_claude_work",
         host: "claude-code",
-        account_label: "~/.claude-work",
+        account_label: "work",
         config_dir: "~/.claude-work",
         quota: {
           state: "known",
@@ -1604,6 +1727,7 @@ function localStatusSnapshot(): Obj {
       joins_waiting: demoJoins.length,
       inbox_rev: inboxRev,
     },
+    for_you: demoForYouCounts(),
     wildcard_seats: demoWildcards.map((w) => ({ ...w, names: [...w.names] })),
     remote_wildcard_seats: demoRemoteWildcards.map((w) => ({ ...w, names: [...w.names] })),
   };
@@ -1685,6 +1809,7 @@ const backend: UiBackend = {
           source: `~/.batolin/lines/${target.name}/rules.json`,
           rules: { limits: { seat_hour: 60 }, ...target.rules },
           defaulted: [{ path: "/limits/seat_hour", written: false }],
+          cannot_answer: target.name === "my-fleet" ? ["copy"] : [],
         };
       }
       case "rules.read": {
@@ -1813,10 +1938,67 @@ const backend: UiBackend = {
         if (m === undefined) throw reqErr("not_found", "no such message");
         return m;
       }
+      case "person.inbox": {
+        const waiting = params["waiting"] === true;
+        const before = typeof params["before"] === "string" ? params["before"] : undefined;
+        const limit =
+          typeof params["limit"] === "number" ? Math.max(1, Math.min(200, params["limit"])) : 50;
+        const sorted = [...demoForYou]
+          .filter(
+            (x) =>
+              (!waiting || (x.message["mark"] === "question" && !x.answered && !x.dismissed)) &&
+              (before === undefined || String(x.message["id"]) < before),
+          )
+          .sort((a, b) => (String(a.message["id"]) < String(b.message["id"]) ? 1 : -1));
+        const slice = sorted.slice(0, limit);
+        const next = sorted.length > limit ? String(slice[slice.length - 1]?.message["id"]) : null;
+        return {
+          messages: slice.map((x) => ({
+            message: { ...x.message },
+            read: x.read,
+            answered: x.answered,
+            dismissed: x.dismissed,
+          })),
+          next,
+        };
+      }
+      case "person.mark": {
+        const ids = Array.isArray(params["message_ids"]) ? params["message_ids"] : [];
+        const as = params["as"];
+        if (ids.length < 1 || ids.length > 100 || (as !== "read" && as !== "dismissed")) {
+          throw reqErr("bad_request", "invalid person.mark parameters");
+        }
+        for (const id of ids) {
+          const item = demoForYou.find((x) => x.message["id"] === id);
+          if (item === undefined)
+            throw reqErr("not_found", "one of them is no message to you here");
+        }
+        for (const id of ids) {
+          const item = demoForYou.find((x) => x.message["id"] === id);
+          if (item !== undefined) {
+            item.read = true;
+            if (as === "dismissed") item.dismissed = true;
+          }
+        }
+        emitDemoForYou();
+        return {};
+      }
+      case "msg.sent": {
+        const id = String(params["message_id"] ?? "");
+        const m = l.messages.get(id);
+        if (m === undefined) throw reqErr("not_found", `no message ${id}`);
+        const rej = l.log.find((r) => r["type"] === "rejected" && r["message_id"] === id);
+        if (rej !== undefined) {
+          return { state: "refused", reason: String(rej["reason"] ?? "refused") };
+        }
+        return { state: "taken" };
+      }
       case "log.query": {
         const limit = typeof params["limit"] === "number" ? Math.min(params["limit"], 500) : 200;
+        const types = params["types"];
         const events = l.log
           .filter((r) => matches(params, r))
+          .filter((r) => !Array.isArray(types) || types.includes(r["type"]))
           .slice(-limit)
           .reverse();
         return { events, next: null };
@@ -1862,6 +2044,250 @@ const backend: UiBackend = {
           );
         } else later(5000, () => setState(l, name, { state: "idle" }));
         return { cleared: true };
+      }
+      case "msg.publish": {
+        const subject = String(params["subject"] ?? "");
+        const body = typeof params["body"] === "string" ? params["body"] : "";
+        if (!subject.startsWith("seat.") || body.trim() === "") {
+          throw reqErr("bad_request", "subject must be seat.<name> and body must be non-empty");
+        }
+        const name = subject.slice("seat.".length);
+        const o = l.objects.get(name);
+        if (o === undefined) throw reqErr("unknown_name", `no seat ${name}`);
+        if (typeof o["user"] === "string" && o["user"] !== "" && o["user"] !== ME) {
+          throw reqErr("not_allowed", `${name} is another user's seat`);
+        }
+        const deliver = params["deliver"] === "now" ? "now" : "turn";
+        const mode = deliver;
+        const replyTo = typeof params["reply_to"] === "string" ? params["reply_to"] : undefined;
+        const msg = send(l, { kind: "person", user: null }, subject, body, {
+          mode,
+          ...(replyTo !== undefined ? { reply_to: replyTo } : {}),
+        });
+        if (replyTo !== undefined) {
+          const fyItem = demoForYou.find((item) => item.message["id"] === replyTo);
+          if (fyItem !== undefined) {
+            fyItem.read = true;
+            fyItem.answered = true;
+            emitDemoForYou();
+          }
+        }
+        const relayed = typeof o["device_name"] === "string" && o["device_name"] !== LOCAL;
+        if (relayed && name === "api") {
+          later(120, () => {
+            record(l, {
+              type: "rejected",
+              subject,
+              seat: name,
+              message_id: msg.id,
+              from: { kind: "person", user: null },
+              reason: "the relay refused it: unsupported_target",
+            });
+            if (replyTo !== undefined) {
+              const fyItem = demoForYou.find((item) => item.message["id"] === replyTo);
+              if (fyItem !== undefined) {
+                fyItem.answered = false;
+                emitDemoForYou();
+              }
+            }
+          });
+        } else if (!relayed && name === "ui") {
+          later(140, () => {
+            send(
+              l,
+              { kind: "seat", name: "ui", instance: "1.1" },
+              "person.local",
+              "Received and looking at it now.",
+              {
+                reply_to: msg.id,
+              },
+            );
+          });
+        }
+        return {
+          id: msg.id,
+          duplicate: false,
+          deliveries: relayed ? [] : [{ seat: name, mode }],
+          relayed,
+        };
+      }
+      case "seat.choices":
+        return {
+          hosts: [
+            {
+              host: "claude-code",
+              accounts: [
+                {
+                  config_dir: "~/.claude-work",
+                  label: "work",
+                  allows_batolin: false,
+                  profiles: null,
+                },
+                {
+                  config_dir: "~/.claude",
+                  label: "~/.claude",
+                  allows_batolin: true,
+                  profiles: null,
+                },
+              ],
+              permission_modes: ["manual"],
+              mode_required: true,
+              mode_default: "manual",
+              options: {},
+            },
+            {
+              host: "dsh",
+              accounts: [
+                {
+                  config_dir: "~/.dsh",
+                  label: "dsh-main",
+                  allows_batolin: null,
+                  profiles: ["batolin", "web"],
+                },
+              ],
+              permission_modes: ["read-only"],
+              mode_required: false,
+              mode_default: null,
+              options: { provider: ["deepseek"], model: ["deepseek-chat"] },
+            },
+            {
+              host: "antigravity",
+              accounts: [
+                {
+                  config_dir: null,
+                  label: null,
+                  allows_batolin: null,
+                  profiles: null,
+                },
+              ],
+              permission_modes: [],
+              mode_required: false,
+              mode_default: null,
+              options: {},
+            },
+          ],
+          directories: ["/srv/batolin", "/srv/docs"],
+        };
+      case "seat.add": {
+        const line = String(params["line"] ?? l.name);
+        const name = String(params["name"] ?? "").trim();
+        const host = String(params["host"] ?? "").trim();
+        const cwd = String(params["cwd"] ?? "").trim();
+        const run = String(params["run"] ?? "on_message");
+        if (name === "") throw reqErr("bad_request", "name must be a seat name");
+        if (cwd === "" || !cwd.startsWith("/")) {
+          throw reqErr("bad_request", "cwd must be a directory that is there");
+        }
+        if (run === "always") {
+          throw reqErr("not_allowed", "the page may not give run always");
+        }
+        if (host === "claude-code" && !params["permission_mode"]) {
+          throw reqErr("bad_request", "permission_mode must be given for claude-code");
+        }
+        const target = lineOf(line);
+        if (target.objects.has(name)) {
+          throw reqErr("bad_request", `${line}:${name} is declared already`);
+        }
+        const argv = Array.isArray(params["argv"])
+          ? params["argv"]
+          : host === "dsh"
+            ? ["dsh", "--profile", "batolin"]
+            : host === "antigravity"
+              ? ["agy"]
+              : ["claude"];
+        const acctDir =
+          typeof params["account"] === "string" && params["account"].trim() !== ""
+            ? params["account"].trim()
+            : null;
+        const declaration = {
+          line,
+          name,
+          kind: host,
+          run,
+          ...(acctDir !== null ? { account: acctDir } : {}),
+          start: {
+            argv,
+            cwd,
+            ...(params["permission_mode"] ? { permission_mode: params["permission_mode"] } : {}),
+            ...(params["options"] ? { options: params["options"] } : {}),
+            prompt:
+              typeof params["prompt"] === "string" && params["prompt"] !== ""
+                ? params["prompt"]
+                : `You are the ${name} seat. Run batolin guide, then do what the messages ask.`,
+          },
+        };
+        const hash = sha256Hex(JSON.stringify(declaration));
+        if (params["check"] === true) {
+          return { changed: false, backup: null, declaration, sha256: hash };
+        }
+        if (params["sha256"] !== hash) {
+          throw reqErr("file_changed", "config.json changed since check");
+        }
+        const acctLabel =
+          acctDir === "~/.claude-work" ? "work" : acctDir === "~/.dsh" ? "dsh-main" : acctDir;
+        const created = seat(name, {
+          host,
+          state: "stopped",
+          account: acctDir,
+          account_label: acctLabel,
+          session_name: null,
+          session_id: null,
+          instance: null,
+          undelivered: 0,
+          unconfirmed: 0,
+          launcher: { code: run === "manual" ? "paused" : "waiting_for_message" },
+          signals: {},
+          device_name: LOCAL,
+        });
+        target.objects.set(name, created);
+        for (const li of listeners.get(target.name) ?? []) {
+          if (li.kind === "status") li.onEvent({ event: "state", status: { ...created } });
+        }
+        for (const onBoard of boardListeners) {
+          onBoard({ type: "status", line: target.name, status: { ...created } });
+        }
+        return { changed: true, backup: null, declaration, sha256: hash };
+      }
+      case "seat.remove": {
+        const line = String(params["line"] ?? l.name);
+        const name = String(params["name"] ?? "");
+        const target = lineOf(line);
+        const existing = target.objects.get(name);
+        if (existing === undefined) {
+          throw reqErr("not_found", `${line}:${name} is not declared in config.json`);
+        }
+        const isStopped = existing["state"] === "stopped" || existing["instance"] === null;
+        const qLen =
+          target.queues.get(name)?.length ??
+          (typeof existing["undelivered"] === "number" ? existing["undelivered"] : 0);
+        const sessName =
+          !isStopped &&
+          typeof existing["session_name"] === "string" &&
+          existing["session_name"] !== ""
+            ? existing["session_name"]
+            : null;
+        const now = {
+          running: isStopped ? null : String(existing["state"] ?? "working"),
+          queued: qLen,
+          stays: false,
+          session: isStopped ? null : { name: sessName, comes_back: false },
+          drops_at: null,
+        };
+        const hash = sha256Hex(`rm:${line}:${name}`);
+        if (params["check"] === true) {
+          return { changed: false, backup: null, ...now, sha256: hash };
+        }
+        if (params["sha256"] !== hash) {
+          throw reqErr("file_changed", "config.json changed since check");
+        }
+        target.objects.delete(name);
+        for (const li of listeners.get(target.name) ?? []) {
+          if (li.kind === "status") li.onEvent({ event: "gone", seat: name });
+        }
+        for (const onBoard of boardListeners) {
+          onBoard({ type: "gone", line: target.name, seat: name });
+        }
+        return { changed: true, backup: null, ...now, sha256: hash };
       }
       case "proposals.list":
         return proposalListRows();
@@ -2064,7 +2490,7 @@ const backend: UiBackend = {
         }
       }, 10);
       return {
-        result: { lines: lines.map((x) => x.name), inbox },
+        result: { lines: lines.map((x) => x.name), inbox, for_you: demoForYouCounts() },
         ended,
         close() {
           boardListeners.delete(onEvent);
@@ -2120,6 +2546,33 @@ const backend: UiBackend = {
   state: () => "connected",
   onState: () => () => {},
 };
+
+// --- chatter ----------------------------------------------------------------------------------
+// With UI_DEMO_CHATTER=1: messages between the seats of my-fleet, one after the other, for as long as
+// the demo runs, to look at how they are seen going (#624). And every half minute one from copy to
+// crawler that is nearly ten minutes old: the line between them is there for some seconds and fades.
+
+if (process.env["UI_DEMO_CHATTER"] === "1") {
+  const l = lineOf("my-fleet");
+  const quiet = ["copy", "crawler"];
+  const names = [...l.objects]
+    .filter(([name, o]) => typeof o["host"] === "string" && !quiet.includes(name))
+    .map(([name]) => name);
+  const at = (n: number) => names[n % names.length] as string;
+  let n = 0;
+  setInterval(() => {
+    n += 1;
+    const [a, b] = [at(n), at(n * 3 + 1)];
+    if (a === b) return;
+    if (n % 7 === 5) send(l, P, `seat.${b}`, `from you ${n}`);
+    else if (n % 6 === 0) for (let i = 0; i < 4; i++) send(l, S(a), `seat.${b}`, `note ${i}`);
+    else if (n % 6 === 3) send(l, S(a), `seat.${b}`, "stop: wrong branch", { urgent: true });
+    else send(l, S(a), `seat.${b}`, `note ${n}`, n % 2 === 0 ? { wait: 2500 } : {});
+  }, 1800);
+  const old = () => send(l, S("copy"), "seat.crawler", "long ago", { ago: 9.8 });
+  later(4000, old);
+  setInterval(old, 30_000);
+}
 
 // --- the launcher ---------------------------------------------------------------------------
 // Demo-only launcher: each visit to `/`, `/overlay`, or `/direct-url` starts a new UiServer

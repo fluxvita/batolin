@@ -3,6 +3,9 @@
 // never edited once released. Those not yet applied run in one transaction (sqlite.ts runSteps,
 // which says what a step may therefore not hold).
 
+import { SEAT_DESCRIPTIONS } from "./descriptions.ts";
+import { FOR_PERSON, FOR_PERSON_COUNTED } from "./for-person.ts";
+
 /**
  * The run log's `file` field, and `line` made optional (4.14): `files` events name the
  * rules file or the local configuration whose adoption state changed, and device-wide events
@@ -503,6 +506,11 @@ const URGENT = `
   ALTER TABLE events ADD COLUMN urgent_ignored INTEGER;
 `;
 
+// What the sender says its message is (4.14 `mark`, 0042); null for none.
+const MARK = `
+  ALTER TABLE messages ADD COLUMN mark TEXT;
+`;
+
 // What stopped at `failed` because its session could not take it (4.14 "停在 failed 的"): `again` is
 // 1 while one more round is owed it, 2 once given; `failed_instance` the instance (seq) it stopped
 // at. `told`: its sender was told that it stopped (1), and how it ended (2).
@@ -782,6 +790,15 @@ const DECLARED_NAMES = `
   ) STRICT;
 `;
 
+// What the hub calls the numbering of its notices (5.10 hello's `notices_id`), as it last said, by
+// this device's id there. Another one: its storage went back, and it gives the numbers again.
+const CLOUD_NOTICES_NUMBERING = `
+  CREATE TABLE cloud_notice_numbering (
+    device_id  TEXT PRIMARY KEY,
+    notices_id TEXT NOT NULL
+  ) STRICT;
+`;
+
 export const MIGRATIONS: readonly string[] = [
   // 1: messages (the 4.6 envelope plus what the local process fills in: line, ts,
   // redelivered), dedup records by dedup_key and by id (4.6; their `ts` is the arrival time),
@@ -947,6 +964,11 @@ export const MIGRATIONS: readonly string[] = [
   WINDOW_LISTENS,
   DECLARED_NAMES,
   FINISH_WAITS,
+  CLOUD_NOTICES_NUMBERING,
+  MARK,
+  FOR_PERSON,
+  FOR_PERSON_COUNTED,
+  SEAT_DESCRIPTIONS,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

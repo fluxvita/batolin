@@ -159,7 +159,7 @@ it("batolin line remove, line keep, --on-hub: as a person runs them", {
   const gone = await run(box, ["line", "remove", "team", "--yes", ...pass(box), "--json"]);
   const reply = JSON.parse(gone.stdout.trim().split("\n").at(-1) as string);
   assert.deepEqual([reply.line, reply.seats, reply.current], ["team", ["dev"], null]);
-  assert.match(gone.stderr, /your other computer[^\n]*\n {4}laptop: seat ops\n/);
+  assert.match(gone.stderr, /your other computer[^\n]*\n {4}"laptop": seat ops\n/);
   assert.match(gone.stderr, /1 seat: dev \(/);
   assert.match(gone.stderr, /REMOVE line "team", for good/);
   assert.doesNotMatch((await run(box, ["line", "ls"])).stdout, /team/);

@@ -102,7 +102,7 @@ batolin status
 - **line 不存在时**，例如写错了，加入不会新建它，而是列出已有的 line。要新建就说明白，Agent 会加上 `--new-line`。
 - **会话不是你以为的那个席位时**，`batolin status` 在末尾说明原因和怎么办。Claude Code 会话的名字写的是你的某条 line、却当不了席位的，也列在那里并给出能用的名字，例如 `Default:Dev`：line 和席位的名字只能用小写字母、数字、`-` 和 `_`。
 
-会话名是个快捷方式：名字是 `<line>:<席位>` 的会话（例如执行了 `/rename default:orch`），几秒内就被认领成那个席位；不带冒号的名字不算。之后改成另一个席位的名字，它就成为那个席位，加入过的也一样。和加入不同，名字里写了一条没有的 line 时会新建那条 line：改完名看一眼 `batolin status`。
+会话名是个快捷方式：名字是 `<line>:<席位>` 的会话（例如执行了 `/rename default:orch`），几秒内就被认领成那个席位；不带冒号的名字不算。之后改成另一个席位的名字，它就成为那个席位。加入过的会话，或者用 `batolin seat rebind` 指定了席位的，改成什么名字都还是原来的席位：要换就执行 `batolin join`。和加入不同，名字里写了一条没有的 line 时会新建那条 line：改完名看一眼 `batolin status`。
 
 会话在它第一条消息开始的那一轮开头，会收到自己是哪个席位（装了 hook 时，见第 2 节）。
 
@@ -116,13 +116,28 @@ batolin status
 
 > Run `batolin guide`. Then ask the review seat to review the change in src/parser.ts, wait until it is done, and tell me what it said.
 
-`orch` 用 `batolin send review -` 发出去，拿到一个消息 id，再用 `batolin wait review --until idle --after <id>` 等。消息在 `review` 会话里出现在一个以 `[batolin]` 开头的批里，是一个第一行为 `From orch · reply: batolin reply <id>` 的块（`<id>` 是短的，取消息 id 的末尾几位）；`review` 做完后用这条命令回复（回复的内容从标准输入给），回复同样送到 `orch`。`review` 正在一轮里时发给它的消息，等这一轮结束再一起送到，最多等两分钟；要它停下时加 `--urgent`，那一条马上送。
+`orch` 用 `batolin send review -` 发出去，拿到一个消息 id，再用 `batolin wait review --until idle --after <id>` 等。消息在 `review` 会话里出现在一个以 `[batolin]` 开头的批里，是一个第一行为 `From orch · reply: batolin reply <id>` 的块（`<id>` 是短的，取消息 id 的末尾几位）；`review` 做完后用这条命令回复（回复的内容从标准输入给），回复同样送到 `orch`。`review` 正在一轮里时发给它的消息，等这一轮结束再一起送到，最多等两分钟；要它停下时加 `--urgent`，那一条马上送。会话可以用 `--mark question`、`done` 或 `progress` 说明这条消息是什么：要对方回答、交代的事做完了、还在做。这是发件方自己说的，batolin 不核实。
 
 `orch` 不必占着自己的一轮等。用 `batolin send review --notify -` 发，它就可以结束这一轮：`review` 做完了，或者没收到这条消息，batolin 发一条消息叫醒它；`review` 卡住了，例如在等你批准，之前也会说一次。`review` 回复了的，只收到回复。这只能用在同一台电脑上的席位。
 
 一条消息送到时包了两层：batolin 自己的一批（第一行说明消息来自别的 Agent 或来源，不是你），以及 Claude Code 的说明（它来自另一个会话，不是你对任何事的批准）。两层都是为了让收到它的模型把它当成同事的请求，而不是你在说话。
 
 `batolin log` 显示每一步（接受、交给会话、读了）。`batolin queue <席位>` 显示一个席位还没处理完的消息。
+
+### 5.1 你不在的时候：页面
+
+**谁来做**：你。会话打不开这个页面。
+
+```sh
+btl ui
+```
+
+在浏览器里打开 batolin 的页面：你的各条 line、上面的席位，以及它们在做什么。用页面的时候，这条命令一直在那个终端里运行；按 Ctrl-C 停掉。
+
+- **会话需要你时会写给你。** 有只有你能定的事、你交代的事做完了，或者出了问题时，它会写。走之前说一声更稳妥，例如「我先走了，做完告诉我」。这些消息在页面的「For you」里，各条 line 的都在一起，等你答复的排在最前。`btl status` 会说有几条。
+- **就在那里回答。** 会话收到的是你发来的消息。撤不回的事，以及会话在它自己窗口里问的（例如批准一个权限），仍然到那个窗口里回答。
+- **给席位写消息**：在页面上打开那个席位写，或者在你自己的终端里用 `btl send review -`（内容从标准输入给）。它在会话这一轮结束时送到；页面上选「Now」，或者加 `--urgent`，马上送。
+- **新建席位**用「New seat」。页面先给你看要写进 `config.json` 的内容，再写。第 6 节在终端里做同一件事，也说明席位要先有什么。
 
 ## 6. 有消息才启动的席位
 
@@ -378,13 +393,15 @@ btl device approve
 
 ```
 Proposal yqRGhACfYejyI_wnRoIu8Q: device.approve
-  a new device that calls itself "laptop" asks to join lan:julian; compare the check code (asked for at 13:24, open until 13:29)
-  approve device "laptop" into your account
+  a new device asks to join lan:julian; compare the check code (asked for at 13:24, open until 13:29)
+  approve it into your account
+  the name it gives itself:
+  │ "laptop"
   its key: o9Y3dLOgd_96kPCV8zgz6MqEtl1FCmwFVM7ta9J64mo
   its confirm key: h5IAI0sW0pByARZVSilCwIZ6B0CG0Zqdj_VpJ-F6wTM
   check code: V6PEC-1MKA2 (refuse if the device is not at hand)
 
-◆  Is "laptop" at hand, and does it show the check code V6PEC-1MKA2?
+◆  Is that device at hand, and does it show the check code V6PEC-1MKA2?
 │  ○ Yes
 │  ● No
 │
@@ -392,7 +409,7 @@ Proposal yqRGhACfYejyI_wnRoIu8Q: device.approve
 └
 ```
 
-只有 laptop 就在你面前、而且显示的是同一个核对码时，才选 Yes（按 `y` 再回车）。然后输入 box 的口令。批准的回答是 `approved: "laptop" joins your account`。在 laptop 上，`device join` 问 `This device was approved into the account lan:julian. Is it yours?`，你答 `y` 之后：
+只有 laptop 就在你面前、而且显示的是同一个核对码时，才选 Yes（按 `y` 再回车）。然后输入 box 的口令。批准的回答是 `approved, it joins your account: "laptop"`。在 laptop 上，`device join` 问 `This device was approved into the account lan:julian. Is it yours?`，你答 `y` 之后：
 
 ```
 joined the LAN hub https://192.168.1.20:7443 as “laptop” (o9Y3dLOgd_96kPCV8zgz6MqEtl1FCmwFVM7ta9J64mo); connected
@@ -625,8 +642,13 @@ btl device revoke desk
 
 ```
 Proposal mZX7aO6t35fRAX7gkw8zcg: device.revoke
-  proposed by lan:julian on device "laptop", asked for at 15:01, open until 15:16
-  revoke device "desk" (0CrwbDQnftcYBkP_4HN_mpxXla1VN8uzOlMJIgc_oAE), for good:
+  proposed by lan:julian, asked for at 15:01, open until 15:16
+  on the device named:
+  │ "laptop"
+  revoke a device, for good:
+  device name:
+  │ "desk"
+  its key: 0CrwbDQnftcYBkP_4HN_mpxXla1VN8uzOlMJIgc_oAE
   its names on every line released, what the relay holds for it dropped, its token and its confirm key void
   to be used again, it joins anew
 ...

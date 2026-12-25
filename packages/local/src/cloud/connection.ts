@@ -32,11 +32,12 @@
 // What the connection is for (sync, names, messages, status, notices) is the caller's: it gets
 // hello's reply and the events, and makes requests.
 
+import { ENVELOPE_VERSIONS, PERSON_ENVELOPE } from "@fluxvita/batolin-protocol/message.ts";
 import type { DeviceKey } from "../device-key.ts";
 import { hubSchema } from "../hub/lan/hub-schema.ts";
 
 /** The rules versions this device acts on, reported in hello (5.10 rules_versions). */
-export const DEVICE_RULES_VERSIONS: readonly number[] = [1, 2, 3];
+export const DEVICE_RULES_VERSIONS: readonly number[] = [1, 2, 3, 4];
 
 import type { CloudAddress } from "./address.ts";
 import { dpopProof } from "./proofs.ts";
@@ -194,6 +195,12 @@ export class CloudConnection {
    */
   hubOfHello(): unknown {
     return this.helloReply === null ? null : this.helloReply["hub"];
+  }
+
+  /** Whether the last hello reply says the hub takes messages from and to people (0042). */
+  takesPeople(): boolean {
+    const versions = this.helloReply?.["envelope_versions"];
+    return Array.isArray(versions) && versions.includes(PERSON_ENVELOPE);
   }
 
   /** Starts connecting (and keeping connected). */
@@ -430,6 +437,8 @@ export class CloudConnection {
         device: {
           version: this.o.version,
           rules_versions: DEVICE_RULES_VERSIONS,
+          // 2: messages from and to people (0042).
+          envelope_versions: ENVELOPE_VERSIONS,
           hub_schema: hubSchema(),
         },
         queue: this.o.queue(),

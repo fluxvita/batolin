@@ -24,9 +24,9 @@ import { join } from "node:path";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { type Check, checkText, countLevels, hasErrors, rulesChecks } from "../../checks.ts";
 import { type Client, RequestError } from "../../client.ts";
-import { readCloudFile } from "../../cloud/cloud-file.ts";
 import { type Upstream, upstreamOf } from "../../cloud/deployment.ts";
 import type { Registering } from "../../cloud/existing.ts";
+import { theRegistration } from "../../cloud/registrations.ts";
 import { existingDataDirId } from "../../data-id.ts";
 import { readOwnFile } from "../../files.ts";
 import { isDisabled, resolveEndpoint, resolveHome } from "../../home.ts";
@@ -45,6 +45,7 @@ import { builtinSeatFacts } from "../../local/seat-session.ts";
 import type { RunEvent } from "../../local/store/store.ts";
 import type { WildcardStatus } from "../../local/wildcard.ts";
 import { NO_BATOLIN, type SandboxFacts, writingSandbox } from "../../local/writable.ts";
+import { quoted } from "../../names.ts";
 import { comeBack, dayOf, dayText, nearStep } from "../../near-limit.ts";
 import {
   type Config,
@@ -77,10 +78,12 @@ import {
 import { hookChecks } from "../hook-check.ts";
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
 import { otherPlugins } from "../loaded-plugins.ts";
+import { visible } from "../picker.ts";
 import { blockedFinding } from "../reply-blocked.ts";
 import { isSession } from "../setup-run.ts";
 import { type SkillState, skillState } from "../skill.ts";
 import { waitingForSession } from "../text.ts";
+import { paint, personLooks, signOf, waiting } from "../waiting.ts";
 import { hookState } from "./account.ts";
 import { geminiConfigDir } from "./antigravity-setup.ts";
 import { deviceKeyIn, deviceKeyJson, deviceKeyText } from "./device.ts";
@@ -379,6 +382,7 @@ interface SeatObject {
     message?: string;
   } | null;
   name_mismatch?: string | null;
+  follows_name?: boolean | null;
   reply_blocked?: string | null;
   batches_full?: { batches: number; since: string; launched: boolean } | null;
   failed_deliveries?: number | null;
@@ -405,7 +409,7 @@ export function dayCheck(line: string, objects: readonly object[]): Finding[] {
 }
 
 /** Whether a session's name is a seat's, `<line>:<seat>` (4.2). */
-function namesSeat(name: string): boolean {
+export function namesSeat(name: string): boolean {
   const at = name.indexOf(":");
   return at >= 0 && isName(name.slice(0, at)) && isName(name.slice(at + 1));
 }
@@ -430,15 +434,15 @@ export function seatChecks(
   const found: Finding[] = [];
   for (const o of objects) {
     const where = `seat ${o.seat} on line ${o.line}`;
-    // A seat named source from before the name was reserved (4.3, 0037): a seat's object has
+    // A seat named source or person from before the name was reserved (4.3, 0037, 0042): a seat's object has
     // `instance` (null or not); a source's has none, and a source may be named source.
-    if (o.seat === "source" && "instance" in o) {
+    if ((o.seat === "source" || o.seat === "person") && "instance" in o) {
       found.push({
         level: "warning",
         code: "reserved_seat_name",
         host: o.host ?? o.line,
         message:
-          `${where}: source is reserved (\`From source <name>\` names a source); the seat goes on ` +
+          `${where}: ${o.seat} is reserved (${o.seat === "source" ? "`From source <name>` names a source" : "`From person <user>` names a person"}); the seat goes on ` +
           "working until it is released or unregistered, and cannot be taken again: give it another name",
       });
     }
@@ -488,14 +492,18 @@ export function seatChecks(
         message: `${where}: ${blockedFinding(o.reply_blocked)}`,
       });
     }
-    // 4.2: named as another seat, and still this one. Any other name is no mistake (a session
-    // rebound or registered may have any).
-    if (typeof o.name_mismatch === "string" && namesSeat(o.name_mismatch)) {
+    // 4.2: named as another seat, and did not go there though it follows its name. Any
+    // other stays whatever it is named (0057): no mistake. An older local process does not say.
+    if (
+      typeof o.name_mismatch === "string" &&
+      namesSeat(o.name_mismatch) &&
+      (o.follows_name === undefined || o.follows_name === true)
+    ) {
       found.push({
         level: "warning",
         code: "name_mismatch",
         host: o.host ?? o.line,
-        message: `${where} is a session now named ${shown(o.name_mismatch)}, and still this seat: that seat has a live instance, or its name may not be taken by a rename (the rules or ${upstream} do not allow it, it has management rights, it is under a wildcard seat, or it is declared and this session registered itself), or this session does not follow renames (batolin started it, it was declared by BATOLIN_SEAT, or it became the seat under an older batolin); to move it, use batolin seat rebind or batolin seat unregister`,
+        message: `${where} is a session now named ${shown(o.name_mismatch)}, and still this seat: that seat has a live instance, or its name may not be taken by a rename (the rules or ${upstream} do not allow it, it has management rights, or it is under a wildcard seat); to move it, use batolin seat rebind or batolin seat unregister`,
       });
     }
     // 4.14 "送入": at the limit of batches handed and not finished, so nothing more is pushed.
@@ -782,7 +790,7 @@ export function agyRuleCheck(file: string): Finding | null {
     level: "warning",
     code: "agy_allow_rule",
     host: "antigravity",
-    message: `${found.join(" and ")} ${one ? "is" : "are"} allowed in ${file}: ${one ? "it" : "each"} also lets a session write what batolin prints, other sessions' messages in it, into any file, outside the sandbox and without asking you. To take ${one ? "it" : "them"} out: /permissions in agy, or delete ${one ? "that entry" : "those entries"} from this file. Antigravity then decides about batolin's commands as about any other. Rules added under Project or Shared are not looked at here`,
+    message: `${found.join(" and ")} ${one ? "is" : "are"} allowed in ${file}: ${one ? "it" : "each"} also lets a session write what batolin prints, other sessions' messages in it, into any file, outside the sandbox and without asking you. To take ${one ? "it" : "them"} out: /permissions in agy, or delete ${one ? "that entry" : "those entries"} from this file. Antigravity then decides about batolin's commands as about any other, each time; in its auto mode it may still not ask. Rules added under Project or Shared are not looked at here`,
   };
 }
 
@@ -942,7 +950,7 @@ export async function doctorReport(
   // 5.11's LAN checks: the look for two hubs advertising this network goes on while the rest
   // are made (2 s of mDNS), for a device on a LAN hub or the hub's machine.
   const lanNetwork = (() => {
-    const c = readCloudFile(home);
+    const c = theRegistration(home).cloud;
     if (c.kind === "present" && c.file.mode === "lan" && c.file.network_id)
       return c.file.network_id;
     return readHub(hubDir(home))?.file.network_id ?? null;
@@ -1186,6 +1194,22 @@ export async function doctorReport(
     }
   };
   for (const { line } of seated) await onLine(line, lookAt(line));
+  // Seats whose rules do not let them answer their person (4.13, 0042): said before one is asked.
+  for (const { line } of seated) {
+    const shown = (await client.request("rules.show", { line }).catch((err: unknown) => {
+      // Said elsewhere: a line not to be looked at, rules that cannot be read.
+      if (err instanceof RequestError) return {};
+      throw err;
+    })) as { cannot_answer?: string[] } | undefined;
+    const none = shown?.cannot_answer ?? [];
+    if (none.length === 0) continue;
+    checks.push({
+      level: "info",
+      code: "cannot_answer_you",
+      host: line,
+      message: `on line ${line}, the rules do not let ${none.map((s) => visible(s)).join(", ")} answer you when you write to ${none.length === 1 ? "it" : "them"} (batolin send): to allow it, give the rules version 4 and add person.* to publish.allow`,
+    });
+  }
 
   // Declared here, the name another device's: the seat's state is that device's, so this is
   // told apart from the lines' state objects (4.14 declared_elsewhere).
@@ -1195,7 +1219,7 @@ export async function doctorReport(
     }
   ).declared_elsewhere;
   for (const { line, seat, device_name } of elsewhere ?? []) {
-    const holder = device_name == null ? "another device" : `your device ${shown(device_name)}`;
+    const holder = device_name == null ? "another device" : `your device ${quoted(device_name)}`;
     checks.push({
       level: "warning",
       code: "not_registered",
@@ -1343,6 +1367,24 @@ export async function doctorReport(
   return { json, text, problems: hasErrors(all) };
 }
 
+/**
+ * doctor's lines with the mark of how each stands; an info has none. A problem of a rules file, or
+ * of config.json, has where it is before its level (formatProblems), and its mark before both.
+ */
+export function marked(text: string, env: Readonly<Record<string, string | undefined>>): string {
+  const [bad, look] = [signOf("failed", env), signOf("attention", env)];
+  return text
+    .replace(/^error: /gm, `${bad} error: `)
+    .replace(/^warning: /gm, `${look} warning: `)
+    .replace(/^ {2}(?=\S+\.json(:\d+)*: error: )/gm, `  ${bad} `)
+    .replace(/^ {2}(?=\S+\.json(:\d+)*: warning: )/gm, `  ${look} `)
+    .replace(/^(\d+) errors?, (\d+) warnings?, \d+ info$/gm, (all, errors, warnings) => {
+      // The last line counts them: marked as the worst it counts.
+      const good = signOf("done", env);
+      return `${errors !== "0" ? bad : warnings !== "0" ? look : good} ${all}`;
+    });
+}
+
 export const doctor: Command = {
   name: "doctor",
   summary:
@@ -1365,8 +1407,16 @@ export const doctor: Command = {
     ) {
       throw new UsageError("--yes, --cwd and --timeout go with --probe");
     }
-    const report = await doctorReport(ctx, values["verbose"] === true);
-    ctx.emit(report.json, report.text);
+    const report = await waiting(ctx, "Checking how batolin stands on this computer", () =>
+      doctorReport(ctx, values["verbose"] === true),
+    );
+    // Beside the words, for a person: which of the lines to look at (4.13).
+    const marks = await personLooks(ctx);
+    ctx.emit(
+      report.json,
+      () => (marks ? marked(report.text(), ctx.env) : report.text()),
+      marks ? paint(ctx.env, "(?: {2})?") : undefined,
+    );
     return report.problems ? EXIT.problems : EXIT.ok;
   },
 };

@@ -64,7 +64,7 @@ describe("a hand-over between different batolin versions, every part a process o
       assert.equal(r.code, 1, r.all);
       assert.match(r.all, /schema_mismatch/);
       assert.match(r.all, /upgrade batolin on [^:;]+ first/);
-      const named = /upgrade batolin on ([^:;]+) first/.exec(r.all)?.[1];
+      const named = /upgrade batolin on [\\"]*([^:;"\\]+)[\\"]* first/.exec(r.all)?.[1];
       const self = (await box.json<{ name: string; self: boolean }[]>(["device", "list"])).find(
         (d) => d.self,
       );

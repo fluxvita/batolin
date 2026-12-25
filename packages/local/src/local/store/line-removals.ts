@@ -49,6 +49,7 @@ export const CLEARED: readonly string[] = [
   "launcher_seats",
   "launches",
   "messages",
+  "seat_descriptions",
   "seats",
   "sources",
   "subscriptions",
@@ -188,6 +189,10 @@ export class LineRemovals {
     this.db
       .prepare("UPDATE credentials SET revoked = ? WHERE line = ? AND revoked IS NULL")
       .run(new Date(this.now()).toISOString(), line);
+    // What became of its messages to the person (0055) goes with them.
+    const of = "(SELECT id FROM messages WHERE line = ?)";
+    this.db.prepare(`DELETE FROM person_answers WHERE question IN ${of}`).run(line);
+    this.db.prepare(`DELETE FROM for_person WHERE message_id IN ${of}`).run(line);
     for (const table of CLEARED) this.db.prepare(`DELETE FROM ${table} WHERE line = ?`).run(line);
     // Kept, as done: the hub's word of it can come after this, when there is another of the name.
     this.db

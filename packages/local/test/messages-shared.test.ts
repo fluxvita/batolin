@@ -67,7 +67,15 @@ const OWNER_RULES = {
   ],
 };
 
-async function serve(t: TestContext, o: { role?: Role } = {}) {
+async function serve(
+  t: TestContext,
+  o: {
+    role?: Role;
+    answer?: Record<string, unknown>;
+    people?: boolean;
+    rules?: object;
+  } = {},
+) {
   const role = o.role ?? "collaborator";
   const shared = role === "collaborator";
   const sb = new Sandbox(t);
@@ -93,11 +101,12 @@ async function serve(t: TestContext, o: { role?: Role } = {}) {
       if (op === "name.register") return { id: "1", ok: true, result: { holder: 1 } };
       if (op === "msg.send") {
         sent.push(p["envelope"] as Record<string, unknown>);
-        return { id: "1", ok: true, result: { accepted: true } };
+        return { id: "1", ok: true, result: o.answer ?? { accepted: true } };
       }
       return { id: "1", ok: true, result: {} };
     },
     skew: () => null,
+    takesPeople: () => o.people !== false,
   };
   let handlers: readonly CloudHandler[] | null = null;
   const makeLink = (p: LinkParams): Link => {
@@ -131,7 +140,7 @@ async function serve(t: TestContext, o: { role?: Role } = {}) {
     line: "ops",
     version: 1,
     retention_days: 14,
-    rulesText: JSON.stringify(shared ? VIEW : owner ? OWNER_RULES : { version: 1 }),
+    rulesText: JSON.stringify(shared ? (o.rules ?? VIEW) : owner ? OWNER_RULES : { version: 1 }),
     rulesProblem: null,
     names: shared
       ? [
@@ -166,7 +175,7 @@ async function serve(t: TestContext, o: { role?: Role } = {}) {
     await c.hello({ credential: r["credential"] });
     return c;
   };
-  return { local: local as unknown as LocalProcess, store, sent, seat, op };
+  return { local: local as unknown as LocalProcess, store, sent, seat, op, link };
 }
 
 /** A message the relay delivers, from `from` on `subject` (seat.b-dev by default). */
@@ -440,7 +449,7 @@ describe("requests on a shared line", () => {
     const bob = ok(await owner.op.request("rules.explain", { seat: "b-two" }));
     assert.match(
       String(bob["text"]),
-      /may publish to: seat\.\*\n/,
+      /may publish to: seat\.\*, person\.\*\n/,
       "a grantless collaborator: seats",
     );
   });
@@ -495,7 +504,7 @@ describe("after #107's review", () => {
     const mine = String(ok(await s.op.request("rules.explain", { seat: "a-newseat" }))["text"]);
     assert.match(mine, /may publish to: seat\.\*, t\.>/);
     const bobs = String(ok(await s.op.request("rules.explain", { seat: "b-newseat" }))["text"]);
-    assert.match(bobs, /may publish to: seat\.\*\n/);
+    assert.match(bobs, /may publish to: seat\.\*, person\.\*\n/);
     assert.ok(!`${mine}${bobs}`.includes("\u0000"), "no sentinel shown");
   });
 
@@ -595,5 +604,201 @@ describe("$sys.seat subscriptions by the names a user may see (design's ruling)"
       JSON.stringify(exists["error"]).replace("a-hidden", "X"),
       JSON.stringify(nowhere["error"]).replace("a-nowhere", "X"),
     );
+  });
+});
+
+describe("a person on a shared line (0042)", () => {
+  /** VIEW with bob's grant at its defaults: his seats may answer him. */
+  const DEFAULTS = { ...VIEW, grants: [{ user: BOB }] };
+  const ME = "person.corp_3abob";
+  const person = (user: string, id: string, subject = "seat.b-dev"): StoredMessage => ({
+    ...relayed("b-two", id, subject, "turn"),
+    from: { kind: "person", user },
+    origin: "person",
+  });
+  const receive = (s: Awaited<ReturnType<typeof serve>>, m: StoredMessage, to: string[]) =>
+    (s.local.messages as NonNullable<LocalProcess["messages"]>).receiveRelayed(
+      m,
+      to,
+      Date.now(),
+      () => true,
+    );
+
+  // Fails if a person's message does not say who they are, by which the seat's answer finds them on
+  // any of their devices; is not sent for a seat elsewhere; or a seat here has to go by the hub.
+  it("to a seat here, and to one of theirs elsewhere", async (t) => {
+    const s = await serve(t, { rules: DEFAULTS });
+    await s.seat("b-dev");
+    const here = ok(await s.op.request("msg.publish", { subject: "seat.b-dev", body: "x" }));
+    assert.equal(here["relayed"], false);
+    assert.deepEqual(s.store.getMessage(here["id"] as string)?.from, { kind: "person", user: BOB });
+    assert.deepEqual(s.sent, []);
+    const far = ok(
+      await s.op.request("msg.publish", { subject: "seat.b-two", body: "x", urgent: true }),
+    );
+    assert.equal(far["relayed"], true);
+    await until(() => s.sent.length === 1);
+    assert.deepEqual(
+      [s.sent[0]?.["from"], s.sent[0]?.["origin"], s.sent[0]?.["urgent"]],
+      [{ kind: "person", user: BOB }, "person", true],
+    );
+  });
+
+  // Fails if a seat's `person.me` (0055) goes to the hub, or is kept or logged, as it is written; or
+  // another user keeps it from its user by a seat of theirs called me.
+  it("person.me: the user's own subject goes to the hub, whoever has a seat called me", async (t) => {
+    const s = await serve(t, { rules: DEFAULTS });
+    const dev = await s.seat("b-dev");
+    const cached = s.store.cloudLines.get("ops");
+    s.store.cloudLines.put({
+      ...{ line: "ops", version: 2, retention_days: 14 },
+      ...{ rulesText: cached?.goodRulesText ?? "{}", rulesProblem: null, subscriptions: [] },
+      names: [
+        ...(cached?.names ?? []),
+        { kind: "seat", name: "me", device: null, holder: 1, user: ALICE },
+      ],
+      ...{ view: "collaborator", owner: ALICE, collaborators: cached?.collaborators ?? [] },
+    });
+    const sent = ok(await dev.request("msg.publish", { subject: "person.me", body: "done" }));
+    await until(() => s.sent.length === 1);
+    assert.equal(s.sent[0]?.["subject"], ME);
+    const kept = s.store.getMessage(sent["id"] as string);
+    const log = s.store.queryEvents({ line: "ops", limit: 100 });
+    assert.equal(kept?.subject, ME);
+    assert.ok(!JSON.stringify([s.sent, kept, log]).includes("person.me"));
+  });
+
+  // Fails if what the hub answered for a person's message cannot be had, or another's, or a seat's
+  // own, can be asked about; or a seat elsewhere that may not answer is not among those.
+  it("msg.sent; rules.show's cannot_answer", async (t) => {
+    const s = await serve(t, { answer: { accepted: false, reason: "unsupported_target" } });
+    const dev = await s.seat("b-dev");
+    // VIEW names what bob's seats may publish, without person.*; a-open is another user's.
+    const shown = ok(await s.op.request("rules.show", {}));
+    assert.deepEqual(shown["cannot_answer"], ["b-decl", "b-dev", "b-two"]);
+    assert.equal(ok(await dev.request("rules.show", {}))["cannot_answer"], undefined);
+    const send = async () =>
+      ok(await s.op.request("msg.publish", { subject: "seat.b-two", body: "x" }))["id"];
+    const state = async (message_id: unknown) => ok(await s.op.request("msg.sent", { message_id }));
+    const refused = await send();
+    await until(async () => (await state(refused))["state"] !== "waiting");
+    assert.deepEqual(await state(refused), { state: "refused", reason: "unsupported_target" });
+    s.link.state = "waiting";
+    assert.deepEqual(await state(await send()), { state: "waiting", connected: false });
+    const here = ok(await s.op.request("msg.publish", { subject: "seat.b-dev", body: "x" }));
+    assert.deepEqual(await state(here["id"]), { state: "taken" });
+    assert.equal(code(await dev.request("msg.sent", { message_id: refused })), "not_allowed");
+    // Not among those this process gave to the hub: not said to be there. And one that never went.
+    const id = "01JK0000000000000000000009";
+    const lone = { ...person(BOB, id, "seat.b-two") };
+    s.store.transaction(() => s.store.acceptInTransaction(lone, []));
+    assert.deepEqual(await state(id), { state: "unknown" });
+    (s.local.messages as NonNullable<LocalProcess["messages"]>).relayOutcome({
+      kind: "expired",
+      message: lone,
+    });
+    assert.deepEqual(await state(id), { state: "refused", reason: "expired" });
+    const seats = ok(await dev.request("msg.publish", { subject: "seat.b-two", body: "x" }));
+    assert.equal(code(await s.op.request("msg.sent", { message_id: seats["id"] })), "not_found");
+  });
+
+  // Fails if a person writes to another user's seat because the rules open it to a seat of theirs.
+  it("never to another user's seat", async (t) => {
+    const s = await serve(t, { rules: DEFAULTS });
+    const r = await s.op.request("msg.publish", { subject: "seat.a-open", body: "x" });
+    assert.equal(code(r), "not_allowed");
+    assert.match(JSON.stringify(r), /another user's seat/);
+    assert.deepEqual(s.sent, []);
+  });
+
+  // Fails if a seat's answer is not both kept here and sent on to the person's other devices, or it
+  // can be to anybody but its own user.
+  it("a seat's answer: kept here and sent on, to its own user only", async (t) => {
+    const s = await serve(t, { rules: DEFAULTS });
+    const dev = await s.seat("b-dev");
+    for (const subject of ["person.local", "person.corp_3aalice"]) {
+      assert.equal(code(await dev.request("msg.publish", { subject, body: "x" })), "not_allowed");
+    }
+    const r = ok(await dev.request("msg.publish", { subject: ME, body: "green" }));
+    assert.deepEqual([r["relayed"], r["deliveries"]], [true, []]);
+    await until(() => s.sent.length === 1);
+    assert.equal(s.sent[0]?.["subject"], ME);
+    const got = ok(await s.op.request("msg.recent", { subject: ME }));
+    assert.equal((got["messages"] as { body: string }[])[0]?.body, "green");
+  });
+
+  // Fails if, with a hub of an earlier batolin, a person's message goes to it to be thrown away; one
+  // to a seat here is refused, which needs no hub; or the seat's answer is lost.
+  it("a hub of an earlier batolin: said for a seat elsewhere; here as before", async (t) => {
+    const s = await serve(t, { people: false, rules: DEFAULTS });
+    const dev = await s.seat("b-dev");
+    const r = await s.op.request("msg.publish", { subject: "seat.b-two", body: "x" });
+    assert.equal(code(r), "not_allowed");
+    assert.match(JSON.stringify(r), /upgrade batolin there/);
+    ok(await s.op.request("msg.publish", { subject: "seat.b-dev", body: "x" }));
+    const answer = ok(await dev.request("msg.publish", { subject: ME, body: "green" }));
+    assert.deepEqual([answer["relayed"], answer["kept_here"]], [false, true]);
+    assert.equal(s.store.getMessage(answer["id"] as string)?.body, "green");
+    assert.deepEqual(s.sent, []);
+  });
+
+  // Fails if one written while the hub cannot be reached is refused by what is not known.
+  it("offline: kept for the hub", async (t) => {
+    const s = await serve(t, { people: false, rules: DEFAULTS });
+    s.link.state = "waiting";
+    const r = ok(await s.op.request("msg.publish", { subject: "seat.b-two", body: "x" }));
+    assert.equal(r["relayed"], true);
+    assert.equal(s.store.cloudLines.outbox().length, 1);
+  });
+
+  // Fails if a person's message from the relay does not reach their seat as theirs, urgent and at the
+  // end of the turn; or another user's is taken (a guardrail: the relay holds to it).
+  it("from the relay: their own delivered, another's refused", async (t) => {
+    const s = await serve(t, { rules: DEFAULTS });
+    await s.seat("b-dev");
+    const id = "01JK0000000000000000000005";
+    assert.deepEqual(receive(s, { ...person(BOB, id), urgent: true }, ["b-dev"]), []);
+    const d = s.store.messaging.delivery(id, "b-dev");
+    assert.deepEqual([d?.sender, d?.ceiling, d?.urgent], [`person:${BOB}`, "turn", true]);
+    const other = "01JK0000000000000000000006";
+    assert.deepEqual(receive(s, person(ALICE, other), ["b-dev"]), [
+      { seat: "b-dev", reason: "not_allowed" },
+    ]);
+    assert.equal(s.store.getMessage(other), null);
+  });
+
+  // Fails if an answer from the relay is not kept for its person, is kept twice, wakes a seat, or is
+  // another user's.
+  it("an answer from the relay: kept once, for this user", async (t) => {
+    const s = await serve(t, { rules: DEFAULTS });
+    await s.seat("b-dev");
+    const id = "01JK0000000000000000000007";
+    const m = relayed("b-two", id, ME);
+    for (let i = 0; i < 2; i++) assert.deepEqual(receive(s, m, []), []);
+    const got = ok(await s.op.request("msg.recent", { subject: ME }));
+    assert.deepEqual(
+      (got["messages"] as { id: string }[]).map((x) => x.id),
+      [id],
+    );
+    assert.equal(s.store.events().filter((e) => e.message_id === id).length, 1);
+    const theirs = "01JK0000000000000000000008";
+    receive(s, relayed("a-open", theirs, "person.corp_3aalice"), []);
+    assert.equal(s.store.getMessage(theirs), null);
+  });
+
+  // Fails if a device of the person skipped by the relay is not seen anywhere, or the seat is given a
+  // notice of it (it can do nothing about it).
+  it("a device skipped: in the run log", async (t) => {
+    const limited_devices = [{ device: "desk", limited_by: "queue_messages" }, { device: 7 }];
+    const s = await serve(t, { rules: DEFAULTS, answer: { accepted: true, limited_devices } });
+    const dev = await s.seat("b-dev");
+    ok(await dev.request("msg.publish", { subject: ME, body: "x" }));
+    const events = () => s.store.events().filter((e) => e.type === "limited");
+    await until(() => events().length > 0);
+    assert.deepEqual(
+      events().map((e) => [e.device, e.limited_by, e.seat, e.subject]),
+      [["desk", "queue_messages", "b-dev", ME]],
+    );
+    assert.equal(s.store.messaging.queueOf("ops", "b-dev", ["queued"]).length, 0);
   });
 });

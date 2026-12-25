@@ -9,9 +9,9 @@ import { AdvisedError, RequestError } from "../../client.ts";
 import {
   certificateFingerprint,
   MAX_DEVICE_NAME_BYTES,
-  readCloudFile,
   writeCloudFile,
 } from "../../cloud/cloud-file.ts";
+import { newRegistrationDir, theRegistration } from "../../cloud/registrations.ts";
 import { CONFIRM_KEY_FILE, ConfirmKeyError, createConfirmKey } from "../../confirm-key.ts";
 import { readResetFile } from "../../confirm-key-reset.ts";
 import { deviceKey } from "../../device-key.ts";
@@ -46,15 +46,24 @@ import { HANDED_OVER_FILE, type HandedOver, readHandedOver } from "../../hub/lan
 import { type Listen, readHub, setAllowIdleSleep, writeHubFile } from "../../hub/lan/hub-data.ts";
 import { listenProblemNow } from "../../local/hub-accept.ts";
 import { hubStanding, leftHub } from "../../local/hub-standing.ts";
+import { quoted } from "../../names.ts";
 import { drawn, readLine, yesNo } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { confirmPage } from "../confirm-page.ts";
 import { decide, inTerminal, pendingContent } from "../confirming.ts";
 import { otherVersion } from "../doctor-lan.ts";
-import { askWith, connectedWithin, oldHubWithin, viaHub, waitText } from "../hub-connection.ts";
+import {
+  askWith,
+  connectedWithin,
+  forHub,
+  oldHubWithin,
+  viaHub,
+  waitText,
+} from "../hub-connection.ts";
 import { askPassphrase } from "../passphrase.ts";
 import { visible } from "../picker.ts";
 import { isSession } from "../setup-run.ts";
+import { waiting } from "../waiting.ts";
 
 function noArguments(positionals: string[]): void {
   if (positionals.length > 0) throw new UsageError(`unexpected argument ${positionals[0]}`);
@@ -223,7 +232,7 @@ export function hubStatusLines(s: HubStatus): string[] {
 
 /** What hub status says on a machine whose hub was handed over and retired (5.11 step 4). */
 export function handedOverLines(r: HandedOver): string[] {
-  const to = r.to.device_name === null ? "another device" : `device "${visible(r.to.device_name)}"`;
+  const to = r.to.device_name === null ? "another device" : `device ${quoted(r.to.device_name)}`;
   return [
     `no hub on this machine: it was handed over to ${to}${r.to.address === null ? "" : ` at ${visible(r.to.address)}`} at ${new Date(r.at * 1000).toISOString()} (epoch ${r.epoch}), and retired at ${new Date(r.exp * 1000).toISOString()}`,
     "this device is now a member of that hub; batolin hub start here makes a new network",
@@ -233,7 +242,7 @@ export function handedOverLines(r: HandedOver): string[] {
 /** What hub status says of this hub handed over to another device (5.11), first. */
 export function movedAwayLines(m: HubStatus["moved_away"]): string[] {
   if (m === null) return [];
-  const to = `device ${m.device_name === null ? "" : `"${visible(m.device_name)}" `}(${m.device})`;
+  const to = `device ${m.device_name === null ? "" : `${quoted(m.device_name)} `}(${m.device})`;
   const where = m.address === null ? "" : ` at ${visible(m.address)}`;
   return m.state === "moving"
     ? [`handing over to ${to}${where}, epoch ${m.epoch}: this hub is frozen meanwhile`]
@@ -489,13 +498,13 @@ export const hubStart: Command = {
     // The hub machine's own device reaches its hub through 127.0.0.1 (5.11), its certificate
     // pinned: cloud.json written once the port is known (the system's pick, for port 0).
     const hub = readHub(dir);
-    const key = deviceKey(home);
-    const cloud = readCloudFile(home);
+    const { dir: place, cloud } = theRegistration(home);
+    const key = deviceKey(place);
     // Only for a device the hub knows: with a new key since (device reset-key) it is none.
     const standing = hubStanding(home);
     const member = standing.state === "ours" ? standing.member : null;
     if (hub !== null && cloud.kind === "absent" && member === true) {
-      writeCloudFile(home, {
+      writeCloudFile(place, {
         origin: `https://127.0.0.1:${s.port}`,
         device_id: key.thumbprint,
         device_name: machineName(),
@@ -563,10 +572,10 @@ async function relisten(
   }
   writeHubFile(dir, { ...hub.file, port, listen: where.listen });
   if (port !== hub.file.port) {
-    const cloud = readCloudFile(home);
+    const { dir: place, cloud } = theRegistration(home);
     const own = `https://127.0.0.1:${hub.file.port}`;
     if (cloud.kind === "present" && cloud.file.origin === own) {
-      writeCloudFile(home, { ...cloud.file, origin: `https://127.0.0.1:${port}` });
+      writeCloudFile(place, { ...cloud.file, origin: `https://127.0.0.1:${port}` });
     }
   }
 }
@@ -588,7 +597,7 @@ async function firstStart(
   values: Record<string, unknown>,
 ): Promise<boolean> {
   // One cloud per device (5.10): a device already joined elsewhere does not become a hub.
-  const cloud = readCloudFile(home);
+  const cloud = theRegistration(home).cloud;
   if (cloud.kind === "present") {
     throw new AdvisedError(
       "not_allowed",
@@ -604,7 +613,8 @@ async function firstStart(
     );
   }
   // Any file there, usable or not: this device's key is not replaced here (a reset does that).
-  if (existsSync(join(home, CONFIRM_KEY_FILE))) {
+  const dir = newRegistrationDir(home);
+  if (existsSync(join(dir, CONFIRM_KEY_FILE))) {
     throw new RequestError({
       code: "not_allowed",
       message:
@@ -637,10 +647,10 @@ async function firstStart(
     ctx.stderr.write("batolin: nothing changed\n");
     return false;
   }
-  const key = deviceKey(home);
+  const key = deviceKey(dir);
   let confirmKey: unknown;
   try {
-    confirmKey = createConfirmKey(home, passphrase);
+    confirmKey = createConfirmKey(dir, passphrase);
   } catch (err) {
     if (err instanceof ConfirmKeyError) throw new UsageError(err.message);
     throw err;
@@ -655,16 +665,16 @@ async function firstStart(
       device: { id: key.thumbprint, name: machineName(), confirmKey },
     });
   } catch (err) {
-    removeConfirmKey(home);
+    removeConfirmKey(dir);
     throw err;
   }
   return true;
 }
 
 /** Removes a confirm key just made and registered nowhere (a first start that failed). */
-function removeConfirmKey(home: string): void {
+function removeConfirmKey(dir: string): void {
   try {
-    unlinkSync(join(home, CONFIRM_KEY_FILE));
+    unlinkSync(join(dir, CONFIRM_KEY_FILE));
   } catch {
     // Gone already.
   }
@@ -762,7 +772,7 @@ export const hubAccept: Command = {
     }
     const dir = await operatorHubDir(ctx, "hub accept");
     const home = prepareHome(resolveHome(ctx.env)).path;
-    const cloud = readCloudFile(home);
+    const { dir: place, cloud } = theRegistration(home);
     if (cloud.kind !== "present" || cloud.file.mode !== "lan" || !cloud.file.network_id) {
       throw new RequestError({
         code: "not_found",
@@ -805,11 +815,8 @@ export const hubAccept: Command = {
     )) as { under_way: { proposal_id: string; stage: string } | null };
     let id = given ?? under?.proposal_id;
     if (under !== null) {
-      await oldHubWithin(askWith(ctx, client), under, () =>
-        ctx.stderr.write(
-          `batolin: a hand-over is under way here (${visible(under.stage)}): waiting for the connection to the old hub, ${waitText()}\n`,
-        ),
-      );
+      const plain = `batolin: a hand-over is under way here (${visible(under.stage)}): waiting for the connection to the old hub, ${waitText()}\n`;
+      await oldHubWithin(askWith(ctx, client), under, forHub(ctx, plain));
     }
     if (under === null) {
       id ??= await handoverToMe(control, me);
@@ -834,7 +841,7 @@ export const hubAccept: Command = {
       ctx.stderr.write(`${confirmPage(content).join("\n")}\n`);
       const decided = await decide(
         ctx,
-        { home, networkId: cloud.file.network_id, control },
+        { dir: place, networkId: cloud.file.network_id, control },
         {
           id,
           content,
@@ -859,10 +866,12 @@ export const hubAccept: Command = {
     const went = [hubDir(home), setAsideDir(home)].map(wentAt).find((at) => at !== null) ?? null;
     let r: { address: string; fingerprint: string; epoch: number; pid: number };
     try {
-      r = (await client.request(
-        "hub.accept",
-        { proposal_id: id, listen: where.listen, port: where.port },
-        { signal: ctx.signal },
+      r = (await waiting(ctx, "Taking the hub over from the other computer", () =>
+        client.request(
+          "hub.accept",
+          { proposal_id: id, listen: where.listen, port: where.port },
+          { signal: ctx.signal },
+        ),
       )) as typeof r;
     } catch (err) {
       // Interrupted here: the local process is not, and goes on with it.

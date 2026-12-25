@@ -17,13 +17,14 @@ import type { Capabilities } from "../protocol/hello.ts";
 import type { Conn, RequestContext } from "./connections.ts";
 import { Written } from "./connections.ts";
 import {
+  BATCH_KINDS,
+  batchKind,
   DEFAULT_TRUNCATE_BYTES,
   formatBlock,
   isFailureReason,
   joinBlocks,
   lineGoneBatch,
   NOTE,
-  originCategory,
   shortIds,
 } from "./format.ts";
 import type { LineGoneTold } from "./line-gone.ts";
@@ -455,14 +456,13 @@ export class Delivery {
     const handed: Handed[] = [];
     let used = 0;
     let more = false;
-    // Groups in a fixed order: by mode (turn before passive), external apart from the rest.
+    // Groups in a fixed order: by mode (turn before passive), then by kind (4.6: a person's and
+    // sources' each apart from the rest).
     // Each block is formatted once and its size in the JSON reply added up, so forming the
     // batches is linear in the queue.
     for (const mode of ["turn", "passive"] as const) {
-      for (const external of [false, true]) {
-        const group = candidates.filter(
-          (c) => c.mode === mode && (originCategory(c.message) === "external") === external,
-        );
+      for (const kind of BATCH_KINDS) {
+        const group = candidates.filter((c) => c.mode === mode && batchKind(c.message) === kind);
         let current: { c: Candidate; block: string; size: number }[] = [];
         let blocksSize = 0;
         const sizeWith = (n: number, blocks: number) => batchJsonSize(seat, line, mode, n, blocks);
@@ -472,11 +472,16 @@ export class Delivery {
             seat,
             line,
             current.map((x) => x.block),
+            kind,
           ) as string;
           const batch: Batch = { ids: current.map((x) => x.c.row.messageId), mode, text };
           used += sizeOf(batch);
           batches.push(batch);
           for (const x of current) handed.push({ messageId: x.c.row.messageId, seat, mode });
+          const marked = current.flatMap((x) =>
+            markersIn(x.block).map((m) => [m, x.c.row.messageId] as const),
+          );
+          this.o.messages.markers.gave(line, seat, marked);
           current = [];
           blocksSize = 0;
         };
@@ -879,6 +884,7 @@ export class Delivery {
       if (!next.urgent) released = true;
       for (const h of next.handed) this.reserved.add(key(h.messageId, h.seat));
       this.goingOut(k, instance.seq, next.marked);
+      this.o.messages.markers.gave(line, seat, next.marked);
       const at = new Date(this.now()).toISOString();
       const turns = this.o.store.messaging.turnsSeen(line, seat).n;
       let ok: boolean;
@@ -1061,45 +1067,39 @@ export class Delivery {
       return {
         taken,
         marked,
-        text: joinBlocks(seat, line, blocks) as string,
+        text: joinBlocks(seat, line, blocks, batchKind((taken[0] as Candidate).message)) as string,
         size: batchJsonSize(seat, line, mode, taken.length, blocksSize),
       };
     };
     for (const mode of ["now", "turn"] as const) {
-      for (const external of [false, true]) {
-        const pushable = going.filter(
-          (c) => c.mode === mode && (originCategory(c.message) === "external") === external,
-        );
+      for (const kind of BATCH_KINDS) {
+        const pushable = going.filter((c) => c.mode === mode && batchKind(c.message) === kind);
         if (pushable.length === 0) continue;
         // While idle the passive ones of the same kind go along with what wakes the session
         // (they belong to its next turn); a passive one that does not fit waits for the next.
         const along = idle
-          ? candidates.filter(
-              (c) =>
-                c.mode === "passive" && (originCategory(c.message) === "external") === external,
-            )
+          ? candidates.filter((c) => c.mode === "passive" && batchKind(c.message) === kind)
           : [];
         const first = fill([...pushable, ...along], mode, LIMITS.batch);
         if (first === null) continue;
         // 4.6: what may not go in the same batch goes along as one of its own, after it, where
         // nothing takes the passive ones at the turn's start (a hook takes them in batches).
-        const other =
-          idle && caps.push.includes("passive")
-            ? fill(
-                candidates.filter(
-                  (c) =>
-                    c.mode === "passive" && (originCategory(c.message) === "external") !== external,
-                ),
-                "passive",
-                LIMITS.batch - first.size - BETWEEN_BATCHES_JSON,
-              )
-            : null;
-        const current = [...first.taken, ...(other?.taken ?? [])];
+        const others: NonNullable<ReturnType<typeof fill>>[] = [];
+        let left = LIMITS.batch - first.size;
+        for (const k of idle && caps.push.includes("passive") ? BATCH_KINDS : []) {
+          if (k === kind) continue;
+          const its = candidates.filter((c) => c.mode === "passive" && batchKind(c.message) === k);
+          const other = fill(its, "passive", left - BETWEEN_BATCHES_JSON);
+          if (other === null) continue;
+          others.push(other);
+          left -= other.size + BETWEEN_BATCHES_JSON;
+        }
+        const current = [...first.taken, ...others.flatMap((o) => o.taken)];
         return {
           batch: {
             ids: current.map((c) => c.row.messageId),
             mode,
-            text: other === null ? first.text : `${first.text}${BETWEEN_BATCHES}${other.text}`,
+            text: [first, ...others].map((o) => o.text).join(BETWEEN_BATCHES),
             shown: shownOf(
               line,
               current.map((c) => c.message),
@@ -1111,7 +1111,7 @@ export class Delivery {
             ...new Set(current.filter((c) => c.mode !== "passive").map((c) => c.row.sender)),
           ],
           urgent,
-          marked: [...first.marked, ...(other?.marked ?? [])],
+          marked: [first, ...others].flatMap((o) => o.marked),
         };
       }
     }

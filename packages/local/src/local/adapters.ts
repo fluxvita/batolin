@@ -61,6 +61,8 @@ export interface ListedSession {
   state: string | null;
   host_env: HostEnv;
   host_id: string | null;
+  /** The directory it works in, when the host says; for the operator only (4.14). */
+  cwd: string | null;
   /** Its adapter cannot tell that it is closed, though it has no status (4.14 `may_be_open`). */
   may_be_open: boolean;
   /** Why it would receive and not answer (4.14 `reply_blocked`), or null; any value counts. */
@@ -81,6 +83,22 @@ export interface UnclaimedName {
 
 /** The most of them local.status gives (4.14). */
 const UNCLAIMED_MAX = 50;
+
+/** The most sessions session.list gives (4.14, initial value). */
+export const SESSION_LIST_MAX = 200;
+
+/** An open session on this device, as session.list gives it (4.14, decision 0057). */
+export interface OpenSession {
+  host: string;
+  session_id: string;
+  session_name: string | null;
+  account_label: string | null;
+  cwd: string | null;
+  busy: boolean | null;
+  seat: { line: string; seat: string } | null;
+  /** Why no seat can be given to it (seat.rebind), or null when one can. */
+  why_not: "is_seat" | "started_by_batolin" | "host_off" | null;
+}
 
 /** Whose seat a session that joined took, closed for long (4.14 `taken_from`). */
 export interface TakenFrom {
@@ -429,7 +447,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       ...{ sessionId, pid: hostPid, hostEnv },
       caps: { push: caps.push, confirms: caps.confirms },
     });
-    // It came to its seat as before: follows a rename, or not, as before (4.2).
+    // It came to its seat as before: it follows its name, or stays, as before (4.2).
     identities.setClaimedName(next.seq, old.claimedName);
     identities.setBecame(next.seq, old.became);
     this.clearings.moved(old.seq, next.seq);
@@ -596,7 +614,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     const next = this.newClaimed(r.host, r.line, r.seat, {
       ...{ sessionId: r.sessionId, pid: s.pid, hostEnv: s.host_env, caps, again: true },
     });
-    // It follows a rename as one that joined, and does not leave with its name.
+    // As one that joined: no name moves it (4.2, 0057).
     identities.setClaimedName(next.seq, null);
     identities.setBecame(next.seq, { by: BECAME[r.by], name: s.name });
     if (s.host_id !== null) identities.setHost(next.seq, { hostId: s.host_id });
@@ -1180,6 +1198,49 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     return s === undefined ? null : this.hostSession(host, s);
   }
 
+  /**
+   * session.list (4.14): the open sessions here as their adapters last listed them, those a seat
+   * can be given to first. `more`: how many are not in it.
+   */
+  openSessions(o: {
+    label(host: string, env: HostEnv): string | null;
+    hostOff(host: string): boolean;
+  }): { sessions: OpenSession[]; more: number } {
+    const all: OpenSession[] = [];
+    for (const [host, list] of this.listed) {
+      for (const s of list) {
+        // Open: a process of its own, a status, or not known to be closed (4.2).
+        if (s.pid === null && s.status === null && !s.may_be_open) continue;
+        const { claimed } = this.hostSession(host, s);
+        const state = this.sessionState(host, s.session_id);
+        all.push({
+          host,
+          session_id: s.session_id,
+          session_name: s.name,
+          account_label: o.label(host, s.host_env),
+          cwd: s.cwd,
+          busy: state === "busy" ? true : state === "idle" ? false : null,
+          seat: claimed === null ? null : { line: claimed.line, seat: claimed.seat },
+          why_not:
+            claimed !== null
+              ? "is_seat"
+              : this.o.store.identities.startedSession(host, s.session_id)
+                ? "started_by_batolin"
+                : o.hostOff(host)
+                  ? "host_off"
+                  : null,
+        });
+      }
+    }
+    const order = (s: OpenSession) => (s.why_not === null ? 0 : 1);
+    const name = (s: OpenSession) => `${s.session_name ?? ""}\u0000${s.session_id}`;
+    all.sort((a, b) => order(a) - order(b) || (name(a) < name(b) ? -1 : 1));
+    return {
+      sessions: all.slice(0, SESSION_LIST_MAX),
+      more: Math.max(0, all.length - SESSION_LIST_MAX),
+    };
+  }
+
   private hostSession(host: string, s: ListedSession): HostSession {
     const owner = this.o.store.identities
       .liveInstancesOf(host)
@@ -1255,56 +1316,36 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
    * old instance exits (4.1: the seat keeps its name, queue and subscriptions), the session is
    * claimed by the new name, and its adapter gets `assigned` and a new `instances`. One it may not
    * take: nothing changes (the state object's name_mismatch shows it), judged again next time.
-   * Renamed to a name without a colon: the instance exits and the session is unclaimed. Instances
-   * not claimed by their name (launched, registered, rebound) never follow.
+   * Renamed to a name without a colon: the instance exits and the session is unclaimed.
+   * Only a session that has its seat by its name (decision 0057): one that joined, registered, was
+   * given the seat by an operator or launched stays, whatever it is named.
    */
   private followRenames(host: string, list: readonly ListedSession[]): void {
     const identities = this.o.store.identities;
     let changed = false;
     for (const { line, seat, instance } of identities.liveInstancesOf(host)) {
-      const became = instance.claimedName === null ? instance.became : null;
-      if (instance.claimedName === null && became === null) continue;
+      if (instance.claimedName === null) continue;
       const s = list.find((x) => listedAs(instance, x, this.perBatch(host)));
-      if (s === undefined || s.name === null) continue;
+      if (s === undefined || s.name === null || s.name === instance.claimedName) continue;
       const sessionId = instance.sessionId ?? s.session_id;
-      if (became !== null && became.name === null) {
-        // The first name the host gives: what it is renamed from.
-        identities.setBecame(instance.seq, { ...became, name: s.name });
-        continue;
-      }
-      if (s.name === (instance.claimedName ?? became?.name)) continue;
-      const colon = s.name.indexOf(":");
-      // Rebound or registered: its name need not be a seat's, so only another seat's moves it.
-      if (colon < 0 && became !== null) continue;
       const joined = this.joinOf(host, sessionId);
-      if (colon < 0 && joined?.by === "session") {
-        // It joined the seat itself, whatever it is named (4.2): from now on as such.
+      if (joined !== null) {
+        // It was given the seat itself, too, by whatever name it had: from now on as such.
         identities.setClaimedName(instance.seq, null);
         identities.setBecame(instance.seq, { by: BECAME[joined.by], name: s.name });
         continue;
       }
+      const colon = s.name.indexOf(":");
       if (colon < 0) {
         this.o.log?.(`${line}:${seat} renamed to ${s.name}: no seat's name, it leaves the seat`);
-        // Given the seat by an operator, and named as a seat since: as claimed by that name.
-        if (joined !== null) this.o.store.joins.drop(joined);
         this.leave(line, seat, instance);
         changed = true;
         continue;
       }
       const to = { line: s.name.slice(0, colon), seat: s.name.slice(colon + 1) };
       if (!isName(to.line) || !isName(to.seat)) continue;
-      if (became !== null && to.line === line && to.seat === seat) {
-        // Named as the seat it is: rebound, it is from now on as if claimed by that name.
-        if (became.by === "rebound") {
-          identities.setBecame(instance.seq, null);
-          identities.setClaimedName(instance.seq, s.name);
-        }
-        continue;
-      }
-      const registered = became?.by === "registered";
       try {
         this.mayTake(to.line, to.seat);
-        if (registered) this.mayRegister(to.line, to.seat);
       } catch {
         continue;
       }
@@ -1333,15 +1374,6 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
         hostEnv: instance.hostEnv ?? s.host_env,
         caps: instance.reported ?? { push: [], confirms: false },
       });
-      if (registered) {
-        // Registered by itself still, however often it follows: two renames are no way around
-        // what it may not take.
-        identities.setClaimedName(next.seq, null);
-        identities.setBecame(next.seq, { by: "registered", name: s.name });
-      }
-      if (joined !== null) {
-        this.o.store.joins.put({ ...joined, line: to.line, seat: to.seat, name: s.name });
-      }
       this.attached.get(host)?.stream.emit("assigned", this.ref(to.line, to.seat, next));
       changed = true;
     }
@@ -1428,6 +1460,20 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     return (
       this.listed.get(host)?.find((x) => listedAs(instance, x, this.perBatch(host)))?.name ?? null
     );
+  }
+
+  /**
+   * Whether the seat goes with its session's name (4.2, 4.14 `follows_name`): true when it was
+   * claimed by that; false when the session joined it, or an operator gave it one; null for any
+   * other (batolin started it, its environment says so), and without a live instance of a host.
+   */
+  followsName(line: string, seat: string): boolean | null {
+    const instance = this.o.store.identities.seat(line, seat)?.instance ?? null;
+    if (instance === null || instance.ended !== null || instance.host === null) return null;
+    const { host, sessionId } = instance;
+    if (instance.became !== null) return false;
+    if (sessionId !== null && this.joinOf(host, sessionId) !== null) return false;
+    return instance.claimedName === null ? null : true;
   }
 
   /**
@@ -1886,8 +1932,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     };
     const already = asItStands();
     if (already !== null) return already;
-    // 4.2: what it joined comes before its name; a new name of another seat is followed from the
-    // session list, the record with it.
+    // 4.2: what it joined comes before its name, whatever that is now (0057).
     const record = this.o.store.joins.get({
       ...{ host, account: this.accountOf(host, { host_env: hostEnv }), sessionId },
     });
@@ -2037,9 +2082,10 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
         `the line ${line} was removed from this computer: a session's name does not make it again`,
       );
     }
-    // 4.3: never a seat by the name system or source (0037). A seat named source from before
+    // 4.3: never a seat by the name system, source or person (0037, 0042). One named so from before
     // (its record still here) goes on working until it is released or unregistered.
-    const kept = seat === "source" && this.o.store.identities.seat(line, seat) !== null;
+    const later = seat === "source" || seat === "person";
+    const kept = later && this.o.store.identities.seat(line, seat) !== null;
     if (isReservedSeatName(seat) && !kept) {
       throw new ProtocolError("not_allowed", RESERVED_SEAT_REASON);
     }
@@ -2444,6 +2490,9 @@ function replyBlocked(value: unknown): string | null {
   return typeof value === "string" && /^[a-z_]{1,64}$/.test(value) ? value : "unknown";
 }
 
+/** The longest directory kept of a session. */
+const CWD_MAX = 4096;
+
 function parseSessions(value: unknown, perBatchHost: boolean): ListedSession[] {
   if (!Array.isArray(value)) throw bad("sessions must be an array");
   return value.map((v, i) => {
@@ -2459,6 +2508,7 @@ function parseSessions(value: unknown, perBatchHost: boolean): ListedSession[] {
       state: nullableText(o["state"], `sessions[${i}].state`),
       host_env: o["host_env"] === undefined ? {} : parseHostEnv(o["host_env"]),
       host_id: o["host_id"] === undefined ? null : text(o["host_id"], `sessions[${i}].host_id`),
+      cwd: typeof o["cwd"] === "string" && o["cwd"] !== "" ? o["cwd"].slice(0, CWD_MAX) : null,
       may_be_open: o["may_be_open"] === true,
       reply_blocked: replyBlocked(o["reply_blocked"]),
     };
@@ -2581,7 +2631,7 @@ export type AdapterCloudNames = Pick<
 /** For so many lists one of a seat's name that is not claimed again still goes first. */
 const NAMED_WAITS_LISTS = 2;
 
-/** How an instance that joined came to its seat (4.2): it follows a rename as such. */
+/** How an instance that joined came to its seat (4.2): no rename moves it (0057). */
 const BECAME = { session: "registered", operator: "rebound" } as const;
 
 function notRegistered(

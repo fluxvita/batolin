@@ -2,6 +2,7 @@
 // `joins_refused`), as status and doctor say it to a person: why, and what to do.
 
 import type { JoinRefused } from "../local/joined-sessions.ts";
+import { inCurly } from "../names.ts";
 import { allSeen, seen } from "../seen.ts";
 import { quoteWord } from "../ui/shell.ts";
 
@@ -22,7 +23,7 @@ export function joinsRefused(local: { joins_refused?: unknown }): JoinRefused[] 
  */
 export function joinRefusedLine(r: JoinRefused, holder: string | null = null): string {
   const { session_id: id, name, line, seat, reason } = r;
-  const who = `the ${seen(r.host)} session ${name === null ? seen(id) : `“${seen(name)}”`}`;
+  const who = `the ${seen(r.host)} session ${name === null ? seen(id) : inCurly(name)}`;
   const at = `${seen(line)}:${seen(seat)}`;
   const give = allSeen(`${id}${line}${seat}`)
     ? `batolin seat rebind ${seat} ${quoteWord(id)} --line ${line}`
@@ -31,7 +32,7 @@ export function joinRefusedLine(r: JoinRefused, holder: string | null = null): s
   switch (reason as string) {
     case "superseded":
       return `${who} is ${at} no more: ${
-        holder === null ? "another session" : `“${seen(holder)}”`
+        holder === null ? "another session" : inCurly(holder)
       } took the seat while it was closed; to have it back: batolin join ${at} in it, once the other is closed or to wait for that, or at once: ${give}`;
     case "rebound":
       return `${who} is not ${at}: the seat was given to another session (seat rebind); to have it back: batolin join ${at} in it, or ${give}`;

@@ -30,20 +30,34 @@ assertNotRoot();
 
 const session = { host: null, sessionId: null, hostPid: null, hostStart: null };
 
+/** The limits a document below version 4 writes out: all but a person's (0042). */
+const { person_seat_hour: _person, ...WRITTEN } = INITIAL_LIMITS;
+
 describe("rulesDocument", () => {
   // Fails if the defaults do not come out as the version and every limit at its initial value,
   // with each limit reported filled in and each key only absence can say reported unwritten.
   it("the defaults: limits filled in, the absent keys listed", () => {
     const r = rulesDocument(DEFAULT_RULES);
-    assert.deepEqual(r.rules, { version: 1, limits: INITIAL_LIMITS });
+    assert.deepEqual(r.rules, { version: 1, limits: WRITTEN });
     assert.deepEqual(
       r.defaulted.filter((d) => d.written).map((d) => d.path),
-      Object.keys(INITIAL_LIMITS).map((k) => `/limits/${k}`),
+      Object.keys(WRITTEN).map((k) => `/limits/${k}`),
     );
     assert.deepEqual(
       r.defaulted.filter((d) => !d.written).map((d) => d.path),
-      ["/names", "/sources", "/star", "/seats", "/subscriptions", "/manage", "/devices"],
+      [
+        "/limits/person_seat_hour",
+        ...["/names", "/sources", "/star", "/seats", "/subscriptions", "/manage", "/devices"],
+      ],
     );
+  });
+
+  // Fails if rules of version 4 leave a person's limit out, or say it cannot be written.
+  it("version 4: a person's limit written out with the others", () => {
+    const r = rulesDocument({ ...DEFAULT_RULES, version: 4 });
+    assert.deepEqual(r.rules, { version: 4, limits: INITIAL_LIMITS });
+    const its = r.defaulted.find((d) => d.path === "/limits/person_seat_hour");
+    assert.deepEqual(its, { path: "/limits/person_seat_hour", written: true });
   });
 
   // Fails if a document with every kind of key does not read back as the same rules (only the
@@ -72,7 +86,7 @@ describe("rulesDocument", () => {
     const again = validateRules(JSON.stringify(out.rules), "ops", "x");
     assert.deepEqual(again.rules, {
       ...parsed.rules,
-      limits: { ...INITIAL_LIMITS, seat_hour: 20 },
+      limits: { ...WRITTEN, seat_hour: 20 },
     });
     assert.ok(
       !out.defaulted.some((d) => ["/names", "/sources", "/star", "/seats"].includes(d.path)),

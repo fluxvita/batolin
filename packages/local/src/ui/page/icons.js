@@ -440,7 +440,8 @@ export function hostIconName(host) {
   if (h === "dsh" || h.startsWith("dsh-") || h.includes("deepseek")) return "dsh";
   if (h.includes("codex") || h.includes("openai")) return "codex";
   if (h.includes("antigravity") || h.includes("gemini")) return "antigravity";
-  return "claude";
+  if (h.includes("claude") || h.includes("anthropic")) return "claude";
+  return "server";
 }
 
 /**

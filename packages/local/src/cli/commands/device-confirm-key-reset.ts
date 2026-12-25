@@ -12,7 +12,7 @@
 import { renameSync } from "node:fs";
 import { join } from "node:path";
 import { RequestError } from "../../client.ts";
-import { readCloudFile } from "../../cloud/cloud-file.ts";
+import { theRegistration } from "../../cloud/registrations.ts";
 import {
   CONFIRM_KEY_FILE,
   ConfirmKeyError,
@@ -74,7 +74,7 @@ export function deviceConfirmKeyResetCommand(deps: ResetDeps = {}): Command {
         );
       }
       const home = prepareHome(resolveHome(ctx.env)).path;
-      const cloud = readCloudFile(home);
+      const { dir, cloud } = theRegistration(home);
       if (cloud.kind !== "present" || cloud.file.mode !== "lan") {
         throw new RequestError({
           code: "not_found",
@@ -83,7 +83,7 @@ export function deviceConfirmKeyResetCommand(deps: ResetDeps = {}): Command {
       }
       let had: ReturnType<typeof readConfirmKey>;
       try {
-        had = readConfirmKey(home);
+        had = readConfirmKey(dir);
       } catch (e) {
         // A file that does not read is replaced as well (it is renamed, not removed).
         if (!(e instanceof ConfirmKeyError)) throw e;
@@ -116,31 +116,31 @@ export function deviceConfirmKeyResetCommand(deps: ResetDeps = {}): Command {
       const problem = passphraseProblem(passphrase);
       if (problem !== null) throw new UsageError(problem);
       const now = (deps.now ?? (() => new Date()))();
-      const path = join(home, CONFIRM_KEY_FILE);
+      const path = join(dir, CONFIRM_KEY_FILE);
       // The old one kept, renamed: the passphrase may come back.
-      const backup = retireConfirmKey(home, now);
+      const backup = retireConfirmKey(dir, now);
       let jwk: PublicJwk;
       try {
-        jwk = createConfirmKey(home, passphrase);
+        jwk = createConfirmKey(dir, passphrase);
       } catch (e) {
-        if (backup !== null) renameSync(join(home, backup), path);
+        if (backup !== null) renameSync(join(dir, backup), path);
         if (e instanceof ConfirmKeyError) {
           throw new RequestError({ code: "bad_request", message: `${e.message}: nothing changed` });
         }
         throw e;
       }
-      const resetFile = writeResetFile(home, cloud.file.device_id, jwk, now);
+      const resetFile = writeResetFile(dir, cloud.file.device_id, jwk, now);
       ctx.emit(
         {
           state: "reset",
           device_id: cloud.file.device_id,
           reset_file: resetFile,
-          ...(backup === null ? {} : { replaced: join(home, backup) }),
+          ...(backup === null ? {} : { replaced: join(dir, backup) }),
           had_key: had !== null,
         },
         () =>
           [
-            `A new confirm key is made; the old one is kept as ${backup === null ? "(there was none)" : join(home, backup)}.`,
+            `A new confirm key is made; the old one is kept as ${backup === null ? "(there was none)" : join(dir, backup)}.`,
             "This device confirms nothing until the hub registers the new key. On this machine,",
             "the owner of the hub's data directory runs (with the administrator's name):",
             `  batolin hub user reset <name> --local --key ${resetFile}`,

@@ -128,7 +128,7 @@ export class JoinedSessions {
       if (s !== undefined && !stillLeft(d, s.name)) this.joins.forgetDeparture(d);
     }
     for (const d of oldDepartures(departures, view)) this.joins.forgetDeparture(d);
-    const { superseded, drop, renamed } = judgeJoins(records, view);
+    const { superseded, drop } = judgeJoins(records, view);
     for (const { record, by } of superseded) {
       this.joins.put({ ...record, supersededBy: by });
       this.log(`${record.line}:${record.seat} went to another session than ${record.sessionId}`);
@@ -136,15 +136,6 @@ export class JoinedSessions {
     for (const { record, why } of drop) {
       this.joins.drop(record);
       this.log(`${record.sessionId} is no more ${record.line}:${record.seat}: ${why}`);
-    }
-    // Named as another seat it may be: that one from now on. One it may not be: the seat it joined.
-    for (const { record, line, seat } of renamed) {
-      const name = open.find((o) => o.sessionId === record.sessionId)?.name ?? null;
-      if (this.port.refusal(line, seat, record) === null) {
-        this.joins.put({ ...record, line, seat, name });
-      } else {
-        this.joins.put({ ...record, name });
-      }
     }
     const gone = new Set(drop.map((d) => d.record));
     const left = this.joins.ofHost(host).filter((r) => !gone.has(r));

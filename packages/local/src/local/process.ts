@@ -11,7 +11,8 @@ import { userInfo } from "node:os";
 import { join } from "node:path";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { SUPPORTED_VERSIONS } from "@fluxvita/batolin-protocol/limits.ts";
-import type { SeatDirectory } from "@fluxvita/batolin-protocol/rules.ts";
+import { NO_PARTIES, partyOf, type SeatDirectory } from "@fluxvita/batolin-protocol/rules.ts";
+import { LOCAL_PERSON } from "@fluxvita/batolin-protocol/subjects.ts";
 import { AccountLink } from "../cloud/account-link.ts";
 import { CloudLink, type CloudLinkOptions } from "../cloud/cloud-link.ts";
 import { Confirmable } from "../cloud/confirmable.ts";
@@ -25,7 +26,8 @@ import { LeavingLines } from "../cloud/leaving.ts";
 import { CloudNames } from "../cloud/names.ts";
 import { helloNotices, type LineRemovedNotice, makeNoticeKeeper } from "../cloud/notices.ts";
 import { CloudOutbox } from "../cloud/outbox.ts";
-import { partiesFor, shared } from "../cloud/parties.ts";
+import { partiesFor, partyOfUser, shared } from "../cloud/parties.ts";
+import { theRegistration } from "../cloud/registrations.ts";
 import { RemoteFollows } from "../cloud/remote-follow.ts";
 import { RemoteSeatNotices, remoteCurrent, remoteSeatNames } from "../cloud/remote-notices.ts";
 import { RemoteSeats, StatusReporter } from "../cloud/status-link.ts";
@@ -80,7 +82,7 @@ import {
 import { Callers } from "./callers.ts";
 import { Cleanup, DAY_MS, type Retention } from "./cleanup.ts";
 import { cloudLeaveHandlers } from "./cloud-leave.ts";
-import { proposalHandlers, proposalState } from "./cloud-proposals.ts";
+import { operatorOnly, proposalHandlers, proposalState } from "./cloud-proposals.ts";
 import { guardConfig, readOnlyModes } from "./config-guard.ts";
 import { ConfigStore, type DeclaredPart } from "./config-store.ts";
 import {
@@ -90,6 +92,7 @@ import {
   type StreamHandler,
 } from "./connections.ts";
 import { Delivery, type GatherMs, wakeSource } from "./delivery.ts";
+import { SeatDescribe } from "./describe.ts";
 import { EndingLines } from "./ending-lines.ts";
 import { FinishWaits } from "./finish.ts";
 import { currentHosts, goneHost, HOSTS_FILE, readHosts, searchAgain } from "./host-exe.ts";
@@ -109,9 +112,11 @@ import { acquireLock, releaseLock, socketAlive, tryUnlink } from "./lock.ts";
 import {
   DEFAULT_RULES_SOURCE,
   Messages,
+  personSubject,
   refuseWhileRemoving,
   type SeatStateNotice,
 } from "./messages.ts";
+import { PersonInbox } from "./person-inbox.ts";
 import { closedWhileRemoving, DEFAULT_POLICY, type NamePolicy } from "./policy.ts";
 import { sameStart } from "./process-start.ts";
 import { ProcessSnapshots } from "./proctree.ts";
@@ -186,6 +191,10 @@ export class LocalProcess {
   readonly messages: Messages | null;
   /** msg.get, msg.recent, queue.list, log.*; null without a store. */
   readonly queries: Queries | null;
+  private readonly personInbox: PersonInbox | null;
+  private readonly seatDescribe: SeatDescribe | null;
+  /** session.list (4.14, 0057): the open sessions here, for giving a seat to one. */
+  private readonly openSessions: () => unknown;
   /** Batches, inbox.take and inbox.ack; null without a store. */
   readonly delivery: Delivery | null;
   /** What sessions are told of a line removed under them (4.13): `note(line)` as it goes. */
@@ -498,6 +507,7 @@ export class LocalProcess {
           }),
       upstream: () => this.cloud?.upstream() ?? upstreamIn(this.paths.home),
       hostOff: hostOffWith(() => extra.config?.view().config ?? null, this.declarations),
+      starHub: (line) => extra.rules?.rules(line).rules?.star?.hub ?? null,
       hintless: hintlessWith(this.declarations),
       ...(wildcards === null
         ? {}
@@ -640,6 +650,10 @@ export class LocalProcess {
                       ),
                     shared: (line: string) => shared({ lines: store.cloudLines }, line),
                     sent: () => void extra.outbox?.send(),
+                    user: () => store.cloudLines.selfUser(),
+                    partyOfUser: (line: string, user: string) =>
+                      partyOfUser({ lines: store.cloudLines }, line, user),
+                    takesPeople: () => cloud.takesPeople(),
                   },
                 }),
           });
@@ -738,6 +752,7 @@ export class LocalProcess {
         ? null
         : new Queries({
             store,
+            markers: messages.markers,
             rules: extra.rules ?? DEFAULT_RULES_SOURCE,
             sync: (line) => messages.sync(line),
             sessionOf: (conn) => this.callers.sessionIdOf(conn),
@@ -747,6 +762,28 @@ export class LocalProcess {
               ? {}
               : { turnClock: () => this.states?.clock() ?? Date.now() }),
           });
+    const { queries } = this;
+    const configNow = () => extra.config?.view().config ?? null;
+    this.openSessions = () =>
+      this.adapters?.openSessions({
+        label: (host, env) =>
+          accountRefOf(configNow(), this.accountRefs, host, env, (h) => this.declarations.get(h))
+            ?.label ?? null,
+        hostOff: hostOffWith(configNow, this.declarations),
+      }) ?? { sessions: [], more: 0 };
+    this.seatDescribe =
+      store === null
+        ? null
+        : new SeatDescribe({
+            store,
+            isRemote: (line, seat) => extra.remote?.seats.isRemote(line, seat) === true,
+            isHere: (line, seat) =>
+              store.identities.seat(line, seat) !== null || policy.isDeclared(line, seat),
+          });
+    this.personInbox =
+      store === null || queries === null
+        ? null
+        : new PersonInbox(store, () => queries.pageBudget());
     this.delivery =
       store === null || messages === null
         ? null
@@ -862,6 +899,8 @@ export class LocalProcess {
                     this.adapters?.sameName(line, seat) ?? [],
                   nameMismatch: (line: string, seat: string) =>
                     this.adapters?.nameMismatch(line, seat) ?? null,
+                  followsName: (line: string, seat: string) =>
+                    this.adapters?.followsName(line, seat) ?? null,
                   replyBlocked: (line: string, seat: string) =>
                     this.adapters?.replyBlocked(line, seat) ?? null,
                   sessionName: (line: string, seat: string) =>
@@ -1158,6 +1197,7 @@ export class LocalProcess {
               joins_refused: this.adapters?.joined.refused().slice(0, REFUSED_MAX) ?? [],
               ending_lines: this.endingLines?.list() ?? [],
               undeclared_seats: this.undeclared?.list() ?? [],
+              for_you: store?.forPerson.counts() ?? { unread: 0, questions: 0 },
               stopped_removals: this.lineRemoval?.stopped() ?? [],
               unclaimed_names: this.adapters?.unclaimedNames() ?? [],
               host_plugins: this.adapters?.hostPlugins() ?? [],
@@ -1271,6 +1311,7 @@ export class LocalProcess {
     this.signals?.onQuota(touch);
     extra.accountLink?.onRemoteChanged(touch);
     store?.cloudLines.onLineChanged(touch);
+    if (store !== null) store.forPerson.onChange = touch;
     net = new Connections(
       log,
       {
@@ -1386,6 +1427,8 @@ export class LocalProcess {
           ...this.callers.handlers(),
           ...(this.messages?.handlers() ?? []),
           ...(this.queries?.handlers() ?? []),
+          ...(this.personInbox?.handlers() ?? []),
+          ...(this.seatDescribe?.handlers() ?? []),
           ...adminHandlers({
             upstream: () => this.cloud?.upstream() ?? upstreamIn(this.paths.home),
             rules: this.rules,
@@ -1527,6 +1570,7 @@ export class LocalProcess {
             defaults: this.defaultRules,
             isJoined: (line) => store?.cloudLines.isJoined(line) ?? false,
             lineExists: (line) => this.lineExists(line),
+            person: (line) => (store === null ? null : this.personOn(line, store)),
             ...(this.rules === null
               ? {}
               : {
@@ -1572,6 +1616,13 @@ export class LocalProcess {
           ...(this.states?.handlers() ?? []),
           ...(this.status?.handlers() ?? []),
           ...(this.adapters?.handlers() ?? []),
+          [
+            "session.list",
+            (ctx) => {
+              operatorOnly(ctx.caller, "session.list");
+              return this.openSessions();
+            },
+          ],
           ...(this.transcripts?.handlers() ?? []),
           ...(extra.requests ?? []),
         ]),
@@ -1922,6 +1973,22 @@ export class LocalProcess {
       read: this.envReader,
       sessionOnly: [...SESSION_VARIABLES, ...(this.store?.sessionOnlyEnv() ?? [])],
     });
+  }
+
+  /** Who a person is on `line`, and the seats they may write to there (0042); null: not told yet. */
+  private personOn(line: string, store: Store) {
+    const parties = this.rules?.rules(line).parties ?? NO_PARTIES;
+    const here = this.status?.seatNames(line) ?? [];
+    if (!store.cloudLines.isJoined(line)) return { subject: LOCAL_PERSON, seats: here, parties };
+    const user = store.cloudLines.selfUser();
+    if (user === null) return null;
+    // On their other computers too; another user's are not theirs to write to (6.2).
+    const party = partyOfUser({ lines: store.cloudLines }, line, user);
+    const named = (store.cloudLines.get(line)?.names ?? [])
+      .filter((n) => n.kind === "seat" && partyOf(n.name, parties) === party)
+      .map((n) => n.name);
+    const seats = [...new Set([...here, ...named])].sort();
+    return { subject: personSubject(user), seats, parties };
   }
 
   /**
@@ -2639,7 +2706,9 @@ export function localParts(
   // The lines this device is leaving without the hub (0035): left here, told when it can be.
   // Bound to this device (cloud.json's id), known once the link below is made.
   let deviceId: () => string | null = () => null;
-  const leaving = new LeavingLines(paths.home, log, () => deviceId());
+  // The connection is one registration's: its files and the lines left are in its directory (0043).
+  const { dir } = theRegistration(paths.home);
+  const leaving = new LeavingLines(dir, log, () => deviceId());
   const sync = new CloudSync({
     lines: store.cloudLines,
     leaving,
@@ -2802,7 +2871,7 @@ export function localParts(
     changed: () => localChanges.touch(),
   });
   const cloud: CloudLink = new CloudLink({
-    home: paths.home,
+    home: dir,
     version: VERSION,
     log,
     // The cache keeps itself from each connection's hello and events; further handlers
