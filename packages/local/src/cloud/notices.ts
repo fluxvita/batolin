@@ -32,6 +32,7 @@ export const NOTICE_EVENTS: readonly NoticeEvent[] = [
   "confirm_key.revoked",
   "user.reset",
   "line.removed",
+  "hub.superseded",
 ];
 
 /**
@@ -102,6 +103,27 @@ function lineRemoved(f: Record<string, unknown>, seq: number, at: number): Notic
   return { seq, event: "line.removed", at, device_name: by, method: null, removed };
 }
 
+/** hub.superseded (5.11, 0052): another hub made with this one's key, by its certificate's code. */
+function superseded(f: Record<string, unknown>, seq: number, at: number): Notice | string {
+  const { code, address, since } = f;
+  const why = (what: string) => `hub.superseded ${seq}: ${what}`;
+  if (typeof code !== "string" || !/^[0-9A-Z]{5}(-[0-9A-Z]{5}){3}$/.test(code)) {
+    return why("code is not a certificate's");
+  }
+  if (
+    typeof address !== "string" ||
+    address.length > 100 ||
+    !/^https:\/\/[0-9a-f.:[\]]+$/.test(address)
+  ) {
+    return why("address is not a hub's");
+  }
+  if (typeof since !== "number" || !Number.isSafeInteger(since) || since < 0 || since > MAX_AT_S) {
+    return why("since must be Unix seconds");
+  }
+  const other = { code, address, since };
+  return { seq, event: "hub.superseded", at, device_name: null, method: code, other };
+}
+
 /** A notice from its frame (an event, or an item of hello's notices), or why it is not one. */
 export function parseNotice(f: Record<string, unknown>): Notice | string {
   const event = f["event"];
@@ -118,6 +140,7 @@ export function parseNotice(f: Record<string, unknown>): Notice | string {
     return `${event} ${seq}: at must be Unix seconds`;
   }
   if (event === "line.removed") return lineRemoved(f, seq, at);
+  if (event === "hub.superseded") return superseded(f, seq, at);
   if (event === "confirm_key.added" || event === "confirm_key.revoked" || event === "user.reset") {
     // by: the device it was confirmed on, by its name; null when none (5.11).
     const by = f["by"];
@@ -395,6 +418,7 @@ export function helloNotices(
         reason: n.method,
         ...n.key,
         ...(n.removed === undefined ? {} : { line: n.removed.line }),
+        ...(n.other === undefined ? {} : { address: n.other.address, since: n.other.since }),
         // Done on this device: the command line does not warn of it (5.11).
         ...(notices.approvedHere(n) ? { approved_here: true } : {}),
       })),

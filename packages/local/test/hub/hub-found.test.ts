@@ -15,10 +15,10 @@ import {
   writeCloudFile,
 } from "../../src/cloud/cloud-file.ts";
 import { CloudLink } from "../../src/cloud/cloud-link.ts";
-import { observeHub } from "../../src/cloud/pinned.ts";
 import { DEVICE_KEY_FILE } from "../../src/device-key.ts";
 import { makeCertificate, pemOf } from "../../src/hub/lan/certificate.ts";
 import { signMoved } from "../../src/hub/lan/moved.ts";
+import { observeHub } from "../../src/hub/lan/observe.ts";
 import { Sandbox } from "../helpers.ts";
 import { LOOPBACK_TOO, type Member, NETWORK, rig } from "./lan-rig.ts";
 import { freePort } from "./ports.ts";

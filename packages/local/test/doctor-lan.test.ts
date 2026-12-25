@@ -137,6 +137,7 @@ describe("the hub's machine (5.11)", () => {
       handover: null,
       moved_away: null,
       last_backup: null,
+      others: [],
       ...o,
     }) as HubStatus;
   function hubIn(t: TestContext, listen: Listen) {

@@ -32,6 +32,7 @@ import {
 import { reportedVersion } from "./hub-schema.ts";
 import { readLastBackup } from "./last-backup.ts";
 import { HUB_STATUS_PATH, HUB_USER_RESET_PATH, openLanStores } from "./start.ts";
+import { othersSeen } from "./superseded.ts";
 
 /** The hub's directory under the data directory (5.11: `hub/`, the owner's only). */
 export const HUB_DIR = "hub";
@@ -301,6 +302,11 @@ export interface HubStatus {
   storage_unread: boolean;
   /** When it was last backed up here (0052), `current` while that backup is of its certificate. */
   last_backup: { at: string; current: boolean } | null;
+  /**
+   * Other hubs seen that were made with this one's key (0052): each by its certificate's code, where
+   * it answered and since when it runs by its own word; `not_mine` once a person said so.
+   */
+  others: { code: string; origin: string; at: number; not_mine: boolean }[];
   /** A hand-over to this machine not finished yet (hub accept), or null. */
   handover: { proposal_id: string; stage: string; next: string | null } | null;
 }
@@ -354,6 +360,9 @@ export async function hubStatus(dir: string): Promise<HubStatus | null> {
     moved_away: stored.moved_away,
     storage_unread: stored.unread,
     last_backup: lastBackupOf(dir, hub.file.certificate.fingerprint),
+    others: othersSeen(dir, hub).map(({ code, origin, at, not_mine }) => ({
+      ...{ code, origin, at, not_mine },
+    })),
     handover: handoverOf(dir),
     log: join(dir, HUB_LOG),
   };

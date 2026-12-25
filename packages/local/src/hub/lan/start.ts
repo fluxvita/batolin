@@ -18,7 +18,7 @@ import { openDatabase } from "../../sqlite.ts";
 import { VERSION } from "../../version.ts";
 import { ControlPlane } from "../control/plane.ts";
 import { DeviceAuth } from "../device/auth.ts";
-import { Notices } from "../device/notices.ts";
+import { addNotice, Notices } from "../device/notices.ts";
 import { Registration } from "../device/registration.ts";
 import type { LanOps } from "../device/server.ts";
 import { DeviceServer } from "../device/server.ts";
@@ -41,7 +41,7 @@ import { LAN_REFUSED_KINDS, Proposals } from "../proposals/proposals.ts";
 import { Relay } from "../relay/relay.ts";
 import { CONTROL_MIGRATIONS, migrateChain, RELAY_MIGRATIONS } from "../storage.ts";
 import { readAcceptRecord } from "./accept-record.ts";
-import { LAN_CHAIN, lanAdmission, lanProviders } from "./accounts.ts";
+import { LAN_CHAIN, lanAdmin, lanAdmission, lanProviders } from "./accounts.ts";
 import { listenProblem } from "./addresses.ts";
 import { keepAwake } from "./awake.ts";
 import { pemOf } from "./certificate.ts";
@@ -65,10 +65,18 @@ import { expOf, readKeptMoved } from "./kept-moved.ts";
 import { LineContentsOps } from "./line-contents.ts";
 import { LinesAvailable } from "./lines-available.ts";
 import { LocalResetRefused, resetAdminLocally } from "./local-reset.ts";
-import { Advertiser, advertisable, type MdnsTransport } from "./mdns/service.ts";
+import {
+  Advertiser,
+  advertisable,
+  discover,
+  type Found,
+  type MdnsTransport,
+} from "./mdns/service.ts";
 import type { AddressCheck } from "./moved.ts";
+import { type ObservedHub, observeHub } from "./observe.ts";
 import { checkRejoin, clearRejoin, markRejoin, rejoined } from "./rejoins.ts";
 import { Rekey, settleRekey } from "./rekey.ts";
+import { LOOK_MS, lookForOthers, type Other, othersSeen, unanswered } from "./superseded.ts";
 
 /** The process's own status for `batolin hub status` (127.0.0.1 only, the holder's request). */
 export const HUB_STATUS_PATH = "/v1/hub/status";
@@ -87,6 +95,10 @@ export const LAN_ANNOUNCE_MS = 1_000;
 
 /** The LAN hub cannot start: a refusal, with the reason. */
 export class LanHubStartError extends Error {}
+
+/** Why a hub does not start that has seen another made with its key: a person answers first. */
+export const supersededWhy = (others: readonly Other[]): string =>
+  `another hub of this network was made with this one's key (${others.map((o) => `certificate ${o.code}, at ${o.origin}`).join("; ")}): batolin hub superseded asks whether it is yours`;
 
 export interface LanHub {
   /** The data directory's real path. */
@@ -139,6 +151,12 @@ export interface LanHubOptions {
   /** Tests only: the interfaces as the system gives them, and how often they are looked at. */
   interfaces?: () => ReturnType<typeof networkInterfaces>;
   followMs?: number;
+  /** Tests only: how other hubs of this network are found and seen, and how often. */
+  others?: {
+    discover?: () => Promise<Found[]>;
+    observe?: (origin: string) => Promise<ObservedHub>;
+    everyMs?: number;
+  };
 }
 
 /**
@@ -250,6 +268,28 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
     // anything listens or is advertised, and never started again.
     if (pastExp(db, options.now?.() ?? Date.now())) {
       throw new Retiring(handedOverRecord(db, hub.file.network_id));
+    }
+    // Another hub made with this one's key (0052): seen before and not answered for, or seen now,
+    // before anything listens. One handed over has a successor by right.
+    const lookingFor = {
+      discover: options.others?.discover ?? (() => startHooks.discover()),
+      observe: options.others?.observe ?? ((origin: string) => observeHub(origin)),
+      ...(options.addressCheck === undefined ? {} : { addressCheck: options.addressCheck }),
+      ...now,
+    };
+    const handedOver =
+      db.prepare("SELECT 1 FROM lan_handovers WHERE state IN ('moving', 'moved')").get() !==
+      undefined;
+    if (!handedOver) {
+      const waiting = () => unanswered(othersSeen(checked.path, hub, options.addressCheck));
+      if (waiting().length === 0 && advertisable(lanAddress)) {
+        // Not kept from starting by a look that fails: what it finds is a guardrail.
+        await lookForOthers(checked.path, hub, lookingFor).catch((err: unknown) =>
+          log(`looking for another hub of this network: ${String(err)}`),
+        );
+      }
+      const others = waiting();
+      if (others.length > 0) throw new LanHubStartError(supersededWhy(others));
     }
     // The holder's key (process.ts ADDR_FILE): in the recorded address only, never sent.
     const key = newHolderKey();
@@ -729,6 +769,30 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
         log(`following the LAN address: ${String(err)}`);
       }
     };
+    // The same while it runs: it goes on as it is, and the administrator is told, once for each.
+    let looked: Promise<void> | null = null;
+    const lookOut = async (): Promise<void> => {
+      if (closed || handOver.frozen() || newKey.done() || !advertisable(listenNow.address)) return;
+      try {
+        for (const o of await lookForOthers(checked.path, hub, lookingFor)) {
+          log(`another hub made with this one's key: certificate ${o.code}, at ${o.origin}`);
+          const admin = lanAdmin(db);
+          if (closed || admin === null) continue;
+          const { code, origin: address, at: since } = o;
+          const event = { event: "hub.superseded", code, address, since };
+          addNotice(db, admin, event, options.now?.() ?? Date.now());
+        }
+      } catch (err) {
+        log(`looking for another hub of this network: ${String(err)}`);
+      }
+    };
+    const lookTimer = setInterval(() => {
+      looked ??= lookOut().finally(() => {
+        looked = null;
+      });
+    }, options.others?.everyMs ?? LOOK_MS);
+    lookTimer.unref();
+    cleanup.push(() => clearInterval(lookTimer));
     const followTimer = setInterval(() => void follow(), options.followMs ?? FOLLOW_MS);
     followTimer.unref();
     cleanup.push(() => clearInterval(followTimer));
@@ -796,6 +860,8 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
           closing ??= (async () => {
             // A look at the LAN address under way, waited for (none starts after).
             await stopFollowing();
+            clearInterval(lookTimer);
+            await looked;
             closeProposals();
             closeDevices();
             // Its goodbye sent before its sockets close (5.11).
@@ -877,6 +943,7 @@ const RETIRED_FILES = [
   "handover.json",
   "moved.json",
   "rekey.json",
+  "superseded.json",
 ];
 
 /** The epoch a recorded hand-over's hub.moved moves to, or null when there is none to read. */
@@ -901,8 +968,11 @@ function once(f: () => void): () => void {
   };
 }
 
-/** Test-only: runs once the databases are open, before anything else is put together. */
-export const startHooks = { afterStores: () => {} };
+/**
+ * Test-only: `afterStores` runs once the databases are open, before anything else is put together;
+ * `discover` finds the hubs of the network, by mDNS.
+ */
+export const startHooks = { afterStores: () => {}, discover: () => discover() };
 
 /** One LanOps of several: each op to the part that has it, a connection's end to all. */
 function lanOpsOf(...parts: LanOps[]): LanOps {

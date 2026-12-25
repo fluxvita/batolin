@@ -1297,6 +1297,12 @@ export async function doctorReport(
   // Everything found, by level within each kind of check (4.13): the cloud's, the built-in
   // adapters', the device key's, the rules files' and config.json's (rules.check), then the
   // rest above.
+  const onMachine = await hubMachineChecks(
+    home,
+    local.configured_accounts,
+    undefined,
+    await isSession(ctx, null),
+  );
   const all: Check[] = [
     ...cloudChecks(cloud),
     ...lanCloudChecks(cloud as LanCloud | undefined, Date.now()),
@@ -1304,13 +1310,9 @@ export async function doctorReport(
       (local as { wildcard_seats?: WildcardStatus[] }).wildcard_seats,
       (local.adapters ?? []) as { host: string; skip_permission_modes?: string[] }[],
     ),
-    ...(await hubMachineChecks(
-      home,
-      local.configured_accounts,
-      undefined,
-      await isSession(ctx, null),
-    )),
-    ...(await twice),
+    ...onMachine,
+    // The hub here has seen the other, and says more of it.
+    ...(onMachine.some((f) => f.code === "hub_superseded") ? [] : await twice),
     ...builtinChecks(builtins, local.declared_hosts ?? [], (host) => goneHost(home, host)),
     ...(device.kind === "unusable"
       ? [

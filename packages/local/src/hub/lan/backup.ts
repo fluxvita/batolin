@@ -167,6 +167,34 @@ function controlOf(dir: string): Buffer {
   }
 }
 
+/** What a backup of the hub in `dir` holds. */
+function contentOf(dir: string, own: string | null, now: Date): Record<string, unknown> {
+  const hub = readHub(dir);
+  if (hub === null) throw new BackupError(`there is no hub in ${dir}`);
+  const accepting = readAcceptRecord(dir);
+  if (accepting !== null && accepting.stage !== "started") {
+    throw new BackupError("a hand-over to this computer is not finished: batolin hub accept first");
+  }
+  return {
+    at: now.toISOString(),
+    batolin: VERSION,
+    own,
+    hub: hub.file,
+    certificate: hub.der.toString("base64url"),
+    key: hub.keyPem,
+    schema: hubSchema(),
+    control: controlOf(dir).toString("base64url"),
+  };
+}
+
+/**
+ * A hub put aside on this computer (`hub.superseded-<time>/`), as its backup made now would be:
+ * its owner reads it as it is, so there is no passphrase. Throws BackupError.
+ */
+export function hubPutAside(dir: string, now: Date = new Date()): Backup {
+  return checked(contentOf(dir, null, now));
+}
+
 /**
  * The backup of the hub in `dir`, as the file's text, under `passphrase`. The hub may be running:
  * its storage is read as it is at one moment. `own` is this machine's device id, or null: the
@@ -178,22 +206,8 @@ export function makeBackup(
   own: string | null,
   now: Date = new Date(),
 ): string {
-  const hub = readHub(dir);
-  if (hub === null) throw new BackupError("there is no hub on this computer to back up");
-  const accepting = readAcceptRecord(dir);
-  if (accepting !== null && accepting.stage !== "started") {
-    throw new BackupError("a hand-over to this computer is not finished: batolin hub accept first");
-  }
-  const content = {
-    at: now.toISOString(),
-    batolin: VERSION,
-    own,
-    hub: hub.file,
-    certificate: hub.der.toString("base64url"),
-    key: hub.keyPem,
-    schema: hubSchema(),
-    control: controlOf(dir).toString("base64url"),
-  };
+  if (readHub(dir) === null) throw new BackupError("there is no hub on this computer to back up");
+  const content = contentOf(dir, own, now);
   const kdf: Kdf = {
     ...{ name: "scrypt", N: KDF_N, r: KDF_R, p: KDF_P },
     salt: randomBytes(SALT_BYTES).toString("base64url"),

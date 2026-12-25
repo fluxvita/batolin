@@ -172,12 +172,24 @@ export async function hubMachineChecks(
       host,
       message: `the LAN hub here is ${s.running ? "running" : "enabled, and not started"}: ${leftHub(standing)}. If it is not wanted: ${s.running ? "batolin hub stop, then " : ""}batolin hub remove`,
     });
-  } else if (s.enabled && !s.running) {
+  } else if (s.enabled && !s.running && !s.others.some((o) => !o.not_mine)) {
     out.push({
       level: "error",
       code: "hub_not_running",
       host,
       message: `the LAN hub is enabled on this machine but not running: batolin hub start (its log: ${s.log})`,
+    });
+  }
+  // Not one handed over: that has a successor by right.
+  for (const o of s.moved_away === null ? s.others : []) {
+    const which = `another hub of this network was made with this one's key (certificate ${o.code}, at ${o.origin})`;
+    out.push({
+      level: "warning",
+      code: "hub_superseded",
+      host,
+      message: o.not_mine
+        ? `${which}, and you said it is not yours: somebody has a backup of this hub. batolin hub rekey, on a device of the administrator, gives it a new certificate`
+        : `${which}: ${s.running ? "this one goes on as it was" : "this one does not start until you answer"}. batolin hub superseded asks whether it is one you restored`,
     });
   }
   const other = otherVersion(s);

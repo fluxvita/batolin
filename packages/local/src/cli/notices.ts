@@ -106,19 +106,21 @@ export function noticesText(
     const at = when(n["at"]);
     const says = SAYS[action];
     const what =
-      says === undefined
-        ? `notice ${action}`
-        : says(
-            typeof n["device"] === "string" && n["device"] !== ""
-              ? inCurly(plain(n["device"]))
-              : "",
-            (lan ? LAN_HOW : HOW)[plain(n["reason"])] ?? "",
-            // The device it was confirmed on (a LAN hub's notices' by), when there was one.
-            typeof n["reason"] === "string" && n["reason"] !== ""
-              ? ` (confirmed on your device ${inCurly(plain(n["reason"]))})`
-              : "",
-            inCurly(plain(n["line"])),
-          );
+      action === "hub.superseded"
+        ? `another hub of your network runs, made with your hub's key: certificate ${plain(n["reason"])}, at ${plain(n["address"])}, since ${when(n["since"])} by its own word. Your hub goes on as it was. On its computer, batolin hub superseded asks whether the other is one you restored; if not, somebody has a backup of your hub`
+        : says === undefined
+          ? `notice ${action}`
+          : says(
+              typeof n["device"] === "string" && n["device"] !== ""
+                ? inCurly(plain(n["device"]))
+                : "",
+              (lan ? LAN_HOW : HOW)[plain(n["reason"])] ?? "",
+              // The device it was confirmed on (a LAN hub's notices' by), when there was one.
+              typeof n["reason"] === "string" && n["reason"] !== ""
+                ? ` (confirmed on your device ${inCurly(plain(n["reason"]))})`
+                : "",
+              inCurly(plain(n["line"])),
+            );
     return `batolin: !! ${at}: ${what}`;
   });
   return [

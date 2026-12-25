@@ -30,6 +30,7 @@ import {
   type MovedContent,
   movedAddressProblem,
 } from "../hub/lan/moved.ts";
+import { type ObservedHub, observeHub } from "../hub/lan/observe.ts";
 import { cloudAddress } from "./address.ts";
 import {
   CLOUD_FILE,
@@ -49,7 +50,7 @@ import {
   REAL_TIMERS,
 } from "./connection.ts";
 import { type Upstream, upstreamOf } from "./deployment.ts";
-import { type ObservedHub, observeHub, pinnedFetch, pinnedTls, pinOf } from "./pinned.ts";
+import { pinnedFetch, pinnedTls, pinOf } from "./pinned.ts";
 import { CloudStreams, type StreamHandlers } from "./streams.ts";
 import type { CloudSync } from "./sync.ts";
 import { TokenClient } from "./token-client.ts";
