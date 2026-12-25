@@ -61,6 +61,27 @@ export class LineDescriptions {
     return { title: r.title, about: r.about, by: r.by, at: r.at, toSend: r.to_send === 1 };
   }
 
+  /** By line, what now asks the hub and then writes there, the last in the queue. */
+  private readonly turns = new Map<string, Promise<unknown>>();
+
+  /**
+   * Runs `fn` once every earlier one of `line` is done: what asks the hub what it has, and then
+   * writes by the answer, does so alone, or of two that heard "none" the later would write over the
+   * other's.
+   */
+  inTurn<T>(line: string, fn: () => Promise<T>): Promise<T> {
+    const mine = (this.turns.get(line) ?? Promise.resolve()).then(fn, fn);
+    const done = mine.then(
+      () => {},
+      () => {},
+    );
+    this.turns.set(line, done);
+    void done.then(() => {
+      if (this.turns.get(line) === done) this.turns.delete(line);
+    });
+    return mine;
+  }
+
   /** `proposal`, submitted just now, shares `line`, whose words the person has seen. */
   shared(proposal: string, line: string, now = Date.now()): void {
     this.db.prepare("DELETE FROM line_shares WHERE at < ?").run(now - SHARE_KEPT_MS);

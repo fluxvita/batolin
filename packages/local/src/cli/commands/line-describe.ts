@@ -44,6 +44,13 @@ export async function askWords(
   }
 }
 
+/** The line named and --line's are one, as seat describe has it. */
+function oneLine(ctx: CommandContext, named: string | null): void {
+  if (named !== null && (ctx.line ?? named) !== named) {
+    throw new UsageError(`${named} is given, and --line ${ctx.line}`);
+  }
+}
+
 const lineOf = (client: Client): string => ("line" in client.caller ? client.caller.line : "");
 
 export const lineDescribe: Command = {
@@ -54,6 +61,7 @@ export const lineDescribe: Command = {
   options: describeOptions,
   async run(ctx, args) {
     const { named, change } = await given(ctx, args, "line");
+    oneLine(ctx, named);
     const client = await ctx.connect(named === null ? {} : { line: named });
     const w = await askWords(ctx, client, change);
     ctx.emit(w, () =>
@@ -76,6 +84,7 @@ export const lineShow: Command = {
   async run(ctx, { positionals }) {
     if (positionals.length > 1) throw new UsageError("give at most one line");
     const named = positionals[0];
+    oneLine(ctx, named ?? null);
     const client = await ctx.connect(named === undefined ? {} : { line: named });
     const w = await askWords(ctx, client, {});
     const all = (await client.request("line.list", {}, { signal: ctx.signal })) as {

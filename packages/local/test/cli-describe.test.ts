@@ -124,6 +124,10 @@ describe("batolin line describe and line show", () => {
       /\nname: -\nabout: -\nlast changed/,
     );
     assert.equal((await cli(["line", "describe", "a", "b"], env)).code, EXIT.usage);
+    for (const what of ["describe", "show"]) {
+      const two = await cli(["line", what, "default", "--line", "other"], env);
+      assert.equal(two.code, EXIT.usage, what);
+    }
   });
 
   // Fails if a session changes them, or cannot read them.
