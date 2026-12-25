@@ -135,7 +135,7 @@ describe("batolin confirm (4.13, 5.11)", () => {
     const done = await cli(["confirm", "--passphrase-file", r.passFile, "--json", "--", id], r.env);
     assert.equal(done.code, EXIT.ok, done.stderr);
     assert.deepEqual(JSON.parse(done.stdout), { proposal_id: id, state: "confirmed" });
-    assert.match(done.stderr, /revoke device "spare"/);
+    assert.match(done.stderr, /revoke a device.*\n {2}device name:\n {2}│ "spare"/);
     assert.equal(await r.state(id), "confirmed");
     // Another one, rejected (the spare device is gone: a second revoke of it would fail, so the
     // proposal is made before the first is confirmed in a fresh rig).
@@ -225,7 +225,7 @@ describe("the confirm page (5.10's contents, 5.11)", () => {
       params: { device: "x", device_name: "lap\ntop" },
     }).join("\n");
     assert.ok(!page.includes("\u001b"), page);
-    assert.match(page, /revoke device "lap\?top"/);
+    assert.match(page, /device name:\n {2}│ "lap\?top"/);
     assert.match(page, /asked for at 2027-01-1\d \d\d:\d\d, open until 2027-/);
     const rules = (o: Record<string, unknown>) => JSON.stringify({ v: 2, ...o });
     const lines = confirmPage({
@@ -388,7 +388,10 @@ describe("the confirm page of a rejoin (5.11 移交中枢)", () => {
   // the person approves their own account's device, or not when the administrator approves
   // another's.
   it("whose device; on behalf of it only when it is another account's", () => {
-    assert.match(page(false), /rejoin device "other" of lan:maria/);
+    assert.match(
+      page(false),
+      /a device of lan:maria joins again.*\n {2}the name it goes by:\n {2}│ "other"/,
+    );
     assert.doesNotMatch(page(false), /ON BEHALF OF/);
     assert.match(page(true), /you approve it ON BEHALF OF lan:maria/);
   });
@@ -599,7 +602,7 @@ describe("the confirm page's devices and users (5.10)", () => {
     for (const text of [defaultRulesText(), '{ "version": 1 }']) {
       const said = page(text);
       assert.match(said.at(-1) ?? "", /create line "team" with the default rules/);
-      assert.equal(said.length, 3, said.join("\n"));
+      assert.equal(said.length, 5, said.join("\n"));
     }
     const doc = JSON.parse(defaultRulesText()) as { limits: Record<string, unknown> };
     const [limit] = Object.keys(doc.limits) as [string];
