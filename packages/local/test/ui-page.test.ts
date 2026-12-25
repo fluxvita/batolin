@@ -1980,6 +1980,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         give,
         follows,
         entries: () => page["transcriptEntries"] as { text: string }[],
+        dom,
         stale: (id: string) => dom.el(id).getAttribute("data-stale"),
         warns: () => dom.el("drawer-tx-broken").className.includes("is-warn"),
         texts: () => (page["transcriptEntries"] as { text: string }[]).map((e) => e.text),
@@ -2119,6 +2120,66 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       d.page["connected"] = true;
       d.drawer.connected();
       assert.equal(d.follows().length, 2);
+    });
+
+    // Fails if the page's script breaks off once the seat is gone (every later draw with it), the
+    // drawer does not say so, offers to start or enter it, or goes on asking for its conversation.
+    it("the seat gone while its drawer is open: said; back again: as before", (t) => {
+      const d = opened(t, span(1, 3));
+      const objects = (d.page["status"] as { objects: Map<string, unknown> }).objects;
+      const dev = objects.get("dev");
+      const buttons = () => d.dom.findAll(d.dom.el("drawer-actions"), (n) => n.tag === "button");
+      assert.ok(buttons().length > 0);
+
+      const list = d.dom.el("drawer-tx-list");
+      const live = () => d.dom.findAll(list, (n) => n.className.includes("is-live")).length;
+      objects.set("dev", { ...(dev as object), state: "working" });
+      d.page["transcriptFilter"] = "chat";
+      d.drawer.transcriptEvent({
+        event: "entry",
+        entry: { at: null, kind: "tool_call", tool: "read", text: "a file" },
+      });
+      d.drawer.renderSeatDrawer();
+      assert.ok(live() > 0, "its last turn is worked on");
+
+      objects.delete("dev");
+      d.drawer.renderSeatDrawer();
+      assert.equal(d.dom.el("drawer-seat-state").textContent, "gone");
+      assert.equal(live(), 0, "and is not any more");
+      assert.equal(d.dom.el("drawer-seat-sub").textContent, "team");
+      assert.equal(d.dom.el("drawer-tx-scope").textContent, "read-only (4)");
+      const said = d.dom.el("drawer-question-sec");
+      const words = (n: typeof said): string =>
+        `${n.textContent}${n.children.map((c) => words(c as typeof said)).join(" ")}`;
+      assert.equal(said.hidden, false);
+      assert.match(words(said), /This seat is gone/);
+      assert.match(words(said), /no longer on line team/);
+      assert.equal(buttons().length, 0);
+      assert.deepEqual(d.texts(), [...texts(1, 3), "a file"], "what is shown stays");
+      assert.match(d.said(), /the last of its conversation/);
+      assert.equal(d.warns(), false);
+      assert.ok(d.frames.some((f) => f["unfollow"] !== undefined));
+      d.drawer.connected();
+      t.mock.timers.tick(60_000);
+      assert.equal(d.follows().length, 1);
+
+      objects.set("dev", dev);
+      d.drawer.renderSeatDrawer();
+      assert.equal(d.dom.el("drawer-seat-state").textContent, "idle");
+      assert.equal(said.hidden, true);
+      assert.equal(d.follows().length, 2);
+      assert.equal(d.said(), "");
+    });
+
+    // Fails if a seat of which nothing has come yet is said to be gone, or breaks the script.
+    it("a seat not known yet is not gone", (t) => {
+      const d = opened(t, []);
+      (d.page["status"] as { objects: Map<string, unknown> }).objects.delete("dev");
+      d.drawer.renderSeatDrawer();
+      d.drawer.openSeatDrawer("later", { tab: "overview" });
+      d.drawer.renderSeatDrawer();
+      assert.notEqual(d.dom.el("drawer-seat-state").textContent, "gone");
+      assert.equal(d.dom.el("drawer-question-sec").hidden, true);
     });
 
     // Fails if turns that say the same are taken for one, if older ones come in above the first
