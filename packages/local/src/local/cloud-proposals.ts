@@ -156,6 +156,10 @@ export interface ProposalOptions {
   approved?: (proposal: string, a: Approved) => void;
   /** `proposal`, submitted here just now, asks the hub to remove `line` (5.10 line.remove). */
   removing?: (proposal: string, line: string) => void;
+  /** When this computer's words for a line of its own were last changed; null: none (0058). */
+  describedAt?: (line: string) => string | null;
+  /** A line shared, its words shown before it (0058). */
+  shared?: (proposal: string, line: string) => void;
   /** Whether this device is leaving a line, its leave not with the hub yet (0035). */
   leaving?: (line: string) => boolean;
 }
@@ -402,11 +406,29 @@ export function proposalHandlers(o: ProposalOptions): [string, RequestHandler][]
         }
         const { file, key } = joined(o.home);
         const p = params as Record<string, unknown>;
+        // A line shared with the name and description the person was shown (0058): those, or none.
+        const shown = request.frame["described"];
+        const named = p["name"];
+        if (shown !== undefined) {
+          if (kind !== "line.create" || typeof shown !== "string" || typeof named !== "string") {
+            throw new ProtocolError(
+              "bad_request",
+              "described goes with line.create: when the words shown were last changed",
+            );
+          }
+          if (o.describedAt?.(named) !== shown) {
+            throw new ProtocolError(
+              "bad_request",
+              `the name or description of ${named} changed since it was shown: nothing submitted, run it again`,
+            );
+          }
+        }
         const made = await submitProposal(linked(o.channel), file, key, kind, p, now());
         const line = p["line"];
         if (kind === "line.remove" && typeof line === "string") {
           o.removing?.(made.proposal_id, line);
         }
+        if (shown !== undefined) o.shared?.(made.proposal_id, named as string);
         return made;
       },
     ],

@@ -108,6 +108,7 @@ import { LineGone } from "./line-gone.ts";
 import { HAND_OVER_MS, LineRemoval, removalPreflight, undeclareLine } from "./line-removal.ts";
 import { type LineRemoveOptions, lineRemoveHandlers } from "./line-remove-requests.ts";
 import { lineRequestHandlers } from "./line-requests.ts";
+import { LineSender } from "./line-send.ts";
 import { ChangeSignal, LocalFollow } from "./local-follow.ts";
 import { acquireLock, releaseLock, socketAlive, tryUnlink } from "./lock.ts";
 import {
@@ -1489,6 +1490,8 @@ export class LocalProcess {
               : {
                   approved: (p, a) => store.cloudNotices.recordApproval(p, a),
                   removing: (p, line) => store.lineRemovals.proposed(p, line),
+                  describedAt: (line) => store.lineDescriptions.get(line)?.at ?? null,
+                  shared: (p, line) => store.lineDescriptions.shared(p, line),
                 }),
             home: this.paths.home,
             channel:
@@ -2854,6 +2857,15 @@ export function localParts(
   store.cloudLines.sending = (id) => outbox.sending(id);
   sync.onReady(() => outbox.ready());
   sync.onReady(() => statusReporter.ready());
+  // A line shared from here: its name and description, once it is on the hub (0058).
+  const lineSender = new LineSender({
+    store,
+    proposalState: (id) =>
+      proposalState(paths.home, { request: (op, params) => cloud.request(op, params) }, id),
+    request: (op, params) => cloud.request(op, params),
+    log,
+  });
+  sync.onReady(() => lineSender.look());
   sync.onReady(() => accountLink.ready());
   // How many proposals wait for this device's confirmation (4.13): asked at each connection
   // and on each proposals.changed (5.11).

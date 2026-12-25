@@ -74,7 +74,9 @@ export const sessionLs: Command = {
             ).trimEnd(),
         ...(r.more > 0 ? [`and ${r.more} more, not listed`] : []),
         ...(some
-          ? ["of Antigravity's conversations, only those named like a seat are known here"]
+          ? [
+              "of Antigravity's conversations, only those that are seats, or are named like one, are known here",
+            ]
           : []),
       ].join("\n");
     });
