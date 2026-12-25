@@ -35,6 +35,12 @@ const WIDEST = 100;
 /** Some terminals say 0 for a width they do not know. */
 const UNKNOWN_WIDTH = 80;
 
+/** Whether this terminal is given plain characters only. */
+export function asciiOnly(env: Readonly<Record<string, string | undefined>>): boolean {
+  const locale = env["LC_ALL"] || env["LC_CTYPE"] || env["LANG"] || "UTF-8";
+  return env["TERM"] === "dumb" || env["TERM"] === "linux" || !/utf-?8/i.test(locale);
+}
+
 /** What is asked: its title, and what helps to answer before and after the choices. */
 export interface Question {
   title: string;
@@ -108,9 +114,7 @@ export class Steps {
     const out = term.output as { isTTY?: boolean };
     const dumb = env["TERM"] === "dumb";
     this.plain = out.isTTY !== true || dumb || (env["NO_COLOR"] ?? "") !== "";
-    const locale = env["LC_ALL"] || env["LC_CTYPE"] || env["LANG"] || "UTF-8";
-    const ascii = dumb || env["TERM"] === "linux" || !/utf-?8/i.test(locale);
-    this.sign = ascii ? ASCII : UNICODE;
+    this.sign = asciiOnly(env) ? ASCII : UNICODE;
   }
 
   /** The first line of the run. */
