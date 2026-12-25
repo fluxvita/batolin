@@ -31,6 +31,15 @@ import {
   SENDING_UNAVAILABLE_MESSAGE,
 } from "./capabilities.js";
 import {
+  buildLineConfluenceEvents,
+  clearPlaneAnimations,
+  extractStarHubSeat,
+  renderDrawerScopeBar,
+  renderLineConfluenceStream,
+  resolveLineConfluenceScope,
+  transitionDrawerPlane,
+} from "./drawer-confluence.js";
+import {
   context,
   contextHealth,
   formatTranscriptTime,
@@ -166,6 +175,16 @@ export function createSeatDrawerController(deps) {
   /** @type {Map<string, string>} */
   const draftsBySeat = new Map();
   let composeDeliverNow = false;
+  let confluenceMode = false;
+  let scopeFilterOpen = false;
+  /** @type {Set<string>} */
+  const excludedConfluenceSeats = new Set();
+  /** @type {Set<string>} */
+  const expandedConfluenceKeys = new Set();
+  /** @type {Map<string, import("./graph.js").TranscriptItem[]>} */
+  const liveTranscriptCache = new Map();
+  /** @type {(() => void) | null} */
+  let finishPlaneTransition = null;
   /** @type {Set<string>} */
   const inFlightSeats = new Set();
   /** @type {{ kind: "ok" | "error", text: string } | null} */
@@ -275,6 +294,202 @@ export function createSeatDrawerController(deps) {
   /** @param {string | null} line @param {string} seat */
   function seatKey(line, seat) {
     return `${line ?? ""}\0${seat}`;
+  }
+
+  /** @param {string | null} line @returns {Map<string, Record<string, unknown>>} */
+  function objectsForLine(line) {
+    if (line !== null && line !== page.line) {
+      return page.allLines?.get(line)?.objects ?? new Map();
+    }
+    return page.status.objects;
+  }
+
+  /** @param {string | null} line @returns {Record<string, unknown> | null} */
+  function rulesForLine(line) {
+    if (line !== null && line !== page.line) {
+      return page.allLines?.get(line)?.rules ?? null;
+    }
+    return page.rules ?? null;
+  }
+
+  function isConfluenceMode() {
+    return confluenceMode;
+  }
+
+  function isScopeFilterOpen() {
+    return scopeFilterOpen;
+  }
+
+  function closeScopeFilterPopover() {
+    if (!scopeFilterOpen) return;
+    scopeFilterOpen = false;
+    const filterPopEl = document.getElementById("drawer-scope-filter-pop");
+    if (filterPopEl !== null) {
+      filterPopEl.hidden = true;
+      filterPopEl.replaceChildren();
+    }
+    const filterBtn = document.getElementById("drawer-scope-filter-btn");
+    if (filterBtn !== null) filterBtn.setAttribute("aria-expanded", "false");
+  }
+
+  /** @param {string | null} line */
+  function currentConfluenceScope(line) {
+    const objs = objectsForLine(line);
+    const hub = extractStarHubSeat(rulesForLine(line));
+    return resolveLineConfluenceScope({
+      focalSeat: page.queueSeat,
+      hubSeat: hub,
+      objects: objs,
+      excludedSeats: excludedConfluenceSeats,
+    });
+  }
+
+  /** @param {{ forceScrollBottom?: boolean }} [opts] */
+  function renderConfluenceSection(opts = {}) {
+    const seat = page.queueSeat;
+    const line = drawerLine();
+    const scopeBarEl = document.getElementById("drawer-scope-bar");
+    const filterPopEl = document.getElementById("drawer-scope-filter-pop");
+    const confWrapEl = document.getElementById("drawer-confluence-wrap");
+    const confPaneEl = document.getElementById("drawer-confluence-pane");
+    const confRailEl = document.getElementById("drawer-confluence-rail");
+    if (seat === null || line === null) return;
+
+    const objs = objectsForLine(line);
+    const scope = currentConfluenceScope(line);
+    if (scopeBarEl !== null) {
+      renderDrawerScopeBar(document, scopeBarEl, filterPopEl, {
+        scope,
+        objects: objs,
+        currentSeat: seat,
+        isConfluence: confluenceMode,
+        excludedSeats: excludedConfluenceSeats,
+        filterOpen: scopeFilterOpen,
+        onSelectConfluence: () => {
+          if (!confluenceMode) setConfluenceMode(true, { animate: true });
+        },
+        onSelectSingleSeat: (nextSeat) => {
+          if (!confluenceMode && page.queueSeat === nextSeat) return;
+          setConfluenceMode(false, {
+            targetSeat: nextSeat,
+            animate: confluenceMode,
+          });
+        },
+        onToggleFilterOpen: () => {
+          scopeFilterOpen = !scopeFilterOpen;
+          renderConfluenceSection();
+        },
+        onToggleSeatIncluded: (toggleSeat) => {
+          if (excludedConfluenceSeats.has(toggleSeat)) {
+            excludedConfluenceSeats.delete(toggleSeat);
+          } else if (scope.activeSeats.length > 1) {
+            excludedConfluenceSeats.add(toggleSeat);
+          }
+          renderConfluenceSection();
+        },
+      });
+    }
+
+    if (!confluenceMode || confWrapEl === null || confPaneEl === null) return;
+
+    /** @type {Map<string, readonly import("./graph.js").TranscriptItem[]>} */
+    const txBySeat = new Map();
+    for (const sn of scope.activeSeats) {
+      if (sn === page.transcriptSeat && page.transcriptEntries.length > 0) {
+        txBySeat.set(sn, page.transcriptEntries);
+      } else {
+        const cached = liveTranscriptCache.get(seatKey(line, sn));
+        if (cached !== undefined && cached.length > 0) txBySeat.set(sn, cached);
+      }
+    }
+
+    const events = buildLineConfluenceEvents({
+      activeSeats: scope.activeSeats,
+      hubSeat: scope.hubSeat,
+      objects: objs,
+      messages: messagesForLine(line),
+      transcriptsBySeat: txBySeat,
+      me: page.me ?? "",
+    });
+    renderLineConfluenceStream(document, confPaneEl, confRailEl, {
+      line,
+      events,
+      expandedKeys: expandedConfluenceKeys,
+      focalSeat: seat,
+      forceScrollBottom: Boolean(opts.forceScrollBottom),
+      onDiveSeat: (targetSeat) => {
+        setConfluenceMode(false, { targetSeat, animate: true });
+      },
+    });
+  }
+
+  /**
+   * Switches `#seat-drawer` between Single-Seat Focus Mode and read-only Line Confluence Mode.
+   * @param {boolean} on
+   * @param {{ targetSeat?: string | null, animate?: boolean, originPoint?: { x: number, y: number } | null }} [opts]
+   */
+  function setConfluenceMode(on, opts = {}) {
+    if (page.queueSeat === null) return;
+    const line = drawerLine();
+    if (line === null) return;
+    const wasConfluence = confluenceMode;
+    const nextSeat =
+      !on && typeof opts.targetSeat === "string" && opts.targetSeat !== ""
+        ? opts.targetSeat
+        : page.queueSeat;
+    const seatChanged = nextSeat !== page.queueSeat;
+
+    closeScopeFilterPopover();
+    if (finishPlaneTransition !== null) {
+      finishPlaneTransition();
+      finishPlaneTransition = null;
+    }
+
+    confluenceMode = Boolean(on);
+    const drawerEl = document.getElementById("seat-drawer");
+    drawerEl?.classList.toggle("is-confluence", confluenceMode);
+
+    if (!confluenceMode && seatChanged && nextSeat !== null) {
+      page.queueSeat = nextSeat;
+      subject = "unknown";
+      backNote = "";
+      backDraftNote = "";
+      composeDeliverNow = false;
+      composeStatus = null;
+      composeStatusMsgId = null;
+      sentPollDelayMs = SENT_POLL_MIN_MS;
+      stopSentPoll();
+      void loadQueue();
+      syncComposerRules(line, nextSeat);
+      void checkRelayedStatuses(line, nextSeat, true);
+      followSeatTranscript(nextSeat, line);
+      setDrawerTab(page.drawerTab);
+    }
+
+    const singlePlaneEl = document.getElementById("drawer-single-plane");
+    const confWrapEl = document.getElementById("drawer-confluence-wrap");
+    const stageEl = document.getElementById("drawer-body-stage");
+
+    renderSeatDrawer();
+    if (confluenceMode) {
+      renderConfluenceSection({ forceScrollBottom: !wasConfluence });
+    }
+
+    if (wasConfluence !== confluenceMode) {
+      finishPlaneTransition = transitionDrawerPlane({
+        drawerEl,
+        stageEl,
+        singlePlaneEl,
+        confWrapEl,
+        toConfluence: confluenceMode,
+        animate: Boolean(opts.animate),
+        originPoint: opts.originPoint ?? null,
+      });
+    } else {
+      if (singlePlaneEl !== null) singlePlaneEl.hidden = confluenceMode;
+      if (confWrapEl !== null) confWrapEl.hidden = !confluenceMode;
+    }
+    deps.draw();
   }
 
   /** @param {string | null} line @returns {Map<string, Record<string, unknown>> | null} */
@@ -1098,16 +1313,30 @@ export function createSeatDrawerController(deps) {
       const into = txAgain ?? page.transcriptEntries;
       into.push(...parsed);
       if (into.length > TX_KEPT) into.splice(0, into.length - TX_KEPT);
-      if (txAgain === null) renderSeatTranscript();
+      if (txAgain === null) {
+        if (page.transcriptSeat !== null) {
+          liveTranscriptCache.set(seatKey(drawerLine(), page.transcriptSeat), [
+            ...page.transcriptEntries,
+          ]);
+        }
+        renderSeatTranscript();
+        if (confluenceMode) renderConfluenceSection();
+      }
     } else if (ev["event"] === "synced") {
       const again = txAgain;
       if (again !== null) {
         txAgain = null;
         page.transcriptEntries = resumeTranscript(page.transcriptEntries, again);
       }
+      if (page.transcriptSeat !== null && page.transcriptEntries.length > 0) {
+        liveTranscriptCache.set(seatKey(drawerLine(), page.transcriptSeat), [
+          ...page.transcriptEntries,
+        ]);
+      }
       txLiveAt = Date.now();
       sayTranscriptBroken(null);
       renderSeatTranscript({ forceScrollBottom: again === null, replaySynced: true });
+      if (confluenceMode) renderConfluenceSection({ forceScrollBottom: again === null });
     } else if (ev["event"] === "lost" && page.transcriptId !== null) {
       // Entries were dropped on the way: read again.
       deps.sendWs({ unfollow: page.transcriptId });
@@ -1251,9 +1480,22 @@ export function createSeatDrawerController(deps) {
     }
   }
 
-  /** @param {string} seat @param {{ line?: string, tab?: "overview" | "transcript" }} [opts] */
+  /** @param {string} seat @param {{ line?: string, tab?: "overview" | "transcript", confluence?: boolean }} [opts] */
   function openSeatDrawer(seat, opts = {}) {
     closeLinkConfirm(false);
+    closeScopeFilterPopover();
+    if (finishPlaneTransition !== null) {
+      finishPlaneTransition();
+      finishPlaneTransition = null;
+    }
+    clearPlaneAnimations(document.getElementById("drawer-single-plane"));
+    clearPlaneAnimations(document.getElementById("drawer-confluence-wrap"));
+    confluenceMode = Boolean(opts.confluence);
+    el("seat-drawer").classList.toggle("is-confluence", confluenceMode);
+    const singlePlaneEl = document.getElementById("drawer-single-plane");
+    const confWrapEl = document.getElementById("drawer-confluence-wrap");
+    if (singlePlaneEl !== null) singlePlaneEl.hidden = confluenceMode;
+    if (confWrapEl !== null) confWrapEl.hidden = !confluenceMode;
     lastFocusBeforeDrawer = deps.captureFocusTarget();
     deps.closeMenus();
     if (page.triageOpen) {
@@ -1284,6 +1526,19 @@ export function createSeatDrawerController(deps) {
 
   function closeDrawer() {
     closeLinkConfirm(false);
+    closeScopeFilterPopover();
+    if (finishPlaneTransition !== null) {
+      finishPlaneTransition();
+      finishPlaneTransition = null;
+    }
+    clearPlaneAnimations(document.getElementById("drawer-single-plane"));
+    clearPlaneAnimations(document.getElementById("drawer-confluence-wrap"));
+    confluenceMode = false;
+    document.getElementById("seat-drawer")?.classList.remove("is-confluence");
+    const singlePlaneEl = document.getElementById("drawer-single-plane");
+    const confWrapEl = document.getElementById("drawer-confluence-wrap");
+    if (singlePlaneEl !== null) singlePlaneEl.hidden = false;
+    if (confWrapEl !== null) confWrapEl.hidden = true;
     backNote = "";
     stopSentPoll();
     stopSeatTranscript();
@@ -1857,18 +2112,30 @@ export function createSeatDrawerController(deps) {
         : page.localDevice;
     const isForeign = typeof o?.["user"] === "string" && o["user"] !== "" && o["user"] !== page.me;
 
-    el("drawer-host-ic").replaceChildren(iconEl(document, hostIconName(hostName), { size: 16 }));
-    el("drawer-seat-name").textContent = visible(title ? `${title} (@${seat})` : `@${seat}`);
-    const statePill = el("drawer-seat-state");
-    statePill.className = `state-pill st-${st}`;
-    statePill.textContent = st;
-    el("drawer-seat-sub").textContent = visible(
-      gone ? `${line ?? ""}` : `${line ?? ""} · ${hostName || "unknown host"} · ${dev}`,
-    );
+    if (confluenceMode) {
+      const scope = currentConfluenceScope(line);
+      el("drawer-host-ic").replaceChildren(iconEl(document, "threads", { size: 16 }));
+      el("drawer-seat-name").textContent = visible(`Line stream · ${line ?? ""}`);
+      const statePill = el("drawer-seat-state");
+      statePill.className = "state-pill st-idle";
+      statePill.textContent = `${scope.activeSeats.length} seats · read-only`;
+      el("drawer-seat-sub").textContent = visible(
+        `Focused composer target: @${seat} · spread trackpad or click a seat to focus`,
+      );
+    } else {
+      el("drawer-host-ic").replaceChildren(iconEl(document, hostIconName(hostName), { size: 16 }));
+      el("drawer-seat-name").textContent = visible(title ? `${title} (@${seat})` : `@${seat}`);
+      const statePill = el("drawer-seat-state");
+      statePill.className = `state-pill st-${st}`;
+      statePill.textContent = st;
+      el("drawer-seat-sub").textContent = visible(
+        gone ? `${line ?? ""}` : `${line ?? ""} · ${hostName || "unknown host"} · ${dev}`,
+      );
+    }
 
     const actions = el("drawer-actions");
     actions.replaceChildren();
-    if (caps.canAttach && !isForeign && !gone) {
+    if (!confluenceMode && caps.canAttach && !isForeign && !gone) {
       const enterBtn = document.createElement("button");
       enterBtn.type = "button";
       enterBtn.className = "btn-gold sm";
@@ -1879,7 +2146,7 @@ export function createSeatDrawerController(deps) {
       });
       actions.append(enterBtn);
     }
-    if (!isForeign && !gone) {
+    if (!confluenceMode && !isForeign && !gone) {
       if (st === "stopped" || st === "idle") {
         const startBtn = document.createElement("button");
         startBtn.type = "button";
@@ -2064,6 +2331,9 @@ export function createSeatDrawerController(deps) {
     ephSec.hidden = true;
     ephSec.replaceChildren();
 
+    // Scope hairline tabs & read-only line confluence stream (when active)
+    renderConfluenceSection();
+
     // Composer (decision 0042, spec §4.13/§4.14): preserves typed draft and delivery choice across live redraws.
     syncComposer();
   }
@@ -2089,5 +2359,9 @@ export function createSeatDrawerController(deps) {
     setComposeDraft,
     setComposeDeliverNow,
     sendSeatMessage,
+    isConfluenceMode,
+    setConfluenceMode,
+    isScopeFilterOpen,
+    closeScopeFilterPopover,
   };
 }

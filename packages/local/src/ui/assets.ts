@@ -18,6 +18,7 @@ const SCRIPTS = [
   "constellation-interior.js",
   "constellation.js",
   "dom.js",
+  "drawer-confluence.js",
   "graph.js",
   "icons.js",
   "inbox-sheet.js",
@@ -289,6 +290,10 @@ const SHELL = `<!doctype html>
 <button type="button" id="drawer-close" class="ic-btn" title="Close (Esc)"><span class="btn-ic" data-icon="close"></span></button>
 </div>
 </div>
+<div id="drawer-scope-bar" class="drawer-scope-bar" role="navigation" aria-label="Seat and line stream scope" hidden></div>
+<div id="drawer-scope-filter-pop" class="drawer-scope-filter-pop" role="group" aria-label="Filter seats in line stream" hidden></div>
+<div id="drawer-body-stage" class="drawer-body-stage">
+<div id="drawer-single-plane" class="drawer-single-plane">
 <div id="drawer-tabs" class="drawer-tabs" role="tablist" aria-label="Seat detail tabs">
 <span id="drawer-tab-slider" class="seg-slider" aria-hidden="true"></span>
 <button type="button" id="drawer-tab-overview" class="drawer-tab is-on" role="tab" aria-selected="true" title="Overview and queue"><span class="btn-ic" data-icon="layers"></span><span>Overview</span></button>
@@ -324,6 +329,12 @@ const SHELL = `<!doctype html>
 <div id="drawer-tx-broken" class="tx-notice is-warn" role="status" hidden></div>
 <div id="drawer-tx-notice" class="tx-notice" hidden></div>
 <ul id="drawer-tx-list" class="tx-list"></ul>
+</div>
+</div>
+</div>
+<div id="drawer-confluence-wrap" class="drawer-confluence-wrap" hidden>
+<div id="drawer-confluence-pane" class="drawer-confluence-pane"></div>
+<div id="drawer-confluence-rail" class="tx-jump-rail" aria-label="Jump to your messages" hidden></div>
 </div>
 </div>
 <form id="drawer-composer" class="drawer-composer">
