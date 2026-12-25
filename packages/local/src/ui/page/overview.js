@@ -2192,20 +2192,18 @@ export function renderTerritoryCanvas(ctx) {
       svg.append(ng);
     }
 
-    // Figma-style dashed group selection bounding box + inline floating "打包成组" pill
+    // Dashed multi-selection bounding box around selected board items.
     if (!isPerm && ctx.selectedNodes.size > 0) {
       let minX = Number.POSITIVE_INFINITY;
       let minY = Number.POSITIVE_INFINITY;
       let maxX = Number.NEGATIVE_INFINITY;
       let maxY = Number.NEGATIVE_INFINITY;
-      let groupableCnt = 0;
       for (const n of lay.nodes) {
-        if (!ctx.selectedNodes.has(n.name)) continue;
+        if (n.elevated || !ctx.selectedNodes.has(n.name)) continue;
         minX = Math.min(minX, n.x);
         minY = Math.min(minY, n.y);
         maxX = Math.max(maxX, n.x + n.w);
         maxY = Math.max(maxY, n.y + n.h);
-        if (!n.isHub && n.name !== "router") groupableCnt += 1;
       }
       for (const gh of lay.attentionGhosts) {
         if (!ctx.selectedNodes.has(gh.seat)) continue;
@@ -2213,7 +2211,20 @@ export function renderTerritoryCanvas(ctx) {
         minY = Math.min(minY, gh.y);
         maxX = Math.max(maxX, gh.x + gh.w);
         maxY = Math.max(maxY, gh.y + gh.h);
-        if (gh.seat !== "router") groupableCnt += 1;
+      }
+      for (const s of lay.sources) {
+        if (!ctx.selectedNodes.has(`src:${s.name}`)) continue;
+        minX = Math.min(minX, s.x);
+        minY = Math.min(minY, s.y);
+        maxX = Math.max(maxX, s.x + s.w);
+        maxY = Math.max(maxY, s.y + s.h);
+      }
+      for (const p of lay.pools) {
+        if (!ctx.selectedNodes.has(`pool:${p.key}`)) continue;
+        minX = Math.min(minX, p.x);
+        minY = Math.min(minY, p.y);
+        maxX = Math.max(maxX, p.x + p.w);
+        maxY = Math.max(maxY, p.y + p.h);
       }
       if (Number.isFinite(minX) && maxX > minX && maxY > minY) {
         const pad = 10;

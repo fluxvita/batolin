@@ -28,6 +28,11 @@ import {
   tokenFromHash,
 } from "../src/ui/page/boot.js";
 import {
+  collectMarqueeContainedKeys,
+  initCanvasPanZoom,
+  pruneStaleSelectedNodes,
+} from "../src/ui/page/canvas-camera.js";
+import {
   accountEnvPayload,
   buildPersonPublishParams,
   CANNOT_ANSWER_WARNING,
@@ -9612,6 +9617,143 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       } finally {
         dom.restore();
       }
+    });
+  });
+
+  describe("board marquee full-containment selection and tool mode sync", () => {
+    it("selects only board cards whose inner box is contained in the marquee rect", () => {
+      type FakeItem = {
+        attrs: Record<string, string>;
+        boxRect: {
+          left: number;
+          top: number;
+          right: number;
+          bottom: number;
+          width: number;
+          height: number;
+        };
+        outerRect: {
+          left: number;
+          top: number;
+          right: number;
+          bottom: number;
+          width: number;
+          height: number;
+        };
+      };
+      const makeNode = (item: FakeItem) => ({
+        getAttribute: (k: string) => item.attrs[k] ?? null,
+        getBoundingClientRect: () => item.outerRect,
+        querySelector: () => ({
+          getBoundingClientRect: () => item.boxRect,
+        }),
+      });
+      const host = {
+        querySelectorAll: () => [
+          makeNode({
+            attrs: { "data-drag-key": "architect", "data-seat": "architect" },
+            boxRect: { left: 100, top: 100, right: 260, bottom: 180, width: 160, height: 80 },
+            outerRect: { left: 88, top: 88, right: 272, bottom: 192, width: 184, height: 104 },
+          }),
+          makeNode({
+            attrs: { "data-drag-key": "neighbor", "data-seat": "neighbor" },
+            boxRect: { left: 290, top: 100, right: 450, bottom: 180, width: 160, height: 80 },
+            outerRect: { left: 250, top: 88, right: 462, bottom: 192, width: 212, height: 104 },
+          }),
+          makeNode({
+            attrs: { "data-ghost-seat": "ui" },
+            boxRect: { left: 100, top: 200, right: 260, bottom: 260, width: 160, height: 60 },
+            outerRect: { left: 100, top: 200, right: 260, bottom: 260, width: 160, height: 60 },
+          }),
+          makeNode({
+            attrs: { "data-drag-key": "src:github" },
+            boxRect: { left: 96, top: 280, right: 240, bottom: 320, width: 144, height: 40 },
+            outerRect: { left: 96, top: 280, right: 240, bottom: 320, width: 144, height: 40 },
+          }),
+        ],
+      };
+
+      // Marquee encloses architect + ui + src:github (within 6px tolerance), while grazing neighbor's outer halo & left edge.
+      const selected = collectMarqueeContainedKeys(
+        host as unknown as Parameters<typeof collectMarqueeContainedKeys>[0],
+        {
+          left: 98,
+          top: 96,
+          right: 305,
+          bottom: 322,
+        },
+      );
+      assert.deepEqual(selected, ["architect", "ui", "src:github"]);
+    });
+
+    it("syncToolMode toggles .is-select-mode on the board viewport when switching pan/select tools", () => {
+      const dom = installFakeDom([
+        "territory-viewport",
+        "territory-world",
+        "constellation-view",
+        "marquee-box",
+      ]);
+      try {
+        const win = (globalThis as Record<string, unknown>)["window"] as Record<string, unknown>;
+        win["addEventListener"] = () => {};
+        let toolMode: "pan" | "select" = "pan";
+        const vp = dom.el("territory-viewport");
+        type CamEl = Parameters<typeof initCanvasPanZoom>[0];
+        const ctrl = initCanvasPanZoom(
+          vp as unknown as CamEl,
+          dom.el("territory-world") as unknown as CamEl,
+          dom.el("constellation-view") as unknown as CamEl,
+          dom.el("marquee-box") as unknown as CamEl,
+          {
+            isConstellation: () => false,
+            getToolMode: () => toolMode,
+            onEnterConstellation: () => {},
+            onExitConstellation: () => {},
+            onCameraChange: () => {},
+            onMarqueeSelect: () => {},
+            onClearSelection: () => {},
+          },
+        );
+        assert.equal(vp.classList.contains("is-select-mode"), false);
+        toolMode = "select";
+        ctrl.syncToolMode();
+        assert.equal(vp.classList.contains("is-select-mode"), true);
+        toolMode = "pan";
+        ctrl.syncToolMode();
+        assert.equal(vp.classList.contains("is-select-mode"), false);
+      } finally {
+        dom.restore();
+      }
+    });
+
+    it("prunes gone seats, sources, and dissolved pools from selectedNodes so selection count drops", () => {
+      const objects = new Map<string, Record<string, unknown>>([
+        ["architect", { seat: "architect", instance: "i-a", state: "idle" }],
+        ["gone-seat", { seat: "gone-seat", instance: "i-g", state: "idle" }],
+        ["feishu", { seat: "feishu", state: "connected" }],
+      ]);
+      const selectedNodes = new Set(["architect", "gone-seat", "src:feishu", "pool:mac|worker-"]);
+
+      // Seat goes away via status/board gone event and pool dissolves
+      objects.delete("gone-seat");
+      const changed = pruneStaleSelectedNodes(selectedNodes, objects, []);
+      assert.equal(changed, true);
+      assert.deepEqual([...selectedNodes], ["architect", "src:feishu"]);
+
+      // Seat removed via evictRemovedSeat (stays === false) also drops it from page.selectedNodes
+      const pageState = {
+        line: "my-fleet",
+        status: { objects },
+        allLines: new Map([["my-fleet", { objects: new Map(objects) }]]),
+        selectedNodes,
+      };
+      assert.equal(evictRemovedSeat(pageState, "my-fleet", "architect", false), true);
+      assert.deepEqual([...selectedNodes], ["src:feishu"]);
+
+      // Source removed
+      objects.delete("feishu");
+      assert.equal(pruneStaleSelectedNodes(selectedNodes, objects, null), true);
+      assert.equal(selectedNodes.size, 0);
     });
   });
 
