@@ -178,12 +178,42 @@ export function joinBlocks(
  */
 export function formatRetrieved(
   message: FormatMessage,
-  options: FormatOptions & { envelopeOnly?: boolean },
+  options: FormatOptions & { envelopeOnly?: boolean; part?: Part },
 ): string | null {
   if (!isCanonicalUlid(message.id)) return null;
   // No batch head: its sentence on its own line before the block (4.6).
   const note = `[batolin] Message ${noteOf(batchKind(message))}`;
-  return `${note}\n${block(message, options, true, options.envelopeOnly === true)}`;
+  const { part } = options;
+  // The refs and the author are given with the first part.
+  const m = part === undefined ? message : { ...message, body: part.text };
+  if (part !== undefined && part.from > 0) {
+    delete m.refs;
+    delete m.author;
+  }
+  return `${note}\n${block(m, options, true, options.envelopeOnly === true, false, part)}`;
+}
+
+/** A part of a body: `text` is its characters from `from` on, of `of`; `to`: where it ends. */
+export interface Part {
+  text: string;
+  from: number;
+  to: number;
+  of: number;
+}
+
+/**
+ * The part of `body` that begins at character `from`, of `maxBytes` UTF-8 bytes at most, and one
+ * character at least. Null when there is none there.
+ */
+export function partOf(body: string, from: number, maxBytes: number): Part | null {
+  const all = [...body];
+  if (from > all.length || (from === all.length && from > 0)) return null;
+  let to = from;
+  for (let bytes = 0; to < all.length; to++) {
+    bytes += ENCODER.encode(all[to]).length;
+    if (bytes > maxBytes && to > from) break;
+  }
+  return { text: all.slice(from, to).join(""), from, to, of: all.length };
 }
 
 /**
@@ -202,6 +232,7 @@ function block(
   retrieved: boolean,
   envelopeOnly = false,
   late = false,
+  part?: Part,
 ): string {
   const short = options.short ?? ((id: string) => id);
   const id = short(m.id as string);
@@ -230,6 +261,11 @@ function block(
       authorSection = typeof m.author === "string" ? m.author : JSON.stringify(m.author);
     } else if (envelopeOnly) lines.push("author: (not available to this caller)");
     else lines.push(`author: (batolin msg get ${id})`);
+  }
+  if (part !== undefined && (part.from > 0 || part.to < part.of) && !envelopeOnly) {
+    const more = part.to < part.of ? `; ${part.of - part.to} more, from offset ${part.to}` : "";
+    const on = part.from > 0 ? ", which goes on from the part before" : "";
+    lines.push(`part: characters ${part.from} to ${part.to} of ${part.of}${on}${more}`);
   }
   if (envelopeOnly) {
     lines.push("body: not available to this caller");
