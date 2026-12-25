@@ -8,7 +8,7 @@ import { encodeSegment, LOCAL_PERSON } from "@fluxvita/batolin-protocol/subjects
 import type { StoredMessage } from "./store.ts";
 
 /**
- * `cloud`: what the hub or cloud is known by (cloud_cache_owner's) whose user it was to, null for
+ * `cloud`: what the hub or cloud is known by (cloud_owners') whose user it was to, null for
  * the person of a line only here, '' when it was kept before this was noted. An answer that did
  * not arrive (`failed`) answers nothing. Those kept before count as read, and wait for nothing.
  */
@@ -34,6 +34,14 @@ export const FOR_PERSON = `
 export const FOR_PERSON_COUNTED = `
   ALTER TABLE for_person ADD COLUMN counted INTEGER NOT NULL DEFAULT 0;
 `;
+
+/**
+ * What the hub that `?2` is a line of is known by (decision 0043); of a line on none now, the first
+ * registration's; '' when there is none.
+ */
+const CLOUD_OF_LINE = `coalesce(
+  (SELECT o.origin FROM cloud_lines l JOIN cloud_owners o ON o.hub = l.hub WHERE l.line = ?2),
+  (SELECT origin FROM cloud_owners WHERE hub = ''), '')`;
 
 /** What the seats here may write to their user an hour (4.10, 0055): one seat; all of them. */
 export const SEAT_HOUR_MAX = 20;
@@ -86,9 +94,9 @@ export class ForPerson {
       this.db
         .prepare(
           `INSERT INTO for_person (message_id, cloud)
-           VALUES (?, ${m.subject === LOCAL_PERSON ? "NULL" : "coalesce((SELECT origin FROM cloud_cache_owner WHERE id = 1), '')"})`,
+           SELECT ?1, CASE WHEN ?2 IS NULL THEN NULL ELSE ${CLOUD_OF_LINE} END`,
         )
-        .run(m.id);
+        .run(m.id, m.subject === LOCAL_PERSON ? null : m.line);
       this.onChange();
       return;
     }
@@ -174,18 +182,20 @@ export class ForPerson {
 
   /**
    * Whose are shown (0055): a line's only here, always; on a hub or cloud, those to the account
-   * this device is of there now, and every account's while it is of none.
+   * this device is of there now, on each it is registered with; and every account's while it is of
+   * none.
    */
   private mine(): { sql: string; args: string[] } {
-    const owner = this.db
-      .prepare("SELECT origin, user FROM cloud_cache_owner WHERE id = 1")
-      .get() as { origin: string; user: string | null } | undefined;
-    if (owner === undefined) return { sql: "1", args: [] };
-    // Not told yet whose it is: nobody's but the person's of this computer alone.
-    if (owner.user === null) return { sql: "f.cloud IS NULL", args: [] };
+    const owners = this.db.prepare("SELECT origin, user FROM cloud_owners ORDER BY hub").all() as {
+      origin: string;
+      user: string | null;
+    }[];
+    if (owners.length === 0) return { sql: "1", args: [] };
+    // One not told yet whose it is there adds nobody's.
+    const known = owners.flatMap((o) => (o.user === null ? [] : [{ ...o, user: o.user }]));
     return {
-      sql: "(f.cloud IS NULL OR (f.cloud IN (?, '') AND m.subject = ?))",
-      args: [owner.origin, `person.${encodeSegment(owner.user)}`],
+      sql: `(f.cloud IS NULL${" OR (f.cloud IN (?, '') AND m.subject = ?)".repeat(known.length)})`,
+      args: known.flatMap((o) => [o.origin, `person.${encodeSegment(o.user)}`]),
     };
   }
 

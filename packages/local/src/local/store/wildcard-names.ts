@@ -83,22 +83,33 @@ export class WildcardNames {
 /** The prefixes this device holds on the cloud (migration CLOUD_HOLDS; 5.10 name.hold). */
 export class CloudHolds {
   private readonly db: DatabaseSync;
+  /** The registration these are held at (decision 0043); null: all, written as the first's. */
+  private readonly hub: string | null;
 
-  constructor(db: DatabaseSync) {
+  constructor(db: DatabaseSync, hub: string | null = null) {
     this.db = db;
+    this.hub = hub;
+  }
+
+  /** Those held at one registration. */
+  of(hub: string): CloudHolds {
+    return new CloudHolds(this.db, hub);
   }
 
   all(): { line: string; prefix: string }[] {
-    return this.db.prepare("SELECT line, prefix FROM cloud_holds ORDER BY line, prefix").all() as {
-      line: string;
-      prefix: string;
-    }[];
+    return this.db
+      .prepare(
+        "SELECT line, prefix FROM cloud_holds WHERE hub IS coalesce(?, hub) ORDER BY line, prefix",
+      )
+      .all(this.hub) as { line: string; prefix: string }[];
   }
 
   add(line: string, prefix: string): void {
     this.db
-      .prepare("INSERT INTO cloud_holds (line, prefix) VALUES (?, ?) ON CONFLICT DO NOTHING")
-      .run(line, prefix);
+      .prepare(
+        "INSERT INTO cloud_holds (line, prefix, hub) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+      )
+      .run(line, prefix, this.hub ?? "");
   }
 
   remove(line: string, prefix: string): void {
