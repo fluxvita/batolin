@@ -40,6 +40,7 @@ import {
   svgEl,
   te,
 } from "./canvas-shared.js";
+import { describeReplyBlocked } from "./capabilities.js";
 import {
   clip,
   contextHealth,
@@ -115,6 +116,7 @@ const TERRITORY_RENDER_CACHE = new WeakMap();
  *   primarySeats?: Set<string>,
  *   wildcardDevices?: Set<string>,
  *   ephemeralSeats?: ReadonlySet<string>,
+ *   replyBlockedCauses?: ReadonlyMap<string, string> | null,
  *   renderRev?: string,
  *   getCamera: () => { tx: number, ty: number, scale: number },
  *   onPanToSvg: (svgX: number, svgY: number, svgW: number, svgH: number) => void,
@@ -287,6 +289,15 @@ export function renderTerritoryCanvas(ctx) {
         .join(","),
       ctx.primarySeats ? [...ctx.primarySeats].sort().join(",") : "",
       ctx.wildcardDevices ? [...ctx.wildcardDevices].sort().join(",") : "",
+      [...ctx.objects.values()]
+        .map((o) =>
+          typeof o["reply_blocked"] === "string" && o["reply_blocked"] !== ""
+            ? `${String(o["seat"])}:${o["reply_blocked"]}`
+            : "",
+        )
+        .filter(Boolean)
+        .sort()
+        .join(","),
       Array.isArray(ctx.localAccounts)
         ? ctx.localAccounts
             .map((a) => {
@@ -1578,6 +1589,13 @@ export function renderTerritoryCanvas(ctx) {
         ctx.permDryVerdict !== null;
 
       const isEphemeral = !n.isHub && !n.isBlackbox && Boolean(ctx.ephemeralSeats?.has(n.name));
+      const rbCause =
+        ctx.replyBlockedCauses instanceof Map
+          ? (ctx.replyBlockedCauses.get(`${ctx.line ?? ""}\0${n.name}`) ?? null)
+          : null;
+      const rb = !n.isBlackbox
+        ? describeReplyBlocked(n.obj["reply_blocked"], { cause: rbCause })
+        : null;
 
       const ng = svgEl(doc, "g", {
         class: [
@@ -1587,6 +1605,8 @@ export function renderTerritoryCanvas(ctx) {
           n.elevated ? "is-elevated" : "",
           n.isBlackbox ? "is-blackbox" : "",
           isEphemeral ? "is-ephemeral" : "",
+          rb !== null ? "is-reply-blocked" : "",
+          rb?.passesByItself ? "is-reply-pending" : "",
           isSel && !isPerm ? "is-selected" : "",
           isMulti ? "is-multi-sel" : "",
           isHi ? "is-hi" : "",
@@ -1598,6 +1618,7 @@ export function renderTerritoryCanvas(ctx) {
           .join(" "),
         "data-seat": n.name,
         "data-drag-key": n.name,
+        ...(rb !== null ? { "data-reply-blocked": rb.reason } : {}),
       });
 
       if (showManageRing) {
@@ -1954,6 +1975,34 @@ export function renderTerritoryCanvas(ctx) {
           st === "failed" ? "alert" : attention?.kind === "question" ? "question" : "permission";
         appendSvgIcon(doc, ag, aIcon, n.x + n.w - 30.5, n.y + n.h - 19, 11);
         ng.append(ag);
+      } else if (rb !== null) {
+        const rg = svgEl(doc, "g", {
+          class: `t-reply-pill${rb.passesByItself ? " is-pending" : ""}`,
+        });
+        const rTitle = svgEl(doc, "title", {});
+        rTitle.textContent = rb.fullText;
+        const pillW = 48;
+        const pillX = n.x + n.w - pillW - 10;
+        rg.append(
+          rTitle,
+          svgEl(doc, "rect", {
+            x: pillX,
+            y: n.y + n.h - 20,
+            width: pillW,
+            height: 14,
+            rx: 4,
+            class: rb.passesByItself ? "t-reply-pill-bg is-pending" : "t-reply-pill-bg",
+          }),
+        );
+        const rTxt = svgEl(doc, "text", {
+          x: pillX + pillW / 2,
+          y: n.y + n.h - 10,
+          "text-anchor": "middle",
+          class: rb.passesByItself ? "t-reply-pill-txt is-pending" : "t-reply-pill-txt",
+        });
+        rTxt.textContent = rb.passesByItself ? "Pending" : "No reply";
+        rg.append(rTxt);
+        ng.append(rg);
       } else if (
         steps !== undefined &&
         typeof steps.done === "number" &&
@@ -1982,7 +2031,8 @@ export function renderTerritoryCanvas(ctx) {
       const health = n.isBlackbox ? null : contextHealth(n.obj);
       const barX = textLeft;
       const barY = n.y + n.h - 11;
-      const barW = Math.max(28, n.x + n.w - 48 - barX);
+      const rightReserve = rb !== null && st !== "blocked" && st !== "failed" ? 64 : 48;
+      const barW = Math.max(24, n.x + n.w - rightReserve - barX);
       if (health !== null) {
         ng.append(
           svgEl(doc, "rect", {
@@ -2025,13 +2075,19 @@ export function renderTerritoryCanvas(ctx) {
         sub.textContent = visible(tool ? `${clip(tool, maxToolChars)} ${pctLabel}` : pctLabel);
         ng.append(sub);
       } else {
-        const sub = svgEl(doc, "text", { x: barX, y: barY, class: "t-node-sub" });
+        const sub = svgEl(doc, "text", {
+          x: barX,
+          y: barY,
+          class: rb !== null ? "t-node-sub is-reply-blocked" : "t-node-sub",
+        });
         sub.textContent = visible(
           n.isBlackbox
             ? `${SEAT_STATE_TEXT[st] ?? st} · §6.2 private`
-            : st === "unknown"
-              ? String(n.obj["remote_reason"] ?? "offline")
-              : (SEAT_STATE_TEXT[st] ?? st),
+            : rb !== null
+              ? rb.badge
+              : st === "unknown"
+                ? String(n.obj["remote_reason"] ?? "offline")
+                : (SEAT_STATE_TEXT[st] ?? st),
         );
         ng.append(sub);
       }
@@ -2191,6 +2247,14 @@ export function renderTerritoryCanvas(ctx) {
         const sessTitle = !n.isBlackbox ? seatTitle(n.obj, n.name) : null;
         const headLabel = sessTitle !== null ? `${sessTitle} (@${n.name})` : `@${n.name}`;
         const stepTxt = steps?.current ? ` · step: ${steps.current}` : "";
+        if (rb !== null) {
+          showTip(
+            e,
+            `${headLabel} · ${rb.badge}`,
+            waitTxt ? `${waitTxt} — ${rb.fullText}` : rb.fullText,
+          );
+          return;
+        }
         showTip(
           e,
           `${headLabel} · ${SEAT_STATE_TEXT[st] ?? st}`,

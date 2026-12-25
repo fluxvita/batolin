@@ -15,10 +15,11 @@ import { te } from "./canvas-shared.js";
 import {
   CANNOT_ANSWER_WARNING,
   DELIVER_NOW_NOTE,
+  describeReplyBlocked,
   PERMISSION_WAIT_NOTE,
   SENDING_UNAVAILABLE_MESSAGE,
 } from "./capabilities.js";
-import { isSeat } from "./graph.js";
+import { hostCapabilities, isSeat } from "./graph.js";
 import { iconEl } from "./icons.js";
 import { watchSeat } from "./same-seat.js";
 import { textElement, visible } from "./text.js";
@@ -259,12 +260,14 @@ export function hasInWindowPrompt(seatObj) {
  *   seatObj: Record<string, unknown> | undefined,
  *   lineKnown: boolean,
  *   cannotAnswer: boolean,
+ *   replyBlockedCause?: string | null,
  * }} input
  * @returns {{
  *   seatGone: string | null,
  *   seatStopped: string | null,
  *   windowPrompt: string | null,
  *   permissionWait: string | null,
+ *   replyBlocked: string | null,
  *   cannotAnswer: string | null,
  * }}
  */
@@ -276,6 +279,7 @@ export function describeForYouSeatCaveats(input) {
       seatStopped: null,
       windowPrompt: null,
       permissionWait: null,
+      replyBlocked: null,
       cannotAnswer: cannotAnswer ? CANNOT_ANSWER_WARNING : null,
     };
   }
@@ -293,11 +297,15 @@ export function describeForYouSeatCaveats(input) {
     : null;
   const permissionWait =
     windowPrompt === null && att?.kind === "permission" ? PERMISSION_WAIT_NOTE : null;
+  const rb = describeReplyBlocked(seatObj?.["reply_blocked"], {
+    cause: input.replyBlockedCause ?? null,
+  });
   return {
     seatGone: null,
     seatStopped,
     windowPrompt,
     permissionWait,
+    replyBlocked: rb !== null ? rb.fullText : null,
     cannotAnswer: cannotAnswer ? CANNOT_ANSWER_WARNING : null,
   };
 }
@@ -869,12 +877,17 @@ export function createForYouController(deps) {
     const cannotSet =
       page.cannotAnswerByLine instanceof Map ? page.cannotAnswerByLine.get(cfg.line) : null;
     const cannotAnswer = cannotSet instanceof Set && cannotSet.has(cfg.seat);
+    const rbCause =
+      page.replyBlockedCauses instanceof Map
+        ? (page.replyBlockedCauses.get(`${cfg.line}\0${cfg.seat}`) ?? null)
+        : null;
     const caveats = describeForYouSeatCaveats({
       line: cfg.line,
       seat: cfg.seat,
       seatObj,
       lineKnown,
       cannotAnswer,
+      replyBlockedCause: rbCause,
     });
     const unavailable =
       page.sendingUnavailableReason !== null && page.sendingUnavailableReason !== undefined
@@ -893,6 +906,7 @@ export function createForYouController(deps) {
       caveats.seatGone,
       caveats.seatStopped,
       caveats.windowPrompt,
+      caveats.replyBlocked,
       caveats.cannotAnswer,
     ]) {
       if (warnText !== null) {
@@ -1030,7 +1044,10 @@ export function createForYouController(deps) {
 
     const right = doc.createElement("div");
     right.className = "dec-actions fy-compose-actions";
-    if (caveats.windowPrompt !== null) {
+    const fyAdapters = Array.isArray(page.localRawStatus?.["adapters"])
+      ? page.localRawStatus["adapters"]
+      : [];
+    if (caveats.windowPrompt !== null && hostCapabilities(seatObj, fyAdapters).canAttach) {
       const enterBtn = doc.createElement("button");
       enterBtn.type = "button";
       enterBtn.className = "btn-subtle sm";

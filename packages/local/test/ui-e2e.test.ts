@@ -2834,6 +2834,189 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     }
   });
 
+  it("hosts by what they declare, Codex sandbox/quota/transcript, and reply_blocked before sending (#704)", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.getElementById("line-select")?.options.length > 0',
+      );
+
+      // 1. Switch to my-fleet and inspect Codex seat @build: icon/name, sandbox pill, quota windows,
+      //    read-only transcript, and no Enter button when attach_command is null.
+      await cdp.eval(`(() => {
+        const sel = document.getElementById("line-select");
+        sel.value = "my-fleet";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await cdp.waitFor(
+        'document.querySelector(\'#territory-graph [data-seat="build"]\') !== null && !document.getElementById("account-rail").hidden',
+      );
+      const codexRailText = await cdp.eval<string>(
+        'document.getElementById("account-rail")?.textContent ?? ""',
+      );
+      assert.ok(
+        codexRailText.includes("46%"),
+        `expected Codex quota on account rail: ${codexRailText}`,
+      );
+
+      // Open @build via Quick Jump (⌘K) and verify Codex has no Enter button in the palette or drawer,
+      // displays Sandbox: workspace-write, and streams its read-only transcript.
+      await cdp.click("#quick-dispatch-btn");
+      await cdp.waitFor('!document.getElementById("cmd-palette").hidden');
+      await cdp.eval(`(() => {
+        const inp = document.getElementById("now-text");
+        inp.value = "build";
+        inp.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await cdp.waitFor(
+        '(document.getElementById("pal-results")?.textContent ?? "").includes("@build")',
+      );
+      const palRowButtons = await cdp.eval<string[]>(`(() => {
+        const row = Array.from(document.querySelectorAll("#pal-results .pal-res-row")).find((r) =>
+          (r.textContent ?? "").includes("@build"),
+        );
+        return row ? Array.from(row.querySelectorAll("button")).map((b) => (b.textContent ?? "").trim()) : [];
+      })()`);
+      assert.equal(
+        palRowButtons.includes("Enter"),
+        false,
+        `Codex without attach_command must not show Enter in palette: ${JSON.stringify(palRowButtons)}`,
+      );
+      await cdp.eval(`(() => {
+        const row = Array.from(document.querySelectorAll("#pal-results .pal-res-row")).find((r) =>
+          (r.textContent ?? "").includes("@build"),
+        );
+        row?.querySelector("button")?.click();
+      })()`);
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("build")',
+      );
+      const buildDrawer = await cdp.eval<{
+        sub: string;
+        sandbox: string | null;
+        hasEnter: boolean;
+        txTabHidden: boolean;
+      }>(`(() => ({
+        sub: document.getElementById("drawer-seat-sub")?.textContent ?? "",
+        sandbox: document.querySelector("#drawer-health-sec [data-seat-sandbox]")?.textContent ?? null,
+        hasEnter: Array.from(document.querySelectorAll("#drawer-actions button")).some((b) =>
+          (b.textContent ?? "").includes("Enter"),
+        ),
+        txTabHidden: Boolean(document.getElementById("drawer-tab-transcript")?.hidden),
+      }))()`);
+      assert.ok(buildDrawer.sub.includes("codex"), `expected codex host label: ${buildDrawer.sub}`);
+      assert.equal(buildDrawer.sandbox, "Sandbox: workspace-write");
+      assert.equal(buildDrawer.hasEnter, false);
+      assert.equal(buildDrawer.txTabHidden, false);
+      await cdp.click("#drawer-tab-transcript");
+      await cdp.waitFor(
+        '(document.getElementById("drawer-tx-list")?.textContent ?? "").includes("Built packages/local cleanly")',
+      );
+
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+
+      // 2. Switch to team-line: @api (Codex, reply_blocked: "collaborators") warns directly on its
+      //    board card AND in its seat drawer composer BEFORE writing a message.
+      await cdp.eval(`(() => {
+        const sel = document.getElementById("line-select");
+        sel.value = "team-line";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await cdp.waitFor(
+        'document.querySelector(\'#territory-graph [data-seat="api"][data-reply-blocked="collaborators"]\') !== null',
+      );
+      const boardCardText = await cdp.eval<string>(
+        'document.querySelector(\'#territory-graph [data-seat="api"]\')?.textContent ?? ""',
+      );
+      assert.ok(
+        boardCardText.includes("No reply") || boardCardText.includes("Receives only"),
+        `expected reply_blocked indicator on board card: ${boardCardText}`,
+      );
+
+      await cdp.eval(`(() => {
+        const node = document.querySelector('#territory-graph [data-seat="api"]');
+        const r = node.getBoundingClientRect();
+        const cx = r.left + r.width / 2;
+        const cy = r.top + r.height / 2;
+        node.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: cx, clientY: cy }));
+        window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, button: 0, clientX: cx, clientY: cy }));
+      })()`);
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("api")',
+      );
+      const apiReplyBlocked = await cdp.eval<{
+        sandbox: string | null;
+        healthWarn: string;
+        composeWarnHidden: boolean;
+        composeWarn: string;
+      }>(`(() => ({
+        sandbox: document.querySelector("#drawer-health-sec [data-seat-sandbox]")?.textContent ?? null,
+        healthWarn: document.querySelector("#drawer-health-sec .drawer-reply-blocked")?.textContent ?? "",
+        composeWarnHidden: Boolean(document.getElementById("drawer-compose-warn")?.hidden),
+        composeWarn: document.getElementById("drawer-compose-warn")?.textContent ?? "",
+      }))()`);
+      assert.equal(apiReplyBlocked.sandbox, "Sandbox: read-only");
+      assert.equal(apiReplyBlocked.composeWarnHidden, false);
+      assert.ok(apiReplyBlocked.composeWarn.includes("other people take part in its line"));
+      assert.ok(apiReplyBlocked.composeWarn.includes('start.options.batolin_socket to "allow"'));
+      assert.ok(apiReplyBlocked.healthWarn.includes("Receives only"));
+
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+
+      // 3. Declaring a Codex seat from the page offers Codex + model and clearly states on both
+      //    form and confirmation that Codex has no per-action confirmation mode.
+      await cdp.click("#new-seat-btn");
+      await cdp.waitFor(
+        '!document.getElementById("seat-form-sheet").hidden && document.getElementById("sf-host") !== null',
+      );
+      await cdp.eval(`(() => {
+        const hostSel = document.getElementById("sf-host");
+        hostSel.value = "codex";
+        hostSel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await cdp.waitFor('document.getElementById("sf-model") !== null');
+      const formCheck = await cdp.eval<{ text: string; modelVal: string }>(`(() => ({
+        text: document.getElementById("seat-form-sheet")?.textContent ?? "",
+        modelVal: document.getElementById("sf-model")?.value ?? "",
+      }))()`);
+      assert.ok(formCheck.text.includes("Codex runs only in a git repository."));
+      assert.ok(formCheck.text.includes("no mode that asks you each time"));
+      assert.equal(formCheck.modelVal, "gpt-5-codex");
+
+      await cdp.eval(`(() => {
+        const nameInp = document.getElementById("sf-name");
+        nameInp.value = "codex-audit";
+        nameInp.dispatchEvent(new Event("input", { bubbles: true }));
+        const cwdInp = document.getElementById("sf-cwd");
+        cwdInp.value = "/srv/batolin";
+        cwdInp.dispatchEvent(new Event("input", { bubbles: true }));
+        const modeSel = document.getElementById("sf-permission-mode");
+        modeSel.value = "read-only";
+        modeSel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await cdp.click("#sf-preview-btn");
+      await cdp.waitFor('document.getElementById("sf-confirm-add-btn") !== null');
+      const confirmText = await cdp.eval<string>(
+        'document.getElementById("seat-form-sheet")?.textContent ?? ""',
+      );
+      assert.ok(
+        confirmText.includes(
+          'This host has no mode that asks you each time; commands allowed in "read-only" run without asking.',
+        ),
+        `expected no-ask warning on Codex confirmation screen: ${confirmText}`,
+      );
+      await cdp.click("#seat-form-sheet .prop-head button.ic-btn");
+      await cdp.waitFor('document.getElementById("seat-form-sheet").hidden');
+
+      assert.deepEqual(cdp.pageErrors, []);
+      assert.deepEqual(cdp.consoleErrors, []);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
   it("Signal Bead Lab (/signal-lab): alabaster default, zero borders, zero console errors", async () => {
     const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/signal-lab`);
     try {

@@ -10,9 +10,21 @@
 // - Keyed DOM updates via `dom.js` to preserve scroll/focus/disclosures.
 
 import { createCritterPeekSvg, getSeatAvatar } from "./avatars.js";
-import { formatRejectedReason, rememberSeatDeviceName } from "./capabilities.js";
+import {
+  describeReplyBlocked,
+  formatRejectedReason,
+  rememberSeatDeviceName,
+} from "./capabilities.js";
 import { keyedList } from "./dom.js";
-import { clip, isSeat, seatQuestion, seatTitle, stateClass, topology } from "./graph.js";
+import {
+  clip,
+  hostCapabilities,
+  isSeat,
+  seatQuestion,
+  seatTitle,
+  stateClass,
+  topology,
+} from "./graph.js";
 import { iconEl } from "./icons.js";
 import { renderPlainText, textElement, visible } from "./text.js";
 import {
@@ -72,6 +84,7 @@ const DELIVERY_TEXT = {
  *   threads: Map<string, Thread>,
  *   line?: string | null,
  *   states: Map<string, Record<string, unknown>>,
+ *   adapters?: readonly unknown[],
  *   deliveries: Map<string, string>,
  *   rules: Record<string, unknown> | null,
  *   localDevice: string,
@@ -386,6 +399,12 @@ export function renderRoster(target, v) {
       h("i", "presence"),
     );
     if (hub) b.append(t("span", "Hub", { className: "tag" }));
+    const rb = describeReplyBlocked(o["reply_blocked"]);
+    if (rb !== null) {
+      const rbTag = t("span", rb.badge, { className: "tag is-warn" });
+      rbTag.title = rb.fullText;
+      b.append(rbTag);
+    }
     // Jump to latest open thread involving this seat, or focus composer to message this seat directly!
     const latest = [...v.threads.values()]
       .filter(
@@ -1054,6 +1073,7 @@ function decision(seat, o, v) {
     card.append(optBox);
   }
 
+  const canAttach = hostCapabilities(o, v.adapters).canAttach;
   const row = h("div", "decision-actions");
   if (hasOpts) {
     row.append(t("span", "Click an option above to run it.", { className: "hint" }));
@@ -1064,11 +1084,17 @@ function decision(seat, o, v) {
     }
   } else if (isQuestion) {
     row.append(
-      t("span", "This seat has an open question. Click Enter to reply in the host terminal.", {
-        className: "hint",
-      }),
+      t(
+        "span",
+        canAttach
+          ? "This seat has an open question. Click Enter to reply in the host terminal."
+          : "This seat has an open question. Open its details to inspect or write.",
+        {
+          className: "hint",
+        },
+      ),
     );
-    if (v.onEnterSeat !== undefined) {
+    if (canAttach && v.onEnterSeat !== undefined) {
       const enter = t("button", `Enter ${seat}`, { className: "btn-ink sm" });
       enter.addEventListener("click", () => v.onEnterSeat?.(seat, enter));
       row.append(enter);
@@ -1083,13 +1109,13 @@ function decision(seat, o, v) {
     row.append(
       t(
         "span",
-        `Boundary: approvals happen in the host terminal (${where}); the UI never approves on your behalf.`,
+        `Boundary: approvals happen in the host (${where}); the UI never approves on your behalf.`,
         {
           className: "hint",
         },
       ),
     );
-    if (v.onEnterSeat !== undefined) {
+    if (canAttach && v.onEnterSeat !== undefined) {
       const enter = t("button", `Enter ${seat}`, { className: "btn-ink sm" });
       enter.addEventListener("click", () => v.onEnterSeat?.(seat, enter));
       row.append(enter);

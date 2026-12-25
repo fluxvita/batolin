@@ -9,6 +9,7 @@
 import { call, PROBLEM_TEXT, startSession } from "./boot.js";
 import { collectMarqueeContainedKeys, pruneStaleSelectedNodes } from "./canvas-camera.js";
 import {
+  describeReplyBlocked,
   handleBoardEnded,
   hasVersionChanged,
   parseCannotAnswer,
@@ -22,7 +23,7 @@ import {
   formatForYouQuestionNotification,
   parseForYouCounts,
 } from "./for-you.js";
-import { isSeat, seatBackground, seatTitle, stateClass } from "./graph.js";
+import { hostCapabilities, isSeat, seatBackground, seatTitle, stateClass } from "./graph.js";
 import { hostIconName, iconEl } from "./icons.js";
 import { createInboxSheetController } from "./inbox-sheet.js";
 import { createMessageFlights, flightLine } from "./message-flight.js";
@@ -294,6 +295,10 @@ const page = {
   rules: null,
   /** @type {Map<string, Set<string>>} */
   cannotAnswerByLine: new Map(),
+  /** @type {Map<string, string | null>} */
+  declaredSeatModes: new Map(),
+  /** @type {Map<string, string>} */
+  replyBlockedCauses: new Map(),
   /** @type {Map<string, { messageId: string, line: string, seat: string | null, reason: string, ts: string }>} */
   rejectedMessages: new Map(),
   /** @type {Map<string, { messageId: string, line: string, seat: string | null, ts: string }>} */
@@ -1052,6 +1057,16 @@ async function fetchLineSnapshot(line) {
   if (logRes.ok) {
     const events = logQueryEvents(logRes.result);
     for (const rec of events) {
+      if (
+        rec["type"] === "degraded" &&
+        rec["reason"] === "reply_blocked" &&
+        typeof rec["seat"] === "string" &&
+        rec["seat"] !== "" &&
+        typeof rec["message"] === "string" &&
+        rec["message"].trim() !== ""
+      ) {
+        page.replyBlockedCauses.set(`${line}\0${rec["seat"]}`, rec["message"].trim());
+      }
       const msgId = typeof rec["message_id"] === "string" ? rec["message_id"] : null;
       if (msgId !== null && !snap.messages.has(msgId)) {
         queueMsgFetch(msgId, line);
@@ -1255,6 +1270,13 @@ function ingestLogRecord(record, line, live) {
       page.handedMessages.set(handed.messageId, handed);
       drawerCtrl.syncComposer();
     },
+    onReplyBlockedCause: ({ line: rLine, seat, cause }) => {
+      page.replyBlockedCauses.set(`${rLine}\0${seat}`, cause);
+      if (rLine === (page.queueLine ?? page.line) && page.queueSeat === seat) {
+        drawerCtrl.renderSeatDrawer();
+      }
+      draw();
+    },
     onLineChange: (lc) => {
       if (lc.current !== undefined) page.current = lc.current;
       void loadLines();
@@ -1445,6 +1467,7 @@ function applyLocalStatus(raw) {
   if (typeof raw["device_name"] === "string" && raw["device_name"] !== "") {
     page.localDevice = raw["device_name"];
   }
+  opsCtrl.syncAccountHostSelect();
   if (page.rawAccountsList.length > 0) opsCtrl.renderAccountsRack();
   drawEndingLines();
   draw();
@@ -1607,6 +1630,9 @@ function renderEntryDesk() {
 
   const doors = el("entry-doorways");
   const primarySet = page.primarySeats.get(page.line ?? "") ?? new Set();
+  const adapters = Array.isArray(page.localRawStatus?.["adapters"])
+    ? page.localRawStatus["adapters"]
+    : [];
   const sorted = [...allObjs].sort((a, b) => {
     const aP = primarySet.has(String(a["seat"])) ? 0 : 1;
     const bP = primarySet.has(String(b["seat"])) ? 0 : 1;
@@ -1616,29 +1642,37 @@ function renderEntryDesk() {
     ...sorted.slice(0, 8).map((o) => {
       const sName = String(o["seat"]);
       const st = stateClass(o["state"]);
+      const rb = describeReplyBlocked(o["reply_blocked"]);
       const card = document.createElement("div");
       card.className = "ed-door-card";
       const openBtn = document.createElement("button");
       openBtn.type = "button";
       openBtn.className = "btn-subtle sm";
+      if (rb !== null) openBtn.title = visible(rb.fullText);
       openBtn.append(
         iconEl(document, hostIconName(typeof o["host"] === "string" ? o["host"] : null), {
           size: 12,
         }),
-        t("span", `${seatTitle(o, sName) ?? `@${sName}`} (${st})`),
+        t(
+          "span",
+          `${seatTitle(o, sName) ?? `@${sName}`} (${rb !== null ? `${st} · ${rb.badge}` : st})`,
+        ),
       );
       openBtn.addEventListener("click", () => {
         setEntryMode(false);
         drawerCtrl.openSeatDrawer(sName);
       });
-      const enterBtn = document.createElement("button");
-      enterBtn.type = "button";
-      enterBtn.className = "btn-gold sm";
-      enterBtn.append(iconEl(document, "terminal", { size: 11 }), t("span", "Enter"));
-      enterBtn.addEventListener("click", () => {
-        void drawerCtrl.enterSeatAction(sName, page.line ?? "", enterBtn);
-      });
-      card.append(openBtn, enterBtn);
+      card.append(openBtn);
+      if (hostCapabilities(o, adapters).canAttach) {
+        const enterBtn = document.createElement("button");
+        enterBtn.type = "button";
+        enterBtn.className = "btn-gold sm";
+        enterBtn.append(iconEl(document, "terminal", { size: 11 }), t("span", "Enter"));
+        enterBtn.addEventListener("click", () => {
+          void drawerCtrl.enterSeatAction(sName, page.line ?? "", enterBtn);
+        });
+        card.append(enterBtn);
+      }
       return card;
     }),
   );
@@ -1678,7 +1712,10 @@ function renderPaletteResults() {
   const host = el("pal-results");
   const q = page.paletteQuery.trim().toLowerCase();
   el("now-note").textContent = WRITE_FROM_DETAILS_MESSAGE;
-  /** @type {{ line: string, seat: string, state: string, title: string | null }[]} */
+  const adapters = Array.isArray(page.localRawStatus?.["adapters"])
+    ? page.localRawStatus["adapters"]
+    : [];
+  /** @type {{ line: string, seat: string, state: string, title: string | null, canAttach: boolean, replyBlocked: import("./capabilities.js").ReplyBlockedDescription | null }[]} */
   const matches = [];
   for (const snap of collectAllLineSnapshots()) {
     for (const o of snap.objects.values()) {
@@ -1687,7 +1724,14 @@ function renderPaletteResults() {
       const title = seatTitle(o, seat);
       const hay = `${snap.line} ${seat} ${title ?? ""}`.toLowerCase();
       if (q && !hay.includes(q)) continue;
-      matches.push({ line: snap.line, seat, state: stateClass(o["state"]), title });
+      matches.push({
+        line: snap.line,
+        seat,
+        state: stateClass(o["state"]),
+        title,
+        canAttach: hostCapabilities(o, adapters).canAttach,
+        replyBlocked: describeReplyBlocked(o["reply_blocked"]),
+      });
     }
   }
   if (matches.length === 0) {
@@ -1702,8 +1746,9 @@ function renderPaletteResults() {
       openBtn.type = "button";
       openBtn.className = "btn-subtle sm";
       openBtn.textContent = visible(
-        `${m.line} / ${m.title ? `${m.title} (@${m.seat})` : `@${m.seat}`} · ${m.state}`,
+        `${m.line} / ${m.title ? `${m.title} (@${m.seat})` : `@${m.seat}`} · ${m.state}${m.replyBlocked !== null ? ` · ${m.replyBlocked.badge}` : ""}`,
       );
+      if (m.replyBlocked !== null) openBtn.title = visible(m.replyBlocked.fullText);
       openBtn.addEventListener("click", () => {
         closePalette();
         if (m.line !== page.line) selectLine(m.line);
@@ -1712,14 +1757,17 @@ function renderPaletteResults() {
         setConstellationMode(false);
         drawerCtrl.openSeatDrawer(m.seat);
       });
-      const enterBtn = document.createElement("button");
-      enterBtn.type = "button";
-      enterBtn.className = "btn-gold sm";
-      enterBtn.textContent = "Enter";
-      enterBtn.addEventListener("click", () => {
-        void drawerCtrl.enterSeatAction(m.seat, m.line, enterBtn);
-      });
-      row.append(openBtn, enterBtn);
+      row.append(openBtn);
+      if (m.canAttach) {
+        const enterBtn = document.createElement("button");
+        enterBtn.type = "button";
+        enterBtn.className = "btn-gold sm";
+        enterBtn.textContent = "Enter";
+        enterBtn.addEventListener("click", () => {
+          void drawerCtrl.enterSeatAction(m.seat, m.line, enterBtn);
+        });
+        row.append(enterBtn);
+      }
       return row;
     }),
   );
@@ -1907,6 +1955,9 @@ function renderAll() {
   if (page.forYouSupported && page.triageOpen) {
     forYouCtrl.render();
   }
+  const liveAdapters = Array.isArray(page.localRawStatus?.["adapters"])
+    ? page.localRawStatus["adapters"]
+    : [];
   renderTriageDock({
     doc: document,
     dockEl: el("triage-dock"),
@@ -1916,6 +1967,7 @@ function renderAll() {
     threads: page.threads,
     localDevice: page.localDevice,
     localAccounts: liveQuotaAccounts,
+    adapters: liveAdapters,
     archivedAlerts: hiddenAlerts,
     otherLineBlockers: otherBlockers,
     inbox: gov,
@@ -2077,6 +2129,7 @@ function renderAll() {
         nodeOffsets: currentNodeOffsets(),
         primarySeats: page.primarySeats.get(page.line ?? "") ?? new Set(),
         wildcardDevices: wcDevices,
+        replyBlockedCauses: page.replyBlockedCauses,
         getCamera: () => panZoom?.getCamera() ?? { tx: 0, ty: 0, scale: 1 },
         onPanToSvg: (x, y, w, h) => panZoom?.panToSvgPoint(x, y, w, h),
         onInteractionChange: (active) => {
@@ -2665,8 +2718,10 @@ function wire() {
   el("rules-cancel-btn").addEventListener("click", () => opsCtrl.cancelRulesEdit());
   el("accounts-again").addEventListener("click", () => void opsCtrl.loadAccounts());
   el("account-add-btn").addEventListener("click", () => {
+    opsCtrl.syncAccountHostSelect();
     el("account-add-form").hidden = !el("account-add-form").hidden;
   });
+  el("acct-add-host").addEventListener("change", () => opsCtrl.syncAccountHostSelect());
   el("acct-add-cancel").addEventListener("click", () => {
     el("account-add-form").hidden = true;
   });

@@ -437,15 +437,160 @@ export function parseSeatEnterResult(raw) {
   };
 }
 
-/** Default account environment variable names for built-in multi-account hosts. */
-const BUILTIN_DIR_ENV = {
+/**
+ * Offline fallback account variables for built-in hosts whose adapter has not said `hello` yet
+ * (matching `builtinSeatFacts` in `packages/local/src/local/seat-session.ts`). Whenever an adapter
+ * is present in `local.status.adapters`, its declared `accounts` and `account_env` take precedence.
+ */
+const OFFLINE_SINGLE_ACCOUNT_HOSTS = new Set(["antigravity"]);
+const OFFLINE_DIR_ENV = {
   "claude-code": "CLAUDE_CONFIG_DIR",
   dsh: "DSH_HOME",
+  codex: "CODEX_HOME",
 };
 
 /**
+ * @typedef {{
+ *   host: string,
+ *   accounts: "single" | "config_dir",
+ *   accountEnv: string[],
+ *   instances: "per_batch" | "resident",
+ *   defaultCapabilities: { push: string[], take: string[], confirms: boolean } | null,
+ *   permissionModes: string[],
+ *   skipPermissionModes: string[],
+ *   sessionPermissionModes: string[],
+ *   readOnlyPermissionModes: string[],
+ *   sandboxWriteModes: string[],
+ *   seatSocketModes: string[],
+ *   defaultPermissionMode: string | null,
+ *   openCommand: string[] | null,
+ *   attachCommand: string[] | null,
+ *   transcript: boolean | null,
+ *   defaultAccount: "explicit" | "implicit" | null,
+ *   startOptions: string[],
+ * }} NormalizedAdapterDeclaration
+ */
+
+/** @param {unknown} list @returns {string[]} */
+function stringArray(list) {
+  if (!Array.isArray(list)) return [];
+  return list.filter((v) => typeof v === "string" && v !== "");
+}
+
+/**
+ * Looks up and normalizes `host`'s declaration from `local.status.adapters` (spec §4.14).
+ * Returns `null` when `host` is empty or no online adapter entry matches `host`.
+ * @param {string | null | undefined} host
+ * @param {readonly unknown[] | null | undefined} [adapters]
+ * @returns {NormalizedAdapterDeclaration | null}
+ */
+export function findAdapterDeclaration(host, adapters = []) {
+  const cleanHost = typeof host === "string" ? host.trim() : "";
+  if (cleanHost === "" || !Array.isArray(adapters)) return null;
+  const raw = adapters.find(
+    (a) =>
+      a !== null &&
+      typeof a === "object" &&
+      /** @type {Record<string, unknown>} */ (a)["host"] === cleanHost,
+  );
+  if (raw === undefined || raw === null || typeof raw !== "object") return null;
+  const ad = /** @type {Record<string, unknown>} */ (raw);
+  const capsRaw =
+    ad["default_capabilities"] !== null && typeof ad["default_capabilities"] === "object"
+      ? /** @type {Record<string, unknown>} */ (ad["default_capabilities"])
+      : null;
+  const openCmd = Array.isArray(ad["open_command"]) ? stringArray(ad["open_command"]) : null;
+  const attachCmd = Array.isArray(ad["attach_command"]) ? stringArray(ad["attach_command"]) : null;
+  return {
+    host: cleanHost,
+    accounts: ad["accounts"] === "single" ? "single" : "config_dir",
+    accountEnv: stringArray(ad["account_env"]),
+    instances: ad["instances"] === "per_batch" ? "per_batch" : "resident",
+    defaultCapabilities:
+      capsRaw !== null
+        ? {
+            push: stringArray(capsRaw["push"]),
+            take: stringArray(capsRaw["take"]),
+            confirms: capsRaw["confirms"] === true,
+          }
+        : null,
+    permissionModes: stringArray(ad["permission_modes"]),
+    skipPermissionModes: stringArray(ad["skip_permission_modes"]),
+    sessionPermissionModes: stringArray(ad["session_permission_modes"]),
+    readOnlyPermissionModes: stringArray(ad["read_only_permission_modes"]),
+    sandboxWriteModes: stringArray(ad["sandbox_write_modes"]),
+    seatSocketModes: stringArray(ad["seat_socket_modes"]),
+    defaultPermissionMode:
+      typeof ad["default_permission_mode"] === "string" && ad["default_permission_mode"] !== ""
+        ? ad["default_permission_mode"]
+        : null,
+    openCommand: openCmd !== null && openCmd.length > 0 ? openCmd : null,
+    attachCommand: attachCmd !== null && attachCmd.length > 0 ? attachCmd : null,
+    transcript: typeof ad["transcript"] === "boolean" ? ad["transcript"] : null,
+    defaultAccount:
+      ad["default_account"] === "explicit"
+        ? "explicit"
+        : ad["default_account"] === "implicit"
+          ? "implicit"
+          : null,
+    startOptions: stringArray(ad["start_options"]),
+  };
+}
+
+/**
+ * Returns true when `host` uses a single global login (`accounts: "single"`, no `config_dir`),
+ * reading `local.status.adapters` first and falling back to offline built-in knowledge only when
+ * no adapter entry is online.
+ * @param {string} host
+ * @param {readonly unknown[] | null | undefined} [adapters]
+ * @returns {boolean}
+ */
+export function isSingleAccountHost(host, adapters = []) {
+  const cleanHost = host.trim();
+  const ad = findAdapterDeclaration(cleanHost, adapters);
+  if (ad !== null) return ad.accounts === "single";
+  return OFFLINE_SINGLE_ACCOUNT_HOSTS.has(cleanHost);
+}
+
+/**
+ * Collects all host identifiers known on this device for the Operations `#acct-add-host` picker,
+ * preserving external or ACP host names alongside built-in adapters.
+ * @param {Record<string, unknown> | null | undefined} localRawStatus
+ * @param {readonly { host?: unknown }[] | null | undefined} [rawAccountsList]
+ * @returns {string[]}
+ */
+export function collectAccountHostOptions(localRawStatus, rawAccountsList = []) {
+  /** @type {Set<string>} */
+  const seen = new Set();
+  /** @param {unknown} h */
+  const add = (h) => {
+    if (typeof h === "string" && h.trim() !== "") seen.add(h.trim());
+  };
+  for (const key of ["adapters", "builtin_adapters", "configured_accounts"]) {
+    const arr = localRawStatus?.[key];
+    if (Array.isArray(arr)) {
+      for (const item of arr) {
+        if (item !== null && typeof item === "object") {
+          add(/** @type {Record<string, unknown>} */ (item)["host"]);
+        }
+      }
+    }
+  }
+  if (Array.isArray(localRawStatus?.["declared_hosts"])) {
+    for (const h of localRawStatus["declared_hosts"]) add(h);
+  }
+  if (Array.isArray(rawAccountsList)) {
+    for (const item of rawAccountsList) add(item?.host);
+  }
+  for (const builtin of ["claude-code", "codex", "dsh", "antigravity"]) {
+    add(builtin);
+  }
+  return [...seen];
+}
+
+/**
  * Builds the `account.add` / `account.remove` request params (`{ host, env }`) matching
- * `packages/local/src/local/accounts.ts`.
+ * `packages/local/src/local/accounts.ts`, driven by `local.status.adapters`.
  * @param {string} host
  * @param {string} configDir
  * @param {readonly { host?: unknown, account_env?: unknown, accounts?: unknown }[]} [adapters]
@@ -454,21 +599,209 @@ const BUILTIN_DIR_ENV = {
 export function accountEnvPayload(host, configDir, adapters = []) {
   const cleanHost = host.trim();
   const cleanDir = configDir.trim();
-  const ad = adapters.find((a) => a?.host === cleanHost);
-  if (cleanHost === "antigravity" || ad?.accounts === "single") {
+  const ad = findAdapterDeclaration(cleanHost, adapters);
+  if (ad !== null) {
+    if (ad.accounts === "single" || ad.accountEnv.length === 0 || cleanDir === "") {
+      return { host: cleanHost, env: {} };
+    }
+    const envVar = ad.accountEnv[0] ?? "";
+    return envVar === ""
+      ? { host: cleanHost, env: {} }
+      : { host: cleanHost, env: { [envVar]: cleanDir } };
+  }
+  if (OFFLINE_SINGLE_ACCOUNT_HOSTS.has(cleanHost)) {
     return { host: cleanHost, env: {} };
   }
-  const declaredVars = Array.isArray(ad?.account_env)
-    ? ad.account_env.filter((v) => typeof v === "string" && v !== "")
-    : [];
-  const envVar =
-    declaredVars[0] ??
-    BUILTIN_DIR_ENV[/** @type {keyof typeof BUILTIN_DIR_ENV} */ (cleanHost)] ??
-    "";
-  if (envVar === "" || cleanDir === "") {
+  const fallbackVar =
+    OFFLINE_DIR_ENV[/** @type {keyof typeof OFFLINE_DIR_ENV} */ (cleanHost)] ?? "";
+  if (fallbackVar === "" || cleanDir === "") {
     return { host: cleanHost, env: {} };
   }
-  return { host: cleanHost, env: { [envVar]: cleanDir } };
+  return { host: cleanHost, env: { [fallbackVar]: cleanDir } };
+}
+
+const KNOWN_SANDBOX_MODES = new Set(["read-only", "workspace-write", "danger-full-access"]);
+
+/**
+ * Resolves a seat's known sandbox or permission mode strictly from reported data (never guessing
+ * a default when the seat's declaration was not reported):
+ *   1. `o.sandbox` or `o.permission_mode` on the seat's state object;
+ *   2. a matching wildcard prefix in `local.status.wildcard_seats` (`w.permission_mode` or the
+ *      online adapter's `default_permission_mode` when the wildcard omitted `permission_mode`);
+ *   3. a seat declared from this page session (`declaredSeatModes` map keyed by `line\0seat`).
+ * @param {Record<string, unknown> | null | undefined} o
+ * @param {{
+ *   line?: string | null,
+ *   adapters?: readonly unknown[] | null,
+ *   wildcardSeats?: readonly Record<string, unknown>[] | null,
+ *   declaredSeatModes?: ReadonlyMap<string, string | null> | null,
+ * }} [opts]
+ * @returns {{ mode: string, isSandbox: boolean } | null}
+ */
+export function resolveSeatSandbox(o, opts = {}) {
+  if (o === null || o === undefined || typeof o !== "object") return null;
+  const seat = typeof o["seat"] === "string" ? o["seat"] : "";
+  const line =
+    typeof opts.line === "string" && opts.line !== ""
+      ? opts.line
+      : typeof o["line"] === "string"
+        ? o["line"]
+        : "";
+  const host = typeof o["host"] === "string" ? o["host"] : "";
+  const ad = findAdapterDeclaration(host, opts.adapters);
+
+  /** @type {string | null} */
+  let mode = null;
+  if (typeof o["sandbox"] === "string" && o["sandbox"].trim() !== "") {
+    mode = o["sandbox"].trim();
+  } else if (typeof o["permission_mode"] === "string" && o["permission_mode"].trim() !== "") {
+    mode = o["permission_mode"].trim();
+  } else if (seat !== "" && Array.isArray(opts.wildcardSeats)) {
+    const wc = opts.wildcardSeats.find(
+      (w) =>
+        w !== null &&
+        typeof w === "object" &&
+        (line === "" || w["line"] === line) &&
+        typeof w["prefix"] === "string" &&
+        w["prefix"] !== "" &&
+        seat.startsWith(w["prefix"]),
+    );
+    if (wc !== undefined) {
+      const wcHost = typeof wc["kind"] === "string" ? wc["kind"] : host;
+      const wcAd = wcHost !== host ? findAdapterDeclaration(wcHost, opts.adapters) : ad;
+      mode =
+        typeof wc["permission_mode"] === "string" && wc["permission_mode"].trim() !== ""
+          ? wc["permission_mode"].trim()
+          : (wcAd?.defaultPermissionMode ?? null);
+    }
+  }
+  if (mode === null && seat !== "" && line !== "" && opts.declaredSeatModes instanceof Map) {
+    const key = `${line}\0${seat}`;
+    if (opts.declaredSeatModes.has(key)) {
+      const recorded = opts.declaredSeatModes.get(key) ?? null;
+      mode =
+        typeof recorded === "string" && recorded.trim() !== ""
+          ? recorded.trim()
+          : (ad?.defaultPermissionMode ?? (host === "codex" ? "read-only" : null));
+    }
+  }
+  if (mode === null || mode === "") return null;
+  const isSandbox =
+    KNOWN_SANDBOX_MODES.has(mode) ||
+    host === "codex" ||
+    Boolean(ad && (ad.sandboxWriteModes.length > 0 || ad.seatSocketModes.length > 0));
+  return { mode, isSandbox };
+}
+
+/**
+ * Sandboxed `reply_blocked` reasons and remedies (spec §4.11 "Codex", §4.14 `reply_blocked`,
+ * matching `packages/local/src/cli/reply-blocked.ts`).
+ * @type {Readonly<Record<string, { why: string, action: string }>>}
+ */
+const SANDBOX_REPLY_BLOCKED = {
+  declared: {
+    why: 'its start.options.batolin_socket is set to "deny"',
+    action: "Remove start.options.batolin_socket from config.json to let it answer.",
+  },
+  collaborators: {
+    why: "other people take part in its line",
+    action:
+      'Set start.options.batolin_socket to "allow" in config.json if its session, which can read your files, may send to them.',
+  },
+  line_pending: {
+    why: "who takes part in its line is not known yet",
+    action: "It can answer again once the line has been read from its cloud or hub.",
+  },
+  platform: {
+    why: "its host's sandbox is let through on macOS only so far",
+    action:
+      'Only start.permission_mode "danger-full-access", which has no sandbox at all, lets it answer here.',
+  },
+  socket_path: {
+    why: "the path of its endpoint would be longer than the system takes",
+    action: "Move batolin's data directory (BATOLIN_HOME) to a shorter path.",
+  },
+  socket_failed: {
+    why: "its endpoint could not be made",
+    action: "It is tried again when the seat is next started.",
+  },
+};
+
+/**
+ * @typedef {{
+ *   reason: string,
+ *   receives: boolean,
+ *   passesByItself: boolean,
+ *   badge: string,
+ *   summary: string,
+ *   action: string,
+ *   fullText: string,
+ * }} ReplyBlockedDescription
+ */
+
+/**
+ * Explains why a seat with `reply_blocked` cannot answer, and what to do (spec §4.11, §4.14).
+ * Returns `null` when `reason` is null/empty. Unknown non-empty strings still surface clearly.
+ * @param {unknown} reason
+ * @param {{ cause?: string | null }} [opts]
+ * @returns {ReplyBlockedDescription | null}
+ */
+export function describeReplyBlocked(reason, opts = {}) {
+  if (typeof reason !== "string" || reason.trim() === "") return null;
+  const r = reason.trim();
+  const cleanCause =
+    typeof opts.cause === "string" && opts.cause.trim() !== ""
+      ? visible(opts.cause.trim()).slice(0, 200)
+      : null;
+
+  if (r === "no_tool") {
+    const summary =
+      "Cannot answer: the mode of its dsh session has no batolin tool (dsh's Chat mode has none), so its messages wait.";
+    const action =
+      "Open a session in Standard mode and have it join this seat (allowed once this one has been so for 3 minutes).";
+    return {
+      reason: r,
+      receives: false,
+      passesByItself: false,
+      badge: "Cannot answer",
+      summary,
+      action,
+      fullText: `${summary} ${action}`,
+    };
+  }
+
+  if (Object.hasOwn(SANDBOX_REPLY_BLOCKED, r)) {
+    const entry = SANDBOX_REPLY_BLOCKED[r];
+    if (entry !== undefined) {
+      const passesByItself = r === "line_pending";
+      const causePart = r === "socket_failed" && cleanCause !== null ? ` (${cleanCause})` : "";
+      const summary = passesByItself
+        ? `Receives messages, cannot answer yet: ${entry.why}${causePart}.`
+        : `Receives messages, cannot answer: ${entry.why}${causePart}.`;
+      return {
+        reason: r,
+        receives: true,
+        passesByItself,
+        badge: passesByItself ? "Answer pending" : "Receives only",
+        summary,
+        action: entry.action,
+        fullText: `${summary} ${entry.action}`,
+      };
+    }
+  }
+
+  const safeReason = visible(r);
+  const summary = `Cannot answer (${safeReason}).`;
+  const action = "Update batolin to see details and what to do for this reason.";
+  return {
+    reason: r,
+    receives: true,
+    passesByItself: false,
+    badge: "Cannot answer",
+    summary,
+    action,
+    fullText: `${summary} ${action}`,
+  };
 }
 
 /**

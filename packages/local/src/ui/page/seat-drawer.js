@@ -13,6 +13,7 @@ import {
   buildPersonPublishParams,
   CANNOT_ANSWER_WARNING,
   DELIVER_NOW_NOTE,
+  describeReplyBlocked,
   extractHandedLogRecord,
   extractRejectedLogRecord,
   formatDeliveryLimitNotice,
@@ -28,6 +29,7 @@ import {
   RELAYED_TAKEN_MESSAGE,
   RELAYED_WAITING_MESSAGE,
   rememberSeatDeviceName,
+  resolveSeatSandbox,
   SENDING_UNAVAILABLE_MESSAGE,
 } from "./capabilities.js";
 import {
@@ -484,9 +486,18 @@ export function createSeatDrawerController(deps) {
     }
 
     if (warnEl !== null) {
-      if (!disabled && isCannotAnswerSeat(line, seat)) {
+      const rb = !disabled
+        ? describeReplyBlocked(o?.["reply_blocked"], {
+            cause: replyBlockedCauseFor(line, seat),
+          })
+        : null;
+      const warnings = [
+        ...(rb !== null ? [rb.fullText] : []),
+        ...(!disabled && isCannotAnswerSeat(line, seat) ? [CANNOT_ANSWER_WARNING] : []),
+      ];
+      if (warnings.length > 0) {
         warnEl.hidden = false;
-        warnEl.textContent = CANNOT_ANSWER_WARNING;
+        warnEl.textContent = warnings.join(" ");
       } else {
         warnEl.hidden = true;
         warnEl.textContent = "";
@@ -1297,10 +1308,29 @@ export function createSeatDrawerController(deps) {
     return page.status.objects.get(seat);
   }
 
+  function adaptersList() {
+    return Array.isArray(page.localRawStatus?.["adapters"]) ? page.localRawStatus["adapters"] : [];
+  }
+
+  function wildcardSeatsList() {
+    return Array.isArray(page.localRawStatus?.["wildcard_seats"])
+      ? page.localRawStatus["wildcard_seats"]
+      : [];
+  }
+
+  /** @param {string | null} line @param {string} seat @returns {string | null} */
+  function replyBlockedCauseFor(line, seat) {
+    if (!(page.replyBlockedCauses instanceof Map)) return null;
+    return page.replyBlockedCauses.get(`${line ?? ""}\0${seat}`) ?? null;
+  }
+
   /** @param {string} seat @param {string | null} [line] */
   function followSeatTranscript(seat, line = drawerLine()) {
     stopSeatTranscript();
     if (!page.connected || line === null || line === "") return;
+    const o = drawerObject(line, seat);
+    const caps = hostCapabilities(o, adaptersList());
+    if (!caps.supportsTranscript) return;
     page.transcriptSeat = seat;
     page.transcriptEntries = [];
     page.transcriptError = null;
@@ -1315,18 +1345,26 @@ export function createSeatDrawerController(deps) {
 
   /** @param {"overview" | "transcript"} tab */
   function setDrawerTab(tab) {
-    page.drawerTab = tab;
+    const seat = page.queueSeat;
+    const o = seat !== null ? drawerObject(drawerLine(), seat) : undefined;
+    const supportsTx = hostCapabilities(o, adaptersList()).supportsTranscript;
+    const effectiveTab = !supportsTx && tab === "transcript" ? "overview" : tab;
+    page.drawerTab = effectiveTab;
     const wide = window.matchMedia("(min-width: 720px)").matches;
-    el("drawer-tab-overview").classList.toggle("is-on", tab === "overview");
-    el("drawer-tab-overview").setAttribute("aria-selected", String(tab === "overview"));
-    el("drawer-tab-transcript").classList.toggle("is-on", tab === "transcript");
-    el("drawer-tab-transcript").setAttribute("aria-selected", String(tab === "transcript"));
-    el("drawer-overview-pane").hidden = !wide && tab !== "overview";
-    el("drawer-transcript-pane").hidden = !wide && tab !== "transcript";
+    const txTabBtn = el("drawer-tab-transcript");
+    txTabBtn.hidden = !supportsTx;
+    el("drawer-tab-overview").classList.toggle("is-on", effectiveTab === "overview");
+    el("drawer-tab-overview").setAttribute("aria-selected", String(effectiveTab === "overview"));
+    txTabBtn.classList.toggle("is-on", supportsTx && effectiveTab === "transcript");
+    txTabBtn.setAttribute("aria-selected", String(supportsTx && effectiveTab === "transcript"));
+    el("drawer-overview-pane").hidden = !wide && effectiveTab !== "overview";
+    el("drawer-transcript-pane").hidden = !supportsTx || (!wide && effectiveTab !== "transcript");
     requestAnimationFrame(() =>
-      updateSegmentedSlider("drawer-tab-slider", `#drawer-tab-${tab}`, ""),
+      updateSegmentedSlider("drawer-tab-slider", `#drawer-tab-${effectiveTab}`, ""),
     );
-    if (wide || tab === "transcript") renderSeatTranscript({ forceScrollBottom: true });
+    if (supportsTx && (wide || effectiveTab === "transcript")) {
+      renderSeatTranscript({ forceScrollBottom: true });
+    }
   }
 
   /**
@@ -1544,10 +1582,30 @@ export function createSeatDrawerController(deps) {
     badge.hidden = rawEntries.length === 0;
     badge.textContent = String(rawEntries.length);
 
-    const caps = hostCapabilities(o);
+    const caps = hostCapabilities(o, adaptersList());
     const of = caps.host === "" ? "" : `${caps.host} · `;
     scopeEl.textContent =
       rawEntries.length > 0 ? `${of}read-only (${rawEntries.length})` : `${of}read-only`;
+
+    if (!caps.supportsTranscript && rawEntries.length === 0) {
+      const nextSig = `no-tx|${line ?? ""}|${seat}|${caps.host}`;
+      if (nextSig === lastTxSig) return;
+      lastTxSig = nextSig;
+      lastTxSeat = seat;
+      renderedFoldSteps.clear();
+      collapsedLiveEntries.clear();
+      lastRenderWasLive = false;
+      transcriptReplaySynced = false;
+      txRenderGen += 1;
+      notice.hidden = false;
+      notice.className = "tx-notice";
+      notice.replaceChildren(
+        iconEl(document, "server", { size: 12 }),
+        t("span", "This host's adapter does not provide a session transcript."),
+      );
+      list.replaceChildren();
+      return;
+    }
 
     if (isForeign) {
       const nextSig = `foreign|${line ?? ""}|${seat}`;
@@ -1573,7 +1631,7 @@ export function createSeatDrawerController(deps) {
       const errCode = page.transcriptError?.code ?? "not_local";
       const errMsg = page.transcriptError?.message ?? "";
       const dev = typeof o?.["device_name"] === "string" ? o["device_name"] : "remote device";
-      const nextSig = `err|${line ?? ""}|${seat}|${errCode}|${errMsg}|${dev}`;
+      const nextSig = `err|${line ?? ""}|${seat}|${errCode}|${errMsg}|${dev}|${caps.canAttach ? 1 : 0}`;
       if (nextSig === lastTxSig) return;
       lastTxSig = nextSig;
       lastTxSeat = seat;
@@ -1586,18 +1644,29 @@ export function createSeatDrawerController(deps) {
       notice.className = "tx-notice";
       const msg =
         errCode === "not_local"
-          ? `Runs on ${dev} (not_local): transcripts are readable locally only. Click Enter to copy the attach command.`
+          ? caps.canAttach
+            ? `Runs on ${dev} (not_local): transcripts are readable locally only. Click Enter to copy the attach command.`
+            : `Runs on ${dev} (not_local): transcripts are readable on that computer only.`
           : errCode === "no_instance"
             ? "This seat has no session yet. Its conversation appears here once it has one."
-            : `Unable to read transcript (${errCode}${errMsg ? `: ${errMsg}` : ""}).`;
-      const enterBtn = document.createElement("button");
-      enterBtn.type = "button";
-      enterBtn.className = "btn-subtle sm";
-      enterBtn.append(iconEl(document, "terminal", { size: 11 }), t("span", "Get attach command"));
-      enterBtn.addEventListener("click", () => {
-        void enterSeatAction(seat, line ?? "", enterBtn);
-      });
-      notice.replaceChildren(iconEl(document, "server", { size: 12 }), t("span", msg), enterBtn);
+            : errCode === "not_available"
+              ? "This host's adapter does not provide a session transcript."
+              : `Unable to read transcript (${errCode}${errMsg ? `: ${errMsg}` : ""}).`;
+      const children = [iconEl(document, "server", { size: 12 }), t("span", msg)];
+      if (caps.canAttach && errCode !== "not_available") {
+        const enterBtn = document.createElement("button");
+        enterBtn.type = "button";
+        enterBtn.className = "btn-subtle sm";
+        enterBtn.append(
+          iconEl(document, "terminal", { size: 11 }),
+          t("span", "Get attach command"),
+        );
+        enterBtn.addEventListener("click", () => {
+          void enterSeatAction(seat, line ?? "", enterBtn);
+        });
+        children.push(enterBtn);
+      }
+      notice.replaceChildren(...children);
       list.replaceChildren();
       return;
     }
@@ -2030,7 +2099,13 @@ export function createSeatDrawerController(deps) {
     if (gone) pane?.setAttribute("data-gone", "");
     else pane?.removeAttribute("data-gone");
     const st = gone ? "gone" : stateClass(o?.["state"]);
-    const caps = hostCapabilities(o);
+    const adapters = adaptersList();
+    const caps = hostCapabilities(o, adapters);
+    const txTabBtn = document.getElementById("drawer-tab-transcript");
+    if (txTabBtn !== null) txTabBtn.hidden = !caps.supportsTranscript;
+    if (!caps.supportsTranscript && page.drawerTab === "transcript") {
+      setDrawerTab("overview");
+    }
     const title = seatTitle(o, seat);
     const hostName = typeof o?.["host"] === "string" && o["host"] !== "" ? o["host"] : "";
     const dev =
@@ -2038,6 +2113,16 @@ export function createSeatDrawerController(deps) {
         ? o["device_name"]
         : page.localDevice;
     const isForeign = typeof o?.["user"] === "string" && o["user"] !== "" && o["user"] !== page.me;
+    const sandboxInfo = !isForeign
+      ? resolveSeatSandbox(o, {
+          line,
+          adapters,
+          wildcardSeats: wildcardSeatsList(),
+          declaredSeatModes: page.declaredSeatModes instanceof Map ? page.declaredSeatModes : null,
+        })
+      : null;
+    const rbCause = replyBlockedCauseFor(line, seat);
+    const rb = !isForeign ? describeReplyBlocked(o?.["reply_blocked"], { cause: rbCause }) : null;
 
     el("drawer-host-ic").replaceChildren(iconEl(document, hostIconName(hostName), { size: 16 }));
     el("drawer-seat-name").textContent = visible(title ? `${title} (@${seat})` : `@${seat}`);
@@ -2050,7 +2135,7 @@ export function createSeatDrawerController(deps) {
 
     const actions = el("drawer-actions");
     actions.replaceChildren();
-    if (caps.canAttach && !isForeign && !gone) {
+    if (caps.canAttach && o?.["instance"] !== null && !isForeign && !gone) {
       const enterBtn = document.createElement("button");
       enterBtn.type = "button";
       enterBtn.className = "btn-gold sm";
@@ -2152,15 +2237,30 @@ export function createSeatDrawerController(deps) {
       qSec.replaceChildren();
     }
 
-    // Context health & reference links (strictly from spec signals)
+    // Context health, sandbox mode & reference links (strictly from spec signals and declarations)
     const healthSec = el("drawer-health-sec");
     const ctxVal = !isForeign && o !== undefined ? context(o) : null;
     const health = ctxVal !== null ? contextHealth(ctxVal) : null;
     const refLinks =
       !isForeign && typeof o?.["waiting_for"] === "string" ? parseLinks(o["waiting_for"]) : [];
-    if (health !== null || refLinks.length > 0) {
+    if (health !== null || sandboxInfo !== null || rb !== null || refLinks.length > 0) {
       healthSec.hidden = false;
       healthSec.replaceChildren();
+      if (sandboxInfo !== null) {
+        const sbChip = document.createElement("div");
+        const sbTone =
+          sandboxInfo.mode === "danger-full-access"
+            ? "is-critical"
+            : sandboxInfo.mode === "workspace-write"
+              ? "is-warm"
+              : "is-healthy";
+        sbChip.className = `ctx-health-pill sandbox-pill ${sbTone}`;
+        sbChip.setAttribute("data-seat-sandbox", sandboxInfo.mode);
+        sbChip.append(
+          t("span", `${sandboxInfo.isSandbox ? "Sandbox" : "Mode"}: ${sandboxInfo.mode}`),
+        );
+        healthSec.append(sbChip);
+      }
       if (health !== null) {
         const bar = document.createElement("div");
         bar.className = `ctx-health-pill is-${health.tier}`;
@@ -2184,6 +2284,13 @@ export function createSeatDrawerController(deps) {
           openLinkConfirm(lk, { seat, line: line ?? "", title });
         });
         healthSec.append(btn);
+      }
+      if (rb !== null) {
+        const rbBox = document.createElement("div");
+        rbBox.className = `drawer-reply-blocked${rb.passesByItself ? " is-pending" : ""}`;
+        rbBox.setAttribute("data-reply-blocked", rb.reason);
+        rbBox.append(t("div", rb.badge, { className: "drawer-subhead" }), t("p", rb.fullText));
+        healthSec.append(rbBox);
       }
     } else {
       healthSec.hidden = true;
@@ -2241,7 +2348,13 @@ export function createSeatDrawerController(deps) {
     const detailDl = el("drawer-detail");
     detailDl.replaceChildren();
     if (o !== undefined) {
-      const row = seatRow(/** @type {never} */ (o));
+      const row = seatRow(/** @type {never} */ (o), {
+        line,
+        adapters,
+        wildcardSeats: wildcardSeatsList(),
+        declaredSeatModes: page.declaredSeatModes instanceof Map ? page.declaredSeatModes : null,
+        replyBlockedCause: rbCause,
+      });
       for (const [k, v] of row.cells) {
         detailDl.append(t("dt", k), t("dd", v));
       }
