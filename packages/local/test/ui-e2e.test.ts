@@ -906,6 +906,34 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         '(document.getElementById("thread-body")?.textContent ?? "").trim().length',
       );
       assert.ok(threadBodyLen > 0, "Threads view must render message body content");
+      // Select a multi-message thread (`发布 0.2.0` or `改落地页`) to verify dotted jump rail pips
+      await cdp.eval(`(() => {
+        const btn = Array.from(document.querySelectorAll("#tasks button.task")).find(
+          (b) => (b.textContent ?? "").includes("0.2.0") || (b.textContent ?? "").includes("落地页"),
+        );
+        btn?.click();
+      })()`);
+      await cdp.waitFor('document.querySelectorAll("#thread-body li.msg").length >= 2');
+      const draftingCheck = await cdp.eval<{
+        bubbleShadow: string;
+        pillShadow: string;
+        railDots: number;
+      }>(`(() => {
+        const b = document.querySelector("#thread-body .bubble");
+        const p = document.querySelector("#tasks-status-pills .tasks-st-pill.is-on");
+        return {
+          bubbleShadow: b ? getComputedStyle(b).boxShadow : "",
+          pillShadow: p ? getComputedStyle(p).boxShadow : "",
+          railDots: document.querySelectorAll("#thread-jump-rail .tx-rail-dot").length,
+        };
+      })()`);
+      assert.equal(
+        draftingCheck.bubbleShadow,
+        "none",
+        "thread messages use borderless drafting rows",
+      );
+      assert.equal(draftingCheck.pillShadow, "none", "thread status tabs use flush hairline tabs");
+      assert.ok(draftingCheck.railDots >= 2, "multi-message thread mounts dotted jump rail pips");
       await assertNoVisibleHidden("threads");
 
       // Narrow viewports on Threads: message timeline stays readable above composer; no horizontal overflow at 420px

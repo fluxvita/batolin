@@ -452,7 +452,166 @@ function stateWord(o) {
 // --- Thread conversation + pure causal split tree ----------------------------------------------
 
 /**
- * @param {{ head: HTMLElement, body: HTMLElement }} target
+ * @typedef {{
+ *   el: HTMLElement,
+ *   time: string,
+ *   preview: string,
+ *   isAsk?: boolean,
+ * }} MessageRailAnchor
+ */
+
+/** @type {WeakMap<HTMLElement, () => void>} */
+const railCleanupByScroll = new WeakMap();
+
+/**
+ * Mounts and live-syncs the right-edge dotted drafting jump rail (`.tx-jump-rail`) alongside a
+ * message scroll container (`#thread-body`).
+ *
+ * - Hides automatically when fewer than 2 message anchors exist.
+ * - Keeps `pointer-events: none` on the rail track so wheel/trackpad scrolling is unobstructed,
+ *   with `pointer-events: auto` strictly on clickable anchor pips.
+ * - Uses plain-text `visible()` escaping for all hover tooltips and `aria-label` attributes.
+ *
+ * @param {Document} doc
+ * @param {HTMLElement} scrollEl
+ * @param {HTMLElement | null | undefined} railEl
+ * @param {MessageRailAnchor[]} anchors
+ */
+export function syncMessageJumpRail(doc, scrollEl, railEl, anchors) {
+  const prevCleanup = railCleanupByScroll.get(scrollEl);
+  if (prevCleanup !== undefined) {
+    prevCleanup();
+    railCleanupByScroll.delete(scrollEl);
+  }
+  if (railEl === null || railEl === undefined) return;
+
+  if (anchors.length < 2) {
+    railEl.hidden = true;
+    railEl.replaceChildren();
+    return;
+  }
+
+  railEl.hidden = false;
+  railEl.replaceChildren();
+
+  const axis = doc.createElement("span");
+  axis.className = "tx-rail-axis";
+  axis.setAttribute("aria-hidden", "true");
+  railEl.append(axis);
+
+  /** @type {HTMLButtonElement[]} */
+  const dotBtns = [];
+
+  anchors.forEach((anc, idx) => {
+    const cleanSnip = clip(anc.preview.replace(/\s+/g, " ").trim(), 36);
+    const tipLabel = `${anc.time ? `${anc.time} · ` : ""}${cleanSnip || `Message ${idx + 1}`}`;
+    const safeTip = visible(tipLabel);
+    const btn = doc.createElement("button");
+    btn.type = "button";
+    btn.className = `tx-rail-dot${anc.isAsk ? " is-ask" : ""}`;
+    btn.setAttribute("data-rail-idx", String(idx));
+    btn.setAttribute("aria-label", visible(`Jump to message ${idx + 1}: ${tipLabel}`));
+    const pip = doc.createElement("i");
+    pip.className = "tx-rail-pip";
+    const tip = textElement(doc, "span", safeTip, { className: "tx-rail-tip" });
+    btn.append(pip, tip);
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const topTarget = Math.max(0, (anc.el.offsetTop ?? 0) - 10);
+      if (typeof scrollEl.scrollTo === "function") {
+        scrollEl.scrollTo({ top: topTarget, behavior: "smooth" });
+      } else {
+        scrollEl.scrollTop = topTarget;
+      }
+      anc.el.classList?.remove("is-rail-flash");
+      void anc.el.offsetWidth;
+      anc.el.classList?.add("is-rail-flash");
+      setTimeout(() => anc.el.classList?.remove("is-rail-flash"), 1050);
+    });
+    railEl.append(btn);
+    dotBtns.push(btn);
+  });
+
+  let rafId = 0;
+  const reqFrame =
+    doc.defaultView?.requestAnimationFrame?.bind(doc.defaultView) ??
+    (typeof requestAnimationFrame === "function" ? requestAnimationFrame : null);
+  const cancelFrame =
+    doc.defaultView?.cancelAnimationFrame?.bind(doc.defaultView) ??
+    (typeof cancelAnimationFrame === "function" ? cancelAnimationFrame : null);
+
+  const layoutAndSync = () => {
+    rafId = 0;
+    const sh = Math.max(1, scrollEl.scrollHeight || 1);
+    const ch = Math.max(1, scrollEl.clientHeight || 1);
+    const st = scrollEl.scrollTop || 0;
+    const railH = Math.max(48, railEl.clientHeight || ch - 16);
+    const padY = 6;
+    const usableH = Math.max(20, railH - padY * 2);
+    const minGap = anchors.length > 1 ? Math.min(12, usableH / anchors.length) : 12;
+
+    /** @type {number[]} */
+    const ys = anchors.map((anc, idx) => {
+      if (sh <= ch + 4 && anchors.length > 1) {
+        return padY + (idx / (anchors.length - 1)) * usableH;
+      }
+      const rawRatio = Math.max(0, Math.min(1, (anc.el.offsetTop || 0) / Math.max(1, sh - 24)));
+      return padY + rawRatio * usableH;
+    });
+    for (let i = 1; i < ys.length; i++) {
+      const prev = ys[i - 1] ?? 0;
+      const cur = ys[i] ?? 0;
+      if (cur < prev + minGap) ys[i] = prev + minGap;
+    }
+    const maxBottom = padY + usableH;
+    if ((ys[ys.length - 1] ?? 0) > maxBottom) {
+      ys[ys.length - 1] = maxBottom;
+      for (let i = ys.length - 2; i >= 0; i--) {
+        const next = ys[i + 1] ?? maxBottom;
+        const cur = ys[i] ?? 0;
+        if (cur > next - minGap) ys[i] = Math.max(padY, next - minGap);
+      }
+    }
+
+    const focusY = st + ch * 0.28;
+    let activeIdx = 0;
+    for (let i = 0; i < anchors.length; i++) {
+      const anc = anchors[i];
+      if (anc !== undefined && (anc.el.offsetTop || 0) <= focusY + 24) {
+        activeIdx = i;
+      }
+    }
+    if (sh > ch + 4 && st >= sh - ch - 12) {
+      activeIdx = anchors.length - 1;
+    }
+
+    for (let i = 0; i < dotBtns.length; i++) {
+      const btn = dotBtns[i];
+      if (btn === undefined) continue;
+      btn.style.top = `${(ys[i] ?? padY).toFixed(1)}px`;
+      btn.classList.toggle("is-active", i === activeIdx);
+    }
+  };
+
+  const scheduleSync = () => {
+    if (reqFrame === null) {
+      layoutAndSync();
+      return;
+    }
+    if (rafId === 0) rafId = reqFrame(layoutAndSync);
+  };
+
+  scrollEl.addEventListener("scroll", scheduleSync, { passive: true });
+  railCleanupByScroll.set(scrollEl, () => {
+    scrollEl.removeEventListener("scroll", scheduleSync);
+    if (rafId !== 0 && cancelFrame !== null) cancelFrame(rafId);
+  });
+
+  layoutAndSync();
+}
+
+/**
+ * @param {{ head: HTMLElement, body: HTMLElement, rail?: HTMLElement | null }} target
  * @param {View} v
  */
 export function renderThread(target, v) {
@@ -471,6 +630,7 @@ export function renderThread(target, v) {
       ),
     );
     target.body.replaceChildren();
+    syncMessageJumpRail(document, target.body, target.rail, []);
     return;
   }
 
@@ -568,6 +728,29 @@ export function renderThread(target, v) {
       }
     },
   );
+
+  /** @type {MessageRailAnchor[]} */
+  const anchors = [];
+  const children = [...target.body.children];
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    const rowEl = /** @type {HTMLElement | undefined} */ (children[i]);
+    if (it?.kind !== "msg" || it.m === undefined || rowEl === undefined) continue;
+    const kind = effectiveKind(it.m);
+    const to = recipient(it.m.subject);
+    const mine = it.m.from?.kind === "person" || senderName(it.m) === v.me;
+    const isAsk =
+      kind === "question" ||
+      kind === "review" ||
+      (to?.kind === "person" && !mine && kind !== "done");
+    anchors.push({
+      el: rowEl,
+      time: clock(it.m.ts),
+      preview: `${seatLabel(v, senderName(it.m))}: ${it.m.body}`,
+      isAsk,
+    });
+  }
+  syncMessageJumpRail(document, target.body, target.rail, anchors);
 }
 
 /** @param {Thread} k @param {View} v */
