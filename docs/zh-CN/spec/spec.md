@@ -866,7 +866,7 @@ flowchart LR
 | 邀请一位协作者到这条联网的 line（6.1）：交 `invite.create` 提案，打印确认地址；邀请链接只在网页上确认之后的结果页上出现 | `batolin invite create <line> --prefix <前缀> [--bind <用户>] [--expires <时长>]` |
 | 看这条 line 的协作者：所有者看到全部，协作者只看到自己（`sync.pull` 的 `collaborators`） | `batolin collaborator ls [<line>]` |
 | 移除一位协作者，或者协作者自己离开（6.1，`collaborator.remove`） | `batolin collaborator rm <line> <用户>`、`batolin line leave <line>` |
-| 给会话里的 Agent 看的用法说明，以及改规则和配置时读的规则参考（见下） | `batolin guide`、`batolin guide rules`、`batolin guide skill` |
+| 给会话里的 Agent 看的用法说明，以及改规则和配置时读的规则参考（见下） | `batolin guide [--host <宿主>]`、`batolin guide rules`、`batolin guide skill` |
 | 给会话一个 batolin 的工具，由认 MCP 的宿主起（下面「MCP 工具」） | `batolin mcp` |
 | 上手：拉起或更新本机进程，找出这台机器上的账号、确认一次、接入（写进本机配置并装好 hook），选定当前 line，自检（见下）。第一次用、升级之后、加了账号，都是它 | `batolin start` |
 | 换当前 line：不写 line 的命令默认作用于它（见下） | `batolin line use <line>` |
@@ -889,6 +889,11 @@ flowchart LR
   - 不论怎么结束（做完、出错、Ctrl-C、直接退出），擦掉那一行、光标还原，不留半行。
 - **到中枢（或云端）的连接刚断时**：命令交给本机进程转的请求（`cloud.control`、`cloud.propose`、`cloud.devices`）因为没连上而没发出去（`offline`，`sent` 为 `false`）时，命令行在标准错误里说明在等连接，让设备马上重连（4.14 `device.connect`；会话不能让它重连，只等它自己的下一次），最多等 15 秒（初值），连上了再发一次；到时没连上照旧报 `offline`。可能已经发出去的（`sent` 为 `true`）从不重发。不会自己恢复的状态（没有加入、`revoked`、`replaced`、`reregister_required`、`not_admitted`）不等，也不让它重连。等的时候每 0.5 秒（初值）看一次。网页上的 `hub.accept` 也这样等，页面的别的请求不等。`uninstall` 和 `device reset-key` 另有自己的办法，不在此列。
 - **会话怎么知道 batolin**：
+  - **guide 按宿主给**（决定记录 0056）：`batolin guide` 是公共的一份，加上这个宿主的一份（只写它和别的宿主不一样的地方，写在自带适配器旁边；外部适配器没有）。
+    - 会话里执行时自己认宿主：命令行沿父进程往上找第一个认得的宿主会话进程（4.2，用内置的声明，不连本机进程），找不到看宿主的会话标记，都没有就只给公共的，末尾写明各宿主的用 `--host` 看。只决定给哪几句话，不当作调用方的认定。
+    - `--host` 点名，值同 `seat add --host`；`agy` 是 `antigravity` 的别名，`claude` 是 `claude-code` 的，凡是收 `--host` 的命令都认。没有这种宿主的，以用法错误退出，列出有哪些。
+    - 不在会话里、输出是终端、没写 `--host` 的，给人看的一页：常做的事各用哪条命令、指南在哪里。文字跟随系统语言（决定记录 0054）。输出不是终端的给公共的那份。
+    - 工具的 `guide` 动作同样加上这个宿主的一份；batolin 启动的席位由适配器在参数里写明是哪种宿主（`batolin mcp --host <宿主>`）。
   - **MCP 工具**（决定记录 0056）：`batolin mcp` 是一个 MCP 服务器，走标准输入输出，由宿主起，标准输入关了就退出。标准输入是终端时以用法错误退出，说明它是给宿主起的。只有一个工具 `batolin`，和会话平常用的那部分命令行对齐（对照表见决定记录 0056；guide 里的每条命令在表里都要有着落，由测试守着）：
     - 参数：`action`（`guide`、`send`、`reply`、`status`、`get`，没带 `--seat-socket`、`--no-seat-socket` 时另有 `join`、`leave`，必填）；`seat`、`new_line`（`join`）；`to`（`send`：席位名、主题，或 `me`）；`id`（`reply`、`get`）；`text`（`send`、`reply`）；`mark`（`send`、`reply`）；`notify`（`send`）；`offset`（`get`，从第几个字符起）。含义同对应的命令；说明的文字和 dsh 插件的工具（4.11「dsh」）出自同一处。没有的动作、多余的参数回错误，什么都不做。没有 `urgent`（决定记录 0056）。工具不标成只读。
     - 选项：`--seat-socket <路径>`，只连这个席位专用的端点（4.14），连不上就回错误，绝不改连平常的端点，也不拉起本机进程；`--no-seat-socket <原因>`，什么都不连，每次调用都回这个原因。batolin 启动的席位由适配器给两者之一：开了端点的给前者，没开的（`reply_blocked`）给后者。都不写的是人自己配的，连平常的端点，本机进程没在跑时照命令行的办法拉起。
