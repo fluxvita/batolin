@@ -53,6 +53,7 @@ import {
   updateSegmentedSlider,
 } from "./motion.js";
 import { postNativeOverlay } from "./overlay.js";
+import { OTHER_SESSION_DRAFT, PERHAPS_OTHER_DRAFT } from "./same-seat.js";
 import { renderPlainText, textElement, visible } from "./text.js";
 import { parseLinks, parseSafeLinkUrl } from "./threads.js";
 
@@ -2016,12 +2017,9 @@ export function createSeatDrawerController(deps) {
             : same === false
               ? [
                   "A new session has this name now. What was above was another one's.",
-                  "A new session has this name now: read what you wrote before you send it.",
+                  OTHER_SESSION_DRAFT,
                 ]
-              : [
-                  "A seat has this name again.",
-                  "A seat has this name again, perhaps another session: read what you wrote before you send it.",
-                ];
+              : ["A seat has this name again.", PERHAPS_OTHER_DRAFT];
         followSeatTranscript(seat, line);
       } else followOnceThere(o, seat, line);
       lastSession = session;
