@@ -9109,24 +9109,26 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         .findAll(tip, () => true)
         .map((n) => n.textContent)
         .join(" ");
+      assert.ok(feishuTip.includes("feishu · connected"), `expected heading in: ${feishuTip}`);
       assert.ok(
         feishuTip.includes(
           "A source: a script, a timer or a connector that sends messages here. Nothing can be sent to it.",
         ),
       );
-      assert.ok(feishuTip.includes("Connected."), `expected Connected. in: ${feishuTip}`);
+      assert.equal(feishuTip.includes("Connected."), false);
 
       cronEl.listeners["mousemove"]?.[0]?.({ clientX: 40, clientY: 80 } as never);
       const cronTip = dom
         .findAll(tip, () => true)
         .map((n) => n.textContent)
         .join(" ");
+      assert.ok(cronTip.includes("cron · not connected"), `expected heading in: ${cronTip}`);
       assert.ok(
         cronTip.includes(
           "A source: a script, a timer or a connector that sends messages here. Nothing can be sent to it.",
         ),
       );
-      assert.ok(cronTip.includes("Not connected."), `expected Not connected. in: ${cronTip}`);
+      assert.equal(cronTip.includes("Not connected."), false);
     } finally {
       dom.restore();
     }

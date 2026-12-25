@@ -1239,11 +1239,10 @@ export function renderTerritoryCanvas(ctx) {
       sg.addEventListener("mousemove", (e) => {
         if (viewportEl.classList.contains("is-dragging-node")) return;
         const connLabel = off ? "not connected" : "connected";
-        const connSentence = off ? "Not connected." : "Connected.";
         showTip(
           e,
           `${s.name} · ${connLabel}`,
-          `A source: a script, a timer or a connector that sends messages here. Nothing can be sent to it. ${connSentence}`,
+          "A source: a script, a timer or a connector that sends messages here. Nothing can be sent to it.",
         );
       });
       sg.addEventListener("mouseleave", hideTip);

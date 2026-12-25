@@ -1320,9 +1320,11 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         'document.getElementById("canvas-tooltip").textContent ?? ""',
       );
       assert.ok(
-        feishuTip.includes(
-          "A source: a script, a timer or a connector that sends messages here. Nothing can be sent to it.",
-        ) && feishuTip.includes("Connected."),
+        feishuTip.includes("feishu · connected") &&
+          feishuTip.includes(
+            "A source: a script, a timer or a connector that sends messages here. Nothing can be sent to it.",
+          ) &&
+          !feishuTip.includes("Connected."),
         `unexpected feishu source tooltip: ${feishuTip}`,
       );
       await cdp.send("Input.dispatchMouseEvent", {
@@ -1337,9 +1339,11 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         'document.getElementById("canvas-tooltip").textContent ?? ""',
       );
       assert.ok(
-        cronTip.includes(
-          "A source: a script, a timer or a connector that sends messages here. Nothing can be sent to it.",
-        ) && cronTip.includes("Not connected."),
+        cronTip.includes("cron · not connected") &&
+          cronTip.includes(
+            "A source: a script, a timer or a connector that sends messages here. Nothing can be sent to it.",
+          ) &&
+          !cronTip.includes("Not connected."),
         `unexpected cron source tooltip: ${cronTip}`,
       );
 
