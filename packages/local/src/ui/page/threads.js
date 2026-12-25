@@ -57,6 +57,7 @@ export function recipient(subject) {
 /** The sender's name, whatever kind. @param {Envelope} m */
 export function senderName(m) {
   if (m.from?.kind === "system") return "batolin";
+  if (m.from?.kind === "person") return "You";
   return String(m.from?.name ?? "?");
 }
 
@@ -148,7 +149,8 @@ export function buildThreads(messages, states, opts = {}) {
     t.updated = m.ts;
     const from = senderName(m);
     const to = recipient(m.subject);
-    for (const n of [from, to?.name]) {
+    const toLabel = to?.kind === "person" ? "You" : to?.name;
+    for (const n of [from, toLabel]) {
       if (n !== undefined && n !== "batolin" && !t.participants.includes(n)) t.participants.push(n);
     }
     if (to?.kind === "seat" && to.name !== t.opener && !t.assignees.includes(to.name)) {

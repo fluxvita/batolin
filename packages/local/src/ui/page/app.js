@@ -10,8 +10,9 @@ import { call, PROBLEM_TEXT, startSession } from "./boot.js";
 import {
   handleBoardEnded,
   hasVersionChanged,
+  parseCannotAnswer,
   parseUiInfo,
-  SENDING_UNAVAILABLE_MESSAGE,
+  WRITE_FROM_DETAILS_MESSAGE,
 } from "./capabilities.js";
 import { createCollabViewController } from "./collab-view.js";
 import { isSeat, seatBackground, seatTitle, stateClass } from "./graph.js";
@@ -69,6 +70,7 @@ import {
   taskTreeSummary,
   threadOrder,
 } from "./threads.js";
+import { createWakesNote } from "./wakes.js";
 
 const MAX_LOG_ROWS = 500;
 const MSG_FETCH_CONCURRENCY = 4;
@@ -266,6 +268,14 @@ const page = {
   status: statusView(),
   /** @type {Record<string, unknown> | null} */
   rules: null,
+  /** @type {Map<string, Set<string>>} */
+  cannotAnswerByLine: new Map(),
+  /** @type {Map<string, { messageId: string, line: string, seat: string | null, reason: string, ts: string }>} */
+  rejectedMessages: new Map(),
+  /** @type {Map<string, { messageId: string, line: string, seat: string | null, ts: string }>} */
+  handedMessages: new Map(),
+  /** @type {string | null} */
+  sendingUnavailableReason: null,
   rulesRev: 0,
   rulesSourceHeading: "",
   rulesRawJson: "",
@@ -728,6 +738,13 @@ const popoversCtrl = createPopoversController({
   setQuietMode,
 });
 
+const wakesNote = createWakesNote({
+  ask,
+  box: el("wakes-note"),
+  line: () => page.line,
+  connected: () => page.connected,
+});
+
 const drawerCtrl = createSeatDrawerController({
   page,
   el,
@@ -896,6 +913,8 @@ async function fetchLineSnapshot(line) {
   if (rulesRes.ok && rulesRes.result !== null && typeof rulesRes.result === "object") {
     const rObj = /** @type {{ rules?: Record<string, unknown> | null }} */ (rulesRes.result);
     snap.rules = rObj.rules ?? null;
+    const cannot = parseCannotAnswer(rulesRes.result);
+    if (cannot !== null) page.cannotAnswerByLine.set(line, cannot);
   }
   if (logRes.ok) {
     const events = logQueryEvents(logRes.result);
@@ -1004,6 +1023,7 @@ function selectLine(line) {
   if (page.queueSeat !== null) drawerCtrl.closeDrawer();
 
   void opsCtrl.loadRules();
+  wakesNote.lineChanged();
   void backfillLine(line);
   followLineLog();
   draw();
@@ -1038,6 +1058,7 @@ function pumpMsgFetchQueue() {
             page.messages = snap.messages;
             page.threads = snap.threads;
           }
+          if (job.line === (page.queueLine ?? page.line)) drawerCtrl.syncComposer();
           draw();
         }
       })
@@ -1078,11 +1099,21 @@ async function backfillLine(line) {
 
 /** @param {Record<string, unknown>} record @param {string} line @param {boolean} live */
 function ingestLogRecord(record, line, live) {
+  if (live && line === page.line) wakesNote.onRecord(record);
   applyLogRecord(record, line, live, {
     currentLine: page.line,
     queueSeat: page.queueSeat,
     addLogRow: opsCtrl.addLogRow,
     queueMsgFetch,
+    onRejected: (rej) => {
+      page.rejectedMessages.set(rej.messageId, rej);
+      drawerCtrl.syncComposer();
+      draw();
+    },
+    onHanded: (handed) => {
+      page.handedMessages.set(handed.messageId, handed);
+      drawerCtrl.syncComposer();
+    },
     onLineChange: (lc) => {
       if (lc.current !== undefined) page.current = lc.current;
       void loadLines();
@@ -1289,6 +1320,7 @@ async function onState(state) {
   say("live", "on");
   await loadLines();
   followStreams();
+  void wakesNote.refresh();
   drawerCtrl.connected();
   void loadPrimarySeats();
   void refreshInbox().then(() => draw());
@@ -1358,7 +1390,7 @@ function renderEntryDesk() {
     t("h2", `line: ${page.line ?? "—"}`),
     t("p", `${allObjs.length} seats · ${working} working`, { className: "hint" }),
   );
-  el("entry-note").replaceChildren(t("span", SENDING_UNAVAILABLE_MESSAGE, { className: "hint" }));
+  el("entry-note").replaceChildren(t("span", WRITE_FROM_DETAILS_MESSAGE, { className: "hint" }));
 
   const zeroBar = el("entry-zero-bar");
   zeroBar.hidden = allObjs.length > 0;
@@ -1446,7 +1478,7 @@ function setConstellationMode(on) {
 function renderPaletteResults() {
   const host = el("pal-results");
   const q = page.paletteQuery.trim().toLowerCase();
-  el("now-note").textContent = SENDING_UNAVAILABLE_MESSAGE;
+  el("now-note").textContent = WRITE_FROM_DETAILS_MESSAGE;
   /** @type {{ line: string, seat: string, state: string, title: string | null }[]} */
   const matches = [];
   for (const snap of collectAllLineSnapshots()) {
@@ -2056,7 +2088,7 @@ function wire() {
   el("entry-open-board-btn").addEventListener("click", () => setEntryMode(false));
   el("entry-form").addEventListener("submit", (e) => {
     e.preventDefault();
-    showReceipt(SENDING_UNAVAILABLE_MESSAGE, true);
+    showReceipt(WRITE_FROM_DETAILS_MESSAGE);
   });
 
   // Line selector menu (refresh line.list on open so newly created lines appear without reload)
@@ -2215,9 +2247,26 @@ function wire() {
       }
     });
   }
+  el("drawer-compose-input").addEventListener("input", (e) => {
+    drawerCtrl.setComposeDraft(/** @type {HTMLTextAreaElement} */ (e.target).value);
+  });
+  el("drawer-compose-input").addEventListener("keydown", (e) => {
+    const ke = /** @type {KeyboardEvent} */ (e);
+    if (isImeComposing(ke)) return;
+    if ((ke.metaKey || ke.ctrlKey) && ke.key === "Enter") {
+      ke.preventDefault();
+      void drawerCtrl.sendSeatMessage();
+    }
+  });
+  el("drawer-compose-turn").addEventListener("change", (e) => {
+    if (/** @type {HTMLInputElement} */ (e.target).checked) drawerCtrl.setComposeDeliverNow(false);
+  });
+  el("drawer-compose-now").addEventListener("change", (e) => {
+    if (/** @type {HTMLInputElement} */ (e.target).checked) drawerCtrl.setComposeDeliverNow(true);
+  });
   el("drawer-composer").addEventListener("submit", (e) => {
     e.preventDefault();
-    showReceipt(SENDING_UNAVAILABLE_MESSAGE, true);
+    void drawerCtrl.sendSeatMessage();
   });
 
   // Decision Inbox, External Link & Seat Form confirmation backdrops
@@ -2235,7 +2284,7 @@ function wire() {
   });
   el("composer").addEventListener("submit", (e) => {
     e.preventDefault();
-    showReceipt(SENDING_UNAVAILABLE_MESSAGE, true);
+    showReceipt(WRITE_FROM_DETAILS_MESSAGE);
   });
 
   // Ops view (`#view-dev`)
