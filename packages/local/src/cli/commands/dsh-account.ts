@@ -28,7 +28,13 @@ import { readOwnFile, replaceOwnFile } from "../../files.ts";
 import { resolveHome } from "../../home.ts";
 import { PROFILE_NAME } from "../../local/account-refs.ts";
 import { BUILTIN_HOST_LOOKUP } from "../../local/builtin-adapters.ts";
-import { currentHosts, findHost, givenPath, stablePath } from "../../local/host-exe.ts";
+import {
+  currentHosts,
+  findHost,
+  givenPath,
+  stablePath,
+  withScratchDir,
+} from "../../local/host-exe.ts";
 import { allSeen, seen } from "../../seen.ts";
 import { compareVersions } from "../../semver.ts";
 import { quoteWord } from "../../ui/shell.ts";
@@ -185,13 +191,15 @@ export async function createDshProfile(
     : `dsh ran, but ${profile} is not in ${dshHome}/profiles`;
 }
 
-/** Whether `exe` is dsh 0.3, and what it says its version is. */
+/**
+ * Whether `exe` is dsh 0.3, and what it says its version is. Asked with a DSH_HOME of its own: no
+ * account is touched for it.
+ */
 export async function dshVersion(
   ctx: CommandContext,
   exe: string,
-  dshHome: string,
 ): Promise<{ ok: boolean; version: string }> {
-  const v = await runDsh(ctx, exe, dshHome, ["--version"]);
+  const v = await withScratchDir((dir) => runDsh(ctx, exe, dir, ["--version"]));
   const version = v.output.trim().split("\n")[0] ?? "";
   return {
     ok: v.code === 0 && /^0\.3\./.test(version),
@@ -251,11 +259,10 @@ export const removeCommand = (dshHome: string, profile: string) =>
 export async function findDsh(
   ctx: CommandContext,
   given: unknown,
-  dshHome: string,
   recorded: string | null = null,
 ): Promise<{ exe: string } | { problem: string }> {
   if (typeof given === "string" && given !== "") {
-    const v = await dshVersion(ctx, given, dshHome);
+    const v = await dshVersion(ctx, given);
     return v.ok
       ? { exe: givenPath(resolve(given)) }
       : { problem: `${given} is not dsh 0.3 (${v.version})` };
@@ -267,7 +274,7 @@ export async function findDsh(
   for (const exe of known) {
     if (exe === null || tried.includes(exe)) continue;
     tried.push(exe);
-    if ((await dshVersion(ctx, exe, dshHome)).ok) return { exe };
+    if ((await dshVersion(ctx, exe)).ok) return { exe };
   }
   const lookup = BUILTIN_HOST_LOOKUP["dsh"];
   const found = lookup === undefined ? null : (await findHost(lookup, ctx.env)).host;
@@ -281,10 +288,9 @@ const givenDsh = (values: Record<string, unknown>) =>
 async function dshOf(
   ctx: CommandContext,
   values: Record<string, unknown>,
-  dshHome: string,
   recorded: string | null = null,
 ) {
-  const r = await findDsh(ctx, values["dsh"], dshHome, recorded);
+  const r = await findDsh(ctx, values["dsh"], recorded);
   if ("problem" in r) throw new UsageError(`${r.problem}: name it with --dsh <path>`);
   return r.exe;
 }
@@ -352,7 +358,7 @@ export async function dshAccountAdd(
   // Before anything is run: --dsh names a program, never a session's to name (8.3).
   if (session && givenDsh(values)) throw refuseExe("account add");
   if (session) refuseSessionDir(dshHome, "account add", "dsh");
-  const exe = profile === null ? null : await dshOf(ctx, values, dshHome);
+  const exe = profile === null ? null : await dshOf(ctx, values);
   const config = join(resolveHome(ctx.env), "config.json");
   const out = (line: string) => {
     if (!ctx.json) ctx.stdout.write(`${seen(line)}\n`);
@@ -529,7 +535,7 @@ export async function dshAccountRm(
   const profiles = (removed.profiles ?? []).filter((p) => PROFILE_NAME.test(p));
   if (profiles.length === 0 || !isDir(dshHome)) return EXIT.ok;
   const recorded = typeof removed.dsh === "string" && isAbsolute(removed.dsh) ? removed.dsh : null;
-  const exe = await dshOf(ctx, values, dshHome, recorded);
+  const exe = await dshOf(ctx, values, recorded);
   let failed = false;
   for (const profile of profiles) {
     const pkg = join(dshHome, "profiles", profile, "package.json");

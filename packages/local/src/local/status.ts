@@ -106,8 +106,9 @@ export interface SeatStatus {
    */
   follows_name: boolean | null;
   /**
-   * Why its session receives and cannot answer (4.14): `no_tool`, a dsh session without batolin's
-   * tool; null otherwise, and when it is not known here (another device's).
+   * Why its session cannot answer (4.14): the host's sandbox keeps it from batolin, or `no_tool`, a
+   * dsh session without batolin's tool; null otherwise, and when it is not known here (another
+   * device's).
    */
   reply_blocked: string | null;
   /** Its batches not finished, once at the limit and nothing more is pushed (4.14), or null. */
@@ -201,6 +202,8 @@ export interface StatusOptions {
     line: string,
     seat: string,
   ) => { session_id: string; pid: number | null; name: string | null }[];
+  /** Why the seat's sessions cannot answer (4.14): its instance's mode, or its declaration's. */
+  replyBlocked?: (line: string, seat: string, instance: string | null) => string | null;
   /** The session name its host lists for its live instance (Adapters.sessionName). */
   sessionName?: (line: string, seat: string) => string | null;
   /** A seat's signals: its live instance's (by seq, or null) and its account's (4.7). */
@@ -214,8 +217,6 @@ export interface StatusOptions {
   nameMismatch?: (line: string, seat: string) => string | null;
   /** Whether the seat goes with its session's name (Adapters.followsName). */
   followsName?: (line: string, seat: string) => boolean | null;
-  /** Why its session cannot answer (Adapters.replyBlocked). */
-  replyBlocked?: (line: string, seat: string) => string | null;
   /** Its unfinished batches when at the limit (Delivery.batchesFull). */
   batchesFull?: (line: string, seat: string) => BatchesFull | null;
   /** The `open_command` its adapter declared for a host kind (4.14), or null. */
@@ -785,7 +786,7 @@ export class Status {
       same_name: this.o.sameName?.(line, seat) ?? [],
       name_mismatch: this.o.nameMismatch?.(line, seat) ?? null,
       follows_name: this.o.followsName?.(line, seat) ?? null,
-      reply_blocked: this.o.replyBlocked?.(line, seat) ?? null,
+      reply_blocked: this.o.replyBlocked?.(line, seat, instance?.instance ?? null) ?? null,
       batches_full: this.o.batchesFull?.(line, seat) ?? null,
       launcher,
       open: instance === null ? null : this.openOf(instance),

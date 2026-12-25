@@ -59,6 +59,7 @@ import { lineShare } from "./commands/line-share.ts";
 import { listen } from "./commands/listen.ts";
 import { localStatus, localStop } from "./commands/local.ts";
 import { log } from "./commands/log.ts";
+import { mcp } from "./commands/mcp.ts";
 import { msgGet } from "./commands/msg.ts";
 import { msgRecent } from "./commands/msg-recent.ts";
 import { probeMark } from "./commands/probe-mark.ts";
@@ -134,6 +135,7 @@ export const COMMANDS: readonly Command[] = [
   lineDescribe,
   lineRemove,
   listen,
+  mcp,
   lineUse,
   lineShare,
   localStatus,

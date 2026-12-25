@@ -133,7 +133,12 @@ describe("batolin start", () => {
     assert.deepEqual(Object.keys(json).sort(), ["accounts", "doctor", "hosts", "line", "local"]);
     // Each builtin host looked for (4.13 step 2): what was found depends on this machine, the
     // shape does not.
-    assert.deepEqual(Object.keys(json.hosts).sort(), ["antigravity", "claude-code", "dsh"]);
+    assert.deepEqual(Object.keys(json.hosts).sort(), [
+      "antigravity",
+      "claude-code",
+      "codex",
+      "dsh",
+    ]);
     for (const h of Object.values(json.hosts) as { exe: unknown; tried: unknown }[]) {
       assert.ok(h.exe === null || typeof h.exe === "string");
       assert.ok(Array.isArray(h.tried));
@@ -932,6 +937,119 @@ describe("batolin start: dsh (4.11 dsh)", () => {
     assert.equal(dshOf(json)?.["scan"], "added");
     const config = JSON.parse(readFileSync(join(s.sb.home, "config.json"), "utf8"));
     assert.notEqual(config.adapters?.dsh, undefined);
+  });
+});
+
+describe("batolin start: Codex", () => {
+  const codexOf = (json: Record<string, unknown> | null) =>
+    ((json?.["accounts"] ?? []) as Record<string, unknown>[]).find((a) => a["host"] === "codex");
+  const configOf = (s: Awaited<ReturnType<typeof serve>>) =>
+    JSON.parse(readFileSync(join(s.sb.home, "config.json"), "utf8"));
+
+  // Fails if --yes takes ~/.codex in, or it is not listed, unselected, once it is there.
+  it("--yes: ~/.codex listed when found, never taken in", async (t) => {
+    const s = await serve(t);
+    mkdirSync(join(s.home, ".codex"));
+    const r = await cli(["start", "--yes", "--json"], s.env);
+    assert.ok(r.code === EXIT.ok || r.code === EXIT.problems, r.stderr);
+    const found = codexOf(JSON.parse(r.stdout));
+    assert.deepEqual([found?.["selected"], found?.["found_by"]], [false, "default"]);
+    assert.equal(configOf(s).adapters?.codex, undefined);
+  });
+
+  // Fails if choosing it does not take the default account in, or takes dsh in with it.
+  it("chosen: its default account taken in, no other host's", async (t) => {
+    const s = await serve(t);
+    mkdirSync(join(s.home, ".codex"));
+    const term = terminal({ raw: false });
+    const run = startIn(s, term, []);
+    await term.type("Take in", "n\n");
+    await term.type("Should batolin work with Codex too? [y/N]", "y\n");
+    await term.type("Pick a default line", "\n");
+    const { json } = await run;
+    assert.equal(codexOf(json)?.["scan"], "added");
+    assert.deepEqual(configOf(s).adapters?.codex?.env, {});
+    assert.equal(configOf(s).adapters?.dsh, undefined);
+  });
+
+  // Fails if one that was not wanted at an earlier start, and is chosen now that another is asked
+  // about, is still kept as not wanted.
+  it("not wanted before, chosen now: no longer one that is not wanted", async (t) => {
+    const s = await serve(t);
+    const other = join(s.home, "codex-work");
+    for (const dir of [join(s.home, ".codex"), other]) mkdirSync(dir);
+    const first = { host: "codex", dir: join(s.home, ".codex") };
+    decline(s.sb.home, [first]);
+    const term = terminal({ raw: false });
+    const run = startIn({ ...s, env: { ...s.env, CODEX_HOME: other } }, term, []);
+    await term.type("Take in", "n\n");
+    await term.type(`Take in Codex, ${first.dir}? [y/N]`, "y\n");
+    await term.type(`Take in Codex, ${other}? [y/N]`, "n\n");
+    await term.type("Pick a default line", "\n");
+    await run;
+    assert.deepEqual(configOf(s).adapters?.codex, { env: {} });
+    assert.equal(isDeclined(s.sb.home, first), false);
+    assert.ok(isDeclined(s.sb.home, { host: "codex", dir: other }));
+  });
+
+  // Fails if reading Codex's version lets it write into the person's CODEX_HOME or ~/.codex
+  // (a run of codex was seen to), or leaves the directory it was given behind.
+  it("its version is read with a CODEX_HOME of its own, gone after", async (t) => {
+    const s = await serve(t);
+    const mine = join(s.home, "my-codex");
+    mkdirSync(mine);
+    const exe = join(s.home, "bin", "codex");
+    mkdirSync(dirname(exe));
+    const seen = join(s.home, "seen");
+    writeFileSync(
+      exe,
+      `#!/bin/sh\nmkdir "\${CODEX_HOME:-$HOME/.codex}/tmp"\nprintf %s "$CODEX_HOME" > '${seen}'\necho codex-cli 0.179.0\n`,
+      { mode: 0o755 },
+    );
+    const r = await cli(["start", "--yes", "--exe", `codex=${exe}`, "--json"], {
+      ...s.env,
+      CODEX_HOME: mine,
+    });
+    assert.equal(JSON.parse(r.stdout).hosts.codex.version, "0.179.0", r.stderr);
+    assert.deepEqual(readdirSync(mine), []);
+    assert.equal(existsSync(join(s.home, ".codex")), false);
+    const used = readFileSync(seen, "utf8");
+    assert.ok(used !== "" && used !== mine);
+    assert.equal(existsSync(used), false, "removed");
+  });
+});
+
+describe("account add and rm --host codex", () => {
+  // Fails if an account is not taken in where the adapter looks for it (env for ~/.codex, scan
+  // for another), is not taken out again, or a directory that is not there is written.
+  it("~/.codex and another CODEX_HOME, in and out", async (t) => {
+    const s = await serve(t);
+    const account = (...argv: string[]) =>
+      cli(["account", argv[0] as string, "--host", "codex", ...argv.slice(1), "--yes"], s.env);
+    const codex = () =>
+      JSON.parse(readFileSync(join(s.sb.home, "config.json"), "utf8")).adapters?.codex;
+    const missing = await account("add");
+    assert.equal(missing.code, EXIT.usage);
+    assert.match(missing.stderr, /does not exist/);
+    mkdirSync(join(s.home, ".codex"));
+    const work = join(s.home, "codex-work");
+    mkdirSync(work);
+    assert.equal((await account("add")).code, EXIT.ok);
+    assert.equal((await account("add", work)).code, EXIT.ok);
+    assert.deepEqual(codex(), { env: {}, scan: [{ CODEX_HOME: realpathSync(work) }] });
+    assert.deepEqual(readdirSync(work), [], "nothing put into Codex's own files");
+    // One that was not wanted at an earlier start is wanted now.
+    for (const dir of [join(s.home, ".codex"), work]) {
+      decline(s.sb.home, [{ host: "codex", dir }]);
+      assert.equal((await account("add", dir)).code, EXIT.ok);
+      assert.equal(isDeclined(s.sb.home, { host: "codex", dir }), false, dir);
+    }
+    assert.equal((await account("rm")).code, EXIT.ok);
+    assert.equal(codex()?.env, undefined);
+    assert.equal((await account("rm", work)).code, EXIT.ok);
+    assert.equal(codex(), undefined);
+    const asked = await cli(["account", "add", "--host", "codex"], s.env);
+    assert.equal(asked.code, EXIT.usage, "not asked, not done");
   });
 });
 
