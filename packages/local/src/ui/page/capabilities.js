@@ -35,7 +35,9 @@ export function formatForeignSeatNote(owner) {
 
 /**
  * Resolves and caches a seat's last known non-empty `device_name` so transient hub disconnects
- * do not flip `"laptop"` to `"the remote computer"` and back.
+ * do not flip `"laptop"` to `"the remote computer"` and back. Uses the remembered name only when
+ * the state object is missing or carries `remote_reason`; once a seat moves to this computer
+ * (`obj` present without `device_name` or `remote_reason`), forgets the old name.
  * @param {{ knownDeviceNames?: Map<string, string> }} store
  * @param {string | null | undefined} line
  * @param {string} seat
@@ -47,15 +49,22 @@ export function rememberSeatDeviceName(store, line, seat, obj) {
     store.knownDeviceNames = new Map();
   }
   const key = `${line ?? ""}\0${seat}`;
+  if (obj === null || obj === undefined) {
+    return store.knownDeviceNames.get(key) ?? null;
+  }
   const cur =
-    typeof obj?.["device_name"] === "string" && obj["device_name"].trim() !== ""
+    typeof obj["device_name"] === "string" && obj["device_name"].trim() !== ""
       ? obj["device_name"].trim()
       : null;
   if (cur !== null) {
     store.knownDeviceNames.set(key, cur);
     return cur;
   }
-  return store.knownDeviceNames.get(key) ?? null;
+  if ("remote_reason" in obj && obj["remote_reason"] !== undefined) {
+    return store.knownDeviceNames.get(key) ?? null;
+  }
+  store.knownDeviceNames.delete(key);
+  return null;
 }
 
 /**

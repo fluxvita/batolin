@@ -7383,14 +7383,158 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           ),
         );
 
-        // Remembered device_name survives transient hub disconnect (device_name missing)
+        // Remembered device_name survives transient hub disconnect (missing obj or remote_reason),
+        // and is forgotten once the seat moves to this computer (no device_name and no remote_reason).
         const cacheStore: { knownDeviceNames?: Map<string, string> } = {};
         assert.equal(
-          rememberSeatDeviceName(cacheStore, "my-fleet", "api", { device_name: "laptop" }),
+          rememberSeatDeviceName(cacheStore, "my-fleet", "api", {
+            device_name: "laptop",
+            remote_reason: null,
+          }),
           "laptop",
         );
-        assert.equal(rememberSeatDeviceName(cacheStore, "my-fleet", "api", {}), "laptop");
+        assert.equal(
+          rememberSeatDeviceName(cacheStore, "my-fleet", "api", {
+            state: "unknown",
+            device_name: null,
+            remote_reason: "offline",
+          }),
+          "laptop",
+        );
         assert.equal(rememberSeatDeviceName(cacheStore, "my-fleet", "api", undefined), "laptop");
+        assert.equal(
+          rememberSeatDeviceName(cacheStore, "my-fleet", "api", {
+            seat: "api",
+            state: "idle",
+            device_name: null,
+          }),
+          null,
+        );
+        assert.equal(rememberSeatDeviceName(cacheStore, "my-fleet", "api", undefined), null);
+
+        // Full drawer scenario: seat moves from "laptop" to this computer -> next send is local
+        // ("Queued", never "Sent on to the other computer") and refusals no longer blame "laptop".
+        const moveObjects = new Map<string, Record<string, unknown>>([
+          [
+            "api",
+            {
+              seat: "api",
+              state: "idle",
+              host: "codex",
+              user: "alice",
+              device_name: "laptop",
+              remote_reason: null,
+            },
+          ],
+        ]);
+        const moveRejected = new Map<
+          string,
+          {
+            type?: "rejected" | "not_sent" | "expired";
+            messageId: string;
+            line: string;
+            seat: string | null;
+            reason: string;
+            ts: string;
+          }
+        >();
+        let moveRelayed = true;
+        let movePublishSeq = 0;
+        const moveCtrl = createSeatDrawerController({
+          page: {
+            ...page,
+            status: { objects: moveObjects },
+            knownDeviceNames: new Map(),
+            sendingUnavailableReason: null,
+            messages: new Map(),
+            handedMessages: new Map(),
+            rejectedMessages: moveRejected,
+            queueSeat: null,
+            queueLine: null,
+          },
+          el: dom.el as never,
+          ask: (async (op: string) => {
+            if (op === "rules.show") return { ok: true, result: { line: "my-fleet" } };
+            if (op === "msg.publish") {
+              movePublishSeq += 1;
+              return {
+                ok: true,
+                result: {
+                  id: `01JFMOVE${movePublishSeq}`,
+                  duplicate: false,
+                  deliveries: moveRelayed ? [] : [{ seat: "api", mode: "turn" }],
+                  relayed: moveRelayed,
+                },
+              };
+            }
+            if (op === "msg.sent") {
+              return { ok: true, result: { state: "taken" } };
+            }
+            return { ok: true, result: [] };
+          }) as never,
+          sendWs: () => false,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          closeMenus: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          recordHistory: () => {},
+          draw: () => {},
+        });
+        moveCtrl.openSeatDrawer("api");
+        await flush();
+        moveCtrl.setComposeDraft("while on laptop");
+        assert.equal(await moveCtrl.sendSeatMessage(), true);
+        await flush();
+        assert.ok(sentText().includes(RELAYED_TAKEN_MESSAGE));
+
+        // Now "api" moves to this computer (device_name: null, no remote_reason)
+        moveObjects.set("api", {
+          seat: "api",
+          state: "idle",
+          host: "codex",
+          user: "alice",
+          device_name: null,
+        });
+        moveRelayed = false;
+        moveCtrl.openSeatDrawer("api");
+        await flush();
+        moveCtrl.setComposeDraft("now on this computer");
+        assert.equal(await moveCtrl.sendSeatMessage(), true);
+        await flush();
+        const moveRow2 = () => {
+          const row = dom.findAll(
+            dom.el("drawer-sent-list"),
+            (n) => n.attrs["data-msg-id"] === "01JFMOVE2",
+          )[0];
+          return row
+            ? dom
+                .findAll(row, () => true)
+                .map((n) => n.textContent)
+                .join(" ")
+            : "";
+        };
+        const latestRowText = moveRow2();
+        assert.ok(latestRowText.includes("Queued"), `expected local Queued in ${latestRowText}`);
+        assert.equal(latestRowText.includes(RELAYED_TAKEN_MESSAGE), false);
+        assert.equal(latestRowText.includes(RELAYED_SENT_MESSAGE), false);
+
+        moveRejected.set("01JFMOVE2", {
+          type: "rejected",
+          messageId: "01JFMOVE2",
+          line: "my-fleet",
+          seat: "api",
+          reason: "the rules no longer allow this seat to receive it",
+          ts: "2026-12-25T07:06:00Z",
+        });
+        moveCtrl.syncComposer();
+        const rejAfterMove = moveRow2();
+        assert.equal(
+          rejAfterMove.includes('"laptop"'),
+          false,
+          `moved seat must not blame laptop: ${rejAfterMove}`,
+        );
+        moveCtrl.closeDrawer();
 
         // Threads message headers show "You" (never "You (you)") and "→ You" (never "→ lan_3aalice")
         const thMap = new Map([
