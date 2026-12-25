@@ -36,10 +36,13 @@ export function bodyOrRefused(body: string): string {
 
 /**
  * The text was given as an argument, where the shell runs what is in it: how it is given instead,
- * with what else was written. `to`: the seat, subject or message id, shown where it looks like one.
- * The text itself is not repeated.
+ * with every option that was written, the line above all: without it the text would go to the seat
+ * of that name on the session's own. `to`: the seat, subject or message id. What does not look
+ * like a name or an id is not in the command to copy; an option left out so is named. The text
+ * itself is not repeated.
  */
 export function asInput(
+  ctx: Pick<CommandContext, "line" | "json">,
   command: "send" | "reply",
   to: string,
   values: Record<string, unknown>,
@@ -47,18 +50,20 @@ export function asInput(
   const plain = (v: unknown): v is string =>
     typeof v === "string" && /^[A-Za-z0-9_.][A-Za-z0-9_.-]{0,199}$/.test(v);
   const given = plain(to) ? to : command === "send" ? "<seat>" : "<id>";
-  const options = [
-    ...["reply-to", "deliver", "mark"].flatMap((o) =>
-      plain(values[o]) ? [`--${o} ${values[o]}`] : [],
-    ),
-    ...["urgent", "notify", "as-person", "listen"].flatMap((o) =>
-      values[o] === true ? [`--${o}`] : [],
-    ),
-  ];
+  const written = Object.entries({
+    ...values,
+    ...(ctx.line === undefined ? {} : { line: ctx.line }),
+    ...(ctx.json ? { json: true } : {}),
+  }).filter(([, v]) => v !== undefined && v !== false);
+  const kept = written.filter(([, v]) => v === true || plain(v));
+  const options = kept.map(([o, v]) => (v === true ? `--${o}` : `--${o} ${v}`));
+  const left = written.filter((w) => !kept.includes(w)).map(([o]) => `--${o}`);
   const line = ["batolin", command, given, ...options, ...(command === "send" ? ["-"] : [])];
   const what = command === "send" ? "message" : "answer";
+  // Before the command, not after it: copied along, the shell would run it.
+  const without = left.length === 0 ? "" : ` (left out: ${left.join(", ")})`;
   return new UsageError(
-    `the ${what} is read from standard input, not given as an argument; nothing was sent. Write:\n${line.join(" ")} <<'E'\nyour ${what}\nE`,
+    `the ${what} is read from standard input, not given as an argument; nothing was sent. Write${without}:\n${line.join(" ")} <<'E'\nyour ${what}\nE`,
   );
 }
 
@@ -286,7 +291,7 @@ export const send: Command = {
   async run(ctx, { values, positionals }) {
     const [seat, dash, ...rest] = positionals;
     if (seat !== undefined && (dash !== "-" || rest.length > 0))
-      throw asInput("send", seat, values);
+      throw asInput(ctx, "send", seat, values);
     if (seat === undefined) {
       throw new UsageError("give a seat or subject and - (the body is read from standard input)");
     }

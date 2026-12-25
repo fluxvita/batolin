@@ -90,7 +90,7 @@ export const reply: Command = {
   async run(ctx, { values, positionals }) {
     const [id, ...rest] = positionals;
     if (id === undefined) throw new UsageError("give one message id");
-    if (rest.length > 0) throw asInput("reply", id, values);
+    if (rest.length > 0) throw asInput(ctx, "reply", id, values);
     if (values["listen"] === true) onlyAgy(ctx, "--listen");
     const mark = markOf(values);
     const client = await ctx.connect();

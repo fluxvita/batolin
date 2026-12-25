@@ -110,8 +110,12 @@ describe("batolin reply", () => {
 
 describe("a text given as an argument (#776)", () => {
   const TEXT = "It asks $(id) 50 times a day.";
-  const told = async (go: (r: ReturnType<typeof rig>) => Promise<unknown>) => {
+  const told = async (
+    go: (r: ReturnType<typeof rig>) => Promise<unknown>,
+    globals: { line?: string; json?: boolean } = {},
+  ) => {
     const r = rig({});
+    Object.assign(r.ctx, { json: false, ...globals });
     let said = "";
     await assert.rejects(go(r), (e: unknown) => {
       said = (e as Error).message;
@@ -141,8 +145,26 @@ describe("a text given as an argument (#776)", () => {
     ])
       assert.match(
         await told((r) => send.run(r.ctx, { values, positionals })),
-        /^the message is .*\nbatolin send orch --reply-to ABCD --deliver turn --notify - <<'E'\nyour message\nE$/,
+        /^the message is .*\nbatolin send orch --notify --reply-to ABCD --deliver turn - <<'E'\nyour message\nE$/,
       );
+  });
+
+  // Fails if the line is dropped: copied, the text goes to the seat of that name on the session's
+  // own line, and nothing says so.
+  it("the line it was for is in it, and an option left out is named", async () => {
+    const go = (values: Record<string, string | boolean>) => (r: ReturnType<typeof rig>) =>
+      send.run(r.ctx, { values, positionals: ["orch", TEXT] }) as Promise<unknown>;
+    assert.match(
+      await told(go({}), { line: "team", json: true }),
+      / Write:\nbatolin send orch --line team --json - <<'E'\n/,
+    );
+    const answer = (r: ReturnType<typeof rig>) =>
+      reply.run(r.ctx, { values: {}, positionals: ["K7QD", TEXT] }) as Promise<unknown>;
+    assert.match(await told(answer, { line: "team" }), /\nbatolin reply K7QD --line team <<'E'\n/);
+    assert.match(
+      await told(go({ mark: "$(id)", notify: true }), { line: "a b" }),
+      / Write \(left out: --mark, --line\):\nbatolin send orch --notify - <<'E'\n/,
+    );
   });
 
   // Fails if words that are no id, a seat's name or an option's value get into a line to copy.
