@@ -2036,6 +2036,18 @@ export function renderTerritoryCanvas(ctx) {
         ng.append(sub);
       }
 
+      // Messages that could not be put into its session (4.14 failed_deliveries): on the avatar.
+      const lost = Number(n.obj["failed_deliveries"] ?? 0);
+      if (!n.isBlackbox && lost > 0) {
+        const g = svgEl(doc, "g", { class: "t-lost" });
+        const say = svgEl(doc, "title", {});
+        say.textContent = `${lost} ${lost === 1 ? "message" : "messages"} could not be put into this session`;
+        const count = svgEl(doc, "text", { x: n.x + 10, y: n.y + 12.6, class: "t-lost-n" });
+        count.textContent = lost > 9 ? "9+" : String(lost);
+        g.append(say, svgEl(doc, "circle", { cx: n.x + 10, cy: n.y + 9.5, r: 7 }), count);
+        ng.append(g);
+      }
+
       // Right-Edge Port Handle (drag wire to another seat to open pre-wired conditional dispatch!)
       if (!isPerm) {
         const px = n.x + n.w;
@@ -2192,20 +2204,18 @@ export function renderTerritoryCanvas(ctx) {
       svg.append(ng);
     }
 
-    // Figma-style dashed group selection bounding box + inline floating "打包成组" pill
+    // Dashed multi-selection bounding box around selected board items.
     if (!isPerm && ctx.selectedNodes.size > 0) {
       let minX = Number.POSITIVE_INFINITY;
       let minY = Number.POSITIVE_INFINITY;
       let maxX = Number.NEGATIVE_INFINITY;
       let maxY = Number.NEGATIVE_INFINITY;
-      let groupableCnt = 0;
       for (const n of lay.nodes) {
-        if (!ctx.selectedNodes.has(n.name)) continue;
+        if (n.elevated || !ctx.selectedNodes.has(n.name)) continue;
         minX = Math.min(minX, n.x);
         minY = Math.min(minY, n.y);
         maxX = Math.max(maxX, n.x + n.w);
         maxY = Math.max(maxY, n.y + n.h);
-        if (!n.isHub && n.name !== "router") groupableCnt += 1;
       }
       for (const gh of lay.attentionGhosts) {
         if (!ctx.selectedNodes.has(gh.seat)) continue;
@@ -2213,7 +2223,20 @@ export function renderTerritoryCanvas(ctx) {
         minY = Math.min(minY, gh.y);
         maxX = Math.max(maxX, gh.x + gh.w);
         maxY = Math.max(maxY, gh.y + gh.h);
-        if (gh.seat !== "router") groupableCnt += 1;
+      }
+      for (const s of lay.sources) {
+        if (!ctx.selectedNodes.has(`src:${s.name}`)) continue;
+        minX = Math.min(minX, s.x);
+        minY = Math.min(minY, s.y);
+        maxX = Math.max(maxX, s.x + s.w);
+        maxY = Math.max(maxY, s.y + s.h);
+      }
+      for (const p of lay.pools) {
+        if (!ctx.selectedNodes.has(`pool:${p.key}`)) continue;
+        minX = Math.min(minX, p.x);
+        minY = Math.min(minY, p.y);
+        maxX = Math.max(maxX, p.x + p.w);
+        maxY = Math.max(maxY, p.y + p.h);
       }
       if (Number.isFinite(minX) && maxX > minX && maxY > minY) {
         const pad = 10;
