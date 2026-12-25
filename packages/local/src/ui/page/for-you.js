@@ -501,7 +501,7 @@ export function createForYouController(deps) {
   /**
    * The seat each draft is written to, as it was when its box was opened (same-seat.js): kept as
    * long as the draft, by the question answered or the seat written to.
-   * @type {Map<string, { line: string, seat: string, watch: ReturnType<typeof watchSeat>, draft: () => string, told: string }>}
+   * @type {Map<string, { line: string, seat: string, watch: ReturnType<typeof watchSeat>, draft: () => string, told: number }>}
    */
   const watches = new Map();
   /**
@@ -510,7 +510,10 @@ export function createForYouController(deps) {
    */
   const shownBoxes = new Map();
 
-  /** Looks at the seats of all drafts again; a box shown says it in place, also while typed in. */
+  /**
+   * Looks at the seats of all drafts again; a box shown says it in place, also while typed in.
+   * At every draw of the page, the list shown or not: a seat gone for a moment is seen only then.
+   */
   function lookAtSeats() {
     for (const w of watches.values()) {
       const { seatObj, lineKnown } = seatObjectFor(w.line, w.seat);
@@ -921,7 +924,7 @@ export function createForYouController(deps) {
     const watchKey = replyMsgId ?? `new\0${cfg.line}\0${cfg.seat}`;
     if (!watches.has(watchKey)) {
       const { line, seat } = cfg;
-      watches.set(watchKey, { line, seat, watch: watchSeat(), draft: getDraft, told: "" });
+      watches.set(watchKey, { line, seat, watch: watchSeat(), draft: getDraft, told: 0 });
       lookAtSeats();
     }
     const watched = watches.get(watchKey);
@@ -929,8 +932,9 @@ export function createForYouController(deps) {
     otherSeat.setAttribute("role", "alert");
     const tellOther = () => {
       const note = getDraft().trim() === "" ? "" : (watched?.watch.note() ?? "");
-      if (watched !== undefined && note !== "" && note !== watched.told) {
-        watched.told = note;
+      const times = watched?.watch.times() ?? 0;
+      if (watched !== undefined && note !== "" && times !== watched.told) {
+        watched.told = times;
         // "Now" was meant for the session that was there.
         cfg.onDeliverChange(false);
         turnInp.checked = true;
@@ -1721,6 +1725,7 @@ export function createForYouController(deps) {
     markMessages,
     openNewMessage,
     getThreadDecisionState,
+    lookAtSeats,
     render,
   };
 }

@@ -17,6 +17,12 @@ export function watchSeat() {
   let was = null;
   let gone = false;
   let note = "";
+  let times = 0;
+  /** @param {string} text */
+  const went = (text) => {
+    note = text;
+    times++;
+  };
   return {
     /**
      * @param {Record<string, unknown> | undefined} o its state object now (undefined: no seat has
@@ -36,14 +42,16 @@ export function watchSeat() {
       // One of another computer that the hub cannot say now: where it was.
       const unsaid = at === "" && "remote_reason" in o;
       const device = unsaid ? was.device : at === localDevice ? "" : at;
-      if (device !== was.device) note = OTHER_SESSION_DRAFT;
+      if (device !== was.device) went(OTHER_SESSION_DRAFT);
       else if (gone && (session === null || was.session === null)) {
-        if (note === "") note = PERHAPS_OTHER_DRAFT;
-      } else if (gone && session !== was.session) note = OTHER_SESSION_DRAFT;
+        went(note === "" ? PERHAPS_OTHER_DRAFT : note);
+      } else if (gone && session !== was.session) went(OTHER_SESSION_DRAFT);
       gone = false;
       was = { device, session };
     },
     /** What to say beside the draft ("": it is the same seat). */
     note: () => note,
+    /** How often the name went to another: told of one, the person is told of the next as well. */
+    times: () => times,
   };
 }

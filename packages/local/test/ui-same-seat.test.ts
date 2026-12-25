@@ -23,6 +23,18 @@ describe("the seat a draft was written to", () => {
     assert.equal(noteAfter(here(), there, undefined, there), OTHER_SESSION_DRAFT);
   });
 
+  // Fails if the person, told of one, is not told that it went on to a third.
+  it("twice: counted twice", () => {
+    const w = watchSeat();
+    w.see(here(), "desk");
+    w.see(there, "desk");
+    assert.equal(w.times(), 1);
+    w.see(there, "desk");
+    assert.equal(w.times(), 1);
+    w.see({ seat: "dev", device_name: "laptop" }, "desk");
+    assert.equal(w.times(), 2);
+  });
+
   // Fails if the same seat is taken for another: one changing, one away and back, one cleared
   // (`/clear` gives a session a new id), one the hub cannot say the computer of for a while.
   it("the same one: nothing", () => {

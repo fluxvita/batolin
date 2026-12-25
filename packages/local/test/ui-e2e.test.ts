@@ -2340,6 +2340,63 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     }
   });
 
+  // Fails if a seat that is gone is noticed only as the page is drawn: a tab in the background draws
+  // nothing, and an answer half written would go to whoever has the name next, without a word.
+  it("the name goes to a new session while nothing is drawn: said beside the answer", async () => {
+    const { cdp, targetId } = await openPage("about:blank");
+    try {
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const Real = window.WebSocket;
+          window.WebSocket = class extends Real {
+            send(frame) {
+              try {
+                const m = JSON.parse(frame);
+                if (m.follow === "board.follow") window.__board = { ws: this, id: m.id };
+              } catch {}
+              super.send(frame);
+            }
+          };
+          window.__push = (event) => window.__board.ws.dispatchEvent(new MessageEvent("message", {
+            data: JSON.stringify({ type: "event", id: window.__board.id, event }),
+          }));
+        })();`,
+      });
+      await cdp.send("Page.navigate", { url: `http://127.0.0.1:${demoPort}/` });
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && !document.getElementById("for-you-pill").hidden',
+      );
+      const seatOf = 'document.querySelector(".fy-composer")?.dataset.fyComposeSeat';
+      await cdp.click("#for-you-pill");
+      await cdp.waitFor('document.querySelector(".fy-card.is-waiting") !== null');
+      await cdp.eval(
+        '[...document.querySelectorAll(".fy-card.is-waiting button")].find((b) => b.textContent === "Reply").click()',
+      );
+      await cdp.waitFor(seatOf);
+      // The demo's @ios, on alice-desktop: it stays there, so that only the moment without tells.
+      const [line, seat] = (await cdp.eval<string>(seatOf)).split(":");
+      assert.deepEqual([line, seat], ["my-fleet", "ios"]);
+      await cdp.eval(`(() => {
+        const box = document.querySelector(".fy-composer textarea");
+        box.value = "the first one";
+        box.dispatchEvent(new Event("input", { bubbles: true }));
+        // Both in one go: no draw between them.
+        window.__push(${JSON.stringify({ type: "gone", line, seat })});
+        window.__push(${JSON.stringify({ type: "status", line, status: { seat, state: "idle", user: "alice", session_id: "new", device_name: "alice-desktop" } })});
+      })()`);
+      await cdp.waitFor(
+        '/has this name/.test(document.querySelector(".fy-other-seat")?.textContent ?? "")',
+      );
+      assert.equal(
+        await cdp.eval<string>('document.querySelector(".fy-composer textarea").value'),
+        "the first one",
+      );
+      assert.deepEqual(cdp.pageErrors, []);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
   it("Overlay (/overlay): 3 tabs (needs/active/all), bead morph, zero console errors", async () => {
     const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/overlay`);
     try {

@@ -10351,6 +10351,19 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         await press();
         assert.equal(published().length, 1);
         assert.equal(published()[0]?.params["reply_to"], question.message.id);
+
+        // Written again, the list put away: the seat goes, and another session here has the name.
+        await list.refreshInbox();
+        await one((n) => n.tag === "button" && words(n) === "Reply").dispatch("click");
+        box().value = "one more thing";
+        await box().dispatch("input");
+        assert.equal(told(), "", "to the one that has it now");
+        objects.delete("dev");
+        list.lookAtSeats();
+        objects.set("dev", { ...mine, session_id: "two" });
+        list.lookAtSeats();
+        list.render({ force: true });
+        assert.match(told(), /has this name (now|again)/);
       });
 
     it("reuses #707 composer for inline reply_to and cross-line New message, paginates older messages, handles delivery refusal revert, and enforces plain-text + 0048 link guardrails", async () => {
