@@ -69,6 +69,7 @@ import {
   taskTreeSummary,
   threadOrder,
 } from "./threads.js";
+import { createWakesNote } from "./wakes.js";
 
 const MAX_LOG_ROWS = 500;
 const MSG_FETCH_CONCURRENCY = 4;
@@ -728,6 +729,13 @@ const popoversCtrl = createPopoversController({
   setQuietMode,
 });
 
+const wakesNote = createWakesNote({
+  ask,
+  box: el("wakes-note"),
+  line: () => page.line,
+  connected: () => page.connected,
+});
+
 const drawerCtrl = createSeatDrawerController({
   page,
   el,
@@ -1004,6 +1012,7 @@ function selectLine(line) {
   if (page.queueSeat !== null) drawerCtrl.closeDrawer();
 
   void opsCtrl.loadRules();
+  wakesNote.lineChanged();
   void backfillLine(line);
   followLineLog();
   draw();
@@ -1078,6 +1087,7 @@ async function backfillLine(line) {
 
 /** @param {Record<string, unknown>} record @param {string} line @param {boolean} live */
 function ingestLogRecord(record, line, live) {
+  if (live && line === page.line) wakesNote.onRecord(record);
   applyLogRecord(record, line, live, {
     currentLine: page.line,
     queueSeat: page.queueSeat,
@@ -1289,6 +1299,7 @@ async function onState(state) {
   say("live", "on");
   await loadLines();
   followStreams();
+  void wakesNote.refresh();
   drawerCtrl.connected();
   void loadPrimarySeats();
   void refreshInbox().then(() => draw());

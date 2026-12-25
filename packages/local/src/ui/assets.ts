@@ -35,6 +35,7 @@ const SCRIPTS = [
   "threads.js",
   "timeline-rail.js",
   "triage-dock.js",
+  "wakes.js",
 ] as const;
 
 const SHELL = `<!doctype html>
@@ -83,6 +84,7 @@ const SHELL = `<!doctype html>
 <div id="live-nudge-bar" class="live-nudge-bar" role="status" aria-live="polite" hidden></div>
 
 <main>
+<div id="wakes-note" class="wakes-note" role="status" hidden></div>
 <div id="view-now" class="workspace-shell">
 <section id="canvas-stage" class="canvas-stage" aria-label="Board canvas">
 <canvas id="canvas-ambient" class="canvas-ambient" aria-hidden="true"></canvas>

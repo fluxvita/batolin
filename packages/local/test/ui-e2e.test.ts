@@ -1511,6 +1511,46 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     }
   });
 
+  // Fails if app.js does not tell the note that another line is shown: it would come, or stay with
+  // the line before's words, up to a minute late (#702); or if the page's head lies over it.
+  it("a line whose wake-ups are used up says so at its top, another one does not", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.getElementById("line-select")?.options.length > 0',
+      );
+      const show = (line: string) =>
+        cdp.eval(`(() => {
+          const sel = document.getElementById("line-select");
+          sel.value = ${JSON.stringify(line)};
+          sel.dispatchEvent(new Event("change", { bubbles: true }));
+        })()`);
+      const note = 'document.getElementById("wakes-note")';
+      await show("my-fleet");
+      await cdp.waitFor("document.querySelector('#territory-graph [data-seat=\"ui\"]') !== null");
+      assert.equal(await cdp.eval<boolean>(`${note}.hidden`), true);
+      await show("solo-desk");
+      await cdp.waitFor(`!${note}.hidden`);
+      assert.match(
+        await cdp.eval<string>(`${note}.textContent`),
+        /^No wake-ups left on this line for this computer: all 1000 .* Limit: line_day in/,
+      );
+      const onTop = await cdp.eval<boolean>(`(() => {
+        const r = ${note}.getBoundingClientRect();
+        const at = (x, y) => document.elementFromPoint(x, y)?.closest("#wakes-note") !== null;
+        return [r.left + 8, (r.left + r.right) / 2, r.right - 8].every(
+          (x) => at(x, r.top + 3) && at(x, r.bottom - 3),
+        );
+      })()`);
+      assert.equal(onTop, true, "nothing lies over it");
+      await show("my-fleet");
+      await cdp.waitFor(`${note}.hidden`);
+      assert.deepEqual(cdp.pageErrors, []);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
   // Fails if app.js does not tell the drawer that its connection is gone, or is there again: the
   // conversation would stop without a word, or stay "not live" for good (#701).
   it("a conversation goes on after the page's connection was lost, nothing in it twice", async () => {
