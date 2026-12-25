@@ -262,6 +262,7 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
       made.stderr,
       /this is opened only once you have confirmed which computer is theirs/,
     );
+    assert.match(made.stdout, /Then ask them whether that computer is theirs, and confirm it/);
     const joined = await paired(all, laptop, `127.0.0.1:${port}`, code);
     const check = /its check code, ([0-9A-Z]{5}-[0-9A-Z]{5}),/.exec(joined)?.[1] ?? "none";
     await seesIt(all, laptop);
