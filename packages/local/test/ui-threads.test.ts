@@ -3368,4 +3368,57 @@ describe("batolin ui: collab archive search & urgency smart sort", () => {
     assert.equal(th.participants.includes("?"), false);
     assert.equal(th.participants.includes("lan_3aalice"), false);
   });
+
+  it("populates recognizable Needs-you ghost reason labels and reserves top room for Sources heading (#732)", () => {
+    const lay = territoryLayout({
+      objects: [
+        { seat: "hub", user: "alice", device_name: "d1", state: "idle", instance: "i0" },
+        {
+          seat: "ask-seat",
+          user: "alice",
+          device_name: "d1",
+          state: "blocked",
+          instance: "i1",
+          signals: { question: { kind: "question", text: "Which bundle?" } },
+        },
+        {
+          seat: "perm-seat",
+          user: "alice",
+          device_name: "d1",
+          state: "blocked",
+          instance: "i2",
+          signals: { question: { kind: "permission", text: "Allow write?" } },
+        },
+        {
+          seat: "fail-seat",
+          user: "alice",
+          device_name: "d2",
+          state: "failed",
+          error: "exit 1",
+          instance: "i3",
+        },
+        { seat: "w1", user: "alice", device_name: "d2", state: "idle", instance: "i4" },
+        { seat: "w2", user: "alice", device_name: "d2", state: "idle", instance: "i5" },
+        { seat: "feishu", state: "connected" },
+        { seat: "cron", state: "disconnected" },
+      ],
+      rules: { version: 2, star: { hub: "hub" } },
+      localDevice: "d1",
+      me: "alice",
+      width: 1200,
+    });
+
+    const bySeat = new Map(lay.attentionGhosts.map((g) => [g.seat, g]));
+    assert.equal(bySeat.get("ask-seat")?.reasonLabel, "question");
+    assert.equal(bySeat.get("ask-seat")?.subtitle, "Which bundle?");
+    assert.equal(bySeat.get("perm-seat")?.reasonLabel, "permission");
+    assert.equal(bySeat.get("fail-seat")?.reasonLabel, "failed");
+    assert.equal(bySeat.get("fail-seat")?.subtitle, "exit 1");
+    assert.equal(lay.sources.length, 2);
+    const minSrcY = Math.min(...lay.sources.map((s) => s.y));
+    assert.ok(
+      minSrcY >= 34,
+      `sources must leave top margin for Sources heading (got y=${minSrcY})`,
+    );
+  });
 });
