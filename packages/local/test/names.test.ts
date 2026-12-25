@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { hubLines } from "../src/cli/commands/line-remove.ts";
+import { showSeat } from "../src/cli/commands/status.ts";
 import { confirmPage, confirmSummary } from "../src/cli/confirm-page.ts";
 import { whoConfirms } from "../src/cli/confirming.ts";
 import { joinRefusedLine } from "../src/cli/joins-refused.ts";
@@ -159,6 +160,26 @@ describe("the confirmation page's names", () => {
     );
   });
 
+  // Fails if a line's own name is cut: two lines may differ in their last letters only, and a removal
+  // is for good.
+  it("a line's name whole, as long as one may be", () => {
+    const line = `${"customer-support-escalation-".repeat(3).slice(0, 57)}-europe`;
+    assert.equal(line.length, 64);
+    const rules = JSON.stringify({ version: 3 });
+    const lists = { devices_shown: [], collaborators_shown: [], names_released: [] };
+    for (const [kind, params] of [
+      ["line.remove", { line, ...lists }],
+      ["line.rules", { line, previous: rules, rules, names_released: [] }],
+      ["line.create", { name: line, rules: "{}" }],
+      ["line.create", { name: line, rules: JSON.stringify({ version: 3, sources: { ci: {} } }) }],
+    ] as const) {
+      const said = page(kind, params).join("\n");
+      assert.ok(said.includes(`line "${line}"`), said);
+    }
+    const summary = confirmSummary({ proposal_id: "p", kind: "line.remove", params: { line } });
+    assert.ok(summary.includes(`line "${line}"`), summary);
+  });
+
   // Fails if an account's name, or an identifier that is not one, or a device's among others,
   // stands on the page as it is.
   it("an account's and others in quotes; what is no identifier too", () => {
@@ -239,6 +260,16 @@ describe("other places names are said", () => {
     const who = whoConfirms({ account: "lan:maria", device_name: NAME });
     assert.ok(who.includes(`"${SHOWN}"`), who);
     for (const said of [listed, refused.message, who]) assert.ok(!said.includes(NAME), said);
+  });
+
+  // Fails if status --seat has another session's name, or its own session's, as it is.
+  it("status of a seat: sessions'", () => {
+    const said = showSeat({
+      ...{ seat: "dev", line: "team", state: "idle", host: "claude-code", session_id: "s" },
+      ...{ same_name: [{ session_id: "t", pid: null, name: NAME }], name_mismatch: NAME },
+    } as unknown as Parameters<typeof showSeat>[0]);
+    assert.equal(said.split(`"${SHOWN}"`).length - 1, 2, said);
+    assert.ok(!said.includes(NAME), said);
   });
 
   // Fails if a session's name is said as it is.

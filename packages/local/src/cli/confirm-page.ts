@@ -12,6 +12,7 @@ import { boundDevice, isStableUser, validateRules } from "@fluxvita/batolin-prot
 import { checkCode } from "../hub/device/register.ts";
 import { type RulesChange, rulesChanges } from "../hub/proposals/rules-diff.ts";
 import { isDefaultRules } from "../local/line-files.ts";
+import { quoted } from "../names.ts";
 import { nameLines, short } from "./names.ts";
 import { visible } from "./picker.ts";
 
@@ -41,6 +42,11 @@ const user = (v: unknown) =>
   isStableUser(v) ? visible(v) : short(typeof v === "string" ? v : json(v));
 /** The name of a line or a seat, as it is when it is one (4.3); what is not, in quotes. */
 const own = (v: unknown) => (isName(v) ? v : short(typeof v === "string" ? v : json(v)));
+/**
+ * The line a proposal is about, in quotes. One that is a line's name is whole, however long: nothing
+ * in it can pass for ours, and two lines may differ in their last letters only.
+ */
+const lineName = (v: unknown) => (isName(v) ? quoted(v) : short(v));
 /** A value as one line of JSON, controls made visible. */
 const json = (v: unknown) => (v === undefined ? "(not written)" : visible(JSON.stringify(v)));
 
@@ -161,13 +167,13 @@ export function confirmPage(content: Record<string, unknown>): string[] {
       // them with this batolin's own, never by what the proposer says; signed whole all the same.
       if (isDefaultRules(String(params["rules"] ?? ""))) {
         lines.push(
-          `  create line ${short(params["name"])} with the default rules (this batolin's): any device may register any seat name, seats may write to each other, no source publishes`,
+          `  create line ${lineName(params["name"])} with the default rules (this batolin's): any device may register any seat name, seats may write to each other, no source publishes`,
           ...joiningLines(params["joining"]),
         );
         break;
       }
       lines.push(
-        `  create line ${short(params["name"])}; what its rules give by name:`,
+        `  create line ${lineName(params["name"])}; what its rules give by name:`,
         ...givenByName(String(params["rules"] ?? ""), String(params["name"] ?? ""), params),
         // The device that submitted it joins the line with it (5.10).
         ...joiningLines(params["joining"]),
@@ -198,7 +204,7 @@ export function confirmSummary(content: Record<string, unknown>): string {
   const head = `proposal ${text(content["proposal_id"])}, ${text(content["kind"])}`;
   if (content["kind"] === "line.remove") {
     const line = ((content["params"] ?? {}) as Record<string, unknown>)["line"];
-    return `${head}: line ${short(line)} goes, for good`;
+    return `${head}: line ${lineName(line)} goes, for good`;
   }
   if (content["kind"] !== "line.rules") return head;
   const params = (content["params"] ?? {}) as Record<string, unknown>;
@@ -247,7 +253,7 @@ function lineRemoveLines(params: Record<string, unknown>): string[] {
   const collaborators = rows("collaborators_shown");
   const released = rows("names_released");
   return [
-    `  REMOVE line ${short(params["line"])}, for good: its rules, its names and what waits on the hub; this cannot be undone`,
+    `  REMOVE line ${lineName(params["line"])}, for good: its rules, its names and what waits on the hub; this cannot be undone`,
     ...(devices.length === 0
       ? ["  no device of yours takes part in it"]
       : [
@@ -356,7 +362,7 @@ export function wideningLines(content: Record<string, unknown>): string[] {
 }
 
 function rulesLines(params: Record<string, unknown>): string[] {
-  const lines = [`  change the rules of line ${short(params["line"])}`];
+  const lines = [`  change the rules of line ${lineName(params["line"])}`];
   let changes: ReturnType<typeof rulesChanges>;
   try {
     changes = rulesChanges(String(params["previous"]), String(params["rules"]));
