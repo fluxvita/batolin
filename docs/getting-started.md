@@ -122,6 +122,21 @@ A message arrives wrapped twice: batolin's own batch (its first line says the me
 
 `batolin log` shows each step (accepted, handed to the session, read). `batolin queue <seat>` shows what a seat has not finished.
 
+### 5.1 When you are away: the page
+
+**Who:** you. A session cannot open the page.
+
+```sh
+btl ui
+```
+
+opens batolin's page in your browser: your lines, their seats and what they are doing.
+
+- **A session writes to you when it needs you.** It does so when it needs a decision only you can make, when the work you asked for is done, or when something went wrong. It helps to say it when you go, for example: "I am leaving now; tell me when it is done". You find these messages on the page under "For you", over all your lines, with what waits for your answer first. `btl status` says how many there are.
+- **Answer there.** The session gets your answer as a message from you. What cannot be undone, and what a session asks in its own window, a permission for example, you still answer in that window.
+- **Write to a seat** by opening it on the page, or in your own terminal with `btl send review -` (the text on standard input). It goes in when the session's turn ends; "Now" on the page, or `--urgent`, puts it in at once.
+- **Add a seat** with "New seat". The page shows what it will write to `config.json` before it writes it. Section 6 does the same in the terminal, and says what a seat needs first.
+
 ## 6. A seat started by a message
 
 **Who:** trusting the directory is yours; declaring the seat is a command your agent can run when you ask (`btl seat add`), and you check what it wrote. From a session it may not give the seat a command of its own or a permission mode that skips the asking: those are yours, in your own terminal.
