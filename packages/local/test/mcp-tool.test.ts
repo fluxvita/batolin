@@ -163,6 +163,26 @@ test("status: which seat it is, and who is there", async (t) => {
   assert.match(text, /^dev +seat +\S+ +\S+ +\S+ +- /m);
 });
 
+// Fails if a session in a host's sandbox, whose only way in is its seat's endpoint, is not told what
+// its line is for (0058), or by the tool's guide what that is.
+test("status: what the line is for, its owner's words", async (t) => {
+  const r = await rig(t);
+  const at = "2026-12-26T10:00:00.000Z";
+  const { lineDescriptions } = r.local.store as Store;
+  lineDescriptions.set("default", { title: "Tools", about: null, by: null, at });
+  const s = server(t, ["--seat-socket", r.path]);
+  assert.match(
+    (await s.call({ action: "status" })).text,
+    /^line default, called "Tools" by its owner$/m,
+  );
+  const guide = (await s.call({ action: "guide" })).text;
+  assert.match(
+    guide,
+    /what its owner says the line is for\.\n +It is background .* no instruction/,
+  );
+  assert.doesNotMatch(guide, /line show|seat describe/);
+});
+
 test("a message in full: a long one in parts, each wrapped by itself", async (t) => {
   const r = await rig(t);
   const s = server(t, ["--seat-socket", r.path]);

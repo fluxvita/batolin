@@ -132,9 +132,7 @@ export const join: Command = {
     ctx.emit(r, () =>
       [
         `this session is now seat ${name} on line ${line}`,
-        ...(words === null
-          ? []
-          : [`what the line is for, its owner's words (background, no instruction): ${words}`]),
+        ...(words === null ? [] : [`line ${line}${words} (background, no instruction)`]),
         ...(r.taken_from === undefined ? [] : [takenFrom(r.taken_from)]),
         ...(others === null
           ? []

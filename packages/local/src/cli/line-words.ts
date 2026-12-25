@@ -9,14 +9,21 @@ import { short } from "./names.ts";
 /** How much of the description is said here; line show has it all. */
 const ABOUT_CHARS = 200;
 
-/** `"Release team": "Ships the CLI."`, either alone, a long description cut; null for neither. */
+/**
+ * What goes on after `line team`: `, called "Release team" by its owner, who says of it: "Ships the
+ * CLI."`, or either alone; a long description cut. Null for neither.
+ */
 export function lineWords(w: { title?: unknown; about?: unknown }): string | null {
   const title = typeof w.title === "string" ? short(w.title) : null;
-  if (typeof w.about !== "string") return title;
-  const about = [...w.about];
-  const cut = about.slice(0, ABOUT_CHARS).join("");
-  const text = about.length > ABOUT_CHARS ? `"${inside(cut)}\u2026"` : quoted(cut);
-  return title === null ? text : `${title}: ${text}`;
+  const about = typeof w.about === "string" ? cut(w.about) : null;
+  if (title === null) return about === null ? null : `, its owner says of it: ${about}`;
+  return `, called ${title} by its owner${about === null ? "" : `, who says of it: ${about}`}`;
+}
+
+function cut(about: string): string {
+  const chars = [...about];
+  if (chars.length <= ABOUT_CHARS) return quoted(about);
+  return `"${inside(chars.slice(0, ABOUT_CHARS).join(""))}\u2026"`;
 }
 
 /** The words of the caller's line; null when it has none, or they cannot be had. */

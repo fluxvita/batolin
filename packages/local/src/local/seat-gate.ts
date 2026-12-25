@@ -31,6 +31,8 @@ export const ALLOWED: Readonly<Record<string, readonly string[]>> = {
   "status.follow": ["seats"],
   "seat.wait": ["seat", "until", "timeout_ms", "after"],
   "rules.show": ["line"],
+  // Its own line's, and read only: a change comes with title or about, and nothing is taken (0058).
+  "line.describe": [],
   "stream.close": ["stream"],
 };
 

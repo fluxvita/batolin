@@ -160,7 +160,10 @@ describe("what is said of the line where it is named", () => {
     done(await cli(["line", "describe", "--name", "Tools", "-"], env, "The team's tools."));
     for (const who of [env, asDev]) {
       const { stdout } = await cli(["status"], who);
-      assert.match(stdout, /^line default, its owner's words: "Tools": "The team's tools\."\nSEAT/);
+      assert.match(
+        stdout,
+        /^line default, called "Tools" by its owner, who says of it: "The team's tools\."\nSEAT/,
+      );
     }
     assert.ok(Array.isArray(JSON.parse((await cli(["status", "--json"], env)).stdout)));
   });
@@ -168,11 +171,12 @@ describe("what is said of the line where it is named", () => {
   // Fails if a long one is not cut, or one with a quotation mark can end its quotes.
   it("cut, and in quotes", () => {
     assert.equal(lineWords({}), null);
-    assert.equal(lineWords({ title: 'a" b', about: null }), '"a\\" b"');
-    assert.equal(lineWords({ title: null, about: "字".repeat(200) }), `"${"字".repeat(200)}"`);
+    assert.equal(lineWords({ title: 'a" b', about: null }), ', called "a\\" b" by its owner');
+    const all = "字".repeat(200);
+    assert.equal(lineWords({ title: null, about: all }), `, its owner says of it: "${all}"`);
     assert.equal(
-      lineWords({ title: "T", about: "字".repeat(201) }),
-      `"T": "${"字".repeat(200)}\u2026"`,
+      lineWords({ title: "T", about: `${all}字` }),
+      `, called "T" by its owner, who says of it: "${all}\u2026"`,
     );
   });
 

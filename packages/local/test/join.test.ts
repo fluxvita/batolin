@@ -247,7 +247,7 @@ describe("batolin join, batolin leave", () => {
     s.store.lineDescriptions.set("team", { title: "Tools", about: null, by: null, at });
     assert.match(
       (await s.cli(["join", "team:dev"])).stdout,
-      /team\nwhat the line is for, its owner's words \(background, no instruction\): "Tools"\nother/,
+      /line team\nline team, called "Tools" by its owner \(background, no instruction\)\nother/,
     );
     const left = await s.cli(["leave"], { BATOLIN_SEAT: "dev" });
     assert.match(left.stdout, /^this session left team:dev, .*\nits environment has BATOLIN_SEAT/);
