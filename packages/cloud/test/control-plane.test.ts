@@ -12,6 +12,7 @@ import {
   type ReleasedName,
   rulesFor,
 } from "@fluxvita/batolin/src/hub/control/plane.ts";
+import { FROZEN_OPS } from "@fluxvita/batolin/src/hub/device/server.ts";
 import { openDatabase } from "@fluxvita/batolin/src/sqlite.ts";
 import { DEFAULT_RULES } from "@fluxvita/batolin-protocol/rules.ts";
 import { CONTROL_MIGRATIONS, openStores } from "../src/storage.ts";
@@ -659,6 +660,9 @@ describe("sync.pull (5.10)", () => {
         owner: "alice",
         rules_version: rulesVersion(r),
         retention_days: 14,
+        title: null,
+        about: null,
+        described: null,
         // A line with collaborators: its rules at version 3 (4.15).
         rules: { ...rules, version: 3 },
         collaborators: [{ user: "corp:bob", name: null, prefix: "bobs" }],
@@ -2193,5 +2197,72 @@ describe("device.lines.leave (5.10, 0035)", () => {
       code(() => r.cp.deviceLinesLeave(A1, { line: "Not A Line" })),
       "bad_request",
     );
+  });
+});
+
+describe("a line's name and description (5.10 line.describe, 0058)", () => {
+  const SAID = { title: "Release team", about: "Ships the CLI." };
+  /** team, alice's, with a second device of hers on it, and bob, a collaborator. */
+  function shared(t: TestContext) {
+    const r = rig(t);
+    team(r, { version: 1 });
+    bobJoins(r);
+    const of = (c: typeof A1) => {
+      const [s] = r.cp.syncPull(c, { lines: ["team"] }).snapshots;
+      return { title: s?.title, about: s?.about, described: s?.described, version: s?.version };
+    };
+    return { r, of };
+  }
+
+  // Fails if the owner cannot set, change one of, or take away a line's name and description; if
+  // every device of the line, a collaborator's too, is not given them; if a collaborator is told on
+  // which device they were changed; or if the line's devices are not told of a change.
+  it("set by the owner, given to all who take part", (t) => {
+    const { r, of } = shared(t);
+    const none = { title: null, about: null, described: null };
+    const before = of(A1);
+    assert.deepEqual({ ...before, version: undefined }, { ...none, version: undefined });
+    const told: string[] = [];
+    r.cp.onChange((line) => told.push(line));
+    const set = r.cp.lineDescribe(A1, { line: "team", ...SAID });
+    const device = r.cp.deviceInfo(A1.device)?.name;
+    assert.deepEqual({ ...set, at: typeof set.at }, { ...SAID, by: device, at: "string" });
+    assert.deepEqual(told, ["team"]);
+    assert.notEqual(of(A1).version, before.version);
+    assert.deepEqual(of(A1).described, { by: device, at: set.at });
+    const bob = of(B1);
+    assert.deepEqual([bob.title, bob.about], [SAID.title, SAID.about]);
+    assert.deepEqual(bob.described, { by: null, at: set.at });
+    r.cp.lineDescribe(A1, { line: "team", title: null });
+    assert.deepEqual([of(B1).title, of(B1).about], [null, SAID.about]);
+    r.cp.lineDescribe(A1, { line: "team", about: null });
+    assert.notEqual(of(A1).described, null, "changed once: not as if never set");
+  });
+
+  // Fails if anyone but the owner's devices that take part can change or ask for them so; if one
+  // part that is not right changes the other; or if the same again is a change.
+  it("only the owner's; not right, or the same: nothing changed", (t) => {
+    const { r, of } = shared(t);
+    r.cp.lineDescribe(A1, { line: "team", ...SAID });
+    const { version } = of(A1);
+    const no = (c: typeof A1, p: object) =>
+      code(() => r.cp.lineDescribe(c, { line: "team", ...p }));
+    assert.equal(no(B1, { title: "Bob's" }), "not_allowed");
+    assert.equal(no(B1, {}), "not_allowed");
+    assert.equal(
+      code(() => r.cp.lineDescribe(A1, { line: "nowhere", title: "x" })),
+      "not_joined",
+    );
+    for (const about of ["a\nb", "", "\u200d", "字".repeat(501), 7]) {
+      assert.equal(no(A1, { title: "New", about }), "bad_request", JSON.stringify(about));
+    }
+    r.cp.lineDescribe(A1, { line: "team", ...SAID });
+    r.cp.lineDescribe(A1, { line: "team" });
+    assert.deepEqual([of(A1).title, of(A1).version], [SAID.title, version]);
+  });
+
+  // Fails if a hub handing over takes a change: it would be lost (5.11).
+  it("not while the hub is handed over", () => {
+    assert.ok(FROZEN_OPS.has("line.describe"));
   });
 });

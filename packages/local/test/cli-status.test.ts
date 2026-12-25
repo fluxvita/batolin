@@ -749,6 +749,6 @@ describe("batolin status: what comes first, both (4.13, 4.8)", () => {
       "1 proposal waits for this device's confirmation: batolin confirm",
       "wildcard seat dev… on line default: claude in /srv; running 0/2, names 0/8; hold local",
     ]);
-    assert.deepEqual(asked, ["status.get", "local.status"]);
+    assert.deepEqual(asked, ["status.get", "local.status", "line.describe"]);
   });
 });

@@ -12,7 +12,14 @@ import { main } from "../src/cli/main.ts";
 import { localParts } from "../src/local/process.ts";
 import type { Store } from "../src/local/store/store.ts";
 import { definition } from "../src/tool/tool.ts";
-import { identity, inProcessWithStore, Sandbox, testDeclaration, until } from "./helpers.ts";
+import {
+  identity,
+  inProcessWithStore,
+  Sandbox,
+  STAND_IN_PID,
+  testDeclaration,
+  until,
+} from "./helpers.ts";
 import { ok } from "./world.ts";
 
 /** `batolin mcp`, and one call of its tool after another. */
@@ -62,7 +69,7 @@ async function rig(t: TestContext, sessions: "one" | "none" = "one") {
   ok(await adapter.request("adapter.attach"));
   const one = { session_id: "s-1", pid: process.pid, name: null, status: "idle", state: null };
   // Another session of its, in a process of its own, is seat `held` by its name.
-  const other = { ...one, session_id: "s-2", pid: process.ppid, name: "default:held" };
+  const other = { ...one, session_id: "s-2", pid: STAND_IN_PID, name: "default:held" };
   const all = sessions === "one" ? [one, other] : [];
   const listed = all.map((s) => ({ ...s, host_env: {} }));
   ok(await adapter.request("adapter.sessions", { sessions: listed, listed: [{}] }));
@@ -71,7 +78,7 @@ async function rig(t: TestContext, sessions: "one" | "none" = "one") {
       line: "default",
       seat: "held",
       session_id: "s-2",
-      pid: process.ppid,
+      pid: STAND_IN_PID,
       host_env: {},
     };
     const capabilities = { push: able.push, confirms: false };

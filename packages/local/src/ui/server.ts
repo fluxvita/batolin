@@ -46,8 +46,12 @@ export const MAX_BODY_BYTES = 64 * 1024;
 export const MAX_LARGE_BODY_BYTES = 1024 * 1024;
 /** How long a refused request's body is still thrown away before the connection is cut. */
 const UNREAD_MS = 500;
-/** The requests that carry a rules file's text. */
-export const LARGE_OPS: ReadonlySet<string> = new Set(["rules.check", "rules.write"]);
+/** The requests that carry a rules file's text, or a person's files (0059). */
+export const LARGE_OPS: ReadonlySet<string> = new Set([
+  "rules.check",
+  "rules.write",
+  "msg.publish",
+]);
 /** The streams one WebSocket may follow at once (guardrail). */
 export const MAX_FOLLOWS = 16;
 /** The WebSockets one session may have open at once (initial value, guardrail; 4.13). */
@@ -100,6 +104,8 @@ export const CHANGES: ReadonlySet<string> = new Set([
   "seat.remove",
   // A seat's name and description, and its session changed: four things only (0057, rebindSeat).
   "seat.describe",
+  // A line's: the page is its person's (0058). Without either of the two, it only reads.
+  "line.describe",
   "seat.rebind",
   // A person's message to a seat (0042): the local process holds it to that.
   "msg.publish",

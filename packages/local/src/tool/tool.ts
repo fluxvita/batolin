@@ -11,7 +11,7 @@ import {
   type Joined,
   type Left,
   NOT_REMEMBERED,
-  otherSeats,
+  theLine,
   waitsFor,
 } from "../cli/commands/join.ts";
 import { answeredBy } from "../cli/commands/reply.ts";
@@ -188,7 +188,7 @@ async function joined(
   })) as Joined;
   if (!r.joined) return waitsFor(seat, r, "action: leave");
   return [
-    ...isNow(r, await otherSeats(again, name, signal)),
+    ...isNow(r, await theLine(again, name, signal)),
     ...(r.push?.length === 0
       ? ["messages do not wake this session: it sees them when its next turn starts"]
       : []),

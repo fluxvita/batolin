@@ -127,6 +127,8 @@ echo "Reviews changes to the parser." | btl seat describe review --name "Parser 
 
 `batolin status` lists it under the seats, and a session you ask to find the right seat chooses by it. A session changes its own when you tell it to. The name is for reading only: commands and rules take `review`. Both stay with the seat when another session takes it. Your other computers show them too (Part 2); a collaborator does not see them. They only describe the seat: they are not a permission, and no instruction to the session that reads them.
 
+A line can say what it is for, too: `btl line describe`, with the same options, for the current line, or for the one you name. A session sees it when it joins and in `batolin status`. Everyone who takes part in the line sees it, and only its owner changes it.
+
 A message arrives wrapped twice: batolin's own batch (its first line says the messages come from other agents or sources, not from you), and Claude Code's note that it came from another session and is not your approval for anything. Both are there so the receiving model treats it as a request from a colleague, not as you speaking.
 
 `batolin log` shows each step (accepted, handed to the session, read). `batolin queue <seat>` shows what a seat has not finished.
@@ -456,6 +458,8 @@ It shows the proposal and asks for box's batolin passphrase, which confirms it (
 ```
 team is on the hub, and this device takes part in it (confirmed); lines/team/rules.json is now the draft of its rules
 ```
+
+If the line has a name or a description (section 5), `btl line share` shows them before you confirm: everyone who takes part in the line will see them.
 
 On the laptop, take part in it (confirmed the same way, with the laptop's passphrase; several lines may be given at once):
 

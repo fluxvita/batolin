@@ -43,6 +43,15 @@ describe("what a seat's own endpoint takes", () => {
     assert.deepEqual((got as { from: unknown }).from, from);
   });
 
+  // Fails if a sandboxed seat cannot read what its line is for (0058), reads another line's, or can
+  // change its own.
+  it("its line's name and description: read only", () => {
+    assert.deepEqual(ask("line.describe"), {});
+    for (const more of [{ title: "x" }, { about: null }, { line: "other" }]) {
+      assert.equal(ask("line.describe", more), "not_allowed", JSON.stringify(more));
+    }
+  });
+
   // Fails if a request or a parameter is added to the table by itself: written out again here, as
   // each one is to be thought about (4.14).
   it("the table, to the letter", () => {
@@ -65,6 +74,7 @@ describe("what a seat's own endpoint takes", () => {
         "status.follow: seats",
         "seat.wait: seat until timeout_ms after",
         "rules.show: line",
+        "line.describe: ",
         "stream.close: stream",
       ],
     );
@@ -116,6 +126,8 @@ describe("what a seat's own endpoint takes", () => {
       urgent: "interrupting others is not for a session in a sandbox (4.6)",
       dedup_key: "a source's",
       author: "a source's",
+      parts: "a person's (0059)",
+      also_to: "a person's (0059)",
     };
     const sb = new Sandbox(t);
     const local = inProcessWithStore(t, sb);

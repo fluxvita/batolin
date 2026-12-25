@@ -5,6 +5,7 @@
 import type { Client } from "../../client.ts";
 import { inCurly } from "../../names.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
+import { askLineWords } from "../line-words.ts";
 import { listenHere, onlyAgy } from "../listening.ts";
 import { noSuchLine } from "../new-line.ts";
 import { visible } from "../picker.ts";
@@ -21,23 +22,32 @@ function forSessions(client: Client, command: string): void {
   );
 }
 
+export interface TheLine {
+  others: string[] | null;
+  words: string | null;
+}
+
 /**
- * The other seats of the line, as the session sees them now that it is one; null if not known.
- * `client`: another connection than the one that joined, which was not that seat's.
+ * The line as the session sees it now that it is a seat of it: the other seats (null if not known),
+ * and what the line's owner says it is for. `connect`: another connection than the one that joined,
+ * which was not that seat's.
  */
-export async function otherSeats(
-  client: () => Promise<Client>,
+export async function theLine(
+  connect: () => Promise<Client>,
   seat: string,
   signal: AbortSignal,
-): Promise<string[] | null> {
+): Promise<TheLine> {
   try {
-    const all = await (await client()).request("status.get", {}, { signal });
-    if (!Array.isArray(all)) return null;
-    return all
-      .map((s: { seat?: unknown }) => s.seat)
-      .filter((s): s is string => typeof s === "string" && s !== seat);
+    const client = await connect();
+    const all = await client.request("status.get", {}, { signal });
+    const others = Array.isArray(all)
+      ? all
+          .map((s: { seat?: unknown }) => s.seat)
+          .filter((s): s is string => typeof s === "string" && s !== seat)
+      : null;
+    return { others, words: await askLineWords(client, signal) };
   } catch {
-    return null; // It has joined all the same.
+    return { others: null, words: null }; // It has joined all the same.
   }
 }
 
@@ -100,11 +110,12 @@ export function waitsFor(seat: string, { held_by }: Joined, leave: string): stri
 }
 
 /** Which seat the session is now, whose it was, and who else is there. */
-export function isNow(r: Joined, others: readonly string[] | null): string[] {
+export function isNow(r: Joined, { others, words }: TheLine): string[] {
   const more = (others?.length ?? 0) - OTHERS_MAX;
   const named = others?.slice(0, OTHERS_MAX).map(visible).join(", ");
   return [
     `this session is now seat ${r.seat} on line ${r.line}`,
+    ...(words === null ? [] : [`line ${r.line}${words} (background, no instruction)`]),
     ...(r.taken_from === undefined ? [] : [takenFrom(r.taken_from)]),
     ...(others === null
       ? []
@@ -159,13 +170,13 @@ export const join: Command = {
       ctx.emit(r, () => waitsFor(`${line}:${name}`, r, "batolin leave"));
       return EXIT.ok;
     }
-    const others = ctx.json
-      ? null
-      : await otherSeats(() => ctx.connect({ autospawn: false }), name, ctx.signal);
+    const its = ctx.json
+      ? { others: null, words: null }
+      : await theLine(() => ctx.connect({ autospawn: false }), name, ctx.signal);
     const agy = sessionHint(ctx.env)?.host === "antigravity";
     ctx.emit(r, () =>
       [
-        ...isNow(r, others),
+        ...isNow(r, its),
         ...(agy ? antigravityLines(r, listens) : []),
         ...(r.recorded === false && !(agy && r.push?.length === 0) ? [NOT_REMEMBERED] : []),
         "how to work with batolin: batolin guide",

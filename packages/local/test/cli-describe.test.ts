@@ -6,7 +6,9 @@ import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { EXIT } from "../src/cli/command.ts";
+import { wordsText } from "../src/cli/commands/line-describe.ts";
 import { abouts, showSeat } from "../src/cli/commands/status.ts";
+import { lineWords } from "../src/cli/line-words.ts";
 import { main } from "../src/cli/main.ts";
 import { assertNotRoot } from "./helpers.ts";
 import { world } from "./world.ts";
@@ -99,6 +101,98 @@ describe("batolin seat describe", () => {
         [null, null],
       ],
     );
+  });
+});
+
+describe("batolin line describe and line show", () => {
+  // Fails if a line's are not changed and shown as a seat's are, who sees them is not said when they
+  // are changed, or line show leaves them, or how much is on the line, out.
+  it("set, shown, taken away", async (t) => {
+    const { env } = await seated(t);
+    const set = await cli(["line", "describe", "--name", "Tools", "-"], env, "The team's tools.\n");
+    assert.equal(set.code, EXIT.ok, set.stderr);
+    assert.match(
+      set.stdout,
+      /^line: default\nname: "Tools"\nabout: "The team's tools\."\nlast changed: \S+\neveryone who takes part/,
+    );
+    const shown = await cli(["line", "show", "default"], env);
+    assert.match(shown.stdout, /\nname: "Tools"\n(?:.*\n)*on the hub: no[^\n]*\nseats here: 2\n/);
+    const read = await cli(["line", "describe"], env);
+    assert.doesNotMatch(read.stdout, /everyone/);
+    done(await cli(["line", "describe", "default", "--no-name", "--no-about"], env));
+    assert.match(
+      (await cli(["line", "describe"], env)).stdout,
+      /\nname: -\nabout: -\nlast changed/,
+    );
+    assert.equal((await cli(["line", "describe", "a", "b"], env)).code, EXIT.usage);
+    for (const what of ["describe", "show"]) {
+      const two = await cli(["line", what, "default", "--line", "other"], env);
+      assert.equal(two.code, EXIT.usage, what);
+    }
+  });
+
+  // Fails if a session changes them, or cannot read them.
+  it("a session: read only", async (t) => {
+    const { env, asDev } = await seated(t);
+    done(await cli(["line", "describe", "--name", "Tools"], env));
+    assert.match((await cli(["line", "describe"], asDev)).stdout, /\nname: "Tools"\n/);
+    const no = await cli(["line", "describe", "--name", "Mine"], asDev);
+    assert.equal(no.code, EXIT.error);
+    assert.match(no.stderr, /not_allowed: .*batolin line describe default/);
+  });
+
+  // Fails if words only this computer shows look as if everyone saw them.
+  it("not on the hub yet: said; where they were changed", () => {
+    const w = { title: "Tools", about: null, by: "box", at: "2026-12-26T10:00:00Z", pending: true };
+    assert.deepEqual(wordsText(w), [
+      ...['name: "Tools"', "about: -", 'last changed: 2026-12-26T10:00:00Z on "box"'],
+      "not on the hub yet: other computers do not see them",
+    ]);
+  });
+});
+
+describe("what is said of the line where it is named", () => {
+  // Fails if status does not say it where it names the line, says it is anybody's but the owner's,
+  // adds a word when there is none, or asks for it when only the states are wanted.
+  it("status: the line, its owner's words", async (t) => {
+    const { env, asDev } = await seated(t);
+    assert.match((await cli(["status"], env)).stdout, /^line default\nSEAT/);
+    done(await cli(["line", "describe", "--name", "Tools", "-"], env, "The team's tools."));
+    for (const who of [env, asDev]) {
+      const { stdout } = await cli(["status"], who);
+      assert.match(
+        stdout,
+        /^line default, called "Tools" by its owner, who says of it: "The team's tools\."\nSEAT/,
+      );
+    }
+    assert.ok(Array.isArray(JSON.parse((await cli(["status", "--json"], env)).stdout)));
+  });
+
+  // Fails if a long one is not cut, or one with a quotation mark can end its quotes.
+  it("cut, and in quotes", () => {
+    assert.equal(lineWords({}), null);
+    assert.equal(lineWords({ title: 'a" b', about: null }), ', called "a\\" b" by its owner');
+    const all = "字".repeat(200);
+    assert.equal(lineWords({ title: null, about: all }), `, its owner says of it: "${all}"`);
+    assert.equal(
+      lineWords({ title: "T", about: `${all}字` }),
+      `, called "T" by its owner, who says of it: "${all}\u2026"`,
+    );
+  });
+
+  // Fails if a batolin that does not know of them keeps status from being shown.
+  it("an older batolin: status as before", async (t) => {
+    const { env } = await seated(t, {
+      requests: [
+        [
+          "line.describe",
+          () => {
+            throw new ProtocolError("unknown_op", "unknown op");
+          },
+        ],
+      ],
+    });
+    assert.match((await cli(["status"], env)).stdout, /^line default\nSEAT/);
   });
 });
 
@@ -215,7 +309,7 @@ describe("batolin session ls", () => {
     const used = await seated(t, answers([], 0, ["antigravity"]));
     assert.match(
       (await cli(["session", "ls"], used.env)).stdout,
-      /^no open sessions\nof Antigravity's conversations, only those named like a seat/,
+      /^no open sessions\nof Antigravity's conversations, only those that are seats, or are named like one, are known here\n$/,
     );
     const without = await seated(t, answers([], 0, ["claude-code"]));
     assert.equal((await cli(["session", "ls"], without.env)).stdout, "no open sessions\n");

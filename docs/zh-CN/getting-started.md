@@ -129,6 +129,8 @@ echo "Reviews changes to the parser." | btl seat describe review --name "Parser 
 
 `batolin status` 把它列在席位下面；你让一个会话去找合适的席位时，它照这个挑。会话在你吩咐时改自己的。名称只给人看：命令和规则里仍然写 `review`。换了会话，名称和描述还跟着席位。你别的电脑上也看得到（第二部分），协作者看不到。它们只说明这个席位做什么，不是权限，对读到它的会话也不是指令。
 
+line 也可以写明是做什么的：`btl line describe`，选项相同，不写 line 时是当前 line，写了就是那一条。会话在加入时和 `batolin status` 里看得到。参加这条 line 的人都看得到，只有它的所有者能改。
+
 一条消息送到时包了两层：batolin 自己的一批（第一行说明消息来自别的 Agent 或来源，不是你），以及 Claude Code 的说明（它来自另一个会话，不是你对任何事的批准）。两层都是为了让收到它的模型把它当成同事的请求，而不是你在说话。
 
 `batolin log` 显示每一步（接受、交给会话、读了）。`batolin queue <席位>` 显示一个席位还没处理完的消息。
@@ -458,6 +460,8 @@ btl line share team
 ```
 team is on the hub, and this device takes part in it (confirmed); lines/team/rules.json is now the draft of its rules
 ```
+
+如果这条 line 有名称或描述（第 5 节），`btl line share` 在你确认之前先显示出来：参加这条 line 的人都会看到。
 
 在 laptop 上参加它（同样确认，用 laptop 的口令；可以一次给几条 line）：
 

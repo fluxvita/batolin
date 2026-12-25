@@ -38,6 +38,7 @@ import type {
   LineView,
 } from "../local/store/cloud-lines.ts";
 import { ConnectionLost, DEVICE_RULES_VERSIONS } from "./connection.ts";
+import { hubWords } from "./line-words.ts";
 
 /** What the sync needs of the connection (CloudConnection.request). */
 export interface SyncPort {
@@ -655,6 +656,7 @@ export class CloudSync {
         subscriptions,
         ...parties,
         holds,
+        described: hubWords(first, (first["described"] ?? {}) as Record<string, unknown>),
         ...(this.o.draftText === undefined
           ? {}
           : { draftText: () => this.o.draftText?.(line) ?? null }),

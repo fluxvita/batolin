@@ -57,7 +57,8 @@ if (dirname(root) !== realpathSync(tmpdir()) || !basename(root).startsWith(E2E_P
 }
 insideRoot(root, "BATOLIN_HOME");
 insideRoot(root, "HOME");
-if ((process.env["BATOLIN_SOCKET"] ?? "") !== "") refuse("BATOLIN_SOCKET is set");
+// Only one of the test's own (a sandboxed seat's endpoint, fake-codex.ts).
+if ((process.env["BATOLIN_SOCKET"] ?? "") !== "") insideRoot(root, "BATOLIN_SOCKET");
 if ((globalThis as Record<symbol, unknown>)[E2E_CONFINED] !== true) {
   refuse("loopback.ts is not loaded: the real network would be within reach");
 }

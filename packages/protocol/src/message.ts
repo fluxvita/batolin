@@ -5,6 +5,14 @@
 import { ProtocolError } from "./errors.ts";
 import { LIMITS } from "./limits.ts";
 import { isCanonicalUlid, isName } from "./names.ts";
+import {
+  type AskedPart,
+  alsoTo,
+  askedParts,
+  PARTS_ENVELOPE,
+  type Part,
+  sentParts,
+} from "./parts.ts";
 import { type DeliveryMode, isStableUser, MODES } from "./rules.ts";
 import { isSubject } from "./subjects.ts";
 
@@ -35,12 +43,17 @@ export interface MessageFields {
   mark?: Mark;
   dedup_key?: string;
   author?: string;
+  /** A person's quotes and files (0059), of an envelope; a publisher's are `asked_parts`. */
+  parts?: Part[];
+  /** The other seats a person wrote it to (0059). */
+  also_to?: string[];
 }
 
 /**
  * Checks a message's fields for a publisher of `kind` in 4.15's order: the subject's shape and
  * `$sys` (`bad_request`), the body, `deliver`, `reply_to`, `refs`, `dedup_key` and `author` (a
- * source's only), `urgent` (a seat's or a person's, to a seat), `mark` (not a source's), then the
+ * source's only), `urgent` (a seat's or a person's, to a seat), `mark` (not a source's), `parts`
+ * and `also_to` (a person's), then the
  * body's size (`body_too_large`). `deliver` not written is now, a person's turn (0042) unless it is
  * urgent. Throws ProtocolError.
  */
@@ -49,7 +62,7 @@ export function messageFields(
   kind: "seat" | "source" | "person",
   /** An envelope from another device (5.10), which may know more marks than this version. */
   sent = false,
-): MessageFields {
+): MessageFields & { asked_parts?: AskedPart[] } {
   const subject = p["subject"];
   if (typeof subject !== "string" || !isSubject(subject)) {
     throw bad("subject must be a subject of one of the five forms of 4.3");
@@ -100,10 +113,22 @@ export function messageFields(
     // One of a later version: the message goes on without it, and the word goes nowhere.
     if (!isMark(mark) && !sent) throw bad(`mark must be ${MARKS.join(", ")} or null`);
   }
+  const given = p["parts"] ?? null;
+  const also = p["also_to"] ?? null;
+  if (kind !== "person" && (given !== null || also !== null)) {
+    throw bad("parts and also_to are for people");
+  }
+  const others = alsoTo(also, subject.slice("seat.".length));
+  // One word to several sessions at once, in the middle of what they do: mostly a slip (0059).
+  if (others !== null && !sent && (urgent === true || deliver === "now")) {
+    throw bad("a message to several seats cannot be urgent, nor delivered now");
+  }
   const size = bytes(body);
   if (size > LIMITS.body) {
     throw new ProtocolError("body_too_large", `the body is ${size} bytes; at most ${LIMITS.body}`);
   }
+  const parts = sent ? sentParts(given, body) : null;
+  const asked = sent ? null : askedParts(given);
   return {
     subject,
     body,
@@ -114,6 +139,9 @@ export function messageFields(
     ...(isMark(mark) ? { mark } : {}),
     ...(typeof dedupKey === "string" ? { dedup_key: dedupKey } : {}),
     ...(typeof author === "string" ? { author } : {}),
+    ...(parts === null ? {} : { parts }),
+    ...(asked === null ? {} : { asked_parts: asked }),
+    ...(others === null ? {} : { also_to: others }),
   };
 }
 
@@ -125,11 +153,17 @@ function bad(message: string): ProtocolError {
 
 /**
  * The envelope versions this implementation speaks, said in hello by both sides (5.10
- * `envelope_versions`; not given: [1]): 2 adds people, as senders and as `person.…` (0042).
+ * `envelope_versions`; not given: [1]): 2 adds people, as senders and as `person.…` (0042); 3 what
+ * a person quotes and sends along (0059). Who does not know 3 takes such a message without its
+ * parts, so whoever sends one looks at the other side's versions each time.
  */
-export const ENVELOPE_VERSIONS: readonly number[] = [1, 2];
+export const ENVELOPE_VERSIONS: readonly number[] = [1, 2, PARTS_ENVELOPE];
 /** The version from which an envelope may be from a person or to one. */
 export const PERSON_ENVELOPE = 2;
+
+/** The version a person's envelope needs who takes it to read (5.10). */
+export const personVersion = (m: { parts?: unknown }): number =>
+  m.parts === undefined ? PERSON_ENVELOPE : PARTS_ENVELOPE;
 
 /** A message's envelope as it goes through the relay: only the fields 4.14 defines. */
 export interface Envelope extends MessageFields {

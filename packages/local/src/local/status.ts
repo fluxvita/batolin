@@ -189,6 +189,12 @@ export interface StatusOptions {
   lineDirs?: () => string[];
   /** The lines this device takes part in on the control plane (cloud.lines, 4.15 "列出的 line"). */
   joinedLines?: () => readonly string[];
+  /** A line's name and description (0058), as this computer shows them. */
+  lineDescribed?: (line: string) => {
+    title: string | null;
+    about: string | null;
+    pending: boolean;
+  };
   /** A line's rules, for line.list (RulesStore.state); `ok` since never when absent. */
   rulesState?: (line: string) => RulesState;
   /** Same-name sessions an adapter could not claim for the seat (Adapters.sameName). */
@@ -945,6 +951,7 @@ export class Status {
     const out = [];
     for (const line of lines) {
       const local = here.has(line);
+      const described = this.o.lineDescribed?.(line);
       const seats = local ? this.seatNames(line) : [];
       let blocked = 0;
       let failed = 0;
@@ -964,6 +971,9 @@ export class Status {
         blocked,
         failed,
         rules: this.o.rulesState?.(line) ?? { state: "ok", since: null },
+        title: described?.title ?? null,
+        about: described?.about ?? null,
+        pending: described?.pending ?? false,
       });
     }
     return out;

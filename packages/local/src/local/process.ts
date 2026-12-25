@@ -101,12 +101,14 @@ import { hubAcceptHandlers, keepSettled, ownMoved } from "./hub-accept.ts";
 import { hubStanding, leftHub } from "./hub-standing.ts";
 import { REFUSED_MAX } from "./joined-sessions.ts";
 import { sweepLaunchSettings } from "./launch-settings-files.ts";
+import { LineDescribe } from "./line-describe.ts";
 import { LineEvents, type LineEventsOptions } from "./line-events.ts";
 import { DefaultRules, LINES_DIR, sweepTemporaryFiles } from "./line-files.ts";
 import { LineGone } from "./line-gone.ts";
 import { HAND_OVER_MS, LineRemoval, removalPreflight, undeclareLine } from "./line-removal.ts";
 import { type LineRemoveOptions, lineRemoveHandlers } from "./line-remove-requests.ts";
 import { lineRequestHandlers } from "./line-requests.ts";
+import { LineSender } from "./line-send.ts";
 import { ChangeSignal, LocalFollow } from "./local-follow.ts";
 import { acquireLock, releaseLock, socketAlive, tryUnlink } from "./lock.ts";
 import {
@@ -193,6 +195,7 @@ export class LocalProcess {
   readonly queries: Queries | null;
   private readonly personInbox: PersonInbox | null;
   private readonly seatDescribe: SeatDescribe | null;
+  private readonly lineDescribe: LineDescribe | null;
   /** session.list (4.14, 0057): the open sessions here, for giving a seat to one. */
   private readonly openSessions: () => unknown;
   /** Batches, inbox.take and inbox.ack; null without a store. */
@@ -655,6 +658,7 @@ export class LocalProcess {
                     partyOfUser: (line: string, user: string) =>
                       partyOfUser({ lines: store.cloudLines }, line, user),
                     takesPeople: () => cloud.takesPeople(),
+                    takesParts: () => cloud.takesParts(),
                   },
                 }),
           });
@@ -781,6 +785,14 @@ export class LocalProcess {
             isHere: (line, seat) =>
               store.identities.seat(line, seat) !== null || policy.isDeclared(line, seat),
           });
+    this.lineDescribe =
+      store === null
+        ? null
+        : new LineDescribe({
+            store,
+            listed: (line) => this.lineExists(line) || store.cloudLines.isJoined(line),
+            request: cloud === null ? null : (op, params) => cloud.request(op, params),
+          });
     this.personInbox =
       store === null || queries === null
         ? null
@@ -869,6 +881,8 @@ export class LocalProcess {
               null,
             lineDirs: () => extra.rules?.lineDirs() ?? [],
             joinedLines: () => store?.cloudLines.joined() ?? [],
+            lineDescribed: (line) =>
+              this.lineDescribe?.of(line) ?? { title: null, about: null, pending: false },
             ...(extra.rules === undefined
               ? {}
               : {
@@ -1435,6 +1449,7 @@ export class LocalProcess {
           ...(this.queries?.handlers() ?? []),
           ...(this.personInbox?.handlers() ?? []),
           ...(this.seatDescribe?.handlers() ?? []),
+          ...(this.lineDescribe?.handlers() ?? []),
           ...adminHandlers({
             upstream: () => this.cloud?.upstream() ?? upstreamIn(this.paths.home),
             rules: this.rules,
@@ -1480,6 +1495,8 @@ export class LocalProcess {
               : {
                   approved: (p, a) => store.cloudNotices.recordApproval(p, a),
                   removing: (p, line) => store.lineRemovals.proposed(p, line),
+                  describedAt: (line) => store.lineDescriptions.get(line)?.at ?? null,
+                  shared: (p, line) => store.lineDescriptions.shared(p, line),
                 }),
             home: this.paths.home,
             channel:
@@ -2839,12 +2856,22 @@ export function localParts(
     message: (id) => store.getMessage(id),
     request: (op, params) => cloud.request(op, params),
     connected: () => cloud.status().state === "connected",
+    takesParts: () => cloud.takesParts(),
     log,
   });
   // A line left while a message of it is out for the relay: its answer says what became of it.
   store.cloudLines.sending = (id) => outbox.sending(id);
   sync.onReady(() => outbox.ready());
   sync.onReady(() => statusReporter.ready());
+  // A line shared from here: its name and description, once it is on the hub (0058).
+  const lineSender = new LineSender({
+    store,
+    proposalState: (id) =>
+      proposalState(paths.home, { request: (op, params) => cloud.request(op, params) }, id),
+    request: (op, params) => cloud.request(op, params),
+    log,
+  });
+  sync.onReady(() => lineSender.look());
   sync.onReady(() => accountLink.ready());
   // How many proposals wait for this device's confirmation (4.13): asked at each connection
   // and on each proposals.changed (5.11).

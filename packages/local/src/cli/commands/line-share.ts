@@ -4,17 +4,19 @@
 import { join } from "node:path";
 import { DEFAULT_LINE, isName } from "@fluxvita/batolin-protocol/names.ts";
 import { boundDevice, validateRules } from "@fluxvita/batolin-protocol/rules.ts";
-import { RequestError } from "../../client.ts";
+import { type Client, RequestError } from "../../client.ts";
 import { upstreamForEnv } from "../../cloud/deployment.ts";
 import { UnsafeFileError } from "../../files.ts";
 import { prepareHome, resolveHome } from "../../home.ts";
 import { LINES_DIR } from "../../local/line-files.ts";
+import { quoted } from "../../names.ts";
 import { RULES_TEXT_MAX_BYTES, RulesTooLarge, readRulesFile } from "../../rules-text.ts";
 import { cloudLines, proposeAndWait, pulledHere, timeoutOf } from "../cloud-lines.ts";
 import { cameAlong, cameAlongText, comingAlong, willComeAlong } from "../coming-along.ts";
-import { type Command, EXIT, UsageError } from "../command.ts";
+import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import type { WaitDeps } from "../proposal-wait.ts";
 import { operator } from "./account.ts";
+import type { LineWords } from "./line-describe.ts";
 import { formatProblems } from "./rules.ts";
 
 /**
@@ -54,6 +56,35 @@ export function checkShared(line: string, text: string): void {
       message: `/star/hub: the hub ${star.hub} must be bound to a device in devices`,
     });
   }
+}
+
+/**
+ * The line's name and description, which go with it (0058): said in full before it is confirmed, as
+ * everyone on the line will read them. Null when it has none (or the batolin that runs, an older
+ * one, knows of none).
+ */
+async function wordsAlong(
+  ctx: CommandContext,
+  client: Client,
+  line: string,
+): Promise<{ at: string; said: string[] } | null> {
+  let w: LineWords;
+  try {
+    w = (await client.request("line.describe", { line }, { signal: ctx.signal })) as LineWords;
+  } catch (err) {
+    if (err instanceof RequestError && err.code === "unknown_op") return null;
+    throw err;
+  }
+  if (w.at === null || (w.title === null && w.about === null)) return null;
+  return {
+    at: w.at,
+    said: [
+      `When you share ${line}, its name and description go along. Everyone who takes part in the line sees them:`,
+      ...(w.title === null ? [] : [`  name: ${quoted(w.title)}`]),
+      ...(w.about === null ? [] : [`  about: ${quoted(w.about)}`]),
+      `To change them, do not confirm this: run batolin line describe ${line}, then share it again.`,
+    ],
+  };
 }
 
 /** `line share`, its waits replaceable by tests. */
@@ -119,6 +150,8 @@ export function lineShareCommand(deps: WaitDeps = {}): Command {
       const along = await comingAlong(ctx, line);
       const rules = validateRules(text, line, `lines/${line}/rules.json`).rules;
       for (const l of willComeAlong(along, line, at, rules, device)) ctx.stderr.write(`${l}\n`);
+      const words = await wordsAlong(ctx, client, line);
+      for (const l of words?.said ?? []) ctx.stderr.write(`${l}\n`);
       const id = await proposeAndWait(
         ctx,
         client,
@@ -126,6 +159,7 @@ export function lineShareCommand(deps: WaitDeps = {}): Command {
           command: "batolin line share",
           kind: "line.create",
           params: { name: line, rules: text },
+          ...(words === null ? {} : { described: words.at }),
           doing: `put ${line} on ${upstreamForEnv(ctx.env)}`,
           what: `putting ${line} on ${upstreamForEnv(ctx.env)}`,
           unchanged: `${line} stays this device's own`,

@@ -157,7 +157,7 @@ export class Queries {
     }
     // On a sandboxed seat's own endpoint (4.14); before anything is marked as read.
     if (ctx.conn.launch !== null && caller.kind === "seat") mayRead(message.subject, caller.name);
-    const part = parts && seen === "full" ? partOf(message.body, from, most) : undefined;
+    const part = parts && seen === "full" ? partOf(message, from, most) : undefined;
     if (part === null) throw bad(`the message ends before offset ${from}`);
     // A recipient reading it: the read receipt (4.14), and how a held message leaves the queue;
     // not with mark_read false (batolin reply looking up the sender, 4.6).
@@ -506,6 +506,7 @@ export const ENVELOPE_FIELDS = [
   "deliver",
   "urgent",
   "mark",
+  "also_to",
   "reply_to",
   "sig",
   "redelivered",
@@ -515,6 +516,8 @@ export const ENVELOPE_FIELDS = [
 export function envelope(m: StoredMessage): Partial<StoredMessage> {
   const out: Record<string, unknown> = {};
   for (const k of ENVELOPE_FIELDS) if (m[k] !== undefined) out[k] = m[k];
+  // How many quotes and files, nothing of them: they are seen as the body is (0059).
+  if (m.parts !== undefined) out["parts_count"] = m.parts.length;
   return out as Partial<StoredMessage>;
 }
 
