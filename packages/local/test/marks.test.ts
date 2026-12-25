@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { it } from "node:test";
 import { stripVTControlCharacters } from "node:util";
+import { marked } from "../src/cli/commands/doctor.ts";
 import { main } from "../src/cli/main.ts";
 import { ok, world } from "./world.ts";
 
@@ -76,6 +77,7 @@ it("status and doctor: marks for a person; the same bytes for all others", async
       assert.match(plain, /^idle +seat +[a-z]+ /m);
     } else {
       assert.match(plain, /^(✗ error|! warning): /m);
+      assert.match(plain, /^✗ [1-9]\d* errors?, \d+ warnings?, \d+ info$/m);
       assert.match(plain, /^ {2}✗ lines\/bad\/rules\.json:1:\d+: error: /m);
       for (const l of plain.split("\n")) {
         if (/(^|: )(error|warning): /.test(l)) assert.match(l, /^( {2})?[✗!] /, l);
@@ -85,4 +87,12 @@ it("status and doctor: marks for a person; the same bytes for all others", async
   }
   const ascii = await as("a person", ["doctor"], { ...env, NO_COLOR: "1", LANG: "C" });
   assert.match(ascii, /^(x error|! warning): /m);
+});
+
+// Fails if doctor's last line has another mark than that of the worst it counts.
+it("the count at the end: marked as the worst in it", () => {
+  const last = (line: string) => marked(line, { LANG: "en_US.UTF-8" })[0];
+  assert.equal(last("2 errors, 1 warning, 0 info"), "✗");
+  assert.equal(last("0 errors, 1 warning, 3 info"), "!");
+  assert.equal(last("0 errors, 0 warnings, 3 info"), "✓");
 });

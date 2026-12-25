@@ -1372,7 +1372,11 @@ export function marked(text: string, env: Readonly<Record<string, string | undef
     .replace(/^warning: /gm, `${look} warning: `)
     .replace(/^ {2}(?=\S+\.json(:\d+)*: error: )/gm, `  ${bad} `)
     .replace(/^ {2}(?=\S+\.json(:\d+)*: warning: )/gm, `  ${look} `)
-    .replace(/^0 errors, 0 warnings, /gm, `${signOf("done", env)} 0 errors, 0 warnings, `);
+    .replace(/^(\d+) errors?, (\d+) warnings?, \d+ info$/gm, (all, errors, warnings) => {
+      // The last line counts them: marked as the worst it counts.
+      const good = signOf("done", env);
+      return `${errors !== "0" ? bad : warnings !== "0" ? look : good} ${all}`;
+    });
 }
 
 export const doctor: Command = {
