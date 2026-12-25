@@ -271,7 +271,7 @@ export async function startCloud(config: CloudConfig, options: CloudOptions = {}
     authenticate: (req) => deviceAuth.authenticate(req),
     auth: deviceAuth,
     proposals: {
-      submit: (device, jws) => proposals.submitProposal(device, jws),
+      submit: (device, jws, versions) => proposals.submitProposal(device, jws, versions),
       state: async (device, id) => proposals.proposalState(device, id),
       onDecided: (listener) => proposals.onDecided(listener),
     },

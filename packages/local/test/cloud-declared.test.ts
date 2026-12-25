@@ -126,6 +126,23 @@ describe("step 3: declared seats registered and unregistered", () => {
     assert.equal(off.events.length, 0);
   });
 
+  // Fails if a name is given up on the hub while its seat still ends its last turn here (4.8), or
+  // not once it is done.
+  it("still ending its turn here: its name waits for it", async (t) => {
+    const r = rig(t, [{ line: "ops", name: "w-1" }]);
+    await r.seats.reconcile();
+    r.config.declared = [];
+    let ending = true;
+    r.seats.endingHere = () => ending;
+    await r.seats.reconcile();
+    assert.deepEqual(r.names.calls, ["register ops/w-1"]);
+    assert.equal(r.store.cloudLines.declared().length, 1, "not forgotten");
+    ending = false;
+    await r.seats.reconcile();
+    assert.deepEqual(r.names.calls, ["register ops/w-1", "unregister ops/w-1"]);
+    assert.deepEqual(r.unregistered, ["ops/w-1"]);
+  });
+
   // Fails if a seat removed from config.json and recorded as declared is not unregistered
   // (also when the cache does not show it: missing or behind, not_owner then counts as done),
   // or a seat never recorded as declared (registered for the moment) is unregistered.

@@ -209,7 +209,7 @@ export function sandboxCovers(
     inAccount(host, start, o, writable);
   if (hit === undefined) return null;
   // The remedy first: a state object keeps 256 characters of it.
-  const why = `give it another working directory, or a mode without a sandbox: from ${start.cwd} its sandbox (${runsIn}) could write ${hit.what}, ${hit.path}`;
+  const why = `give it another working directory, or a read-only mode if it changes no files: from ${start.cwd} its sandbox (${runsIn}) could write ${hit.what}, ${hit.path}`;
   const elsewhere =
     start.permission_mode === null &&
     MODE_VARIABLES.some((k) => start.env?.[k] || start.env_pass?.includes(k));

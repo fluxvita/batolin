@@ -5,7 +5,7 @@
 // Pure DOM nodes only; 100% CSP safe.
 
 import { createAvatarMedallion, getSeatAvatar } from "./avatars.js";
-import { SENDING_UNAVAILABLE_MESSAGE } from "./capabilities.js";
+import { WRITE_FROM_DETAILS_MESSAGE } from "./capabilities.js";
 import {
   context,
   contextHealth,
@@ -27,6 +27,7 @@ import { activeSnoozeEntries, formatHistoryTime, isSnoozed } from "./notify.js";
 import {
   formatDurationShort,
   formatRelativeShort,
+  quoted,
   renderPlainText,
   textElement,
   visible,
@@ -89,6 +90,27 @@ export function pruneOverlayDedupeKeys(seenKeys, resolvedKeys, activeVisibleKeys
   for (const k of resolvedKeys) {
     if (!rawBlockerKeys.has(k)) resolvedKeys.delete(k);
   }
+}
+
+/**
+ * A device waiting to join, among what needs the person. Its name is its own choice: quoted, and
+ * never taken for a seat's (`join #3` cannot be one).
+ * @param {import("./threads.js").DecisionJoin} j
+ * @param {"P0" | "P1" | "P2"} priority
+ * @returns {OverlayBlocker}
+ */
+export function joinBlocker(j, priority) {
+  return {
+    key: `join|${j.index}`,
+    line: "LAN Hub",
+    seat: `join #${j.index}`,
+    seatTitle: quoted(j.device_name),
+    kind: "join",
+    priority,
+    detail: `${j.rejoin ? "Rejoin" : "Join"} · request #${j.index}`,
+    bad: false,
+    join: j,
+  };
 }
 
 /**
@@ -405,16 +427,12 @@ export function createOverlayController(deps) {
       const key = `join|${j.index}`;
       rawBlockerKeys.add(key);
       if (state.resolvedKeys.has(key) || isSnoozed(page.snoozedUntil, key, nowMs)) continue;
-      blockers.push({
-        key,
-        line: "LAN Hub",
-        seat: j.device_name,
-        kind: "join",
-        priority: deriveDecisionPriority({ kind: "join" }, page.priorityOverrides.get(key) ?? null),
-        detail: `${j.rejoin ? "Rejoin" : "Join"} · request #${j.index}`,
-        bad: false,
-        join: j,
-      });
+      blockers.push(
+        joinBlocker(
+          j,
+          deriveDecisionPriority({ kind: "join" }, page.priorityOverrides.get(key) ?? null),
+        ),
+      );
     }
 
     const liveQuotaAccounts = [
@@ -2320,7 +2338,7 @@ export function createOverlayController(deps) {
           composeWrap.className = "ov-insp-compose-wrap";
           const noteRow = document.createElement("div");
           noteRow.className = "ov-insp-compose";
-          noteRow.append(t("span", SENDING_UNAVAILABLE_MESSAGE, { className: "hint" }));
+          noteRow.append(t("span", WRITE_FROM_DETAILS_MESSAGE, { className: "hint" }));
           composeWrap.append(noteRow);
           wrap.append(composeWrap);
 
@@ -2588,7 +2606,7 @@ export function createOverlayController(deps) {
 
                 const unavail = document.createElement("div");
                 unavail.className = "ov-inline-actions";
-                unavail.append(t("span", SENDING_UNAVAILABLE_MESSAGE, { className: "hint" }));
+                unavail.append(t("span", WRITE_FROM_DETAILS_MESSAGE, { className: "hint" }));
                 if (b.canAttach !== false) {
                   const enterBtn = document.createElement("button");
                   enterBtn.type = "button";

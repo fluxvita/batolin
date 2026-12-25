@@ -41,7 +41,11 @@ async function setup(t: TestContext) {
 const unknown = (id: string) =>
   new RegExp(`^it is not known whether message ${id}, .* reached seat dev; decide yourself`);
 const refused = (id: string, why: string) =>
-  new RegExp(`^message ${id} was refused for seat dev \\(${why}\\)`);
+  new RegExp(
+    why === "unregistered"
+      ? `^message ${id} was not delivered: seat dev is no longer there \\(unregistered\\)`
+      : `^message ${id} was refused for seat dev \\(${why}\\)`,
+  );
 
 describe("a sender told to wait hears how it ended", () => {
   // Fails if nothing is said once it is not known whether it arrived, it is said twice, or said to

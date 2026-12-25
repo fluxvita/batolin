@@ -1,9 +1,9 @@
 // Secondary view: Threads (`#view-collab`).
 // Renders thread list, message timeline, causal relations (`refs`), and participants.
-// Sending from the page is disabled until person-sender support ships (0034 API).
+// Sending happens from the seat detail drawer (decision 0042).
 // Pure DOM nodes only; 100% CSP safe.
 
-import { SENDING_UNAVAILABLE_MESSAGE } from "./capabilities.js";
+import { WRITE_FROM_DETAILS_MESSAGE } from "./capabilities.js";
 import { renderRelations, renderRoster, renderTasks, renderThread } from "./collab.js";
 import { isSeat } from "./graph.js";
 import { textElement } from "./text.js";
@@ -23,6 +23,7 @@ function t(tag, text, o) {
  *   clearSeat: (seat: string) => Promise<void>,
  *   openSeatDrawer: (seat: string) => void,
  *   closeThreadLocally: (rootId: string) => void,
+ *   getForYouThreadState?: () => import("./threads.js").ForYouThreadState | null,
  *   draw: () => void,
  * }} deps
  */
@@ -46,6 +47,7 @@ export function createCollabViewController(deps) {
 
     const threadsMap = buildThreads(page.messages.values(), page.status.objects, {
       closedIds: page.closedThreads,
+      forYou: deps.getForYouThreadState?.() ?? null,
     });
     page.threads = threadsMap;
 
@@ -86,7 +88,9 @@ export function createCollabViewController(deps) {
       threads: threadsMap,
       line: page.line,
       states: page.status.objects,
+      knownDeviceNames: page.knownDeviceNames,
       deliveries: new Map(),
+      rejectedMessages: page.rejectedMessages,
       rules: page.rules,
       localDevice: page.localDevice,
       me: page.me,
@@ -119,7 +123,14 @@ export function createCollabViewController(deps) {
 
     renderTasks(el("tasks"), covBanner, view);
     renderRoster(el("roster"), view);
-    renderThread({ head: el("thread-head"), body: el("thread-body") }, view);
+    renderThread(
+      {
+        head: el("thread-head"),
+        body: el("thread-body"),
+        rail: document.getElementById("thread-jump-rail"),
+      },
+      view,
+    );
     renderRelations({ map: el("rel-map"), list: el("rel-list"), people: el("participants") }, view);
 
     // Composer is read-only / disabled under the shipped 0034 UI page API.
@@ -141,11 +152,26 @@ export function createCollabViewController(deps) {
     const ta = /** @type {HTMLTextAreaElement} */ (el("composer-text"));
     ta.disabled = true;
     ta.value = "";
-    ta.placeholder = SENDING_UNAVAILABLE_MESSAGE;
+    ta.placeholder = WRITE_FROM_DETAILS_MESSAGE;
     const sendBtn = /** @type {HTMLButtonElement} */ (el("composer-send"));
     sendBtn.disabled = true;
+    sendBtn.hidden = true;
     const note = el("composer-note");
-    note.replaceChildren(t("span", SENDING_UNAVAILABLE_MESSAGE, { className: "hint" }));
+    const targetSeat =
+      activeThread?.assignees.find((s) => seatNames.includes(s)) ?? seatNames[0] ?? null;
+    if (targetSeat !== null) {
+      const openBtn = document.createElement("button");
+      openBtn.type = "button";
+      openBtn.className = "btn-subtle sm";
+      openBtn.textContent = `Open @${targetSeat} details`;
+      openBtn.addEventListener("click", () => deps.openSeatDrawer(targetSeat));
+      note.replaceChildren(
+        t("span", `${WRITE_FROM_DETAILS_MESSAGE} `, { className: "hint" }),
+        openBtn,
+      );
+    } else {
+      note.replaceChildren(t("span", WRITE_FROM_DETAILS_MESSAGE, { className: "hint" }));
+    }
     el("composer-guard").hidden = true;
     el("composer-risks").hidden = true;
   }

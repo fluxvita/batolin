@@ -417,6 +417,18 @@ export const NAME_HOLDS_HANDED_OVER = `
 `;
 
 /**
+ * What the notices' numbering is called (5.10 hello's `notices_id`): at most one row, none while
+ * the numbers have gone on from the first. A hub whose storage has gone back, restored from a
+ * backup, gives some of its numbers again: it takes a new name for them, and its devices begin anew.
+ */
+export const NOTICES_NUMBERING = `
+  CREATE TABLE notices_numbering (
+    one INTEGER PRIMARY KEY CHECK (one = 1),
+    id  TEXT NOT NULL
+  ) STRICT;
+`;
+
+/**
  * control.db's core chain (decision 0028): what the hub needs, LAN or public; counted in
  * user_version. Its third step marks the database as having two chains.
  */
@@ -437,6 +449,7 @@ export const CONTROL_MIGRATIONS: readonly string[] = [
   NAME_HOLDS,
   REMOVED_LINES,
   NAME_HOLDS_HANDED_OVER,
+  NOTICES_NUMBERING,
 ];
 
 /**
@@ -470,12 +483,21 @@ export const RELAY_SOURCE_DEDUP = `
   CREATE INDEX source_dedup_by_expiry ON source_dedup (expires_at);
 `;
 
+/**
+ * The envelope versions each device said it reads in its last hello (5.10 `envelope_versions`, a
+ * JSON array): asked when a message from or to a person is routed, its device connected or not.
+ */
+export const RELAY_ENVELOPE_VERSIONS = `
+  ALTER TABLE relay_devices ADD COLUMN envelope_versions TEXT NOT NULL DEFAULT '[1]';
+`;
+
 export const RELAY_MIGRATIONS: readonly string[] = [
   CREATED,
   RELAY_QUEUES,
   RELAY_PUSHED,
   RELAY_SEND_EXPIRY,
   RELAY_SOURCE_DEDUP,
+  RELAY_ENVELOPE_VERSIONS,
 ];
 
 /**

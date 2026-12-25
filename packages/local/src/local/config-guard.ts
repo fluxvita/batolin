@@ -1,4 +1,4 @@
-// The requests that change batolin's configuration, and who may not make them (4.13 "改配置的六个
+// The requests that change batolin's configuration, and who may not make them (4.13 "改配置的七个
 // 请求"): a caller nobody can place, and a seat batolin started read-only. Both guardrails: who
 // the caller is comes from the process tree (4.2).
 //
@@ -28,9 +28,10 @@ import type { PsError } from "./ps.ts";
 import type { RecordedSession } from "./store/identities.ts";
 import type { LaunchRow } from "./store/launcher.ts";
 
-/** The six (4.13). */
+/** Those that change it (4.13). */
 export const CONFIG_REQUESTS: ReadonlySet<string> = new Set([
   "seat.add",
+  "seat.remove",
   "account.add",
   "account.remove",
   "line.use",

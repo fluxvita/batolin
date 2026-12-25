@@ -6,6 +6,7 @@
 import type { Client, OpenStream } from "../../client.ts";
 import { AbortedError, RequestError } from "../../client.ts";
 import type { WildcardStatus } from "../../local/wildcard.ts";
+import { quoted } from "../../names.ts";
 import { comeBack, dayOf, dayText, limitUse, nearStep } from "../../near-limit.ts";
 import { table } from "../../render.ts";
 import { allSeen, seen } from "../../seen.ts";
@@ -18,12 +19,16 @@ import {
   endingLineText,
   stoppedRemovals,
   stoppedRemovalText,
+  undeclaredSeats,
+  undeclaredSeatText,
 } from "../ending-lines.ts";
+import { forYouLine } from "../for-you.ts";
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
 import { visible } from "../picker.ts";
 import { blockedNote } from "../reply-blocked.ts";
 import { duration, onLine, str, waitingForSession } from "../text.ts";
 import { unclaimedNameLine, unclaimedNames } from "../unclaimed-names.ts";
+import { paint, personLooks, type State, signOf } from "../waiting.ts";
 import { shown } from "./doctor.ts";
 
 /** A state object (4.14): a seat's, or a source's (no `instance`). */
@@ -74,6 +79,9 @@ function launcherText(view: unknown): string | null {
   const rest = Object.entries(params).map(([k, v]) => `${k} ${seen(String(v))}`);
   return rest.length === 0 ? seen(String(code)) : `${seen(String(code))} (${rest.join(", ")})`;
 }
+
+/** The states a person has something to do about, or to know of, marked for them. */
+const STATE_MARKS: Readonly<Record<string, State>> = { failed: "failed", blocked: "attention" };
 
 /** What a seat's row notes: waiting for a person, the launcher's account, unconfirmed ones. */
 function note(o: StateObject): string {
@@ -177,16 +185,26 @@ export const status: Command = {
       : await localLines(client, objects, ctx.signal);
     const day = dayOf(objects);
     const near = day === null ? null : dayText(day, objects[0]?.line ?? "default");
-    ctx.emit(objects, () =>
-      [
-        ...head,
-        ...(near === null ? [] : [near]),
-        onLine(
-          client,
-          objects.length === 0 ? "no seats or sources" : table(HEADER, objects.map(row)),
-        ),
-        ...tail,
-      ].join("\n"),
+    const person = await personLooks(ctx);
+    const state = HEADER.indexOf("STATE");
+    const rows = () =>
+      objects.map((o) => {
+        const cells = row(o);
+        const mark = person ? STATE_MARKS[String(o["state"])] : undefined;
+        if (mark !== undefined) cells[state] = `${signOf(mark, ctx.env)} ${cells[state]}`;
+        return cells;
+      });
+    ctx.emit(
+      objects,
+      () =>
+        [
+          ...head,
+          ...(near === null ? [] : [near]),
+          onLine(client, objects.length === 0 ? "no seats or sources" : table(HEADER, rows())),
+          ...tail,
+        ].join("\n"),
+      // The state's column: a seat's name and kind before it, others' words only after.
+      person ? paint(ctx.env, "\\S+ +(?:seat|source) +") : undefined,
     );
     return EXIT.ok;
   },
@@ -206,8 +224,10 @@ async function localLines(
   let s: {
     joins_refused?: unknown;
     ending_lines?: unknown;
+    undeclared_seats?: unknown;
     stopped_removals?: unknown;
     unclaimed_names?: unknown;
+    for_you?: unknown;
     cloud?: { confirmable?: unknown };
     wildcard_seats?: unknown;
     remote_wildcard_seats?: unknown;
@@ -223,7 +243,9 @@ async function localLines(
   const remote = Array.isArray(s.remote_wildcard_seats)
     ? (s.remote_wildcard_seats as { line: string; prefix: string }[])
     : [];
+  const forYou = forYouLine(s.for_you);
   const head = [
+    ...(forYou === null ? [] : [forYou]),
     ...(waiting === null ? [] : [waiting]),
     ...wildcards.map(wildcardLine),
     ...remote.map(remoteWildcardLine),
@@ -237,6 +259,7 @@ async function localLines(
     tail: [
       ...stoppedRemovals(s).map(stoppedRemovalText),
       ...endingLines(s).map(endingLineText),
+      ...undeclaredSeats(s).map((u) => undeclaredSeatText(u)),
       ...tail,
       ...unclaimedNames(s).map(unclaimedNameLine),
     ],
@@ -386,8 +409,8 @@ export function showSeat(o: StateObject): string {
       : []),
     `usage: ${list(usageText(o["usage"]))}`,
     `waiting for: ${shown(String(o["waiting_for"] ?? "-"))}`,
-    `same-name sessions: ${list(sameName.map((s) => `${seen(s.name)} (session ${seen(s.session_id)}${s.pid === null ? "" : `, pid ${s.pid}`})`))}`,
-    `session name: ${typeof o["name_mismatch"] === "string" ? `${shown(o["name_mismatch"])} (not this seat's)` : "-"}`,
+    `same-name sessions: ${list(sameName.map((s) => `${quoted(s.name)} (session ${seen(s.session_id)}${s.pid === null ? "" : `, pid ${s.pid}`})`))}`,
+    `session name: ${typeof o["name_mismatch"] === "string" ? `${quoted(o["name_mismatch"])} (not this seat's)` : "-"}`,
     ...(typeof o["reply_blocked"] === "string" ? [blockedNote(o["reply_blocked"])] : []),
     `launcher: ${waitingForSession(o["launcher"], o.seat, o.line) ?? launcherText(o["launcher"]) ?? "-"}`,
     `open: ${open === null ? "-" : openText(open)}`,

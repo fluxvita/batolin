@@ -625,14 +625,14 @@ describe("batolin device join --lan --rejoin (5.11 移交中枢)", () => {
     >;
     assert.equal(said["state"], "marked");
     assert.equal(marked(r.members.spare.device.id), true);
-    assert.match(ok.stderr, /mark device "spare" of lan:julian/);
+    assert.match(ok.stderr, /mark a device of lan:julian.*\n {2}device name:\n {2}│ "spare"/);
     const theirs = await cli(
       // --id=<id>: a device id is base64url and may start with "-" (as the usage writes it).
       ["device", "rejoin", `--id=${r.members.other.device.id}`, "--passphrase-file", j.passFile],
       j.env,
     );
     assert.equal(theirs.code, EXIT.ok, theirs.stderr);
-    assert.match(theirs.stderr, /mark device "other" of lan:maria/);
+    assert.match(theirs.stderr, /mark a device of lan:maria.*\n {2}device name:\n {2}│ "other"/);
     assert.equal(marked(r.members.other.device.id), true);
   });
 
@@ -660,7 +660,10 @@ describe("batolin device join --lan --rejoin (5.11 移交中枢)", () => {
       unknown
     >;
     assert.equal(said["state"], "awaiting_target");
-    assert.match(done.stderr, /hand this LAN hub over to device "spare" of lan:julian/);
+    assert.match(
+      done.stderr,
+      /hand this LAN hub over to a device of lan:julian.*\n {2}device name:\n {2}│ "spare"/,
+    );
     assert.equal(staged(), 1);
     const id = said["proposal_id"] as string;
     const withdrawn = await cli(

@@ -11,6 +11,7 @@ import { Sandbox } from "./helpers.ts";
 /** Values the tables' CHECKs ask for, by column. */
 const VALUES: Record<string, string | number> = {
   "seats.registered_by": "operator",
+  "declared_names.registered_by": "operator",
   "launches.state": "started",
   "launcher_launches.mode": "fresh",
   "launcher_launches.result": "started",

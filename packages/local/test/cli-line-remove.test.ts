@@ -21,6 +21,8 @@ import {
   endingLineText,
   stoppedRemovals,
   stoppedRemovalText,
+  undeclaredSeats,
+  undeclaredSeatText,
 } from "../src/cli/ending-lines.ts";
 import { hubWaitHooks } from "../src/cli/hub-connection.ts";
 import { main } from "../src/cli/main.ts";
@@ -187,9 +189,9 @@ describe("line remove: what is said before it is asked (4.13)", () => {
       "line team is removed from the hub, for good: its rules and its names go, and the name can be used again",
       "  3 messages on the hub, not delivered yet: they are lost",
       "  your other computer, each clearing its own in 7 days unless you keep the line there (batolin line keep team):",
-      "    laptop (off now): seat ops; source ci",
+      '    "laptop" (off now): seat ops; source ci',
       "  collaborators, who only leave it; nothing is cleared on their computers:",
-      "    Bo: 2 computers, seat bo-dev",
+      '    "Bo": 2 computers, seat bo-dev',
       "    lan:cy: 1 computer, no seats",
     ]);
     // Two computers of one name: the other one is there, whichever comes first.
@@ -205,7 +207,7 @@ describe("line remove: what is said before it is asked (4.13)", () => {
     ]) {
       const alike = { ...ON_HUB, devices } as typeof ON_HUB;
       const said = hubLines("team", alike, "mac", here).join("\n");
-      assert.match(said, /your other computer, [^\n]*\n {4}mac: seat ops; source ci\n/);
+      assert.match(said, /your other computer, [^\n]*\n {4}"mac": seat ops; source ci\n/);
       assert.doesNotMatch(said, /mac: seats dev, qa/);
     }
     const evil = { ...ON_HUB, collaborators: [{ ...ON_HUB.collaborators[0], name: "a\u001b[2J" }] };
@@ -311,9 +313,9 @@ describe("line remove: a line on the hub", () => {
     assert.deepEqual(r.last(), { line: "team", proposal_id: ID });
     assert.match(
       r.err,
-      /Bo: 2 computers, seat bo-dev[\s\S]*line team is removed from this computer/,
+      /"Bo": 2 computers, seat bo-dev[\s\S]*line team is removed from this computer/,
     );
-    assert.match(r.err, /your other computer, [^\n]*\n {4}laptop/, "this one is not another");
+    assert.match(r.err, /your other computer, [^\n]*\n {4}"laptop"/, "this one is not another");
     assert.match(r.out, /removed from the hub and this computer/);
   });
 
@@ -502,6 +504,26 @@ describe("a line removed elsewhere, and what is said of one removed", () => {
     const bad = [null, {}, { ...good, line: "a b" }, { ...good, clears_at: "soon" }];
     assert.deepEqual(endingLines({ ending_lines: [good, ...bad] }), [good]);
     assert.deepEqual(endingLines({}), []);
+  });
+
+  // Fails if a person is not told that a seat is out of config.json, when its messages go and how to
+  // keep them; or is told to put back one with nothing to lose.
+  it("undeclared_seats, in words", () => {
+    const at = new Date(2026, 11, 31, 14, 32).getTime();
+    const dev = { line: "team", seat: "dev", queued: 2, drops_at: at };
+    assert.equal(
+      undeclaredSeatText(dev, at - 1),
+      "seat team:dev is no longer in config.json: its 2 messages are dropped at 14:32; put it back to keep them, or batolin seat rm team:dev to have it done now",
+    );
+    assert.match(undeclaredSeatText({ ...dev, queued: 1 }, at - 1), /its 1 message is dropped at/);
+    assert.match(undeclaredSeatText(dev, at), /are dropped once it has stopped;/);
+    assert.equal(
+      undeclaredSeatText({ ...dev, queued: 0 }, at - 1),
+      "seat team:dev is no longer in config.json",
+    );
+    const bad = [null, { ...dev, seat: "a b" }, { ...dev, queued: "2" }, { ...dev, drops_at: "x" }];
+    assert.deepEqual(undeclaredSeats({ undeclared_seats: [dev, ...bad] }), [dev]);
+    assert.deepEqual(undeclaredSeats({}), []);
   });
 
   // Fails if a removal that stopped half-way is not said, with why and what goes on by itself; or

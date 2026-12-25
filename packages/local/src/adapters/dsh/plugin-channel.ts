@@ -10,15 +10,16 @@
 //     turn/end {session_id, reason}
 //     approval/asked, approval/decided {session_id, tool, call_id}
 //     delivered {delivery_id, ok, error}                 the answer to a deliver
-//     publish {request_id, session_id, action, to, id, text, urgent, seat, new_line}
+//     publish {request_id, session_id, action, to, id, text, urgent, notify, mark,
+//              seat, new_line}
 //                                                        the tool `batolin` (decisions 0039, 0045)
 //     problem {message}                                  what the plugin could not do (its tool not
 //                                                        registered, say): logged for doctor
 //   adapter → plugin
 //     hello {ok, version} | {ok: false, error}
 //     deliver {session_id, mode, text, delivery_id, shown?}   steer (now) or followup (turn), flush
-//     published {request_id, ok, id, to?, urgent?, status, error: {code, message, lines?}}   the answer to
-//                                                        a publish; of join and leave also what
+//     published {request_id, ok, id, to?, urgent?, notify?, mark?, status, error: {code, message, lines?}}   the
+//                                                        answer to a publish; of join and leave also what
 //                                                        adapter.join, adapter.leave answered
 //
 // Sessions are keyed by (DSH_HOME, session id): several processes may serve one DSH_HOME. The
@@ -70,6 +71,10 @@ export interface PluginPublish {
   text: string | null;
   /** send, reply: not to wait for the recipient's turn to end (4.6). */
   urgent: boolean;
+  /** send, reply: what the session says the message is (0042); the local process checks it. */
+  mark: string | null;
+  /** send: to be told when the recipient has finished with it (4.14). */
+  notify: boolean;
   /** join: `<line>:<name>`, and whether a line that is not there is made. */
   seat: string | null;
   newLine: boolean;
@@ -86,6 +91,10 @@ export type PublishAnswer =
       note?: string;
       /** send, reply: sent as urgent (4.6). Absent from an adapter that does not know it. */
       urgent?: true;
+      /** send: the local process took the `notify` (4.14). Absent when either does not know it. */
+      notify?: true;
+      /** send, reply: the mark it was sent with (0042). Absent when either does not know it. */
+      mark?: string;
       status: { line: string; seat: string; connected: boolean } | null;
       /** join, leave: the local process's reply as it is. */
       more?: Record<string, unknown>;
@@ -579,6 +588,8 @@ export class PluginChannel {
               ...(a.to == null ? {} : { to: a.to }),
               ...(a.note === undefined ? {} : { note: a.note }),
               ...(a.urgent === undefined ? {} : { urgent: a.urgent }),
+              ...(a.mark === undefined ? {} : { mark: a.mark }),
+              ...(a.notify === undefined ? {} : { notify: a.notify }),
             }
           : {
               type: "published",
@@ -629,6 +640,8 @@ export class PluginChannel {
           ...{ to: text("to"), id: text("id"), text: text("text"), seat: text("seat") },
           newLine: m["new_line"] === true,
           urgent: m["urgent"] === true,
+          mark: text("mark"),
+          notify: m["notify"] === true,
         }),
       );
     } catch (error) {

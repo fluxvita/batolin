@@ -913,6 +913,23 @@ describe("the push path: one push at a time per seat (4.14 deliver)", () => {
     assert.equal(r.wakes.length, 2);
   });
 
+  // Fails if the marker a pushed message went out with is not known for its seat's afterwards (4.6: a
+  // session gives it for the id).
+  it("a pushed message's marker is kept for its seat", async (t) => {
+    const texts: string[] = [];
+    const r = await rig(t, (_l, _s, b) => {
+      texts.push(b.text);
+      return Promise.resolve(true);
+    });
+    const id = await r.send("x", "now");
+    r.d.pushFor("default", "dev");
+    await until(() => stageOf(r.w.store, id, "dev") === "handed");
+    const marker = /^<<< ([0-9a-f]{8})$/m.exec(texts[0] ?? "")?.[1] ?? "";
+    const { markers } = r.w.local.messages as NonNullable<typeof r.w.local.messages>;
+    assert.equal(markers.messageOf("default", "dev", marker), id);
+    assert.equal(markers.messageOf("default", "orch", marker), null);
+  });
+
   // Fails if a batch the socket took, for an instance replaced meanwhile, goes back to the queue
   // (pushed again to the new instance: both sessions get it) or stays handed awaiting an ack
   // that cannot come: handed, then unconfirmed at once (4.14).
@@ -1025,6 +1042,7 @@ describe("the push path: one push at a time per seat (4.14 deliver)", () => {
       const w = await world(t, { version: 1, sources: GH });
       const dev = await w.seat("dev", caps);
       const [orch, gh] = [await w.seat("orch"), await w.source("gh")];
+      const operator = await w.open();
       ok(await dev.request("sub.add", { subject: "t.gh.>" }));
       const pushes: Batch[] = [];
       const wakes: string[][] = [];
@@ -1052,6 +1070,8 @@ describe("the push path: one push at a time per seat (4.14 deliver)", () => {
               ...{ subject: "t.gh.a.b", body, deliver, dedup_key: String(++n) },
             }),
           ),
+        person: async (body: string, deliver: string) =>
+          id(await operator.request("msg.publish", { subject: "seat.dev", body, deliver })),
         /** The next push, and that nothing follows it by itself. */
         push: async () => {
           observed = Date.now() + 1000;
@@ -1095,6 +1115,23 @@ describe("the push path: one push at a time per seat (4.14 deliver)", () => {
     r.at.state = "idle";
     const next = await r.seat("next", "turn");
     assert.deepEqual((await r.push()).ids, [next, waits]);
+
+    // A person's (0042) wakes it: the others' passive ones come along, each kind a batch of its own
+    // under its own head; and theirs comes along with what a seat wakes it with.
+    const [byGh, byOrch] = [await r.source("ci says"), await r.seat("orch says", "passive")];
+    const mine = await r.person("the person says", "turn");
+    const three = await r.push();
+    assert.deepEqual(three.ids, [mine, byOrch, byGh]);
+    const heads = three.text.match(/^\[batolin\] 1 message .*$/gm) ?? [];
+    assert.equal(heads.length, 3, three.text);
+    assert.match(heads[0] ?? "", /from your user via batolin/);
+    for (const h of heads.slice(1)) assert.match(h, /not your user/);
+    assert.deepEqual(r.wakes.at(-1), ["person:local"]);
+    const aside = await r.person("when you can", "passive");
+    const theirs = await r.seat("now this", "turn");
+    const two = await r.push();
+    assert.deepEqual(two.ids, [theirs, aside]);
+    assert.match(two.text, /not your user[\s\S]*now this[\s\S]*from your user[\s\S]*when you can/);
 
     // One batch's limit for both together: what wakes comes first, the rest waits.
     const big = "x".repeat(250_000);

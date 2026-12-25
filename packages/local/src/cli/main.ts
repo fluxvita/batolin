@@ -76,6 +76,7 @@ import { seatAdd } from "./commands/seat-add.ts";
 import { seatClear, seatStart, seatStop } from "./commands/seat-control.ts";
 import { seatRebind } from "./commands/seat-rebind.ts";
 import { seatRegister } from "./commands/seat-register.ts";
+import { seatRm } from "./commands/seat-rm.ts";
 import { seatUnregister } from "./commands/seat-unregister.ts";
 import { send } from "./commands/send.ts";
 import { start } from "./commands/start.ts";
@@ -85,11 +86,12 @@ import { statuslineInstall, statuslineUninstall } from "./commands/statusline-se
 import { subAdd, subLs, subRm } from "./commands/sub.ts";
 import { ui } from "./commands/ui.ts";
 import { uninstall } from "./commands/uninstall.ts";
-import { noticesText, thisDevice, worthTelling } from "./notices.ts";
+import { noticesText, slowStart, thisDevice, worthTelling } from "./notices.ts";
 import { visible } from "./picker.ts";
 import { LeftPending } from "./proposal-wait.ts";
 import { inHostSession, processTreeForTests, sessionHint } from "./session-env.ts";
 import { unknownSession } from "./text.ts";
+import { waiting } from "./waiting.ts";
 
 export { sessionHint };
 
@@ -154,6 +156,7 @@ export const COMMANDS: readonly Command[] = [
   seatRebind,
   seatRegister,
   seatAdd,
+  seatRm,
   seatUnregister,
   seatShow,
   seatStart,
@@ -296,17 +299,24 @@ export async function main(
       const hint = sessionHint(io.env);
       const line = options.line ?? globals.line;
       const credential = io.env["BATOLIN_CREDENTIAL"];
-      const client = await Client.connect({
-        client: { kind: "cli", version: VERSION },
-        env: io.env,
-        autospawn: options.autospawn ?? true,
-        stoppingWaitMs: options.stoppingWaitMs ?? LOCAL_STOP_WAIT_MS,
-        ...(options.ignoreDisabled === true ? { ignoreDisabled: true } : {}),
-        signal,
-        ...(hint === null ? {} : { sessionHint: hint }),
-        ...(credential === undefined || credential === "" ? {} : { credential }),
-        ...(line === undefined ? {} : { line }),
-      });
+      const client = await waiting(
+        ctx,
+        "Connecting to batolin",
+        (say) =>
+          Client.connect({
+            client: { kind: "cli", version: VERSION },
+            env: io.env,
+            autospawn: options.autospawn ?? true,
+            stoppingWaitMs: options.stoppingWaitMs ?? LOCAL_STOP_WAIT_MS,
+            ...(options.ignoreDisabled === true ? { ignoreDisabled: true } : {}),
+            ...slowStart(io.stderr, globals.json, say),
+            signal,
+            ...(hint === null ? {} : { sessionHint: hint }),
+            ...(credential === undefined || credential === "" ? {} : { credential }),
+            ...(line === undefined ? {} : { line }),
+          }),
+        { aside: true },
+      );
       clients.push(client);
       // 4.14: the cloud's notices, shown prominently on standard error (also with --json).
       const told = await worthTelling(client.cloudNotices, resolveHome(io.env), () =>
@@ -323,11 +333,11 @@ export async function main(
       }
       return client;
     },
-    emit(result, text) {
+    emit(result, text, paint = (t) => t) {
       // Every command's text, whatever it holds of others': nothing a terminal would act on.
       // A command keeps what is on one line of its own to that line (seen).
       if (globals.json) io.stdout.write(`${JSON.stringify(result)}\n`);
-      else out(seenText(text()));
+      else out(paint(seenText(text())));
     },
     readStdin: () => readAll(io.stdin),
   };

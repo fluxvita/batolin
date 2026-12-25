@@ -12,6 +12,7 @@
 // checked here against 5.10's form first, so a typo of the form is not one of them.
 
 import { RequestError } from "../../client.ts";
+import { quoted } from "../../names.ts";
 import { CHECK_CODE, pickOne, yesNo } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { confirmPage } from "../confirm-page.ts";
@@ -172,7 +173,7 @@ async function decideApproval(
   try {
     yes = await ask(
       ctx,
-      `Is "${visible(String(params["device_name"]))}" at hand, and does it show the check code ${visible(String(params["check_code"]))}?`,
+      `Is that device at hand, and does it show the check code ${visible(String(params["check_code"]))}?`,
     );
   } catch {
     // Interrupted while asked: not approved.
@@ -195,7 +196,7 @@ async function decideApproval(
   const reason = decided["reason"];
   ctx.emit({ proposal_id: id, state, ...(reason === undefined ? {} : { reason }) }, () =>
     state === "confirmed"
-      ? `approved: "${visible(String(params["device_name"]))}" joins your account`
+      ? `approved, it joins your account: ${quoted(params["device_name"])}`
       : state === "rejected"
         ? "refused: the device was not approved; it can join again"
         : `proposal ${id}: ${visible(state)}${reason === undefined ? "" : ` (${visible(String(reason))})`}`,
@@ -228,7 +229,7 @@ async function joinsWaiting(
 
 /** A join on a line: its index, name, address, since when, as --list shows it. */
 const joinLine = (r: Join) =>
-  `${visible(String(r.index))}  "${visible(r.device_name)}"  from ${visible(r.address)}  since ${visible(r.created)}${r.rejoin ? "  (rejoining)" : ""}`;
+  `${visible(String(r.index))}  ${quoted(r.device_name)}  from ${visible(r.address)}  since ${visible(r.created)}${r.rejoin ? "  (rejoining)" : ""}`;
 
 /**
  * The join to claim without a user code (5.11): the one waiting, or one the person chooses;

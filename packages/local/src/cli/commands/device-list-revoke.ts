@@ -4,6 +4,7 @@
 
 import type { Client } from "../../client.ts";
 import { RequestError } from "../../client.ts";
+import { quoted } from "../../names.ts";
 import { proposeAndWait, timeoutOf } from "../cloud-lines.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { viaHub } from "../hub-connection.ts";
@@ -37,7 +38,7 @@ function line(d: Listed): string {
   const seen =
     typeof d.last_seen === "number" ? new Date(d.last_seen).toISOString() : "never connected";
   return [
-    `"${visible(String(d.name))}"`,
+    quoted(d.name),
     visible(String(d.check_code)),
     d.self ? "this device" : null,
     `last seen ${seen}`,
@@ -93,7 +94,7 @@ export function deviceRevokeCommand(deps: WaitDeps = {}): Command {
           "that is this device: batolin device reset-key revokes it and then replaces its key",
         );
       }
-      const shown = name === null ? (id as string) : `"${visible(name)}"`;
+      const shown = name === null ? (id as string) : quoted(name);
       const pid = await proposeAndWait(
         ctx,
         client,

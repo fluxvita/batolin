@@ -90,6 +90,8 @@ export interface Link {
   connectNow(): void;
   /** A LAN hub's `hub` in the last hello reply (0040, CloudConnection). */
   hubOfHello?(): unknown;
+  /** Whether the last hello reply says messages from and to people are taken (0042). */
+  takesPeople?(): boolean;
   /** Dropped and made again after `afterMs` at the least, backing off (CloudConnection). */
   reconnectLater?(why: string, afterMs: number): void;
   /**
@@ -593,6 +595,11 @@ export class CloudLink {
     return link?.hubOfHello === undefined ? null : link.hubOfHello();
   }
 
+  /** Whether the hub said, on the last connection, that it takes people's messages (0042). */
+  takesPeople(): boolean {
+    return this.current?.link?.takesPeople?.() === true;
+  }
+
   status(): CloudStatus {
     if (this.current !== null) {
       return {
@@ -935,7 +942,7 @@ export class CloudLink {
       return false;
     }
     // The cache is this cloud's and device's from now on (another's is forgotten).
-    this.o.cache?.claim(wanted.file.origin, wanted.file.device_id);
+    this.o.cache?.claim(linkOf(wanted.file), wanted.file.device_id, wanted.file.origin);
     const link = (this.o.makeLink ?? realLink)({
       key: wanted.key,
       file: wanted.file,

@@ -254,7 +254,12 @@ describe("connecting", () => {
       {
         op: "hello",
         v: 1,
-        device: { version: "0.0.0-test", rules_versions: [1, 2, 3], hub_schema: hubSchema() },
+        device: {
+          version: "0.0.0-test",
+          rules_versions: [1, 2, 3, 4],
+          envelope_versions: [1, 2],
+          hub_schema: hubSchema(),
+        },
         queue: { id: "q-1", seq: 7 },
       },
     ]);
