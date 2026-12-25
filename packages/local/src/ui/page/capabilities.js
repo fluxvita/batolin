@@ -81,20 +81,65 @@ export function parseCannotAnswer(raw) {
 }
 
 /**
- * Builds the `msg.publish` request params for a person message to a seat (spec §4.14, decision 0042/0055).
- * "When this turn ends" sends `deliver: "turn"`; "Now" sends `deliver: "now"` with `urgent: true`.
- * Optional `replyTo` sets `reply_to` when replying from `"For you"`.
- * @param {{ seat: string, body: string, deliverNow: boolean, replyTo?: string | null }} input
- * @returns {{ subject: string, body: string, deliver: "turn" | "now", urgent?: true, reply_to?: string }}
+ * Builds the `msg.publish` request params for a person message to a seat (spec §4.14, decisions
+ * 0042, 0055, 0059, #771).
+ * - "When this turn ends" sends `deliver: "turn"`; "Now" sends `deliver: "now"` with `urgent: true`
+ *   (and cannot be combined with `alsoTo`).
+ * - Optional `replyTo` sets `reply_to` when replying from `"For you"`.
+ * - Optional `parts` carries 1..8 structured `AskedPart` items (`{ kind: "quote", message_id }`,
+ *   `{ kind: "quote", seat, text }`, or `{ kind: "file", name, text }`); omitted when empty.
+ * - Optional `alsoTo` carries 1..4 other own seat names on the same line (excluding `input.seat`);
+ *   omitted when empty.
+ * @param {{
+ *   seat: string,
+ *   body: string,
+ *   deliverNow: boolean,
+ *   replyTo?: string | null,
+ *   parts?: readonly import("./drawer-compose.js").AskedPart[] | null,
+ *   alsoTo?: readonly string[] | null,
+ * }} input
+ * @returns {{
+ *   subject: string,
+ *   body: string,
+ *   deliver: "turn" | "now",
+ *   urgent?: true,
+ *   reply_to?: string,
+ *   parts?: import("./drawer-compose.js").AskedPart[],
+ *   also_to?: string[],
+ * }}
  */
 export function buildPersonPublishParams(input) {
   const subject = `seat.${input.seat}`;
   const reply =
     typeof input.replyTo === "string" && input.replyTo !== "" ? { reply_to: input.replyTo } : {};
-  if (input.deliverNow) {
-    return { subject, body: input.body, deliver: "now", urgent: true, ...reply };
+  const partsField =
+    Array.isArray(input.parts) && input.parts.length > 0 ? { parts: [...input.parts] } : {};
+  const others = Array.isArray(input.alsoTo)
+    ? [
+        ...new Set(
+          input.alsoTo.filter((s) => typeof s === "string" && s !== "" && s !== input.seat),
+        ),
+      ]
+    : [];
+  const alsoField = others.length > 0 ? { also_to: others } : {};
+  if (input.deliverNow && others.length === 0) {
+    return {
+      subject,
+      body: input.body,
+      deliver: "now",
+      urgent: true,
+      ...reply,
+      ...partsField,
+    };
   }
-  return { subject, body: input.body, deliver: "turn", ...reply };
+  return {
+    subject,
+    body: input.body,
+    deliver: "turn",
+    ...reply,
+    ...partsField,
+    ...alsoField,
+  };
 }
 
 /**
@@ -124,9 +169,25 @@ export function formatPersonPublishError(error) {
     case "limit_reached":
       return message || "Rate or naming limit reached for this seat. Try again later.";
     case "body_too_large":
-      return "This message is too large to send. Shorten it and try again.";
+      return "This message (with its quotes and files) exceeds the 256 KiB limit. Shorten it and try again.";
     case "unknown_name":
-      return "This seat is no longer registered on this line.";
+      return /on this computer/i.test(message)
+        ? message
+        : "This seat is no longer registered on this line.";
+    case "not_found":
+      return message
+        ? `A quoted message could not be found on this line (${message}).`
+        : "A quoted message could not be found on this line.";
+    case "hub_unsupported":
+      return (
+        message ||
+        "Not sent: the hub's batolin is too old for quotes and files. Upgrade batolin on the hub's computer, then send it again."
+      );
+    case "unsupported_target":
+      return (
+        message ||
+        "The receiving computer's batolin is too old for this message; upgrade batolin on that computer, then send it again."
+      );
     case "not_allowed":
       return message || "This message was refused by the line's rules or ownership boundary.";
     case "unreachable":
@@ -165,7 +226,7 @@ export function extractRejectedLogRecord(record) {
  * branching on record `type` before `reason`, naming the remote computer or refusing seat when
  * known, and preserving unrecognized reasons safely.
  * @param {string} reason
- * @param {{ deviceName?: string | null, type?: string | null, seat?: string | null }} [opts]
+ * @param {{ deviceName?: string | null, type?: string | null, seat?: string | null, hasParts?: boolean }} [opts]
  * @returns {string}
  */
 export function formatRejectedReason(reason, opts = {}) {
@@ -188,6 +249,11 @@ export function formatRejectedReason(reason, opts = {}) {
     }
     return withSeat("The message expired before it was delivered.");
   }
+  if (/hub_unsupported/i.test(clean)) {
+    return withSeat(
+      "The hub's batolin is too old for quotes and files. Upgrade batolin on the hub's computer, then send it again.",
+    );
+  }
   if (opts.type === "not_sent") {
     if (/\bleft_line\b/i.test(clean)) {
       return withSeat("The message was not sent because this computer left the shared line.");
@@ -206,6 +272,11 @@ export function formatRejectedReason(reason, opts = {}) {
     return withSeat(`The rules on ${where} no longer allow this seat to receive it.`);
   }
   if (/unsupported_target/i.test(clean)) {
+    if (opts.hasParts === true || /\bparts\b|envelope.*3|quote|file/i.test(clean)) {
+      return withSeat(
+        `The batolin on ${deviceLabel} is too old for quotes and files. Upgrade batolin on ${deviceLabel}, then send it again.`,
+      );
+    }
     return withSeat(
       `The batolin on ${deviceLabel} does not accept messages from a person yet; upgrade it there.`,
     );

@@ -167,7 +167,12 @@ export function perBatch(declaration: AdapterDeclaration | undefined): boolean {
 
 export interface Hello {
   v: number;
-  client: { kind: string; version?: string };
+  client: {
+    kind: string;
+    version?: string;
+    /** It calls for an agent (4.2, decision 0056): never an operator, and nothing it inherits counts. */
+    agent?: true;
+  };
   pid?: number;
   session_hint?: { host: string; session_id: string };
   credential?: string;
@@ -550,6 +555,11 @@ export function parseHello(frame: Record<string, unknown>): Hello {
     if (typeof client["version"] !== "string") throw bad("client.version must be a string");
     hello.client.version = client["version"];
   }
+  const agent = client["agent"];
+  if (agent !== undefined) {
+    if (typeof agent !== "boolean") throw bad("client.agent must be true or false");
+    if (agent) hello.client.agent = true;
+  }
   const pid = frame["pid"];
   if (pid !== undefined) {
     if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) {
@@ -579,6 +589,12 @@ export function parseHello(frame: Record<string, unknown>): Hello {
   if (line !== undefined) {
     if (!isName(line)) throw bad("line must be a name: [a-z0-9_-]+, at most 64 bytes");
     hello.line = line;
+  }
+  if (hello.client.agent === true) {
+    if (hello.credential !== undefined || hello.client.kind === "adapter")
+      throw bad("client.agent goes with no credential, and with no adapter");
+    // Inherited, it may be an outer session's.
+    delete hello.session_hint;
   }
   if (hello.client.kind === "adapter") {
     if (hello.credential !== undefined)

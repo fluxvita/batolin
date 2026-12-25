@@ -391,6 +391,17 @@ test("a sandbox that writes: recorded for an instance that runs on, once", (t) =
   );
 });
 
+// Fails if a seat of which it is no longer known how it was started is let in past its endpoint.
+test("a launch whose record says nothing of how it was started: by its own endpoint alone", (t) => {
+  const w = world(t, ONE);
+  const l = w.launcher();
+  startLast(w, l);
+  assert.equal(l.ownEndpointOnly("default", "dev"), false, "no host here needs one");
+  const active = w.store.launcher.active.bind(w.store.launcher);
+  t.mock.method(w.store.launcher, "active", () => active().map((r) => ({ ...r, runSpec: null })));
+  assert.equal(l.ownEndpointOnly("default", "dev"), true);
+});
+
 /** A launcher whose seats of claude-code all need an endpoint of their own (4.14). */
 function withAccess(w: World, over: { shared?: () => boolean } = {}) {
   const open = new Map<string, string>();
@@ -428,6 +439,8 @@ test("a sandboxed seat: an endpoint for each launch, gone with it", (t) => {
   const { instance } = startLast(w, l) as { instance: string };
   const later = l.perBatchLaunch("default", "dev", instance);
   assert.deepEqual([later?.seat_socket, later?.start.env["BATOLIN_SOCKET"]], ["/s/1", "/s/1"]);
+  assert.equal(l.ownEndpointOnly("default", "dev"), true);
+  assert.equal(l.ownEndpointOnly("default", "other"), false, "none batolin started");
   l.exited({ line: "default", seat: "dev", instance });
   assert.equal(open.has(first.launch), false, "over");
   w.clock.advance(120_000);
