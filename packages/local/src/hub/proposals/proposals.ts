@@ -44,6 +44,7 @@ import { addNotice } from "../device/notices.ts";
 import { registerDeviceIn } from "../device/register.ts";
 import { checkTimes, JwsError, verifyJws } from "../jws.ts";
 import { namedDevice } from "../lan/device-param.ts";
+import type { InviteOpenParams, Opened, TheirDevice, UnknownDevice } from "../lan/openings.ts";
 import type { UserAddParams } from "../lan/pairing.ts";
 import type { RejoinParams } from "../lan/rejoins.ts";
 import type { UserResetParams } from "../lan/reset-codes.ts";
@@ -104,6 +105,7 @@ export const PROPOSAL_KINDS = [
   "device.rejoin",
   "user.add",
   "user.reset",
+  "invite.open",
 ] as const;
 export type ProposalKind = (typeof PROPOSAL_KINDS)[number];
 /**
@@ -126,6 +128,7 @@ const DEVICE_KINDS: readonly string[] = [
   "device.rejoin",
   "user.add",
   "user.reset",
+  "invite.open",
 ];
 
 /** A join key's lifetime (5.10: initial value 1 hour), and the range one may be issued for. */
@@ -237,6 +240,8 @@ export interface LineRulesParams {
   devices_shown: DeviceShown[];
   users_shown: UserShown[];
   names_released: NameReleased[];
+  /** On a LAN hub: the computers the owner has not compared yet of whom the rules let in. */
+  unknown_devices_shown?: UnknownDevice[];
 }
 
 /** invite.create as the content holds it: the owner's four, and the bound user's name (5.10). */
@@ -252,6 +257,9 @@ export interface InviteCreateParams {
   has_device?: boolean;
   /** `created` in Unix seconds, as the content's own. */
   replaces?: { prefix: string; created: number } | null;
+  /** What it opens once accepted (5.11 "放开"), and with it their computers now. */
+  open?: Opened;
+  devices?: TheirDevice[];
 }
 
 /** invite.accept as the content holds it, all taken from the invitation by the cloud (5.10). */
@@ -262,6 +270,8 @@ export interface InviteAcceptParams {
   inviter: { user: string; name: string | null };
   /** On a LAN hub: the device that submitted it, which joins the line with it; null when not. */
   joining?: { device: string; name: string } | null;
+  /** What it opens; not `at_once`: once the owner has confirmed whose computer it is. */
+  open?: Opened & { at_once: boolean };
 }
 
 /** The invitations' lifetimes a proposal may ask for (5.10): 1 hour to 30 days, 7 by default. */
@@ -290,7 +300,8 @@ export type ProposalRequest =
   | { kind: "hub.handover"; params: { device: string } }
   | { kind: "device.rejoin"; params: { device?: string; device_name?: string } }
   | { kind: "user.add"; params: UserAddParams }
-  | { kind: "user.reset"; params: UserResetParams };
+  | { kind: "user.reset"; params: UserResetParams }
+  | { kind: "invite.open"; params: { line: string; user: string } };
 
 /**
  * The parameters as the content holds them: a target device's name as it was then, and what the
@@ -338,7 +349,8 @@ export type ProposalParams =
   | { kind: "hub.handover"; params: HandoverParams }
   | { kind: "device.rejoin"; params: RejoinParams }
   | { kind: "user.add"; params: UserAddParams }
-  | { kind: "user.reset"; params: UserResetParams };
+  | { kind: "user.reset"; params: UserResetParams }
+  | { kind: "invite.open"; params: InviteOpenParams };
 
 /**
  * hub.handover's parameters as the content holds them (5.11 "移交中枢"): the target device, its
@@ -449,9 +461,9 @@ export interface LanInvites {
   /** What it adds to an invite.create whose own params were checked. */
   check(
     by: { user: string },
-    params: { line: string; bind: string | null },
+    params: { line: string; bind: string | null; prefix: string; open?: unknown },
     now: number,
-  ): Pick<InviteCreateParams, "has_device" | "replaces">;
+  ): Pick<InviteCreateParams, "has_device" | "replaces" | "open" | "devices">;
   /** Carries out a confirmed one. */
   invite(
     ops: ConfirmedOps,
@@ -472,8 +484,17 @@ export interface LanInvites {
   ): InviteAcceptParams;
   /** Refuses (invite_invalid) one that is not open any more: another took its place, say. */
   stillOpen(inviteId: string, now: number): void;
-  /** One was accepted: the owner is told. */
-  accepted(inviteId: string, now: number): void;
+  /** One was accepted: what it opens at once is, and the owner is told. */
+  accepted(ops: ConfirmedOps, inviteId: string, now: number): void;
+  /** invite.open's params as the owner's device gives them; the owner is, by the caller. */
+  checkOpen(user: string, p: { line: string; user: unknown }, now: number): InviteOpenParams;
+  /** Carries out a confirmed one. */
+  open(ops: ConfirmedOps, user: string, p: InviteOpenParams, now: number): void;
+  /** `user` (stable) is off the line. */
+  left(line: string, user: string): void;
+  /** line.rules': whose computers the owner is shown; and, confirmed, that they were. */
+  unknownIn(user: string, previous: string, rules: string): UnknownDevice[];
+  rulesConfirmed(user: string, p: LineRulesParams, now: number): void;
 }
 
 /**
@@ -1154,6 +1175,7 @@ export class Proposals {
         return undefined;
       }
       case "line.rules":
+        this.o.lanKinds?.invites.rulesConfirmed(user, content.params, now);
         ops.changeRules(user, content.params);
         return undefined;
       case "invite.create": {
@@ -1175,10 +1197,11 @@ export class Proposals {
         if (content.params.joining != null) {
           this.joins(ops, content.params.joining.device, content.params.line);
         }
-        this.o.lanKinds?.invites.accepted(content.params.invite_id, now);
+        this.o.lanKinds?.invites.accepted(ops, content.params.invite_id, now);
         return undefined;
       case "collaborator.remove":
         ops.removeCollaborator(user, content.params);
+        this.o.lanKinds?.invites.left(content.params.line, content.params.user);
         return undefined;
       case "line.remove":
         this.removeLine(proposalId, content.params, user, ops, now, by);
@@ -1246,6 +1269,9 @@ export class Proposals {
         return this.lanKinds().addUser(content.params, now);
       case "user.reset":
         return this.lanKinds().resetUser(content.params, now, by);
+      case "invite.open":
+        this.lanKinds().invites.open(ops, user, content.params, now);
+        return undefined;
     }
   }
 
@@ -1578,6 +1604,9 @@ export class Proposals {
             kind: n.kind,
             device_name: n.user === user ? n.device_name : null,
           })),
+          ...(this.o.lanKinds === undefined
+            ? {}
+            : { unknown_devices_shown: this.o.lanKinds.invites.unknownIn(user, l.text, rules) }),
         };
       }
       case "collaborator.remove": {
@@ -1666,8 +1695,11 @@ export class Proposals {
       }
       case "invite.create": {
         // bind_shown is the cloud's to add: given by the initiator, it is an unknown param.
-        only(["line", "prefix", "bind", "expires_in"]);
-        const { line, prefix, bind, expires_in } = given;
+        only([
+          ...["line", "prefix", "bind", "expires_in"],
+          ...(this.o.lanKinds !== undefined && "open" in given ? ["open"] : []),
+        ]);
+        const { line, prefix, bind, expires_in, open } = given;
         if (typeof line !== "string" || !isName(line)) {
           throw new ControlError("bad_request", "params.line is not a line name");
         }
@@ -1696,7 +1728,7 @@ export class Proposals {
           bind,
           expires_in,
           bind_shown: bind === null ? null : (userOfStableId(this.o.db, bind)?.name ?? null),
-          ...this.o.lanKinds?.invites.check(by, { line, bind }, this.now()),
+          ...this.o.lanKinds?.invites.check(by, { line, bind, prefix, open }, this.now()),
         };
       }
       case "invite.revoke": {
@@ -1828,6 +1860,16 @@ export class Proposals {
         return this.lanKinds().checkUserAdd(by, given);
       case "user.reset":
         return this.lanKinds().checkUserReset(by, given);
+      case "invite.open": {
+        const lan = this.lanKinds();
+        only(["line", "user"]);
+        const { line, user: them } = given;
+        if (typeof line !== "string" || !isName(line)) {
+          throw new ControlError("bad_request", "params.line is not a line name");
+        }
+        this.owned(user, line);
+        return lan.invites.checkOpen(user, { line, user: them }, this.now());
+      }
       default:
         throw new ControlError("bad_request", "unknown proposal kind");
     }

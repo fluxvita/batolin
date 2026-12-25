@@ -9,11 +9,24 @@ import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { collaboratorOn, stableIdOf, userOfStableId } from "../control/collaborators.ts";
 import { ControlError } from "../control/errors.ts";
-import type { ConfirmedOps } from "../control/plane.ts";
+import { type ConfirmedOps, type MatchItem, openingFits } from "../control/plane.ts";
 import { addNotice } from "../device/notices.ts";
+import { checkCode } from "../device/register.ts";
 import type { DeviceConnection, LanOps } from "../device/server.ts";
 import type { InviteAcceptParams, InviteCreateParams } from "../proposals/proposals.ts";
 import { LAN } from "./account-rows.ts";
+import {
+  devicesFor,
+  dropOpening,
+  type InviteOpenParams,
+  keepOpening,
+  type Opened,
+  openConfirmed,
+  openingOf,
+  sweepOpenings,
+  voidCodes,
+  waitingOpenings,
+} from "./openings.ts";
 
 export const INVITE_LIST = "invite.list";
 export const INVITE_DECLINE = "invite.decline";
@@ -49,9 +62,10 @@ const none = (line: string) =>
 export function checkInvite(
   db: DatabaseSync,
   by: { user: string },
-  p: { line: string; bind: string | null },
+  p: { line: string; bind: string | null; prefix: string; open?: unknown },
   now: number,
-): Required<Pick<InviteCreateParams, "has_device" | "replaces">> {
+): Required<Pick<InviteCreateParams, "has_device" | "replaces">> &
+  Pick<InviteCreateParams, "open" | "devices"> {
   if (p.bind === null || !p.bind.startsWith(`${LAN}:`)) {
     throw new ControlError("bad_request", `params.bind is ${LAN}:<account> on a LAN hub`);
   }
@@ -62,10 +76,34 @@ export function checkInvite(
     throw new ControlError("not_allowed", `${p.bind} takes part in ${p.line} already`);
   }
   const before = openInvite(db, p.line, p.bind, now);
+  const open = p.open === undefined ? undefined : openAsked(p.open);
+  if (open !== undefined) {
+    openingFits(
+      db,
+      p.line,
+      { ...them, name: them.name ?? "", user: p.bind, prefix: p.prefix },
+      open,
+    );
+  }
   return {
+    ...(open === undefined ? {} : { open, devices: devicesFor(db, by.user, them.userId) }),
     has_device: hasDevice(db, them.userId),
     replaces: before === null ? null : { prefix: before.prefix, created: seconds(before.created) },
   };
+}
+
+/** `open` as a device gives it: its names are the rules' to check (openingFits). */
+function openAsked(v: unknown): Opened {
+  const { match, wake, ...rest } = (v ?? {}) as Record<string, unknown>;
+  if (
+    !Array.isArray(match) ||
+    match.length === 0 ||
+    typeof wake !== "boolean" ||
+    Object.keys(rest).length > 0
+  ) {
+    throw new ControlError("bad_request", "params.open is {match: [names], wake: true or false}");
+  }
+  return { match: match as MatchItem[], wake };
 }
 
 const hasDevice = (db: DatabaseSync, user: string) =>
@@ -85,7 +123,7 @@ export function invite(
   now: number,
 ): void {
   // The account as it is now: it may have gone since, or taken part in another way.
-  const { replaces } = checkInvite(db, { user }, p, now);
+  const { replaces } = checkInvite(db, { user }, { ...p, open: undefined }, now);
   // The one that goes is the one that was shown: another was made, or it was turned down, since.
   const same = (x: InviteCreateParams["replaces"]) => `${x?.prefix} ${x?.created}`;
   if (same(replaces) !== same(p.replaces)) {
@@ -97,6 +135,10 @@ export function invite(
   // The code is for a link, which a LAN hub has none of: given to nobody.
   ops.createInvite(user, p, proposalId);
   const them = userOfStableId(db, p.bind as string);
+  if (them !== null && p.open !== undefined) {
+    const id = openInvite(db, p.line, p.bind as string, now)?.id ?? "";
+    keepOpening(db, id, user, them.userId, p.open, p.devices ?? []);
+  }
   // With no device yet, once the first one joins (tellWaiting).
   if (them !== null && hasDevice(db, them.userId)) {
     const made = openInvite(db, p.line, p.bind as string, now);
@@ -157,9 +199,11 @@ export function checkAccept(
   if (i === null) throw none(line);
   const user = stableIdOf(db, i.inviter) ?? "";
   const device = db.prepare("SELECT id AS device, name FROM devices WHERE id = ?").get(by.device);
+  const open = openingOf(db, i.id);
   return {
     line,
     invite_id: i.id,
+    ...(open === null ? {} : { open }),
     prefix: i.prefix,
     inviter: { user, name: userOfStableId(db, user)?.name ?? null },
     joining:
@@ -171,7 +215,7 @@ export function checkAccept(
 export function tellInviter(
   db: DatabaseSync,
   inviteId: string,
-  event: "invite.accepted" | "invite.declined" | "invite.expired",
+  event: "invite.declined" | "invite.expired",
   now: number,
 ): void {
   const i = db.prepare("SELECT line, inviter, bind FROM invites WHERE id = ?").get(inviteId) as
@@ -180,13 +224,67 @@ export function tellInviter(
   if (i !== undefined) addNotice(db, i.inviter, { event, line: i.line, account: i.bind }, now);
 }
 
+/** One was accepted, in the confirmation's transaction: what it opens at once is, the owner told. */
+export function accepted(
+  db: DatabaseSync,
+  ops: Pick<ConfirmedOps, "openBetween">,
+  inviteId: string,
+  now: number,
+): void {
+  const i = db.prepare("SELECT line, inviter, bind FROM invites WHERE id = ?").get(inviteId) as {
+    line: string;
+    inviter: string;
+    bind: string;
+  };
+  const open = openingOf(db, inviteId);
+  const them = userOfStableId(db, i.bind)?.userId ?? "";
+  if (open?.at_once === true) {
+    ops.openBetween({ line: i.line, user: i.bind, match: open.match, wake: open.wake });
+    voidCodes(db, them, now);
+    dropOpening(db, inviteId);
+  }
+  const waits = open !== null && !open.at_once;
+  addNotice(
+    db,
+    i.inviter,
+    {
+      ...{ event: "invite.accepted", line: i.line, account: i.bind },
+      opens: open === null ? "none" : waits ? "waiting" : "now",
+      ...(waits
+        ? {
+            devices: devicesFor(db, i.inviter, them)
+              .filter((d) => !d.known)
+              .map((d) => ({ device_name: d.name, check_code: checkCode(d.device) })),
+          }
+        : {}),
+    },
+    now,
+  );
+}
+
+/** A confirmed invite.open, in the confirmation's transaction. */
+export function openSeats(
+  db: DatabaseSync,
+  ops: Pick<ConfirmedOps, "openBetween">,
+  user: string,
+  p: InviteOpenParams,
+  now: number,
+): void {
+  openConfirmed(db, user, p, now);
+  ops.openBetween({ line: p.line, user: p.user, match: p.open.match, wake: p.open.wake });
+  const them = userOfStableId(db, p.user)?.userId;
+  const by = { event: "invite.opened", line: p.line, account: stableIdOf(db, user) ?? "" };
+  if (them !== undefined) addNotice(db, them, by, now);
+}
+
 /**
  * The invitations nobody accepted in time are closed, each owner told: closed is what says that it
  * was told, so a sweep that comes again finds none.
  */
 export function sweepInvites(db: DatabaseSync, now: number): void {
   const late = db.prepare(`${OPEN} AND expires <= ?`).all(now) as unknown as InviteRow[];
-  if (late.length > 0) for (const i of late) close(db, i.id, "invite.expired", now);
+  for (const i of late) close(db, i.id, "invite.expired", now);
+  sweepOpenings(db, now);
 }
 
 function close(
@@ -259,6 +357,22 @@ export class Invites implements LanOps {
         ...of(i),
         inviter: stableIdOf(this.db, i.inviter) ?? "",
       })),
+      // What is opened once the owner has said whose computer it is: only they are given its code.
+      opening: waitingOpenings(this.db, now)
+        .filter((w) => w.owner === user || w.them === user)
+        .map((w) => {
+          const own = w.owner === user;
+          const of = { line: w.line, until: w.until, role: own ? "owner" : "invited" };
+          return own
+            ? {
+                ...of,
+                user: w.bind,
+                devices: devicesFor(this.db, user, w.them)
+                  .filter((d) => !d.known)
+                  .map((d) => ({ device_name: d.name, check_code: checkCode(d.device) })),
+              }
+            : { ...of, user: stableIdOf(this.db, w.owner) ?? "" };
+        }),
     };
   }
 }

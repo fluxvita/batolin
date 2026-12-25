@@ -21,7 +21,7 @@ import {
 import { deviceJwk, deviceName, GrantError, type Registration } from "../device/registration.ts";
 import { JwsError, type PublicJwk, publicKey, thumbprint } from "../jws.ts";
 import { LAN_NAME } from "./account-name.ts";
-import { addLanUser, lanAdmin, lanUser } from "./account-rows.ts";
+import { addLanUser, LAN, lanAdmin, lanUser } from "./account-rows.ts";
 import {
   addConfirmKey,
   ConfirmKeyRefused,
@@ -29,6 +29,7 @@ import {
   replaceConfirmKey,
 } from "./confirm-keys.ts";
 import { tellWaiting } from "./invites.ts";
+import { forgetKnown, linesOpenTo, waitAgain } from "./openings.ts";
 import { newSecretCode, secretHash } from "./secret-code.ts";
 
 /**
@@ -57,7 +58,12 @@ export const PAIR_CODE_MS = 24 * 3600_000;
 export const PAIRS_PER_MINUTE = 10;
 
 /** Where a device that never connected has rows besides its own: nothing else is made for it. */
-const DEVICE_ROWS = ["access_tokens", "confirm_keys", "device_notice_cursors"] as const;
+const DEVICE_ROWS = [
+  "access_tokens",
+  "confirm_keys",
+  "device_notice_cursors",
+  "lan_known_devices",
+] as const;
 
 /** user.add's parameters as the content holds them. */
 export interface UserAddParams {
@@ -100,6 +106,16 @@ function mayPair(db: DatabaseSync, name: string): string | null {
     throw new ControlError(
       "not_allowed",
       `lan:${name} has had a device: another one joins by the check code, approved on one of theirs. A new pairing code, when none of theirs is left, is not possible yet`,
+    );
+  }
+  // Let in by a line's rules already: whoever used the code would reach its owner's seats at once,
+  // with nobody having looked whose computer it is (5.11 "放开").
+  const lines = linesOpenTo(db, `${LAN}:${name}`);
+  if (lines.length > 0) {
+    throw new ControlError(
+      "not_allowed",
+      `the rules of ${lines.join(", ")} let lan:${name} in: whoever used a new code would be let in at once. The line's owner takes them out of the rules first`,
+      { lines },
     );
   }
   return user;
@@ -158,6 +174,7 @@ export function addUser(
   db.prepare(
     "UPDATE lan_pair_codes SET replaced = ? WHERE user_id = ? AND used IS NULL AND replaced IS NULL",
   ).run(now, user);
+  waitAgain(db, `${LAN}:${params.name}`);
   const { secret, code } = newSecretCode(fingerprint);
   db.prepare(
     "INSERT INTO lan_pair_codes (key_hash, user_id, created, expires, fingerprint) VALUES (?, ?, ?, ?, ?)",
@@ -291,6 +308,7 @@ export async function pairCodeGrant(
       }
       const user = takeCode(tx, { secret, fingerprint: o.fingerprint }, device.jkt, now);
       registerDeviceIn(tx, ops, { device: device.jkt, user, name, by: "pair_code", now });
+      forgetKnown(tx, device.jkt);
       try {
         if (currentConfirmKey(tx, device.jkt)?.thumbprint !== confirmKey) addConfirmKey(tx, change);
       } catch (err) {
