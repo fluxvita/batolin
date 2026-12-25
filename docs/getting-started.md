@@ -100,7 +100,7 @@ lists `orch` and `review` with their state (`idle` while waiting for you).
 - **When the line is not there,** a slip of the keyboard say, joining makes no new one: it lists the lines there are. To make one, say so; the agent then adds `--new-line`.
 - **When a session is not the seat you expect,** `batolin status` says why at its end, and what to do. It also lists Claude Code sessions named for one of your lines with a name no seat can have, `Default:Dev` for example, and gives one that works: a line's and a seat's name have only lowercase letters, digits, `-` and `_`.
 
-A shortcut is the session's name: a session named `<line>:<seat>`, by `/rename default:orch` for example, is taken for that seat within a few seconds; a name without the colon is not. Renamed to another seat's name later, it becomes that seat, also when it joined. Unlike joining, a name with a line that is not there makes that line: look at `batolin status` after renaming.
+A shortcut is the session's name: a session named `<line>:<seat>`, by `/rename default:orch` for example, is taken for that seat within a few seconds; a name without the colon is not. Renamed to another seat's name later, it becomes that seat. A session that joined, or was given its seat with `batolin seat rebind`, stays that seat whatever it is renamed to: `batolin join` moves it. Unlike joining, a name with a line that is not there makes that line: look at `batolin status` after renaming.
 
 A session is told which seat it is at the start of the turn its first message begins (with the hook installed, section 2).
 

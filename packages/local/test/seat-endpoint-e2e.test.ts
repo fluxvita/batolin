@@ -166,7 +166,10 @@ test("others' states: the few keys, asked for and followed", async (t) => {
   await conn.helloReply();
   const all = (await conn.request("status.get", {}))["result"] as Record<string, unknown>[];
   const of = (name: string) => Object.keys(all.find((o) => o["seat"] === name) ?? {});
-  const FEW = ["line", "seat", "state", "since", "instance", "device_name", "reply_blocked"];
+  const FEW = [
+    ...["line", "seat", "state", "since", "instance", "device_name", "reply_blocked"],
+    ...["title", "about"],
+  ];
   assert.ok(of("dev").length >= 4 && of("dev").every((k) => FEW.includes(k)), of("dev").join());
   assert.ok(of("coder").includes("undelivered"), of("coder").join());
   conn.write(`${JSON.stringify({ id: "f", op: "status.follow", seats: ["dev"] })}\n`);

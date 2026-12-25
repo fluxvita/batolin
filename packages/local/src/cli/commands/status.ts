@@ -29,7 +29,7 @@ import { blockedNote } from "../reply-blocked.ts";
 import { duration, onLine, str, waitingForSession } from "../text.ts";
 import { unclaimedNameLine, unclaimedNames } from "../unclaimed-names.ts";
 import { paint, personLooks, type State, signOf } from "../waiting.ts";
-import { shown } from "./doctor.ts";
+import { namesSeat, shown } from "./doctor.ts";
 
 /** A state object (4.14): a seat's, or a source's (no `instance`). */
 type StateObject = Record<string, unknown> & {
@@ -89,9 +89,16 @@ function note(o: StateObject): string {
   const parts: string[] = remoteNote(o);
   // Another device's text (a collaborator's too, through status.list): shown as data.
   if (typeof o["waiting_for"] === "string") parts.push(`waiting for ${shown(o["waiting_for"])}`);
-  // 4.2: the session was renamed and did not follow (or does not follow renames at all).
-  if (typeof o["name_mismatch"] === "string") {
-    parts.push(`its session is named ${shown(o["name_mismatch"])}`);
+  // 4.2: the session has another name. Named as another seat, and here by more than its name
+  // (0057), it stays: what moves it is said. A name of any other kind is only a name.
+  const named = o["name_mismatch"];
+  if (typeof named === "string") {
+    if (o["follows_name"] !== false) parts.push(`its session is named ${shown(named)}`);
+    else if (namesSeat(named)) {
+      parts.push(
+        `its session is named ${shown(named)}, and it is still ${o.line}:${o.seat} (to move it, run in it: batolin join ${named})`,
+      );
+    }
   }
   if (typeof o["reply_blocked"] === "string") parts.push(blockedNote(o["reply_blocked"]));
   const launcher = waitingForSession(o["launcher"], o.seat, o.line) ?? launcherText(o["launcher"]);

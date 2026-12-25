@@ -45,6 +45,8 @@ const SEEN_OF_OTHERS = [
   ...["line", "seat", "state", "since", "device_name", "reply_blocked"],
   // What tells a seat from a source: a source has none (4.14).
   "instance",
+  // To see whom to give work to (0057).
+  ...["title", "about"],
 ] as const;
 
 function refused(why: string): ProtocolError {

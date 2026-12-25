@@ -206,7 +206,7 @@ ${by(
   --new-line makes a new one, when they want that.
   batolin leave                       leaves the seat, or stops waiting; the session goes on
   A shortcut: your user renames this session to "<line>:<name>"; renamed to another seat's name
-  later, it becomes that seat.
+  later, it becomes that seat, unless it had joined one: then only batolin join moves it.
   join only makes this session a seat: it is not how another seat comes to be.
   Names are 1 to 64 characters: lowercase letters, digits, "-" and "_".
 
