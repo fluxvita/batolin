@@ -13,10 +13,11 @@
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { optionProblem, sandboxOption } from "../../adapters/codex/sandbox.ts";
 import { RequestError } from "../../client.ts";
 import { readOwnFile } from "../../files.ts";
 import { resolveHome } from "../../home.ts";
-import { readOnlyModes } from "../../local/config-guard.ts";
+import { modeOf, readOnlyModes } from "../../local/config-guard.ts";
 import {
   DEFAULT_DSH_PROFILE,
   defaultArgv,
@@ -36,7 +37,9 @@ import { readLine, yesNo } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { accountChecks } from "../doctor-accounts.ts";
 import { seatKey, untrustedSeats } from "../doctor-trust.ts";
+import { sandboxWhy } from "../reply-blocked.ts";
 import { isSession, SetupRecorder } from "../setup-run.ts";
+import { codexRepoChecks, codexSandboxChecks } from "./doctor.ts";
 import { createDshProfile, findDsh, hasDshProfile } from "./dsh-account.ts";
 import { interactive } from "./hub.ts";
 import { seatTarget } from "./seat-register.ts";
@@ -51,7 +54,11 @@ const WHEN: Record<(typeof RUNS)[number], string> = {
 };
 
 /** The hosts' own account directories, below the home directory. */
-const OWN_DIR: Readonly<Record<string, string>> = { "claude-code": ".claude", dsh: ".dsh" };
+const OWN_DIR: Readonly<Record<string, string>> = {
+  "claude-code": ".claude",
+  dsh: ".dsh",
+  codex: ".codex",
+};
 
 /** `path`'s real path; as it is when it is not there. */
 function realOr(path: string): string {
@@ -125,6 +132,9 @@ export const seatAdd: Command = {
     if (argv === null) {
       throw new UsageError(`${host} has no default command: give it after --`);
     }
+    // One that would never start is not written.
+    const option = host === "codex" ? sandboxOption(argv.slice(1)) : null;
+    if (option !== null) throw new UsageError(optionProblem(option));
     const cwd = resolve((values["cwd"] as string | undefined) ?? process.cwd());
     const prompt =
       values["prompt"] === "-"
@@ -147,8 +157,12 @@ export const seatAdd: Command = {
         }
         options[k] = v;
       }
-    } else if (values["provider"] !== undefined || values["model"] !== undefined) {
-      throw new UsageError("--provider and --model are for --host dsh");
+    } else if (values["provider"] !== undefined) {
+      throw new UsageError("--provider is for --host dsh");
+    } else if (values["model"] !== undefined) {
+      if (host !== "codex") throw new UsageError("--model is for --host dsh and --host codex");
+      // Codex's own default without one (4.13).
+      options["model"] = values["model"] as string;
     }
 
     const status = (await client.request("local.status", {}, { signal: ctx.signal })) as {
@@ -171,7 +185,7 @@ export const seatAdd: Command = {
       argv,
       ...(account === undefined ? {} : { account }),
       ...(mode === undefined ? {} : { permission_mode: mode }),
-      ...(host === "dsh" ? { options } : {}),
+      ...(Object.keys(options).length > 0 ? { options } : {}),
       ...(values["replace"] === true ? { replace: true } : {}),
     };
 
@@ -245,7 +259,11 @@ export const seatAdd: Command = {
     }
     // Where a person can still choose (4.13): one process per batch, so a command's session is
     // not told for certain.
-    if (host === "dsh" && readOnlyModes(host, false, undefined).includes(String(mode))) {
+    const runsIn = modeOf(host, (mode as string | undefined) ?? null);
+    if (
+      (host === "dsh" || host === "codex") &&
+      readOnlyModes(host, false, undefined).includes(String(runsIn))
+    ) {
       ctx.stderr.write(
         `read-only: for as long as this seat has an instance, an idle one too, no ${host} session, your own included, can change batolin's configuration; you can in a terminal of your own\n`,
       );
@@ -253,6 +271,18 @@ export const seatAdd: Command = {
     if (makeProfile) {
       say(
         `and make dsh profile ${profile} in ${dshHome} (dsh --profile ${profile} --from-default-profile sdk)`,
+      );
+    }
+    if (host === "codex" && mode !== "danger-full-access") {
+      ctx.stderr.write(
+        "its sandbox is what is declared here, not what your own Codex settings say: no network, and neither your rules files nor its repository's .codex are read, what they forbid included\n",
+      );
+    }
+    if (host === "codex" && mode !== "danger-full-access") {
+      ctx.stderr.write(
+        process.platform === "darwin"
+          ? "in its sandbox it reaches batolin and nothing else on the network: it can send what it can read, your files included, to the seats on this line, and ask seats without a sandbox to do things. Not while other people take part in the line; start.options.batolin_socket in config.json (allow, deny) says otherwise\n"
+          : `it will receive messages and cannot answer them: ${sandboxWhy("platform")} (--permission-mode danger-full-access has none)\n`,
       );
     }
     if (!yes) {
@@ -268,7 +298,7 @@ export const seatAdd: Command = {
     // The profile first: a session's seat may only name one that is there (4.14).
     let problem: string | null = null;
     if (makeProfile) {
-      const dsh = await findDsh(ctx, undefined, dshHome);
+      const dsh = await findDsh(ctx, undefined);
       problem =
         "problem" in dsh ? dsh.problem : await createDshProfile(ctx, dsh.exe, dshHome, profile);
       if (problem === null) recorder.changed(`dsh profile ${profile} made`);
@@ -288,6 +318,21 @@ export const seatAdd: Command = {
     } catch (e) {
       await recorder.failed([config], "config.json was not changed");
       throw e;
+    }
+    if (host === "codex") {
+      const start = {
+        argv,
+        cwd,
+        permission_mode: (mode as string | undefined) ?? null,
+        env: account === undefined ? {} : { CODEX_HOME: account },
+      };
+      const seat = { line, name, kind: host, start };
+      for (const { message } of [
+        ...codexRepoChecks({ seats: [seat], wildcards: [] }),
+        ...codexSandboxChecks([seat]).filter((c) => c.level === "warning"),
+      ]) {
+        ctx.stderr.write(`batolin: ${seen(message)}\n`);
+      }
     }
     for (const text of saidOf(ctx, line, name)) say(`batolin: ${text}`);
     ctx.emit(

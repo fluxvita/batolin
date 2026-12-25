@@ -9,7 +9,7 @@ import { modeInArgvChecks } from "../src/cli/commands/doctor.ts";
 import { startCommand } from "../src/cli/commands/start.ts";
 import { SetupRecorder } from "../src/cli/setup-run.ts";
 import { RequestError } from "../src/client.ts";
-import { CONFIG_REQUESTS, readOnlyModes } from "../src/local/config-guard.ts";
+import { CONFIG_REQUESTS, modeOf, readOnlyModes } from "../src/local/config-guard.ts";
 import { localParts, type Registry } from "../src/local/process.ts";
 import { parseLstart } from "../src/local/process-start.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
@@ -29,6 +29,8 @@ const TABLE = [
   row(300, 100, "node", "node /opt/bin/batolin status"),
   row(410, 1, "node", "node /opt/bin/dsh web"),
   row(400, 410, "zsh", "zsh -c batolin status"),
+  row(610, 1, "codex", "codex exec --json -"),
+  row(600, 610, "zsh", "zsh -c batolin status"),
   row(510, 1, "claude", "claude"),
   row(500, 510, "zsh", "zsh -c batolin status"),
 ].join("\n");
@@ -301,6 +303,19 @@ describe("the seven requests that change batolin's configuration (4.13)", () => 
     all(await s.ask({ pid: 400 }), /^reached$/);
   });
 
+  // Fails if a Codex seat that writes no mode, which runs read-only (4.11), is not held to it; or
+  // one that says otherwise is.
+  it("a Codex seat: read-only also when it writes no mode", async (t) => {
+    const s = await serve(t, async () => TABLE);
+    all(await s.ask({ pid: 600 }), /^reached$/);
+    const free = s.started("free", "codex", "danger-full-access", "c0");
+    all(await s.ask({ pid: 300, credential: free.credential }), /^reached$/);
+    all(await s.ask({ pid: 600 }), /^reached$/);
+    const none = s.started("none", "codex", null, "c1");
+    all(await s.ask({ pid: 300, credential: none.credential }), /^not_allowed: .*read-only/);
+    all(await s.ask({ pid: 600 }), /^not_allowed: .*session of codex.*seat default:none/);
+  });
+
   // Fails if a dsh seat's first batch, which may run before its launch has a result, is not held to
   // the seat's mode without its credential.
   it("a read-only dsh seat being started: refused already", async (t) => {
@@ -340,6 +355,8 @@ describe("the seven requests that change batolin's configuration (4.13)", () => 
     assert.deepEqual(readOnlyModes("dsh", false, old), ["read-only"]);
     assert.deepEqual(readOnlyModes("dsh", true, old), []);
     assert.deepEqual(readOnlyModes("claude-code", false, undefined), ["plan"]);
+    assert.deepEqual(readOnlyModes("codex", false, undefined), ["read-only"]);
+    assert.deepEqual(modeOf("claude-code", null), null);
     assert.deepEqual(readOnlyModes("x", false, other), ["look"]);
     assert.deepEqual(readOnlyModes("x", false, undefined), []);
     assert.deepEqual(readOnlyModes("constructor", false, undefined), []);

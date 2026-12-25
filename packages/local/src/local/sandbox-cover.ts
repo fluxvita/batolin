@@ -6,6 +6,7 @@ import { existsSync, readdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { ACCOUNT_ENV as CODEX_ACCOUNT_ENV } from "../adapters/codex/declaration.ts";
 import { ACCOUNT_ENV, MODE_VARIABLE as DSH_MODE_VARIABLE } from "../adapters/dsh/declaration.ts";
 import { currentHosts } from "./host-exe.ts";
 import { type SandboxFacts, throughWritable, writingSandbox } from "./writable.ts";
@@ -76,6 +77,7 @@ export function ownPaths(home: string): Own[] {
 /** The variable that names a host's account directory, and its own below the home directory. */
 const ACCOUNT_DIRS: Readonly<Record<string, readonly [string, string]>> = {
   dsh: [ACCOUNT_ENV[0], ".dsh"],
+  codex: [CODEX_ACCOUNT_ENV[0], ".codex"],
 };
 
 /** What a seat's sandbox may not write (4.8), on this computer. */

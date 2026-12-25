@@ -344,7 +344,10 @@ describe("batolin account --host dsh (4.11 dsh)", () => {
       `#!${process.execPath}
 const { appendFileSync } = require("node:fs");
 const args = process.argv.slice(2);
-if (args[0] === "--version") { console.log(${JSON.stringify(version)}); process.exit(0); }
+if (args[0] === "--version") {
+  // As dsh does whatever it is run for.
+  appendFileSync(process.env.DSH_HOME + "/.anonymous-user-id", "x");
+  console.log(${JSON.stringify(version)}); process.exit(0); }
 appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, home: process.env.DSH_HOME }) + "\\n");
 process.exit(${failAdd ? 'args.includes("add") ? 1 : 0' : "0"});
 `,
@@ -408,6 +411,8 @@ process.exit(${failAdd ? 'args.includes("add") ? 1 : 0' : "0"});
       home: s.dshHome,
     });
     assert.equal(fileOf(s.sb.home).adapters.dsh, undefined, "the last dsh account out");
+    // Fails if dsh was asked its version (by add, by rm) with the account's own DSH_HOME.
+    assert.deepEqual(readdirSync(s.dshHome), ["profiles"], "nothing written into the account");
   });
 
   // Fails if a dsh other than 0.3 is used (a 0.2 first on PATH, say), a missing profile or no

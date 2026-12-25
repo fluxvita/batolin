@@ -758,7 +758,7 @@ stateDiagram-v2
   - 这几条依赖 Codex 照命令行执行，是护栏；要更严，用单独的操作系统用户跑（8.1 前提 2）。
 - **沙箱里的席位怎么回消息**（决定记录 0044）：Codex 的 `read-only` 和 `workspace-write` 默认断网，断网时连本机的 unix socket 也连不上（macOS 上 0.177.3、0.179.0 实测；Linux 只读了源码）。
   - batolin 启动这样的实例时，给它一个席位专用的端点（4.14「席位专用的端点」），沙箱只多放行这一个文件，`BATOLIN_SOCKET` 指向它。外网仍然不通，只读的仍写不了文件。不打开 `network_access`，绝不放行平常的端点（8.2）。
-  - 沙箱的选项：不用 `-s`，改用权限档案：`-c 'features.network_proxy=true'`、`-c 'permissions.batolin={extends=":read-only",network={enabled=true,unix_sockets={"<端点的真实路径>"="allow"}}}'`（`workspace-write` 的 `extends` 是 `":workspace"`）、`-c 'default_permissions="batolin"'`。每次启动时给，不改用户的 Codex 配置。`danger-full-access` 照旧用 `-s`，没有断网，用平常的端点。
+  - 沙箱的选项：不用 `-s`，改用权限档案：`-c 'features.network_proxy=true'`、`-c 'permissions.<档案名>={extends=":read-only",network={enabled=true,unix_sockets={"<端点的真实路径>"="allow"}}}'`（`workspace-write` 的 `extends` 是 `":workspace"`）、`-c 'default_permissions="<档案名>"'`。权限档案的名字每次启动一个，`batolin_` 加上它 socket 路径的哈希，免得和人自己配置里的重名。每次启动时给，不改用户的 Codex 配置。`danger-full-access` 照旧用 `-s`，没有断网，用平常的端点。
   - **这是往外传数据的路**：只读的沙箱挡写、挡外网，不挡读。会话读得到这个用户读得到的文件（包括数据目录），放行之后就能把读到的当消息发出去，联网的 line 上会到别的设备。所以默认只在这两种 line 上放行：本机的，和联网而参加的只有本人设备的。
     - 有协作者的 line（这台设备的用户是所有者而 `collaborators` 非空，或者他自己是协作者）默认不放行，还没从控制面拉到这条 line 的情况时也不放行；人在声明里写 `allow` 才放行。
     - 正在跑的席位，它的 line 后来有了协作者（`lines.changed` 之后拉到的），本机进程当场关掉它的端点、断开连着的，`reply_blocked` 为 `collaborators`，写一条 `degraded` 运行记录（`reason` 为 `reply_blocked`，`message` 写原因），`doctor` 报 `warning`，写明怎么打开；给席位一条系统通知，说明 line 上有了别的人、从现在起只收得到消息、`batolin` 的命令都会失败、不要另找办法连，要说的写在自己的回答里，由人决定要不要放行。协作者都走了，下次启动恢复放行。line 刚联网、还没拉到谁在上面时，开着的端点也先关掉，`reply_blocked` 为 `line_pending`，不发通知；拉到只有本人的，从下一批起放行。代价是那一刻正在跑的那一批回不了消息；反过来等拉到再关，万一有别人，那几秒的消息收不回来。
