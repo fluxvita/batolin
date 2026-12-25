@@ -1314,19 +1314,23 @@ export function startCommand(deps: StartDeps = {}): Command {
         );
       const { profiles = [] } = dshPlugin ?? {};
       const updated = profiles.some((p) => p.plugin === "updated");
+      const upgraded = updated || (replaced && profiles.some((p) => p.plugin === "installed"));
+      const open = openDshs(table, process.getuid?.() ?? -1, DSH_PROCESS);
+      const dshAtEnd = () =>
+        pluginsAtEnd({
+          ask: async () =>
+            (await client.request("local.status", {}, { signal: ctx.signal })) as object,
+          version: VERSION,
+          upgraded,
+          open,
+          until: setUpAt + (deps.openAgainMs ?? OPEN_AGAIN_MS),
+        });
+      const most = Math.ceil((deps.openAgainMs ?? OPEN_AGAIN_MS) / 1000);
       last.push(
-        ...(await during(
-          `Waiting for dsh to load the new plugin, ${Math.ceil((deps.openAgainMs ?? OPEN_AGAIN_MS) / 1000)} s at most`,
-          () =>
-            pluginsAtEnd({
-              ask: async () =>
-                (await client.request("local.status", {}, { signal: ctx.signal })) as object,
-              version: VERSION,
-              upgraded: updated || (replaced && profiles.some((p) => p.plugin === "installed")),
-              open: openDshs(table, process.getuid?.() ?? -1, DSH_PROCESS),
-              until: setUpAt + (deps.openAgainMs ?? OPEN_AGAIN_MS),
-            }),
-        )),
+        // Said only where there is an open dsh to wait for.
+        ...(await (upgraded && open > 0
+          ? during(`Waiting for dsh to load the new plugin, ${most} s at most`, dshAtEnd)
+          : dshAtEnd())),
       );
       if (hint) last.push(`Several computers used together: ${SEVERAL}`);
       if (stopped !== null) last.push(...stopped);
