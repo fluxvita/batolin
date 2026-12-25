@@ -60,13 +60,23 @@ describe("the skill's text (4.13)", () => {
   // data directory's identifier, does not send the agent to batolin guide (when its user is away
   // too), or names anything the guide may not (a command that lifts a limit, rules, configuration).
   it("frontmatter, the batolin field, guide; nothing more", () => {
-    const text = skillText("0.1.0", ID);
+    const text = skillText({ version: "0.1.0", dataId: ID });
     assert.match(
       text,
       /^---\nname: batolin\ndescription: .+\nbatolin: 0\.1\.0 0123456789abcdef\n---\n/,
     );
     assert.deepEqual(skillOwner(text), { version: "0.1.0", dataId: ID });
-    assert.match(text, /`batolin guide`/);
+    // Its first step, whichever of the two the session has (0056).
+    assert.match(
+      text,
+      /a tool named batolin, call it with\naction: guide\. If not, run `batolin guide`/,
+    );
+    // A copy a person puts in place is nobody's to update or remove, and does not say it is.
+    const copy = skillText(null);
+    assert.equal(skillOwner(copy), null);
+    assert.doesNotMatch(copy, /^batolin: |This file is batolin's/m);
+    assert.ok(text.startsWith(copy.slice(0, copy.indexOf("\n---\n"))), "the same description");
+    assert.match(copy, /take part as a seat\.\n$/);
     // One line, as frontmatter takes it: nothing in it that would end the value or start another.
     const description = /^description: (.+)$/m.exec(text)?.[1] ?? "";
     assert.doesNotMatch(description, /: | #/);
@@ -97,7 +107,7 @@ describe("putting the skill (hook install, start, account add)", () => {
     assert.equal(install(a.dir), "added");
     assert.ok(lstatSync(a.file).isFile());
     assert.equal(statSync(join(a.dir, "skills")).mode & 0o777, 0o700);
-    assert.equal(readFileSync(a.file, "utf8"), skillText("0.1.0", ID));
+    assert.equal(readFileSync(a.file, "utf8"), skillText({ version: "0.1.0", dataId: ID }));
     assert.equal(install(a.dir), "unchanged");
     assert.equal(install(a.dir, "0.2.0"), "updated");
     assert.equal(skillOwner(readFileSync(a.file, "utf8"))?.version, "0.2.0");
@@ -108,7 +118,10 @@ describe("putting the skill (hook install, start, account add)", () => {
   it("occupied: left as it was", (t) => {
     const a = account(t);
     mkdirSync(join(a.dir, "skills", "batolin"), { recursive: true });
-    for (const theirs of ["# my own batolin notes\n", skillText("0.1.0", OTHER)]) {
+    for (const theirs of [
+      "# my own batolin notes\n",
+      skillText({ version: "0.1.0", dataId: OTHER }),
+    ]) {
       writeFileSync(a.file, theirs);
       assert.equal(install(a.dir), "occupied");
       assert.equal(readFileSync(a.file, "utf8"), theirs);
@@ -208,7 +221,10 @@ describe("the skill after review (4.13)", () => {
     install(a.dir, "2.0.0");
     assert.equal(install(a.dir, "1.0.0"), "unchanged");
     assert.equal(skillOwner(readFileSync(a.file, "utf8"))?.version, "2.0.0");
-    writeFileSync(a.file, skillText("2.0.0", ID).replace("batolin: 2.0.0", "batolin: next"));
+    writeFileSync(
+      a.file,
+      skillText({ version: "2.0.0", dataId: ID }).replace("batolin: 2.0.0", "batolin: next"),
+    );
     assert.equal(install(a.dir, "1.0.0"), "unchanged", "not comparable: left");
   });
 

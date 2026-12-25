@@ -18,6 +18,7 @@ const SCRIPTS = [
   "constellation-interior.js",
   "constellation.js",
   "dom.js",
+  "drawer-compose.js",
   "ending-lines.js",
   "for-you.js",
   "graph.js",
@@ -349,11 +350,16 @@ const SHELL = `<!doctype html>
 <div id="drawer-compose-warn" class="drawer-compose-warn" role="alert" hidden></div>
 <p id="drawer-compose-perm-note" class="drawer-compose-perm-note" hidden></p>
 <ul id="drawer-sent-list" class="drawer-sent-list" aria-label="Messages sent from this page" hidden></ul>
+<div id="drawer-fanout-bar" class="drawer-compose-tray drawer-fanout-bar" aria-label="Additional recipients" hidden></div>
+<div id="drawer-attach-tray" class="drawer-compose-tray" aria-label="Attached plain-text files" hidden></div>
+<div id="drawer-ref-popover" class="drawer-ref-popover" role="listbox" aria-label="Seat and message references" hidden></div>
+<input type="file" id="drawer-compose-file" multiple hidden>
 <textarea id="drawer-compose-input" class="drawer-compose-input" rows="2" placeholder="Write a message to this seat…"></textarea>
 <p id="drawer-compose-now-note" class="drawer-compose-now-note" hidden></p>
 <div class="drawer-compose-foot">
 <div class="drawer-compose-left">
-<button type="button" id="drawer-compose-attach" class="btn-subtle sm drawer-compose-attach-btn" hidden disabled><span class="btn-ic" data-icon="paperclip"></span><span>Attach</span></button>
+<button type="button" id="drawer-compose-attach" class="btn-subtle sm drawer-compose-attach-btn" title="Attach or paste plain-text files" hidden disabled><span class="btn-ic" data-icon="paperclip"></span><span>Attach</span></button>
+<button type="button" id="drawer-compose-at" class="btn-subtle sm drawer-compose-attach-btn" title="Also send to other own seats on this line" hidden disabled><span class="btn-ic" data-icon="at"></span><span>Also to…</span></button>
 <div id="drawer-compose-delivery" class="drawer-compose-delivery" role="radiogroup" aria-label="Delivery timing">
 <label class="radio-inline"><input type="radio" id="drawer-compose-turn" name="drawer-compose-deliver" value="turn" checked><span>When this turn ends</span></label>
 <label class="radio-inline"><input type="radio" id="drawer-compose-now" name="drawer-compose-deliver" value="now"><span>Now</span></label>

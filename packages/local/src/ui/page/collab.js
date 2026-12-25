@@ -13,6 +13,11 @@ import { createCritterPeekSvg, getSeatAvatar } from "./avatars.js";
 import { formatRejectedReason, rememberSeatDeviceName } from "./capabilities.js";
 import { keyedList } from "./dom.js";
 import {
+  normalizePartsCount,
+  renderMessageExtras,
+  summarizeMessageContent,
+} from "./drawer-compose.js";
+import {
   clip,
   formatSeatAddressFirst,
   formatSeatHeading,
@@ -879,12 +884,16 @@ export function renderThread(target, v) {
     }
   }
 
+  const allLineIds = [...v.threads.values()].flatMap((tItem) =>
+    tItem.messages.map((mItem) => mItem.id),
+  );
+
   keyedList(
     target.body,
     items,
     (it) => it.key,
     (it) => {
-      if (it.kind === "msg" && it.m !== undefined) return message(it.m, v);
+      if (it.kind === "msg" && it.m !== undefined) return message(it.m, v, allLineIds);
       if (it.kind === "spawn" && it.child !== undefined) return spawnCard(it.child, v);
       return decision(it.seat ?? "", it.obj ?? {}, v);
     },
@@ -925,7 +934,7 @@ export function renderThread(target, v) {
       key: it.m.id,
       el: rowEl,
       time: clock(it.m.ts),
-      preview: `${seatLabel(v, senderName(it.m))}: ${it.m.body}`,
+      preview: `${seatLabel(v, senderName(it.m))}: ${summarizeMessageContent(it.m, allLineIds)}`,
       isAsk,
     });
   }
@@ -951,8 +960,8 @@ function spawnCard(k, v) {
   return li;
 }
 
-/** @param {Envelope} m @param {View} v */
-function message(m, v) {
+/** @param {Envelope} m @param {View} v @param {readonly string[]} [allLineIds] */
+function message(m, v, allLineIds = []) {
   const from = senderName(m);
   const fromLabel = seatLabel(v, from);
   const to = recipient(m.subject);
@@ -983,12 +992,18 @@ function message(m, v) {
   );
   stageEl.hidden = stage === undefined;
   top.append(stageEl, t("time", clock(m.ts)));
-  bubble.append(
-    top,
-    renderPlainText(document, m.body, {
-      className: "msg-body",
-    }),
-  );
+  bubble.append(top);
+  const extras = renderMessageExtras(document, m, { allLineIds });
+  if (m.body.trim() !== "" || extras === null) {
+    bubble.append(
+      renderPlainText(document, m.body, {
+        className: "msg-body",
+      }),
+    );
+  }
+  if (extras !== null) {
+    bubble.append(extras);
+  }
   const rej = v.rejectedMessages?.get(m.id) ?? null;
   if (rej !== null) {
     const seatKey = to?.kind === "seat" ? to.name : (rej.seat ?? "");
@@ -997,10 +1012,12 @@ function message(m, v) {
       seatKey !== "" ? rememberSeatDeviceName(v, v.line, seatKey, targetSeat) : null;
     const rejSeat =
       rej.seat !== null && (to?.kind !== "seat" || to.name !== rej.seat) ? rej.seat : null;
+    const hasParts = normalizePartsCount(m) > 0;
+    const prefix = /hub_unsupported/i.test(rej.reason) ? "Not sent" : "Not delivered";
     bubble.append(
       t(
         "p",
-        `Not delivered: ${formatRejectedReason(rej.reason, { deviceName, type: rej.type, seat: rejSeat })}`,
+        `${prefix}: ${formatRejectedReason(rej.reason, { deviceName, type: rej.type, seat: rejSeat, hasParts })}`,
         {
           className: "msg-rejected",
         },

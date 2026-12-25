@@ -93,6 +93,11 @@ export class SeatAccess {
     this.o = o;
   }
 
+  /** Whether such a seat reaches batolin by an endpoint of its own or not at all. */
+  needs(host: string, mode: string | null): boolean {
+    return this.o.needs(host, mode);
+  }
+
   /**
    * The endpoint of a launch, opened now unless it is; null when this seat has no use for one. One
    * once refused stays so until the next launch, but where it was only not known who is there.

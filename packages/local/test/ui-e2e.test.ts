@@ -777,6 +777,125 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       );
       assert.equal(afterSend.value, "", "draft clears after successful send");
 
+      // Verify 0059 @ mention completion (adds zero recipients), "Also to…" own-seat picker (@copy disabled, names all recipients, disables Now), and structured file part attachment + retention notice
+      const fanoutAndPasteCheck = await cdp.eval<{
+        mentionPopOpen: boolean;
+        mentionCompletedText: string;
+        fanoutStillHiddenAfterMention: boolean;
+        alsoPopOpen: boolean;
+        hasCopyDisabled: boolean;
+        hasForeignOrSource: boolean;
+        fanoutChipSeat: string;
+        nowDisabledWithSeveral: boolean;
+        attachChipText: string;
+        trayText: string;
+        sendBtnText: string;
+      }>(`(async () => {
+        const inp = document.getElementById("drawer-compose-input");
+        inp.value = "@";
+        inp.selectionStart = 1;
+        inp.selectionEnd = 1;
+        inp.dispatchEvent(new Event("input", { bubbles: true }));
+        const pop = document.getElementById("drawer-ref-popover");
+        const mentionPopOpen = !pop.hidden;
+        const mentionOpt = Array.from(pop.querySelectorAll('[role="option"]')).find(
+          (b) => (b.getAttribute("data-ref-key") || "").startsWith("mention:") && !b.disabled,
+        );
+        if (mentionOpt) mentionOpt.click();
+        const mentionCompletedText = inp.value;
+        const fanoutStillHiddenAfterMention = Boolean(document.getElementById("drawer-fanout-bar")?.hidden);
+
+        document.getElementById("drawer-compose-at").click();
+        const alsoPopOpen = !pop.hidden;
+        const opts = Array.from(pop.querySelectorAll('[role="option"]'));
+        const hasCopyDisabled = opts.some(
+          (b) => b.getAttribute("data-ref-key") === "fanout:copy" && b.disabled,
+        );
+        const hasForeignOrSource = opts.some((b) => {
+          const k = b.getAttribute("data-ref-key") || "";
+          return (
+            k.includes("feishu") ||
+            k.includes("cron") ||
+            k.includes("github") ||
+            k.includes("partner") ||
+            k.includes("bob")
+          );
+        });
+        const validFanout = opts.find(
+          (b) => (b.getAttribute("data-ref-key") || "").startsWith("fanout:") && !b.disabled,
+        );
+        if (validFanout) validFanout.click();
+
+        const fileInp = document.getElementById("drawer-compose-file");
+        const dt = new DataTransfer();
+        dt.items.add(new File(["check item 1\\ncheck item 2"], "checklist.md", { type: "text/markdown" }));
+        fileInp.files = dt.files;
+        fileInp.dispatchEvent(new Event("change", { bubbles: true }));
+        await new Promise((r) => setTimeout(r, 40));
+
+        const fanoutChip = document.querySelector("#drawer-fanout-bar [data-fanout-seat]");
+        const attachChip = document.querySelector("#drawer-attach-tray [data-attach-id]");
+        return {
+          mentionPopOpen,
+          mentionCompletedText,
+          fanoutStillHiddenAfterMention,
+          alsoPopOpen,
+          hasCopyDisabled,
+          hasForeignOrSource,
+          fanoutChipSeat: fanoutChip?.getAttribute("data-fanout-seat") ?? "",
+          nowDisabledWithSeveral: Boolean(document.getElementById("drawer-compose-now")?.disabled),
+          attachChipText: attachChip?.textContent ?? "",
+          trayText: document.getElementById("drawer-attach-tray")?.textContent ?? "",
+          sendBtnText: document.getElementById("drawer-compose-send")?.textContent?.trim() ?? "",
+        };
+      })()`);
+      assert.equal(
+        fanoutAndPasteCheck.mentionPopOpen,
+        true,
+        "@ in composer must open mention completion",
+      );
+      assert.match(fanoutAndPasteCheck.mentionCompletedText, /^@[a-z0-9_-]+ $/);
+      assert.equal(
+        fanoutAndPasteCheck.fanoutStillHiddenAfterMention,
+        true,
+        "@name in prose must complete the name and add zero recipients (0059 §4)",
+      );
+      assert.equal(fanoutAndPasteCheck.alsoPopOpen, true, "Also to… must open own-seat picker");
+      assert.equal(
+        fanoutAndPasteCheck.hasCopyDisabled,
+        true,
+        "@copy (cannot_answer) must be disabled in Also to… options",
+      );
+      assert.equal(
+        fanoutAndPasteCheck.hasForeignOrSource,
+        false,
+        "foreign seats and sources must not appear in Also to… popover",
+      );
+      assert.notEqual(fanoutAndPasteCheck.fanoutChipSeat, "", "must add selected own seat chip");
+      assert.equal(
+        fanoutAndPasteCheck.nowDisabledWithSeveral,
+        true,
+        "Now must be disabled when sending to several seats (0059 §4)",
+      );
+      assert.match(fanoutAndPasteCheck.attachChipText, /checklist\.md/);
+      assert.match(
+        fanoutAndPasteCheck.trayText,
+        /Kept as long as the message \(14 days\)\./,
+        "must show 14-day retention notice beside attached files (0059 §5)",
+      );
+      assert.equal(
+        fanoutAndPasteCheck.sendBtnText,
+        `Send to @ui, @${fanoutAndPasteCheck.fanoutChipSeat}`,
+        "Send button must name all recipients (0059 §4)",
+      );
+      await cdp.click("#drawer-compose-send");
+      await cdp.waitFor(
+        'document.getElementById("drawer-fanout-bar").hidden && document.getElementById("drawer-attach-tray").hidden',
+      );
+      await cdp.waitFor(
+        '(document.getElementById("drawer-sent-list")?.textContent ?? "").includes("Also addressed to") && (document.getElementById("drawer-sent-list")?.textContent ?? "").includes("checklist.md")',
+      );
+
       // Open @copy (marked in demo rules.show.cannot_answer) and verify pre-send warning
       await cdp.click("#drawer-close");
       await cdp.waitFor('document.getElementById("seat-drawer").hidden');
@@ -814,15 +933,23 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       })()`);
       await cdp.click("#drawer-compose-send");
       await cdp.waitFor(
-        'Boolean(document.querySelector("#drawer-sent-list .drawer-sent-row.is-rejected"))',
+        'Array.from(document.querySelectorAll("#drawer-sent-list .drawer-sent-row.is-rejected")).some((r) => (r.textContent ?? "").includes("Check remote rejection"))',
       );
-      const rejText = await cdp.eval<string>(
-        'document.querySelector("#drawer-sent-list .drawer-sent-row.is-rejected")?.textContent ?? ""',
+      const rejRows = await cdp.eval<string[]>(
+        'Array.from(document.querySelectorAll("#drawer-sent-list .drawer-sent-row.is-rejected")).map((r) => r.textContent ?? "")',
       );
+      const plainRej = rejRows.find((t) => t.includes("Check remote rejection")) ?? "";
       assert.ok(
-        rejText.includes('The batolin on "alice-desktop" does not accept messages'),
-        `expected device-named rejection row, got: ${rejText}`,
+        plainRej.includes('The batolin on "alice-desktop" does not accept messages'),
+        `expected device-named rejection row, got: ${plainRej}`,
       );
+      const partsRej = rejRows.find((t) => t.includes("checklist.md")) ?? "";
+      if (partsRej !== "") {
+        assert.ok(
+          partsRej.includes('The batolin on "alice-desktop" is too old for quotes and files'),
+          `expected parts-specific unsupported_target upgrade guidance, got: ${partsRej}`,
+        );
+      }
 
       // Re-open @ui from its Needs-you card on the left for transcript assertions below
       await cdp.click("#drawer-close");

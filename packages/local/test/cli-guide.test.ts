@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { test } from "node:test";
 import { main } from "../src/cli/main.ts";
+import { skillText } from "../src/cli/skill.ts";
 import { localPids, Sandbox } from "./helpers.ts";
 
 // `batolin guide` (4.13 "会话怎么知道 batolin"): fixed text for the agent in a session, given
@@ -105,6 +106,16 @@ test("guide: the uses 4.13 lists, nothing that lifts a limit, no local process",
   const json = await cli(["guide", "--json"], missing);
   assert.equal(JSON.parse(json.stdout).text.trimEnd(), r.stdout.trimEnd());
   assert.equal((await cli(["guide", "extra"], missing)).code, 2);
+});
+
+// Fails if guide skill needs the local process, or prints more than the file to put in place.
+test("guide skill: the skill, for a person to put in place", async (t) => {
+  const missing = join(new Sandbox(t).home, "nowhere");
+  const r = await cli(["guide", "skill"], missing);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.stdout, skillText(null));
+  assert.deepEqual(localPids(missing), [], "no local process started");
+  assert.equal((await cli(["guide", "skill", "x"], missing)).code, 2);
 });
 
 // Fails if guide rules needs the local process or the data directory, or leaves out what 4.13
