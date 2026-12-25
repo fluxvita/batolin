@@ -3521,4 +3521,36 @@ describe("batolin ui: collab archive search & urgency smart sort", () => {
     const workingSummary = taskTreeSummary("01JBLKTASK", workingThreads, workingStates);
     assert.equal(workingSummary?.root.status, "active");
   });
+
+  it("normalizes from.kind=person and person.<id> replies into a single You participant (#707)", () => {
+    const threads = buildThreads(
+      [
+        {
+          id: "p1",
+          ts: "2026-12-25T07:00:00Z",
+          subject: "seat.api",
+          from: { kind: "person", user: "lan_3aalice" } as never,
+          reply_to: null,
+          refs: [],
+          body: "status check",
+        },
+        {
+          id: "r1",
+          ts: "2026-12-25T07:00:10Z",
+          subject: "person.lan_3aalice",
+          from: seat("api"),
+          reply_to: "p1",
+          refs: [],
+          body: "all green",
+        },
+      ],
+      new Map([["api", { seat: "api", state: "idle" }]]),
+    );
+    const th = threads.get("p1");
+    assert.ok(th !== undefined);
+    assert.equal(th.opener, "You");
+    assert.deepEqual(th.participants, ["You", "api"]);
+    assert.equal(th.participants.includes("?"), false);
+    assert.equal(th.participants.includes("lan_3aalice"), false);
+  });
 });

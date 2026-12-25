@@ -99,6 +99,7 @@ export function isSystemNoticeThread(thread) {
 /** The sender's name, whatever kind. @param {Envelope} m */
 export function senderName(m) {
   if (m.from?.kind === "system") return "batolin";
+  if (m.from?.kind === "person") return "You";
   return String(m.from?.name ?? "?");
 }
 
@@ -207,7 +208,8 @@ export function buildThreads(messages, states, opts = {}) {
     const to =
       recipient(m.subject) ??
       (sysTarget !== null ? { kind: /** @type {const} */ ("seat"), name: sysTarget.name } : null);
-    for (const n of [from, to?.name]) {
+    const toLabel = to?.kind === "person" ? "You" : to?.name;
+    for (const n of [from, toLabel]) {
       if (n !== undefined && n !== "batolin" && !t.participants.includes(n)) t.participants.push(n);
     }
     if (to?.kind === "seat" && to.name !== t.opener && !t.assignees.includes(to.name)) {

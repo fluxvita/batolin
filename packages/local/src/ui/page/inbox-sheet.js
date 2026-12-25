@@ -10,7 +10,7 @@
 //   - Zero synthetic IDs, hashes, or verification codes; zero demo bypasses.
 // Pure DOM nodes only; 100% CSP safe.
 
-import { SENDING_UNAVAILABLE_MESSAGE } from "./capabilities.js";
+import { WRITE_FROM_DETAILS_MESSAGE } from "./capabilities.js";
 import { iconEl } from "./icons.js";
 import { hideOverlaySurface, showOverlaySurface } from "./motion.js";
 import { quoted, textElement, visible } from "./text.js";
@@ -423,7 +423,7 @@ export function createInboxSheetController(deps) {
       sheet.append(lBox);
     }
 
-    sheet.append(t("p", SENDING_UNAVAILABLE_MESSAGE, { className: "hint" }));
+    sheet.append(t("p", WRITE_FROM_DETAILS_MESSAGE, { className: "hint" }));
 
     const foot = document.createElement("div");
     foot.className = "prop-foot";

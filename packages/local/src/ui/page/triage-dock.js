@@ -259,14 +259,9 @@ export function renderTriageDock(ctx) {
       const row = doc.createElement("div");
       row.className = "tr-cmd-row";
       row.append(
-        te(
-          doc,
-          "span",
-          "Web sending is not supported yet; click Enter to reply in the host terminal.",
-          {
-            className: "hint",
-          },
-        ),
+        te(doc, "span", "Write to a seat from its details.", {
+          className: "hint",
+        }),
       );
       const acts = doc.createElement("div");
       acts.className = "dec-actions";
