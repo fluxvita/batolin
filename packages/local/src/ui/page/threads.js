@@ -2003,22 +2003,50 @@ export function subtreeImpact(rootId, threads, states, me) {
   };
 }
 
+/** Two seats that have not written to each other for this long: the lines between them go. */
+export const QUIET_PAIR_MS = 10 * 60_000;
+
+/** The person's place on the board (graph.js). */
+const PERSON = "__person__";
+
+/** The two of a pair, whichever wrote. @param {string} a @param {string} b */
+const pairOf = (a, b) => [a, b].sort().join("\n");
+
 /**
- * Extracts live causal flow edges (`reply_to` / `refs`) classified by physical boundary
- * (`same_device`, `cross_device`, `cross_user`).
+ * The lines of who wrote to whom, one for each direction, by physical boundary (`same_device`,
+ * `cross_device`, `cross_user`): seats, sources, and the person whose page it is.
+ *
+ * `quietMs`: null while the line is to be seen; else for how long the pair, in both directions,
+ * has had no message for QUIET_PAIR_MS. A pair stays while something between them waits: a message
+ * not delivered, a question not answered, a Thread that goes on or needs the person; and while its
+ * Thread is highlighted. The times are the messages' own, not those the page heard of them.
+ *
+ * In the order of each direction's first message, so that a line keeps its place beside the other
+ * way's whatever order the messages are fetched in.
  *
  * @typedef {{ id: string, from: string, to: string, boundary: "same_device" | "cross_device" | "cross_user",
  *   conditional: boolean, condId: string | null, waitCount: number, live: boolean,
- *   highlighted: boolean, count: number, threadId: string }} CausalFlowEdge
+ *   highlighted: boolean, count: number, threadId: string, last: number, quietMs: number | null }} CausalFlowEdge
  * @param {Iterable<Record<string, unknown>>} messages
  * @param {Map<string, Thread>} threads
  * @param {string | null} highlightThreadId
  * @param {Map<string, Record<string, unknown>>} states
  * @param {string} me
  * @param {string} localDevice
+ * @param {{ now?: number, sent?: Iterable<{ from: string, to: string, ts: number }> }} [o] `sent`:
+ *   messages just told of, whose text is not fetched yet
  * @returns {CausalFlowEdge[]}
  */
-export function activeFlowEdges(messages, threads, highlightThreadId, states, me, localDevice) {
+export function activeFlowEdges(
+  messages,
+  threads,
+  highlightThreadId,
+  states,
+  me,
+  localDevice,
+  o = {},
+) {
+  const now = o.now ?? Date.now();
   /** @type {Set<string> | null} */
   let hiThreads = null;
   if (highlightThreadId !== null && threads.has(highlightThreadId)) {
@@ -2034,80 +2062,143 @@ export function activeFlowEdges(messages, threads, highlightThreadId, states, me
 
   /** @param {string} name */
   const userOf = (name) => {
-    const o = states.get(name);
-    const u = o?.["user"];
+    const u = states.get(name)?.["user"];
     return typeof u === "string" && u !== "" ? u : me;
   };
   /** @param {string} name */
   const devOf = (name) => {
-    const o = states.get(name);
-    const d = o?.["device_name"];
+    const d = states.get(name)?.["device_name"];
     return typeof d === "string" && d !== "" ? d : localDevice;
   };
 
-  /** @type {Map<string, CausalFlowEdge>} */
+  /** @type {Map<string, CausalFlowEdge & { first: number }>} */
   const edges = new Map();
+  /** @type {Map<string, { last: number, waits: boolean }>} */
+  const pairs = new Map();
+  /** @type {Set<string>} */
+  const answered = new Set();
+  /** @type {Map<string, { at: number, pair: { last: number, waits: boolean } }[]>} by recipient */
+  const inbox = new Map();
+  /** @type {{ id: string, pair: { last: number, waits: boolean } }[]} */
+  const questions = [];
+
+  /** @param {string} from @param {string} to @param {number} at @param {string} tid */
+  const add = (from, to, at, tid) => {
+    const key = `${from}->${to}`;
+    const pair = pairs.get(pairOf(from, to)) ?? { last: Number.NEGATIVE_INFINITY, waits: false };
+    pairs.set(pairOf(from, to), pair);
+    if (at > pair.last) pair.last = at;
+    let e = edges.get(key);
+    if (e === undefined) {
+      const u1 = userOf(from);
+      const u2 = userOf(to);
+      e = {
+        id: key,
+        from,
+        to,
+        boundary:
+          u1 !== u2 ? "cross_user" : devOf(from) !== devOf(to) ? "cross_device" : "same_device",
+        conditional: false,
+        condId: null,
+        waitCount: 0,
+        live: false,
+        highlighted: false,
+        count: 0,
+        threadId: tid,
+        first: at,
+        last: at,
+        quietMs: null,
+      };
+      edges.set(key, e);
+    }
+    e.count++;
+    e.first = Math.min(e.first, at);
+    e.last = Math.max(e.last, at);
+    return { e, pair };
+  };
 
   for (const raw of messages) {
     const stage = raw["stage"] ?? raw["delivery"];
     if (stage === "cancelled") continue;
     const id = String(raw["id"] ?? "");
-    const subject = String(raw["subject"] ?? "");
-    const to = recipient(subject);
-    if (to === null || to.kind !== "seat") continue;
-    const fromObj = /** @type {{ kind?: unknown, name?: unknown } | undefined} */ (raw["from"]);
-    const fromKind = String(fromObj?.kind ?? "");
-    if (fromKind !== "seat" && fromKind !== "source") continue;
-    const fromName = typeof fromObj?.name === "string" ? fromObj.name : "";
-    if (!fromName || fromName === to.name) continue;
-    if (!states.has(fromName) || !states.has(to.name)) continue;
+    if (typeof raw["reply_to"] === "string") answered.add(raw["reply_to"]);
+    const to = recipient(String(raw["subject"] ?? ""));
+    if (to === null || to.kind !== "seat" || !states.has(to.name)) continue;
+    const from = placeOf(raw["from"]);
+    if (from === null || from === to.name || (from !== PERSON && !states.has(from))) continue;
 
     const tid = msgToThread.get(id) ?? id;
     const th = threads.get(tid);
-    const key = `${fromName}->${to.name}`;
-
-    const u1 = userOf(fromName);
-    const u2 = userOf(to.name);
-    /** @type {"same_device" | "cross_device" | "cross_user"} */
-    const boundary =
-      u1 !== u2
-        ? "cross_user"
-        : devOf(fromName) !== devOf(to.name)
-          ? "cross_device"
-          : "same_device";
-
+    const at = Date.parse(String(raw["ts"])) || 0;
+    const { e, pair } = add(from, to.name, at, tid);
+    const goesOn = th?.status === "active" || th?.status === "needs_you";
     const stTo = states.get(to.name)?.["state"];
-    const stFrom = states.get(fromName)?.["state"];
-    const isLive =
-      th?.status === "active" ||
-      th?.status === "needs_you" ||
+    if (
+      goesOn ||
       isWorkingState(stTo) ||
       isAbnormalState(stTo) ||
-      isWorkingState(stFrom);
-    const isHi = hiThreads?.has(tid) === true;
-
-    const prev = edges.get(key);
-    if (prev === undefined) {
-      edges.set(key, {
-        id: key,
-        from: fromName,
-        to: to.name,
-        boundary,
-        conditional: false,
-        condId: null,
-        waitCount: 0,
-        live: isLive,
-        highlighted: isHi,
-        count: 1,
-        threadId: tid,
-      });
-    } else {
-      prev.count++;
-      if (isLive) prev.live = true;
-      if (isHi) prev.highlighted = true;
+      isWorkingState(states.get(from)?.["state"])
+    ) {
+      e.live = true;
+    }
+    if (hiThreads?.has(tid) === true) e.highlighted = true;
+    if (goesOn || e.highlighted) pair.waits = true;
+    if (raw["mark"] === "question") questions.push({ id, pair });
+    const box = inbox.get(to.name) ?? [];
+    box.push({ at, pair });
+    inbox.set(to.name, box);
+  }
+  for (const s of o.sent ?? []) {
+    if ((s.from === PERSON || states.has(s.from)) && states.has(s.to) && s.from !== s.to) {
+      add(s.from, s.to, s.ts, "");
     }
   }
-  return [...edges.values()];
+
+  for (const q of questions) if (!answered.has(q.id)) q.pair.waits = true;
+  // A seat says how many messages wait for it, not which: the last ones.
+  for (const [seat, box] of inbox) {
+    const n = Number(states.get(seat)?.["undelivered"] ?? 0);
+    if (!(n > 0)) continue;
+    for (const m of box.sort((a, b) => b.at - a.at).slice(0, n)) m.pair.waits = true;
+  }
+  return [...edges.values()]
+    .sort((a, b) => a.first - b.first || (a.id < b.id ? -1 : 1))
+    .map(({ first: _first, ...e }) => {
+      const pair = pairs.get(pairOf(e.from, e.to));
+      if (pair === undefined || pair.waits) return e;
+      const quiet = now - pair.last - QUIET_PAIR_MS;
+      return { ...e, last: pair.last, quietMs: quiet >= 0 ? quiet : null };
+    });
+}
+
+/**
+ * Who sent it, by the name of their place on the board: a seat, a source, or the person; null for
+ * any other (batolin itself), who has none. A person in this computer's records is always the one
+ * whose page this is: a person writes to their own seats only, and the relay holds them to it (4.3,
+ * 5.10). Their `user` is no help: null on a line only here (0042).
+ * @param {unknown} from
+ */
+export function placeOf(from) {
+  if (from === null || typeof from !== "object") return null;
+  const f = /** @type {Record<string, unknown>} */ (from);
+  if (f["kind"] === "person") return PERSON;
+  const named = f["kind"] === "seat" || f["kind"] === "source";
+  return named && typeof f["name"] === "string" && f["name"] !== "" ? f["name"] : null;
+}
+
+/**
+ * When the next of these lines is to go, for the board to be drawn again then; null: none.
+ * @param {Iterable<{ last?: number, quietMs?: number | null }>} edges
+ * @param {number} now
+ */
+export function nextQuietAt(edges, now) {
+  let next = Number.POSITIVE_INFINITY;
+  for (const e of edges) {
+    if (e.last === undefined || e.quietMs !== null) continue;
+    const at = e.last + QUIET_PAIR_MS;
+    if (at > now) next = Math.min(next, at);
+  }
+  return next === Number.POSITIVE_INFINITY ? null : next;
 }
 
 /**
