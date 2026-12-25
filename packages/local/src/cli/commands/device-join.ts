@@ -49,6 +49,7 @@ import { askPassphrase } from "../passphrase.ts";
 import { readSecret, type Terminal, visible } from "../picker.ts";
 import { secretCodeGiven } from "../secret-code-asked.ts";
 import { isSession } from "../setup-run.ts";
+import { waiting } from "../waiting.ts";
 
 /** How long to wait for the local process to connect, by default (seconds). */
 export const CONNECT_WAIT_S = 60;
@@ -160,7 +161,9 @@ export function deviceJoinCommand(deps: JoinDeps = {}): Command {
           ctx.stderr.write(`batolin: its name stays the registered one, ${inCurly(deviceName)}\n`);
         }
       }
-      await waitConnected(ctx, timeoutS * 1000, deps);
+      await waiting(ctx, "Connecting this computer", () =>
+        waitConnected(ctx, timeoutS * 1000, deps),
+      );
       ctx.emit(
         { state: "connected", origin, device_id: deviceId, device_name: deviceName },
         () => `registered with ${origin} as ${inCurly(deviceName)} (${deviceId}); connected`,
@@ -229,8 +232,11 @@ export const WHICH_HUB: Question = {
 export async function nearbyHubs(
   ctx: CommandContext,
   deps: Pick<JoinDeps, "discover"> = {},
+  /** In a run of steps: what its lines begin with. */
+  bar = "",
 ): Promise<{ address: string; label: string }[]> {
-  const hubs = await (deps.discover ?? (() => discover({ signal: ctx.signal })))();
+  const look = deps.discover ?? (() => discover({ signal: ctx.signal }));
+  const hubs = await waiting(ctx, "Looking for hubs on the local network", look, { bar });
   return hubs.map((h) => {
     const address = h.address.includes(":") ? `[${h.address}]:${h.port}` : `${h.address}:${h.port}`;
     return {
@@ -464,7 +470,7 @@ async function joinLanCommand(
   if (joined.already) {
     ctx.stderr.write(`batolin: this device has joined ${origin} already\n`);
   }
-  await waitConnected(ctx, timeoutS * 1000, deps);
+  await waiting(ctx, "Connecting this computer", () => waitConnected(ctx, timeoutS * 1000, deps));
   const own = pair === null || joined.already ? null : await ownDevices(ctx);
   const checked = own === null ? null : checkCode(deviceId);
   ctx.emit(

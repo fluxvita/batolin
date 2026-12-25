@@ -1049,6 +1049,37 @@ export function normalizeTranscript(raw) {
 }
 
 /**
+ * A transcript followed again after its stream broke off: `again` is its last entries read anew,
+ * which is what is shown from then on, so nothing is there twice and nothing is missing. An entry
+ * already shown stays the same object (its fold stays as it was), and no older ones come in above
+ * the first one shown.
+ * @param {TranscriptItem[]} shown
+ * @param {TranscriptItem[]} again
+ * @returns {TranscriptItem[]}
+ */
+export function resumeTranscript(shown, again) {
+  /** @param {TranscriptItem} e */
+  const keyOf = (e) => JSON.stringify([e.at, e.kind, e.tool, e.text]);
+  /** @type {Map<string, TranscriptItem[]>} */
+  const known = new Map();
+  for (const e of shown) {
+    const k = keyOf(e);
+    const same = known.get(k);
+    if (same === undefined) known.set(k, [e]);
+    else same.push(e);
+  }
+  const out = [...again];
+  for (let i = out.length - 1; i >= 0; i--) {
+    const e = /** @type {TranscriptItem} */ (out[i]);
+    out[i] = known.get(keyOf(e))?.pop() ?? e;
+  }
+  const first = shown[0];
+  if (first === undefined || first.at === "" || !out.includes(first)) return out;
+  const from = out.findIndex((e) => e.at === "" || e.at >= first.at);
+  return out.slice(from);
+}
+
+/**
  * Formats an ISO timestamp for transcript entries.
  * Same local calendar day renders `HH:MM:SS`; any other day includes `YYYY-MM-DD`.
  * @param {string} rawAt
@@ -2806,10 +2837,21 @@ export function fitPebbleLabel(raw, r, fontPx, maxWidthPx) {
       code > 0x2e7f
         ? fontPx * 1.04
         : ch === "m" || ch === "w" || ch === "M" || ch === "W" || ch === "@"
-          ? fontPx * 0.88
-          : ch === "i" || ch === "l" || ch === "I" || ch === "." || ch === "-" || ch === " "
-            ? fontPx * 0.38
-            : fontPx * 0.64;
+          ? fontPx * 0.86
+          : ch === "i" ||
+              ch === "l" ||
+              ch === "I" ||
+              ch === "t" ||
+              ch === "r" ||
+              ch === "f" ||
+              ch === "j" ||
+              ch === "1" ||
+              ch === "." ||
+              ch === "-" ||
+              ch === " " ||
+              ch === "·"
+            ? fontPx * 0.36
+            : fontPx * 0.58;
     if (acc + w > maxPx) {
       cutIdx = i;
       break;
@@ -2895,17 +2937,17 @@ export function constellationLayout(opts) {
   const showGhost = opts.showAddGhost === true;
   const count = opts.islands.length;
   const hasResources = opts.devices.length > 0 || opts.quotas.length > 0;
-  const resW = 152;
+  const resW = 168;
   const resH = 46;
-  const resGap = 14;
-  const wingGap = 42;
+  const resGap = 10;
+  const wingGap = 28;
 
   const devW =
     opts.devices.length > 0 ? opts.devices.length * resW + (opts.devices.length - 1) * resGap : 0;
   const quotaW =
     opts.quotas.length > 0 ? opts.quotas.length * resW + (opts.quotas.length - 1) * resGap : 0;
   const totalResW = devW + (devW > 0 && quotaW > 0 ? wingGap : 0) + quotaW;
-  const finalW = Math.max(960, Math.round(opts.width), totalResW + 64);
+  const finalW = Math.max(960, Math.round(opts.width), totalResW + 36);
 
   // 1. Seat-scaled base radii + viewport bounds with full radius clearance so pebbles never shear flat
   const radii = opts.islands.map((item) => pebbleRadiusForSeats(item.seats.length));
@@ -3475,14 +3517,14 @@ export function arcPathD(cx, cy, r, startRad, endRad) {
  * Mutates `nodes` in place and returns `{ maxSpeed, settled }`.
  *
  * - Nodes marked `pinned: true` (user-dragged or restored from saved positions) receive neither
- *   `CENTER_PULL` nor `NEAR_ATTRACT_K`; they move only to resolve genuine neighbor overlap or
- *   stay inside bounds.
+ *   `CENTER_PULL` nor `NEAR_ATTRACT_K`. On overlap, a pinned node holds its place while unpinned
+ *   or lower-`pinOrder` neighbors make way for it; equal-priority nodes share the push.
  * - Under dense packing (e.g. 20–40 lines in a compact box), effective packing scales down and
  *   boundary clamps are strictly inelastic (zero bounce) so crowded clusters converge cleanly.
  * - When `opts.elapsedSec >= cfg.MAX_SETTLE_SEC` without an active drag, all velocities zero and
  *   the loop sleeps immediately.
  *
- * @param {{ x: number, y: number, vx: number, vy: number, r: number, pinned?: boolean }[]} nodes
+ * @param {{ x: number, y: number, vx: number, vy: number, r: number, pinned?: boolean, pinOrder?: number }[]} nodes
  * @param {number} rawDtSec
  * @param {{ x: number, y: number }} center
  * @param {{ left: number, right: number, top: number, bottom: number }} bounds
@@ -3524,6 +3566,8 @@ export function stepSoftCosmosPhysics(nodes, rawDtSec, center, bounds, opts = {}
   const effDampRate = crowding < 1 ? cfg.DAMPING_RATE + (1 - crowding) * 6 : cfg.DAMPING_RATE;
   const damp = Math.exp(-effDampRate * dt);
   const effRepulsionK = cfg.REPULSION_K * (crowding < 1 ? Math.max(0.45, crowding) : 1);
+  /** @param {{ pinned?: boolean, pinOrder?: number }} node */
+  const pinRank = (node) => (node.pinned ? Math.max(0, node.pinOrder ?? 0) : -1);
 
   /** @type {number[]} */
   const fx = new Array(n).fill(0);
@@ -3532,7 +3576,7 @@ export function stepSoftCosmosPhysics(nodes, rawDtSec, center, bounds, opts = {}
 
   for (let i = 0; i < n; i++) {
     const a =
-      /** @type {{ x: number, y: number, vx: number, vy: number, r: number, pinned?: boolean }} */ (
+      /** @type {{ x: number, y: number, vx: number, vy: number, r: number, pinned?: boolean, pinOrder?: number }} */ (
         nodes[i]
       );
     if (i !== draggedIdx && !a.pinned && crowding >= 1) {
@@ -3541,7 +3585,7 @@ export function stepSoftCosmosPhysics(nodes, rawDtSec, center, bounds, opts = {}
     }
     for (let j = i + 1; j < n; j++) {
       const b =
-        /** @type {{ x: number, y: number, vx: number, vy: number, r: number, pinned?: boolean }} */ (
+        /** @type {{ x: number, y: number, vx: number, vy: number, r: number, pinned?: boolean, pinOrder?: number }} */ (
           nodes[j]
         );
       const dx = b.x - a.x;
@@ -3555,11 +3599,13 @@ export function stepSoftCosmosPhysics(nodes, rawDtSec, center, bounds, opts = {}
       const target = (a.r + b.r) * packFactor + breatheExtra;
       if (d < target) {
         const push = (target - d) * effRepulsionK;
-        if (i !== draggedIdx) {
+        const aFixed = i === draggedIdx || (j !== draggedIdx && pinRank(a) > pinRank(b));
+        const bFixed = j === draggedIdx || (i !== draggedIdx && pinRank(b) > pinRank(a));
+        if (!aFixed) {
           fx[i] -= nx * push;
           fy[i] -= ny * push;
         }
-        if (j !== draggedIdx) {
+        if (!bFixed) {
           fx[j] += nx * push;
           fy[j] += ny * push;
         }

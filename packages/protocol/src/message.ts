@@ -14,6 +14,11 @@ export const MAX_REF_BYTES = 1024;
 /** `author` and `dedup_key`: at most this many UTF-8 bytes (4.14). */
 export const MAX_SHORT_BYTES = 256;
 
+/** What a sender may say of its message (4.14 `mark`, 0042): its own word, checked by nobody. */
+export const MARKS = ["progress", "question", "done"] as const;
+export type Mark = (typeof MARKS)[number];
+export const isMark = (v: unknown): v is Mark => MARKS.some((m) => m === v);
+
 const ENCODER = new TextEncoder();
 const bytes = (text: string) => ENCODER.encode(text).length;
 
@@ -26,6 +31,8 @@ export interface MessageFields {
   urgent?: true;
   reply_to: string | null;
   refs: string[];
+  /** What the sender says it is (0042); absent for none. Never a source's. */
+  mark?: Mark;
   dedup_key?: string;
   author?: string;
 }
@@ -33,13 +40,15 @@ export interface MessageFields {
 /**
  * Checks a message's fields for a publisher of `kind` in 4.15's order: the subject's shape and
  * `$sys` (`bad_request`), the body, `deliver`, `reply_to`, `refs`, `dedup_key` and `author` (a
- * source's only), `urgent` (a seat's or a person's, to a seat), then the body's size
- * (`body_too_large`). `deliver` not written is now, a person's turn (0042) unless it is urgent.
- * Throws ProtocolError.
+ * source's only), `urgent` (a seat's or a person's, to a seat), `mark` (not a source's), then the
+ * body's size (`body_too_large`). `deliver` not written is now, a person's turn (0042) unless it is
+ * urgent. Throws ProtocolError.
  */
 export function messageFields(
   p: Record<string, unknown>,
   kind: "seat" | "source" | "person",
+  /** An envelope from another device (5.10), which may know more marks than this version. */
+  sent = false,
 ): MessageFields {
   const subject = p["subject"];
   if (typeof subject !== "string" || !isSubject(subject)) {
@@ -85,6 +94,12 @@ export function messageFields(
       throw bad("urgent is for a message to a seat");
     }
   }
+  const mark = p["mark"] ?? null;
+  if (mark !== null) {
+    if (kind === "source") throw bad("mark is not for sources");
+    // One of a later version: the message goes on without it, and the word goes nowhere.
+    if (!isMark(mark) && !sent) throw bad(`mark must be ${MARKS.join(", ")} or null`);
+  }
   const size = bytes(body);
   if (size > LIMITS.body) {
     throw new ProtocolError("body_too_large", `the body is ${size} bytes; at most ${LIMITS.body}`);
@@ -96,6 +111,7 @@ export function messageFields(
     reply_to: replyTo as string | null,
     refs: refs as string[],
     ...(urgent === true ? { urgent } : {}),
+    ...(isMark(mark) ? { mark } : {}),
     ...(typeof dedupKey === "string" ? { dedup_key: dedupKey } : {}),
     ...(typeof author === "string" ? { author } : {}),
   };
@@ -167,7 +183,7 @@ export function parseEnvelope(p: Record<string, unknown>): Envelope {
     const user = fr["user"];
     if (!isStableUser(user)) throw bad("from.user must be a user: <provider id>:<account>");
     if (p["origin"] !== "person") throw bad("origin must be person for a person");
-    const fields = messageFields(p, kind);
+    const fields = messageFields(p, kind, true);
     if (!fields.subject.startsWith("seat.")) throw bad("a person writes to seats only");
     return { id, line, ts, from: { kind, user }, origin: "person", ...fields, sig };
   }
@@ -185,7 +201,7 @@ export function parseEnvelope(p: Record<string, unknown>): Envelope {
   } else {
     from = { kind, name };
   }
-  return { id, line, ts, from, origin, ...messageFields(p, kind), sig };
+  return { id, line, ts, from, origin, ...messageFields(p, kind, true), sig };
 }
 
 /** An RFC 3339 date and time whose date and time exist (no February 30th, no hour 24). */

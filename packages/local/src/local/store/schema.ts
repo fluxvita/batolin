@@ -3,6 +3,8 @@
 // never edited once released. Those not yet applied run in one transaction (sqlite.ts runSteps,
 // which says what a step may therefore not hold).
 
+import { FOR_PERSON, FOR_PERSON_COUNTED } from "./for-person.ts";
+
 /**
  * The run log's `file` field, and `line` made optional (4.14): `files` events name the
  * rules file or the local configuration whose adoption state changed, and device-wide events
@@ -503,6 +505,11 @@ const URGENT = `
   ALTER TABLE events ADD COLUMN urgent_ignored INTEGER;
 `;
 
+// What the sender says its message is (4.14 `mark`, 0042); null for none.
+const MARK = `
+  ALTER TABLE messages ADD COLUMN mark TEXT;
+`;
+
 // What stopped at `failed` because its session could not take it (4.14 "停在 failed 的"): `again` is
 // 1 while one more round is owed it, 2 once given; `failed_instance` the instance (seq) it stopped
 // at. `told`: its sender was told that it stopped (1), and how it ended (2).
@@ -957,6 +964,9 @@ export const MIGRATIONS: readonly string[] = [
   DECLARED_NAMES,
   FINISH_WAITS,
   CLOUD_NOTICES_NUMBERING,
+  MARK,
+  FOR_PERSON,
+  FOR_PERSON_COUNTED,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

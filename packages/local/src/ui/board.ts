@@ -12,6 +12,8 @@
 //   line.list fetched again; every ALL_LINES_MS instead while that log.follow cannot be had);
 // - `{type: "inbox", rev, proposals, joins}`: the decision inbox's part not in the state objects,
 //   whole, when local.follow's cloud.inbox_rev changes (empty lists off a LAN hub).
+// - `{type: "for_you", unread, questions}`: the seats' messages to the person (0055), when
+//   local.follow's for_you changes; the stream's result has them too.
 //
 // At most BOARD_LINES_MAX lines are followed by the whole process (a guardrail): opening or
 // updating past it is limit_reached. A line's follow that ends is opened again; its boards are
@@ -28,6 +30,12 @@ export const BOARD_MERGE_MS = 250;
 export const ALL_LINES_MS = 5_000;
 /** How long before a line's follow that ended is opened again. */
 export const REOPEN_MS = 1_000;
+
+/** How many messages of the seats to the person are not read, and wait for an answer (0055). */
+export interface ForYou {
+  unread: number;
+  questions: number;
+}
 
 export interface Inbox {
   rev: number | null;
@@ -54,6 +62,10 @@ export interface BoardSource {
   inbox(): Promise<Inbox>;
   /** Told when local.follow's cloud.inbox_rev changes; returns what stops it. */
   onInboxRev(listener: () => void): () => void;
+  /** local.status's `for_you` now (0055); null of a local process that has none. */
+  forYou(): Promise<ForYou | null>;
+  /** Told each new value of it; returns what stops it. */
+  onForYou(listener: (now: ForYou) => void): () => void;
 }
 
 export interface Timers {
@@ -85,6 +97,10 @@ export class Boards {
   private readonly boards = new Set<Board>();
   private inboxNow: Inbox = { rev: null, proposals: [], joins: [] };
   private stopInbox: (() => void) | null = null;
+  private forYouNow: ForYou | null = null;
+  private stopForYou: (() => void) | null = null;
+  /** The first asking for it, over. */
+  private forYouFirst: Promise<void> = Promise.resolve();
   private allTimer: unknown = null;
   /** The log.follow telling of the device's lines changing, while a board follows "all". */
   private lineWatch: { close(): void } | null = null;
@@ -108,11 +124,26 @@ export class Boards {
         this.stopInbox = this.source.onInboxRev(() => void this.refreshInbox());
         await this.refreshInbox(false);
       }
+      if (this.stopForYou === null) {
+        // Asked once, and waited for by every board that opens meanwhile; a value pushed before the
+        // answer is there is the newer.
+        let pushed = false;
+        this.stopForYou = this.source.onForYou((now) => {
+          pushed = true;
+          this.forYouNow = now;
+          for (const b of this.boards) b.emitForYou(now);
+        });
+        this.forYouFirst = this.source.forYou().then((now) => {
+          if (!pushed) this.forYouNow = now;
+        });
+      }
+      await this.forYouFirst;
       const lines = wanted === "all" ? await this.source.lines() : wanted;
       await board.follow(lines);
       await this.watchLines();
       this.scheduleAll();
-      return { result: { lines: board.lines(), inbox: this.inboxNow }, board };
+      const for_you = this.forYouNow;
+      return { result: { lines: board.lines(), inbox: this.inboxNow, for_you }, board };
     } catch (err) {
       board.close();
       throw err;
@@ -124,6 +155,8 @@ export class Boards {
     for (const b of [...this.boards]) b.close();
     this.stopInbox?.();
     this.stopInbox = null;
+    this.stopForYou?.();
+    this.stopForYou = null;
     this.timers.clearTimeout(this.allTimer);
     this.lineWatch?.close();
     this.lineWatch = null;
@@ -180,6 +213,8 @@ export class Boards {
     if (this.boards.size === 0) {
       this.stopInbox?.();
       this.stopInbox = null;
+      this.stopForYou?.();
+      this.stopForYou = null;
       this.timers.clearTimeout(this.allTimer);
       this.allTimer = null;
     }
@@ -400,6 +435,10 @@ export class Board {
       this.flushLine(line, false);
       this.emit({ type: "lost", line });
     }
+  }
+
+  emitForYou(now: ForYou): void {
+    if (!this.done) this.emit({ type: "for_you", ...now });
   }
 
   emitInbox(inbox: Inbox): void {

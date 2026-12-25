@@ -61,7 +61,7 @@ import { accountEnvOf, runningAccounts } from "../host-accounts.ts";
 import { askWith, connectedWithin } from "../hub-connection.ts";
 import { type Renewed, renewHub } from "../hub-renew.ts";
 import { OPEN_AGAIN_MS, openDshs, pluginsAtEnd } from "../loaded-plugins.ts";
-import { Steps } from "../look.ts";
+import { Steps, tilde } from "../look.ts";
 import type { Terminal } from "../picker.ts";
 import {
   isSession,
@@ -72,6 +72,7 @@ import {
   SetupRecorder,
 } from "../setup-run.ts";
 import { type Answers, askAll, type DshOffer, GaveUp } from "../start-questions.ts";
+import { markOf, personLooks, waiting } from "../waiting.ts";
 import { geminiConfigDir, pluginBlocker, pluginStep } from "./antigravity-setup.ts";
 import { doctor } from "./doctor.ts";
 import {
@@ -815,7 +816,12 @@ export function startCommand(deps: StartDeps = {}): Command {
       // 1. The local process (connected to past the disabled mark, which goes once it is up:
       // one that cannot be started leaves batolin disabled, not enabled with nothing running).
       const home = prepareHome(resolveHome(ctx.env)).path;
-      const { client, replaced } = await localProcess(ctx, home, deps, say);
+      /** A person sees what is done meanwhile, on a line of this run. */
+      const during = <T>(text: string, work: () => Promise<T>): Promise<T> =>
+        waiting(ctx, text, work, { bar: drawn?.bar ?? "" });
+      const { client, replaced } = await during("Starting batolin", () =>
+        localProcess(ctx, home, deps, say),
+      );
       const session = await isSession(ctx, client);
       if (session && !preSession) {
         sessionChecks();
@@ -857,10 +863,14 @@ export function startCommand(deps: StartDeps = {}): Command {
 
       // This computer's hub too, whether or not the local process was replaced now: an update of
       // batolin changes neither until it is restarted. The hub is a person's (5.11).
-      const hub = session ? null : await renewHub(home, ctx.env);
+      const hub = session
+        ? null
+        : await during("Looking after this computer's hub", () => renewHub(home, ctx.env));
       if (hub !== null && !hubRenewed(hub, say, warn)) failed = true;
       // This computer back on it before the check below: not said to be offline for that.
-      if (hub?.state === "restarted" || hub?.state === "started") await backOnHub(ctx, client);
+      if (hub?.state === "restarted" || hub?.state === "started") {
+        await during("Connecting to this computer's hub again", () => backOnHub(ctx, client));
+      }
       if (session && replaced && existsSync(join(hubDir(home), HUB_FILE))) {
         warn(
           "this computer's hub is a person's: if it runs, batolin start in your own terminal has it run this version too",
@@ -869,7 +879,9 @@ export function startCommand(deps: StartDeps = {}): Command {
 
       // 2. The hosts (their executables, hosts.json), then the accounts.
       // Looked for now, recorded only once the person has chosen (below).
-      const hosts = await findHosts(ctx, exeGiven, say, deps.systemDirs, drawn !== null);
+      const hosts = await during("Looking for Claude Code, dsh and Antigravity", () =>
+        findHosts(ctx, exeGiven, say, deps.systemDirs, drawn !== null),
+      );
       // Accounts beyond those taken in: the account variables of start's own environment and of
       // this user's running host processes (only those variables kept, 4.13 step 2).
       const table = await (deps.processes ?? (() => new ProcessSnapshots().full()))();
@@ -1088,13 +1100,15 @@ export function startCommand(deps: StartDeps = {}): Command {
         // the caller, so not checked again (4.13: "它给出的任何目录").
         let hook: { code: number; result: unknown };
         try {
-          hook = await quietly(ctx, hookInstall, {
-            "config-dir": [a.config_dir],
-            yes: true,
-            "setup-command": "start",
-            "setup-found": true,
-            ...(a.allow ? { "allow-batolin": true } : {}),
-          });
+          hook = await during(`Setting up ${tilde(a.config_dir, homeDir)}`, () =>
+            quietly(ctx, hookInstall, {
+              "config-dir": [a.config_dir],
+              yes: true,
+              "setup-command": "start",
+              "setup-found": true,
+              ...(a.allow ? { "allow-batolin": true } : {}),
+            }),
+          );
         } catch (err) {
           // A change that could not be recorded first stops start (4.13); anything else is
           // this account's failure, and start goes on to the summary.
@@ -1130,16 +1144,18 @@ export function startCommand(deps: StartDeps = {}): Command {
         if (s.host === "dsh") {
           await takeInDsh(s);
           if (s.scan !== "failed") {
-            dshPlugin = await dshProfiles(ctx, {
-              client,
-              recorder,
-              dshHome: s.config_dir ?? join(homeDir, ".dsh"),
-              exe: hosts["dsh"]?.exe ?? null,
-              version: hosts["dsh"]?.version ?? null,
-              named: dshProfilesGiven,
-              chosen: answers?.dsh.get(s.config_dir ?? join(homeDir, ".dsh"))?.profiles ?? [],
-              say,
-            });
+            dshPlugin = await during("Putting batolin's plugin into dsh", () =>
+              dshProfiles(ctx, {
+                client,
+                recorder,
+                dshHome: s.config_dir ?? join(homeDir, ".dsh"),
+                exe: hosts["dsh"]?.exe ?? null,
+                version: hosts["dsh"]?.version ?? null,
+                named: dshProfilesGiven,
+                chosen: answers?.dsh.get(s.config_dir ?? join(homeDir, ".dsh"))?.profiles ?? [],
+                say,
+              }),
+            );
             if (dshPlugin.failed) failed = true;
             s.seat_profile = await dshSeatProfile(ctx, {
               home,
@@ -1185,7 +1201,9 @@ export function startCommand(deps: StartDeps = {}): Command {
             continue;
           }
         } else s.scan = "unchanged";
-        const plugin = await pluginStep({ ...ctx, json: true }, recorder, "install", true);
+        const plugin = await during("Putting batolin's plugin into Antigravity", () =>
+          pluginStep({ ...ctx, json: true }, recorder, "install", true),
+        );
         s.hook = plugin.out.result;
         if (plugin.exit !== EXIT.ok) failed = true;
         say(
@@ -1242,14 +1260,19 @@ export function startCommand(deps: StartDeps = {}): Command {
       lines.close();
 
       // 4. doctor.
-      const check = await quietly(ctx, doctor, {});
+      const marks = drawn !== null && (await personLooks(ctx));
+      const check = await during("Checking the setup", () => quietly(ctx, doctor, {}));
       const found = doctorFindings(check.result);
       drawn?.pause();
       if (found.length === 0 && drawn !== null) drawn.step("Check", ["no problems"]);
       else if (found.length === 0) say("check: no problems");
       else if (drawn !== null) {
         drawn.begin("Check");
-        for (const f of found) say(f);
+        for (const f of found) {
+          const state = marks && /^(error|warning): /.exec(f)?.[1];
+          if (!state) say(f);
+          else drawn.found(markOf(state === "error" ? "failed" : "attention", ctx.env), f);
+        }
         drawn.pause();
       } else for (const f of found) say(`check: ${f}`);
 
@@ -1291,15 +1314,23 @@ export function startCommand(deps: StartDeps = {}): Command {
         );
       const { profiles = [] } = dshPlugin ?? {};
       const updated = profiles.some((p) => p.plugin === "updated");
-      last.push(
-        ...(await pluginsAtEnd({
+      const upgraded = updated || (replaced && profiles.some((p) => p.plugin === "installed"));
+      const open = openDshs(table, process.getuid?.() ?? -1, DSH_PROCESS);
+      const dshAtEnd = () =>
+        pluginsAtEnd({
           ask: async () =>
             (await client.request("local.status", {}, { signal: ctx.signal })) as object,
           version: VERSION,
-          upgraded: updated || (replaced && profiles.some((p) => p.plugin === "installed")),
-          open: openDshs(table, process.getuid?.() ?? -1, DSH_PROCESS),
+          upgraded,
+          open,
           until: setUpAt + (deps.openAgainMs ?? OPEN_AGAIN_MS),
-        })),
+        });
+      const most = Math.ceil((deps.openAgainMs ?? OPEN_AGAIN_MS) / 1000);
+      last.push(
+        // Said only where there is an open dsh to wait for.
+        ...(await (upgraded && open > 0
+          ? during(`Waiting for dsh to load the new plugin, ${most} s at most`, dshAtEnd)
+          : dshAtEnd())),
       );
       if (hint) last.push(`Several computers used together: ${SEVERAL}`);
       if (stopped !== null) last.push(...stopped);

@@ -432,13 +432,22 @@ export class CloudLines {
 
   /**
    * Makes the cache this cloud's and device's: if it was another's, everything in it is
-   * forgotten first. True when something was forgotten.
+   * forgotten first. True when something was forgotten. `cloud` is what a cloud is known by
+   * (linkOf): a LAN hub's network, whatever its address, or a public deployment's origin, which is
+   * `origin` too. A network's cache kept by an earlier batolin is under the hub's address.
    */
-  claim(origin: string, deviceId: string): boolean {
+  claim(cloud: string, deviceId: string, origin = cloud): boolean {
     const owner = this.db
       .prepare("SELECT origin, device_id FROM cloud_cache_owner WHERE id = 1")
       .get() as { origin: string; device_id: string } | undefined;
-    if (owner?.origin === origin && owner.device_id === deviceId) return false;
+    if (owner?.device_id === deviceId) {
+      if (owner.origin === cloud) return false;
+      if (owner.origin === origin) {
+        this.db.prepare("UPDATE cloud_cache_owner SET origin = ? WHERE id = 1").run(cloud);
+        this.db.prepare("UPDATE for_person SET cloud = ? WHERE cloud = ?").run(cloud, origin);
+        return false;
+      }
+    }
     const before = this.joined();
     if (before.length > 0) this.beforeLeft(before);
     const dropped = this.outbox().map((i) => i.messageId);
@@ -454,7 +463,7 @@ export class CloudLines {
            ON CONFLICT (id) DO UPDATE SET origin = excluded.origin, device_id = excluded.device_id,
              user = NULL`,
         )
-        .run(origin, deviceId);
+        .run(cloud, deviceId);
       this.db.exec("COMMIT");
       this.landed.clear();
       this.changed();

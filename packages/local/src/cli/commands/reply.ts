@@ -1,4 +1,4 @@
-// `batolin reply <id> [--urgent] [--as-person]` (4.6, 4.13): the reply line of a delivered message. The body is read from
+// `batolin reply <id> [--urgent] [--mark <mark>] [--as-person]` (4.6, 4.13): the reply line of a delivered message. The body is read from
 // standard input (so the shell expands nothing in it), and goes to the message's sending seat,
 // seat.<sender>, or to the person who sent it, person.<id> (0042), with reply_to: whether the message was sent to you or on a Thread (to answer on
 // the Thread, batolin send <subject>). The sender is read from the stored message (msg.get with
@@ -15,8 +15,10 @@ import {
   asWhom,
   bodyOrRefused,
   emitSent,
+  markOf,
   type SentResult,
   sayNoAnswer,
+  sayUnmarked,
   settled,
   whereAnswered,
 } from "./send.ts";
@@ -33,16 +35,18 @@ function answered(
 export const reply: Command = {
   name: "reply",
   summary: "reply to a message's sending seat, or to the person who sent it, from standard input",
-  usage: "batolin reply <id> [--urgent] [--as-person] [--listen]",
+  usage: "batolin reply <id> [--urgent] [--mark progress|question|done] [--as-person] [--listen]",
   options: {
     "as-person": { type: "boolean" },
     urgent: { type: "boolean" },
+    mark: { type: "string" },
     listen: { type: "boolean" },
   },
   async run(ctx, { values, positionals }) {
     const [id, ...rest] = positionals;
     if (id === undefined || rest.length > 0) throw new UsageError("give one message id");
     if (values["listen"] === true) onlyAgy(ctx, "--listen");
+    const mark = markOf(values);
     const client = await ctx.connect();
     asWhom(ctx, client, values["as-person"] === true);
     let message: { id?: string; from?: { kind?: string; name?: string; user?: string | null } };
@@ -79,6 +83,7 @@ export const reply: Command = {
           body,
           reply_to: message.id ?? id,
           ...(values["urgent"] === true ? { urgent: true } : {}),
+          ...mark,
         },
         { signal: ctx.signal },
       )) as SentResult;
@@ -93,6 +98,7 @@ export const reply: Command = {
     }
     if (from?.kind === "seat") await settled(ctx, client, result, from.name ?? "");
     emitSent(ctx, client, result);
+    sayUnmarked(ctx, mark.mark, result);
     await whereAnswered(ctx, client, result.id);
     return values["listen"] === true ? listenHere(ctx, true) : undefined;
   },

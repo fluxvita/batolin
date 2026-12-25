@@ -52,10 +52,18 @@ import { type Command, type CommandContext, EXIT, UsageError } from "../command.
 import { confirmPage } from "../confirm-page.ts";
 import { decide, inTerminal, pendingContent } from "../confirming.ts";
 import { otherVersion } from "../doctor-lan.ts";
-import { askWith, connectedWithin, oldHubWithin, viaHub, waitText } from "../hub-connection.ts";
+import {
+  askWith,
+  connectedWithin,
+  forHub,
+  oldHubWithin,
+  viaHub,
+  waitText,
+} from "../hub-connection.ts";
 import { askPassphrase } from "../passphrase.ts";
 import { visible } from "../picker.ts";
 import { isSession } from "../setup-run.ts";
+import { waiting } from "../waiting.ts";
 import { resetByAdministrator } from "./hub-user.ts";
 
 function noArguments(positionals: string[]): void {
@@ -812,11 +820,8 @@ export const hubAccept: Command = {
     )) as { under_way: { proposal_id: string; stage: string } | null };
     let id = given ?? under?.proposal_id;
     if (under !== null) {
-      await oldHubWithin(askWith(ctx, client), under, () =>
-        ctx.stderr.write(
-          `batolin: a hand-over is under way here (${visible(under.stage)}): waiting for the connection to the old hub, ${waitText()}\n`,
-        ),
-      );
+      const plain = `batolin: a hand-over is under way here (${visible(under.stage)}): waiting for the connection to the old hub, ${waitText()}\n`;
+      await oldHubWithin(askWith(ctx, client), under, forHub(ctx, plain));
     }
     if (under === null) {
       id ??= await handoverToMe(control, me);
@@ -866,10 +871,12 @@ export const hubAccept: Command = {
     const went = [hubDir(home), setAsideDir(home)].map(wentAt).find((at) => at !== null) ?? null;
     let r: { address: string; fingerprint: string; epoch: number; pid: number };
     try {
-      r = (await client.request(
-        "hub.accept",
-        { proposal_id: id, listen: where.listen, port: where.port },
-        { signal: ctx.signal },
+      r = (await waiting(ctx, "Taking the hub over from the other computer", () =>
+        client.request(
+          "hub.accept",
+          { proposal_id: id, listen: where.listen, port: where.port },
+          { signal: ctx.signal },
+        ),
       )) as typeof r;
     } catch (err) {
       // Interrupted here: the local process is not, and goes on with it.
