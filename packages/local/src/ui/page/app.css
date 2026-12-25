@@ -2066,6 +2066,192 @@ body.has-depth-layer main {
   border-color: var(--blue);
   box-shadow: 0 0 0 2.5px var(--blue-soft);
 }
+
+/* === 0055 "For you" cross-line messages from sessions === */
+.tr-foryou-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--hair);
+}
+.fy-head {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.fy-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.fy-title-left,
+.fy-head-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.fy-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.fy-disclaimer {
+  margin: 0;
+  font-size: 11px;
+  color: var(--ink-3);
+}
+.fy-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 44vh;
+  overflow-y: auto;
+}
+.fy-fold-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.fy-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: var(--r);
+  background: rgba(255, 255, 255, 0.86);
+  box-shadow: var(--el-1);
+}
+.fy-card.is-waiting {
+  background: rgba(255, 251, 238, 0.94);
+  box-shadow:
+    inset 2.5px 0 0 var(--gold),
+    var(--el-1);
+}
+.fy-card.is-nested {
+  margin-left: 10px;
+}
+.fy-card-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.fy-meta-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.fy-unread-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--blue);
+  flex: none;
+}
+.fy-body-wrap {
+  min-width: 0;
+}
+.fy-body-text {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.fy-window-caveat {
+  margin: 0;
+  padding: 5px 8px;
+  border-radius: var(--r-xs);
+  background: var(--gold-soft);
+  color: var(--gold-ink);
+  font-size: 11.5px;
+}
+.fy-sent-note {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--ink-2);
+}
+.fy-sent-note.is-error {
+  color: var(--bad);
+}
+.fy-card-acts {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.fy-fold-toggle {
+  align-self: flex-start;
+  margin-left: 8px;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: var(--r-xs);
+  background: rgba(17, 19, 24, 0.05);
+  color: var(--ink-2);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.fy-fold-toggle:hover {
+  background: rgba(17, 19, 24, 0.09);
+  color: var(--ink);
+}
+.fy-new-box {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: var(--r);
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow: var(--el-1);
+}
+.fy-seat-pick-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.fy-pick-lbl {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.fy-seat-select {
+  flex: 1;
+  min-width: 140px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--hair-mid);
+  border-radius: var(--r-xs);
+  background: #fff;
+  font-size: 12px;
+  color: var(--ink);
+}
+.fy-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--hair-mid);
+}
+.fy-more-row {
+  display: flex;
+  justify-content: center;
+  padding-top: 2px;
+}
+.fy-empty {
+  margin: 0;
+  padding: 6px 2px;
+}
 .tr-cmd-row {
   display: flex;
   align-items: center;

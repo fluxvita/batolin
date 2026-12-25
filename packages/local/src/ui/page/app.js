@@ -15,6 +15,11 @@ import {
   WRITE_FROM_DETAILS_MESSAGE,
 } from "./capabilities.js";
 import { createCollabViewController } from "./collab-view.js";
+import {
+  createForYouController,
+  formatForYouQuestionNotification,
+  parseForYouCounts,
+} from "./for-you.js";
 import { isSeat, seatBackground, seatTitle, stateClass } from "./graph.js";
 import { hostIconName, iconEl } from "./icons.js";
 import { createInboxSheetController } from "./inbox-sheet.js";
@@ -37,6 +42,7 @@ import {
 import {
   evaluateLiveNudges,
   fireBackgroundDesktopNotification,
+  fireForYouDesktopNotification,
   isSnoozed,
   makeAlertSeatOpener,
   recordDecisionHistory,
@@ -152,16 +158,17 @@ function readSetPref(key) {
 
 function loadNotifyPrefs() {
   const raw = readPref(PREF_NOTIFY);
-  if (!raw) return { sound: true, desktop: false, sla: true };
+  if (!raw) return { sound: true, desktop: false, forYouDesktop: false, sla: true };
   try {
     const p = JSON.parse(raw);
     return {
       sound: p.sound !== false,
       desktop: p.desktop === true,
+      forYouDesktop: p.forYouDesktop === true,
       sla: p.sla !== false,
     };
   } catch {
-    return { sound: true, desktop: false, sla: true };
+    return { sound: true, desktop: false, forYouDesktop: false, sla: true };
   }
 }
 
@@ -296,6 +303,9 @@ const page = {
   seenPairs: new Set(),
   /** @type {import("./threads.js").DecisionInbox} */
   inbox: { rev: null, proposals: [], joins: [] },
+  forYouSupported: false,
+  /** @type {{ unread: number, questions: number } | null} */
+  forYouCounts: null,
   /** @type {any} */
   activeProposal: null,
   /** @type {import("./threads.js").DecisionJoin | null} */
@@ -681,6 +691,7 @@ function collectOtherLineBlockers() {
       page.localDevice,
       page.priorityOverrides,
       liveAccounts,
+      { skipPersonMessages: page.forYouSupported },
     ).filter((it) => !archived.has(it.key) && !isSnoozed(page.snoozedUntil, it.key, nowMs));
     for (const it of items) {
       out.push({
@@ -755,6 +766,31 @@ const drawerCtrl = createSeatDrawerController({
     popoversCtrl.syncHistoryDot();
   },
   openRemoveSeatSheet: (seat, line) => void seatFormCtrl.openRemoveSeatSheet(seat, line),
+  draw,
+});
+
+const forYouCtrl = createForYouController({
+  page,
+  ask,
+  drawerCtrl,
+  onNotifyQuestion: (item) => {
+    const copy = formatForYouQuestionNotification(item.seat, item.line);
+    fireForYouDesktopNotification({
+      enabled: Boolean(page.notifyPrefs.forYouDesktop),
+      isOverlay: isOverlaySurface,
+      title: copy.title,
+      body: copy.body,
+      tag: `for-you:${item.id}`,
+      onAction: () => {
+        showView("now");
+        setEntryMode(false);
+        setConstellationMode(false);
+        page.triageOpen = true;
+        el("triage-dock").removeAttribute("data-sig");
+        draw();
+      },
+    });
+  },
   draw,
 });
 
@@ -1152,10 +1188,23 @@ function onPush(m) {
   const id = m["id"];
 
   if (type === "following" && id === page.boardId) {
-    const res = /** @type {{ lines?: unknown, inbox?: unknown } | null} */ (m["result"] ?? null);
+    const res = /** @type {{ lines?: unknown, inbox?: unknown, for_you?: unknown } | null} */ (
+      m["result"] ?? null
+    );
     if (res?.inbox !== undefined) {
       applyDecisionInbox(normalizeDecisionInbox(res.inbox));
     }
+    const fy = parseForYouCounts(res?.for_you);
+    if (fy !== null) {
+      page.forYouSupported = true;
+      page.forYouCounts = fy;
+      void forYouCtrl.refreshInbox({ initial: true });
+    } else {
+      page.forYouSupported = false;
+      page.forYouCounts = null;
+      forYouCtrl.render();
+    }
+    el("triage-dock").removeAttribute("data-sig");
     draw();
     return;
   }
@@ -1213,6 +1262,15 @@ function onPush(m) {
       applyDecisionInbox(normalizeDecisionInbox(ev));
       el("triage-dock").removeAttribute("data-sig");
       draw();
+    } else if (kind === "for_you") {
+      const fy = parseForYouCounts(ev);
+      if (fy !== null) {
+        page.forYouSupported = true;
+        page.forYouCounts = fy;
+        el("triage-dock").removeAttribute("data-sig");
+        void forYouCtrl.refreshInbox();
+        draw();
+      }
     } else if (kind === "lines") {
       void loadLines();
     } else if (kind === "synced") {
@@ -1567,11 +1625,19 @@ function renderAll() {
     page.localDevice,
     page.priorityOverrides,
     liveQuotaAccounts,
+    { skipPersonMessages: page.forYouSupported },
   ).filter((it) => !hiddenAlerts.has(it.key));
   const workingCount = [...page.status.objects.values()].filter(
     (o) => isSeat(o) && stateClass(o["state"]) === "working",
   ).length;
-  const alertState = classifyWebAlertState(lineItems, gov, otherBlockers.length, workingCount);
+  const fyQuestions = page.forYouSupported ? (page.forYouCounts?.questions ?? 0) : 0;
+  const alertState = classifyWebAlertState(
+    lineItems,
+    gov,
+    otherBlockers.length,
+    workingCount,
+    fyQuestions,
+  );
   if (document.title !== alertState.title) document.title = alertState.title;
   const fav = /** @type {HTMLLinkElement | null} */ (document.getElementById("app-favicon"));
   if (fav !== null && !fav.href.endsWith(alertState.favicon)) fav.href = alertState.favicon;
@@ -1673,6 +1739,9 @@ function renderAll() {
   );
 
   // Triage dock & top-bar needs pill
+  if (page.forYouSupported && page.triageOpen) {
+    forYouCtrl.render();
+  }
   renderTriageDock({
     doc: document,
     dockEl: el("triage-dock"),
@@ -1684,6 +1753,9 @@ function renderAll() {
     archivedAlerts: hiddenAlerts,
     otherLineBlockers: otherBlockers,
     inbox: gov,
+    forYouSupported: page.forYouSupported,
+    forYouCounts: page.forYouCounts,
+    forYouElement: forYouCtrl.element,
     priorityOverrides: page.priorityOverrides,
     triageOpen: page.triageOpen,
     suppressDock: page.entryMode || page.constellationMode,

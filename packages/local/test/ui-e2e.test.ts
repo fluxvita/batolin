@@ -435,6 +435,76 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.click("#proposal-sheet .prop-head .ic-btn");
       await cdp.waitFor('document.getElementById("proposal-sheet").hidden');
 
+      // 0055 "For you" cross-line messages list (#715): disclaimer, folding, dismiss, inline reply_to, and cross-line New message
+      await cdp.waitFor(
+        'document.getElementById("for-you-sec") !== null && !document.getElementById("for-you-sec").hidden && document.querySelectorAll("#for-you-sec .fy-card").length >= 3',
+      );
+      const fySnapshot = await cdp.eval<{
+        disclaimer: string;
+        cardIds: string[];
+        foldLabel: string;
+        hasWindowCaveat: boolean;
+        safeLinkHost: string;
+      }>(`(() => {
+        const sec = document.getElementById("for-you-sec");
+        return {
+          disclaimer: sec.querySelector(".fy-disclaimer")?.textContent ?? "",
+          cardIds: Array.from(sec.querySelectorAll(".fy-card")).map((c) => c.getAttribute("data-for-you-id") ?? ""),
+          foldLabel: sec.querySelector(".fy-fold-toggle")?.textContent ?? "",
+          hasWindowCaveat: Boolean(sec.querySelector(".fy-window-caveat")?.textContent?.includes("session window")),
+          safeLinkHost: sec.querySelector(".safe-link-btn .safe-link-host")?.textContent ?? "",
+        };
+      })()`);
+      assert.equal(fySnapshot.disclaimer, "Written by your sessions — not verified by batolin.");
+      assert.deepEqual(
+        fySnapshot.cardIds.slice(0, 3),
+        ["01JF0000000000000000000001", "01JF0000000000000000000002", "01JF0000000000000000000004"],
+        "waiting questions come first (oldest first), followed by newest done message with consecutive same-seat fold",
+      );
+      assert.ok(fySnapshot.foldLabel.includes("+1 more from @orch"));
+      assert.equal(fySnapshot.hasWindowCaveat, true);
+      assert.equal(fySnapshot.safeLinkHost, "github.com");
+
+      // Dismiss cross-line waiting question on solo-desk:lead ("No answer needed")
+      await cdp.click(
+        '#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000002"] .fy-dismiss-btn',
+      );
+      await cdp.waitFor(
+        '(document.querySelector(\'#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000002"]\')?.textContent ?? "").includes("No answer needed")',
+      );
+
+      // Reply inline to my-fleet:ios waiting question while keeping original message visible above
+      await cdp.eval(`(() => {
+        const card = document.querySelector('#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000001"]');
+        const btn = Array.from(card.querySelectorAll("button")).find((b) => b.textContent?.includes("Reply"));
+        btn?.click();
+      })()`);
+      await cdp.waitFor(
+        "document.querySelector('#for-you-sec .fy-card[data-for-you-id=\"01JF0000000000000000000001\"] textarea.fy-compose-input') !== null",
+      );
+      const inlineReplyCheck = await cdp.eval<{
+        bodyVisible: boolean;
+        warnVisible: boolean;
+      }>(`(() => {
+        const card = document.querySelector('#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000001"]');
+        return {
+          bodyVisible: (card?.querySelector(".fy-body-text")?.textContent ?? "").includes("TestFlight"),
+          warnVisible: (card?.querySelector(".drawer-compose-warn")?.textContent ?? "").includes("does not answer that prompt"),
+        };
+      })()`);
+      assert.equal(inlineReplyCheck.bodyVisible, true);
+      assert.equal(inlineReplyCheck.warnVisible, true);
+      await cdp.eval(`(() => {
+        const card = document.querySelector('#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000001"]');
+        const ta = card.querySelector("textarea.fy-compose-input");
+        ta.value = "Use com.example.app.beta";
+        ta.dispatchEvent(new Event("input", { bubbles: true }));
+        card.querySelector("button.fy-send-btn")?.click();
+      })()`);
+      await cdp.waitFor(
+        '(document.querySelector(\'#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000001"]\')?.textContent ?? "").includes("Question · Answered")',
+      );
+
       // Collapse triage dock, open @ui seat drawer, verify enabled 0042 person-sender composer & read-only transcript
       await cdp.click("#needs-pill");
       await cdp.clickReal('#territory-graph [data-seat="ui"]');

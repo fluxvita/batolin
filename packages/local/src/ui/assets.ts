@@ -18,6 +18,7 @@ const SCRIPTS = [
   "constellation-interior.js",
   "constellation.js",
   "dom.js",
+  "for-you.js",
   "graph.js",
   "icons.js",
   "inbox-sheet.js",

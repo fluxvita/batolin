@@ -566,14 +566,25 @@ export function shouldNudgeInQuietMode(priority, quietMode) {
 /**
  * Classifies current Web App tab state into the unified 4-state visual language
  * (`alert` / `question` / `working` / `idle`) for dynamic same-origin SVG Favicon & tab title.
+ * Only waiting questions from `"For you"` count toward the title/top badge (spec §4.13, 0055).
  * @param {AttentionItem[]} items
  * @param {{ proposals: DecisionProposal[], joins: DecisionJoin[] }} inbox
  * @param {number} otherLineCount
  * @param {number} workingCount
+ * @param {number} [forYouQuestions]
  */
-export function classifyWebAlertState(items, inbox, otherLineCount, workingCount) {
+export function classifyWebAlertState(
+  items,
+  inbox,
+  otherLineCount,
+  workingCount,
+  forYouQuestions = 0,
+) {
   const govCount = inbox.proposals.length + inbox.joins.length;
-  const total = items.length + govCount + otherLineCount;
+  const fyQuestions = Number.isFinite(forYouQuestions)
+    ? Math.max(0, Math.floor(forYouQuestions))
+    : 0;
+  const total = items.length + govCount + otherLineCount + fyQuestions;
   const hasAlert =
     items.some(
       (it) =>
@@ -661,6 +672,7 @@ export function seatAttentionKey(seat, o) {
  * @param {string} localDevice
  * @param {Map<string, "P0" | "P1" | "P2">} [priorityOverrides]
  * @param {readonly Record<string, unknown>[]} [localAccounts]
+ * @param {{ skipPersonMessages?: boolean }} [opts]
  * @returns {AttentionItem[]}
  */
 export function attentionItems(
@@ -669,6 +681,7 @@ export function attentionItems(
   localDevice,
   priorityOverrides = new Map(),
   localAccounts = [],
+  opts = {},
 ) {
   /** @type {AttentionItem[]} */
   const items = [];
@@ -832,45 +845,47 @@ export function attentionItems(
     }
   }
 
-  // Unread / unanswered message-level threads waiting on person (never re-emit seat-blocker-only
-  // dispatches as fake `person_msg` decisions — seat states already emit their own card above).
-  const needsThreads = [...threads.values()]
-    .filter(
-      (t) =>
-        t.status === "needs_you" &&
-        (t.needsSource === "message" ||
-          (t.needsSource === undefined && messageNeedsReason(t) !== null)) &&
-        !coveredThreads.has(t.id),
-    )
-    .sort((a, b) => b.updated.localeCompare(a.updated));
-  for (const th of needsThreads) {
-    const last = th.messages[th.messages.length - 1];
-    const from = last === undefined ? th.opener : senderName(last);
-    const snippet =
-      last === undefined
-        ? th.title
-        : last.body
-            .split("\n")
-            .map((line) => line.trim())
-            .filter((line) => line !== "")
-            .slice(0, 2)
-            .join(" ") || th.title;
-    const key = `thread:${th.id}:${last?.id ?? ""}`;
-    items.push({
-      key,
-      kind: "person_msg",
-      priority: deriveDecisionPriority(
-        { kind: "person_msg", title: th.title, detail: snippet },
-        priorityOverrides.get(key) ?? null,
-      ),
-      badge: th.needsReason ?? "Needs you",
-      title: `${from} · ${th.title}`,
-      detail: snippet,
-      where: localDevice,
-      threadId: th.id,
-      actionLabel: "Open thread",
-      actionType: "thread",
-    });
+  // Unread / unanswered message-level threads waiting on person (skipped when decision 0055
+  // `For you` owns cross-line person messages via `person.inbox` + `forYouCounts`).
+  if (!opts.skipPersonMessages) {
+    const needsThreads = [...threads.values()]
+      .filter(
+        (t) =>
+          t.status === "needs_you" &&
+          (t.needsSource === "message" ||
+            (t.needsSource === undefined && messageNeedsReason(t) !== null)) &&
+          !coveredThreads.has(t.id),
+      )
+      .sort((a, b) => b.updated.localeCompare(a.updated));
+    for (const th of needsThreads) {
+      const last = th.messages[th.messages.length - 1];
+      const from = last === undefined ? th.opener : senderName(last);
+      const snippet =
+        last === undefined
+          ? th.title
+          : last.body
+              .split("\n")
+              .map((line) => line.trim())
+              .filter((line) => line !== "")
+              .slice(0, 2)
+              .join(" ") || th.title;
+      const key = `thread:${th.id}:${last?.id ?? ""}`;
+      items.push({
+        key,
+        kind: "person_msg",
+        priority: deriveDecisionPriority(
+          { kind: "person_msg", title: th.title, detail: snippet },
+          priorityOverrides.get(key) ?? null,
+        ),
+        badge: th.needsReason ?? "Needs you",
+        title: `${from} · ${th.title}`,
+        detail: snippet,
+        where: localDevice,
+        threadId: th.id,
+        actionLabel: "Open thread",
+        actionType: "thread",
+      });
+    }
   }
 
   const order = {

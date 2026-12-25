@@ -454,6 +454,16 @@ export function createPopoversController(deps) {
         }
         deps.saveNotifyPrefs({ desktop: v });
       }),
+      mkToggle(
+        "Desktop notifications for For you questions (no message text)",
+        Boolean(prefs.forYouDesktop),
+        (v) => {
+          if (v && typeof Notification !== "undefined" && Notification.permission === "default") {
+            void Notification.requestPermission();
+          }
+          deps.saveNotifyPrefs({ forYouDesktop: v });
+        },
+      ),
       mkToggle("Overdue reminder (SLA)", prefs.sla, (v) => deps.saveNotifyPrefs({ sla: v })),
     );
     const testRow = document.createElement("div");

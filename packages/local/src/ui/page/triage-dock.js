@@ -19,6 +19,9 @@ import { agoText, attentionItems, formatExpiryShort } from "./threads.js";
  *   archivedAlerts: Set<string>,
  *   otherLineBlockers: { line: string, seat: string, kind: string, detail: string }[],
  *   inbox?: import("./threads.js").DecisionInbox,
+ *   forYouSupported?: boolean,
+ *   forYouCounts?: { unread: number, questions: number } | null,
+ *   forYouElement?: HTMLElement | null,
  *   priorityOverrides?: Map<string, "P0" | "P1" | "P2">,
  *   triageOpen: boolean,
  *   suppressDock: boolean,
@@ -39,23 +42,28 @@ import { agoText, attentionItems, formatExpiryShort } from "./threads.js";
  */
 export function renderTriageDock(ctx) {
   const { doc, dockEl, needsPill } = ctx;
+  const fySupported = ctx.forYouSupported === true;
   const raw = attentionItems(
     ctx.objects,
     ctx.threads,
     ctx.localDevice,
     ctx.priorityOverrides,
     ctx.localAccounts,
+    { skipPersonMessages: fySupported },
   );
   const items = raw.filter((it) => !ctx.archivedAlerts.has(it.key));
   const other = ctx.otherLineBlockers;
   const proposals = ctx.inbox?.proposals ?? [];
   const joins = ctx.inbox?.joins ?? [];
   const govCount = proposals.length + joins.length;
-  const totalAll = items.length + other.length + govCount;
+  const fyQuestions = fySupported ? Math.max(0, ctx.forYouCounts?.questions ?? 0) : 0;
+  const fyUnread = fySupported ? Math.max(0, ctx.forYouCounts?.unread ?? 0) : 0;
+  // Spec §4.13 (0055): only waiting questions count toward the decision number in the top bar.
+  const totalAll = items.length + other.length + govCount + fyQuestions;
 
-  needsPill.hidden = totalAll === 0;
+  needsPill.hidden = totalAll === 0 && !fySupported;
   if (totalAll > 0) {
-    const extCount = other.length + govCount;
+    const extCount = other.length + govCount + fyQuestions;
     needsPill.replaceChildren(
       iconEl(doc, "bell", { size: 13 }),
       te(
@@ -64,31 +72,43 @@ export function renderTriageDock(ctx) {
         extCount > 0 && items.length > 0 ? `${items.length}+${extCount}` : String(totalAll),
       ),
     );
+    const parts = [`${items.length} on this line`];
+    if (fyQuestions > 0) parts.push(`${fyQuestions} waiting in For you`);
+    if (govCount > 0) parts.push(`${govCount} proposals/joins`);
+    if (other.length > 0) parts.push(`${other.length} on other lines`);
+    needsPill.title = `${parts.join(", ")} (T)`;
+  } else if (fySupported) {
+    needsPill.replaceChildren(
+      iconEl(doc, "bell", { size: 13 }),
+      te(doc, "span", fyUnread > 0 ? `For you · ${fyUnread}` : "For you"),
+    );
     needsPill.title =
-      govCount > 0
-        ? `${items.length} on this line, ${govCount} proposals/joins, ${other.length} on other lines (T)`
-        : other.length > 0
-          ? `${items.length} on this line, ${other.length} on other lines (T)`
-          : `${items.length} need your decision (T)`;
+      fyUnread > 0
+        ? `For you (${fyUnread} unread messages from your sessions)`
+        : "For you — messages from your sessions and new message";
   }
 
-  if (totalAll === 0 || ctx.suppressDock) {
+  const showDock = !ctx.suppressDock && (totalAll > 0 || (fySupported && ctx.triageOpen));
+  if (!showDock) {
     dockEl.hidden = true;
-    if (totalAll === 0) {
+    if (totalAll === 0 && !fySupported) {
       dockEl.removeAttribute("data-sig");
       dockEl.replaceChildren();
     }
-    return { count: items.length + govCount, totalAllLines: totalAll };
+    return { count: items.length + govCount + fyQuestions, totalAllLines: totalAll };
   }
 
   dockEl.hidden = false;
   const hasBad =
     items.some((it) => it.priority === "P0" || it.kind === "failed" || it.kind === "quota") ||
     proposals.some((p) => p.kind === "hub.handover");
-  const sig = `${ctx.triageOpen ? "open" : "closed"}|${ctx.activeIndex}|${items.map((i) => `${i.key}:${i.priority}:${i.detail.slice(0, 24)}`).join(",")}|${other.map((o) => `${o.line}:${o.seat}`).join(",")}|gov:${proposals.map((p) => p.proposal_id).join(",")}:${joins.map((j) => j.index).join(",")}`;
+  const sig = `${ctx.triageOpen ? "open" : "closed"}|${ctx.activeIndex}|${items.map((i) => `${i.key}:${i.priority}:${i.detail.slice(0, 24)}`).join(",")}|${other.map((o) => `${o.line}:${o.seat}`).join(",")}|gov:${proposals.map((p) => p.proposal_id).join(",")}:${joins.map((j) => j.index).join(",")}|fy:${fySupported ? 1 : 0}:${fyQuestions}:${fyUnread}`;
 
   if (dockEl.getAttribute("data-sig") === sig) {
-    return { count: items.length + govCount, totalAllLines: totalAll };
+    if (ctx.triageOpen && fySupported && ctx.forYouElement && !dockEl.contains(ctx.forYouElement)) {
+      dockEl.querySelector(".triage-stack")?.append(ctx.forYouElement);
+    }
+    return { count: items.length + govCount + fyQuestions, totalAllLines: totalAll };
   }
   dockEl.setAttribute("data-sig", sig);
 
@@ -124,6 +144,13 @@ export function renderTriageDock(ctx) {
     govChip.append(iconEl(doc, "shield", { size: 10 }), te(doc, "span", String(govCount)));
     chips.append(govChip);
   }
+  if (fyQuestions > 0) {
+    const fyChip = doc.createElement("span");
+    fyChip.className = "tr-mini";
+    fyChip.title = `${fyQuestions} waiting in For you`;
+    fyChip.append(iconEl(doc, "question", { size: 10 }), te(doc, "span", String(fyQuestions)));
+    chips.append(fyChip);
+  }
   if (other.length > 0) {
     const oChip = doc.createElement("span");
     oChip.className = "tr-mini is-other-line";
@@ -142,7 +169,7 @@ export function renderTriageDock(ctx) {
 
   if (!ctx.triageOpen) {
     dockEl.replaceChildren(pill);
-    return { count: items.length + govCount, totalAllLines: totalAll };
+    return { count: items.length + govCount + fyQuestions, totalAllLines: totalAll };
   }
 
   const stack = doc.createElement("div");
@@ -156,7 +183,9 @@ export function renderTriageDock(ctx) {
       "span",
       items.length > 0
         ? `Needs you (${items.length})`
-        : `Line clear · other lines (${other.length})`,
+        : other.length > 0
+          ? `Line clear · other lines (${other.length})`
+          : "Inbox",
     ),
   );
   const closeBtn = doc.createElement("button");
@@ -409,6 +438,10 @@ export function renderTriageDock(ctx) {
     stack.append(sec);
   }
 
+  if (fySupported && ctx.forYouElement !== null && ctx.forYouElement !== undefined) {
+    stack.append(ctx.forYouElement);
+  }
+
   dockEl.replaceChildren(pill, stack);
-  return { count: items.length + govCount, totalAllLines: totalAll };
+  return { count: items.length + govCount + fyQuestions, totalAllLines: totalAll };
 }
