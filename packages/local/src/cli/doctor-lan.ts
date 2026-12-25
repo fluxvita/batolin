@@ -4,6 +4,7 @@
 // held off, its LAN address lost). The levels are 5.11's; where it names none, as noted below.
 
 import type { Check } from "../checks.ts";
+import type { HubFollowed, OtherHub } from "../cloud/cloud-link.ts";
 import { answered, type HubStatus, hubDir, hubStatus } from "../hub/lan/control.ts";
 import { readHub } from "../hub/lan/hub-data.ts";
 import { discover, type Found } from "../hub/lan/mdns/service.ts";
@@ -52,6 +53,8 @@ export interface LanCloud {
   hub_went_back_at?: number | null;
   hub_superseded_at?: number | null;
   hub_waiting?: boolean;
+  other_hubs?: OtherHub[];
+  hub_followed?: HubFollowed | null;
   not_followed?: { origin: string; why: string } | null;
   /** Proposals waiting for this device's confirmation (4.13); null: not known. */
   confirmable?: number | null;
@@ -84,6 +87,32 @@ export const hubWaitsThere = (at: string): string =>
   `the LAN hub at ${at} waits for its person's answer and takes nothing until then: another hub was made with its key. On the hub's computer: batolin hub superseded`;
 
 /**
+ * What status and doctor say on a device that is not with its LAN hub and has found another made
+ * with its key (0052): what it waits for and until when, or that it went back from that one.
+ */
+export function otherHubs(others: readonly OtherHub[] | undefined): string | null {
+  const list = others ?? [];
+  const waited = list.find((o) => o.until !== null);
+  const o = waited ?? list[0];
+  if (o === undefined) return null;
+  const its = `Another hub made with its key is at ${visible(o.origin)}, certificate ${visible(o.certificate)}`;
+  const now =
+    "If batolin hub status on that computer shows the same code, batolin device connect here goes to it now";
+  return o.until === null
+    ? `${its}: this device went back from it, and does not follow it by itself. ${now}`
+    : `${its}: this device looks for the hub it knows first, and goes to the other one after ${visible(o.until)} at the soonest. ${now}`;
+}
+
+/** Of a device that went over to a hub with another certificate: which, and how to go back. */
+export const hubFollowedText = (f: {
+  from: string;
+  to: string;
+  certificate: string;
+  until: string;
+}): string =>
+  `this device went over to another hub of your network, made with your hub's key: certificate ${visible(f.certificate)}, at ${visible(f.to)} (before: ${visible(f.from)}). It is yours if batolin hub status on that computer shows the same code. If not, somebody has a backup of your hub and can read what this device sends: batolin device connect --back here, until ${visible(f.until)}`;
+
+/**
  * This device on a LAN hub: offline is a warning (5.11 "中枢不在线"), with when it last connected
  * and where; offline past a hub.moved's life, the rejoin said too. Proposals waiting for this
  * device's confirmation (4.13): a warning. A user.reset notice (5.11 "忘了口令"; no level named: a
@@ -93,10 +122,16 @@ export function lanCloudChecks(c: LanCloud | undefined, now: number): Finding[] 
   if (c === undefined || c.mode !== "lan") return [];
   const out: Finding[] = [];
   const at = visible(c.origin ?? "the hub");
+  const over = c.hub_followed ?? null;
+  if (over !== null && !over.seen) {
+    const message = hubFollowedText({ ...over, to: c.origin ?? "?" });
+    out.push({ level: "info", code: "hub_followed", host: "cloud", message });
+  }
   if (c.hub_waiting === true) {
     out.push({ level: "warning", code: "hub_waiting", host: "cloud", message: hubWaitsThere(at) });
   } else if (c.state === "offline") {
-    const refused = c.not_followed ?? null;
+    const other = otherHubs(c.other_hubs);
+    const refused = other === null ? (c.not_followed ?? null) : null;
     const last = c.last_connected_at ?? null;
     const lastMs = last === null ? Number.NaN : Date.parse(last);
     const when = last === null ? "never connected yet" : `last connected ${visible(last)}`;
@@ -111,11 +146,13 @@ export function lanCloudChecks(c: LanCloud | undefined, now: number): Finding[] 
         ((c.hub_superseded_at ?? null) !== null
           ? ", or it waits for an answer: batolin hub superseded, on the hub's computer"
           : "") +
-        (refused !== null
-          ? `. A hub of its network at ${visible(refused.origin)} was found and is not followed (${visible(refused.why)}): waiting does not help. If it is yours, have this device marked to join again (batolin device rejoin on another of your devices), then batolin device join --lan <address> --rejoin here`
-          : long
-            ? "; if the hub was handed over meanwhile, have this device marked to join again (batolin device rejoin on another of your devices), then batolin device join --lan <address> --rejoin here"
-            : ". It is looked for on the network at intervals; batolin device connect looks now"),
+        (other !== null
+          ? `. ${other}`
+          : refused !== null
+            ? `. A hub of its network at ${visible(refused.origin)} was found and is not followed (${visible(refused.why)}): waiting does not help. If it is yours, have this device marked to join again (batolin device rejoin on another of your devices), then batolin device join --lan <address> --rejoin here`
+            : long
+              ? "; if the hub was handed over meanwhile, have this device marked to join again (batolin device rejoin on another of your devices), then batolin device join --lan <address> --rejoin here"
+              : ". It is looked for on the network at intervals; batolin device connect looks now"),
     });
   }
   const waiting = waitingProposals(c.confirmable);

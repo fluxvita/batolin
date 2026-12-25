@@ -11,6 +11,7 @@ import { theRegistration } from "../cloud/registrations.ts";
 import { readConfirmKey } from "../confirm-key.ts";
 import { thumbprint } from "../hub/jws.ts";
 import { inCurly } from "../names.ts";
+import { hubFollowedText } from "./doctor-lan.ts";
 
 /** What each notice says. */
 const SAYS: Record<string, (device: string, how: string, by: string, line: string) => string> = {
@@ -101,7 +102,22 @@ export function noticesText(
   upstream: Upstream = "the cloud",
 ): string {
   const lan = upstream === "the hub";
-  const lines = notices.map((n) => {
+  // This device's own word (0052), not the hub's.
+  const own = notices
+    .filter((n) => n["action"] === "hub.followed")
+    .map((n) => {
+      const f = { from: plain(n["from"]), to: plain(n["address"]) };
+      const text = hubFollowedText({
+        ...f,
+        certificate: plain(n["reason"]),
+        until: plain(n["until"]),
+      });
+      return `batolin: !! ${when(n["at"])}: ${text}\n`;
+    })
+    .join("");
+  const theirs = notices.filter((n) => n["action"] !== "hub.followed");
+  if (theirs.length === 0) return own;
+  const lines = theirs.map((n) => {
     const action = plain(n["action"]);
     const at = when(n["at"]);
     const says = SAYS[action];
@@ -123,14 +139,14 @@ export function noticesText(
             );
     return `batolin: !! ${at}: ${what}`;
   });
-  return [
+  return `${own}${[
     `batolin: !! notices from ${upstream} about your account:`,
     ...lines,
     lan
       ? "batolin: !! if this was not you, look at your devices (batolin device list) and revoke one you do not know (batolin device revoke <name>)"
       : "batolin: !! if this was not you, check your passkeys and devices on the cloud's pages",
     "",
-  ].join("\n");
+  ].join("\n")}`;
 }
 
 /**

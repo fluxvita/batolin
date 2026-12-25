@@ -224,7 +224,7 @@ async function restored(ctx: CommandContext, a: Asked, to: Other): Promise<numbe
         : [
             `${waiting} message${waiting === 1 ? "" : "s"} it had not delivered ${waiting === 1 ? "stays" : "stay"} there, and ${waiting === 1 ? "its sender is" : "their senders are"} not told. What was changed on this hub since the backup is not in the other one either.`,
           ]),
-      "Its other devices look for the new hub by themselves, and follow it.",
+      "Its other devices look for the new hub by themselves, and follow it once they have not found this one for 10 minutes; at once with batolin device connect on them.",
       ...(follows || own === null
         ? []
         : [

@@ -66,6 +66,7 @@ async function lostDevice(
     home: sb.home,
     version: "0.0.0-test",
     log: (l) => logs.push(l),
+    followAfterMs: 0,
     // The name stands for an address other devices reach.
     movedAddress: (a) =>
       typeof a === "string" && a.startsWith("https://localhost:") ? null : LOOPBACK_TOO(a),

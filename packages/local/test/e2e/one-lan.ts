@@ -76,9 +76,12 @@ registerHooks({
 // With BL_E2E_LAN_FOUND, the hubs that a hub, or a device, finds on this network, as mDNS would give them: the file's
 // JSON as it is then, none while it is not there.
 const found = process.env["BL_E2E_LAN_FOUND"];
+const { seekHooks } = await import("../../src/cloud/cloud-link.ts");
+// How long a device looks for its hub before it follows another: 10 minutes for a person's, too
+// long for a test.
+seekHooks.followAfterMs = Number(process.env["BL_E2E_LAN_FOLLOW_MS"] ?? 0);
 if (found !== undefined) {
   const { startHooks } = await import("../../src/hub/lan/start.ts");
-  const { seekHooks } = await import("../../src/cloud/cloud-link.ts");
   startHooks.discover = seekHooks.discover = async () =>
     existsSync(found) ? (JSON.parse(readFileSync(found, "utf8")) as Found[]) : [];
 }

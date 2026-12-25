@@ -178,37 +178,44 @@ export class CloudNotices {
    * after it. It stays, in its order, for what was not shown yet. Whether it was another.
    */
   renumbered(deviceId: string, id: string): boolean {
+    if (this.numbering(deviceId) === id) return false;
+    this.countAnew(deviceId, id);
+    return true;
+  }
+
+  /** As renumbered, whatever it was called last; `id` null: a hub that never said. */
+  countAnew(deviceId: string, id: string | null): void {
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      const other = this.numbering(deviceId) !== id;
-      if (other) {
-        // Counted anew as -n to -1, in their order: by way of numbers far below any other, so that
-        // no two meet. Done in SQL: a seq near 2^53, which a hub may give, is past what JS reads.
-        this.db
-          .prepare(
-            `UPDATE cloud_notices SET seq = r.n - ${FAR}
-             FROM (SELECT rowid AS id, row_number() OVER (ORDER BY seq) AS n
-                   FROM cloud_notices WHERE device_id = ?) AS r
-             WHERE cloud_notices.rowid = r.id`,
-          )
-          .run(deviceId);
-        this.db
-          .prepare(
-            `UPDATE cloud_notices SET seq = seq + ${FAR} - 1
-               - (SELECT count(*) FROM cloud_notices WHERE device_id = ?1)
-             WHERE device_id = ?1`,
-          )
-          .run(deviceId);
-        this.db.prepare("DELETE FROM cloud_notice_cursor WHERE device_id = ?").run(deviceId);
+      // Counted anew as -n to -1, in their order: by way of numbers far below any other, so that
+      // no two meet. Done in SQL: a seq near 2^53, which a hub may give, is past what JS reads.
+      this.db
+        .prepare(
+          `UPDATE cloud_notices SET seq = r.n - ${FAR}
+           FROM (SELECT rowid AS id, row_number() OVER (ORDER BY seq) AS n
+                 FROM cloud_notices WHERE device_id = ?) AS r
+           WHERE cloud_notices.rowid = r.id`,
+        )
+        .run(deviceId);
+      this.db
+        .prepare(
+          `UPDATE cloud_notices SET seq = seq + ${FAR} - 1
+             - (SELECT count(*) FROM cloud_notices WHERE device_id = ?1)
+           WHERE device_id = ?1`,
+        )
+        .run(deviceId);
+      this.db.prepare("DELETE FROM cloud_notice_cursor WHERE device_id = ?").run(deviceId);
+      if (id === null) {
+        this.db.prepare("DELETE FROM cloud_notice_numbering WHERE device_id = ?").run(deviceId);
+      } else {
         this.db
           .prepare(
             `INSERT INTO cloud_notice_numbering (device_id, notices_id) VALUES (?, ?)
-             ON CONFLICT (device_id) DO UPDATE SET notices_id = excluded.notices_id`,
+           ON CONFLICT (device_id) DO UPDATE SET notices_id = excluded.notices_id`,
           )
           .run(deviceId, id);
       }
       this.db.exec("COMMIT");
-      return other;
     } catch (err) {
       if (this.db.isTransaction) this.db.exec("ROLLBACK");
       throw err;

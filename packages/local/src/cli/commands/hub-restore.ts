@@ -241,7 +241,7 @@ async function restore(ctx: CommandContext, a: Asked): Promise<number> {
       ...(others.length === 0
         ? []
         : [
-            `Yet to come: ${others.map((d) => quoted(d.name)).join(", ")}. They follow by themselves within 30 days, once they are on and find it on the network.`,
+            `Yet to come: ${others.map((d) => quoted(d.name)).join(", ")}. They follow by themselves within 30 days, once they are on and find it on the network, after looking for the old hub for 10 minutes; at once with batolin device connect on them, where you compare the code above.`,
             ...(taken
               ? [
                   "One connected to the other hub does not, and what it sends is read there. They are marked to join again, for 24 hours: until then the first of the two commands is not needed.",
