@@ -255,7 +255,9 @@ describe("the command line", () => {
 
   // Fails if the guide does not say how and when, with the shell kept off the text.
   it("the guide", () => {
-    assert.match(GUIDE, /\nWrite to your user\n {2}batolin send me --mark question - <<'E'\n/);
-    assert.match(GUIDE, /Not for progress/);
+    const [, section = ""] = GUIDE.split("\nWrite to your user\n");
+    assert.match(section, /\n {2}batolin send me --mark question - <<'E'\n/);
+    assert.match(section, /without being asked to, before your turn ends/);
+    assert.match(section, /no progress and no thanks/);
   });
 });
