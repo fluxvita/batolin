@@ -1239,7 +1239,7 @@ export function createSeatDrawerController(deps) {
       });
       actions.append(enterBtn);
     }
-    if (!isForeign) {
+    if (!isForeign && !gone) {
       if (st === "stopped" || st === "idle") {
         const startBtn = document.createElement("button");
         startBtn.type = "button";

@@ -1965,6 +1965,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         showReceipt: () => {},
         recordHistory: () => {},
         draw: () => {},
+        openRemoveSeatSheet: () => {},
       });
       const give = (entries: ReturnType<typeof entry>[]) => {
         for (const e of entries) drawer.transcriptEvent({ event: "entry", entry: e });
