@@ -58,7 +58,12 @@ import {
   resolvePartsSupport,
   SENDING_UNAVAILABLE_MESSAGE,
 } from "../src/ui/page/capabilities.js";
-import { renderRelations, renderThread } from "../src/ui/page/collab.js";
+import {
+  renderRelations,
+  renderThread,
+  sampleRailAnchors,
+  syncMessageJumpRail,
+} from "../src/ui/page/collab.js";
 import { renderConstellationCosmos } from "../src/ui/page/constellation.js";
 import {
   applyInlineMentionCompletion,
@@ -179,6 +184,7 @@ const EXPECTED_PAGE_SCRIPTS = [
   "overview.js",
   "perm-inspector.js",
   "popovers.js",
+  "same-seat.js",
   "seat-drawer.js",
   "seat-form.js",
   "text.js",
@@ -10425,6 +10431,134 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     });
   });
 
+  describe("borderless drafting-line surfaces and keyed message jump rail", () => {
+    it("renders borderless drafting-line CSS rules with light ground on waiting messages, hides rail when non-scrolling, preserves dot DOM across draws, samples >40 messages, and uses a single roving Tab stop", () => {
+      const css = readFileSync(new URL("app.css", PAGE), "utf8");
+      for (const pat of [
+        /\.bubble\s*\{[^}]*box-shadow:\s*none/,
+        /\.msg\.mine\s+\.bubble\s*\{[^}]*background:\s*transparent/,
+        /\.msg\.asks\s+\.bubble\s*\{[^}]*background:\s*rgba\(255,\s*249,\s*232,\s*0\.72\)/,
+        /\.tasks\s+\.task\.selected\s*\{[^}]*box-shadow:\s*none/,
+        /\.tasks-st-pill\.is-on\s*\{[^}]*box-shadow:\s*none/,
+        /\.tx-filter\.is-on\s*\{[^}]*box-shadow:\s*none/,
+      ]) {
+        assert.ok(pat.test(css), `expected drafting-line CSS rule matching ${String(pat)}`);
+      }
+
+      const dom = installFakeDom(["thread-body", "thread-jump-rail"]);
+      try {
+        const scrollEl = dom.el("thread-body");
+        const railEl = dom.el("thread-jump-rail");
+        const m1 = dom.doc.createElement("li");
+        const m2 = dom.doc.createElement("li");
+        (m1 as unknown as { offsetTop: number }).offsetTop = 0;
+        (m2 as unknown as { offsetTop: number }).offsetTop = 180;
+
+        // 1. Two messages that need NO scrolling (`scrollHeight <= clientHeight + 4`) -> rail hidden!
+        (scrollEl as unknown as { scrollHeight: number; clientHeight: number }).scrollHeight = 200;
+        (scrollEl as unknown as { scrollHeight: number; clientHeight: number }).clientHeight = 200;
+        syncMessageJumpRail(dom.doc as never, scrollEl as never, railEl as never, [
+          { key: "m1", el: m1 as never, time: "10:01", preview: "You: first task" },
+          { key: "m2", el: m2 as never, time: "10:05", preview: "ios: short reply" },
+        ]);
+        assert.equal(railEl.hidden, true, "no jump rail where nothing scrolls");
+
+        // 2. Scrollable 2+ anchors -> renders pips, single Tab stop (roving tabindex), and preserves
+        //    the exact button DOM instances across repeated draws!
+        (scrollEl as unknown as { scrollHeight: number; clientHeight: number }).scrollHeight = 420;
+        let scrolledTo = -1;
+        (scrollEl as unknown as { scrollTo: (o: { top: number }) => void }).scrollTo = (o) => {
+          scrolledTo = o.top;
+        };
+        const twoAnchors = [
+          { key: "m1", el: m1 as never, time: "10:01", preview: "You: first task" },
+          {
+            key: "m2",
+            el: m2 as never,
+            time: "10:05",
+            preview: "ios: bundle\u202eid?",
+            isAsk: true,
+          },
+        ];
+        syncMessageJumpRail(dom.doc as never, scrollEl as never, railEl as never, twoAnchors);
+        assert.equal(railEl.hidden, false);
+        const dotsFirstDraw = dom.findAll(
+          railEl,
+          (n) => n.tag === "button" && n.className.includes("tx-rail-dot"),
+        );
+        assert.equal(dotsFirstDraw.length, 2);
+        assert.ok(dotsFirstDraw[1]?.className.includes("is-ask"));
+        assert.ok(dotsFirstDraw[1]?.attrs["aria-label"]?.includes("⟨U+202E⟩"));
+        assert.equal(
+          dotsFirstDraw.filter((d) => d.tabIndex === 0).length,
+          1,
+          "entire jump rail is a single Tab stop",
+        );
+        assert.equal(dotsFirstDraw.filter((d) => d.tabIndex === -1).length, 1);
+
+        // Second draw with unchanged messages keeps exact `<button>` instances (focus & hover preserved)
+        syncMessageJumpRail(dom.doc as never, scrollEl as never, railEl as never, twoAnchors);
+        const dotsSecondDraw = dom.findAll(
+          railEl,
+          (n) => n.tag === "button" && n.className.includes("tx-rail-dot"),
+        );
+        assert.equal(
+          dotsSecondDraw[0],
+          dotsFirstDraw[0],
+          "first dot DOM node preserved across draw",
+        );
+        assert.equal(
+          dotsSecondDraw[1],
+          dotsFirstDraw[1],
+          "second dot DOM node preserved across draw",
+        );
+
+        // ArrowDown / ArrowUp move roving tabindex focus along the rail and jump to message
+        (dom.doc as unknown as { activeElement: unknown }).activeElement = dotsSecondDraw[0];
+        try {
+          let focusedDot: unknown = dotsSecondDraw[0];
+          for (const d of dotsSecondDraw) {
+            (d as unknown as { focus: () => void }).focus = () => {
+              focusedDot = d;
+              (dom.doc as unknown as { activeElement: unknown }).activeElement = d;
+            };
+          }
+          railEl.listeners["keydown"]?.[0]?.({
+            key: "ArrowDown",
+            preventDefault: () => {},
+          } as never);
+          assert.equal(focusedDot, dotsSecondDraw[1]);
+          assert.equal(dotsSecondDraw[0]?.tabIndex, -1);
+          assert.equal(dotsSecondDraw[1]?.tabIndex, 0);
+          assert.equal(scrolledTo, 170);
+        } finally {
+          (dom.doc as unknown as { activeElement: unknown }).activeElement = null;
+        }
+
+        // 3. Above 40 messages: keeps every ask message + first/last + spaced samples (<= ~40 total)
+        const manyAnchors = Array.from({ length: 120 }, (_, i) => ({
+          key: `msg-${i}`,
+          el: m1 as never,
+          time: "10:00",
+          preview: `Message ${i}`,
+          isAsk: i === 17 || i === 53 || i === 91,
+        }));
+        const sampled = sampleRailAnchors(manyAnchors);
+        assert.ok(sampled.length <= 42, `expected downsampled rail count, got ${sampled.length}`);
+        assert.equal(sampled[0]?.origIdx, 0);
+        assert.equal(sampled[sampled.length - 1]?.origIdx, 119);
+        for (const askIdx of [17, 53, 91]) {
+          assert.ok(
+            sampled.some((s) => s.origIdx === askIdx),
+            `must preserve ask message at index ${askIdx}`,
+          );
+        }
+      } finally {
+        dom.restore();
+      }
+    });
+  });
+
   describe("0055 For you cross-line messages list (#715)", () => {
     type RealInboxRow = { message: StoredMessage } & InboxState;
 
@@ -10815,6 +10949,193 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.equal(permOnlyCav.windowPrompt, null);
       assert.equal(permOnlyCav.permissionWait, PERMISSION_WAIT_NOTE);
     });
+
+    // Fails if an answer half written goes to whoever has the seat's name now without a word: said
+    // too late (the list is not drawn again while one types in it), not looked at as it is sent,
+    // "Now" kept for the other, or what was written lost.
+    for (const drawn of [false, true])
+      it(`an answer half written when the seat's name goes to another computer: told first${drawn ? ", while one types" : ""}`, async (t) => {
+        const DRAWER_IDS = [
+          "triage-dock",
+          "needs-pill",
+          "for-you-pill",
+          "seat-drawer",
+          "drawer-backdrop",
+          "drawer-host-ic",
+          "drawer-seat-name",
+          "drawer-seat-state",
+          "drawer-seat-sub",
+          "drawer-actions",
+          "drawer-question-sec",
+          "drawer-health-sec",
+          "drawer-bg-sec",
+          "drawer-steps-sec",
+          "drawer-steps",
+          "drawer-result-sec",
+          "drawer-detail",
+          "drawer-ephemeral-sec",
+          "drawer-queue",
+          "drawer-queue-cnt",
+          "drawer-tab-overview",
+          "drawer-tab-transcript",
+          "drawer-overview-pane",
+          "drawer-transcript-pane",
+          "drawer-tx-list",
+          "drawer-tx-notice",
+          "drawer-tx-badge",
+          "drawer-tx-scope",
+          "drawer-compose-input",
+          "drawer-compose-send",
+          "drawer-compose-attach",
+          "drawer-compose-turn",
+          "drawer-compose-now",
+          "drawer-compose-now-note",
+          "drawer-compose-perm-note",
+          "drawer-compose-warn",
+          "drawer-compose-hint",
+          "drawer-sent-list",
+          "link-confirm-sheet",
+          "link-confirm-backdrop",
+        ];
+        const dom = installFakeDom(DRAWER_IDS);
+        t.after(() => dom.restore());
+        const asked: { op: string; params: Record<string, unknown> }[] = [];
+        const mine = {
+          seat: "dev",
+          state: "idle",
+          user: "alice",
+          session_id: "one",
+          instance: "1",
+        };
+        const objects = new Map<string, Record<string, unknown>>([["dev", mine]]);
+        const page = {
+          line: "team",
+          connected: true,
+          nextId: 1,
+          me: "alice",
+          localDevice: "desk",
+          capabilities: { supportsApiV1: true },
+          sendingUnavailableReason: null,
+          cannotAnswerByLine: new Map(),
+          rejectedMessages: new Map(),
+          handedMessages: new Map(),
+          queueSeat: null,
+          queueLine: null,
+          messages: new Map(),
+          lineOrder: ["team"],
+          status: { objects },
+          allLines: new Map([["team", { objects, messages: new Map(), threads: new Map() }]]),
+          forYouSupported: true,
+          forYouCounts: { unread: 1, questions: 1 },
+        };
+        const question = {
+          message: {
+            id: "01JF0000000000000000000002",
+            line: "team",
+            ts: "2026-12-25T09:30:00.000Z",
+            from: { kind: "seat", name: "dev" },
+            subject: "person.lan:alice",
+            mark: "question",
+            body: "Which port?",
+          },
+          read: true,
+          answered: false,
+          dismissed: false,
+        };
+        const ask = async (op: string, params: Record<string, unknown> = {}) => {
+          asked.push({ op, params });
+          if (op === "person.inbox")
+            return { ok: true, result: { messages: [question], next: null } };
+          if (op === "msg.publish") return { ok: true, result: { id: "01JFPUB1", deliveries: [] } };
+          if (op === "rules.show") return { ok: true, result: { rules: {}, cannot_answer: [] } };
+          return { ok: true, result: [] };
+        };
+        const drawerCtrl = createSeatDrawerController({
+          page: page as never,
+          el: dom.el as never,
+          ask: ask as never,
+          sendWs: () => false,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          closeMenus: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          recordHistory: () => {},
+          draw: () => {},
+        });
+        const list = createForYouController({
+          doc: dom.doc as never,
+          page: page as never,
+          ask: ask as never,
+          drawerCtrl,
+          draw: () => {},
+        });
+        const all = (pred: (n: FakeEl) => boolean) => dom.findAll(list.element as never, pred);
+        const one = (pred: (n: FakeEl) => boolean) => {
+          const n = all(pred)[0];
+          assert.ok(n !== undefined);
+          return n;
+        };
+        const words = (n: FakeEl): string =>
+          `${n.textContent}${n.children.map((c) => words(c as FakeEl)).join("")}`;
+        const box = () => one((n) => n.tag === "textarea");
+        const told = () => {
+          const n = one((x) => x.className.includes("fy-other-seat"));
+          return n.hidden ? "" : n.textContent;
+        };
+        const now = () => one((n) => n.tag === "input" && n.value === "now");
+        const press = async () => {
+          await one((n) => n.tag === "form").dispatch("submit");
+          await new Promise((r) => setTimeout(r, 0));
+        };
+        const published = () => asked.filter((a) => a.op === "msg.publish");
+
+        await list.refreshInbox({ initial: true });
+        await one((n) => n.tag === "button" && words(n) === "Reply").dispatch("click");
+        now().checked = true;
+        await now().dispatch("change");
+        box().value = "8080, and restart it";
+        await box().dispatch("input");
+        assert.equal(told(), "");
+
+        // The name is another computer's; the person is typing, and nothing is drawn yet as they send.
+        (dom.doc as { activeElement?: unknown }).activeElement = box();
+        objects.set("dev", { seat: "dev", state: "idle", user: "alice", device_name: "box" });
+        (list.element as unknown as { contains: () => boolean }).contains = () => true;
+        const typedIn = box();
+        if (drawn) list.render();
+        else await press();
+        assert.equal(box(), typedIn, "the box one types in is not made anew");
+        assert.equal(published().length, 0, "told first");
+        assert.match(told(), /^A new session has this name now: read what you wrote/);
+        assert.equal(box().value, "8080, and restart it");
+        assert.equal(now().checked, false);
+        list.render();
+        assert.match(told(), /^A new session has this name now/, "and it stays");
+
+        // Read, "Now" chosen again for this one, drawn anew: it is theirs to send.
+        now().checked = true;
+        await now().dispatch("change");
+        (dom.doc as { activeElement?: unknown }).activeElement = null;
+        list.render({ force: true });
+        assert.equal(now().checked, true, "not taken back again");
+        await press();
+        assert.equal(published().length, 1);
+        assert.equal(published()[0]?.params["reply_to"], question.message.id);
+
+        // Written again, the list put away: the seat goes, and another session here has the name.
+        await list.refreshInbox();
+        await one((n) => n.tag === "button" && words(n) === "Reply").dispatch("click");
+        box().value = "one more thing";
+        await box().dispatch("input");
+        assert.equal(told(), "", "to the one that has it now");
+        objects.delete("dev");
+        list.lookAtSeats();
+        objects.set("dev", { ...mine, session_id: "two" });
+        list.lookAtSeats();
+        list.render({ force: true });
+        assert.match(told(), /has this name (now|again)/);
+      });
 
     it("reuses #707 composer for inline reply_to and cross-line New message, paginates older messages, handles delivery refusal revert, and enforces plain-text + 0048 link guardrails", async () => {
       const DRAWER_IDS = [

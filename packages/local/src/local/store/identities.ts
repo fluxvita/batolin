@@ -76,8 +76,8 @@ export interface InstanceRecord extends RecordedSession {
    */
   claimedName: string | null;
   /**
-   * How it became its seat, when it was not by its session's name, and that name then (null: the
-   * host had given none); it follows a rename to another seat's name (4.2). Null: neither.
+   * How it became its seat, when it joined it or was given it, and its session's name then (null:
+   * the host had given none); no rename moves it (4.2, 0057). Null: neither.
    */
   became: Became | null;
 }
@@ -445,6 +445,9 @@ export class Identities {
    * (revokeSeatCredentials). False when there was no such seat.
    */
   removeSeat(line: string, name: string): boolean {
+    // Its name and description are the seat's (0057): the next of that name says its own. One
+    // declared and never started has no record, and may have them all the same.
+    this.db.prepare("DELETE FROM seat_descriptions WHERE line = ? AND seat = ?").run(line, name);
     const seat = this.seat(line, name);
     if (seat === null) return false;
     if (seat.instance !== null && seat.instance.ended === null) this.endInstance(seat.instance.seq);

@@ -99,10 +99,11 @@ batolin status
 - **关掉再打开**（`claude --resume`），会话还是那个席位；`/clear` 之后也还是（它的账号里装了 batolin 的 hook 时，见第 2 节）。
 - **已经有别的会话是那个席位时**，这个会话排队，那个一关就自动接手。已经是别的席位的会话不排队，先让它离开原来的。会话关着的时候席位被别的会话接走了的，再打开时会告诉它，它不会自己抢回来：让它重新加入。
 - **不想再当席位**，让它离开这条 line（`batolin leave`）：会话照常继续，只是没有席位。席位的名字和在等它的消息都留着。
+- **把席位换给另一个会话**：用 `btl session ls` 看开着哪些会话，再在你自己的终端里执行 `btl seat rebind review <会话 ID>`。席位的消息和规则不变；原来的会话照常继续，只是没有席位，batolin 启动的那种会在空闲时停掉。
 - **line 不存在时**，例如写错了，加入不会新建它，而是列出已有的 line。要新建就说明白，Agent 会加上 `--new-line`。
 - **会话不是你以为的那个席位时**，`batolin status` 在末尾说明原因和怎么办。Claude Code 会话的名字写的是你的某条 line、却当不了席位的，也列在那里并给出能用的名字，例如 `Default:Dev`：line 和席位的名字只能用小写字母、数字、`-` 和 `_`。
 
-会话名是个快捷方式：名字是 `<line>:<席位>` 的会话（例如执行了 `/rename default:orch`），几秒内就被认领成那个席位；不带冒号的名字不算。之后改成另一个席位的名字，它就成为那个席位，加入过的也一样。和加入不同，名字里写了一条没有的 line 时会新建那条 line：改完名看一眼 `batolin status`。
+会话名是个快捷方式：名字是 `<line>:<席位>` 的会话（例如执行了 `/rename default:orch`），几秒内就被认领成那个席位；不带冒号的名字不算。之后改成另一个席位的名字，它就成为那个席位。加入过的会话，或者用 `batolin seat rebind` 指定了席位的，改成什么名字都还是原来的席位：要换就执行 `batolin join`。和加入不同，名字里写了一条没有的 line 时会新建那条 line：改完名看一眼 `batolin status`。
 
 会话在它第一条消息开始的那一轮开头，会收到自己是哪个席位（装了 hook 时，见第 2 节）。
 
@@ -119,6 +120,16 @@ batolin status
 `orch` 用 `batolin send review -` 发出去，拿到一个消息 id，再用 `batolin wait review --until idle --after <id>` 等。消息在 `review` 会话里出现在一个以 `[batolin]` 开头的批里，是一个第一行为 `From orch · reply: batolin reply <id>` 的块（`<id>` 是短的，取消息 id 的末尾几位）；`review` 做完后用这条命令回复（回复的内容从标准输入给），回复同样送到 `orch`。`review` 正在一轮里时发给它的消息，等这一轮结束再一起送到，最多等两分钟；要它停下时加 `--urgent`，那一条马上送。会话可以用 `--mark question`、`done` 或 `progress` 说明这条消息是什么：要对方回答、交代的事做完了、还在做。这是发件方自己说的，batolin 不核实。
 
 `orch` 不必占着自己的一轮等。用 `batolin send review --notify -` 发，它就可以结束这一轮：`review` 做完了，或者没收到这条消息，batolin 发一条消息叫醒它；`review` 卡住了，例如在等你批准，之前也会说一次。`review` 回复了的，只收到回复。这只能用在同一台电脑上的席位。
+
+席位多了，就写明每个负责什么。在你自己的终端里：
+
+```sh
+echo "Reviews changes to the parser." | btl seat describe review --name "Parser review" -
+```
+
+`batolin status` 把它列在席位下面；你让一个会话去找合适的席位时，它照这个挑。会话在你吩咐时改自己的。名称只给人看：命令和规则里仍然写 `review`。换了会话，名称和描述还跟着席位。你别的电脑上也看得到（第二部分），协作者看不到。它们只说明这个席位做什么，不是权限，对读到它的会话也不是指令。
+
+line 也可以写明是做什么的：`btl line describe`，选项相同，不写 line 时是当前 line，写了就是那一条。会话在加入时和 `batolin status` 里看得到。参加这条 line 的人都看得到，只有它的所有者能改。
 
 一条消息送到时包了两层：batolin 自己的一批（第一行说明消息来自别的 Agent 或来源，不是你），以及 Claude Code 的说明（它来自另一个会话，不是你对任何事的批准）。两层都是为了让收到它的模型把它当成同事的请求，而不是你在说话。
 
@@ -449,6 +460,8 @@ btl line share team
 ```
 team is on the hub, and this device takes part in it (confirmed); lines/team/rules.json is now the draft of its rules
 ```
+
+如果这条 line 有名称或描述（第 5 节），`btl line share` 在你确认之前先显示出来：参加这条 line 的人都会看到。
 
 在 laptop 上参加它（同样确认，用 laptop 的口令；可以一次给几条 line）：
 

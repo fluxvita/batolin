@@ -20,6 +20,9 @@ const HUB = join(SRC, "hub");
 const SHARED = [
   "websocket.ts",
   "protocol/hello.ts",
+  // What a seat's name and description may be (0057), judged alike by the hub and the computers it
+  // joins: text to yes or no, no state; description.ts loads nothing.
+  "protocol/description.ts",
   "sqlite.ts",
   "files.ts",
   "home.ts",

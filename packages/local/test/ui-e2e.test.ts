@@ -1304,6 +1304,78 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         '(document.getElementById("thread-body")?.textContent ?? "").trim().length',
       );
       assert.ok(threadBodyLen > 0, "Threads view must render message body content");
+      // Select a 2-message non-scrolling thread (`改落地页`) -> jump rail stays hidden, while
+      // waiting message carries a light warm ground; when `#thread-body` overflows, rail appears
+      // with a single roving Tab stop.
+      await cdp.eval(`(() => {
+        const btn = Array.from(document.querySelectorAll("#tasks button.task")).find(
+          (b) => (b.textContent ?? "").includes("落地页") || (b.textContent ?? "").includes("0.2.0"),
+        );
+        btn?.click();
+      })()`);
+      await cdp.waitFor('document.querySelectorAll("#thread-body li.msg").length >= 2');
+      const draftingCheck = await cdp.eval<{
+        bubbleShadow: string;
+        asksBg: string;
+        pillShadow: string;
+        nonScrollHidden: boolean;
+        scrollVisible: boolean;
+        railDots: number;
+        tabStops: number;
+      }>(`(async () => {
+        const body = document.getElementById("thread-body");
+        const rail = document.getElementById("thread-jump-rail");
+        const b = document.querySelector("#thread-body .bubble");
+        const asksB = document.querySelector("#thread-body li.msg.asks .bubble");
+        const p = document.querySelector("#tasks-status-pills .tasks-st-pill.is-on");
+        const nonScrollHidden = body.scrollHeight <= body.clientHeight + 4 ? Boolean(rail?.hidden) : true;
+        const prevMaxH = body.style.maxHeight;
+        const prevFlex = body.style.flex;
+        body.style.maxHeight = "96px";
+        body.style.flex = "0 0 96px";
+        body.dispatchEvent(new Event("scroll"));
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const scrollVisible = !rail.hidden;
+        const dots = Array.from(document.querySelectorAll("#thread-jump-rail .tx-rail-dot"));
+        const railDots = dots.length;
+        const tabStops = dots.filter((d) => d.tabIndex === 0).length;
+        body.style.maxHeight = prevMaxH;
+        body.style.flex = prevFlex;
+        body.dispatchEvent(new Event("scroll"));
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        return {
+          bubbleShadow: b ? getComputedStyle(b).boxShadow : "",
+          asksBg: asksB ? getComputedStyle(asksB).backgroundColor : "",
+          pillShadow: p ? getComputedStyle(p).boxShadow : "",
+          nonScrollHidden,
+          scrollVisible,
+          railDots,
+          tabStops,
+        };
+      })()`);
+      assert.equal(
+        draftingCheck.bubbleShadow,
+        "none",
+        "thread messages use borderless drafting rows",
+      );
+      assert.notEqual(
+        draftingCheck.asksBg,
+        "rgba(0, 0, 0, 0)",
+        "message waiting on the person keeps a light ground",
+      );
+      assert.equal(draftingCheck.pillShadow, "none", "thread status tabs use flush hairline tabs");
+      assert.equal(
+        draftingCheck.nonScrollHidden,
+        true,
+        "jump rail hides when messages fit without scrolling",
+      );
+      assert.equal(
+        draftingCheck.scrollVisible,
+        true,
+        "jump rail mounts when thread body overflows vertically",
+      );
+      assert.ok(draftingCheck.railDots >= 2, "overflowing thread mounts dotted jump rail pips");
+      assert.equal(draftingCheck.tabStops, 1, "jump rail exposes a single Tab stop");
       await assertNoVisibleHidden("threads");
 
       // Narrow viewports on Threads: message timeline stays readable above composer; no horizontal overflow at 420px
@@ -2456,6 +2528,64 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     }
   });
 
+  // Fails if a seat that is gone is noticed only as the page is drawn: a tab in the background draws
+  // nothing, and an answer half written would go to whoever has the name next, without a word.
+  it("the name goes to a new session while nothing is drawn: said beside the answer", async () => {
+    const { cdp, targetId } = await openPage("about:blank");
+    try {
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const Real = window.WebSocket;
+          window.WebSocket = class extends Real {
+            send(frame) {
+              try {
+                const m = JSON.parse(frame);
+                if (m.follow === "board.follow") window.__board = { ws: this, id: m.id };
+              } catch {}
+              super.send(frame);
+            }
+          };
+          window.__push = (event) => window.__board.ws.dispatchEvent(new MessageEvent("message", {
+            data: JSON.stringify({ type: "event", id: window.__board.id, event }),
+          }));
+        })();`,
+      });
+      await cdp.send("Page.navigate", { url: `http://127.0.0.1:${demoPort}/` });
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && !document.getElementById("for-you-pill").hidden',
+      );
+      const seatOf = 'document.querySelector(".fy-composer")?.dataset.fyComposeSeat';
+      await cdp.click("#for-you-pill");
+      // The demo's message of @ios: another test may have answered it by now, and that is no matter.
+      const card = '.fy-card[data-for-you-id="01JF0000000000000000000001"]';
+      const reply = `[...document.querySelectorAll('${card} button')].find((b) => b.textContent === "Reply")`;
+      await cdp.waitFor(reply);
+      await cdp.eval(`${reply}.click()`);
+      await cdp.waitFor(seatOf);
+      // The demo's @ios, on alice-desktop: it stays there, so that only the moment without tells.
+      const [line, seat] = (await cdp.eval<string>(seatOf)).split(":");
+      assert.deepEqual([line, seat], ["my-fleet", "ios"]);
+      await cdp.eval(`(() => {
+        const box = document.querySelector(".fy-composer textarea");
+        box.value = "the first one";
+        box.dispatchEvent(new Event("input", { bubbles: true }));
+        // Both in one go: no draw between them.
+        window.__push(${JSON.stringify({ type: "gone", line, seat })});
+        window.__push(${JSON.stringify({ type: "status", line, status: { seat, state: "idle", user: "alice", session_id: "new", device_name: "alice-desktop" } })});
+      })()`);
+      await cdp.waitFor(
+        '/has this name/.test(document.querySelector(".fy-other-seat")?.textContent ?? "")',
+      );
+      assert.equal(
+        await cdp.eval<string>('document.querySelector(".fy-composer textarea").value'),
+        "the first one",
+      );
+      assert.deepEqual(cdp.pageErrors, []);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
   it("Overlay (/overlay): 3 tabs (needs/active/all), bead morph, zero console errors", async () => {
     const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/overlay`);
     try {
@@ -2473,6 +2603,69 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         [],
         `Overlay console errors: ${cdp.consoleErrors.join("; ")}`,
       );
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  // Fails if in a window of some width a button of the page's head, or its status, lies under
+  // something or outside, or the head lies over what the views have at their top (#713).
+  it("a narrow window: all of the page's head in reach, nothing under it", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && !document.getElementById("for-you-pill").hidden && !document.getElementById("needs-pill").hidden',
+      );
+      await cdp.eval(`(() => {
+        const sel = document.getElementById("line-select");
+        sel.value = "my-fleet";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await cdp.waitFor('document.getElementById("line-badges").childElementCount > 0');
+      for (const width of [1470, 1100, 1040, 961, 960, 920, 801, 800, 640, 560, 480]) {
+        await cdp.send("Emulation.setDeviceMetricsOverride", {
+          width,
+          height: 847,
+          deviceScaleFactor: 1,
+          mobile: false,
+        });
+        await cdp.waitFor(`window.innerWidth === ${width}`);
+        const bad = await cdp.eval<string[]>(`(() => {
+          const out = [];
+          const check = (e, name) => {
+            const b = e.getBoundingClientRect();
+            if (b.width === 0) return;
+            const at = document.elementFromPoint((b.left + b.right) / 2, (b.top + b.bottom) / 2);
+            if (b.left < 0 || b.right > innerWidth + 0.5) out.push(name + " outside");
+            else if (at === null || (at !== e && !e.contains(at))) out.push(name + " covered");
+          };
+          for (const e of document.querySelectorAll("header.top button, header.top #status")) {
+            check(e, e.id || e.dataset.view);
+          }
+          const status = document.getElementById("status");
+          if (status.scrollHeight > status.clientHeight + 1) out.push("status on several lines");
+          const head = Math.max(...[...document.querySelectorAll("header.top > *")].map((e) => e.getBoundingClientRect().bottom));
+          const under = document.querySelector(".canvas-controls").getBoundingClientRect().top;
+          if (under < head) out.push("the board's controls under the head");
+          // What comes over the page at a place of its own, below the head.
+          for (const id of ["now-receipt", "history-popover", "notify-popover", "bg-popover", "live-nudge-bar"]) {
+            const e = document.getElementById(id);
+            const was = e.hidden;
+            e.hidden = false;
+            // Where it comes to rest: some of them drop in from above.
+            if (parseFloat(getComputedStyle(e).top) < head) out.push(id + " over the head");
+            e.hidden = was;
+          }
+          const was = [status.className, status.textContent];
+          [status.className, status.textContent] = ["conn off", "reconnecting"];
+          check(status, "status, not connected,");
+          if (parseFloat(getComputedStyle(status).fontSize) === 0) out.push("no word for not connected");
+          [status.className, status.textContent] = was;
+          return out;
+        })()`);
+        assert.deepEqual(bad, [], `at ${width} px`);
+      }
+      assert.deepEqual(cdp.pageErrors, []);
     } finally {
       await closePage(cdp, targetId);
     }

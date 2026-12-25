@@ -48,7 +48,7 @@ import {
 import { CLI_ENTRY, writeHookEntry } from "../hook-entry.ts";
 import { type AddressCheck, movedAddressProblem } from "../hub/lan/moved.ts";
 import { startHubAlong } from "../hub/lan/start-along.ts";
-import { type AdapterPort, Launcher, NO_ADAPTERS } from "../launcher/driver.ts";
+import { type AdapterPort, Launcher, NO_ADAPTERS, parseRunSpec } from "../launcher/driver.ts";
 import { LocalLog } from "../log.ts";
 import { CONFIG_DEFAULTS, type Config, checkAgainstAdapter } from "../protocol/config.ts";
 import { perBatch } from "../protocol/hello.ts";
@@ -82,7 +82,7 @@ import {
 import { Callers } from "./callers.ts";
 import { Cleanup, DAY_MS, type Retention } from "./cleanup.ts";
 import { cloudLeaveHandlers } from "./cloud-leave.ts";
-import { proposalHandlers, proposalState } from "./cloud-proposals.ts";
+import { operatorOnly, proposalHandlers, proposalState } from "./cloud-proposals.ts";
 import { guardConfig, readOnlyModes } from "./config-guard.ts";
 import { ConfigStore, type DeclaredPart } from "./config-store.ts";
 import {
@@ -92,6 +92,7 @@ import {
   type StreamHandler,
 } from "./connections.ts";
 import { Delivery, type GatherMs, wakeSource } from "./delivery.ts";
+import { SeatDescribe } from "./describe.ts";
 import { EndingLines } from "./ending-lines.ts";
 import { FinishWaits } from "./finish.ts";
 import { currentHosts, goneHost, HOSTS_FILE, readHosts, searchAgain } from "./host-exe.ts";
@@ -100,12 +101,14 @@ import { hubAcceptHandlers, keepSettled, ownMoved } from "./hub-accept.ts";
 import { hubStanding, leftHub } from "./hub-standing.ts";
 import { REFUSED_MAX } from "./joined-sessions.ts";
 import { sweepLaunchSettings } from "./launch-settings-files.ts";
+import { LineDescribe } from "./line-describe.ts";
 import { LineEvents, type LineEventsOptions } from "./line-events.ts";
 import { DefaultRules, LINES_DIR, sweepTemporaryFiles } from "./line-files.ts";
 import { LineGone } from "./line-gone.ts";
 import { HAND_OVER_MS, LineRemoval, removalPreflight, undeclareLine } from "./line-removal.ts";
 import { type LineRemoveOptions, lineRemoveHandlers } from "./line-remove-requests.ts";
 import { lineRequestHandlers } from "./line-requests.ts";
+import { LineSender } from "./line-send.ts";
 import { ChangeSignal, LocalFollow } from "./local-follow.ts";
 import { acquireLock, releaseLock, socketAlive, tryUnlink } from "./lock.ts";
 import {
@@ -191,6 +194,10 @@ export class LocalProcess {
   /** msg.get, msg.recent, queue.list, log.*; null without a store. */
   readonly queries: Queries | null;
   private readonly personInbox: PersonInbox | null;
+  private readonly seatDescribe: SeatDescribe | null;
+  private readonly lineDescribe: LineDescribe | null;
+  /** session.list (4.14, 0057): the open sessions here, for giving a seat to one. */
+  private readonly openSessions: () => unknown;
   /** Batches, inbox.take and inbox.ack; null without a store. */
   readonly delivery: Delivery | null;
   /** What sessions are told of a line removed under them (4.13): `note(line)` as it goes. */
@@ -503,6 +510,7 @@ export class LocalProcess {
           }),
       upstream: () => this.cloud?.upstream() ?? upstreamIn(this.paths.home),
       hostOff: hostOffWith(() => extra.config?.view().config ?? null, this.declarations),
+      starHub: (line) => extra.rules?.rules(line).rules?.star?.hub ?? null,
       hintless: hintlessWith(this.declarations),
       ...(wildcards === null
         ? {}
@@ -649,6 +657,7 @@ export class LocalProcess {
                     partyOfUser: (line: string, user: string) =>
                       partyOfUser({ lines: store.cloudLines }, line, user),
                     takesPeople: () => cloud.takesPeople(),
+                    takesParts: () => cloud.takesParts(),
                   },
                 }),
           });
@@ -758,6 +767,31 @@ export class LocalProcess {
               : { turnClock: () => this.states?.clock() ?? Date.now() }),
           });
     const { queries } = this;
+    const configNow = () => extra.config?.view().config ?? null;
+    this.openSessions = () =>
+      this.adapters?.openSessions({
+        label: (host, env) =>
+          accountRefOf(configNow(), this.accountRefs, host, env, (h) => this.declarations.get(h))
+            ?.label ?? null,
+        hostOff: hostOffWith(configNow, this.declarations),
+      }) ?? { sessions: [], more: 0 };
+    this.seatDescribe =
+      store === null
+        ? null
+        : new SeatDescribe({
+            store,
+            isRemote: (line, seat) => extra.remote?.seats.isRemote(line, seat) === true,
+            isHere: (line, seat) =>
+              store.identities.seat(line, seat) !== null || policy.isDeclared(line, seat),
+          });
+    this.lineDescribe =
+      store === null
+        ? null
+        : new LineDescribe({
+            store,
+            listed: (line) => this.lineExists(line) || store.cloudLines.isJoined(line),
+            request: cloud === null ? null : (op, params) => cloud.request(op, params),
+          });
     this.personInbox =
       store === null || queries === null
         ? null
@@ -840,8 +874,14 @@ export class LocalProcess {
                 .filter((d) => d.line === line)
                 .map((d) => d.name),
             declaredLines: () => (extra.config?.view().config?.seats ?? []).map((d) => d.line),
+            replyBlocked: (line, seat, instance) =>
+              this.launcher?.replyBlocked(line, seat, instance) ??
+              this.adapters?.replyBlocked(line, seat) ??
+              null,
             lineDirs: () => extra.rules?.lineDirs() ?? [],
             joinedLines: () => store?.cloudLines.joined() ?? [],
+            lineDescribed: (line) =>
+              this.lineDescribe?.of(line) ?? { title: null, about: null, pending: false },
             ...(extra.rules === undefined
               ? {}
               : {
@@ -877,8 +917,8 @@ export class LocalProcess {
                     this.adapters?.sameName(line, seat) ?? [],
                   nameMismatch: (line: string, seat: string) =>
                     this.adapters?.nameMismatch(line, seat) ?? null,
-                  replyBlocked: (line: string, seat: string) =>
-                    this.adapters?.replyBlocked(line, seat) ?? null,
+                  followsName: (line: string, seat: string) =>
+                    this.adapters?.followsName(line, seat) ?? null,
                   sessionName: (line: string, seat: string) =>
                     this.adapters?.sessionName(line, seat) ?? null,
                 }),
@@ -1404,6 +1444,8 @@ export class LocalProcess {
           ...(this.messages?.handlers() ?? []),
           ...(this.queries?.handlers() ?? []),
           ...(this.personInbox?.handlers() ?? []),
+          ...(this.seatDescribe?.handlers() ?? []),
+          ...(this.lineDescribe?.handlers() ?? []),
           ...adminHandlers({
             upstream: () => this.cloud?.upstream() ?? upstreamIn(this.paths.home),
             rules: this.rules,
@@ -1449,6 +1491,8 @@ export class LocalProcess {
               : {
                   approved: (p, a) => store.cloudNotices.recordApproval(p, a),
                   removing: (p, line) => store.lineRemovals.proposed(p, line),
+                  describedAt: (line) => store.lineDescriptions.get(line)?.at ?? null,
+                  shared: (p, line) => store.lineDescriptions.shared(p, line),
                 }),
             home: this.paths.home,
             channel:
@@ -1591,6 +1635,13 @@ export class LocalProcess {
           ...(this.states?.handlers() ?? []),
           ...(this.status?.handlers() ?? []),
           ...(this.adapters?.handlers() ?? []),
+          [
+            "session.list",
+            (ctx) => {
+              operatorOnly(ctx.caller, "session.list");
+              return this.openSessions();
+            },
+          ],
           ...(this.transcripts?.handlers() ?? []),
           ...(extra.requests ?? []),
         ]),
@@ -2801,12 +2852,22 @@ export function localParts(
     message: (id) => store.getMessage(id),
     request: (op, params) => cloud.request(op, params),
     connected: () => cloud.status().state === "connected",
+    takesParts: () => cloud.takesParts(),
     log,
   });
   // A line left while a message of it is out for the relay: its answer says what became of it.
   store.cloudLines.sending = (id) => outbox.sending(id);
   sync.onReady(() => outbox.ready());
   sync.onReady(() => statusReporter.ready());
+  // A line shared from here: its name and description, once it is on the hub (0058).
+  const lineSender = new LineSender({
+    store,
+    proposalState: (id) =>
+      proposalState(paths.home, { request: (op, params) => cloud.request(op, params) }, id),
+    request: (op, params) => cloud.request(op, params),
+    log,
+  });
+  sync.onReady(() => lineSender.look());
   sync.onReady(() => accountLink.ready());
   // How many proposals wait for this device's confirmation (4.13): asked at each connection
   // and on each proposals.changed (5.11).

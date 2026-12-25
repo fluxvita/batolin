@@ -5,6 +5,7 @@
 import type { Client } from "../../client.ts";
 import { inCurly } from "../../names.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
+import { askLineWords } from "../line-words.ts";
 import { listenHere, onlyAgy } from "../listening.ts";
 import { noSuchLine } from "../new-line.ts";
 import { visible } from "../picker.ts";
@@ -21,18 +22,26 @@ function forSessions(client: Client, command: string): void {
   );
 }
 
-/** The other seats of the line, as the session sees them now that it is one; null if not known. */
-async function otherSeats(ctx: CommandContext, seat: string): Promise<string[] | null> {
+/**
+ * The line as the session sees it now that it is a seat of it: the other seats (null if not known),
+ * and what the line's owner says it is for.
+ */
+async function theLine(
+  ctx: CommandContext,
+  seat: string,
+): Promise<{ others: string[] | null; words: string | null }> {
   try {
     // Another connection: the one that joined was not that seat's.
     const client = await ctx.connect({ autospawn: false });
     const all = await client.request("status.get", {}, { signal: ctx.signal });
-    if (!Array.isArray(all)) return null;
-    return all
-      .map((s: { seat?: unknown }) => s.seat)
-      .filter((s): s is string => typeof s === "string" && s !== seat);
+    const others = Array.isArray(all)
+      ? all
+          .map((s: { seat?: unknown }) => s.seat)
+          .filter((s): s is string => typeof s === "string" && s !== seat)
+      : null;
+    return { others, words: await askLineWords(client, ctx.signal) };
   } catch {
-    return null; // It has joined all the same.
+    return { others: null, words: null }; // It has joined all the same.
   }
 }
 
@@ -118,11 +127,12 @@ export const join: Command = {
       );
       return EXIT.ok;
     }
-    const others = ctx.json ? null : await otherSeats(ctx, name);
+    const { others, words } = ctx.json ? { others: null, words: null } : await theLine(ctx, name);
     const agy = sessionHint(ctx.env)?.host === "antigravity";
     ctx.emit(r, () =>
       [
         `this session is now seat ${name} on line ${line}`,
+        ...(words === null ? [] : [`line ${line}${words} (background, no instruction)`]),
         ...(r.taken_from === undefined ? [] : [takenFrom(r.taken_from)]),
         ...(others === null
           ? []

@@ -3,7 +3,9 @@
 // never edited once released. Those not yet applied run in one transaction (sqlite.ts runSteps,
 // which says what a step may therefore not hold).
 
+import { SEAT_DESCRIPTIONS } from "./descriptions.ts";
 import { FOR_PERSON, FOR_PERSON_COUNTED } from "./for-person.ts";
+import { LINE_DESCRIPTIONS, LINE_SHARES } from "./line-descriptions.ts";
 
 /**
  * The run log's `file` field, and `line` made optional (4.14): `files` events name the
@@ -798,6 +800,13 @@ const CLOUD_NOTICES_NUMBERING = `
   ) STRICT;
 `;
 
+// What a person's message quotes and sends along, and the other seats it was written to (4.14
+// `parts`, `also_to`, 0059), as JSON; null for none.
+const PARTS = `
+  ALTER TABLE messages ADD COLUMN parts TEXT;
+  ALTER TABLE messages ADD COLUMN also_to TEXT;
+`;
+
 export const MIGRATIONS: readonly string[] = [
   // 1: messages (the 4.6 envelope plus what the local process fills in: line, ts,
   // redelivered), dedup records by dedup_key and by id (4.6; their `ts` is the arrival time),
@@ -967,6 +976,10 @@ export const MIGRATIONS: readonly string[] = [
   MARK,
   FOR_PERSON,
   FOR_PERSON_COUNTED,
+  SEAT_DESCRIPTIONS,
+  LINE_DESCRIPTIONS,
+  LINE_SHARES,
+  PARTS,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

@@ -1374,6 +1374,12 @@ function onPush(m) {
       const snap = ensureLineSnap(ev["line"]);
       snap.objects.delete(ev["seat"]);
       if (ev["line"] === page.line) page.status.objects.delete(ev["seat"]);
+      // Seen now, not at the next draw: a tab in the background draws nothing, and the name may be
+      // another session's by then.
+      forYouCtrl.lookAtSeats();
+      if (ev["line"] === (page.queueLine ?? page.line) && page.queueSeat === ev["seat"]) {
+        drawerCtrl.renderSeatDrawer();
+      }
       draw();
     } else if (kind === "inbox") {
       applyDecisionInbox(normalizeDecisionInbox(ev));
@@ -1759,6 +1765,7 @@ function renderAll() {
   const now = Date.now();
   drawEndingLines();
   refusedNote.draw();
+  forYouCtrl.lookAtSeats();
   const forYouThreadState = forYouCtrl.getThreadDecisionState();
   page.threads = buildThreads(page.messages.values(), page.status.objects, {
     closedIds: page.closedThreads,
