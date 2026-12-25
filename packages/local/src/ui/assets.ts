@@ -23,6 +23,7 @@ const SCRIPTS = [
   "graph.js",
   "icons.js",
   "inbox-sheet.js",
+  "line-describe.js",
   "message-flight.js",
   "model.js",
   "motion.js",
@@ -91,6 +92,7 @@ const SHELL = `<!doctype html>
 
 <main>
 <div class="top-notes">
+<div id="line-about-bar" class="top-note line-about-bar" role="region" aria-label="Line description" hidden></div>
 <div id="ending-lines" class="top-note-list" role="status" hidden></div>
 <div id="refused-names" class="top-note is-warn" role="status" hidden></div>
 <div id="wakes-note" class="top-note is-warn" role="status" hidden></div>
@@ -372,6 +374,9 @@ const SHELL = `<!doctype html>
 <!-- 0051 Declare / Remove Seat Dialog -->
 <div id="seat-form-backdrop" class="drawer-backdrop seat-form-backdrop" hidden></div>
 <section id="seat-form-sheet" class="seat-form-sheet" role="dialog" aria-modal="true" aria-label="Declare or remove seat" hidden></section>
+<!-- 0058 Line Name & Description Dialog -->
+<div id="line-describe-backdrop" class="drawer-backdrop seat-form-backdrop" hidden></div>
+<section id="line-describe-sheet" class="seat-form-sheet" role="dialog" aria-modal="true" aria-label="Line name and description" hidden></section>
 <section id="overlay-shell" class="overlay-shell" aria-label="Desktop overlay" hidden></section>
 <div id="morph-layer" class="morph-layer" aria-hidden="true"></div>
 <div id="ui-menu" class="ui-menu" role="listbox" hidden></div>

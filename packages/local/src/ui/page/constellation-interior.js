@@ -535,7 +535,10 @@ export function renderStarIslandInterior(opts) {
   const badgeY = metaY + 4;
   const btnY = hasBadge ? badgeY + badgeH + 4 : metaY + (isSmall ? 5 : 6);
 
-  const displayLabel = isl.displayName && isl.displayName !== "" ? isl.displayName : isl.line;
+  const hasDistinctTitle = Boolean(
+    isl.displayName && isl.displayName !== "" && isl.displayName !== isl.line,
+  );
+  const displayLabel = hasDistinctTitle ? `"${isl.displayName}"` : isl.line;
   const nameTxt = svgEl(doc, "text", {
     x: 0,
     y: nameY,
@@ -545,13 +548,14 @@ export function renderStarIslandInterior(opts) {
   nameTxt.textContent = visible(fitPebbleLabel(displayLabel, R, labelFontPx));
   contentGroup.append(nameTxt);
 
-  // Align "N busy" count strictly with rendered working arcs so text and graphics never disagree
+  // Align "N busy" count strictly with rendered working arcs so text and graphics never disagree;
+  // when `displayName` is set (0058), keep fixed `<line>` paired right below it so `<line>` is never hidden.
   const busyCount =
     isl.seats.length > 0
       ? isl.seats.filter((s) => seatVisualState(s) === "working").length
       : isl.workingCount;
   const seatUnit = isl.seats.length === 1 ? "seat" : "seats";
-  const metaBits = [`${isl.seats.length} ${seatUnit}`];
+  const metaBits = [...(hasDistinctTitle ? [isl.line] : []), `${isl.seats.length} ${seatUnit}`];
   if (busyCount > 0) metaBits.push(`${busyCount} busy`);
   if (isl.waitCount > 0) metaBits.push(`${isl.waitCount} wait`);
   const fullMeta = metaBits.join(" · ");

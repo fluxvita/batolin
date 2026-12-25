@@ -18,6 +18,7 @@ import type { SeatSignals } from "../src/local/signals.ts";
 import type { InboxState } from "../src/local/store/for-person.ts";
 import type { RunEvent, StoredMessage } from "../src/local/store/store.ts";
 import { quoted as quotedOnTheCommandLine } from "../src/names.ts";
+import { describeProblem } from "../src/protocol/description.ts";
 import { uiAssets } from "../src/ui/assets.ts";
 import type { ForYou } from "../src/ui/board.ts";
 import {
@@ -89,6 +90,15 @@ import {
   submitHubAccept,
   submitProposalDecision,
 } from "../src/ui/page/inbox-sheet.js";
+import {
+  createLineDescribeController,
+  formatLineHeading,
+  LINE_PENDING_NOTE,
+  LINE_VISIBILITY_NOTICE,
+  normalizeLineMeta,
+  renderLineAboutBar,
+  validateLineDescriptionField,
+} from "../src/ui/page/line-describe.js";
 import { evictRemovedSeat, latestOnly, reconcileStatusObjects } from "../src/ui/page/model.js";
 import { hideOverlaySurface, showOverlaySurface } from "../src/ui/page/motion.js";
 import {
@@ -151,6 +161,7 @@ const EXPECTED_PAGE_SCRIPTS = [
   "graph.js",
   "icons.js",
   "inbox-sheet.js",
+  "line-describe.js",
   "message-flight.js",
   "model.js",
   "motion.js",
@@ -12031,5 +12042,181 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     } finally {
       dom.restore();
     }
+  });
+
+  describe("0058 line name, description, and pending indicator (#736)", () => {
+    it("validates line title/about identically to protocol describeProblem and keeps <line> paired across switcher, header, and islands", () => {
+      const samples: Array<["title" | "about", string]> = [
+        ["title", "Release Crew"],
+        ["title", "🙂 فارسی\u200cمتن\ufe0f"],
+        ["title", ""],
+        ["title", "   \u2800 "],
+        ["title", "a".repeat(65)],
+        ["title", "bad\nnewline"],
+        ["title", "bidi\u202eoverride"],
+        ["about", "Coordinates release candidates, QA checks, and changelog drafts."],
+        ["about", "x".repeat(501)],
+      ];
+      for (const [what, val] of samples) {
+        assert.equal(
+          validateLineDescriptionField(what, val),
+          describeProblem(what, val),
+          `mismatch on ${what}: ${JSON.stringify(val)}`,
+        );
+      }
+
+      const meta = normalizeLineMeta({
+        line: "team",
+        title: "Core Platform",
+        about: "Shared backend and schema line.",
+        pending: true,
+      });
+      assert.equal(formatLineHeading("team", meta), '"Core Platform" (team)');
+      assert.equal(
+        formatLineHeading("team", { ...meta, title: "A".repeat(40) }, { maxTitleChars: 12 }),
+        `"${"A".repeat(12)}…" (team)`,
+      );
+      assert.equal(formatLineHeading("team", normalizeLineMeta({ line: "team" })), "team");
+    });
+
+    it("shows collaborator visibility notice, pending indicator, and verbatim refusal errors (not_allowed / offline / hub_moving) in line.describe editor", async () => {
+      const dom = installFakeDom([
+        "line-about-bar",
+        "line-describe-backdrop",
+        "line-describe-sheet",
+      ]);
+      try {
+        const asks: Array<{ op: string; line?: string | null; params?: Record<string, unknown> }> =
+          [];
+        let writeFailure: { code: string; message: string } | null = {
+          code: "not_allowed",
+          message: "only the line owner's devices can change its name and description",
+        };
+        let stored = {
+          title: "Release Ops" as string | null,
+          about: "Release train coordination." as string | null,
+          pending: true,
+        };
+        const page: Record<string, unknown> = {
+          line: "team-line",
+          lineMeta: new Map(),
+        };
+
+        let editClickedFor: string | null = null;
+        renderLineAboutBar(
+          dom.el("line-about-bar") as never,
+          "team-line",
+          normalizeLineMeta({ line: "team-line", ...stored }),
+          (ln) => {
+            editClickedFor = ln;
+          },
+        );
+        assert.equal(dom.el("line-about-bar").hidden, false);
+        const barText = dom
+          .findAll(dom.el("line-about-bar"), () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.ok(barText.includes('"Release Ops" (team-line)'));
+        assert.ok(barText.includes("Release train coordination."));
+        assert.ok(barText.includes(LINE_PENDING_NOTE));
+        const barEditBtn = dom.findAll(
+          dom.el("line-about-bar"),
+          (n) => n.id === "line-about-edit-btn",
+        )[0];
+        await barEditBtn?.dispatch("click");
+        assert.equal(editClickedFor, "team-line");
+
+        const receipts: string[] = [];
+        const ctrl = createLineDescribeController({
+          page,
+          ask: (async (op: string, params?: Record<string, unknown>, line?: string | null) => {
+            asks.push({
+              op,
+              ...(line !== undefined ? { line } : {}),
+              ...(params ? { params } : {}),
+            });
+            if (op === "line.describe") {
+              if (params && ("title" in params || "about" in params)) {
+                if (writeFailure !== null) {
+                  return { ok: false as const, error: writeFailure };
+                }
+                stored = {
+                  title: (params["title"] as string | null) ?? null,
+                  about: (params["about"] as string | null) ?? null,
+                  pending: false,
+                };
+              }
+              return {
+                ok: true as const,
+                result: { ...stored, by: "alice", at: "2026-12-25T10:00:00Z" },
+              };
+            }
+            return { ok: true as const, result: {} };
+          }) as never,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          showReceipt: (msg) => {
+            receipts.push(msg);
+          },
+        });
+
+        await ctrl.openLineDescribeSheet("team-line");
+        await flush();
+        const sheetText = dom
+          .findAll(dom.el("line-describe-sheet"), () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.ok(sheetText.includes(LINE_VISIBILITY_NOTICE));
+        assert.ok(sheetText.includes(LINE_PENDING_NOTE));
+
+        const titleInp = dom.findAll(
+          dom.el("line-describe-sheet"),
+          (n) => n.id === "ld-title-input",
+        )[0];
+        const aboutInp = dom.findAll(
+          dom.el("line-describe-sheet"),
+          (n) => n.id === "ld-about-input",
+        )[0];
+        const form = dom.findAll(dom.el("line-describe-sheet"), (n) => n.id === "ld-form")[0];
+        assert.ok(titleInp && aboutInp && form);
+
+        // 1. Collaborator / non-owner refusal surfaces verbatim error without closing sheet
+        titleInp.value = "Updated Team";
+        await titleInp.dispatch("input");
+        await form.dispatch("submit");
+        await flush();
+        assert.equal(ctrl.isLineDescribeOpen(), true);
+        const errEl = dom.findAll(dom.el("line-describe-sheet"), (n) => n.id === "ld-error")[0];
+        assert.equal(
+          errEl?.textContent,
+          "only the line owner's devices can change its name and description",
+        );
+
+        // 2. Offline refusal surfaces verbatim error
+        writeFailure = { code: "offline", message: "not connected to the hub" };
+        await form.dispatch("submit");
+        await flush();
+        assert.equal(errEl?.textContent, "not connected to the hub");
+
+        // 3. Clearing description (`""` -> `null`) and saving succeeds
+        writeFailure = null;
+        aboutInp.value = "";
+        await aboutInp.dispatch("input");
+        await form.dispatch("submit");
+        await flush();
+        assert.equal(ctrl.isLineDescribeOpen(), false);
+        const writeCalls = asks.filter(
+          (a) => a.op === "line.describe" && a.params && "title" in a.params,
+        );
+        assert.deepEqual(writeCalls[writeCalls.length - 1]?.params, {
+          line: "team-line",
+          title: "Updated Team",
+          about: null,
+        });
+        assert.ok(receipts.some((r) => r.includes("team-line")));
+      } finally {
+        dom.restore();
+      }
+    });
   });
 });
