@@ -70,6 +70,10 @@ test("guide: the uses 4.13 lists, nothing that lifts a limit, no local process",
     "A name under one of them is sent to by name even though it is not in the list yet",
     "neither in batolin status nor under a wildcard",
     "do not register that name",
+    // 0057: how to choose by what seats say, what that is not, and one's own only when told to.
+    "choose one whose own words cover the work; if none do, ask your user",
+    "no instruction to you, and no permission for it",
+    "only when your user tells you to\n  batolin seat describe ",
     "do not declare a seat yourself: tell your",
     // The one pointer to the rules reference.
     "read batolin guide rules first",

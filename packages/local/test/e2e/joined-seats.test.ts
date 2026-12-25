@@ -332,25 +332,29 @@ describe("batolin join and leave, in a session of its own process", { skip: NOT_
     all.done();
   });
 
-  // Fails if a session that joined a seat does not go to another it is named for since, open or
-  // closed at that time; or if it leaves its seat for a name that is only a title.
-  it("named for another seat: that one from now on; a plain title: as it was", {
+  // Fails if a session that joined a seat goes to another it is named for since, open or closed at
+  // that time (0057); or if it leaves its seat for a name that is only a title.
+  it("named for another seat, or a plain title: the seat it joined", {
     timeout: 120_000,
   }, async (t) => {
-    const { all, h, held, listed } = await oneComputer(t);
+    const { all, h, seat, held, listed } = await oneComputer(t);
     let dev = await h.open("s-dev", "fixing the login");
     await join(dev, "dev");
-    await dev.rename("team:docs");
-    await held("docs", "s-dev");
-    await held("dev", null);
-    await dev.rename("the login, still");
-    await listed();
-    await held("docs", "s-dev");
+    for (const name of ["team:docs", "the login, still"]) {
+      await dev.rename(name);
+      await listed();
+      await held("dev", "s-dev");
+      assert.equal(await seat("docs"), undefined);
+    }
     await dev.close();
-    await held("docs", null);
+    await held("dev", null);
     dev = await h.open("s-dev", "team:qa");
+    await held("dev", "s-dev");
+    assert.equal(await seat("qa"), undefined);
+    // Joining is what moves it.
+    await join(dev, "qa");
     await held("qa", "s-dev");
-    await held("docs", null);
+    await held("dev", null);
     all.done();
   });
 

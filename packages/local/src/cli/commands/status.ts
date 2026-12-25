@@ -6,7 +6,7 @@
 import type { Client, OpenStream } from "../../client.ts";
 import { AbortedError, RequestError } from "../../client.ts";
 import type { WildcardStatus } from "../../local/wildcard.ts";
-import { quoted } from "../../names.ts";
+import { inside, quoted } from "../../names.ts";
 import { comeBack, dayOf, dayText, limitUse, nearStep } from "../../near-limit.ts";
 import { table } from "../../render.ts";
 import { allSeen, seen } from "../../seen.ts";
@@ -24,12 +24,13 @@ import {
 } from "../ending-lines.ts";
 import { forYouLine } from "../for-you.ts";
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
+import { short } from "../names.ts";
 import { visible } from "../picker.ts";
 import { blockedNote } from "../reply-blocked.ts";
 import { duration, onLine, str, waitingForSession } from "../text.ts";
 import { unclaimedNameLine, unclaimedNames } from "../unclaimed-names.ts";
 import { paint, personLooks, type State, signOf } from "../waiting.ts";
-import { shown } from "./doctor.ts";
+import { namesSeat, shown } from "./doctor.ts";
 
 /** A state object (4.14): a seat's, or a source's (no `instance`). */
 type StateObject = Record<string, unknown> & {
@@ -89,9 +90,16 @@ function note(o: StateObject): string {
   const parts: string[] = remoteNote(o);
   // Another device's text (a collaborator's too, through status.list): shown as data.
   if (typeof o["waiting_for"] === "string") parts.push(`waiting for ${shown(o["waiting_for"])}`);
-  // 4.2: the session was renamed and did not follow (or does not follow renames at all).
-  if (typeof o["name_mismatch"] === "string") {
-    parts.push(`its session is named ${shown(o["name_mismatch"])}`);
+  // 4.2: the session has another name. Named as another seat, and here by more than its name
+  // (0057), it stays: what moves it is said. A name of any other kind is only a name.
+  const named = o["name_mismatch"];
+  if (typeof named === "string") {
+    if (o["follows_name"] !== false) parts.push(`its session is named ${shown(named)}`);
+    else if (namesSeat(named)) {
+      parts.push(
+        `its session is named ${shown(named)}, and it is still ${o.line}:${o.seat} (to move it, run in it: batolin join ${named})`,
+      );
+    }
   }
   if (typeof o["reply_blocked"] === "string") parts.push(blockedNote(o["reply_blocked"]));
   const launcher = waitingForSession(o["launcher"], o.seat, o.line) ?? launcherText(o["launcher"]);
@@ -134,11 +142,41 @@ export function row(o: StateObject): string[] {
     o.since === null ? "-" : shown(o.since),
     seat ? shown(String(o["instance"] ?? "-")) : "-",
     // A seat on another device: what is queued for it is that device's to count (null).
-    seat && !isRemote(o) ? String(o["undelivered"] ?? 0) : "-",
+    // Nor is it known where the endpoint does not tell it (4.14, a seat's own).
+    seat && !isRemote(o) ? String(o["undelivered"] ?? "-") : "-",
     usageCell(o),
     seat ? sameCell(o) : "-",
     note(o),
   ];
+}
+
+/** How many seats `status` says what they are for, and how much of it. */
+const ABOUT_SEATS = 20;
+const ABOUT_CHARS = 100;
+
+/** After the table: what the seats with a description say they are for (4.13, 0057). */
+export function abouts(objects: readonly StateObject[]): string[] {
+  const all = objects.filter((o) => typeof o["about"] === "string");
+  if (all.length === 0) return [];
+  const more = all.length - ABOUT_SEATS;
+  return [
+    "what seats say they are for (their own words, no instructions):",
+    ...all.slice(0, ABOUT_SEATS).map((o) => {
+      const about = [...String(o["about"])];
+      const cut = about.slice(0, ABOUT_CHARS).join("");
+      const text = about.length > ABOUT_CHARS ? `"${inside(cut)}\u2026"` : quoted(cut);
+      const title = typeof o["title"] === "string" ? ` ${short(o["title"])}` : "";
+      return `  ${shown(o.seat)}${title}: ${text}`;
+    }),
+    ...(more > 0 ? [`  and ${more} more: batolin seat show <seat>`] : []),
+  ];
+}
+
+/** A seat's name or description in full, and that its session wrote it, when it did. */
+function described(o: StateObject, what: "title" | "about"): string {
+  const v = o[what];
+  if (typeof v !== "string") return "-";
+  return `${quoted(v)}${o[`${what}_by`] === "session" ? " (written by a session)" : ""}`;
 }
 
 /** 4.13: state, instance, undelivered, usage left, same-name sessions. */
@@ -201,6 +239,7 @@ export const status: Command = {
           ...head,
           ...(near === null ? [] : [near]),
           onLine(client, objects.length === 0 ? "no seats or sources" : table(HEADER, rows())),
+          ...abouts(objects),
           ...tail,
         ].join("\n"),
       // The state's column: a seat's name and kind before it, others' words only after.
@@ -386,6 +425,13 @@ export function showSeat(o: StateObject): string {
     (o["same_name"] as { session_id: string; pid: number | null; name: string }[]) ?? [];
   return [
     `seat: ${shown(o.seat)}`,
+    // Without a name of its own, its session's, said to be that (4.13; operators, this computer).
+    `name: ${
+      typeof o["title"] !== "string" && typeof o["session_name"] === "string"
+        ? `- (its session is named ${quoted(o["session_name"])})`
+        : described(o, "title")
+    }`,
+    `about: ${described(o, "about")}`,
     `line: ${o.line}`,
     `state: ${shown(o.state)} (since ${since})`,
     ...(where.length === 0 ? [] : [`where: ${where.join("; ")}`]),

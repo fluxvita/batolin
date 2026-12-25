@@ -1943,6 +1943,61 @@ describe("signals, attach and accounts across devices (5.10, 0033)", () => {
     f.close();
   });
 
+  const SAID = {
+    ...{ title: "API work", title_by: "person" },
+    ...{ about: "Owns the public API.", about_by: "session" },
+  };
+  const saidOf = (s: object) =>
+    Object.fromEntries(Object.entries(s).filter(([k]) => Object.hasOwn(SAID, k)));
+
+  // Fails if the user's own other device is not given a seat's name and description (0057), or a
+  // collaborator's is, by status.get, status.list or status.follow, or is told that they changed.
+  it("a seat's name and description: the user's own devices only", (t) => {
+    const { r, report } = seated(t);
+    report();
+    const theirs: object[] = [];
+    const own: object[] = [];
+    r.cp.statusFollow(A1, bobs, { status: (s) => theirs.push(s), end() {} });
+    r.cp.statusFollow(B2, bobs, { status: (s) => own.push(s), end() {} });
+    report(SAID);
+    const list = (c: typeof B2) =>
+      r.cp.statusList(c, { line: "team" }).find((s) => s.seat === "bobs") ?? {};
+    for (const s of [r.cp.statusGet(B2, bobs), list(B2), own.at(-1) ?? {}]) {
+      assert.deepEqual(saidOf(s), SAID);
+    }
+    assert.equal(theirs.length, 0, "not told of it");
+    report({ ...SAID, state: "working" });
+    assert.equal(theirs.length, 1);
+    for (const s of [r.cp.statusGet(A1, bobs), list(A1), theirs.at(-1) ?? {}]) {
+      assert.deepEqual(saidOf(s), {});
+      assert.ok(!JSON.stringify(s).includes("API"), JSON.stringify(s));
+    }
+    report();
+    assert.deepEqual(saidOf(r.cp.statusGet(B2, bobs)), {}, "taken away");
+  });
+
+  // Fails if one that is not right has the whole report refused, is kept, or takes the other one
+  // with it; or if they go when the device does, or come back to life for the next holder.
+  it("not right: only that one dropped; the device gone: they stay; released: gone", (t) => {
+    const { r, report } = seated(t);
+    const now = () => saidOf(r.cp.statusGet(B2, bobs));
+    for (const title of ["a\nb", "", "\u200d", "x\u202ey", "a".repeat(65), 7, null]) {
+      report({ ...SAID, title });
+      assert.deepEqual(now(), { about: SAID.about, about_by: "session" }, JSON.stringify(title));
+    }
+    report({ ...SAID, about: "字".repeat(501), title_by: "root" });
+    assert.deepEqual(now(), { title: SAID.title }, "who wrote it, not known");
+    report(SAID);
+    r.cp.deviceLost("b1");
+    assert.equal(r.cp.statusGet(B2, bobs).state, "unknown");
+    assert.deepEqual(now(), SAID);
+    assert.deepEqual(saidOf(r.cp.statusGet(A1, bobs)), {}, "still not a collaborator's");
+    assert.equal(r.cp.statusGet(A1, bobs).lost, true, "but told why it is unknown");
+    r.cp.nameUnregister(B1, { line: "team", kind: "seat", name: "bobs" });
+    r.cp.nameRegister(B1, { line: "team", kind: "seat", name: "bobs" });
+    assert.deepEqual(now(), {});
+  });
+
   // Fails if a follower is sent (and so told of) a change of what it is not given: a
   // collaborator's follow must stay quiet when only the question's text changed, and still get a
   // change it is given; the user's own device gets both.

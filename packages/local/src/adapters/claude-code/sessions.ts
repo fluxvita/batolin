@@ -19,6 +19,8 @@ export interface HostSession {
   shortId: string | null;
   /** What a session waiting on a person waits for, as the host says it (`waitingFor`). */
   waitingFor?: string | null;
+  /** The directory it works in, when the host lists it. */
+  cwd?: string;
 }
 
 function stringOrNull(value: unknown): string | null {
@@ -83,12 +85,13 @@ function fillFrom(s: HostSession, e: Record<string, unknown>): HostSession {
   s.state ??= stringOrNull(e["state"]);
   s.shortId ??= stringOrNull(e["id"]);
   s.waitingFor ??= stringOrNull(e["waitingFor"]);
+  if (s.cwd === undefined && typeof e["cwd"] === "string") s.cwd = e["cwd"];
   return s;
 }
 
 /**
- * The `sessions` parameter of `adapter.sessions`: the full list, raw status and state, and the
- * short id as `host_id` where the host lists one (background sessions, 4.14).
+ * The `sessions` parameter of `adapter.sessions`: the full list, raw status and state, the
+ * short id as `host_id` where the host lists one (background sessions, 4.14), and the directory.
  */
 export function toAdapterSessions(sessions: readonly HostSession[]): AdapterSession[] {
   return sessions.map((s) => ({
@@ -98,6 +101,7 @@ export function toAdapterSessions(sessions: readonly HostSession[]): AdapterSess
     status: s.status,
     state: s.state,
     ...(s.shortId === null ? {} : { host_id: s.shortId }),
+    ...(s.cwd === undefined ? {} : { cwd: s.cwd }),
   }));
 }
 

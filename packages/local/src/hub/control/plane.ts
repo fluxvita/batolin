@@ -33,6 +33,7 @@ import {
   validateRules,
 } from "@fluxvita/batolin-protocol/rules.ts";
 import { parseSubject } from "@fluxvita/batolin-protocol/subjects.ts";
+import { type Description, describedIn } from "../../protocol/description.ts";
 import { type Capabilities, parseCapabilities } from "../../protocol/hello.ts";
 import { checkCode } from "../device/register.ts";
 import type { DeviceListed } from "../device/server.ts";
@@ -173,7 +174,7 @@ export type SeatState = (typeof SEAT_STATES)[number];
  * object (4.14) a device reports. Kept in memory only: after a restart every seat is `unknown`
  * until its device reports again.
  */
-export interface SeatStatus {
+export interface SeatStatus extends Partial<Description> {
   line: string;
   seat: string;
   state: SeatState;
@@ -1119,7 +1120,9 @@ export class ControlPlane implements ControlView {
     );
     const since = this.ts();
     for (const { line, name } of seats) {
-      this.setStatus({ ...unknownStatus(line, name, since), lost: true });
+      // Whose it is does not change with its device gone: its name and description stay (0057).
+      const described = describedIn({ ...this.statusOf(line, name) });
+      this.setStatus({ ...unknownStatus(line, name, since), ...described, lost: true });
     }
   }
 
@@ -1509,8 +1512,10 @@ export class ControlPlane implements ControlView {
 
   /**
    * `s` as `c` is given it (5.10): to `c`'s user's own devices with the holding device's name,
-   * whole; to anyone else (a collaborator, or a seat with no holder now) without the device's
-   * name, the attach command and the account, and with the question as `{kind, since}` only.
+   * whole; to anyone else (a collaborator, or a seat with no holder now) only what is named here,
+   * the question as `{kind, since}`: not the device's name, the attach command, the account, or
+   * the seat's name and description (0057). A boundary: what a status gets later is not given to
+   * them until it is named here.
    */
   private shown(c: Caller, s: SeatStatus): ShownStatus {
     const holder = this.db
@@ -1520,8 +1525,17 @@ export class ControlPlane implements ControlView {
       )
       .get(s.line, s.seat) as { user: string; name: string } | undefined;
     if (holder !== undefined && holder.user === c.user) return { ...s, device_name: holder.name };
-    const { signals, attach_argv: _a, account_ref: _r, ...rest } = s;
-    return signals === undefined ? rest : { ...rest, signals: signalsForCollaborator(signals) };
+    return {
+      line: s.line,
+      seat: s.seat,
+      state: s.state,
+      since: s.since,
+      instance: s.instance,
+      waiting_for: s.waiting_for,
+      capabilities: s.capabilities,
+      ...(s.lost === true ? { lost: true } : {}),
+      ...(s.signals === undefined ? {} : { signals: signalsForCollaborator(s.signals) }),
+    };
   }
 
   // ---- the accounts' quotas (5.10 account.report, account.list; 0033) ----
@@ -2701,6 +2715,8 @@ function reportedStatus(line: string, seat: string, p: Record<string, unknown>):
     waiting_for: (waiting_for ?? null) as string | null,
     capabilities: caps as Record<string, unknown> | null,
     ...extra,
+    // 0057: one that is not right is dropped, not the whole report with it.
+    ...describedIn(p),
   };
 }
 
