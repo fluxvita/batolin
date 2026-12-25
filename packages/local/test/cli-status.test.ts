@@ -27,6 +27,7 @@ import {
   identity,
   inProcessWithStore,
   Sandbox,
+  testDeclaration,
   until,
   writeFileSync,
 } from "./helpers.ts";
@@ -260,6 +261,47 @@ describe("batolin seat show", () => {
 });
 
 describe("the launcher's account", () => {
+  // Fails if a person has to look in the run log for why a seat does not come up, or is not told
+  // what to do, while batolin still tries by itself; or if another session is told the host's words.
+  it("a seat that could not be started: why, and what to do, while it backs off", async (t) => {
+    const sb = new Sandbox(t);
+    mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
+    const start = { argv: ["x"], cwd: sb.home, prompt: "p" };
+    const seats = [{ line: "default", name: "dev", kind: "x", run: "always", start }];
+    writeFileSync(join(sb.home, "config.json"), JSON.stringify({ version: 1, seats }), {
+      mode: 0o600,
+    });
+    const local = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
+    await local.start(identity(sb.home));
+    const conn = await sb.raw();
+    t.after(() => conn.close());
+    const client = { kind: "adapter", version: "0" };
+    await conn.helloReply({ client, adapter: testDeclaration("x") });
+    await conn.request("adapter.attach");
+    // Failed at each try, so it backs off for longer than this test takes to look.
+    for (let n = 0; n < 3; n++) {
+      const { launch } = await conn.next((f) => f["event"] === "launch");
+      const reason = "no such file: /home/alice/bin/x";
+      await conn.request("adapter.failed", { launch, reason, code: "not_started" });
+    }
+    const env = { BATOLIN_HOME: sb.home } as NodeJS.ProcessEnv;
+    const said =
+      /dev.*could not be started at \S+ \(not_started: no such file: \/home\/alice\/bin\/x\); it is tried again at \S+, or now with batolin seat clear dev --line default/;
+    for (const argv of [["status"], ["seat", "show", "dev"], ["doctor"]]) {
+      const { stdout } = await cli(argv, env);
+      assert.match(stdout.replaceAll("\n", " "), said, argv.join(" "));
+    }
+    const other = await sb.raw();
+    t.after(() => other.close());
+    const { caller } = (await other.helloReply({ client: { kind: "x" }, pid: undefined })) as {
+      caller: { kind: string };
+    };
+    assert.equal(caller.kind, "unclaimed");
+    const seen = JSON.stringify(await other.request("status.get", { seat: "dev" }));
+    assert.match(seen, /"not_started"/);
+    assert.doesNotMatch(seen, /alice/);
+  });
+
   // Fails if the state object's launcher account (4.14 `launcher`) is not shown, in status's note
   // and in seat show, with its parameters.
   it("is shown with its parameters in status and seat show", async (t) => {

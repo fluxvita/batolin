@@ -1469,9 +1469,9 @@ flowchart LR
 | `rules_invalid` | 这个 line 的规则文件不合格（4.15） | — |
 | `paused` | 人用 `seat stop` 停了它，暂停自动启动（4.8） | — |
 | `waiting_for_message` | `on_message` 的席位还没有可以唤醒它的消息 | — |
-| `backoff` | 在重启退避中（4.8） | `until`、`restarts` |
+| `backoff` | 在重启退避中（4.8） | `until`、`restarts`；因为启动失败而退避的，另有那一次的 `at`、`reason`、`message`，同 `start_failed` |
 | `waiting_for_session` | 要续接的会话正开着，等它关掉（4.8） | `session_id`、`since`、`next_at` |
-| `too_many_restarts` | 窗口内重启太多，标为 `failed`（4.8） | `restarts`、`window_ms` |
+| `too_many_restarts` | 窗口内重启太多，标为 `failed`（4.8） | `restarts`、`window_ms`；最近一次是启动失败的，另有 `at`、`reason`、`message`，同 `start_failed` |
 | `requires_missing` | `start.requires` 里的路径不存在，标为 `failed`（4.15） | `path` |
 | `no_adapter` | 这种宿主没有适配器在线（4.14） | `kind` |
 | `limit_instances` | 到了并发实例数上限（4.8） | `max` |
