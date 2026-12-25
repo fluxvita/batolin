@@ -819,6 +819,100 @@ const demoJoins: DemoJoin[] = [
   },
 ];
 
+interface DemoForYouRow {
+  message: Obj;
+  read: boolean;
+  answered: boolean;
+  dismissed: boolean;
+}
+
+const demoForYou: DemoForYouRow[] = [
+  {
+    message: {
+      id: "01JF0000000000000000000001",
+      line: "my-fleet",
+      ts: new Date(Date.now() - 25 * 60_000).toISOString(),
+      subject: "person.local",
+      from: { kind: "seat", name: "ios", instance: "1.1" },
+      origin: "session",
+      mark: "question",
+      reply_to: null,
+      refs: [],
+      body: "Which bundle identifier should we sign for TestFlight: com.example.app or com.example.app.beta?",
+    },
+    read: false,
+    answered: false,
+    dismissed: false,
+  },
+  {
+    message: {
+      id: "01JF0000000000000000000002",
+      line: "solo-desk",
+      ts: new Date(Date.now() - 12 * 60_000).toISOString(),
+      subject: "person.local",
+      from: { kind: "seat", name: "lead", instance: "1.0" },
+      origin: "session",
+      mark: "question",
+      reply_to: null,
+      refs: [],
+      body: "Should batolin seat enter open Terminal.app or iTerm2 by default on macOS?",
+    },
+    read: false,
+    answered: false,
+    dismissed: false,
+  },
+  {
+    message: {
+      id: "01JF0000000000000000000003",
+      line: "my-fleet",
+      ts: new Date(Date.now() - 8 * 60_000).toISOString(),
+      subject: "person.local",
+      from: { kind: "seat", name: "orch", instance: "1.0" },
+      origin: "session",
+      mark: "done",
+      reply_to: null,
+      refs: [],
+      body: "Benchmark suite finished (+18% throughput across 30 seats).",
+    },
+    read: false,
+    answered: false,
+    dismissed: false,
+  },
+  {
+    message: {
+      id: "01JF0000000000000000000004",
+      line: "my-fleet",
+      ts: new Date(Date.now() - 3 * 60_000).toISOString(),
+      subject: "person.local",
+      from: { kind: "seat", name: "orch", instance: "1.0" },
+      origin: "session",
+      mark: "done",
+      reply_to: null,
+      refs: [],
+      body: "Release notes draft ready for review at https://github.com/example/batolin/releases/tag/v0.3.0",
+    },
+    read: false,
+    answered: false,
+    dismissed: false,
+  },
+];
+
+function demoForYouCounts(): { unread: number; questions: number } {
+  return {
+    unread: demoForYou.filter((x) => !x.read).length,
+    questions: demoForYou.filter(
+      (x) => x.message["mark"] === "question" && !x.answered && !x.dismissed,
+    ).length,
+  };
+}
+
+function emitDemoForYou(): void {
+  const counts = demoForYouCounts();
+  for (const onBoard of boardListeners) {
+    onBoard({ type: "for_you", ...counts });
+  }
+}
+
 const demoHubAddresses = [
   { address: "192.168.1.20:7420", interface: "en0" },
   { address: "10.0.0.15:7420", interface: "utun0" },
@@ -1621,6 +1715,7 @@ function localStatusSnapshot(): Obj {
       joins_waiting: demoJoins.length,
       inbox_rev: inboxRev,
     },
+    for_you: demoForYouCounts(),
     wildcard_seats: demoWildcards.map((w) => ({ ...w, names: [...w.names] })),
     remote_wildcard_seats: demoRemoteWildcards.map((w) => ({ ...w, names: [...w.names] })),
   };
@@ -1831,6 +1926,51 @@ const backend: UiBackend = {
         if (m === undefined) throw reqErr("not_found", "no such message");
         return m;
       }
+      case "person.inbox": {
+        const waiting = params["waiting"] === true;
+        const before = typeof params["before"] === "string" ? params["before"] : undefined;
+        const limit =
+          typeof params["limit"] === "number" ? Math.max(1, Math.min(200, params["limit"])) : 50;
+        const sorted = [...demoForYou]
+          .filter(
+            (x) =>
+              (!waiting || (x.message["mark"] === "question" && !x.answered && !x.dismissed)) &&
+              (before === undefined || String(x.message["id"]) < before),
+          )
+          .sort((a, b) => (String(a.message["id"]) < String(b.message["id"]) ? 1 : -1));
+        const slice = sorted.slice(0, limit);
+        const next = sorted.length > limit ? String(slice[slice.length - 1]?.message["id"]) : null;
+        return {
+          messages: slice.map((x) => ({
+            message: { ...x.message },
+            read: x.read,
+            answered: x.answered,
+            dismissed: x.dismissed,
+          })),
+          next,
+        };
+      }
+      case "person.mark": {
+        const ids = Array.isArray(params["message_ids"]) ? params["message_ids"] : [];
+        const as = params["as"];
+        if (ids.length < 1 || ids.length > 100 || (as !== "read" && as !== "dismissed")) {
+          throw reqErr("bad_request", "invalid person.mark parameters");
+        }
+        for (const id of ids) {
+          const item = demoForYou.find((x) => x.message["id"] === id);
+          if (item === undefined)
+            throw reqErr("not_found", "one of them is no message to you here");
+        }
+        for (const id of ids) {
+          const item = demoForYou.find((x) => x.message["id"] === id);
+          if (item !== undefined) {
+            item.read = true;
+            if (as === "dismissed") item.dismissed = true;
+          }
+        }
+        emitDemoForYou();
+        return {};
+      }
       case "msg.sent": {
         const id = String(params["message_id"] ?? "");
         const m = l.messages.get(id);
@@ -1905,7 +2045,19 @@ const backend: UiBackend = {
         }
         const deliver = params["deliver"] === "now" ? "now" : "turn";
         const mode = deliver;
-        const msg = send(l, { kind: "person", user: null }, subject, body, { mode });
+        const replyTo = typeof params["reply_to"] === "string" ? params["reply_to"] : undefined;
+        const msg = send(l, { kind: "person", user: null }, subject, body, {
+          mode,
+          ...(replyTo !== undefined ? { reply_to: replyTo } : {}),
+        });
+        if (replyTo !== undefined) {
+          const fyItem = demoForYou.find((item) => item.message["id"] === replyTo);
+          if (fyItem !== undefined) {
+            fyItem.read = true;
+            fyItem.answered = true;
+            emitDemoForYou();
+          }
+        }
         const relayed = typeof o["device_name"] === "string" && o["device_name"] !== LOCAL;
         if (relayed && name === "api") {
           later(120, () => {
@@ -1917,6 +2069,13 @@ const backend: UiBackend = {
               from: { kind: "person", user: null },
               reason: "the relay refused it: unsupported_target",
             });
+            if (replyTo !== undefined) {
+              const fyItem = demoForYou.find((item) => item.message["id"] === replyTo);
+              if (fyItem !== undefined) {
+                fyItem.answered = false;
+                emitDemoForYou();
+              }
+            }
           });
         } else if (!relayed && name === "ui") {
           later(140, () => {
@@ -2317,7 +2476,7 @@ const backend: UiBackend = {
         }
       }, 10);
       return {
-        result: { lines: lines.map((x) => x.name), inbox },
+        result: { lines: lines.map((x) => x.name), inbox, for_you: demoForYouCounts() },
         ended,
         close() {
           boardListeners.delete(onEvent);
