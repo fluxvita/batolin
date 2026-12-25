@@ -10,7 +10,7 @@ import { CONFIRMED, hubUp, joined, localsUp, seat, seats, teamShared } from "./s
 // them on a released batolin that knows no people as senders. Every part a process of its own
 // (devices.ts); who may write to whom is in packages/cloud's relay-person.test.ts.
 
-const OLD = "v0.2.3";
+const OLD = "v0.2.4";
 const ME = "person.lan_3ajulian";
 
 interface Message {
