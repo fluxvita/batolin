@@ -20,8 +20,8 @@
 // Node.js was removed): currentHosts and searchAgain bring it up to date when it is read.
 
 import { spawn } from "node:child_process";
-import { readdirSync, realpathSync, statSync } from "node:fs";
-import { homedir } from "node:os";
+import { mkdtempSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
 import { readOwnFile, replaceOwnFile } from "../files.ts";
 import { realDirPath } from "../hook-entry.ts";
@@ -49,6 +49,8 @@ export interface HostLookup {
   range: string | null;
   /** The host's own installer's directories (4.14 `install_dirs`), `~` not yet expanded. */
   installDirs: readonly string[];
+  /** The variable naming the host's data directory, given a throwaway one for `--version`. */
+  scratchEnv?: string;
 }
 
 /** `file` in its directory's real path, its own name kept; as given when that cannot be told. */
@@ -210,6 +212,30 @@ export function runVersion(
   });
 }
 
+/**
+ * Runs `fn` with an empty directory only this user can open, removed after: a host asked for its
+ * version alone may write into the account directory it is given.
+ */
+export async function withScratchDir<T>(fn: (dir: string) => Promise<T>): Promise<T> {
+  const dir = mkdtempSync(join(tmpdir(), "batolin-version-"));
+  try {
+    return await fn(dir);
+  } finally {
+    // What was run is over; a file something it left behind still writes is tried again.
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+
+/** Reads a version with `scratchEnv` naming an empty directory of its own, removed after. */
+async function versionIn(
+  scratchEnv: string | undefined,
+  env: NodeJS.ProcessEnv,
+  read: (env: NodeJS.ProcessEnv) => Promise<string | null>,
+): Promise<string | null> {
+  if (scratchEnv === undefined) return read(env);
+  return withScratchDir((dir) => read({ ...env, [scratchEnv]: dir }));
+}
+
 /** Whether `version` is within `range` (a semver range of `>=`, `<`, `^` and `||` terms). */
 export function satisfies(version: string, range: string | null): boolean {
   if (range === null) return true;
@@ -340,7 +366,7 @@ export async function findHost(
     }
     if (seen.has(real)) continue;
     seen.add(real);
-    const version = await run(file, env);
+    const version = await versionIn(lookup.scratchEnv, env, (e) => run(file, e));
     tried.push({ path: file, version });
     if (version !== null && satisfies(version, lookup.range)) {
       return { host: { exe: file, version, found_by }, tried };
@@ -361,6 +387,7 @@ export const HOST_EXE_NAMES: Readonly<Record<string, string>> = {
   "claude-code": "claude",
   antigravity: "agy",
   dsh: "dsh",
+  codex: "codex",
 };
 
 export function readHosts(home: string): Record<string, FoundHost> {
