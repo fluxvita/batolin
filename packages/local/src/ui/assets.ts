@@ -18,6 +18,7 @@ const SCRIPTS = [
   "constellation-interior.js",
   "constellation.js",
   "dom.js",
+  "ending-lines.js",
   "graph.js",
   "icons.js",
   "inbox-sheet.js",
@@ -84,7 +85,10 @@ const SHELL = `<!doctype html>
 <div id="live-nudge-bar" class="live-nudge-bar" role="status" aria-live="polite" hidden></div>
 
 <main>
-<div id="wakes-note" class="wakes-note" role="status" hidden></div>
+<div class="top-notes">
+<div id="ending-lines" class="top-note-list" role="status" hidden></div>
+<div id="wakes-note" class="top-note is-warn" role="status" hidden></div>
+</div>
 <div id="view-now" class="workspace-shell">
 <section id="canvas-stage" class="canvas-stage" aria-label="Board canvas">
 <canvas id="canvas-ambient" class="canvas-ambient" aria-hidden="true"></canvas>

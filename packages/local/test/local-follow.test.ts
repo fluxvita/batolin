@@ -89,6 +89,30 @@ describe("local.follow (4.14)", () => {
     assert.equal(code(await seat.request("local.follow")), "not_allowed");
   });
 
+  // Fails if a line that is about to be cleared here (5.0) is not pushed when it is kept: the page
+  // would go on warning of it.
+  it("a line about to be cleared: in the first, and pushed once it is kept", async (t) => {
+    const w = await serve(t);
+    const now = Date.now();
+    const line = {
+      line: "proj",
+      by: "box",
+      at: Math.floor(now / 1000),
+      learned_at: now,
+      clears_at: now + 6e8,
+    };
+    w.store.lineRemovals.ending(line);
+    const op = await w.open();
+    const f = await follow(op);
+    const first = (await f.next()) as { ending_lines?: { line: string; by: string }[] } | null;
+    assert.deepEqual(
+      first?.ending_lines?.map((e) => [e.line, e.by]),
+      [["proj", "box"]],
+    );
+    ok(await op.request("line.keep", { line: "proj" }));
+    assert.deepEqual(await f.next(), { ending_lines: [] });
+  });
+
   // Fails if several touches within MERGE_MS give more than one look, or a touch that changed
   // nothing gives an event.
   it("merged within MERGE_MS; nothing changed: nothing sent", async () => {

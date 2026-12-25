@@ -11990,22 +11990,49 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
   }
 }
 
-/* Below the floating header, whose height every view leaves free at its own top: taken back. */
-.wakes-note {
+/* What concerns the person whatever they look at. Below the floating header, whose height every
+   view leaves free at its own top: taken back. */
+.top-notes {
   position: relative;
   z-index: 5;
   flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 14px;
+}
+.top-notes:has(> :not([hidden])) {
   margin: 60px 14px -52px;
+}
+.top-note-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 30vh;
+  overflow-y: auto;
+}
+.top-note {
   padding: 8px 14px;
   border-radius: var(--r-md);
-  background: rgba(255, 250, 234, 0.92);
-  box-shadow: inset 0 0 0 1px rgba(229, 161, 25, 0.28);
-  color: var(--gold-ink);
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow: inset 0 0 0 1px var(--hair);
+  color: var(--ink-2);
   font-size: 12px;
   line-height: 1.55;
 }
-.wakes-note p {
+.top-note.is-warn {
+  background: rgba(255, 250, 234, 0.92);
+  box-shadow: inset 0 0 0 1px rgba(229, 161, 25, 0.28);
+  color: var(--gold-ink);
+}
+.top-note p {
   margin: 0;
+}
+.top-note code {
+  user-select: all;
+}
+.top-note .btn-subtle {
+  margin-left: 8px;
 }
 .live-nudge-bar {
   position: fixed;

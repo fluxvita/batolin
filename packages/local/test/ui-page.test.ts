@@ -110,6 +110,7 @@ const EXPECTED_PAGE_SCRIPTS = [
   "constellation-interior.js",
   "constellation.js",
   "dom.js",
+  "ending-lines.js",
   "graph.js",
   "icons.js",
   "inbox-sheet.js",

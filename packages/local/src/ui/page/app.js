@@ -15,6 +15,7 @@ import {
   WRITE_FROM_DETAILS_MESSAGE,
 } from "./capabilities.js";
 import { createCollabViewController } from "./collab-view.js";
+import { renderEndingLines } from "./ending-lines.js";
 import { isSeat, seatBackground, seatTitle, stateClass } from "./graph.js";
 import { hostIconName, iconEl } from "./icons.js";
 import { createInboxSheetController } from "./inbox-sheet.js";
@@ -1276,7 +1277,16 @@ function applyLocalStatus(raw) {
     page.localDevice = raw["device_name"];
   }
   if (page.rawAccountsList.length > 0) opsCtrl.renderAccountsRack();
+  drawEndingLines();
   draw();
+}
+
+/** The lines this computer is about to clear, at the top of the page. */
+function drawEndingLines() {
+  renderEndingLines(el("ending-lines"), page.localRawStatus?.["ending_lines"], {
+    now: Date.now(),
+    copyText,
+  });
 }
 
 const STATE_TEXT = { connected: "live", disconnected: "reconnecting", disabled: "off" };
@@ -1563,6 +1573,7 @@ function renderBackgroundPill() {
 
 function renderAll() {
   const now = Date.now();
+  drawEndingLines();
   page.threads = buildThreads(page.messages.values(), page.status.objects, {
     closedIds: page.closedThreads,
   });
