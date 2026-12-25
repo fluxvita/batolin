@@ -168,8 +168,14 @@ describe("the invitations that wait (local.status `invites`)", () => {
     assert.equal(m.asked(), 2, "nobody to ask");
   });
 
-  it("a hub of an earlier batolin: none, and nothing breaks", async () => {
+  // Fails if those of the hub before it are still said to wait, on one that knows of none.
+  it("a hub of an earlier batolin: none, also after another hub's", async () => {
     const m = make();
+    m.received(invite);
+    m.w.state("connected");
+    await settle();
+    assert.equal(m.w.list().length, 1);
+    m.w.state("offline");
     m.refuse();
     m.w.state("connected");
     await settle();

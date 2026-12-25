@@ -89,7 +89,10 @@ export class WaitingInvites implements CloudHandler {
       });
   }
 
-  /** Those received; null when there is no answer (a hub of an earlier batolin has none). */
+  /**
+   * Those received; null when there is no answer. A hub that refuses to say has none: one of an
+   * earlier batolin, which this computer joined after another whose invitations are still known here.
+   */
   private async ask(): Promise<WaitingInvite[] | null> {
     let reply: Record<string, unknown>;
     try {
@@ -99,7 +102,7 @@ export class WaitingInvites implements CloudHandler {
       return null;
     }
     const received = (reply["result"] as { received?: unknown } | undefined)?.received;
-    if (reply["ok"] !== true || !Array.isArray(received)) return null;
+    if (reply["ok"] !== true || !Array.isArray(received)) return [];
     return received.flatMap((i: Record<string, unknown> | null) => {
       const { line, inviter, prefix, expires } = i ?? {};
       return isName(line) && isStableUser(inviter) && isName(prefix) && Number.isFinite(expires)
