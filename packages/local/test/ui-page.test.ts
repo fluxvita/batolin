@@ -10436,13 +10436,16 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         triageOpen: false,
       };
 
+      const pendingDrawerRequests: Promise<unknown>[] = [];
       const ctrl = createSeatDrawerController({
         page,
         el: dom.el as never,
         ask: (async (opName: string, params?: Record<string, unknown>) => {
           if (opName === "rules.show") return { ok: true, result: { cannot_answer: [] } };
           if (opName === "queue.list") return { ok: true, result: [] };
-          const raw = (await op.request(opName, params ?? {})) as {
+          const req = op.request(opName, params ?? {});
+          pendingDrawerRequests.push(req);
+          const raw = (await req) as {
             ok: boolean;
             result?: unknown;
             error?: { code: string; message?: string };
@@ -10460,6 +10463,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       });
 
       ctrl.openSeatDrawer("dev");
+      await Promise.all(pendingDrawerRequests);
       await flush();
 
       // Stage: 1) `#…` message quote by short ID, 2) >2 KiB transcript quote from local `@api`, 3) file `notes.txt`, 4) `Also to…` `@qa`, with empty `body: ""`!
@@ -10548,11 +10552,15 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.match(threadText, /step 1\nstep 2/);
 
       // Ops message inspector (`msg.get` -> `#message`) also renders `also_to` & `parts`
+      const pendingOpsRequests: Promise<unknown>[] = [];
       const opsCtrl = createOpsViewController({
         page,
         el: dom.el as never,
-        ask: (async (opName: string, params?: Record<string, unknown>) =>
-          await op.request(opName, params ?? {})) as never,
+        ask: (async (opName: string, params?: Record<string, unknown>) => {
+          const req = op.request(opName, params ?? {});
+          pendingOpsRequests.push(req);
+          return await req;
+        }) as never,
         showError: () => {},
         showReceipt: () => {},
         draw: () => {},
@@ -10567,11 +10575,21 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       const logBtn = dom.findAll(dom.el("log"), (n) => n.tag === "button")[0];
       assert.ok(logBtn !== undefined);
       await logBtn.dispatch("click");
+      await Promise.all(pendingOpsRequests);
       await flush();
-      const opsMsgText = dom
-        .findAll(dom.el("message"), () => true)
-        .map((n) => n.textContent)
-        .join(" ");
+      const readOpsMsgText = () =>
+        dom
+          .findAll(dom.el("message"), () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+      for (
+        let attempt = 0;
+        attempt < 50 && readOpsMsgText().includes("Loading message…");
+        attempt += 1
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      const opsMsgText = readOpsMsgText();
       assert.match(opsMsgText, /Also addressed to @qa/);
       assert.match(opsMsgText, /File "notes\.txt"/);
 
