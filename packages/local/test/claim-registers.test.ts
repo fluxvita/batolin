@@ -276,17 +276,17 @@ describe("seat rebind to a new seat on a line on the hub (4.14 create, 5.0)", ()
   }
 
   // Fails if the seat is made before the hub has its name, or not made after; or if, renamed to
-  // another seat's name since, it does not follow, that name registered first too.
-  it("its name registered first; renamed, it follows", async (t) => {
+  // another seat's name since, the session leaves the seat it was given, or that name is registered.
+  it("its name registered first; renamed, it stays", async (t) => {
     const s = await slow(t);
     assert.equal(s.store.identities.seat("team", "fresh"), null, "not before the answer");
     ok(await s.done);
     assert.equal(s.live("fresh")?.sessionId, "s1");
     await s.list([{ ...S1, name: "team:qa" }]);
-    await until(() => s.live("qa") !== null, 5_000).catch(() => {});
-    assert.equal(s.live("qa")?.sessionId, "s1");
-    assert.equal(s.live("fresh"), null);
-    assert.deepEqual(s.asked, ["team:fresh", "team:qa"]);
+    await until(() => s.live("qa") !== null, 1_000).catch(() => {});
+    assert.equal(s.live("fresh")?.sessionId, "s1");
+    assert.equal(s.live("qa"), null);
+    assert.deepEqual(s.asked, ["team:fresh"]);
     assert.deepEqual(s.released, []);
   });
 

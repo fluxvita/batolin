@@ -1890,7 +1890,7 @@ export class Callers {
     line: string,
     name: string,
     capabilities: Capabilities,
-    /** 4.14 `via`: by the command in the session, it follows a rename (4.2); or by its hook. */
+    /** 4.14 `via`: by the command in the session, or by its hook. */
     via: "command" | "env" | "join" | undefined,
     /**
      * The session meant, and whether its process (or its adapter) says so, not its marker alone; as

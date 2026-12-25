@@ -76,8 +76,8 @@ export interface InstanceRecord extends RecordedSession {
    */
   claimedName: string | null;
   /**
-   * How it became its seat, when it was not by its session's name, and that name then (null: the
-   * host had given none); it follows a rename to another seat's name (4.2). Null: neither.
+   * How it became its seat, when it joined it or was given it, and its session's name then (null:
+   * the host had given none); no rename moves it (4.2, 0057). Null: neither.
    */
   became: Became | null;
 }

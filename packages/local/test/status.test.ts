@@ -132,6 +132,7 @@ describe("the state object (4.14)", () => {
         waiting_for: null,
         same_name: [],
         name_mismatch: null,
+        follows_name: null,
         reply_blocked: null,
         batches_full: null,
         failed_deliveries: 0,

@@ -1438,6 +1438,7 @@ flowchart LR
 - `same_name` 是没有被认领的同名会话（4.2）：`[{session_id, pid, name}]`。
 - `reply_blocked`：这个席位的会话连不上 batolin，只能收、不能回时的原因：`declared`、`collaborators`、`platform`、`socket_path`、`socket_failed`、`line_pending`（4.11「Codex」）、`no_tool`（dsh 会话没有 batolin 的工具，4.11「dsh」）；别的情形为 `null`。
 - `name_mismatch` 是这个实例的会话名和它的席位对不上时的会话名（字符串，4.2「认领之后改名」），对得上、或者宿主不给会话名时为 `null`。
+- `follows_name` 说这个实例的席位跟不跟会话名走（4.2，决定记录 0057）：按会话名认领的为 `true`，明确加入的（`join`、`seat register`、`seat rebind`、页面上换的）为 `false`；batolin 启动的、按环境变量认领的、没有活着的实例的、别的设备上的席位为 `null`，那时备注里不给 `batolin join` 这条命令。不经中枢。
 - `batches_full`：这个实例上交出、还没结束的批到了上限（「送入」的 8 批）、因此暂停送入时，是 `{batches, since, launched}`：这些批的数目，从什么时候起不再送入（最近一批送入的时刻），这个实例是不是 batolin 启动的；没到时为 `null`。`doctor` 对这样的席位报 `warning`：写出席位、批数和起始时刻，说明在其中有批结束之前收不到新消息；宿主一直不报结束的，写明怎么恢复：batolin 启动的用 `seat stop` 再 `seat start`，人自己打开的关掉再打开，等着的消息到时送入，之前交出的标为未确认。
 - `failed_deliveries`：停在 `failed` 的条数（「收件的各步」）。`status` 在它不是 0 时显示；`doctor` 对这样的席位报 `warning`，写出 `batolin queue <席位>`。
 - `signals` 是给管理者判断「要不要换会话、是不是该开始交接」的信号（决定记录 0033），界面和读 `status --json` 的 Agent 共用。每一项都可能读不到：读不到就是 `{state: "unknown", reason}`，从不写成 0；本机进程重启后全部回到 `unknown`，等下一次读到。

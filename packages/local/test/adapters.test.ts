@@ -3180,82 +3180,81 @@ describe("a session renamed after it was claimed (4.2, 4.14)", () => {
       .map((x) => x.seat)
       .join();
 
-  // Fails if a session rebound to a seat does not follow a rename to another seat's name; if a
-  // name it had all along, one that is no seat's, or none, moves it or takes its seat away; or
-  // if, once named as its seat, it is not as one claimed by that name (no colon: it leaves).
-  it("rebound: its name as it was moves nothing; another seat's name, it follows", async (t) => {
+  // Fails if a session that was given its seat, by an operator or by joining it itself, is moved by
+  // a name, or loses its seat by one (0057); if one named as its seat meanwhile counts as claimed
+  // by that name from then on; or if what the state object says of it is not so.
+  it("given its seat: no name moves it", async (t) => {
     const s = await serve(t, { version: 1, seats: [{ ...DEV, name: "decl", run: "manual" }] });
     const a = await s.adapter();
     await a.event("instances");
-    await list(a, session("default:other"));
-    ok(await claim(a, "first", "s-x", 4700));
-    ok(
-      await a.conn.request("adapter.exited", {
-        line: "default",
-        seat: "first",
-        instance: live(s, "first")?.instance,
-      }),
-    );
-    ok(await rebind(s, "first"));
-    for (const name of ["default:other", null, "my notes", "Not:A Seat", "default:other"]) {
-      await list(a, session(name));
-      assert.equal(seatNow(s), "first", String(name));
-    }
-    // A declared seat too: an operator gave the session its seat.
-    await list(a, session("default:decl"));
-    assert.equal(seatNow(s), "decl");
-    await list(a, session("plain"));
-    assert.equal(seatNow(s), "", "followed once: as claimed by its name, it leaves");
-    // Named as its seat: the same instance, claimed by that name from then on.
-    await list(a, session("x"));
-    ok(await rebind(s, "first"));
-    const before = live(s, "first")?.instance;
-    await list(a, session("default:first"));
-    assert.equal(live(s, "first")?.instance, before);
-    await list(a, session("plain"));
-    assert.equal(seatNow(s), "");
+    await list(a, session("notes"));
+    const op = await s.open();
+    const follows = async (seat: string) => {
+      const o = ok(await op.request("status.get", { seat })) as unknown as Record<
+        string,
+        unknown
+      >[];
+      return o[0]?.["follows_name"];
+    };
+    const stays = async (seat: string) => {
+      const before = live(s, seat)?.instance;
+      for (const name of ["default:two", "default:decl", "plain", `default:${seat}`, null, "x:y"]) {
+        await list(a, session(name));
+        assert.equal(live(s, seat)?.instance, before, String(name));
+        assert.equal(seatNow(s), seat, String(name));
+        assert.equal(await follows(seat), false);
+      }
+    };
+    ok(await rebind(s, "one", { create: true }));
+    await stays("one");
+    // As 0.3 left one that joined and was named as its seat since: claimed by that name.
+    const { seq } = s.store.identities.seat("default", "one")?.instance ?? {};
+    s.store.identities.setClaimedName(seq as number, "default:one");
+    s.store.identities.setBecame(seq as number, null);
+    await stays("one");
+    ok(await op.request("seat.unregister", { seat: "one" }));
+    await list(a, session("notes"));
+    ok(await register(s, "three", "command"));
+    await stays("three");
   });
 
-  // Fails if a session with no name yet when it was rebound is moved by the first it is given.
-  it("rebound before the host gave a name: the first one is what it is renamed from", async (t) => {
+  // Fails if a session that 0.3 had follow its name to another seat, its record along with it, is
+  // moved once more, or leaves that seat by a name that is no seat's (0057).
+  it("followed once under 0.3: from now on it stays", async (t) => {
     const s = await serve(t, { version: 1 });
     const a = await s.adapter();
     await a.event("instances");
-    await list(a, session(null));
-    ok(await rebind(s, "one", { create: true }));
-    await list(a, session("default:two"));
-    assert.equal(seatNow(s), "one");
-    await list(a, session("default:three"));
-    assert.equal(seatNow(s), "three");
+    await list(a, session("notes"));
+    ok(await rebind(s, "two", { create: true }));
+    const [record] = s.store.joins.ofHost("claude-code");
+    assert.ok(record);
+    s.store.joins.put({ ...record, name: "default:two" });
+    const now = live(s, "two");
+    s.store.identities.setBecame(now?.seq as number, null);
+    s.store.identities.setClaimedName(now?.seq as number, "default:two");
+    const op = await s.open();
+    const [state] = ok(await op.request("status.get", { seat: "two" })) as unknown as object[];
+    assert.equal((state as { follows_name?: unknown }).follows_name, false, "at once, as it is");
+    for (const name of ["default:three", "plain", "default:two"]) {
+      await list(a, session(name));
+      assert.equal(live(s, "two")?.instance, now?.instance, name);
+      assert.equal(seatNow(s), "two", name);
+    }
   });
 
-  // Fails if a session that registered itself does not follow to another name it could register;
-  // if by one rename, or two, it gets what it could not (a declared seat, an operator's); or
-  // if one that did not say it was the command that registered it (a
-  // hook, an older batolin) follows.
-  it("registered by itself: only to what it could register, however often", async (t) => {
-    const s = await serve(t, { version: 1, seats: [{ ...DEV, name: "decl", run: "manual" }] });
+  // Fails if one claimed by its name that joins its seat as well still leaves with its name.
+  it("claimed by its name, then joined: it stays", async (t) => {
+    const s = await serve(t, { version: 1 });
     const a = await s.adapter();
     await a.event("instances");
+    await list(a, session("default:one"));
+    await until(() => seatNow(s) === "one" || claim(a, "one").then(() => seatNow(s) === "one"));
     const op = await s.open();
-    ok(await op.request("seat.register", { name: "ops" }));
-    const { instance } = s.store.identities.seat("default", "ops") ?? {};
-    s.store.identities.endInstance(instance?.seq as number);
-    await list(a, session("notes"));
-    ok(await register(s, "one", "command"));
-    // Named as its own seat first: no way around either.
-    for (const name of ["default:decl", "default:ops", "plain", "default:one", "default:decl"]) {
-      await list(a, session(name));
-      assert.equal(seatNow(s), "one", name);
-    }
+    const o = ok(await op.request("status.get", { seat: "one" })) as unknown as object[];
+    assert.equal((o[0] as { follows_name?: unknown }).follows_name, true);
+    ok(await rebind(s, "one"));
     await list(a, session("default:two"));
-    assert.equal(seatNow(s), "two");
-    for (const name of ["default:decl", "default:ops", "plain", "default:two"]) {
-      await list(a, session(name));
-      assert.equal(seatNow(s), "two", `after one rename: ${name}`);
-    }
-    await list(a, session("default:decl"));
-    assert.equal(seatNow(s), "two", "named as its seat, then again");
+    assert.equal(seatNow(s), "one");
   });
 
   it("registered by a hook, or not said how: it does not follow", async (t) => {
@@ -3387,6 +3386,10 @@ describe("a session renamed after it was claimed (4.2, 4.14)", () => {
     assert.equal(live(s, "dev")?.instance, started.instance, "not followed");
     assert.equal(live(s, "qa"), null);
     assert.equal(await mismatch(s, "dev"), "default:qa");
+    // Not said to be given it: batolin join does not move this one (0057).
+    const op = await s.open();
+    const [now] = ok(await op.request("status.get", { seat: "dev" })) as unknown as object[];
+    assert.equal((now as { follows_name?: unknown }).follows_name, null);
   });
 });
 
@@ -4595,10 +4598,9 @@ describe("a session that joined a seat (4.2, 0045)", () => {
     assert.deepEqual(joined(s), ["b default:dev"]);
   });
 
-  // Fails if a session renamed to another seat while it was closed does not go there, or to one it
-  // may not be goes nowhere; if its name comes before what it joined; or renamed while open, its
-  // record stays with the seat it left.
-  it("names: another seat's moves the record; the record before the name", async (t) => {
+  // Fails if a session that joined a seat goes to another by its name, renamed while it was closed
+  // or while open (0057); or if its name comes before what it joined.
+  it("names: none moves the record; the record before the name", async (t) => {
     const s = await rig(t);
     boss(s);
     await s.list(session("a"));
@@ -4611,12 +4613,12 @@ describe("a session that joined a seat (4.2, 0045)", () => {
       "closed: by its record all the same",
     );
     await s.list(session("a", "default:qa"));
-    assert.deepEqual([s.held("qa"), s.held("dev"), joined(s)], ["a", null, ["a default:qa"]]);
+    assert.deepEqual([s.held("qa"), s.held("dev"), joined(s)], [null, "a", ["a default:dev"]]);
     await s.list(session("a", "default:rev"));
-    assert.deepEqual([s.held("rev"), s.held("qa"), joined(s)], ["a", null, ["a default:rev"]]);
+    assert.deepEqual([s.held("rev"), s.held("dev"), joined(s)], [null, "a", ["a default:dev"]]);
     await s.only();
     await s.list(session("a", "default:boss"));
-    assert.deepEqual([s.held("boss"), s.held("rev")], [null, "a"]);
+    assert.deepEqual([s.held("boss"), s.held("dev")], [null, "a"]);
   });
 
   // Fails if a seat with management rights is had again by opening an old session (a session can,

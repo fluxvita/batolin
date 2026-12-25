@@ -101,6 +101,11 @@ export interface SeatStatus {
   /** Its instance's session name when it does not match the seat (4.2, 4.14), or null. */
   name_mismatch: string | null;
   /**
+   * Whether the seat goes with its session's name (4.2): true when claimed by that, false when the
+   * session joined or was given the seat; null for any other, or none.
+   */
+  follows_name: boolean | null;
+  /**
    * Why its session receives and cannot answer (4.14): `no_tool`, a dsh session without batolin's
    * tool; null otherwise, and when it is not known here (another device's).
    */
@@ -201,6 +206,8 @@ export interface StatusOptions {
   ) => { account_ref: string; label: string } | null;
   /** The session name of its instance when it does not match the seat (Adapters.nameMismatch). */
   nameMismatch?: (line: string, seat: string) => string | null;
+  /** Whether the seat goes with its session's name (Adapters.followsName). */
+  followsName?: (line: string, seat: string) => boolean | null;
   /** Why its session cannot answer (Adapters.replyBlocked). */
   replyBlocked?: (line: string, seat: string) => string | null;
   /** Its unfinished batches when at the limit (Delivery.batchesFull). */
@@ -387,6 +394,7 @@ function unknownObject(line: string, seat: string, kind: "seat" | "source"): unk
     waiting_for: null,
     same_name: null,
     name_mismatch: null,
+    follows_name: null,
     reply_blocked: null,
     batches_full: null,
     launcher: null,
@@ -770,6 +778,7 @@ export class Status {
       waiting_for: state === "blocked" ? (view?.waitingFor ?? null) : null,
       same_name: this.o.sameName?.(line, seat) ?? [],
       name_mismatch: this.o.nameMismatch?.(line, seat) ?? null,
+      follows_name: this.o.followsName?.(line, seat) ?? null,
       reply_blocked: this.o.replyBlocked?.(line, seat) ?? null,
       batches_full: this.o.batchesFull?.(line, seat) ?? null,
       launcher,
