@@ -33,7 +33,7 @@ import {
   validateRules,
 } from "@fluxvita/batolin-protocol/rules.ts";
 import { parseSubject } from "@fluxvita/batolin-protocol/subjects.ts";
-import { type Description, describedIn } from "../../protocol/description.ts";
+import { type Description, describedIn, describeProblem } from "../../protocol/description.ts";
 import { type Capabilities, parseCapabilities } from "../../protocol/hello.ts";
 import { checkCode } from "../device/register.ts";
 import type { DeviceListed } from "../device/server.ts";
@@ -346,6 +346,10 @@ export interface SnapshotPart {
   owner?: string;
   rules_version?: string;
   retention_days?: number;
+  /** The line's name and description (0058), and who last changed them; in its first part only. */
+  title?: string | null;
+  about?: string | null;
+  described?: LineDescribed | null;
   rules?: unknown;
   collaborators?: { user: string; name: string | null; prefix: string }[];
   /** The prefixes held on the line (name.hold), in the line's first part only. */
@@ -376,8 +380,18 @@ export interface PulledName {
   user: string;
 }
 
+/** Who last changed a line's name or description, and when (0058). */
+export interface LineDescribed {
+  /** The device's name; null for a collaborator, who is not told the owner's devices (6.2). */
+  by: string | null;
+  at: string;
+}
+
 /** A line's snapshot as one user sees it, before it is paged. */
 interface PulledSnapshot {
+  title: string | null;
+  about: string | null;
+  described: LineDescribed | null;
   line: string;
   version: number;
   retention_days: number;
@@ -389,6 +403,14 @@ interface PulledSnapshot {
   holds: PulledHold[];
   subscriptions: SubscriptionRecord[];
   collaborators: { user: string; name: string | null; prefix: string }[];
+}
+
+/** The columns of LINE_DESCRIPTIONS. */
+interface DescribedRow {
+  title: string | null;
+  about: string | null;
+  described_by: string | null;
+  described_at: string | null;
 }
 
 /** Where a paged sync.pull goes on (the opaque `next`, decoded). */
@@ -1290,6 +1312,56 @@ export class ControlPlane implements ControlView {
     if (version !== null) this.changed(p.line, version, []);
   }
 
+  /**
+   * `line.describe` (5.10, decision 0058): the name and description of `line`, changed by a device of
+   * its owner that takes part in it, without a proposal: it gives nobody any right. Nothing given,
+   * or the same again, changes nothing. The line's devices are told as of any change of it.
+   */
+  lineDescribe(
+    c: Caller,
+    p: { line: string; title?: unknown; about?: unknown },
+  ): { title: string | null; about: string | null } & { by: string | null; at: string | null } {
+    let version: number | null = null;
+    const now = this.tx(() => {
+      this.joinedRules(c, p.line);
+      const read = () =>
+        this.db
+          .prepare(
+            "SELECT owner, title, about, described_by, described_at FROM lines WHERE name = ?",
+          )
+          .get(p.line) as unknown as { owner: string } & DescribedRow;
+      const was = read();
+      if (was.owner !== c.user) {
+        throw new ControlError(
+          "not_allowed",
+          `only the owner of ${p.line} changes its name and description`,
+        );
+      }
+      const next = { title: was.title, about: was.about };
+      for (const what of ["title", "about"] as const) {
+        const v = p[what];
+        if (v === undefined) continue;
+        if (v !== null && typeof v !== "string") {
+          throw new ControlError("bad_request", `${what} must be a string or null`);
+        }
+        const problem = v === null ? null : describeProblem(what, v);
+        if (problem !== null) throw new ControlError("bad_request", problem);
+        next[what] = v;
+      }
+      if (next.title === was.title && next.about === was.about) return was;
+      this.db
+        .prepare(
+          `UPDATE lines SET title = ?, about = ?, described_at = ?,
+             described_by = (SELECT name FROM devices WHERE id = ?) WHERE name = ?`,
+        )
+        .run(next.title, next.about, this.ts(), c.device, p.line);
+      version = this.bump(p.line);
+      return read();
+    });
+    if (version !== null) this.changed(p.line, version, []);
+    return { title: now.title, about: now.about, by: now.described_by, at: now.described_at };
+  }
+
   /** `name.unhold`: the caller's device lets its prefix go; the names under it stay. */
   nameUnhold(c: Caller, p: { line: string; prefix: string }): void {
     if (!isName(p.prefix)) throw new ControlError("bad_request", "prefix must be a name");
@@ -1710,6 +1782,9 @@ export class ControlPlane implements ControlView {
               owner: full.owner,
               rules_version: full.rules_version,
               retention_days: full.retention_days,
+              title: full.title,
+              about: full.about,
+              described: full.described,
               rules: full.rulesDoc,
               collaborators: full.collaborators,
             }
@@ -1911,8 +1986,10 @@ export class ControlPlane implements ControlView {
   private visibleSnapshot(c: Caller, line: string): PulledSnapshot {
     const full = this.snapshotNow(line) as LineSnapshot;
     const l = this.db
-      .prepare("SELECT owner, rules_version FROM lines WHERE name = ?")
-      .get(line) as { owner: string; rules_version: string };
+      .prepare(
+        "SELECT owner, rules_version, title, about, described_by, described_at FROM lines WHERE name = ?",
+      )
+      .get(line) as unknown as { owner: string; rules_version: string } & DescribedRow;
     const stable = memoStable(this.db);
     const owner = stable(l.owner);
     const me = stable(c.user);
@@ -1943,6 +2020,12 @@ export class ControlPlane implements ControlView {
       line,
       version: full.version,
       retention_days: full.retention_days,
+      title: l.title,
+      about: l.about,
+      described:
+        l.described_at === null
+          ? null
+          : { by: isOwner ? l.described_by : null, at: l.described_at },
       view: isOwner ? "owner" : "collaborator",
       owner,
       rules_version: l.rules_version,
