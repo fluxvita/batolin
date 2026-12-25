@@ -14,7 +14,7 @@ import {
   SENDING_UNAVAILABLE_MESSAGE,
 } from "./capabilities.js";
 import { createCollabViewController } from "./collab-view.js";
-import { isSeat, normalizeTranscript, seatBackground, seatTitle, stateClass } from "./graph.js";
+import { isSeat, seatBackground, seatTitle, stateClass } from "./graph.js";
 import { hostIconName, iconEl } from "./icons.js";
 import { createInboxSheetController } from "./inbox-sheet.js";
 import { applyStatus, latestOnly, lineRows, logParams, refresher, statusView } from "./model.js";
@@ -1107,11 +1107,7 @@ function onPush(m) {
   if (handleBoardEnded(page, m, { say, showReceipt, draw })) return;
 
   if (type === "ended" && id === page.transcriptId) {
-    page.transcriptId = null;
-    if (m["error"] !== undefined && typeof m["error"] === "object" && m["error"] !== null) {
-      page.transcriptError = /** @type {{ code: string, message?: string }} */ (m["error"]);
-      drawerCtrl.renderSeatTranscript();
-    }
+    drawerCtrl.transcriptEnded(m);
     return;
   }
 
@@ -1194,18 +1190,7 @@ function onPush(m) {
   }
 
   if (id === page.transcriptId) {
-    if (ev["event"] === "entry" && ev["entry"] && typeof ev["entry"] === "object") {
-      const parsed = normalizeTranscript([ev["entry"]]);
-      if (parsed.length > 0) {
-        page.transcriptEntries.push(...parsed);
-        if (page.transcriptEntries.length > 200) {
-          page.transcriptEntries.splice(0, page.transcriptEntries.length - 200);
-        }
-        drawerCtrl.renderSeatTranscript();
-      }
-    } else if (ev["event"] === "synced") {
-      drawerCtrl.renderSeatTranscript({ forceScrollBottom: true, replaySynced: true });
-    }
+    drawerCtrl.transcriptEvent(ev);
   }
 }
 
@@ -1261,6 +1246,7 @@ async function onState(state) {
   say("live", "on");
   await loadLines();
   followStreams();
+  drawerCtrl.resumeSeatTranscript();
   void loadPrimarySeats();
   void refreshInbox().then(() => draw());
   void opsCtrl.loadAccounts();
@@ -1302,6 +1288,7 @@ function connect(delay) {
     page.logId = null;
     page.transcriptId = null;
     if (page.over) return;
+    drawerCtrl.transcriptDisconnected();
     page.wsFailCount += 1;
     if (isOverlaySurface && page.wsFailCount >= 2) {
       postNativeOverlay({ type: "reconnect", reason: "ws_closed" });
