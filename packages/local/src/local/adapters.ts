@@ -447,7 +447,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       ...{ sessionId, pid: hostPid, hostEnv },
       caps: { push: caps.push, confirms: caps.confirms },
     });
-    // It came to its seat as before: follows a rename, or not, as before (4.2).
+    // It came to its seat as before: it follows its name, or stays, as before (4.2).
     identities.setClaimedName(next.seq, old.claimedName);
     identities.setBecame(next.seq, old.became);
     this.clearings.moved(old.seq, next.seq);
@@ -614,7 +614,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     const next = this.newClaimed(r.host, r.line, r.seat, {
       ...{ sessionId: r.sessionId, pid: s.pid, hostEnv: s.host_env, caps, again: true },
     });
-    // It follows a rename as one that joined, and does not leave with its name.
+    // As one that joined: no name moves it (4.2, 0057).
     identities.setClaimedName(next.seq, null);
     identities.setBecame(next.seq, { by: BECAME[r.by], name: s.name });
     if (s.host_id !== null) identities.setHost(next.seq, { hostId: s.host_id });
@@ -1932,8 +1932,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     };
     const already = asItStands();
     if (already !== null) return already;
-    // 4.2: what it joined comes before its name; a new name of another seat is followed from the
-    // session list, the record with it.
+    // 4.2: what it joined comes before its name, whatever that is now (0057).
     const record = this.o.store.joins.get({
       ...{ host, account: this.accountOf(host, { host_env: hostEnv }), sessionId },
     });
@@ -2632,7 +2631,7 @@ export type AdapterCloudNames = Pick<
 /** For so many lists one of a seat's name that is not claimed again still goes first. */
 const NAMED_WAITS_LISTS = 2;
 
-/** How an instance that joined came to its seat (4.2): it follows a rename as such. */
+/** How an instance that joined came to its seat (4.2): no rename moves it (0057). */
 const BECAME = { session: "registered", operator: "rebound" } as const;
 
 function notRegistered(
