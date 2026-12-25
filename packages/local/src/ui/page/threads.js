@@ -104,16 +104,17 @@ export function senderName(m) {
 }
 
 /**
- * Returns the validated envelope `kind` if trusted (`session` or `person` origin).
+ * Returns the validated envelope `kind` (or 0055 `mark`) if trusted (`session` or `person` origin).
  * `external` and `system` messages never carry trusted workflow kinds.
- * @param {Envelope} m
+ * @param {Envelope & { mark?: unknown }} m
  * @returns {EnvelopeKind | null}
  */
 export function effectiveKind(m) {
   if (m.origin === "external" || m.origin === "system") return null;
   if (m.from?.kind === "source" || m.from?.kind === "system") return null;
-  if (typeof m.kind !== "string" || !VALID_KINDS.has(m.kind)) return null;
-  return /** @type {EnvelopeKind} */ (m.kind);
+  const raw = typeof m.kind === "string" ? m.kind : typeof m.mark === "string" ? m.mark : null;
+  if (raw === null || !VALID_KINDS.has(raw)) return null;
+  return /** @type {EnvelopeKind} */ (raw);
 }
 
 /** A thread's title: the first non-empty line of its first message, without a leading `#`. @param {string} body */
@@ -134,15 +135,23 @@ export function isWorkingState(state) {
 }
 
 /**
+ * @typedef {{
+ *   waitingIds: ReadonlySet<string>,
+ *   resolvedIds: ReadonlySet<string>,
+ * }} ForYouThreadState
+ */
+
+/**
  * Builds causal threads with honest 4-state classification.
  *
  * @param {Iterable<Envelope>} messages every message seen on the line
  * @param {Map<string, Record<string, unknown>>} states the seats' state objects, by name
- * @param {{ closedIds?: ReadonlySet<string> }} [opts]
+ * @param {{ closedIds?: ReadonlySet<string>, forYou?: ForYouThreadState | null }} [opts]
  * @returns {Map<string, Thread>}
  */
 export function buildThreads(messages, states, opts = {}) {
   const closedIds = opts.closedIds ?? new Set();
+  const forYou = opts.forYou ?? null;
   const list = Array.isArray(messages) ? messages : [...messages];
   /** @type {Set<string>} */
   const referencedIds = new Set();
@@ -241,7 +250,7 @@ export function buildThreads(messages, states, opts = {}) {
   for (const t of byUpdated) {
     if (t.explicitDone || isSystemNoticeThread(t)) continue;
     for (const seat of t.assignees) latestOpenBySeat.set(seat, t.id);
-    if (messageNeedsReason(t) !== null) {
+    if (messageNeedsReason(t, forYou) !== null) {
       const last = t.messages[t.messages.length - 1];
       if (last !== undefined && last.from?.kind === "seat") {
         seatsWithMessageNeeds.add(senderName(last));
@@ -253,7 +262,14 @@ export function buildThreads(messages, states, opts = {}) {
   // Compute statuses bottom-up (3 passes cover nested spawns without parent auto-close).
   for (let pass = 0; pass < 3; pass++) {
     for (const t of threads.values()) {
-      const next = classifyThread(t, states, threads, latestOpenBySeat, seatsWithMessageNeeds);
+      const next = classifyThread(
+        t,
+        states,
+        threads,
+        latestOpenBySeat,
+        seatsWithMessageNeeds,
+        forYou,
+      );
       t.status = next.status;
       t.needsReason = next.reason;
       t.needsSource = next.source;
@@ -265,13 +281,35 @@ export function buildThreads(messages, states, opts = {}) {
 /**
  * Returns a non-null reason if the thread's latest message itself asks/waits on the human
  * (trusted `kind=question|review`, or an unanswered non-progress direct message to `person.*`).
+ * When decision 0055 `"For you"` state is provided (`forYou`), `"For you"` is authoritative for
+ * seat-to-person messages: answered or `"No answer needed"` messages wait nowhere; read-but-unanswered
+ * questions continue waiting.
  * @param {Thread} t
+ * @param {ForYouThreadState | null} [forYou]
  * @returns {string | null}
  */
-function messageNeedsReason(t) {
-  const last = t.messages[t.messages.length - 1];
+function messageNeedsReason(t, forYou = null) {
+  if ((forYou?.waitingIds.size ?? 0) > 0 && forYou !== null) {
+    for (let i = t.messages.length - 1; i >= 0; i--) {
+      const m = t.messages[i];
+      if (m !== undefined && forYou.waitingIds.has(m.id)) {
+        return "Question";
+      }
+    }
+  }
+  const last = /** @type {(Envelope & { mark?: unknown }) | undefined} */ (
+    t.messages[t.messages.length - 1]
+  );
   if (last === undefined) return null;
   const lastTo = recipient(last.subject);
+  if (lastTo?.kind === "person" && last.from?.kind === "seat") {
+    if (forYou?.resolvedIds.has(last.id)) {
+      return null;
+    }
+    if ("mark" in last && last.mark !== "question") {
+      return null;
+    }
+  }
   const kind = effectiveKind(last);
   if (kind === "question" || kind === "review") {
     return kind === "question" ? "Question" : "Review";
@@ -288,9 +326,17 @@ function messageNeedsReason(t) {
  * @param {Map<string, Thread>} threads
  * @param {Map<string, string>} latestOpenBySeat
  * @param {ReadonlySet<string>} seatsWithMessageNeeds
+ * @param {ForYouThreadState | null} [forYou]
  * @returns {{ status: ThreadStatus, reason: string | null, source: "seat" | "message" | null }}
  */
-function classifyThread(t, states, threads, latestOpenBySeat, seatsWithMessageNeeds) {
+function classifyThread(
+  t,
+  states,
+  threads,
+  latestOpenBySeat,
+  seatsWithMessageNeeds,
+  forYou = null,
+) {
   // 1. Explicit done (valid kind=done or manual close) wins unconditionally.
   if (t.explicitDone) return { status: "done", reason: null, source: null };
   // System notices keep @<seat> attribution for display in Threads, never take seat status away
@@ -299,7 +345,7 @@ function classifyThread(t, states, threads, latestOpenBySeat, seatsWithMessageNe
 
   // 2. Latest message explicitly asks/requests review, or is an unlabeled direct message to person
   //    (explicit `kind=progress` updates to person are informational, NEVER a hard blocker).
-  const msgReason = messageNeedsReason(t);
+  const msgReason = messageNeedsReason(t, forYou);
   if (msgReason !== null) {
     return { status: "needs_you", reason: msgReason, source: "message" };
   }
@@ -907,47 +953,55 @@ export function attentionItems(
     }
   }
 
-  // Unread / unanswered message-level threads waiting on person (skipped when decision 0055
-  // `For you` owns cross-line person messages via `person.inbox` + `forYouCounts`).
-  if (!opts.skipPersonMessages) {
-    const needsThreads = [...threads.values()]
-      .filter(
-        (t) =>
-          t.status === "needs_you" &&
-          (t.needsSource === "message" ||
-            (t.needsSource === undefined && messageNeedsReason(t) !== null)) &&
-          !coveredThreads.has(t.id),
-      )
-      .sort((a, b) => b.updated.localeCompare(a.updated));
-    for (const th of needsThreads) {
-      const last = th.messages[th.messages.length - 1];
-      const from = last === undefined ? th.opener : senderName(last);
-      const snippet =
-        last === undefined
-          ? th.title
-          : last.body
-              .split("\n")
-              .map((line) => line.trim())
-              .filter((line) => line !== "")
-              .slice(0, 2)
-              .join(" ") || th.title;
-      const key = `thread:${th.id}:${last?.id ?? ""}`;
-      items.push({
-        key,
-        kind: "person_msg",
-        priority: deriveDecisionPriority(
-          { kind: "person_msg", title: th.title, detail: snippet },
-          priorityOverrides.get(key) ?? null,
-        ),
-        badge: th.needsReason ?? "Needs you",
-        title: `${from} · ${th.title}`,
-        detail: snippet,
-        where: localDevice,
-        threadId: th.id,
-        actionLabel: "Open thread",
-        actionType: "thread",
-      });
-    }
+  // Unread / unanswered message-level threads waiting on person. When decision 0055 `For you` is
+  // active (`skipPersonMessages`), skip ONLY seat-authored messages to `person.*` (which live in
+  // `person.inbox`); preserve `source` -> `person.*` messages (e.g. scripts/alerts) and any other
+  // message-level needs that `person.inbox` does not index.
+  const isCoveredByForYou = (/** @type {Thread} */ t) => {
+    if (!opts.skipPersonMessages) return false;
+    const last = t.messages[t.messages.length - 1];
+    return (
+      last !== undefined && last.from?.kind === "seat" && recipient(last.subject)?.kind === "person"
+    );
+  };
+  const needsThreads = [...threads.values()]
+    .filter(
+      (t) =>
+        t.status === "needs_you" &&
+        (t.needsSource === "message" ||
+          (t.needsSource === undefined && messageNeedsReason(t) !== null)) &&
+        !coveredThreads.has(t.id) &&
+        !isCoveredByForYou(t),
+    )
+    .sort((a, b) => b.updated.localeCompare(a.updated));
+  for (const th of needsThreads) {
+    const last = th.messages[th.messages.length - 1];
+    const from = last === undefined ? th.opener : senderName(last);
+    const snippet =
+      last === undefined
+        ? th.title
+        : last.body
+            .split("\n")
+            .map((line) => line.trim())
+            .filter((line) => line !== "")
+            .slice(0, 2)
+            .join(" ") || th.title;
+    const key = `thread:${th.id}:${last?.id ?? ""}`;
+    items.push({
+      key,
+      kind: "person_msg",
+      priority: deriveDecisionPriority(
+        { kind: "person_msg", title: th.title, detail: snippet },
+        priorityOverrides.get(key) ?? null,
+      ),
+      badge: th.needsReason ?? "Needs you",
+      title: `${from} · ${th.title}`,
+      detail: snippet,
+      where: localDevice,
+      threadId: th.id,
+      actionLabel: "Open thread",
+      actionType: "thread",
+    });
   }
 
   const order = {

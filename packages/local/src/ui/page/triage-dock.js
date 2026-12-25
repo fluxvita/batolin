@@ -12,6 +12,7 @@ import { agoText, attentionItems, formatExpiryShort } from "./threads.js";
  *   doc: Document,
  *   dockEl: HTMLElement,
  *   needsPill: HTMLButtonElement,
+ *   forYouPill?: HTMLButtonElement | null,
  *   objects: Map<string, Record<string, unknown>>,
  *   threads: Map<string, import("./threads.js").Thread>,
  *   localDevice: string,
@@ -22,6 +23,7 @@ import { agoText, attentionItems, formatExpiryShort } from "./threads.js";
  *   forYouSupported?: boolean,
  *   forYouCounts?: { unread: number, questions: number } | null,
  *   forYouElement?: HTMLElement | null,
+ *   focusForYou?: boolean,
  *   priorityOverrides?: Map<string, "P0" | "P1" | "P2">,
  *   triageOpen: boolean,
  *   suppressDock: boolean,
@@ -60,8 +62,29 @@ export function renderTriageDock(ctx) {
   const fyUnread = fySupported ? Math.max(0, ctx.forYouCounts?.unread ?? 0) : 0;
   // Spec §4.13 (0055): only waiting questions count toward the decision number in the top bar.
   const totalAll = items.length + other.length + govCount + fyQuestions;
+  const forYouPill = ctx.forYouPill ?? null;
 
-  needsPill.hidden = totalAll === 0 && !fySupported;
+  if (forYouPill !== null) {
+    forYouPill.hidden = !fySupported;
+    if (fySupported) {
+      const fyCount = fyQuestions > 0 ? fyQuestions : fyUnread;
+      const fyLabel = fyCount > 0 ? `For you · ${fyCount}` : "For you";
+      forYouPill.classList.toggle("has-waiting", fyQuestions > 0);
+      forYouPill.classList.toggle("has-unread", fyQuestions === 0 && fyUnread > 0);
+      forYouPill.replaceChildren(
+        iconEl(doc, fyQuestions > 0 ? "question" : "threads", { size: 12 }),
+        te(doc, "span", fyLabel),
+      );
+      forYouPill.title =
+        fyQuestions > 0
+          ? `For you (${fyQuestions} waiting for your answer)`
+          : fyUnread > 0
+            ? `For you (${fyUnread} unread from your sessions)`
+            : "For you — messages from your sessions and new message";
+    }
+  }
+
+  needsPill.hidden = forYouPill !== null ? totalAll === 0 : totalAll === 0 && !fySupported;
   if (totalAll > 0) {
     const extCount = other.length + govCount + fyQuestions;
     needsPill.replaceChildren(
@@ -77,7 +100,7 @@ export function renderTriageDock(ctx) {
     if (govCount > 0) parts.push(`${govCount} proposals/joins`);
     if (other.length > 0) parts.push(`${other.length} on other lines`);
     needsPill.title = `${parts.join(", ")} (T)`;
-  } else if (fySupported) {
+  } else if (forYouPill === null && fySupported) {
     needsPill.replaceChildren(
       iconEl(doc, "bell", { size: 13 }),
       te(doc, "span", fyUnread > 0 ? `For you · ${fyUnread}` : "For you"),
@@ -88,6 +111,7 @@ export function renderTriageDock(ctx) {
         : "For you — messages from your sessions and new message";
   }
 
+  const forYouFirst = fySupported && (fyQuestions > 0 || ctx.focusForYou === true);
   const showDock = !ctx.suppressDock && (totalAll > 0 || (fySupported && ctx.triageOpen));
   if (!showDock) {
     dockEl.hidden = true;
@@ -102,11 +126,20 @@ export function renderTriageDock(ctx) {
   const hasBad =
     items.some((it) => it.priority === "P0" || it.kind === "failed" || it.kind === "quota") ||
     proposals.some((p) => p.kind === "hub.handover");
-  const sig = `${ctx.triageOpen ? "open" : "closed"}|${ctx.activeIndex}|${items.map((i) => `${i.key}:${i.priority}:${i.detail.slice(0, 24)}`).join(",")}|${other.map((o) => `${o.line}:${o.seat}`).join(",")}|gov:${proposals.map((p) => p.proposal_id).join(",")}:${joins.map((j) => j.index).join(",")}|fy:${fySupported ? 1 : 0}:${fyQuestions}:${fyUnread}`;
+  const sig = `${ctx.triageOpen ? "open" : "closed"}|${ctx.activeIndex}|${items.map((i) => `${i.key}:${i.priority}:${i.detail.slice(0, 24)}`).join(",")}|${other.map((o) => `${o.line}:${o.seat}`).join(",")}|gov:${proposals.map((p) => p.proposal_id).join(",")}:${joins.map((j) => j.index).join(",")}|fy:${fySupported ? 1 : 0}:${fyQuestions}:${fyUnread}:${forYouFirst ? "first" : "last"}`;
 
   if (dockEl.getAttribute("data-sig") === sig) {
     if (ctx.triageOpen && fySupported && ctx.forYouElement && !dockEl.contains(ctx.forYouElement)) {
-      dockEl.querySelector(".triage-stack")?.append(ctx.forYouElement);
+      const stackEl = dockEl.querySelector(".triage-stack");
+      if (stackEl !== null) {
+        ctx.forYouElement.classList.toggle("is-first", forYouFirst);
+        const headEl = stackEl.querySelector(".tr-stack-head");
+        if (forYouFirst && headEl?.nextSibling) {
+          stackEl.insertBefore(ctx.forYouElement, headEl.nextSibling);
+        } else {
+          stackEl.append(ctx.forYouElement);
+        }
+      }
     }
     return { count: items.length + govCount + fyQuestions, totalAllLines: totalAll };
   }
@@ -196,6 +229,11 @@ export function renderTriageDock(ctx) {
   closeBtn.addEventListener("click", ctx.onToggleOpen);
   head.append(closeBtn);
   stack.append(head);
+
+  if (forYouFirst && ctx.forYouElement !== null && ctx.forYouElement !== undefined) {
+    ctx.forYouElement.classList.add("is-first");
+    stack.append(ctx.forYouElement);
+  }
 
   const activeIdx =
     items.length > 0 ? ((ctx.activeIndex % items.length) + items.length) % items.length : 0;
@@ -438,7 +476,13 @@ export function renderTriageDock(ctx) {
     stack.append(sec);
   }
 
-  if (fySupported && ctx.forYouElement !== null && ctx.forYouElement !== undefined) {
+  if (
+    fySupported &&
+    !forYouFirst &&
+    ctx.forYouElement !== null &&
+    ctx.forYouElement !== undefined
+  ) {
+    ctx.forYouElement.classList.remove("is-first");
     stack.append(ctx.forYouElement);
   }
 

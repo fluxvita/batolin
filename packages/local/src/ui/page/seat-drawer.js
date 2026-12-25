@@ -194,11 +194,17 @@ export function createSeatDrawerController(deps) {
     }
   }
 
-  /** @param {string | null} line @param {string} seat */
-  async function refreshOpenDrawerSentEvents(line, seat) {
-    if (!page.connected || line === null || line === "" || seat === "") return;
+  /**
+   * Queries `log.query` once on `line` to populate `page.rejectedMessages` (`rejected`,
+   * `not_sent`, `expired`) and `page.handedMessages` (`handed`), even when `line` is not the
+   * currently viewed board line (`log.follow` only follows `page.line`).
+   * @param {string | null} line
+   * @returns {Promise<boolean>}
+   */
+  async function refreshLineSentEvents(line) {
+    if (!page.connected || line === null || line === "") return false;
     const r = await deps.ask("log.query", { limit: 80 }, line);
-    if (!r.ok || page.queueSeat !== seat || drawerLine() !== line) return;
+    if (!r.ok) return false;
     const raw = /** @type {{ events?: unknown } | unknown[]} */ (r.result);
     const events = Array.isArray(raw) ? raw : Array.isArray(raw?.events) ? raw.events : [];
     let updated = false;
@@ -216,7 +222,16 @@ export function createSeatDrawerController(deps) {
         page.handedMessages.set(handed.messageId, { ...handed, line: handed.line || line });
       }
     }
-    if (updated) syncComposer();
+    if (updated && page.queueSeat !== null && drawerLine() === line) {
+      syncComposer();
+    }
+    return updated;
+  }
+
+  /** @param {string | null} line @param {string} seat */
+  async function refreshOpenDrawerSentEvents(line, seat) {
+    if (seat === "") return;
+    await refreshLineSentEvents(line);
   }
 
   /** @param {string | null} line @param {string} seat @param {boolean} forceRefresh */
@@ -695,6 +710,7 @@ export function createSeatDrawerController(deps) {
    * @param {{
    *   line: string | null,
    *   seat: string | null,
+   *   body?: string,
    *   deliverNow?: boolean,
    *   replyTo?: string | null,
    * }} opts
@@ -744,7 +760,8 @@ export function createSeatDrawerController(deps) {
       deps.showReceipt(msg, true);
       return { ok: false, messageId: null, relayed: false, limitNotice: null, errorText: msg };
     }
-    const body = draftsBySeat.get(sendKey) ?? "";
+    const explicitBody = typeof opts.body === "string";
+    const body = explicitBody ? opts.body : (draftsBySeat.get(sendKey) ?? "");
     if (body.trim() === "") {
       return { ok: false, messageId: null, relayed: false, limitNotice: null, errorText: null };
     }
@@ -811,8 +828,11 @@ export function createSeatDrawerController(deps) {
         });
         sentBySeat.set(sendKey, list.slice(-20));
       }
-      // Clear only the draft of the seat that was actually sent, never a seat switched to mid-flight.
-      draftsBySeat.delete(sendKey);
+      // Clear only the draft of the seat that was actually sent when using per-seat drafts
+      // (inline replies by message.id manage their own per-message draft map).
+      if (!explicitBody) {
+        draftsBySeat.delete(sendKey);
+      }
       if (stillHere()) {
         composeDeliverNow = false;
         if (limitNotice !== null) {
@@ -2211,6 +2231,7 @@ export function createSeatDrawerController(deps) {
     setSeatDraft,
     isSeatInFlight,
     getSentOutcome,
+    refreshLineSentEvents,
     publishToSeat,
     openLinkConfirm,
     setComposeDraft,

@@ -435,26 +435,38 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.click("#proposal-sheet .prop-head .ic-btn");
       await cdp.waitFor('document.getElementById("proposal-sheet").hidden');
 
-      // 0055 "For you" cross-line messages list (#715): disclaimer, folding, dismiss, inline reply_to, and cross-line New message
+      // 0055 "For you" cross-line messages list (#715): top entry, first-in-panel when waiting,
+      // disclaimer, folding, exact 0048 host chip, real ages, dismiss, inline reply_to, New message
+      // empty default, and 420px narrow-window reachability.
       await cdp.waitFor(
         'document.getElementById("for-you-sec") !== null && !document.getElementById("for-you-sec").hidden && document.querySelectorAll("#for-you-sec .fy-card").length >= 3',
       );
       const fySnapshot = await cdp.eval<{
+        topPillText: string;
+        isFirstInStack: boolean;
         disclaimer: string;
         cardIds: string[];
         foldLabel: string;
         hasWindowCaveat: boolean;
-        safeLinkHost: string;
+        safeLinkText: string;
+        agesHaveNaN: boolean;
       }>(`(() => {
         const sec = document.getElementById("for-you-sec");
+        const stack = document.querySelector("#triage-dock .triage-stack");
+        const ages = Array.from(sec.querySelectorAll(".tr-card-age")).map((a) => a.textContent ?? "");
         return {
+          topPillText: (document.getElementById("for-you-pill")?.textContent ?? "").trim(),
+          isFirstInStack: stack?.children[1]?.id === "for-you-sec",
           disclaimer: sec.querySelector(".fy-disclaimer")?.textContent ?? "",
           cardIds: Array.from(sec.querySelectorAll(".fy-card")).map((c) => c.getAttribute("data-for-you-id") ?? ""),
           foldLabel: sec.querySelector(".fy-fold-toggle")?.textContent ?? "",
           hasWindowCaveat: Boolean(sec.querySelector(".fy-window-caveat")?.textContent?.includes("session window")),
-          safeLinkHost: sec.querySelector(".safe-link-btn .safe-link-host")?.textContent ?? "",
+          safeLinkText: (sec.querySelector(".safe-link-btn")?.textContent ?? "").trim(),
+          agesHaveNaN: ages.length === 0 || ages.some((t) => t.includes("NaN")),
         };
       })()`);
+      assert.equal(fySnapshot.topPillText, "For you · 2");
+      assert.equal(fySnapshot.isFirstInStack, true, "For you stands first when questions wait");
       assert.equal(fySnapshot.disclaimer, "Written by your sessions — not verified by batolin.");
       assert.deepEqual(
         fySnapshot.cardIds.slice(0, 3),
@@ -463,7 +475,31 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       );
       assert.ok(fySnapshot.foldLabel.includes("+1 more from @orch"));
       assert.equal(fySnapshot.hasWindowCaveat, true);
-      assert.equal(fySnapshot.safeLinkHost, "github.com");
+      assert.equal(fySnapshot.safeLinkText, "github.com");
+      assert.equal(fySnapshot.agesHaveNaN, false);
+
+      // "New message" starts on "Choose a seat" with Send disabled and active line's seats first
+      await cdp.click("#fy-new-msg-btn");
+      const newMsgInit = await cdp.eval<{
+        val: string;
+        firstOpt: string;
+        secondOpt: string;
+        sendDisabled: boolean;
+      }>(`(() => {
+        const sel = document.getElementById("fy-new-seat-select");
+        const send = document.querySelector("#for-you-sec .fy-new-box button.fy-send-btn");
+        return {
+          val: sel?.value ?? "missing",
+          firstOpt: sel?.options?.[0]?.textContent ?? "",
+          secondOpt: sel?.options?.[1]?.textContent ?? "",
+          sendDisabled: Boolean(send?.disabled),
+        };
+      })()`);
+      assert.equal(newMsgInit.val, "");
+      assert.equal(newMsgInit.firstOpt, "Choose a seat");
+      assert.ok(newMsgInit.secondOpt.startsWith("my-fleet · @"));
+      assert.equal(newMsgInit.sendDisabled, true);
+      await cdp.click("#fy-new-msg-btn");
 
       // Dismiss cross-line waiting question on solo-desk:lead ("No answer needed")
       await cdp.click(
@@ -473,7 +509,8 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         '(document.querySelector(\'#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000002"]\')?.textContent ?? "").includes("No answer needed")',
       );
 
-      // Reply inline to my-fleet:ios waiting question while keeping original message visible above
+      // Reply inline to my-fleet:ios waiting question while keeping original message visible above,
+      // and verify at 420px narrow window the panel stays inside with 12px margins and Send reachable
       await cdp.eval(`(() => {
         const card = document.querySelector('#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000001"]');
         const btn = Array.from(card.querySelectorAll("button")).find((b) => b.textContent?.includes("Reply"));
@@ -482,18 +519,56 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor(
         "document.querySelector('#for-you-sec .fy-card[data-for-you-id=\"01JF0000000000000000000001\"] textarea.fy-compose-input') !== null",
       );
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 420,
+        height: 800,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      try {
+        const narrowRects = await cdp.eval<{
+          stackLeft: number;
+          stackRight: number;
+          sendLeft: number;
+          sendRight: number;
+        }>(`(() => {
+          const stack = document.querySelector("#triage-dock .triage-stack");
+          const send = document.querySelector('#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000001"] button.fy-send-btn');
+          const sr = stack.getBoundingClientRect();
+          const br = send.getBoundingClientRect();
+          return {
+            stackLeft: sr.left,
+            stackRight: sr.right,
+            sendLeft: br.left,
+            sendRight: br.right,
+          };
+        })()`);
+        assert.ok(
+          narrowRects.stackLeft >= 11 && narrowRects.stackRight <= 409,
+          `420px panel must leave 12px free on each side: ${JSON.stringify(narrowRects)}`,
+        );
+        assert.ok(
+          narrowRects.sendLeft >= 12 && narrowRects.sendRight <= 409,
+          `420px Send button must stay inside window: ${JSON.stringify(narrowRects)}`,
+        );
+      } finally {
+        await cdp.send("Emulation.clearDeviceMetricsOverride", {});
+      }
       const inlineReplyCheck = await cdp.eval<{
         bodyVisible: boolean;
         warnVisible: boolean;
+        windowCaveatCount: number;
       }>(`(() => {
         const card = document.querySelector('#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000001"]');
         return {
           bodyVisible: (card?.querySelector(".fy-body-text")?.textContent ?? "").includes("TestFlight"),
           warnVisible: (card?.querySelector(".drawer-compose-warn")?.textContent ?? "").includes("does not answer that prompt"),
+          windowCaveatCount: card?.querySelectorAll(".fy-window-caveat").length ?? 0,
         };
       })()`);
       assert.equal(inlineReplyCheck.bodyVisible, true);
       assert.equal(inlineReplyCheck.warnVisible, true);
+      assert.equal(inlineReplyCheck.windowCaveatCount, 0);
       await cdp.eval(`(() => {
         const card = document.querySelector('#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000001"]');
         const ta = card.querySelector("textarea.fy-compose-input");

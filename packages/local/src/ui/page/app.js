@@ -396,6 +396,7 @@ const page = {
   activeOnly: false,
   showMiniMap: true,
   triageOpen: false,
+  triageFocusForYou: false,
   /** @type {"all" | "needs" | "mine"} */
   timelineFilter: "all",
   /** @type {"normal" | "compact" | "expanded"} */
@@ -798,6 +799,7 @@ const forYouCtrl = createForYouController({
         setEntryMode(false);
         setConstellationMode(false);
         page.triageOpen = true;
+        page.triageFocusForYou = true;
         el("triage-dock").removeAttribute("data-sig");
         draw();
       },
@@ -870,6 +872,7 @@ const collabCtrl = createCollabViewController({
     page.closedThreads.add(rootId);
     draw();
   },
+  getForYouThreadState: () => forYouCtrl.getThreadDecisionState(),
   draw,
 });
 
@@ -967,6 +970,7 @@ async function fetchLineSnapshot(line) {
   }
   snap.threads = buildThreads(snap.messages.values(), snap.objects, {
     closedIds: page.closedThreads,
+    forYou: forYouCtrl.getThreadDecisionState(),
   });
 }
 
@@ -1625,9 +1629,19 @@ function renderBackgroundPill() {
 
 function renderAll() {
   const now = Date.now();
+  const forYouThreadState = forYouCtrl.getThreadDecisionState();
   page.threads = buildThreads(page.messages.values(), page.status.objects, {
     closedIds: page.closedThreads,
+    forYou: forYouThreadState,
   });
+  for (const snap of page.allLines.values()) {
+    if (snap.line !== page.line) {
+      snap.threads = buildThreads(snap.messages.values(), snap.objects, {
+        closedIds: page.closedThreads,
+        forYou: forYouThreadState,
+      });
+    }
+  }
   const hiddenAlerts = effectiveHiddenAlertKeys(now);
   const gov = visibleDecisionInbox();
   const otherBlockers = collectOtherLineBlockers();
@@ -1761,6 +1775,7 @@ function renderAll() {
     doc: document,
     dockEl: el("triage-dock"),
     needsPill: /** @type {HTMLButtonElement} */ (el("needs-pill")),
+    forYouPill: /** @type {HTMLButtonElement | null} */ (document.getElementById("for-you-pill")),
     objects: page.status.objects,
     threads: page.threads,
     localDevice: page.localDevice,
@@ -1771,6 +1786,7 @@ function renderAll() {
     forYouSupported: page.forYouSupported,
     forYouCounts: page.forYouCounts,
     forYouElement: forYouCtrl.element,
+    focusForYou: page.triageFocusForYou,
     priorityOverrides: page.priorityOverrides,
     triageOpen: page.triageOpen,
     suppressDock: page.entryMode || page.constellationMode,
@@ -1778,6 +1794,7 @@ function renderAll() {
     now,
     onToggleOpen: () => {
       page.triageOpen = !page.triageOpen;
+      if (!page.triageOpen) page.triageFocusForYou = false;
       el("triage-dock").removeAttribute("data-sig");
       draw();
     },
@@ -2215,11 +2232,30 @@ function wire() {
   });
 
   // Topbar popovers
+  document.getElementById("for-you-pill")?.addEventListener("click", () => {
+    showView("now");
+    setEntryMode(false);
+    setConstellationMode(false);
+    if (page.triageOpen && page.triageFocusForYou) {
+      page.triageOpen = false;
+      page.triageFocusForYou = false;
+    } else {
+      page.triageOpen = true;
+      page.triageFocusForYou = true;
+    }
+    el("triage-dock").removeAttribute("data-sig");
+    draw();
+    if (page.triageOpen) {
+      const stackEl = el("triage-dock").querySelector(".triage-stack");
+      if (stackEl instanceof HTMLElement) stackEl.scrollTop = 0;
+    }
+  });
   el("needs-pill").addEventListener("click", () => {
     showView("now");
     setEntryMode(false);
     setConstellationMode(false);
     page.triageOpen = !page.triageOpen;
+    page.triageFocusForYou = false;
     el("triage-dock").removeAttribute("data-sig");
     draw();
   });

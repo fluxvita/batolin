@@ -455,7 +455,7 @@ export function createPopoversController(deps) {
         deps.saveNotifyPrefs({ desktop: v });
       }),
       mkToggle(
-        "Desktop notifications for For you questions (no message text)",
+        "Notify me when a session asks me something (without its text)",
         Boolean(prefs.forYouDesktop),
         (v) => {
           if (v && typeof Notification !== "undefined" && Notification.permission === "default") {

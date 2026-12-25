@@ -3,12 +3,13 @@
 //     messages via `person.mark` (`as: "read" | "dismissed"`, at most 100 IDs per request).
 //   - Driven strictly by `board.follow`'s `for_you: { unread, questions }` result and events
 //     (hidden when `for_you` is `null` on an older local process; zero extra `log.follow` streams).
-//   - Waiting `question`s come first (oldest first); remaining messages follow newest first;
-//     consecutive messages from the same `(line, seat)` fold together.
-//   - Renders plain text with 0048 safe HTTPS link confirmation only (no buttons/commands parsed
-//     from session prose), clearly separated from verified proposals/joins and terminal prompts.
-//   - Reuses the single shared #707 composer (`drawerCtrl.publishToSeat` & per-seat drafts) for
-//     inline replies (`reply_to`, keeping the original message alongside) and `"New message"`.
+//   - Waiting `question`s come first (oldest first) and are NEVER folded; remaining messages
+//     follow newest first and fold consecutive messages from the same `(line, seat)`.
+//   - Renders plain text with 0048 safe HTTPS link confirmation only (exact host shown alone on
+//     each chip; full URL & path in confirmation; never truncates a URL across the 240-char cut),
+//     clearly separated from verified proposals/joins and terminal prompts.
+//   - Reuses the single shared #707 composer (`drawerCtrl.publishToSeat`), keeping inline reply
+//     drafts isolated by `message.id` while `"New message"` shares per-seat drafts with the drawer.
 
 import { te } from "./canvas-shared.js";
 import {
@@ -17,7 +18,7 @@ import {
   PERMISSION_WAIT_NOTE,
   SENDING_UNAVAILABLE_MESSAGE,
 } from "./capabilities.js";
-import { isSeat, seatQuestion } from "./graph.js";
+import { isSeat } from "./graph.js";
 import { iconEl } from "./icons.js";
 import { textElement, visible } from "./text.js";
 import { agoText, clock, parseLinks } from "./threads.js";
@@ -134,9 +135,10 @@ function cmpAsc(a, b) {
 /**
  * Orders and folds `"For you"` messages strictly per spec §4.13 & decision 0055:
  *   1. Waiting questions (`mark === "question" && !answered && !dismissed`) come FIRST, ordered
- *      oldest first (`先来的在前`) so the longest-waiting question is answered first.
+ *      oldest first (`先来的在前`) so the longest-waiting question is answered first, and are
+ *      never folded so every unanswered question stands directly visible.
  *   2. All other messages follow ordered newest first (`其余按时间，新的在前`).
- *   3. Within each section, consecutive messages from the same `(line, seat)` fold together.
+ *   3. Within the non-waiting section, consecutive messages from the same `(line, seat)` fold together.
  * @param {Iterable<ForYouItem>} items
  * @param {{ waitingOnly?: boolean }} [opts]
  * @returns {ForYouFoldGroup[]}
@@ -155,12 +157,23 @@ export function sortAndFoldForYouItems(items, opts = {}) {
         .filter((it) => !it.isWaitingQuestion)
         .sort((a, b) => cmpAsc(b.ts, a.ts) || cmpAsc(b.id, a.id));
 
+  /** @type {ForYouFoldGroup[]} */
+  const waitingGroups = waiting.map((item) => ({
+    key: `w:${item.id}`,
+    line: item.line,
+    seat: item.seat,
+    lead: item,
+    extra: [],
+    all: [item],
+    isWaitingSection: true,
+    unreadIds: item.read ? [] : [item.id],
+  }));
+
   /**
    * @param {ForYouItem[]} list
-   * @param {boolean} isWaitingSection
    * @returns {ForYouFoldGroup[]}
    */
-  const foldSection = (list, isWaitingSection) => {
+  const foldRest = (list) => {
     /** @type {ForYouFoldGroup[]} */
     const groups = [];
     for (const item of list) {
@@ -171,13 +184,13 @@ export function sortAndFoldForYouItems(items, opts = {}) {
         if (!item.read) prev.unreadIds.push(item.id);
       } else {
         groups.push({
-          key: `${isWaitingSection ? "w" : "r"}:${item.id}`,
+          key: `r:${item.id}`,
           line: item.line,
           seat: item.seat,
           lead: item,
           extra: [],
           all: [item],
-          isWaitingSection,
+          isWaitingSection: false,
           unreadIds: item.read ? [] : [item.id],
         });
       }
@@ -185,7 +198,7 @@ export function sortAndFoldForYouItems(items, opts = {}) {
     return groups;
   };
 
-  return [...foldSection(waiting, true), ...foldSection(rest, false)];
+  return [...waitingGroups, ...foldRest(rest)];
 }
 
 /**
@@ -220,11 +233,24 @@ export function formatForYouQuestionNotification(seat, line) {
 }
 
 /**
+ * Returns true strictly when `seatObj.signals.question` is non-null (spec §4.13: an active prompt
+ * inside the session's own window that a batolin message cannot answer).
+ * @param {Record<string, unknown> | undefined} seatObj
+ * @returns {boolean}
+ */
+export function hasInWindowPrompt(seatObj) {
+  if (seatObj === undefined || seatObj === null || typeof seatObj !== "object") return false;
+  const sig = /** @type {Record<string, unknown> | undefined} */ (seatObj["signals"]);
+  if (sig === undefined || sig === null || typeof sig !== "object") return false;
+  return sig["question"] !== null && sig["question"] !== undefined;
+}
+
+/**
  * Computes pre-send caveats for replying or writing to `(line, seat)` from `"For you"` (spec §4.13):
  *   - Seat gone from `line`
  *   - Seat stopped without `waiting_for_message` wake-up
  *   - Seat currently paused on an in-window prompt (`signals.question !== null`)
- *   - Seat waiting on tool permission (`PERMISSION_WAIT_NOTE`)
+ *   - Seat waiting on tool permission (`PERMISSION_WAIT_NOTE`, suppressed when `windowPrompt` already warns)
  *   - Line rules `cannot_answer` (`CANNOT_ANSWER_WARNING`)
  * @param {{
  *   line: string,
@@ -260,14 +286,12 @@ export function describeForYouSeatCaveats(input) {
     seatObj !== undefined && isStopped && launcherCode !== "waiting_for_message"
       ? `@${seat} is stopped and does not start when a message arrives. Start it or open a session so it receives your message.`
       : null;
-  const sq = seatObj !== undefined ? seatQuestion(seatObj) : null;
   const att = /** @type {{ kind?: unknown } | undefined} */ (seatObj?.["attention"]);
-  const windowPrompt =
-    sq !== null
-      ? `@${seat} is waiting on a prompt in its own session window. Sending a message here does not answer that prompt — enter the session to answer it.`
-      : null;
+  const windowPrompt = hasInWindowPrompt(seatObj)
+    ? `@${seat} is waiting on a prompt in its own session window. Sending a message here does not answer that prompt — enter the session to answer it.`
+    : null;
   const permissionWait =
-    sq?.kind === "permission" || att?.kind === "permission" ? PERMISSION_WAIT_NOTE : null;
+    windowPrompt === null && att?.kind === "permission" ? PERMISSION_WAIT_NOTE : null;
   return {
     seatGone: null,
     seatStopped,
@@ -278,8 +302,8 @@ export function describeForYouSeatCaveats(input) {
 }
 
 /**
- * Collects all seats owned by `me` across all followed lines for `"New message"` in `"For you"`.
- * Never includes foreign collaborators' seats or sources.
+ * Collects all seats owned by `me` across all followed lines for `"New message"` in `"For you"`,
+ * placing seats of `activeLine` first. Never includes foreign collaborators' seats or sources.
  * @param {Map<string, { objects?: Map<string, Record<string, unknown>> }>} allLines
  * @param {string | null} activeLine
  * @param {Map<string, Record<string, unknown>>} activeObjects
@@ -310,48 +334,73 @@ export function collectOwnedSeatsAcrossLines(allLines, activeLine, activeObjects
   };
   for (const [ln, snap] of allLines.entries()) ingest(ln, snap.objects);
   if (activeLine !== null && activeLine !== "") ingest(activeLine, activeObjects);
-  return [...found.values()].sort((a, b) => cmpAsc(a.line, b.line) || cmpAsc(a.seat, b.seat));
+  return [...found.values()].sort(
+    (a, b) =>
+      (a.line === activeLine ? 0 : 1) - (b.line === activeLine ? 0 : 1) ||
+      cmpAsc(a.line, b.line) ||
+      cmpAsc(a.seat, b.seat),
+  );
 }
 
 /**
- * Renders `body` strictly as plain text with 0048-validated HTTPS link buttons that open the
- * in-page link confirmation sheet. Never extracts action buttons, commands, or options from prose.
+ * Renders `fullBody` strictly as plain text with 0048-validated HTTPS link chips that show the
+ * exact host alone (decision 0048; full address & path in the confirmation sheet). Parses links on
+ * the complete text before applying `opts.maxChars`, leaving any link that crosses the cut as plain
+ * text so a truncated URL never opens a wrong address.
  * @param {Document} doc
  * @param {HTMLElement} host
- * @param {string} body
+ * @param {string} fullBody
  * @param {{
  *   line: string,
  *   seat: string,
  *   openLinkConfirm?: (lk: { url: string, host: string, label: string }, src: { seat: string, line: string, title: string | null }) => void,
  * }} ctx
+ * @param {{ maxChars?: number | null }} [opts]
  */
-export function renderForYouMessageBody(doc, host, body, ctx) {
+export function renderForYouMessageBody(doc, host, fullBody, ctx, opts = {}) {
   host.replaceChildren();
-  const safeLinks = parseLinks(body, false);
+  const maxChars =
+    typeof opts.maxChars === "number" && Number.isFinite(opts.maxChars) && opts.maxChars > 0
+      ? Math.floor(opts.maxChars)
+      : null;
+  const isTruncated = maxChars !== null && fullBody.length > maxChars;
+  const safeLinks = parseLinks(fullBody);
   if (safeLinks.length === 0 || ctx.openLinkConfirm === undefined) {
-    host.append(textElement(doc, "p", body, { className: "fy-body-text", multiline: true }));
+    const shown = isTruncated ? `${fullBody.slice(0, maxChars).trimEnd()}…` : fullBody;
+    host.append(textElement(doc, "p", shown, { className: "fy-body-text", multiline: true }));
     return;
   }
+  const limit = isTruncated ? maxChars : fullBody.length;
   const p = doc.createElement("p");
   p.className = "fy-body-text";
   let cursor = 0;
+  let appendedEllipsis = false;
   for (const lk of safeLinks) {
-    const idx = body.indexOf(lk.url, cursor);
+    const idx = fullBody.indexOf(lk.url, cursor);
     if (idx < 0) continue;
+    if (idx >= limit) break;
     if (idx > cursor) {
-      p.append(doc.createTextNode(visible(body.slice(cursor, idx), { multiline: true })));
+      p.append(doc.createTextNode(visible(fullBody.slice(cursor, idx), { multiline: true })));
+    }
+    if (idx + lk.url.length > limit) {
+      // Link crosses the preview cut: leave the clipped prefix as plain text rather than a broken URL.
+      p.append(
+        doc.createTextNode(
+          visible(`${fullBody.slice(idx, limit).trimEnd()}…`, { multiline: true }),
+        ),
+      );
+      cursor = limit;
+      appendedEllipsis = true;
+      break;
     }
     const btn = doc.createElement("button");
     btn.type = "button";
-    btn.className = "safe-link-btn";
+    btn.className = "dec-ref-chip safe-link-btn fy-safe-link";
     btn.setAttribute("data-safe-link-host", lk.host);
-    btn.title = visible(`Review external link (${lk.host})`);
+    btn.title = visible(lk.url);
     btn.append(
       iconEl(doc, "external-arrow", { size: 10 }),
       te(doc, "span", lk.host, { className: "safe-link-host" }),
-      ...(lk.label !== "" && lk.label !== lk.host
-        ? [te(doc, "span", lk.label, { className: "safe-link-label" })]
-        : []),
     );
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -364,8 +413,14 @@ export function renderForYouMessageBody(doc, host, body, ctx) {
     p.append(btn);
     cursor = idx + lk.url.length;
   }
-  if (cursor < body.length) {
-    p.append(doc.createTextNode(visible(body.slice(cursor), { multiline: true })));
+  if (cursor < limit) {
+    const tail = isTruncated
+      ? `${fullBody.slice(cursor, limit).trimEnd()}…`
+      : fullBody.slice(cursor);
+    p.append(doc.createTextNode(visible(tail, { multiline: true })));
+    if (isTruncated) appendedEllipsis = true;
+  } else if (isTruncated && !appendedEllipsis) {
+    p.append(doc.createTextNode("…"));
   }
   host.append(p);
 }
@@ -382,11 +437,13 @@ export function renderForYouMessageBody(doc, host, body, ctx) {
  *     isSeatInFlight: (line: string | null, seat: string) => boolean,
  *     syncComposerRules: (line: string | null, seat: string) => void,
  *     getSentOutcome: (messageId: string, line: string | null, seat: string, relayed: boolean) => { state: string, text: string },
- *     publishToSeat: (opts: { line: string | null, seat: string | null, deliverNow?: boolean, replyTo?: string | null }) => Promise<{ ok: boolean, messageId: string | null, relayed: boolean, limitNotice: string | null, errorText: string | null }>,
+ *     refreshLineSentEvents?: (line: string | null) => Promise<boolean>,
+ *     publishToSeat: (opts: { line: string | null, seat: string | null, body?: string, deliverNow?: boolean, replyTo?: string | null }) => Promise<{ ok: boolean, messageId: string | null, relayed: boolean, limitNotice: string | null, errorText: string | null }>,
  *     openLinkConfirm: (lk: { url: string, host: string, label: string }, src: { seat: string, line: string, title: string | null }) => void,
  *     openSeatDrawer: (seat: string, opts?: { line?: string }) => void,
  *     enterSeatAction: (seat: string, line: string, btn: HTMLButtonElement) => Promise<void> | void,
  *   },
+ *   maxWaitingPages?: number,
  *   onNotifyQuestion?: (item: ForYouItem) => void,
  *   draw: () => void,
  * }} deps
@@ -394,6 +451,7 @@ export function renderForYouMessageBody(doc, host, body, ctx) {
 export function createForYouController(deps) {
   const doc = deps.doc ?? document;
   const { page, drawerCtrl } = deps;
+  const maxWaitingPages = Math.max(1, deps.maxWaitingPages ?? 20);
   const rootEl = doc.createElement("section");
   rootEl.id = "for-you-sec";
   rootEl.className = "tr-foryou-sec";
@@ -402,15 +460,17 @@ export function createForYouController(deps) {
   const itemsById = new Map();
   /** @type {string | null} */
   let nextCursor = null;
+  let loadedOlderPages = false;
+  let unshownWaitingCount = 0;
   let loading = false;
   let loadingMore = false;
   let fetchSeq = 0;
   let waitingOnly = false;
   let newMsgOpen = false;
-  /** @type {string} `"<line>\0<seat>"` */
+  /** @type {string} `"<line>\0<seat>"` or `""` when not yet chosen */
   let newMsgTarget = "";
   let newMsgDeliverNow = false;
-  /** @type {{ messageId: string, relayed: boolean, limitNotice: string | null } | null} */
+  /** @type {{ messageId: string, line: string, seat: string, relayed: boolean, limitNotice: string | null } | null} */
   let newMsgSent = null;
   /** @type {string | null} */
   let newMsgError = null;
@@ -420,8 +480,12 @@ export function createForYouController(deps) {
   let replyDeliverNow = false;
   /** @type {string | null} */
   let replyError = null;
+  /** @type {Map<string, string>} reply drafts isolated per `message.id` */
+  const replyDraftsByMessageId = new Map();
   /** @type {Map<string, { messageId: string, line: string, seat: string, relayed: boolean, limitNotice: string | null }>} */
   const replySentByQuestion = new Map();
+  /** @type {Set<string>} tracks one-shot `log.query` checks per `(messageId, answeredState)` */
+  const queriedLogStates = new Set();
 
   /** @type {Set<string>} */
   const expandedFolds = new Set();
@@ -432,6 +496,7 @@ export function createForYouController(deps) {
   let questionsSeeded = false;
   /** @type {Set<string>} */
   const rulesRequestedLines = new Set();
+  let lastRenderSig = "";
 
   /** @param {string} line @param {string} seat */
   function seatObjectFor(line, seat) {
@@ -464,54 +529,207 @@ export function createForYouController(deps) {
     drawerCtrl.syncComposerRules(line, seat);
   }
 
+  /**
+   * Returns `"For you"`'s authoritative waiting vs resolved message IDs for `buildThreads`
+   * (spec §4.13, #715): answered or `"No answer needed"` waits nowhere; read-and-not-answered still waits.
+   * @returns {{ waitingIds: Set<string>, resolvedIds: Set<string> } | null}
+   */
+  function getThreadDecisionState() {
+    if (!page.forYouSupported) return null;
+    /** @type {Set<string>} */
+    const waitingIds = new Set();
+    /** @type {Set<string>} */
+    const resolvedIds = new Set();
+    for (const item of itemsById.values()) {
+      if (item.isWaitingQuestion) waitingIds.add(item.id);
+      else resolvedIds.add(item.id);
+    }
+    return { waitingIds, resolvedIds };
+  }
+
   /** @param {readonly string[]} ids @param {"read" | "dismissed"} as */
   async function markMessages(ids, as) {
     const chunks = chunkMarkIds(ids);
     if (chunks.length === 0) return;
+    /** @type {Map<string, { read: boolean, dismissed: boolean, isWaitingQuestion: boolean }>} */
+    const prevById = new Map();
     for (const id of ids) {
       const cur = itemsById.get(id);
-      if (cur !== undefined) {
+      if (cur !== undefined && !prevById.has(id)) {
+        prevById.set(id, {
+          read: cur.read,
+          dismissed: cur.dismissed,
+          isWaitingQuestion: cur.isWaitingQuestion,
+        });
         cur.read = true;
         if (as === "dismissed") cur.dismissed = true;
         cur.isWaitingQuestion = cur.mark === "question" && !cur.answered && !cur.dismissed;
       }
     }
-    render();
-    for (const chunk of chunks) {
-      await deps.ask("person.mark", { message_ids: chunk, as });
+    render({ force: true });
+    deps.draw();
+    let rolledBack = false;
+    for (let idx = 0; idx < chunks.length; idx++) {
+      const chunk = chunks[idx];
+      if (chunk === undefined) continue;
+      let ok = false;
+      try {
+        const r = await deps.ask("person.mark", { message_ids: chunk, as });
+        ok = Boolean(r?.ok);
+      } catch {
+        ok = false;
+      }
+      if (!ok) {
+        for (let restIdx = idx; restIdx < chunks.length; restIdx++) {
+          for (const id of chunks[restIdx] ?? []) {
+            const cur = itemsById.get(id);
+            const prev = prevById.get(id);
+            if (cur !== undefined && prev !== undefined) {
+              cur.read = prev.read;
+              cur.dismissed = prev.dismissed;
+              cur.isWaitingQuestion = prev.isWaitingQuestion;
+            }
+          }
+        }
+        rolledBack = true;
+        break;
+      }
+    }
+    if (rolledBack) {
+      render({ force: true });
+      deps.draw();
     }
   }
 
   /** @param {{ initial?: boolean }} [opts] */
   async function refreshInbox(opts = {}) {
     if (!page.forYouSupported) return;
+    if (opts.initial === true) {
+      itemsById.clear();
+      nextCursor = null;
+      loadedOlderPages = false;
+      queriedLogStates.clear();
+    }
     const mySeq = ++fetchSeq;
     loading = true;
     render();
-    const [waitRes, allRes] = await Promise.all([
+    const [firstWaitRes, allRes] = await Promise.all([
       deps.ask("person.inbox", { waiting: true, limit: 50 }),
       deps.ask("person.inbox", { limit: 50 }),
     ]);
     if (mySeq !== fetchSeq) return;
-    loading = false;
-    if (!waitRes?.ok && !allRes?.ok) {
+    if (!firstWaitRes?.ok && !allRes?.ok) {
+      loading = false;
       render();
       return;
     }
-    const waitPage = waitRes?.ok
-      ? normalizePersonInboxPage(waitRes.result)
+    const firstWaitPage = firstWaitRes?.ok
+      ? normalizePersonInboxPage(firstWaitRes.result)
       : { items: [], next: null };
+    /** @type {ForYouItem[]} */
+    const allWaitingItems = [...firstWaitPage.items];
+    let waitNext = firstWaitPage.next;
+    let pagesFetched = 1;
+    while (waitNext !== null && pagesFetched < maxWaitingPages) {
+      const moreWaitRes = await deps.ask("person.inbox", {
+        waiting: true,
+        limit: 50,
+        before: waitNext,
+      });
+      if (mySeq !== fetchSeq) return;
+      if (!moreWaitRes?.ok) break;
+      const moreWaitPage = normalizePersonInboxPage(moreWaitRes.result);
+      pagesFetched++;
+      if (moreWaitPage.items.length === 0) {
+        waitNext = null;
+        break;
+      }
+      for (const it of moreWaitPage.items) allWaitingItems.push(it);
+      waitNext = moreWaitPage.next;
+    }
+    loading = false;
     const allPage = allRes?.ok
       ? normalizePersonInboxPage(allRes.result)
       : { items: [], next: null };
 
-    itemsById.clear();
-    for (const it of allPage.items) itemsById.set(it.id, it);
-    for (const it of waitPage.items) itemsById.set(it.id, it);
-    nextCursor = allPage.next;
+    // Merge fresh pages into `itemsById` without dropping older paginated messages or the item
+    // currently being answered.
+    /** @type {Set<string>} */
+    const freshIds = new Set();
+    /** @type {Set<string>} */
+    const freshWaitingIds = new Set();
+    for (const it of allPage.items) {
+      freshIds.add(it.id);
+      itemsById.set(it.id, it);
+    }
+    for (const it of allWaitingItems) {
+      freshIds.add(it.id);
+      freshWaitingIds.add(it.id);
+      itemsById.set(it.id, it);
+    }
+    if (waitNext === null) {
+      for (const [oldId, oldItem] of itemsById.entries()) {
+        if (!freshIds.has(oldId) && oldItem.isWaitingQuestion && !freshWaitingIds.has(oldId)) {
+          oldItem.isWaitingQuestion = false;
+          if (!oldItem.dismissed) oldItem.answered = true;
+        }
+      }
+    }
+    if (!loadedOlderPages) {
+      nextCursor = allPage.next;
+    }
+
+    // `log.follow` only follows `page.line`: ask `log.query` once for any sent message's own line
+    // when an answer came back unanswered or was sent on another line so `not_sent` / `rejected`
+    // reasons show immediately without switching lines.
+    if (typeof drawerCtrl.refreshLineSentEvents === "function") {
+      /** @type {Set<string>} */
+      const linesToQuery = new Set();
+      for (const [qId, tracked] of replySentByQuestion.entries()) {
+        const qItem = itemsById.get(qId);
+        const out = drawerCtrl.getSentOutcome(
+          tracked.messageId,
+          tracked.line,
+          tracked.seat,
+          tracked.relayed,
+        );
+        const stateKey = `${tracked.messageId}:${qItem?.answered ? "1" : "0"}`;
+        if (
+          tracked.line !== "" &&
+          out.state !== "refused" &&
+          out.state !== "handed" &&
+          (tracked.line !== page.line || qItem?.answered === false) &&
+          !queriedLogStates.has(stateKey)
+        ) {
+          queriedLogStates.add(stateKey);
+          linesToQuery.add(tracked.line);
+        }
+      }
+      if (newMsgSent !== null && newMsgSent.line !== "" && newMsgSent.line !== page.line) {
+        const nmOut = drawerCtrl.getSentOutcome(
+          newMsgSent.messageId,
+          newMsgSent.line,
+          newMsgSent.seat,
+          newMsgSent.relayed,
+        );
+        const nmKey = `new:${newMsgSent.messageId}`;
+        if (nmOut.state !== "refused" && nmOut.state !== "handed" && !queriedLogStates.has(nmKey)) {
+          queriedLogStates.add(nmKey);
+          linesToQuery.add(newMsgSent.line);
+        }
+      }
+      if (linesToQuery.size > 0) {
+        await Promise.all([...linesToQuery].map((ln) => drawerCtrl.refreshLineSentEvents?.(ln)));
+        if (mySeq !== fetchSeq) return;
+      }
+    }
+
+    const currentWaiting = [...itemsById.values()].filter((it) => it.isWaitingQuestion);
+    const totalExpectedWaiting = Math.max(0, page.forYouCounts?.questions ?? 0);
+    unshownWaitingCount =
+      waitNext !== null ? Math.max(1, totalExpectedWaiting - currentWaiting.length) : 0;
 
     // Seed pre-existing questions on initial fetch; notify only for newly arrived waiting questions.
-    const currentWaiting = [...itemsById.values()].filter((it) => it.isWaitingQuestion);
     if (!questionsSeeded || opts.initial === true) {
       for (const it of currentWaiting) seenQuestionIds.add(it.id);
       questionsSeeded = true;
@@ -532,7 +750,7 @@ export function createForYouController(deps) {
     const cursor = nextCursor;
     const mySeq = fetchSeq;
     loadingMore = true;
-    render();
+    render({ force: true });
     const r = await deps.ask("person.inbox", { limit: 50, before: cursor });
     if (mySeq !== fetchSeq) {
       loadingMore = false;
@@ -543,13 +761,65 @@ export function createForYouController(deps) {
       const pg = normalizePersonInboxPage(r.result);
       for (const it of pg.items) itemsById.set(it.id, it);
       nextCursor = pg.next;
+      loadedOlderPages = true;
     }
-    render();
+    render({ force: true });
+  }
+
+  /**
+   * Opens `"New message"`, empty (`"Choose a seat"`) unless explicitly opened from a seat's details.
+   * @param {{ line: string, seat: string } | null} [target]
+   */
+  function openNewMessage(target = null) {
+    newMsgOpen = true;
+    newMsgTarget = target?.line && target.seat ? `${target.line}\0${target.seat}` : "";
+    newMsgDeliverNow = false;
+    newMsgError = null;
+    newMsgSent = null;
+    render({ force: true });
+  }
+
+  /**
+   * Builds a disabled composer placeholder shown in `"New message"` while `"Choose a seat"` is selected.
+   * @param {() => void} onCancel
+   */
+  function buildUnchosenSeatComposer(onCancel) {
+    const form = doc.createElement("form");
+    form.className = "fy-composer is-unchosen";
+    form.dataset["fyComposeSeat"] = "";
+    const ta = doc.createElement("textarea");
+    ta.className = "drawer-compose-input fy-compose-input";
+    ta.rows = 2;
+    ta.disabled = true;
+    ta.placeholder = "Choose a seat above to write a message…";
+    const foot = doc.createElement("div");
+    foot.className = "drawer-compose-foot fy-compose-foot";
+    const left = doc.createElement("div");
+    left.className = "drawer-compose-left fy-compose-left";
+    const right = doc.createElement("div");
+    right.className = "dec-actions fy-compose-actions";
+    const cancelBtn = doc.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "btn-subtle sm";
+    cancelBtn.textContent = "Cancel";
+    cancelBtn.addEventListener("click", onCancel);
+    const sendBtn = doc.createElement("button");
+    sendBtn.type = "submit";
+    sendBtn.className = "btn-gold sm fy-send-btn";
+    sendBtn.disabled = true;
+    sendBtn.append(iconEl(doc, "send", { size: 11 }), te(doc, "span", "Send"));
+    right.append(cancelBtn, sendBtn);
+    foot.append(left, right);
+    form.append(ta, foot);
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+    });
+    return form;
   }
 
   /**
    * Builds the shared #707 composer widget for `(line, seat)` (used both for inline `reply_to`
-   * replies and for `"New message"`). Preserves focus if re-rendered while not actively typing.
+   * replies and for `"New message"`).
    * @param {{
    *   line: string,
    *   seat: string,
@@ -606,6 +876,20 @@ export function createForYouController(deps) {
       );
     }
 
+    const replyMsgId = cfg.replyTo;
+    const getDraft = () =>
+      replyMsgId !== null
+        ? (replyDraftsByMessageId.get(replyMsgId) ?? "")
+        : drawerCtrl.getSeatDraft(cfg.line, cfg.seat);
+    const setDraft = (/** @type {string} */ val) => {
+      if (replyMsgId !== null) {
+        if (val === "") replyDraftsByMessageId.delete(replyMsgId);
+        else replyDraftsByMessageId.set(replyMsgId, val);
+      } else {
+        drawerCtrl.setSeatDraft(cfg.line, cfg.seat, val);
+      }
+    };
+
     const ta = doc.createElement("textarea");
     ta.className = "drawer-compose-input fy-compose-input";
     ta.rows = 2;
@@ -613,10 +897,10 @@ export function createForYouController(deps) {
     ta.placeholder =
       unavailable !== null
         ? unavailable
-        : cfg.replyTo !== null
+        : replyMsgId !== null
           ? `Reply to @${cfg.seat} on ${cfg.line}…`
           : `Message @${cfg.seat} on ${cfg.line}…`;
-    ta.value = drawerCtrl.getSeatDraft(cfg.line, cfg.seat);
+    ta.value = getDraft();
 
     const nowNote = textElement(doc, "p", cfg.deliverNow ? DELIVER_NOW_NOTE : "", {
       className: "drawer-compose-now-note",
@@ -625,7 +909,7 @@ export function createForYouController(deps) {
 
     const radioName = `fy-deliver-${cfg.replyTo ?? "new"}-${cfg.line}-${cfg.seat}`;
     const deliveryWrap = doc.createElement("div");
-    deliveryWrap.className = "drawer-compose-delivery";
+    deliveryWrap.className = "drawer-compose-delivery fy-compose-delivery";
     deliveryWrap.setAttribute("role", "radiogroup");
     deliveryWrap.setAttribute("aria-label", "Delivery timing");
 
@@ -674,7 +958,7 @@ export function createForYouController(deps) {
     );
 
     ta.addEventListener("input", () => {
-      drawerCtrl.setSeatDraft(cfg.line, cfg.seat, ta.value);
+      setDraft(ta.value);
       sendBtn.disabled = disabled || ta.value.trim() === "";
     });
 
@@ -719,13 +1003,17 @@ export function createForYouController(deps) {
       const res = await drawerCtrl.publishToSeat({
         line: cfg.line,
         seat: cfg.seat,
+        ...(replyMsgId !== null ? { body: ta.value } : {}),
         deliverNow: nowInp.checked,
-        replyTo: cfg.replyTo,
+        replyTo: replyMsgId,
       });
       if (!res.ok) {
         cfg.onError(res.errorText);
-        render();
+        render({ force: true });
         return;
+      }
+      if (replyMsgId !== null) {
+        replyDraftsByMessageId.delete(replyMsgId);
       }
       cfg.onSent({
         messageId: res.messageId,
@@ -737,23 +1025,127 @@ export function createForYouController(deps) {
     return form;
   }
 
-  function render() {
+  /**
+   * Computes a deterministic signature of all state rendered inside `#for-you-sec` so background
+   * board draws do not rebuild the DOM (preserving text selection and button focus) when unchanged.
+   * @param {number} nowMs
+   * @param {ForYouFoldGroup[]} groups
+   * @param {{ key: string, line: string, seat: string, state: string }[]} owned
+   */
+  function computeRenderSignature(nowMs, groups, owned) {
+    const counts = page.forYouCounts ?? { unread: 0, questions: 0 };
+    const ageBucket = Math.floor(nowMs / 30_000);
+    const ownedSig = newMsgOpen
+      ? owned
+          .map((s) => {
+            const cannot =
+              page.cannotAnswerByLine instanceof Map &&
+              page.cannotAnswerByLine.get(s.line)?.has(s.seat)
+                ? 1
+                : 0;
+            return `${s.key}:${s.state}:${cannot}:${drawerCtrl.isSeatInFlight(s.line, s.seat) ? 1 : 0}`;
+          })
+          .join(",")
+      : "";
+    const newOutSig =
+      newMsgOpen && newMsgSent !== null
+        ? drawerCtrl.getSentOutcome(
+            newMsgSent.messageId,
+            newMsgSent.line,
+            newMsgSent.seat,
+            newMsgSent.relayed,
+          ).text
+        : "";
+    const groupSig = groups
+      .map((g) =>
+        g.all
+          .map((it) => {
+            const { seatObj, lineKnown } = seatObjectFor(it.line, it.seat);
+            const cannot =
+              page.cannotAnswerByLine instanceof Map &&
+              page.cannotAnswerByLine.get(it.line)?.has(it.seat)
+                ? 1
+                : 0;
+            const win = hasInWindowPrompt(seatObj) ? 1 : 0;
+            const perm =
+              /** @type {{ kind?: unknown } | undefined} */ (seatObj?.["attention"])?.kind ===
+              "permission"
+                ? 1
+                : 0;
+            const st = String(seatObj?.["state"] ?? (lineKnown ? "gone" : "unk"));
+            const tr = replySentByQuestion.get(it.id);
+            const outText =
+              tr !== undefined
+                ? drawerCtrl.getSentOutcome(tr.messageId, tr.line, tr.seat, tr.relayed).text
+                : "";
+            return `${it.id}:${it.read ? 1 : 0}:${it.answered ? 1 : 0}:${it.dismissed ? 1 : 0}:${it.isWaitingQuestion ? 1 : 0}:${st}:${win}:${perm}:${cannot}:${outText}`;
+          })
+          .join(";"),
+      )
+      .join("|");
+    return [
+      page.line ?? "",
+      counts.unread,
+      counts.questions,
+      loading ? 1 : 0,
+      loadingMore ? 1 : 0,
+      waitingOnly ? 1 : 0,
+      newMsgOpen ? 1 : 0,
+      newMsgTarget,
+      newMsgDeliverNow ? 1 : 0,
+      newMsgError ?? "",
+      newOutSig,
+      activeReplyId ?? "",
+      replyDeliverNow ? 1 : 0,
+      replyError ?? "",
+      unshownWaitingCount,
+      nextCursor ?? "",
+      String(page.sendingUnavailableReason ?? ""),
+      page.capabilities?.supportsApiV1 === false ? 0 : 1,
+      [...expandedFolds].sort().join(","),
+      [...expandedItems].sort().join(","),
+      ageBucket,
+      ownedSig,
+      groupSig,
+    ].join("§");
+  }
+
+  /** @param {{ force?: boolean }} [opts] */
+  function render(opts = {}) {
     if (!page.forYouSupported) {
       rootEl.hidden = true;
       rootEl.replaceChildren();
+      lastRenderSig = "";
       return;
     }
-    // Never destroy an actively focused textarea inside For you during background redraws.
-    const activeEl = /** @type {{ tagName?: string, tag?: string } | null} */ (doc.activeElement);
-    const activeTag = String(activeEl?.tagName ?? activeEl?.tag ?? "").toUpperCase();
-    if (
-      activeEl !== null &&
-      typeof rootEl.contains === "function" &&
-      rootEl.contains(/** @type {Node} */ (activeEl)) &&
-      (activeTag === "TEXTAREA" || activeTag === "SELECT")
-    ) {
+    if (opts.force !== true) {
+      const activeEl = /** @type {{ tagName?: string, tag?: string } | null} */ (doc.activeElement);
+      const activeTag = String(activeEl?.tagName ?? activeEl?.tag ?? "").toUpperCase();
+      if (
+        activeEl !== null &&
+        typeof rootEl.contains === "function" &&
+        rootEl.contains(/** @type {Node} */ (activeEl)) &&
+        (activeTag === "TEXTAREA" || activeTag === "SELECT")
+      ) {
+        return;
+      }
+    }
+
+    const nowMs = Date.now();
+    const groups = sortAndFoldForYouItems(itemsById.values(), { waitingOnly });
+    const owned = newMsgOpen
+      ? collectOwnedSeatsAcrossLines(
+          page.allLines instanceof Map ? page.allLines : new Map(),
+          page.line,
+          page.status?.objects instanceof Map ? page.status.objects : new Map(),
+          page.me,
+        )
+      : [];
+    const sig = computeRenderSignature(nowMs, groups, owned);
+    if (opts.force !== true && sig === lastRenderSig && rootEl.childNodes.length > 0) {
       return;
     }
+    lastRenderSig = sig;
 
     rootEl.hidden = false;
     rootEl.replaceChildren();
@@ -778,28 +1170,51 @@ export function createForYouController(deps) {
 
     const headActs = doc.createElement("div");
     headActs.className = "fy-head-acts";
-    const filterBtn = doc.createElement("button");
-    filterBtn.type = "button";
-    filterBtn.id = "fy-filter-waiting-btn";
-    filterBtn.className = `btn-subtle sm${waitingOnly ? " is-on" : ""}`;
-    filterBtn.setAttribute("aria-pressed", String(waitingOnly));
-    filterBtn.textContent = waitingOnly ? "Waiting only" : "All";
-    filterBtn.title = "Toggle showing waiting questions only";
-    filterBtn.addEventListener("click", () => {
-      waitingOnly = !waitingOnly;
-      render();
+    const filterAllBtn = doc.createElement("button");
+    filterAllBtn.type = "button";
+    filterAllBtn.id = "fy-filter-all-btn";
+    filterAllBtn.className = `btn-subtle sm${!waitingOnly ? " is-on" : ""}`;
+    filterAllBtn.setAttribute("aria-pressed", String(!waitingOnly));
+    filterAllBtn.textContent = "All";
+    filterAllBtn.addEventListener("click", () => {
+      if (waitingOnly) {
+        waitingOnly = false;
+        render({ force: true });
+      }
     });
-    headActs.append(filterBtn);
+    const filterWaitingBtn = doc.createElement("button");
+    filterWaitingBtn.type = "button";
+    filterWaitingBtn.id = "fy-filter-waiting-btn";
+    filterWaitingBtn.className = `btn-subtle sm${waitingOnly ? " is-on" : ""}`;
+    filterWaitingBtn.setAttribute("aria-pressed", String(waitingOnly));
+    filterWaitingBtn.textContent = "Waiting for you";
+    filterWaitingBtn.addEventListener("click", () => {
+      if (!waitingOnly) {
+        waitingOnly = true;
+        render({ force: true });
+      }
+    });
+    headActs.append(filterAllBtn, filterWaitingBtn);
 
-    const unreadVisibleIds = [...itemsById.values()].filter((i) => !i.read).map((i) => i.id);
-    if (unreadVisibleIds.length > 0) {
+    // "Mark read" marks ONLY unread items currently shown (never inside closed folds or filtered out).
+    /** @type {string[]} */
+    const unreadShownIds = [];
+    for (const grp of groups) {
+      if (!grp.lead.read) unreadShownIds.push(grp.lead.id);
+      if (expandedFolds.has(grp.key)) {
+        for (const ex of grp.extra) {
+          if (!ex.read) unreadShownIds.push(ex.id);
+        }
+      }
+    }
+    if (unreadShownIds.length > 0) {
       const markAllBtn = doc.createElement("button");
       markAllBtn.type = "button";
       markAllBtn.id = "fy-mark-all-read-btn";
       markAllBtn.className = "btn-subtle sm";
       markAllBtn.textContent = "Mark read";
       markAllBtn.addEventListener("click", () => {
-        void markMessages(unreadVisibleIds, "read");
+        void markMessages(unreadShownIds, "read");
       });
       headActs.append(markAllBtn);
     }
@@ -812,8 +1227,13 @@ export function createForYouController(deps) {
     newMsgBtn.append(iconEl(doc, "plus", { size: 10 }), te(doc, "span", "New message"));
     newMsgBtn.addEventListener("click", () => {
       newMsgOpen = !newMsgOpen;
+      if (newMsgOpen) {
+        newMsgTarget = "";
+        newMsgDeliverNow = false;
+        newMsgSent = null;
+      }
       newMsgError = null;
-      render();
+      render({ force: true });
     });
     headActs.append(newMsgBtn);
     titleRow.append(titleLeft, headActs);
@@ -823,22 +1243,15 @@ export function createForYouController(deps) {
     rootEl.append(headWrap);
 
     if (newMsgOpen) {
-      const owned = collectOwnedSeatsAcrossLines(
-        page.allLines instanceof Map ? page.allLines : new Map(),
-        page.line,
-        page.status?.objects instanceof Map ? page.status.objects : new Map(),
-        page.me,
-      );
       const box = doc.createElement("div");
       box.className = "fy-new-box";
       if (owned.length === 0) {
-        box.append(
-          textElement(doc, "p", "No seats of your own are declared yet.", { className: "hint" }),
-        );
+        box.append(textElement(doc, "p", "You have no seats yet.", { className: "hint" }));
       } else {
-        if (!owned.some((s) => s.key === newMsgTarget)) {
-          newMsgTarget = owned[0]?.key ?? "";
+        if (newMsgTarget !== "" && !owned.some((s) => s.key === newMsgTarget)) {
+          newMsgTarget = "";
         }
+        const chosen = owned.find((s) => s.key === newMsgTarget);
         const pickRow = doc.createElement("div");
         pickRow.className = "fy-seat-pick-row";
         const lbl = textElement(doc, "label", "To seat", { className: "fy-pick-lbl" });
@@ -846,6 +1259,11 @@ export function createForYouController(deps) {
         const sel = doc.createElement("select");
         sel.id = "fy-new-seat-select";
         sel.className = "fy-seat-select";
+        const emptyOpt = doc.createElement("option");
+        emptyOpt.value = "";
+        emptyOpt.textContent = "Choose a seat";
+        emptyOpt.selected = chosen === undefined;
+        sel.append(emptyOpt);
         for (const s of owned) {
           const opt = doc.createElement("option");
           opt.value = s.key;
@@ -854,26 +1272,40 @@ export function createForYouController(deps) {
           sel.append(opt);
         }
         sel.addEventListener("change", () => {
+          const hadFocus = doc.activeElement === sel;
           newMsgTarget = sel.value;
           newMsgDeliverNow = false;
           newMsgError = null;
           newMsgSent = null;
-          render();
+          render({ force: true });
+          if (hadFocus) {
+            const nextSel = /** @type {{ focus?: () => void } | null} */ (
+              rootEl.querySelector("#fy-new-seat-select")
+            );
+            nextSel?.focus?.();
+          }
         });
         const openSeatBtn = doc.createElement("button");
         openSeatBtn.type = "button";
         openSeatBtn.className = "btn-subtle sm";
+        openSeatBtn.disabled = chosen === undefined;
         openSeatBtn.textContent = "Open details";
         openSeatBtn.addEventListener("click", () => {
-          const chosen = owned.find((s) => s.key === newMsgTarget);
-          if (chosen !== undefined) drawerCtrl.openSeatDrawer(chosen.seat, { line: chosen.line });
+          const cur = owned.find((s) => s.key === newMsgTarget);
+          if (cur !== undefined) drawerCtrl.openSeatDrawer(cur.seat, { line: cur.line });
         });
         pickRow.append(lbl, sel, openSeatBtn);
         box.append(pickRow);
 
-        const chosen = owned.find((s) => s.key === newMsgTarget) ?? owned[0];
-        if (chosen !== undefined) {
-          if (newMsgSent !== null && newMsgSent.messageId !== null) {
+        if (chosen === undefined) {
+          box.append(
+            buildUnchosenSeatComposer(() => {
+              newMsgOpen = false;
+              render({ force: true });
+            }),
+          );
+        } else {
+          if (newMsgSent !== null && newMsgSent.messageId !== "") {
             const out = drawerCtrl.getSentOutcome(
               newMsgSent.messageId,
               chosen.line,
@@ -901,12 +1333,21 @@ export function createForYouController(deps) {
               },
               onSent: (res) => {
                 newMsgDeliverNow = false;
-                newMsgSent = res;
-                render();
+                newMsgSent =
+                  res.messageId !== null
+                    ? {
+                        messageId: res.messageId,
+                        line: chosen.line,
+                        seat: chosen.seat,
+                        relayed: res.relayed,
+                        limitNotice: res.limitNotice,
+                      }
+                    : null;
+                render({ force: true });
               },
               onCancel: () => {
                 newMsgOpen = false;
-                render();
+                render({ force: true });
               },
             }),
           );
@@ -915,7 +1356,6 @@ export function createForYouController(deps) {
       rootEl.append(box);
     }
 
-    const groups = sortAndFoldForYouItems(itemsById.values(), { waitingOnly });
     if (groups.length === 0) {
       rootEl.append(
         textElement(
@@ -990,15 +1430,16 @@ export function createForYouController(deps) {
         leftMeta.append(te(doc, "span", "Progress", { className: "badge-muted" }));
       }
 
-      const timeEl = te(doc, "span", `${clock(item.ts)} · ${agoText(item.ts)}`, {
+      const timeEl = te(doc, "span", `${clock(item.ts)} · ${agoText(item.ts, nowMs)}`, {
         className: "tr-card-age",
       });
       meta.append(leftMeta, timeEl);
       card.append(meta);
 
-      // Surface active in-window prompt caveat right on the item even before clicking Reply.
+      // Surface active in-window prompt caveat right on the item when the reply composer is closed
+      // (while open, buildSharedComposer displays the warning + "Enter session" once inside the box).
       const { seatObj } = seatObjectFor(item.line, item.seat);
-      if (item.isWaitingQuestion && seatObj !== undefined && seatQuestion(seatObj) !== null) {
+      if (item.isWaitingQuestion && activeReplyId !== item.id && hasInWindowPrompt(seatObj)) {
         card.append(
           textElement(
             doc,
@@ -1015,14 +1456,19 @@ export function createForYouController(deps) {
         item.isWaitingQuestion ||
         activeReplyId === item.id ||
         expandedItems.has(item.id);
-      const shownBody = isExpanded ? item.body : `${item.body.slice(0, 240).trimEnd()}…`;
       const bodyWrap = doc.createElement("div");
       bodyWrap.className = "fy-body-wrap";
-      renderForYouMessageBody(doc, bodyWrap, shownBody, {
-        line: item.line,
-        seat: item.seat,
-        openLinkConfirm: drawerCtrl.openLinkConfirm,
-      });
+      renderForYouMessageBody(
+        doc,
+        bodyWrap,
+        item.body,
+        {
+          line: item.line,
+          seat: item.seat,
+          openLinkConfirm: drawerCtrl.openLinkConfirm,
+        },
+        { maxChars: isExpanded ? null : 240 },
+      );
       card.append(bodyWrap);
 
       // Show live delivery / non-delivery outcome if a reply was sent in this session (including
@@ -1057,7 +1503,7 @@ export function createForYouController(deps) {
             expandedItems.add(item.id);
             if (!item.read) void markMessages([item.id], "read");
           }
-          render();
+          render({ force: true });
         });
         acts.append(expBtn);
       } else if (!item.read) {
@@ -1088,7 +1534,7 @@ export function createForYouController(deps) {
           replyError = null;
           if (!item.read) void markMessages([item.id], "read");
         }
-        render();
+        render({ force: true });
       });
       acts.append(replyBtn);
 
@@ -1105,7 +1551,7 @@ export function createForYouController(deps) {
       }
       card.append(acts);
 
-      // Inline reply composer: keeps the full original message directly above/beside while writing.
+      // Inline reply composer: keeps the full original message directly above while writing.
       if (activeReplyId === item.id) {
         card.append(
           buildSharedComposer({
@@ -1132,12 +1578,12 @@ export function createForYouController(deps) {
               }
               activeReplyId = null;
               replyDeliverNow = false;
-              render();
+              render({ force: true });
             },
             onCancel: () => {
               activeReplyId = null;
               replyError = null;
-              render();
+              render({ force: true });
             },
           }),
         );
@@ -1168,7 +1614,7 @@ export function createForYouController(deps) {
             const extraUnread = grp.extra.filter((e) => !e.read).map((e) => e.id);
             if (extraUnread.length > 0) void markMessages(extraUnread, "read");
           }
-          render();
+          render({ force: true });
         });
         grpWrap.append(foldBtn);
         if (foldOpen) {
@@ -1178,6 +1624,17 @@ export function createForYouController(deps) {
       listEl.append(grpWrap);
     }
     rootEl.append(listEl);
+
+    if (unshownWaitingCount > 0) {
+      rootEl.append(
+        textElement(
+          doc,
+          "p",
+          `${unshownWaitingCount} older ${unshownWaitingCount === 1 ? "question" : "questions"} waiting for your answer are not shown yet — answer or dismiss some above to load them.`,
+          { className: "fy-older-waiting-note hint" },
+        ),
+      );
+    }
 
     if (nextCursor !== null && !waitingOnly) {
       const moreWrap = doc.createElement("div");
@@ -1199,6 +1656,8 @@ export function createForYouController(deps) {
     refreshInbox,
     loadMore,
     markMessages,
+    openNewMessage,
+    getThreadDecisionState,
     render,
   };
 }
