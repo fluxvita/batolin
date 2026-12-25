@@ -494,6 +494,7 @@ export class LocalProcess {
       this.states.listens = (line, seat) => windows.waits(line, seat);
     }
     this.callers = new Callers({
+      ownEndpointOnly: (line, seat) => this.launcher?.ownEndpointOnly(line, seat) === true,
       lineGone: (session) => this.lineGone?.take(session) ?? null,
       ...(windows === null || store === null
         ? {}
@@ -1349,7 +1350,10 @@ export class LocalProcess {
           // 4.14 `line`, `line_from`; `lines` when it is the default one for want of knowing the
           // session: where there are seats, so an empty line is not taken for nobody there.
           const choice = this.callers.lineChoice(conn);
-          if (choice === null || !("line" in caller)) return extra;
+          // 4.14: that it knows `client.agent`; an earlier one does not say.
+          const agent = conn.hello?.client.agent === true ? { agent: true } : {};
+          if (choice === null || !("line" in caller))
+            return "agent" in agent ? { ...extra, fields: { ...extra?.fields, ...agent } } : extra;
           const fields = {
             line: caller.line,
             line_from: choice.from,
@@ -1368,7 +1372,7 @@ export class LocalProcess {
               : null;
           return {
             fields: {
-              ...{ ...extra?.fields, ...fields },
+              ...{ ...extra?.fields, ...fields, ...agent },
               ...(superseded === null ? {} : { superseded }),
               ...(gone === null ? {} : { line_removed: { line: gone.line, seat: gone.seat } }),
             },

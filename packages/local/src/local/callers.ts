@@ -55,6 +55,7 @@ import {
   looksLikeHostProcess,
   type ProcessSnapshots,
   type ProcessTable,
+  startsTheTool,
 } from "./proctree.ts";
 import type {
   Identities,
@@ -104,7 +105,7 @@ export type LineFrom = "given" | "current" | "process" | "default";
  * Why nothing tells where a caller comes from (4.2): it gave no pid; one that does not check out;
  * the process table could not be read; or a process above it could not.
  */
-export type UnknownOrigin = "no_pid" | "bad_pid" | "no_table" | "unread";
+export type UnknownOrigin = "no_pid" | "bad_pid" | "no_table" | "unread" | "no_session";
 
 /** Where the caller's process sits: in a host session (claimed or not), or in none. */
 interface Location {
@@ -184,6 +185,11 @@ interface Identity extends CallerOrigin {
 const IDENTIFY_ATTEMPTS = 3;
 
 export interface CallersOptions {
+  /**
+   * Whether a seat batolin started is to reach it by its own endpoint alone, open or not (4.14
+   * `seat_socket_modes`, decision 0044).
+   */
+  ownEndpointOnly?: (line: string, seat: string) => boolean;
   /** The conversations that wait for their messages in their window (4.11, seat.listen). */
   windows?: Pick<WindowListening, "waits" | "wait" | "end">;
   /** Which conversations have that on, and their window's process. */
@@ -496,7 +502,9 @@ export class Callers {
         ? `this computer's processes could not be read when it connected (${this.identities.get(conn)?.tableProblem}), so it counts as a session: try again`
         : origin === "unread"
           ? "a process above this one could not be read, so it counts as a session: try again"
-          : `this connection's hello ${origin === "no_pid" ? "gave no pid" : "gave a pid that could not be checked"}, so it counts as a session: a program of your own gives its process id as pid in hello`;
+          : origin === "no_session"
+            ? "no session of a host batolin knows is above this process"
+            : `this connection's hello ${origin === "no_pid" ? "gave no pid" : "gave a pid that could not be checked"}, so it counts as a session: a program of your own gives its process id as pid in hello`;
     return new ProtocolError(error.code, `${error.message}; ${why}`, error.extra);
   }
 
@@ -633,6 +641,15 @@ export class Callers {
         }
         return { caller: { kind: "unclaimed", line: hello.line }, session, ...some };
       }
+      if (
+        hello.client.agent === true &&
+        this.o.ownEndpointOnly?.(where.seat.line, where.seat.name) === true
+      ) {
+        throw new ProtocolError(
+          "not_allowed",
+          `seat ${where.seat.name} was started by batolin with a way of its own to send and receive: only by that one, not by a server set up in its host`,
+        );
+      }
       this.checkLine(hello, where.seat.line);
       return { caller: { kind: "seat", ...where.seat }, ...some };
     }
@@ -651,6 +668,14 @@ export class Callers {
         session: where.session,
         ...(picked === null ? {} : { lineOfProcess: true }),
         ...some,
+      };
+    }
+    // One that calls for an agent is nobody's terminal: its host may run it apart from any session.
+    if (hello.client.agent === true) {
+      return {
+        caller: { kind: "unclaimed", line },
+        session: EMPTY_SESSION,
+        unknownOrigin: "no_session",
       };
     }
     // 4.14 hello `line`: an operator without one is on the current line.
@@ -914,7 +939,7 @@ export class Callers {
     let within: HostProcessRef | undefined;
     let unread: number | undefined;
     if (hello.pid !== undefined) {
-      const walked = await this.walk(hello.pid);
+      const walked = await this.walk(hello.pid, hello.client.agent === true);
       if (walked === "ps_failed") {
         // 4.2: the walk is not possible; the checks that need it are skipped, and recorded.
         const { problem } = this.o.snapshots;
@@ -987,9 +1012,12 @@ export class Callers {
   /**
    * Walks up from `pid` in the process table. A pid (or an ancestor) missing from a shared
    * snapshot may simply be newer than it: the table is read again once before deciding.
+   * `strict`: only past what starts a program for another (4.2, `client.agent`): a host batolin
+   * does not know, opened from a session, is not that session.
    */
   private async walk(
     pid: number,
+    strict: boolean,
   ): Promise<"ps_failed" | "unverified" | null | Omit<Location, "pid" | "hint">> {
     let table = await this.o.snapshots.current();
     if (table === null) return "ps_failed";
@@ -1052,6 +1080,7 @@ export class Callers {
         }
         const host = hostByFeatures(entry, hosts);
         if (host !== null) return someSession(host, p, start);
+        if (strict && !startsTheTool(entry)) return null;
       }
       return null;
     }
@@ -2444,7 +2473,9 @@ export class Callers {
             ? "process"
             : "default";
     // By its process alone; one that its marker names is known.
-    const unknown = identity.within !== undefined && identity.session?.sessionId == null;
+    const unknown =
+      identity.session?.sessionId == null &&
+      (identity.within !== undefined || identity.unknownOrigin === "no_session");
     return { from, unknownSession: kind === "unclaimed" && unknown };
   }
 

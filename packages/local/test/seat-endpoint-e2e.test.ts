@@ -229,6 +229,55 @@ test("gone with the local process", async (t) => {
   assert.deepEqual(readdirSync(join(r.sb.home, "s")), []);
 });
 
+// Fails if a server a person set up in a host's own configuration, which the host then starts for
+// batolin's seats too, sends as such a seat on the common endpoint: past what decides whether the
+// seat may send at all (4.2, decisions 0044 and 0056).
+test("a seat with its own way: a program that calls for an agent comes in by no other", async (t) => {
+  for (const [seat, permission_mode] of [
+    ["coder", "look"],
+    ["free", "open"],
+  ] as const) {
+    const sb = new Sandbox(t);
+    const start = { argv: ["x"], cwd: sb.home, prompt: "p", permission_mode };
+    const seats = [{ line: "default", name: seat, kind: "x", run: "always", start }];
+    writeFileSync(join(sb.home, "config.json"), JSON.stringify({ version: 1, seats }), {
+      mode: 0o600,
+    });
+    const local = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
+    await local.start(identity(sb.home));
+    const conn = await sb.raw();
+    t.after(() => conn.close());
+    const adapter = {
+      ...testDeclaration("x"),
+      ...{ permission_modes: ["look", "open"], seat_socket_modes: ["look"] },
+    };
+    const client = { kind: "adapter", version: "0" };
+    assert.equal((await conn.helloReply({ client, adapter }))["ok"], true);
+    ok(await conn.request("adapter.attach"));
+    const { launch } = await conn.next((f) => f["event"] === "launch");
+    // Its session's process is this one, so what connects from here is in that session.
+    const capabilities = { push: ["turn"], confirms: false };
+    const its = { launch, session_id: "s-1", pid: process.pid, capabilities };
+    ok(await conn.request("adapter.started", its));
+    const listed = { session_id: "s-1", pid: process.pid, name: null, status: null, state: null };
+    const sessions = [{ ...listed, host_env: {} }];
+    ok(await conn.request("adapter.sessions", { sessions, listed: [{}] }));
+    const from = async (client: object) => {
+      const c = await sb.raw();
+      t.after(() => c.close());
+      return c.helloReply({ client, pid: process.pid });
+    };
+    const command = await from({ kind: "cli" });
+    assert.equal((command["caller"] as { name?: string }).name, seat);
+    const server = await from({ kind: "mcp", agent: true });
+    // Whether an endpoint was opened for it or not: on another system none is.
+    if (seat === "coder") {
+      assert.equal((server["error"] as { code: string }).code, "not_allowed");
+      assert.match((server["error"] as { message: string }).message, /a way of its own/);
+    } else assert.equal((server["caller"] as { name?: string }).name, seat);
+  }
+});
+
 // Fails if the declaration, the launch and the endpoint do not come together: the session of a seat
 // batolin starts reaches it on the path the launch gave, the same at a later batch; and if somebody
 // joins the line, it still can. On another system than macOS none is opened (4.11).

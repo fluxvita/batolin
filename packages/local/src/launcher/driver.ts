@@ -755,9 +755,9 @@ export class Launcher implements AdapterListener {
   // ---- planning ----
 
   /** The endpoints of sandboxed seats (4.14): given once the local process has them. */
-  private access: Pick<SeatAccess, "open" | "keep" | "blocked" | "has"> | null = null;
+  private access: Pick<SeatAccess, "open" | "keep" | "blocked" | "has" | "needs"> | null = null;
 
-  useSeatAccess(access: Pick<SeatAccess, "open" | "keep" | "blocked" | "has">): void {
+  useSeatAccess(access: Pick<SeatAccess, "open" | "keep" | "blocked" | "has" | "needs">): void {
     this.access = access;
   }
 
@@ -771,6 +771,14 @@ export class Launcher implements AdapterListener {
   ownEndpoint(line: string, seat: string): boolean {
     const l = this.o.records.active().find((r) => r.line === line && r.seat === seat);
     return l !== undefined && this.access?.has(l.launch) === true;
+  }
+
+  /** Whether the seat is ours and is to reach batolin by an endpoint of its own alone (4.2). */
+  ownEndpointOnly(line: string, seat: string): boolean {
+    const l = this.o.records.active().find((r) => r.line === line && r.seat === seat);
+    const spec = l === undefined ? null : parseRunSpec(l.runSpec);
+    if (l === undefined || spec === null) return false;
+    return this.access?.needs(l.kind, spec.permission_mode) === true;
   }
 
   private planOnce(): void {

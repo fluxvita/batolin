@@ -8,7 +8,12 @@ import { DEFAULT_SEAT_CAPABILITIES } from "../src/local/callers.ts";
 import type { HostSession, HostSessions } from "../src/local/host-sessions.ts";
 import { DEFAULT_POLICY, type NamePolicy } from "../src/local/policy.ts";
 import { fileParts, openFileStores, type Registry } from "../src/local/process.ts";
-import { ancestors, ProcessSnapshots, parseProcessTable } from "../src/local/proctree.ts";
+import {
+  ancestors,
+  ProcessSnapshots,
+  parseProcessTable,
+  startsTheTool,
+} from "../src/local/proctree.ts";
 import {
   connect,
   identity,
@@ -1032,5 +1037,105 @@ describe("the current line (4.13, 4.14 line.use)", () => {
     // Not one that nothing tells to be a session.
     assert.equal(errorCode(await ask(sb, { pid: 400 }, "line.use", { line: "y" })), "not_allowed");
     assert.equal(local.store?.currentLine(), "x");
+  });
+});
+
+// 4.2 "替 Agent 调用的程序" (decision 0056): what `batolin mcp` says of itself in hello.
+describe("a program that calls for an agent", () => {
+  const START = "Wed 25 Nov 15:46:35 2026";
+  /** pid → [ppid, exe and arguments]; init above them all. */
+  const running = (rows: Record<number, [number, string]>) =>
+    table(
+      Object.fromEntries(
+        Object.entries(rows).map(([pid, [ppid, what]]) => [pid, [ppid, `${START} ${what}`]]),
+      ),
+    );
+  const AGENT = { client: { kind: "mcp", agent: true } };
+  const MCP = "node node /opt/lib/node_modules/@fluxvita/batolin/bin/batolin mcp";
+  const claude = (pid: number, claimed: HostSession["claimed"] = null): HostSession => ({
+    ...{ host: "claude-code", sessionId: "s-1", pid, name: null, claimed },
+  });
+
+  // Fails if a server its host runs apart from the session is a person's own command: it could
+  // then declare seats and change rules.
+  it("with no session above it: an unclaimed session, never the operator", async (t) => {
+    const { sb } = await serve(t, {
+      snapshots: running({ 10: [5, MCP], 5: [1, "launcher launcher"] }),
+    });
+    const { conn, reply } = await hello(sb, { ...AGENT, pid: 10 });
+    assert.deepEqual(
+      [reply["caller"], reply["agent"]],
+      [...[{ kind: "unclaimed", line: "default" }, true]],
+    );
+    // It is said that the session is not known.
+    assert.ok(Array.isArray(reply["lines"]));
+    conn.close();
+    // The same process without that word is a person's, and is not told of it.
+    const plain = await hello(sb, { client: { kind: "cli" }, pid: 10 });
+    assert.equal((plain.reply["caller"] as { kind: string }).kind, "operator");
+    assert.equal("agent" in plain.reply, false);
+    plain.conn.close();
+  });
+
+  // Fails if a host batolin does not know, opened from a seat's session, sends as that seat.
+  it("past what only starts it, and past nothing else", async (t) => {
+    const seat = { line: "default", seat: "dev", instance: "1.1" };
+    const kind = async (between: string) => {
+      const { sb } = await serve(t, {
+        snapshots: running({ 10: [9, MCP], 9: [5, between], 5: [1, "claude claude"] }),
+        hostSessions: hosts([claude(5, seat)]),
+      });
+      const who = (await callerOf(sb, { ...AGENT, pid: 10 })) as { kind: string };
+      const cli = (await callerOf(sb, { client: { kind: "cli" }, pid: 10 })) as { kind: string };
+      assert.equal(cli.kind, "seat", "a command run there is the session's, whatever is between");
+      return who.kind;
+    };
+    for (const between of ["sh sh -c batolin mcp", "zsh -zsh", "env env A=b batolin mcp"])
+      assert.equal(await kind(between), "seat", between);
+    assert.equal(await kind("npm npm exec batolin mcp"), "seat");
+    for (const between of ["otherhost otherhost", "node node /opt/other/cli.js", "make make x"])
+      assert.equal(await kind(between), "unclaimed", between);
+  });
+
+  // Fails if what an outer session's environment says makes it that session.
+  it("no marker counts, and a credential is refused", async (t) => {
+    const { sb } = await serve(t, {
+      snapshots: running({ 10: [1, MCP] }),
+      hostSessions: hosts([claude(77, { line: "default", seat: "dev", instance: "1.1" })]),
+    });
+    const hint = { host: "claude-code", session_id: "s-1" };
+    const who = await callerOf(sb, { ...AGENT, pid: 10, session_hint: hint });
+    assert.deepEqual(who, { kind: "unclaimed", line: "default" });
+    for (const fields of [
+      { ...AGENT, credential: "x" },
+      { client: { kind: "adapter", agent: true } },
+      { client: { kind: "mcp", agent: "yes" } },
+    ]) {
+      const { conn, reply } = await hello(sb, fields);
+      assert.equal(errorCode(reply), "bad_request");
+      conn.close();
+    }
+  });
+
+  it("which processes only start another", () => {
+    const is = (exe: string, args: string) => startsTheTool({ exe, args });
+    for (const [exe, args] of [
+      ["bash", "bash -lc batolin mcp"],
+      ["-zsh", "-zsh"],
+      ["env", "/usr/bin/env node x"],
+      ["node", "node /a/b/bin/btl mcp"],
+      ["node", "node /repo/packages/local/src/cli/main.ts mcp"],
+      ["node", "node /opt/lib/node_modules/npm/bin/npx-cli.js -y @fluxvita/batolin mcp"],
+      ["npm exec @fluxvi", "npm exec @fluxvita/batolin mcp"],
+    ] as const)
+      assert.ok(is(exe, args), args);
+    for (const [exe, args] of [
+      ["node", "node /opt/host/main.js /a/bin/batolin"],
+      ["node", "node"],
+      ["python3", "python3 -m host"],
+      ["bashful", "bashful"],
+      ["npm run dev", "npm run dev"],
+    ] as const)
+      assert.ok(!is(exe, args), args);
   });
 });
