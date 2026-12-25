@@ -91,9 +91,10 @@ export interface CommandContext {
   }): Promise<Client>;
   /**
    * Writes one result: with `--json` as one line of JSON (so a stream gives NDJSON), otherwise
-   * as `text()` (a final LF is added when missing).
+   * as `text()` (a final LF is added when missing). `paint`: colours of ours put on the text once
+   * nothing in it can act on a terminal any more (waiting.ts).
    */
-  emit(result: unknown, text: () => string): void;
+  emit(result: unknown, text: () => string, paint?: (text: string) => string): void;
   /** The whole standard input as UTF-8 (for an argument `-`). */
   readStdin(): Promise<string>;
 }
