@@ -312,6 +312,21 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor('document.querySelectorAll("#territory-graph [data-seat]").length >= 5');
       await cdp.screenshot("02-spatial-canvas");
 
+      // The lines between two that have not written to each other for ten minutes are gone, and stay
+      // gone when the board is drawn anew: how far they have faded has to get past the page's CSP.
+      const FLOWS = "#territory-graph .t-flow";
+      await cdp.waitFor(
+        `document.querySelector("${FLOWS}.is-quiet") !== null && document.querySelector("${FLOWS}:not(.is-quiet)") !== null`,
+      );
+      const opacities = await cdp.eval<{ quiet: number[]; others: number[] }>(`(() => {
+        const of = (sel) => [...document.querySelectorAll(sel)].map((e) => Number(getComputedStyle(e).opacity));
+        return { quiet: of("${FLOWS}.is-quiet"), others: of("${FLOWS}:not(.is-quiet)") };
+      })()`);
+      assert.ok(
+        opacities.quiet.every((o) => o === 0) && opacities.others.every((o) => o > 0),
+        JSON.stringify(opacities),
+      );
+
       // Helper: assert NO element carrying `hidden` is rendered with display !== "none".
       const assertNoVisibleHidden = async (stage: string) => {
         const leaks = await cdp.eval<string[]>(`(() => {
@@ -435,9 +450,9 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.click("#proposal-sheet .prop-head .ic-btn");
       await cdp.waitFor('document.getElementById("proposal-sheet").hidden');
 
-      // Collapse triage dock, open @ui seat drawer, verify enabled 0042 person-sender composer & read-only transcript
+      // Collapse triage dock, open @ui seat drawer from its Needs-you card on the left, verify enabled 0042 person-sender composer & read-only transcript
       await cdp.click("#needs-pill");
-      await cdp.clickReal('#territory-graph [data-seat="ui"]');
+      await cdp.clickReal('#attention-swimlane .attn-card[data-seat="ui"]');
       await cdp.waitFor('!document.getElementById("seat-drawer").hidden');
       const composerState = await cdp.eval<{
         inputDisabled: boolean;
@@ -518,10 +533,20 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       );
       assert.ok(warnText.includes("cannot reply to you"), `unexpected warning: ${warnText}`);
 
-      // Open remote @api, send, and verify log.follow rejected flips the row to Not delivered
+      // Clicking @api's grey placeholder on the board leads to its card in "Needs you" on the left (#732),
+      // and clicking that left card opens the seat drawer.
       await cdp.click("#drawer-close");
       await cdp.waitFor('document.getElementById("seat-drawer").hidden');
       await cdp.clickReal('#territory-graph [data-seat="api"]');
+      await cdp.waitFor(
+        "document.activeElement?.matches?.('#attention-swimlane .attn-card[data-seat=\"api\"]') === true",
+      );
+      assert.equal(
+        await cdp.eval<boolean>('document.getElementById("seat-drawer").hidden'),
+        true,
+        "clicking a Needs-you placeholder leads to the card on the left instead of opening the drawer directly (#732)",
+      );
+      await cdp.clickReal('#attention-swimlane .attn-card[data-seat="api"]');
       await cdp.waitFor(
         '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("api")',
       );
@@ -542,10 +567,10 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         `expected device-named rejection row, got: ${rejText}`,
       );
 
-      // Re-open @ui for transcript assertions below
+      // Re-open @ui from its Needs-you card on the left for transcript assertions below
       await cdp.click("#drawer-close");
       await cdp.waitFor('document.getElementById("seat-drawer").hidden');
-      await cdp.clickReal('#territory-graph [data-seat="ui"]');
+      await cdp.clickReal('#attention-swimlane .attn-card[data-seat="ui"]');
       await cdp.waitFor(
         '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("ui")',
       );
@@ -685,8 +710,8 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.click("#drawer-close");
       await cdp.waitFor('document.getElementById("seat-drawer").hidden');
 
-      // Open @api seat drawer and verify #562 safe link guardrails + in-page confirmation dialog
-      await cdp.clickReal('#territory-graph [data-seat="api"]');
+      // Open @api seat drawer via its Needs-you card on the left and verify #562 safe link guardrails + confirmation dialog
+      await cdp.clickReal('#attention-swimlane .attn-card[data-seat="api"]');
       await cdp.waitFor('!document.getElementById("seat-drawer").hidden');
       const linkChips = await cdp.eval<{
         anchorCount: number;
@@ -1190,13 +1215,152 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor(
         'document.getElementById("ui-menu").hidden && document.getElementById("line-select").value === "starter"',
       );
-      // Switch back to my-fleet for remaining Board checks
+      // Switch back to my-fleet for remaining Board checks (#732 grey placeholders + Sources heading & tooltips)
       await cdp.eval(`(() => {
         const sel = document.getElementById("line-select");
         sel.value = "my-fleet";
         sel.dispatchEvent(new Event("change", { bubbles: true }));
       })()`);
       await cdp.waitFor('document.querySelectorAll("#territory-graph [data-seat]").length >= 5');
+
+      const board732 = await cdp.eval<{
+        ghosts: {
+          seat: string;
+          hasAvatar: boolean;
+          name: string;
+          label: string;
+          overflowPx: number;
+        }[];
+        sourcesHeading: string | null;
+        headingAboveSources: boolean;
+      }>(`(() => {
+        const ghosts = Array.from(document.querySelectorAll("#territory-graph .t-ghost-slot[data-ghost-seat]")).map((g) => {
+          const box = g.querySelector(".t-ghost-box").getBoundingClientRect();
+          const lbl = g.querySelector(".t-ghost-lbl");
+          const lr = lbl.getBoundingClientRect();
+          return {
+            seat: g.getAttribute("data-ghost-seat") ?? "",
+            hasAvatar: Boolean(g.querySelector(".t-ghost-avatar svg, .t-ghost-avatar path, .t-ghost-avatar circle, .t-ghost-avatar rect")),
+            name: g.querySelector(".t-ghost-name")?.textContent ?? "",
+            label: lbl?.textContent ?? "",
+            overflowPx: Math.max(0, lr.right - box.right),
+          };
+        });
+        const head = document.querySelector('#territory-graph [data-sources-heading="1"]');
+        const hr = head?.getBoundingClientRect();
+        const srcTops = Array.from(document.querySelectorAll("#territory-graph .t-src")).map(
+          (s) => s.getBoundingClientRect().top,
+        );
+        return {
+          ghosts,
+          sourcesHeading: head?.textContent ?? null,
+          headingAboveSources: Boolean(hr && srcTops.length > 0 && hr.bottom <= Math.min(...srcTops) + 2),
+        };
+      })()`);
+      assert.ok(
+        board732.ghosts.length >= 2,
+        `expected Needs-you ghosts on my-fleet: ${JSON.stringify(board732)}`,
+      );
+      for (const gh of board732.ghosts) {
+        assert.equal(gh.hasAvatar, true, `${gh.seat} placeholder must render recognizable avatar`);
+        assert.ok(gh.name.length > 0, `${gh.seat} placeholder must render seat name`);
+        assert.ok(
+          gh.label.startsWith("← Needs you · "),
+          `${gh.seat} placeholder must say '← Needs you · <reason>', got '${gh.label}'`,
+        );
+        assert.ok(
+          gh.overflowPx <= 2,
+          `${gh.seat} placeholder label must fit inside card box (overflow=${gh.overflowPx.toFixed(1)}px)`,
+        );
+      }
+      assert.equal(
+        board732.sourcesHeading,
+        "Sources",
+        "board must show 'Sources' heading over sources",
+      );
+      assert.equal(
+        board732.headingAboveSources,
+        true,
+        "'Sources' heading must sit above source wedges",
+      );
+
+      // Pointing at board placeholder marks left card, and pointing at left card marks board placeholder
+      const hoverPts732 = await cdp.eval<{
+        gx: number;
+        gy: number;
+        lx: number;
+        ly: number;
+        fx: number;
+        fy: number;
+        cx: number;
+        cy: number;
+      }>(`(() => {
+        const mid = (sel) => {
+          const r = document.querySelector(sel).getBoundingClientRect();
+          return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+        };
+        const g = mid('#territory-graph .t-ghost-slot[data-ghost-seat="ios"]');
+        const l = mid('#attention-swimlane .attn-card[data-seat="api"]');
+        const f = mid('#territory-graph .t-src[data-source="feishu"]');
+        const c = mid('#territory-graph .t-src[data-source="cron"]');
+        return { gx: g.x, gy: g.y, lx: l.x, ly: l.y, fx: f.x, fy: f.y, cx: c.x, cy: c.y };
+      })()`);
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mouseMoved",
+        x: hoverPts732.gx,
+        y: hoverPts732.gy,
+      });
+      await cdp.waitFor(
+        'document.querySelector(\'#attention-swimlane .attn-card[data-seat="ios"]\')?.classList.contains("is-hi") === true',
+      );
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mouseMoved",
+        x: hoverPts732.lx,
+        y: hoverPts732.ly,
+      });
+      await cdp.waitFor(
+        'document.querySelector(\'#territory-graph .t-ghost-slot[data-ghost-seat="api"]\')?.classList.contains("is-hi") === true',
+      );
+
+      // Pointing at feishu (connected) and cron (not connected) explains what a source is and its connection state
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mouseMoved",
+        x: hoverPts732.fx,
+        y: hoverPts732.fy,
+      });
+      await cdp.waitFor(
+        '!document.getElementById("canvas-tooltip").hidden && (document.getElementById("canvas-tooltip").textContent ?? "").includes("feishu")',
+      );
+      const feishuTip = await cdp.eval<string>(
+        'document.getElementById("canvas-tooltip").textContent ?? ""',
+      );
+      assert.ok(
+        feishuTip.includes("feishu · connected") &&
+          feishuTip.includes(
+            "A source: a script, a timer or a connector that sends messages here. Nothing can be sent to it.",
+          ) &&
+          !feishuTip.includes("Connected."),
+        `unexpected feishu source tooltip: ${feishuTip}`,
+      );
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mouseMoved",
+        x: hoverPts732.cx,
+        y: hoverPts732.cy,
+      });
+      await cdp.waitFor(
+        '!document.getElementById("canvas-tooltip").hidden && (document.getElementById("canvas-tooltip").textContent ?? "").includes("cron")',
+      );
+      const cronTip = await cdp.eval<string>(
+        'document.getElementById("canvas-tooltip").textContent ?? ""',
+      );
+      assert.ok(
+        cronTip.includes("cron · not connected") &&
+          cronTip.includes(
+            "A source: a script, a timer or a connector that sends messages here. Nothing can be sent to it.",
+          ) &&
+          !cronTip.includes("Not connected."),
+        `unexpected cron source tooltip: ${cronTip}`,
+      );
 
       await cdp.click("#lens-perm-btn");
       await cdp.waitFor('!document.getElementById("perm-inspector").hidden');
@@ -1702,8 +1866,10 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         sel.value = "my-fleet";
         sel.dispatchEvent(new Event("change", { bubbles: true }));
       })()`);
-      await cdp.waitFor("document.querySelector('#territory-graph [data-seat=\"ui\"]') !== null");
-      await cdp.clickReal('#territory-graph [data-seat="ui"]');
+      await cdp.waitFor(
+        "document.querySelector('#attention-swimlane .attn-card[data-seat=\"ui\"]') !== null",
+      );
+      await cdp.clickReal('#attention-swimlane .attn-card[data-seat="ui"]');
       const count =
         '(document.getElementById("drawer-tx-scope").textContent.match(/\\((\\d+)\\)/) ?? [])[1]';
       await cdp.waitFor(count);
