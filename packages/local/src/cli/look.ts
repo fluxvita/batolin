@@ -152,6 +152,11 @@ export class Steps {
     this.write(this.text(text));
   }
 
+  /** What a line of this run begins with, for a wait drawn in it (waiting.ts). */
+  get bar(): string {
+    return this.row("");
+  }
+
   /** An empty line with nothing drawn: what comes next, or came, is not ours. */
   apart(): void {
     this.write([""]);

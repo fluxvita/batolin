@@ -147,12 +147,18 @@ export async function thisDevice(
  * What a connection says to a person at a terminal when the local process is long in starting
  * (4.14): once. Nothing elsewhere: a session pays for each line, a program reads none.
  */
-export function slowStart(stderr: Writable, json: boolean): { onSlowStart?: (ms: number) => void } {
+export function slowStart(
+  stderr: Writable,
+  json: boolean,
+  /** Says it on the line of the wait (waiting.ts); false where none is drawn. */
+  onLine: (text: string) => boolean = () => false,
+): { onSlowStart?: (ms: number) => void } {
   if (json || (stderr as { isTTY?: boolean }).isTTY !== true) return {};
   return {
-    onSlowStart: (ms) =>
-      stderr.write(
-        `batolin is still starting; waiting for it, ${Math.ceil(ms / 1000)} seconds more at most\n`,
-      ),
+    onSlowStart: (ms) => {
+      const more = `${Math.ceil(ms / 1000)} seconds more at most`;
+      if (onLine(`batolin is still starting; ${more}`)) return;
+      stderr.write(`batolin is still starting; waiting for it, ${more}\n`);
+    },
   };
 }

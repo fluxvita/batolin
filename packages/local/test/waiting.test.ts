@@ -53,12 +53,9 @@ describe("a wait at a terminal", () => {
   // Fails if what is quick draws anything, its result line included.
   it("quick: nothing", async () => {
     const s = terminal();
-    const r = await waiting(
-      s.ctx,
-      "Checking",
-      () => after(50).then(() => 7),
-      () => ({ state: "done", text: "Checked" }),
-    );
+    const r = await waiting(s.ctx, "Checking", () => after(50).then(() => 7), {
+      done: () => ({ state: "done", text: "Checked" }),
+    });
     await after(400);
     assert.equal(r, 7);
     assert.equal(s.out(), "");
@@ -68,12 +65,9 @@ describe("a wait at a terminal", () => {
   // cursor stays hidden.
   it("slow: shown, moving, then folded to what it came to", async () => {
     const s = terminal();
-    await waiting(
-      s.ctx,
-      "Checking",
-      () => after(700),
-      () => ({ state: "attention", text: "2 things" }),
-    );
+    await waiting(s.ctx, "Checking", () => after(700), {
+      done: () => ({ state: "attention", text: "2 things" }),
+    });
     const frames = new Set(s.out().match(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/g));
     assert.ok(frames.size >= 2, "it moves");
     assert.match(s.out(), /[⠋⠙⠹] Checking/);
@@ -93,12 +87,9 @@ describe("a wait at a terminal", () => {
       "not known": { session: null },
     } satisfies Record<string, Of>)) {
       const s = terminal(o);
-      await waiting(
-        s.ctx,
-        "Checking",
-        () => after(450),
-        () => ({ state: "done", text: "Checked" }),
-      );
+      await waiting(s.ctx, "Checking", () => after(450), {
+        done: () => ({ state: "done", text: "Checked" }),
+      });
       assert.equal(s.out(), "", why);
       assert.equal(await personLooks(s.ctx), false, why);
     }

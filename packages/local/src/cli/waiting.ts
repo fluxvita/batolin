@@ -3,7 +3,7 @@
 // else: a session pays for each line it reads, and a program's output does not change by a character.
 
 import type { Writable } from "node:stream";
-import { styleText } from "node:util";
+import { stripVTControlCharacters, styleText } from "node:util";
 import type { CommandContext } from "./command.ts";
 import { asciiOnly, fit } from "./look.ts";
 import { visible, width } from "./picker.ts";
@@ -68,6 +68,7 @@ class Line {
   private readonly ctx: Drawn;
   private readonly out: Screen;
   private readonly env: Env;
+  private readonly bar: string;
   private readonly since = Date.now();
   text: string;
   private frame = 0;
@@ -80,7 +81,8 @@ class Line {
   private readonly timers: NodeJS.Timeout[] = [];
   private restore: (() => void) | null = null;
 
-  constructor(ctx: Drawn, text: string) {
+  constructor(ctx: Drawn, text: string, bar: string) {
+    this.bar = bar;
     this.ctx = ctx;
     this.out = ctx.stderr as Screen;
     this.env = ctx.env;
@@ -99,9 +101,10 @@ class Line {
     this.timers.push(setInterval(() => this.draw(), FRAME_MS));
   }
 
-  say(text: string): void {
+  say(text: string): boolean {
     this.text = text;
     if (this.shown) this.draw();
+    return this.shown;
   }
 
   private draw(): void {
@@ -111,10 +114,18 @@ class Line {
     const mark = frames[this.frame++ % frames.length] as string;
     const took = Date.now() - this.since;
     const time = took < TIMED_MS ? "" : ` (${Math.floor(took / 1000)}s)`;
-    const room = Math.max(1, (this.out.columns || 80) - 1 - width(mark) - 1 - width(time));
+    const room = Math.max(
+      1,
+      (this.out.columns || 80) -
+        1 -
+        width(stripVTControlCharacters(this.bar)) -
+        width(mark) -
+        1 -
+        width(time),
+    );
     const said = fit(visible(this.text), room, ascii ? "..." : "…");
     this.raw(
-      `${this.on ? "\r" : "\x1b[?25l"}\x1b[2K${coloured(this.env, "cyan", mark)} ${said}${time}`,
+      `${this.on ? "\r" : "\x1b[?25l"}\x1b[2K${this.bar}${coloured(this.env, "cyan", mark)} ${said}${time}`,
     );
     this.on = true;
   }
@@ -161,22 +172,32 @@ class Line {
   }
 }
 
-/** Says something else on the line of a wait. */
-export type Say = (text: string) => void;
+/** Says something else on the line of a wait; whether that line is on the screen. */
+export type Say = (text: string) => boolean;
 
 /**
  * Does `work`; a person who has to wait for it sees `text` meanwhile. `done`: what it came to, left
  * where the line was, for a wait that was seen. Whatever is thrown is thrown on, the line gone.
+ * `plain`: written at once, on standard error, where nothing is drawn. `bar`: what the lines of a
+ * run of steps begin with (Steps.bar).
  */
 export async function waiting<T>(
   ctx: Drawn,
   text: string,
   work: (say: Say) => Promise<T>,
-  done?: (result: T) => { state: State; text: string } | null,
+  o: {
+    done?: (result: T) => { state: State; text: string } | null;
+    plain?: string;
+    bar?: string;
+  } = {},
 ): Promise<T> {
-  if (!mayDraw(ctx)) return work(() => {});
+  // With something to say in its place, who looks is asked before; else only once it is slow.
+  if (!mayDraw(ctx) || (o.plain !== undefined && !(await personLooks(ctx)))) {
+    if (o.plain !== undefined) ctx.stderr.write(o.plain);
+    return work(() => false);
+  }
   const outer = under.get(ctx.stderr);
-  const line = outer ?? new Line(ctx, text);
+  const line = outer ?? new Line(ctx, text, o.bar ?? "");
   const before = line.text;
   if (outer === undefined) {
     under.set(ctx.stderr, line);
@@ -191,7 +212,8 @@ export async function waiting<T>(
       line.end();
     } else line.say(before);
   }
-  const came = line.shown ? (done?.(result) ?? null) : null;
-  if (came !== null) ctx.stderr.write(`${markOf(came.state, ctx.env)} ${visible(came.text)}\n`);
+  const came = line.shown ? (o.done?.(result) ?? null) : null;
+  if (came !== null)
+    ctx.stderr.write(`${o.bar ?? ""}${markOf(came.state, ctx.env)} ${visible(came.text)}\n`);
   return result;
 }

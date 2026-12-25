@@ -22,7 +22,7 @@ try {
         if (how === "done") setTimeout(done, 600);
         if (how === "waits") setTimeout(done, 20_000);
       }),
-    () => ({ state: "done", text: "Found one hub" }),
+    { done: () => ({ state: "done", text: "Found one hub" }) },
   );
   process.stdout.write("after\n");
 } catch (err) {
