@@ -13717,47 +13717,98 @@ html[data-batolin-surface="overlay"] .undo-toast {
   padding: 8px 11px 10px;
 }
 
-@media (max-width: 560px) {
+/*
+ * The page's head in a narrow window: every button in reach and nothing over anything else. One
+ * row as long as it fits, without the name and the line's badges, then the views as icons (their
+ * words stay for a screen reader); below that two rows, and all that is under it moved down by the
+ * second one's height, for every view leaves only the first one free at its top.
+ */
+.conn {
+  flex: none;
+  white-space: nowrap;
+}
+@media (max-width: 1100px) {
   .top {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    height: auto;
-    gap: 6px;
-    padding: 8px 10px 6px;
+    grid-template-columns: minmax(0, 1fr) auto auto;
   }
-  .top-left-group {
-    flex: 1 1 auto;
-    min-width: 0;
-  }
-  .top-left {
-    max-width: 100%;
-    overflow: hidden;
-  }
+  .brand h1,
   .top-sep {
     display: none;
   }
-  .line-picker-btn {
-    max-width: 120px;
+}
+@media (max-width: 1040px) {
+  .line-badges {
+    display: none;
+  }
+}
+@media (max-width: 920px) {
+  .views .nav-ic + span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+@media (max-width: 800px) {
+  .top {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    height: auto;
+    gap: 6px;
+    padding: 8px 10px 0;
+  }
+  /* The first row for it and the views, however narrow: the others go below. */
+  .top-left-group {
+    flex: 1 1 calc(100% - 118px);
   }
   .top-right {
-    flex: 0 0 auto;
+    flex: 0 1 auto;
+    order: 3;
     max-width: 100%;
+    margin-left: auto;
     overflow-x: auto;
     scrollbar-width: none;
   }
-  .views {
-    order: 3;
-    width: 100%;
-    justify-content: center;
+  main {
+    padding-top: 40px;
   }
-  .views button {
-    flex: 1 1 0;
-    justify-content: center;
+  .top ~ .bg-popover,
+  .top ~ .history-popover {
+    top: 96px;
   }
+  .top ~ .notify-popover {
+    top: 92px;
+  }
+  .top ~ .live-nudge-bar {
+    top: 94px;
+  }
+  .top ~ .toast-receipt {
+    top: 98px;
+  }
+  .top ~ .history-popover {
+    max-height: min(520px, calc(100vh - 124px));
+  }
+}
+@media (max-width: 560px) {
+  /* Not connected: its word is longer, and the first thing to know. */
+  .conn:not(.on) {
+    order: -1;
+  }
+}
+@media (max-width: 500px) {
+  /* While it is connected its dot says it, the word stays for a screen reader; not connected, the
+     word is there for everybody: that is when it is looked at. */
+  .conn.on {
+    gap: 0;
+    font-size: 0;
+  }
+}
+
+@media (max-width: 560px) {
   .room.dev {
-    padding: 104px 10px 18px;
+    padding: 62px 10px 18px;
     grid-template-columns: minmax(0, 1fr);
   }
   .room.dev > *,
@@ -13778,9 +13829,6 @@ html[data-batolin-surface="overlay"] .undo-toast {
   .acct-dir {
     min-width: 0;
     overflow-wrap: anywhere;
-  }
-  .collab {
-    padding-top: 104px;
   }
 }
 
