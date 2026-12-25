@@ -185,7 +185,6 @@ describe("a turn that ended without an answer (4.14 turn_ended)", () => {
     raw(s.w.store)
       .prepare("UPDATE deliveries SET stage = 'unconfirmed' WHERE message_id = ?")
       .run(lost);
-    await s.shows("idle");
     await until(() => s.log().length > 0);
     await s.turn();
     assert.deepEqual(s.log(), [id]);

@@ -232,7 +232,6 @@ export class LocalProcess {
   private readonly addressCheck: AddressCheck;
   /** The state objects: status.get, status.follow, seat.wait, `$sys.seat`; null without a store. */
   readonly status: Status | null;
-  private endedTurns: EndedTurns | null = null;
   /** Seats' sessions' own records, read-only (4.14 seat.transcript.follow, 0036). */
   readonly transcripts: Transcripts | null;
   /** local.follow (4.14): local.status pushed where it changes. */
@@ -856,7 +855,7 @@ export class LocalProcess {
         now: () => states.clock(),
         log: (line) => log.write(line),
       });
-      this.endedTurns = ended;
+      messages.endedTurns = ended;
       const lookAt = (line: string, seat: string) => {
         finish.lookAt(line, seat);
         ended.lookAt(line, seat);
@@ -2235,7 +2234,7 @@ export class LocalProcess {
     // Late connection-close callbacks must not write once the store is closed.
     this.delivery?.stop();
     this.messages?.finish?.stop();
-    this.endedTurns?.stop();
+    this.messages?.endedTurns?.stop();
     // The store closes first: a client finding no socket starts another local process, which
     // must not open the store while this one has it open. The socket is removed while this
     // process still listens on it, so until then it answers and no other process can take the
