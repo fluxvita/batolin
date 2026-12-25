@@ -143,7 +143,6 @@ export function renderTimelineRail(ctx) {
     isThreadRelevantToMe(e.summary.root, e.threads, ctx.me),
   ).length;
 
-  /** @type {const} */
   const filterDefs = [
     {
       key: /** @type {const} */ ("all"),
@@ -172,7 +171,8 @@ export function renderTimelineRail(ctx) {
       b.addEventListener("click", () => ctx.onFilterChange(d.key));
       return b;
     },
-    (node, d) => {
+    (el, d) => {
+      const node = /** @type {HTMLElement} */ (el);
       node.className = `tl-fbtn${ctx.filter === d.key ? " is-on" : ""}`;
       node.title = `${d.label} (${d.count})`;
       const c = node.querySelector(".tl-fcnt");

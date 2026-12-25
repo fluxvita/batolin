@@ -236,6 +236,9 @@ const SHAPES = {
   },
 };
 
+/** The shape of that name; the round one for a name there is none of. @param {string} name */
+const shapeOf = (name) => SHAPES[name] ?? /** @type {ShapeDef} */ (SHAPES["circle"]);
+
 /**
  * Role presets: each role locks its silhouette, expression, and role badge while exposing
  * skin, hat, and eyewear as lightweight customizable slots.
@@ -446,7 +449,7 @@ export function getSeatAvatar(seatName, opts = {}) {
   const hat = ov?.hat && AVATAR_HATS.some((h) => h.id === ov.hat) ? ov.hat : base.hat;
   const eyewear =
     ov?.eyewear && AVATAR_EYEWEAR.some((e) => e.id === ov.eyewear) ? ov.eyewear : base.eyewear;
-  const shapeDef = SHAPES[base.shape] ?? SHAPES.circle;
+  const shapeDef = shapeOf(base.shape);
   return {
     roleId: base.roleId,
     roleZh: base.roleZh,
@@ -1097,8 +1100,8 @@ function buildRoleBadge(doc, id, shape) {
  * @param {string} state
  */
 function buildCritterGroup(doc, cfg, state) {
-  const shape = SHAPES[cfg.shape] ?? SHAPES.circle;
-  const skin = SKIN_BY_ID[cfg.skin] ?? AVATAR_SKINS[0];
+  const shape = shapeOf(cfg.shape);
+  const skin = SKIN_BY_ID[cfg.skin] ?? /** @type {AvatarSkin} */ (AVATAR_SKINS[0]);
   const isOffline = state === "offline" || state === "unknown";
   const fill = isOffline ? OFFLINE_FILL : skin.hex;
   const rim = isOffline ? undefined : skin.rim;
