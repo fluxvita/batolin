@@ -23,6 +23,7 @@ import {
 import { isSeat, seatBackground, seatTitle, stateClass } from "./graph.js";
 import { hostIconName, iconEl } from "./icons.js";
 import { createInboxSheetController } from "./inbox-sheet.js";
+import { createMessageFlights, flightLine } from "./message-flight.js";
 import {
   applyStatus,
   evictRemovedSeat,
@@ -51,9 +52,13 @@ import {
 import { applyLogRecord, createOpsViewController } from "./ops-view.js";
 import { createOverlayController, isOverlaySurface, postNativeOverlay } from "./overlay.js";
 import {
+  emitTargetRipple,
   initAmbientCanvas,
   initCanvasPanZoom,
+  launchSignalPulse,
+  markSeats,
   nextTimelineSize,
+  prefersReducedMotion,
   renderConstellationCosmos,
   renderPermissionInspector,
   renderTerritoryCanvas,
@@ -72,6 +77,7 @@ import {
   computeUrgencyLayoutOffsets,
   dryRunDispatch,
   isSystemNoticeThread,
+  nextQuietAt,
   normalizeDecisionInbox,
   normalizeWildcardPools,
   sharedResourceGraph,
@@ -437,12 +443,71 @@ let panZoom = null;
 let drawPending = false;
 let cameraInteracting = false;
 
+/** Messages seen going from seat to seat, on the board that is seen now (message-flight.js). */
+const flights = createMessageFlights({
+  follow: (line) => {
+    const id = page.nextId++;
+    return sendWs({ follow: "log.follow", id, params: {}, line }) ? id : null;
+  },
+  unfollow: (id) => void sendWs({ unfollow: id }),
+  sent: (from, to, ts) => {
+    const line = page.line ?? "";
+    const sent = sentOn.get(line) ?? new Map();
+    sentOn.set(line, sent.set(`${from}->${to}`, { from, to, ts }));
+    draw();
+  },
+  fly: (f, onLanded) => {
+    const line = () => flowLine(f.from, f.to);
+    const tone = f.urgent ? "gold" : "blue";
+    if (!prefersReducedMotion()) {
+      launchSignalPulse(fxLayer(), line, { tone, count: f.count, onLanded });
+      return;
+    }
+    if (line() !== null) markSeats(fxLayer(), page.lastLayout, [f.from, f.to], tone);
+    onLanded();
+  },
+  ripple: (seat, urgent) => {
+    const tone = urgent ? "gold" : "blue";
+    if (prefersReducedMotion()) markSeats(fxLayer(), page.lastLayout, [seat], tone);
+    else emitTargetRipple(fxLayer(), page.lastLayout, seat, tone);
+  },
+  clear: () => fxLayer()?.replaceChildren(),
+});
+const fxLayer = () =>
+  /** @type {SVGElement | null} */ (
+    /** @type {unknown} */ (document.getElementById("canvas-fx-layer"))
+  );
+/**
+ * The last message of each pair told of just now, by line: the line between them is drawn at once,
+ * before the message itself is fetched.
+ * @type {Map<string, Map<string, { from: string, to: string, ts: number }>>}
+ */
+const sentOn = new Map();
+/** The line from one card to the other as it is on the board now. @param {string} from @param {string} to */
+const flowLine = (from, to) =>
+  /** @type {SVGPathElement | null} */ (
+    document.querySelector(
+      `#territory-graph .t-flow[data-from="${CSS.escape(from)}"][data-to="${CSS.escape(to)}"]`,
+    )
+  );
+let quietTimer = 0;
+/** Draws the board again when the next line on it is to fade. */
+function drawWhenQuiet() {
+  clearTimeout(quietTimer);
+  const at = nextQuietAt(page.lastLayout?.flowPaths ?? [], Date.now());
+  if (at !== null) quietTimer = window.setTimeout(draw, at - Date.now() + 20);
+}
+const syncFlights = () => flights.sync(isOverlaySurface ? null : flightLine(page, document.hidden));
+document.addEventListener("visibilitychange", syncFlights);
+
 function draw() {
   if (drawPending) return;
   drawPending = true;
   requestAnimationFrame(() => {
     drawPending = false;
     renderAll();
+    syncFlights();
+    drawWhenQuiet();
   });
 }
 
@@ -1202,6 +1267,7 @@ function followStreams() {
 
 /** @param {Record<string, unknown>} m */
 function onPush(m) {
+  if (flights.push(m)) return;
   const type = m["type"];
   const id = m["id"];
 
@@ -1428,6 +1494,7 @@ function connect(delay) {
     page.statusId = null;
     page.logId = null;
     page.transcriptId = null;
+    flights.disconnected();
     if (page.over) return;
     drawerCtrl.disconnected();
     page.wsFailCount += 1;
@@ -1920,6 +1987,7 @@ function renderAll() {
         messages: page.messages,
         threads: page.threads,
         seenPairs: page.seenPairs,
+        sent: sentOn.get(page.line ?? "")?.values() ?? [],
         localDevice: page.localDevice,
         me: page.me,
         localAccounts: liveQuotaAccounts,
