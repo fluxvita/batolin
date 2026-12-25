@@ -264,13 +264,10 @@ function lanHost(origin: string | null): string {
   }
 }
 
-/** The cloud checks of 4.13 on local.status's cloud. */
-export function cloudChecks(c: CloudStatus | undefined): Finding[] {
-  if (c === undefined || c.state === "none") return [];
-  const out: Finding[] = [];
+/** Why the hub or cloud does not take this device (5.10), or it cannot connect at all; or null. */
+export function connectsNoMore(c: CloudStatus): Finding | null {
   const host = "cloud";
-  const upstream = upstreamOf(c.mode);
-  const at = c.origin ?? upstream;
+  const at = c.origin ?? upstreamOf(c.mode);
   // How it joins again: a LAN hub's device with --lan <host>[:<port>] (7443 left out), a public
   // deployment's at its address.
   const join =
@@ -279,13 +276,54 @@ export function cloudChecks(c: CloudStatus | undefined): Finding[] {
       : `batolin device join ${at}`;
   const problem = c.problem == null ? null : shown(c.problem);
   if (c.state === "unusable" || problem !== null) {
-    out.push({
+    return {
       level: "error",
       code: "cloud_unusable",
       host,
       message: `cloud.json or the device key cannot be used: ${problem ?? "unknown"}`,
-    });
+    };
   }
+  if (c.state === "revoked") {
+    return {
+      level: "error",
+      code: "cloud_revoked",
+      host,
+      message: `this device is revoked on ${at}: batolin device reset-key, then ${join}`,
+    };
+  } else if (c.state === "reregister_required") {
+    return {
+      level: "error",
+      code: "cloud_reregister_required",
+      host,
+      message: `this device was offline longer than ${at} allows: join again with ${join}`,
+    };
+  } else if (c.state === "replaced") {
+    return {
+      level: "warning",
+      code: "cloud_replaced",
+      host,
+      message: "another connection replaced this device's: batolin device connect",
+    };
+  } else if (c.state === "not_admitted") {
+    return {
+      level: "warning",
+      code: "cloud_not_admitted",
+      host,
+      message: `your account is not on ${at}'s admission list: suspended until it is again`,
+    };
+  }
+  return null;
+}
+
+/** The cloud checks of 4.13 on local.status's cloud. */
+export function cloudChecks(c: CloudStatus | undefined): Finding[] {
+  if (c === undefined || c.state === "none") return [];
+  const out: Finding[] = [];
+  const host = "cloud";
+  const upstream = upstreamOf(c.mode);
+  const at = c.origin ?? upstream;
+  const refused = connectsNoMore(c);
+  if (refused?.code === "cloud_unusable") out.push(refused);
   if (typeof c.leaving_problem === "string") {
     out.push({
       level: "error",
@@ -312,35 +350,7 @@ export function cloudChecks(c: CloudStatus | undefined): Finding[] {
           : `${r.kind === "seat" ? "it gets no Thread messages there until it is" : "it can send nothing there until it is"}, tried again ${r.next_at === null ? "at the next connection" : `at ${shown(r.next_at)}`}`),
     });
   }
-  if (c.state === "revoked") {
-    out.push({
-      level: "error",
-      code: "cloud_revoked",
-      host,
-      message: `this device is revoked on ${at}: batolin device reset-key, then ${join}`,
-    });
-  } else if (c.state === "reregister_required") {
-    out.push({
-      level: "error",
-      code: "cloud_reregister_required",
-      host,
-      message: `this device was offline longer than ${at} allows: join again with ${join}`,
-    });
-  } else if (c.state === "replaced") {
-    out.push({
-      level: "warning",
-      code: "cloud_replaced",
-      host,
-      message: "another connection replaced this device's: batolin device connect",
-    });
-  } else if (c.state === "not_admitted") {
-    out.push({
-      level: "warning",
-      code: "cloud_not_admitted",
-      host,
-      message: `your account is not on ${at}'s admission list: suspended until it is again`,
-    });
-  }
+  if (refused !== null && refused.code !== "cloud_unusable") out.push(refused);
   const skew = c.skew_ms ?? null;
   if (skew !== null && Math.abs(skew) > 30_000) {
     const s = Math.round(Math.abs(skew) / 1000);

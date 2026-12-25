@@ -59,6 +59,8 @@ function rig(t: TestContext) {
   };
   /** Which hubs are there: the pinned one where it was, and the other. */
   const on = { old: false, neu: true };
+  /** The other hub, and the hub.moved it shows. */
+  let other = { cert: neu, moved: signMoved(old.keyPem, content) as unknown };
   const device = deviceKey(sb.home).thumbprint;
   writeCloudFile(sb.home, {
     ...{ origin: HERE, device_id: device, device_name: "laptop", mode: "lan" },
@@ -86,11 +88,12 @@ function rig(t: TestContext) {
         { address: "192.0.2.9", port: 7443, networkId: NETWORK, fingerprint10: "x".repeat(10) },
       ],
       observe: async (origin) => {
-        const its = origin === HERE && on.old ? old : origin === THERE && on.neu ? neu : null;
+        const its =
+          origin === HERE && on.old ? old : origin === THERE && on.neu ? other.cert : null;
         if (its === null) throw new Error("nobody there");
         return {
           certificate: its.der,
-          moved: async () => (its === neu ? signMoved(old.keyPem, content) : null),
+          moved: async () => (its === old ? null : other.moved),
           close: () => {},
         };
       },
@@ -121,6 +124,20 @@ function rig(t: TestContext) {
         }
         await tick();
       }
+    },
+    now: () => now,
+    connected: () => dispatchState(last?.handlers ?? [], "connected", () => {}),
+    /** In the other's place a third, made with the other's key. */
+    third: () => {
+      const cert = makeCertificate("third");
+      const fingerprint = certificateFingerprint(cert.der);
+      const its = {
+        ...content,
+        epoch: 3,
+        fingerprint,
+        certificate: cert.der.toString("base64url"),
+      };
+      other = { cert, moved: signMoved(neu.keyPem, its) };
     },
     /** The computer asleep: nothing runs meanwhile. */
     sleep: (ms: number) => {
@@ -258,6 +275,38 @@ describe("a LAN hub with another certificate, the pinned one not there", () => {
     }
   });
 
+  // Fails if the way back is still there after 30 days, or is said to be.
+  it("30 days later: no way back", async (t) => {
+    const r = rig(t);
+    await r.offline(3);
+    await r.pass(11 * MIN);
+    const left = Date.parse(r.link.status().hub_followed?.until ?? "") - r.now();
+    r.sleep(left - 1);
+    assert.notEqual(r.link.status().hub_followed, null, "to the last");
+    r.sleep(1);
+    assert.equal(r.link.status().hub_followed, null);
+    assert.equal(r.link.goBack(), null);
+    assert.deepEqual(r.at(), [THERE, 2]);
+  });
+
+  // Fails if going over twice, each hub found by this device itself, forgets the first.
+  it("over twice: back twice, one step at a time", async (t) => {
+    const r = rig(t);
+    await r.offline(3);
+    await r.pass(11 * MIN);
+    assert.deepEqual(r.at(), [THERE, 2]);
+    r.connected();
+    r.third();
+    await r.offline(3);
+    await r.pass(11 * MIN);
+    assert.deepEqual(r.at(), [THERE, 3], r.logs.join("\n"));
+    assert.equal(r.link.goBack()?.epoch, 2);
+    assert.deepEqual(r.at(), [THERE, 2]);
+    assert.equal(r.link.goBack()?.epoch, 1);
+    assert.deepEqual(r.at(), [HERE, 1]);
+    assert.equal(r.link.goBack(), null);
+  });
+
   // Fails if, gone back, the notices of the hub before are counted as the other one's: one numbered
   // lower than those taken there would never be acknowledged, and one of the same number not kept.
   it("back: the notices counted as the hub before numbers them", async (t) => {
@@ -353,6 +402,27 @@ describe("batolin device connect on a LAN", () => {
     assert.deepEqual((await run(t, others(1), {})).asked, [{}, { certificate: CODES[0] }]);
     const there = await run(t, { state: "connected" }, {});
     assert.deepEqual([there.code, there.asked], [0, [{}]]);
+  });
+
+  // Fails if a device that its hub does not take, or whose files are of no use, is told that the hub
+  // was not found and is looked for again, or exits 0: its person would wait for nothing.
+  it("the hub there, and does not take this device: why, and what to do", async (t) => {
+    for (const [state, says] of [
+      ["revoked", /revoked on .*device reset-key, then batolin device join --lan/],
+      ["not_admitted", /not on .* admission list/],
+      ["reregister_required", /join again with batolin device join --lan/],
+      ["replaced", /took this device's place again/],
+      ["unusable", /cannot be used: no key/],
+    ] as const) {
+      const problem = state === "unusable" ? "no key" : null;
+      const r = await run(t, { state, mode: "lan", problem }, {});
+      assert.match(String(r.code), says, state);
+      assert.doesNotMatch(r.said, /not found/);
+    }
+    deviceConnectHooks.waitMs = 0;
+    const away = await run(t, { state: "offline", mode: "lan" }, {});
+    assert.equal(away.code, 0);
+    assert.match(away.said, /the hub was not found/);
   });
 
   // Fails if --back asks anything else, or does not say that what was sent stays sent.

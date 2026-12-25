@@ -11,6 +11,7 @@ import { readLine, yesNo } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { hubWaitsThere } from "../doctor-lan.ts";
 import { visible } from "../picker.ts";
+import { connectsNoMore } from "./doctor.ts";
 import { interactive } from "./hub.ts";
 
 /** Replaced by tests: the person, and how long the hub is looked for. */
@@ -46,6 +47,16 @@ export const deviceConnect: Command = {
     }
     const s = await looked(ctx, client);
     const state = s.state === "connected" ? "connected" : s.hub_waiting ? "hub_waiting" : null;
+    // The hub is there, and does not take this device; or its own files are of no use.
+    const why = connectsNoMore(s);
+    if (why !== null) {
+      // This very command is what doctor says of it: here it was taken again just now.
+      const message =
+        s.state === "replaced"
+          ? "another connection took this device's place again: this data directory is in use on another computer too, or somebody has its key. If it is not you, batolin device revoke this device on another of yours"
+          : why.message;
+      throw new RequestError({ code: "not_allowed", message });
+    }
     if (state === null && s.other_hubs.length > 0) return over(ctx, client, s, given);
     if (state === null && given !== undefined) {
       throw new RequestError({
