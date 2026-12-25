@@ -17,6 +17,7 @@ import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { isCanonicalUlid, isName } from "@fluxvita/batolin-protocol/names.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import { type LauncherView, launcherForOthers } from "../launcher/view.ts";
+import { type DescribedBy, NOT_DESCRIBED } from "../protocol/description.ts";
 import type { Capabilities } from "../protocol/hello.ts";
 import { accountDir } from "./accounts.ts";
 import type { Conn, RequestContext, Stream, StreamHandler } from "./connections.ts";
@@ -85,12 +86,25 @@ export interface SeatStatus {
   failed_deliveries: number;
   /** What is left of the usage limits (4.10). */
   usage: UsageLeft[];
+  /**
+   * The seat's name and description (0057), and who wrote each last; null for none. To every
+   * caller here and the same user's other devices, never to a collaborator's.
+   */
+  title: string | null;
+  about: string | null;
+  title_by: DescribedBy | null;
+  about_by: DescribedBy | null;
   waiting_for: string | null;
   /** Unclaimed sessions of the same name (4.2). */
   /** `pid` is null for a per_batch host's conversation with no process now (4.14). */
   same_name: { session_id: string; pid: number | null; name: string | null }[];
   /** Its instance's session name when it does not match the seat (4.2, 4.14), or null. */
   name_mismatch: string | null;
+  /**
+   * Whether the seat goes with its session's name (4.2): true when claimed by that, false when the
+   * session joined or was given the seat; null for any other, or none.
+   */
+  follows_name: boolean | null;
   /**
    * Why its session receives and cannot answer (4.14): `no_tool`, a dsh session without batolin's
    * tool; null otherwise, and when it is not known here (another device's).
@@ -192,6 +206,8 @@ export interface StatusOptions {
   ) => { account_ref: string; label: string } | null;
   /** The session name of its instance when it does not match the seat (Adapters.nameMismatch). */
   nameMismatch?: (line: string, seat: string) => string | null;
+  /** Whether the seat goes with its session's name (Adapters.followsName). */
+  followsName?: (line: string, seat: string) => boolean | null;
   /** Why its session cannot answer (Adapters.replyBlocked). */
   replyBlocked?: (line: string, seat: string) => string | null;
   /** Its unfinished batches when at the limit (Delivery.batchesFull). */
@@ -374,9 +390,11 @@ function unknownObject(line: string, seat: string, kind: "seat" | "source"): unk
     unconfirmed: null,
     failed_deliveries: null,
     usage: null,
+    ...NOT_DESCRIBED,
     waiting_for: null,
     same_name: null,
     name_mismatch: null,
+    follows_name: null,
     reply_blocked: null,
     batches_full: null,
     launcher: null,
@@ -756,9 +774,11 @@ export class Status {
       unconfirmed: counts.unconfirmed,
       failed_deliveries: counts.failed,
       usage: this.o.usage?.seatLeft(line, seat) ?? [],
+      ...store.descriptions.get(line, seat),
       waiting_for: state === "blocked" ? (view?.waitingFor ?? null) : null,
       same_name: this.o.sameName?.(line, seat) ?? [],
       name_mismatch: this.o.nameMismatch?.(line, seat) ?? null,
+      follows_name: this.o.followsName?.(line, seat) ?? null,
       reply_blocked: this.o.replyBlocked?.(line, seat) ?? null,
       batches_full: this.o.batchesFull?.(line, seat) ?? null,
       launcher,
@@ -1632,7 +1652,10 @@ export class Status {
 /** What status.follow follows of an object (4.14): a change of any of these is an event. */
 function followSignature(o: StatusObject): string {
   return "instance" in o
-    ? JSON.stringify([o.state, o.waiting_for, o.instance, o.capabilities, o.launcher])
+    ? JSON.stringify([
+        ...[o.state, o.waiting_for, o.instance, o.capabilities, o.launcher],
+        ...[o.title, o.title_by, o.about, o.about_by],
+      ])
     : JSON.stringify([o.state, o.since]);
 }
 

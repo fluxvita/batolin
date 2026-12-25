@@ -97,6 +97,26 @@ describe("msg.publish with parts (0059)", () => {
     assert.equal(code(await quote("nobody")), "unknown_name");
   });
 
+  // Fails if `next` is counted in the body alone: a session would never be given the rest.
+  it("retrieved in parts, through the body and the file", async (t) => {
+    const { dev, write } = await rig(t);
+    const id = ok(await write({ body: "Look.", parts: [FILE] }))["id"] as string;
+    const get = async (offset: number) =>
+      ok(await dev.request("msg.get", { message_id: id, as: "text", offset, max_bytes: 8 }));
+    const first = await get(0);
+    assert.equal(first["next"], 8);
+    const last = await get(8);
+    assert.equal(last["next"], undefined);
+    assert.match(
+      String(last["text"]),
+      /was given before:\nfile "build.log", .*: \(goes on from before\)\n<<< \w{8}\n\ntwo\n>>> /,
+    );
+    assert.equal(
+      code(await dev.request("msg.get", { message_id: id, max_bytes: 8 })),
+      "bad_request",
+    );
+  });
+
   // Fails if files go past the queue's limit in bytes (4.10).
   it("the parts count in the seat's queue", async (t) => {
     const { w, write } = await rig(t);

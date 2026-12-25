@@ -8,6 +8,7 @@ import { openDatabase } from "../../sqlite.ts";
 import { CloudLines } from "./cloud-lines.ts";
 import { CloudNotices } from "./cloud-notices.ts";
 import { DeclaredNames } from "./declared-names.ts";
+import { Descriptions } from "./descriptions.ts";
 import { ForPerson } from "./for-person.ts";
 import { Identities } from "./identities.ts";
 import { Joins } from "./joins.ts";
@@ -177,6 +178,8 @@ export class Store {
   readonly messaging: Messaging;
   /** What the seats wrote to the person here, and what became of it (0055). */
   readonly forPerson: ForPerson;
+  /** Seats' names and descriptions (0057). */
+  readonly descriptions: Descriptions;
   /** The wakes the usage limits count (4.10). */
   readonly usage: UsageRecords;
   /** The cloud's lines this device takes part in, and their snapshots (5.0, 5.10). */
@@ -217,6 +220,7 @@ export class Store {
     this.windowListens = new WindowListens(db);
     this.messaging = new Messaging(db, now);
     this.forPerson = new ForPerson(db);
+    this.descriptions = new Descriptions(db);
     this.messaging.onRemoved = (id) => this.forPerson.removed(id);
     this.usage = new UsageRecords(db, now);
     this.cloudLines = new CloudLines(db, now);

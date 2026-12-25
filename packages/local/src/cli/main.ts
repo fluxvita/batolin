@@ -58,6 +58,7 @@ import { lineShare } from "./commands/line-share.ts";
 import { listen } from "./commands/listen.ts";
 import { localStatus, localStop } from "./commands/local.ts";
 import { log } from "./commands/log.ts";
+import { mcp } from "./commands/mcp.ts";
 import { msgGet } from "./commands/msg.ts";
 import { msgRecent } from "./commands/msg-recent.ts";
 import { probeMark } from "./commands/probe-mark.ts";
@@ -74,11 +75,13 @@ import {
 } from "./commands/rules.ts";
 import { seatAdd } from "./commands/seat-add.ts";
 import { seatClear, seatStart, seatStop } from "./commands/seat-control.ts";
+import { seatDescribe } from "./commands/seat-describe.ts";
 import { seatRebind } from "./commands/seat-rebind.ts";
 import { seatRegister } from "./commands/seat-register.ts";
 import { seatRm } from "./commands/seat-rm.ts";
 import { seatUnregister } from "./commands/seat-unregister.ts";
 import { send } from "./commands/send.ts";
+import { sessionLs } from "./commands/session-ls.ts";
 import { start } from "./commands/start.ts";
 import { seatShow, status, wait } from "./commands/status.ts";
 import { statuslineRun } from "./commands/statusline.ts";
@@ -129,6 +132,7 @@ export const COMMANDS: readonly Command[] = [
   lineLs,
   lineRemove,
   listen,
+  mcp,
   lineUse,
   lineShare,
   localStatus,
@@ -154,11 +158,13 @@ export const COMMANDS: readonly Command[] = [
   rulesShow,
   seatClear,
   seatRebind,
+  sessionLs,
   seatRegister,
   seatAdd,
   seatRm,
   seatUnregister,
   seatShow,
+  seatDescribe,
   seatStart,
   seatStop,
   send,

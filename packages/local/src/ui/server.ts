@@ -80,6 +80,8 @@ export const READ_ONLY: ReadonlySet<string> = new Set([
   "account.list",
   "primary.list",
   "seat.choices",
+  // The sessions a seat can be given to (0057).
+  "session.list",
   "doctor",
 ]);
 
@@ -100,6 +102,9 @@ export const CHANGES: ReadonlySet<string> = new Set([
   "seat.enter",
   "seat.add",
   "seat.remove",
+  // A seat's name and description, and its session changed: four things only (0057, rebindSeat).
+  "seat.describe",
+  "seat.rebind",
   // A person's message to a seat (0042): the local process holds it to that.
   "msg.publish",
   // What the person has read of what seats wrote to them.

@@ -3,6 +3,7 @@
 // never edited once released. Those not yet applied run in one transaction (sqlite.ts runSteps,
 // which says what a step may therefore not hold).
 
+import { SEAT_DESCRIPTIONS } from "./descriptions.ts";
 import { FOR_PERSON, FOR_PERSON_COUNTED } from "./for-person.ts";
 
 /**
@@ -974,6 +975,7 @@ export const MIGRATIONS: readonly string[] = [
   MARK,
   FOR_PERSON,
   FOR_PERSON_COUNTED,
+  SEAT_DESCRIPTIONS,
   PARTS,
 ];
 
