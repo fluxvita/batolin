@@ -1,29 +1,35 @@
-// Names that somebody else chose (a device's, a session's, an account's) in what batolin says to a
-// person. They are data, and must be seen to be: whoever reads has to know where the name ends and
-// batolin's own words go on (5.1: a page shows what the proposer wrote as data, never as its own
-// text). So a name is always in quotes, by the functions here and nowhere else: what is not seen as
-// it is replaced, as everywhere (visible), and a quotation mark in it, of any kind that looks like
-// one of the two around it, or a backslash, has a backslash before it. On a page to be confirmed a
-// name is on a line of its own besides, after a fixed label.
+// Names somebody else chose on a page to be confirmed (names.ts has how one stands in quotes):
+// under a fixed label, on lines of its own, each short and each begun with the same bar; or, inside
+// a line, cut short. A long name that the window broke would else go on where a line of the page
+// begins.
 
-import { visible } from "./picker.ts";
+import { inside, quoted } from "../names.ts";
+import { width } from "./picker.ts";
 
-/**
- * What could pass for the closing mark: every quotation mark but the single ones, which are in many
- * a computer's name (\u2019) and close nothing here, and the signs that look like a double one.
- */
-const MARKS = /[\p{Quotation_Mark}\u2033\u2036\u02ba\u02dd\u02ee\u05f4\u3003\\]/gu;
-const SINGLE = /['\u2018\u2019\u201a\u201b\u2039\u203a\uff07]/;
-/** Two single ones together pass for a double one. */
-const PAIR = /(?<=['\u2018\u2019\u201a\u201b\uff07])['\u2018\u2019\u201a\u201b\uff07]/gu;
+/** The most columns of a name on one line of a page: with its bar it fits a window of 40. */
+export const NAME_COLUMNS = 32;
+/** The most columns of a name inside a line of a page. */
+export const SHORT_COLUMNS = 24;
 
-const inside = (name: unknown): string =>
-  visible(String(name))
-    .replace(MARKS, (c) => (SINGLE.test(c) ? c : `\\${c}`))
-    .replace(PAIR, (c) => `\\${c}`);
+/** `text` in pieces of at most `max` columns, no backslash parted from what it is before. */
+function pieces(text: string, max: number): string[] {
+  const out = [""];
+  for (const [piece] of text.matchAll(/\\?./gsu)) {
+    if (width(`${out.at(-1)}${piece}`) > max) out.push("");
+    out[out.length - 1] += piece;
+  }
+  return out;
+}
 
-/** A name in straight quotes. */
-export const quoted = (name: unknown): string => `"${inside(name)}"`;
+/** A name on a page, under its label: a device's, say. */
+export const nameLines = (label: string, name: unknown): string[] => [
+  `  ${label}:`,
+  ...pieces(quoted(name), NAME_COLUMNS).map((l) => `  \u2502 ${l}`),
+];
 
-/** A name in curly quotes, as running text has it. */
-export const inCurly = (name: unknown): string => `\u201c${inside(name)}\u201d`;
+/** A name inside a line of a page, in quotes: a long one cut, and how long it is said. */
+export function short(name: unknown): string {
+  const [first, ...rest] = pieces(inside(name), SHORT_COLUMNS);
+  const n = [...String(name)].length;
+  return rest.length === 0 ? quoted(name) : `"${first}\u2026" (${n} characters)`;
+}

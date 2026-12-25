@@ -318,7 +318,7 @@ describe("batolin send by a person", () => {
     const refused = { state: "refused", reason: "unsupported_target" };
     assert.match(
       (await wait([waiting, refused])).failed ?? "",
-      /on desk, where dev is.*upgrade it there/,
+      /on "desk", where dev is.*upgrade it there/,
     );
     const other = await wait([{ state: "refused", reason: "queue_full" }]);
     assert.match(other.failed ?? "", /the hub refused it \(queue_full\)/);

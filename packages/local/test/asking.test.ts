@@ -98,7 +98,6 @@ test("a proposal's page: its times as the person's clock shows them", () => {
   assert.equal(
     page(at(9, 5), at(9, 20)),
     "  proposed by lan:julian, asked for at 09:05, open until 09:20",
-    '  on the device named: "box"',
   );
   const next = new Date(at(0, 10, 1) * 1000);
   const two = (n: number) => String(n).padStart(2, "0");

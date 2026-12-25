@@ -4,8 +4,8 @@
 // of config.json by hand (4.8, `undeclared_seats`).
 
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
+import { inCurly } from "../names.ts";
 import { seen } from "../seen.ts";
-import { inCurly } from "./names.ts";
 
 export interface EndingLine {
   line: string;

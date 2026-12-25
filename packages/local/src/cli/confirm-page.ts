@@ -12,7 +12,7 @@ import { boundDevice, isStableUser, validateRules } from "@fluxvita/batolin-prot
 import { checkCode } from "../hub/device/register.ts";
 import { type RulesChange, rulesChanges } from "../hub/proposals/rules-diff.ts";
 import { isDefaultRules } from "../local/line-files.ts";
-import { quoted } from "./names.ts";
+import { nameLines, short } from "./names.ts";
 import { visible } from "./picker.ts";
 
 interface Shown {
@@ -36,13 +36,11 @@ const time = (s: unknown) => {
     : `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${clock}`;
 };
 const text = (v: unknown) => visible(typeof v === "string" ? v : (JSON.stringify(v) ?? "?"));
-/** A name's line on the page: a fixed label, and the name alone after it (names.ts). */
-const nameLine = (label: string, name: unknown) => `  ${label}: ${quoted(name)}`;
 /** A stable user identifier, which has no space in it (4.15); what is not one, as a name. */
 const user = (v: unknown) =>
-  isStableUser(v) ? visible(v) : quoted(typeof v === "string" ? v : json(v));
+  isStableUser(v) ? visible(v) : short(typeof v === "string" ? v : json(v));
 /** The name of a line or a seat, as it is when it is one (4.3); what is not, in quotes. */
-const own = (v: unknown) => (isName(v) ? v : quoted(typeof v === "string" ? v : json(v)));
+const own = (v: unknown) => (isName(v) ? v : short(typeof v === "string" ? v : json(v)));
 /** A value as one line of JSON, controls made visible. */
 const json = (v: unknown) => (v === undefined ? "(not written)" : visible(JSON.stringify(v)));
 
@@ -52,7 +50,7 @@ const shownDevices = (params: Record<string, unknown>): Shown[] =>
 /** A device as the content names it: its name then, its check code, revoked marked. */
 function device(id: string, shown: readonly Shown[]): string {
   const d = shown.find((s) => s.device === id);
-  const name = d === undefined ? "(not shown)" : quoted(d.name);
+  const name = d === undefined ? "(not shown)" : short(d.name);
   let code = "?";
   try {
     code = checkCode(id);
@@ -73,7 +71,7 @@ function users(params: Record<string, unknown>): (u: string | null) => string {
   return (u) => {
     if (u === null) return "the owner";
     const name = known.get(u);
-    return name == null ? user(u) : `${quoted(name)} ${user(u)}`;
+    return name == null ? user(u) : `${short(name)} ${user(u)}`;
   };
 }
 
@@ -93,7 +91,7 @@ export function confirmPage(content: Record<string, unknown>): string[] {
           `  proposed by ${user(initiator["user"])}, ${when}`,
           ...(initiator["device_name"] == null
             ? []
-            : [nameLine("on the device named", initiator["device_name"])]),
+            : nameLines("on the device named", initiator["device_name"])),
         ]
       : params["rejoin"] === true
         ? [
@@ -110,7 +108,7 @@ export function confirmPage(content: Record<string, unknown>): string[] {
       if (params["rejoin"] === true) {
         lines.push(
           `  a device of ${user(params["account"])} joins again: the same device, its name, lines and confirm key kept`,
-          nameLine("the name it goes by", params["device_name"]),
+          ...nameLines("the name it goes by", params["device_name"]),
           ...(params["on_behalf"] !== true
             ? []
             : [`  you approve it ON BEHALF OF ${user(params["account"])}, whose device it is`]),
@@ -122,7 +120,7 @@ export function confirmPage(content: Record<string, unknown>): string[] {
       }
       lines.push(
         "  approve it into your account",
-        nameLine("the name it gives itself", params["device_name"]),
+        ...nameLines("the name it gives itself", params["device_name"]),
         `  its key: ${text(params["device"])}`,
         `  its confirm key: ${text(params["confirm_key"])}`,
         `  check code: ${text(params["check_code"])} (refuse if the device is not at hand)`,
@@ -130,8 +128,9 @@ export function confirmPage(content: Record<string, unknown>): string[] {
       break;
     case "hub.handover":
       lines.push(
-        `  hand this LAN hub over to a device of ${user(params["user"])} (${text(params["device"])})`,
-        nameLine("device name", params["device_name"]),
+        `  hand this LAN hub over to a device of ${user(params["user"])}`,
+        ...nameLines("device name", params["device_name"]),
+        `  its key: ${text(params["device"])}`,
         `  once it is confirmed on that device (batolin hub accept), this hub freezes, hands its state over and stops serving`,
         // The administrator's identity moves only when the target is another account's.
         ...(params["user"] === initiator["user"]
@@ -142,15 +141,17 @@ export function confirmPage(content: Record<string, unknown>): string[] {
       break;
     case "device.rejoin":
       lines.push(
-        `  mark a device of ${user(params["account"])} (${text(params["device"])}) to join again, for 24 hours`,
-        nameLine("device name", params["device_name"]),
+        `  mark a device of ${user(params["account"])} to join again, for 24 hours`,
+        ...nameLines("device name", params["device_name"]),
+        `  its key: ${text(params["device"])}`,
         "  it then joins with its own keys and a check code someone of that account (or the administrator) compares",
       );
       break;
     case "device.revoke":
       lines.push(
-        `  revoke a device (${text(params["device"])}), for good:`,
-        nameLine("device name", params["device_name"]),
+        "  revoke a device, for good:",
+        ...nameLines("device name", params["device_name"]),
+        `  its key: ${text(params["device"])}`,
         "  its names on every line released, what the relay holds for it dropped, its token and its confirm key void",
         "  to be used again, it joins anew",
       );
@@ -160,13 +161,13 @@ export function confirmPage(content: Record<string, unknown>): string[] {
       // them with this batolin's own, never by what the proposer says; signed whole all the same.
       if (isDefaultRules(String(params["rules"] ?? ""))) {
         lines.push(
-          `  create line ${quoted(params["name"])} with the default rules (this batolin's): any device may register any seat name, seats may write to each other, no source publishes`,
+          `  create line ${short(params["name"])} with the default rules (this batolin's): any device may register any seat name, seats may write to each other, no source publishes`,
           ...joiningLines(params["joining"]),
         );
         break;
       }
       lines.push(
-        `  create line ${quoted(params["name"])}; what its rules give by name:`,
+        `  create line ${short(params["name"])}; what its rules give by name:`,
         ...givenByName(String(params["rules"] ?? ""), String(params["name"] ?? ""), params),
         // The device that submitted it joins the line with it (5.10).
         ...joiningLines(params["joining"]),
@@ -197,7 +198,7 @@ export function confirmSummary(content: Record<string, unknown>): string {
   const head = `proposal ${text(content["proposal_id"])}, ${text(content["kind"])}`;
   if (content["kind"] === "line.remove") {
     const line = ((content["params"] ?? {}) as Record<string, unknown>)["line"];
-    return `${head}: line ${quoted(line)} goes, for good`;
+    return `${head}: line ${short(line)} goes, for good`;
   }
   if (content["kind"] !== "line.rules") return head;
   const params = (content["params"] ?? {}) as Record<string, unknown>;
@@ -220,8 +221,9 @@ function deviceLinesLines(params: Record<string, unknown>): string[] {
   const now = names(params["lines"]);
   const shown = (ls: string[]) => (ls.length === 0 ? "(none)" : ls.map(own).join(", "));
   const out = [
-    nameLine("device name", params["device_name"]),
-    `  that device (${text(params["device"])}) takes part in exactly: ${shown(now)}`,
+    ...nameLines("device name", params["device_name"]),
+    `  its key: ${text(params["device"])}`,
+    `  it takes part in exactly: ${shown(now)}`,
   ];
   if (Array.isArray(params["base"])) {
     const base = names(params["base"]);
@@ -245,7 +247,7 @@ function lineRemoveLines(params: Record<string, unknown>): string[] {
   const collaborators = rows("collaborators_shown");
   const released = rows("names_released");
   return [
-    `  REMOVE line ${quoted(params["line"])}, for good: its rules, its names and what waits on the hub; this cannot be undone`,
+    `  REMOVE line ${short(params["line"])}, for good: its rules, its names and what waits on the hub; this cannot be undone`,
     ...(devices.length === 0
       ? ["  no device of yours takes part in it"]
       : [
@@ -260,7 +262,7 @@ function lineRemoveLines(params: Record<string, unknown>): string[] {
           "  collaborators, who only leave it (nothing is cleared on their devices):",
           ...collaborators.map(
             (c) =>
-              `    ${c["name"] == null ? "" : `${quoted(c["name"])} `}${user(c["user"])}: ${text(c["devices"])} ${c["devices"] === 1 ? "device" : "devices"}, names starting ${own(c["prefix"])}`,
+              `    ${c["name"] == null ? "" : `${short(c["name"])} `}${user(c["user"])}: ${text(c["devices"])} ${c["devices"] === 1 ? "device" : "devices"}, names starting ${own(c["prefix"])}`,
           ),
         ]),
     ...(released.length === 0
@@ -354,7 +356,7 @@ export function wideningLines(content: Record<string, unknown>): string[] {
 }
 
 function rulesLines(params: Record<string, unknown>): string[] {
-  const lines = [`  change the rules of line ${quoted(params["line"])}`];
+  const lines = [`  change the rules of line ${short(params["line"])}`];
   let changes: ReturnType<typeof rulesChanges>;
   try {
     changes = rulesChanges(String(params["previous"]), String(params["rules"]));

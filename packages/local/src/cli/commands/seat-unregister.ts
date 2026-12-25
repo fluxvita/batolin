@@ -2,8 +2,8 @@
 // unregisters a seat registered on its line; a seat, run in its own session, only itself. The
 // line is chosen as every command chooses it (4.13).
 
+import { inCurly } from "../../names.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
-import { inCurly } from "../names.ts";
 
 export const seatUnregister: Command = {
   name: "seat unregister",

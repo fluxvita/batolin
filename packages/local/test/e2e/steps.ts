@@ -103,7 +103,7 @@ export function joined(
         answers: [
           {
             // Up to 0.2.4 the question has the name in it; since then it is on the page above.
-            when: /(?:Is "(.+)" at hand|the name it gives itself: "(.+)"\n[^◇]*Is that device at hand), and does it show the check code (\S+)\?[^◇]*$/,
+            when: /(?:Is "(.+)" at hand|the name it gives itself:\n {2}│ "(.+)"\n[^◇]*Is that device at hand), and does it show the check code (\S+)\?[^◇]*$/,
             type: (m) => {
               const said = [m[1] ?? m[2], m[3]];
               assert.deepEqual(said, [laptop.name, shown], `as ${laptop.name} shows it`);

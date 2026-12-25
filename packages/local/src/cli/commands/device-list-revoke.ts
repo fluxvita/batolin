@@ -4,10 +4,10 @@
 
 import type { Client } from "../../client.ts";
 import { RequestError } from "../../client.ts";
+import { quoted } from "../../names.ts";
 import { proposeAndWait, timeoutOf } from "../cloud-lines.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { viaHub } from "../hub-connection.ts";
-import { quoted } from "../names.ts";
 import { visible } from "../picker.ts";
 import type { WaitDeps } from "../proposal-wait.ts";
 import { operator } from "./account.ts";

@@ -12,11 +12,11 @@
 // checked here against 5.10's form first, so a typo of the form is not one of them.
 
 import { RequestError } from "../../client.ts";
+import { quoted } from "../../names.ts";
 import { CHECK_CODE, pickOne, yesNo } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { confirmPage } from "../confirm-page.ts";
 import { decide, lanDevice, pendingContent } from "../confirming.ts";
-import { quoted } from "../names.ts";
 import { visible } from "../picker.ts";
 
 /** A user code's letters (5.10): consonants only. */

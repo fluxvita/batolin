@@ -46,13 +46,13 @@ import { HANDED_OVER_FILE, type HandedOver, readHandedOver } from "../../hub/lan
 import { type Listen, readHub, setAllowIdleSleep, writeHubFile } from "../../hub/lan/hub-data.ts";
 import { listenProblemNow } from "../../local/hub-accept.ts";
 import { hubStanding, leftHub } from "../../local/hub-standing.ts";
+import { quoted } from "../../names.ts";
 import { drawn, readLine, yesNo } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { confirmPage } from "../confirm-page.ts";
 import { decide, inTerminal, pendingContent } from "../confirming.ts";
 import { otherVersion } from "../doctor-lan.ts";
 import { askWith, connectedWithin, oldHubWithin, viaHub, waitText } from "../hub-connection.ts";
-import { quoted } from "../names.ts";
 import { askPassphrase } from "../passphrase.ts";
 import { visible } from "../picker.ts";
 import { isSession } from "../setup-run.ts";

@@ -48,7 +48,7 @@ describe("the confirm page of a LAN hub's proposals (5.10, 5.11)", () => {
     for (const [kind, params] of kinds) {
       const { content, page } = await pageOf(r, ch, kind, params);
       assert.equal((content["initiator"] as { user: string }).user, "lan:julian", kind);
-      assert.match(page, /proposed by lan:julian, .*\n {2}on the device named: "box"/, kind);
+      assert.match(page, /proposed by lan:julian, .*\n {2}on the device named:\n {2}│ "box"/, kind);
       assert.ok(!page.includes(hidden), `${kind}: the hub's id for julian not shown`);
     }
   });
@@ -59,7 +59,7 @@ describe("the confirm page of a LAN hub's proposals (5.10, 5.11)", () => {
     const r = await rig(t);
     const ch = await r.connect(r.members.admin);
     const own = await pageOf(r, ch, "hub.handover", { device: r.members.spare.device.id });
-    assert.match(own.page, /to a device of lan:julian .*\n {2}device name: "spare"/);
+    assert.match(own.page, /to a device of lan:julian.*\n {2}device name:\n {2}│ "spare"/);
     assert.doesNotMatch(own.page, /administrator's identity/);
     // One hand-over at a time: the first withdrawn before the second.
     const ownId = own.content["proposal_id"] as string;

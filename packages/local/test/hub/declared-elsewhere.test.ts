@@ -58,5 +58,5 @@ it("which computer holds the name, for a seat of either kind", {
     { line: "team", seat: "auto", device_name: "laptop" },
   ]);
   const said = (await box.cli(["doctor", "--json"])).stdout;
-  assert.match(said, /seat hand on line team is declared here, but your device laptop holds/);
+  assert.match(said, /seat hand on line team is declared here, but your device \\"laptop\\" holds/);
 });

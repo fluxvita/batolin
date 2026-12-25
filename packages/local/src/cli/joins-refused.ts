@@ -2,9 +2,9 @@
 // `joins_refused`), as status and doctor say it to a person: why, and what to do.
 
 import type { JoinRefused } from "../local/joined-sessions.ts";
+import { inCurly } from "../names.ts";
 import { allSeen, seen } from "../seen.ts";
 import { quoteWord } from "../ui/shell.ts";
-import { inCurly } from "./names.ts";
 
 /** Of local.status, whatever batolin it is of: what is not of the shape is left out. */
 export function joinsRefused(local: { joins_refused?: unknown }): JoinRefused[] {

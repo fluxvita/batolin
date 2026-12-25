@@ -10,7 +10,7 @@ import { UNSEEN } from "../cloud/join.ts";
 import { theRegistration } from "../cloud/registrations.ts";
 import { readConfirmKey } from "../confirm-key.ts";
 import { thumbprint } from "../hub/jws.ts";
-import { inCurly } from "./names.ts";
+import { inCurly } from "../names.ts";
 
 /** What each notice says. */
 const SAYS: Record<string, (device: string, how: string, by: string, line: string) => string> = {
@@ -109,13 +109,15 @@ export function noticesText(
       says === undefined
         ? `notice ${action}`
         : says(
-            typeof n["device"] === "string" && n["device"] !== "" ? inCurly(n["device"]) : "",
+            typeof n["device"] === "string" && n["device"] !== ""
+              ? inCurly(plain(n["device"]))
+              : "",
             (lan ? LAN_HOW : HOW)[plain(n["reason"])] ?? "",
             // The device it was confirmed on (a LAN hub's notices' by), when there was one.
             typeof n["reason"] === "string" && n["reason"] !== ""
-              ? ` (confirmed on your device ${inCurly(n["reason"])})`
+              ? ` (confirmed on your device ${inCurly(plain(n["reason"]))})`
               : "",
-            inCurly(n["line"] ?? ""),
+            inCurly(plain(n["line"])),
           );
     return `batolin: !! ${at}: ${what}`;
   });

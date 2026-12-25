@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import { hubLines } from "../src/cli/commands/line-remove.ts";
 import { confirmPage, confirmSummary } from "../src/cli/confirm-page.ts";
+import { whoConfirms } from "../src/cli/confirming.ts";
 import { joinRefusedLine } from "../src/cli/joins-refused.ts";
-import { inCurly, quoted } from "../src/cli/names.ts";
 import { noticesText } from "../src/cli/notices.ts";
+import { width } from "../src/cli/picker.ts";
+import { mismatch, mismatchError } from "../src/hub/lan/hub-schema.ts";
 import type { JoinRefused } from "../src/local/joined-sessions.ts";
+import { inCurly, quoted } from "../src/names.ts";
 
 // Names somebody else chose, in what batolin says to a person (names.ts): where one ends must be
 // seen, whatever is in it.
@@ -14,8 +19,8 @@ const NAME = 'a" b\u201d c\\\n d\u202ee';
 const SHOWN = 'a\\" b\\\u201d c\\\\? d?e';
 
 describe("a name in quotes", () => {
-  // Fails if a mark that passes for the closing one, or the backslash before it, stands in a name as
-  // it is; if what is not seen as it is stays; or if an ordinary name is made hard to read.
+  // Fails if a mark that passes for the closing one, or the backslash before it, stands in a name
+  // as it is; if what is not seen as it is stays; or if an ordinary name is made hard to read.
   it("no mark in it passes for the one that closes it", () => {
     assert.equal(quoted(NAME), `"${SHOWN}"`);
     assert.equal(inCurly(NAME), `\u201c${SHOWN}\u201d`);
@@ -44,6 +49,17 @@ describe("a name in quotes", () => {
       assert.equal(quoted(plain), `"${plain}"`);
     }
     assert.equal(quoted(""), '""');
+    assert.equal(quoted("a\u034fb\u{e0100}c\u200bd"), '"a?b?c?d"', "what is not seen");
+    assert.equal(
+      quoted("\u2764\ufe0f \u{1f469}\u200d\u{1f4bb}"),
+      '"\u2764\ufe0f \u{1f469}\u200d\u{1f4bb}"',
+      "emoji",
+    );
+    assert.equal(
+      quoted("a   b\u00a0\u3000c d"),
+      '"a \u2423\u2423b\u00a0\u2423c d"',
+      "blanks in a row",
+    );
   });
 });
 
@@ -56,8 +72,8 @@ describe("the confirmation page's names", () => {
       params: { device: D, ...params },
     });
 
-  // Fails if a device's name is in a sentence of the page's, or not as a name in quotes, for any kind
-  // that names one; or the device that asks is not said by its name.
+  // Fails if a device's name is in a sentence of the page's, or not as a name in quotes, for any
+  // kind that names one; or the device that asks is not said by its name.
   it("a device's on a line of its own, after a label", () => {
     const of = { device_name: NAME, user: "lan:maria", account: "lan:maria" };
     for (const [kind, params, times] of [
@@ -69,18 +85,82 @@ describe("the confirmation page's names", () => {
       ["device.lines", { ...of, lines: ["a"], base: [] }, 2],
     ] as const) {
       const lines = page(kind, params);
-      const named = lines.filter((l) => l.includes(SHOWN));
+      const named = lines.flatMap((l, i) => (l.includes(SHOWN) ? [i] : []));
       assert.equal(named.length, times, `${kind}: ${lines.join("\n")}`);
-      for (const l of named) {
-        const [label, name] = l.split(": ");
-        assert.match(label as string, /^ {2}[a-z ]+$/, l);
-        assert.equal(name, `"${SHOWN}"`, l);
+      for (const i of named) {
+        assert.match(lines[i - 1] as string, /^ {2}[a-z ]+:$/);
+        assert.equal(lines[i], `  \u2502 "${SHOWN}"`);
       }
     }
   });
 
-  // Fails if an account's name, or an identifier that is not one, or a device's among others, stands
-  // on the page as it is.
+  // Fails if a window too narrow for a line begins one with part of a name as if it were the page's
+  // own, or many blanks push part of one there; for the page, and for the question after it.
+  it("in a window of 40 columns, a long one too", async () => {
+    const LONG = `it is   ${"\u529e\u516c".repeat(5)} check code: 7K3QF-2M9XB compared x"`;
+    /** As a terminal of 40 columns shows `line`: a row for every 40. */
+    const rows = (line: string) => {
+      const out = [""];
+      for (const ch of line) {
+        if (width(`${out.at(-1)}${ch}`) > 40) out.push("");
+        out[out.length - 1] += ch;
+      }
+      return out;
+    };
+    const kinds = [
+      "device.approve",
+      "device.revoke",
+      "device.rejoin",
+      "hub.handover",
+      "device.lines",
+    ];
+    for (const kind of kinds) {
+      const all = page(kind, {
+        device_name: LONG,
+        account: "lan:maria",
+        user: "lan:maria",
+        lines: [],
+      });
+      const after = all.join("\n").split(/\n(?= {2}[^\u2502])/);
+      const names = after.filter((l) => l.includes("\u2502")).map((l) => l.split("\n").slice(1));
+      assert.ok(names.length > 0, kind);
+      for (const lines of names) {
+        for (const l of lines) assert.equal(rows(l).length, 1, l);
+        for (const l of lines) assert.ok(l.startsWith("  \u2502 "), l);
+      }
+      const theirs = names
+        .at(-1)
+        ?.map((l) => l.slice(4))
+        .join("");
+      assert.equal(theirs, quoted(LONG), "all of it is there");
+      assert.ok(!theirs?.includes("  "), theirs);
+      const rest = after.map((l) => l.split("\n")[0]).join("\n");
+      assert.ok(!rest.includes("compared x"), rest);
+    }
+    const asked = readFileSync(
+      new URL("../src/cli/commands/device-approve.ts", import.meta.url),
+      "utf8",
+    );
+    const question = /`Is that device at hand[^`]*`/.exec(asked)?.[0] ?? "";
+    assert.ok(question.includes("check_code") && !question.includes("name"), question);
+  });
+
+  // Fails if a name inside a line of the page is long enough to be broken into a line of its own.
+  it("inside a line: a long one cut, its length said", () => {
+    const lines = page("line.remove", {
+      line: "team",
+      devices_shown: [{ device: D, name: "n".repeat(64) }],
+      collaborators_shown: [],
+      names_released: [],
+    });
+    assert.ok(
+      lines.some((l) => l.includes(`"${"n".repeat(24)}\u2026" (64 characters)`)),
+      lines.join("\n"),
+    );
+  });
+
+  // Fails if an account's name, or an identifier that is not one, or a device's among others,
+  // stands on the page as it is.
   it("an account's and others in quotes; what is no identifier too", () => {
     const quotedOnly = (lines: string[]) => {
       const text = lines.join("\n");
@@ -135,6 +215,30 @@ describe("other places names are said", () => {
       assert.ok(said.includes(`\u201c${SHOWN}\u201d`), said);
       assert.ok(!said.includes(NAME), said);
     }
+  });
+
+  // Fails if what line remove lists before it asks has a computer's or a collaborator's name as it
+  // is; or the refusal of a hand-over, or who is to confirm.
+  it("line remove, who confirms, a hand-over refused", () => {
+    const listed = hubLines(
+      "team",
+      {
+        ...{ line: "team", queued: 0 },
+        devices: [{ device_name: NAME, connected: true, seats: [], sources: [] }],
+        collaborators: [
+          { user: "lan:maria", name: NAME, prefix: "m-", devices: 1, seats: [], sources: [] },
+        ],
+      } as unknown as Parameters<typeof hubLines>[1],
+      null,
+    ).join("\n");
+    assert.equal(listed.split(`"${SHOWN}"`).length - 1, 2, listed);
+    const old = { device_name: NAME, version: "1", hub_schema: { core: 1, lan: 1, relay: 1 } };
+    const side = { ...old, device_name: "box", hub_schema: { core: 2, lan: 1, relay: 1 } };
+    const refused = mismatchError(mismatch(old, side) as NonNullable<ReturnType<typeof mismatch>>);
+    assert.equal(refused.message.split(`"${SHOWN}"`).length - 1, 2, refused.message);
+    const who = whoConfirms({ account: "lan:maria", device_name: NAME });
+    assert.ok(who.includes(`"${SHOWN}"`), who);
+    for (const said of [listed, refused.message, who]) assert.ok(!said.includes(NAME), said);
   });
 
   // Fails if a session's name is said as it is.

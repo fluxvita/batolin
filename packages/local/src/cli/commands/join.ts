@@ -3,9 +3,9 @@
 // again; or is one no more, and goes on. For sessions: an operator gives a seat with seat rebind.
 
 import type { Client } from "../../client.ts";
+import { inCurly } from "../../names.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { listenHere, onlyAgy } from "../listening.ts";
-import { inCurly } from "../names.ts";
 import { noSuchLine } from "../new-line.ts";
 import { visible } from "../picker.ts";
 import { sessionHint } from "../session-env.ts";
