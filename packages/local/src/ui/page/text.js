@@ -39,20 +39,30 @@ export function visible(s, options = {}) {
   return out;
 }
 
-/** What could pass for a closing double quotation mark, and the backslash (cli/names.ts has the same). */
+// A name somebody else chose, as src/names.ts has it: the page's own copy, for it cannot load that
+// one. Written without the `v` flag, which would keep an older browser from loading the page at all;
+// a test holds the two against each other, character by character.
+
+/** What is not seen, but for the joiners and selectors that emoji and Persian are written with. */
+const UNSEEN =
+  /(?!\u200c|\u200d|\ufe0e|\ufe0f)[\p{Cc}\p{Zl}\p{Zp}\ufff9-\ufffb\p{Default_Ignorable_Code_Point}]/gu;
+/** What could pass for the closing mark, and the backslash; two single marks together, too. */
 const MARKS = /[\p{Quotation_Mark}\u2033\u2036\u02ba\u02dd\u02ee\u05f4\u3003\\]/gu;
 const SINGLE = /['\u2018\u2019\u201a\u201b\u2039\u203a\uff07]/;
 const PAIR = /(?<=['\u2018\u2019\u201a\u201b\uff07])['\u2018\u2019\u201a\u201b\uff07]/gu;
+/** A blank after another one. */
+const BLANKS = /(?<=[\p{Zs}\u2800])[\p{Zs}\u2800]/gu;
 
 /**
- * A name somebody else chose, in quotes, so that where it ends is seen: made visible, and with a
- * backslash before what could pass for the closing mark.
+ * A name somebody else chose, in quotes: where it ends is seen, whatever is in it.
  * @param {unknown} name
  */
 export function quoted(name) {
-  const inside = visible(name)
+  const inside = String(name)
+    .replace(UNSEEN, "?")
     .replace(MARKS, (c) => (SINGLE.test(c) ? c : `\\${c}`))
-    .replace(PAIR, (c) => `\\${c}`);
+    .replace(PAIR, (c) => `\\${c}`)
+    .replace(BLANKS, "\u2423");
   return `"${inside}"`;
 }
 

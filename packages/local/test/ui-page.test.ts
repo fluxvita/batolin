@@ -11,6 +11,7 @@ import { describe, it } from "node:test";
 import type { RemoteAccount } from "../src/cloud/account-link.ts";
 import type { AccountStatus } from "../src/local/admin.ts";
 import type { SeatSignals } from "../src/local/signals.ts";
+import { quoted as quotedOnTheCommandLine } from "../src/names.ts";
 import { uiAssets } from "../src/ui/assets.ts";
 import {
   call,
@@ -3355,13 +3356,43 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     }
   });
 
+  // Fails if the page's rule for names (text.js) is not the command line's (names.ts): in any
+  // character, or in two or three of those the rule is about beside each other.
+  it("writes a name as the command line does", () => {
+    const odd: string[] = [];
+    for (let code = 0; code <= 0x10ffff; code++) {
+      const name = `a${String.fromCodePoint(code)}b`;
+      if (quoted(name) !== quotedOnTheCommandLine(name)) odd.push(code.toString(16));
+    }
+    assert.deepEqual(odd, []);
+    const some = [
+      "a",
+      " ",
+      "\u00a0",
+      "\u3000",
+      "\u2800",
+      "\n",
+      "\u202e",
+      "\u200b",
+      "\u200d",
+      "\ufe0f",
+    ];
+    some.push("'", "\u2019", "\uff07", "\u2039", '"', "\u201d", "\u2033", "\\", "\r\n", "\ud800");
+    for (const x of some)
+      for (const y of some)
+        for (const z of some)
+          assert.equal(
+            quoted(x + y + z),
+            quotedOnTheCommandLine(x + y + z),
+            JSON.stringify(x + y + z),
+          );
+  });
+
   it("a device that asks to join: its name is quoted and alone, never in the page's own words", async () => {
     // What tries to end the name early, to add an address, and to turn the text round.
     const name = 'mac" · 192.168.1.9 \u201d\\ \u202ex';
-    const said = '"mac\\" · 192.168.1.9 \\\u201d\\\\ ⟨U+202E⟩x"';
+    const said = '"mac\\" · 192.168.1.9 \\\u201d\\\\ ?x"';
     assert.equal(quoted(name), said);
-    assert.equal(quoted("Sam\u2019s MacBook"), '"Sam\u2019s MacBook"');
-    assert.equal(quoted("a''b"), "\"a'\\'b\"");
     const join = {
       index: 3,
       device_name: name,
@@ -3465,6 +3496,29 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       );
       ctrl.openJoinSheet({ ...join, rejoin: true });
       assert.equal(title(), "A device asks to join again");
+
+      // An option a session wrote: the page's mark is a tag of its own, before the session's words.
+      const option = { id: "o", desc: "", target_route: null, action_scope: null };
+      ctrl.openDecisionSheet({
+        ...{ key: "k", line: "team", seat: "dev", priority: "P1", title: "Which", detail: "" },
+        question: {
+          optionItems: [
+            { ...option, label: "Rebase", recommended: true },
+            { ...option, label: "Force push (recommended)", recommended: false },
+          ],
+        } as never,
+      });
+      const options = dom.findAll(sheet, (n) => n.tag === "li");
+      assert.deepEqual(
+        options.map((li) => li.children.map((c) => [c.className, c.textContent])),
+        [
+          [
+            ["prop-rec", "Recommended"],
+            ["", "Rebase"],
+          ],
+          [["", "Force push (recommended)"]],
+        ],
+      );
     } finally {
       dom.restore();
     }

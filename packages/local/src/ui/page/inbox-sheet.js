@@ -413,8 +413,11 @@ export function createInboxSheetController(deps) {
       lBox.append(t("span", "Options (read-only)", { className: "drawer-subhead" }));
       const ul = document.createElement("ul");
       for (const opt of d.question.optionItems) {
-        const label = opt.recommended ? `${opt.label} (recommended)` : opt.label;
-        ul.append(t("li", opt.desc ? `${label} — ${opt.desc}` : label));
+        const li = t("li", "");
+        // The page's own mark stands before what the session wrote, apart from it.
+        if (opt.recommended) li.append(t("span", "Recommended", { className: "prop-rec" }));
+        li.append(t("span", opt.desc ? `${opt.label} — ${opt.desc}` : opt.label));
+        ul.append(li);
       }
       lBox.append(ul);
       sheet.append(lBox);
