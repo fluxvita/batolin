@@ -566,7 +566,10 @@ subscribe("child_process", (message) => {
   started.push((message as { process: ChildProcess }).process);
 });
 
-/** Whether `pid` is this process, one it started (ended by now or not), or one below those. */
+/**
+ * Whether `pid` is this process, one it started (ended by now or not), or one below those. Not
+ * known: one still running below a child's child that has ended, for it is then under process 1.
+ */
 function ofThisTest(pid: number): boolean {
   const own = new Set([process.pid, ...started.map((c) => c.pid)]);
   for (let at = pid; at > 1; ) {
