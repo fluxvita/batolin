@@ -115,6 +115,7 @@ import {
   refuseWhileRemoving,
   type SeatStateNotice,
 } from "./messages.ts";
+import { PersonInbox } from "./person-inbox.ts";
 import { closedWhileRemoving, DEFAULT_POLICY, type NamePolicy } from "./policy.ts";
 import { sameStart } from "./process-start.ts";
 import { ProcessSnapshots } from "./proctree.ts";
@@ -189,6 +190,7 @@ export class LocalProcess {
   readonly messages: Messages | null;
   /** msg.get, msg.recent, queue.list, log.*; null without a store. */
   readonly queries: Queries | null;
+  private readonly personInbox: PersonInbox | null;
   /** Batches, inbox.take and inbox.ack; null without a store. */
   readonly delivery: Delivery | null;
   /** What sessions are told of a line removed under them (4.13): `note(line)` as it goes. */
@@ -754,6 +756,11 @@ export class LocalProcess {
               ? {}
               : { turnClock: () => this.states?.clock() ?? Date.now() }),
           });
+    const { queries } = this;
+    this.personInbox =
+      store === null || queries === null
+        ? null
+        : new PersonInbox(store, () => queries.pageBudget());
     this.delivery =
       store === null || messages === null
         ? null
@@ -1165,6 +1172,7 @@ export class LocalProcess {
               joins_refused: this.adapters?.joined.refused().slice(0, REFUSED_MAX) ?? [],
               ending_lines: this.endingLines?.list() ?? [],
               undeclared_seats: this.undeclared?.list() ?? [],
+              for_you: store?.forPerson.counts() ?? { unread: 0, questions: 0 },
               stopped_removals: this.lineRemoval?.stopped() ?? [],
               unclaimed_names: this.adapters?.unclaimedNames() ?? [],
               host_plugins: this.adapters?.hostPlugins() ?? [],
@@ -1278,6 +1286,7 @@ export class LocalProcess {
     this.signals?.onQuota(touch);
     extra.accountLink?.onRemoteChanged(touch);
     store?.cloudLines.onLineChanged(touch);
+    if (store !== null) store.forPerson.onChange = touch;
     net = new Connections(
       log,
       {
@@ -1393,6 +1402,7 @@ export class LocalProcess {
           ...this.callers.handlers(),
           ...(this.messages?.handlers() ?? []),
           ...(this.queries?.handlers() ?? []),
+          ...(this.personInbox?.handlers() ?? []),
           ...adminHandlers({
             upstream: () => this.cloud?.upstream() ?? upstreamIn(this.paths.home),
             rules: this.rules,

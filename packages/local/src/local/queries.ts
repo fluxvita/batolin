@@ -519,7 +519,7 @@ function logFilter(p: Record<string, unknown>): {
   return out;
 }
 
-function count(v: unknown, dflt: number, max: number, name: string): number {
+export function count(v: unknown, dflt: number, max: number, name: string): number {
   if (v === undefined) return dflt;
   if (typeof v !== "number" || !Number.isInteger(v) || v < 1 || v > max) {
     throw bad(`${name} must be an integer from 1 to ${max}`);

@@ -40,6 +40,7 @@ import {
   submitHubAccept,
   submitProposalDecision,
 } from "../src/ui/page/inbox-sheet.js";
+import { evictRemovedSeat, reconcileStatusObjects } from "../src/ui/page/model.js";
 import {
   evaluateLiveNudges,
   HISTORICAL_NUDGE_GRACE_MS,
@@ -7707,6 +7708,90 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           promptLine?.className.includes("seat-confirm-indent-4"),
           "nested prompt line uses indent-4 so wrapped continuation indents at 6ch (> 4ch key start)",
         );
+      } finally {
+        dom.restore();
+      }
+    });
+
+    it("evicts removed seats from allLines and active line snapshots when stays is false, and reconciles status.get snapshots", async () => {
+      const dom = installFakeDom(["seat-form-sheet", "seat-form-backdrop"]);
+      try {
+        const lineObjects = new Map<string, Record<string, unknown>>([
+          ["orch", { seat: "orch", state: "idle", instance: { pid: 1 } }],
+          ["e2e-qa", { seat: "e2e-qa", state: "stopped", instance: null }],
+        ]);
+        const activeObjects = new Map<string, Record<string, unknown>>([
+          ["orch", { seat: "orch", state: "idle", instance: { pid: 1 } }],
+          ["e2e-qa", { seat: "e2e-qa", state: "stopped", instance: null }],
+        ]);
+        const pageState = {
+          line: "my-fleet",
+          lineOrder: ["my-fleet"],
+          status: { objects: activeObjects },
+          allLines: new Map([["my-fleet", { objects: lineObjects }]]),
+        };
+        let staysReply = false;
+        const removedCalls: Array<{ line: string; seat: string; stays: boolean }> = [];
+        const ctrl = createSeatFormController({
+          page: pageState,
+          ask: (async (op: string) => {
+            if (op === "seat.remove") {
+              return {
+                ok: true,
+                result: {
+                  changed: true,
+                  running: staysReply ? "working" : null,
+                  queued: 0,
+                  stays: staysReply,
+                  session: null,
+                  drops_at: null,
+                  sha256: "rm-sha-evict",
+                },
+              };
+            }
+            return { ok: true, result: {} };
+          }) as never,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          onLinesChanged: () => {},
+          onSeatRemoved: (line, seat, stays = false) => {
+            removedCalls.push({ line, seat, stays });
+            evictRemovedSeat(pageState, line, seat, stays);
+          },
+        });
+
+        // 1. stays === true keeps the live undeclared seat until status.get / status.follow updates it
+        staysReply = true;
+        await ctrl.openRemoveSeatSheet("e2e-qa", "my-fleet");
+        dom
+          .findAll(dom.el("seat-form-sheet"), (n) => n.id === "sf-confirm-remove-btn")[0]
+          ?.dispatch("click");
+        await new Promise((r) => setTimeout(r, 0));
+        assert.deepEqual(removedCalls[0], { line: "my-fleet", seat: "e2e-qa", stays: true });
+        assert.equal(lineObjects.has("e2e-qa"), true);
+        assert.equal(activeObjects.has("e2e-qa"), true);
+
+        // 2. stays === false evicts the removed seat from both allLines and active line objects immediately
+        staysReply = false;
+        await ctrl.openRemoveSeatSheet("e2e-qa", "my-fleet");
+        dom
+          .findAll(dom.el("seat-form-sheet"), (n) => n.id === "sf-confirm-remove-btn")[0]
+          ?.dispatch("click");
+        await new Promise((r) => setTimeout(r, 0));
+        assert.deepEqual(removedCalls[1], { line: "my-fleet", seat: "e2e-qa", stays: false });
+        assert.equal(lineObjects.has("e2e-qa"), false);
+        assert.equal(activeObjects.has("e2e-qa"), false);
+        assert.equal(lineObjects.has("orch"), true);
+
+        // 3. reconcileStatusObjects drops stale seats absent from authoritative status.get results
+        lineObjects.set("zombie", { seat: "zombie", state: "stopped", instance: null });
+        reconcileStatusObjects(lineObjects, [
+          { seat: "orch", state: "working", instance: { pid: 1 } },
+        ]);
+        assert.equal(lineObjects.has("zombie"), false);
+        assert.equal(lineObjects.get("orch")?.["state"], "working");
       } finally {
         dom.restore();
       }
