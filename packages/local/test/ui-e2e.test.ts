@@ -1260,6 +1260,32 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       );
       assert.ok(draftingCheck.railDots >= 2, "overflowing thread mounts dotted jump rail pips");
       assert.equal(draftingCheck.tabStops, 1, "jump rail exposes a single Tab stop");
+
+      // Issue #753: across the first five threads on my-fleet, #composer-to-label and the
+      // "Open @<seat> details" button always name the same seat (or "—" when no seat applies).
+      const boxMatches = await cdp.eval<Array<{ label: string; btn: string }>>(`(() => {
+        const rows = Array.from(document.querySelectorAll("#tasks button.task")).slice(0, 5);
+        const out = [];
+        for (const row of rows) {
+          row.click();
+          const label = (document.getElementById("composer-to-label")?.textContent ?? "").trim();
+          const btn = (document.querySelector("#composer-note button")?.textContent ?? "").trim();
+          out.push({ label, btn });
+        }
+        return out;
+      })()`);
+      assert.ok(boxMatches.length >= 3, "expected multiple threads on my-fleet");
+      for (const item of boxMatches) {
+        if (item.btn !== "") {
+          assert.equal(
+            item.btn,
+            `Open ${item.label} details`,
+            `#composer-to-label (${item.label}) must match button (${item.btn})`,
+          );
+        } else {
+          assert.equal(item.label, "—");
+        }
+      }
       await assertNoVisibleHidden("threads");
 
       // Narrow viewports on Threads: message timeline stays readable above composer; no horizontal overflow at 420px
