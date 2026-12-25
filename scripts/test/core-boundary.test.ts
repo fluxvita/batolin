@@ -30,6 +30,10 @@ const SHARED = [
   "log.ts",
   // The package's version, a constant (a LAN hub says it in hello's reply, decision 0040).
   "version.ts",
+  // How a name somebody else chose is written in a sentence of ours (5.1): text to text, no state;
+  // names.ts loads seen.ts only.
+  "names.ts",
+  "seen.ts",
 ];
 
 function files(dir: string): string[] {

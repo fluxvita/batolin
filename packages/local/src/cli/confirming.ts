@@ -19,6 +19,7 @@ import {
 } from "../confirm-key.ts";
 import { prepareHome, resolveHome } from "../home.ts";
 import { canonicalize } from "../hub/proposals/jcs.ts";
+import { quoted } from "../names.ts";
 import { drawn, readLine } from "./asking.ts";
 import type { CommandContext } from "./command.ts";
 import { confirmPage, confirmSummary } from "./confirm-page.ts";
@@ -353,9 +354,7 @@ function clock(ms: number): string {
 export function whoConfirms(by: { account: string; device_name: string | null } | null): string {
   if (by === null) return "To be confirmed by the account that confirms it now, which runs";
   const where =
-    by.device_name === null
-      ? "on one of its devices"
-      : `on the device ${JSON.stringify(visible(by.device_name))}`;
+    by.device_name === null ? "on one of its devices" : `on the device ${quoted(by.device_name)}`;
   return `To be confirmed by ${by.account} ${where}, who runs`;
 }
 

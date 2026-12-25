@@ -232,11 +232,11 @@ describe("batolin hub restore, before anything is changed", () => {
     const p = place(t, undefined, () => BOX);
     const topics = () =>
       p.asked.map((q) => /lost or stolen|in somebody else|stopped for good|by number/.exec(q)?.[0]);
-    const revoked = /the device of the computer it was on \(box\) is revoked/;
+    const revoked = /the device of the computer it was on \("box"\) is revoked/;
     for (const extra of [[], ["--old-hub-taken"], ["--old-hub-gone"]]) {
       assert.match(
         (await p.run(extra)).err,
-        /say what became of the computer the hub was on \(box\)/,
+        /say what became of the computer the hub was on \("box"\)/,
       );
     }
     p.terminal({ "lost or stolen": true });
@@ -252,7 +252,10 @@ describe("batolin hub restore, before anything is changed", () => {
       const kept = await p.run(args);
       assert.match(kept.err, /still there.* While it runs:/);
       assert.doesNotMatch(kept.err, revoked);
-      assert.match(kept.err, /the hub on box itself is yours to stop[^\n]*batolin hub stop, on it/);
+      assert.match(
+        kept.err,
+        /the hub on "box" itself is yours to stop[^\n]*batolin hub stop, on it/,
+      );
       const first = args.length === 0 ? ["lost or stolen"] : [];
       assert.deepEqual(topics(), [...first, "in somebody else"]);
     }
@@ -356,14 +359,14 @@ describe("batolin hub restore, before anything is changed", () => {
     answers("");
     const kept = (await p.run()).err;
     assert.match(kept, /- an account removed: valid again, and its devices with it/);
-    assert.match(kept, /1\. lan:bob: bobs \(last seen never\)/);
-    assert.match(kept, /\d\. bobs, of lan:bob \(last seen never\)/);
-    assert.match(kept, /\d\. mine \(last seen never\)/);
+    assert.match(kept, /1\. lan:bob: "bobs" \(last seen never\)/);
+    assert.match(kept, /\d\. "bobs", of lan:bob \(last seen never\)/);
+    assert.match(kept, /\d\. "mine" \(last seen never\)/);
     // Removed: not among the devices asked about after it.
     answers("1");
     const gone = (await p.run()).err;
-    assert.match(gone, /\d\. mine \(last seen never\)/);
-    assert.doesNotMatch(gone, /bobs, of lan:bob/);
+    assert.match(gone, /\d\. "mine" \(last seen never\)/);
+    assert.doesNotMatch(gone, /"bobs", of lan:bob/);
     answers("2");
     assert.match((await p.run()).err, /2 is none of them: nothing changed/);
     Object.assign(hubRestoreHooks, { interactive: () => false });
@@ -402,7 +405,7 @@ describe("batolin hub restore, before anything is changed", () => {
       /With an older batolin than a restore needs when the backup was made, or not known which: ([^.]*)\./.exec(
         err,
       )?.[1];
-    for (const d of ["old", "silent"]) assert.ok(said?.split(", ").includes(d), err);
-    assert.ok(!said?.split(", ").includes("new"), err);
+    for (const d of ["old", "silent"]) assert.ok(said?.split(", ").includes(`"${d}"`), err);
+    assert.ok(!said?.split(", ").includes('"new"'), err);
   });
 });

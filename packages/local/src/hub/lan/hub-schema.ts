@@ -6,6 +6,7 @@
 // migrated on the way.
 
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
+import { quoted } from "../../names.ts";
 import { CONTROL_MIGRATIONS, RELAY_MIGRATIONS, VERSIONS_FLOOR } from "../storage.ts";
 import { LAN_CHAIN } from "./accounts.ts";
 
@@ -118,10 +119,12 @@ function shown(s: HubSchema | null): string {
 /** schema_mismatch for `m` (0040): who to upgrade first, both sides' versions; details `m`. */
 export function mismatchError(m: Mismatch): ProtocolError {
   const side = (s: Side) =>
-    `${s.device_name === null ? "?" : `"${s.device_name}"`} (batolin ${s.version ?? "?"}, hub storage ${shown(s.hub_schema)})`;
+    `${s.device_name === null ? "?" : quoted(s.device_name)} (batolin ${s.version ?? "?"}, hub storage ${shown(s.hub_schema)})`;
+  const names = [m.hub.device_name, m.target.device_name];
+  const which = (u: string) => (names.includes(u) ? quoted(u) : u);
   return new ProtocolError(
     "schema_mismatch",
-    `the hub and the target device keep the hub's data at different versions: upgrade batolin on ${m.upgrade.join(" and ")} first (batolin start); the hub: ${side(m.hub)}; the target: ${side(m.target)}`,
+    `the hub and the target device keep the hub's data at different versions: upgrade batolin on ${m.upgrade.map(which).join(" and ")} first (batolin start); the hub: ${side(m.hub)}; the target: ${side(m.target)}`,
     { details: m },
   );
 }

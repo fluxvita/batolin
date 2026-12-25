@@ -26,8 +26,10 @@ import { discover } from "../../hub/lan/mdns/service.ts";
 import { madeFrom, movedAddressProblem } from "../../hub/lan/moved.ts";
 import { installRestored, RestoreError, restoreHub } from "../../hub/lan/restore.ts";
 import { listenProblemNow } from "../../local/hub-accept.ts";
+import { quoted } from "../../names.ts";
 import { readLine, yesNo } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
+import { short } from "../names.ts";
 import { askPassphrase } from "../passphrase.ts";
 import { visible } from "../picker.ts";
 import {
@@ -226,7 +228,7 @@ async function restore(ctx: CommandContext, a: Asked): Promise<number> {
       ...(others.length === 0
         ? []
         : [
-            `Yet to come: ${others.map((d) => visible(d.name)).join(", ")}. They follow by themselves within 30 days, once they are on and find it on the network.`,
+            `Yet to come: ${others.map((d) => quoted(d.name)).join(", ")}. They follow by themselves within 30 days, once they are on and find it on the network.`,
             ...(taken
               ? [
                   "One connected to the other hub does not, and what it sends is read there. They are marked to join again, for 24 hours: until then the first of the two commands is not needed.",
@@ -277,7 +279,8 @@ function checkHere(home: string, dir: string, s: HubStatus | null, backup: Backu
     ]);
   }
   if (s.moved_away !== null) {
-    const to = visible(s.moved_away.device_name ?? s.moved_away.device);
+    const { device, device_name } = s.moved_away;
+    const to = device_name === null ? visible(device) : quoted(device_name);
     throw refused(`this network's hub was handed over to ${to}: it is there, not lost`);
   }
 }
@@ -430,7 +433,7 @@ async function removedSince(
   const of = (a: Account) => {
     const own = devices.filter((d) => d.user === a.user && !d.revoked);
     if (own.length === 0) return "no device";
-    return own.map((d) => `${visible(d.name)} (${seenOn(d)})`).join(", ");
+    return own.map((d) => `${quoted(d.name)} (${seenOn(d)})`).join(", ");
   };
   ctx.stderr.write(
     [
@@ -464,7 +467,7 @@ function summary(backup: Backup, devices: Registered[], me: string): string[] {
     db.close();
   }
   const there = devices.filter((d) => !d.revoked);
-  const old = there.filter((d) => d.id !== me && !d.keepsOut).map((d) => visible(d.name));
+  const old = there.filter((d) => d.id !== me && !d.keepsOut).map((d) => quoted(d.name));
   const n = (count: number, what: string) => `${count} ${what}${count === 1 ? "" : "s"}`;
   return [
     `The backup is of network ${backup.hub.network_id}, made at ${backup.at.toISOString()} by batolin ${visible(backup.batolin)}: administrator ${visible(admin)}, ${n(there.length, "device")}, ${n(lines, "line")}.`,
@@ -615,7 +618,7 @@ async function outOfTheirHands(
       "- on each of them, once yours runs: batolin device join --lan <address of yours> --rejoin, approved here. They are marked for it for 24 hours, and listed at the end",
       ...(old?.lost === true
         ? [
-            `- the device of the computer it was on (${visible(old.name)}) is revoked, before yours starts`,
+            `- the device of the computer it was on (${short(old.name)}) is revoked, before yours starts`,
           ]
         : []),
       ...(old?.lost === false ? [`- ${stopTheirOwn(old)}`] : []),
@@ -631,7 +634,7 @@ async function outOfTheirHands(
 
 /** The hub on a computer its person still has: they alone can stop it, whoever else has its key. */
 const stopTheirOwn = (old: OldComputer) =>
-  `the hub on ${visible(old.name)} itself is yours to stop, or it runs again once that computer is on: batolin hub stop, on it. Then have it join yours, as any other`;
+  `the hub on ${short(old.name)} itself is yours to stop, or it runs again once that computer is on: batolin hub stop, on it. Then have it join yours, as any other`;
 
 /** The computer the hub was on, when it is another than this one, its device in the backup. */
 interface OldComputer {
@@ -662,10 +665,10 @@ async function oldComputer(
   if (named.includes(id) || named.includes(name)) return null;
   if (!hubRestoreHooks.interactive(ctx)) {
     throw new UsageError(
-      `not in a terminal: say what became of the computer the hub was on (${visible(name)}), with --old-computer lost or --old-computer kept`,
+      `not in a terminal: say what became of the computer the hub was on (${short(name)}), with --old-computer lost or --old-computer kept`,
     );
   }
-  const question = `The hub was on ${visible(name)}. Is that computer lost or stolen? Its device is revoked then`;
+  const question = `The hub was on ${short(name)}. Is that computer lost or stolen? Its device is revoked then`;
   return { id, name, lost: await hubRestoreHooks.yes(ctx, question) };
 }
 
@@ -690,7 +693,7 @@ async function toRevoke(
         "The other devices in the backup; those of other accounts say whose:",
         ...rest.map(
           (d, i) =>
-            `  ${i + 1}. ${visible(d.name)}${d.admins ? "" : `, of ${d.account === null ? "another account" : `lan:${visible(d.account)}`}`} (${seenOn(d)})`,
+            `  ${i + 1}. ${quoted(d.name)}${d.admins ? "" : `, of ${d.account === null ? "another account" : `lan:${visible(d.account)}`}`} (${seenOn(d)})`,
         ),
         "",
       ].join("\n"),

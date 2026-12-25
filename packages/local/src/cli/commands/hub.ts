@@ -47,6 +47,7 @@ import { type Listen, readHub, setAllowIdleSleep, writeHubFile } from "../../hub
 import { certificateCode } from "../../hub/lan/join-check-code.ts";
 import { listenProblemNow } from "../../local/hub-accept.ts";
 import { hubStanding, leftHub } from "../../local/hub-standing.ts";
+import { quoted } from "../../names.ts";
 import { drawn, readLine, yesNo } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { confirmPage } from "../confirm-page.ts";
@@ -230,7 +231,7 @@ export function hubStatusLines(s: HubStatus): string[] {
 
 /** What hub status says on a machine whose hub was handed over and retired (5.11 step 4). */
 export function handedOverLines(r: HandedOver): string[] {
-  const to = r.to.device_name === null ? "another device" : `device "${visible(r.to.device_name)}"`;
+  const to = r.to.device_name === null ? "another device" : `device ${quoted(r.to.device_name)}`;
   return [
     `no hub on this machine: it was handed over to ${to}${r.to.address === null ? "" : ` at ${visible(r.to.address)}`} at ${new Date(r.at * 1000).toISOString()} (epoch ${r.epoch}), and retired at ${new Date(r.exp * 1000).toISOString()}`,
     "this device is now a member of that hub; batolin hub start here makes a new network",
@@ -240,7 +241,7 @@ export function handedOverLines(r: HandedOver): string[] {
 /** What hub status says of this hub handed over to another device (5.11), first. */
 export function movedAwayLines(m: HubStatus["moved_away"]): string[] {
   if (m === null) return [];
-  const to = `device ${m.device_name === null ? "" : `"${visible(m.device_name)}" `}(${m.device})`;
+  const to = `device ${m.device_name === null ? "" : `${quoted(m.device_name)} `}(${m.device})`;
   const where = m.address === null ? "" : ` at ${visible(m.address)}`;
   return m.state === "moving"
     ? [`handing over to ${to}${where}, epoch ${m.epoch}: this hub is frozen meanwhile`]

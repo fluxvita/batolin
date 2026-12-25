@@ -11,6 +11,7 @@ import { prepareHome, resolveHome } from "../../home.ts";
 import { hubDir } from "../../hub/lan/control.ts";
 import { readHubFile } from "../../hub/lan/hub-data.ts";
 import { certificateCode } from "../../hub/lan/join-check-code.ts";
+import { quoted } from "../../names.ts";
 import { BUSY_TIMEOUT_MS } from "../../sqlite.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { askInTerminal, type Choice, confirmHere, inTerminal } from "../confirming.ts";
@@ -93,7 +94,7 @@ export const hubRekey: Command = {
           ...(off.length === 0
             ? []
             : [
-                `Not back yet: ${off.map((d) => visible(d.name)).join(", ")}. Until each has connected once it still goes by the old key, and could be led away with it: turn them on soon. They follow by themselves within 30 days.`,
+                `Not back yet: ${off.map((d) => quoted(d.name)).join(", ")}. Until each has connected once it still goes by the old key, and could be led away with it: turn them on soon. They follow by themselves within 30 days.`,
                 "One led away: batolin device rejoin <device> here, then batolin device join --lan <address> --rejoin on it.",
               ]),
           "Backups made before are of no use any more. Make a new one now, with another passphrase, on the hub's computer: batolin hub backup <file>",

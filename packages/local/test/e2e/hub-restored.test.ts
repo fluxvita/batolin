@@ -131,7 +131,7 @@ describe("a hub made again from its backup, every part a process of its own", {
         ],
         ms: 60_000,
       });
-      assert.match(r.all, /Yet to come: laptop, tablet\./);
+      assert.match(r.all, /Yet to come: "laptop", "tablet"\./);
       const code = /certificate's code: (\S+)/.exec(r.all)?.[1] ?? "none";
       assert.ok((await spare.ok(["hub", "status"])).all.includes(code));
     });
@@ -221,7 +221,7 @@ describe("a hub made again from its backup, every part a process of its own", {
             db.prepare("SELECT revoked_at FROM devices WHERE id = ?").get(bobs)?.["revoked_at"],
         );
         assert.equal(typeof revokedAt, "string", "bob's device cannot connect");
-        assert.match(r.all, running ? /Yet to come: laptop\./ : /Yet to come: .*laptop/);
+        assert.match(r.all, running ? /Yet to come: "laptop"\./ : /Yet to come: .*"laptop"/);
         assert.match(r.all, /connected to the other hub does not[^\n]* marked to join again/);
         // Said before it is done, and at the end again: only its person can stop the one on box.
         const toStop = r.all.match(/the hub on \S+ itself is yours to stop/g) ?? [];
@@ -332,7 +332,7 @@ describe("a hub made again from its backup, every part a process of its own", {
     await tablet.ok(["local", "stop"]);
     await all.step("rekeyed", async () => {
       const r = await box.ok(["hub", "rekey"], { answers: CONFIRMED, ms: 90_000 });
-      assert.match(r.all, /Not back yet: tablet\./);
+      assert.match(r.all, /Not back yet: "tablet"\./);
     });
     const after = await status();
     assert.equal(after.epoch, before.epoch + 1);

@@ -19,6 +19,7 @@ import {
   memberships,
 } from "../../local/hub-standing.ts";
 import { acquirePidLock, releasePidLock } from "../../local/lock.ts";
+import { quoted } from "../../names.ts";
 import { BUSY_TIMEOUT_MS } from "../../sqlite.ts";
 import { readLine, yesNo } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
@@ -93,7 +94,8 @@ export function refuseUnfinished(dir: string, s: HubStatus | null): void {
     );
   }
   if (s?.moved_away?.state === "moving") {
-    const to = visible(s.moved_away.device_name ?? s.moved_away.device);
+    const { device, device_name } = s.moved_away;
+    const to = device_name === null ? visible(device) : quoted(device_name);
     throw refused(`the hub is being handed over to ${to}: nothing changed`, [
       `On ${to}: batolin hub accept finishes it, or gives it up with --abandon`,
     ]);
@@ -181,7 +183,7 @@ async function retire(
   yes: boolean,
 ): Promise<number> {
   const m = s.moved_away as NonNullable<HubStatus["moved_away"]>;
-  const to = visible(m.device_name ?? m.device);
+  const to = m.device_name === null ? visible(m.device) : quoted(m.device_name);
   ctx.stderr.write(
     `this hub was handed over to ${to}. It only tells devices that have not followed yet where the network went; once it is removed, those have to join again. Its private key and state are deleted.\n`,
   );
