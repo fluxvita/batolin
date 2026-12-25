@@ -143,7 +143,8 @@ export function row(o: StateObject): string[] {
     o.since === null ? "-" : shown(o.since),
     seat ? shown(String(o["instance"] ?? "-")) : "-",
     // A seat on another device: what is queued for it is that device's to count (null).
-    seat && !isRemote(o) ? String(o["undelivered"] ?? 0) : "-",
+    // Nor is it known where the endpoint does not tell it (4.14, a seat's own).
+    seat && !isRemote(o) ? String(o["undelivered"] ?? "-") : "-",
     usageCell(o),
     seat ? sameCell(o) : "-",
     note(o),

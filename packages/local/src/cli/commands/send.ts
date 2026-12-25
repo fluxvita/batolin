@@ -235,6 +235,12 @@ async function refusedBy(
   });
 }
 
+/** The subject `to` names: a seat, a subject (it has a dot), or in a session `me`, its user (0055). */
+export function subjectOf(to: string, caller: { kind: string }): string {
+  if (to === "me" && caller.kind === "seat") return OWN_PERSON;
+  return to.includes(".") ? to : `seat.${to}`;
+}
+
 export const send: Command = {
   name: "send",
   summary: "send standard input to a seat, or to a subject (a Thread)",
@@ -269,13 +275,7 @@ export const send: Command = {
     const result = (await client.request(
       "msg.publish",
       {
-        // A session's `me` is its user (0055); a person's, a seat of that name.
-        subject:
-          seat === "me" && client.caller.kind === "seat"
-            ? OWN_PERSON
-            : seat.includes(".")
-              ? seat
-              : `seat.${seat}`,
+        subject: subjectOf(seat, client.caller),
         body,
         ...(typeof replyTo === "string" ? { reply_to: replyTo } : {}),
         ...(typeof deliver === "string" ? { deliver } : {}),
