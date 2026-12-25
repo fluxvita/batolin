@@ -62,9 +62,14 @@ function seat(line: string, s: string, extra: Partial<SeatStatus> = {}): SeatSta
     waiting_for: null,
     same_name: [],
     name_mismatch: null,
+    follows_name: null,
     reply_blocked: null,
     batches_full: null,
     failed_deliveries: 0,
+    title: null,
+    about: null,
+    title_by: null,
+    about_by: null,
     launcher: null,
     open: null,
     ...extra,
@@ -448,9 +453,14 @@ describe("seats on other devices", () => {
       waiting_for: "approval",
       same_name: [],
       name_mismatch: null,
+      follows_name: null,
       reply_blocked: null,
       batches_full: null,
       failed_deliveries: null,
+      title: null,
+      about: null,
+      title_by: null,
+      about_by: null,
       launcher: null,
       open: null,
       device_name: "laptop",
@@ -756,6 +766,30 @@ describe("signals, attach and accounts reported (5.10, 0033)", () => {
     assert.equal(JSON.stringify(out).includes("/home/alice"), false, "no env");
     const bare = r.report(seat("ops", "w-1"));
     for (const k of ["signals", "attach_argv", "account_ref"]) assert.equal(k in bare, false, k);
+  });
+
+  // Fails if a seat's name and description are not reported, or are when there are none; or if, of
+  // another device's, one that is not right is shown, or takes the rest with it (0057).
+  it("a seat's name and description: reported, and checked again when received", () => {
+    const { r } = reporter();
+    const said = { title: "API", title_by: "person", about: "The API.", about_by: "session" };
+    const of = (o: object) =>
+      Object.fromEntries(Object.entries(o).filter(([k]) => Object.hasOwn(said, k)));
+    assert.deepEqual(of(r.report(seat("ops", "w-1", said as Partial<SeatStatus>))), said);
+    assert.deepEqual(of(r.report(seat("ops", "w-1"))), {});
+    const given = (over: object) => {
+      const o = remoteObject("ops", "w-2", {
+        ...{ state: "idle", since: "2026-12-07T10:00:00.000Z", instance: "3.2" },
+        ...{ waiting_for: null, capabilities: null, ...over },
+      });
+      assert.ok(typeof o !== "string", String(o));
+      return of(o);
+    };
+    const none = { title: null, title_by: null, about: null, about_by: null };
+    assert.deepEqual(given(said), said);
+    assert.deepEqual(given({}), none, "an older hub");
+    const bad = { ...said, title: "a\u001b[31m" };
+    assert.deepEqual(given(bad), { ...said, title: null, title_by: null });
   });
 
   // Fails if another device's signals are not checked again here: a collaborator's question

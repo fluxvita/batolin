@@ -212,6 +212,8 @@ describe("batolin seat show", () => {
       lines.map((l) => l.split(":")[0]),
       [
         "seat",
+        "name",
+        "about",
         "line",
         "state",
         "instance",
@@ -231,9 +233,9 @@ describe("batolin seat show", () => {
       ],
     );
     assert.equal(lines[0], "seat: bot");
-    assert.match(lines[2] ?? "", /^state: idle \(since \S+\)$/);
+    assert.match(lines[4] ?? "", /^state: idle \(since \S+\)$/);
     assert.match(
-      lines[7] ?? "",
+      lines[9] ?? "",
       /^capabilities: push none; take now, turn, passive; no confirmation$/,
     );
     assert.equal(lines.at(-2), "open: -");
@@ -484,6 +486,22 @@ describe("batolin status: names on other devices (4.13, 4.14 remote_reason)", ()
     device_name: "laptop",
     remote_reason: null,
     ...over,
+  });
+
+  // Fails if a session that was given its seat, and is named as another, is not said to stay, with
+  // what moves it (0057); if that is said of one it does not work for (batolin started it, or it
+  // follows its name); or if a name that is no seat's is made something to look at.
+  it("a session named otherwise than its seat", () => {
+    const note = (name_mismatch: string, follows_name: boolean | null) =>
+      statusRow(
+        remote({ device_name: null, remote_reason: null, name_mismatch, follows_name }),
+      ).join(" ");
+    assert.match(note("team:qa", false), /it is still team:ops .*batolin join team:qa/);
+    assert.doesNotMatch(note("notes", false), /notes/);
+    for (const by of [true, null]) {
+      assert.match(note("team:qa", by), /its session is named "?team:qa/);
+      assert.doesNotMatch(note("team:qa", by), /batolin join/);
+    }
   });
 
   // Fails if a seat on another device is not said to be on its device (on another device when

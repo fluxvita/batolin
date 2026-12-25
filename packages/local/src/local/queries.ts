@@ -24,7 +24,7 @@ import {
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import { markersIn } from "../markers.ts";
 import type { Conn, RequestContext, StreamHandler } from "./connections.ts";
-import { formatRetrieved, shortIds } from "./format.ts";
+import { formatRetrieved, partOf, shortIds } from "./format.ts";
 import { GivenMarkers } from "./given-markers.ts";
 import { notTheMarker, resolveMessageId } from "./message-ids.ts";
 import { currentMode, type RulesSource } from "./messages.ts";
@@ -44,6 +44,8 @@ export type QueueStage = (typeof QUEUE_STAGES)[number];
 export const MSG_GET_ID = "message_id";
 
 const RECENT_DEFAULT = 20;
+/** The most of a body in one part (4.6), in bytes. */
+const PART_BYTES = 64 * 1024;
 const RECENT_MAX = 200;
 const LOG_DEFAULT = 100;
 const LOG_MAX = 1000;
@@ -123,6 +125,11 @@ export class Queries {
     if (as !== "object" && as !== "text") throw bad("as must be object or text");
     const markRead = p["mark_read"] ?? true;
     if (typeof markRead !== "boolean") throw bad("mark_read must be true or false");
+    const { offset, max_bytes: maxBytes } = p;
+    const parts = offset !== undefined || maxBytes !== undefined;
+    if (parts && as !== "text") throw bad("offset and max_bytes go with as: text");
+    const from = offset === 0 ? 0 : count(offset, 0, Number.MAX_SAFE_INTEGER, "offset");
+    const most = count(maxBytes, PART_BYTES, PART_BYTES, "max_bytes");
     // A short id (4.6, 0037): a prefix or suffix unique among the messages the caller sees.
     const seat = caller.kind === "seat" ? caller.name : null;
     const { line } = caller;
@@ -150,6 +157,8 @@ export class Queries {
     }
     // On a sandboxed seat's own endpoint (4.14); before anything is marked as read.
     if (ctx.conn.launch !== null && caller.kind === "seat") mayRead(message.subject, caller.name);
+    const part = parts && seen === "full" ? partOf(message.body, from, most) : undefined;
+    if (part === null) throw bad(`the message ends before offset ${from}`);
     // A recipient reading it: the read receipt (4.14), and how a held message leaves the queue;
     // not with mark_read false (batolin reply looking up the sender, 4.6).
     if (caller.kind === "seat" && markRead) this.confirm(message, caller.name);
@@ -157,6 +166,7 @@ export class Queries {
       const text = formatRetrieved(message, {
         hostTags: this.o.store.messaging.hostTags(),
         envelopeOnly: seen === "envelope",
+        ...(part === undefined ? {} : { part }),
         ...shortIds(this.o.store, message.line, caller.kind === "seat" ? caller.name : null),
         ...(caller.kind === "seat" ? { recipient: caller.name } : {}),
       });
@@ -165,7 +175,7 @@ export class Queries {
         const marked = markersIn(text).map((m) => [m, message.id] as const);
         this.markers.gave(line, seat, marked);
       }
-      return { text };
+      return part === undefined || part.to === part.of ? { text } : { text, next: part.to };
     }
     return seen === "full" ? message : envelope(message);
   }
