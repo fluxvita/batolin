@@ -2343,7 +2343,9 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     }
   });
 
-  it("renders drafting-line transcript turns: separates batolin from user, surfaces unknown gaps in every view, labels folded messages+tools, promotes substantive mid-turn replies, shows waiting_for, formats cross-day dates, and preserves expanded folds across live updates", async () => {
+  it("renders drafting-line transcript turns: separates batolin from user, surfaces unknown gaps in every view, labels folded messages+tools, promotes substantive mid-turn replies, shows waiting_for, formats cross-day dates, and preserves expanded folds across live updates", async (t) => {
+    // Midday here: what was said a minute ago is today's, whenever this runs.
+    t.mock.timers.enable({ apis: ["Date"], now: new Date(2026, 11, 25, 12, 0, 0) });
     const dom = installFakeDom([
       "seat-drawer",
       "drawer-backdrop",
