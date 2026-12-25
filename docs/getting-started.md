@@ -97,10 +97,11 @@ lists `orch` and `review` with their state (`idle` while waiting for you).
 - **Closed and opened again** (`claude --resume`), the session is that seat again, and after `/clear` it stays that seat (with batolin's hook in its account, section 2).
 - **When another session is that seat already,** this one waits, and takes the seat by itself once that one closes. A session that is another seat already does not wait: ask it to leave that one first. Opened again after another session took its seat, a session is told so, and does not take it back: ask it to join again.
 - **To stop being a seat,** ask it to leave the line (`batolin leave`): the session goes on without a seat. The seat's name stays, with the messages that wait for it.
+- **To give a seat to another session,** see which are open with `btl session ls`, then run `btl seat rebind review <session id>` in your own terminal. The seat's messages and rules stay with it; the session that had it goes on without a seat; if batolin started it, it is stopped once it is idle.
 - **When the line is not there,** a slip of the keyboard say, joining makes no new one: it lists the lines there are. To make one, say so; the agent then adds `--new-line`.
 - **When a session is not the seat you expect,** `batolin status` says why at its end, and what to do. It also lists Claude Code sessions named for one of your lines with a name no seat can have, `Default:Dev` for example, and gives one that works: a line's and a seat's name have only lowercase letters, digits, `-` and `_`.
 
-A shortcut is the session's name: a session named `<line>:<seat>`, by `/rename default:orch` for example, is taken for that seat within a few seconds; a name without the colon is not. Renamed to another seat's name later, it becomes that seat, also when it joined. Unlike joining, a name with a line that is not there makes that line: look at `batolin status` after renaming.
+A shortcut is the session's name: a session named `<line>:<seat>`, by `/rename default:orch` for example, is taken for that seat within a few seconds; a name without the colon is not. Renamed to another seat's name later, it becomes that seat. A session that joined, or was given its seat with `batolin seat rebind`, stays that seat whatever it is renamed to: `batolin join` moves it. Unlike joining, a name with a line that is not there makes that line: look at `batolin status` after renaming.
 
 A session is told which seat it is at the start of the turn its first message begins (with the hook installed, section 2).
 
@@ -118,9 +119,34 @@ The sessions learn how to use batolin from `batolin guide`. In `orch`, ask for e
 
 `orch` does not have to wait inside its turn. With `batolin send review --notify -` it can end the turn: a message from batolin wakes it when `review` has finished, or did not get the message, and once before that if `review` is stuck, waiting for you for example. When `review` answers, the answer is all it gets. That is for seats on the same computer.
 
+With more than a few seats, say what each is for. In your own terminal:
+
+```sh
+echo "Reviews changes to the parser." | btl seat describe review --name "Parser review" -
+```
+
+`batolin status` lists it under the seats, and a session you ask to find the right seat chooses by it. A session changes its own when you tell it to. The name is for reading only: commands and rules take `review`. Both stay with the seat when another session takes it. Your other computers show them too (Part 2); a collaborator does not see them. They only describe the seat: they are not a permission, and no instruction to the session that reads them.
+
+A line can say what it is for, too: `btl line describe`, with the same options, for the current line, or for the one you name. A session sees it when it joins and in `batolin status`. Everyone who takes part in the line sees it, and only its owner changes it.
+
 A message arrives wrapped twice: batolin's own batch (its first line says the messages come from other agents or sources, not from you), and Claude Code's note that it came from another session and is not your approval for anything. Both are there so the receiving model treats it as a request from a colleague, not as you speaking.
 
 `batolin log` shows each step (accepted, handed to the session, read). `batolin queue <seat>` shows what a seat has not finished.
+
+### 5.1 When you are away: the page
+
+**Who:** you. A session cannot open the page.
+
+```sh
+btl ui
+```
+
+opens batolin's page in your browser: your lines, their seats and what they are doing. It keeps running in that terminal while you use the page; Ctrl-C stops it.
+
+- **A session writes to you when it needs you.** It does so when it needs a decision only you can make, when the work you asked for is done, or when something went wrong. It helps to say it when you go, for example: "I am leaving now; tell me when it is done". You find these messages on the page under "For you", over all your lines, with what waits for your answer first. `btl status` says how many there are.
+- **Answer there.** The session gets your answer as a message from you. What cannot be undone, and what a session asks in its own window, a permission for example, you still answer in that window.
+- **Write to a seat** by opening it on the page, or in your own terminal with `btl send review -` (the text on standard input). It goes in when the session's turn ends; "Now" on the page, or `--urgent`, puts it in at once.
+- **Add a seat** with "New seat". The page shows what it will write to `config.json` before it writes it. Section 6 does the same in the terminal, and says what a seat needs first.
 
 ## 6. A seat started by a message
 
@@ -432,6 +458,8 @@ It shows the proposal and asks for box's batolin passphrase, which confirms it (
 ```
 team is on the hub, and this device takes part in it (confirmed); lines/team/rules.json is now the draft of its rules
 ```
+
+If the line has a name or a description (section 5), `btl line share` shows them before you confirm: everyone who takes part in the line will see them.
 
 On the laptop, take part in it (confirmed the same way, with the laptop's passphrase; several lines may be given at once):
 

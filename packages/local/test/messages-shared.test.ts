@@ -11,6 +11,7 @@ import { deviceKey } from "../src/device-key.ts";
 import type { LocalProcess } from "../src/local/process.ts";
 import { localParts } from "../src/local/process.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
+import { envelope } from "../src/local/queries.ts";
 import type { Store, StoredMessage } from "../src/local/store/store.ts";
 import {
   identity,
@@ -73,6 +74,7 @@ async function serve(
     role?: Role;
     answer?: Record<string, unknown>;
     people?: boolean;
+    parts?: boolean;
     rules?: object;
   } = {},
 ) {
@@ -107,6 +109,7 @@ async function serve(
     },
     skew: () => null,
     takesPeople: () => o.people !== false,
+    takesParts: () => o.parts !== false,
   };
   let handlers: readonly CloudHandler[] | null = null;
   const makeLink = (p: LinkParams): Link => {
@@ -175,7 +178,8 @@ async function serve(
     await c.hello({ credential: r["credential"] });
     return c;
   };
-  return { local: local as unknown as LocalProcess, store, sent, seat, op, link };
+  const { outbox } = parts as unknown as ReturnType<typeof localParts>;
+  return { local: local as unknown as LocalProcess, store, sent, seat, op, link, outbox };
 }
 
 /** A message the relay delivers, from `from` on `subject` (seat.b-dev by default). */
@@ -740,6 +744,76 @@ describe("a person on a shared line (0042)", () => {
     assert.deepEqual([answer["relayed"], answer["kept_here"]], [false, true]);
     assert.equal(s.store.getMessage(answer["id"] as string)?.body, "green");
     assert.deepEqual(s.sent, []);
+  });
+
+  // Fails if a hub that would drop what is quoted (0059) is given it, now or once it is back; if
+  // the person is not told which computer to upgrade; or if a seat here needs the hub for it.
+  it("quotes and files with a hub that takes none: refused, or not sent; here as before", async (t) => {
+    const s = await serve(t, { parts: false, rules: DEFAULTS });
+    await s.seat("b-dev");
+    const parts = [{ kind: "file", name: "a", text: "x" }];
+    const write = (subject: string, more: object = {}) =>
+      s.op.request("msg.publish", { subject, body: "x", parts, ...more });
+    const r = await write("seat.b-two");
+    assert.equal(code(r), "not_allowed");
+    assert.match(JSON.stringify(r), /the hub's computer does not carry quotes and files yet/);
+    ok(await write("seat.b-dev"));
+    ok(await write("seat.b-two", { parts: undefined }));
+    s.link.state = "waiting";
+    const id = ok(await write("seat.b-two"))["id"] as string;
+    const sent = async () => ok(await s.op.request("msg.sent", { message_id: id }));
+    assert.deepEqual(await sent(), { state: "waiting", connected: false });
+    s.link.state = "connected";
+    await s.outbox.ready();
+    assert.deepEqual(await sent(), { state: "refused", reason: "hub_unsupported" });
+    assert.deepEqual(
+      s.sent.map((e) => e["parts"]),
+      [undefined],
+    );
+    const [event] = s.store.events().filter((e) => e.type === "not_sent");
+    assert.deepEqual([event?.message_id, event?.reason], [id, "hub_unsupported"]);
+  });
+
+  // Fails if they are lost on the way in from the relay, or a caller that may not see the body
+  // is given them.
+  it("quotes and files from the relay: kept; an envelope only says how many", async (t) => {
+    const s = await serve(t, { rules: DEFAULTS });
+    await s.seat("b-dev");
+    const id = "01JK0000000000000000000009";
+    const parts = [{ kind: "file" as const, name: "a", text: "x" }];
+    assert.deepEqual(receive(s, { ...person(BOB, id), parts, also_to: ["b-two"] }, ["b-dev"]), []);
+    const m = s.store.getMessage(id) as StoredMessage;
+    assert.deepEqual([m.parts, m.also_to], [parts, ["b-two"]]);
+    const seen = envelope(m) as Record<string, unknown>;
+    assert.deepEqual(
+      [seen["parts"], seen["parts_count"], seen["also_to"]],
+      [undefined, 1, ["b-two"]],
+    );
+  });
+
+  // Fails if what this user wrote before the line was on a hub, kept without a user, is no longer
+  // theirs once others are on it; or if another's is said to be theirs (0059).
+  it("quoting what a person wrote: one's own from before the hub; never a collaborator's", async (t) => {
+    const s = await serve(t, { role: "owner" });
+    await s.seat("a-dev");
+    const [before, bobs] = ["01JK000000000000000000000A", "01JK000000000000000000000B"];
+    const old = person(ALICE, before, "seat.a-dev");
+    s.store.accept({ ...old, from: { kind: "person", user: null }, body: "before" });
+    s.store.accept(person(BOB, bobs, "seat.b-two"));
+    const quote = (message_id: string) =>
+      s.op.request("msg.publish", {
+        ...{ subject: "seat.a-dev", body: "x" },
+        parts: [{ kind: "quote", message_id }],
+      });
+    const id = ok(await quote(before))["id"] as string;
+    const m = s.store.getMessage(id);
+    assert.deepEqual(m?.from, { kind: "person", user: ALICE });
+    assert.deepEqual(m?.parts, [
+      { kind: "quote", from: { kind: "person" }, message_id: before, text: "before" },
+    ]);
+    const refused = await quote(bobs);
+    assert.equal(code(refused), "bad_request");
+    assert.match(JSON.stringify(refused), /written under another account/);
   });
 
   // Fails if one written while the hub cannot be reached is refused by what is not known.

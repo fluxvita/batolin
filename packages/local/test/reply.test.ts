@@ -108,6 +108,77 @@ describe("batolin reply", () => {
   });
 });
 
+describe("a text given as an argument (#776)", () => {
+  const TEXT = "It asks $(id) 50 times a day.";
+  const told = async (
+    go: (r: ReturnType<typeof rig>) => Promise<unknown>,
+    globals: { line?: string; json?: boolean } = {},
+  ) => {
+    const r = rig({});
+    Object.assign(r.ctx, { json: false, ...globals });
+    let said = "";
+    await assert.rejects(go(r), (e: unknown) => {
+      said = (e as Error).message;
+      return e instanceof UsageError;
+    });
+    assert.deepEqual(r.asked, [], "nothing is asked of batolin");
+    // Not repeated: it may be another's words, for the shell to run.
+    assert.ok(!said.includes("50 times") && !said.includes("$("), said);
+    return said;
+  };
+
+  // Fails if a session that has not read the guide is not told how to answer, with its own id.
+  it("reply and send say how it is given, with what else was written", async () => {
+    const replied = await told((r) =>
+      reply.run(r.ctx, { values: { mark: "done" }, positionals: ["K7QD", TEXT] }),
+    );
+    assert.equal(
+      replied,
+      "the answer is read from standard input, not given as an argument; nothing was sent. Write:\nbatolin reply K7QD --mark done <<'E'\nyour answer\nE",
+    );
+    const values = { notify: true, "reply-to": "ABCD", deliver: "turn" };
+    for (const positionals of [
+      ["orch", TEXT],
+      ["orch", "-", TEXT],
+      ["orch", "It", "asks"],
+      ["orch"],
+    ])
+      assert.match(
+        await told((r) => send.run(r.ctx, { values, positionals })),
+        /^the message is .*\nbatolin send orch --notify --reply-to ABCD --deliver turn - <<'E'\nyour message\nE$/,
+      );
+  });
+
+  // Fails if the line is dropped: copied, the text goes to the seat of that name on the session's
+  // own line, and nothing says so.
+  it("the line it was for is in it, and an option left out is named", async () => {
+    const go = (values: Record<string, string | boolean>) => (r: ReturnType<typeof rig>) =>
+      send.run(r.ctx, { values, positionals: ["orch", TEXT] }) as Promise<unknown>;
+    assert.match(
+      await told(go({}), { line: "team", json: true }),
+      / Write:\nbatolin send orch --line team --json - <<'E'\n/,
+    );
+    const answer = (r: ReturnType<typeof rig>) =>
+      reply.run(r.ctx, { values: {}, positionals: ["K7QD", TEXT] }) as Promise<unknown>;
+    assert.match(await told(answer, { line: "team" }), /\nbatolin reply K7QD --line team <<'E'\n/);
+    assert.match(
+      await told(go({ mark: "$(id)", notify: true }), { line: "a b" }),
+      / Write \(left out: --mark, --line\):\nbatolin send orch --notify - <<'E'\n/,
+    );
+  });
+
+  // Fails if words that are no id, a seat's name or an option's value get into a line to copy.
+  it("only what looks like an id or a name is in the line", async () => {
+    for (const id of ["$(id)", "a b", "`x`", "a;b", "-x", "x'y", "a\nb"]) {
+      const values = { mark: "$(id)" };
+      const said = await told((r) => reply.run(r.ctx, { values, positionals: [id, TEXT] }));
+      assert.ok(said.includes("\nbatolin reply <id> <<'E'\n"), said);
+      const sent = await told((r) => send.run(r.ctx, { values, positionals: [id, TEXT] }));
+      assert.ok(sent.includes("\nbatolin send <seat> - <<'E'\n"), sent);
+    }
+  });
+});
+
 describe("an empty body (4.6)", () => {
   // Fails if send or reply sends a message whose body on standard input is empty (no bytes, or
   // white space only: a command that went wrong in the shell), instead of a usage error that says

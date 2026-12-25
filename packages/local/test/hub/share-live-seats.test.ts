@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
 import { EXIT } from "../../src/cli/command.ts";
 import type { Client, RequestError } from "../../src/client.ts";
+import { isSeatHere, refusedSeats, refusedText } from "../../src/ui/page/not-delivered.js";
 import { connect, STAND_IN_PID, testDeclaration } from "../helpers.ts";
 import { type Computer, computer, freePort, until } from "./lan-network.ts";
 
@@ -294,6 +295,24 @@ describe("a line shared while seats run on it", () => {
     assert.ok(await soon(async () => (await send(dev.client, "seat.rev", "to box")) === "ok"));
     assert.ok(await soon(async () => (await c.queuedFor("team", "rev")).includes("to box")));
     assert.equal(dev.closed(), false);
+    // The page says it, though the other device's rev is among the seats it shows (#731).
+    const page = await connect(d.home, {
+      client: { kind: "cli", version: "0.0.0-test" },
+      line: "team",
+    });
+    t.after(() => page.close());
+    const { events } = (await page.request("log.query", {
+      types: ["registration", "claimed"],
+    })) as { events: Record<string, unknown>[] };
+    const shown = async () =>
+      ((await page.request("status.get", {})) as Record<string, unknown>[]).find(
+        (o) => o["seat"] === "rev",
+      );
+    assert.ok(await soon(async () => (await shown()) !== undefined), "the page shows a rev");
+    const here = isSeatHere(await shown(), "desk");
+    const said = refusedSeats("team", events, () => here, Date.now()).map(refusedText);
+    assert.equal(said.length, 1);
+    assert.match(said[0] ?? "", /^@rev is no longer a seat of this line here: your computer "/);
   });
 
   // Fails if a source registered here before the line was shared is lost to it: one the rules bind

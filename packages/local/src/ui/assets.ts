@@ -18,17 +18,22 @@ const SCRIPTS = [
   "constellation-interior.js",
   "constellation.js",
   "dom.js",
+  "ending-lines.js",
+  "for-you.js",
   "graph.js",
   "icons.js",
   "inbox-sheet.js",
+  "message-flight.js",
   "model.js",
   "motion.js",
+  "not-delivered.js",
   "notify.js",
   "ops-view.js",
   "overlay.js",
   "overview.js",
   "perm-inspector.js",
   "popovers.js",
+  "same-seat.js",
   "seat-drawer.js",
   "seat-form.js",
   "text.js",
@@ -68,6 +73,7 @@ const SHELL = `<!doctype html>
 </nav>
 <div class="top-right">
 <button type="button" id="bg-pill" class="bg-pill-btn" title="Background tasks summary" hidden></button>
+<button type="button" id="for-you-pill" class="needs-btn is-for-you-pill" title="Messages for you from your sessions" hidden></button>
 <button type="button" id="needs-pill" class="needs-btn" title="Decision inbox and seats needing attention" hidden></button>
 <button type="button" id="history-toggle-btn" class="hdr-btn is-icon-only" title="Session activity" aria-label="Session activity" aria-expanded="false"><span class="btn-ic" data-icon="clock"></span></button>
 <button type="button" id="notify-toggle-btn" class="hdr-btn is-icon-only" title="Notification settings" aria-label="Notification settings" aria-expanded="false"><span class="btn-ic" data-icon="bell"></span></button>
@@ -84,7 +90,11 @@ const SHELL = `<!doctype html>
 <div id="live-nudge-bar" class="live-nudge-bar" role="status" aria-live="polite" hidden></div>
 
 <main>
-<div id="wakes-note" class="wakes-note" role="status" hidden></div>
+<div class="top-notes">
+<div id="ending-lines" class="top-note-list" role="status" hidden></div>
+<div id="refused-names" class="top-note is-warn" role="status" hidden></div>
+<div id="wakes-note" class="top-note is-warn" role="status" hidden></div>
+</div>
 <div id="view-now" class="workspace-shell">
 <section id="canvas-stage" class="canvas-stage" aria-label="Board canvas">
 <canvas id="canvas-ambient" class="canvas-ambient" aria-hidden="true"></canvas>
@@ -167,6 +177,7 @@ const SHELL = `<!doctype html>
 <span id="tool-slider" class="seg-slider" aria-hidden="true"></span>
 <button type="button" id="tool-pan-btn" class="zh-btn is-on" title="Pan tool (H)"><span class="btn-ic" data-icon="hand"></span></button>
 <button type="button" id="tool-select-btn" class="zh-btn" title="Box select tool (V)"><span class="btn-ic" data-icon="cursor"></span></button>
+<button type="button" id="sel-count-badge" class="sel-badge" title="Clear selection (Esc)" hidden></button>
 </div>
 </div>
 
@@ -203,7 +214,8 @@ const SHELL = `<!doctype html>
 </div>
 <div class="tl-head-right">
 <span id="tl-hint" class="tl-hint"></span>
-<button type="button" id="tl-toggle-size" class="ic-btn sm" title="Expand / collapse timeline"><span class="btn-ic" data-icon="chevron-up"></span></button>
+<button type="button" id="tl-toggle-tall" class="btn-subtle sm" title="Switch to taller timeline" aria-pressed="false"><span>Taller</span></button>
+<button type="button" id="tl-toggle-size" class="ic-btn sm" title="Collapse timeline" aria-label="Collapse timeline" aria-expanded="true"><span class="btn-ic" data-icon="chevron-down"></span></button>
 </div>
 </div>
 <div id="tl-body" class="tl-body"></div>
@@ -217,7 +229,10 @@ const SHELL = `<!doctype html>
 </aside>
 <section class="thread">
 <div id="thread-head" class="thread-headwrap"></div>
+<div class="thread-stage">
 <ol id="thread-body" class="timeline"></ol>
+<div id="thread-jump-rail" class="tx-jump-rail" aria-label="Message timeline anchors" hidden></div>
+</div>
 <form id="composer" class="composer">
 <div class="composer-to"><select id="composer-to" class="sr-only-sel" tabindex="-1" aria-hidden="true"></select><button type="button" id="composer-to-btn" class="ui-picker-btn is-composer" disabled title="Write to a seat from its details." aria-haspopup="listbox" aria-expanded="false"><span class="btn-ic" data-icon="send"></span><span id="composer-to-label">…</span><span class="ui-picker-chev" data-icon="chevron-down"></span></button><span id="composer-mode" class="composer-mode-pill">From details</span><label id="composer-cc-wrap" class="check-pill cc" hidden><input type="checkbox" id="composer-cc" disabled><span>CC</span></label><label class="check-pill"><input type="checkbox" id="composer-now-mode" disabled><span>now</span></label><div id="composer-risks" class="cmd-risks" hidden></div></div>
 <p id="composer-guard" class="cmd-guard" hidden></p>
@@ -305,6 +320,7 @@ const SHELL = `<!doctype html>
 </section>
 <div class="drawer-sec-head"><span class="drawer-subhead">Queue and delivery</span><span id="drawer-queue-cnt" class="badge-muted mono">0</span></div>
 <ul id="drawer-queue" class="queue"></ul>
+<section id="drawer-lost" class="drawer-sec" hidden></section>
 <details class="drawer-meta-fold" open>
 <summary class="drawer-subhead">State object fields</summary>
 <dl id="drawer-detail" class="detail"></dl>

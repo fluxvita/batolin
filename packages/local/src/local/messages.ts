@@ -52,14 +52,16 @@ import { ulid } from "../ulid.ts";
 import type { RequestContext } from "./connections.ts";
 import { FINISH_WAITS_MAX, type FinishWaits } from "./finish.ts";
 import { type ClaimedHow, type Notice, notice } from "./format.ts";
-import { resolveMessageId } from "./message-ids.ts";
+import { GivenMarkers } from "./given-markers.ts";
+import { notTheMarker, resolveMessageId } from "./message-ids.ts";
 import { type NamePolicy, removingRefusal } from "./policy.ts";
+import { wholeParts } from "./quoted.ts";
 import type { SeatState } from "./states.ts";
 import type { SubChange } from "./store/cloud-lines.ts";
 import { ALL_HOUR_MAX, type OverLimit, SEAT_HOUR_MAX } from "./store/for-person.ts";
 import type { Delivery, NewDelivery, Sender, StoredSubscription } from "./store/messaging.ts";
 import { knownUndelivered, owesOutcome } from "./store/messaging.ts";
-import type { RunEvent, Store, StoredMessage } from "./store/store.ts";
+import { messageBytes, type RunEvent, type Store, type StoredMessage } from "./store/store.ts";
 import { type UsageLimits, wakes } from "./usage.ts";
 
 /**
@@ -195,6 +197,8 @@ export interface RelayPort {
   partyOfUser(line: string, user: string): string | null | undefined;
   /** Whether the hub said on this connection that it takes envelope version 2 (0042). */
   takesPeople(): boolean;
+  /** Whether it said that it takes version 3, with quotes and files (0059). */
+  takesParts(): boolean;
 }
 
 /** `at` as a clock on this computer shows it, at most a day on from `now`. */
@@ -219,6 +223,8 @@ export class Messages {
   private readonly now: () => number;
   /** Told after a commit that queued deliveries for these seats (wakes waiting takes). */
   onQueued: (line: string, seats: readonly string[]) => void = () => {};
+  /** The markers each seat was given lately (4.6): what a wrong id may be. */
+  readonly markers = new GivenMarkers();
   /** What senders wait for to finish (4.14 `notify`); set once the states are served. */
   finish: FinishWaits | null = null;
   /**
@@ -308,10 +314,12 @@ export class Messages {
    * see, or one on another line.
    */
   private replyTarget(line: string, seat: string | null, given: string): string {
-    const id = resolveMessageId(
-      given,
-      (part, limit) => this.o.store.messageIdsMatching(line, part, limit),
-      (m) => seat === null || this.handedOrSent(m, seat),
+    const id = notTheMarker(this.o.store, this.markers, { line, seat, given }, () =>
+      resolveMessageId(
+        given,
+        (part, limit) => this.o.store.messageIdsMatching(line, part, limit),
+        (m) => seat === null || this.handedOrSent(m, seat),
+      ),
     );
     // Not an id at all: the fields' own check refuses it (bad_request).
     if (!isCanonicalUlid(id)) return id;
@@ -350,7 +358,7 @@ export class Messages {
    * msg.sent (4.14, 0042): what became of a person's message on its way to another computer. An
    * operator asks, as no seat of theirs is told: `waiting` for the hub's answer (`connected`:
    * whether it can come now), `taken`, `refused` with its reason (never sent, too: `expired`,
-   * `not_sent`), or `unknown`: given to it before this process started, or too long ago.
+   * `hub_unsupported`, `not_sent`), or `unknown`: given to it before this process started, or too long ago.
    */
   private sent(ctx: RequestContext): unknown {
     const { caller } = ctx;
@@ -406,10 +414,11 @@ export class Messages {
       author,
       urgent,
       mark,
+      asked_parts: asked,
+      also_to: alsoTo,
     } = messageFields(frame, person ? "person" : caller.kind);
     const subject = given === OWN_PERSON ? this.ownPerson(caller) : given;
     const notify = notifyAsked(frame["notify"], { kind: caller.kind, name }, subject);
-    const size = bytes(body);
 
     const line = caller.line;
     const toPerson = subject.startsWith("person.");
@@ -539,6 +548,26 @@ export class Messages {
         `${inbox} is on another computer, and the batolin on the hub's computer does not carry a person's messages yet: upgrade batolin there`,
       );
     }
+    const parts =
+      asked === undefined
+        ? null
+        : wholeParts(asked, body, {
+            message: (given) => {
+              const m = this.o.store.getMessage(this.replyTarget(line, null, given));
+              if (m === null) throw new ProtocolError("not_found", `no message ${given}`);
+              return m;
+            },
+            user,
+            here: ours,
+          });
+    // It would pass the message on without its parts, and say nothing (0059). Not connected, the
+    // outbox looks before it sends.
+    if (parts !== null && !here && relay?.connected() === true && !relay.takesParts()) {
+      throw new ProtocolError(
+        "not_allowed",
+        `${inbox} is on another computer, and the batolin on the hub's computer does not carry quotes and files yet: upgrade batolin there`,
+      );
+    }
     const relayed = relay !== null && !here && !(toPerson && oldHub);
     if (notify && relayed) {
       throw new ProtocolError(
@@ -585,7 +614,10 @@ export class Messages {
       ...(mark === undefined ? {} : { mark }),
       ...(typeof author === "string" ? { author } : {}),
       ...(typeof dedupKey === "string" ? { dedup_key: dedupKey } : {}),
+      ...(parts === null ? {} : { parts }),
+      ...(alsoTo === undefined ? {} : { also_to: alsoTo }),
     };
+    const size = messageBytes(message);
     const store = this.o.store;
     const original = store.duplicateOf(message);
     if (original !== null) {
@@ -1528,7 +1560,7 @@ export class Messages {
         seat,
       );
       const urgent = urgentHere(message, seat, parties);
-      deliveries.push({ seat, sender, bytes: bytes(message.body), ceiling: top, urgent });
+      deliveries.push({ seat, sender, bytes: messageBytes(message), ceiling: top, urgent });
       records.push(seat);
     }
     store.transaction(() => {
@@ -1731,7 +1763,9 @@ export class Messages {
         // Which way it was left: the cloud (its cache forgotten), or its line (0035).
         reason: o.why ?? "left_cloud",
       });
-      if (m.from.kind === "person") this.noteOfPerson(m.id, "not_sent");
+      if (m.from.kind === "person") {
+        this.noteOfPerson(m.id, o.why === "hub_unsupported" ? o.why : "not_sent");
+      }
       if (seat !== null) {
         this.sendNotice(m.line, rules, {
           kind: "not_sent",

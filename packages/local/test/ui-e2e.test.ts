@@ -312,6 +312,28 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor('document.querySelectorAll("#territory-graph [data-seat]").length >= 5');
       await cdp.screenshot("02-spatial-canvas");
 
+      // Under the chosen button of each group is its ground, though none has been pressed yet (#751).
+      await cdp.waitFor(`["#lens-flow-btn", "#tool-pan-btn"].every((sel) => {
+        const button = document.querySelector(sel).getBoundingClientRect();
+        const ground = document.querySelector(sel).parentElement.querySelector(".seg-slider").getBoundingClientRect();
+        return button.width > 0 && Math.abs(ground.width - button.width) < 1 && Math.abs(ground.left - button.left) < 1;
+      })`);
+
+      // The lines between two that have not written to each other for ten minutes are gone, and stay
+      // gone when the board is drawn anew: how far they have faded has to get past the page's CSP.
+      const FLOWS = "#territory-graph .t-flow";
+      await cdp.waitFor(
+        `document.querySelector("${FLOWS}.is-quiet") !== null && document.querySelector("${FLOWS}:not(.is-quiet)") !== null`,
+      );
+      const opacities = await cdp.eval<{ quiet: number[]; others: number[] }>(`(() => {
+        const of = (sel) => [...document.querySelectorAll(sel)].map((e) => Number(getComputedStyle(e).opacity));
+        return { quiet: of("${FLOWS}.is-quiet"), others: of("${FLOWS}:not(.is-quiet)") };
+      })()`);
+      assert.ok(
+        opacities.quiet.every((o) => o === 0) && opacities.others.every((o) => o > 0),
+        JSON.stringify(opacities),
+      );
+
       // Helper: assert NO element carrying `hidden` is rendered with display !== "none".
       const assertNoVisibleHidden = async (stage: string) => {
         const leaks = await cdp.eval<string[]>(`(() => {
@@ -435,9 +457,259 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.click("#proposal-sheet .prop-head .ic-btn");
       await cdp.waitFor('document.getElementById("proposal-sheet").hidden');
 
-      // Collapse triage dock, open @ui seat drawer, verify enabled 0042 person-sender composer & read-only transcript
+      // 0055 "For you" cross-line messages list (#715): top entry, first-in-panel when waiting,
+      // disclaimer, folding, exact 0048 host chip, real ages, dismiss, inline reply_to, New message
+      // empty default, and 420px narrow-window reachability.
+      await cdp.waitFor(
+        'document.getElementById("for-you-sec") !== null && !document.getElementById("for-you-sec").hidden && document.querySelectorAll("#for-you-sec .fy-card").length >= 3',
+      );
+      const fySnapshot = await cdp.eval<{
+        topPillText: string;
+        isFirstInStack: boolean;
+        disclaimer: string;
+        cardIds: string[];
+        foldLabel: string;
+        hasWindowCaveat: boolean;
+        safeLinkText: string;
+        agesHaveNaN: boolean;
+      }>(`(() => {
+        const sec = document.getElementById("for-you-sec");
+        const stack = document.querySelector("#triage-dock .triage-stack");
+        const ages = Array.from(sec.querySelectorAll(".tr-card-age")).map((a) => a.textContent ?? "");
+        return {
+          topPillText: (document.getElementById("for-you-pill")?.textContent ?? "").trim(),
+          isFirstInStack: stack?.children[1]?.id === "for-you-sec",
+          disclaimer: sec.querySelector(".fy-disclaimer")?.textContent ?? "",
+          cardIds: Array.from(sec.querySelectorAll(".fy-card")).map((c) => c.getAttribute("data-for-you-id") ?? ""),
+          foldLabel: sec.querySelector(".fy-fold-toggle")?.textContent ?? "",
+          hasWindowCaveat: Boolean(sec.querySelector(".fy-window-caveat")?.textContent?.includes("session window")),
+          safeLinkText: (sec.querySelector(".safe-link-btn")?.textContent ?? "").trim(),
+          agesHaveNaN: ages.length === 0 || ages.some((t) => t.includes("NaN")),
+        };
+      })()`);
+      assert.equal(fySnapshot.topPillText, "For you · 2");
+      assert.equal(fySnapshot.isFirstInStack, true, "For you stands first when questions wait");
+      assert.equal(fySnapshot.disclaimer, "Written by your sessions — not verified by batolin.");
+      assert.deepEqual(
+        fySnapshot.cardIds.slice(0, 3),
+        ["01JF0000000000000000000001", "01JF0000000000000000000002", "01JF0000000000000000000004"],
+        "waiting questions come first (oldest first), followed by newest done message with consecutive same-seat fold",
+      );
+      assert.ok(fySnapshot.foldLabel.includes("+1 more from @orch"));
+      assert.equal(fySnapshot.hasWindowCaveat, true);
+      assert.equal(fySnapshot.safeLinkText, "github.com");
+      assert.equal(fySnapshot.agesHaveNaN, false);
+
+      // "New message" starts on "Choose a seat" with Send disabled and active line's seats first
+      await cdp.click("#fy-new-msg-btn");
+      const newMsgInit = await cdp.eval<{
+        val: string;
+        firstOpt: string;
+        secondOpt: string;
+        sendDisabled: boolean;
+      }>(`(() => {
+        const sel = document.getElementById("fy-new-seat-select");
+        const send = document.querySelector("#for-you-sec .fy-new-box button.fy-send-btn");
+        return {
+          val: sel?.value ?? "missing",
+          firstOpt: sel?.options?.[0]?.textContent ?? "",
+          secondOpt: sel?.options?.[1]?.textContent ?? "",
+          sendDisabled: Boolean(send?.disabled),
+        };
+      })()`);
+      assert.equal(newMsgInit.val, "");
+      assert.equal(newMsgInit.firstOpt, "Choose a seat");
+      assert.ok(newMsgInit.secondOpt.startsWith("my-fleet · @"));
+      assert.equal(newMsgInit.sendDisabled, true);
+      await cdp.click("#fy-new-msg-btn");
+
+      // Dismiss cross-line waiting question on solo-desk:lead ("No answer needed")
+      await cdp.click(
+        '#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000002"] .fy-dismiss-btn',
+      );
+      await cdp.waitFor(
+        '(document.querySelector(\'#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000002"]\')?.textContent ?? "").includes("No answer needed")',
+      );
+
+      // Reply inline to my-fleet:ios waiting question while keeping original message visible above,
+      // and verify at 420px narrow window the panel stays inside with 12px margins and Send reachable
+      await cdp.eval(`(() => {
+        const card = document.querySelector('#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000001"]');
+        const btn = Array.from(card.querySelectorAll("button")).find((b) => b.textContent?.includes("Reply"));
+        btn?.click();
+      })()`);
+      await cdp.waitFor(
+        "document.querySelector('#for-you-sec .fy-card[data-for-you-id=\"01JF0000000000000000000001\"] textarea.fy-compose-input') !== null",
+      );
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 420,
+        height: 800,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      try {
+        const narrowRects = await cdp.eval<{
+          stackLeft: number;
+          stackRight: number;
+          sendLeft: number;
+          sendRight: number;
+          radioOverlap: boolean;
+        }>(`(() => {
+          const stack = document.querySelector("#triage-dock .triage-stack");
+          const card = document.querySelector('#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000001"]');
+          const send = card.querySelector("button.fy-send-btn");
+          const delivery = card.querySelector(".drawer-compose-delivery");
+          const actions = card.querySelector(".fy-compose-actions");
+          const sr = stack.getBoundingClientRect();
+          const br = send.getBoundingClientRect();
+          const dr = delivery.getBoundingClientRect();
+          const ar = actions.getBoundingClientRect();
+          const horizOverlap = Math.min(dr.right, ar.right) - Math.max(dr.left, ar.left) > 1;
+          const vertOverlap = Math.min(dr.bottom, ar.bottom) - Math.max(dr.top, ar.top) > 1;
+          return {
+            stackLeft: sr.left,
+            stackRight: sr.right,
+            sendLeft: br.left,
+            sendRight: br.right,
+            radioOverlap: horizOverlap && vertOverlap,
+          };
+        })()`);
+        assert.ok(
+          narrowRects.stackLeft >= 11 && narrowRects.stackRight <= 409,
+          `420px panel must leave 12px free on each side: ${JSON.stringify(narrowRects)}`,
+        );
+        assert.ok(
+          narrowRects.sendLeft >= 12 && narrowRects.sendRight <= 409,
+          `420px Send button must stay inside window: ${JSON.stringify(narrowRects)}`,
+        );
+        assert.equal(
+          narrowRects.radioOverlap,
+          false,
+          `420px delivery options must wrap without overlapping Enter session: ${JSON.stringify(narrowRects)}`,
+        );
+      } finally {
+        await cdp.send("Emulation.clearDeviceMetricsOverride", {});
+      }
+      const inlineReplyCheck = await cdp.eval<{
+        bodyVisible: boolean;
+        warnVisible: boolean;
+        windowCaveatCount: number;
+      }>(`(() => {
+        const card = document.querySelector('#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000001"]');
+        return {
+          bodyVisible: (card?.querySelector(".fy-body-text")?.textContent ?? "").includes("TestFlight"),
+          warnVisible: (card?.querySelector(".drawer-compose-warn")?.textContent ?? "").includes("does not answer that prompt"),
+          windowCaveatCount: card?.querySelectorAll(".fy-window-caveat").length ?? 0,
+        };
+      })()`);
+      assert.equal(inlineReplyCheck.bodyVisible, true);
+      assert.equal(inlineReplyCheck.warnVisible, true);
+      assert.equal(inlineReplyCheck.windowCaveatCount, 0);
+
+      // Focus retention across live dock signature changes: type half a sentence with real keystrokes,
+      // let a `for_you` count update arrive (changing `#triage-dock[data-sig]`), then type words
+      // starting with global shortcut keys (`t`, `h`, `v`) and verify focus never leaves the textarea!
+      await cdp.eval(`(() => {
+        const ta = document.querySelector('#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000001"] textarea.fy-compose-input');
+        ta?.focus();
+      })()`);
+      await cdp.waitFor(
+        "document.activeElement === document.querySelector('#for-you-sec .fy-card[data-for-you-id=\"01JF0000000000000000000001\"] textarea.fy-compose-input')",
+      );
+      const typeKeys = async (text: string) => {
+        for (const ch of text) {
+          await cdp.send("Input.dispatchKeyEvent", {
+            type: "keyDown",
+            key: ch,
+            text: ch,
+            unmodifiedText: ch,
+          });
+          await cdp.send("Input.dispatchKeyEvent", {
+            type: "keyUp",
+            key: ch,
+          });
+        }
+      };
+      await typeKeys("Use ");
+      const sigBefore = await cdp.eval<string>(`(() => {
+        const dock = document.getElementById("triage-dock");
+        const sec = document.getElementById("for-you-sec");
+        const ta = document.querySelector('#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000001"] textarea.fy-compose-input');
+        window.__forYouDetached = false;
+        window.__forYouInitialTa = ta;
+        const obs = new MutationObserver((records) => {
+          for (const rec of records) {
+            for (const removed of rec.removedNodes) {
+              if (
+                removed === sec ||
+                removed === ta ||
+                (removed instanceof Element && (removed.contains(sec) || removed.contains(ta)))
+              ) {
+                window.__forYouDetached = true;
+              }
+            }
+          }
+        });
+        obs.observe(dock, { childList: true, subtree: true });
+        window.__forYouDetachObs = obs;
+        return dock?.getAttribute("data-sig") ?? "";
+      })()`);
+      // Simulate another window marking an unread message read so `board.follow` pushes a new `for_you` count
+      await cdp.eval(`(async () => {
+        const cred = sessionStorage.getItem("batolin-ui-credential");
+        await fetch("api", {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: "Bearer " + cred },
+          body: JSON.stringify({ op: "person.mark", params: { message_ids: ["01JF0000000000000000000004"], as: "read" } }),
+        });
+      })()`);
+      await cdp.waitFor(
+        `(document.getElementById("triage-dock")?.getAttribute("data-sig") ?? "") !== ${JSON.stringify(sigBefore)}`,
+      );
+      // Continue typing starting with "the " ("t" is the panel collapse shortcut if focus dropped!)
+      await typeKeys("the com.example.app.beta");
+      const afterLiveType = await cdp.eval<{
+        dockHidden: boolean;
+        stillFocused: boolean;
+        sameTextarea: boolean;
+        everDetached: boolean;
+        val: string;
+      }>(`(() => {
+        window.__forYouDetachObs?.disconnect();
+        const dock = document.getElementById("triage-dock");
+        const ta = document.querySelector('#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000001"] textarea.fy-compose-input');
+        return {
+          dockHidden: Boolean(dock?.hidden) || dock?.querySelector(".triage-stack") === null,
+          stillFocused: document.activeElement === ta,
+          sameTextarea: ta === window.__forYouInitialTa,
+          everDetached: Boolean(window.__forYouDetached),
+          val: ta?.value ?? "",
+        };
+      })()`);
+      assert.equal(afterLiveType.dockHidden, false, "typing 't' must not collapse triage dock");
+      assert.equal(
+        afterLiveType.everDetached,
+        false,
+        "forYouElement and textarea must never be detached from the document (preserves IME composition)",
+      );
+      assert.equal(afterLiveType.sameTextarea, true);
+      assert.equal(
+        afterLiveType.stillFocused,
+        true,
+        "reply textarea must keep focus across dock update",
+      );
+      assert.equal(afterLiveType.val, "Use the com.example.app.beta");
+
+      await cdp.click(
+        '#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000001"] button.fy-send-btn',
+      );
+      await cdp.waitFor(
+        '(document.querySelector(\'#for-you-sec .fy-card[data-for-you-id="01JF0000000000000000000001"]\')?.textContent ?? "").includes("Question · Answered")',
+      );
+
+      // Collapse triage dock, open @ui seat drawer from its Needs-you card on the left, verify enabled 0042 person-sender composer & read-only transcript
       await cdp.click("#needs-pill");
-      await cdp.clickReal('#territory-graph [data-seat="ui"]');
+      await cdp.clickReal('#attention-swimlane .attn-card[data-seat="ui"]');
       await cdp.waitFor('!document.getElementById("seat-drawer").hidden');
       const composerState = await cdp.eval<{
         inputDisabled: boolean;
@@ -518,10 +790,20 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       );
       assert.ok(warnText.includes("cannot reply to you"), `unexpected warning: ${warnText}`);
 
-      // Open remote @api, send, and verify log.follow rejected flips the row to Not delivered
+      // Clicking @api's grey placeholder on the board leads to its card in "Needs you" on the left (#732),
+      // and clicking that left card opens the seat drawer.
       await cdp.click("#drawer-close");
       await cdp.waitFor('document.getElementById("seat-drawer").hidden');
       await cdp.clickReal('#territory-graph [data-seat="api"]');
+      await cdp.waitFor(
+        "document.activeElement?.matches?.('#attention-swimlane .attn-card[data-seat=\"api\"]') === true",
+      );
+      assert.equal(
+        await cdp.eval<boolean>('document.getElementById("seat-drawer").hidden'),
+        true,
+        "clicking a Needs-you placeholder leads to the card on the left instead of opening the drawer directly (#732)",
+      );
+      await cdp.clickReal('#attention-swimlane .attn-card[data-seat="api"]');
       await cdp.waitFor(
         '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("api")',
       );
@@ -542,10 +824,10 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         `expected device-named rejection row, got: ${rejText}`,
       );
 
-      // Re-open @ui for transcript assertions below
+      // Re-open @ui from its Needs-you card on the left for transcript assertions below
       await cdp.click("#drawer-close");
       await cdp.waitFor('document.getElementById("seat-drawer").hidden');
-      await cdp.clickReal('#territory-graph [data-seat="ui"]');
+      await cdp.clickReal('#attention-swimlane .attn-card[data-seat="ui"]');
       await cdp.waitFor(
         '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("ui")',
       );
@@ -685,8 +967,8 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.click("#drawer-close");
       await cdp.waitFor('document.getElementById("seat-drawer").hidden');
 
-      // Open @api seat drawer and verify #562 safe link guardrails + in-page confirmation dialog
-      await cdp.clickReal('#territory-graph [data-seat="api"]');
+      // Open @api seat drawer via its Needs-you card on the left and verify #562 safe link guardrails + confirmation dialog
+      await cdp.clickReal('#attention-swimlane .attn-card[data-seat="api"]');
       await cdp.waitFor('!document.getElementById("seat-drawer").hidden');
       const linkChips = await cdp.eval<{
         anchorCount: number;
@@ -906,6 +1188,78 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         '(document.getElementById("thread-body")?.textContent ?? "").trim().length',
       );
       assert.ok(threadBodyLen > 0, "Threads view must render message body content");
+      // Select a 2-message non-scrolling thread (`改落地页`) -> jump rail stays hidden, while
+      // waiting message carries a light warm ground; when `#thread-body` overflows, rail appears
+      // with a single roving Tab stop.
+      await cdp.eval(`(() => {
+        const btn = Array.from(document.querySelectorAll("#tasks button.task")).find(
+          (b) => (b.textContent ?? "").includes("落地页") || (b.textContent ?? "").includes("0.2.0"),
+        );
+        btn?.click();
+      })()`);
+      await cdp.waitFor('document.querySelectorAll("#thread-body li.msg").length >= 2');
+      const draftingCheck = await cdp.eval<{
+        bubbleShadow: string;
+        asksBg: string;
+        pillShadow: string;
+        nonScrollHidden: boolean;
+        scrollVisible: boolean;
+        railDots: number;
+        tabStops: number;
+      }>(`(async () => {
+        const body = document.getElementById("thread-body");
+        const rail = document.getElementById("thread-jump-rail");
+        const b = document.querySelector("#thread-body .bubble");
+        const asksB = document.querySelector("#thread-body li.msg.asks .bubble");
+        const p = document.querySelector("#tasks-status-pills .tasks-st-pill.is-on");
+        const nonScrollHidden = body.scrollHeight <= body.clientHeight + 4 ? Boolean(rail?.hidden) : true;
+        const prevMaxH = body.style.maxHeight;
+        const prevFlex = body.style.flex;
+        body.style.maxHeight = "96px";
+        body.style.flex = "0 0 96px";
+        body.dispatchEvent(new Event("scroll"));
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const scrollVisible = !rail.hidden;
+        const dots = Array.from(document.querySelectorAll("#thread-jump-rail .tx-rail-dot"));
+        const railDots = dots.length;
+        const tabStops = dots.filter((d) => d.tabIndex === 0).length;
+        body.style.maxHeight = prevMaxH;
+        body.style.flex = prevFlex;
+        body.dispatchEvent(new Event("scroll"));
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        return {
+          bubbleShadow: b ? getComputedStyle(b).boxShadow : "",
+          asksBg: asksB ? getComputedStyle(asksB).backgroundColor : "",
+          pillShadow: p ? getComputedStyle(p).boxShadow : "",
+          nonScrollHidden,
+          scrollVisible,
+          railDots,
+          tabStops,
+        };
+      })()`);
+      assert.equal(
+        draftingCheck.bubbleShadow,
+        "none",
+        "thread messages use borderless drafting rows",
+      );
+      assert.notEqual(
+        draftingCheck.asksBg,
+        "rgba(0, 0, 0, 0)",
+        "message waiting on the person keeps a light ground",
+      );
+      assert.equal(draftingCheck.pillShadow, "none", "thread status tabs use flush hairline tabs");
+      assert.equal(
+        draftingCheck.nonScrollHidden,
+        true,
+        "jump rail hides when messages fit without scrolling",
+      );
+      assert.equal(
+        draftingCheck.scrollVisible,
+        true,
+        "jump rail mounts when thread body overflows vertically",
+      );
+      assert.ok(draftingCheck.railDots >= 2, "overflowing thread mounts dotted jump rail pips");
+      assert.equal(draftingCheck.tabStops, 1, "jump rail exposes a single Tab stop");
       await assertNoVisibleHidden("threads");
 
       // Narrow viewports on Threads: message timeline stays readable above composer; no horizontal overflow at 420px
@@ -1190,7 +1544,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor(
         'document.getElementById("ui-menu").hidden && document.getElementById("line-select").value === "starter"',
       );
-      // Switch back to my-fleet for remaining Board checks
+      // Switch back to my-fleet for remaining Board checks (#732 grey placeholders + Sources heading & tooltips)
       await cdp.eval(`(() => {
         const sel = document.getElementById("line-select");
         sel.value = "my-fleet";
@@ -1198,9 +1552,230 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       })()`);
       await cdp.waitFor('document.querySelectorAll("#territory-graph [data-seat]").length >= 5');
 
+      const board732 = await cdp.eval<{
+        ghosts: {
+          seat: string;
+          hasAvatar: boolean;
+          name: string;
+          label: string;
+          overflowPx: number;
+        }[];
+        sourcesHeading: string | null;
+        headingAboveSources: boolean;
+      }>(`(() => {
+        const ghosts = Array.from(document.querySelectorAll("#territory-graph .t-ghost-slot[data-ghost-seat]")).map((g) => {
+          const box = g.querySelector(".t-ghost-box").getBoundingClientRect();
+          const lbl = g.querySelector(".t-ghost-lbl");
+          const lr = lbl.getBoundingClientRect();
+          return {
+            seat: g.getAttribute("data-ghost-seat") ?? "",
+            hasAvatar: Boolean(g.querySelector(".t-ghost-avatar svg, .t-ghost-avatar path, .t-ghost-avatar circle, .t-ghost-avatar rect")),
+            name: g.querySelector(".t-ghost-name")?.textContent ?? "",
+            label: lbl?.textContent ?? "",
+            overflowPx: Math.max(0, lr.right - box.right),
+          };
+        });
+        const head = document.querySelector('#territory-graph [data-sources-heading="1"]');
+        const hr = head?.getBoundingClientRect();
+        const srcTops = Array.from(document.querySelectorAll("#territory-graph .t-src")).map(
+          (s) => s.getBoundingClientRect().top,
+        );
+        return {
+          ghosts,
+          sourcesHeading: head?.textContent ?? null,
+          headingAboveSources: Boolean(hr && srcTops.length > 0 && hr.bottom <= Math.min(...srcTops) + 2),
+        };
+      })()`);
+      assert.ok(
+        board732.ghosts.length >= 2,
+        `expected Needs-you ghosts on my-fleet: ${JSON.stringify(board732)}`,
+      );
+      for (const gh of board732.ghosts) {
+        assert.equal(gh.hasAvatar, true, `${gh.seat} placeholder must render recognizable avatar`);
+        assert.ok(gh.name.length > 0, `${gh.seat} placeholder must render seat name`);
+        assert.ok(
+          gh.label.startsWith("← Needs you · "),
+          `${gh.seat} placeholder must say '← Needs you · <reason>', got '${gh.label}'`,
+        );
+        assert.ok(
+          gh.overflowPx <= 2,
+          `${gh.seat} placeholder label must fit inside card box (overflow=${gh.overflowPx.toFixed(1)}px)`,
+        );
+      }
+      assert.equal(
+        board732.sourcesHeading,
+        "Sources",
+        "board must show 'Sources' heading over sources",
+      );
+      assert.equal(
+        board732.headingAboveSources,
+        true,
+        "'Sources' heading must sit above source wedges",
+      );
+
+      // Pointing at board placeholder marks left card, and pointing at left card marks board placeholder
+      const hoverPts732 = await cdp.eval<{
+        gx: number;
+        gy: number;
+        lx: number;
+        ly: number;
+        fx: number;
+        fy: number;
+        cx: number;
+        cy: number;
+      }>(`(() => {
+        const mid = (sel) => {
+          const r = document.querySelector(sel).getBoundingClientRect();
+          return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+        };
+        const g = mid('#territory-graph .t-ghost-slot[data-ghost-seat="ios"]');
+        const l = mid('#attention-swimlane .attn-card[data-seat="api"]');
+        const f = mid('#territory-graph .t-src[data-source="feishu"]');
+        const c = mid('#territory-graph .t-src[data-source="cron"]');
+        return { gx: g.x, gy: g.y, lx: l.x, ly: l.y, fx: f.x, fy: f.y, cx: c.x, cy: c.y };
+      })()`);
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mouseMoved",
+        x: hoverPts732.gx,
+        y: hoverPts732.gy,
+      });
+      await cdp.waitFor(
+        'document.querySelector(\'#attention-swimlane .attn-card[data-seat="ios"]\')?.classList.contains("is-hi") === true',
+      );
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mouseMoved",
+        x: hoverPts732.lx,
+        y: hoverPts732.ly,
+      });
+      await cdp.waitFor(
+        'document.querySelector(\'#territory-graph .t-ghost-slot[data-ghost-seat="api"]\')?.classList.contains("is-hi") === true',
+      );
+
+      // Pointing at feishu (connected) and cron (not connected) explains what a source is and its connection state
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mouseMoved",
+        x: hoverPts732.fx,
+        y: hoverPts732.fy,
+      });
+      await cdp.waitFor(
+        '!document.getElementById("canvas-tooltip").hidden && (document.getElementById("canvas-tooltip").textContent ?? "").includes("feishu")',
+      );
+      const feishuTip = await cdp.eval<string>(
+        'document.getElementById("canvas-tooltip").textContent ?? ""',
+      );
+      assert.ok(
+        feishuTip.includes("feishu · connected") &&
+          feishuTip.includes(
+            "A source: a script, a timer or a connector that sends messages here. Nothing can be sent to it.",
+          ) &&
+          !feishuTip.includes("Connected."),
+        `unexpected feishu source tooltip: ${feishuTip}`,
+      );
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mouseMoved",
+        x: hoverPts732.cx,
+        y: hoverPts732.cy,
+      });
+      await cdp.waitFor(
+        '!document.getElementById("canvas-tooltip").hidden && (document.getElementById("canvas-tooltip").textContent ?? "").includes("cron")',
+      );
+      const cronTip = await cdp.eval<string>(
+        'document.getElementById("canvas-tooltip").textContent ?? ""',
+      );
+      assert.ok(
+        cronTip.includes("cron · not connected") &&
+          cronTip.includes(
+            "A source: a script, a timer or a connector that sends messages here. Nothing can be sent to it.",
+          ) &&
+          !cronTip.includes("Not connected."),
+        `unexpected cron source tooltip: ${cronTip}`,
+      );
+
       await cdp.click("#lens-perm-btn");
       await cdp.waitFor('!document.getElementById("perm-inspector").hidden');
       await cdp.click("#lens-flow-btn");
+
+      // Verify Box Select mode (.is-select-mode), full-containment marquee selection, count badge, Esc clear, and dock non-overlap
+      await cdp.click("#tool-select-btn");
+      const marqueeCheck = await cdp.eval<{
+        selectModeClass: boolean;
+        dockClearOfRail: boolean;
+        dockClearOfSkydive: boolean;
+        selectedCountText: string;
+        hasGroupBox: boolean;
+        clearedAfterEsc: boolean;
+      }>(`(() => {
+        const vp = document.getElementById("territory-viewport");
+        const selectModeClass = vp.classList.contains("is-select-mode");
+        const dockR = document.getElementById("canvas-left-dock").getBoundingClientRect();
+        const railEl = document.getElementById("account-rail");
+        const railR = railEl.getBoundingClientRect();
+        const skyR = document.getElementById("skydive-pill").getBoundingClientRect();
+        const overlaps = (a, b) =>
+          a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0 &&
+          a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+        const dockClearOfRail = railEl.hidden || !overlaps(dockR, railR);
+        const dockClearOfSkydive = !overlaps(dockR, skyR);
+
+        const boxes = Array.from(document.querySelectorAll("#territory-graph .t-node:not(.is-hub)"))
+          .map((g) => ({
+            seat: g.getAttribute("data-seat"),
+            rect: (g.querySelector(".t-node-box") || g).getBoundingClientRect(),
+          }))
+          .filter((x) => x.seat && x.rect.width > 20 && x.rect.height > 20)
+          .sort((a, b) => a.rect.left - b.rect.left || a.rect.top - b.rect.top);
+        const target = boxes[0];
+        const neighbor = boxes.find((b) => b.seat !== target.seat && b.rect.left > target.rect.right - 4);
+        const x1 = Math.floor(target.rect.left - 3);
+        const y1 = Math.floor(target.rect.top - 3);
+        const x2 = Math.ceil(neighbor ? Math.min(neighbor.rect.left + 14, neighbor.rect.right - 20) : target.rect.right + 3);
+        const y2 = Math.ceil(target.rect.bottom + 3);
+        vp.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 41, button: 0, clientX: x1, clientY: y1 }));
+        vp.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 41, button: 0, clientX: x2, clientY: y2 }));
+        vp.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 41, button: 0, clientX: x2, clientY: y2 }));
+        return new Promise((resolve) => requestAnimationFrame(() => {
+          const badge = document.getElementById("sel-count-badge");
+          const selectedCountText = badge.hidden ? "" : badge.textContent;
+          const hasGroupBox = document.querySelector("#territory-graph .t-sel-group-box") !== null;
+          window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+          requestAnimationFrame(() => {
+            const clearedAfterEsc =
+              badge.hidden && document.querySelector("#territory-graph .t-sel-group-box") === null;
+            resolve({
+              selectModeClass,
+              dockClearOfRail,
+              dockClearOfSkydive,
+              selectedCountText,
+              hasGroupBox,
+              clearedAfterEsc,
+            });
+          });
+        }));
+      })()`);
+      assert.equal(
+        marqueeCheck.selectModeClass,
+        true,
+        "Box Select tool must apply .is-select-mode",
+      );
+      assert.equal(
+        marqueeCheck.dockClearOfRail,
+        true,
+        "canvas-left-dock must not overlap account-rail",
+      );
+      assert.equal(
+        marqueeCheck.dockClearOfSkydive,
+        true,
+        "canvas-left-dock must not overlap skydive-pill",
+      );
+      assert.match(marqueeCheck.selectedCountText, /^\d+ selected ×$/);
+      assert.equal(
+        marqueeCheck.hasGroupBox,
+        true,
+        "marquee selection must render .t-sel-group-box",
+      );
+      assert.equal(marqueeCheck.clearedAfterEsc, true, "Escape must clear board multi-selection");
+      await cdp.click("#tool-pan-btn");
+
       await cdp.click("#overview-toggle-btn");
       await cdp.waitFor('!document.getElementById("constellation-view").hidden');
       const cosmosCheck = await cdp.eval<{
@@ -1702,8 +2277,10 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         sel.value = "my-fleet";
         sel.dispatchEvent(new Event("change", { bubbles: true }));
       })()`);
-      await cdp.waitFor("document.querySelector('#territory-graph [data-seat=\"ui\"]') !== null");
-      await cdp.clickReal('#territory-graph [data-seat="ui"]');
+      await cdp.waitFor(
+        "document.querySelector('#attention-swimlane .attn-card[data-seat=\"ui\"]') !== null",
+      );
+      await cdp.clickReal('#attention-swimlane .attn-card[data-seat="ui"]');
       const count =
         '(document.getElementById("drawer-tx-scope").textContent.match(/\\((\\d+)\\)/) ?? [])[1]';
       await cdp.waitFor(count);
@@ -1729,6 +2306,170 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     }
   });
 
+  // Fails if app.js does not draw what local.follow pushes of the lines about to be cleared here
+  // (#731), or the page's head or a view lies over it.
+  it("a line about to be cleared here is said at the top, and gone once it is kept", async () => {
+    const { cdp, targetId } = await openPage("about:blank");
+    try {
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const Real = window.WebSocket;
+          window.WebSocket = class extends Real {
+            send(frame) {
+              try {
+                const m = JSON.parse(frame);
+                if (m.follow === "local.follow") window.__local = { ws: this, id: m.id };
+              } catch {}
+              super.send(frame);
+            }
+          };
+          window.__push = (status) => window.__local.ws.dispatchEvent(new MessageEvent("message", {
+            data: JSON.stringify({ type: "event", id: window.__local.id, event: { status } }),
+          }));
+        })();`,
+      });
+      await cdp.send("Page.navigate", { url: `http://127.0.0.1:${demoPort}/` });
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && window.__local !== undefined',
+      );
+      const note = 'document.getElementById("ending-lines")';
+      assert.equal(await cdp.eval<boolean>(`${note}.hidden`), true);
+      const at = Date.now();
+      const line = {
+        line: "old-line",
+        by: "box",
+        at: at / 1000,
+        learned_at: at,
+        clears_at: at + 6e8,
+      };
+      await cdp.eval(`window.__push(${JSON.stringify({ ending_lines: [line] })})`);
+      await cdp.waitFor(`!${note}.hidden`);
+      const text = await cdp.eval<string>(`${note}.textContent`);
+      assert.match(text, /"old-line" was removed on your computer "box"/);
+      assert.match(text, /batolin line keep old-line/);
+      for (const view of ["now", "collab", "dev"]) {
+        await cdp.click(`[data-view="${view}"]`);
+        const onTop = await cdp.eval<boolean>(`(() => {
+          const r = ${note}.getBoundingClientRect();
+          return [r.left + 8, (r.left + r.right) / 2, r.right - 8].every((x) =>
+            [r.top + 3, r.bottom - 3].every(
+              (y) => document.elementFromPoint(x, y)?.closest("#ending-lines") !== null,
+            ),
+          );
+        })()`);
+        assert.equal(onTop, true, `nothing lies over it in ${view}`);
+      }
+      await cdp.eval("window.__push({ ending_lines: [] })");
+      await cdp.waitFor(`${note}.hidden`);
+      assert.deepEqual(cdp.pageErrors, []);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  // Fails if app.js does not ask for a line's refused names as it is shown, or for what was not
+  // delivered as a seat's details open, or a seat's card does not show its count (#731).
+  it("what was not delivered: in the seat's details, on its card, at the top of its line", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.getElementById("line-select")?.options.length > 0',
+      );
+      const show = (line: string) =>
+        cdp.eval(`(() => {
+          const sel = document.getElementById("line-select");
+          sel.value = ${JSON.stringify(line)};
+          sel.dispatchEvent(new Event("change", { bubbles: true }));
+        })()`);
+      const refused = 'document.getElementById("refused-names")';
+      await show("solo-desk");
+      await cdp.waitFor(`!${refused}.hidden`);
+      assert.match(
+        await cdp.eval<string>(`${refused}.textContent`),
+        /^@helper is no longer a seat of this line here: your computer "alice-desktop" has that/,
+      );
+      await cdp.waitFor('document.querySelector(".t-lost title") !== null');
+      assert.equal(
+        await cdp.eval<string>('document.querySelector(".t-lost title").textContent'),
+        "2 messages could not be put into this session",
+      );
+      await show("my-fleet");
+      await cdp.waitFor(`${refused}.hidden`);
+      await cdp.waitFor("document.querySelector('#territory-graph [data-seat=\"ui\"]') !== null");
+      const card = '#attention-swimlane .attn-card[data-seat="ui"]';
+      await cdp.waitFor(`document.querySelector(${JSON.stringify(card)}) !== null`);
+      await cdp.clickReal(card);
+      await cdp.waitFor('!document.getElementById("seat-drawer").hidden');
+      const lost = 'document.getElementById("drawer-lost")';
+      await cdp.waitFor(`!${lost}.hidden`);
+      assert.match(
+        await cdp.eval<string>(`${lost}.textContent`),
+        /To this seat.* · from @orch · "/,
+      );
+      assert.deepEqual(cdp.pageErrors, []);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  // Fails if a seat that is gone is noticed only as the page is drawn: a tab in the background draws
+  // nothing, and an answer half written would go to whoever has the name next, without a word.
+  it("the name goes to a new session while nothing is drawn: said beside the answer", async () => {
+    const { cdp, targetId } = await openPage("about:blank");
+    try {
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const Real = window.WebSocket;
+          window.WebSocket = class extends Real {
+            send(frame) {
+              try {
+                const m = JSON.parse(frame);
+                if (m.follow === "board.follow") window.__board = { ws: this, id: m.id };
+              } catch {}
+              super.send(frame);
+            }
+          };
+          window.__push = (event) => window.__board.ws.dispatchEvent(new MessageEvent("message", {
+            data: JSON.stringify({ type: "event", id: window.__board.id, event }),
+          }));
+        })();`,
+      });
+      await cdp.send("Page.navigate", { url: `http://127.0.0.1:${demoPort}/` });
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && !document.getElementById("for-you-pill").hidden',
+      );
+      const seatOf = 'document.querySelector(".fy-composer")?.dataset.fyComposeSeat';
+      await cdp.click("#for-you-pill");
+      // The demo's message of @ios: another test may have answered it by now, and that is no matter.
+      const card = '.fy-card[data-for-you-id="01JF0000000000000000000001"]';
+      const reply = `[...document.querySelectorAll('${card} button')].find((b) => b.textContent === "Reply")`;
+      await cdp.waitFor(reply);
+      await cdp.eval(`${reply}.click()`);
+      await cdp.waitFor(seatOf);
+      // The demo's @ios, on alice-desktop: it stays there, so that only the moment without tells.
+      const [line, seat] = (await cdp.eval<string>(seatOf)).split(":");
+      assert.deepEqual([line, seat], ["my-fleet", "ios"]);
+      await cdp.eval(`(() => {
+        const box = document.querySelector(".fy-composer textarea");
+        box.value = "the first one";
+        box.dispatchEvent(new Event("input", { bubbles: true }));
+        // Both in one go: no draw between them.
+        window.__push(${JSON.stringify({ type: "gone", line, seat })});
+        window.__push(${JSON.stringify({ type: "status", line, status: { seat, state: "idle", user: "alice", session_id: "new", device_name: "alice-desktop" } })});
+      })()`);
+      await cdp.waitFor(
+        '/has this name/.test(document.querySelector(".fy-other-seat")?.textContent ?? "")',
+      );
+      assert.equal(
+        await cdp.eval<string>('document.querySelector(".fy-composer textarea").value'),
+        "the first one",
+      );
+      assert.deepEqual(cdp.pageErrors, []);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
   it("Overlay (/overlay): 3 tabs (needs/active/all), bead morph, zero console errors", async () => {
     const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/overlay`);
     try {
@@ -1746,6 +2487,69 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         [],
         `Overlay console errors: ${cdp.consoleErrors.join("; ")}`,
       );
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  // Fails if in a window of some width a button of the page's head, or its status, lies under
+  // something or outside, or the head lies over what the views have at their top (#713).
+  it("a narrow window: all of the page's head in reach, nothing under it", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && !document.getElementById("for-you-pill").hidden && !document.getElementById("needs-pill").hidden',
+      );
+      await cdp.eval(`(() => {
+        const sel = document.getElementById("line-select");
+        sel.value = "my-fleet";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await cdp.waitFor('document.getElementById("line-badges").childElementCount > 0');
+      for (const width of [1470, 1100, 1040, 961, 960, 920, 801, 800, 640, 560, 480]) {
+        await cdp.send("Emulation.setDeviceMetricsOverride", {
+          width,
+          height: 847,
+          deviceScaleFactor: 1,
+          mobile: false,
+        });
+        await cdp.waitFor(`window.innerWidth === ${width}`);
+        const bad = await cdp.eval<string[]>(`(() => {
+          const out = [];
+          const check = (e, name) => {
+            const b = e.getBoundingClientRect();
+            if (b.width === 0) return;
+            const at = document.elementFromPoint((b.left + b.right) / 2, (b.top + b.bottom) / 2);
+            if (b.left < 0 || b.right > innerWidth + 0.5) out.push(name + " outside");
+            else if (at === null || (at !== e && !e.contains(at))) out.push(name + " covered");
+          };
+          for (const e of document.querySelectorAll("header.top button, header.top #status")) {
+            check(e, e.id || e.dataset.view);
+          }
+          const status = document.getElementById("status");
+          if (status.scrollHeight > status.clientHeight + 1) out.push("status on several lines");
+          const head = Math.max(...[...document.querySelectorAll("header.top > *")].map((e) => e.getBoundingClientRect().bottom));
+          const under = document.querySelector(".canvas-controls").getBoundingClientRect().top;
+          if (under < head) out.push("the board's controls under the head");
+          // What comes over the page at a place of its own, below the head.
+          for (const id of ["now-receipt", "history-popover", "notify-popover", "bg-popover", "live-nudge-bar"]) {
+            const e = document.getElementById(id);
+            const was = e.hidden;
+            e.hidden = false;
+            // Where it comes to rest: some of them drop in from above.
+            if (parseFloat(getComputedStyle(e).top) < head) out.push(id + " over the head");
+            e.hidden = was;
+          }
+          const was = [status.className, status.textContent];
+          [status.className, status.textContent] = ["conn off", "reconnecting"];
+          check(status, "status, not connected,");
+          if (parseFloat(getComputedStyle(status).fontSize) === 0) out.push("no word for not connected");
+          [status.className, status.textContent] = was;
+          return out;
+        })()`);
+        assert.deepEqual(bad, [], `at ${width} px`);
+      }
+      assert.deepEqual(cdp.pageErrors, []);
     } finally {
       await closePage(cdp, targetId);
     }

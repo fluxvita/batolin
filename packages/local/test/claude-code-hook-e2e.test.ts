@@ -13,7 +13,7 @@ import { clientExchange } from "../src/adapters/claude-code/wire.ts";
 import { DEFAULT_SEAT_CAPABILITIES } from "../src/local/callers.ts";
 import { MAX_PENDING_BATCHES } from "../src/local/delivery.ts";
 import { claudeCodeRig } from "./claude-code-rig.ts";
-import { Sandbox, until } from "./helpers.ts";
+import { Sandbox, STAND_IN_PID, until } from "./helpers.ts";
 import { ok, world } from "./world.ts";
 
 const SESSION = "37e39487-0594-427d-901d-fde89620dd6d";
@@ -160,7 +160,7 @@ describe("the hook against a real local process", () => {
     const { sb, store, host, adapter, instance: seat, status } = await claudeCodeRig(t, () => []);
     const session = {
       sessionId: SESSION,
-      pid: 4343,
+      pid: STAND_IN_PID,
       kind: "interactive",
       name: "default:dev",
       status: "busy",
@@ -229,7 +229,7 @@ describe("the hook against a real local process", () => {
     const rig = await claudeCodeRig(t, () => [], { fullMs: 100 });
     const { sb, store, host, adapter, instance: seat } = rig;
     const session = {
-      ...{ sessionId: SESSION, pid: 4343, kind: "interactive", name: "default:dev" },
+      ...{ sessionId: SESSION, pid: STAND_IN_PID, kind: "interactive", name: "default:dev" },
       ...{ status: "busy", state: null, shortId: null },
     };
     host.sessions = [session];

@@ -212,6 +212,8 @@ describe("batolin seat show", () => {
       lines.map((l) => l.split(":")[0]),
       [
         "seat",
+        "name",
+        "about",
         "line",
         "state",
         "instance",
@@ -231,9 +233,9 @@ describe("batolin seat show", () => {
       ],
     );
     assert.equal(lines[0], "seat: bot");
-    assert.match(lines[2] ?? "", /^state: idle \(since \S+\)$/);
+    assert.match(lines[4] ?? "", /^state: idle \(since \S+\)$/);
     assert.match(
-      lines[7] ?? "",
+      lines[9] ?? "",
       /^capabilities: push none; take now, turn, passive; no confirmation$/,
     );
     assert.equal(lines.at(-2), "open: -");
@@ -486,6 +488,22 @@ describe("batolin status: names on other devices (4.13, 4.14 remote_reason)", ()
     ...over,
   });
 
+  // Fails if a session that was given its seat, and is named as another, is not said to stay, with
+  // what moves it (0057); if that is said of one it does not work for (batolin started it, or it
+  // follows its name); or if a name that is no seat's is made something to look at.
+  it("a session named otherwise than its seat", () => {
+    const note = (name_mismatch: string, follows_name: boolean | null) =>
+      statusRow(
+        remote({ device_name: null, remote_reason: null, name_mismatch, follows_name }),
+      ).join(" ");
+    assert.match(note("team:qa", false), /it is still team:ops .*batolin join team:qa/);
+    assert.doesNotMatch(note("notes", false), /notes/);
+    for (const by of [true, null]) {
+      assert.match(note("team:qa", by), /its session is named "?team:qa/);
+      assert.doesNotMatch(note("team:qa", by), /batolin join/);
+    }
+  });
+
   // Fails if a seat on another device is not said to be on its device (on another device when
   // the device is not named: another user's), its state's absence not said with its reason, or
   // its undelivered and a missing since are shown as this device's numbers.
@@ -731,6 +749,6 @@ describe("batolin status: what comes first, both (4.13, 4.8)", () => {
       "1 proposal waits for this device's confirmation: batolin confirm",
       "wildcard seat dev… on line default: claude in /srv; running 0/2, names 0/8; hold local",
     ]);
-    assert.deepEqual(asked, ["status.get", "local.status"]);
+    assert.deepEqual(asked, ["status.get", "local.status", "line.describe"]);
   });
 });

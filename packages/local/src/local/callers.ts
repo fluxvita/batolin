@@ -323,6 +323,8 @@ export interface CallersOptions {
    * does not enable (4.13): its sessions register no seat, and none is rebound to one.
    */
   hostOff?: (host: string) => boolean;
+  /** The hub of `line`'s star (4.4), or null: its session is not changed from the page (0057). */
+  starHub?: (line: string) => string | null;
   /**
    * Whether `host`'s hook cannot bring the hint into a session as it starts (4.14
    * `session_start_hint: false`): each new instance of it is sent a claimed notice instead (4.6).
@@ -1888,7 +1890,7 @@ export class Callers {
     line: string,
     name: string,
     capabilities: Capabilities,
-    /** 4.14 `via`: by the command in the session, it follows a rename (4.2); or by its hook. */
+    /** 4.14 `via`: by the command in the session, or by its hook. */
     via: "command" | "env" | "join" | undefined,
     /**
      * The session meant, and whether its process (or its adapter) says so, not its marker alone; as
@@ -2057,6 +2059,31 @@ export class Callers {
     }
     const line = caller.line;
     const identities = this.requireIdentities();
+    const { expect_instance: expected, limited = false } = p;
+    if (expected !== undefined && expected !== null && typeof expected !== "string") {
+      throw new ProtocolError("bad_request", "expect_instance must be an instance or null");
+    }
+    if (typeof limited !== "boolean") {
+      throw new ProtocolError("bad_request", "limited must be true or false");
+    }
+    // What the page may do is held to what it can do in other hands (0057, as 0051).
+    if (limited && (this.o.policy.hasAdmin(line, name) || this.o.starHub?.(line) === name)) {
+      throw new ProtocolError(
+        "not_allowed",
+        `${name} manages other seats, or is the hub of line ${line}: its session is changed in a terminal: batolin seat rebind ${name} <session> --line ${line}`,
+      );
+    }
+    /** The seat's live instance is still the one that was looked at; else nothing is done. */
+    const asExpected = () => {
+      if (expected === undefined) return;
+      const now = identities.seat(line, name)?.instance ?? null;
+      if ((now === null || now.ended !== null ? null : now.instance) === expected) return;
+      throw new ProtocolError(
+        "instance_changed",
+        `seat ${name} has another session than the one looked at: nothing was changed, look again`,
+      );
+    };
+    asExpected();
     if (this.o.policy.sourceListed(line, name)) {
       throw new ProtocolError("not_allowed", `${name} is the name of a source on line ${line}`);
     }
@@ -2201,6 +2228,7 @@ export class Callers {
     }
     // From here on nothing is awaited: what was checked still holds. The seat is read again,
     // after the awaits (an adapter's started may have given it an instance meanwhile).
+    asExpected();
     const current = identities.seat(line, name)?.instance ?? null;
     // The session it has already: nothing to do.
     if (
