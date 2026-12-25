@@ -6,7 +6,7 @@ import { describe, it } from "node:test";
 import type { CloudFile } from "../../src/cloud/cloud-file.ts";
 import { writeFileSync } from "../helpers.ts";
 import { bindable, freePort } from "../hub/ports.ts";
-import { type Device, devices, PASS } from "./devices.ts";
+import { type Device, type Devices, devices, PASS } from "./devices.ts";
 import { NOT_AMONG_FEW } from "./few.ts";
 import {
   CONFIRMED,
@@ -35,6 +35,16 @@ function onHub<T>(d: Device, f: (db: DatabaseSync) => T): T {
     db.close();
   }
 }
+
+/**
+ * `d` on team and nothing else. Waited for: at a hub's new address the lines are read anew, and
+ * the connection is there a moment before them.
+ */
+const onTeam = (all: Devices, d: Device) =>
+  all.wait(`${d.name} on team`, async () => {
+    const { lines } = await d.json<{ lines: string[] }>(["device", "lines"]);
+    return lines.length === 1 && lines[0] === "team" ? true : null;
+  });
 
 describe("a hub made again from its backup, every part a process of its own", {
   skip: NOT_AMONG_FEW,
@@ -234,9 +244,7 @@ describe("a hub made again from its backup, every part a process of its own", {
       assert.equal(hubOf(laptop), `https://${LAN}:${port}`, "still with the old one");
       await rejoined(all, spare, laptop, `${LAN}:${next}`);
       assert.equal(hubOf(laptop), `https://${LAN}:${next}`);
-      assert.deepEqual((await laptop.json<{ lines: string[] }>(["device", "lines"])).lines, [
-        "team",
-      ]);
+      await onTeam(all, laptop);
       all.done();
     });
   }
@@ -276,7 +284,7 @@ describe("a hub made again from its backup, every part a process of its own", {
     await all.step("both in it again, team as it was", async () => {
       for (const d of [box, laptop]) {
         await connected(all, d);
-        assert.deepEqual((await d.json<{ lines: string[] }>(["device", "lines"])).lines, ["team"]);
+        await onTeam(all, d);
       }
     });
     all.done();
