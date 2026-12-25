@@ -337,10 +337,10 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
     if (e.button !== 0 && e.button !== 1) return;
     const target = /** @type {Element | null} */ (e.target);
     const skipCanvasDragSel = e.shiftKey
-      ? ".t-node, .t-operator, .t-port, .t-pool, .t-vis-btn, .t-cond-pill, .t-airlock, .t-src, .t-sel-cta"
+      ? ".t-node, .t-operator, .t-port, .t-pool, .t-vis-btn, .t-cond-pill, .t-airlock, .t-src, .t-sel-cta, .t-empty-btn"
       : opts.getToolMode() === "select"
-        ? ".t-node, .t-operator, .t-port, .t-pool, .t-vis-btn, .t-cond-pill, .t-airlock, .t-src, .t-sel-cta"
-        : ".t-node, .t-operator, .t-port, .t-encl-group, .t-pool, .t-vis-btn, .t-cond-pill, .t-airlock, .t-src, .t-sel-cta";
+        ? ".t-node, .t-operator, .t-port, .t-pool, .t-vis-btn, .t-cond-pill, .t-airlock, .t-src, .t-sel-cta, .t-empty-btn"
+        : ".t-node, .t-operator, .t-port, .t-encl-group, .t-pool, .t-vis-btn, .t-cond-pill, .t-airlock, .t-src, .t-sel-cta, .t-empty-btn";
     if (e.button === 0 && target !== null && target.closest(skipCanvasDragSel) !== null) {
       return;
     }
