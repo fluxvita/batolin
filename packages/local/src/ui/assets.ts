@@ -125,7 +125,7 @@ const SHELL = `<!doctype html>
 <button type="button" id="ctrl-smart-sort" class="ctrl-btn" title="Reorder seats by urgency (S)"><span class="btn-ic" data-icon="spark"></span></button>
 <button type="button" id="ctrl-reset-pos" class="ctrl-btn" title="Reset layout positions" hidden><span class="btn-ic" data-icon="reset-pos"></span></button>
 <button type="button" id="ctrl-clear-focus" class="ctrl-btn is-accent" title="Clear highlight and filter (Esc)" hidden><span class="btn-ic" data-icon="close"></span></button>
-<button type="button" id="new-seat-btn" class="btn-subtle sm" title="Declare a new seat (seat.add)"><span class="btn-ic" data-icon="plus"></span><span>New seat</span></button>
+<button type="button" id="new-seat-btn" class="btn-subtle sm" title="New seat"><span class="btn-ic" data-icon="plus"></span><span>New seat</span></button>
 </div>
 </div>
 

@@ -1037,7 +1037,7 @@ export function createSeatDrawerController(deps) {
         rmBtn.type = "button";
         rmBtn.id = "drawer-remove-seat-btn";
         rmBtn.className = "btn-subtle sm";
-        rmBtn.title = "Remove seat declaration (seat.remove)";
+        rmBtn.title = "Remove seat declaration";
         rmBtn.append(iconEl(document, "close", { size: 11 }), t("span", "Remove"));
         rmBtn.addEventListener("click", () => {
           deps.openRemoveSeatSheet?.(seat, line ?? "");

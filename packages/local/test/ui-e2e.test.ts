@@ -707,13 +707,9 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.click("#sf-confirm-add-btn");
       await cdp.waitFor('document.getElementById("seat-form-sheet").hidden');
       await cdp.waitFor(
-        '(document.getElementById("now-receipt")?.textContent ?? "").includes("Declared my-fleet:e2e-qa")',
+        '(document.getElementById("now-receipt")?.textContent ?? "").includes("Added my-fleet:e2e-qa. It starts when a message arrives.")',
       );
-      // Open the newly declared seat drawer and run two-step removal confirmation
-      await cdp.waitFor(
-        "document.querySelector('#territory-graph [data-seat=\"e2e-qa\"]') !== null",
-      );
-      await cdp.clickReal('#territory-graph [data-seat="e2e-qa"]');
+      // Newly created seat drawer opens automatically so the user can send its first message
       await cdp.waitFor(
         '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("e2e-qa")',
       );

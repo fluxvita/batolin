@@ -1,38 +1,15 @@
 // Declaring a seat and removing a declaration from the page (spec §4.13/§4.14, decision 0051).
 // Pure DOM nodes only; 100% CSP safe.
-// External names (device, session, account, seat) are formatted with `quoteExternalName`
-// matching `packages/local/src/names.ts` and displayed in quotes on their own line (#698).
+// External names (device, session, account, seat) use `quoted` from `text.js` (matching
+// `packages/local/src/names.ts` and #698 without the regex `v` flag) on their own indented lines.
 
 import { iconEl } from "./icons.js";
 import { hideOverlaySurface, showOverlaySurface } from "./motion.js";
-import { textElement, visible } from "./text.js";
+import { quoted, textElement, visible } from "./text.js";
 
 /** @param {string} tag @param {unknown} text @param {{ className?: string, multiline?: boolean }} [o] */
 function t(tag, text, o) {
   return textElement(document, tag, text, o);
-}
-
-const UNSEEN_RE =
-  /[\p{Cc}\p{Zl}\p{Zp}\u{FFF9}-\u{FFFB}\u115F\u1160\u3164\uFFA0]|[[\p{Cf}&&\p{Default_Ignorable_Code_Point}]--[\u200C\u200D]]/gv;
-const UNSEEN_TOO_RE = /[\p{Default_Ignorable_Code_Point}--[\u200C\u200D\uFE0E\uFE0F]]/gv;
-const MARKS_RE = /[\p{Quotation_Mark}\u2033\u2036\u02ba\u02dd\u02ee\u05f4\u3003\\]/gu;
-const SINGLE_RE = /['\u2018\u2019\u201a\u201b\u2039\u203a\uff07]/;
-const PAIR_RE = /(?<=['\u2018\u2019\u201a\u201b\uff07])['\u2018\u2019\u201a\u201b\uff07]/gu;
-const BLANKS_RE = /(?<=[\p{Zs}\u2800])[\p{Zs}\u2800]/gu;
-
-/**
- * Quotes an external name (device, session, account, seat) identically to `src/names.ts` `quoted`.
- * @param {unknown} name
- * @returns {string}
- */
-export function quoteExternalName(name) {
-  const inside = String(name)
-    .replace(UNSEEN_RE, "?")
-    .replace(UNSEEN_TOO_RE, "?")
-    .replace(MARKS_RE, (c) => (SINGLE_RE.test(c) ? c : `\\${c}`))
-    .replace(PAIR_RE, (c) => `\\${c}`)
-    .replace(BLANKS_RE, "\u2423");
-  return `"${inside}"`;
 }
 
 /**
@@ -140,10 +117,11 @@ export function buildSeatAddParams(draft, hostChoice = null) {
 }
 
 /**
- * Builds the copyable `batolin seat add ...` terminal command for options outside the page guardrails.
+ * Builds the copyable `batolin seat add ...` terminal command containing ONLY the options the
+ * user opted into. Includes the typed initial prompt when present (`--prompt -` for multiline).
  * @param {SeatFormDraft} draft
- * @param {{ runAlways?: boolean, skipPrompts?: boolean, replace?: boolean }} [opts]
- * @returns {string}
+ * @param {{ runAlways?: boolean, skipPrompts?: boolean, customArgv?: boolean, replace?: boolean }} [opts]
+ * @returns {{ command: string, promptNote: string | null }}
  */
 export function buildTerminalAddCommand(draft, opts = {}) {
   const line = draft.line.trim() || "default";
@@ -166,7 +144,18 @@ export function buildTerminalAddCommand(draft, opts = {}) {
     if (draft.profile.trim() !== "") parts.push("--profile", quoteShellWord(draft.profile.trim()));
   }
   if (opts.replace) parts.push("--replace");
-  return parts.join(" ");
+  let promptNote = null;
+  if (draft.prompt.trim() !== "") {
+    if (draft.prompt.includes("\n") || draft.prompt.includes("\r")) {
+      parts.push("--prompt -");
+      promptNote =
+        "Your initial prompt has multiple lines; pipe or paste it into stdin for --prompt -.";
+    } else {
+      parts.push("--prompt", quoteShellWord(draft.prompt));
+    }
+  }
+  if (opts.customArgv) parts.push("-- <command>");
+  return { command: parts.join(" "), promptNote };
 }
 
 /**
@@ -207,6 +196,16 @@ export function mapSeatAddErrorField(error) {
 export function describeSeatRemovalImpact(line, name, now) {
   /** @type {{ text: string, quotedName?: string }[]} */
   const items = [];
+  if (now.drops_at !== null) {
+    const dt = new Date(now.drops_at);
+    const pad = (/** @type {number} */ n) => String(n).padStart(2, "0");
+    const when = Number.isFinite(dt.getTime())
+      ? ` (would otherwise drop at ${pad(dt.getHours())}:${pad(dt.getMinutes())})`
+      : "";
+    items.push({
+      text: `Already taken out of config.json by hand. Nothing is written to config.json; its name and undelivered messages are removed now${when}.`,
+    });
+  }
   if (now.stays) {
     items.push({
       text: "It stays a seat with its name and messages because it was also registered or joined by a session. batolin stops starting it; batolin seat unregister gives its name up.",
@@ -232,7 +231,7 @@ export function describeSeatRemovalImpact(line, name, now) {
     if (now.session.name !== null) {
       items.push({
         text: "The session that holds this seat continues until it is idle:",
-        quotedName: quoteExternalName(now.session.name),
+        quotedName: quoted(now.session.name),
       });
     } else {
       items.push({ text: "The session that holds this seat continues until it is idle." });
@@ -260,10 +259,27 @@ export function describeSeatRemovalImpact(line, name, now) {
  * @param {string} [extraCls]
  */
 function quotedNameLine(rawName, extraCls = "") {
-  const p = t("p", quoteExternalName(rawName), {
+  const p = t("p", quoted(rawName), {
     className: `confirm-quoted-name mono${extraCls ? ` ${extraCls}` : ""}`,
   });
   return p;
+}
+
+/** @returns {SeatFormDraft} */
+function emptyDraft(line = "default") {
+  return {
+    line,
+    name: "",
+    host: "",
+    cwd: "",
+    run: "on_message",
+    account: "",
+    permission_mode: "",
+    provider: "",
+    model: "",
+    profile: "",
+    prompt: "",
+  };
 }
 
 /**
@@ -275,6 +291,7 @@ function quotedNameLine(rawName, extraCls = "") {
  *   copyText: (text: string, btn?: HTMLElement | null) => void,
  *   showReceipt: (msg: string, isError?: boolean) => void,
  *   onLinesChanged: () => Promise<void> | void,
+ *   onSeatCreated?: (line: string, seat: string, run: "on_message" | "manual") => Promise<void> | void,
  *   onSeatRemoved: (line: string, seat: string) => void,
  * }} deps
  */
@@ -284,23 +301,19 @@ export function createSeatFormController(deps) {
   let lastFocus = null;
   let open = false;
   let busy = false;
+  let writing = false;
+  let hasSavedDraft = false;
   /** @type {SeatChoices | null} */
   let choices = null;
   /** @type {Record<string, string>} */
   let fieldErrors = {};
   /** @type {SeatFormDraft} */
-  let draft = {
-    line: "default",
-    name: "",
-    host: "",
-    cwd: "",
-    run: "on_message",
-    account: "",
-    permission_mode: "",
-    provider: "",
-    model: "",
-    profile: "",
-    prompt: "",
+  let draft = emptyDraft();
+  let termOpts = {
+    runAlways: false,
+    skipPrompts: false,
+    customArgv: false,
+    replace: false,
   };
 
   function sheetEl() {
@@ -314,13 +327,24 @@ export function createSeatFormController(deps) {
     return open;
   }
 
-  /** @param {boolean} [restoreFocus] */
-  function closeSeatFormSheet(restoreFocus = true) {
+  function isSeatFormWriting() {
+    return writing;
+  }
+
+  /** @param {boolean} [restoreFocus] @param {{ clearDraft?: boolean, force?: boolean }} [opts] */
+  function closeSeatFormSheet(restoreFocus = true, opts = {}) {
+    if (writing && opts.force !== true) return;
     const sheet = sheetEl();
     const backdrop = backdropEl();
     const wasOpen = open;
     open = false;
     busy = false;
+    if (opts.clearDraft === true) {
+      hasSavedDraft = false;
+      fieldErrors = {};
+      draft = emptyDraft(page.line || "default");
+      termOpts = { runAlways: false, skipPrompts: false, customArgv: false, replace: false };
+    }
     if (sheet !== null) {
       hideOverlaySurface(sheet, backdrop, { immediate: true });
       sheet.replaceChildren();
@@ -414,7 +438,7 @@ export function createSeatFormController(deps) {
     closeBtn.addEventListener("click", () => closeSeatFormSheet());
     foot.append(closeBtn);
     sheet.replaceChildren(
-      buildHeader("NEW SEAT", "Declare a seat"),
+      buildHeader("NEW SEAT", "New seat"),
       t("p", msg, { className: "sf-note" }),
       foot,
     );
@@ -491,10 +515,10 @@ export function createSeatFormController(deps) {
       opt.textContent =
         aItem.config_dir === null
           ? aItem.label
-            ? `${quoteExternalName(aItem.label)} (single login)`
+            ? `${quoted(aItem.label)} (single login)`
             : "Default login"
           : aItem.label
-            ? `${quoteExternalName(aItem.label)} — ${aItem.config_dir}`
+            ? `${quoted(aItem.label)} — ${aItem.config_dir}`
             : aItem.config_dir;
       opt.selected = (aItem.config_dir ?? "") === draft.account;
       acctSel.append(opt);
@@ -561,8 +585,8 @@ export function createSeatFormController(deps) {
     const runSel = document.createElement("select");
     runSel.id = "sf-run";
     for (const [val, lbl] of [
-      ["on_message", "on_message — start when a message arrives"],
-      ["manual", "manual — start only when you press Start"],
+      ["on_message", "When a message arrives (on_message)"],
+      ["manual", "Only when you press Start (manual)"],
     ]) {
       const opt = document.createElement("option");
       opt.value = val;
@@ -601,7 +625,7 @@ export function createSeatFormController(deps) {
     const modeNote = t(
       "p",
       hc.mode_required
-        ? "Required on this host so the seat asks before sensitive actions. Modes that skip prompts stay in the terminal."
+        ? 'Say how much it asks. "manual" asks every time.'
         : "This host has no always-ask mode on the page; leaving default uses the account or profile default, and batolin does not guarantee it will ask.",
       { className: hc.mode_required ? "sf-hint" : "sf-warn" },
     );
@@ -701,6 +725,7 @@ export function createSeatFormController(deps) {
     promptInp.value = draft.prompt;
     promptInp.addEventListener("input", () => {
       draft.prompt = promptInp.value;
+      updateTermCmd();
     });
     form.append(makeField("prompt", "Initial prompt (optional)", promptInp));
 
@@ -710,19 +735,41 @@ export function createSeatFormController(deps) {
       form.append(formErr);
     }
 
-    // Terminal command helper for anything outside page guardrails
+    // Terminal command helper for anything outside page guardrails (opt-in checkboxes only)
     const termBox = document.createElement("details");
     termBox.className = "sf-term-box";
     termBox.append(t("summary", "Need always, custom start command, or skip-prompts mode?"));
     termBox.append(
-      t("p", "Those settings stay in the terminal. Copy and adjust this command:", {
-        className: "sf-hint",
-      }),
+      t("p", "Check only what you want to change in the terminal:", { className: "sf-hint" }),
     );
-    const termCmd = t("pre", buildTerminalAddCommand(draft, { runAlways: true }), {
+    const optGrid = h("div", "sf-term-opts");
+    const makeOptChk = (/** @type {keyof typeof termOpts} */ key, /** @type {string} */ label) => {
+      const lbl = h("label", "radio-inline");
+      const chk = document.createElement("input");
+      chk.type = "checkbox";
+      chk.checked = termOpts[key];
+      chk.setAttribute("data-term-opt", key);
+      chk.addEventListener("change", () => {
+        termOpts[key] = chk.checked;
+        updateTermCmd();
+      });
+      lbl.append(chk, t("span", label));
+      return lbl;
+    };
+    optGrid.append(
+      makeOptChk("runAlways", "Run always (--run always)"),
+      makeOptChk("skipPrompts", "Skip prompts (--permission-mode)"),
+      makeOptChk("customArgv", "Custom start command (--)"),
+      makeOptChk("replace", "Replace existing (--replace)"),
+    );
+    const initialCmd = buildTerminalAddCommand(draft, termOpts);
+    const termCmd = t("pre", initialCmd.command, {
       className: "sf-term-cmd mono",
     });
     termCmd.id = "sf-term-cmd";
+    const termPromptNote = t("p", initialCmd.promptNote ?? "", { className: "sf-hint" });
+    termPromptNote.id = "sf-term-prompt-note";
+    termPromptNote.hidden = initialCmd.promptNote === null;
     const copyCmdBtn = document.createElement("button");
     copyCmdBtn.type = "button";
     copyCmdBtn.className = "btn-subtle sm";
@@ -730,25 +777,30 @@ export function createSeatFormController(deps) {
     copyCmdBtn.addEventListener("click", () => {
       deps.copyText(termCmd.textContent ?? "", copyCmdBtn);
     });
-    termBox.append(termCmd, copyCmdBtn);
+    termBox.append(optGrid, termCmd, termPromptNote, copyCmdBtn);
     form.append(termBox);
 
     function updateTermCmd() {
-      termCmd.textContent = buildTerminalAddCommand(draft, { runAlways: true });
+      hasSavedDraft = true;
+      const next = buildTerminalAddCommand(draft, termOpts);
+      termCmd.textContent = next.command;
+      termPromptNote.textContent = next.promptNote ?? "";
+      termPromptNote.hidden = next.promptNote === null;
     }
 
     const foot = h("div", "prop-foot");
     const cancelBtn = document.createElement("button");
     cancelBtn.type = "button";
+    cancelBtn.id = "sf-cancel-btn";
     cancelBtn.className = "btn-subtle sm";
     cancelBtn.textContent = "Cancel";
-    cancelBtn.addEventListener("click", () => closeSeatFormSheet());
+    cancelBtn.addEventListener("click", () => closeSeatFormSheet(true, { clearDraft: true }));
     const previewBtn = document.createElement("button");
     previewBtn.type = "submit";
     previewBtn.id = "sf-preview-btn";
     previewBtn.className = "btn-gold sm";
     previewBtn.disabled = busy;
-    previewBtn.textContent = busy ? "Checking…" : "Preview declaration";
+    previewBtn.textContent = busy ? "Checking…" : "Next: look it over";
     foot.append(cancelBtn, previewBtn);
     form.append(foot);
 
@@ -757,7 +809,7 @@ export function createSeatFormController(deps) {
       void runAddCheck();
     });
 
-    sheet.replaceChildren(buildHeader("NEW SEAT", "Declare a seat"), form);
+    sheet.replaceChildren(buildHeader("NEW SEAT", "New seat"), form);
   }
 
   async function runAddCheck() {
@@ -861,8 +913,10 @@ export function createSeatFormController(deps) {
     confirmBtn.className = "btn-gold sm";
     confirmBtn.textContent = "Declare seat";
     confirmBtn.addEventListener("click", async () => {
-      if (busy) return;
+      if (busy || writing) return;
       busy = true;
+      writing = true;
+      backBtn.disabled = true;
       confirmBtn.disabled = true;
       confirmBtn.textContent = "Writing…";
       try {
@@ -889,16 +943,26 @@ export function createSeatFormController(deps) {
           renderForm();
           return;
         }
-        const seatId = `${String(params["line"])}:${String(params["name"])}`;
-        closeSeatFormSheet();
-        deps.showReceipt(`Declared ${seatId}`);
-        await deps.onLinesChanged();
+        const seatLine = String(params["line"]);
+        const seatName = String(params["name"]);
+        const seatRun = params["run"] === "manual" ? "manual" : "on_message";
+        const nextHint =
+          seatRun === "manual" ? "Press Start to run it." : "It starts when a message arrives.";
+        closeSeatFormSheet(true, { clearDraft: true, force: true });
+        deps.showReceipt(`Added ${seatLine}:${seatName}. ${nextHint}`);
+        if (deps.onSeatCreated !== undefined) {
+          await deps.onSeatCreated(seatLine, seatName, seatRun);
+        } else {
+          await deps.onLinesChanged();
+        }
       } finally {
+        writing = false;
         busy = false;
+        backBtn.disabled = false;
       }
     });
     foot.append(backBtn, confirmBtn);
-    sheet.replaceChildren(buildHeader("CONFIRM", "Write this seat declaration?"), body, foot);
+    sheet.replaceChildren(buildHeader("CONFIRM", "New seat"), body, foot);
   }
 
   /** @param {{ line?: string }} [opts] */
@@ -909,21 +973,12 @@ export function createSeatFormController(deps) {
     lastFocus = deps.captureFocusTarget();
     open = true;
     fieldErrors = {};
-    draft = {
-      line: opts.line || page.line || "default",
-      name: "",
-      host: "",
-      cwd: "",
-      run: "on_message",
-      account: "",
-      permission_mode: "",
-      provider: "",
-      model: "",
-      profile: "",
-      prompt: "",
-    };
+    if (!hasSavedDraft) {
+      draft = emptyDraft(opts.line || page.line || "default");
+      termOpts = { runAlways: false, skipPrompts: false, customArgv: false, replace: false };
+    }
     sheet.replaceChildren(
-      buildHeader("NEW SEAT", "Declare a seat"),
+      buildHeader("NEW SEAT", "New seat"),
       t("p", "Loading available hosts and accounts…", { className: "sf-note" }),
     );
     showOverlaySurface(sheet, backdrop);
@@ -932,7 +987,7 @@ export function createSeatFormController(deps) {
     if (!r.ok) {
       if (r.error.code === "not_listed") {
         renderUnavailable(
-          "Declaring seats from the page is not available on this UI process yet. Use batolin seat add in a terminal.",
+          "Adding seats from the page is not available on this UI process yet. Use batolin seat add in a terminal.",
         );
       } else {
         renderUnavailable(`Could not load seat choices (${r.error.message || r.error.code}).`);
@@ -944,10 +999,15 @@ export function createSeatFormController(deps) {
       hosts: Array.isArray(raw.hosts) ? raw.hosts : [],
       directories: Array.isArray(raw.directories) ? raw.directories : [],
     };
-    const firstHost = choices.hosts[0];
-    if (firstHost !== undefined) {
-      applyHostDefaults(firstHost);
-      if (choices.directories.length === 1) draft.cwd = choices.directories[0] ?? "";
+    const matchedHost = choices.hosts.find((x) => x.host === draft.host);
+    if (matchedHost === undefined) {
+      const firstHost = choices.hosts[0];
+      if (firstHost !== undefined) {
+        applyHostDefaults(firstHost);
+        if (draft.cwd === "" && choices.directories.length === 1) {
+          draft.cwd = choices.directories[0] ?? "";
+        }
+      }
     }
     renderForm();
   }
@@ -971,7 +1031,15 @@ export function createSeatFormController(deps) {
         ),
       );
     }
-    body.append(t("p", "Declared seat to remove:", { className: "confirm-label" }));
+    body.append(
+      t(
+        "p",
+        now.drops_at !== null
+          ? "Seat already removed from config.json:"
+          : "Declared seat to remove:",
+        { className: "confirm-label" },
+      ),
+    );
     body.append(quotedNameLine(`${line}:${name}`));
     const list = document.createElement("ul");
     list.className = "confirm-impact-list";
@@ -997,8 +1065,10 @@ export function createSeatFormController(deps) {
     rmBtn.className = "btn-danger sm";
     rmBtn.textContent = "Remove declaration";
     rmBtn.addEventListener("click", async () => {
-      if (busy) return;
+      if (busy || writing) return;
       busy = true;
+      writing = true;
+      cancelBtn.disabled = true;
       rmBtn.disabled = true;
       rmBtn.textContent = "Removing…";
       try {
@@ -1015,19 +1085,28 @@ export function createSeatFormController(deps) {
             }
           }
           deps.showReceipt(`Remove failed (${wr.error.message || wr.error.code})`, true);
-          closeSeatFormSheet();
+          closeSeatFormSheet(true, { force: true });
           return;
         }
-        closeSeatFormSheet();
+        closeSeatFormSheet(true, { force: true });
         deps.onSeatRemoved(line, name);
         deps.showReceipt(`Removed declaration ${line}:${name}`);
         await deps.onLinesChanged();
       } finally {
+        writing = false;
         busy = false;
+        cancelBtn.disabled = false;
       }
     });
     foot.append(cancelBtn, rmBtn);
-    sheet.replaceChildren(buildHeader("CONFIRM REMOVAL", "Remove declared seat?"), body, foot);
+    sheet.replaceChildren(
+      buildHeader(
+        "CONFIRM REMOVAL",
+        now.drops_at !== null ? "Remove seat now?" : "Remove declared seat?",
+      ),
+      body,
+      foot,
+    );
   }
 
   /** @param {string} seat @param {string} line */
@@ -1072,5 +1151,6 @@ export function createSeatFormController(deps) {
     openRemoveSeatSheet,
     closeSeatFormSheet,
     isSeatFormOpen,
+    isSeatFormWriting,
   };
 }

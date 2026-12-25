@@ -752,6 +752,13 @@ const seatFormCtrl = createSeatFormController({
     if (page.line !== null) void backfillLine(page.line);
     draw();
   },
+  onSeatCreated: async (line, seat, _run) => {
+    await loadLines();
+    if (page.line !== line) selectLine(line);
+    await backfillLine(line);
+    draw();
+    drawerCtrl.openSeatDrawer(seat, { line });
+  },
   onSeatRemoved: (line, seat) => {
     if (page.queueSeat === seat && (page.queueLine ?? page.line) === line) {
       drawerCtrl.closeDrawer();
@@ -2214,7 +2221,9 @@ function wire() {
   // Decision Inbox, External Link & Seat Form confirmation backdrops
   el("proposal-backdrop").addEventListener("click", () => inboxCtrl.closeProposalSheet());
   el("link-confirm-backdrop").addEventListener("click", () => drawerCtrl.closeLinkConfirm());
-  el("seat-form-backdrop").addEventListener("click", () => seatFormCtrl.closeSeatFormSheet());
+  el("seat-form-backdrop").addEventListener("click", () => {
+    if (!seatFormCtrl.isSeatFormWriting()) seatFormCtrl.closeSeatFormSheet();
+  });
   el("new-seat-btn").addEventListener("click", () => void seatFormCtrl.openNewSeatSheet());
 
   // Collab view search & disabled composer
@@ -2298,7 +2307,7 @@ function wire() {
     if (e.key === "Escape") {
       if (seatFormCtrl.isSeatFormOpen()) {
         e.preventDefault();
-        seatFormCtrl.closeSeatFormSheet();
+        if (!seatFormCtrl.isSeatFormWriting()) seatFormCtrl.closeSeatFormSheet();
       } else if (drawerCtrl.isLinkConfirmOpen()) {
         e.preventDefault();
         drawerCtrl.closeLinkConfirm();

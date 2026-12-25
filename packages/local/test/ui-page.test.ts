@@ -60,9 +60,13 @@ import {
   createSeatFormController,
   describeSeatRemovalImpact,
   mapSeatAddErrorField,
-  quoteExternalName,
 } from "../src/ui/page/seat-form.js";
-import { formatDurationShort, renderPlainText, visible } from "../src/ui/page/text.js";
+import {
+  formatDurationShort,
+  quoted as pageQuoted,
+  renderPlainText,
+  visible,
+} from "../src/ui/page/text.js";
 import {
   formatQuotaObservedAt,
   normalizeDecisionInbox,
@@ -6102,7 +6106,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
   });
 
   describe("0051 declare and remove seats from the page (#637)", () => {
-    it("quoteExternalName matches src/names.ts quoted across adversarial characters", () => {
+    it("text.js quoted matches src/names.ts quoted across adversarial characters without regex v flag", () => {
       const samples = [
         "plain",
         'say "hi" \\ now',
@@ -6113,7 +6117,11 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         "emoji 😀 and \u200bzwsp",
       ];
       for (const s of samples) {
-        assert.equal(quoteExternalName(s), quoted(s), `mismatch for ${JSON.stringify(s)}`);
+        assert.equal(pageQuoted(s), quoted(s), `mismatch for ${JSON.stringify(s)}`);
+      }
+      for (const f of EXPECTED_PAGE_SCRIPTS) {
+        const src = readFileSync(new URL(f, PAGE), "utf8");
+        assert.equal(/\/[gimsuy]*v\b/.test(src), false, `${f} must not use regex v flag`);
       }
     });
 
@@ -6182,7 +6190,25 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         argv: ["dsh", "--profile", "web"],
       });
 
-      const cmd = buildTerminalAddCommand(
+      const defaultCmd = buildTerminalAddCommand({
+        line: "ops",
+        name: "qa",
+        host: "claude-code",
+        cwd: "/srv/my app",
+        run: "on_message",
+        account: "/home/a/.claude",
+        permission_mode: "manual",
+        provider: "",
+        model: "",
+        profile: "",
+        prompt: "Check builds",
+      });
+      assert.equal(defaultCmd.command.includes("--run always"), false);
+      assert.ok(defaultCmd.command.includes("--cwd '/srv/my app'"));
+      assert.ok(defaultCmd.command.includes("--prompt 'Check builds'"));
+      assert.equal(defaultCmd.promptNote, null);
+
+      const optedCmd = buildTerminalAddCommand(
         {
           line: "ops",
           name: "qa",
@@ -6194,13 +6220,15 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           provider: "",
           model: "",
           profile: "",
-          prompt: "",
+          prompt: "Line 1\nLine 2",
         },
-        { runAlways: true },
+        { runAlways: true, customArgv: true },
       );
-      assert.ok(cmd.includes("batolin seat add ops:qa"));
-      assert.ok(cmd.includes("--cwd '/srv/my app'"));
-      assert.ok(cmd.includes("--run always"));
+      assert.ok(optedCmd.command.includes("batolin seat add ops:qa"));
+      assert.ok(optedCmd.command.includes("--run always"));
+      assert.ok(optedCmd.command.includes("--prompt -"));
+      assert.ok(optedCmd.command.endsWith("-- <command>"));
+      assert.ok(optedCmd.promptNote !== null);
 
       assert.equal(
         mapSeatAddErrorField({ code: "bad_request", message: "cwd must be a directory" }).field,
@@ -6229,16 +6257,28 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.ok(impact.some((x) => x.text.includes("batolin seat stop qa --line ops")));
       assert.ok(impact.some((x) => x.quotedName === quoted('evil"session')));
       assert.ok(impact.some((x) => x.text.includes("2 undelivered messages")));
+
+      const droppedImpact = describeSeatRemovalImpact("ops", "qa", {
+        ...now,
+        drops_at: Date.parse("2026-12-25T10:15:00Z"),
+      });
+      assert.ok(
+        droppedImpact.some((x) => x.text.includes("Nothing is written to config.json")),
+        "drops_at preview must state config.json is not changed",
+      );
     });
 
-    it("handles seat.add check -> sha256 confirm -> file_changed re-preview and seat.remove confirm", async () => {
+    it("preserves form draft on close, blocks close while writing, opens new seat drawer, and handles file_changed & seat.remove", async () => {
       const dom = installFakeDom(["seat-form-sheet", "seat-form-backdrop"]);
       try {
         const calls: Array<{ op: string; params: Record<string, unknown> }> = [];
         let addCalls = 0;
         let removeCalls = 0;
         const receipts: string[] = [];
+        let createdSeat: string | null = null;
         let removed: string | null = null;
+        const writeGate: { resolve?: (v: unknown) => void } = {};
+        let deferWrite = false;
         const choices: SeatChoices = {
           hosts: [
             {
@@ -6278,6 +6318,11 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
               if (params["sha256"] === "sha-1") {
                 return { ok: false, status: 409, error: { code: "file_changed" } };
               }
+              if (deferWrite) {
+                return await new Promise((resolve) => {
+                  writeGate.resolve = resolve;
+                });
+              }
               return { ok: true, result: { changed: true, sha256: params["sha256"] } };
             }
             if (op === "seat.remove") {
@@ -6290,7 +6335,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
                     queued: 1,
                     stays: false,
                     session: { name: "work session", comes_back: false },
-                    drops_at: null,
+                    drops_at: Date.parse("2026-12-25T10:15:00Z"),
                     sha256: `rm-sha-${removeCalls}`,
                   },
                 };
@@ -6304,6 +6349,9 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           copyText: () => {},
           showReceipt: (msg) => receipts.push(msg),
           onLinesChanged: () => {},
+          onSeatCreated: (line, seat, run) => {
+            createdSeat = `${line}:${seat}:${run}`;
+          },
           onSeatRemoved: (line, seat) => {
             removed = `${line}:${seat}`;
           },
@@ -6315,29 +6363,40 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         assert.ok(nameInp !== undefined);
         nameInp.value = "qa";
         nameInp.dispatch("input");
+
+        // Closing without Cancel keeps draft on reopen
+        ctrl.closeSeatFormSheet();
+        await ctrl.openNewSeatSheet({ line: "default" });
+        const restoredName = dom.findAll(sheet, (n) => n.id === "sf-name")[0];
+        assert.equal(restoredName?.value, "qa");
+
         const form = dom.findAll(sheet, (n) => n.id === "seat-form")[0];
         assert.ok(form !== undefined);
         form.dispatch("submit");
         await new Promise((r) => setTimeout(r, 0));
 
-        // Confirmation displays verbatim declaration & allows_batolin warning
+        // First write hits file_changed -> automatically re-checks and shows sha-2
         const confirmBtn1 = dom.findAll(sheet, (n) => n.id === "sf-confirm-add-btn")[0];
         assert.ok(confirmBtn1 !== undefined);
-        // First write hits file_changed -> automatically re-checks and shows sha-2
         confirmBtn1.dispatch("click");
         await new Promise((r) => setTimeout(r, 0));
+
+        // Second write is deferred -> close is blocked while writing
+        deferWrite = true;
         const confirmBtn2 = dom.findAll(sheet, (n) => n.id === "sf-confirm-add-btn")[0];
         assert.ok(confirmBtn2 !== undefined);
         confirmBtn2.dispatch("click");
+        assert.equal(ctrl.isSeatFormWriting(), true);
+        ctrl.closeSeatFormSheet();
+        assert.equal(ctrl.isSeatFormOpen(), true, "sheet must not close while writing");
+        writeGate.resolve?.({ ok: true, result: { changed: true, sha256: "sha-2" } });
         await new Promise((r) => setTimeout(r, 0));
+        assert.equal(ctrl.isSeatFormWriting(), false);
+        assert.equal(ctrl.isSeatFormOpen(), false);
+        assert.equal(createdSeat, "default:qa:on_message");
+        assert.ok(receipts.includes("Added default:qa. It starts when a message arrives."));
 
-        const writeCall = calls.filter(
-          (c) => c.op === "seat.add" && c.params["sha256"] === "sha-2",
-        );
-        assert.equal(writeCall.length, 1);
-        assert.ok(receipts.includes("Declared default:qa"));
-
-        // Two-step removal preview quotes session name on its own line and sends sha256
+        // Two-step removal preview quotes session name, explains drops_at, and sends sha256
         await ctrl.openRemoveSeatSheet("qa", "default");
         const rmText = dom
           .findAll(sheet, () => true)
@@ -6345,6 +6404,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           .join(" ");
         assert.ok(rmText.includes('"default:qa"'));
         assert.ok(rmText.includes('"work session"'));
+        assert.ok(rmText.includes("Nothing is written to config.json"));
         const rmConfirm = dom.findAll(sheet, (n) => n.id === "sf-confirm-remove-btn")[0];
         assert.ok(rmConfirm !== undefined);
         rmConfirm.dispatch("click");
