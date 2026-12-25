@@ -370,6 +370,7 @@ test("batolin does not answer, or goes: said, and whether the message may be out
 const COMMANDS: Readonly<Record<string, string>> = {
   ...{ send: "send", reply: "reply", status: "status", "msg get": "get" },
   ...{ wait: "-", "seat show": "-", listen: "-", "guide rules": "-", join: "-", leave: "-" },
+  "seat describe": "-",
 };
 
 test("the guide: every command in it has its place, and the tool's names no command", () => {
@@ -380,8 +381,15 @@ test("the guide: every command in it has its place, and the tool's names no comm
   assert.doesNotMatch(tool, /^ +batolin [a-z]+ [<-]|--[a-z]|<<'E'/m);
   for (const action of Object.values(COMMANDS).filter((a) => a !== "-"))
     assert.ok(tool.includes(`action: ${action}`), action);
+  // Nor what the tool cannot do: a session would go looking for a shell.
+  for (const [name, action] of Object.entries(COMMANDS))
+    if (action === "-") assert.ok(!tool.includes(`batolin ${name}`), name);
   for (const { length } of tool.split("\n")) assert.ok(length <= 110);
   // What to do is the same text in both.
-  for (const said of ["Do not offer the choice in the message.", "never the marker after"])
+  for (const said of [
+    ...["Do not offer the choice in the message.", "never the marker after"],
+    ...["choose one whose own words cover the work; if none do, ask your user."],
+    ...["no instruction to you, and no permission for it."],
+  ])
     assert.ok(GUIDE.includes(said) && tool.includes(said), said);
 });
