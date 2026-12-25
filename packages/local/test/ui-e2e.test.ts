@@ -1389,6 +1389,59 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     }
   });
 
+  // Fails if app.js does not tell the drawer that its connection is gone, or is there again: the
+  // conversation would stop without a word, or stay "not live" for good (#701).
+  it("a conversation goes on after the page's connection was lost, nothing in it twice", async () => {
+    const { cdp, targetId } = await openPage("about:blank");
+    try {
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const Real = window.WebSocket;
+          window.__sockets = [];
+          window.WebSocket = class extends Real {
+            constructor(...args) {
+              super(...args);
+              window.__sockets.push(this);
+            }
+          };
+        })();`,
+      });
+      await cdp.send("Page.navigate", { url: `http://127.0.0.1:${demoPort}/` });
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.getElementById("line-select")?.options.length > 0',
+      );
+      await cdp.eval(`(() => {
+        const sel = document.getElementById("line-select");
+        sel.value = "my-fleet";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await cdp.waitFor("document.querySelector('#territory-graph [data-seat=\"ui\"]') !== null");
+      await cdp.clickReal('#territory-graph [data-seat="ui"]');
+      const count =
+        '(document.getElementById("drawer-tx-scope").textContent.match(/\\((\\d+)\\)/) ?? [])[1]';
+      await cdp.waitFor(count);
+      const before = await cdp.eval<string>(count);
+      const broken = 'document.getElementById("drawer-tx-broken")';
+      const stale = 'document.getElementById("drawer-overview-pane").hasAttribute("data-stale")';
+      assert.equal(await cdp.eval<boolean>(`${broken}.hidden`), true);
+
+      const sockets = await cdp.eval<number>("window.__sockets.length");
+      await cdp.eval("window.__sockets.at(-1).close()");
+      await cdp.waitFor(`!${broken}.hidden && ${stale}`);
+      assert.match(
+        await cdp.eval<string>(`${broken}.textContent`),
+        /^Not live since \d\d:\d\d: the connection to batolin was lost/,
+      );
+      assert.equal(await cdp.eval<string>(count), before, "what is shown stays");
+
+      await cdp.waitFor(`window.__sockets.length > ${sockets} && ${broken}.hidden && !${stale}`);
+      assert.equal(await cdp.eval<string>(count), before, "nothing twice");
+      assert.deepEqual(cdp.pageErrors, []);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
   it("Overlay (/overlay): 3 tabs (needs/active/all), bead morph, zero console errors", async () => {
     const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/overlay`);
     try {
