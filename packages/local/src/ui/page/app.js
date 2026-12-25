@@ -2246,18 +2246,7 @@ function renderAll() {
       ...(multiRows !== undefined ? { multiLineRows: multiRows } : {}),
       onFilterChange: (f) => {
         page.timelineFilter = f;
-        const nextSize = nextTimelineSize(page.timelineSize, "filter");
-        if (nextSize !== page.timelineSize) {
-          page.timelineSize = nextSize;
-          syncTimelineDockSize(
-            document,
-            el("timeline-dock"),
-            el("tl-body"),
-            el("tl-toggle-size"),
-            page.timelineSize,
-            document.getElementById("tl-toggle-tall"),
-          );
-        }
+        applyTimelineSize(nextTimelineSize(page.timelineSize, "filter"));
         draw();
       },
       onHighlightThread: (rootId) => {
@@ -2338,6 +2327,65 @@ function setCanvasTool(tool) {
 function updateDefaultViewButton() {
   el("default-view-btn").textContent =
     page.defaultView === "now" ? "Default view: Board" : "Default view: Threads";
+}
+
+let timelineResizeTimer = 0;
+/** @type {((e: TransitionEvent) => void) | null} */
+let timelineTransitionHandler = null;
+
+/**
+ * Updates `#timeline-dock` height state and, once its layout settles, re-fits the board to view
+ * unless the person has moved or zoomed the board themselves (#739).
+ * @param {"normal" | "compact" | "expanded"} nextSize
+ */
+function applyTimelineSize(nextSize) {
+  if (page.timelineSize === nextSize) return;
+  page.timelineSize = nextSize;
+  const dock = el("timeline-dock");
+  syncTimelineDockSize(
+    document,
+    dock,
+    el("tl-body"),
+    el("tl-toggle-size"),
+    page.timelineSize,
+    document.getElementById("tl-toggle-tall"),
+  );
+  if (timelineResizeTimer !== 0) {
+    window.clearTimeout(timelineResizeTimer);
+    timelineResizeTimer = 0;
+  }
+  if (timelineTransitionHandler !== null) {
+    dock.removeEventListener("transitionend", timelineTransitionHandler);
+    timelineTransitionHandler = null;
+  }
+  const settle = () => {
+    if (timelineResizeTimer !== 0) {
+      window.clearTimeout(timelineResizeTimer);
+      timelineResizeTimer = 0;
+    }
+    if (timelineTransitionHandler !== null) {
+      dock.removeEventListener("transitionend", timelineTransitionHandler);
+      timelineTransitionHandler = null;
+    }
+    ambient?.redraw();
+    draw();
+    if (
+      panZoom !== null &&
+      !panZoom.hasUserAdjusted() &&
+      page.view === "now" &&
+      !page.constellationMode &&
+      !page.entryMode
+    ) {
+      panZoom.fitToView();
+    }
+  };
+  timelineTransitionHandler = (e) => {
+    if (e.target === dock && e.propertyName === "flex-basis") {
+      settle();
+    }
+  };
+  dock.addEventListener("transitionend", timelineTransitionHandler);
+  timelineResizeTimer = window.setTimeout(settle, 250);
 }
 
 // --- Wiring ------------------------------------------------------------------------------------
@@ -2533,21 +2581,6 @@ function wire() {
   el("zoom-const-btn").addEventListener("click", () => setConstellationMode(true));
 
   // Timeline dock collapse / expand controls
-  const applyTimelineSize = (/** @type {"normal" | "compact" | "expanded"} */ nextSize) => {
-    page.timelineSize = nextSize;
-    syncTimelineDockSize(
-      document,
-      el("timeline-dock"),
-      el("tl-body"),
-      el("tl-toggle-size"),
-      page.timelineSize,
-      document.getElementById("tl-toggle-tall"),
-    );
-    window.setTimeout(() => {
-      ambient?.redraw();
-      draw();
-    }, 200);
-  };
   syncTimelineDockSize(
     document,
     el("timeline-dock"),

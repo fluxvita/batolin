@@ -112,7 +112,10 @@ test("adapter.sessions: seat titles only, no pid, killed left out, host_id for t
     listed: true,
     conversations: [
       conv(C1, "default:fe"),
-      conv(C2, "default:be", { appDataDir: APP_DIR, status: "CASCADE_RUN_STATUS_RUNNING" }),
+      conv(C2, "default:be", {
+        ...{ appDataDir: APP_DIR, status: "CASCADE_RUN_STATUS_RUNNING" },
+        workspace: "",
+      }),
       conv(C3, "default:qa", { killed: true }),
       conv(C4, ""),
       conv(C5, "Fix the login page", { appDataDir: APP_DIR }),
@@ -130,7 +133,9 @@ test("adapter.sessions: seat titles only, no pid, killed left out, host_id for t
         state: null,
         host_env: {},
         host_id: C1,
+        cwd: realpathSync(tmpdir()),
       },
+      // Its index names no workspace: none is told.
       {
         session_id: C2,
         pid: null,
@@ -445,6 +450,11 @@ test("instances with a launch: batches run as launched", async () => {
     [b.exe, b.extraArgs, b.cwd, b.conversation],
     ["/opt/agy", ["--x"], "/srv/launched", C1],
   );
+  // Listed as being there too, where its index names no workspace.
+  r.set({ listed: true, conversations: [conv(C1, "default:fe", { workspace: null })] });
+  await r.adapter.scanOnce();
+  const listed = r.sent.findLast((s) => s.op === "adapter.sessions")?.params["sessions"];
+  assert.equal((listed as { cwd?: string }[])[0]?.cwd, "/srv/launched");
   assert.deepEqual(b.env, { PLAIN: "p", BATOLIN: "1" });
   await r.done();
 });

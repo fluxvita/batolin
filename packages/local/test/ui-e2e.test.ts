@@ -2683,6 +2683,157 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     }
   });
 
+  // Fails if making the timeline taller covers the top of the board ("YOU") under the bar of
+  // buttons in an 813 px window, or if resizing the timeline resets a board the person moved or
+  // zoomed themselves (#739).
+  it("the board is fitted again when the timeline changes height, unless moved or zoomed (#739)", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1280,
+        height: 813,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      await cdp.waitFor(
+        'window.innerHeight === 813 && document.getElementById("status")?.classList.contains("on") && document.querySelector("#territory-graph .t-operator") !== null',
+      );
+      await cdp.eval(`(() => {
+        const sel = document.getElementById("line-select");
+        sel.value = "my-fleet";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await cdp.waitFor(
+        'document.querySelectorAll("#territory-graph .t-node").length >= 3 && document.getElementById("timeline-dock") !== null',
+      );
+
+      const waitTimelineSettled = async (expanded: boolean) => {
+        await cdp.waitFor(
+          `(() => {
+            const dock = document.getElementById("timeline-dock");
+            const btn = document.getElementById("tl-toggle-tall");
+            if (!dock || !btn) return false;
+            if (dock.classList.contains("is-expanded") !== ${expanded}) return false;
+            const b = btn.getBoundingClientRect();
+            if (b.width <= 0 || b.height <= 0) return false;
+            const hit = document.elementFromPoint((b.left + b.right) / 2, (b.top + b.bottom) / 2);
+            return hit !== null && (hit === btn || btn.contains(hit));
+          })()`,
+        );
+        const snap = () =>
+          cdp.eval<{ top: number; height: number; transform: string }>(`(() => {
+            const dock = document.getElementById("timeline-dock");
+            const btn = document.getElementById("tl-toggle-tall");
+            const world = document.getElementById("territory-world");
+            return {
+              top: Math.round((btn?.getBoundingClientRect().top ?? 0) * 10),
+              height: Math.round((dock?.getBoundingClientRect().height ?? 0) * 10),
+              transform: world?.style.transform ?? "",
+            };
+          })()`);
+        let prev = await snap();
+        let stableCount = 0;
+        for (let i = 0; i < 30 && stableCount < 2; i += 1) {
+          await new Promise((r) => setTimeout(r, 80));
+          const cur = await snap();
+          if (
+            cur.top === prev.top &&
+            cur.height === prev.height &&
+            cur.transform === prev.transform
+          ) {
+            stableCount += 1;
+          } else {
+            stableCount = 0;
+          }
+          prev = cur;
+        }
+      };
+
+      await waitTimelineSettled(false);
+
+      // 1. Person has not moved or zoomed the board: clicking "Taller" re-fits so "YOU" stays clear of the top buttons.
+      await cdp.clickReal("#tl-toggle-tall");
+      await waitTimelineSettled(true);
+      await cdp.waitFor(
+        `(() => {
+          const op = document.querySelector("#territory-graph .t-operator");
+          const bar = document.querySelector(".canvas-float-tr");
+          const head = document.querySelector("header.top");
+          if (!op || !bar || !head) return false;
+          const ob = op.getBoundingClientRect();
+          const topClear = Math.max(bar.getBoundingClientRect().bottom, head.getBoundingClientRect().bottom);
+          if (ob.top < topClear) return false;
+          const hit = document.elementFromPoint((ob.left + ob.right) / 2, (ob.top + ob.bottom) / 2);
+          return hit !== null && (hit === op || op.contains(hit));
+        })()`,
+      );
+      const afterTallerTransform = await cdp.eval<string>(
+        'document.getElementById("territory-world").style.transform',
+      );
+      assert.notEqual(
+        afterTallerTransform,
+        "translate(0px, 0px) scale(1.000)",
+        "board should re-fit when timeline becomes taller",
+      );
+
+      // Clicking "Shorter" back to normal height re-fits automatically as well.
+      await cdp.clickReal("#tl-toggle-tall");
+      await waitTimelineSettled(false);
+      assert.notEqual(
+        await cdp.eval<string>('document.getElementById("territory-world").style.transform'),
+        afterTallerTransform,
+        "board should re-fit again when timeline returns to normal height",
+      );
+
+      // 2. Person zooms and pans the board themselves: changing timeline height leaves their camera untouched.
+      await cdp.clickReal("#zoom-in-btn");
+      await new Promise((r) => setTimeout(r, 260));
+      const panPt = await cdp.eval<{ x: number; y: number }>(`(() => {
+        const vp = document.getElementById("territory-viewport").getBoundingClientRect();
+        return { x: Math.round(vp.left + vp.width - 36), y: Math.round(vp.top + vp.height / 2) };
+      })()`);
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mouseMoved",
+        x: panPt.x,
+        y: panPt.y,
+      });
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mousePressed",
+        x: panPt.x,
+        y: panPt.y,
+        button: "left",
+        clickCount: 1,
+      });
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mouseMoved",
+        x: panPt.x - 48,
+        y: panPt.y + 32,
+        buttons: 1,
+      });
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mouseReleased",
+        x: panPt.x - 48,
+        y: panPt.y + 32,
+        button: "left",
+        clickCount: 1,
+      });
+      const userTransform = await cdp.eval<string>(
+        'document.getElementById("territory-world").style.transform',
+      );
+
+      await cdp.clickReal("#tl-toggle-tall");
+      await waitTimelineSettled(true);
+      assert.equal(
+        await cdp.eval<string>('document.getElementById("territory-world").style.transform'),
+        userTransform,
+        "timeline resize must not override a board panned or zoomed by the person",
+      );
+      assert.deepEqual(cdp.pageErrors, []);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
   it("Signal Bead Lab (/signal-lab): alabaster default, zero borders, zero console errors", async () => {
     const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/signal-lab`);
     try {

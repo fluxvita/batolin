@@ -399,7 +399,12 @@ test("the scan lists sessions still on disk, and a working then idle state", asy
   mkdirSync(join(r.dshHome, "sessions", "-work-", S1), { recursive: true });
   await r.adapter.scanOnce();
   assert.deepEqual(r.ops("adapter.sessions").at(-1)?.params, {
-    sessions: [{ session_id: S1, pid: null, name: null, status: null, state: null, host_env: {} }],
+    sessions: [
+      {
+        ...{ session_id: S1, pid: null, name: null, status: null, state: null, host_env: {} },
+        cwd: "/work",
+      },
+    ],
     listed: [{}],
   });
   const states = r
@@ -593,7 +598,7 @@ test("a plugin session titled <line>:<seat> is listed and claimed, now and turn,
     type: "sessions",
     sessions: [
       { session_id: S2, title: "default:review", status: "idle", cwd: "/w" },
-      { session_id: S1, title: "Fix the login page", status: "idle", cwd: "/w" },
+      { session_id: S1, title: "Fix the login page", status: "idle" },
     ],
   });
   for (let i = 0; i < 200 && p.ops("adapter.claim").length === 0; i++) {
@@ -610,6 +615,11 @@ test("a plugin session titled <line>:<seat> is listed and claimed, now and turn,
       [S1, null],
     ],
     "other titles stay here",
+  );
+  // The directory as its plugin has it; none said, none told.
+  assert.deepEqual(
+    listed.map((s) => ("cwd" in s ? s.cwd : "none")),
+    ["/w", "none"],
   );
   assert.deepEqual(p.ops("adapter.claim")[0]?.params, {
     line: "default",
@@ -1007,6 +1017,7 @@ test("a session under another DSH_HOME is looked for there only, with that envir
         status: null,
         state: null,
         host_env: { DSH_HOME: other },
+        cwd: "/work",
       },
     ],
     listed: [{ DSH_HOME: other }],
