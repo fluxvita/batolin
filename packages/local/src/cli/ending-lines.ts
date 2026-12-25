@@ -5,6 +5,7 @@
 
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { seen } from "../seen.ts";
+import { inCurly } from "./names.ts";
 
 export interface EndingLine {
   line: string;
@@ -39,7 +40,8 @@ export function endingLineText(e: EndingLine): string {
   if (e.clears_at === null) {
     return `line ${line} was removed by its owner; what is on this computer stays, as a line of its own: batolin line remove ${line} clears it, batolin line keep ${line} keeps it and says no more`;
   }
-  const where = e.by === null ? "on another of your computers" : `on your computer “${seen(e.by)}”`;
+  const where =
+    e.by === null ? "on another of your computers" : `on your computer ${inCurly(e.by)}`;
   return `line ${line} was removed ${where}: its seats and messages here are cleared on ${when(e.clears_at)}. To keep it, on this computer only: batolin line keep ${line}; to clear it now: batolin line remove ${line}`;
 }
 

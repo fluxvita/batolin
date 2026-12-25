@@ -19,6 +19,7 @@ import { cloudLines } from "../cloud-lines.ts";
 import { type Command, type CommandContext, EXIT, type OptionValues } from "../command.ts";
 import { viaHub } from "../hub-connection.ts";
 import type { Choice, Question, Steps } from "../look.ts";
+import { inCurly } from "../names.ts";
 import { enterWithin, visible } from "../picker.ts";
 import { A_LINE } from "../start-questions.ts";
 import { deviceApprove } from "./device-approve.ts";
@@ -554,7 +555,7 @@ class Step {
       const fresh = taken().filter((x) => !told.has(key(x)));
       for (const x of fresh) {
         told.add(key(x));
-        steps.say(`“${visible(x.name)}” takes part in ${x.line} now`);
+        steps.say(`${inCurly(x.name)} takes part in ${x.line} now`);
       }
       if (fresh.length > 0) {
         steps.say("Press Enter if no other computer is to join.");

@@ -4,6 +4,7 @@
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import type { UnclaimedName } from "../local/adapters.ts";
 import { seen } from "../seen.ts";
+import { inCurly } from "./names.ts";
 
 /** Of local.status, whatever batolin it is of: what is not of the shape is left out. */
 export function unclaimedNames(local: { unclaimed_names?: unknown }): UnclaimedName[] {
@@ -18,7 +19,7 @@ export function unclaimedNames(local: { unclaimed_names?: unknown }): UnclaimedN
 
 /** One line of it; the name is a person's words, shown plain. */
 export function unclaimedNameLine({ host, name, reason }: UnclaimedName): string {
-  const who = `the ${seen(host)} session “${seen(name)}” is no seat`;
+  const who = `the ${seen(host)} session ${inCurly(name)} is no seat`;
   const line = name.slice(0, name.indexOf(":"));
   switch (reason as string) {
     case "bad_name": {

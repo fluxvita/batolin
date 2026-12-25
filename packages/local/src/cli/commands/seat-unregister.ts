@@ -3,7 +3,7 @@
 // line is chosen as every command chooses it (4.13).
 
 import { type Command, EXIT, UsageError } from "../command.ts";
-import { visible } from "../picker.ts";
+import { inCurly } from "../names.ts";
 
 export const seatUnregister: Command = {
   name: "seat unregister",
@@ -21,7 +21,7 @@ export const seatUnregister: Command = {
       by == null
         ? `unregistered seat ${seat}`
         : `unregistered seat ${seat}; ${
-            by.session_name === null ? "a session" : `“${visible(by.session_name)}”`
+            by.session_name === null ? "a session" : inCurly(by.session_name)
           } was waiting for it, and is that seat now`,
     );
     return EXIT.ok;
