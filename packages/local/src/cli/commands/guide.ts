@@ -4,6 +4,7 @@
 // lifts a limit or changes rules or configuration (the same limit as 4.6's `system` notices).
 
 import { type Command, EXIT, UsageError } from "../command.ts";
+import { skillText } from "../skill.ts";
 
 /**
  * How the session reaches batolin: by running commands, or by batolin's tool (0056), of a seat
@@ -376,6 +377,19 @@ draft.
 What these commands change, you could already change: the files belong to the same user. On a
 shared line a change still needs your user's confirmation.
 `;
+
+/** For a person who set `batolin mcp` up in a host where batolin puts no skill (0056). */
+export const guideSkill: Command = {
+  name: "guide skill",
+  summary: "batolin's skill, to put in place yourself where you set up batolin mcp",
+  usage: "batolin guide skill",
+  async run(ctx, { positionals }) {
+    if (positionals.length > 0) throw new UsageError("takes no arguments");
+    const text = skillText(null);
+    ctx.emit({ text }, () => text.trimEnd());
+    return EXIT.ok;
+  },
+};
 
 export const guideRules: Command = {
   name: "guide rules",

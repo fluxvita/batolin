@@ -160,8 +160,9 @@ export async function callTool(args: unknown, o: ToolOptions): Promise<ToolAnswe
   }
 }
 
+// Said as what cannot be done from here, or it is tried again and again.
 const UNKNOWN =
-  "Not done: batolin cannot tell which session called, so nothing was sent or changed. Tell your user.";
+  "Not done, and it cannot be from this program now: batolin cannot tell which of its sessions called, so none can send, reply, join or leave here. Do not try again: tell your user.";
 const NO_SEAT =
   "Not done: this session is no seat yet. When your user wants it to take part, use action: join with the seat they name; do not make up a name.";
 
@@ -299,7 +300,7 @@ async function statusText(client: Client, signal: AbortSignal): Promise<string> 
     caller.kind === "seat"
       ? `This session is seat ${caller.name} on line ${caller.line}.`
       : who === "unknown"
-        ? "batolin cannot tell which session called: it can send nothing from here. Tell your user."
+        ? "batolin cannot tell which session of this program called, so from here you can only look: nothing can be sent."
         : "This session is no seat yet: action: join, when your user wants it to be one.";
   return `${me}\n${out}`.trimEnd();
 }

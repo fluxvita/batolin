@@ -158,12 +158,18 @@ test("no session known above it: nothing is sent, joined or left", async (t) => 
   ]) {
     const { text, isError } = await s.call(args);
     assert.equal(isError, true);
-    assert.match(text, /^Not done: batolin cannot tell which session called/);
+    assert.match(
+      text,
+      /^Not done, and it cannot be from this program now: .*which of its sessions called.* Do not try again/,
+    );
   }
   assert.equal(store.identities.seat("default", "me"), null);
   const { text, isError } = await s.call({ action: "status" });
   assert.equal(isError, false);
-  assert.match(text, /^batolin cannot tell which session called/);
+  assert.match(
+    text,
+    /^batolin cannot tell which session of this program called, so from here you can only look/,
+  );
   assert.equal((await s.call({ action: "guide" })).isError, false);
 });
 
