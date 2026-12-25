@@ -11,6 +11,8 @@ import {
   type FormatOptions,
   fromLine,
   isSeatFrom,
+  originCategory,
+  quoteLine,
   truncateUtf8,
 } from "./format.ts";
 
@@ -39,7 +41,7 @@ export function shownOf(
       : null;
   const parts = messages.map((m) => {
     const re = replyOf(m, options);
-    const body = bodyOf(m, options);
+    const body = [bodyOf(m, options), ...partsOf(m, options)].filter((s) => s !== "").join("\n");
     if (messages.length === 1) return re === null ? body : `${re}\n${body}`;
     // Indented: a body that says "From x" is not taken for another message.
     const indented = body.replace(/^/gm, "  ");
@@ -68,6 +70,19 @@ function bodyOf(m: FormatMessage, options: Pick<FormatOptions, "truncateBytes" |
   if (size <= limit) return text;
   const id = options.short?.(m.id as string) ?? (m.id as string);
   return `${text}\n[truncated: ${bytes(body)} of ${size} bytes; batolin msg get ${id}]`;
+}
+
+/** What a person's message quotes and its files (0059), each under a line that says what it is. */
+function partsOf(m: FormatMessage, options: Pick<FormatOptions, "truncateBytes" | "short">) {
+  if (originCategory(m) !== "person") return [];
+  return (m.parts ?? []).map((p) => {
+    const head =
+      p.kind === "file"
+        ? `file ${seenText(p.name)}:`
+        : quoteLine(p, options.short ?? ((id) => id)).trimEnd();
+    const text = bodyOf({ ...m, body: p.text }, options);
+    return `${head}\n${text.replace(/^/gm, "  ")}`;
+  });
 }
 
 /** The parts, an empty line apart, within SHOWN_MAX_BYTES; cut, the last line says so. */
