@@ -15,6 +15,7 @@ import {
   WRITE_FROM_DETAILS_MESSAGE,
 } from "./capabilities.js";
 import { createCollabViewController } from "./collab-view.js";
+import { isSupportedPlainTextFile } from "./drawer-compose.js";
 import { isSeat, seatBackground, seatTitle, stateClass } from "./graph.js";
 import { hostIconName, iconEl } from "./icons.js";
 import { createInboxSheetController } from "./inbox-sheet.js";
@@ -2248,14 +2249,72 @@ function wire() {
     });
   }
   el("drawer-compose-input").addEventListener("input", (e) => {
-    drawerCtrl.setComposeDraft(/** @type {HTMLTextAreaElement} */ (e.target).value);
+    const ta = /** @type {HTMLTextAreaElement} */ (e.target);
+    drawerCtrl.handleComposeInputChange(ta.value, ta.selectionStart ?? ta.value.length);
   });
   el("drawer-compose-input").addEventListener("keydown", (e) => {
     const ke = /** @type {KeyboardEvent} */ (e);
     if (isImeComposing(ke)) return;
+    if (drawerCtrl.handleComposeKeydown(ke)) return;
     if ((ke.metaKey || ke.ctrlKey) && ke.key === "Enter") {
       ke.preventDefault();
       void drawerCtrl.sendSeatMessage();
+    }
+  });
+  el("drawer-compose-input").addEventListener("paste", (e) => {
+    const ce = /** @type {ClipboardEvent} */ (e);
+    const dt = ce.clipboardData;
+    if (dt === null || dt.files.length === 0) return;
+    const hasPlainText = dt.getData("text/plain") !== "";
+    let anyTextFile = false;
+    for (let i = 0; i < dt.files.length; i += 1) {
+      const f = dt.files[i];
+      if (f !== undefined && isSupportedPlainTextFile(f)) {
+        anyTextFile = true;
+        break;
+      }
+    }
+    if (!hasPlainText || anyTextFile) {
+      ce.preventDefault();
+      void drawerCtrl.attachPlainTextFiles(dt.files);
+    }
+  });
+  el("drawer-compose-attach").addEventListener("click", () => {
+    const fileInp = /** @type {HTMLInputElement | null} */ (
+      document.getElementById("drawer-compose-file")
+    );
+    fileInp?.click();
+  });
+  el("drawer-compose-file").addEventListener("change", (e) => {
+    const fileInp = /** @type {HTMLInputElement} */ (e.target);
+    if (fileInp.files && fileInp.files.length > 0) {
+      void drawerCtrl.attachPlainTextFiles(fileInp.files);
+    }
+    fileInp.value = "";
+  });
+  el("drawer-compose-at").addEventListener("click", () => {
+    drawerCtrl.openFanoutPicker();
+  });
+  el("drawer-composer").addEventListener("dragover", (e) => {
+    const de = /** @type {DragEvent} */ (e);
+    if (de.dataTransfer?.types?.includes("Files")) {
+      de.preventDefault();
+      el("drawer-composer").classList.add("drag-over");
+    }
+  });
+  el("drawer-composer").addEventListener("dragleave", (e) => {
+    const de = /** @type {DragEvent} */ (e);
+    const related = de.relatedTarget instanceof Node ? de.relatedTarget : null;
+    if (related === null || !el("drawer-composer").contains(related)) {
+      el("drawer-composer").classList.remove("drag-over");
+    }
+  });
+  el("drawer-composer").addEventListener("drop", (e) => {
+    const de = /** @type {DragEvent} */ (e);
+    el("drawer-composer").classList.remove("drag-over");
+    if (de.dataTransfer?.files && de.dataTransfer.files.length > 0) {
+      de.preventDefault();
+      void drawerCtrl.attachPlainTextFiles(de.dataTransfer.files);
     }
   });
   el("drawer-compose-turn").addEventListener("change", (e) => {
@@ -2338,6 +2397,9 @@ function wire() {
     ) {
       popoversCtrl.closeAllTopPopovers();
     }
+    if (target.closest("#drawer-ref-popover, #drawer-compose-at, #drawer-compose-input") === null) {
+      drawerCtrl.closeRefPopover();
+    }
   });
 
   // Global keyboard shortcuts
@@ -2372,6 +2434,9 @@ function wire() {
       } else if (page.paletteOpen) {
         e.preventDefault();
         closePalette();
+      } else if (drawerCtrl.isRefPopoverOpen()) {
+        e.preventDefault();
+        drawerCtrl.closeRefPopover();
       } else if (page.queueSeat !== null) {
         e.preventDefault();
         drawerCtrl.closeDrawer();

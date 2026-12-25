@@ -51,6 +51,16 @@ import {
 } from "../src/ui/page/capabilities.js";
 import { renderRelations, renderThread } from "../src/ui/page/collab.js";
 import { renderConstellationCosmos } from "../src/ui/page/constellation.js";
+import {
+  applyReferenceInsertion,
+  BINARY_ATTACHMENT_UNSUPPORTED_NOTE,
+  buildDrawerReferenceItems,
+  composeMessageWithTextAttachments,
+  detectReferenceTrigger,
+  formatTranscriptQuoteBlock,
+  MAX_TEXT_ATTACHMENT_BYTES,
+  readPlainTextFile,
+} from "../src/ui/page/drawer-compose.js";
 import { normalizeTranscript, resumeTranscript } from "../src/ui/page/graph.js";
 import { hostIconName } from "../src/ui/page/icons.js";
 import {
@@ -110,6 +120,7 @@ const EXPECTED_PAGE_SCRIPTS = [
   "constellation-interior.js",
   "constellation.js",
   "dom.js",
+  "drawer-compose.js",
   "graph.js",
   "icons.js",
   "inbox-sheet.js",
@@ -9295,6 +9306,245 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         } finally {
           addFormDom.restore();
         }
+      } finally {
+        dom.restore();
+      }
+    });
+
+    it("scopes @seat references to own seats (excluding foreign seats & sources, disabling cannot_answer) and supports # references, plain-text file attachments, and 1-to-N fan-out", async () => {
+      // 1. Reference autocomplete security boundaries (decision 0042, spec §4.14 StateObject shapes)
+      const objects = new Map<string, Record<string, unknown>>([
+        ["ui", { seat: "ui", instance: "i-ui", user: "alice", state: "idle" }],
+        [
+          "builder",
+          {
+            seat: "builder",
+            instance: "i-builder",
+            user: "alice",
+            state: "working",
+            waiting_for: "Running build verification",
+          },
+        ],
+        ["copy", { seat: "copy", instance: null, user: "alice", state: "idle" }],
+        ["bob-seat", { seat: "bob-seat", instance: "i-bob", user: "bob", state: "idle" }],
+        ["feishu", { seat: "feishu", state: "connected" }],
+      ]);
+      const atItems = buildDrawerReferenceItems({
+        kind: "at",
+        query: "",
+        currentSeat: "ui",
+        me: "alice",
+        objects,
+        cannotAnswer: new Set(["copy"]),
+        threads: null,
+        messages: null,
+        extraTargets: new Set(),
+      });
+      assert.equal(
+        atItems.some((x) => x.seat === "bob-seat" || x.seat === "feishu"),
+        false,
+        "foreign seats and inbound sources (no instance field) must never appear in @ references",
+      );
+      const copyFanout = atItems.find((x) => x.key === "fanout:copy");
+      assert.ok(copyFanout !== undefined);
+      assert.equal(copyFanout.disabled, true, "cannot_answer seats must be disabled for fan-out");
+      const builderFanout = atItems.find((x) => x.key === "fanout:builder");
+      assert.ok(builderFanout !== undefined);
+      assert.equal(builderFanout.disabled, false);
+
+      const messages = new Map<string, Record<string, unknown>>([
+        [
+          "msg_abc123456789",
+          {
+            id: "msg_abc123456789",
+            ts: "2026-12-25T10:00:00Z",
+            subject: "seat.ui",
+            from: { kind: "seat", name: "builder" },
+            body: "Ready for final review on the layout patch",
+          },
+        ],
+      ]);
+      const hashTrig = detectReferenceTrigger("See #abc", 8);
+      assert.deepEqual(hashTrig, { kind: "hash", query: "abc", tokenStart: 4, tokenEnd: 8 });
+      const hashItems = buildDrawerReferenceItems({
+        kind: "hash",
+        query: "abc",
+        currentSeat: "ui",
+        me: "alice",
+        objects,
+        cannotAnswer: null,
+        threads: null,
+        messages,
+        extraTargets: new Set(),
+      });
+      assert.equal(hashItems.length, 1);
+      const applied = applyReferenceInsertion(
+        "See #abc",
+        8,
+        hashTrig,
+        hashItems[0]?.insertText ?? "",
+      );
+      assert.ok(applied.value.includes("> [#msg_abc12345 · @builder] Ready for final review"));
+
+      assert.equal(
+        formatTranscriptQuoteBlock("You", "Please check\n  line 42"),
+        "> [You] Please check line 42\n",
+      );
+
+      // 2. Client-side plain-text file validation & fence escaping
+      const badPng = await readPlainTextFile({
+        name: "screen.png",
+        type: "image/png",
+        size: 120,
+        text: async () => "PNG",
+      });
+      assert.deepEqual(badPng, { ok: false, error: BINARY_ATTACHMENT_UNSUPPORTED_NOTE });
+
+      const badBinaryText = await readPlainTextFile({
+        name: "sneaky.txt",
+        type: "text/plain",
+        size: 16,
+        text: async () => "abc\0def",
+      });
+      assert.deepEqual(badBinaryText, { ok: false, error: BINARY_ATTACHMENT_UNSUPPORTED_NOTE });
+
+      const tooBig = await readPlainTextFile({
+        name: "huge.log",
+        type: "text/plain",
+        size: MAX_TEXT_ATTACHMENT_BYTES + 1,
+        text: async () => "x",
+      });
+      assert.equal(tooBig.ok, false);
+
+      const goodMd = await readPlainTextFile({
+        name: "notes.md",
+        type: "text/markdown",
+        size: 32,
+        text: async () => "Hello\n```ts\nconst x = 1;\n```\n",
+      });
+      assert.equal(goodMd.ok, true);
+      if (goodMd.ok) {
+        const formatted = composeMessageWithTextAttachments("Review this:", [goodMd.item]);
+        assert.ok(
+          formatted.includes("````md\nHello\n```ts\nconst x = 1;\n```\n````"),
+          `expected outer fence longer than inner triple backticks: ${formatted}`,
+        );
+      }
+
+      // 3. 1-to-N fan-out via seat-drawer controller (strictly standard msg.publish per target)
+      const dom = installFakeDom([
+        ...DRAWER_IDS,
+        "drawer-fanout-bar",
+        "drawer-attach-tray",
+        "drawer-ref-popover",
+        "drawer-compose-at",
+        "drawer-compose-file",
+      ]);
+      try {
+        const published: Record<string, unknown>[] = [];
+        const drawerObjects = new Map<string, Record<string, unknown>>([
+          ["ui", { seat: "ui", instance: "i-ui", user: "alice", state: "idle", host: "codex" }],
+          [
+            "builder",
+            {
+              seat: "builder",
+              instance: "i-builder",
+              user: "alice",
+              state: "idle",
+              host: "codex",
+            },
+          ],
+          ["copy", { seat: "copy", instance: null, user: "alice", state: "idle", host: "codex" }],
+          ["foreign", { seat: "foreign", instance: "i-f", user: "bob", state: "idle" }],
+          ["feishu", { seat: "feishu", state: "connected" }],
+        ]);
+        const page: Record<string, unknown> = {
+          connected: true,
+          line: "my-fleet",
+          localDevice: "mac",
+          me: "alice",
+          capabilities: parseUiInfo({ api: 1, version: "0.3.0", presence: [] }),
+          status: { objects: drawerObjects },
+          messages: new Map<string, Record<string, unknown>>(),
+          threads: new Map(),
+          allLines: new Map(),
+          cannotAnswerByLine: new Map<string, Set<string>>([["my-fleet", new Set(["copy"])]]),
+          rejectedMessages: new Map(),
+          handedMessages: new Map(),
+          sendingUnavailableReason: null,
+          queueSeat: null,
+          queueLine: null,
+          queueTickets: latestOnly(),
+          drawerTab: "overview",
+          transcriptId: null,
+          transcriptSeat: null,
+          transcriptEntries: [],
+          transcriptError: null,
+          transcriptFilter: "chat",
+          nextId: 1,
+          triageOpen: false,
+        };
+        let seq = 0;
+        const ctrl = createSeatDrawerController({
+          page,
+          el: dom.el as never,
+          ask: (async (op: string, params?: Record<string, unknown>) => {
+            if (op === "rules.show") return { ok: true, result: { cannot_answer: ["copy"] } };
+            if (op === "queue.list") return { ok: true, result: [] };
+            if (op === "msg.publish") {
+              published.push({ ...(params ?? {}) });
+              seq += 1;
+              return { ok: true, result: { id: `m_fan_${seq}`, deliveries: [] } };
+            }
+            return { ok: true, result: {} };
+          }) as never,
+          sendWs: () => true,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          closeMenus: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          recordHistory: () => {},
+          draw: () => {},
+        });
+
+        ctrl.openSeatDrawer("ui");
+        await flush();
+
+        // Quote never preselects Now or sends automatically
+        ctrl.quoteIntoComposer("You", "Check shared contract");
+        assert.equal(dom.el("drawer-compose-now").checked, false);
+        assert.equal(published.length, 0);
+
+        // Foreign seats, sources, and cannot_answer seats cannot be added to fan-out
+        ctrl.toggleFanoutRecipient("foreign");
+        ctrl.toggleFanoutRecipient("feishu");
+        ctrl.toggleFanoutRecipient("copy");
+        assert.equal(dom.el("drawer-fanout-bar").hidden, true);
+
+        // Valid own seat is added to fan-out and text attachment is staged
+        ctrl.toggleFanoutRecipient("builder");
+        assert.equal(dom.el("drawer-fanout-bar").hidden, false);
+        await ctrl.attachPlainTextFiles([
+          {
+            name: "spec.txt",
+            type: "text/plain",
+            size: 12,
+            text: async () => "line-a\nline-b",
+          },
+        ]);
+        assert.equal(dom.el("drawer-attach-tray").hidden, false);
+
+        assert.equal(await ctrl.sendSeatMessage(), true);
+        assert.equal(published.length, 2);
+        assert.equal(published[0]?.["subject"], "seat.ui");
+        assert.equal(published[1]?.["subject"], "seat.builder");
+        assert.equal(published[0]?.["deliver"], "turn");
+        assert.equal(published[1]?.["deliver"], "turn");
+        assert.deepEqual(Object.keys(published[0] ?? {}).sort(), ["body", "deliver", "subject"]);
+        assert.ok(String(published[0]?.["body"] ?? "").includes("File: spec.txt"));
+        assert.equal(dom.el("drawer-fanout-bar").hidden, true);
+        assert.equal(dom.el("drawer-attach-tray").hidden, true);
       } finally {
         dom.restore();
       }

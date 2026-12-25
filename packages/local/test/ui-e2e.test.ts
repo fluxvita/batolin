@@ -505,6 +505,78 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       );
       assert.equal(afterSend.value, "", "draft clears after successful send");
 
+      // Verify @ reference popover (own seats only, @copy disabled as cannot_answer), 1-to-N fan-out chip, and plain-text file attachment
+      const fanoutAndPasteCheck = await cdp.eval<{
+        popOpen: boolean;
+        hasCopyDisabled: boolean;
+        hasForeignOrSource: boolean;
+        fanoutChipSeat: string;
+        attachChipText: string;
+        sendBtnText: string;
+      }>(`(async () => {
+        const inp = document.getElementById("drawer-compose-input");
+        inp.value = "@";
+        inp.selectionStart = 1;
+        inp.selectionEnd = 1;
+        inp.dispatchEvent(new Event("input", { bubbles: true }));
+        const pop = document.getElementById("drawer-ref-popover");
+        const popOpen = !pop.hidden;
+        const opts = Array.from(pop.querySelectorAll('[role="option"]'));
+        const hasCopyDisabled = opts.some(
+          (b) => b.getAttribute("data-ref-key") === "fanout:copy" && b.disabled,
+        );
+        const hasForeignOrSource = opts.some((b) => {
+          const k = b.getAttribute("data-ref-key") || "";
+          return (
+            k.includes("feishu") ||
+            k.includes("cron") ||
+            k.includes("github") ||
+            k.includes("partner") ||
+            k.includes("bob")
+          );
+        });
+        const validFanout = opts.find(
+          (b) => (b.getAttribute("data-ref-key") || "").startsWith("fanout:") && !b.disabled,
+        );
+        if (validFanout) validFanout.click();
+
+        const fileInp = document.getElementById("drawer-compose-file");
+        const dt = new DataTransfer();
+        dt.items.add(new File(["check item 1\\ncheck item 2"], "checklist.md", { type: "text/markdown" }));
+        fileInp.files = dt.files;
+        fileInp.dispatchEvent(new Event("change", { bubbles: true }));
+        await new Promise((r) => setTimeout(r, 40));
+
+        const fanoutChip = document.querySelector("#drawer-fanout-bar [data-fanout-seat]");
+        const attachChip = document.querySelector("#drawer-attach-tray [data-attach-id]");
+        return {
+          popOpen,
+          hasCopyDisabled,
+          hasForeignOrSource,
+          fanoutChipSeat: fanoutChip?.getAttribute("data-fanout-seat") ?? "",
+          attachChipText: attachChip?.textContent ?? "",
+          sendBtnText: document.getElementById("drawer-compose-send")?.textContent?.trim() ?? "",
+        };
+      })()`);
+      assert.equal(fanoutAndPasteCheck.popOpen, true, "@ in composer must open reference popover");
+      assert.equal(
+        fanoutAndPasteCheck.hasCopyDisabled,
+        true,
+        "@copy (cannot_answer) must be disabled in fan-out options",
+      );
+      assert.equal(
+        fanoutAndPasteCheck.hasForeignOrSource,
+        false,
+        "foreign seats and sources must not appear in @ reference popover",
+      );
+      assert.notEqual(fanoutAndPasteCheck.fanoutChipSeat, "", "must add selected own seat chip");
+      assert.match(fanoutAndPasteCheck.attachChipText, /checklist\.md/);
+      assert.equal(fanoutAndPasteCheck.sendBtnText, "Send (2)");
+      await cdp.click("#drawer-compose-send");
+      await cdp.waitFor(
+        'document.getElementById("drawer-fanout-bar").hidden && document.getElementById("drawer-attach-tray").hidden',
+      );
+
       // Open @copy (marked in demo rules.show.cannot_answer) and verify pre-send warning
       await cdp.click("#drawer-close");
       await cdp.waitFor('document.getElementById("seat-drawer").hidden');
