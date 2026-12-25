@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
-import { endingNotes, renderEndingLines } from "../src/ui/page/ending-lines.js";
+import { endingNotes, foldedText, renderEndingLines } from "../src/ui/page/ending-lines.js";
 
 const NOW = new Date(2026, 0, 5, 12, 0, 0).getTime();
 const DAY = 24 * 3_600_000;
@@ -61,6 +61,21 @@ describe("what the page says of a line that is about to be cleared", () => {
       ["due", "soon", "later", "stays"],
     );
     assert.match(notes[0]?.text ?? "", /are about to be cleared\.$/);
+  });
+
+  // Fails if lines that stay are folded away as about to be cleared.
+  it("the rest in one line", () => {
+    const of = (...over: Record<string, unknown>[]) =>
+      foldedText(
+        endingNotes(
+          over.map((o, i) => ending(`l${i}`, o)),
+          NOW,
+        ),
+      );
+    assert.equal(of({}), "1 more line is about to be cleared");
+    assert.equal(of({}, {}, {}), "3 more lines are about to be cleared");
+    assert.equal(of({}, { clears_at: null }), "2 more removed lines");
+    assert.equal(of({ clears_at: null }), "1 more removed line");
   });
 
   // Fails if a person's own removal, which clears it in a moment, is held up to them as a loss; or
@@ -138,6 +153,22 @@ describe("what the page says of a line that is about to be cleared", () => {
     const button = box.rows.flatMap(all).find((n) => n.tag === "button");
     button?.click();
     assert.deepEqual(copied, ["batolin line keep team"]);
+    // Of four, two whole and one line for the rest, everything still in it.
+    draw([ending("a"), ending("b"), ending("c"), ending("d")]);
+    assert.deepEqual(
+      box.rows.map((r) => r.tag),
+      ["div", "div", "details"],
+    );
+    const folded = box.rows.flatMap(all).filter((n) => n.tag === "summary");
+    assert.deepEqual(
+      folded.map((n) => n.textContent),
+      ["2 more lines are about to be cleared"],
+    );
+    const commands = box.rows.flatMap(all).filter((n) => n.tag === "code");
+    assert.equal(commands.length, 4);
+    draw([ending("a"), ending("b")]);
+    assert.ok(!box.rows.some((r) => r.tag === "details"));
+    draw([ending("team")], NOW + 60_000);
     const before = drawn;
     draw([ending("team")], NOW + 120_000);
     assert.equal(drawn, before);

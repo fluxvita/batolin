@@ -12028,6 +12028,12 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
 .top-note p {
   margin: 0;
 }
+.top-note summary {
+  cursor: pointer;
+}
+.top-note > .top-note {
+  margin-top: 6px;
+}
 .top-note code {
   user-select: all;
 }

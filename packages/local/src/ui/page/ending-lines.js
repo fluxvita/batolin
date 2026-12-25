@@ -13,6 +13,8 @@ const NAME = /^[a-z0-9_-]{1,64}$/;
 const COMMANDS_OWN_MS = 60_000;
 /** How long after its time such a one is taken as being cleared still, not as stuck. */
 const LATE_MS = 5 * 60_000;
+/** The notes shown whole; the rest are folded into one line, or they would crowd out the page. */
+const SHOWN = 2;
 
 /**
  * @typedef {{
@@ -54,7 +56,7 @@ export function endingNotes(raw, now) {
           line,
           text: `The line ${quoted(line)} was removed by its owner. What is on this computer stays, as a line of its own.`,
           commands: [
-            { does: "Keep it, and say no more", command: keep },
+            { does: "Keep it, and stop showing this", command: keep },
             { does: "Clear it", command: remove },
           ],
           warns: false,
@@ -87,6 +89,16 @@ export function endingNotes(raw, now) {
 }
 
 /**
+ * The line the notes past SHOWN are folded into; some of them may be lines that stay.
+ * @param {EndingNote[]} rest
+ */
+export function foldedText(rest) {
+  const n = rest.length;
+  if (!rest.every((note) => note.warns)) return `${n} more removed ${n === 1 ? "line" : "lines"}`;
+  return n === 1 ? "1 more line is about to be cleared" : `${n} more lines are about to be cleared`;
+}
+
+/**
  * Shows the notes in `box`; drawn again only when they changed.
  * @param {HTMLElement} box
  * @param {unknown} raw local.status's `ending_lines`
@@ -98,26 +110,29 @@ export function renderEndingLines(box, raw, o) {
   if (box.dataset["said"] === said) return;
   box.dataset["said"] = said;
   box.hidden = notes.length === 0;
-  box.replaceChildren(
-    ...notes.map((note) => {
-      const row = document.createElement("div");
-      row.className = note.warns ? "top-note is-warn" : "top-note";
-      row.append(textElement(document, "p", note.text));
-      for (const { does, command } of note.commands) {
-        const p = document.createElement("p");
-        const copy = /** @type {HTMLButtonElement} */ (textElement(document, "button", "Copy"));
-        copy.type = "button";
-        copy.className = "btn-subtle sm";
-        copy.title = `Copy: ${command}`;
-        copy.addEventListener("click", () => o.copyText(command, copy));
-        p.append(
-          textElement(document, "span", `${does}: `),
-          textElement(document, "code", command),
-        );
-        p.append(copy);
-        row.append(p);
-      }
-      return row;
-    }),
-  );
+  const rows = notes.map((note) => {
+    const row = document.createElement("div");
+    row.className = note.warns ? "top-note is-warn" : "top-note";
+    row.append(textElement(document, "p", note.text));
+    for (const { does, command } of note.commands) {
+      const p = document.createElement("p");
+      const copy = /** @type {HTMLButtonElement} */ (textElement(document, "button", "Copy"));
+      copy.type = "button";
+      copy.className = "btn-subtle sm";
+      copy.title = `Copy: ${command}`;
+      copy.addEventListener("click", () => o.copyText(command, copy));
+      p.append(textElement(document, "span", `${does}: `), textElement(document, "code", command));
+      p.append(copy);
+      row.append(p);
+    }
+    return row;
+  });
+  if (rows.length > SHOWN) {
+    const rest = notes.slice(SHOWN);
+    const fold = document.createElement("details");
+    fold.className = rest.some((note) => note.warns) ? "top-note is-warn" : "top-note";
+    fold.append(textElement(document, "summary", foldedText(rest)), ...rows.splice(SHOWN));
+    rows.push(fold);
+  }
+  box.replaceChildren(...rows);
 }
