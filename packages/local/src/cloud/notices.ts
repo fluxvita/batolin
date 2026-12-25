@@ -33,6 +33,15 @@ export const NOTICE_EVENTS: readonly NoticeEvent[] = [
   "user.reset",
   "line.removed",
   "pair_code.used",
+  "reset_code.used",
+  "reset_code.spoilt",
+];
+
+/** To a LAN hub's administrator, of a code they gave: whose, and on which device (0053). */
+export const CODE_EVENTS: readonly string[] = [
+  "pair_code.used",
+  "reset_code.used",
+  "reset_code.spoilt",
 ];
 
 /**
@@ -52,11 +61,11 @@ function unknownNotice(f: Record<string, unknown>): boolean {
 
 /** A confirm_key.added notice's key, or null when the hub did not say all of it, or not so. */
 function noticeKey(f: Record<string, unknown>): NoticeKey | null {
-  const { device_id: device, key, first } = f;
+  const { device_id: device, key, first, how } = f;
   const thumbprint = (v: unknown): v is string =>
     typeof v === "string" && /^[A-Za-z0-9_-]{43}$/.test(v);
   if (!thumbprint(device) || !thumbprint(key) || typeof first !== "boolean") return null;
-  return { device_id: device, key, first };
+  return { device_id: device, key, first, ...(how === "reset_code" ? { how } : {}) };
 }
 
 /** A line.removed notice as the hub gave it (5.10), before it is kept. */
@@ -119,7 +128,7 @@ export function parseNotice(f: Record<string, unknown>): Notice | string {
     return `${event} ${seq}: at must be Unix seconds`;
   }
   if (event === "line.removed") return lineRemoved(f, seq, at);
-  if (event === "pair_code.used") {
+  if (CODE_EVENTS.includes(event)) {
     const { account, device_name: device, check_code } = f;
     if (typeof account !== "string" || !/^lan:[a-z0-9][a-z0-9._-]{0,31}$/.test(account)) {
       return `${event} ${seq}: account is not a local account`;
@@ -131,7 +140,7 @@ export function parseNotice(f: Record<string, unknown>): Notice | string {
       return `${event} ${seq}: check_code is not one`;
     }
     const pairing = { account, check_code };
-    return { seq, event, at, device_name: device, method: null, pairing };
+    return { seq, event: event as NoticeEvent, at, device_name: device, method: null, pairing };
   }
   if (event === "confirm_key.added" || event === "confirm_key.revoked" || event === "user.reset") {
     // by: the device it was confirmed on, by its name; null when none (5.11).
@@ -366,7 +375,9 @@ export interface HelloNotice {
   first?: boolean;
   /** line.removed: which line. */
   line?: string;
-  /** pair_code.used: whose account, and the device's check code. */
+  /** confirm_key.added: by a reset code. */
+  how?: string;
+  /** CODE_EVENTS: whose account, and the device's check code. */
   account?: string;
   check_code?: string;
 }

@@ -22,6 +22,7 @@ const LEFT: readonly string[] = [
   "control.lan_joins",
   // They carry this hub's certificate, which the new hub does not have: it gives new ones.
   "control.lan_pair_codes",
+  "control.lan_reset_codes",
   // Learnt again from each hello.
   "control.lan_device_schemas",
   // The hand-over's own.

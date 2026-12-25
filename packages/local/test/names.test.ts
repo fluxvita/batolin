@@ -284,6 +284,15 @@ describe("other places names are said", () => {
     });
     const at = content.lastIndexOf(`  \u2502 "${SHOWN}"`);
     assert.equal(content[at - 1], "  device name:", content.join("\n"));
+    const reset = page("user.reset", {
+      name: "maria",
+      devices: [{ device: D, device_name: NAME }],
+    });
+    assert.equal(reset[reset.lastIndexOf(content[at] as string) - 1], "  device name:");
+    const codes = ["reset_code.used", "reset_code.spoilt"].map((action) =>
+      noticesText([{ ...{ action, at: 1, account: "lan:maria" }, device: NAME }], "the hub"),
+    );
+    for (const said of codes) assert.ok(said.includes(`\u201c${SHOWN}\u201d`), said);
     const used = { action: "pair_code.used", at: 1, account: "lan:maria", device: NAME };
     const notice = noticesText([{ ...used, check_code: "x" }], "the hub");
     assert.ok(notice.includes(`\u201c${SHOWN}\u201d`), notice);
@@ -291,7 +300,8 @@ describe("other places names are said", () => {
       "\n",
     );
     assert.ok(joined.includes(`"${SHOWN}"`), joined);
-    for (const said of [content.join("\n"), notice, joined]) assert.ok(!said.includes(NAME), said);
+    for (const said of [content.join("\n"), reset.join("\n"), notice, joined, ...codes])
+      assert.ok(!said.includes(NAME), said);
   });
 
   // Fails if a session's name is said as it is.

@@ -21,6 +21,7 @@ import { LAN_HANDOVERS } from "./handover.ts";
 import { LAN_JOINS } from "./joining.ts";
 import { LAN_PAIR_CODES } from "./pairing.ts";
 import { LAN_REJOINS } from "./rejoins.ts";
+import { LAN_RESET_CODES } from "./reset-codes.ts";
 
 export { addLanUser, LAN, LAN_NAME, LanAccountError, lanAdmin, lanUser };
 
@@ -48,6 +49,7 @@ export const LAN_CHAIN: MetaChain = {
     LAN_REJOINS,
     LAN_DEVICE_SCHEMAS,
     LAN_PAIR_CODES,
+    LAN_RESET_CODES,
   ],
 };
 

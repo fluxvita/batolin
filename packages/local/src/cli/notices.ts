@@ -25,7 +25,9 @@ const SAYS: Record<string, (device: string, how: string, by: string, line: strin
   "confirm_key.revoked": (device, _how, by) =>
     `the confirm key of your device ${device} was revoked${by}: it confirms nothing until it has another`,
   "user.reset": (_device, _how, by) =>
-    `your account's confirm keys were reset${by || " on the hub's machine"}: your devices confirm nothing until each has a new one`,
+    by === ""
+      ? "your account's confirm keys were reset on the hub's machine: your devices confirm nothing until each has a new one"
+      : `your account's confirm keys were reset by the hub's administrator${by}: your devices confirm nothing until one of them is given the reset code (batolin device confirm-key reset --code -). If you did not ask for it, ask them why at once`,
   "line.removed": (device, _how, _by, line) =>
     `the line ${line} was removed${device === "" ? " by its owner" : ` (confirmed on your device ${device})`}`,
 };
@@ -39,6 +41,16 @@ const HOW: Record<string, string> = {
 const LAN_HOW: Record<string, string> = {
   device_code: " (approved with a check code on one of your devices)",
   pair_code: " (with the pairing code of your account)",
+};
+
+/** To a LAN hub's administrator, of the codes they gave (0053): `on`, the device and its check code. */
+const OF_CODES: Record<string, (account: string, on: string) => string> = {
+  "pair_code.used": (account, on) =>
+    `${account} joined with the pairing code you gave, on ${on}: ask them whether it is the one their computer shows (batolin device list there). If it is not, somebody else has the account`,
+  "reset_code.used": (account, on) =>
+    `the reset code you gave ${account} was used, on ${on}: ask them whether that was them, on the computer that shows this code (batolin device list there). If it was not, somebody else confirms in their name: reset the account again, and have them revoke that device`,
+  "reset_code.spoilt": (account, on) =>
+    `the reset code you gave ${account} is void: five wrong ones were given, the last on ${on}. Ask them whether that was them; if it was not, somebody else has that device. A new code: batolin hub user reset ${account.replace(/^lan:/, "")}`,
 };
 
 /** Text without characters that are not seen as they are (as device names): nothing a
@@ -107,8 +119,11 @@ export function noticesText(
     const at = when(n["at"]);
     const says = SAYS[action];
     const what =
-      action === "pair_code.used"
-        ? `${plain(n["account"])} joined with the pairing code you gave, on ${inCurly(plain(n["device"]))}, check code ${plain(n["check_code"])}: ask them whether it is the one their computer shows (batolin device list there). If it is not, somebody else has the account`
+      OF_CODES[action] !== undefined
+        ? OF_CODES[action](
+            plain(n["account"]),
+            `${inCurly(plain(n["device"]))}, check code ${plain(n["check_code"])}`,
+          )
         : says === undefined
           ? `notice ${action}`
           : says(
@@ -117,9 +132,11 @@ export function noticesText(
                 : "",
               (lan ? LAN_HOW : HOW)[plain(n["reason"])] ?? "",
               // The device it was confirmed on (a LAN hub's notices' by), when there was one.
-              typeof n["reason"] === "string" && n["reason"] !== ""
-                ? ` (confirmed on your device ${inCurly(plain(n["reason"]))})`
-                : "",
+              n["how"] === "reset_code"
+                ? " (with the reset code of your account)"
+                : typeof n["reason"] === "string" && n["reason"] !== ""
+                  ? ` (confirmed on ${action === "user.reset" ? "their" : "your"} device ${inCurly(plain(n["reason"]))})`
+                  : "",
               inCurly(plain(n["line"])),
             );
     return `batolin: !! ${at}: ${what}`;

@@ -17,7 +17,10 @@ export type NoticeEvent =
   | "user.reset"
   | "line.removed"
   /** To the administrator: a pairing code was used (0053). */
-  | "pair_code.used";
+  | "pair_code.used"
+  /** To the administrator: a reset code was used, or spoilt by wrong ones (0053). */
+  | "reset_code.used"
+  | "reset_code.spoilt";
 
 /** A notice as the cloud sent it, checked. */
 export interface Notice {
@@ -38,11 +41,11 @@ export interface Notice {
   approval?: NoticeApproval;
   /** line.removed: which line, and whether it was asked for on this computer (5.10). */
   removed?: NoticeRemoved;
-  /** pair_code.used: whose account it is, and the device's check code. */
+  /** pair_code.used, reset_code.used, reset_code.spoilt: whose account it is, and the device's check code. */
   pairing?: NoticePairing;
 }
 
-/** What a pair_code.used notice is of (5.11). */
+/** What a notice of a code the administrator gave is of (5.11). */
 export interface NoticePairing {
   account: string;
   check_code: string;
@@ -68,6 +71,8 @@ export interface NoticeKey {
   key: string;
   /** Whether it is the first the hub has of that device. */
   first: boolean;
+  /** Registered with a reset code (5.11). */
+  how?: "reset_code";
 }
 
 /** A notice as kept: when it came, and when the command line showed it. */
@@ -336,7 +341,8 @@ function more(
 ): Pick<Notice, "key" | "approval" | "removed" | "pairing"> {
   if (typeof json !== "string") return {};
   if (event === "line.removed") return { removed: JSON.parse(json) as NoticeRemoved };
-  if (event === "pair_code.used") return { pairing: JSON.parse(json) as NoticePairing };
+  if (event === "pair_code.used" || String(event).startsWith("reset_code."))
+    return { pairing: JSON.parse(json) as NoticePairing };
   return event === "device.added"
     ? { approval: JSON.parse(json) as NoticeApproval }
     : { key: JSON.parse(json) as NoticeKey };

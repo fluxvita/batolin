@@ -47,6 +47,7 @@ import { viaHub } from "../hub-connection.ts";
 import type { Question } from "../look.ts";
 import { askPassphrase } from "../passphrase.ts";
 import { readSecret, type Terminal, visible } from "../picker.ts";
+import { secretCodeGiven } from "../secret-code-asked.ts";
 import { isSession } from "../setup-run.ts";
 
 /** How long to wait for the local process to connect, by default (seconds). */
@@ -485,29 +486,16 @@ async function pairCode(ctx: CommandContext, values: Record<string, unknown>): P
   for (const o of ["account", "rejoin"]) {
     if (values[o] !== undefined) throw new UsageError(`--pair says the account: no --${o}`);
   }
-  const given = values["pair"] === "-" ? await askedCode(ctx) : String(values["pair"]);
+  const given = await secretCodeGiven(ctx, String(values["pair"]), {
+    what: "pairing code",
+    option: "--pair",
+  });
   const code = readSecretCode(given);
   // Not echoed: it may be most of a code that is good.
   if (code === null) {
     throw new UsageError("--pair takes the whole pairing code the administrator gave you");
   }
   return code;
-}
-
-/** --pair -: asked for in a terminal, not echoed; else the whole of standard input. */
-async function askedCode(ctx: CommandContext): Promise<string> {
-  if (!isTerminal(ctx)) return ctx.readStdin();
-  const term = { input: ctx.stdin as Terminal["input"], output: ctx.stdout, signal: ctx.signal };
-  const r = await readSecret(term, "The pairing code (what you paste is not shown): ");
-  if (r === null || r === "interrupted" || r === "eof") {
-    throw new AbortedError("the pairing code's prompt", ctx.signal.reason);
-  }
-  if (r === "no_raw") {
-    throw new UsageError(
-      "this terminal cannot hide what is typed: put the code in a file, and give that as standard input to --pair - (with --passphrase-file)",
-    );
-  }
-  return r;
 }
 
 interface OwnDevice {

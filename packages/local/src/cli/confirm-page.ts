@@ -161,6 +161,22 @@ export function confirmPage(content: Record<string, unknown>): string[] {
         ...neverConnectedLines(params["never_connected"]),
       );
       break;
+    case "user.reset": {
+      const devices = Array.isArray(params["devices"]) ? params["devices"] : [];
+      lines.push(
+        `  reset the confirm keys of lan:${text(params["name"])}: whoever uses the code can confirm everything in lan:${text(params["name"])}'s name`,
+        "  for a person who forgot the passphrase on every computer of theirs, and asked you: ask them yourself first",
+        "  their confirm keys are void at once; their computers send and receive as before, and confirm nothing until the code is used",
+        "  the code is shown here once, works once, for an hour, on any of these computers of theirs:",
+        ...devices.flatMap((d: { device?: unknown; device_name?: unknown }) => [
+          ...nameLines("device name", d.device_name),
+          `  its check code: ${text(checkCode(String(d.device)))}`,
+        ]),
+        "  one of these they do not know: do not confirm; have them revoke it, or ask who has it",
+        "  their computers are told at once that you did this, and on which device",
+      );
+      break;
+    }
     case "device.revoke":
       lines.push(
         "  revoke a device, for good:",
