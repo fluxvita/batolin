@@ -289,7 +289,42 @@ describe("a device by a pairing code", () => {
     );
     assert.equal(h.notices("pair_code.used").length, 1);
     h.seen(device);
-    assert.notEqual((await h.pair(pair_code, device)).status, 200, "it is in: no way back by it");
+    const why = async () => (await h.pair(pair_code, device)).json["batolin_error"];
+    assert.equal(await why(), "pair_code_used", "it is in: no way back by it");
+    h.later(PAIR_CODE_MS);
+    assert.equal(await why(), "pair_code_used", "nor later");
+  });
+
+  // Fails if one who comes again when the code's time is over gets in, or is told that somebody has
+  // used it, or not that it is over: a new code is what they are to ask for.
+  it("the answer lost, and too late: expired, not used", async (t) => {
+    const h = await hub(t);
+    const pair_code = (await h.added("alice"))["pair_code"] as string;
+    const device = await h.device();
+    assert.equal((await h.pair(pair_code, device)).status, 200, "and its answer lost");
+    h.later(PAIR_CODE_MS);
+    const late = await h.pair(pair_code, device);
+    assert.deepEqual([late.status, late.json["batolin_error"]], [400, "pair_code_expired"]);
+  });
+
+  // Fails if a key that was revoked, never connected as it was, comes in again: by the code it had,
+  // or its record gone with a new one (5.10: never again).
+  it("revoked: not by the same code, nor by a new one", async (t) => {
+    const h = await hub(t);
+    const pair_code = (await h.added("alice"))["pair_code"] as string;
+    const device = await h.device();
+    assert.equal((await h.pair(pair_code, device)).status, 200);
+    h.db.prepare("UPDATE devices SET revoked_at = 'x' WHERE id = ?").run(device.id);
+    const why = async (c: string) => (await h.pair(c, device)).json["batolin_error"];
+    assert.equal(await why(pair_code), "revoked");
+    const id = result(await h.add("alice"))["proposal_id"] as string;
+    const shown = result(await h.admin.ask("proposal.show", { proposal_id: id }));
+    const { params } = shown["content"] as { params: Record<string, unknown> };
+    assert.deepEqual(params, { name: "alice" }, "not among those let go");
+    const got = result(await h.r.decide(h.admin, h.r.members.admin, id));
+    assert.equal(await why(got["pair_code"] as string), "revoked");
+    const other = await h.device();
+    assert.equal((await h.pair(got["pair_code"] as string, other)).status, 200, "another one does");
   });
 
   // Fails if an account that got a device while the administrator was asked is given a code still.

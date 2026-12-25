@@ -77,13 +77,13 @@ function hadDevice(db: DatabaseSync, user: string): boolean {
   );
 }
 
-/** The devices of account `user` that never connected, by their ids. */
+/** The devices of account `user` that never connected, by their ids; a revoked one stays revoked. */
 function neverConnected(db: DatabaseSync, user: string | null) {
   return user === null
     ? []
     : (db
         .prepare(
-          "SELECT id AS device, name AS device_name FROM devices WHERE user = ? AND last_seen IS NULL ORDER BY id",
+          "SELECT id AS device, name AS device_name FROM devices WHERE user = ? AND last_seen IS NULL AND revoked_at IS NULL ORDER BY id",
         )
         .all(user)
         .map((r) => ({ ...r })) as { device: string; device_name: string }[]);
@@ -257,9 +257,17 @@ export async function pairCodeGrant(
     const secret = form.get("pair_key") ?? "";
     // The answer to it lost on the way, the same device comes again with the same code.
     const again = takenBefore(db, { secret, fingerprint: o.fingerprint }, device.jkt, now);
-    const refusal = again === null ? keyRefusal(db, device.jkt, now) : null;
-    if (refusal !== null) {
-      throw new GrantError(400, "access_denied", "this device's key cannot be registered", refusal);
+    if (again === null) {
+      const refusal = keyRefusal(db, device.jkt, now);
+      // What is the matter with the code first, so that its person knows whether to ask for another;
+      // but a revoked key is that, whatever it comes with.
+      if (refusal !== "revoked") {
+        goodCode(db, { secret, fingerprint: o.fingerprint }, device.jkt, now);
+      }
+      if (refusal !== null) {
+        const why = "this device's key cannot be registered";
+        throw new GrantError(400, "access_denied", why, refusal);
+      }
     }
     const confirmKey = thumbprint(confirm);
     // Two keys: the device key signing a confirmation would leave the passphrase guarding nothing.
@@ -352,13 +360,18 @@ function takenBefore(
   return waiting === undefined ? null : row.user_id;
 }
 
-/** The code taken, once, in the transaction: its account. */
-function takeCode(db: DatabaseSync, code: TakenCode, device: string, now: number): string {
+/** The code when it can be taken now; else what is the matter with it, as the grant's refusal. */
+function goodCode(db: DatabaseSync, code: TakenCode, device: string, now: number): CodeRow {
   const row = codeRow(db, code.secret);
   if (row === undefined) {
     throw new GrantError(400, "invalid_grant", "not a pairing code of this hub");
   }
-  if (row.used !== null) {
+  // Taken by this very device, which never got in with it and is late: not somebody else's doing.
+  const late =
+    row.used_by === device &&
+    db.prepare("SELECT 1 FROM devices WHERE id = ? AND last_seen IS NULL").get(device) !==
+      undefined;
+  if (row.used !== null && !late) {
     throw new GrantError(
       400,
       "invalid_grant",
@@ -368,7 +381,7 @@ function takeCode(db: DatabaseSync, code: TakenCode, device: string, now: number
   }
   // One of an earlier certificate (the hub's changed since) is as one replaced.
   const replaced = row.replaced !== null || row.fingerprint !== code.fingerprint;
-  if (replaced || now >= row.expires) {
+  if (late || replaced || now >= row.expires) {
     throw new GrantError(
       400,
       "invalid_grant",
@@ -376,10 +389,16 @@ function takeCode(db: DatabaseSync, code: TakenCode, device: string, now: number
       "pair_code_expired",
     );
   }
+  return row;
+}
+
+/** The code taken, once, in the transaction: its account. */
+function takeCode(db: DatabaseSync, code: TakenCode, device: string, now: number): string {
+  const { user_id } = goodCode(db, code, device, now);
   db.prepare("UPDATE lan_pair_codes SET used = ?, used_by = ? WHERE key_hash = ?").run(
     now,
     device,
     secretHash(code.secret),
   );
-  return row.user_id;
+  return user_id;
 }

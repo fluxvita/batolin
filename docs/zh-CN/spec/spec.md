@@ -2598,7 +2598,7 @@ sequenceDiagram
 
 - `batolin hub user add <名字>` 给新账号生成一个配对码，由两部分组成：一个 128 位的随机密钥，和中枢证书的完整指纹（256 位），合起来按 Crockford base32 编码（约 77 个字符，5 个一组，用连字符隔开；读的时候不分大小写，不计空白和连字符，`O` 当 `0`，`I`、`L` 当 `1`）。它只在那一次确认的回复（`proposal.confirm` 的 `pair_code`）里给，显示在确认的那个终端里，中枢只存密钥的 SHA-256，不进事件、日志和运行记录；`batolin ui` 不确认 `user.add`，指向终端。管理员当面或经可信的渠道把它交给那个人。有效期 24 小时（初值），只能用一次。
 - **作废和再要一个**：对没有过设备的账号再执行一次 `hub user add <名字>`，照样要确认：以前给的没用过的码作废，出新码。丢了、过期了、确认的回复没收到，都这样办。账号有过设备的、管理员自己的账号，这一版拒绝。
-  - 账号名下只有从没连上过的设备时，不算有过设备：它们的登记删掉、令牌作废，出新码。是删掉，不是吊销：吊销过的钥匙再也进不来，而那可能正是本人的电脑，只是答复没收到。提案内容由中枢加上 `never_connected`（`[{device, device_name}]`），确认页写明是哪台、核对码是多少；确认时和当时列的不同，落成 `failed`，`reason` 为 `not_allowed`。
+  - 账号名下只有从没连上过的设备时，不算有过设备：它们的登记删掉、令牌作废，出新码。是删掉，不是吊销：吊销过的钥匙再也进不来，而那可能正是本人的电脑，只是答复没收到。已经吊销的不删、不列，那把钥匙照旧进不来（5.10），账号仍可以拿到新码。提案内容由中枢加上 `never_connected`（`[{device, device_name}]`），确认页写明是哪台、核对码是多少；确认时和当时列的不同，落成 `failed`，`reason` 为 `not_allowed`。
 - 那个人在自己的设备上执行 `batolin device join --lan <地址> --pair <配对码>`：设备先核对中枢出示的证书 DER 的 SHA-256 和配对码里的指纹一致（4.15 `cloud.json`「加入的那一次连接」），不一致就停，什么都不交出去；一致才让人设口令、生成确认密钥，再在这条已经认准的连接上交出配对密钥和确认公钥。先核对指纹再让人设口令，这一步在一条单独的连接上只看证书，什么都不发。中枢核对后，这台设备和它的确认密钥在同一个事务里登记到这个账号，设备把这张证书写进 `cloud.json`；命令行向本人列出这台设备的核对码和这个账号已登记的其他设备（上面「人」）。
 - **谁先用掉配对码，谁就是这个账号**，所以用掉的那一刻通知管理员（`pair_code.used`）。码用过了、过期或作废的，拒绝时分开说：用过了的，`device join` 写明已经有人用它加入了，请马上告诉管理员，不说成码写错了。
 - 配对码不按账号计错，只按来源地址限速（初值每分钟 10 次）：128 位猜不出来，按账号计错，别人就能故意输错让它作废。中枢正在移交时不收，回 `temporarily_unavailable`。码里是中枢证书的指纹，所以移交、换证书之后，以前给的码都作废，`hub user ls` 也不再说它们等着用。
@@ -2706,7 +2706,7 @@ sequenceDiagram
 | `POST /lan/join/reveal` | 参数：`join_id`、`n_d`。带 DPoP 证明，公钥必须就是这个 `join_id` 在 commit 时报的 `device_jwk`，否则回 `invalid_dpop_proof`、这条加入不受影响（知道 `join_id` 的别人作废不了它）。中枢核对 `SHA-256(n_d)` 等于 `commit`，不等回 `invalid_grant`、这条加入作废。成功回 `{device_code, user_code, check_code, interval, expires_in}`，同 5.10 的 `device_authorization`，`expires_in` 初值 300 秒；`check_code` 是中枢按 5.11「设备加入」的公式算的，设备自己也算一遍，不一致就放弃。 |
 
 - 之后设备照 5.10 在 `/oauth/token` 上用设备码轮询。批准之后的回复除了 5.10 的各项，另带 `account`（`lan:<名字>`）和 `network_id`、`epoch`、`fingerprint`。设备核对：`fingerprint` 等于它在这次加入的第一个请求时记下的指纹，`network_id` 等于 commit 回复里的，不一致就放弃（用 `device.withdraw` 退掉、什么都不写）。之后照 5.11 先让本人确认账号，再写 `cloud.json`；写进去的证书和指纹是设备自己观察到的那张。
-- 一个人的第一台设备用配对码时，不走这两个端点：`/oauth/token` 另有一种 `grant_type`，`urn:batolin:params:oauth:grant-type:pair_code`，参数 `pair_key`、`device_jwk`、`confirm_jwk`、`device_name`，带 DPoP 证明。`pair_key` 是配对码里 16 字节随机密钥的 base64url。设备在发这个请求之前，先核对证书指纹等于配对码里的指纹。回复同设备码的，另带账号、`network_id`、纪元号和指纹。拒绝时 `error` 为 `invalid_grant`，`batolin_error` 是 `pair_code_used`（用过了）或 `pair_code_expired`（过期，或者被更新的码作废），都不是的不带；用掉了码、却没收到答复的那台设备，可以用同一把设备钥匙、同一个码再来，只要它还从没连上过中枢（没有成功的 `hello`），而且码还在 24 小时之内：中枢再答一次，不再登记、不再通知管理员；以这一次交来的确认密钥为准，替换原来的。连上过的，同一个码回 `pair_code_used`。
+- 一个人的第一台设备用配对码时，不走这两个端点：`/oauth/token` 另有一种 `grant_type`，`urn:batolin:params:oauth:grant-type:pair_code`，参数 `pair_key`、`device_jwk`、`confirm_jwk`、`device_name`，带 DPoP 证明。`pair_key` 是配对码里 16 字节随机密钥的 base64url。设备在发这个请求之前，先核对证书指纹等于配对码里的指纹。回复同设备码的，另带账号、`network_id`、纪元号和指纹。拒绝时 `error` 为 `invalid_grant`，`batolin_error` 是 `pair_code_used`（用过了）或 `pair_code_expired`（过期，或者被更新的码作废），都不是的不带；用掉了码、却没收到答复的那台设备，可以用同一把设备钥匙、同一个码再来，只要它还从没连上过中枢（没有成功的 `hello`），而且码还在 24 小时之内：中枢再答一次，不再登记、不再通知管理员；以这一次交来的确认密钥为准，替换原来的。连上过的，同一个码回 `pair_code_used`；从没连上过、码过了期才来的，回 `pair_code_expired`，不回用过了：该做的是再要一个码，不是报告有人抢先。
 - 中枢那台机器自己的成员设备在 `hub start` 时登记，不走这些端点。
 
 **控制通道里多出来的操作**（只在 `lan` 模式下有，其余照 5.10）
