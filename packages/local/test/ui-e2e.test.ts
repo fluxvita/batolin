@@ -335,8 +335,13 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       const of = (sel: string) => `document.querySelectorAll('${sel}').length`;
       const [hi, dim] = ["is-hi", "is-dim"].map((c) => of(`#territory-graph [data-seat].${c}`));
       const chosen = of("#tl-body .tl-row.is-hi");
+      // Timeline dock starts collapsed ("compact") by default; expand it before clicking a row.
       await cdp.waitFor(
-        `${of("#territory-graph [data-seat]")} >= 5 && ${of("#tl-body .tl-row")} > 0`,
+        `${of("#territory-graph [data-seat]")} >= 5 && document.getElementById("timeline-dock")?.classList.contains("is-compact") === true && document.getElementById("tl-body")?.hidden === true`,
+      );
+      await cdp.click("#tl-toggle-size");
+      await cdp.waitFor(
+        `document.getElementById("tl-body")?.hidden === false && ${of("#tl-body .tl-row")} > 0`,
       );
       // The line's messages come in one after another, and its threads with them: until none has for
       // a while, the row that is pressed may move away.
@@ -3443,7 +3448,14 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.click("#drawer-close");
       await cdp.waitFor('document.getElementById("seat-drawer").hidden');
 
-      // 1. Board bottom timeline shows both rows with the shared title and reciprocal "also to @…" notes.
+      // 1. Board bottom timeline starts collapsed by default; expanding shows both rows with the shared title and reciprocal "also to @…" notes.
+      assert.equal(
+        await cdp.eval<boolean>('document.getElementById("tl-body").hidden'),
+        true,
+        "timeline body should start collapsed by default",
+      );
+      await cdp.click("#tl-toggle-size");
+      await cdp.waitFor('document.getElementById("tl-body").hidden === false');
       await cdp.waitFor(
         'Array.from(document.querySelectorAll("#tl-body .tl-row")).filter((r) => (r.textContent ?? "").includes("Audit release tag together")).length === 2',
       );
@@ -3462,7 +3474,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         `expected @ui row with 'also to @orch' in timeline: ${JSON.stringify(tlRows)}`,
       );
 
-      // Collapsed single-row timeline dock hides #tl-body cleanly; restoring normal height shows rows again.
+      // Collapsing hides #tl-body cleanly; restoring normal height shows rows again.
       await cdp.click("#tl-toggle-size");
       await cdp.waitFor('document.getElementById("tl-body").hidden === true');
       await cdp.click("#tl-toggle-size");
@@ -3691,6 +3703,136 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       );
       await cdp.waitFor(
         `document.querySelector(${JSON.stringify(threadTurnSel)}) === null && document.querySelector("#drawer-sent-list .msg-turn-ended") === null`,
+      );
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  it("shows was_seat reasons, copies 'join <line>:<seat>' for removed seats, and gives free left seats back with confirmation (#878)", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.querySelectorAll("#territory-graph [data-seat]").length >= 1',
+      );
+      await cdp.chooseLine("solo-desk");
+      await cdp.waitFor(
+        "document.querySelector('#territory-graph [data-seat=\"frontend\"]') !== null",
+      );
+      await cdp.eval(`(() => {
+        if (document.querySelector("#triage-dock .triage-stack") !== null) {
+          document.querySelector("#triage-dock .triage-pill")?.click();
+        }
+      })()`);
+      await cdp.waitFor(
+        `(() => {
+          if (document.querySelector("#triage-dock .triage-stack") !== null) return false;
+          const n = document.querySelector('#territory-graph [data-seat="frontend"]');
+          if (!n) return false;
+          const r = n.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) return false;
+          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          return hit?.closest?.('#territory-graph [data-seat="frontend"]') !== null;
+        })()`,
+      );
+      await cdp.clickReal('#territory-graph [data-seat="frontend"]');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && document.getElementById("drawer-rebind-seat-btn") !== null',
+      );
+      await cdp.click("#drawer-rebind-seat-btn");
+      await cdp.waitFor(
+        '!document.getElementById("seat-rebind-sheet").hidden && document.querySelectorAll("#seat-rebind-sheet .sr-was-seat").length === 3',
+      );
+
+      // Verify quoted session names, all 3 was_seat action states, and zero horizontal overflow
+      const wasSnapshot = await cdp.eval<{
+        plainExists: boolean;
+        plainHasWas: boolean;
+        docsQuoted: string;
+        docsSummary: string;
+        hasGiveDocs: boolean;
+        scratchQuoted: string;
+        scratchCode: string;
+        backendQuoted: string;
+        backendHeld: string;
+        overflowPx: number;
+      }>(`(() => {
+        const sheet = document.getElementById("seat-rebind-sheet");
+        const row = (id) => sheet.querySelector(\`.sr-session-row[data-session-id="\${id}"]\`);
+        const plain = row("sess-open-cc-plain");
+        const docs = row("sess-left-docs");
+        const scratch = row("sess-open-agy-2");
+        const backend = row("sess-rebound-backend");
+        return {
+          plainExists: plain !== null,
+          plainHasWas: Boolean(plain?.querySelector(".sr-was-seat")),
+          docsQuoted: docs?.querySelector(".sr-session-quoted")?.textContent ?? "",
+          docsSummary: docs?.querySelector(".sr-was-summary")?.textContent ?? "",
+          hasGiveDocs: Boolean(docs?.querySelector('[data-give-was-seat="solo-desk:docs"]')),
+          scratchQuoted: scratch?.querySelector(".sr-session-quoted")?.textContent ?? "",
+          scratchCode: scratch?.querySelector(".sr-was-join-code")?.textContent ?? "",
+          backendQuoted: backend?.querySelector(".sr-session-quoted")?.textContent ?? "",
+          backendHeld: backend?.querySelector(".sr-was-held")?.textContent ?? "",
+          overflowPx: sheet.scrollWidth - sheet.clientWidth,
+        };
+      })()`);
+      assert.equal(wasSnapshot.plainExists, true);
+      assert.equal(wasSnapshot.plainHasWas, false);
+      assert.equal(wasSnapshot.docsQuoted, '"solo-desk:docs"');
+      assert.match(
+        wasSnapshot.docsSummary,
+        /Was solo-desk:docs.*it left.*no session holds solo-desk:docs now/,
+      );
+      assert.equal(wasSnapshot.hasGiveDocs, true);
+      assert.equal(wasSnapshot.scratchQuoted, '"solo-desk:scratch"');
+      assert.equal(wasSnapshot.scratchCode, "join solo-desk:scratch");
+      assert.equal(wasSnapshot.backendQuoted, '"solo-desk:backend"');
+      assert.equal(wasSnapshot.backendHeld, "Another session holds solo-desk:backend now.");
+      assert.ok(
+        wasSnapshot.overflowPx <= 1,
+        `unexpected sheet horizontal overflow: ${wasSnapshot.overflowPx}px`,
+      );
+
+      // 1. Copy "join solo-desk:scratch" for the removed seat
+      await cdp.click('#seat-rebind-sheet [data-copy-was-join="join solo-desk:scratch"]');
+      await cdp.waitFor(
+        '(document.querySelector(\'#seat-rebind-sheet [data-copy-was-join="join solo-desk:scratch"]\')?.textContent ?? "").includes("Copied") && !document.getElementById("now-receipt").hidden',
+      );
+      const receiptText = await cdp.eval<string>(
+        'document.getElementById("now-receipt")?.textContent ?? ""',
+      );
+      assert.equal(receiptText, 'Copied "join solo-desk:scratch".');
+
+      // 2. Give free seat solo-desk:docs back to sess-left-docs with the confirmation step
+      await cdp.click('#seat-rebind-sheet [data-give-was-seat="solo-desk:docs"]');
+      await cdp.waitFor('document.getElementById("sr-confirm-rebind-btn") !== null');
+      const confirmText = await cdp.eval<string>(
+        'document.getElementById("seat-rebind-sheet")?.textContent ?? ""',
+      );
+      assert.ok(
+        confirmText.includes("solo-desk:docs") &&
+          confirmText.includes('"solo-desk:docs"') &&
+          confirmText.includes("currently has no active session"),
+        `expected solo-desk:docs confirmation details, got: ${confirmText}`,
+      );
+      await cdp.click("#sr-confirm-rebind-btn");
+      await cdp.waitFor('document.getElementById("seat-rebind-sheet").hidden');
+
+      // Re-opening Change session now shows sess-left-docs holding solo-desk:docs with no was_seat warning
+      await cdp.click("#drawer-rebind-seat-btn");
+      await cdp.waitFor(
+        '!document.getElementById("seat-rebind-sheet").hidden && document.querySelector(\'#seat-rebind-sheet [data-disabled-session-id="sess-left-docs"]\') !== null',
+      );
+      const reboundRowText = await cdp.eval<string>(
+        'document.querySelector(\'#seat-rebind-sheet [data-disabled-session-id="sess-left-docs"]\')?.textContent ?? ""',
+      );
+      assert.ok(
+        reboundRowText.includes("Already seat solo-desk:docs") &&
+          !reboundRowText.includes("is no longer a seat"),
+        `expected sess-left-docs to hold solo-desk:docs after rebind, got: ${reboundRowText}`,
       );
 
       assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
