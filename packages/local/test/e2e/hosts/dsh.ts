@@ -154,6 +154,10 @@ async function withSeats(t: TestContext, seats: Seat[], refusedKey?: string) {
     });
   configure();
   batolinOnPath(box);
+  // By the way dsh is run: these tests' batolin, not the person's own.
+  const { stdout: found } = await run(box, ["--which", "batolin", "dsh"]);
+  const bin = join(box.userHome, "bin");
+  assert.deepEqual(found.trim().split("\n"), [join(bin, "batolin"), join(bin, "dsh")]);
   await localsUp(all, [box]);
   const ops = await seat(box, "ops");
   /** What `ops` was sent: by whom, and what. */
@@ -202,12 +206,17 @@ function batolinOnPath(box: Device): void {
 }
 
 const bash = (command: string): Played => ({ tool: "bash", input: { command } });
+/** Where that is the `batolin` it finds, and else not at all. */
+const withBatolin = (box: Device, command: string): Played => {
+  const its = join(box.userHome, "bin", "batolin");
+  return bash(`[ "$(command -v batolin)" = '${its}' ] || exit 98; ${command}`);
+};
 
 /** It answers a message the way the message itself says to. */
-const replies = (text: string) => (messages: string) => {
+const replies = (box: Device, text: string) => (messages: string) => {
   const how = [...messages.matchAll(/batolin reply [0-9A-Z]{4,}/g)].at(-1)?.[0];
   assert.ok(how !== undefined, "the message says how to reply");
-  return bash(`echo "${text}" | ${how}`);
+  return withBatolin(box, `echo "${text}" | ${how}`);
 };
 
 // Fails if what a session's command sends is not the seat's; or if, without the seat's credential,
@@ -218,8 +227,11 @@ async function recognized(t: TestContext): Promise<void> {
   ]);
   const send = (text: string) => `echo ${text} | batolin send ops - --line team`;
   await say("helper", "word-send", [
-    bash(send("as-the-seat")),
-    bash(`unset BATOLIN_CREDENTIAL; ${send("with-no-credential")}; echo "ended with $?"`),
+    withBatolin(box, send("as-the-seat")),
+    withBatolin(
+      box,
+      `unset BATOLIN_CREDENTIAL; ${send("with-no-credential")}; echo "ended with $?"`,
+    ),
   ]);
   await heard("word-send");
   await say("helper", "word-after");
@@ -307,12 +319,10 @@ async function keyRefused(t: TestContext): Promise<void> {
       /dsh's API key was refused/.test((await box.cli(command)).all) ? true : null,
     );
   }
+  // What was asked with the refused key is not among what the model heard, then or later.
+  assert.deepEqual(model.heard, []);
   configure({ helper: "made-up" });
-  // From here on all that is heard was asked with the key that works.
-  const before = model.heard.length;
-  const now = await all.wait("the message, once the key works", async () => {
-    return model.heard.slice(before).find((m) => m.includes("word-first")) ?? null;
-  });
+  const now = await heard("word-first");
   assert.equal(now.split("say word-first").length, 2, "once");
   await say("helper", "word-after");
   assert.equal((await heard("word-after")).split("say word-first").length, 2, "and not again");
@@ -333,14 +343,14 @@ async function wholeWay(t: TestContext): Promise<void> {
       const its = (await got()).filter((m) => m === `seat ${name}: ${text}`);
       return its.length > 0 ? its.length : null;
     });
-  await Promise.all(names.map((n) => say(n, `word-first-${n}`, [replies(`first of ${n}`)])));
+  await Promise.all(names.map((n) => say(n, `word-first-${n}`, [replies(box, `first of ${n}`)])));
   for (const n of names) assert.equal(await answered(n, `first of ${n}`), 1);
-  await say("one", "word-second", [replies("second")]);
+  await say("one", "word-second", [replies(box, "second")]);
   assert.equal(await answered("one", "second"), 1);
   assert.match(await heard("word-second"), /word-first-one/, "the same session");
   await box.ok(["local", "stop"]);
   await localsUp(all, [box]);
-  await say("one", "word-third", [replies("third")]);
+  await say("one", "word-third", [replies(box, "third")]);
   assert.equal(await answered("one", "third"), 1);
   const third = await heard("word-third");
   assert.match(third, /word-first-one/, "the same session, batolin started again");

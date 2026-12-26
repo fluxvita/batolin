@@ -10,7 +10,14 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
@@ -32,7 +39,10 @@ export type Played =
 
 export interface PlayedModel {
   url: string;
-  /** What each request had in it that a person or batolin wrote: the messages, as JSON. */
+  /**
+   * What each request had in it that a person or batolin wrote: the messages, as JSON. Not those
+   * it was made to refuse, which may come again.
+   */
   heard: string[];
 }
 
@@ -58,11 +68,11 @@ export async function playedModel(
       const wantsTitle =
         /title/i.test(JSON.stringify(p["system"] ?? "")) &&
         !(Array.isArray(p["tools"]) && p["tools"].length > 0);
-      if (!wantsTitle) heard.push(messages);
       const title = Object.entries(titles).find(([word]) => messages.includes(word))?.[1];
       const { "x-api-key": named, authorization } = q.headers;
       const key = String(named ?? authorization ?? "").replace(/^Bearer /, "");
       const played = (wantsTitle ? null : answer(messages, key)) ?? { text: "Done." };
+      if (!wantsTitle && !("status" in played)) heard.push(messages);
       if ("status" in played) {
         a.writeHead(played.status, { "content-type": "application/json" });
         const error = { type: played.error, message: played.says };
@@ -127,21 +137,27 @@ export const refused = (d: Device): string[] => {
   return existsSync(file) ? readFileSync(file, "utf8").trim().split("\n") : [];
 };
 
-/** `dsh` on the device's PATH: the real one, with the Node.js of these tests, kept to this computer. */
+/**
+ * `dsh` on the device's PATH: the real one, with the Node.js of these tests, kept to this computer.
+ * What is in the device's own directory is found first, and of the Node.js nothing but itself:
+ * beside it may be the person's own batolin.
+ */
 export function realDsh(d: Device): string {
   assert.ok(DSH !== null);
   const bin = join(d.userHome, "bin");
   mkdirSync(bin, { recursive: true });
   const exe = join(bin, "dsh");
-  const path = `${dirname(DSH)}:${dirname(process.execPath)}`;
+  const node = join(bin, "node");
+  if (!existsSync(node)) symlinkSync(process.execPath, node);
   const only = new URL("./only-loopback.ts", import.meta.url).href;
   writeFileSync(
     exe,
     `#!/bin/sh
-export PATH="${path}:$PATH" BL_TEST_REFUSED="${join(d.userHome, "refused")}"
+export PATH="${bin}:${dirname(DSH)}:/usr/bin:/bin" BL_TEST_REFUSED="${join(d.userHome, "refused")}"
 export NODE_OPTIONS="$NODE_OPTIONS --import=${only}"
-# As the test asks what holds dsh: another program by the same way.
+# As the test asks what holds dsh, and what it finds: another program by the same way.
 if [ "$1" = --run-node ]; then shift; exec node "$@"; fi
+if [ "$1" = --which ]; then shift; for name; do command -v "$name"; done; exit; fi
 exec "${DSH}" "$@"
 `,
   );

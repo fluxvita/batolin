@@ -55,12 +55,15 @@ export const allLater: Record<Question, Answer> = {
 /**
  * Fails where a program run here could write the person's own home directory (not HOME, which is
  * the test's): looked at before a seat that may run any command is started. It is asked, and
- * nothing is written.
+ * nothing is written. An account of its own for the tests is not enough: that can write its home.
  */
 export function homeNotWritable(): void {
   const home = userInfo().homedir;
-  assert.throws(
-    () => accessSync(home, constants.W_OK),
-    `${home} can be written from here: run this where it cannot`,
-  );
+  try {
+    accessSync(home, constants.W_OK);
+  } catch (e) {
+    if (["EPERM", "EACCES", "EROFS"].includes(String((e as NodeJS.ErrnoException).code))) return;
+    throw e;
+  }
+  assert.fail(`${home} can be written from here: run this where it cannot`);
 }
