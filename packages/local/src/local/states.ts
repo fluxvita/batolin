@@ -131,7 +131,7 @@ interface Tracked {
   /**
    * The last turn ended with a host error (4.11, 4.16): the seq of the report that said so, and
    * its class; null when it did not, or once cleared (a newer turn start or busy report, the
-   * host waiting on a person). Not exposed: the first version has no `attention`.
+   * host waiting on a person). Shown as the state object's `attention`.
    */
   hostError: { at: number; error: HostErrorClass } | null;
   /** Whether the state last set was blocked on a host error (see set()). */
@@ -162,6 +162,18 @@ export interface StateView {
    * so for delivery, hand-off and stopping once idle it counts as idle. Internal.
    */
   hostError: boolean;
+  /** Why the last turn ended, while the seat is blocked on that (4.16 `attention`), or null. */
+  attention: Attention | null;
+}
+
+/**
+ * The part of 4.16's `attention` the first version has: a turn a host error ended. What waits on a
+ * person's approval or answer is `waiting_for`'s alone.
+ */
+export interface Attention {
+  reason: "host_error" | "quota" | "account";
+  since: string;
+  error: HostErrorClass;
 }
 
 /** Whether a view counts as idle where 4.16 says a host-error blocked does. */
@@ -251,6 +263,16 @@ export class States {
     if (instance === null || instance.ended !== null) return null;
     const t = this.track(line, seat, instance);
     return this.toView(t);
+  }
+
+  /** `seat clear` (4.16): a turn that a host error ended no longer blocks the seat. */
+  clearHostError(line: string, seat: string): void {
+    const instance = this.o.store.identities.seat(line, seat)?.instance ?? null;
+    if (instance === null || instance.ended !== null) return;
+    const t = this.track(line, seat, instance);
+    if (t.hostError === null) return;
+    this.setHostError(t, null);
+    this.synthesize(t);
   }
 
   /** When the adapter observed what it last reported for the seat's instance (its seq), or null. */
@@ -892,6 +914,8 @@ export class States {
   }
 
   private toView(t: Tracked): StateView {
+    const hostError = t.state === "blocked" && t.setOnHostError;
+    const error = hostError ? (t.hostError?.error ?? null) : null;
     return {
       line: t.line,
       seat: t.seat,
@@ -901,7 +925,15 @@ export class States {
       waitingFor: t.waitingFor,
       skipsConfirmation: t.skipsConfirmation,
       lastActive: t.lastReport === null ? null : new Date(t.lastReport).toISOString(),
-      hostError: t.state === "blocked" && t.setOnHostError,
+      hostError,
+      attention:
+        error === null
+          ? null
+          : {
+              reason: error === "quota" || error === "account" ? error : "host_error",
+              since: new Date(t.since).toISOString(),
+              error,
+            },
     };
   }
 
