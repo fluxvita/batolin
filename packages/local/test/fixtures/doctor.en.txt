@@ -33,6 +33,36 @@ hub: connected (https://192.0.2.7:7443)
 # cloud_is
 cloud: not joined
 cloud: unknown (local process too old)
+# state_connecting
+connecting
+# state_connected
+connected
+# state_offline
+offline
+# state_replaced
+replaced
+# state_revoked
+revoked
+# state_reregister_required
+reregister_required
+# state_not_admitted
+not_admitted
+# state_unusable
+unusable
+# builtin_running
+running
+# builtin_starting
+starting
+# builtin_backoff
+backoff
+# builtin_unavailable
+unavailable
+# builtin_disabled
+disabled
+# builtin_stopping
+stopping
+# builtin_waiting_external
+waiting_external
 # rules_ok
 rules and config.json: ok
 # rules_problems

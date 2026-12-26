@@ -5,6 +5,7 @@ import { type Chinese, type Language, speaker } from "./catalogue.ts";
 
 export const en = {
   why: "Choose a passphrase for batolin on this computer, not the one you log in with. It protects the confirm key, which confirms changes to the network. batolin cannot recover it.",
+  asked: "{prompt}: ",
   again: "{prompt}, again",
   not_same: "the two passphrases typed are not the same",
   not_terminal:
@@ -32,6 +33,7 @@ export const zh: Chinese<typeof en> = {
     "3b6a8d9c",
     "给这台电脑上的 batolin 定一个口令，不要用电脑的登录密码。它保护确认密钥，改动网络都靠它确认。忘了找不回来。",
   ],
+  asked: ["868131e9", "{prompt}："],
   again: ["7c361854", "{prompt}，再输一遍"],
   not_same: ["1ef37036", "两次输的口令不一样"],
   not_terminal: ["854e4db2", "不在终端里：把口令放进只有你能读的文件，用 {option} <path> 给"],

@@ -254,6 +254,46 @@ Later: batolin line use team
 ◇  Not waiting any more  batolin device approve approves one that joins later
 │
 
+# the same, Enter pressed at once
+?
+Several computers used together?
+A hub connects your computers, so that sessions on them can message each other: one computer runs it, the others join.
+  - Not now | default
+  - Start a hub on this computer
+  - Join a hub that is there already
+Later: batolin start --several
+◇  The hub runs on this computer
+│
+?
+Which line do your computers share?
+A line is a group of sessions that message each other, for example one per project. Sessions on a shared line reach each other from any of your computers. Each computer has a line default of its own, which is not shared.
+  - team
+  - A new line…
+◇  team is shared
+│
+?
+Make team your default line?
+Commands you type use it when you don't name another.
+  - Yes | default
+  - No, keep default
+Later: batolin line use team
+◇  team is the default line  sessions on another line stay there; to move one, say in it: join batolin's line team as <name>
+│
+◇  Waiting for the other computer to join
+│  There: install batolin, run batolin start, and choose “Join a hub that is there already”. It is asked about here as soon as it joins.
+│  If it does not find the hub: batolin device join --lan [::1]:<port>, then batolin device lines add team
+│  Enter: stop waiting; what is done stays.
+
+
+◇  A computer is approved
+│
+◇  Waiting for it to choose its lines, or for another computer to join
+│  Enter: stop waiting; what is done stays.
+│  “laptop” takes part in team now
+│
+◇  Not waiting any more  batolin device approve approves one that joins later
+│
+
 # a hub for this computer only
 ?
 Several computers used together?

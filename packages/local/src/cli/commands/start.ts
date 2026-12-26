@@ -1394,10 +1394,12 @@ export function startCommand(deps: StartDeps = {}): Command {
       if (stopped !== null) last.push(...stopped);
       const well = !failed && stopped === null && check.code === EXIT.ok;
       if (drawn !== null) {
-        // Each in its own language, for whoever reads neither page well (decision 0054, 2).
-        if (tellsLanguage(home)) last.push(...inEachLanguage(ctx.env));
+        // Each in its own language, for whoever reads neither page well (decision 0054, 2). Last,
+        // after what to do next; not where it stopped: there the way on is all that is said.
+        const after = stopped === null && tellsLanguage(home) ? inEachLanguage(ctx.env) : [];
         drawn.close(last, {
           ready: well ? w("ready") : null,
+          after,
           next:
             stopped !== null
               ? null
