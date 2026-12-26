@@ -697,7 +697,9 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
    * A seat was unregistered: for its session that is leaving it (4.2 "离开"), or a session named for the
    * seat would be claimed as it again at the next list: a closed one too, where its host lists those
    * (Antigravity). The same for any other listed by that name now; one that waits for the seat, having
-   * joined it, takes it still (nextFor). Not a session that has become another seat since. Its last
+   * joined it, takes it still (nextFor). So too any other that joined it, and is closed: it was the
+   * seat, waited for it, or lost it, is in no list now, and with its record only dropped would be the
+   * seat again by its name once opened. Not a session that has become another seat since. Its last
    * session, when it is listed; null otherwise. Whether it is open is not known in every host.
    */
   leftByUnregister(
@@ -706,6 +708,14 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     instance: InstanceRecord | null,
   ): { host: string; session_name: string | null } | null {
     const { identities, joins } = this.o.store;
+    const waits = new Set(this.joined.waitingFor(line, seat).map((w) => w.sessionId));
+    const records = joins.ofSeat(line, seat).filter((r) => !waits.has(r.sessionId));
+    for (const { host, account, sessionId, name, pid, pidStart } of records) {
+      joins.leave({
+        ...{ host, account, sessionId, name, pid, pidStart, line, seat },
+        ...{ seen: this.now(), why: "unregistered" },
+      });
+    }
     const free = (host: string, sessionId: string) =>
       // One batolin started comes and goes with its launcher (4.8). Of the other two either would do
       // for a session that joined and is open: each is there for the one the other does not know.
@@ -726,8 +736,13 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     if (instance === null || host === null || sessionId === null || !free(host, sessionId)) {
       return null;
     }
-    this.takenFrom([line, seat], instance, "unregistered");
+    // What is kept of it now is of another seat, or of its waiting: that stays, closed or open.
+    const elsewhere = (r: JoinRecord) => r.sessionId === sessionId && r.supersededBy === null;
+    if (joins.ofHost(host).some(elsewhere)) return null;
     const s = this.listed.get(host)?.find((x) => x.session_id === sessionId);
+    // One that joined and is closed: left as its record has it, name and all.
+    const done = records.some((r) => r.host === host && r.sessionId === sessionId);
+    if (s !== undefined || !done) this.takenFrom([line, seat], instance, "unregistered");
     return s === undefined ? null : { host, session_name: s.name };
   }
 
