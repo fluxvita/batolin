@@ -253,6 +253,9 @@ seat dev on line team has no network, whatever your own Codex settings say: what
 seat dev on line team does not read its repository's .codex (its MCP servers, hooks and rules among it)
 # mode_in_argv
 the seat team:dev gives --permission-mode in start.argv, which batolin does not read: write it as start.permission_mode, or a read-only seat is not kept from changing batolin's configuration
+# old_values
+values that seats had in start.env are still in batolin's old records: 30 MB free on the disk are needed. They are cleared the next time batolin starts
+values that seats had in start.env are still in batolin's old records: permission denied. They are cleared the next time batolin starts
 # not_started
 seat dev on line team is not started: permission denied
 # path_mute

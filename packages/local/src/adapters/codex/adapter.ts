@@ -445,7 +445,29 @@ export class CodexAdapter {
     controller: AbortController,
   ): Promise<void> {
     // A person may have this session open in Codex's TUI: exec does not say so (item 2).
-    const batch = this.runOne({ ...info, resume: id, prompt: event.text }, controller);
+    let read = false;
+    const onRead = () => {
+      read = true;
+    };
+    const run = async () =>
+      this.runOne({ ...info, resume: id, prompt: event.text, onRead }, controller);
+    // Nobody else hears of what it throws (#919): the adapter would end, and its other seats' turns
+    // with it. Sent again only where the session did not have it yet. That holds because runBatch
+    // throws nothing once Codex is started: from then on the message may be in the session, seen or
+    // not.
+    const batch = run().catch((error: unknown): BatchResult => {
+      controller.abort();
+      return {
+        ...{ sessionId: read ? id : null, read, failure: read ? null : "not_started" },
+        ...{ turn: read ? "failed" : null, turnFailure: read ? "unknown" : null },
+        ...{
+          timedOut: false,
+          exit: null,
+          signal: null,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      };
+    });
     await this.reportState(id);
     const result = await batch;
     if (!result.read) {
