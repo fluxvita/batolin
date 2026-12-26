@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import { freePort } from "../hub/ports.ts";
 import { type Answer, type Device, devices, PASS } from "./devices.ts";
+import { englishLeft } from "./english-left.ts";
 import { NOT_AMONG_FEW } from "./few.ts";
 import { connected, hubUp, localsUp } from "./steps.ts";
 
@@ -28,12 +29,7 @@ it("added, invited, removed: nothing in English", {
     const r = await d.cli(argv, { answers, env: { BATOLIN_LANG: "zh" } });
     assert.equal(r.code === 0, ok, `${argv.join(" ")}\n${r.all}`);
     said.push(`$ ${argv.join(" ")}\n${r.all}`);
-    // What is no sentence of ours: a command with its options and what stands for their values.
-    const rest = r.all.replace(
-      /(?:batolin|btl) [a-z-]+(?: [a-z-]+)*(?: (?:--[a-z-]+|<[^>]*>|\S+))*/g,
-      "·",
-    );
-    assert.doesNotMatch(rest, /[A-Za-z][a-z']+(?: [A-Za-z][a-z']+){2,}/, argv.join(" "));
+    assert.deepEqual(englishLeft(r.all), [], argv.join(" "));
     return r.all;
   };
   await zh(box, ["line", "share", "team"]);
