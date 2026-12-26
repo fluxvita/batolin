@@ -11,6 +11,8 @@ import { hubStanding, leftHub } from "../local/hub-standing.ts";
 import { VERSION } from "../version.ts";
 import { newerThanThis } from "./hub-renew.ts";
 import { visible } from "./picker.ts";
+import type { Language } from "./words/catalogue.ts";
+import { sharedWords } from "./words/shared.ts";
 
 type Finding = Check & { host: string };
 
@@ -18,14 +20,13 @@ type Finding = Check & { host: string };
  * What to say of a hub that runs another version than this command line's (5.11), and what to do;
  * null when it runs this one, or none runs.
  */
-export function otherVersion(s: HubStatus): string | null {
+export function otherVersion(s: HubStatus, language: Language): string | null {
   // One that does not answer says nothing of its version.
   if (!s.running || !answered(s) || s.version === VERSION) return null;
-  const its = s.version === null ? "an older version" : `version ${visible(s.version)}`;
-  if (newerThanThis(s.version)) {
-    return `it runs ${its}, newer than this batolin (${VERSION}): update batolin here`;
-  }
-  return `it runs ${its}, this batolin is ${VERSION}: batolin start restarts it (the devices connect again by themselves)`;
+  const say = sharedWords(language);
+  if (s.version === null) return say("hub_older", { ours: VERSION });
+  const its = { its: visible(s.version), ours: VERSION };
+  return say(newerThanThis(s.version) ? "hub_newer" : "hub_other", its);
 }
 
 /** Tests only: how doctor looks for hubs by mDNS (a test never sends to the LAN, 5.11). */
@@ -151,7 +152,7 @@ export async function hubMachineChecks(
       level: "warning",
       code: "hub_left",
       host,
-      message: `the LAN hub here is ${s.running ? "running" : "enabled, and not started"}: ${leftHub(standing)}. If it is not wanted: ${s.running ? "batolin hub stop, then " : ""}batolin hub remove`,
+      message: `the LAN hub here is ${s.running ? "running" : "enabled, and not started"}: ${leftHub(standing, "en")}. If it is not wanted: ${s.running ? "batolin hub stop, then " : ""}batolin hub remove`,
     });
   } else if (s.enabled && !s.running) {
     out.push({
@@ -161,7 +162,7 @@ export async function hubMachineChecks(
       message: `the LAN hub is enabled on this machine but not running: batolin hub start (its log: ${s.log})`,
     });
   }
-  const other = otherVersion(s);
+  const other = otherVersion(s, "en");
   if (other !== null) {
     out.push({ level: "warning", code: "hub_version", host, message: `the LAN hub: ${other}` });
   }

@@ -282,7 +282,7 @@ export const seatAdd: Command = {
       ctx.stderr.write(
         process.platform === "darwin"
           ? "in its sandbox it reaches batolin and nothing else on the network: it can send what it can read, your files included, to the seats on this line, and ask seats without a sandbox to do things. Not while other people take part in the line; start.options.batolin_socket in config.json (allow, deny) says otherwise\n"
-          : `it will receive messages and cannot answer them: ${sandboxWhy("platform")} (--permission-mode danger-full-access has none)\n`,
+          : `it will receive messages and cannot answer them: ${sandboxWhy("platform", "en")} (--permission-mode danger-full-access has none)\n`,
       );
     }
     if (!yes) {

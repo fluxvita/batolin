@@ -145,7 +145,7 @@ export interface ConfirmKeyFile {
 }
 
 /** Why a passphrase may not be set, or null. Counted in code points after NFC. */
-export function passphraseProblem(passphrase: string, language: Language = "en"): string | null {
+export function passphraseProblem(passphrase: string, language: Language): string | null {
   const say = joinWords(language);
   const n = [...passphrase.normalize("NFC")].length;
   if (n < PASSPHRASE_MIN) return say("pass_short", { count: String(PASSPHRASE_MIN) });
@@ -221,7 +221,7 @@ function sealed(privateKey: KeyObject, passphrase: string): string {
  * one.
  */
 export function createConfirmKey(home: string, passphrase: string): PublicJwk {
-  const problem = passphraseProblem(passphrase);
+  const problem = passphraseProblem(passphrase, "en");
   if (problem !== null) throw new ConfirmKeyError(problem);
   const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
   const text = sealed(privateKey, passphrase);
@@ -419,7 +419,7 @@ export const changePassphraseForTests: { beforeCheck?: () => void } = {};
  * replaced only if it is as it was read.
  */
 export function changePassphrase(home: string, old: string, next: string): void {
-  const problem = passphraseProblem(next);
+  const problem = passphraseProblem(next, "en");
   if (problem !== null) throw new ConfirmKeyError(problem);
   const path = join(home, CONFIRM_KEY_FILE);
   const before = readOwnFile(path);

@@ -13,6 +13,7 @@ import * as guide from "../src/cli/words/guide.ts";
 import * as language from "../src/cli/words/language.ts";
 import * as menu from "../src/cli/words/menu.ts";
 import * as passphrase from "../src/cli/words/passphrase.ts";
+import * as shared from "../src/cli/words/shared.ts";
 import { rulesChanges } from "../src/hub/proposals/rules-diff.ts";
 import { contentOf, drawnIn, kept, SAMPLES } from "./confirm-samples.ts";
 
@@ -37,6 +38,7 @@ const CATALOGUES: Record<
   language,
   menu,
   passphrase,
+  shared,
 };
 const textsOf = (e: English) => (typeof e === "string" ? [e] : [e.one, e.other]);
 const all = (text: string, pattern: RegExp) => [...new Set(text.match(pattern) ?? [])].sort();

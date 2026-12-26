@@ -207,7 +207,7 @@ export function hubStatusLines(s: HubStatus): string[] {
       : s.not_answering !== null
         ? `not answering (pid ${s.not_answering.pid}): its process is there, busy or stuck. If it stays so: batolin hub stop, then batolin hub start`
         : `not running${s.enabled ? "" : " (stopped)"}`,
-    ...(otherVersion(s) === null ? [] : [`  ${otherVersion(s)}`]),
+    ...(otherVersion(s, "en") === null ? [] : [`  ${otherVersion(s, "en")}`]),
     ...movedAwayLines(s.moved_away),
     `listening on: ${s.listen.join(", ")}`,
     `certificate fingerprint: ${s.fingerprint}`,
@@ -440,7 +440,7 @@ export const hubStart: Command = {
     } else {
       const standing = hubStanding(home);
       if (standing.state === "left") {
-        throw new AdvisedError("not_allowed", `not started: ${leftHub(standing)}`, [
+        throw new AdvisedError("not_allowed", `not started: ${leftHub(standing, "en")}`, [
           "A hub nobody is connected to would run. If the old one is not wanted: batolin hub remove",
         ]);
       }

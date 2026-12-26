@@ -92,7 +92,10 @@ describe("the claimed notice (4.6)", () => {
 // Fails if a person is not told why, or what to do; or a name acts on the terminal.
 test("what status says of it", () => {
   const u = (name: string, reason: string) =>
-    unclaimedNameLine({ host: "claude-code", session_id: "a", name, reason } as UnclaimedName);
+    unclaimedNameLine(
+      { host: "claude-code", session_id: "a", name, reason } as UnclaimedName,
+      "en",
+    );
   assert.equal(
     u("Team:Dev", "bad_name"),
     'the claude-code session “Team:Dev” is no seat: a line\'s and a seat\'s name are lowercase letters, digits, "-" and "_"; rename it, to team:dev for example, or have it run batolin join <line>:<name>',

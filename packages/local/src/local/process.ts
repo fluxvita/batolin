@@ -3196,7 +3196,7 @@ export async function runLocalProcess(home: string): Promise<LocalProcess | null
       log: (l) => log.write(l),
       left: () => {
         const s = hubStanding(paths.home);
-        return s.state === "left" ? leftHub(s) : null;
+        return s.state === "left" ? leftHub(s, "en") : null;
       },
     });
   // A hand-over back to this machine cut short (5.11 "移回来"): gone on with first.

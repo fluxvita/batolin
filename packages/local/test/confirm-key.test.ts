@@ -401,7 +401,7 @@ describe("asking for a passphrase (5.11)", () => {
       [` ${PASS} \n`, ` ${PASS} `],
     ] as const) {
       put(data);
-      assert.equal(passphraseFromFile(path), got, JSON.stringify(data));
+      assert.equal(passphraseFromFile(path, "en"), got, JSON.stringify(data));
     }
     for (const [data, why] of [
       ["", /is empty/],
@@ -414,14 +414,14 @@ describe("asking for a passphrase (5.11)", () => {
       [Buffer.from([0x70, 0x61, 0xff, 0x0a]), /not UTF-8/],
     ] as const) {
       put(data);
-      assert.throws(() => passphraseFromFile(path), why, JSON.stringify(String(data)));
+      assert.throws(() => passphraseFromFile(path, "en"), why, JSON.stringify(String(data)));
     }
     put(`${PASS}\n`);
     chmodSync(path, 0o640);
-    assert.throws(() => passphraseFromFile(path), /may be read by others/);
+    assert.throws(() => passphraseFromFile(path, "en"), /may be read by others/);
     chmodSync(path, 0o600);
     symlinkSync(path, join(dir, "link.txt"));
-    assert.throws(() => passphraseFromFile(join(dir, "link.txt")), /symbolic link/);
+    assert.throws(() => passphraseFromFile(join(dir, "link.txt"), "en"), /symbolic link/);
   });
 
   // Fails if, not in a terminal and with no file, a passphrase is read from anywhere else
