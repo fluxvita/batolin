@@ -20,6 +20,8 @@ export interface ServerOptions {
   call: (args: unknown, signal: AbortSignal) => Promise<ToolAnswer>;
   /** Whether this call waits for those before it that do too; every other one is done at once. */
   inOrder: (args: unknown) => boolean;
+  /** Told once the host has been answered which tools there are. */
+  onListed?: () => void;
 }
 
 type Json = Record<string, unknown>;
@@ -56,7 +58,9 @@ export async function serve(o: ServerOptions): Promise<string | null> {
       case "ping":
         return send({ id, result: {} });
       case "tools/list":
-        return send({ id, result: { tools: [o.tool] } });
+        send({ id, result: { tools: [o.tool] } });
+        o.onListed?.();
+        return;
       case "tools/call": {
         if (params["name"] !== TOOL_NAME) return fail(id, -32602, "no such tool");
         const { text, isError } = await o.call(params["arguments"], ended.signal);

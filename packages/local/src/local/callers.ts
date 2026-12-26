@@ -11,6 +11,7 @@ import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import { runsHeadless, HOST as WINDOW_HOST } from "../adapters/antigravity/declaration.ts";
 import type { Upstream } from "../cloud/deployment.ts";
 import { type CloudNames, NameLocks } from "../cloud/names.ts";
+import { quoted } from "../names.ts";
 import { CONFIG_DEFAULTS } from "../protocol/config.ts";
 import {
   type AdapterDeclaration,
@@ -263,6 +264,12 @@ export interface CallersOptions {
     why: "left" | "rebound",
     start?: RecordedStart | null,
   ) => void;
+  /** The seat of this instance was unregistered (Adapters.leftByUnregister): its session, when listed. */
+  leftByUnregister?: (
+    line: string,
+    seat: string,
+    instance: InstanceRecord | null,
+  ) => { host: string; session_name: string | null } | null;
   /** The names of a line's seats on this device (Status.seatNames). */
   seatNames?: (line: string) => string[];
   /** The seat of a session closed for long, taken for one that joins it (Adapters.takeOver). */
@@ -283,6 +290,9 @@ export interface CallersOptions {
     seat: string,
   ) => JoinRefusal | "unlisted" | "started" | null;
   stopWaiting?: (session: RecordedSession) => { line: string; seat: string } | null;
+  /** A session that is no seat is not to be asked about the one it was (Adapters.askNoMore). */
+  askNoMore?: (session: RecordedSession) => { line: string; seat: string } | null;
+  tellWasSeat?: (session: RecordedSession) => boolean;
   hasLeft?: (session: RecordedSession) => boolean;
   /** Asks a host's adapter for a session it does not list (4.14 `look_for`). */
   looking?: LookFor;
@@ -354,6 +364,15 @@ const notTold = (inDsh: string) =>
     "bad_request",
     `which session this command runs in cannot be told; in dsh, use the batolin tool there instead; without it, ${inDsh}`,
   );
+
+/** Why `line` or the seat's `name` is none to join, with one that works where a small change does. */
+function notAName(what: string, line: unknown, name: unknown): string {
+  const given = what === "line" ? line : name;
+  const its = typeof given === "string" && given.length <= 64 ? `: not ${quoted(given)}` : "";
+  const as = [line, name].map((v) => (typeof v === "string" ? v.toLowerCase() : ""));
+  const example = as.every(isName) ? `; for example: batolin join ${as.join(":")}` : "";
+  return `a ${what === "line" ? "line" : "seat"}'s name has only lowercase letters, digits, - and _ (at most 64)${its}${example}`;
+}
 
 export class Callers {
   /** Sends a seat the claimed notice (4.6): set by the local process once messages exist. */
@@ -1154,6 +1173,7 @@ export class Callers {
       ["seat.unregister", (ctx) => this.unregisterSeat(ctx)],
       ["session.join", (ctx) => this.joinSeat(ctx)],
       ["session.leave", (ctx) => this.leaveSeat(ctx)],
+      ["session.tell_was_seat", (ctx) => this.tellWasSeat(ctx)],
       ["session.cleared", (ctx) => this.sessionCleared(ctx)],
       ["adapter.join", (ctx) => this.adapterJoin(ctx)],
       ["adapter.leave", (ctx) => this.adapterLeave(ctx)],
@@ -1399,12 +1419,7 @@ export class Callers {
     const caller = spokenFor ?? ctx.caller;
     const { line, name, new_line: create } = ctx.request.frame;
     for (const [what, value] of Object.entries({ line, name })) {
-      if (!isName(value)) {
-        throw new ProtocolError(
-          "bad_request",
-          `${what} must be a name: [a-z0-9_-]+, at most 64 bytes`,
-        );
-      }
+      if (!isName(value)) throw new ProtocolError("bad_request", notAName(what, line, name));
     }
     const [to, seat] = [line as string, name as string];
     if (isReservedSeatName(seat)) {
@@ -1625,6 +1640,15 @@ export class Callers {
     return this.leaveAs(caller, await this.sessionOf(ctx));
   }
 
+  /** `session.tell_was_seat` (4.14): whether its hook is to say so now; kept as said, if it is. */
+  private async tellWasSeat(ctx: RequestContext): Promise<unknown> {
+    if (ctx.caller.kind !== "unclaimed") {
+      throw new ProtocolError("not_allowed", "only a session that is no seat asks this");
+    }
+    const { session } = await this.sessionOf(ctx);
+    return { tell: this.o.tellWasSeat?.(session) ?? false };
+  }
+
   /** session.leave for that session, as `caller`: its own request's, or an adapter's for it. */
   private leaveAs(
     caller: Caller,
@@ -1636,7 +1660,10 @@ export class Callers {
     }
     if (caller.kind === "unclaimed") {
       const seat = this.o.stopWaiting?.(session) ?? null;
-      return { left: seat === null ? null : { ...seat, waiting: true } };
+      if (seat !== null) return { left: { ...seat, waiting: true } };
+      // No seat, and none waited for: its person does not want back the one it is named for.
+      const was = this.o.askNoMore?.(session) ?? null;
+      return was === null ? { left: null } : { left: null, asked_no_more: true, was };
     }
     if (instance === null) return { left: null };
     if (session.host === null) {
@@ -1841,21 +1868,25 @@ export class Callers {
         // The cloud has released the name: it goes here too, whatever changed meanwhile (a
         // declaration added since names it again, and is registered on the next look). Only a
         // seat already gone is nothing more to do.
-        if (identities.seat(line, name) === null) return { taken_by: null };
+        if (identities.seat(line, name) === null) return { taken_by: null, session: null };
       }
       // Revoked first (its own transaction): should what follows fail, the seat is still there
       // to unregister again, and no one is using it meanwhile.
       const revoked = identities.revokeSeatCredentials(line, name);
       this.o.seatGoing?.(line, name);
       const transaction = this.o.transaction ?? (<T>(fn: () => T) => fn());
-      transaction(() => {
+      const instance = identities.seat(line, name)?.instance ?? null;
+      const session = transaction(() => {
         identities.removeSeat(line, name);
+        // Before what is kept of the sessions that joined it goes (seatUnregistered).
+        const its = this.o.leftByUnregister?.(line, name, instance) ?? null;
         this.o.seatUnregistered?.(line, name);
+        return its;
       });
       this.retireCredentials(revoked);
       // Every connection identified as the seat, by credential, pid or hint.
       this.retireSeat(line, name, "");
-      return { taken_by: this.o.nextFor?.(line, name) ?? null };
+      return { taken_by: this.o.nextFor?.(line, name) ?? null, session };
     });
   }
 

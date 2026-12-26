@@ -15,6 +15,10 @@ import {
 import { HOST as CODEX, HOST_PROCESS as CODEX_PROCESS } from "../adapters/codex/declaration.ts";
 import { HOST as DSH, HOST_PROCESS as DSH_PROCESS } from "../adapters/dsh/declaration.ts";
 import {
+  HOST as OPENCODE,
+  HOST_PROCESS as OPENCODE_PROCESS,
+} from "../adapters/opencode/declaration.ts";
+import {
   ancestors,
   type CommandProcess,
   type CommandTable,
@@ -37,6 +41,7 @@ export const BUILTIN_HOST_PROCESS: readonly KnownHost[] = [
   { host: ANTIGRAVITY, hostProcess: ANTIGRAVITY_PROCESS },
   { host: DSH, hostProcess: DSH_PROCESS },
   { host: CODEX, hostProcess: CODEX_PROCESS },
+  { host: OPENCODE, hostProcess: OPENCODE_PROCESS },
 ];
 
 /** The host whose sessions run in the process `e`, by its features (4.2); null for none. */

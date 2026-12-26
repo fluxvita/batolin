@@ -334,7 +334,7 @@ export async function main(
             autospawn: options.autospawn ?? true,
             stoppingWaitMs: options.stoppingWaitMs ?? LOCAL_STOP_WAIT_MS,
             ...(options.ignoreDisabled === true ? { ignoreDisabled: true } : {}),
-            ...slowStart(io.stderr, globals.json, say),
+            ...slowStart(io.stderr, globals.json, say, () => ctx.language("stderr")),
             signal,
             ...(hint === null ? {} : { sessionHint: hint }),
             ...(credential === undefined || credential === "" ? {} : { credential }),
@@ -347,7 +347,10 @@ export async function main(
       const told = await worthTelling(client.cloudNotices, resolveHome(io.env), () =>
         thisDevice(client, signal),
       );
-      if (told.length > 0) io.stderr.write(noticesText(told, upstreamForEnv(io.env)));
+      if (told.length > 0) {
+        const language = await ctx.language("stderr");
+        io.stderr.write(noticesText(told, upstreamForEnv(io.env), language));
+      }
       // 4.13: the line removed under this session, said once, beside the command's own output.
       const gone = lineGoneOf(client.lineRemoved);
       if (gone !== null) io.stderr.write(`batolin: ${gone}\n`);
@@ -451,6 +454,8 @@ const languageOf = async (command: Command, ctx: CommandContext): Promise<Langua
 /** Maps an error to its message and exit code (4.13). */
 function report(e: unknown, command: Command, json: boolean, io: Io, language: Language): number {
   const err = (text: string) => io.stderr.write(`${seenText(text)}\n`);
+  const failed = (code: string, why: string) =>
+    `batolin: ${menuWords(language)("failed", { code, why })}`;
   const asJson = (code: string, message: string, details: Record<string, unknown> = {}) =>
     io.stdout.write(`${JSON.stringify({ error: { code, message, ...details } })}\n`);
   if (e instanceof UsageError) {
@@ -462,7 +467,7 @@ function report(e: unknown, command: Command, json: boolean, io: Io, language: L
   if (e instanceof RequestError) {
     if (json) asJson(e.code, e.message, e.details);
     // A message may come from the hub, through the local process: shown as data.
-    else err(`batolin: ${visible(e.code)}: ${visible(e.message)}`);
+    else err(failed(visible(e.code), visible(e.message)));
     if (!json && e instanceof AdvisedError) for (const line of e.advice) err(visible(line));
     // A short id that is more than one message (4.6, 0037): a usage error, the whole ids listed.
     if (e.code === "ambiguous") {
@@ -480,7 +485,7 @@ function report(e: unknown, command: Command, json: boolean, io: Io, language: L
     const message =
       sessionHint(io.env) === null ? menuWords(language)("disabled") : "batolin is disabled";
     if (json) asJson("unreachable", message);
-    else err(`batolin: unreachable: ${message}`);
+    else err(failed("unreachable", message));
     return EXIT.unreachable;
   }
   if (e instanceof LocalUnavailable || e instanceof UnsafeHomeError) {
@@ -492,7 +497,7 @@ function report(e: unknown, command: Command, json: boolean, io: Io, language: L
       : say(e instanceof UnsafeHomeError ? "home_refused" : "not_reached", { why: e.message });
     if (json) asJson("unreachable", message);
     else {
-      err(`batolin: unreachable: ${message}`);
+      err(failed("unreachable", message));
       // Not told to get out of it: a person may have put it there on purpose, as batolin does with
       // the seats it gives a socket of their own.
       const own = (io.env[SOCKET_ENV] ?? "") !== "";

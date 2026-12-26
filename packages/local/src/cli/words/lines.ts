@@ -26,6 +26,8 @@ export const en = {
   sources_along: "its sources here go on {at} too: {names}",
   not_by_rules:
     "not registered by the rules of {line} as they are, and can send nothing there: {names} (list each in sources, and bind it to this device, {device}, in devices)",
+  in_none: "this device takes part in no line on {at}",
+  no_arguments: "takes no arguments (add or remove a line)",
   share_at: "To put {line} on {at}, confirm at:",
   sharing: "putting {line} on {at}",
   stays_own: "{line} stays this device's own",
@@ -78,6 +80,8 @@ export const zh: Chinese<typeof en> = {
     "4ee1d3ee",
     "照 {line} 现在的规则，这几个来源登记不了，在那边什么都发不了：{names}（把每个都写进 sources，并在 devices 里绑定到这台电脑 {device}）",
   ],
+  in_none: ["b0496c6e", "这台电脑没有参加{at}上的任何 line"],
+  no_arguments: ["cb6627b1", "不带参数（要加或者退出，用 device lines add、remove）"],
   share_at: ["46491a51", "要把 {line} 放到{at}上，到这里确认："],
   sharing: ["33887077", "把 {line} 放到{at}上"],
   stays_own: ["6758984d", "{line} 还只在这台电脑上。"],

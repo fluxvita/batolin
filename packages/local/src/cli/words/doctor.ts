@@ -13,6 +13,21 @@ export const en = {
   command_line: "command line: version {version}",
   hub_is: "hub: {state}",
   cloud_is: "cloud: {state}",
+  state_connecting: "connecting",
+  state_connected: "connected",
+  state_offline: "offline",
+  state_replaced: "replaced",
+  state_revoked: "revoked",
+  state_reregister_required: "reregister_required",
+  state_not_admitted: "not_admitted",
+  state_unusable: "unusable",
+  builtin_running: "running",
+  builtin_starting: "starting",
+  builtin_backoff: "backoff",
+  builtin_unavailable: "unavailable",
+  builtin_disabled: "disabled",
+  builtin_stopping: "stopping",
+  builtin_waiting_external: "waiting_external",
   state_at: "{state} ({origin})",
   not_joined: "not joined",
   cloud_unknown: "unknown (local process too old)",
@@ -154,6 +169,8 @@ export const en = {
     "{where}: person is reserved (`From person <user>` names a person); the seat goes on working until it is released or unregistered, and cannot be taken again: give it another name",
   not_reached:
     "{where}: its dsh session is closed, or open in a dsh without batolin's plugin: its messages wait until it is open. If it is open now, run batolin start, then restart that dsh",
+  session_not_found:
+    "{where}: batolin does not find its session in the accounts taken in, so its messages wait. If it runs in another account: batolin account add <config directory>, then have it join again (batolin account ls lists those taken in)",
   not_reported_yet: "{where} has not reported yet: it reports at its next turn",
   no_hook:
     "{where} is a session you opened without batolin's hook (or it has not had a turn since it was taken): messages it should take at the start of a turn are held, and it gets no hint at its start; install the hook with batolin hook install",
@@ -166,6 +183,14 @@ export const en = {
   stop_and_start:
     "run batolin seat stop {seat} --line {line}, then batolin seat start {seat} --line {line}",
   open_again: "close the session and open it again",
+  turn_stopped:
+    "{where}: {what}, since {time}. {fix}. What it had been given is in its session already, and is not sent again: once that is dealt with, write to it to go on",
+  turn_stopped_only:
+    "{where}: {what}, since {time}. What it had been given is in its session already, and is not sent again: write to it to go on",
+  turn_fix_dsh: "Sign in with dsh again, or store a key that works in it (dsh web, Models)",
+  turn_fix_account: "Sign in to {host} with that account again",
+  turn_fix_quota: "Wait for it to come back, or have the seat use another account",
+  turn_fix_look: "See what it said: batolin seat show {seat} --line {line} --follow --transcript",
   failed_deliveries: {
     one: "{where} did not get {n} message: its session could not take it. See which with batolin queue {seat} --line {line}",
     other:
@@ -340,6 +365,21 @@ export const zh: Chinese<typeof en> = {
   command_line: ["f4b2f6a6", "命令行：版本 {version}"],
   hub_is: ["ab3d80b4", "中枢：{state}"],
   cloud_is: ["2b17c022", "云端：{state}"],
+  state_connecting: ["3d6df245", "正在连"],
+  state_connected: ["12a7bd86", "已连上"],
+  state_offline: ["8e2c7ac5", "没有连上"],
+  state_replaced: ["6c1aa504", "已由另一个连接接替"],
+  state_revoked: ["4bb47f18", "已吊销"],
+  state_reregister_required: ["18b75418", "要重新登记"],
+  state_not_admitted: ["a0422534", "没有被接纳"],
+  state_unusable: ["37233ae1", "用不了"],
+  builtin_running: ["c071cf5f", "在运行"],
+  builtin_starting: ["59dbf36d", "正在启动"],
+  builtin_backoff: ["42b6c478", "稍后再试"],
+  builtin_unavailable: ["ba691ba0", "用不了"],
+  builtin_disabled: ["17eb3c01", "已停用"],
+  builtin_stopping: ["9ea90488", "正在停下"],
+  builtin_waiting_external: ["1c17927b", "在等外部的适配器断开"],
   state_at: ["c624db8c", "{state}（{origin}）"],
   not_joined: ["d2f2c284", "没有加入"],
   cloud_unknown: ["c491aed0", "不清楚（后台进程太旧）"],
@@ -564,6 +604,10 @@ export const zh: Chinese<typeof en> = {
     "e07d370f",
     "{where} 的消息在等着：它的 dsh 会话关了，或者开在没有 batolin 插件的 dsh 里。现在是开着的话，执行 batolin start，再重启那个 dsh",
   ],
+  session_not_found: [
+    "f272c141",
+    "{where}：在已接入的账号里找不到它的会话，它的消息都在等。要是它用的是别的账号：执行 batolin account add <config directory>，再让它重新加入（batolin account ls 列出已接入的）",
+  ],
   not_reported_yet: ["2e4821f7", "{where} 还没有报到，下一轮开始时会报到"],
   no_hook: [
     "a9110b7f",
@@ -586,6 +630,21 @@ export const zh: Chinese<typeof en> = {
     "先执行 batolin seat stop {seat} --line {line}，再执行 batolin seat start {seat} --line {line}",
   ],
   open_again: ["007509f7", "关掉这个会话再打开"],
+  turn_stopped: [
+    "b6f6db52",
+    "{where}：{what}（从 {time} 起）。{fix}。已经交给它的在会话里了，不会再送一遍：处理好之后，再发一条让它接着做",
+  ],
+  turn_stopped_only: [
+    "1cf878e7",
+    "{where}：{what}（从 {time} 起）。已经交给它的在会话里了，不会再送一遍：再发一条让它接着做",
+  ],
+  turn_fix_dsh: ["c7fd5d72", "用 dsh 重新登录，或者在 dsh 里存一个能用的密钥（dsh web 的 Models）"],
+  turn_fix_account: ["9bf3714e", "用那个账号重新登录 {host}"],
+  turn_fix_quota: ["705bd6a7", "等额度恢复，或者让席位换一个账号"],
+  turn_fix_look: [
+    "b8a37e8a",
+    "看它说了什么：batolin seat show {seat} --line {line} --follow --transcript",
+  ],
   failed_deliveries: [
     "3965a984",
     "{where} 有 {n} 条消息没有收到：它的会话收不下。看是哪些：batolin queue {seat} --line {line}",

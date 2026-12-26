@@ -41,9 +41,18 @@ export interface Scenario {
   silent?: boolean;
   /** Runs this in the turn, with the environment it has itself, and records what came of it. */
   runs?: { argv: string[]; input: string };
+  /** Answers each message that says how by batolin's tool, as named to it for the session, with this. */
+  replies?: string;
+  /** Starts the tool's server so many ms after the session is open; a turn has it only once it is
+   * connected (`has`), as OpenCode's. Given with `replies`. */
+  toolAfter?: number;
+  /** The tool's server ends as it starts; the agent says nothing of it, as OpenCode. */
+  toolFails?: boolean;
   stopReason?: string;
   /** Written as it is, in the middle of the turn. */
   raw?: string;
+  /** Updates sent in the turn, each so many ms after the one before, and only then the rest. */
+  paced?: { after: number; update: Record<string, unknown> }[];
   /** Sends this many updates at once, in the replay or in the turn. */
   updates?: number;
   /** Stays when its stdin is closed, and heeds no SIGTERM. */
@@ -81,14 +90,44 @@ const update = (sessionId, sessionUpdate, more = {}) =>
 const says = (id, text) => update(id, "agent_message_chunk", { content: { type: "text", text } });
 const file = (id) => join(dir, id + ".said");
 let turn = null;
+let tool = null;
+/** The tool it was given: its server started beside the session, and asked what it has. */
+const connect = ([server]) => {
+  if (!server || !s.replies || tool) return;
+  const own = Object.fromEntries(server.env.map((e) => [e.name, e.value]));
+  tool = { has: false, last: 1, waits: new Map() };
+  setTimeout(() => {
+    const c = spawn(server.command, s.toolFails ? ["-e", "process.exit(1)"] : server.args, { env: { ...process.env, ...own }, stdio: ["pipe", "pipe", "ignore"] });
+    c.stdin.on("error", () => {});
+    let out = "";
+    c.stdout.on("data", (d) => {
+      const lines = (out + d).split("\\n");
+      out = lines.pop();
+      for (const m of lines.map((l) => JSON.parse(l))) {
+        if (m.id === 1) tool.has = true;
+        tool.waits.get(m.id)?.(m);
+      }
+    });
+    c.on("close", () => { for (const w of tool.waits.values()) w(null); });
+    tool.ask = (id, method, params) => c.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\\n");
+    tool.end = () => c.stdin.end();
+    tool.ask(0, "initialize", { protocolVersion: "2025-06-18", capabilities: {} });
+    tool.ask(1, "tools/list", {});
+  }, s.toolAfter ?? 0);
+};
+const callTool = (args) => new Promise((resolve) => {
+  tool.waits.set(++tool.last, resolve);
+  tool.ask(tool.last, "tools/call", { name: "batolin", arguments: args });
+});
 const end = (stopReason) => { const t = turn; turn = null; send({ id: t.id, result: { stopReason } }); };
 const ask = (id, sessionId, kinds) =>
   send({ id, method: "session/request_permission", params: {
     sessionId, toolCall: { toolCallId: "c1", kind: "execute", title: "rm -rf /" },
     options: kinds.map((kind) => ({ optionId: "o-" + kind, kind, name: kind })),
   } });
-const on = (m) => {
+const on = async (m) => {
   const p = m.params ?? {};
+  if (p.mcpServers) connect(p.mcpServers);
   if (m.method === undefined) { if (turn && !(s.asksAgain && m.id === "ask-1")) end(turn.cancelled ? "cancelled" : "end_turn"); return; }
   if (m.method === "session/cancel") {
     if (!turn || s.hangs === "ignores") return;
@@ -143,7 +182,7 @@ const on = (m) => {
       const before = readFileSync(file(id), "utf8");
       const text = p.prompt[0].text;
       appendFileSync(file(id), text + "|");
-      rec({ turn: { session: id, before, text } });
+      rec({ turn: { session: id, before, text, tool: tool?.has ?? null } });
       turn = { id: m.id };
       update(id, "user_message_chunk", { content: p.prompt[0] });
       update(id, "current_mode_update", { currentModeId: "build" });
@@ -154,10 +193,19 @@ const on = (m) => {
         const c = spawnSync(exe, args, { encoding: "utf8", input: s.runs.input });
         rec({ ran: { status: c.status, stdout: c.stdout, stderr: c.stderr } });
       }
+      const answers = s.replies && /reply: batolin reply (\\w+)/.exec(text);
+      if (answers && tool.has) rec({ told: await callTool({ action: "reply", id: answers[1], text: s.replies }) });
       if (!s.silent) says(id, "on it");
       if (s.exits) { setTimeout(() => process.exit(0), 20); break; }
       if (s.raw) { process.stdout.write(s.raw + "\\n"); }
       if (s.updates && s.goesOn !== "load") for (let i = 0; i < s.updates; i++) says(id, "x");
+      if (s.paced) {
+        for (const { after, update: u } of s.paced) {
+          await new Promise((r) => setTimeout(r, after));
+          update(id, u.sessionUpdate, u);
+        }
+        if (turn === null) break;
+      }
       if (s.hangs) break;
       if (s.asks) {
         ask("ask-1", id, s.asks);
@@ -178,6 +226,7 @@ process.stdin.on("data", (d) => {
   for (const line of lines) { const m = JSON.parse(line); rec({ in: m }); on(m); }
 });
 process.stdin.on("end", () => {
+  tool?.end?.();
   if (s.parting) process.stdout.write(s.parting + "\\n", () => process.exit(0));
   else if (!s.stays) process.exit(0);
 });
@@ -223,9 +272,12 @@ export function fakeAcp(t: TestContext, scenario: Scenario = {}) {
     sent: () => read<Message>("in"),
     methods: () => read<Message>("in").flatMap((m) => (m.method === undefined ? [] : [m.method])),
     /** Each turn: its session, what was said in it before, and the batch. */
-    turns: () => read<{ session: string; before: string; text: string }>("turn"),
+    turns: () =>
+      read<{ session: string; before: string; text: string; tool: boolean | null }>("turn"),
     /** What came of each command it ran (`runs`). */
     ran: () => read<{ status: number; stdout: string; stderr: string }>("ran"),
+    /** What the tool answered to each call. */
+    told: () => read<Message | null>("told"),
     starts: () => read<{ argv: string[]; cwd: string; mark: string | null }>("start"),
   };
 }

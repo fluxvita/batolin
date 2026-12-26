@@ -86,6 +86,7 @@ import {
   undeclaredSeatText,
 } from "../ending-lines.ts";
 import { hookChecks } from "../hook-check.ts";
+import { type HostNoteView, READ_ONLY_BATCHES, readOnlyFinding } from "../host-note.ts";
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
 import { chosenLanguage, PASSED_OVER } from "../language.ts";
 import { otherPlugins } from "../loaded-plugins.ts";
@@ -93,10 +94,10 @@ import { visible } from "../picker.ts";
 import { blockedFinding, blockPasses } from "../reply-blocked.ts";
 import { isSession } from "../setup-run.ts";
 import { type SkillState, skillState } from "../skill.ts";
-import { startFailure, waitingForSession } from "../text.ts";
+import { startFailure, turnStopped, waitingForSession } from "../text.ts";
 import { paint, personLooks, signOf, waiting } from "../waiting.ts";
 import { inARow, type Language, type Ours, ours } from "../words/catalogue.ts";
-import { doctorWords } from "../words/doctor.ts";
+import { en as doctorEnglish, doctorWords } from "../words/doctor.ts";
 import { hookState } from "./account.ts";
 import { geminiConfigDir } from "./antigravity-setup.ts";
 import { deviceKeyIn, deviceKeyJson, deviceKeyText } from "./device.ts";
@@ -428,8 +429,11 @@ interface SeatObject {
   name_mismatch?: string | null;
   follows_name?: boolean | null;
   reply_blocked?: string | null;
+  attention?: unknown;
+  session_not_found?: true;
   batches_full?: { batches: number; since: string; launched: boolean } | null;
   failed_deliveries?: number | null;
+  host_note?: HostNoteView | null;
   /** The instance's account, its configuration directory (an operator's object, 4.14). */
   account?: string | null;
 }
@@ -493,6 +497,16 @@ export function seatChecks(
         host: o.host ?? o.line,
         message: say(o.seat === "source" ? "reserved_source" : "reserved_person", { where }),
       });
+    }
+    // Nothing reaches it, whatever its hook and name say: that alone is to be put right.
+    if (o.session_not_found === true) {
+      found.push({
+        level: "warning",
+        code: "session_not_found",
+        host: o.host ?? o.line,
+        message: say("session_not_found", { where }),
+      });
+      continue;
     }
     const take = o.capabilities?.take ?? [];
     // dsh has no hook, and its seats never take (4.11 "dsh"): batolin's plugin in the dsh that has
@@ -559,6 +573,7 @@ export function seatChecks(
             o.reply_blocked,
             cause === undefined ? null : shown(cause),
             language,
+            o.host ?? null,
           ),
         }),
       });
@@ -577,6 +592,40 @@ export function seatChecks(
           batches: String(batches),
           time: shown(since),
         }),
+      });
+    }
+    // A seat that is to change files, and has not for some batches (4.11 "OpenCode").
+    const noted = o.host_note;
+    if (noted?.note === "read_only_for_now" && noted.batches >= READ_ONLY_BATCHES) {
+      found.push({
+        level: "warning",
+        code: "read_only_for_now",
+        host: o.host ?? o.line,
+        message: readOnlyFinding(where, noted, language),
+      });
+    }
+    // 4.16: its last turn ended in an error, and what it was given is not done.
+    const stopped = turnStopped(o.attention, language);
+    if (stopped !== null) {
+      const { error, since } = stopped;
+      const fix =
+        error === "transient"
+          ? null
+          : error === "quota"
+            ? say("turn_fix_quota")
+            : error !== "account"
+              ? say("turn_fix_look", { seat, line })
+              : o.host === "dsh"
+                ? say("turn_fix_dsh")
+                : say("turn_fix_account", { host: shown(o.host ?? "") });
+      found.push({
+        level: "warning",
+        code: "turn_stopped",
+        host: o.host ?? o.line,
+        message:
+          fix === null
+            ? say("turn_stopped_only", { where, what: ours(stopped.text), time: since })
+            : say("turn_stopped", { where, what: ours(stopped.text), time: since, fix: ours(fix) }),
       });
     }
     // 4.14 "送不进去": stopped at failed.
@@ -1124,10 +1173,15 @@ export function doctorPage(
   const adapters = local.adapters ?? [];
   const builtins = local.builtin_adapters ?? [];
   const counts = countLevels(checks);
+  /** A state in the page's language; one this command does not know, as it is. */
+  const word = (of: "state" | "builtin", state: string) => {
+    const key = `${of}_${state}`;
+    return Object.hasOwn(doctorEnglish, key) ? ours(say(key as "state_connected")) : state;
+  };
   const state = (() => {
     if (cloud === undefined) return say("cloud_unknown");
     if (cloud.state === "none") return say("not_joined");
-    return say("state_at", { state: cloud.state, origin: cloud.origin ?? "?" });
+    return say("state_at", { state: word("state", cloud.state), origin: cloud.origin ?? "?" });
   })();
   return [
     say("data_dir", { dir: local.data_dir }),
@@ -1147,8 +1201,8 @@ export function doctorPage(
           .map((l) => `  ${l}`)),
     ...builtins.map(({ host, state, pid }) =>
       pid === null
-        ? say("builtin_is", { host, state })
-        : say("builtin_pid", { host, state, pid: String(pid) }),
+        ? say("builtin_is", { host, state: word("builtin", state) })
+        : say("builtin_pid", { host, state: word("builtin", state), pid: String(pid) }),
     ),
     adapters.length === 0 ? say("adapters_none") : say("adapters_online", { n: adapters.length }),
     ...adapters.map((a) =>
@@ -1350,7 +1404,9 @@ export async function doctorReport(
   // nothing wrong.
   for (const r of joinsRefused(local)) {
     checks.push({
-      level: ["superseded", "rebound", "left"].includes(r.reason) ? "info" : "warning",
+      level: ["superseded", "rebound", "unregistered", "left"].includes(r.reason)
+        ? "info"
+        : "warning",
       code: "join_refused",
       host: r.host,
       message: joinRefusedLine(r, null, language),

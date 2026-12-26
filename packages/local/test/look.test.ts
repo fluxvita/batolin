@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
 import { PassThrough, Writable } from "node:stream";
 import { describe, it } from "node:test";
 import { stripVTControlCharacters } from "node:util";
+import { COMMAND_NAMES } from "../src/cli/command-names.ts";
 import { type Choice, fit, Steps, wrap } from "../src/cli/look.ts";
+import { COMMANDS } from "../src/cli/main.ts";
 import { type Terminal, width } from "../src/cli/picker.ts";
 import type { Language } from "../src/cli/words/catalogue.ts";
 
@@ -86,9 +89,100 @@ describe("text on the command line", () => {
       "there",
     ]);
     assert.equal(fit("short", 10), "short");
+    // Between Chinese characters too, so that no line ends far short of its end.
+    assert.deepEqual(wrap("默认的 line：default（规则）", 14), [
+      "默认的 line：",
+      "default（规",
+      "则）",
+    ]);
     const path = fit("/Users/alice/accounts/work/client", 16);
     assert.ok(width(path) <= 16 && path.startsWith("/User") && path.endsWith("k/client"), path);
     assert.ok(width(fit("甲乙丙丁戊己庚辛", 9)) <= 9);
+  });
+});
+
+describe("a line broken, and what is not broken", () => {
+  const says = [
+    "中枢把你的几台电脑连起来，上面的会话就能互相发消息：一台电脑跑中枢，别的加入。",
+    "在那台电脑上：装好 batolin，执行 batolin start，选「加入已经有的中枢」。它一加入，这里马上会问你。",
+    "那边找不到中枢的话：batolin device join --lan 192.168.1.8，再执行 batolin device lines add team",
+    "以后再加：batolin account add <directory>；要去掉：batolin account rm <directory>",
+    "中枢只用 127.0.0.1（先 batolin hub stop，再 batolin hub start --listen <address>）",
+    "会话靠执行 batolin 的命令来用它（batolin send、batolin reply……）。每执行一条，都会先问你。",
+    "There: install batolin, run batolin start, and choose “Join a hub that is there already”.",
+    "Later: batolin account add <directory>, or batolin account rm <directory> to take one out.",
+    "If it does not find the hub: batolin device join --lan [fe80::1]:7443, then batolin device lines add team",
+    "它没有启动，处理好原因之后执行 batolin seat clear dev --line team，再看一次状态",
+    "装在别处的，执行 btl start --exe codex=/opt/bin/codex，再看一次状态",
+    "See what it does: batolin seat show dev --line team --follow --transcript, in another window",
+  ];
+  const typed = [
+    "batolin start",
+    "batolin device join --lan 192.168.1.8",
+    "batolin device lines add team",
+    "batolin account add <directory>",
+    "batolin account rm <directory>",
+    "batolin hub start --listen <address>",
+    "batolin device join --lan [fe80::1]:7443",
+    "batolin seat clear dev --line team",
+    "btl start --exe codex=/opt/bin/codex",
+    "batolin seat show dev --line team --follow --transcript",
+  ];
+
+  // Fails if a full stop, a comma or a closing mark stands at the start of a line, an opening one at
+  // its end; if a command that fits a line is in two; or if a character is lost or a line too wide.
+  it("at every width", () => {
+    for (const text of says) {
+      for (let max = 12; max <= 100; max++) {
+        const lines = wrap(text, max);
+        const at = `${max}: ${lines.join(" ⏎ ")}`;
+        assert.equal(lines.join("").replaceAll(" ", ""), text.replaceAll(" ", ""), at);
+        for (const l of lines) {
+          // But a path, in one piece however long.
+          assert.ok(width(l) <= max || /^[^ ]*\/[^ ]*$/.test(l), at);
+          assert.doesNotMatch(l, /^[。，、；：！？…）」』》”]|[（「『《“]$/u, at);
+          assert.doesNotMatch(l, /^ | $/, at);
+        }
+        for (const c of typed.filter((c) => text.includes(c) && width(c) + 2 <= max))
+          assert.ok(
+            lines.some((l) => l.includes(c)),
+            `${c} in one piece, ${at}`,
+          );
+      }
+    }
+  });
+
+  // Fails if a line is broken elsewhere: read where (test/fixtures/lines.txt; BATOLIN_TEST_WRITE=1
+  // writes it anew). A rule on the right marks the width.
+  it("as kept, in windows of four widths", () => {
+    const text = [40, 60, 80, 100]
+      .map((max) =>
+        [
+          `# ${max} columns`,
+          ...says.flatMap((s) => [
+            ...wrap(s, max).map((l) => `${l}${" ".repeat(Math.max(0, max - width(l)))}|`),
+            "",
+          ]),
+        ].join("\n"),
+      )
+      .join("\n");
+    const file = new URL("./fixtures/lines.txt", import.meta.url);
+    if (process.env["BATOLIN_TEST_WRITE"] === "1") writeFileSync(file, text);
+    assert.equal(text, readFileSync(file, "utf8"));
+  });
+
+  // Fails if a word of the sentence after a command goes with it: the line would be short for that.
+  it("a command, not the sentence it stands in", () => {
+    const text = "Put that right, then run batolin start again once that is done";
+    assert.deepEqual(wrap(text, 38), [
+      "Put that right, then run batolin start",
+      "again once that is done",
+    ]);
+  });
+
+  // Fails if a command is not known to be one here: it would be broken in two.
+  it("every command is known", () => {
+    assert.deepEqual([...COMMAND_NAMES].sort(), COMMANDS.map((c) => c.name).sort());
   });
 });
 

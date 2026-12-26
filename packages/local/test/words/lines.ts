@@ -4,10 +4,11 @@ import type { Words } from "../words-list.ts";
 export const words: Words = {
   catalogue,
   saidBy: {
+    "device lines": ["commands/device-lines.ts", "cloud-lines.ts", "coming-along.ts"],
     "device lines add": ["commands/device-lines.ts", "cloud-lines.ts", "coming-along.ts"],
     "line share": ["commands/line-share.ts", "cloud-lines.ts", "proposal-wait.ts"],
   },
-  englishStill: { "commands/device-lines.ts": ["deviceLines", "deviceLinesRemove"] },
+  englishStill: { "commands/device-lines.ts": ["deviceLinesRemove"] },
   stays: [
     // Names in the code, never shown as they are.
     /^the (?:hub|cloud)$/,

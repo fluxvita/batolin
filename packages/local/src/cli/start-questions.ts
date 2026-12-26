@@ -95,6 +95,7 @@ const HOSTS = {
   antigravity: { name: "Antigravity", dir: "", several: false },
   dsh: { name: "dsh", dir: "~/.dsh", several: true },
   codex: { name: "Codex", dir: "~/.codex", several: true },
+  opencode: { name: "OpenCode", dir: "", several: false },
 } as const satisfies Record<string, HostWords>;
 type Host = keyof typeof HOSTS;
 
@@ -353,7 +354,8 @@ async function askSeveral(
     locked: s.enabled,
   }));
   const title = words("host_accounts", { host: name });
-  const before = [words(`${host}_unmarked`)];
+  // One with a single login has one entry, asked as a yes or no.
+  const before = host === "dsh" || host === "codex" ? [words(`${host}_unmarked`)] : [];
   const r = await q.steps.some({ title, before, after: [later] }, choices, { none: words("none") });
   if (answered(q, r.ending) !== "no_raw") {
     choices.forEach((c, i) => {

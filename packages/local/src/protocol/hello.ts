@@ -47,6 +47,11 @@ export interface AdapterDeclaration {
     exclude_args: string[];
     resident_args: string[];
     /**
+     * 4.14 `exe_paths`, optional: the ends of paths its program is at (`claude/versions/*`), for one
+     * whose name is not the host's. Matching either this or `exe` is enough.
+     */
+    exe_paths?: string[];
+    /**
      * 4.14 `include_args`, optional: when non-empty, a process of `exe` counts as this host's only
      * if its arguments hold one of these (a host run by a general interpreter, dsh under `node`).
      * Kept absent when the declaration leaves it out.
@@ -81,10 +86,22 @@ export interface AdapterDeclaration {
    */
   seat_socket_modes?: string[];
   /**
+   * 4.14 `seat_socket_for`, optional: why those modes have one. `sandbox`: the host's sandbox lets it
+   * through, which was seen on macOS only. `tool`: the session has no other way than batolin's tool,
+   * which no sandbox holds. Absent means `sandbox`; kept absent when left out.
+   */
+  seat_socket_for?: "sandbox" | "tool";
+  /**
    * 4.14 `sandbox_write_modes`, optional, each in `permission_modes`: those that are a sandbox which
    * can write the working directory (4.8). Absent means none; kept absent when left out.
    */
   sandbox_write_modes?: string[];
+  /**
+   * 4.14 `guarded_write_modes`, optional, each in `permission_modes`: those without a sandbox whose
+   * rules let a session change files in its working directory and nowhere else (4.8). Absent means
+   * none; kept absent when left out.
+   */
+  guarded_write_modes?: string[];
   /**
    * 4.14 `default_permission_mode`, optional, one of `permission_modes`: the mode the host runs in
    * when a seat writes none. Kept absent when the declaration leaves it out.
@@ -208,6 +225,35 @@ function optionalStrings(
   const list = stringArray(object[key], field);
   if (new Set(list).size !== list.length) throw bad(`${field} lists a value twice`);
   return list;
+}
+
+/** The most `exe_paths`, and how long each may be: a guardrail. */
+const EXE_PATHS_MAX = 8;
+const EXE_PATH_BYTES = 256;
+
+/**
+ * adapter.host_process.exe_paths (4.14): each the last few steps of a path, two of them at least
+ * named, `*` for any one.
+ */
+function exePathsOf(hp: Record<string, unknown>): string[] | undefined {
+  const field = "adapter.host_process.exe_paths";
+  const paths = optionalStrings(hp, "exe_paths", field);
+  if (paths === undefined) return undefined;
+  if (paths.length > EXE_PATHS_MAX) throw bad(`${field} has more than ${EXE_PATHS_MAX}`);
+  const wrong = paths.find((path) => {
+    const steps = path.split("/");
+    return (
+      Buffer.byteLength(path) > EXE_PATH_BYTES ||
+      steps.some((s) => ["", ".", ".."].includes(s) || (s.includes("*") && s !== "*")) ||
+      steps.filter((s) => s !== "*").length < 2
+    );
+  });
+  if (wrong !== undefined) {
+    throw bad(
+      `${field} has ${echo(wrong)}: the last steps of a path, two of them named at least, * for any one`,
+    );
+  }
+  return paths;
 }
 
 /** adapter.host_process.scripts (4.14): each key one of `exe`, each with its scripts. */
@@ -384,6 +430,7 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
   };
   const includeArgs = optionalStrings(hp, "include_args", "adapter.host_process.include_args");
   const scripts = scriptsOf(hp, hostProcess.exe);
+  const exePaths = exePathsOf(hp);
   const multi = optionalStrings(
     hp,
     "multi_session_args",
@@ -433,6 +480,10 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
       `adapter.seat_socket_modes has ${echo(notOne)}, which adapter.permission_modes does not list`,
     );
   }
+  const socketFor = value["seat_socket_for"];
+  if (socketFor !== undefined && socketFor !== "sandbox" && socketFor !== "tool") {
+    throw bad('adapter.seat_socket_for is "sandbox" or "tool"');
+  }
   const readOnly = optionalStrings(
     value,
     "read_only_permission_modes",
@@ -474,6 +525,13 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
       `adapter.sandbox_write_modes has ${echo(strange)}, which adapter.permission_modes does not list`,
     );
   }
+  const guardedModes = optionalStrings(value, "guarded_write_modes", "adapter.guarded_write_modes");
+  const other = guardedModes?.find((mode) => !lists.permission_modes.includes(mode));
+  if (other !== undefined) {
+    throw bad(
+      `adapter.guarded_write_modes has ${echo(other)}, which adapter.permission_modes does not list`,
+    );
+  }
   const usual = value["default_permission_mode"];
   if (
     usual !== undefined &&
@@ -509,6 +567,7 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
     host,
     host_process: {
       ...hostProcess,
+      ...(exePaths === undefined ? {} : { exe_paths: exePaths }),
       ...(includeArgs === undefined ? {} : { include_args: includeArgs }),
       ...(scripts === undefined ? {} : { scripts }),
       ...(multi === undefined ? {} : { multi_session_args: multi }),
@@ -520,7 +579,9 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
     ...lists,
     ...(readOnly === undefined ? {} : { read_only_permission_modes: readOnly }),
     ...(socketModes === undefined ? {} : { seat_socket_modes: socketModes }),
+    ...(socketFor === undefined ? {} : { seat_socket_for: socketFor }),
     ...(writeModes === undefined ? {} : { sandbox_write_modes: writeModes }),
+    ...(guardedModes === undefined ? {} : { guarded_write_modes: guardedModes }),
     ...(usual === undefined ? {} : { default_permission_mode: usual }),
     open_command: openCommand(value["open_command"], Object.hasOwn(value, "open_command")),
     ...attachField(value),

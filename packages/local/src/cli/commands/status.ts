@@ -23,12 +23,13 @@ import {
   undeclaredSeatText,
 } from "../ending-lines.ts";
 import { forYouLine } from "../for-you.ts";
+import { type HostNoteView, hostNote } from "../host-note.ts";
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
 import { askLineWords } from "../line-words.ts";
 import { short } from "../names.ts";
-import { visible, width } from "../picker.ts";
+import { visible } from "../picker.ts";
 import { blockedNote } from "../reply-blocked.ts";
-import { duration, onLine, startFailure, str, waitingForSession } from "../text.ts";
+import { duration, onLine, startFailure, str, turnStopped, waitingForSession } from "../text.ts";
 import { unclaimedNameLine, unclaimedNames } from "../unclaimed-names.ts";
 import { paint, personLooks, type State, signOf } from "../waiting.ts";
 import { type Language, ours } from "../words/catalogue.ts";
@@ -36,7 +37,7 @@ import { type StatusWords, statusWords } from "../words/status.ts";
 import { namesSeat, shown } from "./doctor.ts";
 
 /** A state object (4.14): a seat's, or a source's (no `instance`). */
-type StateObject = Record<string, unknown> & {
+export type StateObject = Record<string, unknown> & {
   line: string;
   seat: string;
   state: string;
@@ -98,6 +99,8 @@ function launcherSays(o: StateObject, language: Language): string | null {
 /** The states a person has something to do about, or to know of, marked for them. */
 const STATE_MARKS: Readonly<Record<string, State>> = { failed: "failed", blocked: "attention" };
 
+const hostOf = (o: StateObject) => (typeof o["host"] === "string" ? o["host"] : null);
+
 /** What a seat's row notes: waiting for a person, the launcher's account, unconfirmed ones. */
 function note(o: StateObject, language: Language): string {
   const say = statusWords(language);
@@ -110,6 +113,8 @@ function note(o: StateObject, language: Language): string {
   // Another device's text (a collaborator's too, through status.list): shown as data.
   if (typeof o["waiting_for"] === "string")
     parts.push(say("waiting_for", { what: shown(o["waiting_for"]) }));
+  const stopped = turnStopped(o["attention"], language);
+  if (stopped !== null) parts.push(stopped.text);
   // 4.2: the session has another name. Named as another seat, and here by more than its name
   // (0057), it stays: what moves it is said. A name of any other kind is only a name.
   const named = o["name_mismatch"];
@@ -121,7 +126,11 @@ function note(o: StateObject, language: Language): string {
       );
     }
   }
-  if (typeof o["reply_blocked"] === "string") parts.push(blockedNote(o["reply_blocked"], language));
+  if (typeof o["reply_blocked"] === "string")
+    parts.push(blockedNote(o["reply_blocked"], language, hostOf(o)));
+  const host = o["host_note"];
+  if (host) parts.push(hostNote(host as HostNoteView, language));
+  if (o["session_not_found"] === true) parts.push(say("not_found"));
   const launcher = launcherSays(o, language);
   if (launcher !== null) parts.push(say("launcher", { text: launcher }));
   if (typeof o["unconfirmed"] === "number" && o["unconfirmed"] > 0) {
@@ -287,7 +296,6 @@ export const status: Command = {
                   COLUMNS.map((c) => say(`h_${c}`)),
                   rows(),
                   // English as it always was, whatever is in it.
-                  out === "zh" ? width : undefined,
                 ),
             words,
           ),
@@ -483,6 +491,7 @@ export function showSeat(o: StateObject): string {
   const open = o["open"] as { argv: string[]; env: Record<string, string> } | null;
   // Operators only (4.14 `attach`): absent to anyone else, and then not shown.
   const attach = o["attach"] as { argv: string[]; env: Record<string, string> } | null | undefined;
+  const stopped = turnStopped(o["attention"], "en");
   const sameName =
     (o["same_name"] as { session_id: string; pid: number | null; name: string }[]) ?? [];
   return [
@@ -517,9 +526,14 @@ export function showSeat(o: StateObject): string {
       : []),
     `usage: ${list(usageText(o["usage"]))}`,
     `waiting for: ${shown(String(o["waiting_for"] ?? "-"))}`,
+    ...(stopped === null ? [] : [`${stopped.text} (since ${stopped.since})`]),
     `same-name sessions: ${list(sameName.map((s) => `${quoted(s.name)} (session ${seen(s.session_id)}${s.pid === null ? "" : `, pid ${s.pid}`})`))}`,
     `session name: ${typeof o["name_mismatch"] === "string" ? `${quoted(o["name_mismatch"])} (not this seat's)` : "-"}`,
-    ...(typeof o["reply_blocked"] === "string" ? [blockedNote(o["reply_blocked"], "en")] : []),
+    ...(typeof o["reply_blocked"] === "string"
+      ? [blockedNote(o["reply_blocked"], "en", hostOf(o))]
+      : []),
+    ...(o["host_note"] ? [hostNote(o["host_note"] as HostNoteView, "en")] : []),
+    ...(o["session_not_found"] === true ? [statusWords("en")("not_found")] : []),
     `launcher: ${launcherSays(o, "en") ?? "-"}`,
     `open: ${open === null ? "-" : openText(open)}`,
     ...(attach === undefined ? [] : [`attach: ${attach === null ? "-" : openText(attach)}`]),

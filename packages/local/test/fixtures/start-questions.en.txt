@@ -38,6 +38,12 @@ In those not marked, batolin cannot start Codex sessions.
    -  (none)
 Later: batolin account add --host codex
 Which Codex accounts should batolin work with?: /home/alice/codex-2
+Should batolin work with OpenCode too?
+OpenCode is on this computer (one login). With No, batolin cannot start OpenCode sessions.
+   -  No, not now  | default
+   -  Yes
+Later: batolin account add --host opencode
+Should batolin work with OpenCode too?: No, not now
 Let sessions run batolin's commands without asking you?
 Your sessions use batolin by running its commands (batolin send, batolin reply …). Claude Code asks you before each of them.
    -  No, keep asking  | default
@@ -59,6 +65,7 @@ batolin lets sessions message each other. In each account you mark, it adds a ho
 Antigravity is on this computer (one login: the app and agy). With No, its conversations cannot take part.
 dsh is on this computer (/home/alice/.dsh). With No, the sessions you open in dsh cannot take part.
 Codex, /home/alice/codex-2 (taken in)
+OpenCode is on this computer (one login). With No, batolin cannot start OpenCode sessions.
 Your sessions use batolin by running its commands (batolin send, batolin reply …). Claude Code asks you before each of them.
 Yes helps when sessions work while you are away: with No, they stop at each command until you answer. With Yes, a session can also message other sessions and set them to work before you see it. Either is fine.
 Change it at any time: batolin account allow-batolin
@@ -72,6 +79,7 @@ Should batolin work with Antigravity too? [y/N]
 Should batolin work with dsh too? [y/N] 
 Take in Codex, /home/alice/.codex? [y/N] 
 Take in Codex, /home/alice/codex-3? [y/N] 
+Should batolin work with OpenCode too? [y/N] 
 Let sessions run batolin's commands without asking you? Yes, in all 2 accounts? [y/N] 
 Pick a default line [default]: 
 

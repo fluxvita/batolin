@@ -2,9 +2,11 @@
 // session.leave): the session they run in becomes a seat, and is that seat again when it is opened
 // again; or is one no more, and goes on. For sessions: an operator gives a seat with seat rebind.
 
+import { shellWords } from "../../adapters/claude-code/hook/output.ts";
 import type { Client } from "../../client.ts";
+import { accountDir } from "../../local/accounts.ts";
 import { inCurly } from "../../names.ts";
-import { type Command, EXIT, UsageError } from "../command.ts";
+import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { askLineWords } from "../line-words.ts";
 import { listenHere, onlyAgy } from "../listening.ts";
 import { noSuchLine } from "../new-line.ts";
@@ -130,15 +132,54 @@ export function isNow(r: Joined, { others, words }: TheLine): string[] {
 export const NOT_REMEMBERED =
   "closed and opened again, it has to join again: it is not remembered as this seat";
 
+/**
+ * The account this session runs in, when batolin does not look in it (4.13 "加入"): its configuration
+ * directory, by the session's own environment. By what the adapter looks in, not by what is
+ * written: the default account need not be written to be looked in. Null when it is looked in, for a
+ * host whose sessions are found otherwise, and when it is not known.
+ */
+async function outside(ctx: CommandContext): Promise<string | null> {
+  const host = "claude-code";
+  if (sessionHint(ctx.env)?.host !== host) return null;
+  const dir = accountDir(host, { CLAUDE_CONFIG_DIR: ctx.env["CLAUDE_CONFIG_DIR"] ?? "" });
+  try {
+    const client = await ctx.connect({ autospawn: false });
+    const { adapters } = (await client.request("local.status", {}, { signal: ctx.signal })) as {
+      adapters?: { host: string; scan?: Record<string, string>[] }[];
+    };
+    const scan = adapters?.find((a) => a.host === host)?.scan;
+    if (dir === null || !Array.isArray(scan)) return null;
+    return scan.some((env) => accountDir(host, env) === dir) ? null : dir;
+  } catch {
+    return null; // It has joined all the same.
+  }
+}
+
+/** Said to a session batolin cannot put a message into: what its user has to do. */
+export function notTakenIn(dir: string, seat: string): string {
+  const command = `batolin account add ${shellWords([dir]) ?? "<its directory>"}`;
+  return [
+    `messages do not reach this session yet: its account, ${visible(dir)}, is not taken in`,
+    `tell your user to run in their own terminal: ${command}`,
+    `then join again, or this session is not that seat once closed and opened again: batolin join ${seat}`,
+  ].join("\n");
+}
+
 /** What session.leave answers. */
 export interface Left {
   left: { line: string; seat: string; waiting?: boolean } | null;
+  /** No seat, and its person does not want back the one it is named for. */
+  asked_no_more?: boolean;
+  was?: { line: string; seat: string };
 }
 
-export function hasLeft({ left }: Left): string {
+export function hasLeft({ left, asked_no_more: no, was }: Left): string {
+  if (left === null && no === true && was !== undefined) {
+    return `this session stays no seat, and is not asked again; batolin join ${was.line}:${was.seat} in it brings the seat back`;
+  }
   if (left === null) return "this session is no seat, and waits for none";
   if (left.waiting === true) return `this session no longer waits for ${left.line}:${left.seat}`;
-  return `this session left ${left.line}:${left.seat}, and goes on without a seat; the name and what is queued for it stay`;
+  return `this session left ${left.line}:${left.seat}, and goes on without a seat; the name and what is queued for it stay (to only close the window, there was no need to leave: opened again, a session is its seat still)`;
 }
 
 export const join: Command = {
@@ -173,12 +214,17 @@ export const join: Command = {
     const its = ctx.json
       ? { others: null, words: null }
       : await theLine(() => ctx.connect({ autospawn: false }), name, ctx.signal);
+    const account = ctx.json || r.recorded === true ? null : await outside(ctx);
     const agy = sessionHint(ctx.env)?.host === "antigravity";
     ctx.emit(r, () =>
       [
         ...isNow(r, its),
         ...(agy ? antigravityLines(r, listens) : []),
-        ...(r.recorded === false && !(agy && r.push?.length === 0) ? [NOT_REMEMBERED] : []),
+        ...(account !== null
+          ? [notTakenIn(account, `${line}:${name}`)]
+          : r.recorded === false && !(agy && r.push?.length === 0)
+            ? [NOT_REMEMBERED]
+            : []),
         "how to work with batolin: batolin guide",
       ].join("\n"),
     );
@@ -188,7 +234,8 @@ export const join: Command = {
 
 export const leave: Command = {
   name: "leave",
-  summary: "leave this session's seat, or stop waiting for one; the session goes on",
+  summary:
+    "give up this session's seat, or stop waiting for one; the seat and its messages stay. Closing the window is not leaving",
   usage: "batolin leave",
   async run(ctx, { positionals }) {
     if (positionals.length > 0) throw new UsageError("takes no arguments");

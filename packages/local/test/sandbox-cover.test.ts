@@ -6,8 +6,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+import type { AdapterDeclaration } from "../src/adapters/claude-code/types.ts";
 import { declaration } from "../src/adapters/dsh/declaration.ts";
 import { coveringChecks } from "../src/cli/commands/doctor.ts";
+import { BUILTIN_HOSTS } from "../src/local/builtin-adapters.ts";
 import { guardedBy, ownPaths, sandboxCovers } from "../src/local/sandbox-cover.ts";
 import { builtinSeatFacts, sandboxFacts } from "../src/local/seat-session.ts";
 import { validateConfig } from "../src/protocol/config.ts";
@@ -321,6 +323,66 @@ describe("batolin's own hosts", () => {
     }
   });
 
+  // Fails if a mode of a host of batolin's own is in none of these: one that keeps a session to its
+  // working directory, by a sandbox or by rules, and is not declared so would not be judged at all.
+  it("every mode is said to be one or another", () => {
+    // Those that keep a session to nothing: a person is asked, or chose that nobody is.
+    const free: Record<string, string[]> = {
+      "claude-code": ["acceptEdits", "auto", "bypassPermissions", "dontAsk", "manual"],
+      dsh: ["danger-full-access"],
+      codex: ["danger-full-access"],
+      opencode: ["full"],
+    };
+    for (const host of BUILTIN_HOSTS) {
+      const d = builtinSeatFacts(host) as Partial<AdapterDeclaration>;
+      const kept = [
+        ...(d.read_only_permission_modes ?? []),
+        ...(d.sandbox_write_modes ?? []),
+        ...(d.guarded_write_modes ?? []),
+      ];
+      const all = [...kept, ...(free[host] ?? [])].sort();
+      assert.deepEqual(all, [...(d.permission_modes ?? [])].sort(), host);
+    }
+  });
+
+  // Fails if an OpenCode seat that changes files works where batolin's own files are, or what OpenCode
+  // loads outside its rules; is told of a sandbox it has not; or is kept from a temporary directory,
+  // which its rules do not let it write; or if one that only reads, or in full mode, is judged.
+  it("OpenCode in edit: batolin's own and OpenCode's, by its rules", (t) => {
+    const p = place(t);
+    for (const d of ["home/.config/opencode", "home/work/data", "tmp/work"]) {
+      mkdirSync(p.at(d), { recursive: true });
+    }
+    const guarded = {
+      ...guardedBy(p.at("home/.batolin"), { HOME: p.at("home"), PATH: "/nowhere" }),
+      ...{ own: p.own, hostExe: () => null, tmp: p.at("tmp") },
+    };
+    const from = (cwd: string, mode: string | null = "edit", env = {}, o = guarded) =>
+      sandboxCovers(
+        "opencode",
+        sandboxFacts("opencode", undefined),
+        { argv: ["opencode"], cwd: p.at(cwd), permission_mode: mode, env },
+        o,
+      );
+    assert.equal(from("home/work"), null);
+    assert.equal(from("tmp/work"), null);
+    for (const [cwd, what] of [
+      ["home/.batolin", /its mode \(edit\) could write batolin's data directory, /],
+      ["opt/batolin/src", /batolin's program, /],
+      ["home/.config", /its account directory, .*opencode$/],
+      ["home/.config/opencode", /its account directory, /],
+    ] as const) {
+      assert.match(from(cwd) ?? "", what);
+      assert.doesNotMatch(from(cwd) ?? "", /sandbox/);
+      for (const mode of [null, "read-only", "full"]) assert.equal(from(cwd, mode), null, cwd);
+    }
+    const env = { XDG_DATA_HOME: p.at("home/work/data") };
+    assert.match(from("home/work", "edit", env) ?? "", /its account directory, /);
+    // The data directory in a temporary one: its rules do not reach there.
+    const own = [{ what: "batolin's data directory", path: p.at("tmp/data") }];
+    assert.equal(from("home/work", "edit", {}, { ...guarded, own }), null);
+  });
+
   // Fails if a mode in dsh's own variable decides (whether it does anything is the profile's), or
   // the person is not told where to write it; or is with nothing there, or a mode written.
   it("a mode in the host's own variable: not read, but said", (t) => {
@@ -353,19 +415,22 @@ describe("batolin's own hosts", () => {
   // an older one, loosens the rule; or another host's is not taken as it is.
   it("a declaration that says less does not loosen it", () => {
     const strict = {
-      sandbox_write_modes: ["workspace-write"],
+      ...{ sandbox_write_modes: ["workspace-write"], guarded_write_modes: [] },
       default_permission_mode: "workspace-write",
     };
     const loose = { sandbox_write_modes: [], default_permission_mode: "read-only" };
     for (const declared of [undefined, {}, loose]) {
       assert.deepEqual(sandboxFacts("dsh", declared), strict);
     }
-    assert.deepEqual(sandboxFacts("x", FACTS), FACTS);
-    assert.deepEqual(sandboxFacts("x", undefined), { sandbox_write_modes: [] });
+    assert.deepEqual(sandboxFacts("x", FACTS), { ...FACTS, guarded_write_modes: [] });
+    const none = { sandbox_write_modes: [], guarded_write_modes: [] };
+    assert.deepEqual(sandboxFacts("x", undefined), none);
+    const less = { guarded_write_modes: [] };
+    assert.deepEqual(sandboxFacts("opencode", less).guarded_write_modes, ["edit"]);
   });
 
   // Fails if the declaration's fields are dropped, or ones naming an unknown mode are taken.
-  it("the declaration's two fields", async (t) => {
+  it("the declaration's fields", async (t) => {
     const sb = new Sandbox(t);
     const { inProcessWithStore, identity } = await import("./helpers.ts");
     const { localParts } = await import("../src/local/process.ts");
@@ -381,15 +446,19 @@ describe("batolin's own hosts", () => {
     for (const over of [
       { sandbox_write_modes: ["peek"] },
       { sandbox_write_modes: "write" },
+      { guarded_write_modes: ["peek"] },
+      { seat_socket_for: "session" },
       { default_permission_mode: "peek" },
       { default_permission_mode: 1 },
     ]) {
       const r = await say(over);
       assert.equal((r["error"] as { code: string })?.code, "bad_request", JSON.stringify(over));
     }
-    assert.equal((await say(FACTS))["ok"], true);
+    const more = { guarded_write_modes: ["look"], seat_socket_for: "tool" };
+    assert.equal((await say({ ...FACTS, ...more }))["ok"], true);
     const d = local.declarations.get("x");
     assert.deepEqual([d?.sandbox_write_modes, d?.default_permission_mode], [["write"], "write"]);
+    assert.deepEqual([d?.guarded_write_modes, d?.seat_socket_for], [["look"], "tool"]);
   });
 
   // Fails if the local process does not judge the seats it starts by this.

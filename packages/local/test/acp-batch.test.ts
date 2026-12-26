@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
 import {
   type BatchOptions,
+  type Progress,
   refusal,
   runBatch,
   tooDeep,
@@ -96,6 +97,23 @@ test("a session that never opens: ended", { timeout: 15_000 }, async (t) => {
   const r = await rig(t, { mute: true }).batch({ limits: { setupMs: 1_000 } });
   assert.deepEqual([r.entered, r.failure, r.timedOut], ["no", "not_started", true]);
   assert.equal(r.error, "timed out before its turn");
+});
+
+// Fails if what a turn needs is only waited for once the session is open: an agent that waits for a
+// session's servers itself would hold it back, and have given them up by then.
+test("what a turn needs, not there: the session is not waited for", {
+  timeout: 15_000,
+}, async (t) => {
+  for (const scenario of [{ mute: true }, {}]) {
+    const { f, batch } = rig(t, scenario);
+    const ready = async () => {
+      await new Promise((r) => setTimeout(r, 200));
+      throw new Error("no tool in time");
+    };
+    const r = await batch({ ready });
+    assert.deepEqual([r.entered, r.failure, r.error], ["no", "not_started", "no tool in time"]);
+    assert.deepEqual([r.timedOut, f.turns()], [false, []]);
+  }
 });
 
 // Fails if what a callback throws, at once or later, gets out: it would end the local process.
@@ -322,4 +340,90 @@ test("how deep JSON is", () => {
   assert.equal(tooDeep('{"a":[{"b":1}]}', 2), true);
   assert.equal(tooDeep('["[[[[", "\\"[[[["]', 1), false);
   assert.equal(tooDeep("[][][][]", 1), false);
+});
+
+// Fails if the session's tools are not named again for a later batch, or are kept from the host.
+test("the servers given are named for a new session, and each time it is gone on with", async (t) => {
+  for (const goesOn of ["resume", "load"] as const) {
+    const { f, batch } = rig(t, { goesOn });
+    const mcpServers = [{ name: "batolin", command: "/bin/tool", args: ["--at", "x"], env: [] }];
+    const first = await batch({ mcpServers });
+    await batch({ mcpServers, resume: first.sessionId });
+    const opened = f.sent().filter((m) => /^session\/(new|resume|load)$/.test(m.method ?? ""));
+    assert.deepEqual(
+      opened.map((m) => m.params?.["mcpServers"]),
+      [mcpServers, mcpServers],
+    );
+  }
+});
+
+// Fails if a batch such a host has kept is sent to it again: the session would do it twice.
+test("a host that keeps the prompt: in the session once sent, whatever is answered", async (t) => {
+  const error = { method: "session/prompt", code: -32000, message: "log in" };
+  const read: string[] = [];
+  const r = await rig(t, { error }).batch({ keepsPrompt: true, onRead: (id) => read.push(id) });
+  assert.deepEqual([r.entered, r.failure, turnError(r)], ["yes", null, "account"]);
+  assert.equal(read.length, 1);
+  const silent = await rig(t, { exits: "silent" }).batch({ keepsPrompt: true });
+  assert.equal(silent.entered, "yes");
+  // One that was not sent is not in it.
+  const never = await rig(t, { mute: true }).batch({ keepsPrompt: true, limits: { setupMs: 500 } });
+  assert.equal(never.entered, "no");
+});
+
+const call = (toolCallId: string, status: string) => ({
+  ...{ sessionUpdate: status === "pending" ? "tool_call" : "tool_call_update" },
+  ...{ toolCallId, status },
+});
+const thought = { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "hm" } };
+const again = { sessionUpdate: "session_info_update", _meta: { retry: 1 } };
+const isRetry = (u: Readonly<Record<string, unknown>>) => u["_meta"] !== undefined;
+
+// Fails if a turn that has gone silent holds its seat until its time runs out.
+test("no sign of the turn going on: cancelled, and said", { timeout: 15_000 }, async (t) => {
+  const { f, batch } = rig(t, { hangs: "heeds" });
+  const r = await batch({ quietMs: 400 });
+  assert.deepEqual([r.quiet, r.timedOut, r.stop, r.entered], [true, false, "cancelled", "yes"]);
+  assert.equal(r.error, "no sign of the turn going on");
+  assert.ok(f.methods().includes("session/cancel"));
+  const deaf = await rig(t, { hangs: "ignores" }).batch({ quietMs: 400 });
+  assert.deepEqual([deaf.quiet, deaf.stop, turnError(deaf)], [true, null, "unknown"]);
+});
+
+// Fails if a turn that does go on is cancelled: by what it thinks, or by a tool that runs for long.
+test("a turn that shows signs, or runs a tool, is let go on", { timeout: 15_000 }, async (t) => {
+  const thinks = Array.from({ length: 5 }, () => ({ after: 250, update: thought }));
+  const r = await rig(t, { paced: thinks }).batch({ quietMs: 600 });
+  assert.deepEqual([r.quiet, r.stop], [false, "end_turn"]);
+  const seen: Progress[] = [];
+  const paced = [
+    { after: 10, update: call("a", "pending") },
+    { after: 10, update: call("b", "pending") },
+    { after: 10, update: call("a", "in_progress") },
+    { after: 10, update: call("b", "failed") },
+    { after: 1_200, update: call("a", "completed") },
+  ];
+  const long = await rig(t, { paced }).batch({ quietMs: 600, onProgress: (p) => seen.push(p) });
+  assert.deepEqual([long.quiet, long.stop], [false, "end_turn"]);
+  assert.deepEqual(
+    seen.map((p) => p.toolSince !== null),
+    [true, false],
+  );
+  // Once it is over, silence counts again.
+  const after = await rig(t, { paced, hangs: "heeds" }).batch({ quietMs: 600 });
+  assert.equal(after.quiet, true);
+});
+
+// Fails if asking the model's service again passes for going on: with no network that may last.
+test("asking again is told, and is no sign of going on", { timeout: 15_000 }, async (t) => {
+  const seen: boolean[] = [];
+  const onProgress = (p: Progress) => void seen.push(p.retrying);
+  const often = Array.from({ length: 30 }, () => ({ after: 100, update: again }));
+  const r = await rig(t, { paced: often }).batch({ quietMs: 700, isRetry, onProgress });
+  assert.equal(r.quiet, true);
+  assert.deepEqual(seen, [true]);
+  const works = [again, again, thought].map((update) => ({ after: 50, update }));
+  seen.length = 0;
+  const fine = await rig(t, { paced: works }).batch({ quietMs: 5_000, isRetry, onProgress });
+  assert.deepEqual([fine.quiet, fine.stop, seen], [false, "end_turn", [true, false]]);
 });

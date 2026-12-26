@@ -25,7 +25,7 @@ other_version_entry: 启动起来的后台进程是 0.3.0 版，不是 0.4.0（h
 enabled_again: batolin 之前停用了，现在重新启用
 after_hub: 检查这台电脑上的中枢
 to_hub: 重新连上这台电脑的中枢
-looking: 查找 Claude Code、dsh 和 Antigravity
+looking: 查找你的 Agent 程序
 gave_up: 什么都没有做：你放弃了
 version_is: 0.3.0 版
 version_older: 旧版本
@@ -54,8 +54,16 @@ install_dsh: 。安装它：npm install --global @deepseek-ai/dsh
 exe_not_there: dsh：/opt/bin/dsh 不存在
 exe_gone: dsh：一直在用的 /opt/bin/dsh 不见了，重新找过
 setting: 设置 ~/.claude
-account_in: ~/.claude：在用；hook added；skill unchanged；batolin 的命令已允许
-account_taken: ~/.claude：开始用；hook added；skill unchanged；batolin 的命令没能允许
+did_added: 已加上
+did_replaced: 已换成新的
+did_removed: 已去掉
+did_unchanged: 没有变
+did_skipped: 跳过了
+did_failed: 没装上
+did_declined: 没有加，照你选的
+did_occupied: 没有动，那里已经有别的东西
+account_in: ~/.claude：在用；hook 已加上；skill 没有变；batolin 的命令已允许
+account_taken: ~/.claude：开始用；hook 已加上；skill 没有变；batolin 的命令没能允许
 allowed: ；batolin 的命令已允许
 not_allowed: ；batolin 的命令没能允许
 odd: （不像账号目录）
@@ -66,6 +74,7 @@ host_in: dsh：在用
 host_taken: dsh：开始用
 codex_taken: dsh：开始用。只用在 batolin 启动的席位上，你自己打开的会话现在还看不到
 dsh_taken: dsh：开始用。要让你自己打开的会话也能加入，把 batolin 的插件装进一个 profile：batolin account add --host dsh --profile <name>
+seats_turned_on: dsh：已打开。只用在 batolin 启动的席位上，你自己打开的会话现在还看不到
 host_on: dsh：开着；插件 updated
 host_turned_on: dsh：已打开；插件 updated
 host_on_why: dsh：开着；插件 updated：EACCES
@@ -74,6 +83,7 @@ host_not_on: dsh：没能打开：EACCES
 no_directory_antigravity: 现在用不了：/opt/bin/dsh 不是目录（是文件，或者是指向不存在的地方的链接）。改好之后再执行 batolin start
 no_config_antigravity: 还用不了：没有 ~/.gemini/config。打开一次 Antigravity（应用或 agy 都行），再执行 batolin start
 plugin_antigravity: 把 batolin 的插件装进 Antigravity
+host_alone_on: dsh：开着
 plugin_dsh: 把 batolin 的插件装进 dsh
 dsh_put: dsh：batolin 的插件已经装进 web。正开着的 dsh 要重启才会用上它
 dsh_back: dsh：batolin 的插件已经装进 web
@@ -140,6 +150,8 @@ a_line: line 是一组互相发消息的会话，比如一个项目一条。
 line_typed: line 是一组互相发消息的会话，比如一个项目一条。照另一台电脑上的名字写；现在不参加就直接回车。
 lines_later: 以后再加：batolin device lines add <line>
 none_now: 现在一条都不参加
+which_more: 还要参加哪些 line？已经参加了：team
+none_more: 不再参加别的
 computers: 几台电脑一起用
 lines: line
 on_cloud: 这台电脑登记在公网云端上，而这一步只管局域网中枢：什么都没有做
@@ -163,6 +175,7 @@ approve_later: 以后有电脑加入，用 batolin device approve 批准
 joined: 这台电脑已加入中枢
 part_in: 这台电脑参加了 team
 none_added: 没有加 line
+none_added_more: 没有再加：这台电脑参加着 team
 any_time: 随时可以加：batolin device lines add <line>
 looking: 在局域网里找中枢…
 none_answered: 没有中枢回应

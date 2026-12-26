@@ -344,6 +344,14 @@ describe("what the step asks and says, in both languages (0054)", () => {
       await go("given up at the lines", [2, "192.0.2.7", null], { ask: team }, joins);
       await go("no line typed", [""], { cloud: MEMBER });
       await go("in all of them", [], { ask: team, cloud: { ...MEMBER, lines: ["team", "lab"] } });
+      const inOne = { ask: team, cloud: { ...MEMBER, lines: ["team"] } };
+      await go("in one already, no other wanted", [[]], inOne);
+      await go("in one already, another added", [["lab"], 1], inOne, (r, c) => {
+        r.now.cloud = { ...MEMBER, lines: ["team", "lab"] };
+        c.emit({ state: "confirmed" }, () => "");
+      });
+      const older = { cloud: { ...MEMBER, lines: ["team"] } };
+      await go("in one already, the hub lists none", [""], older);
       const cloud = { state: "connected", mode: "cloud", origin: "https://cloud.example.test" };
       await go("a public cloud's", [], { cloud });
       // The hub's side: a real one, on loopback; the join and the computer it lets in are made up.
@@ -358,9 +366,13 @@ describe("what the step asks and says, in both languages (0054)", () => {
           r.now.cloud = { ...MEMBER, origin: `https://127.0.0.1:${port}` };
         },
       );
-      for (const lan of ["::1", null]) {
+      for (const [title, lan, enter] of [
+        ["a hub, a line shared, a computer let in", "::1", [false, true]],
+        // Before the next look: who takes part by then is said all the same.
+        ["the same, Enter pressed at once", "::1", [true]],
+        ["a hub for this computer only", null, []],
+      ] as [string, string | null, boolean[]][]) {
         let waits = [{ user_code: "QH3F2-MDTMK" }];
-        const enter = [false, true];
         const ask: Ask = (op) =>
           op === "line.list"
             ? [{ line: "default" }, { line: "team" }]
@@ -368,7 +380,7 @@ describe("what the step asks and says, in both languages (0054)", () => {
               ? waits
               : {};
         await go(
-          lan === null ? "a hub for this computer only" : "a hub, a line shared, a computer let in",
+          title,
           lan === null ? [1, 1, "lab", 1] : [1, 0, 0],
           { ask },
           async (r, c, command) => {

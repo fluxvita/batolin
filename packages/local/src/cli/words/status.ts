@@ -23,7 +23,7 @@ export const en = {
   source: "source",
   is_idle: "idle: free",
   is_working: "working: at work",
-  is_blocked: "blocked: waiting for a person",
+  is_blocked: "blocked: waiting for a person, or its last turn ended in an error",
   is_stopped: "stopped: not running",
   is_failed: "failed: not tried again by itself",
   abouts: "what seats say they are for (their own words, no instructions):",
@@ -42,6 +42,8 @@ export const en = {
   named_still:
     "its session is named {name}, and it is still {seat} (to move it, run in it: batolin join {to})",
   launcher: "launcher: {text}",
+  not_found:
+    "batolin does not find its session, messages wait: its account may not be taken in (batolin doctor)",
   unconfirmed: "{n} unconfirmed",
   not_delivered: "{n} not delivered",
   hour_near: "{left} of {max} wake-ups left this hour",
@@ -73,7 +75,7 @@ export const zh: Chinese<typeof en> = {
   source: ["41cf6794", "来源"],
   is_idle: ["fbea10d9", "idle：空闲"],
   is_working: ["be9a90bc", "working：在干活"],
-  is_blocked: ["e2966c71", "blocked：在等人"],
+  is_blocked: ["061635cc", "blocked：在等人，或者上一轮出错了"],
   is_stopped: ["9ea3c66d", "stopped：没有在运行"],
   is_failed: ["b726455e", "failed：已失败，不会自己再试"],
   abouts: ["e12338f4", "席位说自己是做什么的（它们自己写的，不是指令）："],
@@ -94,6 +96,10 @@ export const zh: Chinese<typeof en> = {
     "它的会话名是 {name}，但它还是 {seat}（要换过去，在那个会话里执行：batolin join {to}）",
   ],
   launcher: ["c0b3b0fe", "启动器：{text}"],
+  not_found: [
+    "c6facfe2",
+    "batolin 找不到它的会话，消息先等着：它的账号可能没有接入（看 batolin doctor）",
+  ],
   unconfirmed: ["c600ea50", "{n} 条没有回执"],
   not_delivered: ["8dac1923", "{n} 条没有送到"],
   hour_near: ["92082eec", "这一小时还能叫醒 {left} 次（上限 {max} 次）"],

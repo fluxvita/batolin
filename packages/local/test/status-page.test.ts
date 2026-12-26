@@ -38,6 +38,7 @@ const startFailed = { at: AT, code: "start_failed", reason: "not_found", retry: 
 const SEATS = [
   seat("dev", "idle", { title: "前端", about: "改首页和价格页", usage: hour(198) }),
   seat("test", "blocked", { waiting_for: "permission", undelivered: 3 }),
+  seat("refused", "blocked", { attention: { reason: "account", since: AT, error: "account" } }),
   // Tried again by itself: stopped. Failed is what no longer is (4.8).
   seat("build", "stopped", { instance: null, launcher: backoff, undelivered: 1 }),
   seat("broken", "failed", { instance: null, launcher: startFailed, undelivered: 1 }),
@@ -46,7 +47,11 @@ const SEATS = [
   seat("a", "idle", { name_mismatch: "Notes" }),
   seat("b", "idle", { name_mismatch: "team:c", follows_name: false }),
   seat("mute", "idle", { reply_blocked: "no_tool" }),
+  seat("lost", "idle", { session_not_found: true, undelivered: 1 }),
   seat("odd", "idle", { reply_blocked: "newer", launcher: { code: "odd", n: 1 } }),
+  seat("again", "working", { host_note: { note: "retrying", batches: 0 } }),
+  seat("reads", "idle", { host_note: { note: "read_only_for_now", batches: 2 } }),
+  seat("tool", "idle", { host: "opencode", reply_blocked: "collaborators" }),
   remote("there", "laptop", null),
   remote("other", null, null),
   ...["offline", "not_reported", "holder_offline", "source", "newer"].map((r, i) =>
@@ -249,7 +254,7 @@ describe("batolin status, in both languages", () => {
     assert.match(await of("idle", "idle"), /^idle：空闲$/m);
     assert.match(
       await of("failed", "stopped", "blocked"),
-      /^blocked：在等人；stopped：没有在运行；failed：已失败，不会自己再试$/m,
+      /^blocked：在等人，或者上一轮出错了；stopped：没有在运行；failed：已失败，不会自己再试$/m,
     );
     assert.doesNotMatch(await of("unknown"), /：空闲|：在干活|：在等人|：已失败/);
     assert.doesNotMatch(await page("en"), /idle: free|at work/);

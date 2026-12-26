@@ -33,6 +33,36 @@ hub: connected (https://192.0.2.7:7443)
 # cloud_is
 cloud: not joined
 cloud: unknown (local process too old)
+# state_connecting
+connecting
+# state_connected
+connected
+# state_offline
+offline
+# state_replaced
+replaced
+# state_revoked
+revoked
+# state_reregister_required
+reregister_required
+# state_not_admitted
+not_admitted
+# state_unusable
+unusable
+# builtin_running
+running
+# builtin_starting
+starting
+# builtin_backoff
+backoff
+# builtin_unavailable
+unavailable
+# builtin_disabled
+disabled
+# builtin_stopping
+stopping
+# builtin_waiting_external
+waiting_external
 # rules_ok
 rules and config.json: ok
 # rules_problems
@@ -178,6 +208,8 @@ seat dev on line team: source is reserved (`From source <name>` names a source);
 seat dev on line team: person is reserved (`From person <user>` names a person); the seat goes on working until it is released or unregistered, and cannot be taken again: give it another name
 # not_reached
 seat dev on line team: its dsh session is closed, or open in a dsh without batolin's plugin: its messages wait until it is open. If it is open now, run batolin start, then restart that dsh
+# session_not_found
+seat dev on line team: batolin does not find its session in the accounts taken in, so its messages wait. If it runs in another account: batolin account add <config directory>, then have it join again (batolin account ls lists those taken in)
 # not_reported_yet
 seat dev on line team has not reported yet: it reports at its next turn
 # no_hook
@@ -190,6 +222,16 @@ seat dev on line team is a session now named team:api, and still this seat: that
 # batches_full
 seat dev on line team was handed 8 batches of messages that are not finished, as many as it may have: since 2026-12-26T01:00:00.000Z new messages wait until one is finished (its turn ends, or its host confirms it). If it is not working and this stays, run batolin seat stop dev --line team, then batolin seat start dev --line team: the messages waiting are sent then, those handed before are shown as unconfirmed
 seat dev on line team was handed 8 batches of messages that are not finished, as many as it may have: since 2026-12-26T01:00:00.000Z new messages wait until one is finished (its turn ends, or its host confirms it). If it is not working and this stays, close the session and open it again: the messages waiting are sent then, those handed before are shown as unconfirmed
+# turn_stopped
+seat dev on line team: its last turn stopped: its account or key was not accepted, since 2026-12-26T01:00:00.000Z. Sign in with dsh again, or store a key that works in it (dsh web, Models). What it had been given is in its session already, and is not sent again: once that is dealt with, write to it to go on
+# turn_stopped_only
+seat dev on line team: its last turn stopped: the model's service had an error, since 2026-12-26T01:00:00.000Z. What it had been given is in its session already, and is not sent again: write to it to go on
+# turn_fix_account
+Sign in to claude-code with that account again
+# turn_fix_quota
+Wait for it to come back, or have the seat use another account
+# turn_fix_look
+See what it said: batolin seat show dev --line team --follow --transcript
 # failed_deliveries
 seat dev on line team did not get 1 message: its session could not take it. See which with batolin queue dev --line team
 seat dev on line team did not get 3 messages: its session could not take them. See which with batolin queue dev --line team

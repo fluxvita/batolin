@@ -75,6 +75,7 @@ import {
   isSession,
   looksLikeAccount,
   NotRecorded,
+  openCodeDir,
   refuseExe,
   refuseSessionDir,
   SetupRecorder,
@@ -201,8 +202,8 @@ function noConfigDir(config: string, w: StartWords): string {
 }
 
 /**
- * The hosts start lists that a person chooses (4.13): Antigravity, with one login, when found or
- * enabled; the accounts of those taken in explicitly, dsh and Codex.
+ * The hosts start lists that a person chooses (4.13): Antigravity and OpenCode, with one login,
+ * when found or enabled; the accounts of those taken in explicitly, dsh and Codex.
  */
 export function singleHosts(
   w: StartWords,
@@ -213,15 +214,17 @@ export function singleHosts(
   dshExe: string | null = null,
   codexHomes: readonly string[] = [],
   codexExe: string | null = null,
+  openCodeExe: string | null = null,
 ): SingleHost[] {
-  let enabled = false;
+  let adapters: ReadonlyMap<string, { enabled?: boolean | undefined }> | undefined;
   try {
     const text = readOwnFile(join(home, "config.json"));
-    enabled =
-      text !== null && validateConfig(text).config?.adapters.get("antigravity")?.enabled === true;
+    adapters = text === null ? undefined : validateConfig(text).config?.adapters;
   } catch {
     // Not readable: not enabled, as far as start can tell.
   }
+  const enabled = adapters?.get("antigravity")?.enabled === true;
+  const openCode = adapters?.get("opencode")?.enabled === true;
   const found =
     homeDir !== "" &&
     ["antigravity", "antigravity-cli"].some((d) => isDir(join(homeDir, ".gemini", d)));
@@ -246,6 +249,14 @@ export function singleHosts(
     ...out,
     ...explicitHost(EXPLICIT_HOSTS.dsh, home, homeDir, path, dshHomes, dshExe),
     ...explicitHost(EXPLICIT_HOSTS.codex, home, homeDir, path, codexHomes, codexExe),
+    ...(openCode || openCodeExe !== null || onPath("opencode", path)
+      ? [
+          {
+            ...{ host: "opencode", label: "OpenCode" },
+            ...{ enabled: openCode, selected: openCode, scan: null, hook: null },
+          },
+        ]
+      : []),
   ];
 }
 
@@ -967,6 +978,7 @@ export function startCommand(deps: StartDeps = {}): Command {
         hosts["dsh"]?.exe ?? null,
         explicitFound(EXPLICIT_HOSTS.codex),
         hosts["codex"]?.exe ?? null,
+        hosts["opencode"]?.exe ?? null,
       ).filter((s) => given.length === 0 || s.enabled);
       // dsh or Codex chosen: the account taken in (recorded first), as account add --host does.
       const takeIn = async (
@@ -1161,8 +1173,8 @@ export function startCommand(deps: StartDeps = {}): Command {
           w(a.scan === "added" ? "account_taken" : "account_in", {
             ...{
               dir: a.config_dir,
-              hook: String(a.hook),
-              skill: String(a.skill),
+              hook: ours(cameOf(a.hook, w)),
+              skill: ours(cameOf(a.skill, w)),
               more: ours(more),
             },
           }),
@@ -1211,7 +1223,8 @@ export function startCommand(deps: StartDeps = {}): Command {
           continue;
         }
         // Not turned on when its plugin cannot be put there (as account add --host).
-        const blocked = s.enabled ? null : pluginBlocker(ctx);
+        const plugged = s.host === "antigravity";
+        const blocked = s.enabled || !plugged ? null : pluginBlocker(ctx);
         if (blocked !== null) {
           s.scan = "failed";
           s.hook = blocked.result;
@@ -1223,7 +1236,13 @@ export function startCommand(deps: StartDeps = {}): Command {
           const config = join(home, "config.json");
           await recorder.before(
             [config],
-            [{ host: s.host, config_dir: geminiConfigDir(ctx), action: "add" }],
+            [
+              {
+                host: s.host,
+                config_dir: plugged ? geminiConfigDir(ctx) : openCodeDir(ctx.env),
+                action: "add",
+              },
+            ],
           );
           try {
             const r = (await client.request(
@@ -1242,6 +1261,11 @@ export function startCommand(deps: StartDeps = {}): Command {
             continue;
           }
         } else s.scan = "unchanged";
+        if (!plugged) {
+          const now = { host: s.host };
+          say(s.scan === "added" ? w("seats_turned_on", now) : w("host_alone_on", now));
+          continue;
+        }
         const plugin = await during(x("plugin_antigravity"), () =>
           pluginStep({ ...ctx, json: true }, recorder, "install", true),
         );
@@ -1370,10 +1394,12 @@ export function startCommand(deps: StartDeps = {}): Command {
       if (stopped !== null) last.push(...stopped);
       const well = !failed && stopped === null && check.code === EXIT.ok;
       if (drawn !== null) {
-        // Each in its own language, for whoever reads neither page well (decision 0054, 2).
-        if (tellsLanguage(home)) last.push(...inEachLanguage(ctx.env));
+        // Each in its own language, for whoever reads neither page well (decision 0054, 2). Last,
+        // after what to do next; not where it stopped: there the way on is all that is said.
+        const after = stopped === null && tellsLanguage(home) ? inEachLanguage(ctx.env) : [];
         drawn.close(last, {
           ready: well ? w("ready") : null,
+          after,
           next:
             stopped !== null
               ? null
@@ -1753,4 +1779,15 @@ function realOrSelf(path: string): string {
   } catch {
     return path;
   }
+}
+
+const CAME_OF = [
+  ...(["added", "replaced", "removed", "unchanged"] as const),
+  ...(["skipped", "failed", "declined", "occupied"] as const),
+];
+
+/** What came of an account's hook or skill; a word not known here as it is. */
+function cameOf(result: string | null, w: StartWords): string {
+  const known = CAME_OF.find((r) => r === result);
+  return known === undefined ? String(result) : w(`did_${known}`);
 }

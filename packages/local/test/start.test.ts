@@ -145,6 +145,7 @@ describe("batolin start", () => {
       "claude-code",
       "codex",
       "dsh",
+      "opencode",
     ]);
     for (const h of Object.values(json.hosts) as { exe: unknown; tried: unknown }[]) {
       assert.ok(h.exe === null || typeof h.exe === "string");
@@ -1874,7 +1875,9 @@ describe("batolin start on a real terminal (a pseudo-terminal)", () => {
         term.out(),
         /Stopped here[\s\S]*Not done: the hub on this computer; a line to share/,
       );
-      assert.doesNotMatch(term.out(), /has no hub|Next: /);
+      // How to change the language is not said here, nor counted.
+      assert.doesNotMatch(term.out(), /has no hub|Next: |batolin language/);
+      assert.doesNotMatch(readFileSync(join(s.sb.home, "start.json"), "utf8"), /language_told/);
       // In raw mode Ctrl-C is a key, at the question as at the passphrase.
       assert.equal(code, EXIT.ok, term.out());
     });
@@ -1956,9 +1959,13 @@ describe("batolin start on a real terminal (a pseudo-terminal)", () => {
     );
     assert.match(out, /batolin \S+ 正在运行/);
     assert.match(out, /dsh：batolin 的插件已经装进 tui。正开着的 dsh 要重启才会用上它/);
-    assert.match(out, /默认的 line：proj（规则：\S+）/);
+    assert.match(out, /默认的 line：proj（规则： ?\S+）/);
     assert.match(out, /在每个会话里说：[\s│]+加入 batolin 的 proj 这条 line，当 <名字>/);
-    assert.match(out, /English: batolin language en[\s\S]*中文：batolin language zh/);
+    // After what to do next, not in its way.
+    assert.match(
+      out,
+      /更多：batolin guide\s[\s\S]*English: batolin language en[\s\S]*中文：batolin language zh\s*$/,
+    );
     const english = out
       .replace(/English: batolin language en/, "")
       .replace(/batolin (?:account|line|start|language|rules|hub|doctor|seat|guide)[ \w<>.-]*/g, "")
@@ -1986,7 +1993,11 @@ describe("batolin start on a real terminal (a pseudo-terminal)", () => {
     // What others may write in the way of the entry: said in Chinese too, with the reason.
     chmodSync(own, 0o777);
     const unsafe = await run();
-    assert.match(unsafe, /归属检查没有通过：同组的人或者别的用户能改 \S+（权限[\s│]+777）/);
+    // Wherever the line is broken.
+    assert.match(
+      unsafe.replace(/[\s│]/g, ""),
+      /归属检查没有通过：同组的人或者别的用户能改\S+（权限777）/,
+    );
     assert.doesNotMatch(unsafe, /writable by|is owned by/);
     const piped = await cli(["start", "--yes"], env);
     assert.doesNotMatch(piped.stdout + piped.stderr, /\p{Script=Han}/u);
@@ -2144,5 +2155,49 @@ describe("batolin start: several computers (4.13, decision 0041)", () => {
       assert.match(r.stderr, /for an operator/);
     }
     assert.equal(existsSync(join(s.home, ".claude", "settings.json")), false, "nothing done");
+  });
+});
+
+describe("batolin start: OpenCode, a host with one login and nothing to put into it (0027)", () => {
+  const openCode = (json: Record<string, unknown> | null) =>
+    ((json?.["accounts"] ?? []) as Record<string, unknown>[]).find((a) => a["host"] === "opencode");
+  /** An `opencode` that says its version and nothing else. */
+  const withProgram = (home: string, env: NodeJS.ProcessEnv) => {
+    const bin = join(home, "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "opencode"), "#!/bin/sh\necho 2.6.7\n", { mode: 0o755 });
+    return { ...env, PATH: `${bin}:${env["PATH"] ?? ""}` };
+  };
+
+  // Fails if --yes takes it in, which a person chooses, or it is not listed where its program is.
+  it("--yes: listed when found, never taken in; not found: not listed", async (t) => {
+    const s = await serve(t);
+    assert.equal(
+      openCode(JSON.parse((await cli(["start", "--yes", "--json"], s.env)).stdout)),
+      undefined,
+    );
+    const r = await cli(["start", "--yes", "--json"], withProgram(s.home, s.env));
+    const listed = openCode(JSON.parse(r.stdout));
+    assert.deepEqual([listed?.["selected"], listed?.["scan"]], [false, null], r.stderr);
+    const config = JSON.parse(readFileSync(join(s.sb.home, "config.json"), "utf8"));
+    assert.equal(config.adapters?.opencode?.enabled, undefined);
+  });
+
+  // Fails if a Yes does not turn it on, looks for Antigravity's plugin for it, or writes where
+  // OpenCode keeps its own.
+  it("chosen: turned on, with nothing written into OpenCode's own", async (t) => {
+    const s = await serve(t);
+    const term = terminal({ raw: false });
+    const run = startIn({ ...s, env: withProgram(s.home, s.env) }, term, []);
+    await term.type("Take in", "n\n");
+    await term.type("Should batolin work with OpenCode too? [y/N]", "y\n");
+    await term.type("Pick a default line", "\n");
+    const { json } = await run;
+    const taken = openCode(json);
+    assert.deepEqual([taken?.["scan"], taken?.["hook"]], ["added", null], term.out());
+    const config = JSON.parse(readFileSync(join(s.sb.home, "config.json"), "utf8"));
+    assert.equal(config.adapters.opencode.enabled, true);
+    assert.equal(existsSync(join(s.home, ".config")), false);
+    assert.equal(existsSync(join(s.home, ".gemini")), false);
   });
 });

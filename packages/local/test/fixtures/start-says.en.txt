@@ -25,7 +25,7 @@ other_version_entry: the local process started runs version 0.3.0, not 0.4.0 (th
 enabled_again: batolin was disabled: enabled again
 after_hub: Looking after this computer's hub
 to_hub: Connecting to this computer's hub again
-looking: Looking for Claude Code, dsh and Antigravity
+looking: Looking for your agents' programs
 gave_up: nothing done: you gave up
 version_is: version 0.3.0
 version_older: an older version
@@ -54,6 +54,14 @@ install_dsh: ; install it: npm install --global @deepseek-ai/dsh
 exe_not_there: dsh: /opt/bin/dsh is not there
 exe_gone: dsh: /opt/bin/dsh, used until now, is not there any more: looked for again
 setting: Setting up ~/.claude
+did_added: added
+did_replaced: replaced
+did_removed: removed
+did_unchanged: unchanged
+did_skipped: skipped
+did_failed: failed
+did_declined: declined
+did_occupied: occupied
 account_in: ~/.claude: in; hook added; skill unchanged; batolin's commands allowed
 account_taken: ~/.claude: taken in; hook added; skill unchanged; batolin's commands not allowed
 allowed: ; batolin's commands allowed
@@ -66,6 +74,7 @@ host_in: dsh: in
 host_taken: dsh: taken in
 codex_taken: dsh: taken in; for the seats batolin starts; the sessions you open are not seen yet
 dsh_taken: dsh: taken in; for the sessions you open, put batolin's plugin into a profile: batolin account add --host dsh --profile <name>
+seats_turned_on: dsh: turned on; for the seats batolin starts; the sessions you open are not seen yet
 host_on: dsh: on; plugin updated
 host_turned_on: dsh: turned on; plugin updated
 host_on_why: dsh: on; plugin updated: EACCES
@@ -74,6 +83,7 @@ host_not_on: dsh: not turned on: EACCES
 no_directory_antigravity: cannot be taken in: /opt/bin/dsh is not a directory (a file, or a link that leads nowhere): put that right, then run batolin start again
 no_config_antigravity: cannot be taken in yet, as it has no ~/.gemini/config: open Antigravity (the app or agy) once, then run batolin start again
 plugin_antigravity: Putting batolin's plugin into Antigravity
+host_alone_on: dsh: on
 plugin_dsh: Putting batolin's plugin into dsh
 dsh_put: dsh: batolin's plugin is in web: a dsh that is open with it loads it once you restart it
 dsh_back: dsh: batolin's plugin is in web
@@ -140,6 +150,8 @@ a_line: A line is a group of sessions that message each other, for example one p
 line_typed: A line is a group of sessions that message each other, for example one per project. Its name as the other computer has it; Enter alone for none now.
 lines_later: Later: batolin device lines add <line>
 none_now: none now
+which_more: Which other lines does this computer take part in? In already: team
+none_more: none more
 computers: Several computers
 lines: Lines
 on_cloud: this computer is registered with a public cloud: this step is for a hub on the local network only, nothing done
@@ -163,6 +175,7 @@ approve_later: batolin device approve approves one that joins later
 joined: this computer has joined the hub
 part_in: this computer takes part in team
 none_added: No line added
+none_added_more: No line added: this computer takes part in team
 any_time: batolin device lines add <line> any time
 looking: Looking for hubs on the local network…
 none_answered: none answered

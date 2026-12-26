@@ -81,6 +81,7 @@ const LONG: ReadonlySet<string> = new Set([
   "--dangerously-bypass-approvals-and-sandbox",
   "--yolo",
   "--approve-for-me",
+  "--approvals-reviewer",
   "--not-so-yolo",
   "--add-dir",
   "--profile",

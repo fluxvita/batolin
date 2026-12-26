@@ -7,6 +7,7 @@ import { GUIDE_PART as CLAUDE_CODE } from "../adapters/claude-code/guide.ts";
 import { GUIDE_PART as CODEX } from "../adapters/codex/guide.ts";
 import { GUIDE_PART as DSH } from "../adapters/dsh/guide.ts";
 import type { GuidePart } from "../adapters/guide-part.ts";
+import { GUIDE_PART as OPENCODE } from "../adapters/opencode/guide.ts";
 import { UsageError } from "./command.ts";
 import type { Language } from "./language.ts";
 import { guideWords } from "./words/guide.ts";
@@ -16,6 +17,7 @@ export const GUIDE_PARTS: Readonly<Record<string, GuidePart>> = {
   "claude-code": CLAUDE_CODE,
   codex: CODEX,
   dsh: DSH,
+  opencode: OPENCODE,
 };
 
 /** Said where the host is not known. */
