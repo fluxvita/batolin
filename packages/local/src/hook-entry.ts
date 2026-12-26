@@ -32,6 +32,7 @@ import { basename, dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type Language, ours } from "./cli/words/catalogue.ts";
 import { doctorWords } from "./cli/words/doctor.ts";
+import { sharedWords } from "./cli/words/shared.ts";
 import { checkOwnDir, openOwnFile, readOwnFile } from "./files.ts";
 import { VERSION } from "./version.ts";
 
@@ -69,37 +70,57 @@ export function realDirPath(path: string): string {
   return join(realpathSync(dirname(path)), basename(path));
 }
 
+/** A path that others may change what the entry runs through, or that is not there: which, and how. */
+export type Unsafe = { path: string } & (
+  | { how: "gone" }
+  | { how: "owned"; uid: string }
+  | { how: "writable"; mode: string }
+);
+
+/** Why, in words. */
+export function unsafeText(u: Unsafe, language: Language): string {
+  const say = sharedWords(language);
+  switch (u.how) {
+    case "gone":
+      return say("path_gone", { path: u.path });
+    case "owned":
+      return say("path_owned", { path: u.path, uid: u.uid });
+    case "writable":
+      return say("path_writable", { path: u.path, mode: u.mode });
+  }
+}
+
 /**
  * The first path, of `file` and every directory above it, not owned by `euid` or root or
  * writable by group or other, with why; null when all hold. A file that is not there fails.
  * When `file` is a symbolic link, the directories of what it points at are checked as well: the
  * entry runs that file.
  */
-export function unsafePath(file: string, euid: number = process.geteuid?.() ?? -1): string | null {
+export function unsafePath(file: string, euid: number = process.geteuid?.() ?? -1): Unsafe | null {
   const walked = unsafeWalk(file, euid);
   if (walked !== null) return walked;
   let real: string;
   try {
     real = realpathSync(file);
   } catch {
-    return `${file} is not there`;
+    return { path: file, how: "gone" };
   }
   return real === file ? null : unsafeWalk(real, euid);
 }
 
 /** unsafePath along `file`'s own path, as it is written. */
-function unsafeWalk(file: string, euid: number): string | null {
+function unsafeWalk(file: string, euid: number): Unsafe | null {
   let path = file;
   for (;;) {
     let st: ReturnType<typeof statSync>;
     try {
       st = statSync(path);
     } catch {
-      return `${path} is not there`;
+      return { path, how: "gone" };
     }
-    if (st.uid !== euid && st.uid !== 0) return `${path} is owned by uid ${st.uid}`;
+    if (st.uid !== euid && st.uid !== 0) return { path, how: "owned", uid: String(st.uid) };
     if ((st.mode & 0o022) !== 0) {
-      return `${path} is writable by group or other (mode ${(st.mode & 0o777).toString(8)})`;
+      return { path, how: "writable", mode: (st.mode & 0o777).toString(8) };
     }
     const up = dirname(path);
     if (up === path) return null;
@@ -136,7 +157,7 @@ export interface EntryWritten {
   /** The entry was written now (it was not there, or pointed elsewhere). */
   written: boolean;
   /** Why the target's paths did not pass the check (degraded hook_entry_unsafe), or null. */
-  unsafe: string | null;
+  unsafe: Unsafe | null;
 }
 
 /**
@@ -149,7 +170,7 @@ export function writeHookEntry(
   home: string,
   target: { node: string; main: string },
   euid: number = process.geteuid?.() ?? -1,
-  check: (path: string) => string | null = (path) => unsafePath(path, euid),
+  check: (path: string) => Unsafe | null = (path) => unsafePath(path, euid),
 ): EntryWritten {
   const real = { node: realDirPath(target.node), main: realDirPath(target.main) };
   const unsafe = check(real.node) ?? check(real.main);
@@ -279,7 +300,7 @@ export function hookEntryProblems(
   }
   const unsafe = unsafePath(target.node, euid) ?? unsafePath(target.main, euid);
   if (unsafe !== null) {
-    found.push(say("entry_unsafe", { why: unsafe }));
+    found.push(say("entry_unsafe", { why: ours(unsafeText(unsafe, language)) }));
   }
   return found;
 }

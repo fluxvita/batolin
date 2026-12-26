@@ -1,6 +1,5 @@
 # before it is confirmed
 它在这台电脑上的席位也会登记到局域网中枢：dev、test
-它在这台电脑上的来源也会登记到局域网中枢：ci
 照 team 现在的规则，这几个来源登记不了，在那边什么都发不了：ci（把每个都写进 sources，并在 devices 里绑定到这台电脑 <this device>）
 共享 team 时，它的名称和说明会一起放上去，参加这条 line 的人都看得到：
   名称："Website"

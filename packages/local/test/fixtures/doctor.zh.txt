@@ -102,6 +102,8 @@ claude-code 的常驻进程 4242 还带着：dev（在 macOS 上用 ps 尽量读
 # plugin_refused
 消息送不到 dsh（profile work）的会话：它用的还是 batolin 的旧插件 0.3.0，和 batolin 0.4.0 不能一起工作。重启它就好
 消息送不到 dsh（/Users/alice/.dsh）的会话：它用的还是 batolin 的旧插件 0.3.0，和 batolin 0.4.0 不能一起工作。重启它就好
+# plugin_may_be_old
+正开着的 dsh 可能还在用 batolin 的旧插件：重启它才会用上 0.4.0
 # plugin_not_reloaded
 dsh（profile work）用的还是 batolin 的旧插件 0.3.0：重启它才会用上 0.4.0
 # not_taken_in

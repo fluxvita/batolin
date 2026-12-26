@@ -17,7 +17,11 @@ import * as language from "../src/cli/words/language.ts";
 import * as lines from "../src/cli/words/lines.ts";
 import * as menu from "../src/cli/words/menu.ts";
 import * as passphrase from "../src/cli/words/passphrase.ts";
+import * as several from "../src/cli/words/several.ts";
 import * as shared from "../src/cli/words/shared.ts";
+import * as start from "../src/cli/words/start.ts";
+import * as startQuestions from "../src/cli/words/start-questions.ts";
+import * as status from "../src/cli/words/status.ts";
 import { nextStep } from "../src/hub/lan/accept-record.ts";
 import { rulesChanges } from "../src/hub/proposals/rules-diff.ts";
 import { contentOf, drawnIn, kept, SAMPLES } from "./confirm-samples.ts";
@@ -47,10 +51,16 @@ const CATALOGUES: Record<
   lines,
   menu,
   passphrase,
+  several,
   shared,
+  start,
+  "start-questions": startQuestions,
+  status,
 };
 const textsOf = (e: English) => (typeof e === "string" ? [e] : [e.one, e.other]);
-const all = (text: string, pattern: RegExp) => [...new Set(text.match(pattern) ?? [])].sort();
+/** The 0-9 of the characters a name may have are no numbers; 10-20 and 0-95 are. */
+const all = (text: string, pattern: RegExp) =>
+  [...new Set(text.replace(/(?<!\d)0-9(?!\d)/g, "").match(pattern) ?? [])].sort();
 /** A command of batolin's as it is typed, the longest name first. */
 const COMMAND = `\\b(?:batolin|btl) (?:${COMMANDS.map((c) => c.name)
   .sort((a, b) => b.length - a.length)
@@ -65,7 +75,12 @@ const SAME: [string, RegExp][] = [
 ];
 
 /** Texts with nothing to translate: a host's own word, or none in Chinese. */
-const AS_THEY_ARE = new Set(["doctor.plugin_profile", "doctor.plugin_home", "doctor.where_waits"]);
+const AS_THEY_ARE = new Set([
+  "doctor.plugin_profile",
+  "doctor.plugin_home",
+  "doctor.where_waits",
+  "several.lines",
+]);
 
 describe("what a person reads, in both languages (0054)", () => {
   // Fails if an English text is changed and nobody looked at its Chinese.
@@ -164,10 +179,34 @@ const SAID_BY: Record<string, string[]> = {
   "hub stop": ["commands/hub.ts"],
   language: ["commands/language.ts"],
   "line share": ["commands/line-share.ts", "cloud-lines.ts", "proposal-wait.ts"],
+  status: [
+    "commands/status.ts",
+    "line-words.ts",
+    "ending-lines.ts",
+    "for-you.ts",
+    "joins-refused.ts",
+    "reply-blocked.ts",
+    "unclaimed-names.ts",
+    "doctor-wildcard.ts",
+    "../near-limit.ts",
+  ],
+  start: ["commands/start.ts", "commands/several.ts", "start-questions.ts", "allow-question.ts"],
 };
 /** Commands of such a file that are English still: each from where it begins to its end. */
 const ENGLISH_STILL: Record<string, string[]> = {
   "commands/device-lines.ts": ["deviceLines", "deviceLinesRemove"],
+  // What send says.
+  "../near-limit.ts": ["sentNotes"],
+  "commands/status.ts": [
+    "described",
+    "showSeat",
+    "usageText",
+    "openText",
+    "seatShow",
+    "followSeat",
+    "entryLine",
+    "wait",
+  ],
   "commands/hub.ts": [
     "hubUserReset",
     "hubAccept",
@@ -205,9 +244,18 @@ const STAYS: RegExp[] = [
   // A command line to type, not a sentence.
   /^batolin [a-z -]+ (?:--lan )?\$\{[^ ]*$/,
   /^batolin [a-z -]+ --[a-z-]+$/,
-  // What start says, in English still.
-  /^a dsh that is open may still run batolin's older plugin: /,
-  /^batolin account add --host \$\{/,
+  /^batolin account add (?:<directory>$|--host \$\{)/,
+  /^batolin device lines add \$\{wanted\./,
+  /^batolin seat rebind \$\{seat\} /,
+  // start: said to a session, or where no person reads at a terminal.
+  /^--several asks in a terminal, /,
+  /^\$\{SEVERAL\} is for an operator: /,
+  /^batolin start needs --yes when /,
+  /^batolin was disabled on purpose /,
+  /^this computer's hub is a person's: /,
+  /^default line: \$\{line\} \(its rules file is written with its first seat\)$/,
+  // Said in each language, on either page.
+  /^(?:English|中文)[:：] ?batolin language (?:en|zh)$/,
   // At the end of the text a session reads.
   /^Some things differ from host to host\. /,
   /^batolin [a-z -]+ --lan \$\{host\}/,
@@ -229,6 +277,8 @@ describe("a command said in Chinese is so whole (0054, 4)", () => {
       const whole = readFileSync(new URL(`../src/cli/${file}`, import.meta.url), "utf8");
       const source = without(whole, ENGLISH_STILL[file] ?? [])
         .replace(/\/\*[\s\S]*?\*\//g, "")
+        // What goes into the run's log.
+        .replace(/\brecorder\.(?:changed|failed)\([^;]*;/g, "")
         .replace(/^\s*(?:\/\/|import\b|\} from\b).*$/gm, "");
       const own = [...source.matchAll(/"((?:[^"\\\n]|\\.)*)"|`((?:[^`\\]|\\.)*)`/g)]
         .map((m) => (m[1] ?? m[2] ?? "").replace(/\\n$/, "").trim())

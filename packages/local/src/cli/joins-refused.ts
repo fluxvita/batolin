@@ -5,7 +5,7 @@ import type { JoinRefused } from "../local/joined-sessions.ts";
 import { inCurly, quoted } from "../names.ts";
 import { allSeen, seen } from "../seen.ts";
 import { quoteWord } from "../ui/shell.ts";
-import type { Language } from "./words/catalogue.ts";
+import { type Language, ours } from "./words/catalogue.ts";
 import { sharedWords } from "./words/shared.ts";
 
 /** Of local.status, whatever batolin it is of: what is not of the shape is left out. */
@@ -39,7 +39,7 @@ export function joinRefusedLine(r: JoinRefused, holder: string | null, language:
     case "superseded":
       return say("join_superseded", {
         ...its,
-        other: holder === null ? say("another_session") : named(holder),
+        other: holder === null ? ours(say("another_session")) : named(holder),
         command,
       });
     case "rebound":

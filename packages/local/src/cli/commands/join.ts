@@ -45,7 +45,7 @@ export async function theLine(
           .map((s: { seat?: unknown }) => s.seat)
           .filter((s): s is string => typeof s === "string" && s !== seat)
       : null;
-    return { others, words: await askLineWords(client, signal) };
+    return { others, words: await askLineWords(client, signal, "en") };
   } catch {
     return { others: null, words: null }; // It has joined all the same.
   }

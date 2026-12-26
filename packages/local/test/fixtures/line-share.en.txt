@@ -1,6 +1,5 @@
 # before it is confirmed
 its seats here go on the hub too: dev, test
-its sources here go on the hub too: ci
 not registered by the rules of team as they are, and can send nothing there: ci (list each in sources, and bind it to this device, <this device>, in devices)
 When you share team, its name and description go along. Everyone who takes part in the line sees them:
   name: "Website"

@@ -98,8 +98,8 @@ describe("start's word on an open dsh after an upgrade", () => {
     let asked = 0;
     return async () => ({ host_plugins: ++asked >= n ? plugins : [] });
   };
-  const at = (o: Partial<Parameters<typeof pluginsAtEnd>[0]>) =>
-    pluginsAtEnd({
+  const at = (o: Partial<Parameters<typeof pluginsAtEnd>[1]>) =>
+    pluginsAtEnd("en", {
       ...{ ask: after(1), version: "0.2.4", upgraded: true, open: 1, until: Date.now() + 5_000 },
       ...o,
     });
