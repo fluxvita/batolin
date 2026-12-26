@@ -9,6 +9,8 @@ import { test } from "node:test";
 import type { Language } from "../src/cli/language.ts";
 import { noticesText, slowStart } from "../src/cli/notices.ts";
 
+// A time in a sentence is by the clock here.
+process.env["TZ"] = "UTC";
 const at = 1_798_279_200;
 const HUB = [
   { action: "device.added", at, device: "desk", reason: "device_code" },
@@ -33,6 +35,15 @@ const HUB = [
 const INVITES = ["waiting", "accepted", "declined", "expired"].map((what) => ({
   ...{ action: `invite.${what}`, at, account: "lan:bob", line: "ops" },
 }));
+const ACCEPTED = { action: "invite.accepted", at, account: "lan:bob", line: "ops" };
+const [MINI, DESK] = ["mini", "desk"].map((d) => ({ device_name: d, check_code: "7KQ2M-9XTRB" }));
+const OPENED = [
+  { ...ACCEPTED, action: "invite.opened" },
+  { ...ACCEPTED, opens: "now", match: ["api", { prefix: "qa-" }] },
+  { ...ACCEPTED, opens: "waiting" },
+  { ...ACCEPTED, opens: "waiting", devices: [MINI] },
+  { ...ACCEPTED, opens: "waiting", devices: [MINI, DESK], until: at * 1000 },
+];
 const CLOUD = [
   ...["passkey.added", "passkey.removed", "passkey.reset", "passkey.counter_regressed"].map(
     (action) => ({ action, at }),
@@ -43,7 +54,7 @@ const CLOUD = [
 
 test("every notice, line for line", () => {
   const drawn = (["en", "zh"] as const).map((language) => {
-    const text = `${noticesText(HUB, "the hub", language)}\n${noticesText(INVITES, "the hub", language)}\n${noticesText(CLOUD, "the cloud", language)}`;
+    const text = `${noticesText(HUB, "the hub", language)}\n${noticesText([...INVITES, ...OPENED], "the hub", language)}\n${noticesText(CLOUD, "the cloud", language)}`;
     const file = new URL(`fixtures/notices.${language}.txt`, import.meta.url);
     if (process.env["BATOLIN_TEST_WRITE"] === "1") writeFileSync(file, text);
     assert.equal(text, readFileSync(file, "utf8"), language);

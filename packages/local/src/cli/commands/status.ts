@@ -27,6 +27,7 @@ import { type HostNoteView, hostNote } from "../host-note.ts";
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
 import { askLineWords } from "../line-words.ts";
 import { short } from "../names.ts";
+import { waitingOpeningLine, waitingOpenings } from "../opened.ts";
 import { visible } from "../picker.ts";
 import { blockedNote } from "../reply-blocked.ts";
 import { duration, onLine, startFailure, str, turnStopped, waitingForSession } from "../text.ts";
@@ -331,6 +332,7 @@ async function localLines(
     unclaimed_names?: unknown;
     for_you?: unknown;
     invites?: unknown;
+    openings?: unknown;
     cloud?: { confirmable?: unknown };
     wildcard_seats?: unknown;
     remote_wildcard_seats?: unknown;
@@ -351,6 +353,7 @@ async function localLines(
     ...(forYou === null ? [] : [forYou]),
     ...(waiting === null ? [] : [waiting]),
     ...waitingInvites(s).map((i) => waitingInviteLine(i, language)),
+    ...waitingOpenings(s).map((o) => waitingOpeningLine(o, language)),
     ...wildcards.map((w) => wildcardLine(w, language)),
     ...remote.map((w) => remoteWildcardLine(w, language)),
   ];

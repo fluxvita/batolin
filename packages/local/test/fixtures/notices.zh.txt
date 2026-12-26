@@ -21,6 +21,11 @@ batolin: !! 2026-12-26T10:00:00.000Z: lan:bob 邀请你参加 line ops：接受�
 batolin: !! 2026-12-26T10:00:00.000Z: lan:bob 接受了你的邀请，参加了 line ops。对方的席位和你的还不能互相发消息，要你在这条 line 的规则里放开
 batolin: !! 2026-12-26T10:00:00.000Z: lan:bob 谢绝了你的邀请，没有参加 line ops
 batolin: !! 2026-12-26T10:00:00.000Z: 你给 lan:bob 的邀请过期了，对方没有及时接受，line ops。要再邀请：batolin invite create ops --to bob
+batolin: !! 2026-12-26T10:00:00.000Z: lan:bob 确认了你的电脑：对方在 line ops 上的一些席位和你的，现在可以互相发消息了
+batolin: !! 2026-12-26T10:00:00.000Z: lan:bob 接受了你的邀请，参加了 line ops：你的席位 api、qa-* 和对方的现在可以互相发消息了
+batolin: !! 2026-12-26T10:00:00.000Z: lan:bob 接受了邀请，参加了 line ops。先确认那台电脑是谁的：batolin invite open ops --to bob。在那之前，一条消息都过不去
+batolin: !! 2026-12-26T10:00:00.000Z: lan:bob 接受了邀请，参加了 line ops，电脑是 "mini"（核对码 7KQ2M-9XTRB）。先问对方这台是不是自己的，再执行：batolin invite open ops --to bob。在那之前，一条消息都过不去
+batolin: !! 2026-12-26T10:00:00.000Z: lan:bob 接受了邀请，参加了 line ops，电脑是 "mini"（核对码 7KQ2M-9XTRB）、"desk"（核对码 7KQ2M-9XTRB）。先问对方这几台是不是都是自己的，再执行：batolin invite open ops --to bob。在那之前，一条消息都过不去；过了 10:00 就不放开了
 
 batolin: !! 云端的通知，关于你的账号：
 batolin: !! 2026-12-26T10:00:00.000Z: 有一把通行密钥登记到了你的账号

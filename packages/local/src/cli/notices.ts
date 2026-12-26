@@ -12,15 +12,23 @@ import { readConfirmKey } from "../confirm-key.ts";
 import { thumbprint } from "../hub/jws.ts";
 import { inCurly } from "../names.ts";
 import type { Language } from "./language.ts";
+import { acceptedWaits, namesOpened } from "./opened.ts";
 import { ours } from "./words/catalogue.ts";
 import { noticeWords } from "./words/notices.ts";
 
 type Said = Record<"device" | "by" | "line" | "typed" | "reason" | "account" | "code", string> & {
   lan: boolean;
+  /** The notice as it came. */
+  notice: Record<string, unknown>;
 };
 
 /** What each notice says; null for one this command does not know. */
-function saysOf(action: string, n: Said, say: ReturnType<typeof noticeWords>): string | null {
+function saysOf(
+  action: string,
+  n: Said,
+  say: ReturnType<typeof noticeWords>,
+  language: Language,
+): string | null {
   const { device, by, line, lan } = n;
   switch (action) {
     case "passkey.added":
@@ -63,17 +71,33 @@ function saysOf(action: string, n: Said, say: ReturnType<typeof noticeWords>): s
     case "line.removed":
       return device === "" ? say("line_by_owner", { line }) : say("line_removed", { line, device });
     default:
-      return inviteSaid(action, n, say);
+      return inviteSaid(action, n, say, language);
   }
 }
 
 /** Of invitations (5.11 "邀请"): the other person's account, and the line, as it is typed. */
-function inviteSaid(action: string, n: Said, say: ReturnType<typeof noticeWords>): string | null {
-  const { account, typed: line } = n;
+function inviteSaid(
+  action: string,
+  n: Said,
+  say: ReturnType<typeof noticeWords>,
+  language: Language,
+): string | null {
+  const { account, typed: line, notice } = n;
   switch (action) {
     case "invite.waiting":
       return say("invite_waiting", { account, line });
+    case "invite.opened":
+      return say("invite_opened", { account, line });
     case "invite.accepted":
+      if (notice["opens"] === "waiting") {
+        const devices = Array.isArray(notice["devices"]) ? notice["devices"] : [];
+        const until = notice["until"] as number | undefined;
+        return acceptedWaits(line, account, devices, until, language);
+      }
+      if (notice["opens"] === "now") {
+        const names = namesOpened(notice["match"], language);
+        return say("invite_accepted_open", { account, line, names });
+      }
       return say("invite_accepted", { account, line });
     case "invite.declined":
       return say("invite_declined", { account, line });
@@ -84,7 +108,7 @@ function inviteSaid(action: string, n: Said, say: ReturnType<typeof noticeWords>
   }
 }
 const ofInvite = (n: Record<string, unknown>) =>
-  /^invite\.(?:waiting|accepted|declined|expired)$/.test(plain(n["action"]));
+  /^invite\.(?:waiting|opened|accepted|declined|expired)$/.test(plain(n["action"]));
 
 /** Text without characters that are not seen as they are (as device names): nothing a
  * terminal would act on, nothing hidden. */
@@ -171,8 +195,10 @@ export function noticesText(
         account: plain(n["account"]),
         code: plain(n["check_code"]),
         lan,
+        notice: n,
       },
       say,
+      language,
     );
     return `batolin: !! ${at}: ${what ?? say("unknown", { action })}`;
   });

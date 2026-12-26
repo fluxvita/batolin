@@ -19,6 +19,7 @@ import { addConfirmKey, LAN_CONFIRM_KEYS } from "./confirm-keys.ts";
 import { LAN_DEVICE_SCHEMAS } from "./device-schemas.ts";
 import { LAN_HANDOVERS } from "./handover.ts";
 import { LAN_JOINS } from "./joining.ts";
+import { knownToAll, LAN_OPENINGS } from "./openings.ts";
 import { LAN_PAIR_CODES } from "./pairing.ts";
 import { LAN_REJOINS } from "./rejoins.ts";
 import { LAN_RESET_CODES } from "./reset-codes.ts";
@@ -50,6 +51,7 @@ export const LAN_CHAIN: MetaChain = {
     LAN_DEVICE_SCHEMAS,
     LAN_PAIR_CODES,
     LAN_RESET_CODES,
+    LAN_OPENINGS,
   ],
 };
 
@@ -92,6 +94,7 @@ export function initNetwork(
     addLanDevice(db, { ...device, user, ...now });
     // After the device: a key is registered to a device recorded.
     addConfirmKey(db, { device: device.id, jwk: confirmKey, ...now });
+    knownToAll(db, device.id);
     db.exec("COMMIT");
     return { user };
   } catch (err) {

@@ -41,6 +41,11 @@ export const en = {
     "{account} invites you to the line {line}: batolin invite accept {line}, or batolin invite decline {line}",
   invite_accepted:
     "{account} accepted your invitation to {line}. Their seats and yours cannot write to each other until you allow it in the line's rules.",
+  invite_accepted_open:
+    "{account} accepted your invitation to {line}: your seats {names} and theirs can write to each other now",
+  invite_opened:
+    "{account} confirmed your computer: seats of theirs and yours on {line} can write to each other now",
+
   invite_declined: "{account} declined your invitation to {line}",
   invite_expired:
     "your invitation of {account} to {line} was not accepted in time. To ask again: batolin invite create {line} --to {name}",
@@ -98,6 +103,15 @@ export const zh: Chinese<typeof en> = {
     "a0ebbaf5",
     "{account} 接受了你的邀请，参加了 line {line}。对方的席位和你的还不能互相发消息，要你在这条 line 的规则里放开",
   ],
+  invite_accepted_open: [
+    "e859c6b0",
+    "{account} 接受了你的邀请，参加了 line {line}：你的席位 {names} 和对方的现在可以互相发消息了",
+  ],
+  invite_opened: [
+    "4d3a1af0",
+    "{account} 确认了你的电脑：对方在 line {line} 上的一些席位和你的，现在可以互相发消息了",
+  ],
+
   invite_declined: ["5abe2e47", "{account} 谢绝了你的邀请，没有参加 line {line}"],
   invite_expired: [
     "3370d32b",
