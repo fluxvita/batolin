@@ -662,7 +662,9 @@ export class DshAdapter {
         signal: controller.signal,
         onRead: () => {
           read = true;
-          // Used from here on: not by a batch that finds the session taken by the one before.
+          // Used from here on: not by a batch that finds the session taken by the one before. Not
+          // said again should the connection be gone just now, which only an adapter that outlives
+          // it can meet: this batch may then find its credential gone.
           if (info.credentialRef !== null)
             void this.reportState(id, true, undefined, info.credentialRef);
         },
@@ -693,7 +695,8 @@ export class DshAdapter {
       }
       await this.ack(event, result.failure ?? "not_started");
     }
-    this.batchDone(id, result, controller, result.read ? info.credentialRef : null);
+    const ended = result.read && result.turnEnd === "completed";
+    this.batchDone(id, result, controller, ended ? info.credentialRef : null);
   }
 
   /** stop (4.8): the running batch ended, what waits dropped, the instance reported exited. */

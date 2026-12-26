@@ -2075,6 +2075,7 @@ test("a credential issued again: used by the batches, and said once they went in
   const results = [
     ok({ read: false, failure: "still_running" }),
     ok({ turnEnd: "error", turnError: { code: "SERVER" } }),
+    ok({ turnEnd: "aborted" }),
     ok(),
   ];
   const envs: unknown[] = [];
@@ -2097,6 +2098,9 @@ test("a credential issued again: used by the batches, and said once they went in
   const errors = r.ops("seat.report").map((s) => s.params["observed"]) as { error?: string }[];
   assert.ok(errors.some((o) => o.error === "transient"));
   await r.adapter.onEvent(deliver("two"));
+  await settled();
+  assert.ok(!refs(r).some(([, turn]) => turn === "end"), "in an error, or aborted: not over");
+  await r.adapter.onEvent(deliver("three"));
   await settled();
   assert.deepEqual(refs(r).at(-1), ["b", "end"]);
   assert.deepEqual(new Set(envs), new Set(["bt1.b.secret"]));

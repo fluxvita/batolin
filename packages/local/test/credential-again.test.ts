@@ -71,6 +71,20 @@ describe("a credential issued again (4.11)", () => {
     assert.deepEqual(s.valid(s.first, a, b, c), [false, false, false, true]);
   });
 
+  // Fails if a batch that ends once its adapter has come again, with the one it was begun with,
+  // takes away the one issued since: the seat would be known by nothing from then on.
+  it("a batch that ends late takes away what is older than its own alone", (t) => {
+    const s = seat(t);
+    const a = s.again();
+    s.used(a.ref);
+    const b = s.again();
+    s.done(a.ref);
+    assert.deepEqual(s.valid(s.first, a, b), [false, true, true]);
+    s.used(b.ref);
+    s.done(b.ref);
+    assert.deepEqual(s.valid(a, b), [false, true]);
+  });
+
   // Fails if the row that says one was used passes for a launch: a late `started`, a resume and the
   // seat's session go by the latest of those.
   it("is no launch: the seat's latest stays the one it was, and a resume goes on", (t) => {

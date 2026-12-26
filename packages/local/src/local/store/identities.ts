@@ -972,7 +972,7 @@ export class Identities {
 
   /**
    * A batch with the credential `ref` names went into the session, or (`done`) ended as it should:
-   * then those before it go. One that is not the seat's, or valid no more, is nothing.
+   * then those issued before it go. One that is not the seat's, or valid no more, is nothing.
    */
   credentialUsed(line: string, seat: string, ref: string, done: boolean): void {
     if (
@@ -993,7 +993,14 @@ export class Identities {
         .run(randomBytes(9).toString("base64url"), ref, now, now, line, seat);
     }
     if (!done) return;
-    const revoked = this.revokeAllBut(line, seat, ref);
+    // Never one issued after it: a batch that ends late, its adapter come again meanwhile, would
+    // take away what the next ones have.
+    const revoked = this.revoke(
+      line,
+      seat,
+      "rowid < (SELECT rowid FROM credentials WHERE id = ?)",
+      ref,
+    );
     if (revoked.length > 0) {
       this.rev++;
       this.onRevoked(revoked);
@@ -1012,12 +1019,15 @@ export class Identities {
   }
 
   private revokeAllBut(line: string, seat: string, kept: string | null): string[] {
+    return this.revoke(line, seat, "id IS NOT ?", kept);
+  }
+
+  private revoke(line: string, seat: string, which: string, id: string | null): string[] {
     const rows = this.db
       .prepare(
-        `UPDATE credentials SET revoked = ? WHERE ${VALID} AND ${SETTLED} AND id IS NOT ?
-           RETURNING id`,
+        `UPDATE credentials SET revoked = ? WHERE ${VALID} AND ${SETTLED} AND ${which} RETURNING id`,
       )
-      .all(this.ts(), line, seat, kept) as { id: string }[];
+      .all(this.ts(), line, seat, id) as { id: string }[];
     return rows.map((r) => r.id);
   }
 
