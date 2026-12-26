@@ -92,9 +92,7 @@ export async function askPassphrase(
     (ctx.stdout as { isTTY?: boolean }).isTTY === true;
   const option = ask.option ?? "--passphrase-file";
   if (!tty) {
-    throw new UsageError(
-      `not in a terminal: give the passphrase in a file only you can read, with ${option} <path>`,
-    );
+    throw new UsageError(say("not_terminal", { option }));
   }
   const term: Terminal = {
     input: ctx.stdin as Terminal["input"],

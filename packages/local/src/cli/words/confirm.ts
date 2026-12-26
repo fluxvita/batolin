@@ -34,6 +34,8 @@ export const en = {
   which_confirm: "Which proposal do you want to confirm?",
   which_reject: "Which proposal do you want to reject?",
   a_proposal: "A proposal is a change to the network, asked for and not made yet.",
+  not_terminal:
+    "not in a terminal: give the proposal id (batolin confirm -- <proposal_id>); waiting:\n{list}",
   listed: "{id}  {kind}  expires {time}",
   none_confirm: "nothing to confirm",
   none_reject: "nothing to reject",
@@ -81,6 +83,10 @@ export const zh: Chinese<typeof en> = {
   which_confirm: ["9ffbd596", "要确认哪一份？"],
   which_reject: ["bc899cfd", "要拒绝哪一份？"],
   a_proposal: ["d06af59f", "提案是有人提出、还没有生效的改动。"],
+  not_terminal: [
+    "9576dc8e",
+    "不在终端里：写明提案编号（batolin confirm -- <proposal_id>）。在等的有：\n{list}",
+  ],
   listed: ["744ff190", "{id}  {kind}  {time} 过期"],
   none_confirm: ["c27b51ae", "没有要确认的"],
   none_reject: ["67a0004c", "没有要拒绝的"],

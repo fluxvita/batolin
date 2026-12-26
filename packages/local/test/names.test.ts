@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { hubLines } from "../src/cli/commands/line-remove.ts";
 import { showSeat } from "../src/cli/commands/status.ts";
@@ -8,6 +7,7 @@ import { whoConfirms } from "../src/cli/confirming.ts";
 import { joinRefusedLine } from "../src/cli/joins-refused.ts";
 import { noticesText } from "../src/cli/notices.ts";
 import { width } from "../src/cli/picker.ts";
+import * as approve from "../src/cli/words/device-approve.ts";
 import { mismatch, mismatchError } from "../src/hub/lan/hub-schema.ts";
 import type { JoinRefused } from "../src/local/joined-sessions.ts";
 import { inCurly, quoted } from "../src/names.ts";
@@ -141,12 +141,10 @@ describe("the confirmation page's names", () => {
       const rest = after.map((l) => l.split("\n")[0]).join("\n");
       assert.ok(!rest.includes("compared x"), rest);
     }
-    const asked = readFileSync(
-      new URL("../src/cli/commands/device-approve.ts", import.meta.url),
-      "utf8",
-    );
-    const question = /`Is that device at hand[^`]*`/.exec(asked)?.[0] ?? "";
-    assert.ok(question.includes("check_code") && !question.includes("name"), question);
+    // And no name in the question after it, in either language.
+    for (const question of [approve.en.at_hand, approve.zh.at_hand[1]]) {
+      assert.deepEqual(question.match(/\{\w+\}/g), ["{code}"], question);
+    }
   });
 
   // Fails if a name inside a line of the page is long enough to be broken into a line of its own.

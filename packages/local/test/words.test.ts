@@ -7,6 +7,8 @@ import { COMMANDS } from "../src/cli/main.ts";
 import { type English, hashOf, speaker } from "../src/cli/words/catalogue.ts";
 import * as confirm from "../src/cli/words/confirm.ts";
 import * as page from "../src/cli/words/confirm-page.ts";
+import * as approve from "../src/cli/words/device-approve.ts";
+import * as join from "../src/cli/words/device-join.ts";
 import * as guide from "../src/cli/words/guide.ts";
 import * as language from "../src/cli/words/language.ts";
 import * as menu from "../src/cli/words/menu.ts";
@@ -24,6 +26,8 @@ const CATALOGUES: Record<
 > = {
   "confirm-page": page,
   confirm,
+  "device-approve": approve,
+  "device-join": join,
   guide,
   // Each host's page, beside its adapter.
   "guide-host": {
@@ -100,22 +104,35 @@ describe("what a person reads, in both languages (0054)", () => {
 });
 
 /** What batolin help says of the commands: in Chinese later, with the others' (0054, 4). */
-const HELP = new Set(COMMANDS.flatMap((c) => [c.summary, ...c.usage.split("\n")]));
+const HELP = new Set(
+  COMMANDS.flatMap((c) => [c.name, c.summary, ...c.usage.split("\n").map((l) => l.trim())]),
+);
 
 /** The files that write what a command said in Chinese says; what in them stays English, and why. */
 const SAID_BY: Record<string, string[]> = {
   confirm: ["commands/confirm.ts", "confirm-page.ts"],
-  // Not commands/guide.ts: what is written there a session reads.
+  "device approve": ["commands/device-approve.ts", "confirm-page.ts"],
+  "device join": [
+    "commands/device-join.ts",
+    "../cloud/join.ts",
+    "../cloud/lan-join.ts",
+    "../cloud/own-hub.ts",
+  ],
+  // Not commands/guide.ts: what is written there a session reads. Its two sentences for a person,
+  // of a wrong command line, are held to by cli-guide-page.test.ts.
   guide: ["guide-page.ts", "guide-parts.ts"],
   language: ["commands/language.ts"],
 };
 const STAYS: RegExp[] = [
   // Only a session is told so, which reads English.
-  /^batolin language is for operators: /,
+  /^batolin [a-z ]+ is for operators: /,
+  // What was cut short, for the log: a person is told that it was interrupted.
+  /^waiting for the confirmation$/,
+  // A command line to type, not a sentence.
+  /^batolin [a-z -]+ (?:--lan )?\$\{[^ ]*$/,
+  /^batolin [a-z -]+ --[a-z-]+$/,
   // At the end of the text a session reads.
   /^Some things differ from host to host\. /,
-  // Only where nobody reads at a terminal.
-  /^not in a terminal: /,
 ];
 
 describe("a command said in Chinese is so whole (0054, 4)", () => {
@@ -133,9 +150,9 @@ describe("a command said in Chinese is so whole (0054, 4)", () => {
         .replace(/\/\*[\s\S]*?\*\//g, "")
         .replace(/^\s*(?:\/\/|import\b|\} from\b).*$/gm, "");
       const own = [...source.matchAll(/"((?:[^"\\\n]|\\.)*)"|`((?:[^`\\]|\\.)*)`/g)]
-        .map((m) => m[1] ?? m[2] ?? "")
+        .map((m) => (m[1] ?? m[2] ?? "").replace(/\\n$/, "").trim())
         .filter((s) => /[a-z]{2,} [a-z]{2,}/.test(s.replace(/\$\{[^}]*\}/g, "")))
-        .filter((s) => !HELP.has(s) && !new RegExp(`^${COMMAND}$`).test(s))
+        .filter((s) => ![...HELP].some((h) => h.includes(s)) && !new RegExp(`^${COMMAND}$`).test(s))
         .filter((s) => !STAYS.some((r) => r.test(s)));
       assert.deepEqual(own, [], file);
     }
@@ -192,6 +209,20 @@ describe("the page to confirm, in both languages (0054, 5.11)", () => {
           assert.ok(page.split(value).length > times, `${language}: ${value} in\n${page}`);
         }
       }
+    }
+  });
+
+  // Fails if what a hub gives for the names let go, no list of them, stops the page being drawn.
+  it("names_released that is no list: the page without it", () => {
+    const [sample] = SAMPLES.filter((x) => x.what === "names widened");
+    assert.ok(sample !== undefined);
+    for (const language of ["en", "zh"] as const) {
+      const pageOf = (names_released: unknown): string[] =>
+        confirmPage(
+          contentOf({ ...sample, params: { ...sample.params, names_released } }),
+          language,
+        );
+      for (const odd of [7, {}, "dev", null]) assert.deepEqual(pageOf(odd), pageOf([]));
     }
   });
 
