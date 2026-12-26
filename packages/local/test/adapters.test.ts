@@ -3003,6 +3003,44 @@ describe("the push path (4.14 deliver)", () => {
     assert.deepEqual(none, { launch: true, credential: undefined, ref: undefined });
   });
 
+  // Fails if a seat whose start.env is not known as its adapter comes, config.json being broken after
+  // batolin was started again (4.11), goes on without a credential once it is mended; or is given
+  // one each time its adapter is told its instances from then on.
+  it("config.json broken as the adapter comes: the credential with the launch, once", async (t) => {
+    const seats = [{ ...DEV, start: { ...DEV.start, env: { NOTE: "made up" } } }];
+    const s = await serve(t, { version: 1, seats });
+    const first = await s.adapter(NO_MARK);
+    await first.event("instances");
+    const { launch } = await first.event("launch");
+    const started = { launch, session_id: "s1", pid: null };
+    const capabilities = { push: ["turn"], confirms: false };
+    ok(await first.conn.request("adapter.started", { ...started, capabilities }));
+    first.conn.close();
+    s.local.stop();
+    const file = join(s.sb.home, "config.json");
+    const good = readFileSync(file, "utf8");
+    writeFileSync(file, "{", { mode: 0o600 });
+    const again = inProcessWithStore(t, s.sb, (store) => ({
+      ...localParts(s.sb.paths, store, () => {}),
+      snapshots: ALONE(),
+    }));
+    await again.start(identity(s.sb.home));
+    const conn = await s.sb.raw();
+    t.after(() => conn.close());
+    const hello = { client: { kind: "adapter", version: "9.9" }, adapter: NO_MARK };
+    assert.equal((await conn.helloReply(hello))["ok"], true);
+    const { id } = await conn.request("adapter.attach");
+    const told = async () =>
+      given(await conn.next((f) => f["stream"] === id && f["event"] === "instances", 90_000));
+    assert.deepEqual(await told(), { launch: false, credential: undefined, ref: undefined });
+    writeFileSync(file, good, { mode: 0o600 });
+    const mended = await told();
+    const holder = (again.store as Store).identities.verifyCredential(mended.credential as string);
+    assert.equal(holder?.name, "dev");
+    again.adapters?.instancesAnew("claude-code");
+    assert.deepEqual(await told(), { launch: true, credential: undefined, ref: undefined });
+  });
+
   // Fails if a seat judged to skip confirmation is forgotten across a restart of the local
   // process: its adapter attaching again would turn push back on.
   it("judged to skip confirmation, then a restart: push stays off", async (t) => {
