@@ -49,6 +49,7 @@ function rig(answers: Record<string, unknown[]>, env: NodeJS.ProcessEnv = {}) {
       },
       close: () => {},
     }),
+    language: async () => "en" as const,
     emit: (r: unknown, text: () => string) => {
       out.push(r);
       texts.push(text());
@@ -86,7 +87,7 @@ describe("invite create", () => {
     }
     assert.equal(r.asked.length, 0);
     assert.deepEqual(
-      ["1h", "12h", "7d", "30d", undefined].map(expiresIn),
+      ["1h", "12h", "7d", "30d", undefined].map((text) => expiresIn(text, "en")),
       [3600, 43200, 604800, 2592000, 604800],
     );
   });

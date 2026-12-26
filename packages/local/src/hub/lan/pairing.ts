@@ -114,12 +114,19 @@ function mayPair(db: DatabaseSync, name: string): string | null {
   const user = lanUser(db, name);
   refuseKept(db, name);
   if (user !== null && user === lanAdmin(db)) {
-    throw new ControlError("not_allowed", `lan:${name} is this hub's administrator`);
+    throw new ControlError("not_allowed", `lan:${name} is this hub's administrator`, {
+      why: "add_admin",
+    });
   }
   if (user !== null && hadDevice(db, user)) {
+    const { n } = db
+      .prepare("SELECT count(*) AS n FROM devices WHERE user = ? AND revoked_at IS NULL")
+      .get(user) as { n: number };
+    // The command line says it in the person's language, by in_use.
     throw new ControlError(
       "not_allowed",
-      `lan:${name} has had a device: another one joins by the check code, approved on one of theirs. A new pairing code, when none of theirs is left, is not possible yet`,
+      `lan:${name} is in use already: another computer of theirs joins with the check code, approved on one of theirs. If somebody else used the pairing code: batolin hub user remove ${name}, then add them again`,
+      { in_use: n },
     );
   }
   // Let in by a line's rules already: whoever used the code would reach its owner's seats at once,
@@ -129,7 +136,7 @@ function mayPair(db: DatabaseSync, name: string): string | null {
     throw new ControlError(
       "not_allowed",
       `lan:${name} is let through in the rules of: ${lines.join(", ")}. A new code would let whoever uses it reach seats there. The owner of each line takes lan:${name} out of its rules first, and lets them in again once they are back`,
-      { lines },
+      { why: "add_let_through", lines },
     );
   }
   return user;
@@ -142,7 +149,9 @@ export function checkUserAdd(
   params: Record<string, unknown>,
 ): UserAddParams {
   if (lanAdmin(db) !== by.user) {
-    throw new ControlError("not_allowed", "only the administrator adds accounts");
+    throw new ControlError("not_allowed", "only the administrator adds accounts", {
+      why: "admin_adds",
+    });
   }
   const { name, ...rest } = params;
   const extra = Object.keys(rest);

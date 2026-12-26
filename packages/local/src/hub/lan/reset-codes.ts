@@ -66,11 +66,13 @@ const devicesOf = (db: DatabaseSync, user: string) =>
 /** The account as it may be given a code now, and its devices. Throws ControlError. */
 function mayReset(db: DatabaseSync, name: string) {
   const user = lanUser(db, name);
-  if (user === null) throw new ControlError("not_found", `there is no account lan:${name}`);
+  if (user === null)
+    throw new ControlError("not_found", `there is no account lan:${name}`, { why: "reset_none" });
   if (user === lanAdmin(db)) {
     throw new ControlError(
       "not_allowed",
       "you are the administrator: with a passphrase you know on one device, revoke the other device and have it join again; with none, reset on the hub's machine (batolin hub user reset <name> --local)",
+      { why: "reset_admin" },
     );
   }
   const devices = devicesOf(db, user);
@@ -78,6 +80,7 @@ function mayReset(db: DatabaseSync, name: string) {
     throw new ControlError(
       "not_allowed",
       `lan:${name} has no device left to use a code on, and bringing the account back is not possible yet: for now, give the person an account with another name (batolin hub user add)`,
+      { why: "reset_no_device" },
     );
   }
   return { user, devices };
@@ -90,7 +93,9 @@ export function checkUserReset(
   params: Record<string, unknown>,
 ): UserResetParams {
   if (lanAdmin(db) !== by.user) {
-    throw new ControlError("not_allowed", "only the administrator resets an account");
+    throw new ControlError("not_allowed", "only the administrator resets an account", {
+      why: "admin_resets",
+    });
   }
   const { name, ...rest } = params;
   const extra = Object.keys(rest);

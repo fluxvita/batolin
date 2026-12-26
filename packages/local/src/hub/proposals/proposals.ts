@@ -1632,10 +1632,9 @@ export class Proposals {
       case "device.revoke": {
         // {device} or {device_name} (5.10, as device.rejoin): a name only among this account's
         // devices; another account's device, or none, not_found alike (no probing).
-        const d = namedDevice(this.o.db, "device.revoke", user, given);
-        if (d === undefined || d.user !== user) {
-          throw new ControlError("not_found", "no such device of this user");
-        }
+        const none = this.noneToRevoke(user);
+        const d = namedDevice(this.o.db, "device.revoke", user, given, none);
+        if (d === undefined || d.user !== user) throw new ControlError("not_found", none);
         if (d.revoked_at !== null) throw new ControlError("not_allowed", "the device is revoked");
         this.notTheAdministratorsLast(d.id);
         return { device: d.id, device_name: d.name };
@@ -2116,6 +2115,20 @@ export class Proposals {
       .prepare("SELECT 1 FROM device_lines WHERE device = ? AND line = ?")
       .get(device, line);
     if (joined === undefined) throw new ControlError("not_joined", `not taking part in ${line}`);
+  }
+
+  /**
+   * Said when `user` has no such device to revoke: by who asks alone, never by what there is, which
+   * would tell whether another person has it. A LAN hub's administrator is told whose it is to
+   * revoke another person's.
+   */
+  private noneToRevoke(user: string): string {
+    const admin = this.o.db.prepare("SELECT value FROM meta WHERE key = 'lan_admin'").get() as
+      | { value: string }
+      | undefined;
+    return admin?.value === user
+      ? "you have no such device. Another person's computer is theirs to revoke; to take a person off this hub: batolin hub user remove <name>"
+      : "you have no such device";
   }
 
   /**

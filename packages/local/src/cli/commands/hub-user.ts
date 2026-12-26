@@ -16,10 +16,11 @@ import { personTime } from "../person-time.ts";
 import { visible } from "../picker.ts";
 import { type Submitted, showable } from "../proposal-wait.ts";
 import { removedText } from "../user-remove-page.ts";
-import type { Language } from "../words/catalogue.ts";
+import { inARow, type Language, ours } from "../words/catalogue.ts";
 import { confirmWords } from "../words/confirm.ts";
+import { personWords } from "../words/person.ts";
 import { expiresIn } from "./collaborators.ts";
-import { fromOldHub, invitationAsked, listed, THEN_ASK_THEM, takenPrefix } from "./invites.ts";
+import { fromOldHub, invitationAsked, listed } from "./invites.ts";
 
 /** The hub's address as another computer gives it; null when only this one's own is known. */
 function addressOf(ctx: CommandContext): string | null {
@@ -71,31 +72,54 @@ export function resetCodeText(name: string, code: string, language: Language): s
   ].join("\n");
 }
 
-const NOTHING_DONE = "Nothing was done, and no account was added";
-
 /**
  * `err`, and that nothing was done: its code, details and advice as they were. One that may have
  * gone out, its answer lost, is left as it is: what became of it is not known.
  */
-function undone(err: RequestError): RequestError {
+function undone(err: RequestError, language: Language): RequestError {
   if (err.code === "offline" && err.details["sent"] !== false) return err;
-  const message = `${err.message.replace(/\.$/, "")}. ${NOTHING_DONE}`;
+  const why = err.message.replace(/[.。]$/, "");
+  const message = personWords(language)("undone", { why });
   return err instanceof AdvisedError
     ? new AdvisedError(err.code, message, err.advice)
     : new RequestError({ ...err.details, code: err.code, message });
 }
 
+/** The hub's refusal in the person's language, by the word for it; null: as the hub says it. */
+function hubSaid(err: RequestError, name: string, language: Language): string | null {
+  const say = personWords(language);
+  const { in_use: n, why, lines } = err.details;
+  if (typeof n === "number") {
+    const given = { account: `lan:${name}`, name };
+    return n === 0 ? say("in_use_none", given) : say("in_use", { ...given, n });
+  }
+  switch (why) {
+    case "add_let_through":
+      return Array.isArray(lines) ? say(why, { name, lines: inARow(lines, language) }) : null;
+    case "add_admin":
+    case "add_kept":
+    case "remove_none":
+    case "remove_admin":
+    case "remove_hub_there":
+    case "reset_none":
+    case "reset_no_device":
+      return say(why, { name });
+    case "admin_adds":
+    case "admin_removes":
+    case "admin_resets":
+    case "reset_admin":
+      return say(why);
+    default:
+      return null;
+  }
+}
+
 /** What the hub of an earlier batolin cannot do (fromOldHub), and which computer to upgrade. */
-const OLD_HUB_CANNOT = {
-  "user.add": `the batolin on the hub's computer cannot add an account yet: upgrade it there. ${NOTHING_DONE}`,
-  "user.reset":
-    "the batolin on the hub's computer cannot give a reset code yet: upgrade it there. Nothing was done",
-  "user.remove":
-    "the batolin on the hub's computer cannot remove an account yet: upgrade it there. Nothing was removed",
-  list: "the batolin on the hub's computer cannot list its accounts yet: upgrade it there",
-} as const;
-const oldHub = (err: RequestError, message: string) =>
-  new RequestError({ code: err.code, message });
+const oldHub = (
+  err: RequestError,
+  what: "old_add" | "old_reset" | "old_remove" | "old_list",
+  language: Language,
+) => new RequestError({ code: err.code, message: personWords(language)(what) });
 
 /**
  * A proposal of the administrator's whose confirmation gives a code, here at once: the code, or the
@@ -117,14 +141,17 @@ async function codeConfirmed(
     passphraseFile: unknown;
     /** Confirmed, its answer lost with the connection: the code with it. */
     lost: string;
+    /** What is asked and refused; the result. */
+    language: Language;
+    out: Language;
   },
 ): Promise<string | number> {
+  const { language } = o;
+  const [say, result] = [personWords(language), personWords(o.out)];
   const passphraseFile = typeof o.passphraseFile === "string" ? o.passphraseFile : undefined;
   // The code is shown to who confirms: not in a terminal, the passphrase file says who that is.
   if (!inTerminal(ctx) && passphraseFile === undefined) {
-    throw new UsageError(
-      "not in a terminal: the code is shown to who confirms, so give --passphrase-file",
-    );
+    throw new UsageError(say("no_terminal"));
   }
   const client = await ctx.connect();
   let submitted: Submitted;
@@ -137,15 +164,24 @@ async function codeConfirmed(
         kind: o.kind,
         params: { name: o.name, ...(o.invite === undefined ? {} : { invite: o.invite }) },
       },
-      "en",
+      language,
     )) as Submitted;
   } catch (err) {
     if (!(err instanceof RequestError)) throw err;
-    if (fromOldHub(err)) throw oldHub(err, OLD_HUB_CANNOT[o.kind]);
+    if (fromOldHub(err))
+      throw oldHub(err, o.kind === "user.add" ? "old_add" : "old_reset", language);
+    const why = hubSaid(err, o.name, language);
+    if (why !== null) {
+      const message = o.invite === undefined ? why : say("undone", { why: ours(why) });
+      throw new RequestError({ code: err.code, message });
+    }
     throw o.refused === undefined ? err : o.refused(err);
   }
   if (!showable(submitted)) {
-    throw new RequestError({ code: "internal", message: "cloud.propose gave no proposal id" });
+    throw new RequestError({
+      code: "internal",
+      message: confirmWords(language)("answer_not_shown"),
+    });
   }
   let code: unknown;
   let reason: unknown;
@@ -154,8 +190,8 @@ async function codeConfirmed(
     submitted,
     kind: o.kind,
     passphraseFile,
-    language: "en",
-    ask: inTerminal(ctx) ? (q) => askInTerminal(ctx, q, "en") : null,
+    language,
+    ask: inTerminal(ctx) ? (q) => askInTerminal(ctx, q, language) : null,
     onAnswer: (answer) => {
       code = answer[o.field];
       reason = answer["reason"];
@@ -164,7 +200,7 @@ async function codeConfirmed(
   const id = submitted.proposal_id;
   if (done === "confirmed" && typeof code === "string") return visible(code);
   if (done === "leave") {
-    ctx.emit({ state: "submitted", proposal_id: id }, () => `submitted: ${id}`);
+    ctx.emit({ state: "submitted", proposal_id: id }, () => result("submitted", { id }));
     return EXIT.ok;
   }
   // A new one is one command.
@@ -175,17 +211,18 @@ async function codeConfirmed(
     throw new RequestError({ code: "not_allowed", message: o.failed(String(reason)) });
   }
   // Only of one that is over: left to somebody else, it may still be confirmed.
-  const nothing = o.invite !== undefined && done === "rejected" ? `. ${NOTHING_DONE}` : "";
-  ctx.emit({ state: done, proposal_id: id }, () => `the account ${o.name}: ${done}${nothing}`);
+  ctx.emit({ state: done, proposal_id: id }, () => {
+    if (done !== "rejected") return result("account_state", { name: o.name, state: done });
+    const why = result("account_rejected", { name: o.name });
+    return o.invite === undefined ? why : result("undone", { why: ours(why) });
+  });
   return EXIT.error;
 }
 
 /** `name`, when it can be an account's; else a usage error. */
-function accountName(name: string): string {
+function accountName(name: string, language: Language): string {
   if (LAN_NAME.test(name)) return name;
-  throw new UsageError(
-    'an account\'s name is 1 to 32 of a-z, 0-9, ".", "_", "-", a letter or digit first',
-  );
+  throw new UsageError(personWords(language)("account_form"));
 }
 
 /** `batolin hub user reset <name>` without --local (5.11 "忘了口令"): a reset code for a person. */
@@ -194,15 +231,16 @@ export async function resetByAdministrator(
   given: string,
   passphraseFile: unknown,
 ): Promise<number> {
-  const name = accountName(given);
+  const [language, out] = [await ctx.language("stderr"), await ctx.language("stdout")];
+  const name = accountName(given, language);
   const code = await codeConfirmed(ctx, {
     ...{ command: "batolin hub user reset", kind: "user.reset", field: "reset_code" },
-    ...{ name, passphraseFile },
-    lost: `the account may have been reset, but its code did not arrive: batolin hub user reset ${name} gives a new one`,
+    ...{ name, passphraseFile, language, out },
+    lost: personWords(language)("lost_reset", { name }),
   });
   if (typeof code === "number") return code;
   ctx.emit({ state: "reset", account: `lan:${name}`, reset_code: code }, () =>
-    resetCodeText(name, code, "en"),
+    resetCodeText(name, code, out),
   );
   return EXIT.ok;
 }
@@ -221,39 +259,48 @@ export const hubUserAdd: Command = {
     open: { type: "string", multiple: true },
     wake: { type: "boolean" },
   },
+  chinese: true,
   async run(ctx, { values, positionals }) {
-    if (positionals.length !== 1) throw new UsageError("takes the account's name");
-    const name = accountName(positionals[0] as string);
+    const [language, out] = [await ctx.language("stderr"), await ctx.language("stdout")];
+    const say = personWords(language);
+    if (positionals.length !== 1) throw new UsageError(say("one_account"));
+    const name = accountName(positionals[0] as string, language);
     if (ctx.line !== undefined) return addAndInvite(ctx, name, ctx.line, values);
     if (["prefix", "expires", "open", "wake"].some((o) => values[o] !== undefined)) {
-      throw new UsageError(
-        "--prefix, --expires, --open and --wake are about an invitation: they go with --line",
-      );
+      throw new UsageError(say("with_line"));
     }
     const pair_code = await codeConfirmed(ctx, {
       ...{ command: "batolin hub user add", kind: "user.add", field: "pair_code" },
-      ...{ name, passphraseFile: values["passphrase-file"] },
-      lost: `the account may have been added, but its pairing code did not arrive: batolin hub user add ${name} gives a new one`,
+      ...{ name, passphraseFile: values["passphrase-file"], language, out },
+      lost: say("lost_add", { name }),
     });
     if (typeof pair_code === "number") return pair_code;
     const address = addressOf(ctx);
-    const still = await stillInvited(ctx, name);
+    const still = await stillInvited(ctx, name, out);
     ctx.emit({ state: "added", account: `lan:${name}`, pair_code, address }, () =>
-      [pairCodeText(name, pair_code, address, "en"), ...still].join("\n"),
+      [pairCodeText(name, pair_code, address, out), ...still].join("\n"),
     );
     return EXIT.ok;
   },
 };
 
 /** The invitations this account has to lines of one's own, made with a code before: still there. */
-async function stillInvited(ctx: CommandContext, name: string): Promise<string[]> {
+async function stillInvited(
+  ctx: CommandContext,
+  name: string,
+  language: Language,
+): Promise<string[]> {
   try {
-    const { sent } = await listed(await lanDevice(ctx, "batolin hub user add", "en", false));
+    const { sent } = await listed(
+      await lanDevice(ctx, "batolin hub user add", language, false),
+      language,
+    );
     return sent
       .filter((i) => i.user === `lan:${name}`)
-      .map(
-        (i) =>
-          `Their invitation to ${visible(i.line)} is still there, until ${personTime(i.expires / 1000)}.`,
+      .map((i) =>
+        personWords(language)("still_invited", {
+          ...{ line: visible(i.line), time: personTime(i.expires / 1000) },
+        }),
       );
   } catch {
     // The code is what matters here, and must be shown whatever this does.
@@ -268,11 +315,13 @@ async function addAndInvite(
   line: string,
   values: Record<string, unknown>,
 ): Promise<number> {
-  if (!isName(line)) throw new UsageError("--line is a line's name");
-  const expires_in = expiresIn(values["expires"] as string | undefined);
-  await lanDevice(ctx, "batolin hub user add", "en");
-  const elsewhere = `this computer does not take part in ${line}: nothing was done. Run this on one that does, or: batolin device lines add ${line}`;
-  const notYours = `${line} is not yours, so you cannot invite to it: nothing was done, and no account was added. Add the account alone (batolin hub user add ${name}); the line's owner invites them`;
+  const [language, out] = [await ctx.language("stderr"), await ctx.language("stdout")];
+  const [say, result] = [personWords(language), personWords(out)];
+  if (!isName(line)) throw new UsageError(say("line_form"));
+  const expires_in = expiresIn(values["expires"] as string | undefined, language);
+  await lanDevice(ctx, "batolin hub user add", language);
+  const elsewhere = say("not_here", { line });
+  const notYours = say("not_yours", { line, name });
   const refused = (message: string) => new RequestError({ code: "not_allowed", message });
   let view: unknown;
   try {
@@ -281,27 +330,26 @@ async function addAndInvite(
     view = (r as { view?: unknown }).view;
   } catch (err) {
     if (err instanceof RequestError && err.code === "not_found") throw refused(elsewhere);
-    throw err instanceof RequestError ? undone(err) : err;
+    throw err instanceof RequestError ? undone(err, language) : err;
   }
   if (view !== "owner") throw refused(notYours);
-  const { prefix, open } = await invitationAsked(ctx, line, name, values);
+  const { prefix, open } = await invitationAsked(ctx, line, name, values, language);
   const invite = { line, prefix, expires_in, ...(open === null ? {} : { open }) };
-  const none = (why: string) => `${why}. ${NOTHING_DONE}`;
+  const none = (why: string) => say("undone", { why: ours(why) });
+  const taken = say("prefix_taken", { prefix, line });
   const pair_code = await codeConfirmed(ctx, {
     ...{ command: "batolin hub user add", kind: "user.add", field: "pair_code" },
-    ...{ name, invite, passphraseFile: values["passphrase-file"] },
-    lost: `the account may have been added, and invited to ${line}, but its pairing code did not arrive: batolin hub user add ${name} gives a new one`,
+    ...{ name, invite, passphraseFile: values["passphrase-file"], language, out },
+    lost: say("lost_both", { name, line }),
     failed: (reason) =>
-      none(reason === "name_taken" ? takenPrefix(prefix, line) : `not done (${visible(reason)})`),
+      none(reason === "name_taken" ? taken : say("not_done", { why: visible(reason) })),
     refused: (err) => {
       // Never again without the invitation: the account would be there and the invitation not.
       if (err.code === "bad_request" && /unknown params: invite/.test(err.message)) {
-        return refused(
-          none("the batolin on the hub's computer cannot do both at once: upgrade it there"),
-        );
+        return refused(say("old_both"));
       }
       if (err.code === "not_joined") return refused(elsewhere);
-      return err.code === "name_taken" ? refused(none(takenPrefix(prefix, line))) : undone(err);
+      return err.code === "name_taken" ? refused(none(taken)) : undone(err, language);
     },
   });
   if (typeof pair_code === "number") return pair_code;
@@ -309,9 +357,9 @@ async function addAndInvite(
   const until = personTime(Date.now() / 1000 + expires_in);
   ctx.emit({ state: "added", account: `lan:${name}`, pair_code, address, invited: line }, () =>
     [
-      pairCodeText(name, pair_code, address, "en"),
-      `They are invited to ${line}, too: once they have joined with this code, the same command asks them whether they accept, until ${until}.`,
-      ...(open === null ? [] : [THEN_ASK_THEM]),
+      pairCodeText(name, pair_code, address, out),
+      result("invited_too", { line, time: until }),
+      ...(open === null ? [] : [result("told_then_ask")]),
     ].join("\n"),
   );
   return EXIT.ok;
@@ -321,14 +369,17 @@ export const hubUserLs: Command = {
   name: "hub user ls",
   summary: "list the LAN hub's accounts (its administrator)",
   usage: "batolin hub user ls",
+  chinese: true,
   async run(ctx, { positionals }) {
-    if (positionals.length > 0) throw new UsageError("takes no arguments");
-    const d = await lanDevice(ctx, "batolin hub user ls", "en", false);
+    const [language, out] = [await ctx.language("stderr"), await ctx.language("stdout")];
+    const result = personWords(out);
+    if (positionals.length > 0) throw new UsageError(personWords(language)("no_arguments"));
+    const d = await lanDevice(ctx, "batolin hub user ls", language, false);
     let users: ListedUser[];
     try {
       users = (await d.control("user.list")) as unknown as ListedUser[];
     } catch (err) {
-      if (err instanceof RequestError && fromOldHub(err)) throw oldHub(err, OLD_HUB_CANNOT.list);
+      if (err instanceof RequestError && fromOldHub(err)) throw oldHub(err, "old_list", language);
       throw err;
     }
     ctx.emit(users, () =>
@@ -336,11 +387,11 @@ export const hubUserLs: Command = {
         .map((u) =>
           [
             `lan:${visible(u.name)}`,
-            u.admin ? "administrator" : null,
-            `${u.devices} ${u.devices === 1 ? "device" : "devices"}`,
+            u.admin ? result("administrator") : null,
+            result("devices", { n: u.devices }),
             u.pairing_until === null
               ? null
-              : `pairing code not used yet, until ${new Date(u.pairing_until).toISOString()}`,
+              : result("code_unused", { time: new Date(u.pairing_until).toISOString() }),
           ]
             .filter((x) => x !== null)
             .join("  "),
@@ -356,9 +407,13 @@ export const hubUserRemove: Command = {
   summary: "remove a person's account from your LAN hub, with its devices and its lines, for good",
   usage: "batolin hub user remove <name> [--passphrase-file <path>]",
   options: { "passphrase-file": { type: "string" } },
+  chinese: true,
   async run(ctx, { values, positionals }) {
-    if (positionals.length !== 1) throw new UsageError("takes the account's name");
-    const name = accountName(positionals[0] as string);
+    const [language, out] = [await ctx.language("stderr"), await ctx.language("stdout")];
+    const say = personWords(language);
+    const result = personWords(out);
+    if (positionals.length !== 1) throw new UsageError(say("one_account"));
+    const name = accountName(positionals[0] as string, language);
     const file = values["passphrase-file"];
     const passphraseFile = typeof file === "string" ? file : undefined;
     const client = await ctx.connect();
@@ -372,24 +427,30 @@ export const hubUserRemove: Command = {
           kind: "user.remove",
           params: { name },
         },
-        "en",
+        language,
       )) as Submitted;
     } catch (err) {
       if (err instanceof RequestError && fromOldHub(err)) {
-        throw oldHub(err, OLD_HUB_CANNOT["user.remove"]);
+        throw oldHub(err, "old_remove", language);
       }
-      throw err;
+      const why = err instanceof RequestError ? hubSaid(err, name, language) : null;
+      throw why === null
+        ? err
+        : new RequestError({ code: (err as RequestError).code, message: why });
     }
     if (!showable(submitted)) {
-      throw new RequestError({ code: "internal", message: "cloud.propose gave no proposal id" });
+      throw new RequestError({
+        code: "internal",
+        message: confirmWords(language)("answer_not_shown"),
+      });
     }
     const id = submitted.proposal_id;
     let answer: Record<string, unknown> = {};
     let page: Record<string, unknown> = {};
-    const ask = inTerminal(ctx) ? (q: string) => askInTerminal(ctx, q, "en") : null;
+    const ask = inTerminal(ctx) ? (q: string) => askInTerminal(ctx, q, language) : null;
     const done = await confirmHere(ctx, {
       ...{ command: "batolin hub user remove", submitted, kind: "user.remove" },
-      ...{ passphraseFile, ask, language: "en" },
+      ...{ passphraseFile, ask, language },
       onAnswer: (given, content) => {
         answer = given;
         page = (content["params"] ?? {}) as Record<string, unknown>;
@@ -398,36 +459,45 @@ export const hubUserRemove: Command = {
     const removed = answer["removed"] as Parameters<typeof removedText>[1] | undefined;
     if (done === "confirmed" && removed !== undefined) {
       ctx.emit({ state: "removed", account: `lan:${name}`, ...removed }, () =>
-        removedText(page, removed).map(visible).join("\n"),
+        removedText(page, removed, out).map(visible).join("\n"),
       );
       return EXIT.ok;
     }
     if (done === "leave" || done === "left") {
-      ctx.emit({ state: "submitted", proposal_id: id }, () => `submitted: ${id}`);
+      ctx.emit({ state: "submitted", proposal_id: id }, () => result("submitted", { id }));
       return EXIT.ok;
     }
     if (done === "confirmed" || done === "sent") {
-      const message = `the account lan:${name} may be removed, but the hub's answer did not arrive: batolin hub user ls shows whether it is there still`;
+      const message = say("lost_remove", { name });
       throw new RequestError({ code: "internal", message });
     }
     if (done === "failed") {
       const reason = String(answer["reason"]);
       throw new RequestError({
         code: "not_allowed",
-        message: `nothing was removed: ${NOT_REMOVED[reason]?.(name) ?? visible(reason)}`,
+        message: say("not_removed", {
+          why: ours(
+            Object.hasOwn(NOT_REMOVED, reason)
+              ? say(NOT_REMOVED[reason] as WhyNot, { name })
+              : visible(reason),
+          ),
+        }),
       });
     }
-    ctx.emit({ state: done, proposal_id: id }, () => `the account lan:${name}: ${done}`);
+    ctx.emit({ state: done, proposal_id: id }, () =>
+      done === "rejected"
+        ? result("account_rejected", { name: `lan:${name}` })
+        : result("account_state", { name: `lan:${name}`, state: done }),
+    );
     return EXIT.error;
   },
 };
 
+type WhyNot = "more_would_go" | "no_such_account" | "name_kept_now";
 /** Why a removal that was confirmed was not carried out. */
-const NOT_REMOVED: Record<string, (name: string) => string> = {
-  lines_changed: (name) =>
-    `more of what is other people's would go with lan:${name} than the page showed. Run it again to see it`,
+const NOT_REMOVED: Record<string, WhyNot> = {
+  lines_changed: "more_would_go",
   // Removed meanwhile, on another computer of the administrator's.
-  not_found: (name) => `there is no account lan:${name} on this hub any more`,
-  name_kept: (name) =>
-    `the name "${name}" can no longer be given to an account again, which the page did not say. Run it again to see it`,
+  not_found: "no_such_account",
+  name_kept: "name_kept_now",
 };

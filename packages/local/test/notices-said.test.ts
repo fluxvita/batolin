@@ -67,6 +67,37 @@ test("every notice, line for line", () => {
   for (const l of drawn[1] ?? []) assert.ok(l === "" || l.startsWith("batolin: !! "), l);
 });
 
+// Fails if somebody told of another person's computer is sent to revoke it, which they cannot; or if
+// that is not said, once, where one of several notices is of their own account.
+test("what to do if it was not you: after what is of one's own account only", () => {
+  const of = (action: string, more = {}) => ({
+    action,
+    at,
+    account: "lan:bob",
+    line: "ops",
+    ...more,
+  });
+  const others = [
+    of("pair_code.used", { device: "desk", check_code: "7KQ2M-9XTRB" }),
+    of("reset_code.used", { device: "desk", check_code: "7KQ2M-9XTRB" }),
+    of("reset_code.spoilt", { device: "desk", check_code: "7KQ2M-9XTRB" }),
+    of("line.removed"),
+    of("user.removed", { lines: ["ops"] }),
+    of("invite.declined"),
+  ];
+  const times = (ns: Record<string, unknown>[], l: Language) =>
+    noticesText(ns, "the hub", l).split("batolin device revoke <name>").length - 1;
+  for (const l of ["en", "zh"] as const) {
+    for (const n of others) assert.equal(times([n], l), 0, n.action);
+    assert.equal(times(others, l), 0);
+    for (const own of [
+      { action: "device.added", at, device: "desk" },
+      { action: "user.reset", at, reason: "laptop" },
+    ])
+      assert.equal(times([...others, own, own], l), 1, own.action);
+  }
+});
+
 // Fails if a name goes to the terminal as it came in one language and not in the other.
 test("a device's and a line's name: made visible in both", () => {
   const evil = "x\u001b[2J\u202ey";

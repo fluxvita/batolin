@@ -4,13 +4,14 @@
 
 import { checkCode } from "../hub/device/register.ts";
 import type { Draw } from "./confirm-page.ts";
+import { inARow, type Language, ours } from "./words/catalogue.ts";
+import { personWords } from "./words/person.ts";
 
 interface Owned {
   line?: unknown;
   collaborators?: { user?: unknown; devices?: unknown }[];
 }
 const list = <T>(v: unknown) => (Array.isArray(v) ? (v as T[]) : []);
-const count = (n: number, what: string) => `${n === 0 ? "no" : n} ${what}${n === 1 ? "" : "s"}`;
 /** Made here from the device's id: never one the hub gives beside it. */
 function codeOf(device: unknown): string {
   try {
@@ -61,42 +62,45 @@ export function userRemovePage(
 export function removedText(
   p: Record<string, unknown>,
   removed: { devices: number; owned: string[]; left: string[] },
+  language: Language,
 ): string[] {
-  const who = `lan:${String(p["name"])}`;
+  const say = personWords(language);
+  const account = `lan:${String(p["name"])}`;
   const { devices, owned, left } = removed;
-  const lines = (n: string[], what: (n: number) => string) => `${what(n.length)} (${n.join(", ")})`;
-  const its =
-    owned.length === 0
-      ? "no lines of its own"
-      : lines(owned, (n) => `${count(n, "line")} of its own`);
-  const others =
-    left.length === 0
-      ? "on no line of others"
-      : `its seats on ${lines(left, (n) => `${count(n, "line")} of others`)}`;
+  const names = (of: string[]) => ({ n: of.length, lines: inARow(of, language) });
+  const count = (n: number) => (n === 0 ? say("no_devices") : say("devices", { n }));
+  const its = owned.length === 0 ? say("no_own_lines") : say("own_lines", names(owned));
+  const others = left.length === 0 ? say("no_others_lines") : say("others_lines", names(left));
   const shown = list<Owned>(p["owns"]);
-  const told = [
-    ...(shown.some((o) => owned.includes(String(o.line)) && list(o.collaborators).length > 0)
-      ? ["the people whose seats went"]
-      : []),
-    ...(left.length === 0
-      ? []
-      : [`the owner${left.length === 1 ? "" : "s"} of ${left.join(", ")}`]),
-  ].join(", and ");
+  const people = shown.some(
+    (o) => owned.includes(String(o.line)) && list(o.collaborators).length > 0,
+  );
+  const told =
+    left.length === 0
+      ? people
+        ? say("told_people")
+        : null
+      : say(people ? "told_both" : "told_owners", names(left));
   const more = [
-    ...(devices > list(p["devices"]).length
-      ? [count(devices - list(p["devices"]).length, "device")]
-      : []),
+    ...(devices > list(p["devices"]).length ? [count(devices - list(p["devices"]).length)] : []),
     ...owned
       .filter((l) => !shown.some((o) => o.line === l))
-      .map((l) => `the line "${l}", with nobody else's seats on it`),
+      .map((line) => say("its_line", { line })),
     ...left
       .filter((l) => !list<{ line?: unknown }>(p["takes_part"]).some((o) => o.line === l))
-      .map((l) => `its part in the line "${l}"`),
+      .map((line) => say("its_part", { line })),
   ];
+  const what = { devices: ours(count(devices)), its: ours(its), others: ours(others) };
+  const all = say("removed", { account, ...what });
   return [
-    `removed the account ${who}: ${count(devices, "device")}, ${its}, and ${others}.${told === "" ? "" : ` ${told[0]?.toUpperCase()}${told.slice(1)}, are told`}`,
+    told === null ? all : language === "zh" ? `${all}${told}` : `${all} ${told}`,
     ...(more.length === 0
       ? []
-      : [`since the page was shown ${who} had added ${more.join(" and ")}: removed too`]),
+      : [
+          say("added_since", {
+            account,
+            more: ours(more.reduce((one, two) => say("and", { one: ours(one), two: ours(two) }))),
+          }),
+        ]),
   ];
 }

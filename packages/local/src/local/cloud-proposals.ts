@@ -136,7 +136,14 @@ export async function ask(
   const error = (reply["error"] ?? {}) as Record<string, unknown>;
   const code = typeof error["code"] === "string" ? error["code"] : "internal";
   const message = typeof error["message"] === "string" ? error["message"] : code;
-  if (isErrorCode(code) && code !== "internal") throw new ProtocolError(code, message);
+  // Of what a refusal has besides, only what a command here goes by, and only as it should be.
+  const { in_use: n, why, lines } = error;
+  const more = {
+    ...(typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? { in_use: n } : {}),
+    ...(typeof why === "string" && /^[a-z_]{1,40}$/.test(why) ? { why } : {}),
+    ...(Array.isArray(lines) && lines.every(isName) ? { lines } : {}),
+  };
+  if (isErrorCode(code) && code !== "internal") throw new ProtocolError(code, message, more);
   throw new ProtocolError(
     "internal",
     `${channel.upstream?.() ?? "the cloud"} refused ${op}: ${code}: ${message}`,

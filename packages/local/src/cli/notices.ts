@@ -115,6 +115,11 @@ function inviteSaid(
       return null;
   }
 }
+/** Something done on another person's account, or by them, not on this person's own. */
+const ofAnother = (n: Record<string, unknown>) =>
+  ofOthers(n) ||
+  /^(?:pair_code\.used|reset_code\.(?:used|spoilt))$/.test(plain(n["action"])) ||
+  (n["action"] === "line.removed" && plain(n["account"]) !== "");
 /** Of others, and nothing done to the person's own account. */
 const ofOthers = (n: Record<string, unknown>) =>
   (n["action"] === "user.removed" && Array.isArray(n["lines"])) ||
@@ -212,8 +217,8 @@ export function noticesText(
     );
     return `batolin: !! ${at}: ${what ?? say("unknown", { action })}`;
   });
-  // An invitation is nothing done to the account: no warning goes with it.
-  if (notices.every(ofOthers)) {
+  // Another person's: what to do is said with it, and revoking there is not one's own.
+  if (notices.every(ofAnother)) {
     return [`batolin: !! ${say("from_hub_plain")}`, ...lines, ""].join("\n");
   }
   return [

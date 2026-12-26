@@ -210,7 +210,7 @@ describe("which seats are opened, asked at a terminal no list is drawn on", () =
     const got = await askedToOpen(
       { ...ctx, signal: new AbortController().signal } as never,
       { request } as never,
-      ...(["ops", "bob", "bob-"] as const),
+      ...(["ops", "bob", "bob-", "en"] as const),
     );
     return { got, said };
   };
@@ -241,7 +241,7 @@ describe('batolin hub user add --line, refused by the hub (5.11 "一次做完")'
    */
   const refused = async (
     t: TestContext,
-    error: { code: string; message: string; sent?: boolean },
+    error: { code: string; message: string; sent?: boolean; in_use?: number },
     line?: string,
     confirming = false,
   ) => {
@@ -286,6 +286,7 @@ describe('batolin hub user add --line, refused by the hub (5.11 "一次做完")'
     const ctx = {
       ...{ env: { [HOME_ENV]: home }, json: false, stdin: {}, stdout: none, stderr: none },
       ...{ signal: new AbortController().signal, emit: () => assert.fail("done") },
+      language: async () => "en" as const,
       ...{ inHostSession: async () => false, connect: async () => client },
       ...(line === undefined ? {} : { line }),
     };
@@ -318,6 +319,12 @@ describe('batolin hub user add --line, refused by the hub (5.11 "一次做完")'
     const had = "lan:alice has had a device: another one joins by the check code";
     for (const [error, said] of [
       [{ code: "not_allowed", message: had }, `${had}. ${NOTHING}`],
+      [
+        { code: "not_allowed", message: "x", in_use: 2 },
+        new RegExp(
+          `^lan:alice is in use already, on 2 devices\\. .*user remove alice, .*\\. ${NOTHING}$`,
+        ),
+      ],
       [{ code: "bad_request", message: "no seat of yours." }, `no seat of yours. ${NOTHING}`],
       [{ code: "name_taken", message: "x" }, new RegExp(`are taken on team: .*\\. ${NOTHING}$`)],
       [{ code: "not_joined", message: "x" }, /does not take part in team: nothing was done\./],

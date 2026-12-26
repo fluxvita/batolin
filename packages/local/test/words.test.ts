@@ -7,6 +7,7 @@ import { GUIDE_PARTS } from "../src/cli/guide-parts.ts";
 import { COMMANDS } from "../src/cli/main.ts";
 import { type English, hashOf, ours, speaker } from "../src/cli/words/catalogue.ts";
 import * as confirm from "../src/cli/words/confirm.ts";
+import * as confirmKey from "../src/cli/words/confirm-key.ts";
 import * as page from "../src/cli/words/confirm-page.ts";
 import * as approve from "../src/cli/words/device-approve.ts";
 import * as join from "../src/cli/words/device-join.ts";
@@ -20,6 +21,7 @@ import * as menu from "../src/cli/words/menu.ts";
 import * as notices from "../src/cli/words/notices.ts";
 import * as opened from "../src/cli/words/opened.ts";
 import * as passphrase from "../src/cli/words/passphrase.ts";
+import * as person from "../src/cli/words/person.ts";
 import * as several from "../src/cli/words/several.ts";
 import * as shared from "../src/cli/words/shared.ts";
 import * as start from "../src/cli/words/start.ts";
@@ -41,6 +43,7 @@ const CATALOGUES: Record<
 > = {
   "confirm-page": page,
   confirm,
+  "confirm-key": confirmKey,
   "device-approve": approve,
   "device-join": join,
   doctor,
@@ -58,6 +61,7 @@ const CATALOGUES: Record<
   notices,
   opened,
   passphrase,
+  person,
   several,
   shared,
   start,
@@ -88,6 +92,9 @@ const AS_THEY_ARE = new Set([
   "doctor.plugin_home",
   "doctor.where_waits",
   "several.lines",
+  // Two of a list; a column of names, called as everywhere.
+  "person.and",
+  "person.h_line",
   "shared.was_on",
 ]);
 
@@ -169,6 +176,17 @@ const SAID_BY: Record<string, string[]> = {
     "opened.ts",
     "user-remove-page.ts",
   ],
+  "device confirm-key reset": ["commands/device-confirm-key-reset.ts", "confirm-key-by-code.ts"],
+  "hub user add": ["commands/hub-user.ts", "user-remove-page.ts"],
+  "hub user ls": ["commands/hub-user.ts"],
+  "hub user remove": ["commands/hub-user.ts", "user-remove-page.ts"],
+  "hub user reset": ["commands/hub.ts", "commands/hub-user.ts"],
+  "invite accept": ["commands/invites.ts"],
+  "invite create": ["commands/collaborators.ts", "commands/invites.ts"],
+  "invite decline": ["commands/invites.ts"],
+  "invite ls": ["commands/invites.ts"],
+  "invite open": ["commands/invites.ts"],
+  "invite revoke": ["commands/invites.ts"],
   "device approve": ["commands/device-approve.ts", "confirm-page.ts"],
   "device join": [
     "commands/device-join.ts",
@@ -213,8 +231,12 @@ const SAID_BY: Record<string, string[]> = {
 };
 /** Commands of such a file that are English still: each from where it begins to its end. */
 const ENGLISH_STILL: Record<string, string[]> = {
-  // What hub user remove says.
-  "user-remove-page.ts": ["removedText"],
+  "commands/collaborators.ts": [
+    "collaboratorLs",
+    "collaboratorRmCommand",
+    "lineLeaveCommand",
+    "removal",
+  ],
   "commands/device-lines.ts": ["deviceLines", "deviceLinesRemove"],
   // What send says.
   "../near-limit.ts": ["sentNotes"],
@@ -249,7 +271,7 @@ const without = (source: string, names: readonly string[]) =>
   }, source);
 const STAYS: RegExp[] = [
   // Only a session is told so, which reads English.
-  /^batolin [a-z ]+ is for operators: /,
+  /^batolin [a-z -]+ is for operators: /,
   /^\$\{command\} is for operators: /,
   // The error's own English: said by its key (cli/passphrase.ts keyTrouble).
   /^this device's confirm key is gone$/,
@@ -263,10 +285,14 @@ const STAYS: RegExp[] = [
   // What was cut short, for the log: a person is told that it was interrupted.
   /^waiting for the confirmation$/,
   /^a code's prompt$/,
+  /^the question$/,
   /^left pending: \$\{submitted\.proposal_id\}$/,
   // A command line to type, not a sentence.
   /^batolin [a-z -]+ (?:--lan )?\$\{[^ ]*$/,
   /^batolin [a-z -]+ --[a-z-]+$/,
+  /^batolin hub user reset <name> --local --key \$\{\w+\}$/,
+  /^batolin device join --lan \$\{.*\} --pair -$/,
+  /^batolin device confirm-key reset --code -$/,
   /^batolin account add (?:<directory>$|--host \$\{)/,
   /^batolin device lines add \$\{wanted\./,
   /^batolin seat rebind \$\{seat\} /,
