@@ -1253,8 +1253,7 @@ export function createSeatDrawerController(deps) {
         sentListEl.replaceChildren();
       } else {
         sentListEl.hidden = false;
-        /** @type {HTMLElement | null} */
-        let scrollTarget = null;
+        let scrollTarget = /** @type {HTMLElement | null} */ (null);
         let scrollLast = false;
         const rows = items.map((item, idx) => {
           const rej = page.rejectedMessages?.get(item.id) ?? null;
@@ -1534,7 +1533,7 @@ export function createSeatDrawerController(deps) {
 
     const fromDrawer = opts.fromDrawer === true;
     const explicitBody = typeof opts.body === "string";
-    const body = explicitBody ? opts.body : (draftsBySeat.get(sendKey) ?? "");
+    const body = typeof opts.body === "string" ? opts.body : (draftsBySeat.get(sendKey) ?? "");
     const pendingSecrets = fromDrawer ? (pendingSecretsBySeat.get(sendKey) ?? []) : [];
     if (pendingSecrets.length > 0) {
       const msg = `Confirm or cancel attaching "${pendingSecrets[0]?.name ?? "file"}" before sending.`;

@@ -911,7 +911,7 @@ export function attentionItems(
         {
           kind: isQ ? "question" : "permission",
           priority: sq?.priority,
-          title: sq?.title ?? undefined,
+          ...(typeof sq?.title === "string" ? { title: sq.title } : {}),
           detail: rawDetail,
         },
         priorityOverrides.get(key) ?? null,

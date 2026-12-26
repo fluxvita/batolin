@@ -270,10 +270,10 @@ export function seatRow(o, opts = {}) {
       : o["about_by"] === "session"
         ? `${quoted(rawAbout)} (written by session)`
         : quoted(rawAbout);
-  const titleRows =
-    rawTitle === null ? /** @type {[string, string][]} */ ([]) : [["title", titleCell]];
-  const aboutRows =
-    rawAbout === null ? /** @type {[string, string][]} */ ([]) : [["about", aboutCell]];
+  /** @type {[string, string][]} */
+  const titleRows = rawTitle === null ? [] : [["title", titleCell]];
+  /** @type {[string, string][]} */
+  const aboutRows = rawAbout === null ? [] : [["about", aboutCell]];
   /** @type {[string, string][]} */
   const cells = [
     ["state", String(o["state"])],

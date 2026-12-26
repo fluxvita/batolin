@@ -387,7 +387,7 @@ const page = {
   transcriptId: null,
   /** @type {string | null} */
   transcriptSeat: null,
-  /** @type {import("./graph.js").TranscriptEntry[]} */
+  /** @type {import("./graph.js").TranscriptItem[]} */
   transcriptEntries: [],
   /** @type {{ code: string, message?: string } | null} */
   transcriptError: null,
@@ -2000,8 +2000,9 @@ function renderAll() {
         seat: it.seat ?? "",
         title: it.badge,
         sub: it.detail || it.title,
-        actionLabel: it.seat ? "Open seat" : undefined,
-        onAction: openAlertSeat,
+        ...(openAlertSeat === undefined
+          ? {}
+          : { actionLabel: "Open seat", onAction: openAlertSeat }),
       },
     });
     fireBackgroundDesktopNotification({
@@ -2011,7 +2012,7 @@ function renderAll() {
       body: it.detail || it.title,
       tag: it.key,
       urgent: it.priority === "P0",
-      onAction: openAlertSeat,
+      ...(openAlertSeat === undefined ? {} : { onAction: openAlertSeat }),
     });
   }
   if (nudgeEval.freshAlerts.length === 0 && !page.quietMode) {

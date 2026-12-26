@@ -844,6 +844,7 @@ export function renderTerritoryCanvas(ctx) {
           class: `t-encl-bar${enc.local ? " is-local" : ""}${enc.asleep ? " is-asleep" : ""}`,
         }),
       );
+      /** @type {[number, number][]} */
       const corners = [
         [enc.x, enc.y],
         [enc.x + enc.w, enc.y],
@@ -2011,7 +2012,7 @@ export function renderTerritoryCanvas(ctx) {
           n.obj["signals"]
         );
       const preview =
-        /** @type {{ steps?: { done?: number, total?: number }, host?: string } | undefined} */ (
+        /** @type {{ steps?: { done?: number, total?: number, current?: string }, host?: string } | undefined} */ (
           n.obj["transparent_preview"]
         );
       const steps = !n.isBlackbox
@@ -2381,12 +2382,14 @@ export function renderTerritoryCanvas(ctx) {
             class: "t-sel-group-box",
           }),
         );
-        for (const [hx, hy] of [
+        /** @type {[number, number][]} */
+        const handles = [
           [bx - 3, by - 3],
           [bx + bw - 3, by - 3],
           [bx - 3, by + bh - 3],
           [bx + bw - 3, by + bh - 3],
-        ]) {
+        ];
+        for (const [hx, hy] of handles) {
           selG.append(
             svgEl(doc, "rect", { x: hx, y: hy, width: 6, height: 6, rx: 2, class: "t-sel-handle" }),
           );
