@@ -293,8 +293,8 @@ describe("batolin confirm at a Chinese terminal (0054)", () => {
   // question for the passphrase, its usage errors (0054, 4).
   it("a command that is English still is English throughout", async (t) => {
     const r = await rig(t);
-    const args = ["device", "revoke", "spare", "--passphrase-file"];
-    const usage = await atTerminal(["device", "revoke"], r.env);
+    const args = ["device", "rejoin", "box", "--passphrase-file"];
+    const usage = await atTerminal(["device", "rejoin"], r.env);
     assert.equal(usage.code, EXIT.usage);
     const wrong = join(tempDir(t, "bl-wrong-"), "pass");
     writeFileSync(wrong, "not the passphrase\n", { mode: 0o600 });
@@ -303,7 +303,7 @@ describe("batolin confirm at a Chinese terminal (0054)", () => {
       r.env,
       Object.assign(Readable.from(["y\n"]), { isTTY: true }),
     );
-    assert.match(bad.stderr, /revoke a device, for good:/);
+    assert.match(bad.stderr, /mark a device of lan:julian to join again/);
     assert.match(bad.stderr, /batolin passphrase of this computer/);
     for (const x of [usage, bad]) assert.doesNotMatch(x.stdout + x.stderr, HAN);
   });

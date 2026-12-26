@@ -86,7 +86,7 @@ describe("device.revoke's params and the administrator's last device (5.10, 5.11
       toAdmin ?? "",
       /you have no such device\. .*theirs to revoke; .*hub user remove <name>/,
     );
-    assert.match(toOther ?? "", /"you have no such device"/);
+    assert.match(toOther ?? "", /"message":"you have no such device"/);
   });
 
   // Fails if both or neither of device and device_name are taken, another account's device or a

@@ -219,7 +219,7 @@ export const zh: Chinese<typeof en> = {
   undone: ["85d94569", "{why}。什么都没有做，也没有添加账号"],
   not_done: ["7c259b1d", "没有做成（{why}）"],
   account_state: ["fb644285", "账号 {name}：{state}"],
-  account_rejected: ["6ec72068", "账号 {name}：rejected（已拒绝）"],
+  account_rejected: ["6ec72068", "账号 {name}：这份提案已拒绝"],
   lost_add: [
     "36b13f1e",
     "账号可能已经添加，但是配对码没有收到。要一个新的：batolin hub user add {name}",
@@ -247,7 +247,7 @@ export const zh: Chinese<typeof en> = {
   ],
   add_let_through: [
     "c728299b",
-    "这些 line 的规则放 lan:{name} 进来：{lines}。给了新的配对码，谁用了它，谁就能找到那里的席位。请每条 line 的所有者先把 lan:{name} 从规则里去掉，等本人回来了再放进来",
+    "这些 line 的规则放 lan:{name} 进来：{lines}。给了新的配对码，谁用了它，谁就能给那里的席位发消息。请每条 line 的所有者先把 lan:{name} 从规则里去掉，等本人回来了再放进来",
   ],
   admin_adds: ["96f49266", "只有管理员能添加账号"],
   admin_removes: ["bed2649d", "只有管理员能删除账号"],
@@ -351,24 +351,24 @@ export const zh: Chinese<typeof en> = {
   ],
   not_invited: [
     "03ca95ef",
-    "没有邀请：给 lan:{name} 的 line {line} 的邀请，情况变了。现在有哪些，用 batolin invite ls 看",
+    "没有发出邀请：刚才这段时间里，给 lan:{name} 的 line {line} 的邀请有了变化。现在有哪些，用 batolin invite ls 看",
   ],
-  already_there: ["7c1b6ba0", "没有邀请：lan:{name} 已经参加了 line {line}"],
-  the_invitation: ["a99cf0bd", "这份邀请"],
+  already_there: ["7c1b6ba0", "没有发出邀请：lan:{name} 已经参加了 line {line}"],
+  the_invitation: ["a99cf0bd", "发出邀请"],
   taking_back: ["5a62f197", "收回邀请"],
   accepting: ["a38b11be", "接受邀请"],
   opening: ["cedca785", "放开席位"],
-  what_unchanged: ["fccbe551", "{what}没有做"],
-  what_failed: ["dcc85657", "{what}没有做成（{why}）"],
-  what_rejected: ["bd1d2cc7", "{what}：rejected（已拒绝）"],
+  what_unchanged: ["fccbe551", "没有{what}"],
+  what_failed: ["dcc85657", "没有{what}（{why}）"],
+  what_rejected: ["bd1d2cc7", "没有{what}：已拒绝"],
   none_to_take_back: [
     "f97b1496",
-    "没有给 lan:{name} 的 line {line} 的邀请可以收回。有哪些，用 batolin invite ls 看",
+    "line {line} 没有给 lan:{name} 的邀请可以收回。有哪些，用 batolin invite ls 看",
   ],
   taken_back: ["c4eb8f46", "给 lan:{name} 的邀请收回了（line {line}）"],
   not_taken_back: [
     "128e9313",
-    "没有收回：给 lan:{name} 的 line {line} 的邀请，已经不是刚才那一份。现在有哪些，用 batolin invite ls 看",
+    "没有收回：line {line} 给 lan:{name} 的邀请，已经不是刚才那一份。现在有哪些，用 batolin invite ls 看",
   ],
 
   h_line: ["81a0d84c", "LINE"],
@@ -389,7 +389,7 @@ export const zh: Chinese<typeof en> = {
   open_wake: ["ab4bd5f1", "这些消息可以叫醒两边的会话吗？叫醒之后，每一轮花会话所属的人的额度。"],
   none_to_open: [
     "a634ac56",
-    "line {line} 上没有在等你给 lan:{name} 放开的。有哪些，用 batolin invite ls 看",
+    "line {line} 上没有要给 lan:{name} 放开的。有哪些，用 batolin invite ls 看",
   ],
   opened: [
     "79ff8dc8",

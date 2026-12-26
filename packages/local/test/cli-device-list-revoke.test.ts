@@ -56,6 +56,7 @@ function run(t: TestContext, env: NodeJS.ProcessEnv = {}) {
     signal: new AbortController().signal,
     json: false,
     inHostSession: async () => false,
+    language: async () => "en" as const,
     connect: async () => {
       connected++;
       return client;

@@ -1363,7 +1363,7 @@ flowchart LR
 
 会话里执行的命令行（`client.kind` 为 `cli`、调用方是未认领的会话），它的 line 被删掉、还没告诉过它的（4.13「清掉什么」第 2 步），回复里另带 `line_removed`：`{line, seat}`；回复写出去之后记为说过。命令行把它写到标准错误一行（`--json` 时同样）。hook 的 `hello` 不带、也不记：它经 `inbox.take` 取。
 
-调用方是操作者时，回复里另带 `cloud_notices`：本机进程收到、还没给人提示过的云端通知（5.10），每项 `{action, at, device, reason}`，`pair_code.used`、`reset_code.used`、`reset_code.spoilt` 的另带 `account`、`check_code`，凭重设码登记的 `confirm_key.added` 另带 `how`，`invite.*` 的另带 `line`、`account`，`invite.accepted` 另带 `opens`、`match`、`devices`、`until`（5.11）；回复写出去之后标为已提示。命令行把它们以醒目的格式写到标准错误（`--json` 时同样只走标准错误）。调用方不是操作者（会话里执行的命令行、hook、适配器）时不带、也不标记：会话一天会执行很多次命令，通知要留给人在自己终端里看到。这是护栏：会话能改数据目录，也能在会话之外执行命令。
+调用方是操作者时，回复里另带 `cloud_notices`：本机进程收到、还没给人提示过的云端通知（5.10），每项 `{action, at, device, reason}`，`pair_code.used`、`reset_code.used`、`reset_code.spoilt` 的另带 `account`、`check_code`，凭重设码登记的 `confirm_key.added` 另带 `how`，`invite.*` 的另带 `line`、`account`，`invite.accepted` 另带 `opens`、`match`、`devices`、`until`（5.11）；回复写出去之后标为已提示。命令行把它们以醒目的格式写到标准错误（`--json` 时同样只走标准错误）。说的是别人的（别人加入、用了重设码、被删、邀请的往来），抬头只写是中枢的通知，后面不带「不是你做的话，看看你有哪些电脑」：那是给自己账号的事用的，照着做吊销不了别人的电脑；几条里有一条是自己账号的，照旧带一次。调用方不是操作者（会话里执行的命令行、hook、适配器）时不带、也不标记：会话一天会执行很多次命令，通知要留给人在自己终端里看到。这是护栏：会话能改数据目录，也能在会话之外执行命令。
 
 - 同一个版本里只加可选字段、新的请求、新的事件，不改已有字段的含义；改了才升版本。
 - **收到的数据**里不认识的字段一律忽略，不认识的事件忽略，不认识的枚举值（状态、送达方式、`from.kind` 等）按 `unknown` 处理。**请求参数**里不认识的枚举值回 `bad_request`。不认识的请求名回 `unknown_op`，客户端可以据此探测。

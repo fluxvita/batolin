@@ -11,6 +11,7 @@ import * as confirmKey from "../src/cli/words/confirm-key.ts";
 import * as page from "../src/cli/words/confirm-page.ts";
 import * as approve from "../src/cli/words/device-approve.ts";
 import * as join from "../src/cli/words/device-join.ts";
+import * as devicesSaid from "../src/cli/words/devices.ts";
 import * as doctor from "../src/cli/words/doctor.ts";
 import * as guide from "../src/cli/words/guide.ts";
 import * as hub from "../src/cli/words/hub.ts";
@@ -46,6 +47,7 @@ const CATALOGUES: Record<
   "confirm-key": confirmKey,
   "device-approve": approve,
   "device-join": join,
+  devices: devicesSaid,
   doctor,
   guide,
   // Each host's page, beside its adapter.
@@ -196,6 +198,8 @@ const SAID_BY: Record<string, string[]> = {
     "secret-code-asked.ts",
     "../cloud/own-hub.ts",
   ],
+  "device list": ["commands/device-list-revoke.ts"],
+  "device revoke": ["commands/device-list-revoke.ts"],
   "device lines": ["commands/device-lines.ts", "cloud-lines.ts", "coming-along.ts"],
   "device lines add": ["commands/device-lines.ts", "cloud-lines.ts", "coming-along.ts"],
   doctor: [

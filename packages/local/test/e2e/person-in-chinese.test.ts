@@ -57,6 +57,9 @@ it("added, invited, removed: nothing in English", {
   await zh(box, ["invite", "revoke", "team", "--to", "bob"], [], false);
   await zh(box, ["hub", "user", "ls"]);
   await zh(box, ["hub", "user", "add", "bob"], [], false);
+  // Where the notices about the account send to.
+  await zh(box, ["device", "list"]);
+  await zh(box, ["device", "revoke", "laptop"], [], false);
   await laptop.ok(["local", "stop"]);
   await all.wait("removed, once it is not connected", async () => {
     const r = await box.cli(["hub", "user", "remove", "bob"], {
