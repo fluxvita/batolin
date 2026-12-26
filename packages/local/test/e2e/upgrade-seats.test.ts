@@ -226,3 +226,110 @@ for (const [tag, remembered] of Object.entries(REMEMBERED)) {
     for (const c of [person, now.conn]) c.close();
   });
 }
+
+/** A session's process: when it is told to, a command in it joins, and it says what that answered. */
+const IN_SESSION = `
+  process.stdin.once("data", () => {
+    const { spawnSync } = require("node:child_process");
+    const r = spawnSync(process.execPath, [process.argv[1], "join", "default:first", "--json"]);
+    process.stdout.write(String(r.stdout) + String(r.stderr));
+  });
+`;
+
+// Fails if a session that joined its seat, or was given it, and that the release then moved to
+// another seat by a rename (this version does not, 0057) is lost by the upgrade, goes back to the
+// seat it had first, or is another instance; if it is not that seat when opened again; or if a
+// name moves it once more.
+it("moved by a rename under v0.3.0: the seat it has then is the one it keeps", {
+  skip: withoutTag("v0.3.0"),
+  timeout: 60_000,
+}, async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "bl-up-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const sb = new Sandbox(t);
+  mkdirSync(join(sb.home, "lines"), { recursive: true, mode: 0o700 });
+  writeFileSync(join(sb.home, "lines/default/rules.json"), JSON.stringify({ version: 1 }), {
+    mode: 0o600,
+  });
+  let pid = PID;
+  const named = (joined: string, given: string) => [
+    { ...session("joined", joined, 0), pid },
+    session("given", given, 1),
+  ];
+  const seatsOf = async (conn: RawConn) =>
+    (ok(await conn.request("status.get", {})) as unknown as Reply[])
+      .filter((o) => o["session_id"] !== null)
+      .map((o) => [o["seat"], o["instance"], o["session_id"]])
+      .sort();
+  const src = released(root, "v0.3.0");
+  const stop = await old(t, sb, src);
+  const was = await adapter(sb);
+  await was.event("instances");
+  // A process of its own, whose command joins: one known by less is not remembered (4.13).
+  const its = spawn(
+    process.execPath,
+    ["-e", IN_SESSION, fileURLToPath(new URL("cli/main.ts", src))],
+    {
+      env: {
+        ...sb.env(),
+        [E2E_SRC_ENV]: src,
+        NODE_OPTIONS: `${process.env["NODE_OPTIONS"] ?? ""} ${NODE_OPTIONS}`.trim(),
+      },
+      stdio: ["pipe", "pipe", "inherit"],
+    },
+  );
+  t.after(() => its.kill("SIGKILL"));
+  assert.ok(its.pid !== undefined);
+  pid = its.pid;
+  await lists(was.conn, named("notes", "other notes"));
+  const said = new Promise<string>((r) => its.stdout.once("data", (d) => r(String(d))));
+  its.stdin.write("join\n");
+  assert.match(await said, /"recorded": ?true/);
+  const op = await sb.raw();
+  await op.helloReply({});
+  ok(await op.request("seat.register", { name: "second" }));
+  ok(await op.request("seat.rebind", { seat: "second", session_id: "s-given" }));
+  await lists(was.conn, named("notes", "other notes"));
+  await lists(was.conn, named("default:third", "default:fourth"));
+  const before = await seatsOf(op);
+  assert.deepEqual(
+    before.map((x) => [x[0], x[2]]),
+    [
+      ["fourth", "s-given"],
+      ["third", "s-joined"],
+    ],
+    "the release moved both",
+  );
+  for (const c of [op, was.conn]) c.close();
+  await stop();
+
+  const local = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
+  await local.start(identity(sb.home));
+  const store = local.store as Store;
+  const now = await adapter(sb);
+  await now.event("instances");
+  const person = await sb.raw();
+  await person.helloReply({});
+  const kept = () =>
+    store.identities
+      .liveInstancesOf(HOST)
+      .map((x) => [x.seat, x.instance.sessionId])
+      .sort();
+  const theirs = before.map((x) => [x[0], x[2]]);
+  for (let i = 0; i < 3; i++) await lists(now.conn, named("default:third", "default:fourth"));
+  assert.deepEqual(await seatsOf(person), before, "each the same instance of the same session");
+  for (const [a, b] of [
+    ["default:fifth", "default:sixth"],
+    ["notes", "other notes"],
+  ] as const) {
+    await lists(now.conn, named(a, b));
+    assert.deepEqual(kept(), theirs, `named ${a}, ${b}`);
+  }
+  its.kill("SIGKILL");
+  for (let i = 0; i < 2; i++) await lists(now.conn, []);
+  assert.deepEqual(kept(), [], "both closed");
+  pid = PID;
+  await lists(now.conn, named("notes", "other notes"));
+  assert.deepEqual(kept(), theirs, "opened again");
+  for (const c of [person, now.conn]) c.close();
+});
