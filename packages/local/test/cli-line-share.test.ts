@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
+import { validateRules } from "@fluxvita/batolin-protocol/rules.ts";
 import { pulledHere } from "../src/cli/cloud-lines.ts";
+import { cameAlongText, willComeAlong } from "../src/cli/coming-along.ts";
 import type { CommandContext } from "../src/cli/command.ts";
 import { EXIT, UsageError } from "../src/cli/command.ts";
 import {
@@ -13,6 +15,9 @@ import {
   deviceLinesRemove,
 } from "../src/cli/commands/device-lines.ts";
 import { checkShared, lineShare, lineShareCommand } from "../src/cli/commands/line-share.ts";
+import { confirmPage } from "../src/cli/confirm-page.ts";
+import { shownUpstream } from "../src/cli/proposal-wait.ts";
+import type { Language } from "../src/cli/words/catalogue.ts";
 import { type Client, RequestError } from "../src/client.ts";
 import { RULES_TEXT_MAX_BYTES } from "../src/rules-text.ts";
 import { Sandbox } from "./helpers.ts";
@@ -444,7 +449,7 @@ describe("device lines remove: here at once (0035)", () => {
 describe("line share and device lines add at a Chinese terminal (0054)", () => {
   const HAN = /\p{Script=Han}/u;
   /** As pulling, at such a terminal: what is written to standard error, and the results' text. */
-  function there(t: TestContext, o: Parameters<typeof pulling>[2] = {}) {
+  function there(t: TestContext, o: Parameters<typeof pulling>[2] = {}, language: Language = "zh") {
     const r = pulling(t, 0, o);
     const [err, out]: [string[], string[]] = [[], []];
     /** What had been written when the proposal was submitted. */
@@ -455,7 +460,7 @@ describe("line share and device lines add at a Chinese terminal (0054)", () => {
       return request(op, ...rest);
     }) as typeof r.client.request;
     const ctx = r.ctx as unknown as Record<string, unknown>;
-    ctx["language"] = async () => "zh";
+    ctx["language"] = async () => language;
     ctx["json"] = false;
     ctx["emit"] = (_: unknown, text: () => string) => out.push(text());
     r.ctx.stderr.on?.("data", (d: Buffer) => err.push(d.toString()));
@@ -490,6 +495,59 @@ describe("line share and device lines add at a Chinese terminal (0054)", () => {
     );
     for (const l of [...r.err, ...r.out].join("\n").split("\n"))
       if (l.trim() !== "" && !/^ {2}http/.test(l)) assert.match(l, HAN, l);
+  });
+
+  // Fails if what is on the screen changes in either language: read both, side by side
+  // (test/fixtures/line-share.*.txt; BATOLIN_TEST_WRITE=1 writes them anew).
+  it("the whole screen, as kept: before it is confirmed, and after", async (t) => {
+    const drawn: string[][] = [];
+    for (const language of ["en", "zh"] as const) {
+      const words = { title: "Website", about: "the new home page", by: "person", at: "a" };
+      const r = there(t, { words: { ...words, pending: false } }, language);
+      const rules = JSON.stringify({ version: 2, sources: { ci: { publish: ["t.ci.>"] } } });
+      writeFileSync(r.rulesFile("team"), rules, { mode: 0o600 });
+      const run = lineShareCommand({ sleep: async () => {} });
+      await run.run(r.ctx, { values: {} as never, positionals: ["team"] });
+      const at = shownUpstream("the hub", language);
+      const parsed = validateRules(rules, "team", "rules.json").rules;
+      const names = [
+        { kind: "seat", name: "dev" },
+        { kind: "seat", name: "test" },
+        { kind: "source", name: "ci" },
+      ];
+      const came = {
+        registered: ["dev", "test"],
+        not_registered: [
+          { kind: "source", name: "ci", reason: "not_allowed" },
+          { kind: "seat", name: "old", reason: "no_answer" },
+        ],
+      };
+      const page = {
+        kind: "line.create",
+        proposal_id: "P".repeat(22),
+        initiator: { user: "lan:alice", device: K1, device_name: "laptop" },
+        params: { name: "team", rules, joining: { device: K1, name: "laptop" } },
+      };
+      const screen = [
+        "# before it is confirmed",
+        ...willComeAlong({ names } as never, "team", at, language, parsed, "<this device>"),
+        r.before().trimEnd(),
+        ...confirmPage(page, language),
+        "",
+        "# on a public deployment, where it is confirmed on its page",
+        r.out[0] ?? "",
+        "",
+        "# after it",
+        r.out[1] ?? "",
+        ...cameAlongText(came as never, at, language),
+        "",
+      ].join("\n");
+      const file = new URL(`./fixtures/line-share.${language}.txt`, import.meta.url);
+      if (process.env["BATOLIN_TEST_WRITE"] === "1") writeFileSync(file, screen);
+      assert.equal(screen, readFileSync(file, "utf8"), language);
+      drawn.push(screen.split("\n"));
+    }
+    assert.equal(drawn[0]?.length, drawn[1]?.length, "line for line");
   });
 
   // Fails if a proposal refused, or a mistake in the command, is English there.
