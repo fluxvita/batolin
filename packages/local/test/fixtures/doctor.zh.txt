@@ -102,6 +102,8 @@ claude-code 的常驻进程 4242 还带着：dev（在 macOS 上用 ps 尽量读
 # plugin_refused
 消息送不到 dsh（profile work）的会话：它用的还是 batolin 的旧插件 0.3.0，和 batolin 0.4.0 不能一起工作。重启它就好
 消息送不到 dsh（/Users/alice/.dsh）的会话：它用的还是 batolin 的旧插件 0.3.0，和 batolin 0.4.0 不能一起工作。重启它就好
+# plugin_may_be_old
+正开着的 dsh 可能还在用 batolin 的旧插件：重启它才会用上 0.4.0
 # plugin_not_reloaded
 dsh（profile work）用的还是 batolin 的旧插件 0.3.0：重启它才会用上 0.4.0
 # not_taken_in
@@ -175,6 +177,8 @@ line team 上的席位 dev：source 是保留的名字（`From source <name>` �
 line team 上的席位 dev：person 是保留的名字（`From person <user>` 说的是人）。这个席位现在还能用，释放或注销之后就不能再用这个名字了，给它换一个
 # not_reached
 line team 上的席位 dev 的消息在等着：它的 dsh 会话关了，或者开在没有 batolin 插件的 dsh 里。现在是开着的话，执行 batolin start，再重启那个 dsh
+# session_not_found
+line team 上的席位 dev：在已接入的账号里找不到它的会话，它的消息都在等。要是它用的是别的账号：执行 batolin account add <config directory>，再让它重新加入（batolin account ls 列出已接入的）
 # not_reported_yet
 line team 上的席位 dev 还没有报到，下一轮开始时会报到
 # no_hook

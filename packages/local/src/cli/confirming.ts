@@ -253,6 +253,8 @@ export async function confirmHere(
     submitted: Submitted;
     kind: string;
     passphraseFile: string | undefined;
+    /** The command's: English until it is said in Chinese whole (decision 0054). */
+    language: Language;
     /**
      * Asks the person (in a terminal), when a passphrase file leaves nothing to type; tests give
      * their own. Null: not in a terminal.
@@ -265,6 +267,8 @@ export async function confirmHere(
   "public" | "left" | "not_ours" | Choice | "confirmed" | "rejected" | "pending" | "sent" | "failed"
 > {
   if (o.submitted.confirm_url !== null) return "public";
+  const { language } = o;
+  const say = confirmWords(language);
   const id = o.submitted.proposal_id;
   const idArg = id.startsWith("-") ? `-- ${id}` : id;
   const hint = `batolin confirm ${idArg}`;
@@ -273,14 +277,11 @@ export async function confirmHere(
     // so. Its expiry as reckoned here: submitted just now, valid for SUBMISSION_MAX_S at most
     // (proposal.list is for operators, which a session is not).
     const about = clock(Date.now() + SUBMISSION_MAX_S * 1000);
-    ctx.stderr.write(
-      "Not in a terminal and no --passphrase-file: submitted, not confirmed. " +
-        `${whoConfirms(o.submitted.confirm_by ?? null, hint, "en")} (it expires at about ${about}; ` +
-        "nothing changes until it is confirmed)\n",
-    );
+    const who = whoConfirms(o.submitted.confirm_by ?? null, hint, language);
+    ctx.stderr.write(`${say("no_terminal_left", { who, time: about })}\n`);
     return "left";
   }
-  const d = await lanDevice(ctx, o.command, "en");
+  const d = await lanDevice(ctx, o.command, language);
   const listed = (await d.control("proposal.list")) as unknown as {
     proposal_id?: unknown;
     may_confirm?: unknown;
@@ -291,18 +292,18 @@ export async function confirmHere(
     !listed.some((p) => p?.proposal_id === id && p.may_confirm === true)
   ) {
     ctx.stderr.write(
-      `${whoConfirms(o.submitted.confirm_by ?? null, hint, "en")}\nWaiting for it… (nothing changes until then)\n`,
+      `${whoConfirms(o.submitted.confirm_by ?? null, hint, language)}\n${say("waiting_for_it")}\n`,
     );
     return "not_ours";
   }
   // The proposal just submitted, and of its kind: never another pending one (as batolin confirm).
-  const content = await pendingContent(d.control, id, "confirm", "en", o.kind);
-  ctx.stderr.write(`${confirmPage(content, "en").join("\n")}\n`);
+  const content = await pendingContent(d.control, id, "confirm", language, o.kind);
+  ctx.stderr.write(`${confirmPage(content, language).join("\n")}\n`);
   let choice: Choice = "confirm";
   const typed = o.ask !== null && o.passphraseFile === undefined;
   if (o.ask !== null && !typed) {
     try {
-      choice = await o.ask("Confirm it now with this device's confirm key?");
+      choice = await o.ask(say("confirm_now"));
     } catch {
       // Interrupted while asked: left as it is.
       choice = "leave";
@@ -310,13 +311,13 @@ export async function confirmHere(
   }
   const left = (): "leave" => {
     const expires = listed.find((p) => p?.proposal_id === id)?.expires_at;
-    const until =
-      typeof expires === "number" && Number.isFinite(expires)
-        ? `it expires at ${clock(expires)}; `
-        : "";
+    const its = { command: hint, reject: `batolin confirm --reject ${idArg}` };
     ctx.stderr.write(
-      `Left pending: confirm it later with: ${hint} (${until}nothing changes until it is ` +
-        `confirmed), or reject it with: batolin confirm --reject ${idArg}\n`,
+      `${
+        typeof expires === "number" && Number.isFinite(expires)
+          ? say("left_until", { ...its, time: clock(expires) })
+          : say("left", its)
+      }\n`,
     );
     return "leave";
   };
@@ -329,7 +330,7 @@ export async function confirmHere(
       kind: choice,
       passphraseFile: o.passphraseFile,
       orNotNow: typed,
-      language: "en",
+      language,
       ...(typed && o.passphrase !== undefined ? { passphrase: o.passphrase } : {}),
     });
   } catch (err) {
@@ -337,14 +338,14 @@ export async function confirmHere(
     if (typed && err instanceof RequestError && err.code === "bad_request") {
       throw new RequestError({
         code: err.code,
-        message: `${err.message}. It is still pending: ${hint}`,
+        message: say("still_pending", { why: err.message, command: hint }),
       });
     }
     // Sent, its answer lost with the connection: performing it can end this very connection (a
     // revocation of this device ends it, 5.10). Not a failure: the wait that follows tells
     // (device reset-key's confirmedWhenOffline, say).
     if (err instanceof RequestError && err.code === "offline" && err.details["sent"] === true) {
-      ctx.stderr.write("Sent; its answer was lost with the connection: waiting for the result\n");
+      ctx.stderr.write(`${say("sent_lost")}\n`);
       return "sent";
     }
     throw err;
@@ -355,7 +356,9 @@ export async function confirmHere(
   // 5.11 confirm_by); pending after any other is not taken for done.
   if (state === "pending" && content["kind"] === "hub.handover") {
     const next = confirmByOf(decided["confirm_by"]);
-    ctx.stderr.write(`Confirmed here. ${whoConfirms(next, "batolin hub accept", "en")}\n`);
+    ctx.stderr.write(
+      `${say("confirmed_then", { who: whoConfirms(next, "batolin hub accept", language) })}\n`,
+    );
     return "pending";
   }
   return state === "confirmed" || state === "rejected" ? state : "failed";
@@ -384,24 +387,25 @@ export function whoConfirms(
 }
 
 /** The person's choice in the terminal; left as it is unless they choose otherwise. */
-export async function askInTerminal(ctx: CommandContext, question: string): Promise<Choice> {
+export async function askInTerminal(
+  ctx: CommandContext,
+  question: string,
+  language: Language,
+): Promise<Choice> {
+  const say = confirmWords(language);
   const all: [Choice, string, string][] = [
-    ["confirm", "Confirm it", "yes"],
-    ["reject", "Reject it", "reject"],
-    ["leave", "Not now: leave it pending", "no"],
+    ["confirm", say("pick_confirm"), "yes"],
+    ["reject", say("pick_reject"), "reject"],
+    ["leave", say("pick_leave"), "no"],
   ];
   const at = await drawn(
     ctx,
     { title: question },
     all.map(([, label, word]) => ({ label, word })),
-    { cursor: 2, otherwise: 2, language: "en" },
+    { cursor: 2, otherwise: 2, language },
   );
   if (at !== "no_raw") return at === null ? "leave" : (all[at] as (typeof all)[number])[0];
-  const answer = await readLine(
-    ctx,
-    `${question} y: confirm, r: reject, anything else: leave it pending [y/r/N] `,
-    true,
-  );
+  const answer = await readLine(ctx, say("typed_choice", { question }), true);
   if (answer !== null && /^y(es)?$/i.test(answer)) return "confirm";
   return answer !== null && /^r(eject)?$/i.test(answer) ? "reject" : "leave";
 }

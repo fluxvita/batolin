@@ -10,6 +10,10 @@ export const en = {
 
   covered: "is not started: {why}",
   no_code: "no code",
+  // As the dsh adapter gives them (adapters/dsh/failures.ts), word for word.
+  dsh_no_key: "dsh has no API key for this seat's provider: store it in dsh (dsh web, Models)",
+  dsh_signed_out: "dsh is not signed in to DeepSeek: sign in with dsh",
+  dsh_key_refused: "dsh's API key was refused: put in one that works",
   start_backoff:
     "could not be started at {at} ({why}); it is tried again at {time}, or now with {command}",
   start_on_message:
@@ -147,6 +151,10 @@ export const en = {
     "it runs version {its}, this batolin is {ours}: batolin start restarts it (the devices connect again by themselves)",
   hub_older:
     "it runs an older version, this batolin is {ours}: batolin start restarts it (the devices connect again by themselves)",
+
+  path_gone: "{path} is not there",
+  path_owned: "{path} is owned by uid {uid}",
+  path_writable: "{path} is writable by group or other (mode {mode})",
 } as const;
 
 export const zh: Chinese<typeof en> = {
@@ -156,6 +164,12 @@ export const zh: Chinese<typeof en> = {
 
   covered: ["69067928", "没有启动：{why}"],
   no_code: ["c08cc470", "没有错误码"],
+  dsh_no_key: [
+    "789733f5",
+    "dsh 里没有这个席位要用的 API 密钥：在 dsh 里存一个（dsh web 的 Models）",
+  ],
+  dsh_signed_out: ["e09ec814", "dsh 没有登录 DeepSeek：先用 dsh 登录"],
+  dsh_key_refused: ["2ea3ad1a", "dsh 的 API 密钥被拒绝了：换一个能用的"],
   start_backoff: ["841c1cbe", "{at} 没能启动（{why}）；{time} 再试，想现在就试：{command}"],
   start_on_message: [
     "bc97e233",
@@ -339,6 +353,10 @@ export const zh: Chinese<typeof en> = {
     "8b005a8d",
     "它是旧版本，这里的 batolin 是 {ours}：执行 batolin start 会重启它（各台电脑会自己再连上）",
   ],
+
+  path_gone: ["8bbb8b42", "{path} 不存在"],
+  path_owned: ["e87e307f", "{path} 属于别的用户（uid {uid}）"],
+  path_writable: ["d45ba25f", "同组的人或者别的用户能改 {path}（权限 {mode}）"],
 };
 
 export const sharedWords = (language: Language) => speaker(en, zh, language);

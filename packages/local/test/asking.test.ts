@@ -61,7 +61,7 @@ test("yes by default: Enter alone, but not another word", async () => {
 // Fails if Ctrl-C at a question is taken for an answer: the command would go on to its next one.
 test("Ctrl-C ends the command, as its signal does", async () => {
   await assert.rejects(yesNo(terminal("y\x03").ctx, "Write it?", true), { name: "AbortError" });
-  await assert.rejects(askInTerminal(terminal("\x03").ctx, "Confirm it now?"), {
+  await assert.rejects(askInTerminal(terminal("\x03").ctx, "Confirm it now?", "en"), {
     name: "AbortError",
   });
   const stop = new AbortController();
@@ -81,7 +81,29 @@ test("confirm, reject, or not now", async () => {
     ["n\r", "leave"],
     ["ry\r", "leave"],
   ] as const) {
-    assert.equal(await askInTerminal(terminal(typed).ctx, "Confirm it now?"), want, typed);
+    assert.equal(await askInTerminal(terminal(typed).ctx, "Confirm it now?", "en"), want, typed);
+  }
+});
+
+// Fails if the words of one choice do another's: who picks what reads as a rejection would confirm.
+test("confirm, reject, or not now: what is chosen is what is read, in both languages", async () => {
+  for (const [language, labels] of [
+    ["en", ["Confirm it", "Reject it", "Not now: leave it pending"]],
+    ["zh", ["确认", "拒绝", "先放着，以后再定"]],
+  ] as const) {
+    // Not now is where it begins; the arrows go up to the others, in the order they are read.
+    for (const [ups, want] of [
+      [2, "confirm"],
+      [1, "reject"],
+      [0, "leave"],
+    ] as const) {
+      const x = terminal(`${"\x1b[A".repeat(ups)}\r`);
+      assert.equal(await askInTerminal(x.ctx, "Now?", language), want, language);
+      const drawn = x.got.out.slice(0, x.got.out.indexOf(labels[2]) + labels[2].length);
+      assert.match(drawn, new RegExp(`○ ${labels[0]}\\n.*○ ${labels[1]}\\n.*● ${labels[2]}$`));
+      const left = x.got.out.trimEnd().split("\n").at(-1) ?? "";
+      assert.ok(left.endsWith(`Now?  ${labels[2 - ups]}`), left);
+    }
   }
 });
 

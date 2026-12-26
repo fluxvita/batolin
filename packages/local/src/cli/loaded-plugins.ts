@@ -62,13 +62,16 @@ export function openDshs(
  * then, so they are waited for, until `until`; if not all have come back and none of those that did
  * is old, that one may be is said all the same: silence would pass for the new one being in use.
  */
-export async function pluginsAtEnd(o: {
-  ask: () => Promise<Loaded>;
-  version: string;
-  upgraded: boolean;
-  open: number;
-  until: number;
-}): Promise<string[]> {
+export async function pluginsAtEnd(
+  language: Language,
+  o: {
+    ask: () => Promise<Loaded>;
+    version: string;
+    upgraded: boolean;
+    open: number;
+    until: number;
+  },
+): Promise<string[]> {
   let local = await o.ask();
   const back = () => (local.host_plugins ?? []).filter((p) => p.host === "dsh").length;
   const missing = () => o.upgraded && back() < o.open;
@@ -76,9 +79,7 @@ export async function pluginsAtEnd(o: {
     await new Promise((r) => setTimeout(r, LOOK_MS));
     local = await o.ask();
   }
-  const said = otherPlugins("en", local, o.version).map((n) => n.message);
+  const said = otherPlugins(language, local, o.version).map((n) => n.message);
   if (said.length > 0 || !missing()) return said;
-  return [
-    `a dsh that is open may still run batolin's older plugin: restart it to load ${o.version}`,
-  ];
+  return [doctorWords(language)("plugin_may_be_old", { version: o.version })];
 }

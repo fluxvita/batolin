@@ -184,30 +184,45 @@ class CdpSession {
     assert.equal(ok, true, `click target not found: ${selector}`);
   }
 
+  /**
+   * A press and release of the mouse where `selector` is. It may move between being measured and
+   * pressed: on a slow computer the map is drawn first and fitted to the window a third of a second
+   * later. So what was pressed is looked at, and one that was missed is measured again.
+   */
   async clickReal(selector: string): Promise<void> {
-    const pt = await this.eval<{ x: number; y: number } | null>(`(() => {
-      const n = document.querySelector(${JSON.stringify(selector)});
-      if (!n) return null;
-      const r = n.getBoundingClientRect();
-      if (r.width <= 0 || r.height <= 0) return null;
-      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-    })()`);
-    assert.ok(pt !== null, `clickReal target not visible: ${selector}`);
-    await this.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: pt.x, y: pt.y });
-    await this.send("Input.dispatchMouseEvent", {
-      type: "mousePressed",
-      x: pt.x,
-      y: pt.y,
-      button: "left",
-      clickCount: 1,
-    });
-    await this.send("Input.dispatchMouseEvent", {
-      type: "mouseReleased",
-      x: pt.x,
-      y: pt.y,
-      button: "left",
-      clickCount: 1,
-    });
+    const q = JSON.stringify(selector);
+    let hit = "";
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const pt = await this.eval<{ x: number; y: number } | null>(`(() => {
+        const n = document.querySelector(${q});
+        if (!n) return null;
+        const r = n.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) return null;
+        window.__pressed = undefined;
+        addEventListener("pointerdown", (e) => {
+          const n = document.querySelector(${q});
+          const t = e.target;
+          // A box inside a seat is covered by the seat's text: the seat was pressed all the same.
+          const whole = n?.closest("[data-seat]") ?? n;
+          const name = t.nodeName + (t.id ? "#" + t.id : "") + "." + (t.getAttribute?.("class") ?? "");
+          window.__pressed = { on: whole?.contains(t) === true, name };
+        }, { capture: true, once: true });
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      })()`);
+      assert.ok(pt !== null, `clickReal target not visible: ${selector}`);
+      const at = { x: pt.x, y: pt.y };
+      await this.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...at });
+      const left = { ...at, button: "left", clickCount: 1 };
+      await this.send("Input.dispatchMouseEvent", { type: "mousePressed", ...left });
+      await this.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...left });
+      const pressed = await this.eval<{ on: boolean; name: string } | null>(
+        "window.__pressed ?? null",
+      );
+      if (pressed?.on) return;
+      hit = pressed?.name ?? "nothing";
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    assert.fail(`clickReal pressed ${hit}, not ${selector}`);
   }
 
   async screenshot(name: string): Promise<void> {
@@ -3484,6 +3499,194 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       assert.ok(
         overflowCheck.scrollW <= overflowCheck.innerW + 1,
         `Threads must not overflow horizontally at 420px: ${JSON.stringify(overflowCheck)}`,
+      );
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  it("shows 'Its turn ended, with no answer here.' under an unanswered person message, opens Conversation on click, and hides on late reply_to (#780)", async () => {
+    const { cdp, targetId } = await openPage("about:blank");
+    try {
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          window.__logs780 = [];
+          const RealWs = window.WebSocket;
+          window.WebSocket = class extends RealWs {
+            send(frame) {
+              try {
+                const m = JSON.parse(frame);
+                if (m.follow === "log.follow") window.__logs780.push({ ws: this, id: m.id });
+                if (typeof m.unfollow === "number") {
+                  window.__logs780 = window.__logs780.filter((x) => x.id !== m.unfollow);
+                }
+              } catch {}
+              super.send(frame);
+            }
+          };
+          const realFetch = window.fetch.bind(window);
+          window.fetch = async (input, init) => {
+            try {
+              if (typeof init?.body === "string" && window.__lateMsg780) {
+                const req = JSON.parse(init.body);
+                if (req.op === "msg.get" && req.params?.message_id === window.__lateMsg780.id) {
+                  return new Response(
+                    JSON.stringify({ ok: true, result: window.__lateMsg780 }),
+                    { status: 200, headers: { "content-type": "application/json" } },
+                  );
+                }
+              }
+            } catch {}
+            return realFetch(input, init);
+          };
+          window.__pushLateReply780 = (msg) => {
+            window.__lateMsg780 = msg;
+            for (const sub of window.__logs780) {
+              sub.ws.dispatchEvent(new MessageEvent("message", {
+                data: JSON.stringify({
+                  type: "event",
+                  id: sub.id,
+                  event: {
+                    event: "log",
+                    record: {
+                      ts: msg.ts,
+                      type: "accepted",
+                      line: msg.line,
+                      subject: msg.subject,
+                      message_id: msg.id,
+                    },
+                  },
+                }),
+              }));
+            }
+          };
+        })();`,
+      });
+      await cdp.send("Page.navigate", { url: `http://127.0.0.1:${demoPort}/` });
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && window.__logs780.length > 0',
+      );
+      await cdp.chooseLine("solo-desk");
+      await cdp.waitFor(
+        "document.querySelector('#territory-graph [data-seat=\"frontend\"]') !== null",
+      );
+      await cdp.eval(`(() => {
+        if (document.querySelector("#triage-dock .triage-stack") !== null) {
+          document.querySelector("#triage-dock .triage-pill")?.click();
+        }
+      })()`);
+      await cdp.waitFor(
+        `(() => {
+          if (document.querySelector("#triage-dock .triage-stack") !== null) return false;
+          const n = document.querySelector('#territory-graph [data-seat="frontend"]');
+          if (!n) return false;
+          const r = n.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) return false;
+          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          return hit?.closest?.('#territory-graph [data-seat="frontend"]') !== null;
+        })()`,
+      );
+      const needsBefore = await cdp.eval<string>(
+        'document.getElementById("needs-pill")?.textContent?.trim() ?? ""',
+      );
+
+      // 1. Open @frontend drawer, switch to 480px narrow viewport so Overview and Transcript tabs are exclusive, and send a message.
+      await cdp.clickReal('#territory-graph [data-seat="frontend"]');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("frontend")',
+      );
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 480,
+        height: 820,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      await cdp.waitFor("window.innerWidth === 480");
+      await cdp.click("#drawer-tab-overview");
+      await cdp.waitFor('document.getElementById("drawer-transcript-pane").hidden === true');
+      await cdp.eval(`(() => {
+        const ta = document.getElementById("drawer-compose-input");
+        ta.value = "Run checkJs in your window";
+        ta.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await cdp.click("#drawer-compose-send");
+
+      // Wait for demo's live `turn_ended` event to surface the quiet action line under the message.
+      await cdp.waitFor('document.querySelector("#drawer-sent-list .msg-turn-ended") !== null');
+      const sentInfo = await cdp.eval<{ msgId: string; text: string; needsNow: string }>(`(() => {
+        const btn = document.querySelector("#drawer-sent-list .msg-turn-ended");
+        return {
+          msgId: btn?.getAttribute("data-turn-ended-for") ?? "",
+          text: (btn?.textContent ?? "").trim(),
+          needsNow: document.getElementById("needs-pill")?.textContent?.trim() ?? "",
+        };
+      })()`);
+      assert.ok(sentInfo.msgId !== "", "expected sent message id on .msg-turn-ended");
+      assert.equal(sentInfo.text, "Its turn ended, with no answer here.");
+      assert.equal(sentInfo.needsNow, needsBefore, "turn_ended must not count toward Needs you");
+
+      // 2. Clicking the quiet line switches the drawer to the Conversation (`Transcript`) tab.
+      assert.equal(
+        await cdp.eval<boolean>('document.getElementById("drawer-transcript-pane").hidden'),
+        true,
+      );
+      await cdp.click("#drawer-sent-list .msg-turn-ended");
+      await cdp.waitFor(
+        '!document.getElementById("drawer-transcript-pane").hidden && document.getElementById("drawer-tab-transcript").getAttribute("aria-selected") === "true"',
+      );
+
+      // 3. Close drawer, open Threads view, select the thread, verify the quiet line under the bubble opens Conversation too.
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1280,
+        height: 840,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      await cdp.click('button[data-view="collab"]');
+      await cdp.waitFor(
+        '!document.getElementById("view-collab").hidden && Array.from(document.querySelectorAll("#tasks button.task")).some((b) => (b.textContent ?? "").includes("Run checkJs in your window"))',
+      );
+      await cdp.eval(`(() => {
+        const btn = Array.from(document.querySelectorAll("#tasks button.task")).find((b) =>
+          (b.textContent ?? "").includes("Run checkJs in your window"),
+        );
+        btn?.click();
+      })()`);
+      const threadTurnSel = `#thread-body .msg-turn-ended[data-turn-ended-for=${JSON.stringify(sentInfo.msgId)}]`;
+      await cdp.waitFor(`document.querySelector(${JSON.stringify(threadTurnSel)}) !== null`);
+      assert.equal(
+        await cdp.eval<string>(
+          `document.querySelector(${JSON.stringify(threadTurnSel)})?.textContent?.trim() ?? ""`,
+        ),
+        "Its turn ended, with no answer here.",
+      );
+      await cdp.click(threadTurnSel);
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && document.getElementById("drawer-tab-transcript").getAttribute("aria-selected") === "true"',
+      );
+
+      // 4. When a late reply with `reply_to` arrives, the quiet line disappears in place from both Threads and Seat Drawer.
+      await cdp.eval(
+        `window.__pushLateReply780(${JSON.stringify({
+          id: "01JFLATE780REPLY0000000001",
+          line: "solo-desk",
+          ts: new Date().toISOString(),
+          from: { kind: "seat", name: "frontend" },
+          origin: "session",
+          subject: "person.local",
+          reply_to: sentInfo.msgId,
+          refs: [],
+          mark: "done",
+          body: "All checkJs diagnostics are clean.",
+        })})`,
+      );
+      await cdp.waitFor(
+        `document.querySelector(${JSON.stringify(threadTurnSel)}) === null && document.querySelector("#drawer-sent-list .msg-turn-ended") === null`,
       );
 
       assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);

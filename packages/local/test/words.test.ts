@@ -14,9 +14,14 @@ import * as doctor from "../src/cli/words/doctor.ts";
 import * as guide from "../src/cli/words/guide.ts";
 import * as hub from "../src/cli/words/hub.ts";
 import * as language from "../src/cli/words/language.ts";
+import * as lines from "../src/cli/words/lines.ts";
 import * as menu from "../src/cli/words/menu.ts";
 import * as passphrase from "../src/cli/words/passphrase.ts";
+import * as several from "../src/cli/words/several.ts";
 import * as shared from "../src/cli/words/shared.ts";
+import * as start from "../src/cli/words/start.ts";
+import * as startQuestions from "../src/cli/words/start-questions.ts";
+import * as status from "../src/cli/words/status.ts";
 import { nextStep } from "../src/hub/lan/accept-record.ts";
 import { rulesChanges } from "../src/hub/proposals/rules-diff.ts";
 import { contentOf, drawnIn, kept, SAMPLES } from "./confirm-samples.ts";
@@ -43,12 +48,19 @@ const CATALOGUES: Record<
   },
   hub,
   language,
+  lines,
   menu,
   passphrase,
+  several,
   shared,
+  start,
+  "start-questions": startQuestions,
+  status,
 };
 const textsOf = (e: English) => (typeof e === "string" ? [e] : [e.one, e.other]);
-const all = (text: string, pattern: RegExp) => [...new Set(text.match(pattern) ?? [])].sort();
+/** The 0-9 of the characters a name may have are no numbers; 10-20 and 0-95 are. */
+const all = (text: string, pattern: RegExp) =>
+  [...new Set(text.replace(/(?<!\d)0-9(?!\d)/g, "").match(pattern) ?? [])].sort();
 /** A command of batolin's as it is typed, the longest name first. */
 const COMMAND = `\\b(?:batolin|btl) (?:${COMMANDS.map((c) => c.name)
   .sort((a, b) => b.length - a.length)
@@ -63,7 +75,12 @@ const SAME: [string, RegExp][] = [
 ];
 
 /** Texts with nothing to translate: a host's own word, or none in Chinese. */
-const AS_THEY_ARE = new Set(["doctor.plugin_profile", "doctor.plugin_home", "doctor.where_waits"]);
+const AS_THEY_ARE = new Set([
+  "doctor.plugin_profile",
+  "doctor.plugin_home",
+  "doctor.where_waits",
+  "several.lines",
+]);
 
 describe("what a person reads, in both languages (0054)", () => {
   // Fails if an English text is changed and nobody looked at its Chinese.
@@ -135,7 +152,7 @@ const HELP = new Set(
 
 /** The files that write what a command said in Chinese says; what in them stays English, and why. */
 const SAID_BY: Record<string, string[]> = {
-  confirm: ["commands/confirm.ts", "confirm-page.ts"],
+  confirm: ["commands/confirm.ts", "confirm-page.ts", "confirming.ts"],
   "device approve": ["commands/device-approve.ts", "confirm-page.ts"],
   "device join": [
     "commands/device-join.ts",
@@ -143,6 +160,7 @@ const SAID_BY: Record<string, string[]> = {
     "../cloud/lan-join.ts",
     "../cloud/own-hub.ts",
   ],
+  "device lines add": ["commands/device-lines.ts", "cloud-lines.ts", "coming-along.ts"],
   doctor: [
     "commands/doctor.ts",
     "commands/doctor-probe.ts",
@@ -160,14 +178,41 @@ const SAID_BY: Record<string, string[]> = {
   "hub status": ["commands/hub.ts"],
   "hub stop": ["commands/hub.ts"],
   language: ["commands/language.ts"],
+  "line share": ["commands/line-share.ts", "cloud-lines.ts", "proposal-wait.ts"],
+  status: [
+    "commands/status.ts",
+    "line-words.ts",
+    "ending-lines.ts",
+    "for-you.ts",
+    "joins-refused.ts",
+    "reply-blocked.ts",
+    "unclaimed-names.ts",
+    "doctor-wildcard.ts",
+    "../near-limit.ts",
+  ],
+  start: ["commands/start.ts", "commands/several.ts", "start-questions.ts", "allow-question.ts"],
 };
 /** Commands of such a file that are English still: each from where it begins to its end. */
 const ENGLISH_STILL: Record<string, string[]> = {
+  "commands/device-lines.ts": ["deviceLines", "deviceLinesRemove"],
+  // What send says.
+  "../near-limit.ts": ["sentNotes"],
+  "commands/status.ts": [
+    "described",
+    "showSeat",
+    "usageText",
+    "openText",
+    "seatShow",
+    "followSeat",
+    "entryLine",
+    "wait",
+  ],
   "commands/hub.ts": [
     "hubUserReset",
     "hubAccept",
     "sayLeftBehind",
     "GONE_CONSEQUENCE",
+    "STILL_PAUSED",
     "abandon",
     "handoverToMe",
   ],
@@ -184,6 +229,9 @@ const without = (source: string, names: readonly string[]) =>
 const STAYS: RegExp[] = [
   // Only a session is told so, which reads English.
   /^batolin [a-z ]+ is for operators: /,
+  /^\$\{command\} is for operators: /,
+  // The error's own English: said by its key (cli/passphrase.ts keyTrouble).
+  /^this device's confirm key is gone$/,
   /^\$\{what\} is for an operator: /,
   // Only where nobody reads at a terminal.
   /^not in a terminal: /,
@@ -193,15 +241,27 @@ const STAYS: RegExp[] = [
   /^<hub address>$/,
   // What was cut short, for the log: a person is told that it was interrupted.
   /^waiting for the confirmation$/,
+  /^left pending: \$\{submitted\.proposal_id\}$/,
   // A command line to type, not a sentence.
   /^batolin [a-z -]+ (?:--lan )?\$\{[^ ]*$/,
   /^batolin [a-z -]+ --[a-z-]+$/,
-  // What start says, in English still.
-  /^a dsh that is open may still run batolin's older plugin: /,
-  /^batolin account add --host \$\{/,
+  /^batolin account add (?:<directory>$|--host \$\{)/,
+  /^batolin device lines add \$\{wanted\./,
+  /^batolin seat rebind \$\{seat\} /,
+  // start: said to a session, or where no person reads at a terminal.
+  /^--several asks in a terminal, /,
+  /^\$\{SEVERAL\} is for an operator: /,
+  /^batolin start needs --yes when /,
+  /^batolin was disabled on purpose /,
+  /^this computer's hub is a person's: /,
+  /^default line: \$\{line\} \(its rules file is written with its first seat\)$/,
+  // Said in each language, on either page.
+  /^(?:English|中文)[:：] ?batolin language (?:en|zh)$/,
   // At the end of the text a session reads.
   /^Some things differ from host to host\. /,
   /^batolin [a-z -]+ --lan \$\{host\}/,
+  // A command's name and usage, put together from its parts.
+  /^(?:batolin )?device lines \$\{change\}/,
 ];
 
 describe("a command said in Chinese is so whole (0054, 4)", () => {
@@ -218,6 +278,8 @@ describe("a command said in Chinese is so whole (0054, 4)", () => {
       const whole = readFileSync(new URL(`../src/cli/${file}`, import.meta.url), "utf8");
       const source = without(whole, ENGLISH_STILL[file] ?? [])
         .replace(/\/\*[\s\S]*?\*\//g, "")
+        // What goes into the run's log.
+        .replace(/\brecorder\.(?:changed|failed)\([^;]*;/g, "")
         .replace(/^\s*(?:\/\/|import\b|\} from\b).*$/gm, "");
       const own = [...source.matchAll(/"((?:[^"\\\n]|\\.)*)"|`((?:[^`\\]|\\.)*)`/g)]
         .map((m) => (m[1] ?? m[2] ?? "").replace(/\\n$/, "").trim())

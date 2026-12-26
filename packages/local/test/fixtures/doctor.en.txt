@@ -103,6 +103,8 @@ in the last hour the processes of 3 caller(s) could not be read, last at 2026-12
 # plugin_refused
 dsh (profile work) still runs batolin's plugin 0.3.0, which does not work with batolin 0.4.0: no message reaches its sessions until you restart it
 a dsh with /Users/alice/.dsh still runs batolin's plugin 0.3.0, which does not work with batolin 0.4.0: no message reaches its sessions until you restart it
+# plugin_may_be_old
+a dsh that is open may still run batolin's older plugin: restart it to load 0.4.0
 # plugin_not_reloaded
 dsh (profile work) still runs batolin's plugin 0.3.0: restart it to load 0.4.0
 # not_taken_in
@@ -176,6 +178,8 @@ seat dev on line team: source is reserved (`From source <name>` names a source);
 seat dev on line team: person is reserved (`From person <user>` names a person); the seat goes on working until it is released or unregistered, and cannot be taken again: give it another name
 # not_reached
 seat dev on line team: its dsh session is closed, or open in a dsh without batolin's plugin: its messages wait until it is open. If it is open now, run batolin start, then restart that dsh
+# session_not_found
+seat dev on line team: batolin does not find its session in the accounts taken in, so its messages wait. If it runs in another account: batolin account add <config directory>, then have it join again (batolin account ls lists those taken in)
 # not_reported_yet
 seat dev on line team has not reported yet: it reports at its next turn
 # no_hook

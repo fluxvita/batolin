@@ -394,6 +394,12 @@ export class Messages {
    */
   private publish(ctx: RequestContext): unknown {
     const { caller } = ctx;
+    if (caller.kind === "unclaimed") {
+      throw new ProtocolError(
+        "not_allowed",
+        "this session is not a seat, so it cannot send: join first, batolin join <line>:<name>",
+      );
+    }
     if (caller.kind !== "seat" && caller.kind !== "source" && caller.kind !== "operator") {
       throw new ProtocolError("not_allowed", `a caller of kind ${caller.kind} cannot publish`);
     }

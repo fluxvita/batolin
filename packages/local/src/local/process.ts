@@ -45,7 +45,7 @@ import {
   testHooks,
   UnsafeHomeError,
 } from "../home.ts";
-import { CLI_ENTRY, writeHookEntry } from "../hook-entry.ts";
+import { CLI_ENTRY, unsafeText, writeHookEntry } from "../hook-entry.ts";
 import { type AddressCheck, movedAddressProblem } from "../hub/lan/moved.ts";
 import { startHubAlong } from "../hub/lan/start-along.ts";
 import { type AdapterPort, Launcher, NO_ADAPTERS, parseRunSpec } from "../launcher/driver.ts";
@@ -938,6 +938,8 @@ export class LocalProcess {
                     this.adapters?.nameMismatch(line, seat) ?? null,
                   followsName: (line: string, seat: string) =>
                     this.adapters?.followsName(line, seat) ?? null,
+                  sessionNotFound: (line: string, seat: string) =>
+                    this.adapters?.sessionNotFound(line, seat) ?? false,
                   sessionName: (line: string, seat: string) =>
                     this.adapters?.sessionName(line, seat) ?? null,
                 }),
@@ -1898,7 +1900,7 @@ export class LocalProcess {
       if (done.written) this.log.write(`hook entry points at ${this.hookEntry.main}`);
       if (done.unsafe !== null) {
         this.log.write(
-          `hook entry: ${done.unsafe}; ${done.written ? "written all the same (there was none)" : "left as it was"}`,
+          `hook entry: ${unsafeText(done.unsafe, "en")}; ${done.written ? "written all the same (there was none)" : "left as it was"}`,
         );
         this.store?.appendEvent({
           ts: new Date().toISOString(),

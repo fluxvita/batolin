@@ -75,6 +75,8 @@ export const en = {
     "in the last hour the processes of {n} caller(s) could not be read, last at {time}: {why}; without a credential such a caller counts as an agent session's, your own commands too, until they can be read again",
   plugin_refused:
     "{which} still runs batolin's plugin {was}, which does not work with batolin {version}: no message reaches its sessions until you restart it",
+  plugin_may_be_old:
+    "a dsh that is open may still run batolin's older plugin: restart it to load {version}",
   plugin_not_reloaded: "{which} still runs batolin's plugin {was}: restart it to load {version}",
   plugin_home: "a {host} with {home}",
   plugin_profile: "{host} (profile {profile})",
@@ -152,6 +154,8 @@ export const en = {
     "{where}: person is reserved (`From person <user>` names a person); the seat goes on working until it is released or unregistered, and cannot be taken again: give it another name",
   not_reached:
     "{where}: its dsh session is closed, or open in a dsh without batolin's plugin: its messages wait until it is open. If it is open now, run batolin start, then restart that dsh",
+  session_not_found:
+    "{where}: batolin does not find its session in the accounts taken in, so its messages wait. If it runs in another account: batolin account add <config directory>, then have it join again (batolin account ls lists those taken in)",
   not_reported_yet: "{where} has not reported yet: it reports at its next turn",
   no_hook:
     "{where} is a session you opened without batolin's hook (or it has not had a turn since it was taken): messages it should take at the start of a turn are held, and it gets no hint at its start; install the hook with batolin hook install",
@@ -424,6 +428,10 @@ export const zh: Chinese<typeof en> = {
     "5e8c0eab",
     "消息送不到 {which} 的会话：它用的还是 batolin 的旧插件 {was}，和 batolin {version} 不能一起工作。重启它就好",
   ],
+  plugin_may_be_old: [
+    "93db4ab4",
+    "正开着的 dsh 可能还在用 batolin 的旧插件：重启它才会用上 {version}",
+  ],
   plugin_not_reloaded: [
     "87b4723e",
     "{which} 用的还是 batolin 的旧插件 {was}：重启它才会用上 {version}",
@@ -557,6 +565,10 @@ export const zh: Chinese<typeof en> = {
   not_reached: [
     "e07d370f",
     "{where} 的消息在等着：它的 dsh 会话关了，或者开在没有 batolin 插件的 dsh 里。现在是开着的话，执行 batolin start，再重启那个 dsh",
+  ],
+  session_not_found: [
+    "f272c141",
+    "{where}：在已接入的账号里找不到它的会话，它的消息都在等。要是它用的是别的账号：执行 batolin account add <config directory>，再让它重新加入（batolin account ls 列出已接入的）",
   ],
   not_reported_yet: ["2e4821f7", "{where} 还没有报到，下一轮开始时会报到"],
   no_hook: [

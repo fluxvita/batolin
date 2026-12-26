@@ -8,13 +8,20 @@ import { type Client, RequestError } from "../src/client.ts";
 async function endOf(answer: () => object, o: Partial<WaitOptions>): Promise<RequestError> {
   let clock = 0;
   const client = { request: async () => answer() } as unknown as Client;
-  const ctx = { env: {}, signal: new AbortController().signal } as unknown as CommandContext;
+  const ctx = {
+    language: async () => "en",
+    env: {},
+    signal: new AbortController().signal,
+  } as unknown as CommandContext;
   try {
     await waitForProposal(
       ctx,
       client,
       "p",
-      { what: "the revocation", unchanged: "the device is not revoked", ms: 0, ...o },
+      {
+        ...{ language: "en", what: "the revocation", unchanged: "the device is not revoked" },
+        ...{ ms: 0, ...o },
+      },
       {
         now: () => clock,
         sleep: async (ms) => {

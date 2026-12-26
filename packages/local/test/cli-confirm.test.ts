@@ -279,7 +279,7 @@ describe("batolin confirm at a Chinese terminal (0054)", () => {
     chmodSync(open, 0o755);
     const [said, english] = [
       await atTerminal(["confirm", id], { ...env, BATOLIN_HOME: open }),
-      await atTerminal(["status"], { ...env, BATOLIN_HOME: open }),
+      await atTerminal(["queue", "dev"], { ...env, BATOLIN_HOME: open }),
     ];
     assert.equal(said.code, EXIT.unreachable, said.stderr);
     assert.match(

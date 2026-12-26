@@ -84,13 +84,13 @@ it("a seat's hour: in status's note and on the page", () => {
     ...{ line: "ops", seat: "dev", state: "idle", since: AT, instance: "1.1" },
     usage: [hour(left)],
   });
-  assert.equal(row(o(20)).at(-1), "");
-  assert.equal(row(o(6)).at(-1), "6 of 30 wake-ups left this hour");
+  assert.equal(row(o(20), "en").at(-1), "");
+  assert.equal(row(o(6), "en").at(-1), "6 of 30 wake-ups left this hour");
   assert.match(
-    row(o(0)).at(-1) ?? "",
+    row(o(0), "en").at(-1) ?? "",
     /^all 30 wake-ups of the last hour used; the earliest .*2026/,
   );
-  assert.equal(row(o(6))[6], "seat_hour 6", "the cell stays short");
+  assert.equal(row(o(6), "en")[6], "seat_hour 6", "the cell stays short");
   const page = (left: number) => new Map(seatRow(o(left)).cells).get("usage");
   assert.deepEqual([20, 6, 0].map(page), [
     "seat_hour 20 of 30 left",
@@ -148,7 +148,7 @@ describe("through a local process", () => {
     assert.deepEqual([nobody.code, nobody.err], [EXIT.ok, ""]);
     const none = await setup(t, 10);
     const held = await none.cli(["send", "dev", "-"], none.orch);
-    assert.match(held.out, /^\S+\ndev passive\n$/);
+    assert.match(held.out, /^\S+\ndev: accepted, it sees it at its next turn\n$/);
     assert.match(
       held.err,
       /^batolin: accepted, but it does not wake dev: .*all 10 .*comes back at/,
