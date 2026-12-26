@@ -60,6 +60,7 @@ function seat(line: string, s: string, extra: Partial<SeatStatus> = {}): SeatSta
     unconfirmed: 0,
     usage: [],
     waiting_for: null,
+    attention: null,
     same_name: [],
     name_mismatch: null,
     follows_name: null,
@@ -451,6 +452,7 @@ describe("seats on other devices", () => {
       unconfirmed: null,
       usage: [],
       waiting_for: "approval",
+      attention: null,
       same_name: [],
       name_mismatch: null,
       follows_name: null,
@@ -766,6 +768,21 @@ describe("signals, attach and accounts reported (5.10, 0033)", () => {
     assert.equal(JSON.stringify(out).includes("/home/alice"), false, "no env");
     const bare = r.report(seat("ops", "w-1"));
     for (const k of ["signals", "attach_argv", "account_ref"]) assert.equal(k in bare, false, k);
+  });
+
+  it("report: nothing of why its last turn ended; and one that says so is not believed (4.16)", () => {
+    const { r } = reporter();
+    const attention = {
+      reason: "account" as const,
+      since: "2026-12-26T10:00:00.000Z",
+      error: "account" as const,
+    };
+    const out = r.report(seat("ops", "w-1", { state: "blocked", attention }));
+    assert.equal(out.state, "blocked");
+    assert.equal("attention" in out, false);
+    assert.equal(JSON.stringify(out).includes("account"), false);
+    const got = remoteObject("ops", "w-2", { ...out, seat: "w-2", attention });
+    assert.equal(typeof got === "string" ? got : got.attention, null);
   });
 
   // Fails if a seat's name and description are not reported, or are when there are none; or if, of
