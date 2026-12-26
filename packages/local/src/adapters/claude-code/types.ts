@@ -51,6 +51,8 @@ export interface AdapterDeclaration {
     exe: string[];
     exclude_args: string[];
     resident_args: string[];
+    /** 4.14: the ends of paths its program is at, where its name is not the host's. */
+    exe_paths?: string[];
     /** 4.14 `include_args`: for a host run by a general interpreter (dsh under `node`). */
     include_args?: string[];
     /** 4.14: the scripts by which an interpreter among `exe` is the host. */
