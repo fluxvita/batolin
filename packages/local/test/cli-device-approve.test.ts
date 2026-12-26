@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable, Writable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
-import { yesNo } from "../src/cli/asking.ts";
+import { yesNoIn } from "../src/cli/asking.ts";
 import { type CommandContext, EXIT, UsageError } from "../src/cli/command.ts";
 import {
   deviceApproveCommand,
@@ -146,10 +146,13 @@ async function rig(t: TestContext) {
       values?: Record<string, unknown>;
       /** Chooses among the joins listed (their lines); recorded in `offered`. */
       choose?: (options: readonly string[]) => number | null;
+      /** A person whose terminal is Chinese. */
+      chinese?: boolean;
     } = {},
   ) => {
     const offered: string[][] = [];
     const results: unknown[] = [];
+    const said: string[] = [];
     const err: string[] = [];
     const questions: string[] = [];
     const stderr = new PassThrough();
@@ -165,13 +168,17 @@ async function rig(t: TestContext) {
       stderr,
       signal: new AbortController().signal,
       json: true,
+      language: async () => (o.chinese === true ? "zh" : "en"),
       inHostSession: async () => false,
       connect: async () => {
         const c = await connect(sb.home, { client: { kind: "cli", version: "0.0.0" } });
         clients.push(c);
         return c;
       },
-      emit: (r: unknown) => results.push(r),
+      emit: (r: unknown, text: () => string) => {
+        results.push(r);
+        said.push(text());
+      },
       readStdin: async () => "",
     } as unknown as CommandContext;
     const ask = o.ask;
@@ -198,7 +205,7 @@ async function rig(t: TestContext) {
           }),
     });
     const code = await command.run(ctx, { values: (o.values ?? {}) as never, positionals: args });
-    return { code, results, err: err.join(""), questions, offered };
+    return { code, results, said, err: err.join(""), questions, offered };
   };
   /** local.status's cloud.confirmable, as the local process has it (4.13). */
   const confirmable = async () => {
@@ -393,6 +400,53 @@ describe("batolin device approve (4.13, 5.11)", () => {
   });
 });
 
+describe("batolin device approve at a Chinese terminal (0054)", () => {
+  const HAN = /\p{Script=Han}/u;
+
+  // Fails if part of it is English, the check code is not in the page and in the question, or a
+  // no is not a rejection there.
+  it("the page, what a check code is, the question and the result", async (t) => {
+    const r = await rig(t);
+    const j = await r.join();
+    const done = await r.run([j.userCode], { ask: () => true, chinese: true });
+    assert.equal(done.code, EXIT.ok, done.err);
+    assert.deepEqual(done.questions, [`那台电脑在你手边，显示的核对码也是 ${j.checkCode}，对吗？`]);
+    assert.ok(
+      done.err.includes(`  核对码：${j.checkCode}（那台电脑不在手边，就不要批准）\n`),
+      done.err,
+    );
+    assert.match(done.err, /\n核对码用来证明两台电脑是直接在和对方通信，中间没有别人。/);
+    assert.deepEqual(done.said, ['已批准，它加入了你的账号："laptop"']);
+    for (const l of done.err.split("\n").filter((x) => x.trim() !== "" && !x.includes("│"))) {
+      assert.match(l, HAN, l);
+    }
+    const other = await r.join();
+    const no = await r.run([other.userCode], { ask: () => false, chinese: true });
+    assert.match(no.err, /\n要拒绝的是：提案 /);
+    assert.deepEqual(no.said, ["已拒绝：那台电脑没有被批准，它可以再申请"]);
+  });
+
+  // Fails if one of its refusals or the joins listed are English there.
+  it("the joins waiting, and what is refused", async (t) => {
+    const r = await rig(t);
+    const list = async () => (await r.run([], { values: { list: true }, chinese: true })).said;
+    assert.deepEqual(await list(), ["没有电脑在等批准"]);
+    const j = await r.join();
+    assert.match(String(await list()), /^1 {2}"laptop" {2}来自 127\.0\.0\.1 {2}\S+ 起在等$/);
+    const refused = async (args: string[], o: object = {}) =>
+      r.run(args, { ask: () => true, chinese: true, ...o }).then(
+        () => assert.fail("not refused"),
+        (e: Error) => e.message,
+      );
+    assert.match(await refused([j.checkCode]), /^这是核对码，是用来比对的。/);
+    assert.match(await refused(["nonsense"]), /^加入码是 8 个字母（/);
+    assert.match(await refused(["BBBB-BBBB"]), /^没有电脑在用这个加入码等。输错会计数/);
+    assert.match(await refused(["a", "b"]), /^写新电脑显示的加入码/);
+    assert.match(await refused(["a"], { values: { list: true } }), /^--list 和 --reject <index>/);
+    assert.match(await refused([], { values: { reject: "x" } }), /^--reject 后面写 batolin device/);
+  });
+});
+
 describe("a user code as typed (5.10)", () => {
   // Fails if case or the hyphen matter, or a letter outside the alphabet is taken.
   it("any case, with or without the hyphen; consonants only", () => {
@@ -461,6 +515,7 @@ describe("device approve against a hub that answers otherwise", () => {
       stdout: new PassThrough(),
       stderr: new PassThrough(),
       signal: new AbortController().signal,
+      language: async () => "en",
       json: true,
       inHostSession: async () => false,
       connect: async () => client,
@@ -493,6 +548,7 @@ describe("device approve --list against a hub that says more", () => {
       stdout: new PassThrough(),
       stderr: new PassThrough(),
       signal: new AbortController().signal,
+      language: async () => "en",
       json: true,
       inHostSession: async () => false,
       connect: async () => ({
@@ -548,43 +604,46 @@ describe("asking in the terminal (4.13)", () => {
   const tick = () => new Promise((r) => setImmediate(r));
 
   // Fails if anything but y or yes (any case) is a yes: an empty line, n, nay, the input ended,
-  // an interruption.
-  it("yes for y or yes only", async () => {
-    for (const [typed, want] of [
-      ["y\r", true],
-      ["yes\r", true],
-      ["YES\r", true],
-      ["\r", false],
-      ["n\r", false],
-      ["nay\r", false],
-      ["yess\r", false],
-      // A check code typed in its place, a y in it.
-      ["MY72B-18J9Y\r", false],
-      ["YB72B-18J9Y\r", false],
-      ["yb\x7f\r", true],
-      ["y\x1b[B\r", false],
-      ["\x1b[A\r", true],
-    ] as const) {
-      const x = tty();
-      const answer = yesNo(x.ctx, "Is it?");
+  // an interruption; or if a language has an answer of its own (0054, 3).
+  for (const language of ["en", "zh"] as const)
+    it(`yes for y or yes only (${language})`, async () => {
+      const yesNo = yesNoIn(language);
+      for (const [typed, want] of [
+        ["y\r", true],
+        ["yes\r", true],
+        ["YES\r", true],
+        ["\r", false],
+        ["n\r", false],
+        ["nay\r", false],
+        ["yess\r", false],
+        // A check code typed in its place, a y in it.
+        ["MY72B-18J9Y\r", false],
+        ["YB72B-18J9Y\r", false],
+        ["是\r", false],
+        ["yb\x7f\r", true],
+        ["y\x1b[B\r", false],
+        ["\x1b[A\r", true],
+      ] as const) {
+        const x = tty();
+        const answer = yesNo(x.ctx, "Is it?");
+        await tick();
+        x.input.write(typed);
+        assert.equal(await answer, want, JSON.stringify(typed));
+      }
+      const ended = tty();
+      const eof = yesNo(ended.ctx, "Is it?");
       await tick();
-      x.input.write(typed);
-      assert.equal(await answer, want, JSON.stringify(typed));
-    }
-    const ended = tty();
-    const eof = yesNo(ended.ctx, "Is it?");
-    await tick();
-    ended.input.end();
-    assert.equal(await eof, false, "the input ended");
-    const cut = tty();
-    const interrupted = yesNo(cut.ctx, "Is it?");
-    await tick();
-    cut.stop.abort();
-    await assert.rejects(interrupted, { name: "AbortError" });
-    const ctrlC = tty();
-    const quit = yesNo(ctrlC.ctx, "Is it?");
-    await tick();
-    ctrlC.input.write("y\x03");
-    await assert.rejects(quit, { name: "AbortError" });
-  });
+      ended.input.end();
+      assert.equal(await eof, false, "the input ended");
+      const cut = tty();
+      const interrupted = yesNo(cut.ctx, "Is it?");
+      await tick();
+      cut.stop.abort();
+      await assert.rejects(interrupted, { name: "AbortError" });
+      const ctrlC = tty();
+      const quit = yesNo(ctrlC.ctx, "Is it?");
+      await tick();
+      ctrlC.input.write("y\x03");
+      await assert.rejects(quit, { name: "AbortError" });
+    });
 });

@@ -13,11 +13,14 @@
 
 import { RequestError } from "../../client.ts";
 import { quoted } from "../../names.ts";
-import { CHECK_CODE, pickOne, yesNo } from "../asking.ts";
+import { pickOne, yesNoIn } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { confirmPage } from "../confirm-page.ts";
 import { decide, lanDevice, pendingContent } from "../confirming.ts";
 import { visible } from "../picker.ts";
+import type { Language } from "../words/catalogue.ts";
+import { approveWords } from "../words/device-approve.ts";
+import { menuWords } from "../words/menu.ts";
 
 /** A user code's letters (5.10): consonants only. */
 const LETTERS = /^[BCDFGHJKLMNPQRSTVWXZ]{8}$/;
@@ -73,27 +76,32 @@ export function deviceApproveCommand(deps: ApproveDeps = {}): Command {
       list: { type: "boolean" },
       reject: { type: "string" },
     },
+    chinese: true,
     async run(ctx, { values, positionals }) {
+      // What is asked and refused goes to the terminal by standard error, the result by the other.
+      const language = await ctx.language("stderr");
+      const say = approveWords(language);
+      const result = approveWords(await ctx.language("stdout"));
       const list = values["list"] === true;
       const reject = values["reject"];
       if (list || reject !== undefined) {
         if (positionals.length > 0 || (list && reject !== undefined)) {
-          throw new UsageError("--list and --reject <index> take nothing else");
+          throw new UsageError(say("list_alone"));
         }
-        const d = await lanDevice(ctx, "batolin device approve", "en", false);
-        if (list) return listJoins(ctx, d.control);
+        const d = await lanDevice(ctx, "batolin device approve", language, false);
+        if (list) return listJoins(ctx, d.control, result);
         const index = Number(reject);
         if (!Number.isSafeInteger(index) || index < 1 || String(index) !== reject) {
-          throw new UsageError("--reject takes an index from batolin device approve --list");
+          throw new UsageError(say("reject_index"));
         }
         await d.control("join.reject", { index });
-        ctx.emit({ index, state: "cleared" }, () => `the join ${index} is cleared`);
+        ctx.emit({ index, state: "cleared" }, () => result("cleared", { index: String(index) }));
         return EXIT.ok;
       }
       if (positionals.length > 1) {
-        throw new UsageError("takes the user code the new device shows, or nothing");
+        throw new UsageError(say("one_code"));
       }
-      const ask = deps.ask ?? (tty(ctx) ? yesNo : null);
+      const ask = deps.ask ?? (tty(ctx) ? yesNoIn(language) : null);
       if (ask === null) {
         throw new UsageError(
           "not in a terminal: approving a device is comparing its check code, which a person does",
@@ -102,10 +110,10 @@ export function deviceApproveCommand(deps: ApproveDeps = {}): Command {
       // Without a user code (5.11): the join waiting, or one the person chooses, by its index.
       // What ties the approval to the device at hand is the check code compared next.
       if (positionals.length === 0) {
-        const d = await lanDevice(ctx, "batolin device approve", "en");
-        const index = await pickJoin(ctx, d.control, deps);
+        const d = await lanDevice(ctx, "batolin device approve", language);
+        const index = await pickJoin(ctx, d.control, deps, language);
         if (index === null) {
-          ctx.stderr.write("batolin: none chosen: nothing claimed\n");
+          ctx.stderr.write(`batolin: ${say("none_chosen")}\n`);
           return EXIT.ok;
         }
         let id: string;
@@ -115,27 +123,21 @@ export function deviceApproveCommand(deps: ApproveDeps = {}): Command {
           if (e instanceof RequestError && e.code === "not_found") {
             throw new RequestError({
               code: "not_found",
-              message:
-                "that join is no longer waiting (claimed, cleared or expired meanwhile): run this again",
+              message: say("not_waiting"),
             });
           }
           throw e;
         }
-        return decideApproval(ctx, d, id, ask, deps);
+        return decideApproval(ctx, d, id, ask, deps, language, result);
       }
       const code = userCodeOf(positionals[0] as string);
       if (code === null && looksLikeCheckCode(positionals[0] as string)) {
-        throw new UsageError(
-          "that is the check code, which is for comparing: type the user code the new device " +
-            "shows (XXXX-XXXX, 8 letters); this command then shows the check code to compare",
-        );
+        throw new UsageError(say("is_check_code"));
       }
       if (code === null) {
-        throw new UsageError(
-          "a user code is 8 letters (BCDFGHJKLMNPQRSTVWXZ), as the new device shows it: XXXX-XXXX",
-        );
+        throw new UsageError(say("bad_code"));
       }
-      const d = await lanDevice(ctx, "batolin device approve", "en");
+      const d = await lanDevice(ctx, "batolin device approve", language);
       let id: string;
       try {
         id = String((await d.control("join.claim", { user_code: code }))["proposal_id"]);
@@ -143,13 +145,12 @@ export function deviceApproveCommand(deps: ApproveDeps = {}): Command {
         if (e instanceof RequestError && e.code === "not_found") {
           throw new RequestError({
             code: "not_found",
-            message:
-              "no join is waiting with this user code. Wrong codes are counted: five lock this device for a quarter of an hour, so copy it from the new device rather than try again",
+            message: say("no_such_code"),
           });
         }
         throw e;
       }
-      return decideApproval(ctx, d, id, ask, deps);
+      return decideApproval(ctx, d, id, ask, deps, language, result);
     },
   };
 }
@@ -164,17 +165,19 @@ async function decideApproval(
   id: string,
   ask: (ctx: CommandContext, question: string) => Promise<boolean>,
   deps: ApproveDeps,
+  language: Language,
+  result: ReturnType<typeof approveWords>,
 ): Promise<number> {
+  const say = approveWords(language);
   // What is shown and asked about is the proposal's content: what is signed.
-  const content = await pendingContent(d.control, id, "approve", "en", "device.approve");
-  ctx.stderr.write(`${confirmPage(content, "en").join("\n")}\n\n${CHECK_CODE}\n`);
+  const content = await pendingContent(d.control, id, "approve", language, "device.approve");
+  ctx.stderr.write(
+    `${confirmPage(content, language).join("\n")}\n\n${menuWords(language)("check_code")}\n`,
+  );
   const params = (content["params"] ?? {}) as Record<string, unknown>;
   let yes = false;
   try {
-    yes = await ask(
-      ctx,
-      `Is that device at hand, and does it show the check code ${visible(String(params["check_code"]))}?`,
-    );
+    yes = await ask(ctx, say("at_hand", { code: visible(String(params["check_code"])) }));
   } catch {
     // Interrupted while asked: not approved.
     yes = false;
@@ -184,24 +187,24 @@ async function decideApproval(
     id,
     content,
     kind: yes ? "confirm" : "reject",
-    language: "en",
+    language,
     // In the terminal only (4.13, 4.15: device approve is a person's at the terminal).
     passphraseFile: undefined,
     ...(deps.passphrase === undefined ? {} : { passphrase: deps.passphrase }),
   });
   if (decided === null) {
-    ctx.stderr.write("batolin: nothing sent; the approval stays pending until it expires\n");
+    ctx.stderr.write(`batolin: ${say("nothing_sent")}\n`);
     return EXIT.ok;
   }
   const state = String(decided["state"]);
   const reason = decided["reason"];
-  ctx.emit({ proposal_id: id, state, ...(reason === undefined ? {} : { reason }) }, () =>
-    state === "confirmed"
-      ? `approved, it joins your account: ${quoted(params["device_name"])}`
-      : state === "rejected"
-        ? "refused: the device was not approved; it can join again"
-        : `proposal ${id}: ${visible(state)}${reason === undefined ? "" : ` (${visible(String(reason))})`}`,
-  );
+  ctx.emit({ proposal_id: id, state, ...(reason === undefined ? {} : { reason }) }, () => {
+    if (state === "confirmed") return result("approved", { name: quoted(params["device_name"]) });
+    if (state === "rejected") return result("refused");
+    return reason === undefined
+      ? result("other", { id, state: visible(state) })
+      : result("other_why", { id, state: visible(state), reason: visible(String(reason)) });
+  });
   return state === "confirmed" || state === "rejected" ? EXIT.ok : EXIT.error;
 }
 
@@ -229,8 +232,13 @@ async function joinsWaiting(
 }
 
 /** A join on a line: its index, name, address, since when, as --list shows it. */
-const joinLine = (r: Join) =>
-  `${visible(String(r.index))}  ${quoted(r.device_name)}  from ${visible(r.address)}  since ${visible(r.created)}${r.rejoin ? "  (rejoining)" : ""}`;
+const joinLine = (say: ReturnType<typeof approveWords>, r: Join) =>
+  say(r.rejoin ? "waiting_rejoin" : "waiting", {
+    index: visible(String(r.index)),
+    name: quoted(r.device_name),
+    address: visible(r.address),
+    time: visible(r.created),
+  });
 
 /**
  * The join to claim without a user code (5.11): the one waiting, or one the person chooses;
@@ -240,20 +248,21 @@ async function pickJoin(
   ctx: CommandContext,
   control: (op: string) => Promise<Record<string, unknown>>,
   deps: ApproveDeps,
+  language: Language,
 ): Promise<number | null> {
+  const say = approveWords(language);
   const joins = await joinsWaiting(control);
   if (joins.length === 0) {
     throw new RequestError({
       code: "not_found",
-      message:
-        "no join is waiting for approval: run batolin device join --lan <hub address> on the new device first",
+      message: say("none_first"),
     });
   }
   const pick = (j: Join | undefined): number => {
     if (j === undefined || !Number.isSafeInteger(j.index)) {
       throw new RequestError({
         code: "internal",
-        message: "the hub listed a join that is not one",
+        message: say("bad_join"),
       });
     }
     return j.index;
@@ -264,11 +273,15 @@ async function pickJoin(
     ((c: CommandContext, title: string, options: readonly string[]) =>
       pickOne(
         c,
-        { title, before: ["Its check code is compared next."] },
+        { title, before: [say("compared_next")] },
         options.map((label) => ({ label })),
-        "en",
+        language,
       ));
-  const picked = await choose(ctx, "Which device do you want to approve?", joins.map(joinLine));
+  const picked = await choose(
+    ctx,
+    say("which"),
+    joins.map((j) => joinLine(say, j)),
+  );
   return picked === null ? null : pick(joins[picked]);
 }
 
@@ -278,9 +291,12 @@ export const deviceApprove: Command = deviceApproveCommand();
 async function listJoins(
   ctx: CommandContext,
   control: (op: string) => Promise<Record<string, unknown>>,
+  result: ReturnType<typeof approveWords>,
 ): Promise<number> {
   // The fields 5.11 lists, nothing else the hub may have added.
   const rows = await joinsWaiting(control);
-  ctx.emit(rows, () => (rows.length === 0 ? "no join is waiting" : rows.map(joinLine).join("\n")));
+  ctx.emit(rows, () =>
+    rows.length === 0 ? result("none") : rows.map((r) => joinLine(result, r)).join("\n"),
+  );
   return EXIT.ok;
 }

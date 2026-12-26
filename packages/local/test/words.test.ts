@@ -6,6 +6,7 @@ import { COMMANDS } from "../src/cli/main.ts";
 import { type English, hashOf, speaker } from "../src/cli/words/catalogue.ts";
 import * as confirm from "../src/cli/words/confirm.ts";
 import * as page from "../src/cli/words/confirm-page.ts";
+import * as approve from "../src/cli/words/device-approve.ts";
 import * as language from "../src/cli/words/language.ts";
 import * as menu from "../src/cli/words/menu.ts";
 import * as passphrase from "../src/cli/words/passphrase.ts";
@@ -22,6 +23,7 @@ const CATALOGUES: Record<
 > = {
   "confirm-page": page,
   confirm,
+  "device-approve": approve,
   language,
   menu,
   passphrase,
@@ -92,11 +94,12 @@ describe("what a person reads, in both languages (0054)", () => {
 });
 
 /** What batolin help says of the commands: in Chinese later, with the others' (0054, 4). */
-const HELP = new Set(COMMANDS.flatMap((c) => [c.summary, ...c.usage.split("\n")]));
+const HELP = new Set(COMMANDS.flatMap((c) => [c.name, c.summary, ...c.usage.split("\n")]));
 
 /** The files that write what a command said in Chinese says; what in them stays English, and why. */
 const SAID_BY: Record<string, string[]> = {
   confirm: ["commands/confirm.ts", "confirm-page.ts"],
+  "device approve": ["commands/device-approve.ts", "confirm-page.ts"],
   language: ["commands/language.ts"],
 };
 const STAYS: RegExp[] = [
@@ -121,7 +124,7 @@ describe("a command said in Chinese is so whole (0054, 4)", () => {
         .replace(/\/\*[\s\S]*?\*\//g, "")
         .replace(/^\s*(?:\/\/|import\b|\} from\b).*$/gm, "");
       const own = [...source.matchAll(/"((?:[^"\\\n]|\\.)*)"|`((?:[^`\\]|\\.)*)`/g)]
-        .map((m) => m[1] ?? m[2] ?? "")
+        .map((m) => (m[1] ?? m[2] ?? "").replace(/\\n$/, ""))
         .filter((s) => /[a-z]{2,} [a-z]{2,}/.test(s.replace(/\$\{[^}]*\}/g, "")))
         .filter((s) => !HELP.has(s) && !new RegExp(`^${COMMAND}$`).test(s))
         .filter((s) => !STAYS.some((r) => r.test(s)));

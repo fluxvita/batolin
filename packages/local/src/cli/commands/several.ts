@@ -354,6 +354,8 @@ class Step {
     let last: unknown = null;
     const ctx: CommandContext = {
       ...this.ctx,
+      // This one is English still: so are the commands it runs, said in Chinese alone or not.
+      language: async () => "en",
       emit: (result, text) => {
         last = result;
         if (!quiet) this.ctx.emit(result, text);

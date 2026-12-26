@@ -10,6 +10,11 @@ export const en = {
   mark: "space choose",
   go_on: "enter go on",
   given_up: "given up",
+  yes: "Yes",
+  no: "No",
+
+  check_code:
+    "A check code proves that the two computers are talking to each other, with nobody in between. Compare it on both screens; say yes only when all of it is the same.",
 
   connecting: "Connecting to batolin",
   waiting_hub: "Waiting for the hub, {seconds} s at most",
@@ -27,6 +32,12 @@ export const zh: Chinese<typeof en> = {
   choose: ["4e63fd0b", "回车 选定"],
   mark: ["42fc8793", "空格 勾选"],
   go_on: ["376f1b71", "回车 继续"],
+  yes: ["85a39ab3", "是"],
+  no: ["1ea442a1", "否"],
+  check_code: [
+    "da16fba5",
+    "核对码用来证明两台电脑是直接在和对方通信，中间没有别人。在两边屏幕上比对，每一位都一样，才选「是」。",
+  ],
   given_up: ["62344824", "已放弃"],
 
   connecting: ["095ec022", "连接 batolin"],

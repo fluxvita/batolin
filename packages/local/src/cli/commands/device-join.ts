@@ -38,13 +38,14 @@ import { prepareHome, resolveHome } from "../../home.ts";
 import { DEFAULT_PORT } from "../../hub/lan/addresses.ts";
 import { discover, type Found } from "../../hub/lan/mdns/service.ts";
 import { inCurly } from "../../names.ts";
-import { CHECK_CODE, pickOne, yesNo } from "../asking.ts";
+import { pickOne, yesNo } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import type { Question } from "../look.ts";
 import { askPassphrase } from "../passphrase.ts";
 import { visible } from "../picker.ts";
 import { isSession } from "../setup-run.ts";
 import { waiting } from "../waiting.ts";
+import { menuWords } from "../words/menu.ts";
 
 /** How long to wait for the local process to connect, by default (seconds). */
 export const CONNECT_WAIT_S = 60;
@@ -541,7 +542,7 @@ function removeConfirmKey(dir: string, jwk: PublicJwk): void {
 /** What the person reads: the hub's user code shown as data (checked by joinLan too). */
 export function lanPendingText(p: Pending): string {
   return [
-    CHECK_CODE,
+    menuWords("en")("check_code"),
     "",
     `Check code (compare it there, do not type it): ${visible(p.check_code)}`,
     "Look at the hub's computer: if batolin start waits there, it asks about this device now. If nothing asks there, run on that computer, or on another device of yours:",
