@@ -5,8 +5,9 @@
 // together from pieces, whose order is not the same in both languages.
 
 import { createHash } from "node:crypto";
+import type { Language } from "../language.ts";
 
-export type Language = "en" | "zh";
+export type { Language };
 
 /** One English text, or two where the number `{n}` decides: Chinese has one for both. */
 export type English = string | { readonly one: string; readonly other: string };

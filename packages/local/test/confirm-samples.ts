@@ -50,7 +50,11 @@ export const SAMPLES: readonly Sample[] = [
     kind: "device.approve",
     params: { ...who, ...code, account: "lan:bob", rejoin: true, on_behalf: true },
   },
-  { what: "the hub handed over, to another account", kind: "hub.handover", params: { ...who, user: "lan:bob" } },
+  {
+    what: "the hub handed over, to another account",
+    kind: "hub.handover",
+    params: { ...who, user: "lan:bob" },
+  },
   { what: "a device marked to join again", kind: "device.rejoin", params: who },
   { what: "a device revoked", kind: "device.revoke", params: who },
   {
@@ -64,7 +68,11 @@ export const SAMPLES: readonly Sample[] = [
     params: {
       name: "team",
       rules: rules({
-        sources: { ci: { publish: ["t.build.>"] }, form: { publish: ["t.form.>"] }, old: { publish: ["t.old.>"] } },
+        sources: {
+          ci: { publish: ["t.build.>"] },
+          form: { publish: ["t.form.>"] },
+          old: { publish: ["t.old.>"] },
+        },
         star: { hub: "lead" },
         devices: [
           { device: D, match: ["ci", { prefix: "dev-" }] },
@@ -90,30 +98,54 @@ export const SAMPLES: readonly Sample[] = [
     kind: "line.create",
     params: { name: "team", rules: defaultRulesText(), joining: { device: D, name: "laptop" } },
   },
-  { what: "a line whose rules give nothing by name", kind: "line.create", params: { name: "team", rules: rules({ names: ["dev"] }) } },
-  { what: "a line whose rules do not read", kind: "line.create", params: { name: "team", rules: "{" } },
+  {
+    what: "a line whose rules give nothing by name",
+    kind: "line.create",
+    params: { name: "team", rules: rules({ names: ["dev"] }) },
+  },
+  {
+    what: "a line whose rules do not read",
+    kind: "line.create",
+    params: { name: "team", rules: "{" },
+  },
   changes(
     "rules that may give more",
     {
-      devices: [{ device: D, match: ["a"] }, { device: E, match: ["b"] }],
+      devices: [
+        { device: D, match: ["a"] },
+        { device: E, match: ["b"] },
+      ],
       grants: [{ user: "lan:bob" }, { user: "lan:carol" }],
       open: [{ from: { user: "lan:bob", match: ["bob-dev"] }, to: { match: ["orch"] } }],
       names: ["dev"],
       limits: { seat_hour: 60, line_day: 100 },
     },
     {
-      devices: [{ device: D, match: ["a", "c"] }, { device: F, match: ["d"] }],
+      devices: [
+        { device: D, match: ["a", "c"] },
+        { device: F, match: ["d"] },
+      ],
       grants: [{ user: "lan:bob", limits: { seat_hour: 5 } }, { user: "lan:dave" }],
       open: [{ from: { match: ["orch"] }, to: { user: "lan:bob", match: ["bob-dev"] } }],
       limits: { seat_hour: 90 },
       star: { hub: "lead" },
     },
-    { names_released: [{ name: "b", kind: "seat" }, { name: "ci", kind: "source" }, { name: "z", kind: "other" }] },
+    {
+      names_released: [
+        { name: "b", kind: "seat" },
+        { name: "ci", kind: "source" },
+        { name: "z", kind: "other" },
+      ],
+    },
   ),
   changes("names widened", { names: ["dev"] }, { names: ["dev", "test"] }),
   changes(
     "rules that give no more",
-    { names: ["dev", "test"], limits: { seat_hour: 60 }, subscriptions: [{ seat: "dev", subject: "t.build.>" }] },
+    {
+      names: ["dev", "test"],
+      limits: { seat_hour: 60 },
+      subscriptions: [{ seat: "dev", subject: "t.build.>" }],
+    },
     { names: ["dev"], limits: { seat_hour: 30, line_day: INITIAL_LIMITS.line_day }, version: 3 },
   ),
   {
@@ -121,8 +153,16 @@ export const SAMPLES: readonly Sample[] = [
     kind: "line.rules",
     params: { line: "team", previous: "{", rules: "{}", names_released: [] },
   },
-  { what: "a device's lines", kind: "device.lines", params: { ...who, lines: ["team", "docs"], base: ["team", "old"] } },
-  { what: "a device on no line any more, none left", kind: "device.lines", params: { ...who, lines: [], base: [] } },
+  {
+    what: "a device's lines",
+    kind: "device.lines",
+    params: { ...who, lines: ["team", "docs"], base: ["team", "old"] },
+  },
+  {
+    what: "a device on no line any more, none left",
+    kind: "device.lines",
+    params: { ...who, lines: [], base: [] },
+  },
   {
     what: "a line removed",
     kind: "line.remove",
@@ -136,7 +176,11 @@ export const SAMPLES: readonly Sample[] = [
       names_released: [{ name: "dev", kind: "seat" }],
     },
   },
-  { what: "a line removed that nobody takes part in", kind: "line.remove", params: { line: "team" } },
+  {
+    what: "a line removed that nobody takes part in",
+    kind: "line.remove",
+    params: { line: "team" },
+  },
   { what: "a kind this batolin does not know", kind: "line.paint", params: { colour: "blue" } },
 ];
 
@@ -153,7 +197,11 @@ export const contentOf = (s: Sample): Record<string, unknown> => ({
 export const drawnIn = (language: Language): string =>
   `${SAMPLES.map((s) => {
     const content = contentOf(s);
-    return [`# ${s.kind}: ${s.what}`, ...confirmPage(content, language), confirmSummary(content, language)].join("\n");
+    return [
+      `# ${s.kind}: ${s.what}`,
+      ...confirmPage(content, language),
+      confirmSummary(content, language),
+    ].join("\n");
   }).join("\n\n")}\n`;
 
 export const sampleFile = (language: Language) =>
@@ -162,5 +210,6 @@ export const kept = (language: Language) => readFileSync(sampleFile(language), "
 
 if (process.argv[1] === import.meta.filename && process.argv[2] === "--write") {
   process.env["TZ"] = "UTC";
-  for (const language of ["en", "zh"] as const) writeFileSync(sampleFile(language), drawnIn(language));
+  for (const language of ["en", "zh"] as const)
+    writeFileSync(sampleFile(language), drawnIn(language));
 }

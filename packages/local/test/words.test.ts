@@ -10,7 +10,10 @@ import { contentOf, drawnIn, kept, SAMPLES } from "./confirm-samples.ts";
 process.env["TZ"] = "UTC";
 
 /** Every catalogue: the English, and the Chinese by its keys. */
-const CATALOGUES: Record<string, { en: Record<string, English>; zh: Record<string, readonly [string, string]> }> = {
+const CATALOGUES: Record<
+  string,
+  { en: Record<string, English>; zh: Record<string, readonly [string, string]> }
+> = {
   "confirm-page": page,
 };
 const textsOf = (e: English) => (typeof e === "string" ? [e] : [e.one, e.other]);
@@ -46,6 +49,8 @@ describe("what a person reads, in both languages (0054)", () => {
             assert.deepEqual(all(chinese, pattern), all(text, pattern), `${name}.${key}: ${what}`);
           }
         }
+        // Unless there is nothing in it but what is given.
+        if (!textsOf(e).some((t) => /[a-z]/i.test(t.replace(/\{\w+\}/g, "")))) continue;
         assert.match(chinese, /\p{Script=Han}/u, `${name}.${key} is Chinese`);
       }
     }
@@ -68,7 +73,8 @@ describe("the page to confirm, in both languages (0054, 5.11)", () => {
   // Fails if the Chinese page has a line fewer or more, or one that leaves a value out.
   it("line for line, each with the same values", () => {
     // Codes, keys, names in quotes, users, times, JSON; not the words around them.
-    const VALUES = /"(?:[^"\\]|\\.)*"|[\w-]{20,}|lan:\w+|\d{4}-\d\d-\d\d \d\d:\d\d|[\w]{5}-[\w]{5}|\[.*\]|\{.*\}/g;
+    const VALUES =
+      /"(?:[^"\\]|\\.)*"|[\w-]{20,}|lan:\w+|\d{4}-\d\d-\d\d \d\d:\d\d|[\w]{5}-[\w]{5}|\[.*\]|\{.*\}/g;
     for (const s of SAMPLES) {
       const [en, zh] = (["en", "zh"] as const).map((l) => [
         ...confirmPage(contentOf(s), l),
@@ -94,7 +100,11 @@ describe("the page to confirm, in both languages (0054, 5.11)", () => {
         const parts = t.split(/\{\w+\}/).map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
         return !new RegExp(parts.join(".+?")).test(drawn);
       });
-      assert.deepEqual(missing.map(([k]) => k), [], language);
+      assert.deepEqual(
+        missing.map(([k]) => k),
+        [],
+        language,
+      );
     }
   });
 
@@ -105,7 +115,10 @@ describe("the page to confirm, in both languages (0054, 5.11)", () => {
       for (const s of SAMPLES) {
         const lines = confirmPage(contentOf(s), language);
         const widens = wideningLines(contentOf(s), language);
-        assert.ok(widens.every((l) => lines.includes(l)), s.what);
+        assert.ok(
+          widens.every((l) => lines.includes(l)),
+          s.what,
+        );
       }
     }
     const more = SAMPLES.find((s) => s.what === "rules that may give more");
@@ -123,7 +136,10 @@ describe("the page to confirm, in both languages (0054, 5.11)", () => {
       }
       const lines = confirmPage(contentOf(s), "en");
       for (const c of [...changes.raising, ...changes.other]) {
-        assert.ok(lines.some((l) => l.startsWith(`    ${c.what}: `)), c.what);
+        assert.ok(
+          lines.some((l) => l.startsWith(`    ${c.what}: `)),
+          c.what,
+        );
       }
     }
   });
