@@ -16,6 +16,7 @@ import { type InputStream, isHookEvent, parseHookInput, readHookInput } from "./
 import {
   batchesOf,
   genericHint,
+  guideHint,
   renderPromptContext,
   renderSessionContext,
   sessionHint,
@@ -39,12 +40,13 @@ export type Reply = { ok: true; result: unknown } | { ok: false; code: string };
  * It must not start the local process, and must give up by `deadline` (ms of budget left).
  * A refused hello (for example `bad_credential`) rejects. `caller` is the caller as the hello
  * identified it (the session-start hint names it); `superseded` the seat hello says this session
- * joined, which another took while it was closed (4.2).
+ * joined, which another took while it was closed (4.2); `wasSeat` the seat it is still named for,
+ * and is not any more (4.14 `was_seat`).
  */
 export type Exchange = (
   plan: HookPlan,
   deadlineMs: number,
-) => Promise<Reply[] & { caller?: unknown; superseded?: unknown }>;
+) => Promise<Reply[] & { caller?: unknown; superseded?: unknown; wasSeat?: unknown }>;
 
 export interface HookDeps {
   event: string;
@@ -58,7 +60,15 @@ export interface HookDeps {
   exchange: Exchange;
   /** The batolin command to name in the session-start hint (hintCommand; `batolin` if absent). */
   command?: string;
+  /**
+   * The words of a session named for a seat that it is not any more, from hello's `was_seat`: for the
+   * person and for the session; null when there is nothing to say of it, `quiet` when its person
+   * said no to it.
+   */
+  wasSeat?: (value: unknown) => WasSeatSaid | null;
 }
+
+export type WasSeatSaid = { person: string; session: string } | "quiet";
 
 /** Runs the hook for one event and returns what to print on standard output (often ""). */
 export async function runHook(deps: HookDeps): Promise<string> {
@@ -107,9 +117,10 @@ export async function runHook(deps: HookDeps): Promise<string> {
  * seat (the one it registers), and so is an instance batolin started (its credential names it).
  * Any other session gets the generic hint, without connecting: the host gives no session name
  * at its start and a person may rename it later; it is told its seat by a claimed notice once
- * taken. One opened again connects: it may have joined a seat another session took while it was
- * closed (4.2), which no notice can tell it, as it has no seat. Throws when the local process cannot be reached in time; the caller then gives the
- * generic hint.
+ * taken. One opened again, cleared or compacted connects: it may be no seat any more, which no
+ * notice can tell it (4.2 "离开"). The person is told as well when they open it again: said at any
+ * other start, it would stay in the conversation and be shown at every later one (research §17).
+ * Throws when the local process cannot be reached in time; the caller then gives the generic hint.
  */
 async function sessionStart(deps: HookDeps): Promise<string> {
   const identity = hookIdentity(deps.env);
@@ -118,7 +129,8 @@ async function sessionStart(deps: HookDeps): Promise<string> {
   const input = parseHookInput(await readHookInput(deps.stdin, left()));
   if (input === null) throw new Error("no hook input");
   const cleared = input.source === "clear" && identity.kind !== "instance";
-  if (identity.kind === "session" && input.source !== "resume" && !cleared) {
+  const again = ["resume", "clear", "compact"].includes(input.source ?? "");
+  if (identity.kind === "session" && !again) {
     return renderSessionContext(genericHint(deps.command));
   }
   const plan = planHook({
@@ -143,12 +155,22 @@ async function sessionStart(deps: HookDeps): Promise<string> {
       const seat = { kind: "seat", line: its.line, name: its.seat };
       return renderSessionContext(sessionHint(seat, deps.command));
     }
-    if (identity.kind === "session") return renderSessionContext(genericHint(deps.command));
     if (left() <= 0) throw new Error("no time left");
   }
   const replies = await deps.exchange(plan, left());
+  const isSeat = (replies.caller as { kind?: unknown } | undefined)?.kind === "seat";
+  const was = again && !isSeat ? (deps.wasSeat?.(replies.wasSeat) ?? null) : null;
+  // Not the generic hint after it: that says a session so named is the seat.
+  if (was === "quiet") return renderSessionContext(`batolin: ${guideHint(deps.command)}`);
+  if (was !== null) {
+    const { person, session } = was;
+    const opened = input.source === "resume" ? person : null;
+    return renderSessionContext(`${session} ${guideHint(deps.command)}`, opened);
+  }
   if (identity.kind === "session") {
-    return renderSessionContext(supersededHint(replies.superseded, deps.command));
+    // Said as it is opened again, once: not at each start of the same one.
+    const lost = input.source === "resume" ? replies.superseded : null;
+    return renderSessionContext(supersededHint(lost, deps.command));
   }
   // A declared session just registered itself: its hello was still unclaimed.
   const registered = plan.requests.findIndex((r) => r.op === "seat.register");

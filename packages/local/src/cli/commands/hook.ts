@@ -6,11 +6,13 @@
 import { performance } from "node:perf_hooks";
 import { nothingFor, runAntigravityHook } from "../../adapters/antigravity/hook.ts";
 import { hintCommand, selfCommand } from "../../adapters/claude-code/hook/output.ts";
-import { runHook } from "../../adapters/claude-code/hook/run.ts";
+import { runHook, type WasSeatSaid } from "../../adapters/claude-code/hook/run.ts";
 import { clientExchange } from "../../adapters/claude-code/wire.ts";
-import { checkHome, isDisabled, resolveEndpoint } from "../../home.ts";
+import { checkHome, isDisabled, resolveEndpoint, resolveHome } from "../../home.ts";
 import { onPath } from "../../path-lookup.ts";
-import type { Command } from "../command.ts";
+import type { Command, CommandContext } from "../command.ts";
+import { chosenLanguage } from "../language.ts";
+import { readWasSeat, wasSeatForPerson, wasSeatForSession } from "../was-seat.ts";
 
 export const hookClaudeCode: Command = {
   name: "hook claude-code",
@@ -31,6 +33,10 @@ export const hookClaudeCode: Command = {
     } catch {
       // Not a data directory that passes the checks: the hook goes on as without the mark.
     }
+    const command = hintCommand(
+      onPath("batolin", ctx.env["PATH"]),
+      selfCommand(ctx.env, process.execPath, process.argv[1] ?? ""),
+    );
     const out = await runHook({
       event: positionals.at(-1) ?? "",
       stdin: ctx.stdin,
@@ -40,15 +46,28 @@ export const hookClaudeCode: Command = {
       elapsedMs: () => performance.now(),
       exchange: clientExchange({ env: ctx.env }),
       // The batolin a session can run: on its PATH, or the one running this hook (the shim).
-      command: hintCommand(
-        onPath("batolin", ctx.env["PATH"]),
-        selfCommand(ctx.env, process.execPath, process.argv[1] ?? ""),
-      ),
+      command,
+      wasSeat: (value) => wasSeatSaid(ctx.env, value, command),
     });
     if (out !== "") ctx.stdout.write(out);
     return 0;
   },
 };
+
+/** What the hook says of `was_seat`: the person's part in the language they read in a terminal. */
+export function wasSeatSaid(
+  env: CommandContext["env"],
+  value: unknown,
+  command: string,
+): WasSeatSaid | null {
+  const was = readWasSeat(value);
+  if (was === null) return null;
+  if (was.asked_no_more) return "quiet";
+  return {
+    person: wasSeatForPerson(was, chosenLanguage(env, resolveHome(env)).language),
+    session: wasSeatForSession(was, command),
+  };
+}
 
 /**
  * `batolin hook antigravity <Event>`: the Antigravity hook (4.11), as batolin's plugin runs it.
@@ -74,6 +93,10 @@ export const hookAntigravity: Command = {
     } catch {
       // Not a data directory that passes the checks: the hook goes on as without the mark.
     }
+    const command = hintCommand(
+      onPath("batolin", ctx.env["PATH"]),
+      selfCommand(ctx.env, process.execPath, process.argv[1] ?? ""),
+    );
     const out = await runAntigravityHook({
       event,
       stdin: ctx.stdin,
@@ -82,10 +105,8 @@ export const hookAntigravity: Command = {
       startedAt: performance.timeOrigin,
       elapsedMs: () => performance.now(),
       exchange: clientExchange({ env: ctx.env }),
-      command: hintCommand(
-        onPath("batolin", ctx.env["PATH"]),
-        selfCommand(ctx.env, process.execPath, process.argv[1] ?? ""),
-      ),
+      command,
+      wasSeat: (value) => wasSeatSaid(ctx.env, value, command),
     });
     ctx.stdout.write(out);
     return 0;

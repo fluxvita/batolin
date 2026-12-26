@@ -5,6 +5,7 @@ import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import type { WasSeat } from "../local/was-seat.ts";
 import { type Language, ours } from "./words/catalogue.ts";
 import { sharedWords } from "./words/shared.ts";
+import { wasSeatWords } from "./words/was-seat.ts";
 
 /** What the local process says of it; null when that is nothing this command knows. */
 export function readWasSeat(value: unknown): WasSeat | null {
@@ -38,4 +39,53 @@ export function wasSeatNote(was: WasSeat, language: Language): string {
   }
   if (was.held) return say("was_held", { seat });
   return say(was.reason === "left" ? "was_left" : "was_removed", { on, seat });
+}
+
+/** Why, and what brings it back, of the three ways it comes to that and how the seat is now. */
+function told(was: WasSeat, say: ReturnType<typeof wasSeatWords>, language: Language) {
+  const on = ours(was.at === null ? "" : say("on", { date: ours(dayOf(was.at, language)) }));
+  const given = was.reason === "rebound" || was.reason === "superseded";
+  const removed = was.reason === "unregistered";
+  if (was.held) {
+    const why = say(given ? "given" : removed ? "removed_held" : "left_held", { on });
+    return { why, how: "wait_for" } as const;
+  }
+  if (removed) return { why: say("removed", { on }), how: "make_anew" } as const;
+  const n = was.waiting ?? 0;
+  const why = given
+    ? say("given_free")
+    : n > 0
+      ? say("left_waiting", { on, n })
+      : say("left", { on });
+  return { why, how: "take_again" } as const;
+}
+
+/** For the person, as they open the session again (4.13): what it is, why, and what brings it back. */
+export function wasSeatForPerson(was: WasSeat, language: Language): string {
+  const say = wasSeatWords(language);
+  const { why, how } = told(was, say, language);
+  const join = say("join", { line: was.line, name: was.seat });
+  return say("named", {
+    ...{ seat: `${was.line}:${was.seat}`, why: ours(why) },
+    how: ours(say(how, { join: ours(join) })),
+  });
+}
+
+const ASK = {
+  take_again: "whether to take the seat again",
+  make_anew: "whether to make the seat anew (what waited for it is gone)",
+  wait_for: "whether to wait for the seat",
+} as const;
+
+/** The same for the session, in English: it asks before it joins, and never joins by itself. */
+export function wasSeatForSession(was: WasSeat, command: string): string {
+  const { why, how } = told(was, wasSeatWords("en"), "en");
+  const seat = `${was.line}:${was.seat}`;
+  return (
+    `batolin: this session is named ${seat}, but it is no seat now, so it gets no messages and can ` +
+    `send none. ${why} When your user asks for something that needs the seat, say so first and ask: ` +
+    `${ASK[how]}. If they say yes, or have asked already for this session to be that seat, run: ` +
+    `${command} join ${seat}. If they say no, run: ${command} leave (you are not told of this ` +
+    "again). Do not join by yourself."
+  );
 }
