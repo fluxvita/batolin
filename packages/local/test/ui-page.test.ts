@@ -69,6 +69,7 @@ import {
 } from "../src/ui/page/capabilities.js";
 import {
   renderRelations,
+  renderTasks,
   renderThread,
   sampleRailAnchors,
   syncMessageJumpRail,
@@ -15386,6 +15387,156 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           const tag = dom.findAll(box, (n) => (n.attrs["class"] ?? "").includes("t-encl-tag"))[0];
           assert.ok(!tag?.textContent.includes("*"), `${name} tag must not carry · *`);
         }
+      } finally {
+        dom.restore();
+      }
+    });
+  });
+
+  describe("multi-seat also_to indicators in timeline and Threads (#837)", () => {
+    it("labels each co-sent row with its other recipients in the timeline rail, Threads list, and thread header", () => {
+      const dom = installFakeDom([
+        "tl-filters",
+        "tl-coverage",
+        "tl-hint",
+        "tl-body",
+        "tasks-coverage",
+        "tasks",
+        "thread-head",
+        "thread-body",
+        "thread-jump-rail",
+      ]);
+      try {
+        const objects = new Map<string, Record<string, unknown>>([
+          ["qa", { seat: "qa", host: "claude-code", state: "idle", instance: "1.1" }],
+          ["orch", { seat: "orch", host: "claude-code", state: "working", instance: "1.2" }],
+          ["docs", { seat: "docs", host: "codex", state: "idle", instance: "1.3" }],
+          ["ui", { seat: "ui", host: "antigravity", state: "idle", instance: "1.4" }],
+        ]);
+        const messages = new Map([
+          [
+            "m1",
+            {
+              id: "m1",
+              ts: "2026-12-26T05:10:00Z",
+              subject: "seat.qa",
+              from: { kind: "person", name: "alice" },
+              origin: "person",
+              reply_to: null,
+              refs: [],
+              body: "Review release notes",
+              also_to: ["orch", "docs", "ui"],
+            },
+          ],
+          [
+            "m2",
+            {
+              id: "m2",
+              ts: "2026-12-26T05:10:00Z",
+              subject: "seat.orch",
+              from: { kind: "person", name: "alice" },
+              origin: "person",
+              reply_to: null,
+              refs: [],
+              body: "Review release notes",
+              also_to: ["qa", "docs", "ui"],
+            },
+          ],
+          [
+            "m3",
+            {
+              id: "m3",
+              ts: "2026-12-26T05:11:00Z",
+              subject: "seat.qa",
+              from: { kind: "person", name: "alice" },
+              origin: "person",
+              reply_to: null,
+              refs: [],
+              body: "Solo check",
+            },
+          ],
+        ]);
+        const threads = buildThreads(messages.values(), objects);
+
+        renderTimelineRail({
+          doc: dom.doc as never,
+          filtersEl: dom.el("tl-filters") as never,
+          covEl: dom.el("tl-coverage") as never,
+          hintEl: dom.el("tl-hint") as never,
+          bodyEl: dom.el("tl-body") as never,
+          objects,
+          messages,
+          threads,
+          localDevice: "my-mac",
+          me: "alice",
+          filter: "all",
+          highlightedThread: null,
+          selectedSeat: null,
+          constellationMode: false,
+          onFilterChange: () => {},
+          onHighlightThread: () => {},
+          onOpenThread: () => {},
+          onInspectSeat: () => {},
+          onCloseThread: () => {},
+          onJumpLineThread: () => {},
+        });
+
+        const tlAlsoNodes = dom.findAll(dom.el("tl-body"), (n) => n.className === "tl-also");
+        assert.equal(tlAlsoNodes.length, 2, "only the 2 multi-seat rows render .tl-also");
+        const tlByAttr = new Map(tlAlsoNodes.map((n) => [n.getAttribute("data-also-to") ?? "", n]));
+        const qaTlAlso = tlByAttr.get("orch,docs,ui");
+        const orchTlAlso = tlByAttr.get("qa,docs,ui");
+        assert.ok(qaTlAlso && orchTlAlso);
+        assert.equal(qaTlAlso.textContent, "also to @orch, @docs +1");
+        assert.equal(qaTlAlso.title, "also to @orch, @docs, @ui");
+        assert.equal(orchTlAlso.textContent, "also to @qa, @docs +1");
+        assert.equal(orchTlAlso.title, "also to @qa, @docs, @ui");
+
+        const view = {
+          threads,
+          line: "my-fleet",
+          states: objects,
+          deliveries: new Map<string, string>(),
+          rules: null,
+          localDevice: "my-mac",
+          me: "alice",
+          selected: "m1",
+          now: Date.parse("2026-12-26T05:15:00Z"),
+          onSelect: () => {},
+          onClear: () => {},
+          onToggleClose: () => {},
+          onFocusReply: () => {},
+        };
+        renderTasks(dom.el("tasks") as never, dom.el("tasks-coverage") as never, view);
+
+        const taskAlsoNodes = dom.findAll(
+          dom.el("tasks"),
+          (n) => n.className === "task-also" && !n.hidden,
+        );
+        assert.equal(taskAlsoNodes.length, 2, "only the 2 multi-seat rows show .task-also");
+        const taskByAttr = new Map(
+          taskAlsoNodes.map((n) => [n.getAttribute("data-also-to") ?? "", n]),
+        );
+        assert.equal(taskByAttr.get("orch,docs,ui")?.textContent, "@qa · also to @orch, @docs +1");
+        assert.equal(taskByAttr.get("orch,docs,ui")?.title, "@qa · also to @orch, @docs, @ui");
+        assert.equal(taskByAttr.get("qa,docs,ui")?.textContent, "@orch · also to @qa, @docs +1");
+        assert.equal(taskByAttr.get("qa,docs,ui")?.title, "@orch · also to @qa, @docs, @ui");
+
+        renderThread(
+          {
+            head: dom.el("thread-head") as never,
+            body: dom.el("thread-body") as never,
+            rail: dom.el("thread-jump-rail") as never,
+          },
+          view,
+        );
+        const headAlso = dom.findAll(
+          dom.el("thread-head"),
+          (n) => n.getAttribute("data-thread-also-to") === "orch,docs,ui",
+        )[0];
+        assert.ok(headAlso, "thread header displays co-recipients note");
+        assert.equal(headAlso.textContent, "also to @orch, @docs +1");
+        assert.equal(headAlso.title, "also to @orch, @docs, @ui");
       } finally {
         dom.restore();
       }
