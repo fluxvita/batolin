@@ -263,6 +263,12 @@ export interface CallersOptions {
     why: "left" | "rebound",
     start?: RecordedStart | null,
   ) => void;
+  /** The seat of this instance was unregistered (Adapters.leftByUnregister): its session, when listed. */
+  leftByUnregister?: (
+    line: string,
+    seat: string,
+    instance: InstanceRecord,
+  ) => { host: string; session_name: string | null } | null;
   /** The names of a line's seats on this device (Status.seatNames). */
   seatNames?: (line: string) => string[];
   /** The seat of a session closed for long, taken for one that joins it (Adapters.takeOver). */
@@ -1841,21 +1847,23 @@ export class Callers {
         // The cloud has released the name: it goes here too, whatever changed meanwhile (a
         // declaration added since names it again, and is registered on the next look). Only a
         // seat already gone is nothing more to do.
-        if (identities.seat(line, name) === null) return { taken_by: null };
+        if (identities.seat(line, name) === null) return { taken_by: null, session: null };
       }
       // Revoked first (its own transaction): should what follows fail, the seat is still there
       // to unregister again, and no one is using it meanwhile.
       const revoked = identities.revokeSeatCredentials(line, name);
       this.o.seatGoing?.(line, name);
       const transaction = this.o.transaction ?? (<T>(fn: () => T) => fn());
-      transaction(() => {
+      const instance = identities.seat(line, name)?.instance ?? null;
+      const session = transaction(() => {
         identities.removeSeat(line, name);
         this.o.seatUnregistered?.(line, name);
+        return instance === null ? null : (this.o.leftByUnregister?.(line, name, instance) ?? null);
       });
       this.retireCredentials(revoked);
       // Every connection identified as the seat, by credential, pid or hint.
       this.retireSeat(line, name, "");
-      return { taken_by: this.o.nextFor?.(line, name) ?? null };
+      return { taken_by: this.o.nextFor?.(line, name) ?? null, session };
     });
   }
 

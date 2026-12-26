@@ -680,6 +680,31 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   }
 
   /**
+   * The seat of this instance was unregistered: for its session that is leaving it (4.2 "离开"), or a
+   * session named for the seat would be claimed as it again at the next list: a closed one too, where
+   * its host lists those (Antigravity). Not one that has become another seat since. The session, when
+   * it is listed; null otherwise. Whether it is open is not known in every host.
+   */
+  leftByUnregister(
+    line: string,
+    seat: string,
+    instance: InstanceRecord,
+  ): { host: string; session_name: string | null } | null {
+    const { host, sessionId } = instance;
+    if (host === null || sessionId === null) return null;
+    const { identities } = this.o.store;
+    // One batolin started comes and goes with its launcher (4.8).
+    if (identities.startedSession(host, sessionId)) return null;
+    const another = identities
+      .liveInstancesOf(host)
+      .some((x) => x.instance.sessionId === sessionId && (x.line !== line || x.seat !== seat));
+    if (another || this.joinOf(host, sessionId) !== null) return null;
+    this.takenFrom([line, seat], instance, "left");
+    const s = this.listed.get(host)?.find((x) => x.session_id === sessionId);
+    return s === undefined || instance.ended !== null ? null : { host, session_name: s.name };
+  }
+
+  /**
    * An open session waits for a seat another one has (4.2 "席位正被占着"): kept, and it takes the
    * seat in its turn, one that waits for it already in the turn it has. Null: it waits, or is the
    * seat by now. Otherwise why not: no list has it (`unlisted`), or it may not be that seat.

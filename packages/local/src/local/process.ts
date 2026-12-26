@@ -537,6 +537,8 @@ export class LocalProcess {
       isJoined: (line, seat) => this.adapters?.isJoined(line, seat) ?? false,
       leaveJoined: (line, seat) => this.adapters?.leaveJoined(line, seat),
       dropJoins: (host, sessionId) => store?.joins.dropSession(host, sessionId),
+      leftByUnregister: (line, seat, instance) =>
+        this.adapters?.leftByUnregister(line, seat, instance) ?? null,
       takenFrom: (seat, instance, why, start) =>
         this.adapters?.takenFrom(seat, instance, why, start),
       seatNames: (line) => this.status?.seatNames(line) ?? [],

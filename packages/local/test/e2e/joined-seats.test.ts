@@ -296,6 +296,39 @@ describe("batolin join and leave, in a session of its own process", { skip: NOT_
     all.done();
   });
 
+  // Fails if a seat a person unregisters comes back by itself while its session is open: by the
+  // session's name, at one of the next lists, or once batolin was stopped and started, or the
+  // session closed and resumed (it did, 2026-12-26). Or if it stays gone for good: joined, or named
+  // anew, the session is a seat again.
+  it("unregistered: not a seat again by its name, by itself", { timeout: 120_000 }, async (t) => {
+    const { all, box, h, seat, held, listed } = await oneComputer(t);
+    let fe = await h.open("s-fe", "team:fe");
+    await held("fe", "s-fe");
+    const dev = await h.open("s-dev", "fixing the login");
+    await join(dev, "dev");
+    const said = await box.ok(["seat", "unregister", "fe", "--line", "team"]);
+    assert.match(said.stdout, /its session “team:fe” is no seat any more/);
+    await box.ok(["seat", "unregister", "dev", "--line", "team"]);
+    const gone = async (when: string) => {
+      for (let i = 0; i < 3; i++) await listed();
+      assert.equal(await seat("fe"), undefined, `fe, ${when}`);
+      assert.equal(await seat("dev"), undefined, `dev, ${when}`);
+    };
+    await gone("at the next lists");
+    await box.ok(["local", "stop"]);
+    await box.ok(["line", "ls"]);
+    await h.attach();
+    await gone("batolin started again");
+    await fe.close();
+    fe = await h.open("s-fe", "team:fe");
+    await gone("closed and resumed");
+    await fe.rename("team:web");
+    await held("web", "s-fe");
+    await join(dev, "dev");
+    await held("dev", "s-dev");
+    all.done();
+  });
+
   // Fails if the session is not its seat all along when its conversation is cleared, whether the
   // host lists the new id before or after the session tells it: free for one that waits, or what is
   // sent then lost; or if it is not that seat, closed and resumed by its new id, or is by the old.

@@ -5,7 +5,9 @@
 import assert from "node:assert/strict";
 import type { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
+import { declaration as antigravity } from "../src/adapters/antigravity/declaration.ts";
 import { declaration as claude } from "../src/adapters/claude-code/declaration.ts";
+import { declaration as dsh } from "../src/adapters/dsh/declaration.ts";
 import { editDistance, nearestFirst } from "../src/local/near-names.ts";
 import { testDeclaration } from "./helpers.ts";
 import { type Frame, LATER, sessionsRig as rig, T } from "./sessions-rig.ts";
@@ -176,6 +178,84 @@ describe("session.leave (4.2, 4.13, 4.14)", () => {
     ok(await s.from("a", "session.leave"));
     ok(await s.join("a", "team:qa"));
     assert.deepEqual([s.held("team:qa"), s.records()], ["a", ["a team:qa"]]);
+  });
+
+  // Fails if a seat unregistered, by a person or by its own session, is that session's again by its
+  // name at the next list, or by its process's environment: it is as if it had left.
+  it("unregistered: as one that left", async (t) => {
+    for (const who of ["terminal", "a"] as const) {
+      const s = await rig(t);
+      const a = { ...s.sessions.a, name: "team:dev" };
+      await s.list(a);
+      ok(await s.claim("a", 200, "dev"));
+      ok(await s.from(who, "seat.unregister", { seat: "dev" }, { line: "team" }));
+      assert.equal(s.store.identities.seat("team", "dev"), null);
+      assert.equal(code(await s.claim("a", 200, "dev")), "session_held", who);
+      await s.only();
+      await s.list(a);
+      assert.equal(code(await s.claim("a", 200, "dev")), "session_held", `${who}, opened again`);
+      assert.equal(s.store.identities.seat("team", "dev"), null);
+      await s.list({ ...a, name: "team:qa" });
+      ok(await s.claim("a", 200, "qa"));
+      ok(await s.from("a", "session.leave"));
+      ok(await s.join("a", "team:dev"));
+      assert.equal(s.held("team:dev"), "a", who);
+    }
+  });
+
+  // Fails if that is so for Claude Code only: not for a conversation of Antigravity's, or a session
+  // of dsh's, which have no process of their own, nor for one of dsh's that is closed (no status).
+  it("unregistered: Antigravity's and dsh's too, open or closed", async (t) => {
+    for (const [adapter, env, statuses] of [
+      [antigravity(), {}, ["idle"]],
+      [dsh(), { DSH_HOME: "/h/.dsh" }, ["idle", null]],
+    ] as const) {
+      const s = await rig(t, {
+        ...{ antigravity: { enabled: true }, dsh: { scan: [{ DSH_HOME: "/h/.dsh" }] } },
+      });
+      s.state.inside = null;
+      const other = await s.conn.open({ client: { kind: "adapter", version: "1" }, adapter });
+      ok(await other.request("adapter.attach"));
+      const list = async (name: string, status: string | null) => {
+        const it = { session_id: "o1", pid: null, name, status, state: null, host_env: env };
+        ok(await other.request("adapter.sessions", { listed: [env], sessions: [it] }));
+      };
+      const claim = (seat: string) =>
+        other.request("adapter.claim", {
+          ...{ line: "team", seat, session_id: "o1", pid: null, host_env: env },
+          capabilities: { push: [], confirms: false },
+        });
+      for (const status of statuses) {
+        const seat = status === null ? "closed" : "open";
+        const at = `${adapter.host}, ${seat}`;
+        await list(`team:${seat}`, "idle");
+        ok(await claim(seat));
+        await list(`team:${seat}`, status);
+        ok(await s.from("terminal", "seat.unregister", { seat }, { line: "team" }));
+        for (let i = 0; i < 3; i++) {
+          await list(`team:${seat}`, "idle");
+          assert.equal(code(await claim(seat)), "session_held", at);
+        }
+        assert.equal(s.store.identities.seat("team", seat), null, at);
+      }
+    }
+  });
+
+  // Fails if the last session of a seat that is unregistered is made to leave the seat it has become
+  // since: renamed for it, or having joined it.
+  it("unregistered after its session became another seat: that one stays", async (t) => {
+    const s = await rig(t);
+    const a = { ...s.sessions.a, name: "team:dev" };
+    await s.list(a);
+    ok(await s.claim("a", 200, "dev"));
+    ok(await s.join("a", "team:qa"));
+    const r = await s.from("terminal", "seat.unregister", { seat: "dev" }, { line: "team" });
+    assert.deepEqual(ok(r), { taken_by: null, session: null });
+    assert.deepEqual([s.held("team:qa"), s.records()], ["a", ["a team:qa"]]);
+    await s.only();
+    assert.equal(s.held("team:qa"), null);
+    await s.list(a);
+    assert.equal(s.held("team:qa"), "a", "opened again: by its record");
   });
 
   // Fails if one that waits, having joined or by its name, goes on waiting once it left.
@@ -399,15 +479,19 @@ it("unregistered: who waits for it takes the name", async (t) => {
   assert.equal(queue().length, 1);
   const gone = { seat: "dev" };
   const r = await s.from("terminal", "seat.unregister", gone, { line: "team" });
-  assert.deepEqual(ok(r), { taken_by: { session_name: "b" } });
+  const its = (session_name: string) => ({ host: "claude-code", session_name });
+  assert.deepEqual(ok(r), { taken_by: { session_name: "b" }, session: its("a") });
   assert.equal(s.held("team:dev"), "b");
   assert.deepEqual(s.records().sort(), ["b team:dev", "c team:dev"], "a's went");
   assert.deepEqual(queue(), [], "it begins empty");
   s.state.inside = null;
   const cli = await s.cli(["seat", "unregister", "dev", "--line", "team"]);
-  assert.match(cli.stdout, /^unregistered seat dev; “c” was waiting for it, and is that seat now/);
+  assert.match(
+    cli.stdout,
+    /^unregistered seat dev; “c” was waiting for it, and is that seat now; its session “b” is no seat any more/,
+  );
   const last = await s.from("terminal", "seat.unregister", gone, { line: "team" });
-  assert.deepEqual(ok(last), { taken_by: null });
+  assert.deepEqual(ok(last), { taken_by: null, session: its("c") });
   await s.list(...Object.values(s.sessions));
   assert.equal(s.held("team:dev"), null);
 });
@@ -446,8 +530,9 @@ it("who waits in two hosts: the longest waiting", async (t) => {
   ok(await s.from("a", "session.leave"));
   assert.equal(s.held("team:dev"), "o1");
   const gone = () => s.from("terminal", "seat.unregister", { seat: "dev" }, { line: "team" });
-  assert.deepEqual(ok(await gone()), { taken_by: { session_name: "b" } });
+  const taken = async () => (ok(await gone()) as Frame)["taken_by"];
+  assert.deepEqual(await taken(), { session_name: "b" });
   ok(await s.from("b", "session.leave"));
   await queue();
-  assert.deepEqual(ok(await gone()), { taken_by: { session_name: "o" } });
+  assert.deepEqual(await taken(), { session_name: "o" });
 });

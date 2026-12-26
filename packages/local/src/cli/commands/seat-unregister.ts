@@ -15,14 +15,26 @@ export const seatUnregister: Command = {
     const client = await ctx.connect();
     const r = (await client.request("seat.unregister", { seat })) as {
       taken_by?: { session_name: string | null } | null;
+      /** Its session, when its host lists it still (an older batolin does not say). */
+      session?: { host: string; session_name: string | null } | null;
     };
     const by = r.taken_by;
+    const its = r.session;
+    const line = "line" in client.caller ? client.caller.line : "default";
     ctx.emit(r, () =>
-      by == null
-        ? `unregistered seat ${seat}`
-        : `unregistered seat ${seat}; ${
-            by.session_name === null ? "a session" : inCurly(by.session_name)
-          } was waiting for it, and is that seat now`,
+      [
+        `unregistered seat ${seat}`,
+        ...(by == null
+          ? []
+          : [
+              `${by.session_name === null ? "a session" : inCurly(by.session_name)} was waiting for it, and is that seat now`,
+            ]),
+        ...(its == null
+          ? []
+          : [
+              `its session${its.session_name === null ? "" : ` ${inCurly(its.session_name)}`} is no seat any more and does not come back by its name: batolin join ${line}:${seat} in it makes it one again`,
+            ]),
+      ].join("; "),
     );
     return EXIT.ok;
   },

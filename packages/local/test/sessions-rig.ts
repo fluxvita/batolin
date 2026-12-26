@@ -35,12 +35,14 @@ export function clearLine(store: Store, line: string): void {
  * A local process whose processes are sessions a (200), b (400) and c (600), and this test's own
  * under the one `inside` names (null: a terminal's), for the commands.
  */
-export async function sessionsRig(t: TestContext) {
+export async function sessionsRig(t: TestContext, enabled: object = {}) {
   const sb = new Sandbox(t);
   for (const line of ["default", "team", "ops"]) {
     mkdirSync(path(sb.home, "lines", line), { recursive: true, mode: 0o700 });
   }
-  writeFileSync(path(sb.home, "config.json"), JSON.stringify({ version: 1 }), { mode: 0o600 });
+  writeFileSync(path(sb.home, "config.json"), JSON.stringify({ version: 1, adapters: enabled }), {
+    mode: 0o600,
+  });
   const state = { inside: 200 as number | null, start: T, clock: 0, unread: 0 };
   const table = () =>
     [
