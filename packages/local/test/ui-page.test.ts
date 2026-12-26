@@ -187,6 +187,9 @@ import {
   createSeatRebindController,
   describeDisabledSessionReason,
   describeSeatRebindConsequences,
+  describeWasSeat,
+  normalizeSessionListResult,
+  normalizeWasSeat,
 } from "../src/ui/page/seat-rebind.js";
 import { formatDurationShort, quoted, renderPlainText, visible } from "../src/ui/page/text.js";
 import {
@@ -8181,6 +8184,15 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
 
       const html = Buffer.from(uiAssets().get("")?.body ?? "").toString("utf8");
       assert.ok(html.includes('id="tl-toggle-tall"'));
+      assert.ok(
+        html.includes('id="timeline-dock" class="timeline-dock is-compact"'),
+        "timeline-dock must start collapsed by default to maximize board viewport",
+      );
+      assert.ok(
+        html.includes('id="tl-toggle-size"') &&
+          html.includes('aria-expanded="false"') &&
+          html.includes('<div id="tl-body" class="tl-body" hidden></div>'),
+      );
 
       const css = readFileSync(new URL("app.css", PAGE), "utf8");
       const compactRule = /\.timeline-dock\.is-compact\s*\{[^}]*\}/.exec(css)?.[0] ?? "";
@@ -16247,6 +16259,426 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         });
         await forYouCtrl.refreshInbox();
         assert.equal(fyTurnBtns().length, 0);
+      } finally {
+        dom.restore();
+      }
+    });
+  });
+
+  describe("was_seat in Change session (#878)", () => {
+    it("normalizes optional was_seat and covers all 4 reasons × held states cleanly", () => {
+      // Older local process without `was_seat` marks nothing
+      assert.equal(normalizeWasSeat(undefined), null);
+      assert.equal(normalizeWasSeat(null), null);
+      assert.equal(normalizeWasSeat({ line: "BAD LINE", seat: "dev", reason: "left" }), null);
+      assert.equal(normalizeWasSeat({ line: "team", seat: "dev", reason: "unknown" }), null);
+
+      const parsed = normalizeSessionListResult({
+        sessions: [
+          {
+            host: "claude-code",
+            session_id: "s-plain",
+            session_name: "Plain session",
+            account_label: "work",
+            cwd: "/srv/app",
+            busy: false,
+            seat: null,
+            why_not: null,
+          },
+          {
+            host: "claude-code",
+            session_id: "s-left",
+            session_name: "team:dev",
+            account_label: "work",
+            cwd: "/srv/app",
+            busy: false,
+            seat: null,
+            why_not: null,
+            was_seat: {
+              line: "team",
+              seat: "dev",
+              reason: "left",
+              at: "2026-12-26T10:00:00.000Z",
+              held: false,
+              waiting: 2,
+            },
+          },
+          {
+            host: "claude-code",
+            session_id: "s-active-seat",
+            session_name: "team:api",
+            account_label: null,
+            cwd: null,
+            busy: true,
+            seat: { line: "team", seat: "api" },
+            why_not: "is_seat",
+            was_seat: {
+              line: "team",
+              seat: "api",
+              reason: "left",
+              at: null,
+              held: true,
+            },
+          },
+        ],
+        more: 0,
+      });
+      assert.equal(parsed.sessions[0]?.was_seat, null);
+      assert.deepEqual(parsed.sessions[1]?.was_seat, {
+        line: "team",
+        seat: "dev",
+        reason: "left",
+        at: "2026-12-26T10:00:00.000Z",
+        held: false,
+        waiting: 2,
+      });
+      assert.equal(
+        parsed.sessions[2]?.was_seat,
+        null,
+        "a session currently holding a seat never marks was_seat",
+      );
+
+      // 1. `left` + `!held` -> offers `give_seat`
+      const leftFree = describeWasSeat({
+        line: "team",
+        seat: "dev",
+        reason: "left",
+        at: "2026-12-26T10:00:00.000Z",
+        held: false,
+        waiting: 1,
+      });
+      assert.match(leftFree.summary, /Was team:dev.*it left on 26 Dec.*no session holds team:dev/);
+      assert.match(leftFree.summary, /1 message waits for it/);
+      assert.deepEqual(leftFree.action, {
+        kind: "give_seat",
+        line: "team",
+        seat: "dev",
+        label: "Give team:dev to this session…",
+      });
+
+      // Disabled session (`canSelect: false`) omits `give_seat`
+      const leftDisabled = describeWasSeat(
+        {
+          line: "team",
+          seat: "dev",
+          reason: "left",
+          at: null,
+          held: false,
+          waiting: 0,
+        },
+        { canSelect: false },
+      );
+      assert.equal(leftDisabled.action, null);
+
+      // 2. `rebound` & `superseded` + `!held` -> offers `give_seat` when seat still exists and is free
+      for (const reason of ["rebound", "superseded"] as const) {
+        const free = describeWasSeat({
+          line: "team",
+          seat: "worker",
+          reason,
+          at: null,
+          held: false,
+          waiting: 0,
+        });
+        assert.match(free.summary, /Was team:worker.*no session holds team:worker now/);
+        assert.equal(free.action?.kind, "give_seat");
+      }
+
+      // 3. `unregistered` + `!held` -> explains the page cannot recreate seats of that kind & offers `join <line>:<seat>`
+      const removed = describeWasSeat({
+        line: "team",
+        seat: "old-helper",
+        reason: "unregistered",
+        at: "2026-12-25T08:00:00.000Z",
+        held: false,
+        waiting: null,
+      });
+      assert.match(removed.summary, /Was team:old-helper.*the seat was removed on 25 Dec/);
+      assert.deepEqual(removed.action, {
+        kind: "copy_join",
+        joinText: "join team:old-helper",
+        guidance: "The page cannot recreate seats of that kind. Tell that session:",
+      });
+
+      // 4. All 4 reasons with `held: true` -> explicitly says another session holds the seat now
+      for (const reason of ["left", "unregistered", "rebound", "superseded"] as const) {
+        const held = describeWasSeat({
+          line: "team",
+          seat: "dev",
+          reason,
+          at: "2026-12-26T10:00:00.000Z",
+          held: true,
+          waiting: 0,
+        });
+        assert.deepEqual(held.action, {
+          kind: "held",
+          note: "Another session holds team:dev now.",
+        });
+      }
+    });
+
+    it("escapes untrusted session names with quoted(), copies join <line>:<seat>, and gives free seats back with confirmation", async () => {
+      const dom = installFakeDom(["seat-rebind-sheet", "seat-rebind-backdrop"]);
+      try {
+        const frontendObj: Record<string, unknown> = {
+          seat: "frontend",
+          state: "idle",
+          host: "claude-code",
+          instance: "inst-fe-1",
+        };
+        const helperObj: Record<string, unknown> = {
+          seat: "helper",
+          state: "stopped",
+          host: "claude-code",
+          instance: null,
+          launcher: { code: "not_declared" },
+        };
+        const page = {
+          connected: true,
+          line: "solo-desk",
+          localDevice: "my-mac",
+          sessionListSupported: true,
+          rules: { version: 1, star: { hub: "lead" } },
+          status: {
+            objects: new Map<string, Record<string, unknown>>([["frontend", frontendObj]]),
+          },
+          allLines: new Map([
+            [
+              "team",
+              {
+                objects: new Map<string, Record<string, unknown>>([["helper", helperObj]]),
+                rules: { version: 1, star: { hub: "lead" } },
+              },
+            ],
+          ]),
+        };
+
+        const copied: string[] = [];
+        const receipts: string[] = [];
+        const reboundCalls: Array<{ line: string; seat: string }> = [];
+        const rebindRequests: Array<{
+          line: string | null | undefined;
+          params: Record<string, unknown>;
+        }> = [];
+        const maliciousTitle = 'team:removed" <img src=x onerror=alert(1)>\u202e';
+
+        const ask = async (
+          op: string,
+          params: Record<string, unknown> = {},
+          line?: string | null,
+        ) => {
+          if (op === "session.list") {
+            return {
+              ok: true as const,
+              result: {
+                sessions: [
+                  {
+                    host: "claude-code",
+                    session_id: "sess-plain",
+                    session_name: "Normal open session",
+                    account_label: "work",
+                    cwd: "/srv/app",
+                    busy: false,
+                    seat: null,
+                    why_not: null,
+                  },
+                  {
+                    host: "claude-code",
+                    session_id: "sess-left-helper",
+                    session_name: "team:helper",
+                    account_label: "work",
+                    cwd: "/srv/team",
+                    busy: false,
+                    seat: null,
+                    why_not: null,
+                    was_seat: {
+                      line: "team",
+                      seat: "helper",
+                      reason: "left",
+                      at: "2026-12-26T09:00:00.000Z",
+                      held: false,
+                      waiting: 0,
+                    },
+                  },
+                  {
+                    host: "antigravity",
+                    session_id: "sess-removed",
+                    session_name: maliciousTitle,
+                    account_label: null,
+                    cwd: "/srv/docs",
+                    busy: true,
+                    seat: null,
+                    why_not: null,
+                    was_seat: {
+                      line: "team",
+                      seat: "removed",
+                      reason: "unregistered",
+                      at: "2026-12-26T08:00:00.000Z",
+                      held: false,
+                      waiting: null,
+                    },
+                  },
+                  {
+                    host: "claude-code",
+                    session_id: "sess-held",
+                    session_name: "solo-desk:frontend",
+                    account_label: "work",
+                    cwd: "/srv/app",
+                    busy: false,
+                    seat: null,
+                    why_not: null,
+                    was_seat: {
+                      line: "solo-desk",
+                      seat: "frontend",
+                      reason: "rebound",
+                      at: "2026-12-26T07:00:00.000Z",
+                      held: true,
+                      waiting: 0,
+                    },
+                  },
+                  {
+                    host: "claude-code",
+                    session_id: "sess-left-hub",
+                    session_name: "solo-desk:lead",
+                    account_label: "work",
+                    cwd: "/srv/app",
+                    busy: false,
+                    seat: null,
+                    why_not: null,
+                    was_seat: {
+                      line: "solo-desk",
+                      seat: "lead",
+                      reason: "left",
+                      at: null,
+                      held: false,
+                      waiting: 0,
+                    },
+                  },
+                ],
+                more: 0,
+              },
+            };
+          }
+          if (op === "rules.show") {
+            return {
+              ok: true as const,
+              result: { rules: { version: 1, star: { hub: "lead" } } },
+            };
+          }
+          if (op === "status.get") {
+            return {
+              ok: true as const,
+              result: line === "team" ? [helperObj] : [frontendObj],
+            };
+          }
+          if (op === "seat.rebind") {
+            rebindRequests.push({ line, params });
+            return { ok: true as const, result: {} };
+          }
+          return { ok: true as const, result: {} };
+        };
+
+        const ctrl = createSeatRebindController({
+          page,
+          ask: ask as never,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          copyText: (text) => copied.push(text),
+          showReceipt: (msg) => receipts.push(msg),
+          onSeatRebound: (line, seat) => {
+            reboundCalls.push({ line, seat });
+          },
+          draw: () => {},
+        });
+
+        await ctrl.openRebindSeatSheet("frontend", "solo-desk");
+        const sheet = dom.el("seat-rebind-sheet");
+        const words = (n: FakeEl): string =>
+          `${n.textContent}${n.children.map((c) => words(c as FakeEl)).join(" ")}`;
+
+        // Plain session without was_seat marks nothing
+        const plainRow = dom.findAll(
+          sheet,
+          (n) => n.getAttribute("data-session-id") === "sess-plain",
+        )[0];
+        assert.ok(plainRow);
+        assert.equal(dom.findAll(plainRow, (n) => n.className.includes("sr-was-seat")).length, 0);
+
+        // Malicious session title is quoted plain text with zero injected <img> elements
+        assert.equal(dom.findAll(sheet, (n) => n.tag === "img").length, 0);
+        const removedRow = dom.findAll(
+          sheet,
+          (n) => n.getAttribute("data-session-id") === "sess-removed",
+        )[0];
+        assert.ok(removedRow);
+        const quotedTitleEl = dom.findAll(removedRow, (n) =>
+          n.className.includes("sr-session-quoted"),
+        )[0];
+        assert.equal(quotedTitleEl?.textContent, quoted(maliciousTitle));
+
+        // Copy button on unregistered seat copies "join team:removed" and shows receipt
+        const copyJoinBtn = dom.findAll(
+          removedRow,
+          (n) => n.getAttribute("data-copy-was-join") === "join team:removed",
+        )[0];
+        assert.ok(copyJoinBtn);
+        await copyJoinBtn.dispatch("click");
+        assert.deepEqual(copied, ["join team:removed"]);
+        assert.deepEqual(receipts, ['Copied "join team:removed".']);
+
+        // Held seat shows clear note without a give-back button
+        const heldRow = dom.findAll(
+          sheet,
+          (n) => n.getAttribute("data-session-id") === "sess-held",
+        )[0];
+        assert.ok(heldRow);
+        assert.match(words(heldRow), /Another session holds solo-desk:frontend now\./);
+        assert.equal(
+          dom.findAll(heldRow, (n) => n.className.includes("sr-was-give-btn")).length,
+          0,
+        );
+
+        // Protected hub seat via give-back shortcut shows terminal-only instruction with Back button
+        const giveHubBtn = dom.findAll(
+          sheet,
+          (n) => n.getAttribute("data-give-was-seat") === "solo-desk:lead",
+        )[0];
+        assert.ok(giveHubBtn);
+        await giveHubBtn.dispatch("click");
+        await new Promise((r) => setTimeout(r, 0));
+        assert.match(words(sheet), /batolin seat rebind lead SESSION_ID --line solo-desk/);
+        const termBackBtn = dom.findAll(
+          sheet,
+          (n) => n.tag === "button" && n.textContent === "Back",
+        )[0];
+        assert.ok(termBackBtn);
+        await termBackBtn.dispatch("click");
+
+        // Free left seat (`team:helper`) opens confirmation for `team:helper` and rebinds with `expect_instance: null`
+        const giveHelperBtn = dom.findAll(
+          sheet,
+          (n) => n.getAttribute("data-give-was-seat") === "team:helper",
+        )[0];
+        assert.ok(giveHelperBtn);
+        await giveHelperBtn.dispatch("click");
+        await new Promise((r) => setTimeout(r, 0));
+        assert.match(words(sheet), /Change session for team:helper\?/);
+        const confirmBtn = dom.findAll(sheet, (n) => n.id === "sr-confirm-rebind-btn")[0];
+        assert.ok(confirmBtn);
+        await confirmBtn.dispatch("click");
+        await new Promise((r) => setTimeout(r, 0));
+        assert.deepEqual(rebindRequests, [
+          {
+            line: "team",
+            params: {
+              line: "team",
+              seat: "helper",
+              session_id: "sess-left-helper",
+              expect_instance: null,
+            },
+          },
+        ]);
+        assert.deepEqual(reboundCalls, [{ line: "team", seat: "helper" }]);
       } finally {
         dom.restore();
       }
