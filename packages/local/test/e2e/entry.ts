@@ -72,6 +72,7 @@ const { main } = (await import(
   new URL("cli/main.ts", src).href
 )) as typeof import("../../src/cli/main.ts");
 processTreeForTests.inHostSession = async () => false;
+processTreeForTests.hostOfSession = async () => null;
 
 if (process.env[E2E_TERMINAL_ENV] === "1") {
   for (const stream of [process.stdin, process.stdout, process.stderr]) {

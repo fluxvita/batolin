@@ -14,7 +14,7 @@ import {
   SESSION_ENV as CLAUDE_CODE_SESSION_ENV,
 } from "../adapters/claude-code/declaration.ts";
 import { HOST as CODEX, SESSION_ENV as CODEX_SESSION_ENV } from "../adapters/codex/declaration.ts";
-import { insideHost } from "../local/host-process.ts";
+import { hostAbove, insideHost } from "../local/host-process.ts";
 import { ancestors, ProcessSnapshots } from "../local/proctree.ts";
 
 /** Every built-in adapter's host kind and its session variables. */
@@ -65,7 +65,23 @@ export async function inHostSession(
 }
 
 /**
- * In place of inHostSession for a test run (tests may run inside a host session themselves).
+ * The builtin host this process runs in by its process tree, the nearest one; null when there is
+ * none or it cannot be told. For what is said to a session, never for what it may do.
+ */
+export async function hostOfSession(
+  pid: number = process.pid,
+  snapshots: ProcessSnapshots = new ProcessSnapshots(),
+): Promise<string | null> {
+  const table = await snapshots.fresh();
+  if (table === null || !table.has(pid)) return null;
+  return hostAbove(table, await snapshots.commandsOf(table, ancestors(table, pid).slice(1)), pid);
+}
+
+/**
+ * In place of inHostSession and hostOfSession for a test run (tests may run inside a host session themselves).
  * Set in-process only: nothing a command is given can set it.
  */
-export const processTreeForTests: { inHostSession?: () => Promise<boolean> } = {};
+export const processTreeForTests: {
+  inHostSession?: () => Promise<boolean>;
+  hostOfSession?: () => Promise<string | null>;
+} = {};

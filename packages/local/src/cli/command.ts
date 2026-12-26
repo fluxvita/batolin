@@ -73,6 +73,8 @@ export interface CommandContext {
    * session variables cleared (4.13 "接入命令").
    */
   inHostSession?: () => Promise<boolean>;
+  /** The builtin host this command runs in by its process tree (session-env.ts hostOfSession). */
+  hostAbove?: () => Promise<string | null>;
   /** The global --line, when given (a command that takes a line name itself reads it here). */
   line?: string;
   /**
