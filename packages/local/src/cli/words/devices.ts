@@ -38,7 +38,7 @@ export const zh: Chinese<typeof en> = {
   itself: ["9f12d710", "这就是你正在用的这台：batolin device reset-key 会吊销它，并换一把新的密钥"],
   to_confirm: ["edfba20c", "要吊销电脑 {device}，到这里确认："],
   revocation: ["0be96be8", "吊销电脑 {device}"],
-  unchanged: ["2302f70e", "这台电脑没有吊销"],
+  unchanged: ["2302f70e", "没有吊销那台电脑"],
   done: ["8ee6eb0d", "电脑 {device} 已经吊销"],
   no_such: ["cac16a39", "你没有这台电脑"],
   no_such_admin: [
