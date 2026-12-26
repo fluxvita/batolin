@@ -182,8 +182,8 @@ export function checkUserRemove(
 
 /**
  * What a confirmed user.remove removes, as it is now, in the confirmation's transaction. Refused
- * (lines_changed) when it would take more of other people's than the page showed, or the name
- * could be given again there and cannot now; whatever else changed goes along.
+ * (lines_changed) when it would take more of other people's than the page showed, or (name_kept) the
+ * name could be given again there and cannot now; whatever else changed goes along.
  */
 export function toRemove(
   db: DatabaseSync,
@@ -205,7 +205,7 @@ export function toRemove(
   }
   if (!p.name_kept && nameKept(db, p.name)) {
     throw new ControlError(
-      "lines_changed",
+      "name_kept",
       `the name ${p.name} could be given again when this was asked for, and cannot now: ask again`,
     );
   }

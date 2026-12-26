@@ -1382,7 +1382,7 @@ export class Proposals {
       const shown = { devices: [], collaborators };
       this.lineGone(proposalId, line, ops.removeLine(r.user, { line, shown }), now, {
         by: null,
-        because: "user_removed",
+        removed: r.stable,
       });
     }
     for (const { line, owner } of r.takesPart) {
@@ -1479,14 +1479,14 @@ export class Proposals {
 
   /**
    * What follows from a line removed: the proposals waiting that are about it alone are void; whoever
-   * took part is told, its owner too unless the line went with their account (`because`).
+   * took part is told, its owner too unless the line went with the owner's account, `removed`.
    */
   private lineGone(
     proposalId: string,
     line: string,
     gone: RemovedLine,
     now: number,
-    { by, because }: { by: string | null; because?: "user_removed" },
+    { by, removed }: { by: string | null; removed?: string },
   ): void {
     const waiting = this.o.db
       .prepare(
@@ -1497,7 +1497,7 @@ export class Proposals {
       )
       .all(now, proposalId, line) as { id: string }[];
     for (const w of waiting) this.notifyPendingChanged(w.id);
-    const told = because === undefined ? [gone.owner, ...gone.collaborators] : gone.collaborators;
+    const told = removed === undefined ? [gone.owner, ...gone.collaborators] : gone.collaborators;
     for (const to of told) {
       const owner = to === gone.owner;
       addNotice(
@@ -1506,7 +1506,7 @@ export class Proposals {
         {
           event: "line.removed",
           line,
-          ...(because === undefined ? {} : { because }),
+          ...(removed === undefined ? {} : { because: "user_removed", account: removed }),
           version: gone.version,
           proposal_id: proposalId,
           // A device's name is its user's to see (6.2).

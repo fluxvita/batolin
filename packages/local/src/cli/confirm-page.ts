@@ -17,6 +17,7 @@ import { invitePage, unknownDevices } from "./invite-page.ts";
 import { nameLines, short } from "./names.ts";
 import { personTime } from "./person-time.ts";
 import { visible } from "./picker.ts";
+import { userRemovePage } from "./user-remove-page.ts";
 
 interface Shown {
   device: string;
@@ -187,6 +188,9 @@ export function confirmPage(content: Record<string, unknown>): string[] {
       );
       break;
     }
+    case "user.remove":
+      lines.push(...userRemovePage(params, { line: lineName, user }));
+      break;
     case "device.revoke":
       lines.push(
         "  revoke a device, for good:",
@@ -239,6 +243,10 @@ export function confirmSummary(content: Record<string, unknown>): string {
   if (content["kind"] === "line.remove") {
     const line = ((content["params"] ?? {}) as Record<string, unknown>)["line"];
     return `${head}: line ${lineName(line)} goes, for good`;
+  }
+  if (content["kind"] === "user.remove") {
+    const name = ((content["params"] ?? {}) as Record<string, unknown>)["name"];
+    return `${head}: the account lan:${text(name)} goes, for good`;
   }
   if (content["kind"] !== "line.rules") return head;
   const params = (content["params"] ?? {}) as Record<string, unknown>;

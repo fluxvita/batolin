@@ -14,7 +14,10 @@ import { inCurly } from "../names.ts";
 import { acceptedWaits, namesOpened } from "./opened.ts";
 
 /** What each notice says. */
-const SAYS: Record<string, (device: string, how: string, by: string, line: string) => string> = {
+const SAYS: Record<
+  string,
+  (device: string, how: string, by: string, line: string, account: string) => string
+> = {
   "passkey.added": () => "a passkey was registered on your account",
   "passkey.removed": () => "a passkey was removed from your account",
   "passkey.reset": () => "your passkeys were reset by the deployment's administrator",
@@ -29,8 +32,12 @@ const SAYS: Record<string, (device: string, how: string, by: string, line: strin
     by === ""
       ? "your account's confirm keys were reset on the hub's machine: your devices confirm nothing until each has a new one"
       : `your account's confirm keys were reset by the hub's administrator${by}: your devices confirm nothing until one of them is given the reset code (batolin device confirm-key reset --code -). If you did not ask for it, ask them why at once`,
-  "line.removed": (device, _how, _by, line) =>
-    `the line ${line} was removed${device === "" ? " by its owner" : ` (confirmed on your device ${device})`}`,
+  "line.removed": (device, _how, _by, line, account) =>
+    account !== ""
+      ? `the line ${line} is gone from the hub: its owner ${account} was removed by the hub's administrator`
+      : `the line ${line} was removed${device === "" ? " by its owner" : ` (confirmed on your device ${device})`}`,
+  "user.removed": (_device, _how, by, _line, account) =>
+    `the account ${account} was removed from this hub${by}`,
 };
 
 const HOW: Record<string, string> = {
@@ -57,6 +64,12 @@ const OF_CODES: Record<string, (account: string, on: string) => string> = {
 const NOTHING_OPENED = (account: string, line: string) =>
   `${account} accepted your invitation to ${line}. Their seats and yours cannot write to each other until you allow it in the line's rules.`;
 
+/** user.removed as an owner of its lines is told (SAYS has the administrator's). */
+const ACCOUNT_LEFT = "user.removed from lines";
+/** Which text a notice has. */
+const kindOf = (n: Record<string, unknown>) =>
+  n["action"] === "user.removed" && Array.isArray(n["lines"]) ? ACCOUNT_LEFT : plain(n["action"]);
+
 /** Of invitations (5.11 "邀请"): the other person's account, and the line. */
 const OF_INVITES: Record<
   string,
@@ -76,6 +89,9 @@ const OF_INVITES: Record<
     }
     return NOTHING_OPENED(account, line);
   },
+  // To the owners of lines it took part in: nothing done to their own account.
+  [ACCOUNT_LEFT]: (account, _line, n) =>
+    `the hub's administrator removed the account ${account}: it no longer takes part in ${(n["lines"] as unknown[]).map(plain).join(", ")}`,
   "invite.declined": (account, line) => `${account} declined your invitation to ${line}`,
   "invite.expired": (account, line) =>
     `your invitation of ${account} to ${line} was not accepted in time. To ask again: batolin invite create ${line} --to ${account.replace(/^lan:/, "")}`,
@@ -143,7 +159,7 @@ export function noticesText(
 ): string {
   const lan = upstream === "the hub";
   const lines = notices.map((n) => {
-    const action = plain(n["action"]);
+    const action = kindOf(n);
     const at = when(n["at"]);
     const says = SAYS[action];
     const what =
@@ -168,11 +184,12 @@ export function noticesText(
                     ? ` (confirmed on ${action === "user.reset" ? "their" : "your"} device ${inCurly(plain(n["reason"]))})`
                     : "",
                 inCurly(plain(n["line"])),
+                plain(n["account"]),
               );
     return `batolin: !! ${at}: ${what}`;
   });
   // An invitation is nothing done to the account: no warning goes with it.
-  if (notices.every((n) => OF_INVITES[plain(n["action"])] !== undefined)) {
+  if (notices.every((n) => OF_INVITES[kindOf(n)] !== undefined)) {
     return [`batolin: !! notices from ${upstream}:`, ...lines, ""].join("\n");
   }
   return [

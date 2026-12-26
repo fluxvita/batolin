@@ -48,6 +48,7 @@ export const NOTICE_EVENTS: readonly NoticeEvent[] = [
   "invite.declined",
   "invite.expired",
   "invite.opened",
+  "user.removed",
 ];
 
 /** To a LAN hub's administrator, of a code they gave: whose, and on which device (0053). */
@@ -97,11 +98,13 @@ export interface LineRemovedNotice extends Notice {
     owner: boolean;
     /** This user's devices that took part in it. */
     devices: string[];
+    /** Its owner, when the line went with their account (`because`: user_removed, 5.11). */
+    account?: string;
   };
 }
 
 function lineRemoved(f: Record<string, unknown>, seq: number, at: number): Notice | string {
-  const { line, version, proposal_id, by, owner, devices } = f;
+  const { line, version, proposal_id, by, owner, devices, because, account } = f;
   const why = (what: string) => `line.removed ${seq}: ${what}`;
   if (!isName(line)) return why("line is not a line name");
   if (typeof version !== "number" || !Number.isSafeInteger(version)) {
@@ -124,6 +127,9 @@ function lineRemoved(f: Record<string, unknown>, seq: number, at: number): Notic
     proposal_id,
     owner,
     devices: devices as string[],
+    ...(because === "user_removed" && typeof account === "string" && LOCAL_ACCOUNT.test(account)
+      ? { account }
+      : {}),
   };
   return { seq, event: "line.removed", at, device_name: by, method: null, removed };
 }
@@ -182,6 +188,19 @@ export function parseNotice(f: Record<string, unknown>): Notice | string {
     }
     const about = { invite: { line, account, ...openedOf(f) } };
     return { seq, event: event as NoticeEvent, at, device_name: null, method: null, ...about };
+  }
+  if (event === "user.removed") {
+    const { account, lines, by } = f;
+    if (typeof account !== "string" || !LOCAL_ACCOUNT.test(account)) {
+      return `${event} ${seq}: account is not a local account`;
+    }
+    if (lines !== null && (!Array.isArray(lines) || !lines.every(isName))) {
+      return `${event} ${seq}: lines is not a list of lines, nor null`;
+    }
+    if (by !== null && (typeof by !== "string" || deviceNameProblem(by) !== null)) {
+      return `${event} ${seq}: by is not a device name, nor null`;
+    }
+    return { seq, event, at, device_name: null, method: by, account: { account, lines } };
   }
   if (CODE_EVENTS.includes(event)) {
     const { account, device_name: device, check_code } = f;
@@ -401,8 +420,8 @@ export class NoticeKeeper {
 
 /** What is kept of a line.removed notice: not the devices, which are of no use later. */
 function keptRemoved(n: Notice): Notice {
-  const { line, own } = (n as LineRemovedNotice).removed;
-  return { ...n, removed: { line, own } };
+  const { line, own, account } = (n as LineRemovedNotice).removed;
+  return { ...n, removed: { line, own, ...(account === undefined ? {} : { account }) } };
 }
 
 /** A notice as the run log records it (4.14 `notice`): action, device and reason. */
@@ -433,9 +452,11 @@ export interface HelloNotice {
   line?: string;
   /** confirm_key.added: by a reset code. */
   how?: string;
-  /** CODE_EVENTS: whose account, and the device's check code. */
+  /** CODE_EVENTS, user.removed: whose account; line.removed: its owner's, removed. The check code. */
   account?: string;
   check_code?: string;
+  /** user.removed (NoticeAccount). */
+  lines?: string[] | null;
   /** invite.accepted (NoticeInvite). */
   opens?: string;
   match?: OpenedName[];
@@ -462,7 +483,13 @@ export function helloNotices(
         device: n.device_name,
         reason: n.method,
         ...n.key,
-        ...(n.removed === undefined ? {} : { line: n.removed.line }),
+        ...(n.removed === undefined
+          ? {}
+          : {
+              line: n.removed.line,
+              ...(n.removed.account === undefined ? {} : { account: n.removed.account }),
+            }),
+        ...n.account,
         ...n.pairing,
         ...n.invite,
         // Done on this device: the command line does not warn of it (5.11).

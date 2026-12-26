@@ -51,7 +51,7 @@ import { hookInstall, hookPrint, hookUninstall } from "./commands/hook-setup.ts"
 import { hubAccept, hubStart, hubStatusCommand, hubStop, hubUserReset } from "./commands/hub.ts";
 import { hubHandoverCommand } from "./commands/hub-handover.ts";
 import { hubRemove } from "./commands/hub-remove.ts";
-import { hubUserAdd, hubUserLs } from "./commands/hub-user.ts";
+import { hubUserAdd, hubUserLs, hubUserRemove } from "./commands/hub-user.ts";
 import {
   inviteAccept,
   inviteDecline,
@@ -152,6 +152,7 @@ export const COMMANDS: readonly Command[] = [
   hubStart,
   hubStop,
   hubStatusCommand,
+  hubUserRemove,
   hubUserReset,
   hubUserAdd,
   hubUserLs,

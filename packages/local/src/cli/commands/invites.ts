@@ -30,7 +30,7 @@ import { type Submitted, showable, waitForProposal } from "../proposal-wait.ts";
 const OLD_HUB = "the batolin on the hub's computer does not take invitations yet: upgrade it there";
 
 /** What a hub of an earlier batolin answers: it knows neither the kinds nor the operations. */
-const fromOldHub = (e: RequestError) =>
+export const fromOldHub = (e: RequestError) =>
   e.code === "unknown_op" || (e.code === "not_allowed" && /this kind of proposal/.test(e.message));
 
 /** `ask`'s answer; a refusal said in this command's words when `words` has them. */

@@ -82,7 +82,10 @@ const PROPOSAL_KEPT_MS = 90 * 24 * 60 * 60 * 1000;
 /** A line removed on another computer, still here (5.0; local.status `ending_lines`). */
 export interface EndingLine {
   line: string;
-  /** The device it was confirmed on, by its name; null when not known, or another user's. */
+  /**
+   * The device it was confirmed on, by its name; null when not known. Of another user's line
+   * (`clears_at` null): that user's account, if the line went with it, else null.
+   */
   by: string | null;
   /** When it was removed, Unix seconds. */
   at: number;

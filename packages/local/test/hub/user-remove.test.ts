@@ -93,8 +93,14 @@ describe("user.remove (5.11)", () => {
     ]);
     const [removed, ...more] = h.told("maria", "line.removed");
     assert.deepEqual(
-      [removed?.["line"], removed?.["because"], removed?.["owner"], more.length],
-      ["docs", "user_removed", false, 0],
+      [
+        removed?.["line"],
+        removed?.["because"],
+        removed?.["account"],
+        removed?.["owner"],
+        more.length,
+      ],
+      ["docs", "user_removed", "lan:alice", false, 0],
     );
     assert.deepEqual(h.told("julian", "line.removed"), []);
   });
@@ -308,7 +314,7 @@ describe("names that are not given again", () => {
     const alice = await h.device(h.user("alice"), "laptop");
     const asked = await h.ask(h.admin, "user.remove", { name: "alice" });
     await h.done(alice, "line.create", { name: "hers", rules: RULES });
-    assert.match(JSON.stringify(await h.decide(h.admin, asked)), /"lines_changed"/);
+    assert.match(JSON.stringify(await h.decide(h.admin, asked)), /"name_kept"/);
     // Once only: asked again, it is on the page.
     const next = await h.ask(h.admin, "user.remove", { name: "alice" });
     assert.equal((await h.content(h.admin, next))["name_kept"], true);

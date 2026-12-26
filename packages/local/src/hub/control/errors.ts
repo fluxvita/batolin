@@ -15,6 +15,7 @@ export const CONTROL_ERROR_CODES = [
   "rules_changed",
   // 5.10 device.lines: the device's lines changed since the proposal was made (a reason).
   "lines_changed",
+  "name_kept",
   // 5.11 "放开": the person has a computer that was not on the page confirmed (a reason).
   "devices_changed",
   "invite_invalid",

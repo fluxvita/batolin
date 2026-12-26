@@ -42,6 +42,7 @@ export const DEVICE_PROPOSAL_KINDS: readonly string[] = [
   "device.rejoin",
   "user.add",
   "user.reset",
+  "user.remove",
   "hub.handover",
   "invite.revoke",
   "invite.accept",

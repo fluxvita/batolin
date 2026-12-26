@@ -11,7 +11,6 @@ import type { AddressInfo } from "node:net";
 import { networkInterfaces } from "node:os";
 import { dirname, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { registrations } from "../../cloud/registrations.ts";
 import { readOwnFile, sweepReplaceTemps } from "../../files.ts";
 import { prepareHome } from "../../home.ts";
 import { acquirePidLock, releasePidLock } from "../../local/lock.ts";
@@ -324,14 +323,9 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
     // The hand-over (5.11 "移交中枢"): made below, once the proposals are; reached through these.
     let handover: Handover | null = null;
     const handing = (): Handover => handover as Handover;
-    // Whether this computer is one of those: the device joined from the data directory the hub is in, or
-    // (a hub run by an operating system user of its own) one connected over 127.0.0.1 now.
-    const hubIsOn = (ids: readonly string[]) => {
-      const here = registrations(dirname(checked.path)).flatMap(({ cloud }) =>
-        cloud.kind === "present" ? [cloud.file.device_id] : [],
-      );
-      return ids.some((d) => here.includes(d) || devices?.fromLoopback(d) === true);
-    };
+    // Whether this computer is one of those: its local process is connected over 127.0.0.1. While it is
+    // not, that cannot be told (a guardrail).
+    const hubIsOn = (ids: readonly string[]) => ids.some((d) => devices?.fromLoopback(d) === true);
     // A LAN hub has several addresses: its proposals name the network (5.11).
     const proposals = new Proposals({
       db,

@@ -15,8 +15,9 @@ import { viaHub } from "../hub-connection.ts";
 import { personTime } from "../person-time.ts";
 import { visible } from "../picker.ts";
 import { type Submitted, showable } from "../proposal-wait.ts";
+import { removedText } from "../user-remove-page.ts";
 import { expiresIn } from "./collaborators.ts";
-import { invitationAsked, listed, THEN_ASK_THEM, takenPrefix } from "./invites.ts";
+import { fromOldHub, invitationAsked, listed, THEN_ASK_THEM, takenPrefix } from "./invites.ts";
 
 /** The hub's address as another computer gives it; null when only this one's own is known. */
 function addressOf(ctx: CommandContext): string | null {
@@ -312,4 +313,80 @@ export const hubUserLs: Command = {
     );
     return EXIT.ok;
   },
+};
+
+export const hubUserRemove: Command = {
+  name: "hub user remove",
+  summary: "remove a person's account from your LAN hub, with its devices and its lines, for good",
+  usage: "batolin hub user remove <name> [--passphrase-file <path>]",
+  options: { "passphrase-file": { type: "string" } },
+  async run(ctx, { values, positionals }) {
+    if (positionals.length !== 1) throw new UsageError("takes the account's name");
+    const name = accountName(positionals[0] as string);
+    const file = values["passphrase-file"];
+    const passphraseFile = typeof file === "string" ? file : undefined;
+    const client = await ctx.connect();
+    let submitted: Submitted;
+    try {
+      submitted = (await viaHub(ctx, client, "cloud.propose", {
+        kind: "user.remove",
+        params: { name },
+      })) as Submitted;
+    } catch (err) {
+      if (err instanceof RequestError && fromOldHub(err)) {
+        throw new RequestError({ code: err.code, message: OLD_HUB_REMOVES_NOT });
+      }
+      throw err;
+    }
+    if (!showable(submitted)) {
+      throw new RequestError({ code: "internal", message: "cloud.propose gave no proposal id" });
+    }
+    const id = submitted.proposal_id;
+    let answer: Record<string, unknown> = {};
+    let page: Record<string, unknown> = {};
+    const ask = inTerminal(ctx) ? (q: string) => askInTerminal(ctx, q) : null;
+    const done = await confirmHere(ctx, {
+      ...{ command: "batolin hub user remove", submitted, kind: "user.remove" },
+      ...{ passphraseFile, ask },
+      onAnswer: (given, content) => {
+        answer = given;
+        page = (content["params"] ?? {}) as Record<string, unknown>;
+      },
+    });
+    const removed = answer["removed"] as Parameters<typeof removedText>[1] | undefined;
+    if (done === "confirmed" && removed !== undefined) {
+      ctx.emit({ state: "removed", account: `lan:${name}`, ...removed }, () =>
+        removedText(page, removed).map(visible).join("\n"),
+      );
+      return EXIT.ok;
+    }
+    if (done === "leave" || done === "left") {
+      ctx.emit({ state: "submitted", proposal_id: id }, () => `submitted: ${id}`);
+      return EXIT.ok;
+    }
+    if (done === "confirmed" || done === "sent") {
+      const message = `the account lan:${name} may be removed, but the hub's answer did not arrive: batolin hub user ls shows whether it is there still`;
+      throw new RequestError({ code: "internal", message });
+    }
+    if (done === "failed") {
+      const reason = String(answer["reason"]);
+      throw new RequestError({
+        code: "not_allowed",
+        message: `nothing was removed: ${NOT_REMOVED[reason]?.(name) ?? visible(reason)}`,
+      });
+    }
+    ctx.emit({ state: done, proposal_id: id }, () => `the account lan:${name}: ${done}`);
+    return EXIT.error;
+  },
+};
+
+const OLD_HUB_REMOVES_NOT =
+  "the batolin on the hub's computer cannot remove an account yet: upgrade it there. Nothing was removed";
+
+/** Why a removal that was confirmed was not carried out. */
+const NOT_REMOVED: Record<string, (name: string) => string> = {
+  lines_changed: (name) =>
+    `more of what is other people's would go with lan:${name} than the page showed. Run it again to see it`,
+  name_kept: (name) =>
+    `the name "${name}" can no longer be given to an account again, which the page did not say. Run it again to see it`,
 };
