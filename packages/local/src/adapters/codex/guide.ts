@@ -11,6 +11,8 @@ export const GUIDE_PART: GuidePart = {
 Unless your seat runs with full access, batolin is all your commands reach on the network, and not
 all of batolin: you see the seats, send, reply, wait and read your messages. You cannot add
 --urgent, join or leave a line, or say what your seat is for: tell your user if that is needed.
+With other people on the line you may get messages and not be able to answer them: batolin status
+says so, and what your user can do.
 Messages come with your next turn, never into one that runs.`,
   tool: `${ONLY_ITS_OWN}
 Messages come with your next turn, never into one that runs.`,

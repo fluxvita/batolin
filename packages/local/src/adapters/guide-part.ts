@@ -12,4 +12,4 @@ export interface GuidePart {
 }
 
 /** Said of a host where nothing is different: written out, so that a new host's is not forgotten. */
-export const NOTHING_DIFFERENT = "Nothing is different here: all of the above goes.";
+export const NOTHING_DIFFERENT = "Nothing is different here: all of the above holds.";
