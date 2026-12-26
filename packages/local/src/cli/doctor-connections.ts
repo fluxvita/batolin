@@ -3,7 +3,7 @@
 
 import type { RequestError } from "../client.ts";
 import { type ConnectionCounts, operatorFull } from "../local/connection-caps.ts";
-import { inARow, type Language } from "./words/catalogue.ts";
+import { inARow, type Language, ours } from "./words/catalogue.ts";
 import { doctorWords } from "./words/doctor.ts";
 
 /** From this share of a cap on, a warning. */
@@ -53,7 +53,10 @@ function holders(language: Language, c: ConnectionCounts["sessions"]): string {
   const say = doctorWords(language);
   const who = (c.top ?? []).map((s) => {
     const name = s.name === null ? null : `${s.line}:${s.name}`;
-    const session = { host: s.host ?? say("a_host"), id: s.session_id ?? say("id_unknown") };
+    const session = {
+      host: s.host ?? ours(say("a_host")),
+      id: s.session_id ?? ours(say("id_unknown")),
+    };
     return say("holds", { who: name ?? say("a_session", session), open: String(s.open) });
   });
   return who.length === 0 ? "" : say("holders", { list: inARow(who, language) });

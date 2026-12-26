@@ -11,7 +11,7 @@ import { hubStanding, leftHub } from "../local/hub-standing.ts";
 import { VERSION } from "../version.ts";
 import { newerThanThis } from "./hub-renew.ts";
 import { visible } from "./picker.ts";
-import { inARow, type Language } from "./words/catalogue.ts";
+import { inARow, type Language, ours } from "./words/catalogue.ts";
 import { doctorWords } from "./words/doctor.ts";
 
 type Finding = Check & { host: string };
@@ -76,7 +76,7 @@ export function lanCloudChecks(
   if (c === undefined || c.mode !== "lan") return [];
   const say = doctorWords(language);
   const out: Finding[] = [];
-  const hub = visible(c.origin ?? say("the_hub"));
+  const hub = c.origin == null ? ours(say("the_hub")) : visible(c.origin);
   if (c.state === "offline") {
     const last = c.last_connected_at ?? null;
     const lastMs = last === null ? Number.NaN : Date.parse(last);
@@ -210,7 +210,8 @@ export async function hubMachineChecks(
         ? say("hub_listen_lost", { address: visible(listen.lost) })
         : say("hub_address_lost", {
             address: visible(listen.lost),
-            interface: visible(listen.interface ?? say("its_interface")),
+            interface:
+              listen.interface == null ? ours(say("its_interface")) : visible(listen.interface),
           }),
     });
   }

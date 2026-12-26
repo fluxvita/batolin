@@ -422,18 +422,18 @@ export const zh: Chinese<typeof en> = {
   ],
   plugin_refused: [
     "5e8c0eab",
-    "消息送不到它的会话，重启它才行：{which} 还在用 batolin 的 {was} 版插件，它和 batolin {version} 对不上",
+    "消息送不到 {which} 的会话：它用的还是 batolin 的旧插件 {was}，和 batolin {version} 不能一起工作。重启它就好",
   ],
   plugin_not_reloaded: [
     "87b4723e",
-    "{which} 还在用 batolin 的 {was} 版插件，重启它才会换成 {version}",
+    "{which} 用的还是 batolin 的旧插件 {was}：重启它才会用上 {version}",
   ],
-  plugin_home: ["ed617bd3", "用 {home} 的 {host}"],
-  plugin_profile: ["91438691", "{host}（配置档 {profile}）"],
+  plugin_home: ["ed617bd3", "{host}（{home}）"],
+  plugin_profile: ["91438691", "{host}（profile {profile}）"],
 
   not_taken_in: [
     "0a71eb7a",
-    "line {line} 上的席位 {seat} 没有启动：它用的账号 {account}，batolin 还没有在用（{others}）。执行 {command}；或者在 config.json 里这个席位的 start.env 里，用 {variable} 写一个已经在用的账号",
+    "line {line} 上的席位 {seat} 没有启动：它用的是 {account}，batolin 还没有在用（{others}）。执行 {command}；或者在 config.json 里这个席位的 start.env 里，用 {variable} 写一个已经在用的账号",
   ],
   none_taken_in: ["c1bdcd15", "现在一个都没有"],
   those_taken_in: ["8c91644b", "已经在用的：{accounts}"],
@@ -669,7 +669,7 @@ export const zh: Chinese<typeof en> = {
   holds: ["8f41fd4f", "{who} 占了 {open} 个"],
   a_session: ["70c59ee9", "{host} 的会话 {id}"],
   a_host: ["610cbdbb", "某个宿主"],
-  id_unknown: ["b99520f7", "不清楚"],
+  id_unknown: ["b99520f7", "（不清楚是哪个）"],
   too_many: ["e001aef5", "连接太多：你自己在会话外的命令（最多 {max} 个）"],
   a_process: ["d174645e", "进程 {pid}"],
   a_process_named: ["6cf17253", "进程 {pid}（{command}）"],
@@ -807,12 +807,12 @@ export const zh: Chinese<typeof en> = {
     "Claude Code {version} 的测试在 {step} 这一步失败：{why}。什么都没有记",
   ],
   probe_removed: ["760a6bfe", "清掉了以前测试留下的会话：{name}"],
-  probe_interrupted: ["d512d96e", "被中断了"],
+  probe_interrupted: ["d512d96e", "已中断"],
   probe_out_of_time: ["a9b175f5", "超过了测试的时限"],
   probe_no_version: ["87062ebe", "读不出 Claude Code 的版本"],
   probe_not_cleaned: ["4663a017", "测试会话没有清理掉：{why}"],
   probe_not_recorded: ["9bae4537", "没能记下这个版本：{why}"],
-  ps_failed: ["68595459", "ps 没有执行成"],
+  ps_failed: ["68595459", "ps 执行失败"],
 };
 
 export const doctorWords = (language: Language) => speaker(en, zh, language);

@@ -30,7 +30,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Language } from "./cli/words/catalogue.ts";
+import { type Language, ours } from "./cli/words/catalogue.ts";
 import { doctorWords } from "./cli/words/doctor.ts";
 import { checkOwnDir, openOwnFile, readOwnFile } from "./files.ts";
 import { VERSION } from "./version.ts";
@@ -261,7 +261,7 @@ export function hookEntryProblems(
   const found: string[] = [];
   for (const [what, file] of [
     ["Node.js", target.node],
-    [say("entry_file"), target.main],
+    [ours(say("entry_file")), target.main],
   ] as const) {
     try {
       statSync(file);

@@ -95,7 +95,7 @@ import { isSession } from "../setup-run.ts";
 import { type SkillState, skillState } from "../skill.ts";
 import { startFailure, waitingForSession } from "../text.ts";
 import { paint, personLooks, signOf, waiting } from "../waiting.ts";
-import { inARow, type Language } from "../words/catalogue.ts";
+import { inARow, type Language, type Ours, ours } from "../words/catalogue.ts";
 import { doctorWords } from "../words/doctor.ts";
 import { hookState } from "./account.ts";
 import { geminiConfigDir } from "./antigravity-setup.ts";
@@ -335,7 +335,9 @@ export function cloudChecks(language: Language, c: CloudStatus | undefined): Fin
     const unbound = r.kind === "source" && r.last_error === "not_allowed";
     const line = shown(r.line);
     const when =
-      r.next_at === null ? say("next_connection") : say("at_time", { time: shown(r.next_at) });
+      r.next_at === null
+        ? ours(say("next_connection"))
+        : say("at_time", { time: shown(r.next_at) });
     out.push({
       level: "warning",
       code: "name_not_registered",
@@ -629,7 +631,8 @@ export function seatChecks(
       });
     }
     if (o.launcher?.code === "host_untrusted") {
-      const dir = typeof o.launcher.cwd === "string" ? shown(o.launcher.cwd) : say("its_directory");
+      const dir =
+        typeof o.launcher.cwd === "string" ? shown(o.launcher.cwd) : ours(say("its_directory"));
       const u = untrusted.get(seatKey(o.line, o.seat));
       untrusted.delete(seatKey(o.line, o.seat));
       const why = u?.why ?? say("host_untrusted", { dir });
@@ -910,11 +913,11 @@ export function turnChecks(language: Language, adapters: readonly OnlineAdapter[
  * An account environment in words: its variables, or the default one (an empty value is the
  * default, 4.14).
  */
-function envText(language: Language, env: Record<string, string>): string {
+function envText(language: Language, env: Record<string, string>): string | Ours {
   const vars = Object.entries(env)
     .filter(([, v]) => v !== "")
     .map(([k, v]) => `${k}=${shown(v)}`);
-  return vars.length === 0 ? doctorWords(language)("default_env") : vars.join(" ");
+  return vars.length === 0 ? ours(doctorWords(language)("default_env")) : vars.join(" ");
 }
 
 /** doctor --json's result (4.13). */
@@ -1090,6 +1093,80 @@ export function skillCheck(
   }
 }
 
+/** What the page of doctor is drawn from. */
+interface Drawn {
+  local: {
+    data_dir: string;
+    pid: number;
+    version: string;
+    started_at: string;
+    adapters?: Pick<OnlineAdapter, "host" | "version" | "builtin" | "online_since">[];
+    builtin_adapters?: Pick<BuiltinAdapterStatus, "host" | "state" | "pid">[];
+  };
+  device: ReturnType<typeof deviceKeyIn>;
+  cloud: Pick<CloudStatus, "state" | "origin" | "mode"> | undefined;
+  rules: CheckResult;
+  checks: readonly Check[];
+  notes: readonly string[];
+}
+
+/** One finding as a line. */
+const lineOf = (language: Language, c: Check) =>
+  seen(doctorWords(language)(c.level, { text: c.message }));
+
+/** The page a person reads, whole. */
+export function doctorPage(
+  language: Language,
+  { local, device, cloud, rules, checks, notes }: Drawn,
+): string {
+  const say = doctorWords(language);
+  const adapters = local.adapters ?? [];
+  const builtins = local.builtin_adapters ?? [];
+  const counts = countLevels(checks);
+  const state = (() => {
+    if (cloud === undefined) return say("cloud_unknown");
+    if (cloud.state === "none") return say("not_joined");
+    return say("state_at", { state: cloud.state, origin: cloud.origin ?? "?" });
+  })();
+  return [
+    say("data_dir", { dir: local.data_dir }),
+    say("local_process", {
+      ...{ pid: String(local.pid), version: local.version, time: local.started_at },
+    }),
+    say("command_line", { version: VERSION }),
+    // Unusable, it is among the findings below, as an error.
+    ...(device.kind === "unusable" ? [] : [deviceKeyText(language, device)]),
+    say(cloud?.mode === "lan" ? "hub_is" : "cloud_is", { state }),
+    say(rules.ok ? "rules_ok" : "rules_problems"),
+    // The rules checker says each in English; that there is none has been said.
+    ...(language === "zh" && rules.problems.length === 0
+      ? []
+      : formatProblems(rules)
+          .split("\n")
+          .map((l) => `  ${l}`)),
+    ...builtins.map(({ host, state, pid }) =>
+      pid === null
+        ? say("builtin_is", { host, state })
+        : say("builtin_pid", { host, state, pid: String(pid) }),
+    ),
+    adapters.length === 0 ? say("adapters_none") : say("adapters_online", { n: adapters.length }),
+    ...adapters.map((a) =>
+      say(a.builtin ? "adapter_builtin" : "adapter", {
+        adapter: a.version === null ? a.host : `${a.host} ${a.version}`,
+        time: a.online_since,
+      }),
+    ),
+    // The rules files' are listed above, with where they are.
+    ...checks.filter((c) => c.code !== "rules").map((c) => lineOf(language, c)),
+    ...notes.map((n) => say("note", { text: seen(n) })),
+    say("counts", {
+      errors: say("n_errors", { n: counts.error }),
+      warnings: say("n_warnings", { n: counts.warning }),
+      n: counts.info,
+    }),
+  ].join("\n");
+}
+
 /**
  * What doctor finds (4.13): the --json result, and its text. The command line's and batolin
  * ui's ("doctor 的结果": the checks are the command line's library, shared).
@@ -1100,8 +1177,6 @@ export async function doctorReport(
   verbose: boolean,
 ): Promise<{ json: DoctorJson; text: () => string; problems: boolean }> {
   const say = doctorWords(language);
-  // One finding as a line; `checkText`, in either language.
-  const lineOf = (c: Check) => seen(say(c.level, { text: c.message }));
   // What another file says that has no Chinese yet.
   const inEnglish = (text: string) => say("in_english", { text });
   // Connecting checks the data directory and the endpoint (4.2): a failure exits 4 with the
@@ -1127,7 +1202,7 @@ export async function doctorReport(
       checks: [check],
       device_key: deviceKeyJson(deviceKeyIn(ctx.env)),
     };
-    return { json, text: () => lineOf(check), problems: true };
+    return { json, text: () => lineOf(language, check), problems: true };
   }
   // A local process older than this command line may lack the newer fields: doctor still
   // reports what it has.
@@ -1168,7 +1243,7 @@ export async function doctorReport(
       checks: [check],
       device_key: deviceKeyJson(deviceKeyIn(ctx.env)),
     };
-    return { json, text: () => lineOf(check), problems: true };
+    return { json, text: () => lineOf(language, check), problems: true };
   }
   const rules = (await client.request("rules.check")) as CheckResult;
   const adapters = local.adapters ?? [];
@@ -1580,7 +1655,6 @@ export async function doctorReport(
     ...connectionChecks(language, local.connections),
     ...checks,
   ];
-  const counts = countLevels(all);
   const json: DoctorJson = {
     command_line: { version: VERSION },
     local,
@@ -1588,49 +1662,7 @@ export async function doctorReport(
     checks: all,
     device_key: deviceKeyJson(device),
   };
-  const state = (() => {
-    if (cloud === undefined) return say("cloud_unknown");
-    if (cloud.state === "none") return say("not_joined");
-    return say("state_at", { state: cloud.state, origin: cloud.origin ?? "?" });
-  })();
-  const text = () =>
-    [
-      say("data_dir", { dir: local.data_dir }),
-      say("local_process", {
-        ...{ pid: String(local.pid), version: local.version, time: local.started_at },
-      }),
-      say("command_line", { version: VERSION }),
-      // Unusable, it is among the findings below, as an error.
-      ...(device.kind === "unusable" ? [] : [deviceKeyText(language, device)]),
-      say(cloud?.mode === "lan" ? "hub_is" : "cloud_is", { state }),
-      say(rules.ok ? "rules_ok" : "rules_problems"),
-      // The rules checker says each in English; that there is none has been said.
-      ...(language === "zh" && rules.problems.length === 0
-        ? []
-        : formatProblems(rules)
-            .split("\n")
-            .map((l) => `  ${l}`)),
-      ...builtins.map(({ host, state, pid }) =>
-        pid === null
-          ? say("builtin_is", { host, state })
-          : say("builtin_pid", { host, state, pid: String(pid) }),
-      ),
-      adapters.length === 0 ? say("adapters_none") : say("adapters_online", { n: adapters.length }),
-      ...adapters.map((a) =>
-        say(a.builtin ? "adapter_builtin" : "adapter", {
-          adapter: a.version === null ? a.host : `${a.host} ${a.version}`,
-          time: a.online_since,
-        }),
-      ),
-      // The rules files' are listed above, with where they are.
-      ...all.filter((c) => c.code !== "rules").map(lineOf),
-      ...notes.map((n) => say("note", { text: seen(n) })),
-      say("counts", {
-        errors: say("n_errors", { n: counts.error }),
-        warnings: say("n_warnings", { n: counts.warning }),
-        n: counts.info,
-      }),
-    ].join("\n");
+  const text = () => doctorPage(language, { local, device, cloud, rules, checks: all, notes });
   return { json, text, problems: hasErrors(all) };
 }
 
