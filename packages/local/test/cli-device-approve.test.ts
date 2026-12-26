@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
-import { chmodSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable, Writable } from "node:stream";
@@ -424,6 +424,34 @@ describe("batolin device approve at a Chinese terminal (0054)", () => {
     const no = await r.run([other.userCode], { ask: () => false, chinese: true });
     assert.match(no.err, /\n要拒绝的是：提案 /);
     assert.deepEqual(no.said, ["已拒绝：那台电脑没有被批准，它可以再申请"]);
+  });
+
+  // Fails if what is on the screen changes in either language: read both, side by side
+  // (test/fixtures/device-approve.*.txt; BATOLIN_TEST_WRITE=1 writes them anew).
+  it("the whole screen, as kept", async (t) => {
+    for (const language of ["en", "zh"] as const) {
+      const r = await rig(t);
+      const j = await r.join();
+      const parts: string[] = [];
+      for (const yes of [true, false]) {
+        const { userCode } = yes ? j : await r.join();
+        const done = await r.run([userCode], { ask: () => yes, chinese: language === "zh" });
+        const [page, rest] = done.err.split(/(?=\n(?:To confirm|To reject|要确认的是|要拒绝的是))/);
+        parts.push(
+          `# ${yes ? "yes" : "no"}\n${page}\n${done.questions[0]}${rest}${done.said[0]}\n`,
+        );
+      }
+      const screen = parts
+        .join("\n")
+        .replace(/[\w-]{43}/g, "<key>")
+        .replace(/[\w-]{22}(?![\w-])/g, "<proposal>")
+        .replace(/[0-9A-Z]{5}-[0-9A-Z]{5}/g, "7KQ2M-9XTRB")
+        .replace(/(?:\d{4}-\d\d-\d\d )?\d\d:\d\d/g, "14:02")
+        .replace(/\{"kty".*?\}/g, "<key>");
+      const file = new URL(`./fixtures/device-approve.${language}.txt`, import.meta.url);
+      if (process.env["BATOLIN_TEST_WRITE"] === "1") writeFileSync(file, screen);
+      assert.equal(screen, readFileSync(file, "utf8"), language);
+    }
   });
 
   // Fails if one of its refusals or the joins listed are English there.

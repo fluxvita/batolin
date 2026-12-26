@@ -24,7 +24,7 @@ import { enterWithin, visible } from "../picker.ts";
 import { A_LINE } from "../start-questions.ts";
 import { waiting } from "../waiting.ts";
 import { deviceApprove } from "./device-approve.ts";
-import { deviceJoin, nearbyHubs, WHICH_HUB } from "./device-join.ts";
+import { deviceJoin, nearbyHubs, whichHub } from "./device-join.ts";
 import { deviceLinesAdd } from "./device-lines.ts";
 import { hubStart, joinCommand } from "./hub.ts";
 import { lineUse } from "./line.ts";
@@ -622,11 +622,11 @@ class Step {
   /** The hub's address: one found nearby, or typed. */
   private async hubAddress(): Promise<string> {
     this.o.steps.begin("Looking for hubs on the local network…");
-    const hubs = await this.d.nearby(this.ctx, {}, this.o.steps.bar);
+    const hubs = await this.d.nearby(this.ctx, "en", {}, this.o.steps.bar);
     if (hubs.length === 0) this.o.steps.say("none answered");
     this.o.steps.pause();
     if (hubs.length > 0) {
-      const picked = await this.d.choose(WHICH_HUB, [
+      const picked = await this.d.choose(whichHub("en"), [
         ...hubs.map(({ label }) => ({ label })),
         { label: "Type an address…" },
       ]);
