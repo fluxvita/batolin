@@ -345,8 +345,8 @@ export const zh: Chinese<typeof en> = {
   ],
 
   path_gone: ["8bbb8b42", "{path} 不存在"],
-  path_owned: ["e87e307f", "{path} 属于 uid {uid}"],
-  path_writable: ["d45ba25f", "同组的人或别人写得了 {path}（mode {mode}）"],
+  path_owned: ["e87e307f", "{path} 属于别的用户（uid {uid}）"],
+  path_writable: ["d45ba25f", "同组的人或者别的用户能改 {path}（权限 {mode}）"],
 };
 
 export const sharedWords = (language: Language) => speaker(en, zh, language);

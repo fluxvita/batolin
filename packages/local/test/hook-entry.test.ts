@@ -242,7 +242,7 @@ describe("after review: links, line breaks, atomic writes", () => {
     assert.match(found, /runs batolin 0\.0\.1-other/);
     assert.match(found, /does not pass the ownership check.*writable by group or other/);
     const chinese = hookEntryProblems("zh", r.home).join("\n");
-    assert.match(chinese, /归属检查没有通过：同组的人或别人写得了 \S+（mode 777）/);
+    assert.match(chinese, /归属检查没有通过：同组的人或者别的用户能改 \S+（权限 777）/);
     assert.doesNotMatch(chinese, /writable|group/);
   });
 });
