@@ -309,7 +309,7 @@ describe("batolin join and leave, in a session of its own process", { skip: NOT_
     const said = await box.ok(["seat", "unregister", "fe", "--line", "team"]);
     assert.equal(
       said.stdout,
-      "unregistered seat fe; its session “team:fe” is no seat any more, and its name does not make it one again. To have it back as fe, run in it: batolin join team:fe\n",
+      "unregistered seat fe; its session “team:fe” is no seat any more, and its name does not make it one again. To have it back as fe, run in it: batolin join team:fe. It keeps its name: give it another title there to tell the two apart\n",
     );
     await box.ok(["seat", "unregister", "dev", "--line", "team"]);
     const gone = async (when: string) => {
@@ -322,7 +322,7 @@ describe("batolin join and leave, in a session of its own process", { skip: NOT_
     const status = await box.ok(["status", "team"]);
     assert.match(
       status.stdout,
-      /session “team:fe” is not team:fe any more: the seat was removed \(seat unregister\)/,
+      /session “team:fe” is named like a seat, and is none: the seat was removed on \d+ \w+, and what waited for it is gone: batolin join team:fe in it makes the seat anew/,
     );
     await box.ok(["local", "stop"]);
     await box.ok(["line", "ls"]);

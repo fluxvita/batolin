@@ -72,10 +72,15 @@ export const en = {
     "{who} is {seat} no more: {other} took the seat while it was closed; to have it back: batolin join {seat} in it, once the other is closed or to wait for that, or at once: {command}",
   join_rebound:
     "{who} is not {seat}: the seat was given to another session (seat rebind); to have it back: batolin join {seat} in it, or {command}",
-  join_unregistered:
-    "{who} is not {seat} any more: the seat was removed (seat unregister), and its name does not make it one again; to have it back: batolin join {seat} in it",
-  join_left:
-    "{who} is not {seat}: it left the seat itself (batolin leave); batolin join {seat} in it, or a new name, brings it back",
+  was_named: "{who} is named like a seat, and is none: {why}",
+  was_on: " on {date}",
+  was_left: "it left{on}; the seat is still there: batolin join {seat} in it takes it again",
+  was_removed:
+    "the seat was removed{on}, and what waited for it is gone: batolin join {seat} in it makes the seat anew",
+  was_given: "another session was given the seat{on}: batolin join {seat} in it waits for it",
+  was_free:
+    "another session had the seat, and it is free now: batolin join {seat} in it takes it again",
+  was_held: "another session is that seat now: batolin join {seat} in it waits for it",
   join_admin:
     "{who} is not {seat} again by itself, a seat with management rights; to give it the seat again: {command}",
   join_line_missing: "{who} is not {seat} again: the line {line} is not on this computer any more",
@@ -246,14 +251,16 @@ export const zh: Chinese<typeof en> = {
     "88b9a44e",
     "{who} 不是 {seat}：这个席位交给了另一个会话（seat rebind）。要拿回来，在它里面执行 batolin join {seat}，或者 {command}",
   ],
-  join_unregistered: [
-    "751b8e2e",
-    "{who} 不再是 {seat}：这个席位被注销了（seat unregister），名字没变也不会自己变回来。要它再当这个席位，在它里面执行 batolin join {seat}",
+  was_named: ["3838200c", "{who} 的名字像席位，其实不是：{why}"],
+  was_on: ["e8a6241b", " {date} "],
+  was_left: ["a71277af", "它{on}离开了，席位还在。要坐回去，在它里面执行 batolin join {seat}"],
+  was_removed: [
+    "8a4f1cda",
+    "席位{on}删掉了，以前排队的消息不会回来。要重新建一个，在它里面执行 batolin join {seat}",
   ],
-  join_left: [
-    "fe68a8c1",
-    "{who} 不是 {seat}：它自己离开了（batolin leave）。要回来，在它里面执行 batolin join {seat}，或者给它改个名字",
-  ],
+  was_given: ["ab205d40", "席位{on}给了别的会话。要它等着接，在它里面执行 batolin join {seat}"],
+  was_free: ["598f2226", "席位给过别的会话，现在空着。要坐回去，在它里面执行 batolin join {seat}"],
+  was_held: ["07c2bb47", "席位现在是别的会话的。要它等着接，在它里面执行 batolin join {seat}"],
   join_admin: ["a71529a0", "{who} 不会自己回到 {seat}，这个席位有管理权。要再交给它：{command}"],
   join_line_missing: ["b7a7b83b", "{who} 没有回到 {seat}：这台电脑上已经没有 line {line}"],
   join_not_allowed: [

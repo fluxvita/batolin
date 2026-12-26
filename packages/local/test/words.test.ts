@@ -80,6 +80,7 @@ const AS_THEY_ARE = new Set([
   "doctor.plugin_home",
   "doctor.where_waits",
   "several.lines",
+  "shared.was_on",
 ]);
 
 describe("what a person reads, in both languages (0054)", () => {

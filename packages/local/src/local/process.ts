@@ -549,6 +549,7 @@ export class LocalProcess {
       nextFor: (line, seat) => this.adapters?.nextFor(line, seat) ?? null,
       waitToJoin: (session, line, seat) =>
         this.adapters === null ? "unlisted" : this.adapters.waitToJoin(session, line, seat),
+      askNoMore: (session) => this.adapters?.askNoMore(session) ?? null,
       stopWaiting: (session) => this.adapters?.stopWaiting(session) ?? null,
       ...(this.adapters === null ? {} : { looking: this.adapters.looking }),
       launchedOnly: (host) => extra.config?.view().config?.adapters.get(host)?.claim === "launched",
@@ -1231,7 +1232,7 @@ export class LocalProcess {
         paused_accounts: [],
         ...(caller.kind === "operator"
           ? {
-              joins_refused: this.adapters?.joined.refused().slice(0, REFUSED_MAX) ?? [],
+              joins_refused: this.adapters?.joinsRefused().slice(0, REFUSED_MAX) ?? [],
               ending_lines: this.endingLines?.list() ?? [],
               undeclared_seats: this.undeclared?.list() ?? [],
               for_you: store?.forPerson.counts() ?? { unread: 0, questions: 0 },

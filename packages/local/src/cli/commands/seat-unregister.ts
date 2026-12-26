@@ -7,7 +7,8 @@ import { type Command, EXIT, UsageError } from "../command.ts";
 
 export const seatUnregister: Command = {
   name: "seat unregister",
-  summary: "unregister a registered seat: its credential, subscriptions and queue go",
+  summary:
+    "remove a registered seat for good: the messages that wait for it are dropped. To only free it for another session, have its session run batolin leave",
   usage: "batolin seat unregister <seat> [--line <line>]",
   async run(ctx, { positionals }) {
     if (positionals.length !== 1) throw new UsageError("takes one seat");
@@ -42,8 +43,15 @@ export const seatUnregister: Command = {
           its != null && by == null
             ? `. To have it back as ${seat}, run in it: batolin join ${line}:${seat}`
             : "",
+          its != null && its.session_name === `${line}:${seat}` ? `. ${rename(its.host)}` : "",
         ),
     );
     return EXIT.ok;
   },
 };
+
+/** It looks like the seat still: how to tell the two apart. */
+const rename = (host: string): string =>
+  host === "claude-code"
+    ? "It keeps its name: rename it to tell the two apart (/rename in Claude Code)"
+    : "It keeps its name: give it another title there to tell the two apart";

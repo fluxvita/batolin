@@ -15,6 +15,8 @@ export interface WasSeat {
   held: boolean;
   /** How many messages wait for the seat; null when there is no such seat. */
   waiting: number | null;
+  /** Its person said that they do not want it back: not asked again until it is named otherwise. */
+  asked_no_more: boolean;
 }
 
 /**
@@ -37,12 +39,20 @@ export function wasSeat(
     departure.why !== null
       ? {
           ...{ line: departure.line, seat: departure.seat, reason: departure.why },
-          at: new Date(departure.seen).toISOString(),
+          // Of one that lost it while closed, only when it answered is kept.
+          at: departure.why === "superseded" ? null : new Date(departure.seen).toISOString(),
+          asked_no_more: departure.askedNoMore === true,
         }
       : null;
   const lost =
     record !== null && record.supersededBy !== null
-      ? { line: record.line, seat: record.seat, reason: "superseded" as const, at: null }
+      ? {
+          line: record.line,
+          seat: record.seat,
+          reason: "superseded" as const,
+          at: null,
+          asked_no_more: false,
+        }
       : null;
   // Leaving takes the record away (Joins.leave): with both, the record is the later one.
   const was = lost ?? left;

@@ -72,8 +72,10 @@ export interface JoinRefused {
   line: string;
   seat: string;
   reason: JoinRefusal;
-  /** When it left, or lost the seat (ISO 8601), where that is kept. */
-  at?: string;
+  /** Of one named for the seat still: when it left or lost it, and how the seat is (`was_seat`). */
+  at?: string | null;
+  held?: boolean;
+  waiting?: number | null;
 }
 
 /** The most of them local.status gives (4.14). */

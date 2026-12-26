@@ -267,7 +267,7 @@ export interface CallersOptions {
   leftByUnregister?: (
     line: string,
     seat: string,
-    instance: InstanceRecord,
+    instance: InstanceRecord | null,
   ) => { host: string; session_name: string | null } | null;
   /** The names of a line's seats on this device (Status.seatNames). */
   seatNames?: (line: string) => string[];
@@ -289,6 +289,8 @@ export interface CallersOptions {
     seat: string,
   ) => JoinRefusal | "unlisted" | "started" | null;
   stopWaiting?: (session: RecordedSession) => { line: string; seat: string } | null;
+  /** A session that is no seat is not to be asked about the one it was (Adapters.askNoMore). */
+  askNoMore?: (session: RecordedSession) => { line: string; seat: string } | null;
   hasLeft?: (session: RecordedSession) => boolean;
   /** Asks a host's adapter for a session it does not list (4.14 `look_for`). */
   looking?: LookFor;
@@ -1642,7 +1644,10 @@ export class Callers {
     }
     if (caller.kind === "unclaimed") {
       const seat = this.o.stopWaiting?.(session) ?? null;
-      return { left: seat === null ? null : { ...seat, waiting: true } };
+      if (seat !== null) return { left: { ...seat, waiting: true } };
+      // No seat, and none waited for: its person does not want back the one it is named for.
+      const was = this.o.askNoMore?.(session) ?? null;
+      return was === null ? { left: null } : { left: null, asked_no_more: true, was };
     }
     if (instance === null) return { left: null };
     if (session.host === null) {
@@ -1858,7 +1863,7 @@ export class Callers {
       const session = transaction(() => {
         identities.removeSeat(line, name);
         this.o.seatUnregistered?.(line, name);
-        return instance === null ? null : (this.o.leftByUnregister?.(line, name, instance) ?? null);
+        return this.o.leftByUnregister?.(line, name, instance) ?? null;
       });
       this.retireCredentials(revoked);
       // Every connection identified as the seat, by credential, pid or hint.

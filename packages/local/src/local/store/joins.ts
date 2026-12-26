@@ -42,7 +42,9 @@ export interface DepartureRecord extends SessionKey, SessionProcess {
   line: string | null;
   seat: string | null;
   /** By itself, an operator gave its seat to another session, or the seat was unregistered. */
-  why: "left" | "rebound" | "unregistered" | null;
+  why: "left" | "rebound" | "unregistered" | "superseded" | null;
+  /** Its person does not want to be asked about that seat again. */
+  askedNoMore?: boolean;
 }
 
 /** How long a process that left is remembered: none runs for longer, to speak of. */
@@ -142,10 +144,13 @@ export class Joins {
     this.db
       .prepare(
         `INSERT OR REPLACE INTO departures
-           (host, account, session_id, name, pid, pid_start, seen, line, seat, why)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (host, account, session_id, name, pid, pid_start, seen, line, seat, why, asked_no_more)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(...key(r), r.name, r.pid, r.pidStart, r.seen, r.line, r.seat, r.why);
+      .run(
+        ...key(r),
+        ...[r.name, r.pid, r.pidStart, r.seen, r.line, r.seat, r.why, r.askedNoMore ? 1 : 0],
+      );
     this.db.prepare("DELETE FROM left_processes WHERE seen < ?").run(r.seen - LEFT_KEPT_MS);
     this.db
       .prepare(
@@ -208,4 +213,5 @@ const left = (r: Row): DepartureRecord => ({
   line: r["line"] as string | null,
   seat: r["seat"] as string | null,
   why: r["why"] as DepartureRecord["why"],
+  askedNoMore: r["asked_no_more"] === 1,
 });

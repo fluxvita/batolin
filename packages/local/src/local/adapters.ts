@@ -29,7 +29,13 @@ import type { RequestContext, Stream, StreamHandler } from "./connections.ts";
 import type { Batch, DeliveryPort } from "./delivery.ts";
 import type { ClaimedHow } from "./format.ts";
 import type { HostSession, HostSessions } from "./host-sessions.ts";
-import { JoinedSessions, type JoinPort, type JoinRefusal, SETTLE_MS } from "./joined-sessions.ts";
+import {
+  JoinedSessions,
+  type JoinPort,
+  type JoinRefusal,
+  type JoinRefused,
+  SETTLE_MS,
+} from "./joined-sessions.ts";
 import { seatNamed, stillLeft } from "./joins.ts";
 import { LookFor } from "./look-for.ts";
 import { editDistance, othersThan } from "./near-names.ts";
@@ -683,28 +689,40 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   }
 
   /**
-   * The seat of this instance was unregistered: for its session that is leaving it (4.2 "离开"), or a
-   * session named for the seat would be claimed as it again at the next list: a closed one too, where
-   * its host lists those (Antigravity). Not one that has become another seat since. The session, when
-   * it is listed; null otherwise. Whether it is open is not known in every host.
+   * A seat was unregistered: for its session that is leaving it (4.2 "离开"), or a session named for the
+   * seat would be claimed as it again at the next list: a closed one too, where its host lists those
+   * (Antigravity). The same for any other listed by that name now; one that waits for the seat, having
+   * joined it, takes it still (nextFor). Not a session that has become another seat since. Its last
+   * session, when it is listed; null otherwise. Whether it is open is not known in every host.
    */
   leftByUnregister(
     line: string,
     seat: string,
-    instance: InstanceRecord,
+    instance: InstanceRecord | null,
   ): { host: string; session_name: string | null } | null {
-    const { host, sessionId } = instance;
-    if (host === null || sessionId === null) return null;
-    const { identities } = this.o.store;
-    // One batolin started comes and goes with its launcher (4.8).
-    if (identities.startedSession(host, sessionId)) return null;
-    const another = identities
-      .liveInstancesOf(host)
-      .some((x) => x.instance.sessionId === sessionId && (x.line !== line || x.seat !== seat));
-    if (another || this.joinOf(host, sessionId) !== null) return null;
+    const { identities, joins } = this.o.store;
+    const free = (host: string, sessionId: string) =>
+      // One batolin started comes and goes with its launcher (4.8).
+      !identities.startedSession(host, sessionId) &&
+      !identities.liveInstancesOf(host).some((x) => x.instance.sessionId === sessionId) &&
+      this.joinOf(host, sessionId) === null;
+    for (const [host, list] of this.listed) {
+      for (const s of list.filter(
+        (s) => s.name === `${line}:${seat}` && free(host, s.session_id),
+      )) {
+        joins.leave({
+          ...{ host, account: this.accountOf(host, s), sessionId: s.session_id, name: s.name },
+          ...{ pid: s.pid, pidStart: null, seen: this.now(), line, seat, why: "unregistered" },
+        });
+      }
+    }
+    const { host, sessionId } = instance ?? { host: null, sessionId: null };
+    if (instance === null || host === null || sessionId === null || !free(host, sessionId)) {
+      return null;
+    }
     this.takenFrom([line, seat], instance, "unregistered");
     const s = this.listed.get(host)?.find((x) => x.session_id === sessionId);
-    return s === undefined || instance.ended !== null ? null : { host, session_name: s.name };
+    return s === undefined ? null : { host, session_name: s.name };
   }
 
   /**
@@ -837,6 +855,42 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
           : // Without batolin's own notices: what somebody sent it.
             messaging.queueOf(line, seat, ["queued"]).filter((d) => d.sender !== "system").length,
     });
+  }
+
+  /**
+   * local.status `joins_refused` (4.14), each still named for its seat with how that seat is now. Not
+   * one whose host does not tell whether it is open: closed ones would stay there for good.
+   */
+  joinsRefused(): JoinRefused[] {
+    return this.joined.refused().flatMap((r) => {
+      const was = this.wasSeat(r.host, r.session_id);
+      if (was === null) return [r];
+      const s = this.listed.get(r.host)?.find((x) => x.session_id === r.session_id);
+      if (s?.pid === null && s.may_be_open) return [];
+      const { reason, at, held, waiting } = was;
+      return [{ ...r, reason, at, held, waiting }];
+    });
+  }
+
+  /**
+   * Its person does not want the seat back that this session is still named for: kept, so that it is
+   * not asked again (4.2 "离开"). The seat; null when it is named for none it was.
+   */
+  askNoMore({ host, sessionId }: RecordedSession): { line: string; seat: string } | null {
+    const was = host === null || sessionId === null ? null : this.wasSeat(host, sessionId);
+    if (host === null || sessionId === null || was === null) return null;
+    const { joins } = this.o.store;
+    const departure = joins.departuresOf(host).find((d) => d.sessionId === sessionId);
+    const record = joins.ofHost(host).find((r) => r.sessionId === sessionId);
+    const { line, seat } = was;
+    if (record !== undefined) {
+      const { account, name, pid, pidStart } = record;
+      joins.leave({
+        ...{ host, account, sessionId, name, pid, pidStart, line, seat },
+        ...{ seen: this.now(), why: "superseded", askedNoMore: true },
+      });
+    } else if (departure !== undefined) joins.leave({ ...departure, askedNoMore: true });
+    return { line, seat };
   }
 
   /** A session by its record is another seat for this run (BATOLIN_SEAT, 4.2): it leaves this one. */
