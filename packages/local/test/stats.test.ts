@@ -36,6 +36,11 @@ it("what a message waited for", () => {
   assert.equal(waitedFor([{ at: 0, state: "none" }], 1_000, 2_500), "not_open");
   assert.equal(waitedFor([idle, { at: 5_000, state: "none" }], 1_000, 9_000), "not_open");
   assert.equal(waitedFor([idle, { ...idle, at: 5_000 }], 1_000, 9_000), "not_open", "told anew");
+  // In a turn all along, whatever it is told as: working, then running before it is idle.
+  const inTurn = (at: number, as: string) => ({ ...turn(at), as });
+  const on = [inTurn(0, "working"), inTurn(5_000, "running")];
+  assert.equal(waitedFor(on, 1_000, 9_000), "turn");
+  assert.equal(waitedFor([...on, inTurn(6_000, "running")], 1_000, 9_000), "not_open");
   assert.equal(waitedFor([idle, turn(9_500)], 1_000, 9_000), "free", "what came after");
   assert.equal(waitedFor([{ ...idle, at: 5_000 }], 1_000, 9_000), null, "nothing from before");
   assert.equal(waitedFor([], 1_000, 9_000), null);

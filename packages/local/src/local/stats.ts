@@ -77,6 +77,8 @@ export interface StatsOptions {
 interface Seen {
   at: number;
   state: "idle" | "turn" | "none";
+  /** The state as it was told: working and running are both in a turn. */
+  as?: string;
 }
 
 export function timesOf(all: readonly number[]): Times {
@@ -104,15 +106,15 @@ export function waitedFor(
   const first = seen[low - 1]?.state ?? null;
   if (first === null) return null;
   if (first === "none") return "not_open";
-  let state = first;
+  let before = seen[low - 1] as Seen;
   let turn = first === "turn";
   for (let i = low; i < seen.length; i++) {
     const s = seen[i] as Seen;
     if (s.at > handed) break;
     // The same once more: another session, or batolin started again, and told it anew.
-    if (s.state === "none" || s.state === state) return "not_open";
+    if (s.state === "none" || (s.state === before.state && s.as === before.as)) return "not_open";
     if (s.state === "turn" && handed - s.at >= ITS_OWN_TURN_MS) turn = true;
-    state = s.state;
+    before = s;
   }
   return turn ? "turn" : "free";
 }
@@ -140,7 +142,7 @@ export async function statsOf(o: StatsOptions, line: string, from: number): Prom
   for (const e of log.states) {
     const state = e.type === "state" ? (STATES[e.reason ?? ""] ?? "none") : "none";
     const list = seen.get(e.seat) ?? [];
-    list.push({ at: Date.parse(e.ts), state });
+    list.push({ at: Date.parse(e.ts), state, as: e.reason ?? "" });
     seen.set(e.seat, list);
   }
   // In the order of their times, which a clock set back may have mixed.
