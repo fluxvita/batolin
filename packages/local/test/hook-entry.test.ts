@@ -124,6 +124,18 @@ describe("writing the entry", () => {
     assert.match(why(unsafePath(file)), new RegExp(`^${open} is writable by group or other`));
     assert.match(why(unsafePath(join(r.root, "nowhere"))), /is not there/);
   });
+
+  // Fails if a file of another user's, who can change what the entry runs, passes. Seen from a user
+  // that is not this one, this one's file is another's; root's never is.
+  it("unsafePath: another user's", (t) => {
+    const r = rig(t);
+    const uid = process.getuid?.() ?? -1;
+    const found = unsafePath(r.node, uid + 1);
+    assert.deepEqual(found, { path: r.node, how: "owned", uid: String(uid) });
+    assert.equal(why(found), `${r.node} is owned by uid ${uid}`);
+    assert.equal(unsafeText(found as Unsafe, "zh"), `${r.node} 属于别的用户（uid ${uid}）`);
+    assert.equal(unsafePath("/bin/sh", uid + 1), null, "root's");
+  });
 });
 
 describe("doctor's look at the entry", () => {
