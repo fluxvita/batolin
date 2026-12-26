@@ -9,6 +9,7 @@ import { GUIDE_PARTS, hostWithPart, PARTS_BY_NAME } from "../guide-parts.ts";
 import { personReads } from "../language.ts";
 import { sessionHint } from "../session-env.ts";
 import { skillText } from "../skill.ts";
+import { guideWords } from "../words/guide.ts";
 
 /**
  * How the session reaches batolin: by running commands, or by batolin's tool (0056), of a seat
@@ -296,9 +297,11 @@ export const guide: Command = {
   summary: "how to use batolin, for the agent in a session",
   usage: "batolin guide [--host <host>] [--for-session]",
   options: { host: { type: "string" }, "for-session": { type: "boolean" } },
+  chinese: true,
   async run(ctx, { values, positionals }) {
-    if (positionals.length > 0) throw new UsageError("takes no arguments");
-    const named = typeof values["host"] === "string" ? hostWithPart(values["host"]) : null;
+    const wrong = await ctx.language("stderr");
+    if (positionals.length > 0) throw new UsageError(guideWords(wrong)("no_arguments"));
+    const named = typeof values["host"] === "string" ? hostWithPart(values["host"], wrong) : null;
     if (values["for-session"] !== true && (await personReads(ctx, ctx.stdout))) {
       const page = guidePage(await ctx.language("stdout"), named);
       ctx.emit({ text: page }, () => page.trimEnd());

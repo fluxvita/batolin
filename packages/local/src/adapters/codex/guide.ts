@@ -39,7 +39,9 @@ What does not work
   A Codex session you open yourself cannot be a seat: only those batolin starts can.
   With other people on the line it gets messages and cannot answer them, unless you allow it:
   btl status says how.`,
-    zh: `Codex：可以试用，还几乎没有在真的 Codex 上跑过
+    zh: [
+      "16997ea5",
+      `Codex：可以试用，还几乎没有在真的 Codex 上跑过
 
 接入
   btl account add --host codex
@@ -55,5 +57,6 @@ What does not work
 做不了的
   你自己打开的 Codex 会话当不了席位，只有 batolin 启动的可以。
   line 上有别人时，它收得到、回不了，除非你允许：btl status 会说怎么办。`,
+    ],
   },
 };

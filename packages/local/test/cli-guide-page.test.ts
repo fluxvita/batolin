@@ -91,3 +91,27 @@ test("a person at a terminal gets the page, everything else the session's text",
     "the first line of a page leads to the session's",
   );
 });
+
+// Fails if a person whose terminal is Chinese is answered in English after a wrong command line, or
+// a session in Chinese.
+test("a wrong command line is answered in the language of who reads it", async () => {
+  const wrong = async (argv: string[], session: boolean) => {
+    const stderr = Object.assign(new PassThrough(), { isTTY: true });
+    let said = "";
+    stderr.on("data", (d: Buffer) => (said += d.toString()));
+    const code = await main(["guide", ...argv], {
+      env: { BATOLIN_HOME: "/nowhere/of/batolin", BATOLIN_LANG: "zh" },
+      ...{ stdin: Readable.from([]), stdout: new PassThrough(), stderr },
+      inHostSession: async () => session,
+      hostAbove: async () => null,
+    });
+    assert.equal(code, 2);
+    return said;
+  };
+  assert.match(
+    await wrong(["--host", "nothere"], false),
+    /没有宿主 nothere 的说明；有的是：.*codex/,
+  );
+  assert.match(await wrong(["more"], false), /不带参数/);
+  assert.match(await wrong(["--host", "nothere"], true), /no guide for host nothere; there is one/);
+});

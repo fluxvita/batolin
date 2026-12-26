@@ -8,6 +8,8 @@ import { GUIDE_PART as CODEX } from "../adapters/codex/guide.ts";
 import { GUIDE_PART as DSH } from "../adapters/dsh/guide.ts";
 import type { GuidePart } from "../adapters/guide-part.ts";
 import { UsageError } from "./command.ts";
+import type { Language } from "./language.ts";
+import { guideWords } from "./words/guide.ts";
 
 export const GUIDE_PARTS: Readonly<Record<string, GuidePart>> = {
   antigravity: ANTIGRAVITY,
@@ -21,9 +23,8 @@ export const PARTS_BY_NAME = `Some things differ from host to host. If you know 
   batolin guide --host <host>         ${Object.keys(GUIDE_PARTS).join(", ")}`;
 
 /** The host named by --host, or a usage error that lists those there are. */
-export function hostWithPart(host: string): string {
+export function hostWithPart(host: string, language: Language): string {
   if (Object.hasOwn(GUIDE_PARTS, host)) return host;
-  throw new UsageError(
-    `no guide for host ${host}; there is one for: ${Object.keys(GUIDE_PARTS).join(", ")}`,
-  );
+  const hosts = Object.keys(GUIDE_PARTS).join(", ");
+  throw new UsageError(guideWords(language)("no_host", { host, hosts }));
 }

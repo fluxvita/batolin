@@ -420,6 +420,12 @@ describe("an adapter's lists_some_sessions (4.14)", () => {
     }
     assert.throws(() => hello({ ...FULL, lists_some_sessions: "yes" }), /lists_some_sessions/);
   });
+
+  it("session_titles: likewise", () => {
+    assert.equal(Object.hasOwn(hello(FULL).adapter ?? {}, "session_titles"), false);
+    assert.equal(hello({ ...FULL, session_titles: true }).adapter?.session_titles, true);
+    assert.throws(() => hello({ ...FULL, session_titles: 1 }), /session_titles/);
+  });
 });
 
 describe("an adapter's session_start_hint (4.14)", () => {
