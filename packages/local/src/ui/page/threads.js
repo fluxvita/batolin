@@ -3216,12 +3216,100 @@ export function normalizeWildcardPools(rawLocal, line) {
         hold: "held",
         holdProblem: null,
         remote: true,
-        deviceName: typeof w["device_name"] === "string" ? w["device_name"] : null,
+        deviceName: null,
       });
     }
   }
 
   return out;
+}
+
+/**
+ * Maps each computer (`device_name`) on the line to the active wildcard prefixes it holds (#814).
+ *
+ * `local.status` gives `wildcard_seats` for this computer and `remote_wildcard_seats` as
+ * `[{ line, prefix }]` without `device_name` (§4.14). Because a prefix is held by one computer,
+ * a remote seat on the line whose name matches the prefix identifies which computer holds it via
+ * that seat's `device_name`; where no remote seat matches a remote prefix yet, nothing is marked.
+ *
+ * @param {readonly WildcardPool[]} pools
+ * @param {Iterable<Record<string, unknown>>} [objects]
+ * @param {{ localDevice?: string | null, me?: string | null }} [opts]
+ * @returns {Map<string, string[]>}
+ */
+export function wildcardPrefixesByDevice(pools, objects = [], opts = {}) {
+  /** @type {Map<string, string[]>} */
+  const out = new Map();
+  const localDev =
+    typeof opts.localDevice === "string" && opts.localDevice !== "" ? opts.localDevice : null;
+  const me = typeof opts.me === "string" && opts.me !== "" ? opts.me : null;
+
+  /**
+   * @param {string} device
+   * @param {string} prefix
+   */
+  const addPrefix = (device, prefix) => {
+    const list = out.get(device);
+    if (list === undefined) {
+      out.set(device, [prefix]);
+    } else if (!list.includes(prefix)) {
+      list.push(prefix);
+    }
+  };
+
+  /** @type {WildcardPool[]} */
+  const activePools = [];
+  for (const w of pools) {
+    if (w.prefix === "" || w.hold === "refused") continue;
+    activePools.push(w);
+    if (!w.remote) {
+      const dev = typeof w.deviceName === "string" && w.deviceName !== "" ? w.deviceName : localDev;
+      if (dev !== null) addPrefix(dev, w.prefix);
+    }
+  }
+
+  if (!activePools.some((w) => w.remote)) return out;
+
+  /** @type {{ seat: string, deviceName: string }[]} */
+  const remoteSeats = [];
+  for (const o of objects) {
+    if (o === null || typeof o !== "object" || !("instance" in o)) continue;
+    const seat = typeof o["seat"] === "string" ? o["seat"] : "";
+    if (!isValidSeatName(seat)) continue;
+    const seatUser = typeof o["user"] === "string" && o["user"] !== "" ? o["user"] : me;
+    if (me !== null && seatUser !== null && seatUser !== me) continue;
+    const dev = typeof o["device_name"] === "string" ? o["device_name"] : "";
+    if (dev === "" || (localDev !== null && dev === localDev)) continue;
+    remoteSeats.push({ seat, deviceName: dev });
+  }
+  remoteSeats.sort((a, b) => a.seat.localeCompare(b.seat));
+
+  for (const w of activePools) {
+    if (!w.remote) continue;
+    const hit = remoteSeats.find((rs) => findMatchingWildcard(activePools, rs.seat)?.pool === w);
+    if (hit !== undefined) addPrefix(hit.deviceName, w.prefix);
+  }
+
+  return out;
+}
+
+/**
+ * Formats a plain-language tooltip explaining what `· *` means on a computer box (#814).
+ * @param {readonly string[]} prefixes
+ * @returns {string}
+ */
+export function formatWildcardTagTitle(prefixes) {
+  const items = prefixes.filter((p) => typeof p === "string" && p !== "").map((p) => `${p}…`);
+  if (items.length === 0) {
+    return "Matching seats are started here when a message comes for them.";
+  }
+  const list =
+    items.length === 1
+      ? items[0]
+      : items.length === 2
+        ? `${items[0]} or ${items[1]}`
+        : `${items.slice(0, -1).join(", ")}, or ${items[items.length - 1]}`;
+  return `Seats named ${list} are started here when a message comes for them.`;
 }
 
 /**

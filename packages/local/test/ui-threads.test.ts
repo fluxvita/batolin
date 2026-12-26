@@ -1811,9 +1811,7 @@ describe("batolin ui: 0031 wildcard agent creation & auto-spawn on unspecified t
         hold_problem: null,
       },
     ],
-    remote_wildcard_seats: [
-      { line: "my-fleet", prefix: "gpu-", device_name: "linux-box", kind: "dsh" },
-    ],
+    remote_wildcard_seats: [{ line: "my-fleet", prefix: "gpu-" }],
   };
 
   it("normalizes local + remote 0031 wildcard pools and generates collision-free seat names", () => {

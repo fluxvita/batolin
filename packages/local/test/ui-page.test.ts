@@ -186,8 +186,11 @@ import {
   buildThreads,
   classifyWebAlertState,
   formatQuotaObservedAt,
+  formatWildcardTagTitle,
   normalizeDecisionInbox,
+  normalizeWildcardPools,
   sharedResourceGraph,
+  wildcardPrefixesByDevice,
 } from "../src/ui/page/threads.js";
 import {
   nextTimelineSize,
@@ -14912,6 +14915,477 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           .map((n) => n.textContent)
           .join(" ");
         assert.ok(collabSheetText.includes(LINE_OWNER_ONLY_NOTICE));
+      } finally {
+        dom.restore();
+      }
+    });
+  });
+
+  describe("board warm context bar and wildcard device box marks (#814)", () => {
+    it("renders the context bar for warm (65%..81%) seats in Needs you alongside critical seats", () => {
+      const dom = installFakeDom([
+        "territory-viewport",
+        "territory-graph",
+        "canvas-minimap",
+        "canvas-tooltip",
+        "canvas-meta",
+        "account-rail",
+        "line-badges",
+        "attention-swimlane",
+        "canvas-stage",
+        "ctrl-clear-focus",
+        "ctrl-reset-pos",
+      ]);
+      try {
+        const ctxSignal = (pct: number) => ({
+          state: "known",
+          used_percent: pct,
+          source: "statusline",
+          observed_at: "2026-12-26T00:00:00Z",
+        });
+        const objs = new Map<string, Record<string, unknown>>([
+          [
+            "hub",
+            { seat: "hub", user: "alice", device_name: "my-mac", state: "idle", instance: "i0" },
+          ],
+          [
+            "warm-blocked",
+            {
+              seat: "warm-blocked",
+              user: "alice",
+              device_name: "my-mac",
+              state: "blocked",
+              instance: "i1",
+              waiting_for: "Approve migration?",
+              signals: { context: ctxSignal(72) },
+            },
+          ],
+          [
+            "healthy-blocked",
+            {
+              seat: "healthy-blocked",
+              user: "alice",
+              device_name: "my-mac",
+              state: "blocked",
+              instance: "i2",
+              waiting_for: "Pick env?",
+              signals: { context: ctxSignal(40) },
+            },
+          ],
+          [
+            "crit-work",
+            {
+              seat: "crit-work",
+              user: "alice",
+              device_name: "my-mac",
+              state: "working",
+              instance: "i3",
+              signals: { context: ctxSignal(88) },
+            },
+          ],
+          [
+            "w1",
+            { seat: "w1", user: "alice", device_name: "my-mac", state: "idle", instance: "i4" },
+          ],
+          [
+            "w2",
+            { seat: "w2", user: "alice", device_name: "my-mac", state: "idle", instance: "i5" },
+          ],
+          [
+            "w3",
+            { seat: "w3", user: "alice", device_name: "my-mac", state: "idle", instance: "i6" },
+          ],
+        ]);
+
+        renderTerritoryCanvas({
+          doc: dom.doc as never,
+          viewportEl: dom.el("territory-viewport") as never,
+          graphHost: dom.el("territory-graph") as never,
+          minimapEl: dom.el("canvas-minimap") as never,
+          tooltipEl: dom.el("canvas-tooltip") as never,
+          metaEl: dom.el("canvas-meta") as never,
+          accountRailEl: dom.el("account-rail") as never,
+          lineBadgesEl: dom.el("line-badges") as never,
+          swimlaneEl: dom.el("attention-swimlane") as never,
+          stageEl: dom.el("canvas-stage") as never,
+          clearFocusBtn: dom.el("ctrl-clear-focus") as never,
+          resetPosBtn: dom.el("ctrl-reset-pos") as never,
+          objects: objs,
+          line: "my-fleet",
+          rules: { version: 2, star: { hub: "hub" } },
+          messages: new Map() as never,
+          threads: new Map(),
+          seenPairs: new Set(),
+          localDevice: "my-mac",
+          me: "alice",
+          lens: "flow",
+          permActor: "__person__",
+          permDryVerdict: null,
+          showRules: true,
+          activeOnly: false,
+          selectedSeat: null,
+          selectedNodes: new Set(),
+          highlightedThread: null,
+          highlightAccount: null,
+          expandedPools: new Set(),
+          collabVisibility: new Map(),
+          nodeOffsets: new Map(),
+          renderRev: "r-warm-814",
+          getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
+          onPanToSvg: () => {},
+          onInteractionChange: () => {},
+          onOffsetsChanged: () => {},
+          onSelectSeat: () => {},
+          onClickOperator: () => {},
+          onSelectPermActor: () => {},
+          onInspectAirlock: () => {},
+          onToggleNodeSelect: () => {},
+          onPortConnect: () => {},
+          onTogglePool: () => {},
+          onToggleCollabVis: () => {},
+          onHoverAccount: () => {},
+          onClickAccount: () => {},
+        });
+
+        const lane = dom.el("attention-swimlane");
+        const cardOf = (seat: string) => dom.findAll(lane, (n) => n.attrs["data-seat"] === seat)[0];
+        const warmCard = cardOf("warm-blocked");
+        const critCard = cardOf("crit-work");
+        const healthyCard = cardOf("healthy-blocked");
+        assert.ok(warmCard && critCard && healthyCard);
+
+        const warmBars = dom.findAll(warmCard, (n) => n.className.includes("attn-card-bar"));
+        assert.equal(warmBars.length, 1, "warm (72%) seat in Needs you must render .attn-card-bar");
+        assert.ok(warmBars[0]?.className.includes("is-warm"));
+
+        const critBars = dom.findAll(critCard, (n) => n.className.includes("attn-card-bar"));
+        assert.equal(
+          critBars.length,
+          1,
+          "critical (88%) seat in Needs you must render .attn-card-bar",
+        );
+        assert.ok(critBars[0]?.className.includes("is-critical"));
+
+        const healthyBars = dom.findAll(healthyCard, (n) => n.className.includes("attn-card-bar"));
+        assert.equal(healthyBars.length, 0, "healthy (40%) seat must not render .attn-card-bar");
+      } finally {
+        dom.restore();
+      }
+    });
+
+    it("infers remote wildcard computers from real { line, prefix } local.status entries and matching remote seats, with a plain-language title", () => {
+      const dom = installFakeDom([
+        "territory-viewport",
+        "territory-graph",
+        "canvas-minimap",
+        "canvas-tooltip",
+        "canvas-meta",
+        "account-rail",
+        "line-badges",
+        "attention-swimlane",
+        "canvas-stage",
+        "ctrl-clear-focus",
+        "ctrl-reset-pos",
+      ]);
+      try {
+        // Real `local.status` shape (§4.14): `remote_wildcard_seats` has `{ line, prefix }` only.
+        const pools = normalizeWildcardPools(
+          {
+            device_name: "my-mac",
+            wildcard_seats: [
+              { line: "my-fleet", prefix: "agent-", kind: "claude-code", hold: "held" },
+              {
+                line: "my-fleet",
+                prefix: "refused-",
+                kind: "dsh",
+                hold: "refused",
+                hold_problem: "name_taken",
+              },
+            ],
+            remote_wildcard_seats: [
+              { line: "my-fleet", prefix: "gpu-" },
+              { line: "my-fleet", prefix: "tpu-" },
+            ],
+          },
+          "my-fleet",
+        );
+        assert.equal(
+          pools.find((p) => p.prefix === "gpu-")?.deviceName,
+          null,
+          "remote_wildcard_seats never carries device_name in local.status",
+        );
+
+        const objs = new Map<string, Record<string, unknown>>([
+          ["hub", { seat: "hub", user: "alice", state: "idle", instance: "i0" }],
+          [
+            "gpu-worker",
+            {
+              seat: "gpu-worker",
+              user: "alice",
+              device_name: "linux-box",
+              state: "working",
+              instance: "i1",
+            },
+          ],
+          [
+            "plain-worker",
+            {
+              seat: "plain-worker",
+              user: "alice",
+              device_name: "plain-box",
+              state: "idle",
+              instance: "i2",
+            },
+          ],
+        ]);
+
+        const wcDevices = wildcardPrefixesByDevice(pools, objs.values(), {
+          localDevice: "my-mac",
+          me: "alice",
+        });
+        assert.deepEqual(
+          [...wcDevices.entries()],
+          [
+            ["my-mac", ["agent-"]],
+            ["linux-box", ["gpu-"]],
+          ],
+        );
+        assert.equal(
+          formatWildcardTagTitle(["gpu-"]),
+          "Seats named gpu-… are started here when a message comes for them.",
+        );
+        assert.equal(
+          formatWildcardTagTitle(["gpu-", "worker-"]),
+          "Seats named gpu-… or worker-… are started here when a message comes for them.",
+        );
+        assert.equal(
+          formatWildcardTagTitle(["gpu-", "worker-", "eval-"]),
+          "Seats named gpu-…, worker-…, or eval-… are started here when a message comes for them.",
+        );
+
+        renderTerritoryCanvas({
+          doc: dom.doc as never,
+          viewportEl: dom.el("territory-viewport") as never,
+          graphHost: dom.el("territory-graph") as never,
+          minimapEl: dom.el("canvas-minimap") as never,
+          tooltipEl: dom.el("canvas-tooltip") as never,
+          metaEl: dom.el("canvas-meta") as never,
+          accountRailEl: dom.el("account-rail") as never,
+          lineBadgesEl: dom.el("line-badges") as never,
+          swimlaneEl: dom.el("attention-swimlane") as never,
+          stageEl: dom.el("canvas-stage") as never,
+          clearFocusBtn: dom.el("ctrl-clear-focus") as never,
+          resetPosBtn: dom.el("ctrl-reset-pos") as never,
+          objects: objs,
+          line: "my-fleet",
+          rules: { version: 2, star: { hub: "hub" } },
+          messages: new Map() as never,
+          threads: new Map(),
+          seenPairs: new Set(),
+          localDevice: "my-mac",
+          me: "alice",
+          wildcardDevices: wcDevices,
+          lens: "flow",
+          permActor: "__person__",
+          permDryVerdict: null,
+          showRules: true,
+          activeOnly: false,
+          selectedSeat: null,
+          selectedNodes: new Set(),
+          highlightedThread: null,
+          highlightAccount: null,
+          expandedPools: new Set(),
+          collabVisibility: new Map(),
+          nodeOffsets: new Map(),
+          renderRev: "r-wc-814",
+          getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
+          onPanToSvg: () => {},
+          onInteractionChange: () => {},
+          onOffsetsChanged: () => {},
+          onSelectSeat: () => {},
+          onAddAgent: () => {},
+          onClickOperator: () => {},
+          onSelectPermActor: () => {},
+          onInspectAirlock: () => {},
+          onToggleNodeSelect: () => {},
+          onPortConnect: () => {},
+          onTogglePool: () => {},
+          onToggleCollabVis: () => {},
+          onHoverAccount: () => {},
+          onClickAccount: () => {},
+        });
+
+        const graph = dom.el("territory-graph");
+        const macBox = dom.findAll(graph, (n) => n.attrs["data-encl"] === "my-mac")[0];
+        const linuxBox = dom.findAll(graph, (n) => n.attrs["data-encl"] === "linux-box")[0];
+        const plainBox = dom.findAll(graph, (n) => n.attrs["data-encl"] === "plain-box")[0];
+        assert.ok(macBox && linuxBox && plainBox);
+
+        assert.equal(macBox.attrs["data-has-wildcard"], "true");
+        const macTag = dom.findAll(macBox, (n) =>
+          (n.attrs["class"] ?? "").includes("t-encl-tag"),
+        )[0];
+        assert.equal(macTag?.textContent, "LOCAL · *");
+        assert.equal(
+          macTag?.attrs["title"],
+          "Seats named agent-… are started here when a message comes for them.",
+        );
+
+        assert.equal(linuxBox.attrs["data-has-wildcard"], "true");
+        const linuxTag = dom.findAll(linuxBox, (n) =>
+          (n.attrs["class"] ?? "").includes("t-encl-tag"),
+        )[0];
+        assert.equal(linuxTag?.textContent, "RELAY · *");
+        assert.equal(
+          linuxTag?.attrs["title"],
+          "Seats named gpu-… are started here when a message comes for them.",
+        );
+        const linuxSvgTitle = dom.findAll(
+          linuxBox,
+          (n) =>
+            n.tag.toLowerCase() === "title" &&
+            n.textContent.includes("Seats named gpu-… are started here"),
+        )[0];
+        assert.equal(
+          linuxSvgTitle?.textContent,
+          "Seats named gpu-… are started here when a message comes for them.",
+        );
+        assert.equal(
+          dom.findAll(linuxBox, (n) => (n.attrs["class"] ?? "") === "t-encl-add").length,
+          1,
+          "remote computer box with wildcard seat must render .t-encl-add when onAddAgent is present",
+        );
+
+        // `tpu-` has no matching remote seat yet, and `plain-box` has none, so `plain-box` stays unmarked.
+        assert.equal(plainBox.attrs["data-has-wildcard"], undefined);
+        const plainTag = dom.findAll(plainBox, (n) =>
+          (n.attrs["class"] ?? "").includes("t-encl-tag"),
+        )[0];
+        assert.equal(plainTag?.textContent, "RELAY");
+        assert.equal(plainTag?.attrs["title"], undefined);
+        assert.equal(
+          dom.findAll(plainBox, (n) => (n.attrs["class"] ?? "") === "t-encl-add").length,
+          0,
+          "remote computer box without wildcard seat must not render .t-encl-add",
+        );
+      } finally {
+        dom.restore();
+      }
+    });
+
+    it("leaves every remote computer box unmarked when remote_wildcard_seats has no matching remote seat yet", () => {
+      const dom = installFakeDom([
+        "territory-viewport",
+        "territory-graph",
+        "canvas-minimap",
+        "canvas-tooltip",
+        "canvas-meta",
+        "account-rail",
+        "line-badges",
+        "attention-swimlane",
+        "canvas-stage",
+        "ctrl-clear-focus",
+        "ctrl-reset-pos",
+      ]);
+      try {
+        const pools = normalizeWildcardPools(
+          {
+            device_name: "my-mac",
+            wildcard_seats: [],
+            remote_wildcard_seats: [{ line: "my-fleet", prefix: "gpu-" }],
+          },
+          "my-fleet",
+        );
+        const objs = new Map<string, Record<string, unknown>>([
+          ["hub", { seat: "hub", user: "alice", state: "idle", instance: "i0" }],
+          [
+            "build-worker",
+            {
+              seat: "build-worker",
+              user: "alice",
+              device_name: "linux-box",
+              state: "idle",
+              instance: "i1",
+            },
+          ],
+          // Exact prefix match (`seat === prefix`) is not a wildcard child (§4.8 requires >=1 char more).
+          [
+            "gpu-",
+            {
+              seat: "gpu-",
+              user: "alice",
+              device_name: "other-box",
+              state: "idle",
+              instance: "i2",
+            },
+          ],
+        ]);
+
+        const wcDevices = wildcardPrefixesByDevice(pools, objs.values(), {
+          localDevice: "my-mac",
+          me: "alice",
+        });
+        assert.equal(wcDevices.size, 0);
+
+        renderTerritoryCanvas({
+          doc: dom.doc as never,
+          viewportEl: dom.el("territory-viewport") as never,
+          graphHost: dom.el("territory-graph") as never,
+          minimapEl: dom.el("canvas-minimap") as never,
+          tooltipEl: dom.el("canvas-tooltip") as never,
+          metaEl: dom.el("canvas-meta") as never,
+          accountRailEl: dom.el("account-rail") as never,
+          lineBadgesEl: dom.el("line-badges") as never,
+          swimlaneEl: dom.el("attention-swimlane") as never,
+          stageEl: dom.el("canvas-stage") as never,
+          clearFocusBtn: dom.el("ctrl-clear-focus") as never,
+          resetPosBtn: dom.el("ctrl-reset-pos") as never,
+          objects: objs,
+          line: "my-fleet",
+          rules: { version: 2, star: { hub: "hub" } },
+          messages: new Map() as never,
+          threads: new Map(),
+          seenPairs: new Set(),
+          localDevice: "my-mac",
+          me: "alice",
+          wildcardDevices: wcDevices,
+          lens: "flow",
+          permActor: "__person__",
+          permDryVerdict: null,
+          showRules: true,
+          activeOnly: false,
+          selectedSeat: null,
+          selectedNodes: new Set(),
+          highlightedThread: null,
+          highlightAccount: null,
+          expandedPools: new Set(),
+          collabVisibility: new Map(),
+          nodeOffsets: new Map(),
+          renderRev: "r-wc-none-814",
+          getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
+          onPanToSvg: () => {},
+          onInteractionChange: () => {},
+          onOffsetsChanged: () => {},
+          onSelectSeat: () => {},
+          onClickOperator: () => {},
+          onSelectPermActor: () => {},
+          onInspectAirlock: () => {},
+          onToggleNodeSelect: () => {},
+          onPortConnect: () => {},
+          onTogglePool: () => {},
+          onToggleCollabVis: () => {},
+          onHoverAccount: () => {},
+          onClickAccount: () => {},
+        });
+
+        const graph = dom.el("territory-graph");
+        for (const name of ["my-mac", "linux-box", "other-box"]) {
+          const box = dom.findAll(graph, (n) => n.attrs["data-encl"] === name)[0];
+          assert.ok(box, `expected enclosure for ${name}`);
+          assert.equal(box.attrs["data-has-wildcard"], undefined);
+          const tag = dom.findAll(box, (n) => (n.attrs["class"] ?? "").includes("t-encl-tag"))[0];
+          assert.ok(!tag?.textContent.includes("*"), `${name} tag must not carry · *`);
+        }
       } finally {
         dom.restore();
       }
