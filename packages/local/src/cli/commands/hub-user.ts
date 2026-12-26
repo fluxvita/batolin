@@ -387,6 +387,8 @@ const OLD_HUB_REMOVES_NOT =
 const NOT_REMOVED: Record<string, (name: string) => string> = {
   lines_changed: (name) =>
     `more of what is other people's would go with lan:${name} than the page showed. Run it again to see it`,
+  // Removed meanwhile, on another computer of the administrator's.
+  not_found: (name) => `there is no account lan:${name} on this hub any more`,
   name_kept: (name) =>
     `the name "${name}" can no longer be given to an account again, which the page did not say. Run it again to see it`,
 };

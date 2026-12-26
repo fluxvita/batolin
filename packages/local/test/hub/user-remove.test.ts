@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
 import { checkCode } from "../../src/hub/device/register.ts";
 import { addLanDevice, addLanUser, lanUser } from "../../src/hub/lan/accounts.ts";
+import { markKnown } from "../../src/hub/lan/openings.ts";
 import { nameKept } from "../../src/hub/lan/removal.ts";
 import { ABOUT_ACCOUNT, PROPOSAL_KINDS } from "../../src/hub/proposals/proposals.ts";
 import { code, result } from "./lan-rig.ts";
@@ -254,6 +255,59 @@ describe("what waits about an account that is removed", () => {
     const late = JSON.stringify((await h.pair(text, "again")).json);
     assert.match(late, /access_denied|invalid_grant/);
     assert.doesNotMatch(late, /access_token/);
+  });
+});
+
+describe("what the hub knew of her computers", () => {
+  // Fails if it is still said of a computer that somebody knew it, or that she knew another's: she is
+  // no owner any more, and it is nobody's.
+  it("whose they are, compared by her and of hers: forgotten", async (t) => {
+    const h = await people(t);
+    const julian = h.user("julian");
+    const [mine, theirs] = [h.alice.m.device.id, h.maria.m.device.id];
+    markKnown(h.db, julian, [mine, theirs]);
+    markKnown(h.db, h.user("alice"), [theirs]);
+    result(await h.decide(h.admin, await h.remove()));
+    const left = h.db
+      .prepare("SELECT owner, device FROM lan_known_devices WHERE owner != ''")
+      .all()
+      .map((r) => [r["owner"], r["device"]]);
+    assert.deepEqual(left, [[julian, theirs]], "what is of others stays");
+  });
+
+  // Fails if a computer she claimed, not approved yet, waits on until its time is over.
+  it("one that waits to be approved by her: refused at once, no other", async (t) => {
+    const h = await people(t);
+    const join = (n: string, user: string) => {
+      h.db
+        .prepare(
+          `INSERT INTO device_authorizations (device_code_hash, user_code, device, device_name,
+             source, created, expires, interval_s, user_id) VALUES (?, ?, ?, 'new', 's', 1, ?, 5, ?)`,
+        )
+        .run(`hash-${n}`, `CODE-${n}`, n.repeat(43), Date.now() + 300_000, user);
+      h.db
+        .prepare(
+          `INSERT INTO lan_joins (join_id, device, confirm_jwk, confirm_key, device_name, source,
+             commit_hash, n_h, created, expires, device_code_hash)
+           VALUES (?, ?, '{}', 'k', 'new', 's', 'c', 'n', 1, ?, ?)`,
+        )
+        .run(`join-${n}`, n.repeat(43), Date.now() + 300_000, `hash-${n}`);
+    };
+    join("P", h.user("alice"));
+    join("Q", h.user("maria"));
+    result(await h.decide(h.admin, await h.remove()));
+    assert.equal(h.count("lan_joins", "join_id = 'join-P' AND voided IS NOT NULL"), 1);
+    assert.equal(h.count("lan_joins", "join_id = 'join-Q' AND voided IS NULL"), 1);
+  });
+
+  // Fails if the other stays, to be confirmed for an account that is gone.
+  it("asked for twice: carried out once, the other void", async (t) => {
+    const h = await people(t);
+    const [first, second] = [await h.remove(), await h.remove()];
+    result(await h.decide(h.admin, first));
+    const id = result(second)["proposal_id"] as string;
+    const r = h.db.prepare("SELECT state, reason FROM proposals WHERE id = ?").get(id);
+    assert.deepEqual([r?.["state"], r?.["reason"]], ["cancelled", "user_removed"]);
   });
 });
 
