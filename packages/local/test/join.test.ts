@@ -342,6 +342,33 @@ describe("session.leave (4.2, 4.13, 4.14)", () => {
     assert.equal(code(await s.from("terminal", "session.tell_was_seat")), "not_allowed");
   });
 
+  // Fails if a session named for a seat it is not is told only that it is none when it sends or
+  // answers, or to join without asking; or if one that is named otherwise is told of a seat it was.
+  it("sending: refused, with why it is no seat and what brings it back", async (t) => {
+    const s = await rig(t);
+    const a = { ...s.sessions.a, name: "team:dev" };
+    await s.list(a, s.sessions.b);
+    ok(await s.claim("a", 200, "dev"));
+    ok(await s.from("a", "session.leave"));
+    await s.list(a, s.sessions.b);
+    const said = async () => {
+      const e = error(await s.from("a", "msg.publish", { subject: "seat.ops", body: "hello" }));
+      assert.equal(e["code"], "not_allowed");
+      return e.message;
+    };
+    const named = /this session is named like a seat, and is none, so it cannot send: /;
+    assert.match(
+      await said(),
+      /none, so it cannot send: it left on \d+ \w+; the seat is still there: batolin join team:dev in it takes it again\. Ask your user before you join/,
+    );
+    ok(await s.from("terminal", "seat.unregister", { seat: "dev" }, { line: "team" }));
+    assert.match(await said(), /cannot send: the seat was removed.* makes the seat anew\. Ask/);
+    await s.list(s.sessions.a, s.sessions.b);
+    const plain = await said();
+    assert.match(plain, /this session is not a seat, so it cannot send: join first/);
+    assert.doesNotMatch(plain, named);
+  });
+
   // Fails if one that lost its seat while it was closed is not told, or told twice.
   it("told that it is none: taken by another while it was closed", async (t) => {
     const s = await rig(t);

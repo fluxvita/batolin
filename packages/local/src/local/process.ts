@@ -86,6 +86,7 @@ import { operatorOnly, proposalHandlers, proposalState } from "./cloud-proposals
 import { guardConfig, readOnlyModes } from "./config-guard.ts";
 import { ConfigStore, type DeclaredPart } from "./config-store.ts";
 import {
+  type Conn,
   type ConnectionStats,
   Connections,
   type RequestHandler,
@@ -148,6 +149,7 @@ import { notTakenIn, spelledDefault } from "./taken-in.ts";
 import { Transcripts } from "./transcripts.ts";
 import { Undeclared } from "./undeclared.ts";
 import { CountedUsage, NO_USAGE_LIMITS, type UsageLimits } from "./usage.ts";
+import type { WasSeat } from "./was-seat.ts";
 import { derivedSeats, LocalWildcards, rulesAllowName } from "./wildcard.ts";
 import { WindowListening } from "./window-listening.ts";
 import { seatEnv } from "./writable.ts";
@@ -610,6 +612,7 @@ export class LocalProcess {
       store === null
         ? null
         : new Messages({
+            wasSeat: (conn: Conn) => this.wasSeatOf(conn),
             upstream: () => this.cloud?.upstream() ?? upstreamIn(this.paths.home),
             store,
             rules: refuseWhileRemoving(extra.rules ?? DEFAULT_RULES_SOURCE, isRemoving),
@@ -1433,9 +1436,7 @@ export class LocalProcess {
           const id = caller.kind === "unclaimed" ? this.callers.sessionIdOf(conn) : null;
           const superseded = id === null ? null : (store?.joins.supersededSeat(id) ?? null);
           // And one still named for a seat it is not any more, for whatever reason (#866).
-          const host = id === null ? null : (this.callers.hostSessionOf(conn)?.host ?? null);
-          const was =
-            id === null || host === null ? null : (this.adapters?.wasSeat(host, id) ?? null);
+          const was = caller.kind === "unclaimed" ? this.wasSeatOf(conn) : null;
           // 4.13: a session whose line was removed under it, by the command it runs. Its hook
           // takes that itself (inbox.take): it would not show it from here.
           const gone =
@@ -1736,6 +1737,13 @@ export class LocalProcess {
       onChanged: (host) => this.adapters?.instancesAnew(host),
       onFailed: record,
     });
+  }
+
+  /** The seat that a connection's session is named for and is not any more (4.2 "离开", #866). */
+  private wasSeatOf(conn: Conn): WasSeat | null {
+    const session = this.callers.hostSessionOf(conn);
+    if (session === null || session.host === null || session.sessionId === null) return null;
+    return this.adapters?.wasSeat(session.host, session.sessionId) ?? null;
   }
 
   /**
