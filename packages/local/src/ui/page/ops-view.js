@@ -12,6 +12,7 @@ import {
   collectAccountHostOptions,
   extractHandedLogRecord,
   extractRejectedLogRecord,
+  extractTurnEndedLogRecord,
   isSingleAccountHost,
   parseCannotAnswer,
 } from "./capabilities.js";
@@ -53,6 +54,7 @@ function t(tag, text, o) {
  *   queueMsgFetch: (id: string, line: string) => void,
  *   onRejected?: (rej: { type?: "rejected" | "not_sent" | "expired", messageId: string, line: string, seat: string | null, reason: string, ts: string }) => void,
  *   onHanded?: (handed: { messageId: string, line: string, seat: string | null, ts: string }) => void,
+ *   onTurnEnded?: (ended: import("./capabilities.js").TurnEndedLogRecord) => void,
  *   onReplyBlockedCause?: (info: { line: string, seat: string, cause: string }) => void,
  *   onLineChange: (lc: { refetch: boolean, current?: string }) => void,
  *   refreshQueue: () => void,
@@ -64,6 +66,8 @@ export function applyLogRecord(record, line, live, ctx) {
   if (rej !== null) ctx.onRejected?.({ ...rej, line: rej.line || line });
   const handed = extractHandedLogRecord(record);
   if (handed !== null) ctx.onHanded?.({ ...handed, line: handed.line || line });
+  const ended = extractTurnEndedLogRecord(record);
+  if (ended !== null) ctx.onTurnEnded?.({ ...ended, line: ended.line || line });
   if (
     record["type"] === "degraded" &&
     record["reason"] === "reply_blocked" &&
