@@ -8,8 +8,10 @@ import { runAntigravityHook } from "../src/adapters/antigravity/hook.ts";
 import { type Reply, runHook } from "../src/adapters/claude-code/hook/run.ts";
 import { clientExchange } from "../src/adapters/claude-code/wire.ts";
 import { wasSeatSaid } from "../src/cli/commands/hook.ts";
+import { keepLanguage, languageForTests } from "../src/cli/language.ts";
 import { readWasSeat, wasSeatForPerson, wasSeatForSession } from "../src/cli/was-seat.ts";
 import type { WasSeat } from "../src/local/was-seat.ts";
+import { Sandbox } from "./helpers.ts";
 import { sessionsRig } from "./sessions-rig.ts";
 import { ok } from "./world.ts";
 
@@ -83,6 +85,29 @@ test("for the person: each way it comes to that, in both languages", () => {
       `${ZH}${zh}不用的话，对它说「不用」，以后再打开就不再说。`,
     );
   }
+});
+
+// Fails if the person's part, which no terminal is there for, is in another language than the one they
+// chose, or the session's in any but English.
+test("the language: the person's own choice before the system's; the session's is English", (t) => {
+  const sb = new Sandbox(t);
+  const before = languageForTests.apple;
+  t.after(() => {
+    if (before === undefined) delete languageForTests.apple;
+    else languageForTests.apple = before;
+  });
+  const said = (system: string, choice: "zh" | "en" | "system") => {
+    languageForTests.apple = () => system;
+    keepLanguage(sb.home, choice);
+    const it = wasSeatSaid({ BATOLIN_HOME: sb.home }, was(), "batolin", NOW);
+    assert.ok(it !== null && it !== "quiet");
+    assert.match(it.session, /^batolin, as of 26 Dec 18:52: this session is named/);
+    return it.person.startsWith("batolin（") ? "zh" : "en";
+  };
+  assert.equal(said("zh-Hans-CN", "en"), "en");
+  assert.equal(said("en-US", "zh"), "zh");
+  assert.equal(said("zh-Hans-CN", "system"), "zh");
+  assert.equal(said("en-US", "system"), "en");
 });
 
 test("for the session: it asks first, with the commands it can run", () => {
