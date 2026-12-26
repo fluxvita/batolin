@@ -15,7 +15,7 @@ Take it in
                                 another account
 Say to a session
   Join batolin's line default as dev.
-  From then on messages reach it by themselves, and closed and opened again it is still that seat.
+  From then on messages reach it by themselves. Closed and opened again, it is still that seat.
 What you will be asked
   Claude Code asks you before a session runs a batolin command. To be asked no more:
   btl account allow-batolin
