@@ -235,7 +235,7 @@ describe("batolin confirm at a Chinese terminal (0054)", () => {
     assert.equal(bad.code, EXIT.error);
     assert.match(
       bad.stderr,
-      /batolin: bad_request: 口令不对，或者确认密钥的文件被改过。要的是这台电脑的 batolin 口令，不是登录密码。什么都没有发出去\n$/,
+      /batolin: 口令不对，或者确认密钥的文件被改过。要的是这台电脑的 batolin 口令，不是登录密码。什么都没有发出去\n错误码：bad_request\n$/,
     );
     assert.equal(await r.state(id), "pending");
     const json = await atTerminal([...args, "--json", "--", id], r.env);
@@ -263,7 +263,7 @@ describe("batolin confirm at a Chinese terminal (0054)", () => {
     assert.equal(off.code, EXIT.unreachable, off.stderr);
     assert.equal(
       off.stderr,
-      "batolin: unreachable: batolin 停用着（执行过 batolin uninstall）。重新启用：batolin start\n",
+      "batolin: batolin 停用着（执行过 batolin uninstall）。重新启用：batolin start\n错误码：unreachable\n",
     );
     const r = await rig(t);
     const id = await r.propose();
@@ -284,7 +284,7 @@ describe("batolin confirm at a Chinese terminal (0054)", () => {
     assert.equal(said.code, EXIT.unreachable, said.stderr);
     assert.match(
       said.stderr,
-      /^batolin: unreachable: 数据目录用不了：the data directory .* has mode 0755/,
+      /^batolin: 数据目录用不了：the data directory .* has mode 0755.*\n错误码：unreachable$/m,
     );
     assert.match(english.stderr, /^batolin: unreachable: the data directory /);
   });

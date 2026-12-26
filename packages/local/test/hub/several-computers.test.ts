@@ -358,9 +358,13 @@ describe("what the step asks and says, in both languages (0054)", () => {
           r.now.cloud = { ...MEMBER, origin: `https://127.0.0.1:${port}` };
         },
       );
-      for (const lan of ["::1", null]) {
+      for (const [title, lan, enter] of [
+        ["a hub, a line shared, a computer let in", "::1", [false, true]],
+        // Before the next look: who takes part by then is said all the same.
+        ["the same, Enter pressed at once", "::1", [true]],
+        ["a hub for this computer only", null, []],
+      ] as [string, string | null, boolean[]][]) {
         let waits = [{ user_code: "QH3F2-MDTMK" }];
-        const enter = [false, true];
         const ask: Ask = (op) =>
           op === "line.list"
             ? [{ line: "default" }, { line: "team" }]
@@ -368,7 +372,7 @@ describe("what the step asks and says, in both languages (0054)", () => {
               ? waits
               : {};
         await go(
-          lan === null ? "a hub for this computer only" : "a hub, a line shared, a computer let in",
+          title,
           lan === null ? [1, 1, "lab", 1] : [1, 0, 0],
           { ask },
           async (r, c, command) => {

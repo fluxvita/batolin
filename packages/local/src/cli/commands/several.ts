@@ -593,6 +593,9 @@ class Step {
       // One left as it was is not asked about again at once, and Enter can stop it.
       if (await this.d.pause(this.ctx, JOINS_LOOK_MS)) break;
     }
+    // Enter pressed before the next look: who took part meanwhile is said all the same.
+    for (const x of taken().filter((x) => !told.has(key(x))))
+      steps.say(this.say("takes_part", { device: inCurly(x.name), line: x.line }));
     steps.pause();
     steps.step(this.say("no_more"), [this.say("approve_later")]);
   }

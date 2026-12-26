@@ -1869,7 +1869,9 @@ describe("batolin start on a real terminal (a pseudo-terminal)", () => {
         term.out(),
         /Stopped here[\s\S]*Not done: the hub on this computer; a line to share/,
       );
-      assert.doesNotMatch(term.out(), /has no hub|Next: /);
+      // How to change the language is not said here, nor counted.
+      assert.doesNotMatch(term.out(), /has no hub|Next: |batolin language/);
+      assert.doesNotMatch(readFileSync(join(s.sb.home, "start.json"), "utf8"), /language_told/);
       // In raw mode Ctrl-C is a key, at the question as at the passphrase.
       assert.equal(code, EXIT.ok, term.out());
     });
@@ -1951,9 +1953,13 @@ describe("batolin start on a real terminal (a pseudo-terminal)", () => {
     );
     assert.match(out, /batolin \S+ 正在运行/);
     assert.match(out, /dsh：batolin 的插件已经装进 tui。正开着的 dsh 要重启才会用上它/);
-    assert.match(out, /默认的 line：proj（规则：\S+）/);
+    assert.match(out, /默认的 line：proj（规则： ?\S+）/);
     assert.match(out, /在每个会话里说：[\s│]+加入 batolin 的 proj 这条 line，当 <名字>/);
-    assert.match(out, /English: batolin language en[\s\S]*中文：batolin language zh/);
+    // After what to do next, not in its way.
+    assert.match(
+      out,
+      /更多：batolin guide\s[\s\S]*English: batolin language en[\s\S]*中文：batolin language zh\s*$/,
+    );
     const english = out
       .replace(/English: batolin language en/, "")
       .replace(/batolin (?:account|line|start|language|rules|hub|doctor|seat|guide)[ \w<>.-]*/g, "")
@@ -1981,7 +1987,11 @@ describe("batolin start on a real terminal (a pseudo-terminal)", () => {
     // What others may write in the way of the entry: said in Chinese too, with the reason.
     chmodSync(own, 0o777);
     const unsafe = await run();
-    assert.match(unsafe, /归属检查没有通过：同组的人或者别的用户能改 \S+（权限[\s│]+777）/);
+    // Wherever the line is broken.
+    assert.match(
+      unsafe.replace(/[\s│]/g, ""),
+      /归属检查没有通过：同组的人或者别的用户能改\S+（权限777）/,
+    );
     assert.doesNotMatch(unsafe, /writable by|is owned by/);
     const piped = await cli(["start", "--yes"], env);
     assert.doesNotMatch(piped.stdout + piped.stderr, /\p{Script=Han}/u);
