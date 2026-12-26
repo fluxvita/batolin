@@ -260,7 +260,7 @@ describe("batolin device join --lan at a Chinese terminal (0054)", () => {
     const j = joiner(t);
     const said = async (...args: string[]) =>
       (await cli(["device", "join", ...args], j.env, undefined, undefined, true)).stderr;
-    const lan = ["--lan", "127.0.0.1:9", "--account", "lan:julian", "--passphrase-file"];
+    const lan = ["--lan", "127.0.0.1:9", "--account", "lan:alice", "--passphrase-file"];
     assert.match(await said(), /^batolin: 用法不对：写云端的地址\n用法：batolin device join /);
     assert.match(
       await said("--lan", "https://x"),

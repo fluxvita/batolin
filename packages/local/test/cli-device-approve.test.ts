@@ -63,7 +63,7 @@ async function rig(t: TestContext) {
   const hub = initHub(dir, { networkId: NETWORK, port: 0, listen: loopback });
   const stores = openLanStores(dir);
   initNetwork(stores.control, {
-    admin: "julian",
+    admin: "alice",
     device: { id: key.thumbprint, name: "box", confirmKey: confirmJwk },
   });
   stores.relay.close();

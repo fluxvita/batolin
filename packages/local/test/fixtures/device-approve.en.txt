@@ -1,6 +1,6 @@
 # yes
 Proposal <proposal>: device.approve
-  a new device asks to join lan:julian; compare the check code (asked for at 14:02, open until 14:02)
+  a new device asks to join lan:alice; compare the check code (asked for at 14:02, open until 14:02)
   approve it into your account
   the name it gives itself:
   │ "laptop"
@@ -15,7 +15,7 @@ approved, it joins your account: "laptop"
 
 # no
 Proposal <proposal>: device.approve
-  a new device asks to join lan:julian; compare the check code (asked for at 14:02, open until 14:02)
+  a new device asks to join lan:alice; compare the check code (asked for at 14:02, open until 14:02)
   approve it into your account
   the name it gives itself:
   │ "laptop"
