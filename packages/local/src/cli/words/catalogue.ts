@@ -35,6 +35,18 @@ const fill = (text: string, p: Readonly<Record<string, string | number>>) =>
     Object.hasOwn(p, name) ? String(p[name]) : all,
   );
 
+/**
+ * As fill, in Chinese: a space stands between Chinese and what is given, and none next to a
+ * full-width bracket, which what is given may begin or end with. Only the text's own spaces are
+ * looked at, never those inside what is given.
+ */
+const fillChinese = (text: string, p: Readonly<Record<string, string | number>>) =>
+  text.replace(/( ?)\{(\w+)\}( ?)/g, (all, before: string, name: string, after: string) => {
+    if (!Object.hasOwn(p, name)) return all;
+    const given = String(p[name]);
+    return `${given.startsWith("（") ? "" : before}${given}${given.endsWith("）") ? "" : after}`;
+  });
+
 /** Says the texts of one catalogue. */
 export type Say<C> = <K extends keyof C & string>(key: K, ...given: Params<C[K]>) => string;
 
@@ -47,8 +59,12 @@ export function speaker<const C extends Readonly<Record<string, English>>>(
 ): Say<C> {
   return (key, ...[given]) => {
     const p = (given ?? {}) as Readonly<Record<string, string | number>>;
-    if (language === "zh") return fill(zh[key][1], p);
+    if (language === "zh") return fillChinese(zh[key][1], p);
     const e: English = en[key] as English;
     return fill(typeof e === "string" ? e : p["n"] === 1 ? e.one : e.other, p);
   };
 }
+
+/** Names in a row whose syntax is fixed (seats, lines, subjects): never one a person made up. */
+export const inARow = (names: readonly string[], language: Language): string =>
+  names.join(language === "zh" ? "、" : ", ");

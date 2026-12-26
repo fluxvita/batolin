@@ -81,7 +81,7 @@ Proposal pppppppppppppppppppppp: line.create
   on the device named:
   │ "laptop"
   create line "team"; what its rules give by name:
-    the source ci publishes to t.build.>; bound to "laptop" (check code 00000-00000)
+    the source ci publishes to t.build.>, t.release.>; bound to "laptop" (check code 00000-00000)
     the source form publishes to t.form.>; bound to no device: only an inbound channel can use it
     the source old publishes to t.old.>; bound to "mini" (check code 0G842-10G84) (REVOKED)
     the hub lead; bound to no device
@@ -90,7 +90,7 @@ Proposal pppppppppppppppppppppp: line.create
     only (not shown) (check code 10G84-210G8) can register x
   and the device "laptop" (check code 00000-00000), which submitted it, joins it
   its rules:
-    {"version":4,"sources":{"ci":{"publish":["t.build.>"]},"form":{"publish":["t.form.>"]},"old":{"publish":["t.old.>"]}},"star":{"hub":"lead"},"devices":[{"device":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","match":["ci",{"prefix":"dev-"}]},{"device":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB","match":["old"]},{"device":"CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC","match":["x"]}]}
+    {"version":4,"sources":{"ci":{"publish":["t.build.>","t.release.>"]},"form":{"publish":["t.form.>"]},"old":{"publish":["t.old.>"]}},"star":{"hub":"lead"},"devices":[{"device":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","match":["ci",{"prefix":"dev-"}]},{"device":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB","match":["old"]},{"device":"CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC","match":["x"]}]}
 proposal pppppppppppppppppppppp, line.create
 
 # line.create: its hub bound to a device

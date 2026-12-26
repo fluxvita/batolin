@@ -61,6 +61,20 @@ describe("what a person reads, in both languages (0054)", () => {
     const say = speaker({ x: "{a} and {b}" }, { x: ["", "{b} 和 {a}"] }, "zh");
     assert.equal(say("x", { a: "{b}", b: "$&" }), "$& 和 {b}");
   });
+
+  // Fails if a space is left next to a full-width bracket, or one inside a name is taken away.
+  it("no space next to a full-width bracket, in Chinese", () => {
+    const say = speaker({ x: "only {a} may {b}" }, { x: ["", "只有 {a} 能 {b} 做"] }, "zh");
+    assert.equal(say("x", { a: "（没有）", b: "x" }), "只有（没有）能 x 做");
+    assert.equal(say("x", { a: '"a （b） c"', b: "y（z）" }), '只有 "a （b） c" 能 y（z）做');
+    for (const line of drawnIn("zh").split("\n")) {
+      assert.doesNotMatch(
+        line.trimStart().replace(/"(?:[^"\\]|\\.)*"/g, '""'),
+        / （|） (?!$)/,
+        line,
+      );
+    }
+  });
 });
 
 describe("the page to confirm, in both languages (0054, 5.11)", () => {
@@ -97,7 +111,10 @@ describe("the page to confirm, in both languages (0054, 5.11)", () => {
     ] as const) {
       const drawn = drawnIn(language);
       const missing = (texts as [string, string][]).filter(([, t]) => {
-        const parts = t.split(/\{\w+\}/).map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+        // The space next to what is given goes where that has a full-width bracket.
+        const parts = t
+          .split(/\{\w+\}/)
+          .map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/^ | $/g, " ?"));
         return !new RegExp(parts.join(".+?")).test(drawn);
       });
       assert.deepEqual(

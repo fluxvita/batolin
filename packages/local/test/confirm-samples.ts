@@ -69,7 +69,7 @@ export const SAMPLES: readonly Sample[] = [
       name: "team",
       rules: rules({
         sources: {
-          ci: { publish: ["t.build.>"] },
+          ci: { publish: ["t.build.>", "t.release.>"] },
           form: { publish: ["t.form.>"] },
           old: { publish: ["t.old.>"] },
         },

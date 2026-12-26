@@ -81,16 +81,16 @@
   提出它的电脑：
   │ "laptop"
   建立 line "team"；它的规则按名字给出的权限：
-    来源 ci 可以发布到 t.build.>；绑定到 "laptop"（核对码 00000-00000）
+    来源 ci 可以发布到 t.build.>、t.release.>；绑定到 "laptop"（核对码 00000-00000）
     来源 form 可以发布到 t.form.>；没有绑定电脑：只有入站通道能用它
     来源 old 可以发布到 t.old.>；绑定到 "mini"（核对码 0G842-10G84）（已吊销）
     中心席位 lead；没有绑定电脑
-    只有 "laptop"（核对码 00000-00000） 能登记 ci, 以 dev- 开头的名字
-    只有 "mini"（核对码 0G842-10G84）（已吊销） 能登记 old
-    只有 （没有给出名字）（核对码 10G84-210G8） 能登记 x
-  提交它的电脑 "laptop"（核对码 00000-00000） 同时参加这条 line
+    只有 "laptop"（核对码 00000-00000）能登记 ci、以 dev- 开头的名字
+    只有 "mini"（核对码 0G842-10G84）（已吊销）能登记 old
+    只有（没有给出名字）（核对码 10G84-210G8）能登记 x
+  提交它的电脑 "laptop"（核对码 00000-00000）同时参加这条 line
   它的规则：
-    {"version":4,"sources":{"ci":{"publish":["t.build.>"]},"form":{"publish":["t.form.>"]},"old":{"publish":["t.old.>"]}},"star":{"hub":"lead"},"devices":[{"device":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","match":["ci",{"prefix":"dev-"}]},{"device":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB","match":["old"]},{"device":"CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC","match":["x"]}]}
+    {"version":4,"sources":{"ci":{"publish":["t.build.>","t.release.>"]},"form":{"publish":["t.form.>"]},"old":{"publish":["t.old.>"]}},"star":{"hub":"lead"},"devices":[{"device":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","match":["ci",{"prefix":"dev-"}]},{"device":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB","match":["old"]},{"device":"CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC","match":["x"]}]}
 提案 pppppppppppppppppppppp，line.create
 
 # line.create: its hub bound to a device
@@ -100,7 +100,7 @@
   │ "laptop"
   建立 line "team"；它的规则按名字给出的权限：
     中心席位 lead；绑定到 "laptop"（核对码 00000-00000）
-    只有 "laptop"（核对码 00000-00000） 能登记 lead
+    只有 "laptop"（核对码 00000-00000）能登记 lead
   它的规则：
     {"version":4,"star":{"hub":"lead"},"devices":[{"device":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","match":["lead"]}]}
 提案 pppppppppppppppppppppp，line.create
@@ -111,7 +111,7 @@
   提出它的电脑：
   │ "laptop"
   建立 line "team"，用默认规则（这一版 batolin 的）：任何电脑都可以登记任何席位名，席位之间可以互相发消息，外部来源不能发布
-  提交它的电脑 "laptop"（核对码 00000-00000） 同时参加这条 line
+  提交它的电脑 "laptop"（核对码 00000-00000）同时参加这条 line
 提案 pppppppppppppppppppppp，line.create
 
 # line.create: a line whose rules give nothing by name
@@ -144,17 +144,17 @@
   修改 line "team" 的规则
   可能比以前给出更多权限：
     一台电脑绑定的名字变了："laptop"（核对码 00000-00000）：["a"] -> ["a","c"]
-    去掉一处绑定："mini"（核对码 0G842-10G84）（已吊销）：["b"] -> （没有写）
-    把名字绑定到一台电脑：（没有给出名字）（核对码 10G84-210G8）：（没有写） -> ["d"]
-    star 变了：（没有写） -> {"hub":"lead"}
+    去掉一处绑定："mini"（核对码 0G842-10G84）（已吊销）：["b"] ->（没有写）
+    把名字绑定到一台电脑：（没有给出名字）（核对码 10G84-210G8）：（没有写）-> ["d"]
+    star 变了：（没有写）-> {"hub":"lead"}
     改动一项授权："Bob" lan:bob：{"user":"lan:bob"} -> {"user":"lan:bob","limits":{"seat_hour":5}}
-    去掉一项授权：lan:carol：{"user":"lan:carol"} -> （没有写）
-    增加一项授权：lan:dave：（没有写） -> {"user":"lan:dave"}
-    去掉一处放开："Bob" lan:bob -> 所有者：{"from":{"user":"lan:bob","match":["bob-dev"]},"to":{"match":["orch"]}} -> （没有写）
-    增加一处放开：所有者 -> "Bob" lan:bob：（没有写） -> {"from":{"match":["orch"]},"to":{"user":"lan:bob","match":["bob-dev"]}}
-    去掉了 names：任何名字都可以用：["dev"] -> （没有写）
+    去掉一项授权：lan:carol：{"user":"lan:carol"} ->（没有写）
+    增加一项授权：lan:dave：（没有写）-> {"user":"lan:dave"}
+    去掉一处放开："Bob" lan:bob -> 所有者：{"from":{"user":"lan:bob","match":["bob-dev"]},"to":{"match":["orch"]}} ->（没有写）
+    增加一处放开：所有者 -> "Bob" lan:bob：（没有写）-> {"from":{"match":["orch"]},"to":{"user":"lan:bob","match":["bob-dev"]}}
+    去掉了 names：任何名字都可以用：["dev"] ->（没有写）
     limits.seat_hour 调高：60 -> 90
-    去掉 limits.line_day：回到 1000：100 -> （没有写）
+    去掉 limits.line_day：回到 1000：100 ->（没有写）
   放掉的名字：
     b（席位）
     ci（来源）
@@ -189,8 +189,8 @@
   其他改动：
     names 收窄：["dev","test"] -> ["dev"]
     limits.seat_hour 调低：60 -> 30
-    写明 limits.line_day，值和现在生效的一样：（没有写） -> 1000
-    静态订阅变了：[{"seat":"dev","subject":"t.build.>"}] -> （没有写）
+    写明 limits.line_day，值和现在生效的一样：（没有写）-> 1000
+    静态订阅变了：[{"seat":"dev","subject":"t.build.>"}] ->（没有写）
     version 变了：4 -> 3
   新的规则：
     {"version":3,"names":["dev"],"limits":{"seat_hour":30,"line_day":1000}}
@@ -219,7 +219,7 @@
   电脑的名字：
   │ "mini"
   它的密钥：BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
-  改完以后它参加的 line 只有：team, docs
+  改完以后它参加的 line 只有：team、docs
   新参加：docs
   退出：old（它在这些 line 上的名字会注销）
 提案 pppppppppppppppppppppp，device.lines

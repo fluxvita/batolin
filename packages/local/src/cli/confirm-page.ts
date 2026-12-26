@@ -20,7 +20,7 @@ import { isDefaultRules } from "../local/line-files.ts";
 import { quoted } from "../names.ts";
 import { nameLines, short as shortName } from "./names.ts";
 import { visible } from "./picker.ts";
-import type { Language } from "./words/catalogue.ts";
+import { inARow, type Language } from "./words/catalogue.ts";
 import { type PageWords, pageWords } from "./words/confirm-page.ts";
 
 interface Shown {
@@ -59,6 +59,8 @@ interface Draw {
   line: (v: unknown) => string;
   /** A value as one line of JSON, controls made visible. */
   json: (v: unknown) => string;
+  /** Names of fixed syntax, one after the other. */
+  row: (names: readonly string[]) => string;
 }
 
 function drawIn(language: Language): Draw {
@@ -73,6 +75,7 @@ function drawIn(language: Language): Draw {
     own: (v) => (isName(v) ? v : named(v)),
     line: (v) => (isName(v) ? quoted(v) : short(v)),
     json,
+    row: (names) => inARow(names, language),
   };
 }
 
@@ -252,11 +255,11 @@ export function confirmSummary(content: Record<string, unknown>, language: Langu
  * device.lines (5.10, 0029): the device, the lines it takes part in from then on, and against the
  * lines it was made against what it joins and what it leaves (its names there unregistered).
  */
-function deviceLinesLines({ say, own }: Draw, params: Record<string, unknown>): string[] {
+function deviceLinesLines({ say, own, row }: Draw, params: Record<string, unknown>): string[] {
   const names = (v: unknown) => (Array.isArray(v) ? v.map((l) => String(l)) : []);
   const now = names(params["lines"]);
   const shown = (ls: string[]) => ({
-    lines: ls.length === 0 ? say("none") : ls.map(own).join(", "),
+    lines: ls.length === 0 ? say("none") : row(ls.map(own)),
   });
   const out = [
     ...nameLines(say("device_name"), params["device_name"]),
@@ -343,7 +346,7 @@ function givenByName(
   const shown = shownDevices(params);
   const out: string[] = [];
   for (const [name, publish] of rules.sources) {
-    const its = { name: text(name), where: publish.map(text).join(", ") };
+    const its = { name: text(name), where: draw.row(publish.map(text)) };
     const id = boundDevice(rules, name);
     out.push(
       id === null
@@ -361,11 +364,11 @@ function givenByName(
     );
   }
   for (const b of rules.devices) {
-    const names = b.match
-      .map((e) =>
+    const names = draw.row(
+      b.match.map((e) =>
         "exact" in e ? text(e.exact) : say("names_starting", { prefix: text(e.prefix) }),
-      )
-      .join(", ");
+      ),
+    );
     out.push(say("only", { device: device(draw, b.device, shown), names }));
   }
   return (out.length === 0 ? [say("nothing_by_name")] : out).map((l) => `    ${l}`);
