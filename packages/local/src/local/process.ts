@@ -938,6 +938,8 @@ export class LocalProcess {
                     this.adapters?.nameMismatch(line, seat) ?? null,
                   followsName: (line: string, seat: string) =>
                     this.adapters?.followsName(line, seat) ?? null,
+                  sessionNotFound: (line: string, seat: string) =>
+                    this.adapters?.sessionNotFound(line, seat) ?? false,
                   sessionName: (line: string, seat: string) =>
                     this.adapters?.sessionName(line, seat) ?? null,
                 }),

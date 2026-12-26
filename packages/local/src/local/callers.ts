@@ -11,6 +11,7 @@ import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import { runsHeadless, HOST as WINDOW_HOST } from "../adapters/antigravity/declaration.ts";
 import type { Upstream } from "../cloud/deployment.ts";
 import { type CloudNames, NameLocks } from "../cloud/names.ts";
+import { quoted } from "../names.ts";
 import { CONFIG_DEFAULTS } from "../protocol/config.ts";
 import {
   type AdapterDeclaration,
@@ -354,6 +355,15 @@ const notTold = (inDsh: string) =>
     "bad_request",
     `which session this command runs in cannot be told; in dsh, use the batolin tool there instead; without it, ${inDsh}`,
   );
+
+/** Why `line` or the seat's `name` is none to join, with one that works where a small change does. */
+function notAName(what: string, line: unknown, name: unknown): string {
+  const given = what === "line" ? line : name;
+  const its = typeof given === "string" && given.length <= 64 ? `: not ${quoted(given)}` : "";
+  const as = [line, name].map((v) => (typeof v === "string" ? v.toLowerCase() : ""));
+  const example = as.every(isName) ? `; for example: batolin join ${as.join(":")}` : "";
+  return `a ${what === "line" ? "line" : "seat"}'s name has only lowercase letters, digits, - and _ (at most 64)${its}${example}`;
+}
 
 export class Callers {
   /** Sends a seat the claimed notice (4.6): set by the local process once messages exist. */
@@ -1399,12 +1409,7 @@ export class Callers {
     const caller = spokenFor ?? ctx.caller;
     const { line, name, new_line: create } = ctx.request.frame;
     for (const [what, value] of Object.entries({ line, name })) {
-      if (!isName(value)) {
-        throw new ProtocolError(
-          "bad_request",
-          `${what} must be a name: [a-z0-9_-]+, at most 64 bytes`,
-        );
-      }
+      if (!isName(value)) throw new ProtocolError("bad_request", notAName(what, line, name));
     }
     const [to, seat] = [line as string, name as string];
     if (isReservedSeatName(seat)) {
