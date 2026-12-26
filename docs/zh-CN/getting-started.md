@@ -404,7 +404,7 @@ btl device approve
 
 ```
 Proposal yqRGhACfYejyI_wnRoIu8Q: device.approve
-  a new device asks to join lan:julian; compare the check code (asked for at 13:24, open until 13:29)
+  a new device asks to join lan:alice; compare the check code (asked for at 13:24, open until 13:29)
   approve it into your account
   the name it gives itself:
   │ "laptop"
@@ -420,7 +420,7 @@ Proposal yqRGhACfYejyI_wnRoIu8Q: device.approve
 └
 ```
 
-只有 laptop 就在你面前、而且显示的是同一个核对码时，才选 Yes（按 `y` 再回车）。然后输入 box 的口令。批准的回答是 `approved, it joins your account: "laptop"`。在 laptop 上，`device join` 问 `This device was approved into the account lan:julian. Is it yours?`，你答 `y` 之后：
+只有 laptop 就在你面前、而且显示的是同一个核对码时，才选 Yes（按 `y` 再回车）。然后输入 box 的口令。批准的回答是 `approved, it joins your account: "laptop"`。在 laptop 上，`device join` 问 `This device was approved into the account lan:alice. Is it yours?`，你答 `y` 之后：
 
 ```
 joined the LAN hub https://192.168.1.20:7443 as “laptop” (o9Y3dLOgd_96kPCV8zgz6MqEtl1FCmwFVM7ta9J64mo); connected
@@ -532,7 +532,7 @@ btl hub handover laptop
 先在那里确认：
 
 ```
-Confirmed here. To be confirmed by lan:julian on the device "laptop", who runs: batolin hub accept
+Confirmed here. To be confirmed by lan:alice on the device "laptop", who runs: batolin hub accept
 until it is confirmed there, withdraw it with: batolin confirm --reject rUjKcTjZDNT78WLZ_CRXdw
 ```
 
@@ -620,11 +620,11 @@ btl hub start --listen 192.168.1.30
   ```
 
   ```sh
-  btl hub user reset julian --local --key ~/.batolin/confirm-key-reset.json
+  btl hub user reset alice --local --key ~/.batolin/confirm-key-reset.json
   ```
 
   ```
-  julian's confirm keys are revoked; the new one is registered for the device o9Y3dLOgd_96kPCV8zgz6MqEtl1FCmwFVM7ta9J64mo.
+  alice's confirm keys are revoked; the new one is registered for the device o9Y3dLOgd_96kPCV8zgz6MqEtl1FCmwFVM7ta9J64mo.
   That device confirms with its new passphrase now. The administrator's other devices confirm
   nothing until they are revoked and join again (batolin device join --lan).
   ```
@@ -655,7 +655,7 @@ btl device revoke desk
 
 ```
 Proposal mZX7aO6t35fRAX7gkw8zcg: device.revoke
-  proposed by lan:julian, asked for at 15:01, open until 15:16
+  proposed by lan:alice, asked for at 15:01, open until 15:16
   on the device named:
   │ "laptop"
   revoke a device, for good:

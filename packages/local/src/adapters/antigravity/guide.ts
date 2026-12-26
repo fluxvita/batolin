@@ -28,4 +28,44 @@ In a window of agy (its command line): have messages handled where your user see
   tool: `${APART}
 In a window of agy (its command line), a message wakes you in another agy, which the window does
 not show. To have messages handled there, a command has to wait in it, which this tool cannot do.`,
+  person: {
+    en: `Antigravity (the desktop app, and agy in a terminal)
+
+Take it in
+  Open Antigravity once first, then:
+  btl account add --host antigravity
+  The app and agy share one login: both are taken in at once.
+Say to a conversation
+  Join batolin's line default as dev.
+  To see messages handled in the agy window you have open:
+  Join batolin's line default as dev, and wait for messages in this window.
+What you will be asked
+  agy may ask you before it runs a batolin command. If you are not there, it waits for you.
+What it costs
+  Each batch of messages is a turn. One that waits in a window costs another for a message that
+  needs no answer.
+What does not work
+  A message does not wake a conversation in the desktop app: it sees it when you next write there.
+  In an agy that was open before you took it in, batolin cannot tell which conversation runs:
+  close it and open it again.
+  Waiting in a window was tried on macOS only.`,
+    zh: `Antigravity（桌面应用和命令行 agy）
+
+接入
+  先打开过一次 Antigravity，再执行：
+  btl account add --host antigravity
+  应用和 agy 共用一个登录，一次就都接入了。
+对会话说
+  加入 batolin 的 default 这条 line，当 dev。
+  想在你开着的 agy 窗口里看着它处理：
+  加入 batolin 的 default 这条 line，当 dev，在这个窗口里等消息。
+会问你什么
+  agy 执行 batolin 的命令之前可能会问你。你不在的话，它就停在那里等。
+花不花额度
+  每批消息用一轮。在窗口里等的，不用回复的消息也多花一次。
+做不了的
+  桌面应用里的对话，消息叫不醒它：等你下次在那里说话，它才看得到。
+  接入以前就开着的 agy，batolin 认不出是哪个对话：关掉重开。
+  在窗口里等，只在 macOS 上试过。`,
+  },
 };

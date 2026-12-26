@@ -402,7 +402,7 @@ With one join waiting, it takes that one; with several, it lists them (index, de
 
 ```
 Proposal yqRGhACfYejyI_wnRoIu8Q: device.approve
-  a new device asks to join lan:julian; compare the check code (asked for at 13:24, open until 13:29)
+  a new device asks to join lan:alice; compare the check code (asked for at 13:24, open until 13:29)
   approve it into your account
   the name it gives itself:
   │ "laptop"
@@ -418,7 +418,7 @@ Proposal yqRGhACfYejyI_wnRoIu8Q: device.approve
 └
 ```
 
-Choose Yes (press `y`, then Enter) only if the laptop is in front of you and shows the same check code. Then type box's passphrase. The approval answers `approved, it joins your account: "laptop"`. On the laptop, `device join` asks `This device was approved into the account lan:julian. Is it yours?`, and once you answer `y`:
+Choose Yes (press `y`, then Enter) only if the laptop is in front of you and shows the same check code. Then type box's passphrase. The approval answers `approved, it joins your account: "laptop"`. On the laptop, `device join` asks `This device was approved into the account lan:alice. Is it yours?`, and once you answer `y`:
 
 ```
 joined the LAN hub https://192.168.1.20:7443 as “laptop” (o9Y3dLOgd_96kPCV8zgz6MqEtl1FCmwFVM7ta9J64mo); connected
@@ -530,7 +530,7 @@ btl hub handover laptop
 You confirm it there first:
 
 ```
-Confirmed here. To be confirmed by lan:julian on the device "laptop", who runs: batolin hub accept
+Confirmed here. To be confirmed by lan:alice on the device "laptop", who runs: batolin hub accept
 until it is confirmed there, withdraw it with: batolin confirm --reject rUjKcTjZDNT78WLZ_CRXdw
 ```
 
@@ -618,11 +618,11 @@ The port stays unless you give one. The certificate stays too, so devices find t
   ```
 
   ```sh
-  btl hub user reset julian --local --key ~/.batolin/confirm-key-reset.json
+  btl hub user reset alice --local --key ~/.batolin/confirm-key-reset.json
   ```
 
   ```
-  julian's confirm keys are revoked; the new one is registered for the device o9Y3dLOgd_96kPCV8zgz6MqEtl1FCmwFVM7ta9J64mo.
+  alice's confirm keys are revoked; the new one is registered for the device o9Y3dLOgd_96kPCV8zgz6MqEtl1FCmwFVM7ta9J64mo.
   That device confirms with its new passphrase now. The administrator's other devices confirm
   nothing until they are revoked and join again (batolin device join --lan).
   ```
@@ -653,7 +653,7 @@ btl device revoke desk
 
 ```
 Proposal mZX7aO6t35fRAX7gkw8zcg: device.revoke
-  proposed by lan:julian, asked for at 15:01, open until 15:16
+  proposed by lan:alice, asked for at 15:01, open until 15:16
   on the device named:
   │ "laptop"
   revoke a device, for good:
