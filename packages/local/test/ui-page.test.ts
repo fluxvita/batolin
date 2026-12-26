@@ -41,9 +41,12 @@ import {
   accountEnvPayload,
   buildPersonPublishParams,
   CANNOT_ANSWER_WARNING,
+  collectAccountHostOptions,
   DELIVER_NOW_NOTE,
+  describeReplyBlocked,
   extractHandedLogRecord,
   extractRejectedLogRecord,
+  findAdapterDeclaration,
   formatDeliveryLimitNotice,
   formatForeignSeatNote,
   formatPersonPublishError,
@@ -51,6 +54,7 @@ import {
   handleBoardEnded,
   hasVersionChanged,
   isSendingUnavailableError,
+  isSingleAccountHost,
   PERMISSION_WAIT_NOTE,
   parseCannotAnswer,
   parseMsgSentResult,
@@ -60,6 +64,7 @@ import {
   RELAYED_TAKEN_MESSAGE,
   RELAYED_WAITING_MESSAGE,
   rememberSeatDeviceName,
+  resolveSeatSandbox,
   SENDING_UNAVAILABLE_MESSAGE,
 } from "../src/ui/page/capabilities.js";
 import {
@@ -137,7 +142,12 @@ import {
   renderLineAboutBar,
   validateLineDescriptionField,
 } from "../src/ui/page/line-describe.js";
-import { evictRemovedSeat, latestOnly, reconcileStatusObjects } from "../src/ui/page/model.js";
+import {
+  evictRemovedSeat,
+  latestOnly,
+  reconcileStatusObjects,
+  seatRow,
+} from "../src/ui/page/model.js";
 import { hideOverlaySurface, showOverlaySurface } from "../src/ui/page/motion.js";
 import { lostRows } from "../src/ui/page/not-delivered.js";
 import {
@@ -13902,6 +13912,738 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     }
   });
 
+  it("explains all 7 spec reply_blocked reasons, run-log socket_failed causes, and unknown reasons (#704)", () => {
+    assert.equal(describeReplyBlocked(null), null);
+    assert.equal(describeReplyBlocked(""), null);
+
+    const declared = describeReplyBlocked("declared", { cause: "stale EACCES" });
+    assert.ok(declared !== null);
+    assert.equal(declared.receives, true);
+    assert.equal(declared.passesByItself, false);
+    assert.equal(declared.badge, "Receives only");
+    assert.ok(declared.fullText.includes('start.options.batolin_socket is set to "deny"'));
+    assert.ok(declared.fullText.includes("Remove start.options.batolin_socket from config.json"));
+    assert.equal(
+      declared.fullText.includes("stale EACCES"),
+      false,
+      "run-log cause applies strictly to socket_failed",
+    );
+
+    const collabs = describeReplyBlocked("collaborators");
+    assert.ok(collabs !== null);
+    assert.equal(collabs.badge, "Receives only");
+    assert.ok(collabs.fullText.includes("other people take part in its line"));
+    assert.ok(collabs.fullText.includes('Set start.options.batolin_socket to "allow"'));
+
+    const pending = describeReplyBlocked("line_pending");
+    assert.ok(pending !== null);
+    assert.equal(pending.passesByItself, true);
+    assert.equal(pending.badge, "Answer pending");
+    assert.ok(pending.fullText.includes("cannot answer yet"));
+
+    const platform = describeReplyBlocked("platform");
+    assert.ok(platform !== null);
+    assert.ok(platform.fullText.includes("macOS only so far"));
+    assert.ok(platform.fullText.includes("danger-full-access"));
+
+    const sockPath = describeReplyBlocked("socket_path");
+    assert.ok(sockPath !== null);
+    assert.ok(sockPath.fullText.includes("BATOLIN_HOME"));
+
+    const sockFailed = describeReplyBlocked("socket_failed", { cause: "EPERM: chmod socket" });
+    assert.ok(sockFailed !== null);
+    assert.ok(sockFailed.fullText.includes("(EPERM: chmod socket)"));
+    assert.ok(sockFailed.fullText.includes("next started"));
+
+    const noTool = describeReplyBlocked("no_tool");
+    assert.ok(noTool !== null);
+    assert.equal(noTool.receives, false);
+    assert.equal(noTool.badge, "Cannot answer");
+    assert.ok(noTool.fullText.includes("Standard mode"));
+    assert.ok(noTool.fullText.includes("3 minutes"));
+
+    const unknown = describeReplyBlocked("future_sandbox_gate");
+    assert.ok(unknown !== null);
+    assert.equal(unknown.badge, "Cannot answer");
+    assert.ok(unknown.fullText.includes("future_sandbox_gate"));
+  });
+
+  it("derives account env, host lists, sandbox modes, and seatRow fields strictly from declarations", () => {
+    const adapters = [
+      {
+        host: "codex",
+        accounts: "config_dir",
+        account_env: ["CODEX_HOME"],
+        permission_modes: ["read-only", "workspace-write", "danger-full-access"],
+        sandbox_write_modes: ["workspace-write"],
+        seat_socket_modes: ["read-only", "workspace-write"],
+        default_permission_mode: "read-only",
+        open_command: null,
+        attach_command: null,
+        transcript: true,
+        start_options: ["model", "batolin_socket"],
+      },
+      {
+        host: "acp-single",
+        accounts: "single",
+        account_env: [],
+        permission_modes: ["read-only"],
+        open_command: null,
+        attach_command: null,
+        transcript: false,
+      },
+      {
+        host: "acp-dir",
+        accounts: "config_dir",
+        account_env: ["ACP_HOME"],
+        permission_modes: ["read-only"],
+        open_command: ["acp", "open", "{session_id}"],
+        attach_command: null,
+        transcript: false,
+      },
+    ];
+
+    assert.equal(findAdapterDeclaration("acp-dir", adapters)?.transcript, false);
+    assert.equal(isSingleAccountHost("acp-single", adapters), true);
+    assert.equal(isSingleAccountHost("codex", adapters), false);
+    assert.deepEqual(accountEnvPayload("codex", "/Users/a/.codex", adapters), {
+      host: "codex",
+      env: { CODEX_HOME: "/Users/a/.codex" },
+    });
+    assert.deepEqual(accountEnvPayload("codex", "/Users/a/.codex", []), {
+      host: "codex",
+      env: { CODEX_HOME: "/Users/a/.codex" },
+    });
+    assert.deepEqual(accountEnvPayload("acp-dir", "/Users/a/.acp", adapters), {
+      host: "acp-dir",
+      env: { ACP_HOME: "/Users/a/.acp" },
+    });
+    assert.deepEqual(accountEnvPayload("acp-single", "/ignored", adapters), {
+      host: "acp-single",
+      env: {},
+    });
+
+    const hostOpts = collectAccountHostOptions({ adapters }, [{ host: "mystery-host" }]);
+    assert.ok(hostOpts.includes("codex"));
+    assert.ok(hostOpts.includes("acp-single"));
+    assert.ok(hostOpts.includes("acp-dir"));
+    assert.ok(hostOpts.includes("mystery-host"));
+
+    // Never guesses a sandbox mode when unreported
+    assert.equal(
+      resolveSeatSandbox(
+        { seat: "cx", host: "codex", state: "idle" },
+        { line: "default", adapters },
+      ),
+      null,
+    );
+    // Reads explicit permission_mode on state object
+    for (const mode of ["read-only", "workspace-write", "danger-full-access"]) {
+      assert.deepEqual(
+        resolveSeatSandbox({ seat: "cx", host: "codex", permission_mode: mode }, { adapters }),
+        { mode, isSandbox: true },
+      );
+    }
+    // Wildcard matching uses `names` (registered under the wildcard) and requires `host === w.kind`,
+    // never guessing by prefix: an independently declared `w-main` ("danger-full-access" in config,
+    // whose SeatStatus carries no permission_mode) must NOT be misreported as wildcard `w-`'s "read-only".
+    const codexWildcard = {
+      line: "ops",
+      prefix: "w-",
+      kind: "codex",
+      permission_mode: "read-only",
+      names: ["w-1", "w-2"],
+    };
+    assert.deepEqual(
+      resolveSeatSandbox(
+        { seat: "w-1", host: "codex" },
+        { line: "ops", adapters, wildcardSeats: [codexWildcard] },
+      ),
+      { mode: "read-only", isSandbox: true },
+    );
+    assert.equal(
+      resolveSeatSandbox(
+        { seat: "w-main", host: "codex" },
+        { line: "ops", adapters, wildcardSeats: [codexWildcard] },
+      ),
+      null,
+      "independently declared w-main must never inherit wildcard w-'s read-only mode by prefix",
+    );
+    assert.deepEqual(
+      resolveSeatSandbox(
+        { seat: "w-main", host: "codex", permission_mode: "danger-full-access" },
+        { line: "ops", adapters, wildcardSeats: [codexWildcard] },
+      ),
+      { mode: "danger-full-access", isSandbox: true },
+    );
+    assert.equal(
+      resolveSeatSandbox(
+        { seat: "w-1", host: "claude-code" },
+        { line: "ops", adapters, wildcardSeats: [codexWildcard] },
+      ),
+      null,
+      "wildcard mode applies only when the seat's host matches the wildcard's kind",
+    );
+    assert.deepEqual(
+      resolveSeatSandbox(
+        { seat: "worker-3", host: "codex" },
+        {
+          line: "scale",
+          adapters,
+          wildcardSeats: [
+            {
+              line: "scale",
+              prefix: "worker-",
+              kind: "codex",
+              permission_mode: null,
+              names: ["worker-3"],
+            },
+          ],
+        },
+      ),
+      { mode: "read-only", isSandbox: true },
+    );
+
+    const row = seatRow(
+      {
+        seat: "cx",
+        state: "idle",
+        host: "codex",
+        permission_mode: "workspace-write",
+        reply_blocked: "collaborators",
+        instance: "1.1",
+        undelivered: 0,
+        unconfirmed: 0,
+        usage: [],
+        waiting_for: null,
+        launcher: null,
+        open: { argv: ["codex", "resume", "thr_1"], env: { CODEX_HOME: "/tmp/cx" } },
+      } as never,
+      { line: "team", adapters },
+    );
+    const cells = Object.fromEntries(row.cells);
+    assert.equal(cells["sandbox"], "workspace-write");
+    assert.ok(cells["reply"]?.includes("other people take part in its line"));
+    assert.equal(cells["open"], "CODEX_HOME=/tmp/cx codex resume thr_1");
+  });
+
+  it("shows reply_blocked on board cards, drawer composer, For you, and Threads, and skips transcript follow when transcript=false", async () => {
+    const dom = installFakeDom([
+      "territory-viewport",
+      "territory-graph",
+      "canvas-minimap",
+      "canvas-tooltip",
+      "canvas-meta",
+      "account-rail",
+      "line-badges",
+      "attention-swimlane",
+      "canvas-stage",
+      "ctrl-clear-focus",
+      "ctrl-reset-pos",
+      "seat-drawer",
+      "drawer-backdrop",
+      "drawer-host-ic",
+      "drawer-seat-name",
+      "drawer-seat-state",
+      "drawer-seat-sub",
+      "drawer-actions",
+      "drawer-tabs",
+      "drawer-tab-slider",
+      "drawer-tab-overview",
+      "drawer-tab-transcript",
+      "drawer-tx-badge",
+      "drawer-overview-pane",
+      "drawer-transcript-pane",
+      "drawer-ephemeral-sec",
+      "drawer-question-sec",
+      "drawer-health-sec",
+      "drawer-bg-sec",
+      "drawer-steps-sec",
+      "drawer-steps",
+      "drawer-queue-cnt",
+      "drawer-queue",
+      "drawer-lost",
+      "drawer-detail",
+      "drawer-result-sec",
+      "drawer-tx-filters",
+      "drawer-tx-scope",
+      "drawer-tx-broken",
+      "drawer-tx-notice",
+      "drawer-tx-list",
+      "drawer-composer",
+      "drawer-compose-warn",
+      "drawer-compose-perm-note",
+      "drawer-sent-list",
+      "drawer-compose-input",
+      "drawer-compose-now-note",
+      "drawer-compose-attach",
+      "drawer-compose-delivery",
+      "drawer-compose-turn",
+      "drawer-compose-now",
+      "drawer-compose-hint",
+      "drawer-compose-send",
+      "tasks-coverage",
+      "tasks",
+      "roster",
+      "thread-head",
+      "thread-body",
+      "thread-jump-rail",
+      "rel-map",
+      "rel-list",
+      "participants",
+      "composer-to",
+      "composer-to-btn",
+      "composer-to-label",
+      "composer-cc-wrap",
+      "composer-now-mode",
+      "composer-text",
+      "composer-send",
+      "composer-note",
+      "composer-guard",
+      "composer-risks",
+      "log",
+      "message",
+    ]);
+    try {
+      const adapters = [
+        {
+          host: "codex",
+          accounts: "config_dir",
+          account_env: ["CODEX_HOME"],
+          default_capabilities: { push: ["turn", "passive"], take: [], confirms: false },
+          permission_modes: ["read-only", "workspace-write", "danger-full-access"],
+          sandbox_write_modes: ["workspace-write"],
+          seat_socket_modes: ["read-only", "workspace-write"],
+          default_permission_mode: "read-only",
+          open_command: null,
+          attach_command: null,
+          transcript: true,
+        },
+        {
+          host: "acp-notx",
+          accounts: "single",
+          account_env: [],
+          default_capabilities: { push: ["turn"], take: [], confirms: false },
+          permission_modes: ["read-only"],
+          open_command: null,
+          attach_command: null,
+          transcript: false,
+        },
+      ];
+      const objects = new Map<string, Record<string, unknown>>([
+        [
+          "cx",
+          {
+            seat: "cx",
+            host: "codex",
+            state: "idle",
+            instance: "1.1",
+            session_id: "s_cx",
+            permission_mode: "read-only",
+            reply_blocked: "socket_failed",
+          },
+        ],
+        [
+          "acp",
+          {
+            seat: "acp",
+            host: "acp-notx",
+            state: "working",
+            instance: "1.2",
+            session_id: "s_acp",
+          },
+        ],
+        [
+          "mystery",
+          {
+            seat: "mystery",
+            host: "mystery-host",
+            state: "idle",
+            instance: "1.3",
+            reply_blocked: "line_pending",
+          },
+        ],
+      ]);
+      const replyBlockedCauses = new Map<string, string>();
+      applyLogRecord(
+        {
+          type: "degraded",
+          reason: "reply_blocked",
+          seat: "cx",
+          message: "EACCES: bind /tmp/cx.sock",
+        },
+        "team",
+        true,
+        {
+          currentLine: "team",
+          queueSeat: null,
+          addLogRow: () => {},
+          queueMsgFetch: () => {},
+          onReplyBlockedCause: ({ line, seat, cause }) =>
+            replyBlockedCauses.set(`${line}\0${seat}`, cause),
+          onLineChange: () => {},
+          refreshQueue: () => {},
+        },
+      );
+      assert.equal(replyBlockedCauses.get("team\0cx"), "EACCES: bind /tmp/cx.sock");
+
+      // 1. Board canvas renders reply_blocked pill/subtitle and unknown host without crashing
+      renderTerritoryCanvas({
+        doc: (globalThis as Record<string, unknown>)["document"] as never,
+        viewportEl: dom.el("territory-viewport") as never,
+        graphHost: dom.el("territory-graph") as never,
+        minimapEl: dom.el("canvas-minimap") as never,
+        tooltipEl: dom.el("canvas-tooltip") as never,
+        metaEl: dom.el("canvas-meta") as never,
+        accountRailEl: dom.el("account-rail") as never,
+        lineBadgesEl: dom.el("line-badges") as never,
+        swimlaneEl: dom.el("attention-swimlane") as never,
+        stageEl: dom.el("canvas-stage") as never,
+        clearFocusBtn: dom.el("ctrl-clear-focus") as never,
+        resetPosBtn: dom.el("ctrl-reset-pos") as never,
+        objects,
+        line: "team",
+        rules: null,
+        messages: new Map(),
+        threads: new Map(),
+        seenPairs: new Set(),
+        localDevice: "mac",
+        me: "alice",
+        localAccounts: [],
+        lens: "flow",
+        permActor: "__person__",
+        permDryTarget: "",
+        permDryVerdict: null,
+        showRules: true,
+        activeOnly: false,
+        selectedSeat: null,
+        selectedNodes: new Set(),
+        highlightedThread: null,
+        highlightAccount: null,
+        expandedPools: new Set(),
+        collabVisibility: new Map(),
+        nodeOffsets: new Map(),
+        primarySeats: new Set(),
+        wildcardDevices: new Set(),
+        replyBlockedCauses,
+        getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
+        onPanToSvg: () => {},
+        onInteractionChange: () => {},
+        onOffsetsChanged: () => {},
+        onSelectSeat: () => {},
+        onCustomizeAvatar: () => {},
+        onClickOperator: () => {},
+        onSelectPermActor: () => {},
+        onInspectAirlock: () => {},
+        onToggleNodeSelect: () => {},
+        onPortConnect: () => {},
+        onTogglePool: () => {},
+        onCollapseAllPools: () => {},
+        onToggleCollabVis: () => {},
+        onHoverAccount: () => {},
+        onClickAccount: () => {},
+      });
+      const graphNodes = dom.findAll(
+        dom.el("territory-graph"),
+        (n) => n.getAttribute("data-seat") !== null,
+      );
+      const cxNode = graphNodes.find((n) => n.getAttribute("data-seat") === "cx");
+      const mysteryNode = graphNodes.find((n) => n.getAttribute("data-seat") === "mystery");
+      const subtreeText = (root: typeof cxNode) =>
+        root === undefined
+          ? ""
+          : dom
+              .findAll(root, () => true)
+              .map((n) => n.textContent)
+              .join(" ");
+      assert.equal(cxNode?.getAttribute("data-reply-blocked"), "socket_failed");
+      assert.ok(subtreeText(cxNode).includes("No reply"));
+      assert.ok(subtreeText(cxNode).includes("EACCES: bind /tmp/cx.sock"));
+      assert.equal(mysteryNode?.getAttribute("data-reply-blocked"), "line_pending");
+      assert.ok(subtreeText(mysteryNode).includes("Pending"));
+      const sheetText = (root: ReturnType<typeof dom.el>) =>
+        dom
+          .findAll(root, () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+      void sheetText;
+
+      // 2. Seat drawer shows Sandbox: read-only + reply_blocked warning with cause before sending,
+      //    and hides Transcript tab + skips seat.transcript.follow when adapter declares transcript=false.
+      const wsFrames: Record<string, unknown>[] = [];
+      const pageState: Record<string, unknown> = {
+        connected: true,
+        line: "team",
+        me: "alice",
+        localDevice: "mac",
+        localRawStatus: { adapters, wildcard_seats: [] },
+        status: { objects },
+        cannotAnswerByLine: new Map(),
+        replyBlockedCauses,
+        rejectedMessages: new Map(),
+        handedMessages: new Map(),
+        sendingUnavailableReason: null,
+        queueSeat: null,
+        queueLine: null,
+        drawerTab: "overview",
+        transcriptId: null,
+        transcriptSeat: null,
+        transcriptEntries: [],
+        transcriptError: null,
+        transcriptFilter: "chat",
+        queueTickets: latestOnly(),
+        capabilities: { supportsApiV1: true },
+        messages: new Map([
+          [
+            "01JM1",
+            {
+              id: "01JM1",
+              ts: "2026-12-25T10:00:00Z",
+              subject: "seat.cx",
+              from: { kind: "person", name: "alice" },
+              origin: "person",
+              reply_to: null,
+              refs: [],
+              body: "Check code",
+            },
+          ],
+        ]),
+        threads: new Map(),
+        closedThreads: new Set(),
+        knownDeviceNames: new Map(),
+        rules: null,
+        selectedThread: "01JM1",
+        selectedExplicit: true,
+        collabSearch: "",
+        collabStatus: "all",
+        nextId: 1,
+      };
+      const drawerCtrl = createSeatDrawerController({
+        page: pageState,
+        el: (id) => dom.el(id) as never,
+        ask: async () => ({ ok: true, result: [] }),
+        sendWs: (f) => {
+          wsFrames.push(f);
+          return true;
+        },
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
+        copyText: () => {},
+        showReceipt: () => {},
+        recordHistory: () => {},
+        openRemoveSeatSheet: () => {},
+        draw: () => {},
+      });
+
+      drawerCtrl.openSeatDrawer("cx");
+      await new Promise((r) => setTimeout(r, 0));
+      assert.equal(dom.el("drawer-tab-transcript").hidden, false);
+      assert.ok(subtreeText(dom.el("drawer-health-sec")).includes("Sandbox: read-only"));
+      assert.ok(subtreeText(dom.el("drawer-health-sec")).includes("EACCES: bind /tmp/cx.sock"));
+      assert.equal(dom.el("drawer-compose-warn").hidden, false);
+      assert.ok(
+        subtreeText(dom.el("drawer-compose-warn")).includes("EACCES: bind /tmp/cx.sock"),
+        "drawer composer warns about reply_blocked + cause before typing",
+      );
+      assert.equal(
+        dom
+          .findAll(dom.el("drawer-actions"), () => true)
+          .some((n) => n.textContent.includes("Enter")),
+        false,
+        "Codex without attach_command hides Enter button",
+      );
+
+      wsFrames.length = 0;
+      drawerCtrl.openSeatDrawer("acp", { tab: "transcript" });
+      await new Promise((r) => setTimeout(r, 0));
+      assert.equal(dom.el("drawer-tab-transcript").hidden, true);
+      assert.equal(pageState["drawerTab"], "overview");
+      assert.equal(
+        wsFrames.some((f) => f["follow"] === "seat.transcript.follow"),
+        false,
+        "adapter with transcript: false must not open seat.transcript.follow",
+      );
+      drawerCtrl.closeDrawer();
+
+      // 3. "For you" caveats and Threads composer guard surface reply_blocked before sending
+      const caveats = describeForYouSeatCaveats({
+        line: "team",
+        seat: "cx",
+        seatObj: objects.get("cx"),
+        lineKnown: true,
+        cannotAnswer: false,
+        replyBlockedCause: "EACCES: bind /tmp/cx.sock",
+      });
+      assert.ok(caveats.replyBlocked?.includes("EACCES: bind /tmp/cx.sock"));
+
+      const collabCtrl = createCollabViewController({
+        page: pageState,
+        el: (id) => dom.el(id) as never,
+        effectiveHiddenAlertKeys: () => new Set(),
+        enterSeatAction: async () => {},
+        clearSeat: async () => {},
+        openSeatDrawer: () => {},
+        closeThreadLocally: () => {},
+        draw: () => {},
+      });
+      pageState["threads"] = buildThreads(
+        (pageState["messages"] as Map<string, never>).values(),
+        objects,
+      );
+      collabCtrl.renderCollabView(Date.parse("2026-12-25T10:05:00Z"));
+      assert.equal(dom.el("composer-guard").hidden, false);
+      assert.ok(subtreeText(dom.el("composer-guard")).includes("EACCES: bind /tmp/cx.sock"));
+      assert.ok(subtreeText(dom.el("roster")).includes("Receives only"));
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("declares Codex and ACP seats with model options and warns that the host has no always-ask mode even when read-only is chosen", async () => {
+    const dom = installFakeDom(["seat-form-sheet", "seat-form-backdrop"]);
+    try {
+      const codexChoice = {
+        host: "codex",
+        accounts: [
+          {
+            config_dir: "/Users/a/.codex",
+            label: "codex-main",
+            allows_batolin: null,
+            profiles: null,
+          },
+        ],
+        permission_modes: ["read-only"],
+        mode_required: false,
+        mode_default: null,
+        options: { model: ["gpt-5-codex"] },
+      };
+      const params = buildSeatAddParams(
+        {
+          line: "default",
+          name: "cx",
+          host: "codex",
+          cwd: "/srv/repo",
+          run: "on_message",
+          account: "/Users/a/.codex",
+          permission_mode: "read-only",
+          provider: "ignored-provider",
+          model: "gpt-5-codex",
+          profile: "ignored-profile",
+          prompt: "",
+        },
+        codexChoice,
+      );
+      assert.deepEqual(params, {
+        line: "default",
+        name: "cx",
+        host: "codex",
+        cwd: "/srv/repo",
+        run: "on_message",
+        account: "/Users/a/.codex",
+        permission_mode: "read-only",
+        options: { model: "gpt-5-codex" },
+      });
+      const cmd = buildTerminalAddCommand(
+        {
+          line: "default",
+          name: "cx",
+          host: "codex",
+          cwd: "/srv/repo",
+          run: "on_message",
+          account: "/Users/a/.codex",
+          permission_mode: "read-only",
+          provider: "ignored",
+          model: "gpt-5-codex",
+          profile: "ignored",
+          prompt: "",
+        },
+        { hostChoice: codexChoice },
+      );
+      assert.ok(cmd.command.includes("--model gpt-5-codex"));
+      assert.equal(cmd.command.includes("--provider"), false);
+      assert.equal(cmd.command.includes("--profile"), false);
+
+      let addCalls = 0;
+      const ctrl = createSeatFormController({
+        page: { line: "default", lineOrder: ["default"] },
+        ask: (async (op: string, reqParams: Record<string, unknown> = {}) => {
+          if (op === "seat.choices") {
+            return { ok: true, result: { hosts: [codexChoice], directories: ["/srv/repo"] } };
+          }
+          if (op === "seat.add") {
+            addCalls += 1;
+            const declaration = {
+              line: reqParams["line"],
+              name: reqParams["name"],
+              kind: reqParams["host"],
+              start: {
+                argv: ["codex"],
+                cwd: reqParams["cwd"],
+                ...(reqParams["permission_mode"]
+                  ? { permission_mode: reqParams["permission_mode"] }
+                  : {}),
+              },
+            };
+            return {
+              ok: true,
+              result: {
+                changed: reqParams["check"] !== true,
+                declaration,
+                sha256: "sha-codex",
+              },
+            };
+          }
+          return { ok: true, result: {} };
+        }) as never,
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        copyText: () => {},
+        showReceipt: () => {},
+        onLinesChanged: () => {},
+        onSeatRemoved: () => {},
+      });
+
+      await ctrl.openNewSeatSheet({ line: "default" });
+      const sheet = dom.el("seat-form-sheet");
+      const sheetText = () =>
+        dom
+          .findAll(sheet, () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+      assert.ok(sheetText().includes("Codex runs only in a git repository."));
+      assert.ok(sheetText().includes("no mode that asks you each time"));
+      const modelInp = dom.findAll(sheet, (n) => n.id === "sf-model")[0];
+      assert.equal(modelInp?.value, "gpt-5-codex");
+      assert.equal(dom.findAll(sheet, (n) => n.id === "sf-profile").length, 0);
+
+      // Even when "read-only" is explicitly chosen, confirmation still states the host has no always-ask mode
+      const nameInp = dom.findAll(sheet, (n) => n.id === "sf-name")[0];
+      const modeSel = dom.findAll(sheet, (n) => n.id === "sf-permission-mode")[0];
+      assert.ok(nameInp !== undefined && modeSel !== undefined);
+      nameInp.value = "cx-review";
+      nameInp.dispatch("input");
+      modeSel.value = "read-only";
+      modeSel.dispatch("change");
+
+      const form = dom.findAll(sheet, (n) => n.id === "seat-form")[0];
+      form?.dispatch("submit");
+      await new Promise((r) => setTimeout(r, 0));
+      assert.ok(
+        sheetText().includes(
+          'This host has no mode that asks you each time; commands allowed in "read-only" run without asking.',
+        ),
+      );
+
+      const confirmBtn = dom.findAll(sheet, (n) => n.id === "sf-confirm-add-btn")[0];
+      confirmBtn?.dispatch("click");
+      await new Promise((r) => setTimeout(r, 0));
+      assert.equal(addCalls, 2);
+    } finally {
+      dom.restore();
+    }
+  });
+
   describe("0058 line name, description, and pending indicator (#736)", () => {
     it("validates line title/about identically to protocol describeProblem and keeps <line> paired across switcher, header, and islands", () => {
       const samples: Array<["title" | "about", string]> = [
@@ -13969,7 +14711,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           message: "only the line owner's devices can change its name and description",
         };
         let rulesSource: string | null = "invalid";
-        let stored = {
+        const stored = {
           title: "Release Ops" as string | null,
           about: 'Release "train" coordination.' as string | null,
           pending: true,
