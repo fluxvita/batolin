@@ -254,7 +254,7 @@ export const zh: Chinese<typeof en> = {
   why_no_account: ["874c44c8", "中枢的回复里没有账号"],
   why_no_epoch: ["aca492fb", "中枢的回复里没有 epoch"],
   why_other_account: ["88c24ea2", "批准进了 {account}，不是 --account 写的 {wanted}"],
-  why_not_yours: ["05f9d7c4", "批准进了 {account}，而你说这不是你的账号"],
+  why_not_yours: ["05f9d7c4", "批准进了 {account}，你没有确认这是你的账号"],
   as_it_was: ["f44f7061", "{why}。原来的登记没有变（cloud.json）"],
   withdrawn: [
     "ce5571c2",
