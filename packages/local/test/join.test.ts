@@ -291,6 +291,64 @@ describe("session.leave (4.2, 4.13, 4.14)", () => {
     assert.equal(await was(), false, "removed anew: asked anew");
   });
 
+  // Fails if a hook that asks is told yes twice in a day, also of two that ask at once or after the
+  // session is closed and opened; not again after a day, or for good once the clock is set back; not anew when it leaves anew; or at all when
+  // the person said no, the session is a seat, or it is named for none it was.
+  it("told that it is none: once a day, the local process keeps when", async (t) => {
+    const s = await rig(t);
+    const a = { ...s.sessions.a, name: "team:dev" };
+    const day = 24 * 60 * 60 * 1000;
+    const ask = async () => {
+      await s.list(a, s.sessions.b);
+      return (ok(await s.from("a", "session.tell_was_seat")) as Frame)["tell"];
+    };
+    await s.list(a, s.sessions.b);
+    assert.equal(await ask(), false, "never was one");
+    ok(await s.claim("a", 200, "dev"));
+    assert.equal(code(await s.from("a", "session.tell_was_seat")), "not_allowed", "is one");
+    ok(await s.from("a", "session.leave"));
+    await s.list(a, s.sessions.b);
+    const both = await Promise.all([1, 2].map(() => s.from("a", "session.tell_was_seat")));
+    assert.deepEqual(both.map((r) => (ok(r) as Frame)["tell"]).sort(), [false, true], "at once");
+    await s.only();
+    assert.equal(await ask(), false, "closed and opened again");
+    const told = (ago: number) => {
+      const [d] = s.store.joins.departuresOf("claude-code");
+      assert.ok(d !== undefined && typeof d.toldAt === "number", "kept with its leaving");
+      s.store.joins.leave({ ...d, toldAt: Date.now() - ago });
+    };
+    told(day - 60 * 60 * 1000);
+    assert.equal(await ask(), false, "23 hours on");
+    told(day);
+    assert.equal(await ask(), true, "a day on");
+    told(-day);
+    assert.equal(await ask(), true, "the clock was set back");
+    ok(await s.join("a", "team:dev"));
+    ok(await s.from("terminal", "seat.unregister", { seat: "dev" }, { line: "team" }));
+    assert.equal(await ask(), true, "removed: anew");
+    ok(await s.from("a", "session.leave"));
+    told(2 * day);
+    assert.equal(await ask(), false, "asked no more");
+    assert.equal(code(await s.from("terminal", "session.tell_was_seat")), "not_allowed");
+  });
+
+  // Fails if one that lost its seat while it was closed is not told, or told twice.
+  it("told that it is none: taken by another while it was closed", async (t) => {
+    const s = await rig(t);
+    const a = { ...s.sessions.a, name: "team:dev" };
+    await s.list(a, s.sessions.b);
+    ok(await s.join("a", "team:dev"));
+    await s.only(s.sessions.b);
+    ok(await s.join("b", "team:dev"));
+    await s.list(s.sessions.b);
+    await s.list(a, s.sessions.b);
+    assert.equal(s.held("team:dev"), "b");
+    const its = s.store.joins.ofHost("claude-code").find((r) => r.sessionId === "a");
+    assert.equal(its?.supersededBy, "b");
+    const ask = async () => (ok(await s.from("a", "session.tell_was_seat")) as Frame)["tell"];
+    assert.deepEqual([await ask(), await ask()], [true, false]);
+  });
+
   // Fails if status goes on about a conversation that its host may have closed long since: where that
   // is not known, session ls alone says it (Antigravity).
   it("status: only of a session known to be open", async (t) => {
