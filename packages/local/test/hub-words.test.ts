@@ -9,7 +9,11 @@ import { VERSION } from "../src/version.ts";
 const AT = 1_800_000_000;
 const runs = {
   ...{ running: true, pid: 4242, version: "0.0.1", enabled: true, not_answering: null },
-  ...{ listen: ["127.0.0.1:7443", "192.168.1.8:7443"], port: 7443, fingerprint: "3f9a".repeat(16) },
+  ...{
+    listen: ["127.0.0.1:7443", "192.168.1.8:7443"],
+    port: 7443,
+    fingerprint: "iJFCVn99Phil_YJtG5vRt5OJd6b0s1UTpy2aK2qsEPw",
+  },
   ...{ network_id: "7Qd2kP0sAbCdEfGhIjKlMn", epoch: 2, admin: "lan:alice", storage_unread: false },
   ...{ allow_idle_sleep: false, idle_sleep: { state: "requested" }, online_devices: 2 },
   ...{

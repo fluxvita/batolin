@@ -8,6 +8,7 @@ batolin: !! 2026-12-26T10:00:00.000Z: your account's confirm keys were reset (co
 batolin: !! 2026-12-26T10:00:00.000Z: your account's confirm keys were reset on the hub's machine: your devices confirm nothing until each has a new one
 batolin: !! 2026-12-26T10:00:00.000Z: the line “team” was removed (confirmed on your device “laptop”)
 batolin: !! 2026-12-26T10:00:00.000Z: the line “team” was removed by its owner
+batolin: !! 2026-12-26T10:00:00.000Z: another hub of your network runs, made with your hub's key: certificate 7Q2M4-XK9TD-0B6HR-W3ENV, at https://192.0.2.8:7443, since 2026-12-26T09:00:00.000Z by its own word. Your hub goes on as it was. On its computer, batolin hub superseded asks whether the other is one you restored; if not, somebody has a backup of your hub
 batolin: !! 2026-12-26T10:00:00.000Z: notice newer.kind
 batolin: !! if this was not you, look at your devices (batolin device list) and revoke one you do not know (batolin device revoke <name>)
 
