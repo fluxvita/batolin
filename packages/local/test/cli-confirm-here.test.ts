@@ -9,7 +9,7 @@ import { proposeAndWait } from "../src/cli/cloud-lines.ts";
 import { type Command, type CommandContext, EXIT } from "../src/cli/command.ts";
 import { deviceResetKeyCommand } from "../src/cli/commands/device-reset-key.ts";
 import { rulesPushCommand } from "../src/cli/commands/rules.ts";
-import { type Choice, confirmHere } from "../src/cli/confirming.ts";
+import { askInTerminal, type Choice, confirmHere } from "../src/cli/confirming.ts";
 import { main } from "../src/cli/main.ts";
 import { LeftPending } from "../src/cli/proposal-wait.ts";
 import type { Client } from "../src/client.ts";
@@ -45,6 +45,8 @@ function fake(
     contentId?: string;
     /** What proposal.confirm answers (a first confirmation of two: pending, confirm_by). */
     confirmed?: Record<string, unknown>;
+    /** A person whose terminal is Chinese. */
+    chinese?: boolean;
   } = {},
 ) {
   const sb = new Sandbox(t);
@@ -118,7 +120,7 @@ function fake(
   const stderr = new PassThrough();
   stderr.on("data", (d: Buffer) => err.push(d.toString()));
   const ctx = {
-    language: async () => "en",
+    language: async () => (o.chinese === true ? "zh" : "en"),
     env: { BATOLIN_HOME: sb.home, PATH: "/usr/bin:/bin" },
     stdin: Readable.from([]),
     stdout: new PassThrough(),
@@ -146,7 +148,7 @@ function fake(
     } = {},
   ) =>
     confirmHere(ctx, {
-      language: "en",
+      language: o.chinese === true ? "zh" : "en",
       command: "batolin rules push",
       submitted: { proposal_id: ID, confirm_url: h.url ?? null, confirm_by: h.by ?? null },
       kind: o.expect ?? "line.rules",
@@ -488,5 +490,81 @@ describe("confirmed here, answered pending for a kind with one confirmation (5.1
     });
     assert.equal(await f.here(), "failed");
     assert.doesNotMatch(f.err(), /lan:maria|hub accept/);
+  });
+});
+
+describe("confirming on the spot at a Chinese terminal (0054)", () => {
+  const HAN = /\p{Script=Han}/u;
+  /** All that was written, each line of it Chinese but for names under their labels. */
+  const chinese = (err: () => string): string => {
+    const text = err();
+    for (const l of text.split("\n").filter((x) => x.trim() !== "" && !x.includes("│")))
+      if (!/^ {2,}[{\w]/.test(l)) assert.match(l, HAN, l);
+    return text;
+  };
+
+  // Fails if the page or what follows is English there, or a proposal left, or a passphrase typed
+  // wrong, is not told as still there with the command that goes on with it.
+  it("confirmed; left; a wrong passphrase; another account's", async (t) => {
+    const done = fake(t, { chinese: true });
+    assert.equal(await done.here({ ask: async () => "confirm" }), "confirmed");
+    assert.match(
+      chinese(done.err),
+      new RegExp(`^提案 ${ID}：line\\.rules\\n[^]*\\n要确认的是：提案 ${ID}，line\\.rules`),
+    );
+    const listed = [{ proposal_id: ID, may_confirm: true, expires_at: 1_800_000_900_000 }];
+    const until = fake(t, { chinese: true, listed });
+    let question = "";
+    const leave = async (q: string) => {
+      question = q;
+      return "leave" as const;
+    };
+    assert.equal(await until.here({ ask: leave }), "leave");
+    assert.equal(question, "现在用这台电脑的确认密钥确认吗？");
+    assert.match(
+      chinese(until.err),
+      new RegExp(
+        `\\n先放着。\\d\\d:\\d\\d 之前可以确认：batolin confirm ${ID}；要拒绝：batolin confirm --reject ${ID}。确认之前什么都不变\\n$`,
+      ),
+    );
+    const noTime = fake(t, { chinese: true });
+    assert.equal(await noTime.here({ typed: "" }), "leave");
+    assert.match(chinese(noTime.err), /\n先放着，以后可以确认：batolin confirm /);
+    const wrong = fake(t, { chinese: true });
+    await assert.rejects(wrong.here({ typed: "not the passphrase at all" }), (e: Error) => {
+      assert.match(
+        e.message,
+        /^口令不对，.*什么都没有发出去。提案还在，可以再确认：batolin confirm /,
+      );
+      return true;
+    });
+    const theirs = fake(t, { chinese: true, listed: [] });
+    const by = { account: "lan:bob", device_name: "mini" };
+    assert.equal(await theirs.here({ ask: async () => "confirm", by }), "not_ours");
+    assert.equal(
+      chinese(theirs.err),
+      `还要 lan:bob 在电脑 "mini" 上确认，执行：batolin confirm ${ID}\n在等……（确认之前什么都不变）\n`,
+    );
+  });
+
+  // Fails if the choices are not those read there, or anything but a choice made confirms.
+  it("the choices, where they cannot be drawn", async () => {
+    for (const [typed, want] of [
+      ["y\n", "confirm"],
+      ["r\n", "reject"],
+      ["\n", "leave"],
+      ["确认\n", "leave"],
+    ] as const) {
+      const [stdin, stderr] = [new PassThrough(), new PassThrough()];
+      let drawn = "";
+      stderr.on("data", (d: Buffer) => {
+        drawn += d.toString();
+      });
+      const io = { env: {}, stdin, stdout: stderr, stderr, signal: new AbortController().signal };
+      const answer = askInTerminal(io as unknown as CommandContext, "确认吗？", "zh");
+      stdin.write(typed);
+      assert.equal(await answer, want, JSON.stringify(typed));
+      assert.equal(drawn, "确认吗？ y 确认，r 拒绝，其他：先放着 [y/r/N] ");
+    }
   });
 });

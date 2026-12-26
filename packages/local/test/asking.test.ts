@@ -85,6 +85,28 @@ test("confirm, reject, or not now", async () => {
   }
 });
 
+// Fails if the words of one choice do another's: who picks what reads as a rejection would confirm.
+test("confirm, reject, or not now: what is chosen is what is read, in both languages", async () => {
+  for (const [language, labels] of [
+    ["en", ["Confirm it", "Reject it", "Not now: leave it pending"]],
+    ["zh", ["确认", "拒绝", "先放着，以后再定"]],
+  ] as const) {
+    // Not now is where it begins; the arrows go up to the others, in the order they are read.
+    for (const [ups, want] of [
+      [2, "confirm"],
+      [1, "reject"],
+      [0, "leave"],
+    ] as const) {
+      const x = terminal(`${"\x1b[A".repeat(ups)}\r`);
+      assert.equal(await askInTerminal(x.ctx, "Now?", language), want, language);
+      const drawn = x.got.out.slice(0, x.got.out.indexOf(labels[2]) + labels[2].length);
+      assert.match(drawn, new RegExp(`○ ${labels[0]}\\n.*○ ${labels[1]}\\n.*● ${labels[2]}$`));
+      const left = x.got.out.trimEnd().split("\n").at(-1) ?? "";
+      assert.ok(left.endsWith(`Now?  ${labels[2 - ups]}`), left);
+    }
+  }
+});
+
 // Fails if a proposal's times are not the person's own clock's, or one of another day has no date.
 test("a proposal's page: its times as the person's clock shows them", () => {
   const now = new Date();

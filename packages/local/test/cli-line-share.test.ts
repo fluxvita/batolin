@@ -5,7 +5,7 @@ import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
 import { pulledHere } from "../src/cli/cloud-lines.ts";
 import type { CommandContext } from "../src/cli/command.ts";
-import { UsageError } from "../src/cli/command.ts";
+import { EXIT, UsageError } from "../src/cli/command.ts";
 import {
   deviceLines,
   deviceLinesAdd,
@@ -438,5 +438,88 @@ describe("device lines remove: here at once (0035)", () => {
       /no longer takes part in team here; .* is told when it is reached/,
     );
     assert.match(String(out[1]), /no longer takes part in team; its names there are released/);
+  });
+});
+
+describe("line share and device lines add at a Chinese terminal (0054)", () => {
+  const HAN = /\p{Script=Han}/u;
+  /** As pulling, at such a terminal: what is written to standard error, and the results' text. */
+  function there(t: TestContext, o: Parameters<typeof pulling>[2] = {}) {
+    const r = pulling(t, 0, o);
+    const [err, out]: [string[], string[]] = [[], []];
+    /** What had been written when the proposal was submitted. */
+    let before = "";
+    const request = r.client.request.bind(r.client);
+    r.client.request = (async (op: string, ...rest: [Record<string, unknown>]) => {
+      if (op === "cloud.propose") before = err.join("");
+      return request(op, ...rest);
+    }) as typeof r.client.request;
+    const ctx = r.ctx as unknown as Record<string, unknown>;
+    ctx["language"] = async () => "zh";
+    ctx["json"] = false;
+    ctx["emit"] = (_: unknown, text: () => string) => out.push(text());
+    r.ctx.stderr.on?.("data", (d: Buffer) => err.push(d.toString()));
+    return { ...r, err, out, before: () => before };
+  }
+
+  // Fails if who will see the line's name and description is not told before it is shared, or not
+  // how to change them first; or part of what is said there is English.
+  it("what everyone will see is told first, then the result", async (t) => {
+    const words = { title: "官网改版", about: "only ours", by: "person", at: "a", pending: false };
+    const r = there(t, { words });
+    writeFileSync(r.rulesFile("team"), '{"version": 1}', { mode: 0o600 });
+    const run = lineShareCommand({ sleep: async () => {} });
+    assert.equal(await run.run(r.ctx, { values: {} as never, positionals: ["team"] }), EXIT.ok);
+    assert.equal(
+      r.before(),
+      [
+        "共享 team 时，它的名称和说明会一起放上去，参加这条 line 的人都看得到：",
+        '  名称："官网改版"',
+        '  说明："only ours"',
+        "想先改，这次就不要确认：执行 batolin line describe team 改好，再共享一次。",
+        "",
+      ].join("\n"),
+    );
+    assert.match(
+      r.out[0] ?? "",
+      /^要把 team 放到云端上，到这里确认：\n {2}https:\/\/c\.example\S+\n在等确认……/,
+    );
+    assert.match(
+      r.out[1] ?? "",
+      /^team 已经放到云端上，这台电脑参加了它（已确认）。lines\/team\/rules\.json /,
+    );
+    for (const l of [...r.err, ...r.out].join("\n").split("\n"))
+      if (l.trim() !== "" && !/^ {2}http/.test(l)) assert.match(l, HAN, l);
+  });
+
+  // Fails if a proposal refused, or a mistake in the command, is English there.
+  it("refused, and wrong", async (t) => {
+    const no = there(t, { decided: { state: "rejected" } });
+    writeFileSync(no.rulesFile("team"), '{"version": 1}', { mode: 0o600 });
+    const share = lineShareCommand({ sleep: async () => {} });
+    const said = (r: ReturnType<typeof there>, command: typeof share, ...positionals: string[]) =>
+      command.run(r.ctx, { values: {} as never, positionals }).then(
+        () => assert.fail("not refused"),
+        (e: Error) => e.message,
+      );
+    assert.equal(
+      await said(no, share, "team"),
+      "把 team 放到云端上：rejected。什么都没有变。team 还只在这台电脑上。",
+    );
+    assert.equal(
+      await said(there(t), share, "default"),
+      "line default 没有规则文件，没法共享（lines/default/rules.json）",
+    );
+    assert.equal(await said(there(t), share, "a b"), '"a b" 不能当 line 的名字');
+    assert.equal(
+      await said(there(t, { lines: ["team"] }), share, "team"),
+      "line team 已经在云端上。要改它的规则，用 rules push",
+    );
+    const add = deviceLinesChangeCommand("add", { sleep: async () => {} });
+    assert.equal(await said(there(t), add), "至少写一条 line");
+    assert.equal(await said(there(t, { lines: ["team"] }), add, "team"), "这台电脑已经参加了 team");
+    const part = there(t);
+    await add.run(part.ctx, { values: {} as never, positionals: ["team"] });
+    assert.match(part.out.at(-1) ?? "", /^这台电脑参加了 team（已确认）$/);
   });
 });

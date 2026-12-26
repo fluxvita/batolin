@@ -155,10 +155,13 @@ const STAYS: RegExp[] = [
   /^\$\{what\} is for an operator: /,
   // What was cut short, for the log: a person is told that it was interrupted.
   /^waiting for the confirmation$/,
+  /^left pending: \$\{submitted\.proposal_id\}$/,
   // A command line to type, not a sentence.
   /^batolin [a-z -]+ (?:--lan )?\$\{[^ ]*$/,
   /^batolin [a-z -]+ --[a-z-]+$/,
   /^batolin [a-z -]+ --lan \$\{host\}/,
+  // A command's name and usage, put together from its parts.
+  /^(?:batolin )?device lines \$\{change\}/,
 ];
 
 describe("a command said in Chinese is so whole (0054, 4)", () => {
