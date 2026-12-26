@@ -412,6 +412,7 @@ describe("the seven requests that change batolin's configuration (4.13)", () => 
       }).run(
         {
           env: {},
+          language: async () => "en",
           connect: async () => {
             asked++;
             throw new Error("went on");

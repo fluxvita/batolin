@@ -18,6 +18,7 @@ import * as lines from "../src/cli/words/lines.ts";
 import * as menu from "../src/cli/words/menu.ts";
 import * as passphrase from "../src/cli/words/passphrase.ts";
 import * as shared from "../src/cli/words/shared.ts";
+import * as start from "../src/cli/words/start.ts";
 import * as startQuestions from "../src/cli/words/start-questions.ts";
 import { nextStep } from "../src/hub/lan/accept-record.ts";
 import { rulesChanges } from "../src/hub/proposals/rules-diff.ts";
@@ -49,6 +50,7 @@ const CATALOGUES: Record<
   menu,
   passphrase,
   shared,
+  start,
   "start-questions": startQuestions,
 };
 const textsOf = (e: English) => (typeof e === "string" ? [e] : [e.one, e.other]);
@@ -208,8 +210,6 @@ const STAYS: RegExp[] = [
   // A command line to type, not a sentence.
   /^batolin [a-z -]+ (?:--lan )?\$\{[^ ]*$/,
   /^batolin [a-z -]+ --[a-z-]+$/,
-  // What start says, in English still.
-  /^a dsh that is open may still run batolin's older plugin: /,
   /^batolin account add --host \$\{/,
   // At the end of the text a session reads.
   /^Some things differ from host to host\. /,

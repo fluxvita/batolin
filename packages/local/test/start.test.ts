@@ -28,6 +28,7 @@ import {
   startCommand,
 } from "../src/cli/commands/start.ts";
 import { main } from "../src/cli/main.ts";
+import { startWords } from "../src/cli/words/start.ts";
 import { LocalUnavailable, RequestError } from "../src/client.ts";
 import { CLI_ENTRY, readHookEntry } from "../src/hook-entry.ts";
 import { readHosts } from "../src/local/host-exe.ts";
@@ -79,7 +80,10 @@ async function serve(
   const elsewhere = join(home, "accounts", "side");
   mkdirSync(elsewhere, { recursive: true });
   writeFileSync(join(elsewhere, ".claude.json"), "{}");
-  const env: NodeJS.ProcessEnv = { BATOLIN_HOME: sb.home, HOME: home, PATH: "/usr/bin:/bin" };
+  // A terminal here is English unless a test says otherwise, whatever this computer is set to.
+  const env: NodeJS.ProcessEnv = {
+    ...{ BATOLIN_HOME: sb.home, HOME: home, PATH: "/usr/bin:/bin", BATOLIN_LANG: "en" },
+  };
   const answered = [
     join(home, ".claude"),
     join(home, ".claude-accounts", "work"),
@@ -110,6 +114,8 @@ async function cli(argv: string[], env: NodeJS.ProcessEnv) {
   await new Promise((r) => setImmediate(r));
   return { code, stdout: out.join(""), stderr: err.join("") };
 }
+
+const WORDS = { w: startWords("en"), x: startWords("en") };
 
 describe("batolin start", () => {
   // Fails if the directories that look like accounts (~/.claude and below .claude*, with
@@ -251,6 +257,7 @@ describe("batolin start: a session known only once connected", () => {
       stdout: new PassThrough(),
       stderr: new PassThrough(),
       json: false,
+      language: async () => "en",
       emit: () => {},
       signal: new AbortController().signal,
       connect: async (o: { autospawn?: boolean } = {}) => {
@@ -304,6 +311,7 @@ describe("batolin start: a local process of another version", () => {
     });
     const ctx = {
       env: { BATOLIN_HOME: sb.home },
+      language: async () => "en",
       signal: new AbortController().signal,
       connect: async (o: { autospawn?: boolean } = {}) => {
         if (o.autospawn === false) {
@@ -332,7 +340,7 @@ describe("batolin start: a local process of another version", () => {
       },
     };
     const started = Date.now();
-    const r = await localProcess(race.ctx, race.sb.home, deps, () => {});
+    const r = await localProcess(race.ctx, race.sb.home, deps, () => {}, WORDS);
     assert.equal(r.replaced, true);
     assert.ok(Date.now() - started < 5_000, "not waited out");
     // The entry's change recorded before it is made (4.13 "接入命令").
@@ -349,6 +357,7 @@ describe("batolin start: a local process of another version", () => {
       unsafe.sb.home,
       { stopWaitMs: 1000, writeEntry: () => ({ unsafe: "/tmp/x is writable by others" }) },
       (x) => said.push(x),
+      WORDS,
     );
     assert.ok(said.some((x) => /hook entry was not pointed at this batolin \(\/tmp\/x/.test(x)));
   });
@@ -363,11 +372,11 @@ describe("batolin start: a local process of another version", () => {
     };
     const pid = lingering(500);
     const ok = ctxWith(t, ["0.0.1", VERSION], null, pid);
-    await localProcess(ok.ctx, ok.sb.home, { stopWaitMs: 20_000 }, () => {});
+    await localProcess(ok.ctx, ok.sb.home, { stopWaitMs: 20_000 }, () => {}, WORDS);
     assert.equal(alive(pid), false);
     const stuck = ctxWith(t, ["0.0.1", VERSION], null, lingering(60_000));
     await assert.rejects(
-      localProcess(stuck.ctx, stuck.sb.home, { stopWaitMs: 300 }, () => {}),
+      localProcess(stuck.ctx, stuck.sb.home, { stopWaitMs: 300 }, () => {}, WORDS),
       /did not stop/,
     );
   });
@@ -378,7 +387,7 @@ describe("batolin start: a local process of another version", () => {
     const old = ctxWith(t, ["0.0.1"], "0.0.1");
     t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
     let ended = "";
-    const run = localProcess(old.ctx, old.sb.home, {}, () => {}).then(
+    const run = localProcess(old.ctx, old.sb.home, {}, () => {}, WORDS).then(
       () => {
         ended = "replaced";
       },
@@ -410,6 +419,7 @@ describe("batolin start: a local process of another version", () => {
       stdout: new PassThrough(),
       stderr: new PassThrough(),
       json: false,
+      language: async () => "en",
       signal: new AbortController().signal,
       connect: async () => {
         throw new LocalUnavailable("cannot start");
@@ -428,7 +438,13 @@ describe("batolin start: a local process of another version", () => {
   it("replaced; the hook entry first; still different: an error", async (t) => {
     const ok = ctxWith(t, ["0.0.1", VERSION]);
     const said: string[] = [];
-    const r = await localProcess(ok.ctx, ok.sb.home, { stopWaitMs: 1000 }, (s) => said.push(s));
+    const r = await localProcess(
+      ok.ctx,
+      ok.sb.home,
+      { stopWaitMs: 1000 },
+      (s) => said.push(s),
+      WORDS,
+    );
     assert.equal(r.replaced, true);
     assert.deepEqual(ok.asked, ["local.status", "setup.record", "local.stop", "local.status"]);
     assert.deepEqual(readHookEntry(ok.sb.home), {
@@ -438,11 +454,11 @@ describe("batolin start: a local process of another version", () => {
     assert.match(said[0] ?? "", /runs version 0\.0\.1; replacing it/);
     const bad = ctxWith(t, ["0.0.1", "0.0.2"]);
     await assert.rejects(
-      localProcess(bad.ctx, bad.sb.home, { stopWaitMs: 1000 }, () => {}),
+      localProcess(bad.ctx, bad.sb.home, { stopWaitMs: 1000 }, () => {}, WORDS),
       /runs version 0\.0\.2, not/,
     );
     const same = ctxWith(t, [VERSION]);
-    assert.equal((await localProcess(same.ctx, same.sb.home, {}, () => {})).replaced, false);
+    assert.equal((await localProcess(same.ctx, same.sb.home, {}, () => {}, WORDS)).replaced, false);
   });
 });
 
@@ -1211,7 +1227,7 @@ describe("start: the hosts' executables (4.13 step 2)", () => {
   // host, a relative path or a host given twice is taken.
   it("parseExeGiven", async () => {
     const { parseExeGiven } = await import("../src/cli/commands/start.ts");
-    assert.deepEqual(parseExeGiven(["claude-code=/a/claude"], "~/b/dsh", "/home/u"), {
+    assert.deepEqual(parseExeGiven(["claude-code=/a/claude"], "~/b/dsh", "/home/u", WORDS.x), {
       "claude-code": "/a/claude",
       dsh: "/home/u/b/dsh",
     });
@@ -1223,7 +1239,11 @@ describe("start: the hosts' executables (4.13 step 2)", () => {
       [["dsh=auto"], "/b"],
       [[], "auto"],
     ] as [string[], string | undefined][]) {
-      assert.throws(() => parseExeGiven(exe, dsh, "/home/u"), /--exe/, JSON.stringify(exe));
+      assert.throws(
+        () => parseExeGiven(exe, dsh, "/home/u", WORDS.x),
+        /--exe/,
+        JSON.stringify(exe),
+      );
     }
   });
 

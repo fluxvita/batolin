@@ -1105,6 +1105,13 @@ interface Drawn {
 }
 
 /** One finding as a line. */
+/** As lineOf, with the file a problem is in (checks.ts checkText): start lists what was found. */
+export function findingLine(language: Language, c: Check): string {
+  const file = c["file"];
+  const where = typeof file === "string" ? `${file}: ` : "";
+  return seen(doctorWords(language)(c.level, { text: where + c.message }));
+}
+
 const lineOf = (language: Language, c: Check) =>
   seen(doctorWords(language)(c.level, { text: c.message }));
 

@@ -75,6 +75,8 @@ export const en = {
     "in the last hour the processes of {n} caller(s) could not be read, last at {time}: {why}; without a credential such a caller counts as an agent session's, your own commands too, until they can be read again",
   plugin_refused:
     "{which} still runs batolin's plugin {was}, which does not work with batolin {version}: no message reaches its sessions until you restart it",
+  plugin_may_be_old:
+    "a dsh that is open may still run batolin's older plugin: restart it to load {version}",
   plugin_not_reloaded: "{which} still runs batolin's plugin {was}: restart it to load {version}",
   plugin_home: "a {host} with {home}",
   plugin_profile: "{host} (profile {profile})",
@@ -423,6 +425,10 @@ export const zh: Chinese<typeof en> = {
   plugin_refused: [
     "5e8c0eab",
     "消息送不到 {which} 的会话：它用的还是 batolin 的旧插件 {was}，和 batolin {version} 不能一起工作。重启它就好",
+  ],
+  plugin_may_be_old: [
+    "93db4ab4",
+    "正开着的 dsh 可能还在用 batolin 的旧插件：重启它才会用上 {version}",
   ],
   plugin_not_reloaded: [
     "87b4723e",
