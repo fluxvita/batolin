@@ -85,6 +85,18 @@ function undone(err: RequestError): RequestError {
     : new RequestError({ ...err.details, code: err.code, message });
 }
 
+/** What the hub of an earlier batolin cannot do (fromOldHub), and which computer to upgrade. */
+const OLD_HUB_CANNOT = {
+  "user.add": `the batolin on the hub's computer cannot add an account yet: upgrade it there. ${NOTHING_DONE}`,
+  "user.reset":
+    "the batolin on the hub's computer cannot give a reset code yet: upgrade it there. Nothing was done",
+  "user.remove":
+    "the batolin on the hub's computer cannot remove an account yet: upgrade it there. Nothing was removed",
+  list: "the batolin on the hub's computer cannot list its accounts yet: upgrade it there",
+} as const;
+const oldHub = (err: RequestError, message: string) =>
+  new RequestError({ code: err.code, message });
+
 /**
  * A proposal of the administrator's whose confirmation gives a code, here at once: the code, or the
  * exit code when there is none (left pending, rejected, failed), said already.
@@ -128,8 +140,9 @@ async function codeConfirmed(
       "en",
     )) as Submitted;
   } catch (err) {
-    if (err instanceof RequestError && o.refused !== undefined) throw o.refused(err);
-    throw err;
+    if (!(err instanceof RequestError)) throw err;
+    if (fromOldHub(err)) throw oldHub(err, OLD_HUB_CANNOT[o.kind]);
+    throw o.refused === undefined ? err : o.refused(err);
   }
   if (!showable(submitted)) {
     throw new RequestError({ code: "internal", message: "cloud.propose gave no proposal id" });
@@ -311,7 +324,13 @@ export const hubUserLs: Command = {
   async run(ctx, { positionals }) {
     if (positionals.length > 0) throw new UsageError("takes no arguments");
     const d = await lanDevice(ctx, "batolin hub user ls", "en", false);
-    const users = (await d.control("user.list")) as unknown as ListedUser[];
+    let users: ListedUser[];
+    try {
+      users = (await d.control("user.list")) as unknown as ListedUser[];
+    } catch (err) {
+      if (err instanceof RequestError && fromOldHub(err)) throw oldHub(err, OLD_HUB_CANNOT.list);
+      throw err;
+    }
     ctx.emit(users, () =>
       users
         .map((u) =>
@@ -357,7 +376,7 @@ export const hubUserRemove: Command = {
       )) as Submitted;
     } catch (err) {
       if (err instanceof RequestError && fromOldHub(err)) {
-        throw new RequestError({ code: err.code, message: OLD_HUB_REMOVES_NOT });
+        throw oldHub(err, OLD_HUB_CANNOT["user.remove"]);
       }
       throw err;
     }
@@ -402,9 +421,6 @@ export const hubUserRemove: Command = {
     return EXIT.error;
   },
 };
-
-const OLD_HUB_REMOVES_NOT =
-  "the batolin on the hub's computer cannot remove an account yet: upgrade it there. Nothing was removed";
 
 /** Why a removal that was confirmed was not carried out. */
 const NOT_REMOVED: Record<string, (name: string) => string> = {
