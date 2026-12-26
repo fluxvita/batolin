@@ -86,6 +86,36 @@ Stopped here: no address
 Not done: this computer joined to the hub; a line to take part in
 Go on: batolin start --several (only this: batolin device join --lan)
 
+# the lines not confirmed
+◇  This computer has joined the hub
+│
+?
+Which lines does this computer take part in?
+A line is a group of sessions that message each other, for example one per project.
+  [ ] team
+  [ ] lab
+  (none now)
+Later: batolin device lines add <line>
+=
+Stopped here: no line added
+Not done: a line to take part in
+Go on: batolin start --several (only this: batolin device lines add team)
+
+# a command that fails
+◇  This computer has joined the hub
+│
+?
+Which lines does this computer take part in?
+A line is a group of sessions that message each other, for example one per project.
+  [ ] team
+  [ ] lab
+  (none now)
+Later: batolin device lines add <line>
+=
+Stopped here: batolin device lines add did not finish
+Not done: a line to take part in
+Go on: batolin start --several (only this: batolin device lines add team)
+
 # not now
 ?
 Several computers used together?
@@ -161,6 +191,27 @@ Later: batolin device lines add <line>
 # a public cloud's
 ◇  Several computers  this computer is registered with a public cloud: this step is for a hub on the local network only, nothing done
 │
+
+# a line not shared
+?
+Several computers used together?
+A hub connects your computers, so that sessions on them can message each other: one computer runs it, the others join.
+  - Not now | default
+  - Start a hub on this computer
+  - Join a hub that is there already
+Later: batolin start --several
+◇  The hub runs on this computer
+│
+?
+Which line do your computers share?
+A line is a group of sessions that message each other, for example one per project. Sessions on a shared line reach each other from any of your computers. Each computer has a line default of its own, which is not shared.
+  - team
+  - A new line…
+=
+Stopped here: team is not shared
+Done, and kept: the hub runs on this computer
+Not done: a line to share; the other computer approved
+Go on: batolin start --several (only this: batolin line share team)
 
 # a hub, a line shared, a computer let in
 ?

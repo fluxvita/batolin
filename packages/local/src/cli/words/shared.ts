@@ -147,6 +147,10 @@ export const en = {
     "it runs version {its}, this batolin is {ours}: batolin start restarts it (the devices connect again by themselves)",
   hub_older:
     "it runs an older version, this batolin is {ours}: batolin start restarts it (the devices connect again by themselves)",
+
+  path_gone: "{path} is not there",
+  path_owned: "{path} is owned by uid {uid}",
+  path_writable: "{path} is writable by group or other (mode {mode})",
 } as const;
 
 export const zh: Chinese<typeof en> = {
@@ -339,6 +343,10 @@ export const zh: Chinese<typeof en> = {
     "8b005a8d",
     "它是旧版本，这里的 batolin 是 {ours}：执行 batolin start 会重启它（各台电脑会自己再连上）",
   ],
+
+  path_gone: ["8bbb8b42", "{path} 不存在"],
+  path_owned: ["e87e307f", "{path} 属于别的用户（uid {uid}）"],
+  path_writable: ["d45ba25f", "同组的人或者别的用户能改 {path}（权限 {mode}）"],
 };
 
 export const sharedWords = (language: Language) => speaker(en, zh, language);

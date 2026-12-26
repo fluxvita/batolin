@@ -305,11 +305,7 @@ describe("what the step asks and says, in both languages (0054)", () => {
         title: string,
         script: unknown[],
         o: { cloud?: Cloud; ask?: Ask },
-        does: (
-          r: ReturnType<typeof rig>,
-          c: CommandContext,
-          command: string,
-        ) => void | Promise<void> = () => {},
+        does: (r: ReturnType<typeof rig>, c: CommandContext, command: string) => unknown = () => {},
         more: SeveralDeps = {},
       ) => {
         const r = rig(
@@ -320,8 +316,8 @@ describe("what the step asks and says, in both languages (0054)", () => {
         const p = pages(r);
         const run: SeveralDeps["run"] = async (c, command) => {
           assert.equal(await c.language("stdout"), language);
-          await does(r, c, command.name);
-          return 0;
+          const code = await does(r, c, command.name);
+          return typeof code === "number" ? code : 0;
         };
         const { stopped } = await r.go(run, { ...p.deps, ...more });
         p.said();
@@ -339,6 +335,10 @@ describe("what the step asks and says, in both languages (0054)", () => {
       await go("two lines", [["team", "lab"]], { ask: team, cloud: MEMBER }, joins);
       await go("a hub nearby, not joined", [2, 0], { ask: team }, undefined, { nearby });
       await go("no address", [2, ""], { ask: team });
+      const left = (_: unknown, c: CommandContext) => c.emit({ state: "left" }, () => "");
+      const member = { ask: team, cloud: { ...MEMBER, lines: [] } };
+      await go("the lines not confirmed", [["team"]], member, left);
+      await go("a command that fails", [["team"]], member, () => 1);
       await go("not now", [0], {});
       await go("no hub here after all", [1], {});
       await go("given up at the lines", [2, "192.0.2.7", null], { ask: team }, joins);
@@ -348,6 +348,16 @@ describe("what the step asks and says, in both languages (0054)", () => {
       await go("a public cloud's", [], { cloud });
       // The hub's side: a real one, on loopback; the join and the computer it lets in are made up.
       const port = await freePort("127.0.0.1", "::1");
+      await go(
+        "a line not shared",
+        [1, 0],
+        { ask: (op) => (op === "line.list" ? [{ line: "team" }] : {}) },
+        async (r, c, command) => {
+          if (command !== "hub start") return c.emit({ state: "left" }, () => "");
+          await realHub(t, r.sb.home, port, "::1");
+          r.now.cloud = { ...MEMBER, origin: `https://127.0.0.1:${port}` };
+        },
+      );
       for (const lan of ["::1", null]) {
         let waits = [{ user_code: "QH3F2-MDTMK" }];
         const enter = [false, true];

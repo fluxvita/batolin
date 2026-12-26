@@ -98,7 +98,11 @@ export function tellsLanguage(home: string): boolean {
   const told = startAnswers(home)["language_told"];
   const n = typeof told === "number" ? told : 0;
   if (n >= LANGUAGE_TOLD) return false;
-  keepAnswer(home, { language_told: n + 1 });
+  try {
+    keepAnswer(home, { language_told: n + 1 });
+  } catch {
+    // Not counted: said once more than it need be, and nothing else of start's fails for it.
+  }
   return true;
 }
 

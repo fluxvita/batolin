@@ -26,7 +26,13 @@ import { type Check, countLevels } from "../../checks.ts";
 import { AbortedError, type Client, LocalUnavailable, RequestError } from "../../client.ts";
 import { readOwnFile } from "../../files.ts";
 import { DISABLED_FILE, isDisabled, prepareHome, resolveHome } from "../../home.ts";
-import { CLI_ENTRY, hookEntryPath, writeHookEntry } from "../../hook-entry.ts";
+import {
+  CLI_ENTRY,
+  hookEntryPath,
+  type Unsafe,
+  unsafeText,
+  writeHookEntry,
+} from "../../hook-entry.ts";
 import { hubDir } from "../../hub/lan/control.ts";
 import { HUB_FILE } from "../../hub/lan/hub-data.ts";
 import { AccountRefs, PROFILE_NAME } from "../../local/account-refs.ts";
@@ -61,6 +67,7 @@ import {
 import { accountEnvOf, runningAccounts } from "../host-accounts.ts";
 import { askWith, connectedWithin } from "../hub-connection.ts";
 import { type Renewed, renewHub } from "../hub-renew.ts";
+import { notUtf8 } from "../language.ts";
 import { OPEN_AGAIN_MS, openDshs, pluginsAtEnd } from "../loaded-plugins.ts";
 import { Steps, tilde } from "../look.ts";
 import type { Terminal } from "../picker.ts";
@@ -142,7 +149,7 @@ export interface StartDeps {
   /** Homebrew's and the system's bin directories to look in for the hosts (tests: none). */
   systemDirs?: readonly { dir: string; found_by: HostFoundBy }[];
   /** Points the fixed hook entry (writeHookEntry; tests). */
-  writeEntry?: (home: string, target: { node: string; main: string }) => { unsafe: string | null };
+  writeEntry?: (home: string, target: { node: string; main: string }) => { unsafe: Unsafe | null };
 }
 
 const HOST = "claude-code";
@@ -533,8 +540,8 @@ export async function localProcess(
   home: string,
   deps: StartDeps,
   say: (text: string) => void,
-  /** Of what is said, and of an error. */
-  { w, x }: { w: StartWords; x: StartWords },
+  /** Of what is said, in `out`, and of an error. */
+  { w, x, out }: { w: StartWords; x: StartWords; out: Language },
 ): Promise<{ client: Client; replaced: boolean }> {
   let client = await ctx.connect({ ignoreDisabled: true });
   const status = async (c: Client) =>
@@ -556,7 +563,7 @@ export async function localProcess(
     main: CLI_ENTRY,
   });
   if (entry.unsafe !== null) {
-    say(w("entry_unsafe", { why: entry.unsafe }));
+    say(w("entry_unsafe", { why: ours(unsafeText(entry.unsafe, out)) }));
   }
   await client.request("local.stop", {}, { signal: ctx.signal });
   client.close();
@@ -719,7 +726,7 @@ export function startCommand(deps: StartDeps = {}): Command {
     chinese: true,
     async run(ctx, { values, positionals }) {
       const [out, err] = [await ctx.language("stdout"), await ctx.language("stderr")];
-      const both = { w: startWords(out), x: startWords(err) };
+      const both = { w: startWords(out), x: startWords(err), out };
       const { w, x } = both;
       if (positionals.length > 0) throw new UsageError(x("no_arguments"));
       // Without ps every command would count as a session's (4.2, 4.13): said before anything.
@@ -1364,7 +1371,7 @@ export function startCommand(deps: StartDeps = {}): Command {
       const well = !failed && stopped === null && check.code === EXIT.ok;
       if (drawn !== null) {
         // Each in its own language, for whoever reads neither page well (decision 0054, 2).
-        if (tellsLanguage(home)) last.push(...IN_EACH_LANGUAGE);
+        if (tellsLanguage(home)) last.push(...inEachLanguage(ctx.env));
         drawn.close(last, {
           ready: well ? w("ready") : null,
           next:
@@ -1440,8 +1447,11 @@ export function doctorFindings(result: unknown, language: Language): string[] {
   return shown;
 }
 
-/** How to read all this in the other language. */
-const IN_EACH_LANGUAGE = ["English: batolin language en", "中文：batolin language zh"];
+/** How to read all this in the other language; the Chinese only where it can be read at all. */
+const inEachLanguage = (env: Parameters<typeof notUtf8>[0]): string[] => [
+  "English: batolin language en",
+  ...(notUtf8(env) ? [] : ["中文：batolin language zh"]),
+];
 
 /** `--exe <host>=auto`: the one chosen before is forgotten, the fixed places looked in again. */
 const AUTO = "auto";
