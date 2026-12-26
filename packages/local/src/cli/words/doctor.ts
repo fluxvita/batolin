@@ -239,7 +239,6 @@ export const en = {
   // The hub or cloud, seen from here.
   the_hub: "the hub",
   the_cloud: "the cloud",
-  hub_address: "<hub address>",
   key_unusable: "cloud.json or the device key cannot be used: {why}",
   unknown: "unknown",
   leaving:
@@ -268,9 +267,11 @@ export const en = {
   your_device: "your device {name}",
   not_followed:
     "on line {line}, the $sys.seat of seats not on this device is not followed (too many subscribed to): {seats}",
-  hub_offline: "the LAN hub at {hub} is not online ({when}): its machine may be asleep or off",
+  hub_at: "the LAN hub at {hub}",
+  hub_nowhere: "the LAN hub",
+  hub_offline: "{which} is not online ({when}): its machine may be asleep or off",
   hub_offline_long:
-    "the LAN hub at {hub} is not online ({when}): its machine may be asleep or off; if the hub was handed over meanwhile, have this device marked to join again (batolin device rejoin on another of your devices), then batolin device join --lan <address> --rejoin here",
+    "{which} is not online ({when}): its machine may be asleep or off; if the hub was handed over meanwhile, have this device marked to join again (batolin device rejoin on another of your devices), then batolin device join --lan <address> --rejoin here",
   never_connected: "never connected yet",
   last_connected: "last connected {time}",
   proposals_wait: {
@@ -687,7 +688,6 @@ export const zh: Chinese<typeof en> = {
 
   the_hub: ["03cd90c9", "中枢"],
   the_cloud: ["51c1d66e", "云端"],
-  hub_address: ["bbb2b91d", "<中枢地址>"],
   key_unusable: ["68a5de19", "cloud.json 或这台电脑的密钥用不了：{why}"],
   unknown: ["b23a6a84", "不清楚"],
   leaving: [
@@ -731,10 +731,12 @@ export const zh: Chinese<typeof en> = {
     "4f5b7732",
     "line {line} 上，这几个不在这台电脑的席位，看不到它们的状态变化（$sys.seat 订阅得太多）：{seats}",
   ],
-  hub_offline: ["b945883e", "{hub} 上的局域网中枢不在线（{when}）：那台电脑可能睡着了，或者关了"],
+  hub_at: ["6e1aae83", "{hub} 上的局域网中枢"],
+  hub_nowhere: ["484b7923", "局域网中枢"],
+  hub_offline: ["aab91909", "{which}不在线（{when}）：那台电脑可能睡着了，或者关了"],
   hub_offline_long: [
-    "c2f9072c",
-    "{hub} 上的局域网中枢不在线（{when}）：那台电脑可能睡着了，或者关了。如果中枢这期间移交走了：先在你的另一台电脑上执行 batolin device rejoin，允许这台重新加入，再到这里执行 batolin device join --lan <地址> --rejoin",
+    "7fb353fd",
+    "{which}不在线（{when}）：那台电脑可能睡着了，或者关了。如果中枢这期间移交走了：先在你的另一台电脑上执行 batolin device rejoin，允许这台重新加入，再到这里执行 batolin device join --lan <address> --rejoin",
   ],
   never_connected: ["e18fd013", "还从来没有连上过"],
   last_connected: ["92d79e1e", "上次连上是 {time}"],
@@ -773,11 +775,11 @@ export const zh: Chinese<typeof en> = {
   hub_idle_sleep: ["f27cfb5f", "中枢没能让系统在闲置时不睡：{why}"],
   hub_listen_lost: [
     "818f9a02",
-    "别的电脑现在连不上中枢：它的局域网地址 {address}（用 --listen 给的）已经不是这台电脑的了，现在只用 127.0.0.1。换一个地址：batolin hub start --listen <地址>",
+    "别的电脑现在连不上中枢：它的局域网地址 {address}（用 --listen 给的）已经不是这台电脑的了，现在只用 127.0.0.1。换一个地址：batolin hub start --listen <address>",
   ],
   hub_address_lost: [
     "432601a1",
-    "别的电脑现在连不上中枢：它在 {interface} 上的局域网地址 {address} 没有了，或者不能再用，现在只用 127.0.0.1。换一个地址：batolin hub start --listen <地址>",
+    "别的电脑现在连不上中枢：它在 {interface} 上的局域网地址 {address} 没有了，或者不能再用，现在只用 127.0.0.1。换一个地址：batolin hub start --listen <address>",
   ],
   its_interface: ["5065b8e9", "它的网卡"],
   mdns_unavailable: ["108a93b9", "这里用不了 mDNS，没有检查是不是有两个中枢在用同一个网络"],

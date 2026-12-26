@@ -241,8 +241,6 @@ device key: 3f2a
 device key: none yet (made when this device joins)
 # key_refused
 device key: refused: permission denied
-# hub_address
-<hub address>
 # key_unusable
 cloud.json or the device key cannot be used: permission denied
 cloud.json or the device key cannot be used: unknown
@@ -275,7 +273,7 @@ on line team, the $sys.seat of seats not on this device is not followed (too man
 the LAN hub at https://192.0.2.7:7443 is not online (never connected yet): its machine may be asleep or off
 the LAN hub at https://192.0.2.7:7443 is not online (last connected 2026-12-26T01:00:00.000Z): its machine may be asleep or off
 # hub_offline_long
-the LAN hub at the hub is not online (never connected yet): its machine may be asleep or off; if the hub was handed over meanwhile, have this device marked to join again (batolin device rejoin on another of your devices), then batolin device join --lan <address> --rejoin here
+the LAN hub is not online (never connected yet): its machine may be asleep or off; if the hub was handed over meanwhile, have this device marked to join again (batolin device rejoin on another of your devices), then batolin device join --lan <address> --rejoin here
 # proposals_expire
 1 proposal waits for this device's confirmation: batolin confirm (a proposal expires: then whoever submitted it has to submit it again)
 3 proposals wait for this device's confirmation: batolin confirm (a proposal expires: then whoever submitted it has to submit it again)

@@ -76,7 +76,7 @@ export function lanCloudChecks(
   if (c === undefined || c.mode !== "lan") return [];
   const say = doctorWords(language);
   const out: Finding[] = [];
-  const hub = c.origin == null ? ours(say("the_hub")) : visible(c.origin);
+  const which = c.origin == null ? say("hub_nowhere") : say("hub_at", { hub: visible(c.origin) });
   if (c.state === "offline") {
     const last = c.last_connected_at ?? null;
     const lastMs = last === null ? Number.NaN : Date.parse(last);
@@ -87,7 +87,7 @@ export function lanCloudChecks(
       level: "warning",
       code: "hub_offline",
       host: "cloud",
-      message: say(long ? "hub_offline_long" : "hub_offline", { hub, when }),
+      message: say(long ? "hub_offline_long" : "hub_offline", { which, when }),
     });
   }
   const waiting = waitingProposals(language, c.confirmable);

@@ -164,9 +164,9 @@ Antigravity 打开了，但 /Users/alice/proj 不存在。先打开一次 Antigr
 # plugin_older
 /Users/alice/.batolin/bin/batolin 里 batolin 的插件是旧版，更新它：batolin account add --host antigravity
 # where_is
-line team 上的席位 dev：it runs version 0.3.0
+（英文）seat dev on line team: it runs version 0.3.0
 # where_does
-line team 上的席位 dev it runs version 0.3.0
+（英文）seat dev on line team it runs version 0.3.0
 # reserved_source
 line team 上的席位 dev：source 是保留的名字（`From source <name>` 说的是来源）。这个席位现在还能用，释放或注销之后就不能再用这个名字了，给它换一个
 # reserved_person
@@ -217,9 +217,9 @@ line team 的规则不让 dev 回复你（你用 batolin send 写给它时）。
 # cannot_answer
 line team 的规则不让 dev 回复你（你用 batolin send 写给它们时）。要允许：把规则的 version 改成 4，在 publish.allow 里加上 person.*
 # day_used
-this computer has used all 20 wake-ups of the last 24 hours on line team：在那之前，消息叫不醒这里的会话，要等它自己的下一轮。要放宽，调高这条 line 规则里的 limits.line_day（batolin rules show）
+（英文）this computer has used all 20 wake-ups of the last 24 hours on line team: until then messages wake no session here, and wait for its next turn. To allow more, raise limits.line_day in the line's rules (batolin rules show)
 # day_near
-this computer has used all 20 wake-ups of the last 24 hours on line team。要放宽，调高这条 line 规则里的 limits.line_day（batolin rules show）
+（英文）this computer has used all 20 wake-ups of the last 24 hours on line team. To allow more, raise limits.line_day in the line's rules (batolin rules show)
 # line_not_checked
 没能查看 line team：permission denied
 # line_nothing
@@ -240,8 +240,6 @@ line team 里还什么都没有：有席位用到它，或者执行 batolin line
 电脑的密钥：还没有（这台电脑加入时生成）
 # key_refused
 电脑的密钥用不了：permission denied
-# hub_address
-<中枢地址>
 # key_unusable
 cloud.json 或这台电脑的密钥用不了：permission denied
 cloud.json 或这台电脑的密钥用不了：不清楚
@@ -274,7 +272,7 @@ line team 上，这几个不在这台电脑的席位，看不到它们的状态�
 https://192.0.2.7:7443 上的局域网中枢不在线（还从来没有连上过）：那台电脑可能睡着了，或者关了
 https://192.0.2.7:7443 上的局域网中枢不在线（上次连上是 2026-12-26T01:00:00.000Z）：那台电脑可能睡着了，或者关了
 # hub_offline_long
-中枢上的局域网中枢不在线（还从来没有连上过）：那台电脑可能睡着了，或者关了。如果中枢这期间移交走了：先在你的另一台电脑上执行 batolin device rejoin，允许这台重新加入，再到这里执行 batolin device join --lan <地址> --rejoin
+局域网中枢不在线（还从来没有连上过）：那台电脑可能睡着了，或者关了。如果中枢这期间移交走了：先在你的另一台电脑上执行 batolin device rejoin，允许这台重新加入，再到这里执行 batolin device join --lan <address> --rejoin
 # proposals_expire
 有 1 份提案等这台电脑确认：batolin confirm（提案会过期，过期后要由提出的人重新提）
 有 3 份提案等这台电脑确认：batolin confirm（提案会过期，过期后要由提出的人重新提）
@@ -285,22 +283,22 @@ https://192.0.2.7:7443 上的局域网中枢不在线（上次连上是 2026-12-
 # hub_not_answering
 局域网中枢没有回应（pid 4242）：进程还在，在忙或者卡住了。一直这样的话，先 batolin hub stop，再 batolin hub start（日志：/Users/alice/.batolin/bin/batolin）
 # hub_left_running
-这里的局域网中枢正在运行：it runs version 0.3.0。不要它的话，先 batolin hub stop，再 batolin hub remove
+（英文）the LAN hub here is running: it runs version 0.3.0. If it is not wanted: batolin hub stop, then batolin hub remove
 # hub_left_enabled
-这里的局域网中枢启用着，但没有启动：it runs version 0.3.0。不要它的话：batolin hub remove
+（英文）the LAN hub here is enabled, and not started: it runs version 0.3.0. If it is not wanted: batolin hub remove
 # hub_not_running
 这台电脑上的局域网中枢启用着，却没有在运行：batolin hub start（日志：/Users/alice/.batolin/bin/batolin）
 # hub_says
-局域网中枢：it runs version 0.3.0
+（英文）the LAN hub: it runs version 0.3.0
 # hub_same_user
 这个系统用户名下的会话，不用你确认就能直接改局域网中枢的数据：数据也归这个系统用户。建议另建一个系统用户，专门跑中枢
 # hub_idle_sleep
 中枢没能让系统在闲置时不睡：permission denied
 # hub_listen_lost
-别的电脑现在连不上中枢：它的局域网地址 192.0.2.7（用 --listen 给的）已经不是这台电脑的了，现在只用 127.0.0.1。换一个地址：batolin hub start --listen <地址>
+别的电脑现在连不上中枢：它的局域网地址 192.0.2.7（用 --listen 给的）已经不是这台电脑的了，现在只用 127.0.0.1。换一个地址：batolin hub start --listen <address>
 # hub_address_lost
-别的电脑现在连不上中枢：它在 en0 上的局域网地址 192.0.2.7 没有了，或者不能再用，现在只用 127.0.0.1。换一个地址：batolin hub start --listen <地址>
-别的电脑现在连不上中枢：它在它的网卡上的局域网地址 192.0.2.7 没有了，或者不能再用，现在只用 127.0.0.1。换一个地址：batolin hub start --listen <地址>
+别的电脑现在连不上中枢：它在 en0 上的局域网地址 192.0.2.7 没有了，或者不能再用，现在只用 127.0.0.1。换一个地址：batolin hub start --listen <address>
+别的电脑现在连不上中枢：它在它的网卡上的局域网地址 192.0.2.7 没有了，或者不能再用，现在只用 127.0.0.1。换一个地址：batolin hub start --listen <address>
 # mdns_unavailable
 这里用不了 mDNS，没有检查是不是有两个中枢在用同一个网络
 # hub_twice

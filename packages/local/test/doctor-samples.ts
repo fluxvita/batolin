@@ -139,8 +139,11 @@ const MORE: Partial<Record<Key, Given[]>> = {
   revoked: [{ command: REJOIN }],
   reregister: [{ command: REJOIN }],
   declared_elsewhere: [{}, { holder: { key: "your_device", with: { name: '"mini"' } } }],
-  hub_offline: [{}, { when: { key: "last_connected" } }],
-  hub_offline_long: [{ hub: { key: "the_hub" } }],
+  hub_offline: [
+    { which: { key: "hub_at" } },
+    { which: { key: "hub_at" }, when: { key: "last_connected" } },
+  ],
+  hub_offline_long: [{ which: { key: "hub_nowhere" } }],
   proposals_expire: [{ waiting: { key: "proposals_wait", with: { n: 1 } } }, {}],
   hub_address_lost: [{}, { interface: { key: "its_interface" } }],
   probe_failed: [
@@ -154,26 +157,48 @@ const MORE: Partial<Record<Key, Given[]>> = {
   warning: [{ text: { key: "probe_not_cleaned" } }],
 };
 
+/**
+ * Texts around what another file says that has no Chinese yet: doctor gives them in English whole,
+ * marked so, till then.
+ */
+const ENGLISH_YET = new Set<Key>([
+  ...(["day_used", "day_near", "where_is", "where_does"] as const),
+  ...(["hub_left_running", "hub_left_enabled", "hub_says"] as const),
+]);
+
+/** Reasons the samples give, as the system, a host or the local process has them: in English. */
+export const REASONS = [
+  "permission denied",
+  "Unexpected end of JSON input",
+  "too many connections: yours outside sessions (at most 256)",
+];
+
 /** Every text of the catalogue, by its key: on a line of its own, or within those it is part of. */
 function sentences(language: Language): string[] {
-  const say = doctorWords(language) as (key: Key, given: Record<string, unknown>) => string;
+  const sayIn = (l: Language) =>
+    doctorWords(l) as (key: Key, given: Record<string, unknown>) => string;
+  const say = sayIn(language);
   const within = new Set<Key>();
   const names = (key: Key) =>
     [...JSON.stringify(en[key]).matchAll(/\{(\w+)\}/g)].map((m) => m[1] as string);
-  const drawn = (key: Key, given: Given): string => {
+  const drawn = (key: Key, given: Given, l = language): string => {
     const filled = names(key).map((name) => {
       const value = given[name] ?? USUAL[name];
       if (value === undefined) throw new Error(`${key}: nothing for {${name}}`);
-      if (Array.isArray(value)) return [name, inARow(value, language)];
+      if (Array.isArray(value)) return [name, inARow(value, l)];
       if (typeof value !== "object") return [name, value];
       within.add(value.key);
-      return [name, ours(drawn(value.key, value.with ?? {}))];
+      return [name, ours(drawn(value.key, value.with ?? {}, l))];
     });
-    return say(key, Object.fromEntries(filled));
+    return sayIn(l)(key, Object.fromEntries(filled));
   };
+  const whole = (key: Key, given: Given) =>
+    language === "zh" && ENGLISH_YET.has(key)
+      ? say("in_english", { text: drawn(key, given, "en") })
+      : drawn(key, given);
   const all = (Object.keys(en) as Key[]).map((key) => ({
     key,
-    lines: (MORE[key] ?? [{}]).map((given) => drawn(key, given)),
+    lines: (MORE[key] ?? [{}]).map((given) => whole(key, given)),
   }));
   return all.flatMap(({ key, lines }) => (within.has(key) ? [] : [`# ${key}`, ...lines]));
 }

@@ -287,8 +287,8 @@ export function builtinChecks(
 }
 
 /** A LAN hub's origin as device join --lan takes it: <host>[:<port>], 7443 left out. */
-function lanHost(language: Language, origin: string | null): string {
-  const none = doctorWords(language)("hub_address");
+function lanHost(origin: string | null): string {
+  const none = "<hub address>";
   if (origin === null) return none;
   try {
     const u = new URL(origin);
@@ -310,7 +310,7 @@ export function cloudChecks(language: Language, c: CloudStatus | undefined): Fin
   // deployment's at its address.
   const command =
     c.mode === "lan"
-      ? `batolin device join --lan ${lanHost(language, c.origin)}`
+      ? `batolin device join --lan ${lanHost(c.origin)}`
       : `batolin device join ${hub}`;
   const problem = c.problem == null ? null : shown(c.problem);
   if (c.state === "unusable" || problem !== null) {

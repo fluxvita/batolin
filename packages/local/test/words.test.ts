@@ -136,6 +136,7 @@ const STAYS: RegExp[] = [
   /^doctor --probe is for operators, not sessions$/,
   // Names in the code, never shown as they are; and a command, whole.
   /^the (?:hub|cloud)$/,
+  /^<hub address>$/,
   /^batolin device join (?:--lan )?\$\{[^ ]+(?: [^ ]+)?\}$/,
   /^batolin account add --host \$\{/,
   // Said by commands that are English still; doctor marks what it takes from there as English.
@@ -172,6 +173,23 @@ describe("what doctor may say, in both languages (0054)", () => {
   it("the samples are those kept (node test/doctor-samples.ts --write)", () => {
     for (const language of ["en", "zh"] as const)
       assert.equal(doctorSamples.drawnIn(language), doctorSamples.kept(language));
+  });
+
+  // Fails if a Chinese sentence is given an English one to go on from: half and half is harder to
+  // read than either. Reasons from elsewhere are as they are, and commands, paths and names.
+  it("no English sentence in a Chinese one", () => {
+    const lines = doctorSamples.drawnIn("zh").split("\n");
+    assert.ok(lines.some((l) => l.startsWith("（英文）this computer has used all")));
+    const left = (line: string) =>
+      doctorSamples.REASONS.reduce((l, reason) => l.replaceAll(reason, ""), line)
+        .replace(new RegExp(COMMAND, "g"), "")
+        .replace(/"[^"]*"|\S*[/.<>=]\S*/g, "");
+    const english = (line: string) => /[a-z]{2,}(?:,? [a-z]{2,}){2,}/i.test(left(line));
+    assert.ok(english("this computer has used all 20 wake-ups：在那之前，消息叫不醒"), "told");
+    assert.deepEqual(
+      lines.filter((l) => !l.startsWith("#") && !l.startsWith("（英文）") && english(l)),
+      [],
+    );
   });
 });
 
