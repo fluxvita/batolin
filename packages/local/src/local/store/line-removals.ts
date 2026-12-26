@@ -82,16 +82,15 @@ const PROPOSAL_KEPT_MS = 90 * 24 * 60 * 60 * 1000;
 /** A line removed on another computer, still here (5.0; local.status `ending_lines`). */
 export interface EndingLine {
   line: string;
-  /**
-   * The device it was confirmed on, by its name; null when not known. Of another user's line
-   * (`clears_at` null): that user's account, if the line went with it, else null.
-   */
+  /** The device it was confirmed on, by its name; null when not known, or another user's. */
   by: string | null;
   /** When it was removed, Unix seconds. */
   at: number;
   /** When this computer learnt of it, and when it clears it (null: never by itself), Unix ms. */
   learned_at: number;
   clears_at: number | null;
+  /** Another user's line that went with their account (5.11 "删除账号"): which. */
+  owner_removed?: string;
 }
 
 /** A delivery that will not be made, for the run log. */
@@ -268,7 +267,7 @@ export class LineRemovals {
             `INSERT INTO ending_lines (line, removed_by, at, learned_at, clears_at)
              VALUES (?, ?, ?, ?, ?) ON CONFLICT (line) DO NOTHING`,
           )
-          .run(e.line, e.by, e.at, e.learned_at, e.clears_at).changes,
+          .run(e.line, e.owner_removed ?? e.by, e.at, e.learned_at, e.clears_at).changes,
       ) > 0
     );
   }
@@ -284,7 +283,10 @@ export class LineRemovals {
       }[]
     ).map((r) => ({
       line: r.line,
-      by: r.removed_by,
+      // Kept in one column: of another user's line, never cleared by itself, no device is said.
+      ...(r.clears_at === null && r.removed_by !== null
+        ? { by: null, owner_removed: r.removed_by }
+        : { by: r.removed_by }),
       at: Number(r.at),
       learned_at: Number(r.learned_at),
       clears_at: r.clears_at === null ? null : Number(r.clears_at),

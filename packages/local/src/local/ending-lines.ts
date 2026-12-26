@@ -91,8 +91,10 @@ export class EndingLines {
         : null;
     const fresh = this.o.removals.ending({
       line,
-      // Another user's line: by nobody of this one's; but its owner's account, when it went with that.
-      by: n.removed.owner ? n.device_name : (n.removed.account ?? null),
+      by: n.device_name,
+      ...(n.removed.owner || n.removed.account === undefined
+        ? {}
+        : { owner_removed: n.removed.account }),
       at: n.at,
       learned_at: learned,
       clears_at,

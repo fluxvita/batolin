@@ -9,10 +9,12 @@ import { seen } from "../seen.ts";
 
 export interface EndingLine {
   line: string;
-  /** The device it was confirmed on; on a collaborator's computer its owner's account, if removed. */
+  /** The device it was confirmed on; null on a collaborator's computer. */
   by: string | null;
   /** When it goes from here (Unix ms); null: never by itself. */
   clears_at: number | null;
+  /** On a collaborator's: the owner's account, when the line went with it. */
+  owner_removed?: string;
 }
 
 /** Of local.status, whatever batolin it is of: what is not of the shape is left out. */
@@ -24,6 +26,7 @@ export function endingLines(local: { ending_lines?: unknown }): EndingLine[] {
       e !== null &&
       isName(e.line) &&
       (e.by === null || typeof e.by === "string") &&
+      (e.owner_removed === undefined || typeof e.owner_removed === "string") &&
       (e.clears_at === null || Number.isFinite(new Date(e.clears_at).getTime())),
   );
 }
@@ -37,8 +40,8 @@ function when(ms: number): string {
 
 export function endingLineText(e: EndingLine): string {
   const { line } = e;
-  if (e.clears_at === null && e.by !== null) {
-    return `the line ${line} is gone from the hub: its owner ${seen(e.by)} was removed by the hub's administrator. What is on this computer stays, as a line of its own: batolin line remove ${line} clears it, batolin line keep ${line} keeps it and says no more`;
+  if (e.clears_at === null && e.owner_removed !== undefined) {
+    return `the line ${line} is gone from the hub: its owner ${seen(e.owner_removed)} was removed by the hub's administrator. What is on this computer stays, as a line of its own: batolin line remove ${line} clears it, batolin line keep ${line} keeps it and says no more`;
   }
   if (e.clears_at === null) {
     return `line ${line} was removed by its owner; what is on this computer stays, as a line of its own: batolin line remove ${line} clears it, batolin line keep ${line} keeps it and says no more`;

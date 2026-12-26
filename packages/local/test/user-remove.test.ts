@@ -131,12 +131,15 @@ describe("on others' computers", () => {
     const text = say({ action: "line.removed", line: "docs", account: "lan:bob" });
     assert.match(text, /is gone from the hub: its owner lan:bob was removed by the hub's admin/);
     assert.match(say({ action: "line.removed", line: "docs" }), /was removed by its owner/);
-    const [e] = endingLines({ ending_lines: [{ line: "docs", by: "lan:bob", clears_at: null }] });
+    const [e] = endingLines({
+      ending_lines: [{ line: "docs", by: null, owner_removed: "lan:bob", clears_at: null }],
+    });
     assert.ok(e !== undefined);
     assert.equal(
       endingLineText(e),
       "the line docs is gone from the hub: its owner lan:bob was removed by the hub's administrator. What is on this computer stays, as a line of its own: batolin line remove docs clears it, batolin line keep docs keeps it and says no more",
     );
-    assert.match(endingLineText({ ...e, by: null }), /was removed by its owner; what is on this/);
+    const { owner_removed: _, ...asked } = e;
+    assert.match(endingLineText(asked), /was removed by its owner; what is on this/);
   });
 });
