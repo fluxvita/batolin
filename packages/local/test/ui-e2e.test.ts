@@ -3028,6 +3028,115 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     }
   });
 
+  it("0057 seat.describe and Change session (session.list / seat.rebind) work end-to-end (#736)", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.querySelectorAll("#territory-graph [data-seat]").length >= 1',
+      );
+      await cdp.eval(`(() => {
+        const sel = document.getElementById("line-select");
+        sel.value = "solo-desk";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await cdp.waitFor(
+        "document.querySelector('#territory-graph [data-seat=\"frontend\"]') !== null",
+      );
+      await cdp.eval(`(() => {
+        if (document.querySelector("#triage-dock .triage-stack") !== null) {
+          document.querySelector("#triage-dock .triage-pill")?.click();
+        }
+      })()`);
+      await cdp.waitFor(
+        `(() => {
+          if (document.querySelector("#triage-dock .triage-stack") !== null) return false;
+          const n = document.querySelector('#territory-graph [data-seat="frontend"]');
+          if (!n) return false;
+          const r = n.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) return false;
+          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          return hit?.closest?.('#territory-graph [data-seat="frontend"]') !== null;
+        })()`,
+      );
+
+      // 1. Open @frontend drawer, edit Name & Description via seat.describe, and verify @frontend remains paired on the card & drawer
+      await cdp.clickReal('#territory-graph [data-seat="frontend"]');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && document.getElementById("drawer-describe-edit-btn") !== null && document.getElementById("drawer-rebind-seat-btn") !== null',
+      );
+      await cdp.click("#drawer-describe-edit-btn");
+      await cdp.waitFor('document.getElementById("drawer-describe-title") !== null');
+      await cdp.eval(`(() => {
+        const t = document.getElementById("drawer-describe-title");
+        const a = document.getElementById("drawer-describe-about");
+        t.value = "Web Console";
+        t.dispatchEvent(new Event("input", { bubbles: true }));
+        a.value = "Owns UI components and E2E checks.";
+        a.dispatchEvent(new Event("input", { bubbles: true }));
+        document.getElementById("drawer-describe-form").requestSubmit();
+      })()`);
+      await cdp.waitFor(
+        '(document.getElementById("drawer-seat-name")?.textContent ?? "").includes(\'"Web Console" (@frontend)\') && (document.querySelector(\'#territory-graph [data-seat="frontend"]\')?.textContent ?? "").includes("Web Console")',
+      );
+      const boardCardText = await cdp.eval<string>(
+        'document.querySelector(\'#territory-graph [data-seat="frontend"]\')?.textContent ?? ""',
+      );
+      assert.ok(
+        boardCardText.includes("Web Console") && boardCardText.includes("@frontend"),
+        `board card must pair seat name with @frontend (got: ${boardCardText})`,
+      );
+
+      // 2. Click "Change session", review consequences, confirm seat.rebind, and verify session updates while keeping seat name
+      await cdp.click("#drawer-rebind-seat-btn");
+      await cdp.waitFor(
+        '!document.getElementById("seat-rebind-sheet").hidden && document.getElementById("sr-review-rebind-btn") !== null',
+      );
+      const disabledCount = await cdp.eval<number>(
+        'document.querySelectorAll("#seat-rebind-sheet .sr-session-row.is-disabled").length',
+      );
+      assert.ok(disabledCount >= 1, "disabled open sessions must be listed with their reason");
+
+      await cdp.click("#sr-review-rebind-btn");
+      await cdp.waitFor('document.getElementById("sr-confirm-rebind-btn") !== null');
+      const confirmText = await cdp.eval<string>(
+        'document.getElementById("seat-rebind-sheet")?.textContent ?? ""',
+      );
+      assert.ok(
+        confirmText.includes("solo-desk:frontend") &&
+          confirmText.includes("queue, name, description, and rules stay unchanged"),
+        `confirmation must show seat address and consequences (got: ${confirmText})`,
+      );
+      await cdp.click("#sr-confirm-rebind-btn");
+      await cdp.waitFor('document.getElementById("seat-rebind-sheet").hidden');
+      await cdp.waitFor(
+        '(document.getElementById("drawer-detail")?.textContent ?? "").includes("Refactor auth handler")',
+      );
+      const drawerNameAfterRebind = await cdp.eval<string>(
+        'document.getElementById("drawer-seat-name")?.textContent ?? ""',
+      );
+      assert.equal(drawerNameAfterRebind, '"Web Console" (@frontend)');
+
+      // 3. Hub seat (@lead on solo-desk) refuses page rebind and displays copyable terminal command
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+      await cdp.clickReal('#territory-graph [data-seat="lead"]');
+      await cdp.waitFor(
+        '(document.getElementById("drawer-seat-name")?.textContent ?? "").includes("@lead") && document.getElementById("drawer-rebind-seat-btn") !== null',
+      );
+      await cdp.click("#drawer-rebind-seat-btn");
+      await cdp.waitFor('document.getElementById("sr-copy-terminal-cmd-btn") !== null');
+      const hubCmdText = await cdp.eval<string>(
+        'document.querySelector("#seat-rebind-sheet .sf-term-cmd")?.textContent ?? ""',
+      );
+      assert.equal(hubCmdText, "batolin seat rebind lead SESSION_ID --line solo-desk");
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
   it("0058 line.describe pairs line title with <line> across switcher, header, and overview islands (#736)", async () => {
     const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
     try {

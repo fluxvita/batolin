@@ -43,8 +43,9 @@ import {
 import {
   clip,
   contextHealth,
+  formatSeatHeading,
   seatBackground,
-  seatTitle,
+  seatDisplayInfo,
   stateClass,
   territoryLayout,
 } from "./graph.js";
@@ -55,7 +56,7 @@ import {
   hostIconName,
   iconEl,
 } from "./icons.js";
-import { visible } from "./text.js";
+import { quoted, visible } from "./text.js";
 import {
   accountQuotaPools,
   activeFlowEdges,
@@ -288,6 +289,14 @@ export function renderTerritoryCanvas(ctx) {
         .join(","),
       ctx.primarySeats ? [...ctx.primarySeats].sort().join(",") : "",
       ctx.wildcardDevices ? [...ctx.wildcardDevices].sort().join(",") : "",
+      [...ctx.objects.values()]
+        .filter((o) => "instance" in o)
+        .map(
+          (o) =>
+            `${String(o["seat"] ?? "")}:${String(o["title"] ?? "")}:${String(o["title_by"] ?? "")}:${String(o["about"] ?? "")}:${String(o["about_by"] ?? "")}:${String(o["session_name"] ?? "")}`,
+        )
+        .sort()
+        .join(";"),
       Array.isArray(ctx.localAccounts)
         ? ctx.localAccounts
             .map((a) => {
@@ -1709,7 +1718,8 @@ export function renderTerritoryCanvas(ctx) {
         }
       }
 
-      const liveSeatTitle = !n.isBlackbox ? seatTitle(n.obj, n.name) : null;
+      const seatInfo = !n.isBlackbox ? seatDisplayInfo(n.obj, n.name, ctx.localDevice) : null;
+      const liveSeatTitle = seatInfo ? (seatInfo.title ?? seatInfo.sessionName) : null;
       const clipVisual = (/** @type {string} */ s, /** @type {number} */ maxUnits) => {
         let units = 0;
         let out = "";
@@ -1759,17 +1769,42 @@ export function renderTerritoryCanvas(ctx) {
         }
         ng.append(svgEl(doc, "circle", { cx: dotX, cy: dotY, r: 2.9, class: `t-dot-${st}` }));
 
+        const hasPairRow =
+          seatInfo !== null &&
+          ((seatInfo.kind === "title" && seatInfo.title !== null) ||
+            (seatInfo.kind === "session" && seatInfo.sessionName !== null));
+        const nameY = n.y + (n.isHub ? (hasPairRow ? 22 : 25) : hasPairRow ? 19.5 : 22);
         const nm = svgEl(doc, "text", {
           x: textLeft,
-          y: n.y + (n.isHub ? 25 : 22),
+          y: nameY,
           class: "t-node-name",
         });
-        nm.textContent = visible(
-          liveSeatTitle !== null
-            ? clipVisual(liveSeatTitle, n.isHub ? 16 : 11)
-            : clip(n.name, n.isHub ? 13 : 10),
-        );
-        ng.append(nm);
+        if (seatInfo?.kind === "title" && seatInfo.title !== null) {
+          nm.textContent = visible(quoted(clipVisual(seatInfo.title, n.isHub ? 18 : 13)));
+          ng.append(nm);
+          const idTxt = svgEl(doc, "text", {
+            x: textLeft,
+            y: nameY + 11.5,
+            class: "t-node-sub t-node-handle",
+          });
+          idTxt.textContent = visible(`@${clip(n.name, n.isHub ? 15 : 11)}`);
+          ng.append(idTxt);
+        } else if (seatInfo?.kind === "session" && seatInfo.sessionName !== null) {
+          nm.textContent = visible(`@${clip(n.name, n.isHub ? 13 : 10)}`);
+          ng.append(nm);
+          const sessTxt = svgEl(doc, "text", {
+            x: textLeft,
+            y: nameY + 11.5,
+            class: "t-node-sub t-node-handle",
+          });
+          sessTxt.textContent = visible(
+            `session ${quoted(clipVisual(seatInfo.sessionName, n.isHub ? 12 : 7))}`,
+          );
+          ng.append(sessTxt);
+        } else {
+          nm.textContent = visible(clip(n.name, n.isHub ? 13 : 10));
+          ng.append(nm);
+        }
       } else {
         const dotX = n.x + (n.isHub ? 18 : 15);
         const dotY = n.y + (n.isHub ? 22 : 19);
@@ -2193,13 +2228,16 @@ export function renderTerritoryCanvas(ctx) {
             ? n.obj["host"]
             : "unknown host";
         const devTxt = n.isBlackbox ? "device hidden (§6.2)" : (n.device ?? ctx.localDevice);
-        const sessTitle = !n.isBlackbox ? seatTitle(n.obj, n.name) : null;
-        const headLabel = sessTitle !== null ? `${sessTitle} (@${n.name})` : `@${n.name}`;
+        const headLabel = !n.isBlackbox
+          ? formatSeatHeading(n.obj, n.name, ctx.localDevice)
+          : `@${n.name}`;
+        const aboutSnippet =
+          !n.isBlackbox && seatInfo?.about ? `${clip(seatInfo.about, 110)} · ` : "";
         const stepTxt = steps?.current ? ` · step: ${steps.current}` : "";
         showTip(
           e,
           `${headLabel} · ${SEAT_STATE_TEXT[st] ?? st}`,
-          waitTxt || `${hostTxt} · ${devTxt}${stepTxt}`,
+          waitTxt || `${aboutSnippet}${hostTxt} · ${devTxt}${stepTxt}`,
         );
       });
       ng.addEventListener("mouseleave", () => {

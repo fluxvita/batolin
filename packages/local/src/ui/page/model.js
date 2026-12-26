@@ -221,11 +221,31 @@ export function seatRow(o) {
   }
   const launcher = /** @type {{ code?: string } | null} */ (o["launcher"]);
   const mismatch = o["name_mismatch"];
+  const rawTitle = typeof o["title"] === "string" && o["title"] !== "" ? o["title"] : null;
+  const rawAbout = typeof o["about"] === "string" && o["about"] !== "" ? o["about"] : null;
+  const titleCell =
+    rawTitle === null
+      ? "-"
+      : o["title_by"] === "session"
+        ? `${quoted(rawTitle)} (written by session)`
+        : quoted(rawTitle);
+  const aboutCell =
+    rawAbout === null
+      ? "-"
+      : o["about_by"] === "session"
+        ? `${quoted(rawAbout)} (written by session)`
+        : quoted(rawAbout);
+  const titleRows =
+    rawTitle === null ? /** @type {[string, string][]} */ ([]) : [["title", titleCell]];
+  const aboutRows =
+    rawAbout === null ? /** @type {[string, string][]} */ ([]) : [["about", aboutCell]];
   return {
     name,
     kind: "seat",
     cells: [
       ["state", String(o["state"])],
+      ...titleRows,
+      ...aboutRows,
       ["host", text(o["host"])],
       ["session", text(o["session_name"] ?? o["session_id"])],
       ["account", text(o["account"])],

@@ -38,6 +38,7 @@ const SCRIPTS = [
   "same-seat.js",
   "seat-drawer.js",
   "seat-form.js",
+  "seat-rebind.js",
   "text.js",
   "threads.js",
   "timeline-rail.js",
@@ -315,6 +316,7 @@ const SHELL = `<!doctype html>
 </div>
 <div class="drawer-split">
 <div id="drawer-overview-pane" class="drawer-pane drawer-pane-left">
+<section id="drawer-describe-sec" class="drawer-sec drawer-describe-sec" hidden></section>
 <section id="drawer-ephemeral-sec" class="drawer-ephemeral-sec" hidden></section>
 <section id="drawer-question-sec" class="drawer-sec is-gold-sec" hidden></section>
 <section id="drawer-health-sec" class="drawer-health" hidden></section>
@@ -380,6 +382,9 @@ const SHELL = `<!doctype html>
 <!-- 0051 Declare / Remove Seat Dialog -->
 <div id="seat-form-backdrop" class="drawer-backdrop seat-form-backdrop" hidden></div>
 <section id="seat-form-sheet" class="seat-form-sheet" role="dialog" aria-modal="true" aria-label="Declare or remove seat" hidden></section>
+<!-- 0057 Change Seat Session Dialog -->
+<div id="seat-rebind-backdrop" class="drawer-backdrop seat-form-backdrop" hidden></div>
+<section id="seat-rebind-sheet" class="seat-form-sheet" role="dialog" aria-modal="true" aria-label="Change seat session" hidden></section>
 <!-- 0058 Line Name & Description Dialog -->
 <div id="line-describe-backdrop" class="drawer-backdrop seat-form-backdrop" hidden></div>
 <section id="line-describe-sheet" class="seat-form-sheet" role="dialog" aria-modal="true" aria-label="Line name and description" hidden></section>

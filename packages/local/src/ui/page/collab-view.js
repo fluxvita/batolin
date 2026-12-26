@@ -5,8 +5,8 @@
 
 import { WRITE_FROM_DETAILS_MESSAGE } from "./capabilities.js";
 import { renderRelations, renderRoster, renderTasks, renderThread } from "./collab.js";
-import { isSeat } from "./graph.js";
-import { textElement } from "./text.js";
+import { formatSeatAddressFirst, isSeat } from "./graph.js";
+import { textElement, visible } from "./text.js";
 import {
   buildThreads,
   filterThreads,
@@ -173,7 +173,9 @@ export function createCollabViewController(deps) {
       ...seatNames.map((s) => {
         const opt = document.createElement("option");
         opt.value = s;
-        opt.textContent = `@${s}`;
+        opt.textContent = visible(
+          formatSeatAddressFirst(page.status.objects.get(s), s, page.localDevice),
+        );
         return opt;
       }),
     );
@@ -182,7 +184,11 @@ export function createCollabViewController(deps) {
     }
     const toBtn = /** @type {HTMLButtonElement} */ (el("composer-to-btn"));
     toBtn.disabled = true;
-    el("composer-to-label").textContent = targetSeat !== null ? `@${targetSeat}` : "—";
+    const targetLabel =
+      targetSeat !== null
+        ? formatSeatAddressFirst(page.status.objects.get(targetSeat), targetSeat, page.localDevice)
+        : null;
+    el("composer-to-label").textContent = targetLabel !== null ? visible(targetLabel) : "—";
     el("composer-cc-wrap").hidden = true;
     const nowChk = /** @type {HTMLInputElement} */ (el("composer-now-mode"));
     nowChk.disabled = true;
@@ -194,11 +200,11 @@ export function createCollabViewController(deps) {
     sendBtn.disabled = true;
     sendBtn.hidden = true;
     const note = el("composer-note");
-    if (targetSeat !== null) {
+    if (targetSeat !== null && targetLabel !== null) {
       const openBtn = document.createElement("button");
       openBtn.type = "button";
       openBtn.className = "btn-subtle sm";
-      openBtn.textContent = `Open @${targetSeat} details`;
+      openBtn.textContent = visible(`Open ${targetLabel} details`);
       openBtn.addEventListener("click", () => deps.openSeatDrawer(targetSeat));
       note.replaceChildren(
         t("span", `${WRITE_FROM_DETAILS_MESSAGE} `, { className: "hint" }),

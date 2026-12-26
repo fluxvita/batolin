@@ -23,7 +23,7 @@ import {
   formatForYouQuestionNotification,
   parseForYouCounts,
 } from "./for-you.js";
-import { isSeat, seatBackground, seatTitle, stateClass } from "./graph.js";
+import { formatSeatHeading, isSeat, seatBackground, seatDisplayInfo, stateClass } from "./graph.js";
 import { hostIconName, iconEl } from "./icons.js";
 import { createInboxSheetController } from "./inbox-sheet.js";
 import {
@@ -86,6 +86,7 @@ import {
 import { createPopoversController } from "./popovers.js";
 import { createSeatDrawerController } from "./seat-drawer.js";
 import { createSeatFormController } from "./seat-form.js";
+import { createSeatRebindController } from "./seat-rebind.js";
 import { quoted, textElement, visible } from "./text.js";
 import {
   attentionItems,
@@ -882,6 +883,7 @@ const drawerCtrl = createSeatDrawerController({
     popoversCtrl.syncHistoryDot();
   },
   openRemoveSeatSheet: (seat, line) => void seatFormCtrl.openRemoveSeatSheet(seat, line),
+  openRebindSeatSheet: (seat, line) => void seatRebindCtrl.openRebindSeatSheet(seat, line),
   draw,
 });
 
@@ -938,6 +940,23 @@ const seatFormCtrl = createSeatFormController({
     if (line !== page.line) void backfillLine(line);
     draw();
   },
+});
+
+const seatRebindCtrl = createSeatRebindController({
+  page,
+  ask,
+  captureFocusTarget,
+  restoreFocusTarget,
+  copyText,
+  showReceipt,
+  onSeatRebound: async (line, seat) => {
+    await backfillLine(line);
+    if (page.queueSeat === seat && (page.queueLine ?? page.line) === line) {
+      drawerCtrl.renderSeatDrawer();
+    }
+    draw();
+  },
+  draw,
 });
 
 const lineDescribeCtrl = createLineDescribeController({
@@ -1368,6 +1387,7 @@ function onPush(m) {
       page.forYouCounts = null;
       forYouCtrl.render();
     }
+    void seatRebindCtrl.probeSupport();
     el("triage-dock").removeAttribute("data-sig");
     draw();
     return;
@@ -1687,7 +1707,7 @@ function renderEntryDesk() {
         iconEl(document, hostIconName(typeof o["host"] === "string" ? o["host"] : null), {
           size: 12,
         }),
-        t("span", `${seatTitle(o, sName) ?? `@${sName}`} (${st})`),
+        t("span", `${formatSeatHeading(o, sName, page.localDevice)} (${st})`),
       );
       openBtn.addEventListener("click", () => {
         setEntryMode(false);
@@ -1740,7 +1760,7 @@ function renderPaletteResults() {
   const host = el("pal-results");
   const q = page.paletteQuery.trim().toLowerCase();
   el("now-note").textContent = WRITE_FROM_DETAILS_MESSAGE;
-  /** @type {{ line: string, lineLabel: string, seat: string, state: string, title: string | null }[]} */
+  /** @type {{ line: string, lineLabel: string, seat: string, state: string, heading: string }[]} */
   const matches = [];
   for (const snap of collectAllLineSnapshots()) {
     const lMeta = page.lineMeta.get(snap.line) ?? null;
@@ -1748,11 +1768,12 @@ function renderPaletteResults() {
     for (const o of snap.objects.values()) {
       if (!isSeat(o)) continue;
       const seat = String(o["seat"]);
-      const title = seatTitle(o, seat);
+      const info = seatDisplayInfo(o, seat, page.localDevice);
+      const heading = formatSeatHeading(o, seat, page.localDevice);
       const hay =
-        `${snap.line} ${lMeta?.title ?? ""} ${lMeta?.about ?? ""} ${seat} ${title ?? ""}`.toLowerCase();
+        `${snap.line} ${lMeta?.title ?? ""} ${lMeta?.about ?? ""} ${seat} ${info.title ?? ""} ${info.sessionName ?? ""} ${info.about ?? ""}`.toLowerCase();
       if (q && !hay.includes(q)) continue;
-      matches.push({ line: snap.line, lineLabel, seat, state: stateClass(o["state"]), title });
+      matches.push({ line: snap.line, lineLabel, seat, state: stateClass(o["state"]), heading });
     }
   }
   if (matches.length === 0) {
@@ -1766,9 +1787,7 @@ function renderPaletteResults() {
       const openBtn = document.createElement("button");
       openBtn.type = "button";
       openBtn.className = "btn-subtle sm";
-      openBtn.textContent = visible(
-        `${m.lineLabel} / ${m.title ? `${m.title} (@${m.seat})` : `@${m.seat}`} · ${m.state}`,
-      );
+      openBtn.textContent = visible(`${m.lineLabel} / ${m.heading} · ${m.state}`);
       openBtn.addEventListener("click", () => {
         closePalette();
         if (m.line !== page.line) selectLine(m.line);
@@ -2794,6 +2813,9 @@ function wire() {
   el("seat-form-backdrop").addEventListener("click", () => {
     if (!seatFormCtrl.isSeatFormWriting()) seatFormCtrl.closeSeatFormSheet();
   });
+  document.getElementById("seat-rebind-backdrop")?.addEventListener("click", () => {
+    if (!seatRebindCtrl.isRebindSeatWriting()) seatRebindCtrl.closeRebindSeatSheet();
+  });
   document.getElementById("line-describe-backdrop")?.addEventListener("click", () => {
     if (!lineDescribeCtrl.isLineDescribeWriting()) lineDescribeCtrl.closeLineDescribeSheet();
   });
@@ -2881,7 +2903,10 @@ function wire() {
       return;
     }
     if (e.key === "Escape") {
-      if (lineDescribeCtrl.isLineDescribeOpen()) {
+      if (seatRebindCtrl.isRebindSeatOpen()) {
+        e.preventDefault();
+        if (!seatRebindCtrl.isRebindSeatWriting()) seatRebindCtrl.closeRebindSeatSheet();
+      } else if (lineDescribeCtrl.isLineDescribeOpen()) {
         e.preventDefault();
         if (!lineDescribeCtrl.isLineDescribeWriting()) lineDescribeCtrl.closeLineDescribeSheet();
       } else if (seatFormCtrl.isSeatFormOpen()) {

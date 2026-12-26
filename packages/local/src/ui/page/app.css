@@ -14336,6 +14336,121 @@ body.is-panning.is-panning .c-sat-pulse {
   animation-play-state: paused;
 }
 
+/* 0057 Seat name & description + Change session dialog (#736) */
+.t-node-handle {
+  font-size: 9.5px;
+  fill: var(--ink-3);
+}
+.drawer-describe-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.drawer-describe-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.drawer-describe-row,
+.drawer-describe-about-wrap {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.drawer-describe-title {
+  font-size: 12.5px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.drawer-describe-about {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+.drawer-describe-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.drawer-describe-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.sr-target-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.sr-session-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+.sr-session-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg-well);
+  cursor: pointer;
+  transition: background 0.14s var(--ease);
+}
+.sr-session-row.is-selected {
+  background: rgba(14, 165, 233, 0.1);
+  box-shadow: inset 0 0 0 1.2px rgba(14, 165, 233, 0.45);
+}
+.sr-session-row.is-disabled {
+  opacity: 0.72;
+  cursor: not-allowed;
+}
+.sr-session-row input[type="radio"] {
+  margin-top: 3px;
+  flex: 0 0 auto;
+}
+.sr-session-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.sr-session-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.sr-session-id {
+  font-size: 11px;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+.sr-session-quoted {
+  margin: 0;
+  padding-left: 1.5ch;
+  font-size: 11.5px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.sr-disabled-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 4px;
+}
+.sr-disabled-reason {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
 /* 0058 Line name & description bar and dialog (#736) */
 .line-about-bar {
   display: flex;

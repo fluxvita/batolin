@@ -12,7 +12,7 @@
 //     filenames that look like keys or credentials (`.env`, `id_rsa`, `*.pem`, etc.).
 // Pure DOM nodes only; 100% CSP safe; written without the regex `v` flag.
 
-import { isSeat, seatTitle, stateClass } from "./graph.js";
+import { formatSeatAddressFirst, isSeat, seatDisplayInfo, stateClass } from "./graph.js";
 import { iconEl } from "./icons.js";
 import { quoted, renderPlainText, textElement, visible } from "./text.js";
 
@@ -673,6 +673,7 @@ export function stripReferenceTriggerToken(value, caretPos, trigger) {
  *   currentSeat: string,
  *   seatLine: string,
  *   activeBoardLine?: string | null,
+ *   localDevice?: string | null,
  *   me: string,
  *   objects: ReadonlyMap<string, Record<string, unknown>>,
  *   cannotAnswer: ReadonlySet<string> | null,
@@ -800,12 +801,15 @@ export function buildDrawerReferenceItems(opts) {
       .sort((a, b) => String(a["seat"]).localeCompare(String(b["seat"])));
 
     const totalSelected = 1 + opts.extraTargets.size;
+    const localDev = opts.localDevice ?? null;
     for (const s of ownSeats) {
       const name = String(s["seat"]);
-      const title = seatTitle(s, name);
-      if (q !== "" && !name.toLowerCase().includes(q) && !title?.toLowerCase().includes(q)) {
+      const info = seatDisplayInfo(s, name, localDev);
+      const searchTitle = info.title ?? info.sessionName;
+      if (q !== "" && !name.toLowerCase().includes(q) && !searchTitle?.toLowerCase().includes(q)) {
         continue;
       }
+      const addrLabel = formatSeatAddressFirst(s, name, localDev);
       const st = stateClass(s["state"]);
       const cannotReply = Boolean(opts.cannotAnswer?.has(name));
       const selected = opts.extraTargets.has(name);
@@ -817,13 +821,13 @@ export function buildDrawerReferenceItems(opts) {
         seat: name,
         disabled,
         active: selected,
-        label: selected ? `Remove @${name}` : `Also send to @${name}`,
+        label: selected ? `Remove ${addrLabel}` : `Also send to ${addrLabel}`,
         sub:
           cannotReply && !selected
             ? "Cannot answer you under current rules"
             : capReached
               ? `At most ${MAX_RECIPIENTS} seats per message`
-              : `${title ? `${title} · ` : ""}${st}`,
+              : st,
       });
     }
     return items;
@@ -840,24 +844,27 @@ export function buildDrawerReferenceItems(opts) {
       return aOwn - bOwn || String(a["seat"]).localeCompare(String(b["seat"]));
     });
 
+  const localDev = opts.localDevice ?? null;
   for (const s of lineSeats) {
     const name = String(s["seat"]);
     const owner = typeof s["user"] === "string" ? s["user"] : "";
     const isForeign = owner !== "" && opts.me !== "" && owner !== opts.me;
-    const title = !isForeign ? seatTitle(s, name) : null;
-    if (q !== "" && !name.toLowerCase().includes(q) && !title?.toLowerCase().includes(q)) {
+    const info = !isForeign ? seatDisplayInfo(s, name, localDev) : null;
+    const searchTitle = info ? (info.title ?? info.sessionName) : null;
+    if (q !== "" && !name.toLowerCase().includes(q) && !searchTitle?.toLowerCase().includes(q)) {
       continue;
     }
+    const addrLabel = !isForeign ? formatSeatAddressFirst(s, name, localDev) : `@${name}`;
     const st = stateClass(s["state"]);
     items.push({
       key: `mention:${name}`,
       action: "mention",
       seat: name,
       insertText: `@${name}`,
-      label: `@${name}`,
+      label: addrLabel,
       sub: isForeign
         ? `Mention @${name} in text (@${owner} · does not add recipient)`
-        : `${title ? `${title} · ` : ""}${st} · mention in text`,
+        : `${st} · mention in text`,
     });
     if (items.length >= 10) break;
   }

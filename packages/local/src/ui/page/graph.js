@@ -11,7 +11,7 @@
 //
 // Plain data and plain numbers here, no DOM, so tests run it directly in Node; app.js draws it.
 
-import { visible } from "./text.js";
+import { quoted, visible } from "./text.js";
 
 /** Seat node size and gaps (px, in SVG units). */
 export const NODE_W = 196;
@@ -65,23 +65,201 @@ export function isArchivedSeat(obj) {
 }
 
 /**
- * Returns a distinct human-readable session title if the seat carries one
- * (ignoring empty strings, exact duplicates of `seat`, and tmux-style `<line>:<seat>` defaults).
- * @param {StateObject | null | undefined} obj
- * @param {string} [seatName]
+ * Limits for a seat's or line's `title` and `about` (spec §4.14, decision 0057/0058).
+ */
+export const SEAT_TITLE_MAX = { chars: 64, bytes: 256 };
+export const SEAT_ABOUT_MAX = { chars: 500, bytes: 2048 };
+
+const DESC_BLANK_RE = /^[\p{White_Space}\p{Default_Ignorable_Code_Point}\u2800]*$/u;
+const DESC_CHAR_UNSEEN_RE = /^[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]$/u;
+const UTF8_ENCODER = new TextEncoder();
+
+/**
+ * Validates `title` or `about` identically to `src/protocol/description.ts` (`describeProblem`),
+ * written without regex set-notation flags so older browser engines parse the script cleanly.
+ * Returns `null` when valid, or the plain-English problem string when invalid.
+ * @param {"title" | "about"} what
+ * @param {string} value
  * @returns {string | null}
  */
-export function seatTitle(obj, seatName) {
-  if (obj === null || obj === undefined) return null;
-  const raw = str(obj["session_name"])?.trim() ?? "";
-  if (raw === "") return null;
-  const seat = (seatName ?? str(obj["seat"]) ?? "").trim();
-  if (seat !== "") {
-    const lowRaw = raw.toLowerCase();
-    const lowSeat = seat.toLowerCase();
-    if (lowRaw === lowSeat || lowRaw.endsWith(`:${lowSeat}`)) return null;
+export function validateDescriptionField(what, value) {
+  const max = what === "title" ? SEAT_TITLE_MAX : SEAT_ABOUT_MAX;
+  if (DESC_BLANK_RE.test(value)) return "Write something, or leave it empty to clear it.";
+  if ([...value].length > max.chars || UTF8_ENCODER.encode(value).length > max.bytes) {
+    return `${what} is at most ${max.chars} characters and ${max.bytes} bytes`;
   }
-  return visible(raw);
+  for (const ch of value) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (code === 0x200c || code === 0x200d || code === 0xfe0e || code === 0xfe0f) continue;
+    if ((code >= 0xd800 && code <= 0xdfff) || DESC_CHAR_UNSEEN_RE.test(ch)) {
+      return `${what} is one line, without control characters and characters that cannot be seen`;
+    }
+  }
+  return null;
+}
+
+/**
+ * Extracts a seat's structured display metadata (decision 0057, spec §4.13/§4.14):
+ * - `title` & `about` (plus `title_by` / `about_by`) apply across all of the user's computers.
+ * - When `title` is unset (`null`), a distinct `session_name` is exposed ONLY on this computer
+ *   (`!isRemote`) and marked `kind: "session"` so callers label it explicitly as the session's name.
+ * @param {StateObject | null | undefined} obj
+ * @param {string} [seatName]
+ * @param {string | null} [localDevice]
+ * @returns {{
+ *   seat: string,
+ *   title: string | null,
+ *   titleBy: "person" | "session" | null,
+ *   about: string | null,
+ *   aboutBy: "person" | "session" | null,
+ *   sessionName: string | null,
+ *   kind: "title" | "session" | "seat",
+ *   isRemote: boolean,
+ * }}
+ */
+export function seatDisplayInfo(obj, seatName, localDevice = null) {
+  const seat = (seatName ?? str(obj?.["seat"]) ?? "").trim();
+  if (obj === null || obj === undefined) {
+    return {
+      seat,
+      title: null,
+      titleBy: null,
+      about: null,
+      aboutBy: null,
+      sessionName: null,
+      kind: "seat",
+      isRemote: false,
+    };
+  }
+  const dev = str(obj["device_name"]);
+  const isRemote =
+    dev !== null && typeof localDevice === "string" && localDevice !== "" && dev !== localDevice;
+
+  const rawTitle = typeof obj["title"] === "string" ? obj["title"] : null;
+  const validTitle =
+    rawTitle !== null && validateDescriptionField("title", rawTitle) === null
+      ? visible(rawTitle)
+      : null;
+  const titleBy =
+    validTitle !== null && (obj["title_by"] === "person" || obj["title_by"] === "session")
+      ? obj["title_by"]
+      : null;
+
+  const rawAbout = typeof obj["about"] === "string" ? obj["about"] : null;
+  const validAbout =
+    rawAbout !== null && validateDescriptionField("about", rawAbout) === null
+      ? visible(rawAbout)
+      : null;
+  const aboutBy =
+    validAbout !== null && (obj["about_by"] === "person" || obj["about_by"] === "session")
+      ? obj["about_by"]
+      : null;
+
+  /** @type {string | null} */
+  let sessionName = null;
+  if (validTitle === null && !isRemote) {
+    const rawSess = str(obj["session_name"])?.trim() ?? "";
+    if (rawSess !== "") {
+      const lowRaw = rawSess.toLowerCase();
+      const lowSeat = seat.toLowerCase();
+      if (seat === "" || (lowRaw !== lowSeat && !lowRaw.endsWith(`:${lowSeat}`))) {
+        sessionName = visible(rawSess);
+      }
+    }
+  }
+
+  return {
+    seat,
+    title: validTitle,
+    titleBy,
+    about: validAbout,
+    aboutBy,
+    sessionName,
+    kind: validTitle !== null ? "title" : sessionName !== null ? "session" : "seat",
+    isRemote,
+  };
+}
+
+/**
+ * Formats a seat's paired display heading so `@<seat>` ALWAYS appears alongside a seat's name,
+ * external text is visibly quoted, and local `session_name` fallback is explicitly labeled as a
+ * session name (decision 0057 §1 & §2).
+ * @param {StateObject | null | undefined} obj
+ * @param {string} seatName
+ * @param {string | null} [localDevice]
+ * @returns {string}
+ */
+export function formatSeatHeading(obj, seatName, localDevice = null) {
+  const info = seatDisplayInfo(obj, seatName, localDevice);
+  const cleanSeat = visible(seatName);
+  if (info.kind === "title" && info.title !== null) {
+    return `${quoted(info.title)} (@${cleanSeat})`;
+  }
+  if (info.kind === "session" && info.sessionName !== null) {
+    return `@${cleanSeat} · session ${quoted(info.sessionName)}`;
+  }
+  return `@${cleanSeat}`;
+}
+
+/**
+ * Formats a seat with its `@<seat>` address first, then its quoted `title` or local `session_name`
+ * (`@api "Interface"` / `@api · session "Draft"` / `@api`), so a long name never pushes the
+ * address out of sight where a person chooses whom to write to ("New message", Threads).
+ * @param {StateObject | null | undefined} obj
+ * @param {string} seatName
+ * @param {string | null} [localDevice]
+ * @returns {string}
+ */
+export function formatSeatAddressFirst(obj, seatName, localDevice = null) {
+  const info = seatDisplayInfo(obj, seatName, localDevice);
+  const cleanSeat = visible(seatName);
+  if (info.kind === "title" && info.title !== null) {
+    return `@${cleanSeat} ${quoted(info.title)}`;
+  }
+  if (info.kind === "session" && info.sessionName !== null) {
+    return `@${cleanSeat} · session ${quoted(info.sessionName)}`;
+  }
+  return `@${cleanSeat}`;
+}
+
+/**
+ * Checks whether `seatName` is the `star.hub` or holds `manage` rights in `rules`, in which case
+ * `seat.rebind` from the page is refused and a terminal command is shown instead (0057 §7).
+ * @param {Record<string, unknown> | null | undefined} rules
+ * @param {string} seatName
+ * @returns {{ protected: boolean, reason: "hub" | "manage" | null }}
+ */
+export function isProtectedRebindSeat(rules, seatName) {
+  if (!rules || typeof rules !== "object" || !seatName) {
+    return { protected: false, reason: null };
+  }
+  const star = /** @type {{ hub?: unknown } | undefined} */ (rules["star"]);
+  if (typeof star?.hub === "string" && star.hub === seatName) {
+    return { protected: true, reason: "hub" };
+  }
+  if (Array.isArray(rules["manage"])) {
+    for (const entry of rules["manage"]) {
+      const m = /** @type {{ seat?: unknown } | null | undefined} */ (entry);
+      if (typeof m?.seat === "string" && m.seat === seatName) {
+        return { protected: true, reason: "manage" };
+      }
+    }
+  }
+  return { protected: false, reason: null };
+}
+
+/**
+ * Returns a distinct human-readable seat `title` (0057), or on this computer (`!isRemote`) a
+ * distinct `session_name` fallback (ignoring empty strings, exact duplicates of `seat`, and
+ * `<line>:<seat>` defaults).
+ * @param {StateObject | null | undefined} obj
+ * @param {string} [seatName]
+ * @param {string | null} [localDevice]
+ * @returns {string | null}
+ */
+export function seatTitle(obj, seatName, localDevice = null) {
+  const info = seatDisplayInfo(obj, seatName, localDevice);
+  return info.title ?? info.sessionName ?? null;
 }
 
 /**
