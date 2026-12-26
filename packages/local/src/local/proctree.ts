@@ -74,6 +74,8 @@ const COMM_CUT = 15;
 /** An adapter's `host_process` (4.14), as recognition reads it. */
 export interface HostProcess {
   exe: readonly string[];
+  /** The ends of paths its program is at, where its name says nothing: `claude/versions/*`. */
+  exe_paths?: readonly string[];
   exclude_args: readonly string[];
   /** For an adapter that declares no `scripts`: one of these is in the command line. */
   include_args?: readonly string[];
@@ -171,6 +173,29 @@ function hostWords(
     }
     return line.rest;
   }
+  return afterPath(exe, args, h.exe_paths ?? []);
+}
+
+/**
+ * The words after a program at a path that ends as one of `ends` says (`exe_paths`), `*` being any
+ * one name; null for another. Only the program itself counts: its path begins the line, and ends in
+ * the process's own name (`exe`), so that a program given such a path is not taken for one there. A
+ * path with spaces is cut into words by ps: put together up to the first that ends so.
+ */
+function afterPath(exe: string, args: string, ends: readonly string[]): readonly string[] | null {
+  const words = args.split(" ").filter((w) => w !== "");
+  if (exe === "" || ends.length === 0 || !words[0]?.startsWith("/")) return null;
+  for (let n = 1; n <= Math.min(PATH_WORDS_MAX, words.length); n++) {
+    const parts = words.slice(0, n).join(" ").split("/");
+    const name = parts.at(-1) ?? "";
+    if (name !== exe && !(exe.length >= COMM_CUT && name.startsWith(exe))) continue;
+    const fits = (end: string) => {
+      const want = end.split("/");
+      const last = parts.slice(-want.length);
+      return parts.length > want.length && want.every((w, i) => w === "*" || w === last[i]);
+    };
+    if (ends.some(fits)) return words.slice(n);
+  }
   return null;
 }
 
@@ -245,6 +270,13 @@ export function startsTheTool({ exe, args }: Pick<CommandProcess, "exe" | "args"
   const { script } = commandLine("node", args, true);
   return script !== null && isOwnScript(script);
 }
+
+/** Whether a process is the host's by its name or by where its program is, whatever it runs. */
+export const isNamedOrAt = (
+  exe: string,
+  args: string,
+  h: Pick<HostProcess, "exe" | "exe_paths">,
+): boolean => namedAsHost(exe, args, h.exe) || afterPath(exe, args, h.exe_paths ?? []) !== null;
 
 /** Whether a process is one of the host's resident ones (4.11 `resident_args`). */
 export function isResident(
