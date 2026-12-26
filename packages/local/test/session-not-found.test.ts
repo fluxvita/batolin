@@ -20,8 +20,12 @@ import { ok } from "./world.ts";
 /** Sessions open in more accounts than one: each listed only where it is asked for. */
 class Accounts extends FakeHost {
   readonly open = new Map<string, HostSession[]>();
+  /** The account whose sessions cannot be listed now. */
+  unreadable: string | null = null;
   override async list(env: Record<string, string> = {}): Promise<HostSession[]> {
-    return this.open.get(env["CLAUDE_CONFIG_DIR"] ?? "") ?? [];
+    const dir = env["CLAUDE_CONFIG_DIR"] ?? "";
+    if (dir === this.unreadable) throw new Error("no list");
+    return this.open.get(dir) ?? [];
   }
 }
 
@@ -79,7 +83,7 @@ describe("a session in an account not taken in", () => {
 
     const o = await r.seat("review");
     assert.equal(o["undelivered"], 1);
-    // What goes to other seats and to the hub comes from this: the fact, never the directory.
+    // Other seats of this computer can read this too: the fact, never the directory.
     assert.ok(!JSON.stringify(o).includes("claude work"), JSON.stringify(o));
     assert.match(row(o, "en").at(-1) as string, NOTE);
     assert.match(row(o, "zh").at(-1) as string, /batolin 找不到它的会话/);
@@ -134,6 +138,29 @@ describe("a session in an account not taken in", () => {
     await r.cli("s-review", r.work, ["join", "default:review"]);
     assert.equal((await r.seat("review"))["session_not_found"], undefined);
     r.adapter.stop();
+  });
+});
+
+describe("an account that is taken in, and cannot be listed for the moment", () => {
+  // Fails if a session is said not to be found because its own account's list failed: the person
+  // would be told to take in what is taken in.
+  it("not said until every account is listed", async (t) => {
+    const r = await rig(t);
+    ok(
+      await r.op.request("account.add", {
+        ...{ host: "claude-code", env: { CLAUDE_CONFIG_DIR: r.work } },
+      }),
+    );
+    r.host.open.set(r.work, []);
+    r.host.unreadable = r.work;
+    await r.cli("s-review", r.work, ["join", "default:review"]);
+    await r.scan();
+    await r.scan();
+    assert.equal((await r.seat("review"))["session_not_found"], undefined);
+    // Listed again, and without it: now it is so.
+    r.host.unreadable = null;
+    await r.scan();
+    assert.equal((await r.seat("review"))["session_not_found"], true);
   });
 });
 
