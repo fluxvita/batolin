@@ -3117,6 +3117,71 @@ export function pebbleRadiusForSeats(seatCount) {
 }
 
 /**
+ * Splits an island's metadata segments (`["9 seats", "3 busy", "4 need you"]`) onto at most two
+ * balanced lines whenever the joined single-line text exceeds `18` characters so wider system
+ * fonts (such as Linux DejaVu / Liberation Sans) never truncate `"N need(s) you"` with an ellipsis.
+ * @param {readonly string[]} metaBits
+ * @returns {string[]}
+ */
+export function splitIslandMetaBits(metaBits) {
+  if (metaBits.length <= 1) return [...metaBits];
+  const single = metaBits.join(" · ");
+  if (single.length <= 18) return [single];
+  let bestIdx = 1;
+  let bestMax = Number.POSITIVE_INFINITY;
+  for (let i = 1; i < metaBits.length; i++) {
+    const left = metaBits.slice(0, i).join(" · ");
+    const right = metaBits.slice(i).join(" · ");
+    const worst = Math.max(left.length, right.length);
+    if (worst < bestMax) {
+      bestMax = worst;
+      bestIdx = i;
+    }
+  }
+  return [metaBits.slice(0, bestIdx).join(" · "), metaBits.slice(bestIdx).join(" · ")];
+}
+
+/**
+ * Computes an island's effective pebble radius, guaranteeing enough vertical and chord room when
+ * its metadata wraps onto two lines alongside an optional failed/blocked badge.
+ * @param {{
+ *   line: string,
+ *   displayName?: string,
+ *   seats: StateObject[],
+ *   workingCount: number,
+ *   blockedCount: number,
+ *   waitCount: number,
+ * }} item
+ */
+function islandPebbleRadius(item) {
+  const base = pebbleRadiusForSeats(item.seats.length);
+  const hasDistinctTitle = Boolean(
+    item.displayName && item.displayName !== "" && item.displayName !== item.line,
+  );
+  const busyCount =
+    item.seats.length > 0
+      ? item.seats.filter((s) => stateClass(s["state"]) === "working").length
+      : item.workingCount;
+  const seatUnit = item.seats.length === 1 ? "seat" : "seats";
+  const metaBits = [
+    ...(hasDistinctTitle ? [item.line] : []),
+    `${item.seats.length} ${seatUnit}`,
+    ...(busyCount > 0 ? [`${busyCount} busy`] : []),
+    ...(item.waitCount > 0
+      ? [`${item.waitCount} ${item.waitCount === 1 ? "needs you" : "need you"}`]
+      : []),
+  ];
+  if (splitIslandMetaBits(metaBits).length <= 1) return base;
+  const hasBadge =
+    item.blockedCount > 0 ||
+    item.seats.some((s) => {
+      const st = stateClass(s["state"]);
+      return st === "failed" || st === "start_failed" || st === "blocked";
+    });
+  return Math.min(104, Math.max(base, hasBadge ? 84 : 68));
+}
+
+/**
  * Fits a line label cleanly inside a pebble of radius `r` (accounting for wide CJK and bold Latin
  * glyphs) or an explicit `maxWidthPx` budget so text never overflows into neighboring pebbles.
  * @param {string} raw
@@ -3248,7 +3313,7 @@ export function constellationLayout(opts) {
   const finalW = Math.max(960, Math.round(opts.width), totalResW + 36);
 
   // 1. Seat-scaled base radii + viewport bounds with full radius clearance so pebbles never shear flat
-  const radii = opts.islands.map((item) => pebbleRadiusForSeats(item.seats.length));
+  const radii = opts.islands.map((item) => islandPebbleRadius(item));
   const maxR = radii.reduce((acc, r) => Math.max(acc, r), 64);
 
   // Fill the full viewport height (reserving bottom space for resource spine + floating Cmd+K pill)

@@ -20,8 +20,10 @@ export { renderConstellationCosmos } from "./constellation.js";
 export { renderPermissionInspector } from "./perm-inspector.js";
 export {
   nextTimelineSize,
+  parseTimelineSizePref,
   renderTimelineRail,
   syncTimelineDockSize,
+  TIMELINE_SIZE_PREF_KEY,
 } from "./timeline-rail.js";
 export { renderTriageDock } from "./triage-dock.js";
 

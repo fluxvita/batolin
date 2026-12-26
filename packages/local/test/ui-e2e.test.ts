@@ -3841,4 +3841,143 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await closePage(cdp, targetId);
     }
   });
+
+  it("overview island keyboard focus & 'need you' label, timeline size persistence across reloads, and narrow Threads scroll (#643, #730, #499)", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.getElementById("line-select")?.options.length > 0',
+      );
+
+      // 1. Timeline starts collapsed by default (#917), remembers "expanded" across reload (#730),
+      //    and remembers "compact" again when collapsed and reloaded.
+      assert.equal(
+        await cdp.eval<boolean>('document.getElementById("tl-body").hidden'),
+        true,
+        "timeline starts collapsed when no preference is stored",
+      );
+      await cdp.click("#tl-toggle-tall");
+      await cdp.waitFor(
+        '!document.getElementById("tl-body").hidden && document.getElementById("timeline-dock").classList.contains("is-expanded")',
+      );
+      await cdp.eval("location.reload()");
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && !document.getElementById("tl-body").hidden',
+      );
+      assert.equal(
+        await cdp.eval<boolean>(
+          'document.getElementById("timeline-dock").classList.contains("is-expanded")',
+        ),
+        true,
+        "expanded timeline preference persists across page reload",
+      );
+      await cdp.click("#tl-toggle-size");
+      await cdp.waitFor('document.getElementById("tl-body").hidden === true');
+      await cdp.eval("location.reload()");
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.querySelectorAll("#territory-graph [data-seat]").length >= 1',
+      );
+      assert.equal(
+        await cdp.eval<boolean>('document.getElementById("tl-body").hidden'),
+        true,
+        "collapsed timeline preference persists across page reload",
+      );
+
+      // 2. Overview islands are keyboard-focusable, reveal Jump/Edit on focus-within, say "needs you" / "need you",
+      //    and activate Jump and line entry via Enter.
+      await cdp.click("#overview-toggle-btn");
+      await cdp.waitFor(
+        '!document.getElementById("constellation-view").hidden && document.querySelector(\'#cosmos-stage [data-const-line="my-fleet"]\') !== null',
+      );
+      const islCheck = await cdp.eval<{
+        tabIndex: string | null;
+        ariaLabel: string;
+        metaText: string;
+        actionsOpacityOnFocus: string;
+      }>(`(() => {
+        const isl = document.querySelector('#cosmos-stage [data-const-line="my-fleet"]');
+        isl.focus();
+        const actions = isl.querySelector(".c-isl-actions");
+        return {
+          tabIndex: isl.getAttribute("tabindex"),
+          ariaLabel: isl.getAttribute("aria-label") ?? "",
+          metaText: isl.querySelector(".c-isl-meta")?.textContent ?? "",
+          actionsOpacityOnFocus: actions ? getComputedStyle(actions).opacity : "0",
+        };
+      })()`);
+      assert.equal(islCheck.tabIndex, "0");
+      assert.ok(
+        islCheck.ariaLabel.includes("need you") || islCheck.ariaLabel.includes("needs you"),
+        `expected 'need(s) you' in aria-label: ${islCheck.ariaLabel}`,
+      );
+      assert.equal(
+        /\b\d+\s+wait\b/.test(islCheck.metaText),
+        false,
+        `island meta must not use ambiguous 'wait': ${islCheck.metaText}`,
+      );
+      assert.equal(
+        islCheck.actionsOpacityOnFocus,
+        "1",
+        "focusing an island reveals its quick action buttons",
+      );
+
+      // Pressing Enter on the island's Jump button opens Quick Jump; pressing Enter on the island opens the line.
+      await cdp.eval(`(() => {
+        const q = document.querySelector('#cosmos-stage [data-const-line="my-fleet"] .cc-quick-btn');
+        q.focus();
+        q.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      })()`);
+      await cdp.waitFor('!document.getElementById("cmd-palette").hidden');
+      await cdp.click("#pal-close-btn");
+      await cdp.waitFor('document.getElementById("cmd-palette").hidden');
+
+      await cdp.eval(`(() => {
+        const isl = document.querySelector('#cosmos-stage [data-const-line="my-fleet"]');
+        isl.focus();
+        isl.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      })()`);
+      await cdp.waitFor(
+        'document.getElementById("constellation-view").hidden && document.getElementById("line-select").value === "my-fleet"',
+      );
+
+      // 3. Narrow 420×800 Threads view: clicking a thread scrolls its message section into view (#499).
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 420,
+        height: 800,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      await cdp.click('button[data-view="collab"]');
+      await cdp.waitFor(
+        '!document.getElementById("view-collab").hidden && document.querySelectorAll("#tasks button.task").length >= 2',
+      );
+      await cdp.eval('document.getElementById("view-collab").scrollTop = 0');
+      const beforeTop = await cdp.eval<number>(
+        'document.querySelector("#view-collab > section.thread").getBoundingClientRect().top',
+      );
+      assert.ok(
+        beforeTop > 300,
+        `expected stacked thread pane below rail at 420px (got ${beforeTop})`,
+      );
+
+      await cdp.eval('document.querySelectorAll("#tasks button.task")[1].click()');
+      await cdp.waitFor(
+        'document.getElementById("view-collab").scrollTop > 0 && document.querySelector("#view-collab > section.thread").getBoundingClientRect().top < 160',
+      );
+      const afterScroll = await cdp.eval<{ scrollTop: number; threadTop: number }>(`({
+        scrollTop: document.getElementById("view-collab").scrollTop,
+        threadTop: document.querySelector("#view-collab > section.thread").getBoundingClientRect().top,
+      })`);
+      assert.ok(afterScroll.scrollTop > 0);
+      assert.ok(
+        afterScroll.threadTop < 160,
+        `thread section scrolled into view: ${JSON.stringify(afterScroll)}`,
+      );
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
 });

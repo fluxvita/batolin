@@ -81,7 +81,11 @@ import {
   sampleRailAnchors,
   syncMessageJumpRail,
 } from "../src/ui/page/collab.js";
-import { createCollabViewController, resolveThreadTargetSeat } from "../src/ui/page/collab-view.js";
+import {
+  createCollabViewController,
+  resolveThreadTargetSeat,
+  revealSelectedThreadOnNarrow,
+} from "../src/ui/page/collab-view.js";
 import { renderConstellationCosmos } from "../src/ui/page/constellation.js";
 import {
   applyInlineMentionCompletion,
@@ -127,6 +131,7 @@ import {
   normalizeTranscript,
   resumeTranscript,
   seatDisplayInfo,
+  splitIslandMetaBits,
   validateDescriptionField,
 } from "../src/ui/page/graph.js";
 import { hostIconName } from "../src/ui/page/icons.js";
@@ -205,8 +210,10 @@ import {
 } from "../src/ui/page/threads.js";
 import {
   nextTimelineSize,
+  parseTimelineSizePref,
   renderTimelineRail,
   syncTimelineDockSize,
+  TIMELINE_SIZE_PREF_KEY,
 } from "../src/ui/page/timeline-rail.js";
 import { renderTriageDock } from "../src/ui/page/triage-dock.js";
 import type { SeatChoices } from "../src/ui/seats.ts";
@@ -16682,6 +16689,204 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       } finally {
         dom.restore();
       }
+    });
+  });
+
+  describe("overview island a11y & need-you wording, timeline size preference, and narrow Threads scroll (#643, #730, #499)", () => {
+    it("renders focusable overview islands with keyboard Enter/Space actions, 'need you' labels, touch CSS, and no dead .c-seat-overflow rule", () => {
+      const css = readFileSync(new URL("app.css", PAGE), "utf8");
+      assert.equal(css.includes(".c-seat-overflow"), false, "dead .c-seat-overflow rule removed");
+      assert.ok(
+        css.includes("@media (hover: none), (pointer: coarse)"),
+        "touch screens reveal .c-isl-actions without hover",
+      );
+
+      const dom = installFakeDom(["cosmos-viewport", "cosmos-stage", "canvas-tooltip"]);
+      try {
+        const selectedLines: string[] = [];
+        const jumpedLines: string[] = [];
+        const editedLines: string[] = [];
+        let createdCount = 0;
+
+        renderConstellationCosmos({
+          doc: dom.doc as never,
+          stageEl: dom.el("cosmos-stage") as never,
+          viewportEl: dom.el("cosmos-viewport") as never,
+          tooltipEl: dom.el("canvas-tooltip") as never,
+          currentLine: "one-wait",
+          islands: [
+            {
+              line: "one-wait",
+              displayName: "Core Ops",
+              mode: "star",
+              team: false,
+              hubName: "orch",
+              seats: [{ seat: "orch", state: "idle", instance: "1.1" }],
+              blockedCount: 0,
+              workingCount: 0,
+              waitCount: 1,
+              doneTasks: 0,
+              totalTasks: 1,
+            },
+            {
+              line: "two-wait",
+              mode: "mesh",
+              team: true,
+              hubName: null,
+              seats: [
+                { seat: "a", state: "working", instance: "1.2" },
+                { seat: "b", state: "stopped", instance: null },
+              ],
+              blockedCount: 0,
+              workingCount: 1,
+              waitCount: 2,
+              doneTasks: 1,
+              totalTasks: 3,
+            },
+            {
+              line: "my-fleet",
+              mode: "star",
+              team: false,
+              hubName: "orch",
+              seats: [
+                { seat: "orch", state: "working", instance: "1.1" },
+                { seat: "ui", state: "working", instance: "1.2" },
+                { seat: "build", state: "working", instance: "1.3" },
+                { seat: "ios", state: "blocked", instance: "1.4" },
+                { seat: "api", state: "failed", instance: "1.5" },
+                { seat: "copy", state: "idle", instance: "1.6" },
+                { seat: "dsh-qa", state: "idle", instance: "1.7" },
+                { seat: "docs", state: "idle", instance: "1.8" },
+                { seat: "sec", state: "stopped", instance: null },
+              ],
+              blockedCount: 2,
+              workingCount: 3,
+              waitCount: 4,
+              doneTasks: 2,
+              totalTasks: 6,
+            },
+          ],
+          resources: { devices: [], quotas: [] },
+          offsets: new Map(),
+          focusKey: null,
+          onFocusChange: () => {},
+          onSelectLine: (ln) => selectedLines.push(ln),
+          onQuickDispatchLine: (ln) => jumpedLines.push(ln),
+          onEditProject: (ln) => editedLines.push(ln),
+          onCreateProject: () => {
+            createdCount += 1;
+          },
+        });
+
+        const stage = dom.el("cosmos-stage");
+        const oneIsl = dom.findAll(stage, (n) => n.attrs["data-const-line"] === "one-wait")[0];
+        const twoIsl = dom.findAll(stage, (n) => n.attrs["data-const-line"] === "two-wait")[0];
+        const fleetIsl = dom.findAll(stage, (n) => n.attrs["data-const-line"] === "my-fleet")[0];
+        const addIsl = dom.findAll(stage, (n) => n.attrs["data-cosmos-add"] === "1")[0];
+        assert.ok(oneIsl && twoIsl && fleetIsl && addIsl);
+
+        // Long multi-part meta ("9 seats · 3 busy · 4 need you") wraps onto 2 balanced <tspan> rows
+        // so wider system fonts (such as Linux DejaVu/Liberation Sans) never truncate with "…"
+        assert.deepEqual(splitIslandMetaBits(["9 seats", "3 busy", "4 need you"]), [
+          "9 seats · 3 busy",
+          "4 need you",
+        ]);
+        const fleetMeta = dom.findAll(
+          fleetIsl,
+          (n) => (n.attrs["class"] ?? "") === "c-isl-meta",
+        )[0];
+        assert.ok(fleetMeta);
+        const fleetMetaSpans = dom.findAll(fleetMeta, (n) => n.tag === "tspan");
+        assert.equal(fleetMetaSpans.length, 2);
+        const fleetMetaText = fleetMetaSpans.map((n) => n.textContent).join("");
+        assert.equal(fleetMetaText, "9 seats · 3 busy 4 need you");
+        assert.equal(fleetMetaText.includes("…"), false);
+
+        // Focusable with accessible names and unambiguous "1 needs you" / "2 need you" text
+        assert.equal(oneIsl.attrs["tabindex"], "0");
+        assert.ok((oneIsl.attrs["aria-label"] ?? "").includes("1 needs you"));
+        assert.equal((oneIsl.attrs["aria-label"] ?? "").includes("1 wait"), false);
+        assert.equal(twoIsl.attrs["tabindex"], "0");
+        assert.ok((twoIsl.attrs["aria-label"] ?? "").includes("2 need you"));
+        assert.equal((twoIsl.attrs["aria-label"] ?? "").includes("2 wait"), false);
+
+        // Keyboard Enter on island selects line; Enter on Jump / Edit / New line triggers each action
+        const fireKey = (el: FakeEl, key: string) => {
+          el.listeners["keydown"]?.[0]?.({
+            key,
+            target: el,
+            preventDefault: () => {},
+            stopPropagation: () => {},
+          } as never);
+        };
+        fireKey(oneIsl, "Enter");
+        assert.deepEqual(selectedLines, ["one-wait"]);
+
+        const jumpBtn = dom.findAll(oneIsl, (n) =>
+          (n.attrs["class"] ?? "").includes("cc-quick-btn"),
+        )[0];
+        const editBtn = dom.findAll(oneIsl, (n) =>
+          (n.attrs["class"] ?? "").includes("c-isl-edit"),
+        )[0];
+        assert.ok(jumpBtn && editBtn);
+        assert.equal(jumpBtn.attrs["tabindex"], "0");
+        assert.equal(editBtn.attrs["tabindex"], "0");
+        fireKey(jumpBtn, "Enter");
+        fireKey(editBtn, " ");
+        fireKey(addIsl, "Enter");
+        assert.deepEqual(jumpedLines, ["one-wait"]);
+        assert.deepEqual(editedLines, ["one-wait"]);
+        assert.equal(createdCount, 1);
+      } finally {
+        dom.restore();
+      }
+    });
+
+    it("defaults unset timeline size preference to compact and scrolls narrow stacked Threads into view on selection", () => {
+      assert.equal(TIMELINE_SIZE_PREF_KEY, "batolin.ui.timelineSize");
+      assert.equal(parseTimelineSizePref(null), "compact");
+      assert.equal(parseTimelineSizePref(undefined), "compact");
+      assert.equal(parseTimelineSizePref(""), "compact");
+      assert.equal(parseTimelineSizePref("bogus"), "compact");
+      assert.equal(parseTimelineSizePref("compact"), "compact");
+      assert.equal(parseTimelineSizePref("normal"), "normal");
+      assert.equal(parseTimelineSizePref("expanded"), "expanded");
+
+      let scrolledCalls = 0;
+      const makeEnv = (winW: number, topOffset: number) => {
+        const collabEl = {
+          ownerDocument: { defaultView: { innerWidth: winW } },
+          getBoundingClientRect: () => ({ top: 64, bottom: 800, height: 736 }),
+          scrollTop: 0,
+        };
+        const threadEl = {
+          getBoundingClientRect: () => ({
+            top: 64 + topOffset,
+            bottom: 64 + topOffset + 460,
+            height: 460,
+          }),
+          scrollIntoView: () => {
+            scrolledCalls += 1;
+          },
+        };
+        return { collabEl, threadEl };
+      };
+
+      // Wide side-by-side desktop (1360px, topOffset=0): does NOT scroll
+      const wide = makeEnv(1360, 0);
+      assert.equal(
+        revealSelectedThreadOnNarrow(wide.collabEl as never, wide.threadEl as never),
+        false,
+      );
+      assert.equal(scrolledCalls, 0);
+
+      // Narrow single-column mobile/window (420px): scrolls thread section into view
+      const narrow = makeEnv(420, 620);
+      assert.equal(
+        revealSelectedThreadOnNarrow(narrow.collabEl as never, narrow.threadEl as never),
+        true,
+      );
+      assert.equal(scrolledCalls, 1);
     });
   });
 });
