@@ -15,6 +15,7 @@ used    席位  working    2026-12-26T01:00:00.000Z  1.1   0       seat_hour 0, 
 a       席位  idle       2026-12-26T01:00:00.000Z  1.1   0       seat_hour 198               -     它的会话名是 Notes
 b       席位  idle       2026-12-26T01:00:00.000Z  1.1   0       seat_hour 198               -     它的会话名是 team:c，但它还是 team:b（要换过去，在那个会话里执行：batolin join team:c）
 mute    席位  idle       2026-12-26T01:00:00.000Z  1.1   0       seat_hour 198               -     回不了：它的模式里没有 batolin 工具，消息先等着
+lost    席位  idle       2026-12-26T01:00:00.000Z  1.1   1       seat_hour 198               -     batolin 找不到它的会话，消息先等着：它的账号可能没有接入（看 batolin doctor）
 odd     席位  idle       2026-12-26T01:00:00.000Z  1.1   0       seat_hour 198               -     回不了（newer）；启动器：odd (n 1)
 there   席位  idle       2026-12-26T01:00:00.000Z  1.1   -       -                           -     在 laptop 上
 other   席位  idle       2026-12-26T01:00:00.000Z  1.1   -       -                           -     在另一台电脑上

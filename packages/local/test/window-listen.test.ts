@@ -416,7 +416,11 @@ describe("batolin listen, and --listen", () => {
     const s = await rig(t);
     const sent = s.btl(["send", "orch", "--listen", "-"], { input: "done" });
     await until(s.waits);
-    assert.match(sent.text().out, /\norch /, "its id and where it went, before the wait");
+    assert.match(
+      sent.text().out,
+      /\norch: accepted, /,
+      "its id and where it went, before the wait",
+    );
     const again = await s.btl(["send", "orch", "--listen", "-"], { input: "more" }).ended;
     assert.equal(again.exit, 0, again.err);
     assert.match(
