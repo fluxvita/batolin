@@ -344,6 +344,14 @@ describe("what the step asks and says, in both languages (0054)", () => {
       await go("given up at the lines", [2, "192.0.2.7", null], { ask: team }, joins);
       await go("no line typed", [""], { cloud: MEMBER });
       await go("in all of them", [], { ask: team, cloud: { ...MEMBER, lines: ["team", "lab"] } });
+      const inOne = { ask: team, cloud: { ...MEMBER, lines: ["team"] } };
+      await go("in one already, no other wanted", [[]], inOne);
+      await go("in one already, another added", [["lab"], 1], inOne, (r, c) => {
+        r.now.cloud = { ...MEMBER, lines: ["team", "lab"] };
+        c.emit({ state: "confirmed" }, () => "");
+      });
+      const older = { cloud: { ...MEMBER, lines: ["team"] } };
+      await go("in one already, the hub lists none", [""], older);
       const cloud = { state: "connected", mode: "cloud", origin: "https://cloud.example.test" };
       await go("a public cloud's", [], { cloud });
       // The hub's side: a real one, on loopback; the join and the computer it lets in are made up.

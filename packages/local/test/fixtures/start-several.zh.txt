@@ -185,7 +185,47 @@ line 是一组互相发消息的会话，比如一个项目一条。照另一台
 │
 ◇  line  你的 line 这台电脑全都参加了：team、lab
 │
-◇  没有加 line  随时可以加：batolin device lines add <line>
+
+# in one already, no other wanted
+◇  这台电脑已加入中枢
+│
+?
+还要参加哪些 line？已经参加了：team
+line 是一组互相发消息的会话，比如一个项目一条。
+  [ ] lab
+  (不再参加别的)
+以后再加：batolin device lines add <line>
+◇  没有再加：这台电脑参加着 team  随时可以加：batolin device lines add <line>
+│
+
+# in one already, another added
+◇  这台电脑已加入中枢
+│
+?
+还要参加哪些 line？已经参加了：team
+line 是一组互相发消息的会话，比如一个项目一条。
+  [ ] lab
+  (不再参加别的)
+以后再加：batolin device lines add <line>
+◇  这台电脑参加了 lab
+│
+?
+把 lab 设成默认的 line 吗？
+你输入的命令没有写明哪条 line 时，就用它。
+  - 是 | 默认
+  - 不，还用 default
+以后再改：batolin line use lab
+
+# in one already, the hub lists none
+◇  这台电脑已加入中枢
+│
+?
+还要参加哪些 line？已经参加了：team
+line 是一组互相发消息的会话，比如一个项目一条。照另一台电脑上的名字写；现在不参加就直接回车。
+  > 
+以后再加：batolin device lines add <line>
+  ! line 的名字只用 a-z、0-9、_ 和 -，最多 64 字节
+◇  没有再加：这台电脑参加着 team  随时可以加：batolin device lines add <line>
 │
 
 # a public cloud's

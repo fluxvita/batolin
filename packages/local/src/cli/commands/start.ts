@@ -1161,8 +1161,8 @@ export function startCommand(deps: StartDeps = {}): Command {
           w(a.scan === "added" ? "account_taken" : "account_in", {
             ...{
               dir: a.config_dir,
-              hook: String(a.hook),
-              skill: String(a.skill),
+              hook: ours(cameOf(a.hook, w)),
+              skill: ours(cameOf(a.skill, w)),
               more: ours(more),
             },
           }),
@@ -1755,4 +1755,15 @@ function realOrSelf(path: string): string {
   } catch {
     return path;
   }
+}
+
+const CAME_OF = [
+  ...(["added", "replaced", "removed", "unchanged"] as const),
+  ...(["skipped", "failed", "declined", "occupied"] as const),
+];
+
+/** What came of an account's hook or skill; a word not known here as it is. */
+function cameOf(result: string | null, w: StartWords): string {
+  const known = CAME_OF.find((r) => r === result);
+  return known === undefined ? String(result) : w(`did_${known}`);
 }
