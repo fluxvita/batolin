@@ -5,6 +5,7 @@ import { type Part, partsBytes } from "@fluxvita/batolin-protocol/parts.ts";
 import { sessionOnlyRefusal } from "../../env.ts";
 import { type AdapterDeclaration, parseAdapter } from "../../protocol/hello.ts";
 import { openDatabase } from "../../sqlite.ts";
+import type { StatsLog } from "../stats.ts";
 import { CloudLines } from "./cloud-lines.ts";
 import { CloudNotices } from "./cloud-notices.ts";
 import { DeclaredNames } from "./declared-names.ts";
@@ -457,6 +458,114 @@ export class Store {
       .prepare(`SELECT * FROM events WHERE ${where.join(" AND ")} ORDER BY seq DESC LIMIT ?`)
       .all(...args, filter.limit) as Record<string, unknown>[];
     return rows.map((r) => ({ seq: Number(r["seq"]), event: toEvent(r) }));
+  }
+
+  /**
+   * What log.stats goes through (stats.ts): a line's messages since `from`, and its seats' states.
+   * Some seconds' worth of messages may come meanwhile: between two readings the others have a turn.
+   */
+  async statsLog(line: string, from: string): Promise<StatsLog> {
+    const rows = async (sql: string, ...args: string[]) => {
+      await new Promise((next) => setImmediate(next));
+      return this.db.prepare(sql).all(...args) as Record<string, unknown>[];
+    };
+    const text = (v: unknown) => v as string | null;
+    const parsed = (v: unknown) =>
+      v === null ? null : (JSON.parse(v as string) as StoredMessage["from"]);
+    const answers = new Map<string, string>();
+    for (const r of await rows(
+      `SELECT reply_to, from_name, min(ts) AS ts FROM messages
+       WHERE line = ? AND ts >= ? AND reply_to IS NOT NULL AND from_kind = 'seat'
+       GROUP BY reply_to, from_name`,
+      ...[line, from],
+    ))
+      answers.set(`${r["reply_to"]}\u0000${r["from_name"]}`, r["ts"] as string);
+    const accepted = new Map<string, string>();
+    const writers = new Map<string, { from: StoredMessage["from"]; subject: string; n: number }>();
+    for (const r of await rows(
+      `SELECT ts, message_id, subject, from_json FROM events
+       WHERE line = ? AND ts >= ? AND type = 'accepted' AND from_json IS NOT NULL`,
+      ...[line, from],
+    )) {
+      accepted.set(r["message_id"] as string, r["ts"] as string);
+      const subject = r["subject"] as string;
+      const k = `${r["from_json"]}\u0000${subject}`;
+      const w = writers.get(k);
+      if (w !== undefined) w.n++;
+      else writers.set(k, { from: parsed(r["from_json"]) as StoredMessage["from"], subject, n: 1 });
+    }
+    const handed = (
+      await rows(
+        `SELECT e.ts, e.seat, e.message_id, e.mode, e.urgent, e.urgent_ignored, e.from_json,
+              d.queued_at FROM events e
+       LEFT JOIN deliveries d ON d.message_id = e.message_id AND d.seat = e.seat
+       WHERE e.line = ? AND e.ts >= ? AND e.type = 'handed' ORDER BY e.seq`,
+        ...[line, from],
+      )
+    )
+      .map((r) => ({
+        ts: r["ts"] as string,
+        seat: r["seat"] as string,
+        messageId: r["message_id"] as string,
+        mode: text(r["mode"]),
+        urgent: r["urgent"] === 1 && r["urgent_ignored"] !== 1,
+        from: parsed(r["from_json"]),
+        queued: text(r["queued_at"] ?? null),
+        accepted: accepted.get(r["message_id"] as string) ?? null,
+        answered: answers.get(`${r["message_id"]}\u0000${r["seat"]}`) ?? null,
+      }))
+      .filter((h) => h.from?.kind !== "system");
+    // From before the first of them was queued: what its seat was then.
+    const first = handed.reduce((t, h) => ((h.queued ?? h.ts) < t ? (h.queued ?? h.ts) : t), from);
+    const STATES = "type IN ('state', 'claimed', 'started', 'exited') AND seat IS NOT NULL";
+    const before: Record<string, unknown>[] = [];
+    for (const seat of new Set(handed.map((h) => h.seat)))
+      before.push(
+        ...(await rows(
+          `SELECT ts, seat, type, reason FROM events
+         WHERE seat = ? AND ts < ? AND line = ? AND ${STATES} ORDER BY ts DESC, seq DESC LIMIT 1`,
+          ...[seat, first, line],
+        )),
+      );
+    const since = await rows(
+      `SELECT ts, seat, type, reason FROM events
+       WHERE line = ? AND ts >= ? AND ${STATES} ORDER BY seq`,
+      ...[line, first],
+    );
+    const held = await rows(
+      `SELECT type, seat, message_id FROM events
+       WHERE line = ? AND ts >= ? AND type IN ('limited', 'failed') AND message_id IS NOT NULL`,
+      ...[line, first],
+    );
+    const lost = { rejected: 0, expired: 0, not_sent: 0, failed: 0 };
+    for (const r of await rows(
+      `SELECT e.type, count(DISTINCT coalesce(e.message_id, e.seq) || coalesce(e.seat, '')) AS n
+       FROM events e LEFT JOIN messages m ON m.id = e.message_id
+       WHERE e.line = ? AND e.ts >= ? AND e.type IN ('rejected', 'expired', 'not_sent')
+         AND e.subject IS NOT NULL AND coalesce(m.from_kind, '') <> 'system'
+         AND coalesce(json_extract(e.from_json, '$.kind'), '') <> 'system' GROUP BY e.type`,
+      ...[line, from],
+    ))
+      lost[r["type"] as "rejected" | "expired" | "not_sent"] = Number(r["n"]);
+    lost.failed = Number(
+      (
+        await rows(
+          `SELECT count(*) AS n FROM deliveries
+         WHERE line = ? AND stage = 'failed' AND queued_at >= ? AND sender <> 'system'`,
+          ...[line, from],
+        )
+      )[0]?.["n"] ?? 0,
+    );
+    return {
+      handed,
+      states: [...before, ...since] as unknown as StatsLog["states"],
+      held: held.map((r) => ({
+        ...{ type: r["type"] as string, seat: text(r["seat"]) },
+        messageId: text(r["message_id"]),
+      })),
+      accepted: [...writers.values()],
+      notDelivered: lost,
+    };
   }
 
   /**

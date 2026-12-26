@@ -1,0 +1,286 @@
+// `batolin stats` and log.stats (4.13, 4.14; #897): what a message waited for, by the states its seat
+// went through; the figures from a real store; and the page, as kept in both languages.
+
+import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
+import type { DatabaseSync } from "node:sqlite";
+import { describe, it } from "node:test";
+import { statsPage, took } from "../src/cli/commands/stats.ts";
+import { width } from "../src/cli/picker.ts";
+import { statsWords } from "../src/cli/words/stats.ts";
+import { GATHER_MS } from "../src/local/delivery.ts";
+import { type Stats, statsOf, timesOf, waitedFor } from "../src/local/stats.ts";
+import type { Store } from "../src/local/store/store.ts";
+import { assertNotRoot } from "./helpers.ts";
+import { code, ok, world } from "./world.ts";
+
+assertNotRoot();
+// The page has a time of this computer's.
+process.env["TZ"] = "UTC";
+
+const T = Date.parse("2026-12-27T08:00:00.000Z");
+const at = (ms: number) => new Date(T + ms).toISOString();
+const DAY = 24 * 60 * 60 * 1000;
+
+// Fails if a wait on purpose is taken for batolin's slowness, or the other way round; if the turn a
+// message begins is taken for one it waited for; if a session closed meanwhile, or batolin started
+// again, is passed over; or if something is made up where nothing is known.
+it("what a message waited for", () => {
+  const idle = { at: 0, state: "idle" } as const;
+  const turn = (at: number) => ({ at, state: "turn" }) as const;
+  assert.equal(waitedFor([idle], 1_000, 2_500), "free");
+  assert.equal(waitedFor([idle, turn(2_400)], 1_000, 2_500), "free", "the turn it began");
+  assert.equal(waitedFor([idle, turn(1_200)], 1_000, 61_000), "turn", "one began as it waited");
+  assert.equal(waitedFor([turn(0)], 1_000, 121_000), "turn", "kept two minutes, and in");
+  assert.equal(waitedFor([turn(0), { at: 9_000, state: "idle" }], 1_000, 9_100), "turn");
+  assert.equal(waitedFor([{ at: 0, state: "none" }], 1_000, 2_500), "not_open");
+  assert.equal(waitedFor([idle, { at: 5_000, state: "none" }], 1_000, 9_000), "not_open");
+  assert.equal(waitedFor([idle, { ...idle, at: 5_000 }], 1_000, 9_000), "not_open", "told anew");
+  assert.equal(waitedFor([idle, turn(9_500)], 1_000, 9_000), "free", "what came after");
+  assert.equal(waitedFor([{ ...idle, at: 5_000 }], 1_000, 9_000), null, "nothing from before");
+  assert.equal(waitedFor([], 1_000, 9_000), null);
+});
+
+it("half within, and nine in ten: none of too few", () => {
+  assert.deepEqual(timesOf([]), { n: 0, half: null, most: null });
+  assert.deepEqual(timesOf([5, 1, 3]), { n: 3, half: 3, most: null });
+  assert.deepEqual(timesOf([10, 9, 8, 7, 6, 5, 4, 3, 2, 1]), { n: 10, half: 5, most: 9 });
+});
+
+/** Messages put into a store as they came and went, at times of the test's own. */
+function log(store: Store) {
+  const db = (store as unknown as { db: DatabaseSync }).db;
+  let n = 0;
+  const event = (ms: number, type: string, more: Record<string, string | number>) => {
+    const row = { ts: at(ms), type, line: "default", ...more };
+    const keys = Object.keys(row);
+    db.prepare(
+      `INSERT INTO events (${keys.join(", ")}) VALUES (${keys.map(() => "?").join(", ")})`,
+    ).run(...(Object.values(row) as (string | number)[]));
+  };
+  const from = (seat: string) => JSON.stringify({ kind: "seat", name: seat, instance: "1.1" });
+  const sent = (
+    by: string,
+    to: string,
+    [accepted, queued, handed]: [number, number | null, number | null],
+    more: { mode?: string; urgent?: true; reply_to?: string; gone?: true } = {},
+  ) => {
+    const id = `01STATS${String(++n).padStart(19, "0")}`;
+    const [subject, urgent] = [`seat.${to}`, more.urgent === true ? { urgent: 1 } : {}];
+    event(accepted, "accepted", { message_id: id, subject, from_json: from(by), ...urgent });
+    if (more.gone !== true) {
+      db.prepare(
+        `INSERT INTO messages (id, line, ts, subject, from_kind, from_name, origin, deliver, reply_to, refs, body)
+         VALUES (?, 'default', ?, ?, 'seat', ?, 'session', 'now', ?, '[]', 'a secret')`,
+      ).run(id, at(accepted), subject, by, more.reply_to ?? null);
+      if (queued !== null)
+        db.prepare(
+          `INSERT INTO deliveries (message_id, line, seat, sender, bytes, ceiling, stage, updated, queued_at)
+           VALUES (?, 'default', ?, ?, 1, 'now', 'handed', ?, ?)`,
+        ).run(id, to, `seat:${by}`, at(accepted), at(queued));
+    }
+    if (handed !== null)
+      event(handed, "handed", {
+        ...{ message_id: id, seat: to, subject, from_json: from(by), mode: more.mode ?? "now" },
+        ...urgent,
+      });
+    return id;
+  };
+  return {
+    event,
+    sent,
+    state: (ms: number, seat: string, reason: string) => event(ms, "state", { seat, reason }),
+  };
+}
+
+describe("log.stats (4.14)", () => {
+  // Fails if a figure is of the wrong kind of wait, of a time by another computer's clock, or counts
+  // what is batolin's own; if one no longer known is made up; or if the text of a message is in it.
+  it("each message under what it waited for", async (t) => {
+    const w = await world(t);
+    for (const s of ["fe", "ops"]) await w.seat(s);
+    const l = log(w.store);
+    const { sent, state, event } = l;
+    state(-DAY * 3, "fe", "idle");
+    state(-DAY * 3, "ops", "idle");
+    const asked = sent("ops", "fe", [0, 0, 1_600]);
+    state(2_000, "fe", "working");
+    sent("ops", "fe", [10_000, 10_000, 58_000]);
+    state(57_900, "fe", "idle");
+    sent("fe", "ops", [361_600, 361_600, 363_100], { reply_to: asked });
+    // From another computer, whose clock is an hour behind: by when it was queued here.
+    sent("far", "fe", [70_000 - 3_600_000, 70_000, 71_500]);
+    // One long gone but for the log: written here, so by that; and one from elsewhere, not known.
+    sent("ops", "fe", [80_000, null, 82_000], { gone: true });
+    sent("far", "fe", [90_000, null, 92_000], { gone: true });
+    sent("ops", "fe", [100_000, 100_000, 100_050], { urgent: true });
+    sent("ops", "fe", [110_000, 110_000, 400_000], { mode: "passive" });
+    const put = sent("ops", "fe", [420_000, 420_000, 421_500]);
+    event(422_000, "failed", { message_id: put, seat: "fe" });
+    event(430_000, "handed", {
+      message_id: put,
+      seat: "fe",
+      from_json: JSON.stringify({ kind: "seat", name: "ops", instance: "1.1" }),
+      mode: "now",
+    });
+    const less = sent("ops", "fe", [500_000, 500_000, 900_000]);
+    event(500_100, "limited", { message_id: less, seat: "fe" });
+    event(1_000_000, "claimed", { seat: "ops" });
+    sent("fe", "ops", [1_100_000, 1_100_000, 1_200_000]);
+    event(1_300_000, "handed", {
+      message_id: "01NOTICE",
+      seat: "fe",
+      from_json: '{"kind":"system"}',
+      mode: "now",
+    });
+    event(1_300_000, "rejected", {
+      subject: "seat.fe",
+      from_json: JSON.stringify({ kind: "seat", name: "ops", instance: "1.1" }),
+    });
+    event(1_300_000, "rejected", { reason: "bad_credential" });
+    sent("ops", "fe", [-2 * DAY, -2 * DAY, -2 * DAY + 5]);
+
+    const o = {
+      ...{ store: w.store, parties: () => ({ collaborators: [] }), gatherMs: 1_500 },
+      ...{ seatNames: () => ["fe", "ops"], now: () => T + 2_000_000 },
+    };
+    const s = await statsOf(o, "default", T - DAY);
+    const [fe, ops] = [s.seats.find((x) => x.seat === "fe"), s.seats.find((x) => x.seat === "ops")];
+    assert.deepEqual(fe, {
+      ...{ seat: "fe", received: 9, sent: 2 },
+      free: { n: 3, half: 1_600, most: null },
+      turn: { n: 1, half: 48_000, most: null },
+      otherwise: { not_open: 0, failed: 1, limited: 1 },
+      ...{ urgent: 1, along: 1, unclear: 1 },
+      answered: { n: 1, half: 360_000, most: null },
+    });
+    assert.deepEqual(
+      [ops?.received, ops?.sent, ops?.otherwise.not_open, ops?.free.n],
+      [2, 7, 1, 1],
+    );
+    assert.deepEqual(s.not_delivered, { rejected: 1, expired: 0, not_sent: 0, failed: 0 });
+    assert.doesNotMatch(JSON.stringify(s), /secret/);
+    const all = await statsOf(o, "default", T - 3 * DAY);
+    assert.equal(all.seats.find((x) => x.seat === "fe")?.received, 10);
+  });
+
+  // Fails if a seat, or a session that is none, learns from it who writes to whom.
+  it("an operator's alone; no further back than the log is kept; a time is needed", async (t) => {
+    const w = await world(t);
+    const fe = await w.seat("fe");
+    const asks = { from: at(0) };
+    assert.equal(code(await fe.request("log.stats", asks)), "not_allowed");
+    const none = await w.open({ session_hint: { host: "claude-code", session_id: "u1" } });
+    assert.equal(code(await none.request("log.stats", asks)), "not_allowed");
+    const op = await w.open();
+    assert.equal(code(await op.request("log.stats", {})), "bad_request");
+    const s = ok(
+      await op.request("log.stats", { from: "2001-01-01T00:00:00Z" }),
+    ) as unknown as Stats;
+    assert.ok(Date.now() - Date.parse(s.from) < 15 * DAY, s.from);
+    // As it is set here: a test's process keeps nothing.
+    assert.deepEqual([s.gather_ms, GATHER_MS.idle], [0, 1_500]);
+  });
+
+  // Fails if other people's seats are named, or told apart, to one who shares a line with them.
+  it("other people's seats are one", async (t) => {
+    const w = await world(t);
+    const { sent } = log(w.store);
+    for (const by of ["bob-api", "bob-qa"]) sent(by, "fe", [0, 0, 1_600]);
+    sent("fe", "bob-qa", [5_000, null, null]);
+    const s = await statsOf(
+      {
+        ...{ store: w.store, gatherMs: 1_500, seatNames: () => ["fe"], now: () => T + DAY / 2 },
+        parties: () => ({ collaborators: [{ user: "lan:bob", prefix: "bob" }] }) as never,
+      },
+      ...(["default", T - DAY] as const),
+    );
+    const others = { kind: "others", name: null };
+    assert.deepEqual(s.pairs, [
+      { from: others, to: { kind: "seat", name: "fe" }, n: 2 },
+      { from: { kind: "seat", name: "fe" }, to: others, n: 1 },
+    ]);
+    assert.doesNotMatch(JSON.stringify(s), /bob/);
+  });
+});
+
+const times = (n: number, half: number | null, most: number | null) => ({ n, half, most });
+const NONE = { not_open: 0, failed: 0, limited: 0 };
+const REST = { urgent: 0, along: 0, unclear: 0, otherwise: NONE };
+const seat = (name: string) => ({ kind: "seat" as const, name });
+const BUSY: Stats = {
+  ...{ line: "team", from: at(-DAY), to: at(0), gather_ms: 1_500 },
+  seats: [
+    {
+      ...{ seat: "fe", received: 42, sent: 31, ...REST },
+      ...{ free: times(28, 1_620, 2_140), turn: times(14, 48_000, 120_000) },
+      answered: times(30, 360_000, 900_000),
+    },
+    {
+      ...{ seat: "review", received: 21, sent: 20, ...REST, urgent: 1, along: 2 },
+      ...{ free: times(11, 1_610, 1_900), turn: times(7, 63_000, null) },
+      answered: times(16, 660_000, 7_200_000),
+    },
+    {
+      ...{ seat: "ops", received: 3, sent: 1, ...REST, otherwise: { ...NONE, not_open: 2 } },
+      ...{ free: times(1, 1_510, null), turn: times(0, null, null) },
+      answered: times(0, null, null),
+    },
+  ],
+  pairs: [
+    { from: seat("fe"), to: seat("review"), n: 17 },
+    { from: seat("review"), to: seat("fe"), n: 16 },
+    { from: { kind: "person", name: null }, to: seat("fe"), n: 9 },
+    { from: { kind: "others", name: null }, to: seat("fe"), n: 6 },
+    { from: { kind: "source", name: "ci" }, to: { kind: "subject", name: "build.done" }, n: 4 },
+  ],
+  pairs_more: 27,
+  not_delivered: { rejected: 1, expired: 0, not_sent: 0, failed: 1 },
+};
+const LOST_NONE = { rejected: 0, expired: 0, not_sent: 0, failed: 0 };
+const SAMPLES: [string, Stats, Parameters<typeof statsPage>[1]][] = [
+  ["a day", BUSY, { ms: DAY, n: 24, unit: "h" }],
+  [
+    "a month asked for, the log kept for less",
+    {
+      ...BUSY,
+      seats: BUSY.seats.slice(2),
+      pairs: BUSY.pairs.slice(0, 1),
+      pairs_more: 0,
+      not_delivered: LOST_NONE,
+    },
+    { ms: 30 * DAY, n: 30, unit: "d" },
+  ],
+  [
+    "nothing",
+    { ...BUSY, seats: [], pairs: [], pairs_more: 0, not_delivered: LOST_NONE },
+    { ms: DAY, n: 24, unit: "h" },
+  ],
+];
+
+describe("the page of batolin stats", () => {
+  // Fails if a page is other than it was read and kept (BATOLIN_TEST_WRITE=1 writes it anew).
+  it("as kept, in both languages; in 80 columns", () => {
+    for (const language of ["en", "zh"] as const) {
+      const pages = SAMPLES.map(([name, s, since]) => [
+        `# ${name}`,
+        ...statsPage(s, since, language),
+      ]);
+      const text = `${pages.map((p) => p.join("\n")).join("\n\n")}\n`;
+      const file = new URL(`./fixtures/stats.${language}.txt`, import.meta.url);
+      if (process.env["BATOLIN_TEST_WRITE"] === "1") writeFileSync(file, text);
+      assert.equal(text, readFileSync(file, "utf8"));
+      const table = pages[0]?.slice(3, 8) ?? [];
+      for (const l of table) assert.ok(width(l) <= 80, `${width(l)}: ${l}`);
+    }
+  });
+
+  it("a length of time, in two figures at most", () => {
+    const say = statsWords("en");
+    const of = [40, 1_620, 9_960, 48_400, 59_600, 600_000, 3_600_000, 40 * 3_600_000, 3 * DAY];
+    assert.deepEqual(
+      of.map((ms) => took(ms, say)),
+      ["0 s", "1.6 s", "10 s", "48 s", "1 min", "10 min", "1 h", "40 h", "3 d"],
+    );
+  });
+});

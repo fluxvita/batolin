@@ -93,7 +93,7 @@ import {
   type RequestHandler,
   type StreamHandler,
 } from "./connections.ts";
-import { Delivery, type GatherMs, wakeSource } from "./delivery.ts";
+import { Delivery, GATHER_MS, type GatherMs, wakeSource } from "./delivery.ts";
 import { SeatDescribe } from "./describe.ts";
 import { EndedTurns } from "./ended-turns.ts";
 import { EndingLines } from "./ending-lines.ts";
@@ -143,6 +143,7 @@ import { builtinSeatFacts, sandboxFacts } from "./seat-session.ts";
 import { setupHandlers } from "./setup.ts";
 import { Signals } from "./signals.ts";
 import { States } from "./states.ts";
+import { statsHandlers } from "./stats.ts";
 import { Status, type StatusObject, type StatusOptions } from "./status.ts";
 import { instanceSeqOf } from "./store/identities.ts";
 import { type RunEvent, Store } from "./store/store.ts";
@@ -1487,6 +1488,15 @@ export class LocalProcess {
           ...(this.personInbox?.handlers() ?? []),
           ...(this.seatDescribe?.handlers() ?? []),
           ...(this.lineDescribe?.handlers() ?? []),
+          ...(store === null
+            ? []
+            : statsHandlers({
+                store,
+                parties: (line) => this.rules?.rules(line).parties ?? NO_PARTIES,
+                seatNames: (line) => this.status?.seatNames(line) ?? [],
+                gatherMs: (extra.gather ?? GATHER_MS).idle,
+                keptMs: () => store.retention().eventsMs,
+              })),
           ...adminHandlers({
             upstream: () => this.cloud?.upstream() ?? upstreamIn(this.paths.home),
             rules: this.rules,

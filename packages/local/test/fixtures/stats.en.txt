@@ -1,0 +1,33 @@
+# a day
+team, the last 24 hours, seats on this computer
+
+seat    received  sent  while free            waited for a turn     answered in
+                        half within  9 in 10  half within  9 in 10  half within
+fe      42        31    1.6 s        2.1 s    48 s         2 min    6 min
+review  21        20    1.6 s        1.9 s    1 min        -        11 min
+ops     3         1     1.5 s        -        -            -        -
+
+while free: how fast batolin is; 1.5 s of it is kept on purpose, for more to go along
+-: too few messages to say
+review: 3 more were not timed: 1 urgent, 2 went along with others
+ops: 2 more were not timed: 2 waited for its session to be open
+not delivered: 2 (1 refused, 1 could not be put into the session); which: batolin log
+
+who wrote to whom: fe → review 17, review → fe 16, you → fe 9, other people's seats → fe 6, ci (a source) → build.done 4, and 27 more
+
+# a month asked for, the log kept for less
+team, the last 30 days, seats on this computer
+The log goes back to 2026-12-26 08:00 only: no more is counted.
+
+seat  received  sent  while free            waited for a turn     answered in
+                      half within  9 in 10  half within  9 in 10  half within
+ops   3         1     1.5 s        -        -            -        -
+
+while free: how fast batolin is; 1.5 s of it is kept on purpose, for more to go along
+-: too few messages to say
+ops: 2 more were not timed: 2 waited for its session to be open
+
+who wrote to whom: fe → review 17
+
+# nothing
+team, the last 24 hours: no messages to or from seats on this computer

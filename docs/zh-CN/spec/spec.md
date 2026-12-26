@@ -802,6 +802,14 @@ stateDiagram-v2
 - 提供一个只读的实时事件流和按时间段的汇总。给人看的运行视图是它的客户端。
 - 运行记录保留 14 天（初值，本机配置 4.15 可以改），和去重记录一致。
 - 运行视图只用事件里的信封部分，不用正文。
+- **数字**（`log.stats`，4.14；`batolin stats`，4.13）：一段时间里每个席位收发几条、多快送到，从运行记录现算，不另外存。一条消息等的是什么，看它排上队到交出去之间席位的状态，三种分开，不算成一个平均数：
+  - **空着时**：席位一直是 `idle`。这是 batolin 自己的速度，里面有「攒一下再送」有意等的那一段（4.6），显示的地方写明是多久。交出去前 1 秒内（初值）才开始的一轮算是这条消息开的，不算在等它。
+  - **等一轮结束**：排上队时在一轮里，或者等的时候又开了一轮。
+  - **等别的**：会话没开着（没有实例、`starting`、`unknown`，或者中间换过会话、本机进程重启过：同一个状态又报了一遍），送失败过，因用量上限降过。只计条数。
+  - 加急的、随别的一起送的（`passive`、`hold`）不计时，只计条数；batolin 自己的通知不算。推不出来的记为不清楚，不猜。
+  - 起点是在这台设备上排上队的时刻，不用发件方写的，两台设备的时钟差不影响。投递记录比运行记录清得早（只留最近 `history_messages` 条），清掉了的，发件席位在这台设备上时用它发出的时刻，否则算不清楚。
+  - 时长给「一半在多久以内」和「九成在多久以内」，少于 10 条的不给后一个。答复的时长从交出去到收件席位第一条 `reply_to` 它的消息，是干活的时间，和送达分开。
+  - 只有这台设备上的席位；消息在中枢和路上花的时间不给。
 
 一个 line 的运行视图大概是这样：节点是席位、来源和 Thread，连线是最近一段时间的消息流，线上的数字是条数。
 
@@ -865,6 +873,7 @@ flowchart LR
 | 看一条 line 里的席位和来源：状态、实例、未送达条数、用量余量、同名会话。末尾列出会话名像席位名、却没有成为席位的会话（4.14 `local.status` 的 `unclaimed_names`）和原因。不加 `--follow` 时列一次就退出：这台设备上的，以及联网的 line 上别的设备上的（4.14 `status.get` 不带 `seat`），别的设备上的席位写明在哪台设备上（`device_name`，只对同一个用户的设备有）；状态拿不到时写 `unknown` 和原因（`remote_reason`）。加 `--follow` 一直跟下去：命令行在 `hello` 里带上这条 line，用 4.14 `status.follow` 不给 `seats` 的形式，之后才出现的席位和来源也跟，不在了的打一行标出来，line 上一个都还没有时打一行说在等，不退出；连接断开（本机进程退出，或者 `caller_changed`）时不重连，退出码 `4`；被中断时 `130`。输出的格式由实现定 | `batolin status [<line>]` |
 | 看某个席位的细节，以及怎么用宿主原生的方式打开它（状态对象的 `open`，输出怎么排由实现定）。`--follow` 一直跟着状态对象，每次变了重打一遍；再加 `--transcript`，同时跟随这个会话自己的对话，只读，先给最近 `--tail <n>` 条（默认 50）。`--transcript` 只有操作者能用，只看这台设备上的席位（4.14 `seat.transcript.follow`，决定记录 0036） | `batolin seat show <席位> [--follow [--transcript [--tail <n>]]]` |
 | 看运行记录：实时跟随，或按时间段、席位、主题筛 | `batolin log [--follow]` |
+| 看这台设备上的席位收发了多少消息、多快送到（4.12「数字」）；只给操作者，默认最近 24 小时 | `batolin stats [<line>] [--since <30m、24h、7d>]` |
 | 看某个席位排队中的和「交出去但没确认」的消息 | `batolin queue <席位>` |
 | 看订阅表 | `batolin sub ls` |
 | 检查规则文件写得对不对，并说明某个席位能发到哪、能订阅什么 | `batolin rules check`、`batolin rules explain <席位>` |
@@ -1575,6 +1584,7 @@ flowchart LR
 | `seat.unregister` | O；S 只能注销自己 | `seat` | `{taken_by, session}`：`taken_by` 有在排队的会话接手时是 `{session_name}`，否则为 `null`；`session` 是占着它的最后那个会话 `{host, session_name}`，开着、关着都给，名字是最近知道的，不知道为 `null`；没有这样的会话，或者它已经是别的席位、由 batolin 启动的，为 `null`；见下面「注销」 | 4.1、5.0 |
 | `queue.list` | S、U、O | `seat` | `[{message, stage, mode}]`，`stage` 是下面之一：`queued`（排着队，等推送或取）；`hold`（按此刻算出的送达方式只能留着等查询，4.6 第 4、5 项变了会回到 `queued`）；`handed`（交出去了，还没结束：给得出确认的在等确认，给不出确认的在等一轮的边界，见「收件的各步」的「结束」）；`unconfirmed`（交出去后标为未确认，可以补读）；`failed`（送入失败，不再送）。已经结束的不列出（给不出确认的宿主上，经 `inbox.take` 交出的在交出时即已结束） | 4.13 |
 | `log.query` | S、U、O | 可选 `from`、`to`、`seat`、`subject`、`types`（只要这几种 `type` 的事件，1 到 32 个）、`limit`、`before` | `{events, next}`：运行记录事件的数组 | 4.12 |
+| `log.stats` | O | `from`：从哪个时刻起，早于运行记录保留期的按保留期算 | `{line, from, to, gather_ms, seats, pairs, pairs_more, not_delivered}`。`from` 是实际从哪算起；`gather_ms` 是空闲时有意等的那一段（4.6）。`seats` 每项 `{seat, received, sent, free, turn, otherwise, urgent, along, unclear, answered}`：`free`、`turn`、`answered` 是 `{n, half, most}`（毫秒，没有的为 `null`），`otherwise` 是 `{not_open, failed, limited}` 各几条。`pairs` 是谁写给谁最多的 5 对（初值）`{from, to, n}`，两头是 `{kind, name}`，`kind` 为 `seat`、`person`、`source`、`subject`，或者 `others`：line 上别人的席位合成一个，`name` 为 `null`，不说有几个、叫什么；`pairs_more` 是其余的条数。`not_delivered` 是 `{rejected, expired, not_sent, failed}` 各几条。不含正文；谁和谁往来只给操作者看，席位和未认领的会话回 `not_allowed` | 4.12 |
 | `log.follow` | S、U、O | 可选 `seat`、`subject` | 开流：`log` 事件 `{"event":"log","stream":…,"record":{运行记录事件}}` | 4.12 |
 | `rules.check` | S、U、O | — （两份文件都查：所有规则文件和本机配置） | `{ok, problems: [{file, severity, path, line?, column?, message}]}`：`severity` 是 `error`（拒收）或 `warning`（提示），`path` 是 JSON Pointer，只有语法错误才有行和列（4.15） | 4.13 |
 | `line.use` | S、U、O | `line` | —：设定当前 line（4.13「当前 line」），之后 `local.status` 的 `current_line` 就是它（不再为 `null`）。之后不带 `line` 的 `hello` 用它，已经连着的连接不变 | 4.13 |

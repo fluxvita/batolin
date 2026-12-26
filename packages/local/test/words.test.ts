@@ -22,6 +22,7 @@ import * as several from "../src/cli/words/several.ts";
 import * as shared from "../src/cli/words/shared.ts";
 import * as start from "../src/cli/words/start.ts";
 import * as startQuestions from "../src/cli/words/start-questions.ts";
+import * as stats from "../src/cli/words/stats.ts";
 import * as status from "../src/cli/words/status.ts";
 import * as wasSeat from "../src/cli/words/was-seat.ts";
 import { nextStep } from "../src/hub/lan/accept-record.ts";
@@ -58,6 +59,7 @@ const CATALOGUES: Record<
   shared,
   start,
   "start-questions": startQuestions,
+  stats,
   status,
   "was-seat": wasSeat,
 };
@@ -79,6 +81,8 @@ const SAME: [string, RegExp][] = [
 ];
 
 /** Texts with nothing to translate: a host's own word, or none in Chinese. */
+/** Those whose number Chinese says in a word: nine in ten, 九成. */
+const IN_WORDS = new Set(["stats.most"]);
 const AS_THEY_ARE = new Set([
   "doctor.plugin_profile",
   "doctor.plugin_home",
@@ -106,6 +110,7 @@ describe("what a person reads, in both languages (0054)", () => {
         const chinese = zh[key]?.[1] ?? "";
         for (const text of textsOf(e)) {
           for (const [what, pattern] of SAME) {
+            if (what === "numbers" && IN_WORDS.has(`${name}.${key}`)) continue;
             assert.deepEqual(all(chinese, pattern), all(text, pattern), `${name}.${key}: ${what}`);
           }
         }
@@ -185,6 +190,7 @@ const SAID_BY: Record<string, string[]> = {
   "hub stop": ["commands/hub.ts"],
   language: ["commands/language.ts"],
   "line share": ["commands/line-share.ts", "cloud-lines.ts", "proposal-wait.ts"],
+  stats: ["commands/stats.ts"],
   status: [
     "commands/status.ts",
     "line-words.ts",
