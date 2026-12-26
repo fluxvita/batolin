@@ -1,29 +1,50 @@
 // What only a real dsh shows (4.11 "dsh"): its own events, its session's fields, its codes. The
-// stand-in (fake-dsh.ts) had some of them wrong, and its tests passed (#867, #870). Run by hand, and
-// before a release, where BL_TEST_DSH names a dsh 0.3 with pnpm beside it:
+// stand-in (fake-dsh.ts) had some of them wrong, and its tests passed (#867, #870). Run by hand,
+// and before a release, where BL_TEST_DSH names a dsh 0.3 with pnpm beside it:
 //
 //   npm install --global --prefix <dir> @deepseek-ai/dsh@<version> pnpm@10
 //   BL_TEST_DSH=<dir>/bin/dsh node --test ... test/e2e/real-dsh.test.ts
 //
-// No login and no quota: the model is played on loopback (real-dsh.ts).
+// No login and no quota: the model is played on loopback, and dsh reaches nothing else
+// (real-dsh.ts).
 
 import assert from "node:assert/strict";
 import { mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { devices } from "./devices.ts";
-import { DSH, dsh, dshWeb, modelEnv, playedModel, realDsh } from "./real-dsh.ts";
+import { DSH, dsh, dshWeb, modelEnv, playedModel, realDsh, refused } from "./real-dsh.ts";
 import { localsUp, seat } from "./steps.ts";
 
 const KEY = { DEEPSEEK_API_KEY: "made-up" };
 
-describe("a real dsh, its model played", {
-  skip: DSH === null && "NOT RUN: BL_TEST_DSH names no dsh",
-}, () => {
+/** Of each test, not of them all: so that each is counted as skipped. */
+const skip = DSH === null && "NOT RUN: BL_TEST_DSH names no dsh";
+
+describe("a real dsh, its model played", () => {
+  // Fails if dsh, or what it runs, could reach another computer: its person's account, or a
+  // registry.
+  it("is kept to this computer", { skip }, async (t) => {
+    const all = devices(t);
+    const box = all.device("box");
+    const model = await playedModel(t);
+    const reach = async (url: string) => {
+      const script = `fetch(${JSON.stringify(url)}).then((r) => console.log(r.status), (e) => console.log(e.cause?.message))`;
+      return (await dsh(box, ["--run-node", "-e", script])).stdout.trim();
+    };
+    assert.equal(await reach(`${model.url}/v1/messages`), "200");
+    // An address for documentation (RFC 5737), and a name that no one has: nobody's, if it failed.
+    assert.match(await reach("https://192.0.2.7/"), /only this computer in these tests/);
+    assert.match(await reach("https://dsh.example.test/"), /only this computer in these tests/);
+    assert.deepEqual([...new Set(refused(box))].sort(), ["192.0.2.7", "dsh.example.test"]);
+    all.done();
+  });
+
   // Fails if a seat that has no way to a model is said to be started, or its message to be handed
   // over; if status or doctor does not say why; or if the message, once there is a key, does not
   // come, or comes twice.
   it("nobody signed in: said, and the message waits; then it comes, once", {
+    skip,
     timeout: 240_000,
   }, async (t) => {
     const all = devices(t);
@@ -83,8 +104,10 @@ describe("a real dsh, its model played", {
     await all.wait("nothing more is queued", async () =>
       (await box.json<unknown[]>(["queue", "no-key", "--line", "team"])).length === 0 ? true : null,
     );
-    const again = heardOf("word-no-key").at(-1) ?? "";
-    assert.equal(again.split("say word-no-key").length, 2, "and not again");
+    // Another one after it: by then a second time would have come.
+    await box.ok(["send", "no-key", "-", "--line", "team"], { ...ops, input: "say word-after" });
+    const later = await all.wait("one sent after it", async () => heardOf("word-after")[0] ?? null);
+    assert.equal(later.split("say word-no-key").length, 2, "and not again");
     all.done();
   });
 
@@ -92,6 +115,7 @@ describe("a real dsh, its model played", {
   // not the one listed next; if the one chosen by its title cannot be given a seat; or if the title
   // of one that is no seat is in a file of batolin's.
   it("sessions open in it: listed by title and directory, asked anew, kept nowhere", {
+    skip,
     timeout: 240_000,
   }, async (t) => {
     const all = devices(t);

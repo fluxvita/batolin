@@ -1,10 +1,16 @@
 // A real dsh on a device of these tests, its model played on loopback: no login, no quota. For
 // real-dsh.test.ts alone, which runs only where BL_TEST_DSH names one.
+//
+// - It reaches this computer alone, whoever starts it: only-loopback.ts, by the program these tests
+//   put on the device's PATH (realDsh).
+// - Its person's own sign-in is not there: dsh keeps that in DSH_HOME (.credentials.yaml, .env;
+//   read in 0.3.0-rc.5: dsh-credentials-local, dsh-deepseek-auth), here the device's, and in no
+//   keychain.
 
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
@@ -74,22 +80,33 @@ export async function playedModel(
   return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, heard };
 }
 
-/** Where dsh finds the model, and nothing else: what it would send elsewhere goes to a dead port. */
-export const modelEnv = (url: string): Record<string, string> => ({
-  DEEPSEEK_BASE_URL: url,
-  HTTPS_PROXY: "http://127.0.0.1:9",
-  HTTP_PROXY: "http://127.0.0.1:9",
-  NO_PROXY: "127.0.0.1,localhost",
-});
+/** Where dsh finds the model. */
+export const modelEnv = (url: string): Record<string, string> => ({ DEEPSEEK_BASE_URL: url });
 
-/** `dsh` on the device's PATH: the real one, with the Node.js of these tests. */
+/** The hosts elsewhere that dsh on the device wanted to reach, and was kept from (only-loopback.ts). */
+export const refused = (d: Device): string[] => {
+  const file = join(d.userHome, "refused");
+  return existsSync(file) ? readFileSync(file, "utf8").trim().split("\n") : [];
+};
+
+/** `dsh` on the device's PATH: the real one, with the Node.js of these tests, kept to this computer. */
 export function realDsh(d: Device): string {
   assert.ok(DSH !== null);
   const bin = join(d.userHome, "bin");
   mkdirSync(bin, { recursive: true });
   const exe = join(bin, "dsh");
   const path = `${dirname(DSH)}:${dirname(process.execPath)}`;
-  writeFileSync(exe, `#!/bin/sh\nPATH="${path}:$PATH" exec "${DSH}" "$@"\n`);
+  const only = new URL("./only-loopback.ts", import.meta.url).href;
+  writeFileSync(
+    exe,
+    `#!/bin/sh
+export PATH="${path}:$PATH" BL_TEST_REFUSED="${join(d.userHome, "refused")}"
+export NODE_OPTIONS="$NODE_OPTIONS --import=${only}"
+# As the test asks what holds dsh: another program by the same way.
+if [ "$1" = --run-node ]; then shift; exec node "$@"; fi
+exec "${DSH}" "$@"
+`,
+  );
   chmodSync(exe, 0o700);
   return exe;
 }
