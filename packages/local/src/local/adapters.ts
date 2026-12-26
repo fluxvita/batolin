@@ -700,7 +700,8 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
    * joined it, takes it still (nextFor). So too any other that joined it, and is closed: it was the
    * seat, waited for it, or lost it, is in no list now, and with its record only dropped would be the
    * seat again by its name once opened. Not a session that has become another seat since. Its last
-   * session, when it is listed; null otherwise. Whether it is open is not known in every host.
+   * session, open or closed, by the name it was last known by; null when there is none to tell of.
+   * Whether it is open is not said: that is not known in every host.
    */
   leftByUnregister(
     line: string,
@@ -741,9 +742,11 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     if (joins.ofHost(host).some(elsewhere)) return null;
     const s = this.listed.get(host)?.find((x) => x.session_id === sessionId);
     // One that joined and is closed: left as its record has it, name and all.
-    const done = records.some((r) => r.host === host && r.sessionId === sessionId);
-    if (s !== undefined || !done) this.takenFrom([line, seat], instance, "unregistered");
-    return s === undefined ? null : { host, session_name: s.name };
+    const done = records.find((r) => r.host === host && r.sessionId === sessionId);
+    if (s !== undefined || done === undefined) {
+      this.takenFrom([line, seat], instance, "unregistered");
+    }
+    return { host, session_name: s?.name ?? done?.name ?? instance.claimedName };
   }
 
   /**
