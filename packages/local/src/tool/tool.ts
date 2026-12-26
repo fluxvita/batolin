@@ -99,6 +99,8 @@ export interface ToolOptions {
   connect: (signal: AbortSignal) => Promise<Client>;
   /** Set up by a person in their host, not given by batolin to a seat it starts. */
   own?: boolean;
+  /** Which host the session is in, for the guide; null when it is not known. */
+  host?: () => Promise<string | null>;
   /** Why this session cannot reach batolin: said to every call but the guide's, and nothing done. */
   blocked?: string;
   signal: AbortSignal;
@@ -128,7 +130,10 @@ export async function callTool(args: unknown, o: ToolOptions): Promise<ToolAnswe
   try {
     const { action, ...given } = checked(args, own);
     if (action === "guide")
-      return { text: guideFor(own ? "own-tool" : "tool").trimEnd(), isError: false };
+      return {
+        text: guideFor(own ? "own-tool" : "tool", (await o.host?.()) ?? null).trimEnd(),
+        isError: false,
+      };
     if (o.blocked !== undefined) {
       const text = `Not done: this seat cannot reach batolin: ${o.blocked}. Tell your user.`;
       return { text, isError: true };

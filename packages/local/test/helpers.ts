@@ -35,6 +35,7 @@ import { startsOf, traceOf } from "./start-trace.ts";
 // The tests' own process tree may be a host session's (they may run inside one): the command
 // line's process tree check says operator unless a test passes its own (Io.inHostSession).
 processTreeForTests.inHostSession = async () => false;
+processTreeForTests.hostOfSession = async () => null;
 // Nor in the language this computer is set to.
 languageForTests.apple = () => null;
 // The same for a local process run in this one: this test is where the process tree begins.

@@ -19,6 +19,7 @@ import {
 } from "../client.ts";
 import { upstreamForEnv } from "../cloud/deployment.ts";
 import { resolveHome, SOCKET_ENV, UnsafeHomeError } from "../home.ts";
+import { hostNamed } from "../host-aliases.ts";
 import { lineGoneOf } from "../line-gone.ts";
 import { ProcessSnapshots } from "../local/proctree.ts";
 import { LOCAL_STOP_WAIT_MS } from "../local/stop.ts";
@@ -95,7 +96,7 @@ import { type Language, languageFor } from "./language.ts";
 import { noticesText, slowStart, thisDevice, worthTelling } from "./notices.ts";
 import { visible } from "./picker.ts";
 import { LeftPending } from "./proposal-wait.ts";
-import { inHostSession, processTreeForTests, sessionHint } from "./session-env.ts";
+import { hostOfSession, inHostSession, processTreeForTests, sessionHint } from "./session-env.ts";
 import { unknownSession } from "./text.ts";
 import { waiting } from "./waiting.ts";
 
@@ -205,6 +206,8 @@ export interface Io {
   again?: AbortSignal;
   /** In place of the process tree check (tests run inside whatever session runs them). */
   inHostSession?: () => Promise<boolean>;
+  /** Which builtin host it runs in, by its process tree; by the process table otherwise. */
+  hostAbove?: () => Promise<string | null>;
   /** In place of this computer's processes, for that check (tests). */
   processes?: ProcessSnapshots;
 }
@@ -312,6 +315,10 @@ export async function main(
       languages[stream] ??= languageFor(ctx, io[stream], resolveHome(io.env));
       return languages[stream];
     },
+    hostAbove:
+      io.hostAbove ??
+      (io.processes === undefined ? processTreeForTests.hostOfSession : undefined) ??
+      (() => hostOfSession(process.pid, io.processes)),
     ...(globals.line === undefined ? {} : { line: globals.line }),
     async connect(options = {}) {
       const hint = sessionHint(io.env);
@@ -375,6 +382,9 @@ export async function main(
     } catch (e) {
       throw new UsageError(usageOf(e as Error));
     }
+    // 4.13: a host's short name goes no further than here.
+    const { host } = args.values;
+    if (typeof host === "string") args.values["host"] = hostNamed(host);
     const code = (await command.run(ctx, args)) ?? EXIT.ok;
     // Ended by its output failing (a --follow stops through its signal and returns): a reader
     // gone keeps the command's own code; another write error is reported.

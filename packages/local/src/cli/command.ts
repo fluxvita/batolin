@@ -79,6 +79,8 @@ export interface CommandContext {
    * whose system or choice says so, else `en`. Found out once for each stream, when first asked.
    */
   language: (stream: "stdout" | "stderr") => Promise<Language>;
+  /** The builtin host this command runs in by its process tree (session-env.ts hostOfSession). */
+  hostAbove?: () => Promise<string | null>;
   /** The global --line, when given (a command that takes a line name itself reads it here). */
   line?: string;
   /**
