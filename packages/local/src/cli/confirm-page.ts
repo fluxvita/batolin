@@ -18,8 +18,11 @@ import { checkCode } from "../hub/device/register.ts";
 import { type RulesChange, rulesChanges } from "../hub/proposals/rules-diff.ts";
 import { isDefaultRules } from "../local/line-files.ts";
 import { quoted } from "../names.ts";
+import { invitePage, unknownDevices } from "./invite-page.ts";
 import { nameLines, short as shortName } from "./names.ts";
+import { personTime } from "./person-time.ts";
 import { visible } from "./picker.ts";
+import { userRemovePage } from "./user-remove-page.ts";
 import { inARow, type Language } from "./words/catalogue.ts";
 import { type PageWords, pageWords } from "./words/confirm-page.ts";
 
@@ -29,23 +32,11 @@ interface Shown {
   revoked: boolean;
 }
 
-/**
- * A content's time (5.10: `created`, `exp` are Unix seconds) as the person's clock shows it, with
- * its date when that is not today.
- */
-const time = (s: unknown) => {
-  if (typeof s !== "number" || !Number.isFinite(s)) return "?";
-  const [at, today] = [new Date(s * 1000), new Date()];
-  if (Number.isNaN(at.getTime())) return "?";
-  const two = (n: number) => String(n).padStart(2, "0");
-  const clock = `${two(at.getHours())}:${two(at.getMinutes())}`;
-  return at.toDateString() === today.toDateString()
-    ? clock
-    : `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${clock}`;
-};
+/** A content's times are Unix seconds (5.10: `created`, `exp`). */
+const time = personTime;
 const text = (v: unknown) => visible(typeof v === "string" ? v : (JSON.stringify(v) ?? "?"));
 /** What draws one page: its words, and somebody else's names as that language has them. */
-interface Draw {
+export interface Draw {
   say: PageWords;
   short: (name: unknown) => string;
   /** A stable user identifier, which has no space in it (4.15); what is not one, as a name. */
@@ -61,6 +52,7 @@ interface Draw {
   json: (v: unknown) => string;
   /** Names of fixed syntax, one after the other. */
   row: (names: readonly string[]) => string;
+  language: Language;
 }
 
 function drawIn(language: Language): Draw {
@@ -76,6 +68,7 @@ function drawIn(language: Language): Draw {
     line: (v) => (isName(v) ? quoted(v) : short(v)),
     json,
     row: (names) => inARow(names, language),
+    language,
   };
 }
 
@@ -188,6 +181,50 @@ export function confirmPage(content: Record<string, unknown>, language: Language
         `  ${say("mark_rejoin_then")}`,
       );
       break;
+    case "invite.create":
+    case "invite.accept":
+    case "invite.revoke":
+    case "invite.open":
+      lines.push(...invitePage(kind, content, draw));
+      break;
+    case "user.add": {
+      const along = params["invite"] as Record<string, unknown> | undefined;
+      if (along !== undefined) lines.push(`  ${say("both_account")}`);
+      lines.push(
+        `  ${say("add_user", { account: `lan:${text(params["name"])}` })}`,
+        `  ${say("add_user_code")}`,
+        `  ${say("add_user_first")}`,
+        ...neverConnectedLines(params["never_connected"], say),
+      );
+      if (along !== undefined) {
+        // None of theirs is there yet: those that never connected go before it is made.
+        const bind = `lan:${String(params["name"])}`;
+        const whole = { ...along, bind, has_device: false, devices: [] };
+        lines.push("", `  ${say("both_invite")}`);
+        lines.push(...invitePage("invite.create", { ...content, params: whole }, draw));
+      }
+      break;
+    }
+    case "user.reset": {
+      const devices = Array.isArray(params["devices"]) ? params["devices"] : [];
+      const account = `lan:${text(params["name"])}`;
+      lines.push(
+        `  ${say("reset", { account })}`,
+        `  ${say("reset_ask")}`,
+        `  ${say("reset_void")}`,
+        `  ${say("reset_code")}`,
+        ...devices.flatMap((d: { device?: unknown; device_name?: unknown }) => [
+          ...nameLines(say("device_name"), d.device_name),
+          `  ${say("its_check_code", { code: text(checkCode(String(d.device))) })}`,
+        ]),
+        `  ${say("reset_unknown", { name: text(params["name"]) })}`,
+        `  ${say("reset_told")}`,
+      );
+      break;
+    }
+    case "user.remove":
+      lines.push(...userRemovePage(params, draw));
+      break;
     case "device.revoke":
       lines.push(
         `  ${say("revoke")}`,
@@ -241,6 +278,9 @@ export function confirmSummary(content: Record<string, unknown>, language: Langu
   const params = (content["params"] ?? {}) as Record<string, unknown>;
   if (content["kind"] === "line.remove") {
     return say("summary_remove", { ...which, line: line(params["line"]) });
+  }
+  if (content["kind"] === "user.remove") {
+    return say("summary_remove_user", { ...which, account: `lan:${text(params["name"])}` });
   }
   if (content["kind"] !== "line.rules") return say("summary", which);
   try {
@@ -461,6 +501,7 @@ function rulesLines(draw: Draw, params: Record<string, unknown>): string[] {
   if (changes.other.length > 0) {
     lines.push(`  ${say("other_changes")}`, ...changes.other.map(show));
   }
+  lines.push(...unknownDevices(params["unknown_devices_shown"], draw));
   const given = params["names_released"];
   const released = Array.isArray(given) ? (given as Record<string, unknown>[]) : [];
   return [...lines, ...releasedLines(draw, released), ...fullTexts(draw, params)];
@@ -478,4 +519,14 @@ function fullTexts({ say }: Draw, params: Record<string, unknown>): string[] {
     `  ${say("rules_now")}`,
     ...block(params["previous"]),
   ];
+}
+
+/** user.add's devices that came in by an earlier code and never connected: their records go. */
+function neverConnectedLines(devices: unknown, say: PageWords): string[] {
+  if (!Array.isArray(devices)) return [];
+  return devices.flatMap((d: { device?: unknown; device_name?: unknown }) => [
+    `  ${say("never_connected")}`,
+    ...nameLines(say("device_name"), d.device_name),
+    `  ${say("its_check_code", { code: text(checkCode(String(d.device))) })}`,
+  ]);
 }

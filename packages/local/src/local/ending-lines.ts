@@ -92,6 +92,9 @@ export class EndingLines {
     const fresh = this.o.removals.ending({
       line,
       by: n.device_name,
+      ...(n.removed.owner || n.removed.account === undefined
+        ? {}
+        : { owner_removed: n.removed.account }),
       at: n.at,
       learned_at: learned,
       clears_at,

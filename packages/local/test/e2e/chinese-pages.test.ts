@@ -12,10 +12,10 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { stripVTControlCharacters } from "node:util";
-import { COMMAND_NAMES } from "../../src/cli/command-names.ts";
 import { width } from "../../src/cli/picker.ts";
 import { freePort } from "../hub/ports.ts";
 import { type Answer, type Device, devices, PASS } from "./devices.ts";
+import { englishLeft } from "./english-left.ts";
 import { NOT_AMONG_FEW } from "./few.ts";
 import { E2E_COLUMNS_ENV } from "./root.ts";
 import { CHECK_CODE, USER_CODE } from "./steps.ts";
@@ -23,33 +23,9 @@ import { CHECK_CODE, USER_CODE } from "./steps.ts";
 const COLUMNS = 60;
 const SCREENS = process.env["BL_TEST_SCREENS"] || null;
 
-/**
- * What is no sentence of ours: a command by its name with its options, what stands for their values
- * and an address, not the words that go on after it; a path; the line that is in English on
- * purpose.
- */
-const NOT_OURS: readonly RegExp[] = [
-  new RegExp(
-    `\\b(?:batolin|btl) (?:${[...COMMAND_NAMES].sort((a, b) => b.length - a.length).join("|")})(?![\\w-])` +
-      "(?: (?:--[a-z][a-z-]*|[<[][^>\\]]*[>\\]]+|[\\d.:]+))*",
-    "g",
-  ),
-  /(?:~|\/)[\w.@/-]+/g,
-  /English: .*/g,
-];
 /** The lines too wide for the window; a path is not cut on purpose: whole, it can be copied. */
 const tooWide = (page: string): string[] =>
   page.split("\n").filter((l) => width(l.replace(/(?:~|\/)[\w.@/-]+/g, "/…")) > COLUMNS);
-/**
- * English left on a page: four words in a row, which no name or term here has. Three or fewer
- * ("nothing was sent") are not seen by this: the samples have each sentence beside its English.
- */
-const english = (page: string): string[] =>
-  page.split("\n").flatMap((l) => {
-    const rest = NOT_OURS.reduce((text, r) => text.replace(r, "·"), l);
-    return /[A-Za-z][a-z']+(?: [A-Za-z][a-z']+){3,}/.exec(rest)?.[0] ?? [];
-  });
-
 // Fails if English that goes on after a command ("run this, and then …") passes for a part of it.
 it("English is seen beside a command too", () => {
   for (const left of [
@@ -58,14 +34,14 @@ it("English is seen beside a command too", () => {
     "执行 batolin seat clear dev --line team once the cause is dealt with",
     "this device takes part in no line on the LAN hub",
   ])
-    assert.equal(english(left).length, 1, left);
+    assert.equal(englishLeft(left).length, 1, left);
   for (const ours of [
     "再执行 batolin device lines add team，或者 batolin hub start --listen <address>[:<port>]",
     "默认的 line：default（规则：~/.batolin/lines/default/rules.json）",
     "claude-code 0.3.0（内置）；在每个会话里说：加入 batolin 的 team 这条 line，当 <名字>",
     "  English: batolin language en",
   ])
-    assert.deepEqual(english(ours), [], ours);
+    assert.deepEqual(englishLeft(ours), [], ours);
 });
 
 describe("the main path in Chinese, every part a process of its own", {
@@ -100,7 +76,7 @@ describe("the main path in Chinese, every part a process of its own", {
       }
       assert.equal(code, 0, `${name}\n${text}`);
       assert.match(text, /\p{Script=Han}/u, name);
-      assert.deepEqual(english(text), [], `${name}\n${text}`);
+      assert.deepEqual(englishLeft(text), [], `${name}\n${text}`);
       return text;
     };
     const pass = (when: RegExp): Answer => ({ when, type: PASS });

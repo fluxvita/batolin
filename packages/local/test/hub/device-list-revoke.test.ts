@@ -64,6 +64,31 @@ describe("device.list's last_seen, best effort (5.10)", () => {
 });
 
 describe("device.revoke's params and the administrator's last device (5.10, 5.11)", () => {
+  // Fails if the answer says whether another person has that computer: a name mistyped, an id there
+  // is none of and another person's are answered alike, to the administrator and to anyone else; or
+  // if the administrator is not told what to do about another person's.
+  it("none of one's own: the same answer whatever there is, by who asks", async (t) => {
+    const r = await rig(t);
+    const { admin, other } = r.members;
+    const asked = async (by: typeof admin, params: Record<string, unknown>) =>
+      JSON.stringify((await r.submit(await r.connect(by), by, "device.revoke", params))["error"]);
+    const answers = async (by: typeof admin, theirs: typeof admin) =>
+      new Set([
+        await asked(by, { device: theirs.device.id }),
+        await asked(by, { device: "N".repeat(43) }),
+        await asked(by, { device_name: "no-such" }),
+        await asked(by, { device_name: "box".concat(by === admin ? "2" : "") }),
+      ]);
+    const [toAdmin, more] = await answers(admin, other);
+    const [toOther, moreToo] = await answers(other as typeof admin, admin);
+    assert.deepEqual([more, moreToo], [undefined, undefined], "one answer each");
+    assert.match(
+      toAdmin ?? "",
+      /you have no such device\. .*theirs to revoke; .*hub user remove <name>/,
+    );
+    assert.match(toOther ?? "", /"message":"you have no such device"/);
+  });
+
   // Fails if both or neither of device and device_name are taken, another account's device or a
   // name not of this account is anything but not_found, or the content does not hold the
   // device's id and its name then.

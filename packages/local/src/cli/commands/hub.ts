@@ -72,6 +72,8 @@ import { waiting } from "../waiting.ts";
 import { inARow, type Language } from "../words/catalogue.ts";
 import { joinWords } from "../words/device-join.ts";
 import { type HubWords, hubWords } from "../words/hub.ts";
+import { personWords } from "../words/person.ts";
+import { resetByAdministrator } from "./hub-user.ts";
 
 function noArguments(positionals: string[], language: Language): void {
   if (positionals.length > 0) {
@@ -290,27 +292,32 @@ export function movedAwayLines(m: HubStatus["moved_away"], language: Language): 
  * of the hub's data directory, with the reset file the member device on this machine wrote
  * (batolin device confirm-key reset --local). The running hub checks <name> is its administrator
  * and the file's device is theirs and connected from this machine, then revokes every confirm key
- * of the account and registers the new one. Operators only. Without --local (user.reset, a reset
- * code) is 0.4.0's.
+ * of the account and registers the new one. Operators only. Without --local: the administrator gives
+ * another person a reset code (hub-user.ts).
  */
 export const hubUserReset: Command = {
   name: "hub user reset",
   summary:
-    "reset the LAN hub administrator's confirm key on this machine (every passphrase forgotten)",
-  usage: "batolin hub user reset <name> --local --key <reset file>",
-  options: { local: { type: "boolean" }, key: { type: "string" } },
+    "a reset code for a person who forgot every passphrase; --local: the administrator's own",
+  usage:
+    "batolin hub user reset <name> [--passphrase-file <path>] | <administrator> --local --key <reset file>",
+  options: {
+    local: { type: "boolean" },
+    key: { type: "string" },
+    "passphrase-file": { type: "string" },
+  },
+  chinese: true,
   async run(ctx, { values, positionals }) {
-    if (positionals.length !== 1) throw new UsageError("takes the administrator's name");
+    const [language, out] = [await ctx.language("stderr"), await ctx.language("stdout")];
+    const [say, result] = [personWords(language), personWords(out)];
+    if (positionals.length !== 1) throw new UsageError(say("one_account"));
     if (values["local"] !== true) {
-      throw new UsageError(
-        "only --local is in this version: the administrator, on the hub's machine",
-      );
+      if (values["key"] !== undefined) throw new UsageError(say("key_with_local"));
+      return resetByAdministrator(ctx, positionals[0] as string, values["passphrase-file"]);
     }
     const keyFile = values["key"];
     if (typeof keyFile !== "string") {
-      throw new UsageError(
-        "--key names the reset file batolin device confirm-key reset --local wrote",
-      );
+      throw new UsageError(say("key_names"));
     }
     const name = positionals[0] as string;
     const dir = await operatorHubDir(ctx, "hub user reset");
@@ -326,8 +333,7 @@ export const hubUserReset: Command = {
     if (answer === null) {
       throw new RequestError({
         code: "unavailable",
-        message:
-          "no hub runs on this machine: start it first (batolin hub start), then run this again",
+        message: say("no_hub"),
       });
     }
     if (answer.status !== 200) {
@@ -340,9 +346,9 @@ export const hubUserReset: Command = {
     }
     ctx.emit({ state: "reset", name, device_id: file.device_id, ...answer.body }, () =>
       [
-        `${name}'s confirm keys are revoked; the new one is registered for the device ${file.device_id}.`,
-        "That device confirms with its new passphrase now. The administrator's other devices confirm",
-        "nothing until they are revoked and join again (batolin device join --lan).",
+        result("reset_local", { name, device: file.device_id }),
+        result("reset_local_now"),
+        result("reset_local_others"),
       ].join("\n"),
     );
     return EXIT.ok;
