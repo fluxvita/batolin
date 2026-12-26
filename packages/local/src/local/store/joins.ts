@@ -41,8 +41,8 @@ export interface DepartureRecord extends SessionKey, SessionProcess {
   /** The seat it left; null when not recorded. */
   line: string | null;
   seat: string | null;
-  /** By itself, or an operator gave its seat to another session. */
-  why: "left" | "rebound" | null;
+  /** By itself, an operator gave its seat to another session, or the seat was unregistered. */
+  why: "left" | "rebound" | "unregistered" | null;
 }
 
 /** How long a process that left is remembered: none runs for longer, to speak of. */

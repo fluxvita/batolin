@@ -61,6 +61,7 @@ export type JoinRefusal =
   | "admin"
   | "superseded"
   | "rebound"
+  | "unregistered"
   | "left";
 
 /** 4.14 local.status `joins_refused`. */

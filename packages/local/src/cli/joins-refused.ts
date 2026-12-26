@@ -44,6 +44,8 @@ export function joinRefusedLine(r: JoinRefused, holder: string | null, language:
       });
     case "rebound":
       return say("join_rebound", { ...its, command });
+    case "unregistered":
+      return say("join_unregistered", its);
     case "left":
       return say("join_left", its);
     case "admin":

@@ -194,6 +194,9 @@ describe("session.leave (4.2, 4.13, 4.14)", () => {
       await s.only();
       await s.list(a);
       assert.equal(code(await s.claim("a", 200, "dev")), "session_held", `${who}, opened again`);
+      // Told as what it was: not that the session left by itself.
+      const refused = s.adapters?.joined.refused().map((r) => [r.session_id, r.seat, r.reason]);
+      assert.deepEqual(refused, [["a", "dev", "unregistered"]], who);
       assert.equal(s.store.identities.seat("team", "dev"), null);
       await s.list({ ...a, name: "team:qa" });
       ok(await s.claim("a", 200, "qa"));

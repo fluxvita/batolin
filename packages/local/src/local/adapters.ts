@@ -661,7 +661,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   takenFrom(
     [line, seat]: readonly [string, string],
     instance: InstanceRecord,
-    why: "left" | "rebound",
+    why: "left" | "rebound" | "unregistered",
     start: RecordedStart | null = instance.hostStart,
   ): void {
     const { host, sessionId, hostEnv } = instance;
@@ -699,7 +699,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       .liveInstancesOf(host)
       .some((x) => x.instance.sessionId === sessionId && (x.line !== line || x.seat !== seat));
     if (another || this.joinOf(host, sessionId) !== null) return null;
-    this.takenFrom([line, seat], instance, "left");
+    this.takenFrom([line, seat], instance, "unregistered");
     const s = this.listed.get(host)?.find((x) => x.session_id === sessionId);
     return s === undefined || instance.ended !== null ? null : { host, session_name: s.name };
   }

@@ -318,6 +318,12 @@ describe("batolin join and leave, in a session of its own process", { skip: NOT_
       assert.equal(await seat("dev"), undefined, `dev, ${when}`);
     };
     await gone("at the next lists");
+    // Said beside the seats, as it is: the person removed it, the session did not leave.
+    const status = await box.ok(["status", "team"]);
+    assert.match(
+      status.stdout,
+      /session “team:fe” is not team:fe any more: the seat was removed \(seat unregister\)/,
+    );
     await box.ok(["local", "stop"]);
     await box.ok(["line", "ls"]);
     await h.attach();

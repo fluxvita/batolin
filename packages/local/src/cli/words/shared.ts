@@ -72,6 +72,8 @@ export const en = {
     "{who} is {seat} no more: {other} took the seat while it was closed; to have it back: batolin join {seat} in it, once the other is closed or to wait for that, or at once: {command}",
   join_rebound:
     "{who} is not {seat}: the seat was given to another session (seat rebind); to have it back: batolin join {seat} in it, or {command}",
+  join_unregistered:
+    "{who} is not {seat} any more: the seat was removed (seat unregister), and its name does not make it one again; to have it back: batolin join {seat} in it",
   join_left:
     "{who} is not {seat}: it left the seat itself (batolin leave); batolin join {seat} in it, or a new name, brings it back",
   join_admin:
@@ -243,6 +245,10 @@ export const zh: Chinese<typeof en> = {
   join_rebound: [
     "88b9a44e",
     "{who} 不是 {seat}：这个席位交给了另一个会话（seat rebind）。要拿回来，在它里面执行 batolin join {seat}，或者 {command}",
+  ],
+  join_unregistered: [
+    "751b8e2e",
+    "{who} 不再是 {seat}：这个席位被注销了（seat unregister），名字没变也不会自己变回来。要它再当这个席位，在它里面执行 batolin join {seat}",
   ],
   join_left: [
     "fe68a8c1",
