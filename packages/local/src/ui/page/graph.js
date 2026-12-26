@@ -1716,7 +1716,7 @@ const T_PAD = 24;
  *   elevated?: boolean }} TNode
  * @typedef {{ seat: string, title: string, reason: "failed" | "blocked" | "ask" | "critical",
  *   priority: string | null, subtitle: string, pct: number | null,
- *   healthTier: "ok" | "warn" | "critical" | null, obj: StateObject }} TAttentionItem
+ *   healthTier: "healthy" | "warm" | "critical" | null, obj: StateObject }} TAttentionItem
  * @typedef {{ count: number, seats: string[], items: TAttentionItem[] }} TAttentionLane
  * @typedef {{ x: number, y: number, w: number, h: number, seat: string, title: string,
  *   reason: "failed" | "blocked" | "ask" | "critical", reasonLabel: string, subtitle: string,

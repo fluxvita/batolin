@@ -3225,6 +3225,22 @@ export function normalizeWildcardPools(rawLocal, line) {
 }
 
 /**
+ * Collects non-empty `deviceName` entries from normalized wildcard seat pools (#814).
+ * @param {readonly WildcardPool[]} pools
+ * @returns {Set<string>}
+ */
+export function wildcardDeviceNames(pools) {
+  /** @type {Set<string>} */
+  const out = new Set();
+  for (const w of pools) {
+    if (typeof w.deviceName === "string" && w.deviceName !== "") {
+      out.add(w.deviceName);
+    }
+  }
+  return out;
+}
+
+/**
  * Finds the active wildcard pool matching a proposed seat name (`name` must be strictly longer
  * than `prefix`, valid per §4.1, and the pool must not be refused).
  * @param {WildcardPool[]} pools

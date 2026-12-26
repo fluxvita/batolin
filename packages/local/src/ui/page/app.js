@@ -102,6 +102,7 @@ import {
   shouldNudgeInQuietMode,
   taskTreeSummary,
   threadOrder,
+  wildcardDeviceNames,
 } from "./threads.js";
 import { createWakesNote } from "./wakes.js";
 
@@ -2138,7 +2139,7 @@ function renderAll() {
       });
     } else if (!page.entryMode && !cameraInteracting) {
       const wildcards = normalizeWildcardPools(page.localRawStatus, page.line ?? "");
-      const wcDevices = new Set(wildcards.map((w) => w.device).filter((d) => d !== ""));
+      const wcDevices = wildcardDeviceNames(wildcards);
       page.lastLayout = renderTerritoryCanvas({
         doc: document,
         viewportEl: el("territory-viewport"),

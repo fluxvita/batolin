@@ -237,9 +237,9 @@ export function renderTerritoryCanvas(ctx) {
       );
       card.append(topRow, te(doc, "div", clip(item.subtitle, 76), { className: "attn-card-sub" }));
 
-      if (item.pct !== null && (item.healthTier === "critical" || item.healthTier === "warn")) {
+      if (item.pct !== null && (item.healthTier === "critical" || item.healthTier === "warm")) {
         const bar = doc.createElement("span");
-        bar.className = "attn-card-bar";
+        bar.className = `attn-card-bar is-${item.healthTier}`;
         const fill = doc.createElement("i");
         fill.style.width = `${Math.min(100, Math.max(8, item.pct))}%`;
         bar.append(fill);
@@ -853,18 +853,19 @@ export function renderTerritoryCanvas(ctx) {
       dn.textContent = visible(clip(enc.name, 18));
       eg.append(dn);
 
+      const hasWildcard = !enc.isForeign && ctx.wildcardDevices?.has(enc.name) === true;
+      if (hasWildcard) eg.setAttribute("data-has-wildcard", "true");
       const canSpawnHere =
-        typeof ctx.onAddAgent === "function" &&
-        !enc.asleep &&
-        (enc.local || ctx.wildcardDevices?.has(enc.name) === true);
+        typeof ctx.onAddAgent === "function" && !enc.asleep && (enc.local || hasWildcard);
 
+      const baseTag = enc.asleep ? "SLEEP" : enc.local ? "LOCAL" : "RELAY";
       const tag = svgEl(doc, "text", {
         x: enc.x + enc.w - (canSpawnHere ? 32 : 11),
         y: enc.y + 20,
         "text-anchor": "end",
-        class: `t-encl-tag${enc.local ? "" : " remote"}`,
+        class: `t-encl-tag${enc.local ? "" : " remote"}${hasWildcard ? " has-wildcard" : ""}`,
       });
-      tag.textContent = enc.asleep ? "SLEEP" : enc.local ? "LOCAL" : "RELAY";
+      tag.textContent = hasWildcard ? `${baseTag} · *` : baseTag;
       eg.append(tag);
 
       if (canSpawnHere) {

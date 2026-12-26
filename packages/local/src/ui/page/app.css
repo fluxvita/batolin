@@ -13979,7 +13979,8 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
   background: linear-gradient(90deg, #38bdf8, #10b981);
 }
 .attn-card.is-critical .attn-card-bar > i,
-.attn-card.is-failed .attn-card-bar > i {
+.attn-card.is-failed .attn-card-bar > i,
+.attn-card .attn-card-bar.is-critical > i {
   background: var(--bad);
 }
 .canvas-stage.has-attn-lane .account-rail {
