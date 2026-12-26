@@ -262,3 +262,38 @@ test("opened again: only closed, left, removed, given away, and a no", async (t)
   assert.match(waits, /whether to wait for the seat/);
   assert.equal(`${given}${waits}`.includes("\u001b"), false);
 });
+
+// The same local process, by Antigravity's hook as it asks it. Fails if a conversation is told more than
+// once a day, or not again once it is out of its seat anew.
+test("Antigravity's hook with a real local process: once, and again when it left again", async (t) => {
+  const s = await sessionsRig(t);
+  const a = { ...s.sessions.a, name: "team:dev" };
+  await s.list(a, s.sessions.b);
+  const env = { BATOLIN_HOME: s.sb.home, ANTIGRAVITY_CONVERSATION_ID: "a" };
+  const turn = async () => {
+    const stdin = new PassThrough();
+    stdin.end(JSON.stringify({ conversationId: "a", invocationNum: 0 }));
+    // The rig's sessions are Claude Code's: told apart by their processes here.
+    const exchange = clientExchange({ env });
+    const out = await runAntigravityHook({
+      ...{ event: "PreInvocation", stdin, env, pid: process.pid },
+      ...{ startedAt: Date.now(), elapsedMs: () => 0 },
+      exchange: ({ hello, requests }, ms) => {
+        const { session_hint: _, ...rest } = hello;
+        return exchange({ hello: rest, requests }, ms);
+      },
+      wasSeat: (value) => wasSeatSaid(env, value, "batolin"),
+    });
+    const { injectSteps } = JSON.parse(out) as { injectSteps: { userMessage: string }[] };
+    return injectSteps.map((x) => x.userMessage).join("");
+  };
+  ok(await s.join("a", "team:dev"));
+  assert.doesNotMatch(await turn(), /no seat now/);
+  ok(await s.from("a", "session.leave"));
+  assert.match(await turn(), /It left the seat on .*batolin join team:dev/);
+  assert.equal(await turn(), "", "the same day");
+  ok(await s.join("a", "team:dev"));
+  ok(await s.from("terminal", "seat.unregister", { seat: "dev" }, { line: "team" }));
+  assert.match(await turn(), /The seat was removed on /);
+  assert.equal(await turn(), "");
+});
