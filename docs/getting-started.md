@@ -205,7 +205,7 @@ Written by hand, run `batolin status` to have it taken up at once. To pause a se
 
 If its directory was not trusted, `tester` shows as failed and `batolin doctor` says so: trust the directory as above, then `batolin seat clear tester`.
 
-## 7. Antigravity, dsh and Codex on the same computer
+## 7. Antigravity, dsh, Codex and OpenCode on the same computer
 
 ### 7.1 Antigravity
 
@@ -343,18 +343,21 @@ It runs in the profile `batolin` unless `--profile` names another; `--account <D
 
 **Watch a seat's conversation:** `btl seat show coder --follow --transcript` (read-only, on this computer, and only for you). No command enters a dsh session; open it in dsh's web.
 
-### 7.3 Codex, for trying out
+### 7.3 Codex and OpenCode, for trying out
 
-**Who:** taking a Codex account in is your choice; your agent can run the commands when you ask.
+**Who:** taking them in is your choice; your agent can run the commands when you ask.
 
-From 0.4.0 on. Read `btl guide --host codex` first, in your own terminal: what such a seat may do, what it costs, and what has not been tried yet. Then:
+From 0.4.0 on. Read `btl guide --host codex` or `btl guide --host opencode` first, in your own terminal: what such a seat may do, what it costs, and what has not been tried yet. Then:
 
 ```sh
 btl account add --host codex
 btl seat add reviewer --host codex --cwd ~/projects/app   # a git repository
+
+btl account add --host opencode   # OpenCode 2.6, logged in with a provider's key
+btl seat add reader --host opencode --cwd ~/projects/app
 ```
 
-Only the sessions batolin starts are seats: a Codex session you open yourself cannot join. By default the seat only reads files.
+Only the sessions batolin starts are seats: a session of theirs you open yourself cannot join. By default such a seat only reads files.
 
 # Part 2: several computers
 

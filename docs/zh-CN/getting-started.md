@@ -207,7 +207,7 @@ btl seat add tester --host claude-code --cwd ~/projects/app
 
 如果它的目录没被信任过，`tester` 显示为失败，`batolin doctor` 也会指出：照上面信任这个目录，再执行 `batolin seat clear tester`。
 
-## 7. 同一台电脑上的 Antigravity、dsh 和 Codex
+## 7. 同一台电脑上的 Antigravity、dsh、Codex 和 OpenCode
 
 ### 7.1 Antigravity
 
@@ -345,18 +345,21 @@ btl seat add coder --host dsh --cwd ~/projects/app --provider <provider> --model
 
 **看席位的会话**：`btl seat show coder --follow --transcript`（只读，只在这台电脑上，只给你本人）。没有命令能进入一个 dsh 会话；在 dsh 的 web 里打开它。
 
-### 7.3 Codex（试用）
+### 7.3 Codex 和 OpenCode（试用）
 
-**谁来做**：接不接入 Codex 账号由你决定；你吩咐了，命令 Agent 可以执行。
+**谁来做**：接不接入由你决定；你吩咐了，命令 Agent 可以执行。
 
-0.4.0 起可以用。先在你自己的终端里看 `btl guide --host codex`：这样的席位能做什么、花不花额度、哪些还没有试过。然后：
+0.4.0 起可以用。先在你自己的终端里看 `btl guide --host codex` 或 `btl guide --host opencode`：这样的席位能做什么、花不花额度、哪些还没有试过。然后：
 
 ```sh
 btl account add --host codex
 btl seat add reviewer --host codex --cwd ~/projects/app   # a git repository
+
+btl account add --host opencode   # OpenCode 2.6, logged in with a provider's key
+btl seat add reader --host opencode --cwd ~/projects/app
 ```
 
-只有 batolin 启动的会话能当席位，你自己打开的 Codex 会话加入不了。这个席位默认只能读文件。
+只有 batolin 启动的会话能当席位，你自己打开的加入不了。这样的席位默认只能读文件。
 
 # 第二部分：几台电脑
 
