@@ -21,6 +21,7 @@ import * as several from "../src/cli/words/several.ts";
 import * as shared from "../src/cli/words/shared.ts";
 import * as start from "../src/cli/words/start.ts";
 import * as startQuestions from "../src/cli/words/start-questions.ts";
+import * as status from "../src/cli/words/status.ts";
 import { nextStep } from "../src/hub/lan/accept-record.ts";
 import { rulesChanges } from "../src/hub/proposals/rules-diff.ts";
 import { contentOf, drawnIn, kept, SAMPLES } from "./confirm-samples.ts";
@@ -54,6 +55,7 @@ const CATALOGUES: Record<
   shared,
   start,
   "start-questions": startQuestions,
+  status,
 };
 const textsOf = (e: English) => (typeof e === "string" ? [e] : [e.one, e.other]);
 /** The 0-9 of the characters a name may have are no numbers; 10-20 and 0-95 are. */
@@ -177,11 +179,34 @@ const SAID_BY: Record<string, string[]> = {
   "hub stop": ["commands/hub.ts"],
   language: ["commands/language.ts"],
   "line share": ["commands/line-share.ts", "cloud-lines.ts", "proposal-wait.ts"],
+  status: [
+    "commands/status.ts",
+    "line-words.ts",
+    "ending-lines.ts",
+    "for-you.ts",
+    "joins-refused.ts",
+    "reply-blocked.ts",
+    "unclaimed-names.ts",
+    "doctor-wildcard.ts",
+    "../near-limit.ts",
+  ],
   start: ["commands/start.ts", "commands/several.ts", "start-questions.ts", "allow-question.ts"],
 };
 /** Commands of such a file that are English still: each from where it begins to its end. */
 const ENGLISH_STILL: Record<string, string[]> = {
   "commands/device-lines.ts": ["deviceLines", "deviceLinesRemove"],
+  // What send says.
+  "../near-limit.ts": ["sentNotes"],
+  "commands/status.ts": [
+    "described",
+    "showSeat",
+    "usageText",
+    "openText",
+    "seatShow",
+    "followSeat",
+    "entryLine",
+    "wait",
+  ],
   "commands/hub.ts": [
     "hubUserReset",
     "hubAccept",
@@ -221,6 +246,7 @@ const STAYS: RegExp[] = [
   /^batolin [a-z -]+ --[a-z-]+$/,
   /^batolin account add (?:<directory>$|--host \$\{)/,
   /^batolin device lines add \$\{wanted\./,
+  /^batolin seat rebind \$\{seat\} /,
   // start: said to a session, or where no person reads at a terminal.
   /^--several asks in a terminal, /,
   /^\$\{SEVERAL\} is for an operator: /,

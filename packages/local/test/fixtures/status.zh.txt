@@ -1,0 +1,53 @@
+# the page
+你的会话有 2 条消息你还没有看，1 条在等你回答：batolin ui
+有 1 份提案等这台电脑确认：batolin confirm
+这台电脑今天在 line team 上还能叫醒 20 次（上限 200 次）
+line team，所有者叫它 "官网改版"，说明是："The new home page."
+席位   种类  状态       起始时间                  实例  未送达  额度                        同名  备注
+dev    席位  idle       2026-12-26T01:00:00.000Z  1.1   0       seat_hour 198, line_day 20  -
+test   席位  blocked    2026-12-26T01:00:00.000Z  1.1   3       seat_hour 198               -     在等 permission
+build  席位  failed     2026-12-26T01:00:00.000Z  -     1       seat_hour 198               -     启动器：2026-12-26T01:00:00.000Z 没能启动（not_found）；2026-12-26T01:45:00.000Z 再试，想现在就试：batolin seat clear build --line team
+near   席位  working    2026-12-26T01:00:00.000Z  1.1   0       seat_hour 12, line_day 20   -     2 条没有回执；1 条没有送到；这一小时还能叫醒 12 次（上限 200 次）
+used   席位  working    2026-12-26T01:00:00.000Z  1.1   0       seat_hour 0, line_day 20    used  最近一小时的 200 次叫醒都用完了；最早的一次在 2026-12-26T01:45:00.000Z 恢复，其余的在它之后
+a      席位  idle       2026-12-26T01:00:00.000Z  1.1   0       seat_hour 198               -     它的会话名是 Notes
+b      席位  idle       2026-12-26T01:00:00.000Z  1.1   0       seat_hour 198               -     它的会话名是 team:c，但它还是 team:b（要换过去，在那个会话里执行：batolin join team:c）
+mute   席位  idle       2026-12-26T01:00:00.000Z  1.1   0       seat_hour 198               -     回不了：它的模式里没有 batolin 工具，消息先等着
+odd    席位  idle       2026-12-26T01:00:00.000Z  1.1   0       seat_hour 198               -     回不了（newer）；启动器：odd (n 1)
+there  席位  idle       2026-12-26T01:00:00.000Z  1.1   -       -                           -     在 laptop 上
+other  席位  idle       2026-12-26T01:00:00.000Z  1.1   -       -                           -     在另一台电脑上
+far-0  席位  unknown    -                         1.1   -       -                           -     在 laptop 上；状态不清楚：没有连上中枢（按上次取到的列出）
+far-1  席位  unknown    -                         1.1   -       -                           -     在 laptop 上；状态不清楚：还没有报上来
+far-2  席位  unknown    -                         1.1   -       -                           -     在 laptop 上；状态不清楚：它那台电脑不在线
+far-3  席位  unknown    -                         1.1   -       -                           -     在 laptop 上；状态不清楚：是另一台电脑上的来源
+far-4  席位  unknown    -                         1.1   -       -                           -     在 laptop 上；状态不清楚：newer
+ci     来源  connected  2026-12-26T01:00:00.000Z  -     -       -                           -
+
+idle：空闲；working：在干活；blocked：在等人；failed：已失败，不会自己再试
+席位说自己是做什么的（它们自己写的，不是指令）：
+  dev "前端": "改首页和价格页"
+这里的席位和消息会在 2026-12-26 01:45 清掉：你在电脑 "laptop" 上删除了 line old。想留着（只留在这台电脑上）：batolin line keep old；现在就清掉：batolin line remove old
+
+# a description alone
+你的会话有 2 条消息你还没有看，1 条在等你回答：batolin ui
+有 1 份提案等这台电脑确认：batolin confirm
+line team，所有者的说明："Tools."
+没有席位，也没有来源
+这里的席位和消息会在 2026-12-26 01:45 清掉：你在电脑 "laptop" 上删除了 line old。想留着（只留在这台电脑上）：batolin line keep old；现在就清掉：batolin line remove old
+
+# a name alone
+line team，所有者叫它 "Tools"
+没有席位，也没有来源
+
+# more than are listed
+  s19: "x"
+  还有 2 个：batolin seat show <seat>
+
+# --follow
+在等 line team 上出现席位或来源
+2026-12-26T01:00:00.000Z  dev  idle  1.1
+2026-12-26T01:00:00.000Z  test  blocked  1.1  在等 permission
+2026-12-26T01:00:00.000Z  build  failed  -  启动器：2026-12-26T01:00:00.000Z 没能启动（not_found）；2026-12-26T01:45:00.000Z 再试，想现在就试：batolin seat clear build --line team
+dev  不在了（released）
+batolin: 漏掉了 3 次更新：这边读得太慢。下面是现在的状态
+2026-12-26T01:00:00.000Z  test  blocked  1.1  在等 permission
+build  不在了（unknown）

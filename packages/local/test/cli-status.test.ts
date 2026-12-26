@@ -440,6 +440,7 @@ describe("status --follow's output after lost", () => {
         stderr: { write: (s: string) => err.push(s) } as never,
       },
       "default",
+      { out: "en", err: "en" },
     );
     const state = (seat: string) => ({
       event: "state",
@@ -475,6 +476,7 @@ describe("status --follow's output after lost", () => {
           stderr: { write: () => true } as never,
         },
         "default",
+        { out: "en", err: "en" },
       );
     const state = (seat: string, state: string, used: number) => ({
       event: "state",
@@ -537,6 +539,7 @@ describe("batolin status: names on other devices (4.13, 4.14 remote_reason)", ()
     const note = (name_mismatch: string, follows_name: boolean | null) =>
       statusRow(
         remote({ device_name: null, remote_reason: null, name_mismatch, follows_name }),
+        "en",
       ).join(" ");
     assert.match(note("team:qa", false), /it is still team:ops .*batolin join team:qa/);
     assert.doesNotMatch(note("notes", false), /notes/);
@@ -550,7 +553,7 @@ describe("batolin status: names on other devices (4.13, 4.14 remote_reason)", ()
   // the device is not named: another user's), its state's absence not said with its reason, or
   // its undelivered and a missing since are shown as this device's numbers.
   it("on which device; why its state is unknown", () => {
-    assert.deepEqual(statusRow(remote({})), [
+    assert.deepEqual(statusRow(remote({}), "en"), [
       "ops",
       "seat",
       "working",
@@ -563,27 +566,32 @@ describe("batolin status: names on other devices (4.13, 4.14 remote_reason)", ()
     ]);
     const never = statusRow(
       remote({ state: "unknown", since: null, instance: null, remote_reason: "not_reported" }),
+      "en",
     );
     assert.equal(never[3], "-");
     assert.equal(never[8], "on laptop; state unknown: not reported yet");
     assert.equal(
       statusRow(
         remote({ device_name: null, state: "unknown", remote_reason: "holder_offline" }),
+        "en",
       )[8],
       "on another device; state unknown: its device is offline",
     );
     assert.equal(
-      statusRow(remote({ state: "unknown", remote_reason: "offline" }))[8],
+      statusRow(remote({ state: "unknown", remote_reason: "offline" }), "en")[8],
       "on laptop; state unknown: not connected to the hub (listed as last pulled)",
     );
-    const source = statusRow({
-      line: "team",
-      seat: "hook",
-      state: "unknown",
-      since: null,
-      usage: null,
-      remote_reason: "source",
-    });
+    const source = statusRow(
+      {
+        line: "team",
+        seat: "hook",
+        state: "unknown",
+        since: null,
+        usage: null,
+        remote_reason: "source",
+      },
+      "en",
+    );
     assert.deepEqual(
       [source[1], source[8]],
       ["source", "on another device; state unknown: a source on another device"],
@@ -600,7 +608,7 @@ describe("batolin status: names on other devices (4.13, 4.14 remote_reason)", ()
       waiting_for: "\u001b[31mred\u009b",
       state: "blocked",
     });
-    const texts = [...statusRow(evil), showSeat(evil)];
+    const texts = [...statusRow(evil, "en"), showSeat(evil)];
     // No C0 or C1 control character but the newlines seat show puts between its lines.
     const control = (c: string) => {
       const n = c.codePointAt(0) as number;
@@ -609,7 +617,7 @@ describe("batolin status: names on other devices (4.13, 4.14 remote_reason)", ()
     for (const text of texts) {
       assert.ok(![...text].some(control), JSON.stringify(text));
     }
-    assert.match(statusRow(evil)[8] as string, /waiting for \?\[31mred\?/);
+    assert.match(statusRow(evil, "en")[8] as string, /waiting for \?\[31mred\?/);
     assert.match(showSeat(evil), /where: on laptop/);
   });
 });
@@ -653,6 +661,7 @@ describe("batolin status: this device's wildcard seats first (4.8)", () => {
       const ctx = {
         json,
         signal: new AbortController().signal,
+        language: async () => "en",
         connect: async () => client,
         emit: (result: unknown, text: () => string) => out.push(json ? result : text()),
       } as never;
@@ -692,6 +701,7 @@ describe("batolin status: sessions not back in the seat they joined (4.2)", () =
       const ctx = {
         json,
         signal: new AbortController().signal,
+        language: async () => "en",
         connect: async () => client,
         emit: (result: unknown, text: () => string) => out.push(json ? result : text()),
       } as never;
@@ -723,6 +733,7 @@ describe("batolin status: proposals waiting for this device (4.13 #258)", () => 
     const ctx = {
       json,
       signal: new AbortController().signal,
+      language: async () => "en",
       connect: async () => client,
       emit: (result: unknown, text: () => string) => out.push(json ? result : text()),
     } as never;
@@ -782,6 +793,7 @@ describe("batolin status: what comes first, both (4.13, 4.8)", () => {
     };
     const ctx = {
       json: false,
+      language: async () => "en",
       signal: new AbortController().signal,
       connect: async () => client,
       emit: (_r: unknown, text: () => string) => out.push(text()),
