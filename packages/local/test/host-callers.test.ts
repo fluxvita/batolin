@@ -36,6 +36,7 @@ import {
   looksLikeHostProcess,
   ProcessSnapshots,
   parseProcessTable,
+  runsManySessions,
 } from "../src/local/proctree.ts";
 import { runPs } from "../src/local/ps.ts";
 import type { Store } from "../src/local/store/store.ts";
@@ -90,6 +91,23 @@ const SESSIONS: [string, string, string, string][] = [
     "codex",
     "codex",
     "/Users/alice/.codex/packages/app-server-daemon/current/bin/codex app-server --listen unix://",
+  ],
+  ["opencode", "opencode", "opencode", "/Users/alice/.opencode/bin/opencode"],
+  ["opencode for a seat's batch", "opencode", "opencode", "opencode acp"],
+  ["opencode by npm", "opencode", "node", `${NODE} ${NPM}/bin/opencode`],
+  // It runs the sessions of others: their commands are its children.
+  ["opencode's server", "opencode", "opencode", "opencode serve --port 0"],
+  // npm's @opencode/cli: its program is named so on macOS and Linux too, and each process of it has
+  // a server below it, where the sessions' commands run.
+  ["opencode of @opencode/cli", "opencode", "opencode.exe", `${NPM}/bin/opencode acp`],
+  ["its other name", "opencode", "opencode.exe", "opencode2"],
+  // Linux names a process by the link it was started by.
+  ["its other name on Linux", "opencode", "opencode2", "/usr/bin/opencode2 acp"],
+  [
+    "its server",
+    "opencode",
+    "opencode.exe",
+    `${NPM}/lib/node_modules/@opencode/cli/bin/opencode.exe serve --stdio --port 0`,
   ],
   ["agy", "antigravity", "agy", "/Users/alice/.local/bin/agy --conversation 26075eb0"],
   [
@@ -286,6 +304,11 @@ const INSTALLED: Record<string, [how: string, name: string, ...lines: string[]][
     ["its installer", "node", "node /Users/alice/.local/share/dsh/bin/dsh", "node ./dsh web"],
   ],
   antigravity: [["its installer", "agy", "agy", "/Users/alice/.local/bin/agy --conversation 1"]],
+  opencode: [
+    ["npm", "opencode.exe", "opencode", "/n/@opencode/cli/bin/opencode.exe serve --stdio"],
+    ["Homebrew", "opencode", "opencode", "/opt/homebrew/bin/opencode serve --stdio"],
+    ["its installer", "opencode", "opencode", "/Users/alice/.opencode/bin/opencode serve --stdio"],
+  ],
 };
 
 describe("each host's processes, however it was installed (4.2)", () => {
@@ -333,6 +356,28 @@ it("a path is gone by only where the command line begins with one (4.14 exe_path
   const is = (args: string) => looksLikeHostProcess("2.1.358", args, h);
   assert.equal(is("/x/claude/versions/2.1.358 -p x"), true);
   assert.equal(is("./x/claude/versions/2.1.358 -p x"), false);
+});
+
+describe("a process of one session, or of several (4.2)", () => {
+  // Fails if OpenCode's server, with the sessions of others in it, is taken for one session's own
+  // process; or the process of a seat's batch is not.
+  it("opencode serve and opencode acp", () => {
+    const h = BUILTIN_HOST_PROCESS.find((x) => x.host === "opencode")?.hostProcess as HostProcess;
+    const of = (args: string) => [
+      looksLikeHostProcess("opencode", args, h),
+      runsManySessions("opencode", args, h),
+    ];
+    assert.deepEqual(of("opencode serve --port 0"), [false, true]);
+    assert.deepEqual(of("opencode acp"), [true, false]);
+    assert.deepEqual(of("opencode run serve it"), [true, false]);
+    // The same of npm's, whose program has another name.
+    const npm = (args: string) => [
+      looksLikeHostProcess("opencode.exe", args, h),
+      runsManySessions("opencode.exe", args, h),
+    ];
+    assert.deepEqual(npm("/n/bin/opencode acp"), [true, false]);
+    assert.deepEqual(npm("/n/@opencode/cli/bin/opencode.exe serve --stdio"), [false, true]);
+  });
 });
 
 describe("the script an interpreter runs, from one line of ps (4.14 scripts)", () => {

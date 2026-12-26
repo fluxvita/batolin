@@ -49,6 +49,9 @@ const SEATS = [
   seat("mute", "idle", { reply_blocked: "no_tool" }),
   seat("lost", "idle", { session_not_found: true, undelivered: 1 }),
   seat("odd", "idle", { reply_blocked: "newer", launcher: { code: "odd", n: 1 } }),
+  seat("again", "working", { host_note: { note: "retrying", batches: 0 } }),
+  seat("reads", "idle", { host_note: { note: "read_only_for_now", batches: 2 } }),
+  seat("tool", "idle", { host: "opencode", reply_blocked: "collaborators" }),
   remote("there", "laptop", null),
   remote("other", null, null),
   ...["offline", "not_reported", "holder_offline", "source", "newer"].map((r, i) =>

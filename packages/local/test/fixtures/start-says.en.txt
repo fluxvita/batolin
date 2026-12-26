@@ -25,7 +25,7 @@ other_version_entry: the local process started runs version 0.3.0, not 0.4.0 (th
 enabled_again: batolin was disabled: enabled again
 after_hub: Looking after this computer's hub
 to_hub: Connecting to this computer's hub again
-looking: Looking for Claude Code, dsh and Antigravity
+looking: Looking for your agents' programs
 gave_up: nothing done: you gave up
 version_is: version 0.3.0
 version_older: an older version
@@ -74,6 +74,7 @@ host_in: dsh: in
 host_taken: dsh: taken in
 codex_taken: dsh: taken in; for the seats batolin starts; the sessions you open are not seen yet
 dsh_taken: dsh: taken in; for the sessions you open, put batolin's plugin into a profile: batolin account add --host dsh --profile <name>
+seats_turned_on: dsh: turned on; for the seats batolin starts; the sessions you open are not seen yet
 host_on: dsh: on; plugin updated
 host_turned_on: dsh: turned on; plugin updated
 host_on_why: dsh: on; plugin updated: EACCES
@@ -82,6 +83,7 @@ host_not_on: dsh: not turned on: EACCES
 no_directory_antigravity: cannot be taken in: /opt/bin/dsh is not a directory (a file, or a link that leads nowhere): put that right, then run batolin start again
 no_config_antigravity: cannot be taken in yet, as it has no ~/.gemini/config: open Antigravity (the app or agy) once, then run batolin start again
 plugin_antigravity: Putting batolin's plugin into Antigravity
+host_alone_on: dsh: on
 plugin_dsh: Putting batolin's plugin into dsh
 dsh_put: dsh: batolin's plugin is in web: a dsh that is open with it loads it once you restart it
 dsh_back: dsh: batolin's plugin is in web

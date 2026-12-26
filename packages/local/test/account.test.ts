@@ -834,7 +834,7 @@ describe("account.add and account.remove for a host with one login (4.13, 4.14)"
   });
 });
 
-describe("batolin account --host antigravity (4.13)", () => {
+describe("batolin account --host, one login (4.13)", () => {
   async function cli(argv: string[], e: NodeJS.ProcessEnv) {
     const out: string[] = [];
     const err: string[] = [];
@@ -875,6 +875,29 @@ describe("batolin account --host antigravity (4.13)", () => {
     assert.deepEqual(fileOf(r.sb.home).adapters.antigravity, {});
     assert.equal(existsSync(r.plugin), false);
     assert.equal(existsSync(join(r.plugin, "..")), true);
+  });
+
+  // Fails if OpenCode is not turned on and off so, is held up by Antigravity's plugin, or anything is
+  // written where either host keeps its own.
+  it("opencode: turned on and off, nothing put into it", async (t) => {
+    const r = await rig(t, false);
+    const run = async (...argv: string[]) => {
+      const out = await cli(["account", ...argv, "--host", "opencode"], r.e);
+      assert.equal(out.code, EXIT.ok, out.stderr);
+      return out.stdout;
+    };
+    const row = async () => (JSON.parse(await run("ls", "--json")) as Record<string, unknown>[])[0];
+    assert.equal((await row())?.["enabled"], false);
+    assert.match(await run("add", "--yes"), /starts opencode sessions for the seats declared/);
+    assert.deepEqual(fileOf(r.sb.home).adapters.opencode, { enabled: true });
+    assert.match(await run("add", "--yes"), /already/);
+    assert.deepEqual(
+      { ...(await row()), sessions: null },
+      { host: "opencode", enabled: true, data_dirs: [], plugin: "none needed", sessions: null },
+    );
+    assert.match(await run("rm", "--yes"), /no longer starts opencode sessions/);
+    assert.deepEqual(fileOf(r.sb.home).adapters.opencode, {});
+    assert.deepEqual(readdirSync(r.e.HOME), []);
   });
 
   // Fails if account ls --host antigravity does not show one row: whether it is enabled, the two

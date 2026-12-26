@@ -71,7 +71,8 @@ export const en = {
   dsh_here:
     "dsh is on this computer ({dir}). With No, the sessions you open in dsh cannot take part.",
   codex_here: "Codex is on this computer ({dir}). With No, batolin cannot start Codex sessions.",
-  antigravity_unmarked: "In those not marked, its conversations cannot take part.",
+  opencode_here:
+    "OpenCode is on this computer (one login). With No, batolin cannot start OpenCode sessions.",
   dsh_unmarked: "In those not marked, the sessions you open in dsh cannot take part.",
   codex_unmarked: "In those not marked, batolin cannot start Codex sessions.",
   host_found: "found and not taken in; {command} takes it in",
@@ -172,7 +173,10 @@ export const zh: Chinese<typeof en> = {
     "9bf314db",
     "这台电脑上有 Codex（{dir}）。选「不」，batolin 就不能启动 Codex 会话。",
   ],
-  antigravity_unmarked: ["e0d6086c", "没有勾上的，它的对话不能加入。"],
+  opencode_here: [
+    "c13d2852",
+    "这台电脑上有 OpenCode（一个登录）。选「不」，batolin 就不能启动 OpenCode 会话。",
+  ],
   dsh_unmarked: ["d117d8d9", "没有勾上的，你在 dsh 里打开的会话不能加入。"],
   codex_unmarked: ["eeacac72", "没有勾上的，batolin 就不能启动 Codex 会话。"],
   host_found: ["1efb4a1a", "找到了，还没在用。要用它：{command}"],

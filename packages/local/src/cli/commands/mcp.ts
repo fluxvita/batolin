@@ -4,6 +4,7 @@
 // host: it connects as any client, and the local process finds the session above it. Nothing it
 // inherits says who it is.
 
+import { writeFileSync } from "node:fs";
 import { Client, RequestError } from "../../client.ts";
 import { withoutSessionVariables } from "../../env.ts";
 import { LOCAL_STOP_WAIT_MS } from "../../local/stop.ts";
@@ -40,6 +41,15 @@ const asAgent = (env: NodeJS.ProcessEnv) => async (signal: AbortSignal) => {
   return await connect(process.pid);
 };
 
+/** Says so to who waits for it, who made the directory it is in. That nobody does is no matter. */
+const mark = (file: string) => () => {
+  try {
+    writeFileSync(file, "", { flag: "wx", mode: 0o600 });
+  } catch {
+    // Said already, or no longer waited for.
+  }
+};
+
 export const mcp: Command = {
   name: "mcp",
   summary: "batolin's tool for a session, as an MCP server its host runs",
@@ -49,6 +59,8 @@ export const mcp: Command = {
     "no-seat-socket": { type: "string" },
     // Which host runs it, for the guide (4.13): given by the adapter of a seat batolin starts.
     host: { type: "string" },
+    // A file made once its host knows the tool (adapters/opencode/tool-ready.ts): the adapter's.
+    listed: { type: "string" },
   },
   async run(ctx, { values, positionals }) {
     if (positionals.length > 0) throw new UsageError("takes no arguments");
@@ -62,6 +74,7 @@ export const mcp: Command = {
     const over = await serve({
       ...{ input: ctx.stdin, output: ctx.stdout, version: VERSION },
       ...{ inOrder, tool: definition(own) },
+      ...(typeof values["listed"] === "string" ? { onListed: mark(values["listed"]) } : {}),
       call: (args, ended) =>
         callTool(args, {
           own,

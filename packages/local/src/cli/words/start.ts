@@ -34,7 +34,7 @@ export const en = {
   enabled_again: "batolin was disabled: enabled again",
   after_hub: "Looking after this computer's hub",
   to_hub: "Connecting to this computer's hub again",
-  looking: "Looking for Claude Code, dsh and Antigravity",
+  looking: "Looking for your agents' programs",
   gave_up: "nothing done: you gave up",
 
   version_is: "version {version}",
@@ -97,6 +97,8 @@ export const en = {
     "{host}: taken in; for the seats batolin starts; the sessions you open are not seen yet",
   dsh_taken:
     "{host}: taken in; for the sessions you open, put batolin's plugin into a profile: batolin account add --host dsh --profile <name>",
+  seats_turned_on:
+    "{host}: turned on; for the seats batolin starts; the sessions you open are not seen yet",
   host_on: "{host}: on; plugin {result}",
   host_turned_on: "{host}: turned on; plugin {result}",
   host_on_why: "{host}: on; plugin {result}: {why}",
@@ -107,6 +109,7 @@ export const en = {
   no_config_antigravity:
     "cannot be taken in yet, as it has no ~/.gemini/config: open Antigravity (the app or agy) once, then run batolin start again",
   plugin_antigravity: "Putting batolin's plugin into Antigravity",
+  host_alone_on: "{host}: on",
   plugin_dsh: "Putting batolin's plugin into dsh",
 
   dsh_put:
@@ -199,7 +202,7 @@ export const zh: Chinese<typeof en> = {
   enabled_again: ["f158393f", "batolin 之前停用了，现在重新启用"],
   after_hub: ["6dc9911c", "检查这台电脑上的中枢"],
   to_hub: ["1e48be39", "重新连上这台电脑的中枢"],
-  looking: ["06d0fb49", "查找 Claude Code、dsh 和 Antigravity"],
+  looking: ["cfc229b9", "查找你的 Agent 程序"],
   gave_up: ["bc1d9e99", "什么都没有做：你放弃了"],
 
   version_is: ["5366cab4", "{version} 版"],
@@ -278,6 +281,10 @@ export const zh: Chinese<typeof en> = {
     "6b405ed9",
     "{host}：开始用。要让你自己打开的会话也能加入，把 batolin 的插件装进一个 profile：batolin account add --host dsh --profile <name>",
   ],
+  seats_turned_on: [
+    "08c760f0",
+    "{host}：已打开。只用在 batolin 启动的席位上，你自己打开的会话现在还看不到",
+  ],
   host_on: ["9c619568", "{host}：开着；插件 {result}"],
   host_turned_on: ["61a8bdc0", "{host}：已打开；插件 {result}"],
   host_on_why: ["ce7cbe71", "{host}：开着；插件 {result}：{why}"],
@@ -292,6 +299,7 @@ export const zh: Chinese<typeof en> = {
     "还用不了：没有 ~/.gemini/config。打开一次 Antigravity（应用或 agy 都行），再执行 batolin start",
   ],
   plugin_antigravity: ["2e4e8b5a", "把 batolin 的插件装进 Antigravity"],
+  host_alone_on: ["1f5e4a98", "{host}：开着"],
   plugin_dsh: ["50082e2a", "把 batolin 的插件装进 dsh"],
 
   dsh_put: ["e6cfb6c4", "dsh：batolin 的插件已经装进 {name}。正开着的 dsh 要重启才会用上它"],
