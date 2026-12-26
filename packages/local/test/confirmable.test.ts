@@ -131,18 +131,18 @@ describe("what status and doctor say of them (4.13)", () => {
   // Fails if none, an unknown count or not a count is said, or the line is not 4.13's.
   it("the line; doctor's warning; nothing for none or unknown", () => {
     assert.equal(
-      waitingProposals(2),
+      waitingProposals("en", 2),
       "2 proposals wait for this device's confirmation: batolin confirm",
     );
     assert.equal(
-      waitingProposals(1),
+      waitingProposals("en", 1),
       "1 proposal waits for this device's confirmation: batolin confirm",
     );
     for (const none of [0, null, undefined, -1, 1.5, "3"]) {
-      assert.equal(waitingProposals(none), null, String(none));
+      assert.equal(waitingProposals("en", none), null, String(none));
     }
     const lan = { state: "connected", mode: "lan", origin: "https://127.0.0.1:7443" };
-    const found = lanCloudChecks({ ...lan, confirmable: 2 }, Date.now());
+    const found = lanCloudChecks("en", { ...lan, confirmable: 2 }, Date.now());
     assert.deepEqual(
       found.map((f) => [f.level, f.code]),
       [["warning", "proposals_waiting"]],
@@ -151,7 +151,7 @@ describe("what status and doctor say of them (4.13)", () => {
       found[0]?.message ?? "",
       /^2 proposals wait .*: batolin confirm \(a proposal expires/,
     );
-    assert.deepEqual(lanCloudChecks({ ...lan, confirmable: 0 }, Date.now()), []);
-    assert.deepEqual(lanCloudChecks({ ...lan, confirmable: null }, Date.now()), []);
+    assert.deepEqual(lanCloudChecks("en", { ...lan, confirmable: 0 }, Date.now()), []);
+    assert.deepEqual(lanCloudChecks("en", { ...lan, confirmable: null }, Date.now()), []);
   });
 });

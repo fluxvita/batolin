@@ -6,6 +6,7 @@ import { COMMANDS } from "../src/cli/main.ts";
 import { type English, hashOf, speaker } from "../src/cli/words/catalogue.ts";
 import * as confirm from "../src/cli/words/confirm.ts";
 import * as page from "../src/cli/words/confirm-page.ts";
+import * as doctor from "../src/cli/words/doctor.ts";
 import * as language from "../src/cli/words/language.ts";
 import * as menu from "../src/cli/words/menu.ts";
 import * as passphrase from "../src/cli/words/passphrase.ts";
@@ -22,6 +23,7 @@ const CATALOGUES: Record<
 > = {
   "confirm-page": page,
   confirm,
+  doctor,
   language,
   menu,
   passphrase,
@@ -97,6 +99,16 @@ const HELP = new Set(COMMANDS.flatMap((c) => [c.summary, ...c.usage.split("\n")]
 /** The files that write what a command said in Chinese says; what in them stays English, and why. */
 const SAID_BY: Record<string, string[]> = {
   confirm: ["commands/confirm.ts", "confirm-page.ts"],
+  doctor: [
+    "commands/doctor.ts",
+    "commands/doctor-probe.ts",
+    "doctor-accounts.ts",
+    "doctor-connections.ts",
+    "doctor-lan.ts",
+    "doctor-trust.ts",
+    "hook-check.ts",
+    "loaded-plugins.ts",
+  ],
   language: ["commands/language.ts"],
 };
 const STAYS: RegExp[] = [
@@ -104,6 +116,14 @@ const STAYS: RegExp[] = [
   /^batolin language is for operators: /,
   // Only where nobody reads at a terminal.
   /^not in a terminal: /,
+  /^doctor --probe is for operators, not sessions$/,
+  // Names in the code, never shown as they are; and a command, whole.
+  /^the (?:hub|cloud)$/,
+  /^batolin device join (?:--lan )?\$\{[^ ]+(?: [^ ]+)?\}$/,
+  /^batolin account add --host \$\{/,
+  // Said by commands that are English still; doctor marks what it takes from there as English.
+  /^(?:an older version$|it runs \$\{its\}, )/,
+  /^a dsh that is open may still run batolin's older plugin: /,
 ];
 
 describe("a command said in Chinese is so whole (0054, 4)", () => {

@@ -64,7 +64,7 @@ describe("what a sender is told", () => {
 // or how to raise it, or says it once for each seat.
 it("doctor: info when nearly used up, a warning once it is; once for the line", () => {
   const of = (left: number) =>
-    dayCheck("ops", [{ usage: null }, { usage: [day(left)] }, { usage: [day(left)] }]);
+    dayCheck("en", "ops", [{ usage: null }, { usage: [day(left)] }, { usage: [day(left)] }]);
   assert.deepEqual(of(900), []);
   const [near, used] = [of(100), of(0)];
   assert.deepEqual(

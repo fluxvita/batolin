@@ -144,8 +144,12 @@ describe("hookChecks", () => {
   it("missing events with batolin start; the older form; all well: nothing", (t) => {
     const dir = tmp(t);
     const file = join(dir, "settings.json");
-    assert.deepEqual(hookChecks(join(dir, "nowhere"), OWN), [], "no directory, nothing to say");
-    const none = hookChecks(dir, OWN);
+    assert.deepEqual(
+      hookChecks("en", join(dir, "nowhere"), OWN),
+      [],
+      "no directory, nothing to say",
+    );
+    const none = hookChecks("en", dir, OWN);
     assert.deepEqual(
       none.map((w) => w.kind),
       ["hook_missing"],
@@ -158,12 +162,12 @@ describe("hookChecks", () => {
     );
     settings(file, OTHER);
     assert.deepEqual(
-      hookChecks(dir, OWN).map((w) => w.kind),
+      hookChecks("en", dir, OWN).map((w) => w.kind),
       ["hook_missing"],
       "another data directory's hooks are not this one's",
     );
     settings(file);
-    assert.deepEqual(hookChecks(dir, OWN), [], "all well");
+    assert.deepEqual(hookChecks("en", dir, OWN), [], "all well");
     const older = entryHookSettings(HOME);
     older["Stop"] = [
       {
@@ -178,7 +182,7 @@ describe("hookChecks", () => {
     ];
     delete older["StopFailure"];
     writeFileSync(file, JSON.stringify({ hooks: older }));
-    const found = hookChecks(dir, OWN);
+    const found = hookChecks("en", dir, OWN);
     assert.deepEqual(
       found.map((w) => w.kind),
       ["hook_missing", "hook_older"],
@@ -199,12 +203,12 @@ describe("hookChecks", () => {
     const target = join(dir, "elsewhere.json");
     writeFileSync(target, "{}");
     symlinkSync(target, file);
-    assert.match(hookChecks(dir, OWN)[0]?.message ?? "", /symbolic link.*batolin hook print/);
+    assert.match(hookChecks("en", dir, OWN)[0]?.message ?? "", /symbolic link.*batolin hook print/);
     rmSync(file);
     for (const text of ["{ nope", '{"hooks": []}']) {
       writeFileSync(file, text);
       assert.match(
-        hookChecks(dir, OWN)[0]?.message ?? "",
+        hookChecks("en", dir, OWN)[0]?.message ?? "",
         /cannot read it .*fix the file first/,
         text,
       );

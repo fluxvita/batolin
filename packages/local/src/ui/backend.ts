@@ -601,7 +601,7 @@ export class CliBackend implements UiBackend {
       },
     };
     try {
-      return (await doctorReport(ctx, false)).json.checks;
+      return (await doctorReport("en", ctx, false)).json.checks;
     } finally {
       for (const c of opened) c.close();
     }
