@@ -48,7 +48,8 @@ function contents(path: string) {
     const rows: Record<string, string[]> = {};
     for (const { type, name } of schema) {
       if (type !== "table") continue;
-      const all = db.prepare(`SELECT * FROM "${name}"`).all();
+      // Its one row has a salt of its own in every store (start-values.ts).
+      const all = name === "start_values" ? [] : db.prepare(`SELECT * FROM "${name}"`).all();
       rows[name] = all.map((r) => JSON.stringify(r)).sort();
     }
     return { version: versionOf(db), schema: schema.map((s) => ({ ...s })), rows };

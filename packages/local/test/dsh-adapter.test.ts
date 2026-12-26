@@ -2012,3 +2012,26 @@ test("a turn that failed is reported with its class, and the next turn as newer 
     );
   }
 });
+
+// Fails if what a message's batch throws ends the adapter, and its other seats' turns with it (#919);
+// if the message is not told to have failed; or if one the session had is sent again.
+test("a batch that throws: failed before the session has its message, not after", async (t) => {
+  const prompts: string[] = [];
+  const r = await rig(t, (op) => (op === "adapter.started" ? { instance: "1.1" } : {}), {
+    runBatch: async (o) => {
+      prompts.push(o.prompt);
+      if (o.prompt === "before") throw new Error("lost");
+      o.onRead?.();
+      if (o.prompt === "after") throw new Error("lost");
+      return ok();
+    },
+  });
+  await r.adapter.onEvent({ event: "launch", ...launch() });
+  const ref = { line: "default", seat: "review", instance: "1.1", session_id: S1, pid: 0 };
+  for (const id of ["before", "after", "m3"])
+    await r.adapter.onEvent({ event: "deliver", ...ref, mode: "turn", ids: [id], text: id });
+  for (let i = 0; i < 500 && prompts.length < 4; i++) await new Promise((x) => setTimeout(x, 2));
+  assert.deepEqual(prompts.slice(1), ["before", "after", "m3"]);
+  const acks = r.ops("inbox.ack").map(({ params: p }) => [p["ids"], p["stage"], p["reason"]]);
+  assert.deepEqual(acks, [[["before"], "failed", "not_started"]]);
+});
