@@ -12,7 +12,12 @@ import {
   writeCloudFile,
 } from "../../cloud/cloud-file.ts";
 import { newRegistrationDir, theRegistration } from "../../cloud/registrations.ts";
-import { CONFIRM_KEY_FILE, ConfirmKeyError, createConfirmKey } from "../../confirm-key.ts";
+import {
+  CONFIRM_KEY_FILE,
+  ConfirmKeyError,
+  createConfirmKey,
+  passphraseProblem,
+} from "../../confirm-key.ts";
 import { readResetFile } from "../../confirm-key-reset.ts";
 import { deviceKey } from "../../device-key.ts";
 import { prepareHome, resolveHome } from "../../home.ts";
@@ -676,6 +681,9 @@ async function firstStart(
     ctx.stderr.write(`batolin: ${say("nothing_changed")}\n`);
     return false;
   }
+  // Looked at here, before anything is made: said in the person's language.
+  const problem = passphraseProblem(passphrase, language);
+  if (problem !== null) throw new UsageError(problem);
   const key = deviceKey(dir);
   let confirmKey: unknown;
   try {

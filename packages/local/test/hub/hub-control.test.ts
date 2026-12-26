@@ -26,7 +26,9 @@ import { WebSocket } from "ws";
 import { EXIT } from "../../src/cli/command.ts";
 import { joinCommand } from "../../src/cli/commands/hub.ts";
 import { COMMANDS, main } from "../../src/cli/main.ts";
+import { writeCloudFile } from "../../src/cloud/cloud-file.ts";
 import { createConfirmKey } from "../../src/confirm-key.ts";
+import { deviceKey } from "../../src/device-key.ts";
 import { DISABLED_FILE, HOME_ENV, prepareHome } from "../../src/home.ts";
 import { initNetwork } from "../../src/hub/lan/accounts.ts";
 import { makeCertificate, pemOf } from "../../src/hub/lan/certificate.ts";
@@ -52,7 +54,7 @@ import {
 } from "../../src/hub/process.ts";
 import { processAlive } from "../../src/local/lock.ts";
 import { runLocalProcess } from "../../src/local/process.ts";
-import { localPids, SANDBOX_CONFIG } from "../helpers.ts";
+import { LAN_PIN, localPids, SANDBOX_CONFIG } from "../helpers.ts";
 import { confirmJwk } from "./confirm-jwk.ts";
 import { FakeDevice } from "./fake-device.ts";
 
@@ -444,6 +446,34 @@ describe("hub start, status and stop at a Chinese terminal (0054)", () => {
       (await at(home, ["hub", "status"])).stdout,
       /^这台电脑上没有中枢，要建一个：batolin hub start\n$/,
     );
+    // The mistake most often made there: a passphrase too short, or too long. Nothing is made.
+    const start = ["start", "--same-user", "--listen", "127.0.0.1:0", "--admin", "alice"];
+    for (const [text, want] of [
+      ["short\n", "口令至少 12 个字符"],
+      [`${"x".repeat(1025)}\n`, "口令最多 1024 个字符"],
+    ] as const) {
+      const wrong = await said(...start, "--passphrase-file", passphraseFile(home, text));
+      assert.ok(wrong.startsWith(`batolin: 用法不对：${want}\n用法：`), wrong);
+      assert.equal(await hubStatus(hubDir(home)), null, "no hub made");
+    }
+  });
+
+  // Fails if hub accept, which is English still, asks in Chinese what it shares with hub start:
+  // whether to go on with a hub that sessions can change, and which address (0054, 4).
+  it("hub accept: English throughout", async (t) => {
+    const home = emptyHome(t);
+    writeCloudFile(home, {
+      origin: "https://127.0.0.1:7443",
+      device_id: deviceKey(home).thumbprint,
+      device_name: "box",
+      ...LAN_PIN,
+    });
+    const asked = await at(home, ["hub", "accept", "--listen", "127.0.0.1:7443"], "n\n");
+    assert.match(asked.stderr, /^Sessions of this user can change the hub's data directly: /);
+    assert.match(asked.stderr, /Go on\? \[y\/N\] /);
+    const other = await at(home, ["hub", "accept", "--same-user", "--listen", "0.0.0.0"]);
+    assert.match(other.stderr, /not an address of this machine to listen on/);
+    for (const r of [asked, other]) assert.doesNotMatch(r.stdout + r.stderr, HAN);
   });
 });
 
