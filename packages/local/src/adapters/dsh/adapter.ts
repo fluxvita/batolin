@@ -136,6 +136,9 @@ interface NotSeat {
   reason: string;
 }
 
+/** The most of a title that is sent, in characters: more than is shown of it. */
+const TITLE_SENT_MAX = 200;
+
 export class DshAdapter {
   private readonly o: Required<Omit<DshOptions, "builtin">> & { builtin: boolean };
   private link: AdapterLink | null = null;
@@ -351,6 +354,8 @@ export class DshAdapter {
         return this.stopInstance(event);
       case "deliver":
         return this.deliver(event);
+      case "session_titles":
+        return this.giveTitles(event.request_id);
       case "transcript.open":
         return this.openTranscript(event).catch((e) =>
           this.o.log(`transcript.open: ${(e as Error).message}`),
@@ -608,6 +613,24 @@ export class DshAdapter {
   /** Sessions here that joined a seat and are not it, as the local process said at the last scan. */
   private notSeats: NotSeat[] = [];
 
+  /**
+   * 4.14 `session_titles`: the titles of the sessions a person has open, for that person's own list
+   * of them. Asked for each time, and in no log here.
+   */
+  private async giveTitles(requestId: string): Promise<void> {
+    const titles = this.fromPlugin().flatMap(({ sessionId, title }) =>
+      title === null ? [] : [{ session_id: sessionId, title: title.slice(0, TITLE_SENT_MAX) }],
+    );
+    await this.tryRequest("adapter.titles", { request_id: requestId, titles });
+  }
+
+  /** The sessions people opened, as the plugins report them, in the accounts taken in. */
+  private fromPlugin(): PluginSession[] {
+    return [...(this.channel?.sessions().values() ?? [])]
+      .filter((s) => this.isAccount(s.dshHome))
+      .filter((s) => !this.launched.has(s.sessionId));
+  }
+
   /** One scan; scans do not overlap. */
   scanOnce(): Promise<void> {
     if (this.scanning !== null) return this.scanning;
@@ -643,10 +666,8 @@ export class DshAdapter {
       for (const e of this.scanEnvs) read(e["DSH_HOME"] || this.dshHome());
       // Sessions a person opened, as the plugin reports them: all of them, as any may have joined a
       // seat (4.2 "加入记录"); the titles only of the held ones and of those titled <line>:<seat>,
-      // every other stays in this process.
-      const fromPlugin = [...(this.channel?.sessions().values() ?? [])]
-        .filter((s) => this.isAccount(s.dshHome))
-        .filter((s) => !this.launched.has(s.sessionId));
+      // every other stays in this process, but for a person who asks (giveTitles).
+      const fromPlugin = this.fromPlugin();
       const told = (s: PluginSession) =>
         this.owned.has(s.sessionId) || parseSeatName(s.title) !== null;
       const pluginIds = new Set(fromPlugin.map((s) => s.sessionId));

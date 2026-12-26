@@ -3,12 +3,14 @@ import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { nextOf } from "../src/cli/commands/hub.ts";
 import { confirmPage, confirmSummary, wideningLines } from "../src/cli/confirm-page.ts";
+import { GUIDE_PARTS } from "../src/cli/guide-parts.ts";
 import { COMMANDS } from "../src/cli/main.ts";
 import { type English, hashOf, speaker } from "../src/cli/words/catalogue.ts";
 import * as confirm from "../src/cli/words/confirm.ts";
 import * as page from "../src/cli/words/confirm-page.ts";
 import * as approve from "../src/cli/words/device-approve.ts";
 import * as join from "../src/cli/words/device-join.ts";
+import * as guide from "../src/cli/words/guide.ts";
 import * as hub from "../src/cli/words/hub.ts";
 import * as language from "../src/cli/words/language.ts";
 import * as lines from "../src/cli/words/lines.ts";
@@ -31,6 +33,12 @@ const CATALOGUES: Record<
   confirm,
   "device-approve": approve,
   "device-join": join,
+  guide,
+  // Each host's page, beside its adapter.
+  "guide-host": {
+    en: Object.fromEntries(Object.entries(GUIDE_PARTS).map(([h, p]) => [h, p.person.en])),
+    zh: Object.fromEntries(Object.entries(GUIDE_PARTS).map(([h, p]) => [h, p.person.zh])),
+  },
   hub,
   language,
   lines,
@@ -119,6 +127,9 @@ const SAID_BY: Record<string, string[]> = {
     "../cloud/own-hub.ts",
   ],
   "device lines add": ["commands/device-lines.ts", "cloud-lines.ts", "coming-along.ts"],
+  // Not commands/guide.ts: what is written there a session reads. Its two sentences for a person,
+  // of a wrong command line, are held to by cli-guide-page.test.ts.
+  guide: ["guide-page.ts", "guide-parts.ts"],
   "hub start": ["commands/hub.ts"],
   "hub status": ["commands/hub.ts"],
   "hub stop": ["commands/hub.ts"],
@@ -159,6 +170,8 @@ const STAYS: RegExp[] = [
   // A command line to type, not a sentence.
   /^batolin [a-z -]+ (?:--lan )?\$\{[^ ]*$/,
   /^batolin [a-z -]+ --[a-z-]+$/,
+  // At the end of the text a session reads.
+  /^Some things differ from host to host\. /,
   /^batolin [a-z -]+ --lan \$\{host\}/,
   // A command's name and usage, put together from its parts.
   /^(?:batolin )?device lines \$\{change\}/,
