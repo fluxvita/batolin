@@ -177,7 +177,8 @@ export abstract class PerBatchAdapter<Info extends { cwd: string }> {
       backoff = Math.min(backoff * 2, this.o.backoffMaxMs);
     }
     // The batches stop() ended are gone, or killed, before the adapter is.
-    await Promise.all(this.running.values());
+    // Whatever one of them throws is told where it was run.
+    await Promise.allSettled(this.running.values());
   }
 
   stop(): void {
