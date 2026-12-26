@@ -573,6 +573,15 @@ describe("line share and device lines add at a Chinese terminal (0054)", () => {
       await said(there(t, { lines: ["team"] }), share, "team"),
       "line team 已经在云端上。要改它的规则，用 rules push",
     );
+    // Fails if the problems of the file, which are English still, come with nothing said of that.
+    const bad = there(t);
+    writeFileSync(bad.rulesFile("team"), '{"version": 1, "names": "x"}', { mode: 0o600 });
+    assert.equal(
+      await said(bad, share, "team"),
+      "team 的规则文件有错，什么都没有提交（上面几条是英文）",
+    );
+    assert.match(bad.err.join(""), /^lines\/team\/rules\.json\S* error: /);
+    assert.deepEqual(bad.proposed, [], "nothing submitted");
     const add = deviceLinesChangeCommand("add", { sleep: async () => {} });
     assert.equal(await said(there(t), add), "至少写一条 line");
     assert.equal(await said(there(t, { lines: ["team"] }), add, "team"), "这台电脑已经参加了 team");
