@@ -20,8 +20,10 @@ const was = (over: Partial<WasSeat> = {}): WasSeat => ({
   ...over,
 });
 const EN =
-  "batolin: this session is named team:dev, but it is no seat now, so it gets no messages and can send none. ";
-const ZH = "batolin：这个会话叫 team:dev，但它现在不是席位，收不到消息，也发不出。";
+  "this session is named team:dev, but it is no seat, so it gets no messages and can send none. ";
+const ZH =
+  "batolin（12 月 26 日 18:52）：这个会话叫 team:dev，但它不是席位，收不到消息，也发不出。";
+const NOW = Date.parse("2026-12-26T18:52:30.000Z");
 const JOIN = "Join batolin's line team as dev.";
 const JOIN_ZH = "加入 batolin 的 team 这条 line，当 dev。";
 
@@ -47,8 +49,8 @@ test("for the person: each way it comes to that, in both languages", () => {
     ],
     [
       { held: true },
-      `It left the seat on 26 Dec, and another session is that seat now. To have it wait for the seat, tell it: ${JOIN}`,
-      `它在 12 月 26 日离开了，席位现在是别的会话的。要它等着接，对它说：${JOIN_ZH}`,
+      `It left the seat on 26 Dec, and another session is that seat. To have it wait for the seat, tell it: ${JOIN}`,
+      `它在 12 月 26 日离开了，席位是别的会话的。要它等着接，对它说：${JOIN_ZH}`,
     ],
     [
       gone,
@@ -57,8 +59,8 @@ test("for the person: each way it comes to that, in both languages", () => {
     ],
     [
       { ...gone, held: true },
-      `The seat was removed on 26 Dec, and another session is that seat now. To have it wait for the seat, tell it: ${JOIN}`,
-      `席位在 12 月 26 日删掉了，现在这个席位是别的会话的。要它等着接，对它说：${JOIN_ZH}`,
+      `The seat was removed on 26 Dec, and another session is that seat. To have it wait for the seat, tell it: ${JOIN}`,
+      `席位在 12 月 26 日删掉了，这个席位是别的会话的。要它等着接，对它说：${JOIN_ZH}`,
     ],
     [
       { ...given, held: true },
@@ -67,31 +69,34 @@ test("for the person: each way it comes to that, in both languages", () => {
     ],
     [
       { reason: "superseded", at: null },
-      `Another session had the seat, and it is free now. To take it again, tell the session: ${JOIN}`,
-      `席位给过别的会话，现在空着。要坐回去，对它说：${JOIN_ZH}`,
+      `Another session had the seat, and the seat is free. To take it again, tell the session: ${JOIN}`,
+      `席位给过别的会话，席位空着。要坐回去，对它说：${JOIN_ZH}`,
     ],
   ];
   for (const [over, en, zh] of cases) {
     assert.equal(
-      wasSeatForPerson(was(over), "en"),
-      `${EN}${en} If not, tell it so, and this is not said again.`,
+      wasSeatForPerson(was(over), "en", NOW),
+      `batolin, 26 Dec 18:52: ${EN}${en} If not, tell it so, and later openings do not say this again.`,
     );
     assert.equal(
-      wasSeatForPerson(was(over), "zh"),
-      `${ZH}${zh}不用的话，对它说「不用」，以后就不再说。`,
+      wasSeatForPerson(was(over), "zh", NOW),
+      `${ZH}${zh}不用的话，对它说「不用」，以后再打开就不再说。`,
     );
   }
 });
 
 test("for the session: it asks first, with the commands it can run", () => {
-  const said = wasSeatForSession(was(), "/opt/b/batolin");
+  const said = wasSeatForSession(was(), "/opt/b/batolin", NOW);
   assert.equal(
     said,
-    `${EN}It left the seat on 26 Dec; the seat is still there. When your user asks for something that needs the seat, say so first and ask: whether to take the seat again. If they say yes, or have asked already for this session to be that seat, run: /opt/b/batolin join team:dev. If they say no, run: /opt/b/batolin leave (you are not told of this again). Do not join by yourself.`,
+    `batolin, as of 26 Dec 18:52: ${EN}It left the seat on 26 Dec; the seat is still there. When your user asks for something that needs the seat, say so first and ask: whether to take the seat again. If they say yes, or have asked already for this session to be that seat, run: /opt/b/batolin join team:dev. If they say no, run: /opt/b/batolin leave (you are not told of this again). Do not join by yourself. If it has joined a seat since then, this no longer holds; /opt/b/batolin status tells.`,
   );
-  const removed = wasSeatForSession(was({ reason: "unregistered", waiting: null }), "batolin");
+  const removed = wasSeatForSession(was({ reason: "unregistered", waiting: null }), "batolin", NOW);
   assert.match(removed, /ask: whether to make the seat anew \(what waited for it is gone\)\./);
-  assert.match(wasSeatForSession(was({ held: true }), "batolin"), /whether to wait for the seat\./);
+  assert.match(
+    wasSeatForSession(was({ held: true }), "batolin", NOW),
+    /whether to wait for the seat\./,
+  );
 });
 
 // Fails if the person is told at a start that is kept in the conversation (startup, clear), or not
@@ -168,14 +173,14 @@ test("Antigravity: in the first turn its person starts, when it is time", async 
         });
         return Object.assign(replies, { caller: { kind: "unclaimed" }, wasSeat: value });
       },
-      wasSeat: (v) => wasSeatSaid({}, v, "batolin"),
+      wasSeat: (v) => wasSeatSaid({}, v, "batolin", NOW),
     });
     const { injectSteps } = JSON.parse(out) as { injectSteps: { userMessage: string }[] };
     return { ops, said: injectSteps.map((s) => s.userMessage) };
   };
   const yes: Reply = { ok: true, result: { tell: true } };
   const first = await turn(was(), yes);
-  assert.deepEqual(first.said, [wasSeatForSession(was(), "batolin")]);
+  assert.deepEqual(first.said, [wasSeatForSession(was(), "batolin", NOW)]);
   assert.deepEqual(first.ops, ["seat.report", "inbox.take", "session.tell_was_seat"]);
   // Not time yet; an older local process; one that is gone.
   const no: (Reply | null)[] = [
@@ -237,7 +242,10 @@ test("opened again: only closed, left, removed, given away, and a no", async (t)
   ok(await s.from("a", "session.leave"));
   ok(await s.from("terminal", "msg.publish", { subject: "seat.dev", body: "x" }, { line: "team" }));
   const [left, asks] = await opened();
-  assert.match(left, /^batolin: this session is named team:dev, but it is no seat now/);
+  assert.match(
+    left,
+    /^batolin, \d+ [A-Z][a-z]+ \d\d:\d\d: this session is named team:dev, but it is no seat,/,
+  );
   assert.match(left, /It left the seat on .*, and 1 message waits for it\. To take it again/);
   assert.match(asks, /whether to take the seat again.*batolin join team:dev.*batolin leave/);
   assert.match(
@@ -249,7 +257,10 @@ test("opened again: only closed, left, removed, given away, and a no", async (t)
   await quiet("said no");
 
   ok(await s.join("a", "team:dev"));
-  assert.equal((await opened())[0], "", "the seat again");
+  // It stays in its context that it was none: not said again to one that is the seat again.
+  const [again, context] = await opened();
+  assert.equal(again, "", "the seat again");
+  assert.doesNotMatch(context, /it is no seat|asks? .* seat again/);
   ok(await s.from("terminal", "seat.unregister", { seat: "dev" }, { line: "team" }));
   const [removed, anew] = await opened();
   assert.match(removed, /The seat was removed on .*\. To make it anew, tell the session: Join/);
@@ -288,7 +299,7 @@ test("Antigravity's hook with a real local process: once, and again when it left
     return injectSteps.map((x) => x.userMessage).join("");
   };
   ok(await s.join("a", "team:dev"));
-  assert.doesNotMatch(await turn(), /no seat now/);
+  assert.doesNotMatch(await turn(), /it is no seat/);
   ok(await s.from("a", "session.leave"));
   assert.match(await turn(), /It left the seat on .*batolin join team:dev/);
   assert.equal(await turn(), "", "the same day");

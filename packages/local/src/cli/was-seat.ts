@@ -30,6 +30,13 @@ export function dayOf(at: string, language: Language): string {
     : new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" }).format(d);
 }
 
+/** A moment, to the minute, by this computer's clock. */
+export function momentOf(at: number, language: Language): string {
+  const d = new Date(at);
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${dayOf(d.toISOString(), language)} ${two(d.getHours())}:${two(d.getMinutes())}`;
+}
+
 export function wasSeatNote(was: WasSeat, language: Language): string {
   const say = sharedWords(language);
   const on = ours(was.at === null ? "" : say("was_on", { date: ours(dayOf(was.at, language)) }));
@@ -61,13 +68,13 @@ function told(was: WasSeat, say: ReturnType<typeof wasSeatWords>, language: Lang
 }
 
 /** For the person, as they open the session again (4.13): what it is, why, and what brings it back. */
-export function wasSeatForPerson(was: WasSeat, language: Language): string {
+export function wasSeatForPerson(was: WasSeat, language: Language, now: number): string {
   const say = wasSeatWords(language);
   const { why, how } = told(was, say, language);
   const join = say("join", { line: was.line, name: was.seat });
   return say("named", {
     ...{ seat: `${was.line}:${was.seat}`, why: ours(why) },
-    how: ours(say(how, { join: ours(join) })),
+    ...{ how: ours(say(how, { join: ours(join) })), when: ours(momentOf(now, language)) },
   });
 }
 
@@ -77,15 +84,19 @@ const ASK = {
   wait_for: "whether to wait for the seat",
 } as const;
 
-/** The same for the session, in English: it asks before it joins, and never joins by itself. */
-export function wasSeatForSession(was: WasSeat, command: string): string {
+/**
+ * The same for the session, in English: it asks before it joins, and never joins by itself. It stays
+ * in the session's context, also once it is a seat again: so it says that it may hold no more.
+ */
+export function wasSeatForSession(was: WasSeat, command: string, now: number): string {
   const { why, how } = told(was, wasSeatWords("en"), "en");
   const seat = `${was.line}:${was.seat}`;
   return (
-    `batolin: this session is named ${seat}, but it is no seat now, so it gets no messages and can ` +
-    `send none. ${why} When your user asks for something that needs the seat, say so first and ask: ` +
+    `batolin, as of ${momentOf(now, "en")}: this session is named ${seat}, but it is no seat, so it ` +
+    `gets no messages and can send none. ${why} When your user asks for something that needs the seat, say so first and ask: ` +
     `${ASK[how]}. If they say yes, or have asked already for this session to be that seat, run: ` +
     `${command} join ${seat}. If they say no, run: ${command} leave (you are not told of this ` +
-    "again). Do not join by yourself."
+    "again). Do not join by yourself. If it has joined a seat since then, this no longer holds; " +
+    `${command} status tells.`
   );
 }

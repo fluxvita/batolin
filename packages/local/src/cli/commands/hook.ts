@@ -59,13 +59,14 @@ export function wasSeatSaid(
   env: CommandContext["env"],
   value: unknown,
   command: string,
+  now = Date.now(),
 ): WasSeatSaid | null {
   const was = readWasSeat(value);
   if (was === null) return null;
   if (was.asked_no_more) return "quiet";
   return {
-    person: wasSeatForPerson(was, chosenLanguage(env, resolveHome(env)).language),
-    session: wasSeatForSession(was, command),
+    person: wasSeatForPerson(was, chosenLanguage(env, resolveHome(env)).language, now),
+    session: wasSeatForSession(was, command, now),
   };
 }
 
