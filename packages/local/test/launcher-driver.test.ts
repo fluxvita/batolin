@@ -1790,3 +1790,124 @@ describe("a seat whose sandbox could write batolin's own (4.8)", () => {
     assert.equal(w.launcher({ covers }).view("default", "dev"), null);
   });
 });
+
+describe("a seat's start.env after a restart of the local process (4.11)", () => {
+  const KEY = "made-up-key-0123456789";
+  const withEnv = (env: Record<string, string> | null) => ({
+    version: 1,
+    seats:
+      env === null
+        ? []
+        : [seat("dev", { run: "on_message", start: { ...seat("dev").start, env } })],
+  });
+  /** A seat of a per_batch host started with a key, and then a local process begun anew. */
+  function restarted(t: TestContext, now: unknown) {
+    const w = world(t, withEnv({ A_KEY: KEY, CODEX_HOME: "/c" }));
+    const over: Partial<LauncherOptions> = {
+      perBatch: () => true,
+      ...{ idle: { isIdle: () => true }, wake: { canWake: () => true } },
+    };
+    const before = w.launcher(over);
+    const { instance } = startLast(w, before) as { instance: string };
+    const env = () => before.perBatchLaunch("default", "dev", instance)?.start.env;
+    assert.deepEqual([env()?.["A_KEY"], env()?.["CODEX_HOME"]], [KEY, "/c"]);
+    before.stop();
+    writeConfig(w.dir, now);
+    // A process of its own: nothing of the configuration before is known to it.
+    const { config } = openFileStores(
+      w.dir,
+      w.store,
+      () => {},
+      () => new Date(w.clock.now),
+    );
+    const told: string[] = [];
+    const instancesAnew = (kind: string) => told.push(kind);
+    const l = w.launcher({
+      ...over,
+      config,
+      adapters: Object.assign(w.adapters, { instancesAnew }),
+    });
+    const released: string[] = [];
+    l.released = (line, name) => released.push(`${line}:${name}`);
+    const later = () => l.perBatchLaunch("default", "dev", instance);
+    /** Another configuration, taken up. */
+    const write = (doc: unknown) => {
+      writeConfig(w.dir, doc);
+      w.clock.advance(60_000);
+      l.poke();
+    };
+    return { w, l, instance, later, write, told, released };
+  }
+
+  // Fails if a value is kept in the store, or a seat whose start did not change is given another
+  // environment, is stopped, or waits.
+  it("not changed: the same environment, taken from what is declared", (t) => {
+    const { w, l, later } = restarted(t, withEnv({ CODEX_HOME: "/c", A_KEY: KEY }));
+    const row = JSON.stringify([
+      w.store.launcher.active(),
+      w.store.launcher.seat("default", "dev"),
+    ]);
+    assert.ok(!row.includes(KEY) && row.includes("/c"));
+    assert.deepEqual([later()?.start.env["A_KEY"], later()?.start.env["CODEX_HOME"]], [KEY, "/c"]);
+    assert.deepEqual([l.holds("default", "dev"), w.adapters.stops], [false, []]);
+  });
+
+  // Fails if its conversation goes on with another value, or with none; if a message is handed over
+  // meanwhile; or if the new one is a restart, or goes on in the old session.
+  for (const [what, env] of [
+    ["changed", { A_KEY: "another", CODEX_HOME: "/c" }],
+    ["gone from start.env", { CODEX_HOME: "/c" }],
+  ] as [string, Record<string, string>][])
+    it(`a value ${what}: it ends, and the next one begins anew`, (t) => {
+      const { w, l, instance, later } = restarted(t, withEnv(env));
+      assert.equal(later(), null);
+      assert.equal(l.holds("default", "dev"), true);
+      assert.deepEqual(
+        w.adapters.stops.map((s) => s.instance),
+        [instance],
+      );
+      l.exited({ line: "default", seat: "dev", instance });
+      w.clock.advance(1);
+      l.poke();
+      assert.equal(w.adapters.launches.length, 2, "at once: no backoff");
+      assert.equal(w.adapters.last().resume, null);
+      assert.equal(w.adapters.last().start.env["A_KEY"], env["A_KEY"]);
+      assert.deepEqual(w.store.launcher.restarts("default", "dev", w.clock.now), []);
+    });
+
+  // Fails if a seat is stopped, or its messages handed over, only because what it is started with is
+  // not to be seen at the moment; or if nobody is told once it is.
+  for (const [what, doc] of [
+    ["config.json is not valid", "{"],
+    ["the seat is not in config.json", withEnv(null)],
+  ] as [string, unknown][])
+    it(`${what}: what comes waits, and goes on after`, (t) => {
+      const { w, l, later, write, told, released } = restarted(t, doc);
+      if (doc !== "{") {
+        // No longer declared: stopped by the rule for that, once idle; here it is not over yet.
+        assert.equal(w.adapters.stops.length, 1);
+      } else assert.deepEqual(w.adapters.stops, []);
+      assert.equal(later(), null);
+      assert.equal(l.holds("default", "dev"), true);
+      assert.deepEqual([told, released], [[], []]);
+      write(withEnv({ A_KEY: KEY, CODEX_HOME: "/c" }));
+      assert.equal(l.holds("default", "dev"), false);
+      assert.deepEqual([told, released], [["claude-code"], ["default:dev"]]);
+      assert.equal(later()?.start.env["A_KEY"], KEY);
+      l.poke();
+      assert.equal(told.length, 1, "once");
+    });
+
+  // Fails if a host whose session runs on by itself is stopped for values nothing needs any more.
+  it("a host that is not per_batch: left as it is", (t) => {
+    const w = world(t, ONE);
+    startLast(w, w.launcher());
+    writeConfig(w.dir, {
+      version: 1,
+      seats: [seat("dev", { start: { argv: ["claude"], cwd: "/x" } })],
+    });
+    w.clock.advance(60_000);
+    const l = w.launcher({ perBatch: () => false, idle: { isIdle: () => true } });
+    assert.deepEqual([l.holds("default", "dev"), w.adapters.stops], [false, []]);
+  });
+});
