@@ -6,8 +6,10 @@
 // restarts an older local process).
 //
 // Before pointing it somewhere, the two files and every directory above them are checked: owned
-// by this user or root, not writable by group or other. When that does not hold, an entry that is
-// there is left as it is, and a first one is written anyway (or the hooks could not run at all);
+// by this user or root, not writable by group or other, but for macOS's group admin, whose members
+// can change any file with sudo (Homebrew's directories are so). When that does not hold, an entry
+// that is there is left as it is, unless what it runs is gone, and a first one is written anyway (or
+// the hooks could not run at all);
 // either way it is recorded (degraded hook_entry_unsafe). The check is a guardrail: within one
 // operating-system user whoever can write those paths can change other things too (8.1 premise
 // 1); it keeps out paths other users can write.
@@ -16,6 +18,7 @@ import {
   chmodSync,
   closeSync,
   constants,
+  existsSync,
   fchmodSync,
   fsyncSync,
   lstatSync,
@@ -90,9 +93,24 @@ export function unsafeText(u: Unsafe, language: Language): string {
   }
 }
 
+/** The group admin of macOS, by its number: a name could be given to another. */
+const MACOS_ADMIN = 80;
+
+/**
+ * Whether someone else than the owner and root may write what has this mode and group. macOS's
+ * group admin alone does not count: its members can write anywhere with sudo as it is.
+ */
+export function othersMayWrite(
+  { mode, gid }: { mode: number; gid: number },
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if ((mode & 0o002) !== 0) return true;
+  return (mode & 0o020) !== 0 && !(platform === "darwin" && gid === MACOS_ADMIN);
+}
+
 /**
  * The first path, of `file` and every directory above it, not owned by `euid` or root or
- * writable by group or other, with why; null when all hold. A file that is not there fails.
+ * that others may write (othersMayWrite), with why; null when all hold. A file that is not there fails.
  * When `file` is a symbolic link, the directories of what it points at are checked as well: the
  * entry runs that file.
  */
@@ -119,7 +137,7 @@ function unsafeWalk(file: string, euid: number): Unsafe | null {
       return { path, how: "gone" };
     }
     if (st.uid !== euid && st.uid !== 0) return { path, how: "owned", uid: String(st.uid) };
-    if ((st.mode & 0o022) !== 0) {
+    if (othersMayWrite(st)) {
       return { path, how: "writable", mode: (st.mode & 0o777).toString(8) };
     }
     const up = dirname(path);
@@ -153,6 +171,17 @@ export function readHookEntry(home: string): { node: string; main: string } | nu
   return { node: un(m[1] as string), main: un(m[2] as string) };
 }
 
+/** Whether nothing is at `path`; one that cannot be looked at is taken to be there. */
+function isGone(path: string): boolean {
+  try {
+    statSync(path);
+    return false;
+  } catch (err) {
+    const { code } = err as NodeJS.ErrnoException;
+    return code === "ENOENT" || code === "ENOTDIR";
+  }
+}
+
 export interface EntryWritten {
   /** The entry was written now (it was not there, or pointed elsewhere). */
   written: boolean;
@@ -164,7 +193,8 @@ export interface EntryWritten {
  * Points the entry of data directory `home` at `target` (real paths are taken here): written only
  * when its text changes, through a temporary file renamed over; `bin/` made and checked as the
  * data directory's own (4.2). A target that fails the check keeps an existing entry as it is,
- * and is written only when there is none yet.
+ * and is written only when there is none yet, or when what that one runs is gone: its hooks cannot
+ * run at all, as with none.
  */
 export function writeHookEntry(
   home: string,
@@ -182,7 +212,13 @@ export function writeHookEntry(
   }
   const path = hookEntryPath(home);
   const now = readOwnFile(path);
-  if (unsafe !== null && now !== null) return { written: false, unsafe };
+  if (unsafe !== null && now !== null) {
+    const old = readHookEntry(home);
+    const broken = old !== null && (isGone(old.node) || isGone(old.main));
+    if (!broken || !existsSync(real.node) || !existsSync(real.main)) {
+      return { written: false, unsafe };
+    }
+  }
   const text = hookEntryScript(home, real);
   if (now === text) return { written: false, unsafe };
   const tmp = join(bin, `.batolin.${process.pid}.tmp`);
