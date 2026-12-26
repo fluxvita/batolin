@@ -111,6 +111,8 @@ test("the declaration: what a seat may be, and nothing that was not measured", (
     ["single", undefined, "per_batch"],
   );
   assert.deepEqual([d.open_command, d.host_tags, d.transcript], [null, [], undefined]);
+  // Where its own installer puts it, which a process not started from a shell has not on its PATH.
+  assert.deepEqual(d.install_dirs, ["~/.opencode/bin"]);
   // It has no sandbox: none is claimed.
   assert.equal(d.sandbox_write_modes, undefined);
   assert.deepEqual(d.guarded_write_modes, ["edit"]);

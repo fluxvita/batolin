@@ -780,7 +780,7 @@ stateDiagram-v2
 
 第一版只有 batolin 启动的席位。人自己打开的 OpenCode 会话不认领，当不了席位。
 
-- **接入**：只有一个登录（`accounts: single`），由人打开（`account add --host opencode`，或者 `start` 里选它），写 `adapters.opencode.enabled`（4.15）。不往 OpenCode 的配置里写任何东西，所以没有插件或 hook 那一步。`PATH` 上（或 `hosts.json` 里）有 `opencode` 才拉适配器。
+- **接入**：只有一个登录（`accounts: single`），由人打开（`account add --host opencode`，或者 `start` 里选它），写 `adapters.opencode.enabled`（4.15）。不往 OpenCode 的配置里写任何东西，所以没有插件或 hook 那一步。`PATH` 上（或 `hosts.json` 里）有 `opencode` 才拉适配器。它自己的安装脚本装到 `~/.opencode/bin`，写进 `install_dirs`。npm 的 `@opencode/cli` 在哪种系统上程序都叫 `opencode.exe`，另有 `opencode2` 这个名字，认进程时都算；它每个进程下面另起一个 `serve`，会话的命令在那里执行，照样认得出是会话的。
 - **每批一个进程**：`opencode acp`，经 ACP 说话（`instances: per_batch`）。同一个席位的各批续接同一个会话。
 - **`start.argv`** 只能是 `["opencode"]`，多写的回 `bad_start`：会话能做什么由 batolin 给的规则定，选项会改掉它。`start.env` 里 `OPENCODE_` 开头的变量同样不收。模型写在 `start.options.model`，不写用 OpenCode 自己的默认。
 - **权限模式**：`read-only`（默认）、`edit`、`full`，各能做什么见 0027「三档」；会话和页面声明的席位只能是 `read-only`。`full` 列在 `skip_permission_modes` 里。规则在启动时经环境变量给，不改用户的配置，不读工作目录里的 OpenCode 配置。

@@ -97,6 +97,16 @@ const SESSIONS: [string, string, string, string][] = [
   ["opencode by npm", "opencode", "node", `${NODE} ${NPM}/bin/opencode`],
   // It runs the sessions of others: their commands are its children.
   ["opencode's server", "opencode", "opencode", "opencode serve --port 0"],
+  // npm's @opencode/cli: its program is named so on macOS and Linux too, and each process of it has
+  // a server below it, where the sessions' commands run.
+  ["opencode of @opencode/cli", "opencode", "opencode.exe", `${NPM}/bin/opencode acp`],
+  ["its other name", "opencode", "opencode.exe", "opencode2"],
+  [
+    "its server",
+    "opencode",
+    "opencode.exe",
+    `${NPM}/lib/node_modules/@opencode/cli/bin/opencode.exe serve --stdio --port 0`,
+  ],
   ["agy", "antigravity", "agy", "/Users/alice/.local/bin/agy --conversation 26075eb0"],
   [
     "Antigravity's app",
@@ -265,6 +275,13 @@ describe("a process of one session, or of several (4.2)", () => {
     assert.deepEqual(of("opencode serve --port 0"), [false, true]);
     assert.deepEqual(of("opencode acp"), [true, false]);
     assert.deepEqual(of("opencode run serve it"), [true, false]);
+    // The same of npm's, whose program has another name.
+    const npm = (args: string) => [
+      looksLikeHostProcess("opencode.exe", args, h),
+      runsManySessions("opencode.exe", args, h),
+    ];
+    assert.deepEqual(npm("/n/bin/opencode acp"), [true, false]);
+    assert.deepEqual(npm("/n/@opencode/cli/bin/opencode.exe serve --stdio"), [false, true]);
   });
 });
 

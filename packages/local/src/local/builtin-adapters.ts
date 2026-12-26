@@ -152,7 +152,7 @@ export const BUILTIN_HOST_LOOKUP: Record<string, HostLookup> = {
   opencode: {
     command: "opencode",
     range: null,
-    installDirs: [],
+    installDirs: ["~/.opencode/bin"],
     scratchEnv: ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"],
   },
 };

@@ -31,7 +31,7 @@ A seat that starts when a message comes
   btl seat add reviewer --host opencode
   By default it only reads. --permission-mode edit lets it change files in its directory too.
   --permission-mode full lets it do everything there is, commands and the network too, without
-  asking you.
+  asking you. Neither ran on a real OpenCode yet.
 What you will be asked
   Nothing: what its mode does not allow is refused. These are rules, not isolation: OpenCode says
   so of its own permissions. Reading only, it still reads any file you can read, and can send what
@@ -44,7 +44,7 @@ What does not work
   With other people on the line it gets messages and cannot answer them, unless you allow it:
   btl status says how.`,
     zh: [
-      "222d136e",
+      "daf0fae3",
       `OpenCode 2.6：可以试用，还没有用真的模型跑过
 
 接入
@@ -55,6 +55,7 @@ What does not work
   btl seat add reviewer --host opencode
   默认只能读。加 --permission-mode edit，还能改它那个目录里的文件。
   加 --permission-mode full，什么都能做，包括执行命令和上网，都不会先问你。
+  这两档还没有在真的 OpenCode 上跑过。
 会问你什么
   什么都不问：它的权限模式不许做的，直接拒绝。
   这些是规则，不是隔离，OpenCode 自己也这样说明它的权限。

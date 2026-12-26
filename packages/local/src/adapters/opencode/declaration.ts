@@ -5,16 +5,21 @@ import { PERMISSION_MODES } from "./rules.ts";
 
 export const HOST = "opencode";
 
+/** Where OpenCode's own installer puts its program (4.14 `install_dirs`). */
+export const INSTALL_DIRS = ["~/.opencode/bin"] as const;
+
 /** The variable OpenCode 2.6 sets in what a session runs, with its id. */
 export const SESSION_ENV = ["OPENCODE_SESSION_ID"] as const;
 
 /**
- * How an OpenCode process is recognized (4.2): its own program, or `node` running npm's entry point.
+ * How an OpenCode process is recognized (4.2): its own program, which npm's `@opencode/cli` names
+ * `opencode.exe` on every system, with `opencode2` beside it; or `node` running an older package's
+ * entry point.
  * `opencode serve` runs the sessions of others: one of its own for `acp`, or a person's background
  * service with several, so by itself it tells of no one session.
  */
 export const HOST_PROCESS = {
-  exe: ["opencode", "node"],
+  exe: ["opencode", "opencode.exe", "opencode2", "node"],
   scripts: { node: ["opencode", "opencode-ai/bin/opencode"] },
   exclude_args: ["serve"],
   resident_args: [],
@@ -32,7 +37,7 @@ export const START_OPTIONS = ["model"] as const;
  * session reaches batolin by batolin's tool, over an endpoint of its own in every mode.
  *
  * Left out until measured: `open_command`, for a session may be open elsewhere meanwhile;
- * `host_tags`; `install_dirs`; the session's own record.
+ * `host_tags`; the session's own record.
  */
 export function declaration(): AdapterDeclaration {
   return {
@@ -62,6 +67,7 @@ export function declaration(): AdapterDeclaration {
     seat_socket_for: "tool",
     open_command: null,
     host_tags: [],
+    install_dirs: [...INSTALL_DIRS],
     instances: "per_batch",
     start_options: [...START_OPTIONS],
     session_start_hint: false,
