@@ -5552,6 +5552,17 @@ button.skydive-pill:not(:disabled):active {
   transform: translateY(-1px);
   box-shadow: 0 4px 12px -3px rgba(17, 19, 24, 0.36);
 }
+.tl-also {
+  margin-left: 8px;
+  font: 500 10.5px var(--mono);
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  max-width: 240px;
+  flex: 0 1 auto;
+}
 .tl-time {
   margin-left: auto;
   padding-left: 8px;
@@ -8621,6 +8632,13 @@ button.prio-tag:hover {
   flex: none;
   padding: 0;
   background: transparent;
+}
+.tasks .task-also {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-3);
 }
 .tasks .task-time {
   margin-left: auto;

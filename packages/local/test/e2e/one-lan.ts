@@ -4,6 +4,9 @@
 // LAN, a made-up private address; listening there, and connecting to it, is on another loopback
 // address. The hub's own port is one the test found free: 7443 may be the user's own hub's.
 //
+// With BL_E2E_TRANSFER_MS, a hub that hands over waits so long for the other to take it, frozen, in
+// place of ten minutes.
+//
 // Anything else that would listen or connect off loopback throws.
 
 import { registerHooks, syncBuiltinESMExports } from "node:module";
@@ -63,6 +66,13 @@ net.Socket.prototype.connect = function (this: net.Socket, ...args: unknown[]) {
 registerHooks({
   load(url, context, next) {
     const r = next(url, context);
+    const wait = process.env["BL_E2E_TRANSFER_MS"];
+    if (wait !== undefined && url.endsWith("/src/hub/lan/handover.ts")) {
+      const text = String(r.source);
+      const source = text.replace(/TRANSFER_MS = 10 \* 60_000\b/, `TRANSFER_MS = ${Number(wait)}`);
+      if (source === text) throw new Error("one-lan: no TRANSFER_MS in handover.ts");
+      return { ...r, source };
+    }
     if (!url.endsWith("/src/hub/lan/addresses.ts")) return r;
     const text = String(r.source);
     const source = text.replace(/DEFAULT_PORT = 7443\b/, `DEFAULT_PORT = ${port}`);
