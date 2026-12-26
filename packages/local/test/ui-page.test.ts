@@ -10265,8 +10265,13 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
             text: async () => "API_KEY=secret",
           },
         ]);
+        assert.equal(FILE_RETENTION_NOTE, "Kept as long as the message, by default up to 14 days.");
         assert.equal(dom.el("drawer-attach-tray").hidden, false);
-        assert.ok(trayText().includes('Attach ".env"?'));
+        assert.ok(
+          trayText().includes(
+            'Attach ".env"? Its name looks like a key or secret file, and files are kept as long as the message, by default up to 14 days.',
+          ),
+        );
         assert.equal(dom.el("drawer-compose-send").disabled, true);
         assert.equal(await ctrl.sendSeatMessage(), false);
         const confirmBtn = dom.findAll(

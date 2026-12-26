@@ -952,8 +952,8 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       assert.match(fanoutAndPasteCheck.attachChipText, /checklist\.md/);
       assert.match(
         fanoutAndPasteCheck.trayText,
-        /Kept as long as the message \(14 days\)\./,
-        "must show 14-day retention notice beside attached files (0059 §5)",
+        /Kept as long as the message, by default up to 14 days\./,
+        "must show retention notice beside attached files (0059 §5, #888)",
       );
       assert.equal(
         fanoutAndPasteCheck.sendBtnText,
