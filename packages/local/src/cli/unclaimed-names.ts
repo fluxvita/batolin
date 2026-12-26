@@ -3,8 +3,10 @@
 
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import type { UnclaimedName } from "../local/adapters.ts";
-import { inCurly } from "../names.ts";
+import { inCurly, quoted } from "../names.ts";
 import { seen } from "../seen.ts";
+import type { Language } from "./words/catalogue.ts";
+import { sharedWords } from "./words/shared.ts";
 
 /** Of local.status, whatever batolin it is of: what is not of the shape is left out. */
 export function unclaimedNames(local: { unclaimed_names?: unknown }): UnclaimedName[] {
@@ -18,28 +20,33 @@ export function unclaimedNames(local: { unclaimed_names?: unknown }): UnclaimedN
 }
 
 /** One line of it; the name is a person's words, shown plain. */
-export function unclaimedNameLine({ host, name, reason }: UnclaimedName): string {
-  const who = `the ${seen(host)} session ${inCurly(name)} is no seat`;
-  const line = name.slice(0, name.indexOf(":"));
+export function unclaimedNameLine(
+  { host, name, reason }: UnclaimedName,
+  language: Language = "en",
+): string {
+  const say = sharedWords(language);
+  const named = language === "zh" ? quoted : inCurly;
+  const its = { who: say("session", { host: seen(host), name: named(name) }) };
+  const line = seen(name.slice(0, name.indexOf(":")));
+  // A newer batolin's local process may give one this command does not know.
   switch (reason as string) {
     case "bad_name": {
-      const lower = name.toLowerCase();
-      const fits = lower.split(":").every((p) => isName(p));
-      return `${who}: a line's and a seat's name are lowercase letters, digits, "-" and "_"; rename it${
-        fits ? `, to ${lower} for example` : ""
-      }, or have it run batolin join <line>:<name>`;
+      const example = name.toLowerCase();
+      return example.split(":").every((p) => isName(p))
+        ? say("name_bad_as", { ...its, example })
+        : say("name_bad", its);
     }
     case "not_allowed":
-      return `${who}: the line's rules, or this computer's configuration, do not allow it (batolin rules show --line ${seen(line)}, batolin doctor)`;
+      return say("name_not_allowed", { ...its, line });
     case "line_removed":
-      return `${who}: the line ${seen(line)} was removed from this computer, and a name alone does not make it again (batolin line init ${seen(line)} does)`;
+      return say("name_line_removed", { ...its, line });
     case "no_tool":
-      return `${who}: its mode has no batolin tool (dsh's Chat mode has none), so it could not answer; open a session in Standard mode`;
+      return say("name_no_tool", its);
     case "name_taken":
-      return `${who}: another computer on the line has that seat`;
+      return say("name_taken", its);
     case "offline":
-      return `${who} yet: the line is on a hub or cloud that is not reached, where the seat has to be registered; tried again once it is`;
+      return say("name_offline", its);
     default:
-      return `${who}, for a reason this command does not know (update batolin)`;
+      return say("name_unknown", its);
   }
 }

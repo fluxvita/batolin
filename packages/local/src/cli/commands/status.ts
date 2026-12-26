@@ -302,8 +302,8 @@ async function localLines(
   const head = [
     ...(forYou === null ? [] : [forYou]),
     ...(waiting === null ? [] : [waiting]),
-    ...wildcards.map(wildcardLine),
-    ...remote.map(remoteWildcardLine),
+    ...wildcards.map((w) => wildcardLine(w)),
+    ...remote.map((w) => remoteWildcardLine(w)),
   ];
   const tail = joinsRefused(s).map((r) => {
     const its = seats.find((o) => o["line"] === r.line && o["seat"] === r.seat)?.["session_name"];
@@ -312,11 +312,11 @@ async function localLines(
   return {
     head,
     tail: [
-      ...stoppedRemovals(s).map(stoppedRemovalText),
-      ...endingLines(s).map(endingLineText),
+      ...stoppedRemovals(s).map((r) => stoppedRemovalText(r)),
+      ...endingLines(s).map((e) => endingLineText(e)),
       ...undeclaredSeats(s).map((u) => undeclaredSeatText(u)),
       ...tail,
-      ...unclaimedNames(s).map(unclaimedNameLine),
+      ...unclaimedNames(s).map((u) => unclaimedNameLine(u)),
     ],
   };
 }

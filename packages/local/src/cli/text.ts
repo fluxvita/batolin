@@ -7,6 +7,8 @@ import { SANDBOX_COVERS } from "../local/sandbox-cover.ts";
 import { seen } from "../seen.ts";
 import { UsageError } from "./command.ts";
 import { visible } from "./picker.ts";
+import type { Language } from "./words/catalogue.ts";
+import { sharedWords } from "./words/shared.ts";
 
 export type From =
   | { kind: "seat"; name: string; instance?: string }
@@ -158,19 +160,25 @@ export function unknownSession(client: {
  * A seat whose session is open elsewhere (4.8, launcher `waiting_for_session`): which, since when,
  * when it is tried again, and what a person can do; null for any other launcher account.
  */
-export function waitingForSession(launcher: unknown, seat: string, line: string): string | null {
+export function waitingForSession(
+  launcher: unknown,
+  seat: string,
+  line: string,
+  language: Language = "en",
+): string | null {
   if (typeof launcher !== "object" || launcher === null) return null;
   const l = launcher as Record<string, unknown>;
   if (l["code"] !== "waiting_for_session") return null;
   const [session, since, next] = [l["session_id"], l["since"], l["next_at"]].map((v) =>
     typeof v === "string" ? visible(v) : "?",
   );
-  const at = `${seat} --line ${line}`;
-  return (
-    `waiting since ${since} for its session ${session}, which is open elsewhere (looked at again at ${next}): ` +
-    `close it there and the seat goes on in it; or give that session the seat with batolin seat rebind; ` +
-    `or give its conversation up and start a new one with batolin seat start ${at} --new-session`
-  );
+  return sharedWords(language)("waits_session", {
+    since: since as string,
+    session: session as string,
+    next: next as string,
+    seat,
+    line,
+  });
 }
 
 /**
@@ -178,28 +186,34 @@ export function waitingForSession(launcher: unknown, seat: string, line: string)
  * with that failure): when, why, whether it is tried again, and what a person can do; null for any
  * other account. A session is not given the adapter's words, only the class.
  */
-export function startFailure(launcher: unknown, seat: string, line: string): string | null {
+export function startFailure(
+  launcher: unknown,
+  seat: string,
+  line: string,
+  language: Language = "en",
+): string | null {
   if (typeof launcher !== "object" || launcher === null) return null;
+  const say = sharedWords(language);
   const l = launcher as Record<string, unknown>;
   if (typeof l["at"] !== "string") return null;
   const said = (v: unknown) => (typeof v === "string" && v !== "" ? visible(v) : null);
-  // Judged anew at every plan (4.8): it starts by itself once its declaration is mended.
   if (l["reason"] === SANDBOX_COVERS)
-    return `is not started: ${said(l["message"]) ?? SANDBOX_COVERS}`;
-  const why = [said(l["reason"]) ?? "no code", said(l["message"])].filter((x) => x !== null);
-  const failed = `could not be started at ${visible(l["at"])} (${why.join(": ")})`;
-  const clear = `batolin seat clear ${seat} --line ${line}`;
-  // Said as `failed` too: that is the state it is in.
-  const dealtWith = `is failed: it is not tried again; once the cause is dealt with, run ${clear}`;
+    return say("covered", { why: said(l["message"]) ?? SANDBOX_COVERS });
+  const why = [said(l["reason"]) ?? say("no_code"), said(l["message"])]
+    .filter((x) => x !== null)
+    .join(": ");
+  const its = { at: visible(l["at"]), why, command: `batolin seat clear ${seat} --line ${line}` };
   switch (l["code"]) {
     case "backoff":
-      return `${failed}; it is tried again at ${visible(String(l["until"]))}, or now with ${clear}`;
+      return say("start_backoff", { ...its, time: visible(String(l["until"])) });
     case "too_many_restarts":
-      return `${failed} after ${String(l["restarts"])} restarts within ${Number(l["window_ms"]) / 60_000} minutes, and ${dealtWith}`;
+      return say("start_restarts", {
+        ...its,
+        restarts: String(l["restarts"]),
+        minutes: String(Number(l["window_ms"]) / 60_000),
+      });
     case "start_failed":
-      return l["retry"] === "on_message"
-        ? `${failed}; it is tried again when a message can wake it, or now with ${clear}`
-        : `${failed} and ${dealtWith}`;
+      return say(l["retry"] === "on_message" ? "start_on_message" : "start_failed", its);
     default:
       return null;
   }

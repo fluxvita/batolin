@@ -1,0 +1,344 @@
+// What `batolin status` and `batolin doctor` both say of a seat, a line, a session or a hub: how a
+// start failed, why a session cannot answer, what is about to be cleared here.
+
+import { type Chinese, type Language, speaker } from "./catalogue.ts";
+
+export const en = {
+  day_near: "this computer has {left} of {max} wake-ups left today on line {line}",
+  day_used: "this computer has used all {max} wake-ups of the last 24 hours on line {line}",
+  comes_back: "; the earliest of them comes back at {time}, the others after it",
+
+  covered: "is not started: {why}",
+  no_code: "no code",
+  start_backoff:
+    "could not be started at {at} ({why}); it is tried again at {time}, or now with {command}",
+  start_on_message:
+    "could not be started at {at} ({why}); it is tried again when a message can wake it, or now with {command}",
+  start_restarts:
+    "could not be started at {at} ({why}) after {restarts} restarts within {minutes} minutes, and is failed: it is not tried again; once the cause is dealt with, run {command}",
+  start_failed:
+    "could not be started at {at} ({why}) and is failed: it is not tried again; once the cause is dealt with, run {command}",
+  waits_session:
+    "waiting since {since} for its session {session}, which is open elsewhere (looked at again at {next}): close it there and the seat goes on in it; or give that session the seat with batolin seat rebind; or give its conversation up and start a new one with batolin seat start {seat} --line {line} --new-session",
+
+  mute_no_tool:
+    "the mode of its dsh session has no batolin tool (dsh's Chat mode has none): it cannot answer, so its messages wait; open a session in Standard mode and have it join this seat, which it can once this one has been so for 3 minutes",
+  mute: "it receives messages and cannot answer them: {why}; {fix}",
+  mute_cause: "it receives messages and cannot answer them: {why} ({cause}); {fix}",
+  mute_unknown:
+    "its session cannot answer, for a reason this command does not know ({reason}): update batolin",
+  note_no_tool: "cannot answer: its mode has no batolin tool; messages wait",
+  note: "receives only, cannot answer: {why}",
+  note_unknown: "cannot answer ({reason})",
+  why_declared: "its start.options.batolin_socket is deny",
+  fix_declared: "take that out of config.json to let it answer",
+  why_collaborators: "other people take part in its line",
+  fix_collaborators:
+    'set start.options.batolin_socket to "allow" in config.json if its session, which can read your files, may send to them',
+  why_line_pending: "who takes part in its line is not known yet",
+  fix_line_pending: "it can answer again once the line has been read from its cloud or hub",
+  why_platform: "its host's sandbox is let through on macOS only so far",
+  fix_platform:
+    "only start.permission_mode danger-full-access, which has no sandbox at all, lets it answer here",
+  why_socket_path: "the path of its endpoint would be longer than the system takes",
+  fix_socket_path: "have batolin's data directory (BATOLIN_HOME) at a shorter path",
+  why_socket_failed: "its endpoint could not be made",
+  fix_socket_failed: "it is tried again when the seat is next started",
+
+  gone_by_owner:
+    "line {line} was removed by its owner; what is on this computer stays, as a line of its own: batolin line remove {line} clears it, batolin line keep {line} keeps it and says no more",
+  clears_by:
+    "line {line} was removed on your computer {device}: its seats and messages here are cleared on {time}. To keep it, on this computer only: batolin line keep {line}; to clear it now: batolin line remove {line}",
+  clears:
+    "line {line} was removed on another of your computers: its seats and messages here are cleared on {time}. To keep it, on this computer only: batolin line keep {line}; to clear it now: batolin line remove {line}",
+  removal_cleared:
+    "removing line {line} stopped half-way: {why}; its seats and messages are gone already, and the rest goes on by itself once that is mended",
+  removal: "removing line {line} stopped half-way: {why}; it goes on by itself once that is mended",
+  undeclared: "seat {seat} is no longer in config.json",
+  undeclared_at: {
+    one: "seat {seat} is no longer in config.json: its {n} message is dropped at {time}; put it back to keep them, or batolin seat rm {seat} to have it done now",
+    other:
+      "seat {seat} is no longer in config.json: its {n} messages are dropped at {time}; put it back to keep them, or batolin seat rm {seat} to have it done now",
+  },
+  undeclared_stopped: {
+    one: "seat {seat} is no longer in config.json: its {n} message is dropped once it has stopped; put it back to keep them, or batolin seat rm {seat} to have it done now",
+    other:
+      "seat {seat} is no longer in config.json: its {n} messages are dropped once it has stopped; put it back to keep them, or batolin seat rm {seat} to have it done now",
+  },
+
+  session: "the {host} session {name}",
+  another_session: "another session",
+  join_superseded:
+    "{who} is {seat} no more: {other} took the seat while it was closed; to have it back: batolin join {seat} in it, once the other is closed or to wait for that, or at once: {command}",
+  join_rebound:
+    "{who} is not {seat}: the seat was given to another session (seat rebind); to have it back: batolin join {seat} in it, or {command}",
+  join_left:
+    "{who} is not {seat}: it left the seat itself (batolin leave); batolin join {seat} in it, or a new name, brings it back",
+  join_admin:
+    "{who} is not {seat} again by itself, a seat with management rights; to give it the seat again: {command}",
+  join_line_missing: "{who} is not {seat} again: the line {line} is not on this computer any more",
+  join_not_allowed:
+    "{who} is not {seat} again: the line's rules, or this computer's configuration, do not allow it (batolin rules show --line {line}, batolin doctor)",
+  join_name_taken: "{who} is not {seat} again: another computer on the line has that seat",
+  join_offline:
+    "{who} is not {seat} again yet: the line is on a hub or cloud that is not reached, where the seat has to be registered; tried again once it is",
+  join_unknown:
+    "{who} is not {seat} again, for a reason this command does not know (update batolin)",
+
+  name_bad_as:
+    '{who} is no seat: a line\'s and a seat\'s name are lowercase letters, digits, "-" and "_"; rename it, to {example} for example, or have it run batolin join <line>:<name>',
+  name_bad:
+    '{who} is no seat: a line\'s and a seat\'s name are lowercase letters, digits, "-" and "_"; rename it, or have it run batolin join <line>:<name>',
+  name_not_allowed:
+    "{who} is no seat: the line's rules, or this computer's configuration, do not allow it (batolin rules show --line {line}, batolin doctor)",
+  name_line_removed:
+    "{who} is no seat: the line {line} was removed from this computer, and a name alone does not make it again (batolin line init {line} does)",
+  name_no_tool:
+    "{who} is no seat: its mode has no batolin tool (dsh's Chat mode has none), so it could not answer; open a session in Standard mode",
+  name_taken: "{who} is no seat: another computer on the line has that seat",
+  name_offline:
+    "{who} is no seat yet: the line is on a hub or cloud that is not reached, where the seat has to be registered; tried again once it is",
+  name_unknown: "{who} is no seat, for a reason this command does not know (update batolin)",
+
+  for_you_waits: {
+    one: "{n} message from your sessions waits for your answer: batolin ui",
+    other: "{n} messages from your sessions wait for your answer: batolin ui",
+  },
+  for_you: {
+    one: "{n} message from your sessions not read: batolin ui",
+    other: "{n} messages from your sessions not read: batolin ui",
+  },
+  for_you_one_waits: {
+    one: "{n} message from your sessions not read, 1 waits for your answer: batolin ui",
+    other: "{n} messages from your sessions not read, 1 waits for your answer: batolin ui",
+  },
+  for_you_some_wait: {
+    one: "{n} message from your sessions not read, {questions} wait for your answer: batolin ui",
+    other: "{n} messages from your sessions not read, {questions} wait for your answer: batolin ui",
+  },
+
+  starts: "{command} in {dir}",
+  starts_mode: "{command} in {dir}, permission mode {mode}",
+  hold_refused: "refused: {why}",
+  wildcard:
+    "wildcard seat {prefix}… on line {line}: {starts}; running {running}/{most}, names {names}; hold {hold}",
+  wildcard_elsewhere:
+    "wildcard seat {prefix}… on line {line}: on another device (a new name under it is started there)",
+  wildcard_info:
+    "the wildcard seat {prefix}… on line {line} starts {starts} for any name it matches a message is sent to (at most {most} running, {names} names)",
+  wildcard_reserved:
+    "the wildcard seat {prefix}… on line {line}: {name} is reserved, so it is never one of its names (its other names are)",
+  wildcard_refused:
+    "the wildcard seat {prefix}… on line {line}: the hub refused its prefix ({why}): messages to its names from other devices do not start it",
+  wildcard_skips:
+    "the wildcard seat {prefix}… on line {line} runs in permission mode {mode}, which skips confirmation: any seat that may send to its names makes it run, and the rules and the configuration are mostly changed by agents",
+
+  left_network:
+    "the hub in this data directory is of another network ({id}), {known}; this device belongs to the hub at {hub}",
+  left_earlier:
+    "the hub in this data directory is an earlier one of this network ({id}), whose hub has moved since, {known}; this device belongs to the hub at {hub}",
+  left_ran: "last run {date}, {devices}",
+  left_devices: {
+    one: "{n} device registered in it",
+    other: "{n} devices registered in it",
+  },
+  hub_newer: "it runs version {its}, newer than this batolin ({ours}): update batolin here",
+  hub_other:
+    "it runs version {its}, this batolin is {ours}: batolin start restarts it (the devices connect again by themselves)",
+  hub_older:
+    "it runs an older version, this batolin is {ours}: batolin start restarts it (the devices connect again by themselves)",
+} as const;
+
+export const zh: Chinese<typeof en> = {
+  day_near: ["d5518fc1", "这台电脑今天在 line {line} 上还能叫醒 {left} 次（上限 {max} 次）"],
+  day_used: ["552261ac", "这台电脑最近 24 小时在 line {line} 上的 {max} 次叫醒都用完了"],
+  comes_back: ["29d76cfa", "；最早的一次在 {time} 恢复，其余的在它之后"],
+
+  covered: ["69067928", "没有启动：{why}"],
+  no_code: ["c08cc470", "没有错误码"],
+  start_backoff: ["841c1cbe", "{at} 没能启动（{why}）；{time} 再试，想现在就试：{command}"],
+  start_on_message: [
+    "bc97e233",
+    "{at} 没能启动（{why}）；有消息能叫醒它时再试，想现在就试：{command}",
+  ],
+  start_restarts: [
+    "2eedbe99",
+    "{at} 没能启动（{why}），{minutes} 分钟内重启了 {restarts} 次，状态是 failed（已失败）：不会再试了，处理好原因之后执行 {command}",
+  ],
+  start_failed: [
+    "4309cc2d",
+    "{at} 没能启动（{why}），状态是 failed（已失败）：不会再试了，处理好原因之后执行 {command}",
+  ],
+  waits_session: [
+    "f162ddab",
+    "从 {since} 起在等它的会话 {session}，那个会话在别处开着（{next} 再看一次）。三个办法：在那边关掉它，席位就接着用；把席位交给那个会话：batolin seat rebind；放弃原来的对话，另开一个新的：batolin seat start {seat} --line {line} --new-session",
+  ],
+
+  mute_no_tool: [
+    "450eb70c",
+    "它回不了，消息先等着：它的 dsh 会话所在的模式没有 batolin 工具（dsh 的 Chat 模式就没有）。用 Standard 模式打开一个会话，让它加入这个席位；要等现在这个这样满 3 分钟才行",
+  ],
+  mute: ["f7a163f0", "它收得到消息，但回不了：{why}。{fix}"],
+  mute_cause: ["25f3ad2c", "它收得到消息，但回不了：{why}（{cause}）。{fix}"],
+  mute_unknown: ["0381146b", "它的会话回不了，原因这条命令不认识（{reason}）：更新一下 batolin"],
+  note_no_tool: ["f747278d", "回不了：它的模式里没有 batolin 工具，消息先等着"],
+  note: ["8891e5d0", "只收得到，回不了：{why}"],
+  note_unknown: ["3626bfde", "回不了（{reason}）"],
+  why_declared: ["49d6620e", "它的 start.options.batolin_socket 是 deny"],
+  fix_declared: ["4c3597c6", "要让它能回，从 config.json 里去掉这一项"],
+  why_collaborators: ["473da8c1", "它的 line 有别人参加"],
+  fix_collaborators: [
+    "6bae33ea",
+    '设了之后，它就能给那些人发消息，而它的会话读得到你的文件。你同意，才在 config.json 里把 start.options.batolin_socket 设成 "allow"',
+  ],
+  why_line_pending: ["1d9a2993", "还不知道它的 line 有谁参加"],
+  fix_line_pending: ["09d41177", "从云端或中枢读到这条 line 之后就能回了"],
+  why_platform: ["4fc78b53", "目前只有在 macOS 上，才能从宿主的沙箱里回"],
+  fix_platform: [
+    "ecb5924b",
+    "在这台电脑上，只有完全不用沙箱才能回：start.permission_mode 写 danger-full-access",
+  ],
+  why_socket_path: ["a7cc59da", "它的专用端点路径会超过系统允许的长度"],
+  fix_socket_path: ["83fcab56", "把 batolin 的数据目录（BATOLIN_HOME）放到短一点的路径"],
+  why_socket_failed: ["042a0d49", "没能建立它的专用端点"],
+  fix_socket_failed: ["82039977", "席位下次启动时再试"],
+
+  gone_by_owner: [
+    "5768b056",
+    "所有者删除了 line {line}。这台电脑上的内容还在，成了只在这里的一条 line。清掉：batolin line remove {line}；留着、不再提醒：batolin line keep {line}",
+  ],
+  clears_by: [
+    "a65d55fc",
+    "这里的席位和消息会在 {time} 清掉：你在电脑 {device} 上删除了 line {line}。想留着（只留在这台电脑上）：batolin line keep {line}；现在就清掉：batolin line remove {line}",
+  ],
+  clears: [
+    "059e1f31",
+    "这里的席位和消息会在 {time} 清掉：你在另一台电脑上删除了 line {line}。想留着（只留在这台电脑上）：batolin line keep {line}；现在就清掉：batolin line remove {line}",
+  ],
+  removal_cleared: [
+    "1cc226b5",
+    "删除 line {line} 做到一半停下了：{why}。它的席位和消息已经没有了，修好之后剩下的会自己做完",
+  ],
+  removal: ["92dcfa50", "删除 line {line} 做到一半停下了：{why}。修好之后会自己接着做"],
+  undeclared: ["c1662be4", "config.json 里已经没有席位 {seat}"],
+  undeclared_at: [
+    "355ffbb1",
+    "config.json 里已经没有席位 {seat}：它的 {n} 条消息会在 {time} 丢掉。想留着就把它写回去；现在就清掉：batolin seat rm {seat}",
+  ],
+  undeclared_stopped: [
+    "e65dcb64",
+    "config.json 里已经没有席位 {seat}：它停下之后，它的 {n} 条消息就会丢掉。想留着就把它写回去；现在就清掉：batolin seat rm {seat}",
+  ],
+
+  session: ["08c01702", "{host} 会话 {name}"],
+  another_session: ["d885d2d3", "另一个会话"],
+  join_superseded: [
+    "a3d6766a",
+    "{who} 不再是 {seat}：它关着的时候，{other} 占用了这个席位。要拿回来，在它里面执行 batolin join {seat}（要等那个会话关掉）；马上拿回来：{command}",
+  ],
+  join_rebound: [
+    "88b9a44e",
+    "{who} 不是 {seat}：这个席位交给了另一个会话（seat rebind）。要拿回来，在它里面执行 batolin join {seat}，或者 {command}",
+  ],
+  join_left: [
+    "fe68a8c1",
+    "{who} 不是 {seat}：它自己离开了（batolin leave）。要回来，在它里面执行 batolin join {seat}，或者给它改个名字",
+  ],
+  join_admin: ["a71529a0", "{who} 不会自己回到 {seat}，这个席位有管理权。要再交给它：{command}"],
+  join_line_missing: ["b7a7b83b", "{who} 没有回到 {seat}：这台电脑上已经没有 line {line}"],
+  join_not_allowed: [
+    "88cdc978",
+    "{who} 没有回到 {seat}：这条 line 的规则或这台电脑的配置不允许（看 batolin rules show --line {line}、batolin doctor）",
+  ],
+  join_name_taken: ["4d5d7934", "{who} 没有回到 {seat}：这个席位在参加这条 line 的另一台电脑上"],
+  join_offline: [
+    "c1229e83",
+    "{who} 还没有回到 {seat}：席位要在这条 line 所在的中枢或云端登记，现在连不上，连上之后再试",
+  ],
+  join_unknown: ["c50fad2a", "{who} 没有回到 {seat}，原因这条命令不认识（更新一下 batolin）"],
+
+  name_bad_as: [
+    "d62ec291",
+    "{who} 不是席位：line 和席位的名字只能用小写字母、数字、「-」和「_」。给它改名，例如 {example}；或者让它执行 batolin join <line>:<name>",
+  ],
+  name_bad: [
+    "ea3df816",
+    "{who} 不是席位：line 和席位的名字只能用小写字母、数字、「-」和「_」。给它改名，或者让它执行 batolin join <line>:<name>",
+  ],
+  name_not_allowed: [
+    "320ba250",
+    "{who} 不是席位：这条 line 的规则或这台电脑的配置不允许（看 batolin rules show --line {line}、batolin doctor）",
+  ],
+  name_line_removed: [
+    "074bb818",
+    "{who} 不是席位：这台电脑上的 line {line} 已经删除，光靠名字不会重新建立（要重建：batolin line init {line}）",
+  ],
+  name_no_tool: [
+    "37347c87",
+    "{who} 不是席位：它的模式里没有 batolin 工具（dsh 的 Chat 模式就没有），收到了也回不了。用 Standard 模式打开一个会话",
+  ],
+  name_taken: ["0f7b4301", "{who} 不是席位：这个席位在参加这条 line 的另一台电脑上"],
+  name_offline: [
+    "1bfe9589",
+    "{who} 还不是席位：席位要在这条 line 所在的中枢或云端登记，现在连不上，连上之后再试",
+  ],
+  name_unknown: ["07b8ec49", "{who} 不是席位，原因这条命令不认识（更新一下 batolin）"],
+
+  for_you_waits: ["1a98dc27", "你的会话有 {n} 条消息在等你回答：batolin ui"],
+  for_you: ["f0ba9412", "你的会话有 {n} 条消息你还没有看：batolin ui"],
+  for_you_one_waits: ["7d671c82", "你的会话有 {n} 条消息你还没有看，1 条在等你回答：batolin ui"],
+  for_you_some_wait: [
+    "5efeec26",
+    "你的会话有 {n} 条消息你还没有看，{questions} 条在等你回答：batolin ui",
+  ],
+
+  starts: ["a44dad3f", "{command}，目录 {dir}"],
+  starts_mode: ["e871b309", "{command}，目录 {dir}，权限模式 {mode}"],
+  hold_refused: ["4b609bff", "被拒绝：{why}"],
+  wildcard: [
+    "f5300ecc",
+    "line {line} 上的通配席位 {prefix}…：{starts}；在运行 {running}/{most}，名字 {names}；占用 {hold}",
+  ],
+  wildcard_elsewhere: [
+    "facab883",
+    "line {line} 上的通配席位 {prefix}…：在另一台电脑上（它的新名字在那边启动）",
+  ],
+  wildcard_info: [
+    "933f58d9",
+    "line {line} 上的通配席位 {prefix}…：消息发给任何一个对得上的名字，就会启动 {starts}（最多同时运行 {most} 个，最多 {names} 个名字）",
+  ],
+  wildcard_reserved: [
+    "6748267c",
+    "line {line} 上的通配席位 {prefix}…：{name} 是保留的名字，不会算在它里面（别的名字照算）",
+  ],
+  wildcard_refused: [
+    "82335a49",
+    "别的电脑发来的消息启动不了 line {line} 上的通配席位 {prefix}…：中枢拒绝了它的前缀（{why}）",
+  ],
+  wildcard_skips: [
+    "9acf2e24",
+    "它做什么都不会先问你：line {line} 上的通配席位 {prefix}… 的权限模式 {mode} 跳过确认。任何能给它那些名字发消息的席位，都能让它跑起来；而规则和配置多半是会话改的",
+  ],
+
+  left_network: [
+    "dfe04d50",
+    "这个数据目录里的中枢属于另一个网络（{id}），{known}；这台电脑现在属于 {hub} 上的中枢",
+  ],
+  left_earlier: [
+    "daf33ac9",
+    "这个数据目录里的是这个网络（{id}）以前的中枢，中枢后来搬走了，{known}；这台电脑现在属于 {hub} 上的中枢",
+  ],
+  left_ran: ["7f439a60", "上次运行 {date}，{devices}"],
+  left_devices: ["284941a8", "里面登记了 {n} 台电脑"],
+  hub_newer: ["2cc1d5ff", "它是 {its} 版，比这里的 batolin（{ours}）新：把这里的 batolin 更新一下"],
+  hub_other: [
+    "fa1d090d",
+    "它是 {its} 版，这里的 batolin 是 {ours}：执行 batolin start 会重启它（各台电脑会自己再连上）",
+  ],
+  hub_older: [
+    "8b005a8d",
+    "它是旧版本，这里的 batolin 是 {ours}：执行 batolin start 会重启它（各台电脑会自己再连上）",
+  ],
+};
+
+export const sharedWords = (language: Language) => speaker(en, zh, language);
