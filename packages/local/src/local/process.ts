@@ -83,6 +83,7 @@ import {
 } from "./builtin-adapters.ts";
 import { Callers } from "./callers.ts";
 import { Cleanup, DAY_MS, type Retention } from "./cleanup.ts";
+import { ClearValues } from "./clear-values.ts";
 import { cloudLeaveHandlers } from "./cloud-leave.ts";
 import { operatorOnly, proposalHandlers, proposalState } from "./cloud-proposals.ts";
 import { guardConfig, readOnlyModes } from "./config-guard.ts";
@@ -217,6 +218,7 @@ export class LocalProcess {
   readonly wildcards: LocalWildcards | null;
   /** The seats gone from config.json (4.8, 0051); null without a store or a configuration. */
   readonly undeclared: Undeclared | null;
+  private readonly clearValues: ClearValues | null;
   /** What the adapters declared in their hello, by host kind. */
   readonly declarations: AdapterDeclarations;
   /** The accounts' identifiers and display names (accounts.json, 4.13); null without a store. */
@@ -449,6 +451,19 @@ export class LocalProcess {
               void extra.declaredSeats?.reconcile();
               this.adapters?.nextFor(line, name);
             },
+            log: (line) => log.write(line),
+          });
+    this.clearValues =
+      store === null
+        ? null
+        : new ClearValues({
+            values: store.startValues,
+            busy: () =>
+              store.launcher
+                .active()
+                .some(
+                  (l) => l.result === "pending" || this.states?.isIdle(l.line, l.seat) !== true,
+                ),
             log: (line) => log.write(line),
           });
     const undeclared = this.undeclared;
@@ -827,6 +842,7 @@ export class LocalProcess {
             lineGone: (conn) => this.lineGone?.take(this.callers.hostSessionOf(conn)) ?? null,
             ...(windows === null ? {} : { windows }),
             withdrawn: (line, seat) => this.undeclared?.withdrawn(line, seat) === true,
+            held: (line, seat) => this.launcher?.holds(line, seat) === true,
             ...(extra.gather === undefined ? {} : { gather: extra.gather }),
             ...(extra.fullMs === undefined ? {} : { fullMs: extra.fullMs }),
             log: (line) => log.write(line),
@@ -843,6 +859,9 @@ export class LocalProcess {
       });
       this.states?.onReport((line, seat) => delivery.reported(line, seat));
       if (this.states !== null) this.states.onEntered = (e) => delivery.enteredSession(e);
+      if (this.launcher !== null) {
+        this.launcher.released = (line, seat) => delivery.pushFor(line, seat);
+      }
       store?.identities.onSeatChange((line, seat) => delivery.pushFor(line, seat));
     }
     const states = this.states;
@@ -1245,6 +1264,7 @@ export class LocalProcess {
               joins_refused: this.adapters?.joinsRefused().slice(0, REFUSED_MAX) ?? [],
               ending_lines: this.endingLines?.list() ?? [],
               undeclared_seats: this.undeclared?.list() ?? [],
+              old_values: this.clearValues?.notCleared() ?? null,
               for_you: store?.forPerson.counts() ?? { unread: 0, questions: 0 },
               invites: extra.waitingInvites?.list() ?? [],
               openings: extra.waitingInvites?.openings() ?? [],
@@ -1912,6 +1932,7 @@ export class LocalProcess {
     this.cleanup?.start();
     this.wildcards?.start();
     this.undeclared?.start();
+    this.clearValues?.start();
     this.recorded?.start();
     this.cloud?.start();
     this.builtin?.start();
@@ -2264,6 +2285,7 @@ export class LocalProcess {
     this.cleanup?.stop();
     this.wildcards?.stop();
     this.undeclared?.stop();
+    this.clearValues?.stop();
     this.recorded?.stop();
     this.lineEvents?.stop();
     this.endingLines?.stop();

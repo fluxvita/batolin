@@ -466,3 +466,21 @@ test("what it throws at a launch goes to the link", async (t) => {
   const r = await rig(t);
   await assert.rejects(r.adapter.onEvent({ ...launch(), start: null } as never), TypeError);
 });
+
+// Fails if what a message's batch throws ends the adapter, and its other seats' turns with it (#919);
+// if the message is not told to have failed; or if one the session had is sent again.
+test("a batch that throws: failed before the session has its message, not after", async (t) => {
+  const r = await rig(t, {
+    runBatch: async (o) => {
+      if (o.prompt === "batch before") throw new Error("lost");
+      o.onRead?.(S1);
+      if (o.prompt === "batch after") throw new Error("lost");
+      return ok();
+    },
+  });
+  await r.adapter.onEvent(launch());
+  for (const id of ["before", "after", "m3"]) await r.adapter.onEvent(deliver(id));
+  await until(() => r.batches.length === 4);
+  const acks = r.ops("inbox.ack").map((p) => [p["ids"], p["stage"], p["reason"]]);
+  assert.deepEqual(acks, [[["before"], "failed", "not_started"]]);
+});

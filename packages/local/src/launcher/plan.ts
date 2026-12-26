@@ -5,6 +5,8 @@
 //
 // The choices settled for the launcher are each in one place below, under "the choices settled".
 
+import { type Digest, envEntries } from "./start-env.ts";
+
 // ---- inputs ----
 
 export type Run = "always" | "on_message" | "manual";
@@ -24,19 +26,17 @@ export interface StartLike {
 /**
  * The fingerprint of a declared seat's start: whether the start "changed since the last launch"
  * (4.8): the host kind and the declared fields, env_pass by name; the values env_pass takes
- * from the local process are not part of it (they follow the local process's environment).
+ * from the local process are not part of it (they follow the local process's environment). Of
+ * env's values the digests (start-env.ts): it is kept, and they may be keys.
  */
-export function startFingerprint(kind: string, start: StartLike): string {
-  const env = Object.keys(start.env)
-    .sort()
-    .map((k) => [k, start.env[k]]);
+export function startFingerprint(kind: string, start: StartLike, digest: Digest): string {
   return JSON.stringify([
     kind,
     start.argv,
     start.cwd,
     start.permission_mode,
     start.prompt,
-    env,
+    envEntries(start.env, digest),
     [...start.env_pass].sort(),
     [...start.requires],
   ]);
@@ -88,6 +88,12 @@ export interface Current {
   notTakenIn?: AccountNotTakenIn | null;
   /** Ours, and started where its sandbox could write batolin's own (4.8): ended once idle. */
   covers?: StartFailure | null;
+  /**
+   * Ours, of a per_batch host, and the environment it was started with can no longer be put
+   * together: its values were not kept, and what is declared now has others (4.11). No batch of it
+   * can run any more: ended, and the next one begins anew.
+   */
+  envGone?: boolean;
 }
 
 /** What has happened to the seat's instances, as the driver records it. */
@@ -492,6 +498,18 @@ export function plan(input: PlanInput): Plan {
           reason: { code: "start_failed", retry: "none", ...covers },
         });
       } else report(seat, { code: "stop_when_idle" });
+      continue;
+    }
+    if (cur.ours && cur.phase === "running" && cur.envGone === true) {
+      if (cur.idle || !input.hostReady(seat.spec.kind)) {
+        actions.push({
+          kind: "stop",
+          line: seat.line,
+          seat: seat.name,
+          instance: cur.instance,
+          reason: { code: "start_changed" },
+        });
+      } else report(seat, { code: "start_changed" });
       continue;
     }
     // Run became manual: it runs on, and is not started again once it ends (4.8).
