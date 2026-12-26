@@ -559,6 +559,27 @@ describe("cloud.control (4.14, 5.11)", () => {
     assert.deepEqual(await run(revoke, "proposal.confirm", "confirmed"), []);
   });
 
+  // Fails if what is counted as waiting for this device is not told of a decision made through here,
+  // or is told of one the hub refused, or of a proposal only shown.
+  it("a decision made through here: told, with the state the hub gives", async (t) => {
+    const told: unknown[] = [];
+    const r = rig(t, { mode: "lan" }, undefined, { decided: (p, state) => told.push([p, state]) });
+    const id = "A".repeat(22);
+    const run = (operation: string, reply: unknown) => {
+      r.replies.push(reply);
+      return r.call("cloud.control", { operation, params: { proposal_id: id } });
+    };
+    await run("proposal.challenge", { nonce: "n" });
+    await assert.rejects(run("proposal.confirm", { frame: { ok: false, error: { code: "x" } } }));
+    assert.deepEqual(told, []);
+    await run("proposal.confirm", { state: "confirmed" });
+    await run("proposal.reject", { state: "rejected" });
+    assert.deepEqual(told, [
+      [id, "confirmed"],
+      [id, "rejected"],
+    ]);
+  });
+
   // Fails if a confirm or reject after a reconnection (the challenge's nonce bound to the old
   // connection) is forwarded instead of refused, or one on the same connection is refused.
   it("the challenge's connection: an answer after a reconnection refused", async (t) => {

@@ -1570,6 +1570,7 @@ export class LocalProcess {
                   describedAt: (line) => store.lineDescriptions.get(line)?.at ?? null,
                   shared: (p, line) => store.lineDescriptions.shared(p, line),
                 }),
+            decided: (p, state) => extra.confirmable?.decided(p, state),
             home: this.paths.home,
             channel:
               cloud === null
