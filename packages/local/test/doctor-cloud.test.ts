@@ -272,6 +272,7 @@ function context(t: TestContext, answers: Record<string, unknown>) {
     stderr: new PassThrough(),
     signal: new AbortController().signal,
     json: false,
+    language: async () => "en",
     connect: async (o: { line?: string } = {}) => {
       lines.push(o.line);
       return {

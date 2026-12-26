@@ -52,6 +52,7 @@ import { hubAccept, hubStart, hubStatusCommand, hubStop, hubUserReset } from "./
 import { hubHandoverCommand } from "./commands/hub-handover.ts";
 import { hubRemove } from "./commands/hub-remove.ts";
 import { join, leave } from "./commands/join.ts";
+import { language } from "./commands/language.ts";
 import { lineInit, lineLs, lineUse } from "./commands/line.ts";
 import { lineDescribe, lineShow } from "./commands/line-describe.ts";
 import { lineKeep, lineRemove } from "./commands/line-remove.ts";
@@ -90,6 +91,7 @@ import { statuslineInstall, statuslineUninstall } from "./commands/statusline-se
 import { subAdd, subLs, subRm } from "./commands/sub.ts";
 import { ui } from "./commands/ui.ts";
 import { uninstall } from "./commands/uninstall.ts";
+import { type Language, languageFor } from "./language.ts";
 import { noticesText, slowStart, thisDevice, worthTelling } from "./notices.ts";
 import { visible } from "./picker.ts";
 import { LeftPending } from "./proposal-wait.ts";
@@ -129,6 +131,7 @@ export const COMMANDS: readonly Command[] = [
   hookUninstall,
   join,
   leave,
+  language,
   lineInit,
   lineKeep,
   lineLs,
@@ -290,6 +293,7 @@ export async function main(
   }
 
   const clients: Client[] = [];
+  const languages: { stdout?: Promise<Language>; stderr?: Promise<Language> } = {};
   // Interrupted (SIGINT, SIGTERM), or standard output gone: a long command (--follow) ends.
   const signal = AbortSignal.any([io.signal ?? new AbortController().signal, outputClosed]);
   const ctx: CommandContext = {
@@ -304,6 +308,10 @@ export async function main(
       io.inHostSession ??
       (io.processes === undefined ? processTreeForTests.inHostSession : undefined) ??
       (() => inHostSession(process.pid, io.processes)),
+    language(stream) {
+      languages[stream] ??= languageFor(ctx, io[stream], resolveHome(io.env));
+      return languages[stream];
+    },
     ...(globals.line === undefined ? {} : { line: globals.line }),
     async connect(options = {}) {
       const hint = sessionHint(io.env);

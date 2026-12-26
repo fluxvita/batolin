@@ -87,6 +87,7 @@ import {
 } from "../ending-lines.ts";
 import { hookChecks } from "../hook-check.ts";
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
+import { chosenLanguage } from "../language.ts";
 import { otherPlugins } from "../loaded-plugins.ts";
 import { visible } from "../picker.ts";
 import { blockedFinding, blockPasses } from "../reply-blocked.ts";
@@ -1099,6 +1100,16 @@ export async function doctorReport(
       host: "local",
       message:
         "batolin is disabled (batolin uninstall left it so): nothing starts the local process by itself, and hooks keep quiet; batolin start enables it again",
+    });
+  }
+
+  // Passed over, and the next setting taken (4.13 "终端里的语言"): the person may wonder why.
+  for (const what of chosenLanguage(ctx.env, dataDir ?? resolveHome(ctx.env)).passedOver) {
+    checks.push({
+      level: "info",
+      code: "language_unknown",
+      host: "local",
+      message: `the language batolin speaks to you: ${what}; it is passed over. Choose one with batolin language zh, en or system`,
     });
   }
 

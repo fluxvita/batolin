@@ -291,6 +291,7 @@ async function statusText(client: Client, signal: AbortSignal): Promise<string> 
     env: {},
     stdin: process.stdin,
     ...{ stdout: nowhere, stderr: nowhere, signal, json: false },
+    language: async () => "en",
     connect: () => Promise.resolve(client),
     emit: (_result, text) => void write(`${seenText(text()).trimEnd()}\n`),
     readStdin: () => Promise.resolve(""),
