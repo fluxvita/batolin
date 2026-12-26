@@ -25,7 +25,7 @@ const FILE_MAX_BYTES = 8192;
  * must be the passphrase alone: not empty, no other line break, no byte order mark, valid UTF-8;
  * anything else is a usage error rather than a passphrase quietly not the one meant.
  */
-export function passphraseFromFile(path: string, language: Language = "en"): string {
+export function passphraseFromFile(path: string, language: Language): string {
   const say = passphraseWords(language);
   const full = resolve(path);
   let fd: number;

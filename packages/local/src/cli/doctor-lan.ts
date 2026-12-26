@@ -20,7 +20,7 @@ type Finding = Check & { host: string };
  * What to say of a hub that runs another version than this command line's (5.11), and what to do;
  * null when it runs this one, or none runs.
  */
-export function otherVersion(s: HubStatus, language: Language = "en"): string | null {
+export function otherVersion(s: HubStatus, language: Language): string | null {
   // One that does not answer says nothing of its version.
   if (!s.running || !answered(s) || s.version === VERSION) return null;
   const say = sharedWords(language);
@@ -152,7 +152,7 @@ export async function hubMachineChecks(
       level: "warning",
       code: "hub_left",
       host,
-      message: `the LAN hub here is ${s.running ? "running" : "enabled, and not started"}: ${leftHub(standing)}. If it is not wanted: ${s.running ? "batolin hub stop, then " : ""}batolin hub remove`,
+      message: `the LAN hub here is ${s.running ? "running" : "enabled, and not started"}: ${leftHub(standing, "en")}. If it is not wanted: ${s.running ? "batolin hub stop, then " : ""}batolin hub remove`,
     });
   } else if (s.enabled && !s.running) {
     out.push({
@@ -162,7 +162,7 @@ export async function hubMachineChecks(
       message: `the LAN hub is enabled on this machine but not running: batolin hub start (its log: ${s.log})`,
     });
   }
-  const other = otherVersion(s);
+  const other = otherVersion(s, "en");
   if (other !== null) {
     out.push({ level: "warning", code: "hub_version", host, message: `the LAN hub: ${other}` });
   }

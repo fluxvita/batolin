@@ -68,7 +68,7 @@ export const devicePassphrase: Command = {
         option: "--new-passphrase-file",
       });
       if (next === null) return nothing();
-      const problem = passphraseProblem(next);
+      const problem = passphraseProblem(next, "en");
       if (problem !== null) throw new UsageError(problem);
       changePassphrase(dir, old, next);
     } catch (e) {

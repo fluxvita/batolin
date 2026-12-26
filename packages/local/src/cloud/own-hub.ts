@@ -54,7 +54,7 @@ export function leaveFirst(
   home: string,
   file: CloudFile,
   command: string,
-  language: Language = "en",
+  language: Language,
 ): AdvisedError {
   const say = joinWords(language);
   const fill = command.includes("<name>") ? [say("fill_in")] : [];

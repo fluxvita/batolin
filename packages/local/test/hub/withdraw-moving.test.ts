@@ -183,6 +183,7 @@ describe("device.withdraw through a hand-over (5.11)", () => {
     const h = await hub(t, { token: "old", answers: ["moving", "moving", "ok"] });
     const c = clock();
     const w = await withdrawDevice(cloudAddress(h.origin), key, "old", h.pin, {
+      language: "en",
       ...base,
       now: c.now,
       sleep: c.sleep,
@@ -202,6 +203,7 @@ describe("device.withdraw through a hand-over (5.11)", () => {
     const h = await hub(t, { token: "old", answers: ["close", "ok"] });
     const c = clock();
     const w = await withdrawDevice(cloudAddress(h.origin), key, "old", h.pin, {
+      language: "en",
       ...base,
       now: c.now,
       sleep: c.sleep,
@@ -211,6 +213,7 @@ describe("device.withdraw through a hand-over (5.11)", () => {
     const gone = await hub(t, { token: "old", answers: ["close"] });
     const d = clock();
     const not = await withdrawDevice(cloudAddress(gone.origin), key, "old", gone.pin, {
+      language: "en",
       ...base,
       now: d.now,
       sleep: d.sleep,
@@ -229,6 +232,7 @@ describe("device.withdraw through a hand-over (5.11)", () => {
     const old = await hub(t, { token: "old", cert: oldCert, moved: movedTo(next, oldCert.keyPem) });
     const c = clock();
     const w = await withdrawDevice(cloudAddress(old.origin), key, "old", old.pin, {
+      language: "en",
       ...base,
       now: c.now,
       sleep: c.sleep,
@@ -253,6 +257,7 @@ describe("device.withdraw through a hand-over (5.11)", () => {
     ] as const) {
       const old = await hub(t, { token: "old", cert: oldCert, moved });
       const w = await withdrawDevice(cloudAddress(old.origin), key, "old", old.pin, {
+        language: "en",
         ...base,
         deadlineMs: 0,
       });
@@ -282,6 +287,7 @@ describe("device.withdraw through a hand-over (5.11)", () => {
     // A clock that moves only when it waits: the deadline is not what stops the third.
     const c = clock();
     const w = await withdrawDevice(cloudAddress(first.origin), key, "t1", first.pin, {
+      language: "en",
       ...base,
       now: c.now,
       sleep: c.sleep,
@@ -299,6 +305,7 @@ describe("device.withdraw through a hand-over (5.11)", () => {
     const r = await hub(t, { token: "old", answers: ["not_allowed"] });
     const c = clock();
     const refused = await withdrawDevice(cloudAddress(r.origin), key, "old", r.pin, {
+      language: "en",
       ...base,
       now: c.now,
       sleep: c.sleep,
@@ -312,6 +319,7 @@ describe("device.withdraw through a hand-over (5.11)", () => {
     const m = await hub(t, { token: "old", answers: ["moving"] });
     const d = clock();
     const given = await withdrawDevice(cloudAddress(m.origin), key, "old", m.pin, {
+      language: "en",
       ...base,
       now: d.now,
       sleep: d.sleep,
@@ -324,6 +332,7 @@ describe("device.withdraw through a hand-over (5.11)", () => {
     const stop = new AbortController();
     const s = await hub(t, { token: "old", answers: ["moving"] });
     const stopped = await withdrawDevice(cloudAddress(s.origin), key, "old", s.pin, {
+      language: "en",
       ...base,
       stop: stop.signal,
       sleep: async (_ms, signal) => {
@@ -342,19 +351,23 @@ describe("what is said of a withdrawal (5.11)", () => {
   // (stopped, or the deadline) does not say the device is still valid and how to revoke it.
   it("done; refused with its code; not_allowed as it is; not done", () => {
     assert.match(
-      withdrawalSaid("x", { kind: "withdrawn" }),
+      withdrawalSaid("x", { kind: "withdrawn" }, "en"),
       /withdrew itself, nothing was written/,
     );
-    const other = withdrawalSaid("x", { kind: "refused", code: "bad_request", message: "" });
+    const other = withdrawalSaid("x", { kind: "refused", code: "bad_request", message: "" }, "en");
     assert.match(
       other,
       /still valid on the hub \(the hub refused: bad_request\); .*batolin device revoke/,
     );
-    const last = withdrawalSaid("x", {
-      kind: "refused",
-      code: "not_allowed",
-      message: "this is the administrator's last device",
-    });
+    const last = withdrawalSaid(
+      "x",
+      {
+        kind: "refused",
+        code: "not_allowed",
+        message: "this is the administrator's last device",
+      },
+      "en",
+    );
     assert.match(last, /the hub refused: not_allowed, this is the administrator's last device/);
     assert.doesNotMatch(last, /device revoke/);
     // The same in Chinese: still valid, and no advice that would be refused as well.
@@ -371,7 +384,7 @@ describe("what is said of a withdrawal (5.11)", () => {
     }
     assert.match(chinese({ kind: "withdrawn" }), /已经自己退出，什么都没有写下/);
     for (const stopped of [true, false]) {
-      const said = withdrawalSaid("x", { kind: "not_done", stopped });
+      const said = withdrawalSaid("x", { kind: "not_done", stopped }, "en");
       assert.match(said, /still valid on the hub .*batolin device revoke/);
       assert.match(said, stopped ? /\(stopped\)/ : /did not take it in time/);
     }
@@ -388,6 +401,7 @@ describe("device.withdraw: a renewal refused, a stop between tries (5.11)", () =
     const old = await hub(t, { token: "old", cert: oldCert, moved: movedTo(next, oldCert.keyPem) });
     const c = clock();
     const w = await withdrawDevice(cloudAddress(old.origin), key, "old", old.pin, {
+      language: "en",
       ...base,
       now: c.now,
       sleep: c.sleep,
@@ -405,6 +419,7 @@ describe("device.withdraw: a renewal refused, a stop between tries (5.11)", () =
     const s = await hub(t, { token: "old", answers: ["moving"] });
     const c = clock();
     const w = await withdrawDevice(cloudAddress(s.origin), key, "old", s.pin, {
+      language: "en",
       ...base,
       now: c.now,
       deadlineMs: 10_000,

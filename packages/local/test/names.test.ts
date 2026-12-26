@@ -287,6 +287,7 @@ describe("other places names are said", () => {
     const said = joinRefusedLine(
       { ...refused, name: NAME, reason: "superseded" } as JoinRefused,
       NAME,
+      "en",
     );
     assert.equal(said.split(`\u201c${SHOWN}\u201d`).length - 1, 2, "both sessions'");
     assert.ok(said.includes(`\u201c${SHOWN}\u201d`), said);

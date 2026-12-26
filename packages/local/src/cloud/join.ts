@@ -63,7 +63,7 @@ export function checkCode(thumbprint: string): string {
 /** Characters not seen as they are (a device name may have none; text is shown without). */
 export const UNSEEN = "\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Default_Ignorable_Code_Point}";
 
-export function deviceNameProblem(name: string, language: Language = "en"): string | null {
+export function deviceNameProblem(name: string, language: Language): string | null {
   const say = joinWords(language);
   if (name === "") return say("name_empty");
   if (Buffer.byteLength(name) > DEVICE_NAME_MAX_BYTES) {
@@ -81,8 +81,8 @@ export interface JoinOptions {
   /** A join key (from standard input), or null for the device code flow. */
   joinKey: string | null;
   signal: AbortSignal;
-  /** The command's (decision 0054); English when not given. */
-  language?: Language;
+  /** The command's: English until it is said in Chinese whole (decision 0054). */
+  language: Language;
   /** Called once the person has a user code to enter (the device code flow only). */
   onPending: (p: Pending) => void;
   /** Stands in for fetch in tests. */
@@ -105,7 +105,7 @@ export interface Joined {
  * (access_denied with its batolin_error, expired_token, invalid_grant, …), unreachable.
  */
 export async function joinCloud(o: JoinOptions): Promise<Joined> {
-  const say = joinWords(o.language ?? "en");
+  const say = joinWords(o.language);
   const { dir: place, cloud: state } = theRegistration(o.home);
   if (state.kind === "unusable") {
     throw new RequestError({
@@ -148,7 +148,7 @@ export async function joinCloud(o: JoinOptions): Promise<Joined> {
 
 /** The device code flow: authorized, shown, polled until confirmed; the device id. */
 async function deviceCode(o: JoinOptions, key: DeviceKey, client: TokenClient): Promise<string> {
-  const say = joinWords(o.language ?? "en");
+  const say = joinWords(o.language);
   const now = o.now ?? Date.now;
   const sleep = o.sleep ?? abortableSleep;
   const started = await client.post(o.address.deviceAuthorization, {
@@ -214,7 +214,7 @@ async function deviceCode(o: JoinOptions, key: DeviceKey, client: TokenClient): 
 
 /** The join key grant: the key redeemed at once; the device id. */
 async function joinKey(o: JoinOptions, key: DeviceKey, client: TokenClient): Promise<string> {
-  const say = joinWords(o.language ?? "en");
+  const say = joinWords(o.language);
   const sent = (o.now ?? Date.now)();
   const reply = await client.post(o.address.tokenEndpoint, {
     grant_type: JOIN_KEY_GRANT,

@@ -22,7 +22,7 @@ export function unclaimedNames(local: { unclaimed_names?: unknown }): UnclaimedN
 /** One line of it; the name is a person's words, shown plain. */
 export function unclaimedNameLine(
   { host, name, reason }: UnclaimedName,
-  language: Language = "en",
+  language: Language,
 ): string {
   const say = sharedWords(language);
   const named = language === "zh" ? quoted : inCurly;

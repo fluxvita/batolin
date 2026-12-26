@@ -21,7 +21,7 @@ function starts(w: WildcardStatus, language: Language): string {
 }
 
 /** Its line as status prints it first (text only, 4.8). */
-export function wildcardLine(w: WildcardStatus, language: Language = "en"): string {
+export function wildcardLine(w: WildcardStatus, language: Language): string {
   const say = sharedWords(language);
   const why = visible(w.hold_problem ?? "unknown");
   const list = inARow(
@@ -43,7 +43,7 @@ export function wildcardLine(w: WildcardStatus, language: Language = "en"): stri
 /** Another device's wildcard seat as status prints it first (text only, 4.8). */
 export function remoteWildcardLine(
   w: { line: string; prefix: string },
-  language: Language = "en",
+  language: Language,
 ): string {
   const its = { prefix: visible(w.prefix), line: visible(w.line) };
   return sharedWords(language)("wildcard_elsewhere", its);
@@ -66,7 +66,7 @@ function skipModes(
 export function wildcardChecks(
   wildcards: readonly WildcardStatus[] | undefined,
   adapters: readonly { host: string; skip_permission_modes?: string[] }[],
-  language: Language = "en",
+  language: Language,
 ): Finding[] {
   const say = sharedWords(language);
   const out: Finding[] = [];

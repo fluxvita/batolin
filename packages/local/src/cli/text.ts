@@ -164,7 +164,7 @@ export function waitingForSession(
   launcher: unknown,
   seat: string,
   line: string,
-  language: Language = "en",
+  language: Language,
 ): string | null {
   if (typeof launcher !== "object" || launcher === null) return null;
   const l = launcher as Record<string, unknown>;
@@ -190,7 +190,7 @@ export function startFailure(
   launcher: unknown,
   seat: string,
   line: string,
-  language: Language = "en",
+  language: Language,
 ): string | null {
   if (typeof launcher !== "object" || launcher === null) return null;
   const say = sharedWords(language);

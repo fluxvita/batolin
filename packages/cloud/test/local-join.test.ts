@@ -77,6 +77,7 @@ test("the device code flow, the device's side against this cloud", async (t) => 
     address: cloudAddress(ORIGIN),
     name: "build-box",
     joinKey: null,
+    language: "en",
     signal: new AbortController().signal,
     onPending: (p) => {
       shown = p;
@@ -132,6 +133,7 @@ test("the join key, the device's side against this cloud", async (t) => {
     address: cloudAddress(ORIGIN),
     name: "ci-runner",
     joinKey: key,
+    language: "en",
     signal: new AbortController().signal,
     onPending: () => assert.fail("no user code with a join key"),
     fetch: toCloud(r.cloud.port),

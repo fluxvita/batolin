@@ -37,7 +37,7 @@ function when(ms: number): string {
   return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
 }
 
-export function endingLineText(e: EndingLine, language: Language = "en"): string {
+export function endingLineText(e: EndingLine, language: Language): string {
   const say = sharedWords(language);
   const { line } = e;
   if (e.clears_at === null) return say("gone_by_owner", { line });
@@ -66,7 +66,7 @@ export function stoppedRemovals(local: { stopped_removals?: unknown }): StoppedR
   );
 }
 
-export function stoppedRemovalText(r: StoppedRemoval, language: Language = "en"): string {
+export function stoppedRemovalText(r: StoppedRemoval, language: Language): string {
   const cleared = ["cleared", "undeclared", "moved"].includes(r.after);
   const its = { line: r.line, why: seen(r.why) };
   return sharedWords(language)(cleared ? "removal_cleared" : "removal", its);
@@ -97,8 +97,8 @@ export function undeclaredSeats(local: { undeclared_seats?: unknown }): Undeclar
 /** `now`: a time already past is one that waits for its session to stop. */
 export function undeclaredSeatText(
   u: UndeclaredSeat,
+  language: Language,
   now = Date.now(),
-  language: Language = "en",
 ): string {
   const say = sharedWords(language);
   const seat = `${u.line}:${u.seat}`;

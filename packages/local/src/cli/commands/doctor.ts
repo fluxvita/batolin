@@ -406,7 +406,7 @@ interface SeatObject {
 /** The line's wake-ups of the day, nearly used up or used up (4.10): said once for the line. */
 export function dayCheck(line: string, objects: readonly object[]): Finding[] {
   const day = dayOf(objects);
-  const text = day === null ? null : dayText(day, line);
+  const text = day === null ? null : dayText(day, line, "en");
   if (day === null || text === null) return [];
   const used = nearStep(day) === "used_up";
   return [
@@ -415,7 +415,7 @@ export function dayCheck(line: string, objects: readonly object[]): Finding[] {
       code: "line_day",
       host: line,
       message:
-        `${text}${used ? ": until then messages wake no session here, and wait for its next turn" : comeBack(day)}. ` +
+        `${text}${used ? ": until then messages wake no session here, and wait for its next turn" : comeBack(day, "en")}. ` +
         "To allow more, raise limits.line_day in the line's rules (batolin rules show)",
     },
   ];
@@ -522,7 +522,7 @@ export function seatChecks(
         host: o.host ?? o.line,
         line: o.line,
         seat: o.seat,
-        message: `${where}: ${blockedFinding(o.reply_blocked, cause === undefined ? null : shown(cause))}`,
+        message: `${where}: ${blockedFinding(o.reply_blocked, cause === undefined ? null : shown(cause), "en")}`,
       });
     }
     // 4.14 "送入": at the limit of batches handed and not finished, so nothing more is pushed.
@@ -551,7 +551,7 @@ export function seatChecks(
       });
     }
     // 4.14: its last launch failed, whether the launcher tries again by itself or not.
-    const failure = startFailure(o.launcher, o.seat, o.line);
+    const failure = startFailure(o.launcher, o.seat, o.line, "en");
     if (failure !== null && o.launcher !== null && o.launcher !== undefined) {
       const l = o.launcher;
       const covers = l.reason === SANDBOX_COVERS;
@@ -572,7 +572,7 @@ export function seatChecks(
       });
     }
     // 4.8: no failure, but nobody else ends it, and its messages wait.
-    const waiting = waitingForSession(o.launcher, o.seat, o.line);
+    const waiting = waitingForSession(o.launcher, o.seat, o.line, "en");
     if (waiting !== null) {
       found.push({
         level: "warning",
@@ -1166,17 +1166,17 @@ export async function doctorReport(
       level: e.clears_at === null ? "info" : "warning",
       code: "line_removed_elsewhere",
       host: "local",
-      message: endingLineText(e),
+      message: endingLineText(e, "en"),
     });
   }
   // A removal that stopped half-way (4.13): the line takes nothing meanwhile.
   for (const r of stoppedRemovals(local)) {
-    const message = stoppedRemovalText(r);
+    const message = stoppedRemovalText(r, "en");
     checks.push({ level: "error", code: "line_removal_stopped", host: "local", message });
   }
   // Seats somebody took out of config.json by hand, their messages here for a while (4.8).
   for (const u of undeclaredSeats(local)) {
-    const message = undeclaredSeatText(u);
+    const message = undeclaredSeatText(u, "en");
     checks.push({ level: "info", code: "seat_undeclared", host: "local", message });
   }
   // An open dsh that goes on with the plugin of another version (4.13).
@@ -1196,7 +1196,7 @@ export async function doctorReport(
       level: ["superseded", "rebound", "left"].includes(r.reason) ? "info" : "warning",
       code: "join_refused",
       host: r.host,
-      message: joinRefusedLine(r),
+      message: joinRefusedLine(r, null, "en"),
     });
   }
 
@@ -1451,6 +1451,7 @@ export async function doctorReport(
     ...wildcardChecks(
       (local as { wildcard_seats?: WildcardStatus[] }).wildcard_seats,
       (local.adapters ?? []) as { host: string; skip_permission_modes?: string[] }[],
+      "en",
     ),
     ...(await hubMachineChecks(
       home,

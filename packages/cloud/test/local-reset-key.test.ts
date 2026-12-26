@@ -70,6 +70,7 @@ test("device reset-key: the command, the local process with its cloud link, this
     address: cloudAddress(ORIGIN),
     name: "build-box",
     joinKey,
+    language: "en",
     signal: new AbortController().signal,
     onPending: () => assert.fail("no user code with a join key"),
     fetch: reach,

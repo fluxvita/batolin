@@ -20,7 +20,7 @@ const SANDBOX = [
 const inSandbox = (reason: string) => SANDBOX.find((r) => r === reason);
 
 /** Why a sandboxed session cannot answer; null for a reason that is none of those. */
-export const sandboxWhy = (reason: string, language: Language = "en"): string | null => {
+export const sandboxWhy = (reason: string, language: Language): string | null => {
   const known = inSandbox(reason);
   return known === undefined ? null : sharedWords(language)(`why_${known}`);
 };
@@ -29,7 +29,7 @@ export const sandboxWhy = (reason: string, language: Language = "en"): string | 
 export const blockPasses = (reason: string): boolean => reason === "line_pending";
 
 /** In a seat's note (batolin status). */
-export function blockedNote(reason: string, language: Language = "en"): string {
+export function blockedNote(reason: string, language: Language): string {
   const say = sharedWords(language);
   if (reason === "no_tool") return say("note_no_tool");
   const why = sandboxWhy(reason, language);
@@ -37,11 +37,7 @@ export function blockedNote(reason: string, language: Language = "en"): string {
 }
 
 /** For doctor: what it is, and what to do. `cause`: more on it, from the run log. */
-export function blockedFinding(
-  reason: string,
-  cause: string | null = null,
-  language: Language = "en",
-): string {
+export function blockedFinding(reason: string, cause: string | null, language: Language): string {
   const say = sharedWords(language);
   if (reason === "no_tool") return say("mute_no_tool");
   const known = inSandbox(reason);
