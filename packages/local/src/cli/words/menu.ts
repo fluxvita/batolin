@@ -20,6 +20,14 @@ export const en = {
   waiting_hub: "Waiting for the hub, {seconds} s at most",
   waiting_link: "not connected now: waiting for the connection, up to {seconds} s",
 
+  disabled:
+    "batolin is disabled (batolin uninstall left it so): run batolin start to enable it again",
+  not_reached: "{why}",
+  home_refused: "{why}",
+  sandboxed:
+    "the system does not let this command reach batolin (EPERM). It seems to run in a sandbox, from which batolin cannot be reached.",
+  interrupted: "interrupted",
+
   usage_wrong: "usage: {why}",
   usage: "usage: {usage}",
   dash_value:
@@ -43,6 +51,16 @@ export const zh: Chinese<typeof en> = {
   connecting: ["095ec022", "连接 batolin"],
   waiting_hub: ["bdf3cdb9", "在等中枢，最多 {seconds} 秒"],
   waiting_link: ["756e365e", "现在没有连上：在等连接，最多 {seconds} 秒"],
+
+  disabled: ["11ba35f7", "batolin 停用着（执行过 batolin uninstall）。重新启用：batolin start"],
+  // What is wrong is told in English after it: seldom seen, and looked for as it is.
+  not_reached: ["1ab9c2eb", "连不上后台进程：{why}"],
+  home_refused: ["1ab9c2eb", "数据目录用不了：{why}"],
+  sandboxed: [
+    "f87a1c3f",
+    "系统不让这条命令连到 batolin（EPERM）。它像是在沙箱里运行，从那里连不到 batolin。",
+  ],
+  interrupted: ["d512d96e", "已中断"],
 
   usage_wrong: ["18e3316b", "用法不对：{why}"],
   usage: ["821cda10", "用法：{usage}"],

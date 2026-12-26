@@ -105,8 +105,6 @@ const SAID_BY: Record<string, string[]> = {
 const STAYS: RegExp[] = [
   // Only a session is told so, which reads English.
   /^batolin language is for operators: /,
-  // Only where nobody reads at a terminal.
-  /^not in a terminal: /,
 ];
 
 describe("a command said in Chinese is so whole (0054, 4)", () => {
@@ -183,6 +181,20 @@ describe("the page to confirm, in both languages (0054, 5.11)", () => {
           assert.ok(page.split(value).length > times, `${language}: ${value} in\n${page}`);
         }
       }
+    }
+  });
+
+  // Fails if what a hub gives for the names let go, no list of them, stops the page being drawn.
+  it("names_released that is no list: the page without it", () => {
+    const [sample] = SAMPLES.filter((x) => x.what === "names widened");
+    assert.ok(sample !== undefined);
+    for (const language of ["en", "zh"] as const) {
+      const pageOf = (names_released: unknown): string[] =>
+        confirmPage(
+          contentOf({ ...sample, params: { ...sample.params, names_released } }),
+          language,
+        );
+      for (const odd of [7, {}, "dev", null]) assert.deepEqual(pageOf(odd), pageOf([]));
     }
   });
 

@@ -133,9 +133,7 @@ async function choose(
       time: shownTime(p.expires_at),
     });
   if (!tty(ctx)) {
-    throw new UsageError(
-      `not in a terminal: give the proposal id (batolin confirm -- <proposal_id>); waiting:\n${listed.map(line).join("\n")}`,
-    );
+    throw new UsageError(say("not_terminal", { list: listed.map(line).join("\n") }));
   }
   const picked = await pickOne(
     ctx,

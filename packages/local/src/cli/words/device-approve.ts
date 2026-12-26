@@ -5,6 +5,8 @@ import { type Chinese, type Language, speaker } from "./catalogue.ts";
 export const en = {
   list_alone: "--list and --reject <index> take nothing else",
   reject_index: "--reject takes an index from batolin device approve --list",
+  not_terminal:
+    "not in a terminal: approving a device is comparing its check code, which a person does",
   one_code: "takes the user code the new device shows, or nothing",
   is_check_code:
     "that is the check code, which is for comparing: type the user code the new device shows (XXXX-XXXX, 8 letters); this command then shows the check code to compare",
@@ -37,6 +39,7 @@ export const en = {
 export const zh: Chinese<typeof en> = {
   list_alone: ["cdf9623c", "--list 和 --reject <index> 后面不能再写别的"],
   reject_index: ["31e69b38", "--reject 后面写 batolin device approve --list 里的序号"],
+  not_terminal: ["eaac6ca0", "不在终端里：批准电脑要由人来比对核对码"],
   one_code: ["67a77fa5", "写新电脑显示的加入码，或者什么都不写"],
   is_check_code: [
     "40d4a268",

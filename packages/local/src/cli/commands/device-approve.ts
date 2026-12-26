@@ -103,9 +103,7 @@ export function deviceApproveCommand(deps: ApproveDeps = {}): Command {
       }
       const ask = deps.ask ?? (tty(ctx) ? yesNoIn(language) : null);
       if (ask === null) {
-        throw new UsageError(
-          "not in a terminal: approving a device is comparing its check code, which a person does",
-        );
+        throw new UsageError(say("not_terminal"));
       }
       // Without a user code (5.11): the join waiting, or one the person chooses, by its index.
       // What ties the approval to the device at hand is the check code compared next.
