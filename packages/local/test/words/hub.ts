@@ -14,6 +14,7 @@ export const words: Words = {
       "hubAccept",
       "sayLeftBehind",
       "GONE_CONSEQUENCE",
+      "STILL_PAUSED",
       "abandon",
       "handoverToMe",
     ],
