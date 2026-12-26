@@ -338,6 +338,83 @@ describe("batolin join and leave, in a session of its own process", { skip: NOT_
     all.done();
   });
 
+  // Fails if a session that is named for a seat and is none is not told apart, for each way it can
+  // come to that, after it was closed and resumed and batolin started again; if a person's no does
+  // not last so long; if it goes on once the session is that seat again, or named otherwise. Or if
+  // one that was only closed is told apart, or asked: it is its seat again, with nothing said.
+  it("named for a seat it is not: left, removed, given away; not one only closed", {
+    timeout: 180_000,
+  }, async (t) => {
+    const { all, box, h, held, listed } = await oneComputer(t);
+    const was = async (id: string) => {
+      const r = await box.json<{ sessions: { session_id: string; was_seat?: object }[] }>([
+        "session",
+        "ls",
+      ]);
+      const it = r.sessions.find((x) => x.session_id === id);
+      assert.ok(it !== undefined, `${id} is listed`);
+      return (it.was_seat ?? null) as Record<string, unknown> | null;
+    };
+    const names = ["left", "gone", "given", "kept"] as const;
+    const open = new Map<string, HostSession>();
+    for (const n of names) {
+      open.set(n, await h.open(`s-${n}`, `team:${n}`));
+      await held(n, `s-${n}`);
+    }
+    const it = (n: (typeof names)[number]) => open.get(n) as HostSession;
+    const other = await h.open("s-other", "running the tests");
+    await it("left").ok(["leave"]);
+    await other.ok(["join", "team:ops"]);
+    await other.ok(["send", "left", "-"], "after it left");
+    await box.ok(["seat", "unregister", "gone", "--line", "team"]);
+    await h.open("s-new", "writing the notes");
+    await box.ok(["seat", "rebind", "given", "s-new", "--line", "team"]);
+    const again = async (restart: boolean) => {
+      for (const n of names) await it(n).close();
+      if (restart) {
+        await box.ok(["local", "stop"]);
+        await box.ok(["line", "ls"]);
+        await h.attach();
+      }
+      for (const n of names) open.set(n, await h.open(`s-${n}`, `team:${n}`));
+      await listed();
+    };
+    for (const restart of [false, true]) {
+      await again(restart);
+      const at = restart ? "batolin started again" : "closed and resumed";
+      const told = await Promise.all(names.map((n) => was(`s-${n}`)));
+      assert.deepEqual(
+        told.map((w) => w && [w["seat"], w["reason"], w["held"], w["waiting"]]),
+        [
+          ["left", "left", false, 1],
+          ["gone", "unregistered", false, null],
+          ["given", "rebound", true, 0],
+          null,
+        ],
+        at,
+      );
+      await held("kept", "s-kept");
+      await held("left", null);
+    }
+    const status = (await box.ok(["status", "team"])).stdout;
+    assert.match(status, /“team:left” is named like a seat, and is none: it left on /);
+    assert.doesNotMatch(status, /“team:kept”/);
+    // No: not asked again, over the same. The seat is still to be had.
+    const no = await it("gone").ok(["leave"]);
+    assert.match(no, /stays no seat, and is not asked again/);
+    await again(true);
+    assert.equal((await was("s-gone"))?.["asked_no_more"], true);
+    assert.equal((await was("s-left"))?.["asked_no_more"], false);
+    // Yes: the seat, and what waited for it.
+    await it("left").ok(["join", "team:left"]);
+    await held("left", "s-left");
+    assert.equal(await was("s-left"), null);
+    assert.deepEqual(await bodies(box, "left"), ["after it left"]);
+    await it("gone").rename("notes");
+    assert.equal(await was("s-gone"), null, "named otherwise");
+    all.done();
+  });
+
   // Fails if the session is not its seat all along when its conversation is cleared, whether the
   // host lists the new id before or after the session tells it: free for one that waits, or what is
   // sent then lost; or if it is not that seat, closed and resumed by its new id, or is by the old.
