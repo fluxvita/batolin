@@ -134,38 +134,47 @@ export function rejoined(all: Devices, on: Device, d: Device, address: string): 
   });
 }
 
-/** `laptop` joined to the hub at `port` (of `lan`), approved on `box`, the check codes compared. */
+/**
+ * `laptop` joined to the hub at `port` (of `lan`), approved on `box`, the check codes compared.
+ * `again`: marked before to join again (device rejoin), it keeps its name and its passphrase.
+ */
 export function joined(
   all: Devices,
   box: Device,
   laptop: Device,
   port: number,
   lan = "127.0.0.1",
+  again = false,
 ): Promise<void> {
-  return all.step(`${laptop.name} joins, box approves, the check codes the same`, async () => {
-    const ran = await laptop.ok(
-      ["device", "join", "--name", laptop.name, "--lan", `${lan}:${port}`],
-      {
-        answers: [
-          {
-            when: /(New batolin passphrase for this computer|A passphrase for this device's confirm key \(.*\)): $/,
-            type: PASS,
+  const joins = again ? "joins again" : "joins";
+  const as = again ? ["--rejoin"] : ["--name", laptop.name];
+  const typed = (when: RegExp): Answer => ({ when, type: PASS });
+  const answers: Answer[] = again
+    ? [
+        typed(
+          /(Your batolin passphrase on this computer|Passphrase of this device's confirm key): $/,
+        ),
+      ]
+    : [
+        typed(
+          /(New batolin passphrase for this computer|A passphrase for this device's confirm key \(.*\)): $/,
+        ),
+        typed(
+          /(New batolin passphrase for this computer|A passphrase for this device's confirm key \(.*\)), again: $/,
+        ),
+        {
+          when: /This device was approved into the account (\S+)\. Is it yours\?[^◇]*$/,
+          type: (m) => {
+            assert.equal(m[1], "lan:julian");
+            return "y";
           },
-          {
-            when: /(New batolin passphrase for this computer|A passphrase for this device's confirm key \(.*\)), again: $/,
-            type: PASS,
-          },
-          {
-            when: /This device was approved into the account (\S+)\. Is it yours\?[^◇]*$/,
-            type: (m) => {
-              assert.equal(m[1], "lan:julian");
-              return "y";
-            },
-          },
-        ],
-        onOutput: onceShown(box, laptop.name),
-      },
-    );
+        },
+      ];
+  return all.step(`${laptop.name} ${joins}, box approves, the check codes the same`, async () => {
+    const ran = await laptop.ok(["device", "join", ...as, "--lan", `${lan}:${port}`], {
+      answers,
+      onOutput: onceShown(box, laptop.name),
+    });
     assert.match(ran.stdout, /joined the LAN hub .* connected/);
     const listed = async (d: Device) =>
       (await d.json<{ name: string; check_code: string }[]>(["device", "list"]))

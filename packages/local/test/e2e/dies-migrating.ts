@@ -1,7 +1,7 @@
 // Loaded by the processes of a device that runs the batolin after this one (next-version.ts): the
 // process that brings the database BL_E2E_DIES_IN (its file's name) up to date is killed as by a
-// power cut, before the last step and with none committed (sqlite.ts runSteps). How many had run is
-// written to BL_E2E_DIED.
+// power cut, before the last step and with none committed (sqlite.ts runSteps); with one step to
+// run, after it and before it is committed. How many had run is written to BL_E2E_DIED.
 
 import "./next-version.ts";
 import { registerHooks } from "node:module";
@@ -19,7 +19,7 @@ registerHooks({
       "chain.ran(next);",
       `$&
       globalThis.ranHere = (globalThis.ranHere ?? 0) + 1;
-      if (path.endsWith(${JSON.stringify(`/${file}`)}) && next === chain.steps.length - 1) {
+      if (path.endsWith(${JSON.stringify(`/${file}`)}) && next >= chain.steps.length - 1) {
         process.getBuiltinModule("node:fs").appendFileSync(${JSON.stringify(died)}, \`\${globalThis.ranHere}\\n\`);
         process.kill(process.pid, "SIGKILL");
       }`,

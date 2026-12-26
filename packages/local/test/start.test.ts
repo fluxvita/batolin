@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   linkSync,
   mkdirSync,
@@ -28,8 +29,9 @@ import {
   startCommand,
 } from "../src/cli/commands/start.ts";
 import { main } from "../src/cli/main.ts";
+import { startWords } from "../src/cli/words/start.ts";
 import { LocalUnavailable, RequestError } from "../src/client.ts";
-import { CLI_ENTRY, readHookEntry } from "../src/hook-entry.ts";
+import { CLI_ENTRY, readHookEntry, writeHookEntry } from "../src/hook-entry.ts";
 import { readHosts } from "../src/local/host-exe.ts";
 import { localParts } from "../src/local/process.ts";
 import { VERSION } from "../src/version.ts";
@@ -79,7 +81,10 @@ async function serve(
   const elsewhere = join(home, "accounts", "side");
   mkdirSync(elsewhere, { recursive: true });
   writeFileSync(join(elsewhere, ".claude.json"), "{}");
-  const env: NodeJS.ProcessEnv = { BATOLIN_HOME: sb.home, HOME: home, PATH: "/usr/bin:/bin" };
+  // A terminal here is English unless a test says otherwise, whatever this computer is set to.
+  const env: NodeJS.ProcessEnv = {
+    ...{ BATOLIN_HOME: sb.home, HOME: home, PATH: "/usr/bin:/bin", BATOLIN_LANG: "en" },
+  };
   const answered = [
     join(home, ".claude"),
     join(home, ".claude-accounts", "work"),
@@ -111,6 +116,8 @@ async function cli(argv: string[], env: NodeJS.ProcessEnv) {
   return { code, stdout: out.join(""), stderr: err.join("") };
 }
 
+const WORDS = { w: startWords("en"), x: startWords("en"), out: "en" as const };
+
 describe("batolin start", () => {
   // Fails if the directories that look like accounts (~/.claude and below .claude*, with
   // projects/ or .claude.json) are not found, or others are.
@@ -133,7 +140,13 @@ describe("batolin start", () => {
     assert.deepEqual(Object.keys(json).sort(), ["accounts", "doctor", "hosts", "line", "local"]);
     // Each builtin host looked for (4.13 step 2): what was found depends on this machine, the
     // shape does not.
-    assert.deepEqual(Object.keys(json.hosts).sort(), ["antigravity", "claude-code", "dsh"]);
+    assert.deepEqual(Object.keys(json.hosts).sort(), [
+      "antigravity",
+      "claude-code",
+      "codex",
+      "dsh",
+      "opencode",
+    ]);
     for (const h of Object.values(json.hosts) as { exe: unknown; tried: unknown }[]) {
       assert.ok(h.exe === null || typeof h.exe === "string");
       assert.ok(Array.isArray(h.tried));
@@ -246,6 +259,7 @@ describe("batolin start: a session known only once connected", () => {
       stdout: new PassThrough(),
       stderr: new PassThrough(),
       json: false,
+      language: async () => "en",
       emit: () => {},
       signal: new AbortController().signal,
       connect: async (o: { autospawn?: boolean } = {}) => {
@@ -299,6 +313,7 @@ describe("batolin start: a local process of another version", () => {
     });
     const ctx = {
       env: { BATOLIN_HOME: sb.home },
+      language: async () => "en",
       signal: new AbortController().signal,
       connect: async (o: { autospawn?: boolean } = {}) => {
         if (o.autospawn === false) {
@@ -327,7 +342,7 @@ describe("batolin start: a local process of another version", () => {
       },
     };
     const started = Date.now();
-    const r = await localProcess(race.ctx, race.sb.home, deps, () => {});
+    const r = await localProcess(race.ctx, race.sb.home, deps, () => {}, WORDS);
     assert.equal(r.replaced, true);
     assert.ok(Date.now() - started < 5_000, "not waited out");
     // The entry's change recorded before it is made (4.13 "接入命令").
@@ -337,15 +352,24 @@ describe("batolin start: a local process of another version", () => {
       "writeEntry",
       "local.stop",
     ]);
-    const unsafe = ctxWith(t, ["0.0.1", VERSION]);
-    const said: string[] = [];
-    await localProcess(
-      unsafe.ctx,
-      unsafe.sb.home,
-      { stopWaitMs: 1000, writeEntry: () => ({ unsafe: "/tmp/x is writable by others" }) },
-      (x) => said.push(x),
-    );
-    assert.ok(said.some((x) => /hook entry was not pointed at this batolin \(\/tmp\/x/.test(x)));
+    for (const [language, says] of [
+      ["en", /hook entry was not pointed at this batolin \(\/tmp\/x is owned by uid 7\)/],
+      ["zh", /hook 的入口没能指向这个 batolin（\/tmp\/x 属于别的用户（uid 7））/],
+    ] as const) {
+      const unsafe = ctxWith(t, ["0.0.1", VERSION]);
+      const said: string[] = [];
+      await localProcess(
+        unsafe.ctx,
+        unsafe.sb.home,
+        {
+          stopWaitMs: 1000,
+          writeEntry: () => ({ unsafe: { path: "/tmp/x", how: "owned", uid: "7" } }),
+        },
+        (x) => said.push(x),
+        { w: startWords(language), x: startWords(language), out: language },
+      );
+      assert.match(said.join("\n"), says);
+    }
   });
 
   // Fails if the new version is started while the old one's process is still there, its socket
@@ -358,11 +382,11 @@ describe("batolin start: a local process of another version", () => {
     };
     const pid = lingering(500);
     const ok = ctxWith(t, ["0.0.1", VERSION], null, pid);
-    await localProcess(ok.ctx, ok.sb.home, { stopWaitMs: 20_000 }, () => {});
+    await localProcess(ok.ctx, ok.sb.home, { stopWaitMs: 20_000 }, () => {}, WORDS);
     assert.equal(alive(pid), false);
     const stuck = ctxWith(t, ["0.0.1", VERSION], null, lingering(60_000));
     await assert.rejects(
-      localProcess(stuck.ctx, stuck.sb.home, { stopWaitMs: 300 }, () => {}),
+      localProcess(stuck.ctx, stuck.sb.home, { stopWaitMs: 300 }, () => {}, WORDS),
       /did not stop/,
     );
   });
@@ -373,7 +397,7 @@ describe("batolin start: a local process of another version", () => {
     const old = ctxWith(t, ["0.0.1"], "0.0.1");
     t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
     let ended = "";
-    const run = localProcess(old.ctx, old.sb.home, {}, () => {}).then(
+    const run = localProcess(old.ctx, old.sb.home, {}, () => {}, WORDS).then(
       () => {
         ended = "replaced";
       },
@@ -405,6 +429,7 @@ describe("batolin start: a local process of another version", () => {
       stdout: new PassThrough(),
       stderr: new PassThrough(),
       json: false,
+      language: async () => "en",
       signal: new AbortController().signal,
       connect: async () => {
         throw new LocalUnavailable("cannot start");
@@ -423,7 +448,13 @@ describe("batolin start: a local process of another version", () => {
   it("replaced; the hook entry first; still different: an error", async (t) => {
     const ok = ctxWith(t, ["0.0.1", VERSION]);
     const said: string[] = [];
-    const r = await localProcess(ok.ctx, ok.sb.home, { stopWaitMs: 1000 }, (s) => said.push(s));
+    const r = await localProcess(
+      ok.ctx,
+      ok.sb.home,
+      { stopWaitMs: 1000 },
+      (s) => said.push(s),
+      WORDS,
+    );
     assert.equal(r.replaced, true);
     assert.deepEqual(ok.asked, ["local.status", "setup.record", "local.stop", "local.status"]);
     assert.deepEqual(readHookEntry(ok.sb.home), {
@@ -433,11 +464,11 @@ describe("batolin start: a local process of another version", () => {
     assert.match(said[0] ?? "", /runs version 0\.0\.1; replacing it/);
     const bad = ctxWith(t, ["0.0.1", "0.0.2"]);
     await assert.rejects(
-      localProcess(bad.ctx, bad.sb.home, { stopWaitMs: 1000 }, () => {}),
+      localProcess(bad.ctx, bad.sb.home, { stopWaitMs: 1000 }, () => {}, WORDS),
       /runs version 0\.0\.2, not/,
     );
     const same = ctxWith(t, [VERSION]);
-    assert.equal((await localProcess(same.ctx, same.sb.home, {}, () => {})).replaced, false);
+    assert.equal((await localProcess(same.ctx, same.sb.home, {}, () => {}, WORDS)).replaced, false);
   });
 });
 
@@ -935,6 +966,119 @@ describe("batolin start: dsh (4.11 dsh)", () => {
   });
 });
 
+describe("batolin start: Codex", () => {
+  const codexOf = (json: Record<string, unknown> | null) =>
+    ((json?.["accounts"] ?? []) as Record<string, unknown>[]).find((a) => a["host"] === "codex");
+  const configOf = (s: Awaited<ReturnType<typeof serve>>) =>
+    JSON.parse(readFileSync(join(s.sb.home, "config.json"), "utf8"));
+
+  // Fails if --yes takes ~/.codex in, or it is not listed, unselected, once it is there.
+  it("--yes: ~/.codex listed when found, never taken in", async (t) => {
+    const s = await serve(t);
+    mkdirSync(join(s.home, ".codex"));
+    const r = await cli(["start", "--yes", "--json"], s.env);
+    assert.ok(r.code === EXIT.ok || r.code === EXIT.problems, r.stderr);
+    const found = codexOf(JSON.parse(r.stdout));
+    assert.deepEqual([found?.["selected"], found?.["found_by"]], [false, "default"]);
+    assert.equal(configOf(s).adapters?.codex, undefined);
+  });
+
+  // Fails if choosing it does not take the default account in, or takes dsh in with it.
+  it("chosen: its default account taken in, no other host's", async (t) => {
+    const s = await serve(t);
+    mkdirSync(join(s.home, ".codex"));
+    const term = terminal({ raw: false });
+    const run = startIn(s, term, []);
+    await term.type("Take in", "n\n");
+    await term.type("Should batolin work with Codex too? [y/N]", "y\n");
+    await term.type("Pick a default line", "\n");
+    const { json } = await run;
+    assert.equal(codexOf(json)?.["scan"], "added");
+    assert.deepEqual(configOf(s).adapters?.codex?.env, {});
+    assert.equal(configOf(s).adapters?.dsh, undefined);
+  });
+
+  // Fails if one that was not wanted at an earlier start, and is chosen now that another is asked
+  // about, is still kept as not wanted.
+  it("not wanted before, chosen now: no longer one that is not wanted", async (t) => {
+    const s = await serve(t);
+    const other = join(s.home, "codex-work");
+    for (const dir of [join(s.home, ".codex"), other]) mkdirSync(dir);
+    const first = { host: "codex", dir: join(s.home, ".codex") };
+    decline(s.sb.home, [first]);
+    const term = terminal({ raw: false });
+    const run = startIn({ ...s, env: { ...s.env, CODEX_HOME: other } }, term, []);
+    await term.type("Take in", "n\n");
+    await term.type(`Take in Codex, ${first.dir}? [y/N]`, "y\n");
+    await term.type(`Take in Codex, ${other}? [y/N]`, "n\n");
+    await term.type("Pick a default line", "\n");
+    await run;
+    assert.deepEqual(configOf(s).adapters?.codex, { env: {} });
+    assert.equal(isDeclined(s.sb.home, first), false);
+    assert.ok(isDeclined(s.sb.home, { host: "codex", dir: other }));
+  });
+
+  // Fails if reading Codex's version lets it write into the person's CODEX_HOME or ~/.codex
+  // (a run of codex was seen to), or leaves the directory it was given behind.
+  it("its version is read with a CODEX_HOME of its own, gone after", async (t) => {
+    const s = await serve(t);
+    const mine = join(s.home, "my-codex");
+    mkdirSync(mine);
+    const exe = join(s.home, "bin", "codex");
+    mkdirSync(dirname(exe));
+    const seen = join(s.home, "seen");
+    writeFileSync(
+      exe,
+      `#!/bin/sh\nmkdir "\${CODEX_HOME:-$HOME/.codex}/tmp"\nprintf %s "$CODEX_HOME" > '${seen}'\necho codex-cli 0.179.0\n`,
+      { mode: 0o755 },
+    );
+    const r = await cli(["start", "--yes", "--exe", `codex=${exe}`, "--json"], {
+      ...s.env,
+      CODEX_HOME: mine,
+    });
+    assert.equal(JSON.parse(r.stdout).hosts.codex.version, "0.179.0", r.stderr);
+    assert.deepEqual(readdirSync(mine), []);
+    assert.equal(existsSync(join(s.home, ".codex")), false);
+    const used = readFileSync(seen, "utf8");
+    assert.ok(used !== "" && used !== mine);
+    assert.equal(existsSync(used), false, "removed");
+  });
+});
+
+describe("account add and rm --host codex", () => {
+  // Fails if an account is not taken in where the adapter looks for it (env for ~/.codex, scan
+  // for another), is not taken out again, or a directory that is not there is written.
+  it("~/.codex and another CODEX_HOME, in and out", async (t) => {
+    const s = await serve(t);
+    const account = (...argv: string[]) =>
+      cli(["account", argv[0] as string, "--host", "codex", ...argv.slice(1), "--yes"], s.env);
+    const codex = () =>
+      JSON.parse(readFileSync(join(s.sb.home, "config.json"), "utf8")).adapters?.codex;
+    const missing = await account("add");
+    assert.equal(missing.code, EXIT.usage);
+    assert.match(missing.stderr, /does not exist/);
+    mkdirSync(join(s.home, ".codex"));
+    const work = join(s.home, "codex-work");
+    mkdirSync(work);
+    assert.equal((await account("add")).code, EXIT.ok);
+    assert.equal((await account("add", work)).code, EXIT.ok);
+    assert.deepEqual(codex(), { env: {}, scan: [{ CODEX_HOME: realpathSync(work) }] });
+    assert.deepEqual(readdirSync(work), [], "nothing put into Codex's own files");
+    // One that was not wanted at an earlier start is wanted now.
+    for (const dir of [join(s.home, ".codex"), work]) {
+      decline(s.sb.home, [{ host: "codex", dir }]);
+      assert.equal((await account("add", dir)).code, EXIT.ok);
+      assert.equal(isDeclined(s.sb.home, { host: "codex", dir }), false, dir);
+    }
+    assert.equal((await account("rm")).code, EXIT.ok);
+    assert.equal(codex()?.env, undefined);
+    assert.equal((await account("rm", work)).code, EXIT.ok);
+    assert.equal(codex(), undefined);
+    const asked = await cli(["account", "add", "--host", "codex"], s.env);
+    assert.equal(asked.code, EXIT.usage, "not asked, not done");
+  });
+});
+
 describe("batolin start: Antigravity, a host with one login (4.13)", () => {
   const antigravityOf = (json: Record<string, unknown> | null) =>
     ((json?.["accounts"] ?? []) as Record<string, unknown>[]).find(
@@ -1093,7 +1237,7 @@ describe("start: the hosts' executables (4.13 step 2)", () => {
   // host, a relative path or a host given twice is taken.
   it("parseExeGiven", async () => {
     const { parseExeGiven } = await import("../src/cli/commands/start.ts");
-    assert.deepEqual(parseExeGiven(["claude-code=/a/claude"], "~/b/dsh", "/home/u"), {
+    assert.deepEqual(parseExeGiven(["claude-code=/a/claude"], "~/b/dsh", "/home/u", WORDS.x), {
       "claude-code": "/a/claude",
       dsh: "/home/u/b/dsh",
     });
@@ -1105,7 +1249,11 @@ describe("start: the hosts' executables (4.13 step 2)", () => {
       [["dsh=auto"], "/b"],
       [[], "auto"],
     ] as [string[], string | undefined][]) {
-      assert.throws(() => parseExeGiven(exe, dsh, "/home/u"), /--exe/, JSON.stringify(exe));
+      assert.throws(
+        () => parseExeGiven(exe, dsh, "/home/u", WORDS.x),
+        /--exe/,
+        JSON.stringify(exe),
+      );
     }
   });
 
@@ -1727,7 +1875,9 @@ describe("batolin start on a real terminal (a pseudo-terminal)", () => {
         term.out(),
         /Stopped here[\s\S]*Not done: the hub on this computer; a line to share/,
       );
-      assert.doesNotMatch(term.out(), /has no hub|Next: /);
+      // How to change the language is not said here, nor counted.
+      assert.doesNotMatch(term.out(), /has no hub|Next: |batolin language/);
+      assert.doesNotMatch(readFileSync(join(s.sb.home, "start.json"), "utf8"), /language_told/);
       // In raw mode Ctrl-C is a key, at the question as at the passphrase.
       assert.equal(code, EXIT.ok, term.out());
     });
@@ -1775,6 +1925,82 @@ describe("batolin start on a real terminal (a pseudo-terminal)", () => {
     assert.doesNotMatch(s.calls(), /--profile web/);
     const kept = JSON.parse(readFileSync(join(s.sb.home, "start.json"), "utf8"));
     assert.deepEqual(Object.values(kept.dsh_profiles_declined), [["web"]]);
+  });
+
+  // Fails if a sentence of start's is English at a terminal in Chinese, or a Chinese one is written
+  // where it stays English (a pipe, --json); if how to change the language is not said, in both, or
+  // is said for good.
+  it("the whole of it in Chinese", async (t) => {
+    const s = await withDsh(t, ["tui", "web"]);
+    rmSync(join(s.sb.home, "start.json"));
+    // As the local process puts it there when it starts.
+    // What it runs is in a place of its own: where this checkout is does not matter.
+    const own = join(s.home, "own");
+    mkdirSync(own);
+    writeFileSync(join(own, "main.ts"), "");
+    const target = { node: join(own, "node"), main: join(own, "main.ts") };
+    writeFileSync(target.node, "", { mode: 0o755 });
+    writeHookEntry(s.sb.home, target);
+    const env = { ...s.env, BATOLIN_LANG: "zh", LANG: "zh_CN.UTF-8" };
+    const run = async (...answers: [string, string][]) => runIn(env, ...answers);
+    const runIn = async (env: NodeJS.ProcessEnv, ...answers: [string, string][]) => {
+      const term = onTerminal(t, ["start", "--exe", `dsh=${s.dsh}`], env);
+      for (const [shown, typed] of answers) await term.type(shown, typed);
+      const code = await within(term.exit, `never ended:\n${term.out()}`, 15_000);
+      assert.ok(code === EXIT.ok || code === EXIT.problems, `${code}\n${term.out()}`);
+      return flat(term.out());
+    };
+    const out = await run(
+      ["添加一个路径", "\r"],
+      ["装进 dsh 的哪些 profile", `${KEY.space}${KEY.enter}`],
+      ["不再问你？", `${KEY.down}${KEY.enter}`],
+      ["选一条默认的 line", "proj\r"],
+      ["要几台电脑一起用吗？", "\r"],
+    );
+    assert.match(out, /batolin \S+ 正在运行/);
+    assert.match(out, /dsh：batolin 的插件已经装进 tui。正开着的 dsh 要重启才会用上它/);
+    assert.match(out, /默认的 line：proj（规则： ?\S+）/);
+    assert.match(out, /在每个会话里说：[\s│]+加入 batolin 的 proj 这条 line，当 <名字>/);
+    // After what to do next, not in its way.
+    assert.match(
+      out,
+      /更多：batolin guide\s[\s\S]*English: batolin language en[\s\S]*中文：batolin language zh\s*$/,
+    );
+    const english = out
+      .replace(/English: batolin language en/, "")
+      .replace(/batolin (?:account|line|start|language|rules|hub|doctor|seat|guide)[ \w<>.-]*/g, "")
+      .replace(/\S*[/.<>=]\S*/g, "");
+    assert.doesNotMatch(english, /[a-z]{2,}(?:,? [a-z]{2,}){2,}/i);
+    // Again: twice more, then no more; never once a person has chosen.
+    const told = [await run(), await run(), await run()].map((o) => o.includes("English: batolin"));
+    assert.deepEqual(told, [true, true, false]);
+    const kept = join(s.sb.home, "start.json");
+    const again = () => {
+      const { language_told: _, ...rest } = JSON.parse(readFileSync(kept, "utf8"));
+      writeFileSync(kept, JSON.stringify(rest));
+    };
+    again();
+    writeFileSync(join(s.sb.home, "language.json"), '{"version":1,"language":"zh"}', {
+      mode: 0o600,
+    });
+    assert.doesNotMatch(await run(), /English: batolin/, "chosen: not said");
+    rmSync(join(s.sb.home, "language.json"));
+    // By LC_ALL: where the system has no such locale, Python (pty.ts) puts LC_CTYPE=C.UTF-8 in its
+    // place, but leaves that one alone.
+    const latin = await runIn({ ...env, LC_ALL: "zh_CN.GB2312" });
+    assert.match(latin, /English: batolin language en/);
+    assert.doesNotMatch(latin, /\p{Script=Han}/u, "not readable there");
+    // What others may write in the way of the entry: said in Chinese too, with the reason.
+    chmodSync(own, 0o777);
+    const unsafe = await run();
+    // Wherever the line is broken.
+    assert.match(
+      unsafe.replace(/[\s│]/g, ""),
+      /归属检查没有通过：同组的人或者别的用户能改\S+（权限777）/,
+    );
+    assert.doesNotMatch(unsafe, /writable by|is owned by/);
+    const piped = await cli(["start", "--yes"], env);
+    assert.doesNotMatch(piped.stdout + piped.stderr, /\p{Script=Han}/u);
   });
 
   // Fails if a dsh account found through a link is kept by another name than account add takes it
@@ -1929,5 +2155,49 @@ describe("batolin start: several computers (4.13, decision 0041)", () => {
       assert.match(r.stderr, /for an operator/);
     }
     assert.equal(existsSync(join(s.home, ".claude", "settings.json")), false, "nothing done");
+  });
+});
+
+describe("batolin start: OpenCode, a host with one login and nothing to put into it (0027)", () => {
+  const openCode = (json: Record<string, unknown> | null) =>
+    ((json?.["accounts"] ?? []) as Record<string, unknown>[]).find((a) => a["host"] === "opencode");
+  /** An `opencode` that says its version and nothing else. */
+  const withProgram = (home: string, env: NodeJS.ProcessEnv) => {
+    const bin = join(home, "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "opencode"), "#!/bin/sh\necho 2.6.7\n", { mode: 0o755 });
+    return { ...env, PATH: `${bin}:${env["PATH"] ?? ""}` };
+  };
+
+  // Fails if --yes takes it in, which a person chooses, or it is not listed where its program is.
+  it("--yes: listed when found, never taken in; not found: not listed", async (t) => {
+    const s = await serve(t);
+    assert.equal(
+      openCode(JSON.parse((await cli(["start", "--yes", "--json"], s.env)).stdout)),
+      undefined,
+    );
+    const r = await cli(["start", "--yes", "--json"], withProgram(s.home, s.env));
+    const listed = openCode(JSON.parse(r.stdout));
+    assert.deepEqual([listed?.["selected"], listed?.["scan"]], [false, null], r.stderr);
+    const config = JSON.parse(readFileSync(join(s.sb.home, "config.json"), "utf8"));
+    assert.equal(config.adapters?.opencode?.enabled, undefined);
+  });
+
+  // Fails if a Yes does not turn it on, looks for Antigravity's plugin for it, or writes where
+  // OpenCode keeps its own.
+  it("chosen: turned on, with nothing written into OpenCode's own", async (t) => {
+    const s = await serve(t);
+    const term = terminal({ raw: false });
+    const run = startIn({ ...s, env: withProgram(s.home, s.env) }, term, []);
+    await term.type("Take in", "n\n");
+    await term.type("Should batolin work with OpenCode too? [y/N]", "y\n");
+    await term.type("Pick a default line", "\n");
+    const { json } = await run;
+    const taken = openCode(json);
+    assert.deepEqual([taken?.["scan"], taken?.["hook"]], ["added", null], term.out());
+    const config = JSON.parse(readFileSync(join(s.sb.home, "config.json"), "utf8"));
+    assert.equal(config.adapters.opencode.enabled, true);
+    assert.equal(existsSync(join(s.home, ".config")), false);
+    assert.equal(existsSync(join(s.home, ".gemini")), false);
   });
 });

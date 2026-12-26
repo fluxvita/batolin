@@ -32,6 +32,7 @@ import { type Command, type CommandContext, EXIT, UsageError } from "../command.
 import { short } from "../names.ts";
 import { askPassphrase } from "../passphrase.ts";
 import { visible } from "../picker.ts";
+import { hubWords } from "../words/hub.ts";
 import {
   chooseListen,
   connectHere,
@@ -160,7 +161,7 @@ async function restore(ctx: CommandContext, a: Asked): Promise<number> {
   const gone = new Set(removed.map((a) => a.user));
   const left = devices.filter((d) => !gone.has(d.user));
   const revoke = await toRevoke(ctx, left, { me: key.thumbprint, old, values });
-  if (!(await sameUserConfirmed(ctx, values))) return EXIT.ok;
+  if (!(await sameUserConfirmed(ctx, values, "en"))) return EXIT.ok;
   const where = await listenOn(ctx, backup, values["listen"] as string | undefined);
 
   // Its confirm key as it is now: one it had when the backup was made may have been reset since.
@@ -202,7 +203,7 @@ async function restore(ctx: CommandContext, a: Asked): Promise<number> {
       message: `the hub is restored, and did not start: ${started.reason}. batolin hub start starts it`,
     });
   }
-  await connectHere(ctx);
+  await connectHere(ctx, hubWords("en"));
   const code = certificateCode(file.certificate.fingerprint);
   const others = left.filter(
     (d) => !d.revoked && d.id !== key.thumbprint && !revoke.includes(d.id),
@@ -251,6 +252,7 @@ async function opened(ctx: CommandContext, a: Asked): Promise<Backup> {
     throw new UsageError(`${visible(a.path)} cannot be read: ${(err as Error).message}`);
   }
   const passphrase = await hubRestoreHooks.passphrase(ctx, {
+    language: "en",
     prompt: "The backup's passphrase",
     file: a.values["backup-passphrase-file"] as string | undefined,
     option: "--backup-passphrase-file",
@@ -618,7 +620,7 @@ async function outOfTheirHands(
       "- on each of them, once yours runs: batolin device join --lan <address of yours> --rejoin, approved here. They are marked for it for 24 hours, and listed at the end",
       ...(old?.lost === true
         ? [
-            `- the device of the computer it was on (${short(old.name)}) is revoked, before yours starts`,
+            `- the device of the computer it was on (${short(old.name, "en")}) is revoked, before yours starts`,
           ]
         : []),
       ...(old?.lost === false ? [`- ${stopTheirOwn(old)}`] : []),
@@ -634,7 +636,7 @@ async function outOfTheirHands(
 
 /** The hub on a computer its person still has: they alone can stop it, whoever else has its key. */
 const stopTheirOwn = (old: OldComputer) =>
-  `the hub on ${short(old.name)} itself is yours to stop, or it runs again once that computer is on: batolin hub stop, on it. Then have it join yours, as any other`;
+  `the hub on ${short(old.name, "en")} itself is yours to stop, or it runs again once that computer is on: batolin hub stop, on it. Then have it join yours, as any other`;
 
 /** The computer the hub was on, when it is another than this one, its device in the backup. */
 interface OldComputer {
@@ -665,10 +667,10 @@ async function oldComputer(
   if (named.includes(id) || named.includes(name)) return null;
   if (!hubRestoreHooks.interactive(ctx)) {
     throw new UsageError(
-      `not in a terminal: say what became of the computer the hub was on (${short(name)}), with --old-computer lost or --old-computer kept`,
+      `not in a terminal: say what became of the computer the hub was on (${short(name, "en")}), with --old-computer lost or --old-computer kept`,
     );
   }
-  const question = `The hub was on ${short(name)}. Is that computer lost or stolen? Its device is revoked then`;
+  const question = `The hub was on ${short(name, "en")}. Is that computer lost or stolen? Its device is revoked then`;
   return { id, name, lost: await hubRestoreHooks.yes(ctx, question) };
 }
 
@@ -733,7 +735,7 @@ async function listenOn(
     given === undefined && mine
       ? { listen: before, port }
       : await (async () => {
-          const chosen = await chooseListen(ctx, given);
+          const chosen = await chooseListen(ctx, given, "en");
           return given !== undefined && portGiven(given) ? chosen : { ...chosen, port };
         })();
   if (where.listen.address === null || where.port === 0) {
@@ -755,6 +757,7 @@ async function confirmKeyHere(
   const has = readConfirmKey(place);
   if (has !== null) return { publicKey: has.public_jwk, fresh: false };
   const passphrase = await hubRestoreHooks.passphrase(ctx, {
+    language: "en",
     prompt: "New batolin passphrase for this computer",
     fresh: true,
     file: values["passphrase-file"] as string | undefined,

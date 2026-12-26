@@ -16,10 +16,19 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
+import {
+  alsoTo as checkAlsoTo,
+  askedParts as checkAskedParts,
+  checkSizes,
+  type Part,
+  quoteText,
+} from "@fluxvita/batolin-protocol/parts.ts";
 import { EMPTY_DIRECTORY, validateRules } from "@fluxvita/batolin-protocol/rules.ts";
 import { canonicalize } from "../src/hub/proposals/jcs.ts";
 import { rulesChanges } from "../src/hub/proposals/rules-diff.ts";
+import { describeProblem } from "../src/protocol/description.ts";
 import { uiAssets } from "../src/ui/assets.ts";
+import { rebindParams } from "../src/ui/seats.ts";
 import { type UiBackend, UiServer } from "../src/ui/server.ts";
 
 type Obj = Record<string, unknown>;
@@ -39,6 +48,8 @@ interface Msg {
   reply_to: string | null;
   refs: string[];
   body: string;
+  parts?: Part[];
+  also_to?: string[];
 }
 
 interface DemoProposal {
@@ -76,6 +87,7 @@ const ME = "alice";
 const LOCAL = "alice-laptop";
 const PORT = Number(process.env["PORT"] ?? 4700);
 const DEMO_AUTOPLAY = process.env["UI_DEMO_NO_AUTOPLAY"] !== "1";
+let rebindSeq = 0;
 
 function sha256Base64Url(input: unknown): string {
   return createHash("sha256").update(JSON.stringify(input), "utf8").digest("base64url");
@@ -109,8 +121,13 @@ function seat(name: string, o: Obj = {}): Obj {
     state: "idle",
     host: "claude-code",
     account: "~/.claude",
+    session_id: `sess-${name}`,
     session_name: name,
-    instance: { pid: 1000 + Math.floor(Math.random() * 8000) },
+    instance: `inst-${name}`,
+    title: null,
+    about: null,
+    title_by: null,
+    about_by: null,
     waiting_for: null,
     attention: null,
     usage: [{ limit: "seat_hour", left: 40 }],
@@ -131,6 +148,9 @@ function source(name: string, state = "connected"): Obj {
 
 interface Line {
   name: string;
+  title: string | null;
+  about: string | null;
+  pending: boolean;
   rules: Obj;
   rulesText: string;
   objects: Map<string, Obj>;
@@ -144,6 +164,9 @@ function line(name: string, rules: Obj, objs: Obj[]): Line {
   const fullRules = { limits: { seat_hour: 60 }, ...rules };
   const l: Line = {
     name,
+    title: null,
+    about: null,
+    pending: false,
     rules,
     rulesText: `${JSON.stringify(fullRules, null, 2)}\n`,
     objects: new Map(objs.map((o) => [String(o["seat"]), o])),
@@ -189,6 +212,8 @@ const def = line(
       account: "~/.codex",
       state: "stopped",
       instance: null,
+      permission_mode: "read-only",
+      reply_blocked: "declared",
       signals: {},
     }),
     source("github"),
@@ -205,9 +230,29 @@ const solo = line(
     }),
     seat("frontend", { host: "antigravity", account: "antigravity" }),
     seat("backend", { account: "~/.claude" }),
-    seat("tests", { host: "codex", account: "~/.codex" }),
+    seat("tests", {
+      host: "codex",
+      account: "~/.codex",
+      permission_mode: "workspace-write",
+      failed_deliveries: 2,
+    }),
     seat("docs", { account: "~/.claude", state: "stopped", instance: null, signals: {} }),
-    seat("review", { account: "~/.claude" }),
+    // The line's wake-ups of the day are used up: said at its top (#702).
+    seat("review", {
+      account: "~/.claude",
+      undelivered: 1,
+      usage: [
+        { limit: "seat_hour", left: 12, max: 30, resets_at: null },
+        {
+          limit: "line_day",
+          left: 0,
+          max: 1000,
+          resets_at: new Date(Date.now() + 3 * 3_600_000).toISOString(),
+        },
+      ],
+    }),
+    // This computer's @helper was refused: the name is this one's (below).
+    seat("helper", { device_name: "alice-desktop", user: ME }),
     source("github"),
   ],
 );
@@ -503,6 +548,7 @@ const fleet = line(
       device_name: "linux-box",
       host: "codex",
       account: "~/.codex",
+      permission_mode: "workspace-write",
       signals: {
         context: knownCtx(83),
         quota_level: "ok",
@@ -520,6 +566,24 @@ const fleet = line(
             { text: "生成 dist/SHA256SUMS 校验", done: false },
           ],
         },
+        transcript: [
+          {
+            at: new Date(Date.now() - 4 * 60_000).toISOString(),
+            kind: "batolin",
+            text: "[batch 01JG · from orch] Build 0.2.0 release tarballs from main and record SHA256SUMS.",
+          },
+          {
+            at: new Date(Date.now() - 3 * 60_000).toISOString(),
+            kind: "tool_call",
+            tool: "bash",
+            text: "pnpm --filter @fluxvita/batolin-cloud build",
+          },
+          {
+            at: new Date(Date.now() - 50_000).toISOString(),
+            kind: "assistant",
+            text: "Built packages/local cleanly; compiling packages/cloud artifacts next.",
+          },
+        ],
       },
     }),
     seat("bench", {
@@ -676,7 +740,14 @@ const team = line(
       account: "~/.claude-work",
       signals: { context: knownCtx(78), quota_level: "at" },
     }),
-    seat("api", { user: ME, device_name: "alice-desktop", host: "codex", account: "~/.codex" }),
+    seat("api", {
+      user: ME,
+      device_name: "alice-desktop",
+      host: "codex",
+      account: "~/.codex",
+      permission_mode: "read-only",
+      reply_blocked: "collaborators",
+    }),
     // §6.2 Privacy boundary: foreign collaborators expose NO device_name or account by default.
     // `transparent_preview` simulates opt-in visibility when toggled in the UI.
     seat("sam-core", {
@@ -805,6 +876,100 @@ const demoJoins: DemoJoin[] = [
     verification_code: "A7F2-91C4",
   },
 ];
+
+interface DemoForYouRow {
+  message: Obj;
+  read: boolean;
+  answered: boolean;
+  dismissed: boolean;
+}
+
+const demoForYou: DemoForYouRow[] = [
+  {
+    message: {
+      id: "01JF0000000000000000000001",
+      line: "my-fleet",
+      ts: new Date(Date.now() - 25 * 60_000).toISOString(),
+      subject: "person.local",
+      from: { kind: "seat", name: "ios", instance: "1.1" },
+      origin: "session",
+      mark: "question",
+      reply_to: null,
+      refs: [],
+      body: "Which bundle identifier should we sign for TestFlight: com.example.app or com.example.app.beta?",
+    },
+    read: false,
+    answered: false,
+    dismissed: false,
+  },
+  {
+    message: {
+      id: "01JF0000000000000000000002",
+      line: "solo-desk",
+      ts: new Date(Date.now() - 12 * 60_000).toISOString(),
+      subject: "person.local",
+      from: { kind: "seat", name: "lead", instance: "1.0" },
+      origin: "session",
+      mark: "question",
+      reply_to: null,
+      refs: [],
+      body: "Should batolin seat enter open Terminal.app or iTerm2 by default on macOS?",
+    },
+    read: false,
+    answered: false,
+    dismissed: false,
+  },
+  {
+    message: {
+      id: "01JF0000000000000000000003",
+      line: "my-fleet",
+      ts: new Date(Date.now() - 8 * 60_000).toISOString(),
+      subject: "person.local",
+      from: { kind: "seat", name: "orch", instance: "1.0" },
+      origin: "session",
+      mark: "done",
+      reply_to: null,
+      refs: [],
+      body: "Benchmark suite finished (+18% throughput across 30 seats).",
+    },
+    read: false,
+    answered: false,
+    dismissed: false,
+  },
+  {
+    message: {
+      id: "01JF0000000000000000000004",
+      line: "my-fleet",
+      ts: new Date(Date.now() - 3 * 60_000).toISOString(),
+      subject: "person.local",
+      from: { kind: "seat", name: "orch", instance: "1.0" },
+      origin: "session",
+      mark: "done",
+      reply_to: null,
+      refs: [],
+      body: "Release notes draft ready for review at https://github.com/example/batolin/releases/tag/v0.3.0",
+    },
+    read: false,
+    answered: false,
+    dismissed: false,
+  },
+];
+
+function demoForYouCounts(): { unread: number; questions: number } {
+  return {
+    unread: demoForYou.filter((x) => !x.read).length,
+    questions: demoForYou.filter(
+      (x) => x.message["mark"] === "question" && !x.answered && !x.dismissed,
+    ).length,
+  };
+}
+
+function emitDemoForYou(): void {
+  const counts = demoForYouCounts();
+  for (const onBoard of boardListeners) {
+    onBoard({ type: "for_you", ...counts });
+  }
+}
 
 const demoHubAddresses = [
   { address: "192.168.1.20:7420", interface: "en0" },
@@ -958,6 +1123,11 @@ function send(
     ago?: number;
     kind?: MsgKind;
     mode?: string;
+    urgent?: boolean;
+    /** Handed over only after so many ms, as to a session in a turn. */
+    wait?: number;
+    parts?: Part[] | null;
+    also_to?: string[] | null;
   } = {},
 ): Msg {
   const ts = new Date(Date.now() - (o.ago ?? 0) * 60_000).toISOString();
@@ -973,6 +1143,8 @@ function send(
     reply_to: o.reply_to ?? null,
     refs: o.refs ?? [],
     body,
+    ...(o.parts !== undefined && o.parts !== null ? { parts: o.parts } : {}),
+    ...(o.also_to !== undefined && o.also_to !== null ? { also_to: o.also_to } : {}),
   };
   l.messages.set(m.id, m);
   const seatName = to.startsWith("seat.") ? to.slice(5) : undefined;
@@ -981,11 +1153,12 @@ function send(
     q.push({ message: { id: m.id, subject: to }, stage: "handed", mode: o.mode ?? "turn" });
     l.queues.set(seatName, q.slice(-8));
   }
-  record(
-    l,
-    { type: "handed", seat: seatName, subject: to, from, message_id: m.id, mode: o.mode ?? "turn" },
-    ts,
-  );
+  const said = { subject: to, from, message_id: m.id, ...(o.urgent ? { urgent: true } : {}) };
+  record(l, { type: "accepted", ...said }, ts);
+  const handed = () =>
+    record(l, { type: "handed", seat: seatName, ...said, mode: o.mode ?? "turn" }, ts);
+  if (o.wait === undefined) handed();
+  else later(o.wait, handed);
   return m;
 }
 
@@ -1076,6 +1249,8 @@ function seedFleet() {
     "打 0.2.0 release 包\n从 main 打，产物放 dist/，顺便算校验和。",
     { refs: [t1.id], ago: 37 },
   );
+  // Not delivered: to @ui, and from @orch (its details say so, #731).
+  record(l, { type: "expired", seat: "ui", message_id: b.id, reason: "expired" });
   const be = send(
     l,
     S("orch"),
@@ -1404,6 +1579,14 @@ function seedScale() {
 }
 
 seedFleet();
+// A seat the hub refused as the line was shared (#731).
+record(lineOf("solo-desk"), {
+  type: "registration",
+  seat: "helper",
+  action: "register",
+  reason: "name_taken",
+  device: "alice-desktop",
+});
 seedSolo();
 seedTeam();
 seedDefault();
@@ -1515,6 +1698,80 @@ function localStatusSnapshot(): Obj {
     user: ME,
     version: "0.2.1-demo",
     configured_accounts: demoAccounts.map((a) => ({ host: a.host, config_dir: a.config_dir })),
+    adapters: [
+      {
+        host: "claude-code",
+        version: "0.2.1-demo",
+        builtin: true,
+        online_since: new Date(now - 3600_000).toISOString(),
+        default_capabilities: { push: ["now", "turn", "passive"], take: [], confirms: true },
+        account_env: ["CLAUDE_CONFIG_DIR"],
+        accounts: "config_dir",
+        instances: "resident",
+        permission_modes: ["manual", "acceptEdits", "bypassPermissions"],
+        skip_permission_modes: ["bypassPermissions"],
+        session_permission_modes: ["manual"],
+        open_command: ["claude", "--resume", "{host_id}"],
+        attach_command: ["claude", "--resume", "{host_id}"],
+        transcript: true,
+      },
+      {
+        host: "antigravity",
+        version: "0.2.1-demo",
+        builtin: true,
+        online_since: new Date(now - 3600_000).toISOString(),
+        default_capabilities: { push: ["turn", "passive"], take: [], confirms: false },
+        account_env: [],
+        accounts: "single",
+        instances: "resident",
+        permission_modes: [],
+        skip_permission_modes: [],
+        session_permission_modes: [],
+        open_command: ["agy", "--conversation={session_id}"],
+        attach_command: ["agy", "--conversation={host_id}"],
+        transcript: true,
+      },
+      {
+        host: "dsh",
+        version: "0.2.1-demo",
+        builtin: true,
+        online_since: new Date(now - 3600_000).toISOString(),
+        default_capabilities: { push: ["turn", "passive"], take: [], confirms: false },
+        account_env: ["DSH_HOME"],
+        accounts: "config_dir",
+        instances: "per_batch",
+        permission_modes: ["read-only", "workspace-write", "danger-full-access"],
+        skip_permission_modes: ["danger-full-access"],
+        session_permission_modes: ["read-only"],
+        default_permission_mode: "workspace-write",
+        default_account: "explicit",
+        open_command: null,
+        attach_command: null,
+        transcript: true,
+        start_options: ["provider", "model", "approvals", "approval_timeout_seconds"],
+      },
+      {
+        host: "codex",
+        version: "0.2.1-demo",
+        builtin: true,
+        online_since: new Date(now - 3600_000).toISOString(),
+        default_capabilities: { push: ["turn", "passive"], take: [], confirms: false },
+        account_env: ["CODEX_HOME"],
+        accounts: "config_dir",
+        instances: "per_batch",
+        permission_modes: ["read-only", "workspace-write", "danger-full-access"],
+        skip_permission_modes: ["danger-full-access"],
+        session_permission_modes: ["read-only"],
+        sandbox_write_modes: ["workspace-write"],
+        seat_socket_modes: ["read-only", "workspace-write"],
+        default_permission_mode: "read-only",
+        default_account: "explicit",
+        open_command: null,
+        attach_command: null,
+        transcript: true,
+        start_options: ["model", "batolin_socket"],
+      },
+    ],
     accounts: [
       {
         account_ref: "acct_claude_default",
@@ -1539,7 +1796,7 @@ function localStatusSnapshot(): Obj {
       {
         account_ref: "acct_claude_work",
         host: "claude-code",
-        account_label: "~/.claude-work",
+        account_label: "work",
         config_dir: "~/.claude-work",
         quota: {
           state: "known",
@@ -1586,7 +1843,20 @@ function localStatusSnapshot(): Obj {
           level: "ok",
           source: "statusline",
           observed_at: new Date(now - 4 * 60_000).toISOString(),
-          windows: [{ group: null, name: "five_hour", used_percent: 46, resets_at: null }],
+          windows: [
+            {
+              group: null,
+              name: "five_hour",
+              used_percent: 46,
+              resets_at: new Date(now + 3 * 3600_000).toISOString(),
+            },
+            {
+              group: null,
+              name: "weekly",
+              used_percent: 21,
+              resets_at: new Date(now + 4 * 24 * 3600_000).toISOString(),
+            },
+          ],
         },
       },
       {
@@ -1604,6 +1874,7 @@ function localStatusSnapshot(): Obj {
       joins_waiting: demoJoins.length,
       inbox_rev: inboxRev,
     },
+    for_you: demoForYouCounts(),
     wildcard_seats: demoWildcards.map((w) => ({ ...w, names: [...w.names] })),
     remote_wildcard_seats: demoRemoteWildcards.map((w) => ({ ...w, names: [...w.names] })),
   };
@@ -1640,7 +1911,7 @@ const backend: UiBackend = {
         const o = target.objects.get(seatName);
         if (o === undefined) throw reqErr("not_found", `no seat ${seatName}`);
         const host = String(o["host"] ?? "claude-code");
-        if (host === "dsh" || o["instance"] === null) {
+        if (host === "dsh" || host === "codex" || o["instance"] === null) {
           throw reqErr("no_attach", `seat ${seatName} has no attachable terminal session`);
         }
         const dev = typeof o["device_name"] === "string" ? o["device_name"] : LOCAL;
@@ -1676,8 +1947,49 @@ const backend: UiBackend = {
         return lines.map((x) => {
           const all = [...x.objects.values()];
           const seats = all.filter((o) => "instance" in o).length;
-          return { line: x.name, seats, sources: all.length - seats, rules: { state: "ok" } };
+          return {
+            line: x.name,
+            seats,
+            sources: all.length - seats,
+            rules: { state: "ok" },
+            title: x.title,
+            about: x.about,
+            pending: x.pending,
+          };
         });
+      case "line.describe": {
+        const targetName = typeof params["line"] === "string" ? params["line"] : l.name;
+        const target = lines.find((x) => x.name === targetName);
+        if (target === undefined) throw reqErr("not_found", `no line ${targetName} here`);
+        const hasWrite = "title" in params || "about" in params;
+        if (hasWrite) {
+          for (const what of ["title", "about"] as const) {
+            if (!(what in params) || params[what] === undefined) continue;
+            const val = params[what];
+            if (val !== null && typeof val !== "string") {
+              throw reqErr("bad_request", `${what} must be a string or null`);
+            }
+            if (typeof val === "string") {
+              const prob = describeProblem(what, val);
+              if (prob !== null) throw reqErr("bad_request", prob);
+            }
+            target[what] = val;
+          }
+          record(target, {
+            type: "described",
+            line: target.name,
+            from: { kind: "person", user: null },
+            action: "title about",
+          });
+        }
+        return {
+          title: target.title,
+          about: target.about,
+          by: target.title !== null || target.about !== null ? ME : null,
+          at: target.title !== null || target.about !== null ? new Date().toISOString() : null,
+          pending: target.pending,
+        };
+      }
       case "rules.show": {
         const target = lineOf(typeof params["line"] === "string" ? params["line"] : lineName);
         return {
@@ -1685,6 +1997,7 @@ const backend: UiBackend = {
           source: `~/.batolin/lines/${target.name}/rules.json`,
           rules: { limits: { seat_hour: 60 }, ...target.rules },
           defaulted: [{ path: "/limits/seat_hour", written: false }],
+          cannot_answer: target.name === "my-fleet" ? ["copy"] : [],
         };
       }
       case "rules.read": {
@@ -1813,10 +2126,67 @@ const backend: UiBackend = {
         if (m === undefined) throw reqErr("not_found", "no such message");
         return m;
       }
+      case "person.inbox": {
+        const waiting = params["waiting"] === true;
+        const before = typeof params["before"] === "string" ? params["before"] : undefined;
+        const limit =
+          typeof params["limit"] === "number" ? Math.max(1, Math.min(200, params["limit"])) : 50;
+        const sorted = [...demoForYou]
+          .filter(
+            (x) =>
+              (!waiting || (x.message["mark"] === "question" && !x.answered && !x.dismissed)) &&
+              (before === undefined || String(x.message["id"]) < before),
+          )
+          .sort((a, b) => (String(a.message["id"]) < String(b.message["id"]) ? 1 : -1));
+        const slice = sorted.slice(0, limit);
+        const next = sorted.length > limit ? String(slice[slice.length - 1]?.message["id"]) : null;
+        return {
+          messages: slice.map((x) => ({
+            message: { ...x.message },
+            read: x.read,
+            answered: x.answered,
+            dismissed: x.dismissed,
+          })),
+          next,
+        };
+      }
+      case "person.mark": {
+        const ids = Array.isArray(params["message_ids"]) ? params["message_ids"] : [];
+        const as = params["as"];
+        if (ids.length < 1 || ids.length > 100 || (as !== "read" && as !== "dismissed")) {
+          throw reqErr("bad_request", "invalid person.mark parameters");
+        }
+        for (const id of ids) {
+          const item = demoForYou.find((x) => x.message["id"] === id);
+          if (item === undefined)
+            throw reqErr("not_found", "one of them is no message to you here");
+        }
+        for (const id of ids) {
+          const item = demoForYou.find((x) => x.message["id"] === id);
+          if (item !== undefined) {
+            item.read = true;
+            if (as === "dismissed") item.dismissed = true;
+          }
+        }
+        emitDemoForYou();
+        return {};
+      }
+      case "msg.sent": {
+        const id = String(params["message_id"] ?? "");
+        const m = l.messages.get(id);
+        if (m === undefined) throw reqErr("not_found", `no message ${id}`);
+        const rej = l.log.find((r) => r["type"] === "rejected" && r["message_id"] === id);
+        if (rej !== undefined) {
+          return { state: "refused", reason: String(rej["reason"] ?? "refused") };
+        }
+        return { state: "taken" };
+      }
       case "log.query": {
         const limit = typeof params["limit"] === "number" ? Math.min(params["limit"], 500) : 200;
+        const types = params["types"];
         const events = l.log
           .filter((r) => matches(params, r))
+          .filter((r) => !Array.isArray(types) || types.includes(r["type"]))
           .slice(-limit)
           .reverse();
         return { events, next: null };
@@ -1862,6 +2232,616 @@ const backend: UiBackend = {
           );
         } else later(5000, () => setState(l, name, { state: "idle" }));
         return { cleared: true };
+      }
+      case "msg.publish": {
+        const subject = String(params["subject"] ?? "");
+        const body = typeof params["body"] === "string" ? params["body"] : "";
+        let asked: ReturnType<typeof checkAskedParts> = null;
+        let others: string[] | null = null;
+        try {
+          asked = checkAskedParts(params["parts"]);
+          others = subject.startsWith("seat.")
+            ? checkAlsoTo(params["also_to"], subject.slice("seat.".length))
+            : null;
+        } catch (err) {
+          const e = err as { code?: string; message?: string };
+          throw reqErr(e.code ?? "bad_request", e.message ?? "invalid parts or also_to");
+        }
+        if (!subject.startsWith("seat.") || (body.trim() === "" && asked === null)) {
+          throw reqErr(
+            "bad_request",
+            "subject must be seat.<name> and body or parts must be non-empty",
+          );
+        }
+        if (others !== null && (params["deliver"] === "now" || params["urgent"] === true)) {
+          throw reqErr("bad_request", "also_to cannot be combined with deliver: now");
+        }
+        const name = subject.slice("seat.".length);
+        const o = l.objects.get(name);
+        if (o === undefined) throw reqErr("unknown_name", `no seat ${name}`);
+        if (typeof o["user"] === "string" && o["user"] !== "" && o["user"] !== ME) {
+          throw reqErr("not_allowed", `${name} is another user's seat`);
+        }
+        let resolvedParts: Part[] | null = null;
+        if (asked !== null) {
+          resolvedParts = asked.map((p): Part => {
+            if (p.kind === "file") return p;
+            if ("seat" in p) {
+              const sObj = l.objects.get(p.seat);
+              const dev = typeof sObj?.["device_name"] === "string" ? sObj["device_name"] : LOCAL;
+              if (sObj === undefined || dev !== LOCAL) {
+                throw reqErr("unknown_name", `there is no seat ${p.seat} on this computer`);
+              }
+              return {
+                kind: "quote",
+                from: { kind: "seat", name: p.seat },
+                ...quoteText(p.text.trimStart()),
+              };
+            }
+            const found =
+              l.messages.get(p.message_id) ??
+              [...l.messages.values()].find((cand) => cand.id.endsWith(p.message_id));
+            if (found === undefined) throw reqErr("not_found", `no message ${p.message_id}`);
+            if (found.subject.startsWith("$sys.")) {
+              throw reqErr("bad_request", "a notice of batolin's cannot be quoted");
+            }
+            const qFrom =
+              found.from.kind === "person"
+                ? ({ kind: "person" } as const)
+                : found.from.kind === "source"
+                  ? ({ kind: "source", name: found.from.name } as const)
+                  : ({ kind: "seat", name: found.from.name } as const);
+            return {
+              kind: "quote",
+              from: qFrom,
+              message_id: found.id,
+              ...quoteText(found.body.trimStart()),
+            };
+          });
+          try {
+            checkSizes(resolvedParts, body);
+          } catch (err) {
+            const e = err as { code?: string; message?: string };
+            throw reqErr(e.code ?? "body_too_large", e.message ?? "message too large");
+          }
+        }
+        const deliver = params["deliver"] === "now" ? "now" : "turn";
+        const mode = deliver;
+        const replyTo = typeof params["reply_to"] === "string" ? params["reply_to"] : undefined;
+        const msg = send(l, { kind: "person", name: ME }, subject, body, {
+          mode,
+          ...(replyTo !== undefined ? { reply_to: replyTo } : {}),
+          parts: resolvedParts,
+          also_to: others,
+        });
+        if (replyTo !== undefined) {
+          const fyItem = demoForYou.find((item) => item.message["id"] === replyTo);
+          if (fyItem !== undefined) {
+            fyItem.read = true;
+            fyItem.answered = true;
+            emitDemoForYou();
+          }
+        }
+        const relayed = typeof o["device_name"] === "string" && o["device_name"] !== LOCAL;
+        if (relayed && name === "api") {
+          later(120, () => {
+            record(l, {
+              type: "rejected",
+              subject,
+              seat: name,
+              message_id: msg.id,
+              from: { kind: "person", user: null },
+              reason: "the relay refused it: unsupported_target",
+            });
+            if (replyTo !== undefined) {
+              const fyItem = demoForYou.find((item) => item.message["id"] === replyTo);
+              if (fyItem !== undefined) {
+                fyItem.answered = false;
+                emitDemoForYou();
+              }
+            }
+          });
+        } else if (!relayed && name === "ui") {
+          later(140, () => {
+            send(
+              l,
+              { kind: "seat", name: "ui", instance: "1.1" },
+              "person.local",
+              "Received and looking at it now.",
+              {
+                reply_to: msg.id,
+              },
+            );
+          });
+        }
+        const demoAdapters = (localStatusSnapshot()["adapters"] as Record<string, unknown>[]) ?? [];
+        for (const targetName of [name, ...(others ?? [])]) {
+          if (targetName === "ui") continue;
+          const tObj = l.objects.get(targetName);
+          if (tObj === undefined || !("instance" in tObj) || tObj["instance"] === null) continue;
+          const tRelayed = typeof tObj["device_name"] === "string" && tObj["device_name"] !== LOCAL;
+          if (tRelayed) continue;
+          const tState = tObj["state"];
+          if (tState === "blocked" || tState === "failed" || tState === "stopped") continue;
+          const tHost = typeof tObj["host"] === "string" ? tObj["host"] : "";
+          const tAd = demoAdapters.find((a) => a["host"] === tHost);
+          if (tAd !== undefined && tAd["transcript"] === false) continue;
+          later(160, () => {
+            record(l, {
+              type: "turn_ended",
+              line: l.name,
+              seat: targetName,
+              subject: `seat.${targetName}`,
+              message_id: msg.id,
+              instance: "1.1",
+            });
+          });
+        }
+        return {
+          id: msg.id,
+          duplicate: false,
+          deliveries: relayed ? [] : [{ seat: name, mode }],
+          relayed,
+        };
+      }
+      case "seat.choices":
+        return {
+          hosts: [
+            {
+              host: "claude-code",
+              accounts: [
+                {
+                  config_dir: "~/.claude-work",
+                  label: "work",
+                  allows_batolin: false,
+                  profiles: null,
+                },
+                {
+                  config_dir: "~/.claude",
+                  label: "~/.claude",
+                  allows_batolin: true,
+                  profiles: null,
+                },
+              ],
+              permission_modes: ["manual"],
+              mode_required: true,
+              mode_default: "manual",
+              options: {},
+            },
+            {
+              host: "codex",
+              accounts: [
+                {
+                  config_dir: "~/.codex",
+                  label: "~/.codex",
+                  allows_batolin: null,
+                  profiles: null,
+                },
+              ],
+              permission_modes: ["read-only"],
+              mode_required: false,
+              mode_default: null,
+              options: { model: ["gpt-5-codex"] },
+            },
+            {
+              host: "dsh",
+              accounts: [
+                {
+                  config_dir: "~/.dsh",
+                  label: "dsh-main",
+                  allows_batolin: null,
+                  profiles: ["batolin", "web"],
+                },
+              ],
+              permission_modes: ["read-only"],
+              mode_required: false,
+              mode_default: null,
+              options: { provider: ["deepseek"], model: ["deepseek-chat"] },
+            },
+            {
+              host: "antigravity",
+              accounts: [
+                {
+                  config_dir: null,
+                  label: null,
+                  allows_batolin: null,
+                  profiles: null,
+                },
+              ],
+              permission_modes: [],
+              mode_required: false,
+              mode_default: null,
+              options: {},
+            },
+          ],
+          directories: ["/srv/batolin", "/srv/docs"],
+        };
+      case "seat.add": {
+        const line = String(params["line"] ?? l.name);
+        const name = String(params["name"] ?? "").trim();
+        const host = String(params["host"] ?? "").trim();
+        const cwd = String(params["cwd"] ?? "").trim();
+        const run = String(params["run"] ?? "on_message");
+        if (name === "") throw reqErr("bad_request", "name must be a seat name");
+        if (cwd === "" || !cwd.startsWith("/")) {
+          throw reqErr("bad_request", "cwd must be a directory that is there");
+        }
+        if (run === "always") {
+          throw reqErr("not_allowed", "the page may not give run always");
+        }
+        if (host === "claude-code" && !params["permission_mode"]) {
+          throw reqErr("bad_request", "permission_mode must be given for claude-code");
+        }
+        const target = lineOf(line);
+        if (target.objects.has(name)) {
+          throw reqErr("bad_request", `${line}:${name} is declared already`);
+        }
+        const argv = Array.isArray(params["argv"])
+          ? params["argv"]
+          : host === "dsh"
+            ? ["dsh", "--profile", "batolin"]
+            : host === "codex"
+              ? ["codex"]
+              : host === "antigravity"
+                ? ["agy"]
+                : ["claude"];
+        const acctDir =
+          typeof params["account"] === "string" && params["account"].trim() !== ""
+            ? params["account"].trim()
+            : null;
+        const declaration = {
+          line,
+          name,
+          kind: host,
+          run,
+          ...(acctDir !== null ? { account: acctDir } : {}),
+          start: {
+            argv,
+            cwd,
+            ...(params["permission_mode"] ? { permission_mode: params["permission_mode"] } : {}),
+            ...(params["options"] ? { options: params["options"] } : {}),
+            prompt:
+              typeof params["prompt"] === "string" && params["prompt"] !== ""
+                ? params["prompt"]
+                : `You are the ${name} seat. Run batolin guide, then do what the messages ask.`,
+          },
+        };
+        const hash = sha256Hex(JSON.stringify(declaration));
+        if (params["check"] === true) {
+          return { changed: false, backup: null, declaration, sha256: hash };
+        }
+        if (params["sha256"] !== hash) {
+          throw reqErr("file_changed", "config.json changed since check");
+        }
+        const acctLabel =
+          acctDir === "~/.claude-work" ? "work" : acctDir === "~/.dsh" ? "dsh-main" : acctDir;
+        const created = seat(name, {
+          host,
+          state: "stopped",
+          account: acctDir,
+          account_label: acctLabel,
+          ...(params["permission_mode"]
+            ? { permission_mode: params["permission_mode"] }
+            : host === "codex"
+              ? { permission_mode: "read-only" }
+              : {}),
+          session_name: null,
+          session_id: null,
+          instance: null,
+          undelivered: 0,
+          unconfirmed: 0,
+          launcher: { code: run === "manual" ? "paused" : "waiting_for_message" },
+          signals: {},
+          device_name: LOCAL,
+        });
+        target.objects.set(name, created);
+        for (const li of listeners.get(target.name) ?? []) {
+          if (li.kind === "status") li.onEvent({ event: "state", status: { ...created } });
+        }
+        for (const onBoard of boardListeners) {
+          onBoard({ type: "status", line: target.name, status: { ...created } });
+        }
+        return { changed: true, backup: null, declaration, sha256: hash };
+      }
+      case "seat.describe": {
+        const seatName = String(params["seat"] ?? "");
+        const existing = l.objects.get(seatName);
+        if (existing === undefined || !("instance" in existing)) {
+          throw reqErr("not_found", `no seat ${seatName} on line ${l.name}`);
+        }
+        const dev = typeof existing["device_name"] === "string" ? existing["device_name"] : LOCAL;
+        if (dev !== LOCAL) {
+          throw reqErr(
+            "not_local",
+            `${seatName} is on another device: its name and description are changed there`,
+          );
+        }
+        for (const what of ["title", "about"] as const) {
+          if (!(what in params) || params[what] === undefined) continue;
+          const val = params[what];
+          if (val !== null && typeof val !== "string") {
+            throw reqErr("bad_request", `${what} must be a string or null`);
+          }
+          if (typeof val === "string") {
+            const prob = describeProblem(what, val);
+            if (prob !== null) throw reqErr("bad_request", prob);
+          }
+          if (val !== existing[what]) {
+            existing[what] = val;
+            existing[`${what}_by`] = val === null ? null : "person";
+          }
+        }
+        for (const li of listeners.get(l.name) ?? []) {
+          if (li.kind === "status") li.onEvent({ event: "state", status: { ...existing } });
+        }
+        for (const onBoard of boardListeners) {
+          onBoard({ type: "status", line: l.name, status: { ...existing } });
+        }
+        return {
+          title: (existing["title"] as string | null | undefined) ?? null,
+          about: (existing["about"] as string | null | undefined) ?? null,
+        };
+      }
+      case "session.list": {
+        const claimedBySession = new Map<string, { line: string; seat: string }>();
+        const liveSeats = new Set<string>();
+        for (const ln of lines) {
+          for (const [sName, obj] of ln.objects.entries()) {
+            if (!("instance" in obj) || obj["instance"] === null) continue;
+            const dev = typeof obj["device_name"] === "string" ? obj["device_name"] : LOCAL;
+            if (dev !== LOCAL) continue;
+            liveSeats.add(`${ln.name}:${sName}`);
+            const sid = typeof obj["session_id"] === "string" ? obj["session_id"] : "";
+            if (sid !== "") claimedBySession.set(sid, { line: ln.name, seat: sName });
+          }
+        }
+        const pool: Array<{
+          host: string;
+          session_id: string;
+          session_name: string | null;
+          account_label: string | null;
+          cwd: string | null;
+          busy: boolean | null;
+          why: "started_by_batolin" | "host_off" | null;
+          was?: {
+            line: string;
+            seat: string;
+            reason: "left" | "unregistered" | "rebound" | "superseded";
+            at: string | null;
+          };
+        }> = [
+          {
+            host: "claude-code",
+            session_id: "sess-open-cc-1",
+            session_name: "Refactor auth handler",
+            account_label: "work",
+            cwd: "/srv/batolin",
+            busy: false,
+            why: null,
+          },
+          {
+            host: "claude-code",
+            session_id: "sess-open-cc-plain",
+            session_name: "Draft release checklist",
+            account_label: "work",
+            cwd: "/srv/batolin",
+            busy: false,
+            why: null,
+          },
+          {
+            host: "claude-code",
+            session_id: "sess-left-docs",
+            session_name: "solo-desk:docs",
+            account_label: "work",
+            cwd: "/srv/docs",
+            busy: false,
+            why: null,
+            was: {
+              line: "solo-desk",
+              seat: "docs",
+              reason: "left",
+              at: new Date(Date.now() - 40 * 60_000).toISOString(),
+            },
+          },
+          {
+            host: "antigravity",
+            session_id: "sess-open-agy-2",
+            session_name: "solo-desk:scratch",
+            account_label: null,
+            cwd: "/srv/docs",
+            busy: true,
+            why: null,
+            was: {
+              line: "solo-desk",
+              seat: "scratch",
+              reason: "unregistered",
+              at: new Date(Date.now() - 18 * 60_000).toISOString(),
+            },
+          },
+          {
+            host: "claude-code",
+            session_id: "sess-rebound-backend",
+            session_name: "solo-desk:backend",
+            account_label: "work",
+            cwd: "/srv/batolin",
+            busy: false,
+            why: null,
+            was: {
+              line: "solo-desk",
+              seat: "backend",
+              reason: "rebound",
+              at: new Date(Date.now() - 12 * 60_000).toISOString(),
+            },
+          },
+          {
+            host: "claude-code",
+            session_id: "sess-frontend",
+            session_name: "frontend",
+            account_label: "work",
+            cwd: "/srv/batolin",
+            busy: false,
+            why: null,
+          },
+          {
+            host: "claude-code",
+            session_id: "sess-batolin-launched",
+            session_name: "auto-worker",
+            account_label: "work",
+            cwd: "/srv/batolin",
+            busy: false,
+            why: "started_by_batolin",
+          },
+          {
+            host: "codex",
+            session_id: "sess-codex-off",
+            session_name: "local-audit",
+            account_label: null,
+            cwd: "/srv/batolin",
+            busy: null,
+            why: "host_off",
+          },
+        ];
+        const sessions = pool
+          .map((item) => {
+            const held = claimedBySession.get(item.session_id) ?? null;
+            const seatExists =
+              item.was !== undefined &&
+              lines.some((ln) => ln.name === item.was?.line && ln.objects.has(item.was.seat));
+            const wasSeat =
+              held === null && item.was !== undefined
+                ? {
+                    line: item.was.line,
+                    seat: item.was.seat,
+                    reason:
+                      !seatExists && item.was.reason !== "unregistered"
+                        ? ("unregistered" as const)
+                        : item.was.reason,
+                    at: item.was.at,
+                    held: liveSeats.has(`${item.was.line}:${item.was.seat}`),
+                    waiting: seatExists ? 0 : null,
+                  }
+                : undefined;
+            return {
+              host: item.host,
+              session_id: item.session_id,
+              session_name: item.session_name,
+              account_label: item.account_label,
+              cwd: item.cwd,
+              busy: item.busy,
+              seat: held,
+              why_not: held !== null ? ("is_seat" as const) : item.why,
+              ...(wasSeat !== undefined ? { was_seat: wasSeat } : {}),
+            };
+          })
+          .sort((a, b) => Number(a.why_not !== null) - Number(b.why_not !== null));
+        return { sessions, more: 0 };
+      }
+      case "seat.rebind": {
+        const checked = rebindParams(params);
+        const target = lineOf(checked.line);
+        const starHub = (target.rules["star"] as { hub?: unknown } | undefined)?.hub;
+        const isManager =
+          Array.isArray(target.rules["manage"]) &&
+          target.rules["manage"].some(
+            (m) => (m as { seat?: unknown } | null)?.seat === checked.seat,
+          );
+        if (starHub === checked.seat || isManager) {
+          throw reqErr(
+            "not_allowed",
+            `${checked.seat} manages other seats, or is the hub of line ${checked.line}: its session is changed in a terminal: batolin seat rebind ${checked.seat} <session> --line ${checked.line}`,
+          );
+        }
+        const existing = target.objects.get(checked.seat);
+        if (existing === undefined || !("instance" in existing)) {
+          throw reqErr("not_found", `no seat ${checked.seat} on line ${checked.line}`);
+        }
+        const currentInst = typeof existing["instance"] === "string" ? existing["instance"] : null;
+        if (currentInst !== checked.expect_instance) {
+          throw reqErr(
+            "instance_changed",
+            `seat ${checked.seat} has another session than the one looked at: nothing was changed, look again`,
+          );
+        }
+        const listRes = (await backend.request("session.list", {}, checked.line, "")) as {
+          sessions: Array<{
+            host: string;
+            session_id: string;
+            session_name: string | null;
+            busy: boolean | null;
+            seat: { line: string; seat: string } | null;
+            why_not: string | null;
+          }>;
+        };
+        const chosen = listRes.sessions.find((s) => s.session_id === checked.session_id);
+        if (chosen === undefined) {
+          throw reqErr(
+            "not_found",
+            `no host session ${checked.session_id} is listed by an adapter`,
+          );
+        }
+        if (chosen.why_not === "is_seat" && chosen.seat !== null) {
+          throw reqErr("taken", `session ${checked.session_id} is ${chosen.seat.seat}'s instance`);
+        }
+        if (chosen.why_not !== null) {
+          throw reqErr(
+            "not_allowed",
+            `session ${checked.session_id} cannot take a seat (${chosen.why_not})`,
+          );
+        }
+        rebindSeq += 1;
+        existing["host"] = chosen.host;
+        existing["session_id"] = chosen.session_id;
+        existing["session_name"] = chosen.session_name;
+        existing["instance"] = `inst-${checked.seat}-r${rebindSeq}`;
+        existing["state"] = chosen.busy === true ? "working" : "idle";
+        for (const li of listeners.get(target.name) ?? []) {
+          if (li.kind === "status") li.onEvent({ event: "state", status: { ...existing } });
+        }
+        for (const onBoard of boardListeners) {
+          onBoard({ type: "status", line: target.name, status: { ...existing } });
+        }
+        return { seat: checked.seat, session_id: checked.session_id };
+      }
+      case "seat.remove": {
+        const line = String(params["line"] ?? l.name);
+        const name = String(params["name"] ?? "");
+        const target = lineOf(line);
+        const existing = target.objects.get(name);
+        if (existing === undefined) {
+          throw reqErr("not_found", `${line}:${name} is not declared in config.json`);
+        }
+        const isStopped = existing["state"] === "stopped" || existing["instance"] === null;
+        const qLen =
+          target.queues.get(name)?.length ??
+          (typeof existing["undelivered"] === "number" ? existing["undelivered"] : 0);
+        const sessName =
+          !isStopped &&
+          typeof existing["session_name"] === "string" &&
+          existing["session_name"] !== ""
+            ? existing["session_name"]
+            : null;
+        const now = {
+          running: isStopped ? null : String(existing["state"] ?? "working"),
+          queued: qLen,
+          stays: false,
+          session: isStopped ? null : { name: sessName, comes_back: false },
+          drops_at: null,
+        };
+        const hash = sha256Hex(`rm:${line}:${name}`);
+        if (params["check"] === true) {
+          return { changed: false, backup: null, ...now, sha256: hash };
+        }
+        if (params["sha256"] !== hash) {
+          throw reqErr("file_changed", "config.json changed since check");
+        }
+        target.objects.delete(name);
+        for (const li of listeners.get(target.name) ?? []) {
+          if (li.kind === "status") li.onEvent({ event: "gone", seat: name });
+        }
+        for (const onBoard of boardListeners) {
+          onBoard({ type: "gone", line: target.name, seat: name });
+        }
+        return { changed: true, backup: null, ...now, sha256: hash };
       }
       case "proposals.list":
         return proposalListRows();
@@ -1988,12 +2968,13 @@ const backend: UiBackend = {
       case "account.add": {
         const host = String(params["host"] ?? "");
         const env = (params["env"] as Record<string, unknown> | undefined) ?? {};
+        const firstEnvVal = Object.values(env).find((v) => typeof v === "string" && v !== "");
         const dir =
-          host === "claude-code"
-            ? String(env["CLAUDE_CONFIG_DIR"] ?? "")
-            : host === "dsh"
-              ? String(env["DSH_HOME"] ?? "")
-              : "~/.gemini/antigravity";
+          host === "antigravity"
+            ? "~/.gemini/antigravity"
+            : typeof firstEnvVal === "string"
+              ? firstEnvVal
+              : "";
         if (!host || (host !== "antigravity" && !dir)) {
           throw reqErr("bad_request", "missing host or account path");
         }
@@ -2011,12 +2992,13 @@ const backend: UiBackend = {
       case "account.remove": {
         const host = String(params["host"] ?? "");
         const env = (params["env"] as Record<string, unknown> | undefined) ?? {};
+        const firstEnvVal = Object.values(env).find((v) => typeof v === "string" && v !== "");
         const dir =
-          host === "claude-code"
-            ? String(env["CLAUDE_CONFIG_DIR"] ?? "")
-            : host === "dsh"
-              ? String(env["DSH_HOME"] ?? "")
-              : "~/.gemini/antigravity";
+          host === "antigravity"
+            ? "~/.gemini/antigravity"
+            : typeof firstEnvVal === "string"
+              ? firstEnvVal
+              : "";
         const idx = demoAccounts.findIndex((a) => a.host === host && a.config_dir === dir);
         if (idx >= 0) demoAccounts.splice(idx, 1);
         return { removed: idx >= 0 };
@@ -2064,7 +3046,7 @@ const backend: UiBackend = {
         }
       }, 10);
       return {
-        result: { lines: lines.map((x) => x.name), inbox },
+        result: { lines: lines.map((x) => x.name), inbox, for_you: demoForYouCounts() },
         ended,
         close() {
           boardListeners.delete(onEvent);
@@ -2120,6 +3102,33 @@ const backend: UiBackend = {
   state: () => "connected",
   onState: () => () => {},
 };
+
+// --- chatter ----------------------------------------------------------------------------------
+// With UI_DEMO_CHATTER=1: messages between the seats of my-fleet, one after the other, for as long as
+// the demo runs, to look at how they are seen going (#624). And every half minute one from copy to
+// crawler that is nearly ten minutes old: the line between them is there for some seconds and fades.
+
+if (process.env["UI_DEMO_CHATTER"] === "1") {
+  const l = lineOf("my-fleet");
+  const quiet = ["copy", "crawler"];
+  const names = [...l.objects]
+    .filter(([name, o]) => typeof o["host"] === "string" && !quiet.includes(name))
+    .map(([name]) => name);
+  const at = (n: number) => names[n % names.length] as string;
+  let n = 0;
+  setInterval(() => {
+    n += 1;
+    const [a, b] = [at(n), at(n * 3 + 1)];
+    if (a === b) return;
+    if (n % 7 === 5) send(l, P, `seat.${b}`, `from you ${n}`);
+    else if (n % 6 === 0) for (let i = 0; i < 4; i++) send(l, S(a), `seat.${b}`, `note ${i}`);
+    else if (n % 6 === 3) send(l, S(a), `seat.${b}`, "stop: wrong branch", { urgent: true });
+    else send(l, S(a), `seat.${b}`, `note ${n}`, n % 2 === 0 ? { wait: 2500 } : {});
+  }, 1800);
+  const old = () => send(l, S("copy"), "seat.crawler", "long ago", { ago: 9.8 });
+  later(4000, old);
+  setInterval(old, 30_000);
+}
 
 // --- the launcher ---------------------------------------------------------------------------
 // Demo-only launcher: each visit to `/`, `/overlay`, or `/direct-url` starts a new UiServer

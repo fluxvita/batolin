@@ -4,6 +4,7 @@
 
 import type { DatabaseSync } from "node:sqlite";
 import { canonicalize } from "../../hub/proposals/jcs.ts";
+import { LINE_NOT_DESCRIBED, type LineDescription, LineDescriptions } from "./line-descriptions.ts";
 
 /** A name in a line (5.10 sync.pull `names`), as checked when pulled. */
 export interface CachedName {
@@ -71,6 +72,9 @@ export interface CachedCollaborator {
 /** Whose a cloud line is, as this device was told (5.10 sync.pull `view`, `owner`). */
 export type LineView = "owner" | "collaborator";
 
+/** A line's name and description on the hub (0058): set at least once, so with when. */
+export type HubDescription = LineDescription & { at: string };
+
 /** A line's snapshot as pulled whole (its pages put together). */
 export interface PulledSnapshot {
   line: string;
@@ -91,6 +95,8 @@ export interface PulledSnapshot {
   collaborators?: CachedCollaborator[];
   /** 5.10 `holds`: the prefixes held on the line; absent (none) from a cloud before them. */
   holds?: CachedHold[];
+  /** 5.10 `title`, `about`, `described` (0058); null: none, or a hub before them. */
+  described?: HubDescription | null;
   /**
    * Reads this device's rules file for the line as it is now (its text, or null when there is
    * none or it cannot be read): called only when the draft has no base yet and the view is not a
@@ -175,6 +181,9 @@ export class CloudLines {
   private readonly landed = new Map<string, number>();
   private readonly listeners = new Set<(line: string) => void>();
   private readonly goneListeners = new Set<(line: string, gone: CachedSubscription[]) => void>();
+  private readonly describedListeners = new Set<
+    (line: string, was: LineDescription, is: LineDescription) => void
+  >();
   private readonly droppedListeners = new Set<
     (messageIds: readonly string[], why: OutboxDropped) => void
   >();
@@ -274,6 +283,33 @@ export class CloudLines {
    */
   pulledSince(line: string, mark: number): boolean {
     return (this.landed.get(line) ?? 0) > mark;
+  }
+
+  /**
+   * Calls `listener` when a pull shows another name or description than the last one did (0058):
+   * changed on another device. Not for the first pull of a line.
+   */
+  onDescribed(
+    listener: (line: string, was: LineDescription, is: LineDescription) => void,
+  ): () => void {
+    this.describedListeners.add(listener);
+    return () => this.describedListeners.delete(listener);
+  }
+
+  /** The line's name and description on the hub, as last known; null: none, or not on the hub. */
+  describedOf(line: string): HubDescription | null {
+    const r = this.db.prepare("SELECT described FROM cloud_lines WHERE line = ?").get(line) as
+      | { described: string | null }
+      | undefined;
+    return r?.described == null ? null : (JSON.parse(r.described) as HubDescription);
+  }
+
+  /** The hub has these as the line's now. Kept beside too, for when the line is left (0058). */
+  setDescribed(line: string, d: HubDescription): void {
+    const done = this.db
+      .prepare("UPDATE cloud_lines SET described = ? WHERE line = ?")
+      .run(JSON.stringify(d), line);
+    if (Number(done.changes) > 0) new LineDescriptions(this.db).set(line, d);
   }
 
   /** The rules part of `line`'s cache, read alone (no names, no subscriptions); or null. */
@@ -432,13 +468,22 @@ export class CloudLines {
 
   /**
    * Makes the cache this cloud's and device's: if it was another's, everything in it is
-   * forgotten first. True when something was forgotten.
+   * forgotten first. True when something was forgotten. `cloud` is what a cloud is known by
+   * (linkOf): a LAN hub's network, whatever its address, or a public deployment's origin, which is
+   * `origin` too. A network's cache kept by an earlier batolin is under the hub's address.
    */
-  claim(origin: string, deviceId: string): boolean {
+  claim(cloud: string, deviceId: string, origin = cloud): boolean {
     const owner = this.db
       .prepare("SELECT origin, device_id FROM cloud_cache_owner WHERE id = 1")
       .get() as { origin: string; device_id: string } | undefined;
-    if (owner?.origin === origin && owner.device_id === deviceId) return false;
+    if (owner?.device_id === deviceId) {
+      if (owner.origin === cloud) return false;
+      if (owner.origin === origin) {
+        this.db.prepare("UPDATE cloud_cache_owner SET origin = ? WHERE id = 1").run(cloud);
+        this.db.prepare("UPDATE for_person SET cloud = ? WHERE cloud = ?").run(cloud, origin);
+        return false;
+      }
+    }
     const before = this.joined();
     if (before.length > 0) this.beforeLeft(before);
     const dropped = this.outbox().map((i) => i.messageId);
@@ -454,7 +499,7 @@ export class CloudLines {
            ON CONFLICT (id) DO UPDATE SET origin = excluded.origin, device_id = excluded.device_id,
              user = NULL`,
         )
-        .run(origin, deviceId);
+        .run(cloud, deviceId);
       this.db.exec("COMMIT");
       this.landed.clear();
       this.changed();
@@ -795,6 +840,7 @@ export class CloudLines {
     const before = this.db
       .prepare("SELECT subscriptions, pulled_at FROM cloud_lines WHERE line = ?")
       .get(s.line) as { subscriptions: string; pulled_at: number | null } | undefined;
+    const wasDescribed = this.describedOf(s.line);
     const version = JSON.stringify(s.version);
     const good = s.rulesProblem === null;
     const result = this.db
@@ -870,10 +916,23 @@ export class CloudLines {
         }
       }
     }
+    // None: a hub of before, or none set. What is kept here stays, and is not shown (0058).
+    if (s.described != null) this.setDescribed(s.line, s.described);
+    else this.db.prepare("UPDATE cloud_lines SET described = NULL WHERE line = ?").run(s.line);
     if (done) this.landed.set(s.line, began);
     this.changed();
     if (done) this.tell([s.line]);
     if (done && before !== undefined && before.pulled_at !== null) {
+      const [was, is] = [wasDescribed ?? LINE_NOT_DESCRIBED, s.described ?? LINE_NOT_DESCRIBED];
+      if (was.title !== is.title || was.about !== is.about) {
+        for (const l of this.describedListeners) {
+          try {
+            l(s.line, was, is);
+          } catch {
+            // A listener's failure is not the store's.
+          }
+        }
+      }
       const now = new Set(s.subscriptions.map((x) => `${x.seat}\u0000${x.subject}`));
       const gone = (JSON.parse(before.subscriptions) as CachedSubscription[]).filter(
         (x) => !x.static && !now.has(`${x.seat}\u0000${x.subject}`),

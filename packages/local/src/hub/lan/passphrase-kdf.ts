@@ -29,12 +29,15 @@ export const PASSPHRASE_MAX = 1024;
 /** Room for the largest parameters allowed: scrypt needs about 128·N·r bytes (plus some). */
 export const MAXMEM = 128 * KDF_N_MAX * KDF_R_MAX + 32 * 1024 * 1024;
 
-/** scrypt could not run: what it needed. */
+/** scrypt could not run: what it needed; `cause` is its own error. */
 export class KdfError extends Error {}
+
+/** The memory scrypt takes with these parameters. */
+export const scryptMiB = (kdf: Kdf) => Math.ceil((128 * kdf.N * kdf.r) / 1048576);
 
 /** Said plainly: the memory scrypt needs, not a passphrase that does not fit. */
 export function scryptProblem(kdf: Kdf, e: Error): string {
-  return `the passphrase could not be checked: scrypt with N=${kdf.N}, r=${kdf.r} needs about ${Math.ceil((128 * kdf.N * kdf.r) / 1048576)} MiB (${e.message})`;
+  return `the passphrase could not be checked: scrypt with N=${kdf.N}, r=${kdf.r} needs about ${scryptMiB(kdf)} MiB (${e.message})`;
 }
 
 /**
@@ -50,7 +53,7 @@ export function deriveKey(passphrase: string, kdf: Kdf, maxmem: number = MAXMEM)
       { N: kdf.N, r: kdf.r, p: kdf.p, maxmem },
     );
   } catch (e) {
-    throw new KdfError(scryptProblem(kdf, e as Error));
+    throw new KdfError(scryptProblem(kdf, e as Error), { cause: e });
   }
 }
 

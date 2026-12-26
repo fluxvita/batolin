@@ -73,7 +73,7 @@ Set `PORT=4700` (default) or pass `--url <one-time-url>` to point the floating p
 
 - `starter`: single idle seat
 - `fresh`: empty line showing zero-seat state
-- `solo-desk`: single device with orchestrator `lead` and a blocked seat
+- `solo-desk`: single device with orchestrator `lead` and a blocked seat; its wake-ups of the day are used up (the note at the top)
 - `my-fleet`: multi-device fleet with primary seats, `dsh`, and wildcard seat pool declarations
 - `scale-fleet`: higher seat density with collapsed pools and abnormal seats surfaced
 - `team-line`: cross-user line with privacy isolation boundary

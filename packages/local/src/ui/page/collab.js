@@ -10,10 +10,35 @@
 // - Keyed DOM updates via `dom.js` to preserve scroll/focus/disclosures.
 
 import { createCritterPeekSvg, getSeatAvatar } from "./avatars.js";
+import {
+  canShowSeatConversation,
+  describeReplyBlocked,
+  formatRejectedReason,
+  getTurnEndedForSeat,
+  hasArrivedReplyToMessage,
+  rememberSeatDeviceName,
+  TURN_ENDED_NO_ANSWER_MESSAGE,
+} from "./capabilities.js";
 import { keyedList } from "./dom.js";
-import { clip, isSeat, seatQuestion, seatTitle, stateClass, topology } from "./graph.js";
+import {
+  normalizeAlsoTo,
+  normalizePartsCount,
+  renderMessageExtras,
+  summarizeMessageContent,
+} from "./drawer-compose.js";
+import {
+  clip,
+  formatSeatAddressFirst,
+  formatSeatHeading,
+  hostCapabilities,
+  isSeat,
+  seatDisplayInfo,
+  seatQuestion,
+  stateClass,
+  topology,
+} from "./graph.js";
 import { iconEl } from "./icons.js";
-import { renderPlainText, textElement, visible } from "./text.js";
+import { quoted, renderPlainText, textElement, visible } from "./text.js";
 import {
   agoText,
   clock,
@@ -21,6 +46,7 @@ import {
   deviceCoverage,
   effectiveKind,
   filterThreads,
+  formatAlsoToNote,
   isStaleQuiet,
   KIND_TEXT,
   recipient,
@@ -29,15 +55,29 @@ import {
   seatActivity,
   seatAttentionKey,
   senderName,
+  threadAlsoTo,
   threadOrder,
+  threadPrimarySeat,
 } from "./threads.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
-/** @param {string} tag @param {unknown} text @param {{ multiline?: boolean, className?: string }} [o] */
-const t = (tag, text, o) => textElement(document, tag, text, o);
+/**
+ * @template {keyof HTMLElementTagNameMap} K
+ * @param {K} tag
+ * @param {unknown} text
+ * @param {{ multiline?: boolean, className?: string }} [o]
+ * @returns {HTMLElementTagNameMap[K]}
+ */
+const t = (tag, text, o) =>
+  /** @type {HTMLElementTagNameMap[K]} */ (textElement(document, tag, text, o));
 
-/** @param {string} tag @param {string} [className] */
+/**
+ * @template {keyof HTMLElementTagNameMap} K
+ * @param {K} tag
+ * @param {string} [className]
+ * @returns {HTMLElementTagNameMap[K]}
+ */
 function h(tag, className) {
   const e = document.createElement(tag);
   if (className !== undefined) e.className = className;
@@ -71,6 +111,7 @@ const DELIVERY_TEXT = {
  *   threads: Map<string, Thread>,
  *   line?: string | null,
  *   states: Map<string, Record<string, unknown>>,
+ *   adapters?: readonly unknown[],
  *   deliveries: Map<string, string>,
  *   rules: Record<string, unknown> | null,
  *   localDevice: string,
@@ -81,24 +122,28 @@ const DELIVERY_TEXT = {
  *   searchQuery?: string,
  *   statusFilter?: "all" | "needs_you" | "active" | "done",
  *   archivedAlerts?: Set<string>,
+ *   rejectedMessages?: Map<string, { reason: string, type: string, seat: string | null }>,
+ *   turnEndedMessages?: ReadonlyMap<string, ReadonlyMap<string, import("./capabilities.js").TurnEndedLogRecord>>,
+ *   allMessages?: ReadonlyMap<string, Envelope>,
+ *   knownDeviceNames?: Map<string, string>,
  *   onSelect: (id: string | null) => void,
  *   onClear: (seat: string) => void,
  *   onToggleClose: (id: string) => void,
  *   onFocusReply: (seat: string) => void,
+ *   onOpenTranscript?: (seat: string) => void,
  *   onCopy?: (text: string, btn?: HTMLButtonElement | null) => void,
- *   onChooseOption?: (seat: string, o: Record<string, unknown>, opt: import("./graph.js").SeatQuestionOption, btn?: HTMLButtonElement | null) => void,
+ *   onChooseOption?: (seat: string, o: Record<string, unknown>, opt: import("./graph.js").DecisionOption, btn?: HTMLButtonElement | null) => void,
  *   onOpenDecision?: (seat: string, o: Record<string, unknown>) => void,
  *   onCustomizeAvatar?: (seat: string, triggerEl: Element) => void,
  * }} View
  */
 
-/** Human-readable seat display label (falls back to raw id). @param {View} v @param {string} name */
+/** Human-readable seat display label (always keeps `@seat` beside any seat title per 0057). @param {View} v @param {string} name */
 function seatLabel(v, name) {
-  if (name === v.me) return name;
+  if (name === v.me || name === "You" || name === "batolin") return name;
   const o = v.states.get(name);
-  const title = seatTitle(o, name);
-  if (title !== null && title !== "") return title;
-  return name;
+  if (o === undefined) return name;
+  return formatSeatHeading(o, name, v.localDevice);
 }
 
 /**
@@ -317,7 +362,9 @@ function fillThreadListItem(li, x, depth, v) {
     const top = h("span", "task-top");
     top.append(h("span", "task-title"));
     const meta = h("span", "task-meta");
-    meta.append(h("span", "task-chip"), h("span", "faces"), h("time", "task-time"));
+    const alsoSpan = h("span", "task-also");
+    alsoSpan.hidden = true;
+    meta.append(h("span", "task-chip"), h("span", "faces"), alsoSpan, h("time", "task-time"));
     b.append(top, meta);
     li.prepend(b);
   }
@@ -326,6 +373,7 @@ function fillThreadListItem(li, x, depth, v) {
   const titleEl = /** @type {HTMLElement} */ (b.querySelector(".task-title"));
   const chipWrap = /** @type {HTMLElement} */ (b.querySelector(".task-chip"));
   const faces = /** @type {HTMLElement} */ (b.querySelector(".faces"));
+  const alsoEl = /** @type {HTMLElement | null} */ (b.querySelector(".task-also"));
   const timeEl = /** @type {HTMLElement} */ (b.querySelector(".task-time"));
   titleEl.textContent = visible(x.title);
   chipWrap.replaceChildren(chip(x.status));
@@ -334,6 +382,23 @@ function fillThreadListItem(li, x, depth, v) {
       .slice(0, 4)
       .map((p) => avatar(p, kindOf(v, p), seatLabel(v, p), seatAvOpts(v, p, 19, false))),
   );
+  if (alsoEl !== null) {
+    const alsoNote = formatAlsoToNote(threadAlsoTo(x));
+    if (alsoNote !== null) {
+      const targetSeat = threadPrimarySeat(x);
+      const shortText = targetSeat !== null ? `@${targetSeat} · ${alsoNote.short}` : alsoNote.short;
+      const fullText = targetSeat !== null ? `@${targetSeat} · ${alsoNote.full}` : alsoNote.full;
+      alsoEl.hidden = false;
+      alsoEl.textContent = visible(shortText);
+      alsoEl.title = visible(fullText);
+      alsoEl.setAttribute("data-also-to", alsoNote.seats.join(","));
+    } else {
+      alsoEl.hidden = true;
+      alsoEl.textContent = "";
+      alsoEl.removeAttribute("title");
+      alsoEl.removeAttribute("data-also-to");
+    }
+  }
   timeEl.textContent = visible(clock(x.updated));
 
   const kids = x.children
@@ -365,7 +430,9 @@ export function renderRoster(target, v) {
   /** @param {Record<string, unknown>} o @param {boolean} hub */
   const member = (o, hub) => {
     const name = String(o["seat"]);
-    const label = seatLabel(v, name);
+    const info = seatDisplayInfo(o, name, v.localDevice);
+    const addrFirst = formatSeatAddressFirst(o, name, v.localDevice);
+    const avatarSeed = info.title ?? info.sessionName ?? name;
     const st = stateClass(o["state"]);
     const b = h("button", `member st-${st}${hub ? " hub" : ""}`);
     b.type = "button";
@@ -377,14 +444,25 @@ export function renderRoster(target, v) {
           ? act
           : stateWord(o);
     const text = h("span", "member-text");
-    const sub = label !== name ? `@${name} · ${clip(what, 24)}` : clip(what, 32);
-    text.append(t("b", label), t("small", sub));
+    const primaryLine =
+      info.kind === "title" && info.title !== null ? `@${name} ${quoted(info.title)}` : `@${name}`;
+    const sub =
+      info.kind === "session" && info.sessionName !== null
+        ? `session ${quoted(clip(info.sessionName, 14))} · ${clip(what, 18)}`
+        : clip(what, 32);
+    text.append(t("b", primaryLine), t("small", sub));
     b.append(
-      avatar(name, kindOf(v, name), label, seatAvOpts(v, name, 26, true)),
+      avatar(name, kindOf(v, name), avatarSeed, seatAvOpts(v, name, 26, true)),
       text,
       h("i", "presence"),
     );
     if (hub) b.append(t("span", "Hub", { className: "tag" }));
+    const rb = describeReplyBlocked(o["reply_blocked"]);
+    if (rb !== null) {
+      const rbTag = t("span", rb.badge, { className: "tag is-warn" });
+      rbTag.title = rb.fullText;
+      b.append(rbTag);
+    }
     // Jump to latest open thread involving this seat, or focus composer to message this seat directly!
     const latest = [...v.threads.values()]
       .filter(
@@ -392,8 +470,11 @@ export function renderRoster(target, v) {
           th.status !== "done" && (th.assignees.includes(name) || th.participants.includes(name)),
       )
       .sort((a, b2) => (b2.updated < a.updated ? -1 : b2.updated > a.updated ? 1 : 0))[0];
+    const aboutTail = info.about ? ` — ${clip(info.about, 80)}` : "";
     b.title = visible(
-      latest !== undefined ? `Open latest thread for "${label}"` : `Send to "${label}" (@${name})`,
+      latest !== undefined
+        ? `Open latest thread for ${addrFirst}${aboutTail}`
+        : `Send to ${addrFirst}${aboutTail}`,
     );
     b.addEventListener("click", () => {
       if (latest !== undefined) v.onSelect(latest.id);
@@ -451,7 +532,326 @@ function stateWord(o) {
 // --- Thread conversation + pure causal split tree ----------------------------------------------
 
 /**
- * @param {{ head: HTMLElement, body: HTMLElement }} target
+ * @typedef {{
+ *   key?: string,
+ *   el: HTMLElement,
+ *   time: string,
+ *   preview: string,
+ *   isAsk?: boolean,
+ * }} MessageRailAnchor
+ */
+
+const RAIL_MAX_DOTS = 40;
+
+/** @type {WeakMap<HTMLElement, () => void>} */
+const railCleanupByScroll = new WeakMap();
+/** @type {WeakMap<Element, { scrollEl: HTMLElement, el: HTMLElement, key: string }>} */
+const railBtnTarget = new WeakMap();
+/** @type {WeakMap<HTMLElement, string>} */
+const focusedKeyByRail = new WeakMap();
+/** @type {WeakSet<HTMLElement>} */
+const wiredKeydownRails = new WeakSet();
+
+/**
+ * Downsamples long message lists (`> 40`) while keeping every message that asks for an answer,
+ * the first and last messages, and one in every `step` of the remaining messages.
+ * @param {readonly MessageRailAnchor[]} anchors
+ * @param {number} [maxDots]
+ */
+export function sampleRailAnchors(anchors, maxDots = RAIL_MAX_DOTS) {
+  const entries = anchors.map((anc, origIdx) => ({
+    ...anc,
+    origIdx,
+    key: typeof anc.key === "string" && anc.key !== "" ? anc.key : `idx:${origIdx}`,
+  }));
+  if (entries.length <= maxDots) return entries;
+  const askCount = entries.filter((a) => a.isAsk === true).length;
+  const budget = Math.max(8, maxDots - askCount);
+  const step = Math.max(2, Math.ceil(entries.length / budget));
+  return entries.filter(
+    (a, i) => i === 0 || i === entries.length - 1 || a.isAsk === true || i % step === 0,
+  );
+}
+
+/**
+ * Scrolls `scrollEl` smoothly to `targetEl` and flashes the message row briefly.
+ * @param {HTMLElement} scrollEl
+ * @param {HTMLElement} targetEl
+ */
+function jumpToRailAnchor(scrollEl, targetEl) {
+  const topTarget = Math.max(0, (targetEl.offsetTop ?? 0) - 10);
+  if (typeof scrollEl.scrollTo === "function") {
+    scrollEl.scrollTo({ top: topTarget, behavior: "smooth" });
+  } else {
+    scrollEl.scrollTop = topTarget;
+  }
+  targetEl.classList?.remove("is-rail-flash");
+  void targetEl.offsetWidth;
+  targetEl.classList?.add("is-rail-flash");
+  setTimeout(() => targetEl.classList?.remove("is-rail-flash"), 1050);
+}
+
+/**
+ * Mounts and live-syncs the right-edge dotted drafting jump rail (`.tx-jump-rail`) alongside a
+ * message scroll container (`#thread-body`).
+ *
+ * - Hides automatically when fewer than 2 message anchors exist OR when the container needs no
+ *   vertical scrolling (`scrollHeight <= clientHeight + 4`).
+ * - Preserves `.tx-rail-dot` button DOM instances across live redraws via `keyedList` so hover
+ *   previews never flicker and keyboard focus is never dropped.
+ * - Samples lists above 40 messages (keeping every question/ask message + spaced checkpoints) and
+ *   exposes the rail as a single `Tab` stop (`roving tabindex`) navigable with arrow/Home/End keys.
+ * - Uses plain-text `visible()` escaping for all hover tooltips and `aria-label` attributes.
+ *
+ * @param {Document} doc
+ * @param {HTMLElement} scrollEl
+ * @param {HTMLElement | null | undefined} railEl
+ * @param {MessageRailAnchor[]} anchors
+ */
+export function syncMessageJumpRail(doc, scrollEl, railEl, anchors) {
+  const prevCleanup = railCleanupByScroll.get(scrollEl);
+  if (prevCleanup !== undefined) {
+    prevCleanup();
+    railCleanupByScroll.delete(scrollEl);
+  }
+  if (railEl === null || railEl === undefined) return;
+
+  let dotsHost =
+    /** @type {HTMLElement | undefined} */ (
+      [...railEl.children].find(
+        (ch) => ch.className === "tx-rail-dots" || ch.classList?.contains("tx-rail-dots"),
+      )
+    ) ?? null;
+  if (anchors.length < 2) {
+    railEl.hidden = true;
+    dotsHost?.replaceChildren();
+    return;
+  }
+
+  if (dotsHost === null) {
+    railEl.replaceChildren();
+    const axis = doc.createElement("span");
+    axis.className = "tx-rail-axis";
+    axis.setAttribute("aria-hidden", "true");
+    dotsHost = doc.createElement("div");
+    dotsHost.className = "tx-rail-dots";
+    railEl.append(axis, dotsHost);
+  }
+
+  if (!wiredKeydownRails.has(railEl)) {
+    wiredKeydownRails.add(railEl);
+    railEl.addEventListener("keydown", (ev) => {
+      if (
+        ev.key !== "ArrowDown" &&
+        ev.key !== "ArrowRight" &&
+        ev.key !== "ArrowUp" &&
+        ev.key !== "ArrowLeft" &&
+        ev.key !== "Home" &&
+        ev.key !== "End"
+      ) {
+        return;
+      }
+      const host = [...railEl.children].find(
+        (c) => c.className === "tx-rail-dots" || c.classList?.contains("tx-rail-dots"),
+      );
+      const btns = /** @type {HTMLButtonElement[]} */ (
+        host
+          ? [...host.children].filter(
+              (c) =>
+                String(c.className ?? "").includes("tx-rail-dot") ||
+                c.classList?.contains("tx-rail-dot"),
+            )
+          : []
+      );
+      if (btns.length === 0) return;
+      ev.preventDefault();
+      let curIdx = btns.indexOf(/** @type {HTMLButtonElement} */ (doc.activeElement));
+      if (curIdx < 0) curIdx = btns.findIndex((b) => b.tabIndex === 0);
+      if (curIdx < 0) curIdx = 0;
+      const nextIdx =
+        ev.key === "Home"
+          ? 0
+          : ev.key === "End"
+            ? btns.length - 1
+            : ev.key === "ArrowDown" || ev.key === "ArrowRight"
+              ? Math.min(btns.length - 1, curIdx + 1)
+              : Math.max(0, curIdx - 1);
+      for (let j = 0; j < btns.length; j++) {
+        const b = btns[j];
+        if (b !== undefined) b.tabIndex = j === nextIdx ? 0 : -1;
+      }
+      const nextBtn = btns[nextIdx];
+      if (nextBtn !== undefined) {
+        const st = railBtnTarget.get(nextBtn);
+        if (st !== undefined) {
+          focusedKeyByRail.set(railEl, st.key);
+          jumpToRailAnchor(st.scrollEl, st.el);
+        }
+        nextBtn.focus?.();
+      }
+    });
+  }
+
+  const sampled = sampleRailAnchors(anchors);
+
+  keyedList(
+    dotsHost,
+    sampled,
+    (item) => item.key,
+    () => {
+      const btn = doc.createElement("button");
+      btn.type = "button";
+      btn.className = "tx-rail-dot";
+      const pip = doc.createElement("i");
+      pip.className = "tx-rail-pip";
+      const tip = doc.createElement("span");
+      tip.className = "tx-rail-tip";
+      btn.append(pip, tip);
+      btn.addEventListener("focus", () => {
+        const st = railBtnTarget.get(btn);
+        if (st !== undefined) focusedKeyByRail.set(railEl, st.key);
+      });
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const st = railBtnTarget.get(btn);
+        if (st !== undefined) {
+          focusedKeyByRail.set(railEl, st.key);
+          jumpToRailAnchor(st.scrollEl, st.el);
+        }
+      });
+      return btn;
+    },
+    (node, item) => {
+      const btn = /** @type {HTMLButtonElement} */ (node);
+      railBtnTarget.set(btn, { scrollEl, el: item.el, key: item.key });
+      const cleanSnip = clip(item.preview.replace(/\s+/g, " ").trim(), 36);
+      const tipLabel = `${item.time ? `${item.time} · ` : ""}${cleanSnip || `Message ${item.origIdx + 1}`}`;
+      const safeTip = visible(tipLabel);
+      const aria = visible(`Jump to message ${item.origIdx + 1}: ${tipLabel}`);
+      const wasActive = btn.className.includes("is-active");
+      const nextCls = `tx-rail-dot${item.isAsk ? " is-ask" : ""}${wasActive ? " is-active" : ""}`;
+      if (btn.className !== nextCls) btn.className = nextCls;
+      if (btn.getAttribute("data-rail-idx") !== String(item.origIdx)) {
+        btn.setAttribute("data-rail-idx", String(item.origIdx));
+      }
+      if (btn.getAttribute("aria-label") !== aria) {
+        btn.setAttribute("aria-label", aria);
+      }
+      const tipEl = btn.children[1];
+      if (tipEl !== undefined && tipEl.textContent !== safeTip) {
+        tipEl.textContent = safeTip;
+      }
+    },
+  );
+
+  const dotBtns = /** @type {HTMLButtonElement[]} */ ([...dotsHost.children]);
+
+  let rafId = 0;
+  const reqFrame =
+    doc.defaultView?.requestAnimationFrame?.bind(doc.defaultView) ??
+    (typeof requestAnimationFrame === "function" ? requestAnimationFrame : null);
+  const cancelFrame =
+    doc.defaultView?.cancelAnimationFrame?.bind(doc.defaultView) ??
+    (typeof cancelAnimationFrame === "function" ? cancelAnimationFrame : null);
+
+  const layoutAndSync = () => {
+    rafId = 0;
+    const rawSh = scrollEl.scrollHeight || 0;
+    const rawCh = scrollEl.clientHeight || 0;
+    if (rawCh <= 0 || rawSh <= rawCh + 4) {
+      railEl.hidden = true;
+      return;
+    }
+    railEl.hidden = false;
+    const sh = Math.max(1, rawSh);
+    const ch = Math.max(1, rawCh);
+    const st = scrollEl.scrollTop || 0;
+    const railH = Math.max(48, railEl.clientHeight || ch - 16);
+    const padY = 6;
+    const usableH = Math.max(20, railH - padY * 2);
+    const minGap = sampled.length > 1 ? Math.min(12, usableH / sampled.length) : 12;
+
+    /** @type {number[]} */
+    const ys = sampled.map((anc) => {
+      const rawRatio = Math.max(0, Math.min(1, (anc.el.offsetTop || 0) / Math.max(1, sh - 24)));
+      return padY + rawRatio * usableH;
+    });
+    for (let i = 1; i < ys.length; i++) {
+      const prev = ys[i - 1] ?? 0;
+      const cur = ys[i] ?? 0;
+      if (cur < prev + minGap) ys[i] = prev + minGap;
+    }
+    const maxBottom = padY + usableH;
+    if ((ys[ys.length - 1] ?? 0) > maxBottom) {
+      ys[ys.length - 1] = maxBottom;
+      for (let i = ys.length - 2; i >= 0; i--) {
+        const next = ys[i + 1] ?? maxBottom;
+        const cur = ys[i] ?? 0;
+        if (cur > next - minGap) ys[i] = Math.max(padY, next - minGap);
+      }
+    }
+
+    const focusY = st + ch * 0.28;
+    let activeIdx = 0;
+    for (let i = 0; i < sampled.length; i++) {
+      const anc = sampled[i];
+      if (anc !== undefined && (anc.el.offsetTop || 0) <= focusY + 24) {
+        activeIdx = i;
+      }
+    }
+    if (st >= sh - ch - 12) {
+      activeIdx = sampled.length - 1;
+    }
+
+    let rovingIdx = dotBtns.indexOf(/** @type {HTMLButtonElement} */ (doc.activeElement));
+    if (rovingIdx < 0) {
+      const savedKey = focusedKeyByRail.get(railEl);
+      if (savedKey !== undefined) {
+        rovingIdx = sampled.findIndex((s) => s.key === savedKey);
+      }
+    }
+    if (rovingIdx < 0) rovingIdx = activeIdx;
+
+    for (let i = 0; i < dotBtns.length; i++) {
+      const btn = dotBtns[i];
+      if (btn === undefined) continue;
+      const nextTop = `${(ys[i] ?? padY).toFixed(1)}px`;
+      if (btn.style.top !== nextTop) btn.style.top = nextTop;
+      const nextCls = `tx-rail-dot${btn.className.includes("is-ask") ? " is-ask" : ""}${i === activeIdx ? " is-active" : ""}`;
+      if (btn.className !== nextCls) btn.className = nextCls;
+      const wantTab = i === rovingIdx ? 0 : -1;
+      if (btn.tabIndex !== wantTab) btn.tabIndex = wantTab;
+    }
+  };
+
+  const scheduleSync = () => {
+    if (reqFrame === null) {
+      layoutAndSync();
+      return;
+    }
+    if (rafId === 0) rafId = reqFrame(layoutAndSync);
+  };
+
+  scrollEl.addEventListener("scroll", scheduleSync, { passive: true });
+  /** @type {ResizeObserver | null} */
+  let ro = null;
+  if (typeof ResizeObserver === "function") {
+    ro = new ResizeObserver(scheduleSync);
+    ro.observe(scrollEl);
+  }
+  railCleanupByScroll.set(scrollEl, () => {
+    if (typeof scrollEl.removeEventListener === "function") {
+      scrollEl.removeEventListener("scroll", scheduleSync);
+    }
+    ro?.disconnect();
+    if (rafId !== 0 && cancelFrame !== null) cancelFrame(rafId);
+  });
+
+  layoutAndSync();
+}
+
+/**
+ * @param {{ head: HTMLElement, body: HTMLElement, rail?: HTMLElement | null }} target
  * @param {View} v
  */
 export function renderThread(target, v) {
@@ -470,6 +870,7 @@ export function renderThread(target, v) {
       ),
     );
     target.body.replaceChildren();
+    syncMessageJumpRail(document, target.body, target.rail, []);
     return;
   }
 
@@ -499,11 +900,20 @@ export function renderThread(target, v) {
   for (const p of th.participants) {
     faces.append(avatar(p, kindOf(v, p), seatLabel(v, p), seatAvOpts(v, p, 19, true)));
   }
+  const rootAlsoNote = formatAlsoToNote(threadAlsoTo(th));
+  const headAlsoNodes = [];
+  if (rootAlsoNote !== null) {
+    const headAlso = t("span", rootAlsoNote.short, { className: "muted" });
+    headAlso.title = visible(rootAlsoNote.full);
+    headAlso.setAttribute("data-thread-also-to", rootAlsoNote.seats.join(","));
+    headAlsoNodes.push(headAlso);
+  }
   meta.append(
     chip(th.status),
     ...(th.needsReason !== null ? [t("span", th.needsReason, { className: "tag ask" })] : []),
     t("span", `Opened by ${seatLabel(v, th.opener)}`),
     t("span", `${th.assignees.length} seats`),
+    ...headAlsoNodes,
     ...(th.children.length > 0 ? [t("span", `${th.children.length} sub-threads`)] : []),
     t("span", `Updated ${agoText(th.updated, v.now)}`, { className: "muted" }),
     faces,
@@ -540,12 +950,16 @@ export function renderThread(target, v) {
     }
   }
 
+  const allLineIds = [...v.threads.values()].flatMap((tItem) =>
+    tItem.messages.map((mItem) => mItem.id),
+  );
+
   keyedList(
     target.body,
     items,
     (it) => it.key,
     (it) => {
-      if (it.kind === "msg" && it.m !== undefined) return message(it.m, v);
+      if (it.kind === "msg" && it.m !== undefined) return message(it.m, v, allLineIds);
       if (it.kind === "spawn" && it.child !== undefined) return spawnCard(it.child, v);
       return decision(it.seat ?? "", it.obj ?? {}, v);
     },
@@ -561,12 +975,38 @@ export function renderThread(target, v) {
           stageEl.className = `msg-stage st-${stage}`;
           stageEl.hidden = false;
         }
+        const bubbleEl = /** @type {HTMLElement | null} */ (node.querySelector(".bubble"));
+        if (bubbleEl !== null) syncBubbleTurnEnded(bubbleEl, it.m, v);
       } else if (it.kind === "spawn" && it.child !== undefined) {
         const chipHost = /** @type {HTMLElement | null} */ (node.querySelector(".spawn-chip"));
         if (chipHost !== null) chipHost.replaceChildren(chip(it.child.status));
       }
     },
   );
+
+  /** @type {MessageRailAnchor[]} */
+  const anchors = [];
+  const children = [...target.body.children];
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    const rowEl = /** @type {HTMLElement | undefined} */ (children[i]);
+    if (it?.kind !== "msg" || it.m === undefined || rowEl === undefined) continue;
+    const kind = effectiveKind(it.m);
+    const to = recipient(it.m.subject);
+    const mine = it.m.from?.kind === "person" || senderName(it.m) === v.me;
+    const isAsk =
+      kind === "question" ||
+      kind === "review" ||
+      (to?.kind === "person" && !mine && kind !== "done");
+    anchors.push({
+      key: it.m.id,
+      el: rowEl,
+      time: clock(it.m.ts),
+      preview: `${seatLabel(v, senderName(it.m))}: ${summarizeMessageContent(it.m, allLineIds)}`,
+      isAsk,
+    });
+  }
+  syncMessageJumpRail(document, target.body, target.rail, anchors);
 }
 
 /** @param {Thread} k @param {View} v */
@@ -588,8 +1028,8 @@ function spawnCard(k, v) {
   return li;
 }
 
-/** @param {Envelope} m @param {View} v */
-function message(m, v) {
+/** @param {Envelope} m @param {View} v @param {readonly string[]} [allLineIds] */
+function message(m, v, allLineIds = []) {
   const from = senderName(m);
   const fromLabel = seatLabel(v, from);
   const to = recipient(m.subject);
@@ -600,9 +1040,9 @@ function message(m, v) {
   const li = h("li", `msg${mine ? " mine" : ""}${needsReply ? " asks" : ""}`);
   const bubble = h("div", "bubble");
   const top = h("p", "msg-top");
-  top.append(t("b", mine ? `${fromLabel} (you)` : fromLabel));
+  top.append(t("b", mine && fromLabel !== "You" ? `${fromLabel} (you)` : fromLabel));
   if (to !== null) {
-    const toLabel = to.name === v.me ? "you" : seatLabel(v, to.name);
+    const toLabel = to.kind === "person" || to.name === v.me ? "You" : seatLabel(v, to.name);
     top.append(t("span", `→ ${toLabel}`, { className: "to" }));
   }
   if (kind !== null) {
@@ -620,14 +1060,132 @@ function message(m, v) {
   );
   stageEl.hidden = stage === undefined;
   top.append(stageEl, t("time", clock(m.ts)));
-  bubble.append(
-    top,
-    renderPlainText(document, m.body, {
-      className: "msg-body",
-    }),
-  );
+  bubble.append(top);
+  const extras = renderMessageExtras(document, m, { allLineIds });
+  if (m.body.trim() !== "" || extras === null) {
+    bubble.append(
+      renderPlainText(document, m.body, {
+        className: "msg-body",
+      }),
+    );
+  }
+  if (extras !== null) {
+    bubble.append(extras);
+  }
+  const rej = v.rejectedMessages?.get(m.id) ?? null;
+  if (rej !== null) {
+    const seatKey = to?.kind === "seat" ? to.name : (rej.seat ?? "");
+    const targetSeat = seatKey !== "" ? v.states.get(seatKey) : undefined;
+    const deviceName =
+      seatKey !== "" ? rememberSeatDeviceName(v, v.line, seatKey, targetSeat) : null;
+    const rejSeat =
+      rej.seat !== null && (to?.kind !== "seat" || to.name !== rej.seat) ? rej.seat : null;
+    const hasParts = normalizePartsCount(m) > 0;
+    const prefix = /hub_unsupported/i.test(rej.reason) ? "Not sent" : "Not delivered";
+    bubble.append(
+      t(
+        "p",
+        `${prefix}: ${formatRejectedReason(rej.reason, { deviceName, type: rej.type, seat: rejSeat, hasParts })}`,
+        {
+          className: "msg-rejected",
+        },
+      ),
+    );
+  }
+  syncBubbleTurnEnded(bubble, m, v);
   li.append(avatar(from, kindOf(v, from), fromLabel, seatAvOpts(v, from, 26, true)), bubble);
   return li;
+}
+
+/**
+ * Synchronizes the quiet `turn_ended` action line(s) under a person's message bubble in place,
+ * hiding it immediately once any non-rejected `reply_to === m.id` message arrives (#780).
+ * @param {HTMLElement} bubble
+ * @param {Envelope} m
+ * @param {View} v
+ */
+function syncBubbleTurnEnded(bubble, m, v) {
+  const existing = /** @type {HTMLElement | null} */ (bubble.querySelector(".msg-turn-ended-list"));
+  if (m.from?.kind !== "person" || !v.turnEndedMessages?.has(m.id)) {
+    existing?.remove();
+    return;
+  }
+  const to = recipient(m.subject);
+  const alsoTo = normalizeAlsoTo(m.also_to);
+  const candidateSeats = [
+    ...(to?.kind === "seat" ? [to.name] : []),
+    ...alsoTo.filter((sName) => sName !== to?.name),
+  ];
+  if (candidateSeats.length === 0) {
+    existing?.remove();
+    return;
+  }
+  const rej = v.rejectedMessages?.get(m.id) ?? null;
+  const turnEndedSeats = candidateSeats.filter((seatName) => {
+    if (rej !== null && (rej.seat === null || rej.seat === seatName)) return false;
+    if (getTurnEndedForSeat(v.turnEndedMessages, m.id, seatName, v.line) === null) return false;
+    const seatObj = v.states.get(seatName);
+    return canShowSeatConversation(seatObj, {
+      localDevice: v.localDevice,
+      me: v.me,
+      adapters: v.adapters,
+      knownDeviceNames: v.knownDeviceNames,
+      line: v.line,
+      seat: seatName,
+    });
+  });
+  if (turnEndedSeats.length === 0) {
+    existing?.remove();
+    return;
+  }
+  const lineMessages =
+    v.allMessages !== undefined
+      ? [...v.allMessages.values()]
+      : [...v.threads.values()].flatMap((tItem) => tItem.messages);
+  const isMulti = candidateSeats.length > 1;
+  const eligibleSeats = turnEndedSeats.filter(
+    (seatName) =>
+      !hasArrivedReplyToMessage(m.id, lineMessages, {
+        seat: seatName,
+        isMultiRecipient: isMulti,
+        rejectedMessages: v.rejectedMessages,
+      }),
+  );
+
+  if (eligibleSeats.length === 0) {
+    existing?.remove();
+    return;
+  }
+
+  const nextSig = eligibleSeats.join(",");
+  if (existing !== null && existing.getAttribute("data-seats") === nextSig) {
+    return;
+  }
+
+  const buttons = eligibleSeats.map((seatName) => {
+    const btn = h("button", "msg-turn-ended");
+    btn.type = "button";
+    btn.setAttribute("data-turn-ended-for", m.id);
+    btn.setAttribute("data-turn-ended-seat", seatName);
+    const label = isMulti
+      ? `@${seatName}: ${TURN_ENDED_NO_ANSWER_MESSAGE}`
+      : TURN_ENDED_NO_ANSWER_MESSAGE;
+    btn.append(iconEl(document, "transcript", { size: 11 }), t("span", label));
+    btn.addEventListener("click", () => {
+      if (v.onOpenTranscript !== undefined) v.onOpenTranscript(seatName);
+      else v.onFocusReply(seatName);
+    });
+    return btn;
+  });
+  if (existing !== null) {
+    existing.setAttribute("data-seats", nextSig);
+    existing.replaceChildren(...buttons);
+  } else {
+    const wrap = h("div", "msg-turn-ended-list");
+    wrap.setAttribute("data-seats", nextSig);
+    wrap.append(...buttons);
+    bubble.append(wrap);
+  }
 }
 
 /** @param {string} seat @param {Record<string, unknown>} o @param {View} v */
@@ -691,6 +1249,7 @@ function decision(seat, o, v) {
     card.append(optBox);
   }
 
+  const canAttach = hostCapabilities(o, v.adapters).canAttach;
   const row = h("div", "decision-actions");
   if (hasOpts) {
     row.append(t("span", "Click an option above to run it.", { className: "hint" }));
@@ -701,11 +1260,17 @@ function decision(seat, o, v) {
     }
   } else if (isQuestion) {
     row.append(
-      t("span", "This seat has an open question. Click Enter to reply in the host terminal.", {
-        className: "hint",
-      }),
+      t(
+        "span",
+        canAttach
+          ? "This seat has an open question. Click Enter to reply in the host terminal."
+          : "This seat has an open question. Open its details to inspect or write.",
+        {
+          className: "hint",
+        },
+      ),
     );
-    if (v.onEnterSeat !== undefined) {
+    if (canAttach && v.onEnterSeat !== undefined) {
       const enter = t("button", `Enter ${seat}`, { className: "btn-ink sm" });
       enter.addEventListener("click", () => v.onEnterSeat?.(seat, enter));
       row.append(enter);
@@ -720,13 +1285,13 @@ function decision(seat, o, v) {
     row.append(
       t(
         "span",
-        `Boundary: approvals happen in the host terminal (${where}); the UI never approves on your behalf.`,
+        `Boundary: approvals happen in the host (${where}); the UI never approves on your behalf.`,
         {
           className: "hint",
         },
       ),
     );
-    if (v.onEnterSeat !== undefined) {
+    if (canAttach && v.onEnterSeat !== undefined) {
       const enter = t("button", `Enter ${seat}`, { className: "btn-ink sm" });
       enter.addEventListener("click", () => v.onEnterSeat?.(seat, enter));
       row.append(enter);
@@ -899,6 +1464,7 @@ export function renderRelations(target, v) {
   nodes.append(node(th, meX, top, "me"));
   svg.append(lines, nodes);
 
+  /** @type {Element[]} */
   const mapNodes = [svg];
   if (rel.parent === null && kids.length === 0) {
     mapNodes.push(t("p", "Standalone thread with no parent or child refs.", { className: "hint" }));

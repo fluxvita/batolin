@@ -35,7 +35,7 @@ describe("a line removed from this computer", () => {
     const [u, ...more] = await named(s);
     assert.deepEqual([u?.["name"], u?.["reason"], more], ["team:dev", "line_removed", []]);
     assert.match(
-      unclaimedNameLine(u as never),
+      unclaimedNameLine(u as never, "en"),
       /“team:dev” is no seat: the line team was removed from this computer/,
     );
   });

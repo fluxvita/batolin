@@ -17,6 +17,7 @@ import {
 import type { LaunchEvent } from "../src/adapters/claude-code/types.ts";
 import {
   contextOf,
+  DEFAULT_START_PROMPT,
   DshAdapter,
   type DshOptions,
   runInfo,
@@ -24,6 +25,7 @@ import {
 } from "../src/adapters/dsh/adapter.ts";
 import type { BatchOptions, BatchResult } from "../src/adapters/dsh/batch.ts";
 import { declaration } from "../src/adapters/dsh/declaration.ts";
+import { signInReason } from "../src/adapters/dsh/failures.ts";
 import { dshProcess } from "../src/adapters/dsh/plugin-channel.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
 import { until } from "./helpers.ts";
@@ -35,6 +37,7 @@ const ok = (o: Partial<BatchResult> = {}): BatchResult => ({
   read: true,
   failure: null,
   turnEnd: "completed",
+  turnError: null,
   timedOut: false,
   exit: 0,
   signal: null,
@@ -146,6 +149,15 @@ test("the declaration: per_batch, DSH_HOME, start_options, node running dsh, no 
   assert.deepEqual(d.read_only_permission_modes, ["read-only"]);
   assert.deepEqual(d.session_permission_modes, ["read-only"]);
   assert.deepEqual(d.default_capabilities.push, ["turn", "passive"]);
+});
+
+// Fails if a seat with no prompt in its declaration, for which an empty text comes, begins with
+// nothing: a session that has had no turn is not there to go on with.
+test("a launch with no prompt: batolin's own", async (t) => {
+  const r = await rig(t, (op) => (op === "adapter.started" ? { instance: "1.1" } : {}));
+  const { start } = launch();
+  await r.adapter.onEvent({ event: "launch", ...launch({ start: { ...start, prompt: "" } }) });
+  assert.equal(r.batches[0]?.prompt, DEFAULT_START_PROMPT);
 });
 
 test("a launch: a new session with start.prompt and the preset, reported started", async (t) => {
@@ -389,7 +401,12 @@ test("the scan lists sessions still on disk, and a working then idle state", asy
   mkdirSync(join(r.dshHome, "sessions", "-work-", S1), { recursive: true });
   await r.adapter.scanOnce();
   assert.deepEqual(r.ops("adapter.sessions").at(-1)?.params, {
-    sessions: [{ session_id: S1, pid: null, name: null, status: null, state: null, host_env: {} }],
+    sessions: [
+      {
+        ...{ session_id: S1, pid: null, name: null, status: null, state: null, host_env: {} },
+        cwd: "/work",
+      },
+    ],
     listed: [{}],
   });
   const states = r
@@ -577,13 +594,15 @@ async function pluginRig(
 }
 
 test("a plugin session titled <line>:<seat> is listed and claimed, now and turn, confirmed", async (t) => {
-  const p = await pluginRig(t, (op) => (op === "adapter.claim" ? { instance: "2.1" } : {}));
+  const logs: string[] = [];
+  const claimed = (op: string) => (op === "adapter.claim" ? { instance: "2.1" } : {});
+  const p = await pluginRig(t, claimed, { log: (l) => logs.push(l) });
   assert.equal(p.got[0]?.["ok"], true, "hello taken: the default account");
   p.send({
     type: "sessions",
     sessions: [
       { session_id: S2, title: "default:review", status: "idle", cwd: "/w" },
-      { session_id: S1, title: "Fix the login page", status: "idle", cwd: "/w" },
+      { session_id: S1, title: "Fix the login page", status: "idle" },
     ],
   });
   for (let i = 0; i < 200 && p.ops("adapter.claim").length === 0; i++) {
@@ -600,6 +619,21 @@ test("a plugin session titled <line>:<seat> is listed and claimed, now and turn,
       [S1, null],
     ],
     "other titles stay here",
+  );
+  // But for the person who lists their sessions (4.14): asked for, and in no log here.
+  await p.adapter.onEvent({ event: "session_titles", request_id: "q1" });
+  assert.deepEqual(p.ops("adapter.titles").at(-1)?.params, {
+    request_id: "q1",
+    titles: [
+      { session_id: S2, title: "default:review" },
+      { session_id: S1, title: "Fix the login page" },
+    ],
+  });
+  assert.ok(!logs.some((l) => l.includes("Fix the login page")));
+  // The directory as its plugin has it; none said, none told.
+  assert.deepEqual(
+    listed.map((s) => ("cwd" in s ? s.cwd : "none")),
+    ["/w", "none"],
   );
   assert.deepEqual(p.ops("adapter.claim")[0]?.params, {
     line: "default",
@@ -997,6 +1031,7 @@ test("a session under another DSH_HOME is looked for there only, with that envir
         status: null,
         state: null,
         host_env: { DSH_HOME: other },
+        cwd: "/work",
       },
     ],
     listed: [{ DSH_HOME: other }],
@@ -1388,6 +1423,7 @@ test("publish: as the claimed seat through adapter.publish; not_seat otherwise",
         ...{ id: "01JABCDEFGHJKMNPQRSTVWXYZ0", deliveries },
         ...(to.length === 1 ? { near_limit: near } : {}),
         ...(params["notify"] === true ? { notify: true } : {}),
+        ...(typeof params["mark"] === "string" ? { mark: params["mark"] } : {}),
       };
     }
     return {};
@@ -1430,10 +1466,12 @@ test("publish: as the claimed seat through adapter.publish; not_seat otherwise",
   const several = await publish({ session_id: S2, action: "send", to: "topic.build", text: "hi" });
   const reply = await publish({
     ...{ session_id: S2, action: "reply", id: "WXYZ0", text: "done", urgent: true, notify: true },
+    mark: "done",
   });
   // Whom it went to, for the tool's card: one seat, never a guess among several.
   assert.deepEqual([reply["to"], several["to"]], ["orch", undefined]);
   assert.deepEqual([reply["urgent"], several["urgent"]], [true, undefined]);
+  assert.deepEqual([reply["mark"], several["mark"]], ["done", undefined]);
   // Told when it is finished (4.14): a send's, and said only when the local process took it.
   assert.deepEqual(
     [sent["notify"], several["notify"], reply["notify"]],
@@ -1453,7 +1491,7 @@ test("publish: as the claimed seat through adapter.publish; not_seat otherwise",
     { line: "default", seat: "review", instance: "2.1", subject: "topic.build", body: "hi" },
     {
       ...{ line: "default", seat: "review", instance: "2.1", reply_to: "WXYZ0", body: "done" },
-      urgent: true,
+      ...{ urgent: true, mark: "done" },
     },
   ]);
   assert.deepEqual(
@@ -1466,6 +1504,9 @@ test("publish: as the claimed seat through adapter.publish; not_seat otherwise",
   assert.equal(code(await publish({ session_id: S2, action: "send", to: "orch" })), "bad_request");
   assert.equal(code(await publish({ session_id: S2, action: "reply", text: "x" })), "bad_request");
   assert.equal(p.ops("adapter.publish").length, 4, "the bad ones never reached the local process");
+  // `me` is the session's user (0055), not a seat of that name.
+  await publish({ session_id: S2, action: "send", to: "me", text: "x", mark: "question" });
+  assert.equal(p.ops("adapter.publish").at(-1)?.params["subject"], "person.me");
   // The local process gone: status says so, still answered by the adapter.
   p.dropLink();
   for (let i = 0; i < 100; i++) await new Promise((x) => setTimeout(x, 2));
@@ -1766,4 +1807,208 @@ test("the plugins loaded are reported with the sessions, and none once the dsh i
     await p.adapter.scanOnce();
   }
   assert.equal(told(), undefined);
+});
+
+// Fails if the adapter keeps an error of its own to itself: the link would not report the launch
+// failed (adapter-wire.test.ts), and the seat would stay stopped with nothing said.
+test("what it throws at a launch goes to the link", async (t) => {
+  const r = await rig(t, () => ({}));
+  await assert.rejects(
+    r.adapter.onEvent({ event: "launch", ...launch(), start: null } as never),
+    TypeError,
+  );
+});
+
+// Fails if a resume so broken off leaves its session as running: every later one would be refused
+// as still_running, until the adapter starts anew.
+test("a resume that throws can be tried again", async (t) => {
+  let broken = true;
+  const r = await rig(t, () => ({}), {
+    runBatch: () => {
+      if (broken) throw new TypeError("no such thing");
+      return Promise.reject(new Error("tried again"));
+    },
+  });
+  const event = { event: "launch" as const, ...launch({ resume: S2 }) };
+  await assert.rejects(r.adapter.onEvent(event), /no such thing/);
+  broken = false;
+  await assert.rejects(r.adapter.onEvent(event), /tried again/);
+});
+
+const signedOut = (code: string) => ok({ turnEnd: "error", turnError: { code } });
+
+test("nobody signed in: the launch fails and the next one goes on with the session it left (4.14)", async (t) => {
+  for (const code of [
+    "MISSING_CREDENTIAL",
+    "ACCOUNT_SIGN_IN_REQUIRED",
+    "ACCOUNT_TOKEN_INVALID",
+    "AUTH",
+  ]) {
+    const batches: BatchOptions[] = [];
+    let result = signedOut(code);
+    const ids = [S1, S2];
+    const r = await rig(t, (op) => (op === "adapter.started" ? { instance: "1.1" } : {}), {
+      newSessionId: () => ids.shift() as string,
+      runBatch: async (o) => {
+        batches.push(o);
+        o.onRead?.();
+        // As dsh 0.3.0-rc.5 was seen to say them, the failed request's own event among them.
+        for (const type of ["turn/start", "step/start", "assistant/attempt", "step/end"])
+          o.onEvent?.(type, {});
+        return result;
+      },
+    });
+    await r.adapter.onEvent({ event: "launch", ...launch() });
+    // Not started: what waits for the seat stays in its queue, in no session.
+    assert.deepEqual(r.ops("adapter.started"), [], code);
+    const [failed] = r.ops("adapter.failed");
+    assert.equal(failed?.params["code"], "not_logged_in");
+    assert.equal(
+      failed?.params["reason"],
+      signInReason({ code }),
+      "what to do, and nothing of dsh's own words",
+    );
+    result = ok();
+    await r.adapter.onEvent({ event: "launch", ...launch({ launch: "L2" }) });
+    assert.equal(r.ops("adapter.started").length, 1);
+    assert.deepEqual(
+      batches.map((b) => [b.sessionId, b.first]),
+      [
+        [S1, true],
+        [S1, false],
+      ],
+      "one session left in dsh, not one for each try",
+    );
+  }
+});
+
+test("a session left by a launch is not gone on with in another directory or mode", async (t) => {
+  for (const over of [{ cwd: "/other" }, { permission_mode: "read-only" }]) {
+    const batches: BatchOptions[] = [];
+    const ids = [S1, S2];
+    const r = await rig(t, () => ({ instance: "1.1" }), {
+      newSessionId: () => ids.shift() as string,
+      runBatch: async (o) => {
+        batches.push(o);
+        o.onRead?.();
+        return batches.length === 1 ? signedOut("MISSING_CREDENTIAL") : ok();
+      },
+    });
+    const first = launch();
+    await r.adapter.onEvent({ event: "launch", ...first });
+    await r.adapter.onEvent({
+      event: "launch",
+      ...first,
+      launch: "L2",
+      start: { ...first.start, ...over },
+    });
+    assert.deepEqual(
+      batches.map((b) => [b.sessionId, b.first]),
+      [
+        [S1, true],
+        [S2, true],
+      ],
+    );
+  }
+});
+
+test("the first batch is the start prompt, or batolin's own words: never a message", async (t) => {
+  const r = await rig(t, () => ({ instance: "1.1" }));
+  const bare = launch();
+  await r.adapter.onEvent({ event: "launch", ...bare, start: { ...bare.start, prompt: "" } });
+  assert.deepEqual(
+    r.batches.map((b) => b.prompt),
+    [DEFAULT_START_PROMPT],
+  );
+});
+
+test("a launch is started once the model answers, or a while after; an error after that is the seat's", async (t) => {
+  for (const early of ["assistant/message", null]) {
+    let end: (r: BatchResult) => void = () => {};
+    const prompts: string[] = [];
+    const r = await rig(t, (op) => (op === "adapter.started" ? { instance: "1.1" } : {}), {
+      answerWaitMs: early === null ? 20 : 60_000,
+      runBatch: (o) => {
+        prompts.push(o.prompt);
+        o.onRead?.();
+        if (prompts.length > 1) return Promise.resolve(ok());
+        return new Promise((resolve) => {
+          end = resolve;
+          if (early !== null) o.onEvent?.(early, {});
+        });
+      },
+    });
+    const launched = r.adapter.onEvent({ event: "launch", ...launch() });
+    await until(() => r.ops("adapter.started").length === 1);
+    await r.adapter.onEvent({
+      event: "deliver",
+      line: "default",
+      seat: "review",
+      instance: "1.1",
+      session_id: S1,
+      mode: "turn",
+      ids: ["M1"],
+      text: "a message",
+    } as never);
+    end(signedOut("ACCOUNT_SIGN_IN_REQUIRED"));
+    await launched;
+    await until(() => prompts.length === 2);
+    assert.deepEqual(r.ops("adapter.failed"), []);
+    // The message goes into the session once.
+    assert.deepEqual(prompts, ["begin", "a message"]);
+    const ends = r
+      .ops("seat.report")
+      .map((s) => s.params["observed"] as Record<string, unknown>)
+      .filter((o) => o["turn"] === "end");
+    assert.equal(ends[0]?.["error"], "account");
+  }
+});
+
+test("a turn that failed is reported with its class, and the next turn as newer (4.16)", async (t) => {
+  const codes: [string, string][] = [
+    ["ACCOUNT_SIGN_IN_REQUIRED", "account"],
+    ["QUOTA", "quota"],
+    ["ACCOUNT_QUOTA", "quota"],
+    ["SERVER", "transient"],
+    ["CONTEXT_WINDOW_EXCEEDED", "request"],
+    ["toString", "unknown"],
+  ];
+  for (const [code, error] of codes) {
+    let n = 0;
+    const r = await rig(t, (op) => (op === "adapter.started" ? { instance: "1.1" } : {}), {
+      now: () => 1000,
+      runBatch: async (o) => {
+        n += 1;
+        o.onRead?.();
+        return n === 2 ? signedOut(code) : ok();
+      },
+    });
+    await r.adapter.onEvent({ event: "launch", ...launch() });
+    for (const id of ["M1", "M2"]) {
+      await r.adapter.onEvent({
+        event: "deliver",
+        line: "default",
+        seat: "review",
+        instance: "1.1",
+        session_id: S1,
+        mode: "turn",
+        ids: [id],
+        text: id,
+      } as never);
+    }
+    const said = () => r.ops("seat.report").map((s) => s.params);
+    const ends = () =>
+      said()
+        .map((p) => p["observed"] as Record<string, unknown>)
+        .filter((o) => o["turn"] === "end")
+        .map((o) => o["error"] ?? null);
+    await until(() => ends().length === 3);
+    assert.deepEqual(ends(), [null, error, null]);
+    const seqs = said().map((p) => p["seq"] as number);
+    assert.deepEqual(
+      seqs,
+      [...new Set(seqs)].sort((a, b) => a - b),
+      "each newer than the last",
+    );
+  }
 });

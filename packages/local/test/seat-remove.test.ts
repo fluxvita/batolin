@@ -15,6 +15,7 @@ import {
   inProcessWithStore,
   type RawConn,
   Sandbox,
+  STAND_IN_PID,
   testDeclaration,
   until,
   writeFileSync,
@@ -113,6 +114,20 @@ describe("seat.remove (4.14, 0051)", () => {
     assert.deepEqual(s.seats(), [WILD]);
   });
 
+  // Fails if the name and description of a seat never started, which has no record, stay for the
+  // next seat of that name (0057).
+  it("never started: its name and description go too", async (t) => {
+    const s = await serve(t, { seats: [QA] });
+    const op = await s.open();
+    ok(await op.request("seat.describe", { seat: "qa", title: "Old", about: "Old work." }));
+    assert.equal(s.store.identities.seat("default", "qa"), null, "no record of it");
+    ok(await op.request("seat.remove", { name: "qa" }));
+    await until(async () => code(await op.request("seat.describe", { seat: "qa" })) !== undefined);
+    ok(await op.request("seat.register", { name: "qa" }));
+    const now = ok(await op.request("seat.describe", { seat: "qa" }));
+    assert.deepEqual(now, { title: null, about: null });
+  });
+
   // Fails if a name a wildcard seat makes, or one that is only registered, is taken for declared; or
   // anyone but an operator may.
   it("not a wildcard's, not a registered one, not by a session", async (t) => {
@@ -147,14 +162,19 @@ describe("seat.remove (4.14, 0051)", () => {
     ok(await a.request("adapter.attach"));
     const env = { CLAUDE_CONFIG_DIR: "" };
     const lists = async (name: string) => {
-      const its = { session_id: "s1", pid: 4242, name, status: "busy", state: "working" };
+      const its = { session_id: "s1", pid: STAND_IN_PID, name, status: "busy", state: "working" };
       const sessions = [{ ...its, host_env: env }];
       ok(await a.request("adapter.sessions", { sessions, listed: [env] }));
     };
     const { identities } = s.store;
     // Given the seat by an operator (seat rebind), whatever it is named.
     const caps = { push: [], take: [], confirms: false };
-    const session = { host: "claude-code", sessionId: "s1", hostPid: 4242, hostStart: null };
+    const session = {
+      host: "claude-code",
+      sessionId: "s1",
+      hostPid: STAND_IN_PID,
+      hostStart: null,
+    };
     const i = identities.newInstance("default", "dev", "declared", caps, session);
     identities.setHost(i.seq, { hostEnv: env });
     for (const name of ["notes", "default:dev"]) {

@@ -383,7 +383,7 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
         result.hooks.dsh = [];
         for (const d of dshPlugins) {
           // --dsh, else the dsh recorded for the account, hosts.json's, the fixed places (4.13).
-          const found = await findDsh(ctx, values["dsh"], d.dshHome, d.dsh);
+          const found = await findDsh(ctx, values["dsh"], d.dsh);
           const message =
             "exe" in found
               ? await removePlugin(ctx, found.exe, d.dshHome, d.profile)
@@ -644,7 +644,7 @@ async function revokeDevice(
     return unrevoked("the local process's answer to cloud.propose cannot be shown");
   }
   say(`To revoke this device (${file.device_id}) on ${file.origin}, confirm at:`);
-  say(`  ${confirmWhere(submitted)}`);
+  say(`  ${confirmWhere(submitted, "en")}`);
   if (force) {
     ctx.stderr.write(`${unrevokedWarning(upstreamForEnv(ctx.env))}\n`);
     return "forced";
@@ -655,6 +655,7 @@ async function revokeDevice(
       c,
       submitted.proposal_id,
       {
+        language: "en",
         what: "the revocation",
         unchanged: "the data directory is kept",
         ms: 0,

@@ -16,6 +16,7 @@
 // A request that comes without `approvals` is answered `rejected` at once.
 
 import { spawn } from "node:child_process";
+import { type TurnError, turnErrorOf } from "./failures.ts";
 
 /**
  * A session batolin starts (headless, `session-<uuid>`), as the sdk app takes them; anything else
@@ -81,6 +82,8 @@ export interface BatchResult {
   failure: BatchFailure | null;
   /** The last turn/end's reason kind (`completed`, `error`, …), or null when none came. */
   turnEnd: string | null;
+  /** The error that turn ended in, or null. */
+  turnError: TurnError | null;
   timedOut: boolean;
   exit: number | null;
   signal: NodeJS.Signals | null;
@@ -102,6 +105,7 @@ export function runBatch(o: BatchOptions): Promise<BatchResult> {
     read: false,
     failure: null,
     turnEnd: null,
+    turnError: null,
     timedOut: false,
     exit: null,
     signal: null,
@@ -250,7 +254,10 @@ export function runBatch(o: BatchOptions): Promise<BatchResult> {
         if (typeof event?.type !== "string") return;
         if (event.type === "turn/end") {
           const reason = (event.data as { reason?: { kind?: unknown } } | undefined)?.reason;
-          if (typeof reason?.kind === "string") result.turnEnd = reason.kind;
+          if (typeof reason?.kind === "string") {
+            result.turnEnd = reason.kind;
+            result.turnError = turnErrorOf(reason);
+          }
         }
         o.onEvent?.(event.type, event.data);
       }

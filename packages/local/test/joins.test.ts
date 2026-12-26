@@ -44,7 +44,7 @@ const view = (over: Partial<JoinView> = {}): JoinView => ({
   ...{ holder: () => null, elsewhere: () => false },
   ...over,
 });
-const none = { superseded: [], drop: [], renamed: [], waiting: [] };
+const none = { superseded: [], drop: [], waiting: [] };
 
 // Fails if a session that joined, open again, does not come back to its seat; does while closed; or
 // one that is a seat now is moved (its own, or the one its environment says for this run).
@@ -121,18 +121,17 @@ test("old: 90 days not seen", () => {
   assert.deepEqual(judgeJoins([past], view({ complete: () => false })).drop, []);
 });
 
-// Fails if a session named as another seat since does not go there (renamed while closed too), or
-// any other name moves it: its old one, one that is no seat's, that of the seat it joined.
-test("renamed to another seat's name: the record goes along", () => {
+// Fails if the name a session has now, or was given while it was closed, moves it from the seat it
+// joined (0057).
+test("renamed: it waits for the seat it joined, whatever its name", () => {
   const r = record("a", "dev", { name: "team:old" });
-  const judged = (name: string | null) => judgeJoins([r], view({ open: [open("a", name)] }));
-  assert.deepEqual(judged("team:qa"), {
-    ...{ superseded: [], drop: [], waiting: [] },
-    renamed: [{ record: r, line: "team", seat: "qa" }],
-  });
-  for (const name of ["team:old", "team:dev", "fix: login", "Team:QA", "notes", null]) {
-    const j = judged(name);
-    assert.deepEqual([j.renamed, j.waiting.length], [[], 1], String(name));
+  for (const name of ["team:qa", "team:old", "team:dev", "Team:QA", "notes", null]) {
+    const { waiting } = judgeJoins([r], view({ open: [open("a", name)] }));
+    assert.deepEqual(
+      waiting.map((w) => [w.line, w.seat, w.records.length]),
+      [["team", "dev", 1]],
+      String(name),
+    );
   }
 });
 
@@ -196,7 +195,7 @@ test("kept: one record a session; gone with its seat and line", (t) => {
   };
   j.leave({ ...d, seen: NOW });
   assert.equal(j.get(a), null);
-  assert.deepEqual(j.departure(a), { ...d, seen: NOW });
+  assert.deepEqual(j.departure(a), { ...d, seen: NOW, askedNoMore: false, toldAt: null });
   j.put(a);
   assert.equal(j.departure(a), null, "joined again: it has not left");
   j.put(record("b", "qa"));

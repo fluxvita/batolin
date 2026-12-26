@@ -1,14 +1,19 @@
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { parseJson } from "@fluxvita/batolin-protocol/json-strict.ts";
+import { isMark, type Mark } from "@fluxvita/batolin-protocol/message.ts";
+import { type Part, partsBytes } from "@fluxvita/batolin-protocol/parts.ts";
 import { sessionOnlyRefusal } from "../../env.ts";
 import { type AdapterDeclaration, parseAdapter } from "../../protocol/hello.ts";
 import { openDatabase } from "../../sqlite.ts";
 import { CloudLines } from "./cloud-lines.ts";
 import { CloudNotices } from "./cloud-notices.ts";
 import { DeclaredNames } from "./declared-names.ts";
+import { Descriptions } from "./descriptions.ts";
+import { ForPerson } from "./for-person.ts";
 import { Identities } from "./identities.ts";
 import { Joins } from "./joins.ts";
 import { LauncherRecords } from "./launcher.ts";
+import { LineDescriptions } from "./line-descriptions.ts";
 import { LineGoneNotes } from "./line-gone.ts";
 import { LineRemovals } from "./line-removals.ts";
 import { Messaging, type NewDelivery } from "./messaging.ts";
@@ -47,11 +52,17 @@ export interface StoredMessage {
   deliver: string;
   /** Only when true (4.6): not to wait to go along with others. */
   urgent?: true;
+  /** What its sender says it is (0042); absent for none. */
+  mark?: Mark;
   reply_to: string | null;
   refs: string[];
   author?: string;
   dedup_key?: string;
   body: string;
+  /** What a person's message quotes and sends along (0059); absent for none. */
+  parts?: Part[];
+  /** The other seats a person wrote it to (0059); absent for none. */
+  also_to?: string[];
   /**
    * The sending device's signature (5.6), a string or null: always null while there is only
    * the local layer. Filled by the sending device's local process, never by the caller; kept
@@ -60,6 +71,10 @@ export interface StoredMessage {
   sig: string | null;
   redelivered?: boolean;
 }
+
+/** What a message counts for in a queue (4.10): its body and its parts (0059). */
+export const messageBytes = (m: Pick<StoredMessage, "body" | "parts">): number =>
+  Buffer.byteLength(m.body) + partsBytes(m.parts ?? []);
 
 /** A run log event (4.14). */
 export interface RunEvent {
@@ -162,6 +177,12 @@ export class Store {
   readonly launcher: LauncherRecords;
   /** Subscriptions, caps, deliveries and host tags (4.4, 4.6, 4.10). */
   readonly messaging: Messaging;
+  /** What the seats wrote to the person here, and what became of it (0055). */
+  readonly forPerson: ForPerson;
+  /** Seats' names and descriptions (0057). */
+  readonly descriptions: Descriptions;
+  /** Lines' names and descriptions, as this computer last had them (0058). */
+  readonly lineDescriptions: LineDescriptions;
   /** The wakes the usage limits count (4.10). */
   readonly usage: UsageRecords;
   /** The cloud's lines this device takes part in, and their snapshots (5.0, 5.10). */
@@ -201,6 +222,10 @@ export class Store {
     this.lineGone = new LineGoneNotes(db);
     this.windowListens = new WindowListens(db);
     this.messaging = new Messaging(db, now);
+    this.forPerson = new ForPerson(db);
+    this.descriptions = new Descriptions(db);
+    this.lineDescriptions = new LineDescriptions(db);
+    this.messaging.onRemoved = (id) => this.forPerson.removed(id);
     this.usage = new UsageRecords(db, now);
     this.cloudLines = new CloudLines(db, now);
     this.cloudNotices = new CloudNotices(db, now);
@@ -222,8 +247,8 @@ export class Store {
       ),
       insertMessage: db.prepare(
         `INSERT INTO messages (id, line, ts, subject, from_kind, from_name, from_instance, origin,
-           deliver, reply_to, refs, author, dedup_key, body, redelivered, sig, urgent)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           deliver, reply_to, refs, author, dedup_key, body, redelivered, sig, urgent, mark, parts, also_to)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ),
       upsertDedup: db.prepare(
         `INSERT INTO dedup (line, source, subject, dedup_key, message_id, ts) VALUES (?, ?, ?, ?, ?, ?)
@@ -325,7 +350,11 @@ export class Store {
       message.redelivered === true ? 1 : 0,
       message.sig,
       message.urgent === true ? 1 : 0,
+      message.mark ?? null,
+      message.parts === undefined ? null : JSON.stringify(message.parts),
+      message.also_to === undefined ? null : JSON.stringify(message.also_to),
     );
+    this.forPerson.kept(message);
     // Arrival time, not the message's ts: a sender's slow clock cannot shorten the window.
     if (dedup !== null) this.stmt["upsertDedup"]?.run(...dedup, message.id, arrived);
     this.stmt["insertSeen"]?.run(message.id, arrived);
@@ -387,7 +416,7 @@ export class Store {
 
   /**
    * Run log events for log.query (4.14), newest first: the line's and the device-wide ones
-   * without a line; optionally from/to (RFC 3339, inclusive), one seat, events with a
+   * without a line; optionally from/to (RFC 3339, inclusive), one seat, some types, events with a
    * sequence number below `before`. Each comes with its sequence number (the page token).
    */
   queryEvents(filter: {
@@ -395,6 +424,7 @@ export class Store {
     from?: string;
     to?: string;
     seat?: string;
+    types?: readonly string[];
     before?: number;
     limit: number;
   }): { seq: number; event: RunEvent }[] {
@@ -414,6 +444,10 @@ export class Store {
     if (filter.seat !== undefined) {
       where.push("seat = ?");
       args.push(filter.seat);
+    }
+    if (filter.types !== undefined) {
+      where.push(`type IN (${filter.types.map(() => "?").join(", ")})`);
+      args.push(...filter.types);
     }
     if (filter.before !== undefined) {
       where.push("seq < ?");
@@ -806,6 +840,7 @@ export class Store {
   }
 
   private insertEvent(e: RunEvent): void {
+    this.forPerson.logged(e.type, e.message_id);
     this.stmt["insertEvent"]?.run(
       e.ts,
       e.type,
@@ -905,5 +940,8 @@ function toMessage(r: Row): StoredMessage {
   if (r["dedup_key"] !== null) m.dedup_key = r["dedup_key"] as string;
   if (r["redelivered"] === 1) m.redelivered = true;
   if (r["urgent"] === 1) m.urgent = true;
+  if (isMark(r["mark"])) m.mark = r["mark"];
+  if (typeof r["parts"] === "string") m.parts = JSON.parse(r["parts"]) as Part[];
+  if (typeof r["also_to"] === "string") m.also_to = JSON.parse(r["also_to"]) as string[];
   return m;
 }

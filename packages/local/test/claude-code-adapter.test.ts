@@ -2062,3 +2062,15 @@ test("written while a report is not answered yet: the next scan reports all the 
     await r.done();
   }
 });
+
+// Fails if the adapter keeps an error of its own to itself: the link would not report the launch
+// failed (adapter-wire.test.ts), and the seat would stay stopped with nothing said.
+test("what it throws at a launch goes to the link", async () => {
+  const r = await rig();
+  try {
+    const broken = { event: "launch", ...LAUNCH, start: null };
+    await assert.rejects(r.adapter.onEvent(broken as never), TypeError);
+  } finally {
+    await r.done();
+  }
+});

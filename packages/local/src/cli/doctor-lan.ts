@@ -11,6 +11,9 @@ import { hubContents, hubStanding, leftHub } from "../local/hub-standing.ts";
 import { VERSION } from "../version.ts";
 import { newerThanThis } from "./hub-renew.ts";
 import { visible } from "./picker.ts";
+import { inARow, type Language, ours } from "./words/catalogue.ts";
+import { doctorWords } from "./words/doctor.ts";
+import { sharedWords } from "./words/shared.ts";
 
 type Finding = Check & { host: string };
 
@@ -18,14 +21,13 @@ type Finding = Check & { host: string };
  * What to say of a hub that runs another version than this command line's (5.11), and what to do;
  * null when it runs this one, or none runs.
  */
-export function otherVersion(s: HubStatus): string | null {
+export function otherVersion(s: HubStatus, language: Language): string | null {
   // One that does not answer says nothing of its version.
   if (!s.running || !answered(s) || s.version === VERSION) return null;
-  const its = s.version === null ? "an older version" : `version ${visible(s.version)}`;
-  if (newerThanThis(s.version)) {
-    return `it runs ${its}, newer than this batolin (${VERSION}): update batolin here`;
-  }
-  return `it runs ${its}, this batolin is ${VERSION}: batolin start restarts it (the devices connect again by themselves)`;
+  const say = sharedWords(language);
+  if (s.version === null) return say("hub_older", { ours: VERSION });
+  const its = { its: visible(s.version), ours: VERSION };
+  return say(newerThanThis(s.version) ? "hub_newer" : "hub_other", its);
 }
 
 /** Tests only: how doctor looks for hubs by mDNS (a test never sends to the LAN, 5.11). */
@@ -59,11 +61,11 @@ export interface LanCloud {
  * What status (its first line) and doctor (a warning) say of the proposals waiting for this
  * device's confirmation (4.13 "等这台设备确认的提案"); null for none or not known.
  */
-export function waitingProposals(confirmable: unknown): string | null {
+export function waitingProposals(language: Language, confirmable: unknown): string | null {
   if (typeof confirmable !== "number" || !Number.isSafeInteger(confirmable) || confirmable <= 0) {
     return null;
   }
-  return `${confirmable} ${confirmable === 1 ? "proposal waits" : "proposals wait"} for this device's confirmation: batolin confirm`;
+  return doctorWords(language)("proposals_wait", { n: confirmable });
 }
 
 /**
@@ -72,36 +74,41 @@ export function waitingProposals(confirmable: unknown): string | null {
  * device's confirmation (4.13): a warning. A user.reset notice (5.11 "忘了口令"; no level named: a
  * warning) for 7 days.
  */
-export function lanCloudChecks(c: LanCloud | undefined, now: number): Finding[] {
+export function lanCloudChecks(
+  language: Language,
+  c: LanCloud | undefined,
+  now: number,
+): Finding[] {
   if (c === undefined || c.mode !== "lan") return [];
+  const say = doctorWords(language);
   const out: Finding[] = [];
-  const at = visible(c.origin ?? "the hub");
+  const which = c.origin == null ? say("hub_nowhere") : say("hub_at", { hub: visible(c.origin) });
   if (c.state === "offline") {
     const refused = c.not_followed ?? null;
     const last = c.last_connected_at ?? null;
     const lastMs = last === null ? Number.NaN : Date.parse(last);
-    const when = last === null ? "never connected yet" : `last connected ${visible(last)}`;
+    const when =
+      last === null ? say("never_connected") : say("last_connected", { time: visible(last) });
     const long = !Number.isFinite(lastMs) || now - lastMs > MOVED_LIFE_MS;
     out.push({
       level: "warning",
       code: "hub_offline",
       host: "cloud",
       message:
-        `the LAN hub at ${at} is not online (${when}): its machine may be asleep or off` +
-        (refused !== null
-          ? `. A hub of its network at ${visible(refused.origin)} was found and is not followed (${visible(refused.why)}): waiting does not help. If it is yours, have this device marked to join again (batolin device rejoin on another of your devices), then batolin device join --lan <address> --rejoin here`
-          : long
-            ? "; if the hub was handed over meanwhile, have this device marked to join again (batolin device rejoin on another of your devices), then batolin device join --lan <address> --rejoin here"
-            : ". It is looked for on the network at intervals; batolin device connect looks now"),
+        refused !== null
+          ? say("hub_not_followed", {
+              ...{ which, when, other: visible(refused.origin), why: visible(refused.why) },
+            })
+          : say(long ? "hub_offline_long" : "hub_offline", { which, when }),
     });
   }
-  const waiting = waitingProposals(c.confirmable);
+  const waiting = waitingProposals(language, c.confirmable);
   if (waiting !== null) {
     out.push({
       level: "warning",
       code: "proposals_waiting",
       host: "cloud",
-      message: `${waiting} (a proposal expires: then whoever submitted it has to submit it again)`,
+      message: say("proposals_expire", { waiting }),
     });
   }
   const reset = c.user_reset_at ?? null;
@@ -110,7 +117,7 @@ export function lanCloudChecks(c: LanCloud | undefined, now: number): Finding[] 
       level: "warning",
       code: "user_reset",
       host: "cloud",
-      message: `the administrator's confirm key was reset locally on the hub's machine (${new Date(reset * 1000).toISOString()}): if it was not you, look at that machine`,
+      message: say("user_reset", { time: new Date(reset * 1000).toISOString() }),
     });
   }
   const back = c.hub_went_back_at ?? null;
@@ -119,7 +126,7 @@ export function lanCloudChecks(c: LanCloud | undefined, now: number): Finding[] 
       level: "info",
       code: "hub_restored",
       host: "cloud",
-      message: `the LAN hub was restored from a backup (seen ${new Date(back * 1000).toISOString()}), now at ${at}: what was changed on it after the backup (a device revoked, rules, a line shared or removed) may have to be done again`,
+      message: say("hub_restored", { time: new Date(back * 1000).toISOString(), which }),
     });
   }
   return out;
@@ -132,6 +139,7 @@ export function lanCloudChecks(c: LanCloud | undefined, now: number): Finding[] 
  * (5.11 "地址与监听") and, a level 5.11 does not name, for one written with --listen too.
  */
 export async function hubMachineChecks(
+  language: Language,
   home: string,
   configuredAccounts: unknown,
   status: (dir: string) => Promise<HubStatus | null> = hubStatus,
@@ -139,6 +147,7 @@ export async function hubMachineChecks(
   inSession = false,
   now: number = Date.now(),
 ): Promise<Finding[]> {
+  const say = doctorWords(language);
   const dir = hubDir(home);
   const hub = readHub(dir);
   if (hub === null) return [];
@@ -148,8 +157,7 @@ export async function hubMachineChecks(
         level: "info",
         code: "hub_unchecked",
         host: "hub",
-        message:
-          "this machine has a LAN hub: it is checked when batolin doctor runs in your own terminal",
+        message: say("hub_unchecked"),
       },
     ];
   }
@@ -163,26 +171,33 @@ export async function hubMachineChecks(
       level: "warning",
       code: "hub_not_answering",
       host,
-      message: `the LAN hub's process (pid ${s.not_answering.pid}) is there and does not answer: busy, or stuck. If it stays so: batolin hub stop, then batolin hub start (its log: ${s.log})`,
+      message: say("hub_not_answering", { pid: String(s.not_answering.pid), path: s.log }),
     });
   } else if ((s.enabled || s.running) && standing.state === "left") {
     out.push({
       level: "warning",
       code: "hub_left",
       host,
-      message: `the LAN hub here is ${s.running ? "running" : "enabled, and not started"}: ${leftHub(standing)}. If it is not wanted: ${s.running ? "batolin hub stop, then " : ""}batolin hub remove`,
+      message: say(s.running ? "hub_left_running" : "hub_left_enabled", {
+        what: leftHub(standing, language),
+      }),
     });
   } else if (s.enabled && !s.running) {
     out.push({
       level: "error",
       code: "hub_not_running",
       host,
-      message: `the LAN hub is enabled on this machine but not running: batolin hub start (its log: ${s.log})`,
+      message: say("hub_not_running", { path: s.log }),
     });
   }
-  const other = otherVersion(s);
+  const other = otherVersion(s, language);
   if (other !== null) {
-    out.push({ level: "warning", code: "hub_version", host, message: `the LAN hub: ${other}` });
+    out.push({
+      level: "warning",
+      code: "hub_version",
+      host,
+      message: say("hub_says", { what: other }),
+    });
   }
   // Unknown (config.json not adopted) is taken as attached, as hub start takes it.
   const attached = !Array.isArray(configuredAccounts) || configuredAccounts.length > 0;
@@ -191,8 +206,7 @@ export async function hubMachineChecks(
       level: "warning",
       code: "hub_same_user",
       host,
-      message:
-        "the LAN hub's data is this user's, and this user's sessions (attached to a host account) can change it directly: a separate operating system user for the hub is recommended",
+      message: say("hub_same_user"),
     });
   }
   if (s.idle_sleep?.state === "unavailable") {
@@ -200,27 +214,27 @@ export async function hubMachineChecks(
       level: "info",
       code: "hub_idle_sleep",
       host,
-      message: `the hub could not ask the system not to sleep while idle: ${visible(s.idle_sleep.reason)}`,
+      message: say("hub_idle_sleep", { why: visible(s.idle_sleep.reason) }),
     });
   }
   // Only with other devices to lose it, and not one handed over.
   if (s.moved_away === null && (hubContents(home)?.others ?? 0) > 0) {
     const b = s.last_backup;
     const old = b !== null && now - Date.parse(b.at) > BACKUP_OLD_MS;
-    const why =
+    const message =
       b === null
-        ? "has never been backed up"
+        ? say("hub_no_backup")
         : !b.current
-          ? "has a new certificate since its last backup, which is of no use now"
+          ? say("hub_backup_of_no_use")
           : old
-            ? `was last backed up at ${visible(b.at)}`
+            ? say("hub_backup_old", { time: visible(b.at) })
             : null;
-    if (why !== null) {
+    if (message !== null) {
       out.push({
         level: "info",
         code: "hub_backup",
         host,
-        message: `the LAN hub ${why}: should this machine be lost, every device joins a new network. batolin hub backup <file>, kept on another machine`,
+        message,
       });
     }
   }
@@ -233,8 +247,12 @@ export async function hubMachineChecks(
       code: "hub_lan_lost",
       host,
       message: listen.explicit
-        ? `the hub's LAN address ${visible(listen.lost)} (given with --listen) is not this machine's any more: it listens on 127.0.0.1 only; batolin hub start --listen <address>`
-        : `the hub's LAN address ${visible(listen.lost)} on ${visible(listen.interface ?? "its interface")} is gone or no longer qualifies: it listens on 127.0.0.1 only; batolin hub start --listen <address>`,
+        ? say("hub_listen_lost", { address: visible(listen.lost) })
+        : say("hub_address_lost", {
+            address: visible(listen.lost),
+            interface:
+              listen.interface == null ? ours(say("its_interface")) : visible(listen.interface),
+          }),
     });
   }
   return out;
@@ -245,9 +263,11 @@ export async function hubMachineChecks(
  * after a forced takeover): a warning. mDNS that cannot be used: an info, the check skipped.
  */
 export async function duplicateHubChecks(
+  language: Language,
   networkId: string,
   find: () => Promise<Found[]> = () => doctorLanHooks.find(),
 ): Promise<Finding[]> {
+  const say = doctorWords(language);
   let found: Found[];
   try {
     found = await find();
@@ -257,8 +277,7 @@ export async function duplicateHubChecks(
         level: "info",
         code: "mdns_unavailable",
         host: "hub",
-        message:
-          "mDNS cannot be used here: whether two hubs advertise this network was not checked",
+        message: say("mdns_unavailable"),
       },
     ];
   }
@@ -271,7 +290,13 @@ export async function duplicateHubChecks(
       level: "warning",
       code: "hub_twice",
       host: "hub",
-      message: `${prints.length} hubs advertise this network (certificates ${prints.map((p) => `${visible(p)}…`).join(", ")}): an old hub back after a restore, or the network split; stop the one that should not run`,
+      message: say("hub_twice", {
+        n: prints.length,
+        list: inARow(
+          prints.map((p) => `${visible(p)}…`),
+          language,
+        ),
+      }),
     },
   ];
 }

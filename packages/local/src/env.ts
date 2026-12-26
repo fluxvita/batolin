@@ -8,6 +8,14 @@ import {
   HOST as ANTIGRAVITY,
   SESSION_ONLY_ENV as ANTIGRAVITY_SESSION_ONLY_ENV,
 } from "./adapters/antigravity/declaration.ts";
+import {
+  HOST as CODEX,
+  SESSION_ONLY_ENV as CODEX_SESSION_ONLY_ENV,
+} from "./adapters/codex/declaration.ts";
+import {
+  HOST as OPENCODE,
+  SESSION_ENV as OPENCODE_SESSION_ONLY_ENV,
+} from "./adapters/opencode/declaration.ts";
 
 /**
  * Claude Code: the variables that belong to one session, following the probe record
@@ -42,6 +50,8 @@ export const CLAUDE_CODE_SESSION_VARIABLES: readonly string[] = INHERITED_SESSIO
 export const BUILTIN_SESSION_VARIABLES: readonly { host: string; names: readonly string[] }[] = [
   { host: "claude-code", names: CLAUDE_CODE_SESSION_VARIABLES },
   { host: ANTIGRAVITY, names: ANTIGRAVITY_SESSION_ONLY_ENV },
+  { host: CODEX, names: CODEX_SESSION_ONLY_ENV },
+  { host: OPENCODE, names: OPENCODE_SESSION_ONLY_ENV },
 ];
 
 /** Every built-in host's session variables (4.11), each once. */

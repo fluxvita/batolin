@@ -429,6 +429,18 @@ export const NOTICES_NUMBERING = `
 `;
 
 /**
+ * A line's name and description (5.10 line.describe, decision 0058), with the line: they go when it
+ * is removed, and along in a hand-over and a backup. `described_by`: the name of the device they
+ * were last changed on, as it was then; it and `described_at` are null until they are first set.
+ */
+export const LINE_DESCRIPTIONS = `
+  ALTER TABLE lines ADD COLUMN title TEXT;
+  ALTER TABLE lines ADD COLUMN about TEXT;
+  ALTER TABLE lines ADD COLUMN described_by TEXT;
+  ALTER TABLE lines ADD COLUMN described_at TEXT;
+`;
+
+/**
  * The version a line made from here on is past, one the hub knows nothing of included: at most one
  * row, none but on a hub restored from a backup (decision 0052). A line made since the backup is
  * not in it, nor is that it was removed, and a device still has the version it had.
@@ -462,6 +474,7 @@ export const CONTROL_MIGRATIONS: readonly string[] = [
   REMOVED_LINES,
   NAME_HOLDS_HANDED_OVER,
   NOTICES_NUMBERING,
+  LINE_DESCRIPTIONS,
   VERSIONS_FLOOR,
 ];
 

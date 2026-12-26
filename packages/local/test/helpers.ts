@@ -1,4 +1,6 @@
-import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import assert from "node:assert/strict";
+import { type ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process";
+import { subscribe } from "node:diagnostics_channel";
 import * as fs from "node:fs";
 import {
   existsSync,
@@ -16,12 +18,14 @@ import { dirname, join, sep } from "node:path";
 import { after, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { PROTOCOL_VERSION } from "@fluxvita/batolin-protocol/limits.ts";
+import { languageForTests } from "../src/cli/language.ts";
 import { processTreeForTests } from "../src/cli/session-env.ts";
 import { Client, type ConnectOptions, LOCAL_MAIN } from "../src/client.ts";
 import { certificateFingerprint } from "../src/cloud/cloud-file.ts";
 import { type CheckedHome, HOME_ENV, type Paths, pathsFor } from "../src/home.ts";
 import { makeCertificate } from "../src/hub/lan/certificate.ts";
 import { CLAUDE_CODE_MAIN } from "../src/local/builtin-adapters.ts";
+import type { RequestContext } from "../src/local/connections.ts";
 import { LocalProcess, type Registry } from "../src/local/process.ts";
 import { processTableForTests } from "../src/local/proctree.ts";
 import { Store } from "../src/local/store/store.ts";
@@ -31,6 +35,9 @@ import { startsOf, traceOf } from "./start-trace.ts";
 // The tests' own process tree may be a host session's (they may run inside one): the command
 // line's process tree check says operator unless a test passes its own (Io.inHostSession).
 processTreeForTests.inHostSession = async () => false;
+processTreeForTests.hostOfSession = async () => null;
+// Nor in the language this computer is set to.
+languageForTests.apple = () => null;
 // The same for a local process run in this one: this test is where the process tree begins.
 processTableForTests.root = process.pid;
 // And for the ones started as processes of their own, through a preload of this directory's.
@@ -349,6 +356,7 @@ export function inProcess(
     gather: AT_ONCE,
     ...extra,
   });
+  standInPidsOnly(t, local, extra);
   t.after(() => {
     local.stop();
     process.chdir(cwd);
@@ -376,6 +384,7 @@ export function inProcessWithStore(
     { hookEntry: null, gather: AT_ONCE, ...parts },
     store,
   );
+  standInPidsOnly(t, local, parts);
   // What a list leaves out counts at once; the tests of the time before that set it themselves.
   if (local.adapters !== null) local.adapters.settleMs = 0;
   t.after(() => {
@@ -554,6 +563,51 @@ export function alive(pid: number): boolean {
  * to be given, that command would be refused as the session's.
  */
 export const STAND_IN_PID = 2 ** 22 + 1;
+
+/** Every process this one has started, ended or not: Node.js says each as it is made. */
+const started: ChildProcess[] = [];
+subscribe("child_process", (message) => {
+  started.push((message as { process: ChildProcess }).process);
+});
+
+/**
+ * Whether `pid` is this process, one it started (ended by now or not), or one below those. Not
+ * known: one still running below a child's child that has ended, for it is then under process 1.
+ */
+function ofThisTest(pid: number): boolean {
+  const own = new Set([process.pid, ...started.map((c) => c.pid)]);
+  for (let at = pid; at > 1; ) {
+    if (own.has(at)) return true;
+    const r = spawnSync("/bin/ps", ["-o", "ppid=", "-p", String(at)], { encoding: "utf8" });
+    at = Number.parseInt(r.stdout, 10) || 0;
+  }
+  return false;
+}
+
+/**
+ * Fails the test when an adapter reports a session under a small number made up, to a local process
+ * that reads the real process table: the day the test's own process has that number, what it asks is
+ * taken for the session's, and refused. STAND_IN_PID, always, for a session with no process.
+ */
+function standInPidsOnly(t: TestContext, local: LocalProcess, extra: Partial<Registry>): void {
+  const adapters = local.adapters as unknown as Record<string, (ctx: RequestContext) => unknown>;
+  if (adapters === null || extra.snapshots !== undefined) return;
+  const made = new Set<number>();
+  for (const op of ["sessions", "claim", "started"]) {
+    const of = (adapters[op] as (ctx: RequestContext) => unknown).bind(adapters);
+    adapters[op] = (ctx) => {
+      const { frame } = ctx.request;
+      const listed = Array.isArray(frame["sessions"]) ? frame["sessions"] : [];
+      for (const { pid } of [frame, ...listed] as { pid?: unknown }[]) {
+        if (typeof pid === "number" && pid < STAND_IN_PID && !ofThisTest(pid)) made.add(pid);
+      }
+      return of(ctx);
+    };
+  }
+  t.after(() =>
+    assert.deepEqual([...made], [], "sessions' pids made up: use STAND_IN_PID (helpers.ts)"),
+  );
+}
 
 /** The pid of a process that has exited, so no process has it (barring reuse). */
 export async function deadPid(): Promise<number> {

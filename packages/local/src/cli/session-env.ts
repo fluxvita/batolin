@@ -13,7 +13,12 @@ import {
   HOST as CLAUDE_CODE,
   SESSION_ENV as CLAUDE_CODE_SESSION_ENV,
 } from "../adapters/claude-code/declaration.ts";
-import { insideHost } from "../local/host-process.ts";
+import { HOST as CODEX, SESSION_ENV as CODEX_SESSION_ENV } from "../adapters/codex/declaration.ts";
+import {
+  HOST as OPENCODE,
+  SESSION_ENV as OPENCODE_SESSION_ENV,
+} from "../adapters/opencode/declaration.ts";
+import { hostAbove, insideHost } from "../local/host-process.ts";
 import { ancestors, ProcessSnapshots } from "../local/proctree.ts";
 
 /** Every built-in adapter's host kind and its session variables. */
@@ -21,6 +26,8 @@ export const BUILT_IN_SESSION_ENV: readonly { host: string; env: readonly string
   { host: CLAUDE_CODE, env: CLAUDE_CODE_SESSION_ENV },
   // A command an Antigravity conversation runs (4.11): a session, never an operator (4.2).
   { host: ANTIGRAVITY, env: ANTIGRAVITY_SESSION_ENV },
+  { host: CODEX, env: CODEX_SESSION_ENV },
+  { host: OPENCODE, env: OPENCODE_SESSION_ENV },
 ];
 
 /** The session hint from the built-in adapters' session variables: the first one set. */
@@ -63,7 +70,23 @@ export async function inHostSession(
 }
 
 /**
- * In place of inHostSession for a test run (tests may run inside a host session themselves).
+ * The builtin host this process runs in by its process tree, the nearest one; null when there is
+ * none or it cannot be told. For what is said to a session, never for what it may do.
+ */
+export async function hostOfSession(
+  pid: number = process.pid,
+  snapshots: ProcessSnapshots = new ProcessSnapshots(),
+): Promise<string | null> {
+  const table = await snapshots.fresh();
+  if (table === null || !table.has(pid)) return null;
+  return hostAbove(table, await snapshots.commandsOf(table, ancestors(table, pid).slice(1)), pid);
+}
+
+/**
+ * In place of inHostSession and hostOfSession for a test run (tests may run inside a host session themselves).
  * Set in-process only: nothing a command is given can set it.
  */
-export const processTreeForTests: { inHostSession?: () => Promise<boolean> } = {};
+export const processTreeForTests: {
+  inHostSession?: () => Promise<boolean>;
+  hostOfSession?: () => Promise<string | null>;
+} = {};

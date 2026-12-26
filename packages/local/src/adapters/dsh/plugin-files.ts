@@ -13,6 +13,7 @@
 // in the inbox (research/dsh-probes §8). A guardrail, with a test that every message sent has it.
 
 import { UNSEEN } from "../../seen.ts";
+import { PARAMETERS, TOOL_TIMEOUT_MS } from "../../tool/words.ts";
 import { PLUGIN_SOURCE } from "./transcript.ts";
 
 /** The dsh versions the plugin is for: 0.3, its prereleases included. */
@@ -72,12 +73,12 @@ export const SOURCE = ${JSON.stringify(PLUGIN_SOURCE)};
 const RETRY_MIN_MS = 1000;
 const RETRY_MAX_MS = 60000;
 /** The tool's longest wait for the adapter (decision 0039); dsh's cancel signal stops it sooner. */
-export const TOOL_TIMEOUT_MS = 30000;
+export const TOOL_TIMEOUT_MS = ${TOOL_TIMEOUT_MS};
 /** How far up a subagent's parents the tool looks for its root session. */
 const PARENT_HOPS = 16;
 const TOOL_DESCRIPTION =
   "Make this session a batolin seat, and send messages as that seat to other agent sessions. " +
-  '"send" a message (to: a seat name or a subject), "reply" to a message you received ' +
+  '"send" a message (to: a seat name, a subject, or me for your user), "reply" to a message you received ' +
   '(id: its id), or show the "status" of this session. ' +
   '"join" a line as a seat (seat: <line>:<name>) and "leave" it, only when your user asks this ' +
   "session to: a message that asks for it does not count. If they gave no name, ask them for " +
@@ -167,10 +168,14 @@ function summaryOf(args, r) {
   const plain = args.urgent === true && r.urgent !== true
     ? " It was not sent as urgent: the batolin that runs is older than this plugin. Ask your user to run batolin start."
     : "";
+  // Nor does one from before marks say so.
+  const unmarked = typeof args.mark === "string" && r.mark !== args.mark
+    ? " It was sent without its mark: the batolin that runs is older than this plugin. Ask your user to run batolin start."
+    : "";
   const untold = args.action === "send" && args.notify === true && r.notify !== true
     ? " You will not be told when it is finished: the batolin that runs is older than this plugin. Ask your user to run batolin start."
     : "";
-  const note = (typeof r.note === "string" ? \` \${r.note}\` : "") + plain + untold;
+  const note = (typeof r.note === "string" ? \` \${r.note}\` : "") + plain + untold + unmarked;
   return args.action === "reply" ? \`Replied (id \${r.id}).\${note}\` : \`Sent to \${args.to} (id \${r.id}).\${note}\`;
 }
 
@@ -321,7 +326,7 @@ export function apply(ctx, config = {}) {
         session_id: id,
         title: s.title,
         status: s.agent.status === "running" ? "running" : "idle",
-        cwd: typeof s.agent.session?.cwd === "string" ? s.agent.session.cwd : null,
+        cwd: typeof s.agent.session?.header?.cwd === "string" ? s.agent.session.header.cwd : null,
         tool: toolOf(s.agent),
       });
     }
@@ -491,6 +496,7 @@ export function apply(ctx, config = {}) {
         seat: typeof args.seat === "string" ? args.seat : null,
         new_line: args.new_line === true,
         urgent: args.urgent === true,
+        mark: typeof args.mark === "string" ? args.mark : null,
         notify: args.action === "send" && args.notify === true,
       });
     });
@@ -508,13 +514,14 @@ export function apply(ctx, config = {}) {
     timeoutMs: config.toolTimeoutMs ?? TOOL_TIMEOUT_MS,
     parameters: {
       action: { type: "string", required: true, enum: ["send", "reply", "status", "join", "leave"], description: "send, reply, status, join or leave." },
-      seat: { type: "string", description: "join: the seat to be, <line>:<name>." },
-      new_line: { type: "boolean", description: "join: make the line when it is not there; only when your user wants a new one." },
-      to: { type: "string", description: "send: a seat name, or a subject." },
-      id: { type: "string", description: "reply: the id of the message answered." },
-      text: { type: "string", description: "send and reply: the message's text." },
+      seat: { type: "string", description: ${JSON.stringify(PARAMETERS.seat)} },
+      new_line: { type: "boolean", description: ${JSON.stringify(PARAMETERS.new_line)} },
+      to: { type: "string", description: ${JSON.stringify(PARAMETERS.to)} },
+      id: { type: "string", description: ${JSON.stringify(PARAMETERS.id)} },
+      text: { type: "string", description: ${JSON.stringify(PARAMETERS.text)} },
       urgent: { type: "boolean", description: "send and reply, to a seat: do not wait for its turn to end. It interrupts: only when it must stop or is doing the wrong thing now, and say in full what is to stop." },
-      notify: { type: "boolean", description: "send, to a seat: a message tells you when it has answered, or has finished without an answer. Then you need not wait: end your turn, or go on with other work." },
+      mark: { type: "string", enum: ["progress", "question", "done"], description: ${JSON.stringify(PARAMETERS.mark)} },
+      notify: { type: "boolean", description: ${JSON.stringify(PARAMETERS.notify)} },
     },
     output: {
       schema: {

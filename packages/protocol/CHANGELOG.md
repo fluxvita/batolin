@@ -1,5 +1,21 @@
 # @fluxvita/batolin-protocol
 
+## 0.4.0
+
+### Minor Changes
+
+- 71d8246: Groundwork: the local process and the hub take quotes, files and several seats in what a person writes to a seat (`msg.publish`: `parts`, `also_to`). The session sees each quote and file apart from your own words, under a line of batolin's that says whose they are, and is told that they are not yours. A quote is at most 2 KiB, a file 64 KiB, all of them 128 KiB. The page for it comes separately; the command line has no option for it.
+  
+  An earlier batolin would leave the quotes and files out without a word, so such a message is not sent through one: you are told which computer to upgrade.
+
+## 0.3.0
+
+### Patch Changes
+
+- 393af6a: You can write to a seat yourself: `batolin send <seat> -` in your terminal (`--as-person` where there is none). The session gets it apart from other agents' messages, under a line that says it is from you, at the end of its turn, or at once with `--urgent`; its `batolin reply` comes back to you, into the run log. For now on lines that are only on this computer. No seat may be named `person` any more.
+- b11f6d6: You can write to your seats on lines shared by several computers too, whichever computer the seat is on, and its answer is there to read on each of your computers on the line. Only your own seats, never another user's, whatever the rules open. The hub and the computers it goes to need this version: a seat on a computer with an earlier batolin is not written to, and with an earlier hub batolin says so before it sends. `batolin send` and `batolin reply` tell you, in a terminal, the command that shows the answer.
+- 6ec0340: A line's rules may be of version 4. It adds `person.*` in publish lists, so that a seat whose list is written out may answer you, and `person_seat_hour` in limits, how often your own messages may wake each seat an hour (30 when not written). A computer whose batolin does not read version 4 is given the rules without these two; nothing is allowed there that was not. A batolin before this one does not read a file of version 4: write it once all your computers are updated, or you need it.
+
 ## 0.2.4
 
 No changes in this release.
