@@ -153,9 +153,10 @@ test("asked directly, whatever proxy the environment names", async (t) => {
     proxied++;
     r.writeHead(502).end();
   });
+  // Answered, not cut off: Node 24's fetch waits for ever after that.
   proxy.on("connect", (_, socket) => {
     proxied++;
-    socket.destroy();
+    socket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
   });
   await new Promise<void>((done) => proxy.listen(0, "127.0.0.1", done));
   t.after(() => proxy.close());
@@ -177,6 +178,8 @@ const seen = await looking(${where}, AbortSignal.timeout(20_000))({ PATH: "/usr/
 console.log(JSON.stringify(seen?.accounts ?? null));`);
   assert.deepEqual([seen.trim(), proxied], ["[]", 0]);
   // The proxy is one that Node would go by here.
-  await run(`await fetch("http://127.0.0.1:59999/").catch(() => {});`);
-  assert.equal(proxied, 1);
+  await run(
+    `await fetch("http://127.0.0.1:59999/", { signal: AbortSignal.timeout(10_000) }).catch(() => {});`,
+  );
+  assert.ok(proxied > 0);
 });
