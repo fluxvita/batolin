@@ -50,6 +50,7 @@ export const devicePassphrase: Command = {
         return EXIT.ok;
       };
       const old = await askPassphrase(ctx, {
+        language: "en",
         prompt: "Your batolin passphrase on this computer, the one until now",
         file: given(values["passphrase-file"]),
         option: "--passphrase-file",
@@ -60,6 +61,7 @@ export const devicePassphrase: Command = {
       if (current === null) throw new ConfirmKeyError("this device has no confirm key");
       unlockConfirmKey(current, old);
       const next = await askPassphrase(ctx, {
+        language: "en",
         prompt: "New batolin passphrase for this computer",
         fresh: true,
         file: given(values["new-passphrase-file"]),

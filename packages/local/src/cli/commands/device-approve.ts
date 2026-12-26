@@ -80,7 +80,7 @@ export function deviceApproveCommand(deps: ApproveDeps = {}): Command {
         if (positionals.length > 0 || (list && reject !== undefined)) {
           throw new UsageError("--list and --reject <index> take nothing else");
         }
-        const d = await lanDevice(ctx, "batolin device approve", false);
+        const d = await lanDevice(ctx, "batolin device approve", "en", false);
         if (list) return listJoins(ctx, d.control);
         const index = Number(reject);
         if (!Number.isSafeInteger(index) || index < 1 || String(index) !== reject) {
@@ -102,7 +102,7 @@ export function deviceApproveCommand(deps: ApproveDeps = {}): Command {
       // Without a user code (5.11): the join waiting, or one the person chooses, by its index.
       // What ties the approval to the device at hand is the check code compared next.
       if (positionals.length === 0) {
-        const d = await lanDevice(ctx, "batolin device approve");
+        const d = await lanDevice(ctx, "batolin device approve", "en");
         const index = await pickJoin(ctx, d.control, deps);
         if (index === null) {
           ctx.stderr.write("batolin: none chosen: nothing claimed\n");
@@ -135,7 +135,7 @@ export function deviceApproveCommand(deps: ApproveDeps = {}): Command {
           "a user code is 8 letters (BCDFGHJKLMNPQRSTVWXZ), as the new device shows it: XXXX-XXXX",
         );
       }
-      const d = await lanDevice(ctx, "batolin device approve");
+      const d = await lanDevice(ctx, "batolin device approve", "en");
       let id: string;
       try {
         id = String((await d.control("join.claim", { user_code: code }))["proposal_id"]);
@@ -166,8 +166,8 @@ async function decideApproval(
   deps: ApproveDeps,
 ): Promise<number> {
   // What is shown and asked about is the proposal's content: what is signed.
-  const content = await pendingContent(d.control, id, "approve", "device.approve");
-  ctx.stderr.write(`${confirmPage(content).join("\n")}\n\n${CHECK_CODE}\n`);
+  const content = await pendingContent(d.control, id, "approve", "en", "device.approve");
+  ctx.stderr.write(`${confirmPage(content, "en").join("\n")}\n\n${CHECK_CODE}\n`);
   const params = (content["params"] ?? {}) as Record<string, unknown>;
   let yes = false;
   try {
@@ -184,6 +184,7 @@ async function decideApproval(
     id,
     content,
     kind: yes ? "confirm" : "reject",
+    language: "en",
     // In the terminal only (4.13, 4.15: device approve is a person's at the terminal).
     passphraseFile: undefined,
     ...(deps.passphrase === undefined ? {} : { passphrase: deps.passphrase }),
@@ -265,6 +266,7 @@ async function pickJoin(
         c,
         { title, before: ["Its check code is compared next."] },
         options.map((label) => ({ label })),
+        "en",
       ));
   const picked = await choose(ctx, "Which device do you want to approve?", joins.map(joinLine));
   return picked === null ? null : pick(joins[picked]);

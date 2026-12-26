@@ -70,10 +70,16 @@ async function proposeAndWait(
   },
   deps: WaitDeps,
 ): Promise<number> {
-  const submitted = (await viaHub(ctx, client, "cloud.propose", {
-    kind: o.kind,
-    params: o.params,
-  })) as Submitted;
+  const submitted = (await viaHub(
+    ctx,
+    client,
+    "cloud.propose",
+    {
+      kind: o.kind,
+      params: o.params,
+    },
+    "en",
+  )) as Submitted;
   if (!showable(submitted)) {
     throw new RequestError({
       code: "internal",

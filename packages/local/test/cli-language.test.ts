@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { type TestContext, test } from "node:test";
 import type { Command } from "../src/cli/command.ts";
+import { EXIT } from "../src/cli/command.ts";
 import { chosenLanguage, languageFor, languageForTests, personReads } from "../src/cli/language.ts";
 import { main } from "../src/cli/main.ts";
 import { Sandbox, writeFileSync } from "./helpers.ts";
@@ -153,7 +154,7 @@ test("batolin language: kept for the commands after, and a person's to choose", 
   const env = { BATOLIN_HOME: home };
   assert.equal((await cli(["language"], env)).out, "Chinese (zh, from AppleLanguages)\n");
   const chosen = await cli(["language", "en"], env);
-  assert.deepEqual([chosen.code, chosen.out], [0, "English (en, from language.json)\n"]);
+  assert.deepEqual([chosen.code, chosen.out], [0, "English (en, your choice)\n"]);
   assert.deepEqual(JSON.parse((await cli(["language", "--json"], env)).out), {
     ...{ language: "en", from: "language.json" },
   });
@@ -173,4 +174,39 @@ test("batolin language: kept for the commands after, and a person's to choose", 
   assert.equal((await cli(["language", "de"], env)).code, 2);
   assert.equal((await cli(["language", "zh", "en"], env)).code, 2);
   assert.equal(readFileSync(file, "utf8"), kept);
+});
+
+// Fails if the answer to a choice is in the language there was before it, or one a person reads
+// who chose the other; or a wrong choice changes what was kept.
+test("batolin language answers in the language just chosen", async (t) => {
+  const { home } = new Sandbox(t);
+  apple(t, null);
+  const at = async (...argv: string[]) => {
+    const text = { out: "", err: "" };
+    const stream = (to: "out" | "err") => {
+      const s = Object.assign(new PassThrough(), { isTTY: true });
+      s.on("data", (d: Buffer) => {
+        text[to] += d.toString();
+      });
+      return s;
+    };
+    const code = await main(["language", ...argv], {
+      env: { BATOLIN_HOME: home, NO_COLOR: "1" },
+      stdin: Readable.from([]),
+      stdout: stream("out"),
+      stderr: stream("err"),
+      inHostSession: async () => false,
+    });
+    return { code, ...text };
+  };
+  assert.equal((await at()).out, "English (en, from default)\n");
+  assert.equal((await at("zh")).out, "中文（zh，你选的）\n");
+  assert.equal((await at()).out, "中文（zh，你选的）\n");
+  const wrong = await at("fr");
+  assert.equal(wrong.code, EXIT.usage);
+  assert.match(
+    wrong.err,
+    /^batolin: 用法不对：语言只能写这几个之一：zh, en, system\n用法：batolin language /,
+  );
+  assert.equal((await at("en")).out, "English (en, your choice)\n");
 });

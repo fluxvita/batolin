@@ -1,0 +1,215 @@
+// One proposal of each kind and each case the page to confirm tells apart (5.10, 5.11), all of it
+// made up; and the pages drawn of them in both languages, kept whole in test/fixtures so that a
+// change to either is seen next to the other (decision 0054, 3). After a change that is meant:
+//   node test/confirm-samples.ts --write    (in packages/local), and read what it changed.
+
+import { readFileSync, writeFileSync } from "node:fs";
+import { INITIAL_LIMITS } from "@fluxvita/batolin-protocol/rules.ts";
+import { confirmPage, confirmSummary } from "../src/cli/confirm-page.ts";
+import type { Language } from "../src/cli/words/catalogue.ts";
+import { defaultRulesText } from "../src/local/line-files.ts";
+
+const D = "A".repeat(43);
+const E = "B".repeat(43);
+const F = "C".repeat(43);
+const by = { user: "lan:alice", device: D, device_name: "laptop" };
+const who = { device: E, device_name: "mini", account: "lan:alice", user: "lan:alice" };
+const code = { confirm_key: "K".repeat(43), check_code: "7KQ2M-9XTRB" };
+const shown = [
+  { device: D, name: "laptop", revoked: false },
+  { device: E, name: "mini", revoked: true },
+];
+const users = [{ user: "lan:bob", name: "Bob" }];
+const rules = (o: object) => JSON.stringify({ version: 4, ...o });
+
+interface Sample {
+  what: string;
+  kind: string;
+  params: Record<string, unknown>;
+  initiator?: Record<string, unknown>;
+}
+
+const changes = (what: string, previous: object, next: object, more: object = {}): Sample => ({
+  what,
+  kind: "line.rules",
+  params: {
+    line: "team",
+    previous: rules(previous),
+    rules: rules(next),
+    names_released: [],
+    devices_shown: shown,
+    users_shown: users,
+    ...more,
+  },
+});
+
+export const SAMPLES: readonly Sample[] = [
+  { what: "a new device", kind: "device.approve", params: { ...who, ...code } },
+  {
+    what: "a device that joins again, somebody else's",
+    kind: "device.approve",
+    params: { ...who, ...code, account: "lan:bob", rejoin: true, on_behalf: true },
+  },
+  {
+    what: "the hub handed over, to another account",
+    kind: "hub.handover",
+    params: { ...who, user: "lan:bob" },
+  },
+  { what: "a device marked to join again", kind: "device.rejoin", params: who },
+  { what: "a device revoked", kind: "device.revoke", params: who },
+  {
+    what: "a device with a long name, one that tries to pass for the page",
+    kind: "device.revoke",
+    params: { ...who, device_name: `mini"\n  its key: ${"x".repeat(60)}` },
+  },
+  {
+    what: "a line shared with rules of its own",
+    kind: "line.create",
+    params: {
+      name: "team",
+      rules: rules({
+        sources: {
+          ci: { publish: ["t.build.>", "t.release.>"] },
+          form: { publish: ["t.form.>"] },
+          old: { publish: ["t.old.>"] },
+        },
+        star: { hub: "lead" },
+        devices: [
+          { device: D, match: ["ci", { prefix: "dev-" }] },
+          { device: E, match: ["old"] },
+          { device: F, match: ["x"] },
+        ],
+      }),
+      devices_shown: shown,
+      joining: { device: D, name: "laptop" },
+    },
+  },
+  {
+    what: "its hub bound to a device",
+    kind: "line.create",
+    params: {
+      name: "team",
+      rules: rules({ star: { hub: "lead" }, devices: [{ device: D, match: ["lead"] }] }),
+      devices_shown: shown,
+    },
+  },
+  {
+    what: "a line shared with the default rules",
+    kind: "line.create",
+    params: { name: "team", rules: defaultRulesText(), joining: { device: D, name: "laptop" } },
+  },
+  {
+    what: "a line whose rules give nothing by name",
+    kind: "line.create",
+    params: { name: "team", rules: rules({ names: ["dev"] }) },
+  },
+  {
+    what: "a line whose rules do not read",
+    kind: "line.create",
+    params: { name: "team", rules: "{" },
+  },
+  changes(
+    "rules that may give more",
+    {
+      devices: [
+        { device: D, match: ["a"] },
+        { device: E, match: ["b"] },
+      ],
+      grants: [{ user: "lan:bob" }, { user: "lan:carol" }],
+      open: [{ from: { user: "lan:bob", match: ["bob-dev"] }, to: { match: ["orch"] } }],
+      names: ["dev"],
+      limits: { seat_hour: 60, line_day: 100 },
+    },
+    {
+      devices: [
+        { device: D, match: ["a", "c"] },
+        { device: F, match: ["d"] },
+      ],
+      grants: [{ user: "lan:bob", limits: { seat_hour: 5 } }, { user: "lan:dave" }],
+      open: [{ from: { match: ["orch"] }, to: { user: "lan:bob", match: ["bob-dev"] } }],
+      limits: { seat_hour: 90 },
+      star: { hub: "lead" },
+    },
+    {
+      names_released: [
+        { name: "b", kind: "seat" },
+        { name: "ci", kind: "source" },
+        { name: "z", kind: "other" },
+      ],
+    },
+  ),
+  changes("names widened", { names: ["dev"] }, { names: ["dev", "test"] }),
+  changes(
+    "rules that give no more",
+    {
+      names: ["dev", "test"],
+      limits: { seat_hour: 60 },
+      subscriptions: [{ seat: "dev", subject: "t.build.>" }],
+    },
+    { names: ["dev"], limits: { seat_hour: 30, line_day: INITIAL_LIMITS.line_day }, version: 3 },
+  ),
+  {
+    what: "rules that cannot be compared",
+    kind: "line.rules",
+    params: { line: "team", previous: "{", rules: "{}", names_released: [] },
+  },
+  {
+    what: "a device's lines",
+    kind: "device.lines",
+    params: { ...who, lines: ["team", "docs"], base: ["team", "old"] },
+  },
+  {
+    what: "a device on no line any more, none left",
+    kind: "device.lines",
+    params: { ...who, lines: [], base: [] },
+  },
+  {
+    what: "a line removed",
+    kind: "line.remove",
+    params: {
+      line: "team",
+      devices_shown: [{ device: D, name: "laptop" }],
+      collaborators_shown: [
+        { user: "lan:bob", name: "Bob", devices: 1, prefix: "bob-" },
+        { user: "lan:carol", name: null, devices: 2, prefix: "carol-" },
+      ],
+      names_released: [{ name: "dev", kind: "seat" }],
+    },
+  },
+  {
+    what: "a line removed that nobody takes part in",
+    kind: "line.remove",
+    params: { line: "team" },
+  },
+  { what: "a kind this batolin does not know", kind: "line.paint", params: { colour: "blue" } },
+];
+
+export const contentOf = (s: Sample): Record<string, unknown> => ({
+  proposal_id: "p".repeat(22),
+  kind: s.kind,
+  initiator: s.initiator ?? by,
+  created: 1_800_000_000,
+  exp: 1_800_000_900,
+  params: s.params,
+});
+
+/** All the pages, each with the line said again before the passphrase. */
+export const drawnIn = (language: Language): string =>
+  `${SAMPLES.map((s) => {
+    const content = contentOf(s);
+    return [
+      `# ${s.kind}: ${s.what}`,
+      ...confirmPage(content, language),
+      confirmSummary(content, language),
+    ].join("\n");
+  }).join("\n\n")}\n`;
+
+export const sampleFile = (language: Language) =>
+  new URL(`./fixtures/confirm-page.${language}.txt`, import.meta.url);
+export const kept = (language: Language) => readFileSync(sampleFile(language), "utf8");
+
+if (process.argv[1] === import.meta.filename && process.argv[2] === "--write") {
+  process.env["TZ"] = "UTC";
+  for (const language of ["en", "zh"] as const)
+    writeFileSync(sampleFile(language), drawnIn(language));
+}

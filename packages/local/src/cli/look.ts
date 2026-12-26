@@ -6,6 +6,8 @@
 
 import { styleText } from "node:util";
 import { type Key, quits, rawKeys, rowsOf, type Terminal, visible, width } from "./picker.ts";
+import type { Language } from "./words/catalogue.ts";
+import { menuWords } from "./words/menu.ts";
 
 type Style = Parameters<typeof styleText>[0];
 
@@ -112,7 +114,15 @@ export class Steps {
   private readonly sign: typeof UNICODE;
   private readonly home: string;
 
-  constructor(term: Terminal, env: Readonly<Record<string, string | undefined>>) {
+  private readonly words: ReturnType<typeof menuWords>;
+
+  /** `language`: the command's, English until it is said in Chinese whole (decision 0054). */
+  constructor(
+    term: Terminal,
+    env: Readonly<Record<string, string | undefined>>,
+    language: Language,
+  ) {
+    this.words = menuWords(language);
     this.term = term;
     this.home = env["HOME"] ?? "";
     const out = term.output as { isTTY?: boolean };
@@ -238,7 +248,7 @@ export class Steps {
         ? []
         : [this.entry(this.style("cyan", "+"), { label: o.extra }, at === choices.length)]),
     ];
-    const keys = ["move", "space choose", "enter go on"];
+    const keys = [this.words("move"), this.words("mark"), this.words("go_on")];
     const ending = await this.ask<"done" | "extra">(
       q,
       entries,
@@ -288,7 +298,12 @@ export class Steps {
       q,
       entries,
       () => at,
-      [letters.length === 0 ? "move" : `or ${letters.join("/")} move`, "enter choose"],
+      [
+        letters.length === 0
+          ? this.words("move")
+          : this.words("letters_move", { letters: letters.join("/") }),
+        this.words("choose"),
+      ],
       (key, typed) => {
         const back = key.name === "backspace";
         if (key.name === "up") at = (at + choices.length - 1) % choices.length;
@@ -442,7 +457,7 @@ export class Steps {
   /** A question that got no answer: said so where it stood (not without raw mode: nothing was). */
   private ended(q: Question, how: "extra" | Unanswered, after = this.gap()): void {
     if (how === "aborted" || how === "eof" || how === "interrupted")
-      this.step(q.title, ["given up"], "off", after);
+      this.step(q.title, [this.words("given_up")], "off", after);
   }
 
   private entry(mark: string, c: Choice, here: boolean): string {

@@ -265,6 +265,7 @@ async function chooseHub(ctx: CommandContext, deps: JoinDeps): Promise<string | 
         c,
         WHICH_HUB,
         l.map((label) => ({ label })),
+        "en",
       ));
   const picked = await choose(
     ctx,
@@ -475,6 +476,7 @@ async function confirmKeyFor(
   }
   if (had !== null) {
     const passphrase = await askPassphrase(ctx, {
+      language: "en",
       prompt: "Your batolin passphrase on this computer",
       file,
       option: "--passphrase-file",
@@ -498,6 +500,7 @@ async function confirmKeyFor(
     return { jwk: had.public_jwk, made: false };
   }
   const passphrase = await askPassphrase(ctx, {
+    language: "en",
     prompt: "New batolin passphrase for this computer",
     fresh: true,
     file,

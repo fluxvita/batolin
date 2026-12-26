@@ -4,6 +4,7 @@ import { AbortedError } from "../client.ts";
 import type { CommandContext } from "./command.ts";
 import { type Choice, type Question, Steps } from "./look.ts";
 import type { Terminal } from "./picker.ts";
+import type { Language } from "./words/catalogue.ts";
 
 export const terminalOf = (ctx: CommandContext): Terminal => ({
   input: ctx.stdin as Terminal["input"],
@@ -16,8 +17,9 @@ export async function pickOne(
   ctx: CommandContext,
   q: Question,
   choices: readonly Choice[],
+  language: Language,
 ): Promise<number | null> {
-  const at = await new Steps(terminalOf(ctx), ctx.env).one(q, choices, { alone: true });
+  const at = await new Steps(terminalOf(ctx), ctx.env, language).one(q, choices, { alone: true });
   return typeof at === "number" ? at : null;
 }
 
@@ -37,6 +39,7 @@ export async function yesNo(
   const at = await drawn(ctx, { title: question }, [YES, NO], {
     cursor: byDefault ? 0 : 1,
     otherwise: 1,
+    language: "en",
   });
   if (at !== "no_raw") return at === 0;
   const line = await readLine(ctx, `${question} ${byDefault ? "[Y/n]" : "[y/N]"} `, true);
@@ -52,7 +55,7 @@ export async function drawn(
   ctx: CommandContext,
   q: Question,
   choices: readonly Choice[],
-  o: { cursor?: number; otherwise?: number } = {},
+  o: { cursor?: number; otherwise?: number; language: Language },
 ): Promise<number | null | "no_raw"> {
   const term = terminalOf(ctx);
   if (typeof term.input.setRawMode !== "function") return "no_raw";
@@ -60,6 +63,7 @@ export async function drawn(
   const steps = new Steps(
     { ...term, output: ctx.json || out.isTTY !== true ? ctx.stderr : ctx.stdout },
     ctx.env,
+    o.language,
   );
   steps.apart();
   const at = await steps.one(q, choices, { ...o, alone: true });

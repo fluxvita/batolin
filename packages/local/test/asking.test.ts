@@ -91,10 +91,13 @@ test("a proposal's page: its times as the person's clock shows them", () => {
   const at = (h: number, m: number, day = 0) =>
     new Date(now.getFullYear(), now.getMonth(), now.getDate() + day, h, m).getTime() / 1000;
   const page = (created: number, exp: number) =>
-    confirmPage({
-      ...{ proposal_id: "p1", kind: "device.rejoin", created, exp, params: {} },
-      initiator: { user: "lan:julian", device_name: "box" },
-    })[1];
+    confirmPage(
+      {
+        ...{ proposal_id: "p1", kind: "device.rejoin", created, exp, params: {} },
+        initiator: { user: "lan:julian", device_name: "box" },
+      },
+      "en",
+    )[1];
   assert.equal(
     page(at(9, 5), at(9, 20)),
     "  proposed by lan:julian, asked for at 09:05, open until 09:20",

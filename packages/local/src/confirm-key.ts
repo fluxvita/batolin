@@ -102,7 +102,18 @@ export const PASSPHRASE_MAX = 1024;
 const MAXMEM = 128 * KDF_N_MAX * KDF_R_MAX + 32 * 1024 * 1024;
 
 /** The confirm key file, or the private key, cannot be used: one message for every reason. */
-export class ConfirmKeyError extends Error {}
+export class ConfirmKeyError extends Error {
+  /** Which it is and what of, for who says it in the person's language (cli/passphrase.ts). */
+  readonly said: ConfirmKeyTrouble | null;
+  constructor(message: string, said: ConfirmKeyTrouble | null = null) {
+    super(message);
+    this.said = said;
+  }
+}
+export type ConfirmKeyTrouble =
+  | { is: "wrong" | "key_gone" }
+  | { is: "key_file"; path: string }
+  | { is: "memory"; cost: string; r: string; mib: string; why: string };
 
 /** The passphrase is not this device's (or the file was changed): batolin ui's bad_passphrase. */
 export class WrongPassphraseError extends ConfirmKeyError {}
@@ -166,8 +177,10 @@ export function deriveKey(passphrase: string, kdf: Kdf, maxmem: number = MAXMEM)
 
 /** Said plainly: the memory scrypt needs, not a passphrase that does not fit. */
 function scryptError(kdf: Kdf, e: Error): ConfirmKeyError {
+  const mib = String(Math.ceil((128 * kdf.N * kdf.r) / 1048576));
   return new ConfirmKeyError(
-    `the passphrase could not be checked: scrypt with N=${kdf.N}, r=${kdf.r} needs about ${Math.ceil((128 * kdf.N * kdf.r) / 1048576)} MiB (${e.message})`,
+    `the passphrase could not be checked: scrypt with N=${kdf.N}, r=${kdf.r} needs about ${mib} MiB (${e.message})`,
+    { is: "memory", cost: String(kdf.N), r: String(kdf.r), mib, why: e.message },
   );
 }
 
@@ -321,6 +334,7 @@ export function readConfirmKey(home: string): ConfirmKeyFile | null {
   if (file === null) {
     throw new ConfirmKeyError(
       `${join(home, CONFIRM_KEY_FILE)} is not a confirm key file batolin can use`,
+      { is: "key_file", path: join(home, CONFIRM_KEY_FILE) },
     );
   }
   return file;
@@ -363,6 +377,7 @@ function openConfirmKey(file: ConfirmKeyFile, key: Buffer): KeyObject {
   const wrong = () =>
     new WrongPassphraseError(
       "that is not the batolin passphrase of this computer (it is not the one you log in with), or the confirm key file was changed",
+      { is: "wrong" },
     );
   const data = Buffer.from(file.ciphertext, "base64url");
   let plain: Buffer;

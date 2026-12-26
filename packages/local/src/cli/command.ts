@@ -42,6 +42,11 @@ export interface Command {
    * (the hook, which must never affect the session it runs in, 4.11).
    */
   quiet?: boolean;
+  /**
+   * Said in Chinese too, all of it (decision 0054, 4): to a person whose terminal is Chinese, its
+   * usage errors are as well. One without it is English throughout.
+   */
+  chinese?: true;
   /** Not listed by `batolin help` (an internal command another batolin process runs). */
   hidden?: boolean;
   /**

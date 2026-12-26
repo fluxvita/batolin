@@ -829,7 +829,7 @@ export function startCommand(deps: StartDeps = {}): Command {
         signal: ctx.signal,
       };
       // A person in a terminal: what is said goes along the line that joins the questions (0049).
-      const steps = tty && !yes && !preSession ? new Steps(term, ctx.env) : null;
+      const steps = tty && !yes && !preSession ? new Steps(term, ctx.env, "en") : null;
       const drawn = ctx.json ? null : steps;
       const say = (text: string) => {
         if (drawn !== null) drawn.say(text);
@@ -1323,7 +1323,7 @@ export function startCommand(deps: StartDeps = {}): Command {
         const before = (await partOf(client, home, ctx.signal)) !== null || answeredLater(home);
         const wrong = check.code !== EXIT.ok && check.code !== EXIT.problems;
         if (several || (!before && !wrong && check.code !== EXIT.problems)) {
-          const at = { home, line, steps: steps ?? new Steps(term, ctx.env) };
+          const at = { home, line, steps: steps ?? new Steps(term, ctx.env, "en") };
           const r = await severalComputers(ctx, at, deps.several);
           if (r.failed) failed = true;
           // Interrupted (Ctrl-C at a line typed): nothing more is asked of anyone, but what is done

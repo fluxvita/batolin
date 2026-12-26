@@ -433,7 +433,7 @@ describe("asking for a passphrase (5.11)", () => {
       signal: new AbortController().signal,
     } as never;
     await assert.rejects(
-      askPassphrase(ctx, { prompt: "Passphrase", option: "--passphrase-file" }),
+      askPassphrase(ctx, { language: "en", prompt: "Passphrase", option: "--passphrase-file" }),
       /not in a terminal: .*--passphrase-file/,
     );
   });

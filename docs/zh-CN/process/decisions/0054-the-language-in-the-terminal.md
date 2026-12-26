@@ -76,9 +76,9 @@
 
 次序：
 
-1. 目录、选语言、测试；`device join`、`device approve`、`confirm`、`hub start`，然后是 `start`；
+1. 目录、选语言、测试；`confirm`、`batolin language`、`device join`、`device approve`、`hub start`，然后是 `doctor`、`start`、`status`：只用一台电脑的人最多，他们天天看的是后三条；`start` 会列出 `doctor` 查到的，所以 `doctor` 在它前面；
 2. 其余要确认的：移交、备份、删除、账号；
-3. `status`、`doctor`、报错、`--help`；
+3. 其余命令、`--help`；
 4. 两版入门指南：中文版里的程序输出改成中文，命令照旧；
 5. 页面（`batolin ui`）。
 
