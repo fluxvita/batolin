@@ -668,7 +668,12 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
       let measuredTop = 98;
       let measuredBottom = 68;
       if (typeof document !== "undefined" && typeof document.querySelector === "function") {
-        for (const sel of ["header.top", ".canvas-float-tr", ".canvas-controls"]) {
+        for (const sel of [
+          "header.top",
+          ".canvas-float-tr",
+          ".canvas-controls",
+          "#triage-dock .triage-pill",
+        ]) {
           const bar = document.querySelector(sel);
           if (bar !== null && typeof bar.getBoundingClientRect === "function") {
             const bb = bar.getBoundingClientRect();

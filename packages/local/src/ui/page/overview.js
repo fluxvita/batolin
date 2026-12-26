@@ -25,12 +25,7 @@ export {
 } from "./timeline-rail.js";
 export { renderTriageDock } from "./triage-dock.js";
 
-import {
-  appendSvgPeekingAvatar,
-  createAvatarMedallion,
-  getAvatarRevision,
-  getSeatAvatar,
-} from "./avatars.js";
+import { appendSvgPeekingAvatar, getAvatarRevision, getSeatAvatar } from "./avatars.js";
 import { renderCanvasMiniMap } from "./canvas-camera.js";
 import {
   emitTargetRipple,
@@ -72,7 +67,6 @@ import {
  * @type {WeakMap<HTMLElement, {
  *   sig: string,
  *   lay: import("./graph.js").TerritoryLayout,
- *   setHover: ((seatName: string | null) => void) | null,
  * }>}
  */
 const TERRITORY_RENDER_CACHE = new WeakMap();
@@ -157,112 +151,17 @@ export function renderTerritoryCanvas(ctx) {
     stageEl = null,
   } = ctx;
   const isPerm = ctx.lens === "perm";
-  /** @type {((seatName: string | null) => void) | null} */
-  let activeSetHover = null;
 
   /**
-   * Renders or hides the Docked Left Vertical "Needs You" Swimlane beside the spatial canvas.
-   * @param {import("./graph.js").TerritoryLayout} lay
+   * Ensures the legacy `#attention-swimlane` slot stays hidden so seats remain in place on the board.
+   * @param {import("./graph.js").TerritoryLayout} _lay
    */
-  const syncAttentionSwimlane = (lay) => {
-    if (swimlaneEl === null) return;
-    const lane = !isPerm ? lay.attentionLane : null;
-    if (lane === null || lane.items.length === 0) {
+  const syncAttentionSwimlane = (_lay) => {
+    if (swimlaneEl !== null) {
       swimlaneEl.hidden = true;
       swimlaneEl.replaceChildren();
-      stageEl?.classList.remove("has-attn-lane");
-      return;
     }
-    const hasBad = lane.items.some((x) => x.reason === "failed" || x.reason === "critical");
-    const head = doc.createElement("div");
-    head.className = "attn-head";
-    const dot = doc.createElement("span");
-    dot.className = hasBad ? "attn-dot is-bad" : "attn-dot";
-    head.append(
-      dot,
-      te(doc, "span", "Needs you", { className: "attn-title" }),
-      te(doc, "span", String(lane.count), { className: "attn-cnt" }),
-      te(doc, "span", "returns when clear", { className: "attn-hint" }),
-    );
-
-    const rail = doc.createElement("div");
-    rail.className = "attn-rail";
-    for (const item of lane.items) {
-      const card = doc.createElement("button");
-      card.type = "button";
-      card.className = `attn-card is-${item.reason}${ctx.selectedSeat === item.seat ? " is-hi" : ""}`;
-      card.setAttribute("data-seat", item.seat);
-
-      const topRow = doc.createElement("div");
-      topRow.className = "attn-card-top";
-      const seatObj = ctx.objects.get(item.seat);
-      const starRule = /** @type {{ hub?: unknown } | undefined} */ (ctx.rules?.["star"]);
-      const isHubSeat = typeof starRule?.hub === "string" && starRule.hub === item.seat;
-      const attState =
-        item.reason === "failed"
-          ? "failed"
-          : item.reason === "blocked" || item.reason === "ask"
-            ? "blocked"
-            : stateClass(seatObj?.["state"]);
-      const avCfg = getSeatAvatar(item.seat, {
-        line: ctx.line ?? null,
-        title: item.title,
-        isHub: isHubSeat,
-      });
-      const avEl = createAvatarMedallion(doc, avCfg, {
-        size: 24,
-        state: attState,
-        interactive: ctx.onCustomizeAvatar !== undefined,
-        title: `${item.title} · click to customize avatar`,
-      });
-      if (ctx.onCustomizeAvatar !== undefined) {
-        avEl.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          ctx.onCustomizeAvatar?.(item.seat, avEl);
-        });
-      }
-      const tagText =
-        item.reason === "failed"
-          ? "fail"
-          : item.reason === "blocked"
-            ? item.priority
-            : item.reason === "ask"
-              ? "waiting"
-              : item.pct !== null
-                ? `${item.pct}%`
-                : "high";
-      topRow.append(
-        avEl,
-        te(doc, "span", item.title, { className: "attn-card-name" }),
-        ...(tagText !== null && tagText !== ""
-          ? [te(doc, "span", tagText, { className: "attn-tag" })]
-          : []),
-      );
-      card.append(topRow, te(doc, "div", clip(item.subtitle, 76), { className: "attn-card-sub" }));
-
-      if (item.pct !== null && (item.healthTier === "critical" || item.healthTier === "warm")) {
-        const bar = doc.createElement("span");
-        bar.className = `attn-card-bar is-${item.healthTier}`;
-        const fill = doc.createElement("i");
-        fill.style.width = `${Math.min(100, Math.max(8, item.pct))}%`;
-        bar.append(fill);
-        card.append(bar);
-      }
-
-      card.addEventListener("mouseenter", () => activeSetHover?.(item.seat));
-      card.addEventListener("mouseleave", () => activeSetHover?.(null));
-      card.addEventListener("focus", () => activeSetHover?.(item.seat));
-      card.addEventListener("blur", () => activeSetHover?.(null));
-      card.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        ctx.onSelectSeat(item.seat);
-      });
-      rail.append(card);
-    }
-
-    swimlaneEl.replaceChildren(head, rail);
-    swimlaneEl.hidden = false;
-    stageEl?.classList.add("has-attn-lane");
+    stageEl?.classList.remove("has-attn-lane");
   };
 
   const vpW = Math.max(820, Math.round(viewportEl.clientWidth - 24));
@@ -321,7 +220,6 @@ export function renderTerritoryCanvas(ctx) {
     ].join("|");
     const hit = TERRITORY_RENDER_CACHE.get(graphHost);
     if (hit !== undefined && hit.sig === sig && graphHost.firstChild !== null) {
-      activeSetHover = hit.setHover;
       syncAttentionSwimlane(hit.lay);
       return hit.lay;
     }
@@ -1431,160 +1329,9 @@ export function renderTerritoryCanvas(ctx) {
         const s = nEl.getAttribute("data-seat") ?? "";
         nEl.classList.toggle("is-hover-peer", seatName !== null && peers.has(s));
       }
-      for (const gEl of svg.querySelectorAll(".t-ghost-slot[data-ghost-seat]")) {
-        const s = gEl.getAttribute("data-ghost-seat") ?? "";
-        gEl.classList.toggle("is-hi", seatName !== null && s === seatName);
-      }
-      if (swimlaneEl !== null) {
-        for (const cEl of swimlaneEl.querySelectorAll(".attn-card[data-seat]")) {
-          const s = cEl.getAttribute("data-seat") ?? "";
-          cEl.classList.toggle("is-hi", seatName !== null && s === seatName);
-        }
-      }
     };
-    activeSetHover = setHoverSeatFocus;
-
-    // 9b. Recognizable Grey Seat Placeholders for seats currently standing in "Needs you" on the left
-    if (lay.attentionGhosts.length > 0 && !isPerm) {
-      const ghostLayer = svgEl(doc, "g", { class: "t-layer-ghosts" });
-      let ghostClipIdx = 0;
-      for (const gh of lay.attentionGhosts) {
-        const reasonLabel = gh.reasonLabel || gh.reason;
-        const gg = svgEl(doc, "g", {
-          class: `t-ghost-slot is-${gh.reason}${ctx.selectedNodes.has(gh.seat) ? " is-multi-sel" : ""}`,
-          "data-seat": gh.seat,
-          "data-ghost-seat": gh.seat,
-          tabindex: "0",
-          role: "button",
-          "aria-label": visible(
-            `${gh.title} — in Needs you (${reasonLabel}). Click to go to its card on the left.`,
-          ),
-        });
-        gg.append(
-          svgEl(doc, "rect", {
-            x: gh.x,
-            y: gh.y,
-            width: gh.w,
-            height: gh.h,
-            rx: 8,
-            class: "t-ghost-box",
-          }),
-        );
-
-        const cid = `bat-gclip-${ghostClipIdx++}`;
-        const cp = svgEl(doc, "clipPath", { id: cid });
-        cp.append(
-          svgEl(doc, "rect", {
-            x: gh.x + 3,
-            y: gh.y + 2,
-            width: Math.max(10, gh.w - 6),
-            height: Math.max(10, gh.h - 4),
-            rx: 6,
-          }),
-        );
-        defs.append(cp);
-
-        const inner = svgEl(doc, "g", {
-          "clip-path": `url(#${cid})`,
-          "pointer-events": "none",
-        });
-        const avPadY = 11;
-        const avSize = Math.max(24, gh.h - avPadY * 2);
-        const avX = gh.x + 8;
-        const avY = gh.y + avPadY;
-        const textLeft = avX + avSize + 7;
-        const avWrap = svgEl(doc, "g", { class: "t-ghost-avatar" });
-        const avCfg = getSeatAvatar(gh.seat, {
-          line: ctx.line ?? null,
-          title: gh.title,
-          isHub: false,
-        });
-        appendSvgPeekingAvatar(doc, avWrap, avCfg, {
-          x: avX,
-          y: avY,
-          w: avSize,
-          h: avSize,
-          rx: 6,
-          state: gh.reason === "failed" ? "failed" : "blocked",
-          seat: gh.seat,
-        });
-        inner.append(avWrap);
-
-        const hostKey = hostIconName(typeof gh.obj?.["host"] === "string" ? gh.obj["host"] : null);
-        appendSvgIcon(doc, inner, hostKey, gh.x + gh.w - 21, gh.y + 11, 12, "t-ghost-ic");
-
-        const gn = svgEl(doc, "text", {
-          x: textLeft,
-          y: gh.y + 22,
-          class: "t-ghost-name",
-        });
-        gn.textContent = visible(clip(gh.title, 11));
-        const gt = svgEl(doc, "text", {
-          x: textLeft,
-          y: gh.y + 39,
-          class: "t-ghost-lbl",
-        });
-        gt.textContent = visible(`← Needs you · ${reasonLabel}`);
-        inner.append(gn, gt);
-        gg.append(inner);
-
-        const jumpToLeftCard = () => {
-          hideTip();
-          if (swimlaneEl !== null) {
-            for (const cEl of swimlaneEl.querySelectorAll(".attn-card[data-seat]")) {
-              if (cEl.getAttribute("data-seat") === gh.seat) {
-                const btn = /** @type {HTMLElement} */ (cEl);
-                btn.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
-                btn.classList.remove("is-jump-target");
-                void btn.offsetWidth;
-                btn.classList.add("is-jump-target");
-                btn.focus?.();
-                setHoverSeatFocus(gh.seat);
-                return;
-              }
-            }
-          }
-          ctx.onSelectSeat(gh.seat);
-        };
-
-        gg.addEventListener("mouseenter", () => setHoverSeatFocus(gh.seat));
-        gg.addEventListener("mouseleave", () => {
-          setHoverSeatFocus(null);
-          hideTip();
-        });
-        gg.addEventListener("focus", () => setHoverSeatFocus(gh.seat));
-        gg.addEventListener("blur", () => {
-          setHoverSeatFocus(null);
-          hideTip();
-        });
-        gg.addEventListener("mousemove", (e) => {
-          showTip(
-            e,
-            `${gh.title} · ← Needs you (${reasonLabel})`,
-            `${clip(gh.subtitle || reasonLabel, 96)} · Click to go to its card on the left`,
-          );
-        });
-        gg.addEventListener("pointerdown", (e) => {
-          e.stopPropagation();
-        });
-        gg.addEventListener("click", (e) => {
-          e.stopPropagation();
-          jumpToLeftCard();
-        });
-        gg.addEventListener("keydown", (e) => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            e.stopPropagation();
-            jumpToLeftCard();
-          }
-        });
-        ghostLayer.append(gg);
-      }
-      svg.append(ghostLayer);
-    }
 
     // 10. Hub Command Core (Octagonal Nucleus) & Seat Pods (Tactile Capsules)
-    let nodeClipIdx = 0;
     for (const n of lay.nodes) {
       if (n.elevated && !isPerm) continue;
       const st = stateClass(n.obj["state"]);
@@ -1716,14 +1463,6 @@ export function renderTerritoryCanvas(ctx) {
                   ? "working"
                   : null;
           if (sheenKind !== null) {
-            const cid = `bat-nclip-${nodeClipIdx++}`;
-            const cp = svgEl(doc, "clipPath", { id: cid });
-            cp.append(svgEl(doc, "rect", { x: n.x, y: n.y, width: n.w, height: n.h, rx: 8 }));
-            defs.append(cp);
-            const sheenG = svgEl(doc, "g", {
-              "clip-path": `url(#${cid})`,
-              "pointer-events": "none",
-            });
             const gradId =
               sheenKind === "failed"
                 ? "bat-wash-fail"
@@ -1732,17 +1471,18 @@ export function renderTerritoryCanvas(ctx) {
                   : sheenKind === "working"
                     ? "bat-wash-working"
                     : "bat-wash-done";
-            sheenG.append(
+            ng.append(
               svgEl(doc, "rect", {
-                x: n.x - n.w,
+                x: n.x,
                 y: n.y,
-                width: n.w * 3,
+                width: n.w,
                 height: n.h,
+                rx: 8,
                 fill: `url(#${gradId})`,
+                "pointer-events": "none",
                 class: `t-state-sheen is-${sheenKind}`,
               }),
             );
-            ng.append(sheenG);
           }
         }
         if (!n.isBlackbox) {
@@ -2557,7 +2297,7 @@ export function renderTerritoryCanvas(ctx) {
   }
   const doneSig = graphHost.dataset["pendingSig"];
   if (doneSig !== undefined && doneSig !== "") {
-    TERRITORY_RENDER_CACHE.set(graphHost, { sig: doneSig, lay, setHover: activeSetHover });
+    TERRITORY_RENDER_CACHE.set(graphHost, { sig: doneSig, lay });
   }
   return lay;
 }
