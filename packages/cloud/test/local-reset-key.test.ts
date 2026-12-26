@@ -113,6 +113,7 @@ test("device reset-key: the command, the local process with its cloud link, this
     stderr: new PassThrough(),
     signal: new AbortController().signal,
     json: true,
+    language: async () => "en",
     connect: () => Client.connect({ client: { kind: "test" }, home, autospawn: false }),
     emit: (result) => {
       const o = result as Record<string, unknown>;

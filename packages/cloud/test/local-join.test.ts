@@ -175,6 +175,7 @@ test("device join to connected: the command, this cloud and the local process's 
     stderr: new PassThrough(),
     signal: new AbortController().signal,
     json: true,
+    language: async () => "en",
     connect: async () =>
       ({
         request: async (op: string) => {

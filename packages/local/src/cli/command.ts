@@ -5,6 +5,7 @@
 import type { Readable, Writable } from "node:stream";
 import type { ParseArgsOptionsConfig } from "node:util";
 import type { Client } from "../client.ts";
+import type { Language } from "./language.ts";
 
 /** Exit codes (4.13): an outside contract, since sessions branch on them. */
 export const EXIT = {
@@ -73,6 +74,11 @@ export interface CommandContext {
    * session variables cleared (4.13 "接入命令").
    */
   inHostSession?: () => Promise<boolean>;
+  /**
+   * The language of what is written there (language.ts languageFor): `zh` for a person at a terminal
+   * whose system or choice says so, else `en`. Found out once for each stream, when first asked.
+   */
+  language: (stream: "stdout" | "stderr") => Promise<Language>;
   /** The builtin host this command runs in by its process tree (session-env.ts hostOfSession). */
   hostAbove?: () => Promise<string | null>;
   /** The global --line, when given (a command that takes a line name itself reads it here). */

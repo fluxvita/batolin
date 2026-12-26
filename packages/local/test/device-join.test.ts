@@ -386,6 +386,7 @@ describe("batolin device join", () => {
       }) as unknown as CommandContext["stderr"],
       signal: stop.signal,
       json: true,
+      language: async () => "en",
       connect: async () =>
         ({
           request: async (op: string, _p: unknown, o: { signal?: AbortSignal } = {}) => {

@@ -70,6 +70,7 @@ function rig(t: TestContext, o: { join?: boolean; connect?: () => never } = {}):
     stderr,
     signal: stop.signal,
     json: true,
+    language: async () => "en",
     connect:
       o.connect ??
       (async () =>

@@ -73,6 +73,8 @@ const { main } = (await import(
 )) as typeof import("../../src/cli/main.ts");
 processTreeForTests.inHostSession = async () => false;
 processTreeForTests.hostOfSession = async () => null;
+// Whatever language this computer is set to (0054).
+process.env["BATOLIN_LANG"] ??= "en";
 
 if (process.env[E2E_TERMINAL_ENV] === "1") {
   for (const stream of [process.stdin, process.stdout, process.stderr]) {
