@@ -49,6 +49,34 @@ export const en = {
   who_on: "To be confirmed by {account} on the device {device}, who runs: {command}",
   who: "To be confirmed by {account} on one of its devices, who runs: {command}",
   who_unknown: "To be confirmed by the account that confirms it now, which runs: {command}",
+
+  no_terminal_left:
+    "Not in a terminal and no --passphrase-file: submitted, not confirmed. {who} (it expires at about {time}; nothing changes until it is confirmed)",
+  waiting_for_it: "Waiting for it… (nothing changes until then)",
+  confirm_now: "Confirm it now with this device's confirm key?",
+  pick_confirm: "Confirm it",
+  pick_reject: "Reject it",
+  pick_leave: "Not now: leave it pending",
+  typed_choice: "{question} y: confirm, r: reject, anything else: leave it pending [y/r/N] ",
+  left_until:
+    "Left pending: confirm it later with: {command} (it expires at {time}; nothing changes until it is confirmed), or reject it with: {reject}",
+  left: "Left pending: confirm it later with: {command} (nothing changes until it is confirmed), or reject it with: {reject}",
+  still_pending: "{why}. It is still pending: {command}",
+  sent_lost: "Sent; its answer was lost with the connection: waiting for the result",
+  confirmed_then: "Confirmed here. {who}",
+  on_a_device: "batolin confirm {id} (on one of your devices)",
+  wait_confirmation: "Waiting for the confirmation… (nothing changes until then)",
+  ended: "{what} is {state}; nothing changed, {unchanged}",
+  ended_why: "{what} is {state} ({reason}); nothing changed, {unchanged}",
+  not_yet:
+    "{what} is not confirmed yet; nothing changed, {unchanged} (the proposal can still be confirmed)",
+  not_known:
+    "{at} cannot be reached, so it is not known whether {what} was confirmed; nothing changed on this computer. That shows once connected",
+  too_late:
+    "{at} cannot be reached, and the time to confirm {what} is over; nothing changed on this computer. If it was confirmed elsewhere in time, that shows once connected",
+  answer_not_shown: "the local process's answer to cloud.propose cannot be shown",
+  at_hub: "the hub",
+  at_cloud: "the cloud",
 } as const;
 
 export const zh: Chinese<typeof en> = {
@@ -100,6 +128,41 @@ export const zh: Chinese<typeof en> = {
   who_on: ["12527501", "还要 {account} 在电脑 {device} 上确认，执行：{command}"],
   who: ["b46c4627", "还要 {account} 在自己的一台电脑上确认，执行：{command}"],
   who_unknown: ["51c80cb9", "还要由此刻能确认的那个账号确认，执行：{command}"],
+
+  no_terminal_left: [
+    "8b35b582",
+    "不在终端里，也没有给 --passphrase-file：已提交，还没有确认。{who}（大约 {time} 过期；确认之前什么都不变）",
+  ],
+  waiting_for_it: ["31334e26", "在等……（确认之前什么都不变）"],
+  confirm_now: ["fcd6f36f", "现在用这台电脑的确认密钥确认吗？"],
+  pick_confirm: ["3f587de3", "确认"],
+  pick_reject: ["8e44049b", "拒绝"],
+  pick_leave: ["b0040165", "先放着，以后再定"],
+  typed_choice: ["349bbf87", "{question} y 确认，r 拒绝，其他：先放着 [y/r/N] "],
+  left_until: [
+    "279f1545",
+    "先放着。{time} 之前可以确认：{command}；要拒绝：{reject}。确认之前什么都不变",
+  ],
+  left: ["96171940", "先放着，以后可以确认：{command}；要拒绝：{reject}。确认之前什么都不变"],
+  still_pending: ["e40955fa", "{why}。提案还在，可以再确认：{command}"],
+  sent_lost: ["b65e141b", "已经发出去了，但连接断了，没收到答复：正在等结果"],
+  confirmed_then: ["be0c2b9d", "这边已确认。{who}"],
+  on_a_device: ["a82fad1e", "batolin confirm {id}（在你的一台电脑上）"],
+  wait_confirmation: ["ff038815", "在等确认……（确认之前什么都不变）"],
+  ended: ["4bfd4af9", "{what}：{state}。什么都没有变。{unchanged}"],
+  ended_why: ["141423f8", "{what}：{state}（{reason}）。什么都没有变。{unchanged}"],
+  not_yet: ["85de152e", "{what} 还没有确认。什么都没有变。{unchanged}（之后仍可以确认）"],
+  not_known: [
+    "fb1e61d2",
+    "连不上{at}，不知道 {what} 有没有确认。这台电脑上什么都没有变，连上之后会看到结果",
+  ],
+  too_late: [
+    "ffa0600b",
+    "连不上{at}，{what} 的确认时限也过了。这台电脑上什么都没有变。如果过期之前在别处确认过，连上之后会看到",
+  ],
+  answer_not_shown: ["67b564a5", "后台进程对 cloud.propose 的回复没法显示"],
+  at_hub: ["03cd90c9", "局域网中枢"],
+  at_cloud: ["51c1d66e", "云端"],
 };
 
 export const confirmWords = (language: Language) => speaker(en, zh, language);

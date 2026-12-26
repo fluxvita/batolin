@@ -118,6 +118,7 @@ function fake(
   const stderr = new PassThrough();
   stderr.on("data", (d: Buffer) => err.push(d.toString()));
   const ctx = {
+    language: async () => "en",
     env: { BATOLIN_HOME: sb.home, PATH: "/usr/bin:/bin" },
     stdin: Readable.from([]),
     stdout: new PassThrough(),
@@ -145,6 +146,7 @@ function fake(
     } = {},
   ) =>
     confirmHere(ctx, {
+      language: "en",
       command: "batolin rules push",
       submitted: { proposal_id: ID, confirm_url: h.url ?? null, confirm_by: h.by ?? null },
       kind: o.expect ?? "line.rules",
@@ -170,7 +172,8 @@ function fake(
         command: "batolin line share",
         kind: o.kind ?? "line.rules",
         params: { line: "team" },
-        doing: "put team on the hub",
+        toConfirm: "To put team on the hub, confirm at:",
+        language: "en",
         what: "putting team on the hub",
         unchanged: "team stays this device's own",
         values: { "passphrase-file": passFile },

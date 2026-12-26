@@ -120,7 +120,7 @@ export function deviceResetKeyCommand(deps: ResetKeyDeps = {}): Command {
           ctx.emit({ state: "pending", ...submitted }, () =>
             [
               `To revoke this device (${file.device_id}) on ${file.origin}, confirm at:`,
-              `  ${confirmWhere(submitted)}`,
+              `  ${confirmWhere(submitted, "en")}`,
               force
                 ? "Not waiting for it (--force)."
                 : "Waiting for the confirmation… (the old key stays in use until then)",
@@ -133,12 +133,13 @@ export function deviceResetKeyCommand(deps: ResetKeyDeps = {}): Command {
           // On a LAN hub, confirmed right here when this account confirms it (4.13); left
           // pending (by the person, or nothing to confirm it with here): not waited for.
           const done = await confirmHere(ctx, {
+            language: "en",
             command: "batolin device reset-key",
             submitted,
             kind: "device.revoke",
             passphraseFile:
               typeof values["passphrase-file"] === "string" ? values["passphrase-file"] : undefined,
-            ask: deps.ask ?? (inTerminal(ctx) ? (q) => askInTerminal(ctx, q) : null),
+            ask: deps.ask ?? (inTerminal(ctx) ? (q) => askInTerminal(ctx, q, "en") : null),
           });
           if (done === "leave" || done === "left") {
             throw new LeftPending(
@@ -154,6 +155,7 @@ export function deviceResetKeyCommand(deps: ResetKeyDeps = {}): Command {
             client as Client,
             submitted.proposal_id,
             {
+              language: "en",
               what: "the revocation",
               unchanged: "the old key stays in use",
               ms: timeoutS * 1000,

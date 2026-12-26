@@ -61,7 +61,7 @@ test("yes by default: Enter alone, but not another word", async () => {
 // Fails if Ctrl-C at a question is taken for an answer: the command would go on to its next one.
 test("Ctrl-C ends the command, as its signal does", async () => {
   await assert.rejects(yesNo(terminal("y\x03").ctx, "Write it?", true), { name: "AbortError" });
-  await assert.rejects(askInTerminal(terminal("\x03").ctx, "Confirm it now?"), {
+  await assert.rejects(askInTerminal(terminal("\x03").ctx, "Confirm it now?", "en"), {
     name: "AbortError",
   });
   const stop = new AbortController();
@@ -81,7 +81,7 @@ test("confirm, reject, or not now", async () => {
     ["n\r", "leave"],
     ["ry\r", "leave"],
   ] as const) {
-    assert.equal(await askInTerminal(terminal(typed).ctx, "Confirm it now?"), want, typed);
+    assert.equal(await askInTerminal(terminal(typed).ctx, "Confirm it now?", "en"), want, typed);
   }
 });
 

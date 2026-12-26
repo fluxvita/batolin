@@ -481,7 +481,7 @@ class Step {
     )
       .map((l) => l.line)
       .filter((l) => l !== "default");
-    const shared = (await cloudLines(this.ctx, client)).lines;
+    const shared = (await cloudLines(this.ctx, client, "en")).lines;
     const picked = await this.d.choose(
       {
         title: "Which line do your computers share?",
@@ -647,7 +647,7 @@ class Step {
    * when the hub does not know the request (an older one) or lists none.
    */
   private async wantedLines(): Promise<string[]> {
-    const { lines: here } = await cloudLines(this.ctx, await this.ctx.connect());
+    const { lines: here } = await cloudLines(this.ctx, await this.ctx.connect(), "en");
     let listed: string[] = [];
     try {
       const r = await this.control("line.available");

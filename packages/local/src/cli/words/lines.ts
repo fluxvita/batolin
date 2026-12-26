@@ -1,0 +1,111 @@
+// The words of `batolin line share` and `batolin device lines add`. What of a line is seen by
+// everyone who takes part in it is told before it is shared, as fully in both languages.
+
+import { type Chinese, type Language, speaker } from "./catalogue.ts";
+
+export const en = {
+  one_line: "takes one line",
+  some_lines: "takes one line or more",
+  bad_line: "{given} is not a line name",
+  timeout_form: "--timeout is whole seconds",
+  not_joined: "this device has not joined a cloud or a LAN hub: batolin device join first",
+
+  default_stays: "the default line is every device's own: it is not shared",
+  shared_already: "line {line} is on {at} already: its rules change with rules push",
+  no_rules: "line {line} has no rules file to share (lines/{line}/rules.json)",
+  long_rules: "the rules file of {line} is longer than {kib} KiB",
+  bad_rules: "the rules file of {line} is not valid: nothing submitted",
+  star_unbound: "/star/hub: the hub {seat} must be bound to a device in devices",
+  goes_along:
+    "When you share {line}, its name and description go along. Everyone who takes part in the line sees them:",
+  its_name: "  name: {title}",
+  its_about: "  about: {about}",
+  change_first:
+    "To change them, do not confirm this: run batolin line describe {line}, then share it again.",
+  seats_along: "its seats here go on {at} too: {names}",
+  sources_along: "its sources here go on {at} too: {names}",
+  not_by_rules:
+    "not registered by the rules of {line} as they are, and can send nothing there: {names} (list each in sources, and bind it to this device, {device}, in devices)",
+  share_at: "To put {line} on {at}, confirm at:",
+  sharing: "putting {line} on {at}",
+  stays_own: "{line} stays this device's own",
+  shared:
+    "{line} is on {at}, and this device takes part in it (confirmed); lines/{line}/rules.json is now the draft of its rules",
+  shared_soon:
+    "{line} is on {at} (confirmed); this device takes part in it once its local process hears of it",
+  registered: "registered on {at}: {count} ({names})",
+  not_registered: "not registered on {at}: {kind} {name}: {why}",
+  no_answer: "no answer yet (batolin doctor says how it stands)",
+  kind_seat: "seat",
+  kind_source: "source",
+
+  takes_part: "this device takes part in {line} already",
+  of_line: "{line}: {text}",
+  part_at: "To have this device take part in {lines}, confirm at:",
+  taking_part: "taking part in {lines}",
+  lines_stay: "this device's lines stay as they are",
+  takes_part_now: "this device takes part in {lines} (confirmed)",
+  lines_changed:
+    "this device's lines changed before it was confirmed; nothing changed: run batolin device lines add {lines} again",
+} as const;
+
+export const zh: Chinese<typeof en> = {
+  one_line: ["a06b9ef4", "只写一条 line"],
+  some_lines: ["9a425a00", "至少写一条 line"],
+  bad_line: ["48fd3361", "{given} 不能当 line 的名字"],
+  timeout_form: ["7c8aeac4", "--timeout 是整数，单位是秒"],
+  not_joined: ["de02054f", "这台电脑没有加入云端或局域网中枢：先执行 batolin device join"],
+
+  default_stays: ["51ca7137", "default 这条 line 是每台电脑自己的，不共享"],
+  shared_already: ["4f05d0ac", "line {line} 已经在{at}上。要改它的规则，用 rules push"],
+  no_rules: ["df0b72a6", "line {line} 没有规则文件，没法共享（lines/{line}/rules.json）"],
+  long_rules: ["3a1acd03", "{line} 的规则文件超过 {kib} KiB"],
+  bad_rules: ["f7c2746e", "{line} 的规则文件有错，什么都没有提交"],
+  star_unbound: ["ebab3bdb", "/star/hub：中心席位 {seat} 要在 devices 里绑定到一台电脑"],
+  goes_along: [
+    "08cd5b62",
+    "共享 {line} 时，它的名称和说明会一起放上去，参加这条 line 的人都看得到：",
+  ],
+  its_name: ["38169d4d", "  名称：{title}"],
+  its_about: ["57a54e6a", "  说明：{about}"],
+  change_first: [
+    "251b3ef5",
+    "想先改，这次就不要确认：执行 batolin line describe {line} 改好，再共享一次。",
+  ],
+  seats_along: ["b6e89692", "它在这台电脑上的席位也会登记到{at}：{names}"],
+  sources_along: ["22914d7e", "它在这台电脑上的来源也会登记到{at}：{names}"],
+  not_by_rules: [
+    "4ee1d3ee",
+    "照 {line} 现在的规则，这几个来源登记不了，在那边什么都发不了：{names}（把每个都写进 sources，并在 devices 里绑定到这台电脑 {device}）",
+  ],
+  share_at: ["46491a51", "要把 {line} 放到{at}上，到这里确认："],
+  sharing: ["33887077", "把 {line} 放到{at}上"],
+  stays_own: ["6758984d", "{line} 还只在这台电脑上。"],
+  shared: [
+    "e6c11e27",
+    "{line} 已经放到{at}上，这台电脑参加了它（已确认）。lines/{line}/rules.json 现在是它规则的草稿",
+  ],
+  shared_soon: [
+    "49138fcb",
+    "{line} 已经放到{at}上（已确认）。后台进程得知之后，这台电脑就会参加它",
+  ],
+  registered: ["bf961e2c", "已在{at}登记 {count} 个（{names}）"],
+  not_registered: ["63a488b1", "没有在{at}登记：{kind} {name}：{why}"],
+  no_answer: ["d7688aa5", "还没有答复（进展看 batolin doctor）"],
+  kind_seat: ["5d2c13d6", "席位"],
+  kind_source: ["41cf6794", "来源"],
+
+  takes_part: ["279fe422", "这台电脑已经参加了 {line}"],
+  of_line: ["72338381", "{line}：{text}"],
+  part_at: ["c1e3bd9a", "要让这台电脑参加 {lines}，到这里确认："],
+  taking_part: ["465294f4", "参加 {lines}"],
+  lines_stay: ["491d281a", "这台电脑参加的 line 还和原来一样。"],
+  takes_part_now: ["ba5c4c49", "这台电脑参加了 {lines}（已确认）"],
+  lines_changed: [
+    "f4657fc9",
+    "确认之前，这台电脑参加的 line 变了，所以这次什么都没有改：再执行一次 batolin device lines add {lines}",
+  ],
+};
+
+export const linesWords = (language: Language) => speaker(en, zh, language);
+export type LinesWords = ReturnType<typeof linesWords>;

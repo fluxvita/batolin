@@ -27,7 +27,7 @@ const code = (c: string) => (e: unknown) => (e as RequestError).code === c;
 describe("line share's checks (5.10)", () => {
   // Fails if rules the control plane takes are refused here.
   it("taken: valid rules, the hub bound", () => {
-    checkShared("team", '{"version": 1}');
+    checkShared("team", '{"version": 1}', "en");
     checkShared(
       "team",
       JSON.stringify({
@@ -35,6 +35,7 @@ describe("line share's checks (5.10)", () => {
         star: { hub: "orch" },
         devices: [{ device: K1, match: ["orch"] }],
       }),
+      "en",
     );
   });
 
@@ -42,12 +43,15 @@ describe("line share's checks (5.10)", () => {
   // not bound (or bound to another name), too long, default, not a name.
   it("refused before anything is submitted", () => {
     assert.throws(
-      () => checkShared("team", '{"version": 1, "nope": 1}'),
+      () => checkShared("team", '{"version": 1, "nope": 1}', "en"),
       (e: RequestError) => e.code === "bad_request" && Array.isArray(e.details["problems"]),
     );
-    assert.throws(() => checkShared("team", '{"version": 1, "version": 1}'), code("bad_request"));
     assert.throws(
-      () => checkShared("team", JSON.stringify({ version: 2, star: { hub: "orch" } })),
+      () => checkShared("team", '{"version": 1, "version": 1}', "en"),
+      code("bad_request"),
+    );
+    assert.throws(
+      () => checkShared("team", JSON.stringify({ version: 2, star: { hub: "orch" } }), "en"),
       (e: RequestError) => e.code === "bad_request" && /\/star\/hub/.test(e.message),
     );
     assert.throws(
@@ -59,13 +63,14 @@ describe("line share's checks (5.10)", () => {
             star: { hub: "orch" },
             devices: [{ device: K1, match: ["dev"] }],
           }),
+          "en",
         ),
       code("bad_request"),
     );
     const long = `{"version": 1, "names": ["${"a".repeat(RULES_TEXT_MAX_BYTES)}"]}`;
-    assert.throws(() => checkShared("team", long), /longer than 256 KiB/);
-    assert.throws(() => checkShared("default", '{"version": 1}'), code("bad_request"));
-    assert.throws(() => checkShared("no such", '{"version": 1}'), UsageError);
+    assert.throws(() => checkShared("team", long, "en"), /longer than 256 KiB/);
+    assert.throws(() => checkShared("default", '{"version": 1}', "en"), code("bad_request"));
+    assert.throws(() => checkShared("no such", '{"version": 1}', "en"), UsageError);
   });
 });
 
@@ -81,6 +86,7 @@ function runner(t: TestContext, env: NodeJS.ProcessEnv = {}) {
     },
   } as unknown as Client;
   const ctx = {
+    language: async () => "en",
     env: { BATOLIN_HOME: sb.home, PATH: "/usr/bin:/bin", ...env },
     stdin: Readable.from([]),
     stdout: new PassThrough(),
@@ -205,10 +211,10 @@ describe("waiting for a line's rules to be pulled here (5.0)", () => {
     const p = pulling(t, 3);
     p.join();
     const deps = { sleep: async () => {} };
-    assert.equal(await pulledHere(p.ctx, p.client, "team", deps), true);
+    assert.equal(await pulledHere(p.ctx, p.client, "team", "en", deps), true);
     assert.equal(p.asked.filter((o) => o === "line.list").length, 4);
     const never = pulling(t, 0);
-    assert.equal(await pulledHere(never.ctx, never.client, "team", deps), false);
+    assert.equal(await pulledHere(never.ctx, never.client, "team", "en", deps), false);
   });
 
   // Fails if line share returns before the line's rules are pulled here (the draft's base not
@@ -403,6 +409,7 @@ describe("device lines remove: here at once (0035)", () => {
     let told = false;
     const out: unknown[] = [];
     const ctx = {
+      language: async () => "en",
       env: { BATOLIN_HOME: sb.home, PATH: "/usr/bin:/bin" },
       stdin: Readable.from([]),
       stdout: new PassThrough(),

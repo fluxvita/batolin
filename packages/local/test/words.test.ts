@@ -11,6 +11,7 @@ import * as approve from "../src/cli/words/device-approve.ts";
 import * as join from "../src/cli/words/device-join.ts";
 import * as hub from "../src/cli/words/hub.ts";
 import * as language from "../src/cli/words/language.ts";
+import * as lines from "../src/cli/words/lines.ts";
 import * as menu from "../src/cli/words/menu.ts";
 import * as passphrase from "../src/cli/words/passphrase.ts";
 import * as shared from "../src/cli/words/shared.ts";
@@ -32,6 +33,7 @@ const CATALOGUES: Record<
   "device-join": join,
   hub,
   language,
+  lines,
   menu,
   passphrase,
   shared,
@@ -108,7 +110,7 @@ const HELP = new Set(
 
 /** The files that write what a command said in Chinese says; what in them stays English, and why. */
 const SAID_BY: Record<string, string[]> = {
-  confirm: ["commands/confirm.ts", "confirm-page.ts"],
+  confirm: ["commands/confirm.ts", "confirm-page.ts", "confirming.ts"],
   "device approve": ["commands/device-approve.ts", "confirm-page.ts"],
   "device join": [
     "commands/device-join.ts",
@@ -116,13 +118,16 @@ const SAID_BY: Record<string, string[]> = {
     "../cloud/lan-join.ts",
     "../cloud/own-hub.ts",
   ],
+  "device lines add": ["commands/device-lines.ts", "cloud-lines.ts", "coming-along.ts"],
   "hub start": ["commands/hub.ts"],
   "hub status": ["commands/hub.ts"],
   "hub stop": ["commands/hub.ts"],
   language: ["commands/language.ts"],
+  "line share": ["commands/line-share.ts", "cloud-lines.ts", "proposal-wait.ts"],
 };
 /** Commands of such a file that are English still: each from where it begins to its end. */
 const ENGLISH_STILL: Record<string, string[]> = {
+  "commands/device-lines.ts": ["deviceLines", "deviceLinesRemove"],
   "commands/hub.ts": [
     "hubUserReset",
     "hubAccept",
@@ -144,6 +149,9 @@ const without = (source: string, names: readonly string[]) =>
 const STAYS: RegExp[] = [
   // Only a session is told so, which reads English.
   /^batolin [a-z ]+ is for operators: /,
+  /^\$\{command\} is for operators: /,
+  // The error's own English: said by its key (cli/passphrase.ts keyTrouble).
+  /^this device's confirm key is gone$/,
   /^\$\{what\} is for an operator: /,
   // What was cut short, for the log: a person is told that it was interrupted.
   /^waiting for the confirmation$/,
