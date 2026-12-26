@@ -359,10 +359,13 @@ describe("session.leave (4.2, 4.13, 4.14)", () => {
     const named = /this session is named like a seat, and is none, so it cannot send: /;
     assert.match(
       await said(),
-      /none, so it cannot send: it left on \d+ \w+; the seat is still there: batolin join team:dev in it takes it again\. Ask your user before you join/,
+      /none, so it cannot send: it left on \d+ \w+; the seat is still there: batolin join team:dev in it takes it again\. Join only if your user has asked for it, or says yes when you ask/,
     );
     ok(await s.from("terminal", "seat.unregister", { seat: "dev" }, { line: "team" }));
-    assert.match(await said(), /cannot send: the seat was removed.* makes the seat anew\. Ask/);
+    assert.match(
+      await said(),
+      /cannot send: the seat was removed.* makes the seat anew\. Join only if/,
+    );
     await s.list(s.sessions.a, s.sessions.b);
     const plain = await said();
     assert.match(plain, /this session is not a seat, so it cannot send: join first/);
