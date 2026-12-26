@@ -125,6 +125,38 @@ const finished = (w: Awaited<ReturnType<typeof world>>, id: string) =>
   w.store.messaging.delivery(id, "dev")?.turnSeen === true;
 
 describe("seat.report (4.14)", () => {
+  // Fails if what an adapter notes of its host is lost, stays once it is over, or one of no known
+  // word is shown or refuses the report; if the batches in a row are counted wrong; or a seat's own
+  // connection may say it.
+  it("host_note: what is so now, and for how many batches", async (t) => {
+    const s = await setup(t);
+    const noted = () => s.states.view("default", "dev")?.hostNote ?? null;
+    const batch = (note: string | null) => {
+      const extra = note === null ? {} : { host_note: note };
+      s.fromAdapter("busy", extra);
+      s.fromAdapter("idle", { ...extra, turn: "end" });
+    };
+    const note = "read_only_for_now";
+    s.fromAdapter("busy", { host_note: note });
+    assert.deepEqual(noted(), { note, batches: 0 });
+    batch(note);
+    batch(note);
+    assert.deepEqual(noted(), { note, batches: 2 });
+    s.fromAdapter("busy", { host_note: "retrying" });
+    assert.deepEqual(noted(), { note: "retrying", batches: 0 });
+    batch(note);
+    assert.deepEqual(noted(), { note, batches: 3 }, "one noted otherwise on the way counts");
+    batch(null);
+    assert.equal(noted(), null);
+    batch(note);
+    assert.deepEqual(noted(), { note, batches: 1 });
+    for (const other of ["a word of later", 7]) {
+      s.fromAdapter("idle", { host_note: other });
+      assert.equal(noted(), null);
+    }
+    assert.throws(() => s.fromHook({ turn: "end", host_note: note }), /observed\.host_note/);
+  });
+
   // Fails if a report of the wrong shape or from the wrong caller is taken.
   it("who may report what", async (t) => {
     const s = await setup(t);
@@ -863,6 +895,30 @@ describe("a turn a host error ended (4.11, 4.16)", () => {
     });
   const view = (s: Awaited<ReturnType<typeof setup>>) => s.states.view("default", "dev");
 
+  it("attention: the class as its reason, until a new turn or seat clear; none for a wait on a person", async (t) => {
+    for (const [error, reason] of [
+      ["account", "account"],
+      ["quota", "quota"],
+      ["request", "host_error"],
+      ["something_new", "host_error"],
+    ] as const) {
+      const s = await setup(t);
+      s.fromAdapter("idle");
+      s.fromHook({ turn: "end", background_tasks: 0, error });
+      const a = view(s)?.attention;
+      assert.equal(a?.reason, reason);
+      assert.equal(a?.error, error === "something_new" ? "unknown" : error);
+      if (error === "account") s.fromHook({ turn: "start" });
+      else s.states.clearHostError("default", "dev");
+      assert.equal(view(s)?.attention, null);
+      assert.notEqual(s.state(), "blocked");
+    }
+    const w = await setup(t);
+    w.fromAdapter("waiting");
+    assert.equal(w.state(), "blocked");
+    assert.equal(view(w)?.attention, null);
+  });
+
   // Fails if a turn the hook says a host error ended is taken for done (idle), or the seat is
   // not counted as idle where 4.16 says (stopping once idle, delivery).
   it("the hook's error at a turn end: blocked, and idle-like", async (t) => {
@@ -879,6 +935,11 @@ describe("a turn a host error ended (4.11, 4.16)", () => {
     assert.equal(s.state(), "blocked");
     assert.equal(view(s)?.waitingFor, null);
     assert.equal(view(s)?.hostError, true);
+    assert.deepEqual(view(s)?.attention, {
+      reason: "host_error",
+      since: view(s)?.since,
+      error: "transient",
+    });
     assert.equal(s.states.isIdle("default", "dev"), true);
     assert.equal(s.states.deliveryState("default", "dev"), "idle");
     // A class this process does not know counts as unknown: still a host error.
@@ -942,6 +1003,7 @@ describe("a turn a host error ended (4.11, 4.16)", () => {
     s.fromAdapter("waiting", {}, { waiting_for: "permission prompt" });
     assert.equal(s.state(), "blocked");
     assert.equal(view(s)?.hostError, false);
+    assert.equal(view(s)?.attention, null, "the person is asked, whatever ended the turn before");
     assert.equal(s.states.isIdle("default", "dev"), false);
     assert.notEqual(view(s)?.since, since, "a new reason: since restarts");
   });
@@ -1310,6 +1372,11 @@ describe("a turn a host error ended: the order of reports (4.11, 4.16)", () => {
     });
     t.after(() => again.stop());
     assert.equal(again.view("default", "dev")?.state, "unknown", "until the adapter reports");
+    assert.equal(
+      again.view("default", "dev")?.attention,
+      null,
+      "and no reason for a state not known",
+    );
     const handler = again.handlers()[0]?.[1] as (ctx: RequestContext) => unknown;
     handler({
       conn: {} as Conn,
@@ -1327,6 +1394,7 @@ describe("a turn a host error ended: the order of reports (4.11, 4.16)", () => {
       },
     });
     assert.equal(again.view("default", "dev")?.state, "blocked");
+    assert.equal(again.view("default", "dev")?.attention?.reason, "quota");
     // Cleared, it is cleared in the store too.
     o.hookAt(7000, { turn: "start" });
     assert.equal(s.w.store.identities.instance(s.instance.seq)?.hostError, null);

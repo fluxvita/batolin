@@ -281,6 +281,44 @@ test("an empty account variable is not handed to the host", (t) => {
   assert.deepEqual(seen(later?.start.env), [undefined, undefined, ""]);
 });
 
+// Fails if a declaration without a prompt has null sent to its host's adapter, which takes a text:
+// Claude Code was given the word "null", and Codex did not start and said nothing.
+for (const kind of ["claude-code", "codex", "antigravity", "dsh"]) {
+  test(`${kind}: no prompt in the declaration is an empty text, at a launch and after`, (t) => {
+    const start = { argv: ["host"], cwd: "/srv/app" };
+    const w = world(t, { version: 1, seats: [seat("dev", { kind, start })] });
+    w.adapters.up.add(kind);
+    const l = w.launcher();
+    const ev = w.adapters.last();
+    assert.equal(ev.start.prompt, "");
+    const started = { launch: ev.launch, host: kind, session_id: "s-1", pid: 4242 };
+    const { instance } = l.started(started) as { instance: string };
+    assert.equal(l.perBatchLaunch("default", "dev", instance)?.start.prompt, "");
+  });
+}
+
+// Fails if a seat with no prompt, launched by an earlier version, is taken after the upgrade for one
+// whose start changed (4.8): it would begin a new session in place of going on with its own.
+test("no prompt, launched before the upgrade: not changed, its session gone on with", (t) => {
+  const w = world(t, {
+    version: 1,
+    seats: [seat("dev", { start: { argv: ["claude"], cwd: "/srv/app" } })],
+  });
+  const before = w.launcher();
+  const { instance } = startLast(w, before) as { instance: string };
+  // As 0.3.0 keeps them, to the letter.
+  const kept = '["claude-code",["claude"],"/srv/app",null,null,[],[],[]]';
+  assert.equal(w.store.launcher.seat("default", "dev").lastLaunchStart, kept);
+  const { launch } = w.adapters.last();
+  assert.equal(JSON.parse(w.store.launcher.launch(launch)?.runSpec ?? "{}").prompt, null);
+  before.stop();
+  const after = w.launcher();
+  after.exited({ line: "default", seat: "dev", instance });
+  afterBackoff(w, after);
+  assert.equal(w.adapters.launches.length, 2);
+  assert.deepEqual([w.adapters.last().resume, w.adapters.last().start.prompt], ["s-1", ""]);
+});
+
 // Fails if what a seat's session can write stays on its PATH, at a launch or for a later batch,
 // start.env's own PATH is let through, or what was left out is not recorded, or is each time.
 test("a sandbox that writes: PATH without what the session can write, recorded once", (t) => {
@@ -353,6 +391,17 @@ test("a sandbox that writes: recorded for an instance that runs on, once", (t) =
   );
 });
 
+// Fails if a seat of which it is no longer known how it was started is let in past its endpoint.
+test("a launch whose record says nothing of how it was started: by its own endpoint alone", (t) => {
+  const w = world(t, ONE);
+  const l = w.launcher();
+  startLast(w, l);
+  assert.equal(l.ownEndpointOnly("default", "dev"), false, "no host here needs one");
+  const active = w.store.launcher.active.bind(w.store.launcher);
+  t.mock.method(w.store.launcher, "active", () => active().map((r) => ({ ...r, runSpec: null })));
+  assert.equal(l.ownEndpointOnly("default", "dev"), true);
+});
+
 /** A launcher whose seats of claude-code all need an endpoint of their own (4.14). */
 function withAccess(w: World, over: { shared?: () => boolean } = {}) {
   const open = new Map<string, string>();
@@ -390,6 +439,8 @@ test("a sandboxed seat: an endpoint for each launch, gone with it", (t) => {
   const { instance } = startLast(w, l) as { instance: string };
   const later = l.perBatchLaunch("default", "dev", instance);
   assert.deepEqual([later?.seat_socket, later?.start.env["BATOLIN_SOCKET"]], ["/s/1", "/s/1"]);
+  assert.equal(l.ownEndpointOnly("default", "dev"), true);
+  assert.equal(l.ownEndpointOnly("default", "other"), false, "none batolin started");
   l.exited({ line: "default", seat: "dev", instance });
   assert.equal(open.has(first.launch), false, "over");
   w.clock.advance(120_000);
@@ -1737,5 +1788,142 @@ describe("a seat whose sandbox could write batolin's own (4.8)", () => {
   it("a manual one is left alone", (t) => {
     const w = world(t, { version: 1, seats: [inHome({ run: "manual" })] });
     assert.equal(w.launcher({ covers }).view("default", "dev"), null);
+  });
+});
+
+describe("a seat's start.env after a restart of the local process (4.11)", () => {
+  const KEY = "made-up-key-0123456789";
+  const withEnv = (env: Record<string, string> | null) => ({
+    version: 1,
+    seats:
+      env === null
+        ? []
+        : [seat("dev", { run: "on_message", start: { ...seat("dev").start, env } })],
+  });
+  /** A seat of a per_batch host started with a key, and then a local process begun anew. */
+  function restarted(t: TestContext, now: unknown, idle = () => true) {
+    const w = world(t, withEnv({ A_KEY: KEY, CODEX_HOME: "/c" }));
+    const over: Partial<LauncherOptions> = {
+      perBatch: () => true,
+      ...{ idle: { isIdle: idle }, wake: { canWake: () => true } },
+    };
+    const before = w.launcher(over);
+    const { instance } = startLast(w, before) as { instance: string };
+    const env = () => before.perBatchLaunch("default", "dev", instance)?.start.env;
+    assert.deepEqual([env()?.["A_KEY"], env()?.["CODEX_HOME"]], [KEY, "/c"]);
+    before.stop();
+    writeConfig(w.dir, now);
+    // A process of its own: nothing of the configuration before is known to it.
+    const { config } = openFileStores(
+      w.dir,
+      w.store,
+      () => {},
+      () => new Date(w.clock.now),
+    );
+    const told: string[] = [];
+    const instancesAnew = (kind: string) => told.push(kind);
+    const l = w.launcher({
+      ...over,
+      config,
+      adapters: Object.assign(w.adapters, { instancesAnew }),
+    });
+    const released: string[] = [];
+    l.released = (line, name) => released.push(`${line}:${name}`);
+    const later = () => l.perBatchLaunch("default", "dev", instance);
+    /** Another configuration, taken up. */
+    const write = (doc: unknown) => {
+      writeConfig(w.dir, doc);
+      w.clock.advance(60_000);
+      l.poke();
+    };
+    return { w, l, instance, later, write, told, released };
+  }
+
+  // Fails if a value is kept in the store, or a seat whose start did not change is given another
+  // environment, is stopped, or waits.
+  it("not changed: the same environment, taken from what is declared", (t) => {
+    const { w, l, later } = restarted(t, withEnv({ CODEX_HOME: "/c", A_KEY: KEY }));
+    const row = JSON.stringify([
+      w.store.launcher.active(),
+      w.store.launcher.seat("default", "dev"),
+    ]);
+    assert.ok(!row.includes(KEY) && row.includes("/c"));
+    assert.deepEqual([later()?.start.env["A_KEY"], later()?.start.env["CODEX_HOME"]], [KEY, "/c"]);
+    assert.deepEqual([l.holds("default", "dev"), w.adapters.stops], [false, []]);
+  });
+
+  // Fails if its conversation goes on with another value, or with none; if a message is handed over
+  // meanwhile; or if the new one is a restart, or goes on in the old session.
+  for (const [what, env] of [
+    ["changed", { A_KEY: "another", CODEX_HOME: "/c" }],
+    ["gone from start.env", { CODEX_HOME: "/c" }],
+  ] as [string, Record<string, string>][])
+    it(`a value ${what}: it ends, and the next one begins anew`, (t) => {
+      const { w, l, instance, later } = restarted(t, withEnv(env));
+      assert.equal(later(), null);
+      assert.equal(l.holds("default", "dev"), true);
+      assert.deepEqual(
+        w.adapters.stops.map((s) => s.instance),
+        [instance],
+      );
+      l.exited({ line: "default", seat: "dev", instance });
+      w.clock.advance(1);
+      l.poke();
+      assert.equal(w.adapters.launches.length, 2, "at once: no backoff");
+      assert.equal(w.adapters.last().resume, null);
+      assert.equal(w.adapters.last().start.env["A_KEY"], env["A_KEY"]);
+      assert.deepEqual(w.store.launcher.restarts("default", "dev", w.clock.now), []);
+    });
+
+  // Fails if a turn that runs is cut off for a value that changed.
+  it("a value changed while a turn runs: ended once it is idle", (t) => {
+    let idle = false;
+    const env = { A_KEY: "another", CODEX_HOME: "/c" };
+    const { w, l, instance } = restarted(t, withEnv(env), () => idle);
+    assert.equal(w.adapters.stops.length, 0);
+    assert.equal(l.reason("default", "dev")?.code, "start_changed");
+    assert.equal(l.holds("default", "dev"), true, "nothing more is handed over");
+    idle = true;
+    l.poke();
+    assert.deepEqual(
+      w.adapters.stops.map((s) => s.instance),
+      [instance],
+    );
+  });
+
+  // Fails if a seat is stopped, or its messages handed over, only because what it is started with is
+  // not to be seen at the moment; or if nobody is told once it is.
+  for (const [what, doc] of [
+    ["config.json is not valid", "{"],
+    ["the seat is not in config.json", withEnv(null)],
+  ] as [string, unknown][])
+    it(`${what}: what comes waits, and goes on after`, (t) => {
+      const { w, l, later, write, told, released } = restarted(t, doc);
+      if (doc !== "{") {
+        // No longer declared: stopped by the rule for that, once idle; here it is not over yet.
+        assert.equal(w.adapters.stops.length, 1);
+      } else assert.deepEqual(w.adapters.stops, []);
+      assert.equal(later(), null);
+      assert.equal(l.holds("default", "dev"), true);
+      assert.deepEqual([told, released], [[], []]);
+      write(withEnv({ A_KEY: KEY, CODEX_HOME: "/c" }));
+      assert.equal(l.holds("default", "dev"), false);
+      assert.deepEqual([told, released], [["claude-code"], ["default:dev"]]);
+      assert.equal(later()?.start.env["A_KEY"], KEY);
+      l.poke();
+      assert.equal(told.length, 1, "once");
+    });
+
+  // Fails if a host whose session runs on by itself is stopped for values nothing needs any more.
+  it("a host that is not per_batch: left as it is", (t) => {
+    const w = world(t, ONE);
+    startLast(w, w.launcher());
+    writeConfig(w.dir, {
+      version: 1,
+      seats: [seat("dev", { start: { argv: ["claude"], cwd: "/x" } })],
+    });
+    w.clock.advance(60_000);
+    const l = w.launcher({ perBatch: () => false, idle: { isIdle: () => true } });
+    assert.deepEqual([l.holds("default", "dev"), w.adapters.stops], [false, []]);
   });
 });

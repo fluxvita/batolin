@@ -38,12 +38,13 @@ export const STALE_QUIET_MIN = 24 * 60;
  * @typedef {"progress" | "question" | "review" | "done"} EnvelopeKind
  * @typedef {{ id: string, ts: string, subject: string, from: { kind?: string, name?: string },
  *   origin?: string, kind?: string | null, reply_to: string | null, refs: string[], body: string,
- *   delivery?: string }} Envelope
+ *   parts?: unknown[], parts_count?: number, also_to?: string[], delivery?: string }} Envelope
  * @typedef {"needs_you" | "active" | "quiet" | "done"} ThreadStatus
  * @typedef {{ id: string, title: string, opener: string, openerKind: string,
- *   messages: Envelope[], participants: string[], assignees: string[], status: ThreadStatus,
- *   needsReason: string | null, needsSource?: "seat" | "message" | null, explicitDone: boolean,
- *   closedManually: boolean, updated: string, parent: string | null, children: string[] }} Thread
+ *   messages: Envelope[], participants: string[], assignees: string[], alsoTo?: string[],
+ *   status: ThreadStatus, needsReason: string | null, needsSource?: "seat" | "message" | null,
+ *   explicitDone: boolean, closedManually: boolean, updated: string, parent: string | null,
+ *   children: string[] }} Thread
  * @typedef {{ totalDevices: number, visibleDevices: number, remoteDevices: string[],
  *   localDevice: string, partial: boolean }} DeviceCoverage
  */
@@ -52,6 +53,84 @@ export const STALE_QUIET_MIN = 24 * 60;
 export function recipient(subject) {
   const m = /^(seat|person)\.(.+)$/.exec(subject);
   return m === null ? null : { kind: /** @type {"seat" | "person"} */ (m[1]), name: m[2] ?? "" };
+}
+
+/**
+ * Extracts normalized `also_to` seat names from a message envelope, dropping non-strings, blanks,
+ * duplicates, and the message's own `seat.<name>` recipient (0059, #837).
+ * @param {Partial<Envelope> | Record<string, unknown> | null | undefined} msg
+ * @returns {string[]}
+ */
+export function extractAlsoTo(msg) {
+  if (msg === null || msg === undefined || typeof msg !== "object") return [];
+  const raw = /** @type {Record<string, unknown>} */ (msg)["also_to"];
+  if (!Array.isArray(raw) || raw.length === 0) return [];
+  const subj = /** @type {Record<string, unknown>} */ (msg)["subject"];
+  const to = typeof subj === "string" ? recipient(subj) : null;
+  const selfSeat = to?.kind === "seat" ? to.name : null;
+  /** @type {string[]} */
+  const out = [];
+  /** @type {Set<string>} */
+  const seen = new Set();
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const clean = item.trim();
+    if (clean === "" || clean === selfSeat || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
+/**
+ * Returns the other recipient seat names for a multi-recipient thread (`thread.alsoTo`, or
+ * extracted from its opening message when `thread.alsoTo` was not precomputed).
+ * @param {Pick<Thread, "messages" | "alsoTo">} thread
+ * @returns {string[]}
+ */
+export function threadAlsoTo(thread) {
+  if (Array.isArray(thread.alsoTo)) return thread.alsoTo;
+  return extractAlsoTo(thread.messages[0]);
+}
+
+/**
+ * Returns the primary `seat.<name>` recipient of a thread's opening message (falling back to its
+ * first assignee when no `seat.*` subject is present).
+ * @param {Pick<Thread, "messages" | "assignees">} thread
+ * @returns {string | null}
+ */
+export function threadPrimarySeat(thread) {
+  const first = thread.messages[0];
+  if (first !== undefined && typeof first.subject === "string") {
+    const to = recipient(first.subject);
+    if (to?.kind === "seat" && to.name !== "") return to.name;
+  }
+  return thread.assignees[0] ?? null;
+}
+
+/**
+ * Formats a concise `"also to @…"` note and full tooltip text for a list of co-recipient seats.
+ * Returns `null` when no other seats exist.
+ * @param {readonly string[] | null | undefined} seats
+ * @returns {{ short: string, full: string, seats: string[] } | null}
+ */
+export function formatAlsoToNote(seats) {
+  if (!Array.isArray(seats) || seats.length === 0) return null;
+  /** @type {string[]} */
+  const list = [];
+  /** @type {Set<string>} */
+  const seen = new Set();
+  for (const raw of seats) {
+    if (typeof raw !== "string") continue;
+    const clean = raw.trim();
+    if (clean === "" || seen.has(clean)) continue;
+    seen.add(clean);
+    list.push(clean);
+  }
+  if (list.length === 0) return null;
+  const full = `also to ${list.map((s) => `@${s}`).join(", ")}`;
+  const short = list.length <= 2 ? full : `also to @${list[0]}, @${list[1]} +${list.length - 2}`;
+  return { short, full, seats: list };
 }
 
 /**
@@ -117,11 +196,42 @@ export function effectiveKind(m) {
   return /** @type {EnvelopeKind} */ (raw);
 }
 
-/** A thread's title: the first non-empty line of its first message, without a leading `#`. @param {string} body */
-export function titleOf(body) {
-  const line = body.split("\n").find((l) => l.trim() !== "") ?? "(no text)";
-  const t = line.replace(/^#+\s*/, "").trim();
-  return t.length > 90 ? `${t.slice(0, 89)}…` : t;
+/**
+ * A thread's title: the first non-empty line of its first message, without a leading `#`; falls
+ * back to its first structured part / attachment count when `body` is empty (0059).
+ * @param {string} body
+ * @param {unknown} [parts]
+ * @param {unknown} [partsCount]
+ */
+export function titleOf(body, parts, partsCount) {
+  const firstLine = body.split("\n").find((l) => l.trim() !== "");
+  if (firstLine !== undefined) {
+    const t = firstLine.replace(/^#+\s*/, "").trim();
+    if (t !== "") return t.length > 90 ? `${t.slice(0, 89)}…` : t;
+  }
+  if (Array.isArray(parts) && parts.length > 0) {
+    const first = /** @type {Record<string, unknown> | null} */ (parts[0] ?? null);
+    if (first !== null && typeof first === "object") {
+      if (first["kind"] === "file" && typeof first["name"] === "string" && first["name"] !== "") {
+        return `File "${first["name"]}"${parts.length > 1 ? ` (+${parts.length - 1})` : ""}`;
+      }
+      if (first["kind"] === "quote") {
+        const from = /** @type {Record<string, unknown> | undefined} */ (first["from"]);
+        const who =
+          from?.["kind"] === "seat" && typeof from["name"] === "string"
+            ? `@${from["name"]}`
+            : from?.["kind"] === "source" && typeof from["name"] === "string"
+              ? `source ${from["name"]}`
+              : "earlier message";
+        return `Quote from ${who}${parts.length > 1 ? ` (+${parts.length - 1})` : ""}`;
+      }
+    }
+  }
+  if (typeof partsCount === "number" && Number.isFinite(partsCount) && partsCount > 0) {
+    const n = Math.floor(partsCount);
+    return `${n} ${n === 1 ? "quote or file" : "quotes/files"}`;
+  }
+  return "(no text)";
 }
 
 /** Whether a seat's hard state counts as abnormal / requiring attention. @param {unknown} state */
@@ -193,12 +303,13 @@ export function buildThreads(messages, states, opts = {}) {
     if (t === undefined) {
       t = {
         id: root.id,
-        title: titleOf(root.body),
+        title: titleOf(root.body, root.parts, root.parts_count),
         opener: senderName(root),
         openerKind: String(root.from?.kind ?? "seat"),
         messages: [],
         participants: [],
         assignees: [],
+        alsoTo: extractAlsoTo(root),
         status: "quiet",
         needsReason: null,
         needsSource: null,
@@ -880,7 +991,7 @@ export function attentionItems(
         {
           kind: isQ ? "question" : "permission",
           priority: sq?.priority,
-          title: sq?.title ?? undefined,
+          ...(typeof sq?.title === "string" ? { title: sq.title } : {}),
           detail: rawDetail,
         },
         priorityOverrides.get(key) ?? null,
@@ -2283,7 +2394,7 @@ export function nextQuietAt(edges, now) {
  *   status: "done" | "blocked" | "working" | "quiet" | "cancelled",
  *   ts: string }} TimelineChip
  * @typedef {{ root: Thread, anchorSource: string | null, totalChildren: number, doneChildren: number,
- *   blockedSeats: string[], events: TimelineChip[] }} TaskTreeSummary
+ *   blockedSeats: string[], alsoTo: string[], events: TimelineChip[] }} TaskTreeSummary
  * @param {string} rootId
  * @param {Map<string, Thread>} threads
  * @param {Map<string, Record<string, unknown>>} states
@@ -2347,6 +2458,7 @@ export function taskTreeSummary(rootId, threads, states) {
     totalChildren: desc.length,
     doneChildren,
     blockedSeats: [...blockedSeats],
+    alsoTo: threadAlsoTo(root),
     events,
   };
 }
@@ -3185,12 +3297,100 @@ export function normalizeWildcardPools(rawLocal, line) {
         hold: "held",
         holdProblem: null,
         remote: true,
-        deviceName: typeof w["device_name"] === "string" ? w["device_name"] : null,
+        deviceName: null,
       });
     }
   }
 
   return out;
+}
+
+/**
+ * Maps each computer (`device_name`) on the line to the active wildcard prefixes it holds (#814).
+ *
+ * `local.status` gives `wildcard_seats` for this computer and `remote_wildcard_seats` as
+ * `[{ line, prefix }]` without `device_name` (§4.14). Because a prefix is held by one computer,
+ * a remote seat on the line whose name matches the prefix identifies which computer holds it via
+ * that seat's `device_name`; where no remote seat matches a remote prefix yet, nothing is marked.
+ *
+ * @param {readonly WildcardPool[]} pools
+ * @param {Iterable<Record<string, unknown>>} [objects]
+ * @param {{ localDevice?: string | null, me?: string | null }} [opts]
+ * @returns {Map<string, string[]>}
+ */
+export function wildcardPrefixesByDevice(pools, objects = [], opts = {}) {
+  /** @type {Map<string, string[]>} */
+  const out = new Map();
+  const localDev =
+    typeof opts.localDevice === "string" && opts.localDevice !== "" ? opts.localDevice : null;
+  const me = typeof opts.me === "string" && opts.me !== "" ? opts.me : null;
+
+  /**
+   * @param {string} device
+   * @param {string} prefix
+   */
+  const addPrefix = (device, prefix) => {
+    const list = out.get(device);
+    if (list === undefined) {
+      out.set(device, [prefix]);
+    } else if (!list.includes(prefix)) {
+      list.push(prefix);
+    }
+  };
+
+  /** @type {WildcardPool[]} */
+  const activePools = [];
+  for (const w of pools) {
+    if (w.prefix === "" || w.hold === "refused") continue;
+    activePools.push(w);
+    if (!w.remote) {
+      const dev = typeof w.deviceName === "string" && w.deviceName !== "" ? w.deviceName : localDev;
+      if (dev !== null) addPrefix(dev, w.prefix);
+    }
+  }
+
+  if (!activePools.some((w) => w.remote)) return out;
+
+  /** @type {{ seat: string, deviceName: string }[]} */
+  const remoteSeats = [];
+  for (const o of objects) {
+    if (o === null || typeof o !== "object" || !("instance" in o)) continue;
+    const seat = typeof o["seat"] === "string" ? o["seat"] : "";
+    if (!isValidSeatName(seat)) continue;
+    const seatUser = typeof o["user"] === "string" && o["user"] !== "" ? o["user"] : me;
+    if (me !== null && seatUser !== null && seatUser !== me) continue;
+    const dev = typeof o["device_name"] === "string" ? o["device_name"] : "";
+    if (dev === "" || (localDev !== null && dev === localDev)) continue;
+    remoteSeats.push({ seat, deviceName: dev });
+  }
+  remoteSeats.sort((a, b) => a.seat.localeCompare(b.seat));
+
+  for (const w of activePools) {
+    if (!w.remote) continue;
+    const hit = remoteSeats.find((rs) => findMatchingWildcard(activePools, rs.seat)?.pool === w);
+    if (hit !== undefined) addPrefix(hit.deviceName, w.prefix);
+  }
+
+  return out;
+}
+
+/**
+ * Formats a plain-language tooltip explaining what `· *` means on a computer box (#814).
+ * @param {readonly string[]} prefixes
+ * @returns {string}
+ */
+export function formatWildcardTagTitle(prefixes) {
+  const items = prefixes.filter((p) => typeof p === "string" && p !== "").map((p) => `${p}…`);
+  if (items.length === 0) {
+    return "Matching seats are started here when a message comes for them.";
+  }
+  const list =
+    items.length === 1
+      ? items[0]
+      : items.length === 2
+        ? `${items[0]} or ${items[1]}`
+        : `${items.slice(0, -1).join(", ")}, or ${items[items.length - 1]}`;
+  return `Seats named ${list} are started here when a message comes for them.`;
 }
 
 /**
@@ -3287,7 +3487,19 @@ export function filterThreads(roots, query, statusFilter = "all", allThreads) {
           th.opener,
           ...th.assignees,
           ...th.participants,
-          ...th.messages.map((m) => m.body),
+          ...th.messages.map((m) => {
+            const also = Array.isArray(m.also_to) ? m.also_to.join(" ") : "";
+            const partWords = Array.isArray(m.parts)
+              ? m.parts
+                  .map((p) => {
+                    if (p === null || typeof p !== "object") return "";
+                    const rec = /** @type {Record<string, unknown>} */ (p);
+                    return `${typeof rec["name"] === "string" ? rec["name"] : ""} ${typeof rec["text"] === "string" ? rec["text"] : ""}`;
+                  })
+                  .join(" ")
+              : "";
+            return `${m.body} ${also} ${partWords}`;
+          }),
         ].join(" "),
       )
       .join(" ")

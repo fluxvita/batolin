@@ -137,12 +137,12 @@ describe("PATH of a seat whose sandbox writes", () => {
       ...{ reason: "path_shortened", message },
     });
     const all = [e("2026-12-02", "/w/new"), e("2026-12-01", "/w/old")];
-    const found = shortenedChecks(all);
+    const found = shortenedChecks("en", all);
     assert.equal(found.length, 1);
     assert.equal(found[0]?.level, "info");
     assert.match(found[0]?.message ?? "", /^seat bot on line ops .*: \/w\/new; .*pnpm exec/);
     // Nothing left out since: nothing said.
-    assert.deepEqual(shortenedChecks([...all, e("2026-12-03", "")]), []);
+    assert.deepEqual(shortenedChecks("en", [...all, e("2026-12-03", "")]), []);
   });
 
   // Fails if a seat that no longer finds batolin does not get its fixed entry, last; gets it where
@@ -184,7 +184,7 @@ describe("PATH of a seat whose sandbox writes", () => {
     assert.deepEqual(got([inWork, "/x"], entry, "dsh", dsh), ["/x", inWork]);
     assert.deepEqual(got([inWork, "/x"], entry, "/x/dsh", dsh), [`/x:${entry}`, inWork]);
     const event = { ts: "2026-12-02", type: "degraded", line: "ops", seat: "bot" };
-    const [f] = shortenedChecks([{ ...event, reason: "path_shortened", message: mute }]);
+    const [f] = shortenedChecks("en", [{ ...event, reason: "path_shortened", message: mute }]);
     assert.equal(f?.level, "warning");
     assert.match(f?.message ?? "", /cannot answer them: give it a working directory/);
   });

@@ -261,6 +261,25 @@ test("a launch that began no turn fails with its class; one that cannot run runs
   assert.equal(r.batches.length, 1);
 });
 
+// Fails if a resume an error of the adapter's own broke off leaves its session as running: every
+// later one would be refused as still_running, until the adapter starts anew.
+test("a resume that throws can be tried again", async (t) => {
+  let broken = true;
+  const r = await rig(t, {
+    runBatch: async () => {
+      if (broken) throw new TypeError("no such thing");
+      return refused({ failure: "bad_resume", error: "no rollout found" });
+    },
+  });
+  await assert.rejects(r.adapter.onEvent(launch({}, S1)), /no such thing/);
+  broken = false;
+  await r.adapter.onEvent(launch({}, S1));
+  assert.deepEqual(
+    r.ops("adapter.failed").map((p) => p["code"]),
+    ["bad_resume"],
+  );
+});
+
 test("turn batches resume the session one at a time, in order; other modes are refused", async (t) => {
   const release: (() => void)[] = [];
   const r = await rig(t, {
@@ -388,6 +407,7 @@ test("a scan lists the sessions under their account, and no account in full", as
         status: null,
         state: null,
         host_env: { CODEX_HOME: "/home/alice/.codex-work" },
+        cwd: "/work",
       },
     ],
     listed: [],
@@ -438,4 +458,29 @@ test("runInfo: the recorded codex for the bare name only; a path as written", ()
   assert.ok(typeof path === "object");
   assert.deepEqual([path.exe, path.extraArgs], ["/x/codex", ["--oss"]]);
   assert.equal(runInfo({ ...start, argv: [] }), "start.argv is empty");
+});
+
+// Fails if the adapter keeps an error of its own to itself: the link would not report the launch
+// failed (adapter-wire.test.ts), and the seat would stay stopped with nothing said.
+test("what it throws at a launch goes to the link", async (t) => {
+  const r = await rig(t);
+  await assert.rejects(r.adapter.onEvent({ ...launch(), start: null } as never), TypeError);
+});
+
+// Fails if what a message's batch throws ends the adapter, and its other seats' turns with it (#919);
+// if the message is not told to have failed; or if one the session had is sent again.
+test("a batch that throws: failed before the session has its message, not after", async (t) => {
+  const r = await rig(t, {
+    runBatch: async (o) => {
+      if (o.prompt === "batch before") throw new Error("lost");
+      o.onRead?.(S1);
+      if (o.prompt === "batch after") throw new Error("lost");
+      return ok();
+    },
+  });
+  await r.adapter.onEvent(launch());
+  for (const id of ["before", "after", "m3"]) await r.adapter.onEvent(deliver(id));
+  await until(() => r.batches.length === 4);
+  const acks = r.ops("inbox.ack").map((p) => [p["ids"], p["stage"], p["reason"]]);
+  assert.deepEqual(acks, [[["before"], "failed", "not_started"]]);
 });

@@ -18,7 +18,7 @@ import { ulid } from "../../src/ulid.ts";
 import { removeTree } from "../helpers.ts";
 import { released, withoutTag } from "./release.ts";
 
-const RELEASES = ["v0.2.0", "v0.2.1", "v0.2.2", "v0.2.3", "v0.2.4"];
+const RELEASES = ["v0.2.0", "v0.2.1", "v0.2.2", "v0.2.3", "v0.2.4", "v0.3.0"];
 const fixture = (name: string) => fileURLToPath(new URL(`../fixtures/${name}.ts`, import.meta.url));
 
 function directory(t: TestContext): string {
@@ -48,7 +48,8 @@ function contents(path: string) {
     const rows: Record<string, string[]> = {};
     for (const { type, name } of schema) {
       if (type !== "table") continue;
-      const all = db.prepare(`SELECT * FROM "${name}"`).all();
+      // Its one row has a salt of its own in every store (start-values.ts).
+      const all = name === "start_values" ? [] : db.prepare(`SELECT * FROM "${name}"`).all();
       rows[name] = all.map((r) => JSON.stringify(r)).sort();
     }
     return { version: versionOf(db), schema: schema.map((s) => ({ ...s })), rows };

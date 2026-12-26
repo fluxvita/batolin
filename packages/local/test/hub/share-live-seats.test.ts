@@ -343,7 +343,7 @@ describe("a line shared while seats run on it", () => {
     // Said before it is submitted, and what came of each after.
     const said = await share(c);
     assert.match(said.stderr, /^its seats here go on the hub too: dev$/m);
-    assert.match(said.stderr, /^its sources here go on the hub too: ci$/m);
+    assert.doesNotMatch(said.stderr, /its sources here go on the hub too/);
     assert.match(said.stderr, /^not registered by the rules of team as they are, .*: ci \(/m);
     assert.match(said.stdout, /^registered on the hub: 1 \(dev\)$/m);
     assert.match(said.stdout, /^not registered on the hub: source ci: not_allowed$/m);

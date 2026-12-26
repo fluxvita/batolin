@@ -195,7 +195,7 @@ test("kept: one record a session; gone with its seat and line", (t) => {
   };
   j.leave({ ...d, seen: NOW });
   assert.equal(j.get(a), null);
-  assert.deepEqual(j.departure(a), { ...d, seen: NOW });
+  assert.deepEqual(j.departure(a), { ...d, seen: NOW, askedNoMore: false, toldAt: null });
   j.put(a);
   assert.equal(j.departure(a), null, "joined again: it has not left");
   j.put(record("b", "qa"));

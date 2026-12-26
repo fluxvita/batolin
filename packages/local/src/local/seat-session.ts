@@ -16,6 +16,7 @@ import { declaration as antigravity } from "../adapters/antigravity/declaration.
 import { declaration as claudeCode } from "../adapters/claude-code/declaration.ts";
 import { declaration as codex } from "../adapters/codex/declaration.ts";
 import { declaration as dsh } from "../adapters/dsh/declaration.ts";
+import { declaration as opencode } from "../adapters/opencode/declaration.ts";
 import { type WildcardSeat, wildcardMatches } from "../protocol/config.ts";
 import { isSessionArgv } from "./seat-defaults.ts";
 import type { SandboxFacts } from "./writable.ts";
@@ -28,6 +29,8 @@ export interface SeatHostFacts extends SandboxFacts {
   account_env: readonly string[];
   session_permission_modes?: readonly string[];
   default_account?: "implicit" | "explicit";
+  accounts?: "config_dir" | "single";
+  seat_socket_for?: "sandbox" | "tool";
 }
 
 /** An account taken in, as local.status has it (4.14 `configured_accounts`). */
@@ -60,6 +63,8 @@ export function builtinSeatFacts(host: string): SeatHostFacts | undefined {
       return dsh();
     case "codex":
       return codex();
+    case "opencode":
+      return opencode();
     default:
       return undefined;
   }
@@ -78,6 +83,10 @@ export function sandboxFacts(host: string, declared: SandboxFacts | undefined): 
       ...(known?.sandbox_write_modes ?? []),
       ...(declared?.sandbox_write_modes ?? []),
     ],
+    guarded_write_modes: [
+      ...(known?.guarded_write_modes ?? []),
+      ...(declared?.guarded_write_modes ?? []),
+    ],
     ...(mode === undefined ? {} : { default_permission_mode: mode }),
   };
 }
@@ -86,6 +95,7 @@ export function sandboxFacts(host: string, declared: SandboxFacts | undefined): 
 const SESSION_OPTIONS: Readonly<Record<string, readonly string[]>> = {
   dsh: ["provider", "model"],
   codex: ["model"],
+  opencode: ["model"],
 };
 
 /** The parameters of seat.add a session may give (4.14). */
@@ -115,7 +125,7 @@ function real(path: string): string | null {
  * Whether the host's own directory, where a seat with no account written runs, is taken in: an
  * account taken in is it, by real path or by naming none (its account variables not there or
  * empty); with no account of the host taken in at all, only where it counts without (4.14
- * `default_account`).
+ * `default_account`; one with one login counts once enabled, 4.15).
  */
 export function ownTakenIn(
   host: string,
@@ -124,7 +134,7 @@ export function ownTakenIn(
   ownDir: string | null,
 ): boolean {
   const mine = accounts.filter((a) => a.host === host);
-  if (mine.length === 0) return facts.default_account !== "explicit";
+  if (mine.length === 0) return facts.default_account !== "explicit" && facts.accounts !== "single";
   return mine.some(
     (a) =>
       (ownDir !== null && a.config_dir === ownDir) ||

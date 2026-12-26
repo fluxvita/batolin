@@ -119,6 +119,9 @@ test("start.argv: what settles the sandbox is refused, in every way to write it"
     ["--yolo"],
     ["--dangerously-bypass-approvals-and-sandbox"],
     ["--approve-for-me"],
+    // Of Codex 0.180.0: the setting approvals_reviewer, as an option.
+    ["--approvals-reviewer", "auto-review"],
+    ["--approvals-reviewer=user"],
     ["--not-so-yolo"],
     ["-s", "danger-full-access"],
     ["-sdanger-full-access"],

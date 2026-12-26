@@ -80,7 +80,7 @@ export class RulesGuard {
     const { widens, lines } =
       previous === null
         ? { widens: [NOTHING_IN_EFFECT], lines: [] }
-        : rulesChangeLines(previous, text);
+        : rulesChangeLines(previous, text, "en");
     return {
       ok: true,
       problems,

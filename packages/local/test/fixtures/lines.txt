@@ -1,0 +1,146 @@
+# 40 columns
+中枢把你的几台电脑连起来，上面的会话就能|
+互相发消息：一台电脑跑中枢，别的加入。  |
+
+在那台电脑上：装好 batolin，执行        |
+batolin start，选「加入已经有的中枢」。 |
+它一加入，这里马上会问你。              |
+
+那边找不到中枢的话：                    |
+batolin device join --lan 192.168.1.8， |
+再执行 batolin device lines add team    |
+
+以后再加：                              |
+batolin account add <directory>；要去   |
+掉：batolin account rm <directory>      |
+
+中枢只用 127.0.0.1（先                  |
+batolin hub stop，再                    |
+batolin hub start --listen <address>）  |
+
+会话靠执行 batolin 的命令来用它         |
+（batolin send、batolin reply……）。每执 |
+行一条，都会先问你。                    |
+
+There: install batolin, run             |
+batolin start, and choose “Join a hub   |
+that is there already”.                 |
+
+Later: batolin account add <directory>, |
+or batolin account rm <directory> to    |
+take one out.                           |
+
+If it does not find the hub:            |
+batolin device join --lan [fe80::1]:7443|
+, then batolin device lines add team    |
+
+它没有启动，处理好原因之后执行          |
+batolin seat clear dev --line team，再看|
+一次状态                                |
+
+装在别处的，执行                        |
+btl start --exe codex=/opt/bin/codex，再|
+看一次状态                              |
+
+See what it does: batolin seat show dev |
+--line team --follow --transcript, in   |
+another window                          |
+
+# 60 columns
+中枢把你的几台电脑连起来，上面的会话就能互相发消息：一台电脑|
+跑中枢，别的加入。                                          |
+
+在那台电脑上：装好 batolin，执行 batolin start，选「加入已经|
+有的中枢」。它一加入，这里马上会问你。                      |
+
+那边找不到中枢的话：batolin device join --lan 192.168.1.8， |
+再执行 batolin device lines add team                        |
+
+以后再加：batolin account add <directory>；要去掉：         |
+batolin account rm <directory>                              |
+
+中枢只用 127.0.0.1（先 batolin hub stop，再                 |
+batolin hub start --listen <address>）                      |
+
+会话靠执行 batolin 的命令来用它（batolin send、             |
+batolin reply……）。每执行一条，都会先问你。                 |
+
+There: install batolin, run batolin start, and choose “Join |
+a hub that is there already”.                               |
+
+Later: batolin account add <directory>, or                  |
+batolin account rm <directory> to take one out.             |
+
+If it does not find the hub:                                |
+batolin device join --lan [fe80::1]:7443, then              |
+batolin device lines add team                               |
+
+它没有启动，处理好原因之后执行                              |
+batolin seat clear dev --line team，再看一次状态            |
+
+装在别处的，执行 btl start --exe codex=/opt/bin/codex，再看 |
+一次状态                                                    |
+
+See what it does:                                           |
+batolin seat show dev --line team --follow --transcript, in |
+another window                                              |
+
+# 80 columns
+中枢把你的几台电脑连起来，上面的会话就能互相发消息：一台电脑跑中枢，别的加入。  |
+
+在那台电脑上：装好 batolin，执行 batolin start，选「加入已经有的中枢」。它一加  |
+入，这里马上会问你。                                                            |
+
+那边找不到中枢的话：batolin device join --lan 192.168.1.8，再执行               |
+batolin device lines add team                                                   |
+
+以后再加：batolin account add <directory>；要去掉：                             |
+batolin account rm <directory>                                                  |
+
+中枢只用 127.0.0.1（先 batolin hub stop，再                                     |
+batolin hub start --listen <address>）                                          |
+
+会话靠执行 batolin 的命令来用它（batolin send、batolin reply……）。每执行一条，都|
+会先问你。                                                                      |
+
+There: install batolin, run batolin start, and choose “Join a hub that is there |
+already”.                                                                       |
+
+Later: batolin account add <directory>, or batolin account rm <directory> to    |
+take one out.                                                                   |
+
+If it does not find the hub: batolin device join --lan [fe80::1]:7443, then     |
+batolin device lines add team                                                   |
+
+它没有启动，处理好原因之后执行 batolin seat clear dev --line team，再看一次状态 |
+
+装在别处的，执行 btl start --exe codex=/opt/bin/codex，再看一次状态             |
+
+See what it does: batolin seat show dev --line team --follow --transcript, in   |
+another window                                                                  |
+
+# 100 columns
+中枢把你的几台电脑连起来，上面的会话就能互相发消息：一台电脑跑中枢，别的加入。                      |
+
+在那台电脑上：装好 batolin，执行 batolin start，选「加入已经有的中枢」。它一加入，这里马上会问你。  |
+
+那边找不到中枢的话：batolin device join --lan 192.168.1.8，再执行 batolin device lines add team     |
+
+以后再加：batolin account add <directory>；要去掉：batolin account rm <directory>                   |
+
+中枢只用 127.0.0.1（先 batolin hub stop，再 batolin hub start --listen <address>）                  |
+
+会话靠执行 batolin 的命令来用它（batolin send、batolin reply……）。每执行一条，都会先问你。          |
+
+There: install batolin, run batolin start, and choose “Join a hub that is there already”.           |
+
+Later: batolin account add <directory>, or batolin account rm <directory> to take one out.          |
+
+If it does not find the hub: batolin device join --lan [fe80::1]:7443, then                         |
+batolin device lines add team                                                                       |
+
+它没有启动，处理好原因之后执行 batolin seat clear dev --line team，再看一次状态                     |
+
+装在别处的，执行 btl start --exe codex=/opt/bin/codex，再看一次状态                                 |
+
+See what it does: batolin seat show dev --line team --follow --transcript, in another window        |

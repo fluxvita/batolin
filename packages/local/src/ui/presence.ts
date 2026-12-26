@@ -88,7 +88,7 @@ export class Presence {
     }
     this.held = true;
     try {
-      if (passphraseProblem(passphrase) !== null) throw this.wrong(session);
+      if (passphraseProblem(passphrase, "en") !== null) throw this.wrong(session);
       try {
         const key = await (this.o.unlock ?? unlockConfirmKeyAsync)(file, passphrase);
         this.failures.delete(session);

@@ -110,6 +110,7 @@ export function renderEndingLines(box, raw, o) {
   if (box.dataset["said"] === said) return;
   box.dataset["said"] = said;
   box.hidden = notes.length === 0;
+  /** @type {HTMLElement[]} */
   const rows = notes.map((note) => {
     const row = document.createElement("div");
     row.className = note.warns ? "top-note is-warn" : "top-note";

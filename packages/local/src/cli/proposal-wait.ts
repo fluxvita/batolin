@@ -2,10 +2,12 @@
 // reset-key`, `rules push`): cloud.proposal polled until the proposal is no longer pending.
 
 import { type Client, RequestError } from "../client.ts";
-import { upstreamForEnv } from "../cloud/deployment.ts";
+import { type Upstream, upstreamForEnv } from "../cloud/deployment.ts";
 import { abortableSleep } from "../cloud/join.ts";
 import { SUBMISSION_MAX_S } from "../cloud/proofs.ts";
 import type { CommandContext } from "./command.ts";
+import type { Language } from "./words/catalogue.ts";
+import { confirmWords } from "./words/confirm.ts";
 
 /** How often cloud.proposal is asked while the person decides. */
 const PROPOSAL_POLL_MS = 2_000;
@@ -25,9 +27,14 @@ export interface WaitDeps {
 }
 
 export interface WaitOptions {
+  /** The command's: English until it is said in Chinese whole (decision 0054). */
+  language: Language;
   /** What the proposal does, for the messages ("the revocation", "the rule change"). */
   what: string;
-  /** Said after a state other than confirmed, or a timeout ("the old key stays in use"). */
+  /**
+   * Said after a state other than confirmed, or a timeout ("the old key stays in use"). Not while
+   * offline: it is mostly about the hub, where another device may have confirmed it.
+   */
   unchanged: string;
   /** --timeout in ms; 0 waits until it is decided. */
   ms: number;
@@ -40,6 +47,8 @@ export interface WaitOptions {
   timeoutMessage?: string;
   /** The message for the proposal expired while offline, with what to do next. */
   expiredMessage?: string;
+  /** The message for --timeout running out while offline, with what to do next. */
+  offlineTimeoutMessage?: string;
 }
 
 /**
@@ -56,6 +65,8 @@ export async function waitForProposal(
   o: WaitOptions,
   deps: WaitDeps = {},
 ): Promise<void> {
+  const say = confirmWords(o.language);
+  const at = shownUpstream(upstreamForEnv(ctx.env), o.language);
   const now = deps.now ?? Date.now;
   const sleep = deps.sleep ?? abortableSleep;
   const pollMs = deps.pollMs ?? PROPOSAL_POLL_MS;
@@ -64,6 +75,7 @@ export async function waitForProposal(
   let wait = pollMs;
   for (;;) {
     let state = "pending";
+    let offline = false;
     let reason: string | null = null;
     try {
       const r = (await client.request(
@@ -81,12 +93,10 @@ export async function waitForProposal(
       if (now() >= expired) {
         throw new RequestError({
           code: "offline",
-          message:
-            o.expiredMessage ??
-            `${upstreamForEnv(ctx.env)} cannot be reached and the proposal for ${o.what} has expired; nothing ` +
-              `changed, ${o.unchanged}. If it was confirmed meanwhile, that shows once connected`,
+          message: o.expiredMessage ?? say("too_late", { at, what: o.what }),
         });
       }
+      offline = true;
       wait = Math.min(wait * 2, OFFLINE_BACKOFF_MAX_MS);
     }
     if (state === "confirmed") return;
@@ -94,18 +104,18 @@ export async function waitForProposal(
       throw new RequestError({
         code: state,
         message:
-          `${o.what} is ${state}${reason === null ? "" : ` (${reason})`}; nothing changed, ` +
-          o.unchanged,
+          reason === null
+            ? say("ended", { what: o.what, state, unchanged: o.unchanged })
+            : say("ended_why", { what: o.what, state, reason, unchanged: o.unchanged }),
         ...(reason === null ? {} : { reason }),
       });
     }
     if (now() >= deadline) {
       throw new RequestError({
         code: "timeout",
-        message:
-          o.timeoutMessage ??
-          `${o.what} is not confirmed yet; nothing changed, ${o.unchanged} (the proposal can ` +
-            "still be confirmed)",
+        message: offline
+          ? (o.offlineTimeoutMessage ?? say("not_known", { at, what: o.what }))
+          : (o.timeoutMessage ?? say("not_yet", { what: o.what, unchanged: o.unchanged })),
       });
     }
     // Not past --timeout: the last wait is cut to what is left of it.
@@ -154,9 +164,13 @@ export function showable(s: Submitted): boolean {
  * Where the person confirms it: its page; on a LAN hub, `batolin confirm <id>` on one of their
  * devices (5.11).
  */
-export function confirmWhere(s: Submitted): string {
+export function confirmWhere(s: Submitted, language: Language): string {
   if (s.confirm_url !== null) return s.confirm_url;
   // An id may start with "-": after "--" it is not taken for an option.
   const id = s.proposal_id.startsWith("-") ? `-- ${s.proposal_id}` : s.proposal_id;
-  return `batolin confirm ${id} (on one of your devices)`;
+  return confirmWords(language)("on_a_device", { id });
 }
+
+/** Where a line or a proposal is, for a person: the LAN hub, or the cloud. */
+export const shownUpstream = (at: Upstream, language: Language): string =>
+  confirmWords(language)(at === "the hub" ? "at_hub" : "at_cloud");

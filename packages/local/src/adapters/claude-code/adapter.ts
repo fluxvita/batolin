@@ -409,7 +409,8 @@ export class ClaudeCodeAdapter {
       case "deliver":
         return this.deliver(event);
       case "launch":
-        return this.launch(event).catch((e) => this.o.log(`launch: ${(e as Error).message}`));
+        // What it throws is the link's to log and report (wire.ts).
+        return this.launch(event);
       case "stop":
         // The event itself, so its host_env reaches stopInstance.
         return this.stopInstance(event).catch((e) => this.o.log(`stop: ${(e as Error).message}`));
@@ -869,7 +870,8 @@ export class ClaudeCodeAdapter {
         return;
       }
       const push = this.pushCapabilities;
-      const result = (await this.request("adapter.started", {
+      // Not taken, it is logged alone: the session runs, and the next scan claims it by its name.
+      const result = (await this.tryRequest("adapter.started", {
         launch: event.launch,
         session_id: outcome.session.sessionId,
         pid: outcome.session.pid,
@@ -877,7 +879,7 @@ export class ClaudeCodeAdapter {
         // The host's own id for it, which open_command uses (4.14): the short id the host printed,
         // by which the session was just found in its list.
         host_id: outcome.hostId,
-      })) as { instance?: unknown } | null;
+      })) as { instance?: unknown } | null | undefined;
       if (typeof result?.instance === "string") {
         this.owned.set(key({ line: event.line, seat: event.seat, instance: result.instance }), {
           ref: {

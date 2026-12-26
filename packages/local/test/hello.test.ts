@@ -3,8 +3,9 @@ import { describe, it } from "node:test";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { declaration as antigravityDeclaration } from "../src/adapters/antigravity/declaration.ts";
 import { declaration } from "../src/adapters/claude-code/declaration.ts";
-import { declaration as codexDeclaration } from "../src/adapters/codex/declaration.ts";
-import { declaration as dshDeclaration } from "../src/adapters/dsh/declaration.ts";
+import type { AdapterDeclaration } from "../src/adapters/claude-code/types.ts";
+import { BUILTIN_HOSTS } from "../src/local/builtin-adapters.ts";
+import { builtinSeatFacts } from "../src/local/seat-session.ts";
 import { parseHello } from "../src/protocol/hello.ts";
 import { testDeclaration } from "./helpers.ts";
 
@@ -35,6 +36,14 @@ const FULL = testDeclaration("claude-code", {
   open_command: ["host-cli", "open", "{session_id}"],
 });
 
+// Fails if an adapter can call its host by a short name of the command line's (4.13): `--host agy`
+// would mean two hosts.
+it("a host is declared by its own name, not by a short one", () => {
+  refused({ ...FULL, host: "agy" }, /agy is a short name of antigravity/);
+  refused({ ...FULL, host: "claude" }, /claude is a short name of claude-code/);
+  assert.equal(hello({ ...FULL, host: "codex-next" }).adapter?.host, "codex-next");
+});
+
 const without = (field: string) => {
   const copy: Record<string, unknown> = { ...FULL };
   delete copy[field];
@@ -57,18 +66,15 @@ describe("an adapter's declaration (4.14)", () => {
     assert.deepEqual(d.open_command, ["agy", "--conversation={session_id}"]);
   });
 
-  // Fails if the dsh adapter's declaration does not pass unchanged (start_options, include_args
-  // and per_batch kept).
-  it("the built-in dsh adapter's declaration passes", () => {
-    const d = dshDeclaration();
-    assert.deepEqual(hello(d).adapter, d);
-  });
-
-  // Fails if the Codex adapter's declaration does not pass unchanged.
-  it("the built-in Codex adapter's declaration passes", () => {
-    const d = codexDeclaration();
-    assert.deepEqual(hello(d).adapter, d);
-  });
+  // Fails if the declaration of any adapter that comes with batolin is refused, or does not pass
+  // unchanged: that adapter could never connect, and none of its seats start.
+  for (const host of BUILTIN_HOSTS) {
+    it(`the built-in ${host} adapter's declaration passes`, () => {
+      const d = builtinSeatFacts(host) as AdapterDeclaration;
+      assert.equal(d.host, host);
+      assert.deepEqual(hello(d).adapter, d);
+    });
+  }
 
   // Fails if the declaration of the adapter batolin ships does not pass.
   it("the built-in Claude Code adapter's declaration passes", () => {
@@ -361,6 +367,25 @@ describe("an adapter's default_account (4.14)", () => {
   });
 });
 
+describe("where a host's program is (4.14 exe_paths)", () => {
+  // Fails if one that fits nearly any program is taken, or a declaration with one loses it.
+  it("the last steps of a path, two of them named", () => {
+    const with_ = (exe_paths: unknown) => ({
+      ...FULL,
+      host_process: { ...FULL.host_process, exe_paths },
+    });
+    for (const good of [["claude/versions/*"], ["*/a/b"], ["a/b"], []])
+      assert.deepEqual(hello(with_(good)).adapter?.host_process.exe_paths, good);
+    for (const bad of [
+      ...["*", "a/*", "*/*/a", "/a/b", "a//b", "a/b/", "a/../b", "./a/b", "a/**/b", "a/b*", ""],
+      `a/${"b".repeat(255)}`,
+    ])
+      refused(with_([bad]), /adapter\.host_process\.exe_paths/);
+    refused(with_(Array.from({ length: 9 }, (_, i) => `a/b${i}`)), /more than 8/);
+    refused(with_("a/b"), /exe_paths/);
+  });
+});
+
 describe("an adapter's start_options and host_process.include_args (4.14)", () => {
   // Fails if a declaration without them gains them, a declared list is lost, or a list that is
   // not distinct non-empty strings is accepted.
@@ -411,6 +436,12 @@ describe("an adapter's lists_some_sessions (4.14)", () => {
       assert.equal(hello({ ...FULL, lists_some_sessions: v }).adapter?.lists_some_sessions, v);
     }
     assert.throws(() => hello({ ...FULL, lists_some_sessions: "yes" }), /lists_some_sessions/);
+  });
+
+  it("session_titles: likewise", () => {
+    assert.equal(Object.hasOwn(hello(FULL).adapter ?? {}, "session_titles"), false);
+    assert.equal(hello({ ...FULL, session_titles: true }).adapter?.session_titles, true);
+    assert.throws(() => hello({ ...FULL, session_titles: 1 }), /session_titles/);
   });
 });
 

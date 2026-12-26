@@ -153,14 +153,17 @@ describe("device.lines's confirm page (0029)", () => {
   // Fails if the page does not say what the device will join and leave against its base, and
   // that its names are unregistered on a line it leaves.
   it("will join, will leave, names unregistered", () => {
-    const page = confirmPage({
-      proposal_id: "p",
-      kind: "device.lines",
-      initiator: { user: "lan:julian", device: "d", device_name: "box" },
-      created: 1_800_000_000,
-      exp: 1_800_000_900,
-      params: { device: "D".repeat(43), device_name: "box", lines: ["a", "c"], base: ["a", "b"] },
-    }).join("\n");
+    const page = confirmPage(
+      {
+        proposal_id: "p",
+        kind: "device.lines",
+        initiator: { user: "lan:julian", device: "d", device_name: "box" },
+        created: 1_800_000_000,
+        exp: 1_800_000_900,
+        params: { device: "D".repeat(43), device_name: "box", lines: ["a", "c"], base: ["a", "b"] },
+      },
+      "en",
+    ).join("\n");
     assert.match(page, /takes part in exactly: "?a"?, "?c"?/);
     assert.match(page, /will join: "?c"?/);
     assert.match(page, /will leave: "?b"? \(its names on each are unregistered\)/);

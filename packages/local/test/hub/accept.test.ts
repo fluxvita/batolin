@@ -1776,6 +1776,7 @@ describe("batolin hub accept --abandon", () => {
     const stderr = new PassThrough();
     stderr.on("data", (d: Buffer) => err.push(d.toString()));
     const emitted: unknown[] = [];
+    const texts: string[] = [];
     const ctx = {
       env: { [HOME_ENV]: home, PATH: "/usr/bin:/bin" },
       stdin: Readable.from([]),
@@ -1785,10 +1786,13 @@ describe("batolin hub accept --abandon", () => {
       json: true,
       inHostSession: async () => false,
       connect: async () => client,
-      emit: (v: unknown) => emitted.push(v),
+      emit: (v: unknown, text: () => string) => {
+        emitted.push(v);
+        texts.push(text());
+      },
       readStdin: async () => "",
     } as unknown as CommandContext;
-    return { ctx, sent, err, emitted };
+    return { ctx, sent, err, emitted, texts };
   }
   const gone: HubPort = {
     request: async () => {
@@ -1798,7 +1802,10 @@ describe("batolin hub accept --abandon", () => {
       throw new Error("not to be opened");
     },
   };
-  function committingHere(t: TestContext) {
+  function committingHere(
+    t: TestContext,
+    stage: "initialized" | "transferred" | "committing" = "committing",
+  ) {
     const top = realpathSync(mkdtempSync(join(tmpdir(), "bl-abandon-cli-")));
     chmodSync(top, 0o700);
     t.after(() => rmSync(top, { recursive: true, force: true }));
@@ -1807,7 +1814,7 @@ describe("batolin hub accept --abandon", () => {
     const hub = initHub(dir, { networkId: NETWORK, port: PORT, listen: LISTEN });
     writeRecord(dir, {
       proposal_id: "P".repeat(22),
-      stage: "committing",
+      stage,
       fingerprint: hub.file.certificate.fingerprint,
     });
     return { home, dir };
@@ -1836,6 +1843,44 @@ describe("batolin hub accept --abandon", () => {
     assert.deepEqual(b.sent, [{ abandon: true }, { abandon: true, old_hub_gone: true }]);
     assert.match(b.err.join(""), /each has to join again/, "the consequence said");
     assert.equal(existsSync(join(s.dir, "handover.json")), false);
+  });
+
+  // Fails if a person who gives up is not told that the hub they have stays paused a while, with
+  // messages waiting: they would take it for broken. Or is told so where it has gone on already, or
+  // is gone. The --json says neither.
+  it("what of the hub there is: still paused, where it is", async (t) => {
+    const undone: HubPort = {
+      ...gone,
+      request: async () => ({
+        ok: true,
+        result: {
+          ...{ proposal_id: "P".repeat(22), kind: "hub.handover" },
+          ...{ state: "failed", reason: "transfer_failed" },
+        },
+      }),
+    };
+    for (const [stage, hub, values, paused] of [
+      ["initialized", gone, {}, true],
+      ["transferred", gone, {}, true],
+      ["committing", undone, {}, false],
+      ["committing", gone, { "old-hub-gone": true }, false],
+    ] as const) {
+      const s = committingHere(t, stage);
+      const a = contextFor(s.home, hub);
+      const all = { values: { abandon: true, ...values } as never, positionals: [] };
+      assert.equal(await hubAccept.run(a.ctx, all), EXIT.ok, stage);
+      const [first, second, ...rest] = (a.texts[0] ?? "").split("\n");
+      assert.match(first ?? "", new RegExp(`\\(${stage}\\) is given up`));
+      assert.equal(rest.length, 0);
+      if (paused) {
+        assert.match(
+          second ?? "",
+          /may still be paused.*within 10 minutes.*Messages .* wait until then/,
+        );
+      } else assert.equal(second, undefined, stage);
+      const said = { state: "abandoned", proposal_id: "P".repeat(22), stage };
+      assert.deepEqual(a.emitted, [said]);
+    }
   });
 
   // Fails if --abandon is taken with what only taking over uses, or --old-hub-gone without it.

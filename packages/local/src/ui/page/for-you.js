@@ -15,10 +15,19 @@ import { te } from "./canvas-shared.js";
 import {
   CANNOT_ANSWER_WARNING,
   DELIVER_NOW_NOTE,
+  describeReplyBlocked,
   PERMISSION_WAIT_NOTE,
   SENDING_UNAVAILABLE_MESSAGE,
+  TURN_ENDED_NO_ANSWER_MESSAGE,
 } from "./capabilities.js";
-import { isSeat } from "./graph.js";
+import { normalizeAlsoTo, normalizePartsCount, renderMessageExtras } from "./drawer-compose.js";
+import {
+  formatSeatAddressFirst,
+  formatSeatHeading,
+  hostCapabilities,
+  isSeat,
+  seatDisplayInfo,
+} from "./graph.js";
 import { iconEl } from "./icons.js";
 import { watchSeat } from "./same-seat.js";
 import { textElement, visible } from "./text.js";
@@ -41,6 +50,9 @@ export const FOR_YOU_MARK_MAX = 100;
  *   answered: boolean,
  *   dismissed: boolean,
  *   isWaitingQuestion: boolean,
+ *   parts?: unknown[],
+ *   parts_count?: number,
+ *   also_to?: string[],
  * }} ForYouItem
  *
  * @typedef {{
@@ -123,6 +135,9 @@ export function normalizePersonInboxPage(raw) {
       answered,
       dismissed,
       isWaitingQuestion: mark === "question" && !answered && !dismissed,
+      ...(Array.isArray(msg["parts"]) ? { parts: msg["parts"] } : {}),
+      ...(typeof msg["parts_count"] === "number" ? { parts_count: msg["parts_count"] } : {}),
+      ...(Array.isArray(msg["also_to"]) ? { also_to: normalizeAlsoTo(msg["also_to"]) } : {}),
     });
   }
   return { items, next };
@@ -259,12 +274,14 @@ export function hasInWindowPrompt(seatObj) {
  *   seatObj: Record<string, unknown> | undefined,
  *   lineKnown: boolean,
  *   cannotAnswer: boolean,
+ *   replyBlockedCause?: string | null,
  * }} input
  * @returns {{
  *   seatGone: string | null,
  *   seatStopped: string | null,
  *   windowPrompt: string | null,
  *   permissionWait: string | null,
+ *   replyBlocked: string | null,
  *   cannotAnswer: string | null,
  * }}
  */
@@ -276,6 +293,7 @@ export function describeForYouSeatCaveats(input) {
       seatStopped: null,
       windowPrompt: null,
       permissionWait: null,
+      replyBlocked: null,
       cannotAnswer: cannotAnswer ? CANNOT_ANSWER_WARNING : null,
     };
   }
@@ -293,11 +311,15 @@ export function describeForYouSeatCaveats(input) {
     : null;
   const permissionWait =
     windowPrompt === null && att?.kind === "permission" ? PERMISSION_WAIT_NOTE : null;
+  const rb = describeReplyBlocked(seatObj?.["reply_blocked"], {
+    cause: input.replyBlockedCause ?? null,
+  });
   return {
     seatGone: null,
     seatStopped,
     windowPrompt,
     permissionWait,
+    replyBlocked: rb !== null ? rb.fullText : null,
     cannotAnswer: cannotAnswer ? CANNOT_ANSWER_WARNING : null,
   };
 }
@@ -438,10 +460,11 @@ export function renderForYouMessageBody(doc, host, fullBody, ctx, opts = {}) {
  *     isSeatInFlight: (line: string | null, seat: string) => boolean,
  *     syncComposerRules: (line: string | null, seat: string) => void,
  *     getSentOutcome: (messageId: string, line: string | null, seat: string, relayed: boolean) => { state: string, text: string },
+ *     isTurnEndedWithoutAnswer?: (messageId: string, line: string | null, seat: string, opts?: { isMultiRecipient?: boolean, extraReplies?: Iterable<{ id?: string | null, replyTo?: string | null, seat?: string | null }> | null }) => boolean,
  *     refreshLineSentEvents?: (line: string | null) => Promise<boolean>,
  *     publishToSeat: (opts: { line: string | null, seat: string | null, body?: string, deliverNow?: boolean, replyTo?: string | null }) => Promise<{ ok: boolean, messageId: string | null, relayed: boolean, limitNotice: string | null, errorText: string | null }>,
  *     openLinkConfirm: (lk: { url: string, host: string, label: string }, src: { seat: string, line: string, title: string | null }) => void,
- *     openSeatDrawer: (seat: string, opts?: { line?: string }) => void,
+ *     openSeatDrawer: (seat: string, opts?: { line?: string, tab?: "overview" | "transcript" }) => void,
  *     enterSeatAction: (seat: string, line: string, btn: HTMLButtonElement) => Promise<void> | void,
  *   },
  *   maxWaitingPages?: number,
@@ -487,6 +510,76 @@ export function createForYouController(deps) {
   const replySentByQuestion = new Map();
   /** @type {Set<string>} tracks one-shot `log.query` checks per `(messageId, answeredState)` */
   const queriedLogStates = new Set();
+
+  /**
+   * Checks whether `(messageId, line, seat)` ended its turn without a `reply_to` answer, also
+   * considering `"For you"` inbox items on `line` (#780).
+   * @param {string} messageId
+   * @param {string} line
+   * @param {string} seat
+   * @returns {boolean}
+   */
+  function isSentTurnEnded(messageId, line, seat) {
+    if (typeof drawerCtrl.isTurnEndedWithoutAnswer !== "function") return false;
+    /** @type {{ id: string, replyTo: string | null, seat: string }[]} */
+    const extraReplies = [];
+    for (const fy of itemsById.values()) {
+      if (fy.line === line && fy.replyTo !== null) {
+        extraReplies.push({ id: fy.id, replyTo: fy.replyTo, seat: fy.seat });
+      }
+    }
+    return drawerCtrl.isTurnEndedWithoutAnswer(messageId, line, seat, { extraReplies });
+  }
+
+  /**
+   * Refreshes `log.query` once on `line` when a message sent from `"For you"` to a seat on another
+   * line (`line !== page.line`) sees that seat become `"idle"` via `board.follow`, so `turn_ended`
+   * appears without switching the active board line (#780).
+   * @param {string} messageId
+   * @param {string} line
+   * @param {string} seat
+   */
+  function maybeRefreshCrossLineTurnEnded(messageId, line, seat) {
+    if (
+      messageId === "" ||
+      line === "" ||
+      line === page.line ||
+      typeof drawerCtrl.refreshLineSentEvents !== "function"
+    ) {
+      return;
+    }
+    const { seatObj } = seatObjectFor(line, seat);
+    if (seatObj?.["state"] !== "idle") return;
+    const idleKey = `idle:${messageId}:${String(seatObj["since"] ?? "idle")}`;
+    if (queriedLogStates.has(idleKey)) return;
+    queriedLogStates.add(idleKey);
+    void drawerCtrl.refreshLineSentEvents(line);
+  }
+
+  /**
+   * Builds the quiet clickable `"Its turn ended, with no answer here."` action button opening
+   * `seat`'s Conversation (`seat.transcript.follow`) tab (#780).
+   * @param {string} messageId
+   * @param {string} line
+   * @param {string} seat
+   * @returns {HTMLButtonElement}
+   */
+  function buildTurnEndedButton(messageId, line, seat) {
+    const btn = doc.createElement("button");
+    btn.type = "button";
+    btn.className = "msg-turn-ended fy-turn-ended";
+    btn.setAttribute("data-turn-ended-for", messageId);
+    btn.setAttribute("data-turn-ended-seat", seat);
+    btn.append(
+      iconEl(doc, "transcript", { size: 11 }),
+      te(doc, "span", TURN_ENDED_NO_ANSWER_MESSAGE),
+    );
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      drawerCtrl.openSeatDrawer(seat, { line, tab: "transcript" });
+    });
+    return btn;
+  }
 
   /** @type {Set<string>} */
   const expandedFolds = new Set();
@@ -869,12 +962,17 @@ export function createForYouController(deps) {
     const cannotSet =
       page.cannotAnswerByLine instanceof Map ? page.cannotAnswerByLine.get(cfg.line) : null;
     const cannotAnswer = cannotSet instanceof Set && cannotSet.has(cfg.seat);
+    const rbCause =
+      page.replyBlockedCauses instanceof Map
+        ? (page.replyBlockedCauses.get(`${cfg.line}\0${cfg.seat}`) ?? null)
+        : null;
     const caveats = describeForYouSeatCaveats({
       line: cfg.line,
       seat: cfg.seat,
       seatObj,
       lineKnown,
       cannotAnswer,
+      replyBlockedCause: rbCause,
     });
     const unavailable =
       page.sendingUnavailableReason !== null && page.sendingUnavailableReason !== undefined
@@ -893,6 +991,7 @@ export function createForYouController(deps) {
       caveats.seatGone,
       caveats.seatStopped,
       caveats.windowPrompt,
+      caveats.replyBlocked,
       caveats.cannotAnswer,
     ]) {
       if (warnText !== null) {
@@ -1030,7 +1129,10 @@ export function createForYouController(deps) {
 
     const right = doc.createElement("div");
     right.className = "dec-actions fy-compose-actions";
-    if (caveats.windowPrompt !== null) {
+    const fyAdapters = Array.isArray(page.localRawStatus?.["adapters"])
+      ? page.localRawStatus["adapters"]
+      : [];
+    if (caveats.windowPrompt !== null && hostCapabilities(seatObj, fyAdapters).canAttach) {
       const enterBtn = doc.createElement("button");
       enterBtn.type = "button";
       enterBtn.className = "btn-subtle sm";
@@ -1107,24 +1209,33 @@ export function createForYouController(deps) {
               page.cannotAnswerByLine.get(s.line)?.has(s.seat)
                 ? 1
                 : 0;
-            return `${s.key}:${s.state}:${cannot}:${drawerCtrl.isSeatInFlight(s.line, s.seat) ? 1 : 0}`;
+            const { seatObj: ownObj } = seatObjectFor(s.line, s.seat);
+            const ownInfo = seatDisplayInfo(ownObj, s.seat, page.localDevice);
+            return `${s.key}:${s.state}:${ownInfo.title ?? ""}:${ownInfo.sessionName ?? ""}:${cannot}:${drawerCtrl.isSeatInFlight(s.line, s.seat) ? 1 : 0}`;
           })
           .join(",")
       : "";
+    const newTurnEnded =
+      newMsgOpen && newMsgSent !== null && newMsgSent.messageId !== ""
+        ? isSentTurnEnded(newMsgSent.messageId, newMsgSent.line, newMsgSent.seat)
+        : false;
     const newOutSig =
       newMsgOpen && newMsgSent !== null
-        ? drawerCtrl.getSentOutcome(
-            newMsgSent.messageId,
-            newMsgSent.line,
-            newMsgSent.seat,
-            newMsgSent.relayed,
-          ).text
+        ? `${
+            drawerCtrl.getSentOutcome(
+              newMsgSent.messageId,
+              newMsgSent.line,
+              newMsgSent.seat,
+              newMsgSent.relayed,
+            ).text
+          }:${newTurnEnded ? 1 : 0}`
         : "";
     const groupSig = groups
       .map((g) =>
         g.all
           .map((it) => {
             const { seatObj, lineKnown } = seatObjectFor(it.line, it.seat);
+            const sInfo = seatDisplayInfo(seatObj, it.seat, page.localDevice);
             const cannot =
               page.cannotAnswerByLine instanceof Map &&
               page.cannotAnswerByLine.get(it.line)?.has(it.seat)
@@ -1137,12 +1248,15 @@ export function createForYouController(deps) {
                 ? 1
                 : 0;
             const st = String(seatObj?.["state"] ?? (lineKnown ? "gone" : "unk"));
+            const pSig = `${normalizePartsCount(it)}:${it.also_to?.length ?? 0}`;
             const tr = replySentByQuestion.get(it.id);
+            const trEnded =
+              tr !== undefined ? isSentTurnEnded(tr.messageId, tr.line, tr.seat) : false;
             const outText =
               tr !== undefined
-                ? drawerCtrl.getSentOutcome(tr.messageId, tr.line, tr.seat, tr.relayed).text
+                ? `${drawerCtrl.getSentOutcome(tr.messageId, tr.line, tr.seat, tr.relayed).text}:${trEnded ? 1 : 0}`
                 : "";
-            return `${it.id}:${it.read ? 1 : 0}:${it.answered ? 1 : 0}:${it.dismissed ? 1 : 0}:${it.isWaitingQuestion ? 1 : 0}:${st}:${win}:${perm}:${cannot}:${outText}`;
+            return `${it.id}:${it.read ? 1 : 0}:${it.answered ? 1 : 0}:${it.dismissed ? 1 : 0}:${it.isWaitingQuestion ? 1 : 0}:${st}:${sInfo.title ?? ""}:${sInfo.sessionName ?? ""}:${win}:${perm}:${cannot}:${pSig}:${outText}`;
           })
           .join(";"),
       )
@@ -1331,9 +1445,11 @@ export function createForYouController(deps) {
         emptyOpt.selected = chosen === undefined;
         sel.append(emptyOpt);
         for (const s of owned) {
+          const { seatObj: ownObj } = seatObjectFor(s.line, s.seat);
+          const seatRecipient = formatSeatAddressFirst(ownObj, s.seat, page.localDevice);
           const opt = doc.createElement("option");
           opt.value = s.key;
-          opt.textContent = visible(`${s.line} · @${s.seat} (${s.state})`);
+          opt.textContent = visible(`${s.line} · ${seatRecipient} (${s.state})`);
           opt.selected = s.key === newMsgTarget;
           sel.append(opt);
         }
@@ -1371,7 +1487,18 @@ export function createForYouController(deps) {
             }),
           );
         } else {
+          if (chosen.line !== page.line) {
+            box.append(
+              textElement(
+                doc,
+                "p",
+                `Quoting messages is not offered here because @${chosen.seat} is on another line (${chosen.line}); open its details on ${chosen.line} to quote messages from that line.`,
+                { className: "hint fy-cross-line-quote-note" },
+              ),
+            );
+          }
           if (newMsgSent !== null && newMsgSent.messageId !== "") {
+            maybeRefreshCrossLineTurnEnded(newMsgSent.messageId, chosen.line, chosen.seat);
             const out = drawerCtrl.getSentOutcome(
               newMsgSent.messageId,
               chosen.line,
@@ -1383,6 +1510,12 @@ export function createForYouController(deps) {
                 className: `fy-sent-note${out.state === "refused" ? " is-error" : ""}`,
               }),
             );
+            if (
+              out.state !== "refused" &&
+              isSentTurnEnded(newMsgSent.messageId, chosen.line, chosen.seat)
+            ) {
+              box.append(buildTurnEndedButton(newMsgSent.messageId, chosen.line, chosen.seat));
+            }
           }
           box.append(
             buildSharedComposer({
@@ -1464,12 +1597,14 @@ export function createForYouController(deps) {
         dot.title = "Unread";
         leftMeta.append(dot);
       }
+      const { seatObj } = seatObjectFor(item.line, item.seat);
+      const seatHeading = formatSeatHeading(seatObj, item.seat, page.localDevice);
       leftMeta.append(te(doc, "span", item.line, { className: "tl-line-pill" }));
       const seatBtn = doc.createElement("button");
       seatBtn.type = "button";
       seatBtn.className = "tr-seat-tag";
-      seatBtn.textContent = visible(`@${item.seat}`);
-      seatBtn.title = visible(`Open @${item.seat} details (${item.line})`);
+      seatBtn.textContent = visible(seatHeading);
+      seatBtn.title = visible(`Open ${seatHeading} details (${item.line})`);
       seatBtn.addEventListener("click", (e) => {
         e.stopPropagation();
         if (!item.read) void markMessages([item.id], "read");
@@ -1504,7 +1639,6 @@ export function createForYouController(deps) {
 
       // Surface active in-window prompt caveat right on the item when the reply composer is closed
       // (while open, buildSharedComposer displays the warning + "Enter session" once inside the box).
-      const { seatObj } = seatObjectFor(item.line, item.seat);
       if (item.isWaitingQuestion && activeReplyId !== item.id && hasInWindowPrompt(seatObj)) {
         card.append(
           textElement(
@@ -1524,23 +1658,34 @@ export function createForYouController(deps) {
         expandedItems.has(item.id);
       const bodyWrap = doc.createElement("div");
       bodyWrap.className = "fy-body-wrap";
-      renderForYouMessageBody(
-        doc,
-        bodyWrap,
-        item.body,
-        {
-          line: item.line,
-          seat: item.seat,
-          openLinkConfirm: drawerCtrl.openLinkConfirm,
-        },
-        { maxChars: isExpanded ? null : 240 },
-      );
+      const extrasEl = renderMessageExtras(doc, item);
+      if (item.body.trim() !== "" || extrasEl === null) {
+        renderForYouMessageBody(
+          doc,
+          bodyWrap,
+          item.body,
+          {
+            line: item.line,
+            seat: item.seat,
+            openLinkConfirm: drawerCtrl.openLinkConfirm,
+          },
+          { maxChars: isExpanded ? null : 240 },
+        );
+      }
+      if (extrasEl !== null) {
+        bodyWrap.append(extrasEl);
+      }
       card.append(bodyWrap);
 
       // Show live delivery / non-delivery outcome if a reply was sent in this session (including
       // when an answer failed to arrive and `answered` flipped back to false!).
       const trackedReply = replySentByQuestion.get(item.id);
       if (trackedReply !== undefined) {
+        maybeRefreshCrossLineTurnEnded(
+          trackedReply.messageId,
+          trackedReply.line,
+          trackedReply.seat,
+        );
         const outcome = drawerCtrl.getSentOutcome(
           trackedReply.messageId,
           trackedReply.line,
@@ -1552,6 +1697,14 @@ export function createForYouController(deps) {
             textElement(doc, "p", trackedReply.limitNotice ?? outcome.text, {
               className: `fy-sent-note${outcome.state === "refused" ? " is-error" : ""}`,
             }),
+          );
+        }
+        if (
+          outcome.state !== "refused" &&
+          isSentTurnEnded(trackedReply.messageId, trackedReply.line, trackedReply.seat)
+        ) {
+          card.append(
+            buildTurnEndedButton(trackedReply.messageId, trackedReply.line, trackedReply.seat),
           );
         }
       }

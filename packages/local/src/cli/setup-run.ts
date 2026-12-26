@@ -10,6 +10,7 @@
 // when the local process is there and takes it, and nothing waits on it.
 
 import { existsSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { type Client, LocalUnavailable, RequestError } from "../client.ts";
 import { workTreeOf } from "../work-tree.ts";
@@ -22,6 +23,10 @@ export interface SetupAccount {
   config_dir: string;
   action: "add" | "remove";
 }
+
+/** Where OpenCode keeps a person's settings: named in a record only, never read or written. */
+export const openCodeDir = (env: NodeJS.ProcessEnv): string =>
+  join(env["XDG_CONFIG_HOME"] || join(env["HOME"] || homedir(), ".config"), "opencode");
 
 /** The hosts whose account directories batolin knows how to tell (4.13). */
 export type AccountHost = "claude-code" | "dsh" | "codex";

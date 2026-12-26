@@ -11,6 +11,7 @@
 // Pure DOM nodes only; 100% CSP safe.
 
 import { WRITE_FROM_DETAILS_MESSAGE } from "./capabilities.js";
+import { hostCapabilities } from "./graph.js";
 import { iconEl } from "./icons.js";
 import { hideOverlaySurface, showOverlaySurface } from "./motion.js";
 import { quoted, textElement, visible } from "./text.js";
@@ -445,14 +446,24 @@ export function createInboxSheetController(deps) {
       closeProposalSheet();
       deps.openSeatDrawer(seat, { line });
     });
-    const enterBtn = document.createElement("button");
-    enterBtn.type = "button";
-    enterBtn.className = "btn-gold sm";
-    enterBtn.append(iconEl(document, "terminal", { size: 12 }), t("span", "Open terminal"));
-    enterBtn.addEventListener("click", () => {
-      void deps.enterSeatAction(d.seat, d.line, enterBtn);
-    });
-    foot.append(snoozeBtn, inspBtn, enterBtn);
+    foot.append(snoozeBtn, inspBtn);
+    const seatObj =
+      d.line === page.line
+        ? page.status?.objects?.get?.(d.seat)
+        : page.allLines?.get?.(d.line)?.objects?.get?.(d.seat);
+    const adapters = Array.isArray(page.localRawStatus?.["adapters"])
+      ? page.localRawStatus["adapters"]
+      : [];
+    if (seatObj === undefined || hostCapabilities(seatObj, adapters).canAttach) {
+      const enterBtn = document.createElement("button");
+      enterBtn.type = "button";
+      enterBtn.className = "btn-gold sm";
+      enterBtn.append(iconEl(document, "terminal", { size: 12 }), t("span", "Open terminal"));
+      enterBtn.addEventListener("click", () => {
+        void deps.enterSeatAction(d.seat, d.line, enterBtn);
+      });
+      foot.append(enterBtn);
+    }
     sheet.append(foot);
   }
 
