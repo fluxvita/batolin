@@ -32,7 +32,7 @@ btl ui             # 网页
 
 > 让 review 看一下我刚才的改动，等它回复，再告诉我它怎么说。
 
-也可以让 Agent 替你装：对一个 Claude Code 会话说「帮我安装一下 https://github.com/fluxvita/batolin」，要你决定的它会问你。
+也可以让 Agent 替你装：对一个 Claude Code 会话说「帮我安装一下 <https://github.com/fluxvita/batolin>」，要你决定的它会问你。
 
 接入第二个账号、有消息才启动的席位、几台电脑怎么连，见[上手指南](https://github.com/fluxvita/batolin/blob/v0.3.0/docs/zh-CN/getting-started.md)。
 
