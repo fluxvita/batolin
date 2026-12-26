@@ -207,15 +207,23 @@ const SIGN_IN_SAID = [
   "opencode_account",
 ] as const;
 
-/** OpenCode's sentence that names a server, in the reader's language; null for any other. */
-function inServerWords(message: unknown, say: ReturnType<typeof sharedWords>): string | null {
-  const [before = "", after = ""] = sharedWords("en")("opencode_server", { server: "\n" }).split(
-    "\n",
-  );
-  if (typeof message !== "string" || !message.startsWith(before) || !message.endsWith(after))
-    return null;
-  const server = message.slice(before.length, message.length - after.length);
-  return server === "" ? null : say("opencode_server", { server: visible(server) });
+/**
+ * An adapter's sentence that names one thing (OpenCode's server, a seat's directory), in the
+ * reader's language, what it names as it is; null for any other.
+ */
+function naming(message: unknown, language: Language): string | null {
+  if (typeof message !== "string") return null;
+  const [say, english] = [sharedWords(language), sharedWords("en")];
+  for (const filled of [
+    (w: typeof say, server: string) => w("opencode_server", { server }),
+    (w: typeof say, dir: string) => w("no_directory", { dir }),
+  ]) {
+    const [before = "", after = ""] = filled(english, "\n").split("\n");
+    if (!message.startsWith(before) || !message.endsWith(after)) continue;
+    const named = message.slice(before.length, message.length - after.length);
+    if (named !== "") return filled(say, visible(named));
+  }
+  return null;
 }
 
 /**
@@ -241,7 +249,7 @@ export function startFailure(
   const known = SIGN_IN_SAID.find((k) => l["message"] === english(k));
   const why = [
     said(l["reason"]) ?? say("no_code"),
-    known === undefined ? (inServerWords(l["message"], say) ?? said(l["message"])) : say(known),
+    known === undefined ? (naming(l["message"], language) ?? said(l["message"])) : say(known),
   ]
     .filter((x) => x !== null)
     .join(": ");

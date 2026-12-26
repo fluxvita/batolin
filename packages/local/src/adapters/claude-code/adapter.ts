@@ -27,6 +27,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { BASE_VARIABLES } from "../../env.ts";
 import { launchSettingsPath } from "../../launch-settings.ts";
+import { startError } from "../start-error.ts";
 import { AmbiguousRecord, TranscriptStreams } from "../transcript.ts";
 import { ACCOUNT_ENV, declaration, SESSION_ONLY_ENV } from "./declaration.ts";
 import { reconcile } from "./discover.ts";
@@ -970,9 +971,12 @@ export class ClaudeCodeAdapter {
     try {
       output = await this.o.host.run(buildLaunchCommand(event, path));
     } catch (error) {
-      const message = (error as Error).message;
+      const message = startError(error, event.start.cwd);
       this.o.log(`${tag}: claude --bg failed after ${this.o.now() - began} ms: ${message}`);
       if (hostUntrusted(message)) return untrustedOutcome(tag, event.start.cwd, this.o.log);
+      if (message !== (error as Error).message) {
+        return { ok: false, reason: message, code: "not_started" };
+      }
       // No short id: nothing is stopped by name, which could be a person's session (4.8).
       this.o.log(`${tag}: a session named ${name} may have been left running`);
       return {
