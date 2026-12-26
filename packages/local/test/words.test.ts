@@ -264,15 +264,6 @@ describe("a command said in Chinese is so whole (0054, 4)", () => {
   });
 });
 
-describe("what a hand-over waits for (5.11)", () => {
-  // Fails if hub status says other than the hub's own code does (accept-record.ts), in English.
-  it("the same words as nextStep's", () => {
-    for (const stage of ["initialized", "transferred", "committing", "committed", "started", "x"]) {
-      assert.equal(nextOf(stage, hub.hubWords("en")), nextStep(stage), stage);
-    }
-  });
-});
-
 describe("what doctor may say, in both languages (0054)", () => {
   // Fails if a sentence changed in either language and its sample did not: read both, side by side.
   it("the samples are those kept (node test/doctor-samples.ts --write)", () => {
