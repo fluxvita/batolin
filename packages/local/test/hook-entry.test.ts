@@ -25,7 +25,9 @@ import {
   inTemporaryPlace,
   isHookEntryFile,
   readHookEntry,
+  type Unsafe,
   unsafePath,
+  unsafeText,
   writeHookEntry,
 } from "../src/hook-entry.ts";
 import { localParts } from "../src/local/process.ts";
@@ -57,6 +59,8 @@ function rig(t: TestContext, version = VERSION) {
 }
 
 const safe = () => null;
+
+const why = (u: Unsafe | null) => (u === null ? "" : unsafeText(u, "en"));
 
 describe("the entry's text", () => {
   // Fails if the entry does not set BATOLIN_HOME and run the Node.js and entry file by absolute
@@ -94,16 +98,17 @@ describe("writing the entry", () => {
   // all); or either case does not say why.
   it("an unsafe target: the entry kept; a first entry written all the same", (t) => {
     const r = rig(t);
-    const unsafe = (path: string) => (path === r.node ? `${r.node} is writable by others` : null);
+    const bad = (path: string): Unsafe => ({ path, how: "writable", mode: "777" });
+    const unsafe = (path: string) => (path === r.node ? bad(path) : null);
     const first = writeHookEntry(r.home, r, undefined, unsafe);
-    assert.deepEqual(first, { written: true, unsafe: `${r.node} is writable by others` });
+    assert.deepEqual(first, { written: true, unsafe: bad(r.node) });
     const before = readFileSync(hookEntryPath(r.home), "utf8");
     const other = join(r.root, "node2");
     writeFileSync(other, "", { mode: 0o755 });
     const again = writeHookEntry(r.home, { ...r, node: other }, undefined, (p) =>
-      p === other ? "bad" : null,
+      p === other ? bad(p) : null,
     );
-    assert.deepEqual(again, { written: false, unsafe: "bad" });
+    assert.deepEqual(again, { written: false, unsafe: bad(other) });
     assert.equal(readFileSync(hookEntryPath(r.home), "utf8"), before, "kept as it was");
   });
 
@@ -116,8 +121,8 @@ describe("writing the entry", () => {
     chmodSync(open, 0o777);
     const file = join(open, "in", "node");
     writeFileSync(file, "");
-    assert.match(unsafePath(file) ?? "", new RegExp(`^${open} is writable by group or other`));
-    assert.match(unsafePath(join(r.root, "nowhere")) ?? "", /is not there/);
+    assert.match(why(unsafePath(file)), new RegExp(`^${open} is writable by group or other`));
+    assert.match(why(unsafePath(join(r.root, "nowhere"))), /is not there/);
   });
 });
 
@@ -177,7 +182,7 @@ describe("after review: links, line breaks, atomic writes", () => {
     const link = join(root, "node-link");
     symlinkSync(real, link);
     assert.equal(unsafePath(root), null, "the link's own path passes");
-    assert.match(unsafePath(link) ?? "", new RegExp(`^${open} is writable by group or other`));
+    assert.match(why(unsafePath(link)), new RegExp(`^${open} is writable by group or other`));
   });
 
   // Fails if paths holding a line break cannot be read back from the entry (doctor, hook print
@@ -236,6 +241,9 @@ describe("after review: links, line breaks, atomic writes", () => {
     const found = hookEntryProblems("en", r.home).join("\n");
     assert.match(found, /runs batolin 0\.0\.1-other/);
     assert.match(found, /does not pass the ownership check.*writable by group or other/);
+    const chinese = hookEntryProblems("zh", r.home).join("\n");
+    assert.match(chinese, /归属检查没有通过：同组的人或别人写得了 \S+（mode 777）/);
+    assert.doesNotMatch(chinese, /writable|group/);
   });
 });
 

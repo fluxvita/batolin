@@ -86,6 +86,36 @@ line 是一组互相发消息的会话，比如一个项目一条。
 还没有做的：让这台电脑加入中枢；选要参加的 line
 接着做：batolin start --several（只做这一步：batolin device join --lan）
 
+# the lines not confirmed
+◇  这台电脑已加入中枢
+│
+?
+这台电脑参加哪些 line？
+line 是一组互相发消息的会话，比如一个项目一条。
+  [ ] team
+  [ ] lab
+  (现在一条都不参加)
+以后再加：batolin device lines add <line>
+=
+停在这里：没有加 line
+还没有做的：选要参加的 line
+接着做：batolin start --several（只做这一步：batolin device lines add team）
+
+# a command that fails
+◇  这台电脑已加入中枢
+│
+?
+这台电脑参加哪些 line？
+line 是一组互相发消息的会话，比如一个项目一条。
+  [ ] team
+  [ ] lab
+  (现在一条都不参加)
+以后再加：batolin device lines add <line>
+=
+停在这里：batolin device lines add 没有做完
+还没有做的：选要参加的 line
+接着做：batolin start --several（只做这一步：batolin device lines add team）
+
 # not now
 ?
 要几台电脑一起用吗？
@@ -161,6 +191,27 @@ line 是一组互相发消息的会话，比如一个项目一条。照另一台
 # a public cloud's
 ◇  几台电脑一起用  这台电脑登记在公网云端上，而这一步只管局域网中枢：什么都没有做
 │
+
+# a line not shared
+?
+要几台电脑一起用吗？
+中枢把你的几台电脑连起来，上面的会话就能互相发消息：一台电脑跑中枢，别的加入。
+  - 以后再说 | 默认
+  - 在这台电脑上开一个中枢
+  - 加入已经有的中枢
+以后再设：batolin start --several
+◇  这台电脑上的中枢在运行
+│
+?
+你的几台电脑共享哪条 line？
+line 是一组互相发消息的会话，比如一个项目一条。共享之后，line 上的会话不管在你哪台电脑上，都能找到对方。每台电脑都有自己的一条 default，那一条不共享。
+  - team
+  - 新建一条…
+=
+停在这里：team 没有共享
+做好了、都留着的：这台电脑上的中枢在运行
+还没有做的：共享一条 line；批准另一台电脑
+接着做：batolin start --several（只做这一步：batolin line share team）
 
 # a hub, a line shared, a computer let in
 ?

@@ -46,7 +46,7 @@ function named(locale: string | undefined): Language | null {
 }
 
 /** Whether the terminal says that it does not take UTF-8, in which Chinese would be unreadable. */
-function notUtf8(env: Env): boolean {
+export function notUtf8(env: Env): boolean {
   const locale = env["LC_ALL"] || env["LC_CTYPE"] || env["LANG"] || "";
   const charset = /\.([^@]+)/.exec(locale)?.[1];
   return charset !== undefined && !/^utf-?8$/i.test(charset);

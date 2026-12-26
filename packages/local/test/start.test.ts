@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   linkSync,
   mkdirSync,
@@ -115,7 +116,7 @@ async function cli(argv: string[], env: NodeJS.ProcessEnv) {
   return { code, stdout: out.join(""), stderr: err.join("") };
 }
 
-const WORDS = { w: startWords("en"), x: startWords("en") };
+const WORDS = { w: startWords("en"), x: startWords("en"), out: "en" as const };
 
 describe("batolin start", () => {
   // Fails if the directories that look like accounts (~/.claude and below .claude*, with
@@ -355,7 +356,10 @@ describe("batolin start: a local process of another version", () => {
     await localProcess(
       unsafe.ctx,
       unsafe.sb.home,
-      { stopWaitMs: 1000, writeEntry: () => ({ unsafe: "/tmp/x is writable by others" }) },
+      {
+        stopWaitMs: 1000,
+        writeEntry: () => ({ unsafe: { path: "/tmp/x", how: "owned", uid: "7" } }),
+      },
       (x) => said.push(x),
       WORDS,
     );
@@ -1922,9 +1926,16 @@ describe("batolin start on a real terminal (a pseudo-terminal)", () => {
     const s = await withDsh(t, ["tui", "web"]);
     rmSync(join(s.sb.home, "start.json"));
     // As the local process puts it there when it starts.
-    writeHookEntry(s.sb.home, { node: process.execPath, main: CLI_ENTRY });
+    // What it runs is in a place of its own: where this checkout is does not matter.
+    const own = join(s.home, "own");
+    mkdirSync(own);
+    writeFileSync(join(own, "main.ts"), "");
+    const target = { node: join(own, "node"), main: join(own, "main.ts") };
+    writeFileSync(target.node, "", { mode: 0o755 });
+    writeHookEntry(s.sb.home, target);
     const env = { ...s.env, BATOLIN_LANG: "zh", LANG: "zh_CN.UTF-8" };
-    const run = async (...answers: [string, string][]) => {
+    const run = async (...answers: [string, string][]) => runIn(env, ...answers);
+    const runIn = async (env: NodeJS.ProcessEnv, ...answers: [string, string][]) => {
       const term = onTerminal(t, ["start", "--exe", `dsh=${s.dsh}`], env);
       for (const [shown, typed] of answers) await term.type(shown, typed);
       const code = await within(term.exit, `never ended:\n${term.out()}`, 15_000);
@@ -1951,6 +1962,25 @@ describe("batolin start on a real terminal (a pseudo-terminal)", () => {
     // Again: twice more, then no more; never once a person has chosen.
     const told = [await run(), await run(), await run()].map((o) => o.includes("English: batolin"));
     assert.deepEqual(told, [true, true, false]);
+    const kept = join(s.sb.home, "start.json");
+    const again = () => {
+      const { language_told: _, ...rest } = JSON.parse(readFileSync(kept, "utf8"));
+      writeFileSync(kept, JSON.stringify(rest));
+    };
+    again();
+    writeFileSync(join(s.sb.home, "language.json"), '{"version":1,"language":"zh"}', {
+      mode: 0o600,
+    });
+    assert.doesNotMatch(await run(), /English: batolin/, "chosen: not said");
+    rmSync(join(s.sb.home, "language.json"));
+    const latin = await runIn({ ...env, LANG: "zh_CN.GB2312" });
+    assert.match(latin, /English: batolin language en/);
+    assert.doesNotMatch(latin, /\p{Script=Han}/u, "not readable there");
+    // What others may write in the way of the entry: said in Chinese too, with the reason.
+    chmodSync(own, 0o777);
+    const unsafe = await run();
+    assert.match(unsafe, /归属检查没有通过：同组的人或别人写得了 \S+（mode 777）/);
+    assert.doesNotMatch(unsafe, /writable by|is owned by/);
     const piped = await cli(["start", "--yes"], env);
     assert.doesNotMatch(piped.stdout + piped.stderr, /\p{Script=Han}/u);
   });

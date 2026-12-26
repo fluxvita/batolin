@@ -1,0 +1,188 @@
+# start
+no_arguments: 后面不能再写别的
+needs_ps: batolin 要用到 ps，这台电脑上没有。装上它（Debian 和 Ubuntu 上是 procps 这个包），再执行 batolin start。什么都没有变
+no_account: --account：~/.claude 不存在。先用这个账号打开一次 Claude Code
+no_directory: ~/.claude 不存在：先用这个账号打开一次 Claude Code
+not_profile: --dsh-profile 后面写 dsh 的 profile 名：a b
+no_profile: ~/.claude 里没有 profile web：先用它启动一次 dsh
+not_line: --line 后面写 line 的名字：只用 a-z、0-9、_ 和 -，最多 64 字节
+exe_host: --exe：没有 dsh 这个宿主（可以写 claude-code, dsh）
+exe_absolute: --exe dsh：要写绝对路径，不能写 /opt/bin/dsh
+exe_twice: --exe dsh 写了两次
+exe_form: --exe 写成 <host>=<path>，或者 <host>=auto
+this_computer: 这台电脑
+setting_up: 设置
+check: 检查
+starting: 启动 batolin
+running: batolin 0.4.0 正在运行
+process: 后台进程：pid 4242，0.4.0 版
+process_replaced: 后台进程：pid 4242，0.4.0 版（刚换成这一版）
+replacing: 后台运行的是 0.3.0 版，换成 0.4.0
+entry_unsafe: hook 的入口没能指向这个 batolin（EACCES）：hook 可能又把旧版启动起来。详情看 batolin doctor
+not_stopped: 旧的后台进程没有停下来
+other_version: 启动起来的后台进程是 0.3.0 版，不是 0.4.0
+other_version_entry: 启动起来的后台进程是 0.3.0 版，不是 0.4.0（hook 的入口没能指向这个 batolin：见上面）
+enabled_again: batolin 之前停用了，现在重新启用
+after_hub: 检查这台电脑上的中枢
+to_hub: 重新连上这台电脑的中枢
+looking: 查找 Claude Code、dsh 和 Antigravity
+gave_up: 什么都没有做：你放弃了
+version_is: 0.3.0 版
+version_older: 旧版本
+hub_restarted: 中枢：从旧版本换成 0.4.0（pid 4242）。各台电脑断开了几秒，会自己再连上
+hub_started: 中枢：原来没有在运行，已经启动（pid 4242）
+hub_newer: 这台电脑的中枢是 0.3.0 版，它的数据比这个 batolin（0.4.0）认得的新，所以没有动它。把这里的 batolin 更新一下
+hub_busy: 这台电脑的中枢是 0.3.0 版，没有动它：它正在移交。等那件事完了再执行 batolin start（进展看 batolin hub status）
+busy_moving: 它正在移交
+busy_accepting: 这里正在接手一个中枢
+busy_unread: 它的数据锁着，不清楚是不是正在移交
+hub_not_stopped: 已经让这台电脑的中枢（pid 4242，0.3.0 版）停下，它还在收尾。等它停了再执行 batolin start
+hub_not_started: 这台电脑的中枢现在停着：用 0.4.0 没有启动起来（EACCES）。试试 batolin hub start
+hub_not_answering: 这台电脑的中枢已经用 0.4.0 启动（pid 4242），还没有回应。看 batolin hub status
+hub_unanswered: 这台电脑的中枢（pid 4242）没有说自己是哪个版本，没有动它。看 batolin hub status；还是没有回应的话，先 batolin hub stop，再 batolin hub start
+exe: dsh：/opt/bin/dsh（0.4.0，path）。没有用这些：/usr/bin/dsh (0.2.0)
+how_given: 你指定的
+how_given_again: 你指定的；要重新找：--exe dsh=auto
+passed: 。没有用这些：/usr/bin/dsh (0.2.0)
+passed_wants: 。没有用这些：/usr/bin/dsh (0.2.0)（batolin 需要 >=0.3.0）
+tried: /opt/bin/dsh（0.4.0）
+no_version: 看不出版本
+between: 、
+exe_none: dsh：没有能用的，试过 /usr/bin/dsh (0.2.0)
+exe_none_wants: dsh：没有能用的（batolin 需要 >=0.3.0），试过 /usr/bin/dsh (0.2.0)
+install_dsh: 。安装它：npm install --global @deepseek-ai/dsh
+exe_not_there: dsh：/opt/bin/dsh 不存在
+exe_gone: dsh：一直在用的 /opt/bin/dsh 不见了，重新找过
+setting: 设置 ~/.claude
+account_in: ~/.claude：在用；hook added；skill unchanged；batolin 的命令已允许
+account_taken: ~/.claude：开始用；hook added；skill unchanged；batolin 的命令没能允许
+allowed: ；batolin 的命令已允许
+not_allowed: ；batolin 的命令没能允许
+odd: （不像账号目录）
+not_used: ~/.claude 还没用过：先用这个账号打开一次 Claude Code，再执行 batolin start
+not_taken: dsh：没能用上：EACCES
+no_hook: ~/.claude：hook 没有装上：EACCES
+host_in: dsh：在用
+host_taken: dsh：开始用
+codex_taken: dsh：开始用。只用在 batolin 启动的席位上，你自己打开的会话现在还看不到
+dsh_taken: dsh：开始用。要让你自己打开的会话也能加入，把 batolin 的插件装进一个 profile：batolin account add --host dsh --profile <name>
+host_on: dsh：开着；插件 updated
+host_turned_on: dsh：已打开；插件 updated
+host_on_why: dsh：开着；插件 updated：EACCES
+host_turned_on_why: dsh：已打开；插件 updated：EACCES
+host_not_on: dsh：没能打开：EACCES
+no_directory_antigravity: 现在用不了：/opt/bin/dsh 不是目录（是文件，或者是指向不存在的地方的链接）。改好之后再执行 batolin start
+no_config_antigravity: 还用不了：没有 ~/.gemini/config。打开一次 Antigravity（应用或 agy 都行），再执行 batolin start
+plugin_antigravity: 把 batolin 的插件装进 Antigravity
+plugin_dsh: 把 batolin 的插件装进 dsh
+dsh_put: dsh：batolin 的插件已经装进 web。正开着的 dsh 要重启才会用上它
+dsh_back: dsh：batolin 的插件已经装进 web
+dsh_updated: dsh：web 里 batolin 的插件从 0.3.0 更新到 0.4.0
+dsh_not_in: dsh：batolin 的插件没有装进 web：EACCES
+dsh_no_longer: dsh：web 里已经没有 batolin 的插件了：EACCES。装回去：batolin account add --host dsh ~/.claude --profile web
+dsh_unread: dsh：更新之后读不出 web 里 batolin 的插件：EACCES
+dsh_put_back: 。装回去：batolin account add --host dsh ~/.claude --profile web
+dsh_but_failed: dsh：web 里 batolin 的插件现在是 0.4.0，但 dsh 报了错：EACCES
+dsh_still: dsh：web 里 batolin 的插件还是 0.3.0：EACCES
+dsh_no_error: dsh 没有报错
+dsh_none_put: dsh：没有找到能用的 dsh，所以插件一个 profile 都没有装。安装 dsh：npm install --global @deepseek-ai/dsh
+dsh_none_listed: dsh：没有找到能用的 dsh，列不出它的 profile（npm install --global @deepseek-ai/dsh）
+dsh_none_made: dsh：没有找到能用的 dsh，所以没有建 profile web
+dsh_made: dsh：建好了 profile web，给 batolin 启动的席位用（batolin seat add --host dsh）
+dsh_not_made: dsh：profile web 没有建成：EACCES
+waiting_dsh: 等 dsh 用上新插件，最多 1 秒
+waiting_dsh: 等 dsh 用上新插件，最多 3 秒
+line_rules: 默认的 line：team（规则：/opt/bin/dsh）
+line_set: 默认的 line：team
+line_is: 默认的 line：team（要换：batolin line use <line>）
+rules_gone: team 采用过的规则文件不见了，没有写新的（回到默认规则：batolin rules forget team）
+rules_not_written: team 的规则文件没能写下：EACCES
+checking: 检查设置
+no_problems: 没有问题
+check_says: 检查：…
+check_none: 检查：没有问题
+notes: 另有 1 条说明：看 batolin doctor
+notes: 另有 3 条说明：看 batolin doctor
+ready: batolin 可以用了。
+next: 接下来，在每个会话里说：
+join: 加入 batolin 的 team 这条 line，当 <名字>
+more: 更多：batolin guide
+next_plain: 接下来，在每个会话里（别的账号的也一样）说「加入 batolin 的 team 这条 line，当 <名字>」，或者把它改名为 team:<名字>（Claude Code 里是 /rename team:<名字>）。在会话里执行 batolin guide，可以看怎么用 batolin。
+unasked: 不会再问你：1 个账号的会话会直接执行 batolin 的命令（收回：batolin account allow-batolin --undo）
+unasked: 不会再问你：3 个账号的会话会直接执行 batolin 的命令（收回：batolin account allow-batolin --undo）
+several: 几台电脑一起用：batolin start --several
+
+# start --several
+ask: 要几台电脑一起用吗？
+ask_why: 中枢把你的几台电脑连起来，上面的会话就能互相发消息：一台电脑跑中枢，别的加入。
+ask_later: 以后再设：batolin start --several
+not_now: 以后再说
+by_default: 默认
+start_hub: 在这台电脑上开一个中枢
+join_hub: 加入已经有的中枢
+which_shared: 你的几台电脑共享哪条 line？
+shared_why: line 是一组互相发消息的会话，比如一个项目一条。共享之后，line 上的会话不管在你哪台电脑上，都能找到对方。每台电脑都有自己的一条 default，那一条不共享。
+on_hub: 已经在中枢上
+new_line: 新建一条…
+new_name: 新 line 的名字
+line_form: line 的名字只用 a-z、0-9、_ 和 -，最多 64 字节
+make_default: 把 team 设成默认的 line 吗？
+default_why: 你输入的命令没有写明哪条 line 时，就用它。
+default_later: 以后再改：batolin line use team
+yes: 是
+no_keep: 不，还用 team
+type_address: 自己输入地址…
+address: 中枢的地址
+address_how: 照中枢那台电脑显示的写：<address>[:<port>]。下一步要比对核对码。
+which_line: 这台电脑参加哪条 line？
+which_lines: 这台电脑参加哪些 line？
+a_line: line 是一组互相发消息的会话，比如一个项目一条。
+line_typed: line 是一组互相发消息的会话，比如一个项目一条。照另一台电脑上的名字写；现在不参加就直接回车。
+lines_later: 以后再加：batolin device lines add <line>
+none_now: 现在一条都不参加
+computers: 几台电脑一起用
+lines: line
+on_cloud: 这台电脑登记在公网云端上，而这一步只管局域网中枢：什么都没有做
+hub_runs: 这台电脑上的中枢在运行
+is_shared: team 已经共享
+is_default: team 是默认的 line 了
+others_stay: 别的 line 上的会话不会动。要把一个会话换过来，在它里面说：加入 batolin 的 team 这条 line，当 <名字>
+nobody_joins: 别的电脑加入不了
+loopback: 中枢只用 127.0.0.1（先 batolin hub stop，再 batolin hub start --listen <address>）
+waiting_join: 等另一台电脑加入
+there: 在那台电脑上：装好 batolin，执行 batolin start，选「加入已经有的中枢」。它一加入，这里马上会问你。
+not_found: 那边找不到中枢的话：batolin line share team，再执行 batolin device lines add team
+enter_stops: 按回车就不等了，已经做好的都留着。
+waiting: 在等
+approved: 已批准一台电脑
+waiting_more: 等它选好参加的 line，或者等别的电脑加入
+takes_part: laptop 现在参加 team 了
+enter_done: 没有别的电脑要加入的话，按回车。
+no_more: 不再等了
+approve_later: 以后有电脑加入，用 batolin device approve 批准
+joined: 这台电脑已加入中枢
+part_in: 这台电脑参加了 team
+none_added: 没有加 line
+any_time: 随时可以加：batolin device lines add <line>
+looking: 在局域网里找中枢…
+none_answered: 没有中枢回应
+part_in_all: 你的 line 这台电脑全都参加了：team
+stopped: 停在这里
+stopped_why: 停在这里：EACCES
+done: 做好了、都留着的：/usr/bin/dsh (0.2.0)
+left: 还没有做的：/usr/bin/dsh (0.2.0)
+go_on: 接着做：batolin start --several
+go_on_only: 接着做：batolin start --several（只做这一步：batolin line share team）
+one_more: a；b
+to_hub: 在这台电脑上开中枢
+to_share: 共享一条 line
+to_approve: 批准另一台电脑
+to_join: 让这台电脑加入中枢
+to_take_part: 选要参加的 line
+no_hub: 中枢没有设好
+default_own: default 是每台电脑自己的，不共享
+not_shared: team 没有共享
+not_joined: 没有加入
+no_line: 没有加 line
+no_address: 没有写地址
+not_finished: batolin batolin line share team 没有做完
