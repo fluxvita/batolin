@@ -462,12 +462,15 @@ export function renderForYouMessageBody(doc, host, fullBody, ctx, opts = {}) {
  *     getSentOutcome: (messageId: string, line: string | null, seat: string, relayed: boolean) => { state: string, text: string },
  *     isTurnEndedWithoutAnswer?: (messageId: string, line: string | null, seat: string, opts?: { isMultiRecipient?: boolean, extraReplies?: Iterable<{ id?: string | null, replyTo?: string | null, seat?: string | null }> | null }) => boolean,
  *     refreshLineSentEvents?: (line: string | null) => Promise<boolean>,
+ *     refreshSentOutcome?: (messageId: string, line: string | null, seat: string, relayed: boolean, opts?: { skipLineEvents?: boolean }) => Promise<{ state: string, text: string }>,
  *     publishToSeat: (opts: { line: string | null, seat: string | null, body?: string, deliverNow?: boolean, replyTo?: string | null }) => Promise<{ ok: boolean, messageId: string | null, relayed: boolean, limitNotice: string | null, errorText: string | null }>,
  *     openLinkConfirm: (lk: { url: string, host: string, label: string }, src: { seat: string, line: string, title: string | null }) => void,
  *     openSeatDrawer: (seat: string, opts?: { line?: string, tab?: "overview" | "transcript" }) => void,
  *     enterSeatAction: (seat: string, line: string, btn: HTMLButtonElement) => Promise<void> | void,
  *   },
  *   maxWaitingPages?: number,
+ *   sentPollMs?: number,
+ *   sentPollMaxMs?: number,
  *   onNotifyQuestion?: (item: ForYouItem) => void,
  *   draw: () => void,
  * }} deps
@@ -476,12 +479,23 @@ export function createForYouController(deps) {
   const doc = deps.doc ?? document;
   const { page, drawerCtrl } = deps;
   const maxWaitingPages = Math.max(1, deps.maxWaitingPages ?? 20);
+  const SENT_POLL_MIN_MS = Math.max(10, deps.sentPollMs ?? 1500);
+  const SENT_POLL_MAX_MS = Math.max(SENT_POLL_MIN_MS, deps.sentPollMaxMs ?? 30_000);
+  /** Covers spec §4.6's 2-minute max turn hold (`1.5+3+6+12+24+30+30+30s`), then yields to `board.follow` status events. */
+  const MAX_OUTCOME_POLL_ATTEMPTS = 8;
   const rootEl = doc.createElement("section");
   rootEl.id = "for-you-sec";
   rootEl.className = "tr-foryou-sec";
 
   /** @type {Map<string, ForYouItem>} */
   const itemsById = new Map();
+  let threadDecisionRev = 1;
+  /** @type {{ rev: number, waitingIds: Set<string>, resolvedIds: Set<string>, lineStamps: Map<string, string> } | null} */
+  let cachedThreadDecision = null;
+  function bumpItemsRev() {
+    threadDecisionRev += 1;
+    cachedThreadDecision = null;
+  }
   /** @type {string | null} */
   let nextCursor = null;
   let loadedOlderPages = false;
@@ -510,6 +524,32 @@ export function createForYouController(deps) {
   const replySentByQuestion = new Map();
   /** @type {Set<string>} tracks one-shot `log.query` checks per `(messageId, answeredState)` */
   const queriedLogStates = new Set();
+  /** @type {Map<string, string>} last observed seat status signature for pending sent messages */
+  const lastSeatStatusByMsg = new Map();
+  /** @type {Map<string, HTMLElement>} mounted `.fy-sent-note` elements keyed by `messageId` */
+  const mountedSentNotes = new Map();
+  let outcomePollSeq = 0;
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let outcomePollTimer = null;
+  let outcomePollInFlight = false;
+  let outcomePollQueued = false;
+  let outcomePollDelayMs = SENT_POLL_MIN_MS;
+  let outcomePollAttempts = 0;
+
+  /** @param {string} state */
+  function isOutcomeSettled(state) {
+    return state === "handed" || state === "taken" || state === "refused";
+  }
+
+  function stopOutcomePoll() {
+    outcomePollSeq += 1;
+    outcomePollQueued = false;
+    outcomePollAttempts = 0;
+    if (outcomePollTimer !== null) {
+      clearTimeout(outcomePollTimer);
+      outcomePollTimer = null;
+    }
+  }
 
   /**
    * Checks whether `(messageId, line, seat)` ended its turn without a `reply_to` answer, also
@@ -604,6 +644,216 @@ export function createForYouController(deps) {
   const shownBoxes = new Map();
 
   /**
+   * Collects cross-line or relayed sent messages in `"For you"` whose delivery outcome has not yet
+   * reached a terminal state (`handed`, `taken`, or `refused`, #742).
+   * @returns {{ messageId: string, line: string, seat: string, relayed: boolean, limitNotice: string | null }[]}
+   */
+  function collectPendingTrackedOutcomes() {
+    /** @type {{ messageId: string, line: string, seat: string, relayed: boolean, limitNotice: string | null }[]} */
+    const out = [];
+    if (
+      newMsgOpen &&
+      newMsgSent !== null &&
+      newMsgSent.messageId !== "" &&
+      newMsgSent.line !== "" &&
+      (newMsgSent.line !== page.line || newMsgSent.relayed)
+    ) {
+      const cur = drawerCtrl.getSentOutcome(
+        newMsgSent.messageId,
+        newMsgSent.line,
+        newMsgSent.seat,
+        newMsgSent.relayed,
+      );
+      if (!isOutcomeSettled(cur.state)) {
+        out.push(newMsgSent);
+      }
+    }
+    for (const [qId, tracked] of replySentByQuestion.entries()) {
+      if (
+        tracked.messageId === "" ||
+        tracked.line === "" ||
+        (tracked.line === page.line && !tracked.relayed)
+      ) {
+        continue;
+      }
+      const qItem = itemsById.get(qId);
+      if (!tracked.relayed && qItem?.answered === true) continue;
+      const cur = drawerCtrl.getSentOutcome(
+        tracked.messageId,
+        tracked.line,
+        tracked.seat,
+        tracked.relayed,
+      );
+      if (!isOutcomeSettled(cur.state)) {
+        out.push(tracked);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Computes a compact status signature for `(line, seat)` so `board.follow` updates on another
+   * line immediately trigger an outcome lookup without waiting for the next poll tick (#742).
+   * @param {string} line
+   * @param {string} seat
+   */
+  function seatOutcomeStatusSig(line, seat) {
+    const { seatObj } = seatObjectFor(line, seat);
+    if (seatObj === undefined) return "gone";
+    return `${String(seatObj["state"] ?? "")}:${String(seatObj["since"] ?? "")}:${String(seatObj["undelivered"] ?? "")}:${String(seatObj["unconfirmed"] ?? "")}`;
+  }
+
+  /**
+   * Updates mounted `.fy-sent-note` elements in place when focus is inside a composer control so
+   * live outcome changes remain visible without disturbing active typing (#742).
+   */
+  function syncMountedSentNotesInPlace() {
+    for (const [msgId, elNote] of mountedSentNotes.entries()) {
+      const tracked =
+        newMsgSent?.messageId === msgId
+          ? newMsgSent
+          : [...replySentByQuestion.values()].find((r) => r.messageId === msgId);
+      if (tracked === undefined) continue;
+      const out = drawerCtrl.getSentOutcome(
+        tracked.messageId,
+        tracked.line,
+        tracked.seat,
+        tracked.relayed,
+      );
+      const nextText = visible(tracked.limitNotice ?? out.text);
+      const nextCls = `fy-sent-note${out.state === "refused" ? " is-error" : ""}`;
+      if (elNote.textContent !== nextText) elNote.textContent = nextText;
+      if (elNote.className !== nextCls) elNote.className = nextCls;
+    }
+  }
+
+  /**
+   * Refreshes `log.query` (for other lines) and `msg.sent` (for relayed/remote seats) for all
+   * unsettled sent messages in `"For you"`, then schedules the next bounded backoff poll if any
+   * remain unsettled (#742).
+   */
+  async function pollPendingOutcomes() {
+    if (
+      !page.forYouSupported ||
+      page.connected === false ||
+      page.over === true ||
+      page.triageOpen === false
+    ) {
+      return;
+    }
+    if (outcomePollInFlight) {
+      outcomePollQueued = true;
+      return;
+    }
+    const pending = collectPendingTrackedOutcomes();
+    if (pending.length === 0) {
+      stopOutcomePoll();
+      return;
+    }
+    const mySeq = ++outcomePollSeq;
+    outcomePollQueued = false;
+    if (outcomePollTimer !== null) {
+      clearTimeout(outcomePollTimer);
+      outcomePollTimer = null;
+    }
+    outcomePollInFlight = true;
+    try {
+      if (typeof drawerCtrl.refreshSentOutcome === "function") {
+        /** @type {Set<string>} */
+        const refreshedLines = new Set();
+        for (const item of pending) {
+          if (
+            item.line !== page.line &&
+            !refreshedLines.has(item.line) &&
+            typeof drawerCtrl.refreshLineSentEvents === "function"
+          ) {
+            refreshedLines.add(item.line);
+            await drawerCtrl.refreshLineSentEvents(item.line);
+            if (mySeq !== outcomePollSeq) return;
+          }
+          await drawerCtrl.refreshSentOutcome(item.messageId, item.line, item.seat, item.relayed, {
+            skipLineEvents: refreshedLines.has(item.line),
+          });
+          if (mySeq !== outcomePollSeq) return;
+        }
+      } else if (typeof drawerCtrl.refreshLineSentEvents === "function") {
+        /** @type {Set<string>} */
+        const lines = new Set();
+        for (const item of pending) {
+          if (item.line !== page.line) lines.add(item.line);
+        }
+        await Promise.all([...lines].map((ln) => drawerCtrl.refreshLineSentEvents?.(ln)));
+        if (mySeq !== outcomePollSeq) return;
+      }
+      syncMountedSentNotesInPlace();
+      lastRenderSig = "";
+      render();
+      deps.draw();
+    } finally {
+      outcomePollInFlight = false;
+    }
+    if (mySeq === outcomePollSeq) {
+      if (outcomePollQueued) {
+        outcomePollQueued = false;
+        void pollPendingOutcomes();
+      } else {
+        syncOutcomePoll();
+      }
+    }
+  }
+
+  /**
+   * Ensures the bounded backoff poll timer is running when `"For you"` is open with unsettled
+   * cross-line or relayed sent messages, and stopped otherwise (#742).
+   * @param {{ resetDelay?: boolean }} [opts]
+   */
+  function syncOutcomePoll(opts = {}) {
+    if (opts.resetDelay === true) {
+      outcomePollDelayMs = SENT_POLL_MIN_MS;
+      outcomePollAttempts = 0;
+    }
+    if (
+      !page.forYouSupported ||
+      page.connected === false ||
+      page.over === true ||
+      page.triageOpen === false
+    ) {
+      stopOutcomePoll();
+      return;
+    }
+    const pending = collectPendingTrackedOutcomes();
+    if (pending.length === 0) {
+      stopOutcomePoll();
+      return;
+    }
+    for (const item of pending) {
+      if (!lastSeatStatusByMsg.has(item.messageId)) {
+        lastSeatStatusByMsg.set(item.messageId, seatOutcomeStatusSig(item.line, item.seat));
+      }
+    }
+    if (
+      outcomePollTimer !== null ||
+      outcomePollInFlight ||
+      outcomePollAttempts >= MAX_OUTCOME_POLL_ATTEMPTS
+    ) {
+      return;
+    }
+    const mySeq = outcomePollSeq;
+    const delay = outcomePollDelayMs;
+    outcomePollDelayMs = Math.min(SENT_POLL_MAX_MS, delay * 2);
+    outcomePollAttempts += 1;
+    outcomePollTimer = setTimeout(() => {
+      outcomePollTimer = null;
+      if (mySeq !== outcomePollSeq) return;
+      void pollPendingOutcomes();
+    }, delay);
+    const maybeHandle = /** @type {{ unref?: () => void } | null} */ (
+      /** @type {unknown} */ (outcomePollTimer)
+    );
+    maybeHandle?.unref?.();
+  }
+
+  /**
    * Looks at the seats of all drafts again; a box shown says it in place, also while typed in.
    * At every draw of the page, the list shown or not: a seat gone for a moment is seen only then.
    */
@@ -613,6 +863,27 @@ export function createForYouController(deps) {
       if (seatObj !== undefined || lineKnown) w.watch.see(seatObj, page.localDevice);
     }
     for (const update of shownBoxes.values()) update();
+    if (
+      page.forYouSupported &&
+      page.connected !== false &&
+      page.over !== true &&
+      page.triageOpen !== false
+    ) {
+      let statusMoved = false;
+      for (const item of collectPendingTrackedOutcomes()) {
+        const nextSig = seatOutcomeStatusSig(item.line, item.seat);
+        const prevSig = lastSeatStatusByMsg.get(item.messageId);
+        lastSeatStatusByMsg.set(item.messageId, nextSig);
+        if (prevSig !== undefined && prevSig !== nextSig) {
+          statusMoved = true;
+        }
+      }
+      if (statusMoved) {
+        outcomePollDelayMs = SENT_POLL_MIN_MS;
+        outcomePollAttempts = 0;
+        void pollPendingOutcomes();
+      }
+    }
   }
 
   /** Once the boxes are made anew: a seat nobody writes to any more is not watched. */
@@ -655,20 +926,49 @@ export function createForYouController(deps) {
 
   /**
    * Returns `"For you"`'s authoritative waiting vs resolved message IDs for `buildThreads`
-   * (spec §4.13, #715): answered or `"No answer needed"` waits nowhere; read-and-not-answered still waits.
-   * @returns {{ waitingIds: Set<string>, resolvedIds: Set<string> } | null}
+   * (spec §4.13, #715): answered or `"No answer needed"` waits nowhere; read-and-not-answered still
+   * waits. Cached by `threadDecisionRev` with per-line stamps so untouched lines skip `buildThreads` (#742).
+   * @returns {{ rev: number, waitingIds: Set<string>, resolvedIds: Set<string>, lineStamps: Map<string, string> } | null}
    */
   function getThreadDecisionState() {
     if (!page.forYouSupported) return null;
+    if (cachedThreadDecision !== null && cachedThreadDecision.rev === threadDecisionRev) {
+      return cachedThreadDecision;
+    }
     /** @type {Set<string>} */
     const waitingIds = new Set();
     /** @type {Set<string>} */
     const resolvedIds = new Set();
+    /** @type {Map<string, { w: string[], r: string[] }>} */
+    const perLine = new Map();
     for (const item of itemsById.values()) {
-      if (item.isWaitingQuestion) waitingIds.add(item.id);
-      else resolvedIds.add(item.id);
+      let bucket = perLine.get(item.line);
+      if (bucket === undefined) {
+        bucket = { w: [], r: [] };
+        perLine.set(item.line, bucket);
+      }
+      if (item.isWaitingQuestion) {
+        waitingIds.add(item.id);
+        bucket.w.push(item.id);
+      } else {
+        resolvedIds.add(item.id);
+        bucket.r.push(item.id);
+      }
     }
-    return { waitingIds, resolvedIds };
+    /** @type {Map<string, string>} */
+    const lineStamps = new Map();
+    for (const [ln, b] of perLine) {
+      b.w.sort();
+      b.r.sort();
+      lineStamps.set(ln, `w:${b.w.join(",")}|r:${b.r.join(",")}`);
+    }
+    cachedThreadDecision = {
+      rev: threadDecisionRev,
+      waitingIds,
+      resolvedIds,
+      lineStamps,
+    };
+    return cachedThreadDecision;
   }
 
   /** @param {readonly string[]} ids @param {"read" | "dismissed"} as */
@@ -690,6 +990,7 @@ export function createForYouController(deps) {
         cur.isWaitingQuestion = cur.mark === "question" && !cur.answered && !cur.dismissed;
       }
     }
+    if (prevById.size > 0) bumpItemsRev();
     render({ force: true });
     deps.draw();
     let rolledBack = false;
@@ -720,6 +1021,7 @@ export function createForYouController(deps) {
       }
     }
     if (rolledBack) {
+      bumpItemsRev();
       render({ force: true });
       deps.draw();
     }
@@ -730,6 +1032,7 @@ export function createForYouController(deps) {
     if (!page.forYouSupported) return;
     if (opts.initial === true) {
       itemsById.clear();
+      bumpItemsRev();
       nextCursor = null;
       loadedOlderPages = false;
       queriedLogStates.clear();
@@ -799,16 +1102,22 @@ export function createForYouController(deps) {
         }
       }
     }
+    bumpItemsRev();
     if (!loadedOlderPages) {
       nextCursor = allPage.next;
     }
 
-    // `log.follow` only follows `page.line`: ask `log.query` once for any sent message's own line
-    // when an answer came back unanswered or was sent on another line so `not_sent` / `rejected`
-    // reasons show immediately without switching lines.
-    if (typeof drawerCtrl.refreshLineSentEvents === "function") {
+    // `log.follow` only follows `page.line`: query any sent message's own line (and `msg.sent` when
+    // relayed) whenever its delivery outcome is still unsettled so `not_sent` / `rejected` /
+    // `handed` / `taken` surface without switching lines (#742).
+    if (
+      typeof drawerCtrl.refreshSentOutcome === "function" ||
+      typeof drawerCtrl.refreshLineSentEvents === "function"
+    ) {
       /** @type {Set<string>} */
       const linesToQuery = new Set();
+      /** @type {{ messageId: string, line: string, seat: string, relayed: boolean }[]} */
+      const relayedToQuery = [];
       for (const [qId, tracked] of replySentByQuestion.entries()) {
         const qItem = itemsById.get(qId);
         const out = drawerCtrl.getSentOutcome(
@@ -820,30 +1129,54 @@ export function createForYouController(deps) {
         const stateKey = `${tracked.messageId}:${qItem?.answered ? "1" : "0"}`;
         if (
           tracked.line !== "" &&
-          out.state !== "refused" &&
-          out.state !== "handed" &&
-          (tracked.line !== page.line || qItem?.answered === false) &&
-          !queriedLogStates.has(stateKey)
+          !isOutcomeSettled(out.state) &&
+          (tracked.line !== page.line || qItem?.answered === false || tracked.relayed)
         ) {
-          queriedLogStates.add(stateKey);
-          linesToQuery.add(tracked.line);
+          if (
+            tracked.line !== page.line &&
+            (qItem?.answered !== true || !queriedLogStates.has(stateKey))
+          ) {
+            queriedLogStates.add(stateKey);
+            linesToQuery.add(tracked.line);
+          } else if (
+            tracked.line === page.line &&
+            qItem?.answered === false &&
+            !queriedLogStates.has(stateKey)
+          ) {
+            queriedLogStates.add(stateKey);
+            linesToQuery.add(tracked.line);
+          }
+          if (tracked.relayed) relayedToQuery.push(tracked);
         }
       }
-      if (newMsgSent !== null && newMsgSent.line !== "" && newMsgSent.line !== page.line) {
+      if (newMsgSent !== null && newMsgSent.line !== "") {
         const nmOut = drawerCtrl.getSentOutcome(
           newMsgSent.messageId,
           newMsgSent.line,
           newMsgSent.seat,
           newMsgSent.relayed,
         );
-        const nmKey = `new:${newMsgSent.messageId}`;
-        if (nmOut.state !== "refused" && nmOut.state !== "handed" && !queriedLogStates.has(nmKey)) {
-          queriedLogStates.add(nmKey);
-          linesToQuery.add(newMsgSent.line);
+        if (!isOutcomeSettled(nmOut.state)) {
+          if (newMsgSent.line !== page.line) {
+            linesToQuery.add(newMsgSent.line);
+          }
+          if (newMsgSent.relayed) {
+            relayedToQuery.push(newMsgSent);
+          }
         }
       }
-      if (linesToQuery.size > 0) {
+      if (linesToQuery.size > 0 && typeof drawerCtrl.refreshLineSentEvents === "function") {
         await Promise.all([...linesToQuery].map((ln) => drawerCtrl.refreshLineSentEvents?.(ln)));
+        if (mySeq !== fetchSeq) return;
+      }
+      if (relayedToQuery.length > 0 && typeof drawerCtrl.refreshSentOutcome === "function") {
+        await Promise.all(
+          relayedToQuery.map((tr) =>
+            drawerCtrl.refreshSentOutcome?.(tr.messageId, tr.line, tr.seat, tr.relayed, {
+              skipLineEvents: linesToQuery.has(tr.line),
+            }),
+          ),
+        );
         if (mySeq !== fetchSeq) return;
       }
     }
@@ -884,6 +1217,7 @@ export function createForYouController(deps) {
     if (r?.ok) {
       const pg = normalizePersonInboxPage(r.result);
       for (const it of pg.items) itemsById.set(it.id, it);
+      if (pg.items.length > 0) bumpItemsRev();
       nextCursor = pg.next;
       loadedOlderPages = true;
     }
@@ -1291,12 +1625,15 @@ export function createForYouController(deps) {
   /** @param {{ force?: boolean }} [opts] */
   function render(opts = {}) {
     if (!page.forYouSupported) {
+      stopOutcomePoll();
+      mountedSentNotes.clear();
       rootEl.hidden = true;
       rootEl.replaceChildren();
       lastRenderSig = "";
       return;
     }
     lookAtSeats();
+    syncOutcomePoll();
     if (opts.force !== true) {
       const activeEl = /** @type {{ tagName?: string, tag?: string } | null} */ (doc.activeElement);
       const activeTag = String(activeEl?.tagName ?? activeEl?.tag ?? "").toUpperCase();
@@ -1306,6 +1643,7 @@ export function createForYouController(deps) {
         rootEl.contains(/** @type {Node} */ (activeEl)) &&
         (activeTag === "TEXTAREA" || activeTag === "SELECT")
       ) {
+        syncMountedSentNotesInPlace();
         return;
       }
     }
@@ -1328,6 +1666,7 @@ export function createForYouController(deps) {
 
     rootEl.hidden = false;
     shownBoxes.clear();
+    mountedSentNotes.clear();
     rootEl.replaceChildren();
 
     const counts = page.forYouCounts ?? { unread: 0, questions: 0 };
@@ -1505,11 +1844,11 @@ export function createForYouController(deps) {
               chosen.seat,
               newMsgSent.relayed,
             );
-            box.append(
-              textElement(doc, "p", newMsgSent.limitNotice ?? out.text, {
-                className: `fy-sent-note${out.state === "refused" ? " is-error" : ""}`,
-              }),
-            );
+            const noteEl = textElement(doc, "p", newMsgSent.limitNotice ?? out.text, {
+              className: `fy-sent-note${out.state === "refused" ? " is-error" : ""}`,
+            });
+            mountedSentNotes.set(newMsgSent.messageId, noteEl);
+            box.append(noteEl);
             if (
               out.state !== "refused" &&
               isSentTurnEnded(newMsgSent.messageId, chosen.line, chosen.seat)
@@ -1542,10 +1881,18 @@ export function createForYouController(deps) {
                         limitNotice: res.limitNotice,
                       }
                     : null;
+                if (newMsgSent !== null) {
+                  lastSeatStatusByMsg.set(
+                    newMsgSent.messageId,
+                    seatOutcomeStatusSig(chosen.line, chosen.seat),
+                  );
+                }
+                syncOutcomePoll({ resetDelay: true });
                 render({ force: true });
               },
               onCancel: () => {
                 newMsgOpen = false;
+                syncOutcomePoll();
                 render({ force: true });
               },
             }),
@@ -1693,11 +2040,11 @@ export function createForYouController(deps) {
           trackedReply.relayed,
         );
         if (outcome.state === "refused" || !item.answered) {
-          card.append(
-            textElement(doc, "p", trackedReply.limitNotice ?? outcome.text, {
-              className: `fy-sent-note${outcome.state === "refused" ? " is-error" : ""}`,
-            }),
-          );
+          const replyNoteEl = textElement(doc, "p", trackedReply.limitNotice ?? outcome.text, {
+            className: `fy-sent-note${outcome.state === "refused" ? " is-error" : ""}`,
+          });
+          mountedSentNotes.set(trackedReply.messageId, replyNoteEl);
+          card.append(replyNoteEl);
         }
         if (
           outcome.state !== "refused" &&
@@ -1794,9 +2141,11 @@ export function createForYouController(deps) {
                   relayed: res.relayed,
                   limitNotice: res.limitNotice,
                 });
+                lastSeatStatusByMsg.set(res.messageId, seatOutcomeStatusSig(item.line, item.seat));
               }
               activeReplyId = null;
               replyDeliverNow = false;
+              syncOutcomePoll({ resetDelay: true });
               render({ force: true });
             },
             onCancel: () => {
@@ -1879,6 +2228,7 @@ export function createForYouController(deps) {
     openNewMessage,
     getThreadDecisionState,
     lookAtSeats,
+    stopOutcomePoll,
     render,
   };
 }

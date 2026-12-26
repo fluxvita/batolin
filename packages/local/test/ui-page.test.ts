@@ -26,6 +26,15 @@ import { describeProblem } from "../src/protocol/description.ts";
 import { uiAssets } from "../src/ui/assets.ts";
 import type { ForYou } from "../src/ui/board.ts";
 import {
+  backfillLineState,
+  bumpLineMessagesRev,
+  bumpLineObjectsRev,
+  createAppSeatFormOptions,
+  ensureLineSnapshot,
+  type LineSnapshot,
+  rebuildAllLineThreads,
+} from "../src/ui/page/app.js";
+import {
   call,
   STORAGE_KEY,
   serviceWorkersPresent,
@@ -16680,6 +16689,647 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         ]);
         assert.deepEqual(reboundCalls, [{ line: "team", seat: "helper" }]);
       } finally {
+        dom.restore();
+      }
+    });
+  });
+
+  describe("#729 and #742 follow-ups: backfill race, app.js seat eviction, per-line thread cache, and cross-line New message outcome refresh", () => {
+    it("reconciles status.get immediately without waiting for log.query and preserves seats added meanwhile by the live stream", async () => {
+      const allLines = new Map<string, LineSnapshot>();
+      const snap = ensureLineSnapshot(allLines, "my-fleet");
+      snap.objects.set("orch", { seat: "orch", state: "idle", instance: { pid: 1 } });
+      snap.objects.set("stale-seat", { seat: "stale-seat", state: "stopped", instance: null });
+
+      const activeObjects = new Map<string, Record<string, unknown>>([
+        ["orch", { seat: "orch", state: "idle", instance: { pid: 1 } }],
+        ["stale-seat", { seat: "stale-seat", state: "stopped", instance: null }],
+      ]);
+      const pageState = {
+        line: "my-fleet" as string | null,
+        backfillDone: false,
+        messages: snap.messages,
+        status: { objects: activeObjects },
+        threads: new Map(),
+        closedThreads: new Set<string>(),
+        allLines,
+        activeThreadCacheKey: "",
+      };
+
+      let resolveStatus!: (val: unknown) => void;
+      let resolveLog!: (val: unknown) => void;
+      const statusPromise = new Promise((r) => {
+        resolveStatus = r;
+      });
+      const logPromise = new Promise((r) => {
+        resolveLog = r;
+      });
+      const ingested: Record<string, unknown>[] = [];
+      let drawCalls = 0;
+
+      const backfillTask = backfillLineState(
+        {
+          page: pageState,
+          ask: (async (op: string) => {
+            if (op === "status.get") return statusPromise;
+            if (op === "log.query") return logPromise;
+            return { ok: true, result: {} };
+          }) as never,
+          ingestLogRecord: (rec) => {
+            ingested.push(rec);
+          },
+          draw: () => {
+            drawCalls += 1;
+          },
+        },
+        "my-fleet",
+      );
+
+      // Live stream (`board.follow`) adds `live-during-status` while `status.get` is in flight.
+      snap.objects.set("live-during-status", {
+        seat: "live-during-status",
+        state: "working",
+        instance: { pid: 22 },
+      });
+      activeObjects.set("live-during-status", {
+        seat: "live-during-status",
+        state: "working",
+        instance: { pid: 22 },
+      });
+
+      // `status.get` answers (omitting `stale-seat` and predating `live-during-status`), while `log.query` is still pending.
+      resolveStatus({
+        ok: true,
+        result: [{ seat: "orch", state: "working", instance: { pid: 1 } }],
+      });
+      await new Promise((r) => setTimeout(r, 0));
+
+      assert.equal(pageState.backfillDone, false, "log.query is still in flight");
+      assert.equal(drawCalls, 1, "reconciles and draws as soon as status.get answers");
+      assert.equal(snap.objects.has("stale-seat"), false, "removes pre-existing absent seat");
+      assert.equal(
+        activeObjects.has("stale-seat"),
+        false,
+        "removes pre-existing absent seat on active line",
+      );
+      assert.equal(snap.objects.get("orch")?.["state"], "working");
+      assert.equal(activeObjects.get("orch")?.["state"], "working");
+      assert.equal(
+        snap.objects.has("live-during-status"),
+        true,
+        "preserves seat added by live stream while status.get was in flight",
+      );
+      assert.equal(
+        activeObjects.has("live-during-status"),
+        true,
+        "preserves live-stream seat in active status.objects while status.get was in flight",
+      );
+
+      // Another live-stream seat arrives while `log.query` is still pending.
+      snap.objects.set("live-during-log", {
+        seat: "live-during-log",
+        state: "idle",
+        instance: { pid: 33 },
+      });
+      activeObjects.set("live-during-log", {
+        seat: "live-during-log",
+        state: "idle",
+        instance: { pid: 33 },
+      });
+
+      resolveLog({
+        ok: true,
+        result: { events: [{ type: "state", seat: "orch", reason: "working" }], next: null },
+      });
+      await backfillTask;
+
+      assert.equal(pageState.backfillDone, true);
+      assert.equal(ingested.length, 1);
+      assert.equal(snap.objects.has("live-during-status"), true);
+      assert.equal(snap.objects.has("live-during-log"), true);
+      assert.equal(activeObjects.has("live-during-status"), true);
+      assert.equal(activeObjects.has("live-during-log"), true);
+    });
+
+    it("exercises app.js createAppSeatFormOptions onSeatRemoved directly so removing evictRemovedSeat fails unit tests", async () => {
+      const dom = installFakeDom(["seat-form-sheet", "seat-form-backdrop"]);
+      try {
+        const allLines = new Map<string, LineSnapshot>();
+        const fleetSnap = ensureLineSnapshot(allLines, "my-fleet");
+        fleetSnap.objects.set("orch", { seat: "orch", state: "idle", instance: { pid: 1 } });
+        fleetSnap.objects.set("e2e-qa", { seat: "e2e-qa", state: "stopped", instance: null });
+        const otherSnap = ensureLineSnapshot(allLines, "other-line");
+        otherSnap.objects.set("helper", { seat: "helper", state: "stopped", instance: null });
+
+        const activeObjects = new Map<string, Record<string, unknown>>([
+          ["orch", { seat: "orch", state: "idle", instance: { pid: 1 } }],
+          ["e2e-qa", { seat: "e2e-qa", state: "stopped", instance: null }],
+        ]);
+        const selectedNodes = new Set<string>(["e2e-qa", "orch"]);
+        const pageState = {
+          line: "my-fleet" as string | null,
+          lineOrder: ["my-fleet", "other-line"],
+          queueSeat: "e2e-qa" as string | null,
+          queueLine: "my-fleet" as string | null,
+          status: { objects: activeObjects },
+          allLines,
+          selectedNodes,
+        };
+
+        let staysReply = false;
+        let drawerClosedCount = 0;
+        const backfilledLines: string[] = [];
+        let drawCount = 0;
+
+        const ctrl = createSeatFormController(
+          createAppSeatFormOptions({
+            page: pageState,
+            ask: (async (op: string) => {
+              if (op === "seat.remove") {
+                return {
+                  ok: true,
+                  result: {
+                    changed: true,
+                    running: staysReply ? "working" : null,
+                    queued: 0,
+                    stays: staysReply,
+                    session: null,
+                    drops_at: null,
+                    sha256: "rm-app-direct",
+                  },
+                };
+              }
+              return { ok: true, result: {} };
+            }) as never,
+            captureFocusTarget: () => null,
+            restoreFocusTarget: () => {},
+            copyText: () => {},
+            showReceipt: () => {},
+            loadLines: async () => {},
+            selectLine: () => {},
+            backfillLine: (ln) => {
+              backfilledLines.push(ln);
+            },
+            openSeatDrawer: () => {},
+            closeDrawer: () => {
+              drawerClosedCount += 1;
+              pageState.queueSeat = null;
+            },
+            draw: () => {
+              drawCount += 1;
+            },
+          }) as never,
+        );
+
+        // 1. stays === true keeps undeclared live seat in place while closing matching drawer
+        staysReply = true;
+        await ctrl.openRemoveSeatSheet("e2e-qa", "my-fleet");
+        dom
+          .findAll(dom.el("seat-form-sheet"), (n) => n.id === "sf-confirm-remove-btn")[0]
+          ?.dispatch("click");
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(drawerClosedCount, 1);
+        assert.equal(fleetSnap.objects.has("e2e-qa"), true);
+        assert.equal(activeObjects.has("e2e-qa"), true);
+
+        // 2. stays === false evicts seat via app.js's real onSeatRemoved wiring
+        staysReply = false;
+        const prevRev = fleetSnap.objRev;
+        await ctrl.openRemoveSeatSheet("e2e-qa", "my-fleet");
+        dom
+          .findAll(dom.el("seat-form-sheet"), (n) => n.id === "sf-confirm-remove-btn")[0]
+          ?.dispatch("click");
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(fleetSnap.objects.has("e2e-qa"), false);
+        assert.equal(activeObjects.has("e2e-qa"), false);
+        assert.equal(selectedNodes.has("e2e-qa"), false);
+        assert.equal(selectedNodes.has("orch"), true);
+        assert.ok(fleetSnap.objRev > prevRev, "bumps line object revision on eviction");
+        assert.ok(drawCount >= 2);
+
+        // 3. Removing a seat on a non-active line also evicts from allLines and schedules backfillLine(other-line)
+        backfilledLines.length = 0;
+        await ctrl.openRemoveSeatSheet("helper", "other-line");
+        dom
+          .findAll(dom.el("seat-form-sheet"), (n) => n.id === "sf-confirm-remove-btn")[0]
+          ?.dispatch("click");
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(otherSnap.objects.has("helper"), false);
+        assert.deepEqual(backfilledLines, ["other-line", "my-fleet"]);
+      } finally {
+        dom.restore();
+      }
+    });
+
+    it("skips buildThreads on untouched lines across repeated draws and invalidates only affected lines", () => {
+      const allLines = new Map<string, LineSnapshot>();
+      const fleet = ensureLineSnapshot(allLines, "my-fleet");
+      const alpha = ensureLineSnapshot(allLines, "team-alpha");
+      const beta = ensureLineSnapshot(allLines, "team-beta");
+
+      const msg1 = {
+        id: "01JT0000000000000000000001",
+        line: "my-fleet",
+        ts: "2026-12-26T10:00:00.000Z",
+        from: { kind: "seat", name: "lead" },
+        subject: "seat.worker",
+        body: "Fleet root task",
+        reply_to: null,
+        refs: [],
+      };
+      const msg2 = {
+        id: "01JT0000000000000000000002",
+        line: "team-alpha",
+        ts: "2026-12-26T10:01:00.000Z",
+        from: { kind: "seat", name: "api" },
+        subject: "person.operator",
+        mark: "question",
+        body: "Alpha question?",
+        reply_to: null,
+        refs: [],
+      };
+      const msg3 = {
+        id: "01JT0000000000000000000003",
+        line: "team-beta",
+        ts: "2026-12-26T10:02:00.000Z",
+        from: { kind: "seat", name: "qa" },
+        subject: "seat.runner",
+        body: "Beta check",
+        reply_to: null,
+        refs: [],
+      };
+
+      fleet.messages.set(msg1.id, msg1 as never);
+      fleet.objects.set("worker", { seat: "worker", state: "idle", instance: { pid: 1 } });
+      alpha.messages.set(msg2.id, msg2 as never);
+      alpha.objects.set("api", { seat: "api", state: "idle", instance: { pid: 2 } });
+      beta.messages.set(msg3.id, msg3 as never);
+      beta.objects.set("runner", { seat: "runner", state: "idle", instance: { pid: 3 } });
+
+      const pageState = {
+        line: "my-fleet" as string | null,
+        messages: fleet.messages,
+        status: { objects: new Map(fleet.objects) },
+        threads: new Map(),
+        closedThreads: new Set<string>(),
+        allLines,
+        activeThreadCacheKey: "",
+      };
+
+      const builtCounts = new Map<string, number>();
+      const countingBuild: typeof buildThreads = (messages, states, opts) => {
+        const arr = [...messages];
+        const ln = (arr[0] as { line?: string } | undefined)?.line ?? "empty";
+        builtCounts.set(ln, (builtCounts.get(ln) ?? 0) + 1);
+        return buildThreads(arr, states, opts);
+      };
+
+      const makeForYou = (alphaWaiting: boolean) => ({
+        waitingIds: alphaWaiting ? new Set([msg2.id]) : new Set<string>(),
+        resolvedIds: alphaWaiting ? new Set<string>() : new Set([msg2.id]),
+        lineStamps: new Map<string, string>([
+          ["team-alpha", alphaWaiting ? `w:${msg2.id}|r:` : `w:|r:${msg2.id}`],
+        ]),
+      });
+
+      // Initial draw builds each line once.
+      rebuildAllLineThreads(pageState, makeForYou(true), countingBuild);
+      assert.deepEqual(Object.fromEntries(builtCounts), {
+        "my-fleet": 1,
+        "team-alpha": 1,
+        "team-beta": 1,
+      });
+      assert.equal(alpha.threads.get(msg2.id)?.status, "needs_you");
+
+      // Repeated draws with no changes perform zero buildThreads work across all lines.
+      rebuildAllLineThreads(pageState, makeForYou(true), countingBuild);
+      rebuildAllLineThreads(pageState, makeForYou(true), countingBuild);
+      assert.deepEqual(Object.fromEntries(builtCounts), {
+        "my-fleet": 1,
+        "team-alpha": 1,
+        "team-beta": 1,
+      });
+
+      // Seat state change on active line `my-fleet` rebuilds ONLY `my-fleet`.
+      pageState.status.objects.set("worker", {
+        seat: "worker",
+        state: "working",
+        instance: { pid: 1 },
+      });
+      bumpLineObjectsRev(allLines, "my-fleet");
+      rebuildAllLineThreads(pageState, makeForYou(true), countingBuild);
+      assert.deepEqual(Object.fromEntries(builtCounts), {
+        "my-fleet": 2,
+        "team-alpha": 1,
+        "team-beta": 1,
+      });
+      assert.equal(pageState.threads.get(msg1.id)?.status, "active");
+
+      // New message on `team-beta` rebuilds ONLY `team-beta`.
+      beta.messages.set("01JT0000000000000000000004", {
+        id: "01JT0000000000000000000004",
+        line: "team-beta",
+        ts: "2026-12-26T10:03:00.000Z",
+        from: { kind: "seat", name: "runner" },
+        subject: "seat.qa",
+        mark: "done",
+        body: "Beta done",
+        reply_to: msg3.id,
+        refs: [],
+      } as never);
+      bumpLineMessagesRev(allLines, "team-beta");
+      rebuildAllLineThreads(pageState, makeForYou(true), countingBuild);
+      assert.deepEqual(Object.fromEntries(builtCounts), {
+        "my-fleet": 2,
+        "team-alpha": 1,
+        "team-beta": 2,
+      });
+      assert.equal(beta.threads.get(msg3.id)?.status, "done");
+
+      // Answering/dismissing the `"For you"` question on `team-alpha` rebuilds ONLY `team-alpha`.
+      rebuildAllLineThreads(pageState, makeForYou(false), countingBuild);
+      assert.deepEqual(Object.fromEntries(builtCounts), {
+        "my-fleet": 2,
+        "team-alpha": 2,
+        "team-beta": 2,
+      });
+      assert.equal(alpha.threads.get(msg2.id)?.status, "quiet");
+
+      // Closing a thread invalidates and marks it done.
+      pageState.closedThreads.add(msg1.id);
+      rebuildAllLineThreads(pageState, makeForYou(false), countingBuild);
+      assert.equal(pageState.threads.get(msg1.id)?.status, "done");
+    });
+
+    it("keeps refreshing cross-line and relayed New message outcomes in For you after the initial post-send check, including while typing", async () => {
+      const dom = installFakeDom([
+        "seat-drawer",
+        "drawer-backdrop",
+        "drawer-host-ic",
+        "drawer-seat-name",
+        "drawer-seat-state",
+        "drawer-seat-sub",
+        "drawer-actions",
+        "drawer-close",
+        "drawer-tabs",
+        "drawer-tab-slider",
+        "drawer-tab-overview",
+        "drawer-tab-transcript",
+        "drawer-tx-badge",
+        "drawer-overview-pane",
+        "drawer-describe-sec",
+        "drawer-ephemeral-sec",
+        "drawer-question-sec",
+        "drawer-health-sec",
+        "drawer-bg-sec",
+        "drawer-steps-sec",
+        "drawer-steps",
+        "drawer-queue-cnt",
+        "drawer-queue",
+        "drawer-lost",
+        "drawer-detail",
+        "drawer-transcript-pane",
+        "drawer-result-sec",
+        "drawer-tx-filters",
+        "drawer-tx-scope",
+        "drawer-tx-broken",
+        "drawer-tx-notice",
+        "drawer-tx-list",
+        "drawer-composer",
+        "drawer-compose-warn",
+        "drawer-compose-perm-note",
+        "drawer-sent-list",
+        "drawer-fanout-bar",
+        "drawer-attach-tray",
+        "drawer-ref-popover",
+        "drawer-compose-file",
+        "drawer-compose-input",
+        "drawer-compose-now-note",
+        "drawer-compose-attach",
+        "drawer-compose-at",
+        "drawer-compose-delivery",
+        "drawer-compose-turn",
+        "drawer-compose-now",
+        "drawer-compose-hint",
+        "drawer-compose-send",
+        "link-confirm-sheet",
+        "link-confirm-backdrop",
+      ]);
+      let forYouCtrl: ReturnType<typeof createForYouController> | null = null;
+      try {
+        const teamObjects = new Map<string, Record<string, unknown>>([
+          [
+            "local-helper",
+            {
+              seat: "local-helper",
+              user: "operator",
+              device_name: "mac-studio",
+              host: "codex",
+              state: "working",
+              instance: { pid: 10 },
+            },
+          ],
+          [
+            "remote-helper",
+            {
+              seat: "remote-helper",
+              user: "operator",
+              device_name: "linux-box",
+              host: "claude-code",
+              state: "idle",
+              instance: { pid: 11 },
+            },
+          ],
+        ]);
+        const pageState: Record<string, unknown> = {
+          connected: true,
+          line: "my-fleet",
+          lineOrder: ["my-fleet", "team-line"],
+          localDevice: "mac-studio",
+          me: "operator",
+          triageOpen: true,
+          forYouSupported: true,
+          forYouCounts: { unread: 0, questions: 0 },
+          capabilities: { supportsApiV1: true },
+          status: { objects: new Map() },
+          messages: new Map(),
+          allLines: new Map([["team-line", { objects: teamObjects, messages: new Map() }]]),
+          cannotAnswerByLine: new Map(),
+          replyBlockedCauses: new Map(),
+          rejectedMessages: new Map(),
+          handedMessages: new Map(),
+          turnEndedMessages: new Map(),
+          queueSeat: null,
+          queueLine: null,
+        };
+
+        let nextMsgNum = 1;
+        let teamLogEvents: Record<string, unknown>[] = [];
+        let msgSentReply: NonNullable<ReturnType<typeof parseMsgSentResult>> = {
+          state: "waiting",
+          connected: true,
+        };
+        let logQueryCount = 0;
+        let msgSentCount = 0;
+
+        const ask = async (
+          op: string,
+          params: Record<string, unknown> = {},
+          line?: string | null,
+        ) => {
+          if (op === "person.inbox") {
+            return { ok: true, result: { messages: [], next: null } };
+          }
+          if (op === "rules.show") {
+            return {
+              ok: true,
+              result: {
+                line: line ?? "my-fleet",
+                source: "default",
+                rules: DEFAULT_RULES,
+                defaulted: [],
+              },
+            };
+          }
+          if (op === "msg.publish") {
+            const id = `01JFYNEW00000000000000000${nextMsgNum++}`;
+            const relayed = params["subject"] === "seat.remote-helper";
+            return {
+              ok: true,
+              result: {
+                id,
+                relayed,
+                deliveries: [{ seat: String(params["subject"]).slice(5), outcome: "queued" }],
+              },
+            };
+          }
+          if (op === "log.query" && line === "team-line") {
+            logQueryCount += 1;
+            return { ok: true, result: { events: [...teamLogEvents], next: null } };
+          }
+          if (op === "msg.sent" && line === "team-line") {
+            msgSentCount += 1;
+            return { ok: true, result: msgSentReply };
+          }
+          return { ok: true, result: {} };
+        };
+
+        const drawerCtrl = createSeatDrawerController({
+          page: pageState,
+          el: (id: string) => dom.el(id) as never,
+          ask: ask as never,
+          sendWs: () => true,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          closeMenus: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          recordHistory: () => {},
+          openRemoveSeatSheet: () => {},
+          openRebindSeatSheet: () => {},
+          sentPollMs: 25,
+          sentPollMaxMs: 80,
+          draw: () => {
+            forYouCtrl?.render();
+          },
+        });
+
+        forYouCtrl = createForYouController({
+          doc: dom.doc as never,
+          page: pageState,
+          ask: ask as never,
+          drawerCtrl: drawerCtrl as never,
+          sentPollMs: 25,
+          sentPollMaxMs: 80,
+          draw: () => {},
+        });
+
+        await forYouCtrl.refreshInbox({ initial: true });
+
+        // Part A: Cross-line local seat (`team-line` -> `local-helper`) starts "Queued" and later becomes "Delivered" via `log.query` polling.
+        forYouCtrl.openNewMessage({ line: "team-line", seat: "local-helper" });
+        const boxA = dom.findAll(
+          forYouCtrl.element as never,
+          (n) => n.className === "fy-new-box",
+        )[0];
+        assert.ok(boxA);
+        const taA = dom.findAll(boxA, (n) => n.tag === "textarea")[0];
+        assert.ok(taA);
+        taA.value = "Ping local helper on another line";
+        taA.dispatch("input");
+        dom.findAll(boxA, (n) => n.tag === "form")[0]?.dispatch("submit");
+        await new Promise((r) => setTimeout(r, 10));
+
+        const initialNoteA = dom.findAll(forYouCtrl.element as never, (n) =>
+          n.className.includes("fy-sent-note"),
+        )[0];
+        assert.equal(initialNoteA?.textContent, "Queued");
+
+        // Outcome arrives AFTER the initial post-send lookup, while the user is actively focused in `<textarea>`.
+        const liveTaA = dom.findAll(forYouCtrl.element as never, (n) => n.tag === "textarea")[0];
+        assert.ok(liveTaA);
+        (dom.doc as unknown as { activeElement: unknown }).activeElement = liveTaA;
+        try {
+          teamLogEvents = [
+            {
+              type: "handed",
+              line: "team-line",
+              seat: "local-helper",
+              message_id: "01JFYNEW000000000000000001",
+              ts: "2026-12-26T12:00:02.000Z",
+            },
+          ];
+          await new Promise((r) => setTimeout(r, 65));
+          const updatedNoteA = dom.findAll(forYouCtrl.element as never, (n) =>
+            n.className.includes("fy-sent-note"),
+          )[0];
+          assert.equal(
+            updatedNoteA?.textContent,
+            "Delivered",
+            "updates cross-line New message outcome after initial send even while textarea keeps focus",
+          );
+        } finally {
+          (dom.doc as unknown as { activeElement: unknown }).activeElement = null;
+        }
+        assert.ok(logQueryCount >= 2, "queried team-line again after initial post-send check");
+
+        // Once settled ("Delivered"), polling stops cleanly.
+        const settledLogQueries = logQueryCount;
+        await new Promise((r) => setTimeout(r, 70));
+        assert.equal(logQueryCount, settledLogQueries, "stops polling once outcome is Delivered");
+
+        // Part B: Cross-line relayed seat (`team-line` -> `remote-helper`) polls `msg.sent` while Seat Drawer remains closed!
+        teamLogEvents = [];
+        msgSentReply = { state: "waiting", connected: true };
+        forYouCtrl.openNewMessage({ line: "team-line", seat: "remote-helper" });
+        const boxB = dom.findAll(
+          forYouCtrl.element as never,
+          (n) => n.className === "fy-new-box",
+        )[0];
+        assert.ok(boxB);
+        const taB = dom.findAll(boxB, (n) => n.tag === "textarea")[0];
+        assert.ok(taB);
+        taB.value = "Ping remote helper on another computer";
+        taB.dispatch("input");
+        dom.findAll(boxB, (n) => n.tag === "form")[0]?.dispatch("submit");
+        await new Promise((r) => setTimeout(r, 15));
+
+        assert.equal(pageState["queueSeat"], null, "Seat Drawer remains closed");
+        const waitingNoteB = dom.findAll(forYouCtrl.element as never, (n) =>
+          n.className.includes("fy-sent-note"),
+        )[0];
+        assert.equal(waitingNoteB?.textContent, RELAYED_WAITING_MESSAGE);
+
+        // Hub later reports the other computer took the message (`state: "taken"`).
+        msgSentReply = { state: "taken" };
+        await new Promise((r) => setTimeout(r, 65));
+        const takenNoteB = dom.findAll(forYouCtrl.element as never, (n) =>
+          n.className.includes("fy-sent-note"),
+        )[0];
+        assert.equal(takenNoteB?.textContent, RELAYED_TAKEN_MESSAGE);
+        assert.ok(msgSentCount >= 2, "polled msg.sent beyond initial post-send lookup");
+      } finally {
+        forYouCtrl?.stopOutcomePoll();
         dom.restore();
       }
     });
