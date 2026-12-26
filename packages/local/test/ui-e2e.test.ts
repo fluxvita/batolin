@@ -3395,4 +3395,108 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await closePage(cdp, targetId);
     }
   });
+
+  it("0059 a message sent to several seats marks each row with 'also to @…' in the timeline and Threads (#837)", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.getElementById("line-select")?.options.length > 0',
+      );
+      await cdp.eval(`(() => {
+        const sel = document.getElementById("line-select");
+        sel.value = "my-fleet";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await cdp.waitFor(
+        "document.querySelector('#territory-graph [data-seat=\"orch\"] .t-node-box') !== null",
+      );
+
+      // Open @orch's drawer, add @ui via "Also to…", and send a shared message.
+      await cdp.clickReal('#territory-graph [data-seat="orch"] .t-node-box');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("orch")',
+      );
+      await cdp.click("#drawer-compose-at");
+      await cdp.waitFor(
+        '!document.getElementById("drawer-ref-popover").hidden && document.querySelector(\'#drawer-ref-popover [data-ref-key="fanout:ui"]\') !== null',
+      );
+      await cdp.click('#drawer-ref-popover [data-ref-key="fanout:ui"]');
+      await cdp.eval(`(() => {
+        const ta = document.getElementById("drawer-compose-input");
+        ta.value = "Audit release tag together";
+        ta.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await cdp.click("#drawer-compose-send");
+      await cdp.waitFor('document.getElementById("drawer-compose-input")?.value === ""');
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+
+      // 1. Board bottom timeline shows both rows with the shared title and reciprocal "also to @…" notes.
+      await cdp.waitFor(
+        'Array.from(document.querySelectorAll("#tl-body .tl-row")).filter((r) => (r.textContent ?? "").includes("Audit release tag together")).length === 2',
+      );
+      const tlRows = await cdp.eval<string[]>(`(() =>
+        Array.from(document.querySelectorAll("#tl-body .tl-row"))
+          .filter((r) => (r.textContent ?? "").includes("Audit release tag together"))
+          .map((r) => (r.textContent ?? "").replace(/\\s+/g, " ").trim())
+      )()`);
+      assert.equal(tlRows.length, 2);
+      assert.ok(
+        tlRows.some((r) => r.includes("@orch") && r.includes("also to @ui")),
+        `expected @orch row with 'also to @ui' in timeline: ${JSON.stringify(tlRows)}`,
+      );
+      assert.ok(
+        tlRows.some((r) => r.includes("@ui") && r.includes("also to @orch")),
+        `expected @ui row with 'also to @orch' in timeline: ${JSON.stringify(tlRows)}`,
+      );
+
+      // Collapsed single-row timeline dock hides #tl-body cleanly; restoring normal height shows rows again.
+      await cdp.click("#tl-toggle-size");
+      await cdp.waitFor('document.getElementById("tl-body").hidden === true');
+      await cdp.click("#tl-toggle-size");
+      await cdp.waitFor('document.getElementById("tl-body").hidden === false');
+
+      // 2. Threads list marks both rows with '@<seat> · also to @<other>' without horizontal overflow at 420px.
+      await cdp.click('button[data-view="collab"]');
+      await cdp.waitFor('!document.getElementById("view-collab").hidden');
+      await cdp.waitFor(
+        'Array.from(document.querySelectorAll("#tasks button.task")).filter((b) => (b.textContent ?? "").includes("Audit release tag together")).length === 2',
+      );
+      const taskRows = await cdp.eval<string[]>(`(() =>
+        Array.from(document.querySelectorAll("#tasks button.task"))
+          .filter((b) => (b.textContent ?? "").includes("Audit release tag together"))
+          .map((b) => (b.textContent ?? "").replace(/\\s+/g, " ").trim())
+      )()`);
+      assert.equal(taskRows.length, 2);
+      assert.ok(
+        taskRows.some((r) => r.includes("@orch · also to @ui")),
+        `expected '@orch · also to @ui' in Threads list: ${JSON.stringify(taskRows)}`,
+      );
+      assert.ok(
+        taskRows.some((r) => r.includes("@ui · also to @orch")),
+        `expected '@ui · also to @orch' in Threads list: ${JSON.stringify(taskRows)}`,
+      );
+
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 420,
+        height: 800,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      await new Promise((r) => setTimeout(r, 120));
+      const overflowCheck = await cdp.eval<{ scrollW: number; innerW: number }>(`({
+        scrollW: document.documentElement.scrollWidth,
+        innerW: window.innerWidth,
+      })`);
+      assert.ok(
+        overflowCheck.scrollW <= overflowCheck.innerW + 1,
+        `Threads must not overflow horizontally at 420px: ${JSON.stringify(overflowCheck)}`,
+      );
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
 });
