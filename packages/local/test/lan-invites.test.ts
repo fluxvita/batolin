@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { describe, it } from "node:test";
+import { hubUserAdd } from "../src/cli/commands/hub-user.ts";
 import { askAboutInvites, askedToOpen } from "../src/cli/commands/invites.ts";
 import { confirmPage } from "../src/cli/confirm-page.ts";
 import { noticesText } from "../src/cli/notices.ts";
@@ -11,9 +14,17 @@ import {
   waitingOpenings,
 } from "../src/cli/opened.ts";
 import { waitingInviteLine, waitingInvites } from "../src/cli/waiting-invites.ts";
+import { RequestError } from "../src/client.ts";
+import { writeCloudFile } from "../src/cloud/cloud-file.ts";
 import { parseNotice } from "../src/cloud/notices.ts";
 import { LOOK_AGAIN_MS, WaitingInvites } from "../src/cloud/waiting-invites.ts";
+import { createConfirmKey } from "../src/confirm-key.ts";
+import { deviceKey } from "../src/device-key.ts";
+import { HOME_ENV, prepareHome } from "../src/home.ts";
 import { checkCode } from "../src/hub/device/register.ts";
+import { assertNotRoot, LAN_PIN, Sandbox } from "./helpers.ts";
+
+assertNotRoot();
 
 // Invitations on a LAN hub (5.11 "邀请", decision 0053) on a person's computer: what they read
 // before they confirm, the notices, and the ones that wait. The commands with a hub: e2e/invited.
@@ -217,6 +228,57 @@ describe("which seats are opened, asked at a terminal no list is drawn on", () =
     assert.deepEqual((await ask("api", "y")).got, { match: ["api"], wake: true });
     for (const other of ["carol-y", "gh"])
       await assert.rejects(ask(other), /these are your seats on ops: api, dev, qa-1$/);
+  });
+});
+
+describe('batolin hub user add --line with a hub of an earlier batolin (5.11 "一次做完")', () => {
+  // Fails if it is asked for again without the invitation: the account would be there and the
+  // invitation not, and the owner think both done; or if they are not told which computer to upgrade.
+  it("asked for once; which computer to upgrade, and that nothing was done", async (t) => {
+    const sb = new Sandbox(t);
+    const home = prepareHome(join(sb.home, "home"), undefined, { socket: false }).path;
+    const key = deviceKey(home);
+    writeCloudFile(home, {
+      ...{ origin: "https://127.0.0.1:7443", device_id: key.thumbprint, device_name: "box" },
+      ...LAN_PIN,
+    });
+    createConfirmKey(home, "a passphrase of theirs");
+    const file = join(sb.home, "pass");
+    writeFileSync(file, "a passphrase of theirs\n", { mode: 0o600 });
+    const asked: { kind: unknown; params: unknown }[] = [];
+    const client = {
+      caller: { kind: "operator", line: "team" },
+      request: async (op: string, p: { kind?: unknown; params?: unknown }) => {
+        if (op === "collaborator.list") return { view: "owner", collaborators: [] };
+        assert.equal(op, "cloud.propose", "nothing else is done");
+        asked.push({ kind: p.kind, params: p.params });
+        // As pairing.ts of a batolin without it answers.
+        const message = "unknown params: invite";
+        throw new RequestError({ code: "bad_request", message });
+      },
+    };
+    const none = { write: () => true };
+    const ctx = {
+      ...{ env: { [HOME_ENV]: home }, line: "team", json: false, stdin: {}, stdout: none },
+      ...{ stderr: none, signal: new AbortController().signal, emit: () => assert.fail("done") },
+      ...{ inHostSession: async () => false, connect: async () => client },
+    };
+    const values = { "passphrase-file": file };
+    await assert.rejects(
+      async () => hubUserAdd.run(ctx as never, { values, positionals: ["alice"] }),
+      (e: Error) => {
+        assert.equal(
+          e.message,
+          "the batolin on the hub's computer cannot do both at once: upgrade it there. Nothing was done, and no account was added",
+        );
+        return true;
+      },
+    );
+    assert.deepEqual(
+      asked.map((a) => [a.kind, (a.params as { invite: { line: unknown } }).invite.line]),
+      [["user.add", "team"]],
+      "once",
+    );
   });
 });
 
