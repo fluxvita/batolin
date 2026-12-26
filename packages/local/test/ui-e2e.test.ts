@@ -335,8 +335,13 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       const of = (sel: string) => `document.querySelectorAll('${sel}').length`;
       const [hi, dim] = ["is-hi", "is-dim"].map((c) => of(`#territory-graph [data-seat].${c}`));
       const chosen = of("#tl-body .tl-row.is-hi");
+      // Timeline dock starts collapsed ("compact") by default; expand it before clicking a row.
       await cdp.waitFor(
-        `${of("#territory-graph [data-seat]")} >= 5 && ${of("#tl-body .tl-row")} > 0`,
+        `${of("#territory-graph [data-seat]")} >= 5 && document.getElementById("timeline-dock")?.classList.contains("is-compact") === true && document.getElementById("tl-body")?.hidden === true`,
+      );
+      await cdp.click("#tl-toggle-size");
+      await cdp.waitFor(
+        `document.getElementById("tl-body")?.hidden === false && ${of("#tl-body .tl-row")} > 0`,
       );
       // The line's messages come in one after another, and its threads with them: until none has for
       // a while, the row that is pressed may move away.
@@ -3443,7 +3448,14 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.click("#drawer-close");
       await cdp.waitFor('document.getElementById("seat-drawer").hidden');
 
-      // 1. Board bottom timeline shows both rows with the shared title and reciprocal "also to @…" notes.
+      // 1. Board bottom timeline starts collapsed by default; expanding shows both rows with the shared title and reciprocal "also to @…" notes.
+      assert.equal(
+        await cdp.eval<boolean>('document.getElementById("tl-body").hidden'),
+        true,
+        "timeline body should start collapsed by default",
+      );
+      await cdp.click("#tl-toggle-size");
+      await cdp.waitFor('document.getElementById("tl-body").hidden === false');
       await cdp.waitFor(
         'Array.from(document.querySelectorAll("#tl-body .tl-row")).filter((r) => (r.textContent ?? "").includes("Audit release tag together")).length === 2',
       );
@@ -3462,7 +3474,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         `expected @ui row with 'also to @orch' in timeline: ${JSON.stringify(tlRows)}`,
       );
 
-      // Collapsed single-row timeline dock hides #tl-body cleanly; restoring normal height shows rows again.
+      // Collapsing hides #tl-body cleanly; restoring normal height shows rows again.
       await cdp.click("#tl-toggle-size");
       await cdp.waitFor('document.getElementById("tl-body").hidden === true');
       await cdp.click("#tl-toggle-size");
