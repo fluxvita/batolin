@@ -33,11 +33,14 @@ const hour = (left: number) => [
   { limit: "line_day", left: 20, max: 200, resets_at: LATER },
 ];
 const backoff = { at: AT, code: "backoff", reason: "not_found", until: LATER };
+const startFailed = { at: AT, code: "start_failed", reason: "not_found", retry: "none" };
 
 const SEATS = [
   seat("dev", "idle", { title: "前端", about: "改首页和价格页", usage: hour(198) }),
   seat("test", "blocked", { waiting_for: "permission", undelivered: 3 }),
-  seat("build", "failed", { instance: null, launcher: backoff, undelivered: 1 }),
+  // Tried again by itself: stopped. Failed is what no longer is (4.8).
+  seat("build", "stopped", { instance: null, launcher: backoff, undelivered: 1 }),
+  seat("broken", "failed", { instance: null, launcher: startFailed, undelivered: 1 }),
   seat("near", "working", { usage: hour(12), unconfirmed: 2, failed_deliveries: 1 }),
   seat("used", "working", { usage: hour(0), same_name: [{ name: "used" }] }),
   seat("a", "idle", { name_mismatch: "Notes" }),
@@ -99,7 +102,7 @@ function followed(language: Language): string {
   const ctx = { json: false, emit: () => {}, stdout: { write }, stderr: { write } };
   const print = followPrinter(ctx as never, "team", { out: language, err: language });
   print({ event: "synced" });
-  for (const s of SEATS.slice(0, 3)) print({ event: "state", status: s });
+  for (const s of SEATS.slice(0, 4)) print({ event: "state", status: s });
   print({ event: "gone", seat: "dev", reason: "released" });
   print({ event: "lost", count: 3 });
   print({ event: "state", status: SEATS[1] });
