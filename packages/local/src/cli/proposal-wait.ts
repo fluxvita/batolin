@@ -27,7 +27,10 @@ export interface WaitDeps {
 export interface WaitOptions {
   /** What the proposal does, for the messages ("the revocation", "the rule change"). */
   what: string;
-  /** Said after a state other than confirmed, or a timeout ("the old key stays in use"). */
+  /**
+   * Said after a state other than confirmed, or a timeout ("the old key stays in use"). Not while
+   * offline: it is mostly about the hub, where another device may have confirmed it.
+   */
   unchanged: string;
   /** --timeout in ms; 0 waits until it is decided. */
   ms: number;
@@ -40,6 +43,8 @@ export interface WaitOptions {
   timeoutMessage?: string;
   /** The message for the proposal expired while offline, with what to do next. */
   expiredMessage?: string;
+  /** The message for --timeout running out while offline, with what to do next. */
+  offlineTimeoutMessage?: string;
 }
 
 /**
@@ -64,6 +69,7 @@ export async function waitForProposal(
   let wait = pollMs;
   for (;;) {
     let state = "pending";
+    let offline = false;
     let reason: string | null = null;
     try {
       const r = (await client.request(
@@ -83,10 +89,11 @@ export async function waitForProposal(
           code: "offline",
           message:
             o.expiredMessage ??
-            `${upstreamForEnv(ctx.env)} cannot be reached and the proposal for ${o.what} has expired; nothing ` +
-              `changed, ${o.unchanged}. If it was confirmed meanwhile, that shows once connected`,
+            `${upstreamForEnv(ctx.env)} cannot be reached, and the time to confirm ${o.what} is over; nothing ` +
+              "changed on this computer. If it was confirmed elsewhere in time, that shows once connected",
         });
       }
+      offline = true;
       wait = Math.min(wait * 2, OFFLINE_BACKOFF_MAX_MS);
     }
     if (state === "confirmed") return;
@@ -102,10 +109,13 @@ export async function waitForProposal(
     if (now() >= deadline) {
       throw new RequestError({
         code: "timeout",
-        message:
-          o.timeoutMessage ??
-          `${o.what} is not confirmed yet; nothing changed, ${o.unchanged} (the proposal can ` +
-            "still be confirmed)",
+        message: offline
+          ? (o.offlineTimeoutMessage ??
+            `${upstreamForEnv(ctx.env)} cannot be reached, so it is not known whether ${o.what} was ` +
+              "confirmed; nothing changed on this computer. That shows once connected")
+          : (o.timeoutMessage ??
+            `${o.what} is not confirmed yet; nothing changed, ${o.unchanged} (the proposal can ` +
+              "still be confirmed)"),
       });
     }
     // Not past --timeout: the last wait is cut to what is left of it.
