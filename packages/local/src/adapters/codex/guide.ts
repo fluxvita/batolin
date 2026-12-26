@@ -15,7 +15,7 @@ all of batolin: you see the seats, send, reply, wait and read your messages. You
 --urgent, join or leave a line, or say what your seat is for: tell your user if that is needed.
 You may get messages and not be able to answer them, for example with other people on the line:
 then no batolin command gets through from here, batolin status neither. Do not go on trying. Write
-your answer in this session, and that your user finds the reason with btl status in their own
+your answer in this session instead, and add that your user can see why with btl status in their own
 terminal.
 Messages come with your next turn, never into one that runs.`,
   tool: `${ONLY_ITS_OWN}
