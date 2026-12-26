@@ -35,6 +35,14 @@ const FULL = testDeclaration("claude-code", {
   open_command: ["host-cli", "open", "{session_id}"],
 });
 
+// Fails if an adapter can call its host by a short name of the command line's (4.13): `--host agy`
+// would mean two hosts.
+it("a host is declared by its own name, not by a short one", () => {
+  refused({ ...FULL, host: "agy" }, /agy is a short name of antigravity/);
+  refused({ ...FULL, host: "claude" }, /claude is a short name of claude-code/);
+  assert.equal(hello({ ...FULL, host: "codex-next" }).adapter?.host, "codex-next");
+});
+
 const without = (field: string) => {
   const copy: Record<string, unknown> = { ...FULL };
   delete copy[field];

@@ -5,6 +5,7 @@ import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { SUPPORTED_VERSIONS } from "@fluxvita/batolin-protocol/limits.ts";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { sessionOnlyRefusal, VARIABLE_NAME } from "../env.ts";
+import { hostNamed, isHostAlias } from "../host-aliases.ts";
 
 /** The longest session_hint.host and session_id hello takes (4.14). */
 export const SESSION_HINT_HOST_MAX = 64;
@@ -366,6 +367,7 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
   if (!isObject(value)) throw bad("adapter must be an object when client.kind is adapter");
   const host = value["host"];
   if (!nonEmptyString(host)) throw bad("adapter.host must be a non-empty string");
+  if (isHostAlias(host)) throw bad(`adapter.host: ${host} is a short name of ${hostNamed(host)}`);
   const hp = value["host_process"];
   if (!isObject(hp)) {
     throw bad("adapter.host_process must be an object with exe, exclude_args and resident_args");

@@ -47,6 +47,16 @@ export function hostByFeatures(
   return hosts.find((h) => runsSessions(e.exe, e.args, h.hostProcess))?.host ?? null;
 }
 
+/** The nearest builtin host above `pid` whose sessions run in a process there; null for none. */
+export function hostAbove(table: ProcessTable, commands: CommandTable, pid: number): string | null {
+  for (const p of ancestors(table, pid).slice(1)) {
+    const e = commands.get(p);
+    const host = e === undefined ? null : hostByFeatures(e);
+    if (host !== null) return host;
+  }
+  return null;
+}
+
 /**
  * Whether a process above `pid` runs some builtin host's sessions, `commands` being theirs. One
  * whose command line could not be read counts as one that does. `pid` itself is the command that
