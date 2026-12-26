@@ -1,4 +1,4 @@
-// Whether a sandboxed seat's session reaches batolin (4.11 "沙箱里的席位怎么回消息", 4.14, decision
+// Whether a sandboxed seat's session, or one with batolin's tool alone, reaches batolin (4.11 "沙箱里的席位怎么回消息", 4.14, decision
 // 0044): on an endpoint of its launch's own, or not at all, and why. A message is a way out for
 // what the session can read, so by default not on a line with other people on it.
 
@@ -32,6 +32,8 @@ export interface SeatAccessOptions {
   endpoints: Pick<SeatEndpoints, "start" | "stop" | "path">;
   /** Whether this host's sandbox keeps a session in this mode from batolin's own endpoint. */
   needs(host: string, mode: string | null): boolean;
+  /** Whether it is for batolin's tool, and no sandbox has to let it through (4.14). */
+  forTool?(host: string): boolean;
   /** Whether other people are on the line; null when that is not known yet. */
   others(line: string): boolean | null;
   platform?: NodeJS.Platform;
@@ -163,9 +165,12 @@ export class SeatAccess {
   private judge(k: Known): void {
     const others = this.o.others(k.l.line);
     k.unsure = false;
-    // Only macOS's sandbox has been seen to let one socket through and no other (4.11).
+    // Only macOS's sandbox has been seen to let one socket through and no other (4.11); where there
+    // is no sandbox, any system that has such sockets does.
+    const system = this.o.platform ?? process.platform;
+    const can = this.o.forTool?.(k.l.kind) === true ? system !== "win32" : system === "darwin";
     const said = k.l.options[SOCKET_OPTION];
-    if ((this.o.platform ?? process.platform) !== "darwin") k.blocked = "platform";
+    if (!can) k.blocked = "platform";
     else if (said === "deny") k.blocked = "declared";
     else if (said === "allow" || others === false) k.blocked = null;
     else {

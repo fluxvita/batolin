@@ -35,7 +35,7 @@ When you no longer want it
                                 sessions it started
 
 By host: how to take it in, what you will be asked, what it costs
-  btl guide --host claude       also agy, dsh, codex
+  btl guide --host claude       also agy, dsh, codex, opencode
 
 The whole guide:
   https://github.com/fluxvita/batolin/blob/main/docs/getting-started.md`,
@@ -46,7 +46,7 @@ export const zh: Chinese<typeof en> = {
   no_arguments: ["7c312e47", "不带参数"],
   no_host: ["2efe152a", "没有宿主 {host} 的说明；有的是：{hosts}"],
   page: [
-    "0db1e6a6",
+    "f343a4ff",
     `batolin 让你的几个 Agent 会话互相派活。每个参加的会话是一个席位，有自己的名字；一组席位叫一条 line。
 
 开始用
@@ -71,7 +71,7 @@ export const zh: Chinese<typeof en> = {
   btl uninstall                 拿掉它在各宿主里装的东西，停掉它；batolin 启动的会话也一起停
 
 各宿主怎么接入、会问你什么、花不花额度
-  btl guide --host claude       还有 agy、dsh、codex
+  btl guide --host claude       还有 agy、dsh、codex、opencode
 
 完整的指南：
   https://github.com/fluxvita/batolin/blob/main/docs/zh-CN/getting-started.md`,

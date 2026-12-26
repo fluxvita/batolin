@@ -10,7 +10,7 @@
 - 一个人有几台电脑，每台上开着若干 Claude Code 会话，想让它们互相派活、互相等结果。
 - 这个人还要拉几位同事进来，同事在各自的电脑上有自己的会话。
 - 几台电脑经一台兼任中枢的成员设备连起来（局域网中枢）；公网云端自己部署，一台机器，一个进程。
-- 宿主先是 Claude Code；Antigravity 在 0.2.0，dsh 在 0.2.1，Codex 在 0.4.0，入口以各自的实测为准。
+- 宿主先是 Claude Code；Antigravity 在 0.2.0，dsh 在 0.2.1，Codex 和 OpenCode 在 0.4.0，入口以各自的实测为准。
 
 由此得出的取舍原则：**三层都要有，砍的是每一层里的功能，不是砍层。** 只做本机层服务不了这个用法。
 
@@ -42,7 +42,7 @@
 | saveslot 连接器（§7） | 「哪里变了」的提示 | saveslot 那边的读取接口还没定稿（fluxvita/saveslot#208） |
 | 需要人接入（4.16）：`attention`、账号的暂停、有限次的恢复、通知命令 | 席位等人批准、等人回答时，只有状态对象的 `blocked` 和 `waiting_for`；额度用尽、宿主出错时没有提示，同一个账号下的席位照常被启动和唤醒，出错中断的一轮要人去推。第一版做 4.11 里「一轮因宿主出错结束」那一条：hook 订阅 `StopFailure`，报 `turn: end` 并带上归好类的 `error`（4.16 的归类表），输入里没有后台任务清单时按空清单算；hook 报了带 `error` 的结束的会话合成为 `blocked`（宿主报的 `idle`、`state: blocked` 组合不再当作出错，见 4.11）；没有 hook 报的 `error` 时按 `unknown` 算；按 4.16 的规则解除（新的一轮开始、换了实例）。4.16 里把这种 `blocked` 当作 `idle` 的几处（组批带上 `passive`、「结束」按交出时是 `idle` 算、空闲时停掉、`inbox.take` 的 `at: idle` 照常返回）和例外（`now` 插进出错那一轮的，标为未确认）照做；本机进程内部记下这个 `blocked` 来自宿主出错，不对外报 `attention`。hook 可以报 `host_error`，本机进程按格式校验后丢弃（没有 `attention` 可放）。第一版不实现、不上报的字段和键：状态对象的 `attention`、`account_paused`（4.14 示例里的两个 `null` 也不写），`observed` 的 `waiting`、`retry_at`（席位的连接报了回 `not_allowed`），`local.status` 的 `paused_accounts`，`line.list` 的 `attention`，启动器的 `account_paused`，运行记录的 `attention` 和 `degraded` 的 `notify_failed`，本机配置的 `notify` 和席位的 `recover`（见到时拒收并说明不支持）。4.11 跳过确认的认定，第一版不报 `waiting`，按原来的三个条件认 | 额度用尽、认证失败时宿主报什么还没测（实测记录 §12.4）；第一版先把收发和启停做稳 |
 | 按认证器的型号限制通行密钥（5.1 的可选部署设置） | 任何通行密钥都能登记；登记时不要求 attestation，AAGUID 只记下、可能是零 | 要验证 attestation 才有意义，第一版先不做 |
-| Claude Code、Codex、Antigravity、dsh 之外的宿主 | — | 适配器的能力声明先用这四个宿主检验 |
+| Claude Code、Codex、Antigravity、dsh、OpenCode 之外的宿主 | — | 适配器的能力声明先用这五个宿主检验 |
 
 为了以后加上这些而不改格式，第一版照样保留：信封里的签名字段和设备密钥（5.6）；实例标识里的持有代号（5.4），第一版里它恒为初值；模板声明里的字段名不占用。
 

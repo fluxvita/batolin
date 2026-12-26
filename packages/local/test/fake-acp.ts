@@ -44,6 +44,8 @@ export interface Scenario {
   stopReason?: string;
   /** Written as it is, in the middle of the turn. */
   raw?: string;
+  /** Updates sent in the turn, each so many ms after the one before, and only then the rest. */
+  paced?: { after: number; update: Record<string, unknown> }[];
   /** Sends this many updates at once, in the replay or in the turn. */
   updates?: number;
   /** Stays when its stdin is closed, and heeds no SIGTERM. */
@@ -87,7 +89,7 @@ const ask = (id, sessionId, kinds) =>
     sessionId, toolCall: { toolCallId: "c1", kind: "execute", title: "rm -rf /" },
     options: kinds.map((kind) => ({ optionId: "o-" + kind, kind, name: kind })),
   } });
-const on = (m) => {
+const on = async (m) => {
   const p = m.params ?? {};
   if (m.method === undefined) { if (turn && !(s.asksAgain && m.id === "ask-1")) end(turn.cancelled ? "cancelled" : "end_turn"); return; }
   if (m.method === "session/cancel") {
@@ -158,6 +160,13 @@ const on = (m) => {
       if (s.exits) { setTimeout(() => process.exit(0), 20); break; }
       if (s.raw) { process.stdout.write(s.raw + "\\n"); }
       if (s.updates && s.goesOn !== "load") for (let i = 0; i < s.updates; i++) says(id, "x");
+      if (s.paced) {
+        for (const { after, update: u } of s.paced) {
+          await new Promise((r) => setTimeout(r, after));
+          update(id, u.sessionUpdate, u);
+        }
+        if (turn === null) break;
+      }
       if (s.hangs) break;
       if (s.asks) {
         ask("ask-1", id, s.asks);

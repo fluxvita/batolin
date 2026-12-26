@@ -77,6 +77,7 @@ import {
   explicitDefault,
   hostAvailable,
   installDirsRefusal,
+  singleLogin,
   spawnBuiltin,
 } from "./builtin-adapters.ts";
 import { Callers } from "./callers.ts";
@@ -137,7 +138,7 @@ import { guardedBy, sandboxCovers } from "./sandbox-cover.ts";
 import { needsEndpoint, othersOn, SeatAccess } from "./seat-access.ts";
 import { seatControlHandlers } from "./seat-control.ts";
 import { SeatEndpoints } from "./seat-endpoints.ts";
-import { sandboxFacts } from "./seat-session.ts";
+import { builtinSeatFacts, sandboxFacts } from "./seat-session.ts";
 import { setupHandlers } from "./setup.ts";
 import { Signals } from "./signals.ts";
 import { States } from "./states.ts";
@@ -1717,6 +1718,9 @@ export class LocalProcess {
           sandboxFacts(host, d).default_permission_mode,
         );
       },
+      // Of a host of batolin's own, what batolin knows: no declaration loosens it.
+      forTool: (host) =>
+        (builtinSeatFacts(host) ?? this.declarations.get(host))?.seat_socket_for === "tool",
       others: (line) => othersOn(lines, line),
       onClosed: (l, why) => {
         record(l, why);
@@ -3236,8 +3240,7 @@ export function hintlessWith(
 }
 
 /**
- * Whether `host` has one login (4.14 `accounts: single`: declared so, or batolin's own
- * Antigravity before its adapter said hello) and is not enabled by the adopted local
+ * Whether `host` has one login (4.14 `accounts: single`, singleLogin) and is not enabled by the adopted local
  * configuration (4.13; none adopted: not enabled). Its sessions stay sessions, never operators
  * (4.2), but register, are claimed and are rebound as no seat.
  */
@@ -3246,8 +3249,9 @@ export function hostOffWith(
   declarations: Pick<AdapterDeclarations, "get">,
 ): (host: string) => boolean {
   return (host) => {
-    const accounts = declarations.get(host)?.accounts ?? (host === "antigravity" ? "single" : null);
-    return accounts === "single" && config()?.adapters.get(host)?.enabled !== true;
+    return (
+      singleLogin(host, declarations.get(host)) && config()?.adapters.get(host)?.enabled !== true
+    );
   };
 }
 
@@ -3260,7 +3264,7 @@ export function hostOffWith(
  */
 export function builtinActive(config: () => Config | null): (host: string) => boolean {
   return (host) => {
-    if (host === "antigravity") return config()?.adapters.get(host)?.enabled === true;
+    if (singleLogin(host)) return config()?.adapters.get(host)?.enabled === true;
     // A host whose default account is taken in explicitly (4.14): once one is, its env written or
     // a scan entry; an entry with only other settings (claim, say) takes nothing in. These are
     // the builtin hosts only, whose default_account is the registered one whatever a hello says.

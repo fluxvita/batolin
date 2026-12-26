@@ -67,6 +67,7 @@ import {
   isSession,
   looksLikeAccount,
   NotRecorded,
+  openCodeDir,
   refuseExe,
   refuseSessionDir,
   SetupRecorder,
@@ -192,8 +193,8 @@ function noConfigDir(config: string): string {
 }
 
 /**
- * The hosts start lists that a person chooses (4.13): Antigravity, with one login, when found or
- * enabled; the accounts of those taken in explicitly, dsh and Codex.
+ * The hosts start lists that a person chooses (4.13): Antigravity and OpenCode, with one login,
+ * when found or enabled; the accounts of those taken in explicitly, dsh and Codex.
  */
 export function singleHosts(
   home: string,
@@ -203,15 +204,17 @@ export function singleHosts(
   dshExe: string | null = null,
   codexHomes: readonly string[] = [],
   codexExe: string | null = null,
+  openCodeExe: string | null = null,
 ): SingleHost[] {
-  let enabled = false;
+  let adapters: ReadonlyMap<string, { enabled?: boolean | undefined }> | undefined;
   try {
     const text = readOwnFile(join(home, "config.json"));
-    enabled =
-      text !== null && validateConfig(text).config?.adapters.get("antigravity")?.enabled === true;
+    adapters = text === null ? undefined : validateConfig(text).config?.adapters;
   } catch {
     // Not readable: not enabled, as far as start can tell.
   }
+  const enabled = adapters?.get("antigravity")?.enabled === true;
+  const openCode = adapters?.get("opencode")?.enabled === true;
   const found =
     homeDir !== "" &&
     ["antigravity", "antigravity-cli"].some((d) => isDir(join(homeDir, ".gemini", d)));
@@ -236,6 +239,14 @@ export function singleHosts(
     ...out,
     ...explicitHost(EXPLICIT_HOSTS.dsh, home, homeDir, path, dshHomes, dshExe),
     ...explicitHost(EXPLICIT_HOSTS.codex, home, homeDir, path, codexHomes, codexExe),
+    ...(openCode || openCodeExe !== null || onPath("opencode", path)
+      ? [
+          {
+            ...{ host: "opencode", label: "OpenCode (one login)" },
+            ...{ enabled: openCode, selected: openCode, scan: null, hook: null },
+          },
+        ]
+      : []),
   ];
 }
 
@@ -906,7 +917,7 @@ export function startCommand(deps: StartDeps = {}): Command {
 
       // 2. The hosts (their executables, hosts.json), then the accounts.
       // Looked for now, recorded only once the person has chosen (below).
-      const hosts = await during("Looking for Claude Code, dsh and Antigravity", () =>
+      const hosts = await during("Looking for your agents' programs", () =>
         findHosts(ctx, exeGiven, say, deps.systemDirs, drawn !== null),
       );
       // Accounts beyond those taken in: the account variables of start's own environment and of
@@ -971,6 +982,7 @@ export function startCommand(deps: StartDeps = {}): Command {
         hosts["dsh"]?.exe ?? null,
         explicitFound(EXPLICIT_HOSTS.codex),
         hosts["codex"]?.exe ?? null,
+        hosts["opencode"]?.exe ?? null,
       ).filter((s) => given.length === 0 || s.enabled);
       // dsh or Codex chosen: the account taken in (recorded first), as account add --host does.
       const takeIn = async (h: ExplicitHost, s: SingleHost, next: string | null) => {
@@ -1208,7 +1220,8 @@ export function startCommand(deps: StartDeps = {}): Command {
           continue;
         }
         // Not turned on when its plugin cannot be put there (as account add --host).
-        const blocked = s.enabled ? null : pluginBlocker(ctx);
+        const plugged = s.host === "antigravity";
+        const blocked = s.enabled || !plugged ? null : pluginBlocker(ctx);
         if (blocked !== null) {
           s.scan = "failed";
           s.hook = blocked.result;
@@ -1220,7 +1233,13 @@ export function startCommand(deps: StartDeps = {}): Command {
           const config = join(home, "config.json");
           await recorder.before(
             [config],
-            [{ host: s.host, config_dir: geminiConfigDir(ctx), action: "add" }],
+            [
+              {
+                host: s.host,
+                config_dir: plugged ? geminiConfigDir(ctx) : openCodeDir(ctx.env),
+                action: "add",
+              },
+            ],
           );
           try {
             const r = (await client.request(
@@ -1239,6 +1258,14 @@ export function startCommand(deps: StartDeps = {}): Command {
             continue;
           }
         } else s.scan = "unchanged";
+        if (!plugged) {
+          say(
+            s.scan === "added"
+              ? `${s.host}: turned on; for the seats batolin starts, not the sessions you open`
+              : `${s.host}: on`,
+          );
+          continue;
+        }
         const plugin = await during("Putting batolin's plugin into Antigravity", () =>
           pluginStep({ ...ctx, json: true }, recorder, "install", true),
         );

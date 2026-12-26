@@ -86,6 +86,7 @@ import {
   undeclaredSeatText,
 } from "../ending-lines.ts";
 import { hookChecks } from "../hook-check.ts";
+import { type HostNoteView, hostNote, READ_ONLY_BATCHES } from "../host-note.ts";
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
 import { chosenLanguage } from "../language.ts";
 import { otherPlugins } from "../loaded-plugins.ts";
@@ -399,6 +400,7 @@ interface SeatObject {
   reply_blocked?: string | null;
   batches_full?: { batches: number; since: string; launched: boolean } | null;
   failed_deliveries?: number | null;
+  host_note?: HostNoteView | null;
   /** The instance's account, its configuration directory (an operator's object, 4.14). */
   account?: string | null;
 }
@@ -522,7 +524,7 @@ export function seatChecks(
         host: o.host ?? o.line,
         line: o.line,
         seat: o.seat,
-        message: `${where}: ${blockedFinding(o.reply_blocked, cause === undefined ? null : shown(cause))}`,
+        message: `${where}: ${blockedFinding(o.reply_blocked, cause === undefined ? null : shown(cause), o.host ?? null)}`,
       });
     }
     // 4.14 "送入": at the limit of batches handed and not finished, so nothing more is pushed.
@@ -538,6 +540,16 @@ export function seatChecks(
         code: "batches_full",
         host: o.host ?? o.line,
         message: `${where} was handed ${batches} batches of messages that are not finished, as many as it may have: since ${shown(since)} new messages wait until one is finished (its turn ends, or its host confirms it). If it is not working and this stays, ${again}: the messages waiting are sent then, those handed before are shown as unconfirmed`,
+      });
+    }
+    // A seat that is to change files, and has not for some batches (4.11 "OpenCode").
+    const noted = o.host_note;
+    if (noted?.note === "read_only_for_now" && noted.batches >= READ_ONLY_BATCHES) {
+      found.push({
+        level: "warning",
+        code: "read_only_for_now",
+        host: o.host ?? o.line,
+        message: `${where} could not change files in its last ${noted.batches} batches: it ${hostNote(noted)}`,
       });
     }
     // 4.14 "送不进去": stopped at failed.

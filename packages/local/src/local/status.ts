@@ -25,7 +25,7 @@ import type { BatchesFull } from "./delivery.ts";
 import { resolveMessageId } from "./message-ids.ts";
 import type { RulesState } from "./rules-store.ts";
 import type { SeatSignals } from "./signals.ts";
-import type { SeatState, States } from "./states.ts";
+import type { HostNote, SeatState, States } from "./states.ts";
 import type { InstanceRecord, SeatRecord } from "./store/identities.ts";
 import type { Store } from "./store/store.ts";
 import type { UsageLeft, UsageLimits } from "./usage.ts";
@@ -113,6 +113,8 @@ export interface SeatStatus {
   reply_blocked: string | null;
   /** Its batches not finished, once at the limit and nothing more is pushed (4.14), or null. */
   batches_full: BatchesFull | null;
+  /** What its adapter notes of its host at work, for a person to know (4.14); null for nothing. */
+  host_note: HostNote | null;
   launcher: LauncherView | null;
   /** How to open it the host's own way (4.14 `open`): only an instance batolin started. */
   open: { argv: string[]; env: Record<string, string> } | null;
@@ -404,6 +406,7 @@ function unknownObject(line: string, seat: string, kind: "seat" | "source"): unk
     follows_name: null,
     reply_blocked: null,
     batches_full: null,
+    host_note: null,
     launcher: null,
     open: null,
   };
@@ -788,6 +791,7 @@ export class Status {
       follows_name: this.o.followsName?.(line, seat) ?? null,
       reply_blocked: this.o.replyBlocked?.(line, seat, instance?.instance ?? null) ?? null,
       batches_full: this.o.batchesFull?.(line, seat) ?? null,
+      host_note: view?.hostNote ?? null,
       launcher,
       open: instance === null ? null : this.openOf(instance),
     };

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { seatChecks, turnChecks } from "../src/cli/commands/doctor.ts";
 import { seatKey } from "../src/cli/doctor-trust.ts";
+import { hostNote } from "../src/cli/host-note.ts";
 import { startFailure } from "../src/cli/text.ts";
 import { SANDBOX_COVERS } from "../src/local/sandbox-cover.ts";
 
@@ -327,4 +328,20 @@ test("seatChecks: a seat at the limit of unfinished batches", () => {
     /^warning failed_deliveries seat orch .* 2 messages: .*batolin queue orch --line default$/,
   );
   assert.equal(said({ open: {}, batches_full: null, failed_deliveries: 0 }), "");
+});
+
+// Fails if a seat that cannot change files, batch after batch, is not said with what to do; or one
+// that could not once or twice is a warning, which passes by itself.
+test("seatChecks: a seat that only reads for now, three batches in a row", () => {
+  const said = (host_note: object | null) =>
+    seatChecks([seat({ open: {}, host_note })]).map((f) => `${f.level} ${f.code} ${f.message}`);
+  const note = "read_only_for_now";
+  assert.match(
+    said({ note, batches: 3 })[0] ?? "",
+    /^warning read_only_for_now seat orch on line default could not change files in its last 3 batches: .*too large to be checked in time.*start\.cwd/,
+  );
+  for (const other of [null, { note, batches: 2 }, { note: "retrying", batches: 9 }])
+    assert.deepEqual(said(other), []);
+  assert.match(hostNote({ note: "retrying", batches: 0 }), /does not answer; it tries again/);
+  assert.equal(hostNote({ note: "later\u001b[2J", batches: 0 }).includes("\u001b"), false);
 });

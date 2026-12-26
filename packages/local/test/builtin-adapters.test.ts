@@ -420,12 +420,15 @@ test("explicit hosts: the version is read with an account directory of its own",
       ["codex", "CODEX_HOME"],
     ],
   );
+  // One login, and its own directories are no more to be touched for it.
+  const xdg = ["CONFIG", "DATA", "STATE", "CACHE"].map((d) => `XDG_${d}_HOME`);
+  assert.deepEqual(BUILTIN_HOST_LOOKUP["opencode"]?.scratchEnv, xdg);
 });
 
 // Fails if a host with one login (Antigravity) counts as an account taken in while it is not
 // enabled: an entry holding other settings only (claim, as a real-machine test writes) put it in
 // configured_accounts, and so made hub start ask for --same-user; or an enabled one is left out.
-test("configured_accounts: Antigravity only once enabled", async () => {
+test("configured_accounts: a host with one login only once enabled", async () => {
   const { configuredAccounts } = await import("../src/local/admin.ts");
   const { validateConfig } = await import("../src/protocol/config.ts");
   const hosts = (adapters: Record<string, unknown>) => {
@@ -436,6 +439,8 @@ test("configured_accounts: Antigravity only once enabled", async () => {
   assert.deepEqual(hosts({ antigravity: { claim: "launched" } }), []);
   assert.deepEqual(hosts({ antigravity: { enabled: false } }), []);
   assert.deepEqual(hosts({ antigravity: { enabled: true } }), ["antigravity"]);
+  assert.deepEqual(hosts({ opencode: { claim: "launched" } }), []);
+  assert.deepEqual(hosts({ opencode: { enabled: true } }), ["opencode"]);
   assert.deepEqual(hosts({ "claude-code": { claim: "launched" } }), ["claude-code"]);
   // An adapter that declares one login is held to it too; one that declares config_dir is not.
   const declared = (accounts: "single" | "config_dir") => () => ({ accounts });

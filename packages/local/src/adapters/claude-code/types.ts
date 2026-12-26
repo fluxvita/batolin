@@ -69,9 +69,13 @@ export interface AdapterDeclaration {
   /** Those of permission_modes that skip confirmation (4.11). */
   skip_permission_modes: string[];
   sandbox_write_modes?: string[];
+  /** Those without one, whose rules let the working directory be changed (4.8). */
+  guarded_write_modes?: string[];
   default_permission_mode?: string;
   read_only_permission_modes?: string[];
   seat_socket_modes?: string[];
+  /** Why (4.14): for its sandbox (absent too), or for batolin's tool, a host without one. */
+  seat_socket_for?: "sandbox" | "tool";
   /**
    * How to open a session the host's own way (4.14 `open_command`): an argv template with one
    * placeholder, `{session_id}` or `{host_id}`, exactly once, filled in literally by the local
@@ -167,6 +171,8 @@ export interface LaunchEvent {
   first_launch: string;
   /** Its own endpoint, for a seat in one of `seat_socket_modes` (4.14); null when it has none. */
   seat_socket?: string | null;
+  /** Why it has none (4.14 `reply_blocked`). */
+  reply_blocked?: string | null;
 }
 
 /** A `deliver` event, without the envelope fields. `text` is already wrapped and batched. */

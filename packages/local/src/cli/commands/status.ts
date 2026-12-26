@@ -23,6 +23,7 @@ import {
   undeclaredSeatText,
 } from "../ending-lines.ts";
 import { forYouLine } from "../for-you.ts";
+import { type HostNoteView, hostNote } from "../host-note.ts";
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
 import { askLineWords } from "../line-words.ts";
 import { short } from "../names.ts";
@@ -95,6 +96,8 @@ function launcherSays(o: StateObject): string | null {
 /** The states a person has something to do about, or to know of, marked for them. */
 const STATE_MARKS: Readonly<Record<string, State>> = { failed: "failed", blocked: "attention" };
 
+const hostOf = (o: StateObject) => (typeof o["host"] === "string" ? o["host"] : null);
+
 /** What a seat's row notes: waiting for a person, the launcher's account, unconfirmed ones. */
 function note(o: StateObject): string {
   if (isSource(o)) return remoteNote(o).join("; ");
@@ -112,7 +115,10 @@ function note(o: StateObject): string {
       );
     }
   }
-  if (typeof o["reply_blocked"] === "string") parts.push(blockedNote(o["reply_blocked"]));
+  if (typeof o["reply_blocked"] === "string")
+    parts.push(blockedNote(o["reply_blocked"], hostOf(o)));
+  const host = o["host_note"];
+  if (host) parts.push(hostNote(host as HostNoteView));
   const launcher = launcherSays(o);
   if (launcher !== null) parts.push(`launcher: ${launcher}`);
   if (typeof o["unconfirmed"] === "number" && o["unconfirmed"] > 0) {
@@ -473,7 +479,8 @@ export function showSeat(o: StateObject): string {
     `waiting for: ${shown(String(o["waiting_for"] ?? "-"))}`,
     `same-name sessions: ${list(sameName.map((s) => `${quoted(s.name)} (session ${seen(s.session_id)}${s.pid === null ? "" : `, pid ${s.pid}`})`))}`,
     `session name: ${typeof o["name_mismatch"] === "string" ? `${quoted(o["name_mismatch"])} (not this seat's)` : "-"}`,
-    ...(typeof o["reply_blocked"] === "string" ? [blockedNote(o["reply_blocked"])] : []),
+    ...(typeof o["reply_blocked"] === "string" ? [blockedNote(o["reply_blocked"], hostOf(o))] : []),
+    ...(o["host_note"] ? [hostNote(o["host_note"] as HostNoteView)] : []),
     `launcher: ${launcherSays(o) ?? "-"}`,
     `open: ${open === null ? "-" : openText(open)}`,
     ...(attach === undefined ? [] : [`attach: ${attach === null ? "-" : openText(attach)}`]),

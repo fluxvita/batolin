@@ -81,10 +81,22 @@ export interface AdapterDeclaration {
    */
   seat_socket_modes?: string[];
   /**
+   * 4.14 `seat_socket_for`, optional: why those modes have one. `sandbox`: the host's sandbox lets it
+   * through, which was seen on macOS only. `tool`: the session has no other way than batolin's tool,
+   * which no sandbox holds. Absent means `sandbox`; kept absent when left out.
+   */
+  seat_socket_for?: "sandbox" | "tool";
+  /**
    * 4.14 `sandbox_write_modes`, optional, each in `permission_modes`: those that are a sandbox which
    * can write the working directory (4.8). Absent means none; kept absent when left out.
    */
   sandbox_write_modes?: string[];
+  /**
+   * 4.14 `guarded_write_modes`, optional, each in `permission_modes`: those without a sandbox whose
+   * rules let a session change files in its working directory and nowhere else (4.8). Absent means
+   * none; kept absent when left out.
+   */
+  guarded_write_modes?: string[];
   /**
    * 4.14 `default_permission_mode`, optional, one of `permission_modes`: the mode the host runs in
    * when a seat writes none. Kept absent when the declaration leaves it out.
@@ -433,6 +445,10 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
       `adapter.seat_socket_modes has ${echo(notOne)}, which adapter.permission_modes does not list`,
     );
   }
+  const socketFor = value["seat_socket_for"];
+  if (socketFor !== undefined && socketFor !== "sandbox" && socketFor !== "tool") {
+    throw bad('adapter.seat_socket_for is "sandbox" or "tool"');
+  }
   const readOnly = optionalStrings(
     value,
     "read_only_permission_modes",
@@ -472,6 +488,13 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
   if (strange !== undefined) {
     throw bad(
       `adapter.sandbox_write_modes has ${echo(strange)}, which adapter.permission_modes does not list`,
+    );
+  }
+  const guardedModes = optionalStrings(value, "guarded_write_modes", "adapter.guarded_write_modes");
+  const other = guardedModes?.find((mode) => !lists.permission_modes.includes(mode));
+  if (other !== undefined) {
+    throw bad(
+      `adapter.guarded_write_modes has ${echo(other)}, which adapter.permission_modes does not list`,
     );
   }
   const usual = value["default_permission_mode"];
@@ -520,7 +543,9 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
     ...lists,
     ...(readOnly === undefined ? {} : { read_only_permission_modes: readOnly }),
     ...(socketModes === undefined ? {} : { seat_socket_modes: socketModes }),
+    ...(socketFor === undefined ? {} : { seat_socket_for: socketFor }),
     ...(writeModes === undefined ? {} : { sandbox_write_modes: writeModes }),
+    ...(guardedModes === undefined ? {} : { guarded_write_modes: guardedModes }),
     ...(usual === undefined ? {} : { default_permission_mode: usual }),
     open_command: openCommand(value["open_command"], Object.hasOwn(value, "open_command")),
     ...attachField(value),

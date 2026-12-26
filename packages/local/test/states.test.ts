@@ -125,6 +125,38 @@ const finished = (w: Awaited<ReturnType<typeof world>>, id: string) =>
   w.store.messaging.delivery(id, "dev")?.turnSeen === true;
 
 describe("seat.report (4.14)", () => {
+  // Fails if what an adapter notes of its host is lost, stays once it is over, or one of no known
+  // word is shown or refuses the report; if the batches in a row are counted wrong; or a seat's own
+  // connection may say it.
+  it("host_note: what is so now, and for how many batches", async (t) => {
+    const s = await setup(t);
+    const noted = () => s.states.view("default", "dev")?.hostNote ?? null;
+    const batch = (note: string | null) => {
+      const extra = note === null ? {} : { host_note: note };
+      s.fromAdapter("busy", extra);
+      s.fromAdapter("idle", { ...extra, turn: "end" });
+    };
+    const note = "read_only_for_now";
+    s.fromAdapter("busy", { host_note: note });
+    assert.deepEqual(noted(), { note, batches: 0 });
+    batch(note);
+    batch(note);
+    assert.deepEqual(noted(), { note, batches: 2 });
+    s.fromAdapter("busy", { host_note: "retrying" });
+    assert.deepEqual(noted(), { note: "retrying", batches: 0 });
+    batch(note);
+    assert.deepEqual(noted(), { note, batches: 3 }, "one noted otherwise on the way counts");
+    batch(null);
+    assert.equal(noted(), null);
+    batch(note);
+    assert.deepEqual(noted(), { note, batches: 1 });
+    for (const other of ["a word of later", 7]) {
+      s.fromAdapter("idle", { host_note: other });
+      assert.equal(noted(), null);
+    }
+    assert.throws(() => s.fromHook({ turn: "end", host_note: note }), /observed\.host_note/);
+  });
+
   // Fails if a report of the wrong shape or from the wrong caller is taken.
   it("who may report what", async (t) => {
     const s = await setup(t);

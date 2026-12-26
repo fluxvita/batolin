@@ -135,6 +135,10 @@ export const seatAdd: Command = {
     // One that would never start is not written.
     const option = host === "codex" ? sandboxOption(argv.slice(1)) : null;
     if (option !== null) throw new UsageError(optionProblem(option));
+    if (host === "opencode" && argv.length > 1)
+      throw new UsageError(
+        "an opencode seat's command is opencode alone: what it is run with is batolin's",
+      );
     const cwd = resolve((values["cwd"] as string | undefined) ?? process.cwd());
     const prompt =
       values["prompt"] === "-"
@@ -160,8 +164,9 @@ export const seatAdd: Command = {
     } else if (values["provider"] !== undefined) {
       throw new UsageError("--provider is for --host dsh");
     } else if (values["model"] !== undefined) {
-      if (host !== "codex") throw new UsageError("--model is for --host dsh and --host codex");
-      // Codex's own default without one (4.13).
+      if (host !== "codex" && host !== "opencode")
+        throw new UsageError("--model is for --host dsh, codex and opencode");
+      // The host's own default without one (4.13).
       options["model"] = values["model"] as string;
     }
 
@@ -261,7 +266,7 @@ export const seatAdd: Command = {
     // not told for certain.
     const runsIn = modeOf(host, (mode as string | undefined) ?? null);
     if (
-      (host === "dsh" || host === "codex") &&
+      (host === "dsh" || host === "codex" || host === "opencode") &&
       readOnlyModes(host, false, undefined).includes(String(runsIn))
     ) {
       ctx.stderr.write(
@@ -271,6 +276,13 @@ export const seatAdd: Command = {
     if (makeProfile) {
       say(
         `and make dsh profile ${profile} in ${dshHome} (dsh --profile ${profile} --from-default-profile sdk)`,
+      );
+    }
+    if (host === "opencode") {
+      ctx.stderr.write(
+        runsIn === "full"
+          ? "it runs commands, changes files and uses the network, all without asking, as you\n"
+          : `it ${runsIn === "edit" ? "changes files in its directory without asking, and " : ""}reads any file you can read, and can send what it reads to the seats on this line; these are rules, not isolation, as OpenCode says of its own permissions\n`,
       );
     }
     if (host === "codex" && mode !== "danger-full-access") {

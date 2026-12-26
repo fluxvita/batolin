@@ -115,6 +115,12 @@ const HOSTS: Record<string, HostWords> = {
     without: "batolin cannot start Codex sessions",
     several: true,
   },
+  opencode: {
+    name: "OpenCode",
+    here: () => "OpenCode is on this computer (one login).",
+    without: "batolin cannot start OpenCode sessions",
+    several: false,
+  },
 };
 
 /** How an account was found, in words for the list. */
