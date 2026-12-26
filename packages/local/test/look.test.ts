@@ -112,6 +112,9 @@ describe("a line broken, and what is not broken", () => {
     "There: install batolin, run batolin start, and choose “Join a hub that is there already”.",
     "Later: batolin account add <directory>, or batolin account rm <directory> to take one out.",
     "If it does not find the hub: batolin device join --lan [fe80::1]:7443, then batolin device lines add team",
+    "它没有启动，处理好原因之后执行 batolin seat clear dev --line team，再看一次状态",
+    "装在别处的，执行 btl start --exe codex=/opt/bin/codex，再看一次状态",
+    "See what it does: batolin seat show dev --line team --follow --transcript, in another window",
   ];
   const typed = [
     "batolin start",
@@ -121,6 +124,9 @@ describe("a line broken, and what is not broken", () => {
     "batolin account rm <directory>",
     "batolin hub start --listen <address>",
     "batolin device join --lan [fe80::1]:7443",
+    "batolin seat clear dev --line team",
+    "btl start --exe codex=/opt/bin/codex",
+    "batolin seat show dev --line team --follow --transcript",
   ];
 
   // Fails if a full stop, a comma or a closing mark stands at the start of a line, an opening one at
@@ -132,7 +138,8 @@ describe("a line broken, and what is not broken", () => {
         const at = `${max}: ${lines.join(" ⏎ ")}`;
         assert.equal(lines.join("").replaceAll(" ", ""), text.replaceAll(" ", ""), at);
         for (const l of lines) {
-          assert.ok(width(l) <= max, at);
+          // But a path, in one piece however long.
+          assert.ok(width(l) <= max || /^[^ ]*\/[^ ]*$/.test(l), at);
           assert.doesNotMatch(l, /^[。，、；：！？…）」』》”]|[（「『《“]$/u, at);
           assert.doesNotMatch(l, /^ | $/, at);
         }

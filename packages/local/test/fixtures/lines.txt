@@ -34,6 +34,18 @@ If it does not find the hub:            |
 batolin device join --lan [fe80::1]:7443|
 , then batolin device lines add team    |
 
+它没有启动，处理好原因之后执行          |
+batolin seat clear dev --line team，再看|
+一次状态                                |
+
+装在别处的，执行                        |
+btl start --exe codex=/opt/bin/codex，再|
+看一次状态                              |
+
+See what it does: batolin seat show dev |
+--line team --follow --transcript, in   |
+another window                          |
+
 # 60 columns
 中枢把你的几台电脑连起来，上面的会话就能互相发消息：一台电脑|
 跑中枢，别的加入。                                          |
@@ -63,6 +75,16 @@ If it does not find the hub:                                |
 batolin device join --lan [fe80::1]:7443, then              |
 batolin device lines add team                               |
 
+它没有启动，处理好原因之后执行                              |
+batolin seat clear dev --line team，再看一次状态            |
+
+装在别处的，执行 btl start --exe codex=/opt/bin/codex，再看 |
+一次状态                                                    |
+
+See what it does:                                           |
+batolin seat show dev --line team --follow --transcript, in |
+another window                                              |
+
 # 80 columns
 中枢把你的几台电脑连起来，上面的会话就能互相发消息：一台电脑跑中枢，别的加入。  |
 
@@ -90,6 +112,13 @@ take one out.                                                                   
 If it does not find the hub: batolin device join --lan [fe80::1]:7443, then     |
 batolin device lines add team                                                   |
 
+它没有启动，处理好原因之后执行 batolin seat clear dev --line team，再看一次状态 |
+
+装在别处的，执行 btl start --exe codex=/opt/bin/codex，再看一次状态             |
+
+See what it does: batolin seat show dev --line team --follow --transcript, in   |
+another window                                                                  |
+
 # 100 columns
 中枢把你的几台电脑连起来，上面的会话就能互相发消息：一台电脑跑中枢，别的加入。                      |
 
@@ -109,3 +138,9 @@ Later: batolin account add <directory>, or batolin account rm <directory> to tak
 
 If it does not find the hub: batolin device join --lan [fe80::1]:7443, then                         |
 batolin device lines add team                                                                       |
+
+它没有启动，处理好原因之后执行 batolin seat clear dev --line team，再看一次状态                     |
+
+装在别处的，执行 btl start --exe codex=/opt/bin/codex，再看一次状态                                 |
+
+See what it does: batolin seat show dev --line team --follow --transcript, in another window        |

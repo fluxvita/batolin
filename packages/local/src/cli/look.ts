@@ -75,16 +75,16 @@ const NOT_FIRST = /[。，、；：？！…）】」』》〉”’)\]%]/u;
 const NOT_LAST = /[（【「『《〈“‘([]/u;
 
 /**
- * A command to type, in a text: its name, its options and what stands for a value. One word more is
- * its own only where the text goes on with punctuation or ends (`batolin line use team`), for in
- * `batolin start again` it is the sentence's.
+ * A command to type, in a text: its name, its options and what stands for a value. A word is its own
+ * only where an option or a value follows, or punctuation, or the end (`batolin line use team`), for
+ * in `batolin start again` it is the sentence's.
  */
 const TO_TYPE = new RegExp(
   `(?<![\\w-])(?:batolin|btl) (?:${[...COMMAND_NAMES]
     .sort((a, b) => b.length - a.length)
     .join(
       "|",
-    )})(?![\\w-])(?: (?:--[a-z][\\w-]*(?:=\\S+)?|<[^>]+>(?:\\[[^\\]]*\\])?|"[^"]*"))*(?: [\\w.:[\\]@/-]+(?=[，。；：、）」,;)]|$))?`,
+    )})(?![\\w-])(?: (?:--[a-z][\\w-]*(?:=\\S+)?|<[^>]+>(?:\\[[^\\]]*\\])?|"[^"]*"|[\\w.:=[\\]@/-]+(?= --| <|[，。；：、）」,;)]|$)))*`,
   "g",
 );
 /** In place of a space a line is not broken at. */
