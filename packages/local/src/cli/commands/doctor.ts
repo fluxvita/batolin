@@ -793,6 +793,51 @@ function projectConfig(cwd: string): boolean {
   }
 }
 
+/** A word of a variable's name that says it holds a key, and those that say it only points at one. */
+const SECRET_WORD = /^(?:(?:api)?key|secret|token|password|passwd)$/i;
+const POINTS_AT = /^(?:id|name|path|file|dir|url)$/i;
+
+/** By the name alone: `ANTHROPIC_AUTH_TOKEN`, not `MAX_OUTPUT_TOKENS` or `SSH_KEY_PATH`. */
+function namesASecret(variable: string): boolean {
+  const words = variable.split("_");
+  if (words.some((w) => /^public$/i.test(w))) return false;
+  return words.some((w) => SECRET_WORD.test(w)) && !POINTS_AT.test(words.at(-1) ?? "");
+}
+
+/**
+ * Keys written as values into the start.env of declared seats (4.11): they stay in config.json and
+ * its copy. The variables are named, never their values.
+ */
+export function keyInEnvChecks(
+  language: Language,
+  config: {
+    seats: readonly RepoSeat[];
+    wildcards: readonly (Omit<RepoSeat, "name"> & { prefix: string })[];
+  },
+): Finding[] {
+  const say = doctorWords(language);
+  const seats = [
+    ...config.seats.map((s) => ({ ...s, named: s.name })),
+    ...config.wildcards.map((w) => ({ ...w, named: `${w.prefix}…` })),
+  ];
+  return seats.flatMap(({ line, kind, named, start }) => {
+    const found = Object.entries(start?.env ?? {})
+      .filter(([name, value]) => value !== "" && namesASecret(name))
+      .map(([name]) => name);
+    if (found.length === 0) return [];
+    const where = say("where", { seat: named, line });
+    const variables = ours(inARow(found, language));
+    return [
+      {
+        level: "warning" as const,
+        code: "key_in_env",
+        host: kind,
+        message: say("key_in_env", { where, variables }),
+      },
+    ];
+  });
+}
+
 /**
  * Seats whose start.argv gives Claude Code a permission mode that start.permission_mode does not
  * say (4.13): batolin does not read a host's options, so it does not know a read-only one.
@@ -1454,6 +1499,7 @@ export async function doctorReport(
       if (config !== null) checks.push(...codexSandboxChecks(language, config.seats));
       checks.push(...accountChecks(language, config, ctx.env));
       checks.push(...modeInArgvChecks(language, config?.seats ?? []));
+      if (config !== null) checks.push(...keyInEnvChecks(language, config));
     } catch {
       // Not readable: the rules checks say why.
     }
