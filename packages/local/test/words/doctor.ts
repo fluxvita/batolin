@@ -18,7 +18,8 @@ export const words: Words = {
   stays: [
     // Only a session is told so, which reads English.
     /^doctor --probe is for operators, not sessions$/,
-    // What a command has in place of an address.
+    // Names in the code, never shown as they are; and what a command has in place of an address.
+    /^the (?:hub|cloud)$/,
     /^<hub address>$/,
     // A command line to type.
     /^batolin account add --host \$\{/,

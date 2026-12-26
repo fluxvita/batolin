@@ -9,6 +9,8 @@ export const words: Words = {
   },
   englishStill: { "commands/device-lines.ts": ["deviceLines", "deviceLinesRemove"] },
   stays: [
+    // Names in the code, never shown as they are.
+    /^the (?:hub|cloud)$/,
     // What was cut short, for the log: a person is told that it was interrupted.
     /^left pending: \$\{submitted\.proposal_id\}$/,
     // A command's name and usage, put together from its parts.

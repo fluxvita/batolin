@@ -91,6 +91,10 @@ const HELP = new Set(
 
 /** The commands said in Chinese, with the files that write what they say. */
 const SAID_BY = new Map([...WORDS.values()].flatMap((w) => Object.entries(w.saidBy ?? {})));
+/** A line of it, whole, or a command in one. A few words that stand in one too are a sentence's. */
+const inHelp = (s: string) =>
+  HELP.has(s) || (/^(?:batolin|btl) /.test(s) && [...HELP].some((h) => h.includes(s)));
+
 const without = (source: string, names: readonly string[]) =>
   names.reduce((left, name) => {
     const begins = new RegExp(
@@ -110,11 +114,25 @@ describe("a command said in Chinese is so whole (0054, 4)", () => {
     assert.deepEqual(marked.sort(), [...SAID_BY.keys()].sort());
   });
 
+  // Fails if a few words are let through because some command's help has them in it.
+  it("what help says lets through its lines and commands, not a part of a line", () => {
+    assert.ok(
+      [...HELP].some((h) => h.includes("the local process")),
+      "help has it",
+    );
+    assert.equal(inHelp("the local process"), false);
+    assert.equal(inHelp("batolin start --several"), true);
+    assert.equal(inHelp(COMMANDS[0]?.summary ?? ""), true);
+  });
+
   // Fails if such a command writes a sentence of its own, past the catalogue: it would be English
   // on a Chinese page.
   // Or if an exception is made that no file needs any more: it would let the next one through.
   it("no sentence past the catalogue", () => {
+    const written = new Set([...SAID_BY.values()].flat());
     for (const [name, w] of WORDS) {
+      const nobodys = Object.keys(w.englishStill ?? {}).filter((f) => !written.has(f));
+      assert.deepEqual(nobodys, [], `no such file is said by a command: test/words/${name}.ts`);
       const used = new Set<RegExp>();
       for (const file of new Set(Object.values(w.saidBy ?? {}).flat())) {
         const whole = readFileSync(new URL(`../src/cli/${file}`, import.meta.url), "utf8");
@@ -127,9 +145,7 @@ describe("a command said in Chinese is so whole (0054, 4)", () => {
         const own = [...source.matchAll(/"((?:[^"\\\n]|\\.)*)"|`((?:[^`\\]|\\.)*)`/g)]
           .map((m) => (m[1] ?? m[2] ?? "").replace(/\\n$/, "").trim())
           .filter((s) => /[a-z]{2,} [a-z]{2,}/.test(s.replace(/\$\{[^}]*\}/g, "")))
-          .filter(
-            (s) => ![...HELP].some((h) => h.includes(s)) && !new RegExp(`^${COMMAND}$`).test(s),
-          )
+          .filter((s) => !inHelp(s) && !new RegExp(`^${COMMAND}$`).test(s))
           .filter((s) => !TYPED.some((r) => r.test(s)))
           .filter((s) => {
             const stays = (w.stays ?? []).filter((r) => r.test(s));
