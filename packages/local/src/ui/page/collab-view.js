@@ -3,11 +3,43 @@
 // Sending happens from the seat detail drawer (decision 0042).
 // Pure DOM nodes only; 100% CSP safe.
 
-import { WRITE_FROM_DETAILS_MESSAGE } from "./capabilities.js";
+import { describeReplyBlocked, WRITE_FROM_DETAILS_MESSAGE } from "./capabilities.js";
 import { renderRelations, renderRoster, renderTasks, renderThread } from "./collab.js";
-import { isSeat } from "./graph.js";
-import { textElement } from "./text.js";
-import { buildThreads, filterThreads, threadOrder } from "./threads.js";
+import { formatSeatAddressFirst, isSeat } from "./graph.js";
+import { textElement, visible } from "./text.js";
+import {
+  buildThreads,
+  filterThreads,
+  recipient,
+  systemSubjectSeat,
+  threadOrder,
+} from "./threads.js";
+
+/**
+ * Picks the seat on this line that the chosen thread involves so the recipient box
+ * (`#composer-to-label`) and `"Open @<seat> details"` always name the same seat, or `null`
+ * when no thread is chosen or the thread involves no seat on the line (#753).
+ * @param {import("./threads.js").Thread | null} thread
+ * @param {readonly string[]} seatNames
+ * @returns {string | null}
+ */
+export function resolveThreadTargetSeat(thread, seatNames) {
+  if (thread === null || seatNames.length === 0) return null;
+  const known = new Set(seatNames);
+  const assigned = thread.assignees.find((s) => known.has(s));
+  if (assigned !== undefined) return assigned;
+  if (thread.openerKind === "seat" && known.has(thread.opener)) return thread.opener;
+  for (let i = thread.messages.length - 1; i >= 0; i--) {
+    const m = thread.messages[i];
+    if (m === undefined) continue;
+    if (m.from?.kind === "seat" && typeof m.from.name === "string" && known.has(m.from.name)) {
+      return m.from.name;
+    }
+    const to = recipient(m.subject) ?? systemSubjectSeat(m.subject);
+    if (to !== null && known.has(to.name)) return to.name;
+  }
+  return null;
+}
 
 /** @param {string} tag @param {unknown} text @param {{ className?: string }} [o] */
 function t(tag, text, o) {
@@ -21,7 +53,7 @@ function t(tag, text, o) {
  *   effectiveHiddenAlertKeys: () => Set<string>,
  *   enterSeatAction: (seat: string, line: string, btn?: HTMLButtonElement | null) => Promise<void>,
  *   clearSeat: (seat: string) => Promise<void>,
- *   openSeatDrawer: (seat: string) => void,
+ *   openSeatDrawer: (seat: string, opts?: { line?: string, tab?: "overview" | "transcript" }) => void,
  *   closeThreadLocally: (rootId: string) => void,
  *   getForYouThreadState?: () => import("./threads.js").ForYouThreadState | null,
  *   draw: () => void,
@@ -88,9 +120,14 @@ export function createCollabViewController(deps) {
       threads: threadsMap,
       line: page.line,
       states: page.status.objects,
+      adapters: Array.isArray(page.localRawStatus?.["adapters"])
+        ? page.localRawStatus["adapters"]
+        : [],
       knownDeviceNames: page.knownDeviceNames,
       deliveries: new Map(),
       rejectedMessages: page.rejectedMessages,
+      turnEndedMessages: page.turnEndedMessages,
+      allMessages: page.messages,
       rules: page.rules,
       localDevice: page.localDevice,
       me: page.me,
@@ -105,6 +142,11 @@ export function createCollabViewController(deps) {
       onClear: (/** @type {string} */ seat) => void deps.clearSeat(seat),
       onToggleClose: (/** @type {string} */ id) => deps.closeThreadLocally(id),
       onFocusReply: (/** @type {string} */ seat) => deps.openSeatDrawer(seat),
+      onOpenTranscript: (/** @type {string} */ seat) =>
+        deps.openSeatDrawer(seat, {
+          ...(page.line ? { line: page.line } : {}),
+          tab: "transcript",
+        }),
     };
 
     const visibleRoots = filterThreads(allRoots, page.collabSearch, page.collabStatus, threadsMap);
@@ -134,18 +176,29 @@ export function createCollabViewController(deps) {
     renderRelations({ map: el("rel-map"), list: el("rel-list"), people: el("participants") }, view);
 
     // Composer is read-only / disabled under the shipped 0034 UI page API.
+    const selectedThread = view.selected !== null ? (threadsMap.get(view.selected) ?? null) : null;
+    const targetSeat = resolveThreadTargetSeat(selectedThread, seatNames);
     const toSel = /** @type {HTMLSelectElement} */ (el("composer-to"));
     toSel.replaceChildren(
       ...seatNames.map((s) => {
         const opt = document.createElement("option");
         opt.value = s;
-        opt.textContent = `@${s}`;
+        opt.textContent = visible(
+          formatSeatAddressFirst(page.status.objects.get(s), s, page.localDevice),
+        );
         return opt;
       }),
     );
+    if (targetSeat !== null) {
+      toSel.value = targetSeat;
+    }
     const toBtn = /** @type {HTMLButtonElement} */ (el("composer-to-btn"));
     toBtn.disabled = true;
-    el("composer-to-label").textContent = seatNames[0] ? `@${seatNames[0]}` : "—";
+    const targetLabel =
+      targetSeat !== null
+        ? formatSeatAddressFirst(page.status.objects.get(targetSeat), targetSeat, page.localDevice)
+        : null;
+    el("composer-to-label").textContent = targetLabel !== null ? visible(targetLabel) : "—";
     el("composer-cc-wrap").hidden = true;
     const nowChk = /** @type {HTMLInputElement} */ (el("composer-now-mode"));
     nowChk.disabled = true;
@@ -157,13 +210,11 @@ export function createCollabViewController(deps) {
     sendBtn.disabled = true;
     sendBtn.hidden = true;
     const note = el("composer-note");
-    const targetSeat =
-      activeThread?.assignees.find((s) => seatNames.includes(s)) ?? seatNames[0] ?? null;
-    if (targetSeat !== null) {
+    if (targetSeat !== null && targetLabel !== null) {
       const openBtn = document.createElement("button");
       openBtn.type = "button";
       openBtn.className = "btn-subtle sm";
-      openBtn.textContent = `Open @${targetSeat} details`;
+      openBtn.textContent = visible(`Open ${targetLabel} details`);
       openBtn.addEventListener("click", () => deps.openSeatDrawer(targetSeat));
       note.replaceChildren(
         t("span", `${WRITE_FROM_DETAILS_MESSAGE} `, { className: "hint" }),
@@ -172,7 +223,20 @@ export function createCollabViewController(deps) {
     } else {
       note.replaceChildren(t("span", WRITE_FROM_DETAILS_MESSAGE, { className: "hint" }));
     }
-    el("composer-guard").hidden = true;
+    const guardEl = el("composer-guard");
+    const targetObj = targetSeat !== null ? page.status.objects.get(targetSeat) : undefined;
+    const rbCause =
+      targetSeat !== null && page.replyBlockedCauses instanceof Map
+        ? (page.replyBlockedCauses.get(`${page.line ?? ""}\0${targetSeat}`) ?? null)
+        : null;
+    const targetRb = describeReplyBlocked(targetObj?.["reply_blocked"], { cause: rbCause });
+    if (targetRb !== null) {
+      guardEl.hidden = false;
+      guardEl.textContent = targetRb.fullText;
+    } else {
+      guardEl.hidden = true;
+      guardEl.textContent = "";
+    }
     el("composer-risks").hidden = true;
   }
 

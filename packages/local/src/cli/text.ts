@@ -3,9 +3,12 @@
 // simply not printed; the CLI filters nothing itself.
 
 import type { Client, LineChoice } from "../client.ts";
+import { SANDBOX_COVERS } from "../local/sandbox-cover.ts";
 import { seen } from "../seen.ts";
 import { UsageError } from "./command.ts";
 import { visible } from "./picker.ts";
+import type { Language } from "./words/catalogue.ts";
+import { sharedWords } from "./words/shared.ts";
 
 export type From =
   | { kind: "seat"; name: string; instance?: string }
@@ -157,17 +160,104 @@ export function unknownSession(client: {
  * A seat whose session is open elsewhere (4.8, launcher `waiting_for_session`): which, since when,
  * when it is tried again, and what a person can do; null for any other launcher account.
  */
-export function waitingForSession(launcher: unknown, seat: string, line: string): string | null {
+export function waitingForSession(
+  launcher: unknown,
+  seat: string,
+  line: string,
+  language: Language,
+): string | null {
   if (typeof launcher !== "object" || launcher === null) return null;
   const l = launcher as Record<string, unknown>;
   if (l["code"] !== "waiting_for_session") return null;
   const [session, since, next] = [l["session_id"], l["since"], l["next_at"]].map((v) =>
     typeof v === "string" ? visible(v) : "?",
   );
-  const at = `${seat} --line ${line}`;
-  return (
-    `waiting since ${since} for its session ${session}, which is open elsewhere (looked at again at ${next}): ` +
-    `close it there and the seat goes on in it; or give that session the seat with batolin seat rebind; ` +
-    `or give its conversation up and start a new one with batolin seat start ${at} --new-session`
+  return sharedWords(language)("waits_session", {
+    since: since as string,
+    session: session as string,
+    next: next as string,
+    seat,
+    line,
+  });
+}
+
+const TURN_ERRORS = ["account", "quota", "transient", "request"] as const;
+
+/** Its last turn ended in an error (4.16 `attention`): the class, since when and in words; or null. */
+export function turnStopped(
+  attention: unknown,
+  language: Language,
+): { error: (typeof TURN_ERRORS)[number] | "unknown"; since: string; text: string } | null {
+  if (typeof attention !== "object" || attention === null) return null;
+  const a = attention as Record<string, unknown>;
+  // Any other reason (a newer local process) is not for this to word.
+  if (typeof a["error"] !== "string" || typeof a["since"] !== "string") return null;
+  const error = TURN_ERRORS.find((e) => e === a["error"]) ?? "unknown";
+  return {
+    error,
+    since: visible(a["since"]),
+    text: sharedWords(language)(`turn_${error}`),
+  };
+}
+
+const SIGN_IN_SAID = [
+  "dsh_no_key",
+  "dsh_signed_out",
+  "dsh_key_refused",
+  "opencode_account",
+] as const;
+
+/** OpenCode's sentence that names a server, in the reader's language; null for any other. */
+function inServerWords(message: unknown, say: ReturnType<typeof sharedWords>): string | null {
+  const [before = "", after = ""] = sharedWords("en")("opencode_server", { server: "\n" }).split(
+    "\n",
   );
+  if (typeof message !== "string" || !message.startsWith(before) || !message.endsWith(after))
+    return null;
+  const server = message.slice(before.length, message.length - after.length);
+  return server === "" ? null : say("opencode_server", { server: visible(server) });
+}
+
+/**
+ * A seat whose last launch failed (4.14 launcher `start_failed`; `backoff` and `too_many_restarts`
+ * with that failure): when, why, whether it is tried again, and what a person can do; null for any
+ * other account. A session is not given the adapter's words, only the class.
+ */
+export function startFailure(
+  launcher: unknown,
+  seat: string,
+  line: string,
+  language: Language,
+): string | null {
+  if (typeof launcher !== "object" || launcher === null) return null;
+  const say = sharedWords(language);
+  const l = launcher as Record<string, unknown>;
+  if (typeof l["at"] !== "string") return null;
+  const said = (v: unknown) => (typeof v === "string" && v !== "" ? visible(v) : null);
+  if (l["reason"] === SANDBOX_COVERS)
+    return say("covered", { why: said(l["message"]) ?? SANDBOX_COVERS });
+  // The adapter's own sentence, in the reader's language when it is one known here.
+  const english = sharedWords("en");
+  const known = SIGN_IN_SAID.find((k) => l["message"] === english(k));
+  const why = [
+    said(l["reason"]) ?? say("no_code"),
+    known === undefined ? (inServerWords(l["message"], say) ?? said(l["message"])) : say(known),
+  ]
+    .filter((x) => x !== null)
+    .join(": ");
+  const its = { at: visible(l["at"]), why, command: `batolin seat clear ${seat} --line ${line}` };
+  switch (l["code"]) {
+    case "backoff":
+      return say("start_backoff", { ...its, time: visible(String(l["until"])) });
+    case "too_many_restarts":
+      return say("start_restarts", {
+        ...its,
+        restarts: String(l["restarts"]),
+        minutes: String(Number(l["window_ms"]) / 60_000),
+      });
+    case "start_failed":
+      return say(l["retry"] === "on_message" ? "start_on_message" : "start_failed", its);
+    default:
+      return null;
+  }
 }

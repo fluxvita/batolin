@@ -227,12 +227,12 @@ describe("the command line", () => {
     assert.ok(!mine.out.includes("drop the table"));
     const { credential } = r.w.store.identities.issueCredential("seat", "default", "dev");
     assert.ok(!(await r.cli(["status"], { credential })).out.includes("from your sessions"));
-    const line = (unread: number, questions: number) => forYouLine({ unread, questions });
+    const line = (unread: number, questions: number) => forYouLine({ unread, questions }, "en");
     assert.equal(line(1, 0), "1 message from your sessions not read: batolin ui");
     assert.equal(line(0, 2), "2 messages from your sessions wait for your answer: batolin ui");
     assert.equal(line(0, 1), "1 message from your sessions waits for your answer: batolin ui");
     for (const none of [undefined, null, {}, { unread: 0, questions: 0 }, { unread: "9" }]) {
-      assert.equal(forYouLine(none), null);
+      assert.equal(forYouLine(none, "en"), null);
     }
   });
 

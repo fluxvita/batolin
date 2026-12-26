@@ -8,6 +8,8 @@
 
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
+import { inARow, type Language } from "../cli/words/catalogue.ts";
+import { doctorWords } from "../cli/words/doctor.ts";
 import { UNSEEN } from "../cloud/join.ts";
 import type { UnknownOrigin } from "./callers.ts";
 import type { RecordedStart } from "./process-start.ts";
@@ -170,12 +172,19 @@ function topSessions(open: Iterable<Counted>): TopSession[] {
 }
 
 /** The operator's full, and who holds the most (4.14): what a person is told, and doctor says. */
-export function operatorFull(top: readonly TopProcess[]): string {
+export function operatorFull(top: readonly TopProcess[], language: Language): string {
+  const say = doctorWords(language);
   const { operator } = CONNECTION_CAPS;
-  const who = top.map(
-    (p) => `process ${p.pid}${p.command === null ? "" : ` (${p.command})`} has ${p.open}`,
-  );
-  return `too many connections: yours outside sessions (at most ${operator})${who.length === 0 ? "" : `; ${who.join(", ")}`}`;
+  const who = top.map((p) => {
+    const pid = String(p.pid);
+    const process =
+      p.command === null
+        ? say("a_process", { pid })
+        : say("a_process_named", { pid, command: p.command });
+    return say("holds", { who: process, open: String(p.open) });
+  });
+  const more = who.length === 0 ? "" : say("holders", { list: inARow(who, language) });
+  return `${say("too_many", { max: String(operator) })}${more}`;
 }
 
 /**
@@ -193,7 +202,7 @@ export function checkCap(
     const reserved = mine.filter((c) => c.reserved === true).length;
     if (mine.length - reserved < CONNECTION_CAPS.operator) return null;
     if (reserved < CONNECTION_CAPS.reserved) return "reserved";
-    throw new ProtocolError("limit_reached", operatorFull(topProcesses(all, nameOf)));
+    throw new ProtocolError("limit_reached", operatorFull(topProcesses(all, nameOf), "en"));
   }
   if (!isSession(next)) return null;
   const sessions = all.filter(isSession);

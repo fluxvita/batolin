@@ -101,5 +101,7 @@ export function declaration(): AdapterDeclaration {
     transcript: true,
     // A session on disk alone is listed too, with no status: closed (4.2 "开着").
     open_by_status: true,
+    // The titles it leaves out of its lists, for a person who chooses a session (4.11 "dsh").
+    session_titles: true,
   };
 }

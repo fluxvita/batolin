@@ -18,7 +18,7 @@ import { ulid } from "../../src/ulid.ts";
 import { removeTree } from "../helpers.ts";
 import { released, withoutTag } from "./release.ts";
 
-const RELEASES = ["v0.2.0", "v0.2.1", "v0.2.2", "v0.2.3", "v0.2.4"];
+const RELEASES = ["v0.2.0", "v0.2.1", "v0.2.2", "v0.2.3", "v0.2.4", "v0.3.0"];
 const fixture = (name: string) => fileURLToPath(new URL(`../fixtures/${name}.ts`, import.meta.url));
 
 function directory(t: TestContext): string {

@@ -1,6 +1,8 @@
 // What is said before a usage limit is used up, and once it is (4.10): two steps, from the
 // current numbers alone. Said by status, doctor, batolin send and reply, and dsh's tool.
 
+import type { Language } from "./cli/words/catalogue.ts";
+import { sharedWords } from "./cli/words/shared.ts";
 import { seen } from "./seen.ts";
 
 /** One of the state object's `usage`, and msg.publish's `near_limit` (4.14). */
@@ -23,10 +25,10 @@ export function nearStep(u: Pick<LimitUse, "left" | "max">): "near" | "used_up" 
 }
 
 /** When spent wake-ups come back: one by one, each as it leaves the window (4.10). */
-export function comeBack(u: Pick<LimitUse, "resets_at">): string {
+export function comeBack(u: Pick<LimitUse, "resets_at">, language: Language): string {
   return u.resets_at === null
     ? ""
-    : `; the earliest of them comes back at ${seen(u.resets_at)}, the others after it`;
+    : sharedWords(language)("comes_back", { time: seen(u.resets_at) });
 }
 
 /** One limit of a state object's `usage`; null where none is counted (another device's seat). */
@@ -45,12 +47,14 @@ export function dayOf(objects: readonly object[]): LimitUse | null {
 }
 
 /** The line's day (`line_day`), counted on this computer only; null while there is plenty. */
-export function dayText(u: LimitUse, line: string): string | null {
+export function dayText(u: LimitUse, line: string, language: Language): string | null {
+  const say = sharedWords(language);
   const step = nearStep(u);
   if (step === null) return null;
+  const its = { max: String(u.max), line: seen(line) };
   return step === "near"
-    ? `this computer has ${u.left} of ${u.max} wake-ups left today on line ${seen(line)}`
-    : `this computer has used all ${u.max} wake-ups of the last 24 hours on line ${seen(line)}${comeBack(u)}`;
+    ? say("day_near", { ...its, left: String(u.left) })
+    : `${say("day_used", its)}${comeBack(u, language)}`;
 }
 
 /** What msg.publish answers, as far as the limits go (4.14). */
@@ -72,7 +76,7 @@ export function sentNotes(r: Sent, line: string): string[] {
       "kept on this computer only, where your user can read it: the batolin on the hub's computer is of an earlier version and does not carry it to their others",
     );
   }
-  const day = r.near_limit === undefined ? null : dayText(r.near_limit, line);
+  const day = r.near_limit === undefined ? null : dayText(r.near_limit, line, "en");
   const held = (limit: string) => (r.deliveries ?? []).filter((d) => d.limited_by === limit);
   const not = (seats: { seat: string }[]) =>
     `accepted, but it does not wake ${seats.map((d) => seen(d.seat)).join(", ")}`;

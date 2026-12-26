@@ -9,22 +9,43 @@
 import { call, PROBLEM_TEXT, startSession } from "./boot.js";
 import { collectMarqueeContainedKeys, pruneStaleSelectedNodes } from "./canvas-camera.js";
 import {
+  describeReplyBlocked,
+  extractHandedLogRecord,
+  extractRejectedLogRecord,
+  extractTurnEndedLogRecord,
   handleBoardEnded,
   hasVersionChanged,
   parseCannotAnswer,
   parseUiInfo,
+  recordTurnEnded,
   WRITE_FROM_DETAILS_MESSAGE,
 } from "./capabilities.js";
 import { createCollabViewController } from "./collab-view.js";
+import { isSupportedPlainTextFile } from "./drawer-compose.js";
 import { renderEndingLines } from "./ending-lines.js";
 import {
   createForYouController,
   formatForYouQuestionNotification,
   parseForYouCounts,
 } from "./for-you.js";
-import { isSeat, seatBackground, seatTitle, stateClass } from "./graph.js";
+import {
+  formatSeatHeading,
+  hostCapabilities,
+  isSeat,
+  seatBackground,
+  seatDisplayInfo,
+  stateClass,
+} from "./graph.js";
 import { hostIconName, iconEl } from "./icons.js";
 import { createInboxSheetController } from "./inbox-sheet.js";
+import {
+  classifyLineRole,
+  createLineDescribeController,
+  formatLineHeading,
+  LINE_PENDING_NOTE,
+  normalizeLineMeta,
+  renderLineAboutBar,
+} from "./line-describe.js";
 import { createMessageFlights, flightLine } from "./message-flight.js";
 import {
   applyStatus,
@@ -77,7 +98,8 @@ import {
 import { createPopoversController } from "./popovers.js";
 import { createSeatDrawerController } from "./seat-drawer.js";
 import { createSeatFormController } from "./seat-form.js";
-import { textElement, visible } from "./text.js";
+import { createSeatRebindController } from "./seat-rebind.js";
+import { quoted, textElement, visible } from "./text.js";
 import {
   attentionItems,
   buildThreads,
@@ -92,6 +114,7 @@ import {
   shouldNudgeInQuietMode,
   taskTreeSummary,
   threadOrder,
+  wildcardPrefixesByDevice,
 } from "./threads.js";
 import { createWakesNote } from "./wakes.js";
 
@@ -281,6 +304,10 @@ const page = {
   line: null,
   /** @type {string[]} */
   lineOrder: [],
+  /** @type {Map<string, import("./line-describe.js").LineMeta>} */
+  lineMeta: new Map(),
+  /** @type {Map<string, import("./line-describe.js").LineRole>} */
+  lineRoles: new Map(),
   /** @type {Map<string, { line: string, objects: Map<string, Record<string, unknown>>, messages: Map<string, import("./threads.js").Envelope>, threads: Map<string, import("./threads.js").Thread>, rules: Record<string, unknown> | null }>} */
   allLines: new Map(),
   /** @type {Map<string, Set<string>>} */
@@ -294,10 +321,14 @@ const page = {
   rules: null,
   /** @type {Map<string, Set<string>>} */
   cannotAnswerByLine: new Map(),
+  /** @type {Map<string, string>} */
+  replyBlockedCauses: new Map(),
   /** @type {Map<string, { messageId: string, line: string, seat: string | null, reason: string, ts: string }>} */
   rejectedMessages: new Map(),
   /** @type {Map<string, { messageId: string, line: string, seat: string | null, ts: string }>} */
   handedMessages: new Map(),
+  /** @type {import("./capabilities.js").TurnEndedStore} */
+  turnEndedMessages: new Map(),
   /** @type {string | null} */
   sendingUnavailableReason: null,
   rulesRev: 0,
@@ -362,7 +393,7 @@ const page = {
   transcriptId: null,
   /** @type {string | null} */
   transcriptSeat: null,
-  /** @type {import("./graph.js").TranscriptEntry[]} */
+  /** @type {import("./graph.js").TranscriptItem[]} */
   transcriptEntries: [],
   /** @type {{ code: string, message?: string } | null} */
   transcriptError: null,
@@ -869,6 +900,7 @@ const drawerCtrl = createSeatDrawerController({
     popoversCtrl.syncHistoryDot();
   },
   openRemoveSeatSheet: (seat, line) => void seatFormCtrl.openRemoveSeatSheet(seat, line),
+  openRebindSeatSheet: (seat, line) => void seatRebindCtrl.openRebindSeatSheet(seat, line),
   draw,
 });
 
@@ -927,6 +959,36 @@ const seatFormCtrl = createSeatFormController({
   },
 });
 
+const seatRebindCtrl = createSeatRebindController({
+  page,
+  ask,
+  captureFocusTarget,
+  restoreFocusTarget,
+  copyText,
+  showReceipt,
+  onSeatRebound: async (line, seat) => {
+    await backfillLine(line);
+    if (page.queueSeat === seat && (page.queueLine ?? page.line) === line) {
+      drawerCtrl.renderSeatDrawer();
+    }
+    draw();
+  },
+  draw,
+});
+
+const lineDescribeCtrl = createLineDescribeController({
+  page,
+  ask,
+  captureFocusTarget,
+  restoreFocusTarget,
+  showReceipt,
+  onLineDescribed: async () => {
+    syncLinePickerButton();
+    await loadLines();
+    draw();
+  },
+});
+
 const inboxCtrl = createInboxSheetController({
   page,
   el,
@@ -957,7 +1019,7 @@ const collabCtrl = createCollabViewController({
   effectiveHiddenAlertKeys,
   enterSeatAction: (seat, line, btn) => drawerCtrl.enterSeatAction(seat, line, btn),
   clearSeat: (seat) => drawerCtrl.lifecycleSeatAction("seat.clear", seat, page.line ?? ""),
-  openSeatDrawer: (seat) => drawerCtrl.openSeatDrawer(seat),
+  openSeatDrawer: (seat, opts) => drawerCtrl.openSeatDrawer(seat, opts),
   closeThreadLocally: (rootId) => {
     page.closedThreads.add(rootId);
     draw();
@@ -995,11 +1057,22 @@ const overlayCtrl = createOverlayController({
 
 // --- Lines, Streams & Backfill -----------------------------------------------------------------
 
+/** @param {string | null} [lineName] */
+function currentLineMeta(lineName = page.line) {
+  return lineName ? (page.lineMeta.get(lineName) ?? null) : null;
+}
+
 function syncLinePickerButton() {
+  const meta = currentLineMeta();
+  const compact = formatLineHeading(page.line, meta, { maxTitleChars: 18 });
+  const full = formatLineHeading(page.line, meta);
   const lbl = el("line-picker-label");
-  lbl.textContent = page.line ?? "—";
+  lbl.textContent = compact;
+  el("line-picker-btn").title = visible(
+    meta?.about ? `${full} — ${quoted(meta.about)}` : `Switch active line (${full})`,
+  );
   const palLbl = el("pal-line-label");
-  palLbl.textContent = page.line ?? "—";
+  palLbl.textContent = compact;
 }
 
 function hydrateStaticIcons() {
@@ -1046,12 +1119,36 @@ async function fetchLineSnapshot(line) {
   if (rulesRes.ok && rulesRes.result !== null && typeof rulesRes.result === "object") {
     const rObj = /** @type {{ rules?: Record<string, unknown> | null }} */ (rulesRes.result);
     snap.rules = rObj.rules ?? null;
+    page.lineRoles.set(line, classifyLineRole(rulesRes.result));
     const cannot = parseCannotAnswer(rulesRes.result);
     if (cannot !== null) page.cannotAnswerByLine.set(line, cannot);
+  } else {
+    page.lineRoles.set(line, "unknown");
   }
   if (logRes.ok) {
     const events = logQueryEvents(logRes.result);
     for (const rec of events) {
+      const rej = extractRejectedLogRecord(rec);
+      if (rej !== null)
+        page.rejectedMessages.set(rej.messageId, { ...rej, line: rej.line || line });
+      const handed = extractHandedLogRecord(rec);
+      if (handed !== null) {
+        page.handedMessages.set(handed.messageId, { ...handed, line: handed.line || line });
+      }
+      const ended = extractTurnEndedLogRecord(rec);
+      if (ended !== null) {
+        recordTurnEnded(page.turnEndedMessages, { ...ended, line: ended.line || line });
+      }
+      if (
+        rec["type"] === "degraded" &&
+        rec["reason"] === "reply_blocked" &&
+        typeof rec["seat"] === "string" &&
+        rec["seat"] !== "" &&
+        typeof rec["message"] === "string" &&
+        rec["message"].trim() !== ""
+      ) {
+        page.replyBlockedCauses.set(`${line}\0${rec["seat"]}`, rec["message"].trim());
+      }
       const msgId = typeof rec["message_id"] === "string" ? rec["message_id"] : null;
       if (msgId !== null && !snap.messages.has(msgId)) {
         queueMsgFetch(msgId, line);
@@ -1070,6 +1167,14 @@ async function loadLines() {
     if (page.line === null && !page.over) selectLine(page.current ?? "default");
     return;
   }
+  const rawList = Array.isArray(r.result) ? r.result : [];
+  const nextMeta = new Map();
+  for (const item of rawList) {
+    if (item !== null && typeof item === "object" && typeof item.line === "string") {
+      nextMeta.set(item.line, normalizeLineMeta(item));
+    }
+  }
+  page.lineMeta = nextMeta;
   const rows = lineRows(/** @type {never} */ (r.result), page.current);
   page.lineOrder = rows.map((row) => row.line);
 
@@ -1255,6 +1360,18 @@ function ingestLogRecord(record, line, live) {
       page.handedMessages.set(handed.messageId, handed);
       drawerCtrl.syncComposer();
     },
+    onTurnEnded: (ended) => {
+      recordTurnEnded(page.turnEndedMessages, ended);
+      drawerCtrl.syncComposer();
+      draw();
+    },
+    onReplyBlockedCause: ({ line: rLine, seat, cause }) => {
+      page.replyBlockedCauses.set(`${rLine}\0${seat}`, cause);
+      if (rLine === (page.queueLine ?? page.line) && page.queueSeat === seat) {
+        drawerCtrl.renderSeatDrawer();
+      }
+      draw();
+    },
     onLineChange: (lc) => {
       if (lc.current !== undefined) page.current = lc.current;
       void loadLines();
@@ -1320,6 +1437,7 @@ function onPush(m) {
       page.forYouCounts = null;
       forYouCtrl.render();
     }
+    void seatRebindCtrl.probeSupport();
     el("triage-dock").removeAttribute("data-sig");
     draw();
     return;
@@ -1445,6 +1563,7 @@ function applyLocalStatus(raw) {
   if (typeof raw["device_name"] === "string" && raw["device_name"] !== "") {
     page.localDevice = raw["device_name"];
   }
+  opsCtrl.syncAccountHostSelect();
   if (page.rawAccountsList.length > 0) opsCtrl.renderAccountsRack();
   drawEndingLines();
   draw();
@@ -1585,8 +1704,22 @@ function renderEntryDesk() {
   const pres = el("entry-presence");
   const allObjs = [...page.status.objects.values()].filter(isSeat);
   const working = allObjs.filter((o) => stateClass(o["state"]) === "working").length;
+  const lMeta = currentLineMeta();
+  const activeRole = page.line !== null ? (page.lineRoles.get(page.line) ?? "unknown") : "unknown";
   pres.replaceChildren(
-    t("h2", `line: ${page.line ?? "—"}`),
+    t("h2", `line: ${formatLineHeading(page.line ?? "—", lMeta)}`),
+    ...(lMeta?.about
+      ? [
+          t(
+            "p",
+            activeRole === "collaborator"
+              ? `${quoted(lMeta.about)} (from the line's owner)`
+              : quoted(lMeta.about),
+            { className: "hint" },
+          ),
+        ]
+      : []),
+    ...(lMeta?.pending ? [t("p", LINE_PENDING_NOTE, { className: "hint" })] : []),
     t("p", `${allObjs.length} seats · ${working} working`, { className: "hint" }),
   );
   el("entry-note").replaceChildren(t("span", WRITE_FROM_DETAILS_MESSAGE, { className: "hint" }));
@@ -1607,6 +1740,9 @@ function renderEntryDesk() {
 
   const doors = el("entry-doorways");
   const primarySet = page.primarySeats.get(page.line ?? "") ?? new Set();
+  const adapters = Array.isArray(page.localRawStatus?.["adapters"])
+    ? page.localRawStatus["adapters"]
+    : [];
   const sorted = [...allObjs].sort((a, b) => {
     const aP = primarySet.has(String(a["seat"])) ? 0 : 1;
     const bP = primarySet.has(String(b["seat"])) ? 0 : 1;
@@ -1616,29 +1752,37 @@ function renderEntryDesk() {
     ...sorted.slice(0, 8).map((o) => {
       const sName = String(o["seat"]);
       const st = stateClass(o["state"]);
+      const rb = describeReplyBlocked(o["reply_blocked"]);
       const card = document.createElement("div");
       card.className = "ed-door-card";
       const openBtn = document.createElement("button");
       openBtn.type = "button";
       openBtn.className = "btn-subtle sm";
+      if (rb !== null) openBtn.title = visible(rb.fullText);
       openBtn.append(
         iconEl(document, hostIconName(typeof o["host"] === "string" ? o["host"] : null), {
           size: 12,
         }),
-        t("span", `${seatTitle(o, sName) ?? `@${sName}`} (${st})`),
+        t(
+          "span",
+          `${formatSeatHeading(o, sName, page.localDevice)} (${rb !== null ? `${st} · ${rb.badge}` : st})`,
+        ),
       );
       openBtn.addEventListener("click", () => {
         setEntryMode(false);
         drawerCtrl.openSeatDrawer(sName);
       });
-      const enterBtn = document.createElement("button");
-      enterBtn.type = "button";
-      enterBtn.className = "btn-gold sm";
-      enterBtn.append(iconEl(document, "terminal", { size: 11 }), t("span", "Enter"));
-      enterBtn.addEventListener("click", () => {
-        void drawerCtrl.enterSeatAction(sName, page.line ?? "", enterBtn);
-      });
-      card.append(openBtn, enterBtn);
+      card.append(openBtn);
+      if (hostCapabilities(o, adapters).canAttach) {
+        const enterBtn = document.createElement("button");
+        enterBtn.type = "button";
+        enterBtn.className = "btn-gold sm";
+        enterBtn.append(iconEl(document, "terminal", { size: 11 }), t("span", "Enter"));
+        enterBtn.addEventListener("click", () => {
+          void drawerCtrl.enterSeatAction(sName, page.line ?? "", enterBtn);
+        });
+        card.append(enterBtn);
+      }
       return card;
     }),
   );
@@ -1678,16 +1822,31 @@ function renderPaletteResults() {
   const host = el("pal-results");
   const q = page.paletteQuery.trim().toLowerCase();
   el("now-note").textContent = WRITE_FROM_DETAILS_MESSAGE;
-  /** @type {{ line: string, seat: string, state: string, title: string | null }[]} */
+  const adapters = Array.isArray(page.localRawStatus?.["adapters"])
+    ? page.localRawStatus["adapters"]
+    : [];
+  /** @type {{ line: string, lineLabel: string, seat: string, state: string, heading: string, canAttach: boolean, replyBlocked: import("./capabilities.js").ReplyBlockedDescription | null }[]} */
   const matches = [];
   for (const snap of collectAllLineSnapshots()) {
+    const lMeta = page.lineMeta.get(snap.line) ?? null;
+    const lineLabel = formatLineHeading(snap.line, lMeta, { maxTitleChars: 22 });
     for (const o of snap.objects.values()) {
       if (!isSeat(o)) continue;
       const seat = String(o["seat"]);
-      const title = seatTitle(o, seat);
-      const hay = `${snap.line} ${seat} ${title ?? ""}`.toLowerCase();
+      const info = seatDisplayInfo(o, seat, page.localDevice);
+      const heading = formatSeatHeading(o, seat, page.localDevice);
+      const hay =
+        `${snap.line} ${lMeta?.title ?? ""} ${lMeta?.about ?? ""} ${seat} ${info.title ?? ""} ${info.sessionName ?? ""} ${info.about ?? ""}`.toLowerCase();
       if (q && !hay.includes(q)) continue;
-      matches.push({ line: snap.line, seat, state: stateClass(o["state"]), title });
+      matches.push({
+        line: snap.line,
+        lineLabel,
+        seat,
+        state: stateClass(o["state"]),
+        heading,
+        canAttach: hostCapabilities(o, adapters).canAttach,
+        replyBlocked: describeReplyBlocked(o["reply_blocked"]),
+      });
     }
   }
   if (matches.length === 0) {
@@ -1702,8 +1861,9 @@ function renderPaletteResults() {
       openBtn.type = "button";
       openBtn.className = "btn-subtle sm";
       openBtn.textContent = visible(
-        `${m.line} / ${m.title ? `${m.title} (@${m.seat})` : `@${m.seat}`} · ${m.state}`,
+        `${m.lineLabel} / ${m.heading} · ${m.state}${m.replyBlocked !== null ? ` · ${m.replyBlocked.badge}` : ""}`,
       );
+      if (m.replyBlocked !== null) openBtn.title = visible(m.replyBlocked.fullText);
       openBtn.addEventListener("click", () => {
         closePalette();
         if (m.line !== page.line) selectLine(m.line);
@@ -1712,14 +1872,17 @@ function renderPaletteResults() {
         setConstellationMode(false);
         drawerCtrl.openSeatDrawer(m.seat);
       });
-      const enterBtn = document.createElement("button");
-      enterBtn.type = "button";
-      enterBtn.className = "btn-gold sm";
-      enterBtn.textContent = "Enter";
-      enterBtn.addEventListener("click", () => {
-        void drawerCtrl.enterSeatAction(m.seat, m.line, enterBtn);
-      });
-      row.append(openBtn, enterBtn);
+      row.append(openBtn);
+      if (m.canAttach) {
+        const enterBtn = document.createElement("button");
+        enterBtn.type = "button";
+        enterBtn.className = "btn-gold sm";
+        enterBtn.textContent = "Enter";
+        enterBtn.addEventListener("click", () => {
+          void drawerCtrl.enterSeatAction(m.seat, m.line, enterBtn);
+        });
+        row.append(enterBtn);
+      }
       return row;
     }),
   );
@@ -1762,6 +1925,13 @@ function renderBackgroundPill() {
 
 function renderAll() {
   const now = Date.now();
+  renderLineAboutBar(
+    document.getElementById("line-about-bar"),
+    page.line,
+    currentLineMeta(),
+    (ln) => void lineDescribeCtrl.openLineDescribeSheet(ln),
+    { role: page.line !== null ? (page.lineRoles.get(page.line) ?? "unknown") : "unknown" },
+  );
   drawEndingLines();
   refusedNote.draw();
   forYouCtrl.lookAtSeats();
@@ -1852,8 +2022,9 @@ function renderAll() {
         seat: it.seat ?? "",
         title: it.badge,
         sub: it.detail || it.title,
-        actionLabel: it.seat ? "Open seat" : undefined,
-        onAction: openAlertSeat,
+        ...(openAlertSeat === undefined
+          ? {}
+          : { actionLabel: "Open seat", onAction: openAlertSeat }),
       },
     });
     fireBackgroundDesktopNotification({
@@ -1863,7 +2034,7 @@ function renderAll() {
       body: it.detail || it.title,
       tag: it.key,
       urgent: it.priority === "P0",
-      onAction: openAlertSeat,
+      ...(openAlertSeat === undefined ? {} : { onAction: openAlertSeat }),
     });
   }
   if (nudgeEval.freshAlerts.length === 0 && !page.quietMode) {
@@ -1907,6 +2078,9 @@ function renderAll() {
   if (page.forYouSupported && page.triageOpen) {
     forYouCtrl.render();
   }
+  const liveAdapters = Array.isArray(page.localRawStatus?.["adapters"])
+    ? page.localRawStatus["adapters"]
+    : [];
   renderTriageDock({
     doc: document,
     dockEl: el("triage-dock"),
@@ -1916,6 +2090,7 @@ function renderAll() {
     threads: page.threads,
     localDevice: page.localDevice,
     localAccounts: liveQuotaAccounts,
+    adapters: liveAdapters,
     archivedAlerts: hiddenAlerts,
     otherLineBlockers: otherBlockers,
     inbox: gov,
@@ -1992,8 +2167,14 @@ function renderAll() {
             .map((o) => (typeof o["user"] === "string" && o["user"] !== "" ? o["user"] : page.me))
             .filter((u) => u !== ""),
         );
+        const lMeta = page.lineMeta.get(s.line) ?? null;
+        const lRole = page.lineRoles.get(s.line) ?? "unknown";
         return {
           line: s.line,
+          ...(lMeta?.title ? { displayName: lMeta.title } : {}),
+          about: lMeta?.about ?? null,
+          pending: lMeta?.pending ?? false,
+          canEdit: lRole !== "collaborator",
           mode: /** @type {"star" | "mesh"} */ (hubName !== null ? "star" : "mesh"),
           team: users.size > 1,
           hubName,
@@ -2035,10 +2216,16 @@ function renderAll() {
           setConstellationMode(false);
           openPalette();
         },
+        onEditProject: (ln) => {
+          void lineDescribeCtrl.openLineDescribeSheet(ln);
+        },
       });
     } else if (!page.entryMode && !cameraInteracting) {
       const wildcards = normalizeWildcardPools(page.localRawStatus, page.line ?? "");
-      const wcDevices = new Set(wildcards.map((w) => w.device).filter((d) => d !== ""));
+      const wcDevices = wildcardPrefixesByDevice(wildcards, page.status.objects.values(), {
+        localDevice: page.localDevice,
+        me: page.me,
+      });
       page.lastLayout = renderTerritoryCanvas({
         doc: document,
         viewportEl: el("territory-viewport"),
@@ -2077,6 +2264,7 @@ function renderAll() {
         nodeOffsets: currentNodeOffsets(),
         primarySeats: page.primarySeats.get(page.line ?? "") ?? new Set(),
         wildcardDevices: wcDevices,
+        replyBlockedCauses: page.replyBlockedCauses,
         getCamera: () => panZoom?.getCamera() ?? { tx: 0, ty: 0, scale: 1 },
         onPanToSvg: (x, y, w, h) => panZoom?.panToSvgPoint(x, y, w, h),
         onInteractionChange: (active) => {
@@ -2226,18 +2414,7 @@ function renderAll() {
       ...(multiRows !== undefined ? { multiLineRows: multiRows } : {}),
       onFilterChange: (f) => {
         page.timelineFilter = f;
-        const nextSize = nextTimelineSize(page.timelineSize, "filter");
-        if (nextSize !== page.timelineSize) {
-          page.timelineSize = nextSize;
-          syncTimelineDockSize(
-            document,
-            el("timeline-dock"),
-            el("tl-body"),
-            el("tl-toggle-size"),
-            page.timelineSize,
-            document.getElementById("tl-toggle-tall"),
-          );
-        }
+        applyTimelineSize(nextTimelineSize(page.timelineSize, "filter"));
         draw();
       },
       onHighlightThread: (rootId) => {
@@ -2320,6 +2497,65 @@ function updateDefaultViewButton() {
     page.defaultView === "now" ? "Default view: Board" : "Default view: Threads";
 }
 
+let timelineResizeTimer = 0;
+/** @type {((e: TransitionEvent) => void) | null} */
+let timelineTransitionHandler = null;
+
+/**
+ * Updates `#timeline-dock` height state and, once its layout settles, re-fits the board to view
+ * unless the person has moved or zoomed the board themselves (#739).
+ * @param {"normal" | "compact" | "expanded"} nextSize
+ */
+function applyTimelineSize(nextSize) {
+  if (page.timelineSize === nextSize) return;
+  page.timelineSize = nextSize;
+  const dock = el("timeline-dock");
+  syncTimelineDockSize(
+    document,
+    dock,
+    el("tl-body"),
+    el("tl-toggle-size"),
+    page.timelineSize,
+    document.getElementById("tl-toggle-tall"),
+  );
+  if (timelineResizeTimer !== 0) {
+    window.clearTimeout(timelineResizeTimer);
+    timelineResizeTimer = 0;
+  }
+  if (timelineTransitionHandler !== null) {
+    dock.removeEventListener("transitionend", timelineTransitionHandler);
+    timelineTransitionHandler = null;
+  }
+  const settle = () => {
+    if (timelineResizeTimer !== 0) {
+      window.clearTimeout(timelineResizeTimer);
+      timelineResizeTimer = 0;
+    }
+    if (timelineTransitionHandler !== null) {
+      dock.removeEventListener("transitionend", timelineTransitionHandler);
+      timelineTransitionHandler = null;
+    }
+    ambient?.redraw();
+    draw();
+    if (
+      panZoom !== null &&
+      !panZoom.hasUserAdjusted() &&
+      page.view === "now" &&
+      !page.constellationMode &&
+      !page.entryMode
+    ) {
+      panZoom.fitToView();
+    }
+  };
+  timelineTransitionHandler = (e) => {
+    if (e.target === dock && e.propertyName === "flex-basis") {
+      settle();
+    }
+  };
+  dock.addEventListener("transitionend", timelineTransitionHandler);
+  timelineResizeTimer = window.setTimeout(settle, 250);
+}
+
 // --- Wiring ------------------------------------------------------------------------------------
 
 function wire() {
@@ -2357,17 +2593,42 @@ function wire() {
   });
 
   // Line selector menu (refresh line.list on open so newly created lines appear without reload)
-  const buildLineMenuItems = () =>
-    page.lineOrder.map((ln) => ({
-      value: ln,
-      label: ln,
-      meta: ln === page.current ? "current" : "",
-      selected: ln === page.line,
-      onSelect: () => {
-        selectLine(ln);
-        if (page.paletteOpen) renderPaletteResults();
-      },
-    }));
+  const buildLineMenuItems = () => {
+    const activeRole =
+      page.line !== null ? (page.lineRoles.get(page.line) ?? "unknown") : "unknown";
+    return [
+      ...page.lineOrder.map((ln) => {
+        const meta = page.lineMeta.get(ln) ?? null;
+        const tags = [];
+        if (ln === page.current) tags.push("current");
+        if (meta?.pending) tags.push("not on the hub yet");
+        return {
+          value: ln,
+          label: formatLineHeading(ln, meta, { maxTitleChars: 24 }),
+          meta: tags.join(" · "),
+          selected: ln === page.line,
+          onSelect: () => {
+            selectLine(ln);
+            if (page.paletteOpen) renderPaletteResults();
+          },
+        };
+      }),
+      ...(page.line !== null && activeRole !== "collaborator"
+        ? [
+            {
+              value: "__describe__",
+              label: `Name & description (${page.line})…`,
+              meta: "",
+              selected: false,
+              onSelect: () => {
+                if (page.paletteOpen) closePalette();
+                void lineDescribeCtrl.openLineDescribeSheet(page.line ?? "default");
+              },
+            },
+          ]
+        : []),
+    ];
+  };
   const openLineMenu = (/** @type {HTMLElement} */ trigger) => {
     popoversCtrl.openPorcelainMenu(trigger, buildLineMenuItems());
     if (trigger.getAttribute("aria-expanded") !== "true") return;
@@ -2513,21 +2774,6 @@ function wire() {
   el("zoom-const-btn").addEventListener("click", () => setConstellationMode(true));
 
   // Timeline dock collapse / expand controls
-  const applyTimelineSize = (/** @type {"normal" | "compact" | "expanded"} */ nextSize) => {
-    page.timelineSize = nextSize;
-    syncTimelineDockSize(
-      document,
-      el("timeline-dock"),
-      el("tl-body"),
-      el("tl-toggle-size"),
-      page.timelineSize,
-      document.getElementById("tl-toggle-tall"),
-    );
-    window.setTimeout(() => {
-      ambient?.redraw();
-      draw();
-    }, 200);
-  };
   syncTimelineDockSize(
     document,
     el("timeline-dock"),
@@ -2570,14 +2816,72 @@ function wire() {
     });
   }
   el("drawer-compose-input").addEventListener("input", (e) => {
-    drawerCtrl.setComposeDraft(/** @type {HTMLTextAreaElement} */ (e.target).value);
+    const ta = /** @type {HTMLTextAreaElement} */ (e.target);
+    drawerCtrl.handleComposeInputChange(ta.value, ta.selectionStart ?? ta.value.length);
   });
   el("drawer-compose-input").addEventListener("keydown", (e) => {
     const ke = /** @type {KeyboardEvent} */ (e);
     if (isImeComposing(ke)) return;
+    if (drawerCtrl.handleComposeKeydown(ke)) return;
     if ((ke.metaKey || ke.ctrlKey) && ke.key === "Enter") {
       ke.preventDefault();
       void drawerCtrl.sendSeatMessage();
+    }
+  });
+  el("drawer-compose-input").addEventListener("paste", (e) => {
+    const ce = /** @type {ClipboardEvent} */ (e);
+    const dt = ce.clipboardData;
+    if (dt === null || dt.files.length === 0) return;
+    const hasPlainText = dt.getData("text/plain") !== "";
+    let anyTextFile = false;
+    for (let i = 0; i < dt.files.length; i += 1) {
+      const f = dt.files[i];
+      if (f !== undefined && isSupportedPlainTextFile(f)) {
+        anyTextFile = true;
+        break;
+      }
+    }
+    if (!hasPlainText || anyTextFile) {
+      ce.preventDefault();
+      void drawerCtrl.attachPlainTextFiles(dt.files);
+    }
+  });
+  el("drawer-compose-attach").addEventListener("click", () => {
+    const fileInp = /** @type {HTMLInputElement | null} */ (
+      document.getElementById("drawer-compose-file")
+    );
+    fileInp?.click();
+  });
+  el("drawer-compose-file").addEventListener("change", (e) => {
+    const fileInp = /** @type {HTMLInputElement} */ (e.target);
+    if (fileInp.files && fileInp.files.length > 0) {
+      void drawerCtrl.attachPlainTextFiles(fileInp.files);
+    }
+    fileInp.value = "";
+  });
+  el("drawer-compose-at").addEventListener("click", () => {
+    drawerCtrl.openFanoutPicker();
+  });
+  el("drawer-composer").addEventListener("dragover", (e) => {
+    const de = /** @type {DragEvent} */ (e);
+    if (de.dataTransfer?.types?.includes("Files")) {
+      de.preventDefault();
+      el("drawer-composer").classList.add("drag-over");
+    }
+  });
+  el("drawer-composer").addEventListener("dragleave", (e) => {
+    const de = /** @type {DragEvent} */ (e);
+    const related = de.relatedTarget instanceof Node ? de.relatedTarget : null;
+    if (related === null || !el("drawer-composer").contains(related)) {
+      el("drawer-composer").classList.remove("drag-over");
+    }
+  });
+  el("drawer-composer").addEventListener("drop", (e) => {
+    const de = /** @type {DragEvent} */ (e);
+    el("drawer-composer").classList.remove("drag-over");
+    if (de.dataTransfer?.files && de.dataTransfer.files.length > 0) {
+      de.preventDefault();
+      void drawerCtrl.attachPlainTextFiles(de.dataTransfer.files);
     }
   });
   el("drawer-compose-turn").addEventListener("change", (e) => {
@@ -2596,6 +2900,12 @@ function wire() {
   el("link-confirm-backdrop").addEventListener("click", () => drawerCtrl.closeLinkConfirm());
   el("seat-form-backdrop").addEventListener("click", () => {
     if (!seatFormCtrl.isSeatFormWriting()) seatFormCtrl.closeSeatFormSheet();
+  });
+  document.getElementById("seat-rebind-backdrop")?.addEventListener("click", () => {
+    if (!seatRebindCtrl.isRebindSeatWriting()) seatRebindCtrl.closeRebindSeatSheet();
+  });
+  document.getElementById("line-describe-backdrop")?.addEventListener("click", () => {
+    if (!lineDescribeCtrl.isLineDescribeWriting()) lineDescribeCtrl.closeLineDescribeSheet();
   });
   el("new-seat-btn").addEventListener("click", () => void seatFormCtrl.openNewSeatSheet());
 
@@ -2632,8 +2942,10 @@ function wire() {
   el("rules-cancel-btn").addEventListener("click", () => opsCtrl.cancelRulesEdit());
   el("accounts-again").addEventListener("click", () => void opsCtrl.loadAccounts());
   el("account-add-btn").addEventListener("click", () => {
+    opsCtrl.syncAccountHostSelect();
     el("account-add-form").hidden = !el("account-add-form").hidden;
   });
+  el("acct-add-host").addEventListener("change", () => opsCtrl.syncAccountHostSelect());
   el("acct-add-cancel").addEventListener("click", () => {
     el("account-add-form").hidden = true;
   });
@@ -2660,6 +2972,9 @@ function wire() {
     ) {
       popoversCtrl.closeAllTopPopovers();
     }
+    if (target.closest("#drawer-ref-popover, #drawer-compose-at, #drawer-compose-input") === null) {
+      drawerCtrl.closeRefPopover();
+    }
   });
 
   // Global keyboard shortcuts
@@ -2678,7 +2993,13 @@ function wire() {
       return;
     }
     if (e.key === "Escape") {
-      if (seatFormCtrl.isSeatFormOpen()) {
+      if (seatRebindCtrl.isRebindSeatOpen()) {
+        e.preventDefault();
+        if (!seatRebindCtrl.isRebindSeatWriting()) seatRebindCtrl.closeRebindSeatSheet();
+      } else if (lineDescribeCtrl.isLineDescribeOpen()) {
+        e.preventDefault();
+        if (!lineDescribeCtrl.isLineDescribeWriting()) lineDescribeCtrl.closeLineDescribeSheet();
+      } else if (seatFormCtrl.isSeatFormOpen()) {
         e.preventDefault();
         if (!seatFormCtrl.isSeatFormWriting()) seatFormCtrl.closeSeatFormSheet();
       } else if (drawerCtrl.isLinkConfirmOpen()) {
@@ -2694,6 +3015,9 @@ function wire() {
       } else if (page.paletteOpen) {
         e.preventDefault();
         closePalette();
+      } else if (drawerCtrl.isRefPopoverOpen()) {
+        e.preventDefault();
+        drawerCtrl.closeRefPopover();
       } else if (page.queueSeat !== null) {
         e.preventDefault();
         drawerCtrl.closeDrawer();

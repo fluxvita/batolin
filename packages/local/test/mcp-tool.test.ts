@@ -9,11 +9,12 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { type TestContext, test } from "node:test";
 import { GUIDE, guideFor } from "../src/cli/commands/guide.ts";
+import { GUIDE_PARTS } from "../src/cli/guide-parts.ts";
 import { main } from "../src/cli/main.ts";
 import { Client } from "../src/client.ts";
 import { localParts } from "../src/local/process.ts";
 import type { Store } from "../src/local/store/store.ts";
-import { callTool, DEFINITION } from "../src/tool/tool.ts";
+import { callTool, definition } from "../src/tool/tool.ts";
 import { identity, inProcessWithStore, RawConn, Sandbox, until } from "./helpers.ts";
 import { ok } from "./world.ts";
 
@@ -99,7 +100,7 @@ test("speaks MCP: what it is, its one tool, and no more", async (t) => {
   const newer = await s.request("initialize", { protocolVersion: "2099-01-01" });
   assert.equal(newer.result?.["protocolVersion"], "2025-11-25");
   s.raw(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
-  assert.deepEqual((await s.request("tools/list")).result, { tools: [DEFINITION] });
+  assert.deepEqual((await s.request("tools/list")).result, { tools: [definition(false)] });
   assert.deepEqual((await s.request("ping")).result, {});
   assert.equal((await s.request("resources/list")).error?.code, -32601);
   assert.equal((await s.request("tools/call", { name: "other" })).error?.code, -32602);
@@ -122,8 +123,8 @@ test("a line too long, or nested too deep: it ends", async (t) => {
   }
 });
 
-test("how it is started: by a host, with one of the two", async (t) => {
-  for (const argv of [[], ["--seat-socket", "/a", "--no-seat-socket", "b"], ["x"]])
+test("how it is started: by a host, with one of the two at most", async (t) => {
+  for (const argv of [["--seat-socket", "/a", "--no-seat-socket", "b"], ["x"]])
     assert.equal(await server(t, argv).code, 2);
 });
 
@@ -270,6 +271,17 @@ test("what a call does not have is refused, and nothing is done", async (t) => {
   assert.equal(r.messaging.counts("default", "dev").undelivered, 0);
 });
 
+test("the guide of a seat batolin starts has its host's part, as its adapter names it", async (t) => {
+  const guide = async (...more: string[]) =>
+    (await server(t, ["--no-seat-socket", "why", ...more]).call({ action: "guide" })).text;
+  const without = await guide();
+  assert.doesNotMatch(without, /differ from host to host|--host/, "nothing it could do about it");
+  assert.equal(
+    await guide("--host", "agy"),
+    `${without}\n\nIn Antigravity\n${GUIDE_PARTS["antigravity"]?.tool}`,
+  );
+});
+
 test("a seat that cannot reach batolin: told why, and nothing is connected to", async (t) => {
   const r = await rig(t);
   // Even with the way to batolin, and another seat's credential, in what it inherits.
@@ -344,7 +356,7 @@ test("batolin says nothing: the rest is answered, and it ends with its input", a
   void s.call({ action: "status" });
   // None of these goes to batolin: a host that pings would take it for dead.
   assert.deepEqual((await s.request("ping")).result, {});
-  assert.deepEqual((await s.request("tools/list")).result, { tools: [DEFINITION] });
+  assert.deepEqual((await s.request("tools/list")).result, { tools: [definition(false)] });
   assert.match((await s.call({ action: "guide" })).text, /^batolin: message channels/);
   await until(() => asked.length === 2);
   const from = performance.now();
@@ -391,10 +403,13 @@ const COMMANDS: Readonly<Record<string, string>> = {
   ...{ send: "send", reply: "reply", status: "status", "msg get": "get" },
   ...{ wait: "-", "seat show": "-", listen: "-", "guide rules": "-", join: "-", leave: "-" },
   "seat describe": "-",
+  guide: "-",
 };
 
 test("the guide: every command in it has its place, and the tool's names no command", () => {
-  const named = [...GUIDE.matchAll(/^ +batolin ((?:msg|seat|guide)? ?[a-z]+)/gm)].map((m) => m[1]);
+  const parts = Object.values(GUIDE_PARTS);
+  const said = [GUIDE, ...parts.map((p) => p.command)].join("\n");
+  const named = [...said.matchAll(/^ +batolin ((?:msg|seat|guide)? ?[a-z]+)/gm)].map((m) => m[1]);
   assert.ok(named.length > 8, named.join());
   for (const name of named) assert.ok(name !== undefined && name in COMMANDS, name);
   const tool = guideFor("tool");
@@ -405,6 +420,11 @@ test("the guide: every command in it has its place, and the tool's names no comm
   for (const [name, action] of Object.entries(COMMANDS))
     if (action === "-") assert.ok(!tool.includes(`batolin ${name}`), name);
   for (const { length } of tool.split("\n")) assert.ok(length <= 110);
+  // Nor in a host's part of it.
+  for (const { title, tool: part } of parts) {
+    assert.doesNotMatch(part, /^ *batolin [a-z]+|--[a-z]|<<'E'/m, title);
+    for (const { length } of part.split("\n")) assert.ok(length <= 110, title);
+  }
   // What to do is the same text in both.
   for (const said of [
     ...["Do not offer the choice in the message.", "never the marker after"],

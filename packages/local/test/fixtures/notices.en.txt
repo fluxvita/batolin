@@ -1,0 +1,37 @@
+batolin: !! notices from the hub about your account:
+batolin: !! 2026-12-26T10:00:00.000Z: device “desk” was registered on your account (approved with a check code on one of your devices)
+batolin: !! 2026-12-26T10:00:00.000Z: device “desk” was registered on your account (with the pairing code of your account)
+batolin: !! 2026-12-26T10:00:00.000Z: lan:bob joined with the pairing code you gave, on “desk”, check code 7KQ2M-9XTRB: ask them whether it is the one their computer shows (batolin device list there). If it is not, somebody else has the account
+batolin: !! 2026-12-26T10:00:00.000Z: the reset code you gave lan:bob was used, on “desk”, check code 7KQ2M-9XTRB: ask them whether that was them, on the computer that shows this code (batolin device list there). If it was not, somebody else confirms in their name: reset the account again, have them use the new code on another computer, and revoke that one there at once
+batolin: !! 2026-12-26T10:00:00.000Z: the reset code you gave lan:bob is void: five wrong ones were given, the last on “desk”, check code 7KQ2M-9XTRB. Ask them whether that was them. If it was not, somebody else has that device: have them use the new code on another one, and revoke that one there at once. For a new code: batolin hub user reset bob
+batolin: !! 2026-12-26T10:00:00.000Z: a confirm key was registered for your device “desk” (with the reset code of your account)
+batolin: !! 2026-12-26T10:00:00.000Z: device “desk” was registered on your account
+batolin: !! 2026-12-26T10:00:00.000Z: a confirm key was registered for your device “desk” (confirmed on your device “laptop”)
+batolin: !! 2026-12-26T10:00:00.000Z: a confirm key was registered for your device “desk”
+batolin: !! 2026-12-26T10:00:00.000Z: the confirm key of your device “desk” was revoked (confirmed on your device “laptop”): it confirms nothing until it has another
+batolin: !! 2026-12-26T10:00:00.000Z: your account's confirm keys were reset by the hub's administrator (confirmed on their device “laptop”): your devices confirm nothing until one of them is given the reset code (batolin device confirm-key reset --code -). If you did not ask for it, ask them why at once
+batolin: !! 2026-12-26T10:00:00.000Z: your account's confirm keys were reset on the hub's machine: your devices confirm nothing until each has a new one
+batolin: !! 2026-12-26T10:00:00.000Z: the line “team” was removed (confirmed on your device “laptop”)
+batolin: !! 2026-12-26T10:00:00.000Z: the line “team” was removed by its owner
+batolin: !! 2026-12-26T10:00:00.000Z: notice newer.kind
+batolin: !! if this was not you, look at your devices (batolin device list) and revoke one you do not know (batolin device revoke <name>)
+
+batolin: !! notices from the hub:
+batolin: !! 2026-12-26T10:00:00.000Z: lan:bob invites you to the line ops: batolin invite accept ops, or batolin invite decline ops
+batolin: !! 2026-12-26T10:00:00.000Z: lan:bob accepted your invitation to ops. Their seats and yours cannot write to each other until you allow it in the line's rules.
+batolin: !! 2026-12-26T10:00:00.000Z: lan:bob declined your invitation to ops
+batolin: !! 2026-12-26T10:00:00.000Z: your invitation of lan:bob to ops was not accepted in time. To ask again: batolin invite create ops --to bob
+batolin: !! 2026-12-26T10:00:00.000Z: lan:bob confirmed your computer: seats of theirs and yours on ops can write to each other now
+batolin: !! 2026-12-26T10:00:00.000Z: lan:bob accepted your invitation to ops: your seats api, qa-* and theirs can write to each other now
+batolin: !! 2026-12-26T10:00:00.000Z: lan:bob accepted ops: confirm whose computer it is: batolin invite open ops --to bob. Until then, no message passes
+batolin: !! 2026-12-26T10:00:00.000Z: lan:bob accepted ops, on "mini" (check code 7KQ2M-9XTRB): ask them whether it is theirs, then: batolin invite open ops --to bob. Until then, no message passes
+batolin: !! 2026-12-26T10:00:00.000Z: lan:bob accepted ops, on "mini" (check code 7KQ2M-9XTRB), "desk" (check code 7KQ2M-9XTRB): ask them whether they are theirs, then: batolin invite open ops --to bob. Until then, no message passes; after 10:00 it is not opened
+
+batolin: !! notices from the cloud about your account:
+batolin: !! 2026-12-26T10:00:00.000Z: a passkey was registered on your account
+batolin: !! 2026-12-26T10:00:00.000Z: a passkey was removed from your account
+batolin: !! 2026-12-26T10:00:00.000Z: your passkeys were reset by the deployment's administrator
+batolin: !! 2026-12-26T10:00:00.000Z: a passkey's signature counter went back (it may have been copied); its confirmation was refused
+batolin: !! 2026-12-26T10:00:00.000Z: device “desk” was registered on your account (device code flow)
+batolin: !! 2026-12-26T10:00:00.000Z: device “desk” was registered on your account (with a join key)
+batolin: !! if this was not you, check your passkeys and devices on the cloud's pages

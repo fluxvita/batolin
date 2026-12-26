@@ -20,14 +20,17 @@ import { checkCode } from "../src/hub/device/register.ts";
 
 const CREATED = Math.floor(Date.now() / 1000);
 const page = (kind: string, params: object) =>
-  confirmPage({
-    kind,
-    proposal_id: "AbCdEfGhIjKlMnOpQrStUv",
-    created: CREATED,
-    exp: CREATED + 900,
-    initiator: { user: "lan:bob", device: "d", device_name: "bob-laptop" },
-    params,
-  }).join("\n");
+  confirmPage(
+    {
+      kind,
+      proposal_id: "AbCdEfGhIjKlMnOpQrStUv",
+      created: CREATED,
+      exp: CREATED + 900,
+      initiator: { user: "lan:bob", device: "d", device_name: "bob-laptop" },
+      params,
+    },
+    "en",
+  ).join("\n");
 
 describe("the pages of an invitation", () => {
   const created = {
@@ -362,14 +365,17 @@ describe("the invitations that wait (local.status `invites`)", () => {
     const [mine, theirs, ...more] = m.w.openings();
     assert.deepEqual([mine, more], [{ ...own, devices }, []]);
     assert.equal("devices" in (theirs ?? {}), false);
-    assert.match(waitingOpeningLine(theirs as never), /^ops: lan:alice still has to confirm which/);
+    assert.match(
+      waitingOpeningLine(theirs as never, "en"),
+      /^ops: lan:alice still has to confirm which/,
+    );
     m.later(60_000);
     assert.deepEqual(m.w.openings(), []);
     assert.deepEqual(waitingOpenings({}), []);
   });
 
   it("a line of status for each, with both commands", () => {
-    const line = waitingInviteLine({ ...invite, expires: Date.now() + 86_400_000 });
+    const line = waitingInviteLine({ ...invite, expires: Date.now() + 86_400_000 }, "en");
     assert.match(line, /^lan:alice invites you to the line ops, until \d{4}-\d\d-\d\d \d\d:\d\d: /);
     assert.match(
       line,

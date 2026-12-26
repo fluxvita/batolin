@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { blockedFinding, blockedNote } from "../src/cli/reply-blocked.ts";
 import {
   needsEndpoint,
   othersOn,
@@ -11,7 +12,7 @@ import {
 } from "../src/local/seat-access.ts";
 import type { NoEndpoint } from "../src/local/seat-endpoints.ts";
 
-function rig(over: { platform?: NodeJS.Platform; start?: NoEndpoint } = {}) {
+function rig(over: { platform?: NodeJS.Platform; start?: NoEndpoint; tool?: string } = {}) {
   const open = new Map<string, string>();
   const shared = new Set<string>();
   const unsure = new Set<string>();
@@ -29,7 +30,9 @@ function rig(over: { platform?: NodeJS.Platform; start?: NoEndpoint } = {}) {
       stop: (launch) => void open.delete(launch),
       path: (launch) => open.get(launch) ?? null,
     },
-    needs: (host, mode) => host === "codex" && mode !== "danger-full-access",
+    needs: (host, mode) =>
+      host === over.tool || (host === "codex" && mode !== "danger-full-access"),
+    ...(over.tool === undefined ? {} : { forTool: (host) => host === over.tool }),
     others: (line) => (unsure.has(line) ? null : shared.has(line)),
     platform: over.platform ?? "darwin",
     onClosed: (l, why) => closed.push(`${l.line}/${l.seat} ${why}`),
@@ -181,4 +184,44 @@ test("who is on a line: other people, nobody else, or not known", () => {
   assert.equal(others(true, { owner: null, collaborators: [] }), null, "does not say");
   assert.equal(others(true, { view: "owner", owner: "corp:alice", collaborators: [{}] }), true);
   assert.equal(others(true, { view: "collaborator", owner: "corp:bob", collaborators: [] }), true);
+});
+
+// Fails if a seat whose only way is batolin's tool gets none where it is not in a sandbox; or one in
+// a sandbox gets one there with it; or other people on the line count for less.
+test("for batolin's tool (seat_socket_for): on any system with such sockets, the rest as before", () => {
+  const { access, shared, l } = rig({ platform: "linux", tool: "opencode" });
+  const kind = "opencode";
+  assert.equal(access.open(l("L1", { kind }))?.blocked, null);
+  assert.equal(access.open(l("L2"))?.blocked, "platform");
+  shared.add("team");
+  assert.equal(access.open(l("L3", { kind, line: "team" }))?.blocked, "collaborators");
+  assert.equal(access.open(l("L4", { kind, ...option("deny") }))?.blocked, "declared");
+  // A local process that does not know the word does as for a sandbox.
+  const old = rig({ platform: "linux" });
+  assert.equal(old.access.open(old.l("L1"))?.blocked, "platform");
+  const none = rig({ platform: "win32", tool: "opencode" });
+  assert.equal(none.access.open(none.l("L1", { kind }))?.blocked, "platform");
+});
+
+// Fails if a seat of such a host is told of a sandbox it does not have, or it is left out that what
+// it can read goes out with an answer.
+test("why such a seat cannot answer, in its own words", () => {
+  for (const why of ["platform", "collaborators", "declared", "socket_path", "socket_failed"]) {
+    for (const said of [
+      blockedNote(why, "en", "opencode"),
+      blockedFinding(why, null, "en", "opencode"),
+    ]) {
+      assert.match(said, /batolin's tool does not work for it/);
+      assert.doesNotMatch(said, /sandbox|danger-full-access/);
+    }
+    assert.doesNotMatch(blockedNote(why, "en", "codex"), /batolin's tool/);
+  }
+  assert.match(
+    blockedFinding("collaborators", null, "en", "opencode"),
+    /which can read your files/,
+  );
+  assert.match(
+    blockedFinding("platform", null, "en", "codex"),
+    /sandbox is let through on macOS only/,
+  );
 });

@@ -6,8 +6,8 @@ import { existsSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { join } from "node:path";
 
-const HERE = '  if (reply.kind !== "ok") throw refused(reply);\n';
-const LOST = `  if (globalThis.loseTheAnswer()) throw refused({ kind: "unreachable", reason: "socket hang up" });\n${HERE}`;
+const HERE = '  if (reply.kind !== "ok") throw refused(reply, joinWords(o.language));\n';
+const LOST = `  if (globalThis.loseTheAnswer()) throw refused({ kind: "unreachable", reason: "socket hang up" }, joinWords(o.language));\n${HERE}`;
 
 (globalThis as Record<string, unknown>)["loseTheAnswer"] = () => {
   const lost = join(process.env["BATOLIN_HOME"] as string, "answer-lost");

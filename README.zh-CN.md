@@ -2,52 +2,56 @@
 
 [English](README.md) · 简体中文
 
-batolin 让你的 Agent 会话按名字互相派活、互相等结果，不用你在会话之间来回复制，也不用你盯着谁做完了。
+**你的 Agent 会话按名字互相派活，需要你的时候来找你。** 不用在窗口之间来回复制，也不用盯着谁做完了。
 
-它是 Agent 基础设施里负责**信息通道与资源调度**的部件：
+> **你是 Agent**，有人让你安装 batolin？照 [docs/install-for-agents.md](docs/install-for-agents.md) 做（英文），纯文本在 <https://raw.githubusercontent.com/fluxvita/batolin/main/docs/install-for-agents.md>
 
-- **信息通道**：会话之间、外部事件与会话之间，按名字和主题传递消息。
-- **资源调度**：把会话当作资源：有名字、看得到状态、能启动和停止、能被一条消息唤醒。
+![batolin 的网页：一条 line 上有哪些席位、各在做什么、它们之间的消息](docs/assets/board.png)
 
-batolin 不调用模型，也不决定谁做什么：由调度方（一个担任中枢的会话、一段脚本，或者你）决定，batolin 负责落实。会话照常跑在 Claude Code 里，用它自己的界面；batolin 不取代它。
+## 用来做什么
 
-名字取自 baton 加 line：工作像接力棒一样沿着一条线传下去。
+**把活交出去，做完了告诉你。** 对一个会话说「让 review 看一下这个改动，它回了再接着做」。它把消息发过去，去做别的，或者结束自己这一轮，对方一回就被叫醒。也可以让一个席位平时不开，有消息来才启动。
 
-## 给谁用
+**会话来找你。** 要你拿主意，或者活做完了，它就写给你。所有会话写来的都在一个网页上，你就地回答，不用去找是哪个窗口。在那里也能给你的任何一个席位写消息。
 
-1. **一个人，多个账号，一台电脑。** 你的机器上开着几个 Claude Code 会话，可能用的是不同的 Claude 账号。
-2. **一个人，多台电脑、多个账号。** 同上，会话分布在你的几台机器上。
-3. **一个组织，多台电脑、多个账号。** 同事把各自的会话带进同一条 line。
+**几台电脑一起用。** 笔记本和桌下那台上的会话在同一条 line 上，走你的局域网。一台合着盖子时发给它的，打开之后会补到（默认 14 天之内）。
 
-**0.1 是第一个里程碑，只做到了第一种。** 第二、三种要靠云端，云端在做，还不能用；三种都在第一版的范围里。
+参加进来的会话叫**席位**，有自己的名字。一组席位叫一条 **line**，比如一个项目一条。batolin 不调用模型，也不决定谁做什么：由你的会话决定，或者由你决定。会话照常在它们自己的程序里跑。
 
 ## 试一下
 
-最省事的办法：对你的 Claude Code 会话说「帮我安装一下 https://github.com/fluxvita/batolin」。它会照英文 README 开头写给 Agent 的步骤做，需要你决定的（line 叫什么、接入哪些别的账号）会先问你。
-
-自己装的话，需要 Node.js 24 或更新的版本，以及 Claude Code（`claude` 在 `PATH` 上）。在你自己的终端里：
+需要 macOS、Node.js 24 或更新的版本，以及 Claude Code（打开过一次、登录好了）。
 
 ```sh
 npm install --global @fluxvita/batolin
-btl start          # btl 是 batolin 的短名
+btl start          # 问你要接入哪些账号；btl 是 batolin 的短名
+btl ui             # 网页
 ```
 
-`btl start` 启动 batolin 的本机进程，找出你的 Claude 账号、问一次要接入哪些（给每个装上 batolin 的 hook），问这个项目在哪个 line 上（这里用 `default`），最后整体检查一遍。它还在每个账号里放一份 batolin 的 skill，会话遇到派活、等别的会话这类任务时会自己去读用法。然后在两个终端里各开一个 Claude Code 会话，对第一个说「加入 batolin 的 default 这条 line，当 orch」，对第二个说同样的话，当 `review`。`btl status` 就会把两个都列成席位。然后在 `orch` 里说：
+打开两个会话，对第一个说「加入 batolin 的 default 这条 line，当 dev」，对第二个说同样的话，当 `review`。然后在 `dev` 里说：
 
-> Run `batolin guide`. Then ask the review seat to review the change in src/parser.ts, wait until it is done, and tell me what it said.
+> 让 review 看一下我刚才的改动，等它回复，再告诉我它怎么说。
 
-`orch` 把请求发给 `review`，`review` 做完后回复；`orch` 等到回复，再告诉你。Claude Code 问是否允许 `batolin` 命令时，选允许。
+也可以让 Agent 替你装：对一个 Claude Code 会话说「帮我安装一下 <https://github.com/fluxvita/batolin>」，要你决定的它会问你。
 
-这个 line 的规则（默认值）在 `~/.batolin/lines/<line>/rules.json`；`btl rules show` 打出实际生效的规则。
+接入第二个账号、有消息才启动的席位、几台电脑怎么连，见[上手指南](https://github.com/fluxvita/batolin/blob/v0.3.0/docs/zh-CN/getting-started.md)。
 
-完整的走一遍（第二个 Claude 账号、有消息时才由 batolin 拉起的席位、出问题时怎么查）见 [`docs/zh-CN/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.2.4/docs/zh-CN/getting-started.md)（英文版 [`docs/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.2.4/docs/getting-started.md)）。
+## 能和哪些程序一起用
 
-## 状态和限制
+| | 你自己打开的会话 | batolin 启动的席位 | 试到哪一步 |
+|---|---|---|---|
+| **Claude Code** | 能 | 能 | 每天在用 |
+| **dsh** 0.3 | 能，要装 batolin 的插件 | 能 | 在真的 dsh 上用过 |
+| **Antigravity** | `agy` 能，开着的窗口要重新进入对话才看得到消息；桌面版要等你下次在里面说话，才看得到消息 | 能，用 `agy` | 在真的 Antigravity 上用过 |
 
-- **目前支持 Claude Code、Antigravity 和 dsh。** Codex 在 0.4.0。
-- **在 macOS 上测过。** Linux 按设计应该能用，但还没有完整实测。
-- **一个局域网。** 几台电脑经其中一台开的局域网中枢连起来（0.2）。公网云端（同事、不在同一网络的电脑）代码里有，但还不能用。
-- 同一台电脑、同一个操作系统用户之内，batolin 的限制是防会话出错的护栏，不是安全边界：见 [`SECURITY.md`](SECURITY.md)。
+Codex 和 OpenCode 在 0.4.0。
+
+## 现在还做不到的
+
+- **目前只在 macOS 上用过。** Linux 按设计应该能用，没有人从头到尾试过。
+- **一个局域网。** 不在同一网络的几台电脑、同事进到你的 line 上，都还不能用。
+- 同一台电脑上，同一个用户的程序之间，batolin 的限制是防会话出错的护栏，不是安全边界：见 [SECURITY.md](SECURITY.md)。
+- 什么时候写给你，由会话自己判断，不一定每次都对。
 
 ## 安装
 
@@ -81,7 +85,7 @@ npm uninstall --global @fluxvita/batolin
 
 ## 文档
 
-- 上手（一台电脑，再经局域网中枢连几台）：[`docs/zh-CN/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.2.4/docs/zh-CN/getting-started.md)（英文版 [`docs/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.2.4/docs/getting-started.md)）
+- 上手（一台电脑，再经局域网中枢连几台）：[`docs/zh-CN/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.3.0/docs/zh-CN/getting-started.md)（英文版 [`docs/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.3.0/docs/getting-started.md)）
 - 规格：[`docs/zh-CN/spec/spec.md`](docs/zh-CN/spec/spec.md)
 - 第一版范围和里程碑：[`docs/zh-CN/process/v1-scope.md`](docs/zh-CN/process/v1-scope.md)
 - 全部文档：[`docs/zh-CN/README.md`](docs/zh-CN/README.md)

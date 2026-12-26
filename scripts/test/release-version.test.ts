@@ -43,6 +43,7 @@ const link = (at: string, path: string) =>
 function readmes(t: T, text: string) {
   const dir = mkdtempSync(join(tmpdir(), "bl-guide-links-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "docs"));
   for (const name of READMES) writeFileSync(join(dir, name), text);
   return dir;
 }

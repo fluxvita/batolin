@@ -79,10 +79,14 @@ export async function resetByCode(
   ctx: CommandContext,
   o: { code: string; passphraseFile: string | undefined; now: () => Date },
 ): Promise<number> {
-  const device = await lanDevice(ctx, "batolin device confirm-key reset", false);
+  const device = await lanDevice(ctx, "batolin device confirm-key reset", "en", false);
   const { dir } = device;
   const code = readSecretCode(
-    await secretCodeGiven(ctx, o.code, { what: "reset code", option: "--code" }),
+    await secretCodeGiven(ctx, o.code, {
+      asked: "The reset code (what you paste is not shown): ",
+      notHidden:
+        "this terminal cannot hide what is typed: put the code in a file, and give that as standard input to --code - (with --passphrase-file)",
+    }),
   );
   // Not echoed: it may be most of a code that is good.
   if (code === null) {
@@ -106,12 +110,13 @@ export async function resetByCode(
   const make = async (put?: { retired: string | null }) => {
     const passphrase = await askPassphrase(ctx, {
       prompt: "New batolin passphrase for this computer",
+      language: "en",
       fresh: true,
       file: o.passphraseFile,
       option: "--passphrase-file",
     });
     if (passphrase === null) return null;
-    const problem = passphraseProblem(passphrase);
+    const problem = passphraseProblem(passphrase, "en");
     if (problem !== null) throw new UsageError(problem);
     const away = retireConfirmKey(dir, o.now());
     let jwk: PublicJwk;

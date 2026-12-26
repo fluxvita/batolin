@@ -44,10 +44,16 @@ export function hubHandoverCommand(deps: HandoverDeps = {}): Command {
       const passphraseFile =
         typeof values["passphrase-file"] === "string" ? values["passphrase-file"] : undefined;
       const client = await ctx.connect();
-      const submitted = (await viaHub(ctx, client, "cloud.propose", {
-        kind: "hub.handover",
-        params,
-      })) as Submitted;
+      const submitted = (await viaHub(
+        ctx,
+        client,
+        "cloud.propose",
+        {
+          kind: "hub.handover",
+          params,
+        },
+        "en",
+      )) as Submitted;
       if (!showable(submitted) || !PROPOSAL_ID.test(submitted.proposal_id)) {
         throw new RequestError({ code: "internal", message: "cloud.propose gave no proposal id" });
       }
@@ -55,11 +61,12 @@ export function hubHandoverCommand(deps: HandoverDeps = {}): Command {
       // person's choice in a terminal, or a confirmation with --passphrase-file; off a terminal
       // without one, only submitted and said how to confirm it (batolin confirm <id>).
       const done = await confirmHere(ctx, {
+        language: "en",
         command: "batolin hub handover",
         submitted,
         kind: "hub.handover",
         passphraseFile,
-        ask: deps.ask ?? (inTerminal(ctx) ? (q) => askInTerminal(ctx, q) : null),
+        ask: deps.ask ?? (inTerminal(ctx) ? (q) => askInTerminal(ctx, q, "en") : null),
       });
       const pid = submitted.proposal_id;
       if (done === "pending") {
