@@ -2515,7 +2515,7 @@ sequenceDiagram
 - 局域网中枢移交了（5.11「移交中枢」），推 `{"event":"hub.moved","moved":{"content":…,"signature":…}}`：`content` 是被签的那份内容 JCS 字节的 base64url（设备先核签名，再解析它；内容只认 JCS 这一种写法，把解析结果重新规范化，必须逐字节等于收到的字节），`signature` 是 `r‖s` 的 base64url。旧中枢在 `hub.transfer.commit` 被接受时推给在线的设备；之后对来连它的设备，在升级之后、`hello` 之前推，再结束连接。只在局域网中枢上有。
 - 提案的结果有了，推 `{"event":"proposal.decided","proposal_id":…,"state":…,"reason":…}`，只推给交这份提案的设备。
 - 给这个用户的所有设备推、离线时放进下一次 `hello` 的 `notices` 的通知：`{"event":"passkey.added","at":…}`、`{"event":"device.added","at":…,"device_name":…,"method":"device_code"|"join_key"|"pair_code"}`（`pair_code` 只在局域网中枢上，5.11）、`{"event":"passkey.reset","at":…}`、`{"event":"passkey.removed","at":…}`、`{"event":"passkey.counter_regressed","at":…}`。本机进程写进运行记录（`notice`，4.14），命令行下一次以操作者身份运行时显著提示（4.14 `hello` 的 `cloud_notices`）。这些通知是护栏：那台设备上被注入的会话可以压下本地的提示。
-- `line.removed` 也是这样一条通知（决定记录 0047）：`{"event":"line.removed","at":…,"line":…,"version":<删掉时的 `version`>,"proposal_id":…,"by":<确认所在的设备名|null>,"owner":true|false,"devices":[…]}`。给所有者的全部设备，`owner` 为 `true`；给每位协作者的全部设备，`owner` 为 `false`，这一份的 `by` 为 `null`。`devices` 是执行那一刻参加着这条 line 的、属于收通知的那个用户的设备标识。设备照 5.0「line 被删除」处理。不认识它的旧设备照不认识的通知处理（记下、确认、不显示），只看得到 `lines.changed`：line 回到本机，不清。
+- `line.removed` 也是这样一条通知（决定记录 0047）：`{"event":"line.removed","at":…,"line":…,"version":<删掉时的 `version`>,"proposal_id":…,"by":<确认所在的设备名|null>,"owner":true|false,"devices":[…]}`，管理员删除账号带走的另有 `"because":"user_removed"`（5.11「删除账号」）。给所有者的全部设备，`owner` 为 `true`；给每位协作者的全部设备，`owner` 为 `false`，这一份的 `by` 为 `null`。`devices` 是执行那一刻参加着这条 line 的、属于收通知的那个用户的设备标识。设备照 5.0「line 被删除」处理。不认识它的旧设备照不认识的通知处理（记下、确认、不显示），只看得到 `lines.changed`：line 回到本机，不清。
 - 每条通知带一个按用户递增的 `seq`。设备记下之后回 `notice.ack`（参数 `seq`：已经记下的连续的最大序号）；云端按设备记一个游标，只在收到确认时推进，没确认的在下一次 `hello` 的 `notices` 里再给，设备按 `seq` 去重。云端保留一条通知，直到这个用户所有设备的游标都越过它，最长 90 天（和离线上限一致：离线更久的设备反正要重新登记）。
   - 云端的存储退回到以前时（局域网中枢从备份恢复），用过的 `seq` 会再给一次，设备不能把新通知当成收过的。这时云端换一个新的编号代号，`hello` 的回复用 `notices_id` 带上；从没换过的不带。设备按自己的设备标识记下它。和记着的不同（包括以前没有），就在处理这次的 `notices` 之前，把收过哪些 `seq`、确认到哪清掉，从头记；已经收下、还没显示的照旧显示。不带的，什么都不变。移交中枢时代号随状态一起交。
 - 别的设备上的席位，`seat.wait` 带 `after`（4.14）第一版回 `not_allowed`：要判断那条消息交出之后的一轮，需要持有设备上的投递历史，第一版不上报。不带 `after` 的照常按 `status.follow` 等。
@@ -2599,9 +2599,9 @@ sequenceDiagram
 | `internal` | 云端自己的错误；也是提案执行时出了不该出的问题时 `failed` 的 `reason`（例如 `collaborator.remove` 重写后的规则校验不过） |
 | `invite_invalid` | 邀请不存在、已经用掉、作废或过期（`invite.accept` 的 `failed` 的 `reason`）；邀请链接的页面对这几种只显示同一句话 |
 | `rules_changed` | 改规则的提案所基于的 `rules_version` 已经不是当前的（`line.rules`）；提交时是请求的错误码，确认时是 `failed` 的 `reason`。局域网中枢上，邀请里选的放开放不进当前的规则时也是它（5.11「放开」）。4.14 里也有它 |
-| `devices_changed` | 局域网中枢：确认 `invite.open`，或者新放开某个用户的 `line.rules` 时，那个账号有了页面上没列过的设备（`failed` 的 `reason`，5.11「放开」）；或者 `user.remove` 提交之后，那个账号的设备变了（5.11「删除账号」） |
+| `devices_changed` | 局域网中枢：确认 `invite.open`，或者新放开某个用户的 `line.rules` 时，那个账号有了页面上没列过的设备（`failed` 的 `reason`，5.11「放开」） |
 | `user_removed` | 局域网中枢：提案只关于一个账号，而那个账号被删掉了（`cancelled` 的 `reason`，5.11「删除账号」） |
-| `lines_changed` | 设备参加的 line 在 `device.lines` 提交之后变了（`failed` 的 `reason`，5.10 `device.lines`）；或者 `line.remove`、`user.remove` 提交之后，要删的 line、参加它的设备或者协作者变了 |
+| `lines_changed` | 设备参加的 line 在 `device.lines` 提交之后变了（`failed` 的 `reason`，5.10 `device.lines`）；或者 `line.remove`、`user.remove` 提交之后，要删的 line、参加它的设备或者协作者变了（`user.remove` 只算会多带走别人的东西的，5.11「删除账号」） |
 
 - `stale_holder`、`expired`、`queue_full`、`duplicate_id`、`unregistered`、`unsupported_target` 只出现在 `msg.send` 回复和队列项的 `reason` 里，不是请求的错误码。
 - 第 8 节的标注：中继和控制面对设备做的检查（`not_joined`、归属、持有代号、信封的核对、按用户的可见范围）是边界；收件设备的重查、单连接、提示类的通知是护栏；256 条在途、帧上限、`inflight_sends` 是流量控制，不是安全措施。
@@ -2765,7 +2765,7 @@ sequenceDiagram
 
 **删除账号**
 
-决定记录 0053 第 5 节。`batolin hub user remove <名字>`，提案 `user.remove`（`{name}`），只有管理员能交、由他用确认密钥确认；对方可能正是要防的那个人，所以不要他同意，也不先告诉他。撤不回。
+决定记录 0053 第 5 节。`batolin hub user remove <名字>`，提案 `user.remove`（`{name}`），只有管理员能交、由他用确认密钥确认；对方可能正是要防的那个人，所以不要他同意，也不先告诉他：这份提案不出现在他的 `proposal.list` 里，不因它给他的设备推 `proposals.changed`，交、确认、拒绝、过期都一样。撤不回。
 
 - 不能删的，交的时候就回 `not_allowed`，写明原因：管理员自己；中枢正开在他电脑上的那个人，先把中枢移交走。怎么认：和中枢同一个数据目录的 `cloud.json` 里登记着的那台设备是他的；或者他有设备正经回环地址连着中枢（中枢另用一个系统用户跑的，同 `hub user reset --local`）。后一样只在那台连着时认得出，是护栏。没有这个账号回 `not_found`。
 - **中枢创建提案时加上**下面几项，设备自己带了的回 `bad_request`：
@@ -2774,25 +2774,30 @@ sequenceDiagram
   - `takes_part`：他作为协作者参加的 line，`[{line, owner}]`。管理员在这里会看到别人的 line 名：不写出来，他就不知道自己要拿走什么。中枢本来就是他的，6.2 对他挡不住什么（第 8 章）。
   - `name_kept`：这个名字删掉之后还能不能再建（下面），`true` 是不能。
 - **确认页**逐条列出，哪一段没有内容也写明没有（`none`），不省掉：省掉了，人分不清是没有，还是没列出来。列的是：有几台设备和各自的核对码；参加哪些 line；他拥有的每一条 line，每一条里还有谁、那个人有几台设备在里面，写明这些人的席位也会一起没有；这个名字以后能不能再用；已经送到他设备上的收不回，他的设备上留着的内容也删不掉。
-- **执行时先核对，都在确认的同一个事务里**。不一样的落成 `failed`，什么都不做，重新交一次，免得删掉人没看到的：
+- **执行时先核对，都在确认的同一个事务里**。只有会多带走别人的东西时才不做：他自己随时能加一台、吊销一台设备，或者建一条空的 line，要是页面上列的一变就不做，要防的那个人就能让自己一直删不掉。下面这些落成 `failed`，什么都不做，再执行一次会重新列出来：
   - 他此刻是管理员，或者中枢正开在他的电脑上：`reason` 为 `not_allowed`。
-  - 没吊销的设备和 `devices` 不同（按集合比）：`devices_changed`。
-  - 他拥有的 line、哪一条里的协作者或者哪一位参加着的台数、他参加的 line 不同：`lines_changed`。名字变了不算。
+  - 他拥有的 line 里，多了页面上没有的协作者，或者页面上的哪位多了设备在里面；多了页面上没有、而里面有别人的 line：`lines_changed`。
   - `name_kept` 从 `false` 变成了 `true`：`lines_changed`。
-- **然后照这个次序做**，有一样不成就全都不做：
-  1. 他拥有的每条 line 照 `line.remove` 删除（5.10），协作者照样收到 `line.removed`。
-  2. 从他参加的每条 line 移除，照 `collaborator.remove`（5.10）：名字注销，规则里针对他的 `grants`、`open` 去掉，他还没送出的消息丢掉。
+  - 其余的变了照做，照此刻的样子：他的设备、只有他自己的 line、他参加的别人的 line，多了的一起，少了的就算了。
+- **然后照这个次序做**，有一样不成就全都不做。中间的变化不推给他的设备：不给它们 `line.removed`、`lines.changed`，免得它们照「所有者删除了 line」在 7 天后清掉上面的席位和队列；提交之后，它们只看到自己被吊销。
+  1. 他拥有的每条 line 照 `line.remove` 删除（5.10）。协作者照样收到 `line.removed`，里面另带 `because: "user_removed"`：这回不是所有者删的，显示的话要写明是管理员删掉了那个账号，免得人去怪他。不认识这一项的旧设备照旧说成所有者删的。
+  2. 从他参加的每条 line 移除，照 `collaborator.remove`（5.10）：名字和前缀注销，规则里针对他的 `grants`、`open` 去掉，他还没送出的消息丢掉。
   3. 发给他的邀请作废，不论等着接受还是接受了在等认人（「放开」）；他发出的已经随第 1 步作废。「认过」的记录里，他认过的、别人认过他的设备的，都删掉。
   4. 吊销他的全部设备，照 `device.revoke`（5.10）：连接以 `revoked` 结束，令牌作废，还没确认的、由这些设备交的提案落成 `cancelled`。确认密钥、没用过的配对码和重设码、重新加入的标记、等着批给他的加入，一并作废。
-  5. 别人交的、还没确认、只关于他的提案落成 `cancelled`，`reason` 为 `user_removed`：绑定他的 `invite.create`、把他移除的 `collaborator.remove`、他名下的 `user.add`、`user.reset`、`device.rejoin`、别的 `user.remove`。
+  5. 还没确认的提案，**由他确认的，和参数里指着这个账号或者他的设备的，都落成 `cancelled`**，`reason` 为 `user_removed`。免得它们挂在别人的待办里，确认了又做不成。照种类的全表（5.10、本节）：
+     - 由他确认的，不论哪一种。
+     - 指着他或者他的设备的：`invite.create`（绑定他）、`invite.open`、`invite.revoke`、`collaborator.remove`、`device.rejoin`、`hub.handover`（目标是他的设备）、`user.add`、`user.reset`、别的 `user.remove`。
+     - 别人的 `line.rules`、`line.create`、`line.remove` 里提到他的，照旧留着：它们还关于别的，确认时照自己的规则核对，合不上的落成 `failed`。
+     - 其余的（`device.approve`、`device.revoke`、`device.lines`、`invite.accept`）总是由设备归属的那个人或者被邀请的人确认，在第一类里。`join_key.issue`、`passkey.add`、`passkey.remove` 局域网上没有。
   6. 账号从名单里去掉。吊销过的设备指纹留着，那些密钥不能再加入。
+- `proposal.confirm` 的回复另带 `removed`：`{devices, owned, left}`，实际吊销了几台设备、删掉了哪些 line、从哪些 line 移除了他。它可能比页面上列的多，命令行照它写明做了什么。
 - 之后他的设备和被吊销的一样（5.10「设备被吊销之后」）：它们上面的 line 回到本机，会话和队列都在，只是谁也到不了。管理员的设备和他参加过的 line 的所有者收到 `user.removed`。
 - **给过权限的名字，删掉之后不能再建**：哪条 line 的规则里写到过它（`grants`、`open`），或者它拥有过 line。稳定标识就是 `lan:<名字>`，同名的新人和旧人分不出来：离线的设备还缓存着旧规则，会把新人当成他。
   - 写进规则、建 line 的那个事务里就记下这个名字，不等删除时回头去查：那时规则已经改写过了。只记名字和记下的时刻。升级到有这张表的版本时，从当时每条 line 的规则和所有者补一遍；补不到的是升级之前写进去又去掉的，那时中枢上还不能有第二个人。
   - 记着、又没有这个账号的名字，`user.add` 回 `not_allowed`，写明它给过权限、换一个名字。
   - 别的名字删掉之后可以再建，是新的账号，什么都不继承：从前在前缀里登记的席位已经注销，持有代号接着往上（5.0），发给它们的消息不会送到新人那里。配对码被人抢先用掉时就靠这个：删掉，再 `hub user add` 同一个名字。
 - 中枢正在移交时，同别的提案一样不收（`hub_moving`）。记着的名字要交给新中枢、也写进备份；从备份恢复会让备份之后删掉的账号回来，恢复时怎么问，见「备份和恢复」。
-- 命令行：确认之后写明做了什么；提案落成 `failed` 的，写明什么都没有删，再执行一次会重新列出来。中枢是旧版本、不认得这一种的，写明要升级中枢那台电脑。
+- 命令行：提案落成 `failed` 的，写明什么都没有删，再执行一次会重新列出来。中枢是旧版本、不认得这一种的，写明要升级中枢那台电脑。
 
 **移交中枢**
 
@@ -2845,7 +2850,7 @@ sequenceDiagram
 - 旧中枢关机不回来、设备丢了、数据坏了时，没有它的签名，信任链就断了。`batolin hub takeover --force` 在一台设备上起一个新中枢（新的 `network_id`），等于重新组网：从这台设备的缓存里恢复 line、规则和它看得到的名字与订阅；账号只有执行它的人自己，他成为管理员；别的人和设备要重新加入；旧中枢里排着的消息丢失。协作者名单和前缀照缓存恢复，规则里的 `open` 和 `grants` 一律去掉，写明去掉了哪几条 line 的哪些人：这是一个新的网络，每个人都要重新认一次。那个人用回原来的名字加入之后，由各条 line 的所有者重新放开（「放开」）。
 - `batolin hub backup <文件>` 把中枢的状态导出成一个文件，用管理员为这个备份设的口令加密（scrypt 加 AES-256-GCM，同上）。备份里有证书私钥和全部消息正文（没有任何人的口令，中枢本来就没有），保管它就是保管整个网络。
 - `batolin hub restore <文件>` 在一台设备上恢复：恢复出来的中枢先用备份里的旧私钥签一条 `hub.moved`（新证书、`epoch` 加一），再换上新证书工作。设备照上面「地址变了」找到它、认这条签名换钉；原来的中枢之后回来，纪元号更低，换过钉的设备不认它。还没换钉的设备仍可能连上原来的中枢，所以恢复之后要让原来的中枢停下（它回来时 `batolin doctor` 看得到两个同 `network_id` 的广播，给 `warning`）。
-- **备份之后删掉的账号会跟着备份回来**，连同他的设备，中枢自己不知道。`batolin hub restore` 在中枢启动之前按账号列出设备时，一并问有没有备份之后删过的账号；答了的，当场照「删除账号」删掉（先列出会跟着没有的 line 和里面别人的席位），中枢开起来他就连不上（决定记录 0053）。
+- **备份之后删掉的账号会跟着备份回来**，连同他的设备，中枢自己不知道。`batolin hub restore` 在中枢启动之前按账号列出设备时，一并问有没有备份之后删过的账号；答了的，当场照「删除账号」删掉（先列出会跟着没有的 line 和里面别人的席位），中枢开起来他就连不上（决定记录 0053）。备份里没有的名字也收下，记进不能再建的名字里：账号可能是备份之后才建、给过权限又删掉的，离线的设备还记着它。
 - 网络分成两个（强制接管之后旧中枢又回来）时，`batolin doctor` 在两边都看得到对方的 mDNS 广播时提示（`warning`）。
 
 **地址与监听**
