@@ -232,13 +232,13 @@ const STAYS: RegExp[] = [
   // The error's own English: said by its key (cli/passphrase.ts keyTrouble).
   /^this device's confirm key is gone$/,
   /^\$\{what\} is for an operator: /,
-  // What was cut short, for the log: a person is told that it was interrupted.
   // Only where nobody reads at a terminal.
   /^not in a terminal: /,
   /^doctor --probe is for operators, not sessions$/,
   // Names in the code, never shown as they are; and what a command has in place of an address.
   /^the (?:hub|cloud)$/,
   /^<hub address>$/,
+  // What was cut short, for the log: a person is told that it was interrupted.
   /^waiting for the confirmation$/,
   /^left pending: \$\{submitted\.proposal_id\}$/,
   // A command line to type, not a sentence.
@@ -290,15 +290,6 @@ describe("a command said in Chinese is so whole (0054, 4)", () => {
   });
 });
 
-describe("what a hand-over waits for (5.11)", () => {
-  // Fails if hub status says other than the hub's own code does (accept-record.ts), in English.
-  it("the same words as nextStep's", () => {
-    for (const stage of ["initialized", "transferred", "committing", "committed", "started", "x"]) {
-      assert.equal(nextOf(stage, hub.hubWords("en")), nextStep(stage), stage);
-    }
-  });
-});
-
 describe("what doctor may say, in both languages (0054)", () => {
   // Fails if a sentence changed in either language and its sample did not: read both, side by side.
   it("the samples are those kept (node test/doctor-samples.ts --write)", () => {
@@ -320,6 +311,15 @@ describe("what doctor may say, in both languages (0054)", () => {
       lines.filter((l) => !l.startsWith("#") && english(l)),
       [],
     );
+  });
+});
+
+describe("what a hand-over waits for (5.11)", () => {
+  // Fails if hub status says other than the hub's own code does (accept-record.ts), in English.
+  it("the same words as nextStep's", () => {
+    for (const stage of ["initialized", "transferred", "committing", "committed", "started", "x"]) {
+      assert.equal(nextOf(stage, hub.hubWords("en")), nextStep(stage), stage);
+    }
   });
 });
 
