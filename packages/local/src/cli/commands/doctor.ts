@@ -32,7 +32,7 @@ import { dirname, join } from "node:path";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { DEFAULT_PERMISSION_MODE } from "../../adapters/codex/declaration.ts";
 import { optionProblem, sandboxOption } from "../../adapters/codex/sandbox.ts";
-import { type Check, checkText, countLevels, hasErrors, rulesChecks } from "../../checks.ts";
+import { type Check, countLevels, hasErrors, rulesChecks } from "../../checks.ts";
 import { type Client, RequestError } from "../../client.ts";
 import { type Upstream, upstreamOf } from "../../cloud/deployment.ts";
 import type { Registering } from "../../cloud/existing.ts";
@@ -86,15 +86,19 @@ import {
   undeclaredSeatText,
 } from "../ending-lines.ts";
 import { hookChecks } from "../hook-check.ts";
+import { type HostNoteView, READ_ONLY_BATCHES, readOnlyFinding } from "../host-note.ts";
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
+import { chosenLanguage, PASSED_OVER } from "../language.ts";
 import { otherPlugins } from "../loaded-plugins.ts";
 import { visible } from "../picker.ts";
 import { blockedFinding, blockPasses } from "../reply-blocked.ts";
 import { isSession } from "../setup-run.ts";
 import { type SkillState, skillState } from "../skill.ts";
-import { waitingForSession } from "../text.ts";
+import { startFailure, turnStopped, waitingForSession } from "../text.ts";
 import { paint, personLooks, signOf, waiting } from "../waiting.ts";
 import { waitingInviteLine, waitingInvites } from "../waiting-invites.ts";
+import { inARow, type Language, type Ours, ours } from "../words/catalogue.ts";
+import { en as doctorEnglish, doctorWords } from "../words/doctor.ts";
 import { hookState } from "./account.ts";
 import { geminiConfigDir } from "./antigravity-setup.ts";
 import { deviceKeyIn, deviceKeyJson, deviceKeyText } from "./device.ts";
@@ -163,24 +167,25 @@ const ACCESS_ENV =
  * terminal's, a desktop's) are notes with --verbose; --json has them all in local.status.
  */
 export function residentChecks(
+  language: Language,
   resident: readonly ResidentStatus[],
   adapters: readonly { host: string; account_env: string[] }[],
   verbose: boolean,
 ): { checks: Finding[]; notes: string[] } {
+  const say = doctorWords(language);
   const checks: Finding[] = [];
   const notes: string[] = [];
   for (const r of resident) {
+    const { host } = r;
+    const pid = String(r.pid);
     if (r.env_read === "none") {
-      notes.push(`cannot read the environment of the ${r.host} resident process ${r.pid}`);
+      notes.push(say("resident_unread", { host, pid }));
       continue;
     }
     const account = new Set(
       adapters.filter((a) => a.host === r.host).flatMap((a) => a.account_env),
     );
-    const how =
-      r.env_read === "best_effort"
-        ? " (read with ps on macOS as a best effort: a name may be missing or misread)"
-        : "";
+    const how = r.env_read === "best_effort" ? say("resident_best_effort") : "";
     // Which account it serves, when not the default one: its host_env (the account_env
     // variables it carries), with their values (a configuration directory, not a secret), shown
     // as text from elsewhere.
@@ -190,7 +195,10 @@ export function residentChecks(
         level: "info",
         code: "resident_account",
         host: r.host,
-        message: `the ${r.host} resident process ${r.pid} serves ${serves.map(([k, v]) => `${k}=${shown(v)}`).join(" ")}${how}`,
+        message: say("resident_serves", {
+          ...{ host, pid, how },
+          env: serves.map(([k, v]) => `${k}=${shown(v)}`).join(" "),
+        }),
       });
     }
     const extra = r.extra_env.filter((e) => !account.has(e.name));
@@ -202,7 +210,13 @@ export function residentChecks(
         level: "warning",
         code: "resident_env",
         host: r.host,
-        message: `the ${r.host} resident process ${r.pid} carries ${access.map((e) => e.name).join(", ")}${how}: every background session it serves gets them, and they change how it reaches the model or which batolin it talks to; stop the host's resident process and start it again from a clean terminal`,
+        message: say("resident_env", {
+          ...{ host, pid, how },
+          names: inARow(
+            access.map((e) => e.name),
+            language,
+          ),
+        }),
       });
     }
     if (network.length > 0) {
@@ -210,16 +224,20 @@ export function residentChecks(
         level: "info",
         code: "resident_proxy",
         host: r.host,
-        message: `the ${r.host} resident process ${r.pid} carries ${network.map((e) => e.name).join(", ")}${how}: background sessions go on using these proxy and certificate settings; if you did not set them on purpose, stop the host's resident process and start it again from a clean terminal`,
+        message: say("resident_proxy", {
+          ...{ host, pid, how },
+          names: inARow(
+            network.map((e) => e.name),
+            language,
+          ),
+        }),
       });
     }
     if (verbose && rest.length > 0) {
-      const names = rest
-        .map((e) =>
-          e.session_only ? `${e.name} (a session variable, emptied for instances)` : e.name,
-        )
-        .join(", ");
-      notes.push(`the ${r.host} resident process ${r.pid} also carries: ${names}${how}`);
+      const names = rest.map((e) =>
+        e.session_only ? say("session_variable", { name: e.name }) : e.name,
+      );
+      notes.push(say("resident_also", { host, pid, how, names: inARow(names, language) }));
     }
   }
   return { checks, notes };
@@ -239,11 +257,13 @@ interface BuiltinAdapterStatus {
  * are declared, else a warning; with the way to use an external adapter instead.
  */
 export function builtinChecks(
+  language: Language,
   builtins: readonly BuiltinAdapterStatus[],
   declaredHosts: readonly string[],
   /** The host's executable recorded in hosts.json, when its file is gone. */
   gone: (host: string) => string | null = () => null,
 ): Finding[] {
+  const say = doctorWords(language);
   const found: Finding[] = [];
   for (const b of builtins) {
     if (b.state !== "backoff" && b.state !== "unavailable") continue;
@@ -251,15 +271,18 @@ export function builtinChecks(
     const lost = b.state === "unavailable" ? gone(b.host) : null;
     const why =
       lost !== null
-        ? `${lost}, which batolin recorded for its host, is not there any more, and no other was found: batolin start looks for it again`
+        ? say("builtin_gone", { path: lost })
         : b.state === "unavailable"
-          ? "its host's command is not on PATH"
-          : `it exited (${b.last_exit ?? "?"}) and is started again at ${b.next_start_at ?? "?"}`;
+          ? say("builtin_not_on_path")
+          : say("builtin_exited", {
+              code: String(b.last_exit ?? "?"),
+              time: b.next_start_at ?? "?",
+            });
     found.push({
       level,
       code: "builtin_adapter",
       host: b.host,
-      message: `the built-in ${b.host} adapter is not running: ${why}; to use an external adapter instead, set adapters.${b.host}.builtin to false in config.json`,
+      message: say("builtin_down", { host: b.host, why }),
     });
   }
   return found;
@@ -267,35 +290,37 @@ export function builtinChecks(
 
 /** A LAN hub's origin as device join --lan takes it: <host>[:<port>], 7443 left out. */
 function lanHost(origin: string | null): string {
-  if (origin === null) return "<hub address>";
+  const none = "<hub address>";
+  if (origin === null) return none;
   try {
     const u = new URL(origin);
     return u.port === "" || u.port === "7443" ? u.hostname : `${u.hostname}:${u.port}`;
   } catch {
-    return "<hub address>";
+    return none;
   }
 }
 
 /** The cloud checks of 4.13 on local.status's cloud. */
-export function cloudChecks(c: CloudStatus | undefined): Finding[] {
+export function cloudChecks(language: Language, c: CloudStatus | undefined): Finding[] {
   if (c === undefined || c.state === "none") return [];
   const out: Finding[] = [];
   const host = "cloud";
-  const upstream = upstreamOf(c.mode);
-  const at = c.origin ?? upstream;
+  const say = doctorWords(language);
+  const upstream = upstreamSaid(language, upstreamOf(c.mode));
+  const hub = c.origin ?? upstream;
   // How it joins again: a LAN hub's device with --lan <host>[:<port>] (7443 left out), a public
   // deployment's at its address.
-  const join =
+  const command =
     c.mode === "lan"
       ? `batolin device join --lan ${lanHost(c.origin)}`
-      : `batolin device join ${at}`;
+      : `batolin device join ${hub}`;
   const problem = c.problem == null ? null : shown(c.problem);
   if (c.state === "unusable" || problem !== null) {
     out.push({
       level: "error",
       code: "cloud_unusable",
       host,
-      message: `cloud.json or the device key cannot be used: ${problem ?? "unknown"}`,
+      message: say("key_unusable", { why: problem ?? say("unknown") }),
     });
   }
   if (typeof c.leaving_problem === "string") {
@@ -303,25 +328,29 @@ export function cloudChecks(c: CloudStatus | undefined): Finding[] {
       level: "error",
       code: "cloud_leaving_unreadable",
       host,
-      message:
-        `${shown(c.leaving_problem)}; no line on ${at} is newly taken part in until that is ` +
-        "fixed (removing leaving.json gives up the leaves not yet told)",
+      message: say("leaving", { why: shown(c.leaving_problem), hub }),
     });
   }
   // 5.0: names from before a line was joined that could not be registered there yet.
   for (const r of c.registering ?? []) {
     if (r.last_error === null) continue;
     const unbound = r.kind === "source" && r.last_error === "not_allowed";
+    const line = shown(r.line);
+    const when =
+      r.next_at === null
+        ? ours(say("next_connection"))
+        : say("at_time", { time: shown(r.next_at) });
     out.push({
       level: "warning",
       code: "name_not_registered",
       host,
-      message:
-        `${r.kind} ${shown(r.name)} on line ${shown(r.line)} is not registered on ${at}: ` +
-        `${shown(r.last_error)}; ` +
-        (unbound
-          ? `it can send nothing there until the line's rules list it in sources and bind it to this device in devices (batolin rules push ${shown(r.line)})`
-          : `${r.kind === "seat" ? "it gets no Thread messages there until it is" : "it can send nothing there until it is"}, tried again ${r.next_at === null ? "at the next connection" : `at ${shown(r.next_at)}`}`),
+      message: say("name_not_registered", {
+        kind: say(r.kind === "seat" ? "kind_seat" : "kind_source"),
+        ...{ name: shown(r.name), line, hub, code: shown(r.last_error) },
+        after: unbound
+          ? say("unbound", { line })
+          : say(r.kind === "seat" ? "no_thread_yet" : "no_sending_yet", { when }),
+      }),
     });
   }
   if (c.state === "revoked") {
@@ -329,42 +358,46 @@ export function cloudChecks(c: CloudStatus | undefined): Finding[] {
       level: "error",
       code: "cloud_revoked",
       host,
-      message: `this device is revoked on ${at}: batolin device reset-key, then ${join}`,
+      message: say("revoked", { hub, command }),
     });
   } else if (c.state === "reregister_required") {
     out.push({
       level: "error",
       code: "cloud_reregister_required",
       host,
-      message: `this device was offline longer than ${at} allows: join again with ${join}`,
+      message: say("reregister", { hub, command }),
     });
   } else if (c.state === "replaced") {
     out.push({
       level: "warning",
       code: "cloud_replaced",
       host,
-      message: "another connection replaced this device's: batolin device connect",
+      message: say("replaced"),
     });
   } else if (c.state === "not_admitted") {
     out.push({
       level: "warning",
       code: "cloud_not_admitted",
       host,
-      message: `your account is not on ${at}'s admission list: suspended until it is again`,
+      message: say("not_admitted", { hub }),
     });
   }
   const skew = c.skew_ms ?? null;
   if (skew !== null && Math.abs(skew) > 30_000) {
-    const s = Math.round(Math.abs(skew) / 1000);
+    const seconds = String(Math.round(Math.abs(skew) / 1000));
     out.push({
       level: Math.abs(skew) > 60_000 ? "error" : "warning",
       code: "clock_skew",
       host,
-      message: `this machine's clock is ${s} s ${skew > 0 ? "behind" : "ahead of"} ${at}'s (${upstream} takes proofs within 60 s)`,
+      message: say(skew > 0 ? "clock_behind" : "clock_ahead", { seconds, hub, upstream }),
     });
   }
   return out;
 }
+
+/** The hub or the cloud, as `language` has it. */
+const upstreamSaid = (language: Language, upstream: Upstream) =>
+  doctorWords(language)(upstream === "the hub" ? "the_hub" : "the_cloud");
 
 /** The longest text from the cloud doctor shows. */
 const SHOWN_MAX = 200;
@@ -391,20 +424,26 @@ interface SeatObject {
     reason?: string | null;
     retry?: string;
     message?: string;
+    restarts?: number;
+    window_ms?: number;
   } | null;
   name_mismatch?: string | null;
   follows_name?: boolean | null;
   reply_blocked?: string | null;
+  attention?: unknown;
+  session_not_found?: true;
   batches_full?: { batches: number; since: string; launched: boolean } | null;
   failed_deliveries?: number | null;
+  host_note?: HostNoteView | null;
   /** The instance's account, its configuration directory (an operator's object, 4.14). */
   account?: string | null;
 }
 
 /** The line's wake-ups of the day, nearly used up or used up (4.10): said once for the line. */
-export function dayCheck(line: string, objects: readonly object[]): Finding[] {
+export function dayCheck(language: Language, line: string, objects: readonly object[]): Finding[] {
+  const say = doctorWords(language);
   const day = dayOf(objects);
-  const text = day === null ? null : dayText(day, line);
+  const text = day === null ? null : dayText(day, line, language);
   if (day === null || text === null) return [];
   const used = nearStep(day) === "used_up";
   return [
@@ -412,9 +451,9 @@ export function dayCheck(line: string, objects: readonly object[]): Finding[] {
       level: used ? "warning" : "info",
       code: "line_day",
       host: line,
-      message:
-        `${text}${used ? ": until then messages wake no session here, and wait for its next turn" : comeBack(day)}. ` +
-        "To allow more, raise limits.line_day in the line's rules (batolin rules show)",
+      message: say(used ? "day_used" : "day_near", {
+        day: used ? text : `${text}${comeBack(day, language)}`,
+      }),
     },
   ];
 }
@@ -431,6 +470,7 @@ export function namesSeat(name: string): boolean {
  * reported (`take` empty); a seat failed because the host was not trusted in its directory.
  */
 export function seatChecks(
+  language: Language,
   objects: readonly SeatObject[],
   upstream: Upstream = "the cloud",
   /**
@@ -444,9 +484,11 @@ export function seatChecks(
   /** Why the endpoint of a seat could not be made (4.14 `socket_failed`), from the run log. */
   causes: ReadonlyMap<string, string> = new Map(),
 ): Finding[] {
+  const say = doctorWords(language);
   const found: Finding[] = [];
   for (const o of objects) {
-    const where = `seat ${o.seat} on line ${o.line}`;
+    const { seat, line } = o;
+    const where = say("where", { seat, line });
     // A seat named source or person from before the name was reserved (4.3, 0037, 0042): a seat's object has
     // `instance` (null or not); a source's has none, and a source may be named source.
     if ((o.seat === "source" || o.seat === "person") && "instance" in o) {
@@ -454,10 +496,18 @@ export function seatChecks(
         level: "warning",
         code: "reserved_seat_name",
         host: o.host ?? o.line,
-        message:
-          `${where}: ${o.seat} is reserved (${o.seat === "source" ? "`From source <name>` names a source" : "`From person <user>` names a person"}); the seat goes on ` +
-          "working until it is released or unregistered, and cannot be taken again: give it another name",
+        message: say(o.seat === "source" ? "reserved_source" : "reserved_person", { where }),
       });
+    }
+    // Nothing reaches it, whatever its hook and name say: that alone is to be put right.
+    if (o.session_not_found === true) {
+      found.push({
+        level: "warning",
+        code: "session_not_found",
+        host: o.host ?? o.line,
+        message: say("session_not_found", { where }),
+      });
+      continue;
     }
     const take = o.capabilities?.take ?? [];
     // dsh has no hook, and its seats never take (4.11 "dsh"): batolin's plugin in the dsh that has
@@ -469,7 +519,7 @@ export function seatChecks(
           level: "info",
           code: "not_reached",
           host: o.host,
-          message: `${where}: its dsh session is closed, or open in a dsh without batolin's plugin: its messages wait until it is open. If it is open now, run batolin start, then restart that dsh`,
+          message: say("not_reached", { where }),
         });
       }
     } else if (o.instance && o.host && (o.open ?? null) === null && take.length === 0) {
@@ -480,21 +530,16 @@ export function seatChecks(
           level: "info",
           code: "not_reported_yet",
           host: o.host,
-          message: `${where} has not reported yet: it reports at its next turn`,
+          message: say("not_reported_yet", { where }),
         });
         continue;
       }
       // Antigravity has no hook command: its plugin is put there by account add --host.
-      const fix =
-        o.host === "antigravity"
-          ? "put batolin's plugin there with batolin account add --host antigravity"
-          : "install the hook with batolin hook install";
-      const what = o.host === "antigravity" ? "batolin's plugin" : "batolin's hook";
       found.push({
         level: "warning",
         code: "no_hook",
         host: o.host,
-        message: `${where} is a session you opened without ${what} (or it has not had a turn since it was taken): messages it should take at the start of a turn are held, and it gets no hint at its start; ${fix}`,
+        message: say(o.host === "antigravity" ? "no_plugin" : "no_hook", { where }),
       });
     }
     // 4.2: named as another seat, and did not go there though it follows its name. Any
@@ -508,7 +553,10 @@ export function seatChecks(
         level: "warning",
         code: "name_mismatch",
         host: o.host ?? o.line,
-        message: `${where} is a session now named ${shown(o.name_mismatch)}, and still this seat: that seat has a live instance, or its name may not be taken by a rename (the rules or ${upstream} do not allow it, it has management rights, or it is under a wildcard seat); to move it, use batolin seat rebind or batolin seat unregister`,
+        message: say("name_mismatch", {
+          ...{ where, name: shown(o.name_mismatch) },
+          upstream: upstreamSaid(language, upstream),
+        }),
       });
     }
     // It cannot answer: who writes to it would wait for nothing.
@@ -520,22 +568,65 @@ export function seatChecks(
         host: o.host ?? o.line,
         line: o.line,
         seat: o.seat,
-        message: `${where}: ${blockedFinding(o.reply_blocked, cause === undefined ? null : shown(cause))}`,
+        message: say("where_is", {
+          where,
+          what: blockedFinding(
+            o.reply_blocked,
+            cause === undefined ? null : shown(cause),
+            language,
+            o.host ?? null,
+          ),
+        }),
       });
     }
     // 4.14 "送入": at the limit of batches handed and not finished, so nothing more is pushed.
     if (o.batches_full) {
       const { batches, since, launched } = o.batches_full;
-      const at = `${o.seat} --line ${o.line}`;
       // Not by `open`: a host without an open command (dsh) has none for those batolin starts.
-      const again = launched
-        ? `run batolin seat stop ${at}, then batolin seat start ${at}`
-        : "close the session and open it again";
+      const fix = launched ? say("stop_and_start", { seat, line }) : say("open_again");
       found.push({
         level: "warning",
         code: "batches_full",
         host: o.host ?? o.line,
-        message: `${where} was handed ${batches} batches of messages that are not finished, as many as it may have: since ${shown(since)} new messages wait until one is finished (its turn ends, or its host confirms it). If it is not working and this stays, ${again}: the messages waiting are sent then, those handed before are shown as unconfirmed`,
+        message: say("batches_full", {
+          ...{ where, fix },
+          batches: String(batches),
+          time: shown(since),
+        }),
+      });
+    }
+    // A seat that is to change files, and has not for some batches (4.11 "OpenCode").
+    const noted = o.host_note;
+    if (noted?.note === "read_only_for_now" && noted.batches >= READ_ONLY_BATCHES) {
+      found.push({
+        level: "warning",
+        code: "read_only_for_now",
+        host: o.host ?? o.line,
+        message: readOnlyFinding(where, noted, language),
+      });
+    }
+    // 4.16: its last turn ended in an error, and what it was given is not done.
+    const stopped = turnStopped(o.attention, language);
+    if (stopped !== null) {
+      const { error, since } = stopped;
+      const fix =
+        error === "transient"
+          ? null
+          : error === "quota"
+            ? say("turn_fix_quota")
+            : error !== "account"
+              ? say("turn_fix_look", { seat, line })
+              : o.host === "dsh"
+                ? say("turn_fix_dsh")
+                : say("turn_fix_account", { host: shown(o.host ?? "") });
+      found.push({
+        level: "warning",
+        code: "turn_stopped",
+        host: o.host ?? o.line,
+        message:
+          fix === null
+            ? say("turn_stopped_only", { where, what: ours(stopped.text), time: since })
+            : say("turn_stopped", { where, what: ours(stopped.text), time: since, fix: ours(fix) }),
       });
     }
     // 4.14 "送不进去": stopped at failed.
@@ -545,48 +636,56 @@ export function seatChecks(
         level: "warning",
         code: "failed_deliveries",
         host: o.host ?? o.line,
-        message: `${where} did not get ${n === 1 ? "1 message" : `${n} messages`}: its session could not take ${n === 1 ? "it" : "them"}. See which with batolin queue ${o.seat} --line ${o.line}`,
+        message: say("failed_deliveries", { where, seat, line, n }),
       });
     }
-    // 4.14 start_failed: its launch failed and the launcher does not try again by itself.
-    if (o.launcher?.code === "start_failed") {
+    // 4.14: its last launch failed, whether the launcher tries again by itself or not.
+    const failure = startFailure(o.launcher, o.seat, o.line, language);
+    if (failure !== null && o.launcher !== null && o.launcher !== undefined) {
       const l = o.launcher;
-      const why = `${shown(l.reason ?? "no code")}${l.message ? `: ${shown(l.message)}` : ""}`;
-      // Judged anew at every plan: nothing to clear (4.8).
       const covers = l.reason === SANDBOX_COVERS;
       found.push({
         level: covers ? "error" : "warning",
         code: covers ? SANDBOX_COVERS : "start_failed",
         host: o.line,
         ...(covers ? { line: o.line, seat: o.seat } : {}),
-        message: covers
-          ? `${where} is not started${l.message ? `: ${shown(l.message)}` : ""}`
-          : l.retry === "on_message"
-            ? `${where} could not be started at ${shown(l.at ?? "-")} (${why}); it is tried again when a message can wake it, or now with batolin seat clear ${o.seat} --line ${o.line}`
-            : `${where} failed: it could not be started at ${shown(l.at ?? "-")} (${why}) and is not tried again; once the cause is dealt with, run batolin seat clear ${o.seat} --line ${o.line}`,
+        message: say("where_does", { where, what: failure }),
+      });
+    } else if (o.launcher?.code === "too_many_restarts") {
+      // Started, and gone again each time: nothing the launcher knows says why.
+      found.push({
+        level: "warning",
+        code: "too_many_restarts",
+        host: o.line,
+        message: say("too_many_restarts", {
+          ...{ where, seat, line },
+          restarts: String(o.launcher.restarts),
+          minutes: String(Number(o.launcher.window_ms) / 60_000),
+        }),
       });
     }
     // 4.8: no failure, but nobody else ends it, and its messages wait.
-    const waiting = waitingForSession(o.launcher, o.seat, o.line);
+    const waiting = waitingForSession(o.launcher, o.seat, o.line, language);
     if (waiting !== null) {
       found.push({
         level: "warning",
         code: "waiting_for_session",
         host: o.line,
-        message: `${where} is ${waiting}`,
+        message: say("where_waits", { where, what: waiting }),
       });
     }
     if (o.launcher?.code === "host_untrusted") {
-      const dir = typeof o.launcher.cwd === "string" ? shown(o.launcher.cwd) : "its directory";
+      const dir =
+        typeof o.launcher.cwd === "string" ? shown(o.launcher.cwd) : ours(say("its_directory"));
       const u = untrusted.get(seatKey(o.line, o.seat));
       untrusted.delete(seatKey(o.line, o.seat));
-      const why = u?.why ?? `the host has not been trusted in ${dir}`;
-      const fix = u?.fix ?? "open the host there once and accept the trust prompt";
+      const why = u?.why ?? say("host_untrusted", { dir });
+      const fix = u?.fix ?? say("trust_host");
       found.push({
         level: "warning",
         code: "host_untrusted",
         host: o.line,
-        message: `${where} failed: ${why}; ${fix}, then run batolin seat clear ${o.seat} --line ${o.line}`,
+        message: say("untrusted_failed", { where, why, fix, seat, line }),
       });
     }
   }
@@ -619,10 +718,14 @@ interface RepoSeat {
  * the seat is started; batolin does not add the option by itself. A directory that is not there
  * is not this check's.
  */
-export function codexRepoChecks(config: {
-  seats: readonly RepoSeat[];
-  wildcards: readonly (Omit<RepoSeat, "name"> & { prefix: string })[];
-}): Finding[] {
+export function codexRepoChecks(
+  language: Language,
+  config: {
+    seats: readonly RepoSeat[];
+    wildcards: readonly (Omit<RepoSeat, "name"> & { prefix: string })[];
+  },
+): Finding[] {
+  const say = doctorWords(language);
   const seats = [
     ...config.seats.map((s) => ({ ...s, named: s.name })),
     ...config.wildcards.map((w) => ({ ...w, named: `${w.prefix}…` })),
@@ -640,7 +743,10 @@ export function codexRepoChecks(config: {
         level: "warning" as const,
         code: "codex_no_repository",
         host: "codex",
-        message: `seat ${s.named} on line ${s.line} cannot start: Codex runs only in a git repository, and ${shown(cwd)} is in none; run git init there, or add --skip-git-repo-check to the seat's start.argv in config.json`,
+        message: say("codex_no_repository", {
+          where: say("where", { seat: s.named, line: s.line }),
+          dir: shown(cwd),
+        }),
       },
     ];
   });
@@ -650,33 +756,30 @@ export function codexRepoChecks(config: {
  * The sandbox of the declared Codex seats (4.11): why one is not started (sandbox options in
  * start.argv), and what a sandboxed one does without.
  */
-export function codexSandboxChecks(seats: readonly RepoSeat[]): Finding[] {
+export function codexSandboxChecks(language: Language, seats: readonly RepoSeat[]): Finding[] {
+  const words = doctorWords(language);
   return seats.flatMap(({ line, name, kind, start }) => {
     if (kind !== "codex" || start === null) return [];
     const mode = start.permission_mode ?? DEFAULT_PERMISSION_MODE;
-    const where = `seat ${name} on line ${line}`;
+    const where = words("where", { seat: name, line });
     const say = (level: "warning" | "info", code: string, message: string) => [
-      { level, code, host: "codex", message: `${where} ${message}` },
+      { level, code, host: "codex", message },
     ];
     const option = sandboxOption(start.argv.slice(1));
     if (option !== null) {
-      return say("warning", "codex_sandbox_option", `cannot start: ${optionProblem(option)}`);
+      return say(
+        "warning",
+        "codex_sandbox_option",
+        words("cannot_start", { where, why: optionProblem(option) }),
+      );
     }
     if (mode === "danger-full-access") return [];
     return [
       ...(mode === "workspace-write"
-        ? say(
-            "info",
-            "codex_no_network",
-            "has no network, whatever your own Codex settings say: what it needs from there is to be fetched beforehand",
-          )
+        ? say("info", "codex_no_network", words("codex_no_network", { where }))
         : []),
       ...(projectConfig(start.cwd)
-        ? say(
-            "info",
-            "codex_project_config",
-            "does not read its repository's .codex (its MCP servers, hooks and rules among it)",
-          )
+        ? say("info", "codex_project_config", words("codex_project_config", { where }))
         : []),
     ];
   });
@@ -696,6 +799,7 @@ function projectConfig(cwd: string): boolean {
  * say (4.13): batolin does not read a host's options, so it does not know a read-only one.
  */
 export function modeInArgvChecks(
+  language: Language,
   seats: readonly Pick<DeclaredSeat, "line" | "name" | "kind" | "start">[],
 ): Finding[] {
   return seats
@@ -710,7 +814,7 @@ export function modeInArgvChecks(
       level: "warning",
       code: "permission_mode_in_argv",
       host: "claude-code",
-      message: `the seat ${line}:${name} gives --permission-mode in start.argv, which batolin does not read: write it as start.permission_mode, or a read-only seat is not kept from changing batolin's configuration`,
+      message: doctorWords(language)("mode_in_argv", { seat: `${line}:${name}` }),
     }));
 }
 
@@ -719,10 +823,12 @@ export function modeInArgvChecks(
  * Before one is tried; the state object of one that is declared says the same.
  */
 export function coveringChecks(
+  language: Language,
   config: Pick<Config, "seats" | "wildcards">,
   guarded: Guarded,
   factsOf: (host: string) => SandboxFacts | undefined = builtinSeatFacts,
 ): Finding[] {
+  const say = doctorWords(language);
   return [
     ...config.seats.map((s) => ({ ...s, named: s.name })),
     ...config.wildcards.map((w) => ({ ...w, named: `${w.prefix}…` })),
@@ -737,7 +843,10 @@ export function coveringChecks(
             host: kind,
             line,
             seat: named,
-            message: `seat ${shown(named)} on line ${line} is not started: ${seen(why)}`,
+            message: say("not_started", {
+              where: say("where", { seat: shown(named), line }),
+              why: seen(why),
+            }),
           },
         ];
   });
@@ -753,17 +862,22 @@ const LOOKUP_FEW = 2;
  * sessions, a person's own commands too. One finding, with the last one's reason: a warning, or
  * info when there were few and none since `started`, when this doctor began to connect itself.
  */
-export function lookupChecks(events: readonly RunEvent[], started: string): Finding[] {
+export function lookupChecks(
+  language: Language,
+  events: readonly RunEvent[],
+  started: string,
+): Finding[] {
+  const say = doctorWords(language);
   const last = [...events].sort((a, b) => (a.ts < b.ts ? -1 : 1)).at(-1);
   if (last === undefined) return [];
-  const why = last.message ?? "ps failed";
+  const why = last.message ?? say("ps_failed");
   if (events.length <= LOOKUP_FEW && last.ts < started) {
     return [
       {
         level: "info",
         code: "process_lookup_failed",
         host: "local",
-        message: `the processes of ${events.length} caller(s) could not be read, last at ${last.ts}: ${why}; they counted as an agent session's then, and it has recovered: they can be read now`,
+        message: say("lookup_over", { n: events.length, time: last.ts, why }),
       },
     ];
   }
@@ -772,7 +886,7 @@ export function lookupChecks(events: readonly RunEvent[], started: string): Find
       level: "warning",
       code: "process_lookup_failed",
       host: "local",
-      message: `in the last hour the processes of ${events.length} caller(s) could not be read, last at ${last.ts}: ${why}; without a credential such a caller counts as an agent session's, your own commands too, until they can be read again`,
+      message: say("lookup_failed", { n: events.length, time: last.ts, why }),
     },
   ];
 }
@@ -782,7 +896,8 @@ export function lookupChecks(events: readonly RunEvent[], started: string): Find
  * recorded last. Said with what
  * to do in the session; a warning when it does not find batolin, and so cannot answer.
  */
-export function shortenedChecks(events: readonly RunEvent[]): Finding[] {
+export function shortenedChecks(language: Language, events: readonly RunEvent[]): Finding[] {
+  const say = doctorWords(language);
   const last = new Map<string, RunEvent>();
   for (const e of [...events].sort((a, b) => (a.ts < b.ts ? -1 : 1))) {
     if (e.reason === "path_shortened") last.set(seatKey(e.line ?? "", e.seat ?? ""), e);
@@ -791,15 +906,18 @@ export function shortenedChecks(events: readonly RunEvent[]): Finding[] {
     const left = e.message ?? "";
     if (left === "") return [];
     const mute = left.endsWith(NO_BATOLIN);
-    const what = `seat ${e.seat} on line ${e.line} runs, since ${e.ts}, without these entries of PATH, which its session could write or which depend on the directory it is in: ${shown(left)}`;
+    const text = {
+      where: say("where", { seat: e.seat ?? "", line: e.line ?? "" }),
+      time: e.ts,
+      // What the run log says after them, in English, is in the Chinese sentence itself.
+      paths: shown(mute && language === "zh" ? left.slice(0, -NO_BATOLIN.length - 2) : left),
+    };
     return [
       {
         level: mute ? ("warning" as const) : ("info" as const),
         code: "path_shortened",
         host: e.line ?? "default",
-        message: mute
-          ? `${what}; it gets messages and cannot answer them: give it a working directory that does not hold batolin (not your home directory), or install batolin elsewhere`
-          : `${what}; in the session, run a command from there by its full path, or a project's own with pnpm exec or npx`,
+        message: say(mute ? "path_mute" : "path_shortened", text),
       },
     ];
   });
@@ -824,14 +942,14 @@ async function lastOf(on: Client, seat: string, reason: string, from: string): P
  * in the table of versions `later` was probed on): info, worded by what it means for the person
  * first, with the probe to run if they want it.
  */
-export function turnChecks(adapters: readonly OnlineAdapter[]): Finding[] {
+export function turnChecks(language: Language, adapters: readonly OnlineAdapter[]): Finding[] {
   return adapters
     .filter((a) => a.default_capabilities !== null && !a.default_capabilities.push.includes("turn"))
     .map((a) => ({
       level: "info" as const,
       code: "turn_unavailable",
       host: a.host,
-      message: `this ${a.host} version has not been probed for delivering a message at the start of a session's next turn (turn): messages are delivered when the session is idle, or the session takes them itself, and everything works as usual; to enable it, run batolin doctor --probe (it starts a test session and uses a little of your usage)`,
+      message: doctorWords(language)("turn_unavailable", { host: a.host }),
     }));
 }
 
@@ -839,11 +957,11 @@ export function turnChecks(adapters: readonly OnlineAdapter[]): Finding[] {
  * An account environment in words: its variables, or the default one (an empty value is the
  * default, 4.14).
  */
-function envText(env: Record<string, string>): string {
+function envText(language: Language, env: Record<string, string>): string | Ours {
   const vars = Object.entries(env)
     .filter(([, v]) => v !== "")
     .map(([k, v]) => `${k}=${shown(v)}`);
-  return vars.length === 0 ? "the default environment" : vars.join(" ");
+  return vars.length === 0 ? ours(doctorWords(language)("default_env")) : vars.join(" ");
 }
 
 /** doctor --json's result (4.13). */
@@ -887,7 +1005,7 @@ function ordinaryText(file: string): string | null {
  * nothing is changed in it. Null when it has none, or cannot be read or understood: Antigravity
  * says so itself. Rules added in its other scopes are not looked at.
  */
-export function agyRuleCheck(file: string): Finding | null {
+export function agyRuleCheck(language: Language, file: string): Finding | null {
   let allow: unknown;
   try {
     const { permissions } = JSON.parse(ordinaryText(file) ?? "{}") as {
@@ -900,12 +1018,14 @@ export function agyRuleCheck(file: string): Finding | null {
   if (!Array.isArray(allow)) return null;
   const found = AGY_RULES.filter((r) => allow.some((x) => typeof x === "string" && x.trim() === r));
   if (found.length === 0) return null;
-  const one = found.length === 1;
   return {
     level: "warning",
     code: "agy_allow_rule",
     host: "antigravity",
-    message: `${found.join(" and ")} ${one ? "is" : "are"} allowed in ${file}: ${one ? "it" : "each"} also lets a session write what batolin prints, other sessions' messages in it, into any file, outside the sandbox and without asking you. To take ${one ? "it" : "them"} out: /permissions in agy, or delete ${one ? "that entry" : "those entries"} from this file. Antigravity then decides about batolin's commands as about any other, each time; in its auto mode it may still not ask. Rules added under Project or Shared are not looked at here`,
+    message: doctorWords(language)(found.length === 1 ? "agy_rule" : "agy_rules", {
+      rules: found.join(language === "zh" ? "、" : " and "),
+      file,
+    }),
   };
 }
 
@@ -914,18 +1034,20 @@ export function agyRuleCheck(file: string): Finding | null {
  * Antigravity and the plugin's state (null: ~/.gemini/config is not there); null when fine.
  */
 export function pluginCheck(
+  language: Language,
   dir: string,
   enabled: boolean,
   state: PluginState | null,
 ): Finding | null {
   const host = "antigravity";
-  const own = join(dir, "plugins", "batolin");
+  const say = doctorWords(language);
+  const path = join(dir, "plugins", "batolin");
   if (state === "occupied") {
     return {
       level: "warning",
       code: "plugin_occupied",
       host,
-      message: `${own} is not this batolin's (another data directory's, or something else): batolin leaves it alone`,
+      message: say("plugin_occupied", { path }),
     };
   }
   if (state === "linked") {
@@ -933,7 +1055,7 @@ export function pluginCheck(
       level: "warning",
       code: "plugin_linked",
       host,
-      message: `${dir}, its parent ~/.gemini, plugins/ or ${own} is a symbolic link (often into a repository that is committed): batolin does not put its plugin there`,
+      message: say("plugin_linked", { dir, path }),
     };
   }
   if (!enabled) {
@@ -942,7 +1064,7 @@ export function pluginCheck(
           level: "info",
           code: "plugin_unused",
           host,
-          message: `batolin's plugin is in ${own}, but Antigravity is not enabled: batolin account add --host antigravity turns it on, batolin account rm --host antigravity takes the plugin out`,
+          message: say("plugin_unused", { path }),
         }
       : null;
   }
@@ -951,7 +1073,7 @@ export function pluginCheck(
       level: "info",
       code: "plugin_no_config",
       host,
-      message: `Antigravity is enabled, but ${dir} is not there: open Antigravity once, then run batolin account add --host antigravity`,
+      message: say("plugin_no_config", { dir }),
     };
   }
   if (state === "absent") {
@@ -959,7 +1081,7 @@ export function pluginCheck(
       level: "warning",
       code: "plugin_missing",
       host,
-      message: `Antigravity is enabled, but batolin's plugin is not in ${own}: messages are not brought into its conversations; run batolin account add --host antigravity`,
+      message: say("plugin_missing", { path }),
     };
   }
   if (state === "older") {
@@ -967,14 +1089,19 @@ export function pluginCheck(
       level: "info",
       code: "plugin_older",
       host,
-      message: `batolin's plugin in ${own} is of an older version: batolin account add --host antigravity updates it`,
+      message: say("plugin_older", { path }),
     };
   }
   return null;
 }
 
 /** doctor's finding on batolin's skill in an account directory (4.13), or null when fine. */
-export function skillCheck(dir: string, state: SkillState | null): Finding | null {
+export function skillCheck(
+  language: Language,
+  dir: string,
+  state: SkillState | null,
+): Finding | null {
+  const say = doctorWords(language);
   const file = join(dir, "skills", "batolin", "SKILL.md");
   switch (state) {
     case "absent":
@@ -982,32 +1109,118 @@ export function skillCheck(dir: string, state: SkillState | null): Finding | nul
         level: "warning",
         code: "skill_missing",
         host: "claude-code",
-        message: `batolin's skill is not in ${dir}: sessions of this account are not pointed at batolin guide when it matters; run batolin start`,
+        message: say("skill_missing", { dir }),
       };
     case "older":
       return {
         level: "info",
         code: "skill_older",
         host: "claude-code",
-        message: `batolin's skill in ${file} is of an older version: batolin start updates it`,
+        message: say("skill_older", { file }),
       };
     case "occupied":
       return {
         level: "warning",
         code: "skill_occupied",
         host: "claude-code",
-        message: `${file} is something else (not this batolin's): batolin leaves it alone; batolin guide works without the skill`,
+        message: say("skill_occupied", { file }),
       };
     case "linked":
       return {
         level: "warning",
         code: "skill_linked",
         host: "claude-code",
-        message: `${join(dir, "skills")} (or a directory in it) is a symbolic link, often into a repository that gets committed: batolin does not write its skill through it; put it there yourself if you want it (batolin guide works without it)`,
+        message: say("skill_linked", { dir: join(dir, "skills") }),
       };
     default:
       return null;
   }
+}
+
+/** What the page of doctor is drawn from. */
+interface Drawn {
+  local: {
+    data_dir: string;
+    pid: number;
+    version: string;
+    started_at: string;
+    adapters?: Pick<OnlineAdapter, "host" | "version" | "builtin" | "online_since">[];
+    builtin_adapters?: Pick<BuiltinAdapterStatus, "host" | "state" | "pid">[];
+  };
+  device: ReturnType<typeof deviceKeyIn>;
+  cloud: Pick<CloudStatus, "state" | "origin" | "mode"> | undefined;
+  rules: CheckResult;
+  checks: readonly Check[];
+  notes: readonly string[];
+}
+
+/** As lineOf, with the file a problem is in (checks.ts checkText): start lists what was found. */
+export function findingLine(language: Language, c: Check): string {
+  const file = c["file"];
+  const where = typeof file === "string" ? `${file}: ` : "";
+  return seen(doctorWords(language)(c.level, { text: where + c.message }));
+}
+
+/** One finding as a line. */
+const lineOf = (language: Language, c: Check) =>
+  seen(doctorWords(language)(c.level, { text: c.message }));
+
+/** The page a person reads, whole. */
+export function doctorPage(
+  language: Language,
+  { local, device, cloud, rules, checks, notes }: Drawn,
+): string {
+  const say = doctorWords(language);
+  const adapters = local.adapters ?? [];
+  const builtins = local.builtin_adapters ?? [];
+  const counts = countLevels(checks);
+  /** A state in the page's language; one this command does not know, as it is. */
+  const word = (of: "state" | "builtin", state: string) => {
+    const key = `${of}_${state}`;
+    return Object.hasOwn(doctorEnglish, key) ? ours(say(key as "state_connected")) : state;
+  };
+  const state = (() => {
+    if (cloud === undefined) return say("cloud_unknown");
+    if (cloud.state === "none") return say("not_joined");
+    return say("state_at", { state: word("state", cloud.state), origin: cloud.origin ?? "?" });
+  })();
+  return [
+    say("data_dir", { dir: local.data_dir }),
+    say("local_process", {
+      ...{ pid: String(local.pid), version: local.version, time: local.started_at },
+    }),
+    say("command_line", { version: VERSION }),
+    // Unusable, it is among the findings below, as an error.
+    ...(device.kind === "unusable" ? [] : [deviceKeyText(language, device)]),
+    say(cloud?.mode === "lan" ? "hub_is" : "cloud_is", { state }),
+    say(rules.ok ? "rules_ok" : "rules_problems"),
+    // The rules checker says each in English; that there is none has been said.
+    ...(language === "zh" && rules.problems.length === 0
+      ? []
+      : formatProblems(rules)
+          .split("\n")
+          .map((l) => `  ${l}`)),
+    ...builtins.map(({ host, state, pid }) =>
+      pid === null
+        ? say("builtin_is", { host, state: word("builtin", state) })
+        : say("builtin_pid", { host, state: word("builtin", state), pid: String(pid) }),
+    ),
+    adapters.length === 0 ? say("adapters_none") : say("adapters_online", { n: adapters.length }),
+    ...adapters.map((a) =>
+      say(a.builtin ? "adapter_builtin" : "adapter", {
+        adapter: a.version === null ? a.host : `${a.host} ${a.version}`,
+        time: a.online_since,
+      }),
+    ),
+    // The rules files' are listed above, with where they are.
+    ...checks.filter((c) => c.code !== "rules").map((c) => lineOf(language, c)),
+    ...notes.map((n) => say("note", { text: seen(n) })),
+    say("counts", {
+      errors: say("n_errors", { n: counts.error }),
+      warnings: say("n_warnings", { n: counts.warning }),
+      n: counts.info,
+    }),
+  ].join("\n");
 }
 
 /**
@@ -1015,9 +1228,11 @@ export function skillCheck(dir: string, state: SkillState | null): Finding | nul
  * ui's ("doctor 的结果": the checks are the command line's library, shared).
  */
 export async function doctorReport(
+  language: Language,
   ctx: CommandContext,
   verbose: boolean,
 ): Promise<{ json: DoctorJson; text: () => string; problems: boolean }> {
+  const say = doctorWords(language);
   // Connecting checks the data directory and the endpoint (4.2): a failure exits 4 with the
   // reason. It starts the local process if needed: whether it can start is part of the check.
   // doctor runs with the disabled mark too, and may start the local process (4.13 uninstall);
@@ -1033,7 +1248,7 @@ export async function doctorReport(
   } catch (err) {
     // Refused at a cap (4.14): running, and that is the finding.
     if (!(err instanceof RequestError && err.code === "limit_reached")) throw err;
-    const check = refusedCheck(err);
+    const check = refusedCheck(language, err);
     const json: DoctorJson = {
       command_line: { version: VERSION },
       local: null,
@@ -1041,7 +1256,7 @@ export async function doctorReport(
       checks: [check],
       device_key: deviceKeyJson(deviceKeyIn(ctx.env)),
     };
-    return { json, text: () => checkText(check), problems: true };
+    return { json, text: () => lineOf(language, check), problems: true };
   }
   // A local process older than this command line may lack the newer fields: doctor still
   // reports what it has.
@@ -1070,10 +1285,11 @@ export async function doctorReport(
       return c.file.network_id;
     return readHub(hubDir(home))?.file.network_id ?? null;
   })();
-  const twice = lanNetwork === null ? Promise.resolve([]) : duplicateHubChecks(lanNetwork);
+  const twice =
+    lanNetwork === null ? Promise.resolve([]) : duplicateHubChecks(language, lanNetwork);
   if (client.reserved) {
     // The operator's are full (4.14): it may ask nothing but this.
-    const check = reservedCheck(local.connections);
+    const check = reservedCheck(language, local.connections);
     const json: DoctorJson = {
       command_line: { version: VERSION },
       local,
@@ -1081,7 +1297,7 @@ export async function doctorReport(
       checks: [check],
       device_key: deviceKeyJson(deviceKeyIn(ctx.env)),
     };
-    return { json, text: () => checkText(check), problems: true };
+    return { json, text: () => lineOf(language, check), problems: true };
   }
   const rules = (await client.request("rules.check")) as CheckResult;
   const adapters = local.adapters ?? [];
@@ -1093,8 +1309,19 @@ export async function doctorReport(
       level: "warning",
       code: "disabled",
       host: "local",
-      message:
-        "batolin is disabled (batolin uninstall left it so): nothing starts the local process by itself, and hooks keep quiet; batolin start enables it again",
+      message: say("disabled"),
+    });
+  }
+
+  // Passed over, and the next setting taken (4.13 "终端里的语言"): the person may wonder why.
+  const { passedOver } = chosenLanguage(ctx.env, dataDir ?? resolveHome(ctx.env));
+  for (const what of ["env", "unreadable", "none"] as const) {
+    if (!passedOver.includes(PASSED_OVER[what])) continue;
+    checks.push({
+      level: "info",
+      code: "language_unknown",
+      host: "local",
+      message: say(`language_${what}`),
     });
   }
 
@@ -1103,7 +1330,7 @@ export async function doctorReport(
       level: "info",
       code: "invite_waiting",
       host: "local",
-      message: waitingInviteLine(i),
+      message: waitingInviteLine(i, language),
     });
   }
 
@@ -1114,7 +1341,7 @@ export async function doctorReport(
       level: "warning",
       code: "no_adapter",
       host,
-      message: `no ${host} adapter is online: the seats declared with kind ${host} will not be started`,
+      message: say("no_adapter", { host }),
     });
   }
   for (const a of adapters) {
@@ -1123,7 +1350,7 @@ export async function doctorReport(
         level: "warning",
         code: "unlisted",
         host: a.host,
-        message: `the ${a.host} adapter cannot list the sessions in ${envText(env)}: sessions there are not visible`,
+        message: say("unlisted", { host: a.host, env: envText(language, env) }),
       });
     }
   }
@@ -1137,9 +1364,9 @@ export async function doctorReport(
         level: "warning",
         code: "account_env_cleared",
         host: e.host,
-        message: e.builtin
-          ? `${e.name} is in batolin's built-in list of ${e.host} session variables, but the ${a.host} adapter selects the account by it: it is cleared from every instance`
-          : `the ${e.host} adapter declared ${e.name} session-only, but the ${a.host} adapter selects the account by it: it is cleared from every instance`,
+        message: say(e.builtin ? "cleared_builtin" : "cleared", {
+          ...{ name: e.name, host: e.host, other: a.host },
+        }),
       });
     }
   }
@@ -1147,12 +1374,12 @@ export async function doctorReport(
   // The resident processes (4.11): the variables beyond the base ones their environment passes
   // on to every background session. A warning only for those that change an instance's
   // network or account; the rest are notes with --verbose, and in --json (local.status).
-  const resident = residentChecks(local.resident_processes ?? [], adapters, verbose);
+  const resident = residentChecks(language, local.resident_processes ?? [], adapters, verbose);
   checks.push(...resident.checks);
   const notes = [...resident.notes];
 
   // turn not available on the host's version (4.11).
-  checks.push(...turnChecks(adapters));
+  checks.push(...turnChecks(language, adapters));
 
   // Lines removed on another computer, still here (5.0): one that goes by itself is warned of.
   for (const e of endingLines(local)) {
@@ -1160,21 +1387,21 @@ export async function doctorReport(
       level: e.clears_at === null ? "info" : "warning",
       code: "line_removed_elsewhere",
       host: "local",
-      message: endingLineText(e),
+      message: endingLineText(e, language),
     });
   }
   // A removal that stopped half-way (4.13): the line takes nothing meanwhile.
   for (const r of stoppedRemovals(local)) {
-    const message = stoppedRemovalText(r);
+    const message = stoppedRemovalText(r, language);
     checks.push({ level: "error", code: "line_removal_stopped", host: "local", message });
   }
   // Seats somebody took out of config.json by hand, their messages here for a while (4.8).
   for (const u of undeclaredSeats(local)) {
-    const message = undeclaredSeatText(u);
+    const message = undeclaredSeatText(u, language);
     checks.push({ level: "info", code: "seat_undeclared", host: "local", message });
   }
   // An open dsh that goes on with the plugin of another version (4.13).
-  for (const { refused, message } of otherPlugins(local, VERSION)) {
+  for (const { refused, message } of otherPlugins(language, local, VERSION)) {
     checks.push({
       level: refused ? "warning" : "info",
       code: refused ? "plugin_refused" : "plugin_not_reloaded",
@@ -1187,10 +1414,12 @@ export async function doctorReport(
   // nothing wrong.
   for (const r of joinsRefused(local)) {
     checks.push({
-      level: ["superseded", "rebound", "left"].includes(r.reason) ? "info" : "warning",
+      level: ["superseded", "rebound", "unregistered", "left"].includes(r.reason)
+        ? "info"
+        : "warning",
       code: "join_refused",
       host: r.host,
-      message: joinRefusedLine(r),
+      message: joinRefusedLine(r, null, language),
     });
   }
 
@@ -1207,10 +1436,10 @@ export async function doctorReport(
     // Unreadable: as if none; data directory checks say why.
   }
   for (const dir of hookDirs(ctx, accounts).dirs) {
-    for (const w of hookChecks(dir, own)) {
+    for (const w of hookChecks(language, dir, own)) {
       checks.push({ level: "warning", code: w.kind, host: "claude-code", message: w.message });
     }
-    const skill = skillCheck(dir, skillState(dir, "claude-code", VERSION, dataId));
+    const skill = skillCheck(language, dir, skillState(dir, "claude-code", VERSION, dataId));
     if (skill !== null) checks.push(skill);
   }
   // batolin's Antigravity plugin (4.13): read only, as the skill; whether Antigravity is enabled
@@ -1223,27 +1452,27 @@ export async function doctorReport(
       const text = readOwnFile(join(own.home, "config.json"));
       config = text === null ? null : (validateConfig(text).config ?? null);
       enabled = config?.adapters.get("antigravity")?.enabled === true;
-      if (config !== null) checks.push(...codexRepoChecks(config));
-      if (config !== null) checks.push(...codexSandboxChecks(config.seats));
-      checks.push(...accountChecks(config, ctx.env));
-      checks.push(...modeInArgvChecks(config?.seats ?? []));
+      if (config !== null) checks.push(...codexRepoChecks(language, config));
+      if (config !== null) checks.push(...codexSandboxChecks(language, config.seats));
+      checks.push(...accountChecks(language, config, ctx.env));
+      checks.push(...modeInArgvChecks(language, config?.seats ?? []));
     } catch {
       // Not readable: the rules checks say why.
     }
     const gemini = geminiConfigDir(ctx);
     const state = pluginState(gemini, VERSION, dataId);
     pluginCurrent = state === "current";
-    const plugin = pluginCheck(gemini, enabled, state);
+    const plugin = pluginCheck(language, gemini, enabled, state);
     if (plugin !== null) checks.push(plugin);
     // Only under this command's own HOME: a person's settings are not looked for elsewhere.
     const rule = ctx.env["HOME"]
-      ? agyRuleCheck(join(ctx.env["HOME"], ".gemini", "antigravity-cli", "settings.json"))
+      ? agyRuleCheck(language, join(ctx.env["HOME"], ".gemini", "antigravity-cli", "settings.json"))
       : null;
     if (rule !== null) checks.push(rule);
   }
   // The fixed entry those hooks run (4.13): there, its Node.js and entry file there, not in a
   // temporary place, this command line's version, paths that pass the ownership check.
-  for (const message of hookEntryProblems(own.home)) {
+  for (const message of hookEntryProblems(language, own.home)) {
     checks.push({ level: "warning", code: "hook_entry", host: "claude-code", message });
   }
 
@@ -1264,7 +1493,7 @@ export async function doctorReport(
   const seated = lines.filter((l) => (l.seats ?? 1) > 0);
   // Declared seats in a directory nobody trusted yet (4.13), before they fail for it: one that
   // has failed is said once, by seatChecks.
-  const untrusted = untrustedSeats(config, ctx.env);
+  const untrusted = untrustedSeats(language, config, ctx.env);
   const causes = new Map<string, string>();
   /** One line looked at; what refuses that is said, and the rest goes on. */
   const onLine = async (line: string, look: (there: Client) => Promise<void>) => {
@@ -1276,7 +1505,7 @@ export async function doctorReport(
         level: "warning",
         code: "line_not_checked",
         host: line,
-        message: `line ${line} could not be looked at: ${shown(err.message)}`,
+        message: say("line_not_checked", { line, why: shown(err.message) }),
       });
     }
   };
@@ -1295,7 +1524,10 @@ export async function doctorReport(
         config?.wildcards.some((d) => seat.startsWith(d.prefix) && mine(d));
       if (!declared) continue;
       checks.push(
-        ...shortenedChecks(await lastOf(there, seat, "path_shortened", String(local.started_at))),
+        ...shortenedChecks(
+          language,
+          await lastOf(there, seat, "path_shortened", String(local.started_at)),
+        ),
       );
     }
     // Why an endpoint could not be made (4.14): the cause is in the run log only.
@@ -1304,9 +1536,10 @@ export async function doctorReport(
       const [e] = await lastOf(there, o.seat, "reply_blocked", String(local.started_at));
       if (e?.message !== undefined) causes.set(seatKey(line, o.seat), e.message);
     }
-    checks.push(...dayCheck(line, objects));
+    checks.push(...dayCheck(language, line, objects));
     checks.push(
       ...seatChecks(
+        language,
         objects,
         upstreamOf(cloud?.mode),
         (host, dir) =>
@@ -1325,7 +1558,11 @@ export async function doctorReport(
         level: "warning",
         code: "not_registered",
         host: line,
-        message: `seat ${o.seat} on line ${line} is declared but not registered on ${upstreamOf(cloud.mode)}: ${shown(l.last_error)}`,
+        message: say("not_registered", {
+          where: say("where", { seat: o.seat, line }),
+          upstream: upstreamSaid(language, upstreamOf(cloud.mode)),
+          why: shown(l.last_error),
+        }),
       });
     }
   };
@@ -1343,7 +1580,13 @@ export async function doctorReport(
       level: "info",
       code: "cannot_answer_you",
       host: line,
-      message: `on line ${line}, the rules do not let ${none.map((s) => visible(s)).join(", ")} answer you when you write to ${none.length === 1 ? "it" : "them"} (batolin send): to allow it, give the rules version 4 and add person.* to publish.allow`,
+      message: say(none.length === 1 ? "cannot_answer_one" : "cannot_answer", {
+        line,
+        names: inARow(
+          none.map((s) => visible(s)),
+          language,
+        ),
+      }),
     });
   }
 
@@ -1355,12 +1598,17 @@ export async function doctorReport(
     }
   ).declared_elsewhere;
   for (const { line, seat, device_name } of elsewhere ?? []) {
-    const holder = device_name == null ? "another device" : `your device ${quoted(device_name)}`;
+    const holder =
+      device_name == null
+        ? say("another_device")
+        : say("your_device", { name: quoted(device_name) });
     checks.push({
       level: "warning",
       code: "not_registered",
       host: line,
-      message: `seat ${seat} on line ${line} is declared here, but ${holder} holds the name: it does not start here. Take it out of config.json here, or let the name go there: batolin seat unregister ${seat} --line ${line}`,
+      message: say("declared_elsewhere", {
+        ...{ where: say("where", { seat, line }), holder, seat, line },
+      }),
     });
   }
 
@@ -1369,7 +1617,9 @@ export async function doctorReport(
       level: "warning",
       code: "host_untrusted",
       host: u.line,
-      message: `seat ${u.seat} on line ${u.line} cannot start yet: ${u.why}; ${u.fix}`,
+      message: say("cannot_start_yet", {
+        ...{ where: say("where", { seat: u.seat, line: u.line }), why: u.why, fix: u.fix },
+      }),
     });
   }
 
@@ -1384,7 +1634,7 @@ export async function doctorReport(
       level: "warning",
       code: "remote_follow_limit",
       host: line,
-      message: `on line ${line}, the $sys.seat of seats not on this device is not followed (too many subscribed to): ${seats.map(shown).join(", ")}`,
+      message: say("not_followed", { line, seats: inARow(seats.map(shown), language) }),
     });
   }
 
@@ -1395,13 +1645,13 @@ export async function doctorReport(
       level: "warning",
       code: "version_differs",
       host: "local",
-      message: `the local process runs version ${local.version}, this command line is ${VERSION}: run batolin local stop, and the next command starts it with the installed version`,
+      message: say("version_differs", { was: local.version, version: VERSION }),
     });
   }
 
   // Every declared seat, wildcard ones too, in full: a state object keeps the beginning only.
   if (config !== null) {
-    const covering = coveringChecks(config, guardedBy(own.home, ctx.env));
+    const covering = coveringChecks(language, config, guardedBy(own.home, ctx.env));
     const said = new Set(covering.map((c) => `${c["line"]}:${c["seat"]}`));
     const others = checks.filter(
       (c) => c.code !== SANDBOX_COVERS || !said.has(`${c["line"]}:${c["seat"]}`),
@@ -1412,7 +1662,7 @@ export async function doctorReport(
   const { caller } = client;
   const bound = caller.kind === "seat" || caller.kind === "source";
   if (!bound && !seated.some((l) => l.line === "default")) await onLine("default", failedOn);
-  checks.push(...lookupChecks(failed, started));
+  checks.push(...lookupChecks(language, failed, started));
 
   // The current line (4.13 "当前 line") no longer exists (retired, 4.15), or never did: the
   // setting stays, and commands without a line look at a line with nothing on it.
@@ -1427,7 +1677,7 @@ export async function doctorReport(
           code: "current_line_gone",
           host: current,
           // Never there and retired cannot be told apart here: one warning, worded for both.
-          message: `line ${current} has nothing yet: it appears when a seat names it, or with batolin line init (it is the current line, which commands without a line look at; batolin line use <line> changes it)`,
+          message: say("line_nothing", { line: current }),
         });
       }
     }
@@ -1440,34 +1690,37 @@ export async function doctorReport(
   // adapters', the device key's, the rules files' and config.json's (rules.check), then the
   // rest above.
   const all: Check[] = [
-    ...cloudChecks(cloud),
-    ...lanCloudChecks(cloud as LanCloud | undefined, Date.now()),
+    ...cloudChecks(language, cloud),
+    ...lanCloudChecks(language, cloud as LanCloud | undefined, Date.now()),
     ...wildcardChecks(
       (local as { wildcard_seats?: WildcardStatus[] }).wildcard_seats,
       (local.adapters ?? []) as { host: string; skip_permission_modes?: string[] }[],
+      language,
     ),
     ...(await hubMachineChecks(
+      language,
       home,
       local.configured_accounts,
       undefined,
       await isSession(ctx, null),
     )),
     ...(await twice),
-    ...builtinChecks(builtins, local.declared_hosts ?? [], (host) => goneHost(home, host)),
+    ...builtinChecks(language, builtins, local.declared_hosts ?? [], (host) =>
+      goneHost(home, host),
+    ),
     ...(device.kind === "unusable"
       ? [
           {
             level: "error" as const,
             code: "device_key",
-            message: deviceKeyText(device),
+            message: deviceKeyText(language, device),
           },
         ]
       : []),
     ...rulesChecks(rules),
-    ...connectionChecks(local.connections),
+    ...connectionChecks(language, local.connections),
     ...checks,
   ];
-  const counts = countLevels(all);
   const json: DoctorJson = {
     command_line: { version: VERSION },
     local,
@@ -1475,50 +1728,29 @@ export async function doctorReport(
     checks: all,
     device_key: deviceKeyJson(device),
   };
-  const text = () =>
-    [
-      `data directory: ${local.data_dir} (checks passed)`,
-      `local process: pid ${local.pid}, version ${local.version}, started ${local.started_at}`,
-      `command line: version ${VERSION}`,
-      // Unusable, it is among the findings below, as an error.
-      ...(device.kind === "unusable" ? [] : [deviceKeyText(device)]),
-      `${cloud?.mode === "lan" ? "hub" : "cloud"}: ${cloud === undefined ? "unknown (local process too old)" : cloud.state === "none" ? "not joined" : `${cloud.state} (${cloud.origin ?? "?"})`}`,
-      `rules and config.json: ${rules.ok ? "ok" : "problems"}`,
-      ...formatProblems(rules)
-        .split("\n")
-        .map((l) => `  ${l}`),
-      ...builtins.map(
-        (b) => `built-in adapter: ${b.host} ${b.state}${b.pid === null ? "" : ` (pid ${b.pid})`}`,
-      ),
-      `adapters: ${adapters.length === 0 ? "none online" : `${adapters.length} online`}`,
-      ...adapters.map(
-        (a) =>
-          `  ${a.host}${a.version === null ? "" : ` ${a.version}`}${a.builtin ? " (built in)" : ""}, online since ${a.online_since}`,
-      ),
-      // The rules files' are listed above, with where they are.
-      ...all.filter((c) => c.code !== "rules").map(checkText),
-      ...notes.map((n) => `note: ${seen(n)}`),
-      `${counts.error} error${counts.error === 1 ? "" : "s"}, ${counts.warning} warning${counts.warning === 1 ? "" : "s"}, ${counts.info} info`,
-    ].join("\n");
+  const text = () => doctorPage(language, { local, device, cloud, rules, checks: all, notes });
   return { json, text, problems: hasErrors(all) };
 }
 
 /**
- * doctor's lines with the mark of how each stands; an info has none. A problem of a rules file, or
+ * doctor's lines, in either language, with the mark of how each stands; an info has none. A problem of a rules file, or
  * of config.json, has where it is before its level (formatProblems), and its mark before both.
  */
 export function marked(text: string, env: Readonly<Record<string, string | undefined>>): string {
   const [bad, look] = [signOf("failed", env), signOf("attention", env)];
   return text
-    .replace(/^error: /gm, `${bad} error: `)
-    .replace(/^warning: /gm, `${look} warning: `)
+    .replace(/^(?:error: |错误：)/gm, (level) => `${bad} ${level}`)
+    .replace(/^(?:warning: |警告：)/gm, (level) => `${look} ${level}`)
     .replace(/^ {2}(?=\S+\.json(:\d+)*: error: )/gm, `  ${bad} `)
     .replace(/^ {2}(?=\S+\.json(:\d+)*: warning: )/gm, `  ${look} `)
-    .replace(/^(\d+) errors?, (\d+) warnings?, \d+ info$/gm, (all, errors, warnings) => {
-      // The last line counts them: marked as the worst it counts.
-      const good = signOf("done", env);
-      return `${errors !== "0" ? bad : warnings !== "0" ? look : good} ${all}`;
-    });
+    .replace(
+      /^(\d+) (?:errors?, |个错误，)(\d+) (?:warnings?, |个警告，)\d+ (?:info|条说明)$/gm,
+      (all, errors, warnings) => {
+        // The last line counts them: marked as the worst it counts.
+        const good = signOf("done", env);
+        return `${errors !== "0" ? bad : warnings !== "0" ? look : good} ${all}`;
+      },
+    );
 }
 
 export const doctor: Command = {
@@ -1533,18 +1765,24 @@ export const doctor: Command = {
     cwd: { type: "string" },
     timeout: { type: "string" },
   },
+  chinese: true,
   async run(ctx, { values, positionals }) {
-    if (positionals.length > 0) throw new UsageError("takes no arguments");
-    if (values["probe"] === true) return doctorProbe(ctx, values);
+    // In JSON, a command that runs this one (start) reads it, whatever the terminal's language.
+    const [asks, tells]: [Language, Language] = ctx.json
+      ? ["en", "en"]
+      : [await ctx.language("stderr"), await ctx.language("stdout")];
+    const say = doctorWords(asks);
+    if (positionals.length > 0) throw new UsageError(say("no_arguments"));
+    if (values["probe"] === true) return doctorProbe(ctx, values, { asks, tells });
     if (
       values["yes"] !== undefined ||
       values["cwd"] !== undefined ||
       values["timeout"] !== undefined
     ) {
-      throw new UsageError("--yes, --cwd and --timeout go with --probe");
+      throw new UsageError(say("with_probe"));
     }
-    const report = await waiting(ctx, "Checking how batolin stands on this computer", () =>
-      doctorReport(ctx, values["verbose"] === true),
+    const report = await waiting(ctx, say("checking"), () =>
+      doctorReport(tells, ctx, values["verbose"] === true),
     );
     // Beside the words, for a person: which of the lines to look at (4.13).
     const marks = await personLooks(ctx);

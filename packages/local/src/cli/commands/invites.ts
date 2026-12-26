@@ -85,13 +85,19 @@ async function proposeHere(
     submitted: o.submitted,
     kind: o.kind,
     passphraseFile: typeof o.passphraseFile === "string" ? o.passphraseFile : undefined,
-    ask: inTerminal(ctx) ? (q) => askInTerminal(ctx, q) : null,
+    language: "en",
+    ask: inTerminal(ctx) ? (q) => askInTerminal(ctx, q, "en") : null,
     onAnswer: (answer) => {
       reason = answer["reason"];
     },
   });
   if (state === "sent") {
-    const wait = { what: o.what, unchanged: `${o.what} is not done`, ms: 0 };
+    const wait = {
+      what: o.what,
+      unchanged: `${o.what} is not done`,
+      ms: 0,
+      language: "en" as const,
+    };
     await waitForProposal(ctx, await ctx.connect(), id, wait);
   } else if (state === "failed") {
     const said = o.failed?.[String(reason)];
@@ -132,7 +138,7 @@ export async function inviteOnLan(
   const client = await ctx.connect();
   const params = { line, prefix, bind: `lan:${name}`, expires_in };
   const submitted = await hubSays(
-    viaHub(ctx, client, "cloud.propose", { kind: "invite.create", params }),
+    viaHub(ctx, client, "cloud.propose", { kind: "invite.create", params }, "en"),
     {
       not_found: `there is no account lan:${name} on this hub: its administrator adds it first (batolin hub user add ${name})`,
     },
@@ -163,11 +169,11 @@ export const inviteRevoke: Command = {
   async run(ctx, { values, positionals }) {
     const line = lineArg(positionals);
     const name = accountOf(values["to"]);
-    await lanDevice(ctx, "batolin invite revoke");
+    await lanDevice(ctx, "batolin invite revoke", "en");
     const client = await ctx.connect();
     const params = { line, user: `lan:${name}` };
     const submitted = await hubSays(
-      viaHub(ctx, client, "cloud.propose", { kind: "invite.revoke", params }),
+      viaHub(ctx, client, "cloud.propose", { kind: "invite.revoke", params }, "en"),
       {
         not_found: `lan:${name} has no invitation to ${line} to take back: batolin invite ls shows those there are`,
       },
@@ -205,7 +211,7 @@ export const inviteLs: Command = {
   usage: "batolin invite ls",
   async run(ctx, { positionals }) {
     if (positionals.length > 0) throw new UsageError("takes no arguments");
-    const all = await listed(await lanDevice(ctx, "batolin invite ls", false));
+    const all = await listed(await lanDevice(ctx, "batolin invite ls", "en", false));
     const rows = (who: string, of: (Sent | WaitingInvite)[]) =>
       table(
         ["LINE", who, "NAMES", "UNTIL"],
@@ -238,14 +244,20 @@ export const inviteAccept: Command = {
   options: { "passphrase-file": { type: "string" } },
   async run(ctx, { values, positionals }) {
     const line = lineArg(positionals);
-    const d = await lanDevice(ctx, "batolin invite accept");
+    const d = await lanDevice(ctx, "batolin invite accept", "en");
     // For what is said once it is done: whose it is, and which names.
     const invite = (await listed(d)).received.find((i) => i.line === line);
     if (invite === undefined) throw new RequestError({ code: "not_found", message: noneFor(line) });
     const client = await ctx.connect();
     const ask = (join: boolean) =>
       hubSays(
-        viaHub(ctx, client, "cloud.propose", { kind: "invite.accept", params: { line, join } }),
+        viaHub(
+          ctx,
+          client,
+          "cloud.propose",
+          { kind: "invite.accept", params: { line, join } },
+          "en",
+        ),
         { not_found: noneFor(line) },
       );
     let joins = true;
@@ -290,7 +302,7 @@ export const inviteDecline: Command = {
   usage: "batolin invite decline <line>",
   async run(ctx, { positionals }) {
     const line = lineArg(positionals);
-    const d = await lanDevice(ctx, "batolin invite decline", false);
+    const d = await lanDevice(ctx, "batolin invite decline", "en", false);
     const invite = (await listed(d)).received.find((i) => i.line === line);
     if (invite === undefined) throw new RequestError({ code: "not_found", message: noneFor(line) });
     await hubSays(d.control("invite.decline", { line }), { not_found: noneFor(line) });

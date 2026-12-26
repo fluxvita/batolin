@@ -214,7 +214,7 @@ describe("a hub left from before is not run (5.11)", () => {
     assert.match(r.text, new RegExp(`another network \\(${NET}\\).*1 device .*192\\.168\\.1\\.9`));
     assert.match(r.text, /batolin hub remove/);
     assert.deepEqual(await renewHub(h.home), { state: "none" });
-    const codes = (await hubMachineChecks(h.home, [])).map((c) => [c.level, c.code]);
+    const codes = (await hubMachineChecks("en", h.home, [])).map((c) => [c.level, c.code]);
     assert.deepEqual(codes, [["warning", "hub_left"]]);
     const local = await runLocalProcess(h.home);
     t.after(() => local?.stop());
@@ -224,7 +224,7 @@ describe("a hub left from before is not run (5.11)", () => {
     assert.equal(await runningHub(h.dir), null);
     // Running all the same, started by an older batolin say: said too.
     assert.ok((await spawnHub(h.home)).ok);
-    const on = (await hubMachineChecks(h.home, [])).filter((c) => c.code === "hub_left");
+    const on = (await hubMachineChecks("en", h.home, [])).filter((c) => c.code === "hub_left");
     assert.match(on[0]?.message ?? "", /is running: .*hub stop, then batolin hub remove/);
   });
 

@@ -24,10 +24,12 @@ import { drawn, readLine } from "./asking.ts";
 import type { CommandContext } from "./command.ts";
 import { confirmPage, confirmSummary } from "./confirm-page.ts";
 import { viaHub } from "./hub-connection.ts";
-import { askPassphrase } from "./passphrase.ts";
+import { askPassphrase, keyTrouble } from "./passphrase.ts";
 import { visible } from "./picker.ts";
 import type { Submitted } from "./proposal-wait.ts";
 import { isSession } from "./setup-run.ts";
+import type { Language } from "./words/catalogue.ts";
+import { confirmWords } from "./words/confirm.ts";
 
 /** An operation forwarded to the hub through cloud.control; its result. */
 export type Control = (
@@ -53,8 +55,10 @@ export interface LanDevice {
 export async function lanDevice(
   ctx: CommandContext,
   command: string,
+  language: Language,
   needsKey = true,
 ): Promise<LanDevice> {
+  const say = confirmWords(language);
   if (await isSession(ctx, null)) {
     throw new RequestError({
       code: "not_allowed",
@@ -66,20 +70,18 @@ export async function lanDevice(
   if (cloud.kind !== "present" || cloud.file.mode !== "lan" || !cloud.file.network_id) {
     throw new RequestError({
       code: "not_found",
-      message:
-        "this device has not joined a LAN hub: proposals are confirmed with a confirm key on a LAN hub only (on a public deployment, on its web page)",
+      message: say("not_lan"),
     });
   }
   if (needsKey && readConfirmKey(dir) === null) {
     throw new RequestError({
       code: "not_found",
-      message:
-        "this device has no confirm key: it is made when the device joins a LAN hub (batolin device join --lan)",
+      message: say("no_key"),
     });
   }
   const client = await ctx.connect();
   const control: Control = async (op, params = {}) =>
-    (await viaHub(ctx, client, "cloud.control", { operation: op, params })) as Record<
+    (await viaHub(ctx, client, "cloud.control", { operation: op, params }, language)) as Record<
       string,
       unknown
     >;
@@ -103,12 +105,13 @@ export function refuseHandoverHere(
   content: Record<string, unknown>,
   deviceId: string,
   instead: string,
+  language: Language,
 ): void {
   const target = (content["params"] as { device?: unknown } | undefined)?.device;
   if (content["kind"] === "hub.handover" && target === deviceId) {
     throw new RequestError({
       code: "not_allowed",
-      message: `a hand-over of the hub to this device is confirmed by taking it over: ${instead} (nothing signed)`,
+      message: confirmWords(language)("handover_here", { command: instead }),
     });
   }
 }
@@ -120,25 +123,27 @@ export function refuseHandoverHere(
 export async function pendingContent(
   control: Control,
   id: string,
-  verb: string,
+  verb: "confirm" | "reject" | "show" | "approve",
+  language: Language,
   kind?: string,
 ): Promise<Record<string, unknown>> {
+  const say = confirmWords(language);
   const shown = await control("proposal.show", { proposal_id: id });
   const content = shown["content"] as Record<string, unknown> | undefined;
   if (typeof content !== "object" || content === null) {
-    throw new RequestError({ code: "internal", message: "the hub's proposal has no content" });
+    throw new RequestError({ code: "internal", message: say("no_content") });
   }
   // The content signed must be the proposal asked for: another one's is refused, nothing sent.
   if (content["proposal_id"] !== id || (kind !== undefined && content["kind"] !== kind)) {
     throw new RequestError({
       code: "internal",
-      message: `the hub gave another proposal's content than ${visible(id)}'s: nothing sent`,
+      message: say("other_content", { id: visible(id) }),
     });
   }
   if (shown["state"] !== "pending") {
     throw new RequestError({
       code: "not_found",
-      message: `proposal ${visible(id)} is ${visible(String(shown["state"]))}: nothing to ${verb}`,
+      message: say(`decided_${verb}`, { id: visible(id), state: visible(String(shown["state"])) }),
     });
   }
   return content;
@@ -157,6 +162,8 @@ export async function decide(
     content: Record<string, unknown>;
     kind: ConfirmKind;
     passphraseFile: string | undefined;
+    /** The command's: English until it is said in Chinese whole (decision 0054). */
+    language: Language;
     /** Tests only: the passphrase, in place of asking it. */
     passphrase?: () => Promise<string | null>;
     /** The passphrase is the whole answer: Enter alone is "not now" (confirmHere). */
@@ -166,11 +173,14 @@ export async function decide(
   // Hashed here, from what is shown: never the hub's hash (5.11).
   const hash = createHash("sha256").update(canonicalize(o.content)).digest();
   // Said again right before the passphrase: a long page cannot push it off the screen.
-  ctx.stderr.write(`To ${o.kind}: ${confirmSummary(o.content)}\n`);
+  const say = confirmWords(o.language);
+  const summary = confirmSummary(o.content, o.language);
+  ctx.stderr.write(`${say(`to_${o.kind}`, { summary })}\n`);
   const passphrase = o.passphrase
     ? await o.passphrase()
     : await askPassphrase(ctx, {
-        prompt: `Your batolin passphrase on this computer, to ${o.kind} it${o.orNotNow === true ? " (Enter alone: not now)" : ""}`,
+        prompt: say(o.orNotNow === true ? `ask_${o.kind}_or_not` : `ask_${o.kind}`),
+        language: o.language,
         file: o.passphraseFile,
         option: "--passphrase-file",
       });
@@ -178,15 +188,20 @@ export async function decide(
   let key: KeyObject;
   try {
     const file = readConfirmKey(d.dir);
-    if (file === null) throw new ConfirmKeyError("this device's confirm key is gone");
+    if (file === null) {
+      throw new ConfirmKeyError("this device's confirm key is gone", { is: "key_gone" });
+    }
     key = unlockConfirmKey(file, passphrase);
   } catch (e) {
     if (e instanceof ConfirmKeyError) {
-      throw new RequestError({ code: "bad_request", message: `${e.message}: nothing sent` });
+      throw new RequestError({
+        code: "bad_request",
+        message: say("not_sent", { why: keyTrouble(e, o.language) }),
+      });
     }
     throw e;
   }
-  return answerChallenge(d, { id: o.id, kind: o.kind, hash, key });
+  return answerChallenge(d, { id: o.id, kind: o.kind, hash, key, language: o.language });
 }
 
 /**
@@ -196,7 +211,7 @@ export async function decide(
  */
 export async function answerChallenge(
   d: Pick<LanDevice, "networkId" | "control">,
-  o: { id: string; kind: ConfirmKind; hash: Buffer; key: KeyObject },
+  o: { id: string; kind: ConfirmKind; hash: Buffer; key: KeyObject; language: Language },
 ): Promise<Record<string, unknown>> {
   for (let attempt = 0; ; attempt++) {
     const { nonce } = (await d.control("proposal.challenge", { proposal_id: o.id })) as {
@@ -209,7 +224,7 @@ export async function answerChallenge(
       if (!(e instanceof ConfirmKeyError)) throw e;
       throw new RequestError({
         code: "bad_request",
-        message: `cannot sign: ${e.message} (cloud.json's network_id, or the hub's nonce): nothing sent`,
+        message: confirmWords(o.language)("cannot_sign", { why: e.message }),
       });
     }
     try {
@@ -246,6 +261,8 @@ export async function confirmHere(
     submitted: Submitted;
     kind: string;
     passphraseFile: string | undefined;
+    /** The command's: English until it is said in Chinese whole (decision 0054). */
+    language: Language;
     /**
      * Asks the person (in a terminal), when a passphrase file leaves nothing to type; tests give
      * their own. Null: not in a terminal.
@@ -260,6 +277,8 @@ export async function confirmHere(
   "public" | "left" | "not_ours" | Choice | "confirmed" | "rejected" | "pending" | "sent" | "failed"
 > {
   if (o.submitted.confirm_url !== null) return "public";
+  const { language } = o;
+  const say = confirmWords(language);
   const id = o.submitted.proposal_id;
   const idArg = id.startsWith("-") ? `-- ${id}` : id;
   const hint = `batolin confirm ${idArg}`;
@@ -268,14 +287,11 @@ export async function confirmHere(
     // so. Its expiry as reckoned here: submitted just now, valid for SUBMISSION_MAX_S at most
     // (proposal.list is for operators, which a session is not).
     const about = clock(Date.now() + SUBMISSION_MAX_S * 1000);
-    ctx.stderr.write(
-      "Not in a terminal and no --passphrase-file: submitted, not confirmed. " +
-        `${whoConfirms(o.submitted.confirm_by ?? null)}: ${hint} (it expires at about ${about}; ` +
-        "nothing changes until it is confirmed)\n",
-    );
+    const who = whoConfirms(o.submitted.confirm_by ?? null, hint, language);
+    ctx.stderr.write(`${say("no_terminal_left", { who, time: about })}\n`);
     return "left";
   }
-  const d = await lanDevice(ctx, o.command);
+  const d = await lanDevice(ctx, o.command, language);
   const listed = (await d.control("proposal.list")) as unknown as {
     proposal_id?: unknown;
     may_confirm?: unknown;
@@ -286,18 +302,18 @@ export async function confirmHere(
     !listed.some((p) => p?.proposal_id === id && p.may_confirm === true)
   ) {
     ctx.stderr.write(
-      `${whoConfirms(o.submitted.confirm_by ?? null)}: ${hint}\nWaiting for it… (nothing changes until then)\n`,
+      `${whoConfirms(o.submitted.confirm_by ?? null, hint, language)}\n${say("waiting_for_it")}\n`,
     );
     return "not_ours";
   }
   // The proposal just submitted, and of its kind: never another pending one (as batolin confirm).
-  const content = await pendingContent(d.control, id, "confirm", o.kind);
-  ctx.stderr.write(`${confirmPage(content).join("\n")}\n`);
+  const content = await pendingContent(d.control, id, "confirm", language, o.kind);
+  ctx.stderr.write(`${confirmPage(content, language).join("\n")}\n`);
   let choice: Choice = "confirm";
   const typed = o.ask !== null && o.passphraseFile === undefined;
   if (o.ask !== null && !typed) {
     try {
-      choice = await o.ask("Confirm it now with this device's confirm key?");
+      choice = await o.ask(say("confirm_now"));
     } catch {
       // Interrupted while asked: left as it is.
       choice = "leave";
@@ -305,13 +321,13 @@ export async function confirmHere(
   }
   const left = (): "leave" => {
     const expires = listed.find((p) => p?.proposal_id === id)?.expires_at;
-    const until =
-      typeof expires === "number" && Number.isFinite(expires)
-        ? `it expires at ${clock(expires)}; `
-        : "";
+    const its = { command: hint, reject: `batolin confirm --reject ${idArg}` };
     ctx.stderr.write(
-      `Left pending: confirm it later with: ${hint} (${until}nothing changes until it is ` +
-        `confirmed), or reject it with: batolin confirm --reject ${idArg}\n`,
+      `${
+        typeof expires === "number" && Number.isFinite(expires)
+          ? say("left_until", { ...its, time: clock(expires) })
+          : say("left", its)
+      }\n`,
     );
     return "leave";
   };
@@ -324,6 +340,7 @@ export async function confirmHere(
       kind: choice,
       passphraseFile: o.passphraseFile,
       orNotNow: typed,
+      language,
       ...(typed && o.passphrase !== undefined ? { passphrase: o.passphrase } : {}),
     });
   } catch (err) {
@@ -331,14 +348,14 @@ export async function confirmHere(
     if (typed && err instanceof RequestError && err.code === "bad_request") {
       throw new RequestError({
         code: err.code,
-        message: `${err.message}. It is still pending: ${hint}`,
+        message: say("still_pending", { why: err.message, command: hint }),
       });
     }
     // Sent, its answer lost with the connection: performing it can end this very connection (a
     // revocation of this device ends it, 5.10). Not a failure: the wait that follows tells
     // (device reset-key's confirmedWhenOffline, say).
     if (err instanceof RequestError && err.code === "offline" && err.details["sent"] === true) {
-      ctx.stderr.write("Sent; its answer was lost with the connection: waiting for the result\n");
+      ctx.stderr.write(`${say("sent_lost")}\n`);
       return "sent";
     }
     throw err;
@@ -350,44 +367,56 @@ export async function confirmHere(
   // 5.11 confirm_by); pending after any other is not taken for done.
   if (state === "pending" && content["kind"] === "hub.handover") {
     const next = confirmByOf(decided["confirm_by"]);
-    ctx.stderr.write(`Confirmed here. ${whoConfirms(next)}: batolin hub accept\n`);
+    ctx.stderr.write(
+      `${say("confirmed_then", { who: whoConfirms(next, "batolin hub accept", language) })}\n`,
+    );
     return "pending";
   }
   return state === "confirmed" || state === "rejected" ? state : "failed";
 }
 
-/** Who still confirms a proposal this account may not confirm now (5.11 confirm_by). */
 /** A time as the person's clock shows it: HH:MM. */
 function clock(ms: number): string {
   return new Date(ms).toTimeString().slice(0, 5);
 }
 
-export function whoConfirms(by: { account: string; device_name: string | null } | null): string {
-  if (by === null) return "To be confirmed by the account that confirms it now, which runs";
-  const where =
-    by.device_name === null ? "on one of its devices" : `on the device ${quoted(by.device_name)}`;
-  return `To be confirmed by ${by.account} ${where}, who runs`;
+/**
+ * Who still confirms a proposal this account may not confirm now (5.11 confirm_by), and with which
+ * command.
+ */
+export function whoConfirms(
+  by: { account: string; device_name: string | null } | null,
+  command: string,
+  language: Language,
+): string {
+  const say = confirmWords(language);
+  if (by === null) return say("who_unknown", { command });
+  const { account, device_name: name } = by;
+  return name === null
+    ? say("who", { account, command })
+    : say("who_on", { account, device: quoted(name), command });
 }
 
 /** The person's choice in the terminal; left as it is unless they choose otherwise. */
-export async function askInTerminal(ctx: CommandContext, question: string): Promise<Choice> {
+export async function askInTerminal(
+  ctx: CommandContext,
+  question: string,
+  language: Language,
+): Promise<Choice> {
+  const say = confirmWords(language);
   const all: [Choice, string, string][] = [
-    ["confirm", "Confirm it", "yes"],
-    ["reject", "Reject it", "reject"],
-    ["leave", "Not now: leave it pending", "no"],
+    ["confirm", say("pick_confirm"), "yes"],
+    ["reject", say("pick_reject"), "reject"],
+    ["leave", say("pick_leave"), "no"],
   ];
   const at = await drawn(
     ctx,
     { title: question },
     all.map(([, label, word]) => ({ label, word })),
-    { cursor: 2, otherwise: 2 },
+    { cursor: 2, otherwise: 2, language },
   );
   if (at !== "no_raw") return at === null ? "leave" : (all[at] as (typeof all)[number])[0];
-  const answer = await readLine(
-    ctx,
-    `${question} y: confirm, r: reject, anything else: leave it pending [y/r/N] `,
-    true,
-  );
+  const answer = await readLine(ctx, say("typed_choice", { question }), true);
   if (answer !== null && /^y(es)?$/i.test(answer)) return "confirm";
   return answer !== null && /^r(eject)?$/i.test(answer) ? "reject" : "leave";
 }

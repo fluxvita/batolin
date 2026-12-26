@@ -59,6 +59,7 @@ export const lineRemoveHooks = {
       ctx,
       { title },
       options.map((label) => ({ label })),
+      { language: "en" },
     ),
 };
 
@@ -172,7 +173,7 @@ const contentsOf = (ctx: CommandContext, client: Client, line: string, wait: boo
   const params = { operation: "line.contents", params: { line } };
   return (
     wait
-      ? viaHub(ctx, client, "cloud.control", params)
+      ? viaHub(ctx, client, "cloud.control", params, "en")
       : client.request("cloud.control", params, { signal: ctx.signal })
   ) as Promise<OnHub>;
 };
@@ -294,7 +295,8 @@ async function removeOnHub(
         command: "batolin line remove",
         kind: "line.remove",
         params: { line },
-        doing: `remove ${line} from the hub`,
+        toConfirm: `To remove ${line} from the hub, confirm at:`,
+        language: "en",
         what: `removing ${line}`,
         unchanged: `${line} stays as it is`,
         values,
@@ -332,14 +334,14 @@ export function lineRemoveCommand(deps: WaitDeps = {}): Command {
         throw new UsageError(`${JSON.stringify(use)} is not a line name`);
       }
       if (use === line) throw new UsageError("--use names another line than the one removed");
-      timeoutOf(values);
+      timeoutOf(values, "en");
       const yes = values["yes"] === true;
       const client = await operator(ctx, "batolin line remove");
       const say = (lines: string[]) => ctx.stderr.write(`${lines.join("\n")}\n`);
 
       if (values["on-hub"] === true) {
         if (use !== undefined) throw new UsageError("--on-hub leaves this computer: no --use");
-        const { lines } = await cloudLines(ctx, client);
+        const { lines } = await cloudLines(ctx, client, "en");
         if (lines.includes(line)) {
           throw new UsageError(
             `this computer takes part in ${line}: leave out --on-hub, and it goes from both`,
@@ -380,7 +382,7 @@ export function lineRemoveCommand(deps: WaitDeps = {}): Command {
       if (owned) {
         const contents = await ownersContents(ctx, client, line, false);
         // Which of them is this computer, by the hub's word: cloud.json may have an older name.
-        const mine = (await viaHub(ctx, client, "cloud.devices")) as {
+        const mine = (await viaHub(ctx, client, "cloud.devices", {}, "en")) as {
           name?: unknown;
           self?: unknown;
         }[];

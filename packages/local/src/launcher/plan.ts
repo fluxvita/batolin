@@ -226,10 +226,11 @@ export type Reason =
   | { code: "host_settings_invalid"; kind: string }
   | { code: "paused" }
   | { code: "waiting_for_message" }
-  | { code: "backoff"; until: number; restarts: number }
+  /** With its last launch's failure, when that is why. */
+  | ({ code: "backoff"; until: number; restarts: number } & Partial<StartFailure>)
   /** The session it is to go on in is open elsewhere (4.8): waited for, no new one started. */
   | { code: "waiting_for_session"; session_id: string; since: number; next_at: number }
-  | { code: "too_many_restarts"; restarts: number; window_ms: number }
+  | ({ code: "too_many_restarts"; restarts: number; window_ms: number } & Partial<StartFailure>)
   | { code: "requires_missing"; path: string }
   /**
    * The host refused to start until a person accepts its trust prompt in the working directory
@@ -594,6 +595,7 @@ export function plan(input: PlanInput): Plan {
             code: "too_many_restarts",
             restarts: recent.length,
             window_ms: BACKOFF.windowMs,
+            ...seat.history.startFailed,
           },
         });
         continue;
@@ -602,7 +604,8 @@ export function plan(input: PlanInput): Plan {
       const delay = Math.min(BACKOFF.initialMs * 2 ** recent.length, BACKOFF.maxMs);
       const until = (seat.history.lastExit?.at ?? now) + delay;
       if (now < until) {
-        report(seat, { code: "backoff", until, restarts: recent.length });
+        const failure = seat.history.startFailed;
+        report(seat, { code: "backoff", until, restarts: recent.length, ...failure });
         later(until);
         continue;
       }

@@ -6,7 +6,7 @@
 ## 10. 以后再说
 
 - 所有者的设备签名成员与规则，正文只加密给签过名的设备，云端读不到正文、伪造不了成员：[#23](https://github.com/fluxvita/batolin/issues/23)
-- 经 ACP 起的后台席位先接 OpenCode：[#24](https://github.com/fluxvita/batolin/issues/24)，做法见决定记录 0027，排在 Codex 之后。还没核实的是能不能每次启动时给它权限规则、不改用户的配置，做不到就换一种宿主。
+- 经 ACP 起的后台席位先接 OpenCode：[#24](https://github.com/fluxvita/batolin/issues/24)，做法见决定记录 0027 和规格 4.11「OpenCode」。规则和协议实测过，只读的席位用真的模型走通过一次；另两档、多个席位同时启动的还没有。登录着 OpenCode 账号时，只读和改文件两档不启动。
 - 认出并终止席位之间的循环：[#25](https://github.com/fluxvita/batolin/issues/25)
 - 管理席位在别的用户的设备上生成席位：[#26](https://github.com/fluxvita/batolin/issues/26)
 - 设备失联后的自动补位：[#27](https://github.com/fluxvita/batolin/issues/27)

@@ -24,6 +24,7 @@ import { parseSeatName } from "../claude-code/discover.ts";
 import type { AdapterEvent, AdapterHello } from "../claude-code/link.ts";
 import { type AdapterLink, type Connect, RequestError } from "../claude-code/link.ts";
 import type { DeliverEvent, InstanceRef, LaunchEvent, LaunchStart } from "../claude-code/types.ts";
+import { cwdPart } from "../claude-code/types.ts";
 import { hostCommand } from "../host-command.ts";
 import { AmbiguousRecord, TranscriptStreams } from "../transcript.ts";
 import {
@@ -35,6 +36,7 @@ import {
   SESSION_ID,
 } from "./batch.ts";
 import { declaration } from "./declaration.ts";
+import { errorClass, signInReason } from "./failures.ts";
 import {
   DELIVER_TIMEOUT_MS,
   PluginChannel,
@@ -67,6 +69,11 @@ export interface DshOptions {
   runBatch?: (o: BatchOptions) => Promise<BatchResult>;
   /** The longest one batch may run before it is ended. */
   batchTimeoutMs?: number;
+  /**
+   * How long a launch waits for the model to answer, or its turn to end, before it is reported
+   * started all the same: well within the launcher's own limit (launch_timeout_seconds, 60).
+   */
+  answerWaitMs?: number;
   /** A new session's id (`session-<uuid>`); replaced in tests. */
   newSessionId?: () => string;
   /** Finds a session's record (transcript.ts findRecord); replaced in tests. */
@@ -135,6 +142,9 @@ interface NotSeat {
   reason: string;
 }
 
+/** The most of a title that is sent, in characters: more than is shown of it. */
+const TITLE_SENT_MAX = 200;
+
 export class DshAdapter {
   private readonly o: Required<Omit<DshOptions, "builtin">> & { builtin: boolean };
   private link: AdapterLink | null = null;
@@ -190,6 +200,7 @@ export class DshAdapter {
       hostExe: null,
       runBatch,
       batchTimeoutMs: 2 * 60 * 60 * 1000,
+      answerWaitMs: 10_000,
       builtin: false,
       scanIntervalMs: 5_000,
       fullReportMs: 60_000,
@@ -350,6 +361,8 @@ export class DshAdapter {
         return this.stopInstance(event);
       case "deliver":
         return this.deliver(event);
+      case "session_titles":
+        return this.giveTitles(event.request_id);
       case "transcript.open":
         return this.openTranscript(event).catch((e) =>
           this.o.log(`transcript.open: ${(e as Error).message}`),
@@ -400,8 +413,10 @@ export class DshAdapter {
 
   /**
    * A launch (4.8, 4.11 "dsh"): a new session (its id chosen here) gets start.prompt; a resume
-   * goes on with the session named. Reported started once dsh has taken the first batch; failed
-   * when it did not, with the class of the failure (4.14 `adapter.failed`).
+   * goes on with the session named. Reported started once the model answers, or a while after dsh
+   * took the first batch; failed when dsh did not take it, or when its turn ended for want of a
+   * sign-in (4.14 `adapter.failed` `not_logged_in`): what waits for the seat is then still in its
+   * queue, and has not gone into a session that no model reads.
    */
   private async launch(event: LaunchEvent): Promise<void> {
     const info = runInfo(event.start, this.o.hostExe ?? null);
@@ -421,7 +436,14 @@ export class DshAdapter {
       });
       return;
     }
-    const sessionId = event.resume ?? this.o.newSessionId();
+    // The session a launch of this seat left behind for want of a sign-in is gone on with: one
+    // such at most in a person's dsh, not one for each try.
+    const seatKey = `${event.line}:${event.seat}`;
+    const like = leftLike(info, event.start.permission_mode);
+    const left = event.resume === null ? this.leftBehind.get(seatKey) : undefined;
+    const goOn = left?.like === like ? left.sessionId : null;
+    this.leftBehind.delete(seatKey);
+    const sessionId = event.resume ?? goOn ?? this.o.newSessionId();
     if (this.batches.has(sessionId)) {
       await this.tryRequest("adapter.failed", {
         launch: event.launch,
@@ -432,22 +454,66 @@ export class DshAdapter {
     }
     const controller = new AbortController();
     this.batches.set(sessionId, controller);
-    let reported: Promise<unknown> = Promise.resolve();
-    const result = await this.o.runBatch({
-      ...batchBase(info),
-      ...this.approvalHooks(sessionId, info),
-      sessionId,
-      first: event.resume === null,
-      permissionMode: presetOf(event.start.permission_mode),
-      prompt: event.start.prompt === "" ? DEFAULT_START_PROMPT : event.start.prompt,
-      timeoutMs: this.o.batchTimeoutMs,
-      signal: controller.signal,
-      onRead: () => {
-        this.launched.set(sessionId, info);
-        reported = this.reportStarted(event, sessionId);
-      },
-    });
-    await reported;
+    let reported: Promise<unknown> | null = null;
+    const started = () => {
+      reported ??= this.reportStarted(event, sessionId);
+      return reported;
+    };
+    // What a running batch says is an instance's to report: once there is one, in order.
+    const once = (tell: () => void) => {
+      if (reported === null) tell();
+      else void reported.then(tell);
+    };
+    let waited: ReturnType<typeof setTimeout> | null = null;
+    const hooks = this.approvalHooks(sessionId, info);
+    let result: BatchResult;
+    try {
+      result = await this.o.runBatch({
+        ...batchBase(info),
+        ...hooks,
+        onEvent: (type, data) => {
+          // An answer; `assistant/attempt` comes of a request that failed too.
+          if (type === "assistant/message") void started();
+          once(() => hooks.onEvent?.(type, data));
+        },
+        onApproval: (pending) => {
+          void started();
+          once(() => hooks.onApproval?.(pending));
+        },
+        sessionId,
+        first: event.resume === null && goOn === null,
+        permissionMode: presetOf(event.start.permission_mode),
+        prompt: event.start.prompt === "" ? DEFAULT_START_PROMPT : event.start.prompt,
+        timeoutMs: this.o.batchTimeoutMs,
+        signal: controller.signal,
+        onRead: () => {
+          this.launched.set(sessionId, info);
+          waited = setTimeout(() => void started(), this.o.answerWaitMs);
+          waited.unref();
+        },
+      });
+    } catch (error) {
+      // Not left as running, or the session could never be gone on with.
+      controller.abort();
+      if (this.batches.get(sessionId) === controller) this.batches.delete(sessionId);
+      throw error;
+    } finally {
+      if (waited !== null) clearTimeout(waited);
+    }
+    const signIn = signInReason(result.turnError);
+    if (result.read && reported === null && signIn !== null) {
+      if (this.batches.get(sessionId) === controller) this.batches.delete(sessionId);
+      this.launched.delete(sessionId);
+      if (event.resume === null) this.leftBehind.set(seatKey, { sessionId, like });
+      this.o.log(`launch of ${event.line}:${event.seat}: ${whyOf(result)}`);
+      await this.tryRequest("adapter.failed", {
+        launch: event.launch,
+        reason: signIn,
+        code: "not_logged_in",
+      });
+      return;
+    }
+    if (result.read) await started();
     if (!result.read) {
       await this.tryRequest("adapter.failed", {
         launch: event.launch,
@@ -457,6 +523,9 @@ export class DshAdapter {
     }
     this.batchDone(sessionId, result, controller);
   }
+
+  /** By seat: the session its last launch made and left, no one being signed in (4.14). */
+  private readonly leftBehind = new Map<string, { sessionId: string; like: string }>();
 
   private async reportStarted(event: LaunchEvent, sessionId: string): Promise<void> {
     const r = (await this.tryRequest("adapter.started", {
@@ -480,10 +549,15 @@ export class DshAdapter {
   private batchDone(id: string, result: BatchResult, controller: AbortController): void {
     if (this.batches.get(id) === controller) this.batches.delete(id);
     if (result.failure !== null || result.turnEnd === "error" || result.timedOut) {
-      const why = result.timedOut ? "timed out" : (result.failure ?? `turn ${result.turnEnd}`);
-      this.o.log(`batch of ${id}: ${why}${result.error ? ` (${result.error})` : ""}`);
+      this.o.log(`batch of ${id}: ${whyOf(result)}`);
     }
-    void this.reportIdle(id);
+    // How its turn ended (4.14 `turn`): one that a host error ended leaves the seat blocked, what
+    // it was given not done (4.16). With no end seen, nothing is said of it.
+    const ended =
+      result.turnEnd === null
+        ? undefined
+        : { error: result.turnEnd === "error" ? errorClass(result.turnError) : null };
+    void this.reportState(id, false, ended);
     this.pump(id);
   }
 
@@ -599,6 +673,24 @@ export class DshAdapter {
   /** Sessions here that joined a seat and are not it, as the local process said at the last scan. */
   private notSeats: NotSeat[] = [];
 
+  /**
+   * 4.14 `session_titles`: the titles of the sessions a person has open, for that person's own list
+   * of them. Asked for each time, and in no log here.
+   */
+  private async giveTitles(requestId: string): Promise<void> {
+    const titles = this.fromPlugin().flatMap(({ sessionId, title }) =>
+      title === null ? [] : [{ session_id: sessionId, title: title.slice(0, TITLE_SENT_MAX) }],
+    );
+    await this.tryRequest("adapter.titles", { request_id: requestId, titles });
+  }
+
+  /** The sessions people opened, as the plugins report them, in the accounts taken in. */
+  private fromPlugin(): PluginSession[] {
+    return [...(this.channel?.sessions().values() ?? [])]
+      .filter((s) => this.isAccount(s.dshHome))
+      .filter((s) => !this.launched.has(s.sessionId));
+  }
+
   /** One scan; scans do not overlap. */
   scanOnce(): Promise<void> {
     if (this.scanning !== null) return this.scanning;
@@ -634,10 +726,8 @@ export class DshAdapter {
       for (const e of this.scanEnvs) read(e["DSH_HOME"] || this.dshHome());
       // Sessions a person opened, as the plugin reports them: all of them, as any may have joined a
       // seat (4.2 "加入记录"); the titles only of the held ones and of those titled <line>:<seat>,
-      // every other stays in this process.
-      const fromPlugin = [...(this.channel?.sessions().values() ?? [])]
-        .filter((s) => this.isAccount(s.dshHome))
-        .filter((s) => !this.launched.has(s.sessionId));
+      // every other stays in this process, but for a person who asks (giveTitles).
+      const fromPlugin = this.fromPlugin();
       const told = (s: PluginSession) =>
         this.owned.has(s.sessionId) || parseSeatName(s.title) !== null;
       const pluginIds = new Set(fromPlugin.map((s) => s.sessionId));
@@ -681,6 +771,7 @@ export class DshAdapter {
               status: null,
               state: null,
               host_env: this.envOf(this.homeOf(i.session_id)),
+              ...cwdPart(this.launched.get(i.session_id)?.cwd),
               ...(this.channel?.mayBeOpen(this.homeOf(i.session_id)) === true
                 ? { may_be_open: true }
                 : {}),
@@ -693,6 +784,7 @@ export class DshAdapter {
             status: s.status ?? "idle",
             state: null,
             host_env: this.envOf(s.dshHome),
+            ...cwdPart(s.cwd),
             // It would receive and not answer (4.11 "dsh").
             ...(s.tool === false ? { reply_blocked: "no_tool" } : {}),
           })),
@@ -732,10 +824,13 @@ export class DshAdapter {
 
   /**
    * An instance's state (4.7): working while a batch of ours runs, idle between batches. Sent when
-   * it changes, and again every fullReportMs. dsh has no waiting on a person: never blocked
-   * (approval requests are refused at once, 0038).
+   * it changes, and again every fullReportMs; how a turn ended (`ended`), always.
    */
-  private async reportState(id: string, force: boolean): Promise<void> {
+  private async reportState(
+    id: string,
+    force: boolean,
+    ended?: { error: string | null },
+  ): Promise<void> {
     const i = this.owned.get(id);
     if (i === undefined || this.link === null) return;
     const held = this.held.get(id);
@@ -762,9 +857,11 @@ export class DshAdapter {
       ? { push: BATCH_PUSH, confirms: false }
       : { push: this.reachable.has(id) ? PLUGIN_PUSH : [], confirms: true };
     const state = JSON.stringify([observed, waitingFor, push, i.instance]);
-    const seq = this.o.now();
     const last = this.reported.get(id);
-    if (last !== undefined && last.state === state && seq - last.at < this.o.fullReportMs) return;
+    // Later than the one before, also within a millisecond: a turn that starts right after one
+    // that failed is newer than the failure (4.16).
+    const seq = Math.max(this.o.now(), (last?.at ?? 0) + 1);
+    if (ended === undefined && last?.state === state && seq - last.at < this.o.fullReportMs) return;
     // Kept as it is sent, not once answered: a batch may begin or end before the answer, and its
     // state is to be compared with this one, or it would pass for no change and not be sent.
     const sent = { state, at: seq };
@@ -775,7 +872,11 @@ export class DshAdapter {
         seat: i.seat,
         instance: i.instance,
         seq,
-        observed,
+        observed: {
+          ...observed,
+          ...(ended === undefined ? {} : { turn: "end" }),
+          ...(ended === undefined || ended.error === null ? {} : { error: ended.error }),
+        },
         ...(waitingFor === null ? {} : { waiting_for: waitingFor }),
         capabilities: push,
       });
@@ -1286,4 +1387,21 @@ export function contextOf(
     used_percentage: Math.min(100, Math.round((used / windowTokens) * 1000) / 10),
     context_window_size: windowTokens,
   };
+}
+
+/** What a session made by a launch keeps: another launch goes on with it only when all is alike. */
+function leftLike(info: RunInfo, permissionMode: string | null | undefined): string {
+  return JSON.stringify([
+    info.env["DSH_HOME"] ?? null,
+    info.cwd,
+    info.extraArgs,
+    permissionMode ?? null,
+  ]);
+}
+
+/** Why a batch failed, for the log. */
+function whyOf(result: BatchResult): string {
+  const code = result.turnError === null ? "" : `, ${result.turnError.code || "no code"}`;
+  const why = result.timedOut ? "timed out" : (result.failure ?? `turn ${result.turnEnd}${code}`);
+  return `${why}${result.error ? ` (${result.error})` : ""}`;
 }

@@ -2,13 +2,20 @@
 // `launcher`): why it is not running, why it failed, or why it is held back. The planner's Reason
 // in the wire form: times as RFC 3339 strings, durations in milliseconds.
 
-import type { AccountNotTakenIn, Reason } from "./plan.ts";
+import type { AccountNotTakenIn, Reason, StartFailure } from "./plan.ts";
+
+/** A seat's last launch, which failed: when, its class, and the adapter's words (operators only). */
+interface FailureView {
+  at: string;
+  reason: string | null;
+  message: string;
+}
 
 export type LauncherView =
   | { code: "not_registered"; last_error: string | null; device: string | null }
-  | { code: "backoff"; until: string; restarts: number }
+  | ({ code: "backoff"; until: string; restarts: number } & Partial<FailureView>)
   | { code: "waiting_for_session"; session_id: string; since: string; next_at: string }
-  | { code: "too_many_restarts"; restarts: number; window_ms: number }
+  | ({ code: "too_many_restarts"; restarts: number; window_ms: number } & Partial<FailureView>)
   | { code: "requires_missing"; path: string }
   | { code: "host_untrusted"; cwd: string }
   | ({ code: "account_not_taken_in"; kind: string } & AccountNotTakenIn)
@@ -17,13 +24,7 @@ export type LauncherView =
   | { code: "limit_instances"; max: number }
   | { code: "limit_running"; prefix: string; max: number }
   | { code: "limit_starts_per_hour"; max: number; next_at: string }
-  | {
-      code: "start_failed";
-      at: string;
-      reason: string | null;
-      retry: "on_message" | "none";
-      message: string;
-    }
+  | ({ code: "start_failed"; retry: "on_message" | "none" } & FailureView)
   | {
       code:
         | "config_invalid"
@@ -39,12 +40,23 @@ export type LauncherView =
 
 const iso = (ms: number) => new Date(ms).toISOString();
 
+const failureView = ({ at, reason = null, message = "" }: Partial<StartFailure>) =>
+  at === undefined ? {} : { at: iso(at), reason, message };
+
 /** The state object's `launcher` for a reason; null when there is none. */
 export function launcherView(reason: Reason | null): LauncherView | null {
   if (reason === null) return null;
   switch (reason.code) {
     case "backoff":
-      return { code: "backoff", until: iso(reason.until), restarts: reason.restarts };
+      return {
+        ...{ code: "backoff", until: iso(reason.until), restarts: reason.restarts },
+        ...failureView(reason),
+      };
+    case "too_many_restarts":
+      return {
+        ...{ code: "too_many_restarts", restarts: reason.restarts, window_ms: reason.window_ms },
+        ...failureView(reason),
+      };
     case "waiting_for_session":
       return {
         code: "waiting_for_session",
@@ -62,7 +74,6 @@ export function launcherView(reason: Reason | null): LauncherView | null {
         retry: reason.retry,
         message: reason.message,
       };
-    case "too_many_restarts":
     case "requires_missing":
     case "host_untrusted":
     case "account_not_taken_in":
@@ -83,10 +94,14 @@ export function launcherView(reason: Reason | null): LauncherView | null {
  */
 const FREE_TEXT = new Set(["path", "cwd", "message", "wanted", "accounts"]);
 
-/** The launcher's account for a caller that is no operator: without account directories (4.14). */
+/**
+ * The launcher's account for a caller that is no operator: without account directories, and without
+ * the adapter's words, which may name a person's paths (4.14).
+ */
 export function launcherForOthers(view: LauncherView | null): LauncherView | null {
-  if (view?.code !== "account_not_taken_in") return view;
-  const { wanted: _w, accounts: _a, ...rest } = view;
+  // Another device's seat has none, an older version's not even the key.
+  if (view == null) return view;
+  const { wanted: _w, accounts: _a, message: _m, ...rest } = view as Record<string, unknown>;
   return rest as LauncherView;
 }
 

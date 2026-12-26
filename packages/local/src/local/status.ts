@@ -25,7 +25,7 @@ import type { BatchesFull } from "./delivery.ts";
 import { resolveMessageId } from "./message-ids.ts";
 import type { RulesState } from "./rules-store.ts";
 import type { SeatSignals } from "./signals.ts";
-import type { SeatState, States } from "./states.ts";
+import type { Attention, HostNote, SeatState, States } from "./states.ts";
 import type { InstanceRecord, SeatRecord } from "./store/identities.ts";
 import type { Store } from "./store/store.ts";
 import type { UsageLeft, UsageLimits } from "./usage.ts";
@@ -95,6 +95,11 @@ export interface SeatStatus {
   title_by: DescribedBy | null;
   about_by: DescribedBy | null;
   waiting_for: string | null;
+  /**
+   * The error that ended its last turn, while it is blocked on that (4.16), or null. This computer's
+   * seats only: not sent to a cloud or a hub, and null for another device's seat.
+   */
+  attention: Attention | null;
   /** Unclaimed sessions of the same name (4.2). */
   /** `pid` is null for a per_batch host's conversation with no process now (4.14). */
   same_name: { session_id: string; pid: number | null; name: string | null }[];
@@ -111,8 +116,12 @@ export interface SeatStatus {
    * device's).
    */
   reply_blocked: string | null;
+  /** Its host's adapter does not find its session: its messages wait (4.14). Absent when it does. */
+  session_not_found?: true;
   /** Its batches not finished, once at the limit and nothing more is pushed (4.14), or null. */
   batches_full: BatchesFull | null;
+  /** What its adapter notes of its host at work, for a person to know (4.14); null for nothing. */
+  host_note: HostNote | null;
   launcher: LauncherView | null;
   /** How to open it the host's own way (4.14 `open`): only an instance batolin started. */
   open: { argv: string[]; env: Record<string, string> } | null;
@@ -217,6 +226,8 @@ export interface StatusOptions {
   nameMismatch?: (line: string, seat: string) => string | null;
   /** Whether the seat goes with its session's name (Adapters.followsName). */
   followsName?: (line: string, seat: string) => boolean | null;
+  /** Whether its adapter does not find its session (Adapters.sessionNotFound). */
+  sessionNotFound?: (line: string, seat: string) => boolean;
   /** Its unfinished batches when at the limit (Delivery.batchesFull). */
   batchesFull?: (line: string, seat: string) => BatchesFull | null;
   /** The `open_command` its adapter declared for a host kind (4.14), or null. */
@@ -399,11 +410,13 @@ function unknownObject(line: string, seat: string, kind: "seat" | "source"): unk
     usage: null,
     ...NOT_DESCRIBED,
     waiting_for: null,
+    attention: null,
     same_name: null,
     name_mismatch: null,
     follows_name: null,
     reply_blocked: null,
     batches_full: null,
+    host_note: null,
     launcher: null,
     open: null,
   };
@@ -783,11 +796,14 @@ export class Status {
       usage: this.o.usage?.seatLeft(line, seat) ?? [],
       ...store.descriptions.get(line, seat),
       waiting_for: state === "blocked" ? (view?.waitingFor ?? null) : null,
+      attention: state === "blocked" ? (view?.attention ?? null) : null,
       same_name: this.o.sameName?.(line, seat) ?? [],
       name_mismatch: this.o.nameMismatch?.(line, seat) ?? null,
       follows_name: this.o.followsName?.(line, seat) ?? null,
       reply_blocked: this.o.replyBlocked?.(line, seat, instance?.instance ?? null) ?? null,
+      ...(this.o.sessionNotFound?.(line, seat) === true ? { session_not_found: true } : {}),
       batches_full: this.o.batchesFull?.(line, seat) ?? null,
+      host_note: view?.hostNote ?? null,
       launcher,
       open: instance === null ? null : this.openOf(instance),
     };
@@ -1664,7 +1680,7 @@ export class Status {
 function followSignature(o: StatusObject): string {
   return "instance" in o
     ? JSON.stringify([
-        ...[o.state, o.waiting_for, o.instance, o.capabilities, o.launcher],
+        ...[o.state, o.waiting_for, o.attention, o.instance, o.capabilities, o.launcher],
         ...[o.title, o.title_by, o.about, o.about_by],
       ])
     : JSON.stringify([o.state, o.since]);

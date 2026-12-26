@@ -50,6 +50,17 @@ describe("units", () => {
       ),
       "NAME    STATE\na       idle\nlonger  x\n",
     );
+    // By the columns a terminal gives them: a Chinese character takes two.
+    assert.equal(
+      table(
+        ["NAME", "STATE"],
+        [
+          ["登录页", "idle"],
+          ["longer", "x"],
+        ],
+      ),
+      "NAME    STATE\n登录页  idle\nlonger  x\n",
+    );
   });
 
   // Fails if a per-session host variable survives, or a user's own variable is dropped.

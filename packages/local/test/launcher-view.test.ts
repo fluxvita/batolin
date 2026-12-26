@@ -4,9 +4,30 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Reason } from "../src/launcher/plan.ts";
-import { launcherNoticeFields, launcherView } from "../src/launcher/view.ts";
+import { launcherForOthers, launcherNoticeFields, launcherView } from "../src/launcher/view.ts";
 
 const T = Date.parse("2026-12-02T10:00:00.000Z");
+
+// Fails if another session gets the adapter's words on a failed launch, which may name a person's
+// directories (4.14: for operators only); or a notice does; or they lose its class and time.
+test("a launch's failure: its words are for the operator alone", () => {
+  const failure = { at: T, reason: "not_started", message: "no /home/alice/bin/codex" };
+  const at = "2026-12-02T10:00:00.000Z";
+  for (const reason of [
+    { code: "backoff", until: T, restarts: 2, ...failure },
+    { code: "too_many_restarts", restarts: 5, window_ms: 600_000, ...failure },
+    { code: "start_failed", retry: "none", ...failure },
+  ] as const) {
+    const view = launcherView(reason) as Record<string, unknown>;
+    assert.deepEqual(
+      [view["at"], view["reason"], view["message"]],
+      [...[at, "not_started", "no /home/alice/bin/codex"]],
+    );
+    const { message: _m, ...others } = view;
+    assert.deepEqual(launcherForOthers(view as never), others);
+    assert.deepEqual(launcherNoticeFields(view as never), others);
+  }
+});
 
 // Fails if a code's parameters are lost or not in the wire form.
 test("each reason in the wire form", () => {

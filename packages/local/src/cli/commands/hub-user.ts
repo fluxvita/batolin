@@ -13,6 +13,8 @@ import { askInTerminal, confirmHere, inTerminal, lanDevice } from "../confirming
 import { viaHub } from "../hub-connection.ts";
 import { visible } from "../picker.ts";
 import { type Submitted, showable } from "../proposal-wait.ts";
+import type { Language } from "../words/catalogue.ts";
+import { confirmWords } from "../words/confirm.ts";
 
 /** The hub's address as another computer gives it; null when only this one's own is known. */
 function addressOf(ctx: CommandContext): string | null {
@@ -29,30 +31,38 @@ function addressOf(ctx: CommandContext): string | null {
 }
 
 /** What the administrator reads with the code: it is shown this once. */
-export function pairCodeText(name: string, code: string, address: string | null): string {
+export function pairCodeText(
+  name: string,
+  code: string,
+  address: string | null,
+  language: Language,
+): string {
+  const say = confirmWords(language);
+  const account = `lan:${name}`;
   return [
-    `added lan:${name}. This is their pairing code. It is shown only now, works once, and for 24 hours:`,
+    say("code_added", { account }),
     "",
     `  ${code}`,
     "",
-    `Give it to ${name} yourself, by a way you trust: whoever uses it first is lan:${name}. On their computer:`,
-    `  batolin device join --lan ${address ?? "<this hub's address>"} --pair -`,
-    "It asks for the code there, so that the code does not stay in the shell's history.",
-    "You are told when it is used. Lost, or not used in time: run this command again for a new one.",
+    say("code_give", { name, account }),
+    `  batolin device join --lan ${address ?? say("code_address")} --pair -`,
+    say("code_asks"),
+    say("code_told", { name }),
   ].join("\n");
 }
 
 /** What the administrator reads with a reset code: it is shown this once. */
-export function resetCodeText(name: string, code: string): string {
+export function resetCodeText(name: string, code: string, language: Language): string {
+  const say = confirmWords(language);
   return [
-    `lan:${name}'s confirm keys are void. This is their reset code. It is shown only now, works once, and for an hour:`,
+    say("reset_done", { account: `lan:${name}` }),
     "",
     `  ${code}`,
     "",
-    `Give it to ${name} yourself, by a way you trust. On one of their computers:`,
+    say("reset_give", { name }),
     "  batolin device confirm-key reset --code -",
-    "It asks for the code there, so that the code does not stay in the shell's history.",
-    "You are told when it is used. Lost, or not used in time: run this command again for a new one.",
+    say("code_asks"),
+    say("reset_told", { name }),
   ].join("\n");
 }
 
@@ -81,10 +91,16 @@ async function codeConfirmed(
     );
   }
   const client = await ctx.connect();
-  const submitted = (await viaHub(ctx, client, "cloud.propose", {
-    kind: o.kind,
-    params: { name: o.name },
-  })) as Submitted;
+  const submitted = (await viaHub(
+    ctx,
+    client,
+    "cloud.propose",
+    {
+      kind: o.kind,
+      params: { name: o.name },
+    },
+    "en",
+  )) as Submitted;
   if (!showable(submitted)) {
     throw new RequestError({ code: "internal", message: "cloud.propose gave no proposal id" });
   }
@@ -94,7 +110,8 @@ async function codeConfirmed(
     submitted,
     kind: o.kind,
     passphraseFile,
-    ask: inTerminal(ctx) ? (q) => askInTerminal(ctx, q) : null,
+    language: "en",
+    ask: inTerminal(ctx) ? (q) => askInTerminal(ctx, q, "en") : null,
     onAnswer: (answer) => {
       code = answer[o.field];
     },
@@ -135,7 +152,7 @@ export async function resetByAdministrator(
   });
   if (typeof code === "number") return code;
   ctx.emit({ state: "reset", account: `lan:${name}`, reset_code: code }, () =>
-    resetCodeText(name, code),
+    resetCodeText(name, code, "en"),
   );
   return EXIT.ok;
 }
@@ -156,7 +173,7 @@ export const hubUserAdd: Command = {
     if (typeof pair_code === "number") return pair_code;
     const address = addressOf(ctx);
     ctx.emit({ state: "added", account: `lan:${name}`, pair_code, address }, () =>
-      pairCodeText(name, pair_code, address),
+      pairCodeText(name, pair_code, address, "en"),
     );
     return EXIT.ok;
   },
@@ -168,7 +185,7 @@ export const hubUserLs: Command = {
   usage: "batolin hub user ls",
   async run(ctx, { positionals }) {
     if (positionals.length > 0) throw new UsageError("takes no arguments");
-    const d = await lanDevice(ctx, "batolin hub user ls", false);
+    const d = await lanDevice(ctx, "batolin hub user ls", "en", false);
     const users = (await d.control("user.list")) as unknown as ListedUser[];
     ctx.emit(users, () =>
       users

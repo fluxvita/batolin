@@ -143,7 +143,7 @@ test("status and seat show", () => {
     same_name: [{ session_id: ODD, pid: null, name: ODD }],
     open: { argv: ["claude", ODD], env: { CLAUDE_CONFIG_DIR: ODD } },
   };
-  for (const cell of row(o)) one(cell);
+  for (const cell of row(o, "en")) one(cell);
   const shown = showSeat(o);
   for (const line of shown.split("\n")) assert.doesNotMatch(line, /^error|[\p{Cc}\p{Cf}]/u);
   assert.match(shown, /^open: .*not to be copied/m);

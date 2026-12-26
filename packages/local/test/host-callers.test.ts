@@ -26,14 +26,17 @@ import { declaration as dsh } from "../src/adapters/dsh/declaration.ts";
 import { main } from "../src/cli/main.ts";
 import { inHostSession } from "../src/cli/session-env.ts";
 import { BUILTIN_HOSTS } from "../src/local/builtin-adapters.ts";
-import { BUILTIN_HOST_PROCESS, insideHost } from "../src/local/host-process.ts";
+import { BUILTIN_HOST_PROCESS, hostByFeatures, insideHost } from "../src/local/host-process.ts";
 import { localParts, type Registry } from "../src/local/process.ts";
 import { parseLstart } from "../src/local/process-start.ts";
 import {
   commandLine,
+  type HostProcess,
   isResident,
+  looksLikeHostProcess,
   ProcessSnapshots,
   parseProcessTable,
+  runsManySessions,
 } from "../src/local/proctree.ts";
 import { runPs } from "../src/local/ps.ts";
 import type { Store } from "../src/local/store/store.ts";
@@ -89,6 +92,23 @@ const SESSIONS: [string, string, string, string][] = [
     "codex",
     "/Users/alice/.codex/packages/app-server-daemon/current/bin/codex app-server --listen unix://",
   ],
+  ["opencode", "opencode", "opencode", "/Users/alice/.opencode/bin/opencode"],
+  ["opencode for a seat's batch", "opencode", "opencode", "opencode acp"],
+  ["opencode by npm", "opencode", "node", `${NODE} ${NPM}/bin/opencode`],
+  // It runs the sessions of others: their commands are its children.
+  ["opencode's server", "opencode", "opencode", "opencode serve --port 0"],
+  // npm's @opencode/cli: its program is named so on macOS and Linux too, and each process of it has
+  // a server below it, where the sessions' commands run.
+  ["opencode of @opencode/cli", "opencode", "opencode.exe", `${NPM}/bin/opencode acp`],
+  ["its other name", "opencode", "opencode.exe", "opencode2"],
+  // Linux names a process by the link it was started by.
+  ["its other name on Linux", "opencode", "opencode2", "/usr/bin/opencode2 acp"],
+  [
+    "its server",
+    "opencode",
+    "opencode.exe",
+    `${NPM}/lib/node_modules/@opencode/cli/bin/opencode.exe serve --stdio --port 0`,
+  ],
   ["agy", "antigravity", "agy", "/Users/alice/.local/bin/agy --conversation 26075eb0"],
   [
     "Antigravity's app",
@@ -97,6 +117,13 @@ const SESSIONS: [string, string, string, string][] = [
     "/Applications/Antigravity.app/Contents/Resources/bin/language_server --standalone --subclient_type hub",
   ],
   ["a claude no adapter lists", "claude-code", "claude", "claude -p"],
+  ["a claude of npm's", "claude-code", "claude.exe", "/n/claude-code/bin/claude.exe -p"],
+  [
+    "a claude of its installer's",
+    "claude-code",
+    "2.1.358",
+    "/Users/alice/.local/share/claude/versions/2.1.358 --session-id 1",
+  ],
   // The words of a host's background process, anywhere but in their place, are a prompt's.
   ["a claude told of the daemon", "claude-code", "claude", "claude -p why does daemon run fail"],
   ["a claude with an option first", "claude-code", "claude", "claude --debug daemon run"],
@@ -242,6 +269,114 @@ describe("who runs a command, by the processes above it (4.2)", () => {
     const d = testDeclaration("other");
     await s.adapter({ ...d, host_process: { ...d.host_process, exe: ["other"] } });
     assert.equal((await s.hello({ pid: 300 })).what, "unclaimed");
+  });
+});
+
+/**
+ * Each host as it is installed: what ps calls its program, how a person starts it, and the path by
+ * which it starts itself again. A new host has a line for each way to install it.
+ */
+const INSTALLED: Record<string, [how: string, name: string, ...lines: string[]][]> = {
+  "claude-code": [
+    [
+      "npm",
+      "claude.exe",
+      "claude",
+      "/n/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe --session-id 1",
+    ],
+    ["Homebrew", "claude", "claude", "/opt/homebrew/Caskroom/claude-code/2.1.352/claude -p x"],
+    [
+      "its installer",
+      "2.1.358",
+      // As it is typed.
+      "claude",
+      "/Users/alice/.local/bin/claude",
+      "/Users/alice/.local/share/claude/versions/2.1.358 -p x",
+    ],
+  ],
+  codex: [
+    ["npm", "node", "node /n/bin/codex", "node /n/lib/node_modules/@openai/codex/bin/codex.js"],
+    ["npm, its program", "codex", "codex", "/n/@openai/codex-darwin-arm64/vendor/codex exec -"],
+    ["Homebrew", "codex", "codex", "/opt/homebrew/Caskroom/codex/0.180.0/bin/codex app-server"],
+  ],
+  dsh: [
+    ["npm", "node", "node /n/bin/dsh", "node /n/lib/node_modules/@deepseek-ai/dsh/lib/bin.js"],
+    ["its installer", "node", "node /Users/alice/.local/share/dsh/bin/dsh", "node ./dsh web"],
+  ],
+  antigravity: [["its installer", "agy", "agy", "/Users/alice/.local/bin/agy --conversation 1"]],
+  opencode: [
+    ["npm", "opencode.exe", "opencode", "/n/@opencode/cli/bin/opencode.exe serve --stdio"],
+    ["Homebrew", "opencode", "opencode", "/opt/homebrew/bin/opencode serve --stdio"],
+    ["its installer", "opencode", "opencode", "/Users/alice/.opencode/bin/opencode serve --stdio"],
+  ],
+};
+
+describe("each host's processes, however it was installed (4.2)", () => {
+  const of = (exe: string, args: string) => ({ ppid: 1, uid: 501, start: null, exe, args });
+  const CLAUDE = "/Users/alice/.local/share/claude/versions/2.1.358";
+
+  // Fails if a program is taken for Claude Code by a version for a name, by another directory, or by
+  // a path it was given: a person in it could no longer do what only they may.
+  it("by where the program is: the program itself, and there alone", () => {
+    for (const [exe, args, host] of [
+      ["2.1.358", `${CLAUDE} --session-id 1`, "claude-code"],
+      // A home directory with a space in it, cut by ps.
+      ["2.1.358", `/Users/al ice/.local/share/claude/versions/2.1.358 -p x`, "claude-code"],
+      ["2.1.358", "/opt/other/versions/2.1.358 --serve", null],
+      ["2.1.358", "/opt/claude/versions/deep/2.1.358", null],
+      ["2.1.358", "2.1.358 run", null],
+      ["vim", `/usr/bin/vim ${CLAUDE}`, null],
+      ["ls", `ls ${CLAUDE}`, null],
+      ["node", `/usr/bin/node /srv/x.js ${CLAUDE}`, null],
+    ] as const)
+      assert.equal(hostByFeatures(of(exe, args)), host, args);
+  });
+
+  // Its resident daemon is none of one session's processes there either.
+  it("what is told by the words after it", () => {
+    const h = BUILTIN_HOST_PROCESS.find((x) => x.host === "claude-code")
+      ?.hostProcess as HostProcess;
+    assert.equal(looksLikeHostProcess("2.1.358", `${CLAUDE} daemon run`, h), false);
+    assert.equal(looksLikeHostProcess("2.1.358", `${CLAUDE} -p daemon run`, h), true);
+  });
+
+  // Fails if a host is added and nobody said what its programs are called; or one, started by a
+  // person or by itself, is not known for that host's.
+  it("known by name, all of them", () => {
+    assert.deepEqual(Object.keys(INSTALLED).sort(), [...BUILTIN_HOSTS].sort());
+    for (const [host, ways] of Object.entries(INSTALLED))
+      for (const [how, exe, ...lines] of ways)
+        for (const args of lines)
+          assert.equal(hostByFeatures(of(exe, args)), host, `${host}, ${how}: ${args}`);
+  });
+});
+
+it("a path is gone by only where the command line begins with one (4.14 exe_paths)", () => {
+  const h = BUILTIN_HOST_PROCESS.find((x) => x.host === "claude-code")?.hostProcess as HostProcess;
+  const is = (args: string) => looksLikeHostProcess("2.1.358", args, h);
+  assert.equal(is("/x/claude/versions/2.1.358 -p x"), true);
+  assert.equal(is("./x/claude/versions/2.1.358 -p x"), false);
+});
+
+describe("a process of one session, or of several (4.2)", () => {
+  // Fails if OpenCode's server, with the sessions of others in it, is taken for one session's own
+  // process; or the process of a seat's batch is not.
+  it("opencode serve and opencode acp", () => {
+    const h = BUILTIN_HOST_PROCESS.find((x) => x.host === "opencode")?.hostProcess as HostProcess;
+    const of = (args: string) => [
+      looksLikeHostProcess("opencode", args, h),
+      runsManySessions("opencode", args, h),
+    ];
+    assert.deepEqual(of("opencode serve --port 0"), [false, true]);
+    assert.deepEqual(of("opencode acp"), [true, false]);
+    assert.deepEqual(of("opencode run serve it"), [true, false]);
+    // The same of npm's, whose program has another name.
+    const npm = (args: string) => [
+      looksLikeHostProcess("opencode.exe", args, h),
+      runsManySessions("opencode.exe", args, h),
+    ];
+    assert.deepEqual(npm("/n/bin/opencode acp"), [true, false]);
+    assert.deepEqual(npm("/n/@opencode/cli/bin/opencode.exe serve --stdio"), [false, true]);
   });
 });
 
