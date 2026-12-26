@@ -19,6 +19,7 @@ const RELEASES: Readonly<Record<string, string>> = {
   "v0.2.2": "33a9405b7ef8fc17b66858f8ef04cb9d6746e091",
   "v0.2.3": "bc1564ea929792e297e5fd109e780c888941ef14",
   "v0.2.4": "19e6978f24ba7c6a5e7f84528bb2c8de0e46796b",
+  "v0.3.0": "9cf9af85526778164a800cd264dd58750fbe4354",
 };
 
 /** The commit `tag` is on in this clone; null without the tag (a shallow one's, as CI's). */
