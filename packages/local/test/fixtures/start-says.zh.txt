@@ -25,7 +25,7 @@ other_version_entry: 启动起来的后台进程是 0.3.0 版，不是 0.4.0（h
 enabled_again: batolin 之前停用了，现在重新启用
 after_hub: 检查这台电脑上的中枢
 to_hub: 重新连上这台电脑的中枢
-looking: 查找 Claude Code、dsh 和 Antigravity
+looking: 查找你的 Agent 程序
 gave_up: 什么都没有做：你放弃了
 version_is: 0.3.0 版
 version_older: 旧版本
@@ -74,6 +74,7 @@ host_in: dsh：在用
 host_taken: dsh：开始用
 codex_taken: dsh：开始用。只用在 batolin 启动的席位上，你自己打开的会话现在还看不到
 dsh_taken: dsh：开始用。要让你自己打开的会话也能加入，把 batolin 的插件装进一个 profile：batolin account add --host dsh --profile <name>
+seats_turned_on: dsh：已打开。只用在 batolin 启动的席位上，你自己打开的会话现在还看不到
 host_on: dsh：开着；插件 updated
 host_turned_on: dsh：已打开；插件 updated
 host_on_why: dsh：开着；插件 updated：EACCES
@@ -82,6 +83,7 @@ host_not_on: dsh：没能打开：EACCES
 no_directory_antigravity: 现在用不了：/opt/bin/dsh 不是目录（是文件，或者是指向不存在的地方的链接）。改好之后再执行 batolin start
 no_config_antigravity: 还用不了：没有 ~/.gemini/config。打开一次 Antigravity（应用或 agy 都行），再执行 batolin start
 plugin_antigravity: 把 batolin 的插件装进 Antigravity
+host_alone_on: dsh：开着
 plugin_dsh: 把 batolin 的插件装进 dsh
 dsh_put: dsh：batolin 的插件已经装进 web。正开着的 dsh 要重启才会用上它
 dsh_back: dsh：batolin 的插件已经装进 web

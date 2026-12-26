@@ -136,6 +136,7 @@ describe("the state object (4.14)", () => {
         follows_name: null,
         reply_blocked: null,
         batches_full: null,
+        host_note: null,
         failed_deliveries: 0,
         title: null,
         about: null,

@@ -4,6 +4,7 @@ import { otherVersion } from "../src/cli/doctor-lan.ts";
 import { remoteWildcardLine, wildcardChecks, wildcardLine } from "../src/cli/doctor-wildcard.ts";
 import { endingLineText, stoppedRemovalText, undeclaredSeatText } from "../src/cli/ending-lines.ts";
 import { forYouLine } from "../src/cli/for-you.ts";
+import { hostNote, readOnlyFinding } from "../src/cli/host-note.ts";
 import { joinRefusedLine } from "../src/cli/joins-refused.ts";
 import { blockedFinding, blockedNote } from "../src/cli/reply-blocked.ts";
 import { startFailure, waitingForSession } from "../src/cli/text.ts";
@@ -47,10 +48,14 @@ const said = (language: Language): (string | null)[] => {
       ...(["dev", "team", l] as const),
     ),
     ...[...why, "socket_failed", "no_tool", "odd"].flatMap((r) => [
-      blockedFinding(r, null, l),
-      blockedFinding(r, "EMFILE", l),
-      blockedNote(r, l),
+      ...["codex", "opencode"].flatMap((host) => [
+        blockedFinding(r, null, l, host),
+        blockedFinding(r, "EMFILE", l, host),
+        blockedNote(r, l, host),
+      ]),
     ]),
+    ...["retrying", "read_only_for_now", "odd"].map((note) => hostNote({ note, batches: 0 }, l)),
+    readOnlyFinding(NAME, { note: "read_only_for_now", batches: 3 }, l),
     endingLineText({ line: "team", by: NAME, clears_at: 1_800_000_000_000 } as never, l),
     endingLineText({ line: "team", by: null, clears_at: 1_800_000_000_000 } as never, l),
     endingLineText({ line: "team", by: null, clears_at: null } as never, l),

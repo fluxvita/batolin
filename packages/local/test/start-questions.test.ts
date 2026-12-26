@@ -115,6 +115,7 @@ function rig(language: Language, r: Rig = {}) {
       single("codex", `${HOME}/.codex`, "default"),
       single("codex", `${HOME}/codex-2`, "scan", true),
       single("codex", `${HOME}/codex-3`, "env"),
+      single("opencode", null, "home"),
     ],
     before: false,
     declined: () => false,

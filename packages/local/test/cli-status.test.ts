@@ -524,6 +524,7 @@ describe("batolin status: names on other devices (4.13, 4.14 remote_reason)", ()
     same_name: [],
     name_mismatch: null,
     batches_full: null,
+    host_note: null,
     failed_deliveries: 0,
     launcher: null,
     open: null,

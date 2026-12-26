@@ -145,6 +145,7 @@ describe("batolin start", () => {
       "claude-code",
       "codex",
       "dsh",
+      "opencode",
     ]);
     for (const h of Object.values(json.hosts) as { exe: unknown; tried: unknown }[]) {
       assert.ok(h.exe === null || typeof h.exe === "string");
@@ -2149,5 +2150,49 @@ describe("batolin start: several computers (4.13, decision 0041)", () => {
       assert.match(r.stderr, /for an operator/);
     }
     assert.equal(existsSync(join(s.home, ".claude", "settings.json")), false, "nothing done");
+  });
+});
+
+describe("batolin start: OpenCode, a host with one login and nothing to put into it (0027)", () => {
+  const openCode = (json: Record<string, unknown> | null) =>
+    ((json?.["accounts"] ?? []) as Record<string, unknown>[]).find((a) => a["host"] === "opencode");
+  /** An `opencode` that says its version and nothing else. */
+  const withProgram = (home: string, env: NodeJS.ProcessEnv) => {
+    const bin = join(home, "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, "opencode"), "#!/bin/sh\necho 2.6.7\n", { mode: 0o755 });
+    return { ...env, PATH: `${bin}:${env["PATH"] ?? ""}` };
+  };
+
+  // Fails if --yes takes it in, which a person chooses, or it is not listed where its program is.
+  it("--yes: listed when found, never taken in; not found: not listed", async (t) => {
+    const s = await serve(t);
+    assert.equal(
+      openCode(JSON.parse((await cli(["start", "--yes", "--json"], s.env)).stdout)),
+      undefined,
+    );
+    const r = await cli(["start", "--yes", "--json"], withProgram(s.home, s.env));
+    const listed = openCode(JSON.parse(r.stdout));
+    assert.deepEqual([listed?.["selected"], listed?.["scan"]], [false, null], r.stderr);
+    const config = JSON.parse(readFileSync(join(s.sb.home, "config.json"), "utf8"));
+    assert.equal(config.adapters?.opencode?.enabled, undefined);
+  });
+
+  // Fails if a Yes does not turn it on, looks for Antigravity's plugin for it, or writes where
+  // OpenCode keeps its own.
+  it("chosen: turned on, with nothing written into OpenCode's own", async (t) => {
+    const s = await serve(t);
+    const term = terminal({ raw: false });
+    const run = startIn({ ...s, env: withProgram(s.home, s.env) }, term, []);
+    await term.type("Take in", "n\n");
+    await term.type("Should batolin work with OpenCode too? [y/N]", "y\n");
+    await term.type("Pick a default line", "\n");
+    const { json } = await run;
+    const taken = openCode(json);
+    assert.deepEqual([taken?.["scan"], taken?.["hook"]], ["added", null], term.out());
+    const config = JSON.parse(readFileSync(join(s.sb.home, "config.json"), "utf8"));
+    assert.equal(config.adapters.opencode.enabled, true);
+    assert.equal(existsSync(join(s.home, ".config")), false);
+    assert.equal(existsSync(join(s.home, ".gemini")), false);
   });
 });

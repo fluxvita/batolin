@@ -14,6 +14,10 @@ import {
   SESSION_ENV as CLAUDE_CODE_SESSION_ENV,
 } from "../adapters/claude-code/declaration.ts";
 import { HOST as CODEX, SESSION_ENV as CODEX_SESSION_ENV } from "../adapters/codex/declaration.ts";
+import {
+  HOST as OPENCODE,
+  SESSION_ENV as OPENCODE_SESSION_ENV,
+} from "../adapters/opencode/declaration.ts";
 import { hostAbove, insideHost } from "../local/host-process.ts";
 import { ancestors, ProcessSnapshots } from "../local/proctree.ts";
 
@@ -23,6 +27,7 @@ export const BUILT_IN_SESSION_ENV: readonly { host: string; env: readonly string
   // A command an Antigravity conversation runs (4.11): a session, never an operator (4.2).
   { host: ANTIGRAVITY, env: ANTIGRAVITY_SESSION_ENV },
   { host: CODEX, env: CODEX_SESSION_ENV },
+  { host: OPENCODE, env: OPENCODE_SESSION_ENV },
 ];
 
 /** The session hint from the built-in adapters' session variables: the first one set. */

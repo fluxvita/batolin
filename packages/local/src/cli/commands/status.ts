@@ -23,6 +23,7 @@ import {
   undeclaredSeatText,
 } from "../ending-lines.ts";
 import { forYouLine } from "../for-you.ts";
+import { type HostNoteView, hostNote } from "../host-note.ts";
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
 import { askLineWords } from "../line-words.ts";
 import { short } from "../names.ts";
@@ -98,6 +99,8 @@ function launcherSays(o: StateObject, language: Language): string | null {
 /** The states a person has something to do about, or to know of, marked for them. */
 const STATE_MARKS: Readonly<Record<string, State>> = { failed: "failed", blocked: "attention" };
 
+const hostOf = (o: StateObject) => (typeof o["host"] === "string" ? o["host"] : null);
+
 /** What a seat's row notes: waiting for a person, the launcher's account, unconfirmed ones. */
 function note(o: StateObject, language: Language): string {
   const say = statusWords(language);
@@ -123,7 +126,10 @@ function note(o: StateObject, language: Language): string {
       );
     }
   }
-  if (typeof o["reply_blocked"] === "string") parts.push(blockedNote(o["reply_blocked"], language));
+  if (typeof o["reply_blocked"] === "string")
+    parts.push(blockedNote(o["reply_blocked"], language, hostOf(o)));
+  const host = o["host_note"];
+  if (host) parts.push(hostNote(host as HostNoteView, language));
   if (o["session_not_found"] === true) parts.push(say("not_found"));
   const launcher = launcherSays(o, language);
   if (launcher !== null) parts.push(say("launcher", { text: launcher }));
@@ -523,7 +529,10 @@ export function showSeat(o: StateObject): string {
     ...(stopped === null ? [] : [`${stopped.text} (since ${stopped.since})`]),
     `same-name sessions: ${list(sameName.map((s) => `${quoted(s.name)} (session ${seen(s.session_id)}${s.pid === null ? "" : `, pid ${s.pid}`})`))}`,
     `session name: ${typeof o["name_mismatch"] === "string" ? `${quoted(o["name_mismatch"])} (not this seat's)` : "-"}`,
-    ...(typeof o["reply_blocked"] === "string" ? [blockedNote(o["reply_blocked"], "en")] : []),
+    ...(typeof o["reply_blocked"] === "string"
+      ? [blockedNote(o["reply_blocked"], "en", hostOf(o))]
+      : []),
+    ...(o["host_note"] ? [hostNote(o["host_note"] as HostNoteView, "en")] : []),
     ...(o["session_not_found"] === true ? [statusWords("en")("not_found")] : []),
     `launcher: ${launcherSays(o, "en") ?? "-"}`,
     `open: ${open === null ? "-" : openText(open)}`,

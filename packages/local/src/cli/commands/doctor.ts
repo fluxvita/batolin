@@ -86,6 +86,7 @@ import {
   undeclaredSeatText,
 } from "../ending-lines.ts";
 import { hookChecks } from "../hook-check.ts";
+import { type HostNoteView, READ_ONLY_BATCHES, readOnlyFinding } from "../host-note.ts";
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
 import { chosenLanguage, PASSED_OVER } from "../language.ts";
 import { otherPlugins } from "../loaded-plugins.ts";
@@ -432,6 +433,7 @@ interface SeatObject {
   session_not_found?: true;
   batches_full?: { batches: number; since: string; launched: boolean } | null;
   failed_deliveries?: number | null;
+  host_note?: HostNoteView | null;
   /** The instance's account, its configuration directory (an operator's object, 4.14). */
   account?: string | null;
 }
@@ -571,6 +573,7 @@ export function seatChecks(
             o.reply_blocked,
             cause === undefined ? null : shown(cause),
             language,
+            o.host ?? null,
           ),
         }),
       });
@@ -589,6 +592,16 @@ export function seatChecks(
           batches: String(batches),
           time: shown(since),
         }),
+      });
+    }
+    // A seat that is to change files, and has not for some batches (4.11 "OpenCode").
+    const noted = o.host_note;
+    if (noted?.note === "read_only_for_now" && noted.batches >= READ_ONLY_BATCHES) {
+      found.push({
+        level: "warning",
+        code: "read_only_for_now",
+        host: o.host ?? o.line,
+        message: readOnlyFinding(where, noted, language),
       });
     }
     // 4.16: its last turn ended in an error, and what it was given is not done.

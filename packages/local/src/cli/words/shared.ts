@@ -20,6 +20,11 @@ export const en = {
   dsh_no_key: "dsh has no API key for this seat's provider: store it in dsh (dsh web, Models)",
   dsh_signed_out: "dsh is not signed in to DeepSeek: sign in with dsh",
   dsh_key_refused: "dsh's API key was refused: put in one that works",
+  // As the OpenCode adapter gives them (adapters/opencode/rules.ts), word for word.
+  opencode_account:
+    "OpenCode is logged in to an OpenCode account, which brings settings of its own, so this seat is not started. Log out: opencode auth logout opencode (your own OpenCode is logged out too). Then log in with a provider's key: opencode auth login opencode-go",
+  opencode_server:
+    "OpenCode is logged in to {server}, which brings settings of its own, so this seat is not started. Log out of it in OpenCode (yours is logged out too), and log in with a provider's key",
   start_backoff:
     "could not be started at {at} ({why}); it is tried again at {time}, or now with {command}",
   start_on_message:
@@ -37,8 +42,13 @@ export const en = {
   mute_cause: "it receives messages and cannot answer them: {why} ({cause}); {fix}",
   mute_unknown:
     "its session cannot answer, for a reason this command does not know ({reason}): update batolin",
+  mute_tool:
+    "it receives messages and cannot answer them, as batolin's tool does not work for it: {why}; {fix}",
+  mute_tool_cause:
+    "it receives messages and cannot answer them, as batolin's tool does not work for it: {why} ({cause}); {fix}",
   note_no_tool: "cannot answer: its mode has no batolin tool; messages wait",
   note: "receives only, cannot answer: {why}",
+  note_tool: "receives only: batolin's tool does not work for it: {why}",
   note_unknown: "cannot answer ({reason})",
   why_declared: "its start.options.batolin_socket is deny",
   fix_declared: "take that out of config.json to let it answer",
@@ -54,6 +64,15 @@ export const en = {
   fix_socket_path: "have batolin's data directory (BATOLIN_HOME) at a shorter path",
   why_socket_failed: "its endpoint could not be made",
   fix_socket_failed: "it is tried again when the seat is next started",
+  why_tool_platform: "this system has no such endpoint",
+  fix_tool_platform: "have this seat on another computer, or of another host",
+
+  host_retrying: "the model's service does not answer; it tries again by itself",
+  host_read_only_for_now:
+    "runs read-only for now: its directory is too large to be checked in time. If it stays so, give it a smaller one (start.cwd)",
+  host_unknown: "its host: {note}",
+  host_read_only_long:
+    "{where} could not change files in its last {batches} batches, and runs read-only for now: its directory is too large to be checked in time. If it stays so, give it a smaller one (start.cwd)",
 
   gone_by_owner:
     "line {line} was removed by its owner; what is on this computer stays, as a line of its own: batolin line remove {line} clears it, batolin line keep {line} keeps it and says no more",
@@ -188,6 +207,14 @@ export const zh: Chinese<typeof en> = {
   ],
   dsh_signed_out: ["e09ec814", "dsh 没有登录 DeepSeek：先用 dsh 登录"],
   dsh_key_refused: ["2ea3ad1a", "dsh 的 API 密钥被拒绝了：换一个能用的"],
+  opencode_account: [
+    "566b235b",
+    "OpenCode 登录着一个 OpenCode 账号，它会带来自己的设置，所以不启动这个席位。先退出：opencode auth logout opencode（你自己平时用的 OpenCode 也会退出）。再用模型服务的 key 登录，例如 opencode auth login opencode-go",
+  ],
+  opencode_server: [
+    "a0993b38",
+    "OpenCode 登录着 {server}，它会带来自己的设置，所以不启动这个席位。先在 OpenCode 里退出它（你自己平时用的 OpenCode 也会退出），再用模型服务的 key 登录",
+  ],
   start_backoff: ["841c1cbe", "{at} 没能启动（{why}）；{time} 再试，想现在就试：{command}"],
   start_on_message: [
     "bc97e233",
@@ -213,8 +240,14 @@ export const zh: Chinese<typeof en> = {
   mute: ["f7a163f0", "它收得到消息，但回不了：{why}。{fix}"],
   mute_cause: ["25f3ad2c", "它收得到消息，但回不了：{why}（{cause}）。{fix}"],
   mute_unknown: ["0381146b", "它的会话回不了，原因这条命令不认识（{reason}）：更新一下 batolin"],
+  mute_tool: ["083f4ac9", "它收得到消息，但回不了，batolin 的工具在这个席位上用不了：{why}。{fix}"],
+  mute_tool_cause: [
+    "53c048e5",
+    "它收得到消息，但回不了，batolin 的工具在这个席位上用不了：{why}（{cause}）。{fix}",
+  ],
   note_no_tool: ["f747278d", "回不了：它的模式里没有 batolin 工具，消息先等着"],
   note: ["8891e5d0", "只收得到，回不了：{why}"],
+  note_tool: ["8b4f9e42", "只收得到，batolin 的工具在这个席位上用不了：{why}"],
   note_unknown: ["3626bfde", "回不了（{reason}）"],
   why_declared: ["49d6620e", "它的 start.options.batolin_socket 是 deny"],
   fix_declared: ["4c3597c6", "要让它能回，从 config.json 里去掉这一项"],
@@ -234,6 +267,19 @@ export const zh: Chinese<typeof en> = {
   fix_socket_path: ["83fcab56", "把 batolin 的数据目录（BATOLIN_HOME）放到短一点的路径"],
   why_socket_failed: ["042a0d49", "没能建立它的专用端点"],
   fix_socket_failed: ["82039977", "席位下次启动时再试"],
+  why_tool_platform: ["ef3ff924", "这个系统上开不了专用端点"],
+  fix_tool_platform: ["ac78b118", "把这个席位放到别的电脑上，或者换一种宿主"],
+
+  host_retrying: ["a88e6717", "模型的服务没有回应，它自己在重试"],
+  host_read_only_for_now: [
+    "7d664733",
+    "现在按只读在跑：目录太大，没来得及核对完。一直这样的话，给它换一个小一点的目录（start.cwd）",
+  ],
+  host_unknown: ["a3017051", "它的宿主：{note}"],
+  host_read_only_long: [
+    "97c8a1ff",
+    "{where} 最近 {batches} 批都改不了文件，现在按只读在跑：目录太大，没来得及核对完。一直这样的话，给它换一个小一点的目录（start.cwd）",
+  ],
 
   gone_by_owner: [
     "5768b056",

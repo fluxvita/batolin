@@ -83,6 +83,16 @@ const HOST_ERROR_CLASSES: ReadonlySet<string> = new Set([
   "unknown",
 ]);
 
+/** What an adapter says of its host at work, for a person to know (4.14 `host_note`). */
+export type HostNoteCode = "retrying" | "read_only_for_now";
+const HOST_NOTES: ReadonlySet<string> = new Set(["retrying", "read_only_for_now"]);
+
+/** As in the state object: `batches`, how many turns in a row have ended with it. */
+export interface HostNote {
+  note: HostNoteCode;
+  batches: number;
+}
+
 /** What is known of one instance. */
 interface Tracked {
   line: string;
@@ -134,6 +144,9 @@ interface Tracked {
    * host waiting on a person). Shown as the state object's `attention`.
    */
   hostError: { at: number; error: HostErrorClass } | null;
+  /** What its adapter notes of it, and how many turns in a row ended read-only for it. */
+  hostNote: HostNoteCode | null;
+  readOnlyEnds: number;
   /** Whether the state last set was blocked on a host error (see set()). */
   setOnHostError: boolean;
   /** The seq of the hook's latest turn start and turn end, or null. */
@@ -162,6 +175,7 @@ export interface StateView {
    * so for delivery, hand-off and stopping once idle it counts as idle. Internal.
    */
   hostError: boolean;
+  hostNote: HostNote | null;
   /** Why the last turn ended, while the seat is blocked on that (4.16 `attention`), or null. */
   attention: Attention | null;
 }
@@ -478,7 +492,10 @@ export class States {
         t.adapterWaitingFor = waitingFor;
         if (o.hostStatus !== before) this.trackCycle(t, o.hostStatus ?? "");
         this.hostErrorFromAdapter(t, seq, waitingFor);
+        t.hostNote = o.note;
       }
+      if (o.turnEnd !== null)
+        t.readOnlyEnds = t.hostNote === "read_only_for_now" ? t.readOnlyEnds + 1 : 0;
       // 4.16: as from the seat's own connection. A turn that ended without one clears it.
       if (o.turnEnd !== null) {
         if (o.turnEnd.error !== null) this.setHostError(t, { at: seq, error: o.turnEnd.error });
@@ -890,6 +907,8 @@ export class States {
                 ? (instance.hostError.error as HostErrorClass)
                 : "unknown",
             },
+      hostNote: null,
+      readOnlyEnds: 0,
       setOnHostError: false,
       lastTurnStart: null,
       turnOpen: false,
@@ -926,6 +945,13 @@ export class States {
       skipsConfirmation: t.skipsConfirmation,
       lastActive: t.lastReport === null ? null : new Date(t.lastReport).toISOString(),
       hostError,
+      hostNote:
+        t.hostNote === null
+          ? null
+          : {
+              note: t.hostNote,
+              batches: t.hostNote === "read_only_for_now" ? t.readOnlyEnds : 0,
+            },
       attention:
         error === null
           ? null
@@ -959,6 +985,8 @@ function observedAdapter(value: unknown): {
   signals: RawSignals;
   /** A turn ended (4.14 `turn`: end), and with which host error, if one ended it. */
   turnEnd: { error: HostErrorClass | null } | null;
+  /** 4.14 `host_note`; null for none, and for one not known here. */
+  note: HostNoteCode | null;
   /** It holds signals, or how a turn ended, and nothing of the host's status. */
   noStatus: boolean;
 } {
@@ -995,7 +1023,10 @@ function observedAdapter(value: unknown): {
     (Object.keys(signals).length > 0 || turnEnd !== null) &&
     !("host_status" in o) &&
     !("host_state" in o);
-  return { hostStatus, hostState, signals, turnEnd, noStatus };
+  const said = o["host_note"];
+  const known = typeof said === "string" && HOST_NOTES.has(said);
+  const note = known ? (said as HostNoteCode) : null;
+  return { hostStatus, hostState, signals, turnEnd, note, noStatus };
 }
 
 /** The signals an adapter may report for an instance it holds (4.14). */
@@ -1008,7 +1039,7 @@ const OWN_FIELDS = ["background_tasks", "background", "permission_mode", "rate_l
 const SIGNAL_FIELDS = ["question", "tool_done", "background", "context_window", "rate_limits"];
 
 /** What only an adapter reports (4.14): refused from a seat's own connection (a guardrail). */
-const ADAPTER_FIELDS = ["host_status", "host_state", "waiting"];
+const ADAPTER_FIELDS = ["host_status", "host_state", "waiting", "host_note"];
 
 /**
  * 4.16: a turn a host error ended reports turn: end with the error's class; a class this process

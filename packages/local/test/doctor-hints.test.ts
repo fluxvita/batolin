@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { signInReason } from "../src/adapters/dsh/failures.ts";
+import { accountProblem } from "../src/adapters/opencode/rules.ts";
 import { seatChecks, turnChecks } from "../src/cli/commands/doctor.ts";
 import { seatKey } from "../src/cli/doctor-trust.ts";
+import { hostNote } from "../src/cli/host-note.ts";
 import { startFailure } from "../src/cli/text.ts";
 import { SANDBOX_COVERS } from "../src/local/sandbox-cover.ts";
 
@@ -226,6 +228,15 @@ test("seatChecks: a seat whose launch failed (start_failed)", () => {
     assert.match(zh, /not_logged_in: dsh (里没有|没有登录|的 API 密钥)/, code);
     assert.equal(zh.includes(message), false, code);
   }
+  for (const [login, starts] of [
+    ["opencode", "OpenCode 登录着一个 OpenCode 账号"],
+    ["https://ai.example", "OpenCode 登录着 https://ai.example，"],
+  ] as const) {
+    const message = accountProblem([login]) ?? "";
+    const its = { code: "start_failed", retry: "on_message", ...at, message };
+    assert.ok(startFailure(its, "tester", "default", "en")?.includes(message));
+    assert.ok(startFailure(its, "tester", "default", "zh")?.includes(`: ${starts}`), login);
+  }
   const many = { code: "too_many_restarts", restarts: 5, window_ms: 600_000 };
   assert.match(
     one({ ...many, ...at }).join("|"),
@@ -373,4 +384,28 @@ test("seatChecks: a seat at the limit of unfinished batches", () => {
     /^warning failed_deliveries seat orch .* 2 messages: .*batolin queue orch --line default$/,
   );
   assert.equal(said({ open: {}, batches_full: null, failed_deliveries: 0 }), "");
+});
+
+// Fails if a seat that cannot change files, batch after batch, is not said with what to do; or one
+// that could not once or twice is a warning, which passes by itself.
+test("seatChecks: a seat that only reads for now, three batches in a row", () => {
+  const said = (host_note: object | null) =>
+    seatChecks("en", [seat({ open: {}, host_note })]).map(
+      (f) => `${f.level} ${f.code} ${f.message}`,
+    );
+  const note = "read_only_for_now";
+  assert.match(
+    said({ note, batches: 3 })[0] ?? "",
+    /^warning read_only_for_now seat orch on line default could not change files in its last 3 batches, and runs read-only for now: .*too large to be checked in time.*start\.cwd/,
+  );
+  for (const other of [null, { note, batches: 2 }, { note: "retrying", batches: 9 }])
+    assert.deepEqual(said(other), []);
+  // To a person whose terminal is Chinese, in Chinese.
+  const noted = seat({ open: {}, host: "opencode", host_note: { note, batches: 4 } });
+  const muted = seat({ open: {}, host: "opencode", reply_blocked: "declared" });
+  const zh = seatChecks("zh", [noted, muted]).map((f) => f.message);
+  assert.match(zh[0] ?? "", /最近 4 批都改不了文件，现在按只读在跑/);
+  assert.match(zh[1] ?? "", /batolin 的工具在这个席位上用不了/);
+  assert.match(hostNote({ note: "retrying", batches: 0 }, "en"), /does not answer; it tries again/);
+  assert.equal(hostNote({ note: "later\u001b[2J", batches: 0 }, "en").includes("\u001b"), false);
 });
