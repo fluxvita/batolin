@@ -1,6 +1,6 @@
 # Installing batolin for your user
 
-For an agent whose user asked it to install or set up batolin. For people: [the README](https://github.com/fluxvita/batolin#readme) and [Getting started](https://github.com/fluxvita/batolin/blob/v0.3.0/docs/getting-started.md).
+For an agent whose user asked it to install or set up batolin. For people: [the README](https://github.com/fluxvita/batolin#readme) and [Getting started](https://github.com/fluxvita/batolin/blob/v0.4.0/docs/getting-started.md).
 
 If your user asked you to install or set up batolin, follow these steps in order. Run each command yourself, read its output, and stop where a step says to ask. Your user may be asked by Claude Code to allow each command.
 
@@ -83,7 +83,7 @@ Then run `btl guide` to learn how to send work to other seats and wait for them.
 
 Name the line in the commands you run, for example `btl status <line>` and `btl rules show <line>`: a session's commands without a line act on `default`, not on the current line your user chose.
 
-**Several computers (a LAN hub).** Starting a hub, joining a device, approving one and confirming a proposal are your user's to do, in their own terminal: they type a passphrase and compare check codes. batolin refuses most of these commands from a session, as a guardrail, not a security boundary. If your user wants several computers, ask them to do it and point them to [Several computers: a LAN hub](https://github.com/fluxvita/batolin/blob/v0.3.0/docs/getting-started.md#8-several-computers-a-lan-hub) in the getting-started guide.
+**Several computers (a LAN hub).** Starting a hub, joining a device, approving one and confirming a proposal are your user's to do, in their own terminal: they type a passphrase and compare check codes. batolin refuses most of these commands from a session, as a guardrail, not a security boundary. If your user wants several computers, ask them to do it and point them to [Several computers: a LAN hub](https://github.com/fluxvita/batolin/blob/v0.4.0/docs/getting-started.md#8-several-computers-a-lan-hub) in the getting-started guide.
 
 **Always ask your user before you:**
 
