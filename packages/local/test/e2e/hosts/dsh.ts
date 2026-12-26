@@ -220,35 +220,29 @@ const replies = (box: Device, text: string) => (messages: string) => {
 };
 
 // Fails if what a session's command sends is not the seat's; or if, without the seat's credential,
-// it is taken for the person, as the same command in the person's own terminal is.
+// it is taken for the person, as the very same command run by the person is. With --as-person: with
+// no terminal and without that, the person is not taken at their word either.
 async function recognized(t: TestContext): Promise<void> {
   const { all, box, say, heard, got } = await withSeats(t, [
     { name: "helper", mode: "danger-full-access" },
   ]);
-  const send = (text: string) => `echo ${text} | batolin send ops - --line team`;
+  const asPerson = ["send", "ops", "-", "--line", "team", "--as-person"];
+  const without = `echo with-no-credential | batolin ${asPerson.join(" ")}`;
   await say("helper", "word-send", [
-    withBatolin(box, send("as-the-seat")),
-    withBatolin(
-      box,
-      `unset BATOLIN_CREDENTIAL; ${send("with-no-credential")}; echo "ended with $?"`,
-    ),
+    withBatolin(box, "echo as-the-seat | batolin send ops - --line team"),
+    withBatolin(box, `unset BATOLIN_CREDENTIAL; ${without} 2>&1`),
   ]);
   await heard("word-send");
   await say("helper", "word-after");
-  assert.match(await heard("word-after"), /ended with [1-9]/);
-  await box.ok(["send", "ops", "-", "--line", "team"], { input: "from-the-person" });
-  const all3 = await got();
-  assert.deepEqual(
-    all3.filter((m) => m.includes("as-the-seat")),
-    ["seat helper: as-the-seat"],
-  );
-  assert.deepEqual(
-    all3.filter((m) => m.includes("with-no-credential")),
-    [],
-  );
-  const person = all3.filter((m) => m.includes("from-the-person"));
-  assert.equal(person.length, 1);
-  assert.doesNotMatch(person[0] as string, /^seat /);
+  // Refused for what it is, not for another reason.
+  assert.match(await heard("word-after"), /--as-person is for a person's own terminal, not a/);
+  await box.ok(asPerson, { input: "from-the-person" });
+  const sent = await got();
+  const of = (text: string) => sent.filter((m) => m.includes(text));
+  assert.deepEqual(of("as-the-seat"), ["seat helper: as-the-seat"]);
+  assert.deepEqual(of("with-no-credential"), []);
+  assert.equal(of("from-the-person").length, 1);
+  assert.doesNotMatch(of("from-the-person")[0] as string, /^seat /);
   all.done();
 }
 
