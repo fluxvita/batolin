@@ -1,5 +1,5 @@
 // A real dsh on a device of these tests, its model played on loopback: no login, no quota. For
-// real-dsh.test.ts alone, which runs only where BL_TEST_DSH names one.
+// real-dsh.test.ts and hosts/dsh.ts, which run only where BL_TEST_DSH names one.
 //
 // - It reaches this computer alone, whoever starts it: only-loopback.ts, by the program these tests
 //   put on the device's PATH (realDsh).
