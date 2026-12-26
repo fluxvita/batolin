@@ -428,10 +428,16 @@ describe("the seven requests that change batolin's configuration (4.13)", () => 
   it("doctor: a mode given in start.argv", () => {
     const seat = (argv: string[], permission_mode: string | null, kind = "claude-code") =>
       ({ line: "default", name: "dev", kind, start: { argv, permission_mode } }) as never;
-    assert.equal(modeInArgvChecks([seat(["claude", "--permission-mode", "plan"], null)]).length, 1);
-    assert.equal(modeInArgvChecks([seat(["claude", "--permission-mode=plan"], null)]).length, 1);
+    assert.equal(
+      modeInArgvChecks("en", [seat(["claude", "--permission-mode", "plan"], null)]).length,
+      1,
+    );
+    assert.equal(
+      modeInArgvChecks("en", [seat(["claude", "--permission-mode=plan"], null)]).length,
+      1,
+    );
     assert.deepEqual(
-      modeInArgvChecks([
+      modeInArgvChecks("en", [
         seat(["claude"], null),
         seat(["claude", "--permission-mode", "plan"], "plan"),
         seat(["x", "--permission-mode", "plan"], null, "other"),

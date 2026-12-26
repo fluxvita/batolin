@@ -78,10 +78,10 @@ function saidOf(ctx: CommandContext, line: string, name: string): string[] {
     const home = resolveHome(ctx.env);
     const text = readOwnFile(join(home, "config.json"));
     const config = text === null ? null : (validateConfig(text).config ?? null);
-    const its = accountChecks(config, ctx.env)
+    const its = accountChecks("en", config, ctx.env)
       .filter((c) => c.line === line && c.seat === name)
       .map((c) => c.message);
-    const u = untrustedSeats(config, ctx.env).get(seatKey(line, name));
+    const u = untrustedSeats("en", config, ctx.env).get(seatKey(line, name));
     return u === undefined ? its : [...its, `it cannot start yet: ${u.why}; ${u.fix}`];
   } catch {
     // Not readable: doctor says why.
@@ -328,8 +328,8 @@ export const seatAdd: Command = {
       };
       const seat = { line, name, kind: host, start };
       for (const { message } of [
-        ...codexRepoChecks({ seats: [seat], wildcards: [] }),
-        ...codexSandboxChecks([seat]).filter((c) => c.level === "warning"),
+        ...codexRepoChecks("en", { seats: [seat], wildcards: [] }),
+        ...codexSandboxChecks("en", [seat]).filter((c) => c.level === "warning"),
       ]) {
         ctx.stderr.write(`batolin: ${seen(message)}\n`);
       }

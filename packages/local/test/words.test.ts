@@ -5,11 +5,12 @@ import { nextOf } from "../src/cli/commands/hub.ts";
 import { confirmPage, confirmSummary, wideningLines } from "../src/cli/confirm-page.ts";
 import { GUIDE_PARTS } from "../src/cli/guide-parts.ts";
 import { COMMANDS } from "../src/cli/main.ts";
-import { type English, hashOf, speaker } from "../src/cli/words/catalogue.ts";
+import { type English, hashOf, ours, speaker } from "../src/cli/words/catalogue.ts";
 import * as confirm from "../src/cli/words/confirm.ts";
 import * as page from "../src/cli/words/confirm-page.ts";
 import * as approve from "../src/cli/words/device-approve.ts";
 import * as join from "../src/cli/words/device-join.ts";
+import * as doctor from "../src/cli/words/doctor.ts";
 import * as guide from "../src/cli/words/guide.ts";
 import * as hub from "../src/cli/words/hub.ts";
 import * as language from "../src/cli/words/language.ts";
@@ -21,6 +22,7 @@ import * as startQuestions from "../src/cli/words/start-questions.ts";
 import { nextStep } from "../src/hub/lan/accept-record.ts";
 import { rulesChanges } from "../src/hub/proposals/rules-diff.ts";
 import { contentOf, drawnIn, kept, SAMPLES } from "./confirm-samples.ts";
+import * as doctorSamples from "./doctor-samples.ts";
 
 // The pages give times by the clock here.
 process.env["TZ"] = "UTC";
@@ -34,6 +36,7 @@ const CATALOGUES: Record<
   confirm,
   "device-approve": approve,
   "device-join": join,
+  doctor,
   guide,
   // Each host's page, beside its adapter.
   "guide-host": {
@@ -65,6 +68,9 @@ const SAME: [string, RegExp][] = [
   ["numbers", /(?<![\w{])\d+(?![\w}])/g],
 ];
 
+/** Texts with nothing to translate: a host's own word, or none in Chinese. */
+const AS_THEY_ARE = new Set(["doctor.plugin_profile", "doctor.plugin_home", "doctor.where_waits"]);
+
 describe("what a person reads, in both languages (0054)", () => {
   // Fails if an English text is changed and nobody looked at its Chinese.
   it("each Chinese text is of the English there is now", () => {
@@ -89,6 +95,7 @@ describe("what a person reads, in both languages (0054)", () => {
         }
         // Unless there is nothing in it but what is given.
         if (!textsOf(e).some((t) => /[a-z]/i.test(t.replace(/\{\w+\}/g, "")))) continue;
+        if (AS_THEY_ARE.has(`${name}.${key}`)) continue;
         assert.match(chinese, /\p{Script=Han}/u, `${name}.${key} is Chinese`);
       }
     }
@@ -98,6 +105,18 @@ describe("what a person reads, in both languages (0054)", () => {
   it("what is given goes in as it is", () => {
     const say = speaker({ x: "{a} and {b}" }, { x: ["", "{b} 和 {a}"] }, "zh");
     assert.equal(say("x", { a: "{b}", b: "$&" }), "$& 和 {b}");
+  });
+
+  // Fails if Chinese of ours is kept apart from the sentence, or a path that ends in Chinese runs
+  // on into it.
+  it("no space next to Chinese of ours; one next to what is given from elsewhere", () => {
+    const say = speaker({ x: "in {a} is" }, { x: ["", "在 {a} 里"] }, "zh");
+    assert.equal(say("x", { a: ours("默认环境") }), "在默认环境里");
+    assert.equal(say("x", { a: ours("dsh 的环境") }), "在 dsh 的环境里");
+    assert.equal(say("x", { a: "/Users/alice/项目" }), "在 /Users/alice/项目 里");
+    const two = speaker({ x: "{a} {b} is" }, { x: ["", "上的{a} {b} 没有"] }, "zh");
+    assert.equal(two("x", { a: ours("席位"), b: "dev" }), "上的席位 dev 没有");
+    assert.equal(speaker({ x: "in {a}" }, { x: ["", ""] }, "en")("x", { a: ours("b") }), "in b");
   });
 
   // Fails if a space is left next to a full-width bracket, or one inside a name is taken away.
@@ -131,6 +150,16 @@ const SAID_BY: Record<string, string[]> = {
     "../cloud/own-hub.ts",
   ],
   "device lines add": ["commands/device-lines.ts", "cloud-lines.ts", "coming-along.ts"],
+  doctor: [
+    "commands/doctor.ts",
+    "commands/doctor-probe.ts",
+    "doctor-accounts.ts",
+    "doctor-connections.ts",
+    "doctor-lan.ts",
+    "doctor-trust.ts",
+    "hook-check.ts",
+    "loaded-plugins.ts",
+  ],
   // Not commands/guide.ts: what is written there a session reads. Its two sentences for a person,
   // of a wrong command line, are held to by cli-guide-page.test.ts.
   guide: ["guide-page.ts", "guide-parts.ts"],
@@ -168,12 +197,21 @@ const STAYS: RegExp[] = [
   // The error's own English: said by its key (cli/passphrase.ts keyTrouble).
   /^this device's confirm key is gone$/,
   /^\$\{what\} is for an operator: /,
+  // Only where nobody reads at a terminal.
+  /^not in a terminal: /,
+  /^doctor --probe is for operators, not sessions$/,
+  // Names in the code, never shown as they are; and what a command has in place of an address.
+  /^the (?:hub|cloud)$/,
+  /^<hub address>$/,
   // What was cut short, for the log: a person is told that it was interrupted.
   /^waiting for the confirmation$/,
   /^left pending: \$\{submitted\.proposal_id\}$/,
   // A command line to type, not a sentence.
   /^batolin [a-z -]+ (?:--lan )?\$\{[^ ]*$/,
   /^batolin [a-z -]+ --[a-z-]+$/,
+  // What start says, in English still.
+  /^a dsh that is open may still run batolin's older plugin: /,
+  /^batolin account add --host \$\{/,
   // At the end of the text a session reads.
   /^Some things differ from host to host\. /,
   /^batolin [a-z -]+ --lan \$\{host\}/,
@@ -203,6 +241,30 @@ describe("a command said in Chinese is so whole (0054, 4)", () => {
         .filter((s) => !STAYS.some((r) => r.test(s)));
       assert.deepEqual(own, [], file);
     }
+  });
+});
+
+describe("what doctor may say, in both languages (0054)", () => {
+  // Fails if a sentence changed in either language and its sample did not: read both, side by side.
+  it("the samples are those kept (node test/doctor-samples.ts --write)", () => {
+    for (const language of ["en", "zh"] as const)
+      assert.equal(doctorSamples.drawnIn(language), doctorSamples.kept(language));
+  });
+
+  // Fails if a Chinese sentence is given an English one to go on from: half and half is harder to
+  // read than either. Reasons from elsewhere are as they are, and commands, paths and names.
+  it("no English sentence in a Chinese one", () => {
+    const lines = doctorSamples.drawnIn("zh").split("\n");
+    const left = (line: string) =>
+      doctorSamples.REASONS.reduce((l, reason) => l.replaceAll(reason, ""), line)
+        .replace(new RegExp(COMMAND, "g"), "")
+        .replace(/"[^"]*"|\S*[/.<>=]\S*/g, "");
+    const english = (line: string) => /[a-z]{2,}(?:,? [a-z]{2,}){2,}/i.test(left(line));
+    assert.ok(english("this computer has used all 20 wake-ups：在那之前，消息叫不醒"), "told");
+    assert.deepEqual(
+      lines.filter((l) => !l.startsWith("#") && english(l)),
+      [],
+    );
   });
 });
 

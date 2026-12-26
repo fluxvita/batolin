@@ -89,21 +89,49 @@ export function hubUp(all: Devices, box: Device, port: number, lan?: string): Pr
 export const USER_CODE = /[ :]([0-9A-Z]{4}-[0-9A-Z]{4})\n/;
 export const CHECK_CODE = /[ :]([0-9A-Z]{5}-[0-9A-Z]{5})\n/;
 
-/** `laptop` joined to the hub at `port` (of `lan`), approved on `box`, the check codes compared. */
+/**
+ * `laptop` joined to the hub at `port` (of `lan`), approved on `box`, the check codes compared.
+ * `again`: marked before to join again (device rejoin), it keeps its name and its passphrase.
+ */
 export function joined(
   all: Devices,
   box: Device,
   laptop: Device,
   port: number,
   lan = "127.0.0.1",
+  again = false,
 ): Promise<void> {
-  return all.step(`${laptop.name} joins, box approves, the check codes the same`, async () => {
+  const joins = again ? "joins again" : "joins";
+  const as = again ? ["--rejoin"] : ["--name", laptop.name];
+  const typed = (when: RegExp): Answer => ({ when, type: PASS });
+  const answers: Answer[] = again
+    ? [
+        typed(
+          /(Your batolin passphrase on this computer|Passphrase of this device's confirm key): $/,
+        ),
+      ]
+    : [
+        typed(
+          /(New batolin passphrase for this computer|A passphrase for this device's confirm key \(.*\)): $/,
+        ),
+        typed(
+          /(New batolin passphrase for this computer|A passphrase for this device's confirm key \(.*\)), again: $/,
+        ),
+        {
+          when: /This device was approved into the account (\S+)\. Is it yours\?[^◇]*$/,
+          type: (m) => {
+            assert.equal(m[1], "lan:julian");
+            return "y";
+          },
+        },
+      ];
+  return all.step(`${laptop.name} ${joins}, box approves, the check codes the same`, async () => {
     const approve = (userCode: string, shown: string) =>
       box.ok(["device", "approve", userCode], {
         answers: [
           {
             // Up to 0.2.4 the question has the name in it; since then it is on the page above.
-            when: /(?:Is "(.+)" at hand|the name it gives itself:\n {2}│ "(.+)"\n[^◇]*Is that device at hand), and does it show the check code (\S+)\?[^◇]*$/,
+            when: /(?:Is "(.+)" at hand|the name it (?:gives itself|goes by):\n {2}│ "(.+)"\n[^◇]*Is that device at hand), and does it show the check code (\S+)\?[^◇]*$/,
             type: (m) => {
               const said = [m[1] ?? m[2], m[3]];
               assert.deepEqual(said, [laptop.name, shown], `as ${laptop.name} shows it`);
@@ -113,32 +141,13 @@ export function joined(
           { when: PASSPHRASE, type: PASS },
         ],
       });
-    const ran = await laptop.ok(
-      ["device", "join", "--name", laptop.name, "--lan", `${lan}:${port}`],
-      {
-        answers: [
-          {
-            when: /(New batolin passphrase for this computer|A passphrase for this device's confirm key \(.*\)): $/,
-            type: PASS,
-          },
-          {
-            when: /(New batolin passphrase for this computer|A passphrase for this device's confirm key \(.*\)), again: $/,
-            type: PASS,
-          },
-          {
-            when: /This device was approved into the account (\S+)\. Is it yours\?[^◇]*$/,
-            type: (m) => {
-              assert.equal(m[1], "lan:julian");
-              return "y";
-            },
-          },
-        ],
-        onOutput: (text) => {
-          const [user, check] = [USER_CODE.exec(text)?.[1], CHECK_CODE.exec(text)?.[1]];
-          return user === undefined || check === undefined ? null : approve(user, check);
-        },
+    const ran = await laptop.ok(["device", "join", ...as, "--lan", `${lan}:${port}`], {
+      answers,
+      onOutput: (text) => {
+        const [user, check] = [USER_CODE.exec(text)?.[1], CHECK_CODE.exec(text)?.[1]];
+        return user === undefined || check === undefined ? null : approve(user, check);
       },
-    );
+    });
     assert.match(ran.stdout, /joined the LAN hub .* connected/);
     const listed = async (d: Device) =>
       (await d.json<{ name: string; check_code: string }[]>(["device", "list"]))
