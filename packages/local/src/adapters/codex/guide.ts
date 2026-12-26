@@ -1,7 +1,7 @@
 // What is different in a Codex session (../guide-part.ts): batolin's own doing, from its adapter and
 // the seat's endpoint (decision 0044; reply_blocked where it has none). That its sandbox lets one
-// socket through and nothing else was measured (research/codex-probes); a seat at work on a real
-// Codex was not seen yet.
+// socket through and nothing else was measured (research/codex-probes); seats without one were
+// seen at work on Codex 0.179.0 with a stand-in for the model, a sandboxed one was not.
 
 import type { GuidePart } from "../guide-part.ts";
 
@@ -21,7 +21,7 @@ Messages come with your next turn, never into one that runs.`,
   tool: `${ONLY_ITS_OWN}
 Messages come with your next turn, never into one that runs.`,
   person: {
-    en: `Codex: for trying out; hardly run on a real Codex yet
+    en: `Codex: for trying out; not run with a real model yet
 
 Take it in
   btl account add --host codex
@@ -33,6 +33,7 @@ What you will be asked
   runs have no network. To let it change files, declare it with --permission-mode workspace-write.
   What it can read, your files included, it can send to the seats on its line.
   Use a sandboxed Codex seat only in repositories you trust, for now.
+  Whether a sandboxed seat can answer is not verified in a real session yet.
 What it costs
   Each batch of messages is a turn on your Codex account. If you are not logged in, btl status says
   which command to run.
@@ -41,8 +42,8 @@ What does not work
   With other people on the line it gets messages and cannot answer them, unless you allow it:
   btl status says how.`,
     zh: [
-      "8bddbee5",
-      `Codex：可以试用，还几乎没有在真的 Codex 上跑过
+      "7655ca9e",
+      `Codex：可以试用，还没有用真的模型跑过
 
 接入
   btl account add --host codex
@@ -54,6 +55,7 @@ What does not work
   要让它改文件，声明时加 --permission-mode workspace-write。
   它读得到的，包括你的文件，都能发给 line 上的席位。
   带沙箱的 Codex 席位，现在只用在你信得过的仓库里。
+  带沙箱的席位能不能回消息，还没有在真的会话里验过。
 花不花额度
   每批消息用一轮你的 Codex 账号。没登录的话，btl status 会写明要执行哪一条命令。
 做不了的

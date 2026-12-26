@@ -2,7 +2,7 @@
 "@fluxvita/batolin": minor
 ---
 
-Codex seats: batolin starts `codex exec` for each batch of messages to the seat, in one session, and follows the session's record. This is built from Codex 0.179.0's source and tested against a stand-in; few of its points have been seen on a real Codex yet.
+Codex seats: batolin starts `codex exec` for each batch of messages to the seat, in one session, and follows the session's record. Seats without a sandbox received messages and answered them on Codex 0.179.0 itself, with a stand-in for the model. None ran with a real model yet, and whether a sandboxed seat can answer is not verified in a real session yet.
 
 - Take a Codex account in with `batolin start` or `batolin account add --host codex [<CODEX_HOME>]`. `~/.codex` is taken in only when you say so, and nothing is written into it.
 - Declare a seat with `batolin seat add <line>:<name> --host codex`, with `--model` if you want one. Codex runs only in a git repository.
