@@ -102,7 +102,7 @@ if (argv[0] === "web") {
     open: ({ session, title }) => {
       const a = {
         ...{ status: "idle", got: [], next: [] },
-        session: { id: session, title, cwd: "/", header: {} },
+        session: { id: session, title, header: { cwd: "/" } },
       };
       a.followup = (m) => {
         a.next.push(said(m));

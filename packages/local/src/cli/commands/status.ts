@@ -26,7 +26,7 @@ import { forYouLine } from "../for-you.ts";
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
 import { askLineWords } from "../line-words.ts";
 import { short } from "../names.ts";
-import { visible, width } from "../picker.ts";
+import { visible } from "../picker.ts";
 import { blockedNote } from "../reply-blocked.ts";
 import { duration, onLine, startFailure, str, waitingForSession } from "../text.ts";
 import { unclaimedNameLine, unclaimedNames } from "../unclaimed-names.ts";
@@ -287,7 +287,6 @@ export const status: Command = {
                   COLUMNS.map((c) => say(`h_${c}`)),
                   rows(),
                   // English as it always was, whatever is in it.
-                  out === "zh" ? width : undefined,
                 ),
             words,
           ),

@@ -376,6 +376,38 @@ process.exit(${failAdd ? 'args.includes("add") ? 1 : 0' : "0"});
     return { ...s, dshHome, dsh, e };
   }
 
+  it("--dsh: the one named is what batolin runs, unless it has one that is there", async (t) => {
+    const s = await setup(t);
+    const add = (...more: string[]) =>
+      cli(["account", "add", "--host", "dsh", "--dsh", s.dsh.exe, "--yes", ...more], s.e);
+    const hosts = join(s.sb.home, "hosts.json");
+    const recorded = () =>
+      (JSON.parse(readFileSync(hosts, "utf8")) as { hosts: Record<string, unknown> }).hosts["dsh"];
+    const first = await add();
+    assert.equal(first.code, EXIT.ok, first.stderr);
+    assert.ok(first.stdout.includes(`${hosts}: run dsh from ${s.dsh.exe}`), first.stdout);
+    const given = { exe: s.dsh.exe, version: "0.3.0-rc.4", found_by: "given" };
+    assert.deepEqual(recorded(), given);
+    // One recorded and there stays; one whose file is gone does not.
+    const dir = join(s.accounts, "other");
+    mkdirSync(dir);
+    const other = fakeDsh(dir, "0.3.0").exe;
+    const write = (exe: string) =>
+      writeFileSync(
+        hosts,
+        JSON.stringify({ version: 1, hosts: { dsh: { exe, version: "0.3.0", found_by: "PATH" } } }),
+        { mode: 0o600 },
+      );
+    write(other);
+    const second = await add("--profile", "web");
+    assert.equal(second.code, EXIT.ok, second.stderr);
+    assert.equal(second.stdout.includes("run dsh from"), false);
+    assert.equal((recorded() as { exe: string }).exe, other);
+    write(join(dir, "gone", "dsh"));
+    assert.equal((await add()).code, EXIT.ok);
+    assert.deepEqual(recorded(), given);
+  });
+
   // Fails if the account is not taken in under DSH_HOME (~/.dsh by default), the plugin's files
   // are not written and installed with dsh's own command under that DSH_HOME, the profile is not
   // recorded, or rm does not take the plugin out of it and the account out.

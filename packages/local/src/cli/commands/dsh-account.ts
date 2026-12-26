@@ -32,8 +32,10 @@ import {
   currentHosts,
   findHost,
   givenPath,
+  HOSTS_FILE,
   stablePath,
   withScratchDir,
+  writeHost,
 } from "../../local/host-exe.ts";
 import { allSeen, seen } from "../../seen.ts";
 import { compareVersions } from "../../semver.ts";
@@ -358,12 +360,24 @@ export async function dshAccountAdd(
   // Before anything is run: --dsh names a program, never a session's to name (8.3).
   if (session && givenDsh(values)) throw refuseExe("account add");
   if (session) refuseSessionDir(dshHome, "account add", "dsh");
-  const exe = profile === null ? null : await dshOf(ctx, values);
-  const config = join(resolveHome(ctx.env), "config.json");
+  const exe = profile === null && !givenDsh(values) ? null : await dshOf(ctx, values);
+  const home = resolveHome(ctx.env);
+  // The one named is what batolin runs from then on too, when it has none of its own (hosts.json):
+  // else the adapter would look on PATH, and find none, or the older one --dsh was given for.
+  const program =
+    exe !== null &&
+    givenDsh(values) &&
+    basename(exe) === "dsh" &&
+    currentHosts(home)["dsh"] === undefined
+      ? { exe, version: (await dshVersion(ctx, exe)).version, found_by: "given" as const }
+      : null;
+  const hosts = join(home, HOSTS_FILE);
+  const config = join(home, "config.json");
   const out = (line: string) => {
     if (!ctx.json) ctx.stdout.write(`${seen(line)}\n`);
   };
   out(`${config}: take in the dsh account ${dshHome}`);
+  if (program !== null) out(`${hosts}: run dsh from ${program.exe}`);
   if (profileDir !== null) {
     out(
       `${join(profileDir, "package.json")}: add batolin's dsh plugin (dsh plugin --profile ${profile} add)`,
@@ -375,9 +389,15 @@ export async function dshAccountAdd(
   }
   const recorder = new SetupRecorder(ctx, client, session, "account add");
   await recorder.before(
-    profileDir === null ? [config] : [config, join(profileDir, "package.json")],
+    [
+      config,
+      ...(program === null ? [] : [hosts]),
+      ...(profileDir === null ? [] : [join(profileDir, "package.json")]),
+    ],
     [{ host: "dsh", config_dir: dshHome, action: "add" }],
   );
+  // Before the account: taking it in has the local process look for dsh.
+  if (program !== null) writeHost(home, "dsh", program);
   const added = (await client.request(
     "account.add",
     {
