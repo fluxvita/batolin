@@ -1019,7 +1019,7 @@ const GONE_CONSEQUENCE =
  */
 const HUB_PAUSED_IN: ReadonlySet<string> = new Set(["initialized", "transferred"]);
 const STILL_PAUSED =
-  "the hub you have is still paused for this hand-over, and goes on by itself within 10 minutes of when you confirmed it here. Messages between computers wait until then, and go out after it";
+  "the hub you have may still be paused for this hand-over: it goes on by itself within 10 minutes of when you confirmed it here. Messages between computers wait until then, and go out after it";
 
 /**
  * batolin hub accept --abandon (5.11 "放弃接手"): the local process gives the hand-over up when

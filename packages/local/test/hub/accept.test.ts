@@ -1873,7 +1873,7 @@ describe("batolin hub accept --abandon", () => {
       assert.match(first ?? "", new RegExp(`\\(${stage}\\) is given up`));
       assert.equal(rest.length, 0);
       if (paused) {
-        assert.match(second ?? "", /still paused.*within 10 minutes.*Messages .* wait until then/);
+        assert.match(second ?? "", /may still be paused.*within 10 minutes.*Messages .* wait until then/);
       } else assert.equal(second, undefined, stage);
       const said = { state: "abandoned", proposal_id: "P".repeat(22), stage };
       assert.deepEqual(a.emitted, [said]);
