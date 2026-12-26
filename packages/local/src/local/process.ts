@@ -1428,6 +1428,10 @@ export class LocalProcess {
           // 4.2: a session whose seat went to another while it was closed is told so at its start.
           const id = caller.kind === "unclaimed" ? this.callers.sessionIdOf(conn) : null;
           const superseded = id === null ? null : (store?.joins.supersededSeat(id) ?? null);
+          // And one still named for a seat it is not any more, for whatever reason (#866).
+          const host = id === null ? null : (this.callers.hostSessionOf(conn)?.host ?? null);
+          const was =
+            id === null || host === null ? null : (this.adapters?.wasSeat(host, id) ?? null);
           // 4.13: a session whose line was removed under it, by the command it runs. Its hook
           // takes that itself (inbox.take): it would not show it from here.
           const gone =
@@ -1438,6 +1442,7 @@ export class LocalProcess {
             fields: {
               ...{ ...extra?.fields, ...fields, ...agent },
               ...(superseded === null ? {} : { superseded }),
+              ...(was === null ? {} : { was_seat: was }),
               ...(gone === null ? {} : { line_removed: { line: gone.line, seat: gone.seat } }),
             },
             written: (ok) => {

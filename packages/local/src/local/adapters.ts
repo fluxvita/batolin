@@ -48,6 +48,7 @@ import type { Identities, InstanceRecord, RecordedSession } from "./store/identi
 import type { DepartureRecord, JoinRecord } from "./store/joins.ts";
 import type { Store } from "./store/store.ts";
 import { accountOnly, canonical, notTakenIn, takenIn } from "./taken-in.ts";
+import { type WasSeat, wasSeat } from "./was-seat.ts";
 
 /** An instance's account environment (4.14 "账号环境"). */
 export type HostEnv = Record<string, string>;
@@ -99,6 +100,8 @@ export interface OpenSession {
   seat: { line: string; seat: string } | null;
   /** Why no seat can be given to it (seat.rebind), or null when one can. */
   why_not: "is_seat" | "started_by_batolin" | "host_off" | null;
+  /** The seat it is still named for, and is not any more. */
+  was_seat?: WasSeat;
 }
 
 /** Whose seat a session that joined took, closed for long (4.14 `taken_from`). */
@@ -808,6 +811,34 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     });
   }
 
+  /**
+   * The seat this session is still named for, and is not any more (4.14 `was_seat`): its name as its
+   * host lists it, or as it was then when no list has it yet (a hook at its start).
+   */
+  wasSeat(host: string, sessionId: string): WasSeat | null {
+    const { identities, joins, messaging } = this.o.store;
+    if (identities.liveInstancesOf(host).some((x) => x.instance.sessionId === sessionId)) {
+      return null;
+    }
+    const s = this.listed.get(host)?.find((x) => x.session_id === sessionId);
+    const mine = (r: { sessionId: string; account: string }) =>
+      r.sessionId === sessionId && (s === undefined || r.account === this.accountOf(host, s));
+    const departure = joins.departuresOf(host).find(mine) ?? null;
+    const record = joins.ofHost(host).find(mine) ?? null;
+    const name = s === undefined ? (record?.name ?? departure?.name ?? null) : s.name;
+    return wasSeat(departure, record, name, {
+      held: (line, seat) => {
+        const instance = identities.seat(line, seat)?.instance ?? null;
+        return instance !== null && instance.ended === null;
+      },
+      waiting: (line, seat) =>
+        identities.seat(line, seat) === null
+          ? null
+          : // Without batolin's own notices: what somebody sent it.
+            messaging.queueOf(line, seat, ["queued"]).filter((d) => d.sender !== "system").length,
+    });
+  }
+
   /** A session by its record is another seat for this run (BATOLIN_SEAT, 4.2): it leaves this one. */
   leaveJoined(line: string, seat: string): void {
     const instance = this.o.store.identities.seat(line, seat)?.instance ?? null;
@@ -1253,6 +1284,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
         if (s.pid === null && s.status === null && !s.may_be_open) continue;
         const { claimed } = this.hostSession(host, s);
         const state = this.sessionState(host, s.session_id);
+        const was = claimed === null ? this.wasSeat(host, s.session_id) : null;
         all.push({
           host,
           session_id: s.session_id,
@@ -1269,6 +1301,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
                 : o.hostOff(host)
                   ? "host_off"
                   : null,
+          ...(was === null ? {} : { was_seat: was }),
         });
       }
     }

@@ -140,7 +140,7 @@ export async function sessionsRig(t: TestContext, enabled: object = {}) {
     });
     return { code: exit, stdout: text.join(""), stderr: errors.join("") };
   };
-  const conn = { a, open };
+  const conn = { a, open, raw: () => sb.raw() };
   const { adapters, lineGone } = local;
   return {
     sb,

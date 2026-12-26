@@ -206,6 +206,58 @@ describe("session.leave (4.2, 4.13, 4.14)", () => {
     }
   });
 
+  // Fails if what a session was is not told as it is, to itself (hello) and in session.list: why,
+  // when, whether another is that seat by now, what waits for it; if it is told of one that is named
+  // otherwise, or is a seat; or if two reasons are taken for one.
+  it("was_seat: why, when, who has it now, what waits", async (t) => {
+    const s = await rig(t);
+    const a = { ...s.sessions.a, name: "team:dev" };
+    await s.list(a, s.sessions.b);
+    const listed = async () => {
+      const r = ok(await s.from("terminal", "session.list")) as { sessions: Frame[] };
+      return r.sessions.find((x) => x["session_id"] === "a")?.["was_seat"];
+    };
+    const hello = async () => {
+      const conn = await s.conn.raw();
+      return (await conn.helloReply({ pid: 300 }))["was_seat"];
+    };
+    /** Both the same; without the time, which is about now. */
+    const told = async () => {
+      const [x, y] = [await listed(), await hello()] as [Frame | undefined, Frame | undefined];
+      assert.deepEqual(x, y);
+      if (x === undefined) return undefined;
+      const { at, ...rest } = x;
+      if (at !== null)
+        assert.ok(Math.abs(Date.parse(String(at)) - Date.now()) < 60_000, String(at));
+      return rest;
+    };
+    const its = { line: "team", seat: "dev" };
+    ok(await s.claim("a", 200, "dev"));
+    assert.equal(await told(), undefined, "it is one");
+    ok(await s.from("a", "session.leave"));
+    assert.deepEqual(await told(), { ...its, reason: "left", held: false, waiting: 0 });
+    ok(
+      await s.from("terminal", "msg.publish", { subject: "seat.dev", body: "x" }, { line: "team" }),
+    );
+    assert.deepEqual(await told(), { ...its, reason: "left", held: false, waiting: 1 });
+    ok(await s.join("b", "team:dev"));
+    assert.deepEqual(await told(), { ...its, reason: "left", held: true, waiting: 1 });
+    ok(await s.from("b", "session.leave"));
+    ok(await s.from("terminal", "seat.unregister", { seat: "dev" }, { line: "team" }));
+    // It left, and the seat was removed after that: there is none to take again.
+    assert.deepEqual(await told(), { ...its, reason: "unregistered", held: false, waiting: null });
+    ok(await s.join("a", "team:dev"));
+    assert.equal(await told(), undefined, "one again");
+    ok(await s.from("terminal", "seat.unregister", { seat: "dev" }, { line: "team" }));
+    assert.deepEqual(await told(), { ...its, reason: "unregistered", held: false, waiting: null });
+    ok(await s.join("a", "team:dev"));
+    const given = { seat: "dev", session_id: "b" };
+    ok(await s.from("terminal", "seat.rebind", given, { line: "team" }));
+    assert.deepEqual(await told(), { ...its, reason: "rebound", held: true, waiting: 0 });
+    await s.list({ ...a, name: "notes" }, s.sessions.b);
+    assert.equal(await told(), undefined, "named otherwise");
+  });
+
   // Fails if that is so for Claude Code only: not for a conversation of Antigravity's, or a session
   // of dsh's, which have no process of their own, nor for one of dsh's that is closed (no status).
   it("unregistered: Antigravity's and dsh's too, open or closed", async (t) => {
