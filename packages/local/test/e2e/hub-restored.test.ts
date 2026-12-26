@@ -144,12 +144,14 @@ describe("a hub made again from its backup, every part a process of its own", {
     await all.step(
       "laptop waits, says so, and goes over at once when its person says so",
       async () => {
-        await all.wait("laptop has found it", async () => {
+        // Looked for just before the hub is there: again 30 s later at the soonest, as below.
+        const found = async () => {
           const said = (await laptop.ok(["status", "--line", "team"])).all;
           return said.includes(its) && said.includes("looks for the hub it knows first")
             ? true
             : null;
-        });
+        };
+        await all.wait("laptop has found it", found, 120_000);
         const no = await laptop.cli(["device", "connect"]);
         assert.notEqual(no.code, 0);
         assert.match(no.all, /not in a terminal: give --certificate/);
