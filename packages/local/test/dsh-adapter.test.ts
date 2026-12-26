@@ -592,7 +592,9 @@ async function pluginRig(
 }
 
 test("a plugin session titled <line>:<seat> is listed and claimed, now and turn, confirmed", async (t) => {
-  const p = await pluginRig(t, (op) => (op === "adapter.claim" ? { instance: "2.1" } : {}));
+  const logs: string[] = [];
+  const claimed = (op: string) => (op === "adapter.claim" ? { instance: "2.1" } : {});
+  const p = await pluginRig(t, claimed, { log: (l) => logs.push(l) });
   assert.equal(p.got[0]?.["ok"], true, "hello taken: the default account");
   p.send({
     type: "sessions",
@@ -616,6 +618,16 @@ test("a plugin session titled <line>:<seat> is listed and claimed, now and turn,
     ],
     "other titles stay here",
   );
+  // But for the person who lists their sessions (4.14): asked for, and in no log here.
+  await p.adapter.onEvent({ event: "session_titles", request_id: "q1" });
+  assert.deepEqual(p.ops("adapter.titles").at(-1)?.params, {
+    request_id: "q1",
+    titles: [
+      { session_id: S2, title: "default:review" },
+      { session_id: S1, title: "Fix the login page" },
+    ],
+  });
+  assert.ok(!logs.some((l) => l.includes("Fix the login page")));
   // The directory as its plugin has it; none said, none told.
   assert.deepEqual(
     listed.map((s) => ("cwd" in s ? s.cwd : "none")),

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { confirmPage, confirmSummary, wideningLines } from "../src/cli/confirm-page.ts";
+import { GUIDE_PARTS } from "../src/cli/guide-parts.ts";
 import { COMMANDS } from "../src/cli/main.ts";
 import { type English, hashOf, ours, speaker } from "../src/cli/words/catalogue.ts";
 import * as confirm from "../src/cli/words/confirm.ts";
@@ -9,6 +10,7 @@ import * as page from "../src/cli/words/confirm-page.ts";
 import * as approve from "../src/cli/words/device-approve.ts";
 import * as join from "../src/cli/words/device-join.ts";
 import * as doctor from "../src/cli/words/doctor.ts";
+import * as guide from "../src/cli/words/guide.ts";
 import * as language from "../src/cli/words/language.ts";
 import * as menu from "../src/cli/words/menu.ts";
 import * as passphrase from "../src/cli/words/passphrase.ts";
@@ -30,6 +32,12 @@ const CATALOGUES: Record<
   "device-approve": approve,
   "device-join": join,
   doctor,
+  guide,
+  // Each host's page, beside its adapter.
+  "guide-host": {
+    en: Object.fromEntries(Object.entries(GUIDE_PARTS).map(([h, p]) => [h, p.person.en])),
+    zh: Object.fromEntries(Object.entries(GUIDE_PARTS).map(([h, p]) => [h, p.person.zh])),
+  },
   language,
   menu,
   passphrase,
@@ -141,6 +149,9 @@ const SAID_BY: Record<string, string[]> = {
     "hook-check.ts",
     "loaded-plugins.ts",
   ],
+  // Not commands/guide.ts: what is written there a session reads. Its two sentences for a person,
+  // of a wrong command line, are held to by cli-guide-page.test.ts.
+  guide: ["guide-page.ts", "guide-parts.ts"],
   language: ["commands/language.ts"],
 };
 const STAYS: RegExp[] = [
@@ -160,6 +171,8 @@ const STAYS: RegExp[] = [
   // What start says, in English still.
   /^a dsh that is open may still run batolin's older plugin: /,
   /^batolin account add --host \$\{/,
+  // At the end of the text a session reads.
+  /^Some things differ from host to host\. /,
 ];
 
 describe("a command said in Chinese is so whole (0054, 4)", () => {

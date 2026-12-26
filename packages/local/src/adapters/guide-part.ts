@@ -12,9 +12,10 @@ export interface GuidePart {
   /**
    * For a person in their terminal, in each language (decision 0054): how the host is taken in, what
    * to say to a session, what they will be asked, what it costs, what does not work. Its first line
-   * is its heading. From the getting-started guide; what was not tried is said to be so.
+   * is its heading. From the getting-started guide; what was not tried is said to be so. The Chinese
+   * has before it the hash of the English it was made from (cli/words/catalogue.ts).
    */
-  person: Readonly<Record<"en" | "zh", string>>;
+  person: { readonly en: string; readonly zh: readonly [of: string, text: string] };
 }
 
 /** Said of a host where nothing is different: written out, so that a new host's is not forgotten. */
