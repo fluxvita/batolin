@@ -1,15 +1,17 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import { LAN_CHAIN } from "../../src/hub/lan/accounts.ts";
 import { CONTROL_MIGRATIONS } from "../../src/hub/storage.ts";
 import { MIGRATIONS } from "../../src/local/store/schema.ts";
+import { removeTree } from "../helpers.ts";
 import { freePort } from "../hub/ports.ts";
 import { type Device, devices } from "./devices.ts";
 import { NOT_AMONG_FEW } from "./few.ts";
-import { released, withoutTag } from "./release.ts";
+import { LATEST, released, withoutTag } from "./release.ts";
 import { connected, hubUp, joined, localsUp, seat, seats, teamShared } from "./steps.ts";
 
 // batolin updated on the hub's computer (upgrade.test.ts), and the computer going off in the middle
@@ -74,13 +76,48 @@ const waiting = async (d: Device, name: string) =>
     .filter((e) => e.message.from.kind === "seat")
     .map((e) => e.message.body);
 
+/**
+ * What is killed in, from which release: each database from the last since which it has changed,
+ * and from the first. With no step to run there is nothing to be killed in.
+ */
+const KILLED: readonly (readonly [string, readonly (keyof typeof STORES)[]])[] = [
+  ["v0.4.0", ["local.db"]],
+  ["v0.3.0", ["control.db"]],
+  ["v0.2.0", ["local.db", "control.db"]],
+];
+
+// Fails if a database has a step more than the last release's and is not killed in from there: the
+// update everybody makes next would be the one that is not tried. Or if one is that has none.
+it(`KILLED has, from ${LATEST}, the databases that changed since`, {
+  skip: withoutTag(LATEST),
+}, async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "bl-up-")));
+  t.after(() => removeTree(root));
+  const src = released(root, LATEST);
+  const [local, core, lan] = (await Promise.all(
+    ["local/store/schema.ts", "hub/storage.ts", "hub/lan/accounts.ts"].map((f) => import(src + f)),
+  )) as [
+    { MIGRATIONS: readonly string[] },
+    { CONTROL_MIGRATIONS: readonly string[] },
+    { LAN_CHAIN: typeof LAN_CHAIN },
+  ];
+  const then = {
+    "local.db": local.MIGRATIONS.length,
+    "control.db": core.CONTROL_MIGRATIONS.length + lan.LAN_CHAIN.steps.length,
+  };
+  const files = Object.keys(STORES) as (keyof typeof STORES)[];
+  const changed = files.filter((f) => STORES[f].steps.length + STORES[f].beside.length > then[f]);
+  const listed = KILLED.find(([tag]) => tag === LATEST)?.[1] ?? [];
+  assert.deepEqual([...listed], changed);
+});
+
 describe("start, killed while it brings a store up to date", { skip: NOT_AMONG_FEW }, () => {
   // Fails if, start run again, the store is left half-way or cannot be opened: the seats, or a
   // message that waited or was sent since, not there or there twice; the hub not this version's, or
   // of another network, certificate or epoch; the store not one with every step run; or if laptop,
   // on the earlier batolin, is not back.
-  for (const tag of ["v0.3.0", "v0.2.0"]) {
-    for (const file of ["local.db", "control.db"] as const) {
+  for (const [tag, files] of KILLED) {
+    for (const file of files) {
       it(`over ${tag}, in ${file}: run again, nothing lost`, {
         timeout: 240_000,
         skip: withoutTag(tag),
