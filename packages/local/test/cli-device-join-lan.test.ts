@@ -28,6 +28,7 @@ import {
 } from "../src/confirm-key.ts";
 import { deviceKey } from "../src/device-key.ts";
 import { makeCertificate } from "../src/hub/lan/certificate.ts";
+import { writeSecretCode } from "../src/hub/lan/secret-code.ts";
 import { localParts } from "../src/local/process.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
 import { identity, inProcessWithStore, LAN_PIN, Sandbox } from "./helpers.ts";
@@ -377,6 +378,38 @@ describe("batolin device join --lan: what stays and what goes (#187's review)", 
     );
     assert.match(elsewhere.stderr, /no longer synced/);
     assert.doesNotMatch(elsewhere.stderr, /hub stop|--force/);
+  });
+
+  // Fails if a device registered elsewhere comes in by a pairing code with the key it has there. Its
+  // check code is 50 bits of that key, enough to tell whose computer it is only as long as nobody
+  // knew the key before (decision 0053): one that is to bring its key along needs a longer code.
+  it("a pairing code: never with a key registered elsewhere", async (t) => {
+    const r = await rig(t);
+    const j = joiner(t);
+    const key = deviceKey(j.sb.home);
+    writeCloudFile(j.sb.home, {
+      origin: "https://127.0.0.1:9",
+      device_id: key.thumbprint,
+      device_name: "laptop",
+      ...LAN_PIN,
+      network_id: NETWORK,
+    });
+    const code = writeSecretCode({
+      secret: Buffer.alloc(16, 7).toString("base64url"),
+      fingerprint: r.fingerprint,
+    });
+    const port = new URL(r.origin).port;
+    const pass = join(j.sb.home, "pass");
+    writeFileSync(pass, "a passphrase of some length\n", { mode: 0o600 });
+    const said = await cli(
+      ["device", "join", "--lan", `127.0.0.1:${port}`, "--pair", code, "--passphrase-file", pass],
+      j.env,
+    );
+    assert.equal(said.code, EXIT.error);
+    assert.match(said.stderr, /not_allowed: this device is registered to/);
+    assert.match(said.stderr, /batolin device reset-key/, "which makes a new key");
+    const known = r.reopen().prepare("SELECT 1 FROM devices WHERE id = ?").get(key.thumbprint);
+    assert.equal(known, undefined);
   });
 
   // Fails if the steps to join elsewhere leave out the account where it must be said (--json, run

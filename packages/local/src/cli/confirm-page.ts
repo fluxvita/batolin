@@ -188,6 +188,14 @@ export function confirmPage(content: Record<string, unknown>, language: Language
         `  ${say("mark_rejoin_then")}`,
       );
       break;
+    case "user.add":
+      lines.push(
+        `  ${say("add_user", { account: `lan:${text(params["name"])}` })}`,
+        `  ${say("add_user_code")}`,
+        `  ${say("add_user_first")}`,
+        ...neverConnectedLines(params["never_connected"], say),
+      );
+      break;
     case "device.revoke":
       lines.push(
         `  ${say("revoke")}`,
@@ -478,4 +486,14 @@ function fullTexts({ say }: Draw, params: Record<string, unknown>): string[] {
     `  ${say("rules_now")}`,
     ...block(params["previous"]),
   ];
+}
+
+/** user.add's devices that came in by an earlier code and never connected: their records go. */
+function neverConnectedLines(devices: unknown, say: PageWords): string[] {
+  if (!Array.isArray(devices)) return [];
+  return devices.flatMap((d: { device?: unknown; device_name?: unknown }) => [
+    `  ${say("never_connected")}`,
+    ...nameLines(say("device_name"), d.device_name),
+    `  ${say("its_check_code", { code: text(checkCode(String(d.device))) })}`,
+  ]);
 }

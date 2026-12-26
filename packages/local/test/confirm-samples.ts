@@ -56,6 +56,12 @@ export const SAMPLES: readonly Sample[] = [
     params: { ...who, user: "lan:bob" },
   },
   { what: "a device marked to join again", kind: "device.rejoin", params: who },
+  { what: "a person added", kind: "user.add", params: { name: "bob" } },
+  {
+    what: "a person given another code, a device of the last one never connected",
+    kind: "user.add",
+    params: { name: "bob", never_connected: [{ device: E, device_name: "mini" }] },
+  },
   { what: "a device revoked", kind: "device.revoke", params: who },
   {
     what: "a device with a long name, one that tries to pass for the page",

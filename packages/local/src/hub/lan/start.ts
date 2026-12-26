@@ -67,7 +67,10 @@ import { LinesAvailable } from "./lines-available.ts";
 import { LocalResetRefused, resetAdminLocally } from "./local-reset.ts";
 import { Advertiser, advertisable, type MdnsTransport } from "./mdns/service.ts";
 import type { AddressCheck } from "./moved.ts";
+import { PAIR_CODE_GRANT } from "./pair-grant.ts";
+import { addUser, checkUserAdd, pairCodeGrant } from "./pairing.ts";
 import { checkRejoin, clearRejoin, markRejoin, rejoined } from "./rejoins.ts";
+import { Users } from "./users.ts";
 
 /** The process's own status for `batolin hub status` (127.0.0.1 only, the holder's request). */
 export const HUB_STATUS_PATH = "/v1/hub/status";
@@ -320,6 +323,9 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
         checkRejoin: (by, params) => checkRejoin(db, by, params),
         rejoin: (id, params, at) => markRejoin(db, id, params, at),
         rejoined: (device, at) => rejoined(db, device, at),
+        // user.add (5.11 "人", pairing.ts).
+        checkUserAdd: (by, params) => checkUserAdd(db, by, params),
+        addUser: (params, at) => addUser(db, params, hub.file.certificate.fingerprint, at),
       },
       log,
       ...now,
@@ -367,6 +373,21 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       lan: {
         tokenExtras: (device) => joining.tokenExtras(device),
         voided: (hash) => joining.voided(hash),
+        grant: (grant, req, form) =>
+          grant === PAIR_CODE_GRANT
+            ? pairCodeGrant(
+                {
+                  db,
+                  registration,
+                  fingerprint: hub.file.certificate.fingerprint,
+                  extras: (device) => joining.tokenExtras(device),
+                  frozen: () => handing().frozen(),
+                  now: options.now ?? Date.now,
+                },
+                req,
+                form,
+              )
+            : null,
       },
       ...now,
     });
@@ -417,6 +438,7 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
         confirming,
         joining,
         new LinesAvailable(db),
+        new Users(db, hub.file.certificate.fingerprint, options.now ?? Date.now),
         new LineContentsOps({
           db,
           connected: (device) => deviceServer.connectionOf(device) !== null,

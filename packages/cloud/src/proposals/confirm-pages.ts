@@ -518,6 +518,11 @@ function render(c: ProposalContent, userShown: UserShown): string {
       what = "<h2>Mark a device to join again</h2><p>A public deployment does not take this.</p>";
       data = `<dt>Device</dt><dd><code>${shown(c.params.device)}</code></dd>`;
       break;
+    case "user.add":
+      // A LAN hub's only (5.11), as hub.handover.
+      what = "<h2>Add an account</h2><p>A public deployment does not take this.</p>";
+      data = `<dt>Account</dt><dd><code>${shown(c.params.name)}</code></dd>`;
+      break;
   }
   return (
     `${what}<p>${by} ${when}</p>` +

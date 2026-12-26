@@ -12,6 +12,8 @@ import { noticesText, slowStart } from "../src/cli/notices.ts";
 const at = 1_798_279_200;
 const HUB = [
   { action: "device.added", at, device: "desk", reason: "device_code" },
+  { action: "device.added", at, device: "desk", reason: "pair_code" },
+  { action: "pair_code.used", at, account: "lan:bob", device: "desk", check_code: "7KQ2M-9XTRB" },
   { action: "device.added", at, device: "desk", reason: "newer" },
   { action: "confirm_key.added", at, device: "desk", reason: "laptop" },
   { action: "confirm_key.added", at, device: "desk" },

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { pairedLines } from "../src/cli/commands/device-join.ts";
 import { hubLines } from "../src/cli/commands/line-remove.ts";
 import { showSeat } from "../src/cli/commands/status.ts";
 import { confirmPage, confirmSummary } from "../src/cli/confirm-page.ts";
@@ -18,6 +19,17 @@ import { inCurly, quoted } from "../src/names.ts";
 /** A name that has everything in it that could be taken for its end, or hide it. */
 const NAME = 'a" b\u201d c\\\n d\u202ee';
 const SHOWN = 'a\\" b\\\u201d c\\\\? d?e';
+
+const D = "d".repeat(43);
+const page = (kind: string, params: Record<string, unknown>) =>
+  confirmPage(
+    {
+      ...{ proposal_id: "p", kind, created: 1_800_000_000, exp: 1_800_000_900 },
+      initiator: { user: "lan:julian", device: D, device_name: NAME },
+      params: { device: D, ...params },
+    },
+    "en",
+  );
 
 describe("a name in quotes", () => {
   // Fails if a mark that passes for the closing one, or the backslash before it, stands in a name
@@ -65,17 +77,6 @@ describe("a name in quotes", () => {
 });
 
 describe("the confirmation page's names", () => {
-  const D = "d".repeat(43);
-  const page = (kind: string, params: Record<string, unknown>) =>
-    confirmPage(
-      {
-        ...{ proposal_id: "p", kind, created: 1_800_000_000, exp: 1_800_000_900 },
-        initiator: { user: "lan:julian", device: D, device_name: NAME },
-        params: { device: D, ...params },
-      },
-      "en",
-    );
-
   // Fails if a device's name is in a sentence of the page's, or not as a name in quotes, for any
   // kind that names one; or the device that asks is not said by its name.
   it("a device's on a line of its own, after a label", () => {
@@ -279,6 +280,28 @@ describe("other places names are said", () => {
     } as unknown as Parameters<typeof showSeat>[0]);
     assert.equal(said.split(`"${SHOWN}"`).length - 1, 2, said);
     assert.ok(!said.includes(NAME), said);
+  });
+
+  // Fails if what is said of a second person's computers has a device's name as it is: the page of a
+  // code given anew, the notice that it was used, and what is said to them once in.
+  it("a pairing code's: the page, the notice, the one who joined", () => {
+    const content = page("user.add", {
+      name: "maria",
+      never_connected: [{ device: D, device_name: NAME }],
+    });
+    const at = content.lastIndexOf(`  \u2502 "${SHOWN}"`);
+    assert.equal(content[at - 1], "  device name:", content.join("\n"));
+    const used = { action: "pair_code.used", at: 1, account: "lan:maria", device: NAME };
+    const notice = noticesText([{ ...used, check_code: "x" }], "the hub");
+    assert.ok(notice.includes(`\u201c${SHOWN}\u201d`), notice);
+    const joined = pairedLines(
+      "lan:maria",
+      "x",
+      [{ name: NAME }, { name: "b" }] as never,
+      "en",
+    ).join("\n");
+    assert.ok(joined.includes(`"${SHOWN}"`), joined);
+    for (const said of [content.join("\n"), notice, joined]) assert.ok(!said.includes(NAME), said);
   });
 
   // Fails if a session's name is said as it is.

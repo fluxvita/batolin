@@ -15,7 +15,9 @@ import type { Language } from "./language.ts";
 import { ours } from "./words/catalogue.ts";
 import { noticeWords } from "./words/notices.ts";
 
-type Said = { device: string; by: string; line: string; reason: string; lan: boolean };
+type Said = Record<"device" | "by" | "line" | "reason" | "account" | "code", string> & {
+  lan: boolean;
+};
 
 /** What each notice says; null for one this command does not know. */
 function saysOf(action: string, n: Said, say: ReturnType<typeof noticeWords>): string | null {
@@ -36,9 +38,14 @@ function saysOf(action: string, n: Said, say: ReturnType<typeof noticeWords>): s
           ? say(lan ? "how_checked" : "how_code")
           : n.reason === "join_key" && !lan
             ? say("how_key")
-            : "";
+            : n.reason === "pair_code" && lan
+              ? say("how_paired")
+              : "";
       return say("device_added", { device, how: ours(how) });
     }
+    // The administrator's: somebody came in by the code they gave.
+    case "pair_code.used":
+      return say("pair_used", { account: n.account, device, code: n.code });
     case "confirm_key.added":
       return say("key_added", { device, by: ours(by) });
     case "confirm_key.revoked":
@@ -128,6 +135,8 @@ export function noticesText(
         by: on === "" ? "" : say("by_device", { device: on }),
         line: inCurly(plain(n["line"])),
         reason: plain(n["reason"]),
+        account: plain(n["account"]),
+        code: plain(n["check_code"]),
         lan,
       },
       say,

@@ -40,6 +40,14 @@ export const en = {
   mark_rejoin_then:
     "it then joins with its own keys and a check code someone of that account (or the administrator) compares",
 
+  add_user: "add the account {account} to this LAN hub, with a pairing code for its first device",
+  add_user_code: "the code is shown here once: hand it to the person yourself, by a way you trust",
+  add_user_first:
+    "whoever uses it first within 24 hours is that account; a code given for it before is void",
+  never_connected:
+    "a device came in by a code given before and never connected: it is let go, and may come in with the new one",
+  its_check_code: "its check code: {code}",
+
   revoke: "revoke a device, for good:",
   revoke_then:
     "its names on every line released, what the relay holds for it dropped, its token and its confirm key void",
@@ -162,6 +170,15 @@ export const zh: Chinese<typeof en> = {
 
   mark_rejoin: ["8995bba8", "允许 {user} 的一台电脑在 24 小时内重新加入"],
   mark_rejoin_then: ["bd38695d", "它用自己原来的密钥加入，由这个账号的人（或管理员）比对核对码"],
+
+  add_user: ["9aaab963", "在这个局域网中枢上添加账号 {account}，并生成配对码，给它的第一台电脑用"],
+  add_user_code: ["7cc69169", "配对码只在这里显示一次：用你信得过的办法亲自交给对方"],
+  add_user_first: ["dfb9aae3", "24 小时内谁先用它，谁就是这个账号；以前给它的配对码作废"],
+  never_connected: [
+    "37c50239",
+    "有一台电脑用以前的配对码加入过，但从没连上过：它的登记会去掉，可以用新的配对码再加入",
+  ],
+  its_check_code: ["55f8c908", "它的核对码：{code}"],
 
   revoke: ["7a6e5ddb", "撤不回，吊销一台电脑："],
   revoke_then: [

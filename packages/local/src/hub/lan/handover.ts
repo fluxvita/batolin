@@ -80,7 +80,8 @@ const CHUNK_BYTES = 512 * 1024;
  * subscriptions, the notices, the relay's queue). Not handed over: tokens and what only guards
  * against floods (access_tokens, dpop_jti, rate_counts, code_failures), what a LAN hub does not
  * use (device_authorizations, join_keys, invites), the joins waiting (they join again), the
- * proposals still pending (cancelled), what each device last said of the hub's storage version
+ * proposals still pending (cancelled), the pairing codes (they carry this hub's certificate: the new
+ * hub gives new ones), what each device last said of the hub's storage version
  * (lan_device_schemas: the new hub learns it from each next hello, 0040), and the databases' own
  * bookkeeping (meta, but for the administrator).
  */

@@ -77,6 +77,15 @@ export const en = {
   answer_not_shown: "the local process's answer to cloud.propose cannot be shown",
   at_hub: "the hub",
   at_cloud: "the cloud",
+
+  code_added:
+    "added {account}. This is their pairing code. It is shown only now, works once, and for 24 hours:",
+  code_give:
+    "Give it to {name} yourself, by a way you trust: whoever uses it first is {account}. On their computer:",
+  code_address: "<this hub's address>",
+  code_asks: "It asks for the code there, so that the code does not stay in the shell's history.",
+  code_told:
+    "You are told when it is used. Lost, or not used in time: run batolin hub user add {name} again for a new one.",
 } as const;
 
 export const zh: Chinese<typeof en> = {
@@ -163,6 +172,21 @@ export const zh: Chinese<typeof en> = {
   answer_not_shown: ["67b564a5", "后台进程对 cloud.propose 的回复没法显示"],
   at_hub: ["03cd90c9", "局域网中枢"],
   at_cloud: ["51c1d66e", "云端"],
+
+  code_added: [
+    "5c545326",
+    "已添加账号 {account}。下面是给对方的配对码，只在这里显示一次，24 小时内有效，只能用一次：",
+  ],
+  code_give: [
+    "6f76442c",
+    "用你信得过的办法亲自交给 {name}：谁先用它，谁就是 {account}。在对方的电脑上执行：",
+  ],
+  code_address: ["cfd05ca5", "<这个中枢的地址>"],
+  code_asks: ["c4da6b40", "配对码在那边会另外问，这样不会留在 shell 的历史里。"],
+  code_told: [
+    "2c7f79c4",
+    "用掉时会通知你。丢了，或者过期没用：再执行一次 batolin hub user add {name}，会给一个新的。",
+  ],
 };
 
 export const confirmWords = (language: Language) => speaker(en, zh, language);

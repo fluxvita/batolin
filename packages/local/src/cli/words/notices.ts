@@ -16,6 +16,9 @@ export const en = {
   how_code: " (device code flow)",
   how_key: " (with a join key)",
   how_checked: " (approved with a check code on one of your devices)",
+  how_paired: " (with the pairing code of your account)",
+  pair_used:
+    "{account} joined with the pairing code you gave, on {device}, check code {code}: ask them whether it is the one their computer shows (batolin device list there). If it is not, somebody else has the account",
   key_added: "a confirm key was registered for your device {device}{by}",
   key_revoked:
     "the confirm key of your device {device} was revoked{by}: it confirms nothing until it has another",
@@ -44,6 +47,11 @@ export const zh: Chinese<typeof en> = {
   how_code: ["395733fb", "（用设备码）"],
   how_key: ["2f2e0c02", "（用入网密钥）"],
   how_checked: ["22f40c11", "（在你的一台电脑上比对核对码之后批准的）"],
+  how_paired: ["690ec17d", "（用你账号的配对码）"],
+  pair_used: [
+    "863c25a1",
+    "{account} 用你给的配对码加入了，电脑是 {device}，核对码 {code}。问一下对方，和那台电脑显示的是不是一样（在那边执行 batolin device list）。不一样，就是别人拿到了这个账号",
+  ],
   key_added: ["9dcd2dd7", "你的电脑 {device} 有了一把新的确认密钥{by}"],
   key_revoked: ["ab46f0e1", "你的电脑 {device} 的确认密钥作废了{by}：有新的之前，它什么都确认不了"],
   user_reset: ["82207c6f", "你账号的确认密钥全都重设了{by}：每台电脑有新的之前，什么都确认不了"],

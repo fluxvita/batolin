@@ -16,5 +16,6 @@ export const words: Words = {
     /^batolin device join is for operators: /,
     // What was cut short, for the log: a person is told that it was interrupted.
     /^waiting for the confirmation$/,
+    /^the pairing code's prompt$/,
   ],
 };

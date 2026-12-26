@@ -41,7 +41,6 @@ export const en = {
   hub_form: "the hub's address is <address>[:<port>]",
   one_address: "takes one address",
   key_is_cloud: "--join-key is a public cloud's",
-  no_pair: "--pair (a pairing code) is not in this version of batolin",
   rejoin_keeps: "--rejoin keeps the device's name and account: no --name, no --account",
   account_form: "--account is lan:<name>, the account as the hub names it",
   not_joined: "this device has not joined a LAN hub: nothing to rejoin (batolin device join --lan)",
@@ -132,6 +131,28 @@ export const en = {
     "The hub here then stays stopped: other devices on it can no longer connect to it, and the lines shared on it are no longer synced; they stay on this computer. --force, because a hub does not let its administrator's last device go.",
   to_keep:
     "To keep that network, hand its hub to another of its devices first: batolin hub handover <device>",
+
+  pair_alone: "--pair says the account: no --{option}",
+  pair_whole: "--pair takes the whole pairing code the administrator gave you",
+  pair_asked: "The pairing code (what you paste is not shown): ",
+  pair_not_hidden:
+    "this terminal cannot hide what is typed: put the code in a file, and give that as standard input to --pair - (with --passphrase-file)",
+  pair_no_hub: "cannot reach a hub at {hub} ({why}): nothing was sent",
+  pair_other_hub:
+    "the hub at {hub} is not the one this pairing code was made on: nothing was sent. Check the address; if the hub was moved to another computer since, ask its administrator for a new code",
+  pair_bad_reply:
+    "the hub registered this device, but its reply is not one this batolin reads: run the same command again, or tell the administrator",
+  pair_no_answer: "the hub did not answer ({why}): run the same command again",
+  pair_used:
+    "SOMEBODY HAS JOINED WITH THIS PAIRING CODE ALREADY. If that was not you on another computer, tell the hub's administrator at once: whoever used it has your account",
+  pair_expired:
+    "this pairing code is no longer valid (it lasts 24 hours, and a newer one replaces it): ask the hub's administrator for a new one",
+  pair_refused: "the hub did not take the pairing code ({why})",
+  paired:
+    "This computer is {account}'s. Tell the administrator its check code, {code}, so that they know it is you (batolin device list shows it again).",
+  paired_only: "It is the account's only device.",
+  paired_others:
+    "The account has other devices too: {devices}. One you do not know: tell the administrator at once.",
 } as const;
 
 export const zh: Chinese<typeof en> = {
@@ -179,7 +200,6 @@ export const zh: Chinese<typeof en> = {
   hub_form: ["5a3585a8", "中枢的地址写成 <address>[:<port>]"],
   one_address: ["a2617ec1", "只给一个地址"],
   key_is_cloud: ["a96c7c3f", "--join-key 是公网云端用的"],
-  no_pair: ["d9b3eb90", "这一版 batolin 还没有 --pair（配对码）"],
   rejoin_keeps: ["3e230f16", "--rejoin 保留这台电脑的名字和账号，不能再写 --name、--account"],
   account_form: ["49a1e556", "--account 写成 lan:<name>，用中枢上的账号名"],
   not_joined: [
@@ -312,6 +332,39 @@ export const zh: Chinese<typeof en> = {
     "ffea39c8",
     "想保留那个网络，先把中枢移交给其中另一台电脑：batolin hub handover <device>",
   ],
+
+  pair_alone: ["d269f726", "--pair 已经带着账号，不能再写 --{option}"],
+  pair_whole: ["8a11954c", "--pair 要写管理员给你的整个配对码"],
+  pair_asked: ["dffa6133", "配对码（粘贴的内容不会显示）："],
+  pair_not_hidden: [
+    "4b0dfb99",
+    "这个终端藏不住输入的内容：把配对码存进一个文件，作为 --pair - 的标准输入（同时用 --passphrase-file）",
+  ],
+  pair_no_hub: ["bc04fa19", "连不上 {hub} 的中枢（{why}）。什么都没有发出去"],
+  pair_other_hub: [
+    "5f8d7d0f",
+    "{hub} 的中枢不是生成这个配对码的那一个。什么都没有发出去。检查一下地址；中枢后来换过电脑的话，请管理员给你一个新的配对码",
+  ],
+  pair_bad_reply: [
+    "9ba4fe1d",
+    "中枢已经登记了这台电脑，但是它的回复这个 batolin 读不懂：再执行一次这条命令，或者告诉管理员",
+  ],
+  pair_no_answer: ["4e2086ed", "中枢没有回应（{why}）。再执行一次这条命令"],
+  pair_used: [
+    "15ead959",
+    "注意：已经有人用这个配对码加入了。如果不是你在另一台电脑上用的，马上告诉中枢的管理员：用了它的人拿到了你的账号",
+  ],
+  pair_expired: [
+    "4d80a5fa",
+    "这个配对码已经失效（它只在 24 小时内有效，有了新的，旧的就作废）。请中枢的管理员给你一个新的",
+  ],
+  pair_refused: ["d07d1ad6", "中枢没有接受这个配对码（{why}）"],
+  paired: [
+    "cc60ba6f",
+    "这台电脑现在属于 {account}。把它的核对码 {code} 告诉管理员，让对方知道加入的是你（再看用 batolin device list）。",
+  ],
+  paired_only: ["204c32fc", "这个账号只有这一台电脑。"],
+  paired_others: ["5c37da7a", "这个账号还有别的电脑：{devices}。有你不认识的，马上告诉管理员。"],
 };
 
 export const joinWords = (language: Language) => speaker(en, zh, language);

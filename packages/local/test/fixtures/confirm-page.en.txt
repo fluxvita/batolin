@@ -47,6 +47,30 @@ Proposal pppppppppppppppppppppp: device.rejoin
   it then joins with its own keys and a check code someone of that account (or the administrator) compares
 proposal pppppppppppppppppppppp, device.rejoin
 
+# user.add: a person added
+Proposal pppppppppppppppppppppp: user.add
+  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  on the device named:
+  │ "laptop"
+  add the account lan:bob to this LAN hub, with a pairing code for its first device
+  the code is shown here once: hand it to the person yourself, by a way you trust
+  whoever uses it first within 24 hours is that account; a code given for it before is void
+proposal pppppppppppppppppppppp, user.add
+
+# user.add: a person given another code, a device of the last one never connected
+Proposal pppppppppppppppppppppp: user.add
+  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  on the device named:
+  │ "laptop"
+  add the account lan:bob to this LAN hub, with a pairing code for its first device
+  the code is shown here once: hand it to the person yourself, by a way you trust
+  whoever uses it first within 24 hours is that account; a code given for it before is void
+  a device came in by a code given before and never connected: it is let go, and may come in with the new one
+  device name:
+  │ "mini"
+  its check code: 0G842-10G84
+proposal pppppppppppppppppppppp, user.add
+
 # device.revoke: a device revoked
 Proposal pppppppppppppppppppppp: device.revoke
   proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15

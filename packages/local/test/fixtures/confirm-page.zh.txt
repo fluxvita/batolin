@@ -47,6 +47,30 @@
   它用自己原来的密钥加入，由这个账号的人（或管理员）比对核对码
 提案 pppppppppppppppppppppp，device.rejoin
 
+# user.add: a person added
+提案 pppppppppppppppppppppp：user.add
+  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  在这个局域网中枢上添加账号 lan:bob，并生成配对码，给它的第一台电脑用
+  配对码只在这里显示一次：用你信得过的办法亲自交给对方
+  24 小时内谁先用它，谁就是这个账号；以前给它的配对码作废
+提案 pppppppppppppppppppppp，user.add
+
+# user.add: a person given another code, a device of the last one never connected
+提案 pppppppppppppppppppppp：user.add
+  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  在这个局域网中枢上添加账号 lan:bob，并生成配对码，给它的第一台电脑用
+  配对码只在这里显示一次：用你信得过的办法亲自交给对方
+  24 小时内谁先用它，谁就是这个账号；以前给它的配对码作废
+  有一台电脑用以前的配对码加入过，但从没连上过：它的登记会去掉，可以用新的配对码再加入
+  电脑的名字：
+  │ "mini"
+  它的核对码：0G842-10G84
+提案 pppppppppppppppppppppp，user.add
+
 # device.revoke: a device revoked
 提案 pppppppppppppppppppppp：device.revoke
   lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
