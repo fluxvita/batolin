@@ -28,7 +28,7 @@ import { askLineWords } from "../line-words.ts";
 import { short } from "../names.ts";
 import { visible, width } from "../picker.ts";
 import { blockedNote } from "../reply-blocked.ts";
-import { duration, onLine, startFailure, str, waitingForSession } from "../text.ts";
+import { duration, onLine, startFailure, str, turnStopped, waitingForSession } from "../text.ts";
 import { unclaimedNameLine, unclaimedNames } from "../unclaimed-names.ts";
 import { paint, personLooks, type State, signOf } from "../waiting.ts";
 import { type Language, ours } from "../words/catalogue.ts";
@@ -110,6 +110,8 @@ function note(o: StateObject, language: Language): string {
   // Another device's text (a collaborator's too, through status.list): shown as data.
   if (typeof o["waiting_for"] === "string")
     parts.push(say("waiting_for", { what: shown(o["waiting_for"]) }));
+  const stopped = turnStopped(o["attention"], language);
+  if (stopped !== null) parts.push(stopped.text);
   // 4.2: the session has another name. Named as another seat, and here by more than its name
   // (0057), it stays: what moves it is said. A name of any other kind is only a name.
   const named = o["name_mismatch"];
@@ -484,6 +486,7 @@ export function showSeat(o: StateObject): string {
   const open = o["open"] as { argv: string[]; env: Record<string, string> } | null;
   // Operators only (4.14 `attach`): absent to anyone else, and then not shown.
   const attach = o["attach"] as { argv: string[]; env: Record<string, string> } | null | undefined;
+  const stopped = turnStopped(o["attention"], "en");
   const sameName =
     (o["same_name"] as { session_id: string; pid: number | null; name: string }[]) ?? [];
   return [
@@ -518,6 +521,7 @@ export function showSeat(o: StateObject): string {
       : []),
     `usage: ${list(usageText(o["usage"]))}`,
     `waiting for: ${shown(String(o["waiting_for"] ?? "-"))}`,
+    ...(stopped === null ? [] : [`${stopped.text} (since ${stopped.since})`]),
     `same-name sessions: ${list(sameName.map((s) => `${quoted(s.name)} (session ${seen(s.session_id)}${s.pid === null ? "" : `, pid ${s.pid}`})`))}`,
     `session name: ${typeof o["name_mismatch"] === "string" ? `${quoted(o["name_mismatch"])} (not this seat's)` : "-"}`,
     ...(typeof o["reply_blocked"] === "string" ? [blockedNote(o["reply_blocked"], "en")] : []),

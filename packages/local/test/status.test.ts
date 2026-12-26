@@ -130,6 +130,7 @@ describe("the state object (4.14)", () => {
         unconfirmed: 1,
         usage: [],
         waiting_for: null,
+        attention: null,
         same_name: [],
         name_mismatch: null,
         follows_name: null,

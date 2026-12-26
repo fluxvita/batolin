@@ -183,6 +183,14 @@ export const en = {
   stop_and_start:
     "run batolin seat stop {seat} --line {line}, then batolin seat start {seat} --line {line}",
   open_again: "close the session and open it again",
+  turn_stopped:
+    "{where}: {what}, since {time}. {fix}. What it had been given is in its session already, and is not sent again: once that is dealt with, write to it to go on",
+  turn_stopped_only:
+    "{where}: {what}, since {time}. What it had been given is in its session already, and is not sent again: write to it to go on",
+  turn_fix_dsh: "Sign in with dsh again, or store a key that works in it (dsh web, Models)",
+  turn_fix_account: "Sign in to {host} with that account again",
+  turn_fix_quota: "Wait for it to come back, or have the seat use another account",
+  turn_fix_look: "See what it said: batolin seat show {seat} --line {line} --follow --transcript",
   failed_deliveries: {
     one: "{where} did not get {n} message: its session could not take it. See which with batolin queue {seat} --line {line}",
     other:
@@ -622,6 +630,21 @@ export const zh: Chinese<typeof en> = {
     "先执行 batolin seat stop {seat} --line {line}，再执行 batolin seat start {seat} --line {line}",
   ],
   open_again: ["007509f7", "关掉这个会话再打开"],
+  turn_stopped: [
+    "b6f6db52",
+    "{where}：{what}（从 {time} 起）。{fix}。已经交给它的在会话里了，不会再送一遍：处理好之后，再发一条让它接着做",
+  ],
+  turn_stopped_only: [
+    "1cf878e7",
+    "{where}：{what}（从 {time} 起）。已经交给它的在会话里了，不会再送一遍：再发一条让它接着做",
+  ],
+  turn_fix_dsh: ["c7fd5d72", "用 dsh 重新登录，或者在 dsh 里存一个能用的密钥（dsh web 的 Models）"],
+  turn_fix_account: ["9bf3714e", "用那个账号重新登录 {host}"],
+  turn_fix_quota: ["705bd6a7", "等额度恢复，或者让席位换一个账号"],
+  turn_fix_look: [
+    "b8a37e8a",
+    "看它说了什么：batolin seat show {seat} --line {line} --follow --transcript",
+  ],
   failed_deliveries: [
     "3965a984",
     "{where} 有 {n} 条消息没有收到：它的会话收不下。看是哪些：batolin queue {seat} --line {line}",

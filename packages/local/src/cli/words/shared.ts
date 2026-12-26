@@ -10,6 +10,12 @@ export const en = {
 
   covered: "is not started: {why}",
   no_code: "no code",
+  // A seat blocked on a turn that a host error ended, by its class (4.16).
+  turn_account: "its last turn stopped: its account or key was not accepted",
+  turn_quota: "its last turn stopped: its account's quota is used up",
+  turn_transient: "its last turn stopped: the model's service had an error",
+  turn_request: "its last turn stopped: the model's service refused the request",
+  turn_unknown: "its last turn stopped: its host reported an error",
   // As the dsh adapter gives them (adapters/dsh/failures.ts), word for word.
   dsh_no_key: "dsh has no API key for this seat's provider: store it in dsh (dsh web, Models)",
   dsh_signed_out: "dsh is not signed in to DeepSeek: sign in with dsh",
@@ -164,6 +170,11 @@ export const zh: Chinese<typeof en> = {
 
   covered: ["69067928", "没有启动：{why}"],
   no_code: ["c08cc470", "没有错误码"],
+  turn_account: ["8f21b6ca", "上一轮没做完：账号或密钥没有被接受"],
+  turn_quota: ["b0b74f63", "上一轮没做完：账号的额度用完了"],
+  turn_transient: ["d8bb87cd", "上一轮没做完：模型服务出错"],
+  turn_request: ["c2f89d1e", "上一轮没做完：模型服务拒绝了这次请求"],
+  turn_unknown: ["49d4e3ba", "上一轮没做完：它的宿主报了错"],
   dsh_no_key: [
     "789733f5",
     "dsh 里没有这个席位要用的 API 密钥：在 dsh 里存一个（dsh web 的 Models）",
