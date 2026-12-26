@@ -20,7 +20,7 @@ ${SEAT}`,
   tool: `${ONLY_ITS_OWN}
 ${SEAT}`,
   person: {
-    en: `OpenCode 2.6: for trying out; hardly run on a real OpenCode yet
+    en: `OpenCode 2.6: for trying out; no seat was run on a real OpenCode yet
 
 Take it in
   Log in to OpenCode first, then:
@@ -43,8 +43,8 @@ What does not work
   With other people on the line it gets messages and cannot answer them, unless you allow it:
   btl status says how.`,
     zh: [
-      "c1a4c47d",
-      `OpenCode 2.6：可以试用，还几乎没有在真的 OpenCode 上跑过
+      "2499efaf",
+      `OpenCode 2.6：可以试用，席位还没有在真的 OpenCode 上跑过
 
 接入
   先在 OpenCode 里登录好，再执行：
