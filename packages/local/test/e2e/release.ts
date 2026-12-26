@@ -23,6 +23,9 @@ const RELEASES: Readonly<Record<string, string>> = {
   "v0.4.0": "e0ce773b768c4c7fbdbbf124acdbc04124ef8c80",
 };
 
+/** The release before what is here. */
+export const LATEST = Object.keys(RELEASES).at(-1) as string;
+
 /** The commit `tag` is on in this clone; null without the tag (a shallow one's, as CI's). */
 function commitOf(tag: string): string | null {
   try {
