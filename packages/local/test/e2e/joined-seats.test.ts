@@ -445,6 +445,14 @@ describe("a dsh session joins a seat, batolin's plugin in it", { skip: NOT_AMONG
       await box.ok(["send", "dev", "-"], { ...ops, input: "a task for dev" });
       await arrives(A, "a task for dev");
     });
+    // Fails if the end of a turn, which the plugin says, is not what the next message goes by: it
+    // would then come with the adapter's full report only, a minute later (arrives waits half).
+    await all.step("the next ones: each once the turn before is over", async () => {
+      for (const body of ["a second task", "a third"]) {
+        await box.ok(["send", "dev", "-"], { ...ops, input: body });
+        await arrives(A, body);
+      }
+    });
     /** batolin and dsh ended, dsh first, and started again: no session open yet. */
     const again = async () => {
       await w.quit();
