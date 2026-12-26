@@ -49,7 +49,9 @@ const CATALOGUES: Record<
   "start-questions": startQuestions,
 };
 const textsOf = (e: English) => (typeof e === "string" ? [e] : [e.one, e.other]);
-const all = (text: string, pattern: RegExp) => [...new Set(text.match(pattern) ?? [])].sort();
+/** The 0-9 of the characters a name may have are no numbers; 10-20 and 0-95 are. */
+const all = (text: string, pattern: RegExp) =>
+  [...new Set(text.replace(/(?<!\d)0-9(?!\d)/g, "").match(pattern) ?? [])].sort();
 /** A command of batolin's as it is typed, the longest name first. */
 const COMMAND = `\\b(?:batolin|btl) (?:${COMMANDS.map((c) => c.name)
   .sort((a, b) => b.length - a.length)
@@ -60,8 +62,7 @@ const SAME: [string, RegExp][] = [
   ["commands", new RegExp(COMMAND, "g")],
   ["options", /(?<![\w-])--[a-z][a-z-]*/g],
   ["files and settings", /\b[a-z_]+(?:\.[a-z_{}]+)+/g],
-  // Not the 0-9 of the characters a name may have.
-  ["numbers", /(?<![\w{]|\b0-)(?!0-9)\d+(?![\w}])/g],
+  ["numbers", /(?<![\w{])\d+(?![\w}])/g],
 ];
 
 describe("what a person reads, in both languages (0054)", () => {
