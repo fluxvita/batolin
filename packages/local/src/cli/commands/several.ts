@@ -21,7 +21,7 @@ import { type Command, type CommandContext, EXIT, type OptionValues } from "../c
 import { viaHub } from "../hub-connection.ts";
 import type { Choice, Question, Steps } from "../look.ts";
 import { enterWithin, visible } from "../picker.ts";
-import { A_LINE } from "../start-questions.ts";
+import { aLine } from "../start-questions.ts";
 import { waiting } from "../waiting.ts";
 import { deviceApprove } from "./device-approve.ts";
 import { deviceJoin, nearbyHubs, whichHub } from "./device-join.ts";
@@ -486,7 +486,7 @@ class Step {
       {
         title: "Which line do your computers share?",
         before: [
-          `${A_LINE} Sessions on a shared line reach each other from any of your computers. Each computer has a line default of its own, which is not shared.`,
+          `${aLine("en")} Sessions on a shared line reach each other from any of your computers. Each computer has a line default of its own, which is not shared.`,
         ],
       },
       [
@@ -662,7 +662,9 @@ class Step {
       const name = await this.lineName(
         {
           title: "Which line does this computer take part in?",
-          before: [`${A_LINE} Its name as the other computer has it; Enter alone for none now.`],
+          before: [
+            `${aLine("en")} Its name as the other computer has it; Enter alone for none now.`,
+          ],
           after,
         },
         "",
@@ -677,7 +679,7 @@ class Step {
       return [];
     }
     const picked = await this.d.chooseSome(
-      { title: "Which lines does this computer take part in?", before: [A_LINE], after },
+      { title: "Which lines does this computer take part in?", before: [aLine("en")], after },
       rest.map((label) => ({ label, selected: false })),
       "none now",
     );

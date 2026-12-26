@@ -17,6 +17,7 @@ import * as lines from "../src/cli/words/lines.ts";
 import * as menu from "../src/cli/words/menu.ts";
 import * as passphrase from "../src/cli/words/passphrase.ts";
 import * as shared from "../src/cli/words/shared.ts";
+import * as startQuestions from "../src/cli/words/start-questions.ts";
 import { nextStep } from "../src/hub/lan/accept-record.ts";
 import { rulesChanges } from "../src/hub/proposals/rules-diff.ts";
 import { contentOf, drawnIn, kept, SAMPLES } from "./confirm-samples.ts";
@@ -45,6 +46,7 @@ const CATALOGUES: Record<
   menu,
   passphrase,
   shared,
+  "start-questions": startQuestions,
 };
 const textsOf = (e: English) => (typeof e === "string" ? [e] : [e.one, e.other]);
 const all = (text: string, pattern: RegExp) => [...new Set(text.match(pattern) ?? [])].sort();
@@ -58,7 +60,8 @@ const SAME: [string, RegExp][] = [
   ["commands", new RegExp(COMMAND, "g")],
   ["options", /(?<![\w-])--[a-z][a-z-]*/g],
   ["files and settings", /\b[a-z_]+(?:\.[a-z_{}]+)+/g],
-  ["numbers", /(?<![\w{])\d+(?![\w}])/g],
+  // Not the 0-9 of the characters a name may have.
+  ["numbers", /(?<![\w{]|\b0-)(?!0-9)\d+(?![\w}])/g],
 ];
 
 describe("what a person reads, in both languages (0054)", () => {

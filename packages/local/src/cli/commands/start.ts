@@ -1012,7 +1012,15 @@ export function startCommand(deps: StartDeps = {}): Command {
         drawn?.pause();
         try {
           answers = await askAll({
-            ...{ steps: asks, term, accounts, singles, add: addPath, isDir },
+            ...{
+              language: "en" as const,
+              steps: asks,
+              term,
+              accounts,
+              singles,
+              add: addPath,
+              isDir,
+            },
             ask: (question) => {
               ctx.stdout.write(question);
               return lines.next();

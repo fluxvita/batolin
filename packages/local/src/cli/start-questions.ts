@@ -10,6 +10,8 @@ import type { Found } from "./commands/several.ts";
 import type { Account, FoundBy, SingleHost } from "./commands/start.ts";
 import type { Choice, Question, Steps, Unanswered } from "./look.ts";
 import { type Terminal, visible } from "./picker.ts";
+import type { Language } from "./words/catalogue.ts";
+import { type QuestionWords, questionWords } from "./words/start-questions.ts";
 
 /** One line of an answer, for a terminal without raw mode; null once the input has ended. */
 export type AskText = (question: string) => Promise<string | null>;
@@ -27,6 +29,8 @@ export interface DshOffer {
 }
 
 export interface Questions {
+  /** The command's: English until it is said in Chinese whole (decision 0054). */
+  language: Language;
   steps: Steps;
   term: Terminal;
   ask: AskText;
@@ -63,71 +67,45 @@ export interface Answers {
   line: string | null;
 }
 
-const ACCOUNTS: Question = {
-  title: "Which Claude Code accounts should batolin work with?",
-  before: [
-    "batolin lets sessions message each other. In each account you mark, it adds a hook and a skill, so that its sessions know how. Enter alone takes those marked.",
-  ],
-  after: [
-    "Later: batolin account add <directory>, or batolin account rm <directory> to take one out.",
-  ],
-};
-const ADD_PATH = "Add a path…";
+const say = (q: Questions) => questionWords(q.language);
 
-/** What a line is, said where the word first comes up. */
-export const A_LINE =
-  "A line is a group of sessions that message each other, for example one per project.";
+const accountsQuestion = (words: QuestionWords): Question => ({
+  title: words("accounts"),
+  before: [words("accounts_why")],
+  after: [words("accounts_later")],
+});
 
-const LINE: Question = {
-  title: "Pick a default line",
-  before: [`${A_LINE} Commands you type use this one when you don't name another.`],
-  after: [
-    'Enter keeps "default". It applies to this whole computer, whatever directory you are in. Change it later: batolin line use <line>',
-  ],
-};
+/** What a line is, in a sentence. */
+export const aLine = (language: Language): string => questionWords(language)("a_line");
+
+const lineQuestion = (words: QuestionWords): Question => ({
+  title: words("line"),
+  before: [words("line_why")],
+  after: [words("line_later")],
+});
 
 /** A host other than Claude Code, as its step names it. */
 interface HostWords {
   name: string;
-  /** Where it is, for the question whether to take it in. */
-  here: (s: SingleHost) => string;
-  /** What it cannot do when it is not taken in. */
-  without: string;
-  /** Several accounts may be taken in: how to add one later. */
+  /** What its config directory is when none is given. */
+  dir: string;
+  /** Several accounts of it can be taken in. */
   several: boolean;
 }
-const HOSTS: Record<string, HostWords> = {
-  antigravity: {
-    name: "Antigravity",
-    here: () => "Antigravity is on this computer (one login: the app and agy).",
-    without: "its conversations cannot take part",
-    several: false,
-  },
-  dsh: {
-    name: "dsh",
-    here: (s) => `dsh is on this computer (${s.config_dir ?? "~/.dsh"}).`,
-    without: "the sessions you open in dsh cannot take part",
-    several: true,
-  },
-  codex: {
-    name: "Codex",
-    here: (s) => `Codex is on this computer (${s.config_dir ?? "~/.codex"}).`,
-    without: "batolin cannot start Codex sessions",
-    several: true,
-  },
-};
 
-/** How an account was found, in words for the list. */
-export const FOUND_BY: Record<FoundBy, string> = {
-  default: "the default, always in",
-  scan: "taken in",
-  resident: "a running session uses it",
-  env: "set in this environment",
-  home: "found in your home directory",
-  given: "added by you",
-};
+/** The hosts beside Claude Code, in the order they are asked about. */
+const HOSTS = {
+  antigravity: { name: "Antigravity", dir: "", several: false },
+  dsh: { name: "dsh", dir: "~/.dsh", several: true },
+  codex: { name: "Codex", dir: "~/.codex", several: true },
+} as const satisfies Record<string, HostWords>;
+type Host = keyof typeof HOSTS;
 
-const NO: Choice = { label: "No, not now", hint: "default" };
+/** How an account was found, for a person. */
+export const foundBy = (how: FoundBy, language: Language): string =>
+  questionWords(language)(`by_${how}`);
+
+const no = (words: QuestionWords): Choice => ({ label: words("not_now"), hint: words("default") });
 
 const yes = (text: string | null) => /^y(es)?$/i.test(text?.trim() ?? "");
 
@@ -136,7 +114,7 @@ export async function askAll(q: Questions): Promise<Answers> {
   const declined = await askAccounts(q);
   const dsh: Answers["dsh"] = new Map();
   declined.push(...(await askHosts(q, dsh)));
-  const allow = q.allows === null ? null : await askAllow(q.steps, q.allows(), q.ask);
+  const allow = q.allows === null ? null : await askAllow(q.steps, q.allows(), q.ask, q.language);
   if (allow === "interrupted") throw interrupted(q);
   if (allow === "aborted") throw new GaveUp();
   return { declined, allow, dsh, line: q.line ? await askLine(q) : null };
@@ -160,23 +138,35 @@ async function askText(q: Questions, question: string): Promise<string> {
 }
 
 /** Yes or No, No by default; the same without raw mode. */
-async function askYes(q: Questions, question: Question, label = "Yes"): Promise<boolean> {
-  const at = answered(q, await q.steps.one(question, [NO, { label }]));
+async function askYes(
+  q: Questions,
+  question: Question,
+  more: string | null = null,
+): Promise<boolean> {
+  const words = say(q);
+  const label = more ?? words("yes");
+  const at = answered(q, await q.steps.one(question, [no(words), { label }]));
   if (at !== "no_raw") return at === 1;
   for (const line of question.before ?? []) q.steps.say(line);
-  const what = label === "Yes" ? "" : ` (${label})`;
-  return yes(await askText(q, `${visible(`${question.title}${what}`)} [y/N] `));
+  return yes(
+    await askText(
+      q,
+      `${visible(more === null ? question.title : words("what_how", { what: question.title, how: more }))} [y/N] `,
+    ),
+  );
 }
 
-const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
-
 /** A host with nothing new: how many are in, how many were not wanted, and how to add one. */
-function inAlready(taken: number, declined: number, add: string): string {
-  const said = [
-    ...(taken > 0 ? [`${count(taken, "account")} taken in`] : declined > 0 ? [] : ["not used yet"]),
-    ...(declined > 0 ? [`${declined} found and not taken in`] : []),
-  ];
-  return `${said.join(", ")}; ${add} adds ${taken > 0 && declined === 0 ? "another" : "one"}`;
+function inAlready(taken: number, declined: number, command: string, words: QuestionWords): string {
+  const others = String(declined);
+  if (taken === 0) {
+    return declined === 0
+      ? words("in_none", { command })
+      : words("in_none_found", { others, command });
+  }
+  return declined === 0
+    ? words("in_all", { n: taken, command })
+    : words("in_some", { n: taken, others, command });
 }
 
 /**
@@ -186,6 +176,7 @@ function inAlready(taken: number, declined: number, add: string): string {
  * The accounts not wanted now.
  */
 async function askAccounts(q: Questions): Promise<Found[]> {
+  const words = say(q);
   const isIn = (a: Account) => a.found_by === "default" || a.found_by === "scan";
   const found = (a: Account): Found => ({ host: a.host, dir: a.config_dir });
   const others = q.accounts.filter((a) => !isIn(a));
@@ -195,7 +186,7 @@ async function askAccounts(q: Questions): Promise<Found[]> {
     // The default one is always in, but there is none before Claude Code was opened once.
     const used = q.accounts.filter((a) => isIn(a) && q.isDir(a.config_dir)).length;
     q.steps.step("Claude Code", [
-      inAlready(used, others.length, "batolin account add <directory>"),
+      inAlready(used, others.length, "batolin account add <directory>", words),
     ]);
     return [];
   }
@@ -203,12 +194,18 @@ async function askAccounts(q: Questions): Promise<Found[]> {
   for (;;) {
     const choices = q.accounts.map((a) => ({
       label: a.config_dir,
-      hint: `${FOUND_BY[a.found_by]}${q.isDir(a.config_dir) ? "" : ", not used yet"}`,
+      hint: q.isDir(a.config_dir)
+        ? words(`by_${a.found_by}`)
+        : words("not_used", { how: words(`by_${a.found_by}`) }),
       selected: a.selected,
       locked: isIn(a),
     }));
-    const o = { extra: ADD_PATH, none: "none", ...(cursor === undefined ? {} : { cursor }) };
-    const r = await q.steps.some(ACCOUNTS, choices, o);
+    const o = {
+      extra: words("add_path"),
+      none: words("none"),
+      ...(cursor === undefined ? {} : { cursor }),
+    };
+    const r = await q.steps.some(accountsQuestion(words), choices, o);
     choices.forEach((c, i) => {
       (q.accounts[i] as Account).selected = c.selected;
     });
@@ -224,24 +221,29 @@ async function askAccounts(q: Questions): Promise<Found[]> {
 }
 
 async function askEachAccount(q: Questions, isIn: (a: Account) => boolean): Promise<void> {
-  for (const line of ACCOUNTS.before ?? []) q.steps.say(line);
+  const words = say(q);
+  q.steps.say(words("accounts_why"));
   for (const a of q.accounts) {
-    const what = `${a.config_dir} (${FOUND_BY[a.found_by]})`;
+    const what = words("what_how", { what: a.config_dir, how: words(`by_${a.found_by}`) });
     if (isIn(a)) {
       q.steps.say(what);
       continue;
     }
-    const text = await askText(q, `Take in ${visible(what)}? ${a.selected ? "[Y/n]" : "[y/N]"} `);
+    const text = await askText(
+      q,
+      `${words("take_in", { what: visible(what) })} ${a.selected ? "[Y/n]" : "[y/N]"} `,
+    );
     if (text.trim() !== "") a.selected = yes(text);
   }
 }
 
 /** A path typed. Ctrl-C or Ctrl-D here go back to the list; the input's end gives up. */
 async function addPath(q: Questions): Promise<void> {
+  const words = say(q);
   const typed = await q.steps.type(
     {
-      title: "The account's configuration directory",
-      after: ["Ctrl-C goes back to the list."],
+      title: words("directory"),
+      after: [words("back")],
     },
     "",
     (text) => {
@@ -259,12 +261,10 @@ async function addPath(q: Questions): Promise<void> {
   if (!is.like) {
     const sure = await q.steps.one(
       {
-        title: "Take it in anyway?",
-        before: [
-          `${is.dir} does not look like a Claude Code account directory (no projects/ or .claude.json).`,
-        ],
+        title: words("anyway"),
+        before: [words("not_like", { dir: is.dir })],
       },
-      [NO, { label: "Yes" }],
+      [no(words), { label: words("yes") }],
       { fleeting: true },
     );
     if (sure === "aborted") return;
@@ -278,9 +278,11 @@ async function addPath(q: Questions): Promise<void> {
  * dsh. Those not wanted now.
  */
 async function askHosts(q: Questions, dsh: Answers["dsh"]): Promise<Found[]> {
+  const words = say(q);
   const declined: Found[] = [];
   const found = (s: SingleHost): Found => ({ host: s.host, dir: s.config_dir ?? null });
-  for (const [host, words] of Object.entries(HOSTS)) {
+  for (const host of Object.keys(HOSTS) as Host[]) {
+    const its = HOSTS[host];
     const all = q.singles.filter((s) => s.host === host);
     if (all.length === 0) continue;
     const blocked = all.filter((s) => s.blocked !== undefined);
@@ -289,10 +291,10 @@ async function askHosts(q: Questions, dsh: Answers["dsh"]): Promise<Found[]> {
     if (open.every((s) => q.declined(found(s)))) {
       const taken = all.length - blocked.length - open.length;
       const said = blocked.map((s) => s.blocked as string);
-      if (words.several) said.unshift(inAlready(taken, open.length, add));
-      else if (taken > 0) said.unshift("taken in");
-      else if (open.length > 0) said.unshift(`found and not taken in; ${add} takes it in`);
-      q.steps.step(words.name, said);
+      if (its.several) said.unshift(inAlready(taken, open.length, add, words));
+      else if (taken > 0) said.unshift(words("by_scan"));
+      else if (open.length > 0) said.unshift(words("host_found", { command: add }));
+      q.steps.step(its.name, said);
       await askProfiles(q, all, dsh);
       continue;
     }
@@ -302,24 +304,28 @@ async function askHosts(q: Questions, dsh: Answers["dsh"]): Promise<Found[]> {
       const offer = host === "dsh" ? q.dsh(s) : null;
       if (offer?.profiles.length === 1) {
         const name = offer.profiles[0] as string;
-        const label = `Yes, with batolin's plugin in the profile ${name}`;
-        s.selected = await askYes(q, hostQuestion(words, s, add), label);
+        const label = words("yes_plugin", { name });
+        s.selected = await askYes(q, hostQuestion(words, host, s, add), label);
         if (s.selected) dsh.set(offer.dshHome, { profiles: [name], declined: [] });
         else declined.push(found(s));
         continue;
       }
-      s.selected = await askYes(q, hostQuestion(words, s, add));
-    } else await askSeveral(q, words, all, `Later: ${add}`);
+      s.selected = await askYes(q, hostQuestion(words, host, s, add));
+    } else await askSeveral(q, host, all, words("later", { command: add }));
     await askProfiles(q, all, dsh);
     declined.push(...open.filter((s) => !s.selected).map(found));
   }
   return declined;
 }
 
-const hostQuestion = (words: HostWords, s: SingleHost, add: string): Question => ({
-  title: `Should batolin work with ${words.name} too?`,
-  before: [`${words.here(s)} With No, ${words.without}.`],
-  after: [`Later: ${add}`],
+const hostQuestion = (words: QuestionWords, host: Host, s: SingleHost, add: string): Question => ({
+  title: words("host", { host: HOSTS[host].name }),
+  before: [
+    host === "antigravity"
+      ? words("antigravity_here")
+      : words(`${host}_here`, { dir: s.config_dir ?? HOSTS[host].dir }),
+  ],
+  after: [words("later", { command: add })],
 });
 
 /** For each dsh account that is in, or chosen now: the profiles without batolin's plugin. */
@@ -333,19 +339,25 @@ async function askProfiles(q: Questions, all: SingleHost[], dsh: Answers["dsh"])
 /** A host with several accounts: those in already not to be unmarked, none marked otherwise. */
 async function askSeveral(
   q: Questions,
-  words: HostWords,
+  host: Host,
   all: SingleHost[],
   later: string,
 ): Promise<void> {
+  const words = say(q);
+  const { name } = HOSTS[host];
   const choices = all.map((s) => ({
     label: s.config_dir ?? s.label,
-    hint: s.enabled ? FOUND_BY.scan : FOUND_BY[s.found_by ?? "home"].replace(", always in", ""),
+    hint: s.enabled
+      ? words("by_scan")
+      : s.found_by === "default"
+        ? words("by_default_short")
+        : words(`by_${s.found_by ?? "home"}`),
     selected: s.selected,
     locked: s.enabled,
   }));
-  const title = `Which ${words.name} accounts should batolin work with?`;
-  const before = [`In those not marked, ${words.without}.`];
-  const r = await q.steps.some({ title, before, after: [later] }, choices, { none: "none" });
+  const title = words("host_accounts", { host: name });
+  const before = [words(`${host}_unmarked`)];
+  const r = await q.steps.some({ title, before, after: [later] }, choices, { none: words("none") });
   if (answered(q, r.ending) !== "no_raw") {
     choices.forEach((c, i) => {
       (all[i] as SingleHost).selected = c.selected;
@@ -353,31 +365,30 @@ async function askSeveral(
     return;
   }
   for (const s of all) {
-    const what = `${words.name}, ${s.config_dir ?? s.label}`;
-    if (s.enabled) q.steps.say(`${what} (${FOUND_BY.scan})`);
-    else s.selected = yes(await askText(q, `Take in ${visible(what)}? [y/N] `));
+    const what = words("host_account", { host: name, dir: s.config_dir ?? s.label });
+    if (s.enabled) q.steps.say(words("what_how", { what, how: words("by_scan") }));
+    else s.selected = yes(await askText(q, `${words("take_in", { what: visible(what) })} [y/N] `));
   }
 }
 
-const PROFILE = "A profile is a set of dsh settings";
-
 /** The profiles batolin's plugin goes into; none unless chosen. */
 async function askDsh(q: Questions, o: DshOffer): Promise<DshAnswer> {
+  const words = say(q);
   let profiles: string[] = [];
   const asks = o.profiles.some((n) => !o.declined.includes(n));
-  const why = `${PROFILE}. The sessions you open with one can take part once it has batolin's plugin.`;
-  const after = ["Later: batolin account add --host dsh --profile <name>"];
+  const why = words("a_profile");
+  const after = [words("profiles_later")];
   if (asks && o.profiles.length === 1) {
     const name = o.profiles[0] as string;
-    const title = `Put batolin's plugin into the dsh profile ${name}?`;
+    const title = words("put_plugin", { name });
     if (await askYes(q, { title, before: [why], after })) profiles = [name];
   } else if (asks) {
     const choices = o.profiles.map((label) => ({ label, selected: false }));
-    const question = { title: "Which dsh profiles get batolin's plugin?", before: [why], after };
-    const r = await q.steps.some(question, choices, { none: "none" });
+    const question = { title: words("which_profiles"), before: [why], after };
+    const r = await q.steps.some(question, choices, { none: words("none") });
     if (answered(q, r.ending) === "no_raw") {
       for (const name of o.profiles) {
-        const text = `Put batolin's plugin into the dsh profile ${visible(name)}? [y/N] `;
+        const text = `${words("put_plugin", { name: visible(name) })} [y/N] `;
         if (yes(await askText(q, text))) profiles.push(name);
       }
     } else profiles = choices.filter((c) => c.selected).map((c) => c.label);
@@ -387,13 +398,14 @@ async function askDsh(q: Questions, o: DshOffer): Promise<DshAnswer> {
 
 /** The line that commands a person types use when they name none (4.13 step 3). */
 async function askLine(q: Questions): Promise<string> {
-  const wrong = (text: string) =>
-    isName(text) ? null : "a line name is [a-z0-9_-]+, at most 64 bytes";
-  const r = answered(q, await q.steps.type(LINE, "default", wrong));
+  const words = say(q);
+  const question = lineQuestion(words);
+  const wrong = (text: string) => (isName(text) ? null : words("line_form"));
+  const r = answered(q, await q.steps.type(question, "default", wrong));
   if (r !== "no_raw") return r.text;
-  for (const line of [...(LINE.before ?? []), ...(LINE.after ?? [])]) q.steps.say(line);
+  for (const line of [...(question.before ?? []), ...(question.after ?? [])]) q.steps.say(line);
   for (;;) {
-    const text = (await askText(q, `${LINE.title} [default]: `)).trim();
+    const text = (await askText(q, `${question.title} [default]: `)).trim();
     if (text === "") return "default";
     const why = wrong(text);
     if (why === null) return text;

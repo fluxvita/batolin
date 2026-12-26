@@ -1,0 +1,192 @@
+# a new computer, with menus
+哪些 Claude Code 账号要用 batolin？
+batolin 让会话之间能互相发消息。你勾上的每个账号里，它会加一个 hook 和一个 skill，那里的会话才知道怎么用。直接回车就用已经勾上的。
+  [x] /home/alice/.claude  | 默认，总是包括在内
+  [x] /home/alice/scan  | 已经在用
+  [x] /home/alice/run  | 有正在运行的会话在用
+  [ ] /home/alice/env  | 当前环境里设的，还没用过
+  [ ] /home/alice/other  | 在你的主目录里找到的
+  [x] /home/alice/mine  | 你添加的
+   -  添加一个路径…
+   -  (一个都不选)
+以后再加：batolin account add <directory>；要去掉：batolin account rm <directory>
+哪些 Claude Code 账号要用 batolin？: /home/alice/.claude / /home/alice/scan / /home/alice/run / /home/alice/mine
+Antigravity 也要用 batolin 吗？
+这台电脑上有 Antigravity（应用和 agy 共用一个登录）。选「不」，它的对话不能加入。
+   -  不，以后再说  | 默认
+   -  是
+以后再加：batolin account add --host antigravity
+Antigravity 也要用 batolin 吗？: 不，以后再说
+dsh 也要用 batolin 吗？
+这台电脑上有 dsh（/home/alice/.dsh）。选「不」，你在 dsh 里打开的会话不能加入。
+   -  不，以后再说  | 默认
+   -  是
+以后再加：batolin account add --host dsh
+dsh 也要用 batolin 吗？: 是
+把 batolin 的插件装进 dsh 的哪些 profile？
+profile 是 dsh 的一套设置。装了 batolin 的插件，用它打开的会话才能加入。
+  [ ] sdk
+  [ ] work
+   -  (一个都不选)
+以后再装：batolin account add --host dsh --profile <name>
+把 batolin 的插件装进 dsh 的哪些 profile？: 一个都不选
+哪些 Codex 账号要用 batolin？
+没有勾上的，batolin 就不能启动 Codex 会话。
+  [ ] /home/alice/.codex  | 默认
+  [x] /home/alice/codex-2  | 已经在用
+  [ ] /home/alice/codex-3  | 当前环境里设的
+   -  (一个都不选)
+以后再加：batolin account add --host codex
+哪些 Codex 账号要用 batolin？: /home/alice/codex-2
+让会话执行 batolin 的命令时不再问你？
+会话靠执行 batolin 的命令来用它（batolin send、batolin reply……）。每执行一条，Claude Code 都会先问你。
+   -  不，照旧问我  | 默认
+   -  是，2 个账号都用
+   -  自己选账号…
+选「是」，你不在的时候会话也能接着干；选「不」，它们每条 batolin 命令都会停下来等你。选了「是」，会话在你看到之前就能给别的会话发消息、让它们动手。两样都可以。
+随时可以改：batolin account allow-batolin
+让会话执行 batolin 的命令时不再问你？: 不，照旧问我
+选一条默认的 line
+line 是一组互相发消息的会话，比如一个项目一条。你输入的命令没有写明哪条 line 时，就用这一条。
+   -  default
+直接回车就用 "default"。它对整台电脑都有效，和你在哪个目录无关。以后要换：batolin line use <line>
+选一条默认的 line: default
+
+# the same where no menu can be drawn
+batolin 让会话之间能互相发消息。你勾上的每个账号里，它会加一个 hook 和一个 skill，那里的会话才知道怎么用。直接回车就用已经勾上的。
+/home/alice/.claude（默认，总是包括在内）
+/home/alice/scan（已经在用）
+这台电脑上有 Antigravity（应用和 agy 共用一个登录）。选「不」，它的对话不能加入。
+这台电脑上有 dsh（/home/alice/.dsh）。选「不」，你在 dsh 里打开的会话不能加入。
+Codex，/home/alice/codex-2（已经在用）
+会话靠执行 batolin 的命令来用它（batolin send、batolin reply……）。每执行一条，Claude Code 都会先问你。
+选「是」，你不在的时候会话也能接着干；选「不」，它们每条 batolin 命令都会停下来等你。选了「是」，会话在你看到之前就能给别的会话发消息、让它们动手。两样都可以。
+随时可以改：batolin account allow-batolin
+line 是一组互相发消息的会话，比如一个项目一条。你输入的命令没有写明哪条 line 时，就用这一条。
+直接回车就用 "default"。它对整台电脑都有效，和你在哪个目录无关。以后要换：batolin line use <line>
+要用 /home/alice/run（有正在运行的会话在用）吗？ [Y/n] 
+要用 /home/alice/env（当前环境里设的）吗？ [y/N] 
+要用 /home/alice/other（在你的主目录里找到的）吗？ [y/N] 
+要用 /home/alice/mine（你添加的）吗？ [Y/n] 
+Antigravity 也要用 batolin 吗？ [y/N] 
+dsh 也要用 batolin 吗？ [y/N] 
+要用 Codex，/home/alice/.codex 吗？ [y/N] 
+要用 Codex，/home/alice/codex-3 吗？ [y/N] 
+让这 2 个账号里的会话执行 batolin 的命令时不再问你？ [y/N] 
+选一条默认的 line [default]: 
+
+# not asking any more: one account
+Claude Code: 还没用过；加一个：batolin account add <directory>
+让会话执行 batolin 的命令时不再问你？
+会话靠执行 batolin 的命令来用它（batolin send、batolin reply……）。每执行一条，Claude Code 都会先问你。
+   -  不，照旧问我  | 默认
+   -  是，用在 /home/alice/a 上
+选「是」，你不在的时候会话也能接着干；选「不」，它们每条 batolin 命令都会停下来等你。选了「是」，会话在你看到之前就能给别的会话发消息、让它们动手。两样都可以。
+随时可以改：batolin account allow-batolin
+让会话执行 batolin 的命令时不再问你？: 不，照旧问我
+
+# not asking any more: one account, no menu
+Claude Code: 还没用过；加一个：batolin account add <directory>
+会话靠执行 batolin 的命令来用它（batolin send、batolin reply……）。每执行一条，Claude Code 都会先问你。
+选「是」，你不在的时候会话也能接着干；选「不」，它们每条 batolin 命令都会停下来等你。选了「是」，会话在你看到之前就能给别的会话发消息、让它们动手。两样都可以。
+随时可以改：batolin account allow-batolin
+让 /home/alice/a 里的会话执行 batolin 的命令时不再问你？ [y/N] 
+
+# not asking any more: one more since
+Claude Code: 还没用过；加一个：batolin account add <directory>
+让会话执行 batolin 的命令时不再问你？
+会话靠执行 batolin 的命令来用它（batolin send、batolin reply……）。每执行一条，Claude Code 都会先问你。
+   -  不，照旧问我  | 默认
+   -  是，用在还没问过的 2 个账号上
+   -  自己选账号…
+选「是」，你不在的时候会话也能接着干；选「不」，它们每条 batolin 命令都会停下来等你。选了「是」，会话在你看到之前就能给别的会话发消息、让它们动手。两样都可以。
+随时可以改：batolin account allow-batolin
+让会话执行 batolin 的命令时不再问你？: 自己选账号…
+用在哪些账号上？
+  [ ] /home/alice/a
+  [ ] /home/alice/b
+  [ ] /home/alice/c
+   -  (一个都不选)
+用在哪些账号上？: 一个都不选
+
+# not asking any more: one more since, no menu
+Claude Code: 还没用过；加一个：batolin account add <directory>
+会话靠执行 batolin 的命令来用它（batolin send、batolin reply……）。每执行一条，Claude Code 都会先问你。
+选「是」，你不在的时候会话也能接着干；选「不」，它们每条 batolin 命令都会停下来等你。选了「是」，会话在你看到之前就能给别的会话发消息、让它们动手。两样都可以。
+随时可以改：batolin account allow-batolin
+让还没问过的这 2 个账号里的会话执行 batolin 的命令时不再问你？ [y/N] 
+
+# not asking any more: one allowed
+Claude Code: 还没用过；加一个：batolin account add <directory>
+让会话执行 batolin 的命令时不再问你？
+会话靠执行 batolin 的命令来用它（batolin send、batolin reply……）。每执行一条，Claude Code 都会先问你。
+   -  不，照旧问我  | 默认
+   -  是，用在还没允许的 2 个账号上
+   -  自己选账号…
+选「是」，你不在的时候会话也能接着干；选「不」，它们每条 batolin 命令都会停下来等你。选了「是」，会话在你看到之前就能给别的会话发消息、让它们动手。两样都可以。
+随时可以改：batolin account allow-batolin
+让会话执行 batolin 的命令时不再问你？: 自己选账号…
+用在哪些账号上？
+  [x] /home/alice/a  | 已经允许
+  [ ] /home/alice/b
+  [ ] /home/alice/c
+   -  (一个都不选)
+用在哪些账号上？: /home/alice/a
+
+# not asking any more: one allowed, no menu
+Claude Code: 还没用过；加一个：batolin account add <directory>
+会话靠执行 batolin 的命令来用它（batolin send、batolin reply……）。每执行一条，Claude Code 都会先问你。
+选「是」，你不在的时候会话也能接着干；选「不」，它们每条 batolin 命令都会停下来等你。选了「是」，会话在你看到之前就能给别的会话发消息、让它们动手。两样都可以。
+随时可以改：batolin account allow-batolin
+让还没允许的这 2 个账号里的会话执行 batolin 的命令时不再问你？ [y/N] 
+
+# dsh with one profile
+Claude Code: 还没用过；加一个：batolin account add <directory>
+dsh 也要用 batolin 吗？
+这台电脑上有 dsh（~/.dsh）。选「不」，你在 dsh 里打开的会话不能加入。
+   -  不，以后再说  | 默认
+   -  是，把 batolin 的插件装进 profile sdk
+以后再加：batolin account add --host dsh
+dsh 也要用 batolin 吗？: 不，以后再说
+
+# a profile more
+Claude Code: 还没用过；加一个：batolin account add <directory>
+dsh: 已经在用 1 个账号；再加一个：batolin account add --host dsh
+把 batolin 的插件装进 dsh 的 profile sdk 吗？
+profile 是 dsh 的一套设置。装了 batolin 的插件，用它打开的会话才能加入。
+   -  不，以后再说  | 默认
+   -  是
+以后再装：batolin account add --host dsh --profile <name>
+把 batolin 的插件装进 dsh 的 profile sdk 吗？: 不，以后再说
+
+# a path
+哪些 Claude Code 账号要用 batolin？
+batolin 让会话之间能互相发消息。你勾上的每个账号里，它会加一个 hook 和一个 skill，那里的会话才知道怎么用。直接回车就用已经勾上的。
+  [x] /home/alice/.claude  | 默认，总是包括在内
+  [x] /home/alice/scan  | 已经在用
+  [x] /home/alice/run  | 有正在运行的会话在用
+  [ ] /home/alice/env  | 当前环境里设的，还没用过
+  [ ] /home/alice/other  | 在你的主目录里找到的
+  [x] /home/alice/mine  | 你添加的
+   -  添加一个路径…
+   -  (一个都不选)
+以后再加：batolin account add <directory>；要去掉：batolin account rm <directory>
+哪些 Claude Code 账号要用 batolin？: /home/alice/.claude / /home/alice/scan / /home/alice/run / /home/alice/mine
+
+# nothing new
+Claude Code: 已经在用 1 个账号；再加一个：batolin account add <directory>
+
+# nothing new
+Claude Code: 已经在用 2 个账号，另外找到 1 个没有用；加一个：batolin account add <directory>
+
+# nothing new
+Claude Code: 还没用过；加一个：batolin account add <directory>
+
+# nothing new
+Claude Code: 找到 1 个，没有用；加一个：batolin account add <directory>
+
+# nothing new of another host
+Claude Code: 还没用过；加一个：batolin account add <directory>
+Antigravity: 找到了，没有用。要用它：batolin account add --host antigravity
+dsh: 找到 1 个，没有用；加一个：batolin account add --host dsh
+
