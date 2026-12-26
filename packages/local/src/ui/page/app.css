@@ -4261,7 +4261,7 @@ button.skydive-pill:not(:disabled):active {
   font-size: 10.5px;
 }
 .c-isl-meta {
-  font: 600 8.8px var(--sans);
+  font: 600 8.5px var(--sans);
   font-variant-numeric: tabular-nums;
   fill: #3c4657;
 }

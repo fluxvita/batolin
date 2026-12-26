@@ -52,9 +52,11 @@ function hueOf(c) {
  * @param {number} r
  * @param {number} fontPx
  * @param {number} maxWidthPx
+ * @param {boolean} [trailingSpace]
  */
-function applyFittedSvgText(textEl, raw, r, fontPx, maxWidthPx) {
-  const full = visible(raw);
+function applyFittedSvgText(textEl, raw, r, fontPx, maxWidthPx, trailingSpace = false) {
+  const suffix = trailingSpace ? " " : "";
+  const full = `${visible(raw)}${suffix}`;
   const measure = /** @type {{ getComputedTextLength?: () => number }} */ (
     /** @type {unknown} */ (textEl)
   ).getComputedTextLength;
@@ -65,10 +67,10 @@ function applyFittedSvgText(textEl, raw, r, fontPx, maxWidthPx) {
       if (raw.length <= 2) return;
       let lo = 2;
       let hi = raw.length - 1;
-      let best = `${visible(raw.slice(0, 2).trimEnd())}…`;
+      let best = `${visible(raw.slice(0, 2).trimEnd())}…${suffix}`;
       while (lo <= hi) {
         const mid = (lo + hi) >> 1;
-        const cand = `${visible(raw.slice(0, mid).trimEnd())}…`;
+        const cand = `${visible(raw.slice(0, mid).trimEnd())}…${suffix}`;
         textEl.textContent = cand;
         if (measure.call(textEl) <= maxWidthPx) {
           best = cand;
@@ -83,7 +85,7 @@ function applyFittedSvgText(textEl, raw, r, fontPx, maxWidthPx) {
       // Unattached or synthetic SVG nodes may throw on getComputedTextLength.
     }
   }
-  textEl.textContent = visible(fitPebbleLabel(raw, r, fontPx, maxWidthPx));
+  textEl.textContent = `${visible(fitPebbleLabel(raw, r, fontPx, maxWidthPx))}${suffix}`;
 }
 
 /**
@@ -211,6 +213,7 @@ function isSpuriousLostCapture(ev, activePid) {
  *   metaY: number,
  *   nameTxt: SVGElement | null,
  *   metaTxt: SVGElement | null,
+ *   metaItems: { el: SVGElement, raw: string, y: number, trailingSpace: boolean }[],
  *   ig: SVGElement,
  *   surfaceGroup: SVGElement,
  *   clipPathEl: SVGElement,
@@ -705,14 +708,14 @@ export function renderConstellationCosmos(ctx) {
           const maxW = Math.max(40, safeHalf * 2);
           applyFittedSvgText(nd.nameTxt, nd.fullLabel, nd.r, nd.labelFontPx, maxW);
         }
-        if (nd.metaTxt !== null) {
-          const chord = polygonChordAtY(poly, contentCy + nd.metaY - 3);
+        for (const item of nd.metaItems) {
+          const chord = polygonChordAtY(poly, contentCy + item.y - 3);
           const safeHalf =
             chord !== null
               ? Math.min(contentCx - chord.left, chord.right - contentCx) - 5
               : nd.r * 0.8;
           const maxW = Math.max(40, safeHalf * 2);
-          applyFittedSvgText(nd.metaTxt, nd.fullMeta, nd.r, 8.8, maxW);
+          applyFittedSvgText(item.el, item.raw, nd.r, 8.5, maxW, item.trailingSpace);
         }
 
         // Only draw progress arcs when there are measurable tasks (`loadRatio !== null`)
@@ -1351,6 +1354,7 @@ export function renderConstellationCosmos(ctx) {
       fullMeta,
       nameTxt,
       metaTxt,
+      metaItems,
       innerRelay,
       innerHi,
       innerSat,
@@ -1409,6 +1413,7 @@ export function renderConstellationCosmos(ctx) {
       metaY,
       nameTxt,
       metaTxt,
+      metaItems,
       ig,
       surfaceGroup,
       clipPathEl,
@@ -1724,6 +1729,7 @@ export function renderConstellationCosmos(ctx) {
       metaY: 0,
       nameTxt: null,
       metaTxt: null,
+      metaItems: [],
       ig: gg,
       surfaceGroup: dummyGroup,
       clipPathEl: dummyEl,

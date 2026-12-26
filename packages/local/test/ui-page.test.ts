@@ -131,6 +131,7 @@ import {
   normalizeTranscript,
   resumeTranscript,
   seatDisplayInfo,
+  splitIslandMetaBits,
   validateDescriptionField,
 } from "../src/ui/page/graph.js";
 import { hostIconName } from "../src/ui/page/icons.js";
@@ -16742,6 +16743,28 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
               doneTasks: 1,
               totalTasks: 3,
             },
+            {
+              line: "my-fleet",
+              mode: "star",
+              team: false,
+              hubName: "orch",
+              seats: [
+                { seat: "orch", state: "working", instance: "1.1" },
+                { seat: "ui", state: "working", instance: "1.2" },
+                { seat: "build", state: "working", instance: "1.3" },
+                { seat: "ios", state: "blocked", instance: "1.4" },
+                { seat: "api", state: "failed", instance: "1.5" },
+                { seat: "copy", state: "idle", instance: "1.6" },
+                { seat: "dsh-qa", state: "idle", instance: "1.7" },
+                { seat: "docs", state: "idle", instance: "1.8" },
+                { seat: "sec", state: "stopped", instance: null },
+              ],
+              blockedCount: 2,
+              workingCount: 3,
+              waitCount: 4,
+              doneTasks: 2,
+              totalTasks: 6,
+            },
           ],
           resources: { devices: [], quotas: [] },
           offsets: new Map(),
@@ -16758,8 +16781,26 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         const stage = dom.el("cosmos-stage");
         const oneIsl = dom.findAll(stage, (n) => n.attrs["data-const-line"] === "one-wait")[0];
         const twoIsl = dom.findAll(stage, (n) => n.attrs["data-const-line"] === "two-wait")[0];
+        const fleetIsl = dom.findAll(stage, (n) => n.attrs["data-const-line"] === "my-fleet")[0];
         const addIsl = dom.findAll(stage, (n) => n.attrs["data-cosmos-add"] === "1")[0];
-        assert.ok(oneIsl && twoIsl && addIsl);
+        assert.ok(oneIsl && twoIsl && fleetIsl && addIsl);
+
+        // Long multi-part meta ("9 seats · 3 busy · 4 need you") wraps onto 2 balanced <tspan> rows
+        // so wider system fonts (such as Linux DejaVu/Liberation Sans) never truncate with "…"
+        assert.deepEqual(splitIslandMetaBits(["9 seats", "3 busy", "4 need you"]), [
+          "9 seats · 3 busy",
+          "4 need you",
+        ]);
+        const fleetMeta = dom.findAll(
+          fleetIsl,
+          (n) => (n.attrs["class"] ?? "") === "c-isl-meta",
+        )[0];
+        assert.ok(fleetMeta);
+        const fleetMetaSpans = dom.findAll(fleetMeta, (n) => n.tag === "tspan");
+        assert.equal(fleetMetaSpans.length, 2);
+        const fleetMetaText = fleetMetaSpans.map((n) => n.textContent).join("");
+        assert.equal(fleetMetaText, "9 seats · 3 busy 4 need you");
+        assert.equal(fleetMetaText.includes("…"), false);
 
         // Focusable with accessible names and unambiguous "1 needs you" / "2 need you" text
         assert.equal(oneIsl.attrs["tabindex"], "0");

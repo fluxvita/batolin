@@ -3,7 +3,7 @@
 // Pure SVG DOM construction — zero string-to-HTML, zero blur filters, 100% CSP safe.
 
 import { svgEl } from "./canvas-shared.js";
-import { arcPathD, fitPebbleLabel, stateClass } from "./graph.js";
+import { arcPathD, fitPebbleLabel, splitIslandMetaBits, stateClass } from "./graph.js";
 import { appendSvgIcon } from "./icons.js";
 import { quoted, visible } from "./text.js";
 
@@ -390,15 +390,40 @@ export function renderStarIslandInterior(opts) {
     return st === "failed" || st === "blocked";
   });
 
+  const hasDistinctTitle = Boolean(
+    isl.displayName && isl.displayName !== "" && isl.displayName !== isl.line,
+  );
+  // Align "N busy" count strictly with rendered working arcs so text and graphics never disagree;
+  // when `displayName` is set (0058), keep fixed `<line>` paired right below it so `<line>` is never hidden.
+  const busyCount =
+    isl.seats.length > 0
+      ? isl.seats.filter((s) => seatVisualState(s) === "working").length
+      : isl.workingCount;
+  const seatUnit = isl.seats.length === 1 ? "seat" : "seats";
+  const metaBits = [...(hasDistinctTitle ? [isl.line] : []), `${isl.seats.length} ${seatUnit}`];
+  if (busyCount > 0) metaBits.push(`${busyCount} busy`);
+  if (isl.waitCount > 0) {
+    metaBits.push(`${isl.waitCount} ${isl.waitCount === 1 ? "needs you" : "need you"}`);
+  }
+  const fullMeta = metaBits.join(" · ");
+  const metaLines = splitIslandMetaBits(metaBits);
+  const twoLineMeta = metaLines.length > 1;
+  const metaLineStep = 10;
+  const metaExtraH = twoLineMeta ? metaLineStep : 0;
+
   // Keep upper seat-arc graphics strictly above lower title/meta/badge bands (zero overlap)
-  const maxUpperR = Math.floor(R * (hasBadge ? 0.35 : 0.42));
-  const coreY = isSmall
-    ? hasBadge
-      ? -Math.round(R * 0.34)
-      : -Math.round(R * 0.24)
-    : hasBadge
-      ? -Math.round(R * 0.33)
-      : -Math.round(R * 0.25);
+  const maxUpperR = Math.floor(
+    R * (twoLineMeta ? (hasBadge ? 0.32 : 0.38) : hasBadge ? 0.35 : 0.42),
+  );
+  const coreY = twoLineMeta
+    ? -Math.round(R * (hasBadge ? 0.37 : 0.29))
+    : isSmall
+      ? hasBadge
+        ? -Math.round(R * 0.34)
+        : -Math.round(R * 0.24)
+      : hasBadge
+        ? -Math.round(R * 0.33)
+        : -Math.round(R * 0.25);
   let visualExtentR = 7;
   let relayR = Math.min(maxUpperR, Math.max(15, Math.round(R * 0.32)));
 
@@ -478,8 +503,8 @@ export function renderStarIslandInterior(opts) {
     const glyphPad = hasAlertGlyph ? 5.8 : 2.5;
     const outerCount = Math.ceil(orderedSeats.length / 2);
     const rOuter = Math.max(
-      22,
-      Math.min(maxUpperR - (hasAlertGlyph ? 3 : 0), Math.round(R * 0.31)),
+      twoLineMeta ? 21 : 22,
+      Math.min(maxUpperR - (hasAlertGlyph ? 3 : 0), Math.round(R * (twoLineMeta ? 0.28 : 0.31))),
     );
     const rInner = Math.max(13, rOuter - 9);
     appendCenterSparkle(doc, defs, celGroup, safeId, coreY, 5.4, 9.5, hue);
@@ -525,19 +550,19 @@ export function renderStarIslandInterior(opts) {
   const btnH = isSmall ? 15 : 16;
   const upperBottomY = coreY + visualExtentR;
   const minNameY = Math.ceil(upperBottomY + (hasBadge ? 8 : 10) + labelFontPx * 0.72);
-  const reserveBelowName = 12 + (hasBadge ? badgeH + 5 : 0) + btnH + 7;
+  const reserveBelowName =
+    12 + metaExtraH + (hasBadge ? badgeH + 5 : 0) + btnH + (twoLineMeta ? 8 : 7);
   const maxSafeNameY = Math.round(R - reserveBelowName);
+  const targetRatio = twoLineMeta ? (hasBadge ? 0.1 : 0.14) : hasBadge ? 0.14 : 0.18;
   const nameY = Math.max(
     Math.ceil(upperBottomY + 9),
-    Math.min(maxSafeNameY, Math.max(Math.round(R * (hasBadge ? 0.14 : 0.18)), minNameY)),
+    Math.min(maxSafeNameY, Math.max(Math.round(R * targetRatio), minNameY)),
   );
-  const metaY = nameY + (isSmall ? 12 : 13);
-  const badgeY = metaY + 4;
-  const btnY = hasBadge ? badgeY + badgeH + 4 : metaY + (isSmall ? 5 : 6);
+  const metaY = nameY + (twoLineMeta ? 12.5 : isSmall ? 12 : 13);
+  const lastMetaY = metaY + metaExtraH;
+  const badgeY = Math.round(lastMetaY + 4);
+  const btnY = hasBadge ? badgeY + badgeH + 4 : Math.round(lastMetaY + (isSmall ? 5 : 6));
 
-  const hasDistinctTitle = Boolean(
-    isl.displayName && isl.displayName !== "" && isl.displayName !== isl.line,
-  );
   const displayLabel = hasDistinctTitle ? quoted(isl.displayName) : isl.line;
   const nameTxt = svgEl(doc, "text", {
     x: 0,
@@ -548,26 +573,28 @@ export function renderStarIslandInterior(opts) {
   nameTxt.textContent = visible(fitPebbleLabel(displayLabel, R, labelFontPx));
   contentGroup.append(nameTxt);
 
-  // Align "N busy" count strictly with rendered working arcs so text and graphics never disagree;
-  // when `displayName` is set (0058), keep fixed `<line>` paired right below it so `<line>` is never hidden.
-  const busyCount =
-    isl.seats.length > 0
-      ? isl.seats.filter((s) => seatVisualState(s) === "working").length
-      : isl.workingCount;
-  const seatUnit = isl.seats.length === 1 ? "seat" : "seats";
-  const metaBits = [...(hasDistinctTitle ? [isl.line] : []), `${isl.seats.length} ${seatUnit}`];
-  if (busyCount > 0) metaBits.push(`${busyCount} busy`);
-  if (isl.waitCount > 0) {
-    metaBits.push(`${isl.waitCount} ${isl.waitCount === 1 ? "needs you" : "need you"}`);
-  }
-  const fullMeta = metaBits.join(" · ");
   const metaTxt = svgEl(doc, "text", {
     x: 0,
     y: metaY,
     "text-anchor": "middle",
     class: "c-isl-meta",
   });
-  metaTxt.textContent = fullMeta;
+  /** @type {{ el: SVGElement, raw: string, y: number, trailingSpace: boolean }[]} */
+  const metaItems = [];
+  if (twoLineMeta) {
+    for (let mi = 0; mi < metaLines.length; mi++) {
+      const lineStr = metaLines[mi] ?? "";
+      const lineY = metaY + mi * metaLineStep;
+      const trailingSpace = mi < metaLines.length - 1;
+      const tsp = svgEl(doc, "tspan", { x: 0, y: lineY });
+      tsp.textContent = `${visible(lineStr)}${trailingSpace ? " " : ""}`;
+      metaTxt.append(tsp);
+      metaItems.push({ el: tsp, raw: lineStr, y: lineY, trailingSpace });
+    }
+  } else {
+    metaTxt.textContent = visible(fullMeta);
+    metaItems.push({ el: metaTxt, raw: fullMeta, y: metaY, trailingSpace: false });
+  }
   contentGroup.append(metaTxt);
 
   if (hasBadge) {
@@ -669,6 +696,7 @@ export function renderStarIslandInterior(opts) {
     fullMeta,
     nameTxt,
     metaTxt,
+    metaItems,
     innerRelay,
     innerHi,
     innerSat,
