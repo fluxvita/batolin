@@ -307,7 +307,10 @@ describe("batolin join and leave, in a session of its own process", { skip: NOT_
     const dev = await h.open("s-dev", "fixing the login");
     await join(dev, "dev");
     const said = await box.ok(["seat", "unregister", "fe", "--line", "team"]);
-    assert.match(said.stdout, /its session “team:fe” is no seat any more/);
+    assert.equal(
+      said.stdout,
+      "unregistered seat fe; its session “team:fe” is no seat any more, and its name does not make it one again. To have it back as fe, run in it: batolin join team:fe\n",
+    );
     await box.ok(["seat", "unregister", "dev", "--line", "team"]);
     const gone = async (when: string) => {
       for (let i = 0; i < 3; i++) await listed();

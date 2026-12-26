@@ -488,7 +488,7 @@ it("unregistered: who waits for it takes the name", async (t) => {
   const cli = await s.cli(["seat", "unregister", "dev", "--line", "team"]);
   assert.match(
     cli.stdout,
-    /^unregistered seat dev; “c” was waiting for it, and is that seat now; its session “b” is no seat any more/,
+    /^unregistered seat dev; “c” was waiting for it, and is that seat now; its session “b” is no seat any more, and its name does not make it one again\n$/,
   );
   const last = await s.from("terminal", "seat.unregister", gone, { line: "team" });
   assert.deepEqual(ok(last), { taken_by: null, session: its("c") });

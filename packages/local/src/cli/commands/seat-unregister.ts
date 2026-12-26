@@ -21,6 +21,7 @@ export const seatUnregister: Command = {
     const by = r.taken_by;
     const its = r.session;
     const line = "line" in client.caller ? client.caller.line : "default";
+    const named = (name: string | null) => (name === null ? "" : ` ${inCurly(name)}`);
     ctx.emit(r, () =>
       [
         `unregistered seat ${seat}`,
@@ -32,9 +33,16 @@ export const seatUnregister: Command = {
         ...(its == null
           ? []
           : [
-              `its session${its.session_name === null ? "" : ` ${inCurly(its.session_name)}`} is no seat any more and does not come back by its name: batolin join ${line}:${seat} in it makes it one again`,
+              `its session${named(its.session_name)} is no seat any more, and its name does not make it one again`,
             ]),
-      ].join("; "),
+      ]
+        .join("; ")
+        // With another there now, joining would be to wait for it.
+        .concat(
+          its != null && by == null
+            ? `. To have it back as ${seat}, run in it: batolin join ${line}:${seat}`
+            : "",
+        ),
     );
     return EXIT.ok;
   },
