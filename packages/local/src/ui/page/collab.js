@@ -1106,7 +1106,7 @@ function message(m, v, allLineIds = []) {
  */
 function syncBubbleTurnEnded(bubble, m, v) {
   const existing = /** @type {HTMLElement | null} */ (bubble.querySelector(".msg-turn-ended-list"));
-  if (m.from?.kind !== "person" || !v.turnEndedMessages || v.turnEndedMessages.size === 0) {
+  if (m.from?.kind !== "person" || !v.turnEndedMessages?.has(m.id)) {
     existing?.remove();
     return;
   }
@@ -1121,33 +1121,36 @@ function syncBubbleTurnEnded(bubble, m, v) {
     return;
   }
   const rej = v.rejectedMessages?.get(m.id) ?? null;
+  const turnEndedSeats = candidateSeats.filter((seatName) => {
+    if (rej !== null && (rej.seat === null || rej.seat === seatName)) return false;
+    if (getTurnEndedForSeat(v.turnEndedMessages, m.id, seatName, v.line) === null) return false;
+    const seatObj = v.states.get(seatName);
+    return canShowSeatConversation(seatObj, {
+      localDevice: v.localDevice,
+      me: v.me,
+      adapters: v.adapters,
+      knownDeviceNames: v.knownDeviceNames,
+      line: v.line,
+      seat: seatName,
+    });
+  });
+  if (turnEndedSeats.length === 0) {
+    existing?.remove();
+    return;
+  }
   const lineMessages =
     v.allMessages !== undefined
       ? [...v.allMessages.values()]
       : [...v.threads.values()].flatMap((tItem) => tItem.messages);
   const isMulti = candidateSeats.length > 1;
-  const eligibleSeats = candidateSeats.filter((seatName) => {
-    if (rej !== null && (rej.seat === null || rej.seat === seatName)) return false;
-    if (getTurnEndedForSeat(v.turnEndedMessages, m.id, seatName, v.line) === null) return false;
-    const seatObj = v.states.get(seatName);
-    if (
-      !canShowSeatConversation(seatObj, {
-        localDevice: v.localDevice,
-        me: v.me,
-        adapters: v.adapters,
-        knownDeviceNames: v.knownDeviceNames,
-        line: v.line,
+  const eligibleSeats = turnEndedSeats.filter(
+    (seatName) =>
+      !hasArrivedReplyToMessage(m.id, lineMessages, {
         seat: seatName,
-      })
-    ) {
-      return false;
-    }
-    return !hasArrivedReplyToMessage(m.id, lineMessages, {
-      seat: seatName,
-      isMultiRecipient: isMulti,
-      rejectedMessages: v.rejectedMessages,
-    });
-  });
+        isMultiRecipient: isMulti,
+        rejectedMessages: v.rejectedMessages,
+      }),
+  );
 
   if (eligibleSeats.length === 0) {
     existing?.remove();

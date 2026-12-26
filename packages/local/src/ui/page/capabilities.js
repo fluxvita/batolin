@@ -435,11 +435,12 @@ export function hasArrivedReplyToMessage(messageId, messages, opts = {}) {
       if (replyTo !== messageId) continue;
       const id = typeof m["id"] === "string" ? m["id"] : "";
       if (id !== "" && rejMap?.has(id) === true) continue;
+      const from =
+        m["from"] !== null && typeof m["from"] === "object"
+          ? /** @type {Record<string, unknown>} */ (m["from"])
+          : null;
+      if (from?.["kind"] === "person") continue;
       if (perSeat) {
-        const from =
-          m["from"] !== null && typeof m["from"] === "object"
-            ? /** @type {Record<string, unknown>} */ (m["from"])
-            : null;
         if (
           from?.["kind"] === "seat" &&
           typeof from["name"] === "string" &&
