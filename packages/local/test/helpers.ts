@@ -18,6 +18,7 @@ import { dirname, join, sep } from "node:path";
 import { after, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { PROTOCOL_VERSION } from "@fluxvita/batolin-protocol/limits.ts";
+import { languageForTests } from "../src/cli/language.ts";
 import { processTreeForTests } from "../src/cli/session-env.ts";
 import { Client, type ConnectOptions, LOCAL_MAIN } from "../src/client.ts";
 import { certificateFingerprint } from "../src/cloud/cloud-file.ts";
@@ -34,6 +35,8 @@ import { startsOf, traceOf } from "./start-trace.ts";
 // The tests' own process tree may be a host session's (they may run inside one): the command
 // line's process tree check says operator unless a test passes its own (Io.inHostSession).
 processTreeForTests.inHostSession = async () => false;
+// Nor in the language this computer is set to.
+languageForTests.apple = () => null;
 // The same for a local process run in this one: this test is where the process tree begins.
 processTableForTests.root = process.pid;
 // And for the ones started as processes of their own, through a preload of this directory's.

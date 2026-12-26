@@ -90,6 +90,28 @@ describe("batolin doctor: sessions not back in the seat they joined (4.2)", () =
   });
 });
 
+describe("batolin doctor: the language in the terminal (4.13)", () => {
+  // Fails if a setting passed over is not told of, and the person wonders why it does nothing.
+  it("one that is not known, or cannot be read", async (t) => {
+    const s = await serve(t, []);
+    const said = async (env: NodeJS.ProcessEnv) => {
+      const { checks } = JSON.parse((await cli(["doctor", "--json"], env)).stdout) as {
+        checks: { code: string; level: string; message: string }[];
+      };
+      return checks.filter((c) => c.code === "language_unknown");
+    };
+    assert.deepEqual(await said(s.env), []);
+    writeFileSync(join(s.sb.home, "language.json"), "{", { mode: 0o600 });
+    const found = await said({ ...s.env, BATOLIN_LANG: "zh_CN" });
+    assert.deepEqual(
+      found.map((c) => c.level),
+      ["info", "info"],
+    );
+    assert.match(found[0]?.message ?? "", /: BATOLIN_LANG is neither zh nor en; it is passed over/);
+    assert.match(found[1]?.message ?? "", /language\.json cannot be read; .* batolin language zh/);
+  });
+});
+
 describe("batolin doctor: the declared dsh seats", () => {
   // Fails if doctor does not say what its own checks of them find (4.8, 4.13): the account not
   // taken in, the sandbox that covers batolin.
