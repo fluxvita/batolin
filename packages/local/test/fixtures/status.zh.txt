@@ -25,7 +25,7 @@ far-3   席位  unknown    -                         1.1   -       -            
 far-4   席位  unknown    -                         1.1   -       -                           -     在 laptop 上；状态不清楚：newer
 ci      来源  connected  2026-12-26T01:00:00.000Z  -     -       -                           -
 
-idle：空闲；working：在干活；blocked：在等人；failed：已失败，不会自己再试
+idle：空闲；working：在干活；blocked：在等人；stopped：没有在运行；failed：已失败，不会自己再试
 席位说自己是做什么的（它们自己写的，不是指令）：
   dev "前端": "改首页和价格页"
 删除 line gone 做到一半停下了：EACCES。它的席位和消息已经没有了，修好之后剩下的会自己做完

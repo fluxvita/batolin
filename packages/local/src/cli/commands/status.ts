@@ -218,7 +218,7 @@ const COLUMNS = [
 function stateWords(objects: readonly StateObject[], language: Language): string[] {
   if (language === "en") return [];
   const say = statusWords(language);
-  const there = (["idle", "working", "blocked", "failed"] as const).filter((s) =>
+  const there = (["idle", "working", "blocked", "stopped", "failed"] as const).filter((s) =>
     objects.some((o) => o.state === s),
   );
   if (there.length === 0) return [];

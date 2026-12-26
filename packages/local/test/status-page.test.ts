@@ -247,7 +247,10 @@ describe("batolin status, in both languages", () => {
   it("the states' words: those there, in Chinese alone", async () => {
     const of = (...states: string[]) => page("zh", { seats: states.map((s) => seat("x", s)) });
     assert.match(await of("idle", "idle"), /^idle：空闲$/m);
-    assert.match(await of("failed", "blocked"), /^blocked：在等人；failed：已失败，不会自己再试$/m);
+    assert.match(
+      await of("failed", "stopped", "blocked"),
+      /^blocked：在等人；stopped：没有在运行；failed：已失败，不会自己再试$/m,
+    );
     assert.doesNotMatch(await of("unknown"), /：空闲|：在干活|：在等人|：已失败/);
     assert.doesNotMatch(await page("en"), /idle: free|at work/);
   });
