@@ -195,6 +195,13 @@ export const en = {
     "this computer's hub waits for your answer, it goes on meanwhile, and does not start again before you answer: another hub was made with its key, by you or by somebody else. Run batolin hub superseded in your own terminal",
   hub_waits_there:
     "the LAN hub at {hub} waits for its person's answer and takes nothing until then: another hub was made with its key. On the hub's computer: batolin hub superseded",
+  // A device that is not with its hub and has found another made with its key (0052).
+  other_hub_waited:
+    "the LAN hub at {hub} is not online. Another hub made with its key is at {origin}, certificate {code}: this device looks for the hub it knows first, and goes to the other one after {time} at the soonest. If batolin hub status on that computer shows the same code, batolin device connect here goes to it now",
+  other_hub_left:
+    "the LAN hub at {hub} is not online. Another hub made with its key is at {origin}, certificate {code}: this device went back from it, and does not follow it by itself. If batolin hub status on that computer shows the same code, batolin device connect here goes to it now",
+  hub_followed:
+    "this device went over to another hub of your network, made with your hub's key: certificate {code}, at {origin} (before: {before}). It is yours if batolin hub status on that computer shows the same code. If not, somebody has a backup of your hub and can read what this device sends: batolin device connect --back here, until {time}",
 } as const;
 
 export const zh: Chinese<typeof en> = {
@@ -447,6 +454,18 @@ export const zh: Chinese<typeof en> = {
   hub_waits_there: [
     "cc810891",
     "{hub} 上的局域网中枢在等它的主人回答，回答之前什么都不收：有人用它的钥匙另做了一个中枢。到中枢那台电脑上执行：batolin hub superseded",
+  ],
+  other_hub_waited: [
+    "96663eeb",
+    "{hub} 上的局域网中枢不在线。{origin} 上有另一个中枢，是用它的钥匙做的，证书 {code}：这台电脑会先找原来认的那个，最早 {time} 以后才跟过去。如果在那台电脑上 batolin hub status 显示的核对码一样，在这里执行 batolin device connect，现在就跟过去",
+  ],
+  other_hub_left: [
+    "10ceaa5a",
+    "{hub} 上的局域网中枢不在线。{origin} 上有另一个中枢，是用它的钥匙做的，证书 {code}：这台电脑从它那里退回来过，不会自己跟过去。如果在那台电脑上 batolin hub status 显示的核对码一样，在这里执行 batolin device connect，现在就跟过去",
+  ],
+  hub_followed: [
+    "62927bba",
+    "这台电脑跟到了你的网络里的另一个中枢，它是用你的中枢的钥匙做的：证书 {code}，在 {origin}（之前在 {before}）。如果在那台电脑上 batolin hub status 显示的核对码一样，它就是你的。不一样的话，就是有人手里有你的中枢的备份，读得到这台电脑发的消息：{time} 之前，在这里执行 batolin device connect --back",
   ],
 };
 

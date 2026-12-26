@@ -54,6 +54,7 @@ it("a registration's files are used in its directory alone", () => {
   assert.deepEqual(other, [
     "cloud/cloud-link.ts: writeCloudFile(this.o.home)",
     "cloud/cloud-link.ts: writeCloudFile(this.o.home)",
+    "cloud/cloud-link.ts: writeCloudFile(this.o.home)",
   ]);
 });
 

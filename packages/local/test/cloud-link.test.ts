@@ -223,6 +223,8 @@ function rig(t: TestContext, extra: Partial<CloudLinkOptions> = {}) {
     now: c.now,
     timers: c.timers,
     addresses: () => addresses,
+    // The wait before another certificate is followed: hub-follow-waits.test.ts.
+    followAfterMs: 0,
     makeLink: (p) => {
       const l = new FakeLink(p);
       links.push(l);
@@ -294,6 +296,8 @@ describe("the cloud link", () => {
       last_connected_at: null,
       not_followed: null,
       hub_waiting: false,
+      other_hubs: [],
+      hub_followed: null,
     });
     r.join();
     r.c.advance(CHECK_MS);
@@ -313,6 +317,8 @@ describe("the cloud link", () => {
       last_connected_at: null,
       not_followed: null,
       hub_waiting: false,
+      other_hubs: [],
+      hub_followed: null,
     });
     l.skewNow = -1500;
     assert.equal(r.link.status().skew_ms, -1500, "the connection's skew");
@@ -348,6 +354,8 @@ describe("the cloud link", () => {
       last_connected_at: null,
       not_followed: null,
       hub_waiting: false,
+      other_hubs: [],
+      hub_followed: null,
     });
 
     const other = rig(t);
@@ -364,6 +372,8 @@ describe("the cloud link", () => {
       last_connected_at: null,
       not_followed: null,
       hub_waiting: false,
+      other_hubs: [],
+      hub_followed: null,
     });
     // Mended: connecting, no problem; gone: none.
     other.join();
@@ -382,6 +392,8 @@ describe("the cloud link", () => {
       last_connected_at: null,
       not_followed: null,
       hub_waiting: false,
+      other_hubs: [],
+      hub_followed: null,
     });
   });
 

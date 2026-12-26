@@ -5,6 +5,7 @@
 
 import type { Client, OpenStream } from "../../client.ts";
 import { AbortedError, RequestError } from "../../client.ts";
+import type { OtherHub } from "../../cloud/cloud-link.ts";
 import { resolveHome } from "../../home.ts";
 import { hubDir, hubStatus } from "../../hub/lan/control.ts";
 import type { WildcardStatus } from "../../local/wildcard.ts";
@@ -14,7 +15,7 @@ import { table } from "../../render.ts";
 import { allSeen, seen } from "../../seen.ts";
 import { shellLine } from "../../ui/shell.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
-import { hubWaits, hubWaitsThere, waitingProposals } from "../doctor-lan.ts";
+import { hubWaits, hubWaitsThere, otherHubs, waitingProposals } from "../doctor-lan.ts";
 import { remoteWildcardLine, wildcardLine } from "../doctor-wildcard.ts";
 import {
   endingLines,
@@ -350,7 +351,12 @@ async function localLines(
     stopped_removals?: unknown;
     unclaimed_names?: unknown;
     for_you?: unknown;
-    cloud?: { confirmable?: unknown; hub_waiting?: unknown; origin?: unknown };
+    cloud?: {
+      confirmable?: unknown;
+      hub_waiting?: unknown;
+      origin?: unknown;
+      other_hubs?: OtherHub[];
+    };
     wildcard_seats?: unknown;
     remote_wildcard_seats?: unknown;
   };
@@ -377,10 +383,11 @@ async function localLines(
     return joinRefusedLine(r, typeof its === "string" ? its : null, language);
   });
   const at = s.cloud?.hub_waiting === true ? visible(String(s.cloud.origin)) : null;
+  const other = otherHubs(s.cloud?.other_hubs, visible(String(s.cloud?.origin)), language);
   return {
     head,
     // On another computer than the hub's: that its hub waits for its person.
-    waits: at === null ? [] : [hubWaitsThere(at, language)],
+    waits: at !== null ? [hubWaitsThere(at, language)] : other === null ? [] : [other],
     tail: [
       ...stoppedRemovals(s).map((r) => stoppedRemovalText(r, language)),
       ...endingLines(s).map((e) => endingLineText(e, language)),

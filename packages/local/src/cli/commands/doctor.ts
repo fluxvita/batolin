@@ -299,14 +299,11 @@ function lanHost(origin: string | null): string {
   }
 }
 
-/** The cloud checks of 4.13 on local.status's cloud. */
-export function cloudChecks(language: Language, c: CloudStatus | undefined): Finding[] {
-  if (c === undefined || c.state === "none") return [];
-  const out: Finding[] = [];
+/** Why the hub or cloud does not take this device (5.10), or it cannot connect at all; or null. */
+export function connectsNoMore(language: Language, c: CloudStatus): Finding | null {
   const host = "cloud";
   const say = doctorWords(language);
-  const upstream = upstreamSaid(language, upstreamOf(c.mode));
-  const hub = c.origin ?? upstream;
+  const hub = c.origin ?? upstreamSaid(language, upstreamOf(c.mode));
   // How it joins again: a LAN hub's device with --lan <host>[:<port>] (7443 left out), a public
   // deployment's at its address.
   const command =
@@ -315,13 +312,55 @@ export function cloudChecks(language: Language, c: CloudStatus | undefined): Fin
       : `batolin device join ${hub}`;
   const problem = c.problem == null ? null : shown(c.problem);
   if (c.state === "unusable" || problem !== null) {
-    out.push({
+    return {
       level: "error",
       code: "cloud_unusable",
       host,
       message: say("key_unusable", { why: problem ?? say("unknown") }),
-    });
+    };
   }
+  if (c.state === "revoked") {
+    return {
+      level: "error",
+      code: "cloud_revoked",
+      host,
+      message: say("revoked", { hub, command }),
+    };
+  } else if (c.state === "reregister_required") {
+    return {
+      level: "error",
+      code: "cloud_reregister_required",
+      host,
+      message: say("reregister", { hub, command }),
+    };
+  } else if (c.state === "replaced") {
+    return {
+      level: "warning",
+      code: "cloud_replaced",
+      host,
+      message: say("replaced"),
+    };
+  } else if (c.state === "not_admitted") {
+    return {
+      level: "warning",
+      code: "cloud_not_admitted",
+      host,
+      message: say("not_admitted", { hub }),
+    };
+  }
+  return null;
+}
+
+/** The cloud checks of 4.13 on local.status's cloud. */
+export function cloudChecks(language: Language, c: CloudStatus | undefined): Finding[] {
+  if (c === undefined || c.state === "none") return [];
+  const out: Finding[] = [];
+  const host = "cloud";
+  const say = doctorWords(language);
+  const upstream = upstreamSaid(language, upstreamOf(c.mode));
+  const hub = c.origin ?? upstream;
+  const refused = connectsNoMore(language, c);
+  if (refused?.code === "cloud_unusable") out.push(refused);
   if (typeof c.leaving_problem === "string") {
     out.push({
       level: "error",
@@ -352,35 +391,7 @@ export function cloudChecks(language: Language, c: CloudStatus | undefined): Fin
       }),
     });
   }
-  if (c.state === "revoked") {
-    out.push({
-      level: "error",
-      code: "cloud_revoked",
-      host,
-      message: say("revoked", { hub, command }),
-    });
-  } else if (c.state === "reregister_required") {
-    out.push({
-      level: "error",
-      code: "cloud_reregister_required",
-      host,
-      message: say("reregister", { hub, command }),
-    });
-  } else if (c.state === "replaced") {
-    out.push({
-      level: "warning",
-      code: "cloud_replaced",
-      host,
-      message: say("replaced"),
-    });
-  } else if (c.state === "not_admitted") {
-    out.push({
-      level: "warning",
-      code: "cloud_not_admitted",
-      host,
-      message: say("not_admitted", { hub }),
-    });
-  }
+  if (refused !== null && refused.code !== "cloud_unusable") out.push(refused);
   const skew = c.skew_ms ?? null;
   if (skew !== null && Math.abs(skew) > 30_000) {
     const seconds = String(Math.round(Math.abs(skew) / 1000));

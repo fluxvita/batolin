@@ -12,10 +12,11 @@ import {
 } from "@fluxvita/batolin-protocol/rules.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import type { RemoteAccount } from "../cloud/account-link.ts";
-import type { CloudStatus, ConnectResult } from "../cloud/cloud-link.ts";
+import type { CloudLink, CloudStatus, ConnectResult } from "../cloud/cloud-link.ts";
 import type { Upstream } from "../cloud/deployment.ts";
 import type { Registering } from "../cloud/existing.ts";
 import { isUnknownUser } from "../cloud/parties.ts";
+import { certificateCode } from "../hub/lan/join-check-code.ts";
 import { type Config, checkAgainstAdapter } from "../protocol/config.ts";
 import type { AdapterDeclaration } from "../protocol/hello.ts";
 import { compareVersions } from "../semver.ts";
@@ -166,6 +167,8 @@ export interface AdminOptions {
   stopWithInstances?: () => { line: string; seat: string; instance: string }[];
   /** Connects to the cloud again (device.connect), or says why it cannot. */
   cloudConnect?: () => ConnectResult;
+  /** device.connect's `certificate` and `back` (0052): the LAN hub another than the pinned one. */
+  hubFollow?: Pick<CloudLink, "follow" | "goBack">;
   /** Sets the current line (line.use, 4.13); absent without a store. */
   setCurrentLine?: (line: string) => void;
   /**
@@ -317,6 +320,38 @@ function operatorOnly(caller: Caller, op: string): void {
   if (caller.kind !== "operator") throw new ProtocolError("not_allowed", `${op} is for operators`);
 }
 
+/** device.connect with `certificate`, or `back` (4.14): over to another LAN hub, or back. */
+async function otherHub(
+  link: AdminOptions["hubFollow"],
+  certificate: unknown,
+  back: unknown,
+): Promise<Record<string, unknown>> {
+  if (back !== undefined) {
+    if (back !== true || certificate !== undefined) {
+      throw new ProtocolError("bad_request", "back is true, and alone");
+    }
+    const to = link?.goBack() ?? null;
+    if (to === null) {
+      throw new ProtocolError(
+        "not_found",
+        "this device went over to no other hub in the last 30 days: there is none to go back to",
+      );
+    }
+    return { back_to: to.origin, certificate: certificateCode(to.fingerprint) };
+  }
+  if (typeof certificate !== "string" || certificate.length > 64) {
+    throw new ProtocolError("bad_request", "certificate must be a certificate's code");
+  }
+  const r = (await link?.follow(certificate)) ?? "gone";
+  if (r === "gone") {
+    throw new ProtocolError(
+      "not_found",
+      "no hub of this network with that certificate is there now: nothing changed",
+    );
+  }
+  return { state: r };
+}
+
 function lineOf(caller: Caller): string {
   return caller.kind === "adapter" ? "default" : caller.line;
 }
@@ -389,8 +424,12 @@ export function adminHandlers(o: AdminOptions): [string, RequestHandler][] {
     ],
     [
       "device.connect",
-      ({ caller }: RequestContext) => {
+      async ({ caller, request }: RequestContext) => {
         operatorOnly(caller, "device.connect");
+        const { certificate, back } = request.frame;
+        if (certificate !== undefined || back !== undefined) {
+          return otherHub(o.hubFollow, certificate, back);
+        }
         const result = o.cloudConnect?.() ?? "not_joined";
         if (result === "not_joined") {
           throw new ProtocolError(

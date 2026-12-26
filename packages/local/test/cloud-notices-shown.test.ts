@@ -42,7 +42,10 @@ function link(device: string | null = DEVICE): CloudLink {
     deviceId: () => device,
     linkName: () => null,
     pinned: () => null,
-    status: () => ({ state: "connected", origin: ORIGIN, device_id: device }),
+    status: () => ({
+      ...{ state: "connected", origin: ORIGIN, device_id: device },
+      ...{ other_hubs: [], hub_followed: null },
+    }),
     connect: () => "not_joined",
     request: async () => {
       throw new Error("not in these tests");

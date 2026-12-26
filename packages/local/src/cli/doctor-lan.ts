@@ -4,6 +4,7 @@
 // held off, its LAN address lost). The levels are 5.11's; where it names none, as noted below.
 
 import type { Check } from "../checks.ts";
+import type { HubFollowed, OtherHub } from "../cloud/cloud-link.ts";
 import { answered, type HubStatus, hubDir, hubStatus } from "../hub/lan/control.ts";
 import { readHub } from "../hub/lan/hub-data.ts";
 import { discover, type Found } from "../hub/lan/mdns/service.ts";
@@ -11,6 +12,7 @@ import { hubContents, hubStanding, leftHub } from "../local/hub-standing.ts";
 import { VERSION } from "../version.ts";
 import { newerThanThis } from "./hub-renew.ts";
 import { visible } from "./picker.ts";
+import { localTime } from "./text.ts";
 import { inARow, type Language, ours } from "./words/catalogue.ts";
 import { doctorWords } from "./words/doctor.ts";
 import { sharedWords } from "./words/shared.ts";
@@ -54,6 +56,8 @@ export interface LanCloud {
   hub_went_back_at?: number | null;
   hub_superseded_at?: number | null;
   hub_waiting?: boolean;
+  other_hubs?: OtherHub[];
+  hub_followed?: HubFollowed | null;
   not_followed?: { origin: string; why: string } | null;
   /** Proposals waiting for this device's confirmation (4.13); null: not known. */
   confirmable?: number | null;
@@ -82,6 +86,36 @@ export const hubWaitsThere = (at: string, language: Language): string =>
   sharedWords(language)("hub_waits_there", { hub: at });
 
 /**
+ * What status and doctor say on a device that is not with its LAN hub and has found another made
+ * with its key (0052): what it waits for and until when, or that it went back from that one.
+ */
+export function otherHubs(
+  others: readonly OtherHub[] | undefined,
+  /** Where the hub it knows is. */
+  hub: string,
+  language: Language,
+): string | null {
+  const list = others ?? [];
+  const o = list.find((x) => x.until !== null) ?? list[0];
+  if (o === undefined) return null;
+  const its = { hub, origin: visible(o.origin), code: visible(o.certificate) };
+  const say = sharedWords(language);
+  return o.until === null
+    ? say("other_hub_left", its)
+    : say("other_hub_waited", { ...its, time: localTime(Date.parse(o.until) / 1000) });
+}
+
+/** Of a device that went over to a hub with another certificate: which, and how to go back. */
+export const hubFollowedText = (
+  f: { from: string; to: string; certificate: string; until: string },
+  language: Language,
+): string =>
+  sharedWords(language)("hub_followed", {
+    ...{ code: visible(f.certificate), origin: visible(f.to), before: visible(f.from) },
+    time: localTime(Date.parse(f.until) / 1000),
+  });
+
+/**
  * This device on a LAN hub: offline is a warning (5.11 "中枢不在线"), with when it last connected
  * and where; offline past a hub.moved's life, the rejoin said too. Proposals waiting for this
  * device's confirmation (4.13): a warning. A user.reset notice (5.11 "忘了口令"; no level named: a
@@ -96,22 +130,29 @@ export function lanCloudChecks(
   const say = doctorWords(language);
   const out: Finding[] = [];
   const which = c.origin == null ? say("hub_nowhere") : say("hub_at", { hub: visible(c.origin) });
+  const over = c.hub_followed ?? null;
+  if (over !== null && !over.seen) {
+    const message = hubFollowedText({ ...over, to: c.origin ?? "?" }, language);
+    out.push({ level: "info", code: "hub_followed", host: "cloud", message });
+  }
   if (c.hub_waiting === true) {
     const message = hubWaitsThere(visible(c.origin ?? "?"), language);
     out.push({ level: "warning", code: "hub_waiting", host: "cloud", message });
   } else if (c.state === "offline") {
-    const refused = c.not_followed ?? null;
+    const other = otherHubs(c.other_hubs, visible(c.origin ?? "?"), language);
+    const refused = other === null ? (c.not_followed ?? null) : null;
     const last = c.last_connected_at ?? null;
     const lastMs = last === null ? Number.NaN : Date.parse(last);
     const when =
       last === null ? say("never_connected") : say("last_connected", { time: visible(last) });
     const long = !Number.isFinite(lastMs) || now - lastMs > MOVED_LIFE_MS;
     const off =
-      refused !== null
+      other ??
+      (refused !== null
         ? say("hub_not_followed", {
             ...{ which, when, other: visible(refused.origin), why: visible(refused.why) },
           })
-        : say(long ? "hub_offline_long" : "hub_offline", { which, when });
+        : say(long ? "hub_offline_long" : "hub_offline", { which, when }));
     out.push({
       level: "warning",
       code: "hub_offline",

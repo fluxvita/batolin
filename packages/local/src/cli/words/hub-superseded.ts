@@ -40,7 +40,8 @@ export const en = {
     other:
       "{n} messages it had not delivered stay there, and their senders are not told. What was changed on this hub since the backup is not in the other one either.",
   },
-  others_follow: "Its other devices look for the new hub by themselves, and follow it.",
+  others_follow:
+    "Its other devices look for the new hub by themselves, and follow it once they have not found this one for 10 minutes; at once with batolin device connect on them.",
   cannot_follow:
     "This computer cannot follow by itself any more (more than 30 days): batolin device rejoin <this device> on another of your devices, then batolin device join --lan {address} --rejoin here",
   not_yours:
@@ -110,7 +111,10 @@ export const zh: Chinese<typeof en> = {
     "b89cc8f0",
     "有 {n} 条消息它还没有送到，留在那里面，发消息的席位不会收到通知。备份之后在这个中枢上改过的，另一个里也没有。",
   ],
-  others_follow: ["54130ace", "别的电脑会自己找到新的中枢，跟过去。"],
+  others_follow: [
+    "47852dc4",
+    "别的电脑会自己找新的中枢，有 10 分钟找不到这一个，就跟过去。想马上跟：在那台电脑上执行 batolin device connect。",
+  ],
   cannot_follow: [
     "f465dd8d",
     "这台电脑自己跟不过去了（超过了 30 天）：先在你的另一台电脑上执行 batolin device rejoin <this device>，再到这里执行 batolin device join --lan {address} --rejoin",

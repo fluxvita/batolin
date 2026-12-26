@@ -35,9 +35,10 @@ import {
   lineLeave,
 } from "./commands/collaborators.ts";
 import { confirm } from "./commands/confirm.ts";
-import { deviceConnect, deviceShow } from "./commands/device.ts";
+import { deviceShow } from "./commands/device.ts";
 import { deviceApprove } from "./commands/device-approve.ts";
 import { deviceConfirmKeyReset } from "./commands/device-confirm-key-reset.ts";
+import { deviceConnect } from "./commands/device-connect.ts";
 import { deviceJoin } from "./commands/device-join.ts";
 import { deviceLines, deviceLinesAdd, deviceLinesRemove } from "./commands/device-lines.ts";
 import { deviceList, deviceRevoke } from "./commands/device-list-revoke.ts";

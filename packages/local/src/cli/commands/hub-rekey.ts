@@ -102,7 +102,7 @@ export const hubRekey: Command = {
             ? []
             : [
                 `Not back yet: ${off.map((d) => quoted(d.name)).join(", ")}. Until each has connected once it still goes by the old key, and could be led away with it: turn them on soon. They follow by themselves within 30 days.`,
-                "One led away: batolin device rejoin <device> here, then batolin device join --lan <address> --rejoin on it.",
+                "One led away: batolin device connect --back on it, within 30 days. If it does not find the hub then: batolin device rejoin <device> here, then batolin device join --lan <address> --rejoin on it.",
               ]),
           "Backups made before are of no use any more. Make a new one now, with another passphrase, on the hub's computer: batolin hub backup <file>",
         ].join("\n"),

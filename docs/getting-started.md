@@ -588,7 +588,7 @@ If `hub accept` stops half-way, `btl hub status` on the laptop says where it sta
 
 To move the hub back, do the same from the laptop: `btl hub handover box` there, then `btl hub accept` on box; there is no need to wait. `hub accept` then names the devices not seen since the hub left.
 
-A device that was off during the hand-over follows the hub once it is back, for 7 days. A device that cannot reach its hub shows it in `btl doctor`, and when it has not connected for more than 7 days (or never has), doctor also says how to join again:
+A device that was off during the hand-over follows the hub once it is back, for 7 days. It does so at once while the old hub's computer is awake and batolin runs on it. If not, it looks for the old hub for 10 to 15 minutes first, and `btl status` says what it waits for; to have it follow at once, run `btl device connect` on it and compare the code with `btl hub status` on the hub's computer. A device that cannot reach its hub shows it in `btl doctor`, and when it has not connected for more than 7 days (or never has), doctor also says how to join again:
 
 1. On one of your devices that is connected, mark it to join again (for 24 hours):
 
@@ -735,7 +735,9 @@ When the hub's computer is gone, on another computer with batolin (one of your d
 btl hub restore ~/hub.backup
 ```
 
-It says what the backup holds and what has to be done again, and asks: whether the computer the hub was on was lost or stolen (its device is revoked then), or else, once it has looked for the old hub, that it is gone for good; which accounts you removed since; and which other devices were lost or revoked since. On a computer that is not in the network yet, it asks for a new batolin passphrase, and that computer becomes one of the administrator's devices. Then the hub runs there, and your other devices find it and follow by themselves: those that are on now within minutes, those that are off when they come on, within 30 days. If somebody else has the old hub's computer, or opened a hub from your backup, the devices connected to that one stay with it until you join them again: `btl device join --lan <address> --rejoin` on each, approved on the new hub's computer, within 24 hours.
+It says what the backup holds and what has to be done again, and asks: whether the computer the hub was on was lost or stolen (its device is revoked then), or else, once it has looked for the old hub, that it is gone for good; which accounts you removed since; and which other devices were lost or revoked since. On a computer that is not in the network yet, it asks for a new batolin passphrase, and that computer becomes one of the administrator's devices. Then the hub runs there, and your other devices find it and follow by themselves: those that are on now after 10 to 15 minutes, those that are off when they come on, within 30 days. They first make sure that the old hub is not just starting again. To have one follow at once, run `btl device connect` on it, and compare the code it shows with `btl hub status` on the hub's computer. If somebody else has the old hub's computer, or opened a hub from your backup, the devices connected to that one stay with it until you join them again: `btl device join --lan <address> --rejoin` on each, approved on the new hub's computer, within 24 hours.
+
+A device that has followed says so once, with that code. If the hub it went to is not yours, somebody has your backup: `btl device connect --back` on the device, within 30 days, takes it back to the hub it knew, and it does not follow the other one again. What it sent meanwhile could be read there. Then give the hub a new certificate (below).
 
 A device that does not follow joins again as in 8.8. Messages that waited in the old hub are lost.
 

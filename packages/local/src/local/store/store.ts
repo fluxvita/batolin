@@ -10,6 +10,7 @@ import { CloudNotices } from "./cloud-notices.ts";
 import { DeclaredNames } from "./declared-names.ts";
 import { Descriptions } from "./descriptions.ts";
 import { ForPerson } from "./for-person.ts";
+import { HubFollows } from "./hub-follows.ts";
 import { Identities } from "./identities.ts";
 import { Joins } from "./joins.ts";
 import { LauncherRecords } from "./launcher.ts";
@@ -189,6 +190,7 @@ export class Store {
   readonly cloudLines: CloudLines;
   /** The cloud's notices to this user's devices, kept once each (5.10). */
   readonly cloudNotices: CloudNotices;
+  readonly hubFollows: HubFollows;
   /** The names wildcard seats made seats of (4.8). */
   readonly wildcardNames: WildcardNames;
   /** The names config.json declares, as last seen (4.8, 0051). */
@@ -229,6 +231,7 @@ export class Store {
     this.usage = new UsageRecords(db, now);
     this.cloudLines = new CloudLines(db, now);
     this.cloudNotices = new CloudNotices(db, now);
+    this.hubFollows = new HubFollows(db, now, this.cloudNotices);
     this.wildcardNames = new WildcardNames(db, now);
     this.declaredNames = new DeclaredNames(db);
     this.cloudHolds = new CloudHolds(db);

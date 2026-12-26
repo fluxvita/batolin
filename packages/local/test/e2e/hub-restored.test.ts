@@ -63,7 +63,12 @@ describe("a hub made again from its backup, every part a process of its own", {
     const on = (await bindable("::1", 0)) ? "::1" : "127.0.0.2";
     const port = await freePort("127.0.0.1", on);
     for (const d of [box, laptop, tablet, spare]) {
-      d.also("./one-lan.ts", { BL_E2E_LAN_ON: on, BL_E2E_LAN_PORT: String(port) });
+      d.also("./one-lan.ts", {
+        BL_E2E_LAN_ON: on,
+        BL_E2E_LAN_PORT: String(port),
+        // laptop never by itself in this test's time: its person says so.
+        BL_E2E_LAN_FOLLOW_MS: d === laptop ? "3600000" : "3000",
+      });
     }
     await localsUp(all, [box, laptop, tablet, spare]);
     await hubUp(all, box, port, LAN);
@@ -120,7 +125,7 @@ describe("a hub made again from its backup, every part a process of its own", {
       await box.ok(["local", "stop"]);
       await send("while there was no hub");
     });
-    await all.step("spare restores it", async () => {
+    const its = await all.step("spare restores it", async () => {
       const r = await spare.ok(["hub", "restore", file, ...listen], {
         answers: [
           { when: /The backup's passphrase: $/, type: passphrase },
@@ -134,7 +139,25 @@ describe("a hub made again from its backup, every part a process of its own", {
       assert.match(r.all, /Yet to come: "laptop", "tablet"\./);
       const code = /certificate's code: (\S+)/.exec(r.all)?.[1] ?? "none";
       assert.ok((await spare.ok(["hub", "status"])).all.includes(code));
+      return code;
     });
+    await all.step(
+      "laptop waits, says so, and goes over at once when its person says so",
+      async () => {
+        // Looked for just before the hub is there: again 30 s later at the soonest, as below.
+        const found = async () => {
+          const said = (await laptop.ok(["status", "--line", "team"])).all;
+          return said.includes(its) && said.includes("looks for the hub it knows first")
+            ? true
+            : null;
+        };
+        await all.wait("laptop has found it", found, 120_000);
+        const no = await laptop.cli(["device", "connect"]);
+        assert.notEqual(no.code, 0);
+        assert.match(no.all, /not in a terminal: give --certificate/);
+        await laptop.ok(["device", "connect", "--certificate", its]);
+      },
+    );
     await all.step("the others follow; what waited arrives", async () => {
       // Looked for just before the hub is there, it is looked for again 30 s later at the soonest,
       // when a connection is tried (up to 60 s apart).
@@ -155,6 +178,17 @@ describe("a hub made again from its backup, every part a process of its own", {
       assert.equal(listed.filter((d) => d.revoked).length, 1, said);
       await spare.ok(["line", "init", "other"]);
       await spare.ok(["line", "share", "other"], { answers: CONFIRMED });
+    });
+    // Fails if the old hub does not take a device that went over and came back, or it goes again.
+    await all.step("laptop goes back: box's hub knows it still", async () => {
+      await spare.ok(["hub", "stop"]);
+      await box.ok(["hub", "start", "--allow-idle-sleep"]);
+      assert.match((await laptop.ok(["device", "connect", "--back"])).all, /is back with the hub/);
+      await connected(all, laptop, 120_000);
+      const pinned = async (d: Device) =>
+        (JSON.parse(readFileSync(join(d.home, "cloud.json"), "utf8")) as CloudFile).epoch;
+      assert.deepEqual([await pinned(laptop), await pinned(tablet)], [1, 2]);
+      await onTeam(all, laptop);
     });
     all.done();
   });
