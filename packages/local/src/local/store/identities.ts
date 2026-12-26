@@ -430,6 +430,11 @@ export class Identities {
       .run(value?.at ?? null, value?.error ?? null, seq);
   }
 
+  /** That judgement taken back. */
+  clearSkipsConfirmation(seq: number): void {
+    this.db.prepare("UPDATE instances SET skips_confirmation = NULL WHERE seq = ?").run(seq);
+  }
+
   /** Its seat was judged to skip confirmation (4.11): kept with the instance, on `reason`. */
   setSkipsConfirmation(seq: number, reason: string): void {
     this.db
