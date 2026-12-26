@@ -9,7 +9,7 @@ batolin provides message channels and resource scheduling for agent sessions: se
 ## Language
 
 - **Write everything in the repository in English**: commit messages, pull request titles and descriptions, code comments, identifiers, log and error messages, test names.
-- **What a person reads in the terminal is in English and in Chinese** (decision 0054), both in `packages/local/src/cli/words/`. The English is the source. A change to an English text there looks at its Chinese in the same pull request, then records that with `node scripts/words.ts <catalogue>.<key>` (in `packages/local`); the page to confirm is reviewed in both, as a matter of security. A command that has no Chinese yet stays English throughout.
+- **What a person reads in the terminal is in English and in Chinese** (decision 0054), both in `packages/local/src/cli/words/` (a host's page of `batolin guide`: in its adapter's `guide.ts`, as `guide-host.<host>`). The English is the source. A change to an English text there looks at its Chinese in the same pull request, then records that with `node scripts/words.ts <catalogue>.<key>` (in `packages/local`); the page to confirm is reviewed in both, as a matter of security. A command that has no Chinese yet stays English throughout.
 - **The specification is written in Chinese** under `docs/zh-CN/`. An English edition will be added at the same paths under `docs/` once the specification settles; until then do not start one piecemeal.
 - **The getting-started guide has two editions**: `docs/getting-started.md` (English) and `docs/zh-CN/getting-started.md` (Chinese), section for section. A change to one changes the other in the same pull request. Commands, options and the program's output stay in English in both.
 

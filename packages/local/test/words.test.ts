@@ -2,12 +2,14 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { confirmPage, confirmSummary, wideningLines } from "../src/cli/confirm-page.ts";
+import { GUIDE_PARTS } from "../src/cli/guide-parts.ts";
 import { COMMANDS } from "../src/cli/main.ts";
 import { type English, hashOf, speaker } from "../src/cli/words/catalogue.ts";
 import * as confirm from "../src/cli/words/confirm.ts";
 import * as page from "../src/cli/words/confirm-page.ts";
 import * as approve from "../src/cli/words/device-approve.ts";
 import * as join from "../src/cli/words/device-join.ts";
+import * as guide from "../src/cli/words/guide.ts";
 import * as language from "../src/cli/words/language.ts";
 import * as menu from "../src/cli/words/menu.ts";
 import * as passphrase from "../src/cli/words/passphrase.ts";
@@ -26,6 +28,12 @@ const CATALOGUES: Record<
   confirm,
   "device-approve": approve,
   "device-join": join,
+  guide,
+  // Each host's page, beside its adapter.
+  "guide-host": {
+    en: Object.fromEntries(Object.entries(GUIDE_PARTS).map(([h, p]) => [h, p.person.en])),
+    zh: Object.fromEntries(Object.entries(GUIDE_PARTS).map(([h, p]) => [h, p.person.zh])),
+  },
   language,
   menu,
   passphrase,
@@ -110,6 +118,9 @@ const SAID_BY: Record<string, string[]> = {
     "../cloud/lan-join.ts",
     "../cloud/own-hub.ts",
   ],
+  // Not commands/guide.ts: what is written there a session reads. Its two sentences for a person,
+  // of a wrong command line, are held to by cli-guide-page.test.ts.
+  guide: ["guide-page.ts", "guide-parts.ts"],
   language: ["commands/language.ts"],
 };
 const STAYS: RegExp[] = [
@@ -120,6 +131,8 @@ const STAYS: RegExp[] = [
   // A command line to type, not a sentence.
   /^batolin [a-z -]+ (?:--lan )?\$\{[^ ]*$/,
   /^batolin [a-z -]+ --[a-z-]+$/,
+  // At the end of the text a session reads.
+  /^Some things differ from host to host\. /,
 ];
 
 describe("a command said in Chinese is so whole (0054, 4)", () => {

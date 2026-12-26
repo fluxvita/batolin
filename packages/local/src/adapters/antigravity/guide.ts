@@ -49,7 +49,9 @@ What does not work
   In an agy that was open before you took it in, batolin cannot tell which conversation runs:
   close it and open it again.
   Waiting in a window was tried on macOS only.`,
-    zh: `Antigravity（桌面应用和命令行 agy）
+    zh: [
+      "a721a6c9",
+      `Antigravity（桌面应用和命令行 agy）
 
 接入
   先打开过一次 Antigravity，再执行：
@@ -67,5 +69,6 @@ What does not work
   桌面应用里的对话，消息叫不醒它：等你下次在那里说话，它才看得到。
   接入以前就开着的 agy，batolin 认不出是哪个对话：关掉重开。
   在窗口里等，只在 macOS 上试过。`,
+    ],
   },
 };
