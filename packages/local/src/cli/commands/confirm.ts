@@ -66,7 +66,7 @@ export const confirm: Command = {
     const content = await pendingContent(d.control, id, kind);
     if (kind === "confirm") refuseHandoverHere(content, d.deviceId, "batolin hub accept");
     // Shown before the passphrase: what is typed for is what is on the screen.
-    ctx.stderr.write(`${confirmPage(content).join("\n")}\n`);
+    ctx.stderr.write(`${confirmPage(content, "en").join("\n")}\n`);
     const decided = await decide(ctx, d, {
       id,
       content,

@@ -167,7 +167,7 @@ async function decideApproval(
 ): Promise<number> {
   // What is shown and asked about is the proposal's content: what is signed.
   const content = await pendingContent(d.control, id, "approve", "device.approve");
-  ctx.stderr.write(`${confirmPage(content).join("\n")}\n\n${CHECK_CODE}\n`);
+  ctx.stderr.write(`${confirmPage(content, "en").join("\n")}\n\n${CHECK_CODE}\n`);
   const params = (content["params"] ?? {}) as Record<string, unknown>;
   let yes = false;
   try {

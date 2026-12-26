@@ -216,31 +216,37 @@ describe("the confirm page (5.10's contents, 5.11)", () => {
   // Fails if text the initiator gave can put control characters on the terminal, or a
   // line.rules proposal's privilege-raising changes are not listed before the rest.
   it("control characters shown as ?; line.rules' raising changes first", () => {
-    const page = confirmPage({
-      proposal_id: "p",
-      kind: "device.revoke",
-      initiator: { user: "lan:julian", device: "d", device_name: "evil\u001b[2Jbox" },
-      created: 1_800_000_000,
-      exp: 1_800_000_900,
-      params: { device: "x", device_name: "lap\ntop" },
-    }).join("\n");
+    const page = confirmPage(
+      {
+        proposal_id: "p",
+        kind: "device.revoke",
+        initiator: { user: "lan:julian", device: "d", device_name: "evil\u001b[2Jbox" },
+        created: 1_800_000_000,
+        exp: 1_800_000_900,
+        params: { device: "x", device_name: "lap\ntop" },
+      },
+      "en",
+    ).join("\n");
     assert.ok(!page.includes("\u001b"), page);
     assert.match(page, /device name:\n {2}│ "lap\?top"/);
     assert.match(page, /asked for at 2027-01-1\d \d\d:\d\d, open until 2027-/);
     const rules = (o: Record<string, unknown>) => JSON.stringify({ v: 2, ...o });
-    const lines = confirmPage({
-      proposal_id: "p",
-      kind: "line.rules",
-      initiator: { user: "lan:julian", device: "d", device_name: "box" },
-      created: 1_800_000_000,
-      exp: 1_800_000_900,
-      params: {
-        line: "team",
-        previous: rules({ star: false }),
-        rules: rules({ star: true }),
-        names_released: [],
+    const lines = confirmPage(
+      {
+        proposal_id: "p",
+        kind: "line.rules",
+        initiator: { user: "lan:julian", device: "d", device_name: "box" },
+        created: 1_800_000_000,
+        exp: 1_800_000_900,
+        params: {
+          line: "team",
+          previous: rules({ star: false }),
+          rules: rules({ star: true }),
+          names_released: [],
+        },
       },
-    });
+      "en",
+    );
     const raising = lines.indexOf("  MAY GIVE MORE THAN BEFORE:");
     assert.ok(raising > 0, lines.join("\n"));
     assert.match(lines[raising + 1] ?? "", /star/);
@@ -366,24 +372,27 @@ async function fake(
 
 describe("the confirm page of a rejoin (5.11 移交中枢)", () => {
   const page = (onBehalf: boolean) =>
-    confirmPage({
-      proposal_id: "p",
-      kind: "device.approve",
-      initiator: { user: "lan:julian", device: null, device_name: null },
-      created: 1_800_000_000,
-      exp: 1_800_000_900,
-      params: {
-        device_name: "other",
-        device: "d".repeat(43),
-        authorized_at: 1_800_000_000,
-        source: "192.0.2.7",
-        confirm_key: "k".repeat(43),
-        check_code: "ABCDE-FGHIJ",
-        rejoin: true,
-        account: "lan:maria",
-        on_behalf: onBehalf,
+    confirmPage(
+      {
+        proposal_id: "p",
+        kind: "device.approve",
+        initiator: { user: "lan:julian", device: null, device_name: null },
+        created: 1_800_000_000,
+        exp: 1_800_000_900,
+        params: {
+          device_name: "other",
+          device: "d".repeat(43),
+          authorized_at: 1_800_000_000,
+          source: "192.0.2.7",
+          confirm_key: "k".repeat(43),
+          check_code: "ABCDE-FGHIJ",
+          rejoin: true,
+          account: "lan:maria",
+          on_behalf: onBehalf,
+        },
       },
-    }).join("\n");
+      "en",
+    ).join("\n");
   // Fails if a rejoin's approval does not say whose device it is, or says "on behalf of" when
   // the person approves their own account's device, or not when the administrator approves
   // another's.
@@ -542,48 +551,57 @@ describe("the confirm page's devices and users (5.10)", () => {
   it("devices by name and check code, users by name; line.create's grants", () => {
     const dev = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
     const rules = (o: Record<string, unknown>) => JSON.stringify({ version: 2, ...o });
-    const page = confirmPage({
-      proposal_id: "p",
-      kind: "line.rules",
-      initiator: { user: "lan:julian", device: "d", device_name: "box" },
-      created: 1_800_000_000,
-      exp: 1_800_000_900,
-      params: {
-        line: "team",
-        previous: rules({}),
-        rules: rules({
-          devices: [{ device: dev, match: [{ exact: "boss" }] }],
-          grants: [{ user: "lan:maria", give: ["star"] }],
-        }),
-        devices_shown: [{ device: dev, name: "maria-laptop", revoked: true }],
-        users_shown: [{ user: "lan:maria", name: "Maria" }],
-        names_released: [],
+    const page = confirmPage(
+      {
+        proposal_id: "p",
+        kind: "line.rules",
+        initiator: { user: "lan:julian", device: "d", device_name: "box" },
+        created: 1_800_000_000,
+        exp: 1_800_000_900,
+        params: {
+          line: "team",
+          previous: rules({}),
+          rules: rules({
+            devices: [{ device: dev, match: [{ exact: "boss" }] }],
+            grants: [{ user: "lan:maria", give: ["star"] }],
+          }),
+          devices_shown: [{ device: dev, name: "maria-laptop", revoked: true }],
+          users_shown: [{ user: "lan:maria", name: "Maria" }],
+          names_released: [],
+        },
       },
-    }).join("\n");
+      "en",
+    ).join("\n");
     assert.match(page, /"maria-laptop" \(check code 000G4-0R40M\) \(REVOKED\)/, page);
-    const created = confirmPage({
-      proposal_id: "p",
-      kind: "line.create",
-      initiator: { user: "lan:julian", device: "d", device_name: "box" },
-      created: 1_800_000_000,
-      exp: 1_800_000_900,
-      params: {
-        name: "team",
-        rules: rules({ devices: [{ device: dev, match: [{ prefix: "ops-" }] }] }),
-        devices_shown: [{ device: dev, name: "maria-laptop", revoked: false }],
+    const created = confirmPage(
+      {
+        proposal_id: "p",
+        kind: "line.create",
+        initiator: { user: "lan:julian", device: "d", device_name: "box" },
+        created: 1_800_000_000,
+        exp: 1_800_000_900,
+        params: {
+          name: "team",
+          rules: rules({ devices: [{ device: dev, match: [{ prefix: "ops-" }] }] }),
+          devices_shown: [{ device: dev, name: "maria-laptop", revoked: false }],
+        },
       },
-    }).join("\n");
+      "en",
+    ).join("\n");
     assert.match(
       created,
       /only "maria-laptop" \(check code 000G4-0R40M\) can register names starting ops-/,
       created,
     );
     assert.match(
-      confirmSummary({
-        proposal_id: "p",
-        kind: "line.rules",
-        params: { previous: rules({ star: false }), rules: rules({ star: true }) },
-      }),
+      confirmSummary(
+        {
+          proposal_id: "p",
+          kind: "line.rules",
+          params: { previous: rules({ star: false }), rules: rules({ star: true }) },
+        },
+        "en",
+      ),
       /1 change that MAY GIVE MORE/,
     );
   });
@@ -591,14 +609,17 @@ describe("the confirm page's devices and users (5.10)", () => {
   // Fails if the default rules are shown whole, or any others, however near, are said to be them.
   it("line.create: the default rules in a line, any others whole", () => {
     const page = (text: string) =>
-      confirmPage({
-        proposal_id: "p",
-        kind: "line.create",
-        initiator: { user: "lan:julian", device: "d", device_name: "box" },
-        created: 1_800_000_000,
-        exp: 1_800_000_900,
-        params: { name: "team", rules: text },
-      });
+      confirmPage(
+        {
+          proposal_id: "p",
+          kind: "line.create",
+          initiator: { user: "lan:julian", device: "d", device_name: "box" },
+          created: 1_800_000_000,
+          exp: 1_800_000_900,
+          params: { name: "team", rules: text },
+        },
+        "en",
+      );
     for (const text of [defaultRulesText(), '{ "version": 1 }']) {
       const said = page(text);
       assert.match(said.at(-1) ?? "", /create line "team" with the default rules/);

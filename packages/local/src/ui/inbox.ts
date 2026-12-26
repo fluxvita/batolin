@@ -52,6 +52,13 @@ export const INBOX_OPS: ReadonlySet<string> = new Set([
 /** The proofs of presence taken (ui.info's `presence`). */
 export const PRESENCE: readonly string[] = ["passphrase"];
 
+/**
+ * The page's other words are English only so far: this one's too, wherever batolin ui was started
+ * from (decision 0054). One for all that is drawn of a proposal: what is listed apart is told from
+ * the rest by its lines being the same.
+ */
+const LANGUAGE = "en";
+
 const PROPOSAL_ID = /^[A-Za-z0-9_-]{22}$/;
 const HASH = /^[A-Za-z0-9_-]{43}$/;
 
@@ -266,7 +273,7 @@ export class UiInbox {
     const id = proposalId(params);
     const content = await pendingContent(this.o.control, id, "show");
     const listed = (await this.proposals()) as { proposal_id: unknown; may_confirm: boolean }[];
-    const widens = wideningLines(content);
+    const widens = wideningLines(content, LANGUAGE);
     const apart = new Set(widens);
     return {
       proposal_id: id,
@@ -276,9 +283,9 @@ export class UiInbox {
       expires_at: content["exp"] ?? null,
       content_sha256: contentHash(content),
       page: {
-        title: confirmSummary(content),
+        title: confirmSummary(content, LANGUAGE),
         widens,
-        lines: confirmPage(content).filter((l) => !apart.has(l)),
+        lines: confirmPage(content, LANGUAGE).filter((l) => !apart.has(l)),
       },
     };
   }

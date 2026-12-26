@@ -67,11 +67,14 @@ describe("a name in quotes", () => {
 describe("the confirmation page's names", () => {
   const D = "d".repeat(43);
   const page = (kind: string, params: Record<string, unknown>) =>
-    confirmPage({
-      ...{ proposal_id: "p", kind, created: 1_800_000_000, exp: 1_800_000_900 },
-      initiator: { user: "lan:julian", device: D, device_name: NAME },
-      params: { device: D, ...params },
-    });
+    confirmPage(
+      {
+        ...{ proposal_id: "p", kind, created: 1_800_000_000, exp: 1_800_000_900 },
+        initiator: { user: "lan:julian", device: D, device_name: NAME },
+        params: { device: D, ...params },
+      },
+      "en",
+    );
 
   // Fails if a device's name is in a sentence of the page's, or not as a name in quotes, for any
   // kind that names one; or the device that asks is not said by its name.
@@ -176,7 +179,10 @@ describe("the confirmation page's names", () => {
       const said = page(kind, params).join("\n");
       assert.ok(said.includes(`line "${line}"`), said);
     }
-    const summary = confirmSummary({ proposal_id: "p", kind: "line.remove", params: { line } });
+    const summary = confirmSummary(
+      { proposal_id: "p", kind: "line.remove", params: { line } },
+      "en",
+    );
     assert.ok(summary.includes(`line "${line}"`), summary);
   });
 
@@ -211,11 +217,14 @@ describe("the confirmation page's names", () => {
       joining: { device: D, name: NAME },
     });
     assert.equal(quotedOnly(made), 3, made.join("\n"));
-    const summary = confirmSummary({
-      proposal_id: "p",
-      kind: "line.remove",
-      params: { line: NAME },
-    });
+    const summary = confirmSummary(
+      {
+        proposal_id: "p",
+        kind: "line.remove",
+        params: { line: NAME },
+      },
+      "en",
+    );
     assert.equal(quotedOnly([summary]), 1);
   });
 });

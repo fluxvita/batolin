@@ -1,0 +1,130 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { confirmPage, confirmSummary, wideningLines } from "../src/cli/confirm-page.ts";
+import { type English, hashOf, speaker } from "../src/cli/words/catalogue.ts";
+import * as page from "../src/cli/words/confirm-page.ts";
+import { rulesChanges } from "../src/hub/proposals/rules-diff.ts";
+import { contentOf, drawnIn, kept, SAMPLES } from "./confirm-samples.ts";
+
+// The pages give times by the clock here.
+process.env["TZ"] = "UTC";
+
+/** Every catalogue: the English, and the Chinese by its keys. */
+const CATALOGUES: Record<string, { en: Record<string, English>; zh: Record<string, readonly [string, string]> }> = {
+  "confirm-page": page,
+};
+const textsOf = (e: English) => (typeof e === "string" ? [e] : [e.one, e.other]);
+const all = (text: string, pattern: RegExp) => [...new Set(text.match(pattern) ?? [])].sort();
+/** What must be the same in both: names to fill in; commands, options, files, limits; numbers. */
+const SAME: [string, RegExp][] = [
+  ["names in braces", /\{\w+\}/g],
+  ["commands", /\b(?:batolin|btl)(?: (?!is\b|does\b|here\b)[a-z][a-z-]*)*/g],
+  ["options", /(?<![\w-])--[a-z][a-z-]*/g],
+  ["files and settings", /\b[a-z_]+(?:\.[a-z_{}]+)+/g],
+  ["numbers", /(?<![\w{])\d+(?![\w}])/g],
+];
+
+describe("what a person reads, in both languages (0054)", () => {
+  // Fails if an English text is changed and nobody looked at its Chinese.
+  it("each Chinese text is of the English there is now", () => {
+    for (const [name, { en, zh }] of Object.entries(CATALOGUES)) {
+      const of = Object.entries(en).filter(([k, e]) => zh[k]?.[0] !== hashOf(e));
+      assert.deepEqual(
+        of.map(([k, e]) => `${name}.${k}: read its Chinese again, then ${hashOf(e)}`),
+        [],
+      );
+    }
+  });
+
+  // Fails if a Chinese text leaves out, or adds, a value, a command, an option or a number.
+  it("the same values, commands, options, settings and numbers", () => {
+    for (const [name, { en, zh }] of Object.entries(CATALOGUES)) {
+      for (const [key, e] of Object.entries(en)) {
+        const chinese = zh[key]?.[1] ?? "";
+        for (const text of textsOf(e)) {
+          for (const [what, pattern] of SAME) {
+            assert.deepEqual(all(chinese, pattern), all(text, pattern), `${name}.${key}: ${what}`);
+          }
+        }
+        assert.match(chinese, /\p{Script=Han}/u, `${name}.${key} is Chinese`);
+      }
+    }
+  });
+
+  // Fails if a name a person chose, with braces in it, is filled in once more.
+  it("what is given goes in as it is", () => {
+    const say = speaker({ x: "{a} and {b}" }, { x: ["", "{b} 和 {a}"] }, "zh");
+    assert.equal(say("x", { a: "{b}", b: "$&" }), "$& 和 {b}");
+  });
+});
+
+describe("the page to confirm, in both languages (0054, 5.11)", () => {
+  // Fails if a page changed in either language and its sample did not: read both, side by side.
+  it("the pages are those kept (node test/confirm-samples.ts --write)", () => {
+    assert.equal(drawnIn("en"), kept("en"));
+    assert.equal(drawnIn("zh"), kept("zh"));
+  });
+
+  // Fails if the Chinese page has a line fewer or more, or one that leaves a value out.
+  it("line for line, each with the same values", () => {
+    // Codes, keys, names in quotes, users, times, JSON; not the words around them.
+    const VALUES = /"(?:[^"\\]|\\.)*"|[\w-]{20,}|lan:\w+|\d{4}-\d\d-\d\d \d\d:\d\d|[\w]{5}-[\w]{5}|\[.*\]|\{.*\}/g;
+    for (const s of SAMPLES) {
+      const [en, zh] = (["en", "zh"] as const).map((l) => [
+        ...confirmPage(contentOf(s), l),
+        confirmSummary(contentOf(s), l),
+      ]) as [string[], string[]];
+      assert.equal(zh.length, en.length, s.what);
+      en.forEach((line, i) => {
+        const other = zh[i] as string;
+        assert.equal(/^ */.exec(other)?.[0], /^ */.exec(line)?.[0], `${s.what}: ${line}`);
+        assert.deepEqual(all(other, VALUES), all(line, VALUES), `${s.what}: ${line}`);
+      });
+    }
+  });
+
+  // Fails if a text of the page is drawn by no sample: nobody would have seen it in either language.
+  it("every text is in a sample", () => {
+    for (const [language, texts] of [
+      ["en", Object.entries(page.en).flatMap(([k, e]) => textsOf(e).map((t) => [k, t]))],
+      ["zh", Object.entries(page.zh).map(([k, [, t]]) => [k, t])],
+    ] as const) {
+      const drawn = drawnIn(language);
+      const missing = (texts as [string, string][]).filter(([, t]) => {
+        const parts = t.split(/\{\w+\}/).map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+        return !new RegExp(parts.join(".+?")).test(drawn);
+      });
+      assert.deepEqual(missing.map(([k]) => k), [], language);
+    }
+  });
+
+  // Fails if what may give more is not told from the rest in one of the languages: batolin ui
+  // lists those lines apart, by their being the same as the page's.
+  it("the lines that may give more are lines of the page", () => {
+    for (const language of ["en", "zh"] as const) {
+      for (const s of SAMPLES) {
+        const lines = confirmPage(contentOf(s), language);
+        const widens = wideningLines(contentOf(s), language);
+        assert.ok(widens.every((l) => lines.includes(l)), s.what);
+      }
+    }
+    const more = SAMPLES.find((s) => s.what === "rules that may give more");
+    assert.ok(more !== undefined && wideningLines(contentOf(more), "zh").length > 8);
+  });
+
+  // Fails if the page's words for a change are not those the cloud's page and batolin ui's give.
+  it("a change of the rules is said in the same English as rules-diff's", () => {
+    for (const s of SAMPLES.filter((x) => x.kind === "line.rules")) {
+      let changes: ReturnType<typeof rulesChanges>;
+      try {
+        changes = rulesChanges(String(s.params["previous"]), String(s.params["rules"]));
+      } catch {
+        continue;
+      }
+      const lines = confirmPage(contentOf(s), "en");
+      for (const c of [...changes.raising, ...changes.other]) {
+        assert.ok(lines.some((l) => l.startsWith(`    ${c.what}: `)), c.what);
+      }
+    }
+  });
+});

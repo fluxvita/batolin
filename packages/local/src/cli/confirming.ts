@@ -158,7 +158,7 @@ export async function decide(
   // Hashed here, from what is shown: never the hub's hash (5.11).
   const hash = createHash("sha256").update(canonicalize(o.content)).digest();
   // Said again right before the passphrase: a long page cannot push it off the screen.
-  ctx.stderr.write(`To ${o.kind}: ${confirmSummary(o.content)}\n`);
+  ctx.stderr.write(`To ${o.kind}: ${confirmSummary(o.content, "en")}\n`);
   const passphrase = o.passphrase
     ? await o.passphrase()
     : await askPassphrase(ctx, {
@@ -282,7 +282,7 @@ export async function confirmHere(
   }
   // The proposal just submitted, and of its kind: never another pending one (as batolin confirm).
   const content = await pendingContent(d.control, id, "confirm", o.kind);
-  ctx.stderr.write(`${confirmPage(content).join("\n")}\n`);
+  ctx.stderr.write(`${confirmPage(content, "en").join("\n")}\n`);
   let choice: Choice = "confirm";
   const typed = o.ask !== null && o.passphraseFile === undefined;
   if (o.ask !== null && !typed) {

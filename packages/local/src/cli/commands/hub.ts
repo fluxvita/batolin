@@ -838,7 +838,7 @@ export const hubAccept: Command = {
       }
       await sayLeftBehind(ctx, control, dir);
       // Shown before the passphrase: what is typed for is what is on the screen.
-      ctx.stderr.write(`${confirmPage(content).join("\n")}\n`);
+      ctx.stderr.write(`${confirmPage(content, "en").join("\n")}\n`);
       const decided = await decide(
         ctx,
         { dir: place, networkId: cloud.file.network_id, control },

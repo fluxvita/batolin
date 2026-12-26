@@ -553,12 +553,12 @@ describe("a line removed elsewhere, and what is said of one removed", () => {
         names_released: [{ name: "dev", kind: "seat" }],
       },
     };
-    const page = confirmPage(content).join("\n");
+    const page = confirmPage(content, "en").join("\n");
     assert.match(page, /REMOVE line "team", for good: .*cannot be undone/);
     assert.match(page, /7 days after it hears of this[^\n]*\n {4}"laptop" \(check code /);
     assert.match(page, /only leave it[^\n]*\n {4}"Bo" lan:bo: 2 devices, names starting bo-/);
     assert.match(page, /names released:\n {4}dev \(seat\)/);
-    assert.match(confirmSummary(content), /line "team" goes, for good$/);
+    assert.match(confirmSummary(content, "en"), /line "team" goes, for good$/);
   });
 });
 
