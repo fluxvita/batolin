@@ -1979,7 +1979,7 @@ describe("batolin start on a real terminal (a pseudo-terminal)", () => {
     // What others may write in the way of the entry: said in Chinese too, with the reason.
     chmodSync(own, 0o777);
     const unsafe = await run();
-    assert.match(unsafe, /归属检查没有通过：同组的人或者别的用户能改 \S+（权限 777）/);
+    assert.match(unsafe, /归属检查没有通过：同组的人或者别的用户能改 \S+（权限[\s│]+777）/);
     assert.doesNotMatch(unsafe, /writable by|is owned by/);
     const piped = await cli(["start", "--yes"], env);
     assert.doesNotMatch(piped.stdout + piped.stderr, /\p{Script=Han}/u);
