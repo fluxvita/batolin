@@ -105,7 +105,7 @@ describe("the confirm key file (4.15)", () => {
       ["the ciphertext", { ...good, ciphertext: flip(good.ciphertext) }],
     ];
     const message =
-      /that is not the batolin passphrase of this computer, or the confirm key file was changed/;
+      /that is not the batolin passphrase of this computer \(it is not the one you log in with\), or the confirm key file was changed/;
     assert.throws(() => unlockConfirmKey(good, OTHER), message);
     for (const [what, doc] of changed) {
       write(h, doc);
@@ -305,7 +305,7 @@ describe("the confirm key file (4.15)", () => {
     assert.ok(f);
     assert.throws(
       () => unlockConfirmKey(f, PASS),
-      /not the batolin passphrase of this computer, or the confirm key file was changed/,
+      /not the batolin passphrase of this computer \(it is not the one you log in with\), or the confirm key file was changed/,
     );
   });
 
@@ -433,7 +433,7 @@ describe("asking for a passphrase (5.11)", () => {
       signal: new AbortController().signal,
     } as never;
     await assert.rejects(
-      askPassphrase(ctx, { prompt: "Passphrase", option: "--passphrase-file" }),
+      askPassphrase(ctx, { language: "en", prompt: "Passphrase", option: "--passphrase-file" }),
       /not in a terminal: .*--passphrase-file/,
     );
   });

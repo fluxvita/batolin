@@ -1,0 +1,44 @@
+// The words of what every command shares: the questions drawn with the keys (look.ts), what is
+// waited for, and how a command line that is wrong is answered (main.ts).
+
+import { type Chinese, type Language, speaker } from "./catalogue.ts";
+
+export const en = {
+  move: "move",
+  letters_move: "or {letters} move",
+  choose: "enter choose",
+  mark: "space choose",
+  go_on: "enter go on",
+  given_up: "given up",
+
+  connecting: "Connecting to batolin",
+  waiting_hub: "Waiting for the hub, {seconds} s at most",
+  waiting_link: "not connected now: waiting for the connection, up to {seconds} s",
+
+  usage_wrong: "usage: {why}",
+  usage: "usage: {usage}",
+  dash_value:
+    '{option}\'s value starts with "-" (a device id may): write it as {option}=<value>, as in {option}=-abc',
+} as const;
+
+export const zh: Chinese<typeof en> = {
+  move: ["683a62ce", "移动"],
+  letters_move: ["ccae4647", "或 {letters} 移动"],
+  choose: ["4e63fd0b", "回车 选定"],
+  mark: ["42fc8793", "空格 勾选"],
+  go_on: ["376f1b71", "回车 继续"],
+  given_up: ["62344824", "已放弃"],
+
+  connecting: ["095ec022", "连接 batolin"],
+  waiting_hub: ["bdf3cdb9", "在等中枢，最多 {seconds} 秒"],
+  waiting_link: ["756e365e", "现在没有连上：在等连接，最多 {seconds} 秒"],
+
+  usage_wrong: ["18e3316b", "用法不对：{why}"],
+  usage: ["821cda10", "用法：{usage}"],
+  dash_value: [
+    "45095264",
+    "{option} 的值以「-」开头（电脑的 id 可能这样）：写成 {option}=<value>，例如 {option}=-abc",
+  ],
+};
+
+export const menuWords = (language: Language) => speaker(en, zh, language);

@@ -187,7 +187,7 @@ export class UiInbox {
     if (under === null) {
       const control: Control = (operation, p) =>
         onceConnected(this.o.local, () => this.o.control(operation, p));
-      const content = await pendingContent(control, id, "confirm");
+      const content = await pendingContent(control, id, "confirm", LANGUAGE);
       // Only a hand-over of the hub to this very device: anything else refused, nothing sent.
       const refused =
         content["kind"] !== "hub.handover"
@@ -271,7 +271,7 @@ export class UiInbox {
    */
   private async show(params: Record<string, unknown>): Promise<unknown> {
     const id = proposalId(params);
-    const content = await pendingContent(this.o.control, id, "show");
+    const content = await pendingContent(this.o.control, id, "show", LANGUAGE);
     const listed = (await this.proposals()) as { proposal_id: unknown; may_confirm: boolean }[];
     const widens = wideningLines(content, LANGUAGE);
     const apart = new Set(widens);
@@ -312,8 +312,8 @@ export class UiInbox {
     const id = proposalId(params);
     const given = hashOf(params);
     const passphrase = passphraseOf(params["proof"]);
-    const content = await pendingContent(this.o.control, id, kind);
-    if (kind === "confirm") refuseHandoverHere(content, this.deviceId(), "hub.accept");
+    const content = await pendingContent(this.o.control, id, kind, LANGUAGE);
+    if (kind === "confirm") refuseHandoverHere(content, this.deviceId(), "hub.accept", LANGUAGE);
     changed(content, given);
     const decided = await this.signed(id, content, kind, passphrase, networkId);
     return {
@@ -340,7 +340,7 @@ export class UiInbox {
       passphrase,
     );
     const hash = createHash("sha256").update(canonicalize(content)).digest();
-    return answerChallenge({ networkId, control }, { id, kind, hash, key });
+    return answerChallenge({ networkId, control }, { id, kind, hash, key, language: LANGUAGE });
   }
 }
 

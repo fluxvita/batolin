@@ -26,7 +26,7 @@ const DEVICE_ID = /^[A-Za-z0-9_-]{43}$/;
 
 /** This account's devices (cloud.devices), each as device.list gives it. */
 async function devices(ctx: CommandContext, client: Client): Promise<Listed[]> {
-  const listed = await viaHub(ctx, client, "cloud.devices");
+  const listed = await viaHub(ctx, client, "cloud.devices", {}, "en");
   if (!Array.isArray(listed)) {
     throw new RequestError({ code: "internal", message: "cloud.devices gave no list" });
   }

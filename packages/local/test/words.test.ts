@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { confirmPage, confirmSummary, wideningLines } from "../src/cli/confirm-page.ts";
+import { COMMANDS } from "../src/cli/main.ts";
 import { type English, hashOf, speaker } from "../src/cli/words/catalogue.ts";
+import * as confirm from "../src/cli/words/confirm.ts";
 import * as page from "../src/cli/words/confirm-page.ts";
+import * as menu from "../src/cli/words/menu.ts";
+import * as passphrase from "../src/cli/words/passphrase.ts";
 import { rulesChanges } from "../src/hub/proposals/rules-diff.ts";
 import { contentOf, drawnIn, kept, SAMPLES } from "./confirm-samples.ts";
 
@@ -15,13 +20,20 @@ const CATALOGUES: Record<
   { en: Record<string, English>; zh: Record<string, readonly [string, string]> }
 > = {
   "confirm-page": page,
+  confirm,
+  menu,
+  passphrase,
 };
 const textsOf = (e: English) => (typeof e === "string" ? [e] : [e.one, e.other]);
 const all = (text: string, pattern: RegExp) => [...new Set(text.match(pattern) ?? [])].sort();
+/** A command of batolin's as it is typed, the longest name first. */
+const COMMAND = `\\b(?:batolin|btl) (?:${COMMANDS.map((c) => c.name)
+  .sort((a, b) => b.length - a.length)
+  .join("|")})(?![\\w-])`;
 /** What must be the same in both: names to fill in; commands, options, files, limits; numbers. */
 const SAME: [string, RegExp][] = [
   ["names in braces", /\{\w+\}/g],
-  ["commands", /\b(?:batolin|btl)(?: (?!is\b|does\b|here\b)[a-z][a-z-]*)*/g],
+  ["commands", new RegExp(COMMAND, "g")],
   ["options", /(?<![\w-])--[a-z][a-z-]*/g],
   ["files and settings", /\b[a-z_]+(?:\.[a-z_{}]+)+/g],
   ["numbers", /(?<![\w{])\d+(?![\w}])/g],
@@ -73,6 +85,41 @@ describe("what a person reads, in both languages (0054)", () => {
         / （|） (?!$)/,
         line,
       );
+    }
+  });
+});
+
+/** The files that write what a command said in Chinese says; what in them stays English, and why. */
+const SAID_BY: Record<string, string[]> = {
+  confirm: ["commands/confirm.ts", "confirm-page.ts"],
+};
+const STAYS: RegExp[] = [
+  // batolin help: later, with the other commands' (0054, 4).
+  /^confirm or reject a proposal with this device's confirm key \(LAN hub\)$/,
+  /^batolin confirm \[--reject\]/,
+  // Only where nobody reads at a terminal.
+  /^not in a terminal: /,
+];
+
+describe("a command said in Chinese is so whole (0054, 4)", () => {
+  // Fails if a command is marked and nobody listed its files here, or the other way round.
+  it("the commands marked are those listed", () => {
+    const marked = COMMANDS.filter((c) => c.chinese === true).map((c) => c.name);
+    assert.deepEqual(marked.sort(), Object.keys(SAID_BY).sort());
+  });
+
+  // Fails if such a command writes a sentence of its own, past the catalogue: it would be English
+  // on a Chinese page.
+  it("no sentence past the catalogue", () => {
+    for (const file of new Set(Object.values(SAID_BY).flat())) {
+      const source = readFileSync(new URL(`../src/cli/${file}`, import.meta.url), "utf8")
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .replace(/^\s*(?:\/\/|import\b|\} from\b).*$/gm, "");
+      const own = [...source.matchAll(/"((?:[^"\\\n]|\\.)*)"|`((?:[^`\\]|\\.)*)`/g)]
+        .map((m) => m[1] ?? m[2] ?? "")
+        .filter((s) => /[a-z]{2,} [a-z]{2,}/.test(s.replace(/\$\{[^}]*\}/g, "")))
+        .filter((s) => !new RegExp(`^${COMMAND}$`).test(s) && !STAYS.some((r) => r.test(s)));
+      assert.deepEqual(own, [], file);
     }
   });
 });

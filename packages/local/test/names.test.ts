@@ -266,7 +266,7 @@ describe("other places names are said", () => {
     const side = { ...old, device_name: "box", hub_schema: { core: 2, lan: 1, relay: 1 } };
     const refused = mismatchError(mismatch(old, side) as NonNullable<ReturnType<typeof mismatch>>);
     assert.equal(refused.message.split(`"${SHOWN}"`).length - 1, 2, refused.message);
-    const who = whoConfirms({ account: "lan:maria", device_name: NAME });
+    const who = whoConfirms({ account: "lan:maria", device_name: NAME }, "x", "en");
     assert.ok(who.includes(`"${SHOWN}"`), who);
     for (const said of [listed, refused.message, who]) assert.ok(!said.includes(NAME), said);
   });

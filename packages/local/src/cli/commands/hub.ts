@@ -373,6 +373,7 @@ async function chooseListen(
       ctx,
       { title: "Listen on which address?" },
       labels.map((label) => ({ label })),
+      { language: "en" },
     );
     let n = typeof at === "number" ? at + 1 : Number.NaN;
     if (at === "no_raw") {
@@ -638,6 +639,7 @@ async function firstStart(
     );
   }
   const passphrase = await askPassphrase(ctx, {
+    language: "en",
     prompt: "New batolin passphrase for this computer",
     fresh: true,
     file: values["passphrase-file"] as string | undefined,
@@ -801,7 +803,7 @@ export const hubAccept: Command = {
     }
     const client = await ctx.connect();
     const control = async (op: string, params: Record<string, unknown> = {}) =>
-      (await viaHub(ctx, client, "cloud.control", { operation: op, params })) as Record<
+      (await viaHub(ctx, client, "cloud.control", { operation: op, params }, "en")) as Record<
         string,
         unknown
       >;
@@ -816,7 +818,7 @@ export const hubAccept: Command = {
     let id = given ?? under?.proposal_id;
     if (under !== null) {
       const plain = `batolin: a hand-over is under way here (${visible(under.stage)}): waiting for the connection to the old hub, ${waitText()}\n`;
-      await oldHubWithin(askWith(ctx, client), under, forHub(ctx, plain));
+      await oldHubWithin(askWith(ctx, client), under, forHub(ctx, plain, "en"));
     }
     if (under === null) {
       id ??= await handoverToMe(control, me);
@@ -824,7 +826,7 @@ export const hubAccept: Command = {
         ctx.emit({ proposals: [] }, () => "no hand-over of the hub to this device to accept");
         return EXIT.error;
       }
-      const content = await pendingContent(control, id, "confirm");
+      const content = await pendingContent(control, id, "confirm", "en");
       // Only a hand-over of the hub to this very device is confirmed here; anything else is
       // refused before the passphrase is asked, and nothing is sent.
       const refused =
@@ -846,6 +848,7 @@ export const hubAccept: Command = {
           id,
           content,
           kind: "confirm",
+          language: "en",
           passphraseFile:
             typeof values["passphrase-file"] === "string" ? values["passphrase-file"] : undefined,
         },

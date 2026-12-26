@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import { stripVTControlCharacters } from "node:util";
 import { type Choice, fit, Steps, wrap } from "../src/cli/look.ts";
 import { type Terminal, width } from "../src/cli/picker.ts";
+import type { Language } from "../src/cli/words/catalogue.ts";
 
 // How the command line's questions look (0049), on a screen of the test's own: what is drawn and
 // taken away again is played as a terminal would, so that what stays on it can be read.
@@ -18,7 +19,13 @@ const UP = new RegExp(`^${ESC}\\[(\\d+)F`);
 const COLOUR = new RegExp(`${ESC}\\[[\\d;]*m`);
 
 function screen(
-  o: { columns?: number; rows?: number; env?: Record<string, string>; raw?: boolean } = {},
+  o: {
+    columns?: number;
+    rows?: number;
+    env?: Record<string, string>;
+    raw?: boolean;
+    language?: Language;
+  } = {},
 ) {
   const input = new PassThrough() as PassThrough & { setRawMode?: (raw: boolean) => void };
   const modes: boolean[] = [];
@@ -43,7 +50,11 @@ function screen(
   if (o.rows !== undefined) output.rows = o.rows;
   const stop = new AbortController();
   const term: Terminal = { input, output, signal: stop.signal };
-  const steps = new Steps(term, { NO_COLOR: "1", LANG: "en_US.UTF-8", ...o.env });
+  const steps = new Steps(
+    term,
+    { NO_COLOR: "1", LANG: "en_US.UTF-8", ...o.env },
+    o.language ?? "en",
+  );
   const type = async (...keys: string[]) => {
     for (const k of keys) {
       input.write(k);

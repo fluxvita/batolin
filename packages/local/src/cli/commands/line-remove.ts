@@ -59,6 +59,7 @@ export const lineRemoveHooks = {
       ctx,
       { title },
       options.map((label) => ({ label })),
+      { language: "en" },
     ),
 };
 
@@ -172,7 +173,7 @@ const contentsOf = (ctx: CommandContext, client: Client, line: string, wait: boo
   const params = { operation: "line.contents", params: { line } };
   return (
     wait
-      ? viaHub(ctx, client, "cloud.control", params)
+      ? viaHub(ctx, client, "cloud.control", params, "en")
       : client.request("cloud.control", params, { signal: ctx.signal })
   ) as Promise<OnHub>;
 };
@@ -380,7 +381,7 @@ export function lineRemoveCommand(deps: WaitDeps = {}): Command {
       if (owned) {
         const contents = await ownersContents(ctx, client, line, false);
         // Which of them is this computer, by the hub's word: cloud.json may have an older name.
-        const mine = (await viaHub(ctx, client, "cloud.devices")) as {
+        const mine = (await viaHub(ctx, client, "cloud.devices", {}, "en")) as {
           name?: unknown;
           self?: unknown;
         }[];

@@ -98,6 +98,7 @@ import { LeftPending } from "./proposal-wait.ts";
 import { inHostSession, processTreeForTests, sessionHint } from "./session-env.ts";
 import { unknownSession } from "./text.ts";
 import { waiting } from "./waiting.ts";
+import { menuWords } from "./words/menu.ts";
 
 export { sessionHint };
 
@@ -319,7 +320,7 @@ export async function main(
       const credential = io.env["BATOLIN_CREDENTIAL"];
       const client = await waiting(
         ctx,
-        "Connecting to batolin",
+        menuWords(await languageOf(command, ctx))("connecting"),
         (say) =>
           Client.connect({
             client: { kind: "cli", version: VERSION },
@@ -373,7 +374,7 @@ export async function main(
         allowPositionals: true,
       });
     } catch (e) {
-      throw new UsageError(usageOf(e as Error));
+      throw new UsageError(usageOf(e as Error, await languageOf(command, ctx)));
     }
     const code = (await command.run(ctx, args)) ?? EXIT.ok;
     // Ended by its output failing (a --follow stops through its signal and returns): a reader
@@ -389,7 +390,7 @@ export async function main(
     if (command.quiet === true) return EXIT.ok;
     if (outputClosed.aborted) return closedExit(outputClosed.reason as OutputClosed, io);
     await explainRefusal(e, io);
-    return report(e, command, globals.json, io);
+    return report(e, command, globals.json, io, await languageOf(command, ctx));
   } finally {
     for (const c of clients) c.close();
   }
@@ -411,11 +412,11 @@ function closedExit(closed: OutputClosed, io: Io): number {
  * starting with "-" given apart from its option (`--id -abc`) is taken for an option there: a
  * device id is base64url and may well start with "-", so the way to write it is said.
  */
-function usageOf(e: Error): string {
+function usageOf(e: Error, language: Language): string {
   const m = /^Option '(--[a-z][a-z-]*)' argument is ambiguous/.exec(e.message);
   if (m === null) return e.message;
   const option = m[1] as string;
-  return `${option}'s value starts with "-" (a device id may): write it as ${option}=<value>, as in ${option}=-abc`;
+  return menuWords(language)("dash_value", { option });
 }
 
 /**
@@ -434,14 +435,19 @@ async function explainRefusal(e: unknown, io: Io): Promise<void> {
   );
 }
 
+/** The language of what is wrong with a command: its own, and English for one with English alone. */
+const languageOf = async (command: Command, ctx: CommandContext): Promise<Language> =>
+  command.chinese === true ? ctx.language("stderr") : "en";
+
 /** Maps an error to its message and exit code (4.13). */
-function report(e: unknown, command: Command, json: boolean, io: Io): number {
+function report(e: unknown, command: Command, json: boolean, io: Io, language: Language): number {
   const err = (text: string) => io.stderr.write(`${seenText(text)}\n`);
   const asJson = (code: string, message: string, details: Record<string, unknown> = {}) =>
     io.stdout.write(`${JSON.stringify({ error: { code, message, ...details } })}\n`);
   if (e instanceof UsageError) {
-    err(`batolin: usage: ${e.message}`);
-    err(`usage: ${command.usage}`);
+    const say = menuWords(language);
+    err(`batolin: ${say("usage_wrong", { why: e.message })}`);
+    err(say("usage", { usage: command.usage }));
     return EXIT.usage;
   }
   if (e instanceof RequestError) {

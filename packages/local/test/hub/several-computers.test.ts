@@ -62,7 +62,7 @@ function drawn() {
     text += d.toString();
   });
   const term = { input: Readable.from([]), output, signal: new AbortController().signal };
-  return { steps: new Steps(term, { NO_COLOR: "1" }), text: () => text };
+  return { steps: new Steps(term, { NO_COLOR: "1" }, "en"), text: () => text };
 }
 
 type Ask = (op: string, params: Record<string, unknown>) => unknown;

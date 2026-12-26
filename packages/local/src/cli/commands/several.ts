@@ -412,7 +412,7 @@ class Step {
 
   private async control(operation: string): Promise<unknown> {
     const client = await this.ctx.connect();
-    return viaHub(this.ctx, client, "cloud.control", { operation, params: {} });
+    return viaHub(this.ctx, client, "cloud.control", { operation, params: {} }, "en");
   }
 
   private async useLine(line: string): Promise<void> {

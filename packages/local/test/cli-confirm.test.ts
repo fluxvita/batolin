@@ -177,6 +177,94 @@ describe("batolin confirm (4.13, 5.11)", () => {
   });
 });
 
+/** As cli, for a person at a terminal that is Chinese. */
+async function atTerminal(
+  argv: string[],
+  env: NodeJS.ProcessEnv,
+  stdin: Readable = Readable.from([]),
+) {
+  const text = { out: "", err: "" };
+  const stream = (to: "out" | "err") => {
+    const s = Object.assign(new PassThrough(), { isTTY: true });
+    s.on("data", (d: Buffer) => {
+      text[to] += d.toString();
+    });
+    return s;
+  };
+  const io = {
+    stdin,
+    stdout: stream("out"),
+    stderr: stream("err"),
+    inHostSession: async () => false,
+  };
+  const code = await main(
+    argv,
+    { env: { ...env, BATOLIN_LANG: "zh", NO_COLOR: "1" }, ...io },
+    COMMANDS,
+  );
+  return { code, stdout: text.out, stderr: text.err };
+}
+const HAN = /\p{Script=Han}/u;
+
+describe("batolin confirm at a Chinese terminal (0054)", () => {
+  // Fails if part of what the command says there is English, or what it signs is not the same.
+  it("the page, the line said again and the result are Chinese; it is confirmed all the same", async (t) => {
+    const r = await rig(t);
+    const id = await r.propose();
+    const done = await atTerminal(["confirm", "--passphrase-file", r.passFile, "--", id], r.env);
+    assert.equal(done.code, EXIT.ok, done.stderr);
+    assert.ok(done.stderr.includes(`提案 ${id}：device.revoke\n`), done.stderr);
+    assert.match(done.stderr, / {2}撤不回，吊销一台电脑：\n {2}电脑的名字：\n {2}│ "spare"\n/);
+    assert.ok(done.stderr.includes(`要确认的是：提案 ${id}，device.revoke\n`), done.stderr);
+    assert.equal(done.stdout, `提案 ${id}：confirmed（已确认）\n`);
+    for (const l of done.stderr.split("\n").filter((x) => x.trim() !== "" && !x.includes("│"))) {
+      assert.match(l, HAN, l);
+    }
+    assert.equal(await r.state(id), "confirmed");
+  });
+
+  // Fails if a refusal is not told in Chinese, its code left out, or a wrong passphrase sends
+  // anything; or if --json is anything but English.
+  it("refusals: Chinese, with their codes; --json English", async (t) => {
+    const r = await rig(t);
+    const id = await r.propose();
+    const wrong = join(tempDir(t, "bl-wrong-"), "pass");
+    writeFileSync(wrong, "not the passphrase\n", { mode: 0o600 });
+    const args = ["confirm", "--reject", "--passphrase-file", wrong];
+    const bad = await atTerminal([...args, "--", id], r.env);
+    assert.equal(bad.code, EXIT.error);
+    assert.match(
+      bad.stderr,
+      /batolin: bad_request: 口令不对，或者确认密钥的文件被改过。要的是这台电脑的 batolin 口令，不是登录密码。什么都没有发出去\n$/,
+    );
+    assert.equal(await r.state(id), "pending");
+    const json = await atTerminal([...args, "--json", "--", id], r.env);
+    assert.doesNotMatch(json.stdout + json.stderr, HAN);
+    const two = await atTerminal(["confirm", "a", "b"], r.env);
+    assert.equal(two.code, EXIT.usage);
+    assert.match(two.stderr, /^batolin: 用法不对：最多给一个提案编号\n用法：batolin confirm \[/);
+  });
+
+  // Fails if a command not said in Chinese yet is so in part: the page it shares with confirm, the
+  // question for the passphrase, its usage errors (0054, 4).
+  it("a command that is English still is English throughout", async (t) => {
+    const r = await rig(t);
+    const args = ["device", "revoke", "spare", "--passphrase-file"];
+    const usage = await atTerminal(["device", "revoke"], r.env);
+    assert.equal(usage.code, EXIT.usage);
+    const wrong = join(tempDir(t, "bl-wrong-"), "pass");
+    writeFileSync(wrong, "not the passphrase\n", { mode: 0o600 });
+    const bad = await atTerminal(
+      [...args, wrong],
+      r.env,
+      Object.assign(Readable.from(["y\n"]), { isTTY: true }),
+    );
+    assert.match(bad.stderr, /revoke a device, for good:/);
+    assert.match(bad.stderr, /batolin passphrase of this computer/);
+    for (const x of [usage, bad]) assert.doesNotMatch(x.stdout + x.stderr, HAN);
+  });
+});
+
 describe("batolin confirm without a LAN hub", () => {
   // Fails if the command goes further on a device that has not joined a LAN hub.
   it("not joined: not_found", async (t) => {
@@ -353,6 +441,7 @@ async function fake(
     stdout: new PassThrough(),
     stderr,
     signal: new AbortController().signal,
+    language: async () => "en" as const,
     json: true,
     inHostSession: async () => false,
     connect: async () => {

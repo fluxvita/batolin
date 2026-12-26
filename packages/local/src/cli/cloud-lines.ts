@@ -101,11 +101,17 @@ export async function proposeAndWait(
   deps: WaitDeps,
 ): Promise<string> {
   const timeoutS = timeoutOf(o.values);
-  const submitted = (await viaHub(ctx, client, "cloud.propose", {
-    kind: o.kind,
-    params: o.params,
-    ...(o.described === undefined ? {} : { described: o.described }),
-  })) as Submitted;
+  const submitted = (await viaHub(
+    ctx,
+    client,
+    "cloud.propose",
+    {
+      kind: o.kind,
+      params: o.params,
+      ...(o.described === undefined ? {} : { described: o.described }),
+    },
+    "en",
+  )) as Submitted;
   if (!showable(submitted)) {
     throw new RequestError({
       code: "internal",
