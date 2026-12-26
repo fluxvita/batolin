@@ -12,7 +12,7 @@ English · [简体中文](README.zh-CN.md)
 
 **Hand work over, and be told when it is done.** Tell one session "ask review to look at this change, and go on when it has answered". It sends the message, does something else or ends its turn, and is woken by the answer. A seat can also be started only when a message comes for it.
 
-**A session comes to you.** It needs a decision, or the work is finished: it writes to you, and you answer on one page for all of them, without looking for the window. You can write to any of your seats there too.
+**A session comes to you.** It needs a decision, or the work is finished: it writes to you, and you answer on one page for all of them, without looking for the window. You can write to any of your seats there too, quote a message, and attach a text file.
 
 **Several computers.** Sessions on your laptop and on the machine under your desk are on one line, over your local network. What was sent while one was asleep arrives when it is back, within 14 days by default.
 
@@ -34,7 +34,7 @@ Open two sessions. Tell the first "Join batolin's line default as dev", the seco
 
 Or have it installed for you: tell a Claude Code session "install https://github.com/fluxvita/batolin". It asks you what it needs to know.
 
-More, with a second account, seats that start by themselves and several computers: [Getting started](https://github.com/fluxvita/batolin/blob/v0.3.0/docs/getting-started.md).
+More, with a second account, seats that start by themselves and several computers: [Getting started](https://github.com/fluxvita/batolin/blob/v0.4.0/docs/getting-started.md).
 
 ## Which programs it works with
 
@@ -43,8 +43,10 @@ More, with a second account, seats that start by themselves and several computer
 | **Claude Code** | yes | yes | used every day |
 | **dsh** 0.3 | yes, with batolin's plugin | yes | used on a real dsh |
 | **Antigravity** | `agy`: yes; a window that is open shows a message once you enter the conversation again. The desktop app: a message waits until you next write there | yes, by `agy` | used on a real Antigravity |
+| **Codex** | no | for trying out | on a real Codex, with a stand-in for the model. Whether a seat in its sandbox can answer is not verified |
+| **OpenCode** 2.6 | no | for trying out | a seat that only reads, once with a real model |
 
-Codex and OpenCode come with 0.4.0.
+`btl guide --host <name>` says for each what it may do, what it costs and what does not work.
 
 ## What it does not do yet
 
@@ -89,7 +91,7 @@ The steps are on a page of their own: [docs/install-for-agents.md](docs/install-
 
 ## Documents
 
-- Getting started, on one computer and then on several through a LAN hub: [`docs/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.3.0/docs/getting-started.md); in Chinese, [`docs/zh-CN/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.3.0/docs/zh-CN/getting-started.md)
+- Getting started, on one computer and then on several through a LAN hub: [`docs/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.4.0/docs/getting-started.md); in Chinese, [`docs/zh-CN/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.4.0/docs/zh-CN/getting-started.md)
 - Specification (Chinese): [`docs/zh-CN/spec/spec.md`](docs/zh-CN/spec/spec.md)
 - Scope of the first version and its milestones: [`docs/zh-CN/process/v1-scope.md`](docs/zh-CN/process/v1-scope.md)
 - All documents: [`docs/zh-CN/README.md`](docs/zh-CN/README.md)
