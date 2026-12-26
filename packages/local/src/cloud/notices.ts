@@ -113,7 +113,7 @@ function lineRemoved(f: Record<string, unknown>, seq: number, at: number): Notic
   if (typeof proposal_id !== "string" || !/^[A-Za-z0-9_-]{22}$/.test(proposal_id)) {
     return why("proposal_id is not a proposal's");
   }
-  if (by !== null && (typeof by !== "string" || deviceNameProblem(by) !== null)) {
+  if (by !== null && (typeof by !== "string" || deviceNameProblem(by, "en") !== null)) {
     return why("by is not a device name, nor null");
   }
   if (typeof owner !== "boolean") return why("owner is not true or false");
@@ -141,7 +141,7 @@ export function devicesToAskOf(v: unknown): DeviceToAskOf[] {
   return (Array.isArray(v) ? v : []).flatMap((d: Record<string, unknown> | null) => {
     const { device_name: name, check_code: code } = d ?? {};
     return typeof name === "string" &&
-      deviceNameProblem(name) === null &&
+      deviceNameProblem(name, "en") === null &&
       typeof code === "string" &&
       CHECK_CODE.test(code)
       ? [{ device_name: name, check_code: code }]
@@ -197,7 +197,7 @@ export function parseNotice(f: Record<string, unknown>): Notice | string {
     if (lines !== null && (!Array.isArray(lines) || !lines.every(isName))) {
       return `${event} ${seq}: lines is not a list of lines, nor null`;
     }
-    if (by !== null && (typeof by !== "string" || deviceNameProblem(by) !== null)) {
+    if (by !== null && (typeof by !== "string" || deviceNameProblem(by, "en") !== null)) {
       return `${event} ${seq}: by is not a device name, nor null`;
     }
     return { seq, event, at, device_name: null, method: by, account: { account, lines } };
@@ -207,7 +207,7 @@ export function parseNotice(f: Record<string, unknown>): Notice | string {
     if (typeof account !== "string" || !LOCAL_ACCOUNT.test(account)) {
       return `${event} ${seq}: account is not a local account`;
     }
-    if (typeof device !== "string" || deviceNameProblem(device) !== null) {
+    if (typeof device !== "string" || deviceNameProblem(device, "en") !== null) {
       return `${event} ${seq}: device_name is not a device name`;
     }
     if (typeof check_code !== "string" || !CHECK_CODE.test(check_code)) {
@@ -219,12 +219,12 @@ export function parseNotice(f: Record<string, unknown>): Notice | string {
   if (event === "confirm_key.added" || event === "confirm_key.revoked" || event === "user.reset") {
     // by: the device it was confirmed on, by its name; null when none (5.11).
     const by = f["by"];
-    if (by !== null && (typeof by !== "string" || deviceNameProblem(by) !== null)) {
+    if (by !== null && (typeof by !== "string" || deviceNameProblem(by, "en") !== null)) {
       return `${event} ${seq}: by is not a device name, nor null`;
     }
     if (event === "user.reset") return { seq, event, at, device_name: null, method: by };
     const name = f["device_name"];
-    if (typeof name !== "string" || deviceNameProblem(name) !== null) {
+    if (typeof name !== "string" || deviceNameProblem(name, "en") !== null) {
       return `${event} ${seq}: device_name is not a device name`;
     }
     const key = event === "confirm_key.added" ? noticeKey(f) : null;
@@ -234,7 +234,7 @@ export function parseNotice(f: Record<string, unknown>): Notice | string {
     return { seq, event: event as NoticeEvent, at, device_name: null, method: null };
   }
   const name = f["device_name"];
-  if (typeof name !== "string" || deviceNameProblem(name) !== null) {
+  if (typeof name !== "string" || deviceNameProblem(name, "en") !== null) {
     return `${event} ${seq}: device_name is not a device name`;
   }
   const method = f["method"];

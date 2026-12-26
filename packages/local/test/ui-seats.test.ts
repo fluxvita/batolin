@@ -197,6 +197,75 @@ describe("seatChoices", () => {
     assert.equal(got.hosts[0]?.accounts[0]?.config_dir, null);
     assert.equal(got.directories.length, 50);
   });
+
+  // Fails if Codex is missing from seatChoices, requires a mode that asks when it has none, omits
+  // its declared session-safe start_options (such as `model`), leaks non-session-safe options
+  // (such as `batolin_socket`), or offers a custom adapter whose start command has no default argv.
+  it("codex and declared start_options: sandbox modes, no always-ask mode, and session-safe options only (#704)", () => {
+    const codexSeat = {
+      ...DEV,
+      name: "cx1",
+      kind: "codex",
+      start: {
+        ...start,
+        argv: ["codex"],
+        options: { model: "gpt-5-codex", batolin_socket: "allow" },
+      },
+    };
+    const { config } = validateConfig(JSON.stringify({ version: 1, seats: [codexSeat] }));
+    assert.ok(config !== null);
+    const got = seatChoices(
+      {
+        configured_accounts: [
+          { host: "codex", config_dir: "/home/a/.codex", account_label: "codex-main" },
+          { host: "acp-custom", config_dir: null, account_label: "acp" },
+        ],
+        adapters: [
+          {
+            host: "codex",
+            account_env: ["CODEX_HOME"],
+            session_permission_modes: ["read-only"],
+            start_options: ["model", "batolin_socket"],
+          },
+          {
+            host: "acp-custom",
+            account_env: [],
+            session_permission_modes: ["read-only"],
+            start_options: ["model", "internal_unsafe"],
+          },
+        ],
+      },
+      config,
+    );
+    assert.deepEqual(got.hosts, [
+      {
+        host: "codex",
+        accounts: [
+          {
+            config_dir: "/home/a/.codex",
+            label: "codex-main",
+            allows_batolin: null,
+            profiles: null,
+          },
+        ],
+        permission_modes: ["read-only"],
+        mode_required: false,
+        mode_default: null,
+        options: { model: ["gpt-5-codex"] },
+      },
+    ]);
+  });
+});
+
+describe("doctor on the page (0054)", () => {
+  // Fails if what the page shows of doctor is in the language of the terminal it was started in:
+  // the page is English throughout, and would be half and half.
+  it("in English, though the terminal's is Chinese", async (t) => {
+    const s = await serve(t);
+    const checks = (await s.ask("doctor")) as unknown as { message: string }[];
+    assert.ok(checks.length > 0);
+    assert.doesNotMatch(JSON.stringify(checks), /\p{Script=Han}/u);
+  });
 });
 
 describe("a seat's session changed from the page (0057)", () => {

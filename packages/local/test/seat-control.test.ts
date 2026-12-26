@@ -148,6 +148,29 @@ describe("what each does", () => {
     assert.equal(w.store.launcher.restarts("default", "dev", Date.now()).length, 0);
   });
 
+  // Fails if a turn that a host error ended still blocks the seat, its reason shown, after seat.clear.
+  it("seat.clear clears what the last turn ended in (4.16)", async (t) => {
+    const w = await serve(t);
+    const instance = started(w)?.instance as string;
+    const adapter = await w.conn({
+      client: { kind: "adapter" },
+      adapter: testDeclaration("claude-code"),
+    });
+    const observed = { host_status: "idle", host_state: "idle", turn: "end", error: "account" };
+    const report = { line: "default", seat: "dev", instance, seq: Date.now(), observed };
+    const taken = await adapter.request("seat.report", report);
+    assert.equal(taken["ok"], true, JSON.stringify(taken));
+    const operator = await w.conn();
+    const now = async () => {
+      const r = await operator.request("status.get", { seat: "dev" });
+      const [o] = r["result"] as Record<string, unknown>[];
+      return [o?.["state"], (o?.["attention"] as { reason?: string } | null)?.reason ?? null];
+    };
+    assert.deepEqual(await now(), ["blocked", "account"]);
+    await operator.request("seat.clear", { seat: "dev" });
+    assert.deepEqual(await now(), ["idle", null]);
+  });
+
   // Fails if seat.clear leaves failed or the restart history (one more crash would fail the seat
   // again at once), or the start after it counts as a restart (4.8).
   it("seat.clear clears failed and the restart history; the next start is no restart", async (t) => {

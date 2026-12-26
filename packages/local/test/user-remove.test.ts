@@ -34,7 +34,7 @@ const content = (params: object) => ({
   params,
 });
 const page = (over: object = {}) =>
-  confirmPage(content({ ...PARAMS, ...over }))
+  confirmPage(content({ ...PARAMS, ...over }), "en")
     .join("\n")
     .split("\n")
     .slice(4);
@@ -56,13 +56,13 @@ describe("the page of user.remove", () => {
       '  the name "bob" cannot be given to an account again: computers that are off may still take a new one for this one',
       "  whatever lan:bob adds before you confirm goes as well; if that takes more of what is other people's, nothing is done, and you are shown it first",
     ]);
-    assert.match(confirmSummary(content(PARAMS)), /the account lan:bob goes, for good$/);
+    assert.match(confirmSummary(content(PARAMS), "en"), /the account lan:bob goes, for good$/);
   });
 
   // Fails if a part with nothing in it is left out: it could as well have been forgotten.
   it("none where there is none; and a name that can be given again", () => {
     const text = page({ devices: [], owns: [], takes_part: [], name_kept: false }).join("\n");
-    assert.equal(text.match(/^ {4}none$/gm)?.length, 3);
+    assert.equal(text.match(/^ {4}\(none\)$/gm)?.length, 3);
     assert.match(text, /the name "bob" can be given to a new account, which gets nothing of this/);
     // A hub that does not say is not taken for one that allows it.
     assert.match(page({ name_kept: undefined }).join("\n"), /cannot be given to an account again/);
@@ -136,10 +136,10 @@ describe("on others' computers", () => {
     });
     assert.ok(e !== undefined);
     assert.equal(
-      endingLineText(e),
+      endingLineText(e, "en"),
       "the line docs is gone from the hub: its owner lan:bob was removed by the hub's administrator. What is on this computer stays, as a line of its own: batolin line remove docs clears it, batolin line keep docs keeps it and says no more",
     );
     const { owner_removed: _, ...asked } = e;
-    assert.match(endingLineText(asked), /was removed by its owner; what is on this/);
+    assert.match(endingLineText(asked, "en"), /was removed by its owner; what is on this/);
   });
 });

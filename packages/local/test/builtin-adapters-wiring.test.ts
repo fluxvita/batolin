@@ -73,6 +73,7 @@ async function serve(
   config: Record<string, unknown>,
   requests: [string, () => unknown][] = [],
   snapshots = new ProcessSnapshots({ read: async () => TABLE }),
+  available = true,
 ) {
   const sb = new Sandbox(t);
   mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
@@ -81,14 +82,14 @@ async function serve(
   const pairs = [await socketPair(t), await socketPair(t)];
   const children: FakeChild[] = [];
   const events: string[] = [];
-  const flags = { external: false };
+  const flags = { external: false, available: true };
   let adopt: (host: string, s: Socket) => void = () => {};
   const local = inProcessWithStore(t, sb, (store) => {
     const parts = localParts(sb.paths, store, () => {});
     const builtin = new BuiltinAdapters({
       hosts: ["claude-code"],
       enabled: (host) => parts.config.view().config?.adapters.get(host)?.builtin ?? true,
-      available: () => true,
+      available: () => flags.available,
       externalConnected: () => flags.external,
       start: () => {
         const [far] = pairs[children.length] as [Socket, Socket];
@@ -115,6 +116,7 @@ async function serve(
     };
   });
   adopt = (host, s) => local.adoptBuiltin(host, s);
+  flags.available = available;
   await local.start(identity(sb.home));
   const conns: RawConn[] = [];
   t.after(() => {
@@ -294,4 +296,15 @@ test("local stop: a backoff due meanwhile starts nothing", async (t) => {
   await s.local.shutdown();
   await slow.catch(() => {});
   assert.equal(s.children.length, 1, "not started again while stopping");
+});
+
+// Fails if a host found since this process began (batolin start records it) is still said to be
+// missing, its sessions unseen until the next check: the first start then warned of it (#899).
+test("local.status: a host's command found since has its adapter started at once", async (t) => {
+  const s = await serve(t, { version: 1 }, [], undefined, false);
+  assert.deepEqual(await s.builtinStates(), [["claude-code", "unavailable"]]);
+  assert.equal(s.children.length, 0);
+  s.flags.available = true;
+  assert.deepEqual(await s.builtinStates(), [["claude-code", "starting"]]);
+  assert.equal(s.children.length, 1);
 });

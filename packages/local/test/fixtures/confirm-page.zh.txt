@@ -1,0 +1,514 @@
+# device.approve: a new device
+提案 pppppppppppppppppppppp：device.approve
+  一台新电脑要加入 lan:alice 的账号，先比对下面的核对码（2027-01-15 08:00 提出，2027-01-15 08:15 之前有效）
+  批准之后，它属于你的账号
+  它给自己起的名字：
+  │ "mini"
+  它的密钥：BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
+  它的确认密钥：KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK
+  核对码：7KQ2M-9XTRB（那台电脑不在手边，就不要批准）
+提案 pppppppppppppppppppppp，device.approve
+
+# device.approve: a device that joins again, somebody else's
+提案 pppppppppppppppppppppp：device.approve
+  一台电脑要重新加入 lan:bob 的账号，先比对下面的核对码（2027-01-15 08:00 提出，2027-01-15 08:15 之前有效）
+  lan:bob 的电脑重新加入：还是原来那台，名字、参加的 line 和确认密钥都不变
+  它现在的名字：
+  │ "mini"
+  替别人批准：这台电脑是 lan:bob 的，你在替 lan:bob 批准
+  它的密钥：BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
+  它的确认密钥：KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK
+  核对码：7KQ2M-9XTRB（那台电脑不在手边，就不要批准）
+提案 pppppppppppppppppppppp，device.approve
+
+# hub.handover: the hub handed over, to another account
+提案 pppppppppppppppppppppp：hub.handover
+  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  把这个局域网中枢移交给 lan:bob 的一台电脑
+  电脑的名字：
+  │ "mini"
+  它的密钥：BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
+  那台电脑上也确认之后（batolin hub accept），这个中枢先冻结（不再收改动），把数据交过去，然后停止服务
+  管理员换成 lan:bob
+  在那之前可以撤回（batolin confirm --reject）
+提案 pppppppppppppppppppppp，hub.handover
+
+# device.rejoin: a device marked to join again
+提案 pppppppppppppppppppppp：device.rejoin
+  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  允许 lan:alice 的一台电脑在 24 小时内重新加入
+  电脑的名字：
+  │ "mini"
+  它的密钥：BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
+  它用自己原来的密钥加入，由这个账号的人（或管理员）比对核对码
+提案 pppppppppppppppppppppp，device.rejoin
+
+# user.add: a person added
+提案 pppppppppppppppppppppp：user.add
+  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  在这个局域网中枢上添加账号 lan:bob，并生成配对码，给它的第一台电脑用
+  配对码只在这里显示一次：用你信得过的办法亲自交给对方
+  24 小时内谁先用它，谁就是这个账号；以前给它的配对码作废
+提案 pppppppppppppppppppppp，user.add
+
+# user.add: a person added and invited at the same time
+提案 pppppppppppppppppppppp：user.add
+  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  一是账号：
+  在这个局域网中枢上添加账号 lan:bob，并生成配对码，给它的第一台电脑用
+  配对码只在这里显示一次：用你信得过的办法亲自交给对方
+  24 小时内谁先用它，谁就是这个账号；以前给它的配对码作废
+
+  二是同时发出的邀请：
+  邀请 lan:bob 参加 line "team"
+  对方在那里的席位，名字以 "bob-" 开头
+  对方在自己的电脑上接受，2027-01-16 08:00 之前有效
+  对方接受之后，你看得到对方在这条 line 上的席位：名字和状态；对方的席位和你的仍然不能互相发消息
+  lan:bob 还没有电脑：第一台加入之后，就看得到这份邀请
+提案 pppppppppppppppppppppp，user.add
+
+# user.add: a person given another code, a device of the last one never connected
+提案 pppppppppppppppppppppp：user.add
+  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  在这个局域网中枢上添加账号 lan:bob，并生成配对码，给它的第一台电脑用
+  配对码只在这里显示一次：用你信得过的办法亲自交给对方
+  24 小时内谁先用它，谁就是这个账号；以前给它的配对码作废
+  有一台电脑用以前的配对码加入过，但从没连上过：它的登记会去掉，可以用新的配对码再加入
+  电脑的名字：
+  │ "mini"
+  它的核对码：0G842-10G84
+提案 pppppppppppppppppppppp，user.add
+
+# user.reset: a person's confirm keys reset
+提案 pppppppppppppppppppppp：user.reset
+  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  重设 lan:bob 的确认密钥：谁用了重设码，谁就能以 lan:bob 的名义确认任何事
+  这是给在自己每台电脑上都忘了口令、并且来找你的人用的：先亲自问过本人
+  对方的确认密钥马上全部作废；那些电脑照常收发消息，但是用掉重设码之前，什么都确认不了
+  重设码只在这里显示一次，一小时内有效，只能用一次，在对方的下面任何一台电脑上都能用：
+  电脑的名字：
+  │ "mini"
+  它的核对码：0G842-10G84
+  电脑的名字：
+  │ "desk"
+  它的核对码：10G84-210G8
+  其中有对方不认识的：不要确认；请对方先吊销它，或者问清是谁在用
+  对方的电脑会马上收到通知：是你做的，在哪台电脑上做的
+提案 pppppppppppppppppppppp，user.reset
+
+# invite.create: somebody without a computer invited, in place of an earlier invitation
+提案 pppppppppppppppppppppp：invite.create
+  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  邀请 lan:bob 参加 line "team"
+  对方在那里的席位，名字以 "bob-" 开头
+  对方在自己的电脑上接受，2027-01-16 08:00 之前有效
+  对方接受之后，你看得到对方在这条 line 上的席位：名字和状态；对方的席位和你的仍然不能互相发消息
+  lan:bob 还没有电脑：第一台加入之后，就看得到这份邀请
+  它顶替你在 2027-01-15 05:13 发的那份邀请（名字以 "b-" 开头），那份随即作废
+提案 pppppppppppppppppppppp，invite.create
+
+# invite.create: somebody without a computer invited, seats to be opened that wake
+提案 pppppppppppppppppppppp：invite.create
+  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  邀请 lan:bob 参加 line "team"
+  对方在那里的席位，名字以 "bob-" 开头
+  对方在自己的电脑上接受，2027-01-16 08:00 之前有效
+  对方接受之后，你看得到对方在这条 line 上的席位：名字和状态
+  你的这些席位和对方的所有席位可以互相发消息：api、qa-*
+  这些消息会叫醒两边的会话：你的会话用你的用量，对方的用对方的
+  对方看得到你的这些席位：名字和状态
+  lan:bob 还没有电脑：第一台加入之后，就看得到这份邀请
+  要等你确认了哪台电脑是对方的，才会放开（batolin invite open team --to bob）；对方接受时会通知你
+提案 pppppppppppppppppppppp，invite.create
+
+# invite.create: somebody invited with computers nobody has checked, seats opened that do not wake
+提案 pppppppppppppppppppppp：invite.create
+  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  邀请 lan:bob 参加 line "team"
+  对方在那里的席位，名字以 "bob-" 开头
+  对方在自己的电脑上接受，2027-01-16 08:00 之前有效
+  对方接受之后，你看得到对方在这条 line 上的席位：名字和状态
+  对方接受之后，你的这些席位和对方的所有席位可以互相发消息：api
+  这些消息不会叫醒会话：等会话下一轮时才送到
+  对方看得到你的这些席位：名字和状态
+  还没有人核对过这些电脑是不是 lan:bob 的。先当面或打电话问本人，不要用 batolin 问：在对方的电脑上执行 "batolin device list"，显示的核对码是不是一样？
+  电脑的名字：
+  │ "mini"
+  它的核对码：0G842-10G84，2027-01-15 05:13 加入
+  核对码不一样，或者有对方不认识的电脑：可能是别人用了给对方的配对码。不要确认，并告诉这个中枢的管理员
+提案 pppppppppppppppppppppp，invite.create
+
+# invite.open: seats opened, once it is known whose computer it is
+提案 pppppppppppppppppppppp：invite.open
+  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  让你的这些席位和 lan:bob 在 line "team" 上的所有席位互相发消息：api、dev
+  这些消息会叫醒两边的会话：你的会话用你的用量，对方的用对方的
+  先当面或打电话问 lan:bob，不要用 batolin 问：在对方的电脑上执行 "batolin device list"，显示的是不是这个核对码？
+  电脑的名字：
+  │ "mini"
+  它的核对码：0G842-10G84，2027-01-15 05:13 加入
+  核对码不一样，或者有对方不认识的电脑：可能是别人用了给对方的配对码。不要确认，并告诉这个中枢的管理员
+提案 pppppppppppppppppppppp，invite.open
+
+# invite.accept: an invitation accepted that opens seats, the computer still to be confirmed
+提案 pppppppppppppppppppppp：invite.accept
+  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  接受 lan:bob 的邀请，参加 line "ops"
+  你在那里的席位，名字以 "alice-" 开头
+  lan:bob 看得到你的账号名，和你在那里的席位及其状态；你看不到任何别人的
+  不是马上：lan:bob 要先问你哪台电脑是你的，并确认
+  从那以后，lan:bob 的这些席位和你的所有席位可以互相发消息：api
+  这些消息会叫醒你的会话，用的是你的用量
+  以后 lan:bob 可以放开更多，而且不会再问你
+  你随时可以退出：batolin line leave ops
+  这台电脑 "laptop" 会参加这条 line；要让你的另一台也参加，在那台上执行 batolin device lines add ops
+提案 pppppppppppppppppppppp，invite.accept
+
+# invite.accept: an invitation accepted that opens seats at once, waking nobody
+提案 pppppppppppppppppppppp：invite.accept
+  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  接受 lan:bob 的邀请，参加 line "ops"
+  你在那里的席位，名字以 "alice-" 开头
+  lan:bob 看得到你的账号名，和你在那里的席位及其状态；你看不到任何别人的
+  从那以后，lan:bob 的这些席位和你的所有席位可以互相发消息：api
+  这些消息不会叫醒你的会话：等下一轮时才送到
+  以后 lan:bob 可以放开更多，而且不会再问你
+  你随时可以退出：batolin line leave ops
+  这台电脑 "laptop" 会参加这条 line；要让你的另一台也参加，在那台上执行 batolin device lines add ops
+提案 pppppppppppppppppppppp，invite.accept
+
+# line.rules: rules that let in somebody whose computers nobody has checked
+提案 pppppppppppppppppppppp：line.rules
+  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  修改 line "team" 的规则
+  没有哪处可能给出更多权限
+  这份规则会让 lan:bob 的消息通过，而还没有人核对过这些电脑是不是 lan:bob 的。先当面或打电话问本人，不要用 batolin 问：在对方的电脑上执行 "batolin device list"，显示的核对码是不是一样？
+  电脑的名字：
+  │ "mini"
+  它的核对码：0G842-10G84，2027-01-15 05:13 加入
+  核对码不一样，或者有对方不认识的电脑：可能是别人用了给对方的配对码。不要确认，并告诉这个中枢的管理员
+  新的规则：
+    {"version":4,"rules":[{"from":[{"user":"lan:bob"}],"to":["api"],"send":true}]}
+  现在的规则：
+    {"version":4}
+提案 pppppppppppppppppppppp，line.rules：没有哪处可能给出更多权限
+
+# invite.revoke: an invitation taken back
+提案 pppppppppppppppppppppp：invite.revoke
+  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  收回给 lan:bob 的邀请，line "team"：对方不能再接受它
+提案 pppppppppppppppppppppp，invite.revoke
+
+# invite.accept: an invitation accepted, this computer taking part
+提案 pppppppppppppppppppppp：invite.accept
+  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  接受 lan:bob 的邀请，参加 line "ops"
+  你在那里的席位，名字以 "alice-" 开头
+  lan:bob 看得到你的账号名，和你在那里的席位及其状态；你看不到任何别人的
+  现在，任何人的席位都不能和你的互相发消息。以后 lan:bob 可以放开，也可以让这些消息叫醒你的会话，而且不会再问你
+  你随时可以退出：batolin line leave ops
+  这台电脑 "laptop" 会参加这条 line；要让你的另一台也参加，在那台上执行 batolin device lines add ops
+提案 pppppppppppppppppppppp，invite.accept
+
+# invite.accept: an invitation accepted, this computer having a line of that name
+提案 pppppppppppppppppppppp：invite.accept
+  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  接受 lan:bob 的邀请，参加 line "ops"
+  你在那里的席位，名字以 "alice-" 开头
+  lan:bob 看得到你的账号名，和你在那里的席位及其状态；你看不到任何别人的
+  现在，任何人的席位都不能和你的互相发消息。以后 lan:bob 可以放开，也可以让这些消息叫醒你的会话，而且不会再问你
+  你随时可以退出：batolin line leave ops
+  电脑 "laptop" 上已经有一条自己的 line "ops"，所以它不参加：原来那条照旧，席位和消息都不变
+提案 pppppppppppppppppppppp，invite.accept
+
+# user.remove: a person removed, with lines, on lines of others, whose name is kept
+提案 pppppppppppppppppppppp：user.remove
+  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  永久删除：从这个局域网中枢上删掉账号 lan:bob。不能撤销，也不会先问 lan:bob
+  lan:bob 的电脑，以后都连不上了：
+    核对码 0G842-10G84
+    核对码 10G84-210G8
+  已经在那些电脑上的东西会留在那里，别人发来的消息也是：在这里收不回来
+  lan:bob 的 line 全部删除，别人在上面的席位也一起删除：
+    "ops"：有这些人的席位：lan:carol（1 台电脑）、lan:dan（2 台电脑）、lan:erin（没有电脑）
+    "notes"：没有别人的席位
+  lan:bob 退出别人的这些 line，在上面的席位也删除：
+    "team"，属于 lan:alice
+  名字 "bob" 以后不能再给任何账号用：现在关着的电脑可能会把新账号当成这一个
+  你确认之前 lan:bob 又添的东西也一起删除；如果因此要多删别人的东西，就什么都不做，先给你看
+提案 pppppppppppppppppppppp，user.remove：撤不回，账号 lan:bob 会被删除
+
+# user.remove: a person removed who had nothing
+提案 pppppppppppppppppppppp：user.remove
+  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  永久删除：从这个局域网中枢上删掉账号 lan:bob。不能撤销，也不会先问 lan:bob
+  lan:bob 的电脑，以后都连不上了：
+    （没有）
+  已经在那些电脑上的东西会留在那里，别人发来的消息也是：在这里收不回来
+  lan:bob 的 line 全部删除，别人在上面的席位也一起删除：
+    （没有）
+  lan:bob 退出别人的这些 line，在上面的席位也删除：
+    （没有）
+  名字 "bob" 以后可以给新的账号用，新账号得不到这个账号的任何东西
+  你确认之前 lan:bob 又添的东西也一起删除；如果因此要多删别人的东西，就什么都不做，先给你看
+提案 pppppppppppppppppppppp，user.remove：撤不回，账号 lan:bob 会被删除
+
+# device.revoke: a device revoked
+提案 pppppppppppppppppppppp：device.revoke
+  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  撤不回，吊销一台电脑：
+  电脑的名字：
+  │ "mini"
+  它的密钥：BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
+  它在每条 line 上的名字都放掉，中枢上等着送给它的消息丢掉，它的凭证和确认密钥作废
+  要再用这台电脑，得重新加入
+提案 pppppppppppppppppppppp，device.revoke
+
+# device.revoke: a device with a long name, one that tries to pass for the page
+提案 pppppppppppppppppppppp：device.revoke
+  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  撤不回，吊销一台电脑：
+  电脑的名字：
+  │ "mini\"? ␣its key: xxxxxxxxxxxxx
+  │ xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+  │ xxxxxxxxxxxxxxx"
+  它的密钥：BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
+  它在每条 line 上的名字都放掉，中枢上等着送给它的消息丢掉，它的凭证和确认密钥作废
+  要再用这台电脑，得重新加入
+提案 pppppppppppppppppppppp，device.revoke
+
+# line.create: a line shared with rules of its own
+提案 pppppppppppppppppppppp：line.create
+  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  建立 line "team"；它的规则按名字给出的权限：
+    来源 ci 可以发布到 t.build.>、t.release.>；绑定到 "laptop"（核对码 00000-00000）
+    来源 form 可以发布到 t.form.>；没有绑定电脑：只有入站通道能用它
+    来源 old 可以发布到 t.old.>；绑定到 "mini"（核对码 0G842-10G84）（已吊销）
+    中心席位 lead；没有绑定电脑
+    只有 "laptop"（核对码 00000-00000）能登记 ci、以 dev- 开头的名字
+    只有 "mini"（核对码 0G842-10G84）（已吊销）能登记 old
+    只有（没有给出名字）（核对码 10G84-210G8）能登记 x
+  提交它的电脑 "laptop"（核对码 00000-00000）同时参加这条 line
+  它的规则：
+    {"version":4,"sources":{"ci":{"publish":["t.build.>","t.release.>"]},"form":{"publish":["t.form.>"]},"old":{"publish":["t.old.>"]}},"star":{"hub":"lead"},"devices":[{"device":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","match":["ci",{"prefix":"dev-"}]},{"device":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB","match":["old"]},{"device":"CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC","match":["x"]}]}
+提案 pppppppppppppppppppppp，line.create
+
+# line.create: its hub bound to a device
+提案 pppppppppppppppppppppp：line.create
+  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  建立 line "team"；它的规则按名字给出的权限：
+    中心席位 lead；绑定到 "laptop"（核对码 00000-00000）
+    只有 "laptop"（核对码 00000-00000）能登记 lead
+  它的规则：
+    {"version":4,"star":{"hub":"lead"},"devices":[{"device":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","match":["lead"]}]}
+提案 pppppppppppppppppppppp，line.create
+
+# line.create: a line shared with the default rules
+提案 pppppppppppppppppppppp：line.create
+  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  建立 line "team"，用默认规则（这一版 batolin 的）：任何电脑都可以登记任何席位名，席位之间可以互相发消息，外部来源不能发布
+  提交它的电脑 "laptop"（核对码 00000-00000）同时参加这条 line
+提案 pppppppppppppppppppppp，line.create
+
+# line.create: a line whose rules give nothing by name
+提案 pppppppppppppppppppppp：line.create
+  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  建立 line "team"；它的规则按名字给出的权限：
+    没有：每个名字都是默认的权限
+  它的规则：
+    {"version":4,"names":["dev"]}
+提案 pppppppppppppppppppppp，line.create
+
+# line.create: a line whose rules do not read
+提案 pppppppppppppppppppppp：line.create
+  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  建立 line "team"；它的规则按名字给出的权限：
+    （见下面的规则）
+  它的规则：
+    {
+提案 pppppppppppppppppppppp，line.create
+
+# line.rules: rules that may give more
+提案 pppppppppppppppppppppp：line.rules
+  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  修改 line "team" 的规则
+  可能比以前给出更多权限：
+    一台电脑绑定的名字变了："laptop"（核对码 00000-00000）：["a"] -> ["a","c"]
+    去掉一处绑定："mini"（核对码 0G842-10G84）（已吊销）：["b"] ->（没有写）
+    把名字绑定到一台电脑：（没有给出名字）（核对码 10G84-210G8）：（没有写）-> ["d"]
+    star 变了：（没有写）-> {"hub":"lead"}
+    改动一项授权："Bob" lan:bob：{"user":"lan:bob"} -> {"user":"lan:bob","limits":{"seat_hour":5}}
+    去掉一项授权：lan:carol：{"user":"lan:carol"} ->（没有写）
+    增加一项授权：lan:dave：（没有写）-> {"user":"lan:dave"}
+    去掉一处放开："Bob" lan:bob -> 所有者：{"from":{"user":"lan:bob","match":["bob-dev"]},"to":{"match":["orch"]}} ->（没有写）
+    增加一处放开：所有者 -> "Bob" lan:bob：（没有写）-> {"from":{"match":["orch"]},"to":{"user":"lan:bob","match":["bob-dev"]}}
+    去掉了 names：任何名字都可以用：["dev"] ->（没有写）
+    limits.seat_hour 调高：60 -> 90
+    去掉 limits.line_day：回到 1000：100 ->（没有写）
+  放掉的名字：
+    b（席位）
+    ci（来源）
+    z（other）
+  新的规则：
+    {"version":4,"devices":[{"device":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","match":["a","c"]},{"device":"CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC","match":["d"]}],"grants":[{"user":"lan:bob","limits":{"seat_hour":5}},{"user":"lan:dave"}],"open":[{"from":{"match":["orch"]},"to":{"user":"lan:bob","match":["bob-dev"]}}],"limits":{"seat_hour":90},"star":{"hub":"lead"}}
+  现在的规则：
+    {"version":4,"devices":[{"device":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","match":["a"]},{"device":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB","match":["b"]}],"grants":[{"user":"lan:bob"},{"user":"lan:carol"}],"open":[{"from":{"user":"lan:bob","match":["bob-dev"]},"to":{"match":["orch"]}}],"names":["dev"],"limits":{"seat_hour":60,"line_day":100}}
+提案 pppppppppppppppppppppp，line.rules：有 12 处可能比以前给出更多权限
+
+# line.rules: names widened
+提案 pppppppppppppppppppppp：line.rules
+  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  修改 line "team" 的规则
+  可能比以前给出更多权限：
+    names 放宽：["dev"] -> ["dev","test"]
+  新的规则：
+    {"version":4,"names":["dev","test"]}
+  现在的规则：
+    {"version":4,"names":["dev"]}
+提案 pppppppppppppppppppppp，line.rules：有 1 处可能比以前给出更多权限
+
+# line.rules: rules that give no more
+提案 pppppppppppppppppppppp：line.rules
+  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  修改 line "team" 的规则
+  没有哪处可能给出更多权限
+  其他改动：
+    names 收窄：["dev","test"] -> ["dev"]
+    limits.seat_hour 调低：60 -> 30
+    写明 limits.line_day，值和现在生效的一样：（没有写）-> 1000
+    静态订阅变了：[{"seat":"dev","subject":"t.build.>"}] ->（没有写）
+    version 变了：4 -> 3
+  新的规则：
+    {"version":3,"names":["dev"],"limits":{"seat_hour":30,"line_day":1000}}
+  现在的规则：
+    {"version":4,"names":["dev","test"],"limits":{"seat_hour":60},"subscriptions":[{"seat":"dev","subject":"t.build.>"}]}
+提案 pppppppppppppppppppppp，line.rules：没有哪处可能给出更多权限
+
+# line.rules: rules that cannot be compared
+提案 pppppppppppppppppppppp：line.rules
+  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  修改 line "team" 的规则
+  （两份规则没法比较：请看下面的全文）
+  新的规则：
+    {}
+  现在的规则：
+    {
+提案 pppppppppppppppppppppp，line.rules：两份规则没法比较
+
+# device.lines: a device's lines
+提案 pppppppppppppppppppppp：device.lines
+  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  电脑的名字：
+  │ "mini"
+  它的密钥：BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
+  改完以后它参加的 line 只有：team、docs
+  新参加：docs
+  退出：old（它在这些 line 上的名字会注销）
+提案 pppppppppppppppppppppp，device.lines
+
+# device.lines: a device on no line any more, none left
+提案 pppppppppppppppppppppp：device.lines
+  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  电脑的名字：
+  │ "mini"
+  它的密钥：BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
+  改完以后它参加的 line 只有：（没有）
+  新参加：（没有）
+  退出：（没有）
+提案 pppppppppppppppppppppp，device.lines
+
+# line.remove: a line removed
+提案 pppppppppppppppppppppp：line.remove
+  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  撤不回：删除 line "team"，连同它的规则、名字和中枢上还没送到的消息
+  你参加这条 line 的电脑，每台在得知之后 7 天清掉自己的席位和排队的消息（执行命令的这台立刻清）：
+    "laptop"（核对码 00000-00000）
+  协作者只是退出，他们电脑上的东西不清：
+    "Bob" lan:bob：1 台电脑，名字以 bob- 开头
+    lan:carol：2 台电脑，名字以 carol- 开头
+  放掉的名字：
+    dev（席位）
+  这条 line 的名字以后可以再用
+提案 pppppppppppppppppppppp，line.remove：撤不回，line "team" 会被删除
+
+# line.remove: a line removed that nobody takes part in
+提案 pppppppppppppppppppppp：line.remove
+  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  撤不回：删除 line "team"，连同它的规则、名字和中枢上还没送到的消息
+  你没有电脑参加它
+  这条 line 的名字以后可以再用
+提案 pppppppppppppppppppppp，line.remove：撤不回，line "team" 会被删除
+
+# line.paint: a kind this batolin does not know
+提案 pppppppppppppppppppppp：line.paint
+  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  colour: "blue"
+提案 pppppppppppppppppppppp，line.paint

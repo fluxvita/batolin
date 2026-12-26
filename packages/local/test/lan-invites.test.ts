@@ -31,14 +31,17 @@ assertNotRoot();
 
 const CREATED = Math.floor(Date.now() / 1000);
 const page = (kind: string, params: object) =>
-  confirmPage({
-    kind,
-    proposal_id: "AbCdEfGhIjKlMnOpQrStUv",
-    created: CREATED,
-    exp: CREATED + 900,
-    initiator: { user: "lan:bob", device: "d", device_name: "bob-laptop" },
-    params,
-  }).join("\n");
+  confirmPage(
+    {
+      kind,
+      proposal_id: "AbCdEfGhIjKlMnOpQrStUv",
+      created: CREATED,
+      exp: CREATED + 900,
+      initiator: { user: "lan:bob", device: "d", device_name: "bob-laptop" },
+      params,
+    },
+    "en",
+  ).join("\n");
 
 describe("the pages of an invitation", () => {
   const created = {
@@ -362,7 +365,10 @@ describe('asked about as they join (5.11 "一次做完")', () => {
       ...{ stdout: {}, stdin: {}, env, json: false, signal: new AbortController().signal },
       ...{ inHostSession: async () => false, connect: () => Promise.reject(new Error("gone")) },
     };
-    await askAboutInvites(ctx as never, "a passphrase of theirs", { terminal: true });
+    await askAboutInvites(ctx as never, "a passphrase of theirs", {
+      terminal: true,
+      language: "en",
+    });
     assert.match(
       said,
       /^this computer has joined\. Whether you are invited to a line could not be/,
@@ -531,14 +537,17 @@ describe("the invitations that wait (local.status `invites`)", () => {
     const [mine, theirs, ...more] = m.w.openings();
     assert.deepEqual([mine, more], [{ ...own, devices }, []]);
     assert.equal("devices" in (theirs ?? {}), false);
-    assert.match(waitingOpeningLine(theirs as never), /^ops: lan:alice still has to confirm which/);
+    assert.match(
+      waitingOpeningLine(theirs as never, "en"),
+      /^ops: lan:alice still has to confirm which/,
+    );
     m.later(60_000);
     assert.deepEqual(m.w.openings(), []);
     assert.deepEqual(waitingOpenings({}), []);
   });
 
   it("a line of status for each, with both commands", () => {
-    const line = waitingInviteLine({ ...invite, expires: Date.now() + 86_400_000 });
+    const line = waitingInviteLine({ ...invite, expires: Date.now() + 86_400_000 }, "en");
     assert.match(line, /^lan:alice invites you to the line ops, until \d{4}-\d\d-\d\d \d\d:\d\d: /);
     assert.match(
       line,

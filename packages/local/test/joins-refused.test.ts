@@ -13,26 +13,47 @@ const refused = (reason: string, over: Partial<JoinRefused> = {}): JoinRefused =
 // do where they can do it; or what a session is named acts on the terminal.
 test("what is said of a session that is not back in its seat", () => {
   assert.equal(
-    joinRefusedLine(refused("superseded"), "other\x1b[2J"),
+    joinRefusedLine(refused("superseded"), "other\x1b[2J", "en"),
     "the claude-code session “notes” is team:dev no more: “other?[2J” took the seat while it was closed; to have it back: batolin join team:dev in it, once the other is closed or to wait for that, or at once: batolin seat rebind dev 4f1c-a --line team",
   );
-  assert.match(joinRefusedLine(refused("superseded")), /another session took the seat/);
-  assert.match(joinRefusedLine(refused("admin")), /management rights; .*batolin seat rebind dev/);
+  assert.match(joinRefusedLine(refused("superseded"), null, "en"), /another session took the seat/);
   assert.match(
-    joinRefusedLine(refused("rebound")),
+    joinRefusedLine(refused("admin"), null, "en"),
+    /management rights; .*batolin seat rebind dev/,
+  );
+  assert.match(
+    joinRefusedLine(refused("rebound"), null, "en"),
     /given to another session \(seat rebind\); .*batolin join team:dev in it, or batolin seat rebind dev/,
   );
   assert.match(
-    joinRefusedLine(refused("left")),
-    /left the seat itself.*batolin join team:dev in it/,
+    joinRefusedLine(refused("left"), null, "en"),
+    /named like a seat, and is none: it left; the seat is still there: batolin join team:dev in it/,
   );
-  assert.match(joinRefusedLine(refused("line_missing")), /line team is not on this computer/);
-  assert.match(joinRefusedLine(refused("not_allowed")), /do not allow it \(batolin rules show/);
-  assert.match(joinRefusedLine(refused("name_taken")), /another computer on the line has/);
-  assert.match(joinRefusedLine(refused("offline")), /not reached.*tried again once it is/);
-  assert.match(joinRefusedLine(refused("later")), /a reason this command does not know/);
-  assert.match(joinRefusedLine(refused("admin", { name: null })), /session 4f1c-a is not/);
-  const odd = joinRefusedLine(refused("admin", { session_id: "a\x1bb" }));
+  assert.match(
+    joinRefusedLine(refused("line_missing"), null, "en"),
+    /line team is not on this computer/,
+  );
+  assert.match(
+    joinRefusedLine(refused("not_allowed"), null, "en"),
+    /do not allow it \(batolin rules show/,
+  );
+  assert.match(
+    joinRefusedLine(refused("name_taken"), null, "en"),
+    /another computer on the line has/,
+  );
+  assert.match(
+    joinRefusedLine(refused("offline"), null, "en"),
+    /not reached.*tried again once it is/,
+  );
+  assert.match(
+    joinRefusedLine(refused("later"), null, "en"),
+    /a reason this command does not know/,
+  );
+  assert.match(
+    joinRefusedLine(refused("admin", { name: null }), null, "en"),
+    /session 4f1c-a is not/,
+  );
+  const odd = joinRefusedLine(refused("admin", { session_id: "a\x1bb" }), null, "en");
   assert.match(odd, /again: batolin seat rebind$/, "no command with what is not seen");
 });
 

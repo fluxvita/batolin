@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { createInterface } from "node:readline";
 import type { TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import type { Client } from "../../src/client.ts";
+import { type Client, RequestError } from "../../src/client.ts";
 import { connect, testDeclaration } from "../helpers.ts";
 import type { Device } from "./devices.ts";
 import { HOST } from "./root.ts";
@@ -65,6 +65,22 @@ export async function host(t: TestContext, d: Device): Promise<Host> {
         ...{ session_id, ...s, status: "idle", state: null, host_env: {} },
       })),
     });
+    // As each host's adapter does: one named <line>:<seat> is claimed as that, at every list.
+    for (const [session_id, { pid, name }] of open) {
+      const [, line, seat] = /^([a-z0-9_-]+):([a-z0-9_-]+)$/.exec(name) ?? [];
+      if (line === undefined || seat === undefined) continue;
+      const capabilities = { push: [], confirms: false };
+      await adapter
+        .request("adapter.claim", {
+          ...{ session_id, pid, line, seat },
+          host_env: {},
+          capabilities,
+        })
+        .catch((e: unknown) => {
+          // Held for another, or by another: asked again at the next one.
+          if (!(e instanceof RequestError)) throw e;
+        });
+    }
   };
   const attach = async () => {
     adapter?.close();

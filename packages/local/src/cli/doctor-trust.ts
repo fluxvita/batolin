@@ -10,6 +10,8 @@ import { singleQuote } from "../hook-entry.ts";
 import type { Config } from "../protocol/config.ts";
 import { allSeen, seen } from "../seen.ts";
 import { workTreeOf } from "../work-tree.ts";
+import type { Language } from "./words/catalogue.ts";
+import { doctorWords } from "./words/doctor.ts";
 
 const FIELD = "hasTrustDialogAccepted";
 
@@ -56,9 +58,11 @@ function upwards(dir: string): string[] {
 
 /** The declared Claude Code seats whose directory is not trusted, by seatKey. */
 export function untrustedSeats(
+  language: Language,
   config: Config | null,
   env: Readonly<Record<string, string | undefined>>,
 ): Map<string, UntrustedSeat> {
+  const say = doctorWords(language);
   const found = new Map<string, UntrustedSeat>();
   const files = new Map<string, Map<string, boolean> | null>();
   for (const d of config?.seats ?? []) {
@@ -83,11 +87,14 @@ export function untrustedSeats(
     found.set(seatKey(d.line, d.name), {
       line: d.line,
       seat: d.name,
-      why: `Claude Code has not been trusted in ${seen(cwd)} with ${account === null ? "the default account" : `the account ${seen(account)}`}`,
+      why:
+        account === null
+          ? say("untrusted_default", { dir: seen(cwd) })
+          : say("untrusted_account", { dir: seen(cwd), account: seen(account) }),
       // Never a command to copy that is not what it looks like: a session can name a directory.
       fix: allSeen(cwd + set)
-        ? `run cd ${singleQuote(cwd)} && ${set}claude, accept the trust prompt and leave it`
-        : "a name here has characters that are not seen as they are (shown as ?): look at it, and only if it is yours, open Claude Code there yourself and accept the trust prompt",
+        ? say("trust_command", { command: `cd ${singleQuote(cwd)} && ${set}claude` })
+        : say("trust_look"),
     });
   }
   return found;

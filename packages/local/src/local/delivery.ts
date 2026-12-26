@@ -1455,6 +1455,7 @@ export class Delivery {
     }
     this.o.messages.wake(target.line, told);
     this.o.messages.finish?.soon();
+    this.o.messages.endedTurns?.soon();
     // An acknowledged batch is no longer pending on the instance: the next may go (4.14).
     if (rows.length > 0) this.pushFor(target.line, target.seat);
     return { unknown };

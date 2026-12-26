@@ -3,22 +3,14 @@
 // removed in fact, which may be more. Pure.
 
 import { checkCode } from "../hub/device/register.ts";
+import type { Draw } from "./confirm-page.ts";
 
 interface Owned {
   line?: unknown;
   collaborators?: { user?: unknown; devices?: unknown }[];
 }
-/** How the page writes a line's name and a user. */
-interface Say {
-  line(v: unknown): string;
-  user(v: unknown): string;
-}
-
 const list = <T>(v: unknown) => (Array.isArray(v) ? (v as T[]) : []);
 const count = (n: number, what: string) => `${n === 0 ? "no" : n} ${what}${n === 1 ? "" : "s"}`;
-/** `none`, never left out: a part that is not there could be one forgotten. */
-const orNone = (lines: string[]) => (lines.length === 0 ? ["    none"] : lines);
-
 /** Made here from the device's id: never one the hub gives beside it. */
 function codeOf(device: unknown): string {
   try {
@@ -28,34 +20,40 @@ function codeOf(device: unknown): string {
   }
 }
 
-export function userRemovePage(p: Record<string, unknown>, say: Say): string[] {
+export function userRemovePage(
+  p: Record<string, unknown>,
+  { say, user, line, row }: Pick<Draw, "say" | "user" | "line" | "row">,
+): string[] {
   const name = String(p["name"]);
-  const who = say.user(`lan:${name}`);
+  const who = user(`lan:${name}`);
+  // `none`, never left out: a part that is not there could be one forgotten.
+  const orNone = (lines: string[]) =>
+    (lines.length === 0 ? [say("none")] : lines).map((l) => `    ${l}`);
+  const theirs = (c: { user?: unknown; devices?: unknown }) => {
+    const n = Number(c.devices);
+    return n === 0
+      ? say("user_no_devices", { user: user(c.user) })
+      : say("user_devices", { user: user(c.user), n });
+  };
   const seats = (o: Owned) => {
     const others = list<{ user?: unknown; devices?: unknown }>(o.collaborators);
     return others.length === 0
-      ? "nobody else's"
-      : `seats of ${others.map((c) => `${say.user(c.user)} (${count(Number(c.devices), "device")})`).join(", ")}`;
+      ? say("line_nobody_else", { line: line(o.line) })
+      : say("line_seats_of", { line: line(o.line), users: row(others.map(theirs)) });
   };
+  const devices = list<{ device?: unknown }>(p["devices"]);
+  const left = list<{ line?: unknown; owner?: unknown }>(p["takes_part"]);
   return [
-    `  FOR GOOD: remove the account ${who} from this LAN hub. This cannot be undone, and ${who} is not asked`,
-    `  the devices of ${who}, which can no longer connect:`,
-    ...orNone(
-      list<{ device?: unknown }>(p["devices"]).map((d) => `    check code ${codeOf(d.device)}`),
-    ),
-    "  what is on those devices already stays there, messages from others too: nothing here can take it back",
-    `  THE LINES OF ${who} ARE REMOVED, with the seats other people have on them:`,
-    ...orNone(list<Owned>(p["owns"]).map((o) => `    ${say.line(o.line)}: ${seats(o)}`)),
-    `  ${who} leaves these lines of others, and the seats there go:`,
-    ...orNone(
-      list<{ line?: unknown; owner?: unknown }>(p["takes_part"]).map(
-        (l) => `    ${say.line(l.line)} of ${say.user(l.owner)}`,
-      ),
-    ),
-    p["name_kept"] === false
-      ? `  the name ${say.line(name)} can be given to a new account, which gets nothing of this one`
-      : `  the name ${say.line(name)} cannot be given to an account again: computers that are off may still take a new one for this one`,
-    `  whatever ${who} adds before you confirm goes as well; if that takes more of what is other people's, nothing is done, and you are shown it first`,
+    `  ${say("account_goes", { user: who })}`,
+    `  ${say("account_devices", { user: who })}`,
+    ...orNone(devices.map((d) => say("account_device", { code: codeOf(d.device) }))),
+    `  ${say("account_stays")}`,
+    `  ${say("account_lines", { user: who })}`,
+    ...orNone(list<Owned>(p["owns"]).map(seats)),
+    `  ${say("account_leaves", { user: who })}`,
+    ...orNone(left.map((l) => say("account_left", { line: line(l.line), user: user(l.owner) }))),
+    `  ${say(p["name_kept"] === false ? "account_name_free" : "account_name_kept", { name: line(name) })}`,
+    `  ${say("account_more", { user: who })}`,
   ];
 }
 

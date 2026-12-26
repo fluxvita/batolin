@@ -6,23 +6,19 @@ import { type CommandContext, UsageError } from "./command.ts";
 import { inTerminal } from "./confirming.ts";
 import { readSecret, type Terminal } from "./picker.ts";
 
-/** `given`, or for `-` what is typed at `prompt` in a terminal, else the whole standard input. */
+/** `given`, or for `-` what is typed at `asked` in a terminal, else the whole standard input. */
 export async function secretCodeGiven(
   ctx: CommandContext,
   given: string,
-  o: { what: string; option: string },
+  o: { asked: string; notHidden: string },
 ): Promise<string> {
   if (given !== "-") return given;
   if (!inTerminal(ctx)) return ctx.readStdin();
   const term = { input: ctx.stdin as Terminal["input"], output: ctx.stdout, signal: ctx.signal };
-  const r = await readSecret(term, `The ${o.what} (what you paste is not shown): `);
+  const r = await readSecret(term, o.asked);
   if (r === null || r === "interrupted" || r === "eof") {
-    throw new AbortedError(`the ${o.what}'s prompt`, ctx.signal.reason);
+    throw new AbortedError("a code's prompt", ctx.signal.reason);
   }
-  if (r === "no_raw") {
-    throw new UsageError(
-      `this terminal cannot hide what is typed: put the code in a file, and give that as standard input to ${o.option} - (with --passphrase-file)`,
-    );
-  }
+  if (r === "no_raw") throw new UsageError(o.notHidden);
   return r;
 }

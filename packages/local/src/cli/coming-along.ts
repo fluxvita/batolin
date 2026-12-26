@@ -7,6 +7,8 @@ import type { Client } from "../client.ts";
 import type { Registering } from "../cloud/existing.ts";
 import type { CommandContext } from "./command.ts";
 import type { WaitDeps } from "./proposal-wait.ts";
+import { inARow, type Language } from "./words/catalogue.ts";
+import { linesWords } from "./words/lines.ts";
 
 /** How long the names' registration is waited for, and how often it is looked at. */
 const REGISTERED_WITHIN_MS = 30_000;
@@ -71,22 +73,26 @@ export function willComeAlong(
   along: ComingAlong | null,
   line: string,
   at: string,
+  language: Language,
   rules: Rules | null = null,
   device: string | null = null,
 ): string[] {
   if (along === null) return [];
+  const say = linesWords(language);
+  const row = (names: string[]) => inARow(names, language);
   const seats = list(along.names, "seat");
   const sources = list(along.names, "source");
+  // Those the rules do not let register are told apart, not among those that go along.
+  const not =
+    rules === null
+      ? []
+      : sources.filter((s) => !rules.sources.has(s) || boundDevice(rules, s) !== device);
+  const go = sources.filter((s) => !not.includes(s));
   const out = [];
-  if (seats.length > 0) out.push(`its seats here go on ${at} too: ${seats.join(", ")}`);
-  if (sources.length > 0) out.push(`its sources here go on ${at} too: ${sources.join(", ")}`);
-  if (rules === null) return out;
-  const not = sources.filter((s) => !rules.sources.has(s) || boundDevice(rules, s) !== device);
+  if (seats.length > 0) out.push(say("seats_along", { at, names: row(seats) }));
+  if (go.length > 0) out.push(say("sources_along", { at, names: row(go) }));
   if (not.length > 0) {
-    out.push(
-      `not registered by the rules of ${line} as they are, and can send nothing there: ` +
-        `${not.join(", ")} (list each in sources, and bind it to this device, ${device}, in devices)`,
-    );
+    out.push(say("not_by_rules", { line, names: row(not), device: String(device) }));
   }
   return out;
 }
@@ -142,16 +148,17 @@ async function refused(
 }
 
 /** The lines that say what came of them. */
-export function cameAlongText(came: CameAlong, at: string): string[] {
+export function cameAlongText(came: CameAlong, at: string, language: Language): string[] {
+  const say = linesWords(language);
   const out = [];
   if (came.registered.length > 0) {
-    out.push(`registered on ${at}: ${came.registered.length} (${came.registered.join(", ")})`);
+    const count = String(came.registered.length);
+    out.push(say("registered", { at, count, names: inARow(came.registered, language) }));
   }
   for (const n of came.not_registered) {
-    out.push(
-      `not registered on ${at}: ${n.kind} ${n.name}: ` +
-        (n.reason === "no_answer" ? "no answer yet (batolin doctor says how it stands)" : n.reason),
-    );
+    const kind = n.kind === "seat" || n.kind === "source" ? say(`kind_${n.kind}`) : String(n.kind);
+    const why = n.reason === "no_answer" ? say("no_answer") : n.reason;
+    out.push(say("not_registered", { at, kind, name: n.name, why }));
   }
   return out;
 }

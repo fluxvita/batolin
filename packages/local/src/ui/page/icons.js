@@ -420,7 +420,7 @@ export function iconEl(doc, name, opts = {}) {
   svg.setAttribute("aria-hidden", "true");
   svg.setAttribute("class", opts.className ? `ic ${opts.className}` : "ic");
 
-  const defs = SHAPES[name] ?? SHAPES.pulse;
+  const defs = SHAPES[name] ?? SHAPES["pulse"] ?? [];
   for (const [tag, attrs] of defs) {
     const node = doc.createElementNS(SVG_NS, tag);
     for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
@@ -479,7 +479,7 @@ export function appendSvgIcon(doc, parent, name, x, y, size = 12, className = "s
   g.setAttribute("stroke-width", "1.65");
   g.setAttribute("stroke-linecap", "round");
   g.setAttribute("stroke-linejoin", "round");
-  const defs = SHAPES[name] ?? SHAPES.pulse;
+  const defs = SHAPES[name] ?? SHAPES["pulse"] ?? [];
   for (const [tag, attrs] of defs) {
     const node = doc.createElementNS(SVG_NS, tag);
     for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
