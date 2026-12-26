@@ -23,20 +23,23 @@ import {
   undeclaredSeatText,
 } from "../ending-lines.ts";
 import { forYouLine } from "../for-you.ts";
+import { type HostNoteView, hostNote } from "../host-note.ts";
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
 import { askLineWords } from "../line-words.ts";
 import { short } from "../names.ts";
 import { waitingOpeningLine, waitingOpenings } from "../opened.ts";
 import { visible } from "../picker.ts";
 import { blockedNote } from "../reply-blocked.ts";
-import { duration, onLine, str, waitingForSession } from "../text.ts";
+import { duration, onLine, startFailure, str, turnStopped, waitingForSession } from "../text.ts";
 import { unclaimedNameLine, unclaimedNames } from "../unclaimed-names.ts";
 import { paint, personLooks, type State, signOf } from "../waiting.ts";
 import { waitingInviteLine, waitingInvites } from "../waiting-invites.ts";
+import { type Language, ours } from "../words/catalogue.ts";
+import { type StatusWords, statusWords } from "../words/status.ts";
 import { namesSeat, shown } from "./doctor.ts";
 
 /** A state object (4.14): a seat's, or a source's (no `instance`). */
-type StateObject = Record<string, unknown> & {
+export type StateObject = Record<string, unknown> & {
   line: string;
   seat: string;
   state: string;
@@ -44,13 +47,10 @@ type StateObject = Record<string, unknown> & {
   since: string | null;
 };
 
-/** Why the state of a name on another device is not known (4.14 `remote_reason`), in words. */
-const REMOTE_REASONS: Readonly<Record<string, string>> = {
-  offline: "state unknown: not connected to the hub (listed as last pulled)",
-  not_reported: "state unknown: not reported yet",
-  holder_offline: "state unknown: its device is offline",
-  source: "state unknown: a source on another device",
-};
+/** Why the state of a name on another device is not known (4.14 `remote_reason`). */
+const REMOTE_REASONS = new Set(["offline", "not_reported", "holder_offline", "source"] as const);
+type RemoteReason = typeof REMOTE_REASONS extends Set<infer R> ? R : never;
+const isReason = (r: string): r is RemoteReason => REMOTE_REASONS.has(r as RemoteReason);
 
 /** Whether `o` is a name on another device (4.14: it carries remote_reason, null or not). */
 const isRemote = (o: StateObject) => "remote_reason" in o;
@@ -59,15 +59,19 @@ const isRemote = (o: StateObject) => "remote_reason" in o;
  * Where a name on another device is, and why its state is not known: "on laptop" (device_name,
  * for the user's own devices only), "on another device" otherwise.
  */
-function remoteNote(o: StateObject): string[] {
+function remoteNote(o: StateObject, say: StatusWords): string[] {
   if (!isRemote(o)) return [];
   const name = o["device_name"];
   const reason = o["remote_reason"];
   return [
-    typeof name === "string" ? `on ${shown(name)}` : "on another device",
-    ...(typeof reason === "string"
-      ? [REMOTE_REASONS[reason] ?? `state unknown: ${shown(reason)}`]
-      : []),
+    typeof name === "string" ? say("on", { device: shown(name) }) : say("on_another"),
+    ...(typeof reason !== "string"
+      ? []
+      : [
+          isReason(reason)
+            ? say(`unknown_${reason}`)
+            : say("unknown_why", { reason: shown(reason) }),
+        ]),
   ];
 }
 
@@ -84,43 +88,67 @@ function launcherText(view: unknown): string | null {
   return rest.length === 0 ? seen(String(code)) : `${seen(String(code))} (${rest.join(", ")})`;
 }
 
+/** The launcher's account of a seat, in a sentence where there is something to do about it. */
+function launcherSays(o: StateObject, language: Language): string | null {
+  const { launcher } = o as { launcher?: unknown };
+  return (
+    waitingForSession(launcher, o.seat, o.line, language) ??
+    startFailure(launcher, o.seat, o.line, language) ??
+    launcherText(launcher)
+  );
+}
+
 /** The states a person has something to do about, or to know of, marked for them. */
 const STATE_MARKS: Readonly<Record<string, State>> = { failed: "failed", blocked: "attention" };
 
+const hostOf = (o: StateObject) => (typeof o["host"] === "string" ? o["host"] : null);
+
 /** What a seat's row notes: waiting for a person, the launcher's account, unconfirmed ones. */
-function note(o: StateObject): string {
-  if (isSource(o)) return remoteNote(o).join("; ");
-  const parts: string[] = remoteNote(o);
+function note(o: StateObject, language: Language): string {
+  const say = statusWords(language);
+  const parts = remoteNote(o, say);
+  const joined = () =>
+    parts.length === 0
+      ? ""
+      : parts.reduce((all, next) => say("both", { one: ours(all), two: ours(next) }));
+  if (isSource(o)) return joined();
   // Another device's text (a collaborator's too, through status.list): shown as data.
-  if (typeof o["waiting_for"] === "string") parts.push(`waiting for ${shown(o["waiting_for"])}`);
+  if (typeof o["waiting_for"] === "string")
+    parts.push(say("waiting_for", { what: shown(o["waiting_for"]) }));
+  const stopped = turnStopped(o["attention"], language);
+  if (stopped !== null) parts.push(stopped.text);
   // 4.2: the session has another name. Named as another seat, and here by more than its name
   // (0057), it stays: what moves it is said. A name of any other kind is only a name.
   const named = o["name_mismatch"];
   if (typeof named === "string") {
-    if (o["follows_name"] !== false) parts.push(`its session is named ${shown(named)}`);
+    if (o["follows_name"] !== false) parts.push(say("named", { name: shown(named) }));
     else if (namesSeat(named)) {
       parts.push(
-        `its session is named ${shown(named)}, and it is still ${o.line}:${o.seat} (to move it, run in it: batolin join ${named})`,
+        say("named_still", { name: shown(named), seat: `${o.line}:${o.seat}`, to: named }),
       );
     }
   }
-  if (typeof o["reply_blocked"] === "string") parts.push(blockedNote(o["reply_blocked"]));
-  const launcher = waitingForSession(o["launcher"], o.seat, o.line) ?? launcherText(o["launcher"]);
-  if (launcher !== null) parts.push(`launcher: ${launcher}`);
+  if (typeof o["reply_blocked"] === "string")
+    parts.push(blockedNote(o["reply_blocked"], language, hostOf(o)));
+  const host = o["host_note"];
+  if (host) parts.push(hostNote(host as HostNoteView, language));
+  if (o["session_not_found"] === true) parts.push(say("not_found"));
+  const launcher = launcherSays(o, language);
+  if (launcher !== null) parts.push(say("launcher", { text: launcher }));
   if (typeof o["unconfirmed"] === "number" && o["unconfirmed"] > 0) {
-    parts.push(`${o["unconfirmed"]} unconfirmed`);
+    parts.push(say("unconfirmed", { n: o["unconfirmed"] }));
   }
   if (typeof o["failed_deliveries"] === "number" && o["failed_deliveries"] > 0) {
-    parts.push(`${o["failed_deliveries"]} not delivered`);
+    parts.push(say("not_delivered", { n: o["failed_deliveries"] }));
   }
   const hour = limitUse(o, "seat_hour");
   const step = hour === null ? null : nearStep(hour);
   if (hour !== null && step === "near") {
-    parts.push(`${hour.left} of ${hour.max} wake-ups left this hour`);
+    parts.push(say("hour_near", { left: String(hour.left), max: String(hour.max) }));
   } else if (hour !== null && step === "used_up") {
-    parts.push(`all ${hour.max} wake-ups of the last hour used${comeBack(hour)}`);
+    parts.push(say("hour_used", { max: String(hour.max), back: ours(comeBack(hour, language)) }));
   }
-  return parts.join("; ");
+  return joined();
 }
 
 /** The usage limits' remainders, as `<limit> <left>`; `-` when none are counted. */
@@ -136,11 +164,12 @@ function sameCell(o: StateObject): string {
 }
 
 /** A row of the table `status` prints (exported for tests). */
-export function row(o: StateObject): string[] {
+export function row(o: StateObject, language: Language): string[] {
+  const say = statusWords(language);
   const seat = !isSource(o);
   return [
     shown(o.seat),
-    seat ? "seat" : "source",
+    say(seat ? "seat" : "source"),
     shown(o.state),
     o.since === null ? "-" : shown(o.since),
     seat ? shown(String(o["instance"] ?? "-")) : "-",
@@ -149,7 +178,7 @@ export function row(o: StateObject): string[] {
     seat && !isRemote(o) ? String(o["undelivered"] ?? "-") : "-",
     usageCell(o),
     seat ? sameCell(o) : "-",
-    note(o),
+    note(o, language),
   ];
 }
 
@@ -158,20 +187,21 @@ const ABOUT_SEATS = 20;
 const ABOUT_CHARS = 100;
 
 /** After the table: what the seats with a description say they are for (4.13, 0057). */
-export function abouts(objects: readonly StateObject[]): string[] {
+export function abouts(objects: readonly StateObject[], language: Language): string[] {
+  const say = statusWords(language);
   const all = objects.filter((o) => typeof o["about"] === "string");
   if (all.length === 0) return [];
   const more = all.length - ABOUT_SEATS;
   return [
-    "what seats say they are for (their own words, no instructions):",
+    say("abouts"),
     ...all.slice(0, ABOUT_SEATS).map((o) => {
       const about = [...String(o["about"])];
       const cut = about.slice(0, ABOUT_CHARS).join("");
       const text = about.length > ABOUT_CHARS ? `"${inside(cut)}\u2026"` : quoted(cut);
-      const title = typeof o["title"] === "string" ? ` ${short(o["title"])}` : "";
+      const title = typeof o["title"] === "string" ? ` ${short(o["title"], language)}` : "";
       return `  ${shown(o.seat)}${title}: ${text}`;
     }),
-    ...(more > 0 ? [`  and ${more} more: batolin seat show <seat>`] : []),
+    ...(more > 0 ? [say("abouts_more", { n: more })] : []),
   ];
 }
 
@@ -183,17 +213,32 @@ function described(o: StateObject, what: "title" | "about"): string {
 }
 
 /** 4.13: state, instance, undelivered, usage left, same-name sessions. */
-const HEADER = [
-  "SEAT",
-  "KIND",
-  "STATE",
-  "SINCE",
-  "INSTANCE",
-  "UNDELIVERED",
-  "USAGE",
-  "SAME",
-  "NOTE",
-];
+const COLUMNS = [
+  "seat",
+  "kind",
+  "state",
+  "since",
+  "instance",
+  "undelivered",
+  "usage",
+  "same",
+  "note",
+] as const;
+
+/** What the states' words on the page mean, which stay English: in Chinese only. */
+function stateWords(objects: readonly StateObject[], language: Language): string[] {
+  if (language === "en") return [];
+  const say = statusWords(language);
+  const there = (["idle", "working", "blocked", "stopped", "failed"] as const).filter((s) =>
+    objects.some((o) => o.state === s),
+  );
+  if (there.length === 0) return [];
+  return [
+    there
+      .map((s) => say(`is_${s}`))
+      .reduce((all, next) => say("both", { one: ours(all), two: ours(next) })),
+  ];
+}
 
 export const status: Command = {
   name: "status",
@@ -202,15 +247,18 @@ export const status: Command = {
   usage:
     "batolin status [<line>] [--follow]   (--follow keeps following, seats and sources that appear later too)",
   options: { follow: { type: "boolean" } },
+  chinese: true,
   async run(ctx, { values, positionals }) {
-    if (positionals.length > 1) throw new UsageError("give at most one line");
+    const [out, err] = [await ctx.language("stdout"), await ctx.language("stderr")];
+    const say = statusWords(out);
+    if (positionals.length > 1) throw new UsageError(statusWords(err)("one_line"));
     // The line is the connection's (hello `line`): seats and sources may only name their own.
     const line = positionals[0];
     const client = await ctx.connect(line === undefined ? {} : { line });
     // The connection's line: the one given, else (an operator) the current line (4.13).
     if (values["follow"] === true) {
       const on = "line" in client.caller ? client.caller.line : (line ?? "default");
-      return follow(ctx, client, on);
+      return follow(ctx, client, on, { out, err });
     }
     const objects = (await client.request(
       "status.get",
@@ -223,15 +271,15 @@ export const status: Command = {
     // waiting for this device's confirmation (4.13), then this device's wildcard seats (4.8).
     const { head, tail } = ctx.json
       ? { head: [], tail: [] }
-      : await localLines(client, objects, ctx.signal);
-    const words = ctx.json ? null : await askLineWords(client, ctx.signal);
+      : await localLines(client, objects, ctx.signal, out);
+    const words = ctx.json ? null : await askLineWords(client, ctx.signal, out);
     const day = dayOf(objects);
-    const near = day === null ? null : dayText(day, objects[0]?.line ?? "default");
+    const near = day === null ? null : dayText(day, objects[0]?.line ?? "default", out);
     const person = await personLooks(ctx);
-    const state = HEADER.indexOf("STATE");
+    const state = COLUMNS.indexOf("state");
     const rows = () =>
       objects.map((o) => {
-        const cells = row(o);
+        const cells = row(o, out);
         const mark = person ? STATE_MARKS[String(o["state"])] : undefined;
         if (mark !== undefined) cells[state] = `${signOf(mark, ctx.env)} ${cells[state]}`;
         return cells;
@@ -244,14 +292,21 @@ export const status: Command = {
           ...(near === null ? [] : [near]),
           onLine(
             client,
-            objects.length === 0 ? "no seats or sources" : table(HEADER, rows()),
+            objects.length === 0
+              ? say("empty")
+              : table(
+                  COLUMNS.map((c) => say(`h_${c}`)),
+                  rows(),
+                  // English as it always was, whatever is in it.
+                ),
             words,
           ),
-          ...abouts(objects),
+          ...stateWords(objects, out),
+          ...abouts(objects, out),
           ...tail,
         ].join("\n"),
       // The state's column: a seat's name and kind before it, others' words only after.
-      person ? paint(ctx.env, "\\S+ +(?:seat|source) +") : undefined,
+      person ? paint(ctx.env, `\\S+ +(?:${say("seat")}|${say("source")}) +`) : undefined,
     );
     return EXIT.ok;
   },
@@ -267,6 +322,7 @@ async function localLines(
   client: Client,
   seats: readonly StateObject[],
   signal: AbortSignal,
+  language: Language,
 ): Promise<{ head: string[]; tail: string[] }> {
   let s: {
     joins_refused?: unknown;
@@ -287,32 +343,32 @@ async function localLines(
     if (err instanceof RequestError) return { head: [], tail: [] };
     throw err;
   }
-  const waiting = waitingProposals(s.cloud?.confirmable);
+  const waiting = waitingProposals(language, s.cloud?.confirmable);
   const wildcards = Array.isArray(s.wildcard_seats) ? (s.wildcard_seats as WildcardStatus[]) : [];
   const remote = Array.isArray(s.remote_wildcard_seats)
     ? (s.remote_wildcard_seats as { line: string; prefix: string }[])
     : [];
-  const forYou = forYouLine(s.for_you);
+  const forYou = forYouLine(s.for_you, language);
   const head = [
     ...(forYou === null ? [] : [forYou]),
     ...(waiting === null ? [] : [waiting]),
-    ...waitingInvites(s).map(waitingInviteLine),
-    ...waitingOpenings(s).map(waitingOpeningLine),
-    ...wildcards.map(wildcardLine),
-    ...remote.map(remoteWildcardLine),
+    ...waitingInvites(s).map((i) => waitingInviteLine(i, language)),
+    ...waitingOpenings(s).map((o) => waitingOpeningLine(o, language)),
+    ...wildcards.map((w) => wildcardLine(w, language)),
+    ...remote.map((w) => remoteWildcardLine(w, language)),
   ];
   const tail = joinsRefused(s).map((r) => {
     const its = seats.find((o) => o["line"] === r.line && o["seat"] === r.seat)?.["session_name"];
-    return joinRefusedLine(r, typeof its === "string" ? its : null);
+    return joinRefusedLine(r, typeof its === "string" ? its : null, language);
   });
   return {
     head,
     tail: [
-      ...stoppedRemovals(s).map(stoppedRemovalText),
-      ...endingLines(s).map(endingLineText),
-      ...undeclaredSeats(s).map((u) => undeclaredSeatText(u)),
+      ...stoppedRemovals(s).map((r) => stoppedRemovalText(r, language)),
+      ...endingLines(s).map((e) => endingLineText(e, language)),
+      ...undeclaredSeats(s).map((u) => undeclaredSeatText(u, language)),
       ...tail,
-      ...unclaimedNames(s).map(unclaimedNameLine),
+      ...unclaimedNames(s).map((u) => unclaimedNameLine(u, language)),
     ],
   };
 }
@@ -332,7 +388,9 @@ const GONE_REASONS: ReadonlySet<string> = new Set(["released", "not_joined"]);
 export function followPrinter(
   ctx: Pick<CommandContext, "json" | "emit" | "stdout" | "stderr">,
   line: string,
+  { out, err }: { out: Language; err: Language },
 ): (event: Record<string, unknown>) => void {
+  const say = statusWords(out);
   /** The names shown and not gone; after a lost, those sent again (the rest are gone). */
   const shown = new Set<string>();
   let resent: Set<string> | null = null;
@@ -342,7 +400,7 @@ export function followPrinter(
   const wait = () => {
     if (shown.size > 0 || waiting) return;
     waiting = true;
-    ctx.stdout.write(`waiting for seats or sources on line ${line}\n`);
+    ctx.stdout.write(`${say("waits", { line })}\n`);
   };
   return (event) => {
     if (ctx.json) {
@@ -354,9 +412,9 @@ export function followPrinter(
       shown.add(o.seat);
       resent?.add(o.seat);
       waiting = false;
-      const r = row(o);
-      const cell = (name: string) => r[HEADER.indexOf(name)] ?? "";
-      const parts = [cell("SINCE"), cell("SEAT"), cell("STATE"), cell("INSTANCE"), cell("NOTE")];
+      const r = row(o, out);
+      const cell = (name: (typeof COLUMNS)[number]) => r[COLUMNS.indexOf(name)] ?? "";
+      const parts = [cell("since"), cell("seat"), cell("state"), cell("instance"), cell("note")];
       const text = parts.filter((c) => c !== "").join("  ");
       if (printed.get(o.seat) === text) return;
       printed.set(o.seat, text);
@@ -367,14 +425,15 @@ export function followPrinter(
       shown.delete(seat);
       resent?.delete(seat);
       printed.delete(seat);
-      ctx.stdout.write(`${seat}  gone (${GONE_REASONS.has(reason) ? reason : "unknown"})\n`);
+      const why = GONE_REASONS.has(reason) ? reason : "unknown";
+      ctx.stdout.write(`${say("gone", { seat, reason: why })}\n`);
       wait();
     } else if (event["event"] === "synced") {
       if (resent !== null) {
         for (const seat of [...shown].sort()) {
           if (resent.has(seat)) continue;
           shown.delete(seat);
-          ctx.stdout.write(`${seat}  gone (unknown)\n`);
+          ctx.stdout.write(`${say("gone", { seat, reason: "unknown" })}\n`);
         }
         resent = null;
       }
@@ -383,7 +442,7 @@ export function followPrinter(
       resent = new Set();
       printed.clear();
       ctx.stderr.write(
-        `batolin: ${String(event["count"])} updates were dropped: this reader fell behind; the current states follow\n`,
+        `batolin: ${statusWords(err)("dropped", { count: String(event["count"]) })}\n`,
       );
     }
   };
@@ -394,9 +453,14 @@ export function followPrinter(
  * connection ends (4: the local process stopped, or caller_changed; not reconnected); what it
  * prints is followPrinter's.
  */
-async function follow(ctx: CommandContext, client: Client, line: string): Promise<number> {
+async function follow(
+  ctx: CommandContext,
+  client: Client,
+  line: string,
+  languages: { out: Language; err: Language },
+): Promise<number> {
   if (!ctx.json) ctx.stdout.write(onLine(client, ""));
-  const stream = await client.stream("status.follow", {}, followPrinter(ctx, line), {
+  const stream = await client.stream("status.follow", {}, followPrinter(ctx, line, languages), {
     signal: ctx.signal,
   });
   const interrupted = new Promise<null>((resolve) => {
@@ -408,7 +472,7 @@ async function follow(ctx: CommandContext, client: Client, line: string): Promis
     await stream.close().catch(() => {});
     throw new AbortedError("status --follow", ctx.signal.reason);
   }
-  ctx.stderr.write(`batolin: the status stream ended: ${ended.reason}\n`);
+  ctx.stderr.write(`batolin: ${statusWords(languages.err)("ended", { why: ended.reason })}\n`);
   return EXIT.unreachable;
 }
 
@@ -418,7 +482,7 @@ const list = (items: string[]) => (items.length === 0 ? "none" : items.join("; "
 /** What `seat show` prints of a state object (exported for tests). */
 export function showSeat(o: StateObject): string {
   // On another device: where, and why its state is not known (4.14).
-  const where = remoteNote(o);
+  const where = remoteNote(o, statusWords("en"));
   const since = o.since === null ? "-" : shown(o.since);
   if (isSource(o)) {
     return [
@@ -433,6 +497,7 @@ export function showSeat(o: StateObject): string {
   const open = o["open"] as { argv: string[]; env: Record<string, string> } | null;
   // Operators only (4.14 `attach`): absent to anyone else, and then not shown.
   const attach = o["attach"] as { argv: string[]; env: Record<string, string> } | null | undefined;
+  const stopped = turnStopped(o["attention"], "en");
   const sameName =
     (o["same_name"] as { session_id: string; pid: number | null; name: string }[]) ?? [];
   return [
@@ -467,10 +532,15 @@ export function showSeat(o: StateObject): string {
       : []),
     `usage: ${list(usageText(o["usage"]))}`,
     `waiting for: ${shown(String(o["waiting_for"] ?? "-"))}`,
+    ...(stopped === null ? [] : [`${stopped.text} (since ${stopped.since})`]),
     `same-name sessions: ${list(sameName.map((s) => `${quoted(s.name)} (session ${seen(s.session_id)}${s.pid === null ? "" : `, pid ${s.pid}`})`))}`,
     `session name: ${typeof o["name_mismatch"] === "string" ? `${quoted(o["name_mismatch"])} (not this seat's)` : "-"}`,
-    ...(typeof o["reply_blocked"] === "string" ? [blockedNote(o["reply_blocked"])] : []),
-    `launcher: ${waitingForSession(o["launcher"], o.seat, o.line) ?? launcherText(o["launcher"]) ?? "-"}`,
+    ...(typeof o["reply_blocked"] === "string"
+      ? [blockedNote(o["reply_blocked"], "en", hostOf(o))]
+      : []),
+    ...(o["host_note"] ? [hostNote(o["host_note"] as HostNoteView, "en")] : []),
+    ...(o["session_not_found"] === true ? [statusWords("en")("not_found")] : []),
+    `launcher: ${launcherSays(o, "en") ?? "-"}`,
     `open: ${open === null ? "-" : openText(open)}`,
     ...(attach === undefined ? [] : [`attach: ${attach === null ? "-" : openText(attach)}`]),
   ].join("\n");

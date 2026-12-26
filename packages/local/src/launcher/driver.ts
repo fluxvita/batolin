@@ -44,7 +44,8 @@ export interface LaunchEvent {
     argv: string[];
     cwd: string;
     permission_mode: string | null;
-    prompt: string | null;
+    /** Empty when the declaration has none, never null: the adapter then sends its host none. */
+    prompt: string;
     env: Record<string, string>;
     /** 4.15 `start.options`, as checked against the adapter's declaration. */
     options: Record<string, string>;
@@ -755,9 +756,9 @@ export class Launcher implements AdapterListener {
   // ---- planning ----
 
   /** The endpoints of sandboxed seats (4.14): given once the local process has them. */
-  private access: Pick<SeatAccess, "open" | "keep" | "blocked" | "has"> | null = null;
+  private access: Pick<SeatAccess, "open" | "keep" | "blocked" | "has" | "needs"> | null = null;
 
-  useSeatAccess(access: Pick<SeatAccess, "open" | "keep" | "blocked" | "has">): void {
+  useSeatAccess(access: Pick<SeatAccess, "open" | "keep" | "blocked" | "has" | "needs">): void {
     this.access = access;
   }
 
@@ -771,6 +772,16 @@ export class Launcher implements AdapterListener {
   ownEndpoint(line: string, seat: string): boolean {
     const l = this.o.records.active().find((r) => r.line === line && r.seat === seat);
     return l !== undefined && this.access?.has(l.launch) === true;
+  }
+
+  /** Whether the seat is ours and is to reach batolin by an endpoint of its own alone (4.2). */
+  ownEndpointOnly(line: string, seat: string): boolean {
+    const l = this.o.records.active().find((r) => r.line === line && r.seat === seat);
+    const spec = l === undefined ? null : parseRunSpec(l.runSpec);
+    if (l === undefined) return false;
+    // Not known how it was started: not let in, rather than past what decides whether it may send.
+    if (spec === null) return true;
+    return this.access?.needs(l.kind, spec.permission_mode) === true;
   }
 
   private planOnce(): void {
@@ -1138,7 +1149,7 @@ export class Launcher implements AdapterListener {
         argv: [...spec.argv],
         cwd: spec.cwd,
         permission_mode: spec.permission_mode,
-        prompt: spec.prompt,
+        prompt: spec.prompt ?? "",
         options: { ...spec.options },
         env: this.outsideWritable(
           l,
@@ -1276,7 +1287,7 @@ export class Launcher implements AdapterListener {
         argv: [...start.argv],
         cwd: start.cwd,
         permission_mode: start.permission_mode,
-        prompt: start.prompt,
+        prompt: start.prompt ?? "",
         env,
         options: { ...start.options },
       },

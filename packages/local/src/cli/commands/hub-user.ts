@@ -15,6 +15,8 @@ import { viaHub } from "../hub-connection.ts";
 import { personTime } from "../person-time.ts";
 import { visible } from "../picker.ts";
 import { type Submitted, showable } from "../proposal-wait.ts";
+import type { Language } from "../words/catalogue.ts";
+import { confirmWords } from "../words/confirm.ts";
 import { expiresIn } from "./collaborators.ts";
 import { invitationAsked, listed, THEN_ASK_THEM, takenPrefix } from "./invites.ts";
 
@@ -33,30 +35,38 @@ function addressOf(ctx: CommandContext): string | null {
 }
 
 /** What the administrator reads with the code: it is shown this once. */
-export function pairCodeText(name: string, code: string, address: string | null): string {
+export function pairCodeText(
+  name: string,
+  code: string,
+  address: string | null,
+  language: Language,
+): string {
+  const say = confirmWords(language);
+  const account = `lan:${name}`;
   return [
-    `added lan:${name}. This is their pairing code. It is shown only now, works once, and for 24 hours:`,
+    say("code_added", { account }),
     "",
     `  ${code}`,
     "",
-    `Give it to ${name} yourself, by a way you trust: whoever uses it first is lan:${name}. On their computer:`,
-    `  batolin device join --lan ${address ?? "<this hub's address>"} --pair -`,
-    "It asks for the code there, so that the code does not stay in the shell's history.",
-    "You are told when it is used. Lost, or not used in time: run this command again for a new one.",
+    say("code_give", { name, account }),
+    `  batolin device join --lan ${address ?? say("code_address")} --pair -`,
+    say("code_asks"),
+    say("code_told", { name }),
   ].join("\n");
 }
 
 /** What the administrator reads with a reset code: it is shown this once. */
-export function resetCodeText(name: string, code: string): string {
+export function resetCodeText(name: string, code: string, language: Language): string {
+  const say = confirmWords(language);
   return [
-    `lan:${name}'s confirm keys are void. This is their reset code. It is shown only now, works once, and for an hour:`,
+    say("reset_done", { account: `lan:${name}` }),
     "",
     `  ${code}`,
     "",
-    `Give it to ${name} yourself, by a way you trust. On one of their computers:`,
+    say("reset_give", { name }),
     "  batolin device confirm-key reset --code -",
-    "It asks for the code there, so that the code does not stay in the shell's history.",
-    "You are told when it is used. Lost, or not used in time: run this command again for a new one.",
+    say("code_asks"),
+    say("reset_told", { name }),
   ].join("\n");
 }
 
@@ -106,10 +116,16 @@ async function codeConfirmed(
   const client = await ctx.connect();
   let submitted: Submitted;
   try {
-    submitted = (await viaHub(ctx, client, "cloud.propose", {
-      kind: o.kind,
-      params: { name: o.name, ...(o.invite === undefined ? {} : { invite: o.invite }) },
-    })) as Submitted;
+    submitted = (await viaHub(
+      ctx,
+      client,
+      "cloud.propose",
+      {
+        kind: o.kind,
+        params: { name: o.name, ...(o.invite === undefined ? {} : { invite: o.invite }) },
+      },
+      "en",
+    )) as Submitted;
   } catch (err) {
     if (err instanceof RequestError && o.refused !== undefined) throw o.refused(err);
     throw err;
@@ -124,7 +140,8 @@ async function codeConfirmed(
     submitted,
     kind: o.kind,
     passphraseFile,
-    ask: inTerminal(ctx) ? (q) => askInTerminal(ctx, q) : null,
+    language: "en",
+    ask: inTerminal(ctx) ? (q) => askInTerminal(ctx, q, "en") : null,
     onAnswer: (answer) => {
       code = answer[o.field];
       reason = answer["reason"];
@@ -171,7 +188,7 @@ export async function resetByAdministrator(
   });
   if (typeof code === "number") return code;
   ctx.emit({ state: "reset", account: `lan:${name}`, reset_code: code }, () =>
-    resetCodeText(name, code),
+    resetCodeText(name, code, "en"),
   );
   return EXIT.ok;
 }
@@ -208,7 +225,7 @@ export const hubUserAdd: Command = {
     const address = addressOf(ctx);
     const still = await stillInvited(ctx, name);
     ctx.emit({ state: "added", account: `lan:${name}`, pair_code, address }, () =>
-      [pairCodeText(name, pair_code, address), ...still].join("\n"),
+      [pairCodeText(name, pair_code, address, "en"), ...still].join("\n"),
     );
     return EXIT.ok;
   },
@@ -217,7 +234,7 @@ export const hubUserAdd: Command = {
 /** The invitations this account has to lines of one's own, made with a code before: still there. */
 async function stillInvited(ctx: CommandContext, name: string): Promise<string[]> {
   try {
-    const { sent } = await listed(await lanDevice(ctx, "batolin hub user add", false));
+    const { sent } = await listed(await lanDevice(ctx, "batolin hub user add", "en", false));
     return sent
       .filter((i) => i.user === `lan:${name}`)
       .map(
@@ -239,7 +256,7 @@ async function addAndInvite(
 ): Promise<number> {
   if (!isName(line)) throw new UsageError("--line is a line's name");
   const expires_in = expiresIn(values["expires"] as string | undefined);
-  await lanDevice(ctx, "batolin hub user add");
+  await lanDevice(ctx, "batolin hub user add", "en");
   const elsewhere = `this computer does not take part in ${line}: nothing was done. Run this on one that does, or: batolin device lines add ${line}`;
   const notYours = `${line} is not yours, so you cannot invite to it: nothing was done, and no account was added. Add the account alone (batolin hub user add ${name}); the line's owner invites them`;
   const refused = (message: string) => new RequestError({ code: "not_allowed", message });
@@ -278,7 +295,7 @@ async function addAndInvite(
   const until = personTime(Date.now() / 1000 + expires_in);
   ctx.emit({ state: "added", account: `lan:${name}`, pair_code, address, invited: line }, () =>
     [
-      pairCodeText(name, pair_code, address),
+      pairCodeText(name, pair_code, address, "en"),
       `They are invited to ${line}, too: once they have joined with this code, the same command asks them whether they accept, until ${until}.`,
       ...(open === null ? [] : [THEN_ASK_THEM]),
     ].join("\n"),
@@ -292,7 +309,7 @@ export const hubUserLs: Command = {
   usage: "batolin hub user ls",
   async run(ctx, { positionals }) {
     if (positionals.length > 0) throw new UsageError("takes no arguments");
-    const d = await lanDevice(ctx, "batolin hub user ls", false);
+    const d = await lanDevice(ctx, "batolin hub user ls", "en", false);
     const users = (await d.control("user.list")) as unknown as ListedUser[];
     ctx.emit(users, () =>
       users

@@ -194,7 +194,7 @@ describe("user.add", () => {
     assert.deepEqual(content.params["never_connected"], [
       { device: device.id, device_name: "alice-laptop" },
     ]);
-    const said = confirmPage(content);
+    const said = confirmPage(content, "en");
     const at = said.findIndex((l) => l.includes("never connected"));
     assert.deepEqual(said.slice(at + 1, at + 4), [
       "  device name:",

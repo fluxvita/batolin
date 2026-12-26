@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import {
   chmodSync,
+  chownSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
@@ -24,8 +25,11 @@ import {
   hookEntryScript,
   inTemporaryPlace,
   isHookEntryFile,
+  othersMayWrite,
   readHookEntry,
+  type Unsafe,
   unsafePath,
+  unsafeText,
   writeHookEntry,
 } from "../src/hook-entry.ts";
 import { localParts } from "../src/local/process.ts";
@@ -57,6 +61,8 @@ function rig(t: TestContext, version = VERSION) {
 }
 
 const safe = () => null;
+
+const why = (u: Unsafe | null) => (u === null ? "" : unsafeText(u, "en"));
 
 describe("the entry's text", () => {
   // Fails if the entry does not set BATOLIN_HOME and run the Node.js and entry file by absolute
@@ -94,17 +100,102 @@ describe("writing the entry", () => {
   // all); or either case does not say why.
   it("an unsafe target: the entry kept; a first entry written all the same", (t) => {
     const r = rig(t);
-    const unsafe = (path: string) => (path === r.node ? `${r.node} is writable by others` : null);
+    const bad = (path: string): Unsafe => ({ path, how: "writable", mode: "777" });
+    const unsafe = (path: string) => (path === r.node ? bad(path) : null);
     const first = writeHookEntry(r.home, r, undefined, unsafe);
-    assert.deepEqual(first, { written: true, unsafe: `${r.node} is writable by others` });
+    assert.deepEqual(first, { written: true, unsafe: bad(r.node) });
     const before = readFileSync(hookEntryPath(r.home), "utf8");
     const other = join(r.root, "node2");
     writeFileSync(other, "", { mode: 0o755 });
     const again = writeHookEntry(r.home, { ...r, node: other }, undefined, (p) =>
-      p === other ? "bad" : null,
+      p === other ? bad(p) : null,
     );
-    assert.deepEqual(again, { written: false, unsafe: "bad" });
+    assert.deepEqual(again, { written: false, unsafe: bad(other) });
     assert.equal(readFileSync(hookEntryPath(r.home), "utf8"), before, "kept as it was");
+  });
+
+  // Fails if hooks whose Node.js or entry file is gone stay broken because the new target fails the
+  // check (an upgrade of Node.js on such a computer); or if an entry that still runs, one that
+  // cannot be looked at, or one whose new target is not there either, is touched.
+  it("an unsafe target: written over an entry whose own is gone, and no other", (t) => {
+    const r = rig(t);
+    const bad = (path: string): Unsafe => ({ path, how: "writable", mode: "775" });
+    const file = (name: string) => {
+      const dir = join(r.root, name);
+      mkdirSync(dir);
+      writeFileSync(join(dir, "node"), "", { mode: 0o755 });
+      return join(dir, "node");
+    };
+    const [old, next] = [file("26.1"), file("26.2")];
+    const again = (node: string) => writeHookEntry(r.home, { ...r, node }, undefined, bad).written;
+    writeHookEntry(r.home, { ...r, node: old }, undefined, bad);
+    assert.equal(again(next), false, "the old one is there");
+    chmodSync(join(r.root, "26.1"), 0o000);
+    assert.equal(again(next), false, "it cannot be told that it is gone");
+    chmodSync(join(r.root, "26.1"), 0o700);
+    rmSync(join(r.root, "26.1"), { recursive: true });
+    assert.equal(again(join(r.root, "26.2", "none")), false, "nothing to run there");
+    const done = writeHookEntry(r.home, { ...r, node: next }, undefined, bad);
+    assert.deepEqual(done, { written: true, unsafe: bad(next) }, "written, and said all the same");
+    assert.equal(readHookEntry(r.home)?.node, next);
+    // The entry file gone, the same.
+    rmSync(r.main);
+    const main = join(r.root, "main2.js");
+    writeFileSync(main, "");
+    assert.equal(writeHookEntry(r.home, { node: next, main }, undefined, bad).written, true);
+  });
+
+  // Fails if macOS's group admin, whose members can write anywhere by sudo, counts as others; or if
+  // anything more is let through with it: others, another group, another system.
+  it("othersMayWrite: all but macOS's group admin alone", () => {
+    const may = (mode: number, gid: number, on: NodeJS.Platform) =>
+      othersMayWrite({ mode: 0o40000 | mode, gid }, on);
+    assert.equal(may(0o775, 80, "darwin"), false);
+    assert.equal(may(0o755, 20, "darwin"), false);
+    assert.equal(may(0o777, 80, "darwin"), true, "others too");
+    assert.equal(may(0o757, 80, "darwin"), true, "others");
+    assert.equal(may(0o775, 20, "darwin"), true, "another group");
+    assert.equal(may(0o775, 80, "linux"), true, "another system");
+  });
+
+  // Fails if, with Homebrew's Node.js (its Cellar writable by the group admin), doctor warns, or the
+  // entry stays at the Node.js of before an upgrade; or if what belongs to somebody else, or is
+  // writable by all, passes for being in that group.
+  it("Homebrew's Node.js upgraded: the entry follows, and doctor does not warn", (t) => {
+    if (process.platform !== "darwin" || process.getgroups?.().includes(80) !== true) {
+      t.skip("for a macOS account of the group admin");
+      return;
+    }
+    const base = [tmpdir(), process.cwd()]
+      .map((d) => realpathSync(d))
+      .find((d) => unsafePath(d) === null);
+    if (base === undefined) {
+      t.skip("no directory here passes the ownership check by itself");
+      return;
+    }
+    const root = realpathSync(mkdtempSync(join(base, ".bl-entry-brew-")));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const cellar = join(root, "Cellar");
+    mkdirSync(cellar);
+    chownSync(cellar, -1, 80);
+    chmodSync(cellar, 0o775);
+    const node = (version: string) => {
+      mkdirSync(join(cellar, version));
+      writeFileSync(join(cellar, version, "node"), "", { mode: 0o755 });
+      return join(cellar, version, "node");
+    };
+    const main = join(root, "main.js");
+    writeFileSync(main, "");
+    const home = join(root, "data");
+    mkdirSync(home, { mode: 0o700 });
+    const [old, next] = [node("26.1"), node("26.2")];
+    assert.deepEqual(writeHookEntry(home, { node: old, main }), { written: true, unsafe: null });
+    assert.deepEqual(writeHookEntry(home, { node: next, main }), { written: true, unsafe: null });
+    assert.equal(readHookEntry(home)?.node, next);
+    assert.doesNotMatch(hookEntryProblems("en", home).join("\n"), /ownership check/);
+    assert.match(why(unsafePath(next, 1)), /is owned by/, "whoever the group is");
+    chmodSync(cellar, 0o777);
+    assert.match(why(unsafePath(next)), /is writable by group or other \(mode 777\)/);
   });
 
   // Fails if a directory group or others may write, above the file, is not named; or a file not
@@ -116,8 +207,8 @@ describe("writing the entry", () => {
     chmodSync(open, 0o777);
     const file = join(open, "in", "node");
     writeFileSync(file, "");
-    assert.match(unsafePath(file) ?? "", new RegExp(`^${open} is writable by group or other`));
-    assert.match(unsafePath(join(r.root, "nowhere")) ?? "", /is not there/);
+    assert.match(why(unsafePath(file)), new RegExp(`^${open} is writable by group or other`));
+    assert.match(why(unsafePath(join(r.root, "nowhere"))), /is not there/);
   });
 });
 
@@ -127,14 +218,14 @@ describe("doctor's look at the entry", () => {
   // batolin start as what to do.
   it("missing, gone, another version, a temporary place: warnings naming batolin start", (t) => {
     const r = rig(t, "0.0.1-other");
-    assert.match(hookEntryProblems(r.home).join("\n"), /no hook entry .*: run batolin start/);
+    assert.match(hookEntryProblems("en", r.home).join("\n"), /no hook entry .*: run batolin start/);
     writeHookEntry(r.home, r, undefined, safe);
-    const found = hookEntryProblems(r.home).join("\n");
+    const found = hookEntryProblems("en", r.home).join("\n");
     assert.match(found, /runs batolin 0\.0\.1-other, this command line is .*: run batolin start/);
     // The stand-ins are in the temporary directory: a session's npx batolin would be too.
     assert.match(found, /in a temporary place or a package runner's cache/);
     rmSync(r.node);
-    assert.match(hookEntryProblems(r.home).join("\n"), /runs a Node\.js that is gone/);
+    assert.match(hookEntryProblems("en", r.home).join("\n"), /runs a Node\.js that is gone/);
   });
 
   // Fails if a path of a package runner's cache or of the temporary directory is not told apart
@@ -177,7 +268,7 @@ describe("after review: links, line breaks, atomic writes", () => {
     const link = join(root, "node-link");
     symlinkSync(real, link);
     assert.equal(unsafePath(root), null, "the link's own path passes");
-    assert.match(unsafePath(link) ?? "", new RegExp(`^${open} is writable by group or other`));
+    assert.match(why(unsafePath(link)), new RegExp(`^${open} is writable by group or other`));
   });
 
   // Fails if paths holding a line break cannot be read back from the entry (doctor, hook print
@@ -218,13 +309,13 @@ describe("after review: links, line breaks, atomic writes", () => {
     assert.throws(() => writeHookEntry(r.home, r, undefined, safe));
     assert.equal(readFileSync(elsewhere, "utf8"), "#!/bin/sh\n", "not written through");
     assert.match(
-      hookEntryProblems(r.home).join("\n"),
+      hookEntryProblems("en", r.home).join("\n"),
       /is a symbolic link.*delete it, then run batolin start/,
     );
     rmSync(hookEntryPath(r.home));
     writeHookEntry(r.home, r, undefined, safe);
     linkSync(hookEntryPath(r.home), join(r.root, "second-name"));
-    assert.match(hookEntryProblems(r.home).join("\n"), /has 2 hard links.*delete it/);
+    assert.match(hookEntryProblems("en", r.home).join("\n"), /has 2 hard links.*delete it/);
   });
 
   // Fails if the paths that fail the ownership check are not reported when other problems are
@@ -233,9 +324,12 @@ describe("after review: links, line breaks, atomic writes", () => {
     const r = rig(t, "0.0.1-other");
     writeHookEntry(r.home, r, undefined, safe);
     chmodSync(r.root, 0o777);
-    const found = hookEntryProblems(r.home).join("\n");
+    const found = hookEntryProblems("en", r.home).join("\n");
     assert.match(found, /runs batolin 0\.0\.1-other/);
     assert.match(found, /does not pass the ownership check.*writable by group or other/);
+    const chinese = hookEntryProblems("zh", r.home).join("\n");
+    assert.match(chinese, /归属检查没有通过：同组的人或者别的用户能改 \S+（权限 777）/);
+    assert.doesNotMatch(chinese, /writable|group/);
   });
 });
 

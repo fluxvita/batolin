@@ -16,6 +16,7 @@ import { join } from "node:path";
 import type { AdapterEvent, AdapterHello } from "../claude-code/link.ts";
 import { type AdapterLink, type Connect, RequestError } from "../claude-code/link.ts";
 import type { DeliverEvent, InstanceRef, LaunchEvent, LaunchStart } from "../claude-code/types.ts";
+import { cwdPart } from "../claude-code/types.ts";
 import { hostCommand } from "../host-command.ts";
 import { AmbiguousRecord, TranscriptStreams } from "../transcript.ts";
 import { type BatchOptions, type BatchResult, runBatch, SESSION_ID } from "./batch.ts";
@@ -310,19 +311,28 @@ export class CodexAdapter {
     const controller = new AbortController();
     if (event.resume !== null) this.batches.set(event.resume, controller);
     let reported: Promise<unknown> = Promise.resolve();
-    const result = await this.runOne(
-      {
-        ...info,
-        resume: event.resume,
-        prompt: event.start.prompt.trim() === "" ? DEFAULT_START_PROMPT : event.start.prompt,
-        onRead: (id) => {
-          this.batches.set(id, controller);
-          this.launched.set(id, info);
-          reported = this.reportStarted(event, id);
+    let result: BatchResult;
+    try {
+      result = await this.runOne(
+        {
+          ...info,
+          resume: event.resume,
+          prompt: event.start.prompt.trim() === "" ? DEFAULT_START_PROMPT : event.start.prompt,
+          onRead: (id) => {
+            this.batches.set(id, controller);
+            this.launched.set(id, info);
+            reported = this.reportStarted(event, id);
+          },
         },
-      },
-      controller,
-    );
+        controller,
+      );
+    } catch (error) {
+      // Not left as running, or the session could never be gone on with; and nothing of it runs on
+      // beside the next. The link reports it.
+      controller.abort();
+      for (const [id, c] of this.batches) if (c === controller) this.batches.delete(id);
+      throw error;
+    }
     await reported;
     if (!result.read) {
       const why = result.error ?? "Codex did not take the first batch";
@@ -490,6 +500,8 @@ export class CodexAdapter {
             status: null,
             state: null,
             host_env: this.envOf(i.session_id),
+            // Each batch runs there.
+            ...cwdPart(this.launched.get(i.session_id)?.cwd),
           })),
         listed: [],
       });

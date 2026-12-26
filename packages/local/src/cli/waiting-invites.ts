@@ -3,11 +3,14 @@
 
 import type { WaitingInvite } from "../cloud/waiting-invites.ts";
 import { personTime } from "./person-time.ts";
+import type { Language } from "./words/catalogue.ts";
+import { sharedWords } from "./words/shared.ts";
 
 /** local.status's `invites`; an earlier local process gives none. */
 export const waitingInvites = (s: { invites?: unknown }): WaitingInvite[] =>
   Array.isArray(s.invites) ? (s.invites as WaitingInvite[]) : [];
 
-export const waitingInviteLine = (i: WaitingInvite): string =>
-  `${i.inviter} invites you to the line ${i.line}, until ${personTime(i.expires / 1000)}: ` +
-  `batolin invite accept ${i.line} (it says what that means first), or batolin invite decline ${i.line}`;
+export const waitingInviteLine = (i: WaitingInvite, language: Language): string =>
+  sharedWords(language)("invites_you", {
+    ...{ who: i.inviter, line: i.line, time: personTime(i.expires / 1000) },
+  });

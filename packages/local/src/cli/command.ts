@@ -5,6 +5,7 @@
 import type { Readable, Writable } from "node:stream";
 import type { ParseArgsOptionsConfig } from "node:util";
 import type { Client } from "../client.ts";
+import type { Language } from "./language.ts";
 
 /** Exit codes (4.13): an outside contract, since sessions branch on them. */
 export const EXIT = {
@@ -41,6 +42,11 @@ export interface Command {
    * (the hook, which must never affect the session it runs in, 4.11).
    */
   quiet?: boolean;
+  /**
+   * Said in Chinese too, all of it (decision 0054, 4): to a person whose terminal is Chinese, its
+   * usage errors are as well. One without it is English throughout.
+   */
+  chinese?: true;
   /** Not listed by `batolin help` (an internal command another batolin process runs). */
   hidden?: boolean;
   /**
@@ -73,6 +79,13 @@ export interface CommandContext {
    * session variables cleared (4.13 "接入命令").
    */
   inHostSession?: () => Promise<boolean>;
+  /**
+   * The language of what is written there (language.ts languageFor): `zh` for a person at a terminal
+   * whose system or choice says so, else `en`. Found out once for each stream, when first asked.
+   */
+  language: (stream: "stdout" | "stderr") => Promise<Language>;
+  /** The builtin host this command runs in by its process tree (session-env.ts hostOfSession). */
+  hostAbove?: () => Promise<string | null>;
   /** The global --line, when given (a command that takes a line name itself reads it here). */
   line?: string;
   /**

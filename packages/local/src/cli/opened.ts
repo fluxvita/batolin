@@ -6,14 +6,17 @@ import { quoted } from "../names.ts";
 import { nameLines } from "./names.ts";
 import { personTime } from "./person-time.ts";
 import { visible } from "./picker.ts";
+import { inARow, type Language, ours } from "./words/catalogue.ts";
+import type { PageWords } from "./words/confirm-page.ts";
+import { openedWords } from "./words/opened.ts";
 
 /** The owner's names, as a person writes them: a prefix with `*` after it. */
-export function namesOpened(match: unknown): string {
+export function namesOpened(match: unknown, language: Language = "en"): string {
   const one = (m: unknown) => {
     const prefix = (m as { prefix?: unknown } | null)?.prefix;
     return visible(typeof prefix === "string" ? `${prefix}*` : String(m));
   };
-  return (Array.isArray(match) ? match : []).map(one).join(", ");
+  return inARow((Array.isArray(match) ? match : []).map(one), language);
 }
 
 /** `--open`'s names as the rules write them; null for what is no name, nor a prefix and `*`. */
@@ -26,19 +29,17 @@ export function namesToOpen(given: readonly string[]): (string | { prefix: strin
   return out.some((x) => x === null) ? null : (out as (string | { prefix: string })[]);
 }
 
-const WRONG =
-  "  another code, or a computer they do not know: somebody else may have used their pairing code. Do not confirm, and tell this hub's administrator";
-
 /** The computers of a page: each by the name it gave itself, its check code, and when it came in. */
 export function computersToAskOf(
   devices: readonly { name?: unknown; check_code: string; joined?: unknown }[],
+  say: PageWords,
 ): string[] {
   return [
     ...devices.flatMap((d) => [
-      ...nameLines("device name", d.name),
-      `  its check code: ${visible(d.check_code)}, joined at ${personTime(d.joined)}`,
+      ...nameLines(say("device_name"), d.name),
+      `  ${say("code_joined", { code: visible(d.check_code), time: personTime(d.joined) })}`,
     ]),
-    WRONG,
+    `  ${say("ask_wrong")}`,
   ];
 }
 
@@ -46,11 +47,11 @@ export const waitingOpenings = (s: { openings?: unknown }): WaitingOpening[] =>
   Array.isArray(s.openings) ? (s.openings as WaitingOpening[]) : [];
 
 /** What status, doctor and the notice say of one that waits. */
-export function waitingOpeningLine(o: WaitingOpening): string {
+export function waitingOpeningLine(o: WaitingOpening, language: Language): string {
   if (o.role === "invited") {
-    return `${o.line}: ${o.user} still has to confirm which computer is yours; until then your seats and theirs cannot write to each other`;
+    return openedWords(language)("theirs_to_confirm", { line: o.line, user: o.user });
   }
-  return acceptedWaits(o.line, o.user, o.devices ?? [], o.until);
+  return acceptedWaits(o.line, o.user, o.devices ?? [], o.until, language);
 }
 
 export function acceptedWaits(
@@ -58,12 +59,15 @@ export function acceptedWaits(
   user: string,
   devices: readonly { device_name: string; check_code: string }[],
   until: number | undefined,
+  language: Language,
 ): string {
-  const on = devices.map((d) => `${quoted(d.device_name)} (check code ${visible(d.check_code)})`);
-  const ask =
-    on.length === 0
-      ? "confirm whose computer it is"
-      : `ask them whether ${on.length === 1 ? "it is" : "they are"} theirs, then`;
-  const end = until === undefined ? "" : `; after ${personTime(until / 1000)} it is not opened`;
-  return `${user} accepted ${line}${on.length === 0 ? "" : `, on ${on.join(", ")}`}: ${ask}: batolin invite open ${line} --to ${user.replace(/^lan:/, "")}. Until then, no message passes${end}`;
+  const say = openedWords(language);
+  const on = devices.map((d) =>
+    say("with_code", { device: quoted(d.device_name), code: visible(d.check_code) }),
+  );
+  const given = { user, line, name: user.replace(/^lan:/, "") };
+  const end = ours(until === undefined ? "" : say("not_after", { time: personTime(until / 1000) }));
+  if (on.length === 0) return say("accepted", { ...given, end });
+  const all = { ...given, end, devices: inARow(on, language) };
+  return on.length === 1 ? say("accepted_on", all) : say("accepted_on_several", all);
 }

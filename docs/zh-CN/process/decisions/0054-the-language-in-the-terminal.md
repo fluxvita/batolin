@@ -44,6 +44,7 @@
 4. macOS 界面语言的第一个（`AppleLanguages`）；
 5. `LANG`。
 
+- **终端写明了不是 UTF-8 的（第 1 节），排在这五样前面，一律英文**，`BATOLIN_LANG` 和人选过的也压不过它：选过中文的人在那种终端里看到的照样是乱码。
 - `C`、`POSIX`（连同 `C.UTF-8`）没有说是哪种语言，跳过。
 - `BATOLIN_LANG`、`language.json` 里是不认识的值，或者 `language.json` 读不出的，跳过、看下一项，不报错、不停下：语言不该让一条命令做不成。`doctor` 提一句（`info`），写明是哪一处、认得哪几个值。`batolin language` 后面写了不认识的值是用法错误，当场拒绝。
 - 中文的都给简体，别的语言都给英文。
@@ -75,9 +76,9 @@
 
 次序：
 
-1. 目录、选语言、测试；`device join`、`device approve`、`confirm`、`hub start`，然后是 `start`；
+1. 目录、选语言、测试；`confirm`、`batolin language`、`device join`、`device approve`、`hub start`，然后是 `doctor`、`start`、`status`：只用一台电脑的人最多，他们天天看的是后三条；`start` 会列出 `doctor` 查到的，所以 `doctor` 在它前面；
 2. 其余要确认的：移交、备份、删除、账号；
-3. `status`、`doctor`、报错、`--help`；
+3. 其余命令、`--help`；
 4. 两版入门指南：中文版里的程序输出改成中文，命令照旧；
 5. 页面（`batolin ui`）。
 

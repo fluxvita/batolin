@@ -70,6 +70,7 @@ function rig(t: TestContext, o: { join?: boolean; connect?: () => never } = {}):
     stderr,
     signal: stop.signal,
     json: true,
+    language: async () => "en",
     connect:
       o.connect ??
       (async () =>
@@ -348,7 +349,9 @@ describe("batolin device reset-key", () => {
       (err: unknown) =>
         err instanceof RequestError &&
         err.code === "offline" &&
-        /has expired/.test(err.message) &&
+        /the time to confirm the revocation is over; nothing changed on this computer/.test(
+          err.message,
+        ) &&
         /run this again once connected: the device is then seen revoked/.test(err.message),
     );
     assert.deepEqual(waits.slice(0, 6), [4_000, 8_000, 16_000, 2_000, 4_000, 8_000]);
@@ -364,7 +367,9 @@ describe("batolin device reset-key", () => {
       (err: unknown) =>
         err instanceof RequestError &&
         err.code === "timeout" &&
-        /run this again afterwards/.test(err.message),
+        /it is not known whether the revocation was confirmed; nothing changed on this computer, the old key stays in use\. Run this again once connected$/.test(
+          err.message,
+        ),
     );
     assert.ok(clock < 120_000, "--timeout first");
   });

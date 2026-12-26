@@ -64,6 +64,7 @@ const BUILTIN_ACCOUNT_ENV: Record<string, readonly string[]> = {
   antigravity: [],
   dsh: ["DSH_HOME"],
   codex: ["CODEX_HOME"],
+  opencode: [],
 };
 
 /** account.add and account.remove (4.13 "接入命令"): seats, sessions and operators. */

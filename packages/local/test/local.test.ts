@@ -199,21 +199,22 @@ describe("local process and client", () => {
 
   // Fails if a person at a terminal is not told that it waits on, or a session, a pipe or a
   // program (--json) is.
-  it("a wait that goes on is said at a terminal only", () => {
-    const said = (isTTY: boolean, json: boolean) => {
+  it("a wait that goes on is said at a terminal only", async () => {
+    const said = async (isTTY: boolean, json: boolean) => {
       const out: string[] = [];
       const stderr = Object.assign(new PassThrough(), { isTTY });
       stderr.on("data", (d: Buffer) => out.push(d.toString()));
       slowStart(stderr, json).onSlowStart?.(14_980);
+      await new Promise((r) => setImmediate(r));
       stderr.read();
       return out.join("");
     };
     assert.equal(
-      said(true, false),
+      await said(true, false),
       "batolin is still starting; waiting for it, 15 seconds more at most\n",
     );
-    assert.equal(said(false, false), "");
-    assert.equal(said(true, true), "");
+    assert.equal(await said(false, false), "");
+    assert.equal(await said(true, true), "");
   });
 
   // Fails if the command line does not pass it on. It takes the 5 seconds the wait is.

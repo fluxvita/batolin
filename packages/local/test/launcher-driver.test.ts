@@ -281,6 +281,44 @@ test("an empty account variable is not handed to the host", (t) => {
   assert.deepEqual(seen(later?.start.env), [undefined, undefined, ""]);
 });
 
+// Fails if a declaration without a prompt has null sent to its host's adapter, which takes a text:
+// Claude Code was given the word "null", and Codex did not start and said nothing.
+for (const kind of ["claude-code", "codex", "antigravity", "dsh"]) {
+  test(`${kind}: no prompt in the declaration is an empty text, at a launch and after`, (t) => {
+    const start = { argv: ["host"], cwd: "/srv/app" };
+    const w = world(t, { version: 1, seats: [seat("dev", { kind, start })] });
+    w.adapters.up.add(kind);
+    const l = w.launcher();
+    const ev = w.adapters.last();
+    assert.equal(ev.start.prompt, "");
+    const started = { launch: ev.launch, host: kind, session_id: "s-1", pid: 4242 };
+    const { instance } = l.started(started) as { instance: string };
+    assert.equal(l.perBatchLaunch("default", "dev", instance)?.start.prompt, "");
+  });
+}
+
+// Fails if a seat with no prompt, launched by an earlier version, is taken after the upgrade for one
+// whose start changed (4.8): it would begin a new session in place of going on with its own.
+test("no prompt, launched before the upgrade: not changed, its session gone on with", (t) => {
+  const w = world(t, {
+    version: 1,
+    seats: [seat("dev", { start: { argv: ["claude"], cwd: "/srv/app" } })],
+  });
+  const before = w.launcher();
+  const { instance } = startLast(w, before) as { instance: string };
+  // As 0.3.0 keeps them, to the letter.
+  const kept = '["claude-code",["claude"],"/srv/app",null,null,[],[],[]]';
+  assert.equal(w.store.launcher.seat("default", "dev").lastLaunchStart, kept);
+  const { launch } = w.adapters.last();
+  assert.equal(JSON.parse(w.store.launcher.launch(launch)?.runSpec ?? "{}").prompt, null);
+  before.stop();
+  const after = w.launcher();
+  after.exited({ line: "default", seat: "dev", instance });
+  afterBackoff(w, after);
+  assert.equal(w.adapters.launches.length, 2);
+  assert.deepEqual([w.adapters.last().resume, w.adapters.last().start.prompt], ["s-1", ""]);
+});
+
 // Fails if what a seat's session can write stays on its PATH, at a launch or for a later batch,
 // start.env's own PATH is let through, or what was left out is not recorded, or is each time.
 test("a sandbox that writes: PATH without what the session can write, recorded once", (t) => {
@@ -353,6 +391,17 @@ test("a sandbox that writes: recorded for an instance that runs on, once", (t) =
   );
 });
 
+// Fails if a seat of which it is no longer known how it was started is let in past its endpoint.
+test("a launch whose record says nothing of how it was started: by its own endpoint alone", (t) => {
+  const w = world(t, ONE);
+  const l = w.launcher();
+  startLast(w, l);
+  assert.equal(l.ownEndpointOnly("default", "dev"), false, "no host here needs one");
+  const active = w.store.launcher.active.bind(w.store.launcher);
+  t.mock.method(w.store.launcher, "active", () => active().map((r) => ({ ...r, runSpec: null })));
+  assert.equal(l.ownEndpointOnly("default", "dev"), true);
+});
+
 /** A launcher whose seats of claude-code all need an endpoint of their own (4.14). */
 function withAccess(w: World, over: { shared?: () => boolean } = {}) {
   const open = new Map<string, string>();
@@ -390,6 +439,8 @@ test("a sandboxed seat: an endpoint for each launch, gone with it", (t) => {
   const { instance } = startLast(w, l) as { instance: string };
   const later = l.perBatchLaunch("default", "dev", instance);
   assert.deepEqual([later?.seat_socket, later?.start.env["BATOLIN_SOCKET"]], ["/s/1", "/s/1"]);
+  assert.equal(l.ownEndpointOnly("default", "dev"), true);
+  assert.equal(l.ownEndpointOnly("default", "other"), false, "none batolin started");
   l.exited({ line: "default", seat: "dev", instance });
   assert.equal(open.has(first.launch), false, "over");
   w.clock.advance(120_000);
