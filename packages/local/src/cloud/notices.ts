@@ -15,7 +15,15 @@
 // line shows (it can run the command line, or change the data directory).
 
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
-import type { CloudNotices, Notice, NoticeEvent, NoticeKey } from "../local/store/cloud-notices.ts";
+import type {
+  CloudNotices,
+  DeviceToAskOf,
+  Notice,
+  NoticeEvent,
+  NoticeInvite,
+  NoticeKey,
+  OpenedName,
+} from "../local/store/cloud-notices.ts";
 import type { RunEvent, Store } from "../local/store/store.ts";
 import { deviceNameProblem } from "./join.ts";
 
@@ -32,6 +40,21 @@ export const NOTICE_EVENTS: readonly NoticeEvent[] = [
   "confirm_key.revoked",
   "user.reset",
   "line.removed",
+  "pair_code.used",
+  "reset_code.used",
+  "reset_code.spoilt",
+  "invite.waiting",
+  "invite.accepted",
+  "invite.declined",
+  "invite.expired",
+  "invite.opened",
+];
+
+/** To a LAN hub's administrator, of a code they gave: whose, and on which device (0053). */
+export const CODE_EVENTS: readonly string[] = [
+  "pair_code.used",
+  "reset_code.used",
+  "reset_code.spoilt",
 ];
 
 /**
@@ -51,12 +74,15 @@ function unknownNotice(f: Record<string, unknown>): boolean {
 
 /** A confirm_key.added notice's key, or null when the hub did not say all of it, or not so. */
 function noticeKey(f: Record<string, unknown>): NoticeKey | null {
-  const { device_id: device, key, first } = f;
+  const { device_id: device, key, first, how } = f;
   const thumbprint = (v: unknown): v is string =>
     typeof v === "string" && /^[A-Za-z0-9_-]{43}$/.test(v);
   if (!thumbprint(device) || !thumbprint(key) || typeof first !== "boolean") return null;
-  return { device_id: device, key, first };
+  return { device_id: device, key, first, ...(how === "reset_code" ? { how } : {}) };
 }
+
+/** An account of a LAN hub's, as a notice names it. */
+const LOCAL_ACCOUNT = /^lan:[a-z0-9][a-z0-9._-]{0,31}$/;
 
 /** A line.removed notice as the hub gave it (5.10), before it is kept. */
 export interface LineRemovedNotice extends Notice {
@@ -102,6 +128,36 @@ function lineRemoved(f: Record<string, unknown>, seq: number, at: number): Notic
   return { seq, event: "line.removed", at, device_name: by, method: null, removed };
 }
 
+const CHECK_CODE = /^[0-9A-Z]{5}-[0-9A-Z]{5}$/;
+
+/** Devices to ask their person of, each checked; those that are not so are left out. */
+export function devicesToAskOf(v: unknown): DeviceToAskOf[] {
+  return (Array.isArray(v) ? v : []).flatMap((d: Record<string, unknown> | null) => {
+    const { device_name: name, check_code: code } = d ?? {};
+    return typeof name === "string" &&
+      deviceNameProblem(name, "en") === null &&
+      typeof code === "string" &&
+      CHECK_CODE.test(code)
+      ? [{ device_name: name, check_code: code }]
+      : [];
+  });
+}
+
+/** What an invite.accepted says was opened; nothing of a hub that does not say, or not so. */
+function openedOf(f: Record<string, unknown>): Partial<NoticeInvite> {
+  const { opens, match, devices, until } = f;
+  if (opens !== "now" && opens !== "waiting") return {};
+  const names = (Array.isArray(match) ? match : []).flatMap((m: unknown): OpenedName[] => {
+    const prefix = (m as { prefix?: unknown } | null)?.prefix;
+    return isName(m) ? [m] : isName(prefix) ? [{ prefix }] : [];
+  });
+  return {
+    ...{ opens, match: names },
+    ...(opens === "waiting" ? { devices: devicesToAskOf(devices) } : {}),
+    ...(opens === "waiting" && Number.isSafeInteger(until) ? { until: until as number } : {}),
+  };
+}
+
 /** A notice from its frame (an event, or an item of hello's notices), or why it is not one. */
 export function parseNotice(f: Record<string, unknown>): Notice | string {
   const event = f["event"];
@@ -118,6 +174,29 @@ export function parseNotice(f: Record<string, unknown>): Notice | string {
     return `${event} ${seq}: at must be Unix seconds`;
   }
   if (event === "line.removed") return lineRemoved(f, seq, at);
+  if (event.startsWith("invite.")) {
+    const { line, account } = f;
+    if (!isName(line)) return `${event} ${seq}: line is not a line name`;
+    if (typeof account !== "string" || !LOCAL_ACCOUNT.test(account)) {
+      return `${event} ${seq}: account is not a local account`;
+    }
+    const about = { invite: { line, account, ...openedOf(f) } };
+    return { seq, event: event as NoticeEvent, at, device_name: null, method: null, ...about };
+  }
+  if (CODE_EVENTS.includes(event)) {
+    const { account, device_name: device, check_code } = f;
+    if (typeof account !== "string" || !LOCAL_ACCOUNT.test(account)) {
+      return `${event} ${seq}: account is not a local account`;
+    }
+    if (typeof device !== "string" || deviceNameProblem(device, "en") !== null) {
+      return `${event} ${seq}: device_name is not a device name`;
+    }
+    if (typeof check_code !== "string" || !CHECK_CODE.test(check_code)) {
+      return `${event} ${seq}: check_code is not one`;
+    }
+    const pairing = { account, check_code };
+    return { seq, event: event as NoticeEvent, at, device_name: device, method: null, pairing };
+  }
   if (event === "confirm_key.added" || event === "confirm_key.revoked" || event === "user.reset") {
     // by: the device it was confirmed on, by its name; null when none (5.11).
     const by = f["by"];
@@ -140,8 +219,8 @@ export function parseNotice(f: Record<string, unknown>): Notice | string {
     return `${event} ${seq}: device_name is not a device name`;
   }
   const method = f["method"];
-  if (method !== "device_code" && method !== "join_key") {
-    return `${event} ${seq}: method must be device_code or join_key`;
+  if (method !== "device_code" && method !== "join_key" && method !== "pair_code") {
+    return `${event} ${seq}: method must be device_code, join_key or pair_code`;
   }
   // Which device, by which proposal: a LAN hub's (5.11); one that does not say, or not so, is told.
   const { device_id, proposal_id } = f;
@@ -335,6 +414,7 @@ export function noticeRunEvent(n: Notice, ts: string): RunEvent {
     ...(n.device_name === null ? {} : { device: n.device_name }),
     ...(n.method === null ? {} : { reason: n.method }),
     ...(n.removed === undefined ? {} : { line: n.removed.line }),
+    ...(n.invite === undefined ? {} : { line: n.invite.line }),
   };
 }
 
@@ -351,6 +431,16 @@ export interface HelloNotice {
   first?: boolean;
   /** line.removed: which line. */
   line?: string;
+  /** confirm_key.added: by a reset code. */
+  how?: string;
+  /** CODE_EVENTS: whose account, and the device's check code. */
+  account?: string;
+  check_code?: string;
+  /** invite.accepted (NoticeInvite). */
+  opens?: string;
+  match?: OpenedName[];
+  devices?: DeviceToAskOf[];
+  until?: number;
 }
 
 /**
@@ -373,6 +463,8 @@ export function helloNotices(
         reason: n.method,
         ...n.key,
         ...(n.removed === undefined ? {} : { line: n.removed.line }),
+        ...n.pairing,
+        ...n.invite,
         // Done on this device: the command line does not warn of it (5.11).
         ...(notices.approvedHere(n) ? { approved_here: true } : {}),
       })),

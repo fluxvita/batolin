@@ -15,7 +15,18 @@ export type NoticeEvent =
   | "confirm_key.added"
   | "confirm_key.revoked"
   | "user.reset"
-  | "line.removed";
+  | "line.removed"
+  /** To the administrator: a pairing code was used (0053). */
+  | "pair_code.used"
+  /** To the administrator: a reset code was used, or spoilt by wrong ones (0053). */
+  | "reset_code.used"
+  | "reset_code.spoilt"
+  /** Of invitations (5.11 "邀请"): to whom it is for, then to the line's owner. */
+  | "invite.waiting"
+  | "invite.accepted"
+  | "invite.declined"
+  | "invite.expired"
+  | "invite.opened";
 
 /** A notice as the cloud sent it, checked. */
 export interface Notice {
@@ -36,6 +47,38 @@ export interface Notice {
   approval?: NoticeApproval;
   /** line.removed: which line, and whether it was asked for on this computer (5.10). */
   removed?: NoticeRemoved;
+  /** pair_code.used, reset_code.used, reset_code.spoilt: whose account it is, and the device's check code. */
+  pairing?: NoticePairing;
+  /** invite.*: which line, and the other person's account. */
+  invite?: NoticeInvite;
+}
+
+/** What a notice of an invitation is of (5.11). */
+export interface NoticeInvite {
+  line: string;
+  account: string;
+  /** invite.accepted: what it opened (`now`), or will once the owner said whose computer it is. */
+  opens?: "now" | "waiting" | "none";
+  /** The owner's own names it is about, as the rules have them. */
+  match?: OpenedName[];
+  /** `waiting`: the computers nobody has compared, and until when it waits (Unix ms). */
+  devices?: DeviceToAskOf[];
+  until?: number;
+}
+
+/** A name, or all that begin with a prefix (4.15). */
+export type OpenedName = string | { prefix: string };
+
+/** A computer whose person is to be asked for its check code. */
+export interface DeviceToAskOf {
+  device_name: string;
+  check_code: string;
+}
+
+/** What a notice of a code the administrator gave is of (5.11). */
+export interface NoticePairing {
+  account: string;
+  check_code: string;
 }
 
 /** The line a line.removed notice is of, as it is kept. */
@@ -58,6 +101,8 @@ export interface NoticeKey {
   key: string;
   /** Whether it is the first the hub has of that device. */
   first: boolean;
+  /** Registered with a reset code (5.11). */
+  how?: "reset_code";
 }
 
 /** A notice as kept: when it came, and when the command line showed it. */
@@ -315,14 +360,20 @@ export class CloudNotices {
 }
 
 function detailOf(n: Notice): string | null {
-  const detail = n.key ?? n.approval ?? n.removed;
+  const detail = n.key ?? n.approval ?? n.removed ?? n.pairing ?? n.invite;
   return detail === undefined ? null : JSON.stringify(detail);
 }
 
 /** What key_json holds, by the notice's event. */
-function more(event: unknown, json: unknown): Pick<Notice, "key" | "approval" | "removed"> {
+function more(
+  event: unknown,
+  json: unknown,
+): Pick<Notice, "key" | "approval" | "removed" | "pairing" | "invite"> {
   if (typeof json !== "string") return {};
   if (event === "line.removed") return { removed: JSON.parse(json) as NoticeRemoved };
+  if (event === "pair_code.used" || String(event).startsWith("reset_code."))
+    return { pairing: JSON.parse(json) as NoticePairing };
+  if (String(event).startsWith("invite.")) return { invite: JSON.parse(json) as NoticeInvite };
   return event === "device.added"
     ? { approval: JSON.parse(json) as NoticeApproval }
     : { key: JSON.parse(json) as NoticeKey };

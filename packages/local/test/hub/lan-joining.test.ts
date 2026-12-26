@@ -660,6 +660,34 @@ describe("members and pending joins (5.11)", () => {
   });
 });
 
+describe('whose computer it is, passed on by an approval (5.11 "放开")', () => {
+  // Fails if the hub does not pass it on as it carries the approval out: a computer whose check code
+  // was compared on a known one would be listed as unknown, or one approved on an unknown one not.
+  for (const known of [true, false])
+    it(`approved on a computer that is ${known ? "" : "not "}known`, async (t) => {
+      const r = await rig(t);
+      const ch = await r.connect(r.members.admin);
+      const db = r.reopen();
+      const rows = (device: string) =>
+        db
+          .prepare("SELECT owner FROM lan_known_devices WHERE device = ? ORDER BY owner")
+          .all(device)
+          .map((x) => (x as { owner: string }).owner);
+      const put = db.prepare("INSERT INTO lan_known_devices (owner, device) VALUES (?, ?)");
+      // hub start's is known to everyone from the start; here to one owner more, or to nobody.
+      assert.deepEqual(rows(r.members.admin.device.id), [""]);
+      if (known) put.run("an-owner", r.members.admin.device.id);
+      else db.prepare("DELETE FROM lan_known_devices").run();
+      const j = await joiner();
+      // Of the key's earlier time here: not of this one.
+      put.run("another-owner", j.device.id);
+      const { reveal } = await commitAndReveal(r, j, "laptop");
+      const { done } = await approve(r, ch, reveal["user_code"] as string);
+      assert.deepEqual(done, { state: "confirmed" });
+      assert.deepEqual(rows(j.device.id), known ? ["", "an-owner"] : []);
+    });
+});
+
 describe("device.approve's params by deployment (5.10, 5.11)", () => {
   // Fails if a LAN hub takes an approval without the confirm key and the check code (it would
   // register a device with no confirm key), or a public deployment takes one with them.

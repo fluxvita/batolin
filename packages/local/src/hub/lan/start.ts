@@ -60,6 +60,18 @@ import { HANDOVER_OPS, Handover } from "./handover.ts";
 import { ownStart } from "./holder.ts";
 import { type Listen, readHub, writeHubFile } from "./hub-data.ts";
 import { hubSchema } from "./hub-schema.ts";
+import {
+  accepted,
+  checkAccept,
+  checkAlong,
+  checkInvite,
+  checkRevoke,
+  Invites,
+  invite,
+  openSeats,
+  stillOpen,
+  sweepInvites,
+} from "./invites.ts";
 import { Joining } from "./joining.ts";
 import { expOf, readKeptMoved } from "./kept-moved.ts";
 import { LineContentsOps } from "./line-contents.ts";
@@ -67,7 +79,12 @@ import { LinesAvailable } from "./lines-available.ts";
 import { LocalResetRefused, resetAdminLocally } from "./local-reset.ts";
 import { Advertiser, advertisable, type MdnsTransport } from "./mdns/service.ts";
 import type { AddressCheck } from "./moved.ts";
+import { approvedBy, checkOpen, leftLine, rulesConfirmed, unknownIn } from "./openings.ts";
+import { PAIR_CODE_GRANT } from "./pair-grant.ts";
+import { addUser, checkUserAdd, pairCodeGrant } from "./pairing.ts";
 import { checkRejoin, clearRejoin, markRejoin, rejoined } from "./rejoins.ts";
+import { checkUserReset, ResetCodes, resetUser } from "./reset-codes.ts";
+import { Users } from "./users.ts";
 
 /** The process's own status for `batolin hub status` (127.0.0.1 only, the holder's request). */
 export const HUB_STATUS_PATH = "/v1/hub/status";
@@ -312,7 +329,11 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       control: controlPlane,
       refused: { kinds: LAN_REFUSED_KINDS, why: "a LAN hub does not take this kind of proposal" },
       // A joined device's confirm key, registered with it (5.11 "设备加入").
-      approvingIn: (id, params, by) => joining.approvingIn(id, params, by),
+      approvingIn: (id, params, by) => {
+        joining.approvingIn(id, params, by);
+        // The same device again (5.11 "移交中枢") is known to whom it was.
+        if (params.rejoin !== true) approvedBy(db, params.device, by);
+      },
       lanKinds: {
         checkHandover: (by, params) => handing().kinds().checkHandover(by, params),
         handover: (id, params, at) => handing().kinds().handover(id, params, at),
@@ -320,6 +341,28 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
         checkRejoin: (by, params) => checkRejoin(db, by, params),
         rejoin: (id, params, at) => markRejoin(db, id, params, at),
         rejoined: (device, at) => rejoined(db, device, at),
+        // user.add (5.11 "人", pairing.ts).
+        checkUserAdd: (by, params) => checkUserAdd(db, by, params),
+        addUser: (params, at) => addUser(db, params, hub.file.certificate.fingerprint, at),
+        // user.reset (5.11 "忘了口令", reset-codes.ts).
+        checkUserReset: (by, params) => checkUserReset(db, by, params),
+        resetUser: (params, at, by) =>
+          resetUser(db, params, hub.file.certificate.fingerprint, at, by),
+        // 5.11 "邀请", invites.ts.
+        invites: {
+          check: (by, params, at) => checkInvite(db, by, params, at),
+          checkAlong: (by, params, at) => checkAlong(db, by, params, at),
+          invite: (ops, user, params, id, at) => invite(db, ops, user, params, id, at),
+          checkRevoke: (params, at) => checkRevoke(db, params, at),
+          stillOpen: (id, at) => stillOpen(db, id, at),
+          checkAccept: (by, params, at) => checkAccept(db, by, params, at),
+          accepted: (ops, id, at) => accepted(db, ops, id, at),
+          checkOpen: (user, p, at) => checkOpen(db, user, p, at),
+          open: (ops, user, p, at) => openSeats(db, ops, user, p, at),
+          left: (line, user) => leftLine(db, line, user),
+          unknownIn: (user, previous, rules) => unknownIn(db, user, previous, rules),
+          rulesConfirmed: (user, p, at) => rulesConfirmed(db, user, p, at),
+        },
       },
       log,
       ...now,
@@ -367,6 +410,21 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       lan: {
         tokenExtras: (device) => joining.tokenExtras(device),
         voided: (hash) => joining.voided(hash),
+        grant: (grant, req, form) =>
+          grant === PAIR_CODE_GRANT
+            ? pairCodeGrant(
+                {
+                  db,
+                  registration,
+                  fingerprint: hub.file.certificate.fingerprint,
+                  extras: (device) => joining.tokenExtras(device),
+                  frozen: () => handing().frozen(),
+                  now: options.now ?? Date.now,
+                },
+                req,
+                form,
+              )
+            : null,
       },
       ...now,
     });
@@ -417,6 +475,13 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
         confirming,
         joining,
         new LinesAvailable(db),
+        new Invites(db, options.now ?? Date.now),
+        new Users(db, hub.file.certificate.fingerprint, options.now ?? Date.now),
+        new ResetCodes({
+          db,
+          fingerprint: hub.file.certificate.fingerprint,
+          now: options.now ?? Date.now,
+        }),
         new LineContentsOps({
           db,
           connected: (device) => deviceServer.connectionOf(device) !== null,
@@ -728,6 +793,7 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
             ? []
             : ([
                 ["proposals", () => proposals.sweep()],
+                ["invites", () => sweepInvites(db, options.now?.() ?? Date.now())],
                 ["notices", () => notices.purge()],
                 ["relay", () => relay.sweep()],
               ] as [string, () => void][])),

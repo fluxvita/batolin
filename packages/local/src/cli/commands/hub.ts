@@ -72,6 +72,7 @@ import { waiting } from "../waiting.ts";
 import { inARow, type Language } from "../words/catalogue.ts";
 import { joinWords } from "../words/device-join.ts";
 import { type HubWords, hubWords } from "../words/hub.ts";
+import { resetByAdministrator } from "./hub-user.ts";
 
 function noArguments(positionals: string[], language: Language): void {
   if (positionals.length > 0) {
@@ -290,21 +291,25 @@ export function movedAwayLines(m: HubStatus["moved_away"], language: Language): 
  * of the hub's data directory, with the reset file the member device on this machine wrote
  * (batolin device confirm-key reset --local). The running hub checks <name> is its administrator
  * and the file's device is theirs and connected from this machine, then revokes every confirm key
- * of the account and registers the new one. Operators only. Without --local (user.reset, a reset
- * code) is 0.4.0's.
+ * of the account and registers the new one. Operators only. Without --local: the administrator gives
+ * another person a reset code (hub-user.ts).
  */
 export const hubUserReset: Command = {
   name: "hub user reset",
   summary:
-    "reset the LAN hub administrator's confirm key on this machine (every passphrase forgotten)",
-  usage: "batolin hub user reset <name> --local --key <reset file>",
-  options: { local: { type: "boolean" }, key: { type: "string" } },
+    "a reset code for a person who forgot every passphrase; --local: the administrator's own",
+  usage:
+    "batolin hub user reset <name> [--passphrase-file <path>] | <administrator> --local --key <reset file>",
+  options: {
+    local: { type: "boolean" },
+    key: { type: "string" },
+    "passphrase-file": { type: "string" },
+  },
   async run(ctx, { values, positionals }) {
-    if (positionals.length !== 1) throw new UsageError("takes the administrator's name");
+    if (positionals.length !== 1) throw new UsageError("takes the account's name");
     if (values["local"] !== true) {
-      throw new UsageError(
-        "only --local is in this version: the administrator, on the hub's machine",
-      );
+      if (values["key"] !== undefined) throw new UsageError("--key goes with --local");
+      return resetByAdministrator(ctx, positionals[0] as string, values["passphrase-file"]);
     }
     const keyFile = values["key"];
     if (typeof keyFile !== "string") {

@@ -268,12 +268,12 @@ describe("a device's revocation takes its confirm key in the same transaction (5
 });
 
 describe("kinds a LAN hub does not take (5.11)", () => {
-  // Fails if a LAN hub takes a join key or an invitation proposal: confirmed, it would make a
-  // secret nobody gets or nobody can redeem. The public deployment's are tested in proposals.
-  it("join_key.issue, invite.create, invite.revoke, invite.accept: not_allowed at submission", async (t) => {
+  // Fails if a LAN hub takes a join key's proposal: confirmed, it would make a secret nobody can
+  // redeem. The public deployment's are tested in proposals; the invitations in invites.test.ts.
+  it("join_key.issue: not_allowed at submission", async (t) => {
     const r = await rig(t);
     const ch = await r.connect(r.members.admin);
-    for (const kind of ["join_key.issue", "invite.create", "invite.revoke", "invite.accept"]) {
+    for (const kind of ["join_key.issue"]) {
       const iat = Math.floor(Date.now() / 1000);
       const proposal = await r.members.admin.device.submission({
         kind,

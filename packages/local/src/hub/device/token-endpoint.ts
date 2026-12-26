@@ -62,6 +62,12 @@ export class TokenEndpoint {
       sendJson(res, answer.status, answer.body);
       return true;
     }
+    const own = await this.registration?.lanGrant(grant, req, form);
+    if (own != null) {
+      for (const [name, value] of Object.entries(own.headers ?? {})) res.setHeader(name, value);
+      sendJson(res, own.status, own.body);
+      return true;
+    }
     sendJson(
       res,
       400,

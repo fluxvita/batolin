@@ -6,6 +6,7 @@ import { type Chinese, type English, speaker } from "./catalogue.ts";
 
 export const en = {
   from_hub: "notices from the hub about your account:",
+  from_hub_plain: "notices from the hub:",
   from_cloud: "notices from the cloud about your account:",
   passkey_added: "a passkey was registered on your account",
   passkey_removed: "a passkey was removed from your account",
@@ -16,15 +17,38 @@ export const en = {
   how_code: " (device code flow)",
   how_key: " (with a join key)",
   how_checked: " (approved with a check code on one of your devices)",
+  how_paired: " (with the pairing code of your account)",
+  pair_used:
+    "{account} joined with the pairing code you gave, on {device}, check code {code}: ask them whether it is the one their computer shows (batolin device list there). If it is not, somebody else has the account",
   key_added: "a confirm key was registered for your device {device}{by}",
   key_revoked:
     "the confirm key of your device {device} was revoked{by}: it confirms nothing until it has another",
   user_reset:
     "your account's confirm keys were reset{by}: your devices confirm nothing until each has a new one",
+  user_reset_by:
+    "your account's confirm keys were reset by the hub's administrator{by}: your devices confirm nothing until one of them is given the reset code (batolin device confirm-key reset --code -). If you did not ask for it, ask them why at once",
+  by_their_device: " (confirmed on their device {device})",
+  how_reset: " (with the reset code of your account)",
+  reset_used:
+    "the reset code you gave {account} was used, on {device}, check code {code}: ask them whether that was them, on the computer that shows this code (batolin device list there). If it was not, somebody else confirms in their name: reset the account again, have them use the new code on another computer, and revoke that one there at once",
+  reset_spoilt:
+    "the reset code you gave {account} is void: five wrong ones were given, the last on {device}, check code {code}. Ask them whether that was them. If it was not, somebody else has that device: have them use the new code on another one, and revoke that one there at once. For a new code: batolin hub user reset {name}",
   on_hub: " on the hub's machine",
   by_device: " (confirmed on your device {device})",
   line_by_owner: "the line {line} was removed by its owner",
   line_removed: "the line {line} was removed (confirmed on your device {device})",
+  invite_waiting:
+    "{account} invites you to the line {line}: batolin invite accept {line}, or batolin invite decline {line}",
+  invite_accepted:
+    "{account} accepted your invitation to {line}. Their seats and yours cannot write to each other until you allow it in the line's rules.",
+  invite_accepted_open:
+    "{account} accepted your invitation to {line}: your seats {names} and theirs can write to each other now",
+  invite_opened:
+    "{account} confirmed your computer: seats of theirs and yours on {line} can write to each other now",
+
+  invite_declined: "{account} declined your invitation to {line}",
+  invite_expired:
+    "your invitation of {account} to {line} was not accepted in time. To ask again: batolin invite create {line} --to {name}",
   unknown: "notice {action}",
   not_you_hub:
     "if this was not you, look at your devices (batolin device list) and revoke one you do not know (batolin device revoke <name>)",
@@ -35,6 +59,7 @@ export const en = {
 
 export const zh: Chinese<typeof en> = {
   from_hub: ["3a9aa4ed", "中枢的通知，关于你的账号："],
+  from_hub_plain: ["6dfb3961", "中枢的通知："],
   from_cloud: ["601ae7f9", "云端的通知，关于你的账号："],
   passkey_added: ["105bec4d", "有一把通行密钥登记到了你的账号"],
   passkey_removed: ["cb167c48", "有一把通行密钥从你的账号里去掉了"],
@@ -44,13 +69,54 @@ export const zh: Chinese<typeof en> = {
   how_code: ["395733fb", "（用设备码）"],
   how_key: ["2f2e0c02", "（用入网密钥）"],
   how_checked: ["22f40c11", "（在你的一台电脑上比对核对码之后批准的）"],
+  how_paired: ["690ec17d", "（用你账号的配对码）"],
+  pair_used: [
+    "863c25a1",
+    "{account} 用你给的配对码加入了，电脑是 {device}，核对码 {code}。问一下对方，和那台电脑显示的是不是一样（在那边执行 batolin device list）。不一样，就是别人拿到了这个账号",
+  ],
   key_added: ["9dcd2dd7", "你的电脑 {device} 有了一把新的确认密钥{by}"],
   key_revoked: ["ab46f0e1", "你的电脑 {device} 的确认密钥作废了{by}：有新的之前，它什么都确认不了"],
   user_reset: ["82207c6f", "你账号的确认密钥全都重设了{by}：每台电脑有新的之前，什么都确认不了"],
+  user_reset_by: [
+    "15f370b9",
+    "中枢的管理员重设了你账号的确认密钥{by}：在你的一台电脑上用掉重设码之前，每台都什么都确认不了（batolin device confirm-key reset --code -）。不是你要求的话，马上去问管理员为什么",
+  ],
+  by_their_device: ["74fe3093", "（在管理员的电脑 {device} 上确认的）"],
+  how_reset: ["28fa99ef", "（用你账号的重设码）"],
+  reset_used: [
+    "638b75ff",
+    "你给 {account} 的重设码用掉了，电脑是 {device}，核对码 {code}。问一下对方，是不是本人在显示这个核对码的电脑上用的（在那边执行 batolin device list）。不是的话，有人在以对方的名义确认：再重设一次这个账号，请对方在另一台电脑上用新的重设码，并马上在那台上吊销这一台",
+  ],
+  reset_spoilt: [
+    "fb9cfee0",
+    "你给 {account} 的重设码作废了：有人输错了五次，最后一次在电脑 {device} 上，核对码 {code}。问一下对方，是不是本人输的。不是的话，那台电脑在别人手里：请对方在另一台电脑上用新的重设码，并马上在那台上吊销这一台。要新的重设码：batolin hub user reset {name}",
+  ],
   on_hub: ["c7f8d7a6", "（在中枢那台电脑上做的）"],
   by_device: ["35c38969", "（在你的电脑 {device} 上确认的）"],
   line_by_owner: ["a242e35a", "line {line} 被它的所有者删除了"],
   line_removed: ["e1afefd6", "line {line} 被删除了（在你的电脑 {device} 上确认的）"],
+  invite_waiting: [
+    "a6ad62e0",
+    "{account} 邀请你参加 line {line}：接受用 batolin invite accept {line}，谢绝用 batolin invite decline {line}",
+  ],
+  invite_accepted: [
+    "a0ebbaf5",
+    "{account} 接受了你的邀请，参加了 line {line}。对方的席位和你的还不能互相发消息，要你在这条 line 的规则里放开",
+  ],
+  invite_accepted_open: [
+    "e859c6b0",
+    "{account} 接受了你的邀请，参加了 line {line}：你的席位 {names} 和对方的现在可以互相发消息了",
+  ],
+  invite_opened: [
+    "4d3a1af0",
+    "{account} 确认了你的电脑：对方在 line {line} 上的一些席位和你的，现在可以互相发消息了",
+  ],
+
+  invite_declined: ["5abe2e47", "{account} 谢绝了你的邀请，没有参加 line {line}"],
+  invite_expired: [
+    "3370d32b",
+    "你给 {account} 的邀请过期了，对方没有及时接受，line {line}。要再邀请：batolin invite create {line} --to {name}",
+  ],
   unknown: ["b00f4668", "通知 {action}"],
   not_you_hub: [
     "ba939c2e",
