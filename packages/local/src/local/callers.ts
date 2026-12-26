@@ -1878,8 +1878,10 @@ export class Callers {
       const instance = identities.seat(line, name)?.instance ?? null;
       const session = transaction(() => {
         identities.removeSeat(line, name);
+        // Before what is kept of the sessions that joined it goes (seatUnregistered).
+        const its = this.o.leftByUnregister?.(line, name, instance) ?? null;
         this.o.seatUnregistered?.(line, name);
-        return this.o.leftByUnregister?.(line, name, instance) ?? null;
+        return its;
       });
       this.retireCredentials(revoked);
       // Every connection identified as the seat, by credential, pid or hint.

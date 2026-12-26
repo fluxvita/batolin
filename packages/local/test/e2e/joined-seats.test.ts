@@ -415,6 +415,59 @@ describe("batolin join and leave, in a session of its own process", { skip: NOT_
     all.done();
   });
 
+  // Fails if the seat is there again once its session is opened, by any way it came to be the seat and
+  // whether its window was open as the seat was removed; if that does not last over batolin started
+  // again; or if the session is not told why.
+  it("a seat removed stays removed: joined or named so, open or closed, given away while closed", {
+    timeout: 180_000,
+  }, async (t) => {
+    const { all, box, h, seat, held, listed } = await oneComputer(t);
+    const names = ["joined-open", "joined-closed", "named-open", "named-closed", "given"] as const;
+    const open = new Map<string, HostSession>();
+    const it = (n: string) => open.get(n) as HostSession;
+    for (const n of names) {
+      const joins = n.startsWith("joined") || n === "given";
+      // One that joins is named for the seat only after: its own word made it that.
+      open.set(n, await h.open(`s-${n}`, joins ? "notes" : `team:${n}`));
+      if (joins) {
+        await it(n).ok(["join", `team:${n}`]);
+        await it(n).rename(`team:${n}`);
+      }
+      await held(n, `s-${n}`);
+    }
+    for (const n of ["joined-closed", "named-closed", "given"]) {
+      await it(n).close();
+      open.delete(n);
+    }
+    await listed();
+    await h.open("s-other", "writing the notes");
+    await box.ok(["seat", "rebind", "given", "s-other", "--line", "team"]);
+    for (const n of names) await box.ok(["seat", "unregister", n, "--line", "team"]);
+    for (const restart of [false, true]) {
+      for (const s of open.values()) await s.close();
+      if (restart) {
+        await box.ok(["local", "stop"]);
+        await box.ok(["line", "ls"]);
+        await h.attach();
+      }
+      for (const n of names) open.set(n, await h.open(`s-${n}`, `team:${n}`));
+      await listed();
+      const at = restart ? "batolin started again" : "opened again";
+      const { sessions } = await box.json<{
+        sessions: { session_id: string; seat: unknown; was_seat?: { reason: string } }[];
+      }>(["session", "ls"]);
+      for (const n of names) {
+        assert.equal(await seat(n), undefined, `${n}, ${at}`);
+        const s = sessions.find((x) => x.session_id === `s-${n}`);
+        assert.deepEqual([s?.seat, s?.was_seat?.reason], [null, "unregistered"], `${n}, ${at}`);
+      }
+    }
+    // Asked for, it is there again.
+    await it("joined-closed").ok(["join", "team:joined-closed"]);
+    await held("joined-closed", "s-joined-closed");
+    all.done();
+  });
+
   // Fails if the session is not its seat all along when its conversation is cleared, whether the
   // host lists the new id before or after the session tells it: free for one that waits, or what is
   // sent then lost; or if it is not that seat, closed and resumed by its new id, or is by the old.

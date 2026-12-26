@@ -127,13 +127,18 @@ export class Joins {
       .run(host, sessionId);
   }
 
+  /** The records of a seat, of whatever host. */
+  ofSeat(line: string, seat: string): JoinRecord[] {
+    const rows = this.db.prepare("SELECT * FROM joins WHERE line = ? AND seat = ?").all(line, seat);
+    return (rows as Row[]).map(joined);
+  }
+
   /**
    * The seat is no more (unregistered): nothing comes back to it, but the sessions `waiting` for
    * it, which take the name anew (4.2 "什么时候作废").
    */
   dropSeat(line: string, seat: string, waiting: readonly string[] = []): void {
-    const rows = this.db.prepare("SELECT * FROM joins WHERE line = ? AND seat = ?").all(line, seat);
-    for (const r of (rows as Row[]).map(joined)) if (!waiting.includes(r.sessionId)) this.drop(r);
+    for (const r of this.ofSeat(line, seat)) if (!waiting.includes(r.sessionId)) this.drop(r);
   }
 
   dropLine(line: string): void {
