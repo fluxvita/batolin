@@ -17,6 +17,7 @@ import { lstatSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, sep } from "node:path";
 import {
+  E2E_COLUMNS_ENV,
   E2E_CONFINED,
   E2E_MARKER,
   E2E_PREFIX,
@@ -80,8 +81,8 @@ if (process.env[E2E_TERMINAL_ENV] === "1") {
   for (const stream of [process.stdin, process.stdout, process.stderr]) {
     Object.defineProperty(stream, "isTTY", { value: true });
   }
-  // As wide as the test says (BL_E2E_COLUMNS): else none, and nothing is broken into lines.
-  const columns = Number(process.env["BL_E2E_COLUMNS"] ?? "");
+  // As wide as the test says: else none, and nothing is broken into lines.
+  const columns = Number(process.env[E2E_COLUMNS_ENV] ?? "");
   if (columns > 0) Object.defineProperty(process.stdout, "columns", { value: columns });
   Object.defineProperty(process.stdin, "setRawMode", { value: () => process.stdin });
 }

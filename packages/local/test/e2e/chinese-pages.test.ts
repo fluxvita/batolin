@@ -1,6 +1,6 @@
 // The pages a person whose terminal is in Chinese reads on the main path (0054), whole and in a
-// row, every part a process of its own: a first start, a hub, a line shared, another computer let in and
-// taking part, how it stands. The samples (test/fixtures) have each sentence; what this sees is a
+// row, every part a process of its own: a first start, a hub, a line shared, another computer let
+// in and taking part, how it stands. The samples (test/fixtures) have each sentence; what this sees is a
 // page put together: English left on it, a line too wide, one page that contradicts the one before.
 //
 // To look at them: BL_TEST_SCREENS=<directory> has each written there, as it was drawn at 60
@@ -11,30 +11,60 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { stripVTControlCharacters } from "node:util";
+import { COMMAND_NAMES } from "../../src/cli/command-names.ts";
 import { width } from "../../src/cli/picker.ts";
 import { freePort } from "../hub/ports.ts";
 import { type Answer, type Device, devices, PASS } from "./devices.ts";
 import { NOT_AMONG_FEW } from "./few.ts";
+import { E2E_COLUMNS_ENV } from "./root.ts";
 import { CHECK_CODE, USER_CODE } from "./steps.ts";
 
 const COLUMNS = 60;
 const SCREENS = process.env["BL_TEST_SCREENS"] || null;
 
-/** What is no sentence of ours: commands and their usage, paths, addresses, keys, a host's words. */
+/**
+ * What is no sentence of ours: a command by its name with its options, what stands for their values
+ * and an address, not the words that go on after it; a path; the line that is in English on purpose.
+ */
 const NOT_OURS: readonly RegExp[] = [
-  /(?:batolin|btl) [a-z][a-z -]*(?:[<[][^>\]]*[>\]]|--[a-z-]+|[ .:/\w-])*/g,
+  new RegExp(
+    `\\b(?:batolin|btl) (?:${[...COMMAND_NAMES].sort((a, b) => b.length - a.length).join("|")})(?![\\w-])` +
+      "(?: (?:--[a-z][a-z-]*|[<[][^>\\]]*[>\\]]+|[\\d.:]+))*",
+    "g",
+  ),
   /(?:~|\/)[\w.@/-]+/g,
   /English: .*/g,
 ];
 /** The lines too wide for the window; a path is not cut on purpose: whole, it can be copied. */
 const tooWide = (page: string): string[] =>
   page.split("\n").filter((l) => width(l.replace(/(?:~|\/)[\w.@/-]+/g, "/…")) > COLUMNS);
-/** English left on a page: four words in a row, which no name or term here has. */
+/**
+ * English left on a page: four words in a row, which no name or term here has. Three or fewer
+ * ("nothing was sent") are not seen by this: the samples have each sentence beside its English.
+ */
 const english = (page: string): string[] =>
   page.split("\n").flatMap((l) => {
     const rest = NOT_OURS.reduce((text, r) => text.replace(r, "·"), l);
     return /[A-Za-z][a-z']+(?: [A-Za-z][a-z']+){3,}/.exec(rest)?.[0] ?? [];
   });
+
+// Fails if English that goes on after a command ("run this, and then …") passes for a part of it.
+it("English is seen beside a command too", () => {
+  for (const left of [
+    "team is shared; run batolin line share team again to see who has joined it by now",
+    "restart batolin so that the new version is in use everywhere",
+    "执行 batolin seat clear dev --line team once the cause is dealt with",
+    "this device takes part in no line on the LAN hub",
+  ])
+    assert.equal(english(left).length, 1, left);
+  for (const ours of [
+    "再执行 batolin device lines add team，或者 batolin hub start --listen <address>[:<port>]",
+    "默认的 line：default（规则：~/.batolin/lines/default/rules.json）",
+    "claude-code 0.3.0（内置）；在每个会话里说：加入 batolin 的 team 这条 line，当 <名字>",
+    "  English: batolin language en",
+  ])
+    assert.deepEqual(english(ours), [], ours);
+});
 
 describe("the main path in Chinese, every part a process of its own", {
   skip: NOT_AMONG_FEW,
@@ -56,7 +86,7 @@ describe("the main path in Chinese, every part a process of its own", {
       answers: Answer[] = [],
       onOutput?: (text: string) => Promise<unknown> | null,
     ) => {
-      const env = { BATOLIN_LANG: "zh", BL_E2E_COLUMNS: String(COLUMNS), NO_COLOR: "1" };
+      const env = { BATOLIN_LANG: "zh", [E2E_COLUMNS_ENV]: String(COLUMNS), NO_COLOR: "1" };
       const o = { answers, env, ...(onOutput === undefined ? {} : { onOutput }) };
       const ran = await d.cli(argv, o);
       const [text, code] = [stripVTControlCharacters(ran.all), ran.code];
