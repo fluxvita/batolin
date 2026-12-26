@@ -41,9 +41,10 @@ export const STALE_QUIET_MIN = 24 * 60;
  *   parts?: unknown[], parts_count?: number, also_to?: string[], delivery?: string }} Envelope
  * @typedef {"needs_you" | "active" | "quiet" | "done"} ThreadStatus
  * @typedef {{ id: string, title: string, opener: string, openerKind: string,
- *   messages: Envelope[], participants: string[], assignees: string[], status: ThreadStatus,
- *   needsReason: string | null, needsSource?: "seat" | "message" | null, explicitDone: boolean,
- *   closedManually: boolean, updated: string, parent: string | null, children: string[] }} Thread
+ *   messages: Envelope[], participants: string[], assignees: string[], alsoTo?: string[],
+ *   status: ThreadStatus, needsReason: string | null, needsSource?: "seat" | "message" | null,
+ *   explicitDone: boolean, closedManually: boolean, updated: string, parent: string | null,
+ *   children: string[] }} Thread
  * @typedef {{ totalDevices: number, visibleDevices: number, remoteDevices: string[],
  *   localDevice: string, partial: boolean }} DeviceCoverage
  */
@@ -52,6 +53,84 @@ export const STALE_QUIET_MIN = 24 * 60;
 export function recipient(subject) {
   const m = /^(seat|person)\.(.+)$/.exec(subject);
   return m === null ? null : { kind: /** @type {"seat" | "person"} */ (m[1]), name: m[2] ?? "" };
+}
+
+/**
+ * Extracts normalized `also_to` seat names from a message envelope, dropping non-strings, blanks,
+ * duplicates, and the message's own `seat.<name>` recipient (0059, #837).
+ * @param {Partial<Envelope> | Record<string, unknown> | null | undefined} msg
+ * @returns {string[]}
+ */
+export function extractAlsoTo(msg) {
+  if (msg === null || msg === undefined || typeof msg !== "object") return [];
+  const raw = /** @type {Record<string, unknown>} */ (msg)["also_to"];
+  if (!Array.isArray(raw) || raw.length === 0) return [];
+  const subj = /** @type {Record<string, unknown>} */ (msg)["subject"];
+  const to = typeof subj === "string" ? recipient(subj) : null;
+  const selfSeat = to?.kind === "seat" ? to.name : null;
+  /** @type {string[]} */
+  const out = [];
+  /** @type {Set<string>} */
+  const seen = new Set();
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const clean = item.trim();
+    if (clean === "" || clean === selfSeat || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
+/**
+ * Returns the other recipient seat names for a multi-recipient thread (`thread.alsoTo`, or
+ * extracted from its opening message when `thread.alsoTo` was not precomputed).
+ * @param {Pick<Thread, "messages" | "alsoTo">} thread
+ * @returns {string[]}
+ */
+export function threadAlsoTo(thread) {
+  if (Array.isArray(thread.alsoTo)) return thread.alsoTo;
+  return extractAlsoTo(thread.messages[0]);
+}
+
+/**
+ * Returns the primary `seat.<name>` recipient of a thread's opening message (falling back to its
+ * first assignee when no `seat.*` subject is present).
+ * @param {Pick<Thread, "messages" | "assignees">} thread
+ * @returns {string | null}
+ */
+export function threadPrimarySeat(thread) {
+  const first = thread.messages[0];
+  if (first !== undefined && typeof first.subject === "string") {
+    const to = recipient(first.subject);
+    if (to?.kind === "seat" && to.name !== "") return to.name;
+  }
+  return thread.assignees[0] ?? null;
+}
+
+/**
+ * Formats a concise `"also to @…"` note and full tooltip text for a list of co-recipient seats.
+ * Returns `null` when no other seats exist.
+ * @param {readonly string[] | null | undefined} seats
+ * @returns {{ short: string, full: string, seats: string[] } | null}
+ */
+export function formatAlsoToNote(seats) {
+  if (!Array.isArray(seats) || seats.length === 0) return null;
+  /** @type {string[]} */
+  const list = [];
+  /** @type {Set<string>} */
+  const seen = new Set();
+  for (const raw of seats) {
+    if (typeof raw !== "string") continue;
+    const clean = raw.trim();
+    if (clean === "" || seen.has(clean)) continue;
+    seen.add(clean);
+    list.push(clean);
+  }
+  if (list.length === 0) return null;
+  const full = `also to ${list.map((s) => `@${s}`).join(", ")}`;
+  const short = list.length <= 2 ? full : `also to @${list[0]}, @${list[1]} +${list.length - 2}`;
+  return { short, full, seats: list };
 }
 
 /**
@@ -230,6 +309,7 @@ export function buildThreads(messages, states, opts = {}) {
         messages: [],
         participants: [],
         assignees: [],
+        alsoTo: extractAlsoTo(root),
         status: "quiet",
         needsReason: null,
         needsSource: null,
@@ -2314,7 +2394,7 @@ export function nextQuietAt(edges, now) {
  *   status: "done" | "blocked" | "working" | "quiet" | "cancelled",
  *   ts: string }} TimelineChip
  * @typedef {{ root: Thread, anchorSource: string | null, totalChildren: number, doneChildren: number,
- *   blockedSeats: string[], events: TimelineChip[] }} TaskTreeSummary
+ *   blockedSeats: string[], alsoTo: string[], events: TimelineChip[] }} TaskTreeSummary
  * @param {string} rootId
  * @param {Map<string, Thread>} threads
  * @param {Map<string, Record<string, unknown>>} states
@@ -2378,6 +2458,7 @@ export function taskTreeSummary(rootId, threads, states) {
     totalChildren: desc.length,
     doneChildren,
     blockedSeats: [...blockedSeats],
+    alsoTo: threadAlsoTo(root),
     events,
   };
 }

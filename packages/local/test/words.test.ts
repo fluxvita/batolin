@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import { nextOf } from "../src/cli/commands/hub.ts";
 import { confirmPage, confirmSummary, wideningLines } from "../src/cli/confirm-page.ts";
 import { GUIDE_PARTS } from "../src/cli/guide-parts.ts";
 import { COMMANDS } from "../src/cli/main.ts";
@@ -11,10 +12,12 @@ import * as approve from "../src/cli/words/device-approve.ts";
 import * as join from "../src/cli/words/device-join.ts";
 import * as doctor from "../src/cli/words/doctor.ts";
 import * as guide from "../src/cli/words/guide.ts";
+import * as hub from "../src/cli/words/hub.ts";
 import * as language from "../src/cli/words/language.ts";
 import * as menu from "../src/cli/words/menu.ts";
 import * as passphrase from "../src/cli/words/passphrase.ts";
 import * as shared from "../src/cli/words/shared.ts";
+import { nextStep } from "../src/hub/lan/accept-record.ts";
 import { rulesChanges } from "../src/hub/proposals/rules-diff.ts";
 import { contentOf, drawnIn, kept, SAMPLES } from "./confirm-samples.ts";
 import * as doctorSamples from "./doctor-samples.ts";
@@ -38,6 +41,7 @@ const CATALOGUES: Record<
     en: Object.fromEntries(Object.entries(GUIDE_PARTS).map(([h, p]) => [h, p.person.en])),
     zh: Object.fromEntries(Object.entries(GUIDE_PARTS).map(([h, p]) => [h, p.person.zh])),
   },
+  hub,
   language,
   menu,
   passphrase,
@@ -152,18 +156,42 @@ const SAID_BY: Record<string, string[]> = {
   // Not commands/guide.ts: what is written there a session reads. Its two sentences for a person,
   // of a wrong command line, are held to by cli-guide-page.test.ts.
   guide: ["guide-page.ts", "guide-parts.ts"],
+  "hub start": ["commands/hub.ts"],
+  "hub status": ["commands/hub.ts"],
+  "hub stop": ["commands/hub.ts"],
   language: ["commands/language.ts"],
 };
+/** Commands of such a file that are English still: each from where it begins to its end. */
+const ENGLISH_STILL: Record<string, string[]> = {
+  "commands/hub.ts": [
+    "hubUserReset",
+    "hubAccept",
+    "sayLeftBehind",
+    "GONE_CONSEQUENCE",
+    "abandon",
+    "handoverToMe",
+  ],
+};
+const without = (source: string, names: readonly string[]) =>
+  names.reduce((left, name) => {
+    const begins = new RegExp(
+      `^(?:export )?(?:async )?(?:const|function) ${name}\\b[\\s\\S]*?^(?:\\}|\\};|  ".*";)$`,
+      "m",
+    );
+    assert.match(left, begins, name);
+    return left.replace(begins, "");
+  }, source);
 const STAYS: RegExp[] = [
   // Only a session is told so, which reads English.
   /^batolin [a-z ]+ is for operators: /,
-  // What was cut short, for the log: a person is told that it was interrupted.
+  /^\$\{what\} is for an operator: /,
   // Only where nobody reads at a terminal.
   /^not in a terminal: /,
   /^doctor --probe is for operators, not sessions$/,
   // Names in the code, never shown as they are; and what a command has in place of an address.
   /^the (?:hub|cloud)$/,
   /^<hub address>$/,
+  // What was cut short, for the log: a person is told that it was interrupted.
   /^waiting for the confirmation$/,
   // A command line to type, not a sentence.
   /^batolin [a-z -]+ (?:--lan )?\$\{[^ ]*$/,
@@ -173,6 +201,7 @@ const STAYS: RegExp[] = [
   /^batolin account add --host \$\{/,
   // At the end of the text a session reads.
   /^Some things differ from host to host\. /,
+  /^batolin [a-z -]+ --lan \$\{host\}/,
 ];
 
 describe("a command said in Chinese is so whole (0054, 4)", () => {
@@ -186,7 +215,8 @@ describe("a command said in Chinese is so whole (0054, 4)", () => {
   // on a Chinese page.
   it("no sentence past the catalogue", () => {
     for (const file of new Set(Object.values(SAID_BY).flat())) {
-      const source = readFileSync(new URL(`../src/cli/${file}`, import.meta.url), "utf8")
+      const whole = readFileSync(new URL(`../src/cli/${file}`, import.meta.url), "utf8");
+      const source = without(whole, ENGLISH_STILL[file] ?? [])
         .replace(/\/\*[\s\S]*?\*\//g, "")
         .replace(/^\s*(?:\/\/|import\b|\} from\b).*$/gm, "");
       const own = [...source.matchAll(/"((?:[^"\\\n]|\\.)*)"|`((?:[^`\\]|\\.)*)`/g)]
@@ -220,6 +250,15 @@ describe("what doctor may say, in both languages (0054)", () => {
       lines.filter((l) => !l.startsWith("#") && english(l)),
       [],
     );
+  });
+});
+
+describe("what a hand-over waits for (5.11)", () => {
+  // Fails if hub status says other than the hub's own code does (accept-record.ts), in English.
+  it("the same words as nextStep's", () => {
+    for (const stage of ["initialized", "transferred", "committing", "committed", "started", "x"]) {
+      assert.equal(nextOf(stage, hub.hubWords("en")), nextStep(stage), stage);
+    }
   });
 });
 
