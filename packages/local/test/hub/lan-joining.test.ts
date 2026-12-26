@@ -722,7 +722,7 @@ describe("device.approve's confirmation page (5.11)", () => {
       await ch.ask("join.claim", { user_code: reveal["user_code"] }),
     ) as { proposal_id: string };
     const shown = result(await ch.ask("proposal.show", { proposal_id: id }));
-    const page = confirmPage(shown["content"] as Record<string, unknown>).join("\n");
+    const page = confirmPage(shown["content"] as Record<string, unknown>, "en").join("\n");
     assert.match(
       page,
       /a new device asks to join lan:julian; compare the check code.*\n {2}approve it into your account\n {2}the name it gives itself:\n {2}│ "[^"]+"/,

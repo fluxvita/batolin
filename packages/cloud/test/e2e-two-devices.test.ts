@@ -174,6 +174,7 @@ async function joinDevice(r: Rig, person: Person, d: Device, name: string): Prom
     stderr: new PassThrough(),
     signal: new AbortController().signal,
     json: true,
+    language: async () => "en",
     connect: () => Client.connect({ client: { kind: "test" }, home: d.home, autospawn: false }),
     emit: (result) => {
       const o = result as Record<string, unknown>;

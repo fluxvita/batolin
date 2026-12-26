@@ -5,6 +5,8 @@
 import { type Client, RequestError } from "../client.ts";
 import type { CommandContext } from "./command.ts";
 import { waiting } from "./waiting.ts";
+import type { Language } from "./words/catalogue.ts";
+import { menuWords } from "./words/menu.ts";
 
 /** How long the connection is waited for (initial value, 4.13). */
 export const HUB_WAIT_MS = 15_000;
@@ -113,15 +115,14 @@ export async function oldHubWithin(
 }
 
 /** How long is waited, as a person is told. */
-export const waitText = () => `up to ${Math.ceil(hubWaitHooks.waitMs / 1000)} s`;
+export const waitText = () => `up to ${waitSeconds()} s`;
+const waitSeconds = () => String(Math.ceil(hubWaitHooks.waitMs / 1000));
 
 /** The wait for the hub's connection as a person sees it; `plain` where nothing is drawn. */
 export const forHub =
-  (ctx: CommandContext, plain: string): Around =>
+  (ctx: CommandContext, plain: string, language: Language): Around =>
   (wait) =>
-    waiting(ctx, `Waiting for the hub, ${Math.ceil(hubWaitHooks.waitMs / 1000)} s at most`, wait, {
-      plain,
-    });
+    waiting(ctx, menuWords(language)("waiting_hub", { seconds: waitSeconds() }), wait, { plain });
 
 /** `client`'s requests, ended with the command. */
 export const askWith =
@@ -134,12 +135,10 @@ export function viaHub(
   ctx: CommandContext,
   client: Client,
   op: string,
-  params: Record<string, unknown> = {},
+  params: Record<string, unknown>,
+  language: Language,
 ): Promise<unknown> {
+  const plain = menuWords(language)("waiting_link", { seconds: waitSeconds() });
   const ask = askWith(ctx, client);
-  return onceConnected(
-    ask,
-    () => ask(op, params),
-    forHub(ctx, `batolin: not connected now: waiting for the connection, ${waitText()}\n`),
-  );
+  return onceConnected(ask, () => ask(op, params), forHub(ctx, `batolin: ${plain}\n`, language));
 }

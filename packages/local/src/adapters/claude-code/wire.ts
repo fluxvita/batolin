@@ -12,6 +12,7 @@ import { Client, RequestError as ClientRequestError } from "../../client.ts";
 import { readOwnFile, replaceOwnFile, sweepReplaceTemps, UnsafeFileError } from "../../files.ts";
 import { checkHome } from "../../home.ts";
 import { launchOfSettingsName } from "../../launch-settings.ts";
+import { seen } from "../../seen.ts";
 import type { Exchange, Reply } from "./hook/run.ts";
 import {
   type AdapterEvent,
@@ -20,6 +21,7 @@ import {
   RequestError,
   type WriteSettings,
 } from "./link.ts";
+import type { LaunchFailureCode } from "./types.ts";
 
 /** Where the endpoint is looked up: a data directory, or the environment (4.14 order). */
 export interface Endpoint {
@@ -45,6 +47,28 @@ function toLinkError(error: unknown): unknown {
   return error instanceof ClientRequestError
     ? new RequestError(error.code, error.message, error.details)
     : error;
+}
+
+/**
+ * One event, handled. What the loop did not foresee (it logs and reports its own failures) is
+ * logged, and a launch it broke off is reported failed: else the seat stays stopped, with nothing
+ * said anywhere. One that has a result already takes no other (4.14).
+ */
+async function handled(
+  client: Client,
+  event: AdapterEvent,
+  onEvent: (event: AdapterEvent) => Promise<void>,
+): Promise<void> {
+  try {
+    await onEvent(event);
+  } catch (error) {
+    const what = error instanceof Error ? error.message : String(error);
+    process.stderr.write(`${new Date().toISOString()} ${event.event}: ${seen(what)}\n`);
+    if (event.event !== "launch") return;
+    const reason = `an error in batolin's adapter: ${what}`;
+    const code: LaunchFailureCode = "adapter_error";
+    await client.request("adapter.failed", { launch: event.launch, reason, code }).catch(() => {});
+  }
 }
 
 /**
@@ -86,8 +110,7 @@ export async function connectAdapter(
       try {
         stream = await client.stream("adapter.attach", {}, (event) => {
           const { stream: _stream, ...fields } = event;
-          // The loop handles each event's work on its own; failures there are logged by it.
-          void onEvent(fields as unknown as AdapterEvent).catch(() => {});
+          void handled(client, fields as unknown as AdapterEvent, onEvent);
         });
       } catch (error) {
         throw toLinkError(error);
@@ -140,7 +163,10 @@ export function clientExchange(endpoint: Endpoint = {}): Exchange {
           replies.push({ ok: false, code: error.code });
         }
       }
-      return Object.assign(replies, { caller: client.caller, superseded: client.superseded });
+      return Object.assign(replies, {
+        ...{ caller: client.caller, superseded: client.superseded },
+        wasSeat: client.wasSeat,
+      });
     } catch (error) {
       throw signal.aborted ? signal.reason : error;
     } finally {

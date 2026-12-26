@@ -88,6 +88,8 @@ export type HookRequest =
   | { op: "inbox.take"; at: "turn_start"; max_bytes: number }
   | { op: "seat.register"; name: string; via: "env" }
   | { op: "session.cleared" }
+  /** Whether to say in this turn what the session is no more (4.14 `was_seat`): kept as said, if so. */
+  | { op: "session.tell_was_seat" }
   /** Whether to remind the conversation that it waits no more in its window (4.11, Antigravity). */
   | { op: "seat.listen"; due: true };
 

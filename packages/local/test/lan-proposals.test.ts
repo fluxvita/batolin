@@ -157,17 +157,17 @@ describe("where a proposal is confirmed (4.13)", () => {
   it("a page, or batolin confirm <id>", () => {
     const id = "A".repeat(22);
     assert.equal(
-      confirmWhere({ proposal_id: id, confirm_url: null }),
+      confirmWhere({ proposal_id: id, confirm_url: null }, "en"),
       `batolin confirm ${id} (on one of your devices)`,
     );
     assert.equal(
-      confirmWhere({ proposal_id: id, confirm_url: "https://c.example/confirm/x" }),
+      confirmWhere({ proposal_id: id, confirm_url: "https://c.example/confirm/x" }, "en"),
       "https://c.example/confirm/x",
     );
     // An id starting with "-" goes after "--", or it would be taken for an option.
     const dash = `-${"A".repeat(21)}`;
     assert.equal(
-      confirmWhere({ proposal_id: dash, confirm_url: null }),
+      confirmWhere({ proposal_id: dash, confirm_url: null }, "en"),
       `batolin confirm -- ${dash} (on one of your devices)`,
     );
     assert.ok(showable({ proposal_id: id, confirm_url: null }));

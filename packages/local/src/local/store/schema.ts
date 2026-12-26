@@ -807,6 +807,24 @@ const PARTS = `
   ALTER TABLE messages ADD COLUMN also_to TEXT;
 `;
 
+// The person said that a session named for a seat it left, or lost, is not to be asked about it any
+// more (4.2 "离开", #866); and when it was last told of it, by a hook that has to ask whether to
+// (session.tell_was_seat). Both go with the departure: named otherwise, or a seat again, no more.
+const ASKED_NO_MORE = `
+  ALTER TABLE departures ADD COLUMN asked_no_more INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE departures ADD COLUMN told_at INTEGER;
+`;
+
+// The salt of the digests kept in the place of start.env's values (4.8), and whether the file is
+// still to be cleared of the values it had (start-values.ts, which makes the one row).
+const START_VALUES = `
+  CREATE TABLE start_values (
+    id       INTEGER PRIMARY KEY CHECK (id = 1),
+    salt     BLOB NOT NULL,
+    to_clear INTEGER NOT NULL
+  ) STRICT;
+`;
+
 // Which registration's each is (decision 0043), by its place (registrations.ts); '' is the first, the
 // only one until now. What waits for a hub, or is held at one, says so itself, and not by its line
 // alone: it may outlast that (a name registered just as its line was left), and has to go with it.
@@ -1021,6 +1039,8 @@ export const MIGRATIONS: readonly string[] = [
   LINE_DESCRIPTIONS,
   LINE_SHARES,
   PARTS,
+  ASKED_NO_MORE,
+  START_VALUES,
   HUBS,
 ];
 
@@ -1037,6 +1057,9 @@ export const EVENTS_FILE_AND_OPTIONAL_LINE_INDEX = MIGRATIONS.indexOf(
  * number. Kept in one place so renumbering (when another migration lands first) is one move.
  */
 export const LAUNCH_MIGRATION = MIGRATIONS.indexOf(LAUNCHES);
+
+/** The index of START_VALUES in MIGRATIONS (tests build the store before it). */
+export const START_VALUES_INDEX = MIGRATIONS.indexOf(START_VALUES);
 
 /** The index of LAUNCHER in MIGRATIONS (tests build the store before it). */
 export const LAUNCHER_INDEX = MIGRATIONS.indexOf(LAUNCHER);

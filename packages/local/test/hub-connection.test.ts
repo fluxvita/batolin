@@ -40,7 +40,7 @@ async function ask(
   });
   const { signal } = new AbortController();
   const ctx = { signal, stderr, stdout: stderr, env: {} } as unknown as CommandContext;
-  const result = await viaHub(ctx, client, "cloud.control", {}).catch((e: unknown) => e);
+  const result = await viaHub(ctx, client, "cloud.control", {}, "en").catch((e: unknown) => e);
   const count = (op: string) => asked.filter((a) => a === op).length;
   return {
     result,

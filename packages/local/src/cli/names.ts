@@ -5,6 +5,7 @@
 
 import { inside, quoted } from "../names.ts";
 import { width } from "./picker.ts";
+import type { Language } from "./words/catalogue.ts";
 
 /** The most columns of a name on one line of a page: with its bar it fits a window of 40. */
 export const NAME_COLUMNS = 32;
@@ -21,15 +22,16 @@ function pieces(text: string, max: number): string[] {
   return out;
 }
 
-/** A name on a page, under its label: a device's, say. */
+/** A name on a page, under its label (with its colon): a device's, say. */
 export const nameLines = (label: string, name: unknown): string[] => [
-  `  ${label}:`,
+  `  ${label}`,
   ...pieces(quoted(name), NAME_COLUMNS).map((l) => `  \u2502 ${l}`),
 ];
 
 /** A name inside a line of a page, in quotes: a long one cut, and how long it is said. */
-export function short(name: unknown): string {
+export function short(name: unknown, language: Language): string {
   const [first, ...rest] = pieces(inside(name), SHORT_COLUMNS);
   const n = [...String(name)].length;
-  return rest.length === 0 ? quoted(name) : `"${first}\u2026" (${n} characters)`;
+  if (rest.length === 0) return quoted(name);
+  return `"${first}\u2026"${language === "zh" ? `（共 ${n} 个字符）` : ` (${n} characters)`}`;
 }

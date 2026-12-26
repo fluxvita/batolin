@@ -256,7 +256,7 @@ describe("the decision inbox (4.13)", () => {
         page: { widens: string[]; lines: string[] };
       }
     ).page;
-    assert.deepEqual(page.widens, wideningLines(rules));
+    assert.deepEqual(page.widens, wideningLines(rules, "en"));
     assert.ok(page.widens.length > 0, "a source added may give more");
     for (const w of page.widens) assert.ok(!page.lines.includes(w), w);
   });

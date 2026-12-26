@@ -39,6 +39,8 @@ import {
   writeSync,
 } from "node:fs";
 import { join } from "node:path";
+import type { Language } from "./cli/words/catalogue.ts";
+import { joinWords } from "./cli/words/device-join.ts";
 import {
   openOwnFile,
   readOwnFile,
@@ -102,7 +104,18 @@ export const PASSPHRASE_MAX = 1024;
 const MAXMEM = 128 * KDF_N_MAX * KDF_R_MAX + 32 * 1024 * 1024;
 
 /** The confirm key file, or the private key, cannot be used: one message for every reason. */
-export class ConfirmKeyError extends Error {}
+export class ConfirmKeyError extends Error {
+  /** Which it is and what of, for who says it in the person's language (cli/passphrase.ts). */
+  readonly said: ConfirmKeyTrouble | null;
+  constructor(message: string, said: ConfirmKeyTrouble | null = null) {
+    super(message);
+    this.said = said;
+  }
+}
+export type ConfirmKeyTrouble =
+  | { is: "wrong" | "key_gone" }
+  | { is: "key_file"; path: string }
+  | { is: "memory"; cost: string; r: string; mib: string; why: string };
 
 /** The passphrase is not this device's (or the file was changed): batolin ui's bad_passphrase. */
 export class WrongPassphraseError extends ConfirmKeyError {}
@@ -132,11 +145,11 @@ export interface ConfirmKeyFile {
 }
 
 /** Why a passphrase may not be set, or null. Counted in code points after NFC. */
-export function passphraseProblem(passphrase: string): string | null {
+export function passphraseProblem(passphrase: string, language: Language): string | null {
+  const say = joinWords(language);
   const n = [...passphrase.normalize("NFC")].length;
-  if (n < PASSPHRASE_MIN) return `a passphrase is at least ${PASSPHRASE_MIN} characters`;
-  if (n > PASSPHRASE_MAX) return `a passphrase is at most ${PASSPHRASE_MAX} characters`;
-  return null;
+  if (n < PASSPHRASE_MIN) return say("pass_short", { count: String(PASSPHRASE_MIN) });
+  return n > PASSPHRASE_MAX ? say("pass_long", { count: String(PASSPHRASE_MAX) }) : null;
 }
 
 /** The additional authenticated data: the JCS text of what the file says around the key. */
@@ -166,8 +179,10 @@ export function deriveKey(passphrase: string, kdf: Kdf, maxmem: number = MAXMEM)
 
 /** Said plainly: the memory scrypt needs, not a passphrase that does not fit. */
 function scryptError(kdf: Kdf, e: Error): ConfirmKeyError {
+  const mib = String(Math.ceil((128 * kdf.N * kdf.r) / 1048576));
   return new ConfirmKeyError(
-    `the passphrase could not be checked: scrypt with N=${kdf.N}, r=${kdf.r} needs about ${Math.ceil((128 * kdf.N * kdf.r) / 1048576)} MiB (${e.message})`,
+    `the passphrase could not be checked: scrypt with N=${kdf.N}, r=${kdf.r} needs about ${mib} MiB (${e.message})`,
+    { is: "memory", cost: String(kdf.N), r: String(kdf.r), mib, why: e.message },
   );
 }
 
@@ -206,7 +221,7 @@ function sealed(privateKey: KeyObject, passphrase: string): string {
  * one.
  */
 export function createConfirmKey(home: string, passphrase: string): PublicJwk {
-  const problem = passphraseProblem(passphrase);
+  const problem = passphraseProblem(passphrase, "en");
   if (problem !== null) throw new ConfirmKeyError(problem);
   const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
   const text = sealed(privateKey, passphrase);
@@ -321,6 +336,7 @@ export function readConfirmKey(home: string): ConfirmKeyFile | null {
   if (file === null) {
     throw new ConfirmKeyError(
       `${join(home, CONFIRM_KEY_FILE)} is not a confirm key file batolin can use`,
+      { is: "key_file", path: join(home, CONFIRM_KEY_FILE) },
     );
   }
   return file;
@@ -362,7 +378,8 @@ export async function unlockConfirmKeyAsync(
 function openConfirmKey(file: ConfirmKeyFile, key: Buffer): KeyObject {
   const wrong = () =>
     new WrongPassphraseError(
-      "that is not the batolin passphrase of this computer, or the confirm key file was changed",
+      "that is not the batolin passphrase of this computer (it is not the one you log in with), or the confirm key file was changed",
+      { is: "wrong" },
     );
   const data = Buffer.from(file.ciphertext, "base64url");
   let plain: Buffer;
@@ -402,7 +419,7 @@ export const changePassphraseForTests: { beforeCheck?: () => void } = {};
  * replaced only if it is as it was read.
  */
 export function changePassphrase(home: string, old: string, next: string): void {
-  const problem = passphraseProblem(next);
+  const problem = passphraseProblem(next, "en");
   if (problem !== null) throw new ConfirmKeyError(problem);
   const path = join(home, CONFIRM_KEY_FILE);
   const before = readOwnFile(path);

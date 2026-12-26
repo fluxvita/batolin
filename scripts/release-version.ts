@@ -29,7 +29,8 @@ export function syncVersion(root: string): string {
   return version;
 }
 
-export const READMES = ["README.md", "README.zh-CN.md"] as const;
+/** What somebody reads who installs from npm: the READMEs, and the steps for an agent. */
+export const READMES = ["README.md", "README.zh-CN.md", "docs/install-for-agents.md"] as const;
 const GUIDE_LINK =
   /(https:\/\/github\.com\/fluxvita\/batolin\/blob\/)v[^/)\s]+(\/docs\/(?:zh-CN\/)?getting-started\.md)/g;
 

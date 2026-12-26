@@ -18,7 +18,7 @@ async function pageOf(r: Rig, ch: Channel, kind: string, params: Record<string, 
   const id = result(submitted)["proposal_id"] as string;
   const shown = await ch.ask("proposal.show", { proposal_id: id });
   const content = result(shown)["content"] as Record<string, unknown>;
-  return { content, page: confirmPage(content).join("\n") };
+  return { content, page: confirmPage(content, "en").join("\n") };
 }
 
 /** julian's id on the hub (users.id): what a page must never show. */

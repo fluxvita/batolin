@@ -24,6 +24,8 @@ export interface SeatControlOptions {
   records: LauncherRecords | null;
   identities: Identities | null;
   policy: NamePolicy;
+  /** `seat clear` also clears what the seat's last turn ended in (4.16). */
+  clearError?: (line: string, seat: string) => void;
 }
 
 /**
@@ -93,7 +95,10 @@ export function seatControlHandlers(o: SeatControlOptions): [string, RequestHand
         launcher.startAfresh(line, seat);
       } else if (op === "seat.start") launcher.resumeSeat(line, seat);
       else if (op === "seat.stop") launcher.pauseSeat(line, seat);
-      else launcher.clearSeat(line, seat);
+      else {
+        launcher.clearSeat(line, seat);
+        o.clearError?.(line, seat);
+      }
       return {};
     };
   return [

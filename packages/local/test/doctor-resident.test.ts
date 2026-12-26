@@ -20,6 +20,7 @@ const resident = (over: Record<string, unknown>) => ({
 // note of what else it carries), and CLAUDE_CONFIG_DIR, extra here, would not.
 test("the adapter's account_env, whatever its names, is not extra", () => {
   const { checks, notes } = residentChecks(
+    "en",
     [
       resident({
         host_env: { FOO_HOME: "/x/foo" },
@@ -47,8 +48,9 @@ test("the adapter's account_env, whatever its names, is not extra", () => {
 // make up a line of doctor's own, e.g. an error).
 test("which account: only when not the default; shown as text", () => {
   const adapters = [{ host: "some-host", account_env: ["FOO_HOME"] }];
-  assert.deepEqual(residentChecks([resident({})], adapters, false).checks, []);
+  assert.deepEqual(residentChecks("en", [resident({})], adapters, false).checks, []);
   const sly = residentChecks(
+    "en",
     [resident({ host_env: { FOO_HOME: "/x\u001b[31m\nerror: fake" } })],
     adapters,
     false,

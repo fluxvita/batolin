@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes, verify } from "node:crypto";
-import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
@@ -177,6 +177,138 @@ describe("batolin confirm (4.13, 5.11)", () => {
   });
 });
 
+/** As cli, for a person at a terminal that is Chinese. */
+async function atTerminal(
+  argv: string[],
+  env: NodeJS.ProcessEnv,
+  stdin: Readable = Readable.from([]),
+) {
+  const text = { out: "", err: "" };
+  const stream = (to: "out" | "err") => {
+    const s = Object.assign(new PassThrough(), { isTTY: true });
+    s.on("data", (d: Buffer) => {
+      text[to] += d.toString();
+    });
+    return s;
+  };
+  const io = {
+    stdin,
+    stdout: stream("out"),
+    stderr: stream("err"),
+    inHostSession: async () => false,
+  };
+  const code = await main(
+    argv,
+    { env: { ...env, BATOLIN_LANG: "zh", NO_COLOR: "1" }, ...io },
+    COMMANDS,
+  );
+  return { code, stdout: text.out, stderr: text.err };
+}
+const HAN = /\p{Script=Han}/u;
+
+describe("batolin confirm at a Chinese terminal (0054)", () => {
+  // Fails if part of what the command says there is English, or what it signs is not the same.
+  it("the page, the line said again and the result are Chinese; it is confirmed all the same", async (t) => {
+    const r = await rig(t);
+    const id = await r.propose();
+    const done = await atTerminal(["confirm", "--passphrase-file", r.passFile, "--", id], r.env);
+    assert.equal(done.code, EXIT.ok, done.stderr);
+    assert.ok(done.stderr.includes(`提案 ${id}：device.revoke\n`), done.stderr);
+    assert.match(done.stderr, / {2}撤不回，吊销一台电脑：\n {2}电脑的名字：\n {2}│ "spare"\n/);
+    assert.ok(done.stderr.includes(`要确认的是：提案 ${id}，device.revoke\n`), done.stderr);
+    assert.equal(done.stdout, `提案 ${id}：confirmed（已确认）\n`);
+    for (const l of done.stderr.split("\n").filter((x) => x.trim() !== "" && !x.includes("│"))) {
+      assert.match(l, HAN, l);
+    }
+    assert.equal(await r.state(id), "confirmed");
+  });
+
+  // Fails if a refusal is not told in Chinese, its code left out, or a wrong passphrase sends
+  // anything; or if --json is anything but English.
+  it("refusals: Chinese, with their codes; --json English", async (t) => {
+    const r = await rig(t);
+    const id = await r.propose();
+    const wrong = join(tempDir(t, "bl-wrong-"), "pass");
+    writeFileSync(wrong, "not the passphrase\n", { mode: 0o600 });
+    const args = ["confirm", "--reject", "--passphrase-file", wrong];
+    const bad = await atTerminal([...args, "--", id], r.env);
+    assert.equal(bad.code, EXIT.error);
+    assert.match(
+      bad.stderr,
+      /batolin: 口令不对，或者确认密钥的文件被改过。要的是这台电脑的 batolin 口令，不是登录密码。什么都没有发出去\n错误码：bad_request\n$/,
+    );
+    assert.equal(await r.state(id), "pending");
+    const json = await atTerminal([...args, "--json", "--", id], r.env);
+    assert.doesNotMatch(json.stdout + json.stderr, HAN);
+    const two = await atTerminal(["confirm", "a", "b"], r.env);
+    assert.equal(two.code, EXIT.usage);
+    assert.match(two.stderr, /^batolin: 用法不对：最多给一个提案编号\n用法：batolin confirm \[/);
+  });
+
+  // Fails if what every command may say (batolin disabled, not reached, no terminal to ask in) is
+  // English there, or Chinese for a command that has none.
+  it("what every command may say", async (t) => {
+    // Joined to a hub, and disabled: nothing is started.
+    const { home } = new Sandbox(t);
+    createConfirmKey(home, PASS);
+    writeCloudFile(home, {
+      origin: "https://127.0.0.1:7443",
+      device_id: deviceKey(home).thumbprint,
+      device_name: "box",
+      ...LAN_PIN,
+    });
+    const env = { BATOLIN_HOME: home, PATH: "/usr/bin:/bin" };
+    writeFileSync(join(home, "disabled"), "", { mode: 0o600 });
+    const off = await atTerminal(["confirm", "A".repeat(22)], env);
+    assert.equal(off.code, EXIT.unreachable, off.stderr);
+    assert.equal(
+      off.stderr,
+      "batolin: batolin 停用着（执行过 batolin uninstall）。重新启用：batolin start\n错误码：unreachable\n",
+    );
+    const r = await rig(t);
+    const id = await r.propose();
+    const listed = await atTerminal(["confirm"], r.env);
+    assert.equal(listed.code, EXIT.usage);
+    assert.match(
+      listed.stderr,
+      /^batolin: 用法不对：不在终端里：写明提案编号（batolin confirm -- <proposal_id>）。在等的有：\n/,
+    );
+    assert.ok(listed.stderr.includes(`${id}  device.revoke  `), listed.stderr);
+    const open = join(tempDir(t, "bl-open-"), "home");
+    mkdirSync(open, { mode: 0o755 });
+    chmodSync(open, 0o755);
+    const [said, english] = [
+      await atTerminal(["confirm", id], { ...env, BATOLIN_HOME: open }),
+      await atTerminal(["queue", "dev"], { ...env, BATOLIN_HOME: open }),
+    ];
+    assert.equal(said.code, EXIT.unreachable, said.stderr);
+    assert.match(
+      said.stderr,
+      /^batolin: 数据目录用不了：the data directory .* has mode 0755.*\n错误码：unreachable$/m,
+    );
+    assert.match(english.stderr, /^batolin: unreachable: the data directory /);
+  });
+
+  // Fails if a command not said in Chinese yet is so in part: the page it shares with confirm, the
+  // question for the passphrase, its usage errors (0054, 4).
+  it("a command that is English still is English throughout", async (t) => {
+    const r = await rig(t);
+    const args = ["device", "revoke", "spare", "--passphrase-file"];
+    const usage = await atTerminal(["device", "revoke"], r.env);
+    assert.equal(usage.code, EXIT.usage);
+    const wrong = join(tempDir(t, "bl-wrong-"), "pass");
+    writeFileSync(wrong, "not the passphrase\n", { mode: 0o600 });
+    const bad = await atTerminal(
+      [...args, wrong],
+      r.env,
+      Object.assign(Readable.from(["y\n"]), { isTTY: true }),
+    );
+    assert.match(bad.stderr, /revoke a device, for good:/);
+    assert.match(bad.stderr, /batolin passphrase of this computer/);
+    for (const x of [usage, bad]) assert.doesNotMatch(x.stdout + x.stderr, HAN);
+  });
+});
+
 describe("batolin confirm without a LAN hub", () => {
   // Fails if the command goes further on a device that has not joined a LAN hub.
   it("not joined: not_found", async (t) => {
@@ -216,31 +348,37 @@ describe("the confirm page (5.10's contents, 5.11)", () => {
   // Fails if text the initiator gave can put control characters on the terminal, or a
   // line.rules proposal's privilege-raising changes are not listed before the rest.
   it("control characters shown as ?; line.rules' raising changes first", () => {
-    const page = confirmPage({
-      proposal_id: "p",
-      kind: "device.revoke",
-      initiator: { user: "lan:julian", device: "d", device_name: "evil\u001b[2Jbox" },
-      created: 1_800_000_000,
-      exp: 1_800_000_900,
-      params: { device: "x", device_name: "lap\ntop" },
-    }).join("\n");
+    const page = confirmPage(
+      {
+        proposal_id: "p",
+        kind: "device.revoke",
+        initiator: { user: "lan:julian", device: "d", device_name: "evil\u001b[2Jbox" },
+        created: 1_800_000_000,
+        exp: 1_800_000_900,
+        params: { device: "x", device_name: "lap\ntop" },
+      },
+      "en",
+    ).join("\n");
     assert.ok(!page.includes("\u001b"), page);
     assert.match(page, /device name:\n {2}│ "lap\?top"/);
     assert.match(page, /asked for at 2027-01-1\d \d\d:\d\d, open until 2027-/);
     const rules = (o: Record<string, unknown>) => JSON.stringify({ v: 2, ...o });
-    const lines = confirmPage({
-      proposal_id: "p",
-      kind: "line.rules",
-      initiator: { user: "lan:julian", device: "d", device_name: "box" },
-      created: 1_800_000_000,
-      exp: 1_800_000_900,
-      params: {
-        line: "team",
-        previous: rules({ star: false }),
-        rules: rules({ star: true }),
-        names_released: [],
+    const lines = confirmPage(
+      {
+        proposal_id: "p",
+        kind: "line.rules",
+        initiator: { user: "lan:julian", device: "d", device_name: "box" },
+        created: 1_800_000_000,
+        exp: 1_800_000_900,
+        params: {
+          line: "team",
+          previous: rules({ star: false }),
+          rules: rules({ star: true }),
+          names_released: [],
+        },
       },
-    });
+      "en",
+    );
     const raising = lines.indexOf("  MAY GIVE MORE THAN BEFORE:");
     assert.ok(raising > 0, lines.join("\n"));
     assert.match(lines[raising + 1] ?? "", /star/);
@@ -347,6 +485,7 @@ async function fake(
     stdout: new PassThrough(),
     stderr,
     signal: new AbortController().signal,
+    language: async () => "en" as const,
     json: true,
     inHostSession: async () => false,
     connect: async () => {
@@ -366,24 +505,27 @@ async function fake(
 
 describe("the confirm page of a rejoin (5.11 移交中枢)", () => {
   const page = (onBehalf: boolean) =>
-    confirmPage({
-      proposal_id: "p",
-      kind: "device.approve",
-      initiator: { user: "lan:julian", device: null, device_name: null },
-      created: 1_800_000_000,
-      exp: 1_800_000_900,
-      params: {
-        device_name: "other",
-        device: "d".repeat(43),
-        authorized_at: 1_800_000_000,
-        source: "192.0.2.7",
-        confirm_key: "k".repeat(43),
-        check_code: "ABCDE-FGHIJ",
-        rejoin: true,
-        account: "lan:maria",
-        on_behalf: onBehalf,
+    confirmPage(
+      {
+        proposal_id: "p",
+        kind: "device.approve",
+        initiator: { user: "lan:julian", device: null, device_name: null },
+        created: 1_800_000_000,
+        exp: 1_800_000_900,
+        params: {
+          device_name: "other",
+          device: "d".repeat(43),
+          authorized_at: 1_800_000_000,
+          source: "192.0.2.7",
+          confirm_key: "k".repeat(43),
+          check_code: "ABCDE-FGHIJ",
+          rejoin: true,
+          account: "lan:maria",
+          on_behalf: onBehalf,
+        },
       },
-    }).join("\n");
+      "en",
+    ).join("\n");
   // Fails if a rejoin's approval does not say whose device it is, or says "on behalf of" when
   // the person approves their own account's device, or not when the administrator approves
   // another's.
@@ -542,48 +684,57 @@ describe("the confirm page's devices and users (5.10)", () => {
   it("devices by name and check code, users by name; line.create's grants", () => {
     const dev = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
     const rules = (o: Record<string, unknown>) => JSON.stringify({ version: 2, ...o });
-    const page = confirmPage({
-      proposal_id: "p",
-      kind: "line.rules",
-      initiator: { user: "lan:julian", device: "d", device_name: "box" },
-      created: 1_800_000_000,
-      exp: 1_800_000_900,
-      params: {
-        line: "team",
-        previous: rules({}),
-        rules: rules({
-          devices: [{ device: dev, match: [{ exact: "boss" }] }],
-          grants: [{ user: "lan:maria", give: ["star"] }],
-        }),
-        devices_shown: [{ device: dev, name: "maria-laptop", revoked: true }],
-        users_shown: [{ user: "lan:maria", name: "Maria" }],
-        names_released: [],
+    const page = confirmPage(
+      {
+        proposal_id: "p",
+        kind: "line.rules",
+        initiator: { user: "lan:julian", device: "d", device_name: "box" },
+        created: 1_800_000_000,
+        exp: 1_800_000_900,
+        params: {
+          line: "team",
+          previous: rules({}),
+          rules: rules({
+            devices: [{ device: dev, match: [{ exact: "boss" }] }],
+            grants: [{ user: "lan:maria", give: ["star"] }],
+          }),
+          devices_shown: [{ device: dev, name: "maria-laptop", revoked: true }],
+          users_shown: [{ user: "lan:maria", name: "Maria" }],
+          names_released: [],
+        },
       },
-    }).join("\n");
+      "en",
+    ).join("\n");
     assert.match(page, /"maria-laptop" \(check code 000G4-0R40M\) \(REVOKED\)/, page);
-    const created = confirmPage({
-      proposal_id: "p",
-      kind: "line.create",
-      initiator: { user: "lan:julian", device: "d", device_name: "box" },
-      created: 1_800_000_000,
-      exp: 1_800_000_900,
-      params: {
-        name: "team",
-        rules: rules({ devices: [{ device: dev, match: [{ prefix: "ops-" }] }] }),
-        devices_shown: [{ device: dev, name: "maria-laptop", revoked: false }],
+    const created = confirmPage(
+      {
+        proposal_id: "p",
+        kind: "line.create",
+        initiator: { user: "lan:julian", device: "d", device_name: "box" },
+        created: 1_800_000_000,
+        exp: 1_800_000_900,
+        params: {
+          name: "team",
+          rules: rules({ devices: [{ device: dev, match: [{ prefix: "ops-" }] }] }),
+          devices_shown: [{ device: dev, name: "maria-laptop", revoked: false }],
+        },
       },
-    }).join("\n");
+      "en",
+    ).join("\n");
     assert.match(
       created,
       /only "maria-laptop" \(check code 000G4-0R40M\) can register names starting ops-/,
       created,
     );
     assert.match(
-      confirmSummary({
-        proposal_id: "p",
-        kind: "line.rules",
-        params: { previous: rules({ star: false }), rules: rules({ star: true }) },
-      }),
+      confirmSummary(
+        {
+          proposal_id: "p",
+          kind: "line.rules",
+          params: { previous: rules({ star: false }), rules: rules({ star: true }) },
+        },
+        "en",
+      ),
       /1 change that MAY GIVE MORE/,
     );
   });
@@ -591,14 +742,17 @@ describe("the confirm page's devices and users (5.10)", () => {
   // Fails if the default rules are shown whole, or any others, however near, are said to be them.
   it("line.create: the default rules in a line, any others whole", () => {
     const page = (text: string) =>
-      confirmPage({
-        proposal_id: "p",
-        kind: "line.create",
-        initiator: { user: "lan:julian", device: "d", device_name: "box" },
-        created: 1_800_000_000,
-        exp: 1_800_000_900,
-        params: { name: "team", rules: text },
-      });
+      confirmPage(
+        {
+          proposal_id: "p",
+          kind: "line.create",
+          initiator: { user: "lan:julian", device: "d", device_name: "box" },
+          created: 1_800_000_000,
+          exp: 1_800_000_900,
+          params: { name: "team", rules: text },
+        },
+        "en",
+      );
     for (const text of [defaultRulesText(), '{ "version": 1 }']) {
       const said = page(text);
       assert.match(said.at(-1) ?? "", /create line "team" with the default rules/);

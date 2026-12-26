@@ -10,11 +10,35 @@
 // - Keyed DOM updates via `dom.js` to preserve scroll/focus/disclosures.
 
 import { createCritterPeekSvg, getSeatAvatar } from "./avatars.js";
-import { formatRejectedReason, rememberSeatDeviceName } from "./capabilities.js";
+import {
+  canShowSeatConversation,
+  describeReplyBlocked,
+  formatRejectedReason,
+  getTurnEndedForSeat,
+  hasArrivedReplyToMessage,
+  rememberSeatDeviceName,
+  TURN_ENDED_NO_ANSWER_MESSAGE,
+} from "./capabilities.js";
 import { keyedList } from "./dom.js";
-import { clip, isSeat, seatQuestion, seatTitle, stateClass, topology } from "./graph.js";
+import {
+  normalizeAlsoTo,
+  normalizePartsCount,
+  renderMessageExtras,
+  summarizeMessageContent,
+} from "./drawer-compose.js";
+import {
+  clip,
+  formatSeatAddressFirst,
+  formatSeatHeading,
+  hostCapabilities,
+  isSeat,
+  seatDisplayInfo,
+  seatQuestion,
+  stateClass,
+  topology,
+} from "./graph.js";
 import { iconEl } from "./icons.js";
-import { renderPlainText, textElement, visible } from "./text.js";
+import { quoted, renderPlainText, textElement, visible } from "./text.js";
 import {
   agoText,
   clock,
@@ -22,6 +46,7 @@ import {
   deviceCoverage,
   effectiveKind,
   filterThreads,
+  formatAlsoToNote,
   isStaleQuiet,
   KIND_TEXT,
   recipient,
@@ -30,15 +55,29 @@ import {
   seatActivity,
   seatAttentionKey,
   senderName,
+  threadAlsoTo,
   threadOrder,
+  threadPrimarySeat,
 } from "./threads.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
-/** @param {string} tag @param {unknown} text @param {{ multiline?: boolean, className?: string }} [o] */
-const t = (tag, text, o) => textElement(document, tag, text, o);
+/**
+ * @template {keyof HTMLElementTagNameMap} K
+ * @param {K} tag
+ * @param {unknown} text
+ * @param {{ multiline?: boolean, className?: string }} [o]
+ * @returns {HTMLElementTagNameMap[K]}
+ */
+const t = (tag, text, o) =>
+  /** @type {HTMLElementTagNameMap[K]} */ (textElement(document, tag, text, o));
 
-/** @param {string} tag @param {string} [className] */
+/**
+ * @template {keyof HTMLElementTagNameMap} K
+ * @param {K} tag
+ * @param {string} [className]
+ * @returns {HTMLElementTagNameMap[K]}
+ */
 function h(tag, className) {
   const e = document.createElement(tag);
   if (className !== undefined) e.className = className;
@@ -72,6 +111,7 @@ const DELIVERY_TEXT = {
  *   threads: Map<string, Thread>,
  *   line?: string | null,
  *   states: Map<string, Record<string, unknown>>,
+ *   adapters?: readonly unknown[],
  *   deliveries: Map<string, string>,
  *   rules: Record<string, unknown> | null,
  *   localDevice: string,
@@ -82,24 +122,28 @@ const DELIVERY_TEXT = {
  *   searchQuery?: string,
  *   statusFilter?: "all" | "needs_you" | "active" | "done",
  *   archivedAlerts?: Set<string>,
+ *   rejectedMessages?: Map<string, { reason: string, type: string, seat: string | null }>,
+ *   turnEndedMessages?: ReadonlyMap<string, ReadonlyMap<string, import("./capabilities.js").TurnEndedLogRecord>>,
+ *   allMessages?: ReadonlyMap<string, Envelope>,
+ *   knownDeviceNames?: Map<string, string>,
  *   onSelect: (id: string | null) => void,
  *   onClear: (seat: string) => void,
  *   onToggleClose: (id: string) => void,
  *   onFocusReply: (seat: string) => void,
+ *   onOpenTranscript?: (seat: string) => void,
  *   onCopy?: (text: string, btn?: HTMLButtonElement | null) => void,
- *   onChooseOption?: (seat: string, o: Record<string, unknown>, opt: import("./graph.js").SeatQuestionOption, btn?: HTMLButtonElement | null) => void,
+ *   onChooseOption?: (seat: string, o: Record<string, unknown>, opt: import("./graph.js").DecisionOption, btn?: HTMLButtonElement | null) => void,
  *   onOpenDecision?: (seat: string, o: Record<string, unknown>) => void,
  *   onCustomizeAvatar?: (seat: string, triggerEl: Element) => void,
  * }} View
  */
 
-/** Human-readable seat display label (falls back to raw id). @param {View} v @param {string} name */
+/** Human-readable seat display label (always keeps `@seat` beside any seat title per 0057). @param {View} v @param {string} name */
 function seatLabel(v, name) {
-  if (name === v.me) return name;
+  if (name === v.me || name === "You" || name === "batolin") return name;
   const o = v.states.get(name);
-  const title = seatTitle(o, name);
-  if (title !== null && title !== "") return title;
-  return name;
+  if (o === undefined) return name;
+  return formatSeatHeading(o, name, v.localDevice);
 }
 
 /**
@@ -318,7 +362,9 @@ function fillThreadListItem(li, x, depth, v) {
     const top = h("span", "task-top");
     top.append(h("span", "task-title"));
     const meta = h("span", "task-meta");
-    meta.append(h("span", "task-chip"), h("span", "faces"), h("time", "task-time"));
+    const alsoSpan = h("span", "task-also");
+    alsoSpan.hidden = true;
+    meta.append(h("span", "task-chip"), h("span", "faces"), alsoSpan, h("time", "task-time"));
     b.append(top, meta);
     li.prepend(b);
   }
@@ -327,6 +373,7 @@ function fillThreadListItem(li, x, depth, v) {
   const titleEl = /** @type {HTMLElement} */ (b.querySelector(".task-title"));
   const chipWrap = /** @type {HTMLElement} */ (b.querySelector(".task-chip"));
   const faces = /** @type {HTMLElement} */ (b.querySelector(".faces"));
+  const alsoEl = /** @type {HTMLElement | null} */ (b.querySelector(".task-also"));
   const timeEl = /** @type {HTMLElement} */ (b.querySelector(".task-time"));
   titleEl.textContent = visible(x.title);
   chipWrap.replaceChildren(chip(x.status));
@@ -335,6 +382,23 @@ function fillThreadListItem(li, x, depth, v) {
       .slice(0, 4)
       .map((p) => avatar(p, kindOf(v, p), seatLabel(v, p), seatAvOpts(v, p, 19, false))),
   );
+  if (alsoEl !== null) {
+    const alsoNote = formatAlsoToNote(threadAlsoTo(x));
+    if (alsoNote !== null) {
+      const targetSeat = threadPrimarySeat(x);
+      const shortText = targetSeat !== null ? `@${targetSeat} · ${alsoNote.short}` : alsoNote.short;
+      const fullText = targetSeat !== null ? `@${targetSeat} · ${alsoNote.full}` : alsoNote.full;
+      alsoEl.hidden = false;
+      alsoEl.textContent = visible(shortText);
+      alsoEl.title = visible(fullText);
+      alsoEl.setAttribute("data-also-to", alsoNote.seats.join(","));
+    } else {
+      alsoEl.hidden = true;
+      alsoEl.textContent = "";
+      alsoEl.removeAttribute("title");
+      alsoEl.removeAttribute("data-also-to");
+    }
+  }
   timeEl.textContent = visible(clock(x.updated));
 
   const kids = x.children
@@ -366,7 +430,9 @@ export function renderRoster(target, v) {
   /** @param {Record<string, unknown>} o @param {boolean} hub */
   const member = (o, hub) => {
     const name = String(o["seat"]);
-    const label = seatLabel(v, name);
+    const info = seatDisplayInfo(o, name, v.localDevice);
+    const addrFirst = formatSeatAddressFirst(o, name, v.localDevice);
+    const avatarSeed = info.title ?? info.sessionName ?? name;
     const st = stateClass(o["state"]);
     const b = h("button", `member st-${st}${hub ? " hub" : ""}`);
     b.type = "button";
@@ -378,14 +444,25 @@ export function renderRoster(target, v) {
           ? act
           : stateWord(o);
     const text = h("span", "member-text");
-    const sub = label !== name ? `@${name} · ${clip(what, 24)}` : clip(what, 32);
-    text.append(t("b", label), t("small", sub));
+    const primaryLine =
+      info.kind === "title" && info.title !== null ? `@${name} ${quoted(info.title)}` : `@${name}`;
+    const sub =
+      info.kind === "session" && info.sessionName !== null
+        ? `session ${quoted(clip(info.sessionName, 14))} · ${clip(what, 18)}`
+        : clip(what, 32);
+    text.append(t("b", primaryLine), t("small", sub));
     b.append(
-      avatar(name, kindOf(v, name), label, seatAvOpts(v, name, 26, true)),
+      avatar(name, kindOf(v, name), avatarSeed, seatAvOpts(v, name, 26, true)),
       text,
       h("i", "presence"),
     );
     if (hub) b.append(t("span", "Hub", { className: "tag" }));
+    const rb = describeReplyBlocked(o["reply_blocked"]);
+    if (rb !== null) {
+      const rbTag = t("span", rb.badge, { className: "tag is-warn" });
+      rbTag.title = rb.fullText;
+      b.append(rbTag);
+    }
     // Jump to latest open thread involving this seat, or focus composer to message this seat directly!
     const latest = [...v.threads.values()]
       .filter(
@@ -393,8 +470,11 @@ export function renderRoster(target, v) {
           th.status !== "done" && (th.assignees.includes(name) || th.participants.includes(name)),
       )
       .sort((a, b2) => (b2.updated < a.updated ? -1 : b2.updated > a.updated ? 1 : 0))[0];
+    const aboutTail = info.about ? ` — ${clip(info.about, 80)}` : "";
     b.title = visible(
-      latest !== undefined ? `Open latest thread for "${label}"` : `Send to "${label}" (@${name})`,
+      latest !== undefined
+        ? `Open latest thread for ${addrFirst}${aboutTail}`
+        : `Send to ${addrFirst}${aboutTail}`,
     );
     b.addEventListener("click", () => {
       if (latest !== undefined) v.onSelect(latest.id);
@@ -820,11 +900,20 @@ export function renderThread(target, v) {
   for (const p of th.participants) {
     faces.append(avatar(p, kindOf(v, p), seatLabel(v, p), seatAvOpts(v, p, 19, true)));
   }
+  const rootAlsoNote = formatAlsoToNote(threadAlsoTo(th));
+  const headAlsoNodes = [];
+  if (rootAlsoNote !== null) {
+    const headAlso = t("span", rootAlsoNote.short, { className: "muted" });
+    headAlso.title = visible(rootAlsoNote.full);
+    headAlso.setAttribute("data-thread-also-to", rootAlsoNote.seats.join(","));
+    headAlsoNodes.push(headAlso);
+  }
   meta.append(
     chip(th.status),
     ...(th.needsReason !== null ? [t("span", th.needsReason, { className: "tag ask" })] : []),
     t("span", `Opened by ${seatLabel(v, th.opener)}`),
     t("span", `${th.assignees.length} seats`),
+    ...headAlsoNodes,
     ...(th.children.length > 0 ? [t("span", `${th.children.length} sub-threads`)] : []),
     t("span", `Updated ${agoText(th.updated, v.now)}`, { className: "muted" }),
     faces,
@@ -861,12 +950,16 @@ export function renderThread(target, v) {
     }
   }
 
+  const allLineIds = [...v.threads.values()].flatMap((tItem) =>
+    tItem.messages.map((mItem) => mItem.id),
+  );
+
   keyedList(
     target.body,
     items,
     (it) => it.key,
     (it) => {
-      if (it.kind === "msg" && it.m !== undefined) return message(it.m, v);
+      if (it.kind === "msg" && it.m !== undefined) return message(it.m, v, allLineIds);
       if (it.kind === "spawn" && it.child !== undefined) return spawnCard(it.child, v);
       return decision(it.seat ?? "", it.obj ?? {}, v);
     },
@@ -882,6 +975,8 @@ export function renderThread(target, v) {
           stageEl.className = `msg-stage st-${stage}`;
           stageEl.hidden = false;
         }
+        const bubbleEl = /** @type {HTMLElement | null} */ (node.querySelector(".bubble"));
+        if (bubbleEl !== null) syncBubbleTurnEnded(bubbleEl, it.m, v);
       } else if (it.kind === "spawn" && it.child !== undefined) {
         const chipHost = /** @type {HTMLElement | null} */ (node.querySelector(".spawn-chip"));
         if (chipHost !== null) chipHost.replaceChildren(chip(it.child.status));
@@ -907,7 +1002,7 @@ export function renderThread(target, v) {
       key: it.m.id,
       el: rowEl,
       time: clock(it.m.ts),
-      preview: `${seatLabel(v, senderName(it.m))}: ${it.m.body}`,
+      preview: `${seatLabel(v, senderName(it.m))}: ${summarizeMessageContent(it.m, allLineIds)}`,
       isAsk,
     });
   }
@@ -933,8 +1028,8 @@ function spawnCard(k, v) {
   return li;
 }
 
-/** @param {Envelope} m @param {View} v */
-function message(m, v) {
+/** @param {Envelope} m @param {View} v @param {readonly string[]} [allLineIds] */
+function message(m, v, allLineIds = []) {
   const from = senderName(m);
   const fromLabel = seatLabel(v, from);
   const to = recipient(m.subject);
@@ -965,12 +1060,18 @@ function message(m, v) {
   );
   stageEl.hidden = stage === undefined;
   top.append(stageEl, t("time", clock(m.ts)));
-  bubble.append(
-    top,
-    renderPlainText(document, m.body, {
-      className: "msg-body",
-    }),
-  );
+  bubble.append(top);
+  const extras = renderMessageExtras(document, m, { allLineIds });
+  if (m.body.trim() !== "" || extras === null) {
+    bubble.append(
+      renderPlainText(document, m.body, {
+        className: "msg-body",
+      }),
+    );
+  }
+  if (extras !== null) {
+    bubble.append(extras);
+  }
   const rej = v.rejectedMessages?.get(m.id) ?? null;
   if (rej !== null) {
     const seatKey = to?.kind === "seat" ? to.name : (rej.seat ?? "");
@@ -979,18 +1080,112 @@ function message(m, v) {
       seatKey !== "" ? rememberSeatDeviceName(v, v.line, seatKey, targetSeat) : null;
     const rejSeat =
       rej.seat !== null && (to?.kind !== "seat" || to.name !== rej.seat) ? rej.seat : null;
+    const hasParts = normalizePartsCount(m) > 0;
+    const prefix = /hub_unsupported/i.test(rej.reason) ? "Not sent" : "Not delivered";
     bubble.append(
       t(
         "p",
-        `Not delivered: ${formatRejectedReason(rej.reason, { deviceName, type: rej.type, seat: rejSeat })}`,
+        `${prefix}: ${formatRejectedReason(rej.reason, { deviceName, type: rej.type, seat: rejSeat, hasParts })}`,
         {
           className: "msg-rejected",
         },
       ),
     );
   }
+  syncBubbleTurnEnded(bubble, m, v);
   li.append(avatar(from, kindOf(v, from), fromLabel, seatAvOpts(v, from, 26, true)), bubble);
   return li;
+}
+
+/**
+ * Synchronizes the quiet `turn_ended` action line(s) under a person's message bubble in place,
+ * hiding it immediately once any non-rejected `reply_to === m.id` message arrives (#780).
+ * @param {HTMLElement} bubble
+ * @param {Envelope} m
+ * @param {View} v
+ */
+function syncBubbleTurnEnded(bubble, m, v) {
+  const existing = /** @type {HTMLElement | null} */ (bubble.querySelector(".msg-turn-ended-list"));
+  if (m.from?.kind !== "person" || !v.turnEndedMessages?.has(m.id)) {
+    existing?.remove();
+    return;
+  }
+  const to = recipient(m.subject);
+  const alsoTo = normalizeAlsoTo(m.also_to);
+  const candidateSeats = [
+    ...(to?.kind === "seat" ? [to.name] : []),
+    ...alsoTo.filter((sName) => sName !== to?.name),
+  ];
+  if (candidateSeats.length === 0) {
+    existing?.remove();
+    return;
+  }
+  const rej = v.rejectedMessages?.get(m.id) ?? null;
+  const turnEndedSeats = candidateSeats.filter((seatName) => {
+    if (rej !== null && (rej.seat === null || rej.seat === seatName)) return false;
+    if (getTurnEndedForSeat(v.turnEndedMessages, m.id, seatName, v.line) === null) return false;
+    const seatObj = v.states.get(seatName);
+    return canShowSeatConversation(seatObj, {
+      localDevice: v.localDevice,
+      me: v.me,
+      adapters: v.adapters,
+      knownDeviceNames: v.knownDeviceNames,
+      line: v.line,
+      seat: seatName,
+    });
+  });
+  if (turnEndedSeats.length === 0) {
+    existing?.remove();
+    return;
+  }
+  const lineMessages =
+    v.allMessages !== undefined
+      ? [...v.allMessages.values()]
+      : [...v.threads.values()].flatMap((tItem) => tItem.messages);
+  const isMulti = candidateSeats.length > 1;
+  const eligibleSeats = turnEndedSeats.filter(
+    (seatName) =>
+      !hasArrivedReplyToMessage(m.id, lineMessages, {
+        seat: seatName,
+        isMultiRecipient: isMulti,
+        rejectedMessages: v.rejectedMessages,
+      }),
+  );
+
+  if (eligibleSeats.length === 0) {
+    existing?.remove();
+    return;
+  }
+
+  const nextSig = eligibleSeats.join(",");
+  if (existing !== null && existing.getAttribute("data-seats") === nextSig) {
+    return;
+  }
+
+  const buttons = eligibleSeats.map((seatName) => {
+    const btn = h("button", "msg-turn-ended");
+    btn.type = "button";
+    btn.setAttribute("data-turn-ended-for", m.id);
+    btn.setAttribute("data-turn-ended-seat", seatName);
+    const label = isMulti
+      ? `@${seatName}: ${TURN_ENDED_NO_ANSWER_MESSAGE}`
+      : TURN_ENDED_NO_ANSWER_MESSAGE;
+    btn.append(iconEl(document, "transcript", { size: 11 }), t("span", label));
+    btn.addEventListener("click", () => {
+      if (v.onOpenTranscript !== undefined) v.onOpenTranscript(seatName);
+      else v.onFocusReply(seatName);
+    });
+    return btn;
+  });
+  if (existing !== null) {
+    existing.setAttribute("data-seats", nextSig);
+    existing.replaceChildren(...buttons);
+  } else {
+    const wrap = h("div", "msg-turn-ended-list");
+    wrap.setAttribute("data-seats", nextSig);
+    wrap.append(...buttons);
+    bubble.append(wrap);
+  }
 }
 
 /** @param {string} seat @param {Record<string, unknown>} o @param {View} v */
@@ -1054,6 +1249,7 @@ function decision(seat, o, v) {
     card.append(optBox);
   }
 
+  const canAttach = hostCapabilities(o, v.adapters).canAttach;
   const row = h("div", "decision-actions");
   if (hasOpts) {
     row.append(t("span", "Click an option above to run it.", { className: "hint" }));
@@ -1064,11 +1260,17 @@ function decision(seat, o, v) {
     }
   } else if (isQuestion) {
     row.append(
-      t("span", "This seat has an open question. Click Enter to reply in the host terminal.", {
-        className: "hint",
-      }),
+      t(
+        "span",
+        canAttach
+          ? "This seat has an open question. Click Enter to reply in the host terminal."
+          : "This seat has an open question. Open its details to inspect or write.",
+        {
+          className: "hint",
+        },
+      ),
     );
-    if (v.onEnterSeat !== undefined) {
+    if (canAttach && v.onEnterSeat !== undefined) {
       const enter = t("button", `Enter ${seat}`, { className: "btn-ink sm" });
       enter.addEventListener("click", () => v.onEnterSeat?.(seat, enter));
       row.append(enter);
@@ -1083,13 +1285,13 @@ function decision(seat, o, v) {
     row.append(
       t(
         "span",
-        `Boundary: approvals happen in the host terminal (${where}); the UI never approves on your behalf.`,
+        `Boundary: approvals happen in the host (${where}); the UI never approves on your behalf.`,
         {
           className: "hint",
         },
       ),
     );
-    if (v.onEnterSeat !== undefined) {
+    if (canAttach && v.onEnterSeat !== undefined) {
       const enter = t("button", `Enter ${seat}`, { className: "btn-ink sm" });
       enter.addEventListener("click", () => v.onEnterSeat?.(seat, enter));
       row.append(enter);
@@ -1262,6 +1464,7 @@ export function renderRelations(target, v) {
   nodes.append(node(th, meX, top, "me"));
   svg.append(lines, nodes);
 
+  /** @type {Element[]} */
   const mapNodes = [svg];
   if (rel.parent === null && kids.length === 0) {
     mapNodes.push(t("p", "Standalone thread with no parent or child refs.", { className: "hint" }));

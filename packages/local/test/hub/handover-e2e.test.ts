@@ -276,7 +276,7 @@ describe("a LAN hub handed over, the devices still sending and receiving (#131)"
     assert.equal(old?.epoch, 2);
     assert.ok((old?.exp ?? 0) * 1000 > Date.now(), "an exp ahead");
     // And hub status says so, right after whether it runs.
-    const shown = hubStatusLines((await hubStatus(r.dir)) as HubStatus);
+    const shown = hubStatusLines((await hubStatus(r.dir)) as HubStatus, "en");
     assert.match(
       shown[1] ?? "",
       new RegExp(

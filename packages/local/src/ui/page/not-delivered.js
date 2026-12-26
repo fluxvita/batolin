@@ -79,6 +79,9 @@ export function lostRows(o) {
     if (!isTo && !isFrom) continue;
     seen.add(key);
     const why = str(r["reason"]);
+    const hasParts =
+      (Array.isArray(m?.["parts"]) && m["parts"].length > 0) ||
+      (typeof m?.["parts_count"] === "number" && m["parts_count"] > 0);
     out.push({
       ts: str(r["ts"]),
       side: isTo ? "to" : "from",
@@ -87,7 +90,7 @@ export function lostRows(o) {
       reason:
         type === "failed"
           ? "It could not be put into the session, and is not tried again."
-          : formatRejectedReason(why, { type }),
+          : formatRejectedReason(why, { type, hasParts }),
     });
   }
   return out;

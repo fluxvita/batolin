@@ -3,7 +3,7 @@
 // one turn. Shared by such hosts; what is one host's own is its adapter's.
 //
 //   initialize {protocolVersion: 1}, with no client capability at all
-//   first batch:  session/new {cwd, mcpServers: []}, which names the session
+//   first batch:  session/new {cwd, mcpServers}, which names the session
 //   later ones:   session/resume, or session/load where there is only that (what it replays is
 //                 thrown away); a host with neither is not taken: no batch would know the last
 //   session/prompt  the batch, as one text block; its answer is the turn's end
@@ -51,6 +51,22 @@ export const LIMITS = {
 } as const;
 export type Limits = { [K in keyof typeof LIMITS]: number };
 
+/** A program that gives the session tools, as ACP's `mcpServers` names it: run by the agent. */
+export interface McpServer {
+  name: string;
+  command: string;
+  args: readonly string[];
+  env: readonly { name: string; value: string }[];
+}
+
+/** What is seen of a turn while it runs. */
+export interface Progress {
+  /** The host asks its model's service once more. */
+  retrying: boolean;
+  /** Since when a tool has been running (epoch ms), the one that has the longest; null for none. */
+  toolSince: number | null;
+}
+
 export interface BatchOptions {
   exe: string;
   /** What starts the host's agent (`acp`), and the seat's own options. */
@@ -61,6 +77,24 @@ export interface BatchOptions {
   /** The session to go on with, or null for a new one, which the host names. */
   resume: string | null;
   prompt: string;
+  /** batolin's own server for the session; given for each batch, for the host does not keep it. */
+  mcpServers?: readonly McpServer[];
+  /** The host keeps a prompt from when it is sent, whatever becomes of the turn: `entered` is `yes`. */
+  keepsPrompt?: boolean;
+  /**
+   * How long the turn may show no sign of going on, while no tool runs: no update but those isRetry
+   * tells apart. It is then cancelled, with `quiet` set. Not given: for as long as timeoutMs.
+   */
+  quietMs?: number;
+  /** Whether an update says only that the host asks its model's service again. */
+  isRetry?: (update: Readonly<Record<string, unknown>>) => boolean;
+  /** Called when that changes. */
+  onProgress?: (progress: Progress) => void;
+  /**
+   * Called as the session is asked for, with its servers: the prompt waits for it, and where it
+   * rejects nothing is sent, and the session is not waited for either.
+   */
+  ready?: () => Promise<void>;
   /** Batolin's version, told to the agent. */
   version: string;
   /**
@@ -118,6 +152,8 @@ export interface BatchResult {
   /** How many permission requests were refused. */
   refused: number;
   timedOut: boolean;
+  /** Cancelled for having shown no sign of going on (quietMs). */
+  quiet: boolean;
   exit: number | null;
   signal: NodeJS.Signals | null;
   /** What went wrong, for the log and for a person. */
@@ -206,6 +242,7 @@ export function runBatch(o: BatchOptions): Promise<BatchResult> {
     promptError: null,
     refused: 0,
     timedOut: false,
+    quiet: false,
     exit: null,
     signal: null,
     error: null,
@@ -343,6 +380,38 @@ export function runBatch(o: BatchOptions): Promise<BatchResult> {
         result.error ??= (error as Error).message;
       }
     };
+    // What tells that the turn goes on: an update, or a tool that runs.
+    const tools = new Map<string, number>();
+    const progress: Progress = { retrying: false, toolSince: null };
+    let quiet: ReturnType<typeof setTimeout> | null = null;
+    const listen = () => {
+      if (quiet !== null) {
+        clearTimeout(quiet);
+        timers.delete(quiet);
+        quiet = null;
+      }
+      if (o.quietMs === undefined || phase !== "prompt" || cancelled || tools.size > 0) return;
+      quiet = after(o.quietMs, () => {
+        if (phase !== "prompt" || cancelled) return;
+        result.quiet = true;
+        stop("no sign of the turn going on");
+      });
+    };
+    const sign = (update: Json) => {
+      const retrying = o.isRetry?.(update) === true;
+      const { toolCallId: id, status } = update;
+      if (typeof id === "string" && String(update["sessionUpdate"]).startsWith("tool_call")) {
+        if (status === "completed" || status === "failed") tools.delete(id);
+        // As many as may be told of at once: more are a flood, and not kept.
+        else if (!tools.has(id) && tools.size < limits.updates) tools.set(id, Date.now());
+      }
+      const toolSince = tools.size === 0 ? null : Math.min(...tools.values());
+      if (retrying !== progress.retrying || toolSince !== progress.toolSince) {
+        Object.assign(progress, { retrying, toolSince });
+        void tell(() => o.onProgress?.({ ...progress }));
+      }
+      if (!retrying) listen();
+    };
     const read = () => {
       // Only once the prompt is sent, and not known already.
       if (result.entered !== "unknown" || result.sessionId === null) return;
@@ -414,7 +483,9 @@ export function runBatch(o: BatchOptions): Promise<BatchResult> {
       }
       const update = params["update"];
       if (params["sessionId"] !== result.sessionId || !isObject(update)) return;
+      if (phase !== "prompt") return;
       if (TURN_UPDATES.has(update["sessionUpdate"])) read();
+      sign(update);
     };
 
     // ---- what the agent writes ----
@@ -473,6 +544,7 @@ export function runBatch(o: BatchOptions): Promise<BatchResult> {
 
     const run = async () => {
       let resuming = false;
+      let ready: Promise<void> = Promise.resolve();
       try {
         const hello = await request("initialize", {
           protocolVersion: PROTOCOL_VERSION,
@@ -493,9 +565,14 @@ export function runBatch(o: BatchOptions): Promise<BatchResult> {
           result.error = "the agent cannot go on with a session";
           return;
         }
-        const where = { cwd: o.cwd, mcpServers: [] };
+        const where = { cwd: o.cwd, mcpServers: o.mcpServers ?? [] };
+        ready = Promise.resolve(o.ready?.());
+        // Looked at below; not left without a handler where the session fails first.
+        ready.catch(() => {});
+        // Only its rejection counts here.
+        const refused = ready.then(() => new Promise<never>(() => {}));
         if (o.resume === null) {
-          const made = await request("session/new", where);
+          const made = await Promise.race([request("session/new", where), refused]);
           const id = isObject(made) ? made["sessionId"] : undefined;
           if (!isSessionId(id)) {
             result.failure = "bad_start";
@@ -507,7 +584,7 @@ export function runBatch(o: BatchOptions): Promise<BatchResult> {
           resuming = true;
           if (!resumes) phase = "replay";
           const how = resumes ? "session/resume" : "session/load";
-          await request(how, { sessionId: o.resume, ...where });
+          await Promise.race([request(how, { sessionId: o.resume, ...where }), refused]);
           result.sessionId = o.resume;
         }
       } catch (error) {
@@ -525,7 +602,8 @@ export function runBatch(o: BatchOptions): Promise<BatchResult> {
       }
       phase = "setup";
       try {
-        await Promise.race([o.onSession?.(result.sessionId), halted]);
+        await Promise.race([ready, halted]);
+        if (!ending) await Promise.race([o.onSession?.(result.sessionId), halted]);
       } catch (error) {
         result.failure = "not_started";
         result.error ??= (error as Error).message;
@@ -541,10 +619,13 @@ export function runBatch(o: BatchOptions): Promise<BatchResult> {
       phase = "prompt";
       result.entered = "unknown";
       try {
-        const answer = await request("session/prompt", {
+        const answered = request("session/prompt", {
           sessionId: result.sessionId,
           prompt: [{ type: "text", text: o.prompt }],
         });
+        if (o.keepsPrompt) read();
+        listen();
+        const answer = await answered;
         const reason = isObject(answer) ? answer["stopReason"] : undefined;
         result.stop = STOP_REASONS.find((r) => r === reason) ?? null;
         // Cancelled before anything was seen of it: whether it was read is not known.

@@ -64,6 +64,27 @@ describe("cloud.confirmable (4.13)", () => {
     assert.equal(m.c.count(), null, "not connected: not known");
   });
 
+  // Fails if one just decided here is counted until the hub says that something changed, which may be
+  // a second later; is counted again by an answer the hub gave before; or if one that waits for
+  // another confirmation, which this account may give, is taken for done.
+  it("decided here: not counted from then on, whatever an earlier answer has", async () => {
+    const m = make();
+    m.c.state("connected");
+    await settle();
+    m.c.decided("a", "confirmed");
+    assert.equal(m.c.count(), 1, "at once");
+    await settle();
+    assert.equal(m.asked(), 2, "and asked again");
+    assert.equal(m.c.count(), 1, "an answer that has it still");
+    m.c.decided("b", "pending");
+    assert.equal(m.c.count(), 1, "its other confirmation is to come");
+    m.answerWith(async () => ({ ok: true, result: [] }));
+    m.c.event({ event: "proposals.changed" });
+    await settle();
+    await settle();
+    assert.equal(m.c.count(), 0);
+  });
+
   // Fails if proposals.changed does not ask again (or is taken as some other event's), asks
   // made meanwhile are not merged into one after the one out, an answer arriving after a
   // disconnection is taken, or one wanted meanwhile is asked while disconnected.
@@ -131,18 +152,18 @@ describe("what status and doctor say of them (4.13)", () => {
   // Fails if none, an unknown count or not a count is said, or the line is not 4.13's.
   it("the line; doctor's warning; nothing for none or unknown", () => {
     assert.equal(
-      waitingProposals(2),
+      waitingProposals("en", 2),
       "2 proposals wait for this device's confirmation: batolin confirm",
     );
     assert.equal(
-      waitingProposals(1),
+      waitingProposals("en", 1),
       "1 proposal waits for this device's confirmation: batolin confirm",
     );
     for (const none of [0, null, undefined, -1, 1.5, "3"]) {
-      assert.equal(waitingProposals(none), null, String(none));
+      assert.equal(waitingProposals("en", none), null, String(none));
     }
     const lan = { state: "connected", mode: "lan", origin: "https://127.0.0.1:7443" };
-    const found = lanCloudChecks({ ...lan, confirmable: 2 }, Date.now());
+    const found = lanCloudChecks("en", { ...lan, confirmable: 2 }, Date.now());
     assert.deepEqual(
       found.map((f) => [f.level, f.code]),
       [["warning", "proposals_waiting"]],
@@ -151,7 +172,7 @@ describe("what status and doctor say of them (4.13)", () => {
       found[0]?.message ?? "",
       /^2 proposals wait .*: batolin confirm \(a proposal expires/,
     );
-    assert.deepEqual(lanCloudChecks({ ...lan, confirmable: 0 }, Date.now()), []);
-    assert.deepEqual(lanCloudChecks({ ...lan, confirmable: null }, Date.now()), []);
+    assert.deepEqual(lanCloudChecks("en", { ...lan, confirmable: 0 }, Date.now()), []);
+    assert.deepEqual(lanCloudChecks("en", { ...lan, confirmable: null }, Date.now()), []);
   });
 });

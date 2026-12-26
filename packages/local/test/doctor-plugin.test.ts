@@ -15,8 +15,8 @@ const DIR = "/home/someone/.gemini/config";
 // directory's plugin, a warning; a plugin while not enabled, or an older one, an info; nothing
 // said when all is as it should be.
 test("pluginCheck: the level for each state", () => {
-  const level = (enabled: boolean, state: Parameters<typeof pluginCheck>[2]) => {
-    const f = pluginCheck(DIR, enabled, state);
+  const level = (enabled: boolean, state: Parameters<typeof pluginCheck>[3]) => {
+    const f = pluginCheck("en", DIR, enabled, state);
     return f === null ? null : `${f.level} ${f.code}`;
   };
   assert.equal(level(true, "absent"), "warning plugin_missing");
@@ -30,9 +30,9 @@ test("pluginCheck: the level for each state", () => {
   assert.equal(level(true, "current"), null);
   assert.equal(level(false, "absent"), null);
   assert.equal(level(false, null), null);
-  assert.equal(pluginCheck(DIR, true, "absent")?.host, "antigravity");
+  assert.equal(pluginCheck("en", DIR, true, "absent")?.host, "antigravity");
   assert.match(
-    pluginCheck(DIR, true, "absent")?.message ?? "",
+    pluginCheck("en", DIR, true, "absent")?.message ?? "",
     /batolin account add --host antigravity/,
   );
 });
@@ -47,11 +47,11 @@ test("agyRuleCheck: a rule that lets batolin's commands through", (t) => {
   const check = (settings: unknown) => {
     const text = typeof settings === "string" ? settings : JSON.stringify(settings);
     writeFileSync(file, text);
-    const found = agyRuleCheck(file);
+    const found = agyRuleCheck("en", file);
     assert.equal(readFileSync(file, "utf8"), text, "left as it is");
     return found;
   };
-  assert.equal(agyRuleCheck(join(dir, "none.json")), null, "no such file");
+  assert.equal(agyRuleCheck("en", join(dir, "none.json")), null, "no such file");
   const allowed = (...allow: unknown[]) => ({ model: "secret-model", permissions: { allow } });
   for (const rule of [
     "command(batolin)",
@@ -99,9 +99,9 @@ test("agyRuleCheck: a settings.json that is no file is not waited for", (t) => {
   execFileSync("/usr/bin/mkfifo", [fifo]);
   const doctor = new URL("../src/cli/commands/doctor.ts", import.meta.url).href;
   const code = `const { agyRuleCheck } = await import(${JSON.stringify(doctor)});
-    process.stdout.write(String(agyRuleCheck(${JSON.stringify(fifo)})));`;
+    process.stdout.write(String(agyRuleCheck("en", ${JSON.stringify(fifo)})));`;
   const argv = ["--input-type=module", "-e", code];
   const o = { encoding: "utf8", timeout: 20_000, killSignal: "SIGKILL" } as const;
   assert.equal(execFileSync(process.execPath, argv, o), "null");
-  assert.equal(agyRuleCheck(dir), null, "a directory");
+  assert.equal(agyRuleCheck("en", dir), null, "a directory");
 });

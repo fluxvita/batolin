@@ -83,6 +83,16 @@ const HOST_ERROR_CLASSES: ReadonlySet<string> = new Set([
   "unknown",
 ]);
 
+/** What an adapter says of its host at work, for a person to know (4.14 `host_note`). */
+export type HostNoteCode = "retrying" | "read_only_for_now";
+const HOST_NOTES: ReadonlySet<string> = new Set(["retrying", "read_only_for_now"]);
+
+/** As in the state object: `batches`, how many turns in a row have ended with it. */
+export interface HostNote {
+  note: HostNoteCode;
+  batches: number;
+}
+
 /** What is known of one instance. */
 interface Tracked {
   line: string;
@@ -131,9 +141,12 @@ interface Tracked {
   /**
    * The last turn ended with a host error (4.11, 4.16): the seq of the report that said so, and
    * its class; null when it did not, or once cleared (a newer turn start or busy report, the
-   * host waiting on a person). Not exposed: the first version has no `attention`.
+   * host waiting on a person). Shown as the state object's `attention`.
    */
   hostError: { at: number; error: HostErrorClass } | null;
+  /** What its adapter notes of it, and how many turns in a row ended read-only for it. */
+  hostNote: HostNoteCode | null;
+  readOnlyEnds: number;
   /** Whether the state last set was blocked on a host error (see set()). */
   setOnHostError: boolean;
   /** The seq of the hook's latest turn start and turn end, or null. */
@@ -162,6 +175,19 @@ export interface StateView {
    * so for delivery, hand-off and stopping once idle it counts as idle. Internal.
    */
   hostError: boolean;
+  hostNote: HostNote | null;
+  /** Why the last turn ended, while the seat is blocked on that (4.16 `attention`), or null. */
+  attention: Attention | null;
+}
+
+/**
+ * The part of 4.16's `attention` the first version has: a turn a host error ended. What waits on a
+ * person's approval or answer is `waiting_for`'s alone.
+ */
+export interface Attention {
+  reason: "host_error" | "quota" | "account";
+  since: string;
+  error: HostErrorClass;
 }
 
 /** Whether a view counts as idle where 4.16 says a host-error blocked does. */
@@ -251,6 +277,16 @@ export class States {
     if (instance === null || instance.ended !== null) return null;
     const t = this.track(line, seat, instance);
     return this.toView(t);
+  }
+
+  /** `seat clear` (4.16): a turn that a host error ended no longer blocks the seat. */
+  clearHostError(line: string, seat: string): void {
+    const instance = this.o.store.identities.seat(line, seat)?.instance ?? null;
+    if (instance === null || instance.ended !== null) return;
+    const t = this.track(line, seat, instance);
+    if (t.hostError === null) return;
+    this.setHostError(t, null);
+    this.synthesize(t);
   }
 
   /** When the adapter observed what it last reported for the seat's instance (its seq), or null. */
@@ -456,7 +492,10 @@ export class States {
         t.adapterWaitingFor = waitingFor;
         if (o.hostStatus !== before) this.trackCycle(t, o.hostStatus ?? "");
         this.hostErrorFromAdapter(t, seq, waitingFor);
+        t.hostNote = o.note;
       }
+      if (o.turnEnd !== null)
+        t.readOnlyEnds = t.hostNote === "read_only_for_now" ? t.readOnlyEnds + 1 : 0;
       // 4.16: as from the seat's own connection. A turn that ended without one clears it.
       if (o.turnEnd !== null) {
         if (o.turnEnd.error !== null) this.setHostError(t, { at: seq, error: o.turnEnd.error });
@@ -868,6 +907,8 @@ export class States {
                 ? (instance.hostError.error as HostErrorClass)
                 : "unknown",
             },
+      hostNote: null,
+      readOnlyEnds: 0,
       setOnHostError: false,
       lastTurnStart: null,
       turnOpen: false,
@@ -892,6 +933,8 @@ export class States {
   }
 
   private toView(t: Tracked): StateView {
+    const hostError = t.state === "blocked" && t.setOnHostError;
+    const error = hostError ? (t.hostError?.error ?? null) : null;
     return {
       line: t.line,
       seat: t.seat,
@@ -901,7 +944,22 @@ export class States {
       waitingFor: t.waitingFor,
       skipsConfirmation: t.skipsConfirmation,
       lastActive: t.lastReport === null ? null : new Date(t.lastReport).toISOString(),
-      hostError: t.state === "blocked" && t.setOnHostError,
+      hostError,
+      hostNote:
+        t.hostNote === null
+          ? null
+          : {
+              note: t.hostNote,
+              batches: t.hostNote === "read_only_for_now" ? t.readOnlyEnds : 0,
+            },
+      attention:
+        error === null
+          ? null
+          : {
+              reason: error === "quota" || error === "account" ? error : "host_error",
+              since: new Date(t.since).toISOString(),
+              error,
+            },
     };
   }
 
@@ -927,6 +985,8 @@ function observedAdapter(value: unknown): {
   signals: RawSignals;
   /** A turn ended (4.14 `turn`: end), and with which host error, if one ended it. */
   turnEnd: { error: HostErrorClass | null } | null;
+  /** 4.14 `host_note`; null for none, and for one not known here. */
+  note: HostNoteCode | null;
   /** It holds signals, or how a turn ended, and nothing of the host's status. */
   noStatus: boolean;
 } {
@@ -963,7 +1023,10 @@ function observedAdapter(value: unknown): {
     (Object.keys(signals).length > 0 || turnEnd !== null) &&
     !("host_status" in o) &&
     !("host_state" in o);
-  return { hostStatus, hostState, signals, turnEnd, noStatus };
+  const said = o["host_note"];
+  const known = typeof said === "string" && HOST_NOTES.has(said);
+  const note = known ? (said as HostNoteCode) : null;
+  return { hostStatus, hostState, signals, turnEnd, note, noStatus };
 }
 
 /** The signals an adapter may report for an instance it holds (4.14). */
@@ -976,7 +1039,7 @@ const OWN_FIELDS = ["background_tasks", "background", "permission_mode", "rate_l
 const SIGNAL_FIELDS = ["question", "tool_done", "background", "context_window", "rate_limits"];
 
 /** What only an adapter reports (4.14): refused from a seat's own connection (a guardrail). */
-const ADAPTER_FIELDS = ["host_status", "host_state", "waiting"];
+const ADAPTER_FIELDS = ["host_status", "host_state", "waiting", "host_note"];
 
 /**
  * 4.16: a turn a host error ended reports turn: end with the error's class; a class this process

@@ -1,0 +1,200 @@
+# a new computer, with menus
+Which Claude Code accounts should batolin work with?
+batolin lets sessions message each other. In each account you mark, it adds a hook and a skill, so that its sessions know how. Enter alone takes those marked.
+  [x] /home/alice/.claude  | the default, always in
+  [x] /home/alice/scan  | taken in
+  [x] /home/alice/run  | a running session uses it
+  [ ] /home/alice/env  | set in this environment, not used yet
+  [ ] /home/alice/other  | found in your home directory
+  [x] /home/alice/mine  | added by you
+   -  Add a path…
+   -  (none)
+Later: batolin account add <directory>, or batolin account rm <directory> to take one out.
+Which Claude Code accounts should batolin work with?: /home/alice/.claude / /home/alice/scan / /home/alice/run / /home/alice/mine
+Should batolin work with Antigravity too?
+Antigravity is on this computer (one login: the app and agy). With No, its conversations cannot take part.
+   -  No, not now  | default
+   -  Yes
+Later: batolin account add --host antigravity
+Should batolin work with Antigravity too?: No, not now
+Should batolin work with dsh too?
+dsh is on this computer (/home/alice/.dsh). With No, the sessions you open in dsh cannot take part.
+   -  No, not now  | default
+   -  Yes
+Later: batolin account add --host dsh
+Should batolin work with dsh too?: Yes
+Which dsh profiles get batolin's plugin?
+A profile is a set of dsh settings. The sessions you open with one can take part once it has batolin's plugin.
+  [ ] sdk
+  [ ] work
+   -  (none)
+Later: batolin account add --host dsh --profile <name>
+Which dsh profiles get batolin's plugin?: none
+Which Codex accounts should batolin work with?
+In those not marked, batolin cannot start Codex sessions.
+  [ ] /home/alice/.codex  | the default
+  [x] /home/alice/codex-2  | taken in
+  [ ] /home/alice/codex-3  | set in this environment
+   -  (none)
+Later: batolin account add --host codex
+Which Codex accounts should batolin work with?: /home/alice/codex-2
+Should batolin work with OpenCode too?
+OpenCode is on this computer (one login). With No, batolin cannot start OpenCode sessions.
+   -  No, not now  | default
+   -  Yes
+Later: batolin account add --host opencode
+Should batolin work with OpenCode too?: No, not now
+Let sessions run batolin's commands without asking you?
+Your sessions use batolin by running its commands (batolin send, batolin reply …). Claude Code asks you before each of them.
+   -  No, keep asking  | default
+   -  Yes, in all 2 accounts
+   -  Choose accounts…
+Yes helps when sessions work while you are away: with No, they stop at each command until you answer. With Yes, a session can also message other sessions and set them to work before you see it. Either is fine.
+Change it at any time: batolin account allow-batolin
+Let sessions run batolin's commands without asking you?: No, keep asking
+Pick a default line
+A line is a group of sessions that message each other, for example one per project. Commands you type use this one when you don't name another.
+   -  default
+Enter keeps "default". It applies to this whole computer, whatever directory you are in. Change it later: batolin line use <line>
+Pick a default line: default
+
+# the same where no menu can be drawn
+batolin lets sessions message each other. In each account you mark, it adds a hook and a skill, so that its sessions know how. Enter alone takes those marked.
+/home/alice/.claude (the default, always in)
+/home/alice/scan (taken in)
+Antigravity is on this computer (one login: the app and agy). With No, its conversations cannot take part.
+dsh is on this computer (/home/alice/.dsh). With No, the sessions you open in dsh cannot take part.
+Codex, /home/alice/codex-2 (taken in)
+OpenCode is on this computer (one login). With No, batolin cannot start OpenCode sessions.
+Your sessions use batolin by running its commands (batolin send, batolin reply …). Claude Code asks you before each of them.
+Yes helps when sessions work while you are away: with No, they stop at each command until you answer. With Yes, a session can also message other sessions and set them to work before you see it. Either is fine.
+Change it at any time: batolin account allow-batolin
+A line is a group of sessions that message each other, for example one per project. Commands you type use this one when you don't name another.
+Enter keeps "default". It applies to this whole computer, whatever directory you are in. Change it later: batolin line use <line>
+Take in /home/alice/run (a running session uses it)? [Y/n] 
+Take in /home/alice/env (set in this environment)? [y/N] 
+Take in /home/alice/other (found in your home directory)? [y/N] 
+Take in /home/alice/mine (added by you)? [Y/n] 
+Should batolin work with Antigravity too? [y/N] 
+Should batolin work with dsh too? [y/N] 
+Take in Codex, /home/alice/.codex? [y/N] 
+Take in Codex, /home/alice/codex-3? [y/N] 
+Should batolin work with OpenCode too? [y/N] 
+Let sessions run batolin's commands without asking you? Yes, in all 2 accounts? [y/N] 
+Pick a default line [default]: 
+
+# not asking any more: one account
+Claude Code: not used yet; batolin account add <directory> adds one
+Let sessions run batolin's commands without asking you?
+Your sessions use batolin by running its commands (batolin send, batolin reply …). Claude Code asks you before each of them.
+   -  No, keep asking  | default
+   -  Yes, in /home/alice/a
+Yes helps when sessions work while you are away: with No, they stop at each command until you answer. With Yes, a session can also message other sessions and set them to work before you see it. Either is fine.
+Change it at any time: batolin account allow-batolin
+Let sessions run batolin's commands without asking you?: No, keep asking
+
+# not asking any more: one account, no menu
+Claude Code: not used yet; batolin account add <directory> adds one
+Your sessions use batolin by running its commands (batolin send, batolin reply …). Claude Code asks you before each of them.
+Yes helps when sessions work while you are away: with No, they stop at each command until you answer. With Yes, a session can also message other sessions and set them to work before you see it. Either is fine.
+Change it at any time: batolin account allow-batolin
+Let sessions run batolin's commands without asking you? Yes, in /home/alice/a? [y/N] 
+
+# not asking any more: one more since
+Claude Code: not used yet; batolin account add <directory> adds one
+Let sessions run batolin's commands without asking you?
+Your sessions use batolin by running its commands (batolin send, batolin reply …). Claude Code asks you before each of them.
+   -  No, keep asking  | default
+   -  Yes, in the 2 accounts not asked about yet
+   -  Choose accounts…
+Yes helps when sessions work while you are away: with No, they stop at each command until you answer. With Yes, a session can also message other sessions and set them to work before you see it. Either is fine.
+Change it at any time: batolin account allow-batolin
+Let sessions run batolin's commands without asking you?: Choose accounts…
+In which accounts?
+  [ ] /home/alice/a
+  [ ] /home/alice/b
+  [ ] /home/alice/c
+   -  (none)
+In which accounts?: none
+
+# not asking any more: one more since, no menu
+Claude Code: not used yet; batolin account add <directory> adds one
+Your sessions use batolin by running its commands (batolin send, batolin reply …). Claude Code asks you before each of them.
+Yes helps when sessions work while you are away: with No, they stop at each command until you answer. With Yes, a session can also message other sessions and set them to work before you see it. Either is fine.
+Change it at any time: batolin account allow-batolin
+Let sessions run batolin's commands without asking you? Yes, in the 2 accounts not asked about yet? [y/N] 
+
+# not asking any more: one allowed
+Claude Code: not used yet; batolin account add <directory> adds one
+Let sessions run batolin's commands without asking you?
+Your sessions use batolin by running its commands (batolin send, batolin reply …). Claude Code asks you before each of them.
+   -  No, keep asking  | default
+   -  Yes, in the 2 accounts not allowed yet
+   -  Choose accounts…
+Yes helps when sessions work while you are away: with No, they stop at each command until you answer. With Yes, a session can also message other sessions and set them to work before you see it. Either is fine.
+Change it at any time: batolin account allow-batolin
+Let sessions run batolin's commands without asking you?: Choose accounts…
+In which accounts?
+  [x] /home/alice/a  | allowed already
+  [ ] /home/alice/b
+  [ ] /home/alice/c
+   -  (none)
+In which accounts?: /home/alice/a
+
+# not asking any more: one allowed, no menu
+Claude Code: not used yet; batolin account add <directory> adds one
+Your sessions use batolin by running its commands (batolin send, batolin reply …). Claude Code asks you before each of them.
+Yes helps when sessions work while you are away: with No, they stop at each command until you answer. With Yes, a session can also message other sessions and set them to work before you see it. Either is fine.
+Change it at any time: batolin account allow-batolin
+Let sessions run batolin's commands without asking you? Yes, in the 2 accounts not allowed yet? [y/N] 
+
+# dsh with one profile
+Claude Code: not used yet; batolin account add <directory> adds one
+Should batolin work with dsh too?
+dsh is on this computer (~/.dsh). With No, the sessions you open in dsh cannot take part.
+   -  No, not now  | default
+   -  Yes, with batolin's plugin in the profile sdk
+Later: batolin account add --host dsh
+Should batolin work with dsh too?: No, not now
+
+# a profile more
+Claude Code: not used yet; batolin account add <directory> adds one
+dsh: 1 account taken in; batolin account add --host dsh adds another
+Put batolin's plugin into the dsh profile sdk?
+A profile is a set of dsh settings. The sessions you open with one can take part once it has batolin's plugin.
+   -  No, not now  | default
+   -  Yes
+Later: batolin account add --host dsh --profile <name>
+Put batolin's plugin into the dsh profile sdk?: No, not now
+
+# a path
+Which Claude Code accounts should batolin work with?
+batolin lets sessions message each other. In each account you mark, it adds a hook and a skill, so that its sessions know how. Enter alone takes those marked.
+  [x] /home/alice/.claude  | the default, always in
+  [x] /home/alice/scan  | taken in
+  [x] /home/alice/run  | a running session uses it
+  [ ] /home/alice/env  | set in this environment, not used yet
+  [ ] /home/alice/other  | found in your home directory
+  [x] /home/alice/mine  | added by you
+   -  Add a path…
+   -  (none)
+Later: batolin account add <directory>, or batolin account rm <directory> to take one out.
+Which Claude Code accounts should batolin work with?: /home/alice/.claude / /home/alice/scan / /home/alice/run / /home/alice/mine
+
+# nothing new
+Claude Code: 1 account taken in; batolin account add <directory> adds another
+
+# nothing new
+Claude Code: 2 accounts taken in, 1 found and not taken in; batolin account add <directory> adds one
+
+# nothing new
+Claude Code: not used yet; batolin account add <directory> adds one
+
+# nothing new
+Claude Code: 1 found and not taken in; batolin account add <directory> adds one
+
+# nothing new of another host
+Claude Code: not used yet; batolin account add <directory> adds one
+Antigravity: found and not taken in; batolin account add --host antigravity takes it in
+dsh: 1 found and not taken in; batolin account add --host dsh adds one
+

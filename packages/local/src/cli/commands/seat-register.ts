@@ -57,7 +57,7 @@ export const seatRegister: Command = {
       r = await register(values["new-line"] === true);
     } catch (err) {
       const on = client.caller.kind === "adapter" ? "" : client.caller.line;
-      const none = noSuchLine(err, on, `batolin seat register ${on}:${name}`);
+      const none = noSuchLine(err, on, `batolin seat register ${on}:${name} --new-line`);
       const missing = err instanceof RequestError && err.code === "unknown_name";
       if (!missing || client.caller.kind !== "operator" || !inTerminal(ctx)) throw none;
       if (!(await yesNo(ctx, `There is no line ${on} on this computer. Make it?`))) throw none;

@@ -117,7 +117,7 @@ export function genericHint(command = "batolin"): string {
   return (
     "batolin: if this session's name has the form <line>:<seat>, it is that seat on that line " +
     `(check with: ${command} status); when the user asks it to join a line as a seat, run: ` +
-    `${command} join <line>:<name>. For how to use batolin, run: ${command} guide`
+    `${command} join <line>:<name>. ${guideHint(command)}`
   );
 }
 
@@ -143,9 +143,18 @@ export function supersededHint(superseded: unknown, command = "batolin"): string
   );
 }
 
-/** The hook's standard output for SessionStart: the hint as context for the session. */
-export function renderSessionContext(hint: string): string {
+/** Where the guide is, for a session of which nothing else is to be said. */
+export const guideHint = (command = "batolin"): string =>
+  `For how to use batolin, run: ${command} guide`;
+
+/**
+ * The hook's standard output for SessionStart: the hint as context for the session, and what the
+ * person reads in the window (`systemMessage`; research/claude-code-probes §17), which the model
+ * does not get.
+ */
+export function renderSessionContext(hint: string, person: string | null = null): string {
   return `${JSON.stringify({
+    ...(person === null ? {} : { systemMessage: person }),
     hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: `${hint}\n` },
   })}\n`;
 }
