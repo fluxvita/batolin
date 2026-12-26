@@ -395,7 +395,7 @@ describe("hub start, status and stop at a Chinese terminal (0054)", () => {
     const other = await at(home, ["hub", "start", "--listen", "127.0.0.1:0"]);
     assert.match(
       other.stderr,
-      /^batolin: 中枢正在运行（pid \d+）。先 batolin hub stop.*（not_allowed）$/m,
+      /^batolin: 中枢正在运行（pid \d+）。先 batolin hub stop.*\n错误码：not_allowed$/m,
     );
     const stopped = await at(home, ["hub", "stop"]);
     assert.match(stopped.stdout, /^中枢已停下（pid \d+）\n$/);

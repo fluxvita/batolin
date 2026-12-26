@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
 import { PassThrough, Writable } from "node:stream";
 import { describe, it } from "node:test";
 import { stripVTControlCharacters } from "node:util";
@@ -142,6 +143,25 @@ describe("a line broken, and what is not broken", () => {
           );
       }
     }
+  });
+
+  // Fails if a line is broken elsewhere: read where (test/fixtures/lines.txt; BATOLIN_TEST_WRITE=1
+  // writes it anew). A rule on the right marks the width.
+  it("as kept, in windows of four widths", () => {
+    const text = [40, 60, 80, 100]
+      .map((max) =>
+        [
+          `# ${max} columns`,
+          ...says.flatMap((s) => [
+            ...wrap(s, max).map((l) => `${l}${" ".repeat(Math.max(0, max - width(l)))}|`),
+            "",
+          ]),
+        ].join("\n"),
+      )
+      .join("\n");
+    const file = new URL("./fixtures/lines.txt", import.meta.url);
+    if (process.env["BATOLIN_TEST_WRITE"] === "1") writeFileSync(file, text);
+    assert.equal(text, readFileSync(file, "utf8"));
   });
 
   // Fails if a word of the sentence after a command goes with it: the line would be short for that.

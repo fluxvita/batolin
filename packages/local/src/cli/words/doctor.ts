@@ -369,7 +369,7 @@ export const zh: Chinese<typeof en> = {
   builtin_unavailable: ["ba691ba0", "用不了"],
   builtin_disabled: ["17eb3c01", "已停用"],
   builtin_stopping: ["9ea90488", "正在停下"],
-  builtin_waiting_external: ["1c17927b", "在等它自己启动"],
+  builtin_waiting_external: ["1c17927b", "在等外部的适配器断开"],
   state_at: ["c624db8c", "{state}（{origin}）"],
   not_joined: ["d2f2c284", "没有加入"],
   cloud_unknown: ["c491aed0", "不清楚（后台进程太旧）"],

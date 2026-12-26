@@ -63,7 +63,7 @@ export const zh: Chinese<typeof en> = {
   ],
   interrupted: ["d512d96e", "已中断"],
 
-  failed: ["5204e227", "{why}（{code}）"],
+  failed: ["5204e227", "{why}\n错误码：{code}"],
   usage_wrong: ["18e3316b", "用法不对：{why}"],
   usage: ["821cda10", "用法：{usage}"],
   dash_value: [

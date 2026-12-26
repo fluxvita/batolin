@@ -272,7 +272,7 @@ describe("batolin device join --lan at a Chinese terminal (0054)", () => {
     );
     assert.match(
       await said(...lan, j.passFile),
-      /^batolin: 中枢没有接受这次加入：.*（unreachable）$/m,
+      /^batolin: 中枢没有接受这次加入：.*\n错误码：unreachable$/m,
     );
     createConfirmKey(j.sb.home, PASS);
     const wrong = join(tempDir(t), "wrong");
@@ -280,7 +280,7 @@ describe("batolin device join --lan at a Chinese terminal (0054)", () => {
     const forgotten = await said(...lan, wrong);
     assert.match(
       forgotten,
-      /batolin: 口令不对，.*什么都没有发出去。忘了口令的话：.*（bad_request）\n/,
+      /batolin: 口令不对，.*什么都没有发出去。忘了口令的话：.*\n错误码：bad_request\n/,
     );
     for (const c of [
       "device revoke <this device>",

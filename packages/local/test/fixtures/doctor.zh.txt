@@ -61,7 +61,7 @@
 # builtin_stopping
 正在停下
 # builtin_waiting_external
-在等它自己启动
+在等外部的适配器断开
 # rules_ok
 规则和 config.json：没有问题
 # rules_problems
