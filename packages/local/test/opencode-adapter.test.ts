@@ -347,7 +347,8 @@ test("no tool in time: nothing is sent, and it is said to have failed", async (t
   assert.deepEqual([r.ops("adapter.started"), r.f.turns()], [[], []]);
 });
 
-// Fails if a seat whose directory is not there is said to have an OpenCode that does not work.
+// Fails if a seat whose directory is not there is said to have an OpenCode that does not work, or
+// if OpenCode is asked anything there first.
 test("its directory is not there: said, before OpenCode is asked anything", async (t) => {
   const r = await rig(t);
   const cwd = "/nowhere/of/these/tests";
@@ -357,6 +358,8 @@ test("its directory is not there: said, before OpenCode is asked anything", asyn
     [failed?.["code"], failed?.["reason"]],
     ["not_started", `its directory ${cwd} does not exist`],
   );
+  // Asked there, a real OpenCode fails first, with a reason that is not the one.
+  assert.deepEqual(r.seats, [], "nothing asked of it");
 });
 
 // Fails if what a message's batch throws ends the adapter, and every other seat's turn with it; if
