@@ -27,7 +27,11 @@ export interface WaitDeps {
 export interface WaitOptions {
   /** What the proposal does, for the messages ("the revocation", "the rule change"). */
   what: string;
-  /** Said after a state other than confirmed, or a timeout ("the old key stays in use"). */
+  /**
+   * Said after a state other than confirmed, or a timeout ("the old key stays in use"). Not when
+   * the proposal expired while offline: it is mostly about the hub, where another device may have
+   * confirmed in time.
+   */
   unchanged: string;
   /** --timeout in ms; 0 waits until it is decided. */
   ms: number;
@@ -84,7 +88,7 @@ export async function waitForProposal(
           message:
             o.expiredMessage ??
             `${upstreamForEnv(ctx.env)} cannot be reached, and the time to confirm ${o.what} is over; nothing ` +
-              `changed on this computer, ${o.unchanged}. If it was confirmed elsewhere in time, that shows once connected`,
+              "changed on this computer. If it was confirmed elsewhere in time, that shows once connected",
         });
       }
       wait = Math.min(wait * 2, OFFLINE_BACKOFF_MAX_MS);
