@@ -79,8 +79,14 @@ describe("start, killed while it brings a store up to date", { skip: NOT_AMONG_F
   // message that waited or was sent since, not there or there twice; the hub not this version's, or
   // of another network, certificate or epoch; the store not one with every step run; or if laptop,
   // on the earlier batolin, is not back.
-  for (const tag of ["v0.3.0", "v0.2.0"]) {
-    for (const file of ["local.db", "control.db"] as const) {
+  // Each from the last release since which it has changed, and from the first: with no step to run
+  // there is nothing to be killed in. The hub's has not since 0.4.0.
+  for (const [tag, files] of [
+    ["v0.4.0", ["local.db"]],
+    ["v0.3.0", ["control.db"]],
+    ["v0.2.0", ["local.db", "control.db"]],
+  ] as const) {
+    for (const file of files) {
       it(`over ${tag}, in ${file}: run again, nothing lost`, {
         timeout: 240_000,
         skip: withoutTag(tag),

@@ -18,7 +18,7 @@ import { ulid } from "../../src/ulid.ts";
 import { removeTree } from "../helpers.ts";
 import { released, withoutTag } from "./release.ts";
 
-const RELEASES = ["v0.2.0", "v0.2.1", "v0.2.2", "v0.2.3", "v0.2.4", "v0.3.0"];
+const RELEASES = ["v0.2.0", "v0.2.1", "v0.2.2", "v0.2.3", "v0.2.4", "v0.3.0", "v0.4.0"];
 const fixture = (name: string) => fileURLToPath(new URL(`../fixtures/${name}.ts`, import.meta.url));
 
 function directory(t: TestContext): string {
@@ -281,7 +281,8 @@ describe("migrations in one transaction", () => {
       assert.equal(before.rows["deliveries"]?.length, 3);
       // The oldest at each step, which are the later ones' too; those at their first and last.
       const steps = stepsFrom(before.version);
-      const ends = [steps[0] as number, MIGRATIONS.length];
+      // One, from the release before: at once, it would be two processes at one copy.
+      const ends = [...new Set([steps[0] as number, MIGRATIONS.length])];
       await killedAtEach(path, dir, tag === RELEASES[0] ? steps : ends);
 
       const each = join(dir, "each.db");
