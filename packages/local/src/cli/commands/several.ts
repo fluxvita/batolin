@@ -265,7 +265,7 @@ export async function severalComputers(
     await step.settle();
     const { say } = step;
     const listed = (all: string[]) =>
-      ours(all.reduce((a, b) => say("then", { all: ours(a), next: ours(b) })));
+      ours(all.reduce((a, b) => say("one_more", { all: ours(a), next: ours(b) })));
     const why =
       quiet && !(err instanceof GaveUp && err.message !== "")
         ? say("stopped")

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
 import type { CommandContext, OptionValues } from "../../src/cli/command.ts";
@@ -15,10 +16,14 @@ import { type Choice, Steps } from "../../src/cli/look.ts";
 import type { Language } from "../../src/cli/words/catalogue.ts";
 import { AdvisedError, type Client, RequestError } from "../../src/client.ts";
 import { prepareHome } from "../../src/home.ts";
-import { hubDir } from "../../src/hub/lan/control.ts";
+import { initNetwork } from "../../src/hub/lan/accounts.ts";
+import { enableHub, hubDir, spawnHub } from "../../src/hub/lan/control.ts";
 import { initHub } from "../../src/hub/lan/hub-data.ts";
+import { openLanStores } from "../../src/hub/lan/start.ts";
+import { processAlive } from "../../src/local/lock.ts";
 import { Sandbox } from "../helpers.ts";
-import { type Computer, computer, freePort, PASS } from "./lan-network.ts";
+import { confirmJwk } from "./confirm-jwk.ts";
+import { type Computer, computer, freePort, PASS, until } from "./lan-network.ts";
 
 // batolin start's several-computers step (4.13, decision 0041). With scripted answers: what is
 // asked, run and said on each way through. And once whole: two computers of a LAN network on this
@@ -257,6 +262,36 @@ describe("what the step asks and says, in both languages (0054)", () => {
     return { out, said, deps };
   }
 
+  /** A hub's own process in `home`, listening on loopback; `lan`: what is its LAN address here. */
+  async function realHub(t: TestContext, home: string, port: number, lan: string | null) {
+    const dir = prepareHome(hubDir(home), undefined, { socket: false }).path;
+    initHub(dir, {
+      networkId: Buffer.alloc(16, 9).toString("base64url"),
+      port,
+      listen: { address: lan, explicit: true, interface: null, network: null, gateway: null },
+    });
+    const stores = openLanStores(dir);
+    initNetwork(stores.control, {
+      admin: "alice",
+      device: { id: "d".repeat(43), name: "box", confirmKey: confirmJwk() },
+    });
+    stores.relay.close();
+    stores.control.close();
+    enableHub(dir);
+    const r = await spawnHub(home);
+    assert.ok(r.ok, JSON.stringify(r));
+    let stopped = false;
+    const stop = async () => {
+      if (stopped) return;
+      stopped = true;
+      process.kill(r.pid, "SIGTERM");
+      assert.ok(await until(() => !processAlive(r.pid), 5_000), "the hub stopped");
+    };
+    stops.push(stop);
+    t.after(stop);
+  }
+  const stops: (() => Promise<void>)[] = [];
+
   // Fails if any of it changes in either language: read both, side by side
   // (test/fixtures/start-several.*.txt; BATOLIN_TEST_WRITE=1 writes them anew). Or if a command it
   // runs is in another language than it is.
@@ -270,8 +305,12 @@ describe("what the step asks and says, in both languages (0054)", () => {
         title: string,
         script: unknown[],
         o: { cloud?: Cloud; ask?: Ask },
-        does: (r: ReturnType<typeof rig>, c: CommandContext) => void = () => {},
-        near = false,
+        does: (
+          r: ReturnType<typeof rig>,
+          c: CommandContext,
+          command: string,
+        ) => void | Promise<void> = () => {},
+        more: SeveralDeps = {},
       ) => {
         const r = rig(
           t,
@@ -279,16 +318,17 @@ describe("what the step asks and says, in both languages (0054)", () => {
           { ...o, language },
         );
         const p = pages(r);
-        const run: SeveralDeps["run"] = async (c) => {
+        const run: SeveralDeps["run"] = async (c, command) => {
           assert.equal(await c.language("stdout"), language);
-          does(r, c);
+          await does(r, c, command.name);
           return 0;
         };
-        const { stopped } = await r.go(run, { ...p.deps, ...(near ? { nearby } : {}) });
+        const { stopped } = await r.go(run, { ...p.deps, ...more });
         p.said();
         assert.deepEqual(r.left, [], title);
         const end = stopped === null ? [] : ["=", ...stopped];
         all.push(`# ${title}`, ...p.out, ...end, "");
+        for (const stop of stops.splice(0)) await stop();
       };
       const joins = (r: ReturnType<typeof rig>, c: CommandContext) => {
         cloudFile(r.sb.home);
@@ -297,7 +337,7 @@ describe("what the step asks and says, in both languages (0054)", () => {
       };
       await go("joined, a line chosen", [2, "192.0.2.7", ["team"], 0], { ask: team }, joins);
       await go("two lines", [["team", "lab"]], { ask: team, cloud: MEMBER }, joins);
-      await go("a hub nearby, not joined", [2, 0], { ask: team }, undefined, true);
+      await go("a hub nearby, not joined", [2, 0], { ask: team }, undefined, { nearby });
       await go("no address", [2, ""], { ask: team });
       await go("not now", [0], {});
       await go("no hub here after all", [1], {});
@@ -306,7 +346,44 @@ describe("what the step asks and says, in both languages (0054)", () => {
       await go("in all of them", [], { ask: team, cloud: { ...MEMBER, lines: ["team", "lab"] } });
       const cloud = { state: "connected", mode: "cloud", origin: "https://cloud.example.test" };
       await go("a public cloud's", [], { cloud });
-      const text = `${all.join("\n")}\n`;
+      // The hub's side: a real one, on loopback; the join and the computer it lets in are made up.
+      const port = await freePort("127.0.0.1", "::1");
+      for (const lan of ["::1", null]) {
+        let waits = [{ user_code: "QH3F2-MDTMK" }];
+        const enter = [false, true];
+        const ask: Ask = (op) =>
+          op === "line.list"
+            ? [{ line: "default" }, { line: "team" }]
+            : op === "join.list"
+              ? waits
+              : {};
+        await go(
+          lan === null ? "a hub for this computer only" : "a hub, a line shared, a computer let in",
+          lan === null ? [1, 1, "lab", 1] : [1, 0, 0],
+          { ask },
+          async (r, c, command) => {
+            c.emit({ state: "confirmed" }, () => "");
+            const dir = hubDir(r.sb.home);
+            if (command === "hub start") {
+              await realHub(t, r.sb.home, port, lan);
+              r.now.cloud = { ...MEMBER, origin: `https://127.0.0.1:${port}` };
+            }
+            if (command !== "device approve") return;
+            waits = [];
+            const db = new DatabaseSync(join(dir, "control.db"), {
+              enableForeignKeyConstraints: false,
+            });
+            const at = "2026-01-01T00:00:00.000Z";
+            db.prepare("INSERT INTO devices (id, user, name, created) VALUES (?, ?, ?, ?)").run(
+              ...["d", "lan:alice", "laptop", at],
+            );
+            db.prepare("INSERT INTO device_lines (device, line) VALUES ('d', 'team')").run();
+            db.close();
+          },
+          { pause: async () => enter.shift() ?? true },
+        );
+      }
+      const text = `${all.join("\n").replaceAll(`:${port}`, ":<port>")}\n`;
       const file = new URL(`../fixtures/start-several.${language}.txt`, import.meta.url);
       if (process.env["BATOLIN_TEST_WRITE"] === "1") writeFileSync(file, text);
       assert.equal(text, readFileSync(file, "utf8"), language);

@@ -175,7 +175,7 @@ export const zh: Chinese<typeof en> = {
   starting: ["c9864ed2", "启动 batolin"],
   running: ["11ac06bc", "batolin {version} 正在运行"],
   process: ["5bec6cad", "后台进程：pid {pid}，{version} 版"],
-  process_replaced: ["1a95daad", "后台进程：pid {pid}，{version} 版（换过了）"],
+  process_replaced: ["1a95daad", "后台进程：pid {pid}，{version} 版（刚换成这一版）"],
   replacing: ["94952724", "后台运行的是 {was} 版，换成 {version}"],
   entry_unsafe: [
     "30327225",
@@ -326,7 +326,7 @@ export const zh: Chinese<typeof en> = {
   more: ["24fd1c50", "更多：batolin guide"],
   next_plain: [
     "7e4182cc",
-    "接下来，在每个会话里（别的账号的也一样）说「加入 batolin 的 {line} 这条 line，当 <名字>」，或者把它改名为 {line}:<name>（Claude Code 里是 /rename {line}:<name>）。在会话里执行 batolin guide，可以看怎么用 batolin。",
+    "接下来，在每个会话里（别的账号的也一样）说「加入 batolin 的 {line} 这条 line，当 <名字>」，或者把它改名为 {line}:<名字>（Claude Code 里是 /rename {line}:<名字>）。在会话里执行 batolin guide，可以看怎么用 batolin。",
   ],
   unasked: [
     "57f77ba4",
