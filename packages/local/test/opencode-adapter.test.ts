@@ -36,6 +36,8 @@ async function rig(t: TestContext, scenario: Scenario = {}, refuses: string | nu
   const f = fakeAcp(t, scenario);
   /** Whether OpenCode has the tool in time. */
   let tool = () => {};
+  /** What throws: before the host is started, or once its turn is over. */
+  const throws = { before: false, after: false };
   const sent: { op: string; params: Record<string, unknown> }[] = [];
   const logs: string[] = [];
   const seats: Seat[] = [];
@@ -61,9 +63,20 @@ async function rig(t: TestContext, scenario: Scenario = {}, refuses: string | nu
       const env = { ...seat.env, PREPARED: "1", MARK: "prepared" };
       return refuses ?? { env, mode: ready ?? seat.mode, notes: ["a note"] };
     },
-    toolReady: () => ({ file: "/t/listed", wait: async () => tool(), done: () => {} }),
+    toolReady: () => {
+      if (throws.before) throw new Error("no space left");
+      return { file: "/t/listed", wait: async () => tool(), done: () => {} };
+    },
     // The fake in place of the program; what it is run with is the adapter's.
-    run: (o) => runBatch({ ...o, exe: f.exe, args: [...f.args.slice(0, 2), ...(o.args ?? [])] }),
+    run: async (o) => {
+      const r = await runBatch({
+        ...o,
+        exe: f.exe,
+        args: [...f.args.slice(0, 2), ...(o.args ?? [])],
+      });
+      if (throws.after) throw new Error("lost at the end");
+      return r;
+    },
   });
   const running = adapter.run();
   await until(() => sent.some((s) => s.op === "adapter.sessions"));
@@ -109,7 +122,7 @@ async function rig(t: TestContext, scenario: Scenario = {}, refuses: string | nu
       throw new Error("no tool in time");
     };
   };
-  const with_ = { withoutTool };
+  const with_ = { withoutTool, throws };
   return { f, adapter, logs, seats, ops, launch, deliver, ends, noted, prepares, ...with_ };
 }
 
@@ -332,6 +345,35 @@ test("no tool in time: nothing is sent, and it is said to have failed", async (t
   const [failed] = r.ops("adapter.failed");
   assert.deepEqual([failed?.["code"], failed?.["reason"]], ["not_started", "no tool in time"]);
   assert.deepEqual([r.ops("adapter.started"), r.f.turns()], [[], []]);
+});
+
+// Fails if what a message's batch throws ends the adapter, and every other seat's turn with it; if
+// the message is not told to have failed, so that it is not sent again; or if one that had got into
+// the session is, and its work done twice.
+test("a batch that throws: failed before its message is in the session, not after", async (t) => {
+  const r = await rig(t);
+  await r.launch();
+  const acks = () => r.ops("inbox.ack").map((p) => [p["ids"], p["stage"], p["reason"]]);
+  r.throws.before = true;
+  await r.deliver("m1");
+  await until(() => acks().length === 1);
+  assert.deepEqual(acks(), [[["m1"], "failed", "not_started"]]);
+  assert.match(r.logs.join("\n"), /not_started \(no space left\)/);
+  assert.equal(r.f.turns().length, 1, "only the launch's");
+
+  // The next one goes in, and then its batch throws.
+  r.throws.before = false;
+  r.throws.after = true;
+  await r.deliver("m2");
+  await until(() => r.ends().length === 2);
+  assert.deepEqual(r.ends(), [null, "unknown"]);
+  assert.equal(acks().length, 1, "it is not to be sent again");
+  assert.equal(r.f.turns().at(-1)?.text, "batch m2");
+
+  r.throws.after = false;
+  await r.deliver("m3");
+  await until(() => r.ends().length === 3);
+  assert.equal(r.ends().at(-1), null);
 });
 
 test("the tool waited for: until it says so, no longer than given, and no more once stopped", async () => {

@@ -218,6 +218,9 @@ export const en = {
     "{where} does not read its repository's .codex (its MCP servers, hooks and rules among it)",
   mode_in_argv:
     "the seat {seat} gives --permission-mode in start.argv, which batolin does not read: write it as start.permission_mode, or a read-only seat is not kept from changing batolin's configuration",
+  old_values:
+    "values that seats had in start.env are still in batolin's old records: {why}. They are cleared the next time batolin starts",
+  old_values_space: "{n} MB free on the disk are needed",
   not_started: "{where} is not started: {why}",
   path_mute:
     "{where} runs, since {time}, without these entries of PATH, which its session could write or which depend on the directory it is in: {paths}; it gets messages and cannot answer them: give it a working directory that does not hold batolin (not your home directory), or install batolin elsewhere",
@@ -685,6 +688,11 @@ export const zh: Chinese<typeof en> = {
     "1226986e",
     "席位 {seat} 的 --permission-mode 写在 start.argv 里，batolin 不读那里。要写成 start.permission_mode，不然就算你写的是只读，也拦不住它改 batolin 的配置",
   ],
+  old_values: [
+    "313de10d",
+    "席位以前写在 start.env 里的值，还留在 batolin 的旧记录里：{why}。下次启动 batolin 时再清",
+  ],
+  old_values_space: ["d80de1af", "磁盘上要有 {n} MB 空着"],
   not_started: ["30ddf32e", "{where} 没有启动：{why}"],
   path_mute: [
     "4d2aef3e",
