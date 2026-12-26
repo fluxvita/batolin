@@ -20,6 +20,7 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { runPs } from "../../local/ps.ts";
+import { startError } from "../start-error.ts";
 import {
   clip,
   type StartFailure,
@@ -161,7 +162,7 @@ export function runBatch(o: BatchOptions): Promise<BatchResult> {
         detached: true,
       });
     } catch (error) {
-      resolve({ ...result, failure: "not_started", error: (error as Error).message });
+      resolve({ ...result, failure: "not_started", error: startError(error, o.cwd) });
       return;
     }
     let killTimer: ReturnType<typeof setTimeout> | null = null;
@@ -275,7 +276,7 @@ export function runBatch(o: BatchOptions): Promise<BatchResult> {
     child.on("error", (error) => {
       // Never started (no such program or directory): `close` may not come.
       if (child.pid !== undefined) return;
-      spawnError = error.message;
+      spawnError = startError(error, o.cwd);
       settle();
     });
     child.on("exit", (code, sig) => {

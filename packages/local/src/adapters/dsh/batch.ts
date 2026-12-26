@@ -16,6 +16,7 @@
 // A request that comes without `approvals` is answered `rejected` at once.
 
 import { spawn } from "node:child_process";
+import { startError } from "../start-error.ts";
 import { type TurnError, turnErrorOf } from "./failures.ts";
 
 /**
@@ -125,7 +126,7 @@ export function runBatch(o: BatchOptions): Promise<BatchResult> {
         detached: true,
       });
     } catch (error) {
-      resolve({ ...result, failure: "not_started", error: (error as Error).message });
+      resolve({ ...result, failure: "not_started", error: startError(error, o.cwd) });
       return;
     }
     o.onStarted?.(child.pid ?? null);
@@ -175,8 +176,9 @@ export function runBatch(o: BatchOptions): Promise<BatchResult> {
       });
     });
     child.on("error", (error) => {
-      result.error ??= error.message;
-      for (const w of waiting.values()) w.fail(error);
+      const said = new Error(startError(error, o.cwd));
+      result.error ??= said.message;
+      for (const w of waiting.values()) w.fail(said);
       waiting.clear();
     });
     const write = (message: object) => {

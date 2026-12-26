@@ -347,6 +347,18 @@ test("no tool in time: nothing is sent, and it is said to have failed", async (t
   assert.deepEqual([r.ops("adapter.started"), r.f.turns()], [[], []]);
 });
 
+// Fails if a seat whose directory is not there is said to have an OpenCode that does not work.
+test("its directory is not there: said, before OpenCode is asked anything", async (t) => {
+  const r = await rig(t);
+  const cwd = "/nowhere/of/these/tests";
+  await r.launch({ cwd });
+  const [failed] = r.ops("adapter.failed");
+  assert.deepEqual(
+    [failed?.["code"], failed?.["reason"]],
+    ["not_started", `its directory ${cwd} does not exist`],
+  );
+});
+
 // Fails if what a message's batch throws ends the adapter, and every other seat's turn with it; if
 // the message is not told to have failed, so that it is not sent again; or if one that had got into
 // the session is, and its work done twice.

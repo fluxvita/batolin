@@ -1692,6 +1692,18 @@ test("launch: each failure with its code", async () => {
       "not_started",
     ],
   ];
+  // The error Node.js has for a directory that is not there is that of a program that is not.
+  const gone = new FakeHost();
+  gone.runError = Object.assign(new Error("spawn claude ENOENT"), { code: "ENOENT" });
+  const r = await rig({}, gone);
+  try {
+    const cwd = "/nowhere/of/these/tests";
+    await r.link.emit({ event: "launch", ...LAUNCH, start: { ...LAUNCH.start, cwd } });
+    const { code, reason } = r.link.ops("adapter.failed").at(-1)?.params ?? {};
+    assert.deepEqual([code, reason], ["not_started", `its directory ${cwd} does not exist`]);
+  } finally {
+    await r.done();
+  }
   for (const [what, over, setup, event, code] of cases) {
     const host = new FakeHost();
     setup(host);

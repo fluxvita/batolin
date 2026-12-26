@@ -25,6 +25,8 @@ export const en = {
     "OpenCode is logged in to an OpenCode account, which brings settings of its own, so this seat is not started. Log out: opencode auth logout opencode (your own OpenCode is logged out too). Then log in with a provider's key: opencode auth login opencode-go",
   opencode_server:
     "OpenCode is logged in to {server}, which brings settings of its own, so this seat is not started. Log out of it in OpenCode (yours is logged out too), and log in with a provider's key",
+  // As every adapter gives it (adapters/start-error.ts), word for word.
+  no_directory: "its directory {dir} does not exist",
   start_backoff:
     "could not be started at {at} ({why}); it is tried again at {time}, or now with {command}",
   start_on_message:
@@ -215,6 +217,7 @@ export const zh: Chinese<typeof en> = {
     "a0993b38",
     "OpenCode 登录着 {server}，它会带来自己的设置，所以不启动这个席位。先在 OpenCode 里退出它（你自己平时用的 OpenCode 也会退出），再用模型服务的 key 登录",
   ],
+  no_directory: ["ca7a5faa", "它的目录 {dir} 不存在"],
   start_backoff: ["841c1cbe", "{at} 没能启动（{why}）；{time} 再试，想现在就试：{command}"],
   start_on_message: [
     "bc97e233",
