@@ -4,6 +4,8 @@
 export const E2E_ROOT_ENV = "BL_E2E_ROOT";
 /** Set to 1: the command's streams pass for a terminal (entry.ts). */
 export const E2E_TERMINAL_ENV = "BL_E2E_TERMINAL";
+/** How many columns that terminal has; none said, it does not say either. */
+export const E2E_COLUMNS_ENV = "BL_E2E_COLUMNS";
 /** The directory's name begins with this (short: a socket's path is 104 bytes at most on macOS). */
 export const E2E_PREFIX = "ble-";
 /** The URL of one more module every process of a device loads, after loopback.ts (newer.ts). */
