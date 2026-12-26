@@ -30,7 +30,9 @@ What it costs
 What does not work
   No command enters a dsh session: open it in dsh's web.
   After batolin was upgraded, a dsh that is open has the old plugin until you restart it.`,
-    zh: `dsh（0.3）
+    zh: [
+      "12465b49",
+      `dsh（0.3）
 
 接入
   btl account add --host dsh --profile web
@@ -49,5 +51,6 @@ What does not work
 做不了的
   没有命令能进入一个 dsh 会话：在 dsh 的 web 里打开它。
   升级 batolin 以后，开着的 dsh 要重启才用上新的插件。`,
+    ],
   },
 };

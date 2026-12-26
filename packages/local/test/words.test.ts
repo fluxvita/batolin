@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { confirmPage, confirmSummary, wideningLines } from "../src/cli/confirm-page.ts";
+import { GUIDE_PARTS } from "../src/cli/guide-parts.ts";
 import { COMMANDS } from "../src/cli/main.ts";
 import { type English, hashOf, speaker } from "../src/cli/words/catalogue.ts";
 import * as confirm from "../src/cli/words/confirm.ts";
 import * as page from "../src/cli/words/confirm-page.ts";
+import * as guide from "../src/cli/words/guide.ts";
 import * as language from "../src/cli/words/language.ts";
 import * as menu from "../src/cli/words/menu.ts";
 import * as passphrase from "../src/cli/words/passphrase.ts";
@@ -22,6 +24,12 @@ const CATALOGUES: Record<
 > = {
   "confirm-page": page,
   confirm,
+  guide,
+  // Each host's page, beside its adapter.
+  "guide-host": {
+    en: Object.fromEntries(Object.entries(GUIDE_PARTS).map(([h, p]) => [h, p.person.en])),
+    zh: Object.fromEntries(Object.entries(GUIDE_PARTS).map(([h, p]) => [h, p.person.zh])),
+  },
   language,
   menu,
   passphrase,
@@ -97,11 +105,15 @@ const HELP = new Set(COMMANDS.flatMap((c) => [c.summary, ...c.usage.split("\n")]
 /** The files that write what a command said in Chinese says; what in them stays English, and why. */
 const SAID_BY: Record<string, string[]> = {
   confirm: ["commands/confirm.ts", "confirm-page.ts"],
+  // Not commands/guide.ts: what is written there a session reads.
+  guide: ["guide-page.ts", "guide-parts.ts"],
   language: ["commands/language.ts"],
 };
 const STAYS: RegExp[] = [
   // Only a session is told so, which reads English.
   /^batolin language is for operators: /,
+  // At the end of the text a session reads.
+  /^Some things differ from host to host\. /,
   // Only where nobody reads at a terminal.
   /^not in a terminal: /,
 ];
