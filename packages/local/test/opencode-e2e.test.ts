@@ -61,6 +61,9 @@ else if (args[0] === "acp") {
 }
 
 async function rig(t: TestContext, scenario: Scenario, toolMs?: number) {
+  // The first to be undone, though made last: a batch that still runs writes into the fake's place.
+  let stop = async () => {};
+  t.after(() => stop());
   const agent = fakeAcp(t, scenario);
   const bin = program(t, agent);
   const sb = new Sandbox(t);
@@ -84,10 +87,10 @@ async function rig(t: TestContext, scenario: Scenario, toolMs?: number) {
     ...{ backoffMinMs: 10, backoffMaxMs: 50, log: (line: string) => logs.push(line) },
   });
   const running = adapter.run();
-  t.after(async () => {
+  stop = async () => {
     adapter.stop();
     await running;
-  });
+  };
   return { agent, sb, store: local.store as Store, logs };
 }
 
