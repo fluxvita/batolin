@@ -220,6 +220,9 @@ export const en = {
     "the seat {seat} gives --permission-mode in start.argv, which batolin does not read: write it as start.permission_mode, or a read-only seat is not kept from changing batolin's configuration",
   key_in_env:
     "{where} has {variables} written into its start.env, which is by its name a key: the value stays in config.json, and in config.json.bak, the copy from before batolin last changed it. Name the variable in start.env_pass instead, and the value stays in neither: it comes from the environment batolin is started in, which has to have it every time, or the seat cannot log in. Now run batolin local stop, then batolin start in a terminal that has it. If anybody may have seen this key, get a new one and revoke it",
+  old_values:
+    "values that seats had in start.env are still in batolin's old records: {why}. They are cleared the next time batolin starts",
+  old_values_space: "{n} MB free on the disk are needed",
   not_started: "{where} is not started: {why}",
   path_mute:
     "{where} runs, since {time}, without these entries of PATH, which its session could write or which depend on the directory it is in: {paths}; it gets messages and cannot answer them: give it a working directory that does not hold batolin (not your home directory), or install batolin elsewhere",
@@ -691,6 +694,11 @@ export const zh: Chinese<typeof en> = {
     "719b8ca9",
     "{where} 的 start.env 里写着 {variables}，看名字是密钥：它的值会留在 config.json 里，也留在 batolin 上次改它之前存的 config.json.bak 里。改成把变量名写进 start.env_pass，值就不留在这些文件里：它取自启动 batolin 时的环境，以后每次启动 batolin 都要有这个变量，没有的话席位会登录不上。现在先执行 batolin local stop，再在设了它的终端里执行 batolin start。这把密钥要是给别人看到过，换一把新的，把它作废",
   ],
+  old_values: [
+    "313de10d",
+    "席位以前写在 start.env 里的值，还留在 batolin 的旧记录里：{why}。下次启动 batolin 时再清",
+  ],
+  old_values_space: ["d80de1af", "磁盘上要有 {n} MB 空着"],
   not_started: ["30ddf32e", "{where} 没有启动：{why}"],
   path_mute: [
     "4d2aef3e",

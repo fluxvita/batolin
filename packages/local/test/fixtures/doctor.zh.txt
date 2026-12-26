@@ -254,6 +254,9 @@ line team 上的席位 dev 不读仓库里的 .codex（包括里面的 MCP 服�
 席位 team:dev 的 --permission-mode 写在 start.argv 里，batolin 不读那里。要写成 start.permission_mode，不然就算你写的是只读，也拦不住它改 batolin 的配置
 # key_in_env
 line team 上的席位 dev 的 start.env 里写着 DEEPSEEK_API_KEY，看名字是密钥：它的值会留在 config.json 里，也留在 batolin 上次改它之前存的 config.json.bak 里。改成把变量名写进 start.env_pass，值就不留在这些文件里：它取自启动 batolin 时的环境，以后每次启动 batolin 都要有这个变量，没有的话席位会登录不上。现在先执行 batolin local stop，再在设了它的终端里执行 batolin start。这把密钥要是给别人看到过，换一把新的，把它作废
+# old_values
+席位以前写在 start.env 里的值，还留在 batolin 的旧记录里：磁盘上要有 30 MB 空着。下次启动 batolin 时再清
+席位以前写在 start.env 里的值，还留在 batolin 的旧记录里：permission denied。下次启动 batolin 时再清
 # not_started
 line team 上的席位 dev 没有启动：permission denied
 # path_mute
