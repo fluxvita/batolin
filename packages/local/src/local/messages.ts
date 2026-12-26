@@ -406,7 +406,7 @@ export class Messages {
         "not_allowed",
         was === null
           ? "this session is not a seat, so it cannot send: join first, batolin join <line>:<name>"
-          : `this session is named like a seat, and is none, so it cannot send: ${wasSeatNote(was, "en")}. Ask your user before you join`,
+          : `this session is named like a seat, and is none, so it cannot send: ${wasSeatNote(was, "en")}. Join only if your user has asked for it, or says yes when you ask`,
       );
     }
     if (caller.kind !== "seat" && caller.kind !== "source" && caller.kind !== "operator") {
