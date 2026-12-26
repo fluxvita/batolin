@@ -1,7 +1,8 @@
 // The pages a person whose terminal is in Chinese reads on the main path (0054), whole and in a
 // row, every part a process of its own: a first start, a hub, a line shared, another computer let
-// in and taking part, how it stands. The samples (test/fixtures) have each sentence; what this sees is a
-// page put together: English left on it, a line too wide, one page that contradicts the one before.
+// in and taking part, how it stands. The samples (test/fixtures) have each sentence; what this sees
+// is a page put together: English left on it, a line too wide, one page that contradicts the one
+// before.
 //
 // To look at them: BL_TEST_SCREENS=<directory> has each written there, as it was drawn at 60
 // columns.
@@ -24,7 +25,8 @@ const SCREENS = process.env["BL_TEST_SCREENS"] || null;
 
 /**
  * What is no sentence of ours: a command by its name with its options, what stands for their values
- * and an address, not the words that go on after it; a path; the line that is in English on purpose.
+ * and an address, not the words that go on after it; a path; the line that is in English on
+ * purpose.
  */
 const NOT_OURS: readonly RegExp[] = [
   new RegExp(
