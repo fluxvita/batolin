@@ -2,10 +2,12 @@
 // reset-key`, `rules push`): cloud.proposal polled until the proposal is no longer pending.
 
 import { type Client, RequestError } from "../client.ts";
-import { upstreamForEnv } from "../cloud/deployment.ts";
+import { type Upstream, upstreamForEnv } from "../cloud/deployment.ts";
 import { abortableSleep } from "../cloud/join.ts";
 import { SUBMISSION_MAX_S } from "../cloud/proofs.ts";
 import type { CommandContext } from "./command.ts";
+import type { Language } from "./words/catalogue.ts";
+import { confirmWords } from "./words/confirm.ts";
 
 /** How often cloud.proposal is asked while the person decides. */
 const PROPOSAL_POLL_MS = 2_000;
@@ -25,6 +27,8 @@ export interface WaitDeps {
 }
 
 export interface WaitOptions {
+  /** The command's: English until it is said in Chinese whole (decision 0054). */
+  language: Language;
   /** What the proposal does, for the messages ("the revocation", "the rule change"). */
   what: string;
   /**
@@ -61,6 +65,8 @@ export async function waitForProposal(
   o: WaitOptions,
   deps: WaitDeps = {},
 ): Promise<void> {
+  const say = confirmWords(o.language);
+  const at = shownUpstream(upstreamForEnv(ctx.env), o.language);
   const now = deps.now ?? Date.now;
   const sleep = deps.sleep ?? abortableSleep;
   const pollMs = deps.pollMs ?? PROPOSAL_POLL_MS;
@@ -87,10 +93,7 @@ export async function waitForProposal(
       if (now() >= expired) {
         throw new RequestError({
           code: "offline",
-          message:
-            o.expiredMessage ??
-            `${upstreamForEnv(ctx.env)} cannot be reached, and the time to confirm ${o.what} is over; nothing ` +
-              "changed on this computer. If it was confirmed elsewhere in time, that shows once connected",
+          message: o.expiredMessage ?? say("too_late", { at, what: o.what }),
         });
       }
       offline = true;
@@ -101,8 +104,9 @@ export async function waitForProposal(
       throw new RequestError({
         code: state,
         message:
-          `${o.what} is ${state}${reason === null ? "" : ` (${reason})`}; nothing changed, ` +
-          o.unchanged,
+          reason === null
+            ? say("ended", { what: o.what, state, unchanged: o.unchanged })
+            : say("ended_why", { what: o.what, state, reason, unchanged: o.unchanged }),
         ...(reason === null ? {} : { reason }),
       });
     }
@@ -110,12 +114,8 @@ export async function waitForProposal(
       throw new RequestError({
         code: "timeout",
         message: offline
-          ? (o.offlineTimeoutMessage ??
-            `${upstreamForEnv(ctx.env)} cannot be reached, so it is not known whether ${o.what} was ` +
-              "confirmed; nothing changed on this computer. That shows once connected")
-          : (o.timeoutMessage ??
-            `${o.what} is not confirmed yet; nothing changed, ${o.unchanged} (the proposal can ` +
-              "still be confirmed)"),
+          ? (o.offlineTimeoutMessage ?? say("not_known", { at, what: o.what }))
+          : (o.timeoutMessage ?? say("not_yet", { what: o.what, unchanged: o.unchanged })),
       });
     }
     // Not past --timeout: the last wait is cut to what is left of it.
@@ -164,9 +164,13 @@ export function showable(s: Submitted): boolean {
  * Where the person confirms it: its page; on a LAN hub, `batolin confirm <id>` on one of their
  * devices (5.11).
  */
-export function confirmWhere(s: Submitted): string {
+export function confirmWhere(s: Submitted, language: Language): string {
   if (s.confirm_url !== null) return s.confirm_url;
   // An id may start with "-": after "--" it is not taken for an option.
   const id = s.proposal_id.startsWith("-") ? `-- ${s.proposal_id}` : s.proposal_id;
-  return `batolin confirm ${id} (on one of your devices)`;
+  return confirmWords(language)("on_a_device", { id });
 }
+
+/** Where a line or a proposal is, for a person: the LAN hub, or the cloud. */
+export const shownUpstream = (at: Upstream, language: Language): string =>
+  confirmWords(language)(at === "the hub" ? "at_hub" : "at_cloud");

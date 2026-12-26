@@ -1,0 +1,28 @@
+# before it is confirmed
+它在这台电脑上的席位也会登记到局域网中枢：dev、test
+它在这台电脑上的来源也会登记到局域网中枢：ci
+照 team 现在的规则，这几个来源登记不了，在那边什么都发不了：ci（把每个都写进 sources，并在 devices 里绑定到这台电脑 <this device>）
+共享 team 时，它的名称和说明会一起放上去，参加这条 line 的人都看得到：
+  名称："Website"
+  说明："the new home page"
+想先改，这次就不要确认：执行 batolin line describe team 改好，再共享一次。
+提案 PPPPPPPPPPPPPPPPPPPPPP：line.create
+  lan:alice 在 ? 提出，? 之前有效
+  提出它的电脑：
+  │ "laptop"
+  建立 line "team"；它的规则按名字给出的权限：
+    来源 ci 可以发布到 t.ci.>；没有绑定电脑：只有入站通道能用它
+  提交它的电脑 "laptop"（核对码 52H8M-A52H8）同时参加这条 line
+  它的规则：
+    {"version":2,"sources":{"ci":{"publish":["t.ci.>"]}}}
+
+# on a public deployment, where it is confirmed on its page
+要把 team 放到云端上，到这里确认：
+  https://c.example/confirm/p
+在等确认……（确认之前什么都不变）
+
+# after it
+team 已经放到云端上，这台电脑参加了它（已确认）。lines/team/rules.json 现在是它规则的草稿
+已在局域网中枢登记 2 个（dev、test）
+没有在局域网中枢登记：来源 ci：not_allowed
+没有在局域网中枢登记：席位 old：还没有答复（进展看 batolin doctor）

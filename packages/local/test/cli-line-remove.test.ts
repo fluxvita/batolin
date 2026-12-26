@@ -118,6 +118,7 @@ async function run(
   stderr.on("data", (d: Buffer) => err.push(d.toString()));
   const emitted: unknown[] = [];
   const ctx = {
+    language: async () => "en",
     ...{ env: {}, stdin: Readable.from([]), stdout, stderr, json: args.json === true },
     signal: new AbortController().signal,
     inHostSession: async () => false,

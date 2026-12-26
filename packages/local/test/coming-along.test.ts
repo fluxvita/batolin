@@ -14,6 +14,7 @@ const DEVICE = "K".repeat(43);
 function context(answer: (op: string) => unknown): CommandContext {
   const client = { request: async (op: string) => answer(op) } as unknown as Client;
   return {
+    language: async () => "en",
     signal: new AbortController().signal,
     connect: async () => client,
   } as unknown as CommandContext;
@@ -42,12 +43,23 @@ describe("the seats and sources that come along", () => {
     });
     const { rules } = validateRules(text, "team", "rules.json");
     assert.ok(rules !== null);
-    const [seats, sources, not, ...rest] = willComeAlong(along, "team", "the hub", rules, DEVICE);
+    const [seats, sources, not, ...rest] = willComeAlong(
+      along,
+      "team",
+      "the hub",
+      "en",
+      rules,
+      DEVICE,
+    );
     assert.equal(seats, "its seats here go on the hub too: dev, waiting");
     assert.equal(sources, "its sources here go on the hub too: ci, cron");
     assert.match(not ?? "", /^not registered by the rules of team .*: cron \(/);
     assert.deepEqual(rest, []);
-    assert.equal(willComeAlong(along, "team", "the hub").length, 2, "rules not known: not said");
+    assert.equal(
+      willComeAlong(along, "team", "the hub", "en").length,
+      2,
+      "rules not known: not said",
+    );
   });
 
   // Fails if a name with no answer is waited for without end, or counted as registered.
@@ -70,7 +82,10 @@ describe("the seats and sources that come along", () => {
       registered: [],
       not_registered: [{ kind: "seat", name: "dev", reason: "no_answer" }],
     });
-    assert.match(cameAlongText(came, "the hub").join("\n"), /seat dev: no answer yet \(batolin/);
+    assert.match(
+      cameAlongText(came, "the hub", "en").join("\n"),
+      /seat dev: no answer yet \(batolin/,
+    );
   });
 
   // Fails if not being able to list them keeps the line from being joined.
@@ -80,7 +95,7 @@ describe("the seats and sources that come along", () => {
     });
     const along = await comingAlong(ctx, "team").catch(() => "thrown");
     assert.equal(along, null);
-    assert.deepEqual(willComeAlong(null, "team", "the hub"), []);
+    assert.deepEqual(willComeAlong(null, "team", "the hub", "en"), []);
     const came = await cameAlong(ctx, null, "team", {});
     assert.deepEqual(came, { registered: [], not_registered: [] });
   });
