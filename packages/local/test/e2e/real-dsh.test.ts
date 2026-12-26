@@ -14,6 +14,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { devices } from "./devices.ts";
+import { contained } from "./hosts/dsh.ts";
 import { DSH, dsh, dshWeb, modelEnv, playedModel } from "./real-dsh.ts";
 import { localsUp } from "./steps.ts";
 
@@ -23,6 +24,13 @@ const KEY = { DEEPSEEK_API_KEY: "made-up" };
 const skip = DSH === null && "NOT RUN: BL_TEST_DSH names no dsh";
 
 describe("a real dsh, its model played", () => {
+  /** Whether it was seen to reach this computer alone: what is after it is red without. */
+  let kept = false;
+  it("is kept to this computer", { skip, timeout: 120_000 }, async (t) => {
+    await contained(t);
+    kept = true;
+  });
+
   // Fails if a session open in dsh is listed without its title or its directory; if a new title is
   // not the one listed next; if the one chosen by its title cannot be given a seat; or if the title
   // of one that is no seat is in a file of batolin's.
@@ -30,6 +38,7 @@ describe("a real dsh, its model played", () => {
     skip,
     timeout: 240_000,
   }, async (t) => {
+    assert.ok(kept, "not run: it was not seen to be kept to this computer");
     const all = devices(t);
     const model = await playedModel(t, { payroll: "Fix the payroll export", 中文: "整理中文指南" });
     const box = all.device("box");

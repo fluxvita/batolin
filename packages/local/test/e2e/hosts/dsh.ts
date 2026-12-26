@@ -18,7 +18,7 @@ import { later, type RealHost } from "./host.ts";
 const KEY = { DEEPSEEK_API_KEY: "made-up" };
 
 // Fails if dsh, or what it runs, could reach another computer: its person's account, or a registry.
-async function contained(t: TestContext): Promise<void> {
+export async function contained(t: TestContext): Promise<void> {
   const all = devices(t);
   const box = all.device("box");
   const model = await playedModel(t);
