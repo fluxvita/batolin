@@ -158,6 +158,8 @@ export interface ProposalOptions {
   connected?: () => boolean;
   /** A device was approved by `proposal`, confirmed on this device just now (5.11). */
   approved?: (proposal: string, a: Approved) => void;
+  /** `proposal` was confirmed or rejected through here just now; its state by the hub's answer. */
+  decided?: (proposal: string, state: unknown) => void;
   /** `proposal`, submitted here just now, asks the hub to remove `line` (5.10 line.remove). */
   removing?: (proposal: string, line: string) => void;
   /** When this computer's words for a line of its own were last changed; null: none (0058). */
@@ -357,7 +359,10 @@ export function proposalHandlers(o: ProposalOptions): [string, RequestHandler][]
           // Kept by the connection it was asked on: one that changed meanwhile has the hub's
           // nonce bound to the old one.
           if (op === "proposal.challenge") challenges.set(id, { connection, at: t });
-          else if (ANSWERS.includes(op)) challenges.delete(id);
+          else if (ANSWERS.includes(op)) {
+            challenges.delete(id);
+            o.decided?.(id, (result as { state?: unknown } | null)?.state);
+          }
           if (op === "proposal.show") {
             const a = approvedBy(result);
             if (a === null) approving.delete(id);
