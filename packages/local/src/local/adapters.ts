@@ -201,6 +201,9 @@ interface Attached {
   scan: string;
 }
 
+/** How long a session that has to ask is not told again that it is not a seat (4.2). */
+const TOLD_AGAIN_MS = 24 * 60 * 60 * 1000;
+
 export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   private readonly o: AdaptersOptions;
   private readonly now: () => number;
@@ -880,18 +883,47 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   askNoMore({ host, sessionId }: RecordedSession): { line: string; seat: string } | null {
     const was = host === null || sessionId === null ? null : this.wasSeat(host, sessionId);
     if (host === null || sessionId === null || was === null) return null;
+    const departure = this.departureOf(host, sessionId, was);
+    if (departure !== null) this.o.store.joins.leave({ ...departure, askedNoMore: true });
+    return { line: was.line, seat: was.seat };
+  }
+
+  /**
+   * Whether a session is to be told now that it is not the seat it is named for (4.14
+   * session.tell_was_seat): once in TOLD_AGAIN_MS, and never when its person wants no more of it.
+   * That it was told is kept before it is: read and written with nothing in between, so that of
+   * several hooks that ask at once one is answered yes.
+   */
+  tellWasSeat({ host, sessionId }: RecordedSession): boolean {
+    const was = host === null || sessionId === null ? null : this.wasSeat(host, sessionId);
+    if (host === null || sessionId === null || was === null || was.asked_no_more) return false;
+    const departure = this.departureOf(host, sessionId, was);
+    const now = this.now();
+    const told = departure?.toldAt ?? null;
+    // A clock set back does not keep it silent.
+    if (departure === null || (told !== null && told <= now && now - told < TOLD_AGAIN_MS)) {
+      return false;
+    }
+    this.o.store.joins.leave({ ...departure, toldAt: now });
+    return true;
+  }
+
+  /** What is kept of a session that is not the seat `was`, as one that left it. */
+  private departureOf(
+    host: string,
+    sessionId: string,
+    { line, seat }: { line: string; seat: string },
+  ): DepartureRecord | null {
     const { joins } = this.o.store;
-    const departure = joins.departuresOf(host).find((d) => d.sessionId === sessionId);
     const record = joins.ofHost(host).find((r) => r.sessionId === sessionId);
-    const { line, seat } = was;
-    if (record !== undefined) {
-      const { account, name, pid, pidStart } = record;
-      joins.leave({
-        ...{ host, account, sessionId, name, pid, pidStart, line, seat },
-        ...{ seen: this.now(), why: "superseded", askedNoMore: true },
-      });
-    } else if (departure !== undefined) joins.leave({ ...departure, askedNoMore: true });
-    return { line, seat };
+    if (record === undefined) {
+      return joins.departuresOf(host).find((d) => d.sessionId === sessionId) ?? null;
+    }
+    const { account, name, pid, pidStart } = record;
+    return {
+      ...{ host, account, sessionId, name, pid, pidStart, line, seat },
+      ...{ seen: this.now(), why: "superseded" },
+    };
   }
 
   /** A session by its record is another seat for this run (BATOLIN_SEAT, 4.2): it leaves this one. */

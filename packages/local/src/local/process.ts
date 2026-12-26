@@ -550,6 +550,7 @@ export class LocalProcess {
       waitToJoin: (session, line, seat) =>
         this.adapters === null ? "unlisted" : this.adapters.waitToJoin(session, line, seat),
       askNoMore: (session) => this.adapters?.askNoMore(session) ?? null,
+      tellWasSeat: (session) => this.adapters?.tellWasSeat(session) ?? false,
       stopWaiting: (session) => this.adapters?.stopWaiting(session) ?? null,
       ...(this.adapters === null ? {} : { looking: this.adapters.looking }),
       launchedOnly: (host) => extra.config?.view().config?.adapters.get(host)?.claim === "launched",

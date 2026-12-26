@@ -291,6 +291,7 @@ export interface CallersOptions {
   stopWaiting?: (session: RecordedSession) => { line: string; seat: string } | null;
   /** A session that is no seat is not to be asked about the one it was (Adapters.askNoMore). */
   askNoMore?: (session: RecordedSession) => { line: string; seat: string } | null;
+  tellWasSeat?: (session: RecordedSession) => boolean;
   hasLeft?: (session: RecordedSession) => boolean;
   /** Asks a host's adapter for a session it does not list (4.14 `look_for`). */
   looking?: LookFor;
@@ -1162,6 +1163,7 @@ export class Callers {
       ["seat.unregister", (ctx) => this.unregisterSeat(ctx)],
       ["session.join", (ctx) => this.joinSeat(ctx)],
       ["session.leave", (ctx) => this.leaveSeat(ctx)],
+      ["session.tell_was_seat", (ctx) => this.tellWasSeat(ctx)],
       ["session.cleared", (ctx) => this.sessionCleared(ctx)],
       ["adapter.join", (ctx) => this.adapterJoin(ctx)],
       ["adapter.leave", (ctx) => this.adapterLeave(ctx)],
@@ -1631,6 +1633,15 @@ export class Callers {
       throw new ProtocolError("not_allowed", "only a session leaves its seat");
     }
     return this.leaveAs(caller, await this.sessionOf(ctx));
+  }
+
+  /** `session.tell_was_seat` (4.14): whether its hook is to say so now; kept as said, if it is. */
+  private async tellWasSeat(ctx: RequestContext): Promise<unknown> {
+    if (ctx.caller.kind !== "unclaimed") {
+      throw new ProtocolError("not_allowed", "only a session that is no seat asks this");
+    }
+    const { session } = await this.sessionOf(ctx);
+    return { tell: this.o.tellWasSeat?.(session) ?? false };
   }
 
   /** session.leave for that session, as `caller`: its own request's, or an adapter's for it. */

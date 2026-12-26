@@ -808,9 +808,11 @@ const PARTS = `
 `;
 
 // The person said that a session named for a seat it left, or lost, is not to be asked about it any
-// more (4.2 "离开", #866). Goes with the departure: named otherwise, or a seat again, it is gone.
+// more (4.2 "离开", #866); and when it was last told of it, by a hook that has to ask whether to
+// (session.tell_was_seat). Both go with the departure: named otherwise, or a seat again, no more.
 const ASKED_NO_MORE = `
   ALTER TABLE departures ADD COLUMN asked_no_more INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE departures ADD COLUMN told_at INTEGER;
 `;
 
 export const MIGRATIONS: readonly string[] = [
