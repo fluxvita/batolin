@@ -132,6 +132,7 @@ const MORE: Partial<Record<Key, Given[]>> = {
   hub_left_running: [{ what: LEFT }],
   hub_left_enabled: [{ what: LEFT }],
   hub_says: [{ what: { shared: "hub_other" } }],
+  key_in_env: [{ variables: ["DEEPSEEK_API_KEY"] }],
   mode_in_argv: [{ seat: "team:dev" }],
   connections: [
     {},

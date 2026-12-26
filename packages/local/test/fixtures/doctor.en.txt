@@ -253,6 +253,8 @@ seat dev on line team has no network, whatever your own Codex settings say: what
 seat dev on line team does not read its repository's .codex (its MCP servers, hooks and rules among it)
 # mode_in_argv
 the seat team:dev gives --permission-mode in start.argv, which batolin does not read: write it as start.permission_mode, or a read-only seat is not kept from changing batolin's configuration
+# key_in_env
+seat dev on line team has DEEPSEEK_API_KEY written into its start.env, which is by its name a key: the value stays in config.json, and in config.json.bak, the copy from before batolin last changed it. Name the variable in start.env_pass instead, and the value stays in neither: it comes from the environment batolin is started in, which has to have it every time, or the seat cannot log in. Now run batolin local stop, then batolin start in a terminal that has it. If anybody may have seen this key, get a new one and revoke it
 # not_started
 seat dev on line team is not started: permission denied
 # path_mute
