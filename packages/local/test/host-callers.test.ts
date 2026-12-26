@@ -31,9 +31,12 @@ import { localParts, type Registry } from "../src/local/process.ts";
 import { parseLstart } from "../src/local/process-start.ts";
 import {
   commandLine,
+  type HostProcess,
   isResident,
+  looksLikeHostProcess,
   ProcessSnapshots,
   parseProcessTable,
+  runsManySessions,
 } from "../src/local/proctree.ts";
 import { runPs } from "../src/local/ps.ts";
 import type { Store } from "../src/local/store/store.ts";
@@ -89,6 +92,11 @@ const SESSIONS: [string, string, string, string][] = [
     "codex",
     "/Users/alice/.codex/packages/app-server-daemon/current/bin/codex app-server --listen unix://",
   ],
+  ["opencode", "opencode", "opencode", "/Users/alice/.opencode/bin/opencode"],
+  ["opencode for a seat's batch", "opencode", "opencode", "opencode acp"],
+  ["opencode by npm", "opencode", "node", `${NODE} ${NPM}/bin/opencode`],
+  // It runs the sessions of others: their commands are its children.
+  ["opencode's server", "opencode", "opencode", "opencode serve --port 0"],
   ["agy", "antigravity", "agy", "/Users/alice/.local/bin/agy --conversation 26075eb0"],
   [
     "Antigravity's app",
@@ -242,6 +250,21 @@ describe("who runs a command, by the processes above it (4.2)", () => {
     const d = testDeclaration("other");
     await s.adapter({ ...d, host_process: { ...d.host_process, exe: ["other"] } });
     assert.equal((await s.hello({ pid: 300 })).what, "unclaimed");
+  });
+});
+
+describe("a process of one session, or of several (4.2)", () => {
+  // Fails if OpenCode's server, with the sessions of others in it, is taken for one session's own
+  // process; or the process of a seat's batch is not.
+  it("opencode serve and opencode acp", () => {
+    const h = BUILTIN_HOST_PROCESS.find((x) => x.host === "opencode")?.hostProcess as HostProcess;
+    const of = (args: string) => [
+      looksLikeHostProcess("opencode", args, h),
+      runsManySessions("opencode", args, h),
+    ];
+    assert.deepEqual(of("opencode serve --port 0"), [false, true]);
+    assert.deepEqual(of("opencode acp"), [true, false]);
+    assert.deepEqual(of("opencode run serve it"), [true, false]);
   });
 });
 

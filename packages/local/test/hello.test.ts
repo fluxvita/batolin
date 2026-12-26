@@ -3,8 +3,9 @@ import { describe, it } from "node:test";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { declaration as antigravityDeclaration } from "../src/adapters/antigravity/declaration.ts";
 import { declaration } from "../src/adapters/claude-code/declaration.ts";
-import { declaration as codexDeclaration } from "../src/adapters/codex/declaration.ts";
-import { declaration as dshDeclaration } from "../src/adapters/dsh/declaration.ts";
+import type { AdapterDeclaration } from "../src/adapters/claude-code/types.ts";
+import { BUILTIN_HOSTS } from "../src/local/builtin-adapters.ts";
+import { builtinSeatFacts } from "../src/local/seat-session.ts";
 import { parseHello } from "../src/protocol/hello.ts";
 import { testDeclaration } from "./helpers.ts";
 
@@ -65,18 +66,15 @@ describe("an adapter's declaration (4.14)", () => {
     assert.deepEqual(d.open_command, ["agy", "--conversation={session_id}"]);
   });
 
-  // Fails if the dsh adapter's declaration does not pass unchanged (start_options, include_args
-  // and per_batch kept).
-  it("the built-in dsh adapter's declaration passes", () => {
-    const d = dshDeclaration();
-    assert.deepEqual(hello(d).adapter, d);
-  });
-
-  // Fails if the Codex adapter's declaration does not pass unchanged.
-  it("the built-in Codex adapter's declaration passes", () => {
-    const d = codexDeclaration();
-    assert.deepEqual(hello(d).adapter, d);
-  });
+  // Fails if the declaration of any adapter that comes with batolin is refused, or does not pass
+  // unchanged: that adapter could never connect, and none of its seats start.
+  for (const host of BUILTIN_HOSTS) {
+    it(`the built-in ${host} adapter's declaration passes`, () => {
+      const d = builtinSeatFacts(host) as AdapterDeclaration;
+      assert.equal(d.host, host);
+      assert.deepEqual(hello(d).adapter, d);
+    });
+  }
 
   // Fails if the declaration of the adapter batolin ships does not pass.
   it("the built-in Claude Code adapter's declaration passes", () => {

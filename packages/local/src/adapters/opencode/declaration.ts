@@ -16,7 +16,7 @@ export const SESSION_ENV = ["OPENCODE_SESSION_ID"] as const;
 export const HOST_PROCESS = {
   exe: ["opencode", "node"],
   scripts: { node: ["opencode", "opencode-ai/bin/opencode"] },
-  exclude_args: [],
+  exclude_args: ["serve"],
   resident_args: [],
   multi_session_args: ["serve"],
 } as const;
