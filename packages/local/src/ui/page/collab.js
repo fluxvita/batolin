@@ -41,6 +41,7 @@ import {
   deviceCoverage,
   effectiveKind,
   filterThreads,
+  formatAlsoToNote,
   isStaleQuiet,
   KIND_TEXT,
   recipient,
@@ -49,7 +50,9 @@ import {
   seatActivity,
   seatAttentionKey,
   senderName,
+  threadAlsoTo,
   threadOrder,
+  threadPrimarySeat,
 } from "./threads.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -351,7 +354,9 @@ function fillThreadListItem(li, x, depth, v) {
     const top = h("span", "task-top");
     top.append(h("span", "task-title"));
     const meta = h("span", "task-meta");
-    meta.append(h("span", "task-chip"), h("span", "faces"), h("time", "task-time"));
+    const alsoSpan = h("span", "task-also");
+    alsoSpan.hidden = true;
+    meta.append(h("span", "task-chip"), h("span", "faces"), alsoSpan, h("time", "task-time"));
     b.append(top, meta);
     li.prepend(b);
   }
@@ -360,6 +365,7 @@ function fillThreadListItem(li, x, depth, v) {
   const titleEl = /** @type {HTMLElement} */ (b.querySelector(".task-title"));
   const chipWrap = /** @type {HTMLElement} */ (b.querySelector(".task-chip"));
   const faces = /** @type {HTMLElement} */ (b.querySelector(".faces"));
+  const alsoEl = /** @type {HTMLElement | null} */ (b.querySelector(".task-also"));
   const timeEl = /** @type {HTMLElement} */ (b.querySelector(".task-time"));
   titleEl.textContent = visible(x.title);
   chipWrap.replaceChildren(chip(x.status));
@@ -368,6 +374,23 @@ function fillThreadListItem(li, x, depth, v) {
       .slice(0, 4)
       .map((p) => avatar(p, kindOf(v, p), seatLabel(v, p), seatAvOpts(v, p, 19, false))),
   );
+  if (alsoEl !== null) {
+    const alsoNote = formatAlsoToNote(threadAlsoTo(x));
+    if (alsoNote !== null) {
+      const targetSeat = threadPrimarySeat(x);
+      const shortText = targetSeat !== null ? `@${targetSeat} · ${alsoNote.short}` : alsoNote.short;
+      const fullText = targetSeat !== null ? `@${targetSeat} · ${alsoNote.full}` : alsoNote.full;
+      alsoEl.hidden = false;
+      alsoEl.textContent = visible(shortText);
+      alsoEl.title = visible(fullText);
+      alsoEl.setAttribute("data-also-to", alsoNote.seats.join(","));
+    } else {
+      alsoEl.hidden = true;
+      alsoEl.textContent = "";
+      alsoEl.removeAttribute("title");
+      alsoEl.removeAttribute("data-also-to");
+    }
+  }
   timeEl.textContent = visible(clock(x.updated));
 
   const kids = x.children
@@ -869,11 +892,20 @@ export function renderThread(target, v) {
   for (const p of th.participants) {
     faces.append(avatar(p, kindOf(v, p), seatLabel(v, p), seatAvOpts(v, p, 19, true)));
   }
+  const rootAlsoNote = formatAlsoToNote(threadAlsoTo(th));
+  const headAlsoNodes = [];
+  if (rootAlsoNote !== null) {
+    const headAlso = t("span", rootAlsoNote.short, { className: "muted" });
+    headAlso.title = visible(rootAlsoNote.full);
+    headAlso.setAttribute("data-thread-also-to", rootAlsoNote.seats.join(","));
+    headAlsoNodes.push(headAlso);
+  }
   meta.append(
     chip(th.status),
     ...(th.needsReason !== null ? [t("span", th.needsReason, { className: "tag ask" })] : []),
     t("span", `Opened by ${seatLabel(v, th.opener)}`),
     t("span", `${th.assignees.length} seats`),
+    ...headAlsoNodes,
     ...(th.children.length > 0 ? [t("span", `${th.children.length} sub-threads`)] : []),
     t("span", `Updated ${agoText(th.updated, v.now)}`, { className: "muted" }),
     faces,

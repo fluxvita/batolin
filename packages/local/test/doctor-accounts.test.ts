@@ -38,7 +38,7 @@ test("declared seats in an account not taken in", () => {
       seat("claude", "claude-code"),
     ],
   });
-  const found = accountChecks(config, { DSH_HOME: "/work" });
+  const found = accountChecks("en", config, { DSH_HOME: "/work" });
   assert.deepEqual(
     found.map((c) => c.seat),
     ["none", "other"],
@@ -46,11 +46,11 @@ test("declared seats in an account not taken in", () => {
   assert.match(found[0]?.message ?? "", /run batolin account add --host dsh, or name an account/);
   assert.match(found[0]?.message ?? "", /those that are: \/work/);
   assert.match(found[1]?.message ?? "", /run batolin account add --host dsh \/other,/);
-  assert.deepEqual(accountChecks(null, {}), []);
-  const none = accountChecks(configOf({ seats: [seat("a", "dsh")] }), {});
+  assert.deepEqual(accountChecks("en", null, {}), []);
+  const none = accountChecks("en", configOf({ seats: [seat("a", "dsh")] }), {});
   assert.match(none[0]?.message ?? "", /\(none is\)/);
   const taken = configOf({ adapters: { dsh: { env: {} } }, seats: [seat("a", "dsh")] });
-  assert.deepEqual(accountChecks(taken, {}), []);
+  assert.deepEqual(accountChecks("en", taken, {}), []);
 });
 
 // Fails if a seat whose account is taken in under another spelling is told to take it in: account
@@ -64,7 +64,11 @@ test("the same directory written otherwise: told to write it as it was taken in"
   const said = (entry: Record<string, string>, own: string, pass = false) => {
     const env = { DSH_HOME: own };
     const seats = [pass ? seat("a", "dsh", {}, ["DSH_HOME"]) : seat("a", "dsh", env)];
-    const found = accountChecks(configOf({ adapters: { dsh: { scan: [entry] } }, seats }), env);
+    const found = accountChecks(
+      "en",
+      configOf({ adapters: { dsh: { scan: [entry] } }, seats }),
+      env,
+    );
     return found.map((c) => c.message).join("");
   };
   const as = `is not started: set DSH_HOME to ${work} in the seat's start.env in config.json`;

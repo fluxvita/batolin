@@ -15,7 +15,7 @@ const seat = (over: Record<string, unknown>) => ({ line: "default", seat: "orch"
 // (it has `open`), one with the hook (take reported), or one with no instance is.
 test("seatChecks: a session you opened without the hook", () => {
   const opened = { instance: "1.1", host: "claude-code", open: null };
-  const found = seatChecks([seat({ ...opened, capabilities: { take: [] } })]);
+  const found = seatChecks("en", [seat({ ...opened, capabilities: { take: [] } })]);
   assert.deepEqual(
     found.map((w) => w.code),
     ["no_hook"],
@@ -30,7 +30,7 @@ test("seatChecks: a session you opened without the hook", () => {
     }),
     seat({ instance: null, host: null, open: null, capabilities: { take: [] } }),
   ]) {
-    assert.deepEqual(seatChecks([fine]), [], JSON.stringify(fine));
+    assert.deepEqual(seatChecks("en", [fine]), [], JSON.stringify(fine));
   }
 });
 
@@ -47,7 +47,7 @@ test("seatChecks: taken, no turn yet: the account's hook decides", () => {
   };
   const installed = (host: string, dir: string | null) =>
     host === "claude-code" && dir === "/home/alice/.claude";
-  const [info] = seatChecks([seat(opened)], "the cloud", installed);
+  const [info] = seatChecks("en", [seat(opened)], "the cloud", installed);
   assert.deepEqual([info?.level, info?.code], ["info", "not_reported_yet"]);
   assert.match(
     info?.message ?? "",
@@ -55,6 +55,7 @@ test("seatChecks: taken, no turn yet: the account's hook decides", () => {
   );
   assert.doesNotMatch(info?.message ?? "", /hook install/);
   const other = seatChecks(
+    "en",
     [seat({ ...opened, account: "/home/alice/.claude-work" })],
     "the cloud",
     installed,
@@ -63,7 +64,7 @@ test("seatChecks: taken, no turn yet: the account's hook decides", () => {
     other.map((f) => [f.level, f.code]),
     [["warning", "no_hook"]],
   );
-  const unknown = seatChecks([seat({ ...opened, account: null })], "the cloud", installed);
+  const unknown = seatChecks("en", [seat({ ...opened, account: null })], "the cloud", installed);
   assert.deepEqual(
     unknown.map((f) => [f.level, f.code]),
     [["warning", "no_hook"]],
@@ -81,9 +82,9 @@ test("seatChecks: an Antigravity seat: its plugin decides, the plugin named", ()
     capabilities: { take: [] },
     account: null,
   };
-  const [info] = seatChecks([seat(taken)], "the cloud", (host) => host === "antigravity");
+  const [info] = seatChecks("en", [seat(taken)], "the cloud", (host) => host === "antigravity");
   assert.deepEqual([info?.level, info?.code], ["info", "not_reported_yet"]);
-  const [warning] = seatChecks([seat(taken)], "the cloud", () => false);
+  const [warning] = seatChecks("en", [seat(taken)], "the cloud", () => false);
   assert.deepEqual([warning?.level, warning?.code], ["warning", "no_hook"]);
   assert.match(warning?.message ?? "", /without batolin's plugin/);
   assert.match(warning?.message ?? "", /batolin account add --host antigravity/);
@@ -96,9 +97,11 @@ test("seatChecks: an Antigravity seat: its plugin decides, the plugin named", ()
 test("seatChecks: a dsh seat: only one its plugin does not reach, and no hook", () => {
   const dsh = { instance: "1.1", host: "dsh", open: null };
   for (const push of [["now", "turn"], ["turn"]]) {
-    assert.deepEqual(seatChecks([seat({ ...dsh, capabilities: { push, take: [] } })]), []);
+    assert.deepEqual(seatChecks("en", [seat({ ...dsh, capabilities: { push, take: [] } })]), []);
   }
-  const [found, ...more] = seatChecks([seat({ ...dsh, capabilities: { push: [], take: [] } })]);
+  const [found, ...more] = seatChecks("en", [
+    seat({ ...dsh, capabilities: { push: [], take: [] } }),
+  ]);
   assert.deepEqual([found?.level, found?.code, more.length], ["info", "not_reached", 0]);
   assert.match(found?.message ?? "", /orch on line default: its dsh session is closed/);
   assert.match(found?.message ?? "", /restart that dsh/);
@@ -109,7 +112,7 @@ test("seatChecks: a dsh seat: only one its plugin does not reach, and no hook", 
 // one for a reason not known here is told what to do for another.
 test("seatChecks: a seat whose session cannot answer, by the reason", () => {
   const of = (reply_blocked: string | null) =>
-    seatChecks([seat({ instance: "1.1", host: "dsh", open: {}, reply_blocked })]);
+    seatChecks("en", [seat({ instance: "1.1", host: "dsh", open: {}, reply_blocked })]);
   assert.deepEqual(of(null), []);
   const [tool, ...more] = of("no_tool");
   const unreached = {
@@ -118,7 +121,7 @@ test("seatChecks: a seat whose session cannot answer, by the reason", () => {
     open: null,
     capabilities: { push: [], take: [] },
   };
-  const both = seatChecks([seat({ ...unreached, reply_blocked: "no_tool" })]);
+  const both = seatChecks("en", [seat({ ...unreached, reply_blocked: "no_tool" })]);
   assert.deepEqual(
     both.map((f) => f.code),
     ["reply_blocked"],
@@ -133,7 +136,7 @@ test("seatChecks: a seat whose session cannot answer, by the reason", () => {
 // Fails if a seat failed with host_untrusted is not told to trust the directory (named) and
 // clear the seat, or a name with control characters is shown as it is.
 test("seatChecks: a seat failed because the host was not trusted", () => {
-  const found = seatChecks([
+  const found = seatChecks("en", [
     seat({ seat: "tester", launcher: { code: "host_untrusted", cwd: "/home/alice/projects/app" } }),
   ]);
   assert.deepEqual(
@@ -144,9 +147,11 @@ test("seatChecks: a seat failed because the host was not trusted", () => {
     found[0]?.message ?? "",
     /not been trusted in \/home\/alice\/projects\/app; .*batolin seat clear tester --line default/,
   );
-  const odd = seatChecks([seat({ launcher: { code: "host_untrusted", cwd: "/x\u001b[2J" } })]);
+  const odd = seatChecks("en", [
+    seat({ launcher: { code: "host_untrusted", cwd: "/x\u001b[2J" } }),
+  ]);
   assert.equal((odd[0]?.message ?? "").includes("\u001b"), false);
-  assert.deepEqual(seatChecks([seat({ launcher: { code: "requires_missing" } })]), []);
+  assert.deepEqual(seatChecks("en", [seat({ launcher: { code: "requires_missing" } })]), []);
 });
 
 // Fails if a seat whose launch failed is not warned of with the time, the adapter's code and
@@ -164,14 +169,14 @@ test("seatChecks: a seat whose launch failed (start_failed)", () => {
         message,
       },
     });
-  const [none] = seatChecks([failed("none", "claude: not found")]);
+  const [none] = seatChecks("en", [failed("none", "claude: not found")]);
   assert.equal(none?.code, "start_failed");
   assert.equal(none?.level, "warning");
   assert.match(
     none?.message ?? "",
     /tester on line default could not be started at 2026-12-18T10:00:00.000Z \(spawn_failed: claude: not found\) .*not tried again.*batolin seat clear tester --line default/,
   );
-  const [onMessage] = seatChecks([failed("on_message", "x\u001b[2J")]);
+  const [onMessage] = seatChecks("en", [failed("on_message", "x\u001b[2J")]);
   assert.match(onMessage?.message ?? "", /tried again when a message can wake it/);
   assert.equal((onMessage?.message ?? "").includes("\u001b"), false);
   // While it backs off, and once it has given up: the same, not a word less.
@@ -181,7 +186,9 @@ test("seatChecks: a seat whose launch failed (start_failed)", () => {
     message: "run codex login",
   };
   const one = (launcher: object) =>
-    seatChecks([{ line: "default", seat: "tester", launcher } as never]).map((f) => f.message);
+    seatChecks("en", [{ line: "default", seat: "tester", launcher } as never]).map(
+      (f) => f.message,
+    );
   const until = "2026-12-18T10:00:04.000Z";
   assert.deepEqual(one({ code: "backoff", until, restarts: 2, ...at }), [
     "seat tester on line default could not be started at 2026-12-18T10:00:00.000Z (not_logged_in: run codex login); it is tried again at 2026-12-18T10:00:04.000Z, or now with batolin seat clear tester --line default",
@@ -219,7 +226,7 @@ test("turnChecks: turn not available on the host's version", () => {
     account_env: [],
     default_capabilities: push === null ? null : { push },
   });
-  const found = turnChecks([adapter(["now"])]);
+  const found = turnChecks("en", [adapter(["now"])]);
   assert.deepEqual(
     found.map((w) => [w.level, w.code]),
     [["info", "turn_unavailable"]],
@@ -228,8 +235,8 @@ test("turnChecks: turn not available on the host's version", () => {
   assert.match(message, /^this claude-code version has not been probed/);
   assert.match(message, /everything works as usual/);
   assert.match(message, /batolin doctor --probe \(it starts a test session and uses a little/);
-  assert.deepEqual(turnChecks([adapter(["now", "turn"])]), []);
-  assert.deepEqual(turnChecks([adapter(null)]), []);
+  assert.deepEqual(turnChecks("en", [adapter(["now", "turn"])]), []);
+  assert.deepEqual(turnChecks("en", [adapter(null)]), []);
 });
 
 // Fails if a session's name that is no seat's (4.2: a session rebound or registered may have any)
@@ -237,14 +244,14 @@ test("turnChecks: turn not available on the host's version", () => {
 test("a session named otherwise, no seat's name: nothing", () => {
   for (const name of ["my notes", "Fix: the build", "default:", ":dev", "a:b:c"]) {
     const o = seat({ instance: "1.1", host: "claude-code", open: {}, name_mismatch: name });
-    assert.deepEqual(seatChecks([o]), [], name);
+    assert.deepEqual(seatChecks("en", [o]), [], name);
   }
 });
 
 // Fails if a seat whose session is named otherwise (4.2 name_mismatch) is not a warning naming
 // the session's name and what moves it (seat rebind, seat unregister), or one that matches is.
 test("seatChecks: a session named otherwise than its seat", () => {
-  const found = seatChecks([
+  const found = seatChecks("en", [
     seat({ instance: "1.1", host: "claude-code", open: {}, name_mismatch: "default:qa" }),
   ]);
   assert.deepEqual(
@@ -256,12 +263,14 @@ test("seatChecks: a session named otherwise than its seat", () => {
     /seat orch on line default is a session now named default:qa.*seat rebind.*seat unregister/,
   );
   assert.deepEqual(
-    seatChecks([seat({ instance: "1.1", host: "claude-code", open: {}, name_mismatch: null })]),
+    seatChecks("en", [
+      seat({ instance: "1.1", host: "claude-code", open: {}, name_mismatch: null }),
+    ]),
     [],
   );
   // Only one that follows its name should have gone there (0057); an older process does not say.
   const by = (follows_name: boolean | null) =>
-    seatChecks([
+    seatChecks("en", [
       seat({ instance: "1.1", host: "claude-code", name_mismatch: "default:qa", follows_name }),
     ]).filter((w) => w.code === "name_mismatch").length;
   assert.deepEqual([by(true), by(false), by(null)], [1, 0, 0]);
@@ -270,13 +279,13 @@ test("seatChecks: a session named otherwise than its seat", () => {
 // Fails if a seat named source (from before 0037 reserved it) is not a warning telling to rename
 // it, or a source named source (allowed) is warned about.
 test("seatChecks: a seat named source is warned about; a source so named is not", () => {
-  const found = seatChecks([seat({ seat: "source", instance: null, state: "offline" })]);
+  const found = seatChecks("en", [seat({ seat: "source", instance: null, state: "offline" })]);
   assert.deepEqual(
     found.map((f) => [f.level, f.code]),
     [["warning", "reserved_seat_name"]],
   );
   assert.match(String(found[0]?.message), /give it another name/);
-  assert.deepEqual(seatChecks([seat({ seat: "source", state: "unknown", since: null })]), []);
+  assert.deepEqual(seatChecks("en", [seat({ seat: "source", state: "unknown", since: null })]), []);
 });
 
 // Fails if doctor does not say that a seat cannot answer, or says so of one that can;
@@ -284,7 +293,7 @@ test("seatChecks: a seat named source is warned about; a source so named is not"
 test("a seat whose sandbox keeps it from answering: why, and what to do", () => {
   const said = (reply_blocked: string, causes?: Map<string, string>) => {
     const o = [seat({ reply_blocked, host: "codex" })];
-    const [found, ...more] = seatChecks(o, "the cloud", undefined, undefined, causes);
+    const [found, ...more] = seatChecks("en", o, "the cloud", undefined, undefined, causes);
     assert.deepEqual([found?.code, more], ["reply_blocked", []]);
     return `${found?.level}: ${found?.message}`;
   };
@@ -300,7 +309,7 @@ test("a seat whose sandbox keeps it from answering: why, and what to do", () => 
   assert.match(why, /^warning: .*could not be made \(\/d\/s has mode 755, not 700\); it is tried/);
   // One of a later version: its code, and no way out made up.
   assert.match(said("later_one"), /^warning: .*does not know \(later_one\): update batolin$/);
-  assert.deepEqual(seatChecks([seat({ reply_blocked: null })]), []);
+  assert.deepEqual(seatChecks("en", [seat({ reply_blocked: null })]), []);
 });
 
 // Fails if a seat that gets nothing new is not named with since when, or the way out does not fit
@@ -313,8 +322,9 @@ test("seatChecks: a seat at the limit of unfinished batches", () => {
   };
   const at = { batches: 8, since: "2026-12-23T10:00:00.000Z" };
   const said = (over: object) =>
-    seatChecks([seat({ ...full, ...over })]).map((f) => `${f.level} ${f.code} ${f.message}`)[0] ??
-    "";
+    seatChecks("en", [seat({ ...full, ...over })]).map(
+      (f) => `${f.level} ${f.code} ${f.message}`,
+    )[0] ?? "";
   // A dsh seat batolin started has no `open`.
   const ours = said({ host: "dsh", open: null, batches_full: { ...at, launched: true } });
   assert.match(ours, /^warning batches_full seat orch on line default was handed 8 batches/);

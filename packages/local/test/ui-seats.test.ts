@@ -257,6 +257,17 @@ describe("seatChoices", () => {
   });
 });
 
+describe("doctor on the page (0054)", () => {
+  // Fails if what the page shows of doctor is in the language of the terminal it was started in:
+  // the page is English throughout, and would be half and half.
+  it("in English, though the terminal's is Chinese", async (t) => {
+    const s = await serve(t);
+    const checks = (await s.ask("doctor")) as unknown as { message: string }[];
+    assert.ok(checks.length > 0);
+    assert.doesNotMatch(JSON.stringify(checks), /\p{Script=Han}/u);
+  });
+});
+
 describe("a seat's session changed from the page (0057)", () => {
   const asked = { line: "default", seat: "dev", session_id: "s2", expect_instance: "1.3" };
 

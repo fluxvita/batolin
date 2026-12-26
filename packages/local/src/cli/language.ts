@@ -66,6 +66,13 @@ function appleLanguage(): string | null {
 /** In place of the system's own language in a test run. */
 export const languageForTests: { apple?: () => string | null } = {};
 
+/** What may be passed over (Chosen.passedOver), by the names doctor's catalogue has for them. */
+export const PASSED_OVER = {
+  env: `${LANGUAGE_ENV} is neither zh nor en`,
+  unreadable: `${LANGUAGE_FILE} cannot be read`,
+  none: `${LANGUAGE_FILE} says none of ${CHOICES.join(", ")}`,
+} as const;
+
 /** What a person chose with `batolin language`; null: nothing, or the system's. */
 function kept(home: string): { choice: Language | null; problem: string | null } {
   let doc: unknown;
@@ -74,12 +81,12 @@ function kept(home: string): { choice: Language | null; problem: string | null }
     if (text === null) return { choice: null, problem: null };
     doc = JSON.parse(text);
   } catch {
-    return { choice: null, problem: `${LANGUAGE_FILE} cannot be read` };
+    return { choice: null, problem: PASSED_OVER.unreadable };
   }
   const choice = (doc as { language?: unknown } | null)?.language;
   if (choice === "system") return { choice: null, problem: null };
   if (choice === "zh" || choice === "en") return { choice, problem: null };
-  return { choice: null, problem: `${LANGUAGE_FILE} says none of ${CHOICES.join(", ")}` };
+  return { choice: null, problem: PASSED_OVER.none };
 }
 
 /** Keeps the choice in the data directory, not in config.json: an older batolin refuses that whole. */
@@ -98,7 +105,7 @@ export function chosenLanguage(env: Env, home: string): Chosen {
   if (notUtf8(env)) return as("en", "charset");
   const once = env[LANGUAGE_ENV];
   if (once === "zh" || once === "en") return as(once, LANGUAGE_ENV);
-  if (once !== undefined && once !== "") passedOver.push(`${LANGUAGE_ENV} is neither zh nor en`);
+  if (once !== undefined && once !== "") passedOver.push(PASSED_OVER.env);
   const { choice, problem } = kept(home);
   if (problem !== null) passedOver.push(problem);
   if (choice !== null) return as(choice, LANGUAGE_FILE);
