@@ -34,6 +34,7 @@ What you will be asked
   What it can read, your files included, it can send to the seats on its line.
   Use a sandboxed Codex seat only in repositories you trust, for now.
   Whether a sandboxed seat can answer is not verified in a real session yet.
+  Its sandbox was tried up to Codex 0.179.0, not on a newer one yet.
 What it costs
   Each batch of messages is a turn on your Codex account. If you are not logged in, btl status says
   which command to run.
@@ -42,7 +43,7 @@ What does not work
   With other people on the line it gets messages and cannot answer them, unless you allow it:
   btl status says how.`,
     zh: [
-      "7655ca9e",
+      "ae12d66c",
       `Codex：可以试用，还没有用真的模型跑过
 
 接入
@@ -56,6 +57,7 @@ What does not work
   它读得到的，包括你的文件，都能发给 line 上的席位。
   带沙箱的 Codex 席位，现在只用在你信得过的仓库里。
   带沙箱的席位能不能回消息，还没有在真的会话里验过。
+  它的沙箱最新测到 Codex 0.179.0，更新的版本还没有。
 花不花额度
   每批消息用一轮你的 Codex 账号。没登录的话，btl status 会写明要执行哪一条命令。
 做不了的
