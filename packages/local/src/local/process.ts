@@ -1656,6 +1656,7 @@ export class LocalProcess {
             records: store?.launcher ?? null,
             identities: store?.identities ?? null,
             policy,
+            clearError: (line, seat) => this.states?.clearHostError(line, seat),
           }),
           ...(this.delivery?.handlers() ?? []),
           ...(this.states?.handlers() ?? []),

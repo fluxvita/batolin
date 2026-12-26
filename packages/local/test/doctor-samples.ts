@@ -105,6 +105,8 @@ const MORE: Partial<Record<Key, Given[]>> = {
   agy_rules: [{ rules: ["command(batolin)", "unsandboxed(batolin)"] }],
   batches_full: [{ fix: { key: "stop_and_start" } }, { fix: { key: "open_again" } }],
   failed_deliveries: [{ n: 1 }, {}],
+  turn_stopped: [{ what: { shared: "turn_account" }, fix: { key: "turn_fix_dsh" } }],
+  turn_stopped_only: [{ what: { shared: "turn_transient" } }],
   name_mismatch: [{ name: "team:api" }, { name: "team:api", upstream: { key: "the_cloud" } }],
   cannot_start_yet: [
     {

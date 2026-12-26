@@ -190,6 +190,16 @@ seat dev on line team is a session now named team:api, and still this seat: that
 # batches_full
 seat dev on line team was handed 8 batches of messages that are not finished, as many as it may have: since 2026-12-26T01:00:00.000Z new messages wait until one is finished (its turn ends, or its host confirms it). If it is not working and this stays, run batolin seat stop dev --line team, then batolin seat start dev --line team: the messages waiting are sent then, those handed before are shown as unconfirmed
 seat dev on line team was handed 8 batches of messages that are not finished, as many as it may have: since 2026-12-26T01:00:00.000Z new messages wait until one is finished (its turn ends, or its host confirms it). If it is not working and this stays, close the session and open it again: the messages waiting are sent then, those handed before are shown as unconfirmed
+# turn_stopped
+seat dev on line team: its last turn stopped: its account or key was not accepted, since 2026-12-26T01:00:00.000Z. Sign in with dsh again, or store a key that works in it (dsh web, Models). What it had been given is in its session already, and is not sent again: once that is dealt with, write to it to go on
+# turn_stopped_only
+seat dev on line team: its last turn stopped: the model's service had an error, since 2026-12-26T01:00:00.000Z. What it had been given is in its session already, and is not sent again: write to it to go on
+# turn_fix_account
+Sign in to claude-code with that account again
+# turn_fix_quota
+Wait for it to come back, or have the seat use another account
+# turn_fix_look
+See what it said: batolin seat show dev --line team --follow --transcript
 # failed_deliveries
 seat dev on line team did not get 1 message: its session could not take it. See which with batolin queue dev --line team
 seat dev on line team did not get 3 messages: its session could not take them. See which with batolin queue dev --line team

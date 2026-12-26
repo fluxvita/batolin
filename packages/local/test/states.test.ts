@@ -863,6 +863,30 @@ describe("a turn a host error ended (4.11, 4.16)", () => {
     });
   const view = (s: Awaited<ReturnType<typeof setup>>) => s.states.view("default", "dev");
 
+  it("attention: the class as its reason, until a new turn or seat clear; none for a wait on a person", async (t) => {
+    for (const [error, reason] of [
+      ["account", "account"],
+      ["quota", "quota"],
+      ["request", "host_error"],
+      ["something_new", "host_error"],
+    ] as const) {
+      const s = await setup(t);
+      s.fromAdapter("idle");
+      s.fromHook({ turn: "end", background_tasks: 0, error });
+      const a = view(s)?.attention;
+      assert.equal(a?.reason, reason);
+      assert.equal(a?.error, error === "something_new" ? "unknown" : error);
+      if (error === "account") s.fromHook({ turn: "start" });
+      else s.states.clearHostError("default", "dev");
+      assert.equal(view(s)?.attention, null);
+      assert.notEqual(s.state(), "blocked");
+    }
+    const w = await setup(t);
+    w.fromAdapter("waiting");
+    assert.equal(w.state(), "blocked");
+    assert.equal(view(w)?.attention, null);
+  });
+
   // Fails if a turn the hook says a host error ended is taken for done (idle), or the seat is
   // not counted as idle where 4.16 says (stopping once idle, delivery).
   it("the hook's error at a turn end: blocked, and idle-like", async (t) => {
@@ -879,6 +903,11 @@ describe("a turn a host error ended (4.11, 4.16)", () => {
     assert.equal(s.state(), "blocked");
     assert.equal(view(s)?.waitingFor, null);
     assert.equal(view(s)?.hostError, true);
+    assert.deepEqual(view(s)?.attention, {
+      reason: "host_error",
+      since: view(s)?.since,
+      error: "transient",
+    });
     assert.equal(s.states.isIdle("default", "dev"), true);
     assert.equal(s.states.deliveryState("default", "dev"), "idle");
     // A class this process does not know counts as unknown: still a host error.
