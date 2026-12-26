@@ -11,6 +11,7 @@ import type { AddressInfo } from "node:net";
 import { networkInterfaces } from "node:os";
 import { dirname, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { registrations } from "../../cloud/registrations.ts";
 import { readOwnFile, sweepReplaceTemps } from "../../files.ts";
 import { prepareHome } from "../../home.ts";
 import { acquirePidLock, releasePidLock } from "../../local/lock.ts";
@@ -83,6 +84,7 @@ import { approvedBy, checkOpen, leftLine, rulesConfirmed, unknownIn } from "./op
 import { PAIR_CODE_GRANT } from "./pair-grant.ts";
 import { addUser, checkUserAdd, pairCodeGrant } from "./pairing.ts";
 import { checkRejoin, clearRejoin, markRejoin, rejoined } from "./rejoins.ts";
+import { checkUserRemove, forgetUser, toRemove } from "./removal.ts";
 import { checkUserReset, ResetCodes, resetUser } from "./reset-codes.ts";
 import { Users } from "./users.ts";
 
@@ -322,6 +324,14 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
     // The hand-over (5.11 "移交中枢"): made below, once the proposals are; reached through these.
     let handover: Handover | null = null;
     const handing = (): Handover => handover as Handover;
+    // Whether this computer is one of those: the device joined from the data directory the hub is in, or
+    // (a hub run by an operating system user of its own) one connected over 127.0.0.1 now.
+    const hubIsOn = (ids: readonly string[]) => {
+      const here = registrations(dirname(checked.path)).flatMap(({ cloud }) =>
+        cloud.kind === "present" ? [cloud.file.device_id] : [],
+      );
+      return ids.some((d) => here.includes(d) || devices?.fromLoopback(d) === true);
+    };
     // A LAN hub has several addresses: its proposals name the network (5.11).
     const proposals = new Proposals({
       db,
@@ -348,6 +358,10 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
         checkUserReset: (by, params) => checkUserReset(db, by, params),
         resetUser: (params, at, by) =>
           resetUser(db, params, hub.file.certificate.fingerprint, at, by),
+        // user.remove (5.11 "删除账号", removal.ts).
+        checkUserRemove: (by, params) => checkUserRemove(db, by, params, hubIsOn),
+        toRemove: (params) => toRemove(db, params, hubIsOn),
+        forgetUser: (r, by, at) => forgetUser(db, r, by, at),
         // 5.11 "邀请", invites.ts.
         invites: {
           check: (by, params, at) => checkInvite(db, by, params, at),

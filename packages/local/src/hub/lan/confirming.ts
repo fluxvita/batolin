@@ -318,6 +318,8 @@ export class Confirming implements LanOps {
         state: "confirmed",
         ...(r.pair_code === undefined ? {} : { pair_code: r.pair_code }),
         ...(r.reset_code === undefined ? {} : { reset_code: r.reset_code }),
+        // What went with an account (5.11 "删除账号"): it may be more than the page showed.
+        ...(r.removed === undefined ? {} : { removed: r.removed }),
       };
     }
     return r.state === "failed" ? { state: "failed", reason: r.reason } : { state: "not_pending" };

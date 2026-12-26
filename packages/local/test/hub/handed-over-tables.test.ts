@@ -69,6 +69,7 @@ const LIST: readonly string[] = [
   "control.users",
   "control.user_ids",
   "control.lan_accounts",
+  "control.lan_kept_names",
   "control.meta where key = 'lan_admin'",
   "control.devices",
   "control.confirm_keys",
