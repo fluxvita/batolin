@@ -154,7 +154,7 @@ test("batolin language: kept for the commands after, and a person's to choose", 
   const env = { BATOLIN_HOME: home };
   assert.equal((await cli(["language"], env)).out, "Chinese (zh, from AppleLanguages)\n");
   const chosen = await cli(["language", "en"], env);
-  assert.deepEqual([chosen.code, chosen.out], [0, "English (en, from language.json)\n"]);
+  assert.deepEqual([chosen.code, chosen.out], [0, "English (en, your choice)\n"]);
   assert.deepEqual(JSON.parse((await cli(["language", "--json"], env)).out), {
     ...{ language: "en", from: "language.json" },
   });
@@ -200,13 +200,13 @@ test("batolin language answers in the language just chosen", async (t) => {
     return { code, ...text };
   };
   assert.equal((await at()).out, "English (en, from default)\n");
-  assert.equal((await at("zh")).out, "中文（zh，依据 language.json）\n");
-  assert.equal((await at()).out, "中文（zh，依据 language.json）\n");
+  assert.equal((await at("zh")).out, "中文（zh，你选的）\n");
+  assert.equal((await at()).out, "中文（zh，你选的）\n");
   const wrong = await at("fr");
   assert.equal(wrong.code, EXIT.usage);
   assert.match(
     wrong.err,
     /^batolin: 用法不对：语言只能写这几个之一：zh, en, system\n用法：batolin language /,
   );
-  assert.equal((await at("en")).out, "English (en, from language.json)\n");
+  assert.equal((await at("en")).out, "English (en, your choice)\n");
 });

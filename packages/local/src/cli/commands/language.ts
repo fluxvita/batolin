@@ -5,7 +5,7 @@
 import { RequestError } from "../../client.ts";
 import { prepareHome, resolveHome } from "../../home.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
-import { CHOICES, type Choice, chosenLanguage, keepLanguage } from "../language.ts";
+import { CHOICES, type Choice, chosenLanguage, keepLanguage, LANGUAGE_FILE } from "../language.ts";
 import { isSession } from "../setup-run.ts";
 import { languageWords } from "../words/language.ts";
 
@@ -29,7 +29,9 @@ export const language: Command = {
     const { language, from } = chosenLanguage(ctx.env, home);
     // Asked only now: answered in the language just chosen.
     const answer = languageWords(await ctx.language("stdout"));
-    ctx.emit({ language, from }, () => answer(`is_${language}`, { from }));
+    ctx.emit({ language, from }, () =>
+      from === LANGUAGE_FILE ? answer(`chosen_${language}`) : answer(`is_${language}`, { from }),
+    );
     return EXIT.ok;
   },
 };
