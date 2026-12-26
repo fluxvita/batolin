@@ -68,9 +68,11 @@ import {
   dryRunDispatch,
   effectiveKind,
   evaluatePermissions,
+  extractAlsoTo,
   filterThreads,
   findMatchingWildcard,
   fleetTier,
+  formatAlsoToNote,
   formatQuotaObservedAt,
   formatQuotaResetShort,
   isRoutineSystemNotice,
@@ -104,7 +106,9 @@ import {
   subtreeImpact,
   systemSubjectSeat,
   taskTreeSummary,
+  threadAlsoTo,
   threadOrder,
+  threadPrimarySeat,
   titleOf,
 } from "../src/ui/page/threads.js";
 
@@ -3812,5 +3816,93 @@ describe("batolin ui: collab archive search & urgency smart sort", () => {
       minSrcY >= 34,
       `sources must leave top margin for Sources heading (got y=${minSrcY})`,
     );
+  });
+
+  it("extracts and formats also_to co-recipients on multi-seat threads without self or duplicates (#837)", () => {
+    assert.deepEqual(extractAlsoTo(null), []);
+    assert.deepEqual(extractAlsoTo({ subject: "seat.qa" }), []);
+    assert.deepEqual(
+      extractAlsoTo({
+        subject: "seat.qa",
+        also_to: ["orch", "qa", "  ", "docs", "orch", 42 as unknown as string],
+      }),
+      ["orch", "docs"],
+    );
+
+    assert.equal(formatAlsoToNote([]), null);
+    assert.deepEqual(formatAlsoToNote(["orch"]), {
+      short: "also to @orch",
+      full: "also to @orch",
+      seats: ["orch"],
+    });
+    assert.deepEqual(formatAlsoToNote(["orch", "docs"]), {
+      short: "also to @orch, @docs",
+      full: "also to @orch, @docs",
+      seats: ["orch", "docs"],
+    });
+    assert.deepEqual(formatAlsoToNote(["orch", "docs", "api", "ui"]), {
+      short: "also to @orch, @docs +2",
+      full: "also to @orch, @docs, @api, @ui",
+      seats: ["orch", "docs", "api", "ui"],
+    });
+
+    const states = new Map<string, Record<string, unknown>>([
+      ["qa", { seat: "qa", state: "idle", instance: "1.1" }],
+      ["orch", { seat: "orch", state: "working", instance: "1.2" }],
+    ]);
+    const threads = buildThreads(
+      [
+        {
+          id: "m-qa",
+          ts: "2026-12-26T05:00:00Z",
+          subject: "seat.qa",
+          from: { kind: "person", name: "alice" },
+          origin: "person",
+          reply_to: null,
+          refs: [],
+          body: "Verify release checklist",
+          also_to: ["orch"],
+        },
+        {
+          id: "m-orch",
+          ts: "2026-12-26T05:00:00Z",
+          subject: "seat.orch",
+          from: { kind: "person", name: "alice" },
+          origin: "person",
+          reply_to: null,
+          refs: [],
+          body: "Verify release checklist",
+          also_to: ["qa"],
+        },
+        {
+          id: "m-solo",
+          ts: "2026-12-26T05:01:00Z",
+          subject: "seat.qa",
+          from: { kind: "person", name: "alice" },
+          origin: "person",
+          reply_to: null,
+          refs: [],
+          body: "Single-recipient check",
+        },
+      ],
+      states,
+    );
+
+    const qaThread = threads.get("m-qa");
+    const orchThread = threads.get("m-orch");
+    const soloThread = threads.get("m-solo");
+    assert.ok(qaThread && orchThread && soloThread);
+    assert.equal(threadPrimarySeat(qaThread), "qa");
+    assert.equal(threadPrimarySeat(orchThread), "orch");
+    assert.deepEqual(threadAlsoTo(qaThread), ["orch"]);
+    assert.deepEqual(threadAlsoTo(orchThread), ["qa"]);
+    assert.deepEqual(threadAlsoTo(soloThread), []);
+
+    const qaSummary = taskTreeSummary("m-qa", threads, states);
+    const orchSummary = taskTreeSummary("m-orch", threads, states);
+    const soloSummary = taskTreeSummary("m-solo", threads, states);
+    assert.deepEqual(qaSummary?.alsoTo, ["orch"]);
+    assert.deepEqual(orchSummary?.alsoTo, ["qa"]);
+    assert.deepEqual(soloSummary?.alsoTo, []);
   });
 });

@@ -15,6 +15,9 @@ import { cloudLines, proposeAndWait, pulledHere, timeoutOf } from "../cloud-line
 import { cameAlong, cameAlongText, comingAlong, willComeAlong } from "../coming-along.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import type { WaitDeps } from "../proposal-wait.ts";
+import { shownUpstream } from "../proposal-wait.ts";
+import type { Language } from "../words/catalogue.ts";
+import { linesWords } from "../words/lines.ts";
 import { operator } from "./account.ts";
 import type { LineWords } from "./line-describe.ts";
 import { formatProblems } from "./rules.ts";
@@ -26,18 +29,19 @@ import { formatProblems } from "./rules.ts";
  * `devices` is the owner's, not revoked, is the hub's to say. Throws RequestError bad_request,
  * with the problems for a file 4.15 refuses.
  */
-export function checkShared(line: string, text: string): void {
-  if (!isName(line)) throw new UsageError(`${JSON.stringify(line)} is not a line name`);
+export function checkShared(line: string, text: string, language: Language): void {
+  const say = linesWords(language);
+  if (!isName(line)) throw new UsageError(say("bad_line", { given: JSON.stringify(line) }));
   if (line === DEFAULT_LINE) {
     throw new RequestError({
       code: "bad_request",
-      message: "the default line is every device's own: it is not shared",
+      message: say("default_stays"),
     });
   }
   if (Buffer.byteLength(text) > RULES_TEXT_MAX_BYTES) {
     throw new RequestError({
       code: "bad_request",
-      message: `the rules file of ${line} is longer than ${RULES_TEXT_MAX_BYTES / 1024} KiB`,
+      message: say("long_rules", { line, kib: String(RULES_TEXT_MAX_BYTES / 1024) }),
     });
   }
   const validated = validateRules(text, line, `lines/${line}/rules.json`);
@@ -45,7 +49,7 @@ export function checkShared(line: string, text: string): void {
   if (validated.rules === null || errors.length > 0) {
     throw new RequestError({
       code: "bad_request",
-      message: `the rules file of ${line} is not valid: nothing submitted`,
+      message: say("bad_rules", { line }),
       problems: validated.problems,
     });
   }
@@ -53,7 +57,7 @@ export function checkShared(line: string, text: string): void {
   if (star !== null && boundDevice(validated.rules, star.hub) === null) {
     throw new RequestError({
       code: "bad_request",
-      message: `/star/hub: the hub ${star.hub} must be bound to a device in devices`,
+      message: say("star_unbound", { seat: star.hub }),
     });
   }
 }
@@ -67,7 +71,9 @@ async function wordsAlong(
   ctx: CommandContext,
   client: Client,
   line: string,
+  language: Language,
 ): Promise<{ at: string; said: string[] } | null> {
+  const say = linesWords(language);
   let w: LineWords;
   try {
     w = (await client.request("line.describe", { line }, { signal: ctx.signal })) as LineWords;
@@ -79,10 +85,10 @@ async function wordsAlong(
   return {
     at: w.at,
     said: [
-      `When you share ${line}, its name and description go along. Everyone who takes part in the line sees them:`,
-      ...(w.title === null ? [] : [`  name: ${quoted(w.title)}`]),
-      ...(w.about === null ? [] : [`  about: ${quoted(w.about)}`]),
-      `To change them, do not confirm this: run batolin line describe ${line}, then share it again.`,
+      say("goes_along", { line }),
+      ...(w.title === null ? [] : [say("its_name", { title: quoted(w.title) })]),
+      ...(w.about === null ? [] : [say("its_about", { about: quoted(w.about) })]),
+      say("change_first", { line }),
     ],
   };
 }
@@ -95,18 +101,24 @@ export function lineShareCommand(deps: WaitDeps = {}): Command {
       "put a line of this device's own on the cloud or LAN hub it joined, this device taking part in it",
     usage: "batolin line share <line> [--timeout <seconds>] [--passphrase-file <path>]",
     options: { timeout: { type: "string" }, "passphrase-file": { type: "string" } },
+    chinese: true,
     async run(ctx, { values, positionals }) {
-      if (positionals.length !== 1) throw new UsageError("takes one line");
+      // What is asked and refused goes to the terminal by standard error, the result by the other.
+      const [language, out] = [await ctx.language("stderr"), await ctx.language("stdout")];
+      const [say, result] = [linesWords(language), linesWords(out)];
+      if (positionals.length !== 1) throw new UsageError(say("one_line"));
       const line = positionals[0] as string;
-      if (!isName(line)) throw new UsageError(`${JSON.stringify(line)} is not a line name`);
-      timeoutOf(values);
+      if (!isName(line)) throw new UsageError(say("bad_line", { given: JSON.stringify(line) }));
+      timeoutOf(values, language);
+      const upstream = upstreamForEnv(ctx.env);
+      const at = shownUpstream(upstream, language);
       // Operators only: refused in a session from its environment first (4.13).
       const client = await operator(ctx, "batolin line share");
-      const { device, lines } = await cloudLines(ctx, client);
+      const { device, lines } = await cloudLines(ctx, client, language);
       if (lines.includes(line)) {
         throw new RequestError({
           code: "bad_request",
-          message: `line ${line} is on ${upstreamForEnv(ctx.env)} already: its rules change with rules push`,
+          message: say("shared_already", { line, at }),
         });
       }
       // The rules file as it is (4.2: opened as the owner's file only); rules.read is the web
@@ -120,7 +132,7 @@ export function lineShareCommand(deps: WaitDeps = {}): Command {
         if (err instanceof RulesTooLarge) {
           throw new RequestError({
             code: "bad_request",
-            message: `the rules file of ${line} is longer than ${RULES_TEXT_MAX_BYTES / 1024} KiB`,
+            message: say("long_rules", { line, kib: String(RULES_TEXT_MAX_BYTES / 1024) }),
           });
         }
         // A symbolic link, another's file, not a regular file (4.2): refused, nothing submitted.
@@ -132,11 +144,11 @@ export function lineShareCommand(deps: WaitDeps = {}): Command {
       if (text === null) {
         throw new RequestError({
           code: "bad_request",
-          message: `line ${line} has no rules file to share (lines/${line}/rules.json)`,
+          message: say("no_rules", { line }),
         });
       }
       try {
-        checkShared(line, text);
+        checkShared(line, text, language);
       } catch (err) {
         if (!ctx.json && err instanceof RequestError && Array.isArray(err.details["problems"])) {
           const problems = err.details["problems"] as Parameters<
@@ -146,11 +158,11 @@ export function lineShareCommand(deps: WaitDeps = {}): Command {
         }
         throw err;
       }
-      const at = upstreamForEnv(ctx.env);
       const along = await comingAlong(ctx, line);
       const rules = validateRules(text, line, `lines/${line}/rules.json`).rules;
-      for (const l of willComeAlong(along, line, at, rules, device)) ctx.stderr.write(`${l}\n`);
-      const words = await wordsAlong(ctx, client, line);
+      for (const l of willComeAlong(along, line, at, language, rules, device))
+        ctx.stderr.write(`${l}\n`);
+      const words = await wordsAlong(ctx, client, line, language);
       for (const l of words?.said ?? []) ctx.stderr.write(`${l}\n`);
       const id = await proposeAndWait(
         ctx,
@@ -160,9 +172,10 @@ export function lineShareCommand(deps: WaitDeps = {}): Command {
           kind: "line.create",
           params: { name: line, rules: text },
           ...(words === null ? {} : { described: words.at }),
-          doing: `put ${line} on ${upstreamForEnv(ctx.env)}`,
-          what: `putting ${line} on ${upstreamForEnv(ctx.env)}`,
-          unchanged: `${line} stays this device's own`,
+          toConfirm: result("share_at", { line, at: shownUpstream(upstream, out) }),
+          language,
+          what: say("sharing", { line, at }),
+          unchanged: say("stays_own", { line }),
           values,
         },
         deps,
@@ -170,15 +183,15 @@ export function lineShareCommand(deps: WaitDeps = {}): Command {
       // Taking part in it now (line.create's joining), once the hub's lines.changed has come and
       // its rules are pulled: the local process has then made the rules file the draft, based on
       // these rules (5.0), so a change can be pushed at once.
-      const joined = await pulledHere(ctx, client, line, deps);
+      const joined = await pulledHere(ctx, client, line, language, deps);
       const came = joined ? await cameAlong(ctx, along, line, deps) : null;
       ctx.emit({ state: "confirmed", proposal_id: id, joined, ...came }, () =>
         came !== null
           ? [
-              `${line} is on ${at}, and this device takes part in it (confirmed); lines/${line}/rules.json is now the draft of its rules`,
-              ...cameAlongText(came, at),
+              result("shared", { line, at: shownUpstream(upstream, out) }),
+              ...cameAlongText(came, shownUpstream(upstream, out), out),
             ].join("\n")
-          : `${line} is on ${at} (confirmed); this device takes part in it once its local process hears of it`,
+          : result("shared_soon", { line, at: shownUpstream(upstream, out) }),
       );
       return EXIT.ok;
     },

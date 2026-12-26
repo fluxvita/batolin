@@ -455,12 +455,6 @@ export function setUpdating(home: string, dshHome: string, profile: string, on: 
   replaceOwnFile(home, UPDATING, `${JSON.stringify(all)}\n`);
 }
 
-/** How to put the plugin back into a profile; none for a directory whose name is not all seen. */
-export const putBack = (dshHome: string, profile: string) =>
-  allSeen(dshHome)
-    ? `; to put it back: batolin account add --host dsh ${quoteWord(dshHome)} --profile ${profile}`
-    : "";
-
 /**
  * Puts batolin's plugin into a profile of a dsh account taken in (4.11 "dsh"): its files as this
  * batolin writes them, dsh's own `plugin add`, then the profile recorded (accounts.json

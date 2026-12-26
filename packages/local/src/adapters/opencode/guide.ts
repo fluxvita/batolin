@@ -1,5 +1,6 @@
 // What is different in an OpenCode session (../guide-part.ts): batolin's own doing (adapter.ts,
-// rules.ts; decision 0027 "OpenCode"). A seat at work on a real OpenCode was not seen yet.
+// rules.ts; decision 0027 "OpenCode"). Seats that only read were seen at work on OpenCode 2.6.7 with
+// a stand-in for the model; the other two modes were not.
 
 import type { GuidePart } from "../guide-part.ts";
 
@@ -20,7 +21,7 @@ ${SEAT}`,
   tool: `${ONLY_ITS_OWN}
 ${SEAT}`,
   person: {
-    en: `OpenCode 2.6: for trying out; no seat was run on a real OpenCode yet
+    en: `OpenCode 2.6: for trying out; not run with a real model yet
 
 Take it in
   Log in to OpenCode first, then:
@@ -43,8 +44,8 @@ What does not work
   With other people on the line it gets messages and cannot answer them, unless you allow it:
   btl status says how.`,
     zh: [
-      "2499efaf",
-      `OpenCode 2.6：可以试用，席位还没有在真的 OpenCode 上跑过
+      "222d136e",
+      `OpenCode 2.6：可以试用，还没有用真的模型跑过
 
 接入
   先在 OpenCode 里登录好，再执行：

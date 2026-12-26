@@ -26,7 +26,9 @@ import { WebSocket } from "ws";
 import { EXIT } from "../../src/cli/command.ts";
 import { joinCommand } from "../../src/cli/commands/hub.ts";
 import { COMMANDS, main } from "../../src/cli/main.ts";
+import { writeCloudFile } from "../../src/cloud/cloud-file.ts";
 import { createConfirmKey } from "../../src/confirm-key.ts";
+import { deviceKey } from "../../src/device-key.ts";
 import { DISABLED_FILE, HOME_ENV, prepareHome } from "../../src/home.ts";
 import { initNetwork } from "../../src/hub/lan/accounts.ts";
 import { makeCertificate, pemOf } from "../../src/hub/lan/certificate.ts";
@@ -52,7 +54,7 @@ import {
 } from "../../src/hub/process.ts";
 import { processAlive } from "../../src/local/lock.ts";
 import { runLocalProcess } from "../../src/local/process.ts";
-import { localPids, SANDBOX_CONFIG } from "../helpers.ts";
+import { LAN_PIN, localPids, SANDBOX_CONFIG } from "../helpers.ts";
 import { confirmJwk } from "./confirm-jwk.ts";
 import { FakeDevice } from "./fake-device.ts";
 
@@ -96,7 +98,14 @@ async function spawned(t: TestContext, home: string): Promise<number> {
   return r.pid;
 }
 
-async function cli(argv: string[], home: string, session = false, stdinText?: string) {
+async function cli(
+  argv: string[],
+  home: string,
+  session = false,
+  stdinText?: string,
+  /** At a terminal of a person's that is Chinese. */
+  chinese = false,
+) {
   const stdout = new PassThrough();
   const stderr = new PassThrough();
   const out: string[] = [];
@@ -104,12 +113,19 @@ async function cli(argv: string[], home: string, session = false, stdinText?: st
   stdout.on("data", (d: Buffer) => out.push(d.toString()));
   stderr.on("data", (d: Buffer) => err.push(d.toString()));
   const io = {
-    env: { [HOME_ENV]: home, PATH: process.env["PATH"] ?? "" },
-    stdin: Readable.from(stdinText === undefined ? [] : [stdinText]),
+    env: {
+      ...{ [HOME_ENV]: home, PATH: process.env["PATH"] ?? "" },
+      ...(chinese ? { BATOLIN_LANG: "zh", NO_COLOR: "1" } : {}),
+    },
+    stdin: Object.assign(
+      Readable.from(stdinText === undefined ? [] : [stdinText]),
+      chinese && stdinText !== undefined ? { isTTY: true } : {},
+    ),
     stdout,
     stderr,
     inHostSession: async () => session,
   };
+  if (chinese) for (const s of [stdout, stderr]) Object.assign(s, { isTTY: true });
   const code = await main(argv, io, COMMANDS);
   await new Promise((r) => setImmediate(r));
   return { code, stdout: out.join(""), stderr: err.join("") };
@@ -350,6 +366,116 @@ function passphraseFile(home: string, text = "correct horse battery staple\n"): 
   writeFileSync(path, text, { mode: 0o600 });
   return path;
 }
+
+describe("hub start, status and stop at a Chinese terminal (0054)", () => {
+  const HAN = /\p{Script=Han}/u;
+  const at = (home: string, argv: string[], typed?: string) => cli(argv, home, false, typed, true);
+  /** Each line of what it said, but for those of a command alone. */
+  const lines = (text: string) => text.split("\n").filter((l) => l.trim() !== "");
+
+  // Fails if part of what one of them says is English there, or a value is left out of it.
+  it("the first start, again, its status, stopped", async (t) => {
+    const home = emptyHome(t);
+    const first = await at(home, [
+      ...["hub", "start", "--listen", "127.0.0.1:0", "--admin", "alice", "--same-user"],
+      ...["--passphrase-file", passphraseFile(home)],
+    ]);
+    assert.equal(first.code, EXIT.ok, first.stderr);
+    const s = await hubStatus(hubDir(home));
+    assert.match(
+      first.stdout,
+      new RegExp(`^中枢启动了（pid ${s?.pid}），监听 127\\.0\\.0\\.1:${s?.port}\n`),
+    );
+    assert.match(first.stdout, /\n只监听 127\.0\.0\.1：别的电脑加入不了/);
+    const again = await at(home, ["hub", "start"]);
+    assert.match(again.stdout, /^中枢已经在运行（pid \d+）\n/);
+    const status = await at(home, ["hub", "status"]);
+    assert.match(status.stdout, /^正在运行（pid \d+），版本 /);
+    assert.match(status.stdout, /\n管理员：lan:alice\n/);
+    const other = await at(home, ["hub", "start", "--listen", "127.0.0.1:0"]);
+    assert.match(
+      other.stderr,
+      /^batolin: not_allowed: 中枢正在运行（pid \d+）。先 batolin hub stop/,
+    );
+    const stopped = await at(home, ["hub", "stop"]);
+    assert.match(stopped.stdout, /^中枢已停下（pid \d+）\n$/);
+    const off = await at(home, ["hub", "stop"]);
+    assert.match(off.stdout, /^中枢没有在运行；/);
+    for (const r of [first, again, status, other, stopped, off]) {
+      for (const l of lines(r.stdout + r.stderr)) assert.match(l, HAN, l);
+    }
+    const json = await at(home, ["hub", "status", "--json"]);
+    assert.doesNotMatch(json.stdout + json.stderr, HAN);
+    await stopLocal(home);
+  });
+
+  // Fails if what sessions could do to the hub without the person is not said before they are
+  // asked, or anything but a yes goes on; or the refusals are English there.
+  it("what is asked first, and refused", async (t) => {
+    const home = emptyHome(t);
+    for (const typed of ["\n", "n\n", "是\n"]) {
+      const asked = await at(
+        home,
+        ["hub", "start", "--listen", "127.0.0.1:0", "--admin", "alice"],
+        typed,
+      );
+      assert.equal(asked.code, EXIT.ok, asked.stderr);
+      assert.match(
+        asked.stderr,
+        /^这个系统用户名下的会话，不用你确认就能直接改中枢的数据：批准电脑、改规则。/,
+      );
+      assert.match(asked.stderr, /要继续吗？ \[y\/N\] /);
+      assert.match(asked.stderr, /batolin: 什么都没有变\n$/);
+      assert.equal(await hubStatus(hubDir(home)), null, JSON.stringify(typed));
+    }
+    const said = async (...argv: string[]) => (await at(home, ["hub", ...argv])).stderr;
+    assert.match(
+      await said("start", "x"),
+      /^batolin: 用法不对：多了一个参数：x\n用法：batolin hub start /,
+    );
+    assert.match(await said("start"), /仍要继续，加上 --same-user。\n/);
+    assert.match(
+      await said("start", "--same-user", "--listen", "0.0.0.0"),
+      /不是这台电脑上能监听的地址/,
+    );
+    assert.match(
+      await said("start", "--same-user", "--listen", "127.0.0.1:0", "--admin", "Al ice"),
+      /用法不对："Al ice" 不能当账号名：/,
+    );
+    assert.match(
+      (await at(home, ["hub", "status"])).stdout,
+      /^这台电脑上没有中枢，要建一个：batolin hub start\n$/,
+    );
+    // The mistake most often made there: a passphrase too short, or too long. Nothing is made.
+    const start = ["start", "--same-user", "--listen", "127.0.0.1:0", "--admin", "alice"];
+    for (const [text, want] of [
+      ["short\n", "口令至少 12 个字符"],
+      [`${"x".repeat(1025)}\n`, "口令最多 1024 个字符"],
+    ] as const) {
+      const wrong = await said(...start, "--passphrase-file", passphraseFile(home, text));
+      assert.ok(wrong.startsWith(`batolin: 用法不对：${want}\n用法：`), wrong);
+      assert.equal(await hubStatus(hubDir(home)), null, "no hub made");
+    }
+  });
+
+  // Fails if hub accept, which is English still, asks in Chinese what it shares with hub start:
+  // whether to go on with a hub that sessions can change, and which address (0054, 4).
+  it("hub accept: English throughout", async (t) => {
+    const home = emptyHome(t);
+    writeCloudFile(home, {
+      origin: "https://127.0.0.1:7443",
+      device_id: deviceKey(home).thumbprint,
+      device_name: "box",
+      ...LAN_PIN,
+    });
+    const asked = await at(home, ["hub", "accept", "--listen", "127.0.0.1:7443"], "n\n");
+    assert.match(asked.stderr, /^Sessions of this user can change the hub's data directly: /);
+    assert.match(asked.stderr, /Go on\? \[y\/N\] /);
+    const other = await at(home, ["hub", "accept", "--same-user", "--listen", "0.0.0.0"]);
+    assert.match(other.stderr, /not an address of this machine to listen on/);
+    for (const r of [asked, other]) assert.doesNotMatch(r.stdout + r.stderr, HAN);
+  });
+});
 
 describe("hub start", () => {
   // Fails if the local process is not started when it is not running (the next command, device

@@ -1,0 +1,111 @@
+# running
+running (pid 4242), version 0.0.1
+  it runs version 0.0.1, this batolin is <this>: batolin start restarts it (the devices connect again by themselves)
+listening on: 127.0.0.1:7443, 192.168.1.8:7443
+certificate fingerprint: 3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a
+network: 7Qd2kP0sAbCdEfGhIjKlMn, epoch 2
+administrator: lan:alice
+idle sleep: held off
+devices connected: 2
+joins waiting for approval: 0
+log: /home/alice/.batolin/hub/hub.log
+
+# running, an older one, joins waiting
+running (pid 4242), version not known (an older batolin's)
+  it runs an older version, this batolin is <this>: batolin start restarts it (the devices connect again by themselves)
+listening on: 127.0.0.1:7443, 192.168.1.8:7443
+certificate fingerprint: 3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a
+network: 7Qd2kP0sAbCdEfGhIjKlMn, epoch 2
+administrator: lan:alice
+idle sleep: allowed (--allow-idle-sleep)
+devices connected: 2
+joins waiting for approval: 3 (batolin device approve --list)
+log: /home/alice/.batolin/hub/hub.log
+
+# stopped by a person
+not running (stopped)
+listening on: 127.0.0.1:7443, 192.168.1.8:7443
+certificate fingerprint: 3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a
+network: 7Qd2kP0sAbCdEfGhIjKlMn, epoch 2
+administrator: lan:alice
+idle sleep: held off while it runs
+log: /home/alice/.batolin/hub/hub.log
+
+# not running
+not running
+listening on: 127.0.0.1:7443, 192.168.1.8:7443
+certificate fingerprint: 3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a
+network: 7Qd2kP0sAbCdEfGhIjKlMn, epoch 2
+administrator: none yet
+idle sleep: allowed (--allow-idle-sleep)
+log: /home/alice/.batolin/hub/hub.log
+
+# there and silent
+not answering (pid 4242): its process is there, busy or stuck. If it stays so: batolin hub stop, then batolin hub start
+listening on: 127.0.0.1:7443, 192.168.1.8:7443
+certificate fingerprint: 3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a
+network: 7Qd2kP0sAbCdEfGhIjKlMn, epoch 2
+administrator: not known
+its storage could not be read (another process has it locked, or it is damaged): whether it is being handed over is not known
+idle sleep: not held off: caffeinate is not here
+log: /home/alice/.batolin/hub/hub.log
+
+# handing over
+running (pid 4242), version 0.0.1
+  it runs version 0.0.1, this batolin is <this>: batolin start restarts it (the devices connect again by themselves)
+handing over to device "mini" (BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB) at 192.168.1.9:7443, epoch 3: this hub is frozen meanwhile
+listening on: 127.0.0.1:7443, 192.168.1.8:7443
+certificate fingerprint: 3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a
+network: 7Qd2kP0sAbCdEfGhIjKlMn, epoch 2
+administrator: lan:alice
+idle sleep: held off
+devices connected: 2
+joins waiting for approval: 0
+log: /home/alice/.batolin/hub/hub.log
+
+# handed over
+running (pid 4242), version 0.0.1
+  it runs version 0.0.1, this batolin is <this>: batolin start restarts it (the devices connect again by themselves)
+handed over to device "mini" (BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB) at 192.168.1.9:7443, epoch 3: this hub is frozen
+it only tells devices still to come where the network went (hub.moved), until 2027-01-15T08:00:00.000Z
+listening on: 127.0.0.1:7443, 192.168.1.8:7443
+certificate fingerprint: 3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a
+network: 7Qd2kP0sAbCdEfGhIjKlMn, epoch 2
+administrator: lan:alice
+idle sleep: held off
+devices connected: 2
+joins waiting for approval: 0
+log: /home/alice/.batolin/hub/hub.log
+
+# handed over, no name nor address known
+running (pid 4242), version 0.0.1
+  it runs version 0.0.1, this batolin is <this>: batolin start restarts it (the devices connect again by themselves)
+handed over to device (BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB), epoch 3: this hub is frozen
+it only tells devices still to come where the network went (hub.moved), until its move expires
+listening on: 127.0.0.1:7443, 192.168.1.8:7443
+certificate fingerprint: 3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a
+network: 7Qd2kP0sAbCdEfGhIjKlMn, epoch 2
+administrator: lan:alice
+idle sleep: held off
+devices connected: 2
+joins waiting for approval: 0
+log: /home/alice/.batolin/hub/hub.log
+
+# being taken here
+not running
+listening on: 127.0.0.1:7443, 192.168.1.8:7443
+certificate fingerprint: 3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a
+network: 7Qd2kP0sAbCdEfGhIjKlMn, epoch 2
+administrator: lan:alice
+idle sleep: held off
+hand-over to this machine: p, committing
+  next: the commit was sent and its answer not received: batolin hub accept sends it again (or takes the hub.moved the old hub pushes); batolin hub accept --abandon gives it up only once the old hub has unfrozen, or when it is gone
+log: /home/alice/.batolin/hub/hub.log
+
+# retired here
+no hub on this machine: it was handed over to device "mini" at h:1 at 2027-01-15T08:00:00.000Z (epoch 3), and retired at 2027-01-22T08:00:00.000Z
+this device is now a member of that hub; batolin hub start here makes a new network
+
+# retired here, whom to not known
+no hub on this machine: it was handed over to another device at 2027-01-15T08:00:00.000Z (epoch 3), and retired at 2027-01-22T08:00:00.000Z
+this device is now a member of that hub; batolin hub start here makes a new network

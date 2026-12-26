@@ -11,12 +11,17 @@
 
 import { createCritterPeekSvg, getSeatAvatar } from "./avatars.js";
 import {
+  canShowSeatConversation,
   describeReplyBlocked,
   formatRejectedReason,
+  getTurnEndedForSeat,
+  hasArrivedReplyToMessage,
   rememberSeatDeviceName,
+  TURN_ENDED_NO_ANSWER_MESSAGE,
 } from "./capabilities.js";
 import { keyedList } from "./dom.js";
 import {
+  normalizeAlsoTo,
   normalizePartsCount,
   renderMessageExtras,
   summarizeMessageContent,
@@ -41,6 +46,7 @@ import {
   deviceCoverage,
   effectiveKind,
   filterThreads,
+  formatAlsoToNote,
   isStaleQuiet,
   KIND_TEXT,
   recipient,
@@ -49,7 +55,9 @@ import {
   seatActivity,
   seatAttentionKey,
   senderName,
+  threadAlsoTo,
   threadOrder,
+  threadPrimarySeat,
 } from "./threads.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -115,11 +123,14 @@ const DELIVERY_TEXT = {
  *   statusFilter?: "all" | "needs_you" | "active" | "done",
  *   archivedAlerts?: Set<string>,
  *   rejectedMessages?: Map<string, { reason: string, type: string, seat: string | null }>,
+ *   turnEndedMessages?: ReadonlyMap<string, ReadonlyMap<string, import("./capabilities.js").TurnEndedLogRecord>>,
+ *   allMessages?: ReadonlyMap<string, Envelope>,
  *   knownDeviceNames?: Map<string, string>,
  *   onSelect: (id: string | null) => void,
  *   onClear: (seat: string) => void,
  *   onToggleClose: (id: string) => void,
  *   onFocusReply: (seat: string) => void,
+ *   onOpenTranscript?: (seat: string) => void,
  *   onCopy?: (text: string, btn?: HTMLButtonElement | null) => void,
  *   onChooseOption?: (seat: string, o: Record<string, unknown>, opt: import("./graph.js").DecisionOption, btn?: HTMLButtonElement | null) => void,
  *   onOpenDecision?: (seat: string, o: Record<string, unknown>) => void,
@@ -351,7 +362,9 @@ function fillThreadListItem(li, x, depth, v) {
     const top = h("span", "task-top");
     top.append(h("span", "task-title"));
     const meta = h("span", "task-meta");
-    meta.append(h("span", "task-chip"), h("span", "faces"), h("time", "task-time"));
+    const alsoSpan = h("span", "task-also");
+    alsoSpan.hidden = true;
+    meta.append(h("span", "task-chip"), h("span", "faces"), alsoSpan, h("time", "task-time"));
     b.append(top, meta);
     li.prepend(b);
   }
@@ -360,6 +373,7 @@ function fillThreadListItem(li, x, depth, v) {
   const titleEl = /** @type {HTMLElement} */ (b.querySelector(".task-title"));
   const chipWrap = /** @type {HTMLElement} */ (b.querySelector(".task-chip"));
   const faces = /** @type {HTMLElement} */ (b.querySelector(".faces"));
+  const alsoEl = /** @type {HTMLElement | null} */ (b.querySelector(".task-also"));
   const timeEl = /** @type {HTMLElement} */ (b.querySelector(".task-time"));
   titleEl.textContent = visible(x.title);
   chipWrap.replaceChildren(chip(x.status));
@@ -368,6 +382,23 @@ function fillThreadListItem(li, x, depth, v) {
       .slice(0, 4)
       .map((p) => avatar(p, kindOf(v, p), seatLabel(v, p), seatAvOpts(v, p, 19, false))),
   );
+  if (alsoEl !== null) {
+    const alsoNote = formatAlsoToNote(threadAlsoTo(x));
+    if (alsoNote !== null) {
+      const targetSeat = threadPrimarySeat(x);
+      const shortText = targetSeat !== null ? `@${targetSeat} · ${alsoNote.short}` : alsoNote.short;
+      const fullText = targetSeat !== null ? `@${targetSeat} · ${alsoNote.full}` : alsoNote.full;
+      alsoEl.hidden = false;
+      alsoEl.textContent = visible(shortText);
+      alsoEl.title = visible(fullText);
+      alsoEl.setAttribute("data-also-to", alsoNote.seats.join(","));
+    } else {
+      alsoEl.hidden = true;
+      alsoEl.textContent = "";
+      alsoEl.removeAttribute("title");
+      alsoEl.removeAttribute("data-also-to");
+    }
+  }
   timeEl.textContent = visible(clock(x.updated));
 
   const kids = x.children
@@ -869,11 +900,20 @@ export function renderThread(target, v) {
   for (const p of th.participants) {
     faces.append(avatar(p, kindOf(v, p), seatLabel(v, p), seatAvOpts(v, p, 19, true)));
   }
+  const rootAlsoNote = formatAlsoToNote(threadAlsoTo(th));
+  const headAlsoNodes = [];
+  if (rootAlsoNote !== null) {
+    const headAlso = t("span", rootAlsoNote.short, { className: "muted" });
+    headAlso.title = visible(rootAlsoNote.full);
+    headAlso.setAttribute("data-thread-also-to", rootAlsoNote.seats.join(","));
+    headAlsoNodes.push(headAlso);
+  }
   meta.append(
     chip(th.status),
     ...(th.needsReason !== null ? [t("span", th.needsReason, { className: "tag ask" })] : []),
     t("span", `Opened by ${seatLabel(v, th.opener)}`),
     t("span", `${th.assignees.length} seats`),
+    ...headAlsoNodes,
     ...(th.children.length > 0 ? [t("span", `${th.children.length} sub-threads`)] : []),
     t("span", `Updated ${agoText(th.updated, v.now)}`, { className: "muted" }),
     faces,
@@ -935,6 +975,8 @@ export function renderThread(target, v) {
           stageEl.className = `msg-stage st-${stage}`;
           stageEl.hidden = false;
         }
+        const bubbleEl = /** @type {HTMLElement | null} */ (node.querySelector(".bubble"));
+        if (bubbleEl !== null) syncBubbleTurnEnded(bubbleEl, it.m, v);
       } else if (it.kind === "spawn" && it.child !== undefined) {
         const chipHost = /** @type {HTMLElement | null} */ (node.querySelector(".spawn-chip"));
         if (chipHost !== null) chipHost.replaceChildren(chip(it.child.status));
@@ -1050,8 +1092,97 @@ function message(m, v, allLineIds = []) {
       ),
     );
   }
+  syncBubbleTurnEnded(bubble, m, v);
   li.append(avatar(from, kindOf(v, from), fromLabel, seatAvOpts(v, from, 26, true)), bubble);
   return li;
+}
+
+/**
+ * Synchronizes the quiet `turn_ended` action line(s) under a person's message bubble in place,
+ * hiding it immediately once any non-rejected `reply_to === m.id` message arrives (#780).
+ * @param {HTMLElement} bubble
+ * @param {Envelope} m
+ * @param {View} v
+ */
+function syncBubbleTurnEnded(bubble, m, v) {
+  const existing = /** @type {HTMLElement | null} */ (bubble.querySelector(".msg-turn-ended-list"));
+  if (m.from?.kind !== "person" || !v.turnEndedMessages || v.turnEndedMessages.size === 0) {
+    existing?.remove();
+    return;
+  }
+  const to = recipient(m.subject);
+  const alsoTo = normalizeAlsoTo(m.also_to);
+  const candidateSeats = [
+    ...(to?.kind === "seat" ? [to.name] : []),
+    ...alsoTo.filter((sName) => sName !== to?.name),
+  ];
+  if (candidateSeats.length === 0) {
+    existing?.remove();
+    return;
+  }
+  const rej = v.rejectedMessages?.get(m.id) ?? null;
+  const lineMessages =
+    v.allMessages !== undefined
+      ? [...v.allMessages.values()]
+      : [...v.threads.values()].flatMap((tItem) => tItem.messages);
+  const isMulti = candidateSeats.length > 1;
+  const eligibleSeats = candidateSeats.filter((seatName) => {
+    if (rej !== null && (rej.seat === null || rej.seat === seatName)) return false;
+    if (getTurnEndedForSeat(v.turnEndedMessages, m.id, seatName, v.line) === null) return false;
+    const seatObj = v.states.get(seatName);
+    if (
+      !canShowSeatConversation(seatObj, {
+        localDevice: v.localDevice,
+        me: v.me,
+        adapters: v.adapters,
+        knownDeviceNames: v.knownDeviceNames,
+        line: v.line,
+        seat: seatName,
+      })
+    ) {
+      return false;
+    }
+    return !hasArrivedReplyToMessage(m.id, lineMessages, {
+      seat: seatName,
+      isMultiRecipient: isMulti,
+      rejectedMessages: v.rejectedMessages,
+    });
+  });
+
+  if (eligibleSeats.length === 0) {
+    existing?.remove();
+    return;
+  }
+
+  const nextSig = eligibleSeats.join(",");
+  if (existing !== null && existing.getAttribute("data-seats") === nextSig) {
+    return;
+  }
+
+  const buttons = eligibleSeats.map((seatName) => {
+    const btn = h("button", "msg-turn-ended");
+    btn.type = "button";
+    btn.setAttribute("data-turn-ended-for", m.id);
+    btn.setAttribute("data-turn-ended-seat", seatName);
+    const label = isMulti
+      ? `@${seatName}: ${TURN_ENDED_NO_ANSWER_MESSAGE}`
+      : TURN_ENDED_NO_ANSWER_MESSAGE;
+    btn.append(iconEl(document, "transcript", { size: 11 }), t("span", label));
+    btn.addEventListener("click", () => {
+      if (v.onOpenTranscript !== undefined) v.onOpenTranscript(seatName);
+      else v.onFocusReply(seatName);
+    });
+    return btn;
+  });
+  if (existing !== null) {
+    existing.setAttribute("data-seats", nextSig);
+    existing.replaceChildren(...buttons);
+  } else {
+    const wrap = h("div", "msg-turn-ended-list");
+    wrap.setAttribute("data-seats", nextSig);
+    wrap.append(...buttons);
+    bubble.append(wrap);
+  }
 }
 
 /** @param {string} seat @param {Record<string, unknown>} o @param {View} v */

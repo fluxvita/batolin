@@ -85,7 +85,7 @@ export function deviceRevokeCommand(deps: WaitDeps = {}): Command {
         throw new UsageError("a device id is 43 base64url characters");
       }
       const name = typeof id === "string" ? null : (positionals[0] as string);
-      timeoutOf(values);
+      timeoutOf(values, "en");
       const client = await operator(ctx, "batolin device revoke");
       // This device itself: device reset-key revokes it and then replaces its key (4.13).
       const self = (await devices(ctx, client)).find((d) => d.self);
@@ -102,7 +102,8 @@ export function deviceRevokeCommand(deps: WaitDeps = {}): Command {
           command: "batolin device revoke",
           kind: "device.revoke",
           params: name === null ? { device: id } : { device_name: name },
-          doing: `revoke the device ${shown}`,
+          toConfirm: `To revoke the device ${shown}, confirm at:`,
+          language: "en",
           what: `the revocation of ${shown}`,
           unchanged: "the device is not revoked",
           values,

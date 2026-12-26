@@ -5552,6 +5552,17 @@ button.skydive-pill:not(:disabled):active {
   transform: translateY(-1px);
   box-shadow: 0 4px 12px -3px rgba(17, 19, 24, 0.36);
 }
+.tl-also {
+  margin-left: 8px;
+  font: 500 10.5px var(--mono);
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  max-width: 240px;
+  flex: 0 1 auto;
+}
 .tl-time {
   margin-left: auto;
   padding-left: 8px;
@@ -6461,6 +6472,35 @@ button.skydive-pill:not(:disabled):active {
   background: rgba(225, 29, 72, 0.08);
   color: #9f1239;
   font: 500 11.5px / 1.4 var(--sans);
+}
+.msg-turn-ended-list {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  margin-top: 5px;
+}
+.msg-turn-ended {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  align-self: flex-start;
+  margin: 2px 0 0;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--ink-3);
+  font: 400 11.5px / 1.35 var(--sans);
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-color: rgba(17, 19, 24, 0.22);
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.msg-turn-ended:hover,
+.msg-turn-ended:focus-visible {
+  color: var(--ink);
+  text-decoration-color: rgba(17, 19, 24, 0.55);
 }
 @media (min-width: 720px) {
   .seat-drawer .drawer-tabs {
@@ -8621,6 +8661,13 @@ button.prio-tag:hover {
   flex: none;
   padding: 0;
   background: transparent;
+}
+.tasks .task-also {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-3);
 }
 .tasks .task-time {
   margin-left: auto;

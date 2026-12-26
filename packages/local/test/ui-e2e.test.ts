@@ -157,6 +157,19 @@ class CdpSession {
     );
   }
 
+  /** Chooses a line, once it is listed: before that the choice is of nothing, and lost (#843). */
+  async chooseLine(line: string): Promise<void> {
+    const name = JSON.stringify(line);
+    await this.waitFor(
+      `[...(document.getElementById("line-select")?.options ?? [])].some((o) => o.value === ${name})`,
+    );
+    await this.eval(`(() => {
+      const sel = document.getElementById("line-select");
+      sel.value = ${name};
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+  }
+
   async click(selector: string): Promise<void> {
     const ok = await this.eval<boolean>(`(() => {
       const n = document.querySelector(${JSON.stringify(selector)});
@@ -2693,11 +2706,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor(
         'document.getElementById("status")?.classList.contains("on") && !document.getElementById("for-you-pill").hidden && !document.getElementById("needs-pill").hidden',
       );
-      await cdp.eval(`(() => {
-        const sel = document.getElementById("line-select");
-        sel.value = "my-fleet";
-        sel.dispatchEvent(new Event("change", { bubbles: true }));
-      })()`);
+      await cdp.chooseLine("my-fleet");
       await cdp.waitFor('document.getElementById("line-badges").childElementCount > 0');
       for (const width of [1470, 1100, 1040, 961, 960, 920, 801, 800, 640, 560, 480]) {
         await cdp.send("Emulation.setDeviceMetricsOverride", {
@@ -2756,11 +2765,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor(
         'document.getElementById("status")?.classList.contains("on") && !document.getElementById("triage-dock").hidden',
       );
-      await cdp.eval(`(() => {
-        const sel = document.getElementById("line-select");
-        sel.value = "my-fleet";
-        sel.dispatchEvent(new Event("change", { bubbles: true }));
-      })()`);
+      await cdp.chooseLine("my-fleet");
       await cdp.waitFor(
         '!document.getElementById("triage-dock").hidden && document.querySelectorAll("#canvas-meta .cm-pill").length >= 3',
       );
@@ -2865,11 +2870,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor(
         'window.innerHeight === 813 && document.getElementById("status")?.classList.contains("on") && document.querySelector("#territory-graph .t-operator") !== null',
       );
-      await cdp.eval(`(() => {
-        const sel = document.getElementById("line-select");
-        sel.value = "my-fleet";
-        sel.dispatchEvent(new Event("change", { bubbles: true }));
-      })()`);
+      await cdp.chooseLine("my-fleet");
       await cdp.waitFor(
         'document.querySelectorAll("#territory-graph .t-node").length >= 3 && document.getElementById("timeline-dock") !== null',
       );
@@ -3217,11 +3218,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor(
         'document.getElementById("status")?.classList.contains("on") && document.querySelectorAll("#territory-graph [data-seat]").length >= 1',
       );
-      await cdp.eval(`(() => {
-        const sel = document.getElementById("line-select");
-        sel.value = "solo-desk";
-        sel.dispatchEvent(new Event("change", { bubbles: true }));
-      })()`);
+      await cdp.chooseLine("solo-desk");
       await cdp.waitFor(
         "document.querySelector('#territory-graph [data-seat=\"frontend\"]') !== null",
       );
@@ -3326,11 +3323,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor(
         'document.getElementById("status")?.classList.contains("on") && document.querySelectorAll("#territory-graph [data-seat]").length >= 1',
       );
-      await cdp.eval(`(() => {
-        const sel = document.getElementById("line-select");
-        sel.value = "solo-desk";
-        sel.dispatchEvent(new Event("change", { bubbles: true }));
-      })()`);
+      await cdp.chooseLine("solo-desk");
       await cdp.waitFor(
         '(document.getElementById("line-picker-label")?.textContent ?? "").includes("solo-desk")',
       );
@@ -3387,6 +3380,298 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       assert.ok(
         islandText.includes("Core Desk") && islandText.includes("solo-desk"),
         `pebble island must show both line title and fixed line id (got: ${islandText})`,
+      );
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  it("0059 a message sent to several seats marks each row with 'also to @…' in the timeline and Threads (#837)", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.getElementById("line-select")?.options.length > 0',
+      );
+      await cdp.eval(`(() => {
+        const sel = document.getElementById("line-select");
+        sel.value = "my-fleet";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await cdp.waitFor(
+        "document.querySelector('#territory-graph [data-seat=\"orch\"] .t-node-box') !== null",
+      );
+
+      // Open @orch's drawer, add @ui via "Also to…", and send a shared message.
+      await cdp.clickReal('#territory-graph [data-seat="orch"] .t-node-box');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("orch")',
+      );
+      await cdp.click("#drawer-compose-at");
+      await cdp.waitFor(
+        '!document.getElementById("drawer-ref-popover").hidden && document.querySelector(\'#drawer-ref-popover [data-ref-key="fanout:ui"]\') !== null',
+      );
+      await cdp.click('#drawer-ref-popover [data-ref-key="fanout:ui"]');
+      await cdp.eval(`(() => {
+        const ta = document.getElementById("drawer-compose-input");
+        ta.value = "Audit release tag together";
+        ta.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await cdp.click("#drawer-compose-send");
+      await cdp.waitFor('document.getElementById("drawer-compose-input")?.value === ""');
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+
+      // 1. Board bottom timeline shows both rows with the shared title and reciprocal "also to @…" notes.
+      await cdp.waitFor(
+        'Array.from(document.querySelectorAll("#tl-body .tl-row")).filter((r) => (r.textContent ?? "").includes("Audit release tag together")).length === 2',
+      );
+      const tlRows = await cdp.eval<string[]>(`(() =>
+        Array.from(document.querySelectorAll("#tl-body .tl-row"))
+          .filter((r) => (r.textContent ?? "").includes("Audit release tag together"))
+          .map((r) => (r.textContent ?? "").replace(/\\s+/g, " ").trim())
+      )()`);
+      assert.equal(tlRows.length, 2);
+      assert.ok(
+        tlRows.some((r) => r.includes("@orch") && r.includes("also to @ui")),
+        `expected @orch row with 'also to @ui' in timeline: ${JSON.stringify(tlRows)}`,
+      );
+      assert.ok(
+        tlRows.some((r) => r.includes("@ui") && r.includes("also to @orch")),
+        `expected @ui row with 'also to @orch' in timeline: ${JSON.stringify(tlRows)}`,
+      );
+
+      // Collapsed single-row timeline dock hides #tl-body cleanly; restoring normal height shows rows again.
+      await cdp.click("#tl-toggle-size");
+      await cdp.waitFor('document.getElementById("tl-body").hidden === true');
+      await cdp.click("#tl-toggle-size");
+      await cdp.waitFor('document.getElementById("tl-body").hidden === false');
+
+      // 2. Threads list marks both rows with '@<seat> · also to @<other>' without horizontal overflow at 420px.
+      await cdp.click('button[data-view="collab"]');
+      await cdp.waitFor('!document.getElementById("view-collab").hidden');
+      await cdp.waitFor(
+        'Array.from(document.querySelectorAll("#tasks button.task")).filter((b) => (b.textContent ?? "").includes("Audit release tag together")).length === 2',
+      );
+      const taskRows = await cdp.eval<string[]>(`(() =>
+        Array.from(document.querySelectorAll("#tasks button.task"))
+          .filter((b) => (b.textContent ?? "").includes("Audit release tag together"))
+          .map((b) => (b.textContent ?? "").replace(/\\s+/g, " ").trim())
+      )()`);
+      assert.equal(taskRows.length, 2);
+      assert.ok(
+        taskRows.some((r) => r.includes("@orch · also to @ui")),
+        `expected '@orch · also to @ui' in Threads list: ${JSON.stringify(taskRows)}`,
+      );
+      assert.ok(
+        taskRows.some((r) => r.includes("@ui · also to @orch")),
+        `expected '@ui · also to @orch' in Threads list: ${JSON.stringify(taskRows)}`,
+      );
+
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 420,
+        height: 800,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      await new Promise((r) => setTimeout(r, 120));
+      const overflowCheck = await cdp.eval<{ scrollW: number; innerW: number }>(`({
+        scrollW: document.documentElement.scrollWidth,
+        innerW: window.innerWidth,
+      })`);
+      assert.ok(
+        overflowCheck.scrollW <= overflowCheck.innerW + 1,
+        `Threads must not overflow horizontally at 420px: ${JSON.stringify(overflowCheck)}`,
+      );
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  it("shows 'Its turn ended, with no answer here.' under an unanswered person message, opens Conversation on click, and hides on late reply_to (#780)", async () => {
+    const { cdp, targetId } = await openPage("about:blank");
+    try {
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          window.__logs780 = [];
+          const RealWs = window.WebSocket;
+          window.WebSocket = class extends RealWs {
+            send(frame) {
+              try {
+                const m = JSON.parse(frame);
+                if (m.follow === "log.follow") window.__logs780.push({ ws: this, id: m.id });
+                if (typeof m.unfollow === "number") {
+                  window.__logs780 = window.__logs780.filter((x) => x.id !== m.unfollow);
+                }
+              } catch {}
+              super.send(frame);
+            }
+          };
+          const realFetch = window.fetch.bind(window);
+          window.fetch = async (input, init) => {
+            try {
+              if (typeof init?.body === "string" && window.__lateMsg780) {
+                const req = JSON.parse(init.body);
+                if (req.op === "msg.get" && req.params?.message_id === window.__lateMsg780.id) {
+                  return new Response(
+                    JSON.stringify({ ok: true, result: window.__lateMsg780 }),
+                    { status: 200, headers: { "content-type": "application/json" } },
+                  );
+                }
+              }
+            } catch {}
+            return realFetch(input, init);
+          };
+          window.__pushLateReply780 = (msg) => {
+            window.__lateMsg780 = msg;
+            for (const sub of window.__logs780) {
+              sub.ws.dispatchEvent(new MessageEvent("message", {
+                data: JSON.stringify({
+                  type: "event",
+                  id: sub.id,
+                  event: {
+                    event: "log",
+                    record: {
+                      ts: msg.ts,
+                      type: "accepted",
+                      line: msg.line,
+                      subject: msg.subject,
+                      message_id: msg.id,
+                    },
+                  },
+                }),
+              }));
+            }
+          };
+        })();`,
+      });
+      await cdp.send("Page.navigate", { url: `http://127.0.0.1:${demoPort}/` });
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && window.__logs780.length > 0',
+      );
+      await cdp.chooseLine("solo-desk");
+      await cdp.waitFor(
+        "document.querySelector('#territory-graph [data-seat=\"frontend\"]') !== null",
+      );
+      await cdp.eval(`(() => {
+        if (document.querySelector("#triage-dock .triage-stack") !== null) {
+          document.querySelector("#triage-dock .triage-pill")?.click();
+        }
+      })()`);
+      await cdp.waitFor(
+        `(() => {
+          if (document.querySelector("#triage-dock .triage-stack") !== null) return false;
+          const n = document.querySelector('#territory-graph [data-seat="frontend"]');
+          if (!n) return false;
+          const r = n.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) return false;
+          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          return hit?.closest?.('#territory-graph [data-seat="frontend"]') !== null;
+        })()`,
+      );
+      const needsBefore = await cdp.eval<string>(
+        'document.getElementById("needs-pill")?.textContent?.trim() ?? ""',
+      );
+
+      // 1. Open @frontend drawer, switch to 480px narrow viewport so Overview and Transcript tabs are exclusive, and send a message.
+      await cdp.clickReal('#territory-graph [data-seat="frontend"]');
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("frontend")',
+      );
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 480,
+        height: 820,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      await cdp.waitFor("window.innerWidth === 480");
+      await cdp.click("#drawer-tab-overview");
+      await cdp.waitFor('document.getElementById("drawer-transcript-pane").hidden === true');
+      await cdp.eval(`(() => {
+        const ta = document.getElementById("drawer-compose-input");
+        ta.value = "Run checkJs in your window";
+        ta.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await cdp.click("#drawer-compose-send");
+
+      // Wait for demo's live `turn_ended` event to surface the quiet action line under the message.
+      await cdp.waitFor('document.querySelector("#drawer-sent-list .msg-turn-ended") !== null');
+      const sentInfo = await cdp.eval<{ msgId: string; text: string; needsNow: string }>(`(() => {
+        const btn = document.querySelector("#drawer-sent-list .msg-turn-ended");
+        return {
+          msgId: btn?.getAttribute("data-turn-ended-for") ?? "",
+          text: (btn?.textContent ?? "").trim(),
+          needsNow: document.getElementById("needs-pill")?.textContent?.trim() ?? "",
+        };
+      })()`);
+      assert.ok(sentInfo.msgId !== "", "expected sent message id on .msg-turn-ended");
+      assert.equal(sentInfo.text, "Its turn ended, with no answer here.");
+      assert.equal(sentInfo.needsNow, needsBefore, "turn_ended must not count toward Needs you");
+
+      // 2. Clicking the quiet line switches the drawer to the Conversation (`Transcript`) tab.
+      assert.equal(
+        await cdp.eval<boolean>('document.getElementById("drawer-transcript-pane").hidden'),
+        true,
+      );
+      await cdp.click("#drawer-sent-list .msg-turn-ended");
+      await cdp.waitFor(
+        '!document.getElementById("drawer-transcript-pane").hidden && document.getElementById("drawer-tab-transcript").getAttribute("aria-selected") === "true"',
+      );
+
+      // 3. Close drawer, open Threads view, select the thread, verify the quiet line under the bubble opens Conversation too.
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1280,
+        height: 840,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      await cdp.click('button[data-view="collab"]');
+      await cdp.waitFor(
+        '!document.getElementById("view-collab").hidden && Array.from(document.querySelectorAll("#tasks button.task")).some((b) => (b.textContent ?? "").includes("Run checkJs in your window"))',
+      );
+      await cdp.eval(`(() => {
+        const btn = Array.from(document.querySelectorAll("#tasks button.task")).find((b) =>
+          (b.textContent ?? "").includes("Run checkJs in your window"),
+        );
+        btn?.click();
+      })()`);
+      const threadTurnSel = `#thread-body .msg-turn-ended[data-turn-ended-for=${JSON.stringify(sentInfo.msgId)}]`;
+      await cdp.waitFor(`document.querySelector(${JSON.stringify(threadTurnSel)}) !== null`);
+      assert.equal(
+        await cdp.eval<string>(
+          `document.querySelector(${JSON.stringify(threadTurnSel)})?.textContent?.trim() ?? ""`,
+        ),
+        "Its turn ended, with no answer here.",
+      );
+      await cdp.click(threadTurnSel);
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && document.getElementById("drawer-tab-transcript").getAttribute("aria-selected") === "true"',
+      );
+
+      // 4. When a late reply with `reply_to` arrives, the quiet line disappears in place from both Threads and Seat Drawer.
+      await cdp.eval(
+        `window.__pushLateReply780(${JSON.stringify({
+          id: "01JFLATE780REPLY0000000001",
+          line: "solo-desk",
+          ts: new Date().toISOString(),
+          from: { kind: "seat", name: "frontend" },
+          origin: "session",
+          subject: "person.local",
+          reply_to: sentInfo.msgId,
+          refs: [],
+          mark: "done",
+          body: "All checkJs diagnostics are clean.",
+        })})`,
+      );
+      await cdp.waitFor(
+        `document.querySelector(${JSON.stringify(threadTurnSel)}) === null && document.querySelector("#drawer-sent-list .msg-turn-ended") === null`,
       );
 
       assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);

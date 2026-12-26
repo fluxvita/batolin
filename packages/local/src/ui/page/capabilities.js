@@ -330,6 +330,192 @@ export function extractHandedLogRecord(record) {
   return { messageId, line, seat, ts };
 }
 
+/**
+ * Quiet action text shown under a person's message to a local seat when the turn that took the
+ * message ended in the ordinary way without a `reply_to` answer (spec §4.13, #780).
+ * Never says "done" or "finished".
+ */
+export const TURN_ENDED_NO_ANSWER_MESSAGE = "Its turn ended, with no answer here.";
+
+/**
+ * @typedef {{
+ *   messageId: string,
+ *   line: string,
+ *   seat: string,
+ *   instance: string | null,
+ *   ts: string,
+ * }} TurnEndedLogRecord
+ * @typedef {Map<string, Map<string, TurnEndedLogRecord>>} TurnEndedStore
+ */
+
+/**
+ * Extracts a `turn_ended` run-log record (`log.query` / `log.follow`, spec §4.14).
+ * @param {Record<string, unknown> | null | undefined} record
+ * @returns {TurnEndedLogRecord | null}
+ */
+export function extractTurnEndedLogRecord(record) {
+  if (record === null || record === undefined || record["type"] !== "turn_ended") return null;
+  const messageId = record["message_id"];
+  if (typeof messageId !== "string" || messageId === "") return null;
+  const seat = record["seat"];
+  if (typeof seat !== "string" || seat === "") return null;
+  const line = typeof record["line"] === "string" ? record["line"] : "";
+  const instance =
+    typeof record["instance"] === "string" && record["instance"] !== "" ? record["instance"] : null;
+  const ts = typeof record["ts"] === "string" ? record["ts"] : "";
+  return { messageId, line, seat, instance, ts };
+}
+
+/**
+ * Records a `turn_ended` entry into `store` keyed by `messageId` and `seat`.
+ * Returns `true` when `store` gained or updated an entry.
+ * @param {TurnEndedStore | null | undefined} store
+ * @param {TurnEndedLogRecord} entry
+ * @returns {boolean}
+ */
+export function recordTurnEnded(store, entry) {
+  if (!(store instanceof Map)) return false;
+  let bySeat = store.get(entry.messageId);
+  if (bySeat === undefined) {
+    bySeat = new Map();
+    store.set(entry.messageId, bySeat);
+  }
+  const prev = bySeat.get(entry.seat);
+  const changed =
+    prev === undefined ||
+    prev.line !== entry.line ||
+    prev.instance !== entry.instance ||
+    prev.ts !== entry.ts;
+  bySeat.set(entry.seat, entry);
+  return changed;
+}
+
+/**
+ * Looks up a `turn_ended` record for `(messageId, seat)` (matching `line` when both are non-empty).
+ * @param {ReadonlyMap<string, ReadonlyMap<string, TurnEndedLogRecord>> | null | undefined} store
+ * @param {string} messageId
+ * @param {string} seat
+ * @param {string | null | undefined} [line]
+ * @returns {TurnEndedLogRecord | null}
+ */
+export function getTurnEndedForSeat(store, messageId, seat, line = null) {
+  if (store === null || store === undefined || messageId === "" || seat === "") return null;
+  const rec = store.get(messageId)?.get(seat) ?? null;
+  if (rec === null) return null;
+  if (typeof line === "string" && line !== "" && rec.line !== "" && rec.line !== line) {
+    return null;
+  }
+  return rec;
+}
+
+/**
+ * Returns true when an arrived (non-rejected) message has `reply_to === messageId` (spec §4.13 &
+ * §4.14: any `mark` or `subject` counts as an answer, while a refused/not-sent/expired reply does
+ * not; for multi-recipient `also_to` messages, each recipient seat is judged independently).
+ * @param {string} messageId
+ * @param {Iterable<Record<string, unknown>> | null | undefined} messages
+ * @param {{
+ *   seat?: string | null | undefined,
+ *   isMultiRecipient?: boolean | undefined,
+ *   rejectedMessages?: ReadonlyMap<string, unknown> | null | undefined,
+ *   extraReplies?: Iterable<{ id?: string | null | undefined, replyTo?: string | null | undefined, seat?: string | null | undefined }> | null | undefined,
+ * }} [opts]
+ * @returns {boolean}
+ */
+export function hasArrivedReplyToMessage(messageId, messages, opts = {}) {
+  if (messageId === "") return false;
+  const rejMap = opts.rejectedMessages ?? null;
+  const targetSeat = typeof opts.seat === "string" && opts.seat !== "" ? opts.seat : null;
+  const perSeat = opts.isMultiRecipient === true && targetSeat !== null;
+
+  if (messages !== null && messages !== undefined) {
+    for (const m of messages) {
+      if (m === null || typeof m !== "object") continue;
+      const replyTo = typeof m["reply_to"] === "string" ? m["reply_to"] : "";
+      if (replyTo !== messageId) continue;
+      const id = typeof m["id"] === "string" ? m["id"] : "";
+      if (id !== "" && rejMap?.has(id) === true) continue;
+      if (perSeat) {
+        const from =
+          m["from"] !== null && typeof m["from"] === "object"
+            ? /** @type {Record<string, unknown>} */ (m["from"])
+            : null;
+        if (
+          from?.["kind"] === "seat" &&
+          typeof from["name"] === "string" &&
+          from["name"] !== "" &&
+          from["name"] !== targetSeat
+        ) {
+          continue;
+        }
+      }
+      return true;
+    }
+  }
+
+  if (opts.extraReplies !== null && opts.extraReplies !== undefined) {
+    for (const r of opts.extraReplies) {
+      if (r === null || typeof r !== "object") continue;
+      if (r.replyTo !== messageId) continue;
+      const id = typeof r.id === "string" ? r.id : "";
+      if (id !== "" && rejMap?.has(id) === true) continue;
+      if (perSeat && typeof r.seat === "string" && r.seat !== "" && r.seat !== targetSeat) {
+        continue;
+      }
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Returns true when `obj` is an own seat on this computer whose conversation the page can show
+ * (`seat.transcript.follow`, spec §4.13, #780).
+ * @param {Record<string, unknown> | null | undefined} obj
+ * @param {{
+ *   localDevice?: string | null | undefined,
+ *   me?: string | null | undefined,
+ *   adapters?: readonly unknown[] | null | undefined,
+ *   knownDeviceNames?: Map<string, string> | null | undefined,
+ *   line?: string | null | undefined,
+ *   seat?: string | null | undefined,
+ * }} [opts]
+ * @returns {boolean}
+ */
+export function canShowSeatConversation(obj, opts = {}) {
+  if (obj === null || obj === undefined || typeof obj !== "object" || !("instance" in obj)) {
+    return false;
+  }
+  const owner = typeof obj["user"] === "string" ? obj["user"] : "";
+  const me = typeof opts.me === "string" ? opts.me : "";
+  if (owner !== "" && me !== "" && owner !== me) return false;
+  if ("remote_reason" in obj && obj["remote_reason"] !== undefined) return false;
+  const localDev = typeof opts.localDevice === "string" ? opts.localDevice : "";
+  const seatName =
+    typeof opts.seat === "string" && opts.seat !== ""
+      ? opts.seat
+      : typeof obj["seat"] === "string"
+        ? obj["seat"]
+        : "";
+  const dev =
+    opts.knownDeviceNames instanceof Map && seatName !== ""
+      ? rememberSeatDeviceName(
+          { knownDeviceNames: opts.knownDeviceNames },
+          opts.line,
+          seatName,
+          obj,
+        )
+      : typeof obj["device_name"] === "string" && obj["device_name"].trim() !== ""
+        ? obj["device_name"].trim()
+        : null;
+  if (dev !== null && dev !== "" && localDev !== "" && dev !== localDev) return false;
+  const host = typeof obj["host"] === "string" ? obj["host"] : "";
+  const ad = findAdapterDeclaration(host, opts.adapters);
+  if (ad !== null && ad.transcript === false) return false;
+  return true;
+}
+
 /** Shown while `msg.sent` reports `waiting` for the hub to accept a relayed message. */
 export const RELAYED_WAITING_MESSAGE = "Accepted here, waiting for the hub";
 

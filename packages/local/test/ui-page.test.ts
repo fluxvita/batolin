@@ -41,17 +41,21 @@ import {
   accountEnvPayload,
   buildPersonPublishParams,
   CANNOT_ANSWER_WARNING,
+  canShowSeatConversation,
   collectAccountHostOptions,
   DELIVER_NOW_NOTE,
   describeReplyBlocked,
   extractHandedLogRecord,
   extractRejectedLogRecord,
+  extractTurnEndedLogRecord,
   findAdapterDeclaration,
   formatDeliveryLimitNotice,
   formatForeignSeatNote,
   formatPersonPublishError,
   formatRejectedReason,
+  getTurnEndedForSeat,
   handleBoardEnded,
+  hasArrivedReplyToMessage,
   hasVersionChanged,
   isSendingUnavailableError,
   isSingleAccountHost,
@@ -63,12 +67,16 @@ import {
   RELAYED_SENT_MESSAGE,
   RELAYED_TAKEN_MESSAGE,
   RELAYED_WAITING_MESSAGE,
+  recordTurnEnded,
   rememberSeatDeviceName,
   resolveSeatSandbox,
   SENDING_UNAVAILABLE_MESSAGE,
+  TURN_ENDED_NO_ANSWER_MESSAGE,
+  type TurnEndedStore,
 } from "../src/ui/page/capabilities.js";
 import {
   renderRelations,
+  renderTasks,
   renderThread,
   sampleRailAnchors,
   syncMessageJumpRail,
@@ -15386,6 +15394,792 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           const tag = dom.findAll(box, (n) => (n.attrs["class"] ?? "").includes("t-encl-tag"))[0];
           assert.ok(!tag?.textContent.includes("*"), `${name} tag must not carry · *`);
         }
+      } finally {
+        dom.restore();
+      }
+    });
+  });
+
+  describe("multi-seat also_to indicators in timeline and Threads (#837)", () => {
+    it("labels each co-sent row with its other recipients in the timeline rail, Threads list, and thread header", () => {
+      const dom = installFakeDom([
+        "tl-filters",
+        "tl-coverage",
+        "tl-hint",
+        "tl-body",
+        "tasks-coverage",
+        "tasks",
+        "thread-head",
+        "thread-body",
+        "thread-jump-rail",
+      ]);
+      try {
+        const objects = new Map<string, Record<string, unknown>>([
+          ["qa", { seat: "qa", host: "claude-code", state: "idle", instance: "1.1" }],
+          ["orch", { seat: "orch", host: "claude-code", state: "working", instance: "1.2" }],
+          ["docs", { seat: "docs", host: "codex", state: "idle", instance: "1.3" }],
+          ["ui", { seat: "ui", host: "antigravity", state: "idle", instance: "1.4" }],
+        ]);
+        const messages = new Map([
+          [
+            "m1",
+            {
+              id: "m1",
+              ts: "2026-12-26T05:10:00Z",
+              subject: "seat.qa",
+              from: { kind: "person", name: "alice" },
+              origin: "person",
+              reply_to: null,
+              refs: [],
+              body: "Review release notes",
+              also_to: ["orch", "docs", "ui"],
+            },
+          ],
+          [
+            "m2",
+            {
+              id: "m2",
+              ts: "2026-12-26T05:10:00Z",
+              subject: "seat.orch",
+              from: { kind: "person", name: "alice" },
+              origin: "person",
+              reply_to: null,
+              refs: [],
+              body: "Review release notes",
+              also_to: ["qa", "docs", "ui"],
+            },
+          ],
+          [
+            "m3",
+            {
+              id: "m3",
+              ts: "2026-12-26T05:11:00Z",
+              subject: "seat.qa",
+              from: { kind: "person", name: "alice" },
+              origin: "person",
+              reply_to: null,
+              refs: [],
+              body: "Solo check",
+            },
+          ],
+        ]);
+        const threads = buildThreads(messages.values(), objects);
+
+        renderTimelineRail({
+          doc: dom.doc as never,
+          filtersEl: dom.el("tl-filters") as never,
+          covEl: dom.el("tl-coverage") as never,
+          hintEl: dom.el("tl-hint") as never,
+          bodyEl: dom.el("tl-body") as never,
+          objects,
+          messages,
+          threads,
+          localDevice: "my-mac",
+          me: "alice",
+          filter: "all",
+          highlightedThread: null,
+          selectedSeat: null,
+          constellationMode: false,
+          onFilterChange: () => {},
+          onHighlightThread: () => {},
+          onOpenThread: () => {},
+          onInspectSeat: () => {},
+          onCloseThread: () => {},
+          onJumpLineThread: () => {},
+        });
+
+        const tlAlsoNodes = dom.findAll(dom.el("tl-body"), (n) => n.className === "tl-also");
+        assert.equal(tlAlsoNodes.length, 2, "only the 2 multi-seat rows render .tl-also");
+        const tlByAttr = new Map(tlAlsoNodes.map((n) => [n.getAttribute("data-also-to") ?? "", n]));
+        const qaTlAlso = tlByAttr.get("orch,docs,ui");
+        const orchTlAlso = tlByAttr.get("qa,docs,ui");
+        assert.ok(qaTlAlso && orchTlAlso);
+        assert.equal(qaTlAlso.textContent, "also to @orch, @docs +1");
+        assert.equal(qaTlAlso.title, "also to @orch, @docs, @ui");
+        assert.equal(orchTlAlso.textContent, "also to @qa, @docs +1");
+        assert.equal(orchTlAlso.title, "also to @qa, @docs, @ui");
+
+        const view = {
+          threads,
+          line: "my-fleet",
+          states: objects,
+          deliveries: new Map<string, string>(),
+          rules: null,
+          localDevice: "my-mac",
+          me: "alice",
+          selected: "m1",
+          now: Date.parse("2026-12-26T05:15:00Z"),
+          onSelect: () => {},
+          onClear: () => {},
+          onToggleClose: () => {},
+          onFocusReply: () => {},
+        };
+        renderTasks(dom.el("tasks") as never, dom.el("tasks-coverage") as never, view);
+
+        const taskAlsoNodes = dom.findAll(
+          dom.el("tasks"),
+          (n) => n.className === "task-also" && !n.hidden,
+        );
+        assert.equal(taskAlsoNodes.length, 2, "only the 2 multi-seat rows show .task-also");
+        const taskByAttr = new Map(
+          taskAlsoNodes.map((n) => [n.getAttribute("data-also-to") ?? "", n]),
+        );
+        assert.equal(taskByAttr.get("orch,docs,ui")?.textContent, "@qa · also to @orch, @docs +1");
+        assert.equal(taskByAttr.get("orch,docs,ui")?.title, "@qa · also to @orch, @docs, @ui");
+        assert.equal(taskByAttr.get("qa,docs,ui")?.textContent, "@orch · also to @qa, @docs +1");
+        assert.equal(taskByAttr.get("qa,docs,ui")?.title, "@orch · also to @qa, @docs, @ui");
+
+        renderThread(
+          {
+            head: dom.el("thread-head") as never,
+            body: dom.el("thread-body") as never,
+            rail: dom.el("thread-jump-rail") as never,
+          },
+          view,
+        );
+        const headAlso = dom.findAll(
+          dom.el("thread-head"),
+          (n) => n.getAttribute("data-thread-also-to") === "orch,docs,ui",
+        )[0];
+        assert.ok(headAlso, "thread header displays co-recipients note");
+        assert.equal(headAlso.textContent, "also to @orch, @docs +1");
+        assert.equal(headAlso.title, "also to @orch, @docs, @ui");
+      } finally {
+        dom.restore();
+      }
+    });
+  });
+
+  describe("quiet turn_ended notice under unanswered person messages (#780)", () => {
+    const DRAWER_IDS = [
+      "triage-dock",
+      "needs-pill",
+      "for-you-pill",
+      "seat-drawer",
+      "drawer-backdrop",
+      "drawer-host-ic",
+      "drawer-seat-name",
+      "drawer-seat-state",
+      "drawer-seat-sub",
+      "drawer-actions",
+      "drawer-question-sec",
+      "drawer-health-sec",
+      "drawer-bg-sec",
+      "drawer-steps-sec",
+      "drawer-steps",
+      "drawer-result-sec",
+      "drawer-detail",
+      "drawer-ephemeral-sec",
+      "drawer-queue",
+      "drawer-queue-cnt",
+      "drawer-tab-overview",
+      "drawer-tab-transcript",
+      "drawer-overview-pane",
+      "drawer-transcript-pane",
+      "drawer-tx-list",
+      "drawer-tx-notice",
+      "drawer-tx-badge",
+      "drawer-tx-scope",
+      "drawer-compose-input",
+      "drawer-compose-send",
+      "drawer-compose-attach",
+      "drawer-compose-turn",
+      "drawer-compose-now",
+      "drawer-compose-now-note",
+      "drawer-compose-perm-note",
+      "drawer-compose-warn",
+      "drawer-compose-hint",
+      "drawer-sent-list",
+      "link-confirm-sheet",
+      "link-confirm-backdrop",
+    ];
+
+    it("backfills from log.query and streams from log.follow in Seat Drawer, opens transcript on click, hides on late reply_to, and ignores rejected replies", async () => {
+      assert.equal(TURN_ENDED_NO_ANSWER_MESSAGE, "Its turn ended, with no answer here.");
+      assert.equal(/\b(done|finished)\b/i.test(TURN_ENDED_NO_ANSWER_MESSAGE), false);
+
+      const dom = installFakeDom(DRAWER_IDS);
+      try {
+        const objects = new Map<string, Record<string, unknown>>([
+          [
+            "dev",
+            {
+              seat: "dev",
+              host: "claude-code",
+              state: "idle",
+              user: "alice",
+              session_id: "s1",
+              instance: "inst-1",
+            },
+          ],
+        ]);
+        const messages = new Map<string, Record<string, unknown>>([
+          [
+            "m-hist",
+            {
+              id: "m-hist",
+              line: "team",
+              ts: "2026-12-26T06:00:00.000Z",
+              from: { kind: "person", name: "alice" },
+              subject: "seat.dev",
+              refs: [],
+              body: "Check build flags",
+            },
+          ],
+          [
+            "m-next",
+            {
+              id: "m-next",
+              line: "team",
+              ts: "2026-12-26T06:05:00.000Z",
+              from: { kind: "person", name: "alice" },
+              subject: "seat.dev",
+              refs: [],
+              body: "Run second pass after earlier failure",
+            },
+          ],
+        ]);
+        const turnEndedMessages: TurnEndedStore = new Map();
+        const rejectedMessages = new Map<
+          string,
+          {
+            type: "rejected";
+            messageId: string;
+            line: string;
+            seat: string | null;
+            reason: string;
+            ts: string;
+          }
+        >();
+        const wsFrames: Record<string, unknown>[] = [];
+        const page = {
+          line: "team",
+          connected: true,
+          nextId: 10,
+          me: "alice",
+          localDevice: "desk",
+          localRawStatus: {
+            device_name: "desk",
+            adapters: [{ host: "claude-code", transcript: true }],
+          },
+          capabilities: { supportsApiV1: true },
+          sendingUnavailableReason: null,
+          cannotAnswerByLine: new Map(),
+          rejectedMessages,
+          handedMessages: new Map(),
+          turnEndedMessages,
+          knownDeviceNames: new Map(),
+          queueTickets: latestOnly(),
+          queueSeat: null as string | null,
+          queueLine: null as string | null,
+          drawerTab: "overview" as "overview" | "transcript",
+          transcriptId: null as number | null,
+          transcriptSeat: null as string | null,
+          transcriptEntries: [] as unknown[],
+          transcriptError: null,
+          messages,
+          lineOrder: ["team"],
+          status: { objects },
+          allLines: new Map([["team", { objects, messages, threads: new Map() }]]),
+        };
+
+        const ask = async (op: string) => {
+          if (op === "log.query") {
+            return {
+              ok: true,
+              result: {
+                events: [
+                  {
+                    ts: "2026-12-26T06:01:00.000Z",
+                    type: "turn_ended",
+                    line: "team",
+                    seat: "dev",
+                    subject: "seat.dev",
+                    message_id: "m-hist",
+                    instance: "inst-1",
+                  },
+                ],
+                next: null,
+              },
+            };
+          }
+          if (op === "rules.show") return { ok: true, result: { rules: {}, cannot_answer: [] } };
+          return { ok: true, result: [] };
+        };
+
+        const drawerCtrl = createSeatDrawerController({
+          page: page as never,
+          el: dom.el as never,
+          ask: ask as never,
+          sendWs: (frame: Record<string, unknown>) => {
+            wsFrames.push(frame);
+            return true;
+          },
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          closeMenus: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          recordHistory: () => {},
+          draw: () => {},
+        });
+
+        // 1. Backfill via log.query (`refreshLineSentEvents`) populates turnEndedMessages and renders quiet button.
+        drawerCtrl.openSeatDrawer("dev");
+        await drawerCtrl.refreshLineSentEvents("team");
+        assert.notEqual(getTurnEndedForSeat(turnEndedMessages, "m-hist", "dev", "team"), null);
+
+        const sentButtons = () =>
+          dom.findAll(dom.el("drawer-sent-list"), (n) => n.className.includes("msg-turn-ended"));
+        assert.equal(sentButtons().length, 1);
+        const firstSentBtn = sentButtons()[0];
+        assert.ok(firstSentBtn);
+        assert.equal(firstSentBtn.attrs["data-turn-ended-for"], "m-hist");
+        const btnText = (n: FakeEl): string =>
+          `${n.textContent}${n.children.map((c) => btnText(c as FakeEl)).join("")}`;
+        assert.equal(btnText(firstSentBtn), TURN_ENDED_NO_ANSWER_MESSAGE);
+
+        // 2. Clicking the quiet line switches the drawer to the Transcript tab (`seat.transcript.follow`).
+        assert.equal(page.drawerTab, "overview");
+        await firstSentBtn.dispatch("click");
+        assert.equal(page.drawerTab, "transcript");
+        assert.equal(dom.el("drawer-tab-transcript").attrs["aria-selected"], "true");
+        assert.ok(
+          wsFrames.some(
+            (f) =>
+              f["follow"] === "seat.transcript.follow" &&
+              (f["params"] as { seat?: string } | undefined)?.seat === "dev",
+          ),
+        );
+
+        // 3. Live `log.follow` event for a subsequent turn (`m-next`) adds its own independent notice.
+        applyLogRecord(
+          {
+            ts: "2026-12-26T06:06:00.000Z",
+            type: "turn_ended",
+            line: "team",
+            seat: "dev",
+            message_id: "m-next",
+            instance: "inst-1",
+          },
+          "team",
+          true,
+          {
+            currentLine: "team",
+            queueSeat: "dev",
+            addLogRow: () => {},
+            queueMsgFetch: () => {},
+            onTurnEnded: (ended) => {
+              recordTurnEnded(turnEndedMessages, ended);
+              drawerCtrl.syncComposer();
+            },
+            onLineChange: () => {},
+            refreshQueue: () => {},
+          },
+        );
+        assert.equal(sentButtons().length, 2);
+
+        // 4. A rejected reply (`reply_to: "m-hist"`) did not arrive, so `m-hist` keeps its notice.
+        messages.set("r-rejected", {
+          id: "r-rejected",
+          line: "team",
+          ts: "2026-12-26T06:06:30.000Z",
+          from: { kind: "seat", name: "dev" },
+          subject: "person.alice",
+          reply_to: "m-hist",
+          refs: [],
+          body: "Refused reply",
+        });
+        rejectedMessages.set("r-rejected", {
+          type: "rejected",
+          messageId: "r-rejected",
+          line: "team",
+          seat: "dev",
+          reason: "not_allowed",
+          ts: "2026-12-26T06:06:31.000Z",
+        });
+        drawerCtrl.syncComposer();
+        assert.equal(
+          sentButtons().some((b) => b.attrs["data-turn-ended-for"] === "m-hist"),
+          true,
+          "rejected reply must not hide turn_ended",
+        );
+
+        // 5. Late arrived reply (`reply_to: "m-hist"`, even to another seat subject) hides `m-hist` while `m-next` stays.
+        messages.set("r-late", {
+          id: "r-late",
+          line: "team",
+          ts: "2026-12-26T06:07:00.000Z",
+          from: { kind: "seat", name: "dev" },
+          subject: "seat.orch",
+          reply_to: "m-hist",
+          refs: [],
+          body: "Forwarded build summary",
+        });
+        drawerCtrl.syncComposer();
+        assert.deepEqual(
+          sentButtons().map((b) => b.attrs["data-turn-ended-for"]),
+          ["m-next"],
+        );
+
+        // 6. Never counts toward Needs you or triggers live desktop nudges.
+        const threads = buildThreads(messages.values() as never, objects);
+        const attn = attentionItems(objects, threads, "desk", new Map(), []);
+        assert.deepEqual(attn, []);
+        const nudges = evaluateLiveNudges({
+          seeded: true,
+          backfillDone: true,
+          inFlightCount: 0,
+          queueLength: 0,
+          seenKeys: new Set(),
+          lineActivatedAt: 0,
+          alerts: attn,
+          doneThreads: [],
+        });
+        assert.deepEqual(nudges.freshAlerts, []);
+        assert.deepEqual(nudges.freshDone, []);
+        assert.deepEqual(nudges.freshCompletions, []);
+      } finally {
+        dom.restore();
+      }
+    });
+
+    it("updates Threads message bubbles in place, respects multi-seat also_to per seat, and suppresses remote/foreign/no-transcript seats", async () => {
+      const dom = installFakeDom(["thread-head", "thread-body", "thread-jump-rail"]);
+      try {
+        const states = new Map<string, Record<string, unknown>>([
+          [
+            "dev",
+            { seat: "dev", host: "claude-code", user: "alice", state: "idle", instance: "1" },
+          ],
+          ["ui", { seat: "ui", host: "codex", user: "alice", state: "idle", instance: "2" }],
+          [
+            "remote-worker",
+            {
+              seat: "remote-worker",
+              host: "claude-code",
+              user: "alice",
+              device_name: "linux-box",
+              state: "idle",
+              instance: "3",
+            },
+          ],
+          [
+            "headless",
+            { seat: "headless", host: "acp-headless", user: "alice", state: "idle", instance: "4" },
+          ],
+          [
+            "foreign",
+            { seat: "foreign", host: "claude-code", user: "bob", state: "idle", instance: "5" },
+          ],
+        ]);
+        const adapters = [
+          { host: "claude-code", transcript: true },
+          { host: "codex", transcript: true },
+          { host: "acp-headless", transcript: false },
+        ];
+        assert.equal(
+          canShowSeatConversation(states.get("dev"), {
+            localDevice: "my-mac",
+            me: "alice",
+            adapters,
+          }),
+          true,
+        );
+        assert.equal(
+          canShowSeatConversation(states.get("remote-worker"), {
+            localDevice: "my-mac",
+            me: "alice",
+            adapters,
+          }),
+          false,
+        );
+        assert.equal(
+          canShowSeatConversation(states.get("headless"), {
+            localDevice: "my-mac",
+            me: "alice",
+            adapters,
+          }),
+          false,
+        );
+        assert.equal(
+          canShowSeatConversation(states.get("foreign"), {
+            localDevice: "my-mac",
+            me: "alice",
+            adapters,
+          }),
+          false,
+        );
+
+        const allMessages = new Map<string, Record<string, unknown>>([
+          [
+            "m1",
+            {
+              id: "m1",
+              line: "my-fleet",
+              ts: "2026-12-26T06:10:00.000Z",
+              from: { kind: "person", name: "alice" },
+              subject: "seat.dev",
+              also_to: ["ui", "remote-worker", "headless"],
+              refs: [],
+              body: "Verify release bundle",
+            },
+          ],
+        ]);
+        const turnEndedMessages: TurnEndedStore = new Map();
+        const openedTranscripts: string[] = [];
+
+        const renderNow = () => {
+          const threads = buildThreads(allMessages.values() as never, states);
+          renderThread(
+            {
+              head: dom.el("thread-head") as never,
+              body: dom.el("thread-body") as never,
+              rail: dom.el("thread-jump-rail") as never,
+            },
+            {
+              threads,
+              line: "my-fleet",
+              states,
+              adapters,
+              deliveries: new Map(),
+              turnEndedMessages,
+              allMessages: allMessages as never,
+              rules: null,
+              localDevice: "my-mac",
+              me: "alice",
+              selected: "m1",
+              now: Date.parse("2026-12-26T06:15:00.000Z"),
+              onSelect: () => {},
+              onClear: () => {},
+              onToggleClose: () => {},
+              onFocusReply: () => {},
+              onOpenTranscript: (seat: string) => openedTranscripts.push(seat),
+            },
+          );
+        };
+
+        // Initial render before turn_ended: bubble mounted via keyedList with zero turn_ended lines.
+        renderNow();
+        const threadBtns = () =>
+          dom.findAll(
+            dom.el("thread-body"),
+            (n) => n.className.includes("msg-turn-ended") && n.tag === "button",
+          );
+        assert.equal(threadBtns().length, 0);
+
+        // Record turn_ended for all 4 recipients: only local transcript-capable own seats (`dev`, `ui`) appear in place!
+        for (const s of ["dev", "ui", "remote-worker", "headless"]) {
+          const rec = extractTurnEndedLogRecord({
+            type: "turn_ended",
+            line: "my-fleet",
+            seat: s,
+            message_id: "m1",
+            instance: "i1",
+            ts: "2026-12-26T06:11:00.000Z",
+          });
+          assert.ok(rec);
+          recordTurnEnded(turnEndedMessages, rec);
+        }
+        renderNow();
+        assert.deepEqual(
+          threadBtns().map((b) => b.attrs["data-turn-ended-seat"]),
+          ["dev", "ui"],
+        );
+        const textOf = (n: FakeEl): string =>
+          `${n.textContent}${n.children.map((c) => textOf(c as FakeEl)).join("")}`;
+        const firstThreadBtn = threadBtns()[0];
+        assert.ok(firstThreadBtn);
+        assert.equal(textOf(firstThreadBtn), `@dev: ${TURN_ENDED_NO_ANSWER_MESSAGE}`);
+        await firstThreadBtn.dispatch("click");
+        assert.deepEqual(openedTranscripts, ["dev"]);
+
+        // Late reply from `ui` (`reply_to: "m1"`) hides `@ui`'s line in place while keeping `@dev`'s!
+        allMessages.set("r-ui", {
+          id: "r-ui",
+          line: "my-fleet",
+          ts: "2026-12-26T06:12:00.000Z",
+          from: { kind: "seat", name: "ui" },
+          subject: "person.alice",
+          reply_to: "m1",
+          refs: [],
+          body: "UI checks green.",
+        });
+        assert.equal(
+          hasArrivedReplyToMessage("m1", allMessages.values(), {
+            seat: "ui",
+            isMultiRecipient: true,
+          }),
+          true,
+        );
+        assert.equal(
+          hasArrivedReplyToMessage("m1", allMessages.values(), {
+            seat: "dev",
+            isMultiRecipient: true,
+          }),
+          false,
+        );
+        renderNow();
+        assert.deepEqual(
+          threadBtns().map((b) => b.attrs["data-turn-ended-seat"]),
+          ["dev"],
+        );
+      } finally {
+        dom.restore();
+      }
+    });
+
+    it("surfaces turn_ended on answered For-you reply cards, opens Transcript tab on click, and clears on late reply_to", async () => {
+      const dom = installFakeDom(DRAWER_IDS);
+      try {
+        const objects = new Map<string, Record<string, unknown>>([
+          [
+            "dev",
+            { seat: "dev", host: "claude-code", state: "idle", user: "alice", instance: "1" },
+          ],
+        ]);
+        const turnEndedMessages: TurnEndedStore = new Map();
+        const messages = new Map<string, Record<string, unknown>>();
+        const page = {
+          line: "team",
+          connected: true,
+          nextId: 1,
+          me: "alice",
+          localDevice: "desk",
+          localRawStatus: {
+            device_name: "desk",
+            adapters: [{ host: "claude-code", transcript: true }],
+          },
+          capabilities: { supportsApiV1: true },
+          sendingUnavailableReason: null,
+          cannotAnswerByLine: new Map(),
+          rejectedMessages: new Map(),
+          handedMessages: new Map(),
+          turnEndedMessages,
+          knownDeviceNames: new Map(),
+          queueTickets: latestOnly(),
+          queueSeat: null as string | null,
+          queueLine: null as string | null,
+          drawerTab: "overview" as "overview" | "transcript",
+          transcriptId: null as number | null,
+          transcriptSeat: null as string | null,
+          transcriptEntries: [] as unknown[],
+          transcriptError: null,
+          messages,
+          lineOrder: ["team"],
+          status: { objects },
+          allLines: new Map([["team", { objects, messages, threads: new Map() }]]),
+          forYouSupported: true,
+          forYouCounts: { unread: 0, questions: 1 },
+        };
+        const inboxRows: Record<string, unknown>[] = [
+          {
+            message: {
+              id: "01JFQ1",
+              line: "team",
+              ts: "2026-12-26T06:20:00.000Z",
+              from: { kind: "seat", name: "dev" },
+              subject: "person.alice",
+              mark: "question",
+              body: "Deploy to staging?",
+            },
+            read: true,
+            answered: false,
+            dismissed: false,
+          },
+        ];
+        const ask = async (op: string) => {
+          if (op === "person.inbox")
+            return { ok: true, result: { messages: inboxRows, next: null } };
+          if (op === "msg.publish") {
+            if (inboxRows[0] !== undefined) inboxRows[0]["answered"] = true;
+            return {
+              ok: true,
+              result: { id: "01JFREPLY1", deliveries: [{ seat: "dev", mode: "turn" }] },
+            };
+          }
+          if (op === "rules.show") return { ok: true, result: { rules: {}, cannot_answer: [] } };
+          return { ok: true, result: [] };
+        };
+        const drawerCtrl = createSeatDrawerController({
+          page: page as never,
+          el: dom.el as never,
+          ask: ask as never,
+          sendWs: () => true,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          closeMenus: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          recordHistory: () => {},
+          draw: () => {},
+        });
+        const forYouCtrl = createForYouController({
+          doc: dom.doc as never,
+          page: page as never,
+          ask: ask as never,
+          drawerCtrl,
+          draw: () => {},
+        });
+        const words = (n: FakeEl): string =>
+          `${n.textContent}${n.children.map((c) => words(c as FakeEl)).join("")}`;
+
+        await forYouCtrl.refreshInbox({ initial: true });
+        const replyBtn = dom.findAll(
+          forYouCtrl.element as never,
+          (n) => n.tag === "button" && words(n) === "Reply",
+        )[0];
+        assert.ok(replyBtn);
+        await replyBtn.dispatch("click");
+        const ta = dom.findAll(forYouCtrl.element as never, (n) => n.tag === "textarea")[0];
+        assert.ok(ta);
+        ta.value = "Yes, go ahead.";
+        await ta.dispatch("input");
+        const form = dom.findAll(forYouCtrl.element as never, (n) => n.tag === "form")[0];
+        assert.ok(form);
+        await form.dispatch("submit");
+        await new Promise((r) => setTimeout(r, 0));
+        await forYouCtrl.refreshInbox();
+
+        // Even though `question.answered === true` (person answered `01JFQ1`), `turn_ended` for `01JFREPLY1` shows!
+        recordTurnEnded(turnEndedMessages, {
+          messageId: "01JFREPLY1",
+          line: "team",
+          seat: "dev",
+          instance: "1",
+          ts: "2026-12-26T06:21:00.000Z",
+        });
+        forYouCtrl.render();
+        const fyTurnBtns = () =>
+          dom.findAll(forYouCtrl.element as never, (n) => n.className.includes("fy-turn-ended"));
+        assert.equal(fyTurnBtns().length, 1);
+        const firstFyBtn = fyTurnBtns()[0];
+        assert.ok(firstFyBtn);
+        assert.equal(words(firstFyBtn), TURN_ENDED_NO_ANSWER_MESSAGE);
+
+        await firstFyBtn.dispatch("click");
+        assert.equal(page.queueSeat, "dev");
+        assert.equal(page.queueLine, "team");
+        assert.equal(page.drawerTab, "transcript");
+
+        // Late follow-up message in `person.inbox` with `reply_to: "01JFREPLY1"` hides the quiet line immediately.
+        inboxRows.push({
+          message: {
+            id: "01JFDONE1",
+            line: "team",
+            ts: "2026-12-26T06:22:00.000Z",
+            from: { kind: "seat", name: "dev" },
+            subject: "person.alice",
+            mark: "done",
+            reply_to: "01JFREPLY1",
+            body: "Staging deployed.",
+          },
+          read: false,
+          answered: false,
+          dismissed: false,
+        });
+        await forYouCtrl.refreshInbox();
+        assert.equal(fyTurnBtns().length, 0);
       } finally {
         dom.restore();
       }
