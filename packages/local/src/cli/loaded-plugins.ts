@@ -4,6 +4,8 @@
 
 import type { HostPlugin } from "../local/adapters.ts";
 import { type CommandTable, looksLikeHostProcess } from "../local/proctree.ts";
+import type { Language } from "./words/catalogue.ts";
+import { doctorWords } from "./words/doctor.ts";
 
 /** What local.status says of them; an older local process leaves it out. */
 type Loaded = { host_plugins?: (HostPlugin & { host: string })[] };
@@ -20,18 +22,24 @@ export interface LoadedPluginNote {
 }
 
 /** One for each dsh that runs with another version than `version`; the same said once. */
-export function otherPlugins(local: Loaded, version: string): LoadedPluginNote[] {
+export function otherPlugins(
+  language: Language,
+  local: Loaded,
+  version: string,
+): LoadedPluginNote[] {
+  const say = doctorWords(language);
   const notes = (local.host_plugins ?? [])
     .filter((p) => p.version !== version)
     .map((p) => {
       const which =
-        p.profile === null ? `a ${p.host} with ${p.home}` : `${p.host} (profile ${p.profile})`;
-      const runs = `${which} still runs batolin's plugin ${p.version}`;
+        p.profile === null
+          ? say("plugin_home", { host: p.host, home: p.home })
+          : say("plugin_profile", { host: p.host, profile: p.profile });
       return {
         refused: p.refused,
-        message: p.refused
-          ? `${runs}, which does not work with batolin ${version}: no message reaches its sessions until you restart it`
-          : `${runs}: restart it to load ${version}`,
+        message: say(p.refused ? "plugin_refused" : "plugin_not_reloaded", {
+          ...{ which, was: String(p.version), version },
+        }),
       };
     });
   return notes.filter((n, i) => notes.findIndex((m) => m.message === n.message) === i);
@@ -68,7 +76,7 @@ export async function pluginsAtEnd(o: {
     await new Promise((r) => setTimeout(r, LOOK_MS));
     local = await o.ask();
   }
-  const said = otherPlugins(local, o.version).map((n) => n.message);
+  const said = otherPlugins("en", local, o.version).map((n) => n.message);
   if (said.length > 0 || !missing()) return said;
   return [
     `a dsh that is open may still run batolin's older plugin: restart it to load ${o.version}`,
