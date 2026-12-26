@@ -232,11 +232,15 @@ describe("which seats are opened, asked at a terminal no list is drawn on", () =
 });
 
 describe('batolin hub user add --line, refused by the hub (5.11 "一次做完")', () => {
-  /** The command with a hub that refuses with `error`: what it was asked for, and what is said. */
+  /**
+   * The command with a hub that refuses with `error`, or, with `confirming`, takes the proposal and
+   * answers its confirmation with that: what it was asked for, and what is said.
+   */
   const refused = async (
     t: TestContext,
-    error: { code: string; message: string },
+    error: { code: string; message: string; sent?: boolean },
     line?: string,
+    confirming = false,
   ) => {
     const sb = new Sandbox(t);
     const home = prepareHome(join(sb.home, "home"), undefined, { socket: false }).path;
@@ -248,6 +252,19 @@ describe('batolin hub user add --line, refused by the hub (5.11 "一次做完")'
     const file = join(sb.home, "pass");
     writeFileSync(file, "a passphrase of theirs\n", { mode: 0o600 });
     const asked: unknown[] = [];
+    const ID = "AbCdEfGhIjKlMnOpQrStUv";
+    const content = {
+      ...{ proposal_id: ID, kind: "user.add", created: 1, expires: 2, initiator: {} },
+      params: { name: "alice", invite: { line, prefix: "alice-", expires_in: 3600 } },
+    };
+    const control = ({ operation }: { operation: string }) => {
+      if (operation === "proposal.list") return [{ proposal_id: ID, may_confirm: true }];
+      if (operation === "proposal.show") return { state: "pending", content };
+      if (operation === "proposal.challenge") return { nonce: "A".repeat(43) };
+      assert.equal(operation, "proposal.confirm");
+      asked.push("confirm");
+      throw new RequestError(error);
+    };
     const client = {
       caller: { kind: "operator", line: "team" },
       request: async (
@@ -255,8 +272,10 @@ describe('batolin hub user add --line, refused by the hub (5.11 "一次做完")'
         p: { kind?: unknown; params?: { invite?: { line?: unknown } } },
       ) => {
         if (op === "collaborator.list") return { view: "owner", collaborators: [] };
+        if (op === "cloud.control" && confirming) return control(p as never);
         assert.equal(op, "cloud.propose", "nothing else is done");
         asked.push([p.kind, p.params?.invite?.line]);
+        if (confirming) return { proposal_id: ID, confirm_url: null, confirm_by: null };
         throw new RequestError(error);
       },
     };
@@ -305,6 +324,16 @@ describe('batolin hub user add --line, refused by the hub (5.11 "一次做完")'
       else assert.match(r.said ?? "", said);
       assert.equal(r.asked.length, 1);
     }
+  });
+
+  // Fails if a lost answer is told as nothing done: the account may be there, and its code with it.
+  it("confirmed, and the answer lost: never that nothing was done; how to get a code", async (t) => {
+    const lost = { code: "offline", message: "the connection is gone", sent: true };
+    const r = await refused(t, lost, "team", true);
+    assert.deepEqual(r.asked, [["user.add", "team"], "confirm"], "each once");
+    assert.match(r.said ?? "", /the account may have been added, and invited to team, but its/);
+    assert.match(r.said ?? "", /: batolin hub user add alice gives a new one$/);
+    assert.doesNotMatch(r.said ?? "", /othing was done|no account/);
   });
 
   it("without --line: as the hub says it", async (t) => {

@@ -139,7 +139,8 @@ async function codeConfirmed(
   if (done === "failed" && o.failed !== undefined) {
     throw new RequestError({ code: "not_allowed", message: o.failed(String(reason)) });
   }
-  const nothing = o.invite === undefined ? "" : `. ${NOTHING_DONE}`;
+  // Only of one that is over: left to somebody else, it may still be confirmed.
+  const nothing = o.invite !== undefined && done === "rejected" ? `. ${NOTHING_DONE}` : "";
   ctx.emit({ state: done, proposal_id: id }, () => `the account ${o.name}: ${done}${nothing}`);
   return EXIT.error;
 }
