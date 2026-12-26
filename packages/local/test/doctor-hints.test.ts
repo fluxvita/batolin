@@ -341,7 +341,7 @@ test("seatChecks: a seat that only reads for now, three batches in a row", () =>
   const note = "read_only_for_now";
   assert.match(
     said({ note, batches: 3 })[0] ?? "",
-    /^warning read_only_for_now seat orch on line default could not change files in its last 3 batches: .*too large to be checked in time.*start\.cwd/,
+    /^warning read_only_for_now seat orch on line default could not change files in its last 3 batches, and runs read-only for now: .*too large to be checked in time.*start\.cwd/,
   );
   for (const other of [null, { note, batches: 2 }, { note: "retrying", batches: 9 }])
     assert.deepEqual(said(other), []);

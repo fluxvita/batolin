@@ -56,7 +56,8 @@ export const en = {
   host_read_only_for_now:
     "runs read-only for now: its directory is too large to be checked in time. If it stays so, give it a smaller one (start.cwd)",
   host_unknown: "its host: {note}",
-  host_read_only_long: "{where} could not change files in its last {batches} batches: {why}",
+  host_read_only_long:
+    "{where} could not change files in its last {batches} batches, and runs read-only for now: its directory is too large to be checked in time. If it stays so, give it a smaller one (start.cwd)",
 
   gone_by_owner:
     "line {line} was removed by its owner; what is on this computer stays, as a line of its own: batolin line remove {line} clears it, batolin line keep {line} keeps it and says no more",
@@ -221,7 +222,7 @@ export const zh: Chinese<typeof en> = {
   fix_socket_path: ["83fcab56", "把 batolin 的数据目录（BATOLIN_HOME）放到短一点的路径"],
   why_socket_failed: ["042a0d49", "没能建立它的专用端点"],
   fix_socket_failed: ["82039977", "席位下次启动时再试"],
-  why_tool_platform: ["ef3ff924", "这个系统上没有这种端点"],
+  why_tool_platform: ["ef3ff924", "这个系统上开不了专用端点"],
   fix_tool_platform: ["ac78b118", "把这个席位放到别的电脑上，或者换一种宿主"],
 
   host_retrying: ["a88e6717", "模型的服务没有回应，它自己在重试"],
@@ -230,7 +231,10 @@ export const zh: Chinese<typeof en> = {
     "现在按只读在跑：目录太大，没来得及核对完。一直这样的话，给它换一个小一点的目录（start.cwd）",
   ],
   host_unknown: ["a3017051", "它的宿主：{note}"],
-  host_read_only_long: ["33a893be", "{where} 最近 {batches} 批都改不了文件：{why}"],
+  host_read_only_long: [
+    "97c8a1ff",
+    "{where} 最近 {batches} 批都改不了文件，现在按只读在跑：目录太大，没来得及核对完。一直这样的话，给它换一个小一点的目录（start.cwd）",
+  ],
 
   gone_by_owner: [
     "5768b056",

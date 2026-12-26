@@ -24,5 +24,4 @@ export const readOnlyFinding = (where: string, noted: HostNoteView, language: La
   sharedWords(language)("host_read_only_long", {
     where,
     batches: String(noted.batches),
-    why: hostNote(noted, language),
   });
