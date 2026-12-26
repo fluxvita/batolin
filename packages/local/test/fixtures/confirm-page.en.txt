@@ -35,6 +35,15 @@ Proposal pppppppppppppppppppppp: hub.handover
   until then it can be withdrawn (batolin confirm --reject)
 proposal pppppppppppppppppppppp, hub.handover
 
+# hub.rekey: the hub's certificate renewed
+Proposal pppppppppppppppppppppp: hub.rekey
+  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  on the device named:
+  │ "laptop"
+  the hub takes a new certificate, at the same address, and starts anew; what waits for a confirmation is cancelled
+  the devices connected follow at once, the others within 30 days; every backup made before is of no use then
+proposal pppppppppppppppppppppp, hub.rekey
+
 # device.rejoin: a device marked to join again
 Proposal pppppppppppppppppppppp: device.rejoin
   proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15

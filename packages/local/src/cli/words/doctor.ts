@@ -296,7 +296,18 @@ export const en = {
     "on line {line}, the $sys.seat of seats not on this device is not followed (too many subscribed to): {seats}",
   hub_at: "the LAN hub at {hub}",
   hub_nowhere: "the LAN hub",
-  hub_offline: "{which} is not online ({when}): its machine may be asleep or off",
+  hub_offline:
+    "{which} is not online ({when}): its machine may be asleep or off. It is looked for on the network at intervals; batolin device connect looks now",
+  hub_not_followed:
+    "{which} is not online ({when}): its machine may be asleep or off. A hub of its network at {other} was found and is not followed ({why}): waiting does not help. If it is yours, have this device marked to join again (batolin device rejoin on another of your devices), then batolin device join --lan <address> --rejoin here",
+  hub_restored:
+    "{which} was restored from a backup (seen {time}). What was changed on it after the backup (a device revoked, rules, a line shared or removed) may have to be done again",
+  hub_no_backup:
+    "the LAN hub has never been backed up: should this machine be lost, every device joins a new network. batolin hub backup <file>, kept on another machine",
+  hub_backup_of_no_use:
+    "the LAN hub has a new certificate since its last backup, which is of no use now: should this machine be lost, every device joins a new network. batolin hub backup <file>, kept on another machine",
+  hub_backup_old:
+    "the LAN hub was last backed up at {time}: should this machine be lost, what was changed since is lost with it. batolin hub backup <file>, kept on another machine",
   hub_offline_long:
     "{which} is not online ({when}): its machine may be asleep or off; if the hub was handed over meanwhile, have this device marked to join again (batolin device rejoin on another of your devices), then batolin device join --lan <address> --rejoin here",
   never_connected: "never connected yet",
@@ -798,7 +809,30 @@ export const zh: Chinese<typeof en> = {
   ],
   hub_at: ["6e1aae83", "{hub} 上的局域网中枢"],
   hub_nowhere: ["484b7923", "局域网中枢"],
-  hub_offline: ["aab91909", "{which}不在线（{when}）：那台电脑可能睡着了，或者关了"],
+  hub_offline: [
+    "406b2424",
+    "{which}不在线（{when}）：那台电脑可能睡着了，或者关了。batolin 会隔一阵在网络里找一次；现在就找：batolin device connect",
+  ],
+  hub_not_followed: [
+    "2fc7ca6e",
+    "{which}不在线（{when}）：那台电脑可能睡着了，或者关了。在 {other} 找到一个同一网络的中枢，但没有跟过去（{why}），等着也没有用。如果它是你的：先在你的另一台电脑上执行 batolin device rejoin，允许这台重新加入，再到这里执行 batolin device join --lan <address> --rejoin",
+  ],
+  hub_restored: [
+    "a2ca993c",
+    "{which}从备份恢复过（{time} 看到的）。备份之后在它上面改过的（撤销电脑、改规则、共享或删除 line），可能要再做一遍",
+  ],
+  hub_no_backup: [
+    "102b3a24",
+    "局域网中枢从来没有备份过：这台电脑要是没了，每台电脑都得加入一个新的网络。执行 batolin hub backup <file>，把文件放在另一台电脑上",
+  ],
+  hub_backup_of_no_use: [
+    "05499c70",
+    "局域网中枢上次备份之后换过证书，那份备份现在用不上了：这台电脑要是没了，每台电脑都得加入一个新的网络。执行 batolin hub backup <file>，把文件放在另一台电脑上",
+  ],
+  hub_backup_old: [
+    "c7d90908",
+    "局域网中枢上次备份是 {time}：这台电脑要是没了，那以后改的也就没了。执行 batolin hub backup <file>，把文件放在另一台电脑上",
+  ],
   hub_offline_long: [
     "7fb353fd",
     "{which}不在线（{when}）：那台电脑可能睡着了，或者关了。如果中枢这期间移交走了：先在你的另一台电脑上执行 batolin device rejoin，允许这台重新加入，再到这里执行 batolin device join --lan <address> --rejoin",

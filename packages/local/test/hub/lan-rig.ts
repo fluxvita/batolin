@@ -135,6 +135,7 @@ export async function rig(
     now?: () => number;
     sweepMs?: number;
     onRetired?: () => void;
+    onRekeyed?: () => void;
     /** The connections' peer address as the hub takes it (DeviceServerOptions.peerAddress). */
     peerAddress?: string;
     /** A LAN address to listen on besides 127.0.0.1 (127.0.0.2 on Linux, in tests). */
@@ -193,6 +194,7 @@ export async function rig(
     ...(o.now === undefined ? {} : { now: o.now }),
     ...(o.sweepMs === undefined ? {} : { sweepMs: o.sweepMs }),
     ...(o.onRetired === undefined ? {} : { onRetired: o.onRetired }),
+    ...(o.onRekeyed === undefined ? {} : { onRekeyed: o.onRekeyed }),
     ...(o.peerAddress === undefined ? {} : { peerAddress: () => o.peerAddress as string }),
   });
   t.after(() => cloud.close());

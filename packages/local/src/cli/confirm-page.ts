@@ -180,6 +180,9 @@ export function confirmPage(content: Record<string, unknown>, language: Language
         `  ${say("handover_until")}`,
       );
       break;
+    case "hub.rekey":
+      lines.push(`  ${say("rekey")}`, `  ${say("rekey_then")}`);
+      break;
     case "device.rejoin":
       lines.push(
         `  ${say("mark_rejoin", { user: user(params["account"]) })}`,

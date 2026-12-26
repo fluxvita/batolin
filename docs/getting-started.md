@@ -574,6 +574,7 @@ btl hub accept
 this device is the hub now (pid 7718), at https://192.168.1.21:7443
 certificate fingerprint: o9etC8ZcFBAjYEEvdVs-mLk03gCTeJq2MdYITfciUGo, epoch 2
 the other devices follow it on their own (hub.moved)
+Backups made before are of no use any more. Make a new one now: batolin hub backup <file>
 ```
 
 The old hub hands everything over, then tells each device where the new one is. box stays a device of the network and connects to the new hub too.
@@ -712,8 +713,40 @@ The line `hub:` shows the connection (`connected`, `connecting`, `offline`). Wha
 | The hub's data belongs to a user with Claude accounts taken in (on the hub's computer) | warning | Run the hub as a separate user (8.1). |
 | The hub's LAN address is lost (on the hub's computer) | error | 8.9. |
 | Idle sleep is not held off (on the hub's computer) | info | The reason is given; the hub runs anyway. |
+| No backup of the hub that is of use (on the hub's computer) | info | 8.13. |
+| The hub was restored from a backup | info | See what has to be done again (8.13). |
 
 Run in a session, `doctor` does not check the hub's computer; run it in your own terminal for that.
+
+### 8.13 Back the hub up, and bring it back
+
+If the hub's computer is lost with no backup, every device joins a new network. On the hub's computer, in your own terminal:
+
+```sh
+btl hub backup ~/hub.backup
+```
+
+It shows a passphrase, once. Write it down: it asks for its last 6 characters back, and only then writes one encrypted file. Keep the file on another computer, and the passphrase somewhere else than the file: whoever has both can pass for your hub, and without the passphrase the file is of no use. It holds the network's key, accounts, devices, lines and rules; no messages. What changes afterwards is not in it, so back up again after a change that matters. `btl hub status` shows when the last backup was made.
+
+When the hub's computer is gone, on another computer with batolin (one of your devices, or a new one):
+
+```sh
+btl hub restore ~/hub.backup
+```
+
+It says what the backup holds and what has to be done again, and asks: whether the computer the hub was on was lost or stolen (its device is revoked then), or else, once it has looked for the old hub, that it is gone for good; which accounts you removed since; and which other devices were lost or revoked since. On a computer that is not in the network yet, it asks for a new batolin passphrase, and that computer becomes one of the administrator's devices. Then the hub runs there, and your other devices find it and follow by themselves: those that are on now within minutes, those that are off when they come on, within 30 days. If somebody else has the old hub's computer, or opened a hub from your backup, the devices connected to that one stay with it until you join them again: `btl device join --lan <address> --rejoin` on each, approved on the new hub's computer, within 24 hours.
+
+A device that does not follow joins again as in 8.8. Messages that waited in the old hub are lost.
+
+A backup works until the hub's certificate changes: after a restore, a hand-over (8.7) or a rekey, make a new one.
+
+If a backup or its passphrase may be in other hands, give the hub a new certificate, on any device of the administrator, confirmed with your passphrase:
+
+```sh
+btl hub rekey
+```
+
+It names the devices not back yet: turn them on soon, as each goes by the old key until it has connected once.
 
 ## When something does not work
 

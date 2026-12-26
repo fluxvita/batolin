@@ -77,6 +77,11 @@ export interface CloudStatus {
   mode: string | null;
   /** When a connection was last accepted (RFC 3339), null: never (4.14, 5.11). */
   last_connected_at: string | null;
+  /**
+   * While a LAN hub is not reached: a hub of its network that was found and not followed, and why
+   * (decision 0052); null when none was. Waiting does not bring this device to it.
+   */
+  not_followed: { origin: string; why: string } | null;
 }
 
 /** What CloudLink needs of a connection (CloudConnection). */
@@ -388,6 +393,9 @@ export class CloudLink {
   private timer: unknown = null;
   private problemNow: string | null = null;
   private readonly streams: CloudStreams;
+  /** Whether the connection last accepted was the first to its network. */
+  private first = false;
+  private notFollowed: CloudStatus["not_followed"] = null;
 
   /**
    * A LAN hub's hub.moved (5.10 event, 5.11 "移交中枢"): checked against what cloud.json pins
@@ -403,11 +411,15 @@ export class CloudLink {
       if (s === "connected") {
         try {
           const file = this.current?.file;
-          if (file !== undefined) this.o.lastConnected?.set(linkOf(file), this.now());
+          if (file !== undefined) {
+            this.first = this.o.lastConnected?.get(linkOf(file)) == null;
+            this.o.lastConnected?.set(linkOf(file), this.now());
+          }
         } catch (err) {
           this.o.log(`cloud: recording the connection: ${String(err)}`);
         }
         this.failures = 0;
+        this.notFollowed = null;
         this.nextSeek = 0;
         this.seekGap = SEEK_FIRST_MS;
         return;
@@ -616,6 +628,7 @@ export class CloudLink {
         skew_ms: this.current.link.skew(),
         mode: this.current.file.mode ?? "cloud",
         last_connected_at: this.lastConnectedIso(this.current.file),
+        not_followed: this.current.link.state === "connected" ? null : this.notFollowed,
       };
     }
     // Unusable while a problem stands (lastRead is "unusable" for any cloud.json that is read).
@@ -628,6 +641,7 @@ export class CloudLink {
         skew_ms: null,
         mode: this.unusableFile?.mode ?? null,
         last_connected_at: this.lastConnectedIso(this.unusableFile ?? null),
+        not_followed: null,
       };
     }
     return {
@@ -638,7 +652,18 @@ export class CloudLink {
       skew_ms: null,
       mode: null,
       last_connected_at: null,
+      not_followed: null,
     };
+  }
+
+  /** What the connection is to (linkOf); null without one. */
+  linkName(): string | null {
+    return this.current === null ? null : linkOf(this.current.file);
+  }
+
+  /** Whether this device was never connected to its cloud or network before this connection. */
+  firstConnection(): boolean {
+    return this.first;
   }
 
   /**
@@ -648,6 +673,10 @@ export class CloudLink {
   connect(): ConnectResult {
     const made = this.guard("reading cloud.json", () => this.read(true)) ?? false;
     if (this.current === null) return this.lastRead === "unusable" ? "unusable" : "not_joined";
+    // Asked by a person: a LAN hub not reached is looked for at once too (5.11), the looks'
+    // backoff anew.
+    this.nextSeek = 0;
+    this.seekGap = SEEK_FIRST_MS;
     // A connection made just now is connecting already.
     if (!made) this.guard("connecting again", () => this.current?.link.connectNow());
     return "connecting";
@@ -824,6 +853,7 @@ export class CloudLink {
         );
         if (typeof checked === "string") {
           this.o.log(`cloud: the hub at ${origin} not followed: ${checked}`);
+          if (this.current?.file === file) this.notFollowed = { origin, why: checked };
           return false;
         }
         // The certificate it presented must be the one its hub.moved hands over to.
@@ -941,6 +971,7 @@ export class CloudLink {
     }
     cur?.link.stop();
     this.current = null;
+    this.notFollowed = null;
     if (wanted === null) {
       // cloud.json gone: what was cached of that cloud's lines goes too. (Refused for now is not
       // gone: a chmod may mend it.)

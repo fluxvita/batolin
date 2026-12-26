@@ -173,6 +173,10 @@ const MORE: Partial<Record<Key, Given[]>> = {
     { which: { key: "hub_at" }, when: { key: "last_connected" } },
   ],
   hub_offline_long: [{ which: { key: "hub_nowhere" } }],
+  hub_not_followed: [
+    { which: { key: "hub_at" }, other: "https://192.0.2.8:7443", why: "it expired" },
+  ],
+  hub_restored: [{ which: { key: "hub_at" } }],
   proposals_expire: [{ waiting: { key: "proposals_wait", with: { n: 1 } } }, {}],
   hub_address_lost: [{}, { interface: { key: "its_interface" } }],
   probe_failed: [

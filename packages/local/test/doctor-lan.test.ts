@@ -22,6 +22,7 @@ import { makeCertificate } from "../src/hub/lan/certificate.ts";
 import { enableHub, type HubStatus, hubDir } from "../src/hub/lan/control.ts";
 import { initHub, type Listen } from "../src/hub/lan/hub-data.ts";
 import { Advertiser, discover, type Found, udpTransport } from "../src/hub/lan/mdns/service.ts";
+import { openLanStores } from "../src/hub/lan/start.ts";
 import { localParts } from "../src/local/process.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
 import { Store } from "../src/local/store/store.ts";
@@ -63,10 +64,29 @@ describe("this device on a LAN hub (5.11)", () => {
     assert.equal(w?.code, "hub_offline");
     assert.match(
       w?.message ?? "",
-      /192\.168\.1\.20:7443 is not online \(last connected 2026-12-13T00:00:00\.000Z\): its machine may be asleep or off$/,
+      /192\.168\.1\.20:7443 is not online \(last connected 2026-12-13T00:00:00\.000Z\): its machine may be asleep or off\. .*batolin device connect looks now$/,
     );
     assert.deepEqual(lanCloudChecks("en", lan({ mode: "cloud" }), NOW), []);
     assert.deepEqual(lanCloudChecks("en", lan({ state: "connected" }), NOW), []);
+  });
+
+  // Fails if a hub found and not followed (0052) is not said with why, waiting is still advised, or
+  // it is said once connected; or a restored hub is not an info for 7 days.
+  it("a hub found and not followed: why; one restored from a backup: info, 7 days", () => {
+    const not_followed = { origin: "https://192.168.1.30:7443", why: "it expired" };
+    const last_connected_at = new Date(NOW - DAY).toISOString();
+    const [w] = lanCloudChecks("en", lan({ last_connected_at, not_followed }), NOW);
+    assert.match(w?.message ?? "", /192\.168\.1\.30:7443 .*\(it expired\): waiting does not help/);
+    assert.match(w?.message ?? "", /--rejoin here$/);
+    assert.deepEqual(lanCloudChecks("en", lan({ state: "connected", not_followed }), NOW), []);
+    const back = (days: number) =>
+      lanCloudChecks(
+        "en",
+        lan({ state: "connected", hub_went_back_at: (NOW - days * DAY) / 1000 }),
+        NOW,
+      ).map((f) => [f.level, f.code]);
+    assert.deepEqual(back(1), [["info", "hub_restored"]]);
+    assert.deepEqual(back(8), []);
   });
 
   // Fails if a device offline past a hub.moved's life (or never connected) is not told how to
@@ -118,6 +138,8 @@ describe("the hub's machine (5.11)", () => {
       idle_sleep: { state: "requested" },
       log: "/x/hub.log",
       handover: null,
+      moved_away: null,
+      last_backup: null,
       ...o,
     }) as HubStatus;
   function hubIn(t: TestContext, listen: Listen) {
@@ -156,6 +178,35 @@ describe("the hub's machine (5.11)", () => {
       [["warning", "hub_same_user"]],
       "unknown: taken as attached",
     );
+  });
+
+  // Fails if a hub with other devices and no backup of use (none, of an earlier certificate, over
+  // 30 days old) is not an info, or one with a fresh one, alone, or handed over is.
+  it("no backup of use: info, with other devices to lose it only", async (t) => {
+    const home = hubIn(t, followed);
+    const said = async (o: Partial<HubStatus>) =>
+      (await hubMachineChecks("en", home, [], async () => status(o), false, NOW)).map(
+        (f) =>
+          `${f.level} ${f.code} ${/never|new certificate|last backed up/.exec(f.message)?.[0]}`,
+      );
+    const at = (days: number) => new Date(NOW - days * DAY).toISOString();
+    const db = openLanStores(hubDir(home));
+    t.after(() => {
+      db.control.close();
+      db.relay.close();
+    });
+    assert.deepEqual(await said({}), [], "no other device");
+    db.control.exec("INSERT INTO users (id, created) VALUES ('u', '2026-01-01')");
+    db.control.exec(
+      "INSERT INTO devices (id, user, name, created) VALUES ('d', 'u', 'laptop', '2026-01-01')",
+    );
+    assert.deepEqual(await said({}), ["info hub_backup never"]);
+    const moved_away = { state: "moved" } as HubStatus["moved_away"];
+    assert.deepEqual(await said({ moved_away }), []);
+    const last = (days: number, current: boolean) => ({ last_backup: { at: at(days), current } });
+    assert.deepEqual(await said(last(1, true)), []);
+    assert.deepEqual(await said(last(31, true)), ["info hub_backup last backed up"]);
+    assert.deepEqual(await said(last(1, false)), ["info hub_backup new certificate"]);
   });
 
   // Fails if doctor run from a session reads the hub's holder key or asks its status (hub commands

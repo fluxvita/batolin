@@ -36,6 +36,10 @@ export const en = {
   handover_admin: "the administrator's identity goes to {user}",
   handover_until: "until then it can be withdrawn (batolin confirm --reject)",
 
+  rekey:
+    "the hub takes a new certificate, at the same address, and starts anew; what waits for a confirmation is cancelled",
+  rekey_then:
+    "the devices connected follow at once, the others within 30 days; every backup made before is of no use then",
   mark_rejoin: "mark a device of {user} to join again, for 24 hours",
   mark_rejoin_then:
     "it then joins with its own keys and a check code someone of that account (or the administrator) compares",
@@ -160,6 +164,11 @@ export const zh: Chinese<typeof en> = {
   handover_admin: ["f6e9f414", "管理员换成 {user}"],
   handover_until: ["169cc25a", "在那之前可以撤回（batolin confirm --reject）"],
 
+  rekey: ["923a4f2e", "中枢换一张新证书，地址不变，然后重新启动；还在等确认的提案全部作废"],
+  rekey_then: [
+    "65a1d1ca",
+    "连着的电脑马上跟过去，其余的 30 天内跟过去；这之前做的备份从此都用不上",
+  ],
   mark_rejoin: ["8995bba8", "允许 {user} 的一台电脑在 24 小时内重新加入"],
   mark_rejoin_then: ["bd38695d", "它用自己原来的密钥加入，由这个账号的人（或管理员）比对核对码"],
 

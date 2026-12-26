@@ -49,6 +49,7 @@ import {
 } from "../../hub/lan/hand-back.ts";
 import { HANDED_OVER_FILE, type HandedOver, readHandedOver } from "../../hub/lan/handed-over.ts";
 import { type Listen, readHub, setAllowIdleSleep, writeHubFile } from "../../hub/lan/hub-data.ts";
+import { certificateCode } from "../../hub/lan/join-check-code.ts";
 import { listenProblemNow } from "../../local/hub-accept.ts";
 import { hubStanding, leftHub } from "../../local/hub-standing.ts";
 import { quoted } from "../../names.ts";
@@ -196,7 +197,7 @@ const CONNECT_WAIT_MS = 5_000;
  * it now and is waited for a little: the next command (device approve, line share) goes through
  * it. What is in the way is said on standard error; the hub runs all the same.
  */
-async function connectHere(ctx: CommandContext, say: HubWords): Promise<void> {
+export async function connectHere(ctx: CommandContext, say: HubWords): Promise<void> {
   try {
     if (
       await connectedWithin(askWith(ctx, await ctx.connect()), CONNECT_WAIT_MS, { stopped: true })
@@ -220,6 +221,7 @@ export function hubStatusLines(s: HubStatus, language: Language): string[] {
     ...movedAwayLines(s.moved_away, language),
     say("listening", { addresses: s.listen.join(", ") }),
     say("fingerprint", { print: s.fingerprint }),
+    say("code", { code: certificateCode(s.fingerprint) }),
     say("network", { id: s.network_id, epoch: String(s.epoch) }),
     s.admin !== null
       ? say("administrator", { account: s.admin })
@@ -230,6 +232,11 @@ export function hubStatusLines(s: HubStatus, language: Language): string[] {
     ...(waiting === null
       ? []
       : [say(waiting > 0 ? "joins" : "no_joins", { count: String(waiting) })]),
+    s.last_backup === null
+      ? say("no_backup")
+      : say(s.last_backup.current ? "backed_up" : "backed_up_old", {
+          time: visible(s.last_backup.at),
+        }),
     ...(s.handover === null ? [] : handoverLines(s.handover, language)),
     say("log", { path: s.log }),
   ];
@@ -357,7 +364,7 @@ export function interactive(ctx: CommandContext): boolean {
 }
 
 /** The address and port to listen on (5.11 "地址与监听"): --listen, or a candidate. */
-async function chooseListen(
+export async function chooseListen(
   ctx: CommandContext,
   given: string | undefined,
   language: Language,
@@ -446,7 +453,7 @@ export function joinCommand(listen: readonly string[], port: number): string | n
 }
 
 /** This machine's name as a device name: at most MAX_DEVICE_NAME_BYTES bytes. */
-function machineName(): string {
+export function machineName(): string {
   let name = hostname().replace(/\.local$/, "") || "hub";
   while (Buffer.byteLength(name) > MAX_DEVICE_NAME_BYTES) name = name.slice(0, -1);
   return name;
@@ -620,7 +627,7 @@ async function relisten(
 }
 
 /** Whether `--listen`'s value names a port ([<IPv6>]:<port>, <IPv4>:<port>). */
-function portGiven(value: string): boolean {
+export function portGiven(value: string): boolean {
   return /^\[[^\]]+\]:\d+$/.test(value) || /^[^:[\]]+:\d+$/.test(value);
 }
 
@@ -709,7 +716,7 @@ async function firstStart(
 }
 
 /** Removes a confirm key just made and registered nowhere (a first start that failed). */
-function removeConfirmKey(dir: string): void {
+export function removeConfirmKey(dir: string): void {
   try {
     unlinkSync(join(dir, CONFIRM_KEY_FILE));
   } catch {
@@ -723,7 +730,7 @@ function removeConfirmKey(dir: string): void {
  * terminal, else --same-user; a usage error without either off a terminal. False when the person
  * said no ("nothing changed" said).
  */
-async function sameUserConfirmed(
+export async function sameUserConfirmed(
   ctx: CommandContext,
   values: Record<string, unknown>,
   language: Language,
@@ -932,6 +939,7 @@ export const hubAccept: Command = {
         `this device is the hub now (pid ${r.pid}), at ${r.address}`,
         `certificate fingerprint: ${r.fingerprint}, epoch ${r.epoch}`,
         "the other devices follow it on their own (hub.moved)",
+        "Backups made before are of no use any more. Make a new one now: batolin hub backup <file>",
         ...(off.length === 0
           ? []
           : [

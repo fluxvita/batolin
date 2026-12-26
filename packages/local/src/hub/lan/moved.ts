@@ -198,6 +198,29 @@ export function checkMoved(
   return c;
 }
 
+/**
+ * What a GET /lan/moved shown by another hub says, when the key of `pinned` signed it (decision
+ * 0052): a hub made from this one, or from its backup, whoever did it. Its time does not matter:
+ * an expired one was signed all the same. Null for anything else.
+ */
+export function madeFrom(
+  shown: unknown,
+  pinned: { certificate: Buffer; network_id: string; epoch: number },
+  addressCheck: AddressCheck = movedAddressProblem,
+): MovedContent | null {
+  const at = (() => {
+    try {
+      const content = (shown as Partial<Moved> | null)?.content ?? "";
+      return (JSON.parse(Buffer.from(content, "base64url").toString()) as { at?: unknown }).at;
+    } catch {
+      return null;
+    }
+  })();
+  if (typeof at !== "number") return null;
+  const c = checkAnyMoved(shown, pinned, at, addressCheck);
+  return typeof c === "string" ? null : c;
+}
+
 /** The most signatures of a GET /lan/moved's `also` a device tries. */
 const ALSO_MOST = 8;
 

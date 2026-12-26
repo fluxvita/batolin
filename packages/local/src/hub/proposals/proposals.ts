@@ -99,6 +99,7 @@ export const PROPOSAL_KINDS = [
   "passkey.add",
   "passkey.remove",
   "hub.handover",
+  "hub.rekey",
   "device.rejoin",
 ] as const;
 export type ProposalKind = (typeof PROPOSAL_KINDS)[number];
@@ -116,6 +117,7 @@ const DEVICE_KINDS: readonly string[] = [
   "collaborator.remove",
   "line.remove",
   "hub.handover",
+  "hub.rekey",
   "device.rejoin",
 ];
 
@@ -273,6 +275,7 @@ export type ProposalRequest =
   | { kind: "passkey.add"; params: PasskeyAddParams }
   | { kind: "passkey.remove"; params: { credential_id: string } }
   | { kind: "hub.handover"; params: { device: string } }
+  | { kind: "hub.rekey"; params: Record<string, never> }
   | { kind: "device.rejoin"; params: { device?: string; device_name?: string } };
 
 /**
@@ -318,6 +321,7 @@ export type ProposalParams =
   | { kind: "passkey.add"; params: PasskeyAddParams }
   | { kind: "passkey.remove"; params: { credential_id: string } }
   | { kind: "hub.handover"; params: HandoverParams }
+  | { kind: "hub.rekey"; params: Record<string, never> }
   | { kind: "device.rejoin"; params: RejoinParams };
 
 /**
@@ -384,7 +388,7 @@ interface Submitter {
 }
 
 /**
- * A LAN hub's own kinds (5.11): hub.handover. A public deployment has none (not_allowed). The
+ * A LAN hub's own kinds (5.11): hub.handover, hub.rekey, device.rejoin. A public deployment has none (not_allowed). The
  * confirmations (who confirms, in which stage) are the LAN hub's confirming's; this only checks
  * the parameters and carries out the confirmed proposal.
  */
@@ -396,6 +400,9 @@ export interface LanKinds {
   ): HandoverParams;
   /** Carries out a confirmed hub.handover, in the confirmation's transaction (throws). */
   handover(proposalId: string, params: HandoverParams, now: number): void;
+  /** hub.rekey (rekey.ts): checked as it is submitted, and carried out (throws). */
+  checkRekey(by: { user: string }, params: Record<string, unknown>): Record<string, never>;
+  rekey(proposalId: string, by: { user: string }, now: number): void;
   /** device.rejoin's params submitted by `by`, checked (throws ControlError). */
   checkRejoin(
     by: { user: string; device: string | null },
@@ -1159,6 +1166,10 @@ export class Proposals {
         this.lanKinds().handover(proposalId, content.params, now);
         return undefined;
       }
+      case "hub.rekey": {
+        this.lanKinds().rekey(proposalId, { user }, now);
+        return undefined;
+      }
       case "device.rejoin": {
         this.lanKinds().rejoin(proposalId, content.params, now);
         return undefined;
@@ -1716,6 +1727,8 @@ export class Proposals {
         return this.passkeyKinds().checkRemove(user, given);
       case "hub.handover":
         return this.lanKinds().checkHandover(by, given);
+      case "hub.rekey":
+        return this.lanKinds().checkRekey(by, given);
       case "device.rejoin":
         return this.lanKinds().checkRejoin(by, given);
       default:

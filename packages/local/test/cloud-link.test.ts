@@ -292,6 +292,7 @@ describe("the cloud link", () => {
       skew_ms: null,
       mode: null,
       last_connected_at: null,
+      not_followed: null,
     });
     r.join();
     r.c.advance(CHECK_MS);
@@ -309,6 +310,7 @@ describe("the cloud link", () => {
       skew_ms: null,
       mode: "cloud",
       last_connected_at: null,
+      not_followed: null,
     });
     l.skewNow = -1500;
     assert.equal(r.link.status().skew_ms, -1500, "the connection's skew");
@@ -342,6 +344,7 @@ describe("the cloud link", () => {
       skew_ms: null,
       mode: null,
       last_connected_at: null,
+      not_followed: null,
     });
 
     const other = rig(t);
@@ -356,6 +359,7 @@ describe("the cloud link", () => {
       skew_ms: null,
       mode: null,
       last_connected_at: null,
+      not_followed: null,
     });
     // Mended: connecting, no problem; gone: none.
     other.join();
@@ -372,6 +376,7 @@ describe("the cloud link", () => {
       skew_ms: null,
       mode: null,
       last_connected_at: null,
+      not_followed: null,
     });
   });
 
@@ -1326,6 +1331,21 @@ describe("a LAN hub looked for by mDNS (5.11 地址变了)", () => {
     assert.equal(looks, 3, "30 s on");
   });
 
+  // Fails if batolin device connect does not have the hub looked for at once (0052).
+  it("device connect: looked for again at once", async (t) => {
+    let looks = 0;
+    const discover = async () => {
+      looks++;
+      return [];
+    };
+    const m = movedRig(t, { findHub: { discover } });
+    await fail(m, 4);
+    assert.equal(looks, 1, "within the backoff");
+    assert.equal(m.r.link.connect(), "connecting");
+    await fail(m, 1);
+    assert.equal(looks, 2);
+  });
+
   // Fails if the pinned hub found at another address is not followed by its address alone, or
   // anything is asked on the connection (its hub.moved) when its certificate is the pinned one.
   it("the pinned certificate elsewhere: only the address changes, nothing asked", async (t) => {
@@ -1397,6 +1417,13 @@ describe("a LAN hub looked for by mDNS (5.11 地址变了)", () => {
         );
       } else {
         assert.equal(f.file.fingerprint, certificateFingerprint(m.old.der), cc.what);
+        // Said, for doctor (0052), until connected; what its hub.moved is for is not looked at.
+        const said = m.r.link.status().not_followed;
+        if (cc.what !== "for another certificate") {
+          assert.equal(said?.origin, "https://192.0.2.40:7443", cc.what);
+          dispatchState(m.first.p.handlers ?? [], "connected", () => {});
+          assert.equal(m.r.link.status().not_followed, null);
+        }
       }
       assert.deepEqual(
         (s as unknown as ReturnType<typeof seen>).asked,
@@ -1557,6 +1584,10 @@ describe("the last connection and the mode (4.14 local.status cloud)", () => {
     dispatchState(m.first.p.handlers ?? [], "connected", () => {});
     // Recorded against the hub's network (the same across a hand-over, as the hub is).
     assert.deepEqual(kept, { link: `lan:${m.content.network_id}`, ms: m.r.c.now() });
+    // The first ever, then not: only a device that knew the hub is told it was restored (0052).
+    assert.equal(m.r.link.firstConnection(), true);
+    dispatchState(m.first.p.handlers ?? [], "connected", () => {});
+    assert.equal(m.r.link.firstConnection(), false);
     assert.equal(m.r.link.status().last_connected_at, new Date(m.r.c.now()).toISOString());
   });
 });

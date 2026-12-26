@@ -316,8 +316,18 @@ seat dev on line team is declared here, but your device "mini" holds the name: i
 # not_followed
 on line team, the $sys.seat of seats not on this device is not followed (too many subscribed to): api, qa-1
 # hub_offline
-the LAN hub at https://192.0.2.7:7443 is not online (never connected yet): its machine may be asleep or off
-the LAN hub at https://192.0.2.7:7443 is not online (last connected 2026-12-26T01:00:00.000Z): its machine may be asleep or off
+the LAN hub at https://192.0.2.7:7443 is not online (never connected yet): its machine may be asleep or off. It is looked for on the network at intervals; batolin device connect looks now
+the LAN hub at https://192.0.2.7:7443 is not online (last connected 2026-12-26T01:00:00.000Z): its machine may be asleep or off. It is looked for on the network at intervals; batolin device connect looks now
+# hub_not_followed
+the LAN hub at https://192.0.2.7:7443 is not online (never connected yet): its machine may be asleep or off. A hub of its network at https://192.0.2.8:7443 was found and is not followed (it expired): waiting does not help. If it is yours, have this device marked to join again (batolin device rejoin on another of your devices), then batolin device join --lan <address> --rejoin here
+# hub_restored
+the LAN hub at https://192.0.2.7:7443 was restored from a backup (seen 2026-12-26T01:00:00.000Z). What was changed on it after the backup (a device revoked, rules, a line shared or removed) may have to be done again
+# hub_no_backup
+the LAN hub has never been backed up: should this machine be lost, every device joins a new network. batolin hub backup <file>, kept on another machine
+# hub_backup_of_no_use
+the LAN hub has a new certificate since its last backup, which is of no use now: should this machine be lost, every device joins a new network. batolin hub backup <file>, kept on another machine
+# hub_backup_old
+the LAN hub was last backed up at 2026-12-26T01:00:00.000Z: should this machine be lost, what was changed since is lost with it. batolin hub backup <file>, kept on another machine
 # hub_offline_long
 the LAN hub is not online (never connected yet): its machine may be asleep or off; if the hub was handed over meanwhile, have this device marked to join again (batolin device rejoin on another of your devices), then batolin device join --lan <address> --rejoin here
 # proposals_expire

@@ -55,6 +55,8 @@ export interface ConfirmingOptions {
   networkId: string;
   /** hub.handover's staged confirmations; without them it is confirmed as any other. */
   handover?: HandoverConfirmations;
+  /** A hub.rekey confirmed, once its reply is on its way (rekey.ts). */
+  rekeyed?: (proposalId: string) => void;
   now?: () => number;
 }
 
@@ -294,6 +296,10 @@ export class Confirming implements LanOps {
       | { name: string }
       | undefined;
     const r = this.o.proposals.confirm(as, id, on?.name ?? null);
+    if (r.ok && proposal.content.kind === "hub.rekey") {
+      // After this reply is out.
+      setImmediate(() => this.o.rekeyed?.(id));
+    }
     if (r.ok) return { state: "confirmed" };
     return r.state === "failed" ? { state: "failed", reason: r.reason } : { state: "not_pending" };
   }

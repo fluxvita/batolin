@@ -35,6 +35,15 @@
   在那之前可以撤回（batolin confirm --reject）
 提案 pppppppppppppppppppppp，hub.handover
 
+# hub.rekey: the hub's certificate renewed
+提案 pppppppppppppppppppppp：hub.rekey
+  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  中枢换一张新证书，地址不变，然后重新启动；还在等确认的提案全部作废
+  连着的电脑马上跟过去，其余的 30 天内跟过去；这之前做的备份从此都用不上
+提案 pppppppppppppppppppppp，hub.rekey
+
 # device.rejoin: a device marked to join again
 提案 pppppppppppppppppppppp：device.rejoin
   lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效

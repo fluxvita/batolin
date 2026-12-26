@@ -55,6 +55,7 @@ export const SAMPLES: readonly Sample[] = [
     kind: "hub.handover",
     params: { ...who, user: "lan:bob" },
   },
+  { what: "the hub's certificate renewed", kind: "hub.rekey", params: {} },
   { what: "a device marked to join again", kind: "device.rejoin", params: who },
   { what: "a device revoked", kind: "device.revoke", params: who },
   {

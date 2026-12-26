@@ -68,6 +68,7 @@ import { LocalResetRefused, resetAdminLocally } from "./local-reset.ts";
 import { Advertiser, advertisable, type MdnsTransport } from "./mdns/service.ts";
 import type { AddressCheck } from "./moved.ts";
 import { checkRejoin, clearRejoin, markRejoin, rejoined } from "./rejoins.ts";
+import { Rekey, settleRekey } from "./rekey.ts";
 
 /** The process's own status for `batolin hub status` (127.0.0.1 only, the holder's request). */
 export const HUB_STATUS_PATH = "/v1/hub/status";
@@ -118,6 +119,11 @@ export interface LanHubOptions {
    * state. The process exits then (main.ts).
    */
   onRetired?: () => void;
+  /**
+   * Its certificate replaced (hub.rekey, rekey.ts), its devices told: to be closed and started
+   * anew, in the same process (main.ts).
+   */
+  onRekeyed?: () => void;
   /** Tests only: connections' peer addresses (DeviceServerOptions.peerAddress). */
   peerAddress?: (req: IncomingMessage) => string;
   /**
@@ -206,6 +212,7 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
   // Everything from here on is undone if any of it fails: nothing is left held.
   try {
     sweepReplaceTemps(checked.path, ADDR_FILE);
+    settleRekey(checked.path, log);
     const hub = readHub(checked.path);
     if (hub === null) {
       throw new LanHubStartError(`${checked.path} has no hub: batolin hub start initializes it`);
@@ -305,6 +312,8 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
     // The hand-over (5.11 "移交中枢"): made below, once the proposals are; reached through these.
     let handover: Handover | null = null;
     const handing = (): Handover => handover as Handover;
+    let rekey: Rekey | null = null;
+    const rekeying = (): Rekey => rekey as Rekey;
     // A LAN hub has several addresses: its proposals name the network (5.11).
     const proposals = new Proposals({
       db,
@@ -316,6 +325,8 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       lanKinds: {
         checkHandover: (by, params) => handing().kinds().checkHandover(by, params),
         handover: (id, params, at) => handing().kinds().handover(id, params, at),
+        checkRekey: (by, params) => rekeying().check(by, params),
+        rekey: (id, by, at) => rekeying().prepare(id, by, at),
         // device.rejoin (5.11 "移交中枢", rejoins.ts).
         checkRejoin: (by, params) => checkRejoin(db, by, params),
         rejoin: (id, params, at) => markRejoin(db, id, params, at),
@@ -344,6 +355,15 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       ...now,
     });
     const handOver = handover;
+    rekey = new Rekey({
+      ...{ db, dir: checked.path, hub, proposals, log },
+      handing: () => handOver.frozen(),
+      movedAll: (event) => devices?.movedAll(event),
+      again: () => options.onRekeyed?.(),
+      ...(options.addressCheck === undefined ? {} : { addressCheck: options.addressCheck }),
+      ...now,
+    });
+    const newKey = rekey;
     const closeProposals = once(() => proposals.close());
     cleanup.push(closeProposals);
     // Proposals confirmed on the devices (5.11 "人在场").
@@ -352,6 +372,7 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       proposals,
       networkId: hub.file.network_id,
       handover: handOver,
+      rekeyed: (id) => newKey.carryOut(id),
       ...now,
     });
     // Devices join with a committed check code (5.11): its endpoints, the device code they poll
@@ -391,7 +412,7 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       db: relayDb,
       view: controlPlane,
       log,
-      paused: () => handOver.frozen(),
+      paused: () => handOver.frozen() || newKey.done(),
       ...now,
     });
     const deviceServer = new DeviceServer({
@@ -444,8 +465,8 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
           ),
       },
       // Handing over: every change refused; handed over: hub.moved to whoever connects.
-      frozen: () => handOver.frozen(),
-      movedEvent: () => handOver.movedEvent(),
+      frozen: () => handOver.frozen() || newKey.done(),
+      movedEvent: () => handOver.movedEvent() ?? newKey.movedEvent(),
       relay,
       notices,
       log,
@@ -855,6 +876,7 @@ const RETIRED_FILES = [
   // with the hub gone, this machine may take a hub over again.
   "handover.json",
   "moved.json",
+  "rekey.json",
 ];
 
 /** The epoch a recorded hand-over's hub.moved moves to, or null when there is none to read. */

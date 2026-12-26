@@ -113,6 +113,24 @@ export function markRejoin(
 }
 
 /**
+ * Every device but `except` marked, on a hub restored while the old one runs in somebody else's
+ * hands (0052): those connected there come over only by a rejoin, approved as any. The mark does
+ * not hold up one that comes by itself. One with no confirm key in force joins anew (checkRejoin).
+ */
+export function markAllRejoin(db: DatabaseSync, except: string | null, now: number): void {
+  const devices = db.prepare("SELECT id FROM devices WHERE revoked_at IS NULL").all() as {
+    id: string;
+  }[];
+  const add = db.prepare(
+    `INSERT OR REPLACE INTO lan_rejoins (device, proposal_id, marked_at, expires)
+     VALUES (?, 'restore', ?, ?)`,
+  );
+  for (const { id } of devices) {
+    if (id !== except && currentConfirmKey(db, id) !== null) add.run(id, now, now + REJOIN_MARK_MS);
+  }
+}
+
+/**
  * Whether `device` is marked for rejoining now (unexpired, the device not revoked). Expired marks
  * are removed first.
  */

@@ -1259,7 +1259,15 @@ export class LocalProcess {
             skew_ms: null,
             mode: null,
             last_connected_at: null,
+            not_followed: null,
           }),
+          // The LAN hub restored from a backup, as this device saw it (0052), for doctor: Unix
+          // seconds, or null.
+          hub_went_back_at: (() => {
+            const link = this.cloud?.linkName() ?? null;
+            const at = link === null ? null : (store?.hubWentBackAt(link) ?? null);
+            return at === null ? null : Math.floor(at / 1000);
+          })(),
           // The latest user.reset notice (5.11 "忘了口令"), for doctor: Unix seconds,
           // null.
           user_reset_at: (() => {
@@ -2848,12 +2856,24 @@ export function localParts(
       throw new Error("the local process is not ready");
     },
   };
-  const notices = makeNoticeKeeper(
-    store,
-    () => cloud,
-    log,
-    (n) => lineRemovedSink.take(n),
-  );
+  const notices = makeNoticeKeeper(store, () => cloud, log, {
+    lineRemoved: (n) => lineRemovedSink.take(n),
+    // A hub restored from a backup has the lines removed since again (0052): one that is gone
+    // here is left, as a person leaves one (0035), and does not come back by itself. One taken
+    // part in now was made anew under the name, and stays.
+    wentBack: (lines) => {
+      const link = cloud.linkName();
+      // One that joined a hub restored before has nothing to be told.
+      if (link !== null && !cloud.firstConnection()) store.setHubWentBackAt(link, Date.now());
+      for (const line of lines) {
+        const { lineRemovals, cloudLines } = store;
+        const gone = lineRemovals.wasRemoved(line) || lineRemovals.get(line) !== null;
+        if (!gone || cloudLines.isJoined(line)) continue;
+        leaving.add(line);
+        log(`cloud: line ${line} was removed, and the hub has it again: left`);
+      }
+    },
+  });
   // This device's seat states (5.10 status.report): each change while ready, and every seat
   // held here once after sync.ready (step 6, a ready hook). The state objects come from the
   // local process's Status, made later (useStatus).

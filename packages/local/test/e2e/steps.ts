@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { CloudFile } from "../../src/cloud/cloud-file.ts";
 import { type Answer, type Device, type Devices, PASS } from "./devices.ts";
 
 // The steps the tests of several devices share (devices.ts), each as a person takes it: the hub
@@ -31,9 +34,11 @@ export const CONFIRMED: Answer[] = [
 ];
 
 /** Waits until `d`'s local process is connected to the hub. */
-export const connected = (all: Devices, d: Device) =>
-  all.wait(`${d.name} connected`, async () =>
-    (await cloud(d)).state === "connected" ? true : null,
+export const connected = (all: Devices, d: Device, ms?: number) =>
+  all.wait(
+    `${d.name} connected`,
+    async () => ((await cloud(d)).state === "connected" ? true : null),
+    ms,
   );
 
 /** Each device's local process started, as batolin start leaves it. */
@@ -89,6 +94,46 @@ export function hubUp(all: Devices, box: Device, port: number, lan?: string): Pr
 export const USER_CODE = /[ :]([0-9A-Z]{4}-[0-9A-Z]{4})\n/;
 export const CHECK_CODE = /[ :]([0-9A-Z]{5}-[0-9A-Z]{5})\n/;
 
+/** The join of `d` approved on `on`, the check code compared with the one `d` shows. */
+const approved = (on: Device, name: string, userCode: string, shown: string) =>
+  on.ok(["device", "approve", userCode], {
+    answers: [
+      {
+        // Up to 0.2.4 the question has the name in it; since then it is on the page above.
+        when: /(?:Is "(.+)" at hand|the name it (?:gives itself|goes by):\n((?: {2}│ .+\n)+)[^◇]*Is that device at hand), and does it show the check code (\S+)\?[^◇]*$/,
+        type: (m) => {
+          // A long one is on several lines, each begun with a bar; in quotes.
+          const said = m[1] ?? (m[2] ?? "").replaceAll(/ {2}│ |\n/g, "").slice(1, -1);
+          assert.deepEqual([said, m[3]], [name, shown], `as ${name} shows it`);
+          return "y";
+        },
+      },
+      { when: PASSPHRASE, type: PASS },
+    ],
+  });
+
+const onceShown = (on: Device, name: string) => (text: string) => {
+  const [user, check] = [USER_CODE.exec(text)?.[1], CHECK_CODE.exec(text)?.[1]];
+  return user === undefined || check === undefined ? null : approved(on, name, user, check);
+};
+
+/**
+ * `d`, in the network already and marked to join again, brought to the hub at `address` by hand,
+ * approved on `on`.
+ */
+export function rejoined(all: Devices, on: Device, d: Device, address: string): Promise<void> {
+  return all.step(`${d.name} rejoins at ${address}, ${on.name} approves`, async () => {
+    // As the hub has it: a hub's own computer is in it by the computer's name.
+    const name = (JSON.parse(readFileSync(join(d.home, "cloud.json"), "utf8")) as CloudFile)
+      .device_name;
+    await d.ok(["device", "join", "--lan", address, "--rejoin"], {
+      answers: [{ when: /Your batolin passphrase on this computer: $/, type: PASS }],
+      onOutput: onceShown(on, name),
+    });
+    await connected(all, d);
+  });
+}
+
 /**
  * `laptop` joined to the hub at `port` (of `lan`), approved on `box`, the check codes compared.
  * `again`: marked before to join again (device rejoin), it keeps its name and its passphrase.
@@ -126,27 +171,9 @@ export function joined(
         },
       ];
   return all.step(`${laptop.name} ${joins}, box approves, the check codes the same`, async () => {
-    const approve = (userCode: string, shown: string) =>
-      box.ok(["device", "approve", userCode], {
-        answers: [
-          {
-            // Up to 0.2.4 the question has the name in it; since then it is on the page above.
-            when: /(?:Is "(.+)" at hand|the name it (?:gives itself|goes by):\n {2}│ "(.+)"\n[^◇]*Is that device at hand), and does it show the check code (\S+)\?[^◇]*$/,
-            type: (m) => {
-              const said = [m[1] ?? m[2], m[3]];
-              assert.deepEqual(said, [laptop.name, shown], `as ${laptop.name} shows it`);
-              return "y";
-            },
-          },
-          { when: PASSPHRASE, type: PASS },
-        ],
-      });
     const ran = await laptop.ok(["device", "join", ...as, "--lan", `${lan}:${port}`], {
       answers,
-      onOutput: (text) => {
-        const [user, check] = [USER_CODE.exec(text)?.[1], CHECK_CODE.exec(text)?.[1]];
-        return user === undefined || check === undefined ? null : approve(user, check);
-      },
+      onOutput: onceShown(box, laptop.name),
     });
     assert.match(ran.stdout, /joined the LAN hub .* connected/);
     const listed = async (d: Device) =>
