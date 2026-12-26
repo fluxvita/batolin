@@ -394,7 +394,7 @@ describe("a session known by its process tree only (4.2, 4.13)", () => {
   // then install the hooks back).
   it("doctor: does not start the local process while disabled", async (t) => {
     const { ctx, connects } = ctxOf(t, "unclaimed");
-    await assert.rejects(doctorReport(ctx, false), LocalUnavailable);
+    await assert.rejects(doctorReport("en", ctx, false), LocalUnavailable);
     assert.ok(connects.length > 0 && connects.every((o) => o.autospawn === false));
   });
 });

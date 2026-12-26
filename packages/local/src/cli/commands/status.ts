@@ -293,7 +293,7 @@ async function localLines(
     if (err instanceof RequestError) return { head: [], tail: [] };
     throw err;
   }
-  const waiting = waitingProposals(s.cloud?.confirmable);
+  const waiting = waitingProposals("en", s.cloud?.confirmable);
   const wildcards = Array.isArray(s.wildcard_seats) ? (s.wildcard_seats as WildcardStatus[]) : [];
   const remote = Array.isArray(s.remote_wildcard_seats)
     ? (s.remote_wildcard_seats as { line: string; prefix: string }[])
