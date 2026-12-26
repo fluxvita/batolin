@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import { hubUserAdd } from "../src/cli/commands/hub-user.ts";
 import { askAboutInvites, askedToOpen } from "../src/cli/commands/invites.ts";
 import { confirmPage } from "../src/cli/confirm-page.ts";
@@ -231,54 +231,86 @@ describe("which seats are opened, asked at a terminal no list is drawn on", () =
   });
 });
 
-describe('batolin hub user add --line with a hub of an earlier batolin (5.11 "一次做完")', () => {
-  // Fails if it is asked for again without the invitation: the account would be there and the
-  // invitation not, and the owner think both done; or if they are not told which computer to upgrade.
-  it("asked for once; which computer to upgrade, and that nothing was done", async (t) => {
+describe('batolin hub user add --line, refused by the hub (5.11 "一次做完")', () => {
+  /** The command with a hub that refuses with `error`: what it was asked for, and what is said. */
+  const refused = async (
+    t: TestContext,
+    error: { code: string; message: string },
+    line?: string,
+  ) => {
     const sb = new Sandbox(t);
     const home = prepareHome(join(sb.home, "home"), undefined, { socket: false }).path;
-    const key = deviceKey(home);
     writeCloudFile(home, {
-      ...{ origin: "https://127.0.0.1:7443", device_id: key.thumbprint, device_name: "box" },
-      ...LAN_PIN,
+      ...{ origin: "https://127.0.0.1:7443", device_id: deviceKey(home).thumbprint },
+      ...{ device_name: "box", ...LAN_PIN },
     });
     createConfirmKey(home, "a passphrase of theirs");
     const file = join(sb.home, "pass");
     writeFileSync(file, "a passphrase of theirs\n", { mode: 0o600 });
-    const asked: { kind: unknown; params: unknown }[] = [];
+    const asked: unknown[] = [];
     const client = {
       caller: { kind: "operator", line: "team" },
-      request: async (op: string, p: { kind?: unknown; params?: unknown }) => {
+      request: async (
+        op: string,
+        p: { kind?: unknown; params?: { invite?: { line?: unknown } } },
+      ) => {
         if (op === "collaborator.list") return { view: "owner", collaborators: [] };
         assert.equal(op, "cloud.propose", "nothing else is done");
-        asked.push({ kind: p.kind, params: p.params });
-        // As pairing.ts of a batolin without it answers.
-        const message = "unknown params: invite";
-        throw new RequestError({ code: "bad_request", message });
+        asked.push([p.kind, p.params?.invite?.line]);
+        throw new RequestError(error);
       },
     };
     const none = { write: () => true };
     const ctx = {
-      ...{ env: { [HOME_ENV]: home }, line: "team", json: false, stdin: {}, stdout: none },
-      ...{ stderr: none, signal: new AbortController().signal, emit: () => assert.fail("done") },
+      ...{ env: { [HOME_ENV]: home }, json: false, stdin: {}, stdout: none, stderr: none },
+      ...{ signal: new AbortController().signal, emit: () => assert.fail("done") },
       ...{ inHostSession: async () => false, connect: async () => client },
+      ...(line === undefined ? {} : { line }),
     };
-    const values = { "passphrase-file": file };
-    await assert.rejects(
-      async () => hubUserAdd.run(ctx as never, { values, positionals: ["alice"] }),
-      (e: Error) => {
-        assert.equal(
-          e.message,
-          "the batolin on the hub's computer cannot do both at once: upgrade it there. Nothing was done, and no account was added",
-        );
-        return true;
-      },
+    let said: RequestError | undefined;
+    try {
+      await hubUserAdd.run(ctx as never, {
+        values: { "passphrase-file": file },
+        positionals: ["alice"],
+      });
+    } catch (err) {
+      said = err as RequestError;
+    }
+    return { asked, code: said?.code, said: said?.message };
+  };
+  const NOTHING = "Nothing was done, and no account was added";
+
+  // Fails if it is asked for again without the invitation: the account would be there and the
+  // invitation not, and the owner think both done; or if they are not told which computer to upgrade.
+  it("a hub of an earlier batolin: asked for once; which computer to upgrade", async (t) => {
+    const r = await refused(t, { code: "bad_request", message: "unknown params: invite" }, "team");
+    assert.equal(
+      r.said,
+      `the batolin on the hub's computer cannot do both at once: upgrade it there. ${NOTHING}`,
     );
-    assert.deepEqual(
-      asked.map((a) => [a.kind, (a.params as { invite: { line: unknown } }).invite.line]),
-      [["user.add", "team"]],
-      "once",
-    );
+    assert.deepEqual(r.asked, [["user.add", "team"]], "once");
+  });
+
+  // Fails if the owner is left to look whether the account was added.
+  it("whatever the reason: the reason, then that nothing was done", async (t) => {
+    const had = "lan:alice has had a device: another one joins by the check code";
+    for (const [error, said] of [
+      [{ code: "not_allowed", message: had }, `${had}. ${NOTHING}`],
+      [{ code: "bad_request", message: "no seat of yours." }, `no seat of yours. ${NOTHING}`],
+      [{ code: "name_taken", message: "x" }, new RegExp(`are taken on team: .*\\. ${NOTHING}$`)],
+      [{ code: "not_joined", message: "x" }, /does not take part in team: nothing was done\./],
+    ] as const) {
+      const r = await refused(t, error, "team");
+      if (typeof said === "string") assert.equal(r.said, said);
+      else assert.match(r.said ?? "", said);
+      assert.equal(r.asked.length, 1);
+    }
+  });
+
+  it("without --line: as the hub says it", async (t) => {
+    const r = await refused(t, { code: "not_allowed", message: "only the administrator" });
+    assert.deepEqual([r.code, r.said], ["not_allowed", "only the administrator"]);
+    assert.deepEqual(r.asked, [["user.add", undefined]]);
   });
 });
 
