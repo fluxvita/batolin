@@ -336,6 +336,13 @@ describe('batolin hub user add --line, refused by the hub (5.11 "一次做完")'
     assert.doesNotMatch(r.said ?? "", /othing was done|no account/);
   });
 
+  // Fails if one that may be there is told as nothing done: they would ask for it a second time.
+  it("asked for, and the answer lost: as it is told, never that nothing was done", async (t) => {
+    const message = "The proposal may have been submitted already: look before submitting it again";
+    const r = await refused(t, { code: "offline", message, sent: true }, "team");
+    assert.deepEqual([r.code, r.said, r.asked.length], ["offline", message, 1]);
+  });
+
   it("without --line: as the hub says it", async (t) => {
     const r = await refused(t, { code: "not_allowed", message: "only the administrator" });
     assert.deepEqual([r.code, r.said], ["not_allowed", "only the administrator"]);

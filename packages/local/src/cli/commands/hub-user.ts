@@ -60,20 +60,24 @@ export function resetCodeText(name: string, code: string): string {
   ].join("\n");
 }
 
-/**
- * A proposal of the administrator's whose confirmation gives a code, here at once: the code, or the
- * exit code when there is none (left pending, rejected, failed), said already.
- */
 const NOTHING_DONE = "Nothing was done, and no account was added";
 
-/** `err`, and that nothing was done: its code, details and advice as they were. */
+/**
+ * `err`, and that nothing was done: its code, details and advice as they were. One that may have
+ * gone out, its answer lost, is left as it is: what became of it is not known.
+ */
 function undone(err: RequestError): RequestError {
+  if (err.code === "offline" && err.details["sent"] !== false) return err;
   const message = `${err.message.replace(/\.$/, "")}. ${NOTHING_DONE}`;
   return err instanceof AdvisedError
     ? new AdvisedError(err.code, message, err.advice)
     : new RequestError({ ...err.details, code: err.code, message });
 }
 
+/**
+ * A proposal of the administrator's whose confirmation gives a code, here at once: the code, or the
+ * exit code when there is none (left pending, rejected, failed), said already.
+ */
 async function codeConfirmed(
   ctx: CommandContext,
   o: {
