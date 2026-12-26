@@ -491,14 +491,14 @@ describe("a line removed elsewhere, and what is said of one removed", () => {
   // that a collaborator's goes by itself; or take what is not of the shape.
   it("ending_lines, in words", () => {
     const at = new Date(2026, 11, 31, 15, 4).getTime();
-    const mine = endingLineText({ line: "team", by: "lap\u001btop", clears_at: at });
+    const mine = endingLineText({ line: "team", by: "lap\u001btop", clears_at: at }, "en");
     assert.match(
       mine,
       /^line team was removed on your computer “lap[^”]*top”: .* on 2026-12-31 15:04\. /,
     );
     assert.ok(!mine.includes("\u001b"));
     assert.match(mine, /batolin line keep team; .*batolin line remove team$/);
-    const theirs = endingLineText({ line: "team", by: null, clears_at: null });
+    const theirs = endingLineText({ line: "team", by: null, clears_at: null }, "en");
     assert.match(theirs, /removed by its owner; what is on this computer stays/);
     const good = { line: "team", by: null, clears_at: null };
     const bad = [null, {}, { ...good, line: "a b" }, { ...good, clears_at: "soon" }];
@@ -512,13 +512,16 @@ describe("a line removed elsewhere, and what is said of one removed", () => {
     const at = new Date(2026, 11, 31, 14, 32).getTime();
     const dev = { line: "team", seat: "dev", queued: 2, drops_at: at };
     assert.equal(
-      undeclaredSeatText(dev, at - 1),
+      undeclaredSeatText(dev, "en", at - 1),
       "seat team:dev is no longer in config.json: its 2 messages are dropped at 14:32; put it back to keep them, or batolin seat rm team:dev to have it done now",
     );
-    assert.match(undeclaredSeatText({ ...dev, queued: 1 }, at - 1), /its 1 message is dropped at/);
-    assert.match(undeclaredSeatText(dev, at), /are dropped once it has stopped;/);
+    assert.match(
+      undeclaredSeatText({ ...dev, queued: 1 }, "en", at - 1),
+      /its 1 message is dropped at/,
+    );
+    assert.match(undeclaredSeatText(dev, "en", at), /are dropped once it has stopped;/);
     assert.equal(
-      undeclaredSeatText({ ...dev, queued: 0 }, at - 1),
+      undeclaredSeatText({ ...dev, queued: 0 }, "en", at - 1),
       "seat team:dev is no longer in config.json",
     );
     const bad = [null, { ...dev, seat: "a b" }, { ...dev, queued: "2" }, { ...dev, drops_at: "x" }];
@@ -532,11 +535,14 @@ describe("a line removed elsewhere, and what is said of one removed", () => {
     const stopped = { line: "team", after: "cleared", why: "config.json is not valid\u001b[2J" };
     const [s, ...more] = stoppedRemovals({ stopped_removals: [stopped, null, { line: "team" }] });
     assert.deepEqual([s, more], [stopped, []]);
-    const said = stoppedRemovalText(stopped);
+    const said = stoppedRemovalText(stopped, "en");
     assert.match(said, /^removing line team stopped half-way: config\.json is not valid/);
     assert.match(said, /its seats and messages are gone already.*goes on by itself/);
     assert.ok(!said.includes("\u001b"));
-    assert.doesNotMatch(stoppedRemovalText({ ...stopped, after: "begun" }), /are gone already/);
+    assert.doesNotMatch(
+      stoppedRemovalText({ ...stopped, after: "begun" }, "en"),
+      /are gone already/,
+    );
     assert.deepEqual(stoppedRemovals({}), []);
   });
 

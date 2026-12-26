@@ -51,8 +51,8 @@ const USER_CODE = /^[BCDFGHJKLMNPQRSTVWXZ]{4}-[BCDFGHJKLMNPQRSTVWXZ]{4}$/;
 export const WITHDRAW_MS = 15_000;
 
 export interface LanJoinOptions {
-  /** The command's (decision 0054); English when not given. */
-  language?: Language;
+  /** The command's: English until it is said in Chinese whole (decision 0054). */
+  language: Language;
   /** The checked data directory. */
   home: string;
   /** The hub's address, https://host:port. */
@@ -126,8 +126,8 @@ export interface LanJoined {
 export function joinedAlready(
   home: string,
   origin: string,
-  account: string | null = null,
-  language: Language = "en",
+  account: string | null,
+  language: Language,
 ): LanJoined | null {
   const say = joinWords(language);
   const address = cloudAddress(origin);
@@ -159,7 +159,7 @@ export function joinedAlready(
 
 /** Joins the LAN hub at `o.origin` and writes cloud.json; or finds it joined already. */
 export async function joinLan(o: LanJoinOptions): Promise<LanJoined> {
-  const language = o.language ?? "en";
+  const language = o.language;
   const say = joinWords(language);
   const address = cloudAddress(o.origin);
   if (o.rejoin === undefined) {
@@ -453,8 +453,8 @@ async function withdrawOnce(
 }
 
 export interface WithdrawOptions {
-  /** The command\'s (decision 0054); English when not given. */
-  language?: Language;
+  /** The command's: English until it is said in Chinese whole (decision 0054). */
+  language: Language;
   /** What the join saw of the network (5.11): to check a hub.moved against. */
   networkId: string;
   epoch: number;
@@ -569,7 +569,7 @@ export async function withdrawDevice(
     }
     if (now() + wait > deadline) return { kind: "not_done", stopped: false };
     o.waiting?.(
-      joinWords(o.language ?? "en")(t.kind === "moving" ? "again_moving" : "again_silent", {
+      joinWords(o.language)(t.kind === "moving" ? "again_moving" : "again_silent", {
         time: until,
       }),
     );
@@ -583,7 +583,7 @@ export async function withdrawDevice(
 }
 
 /** What the person is told of a withdrawal (5.11): done, refused (as the hub said), or not. */
-export function withdrawalSaid(why: string, w: Withdrawal, language: Language = "en"): string {
+export function withdrawalSaid(why: string, w: Withdrawal, language: Language): string {
   const say = joinWords(language);
   if (w.kind === "withdrawn") return say("withdrawn", { why });
   if (w.kind === "not_done") return say(w.stopped ? "still_stopped" : "still_late", { why });

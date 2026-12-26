@@ -29,7 +29,7 @@ export const nameLines = (label: string, name: unknown): string[] => [
 ];
 
 /** A name inside a line of a page, in quotes: a long one cut, and how long it is said. */
-export function short(name: unknown, language: Language = "en"): string {
+export function short(name: unknown, language: Language): string {
   const [first, ...rest] = pieces(inside(name), SHORT_COLUMNS);
   const n = [...String(name)].length;
   if (rest.length === 0) return quoted(name);

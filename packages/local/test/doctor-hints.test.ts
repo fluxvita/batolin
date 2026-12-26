@@ -195,10 +195,13 @@ test("seatChecks: a seat whose launch failed (start_failed)", () => {
   // One that mending its declaration starts, with nothing else to run: no command is given for it.
   const message = "it could write batolin's data; give it another working directory";
   const covers = { code: "start_failed", retry: "none", ...at, reason: SANDBOX_COVERS, message };
-  assert.equal(startFailure(covers, "tester", "default"), `is not started: ${message}`);
+  assert.equal(startFailure(covers, "tester", "default", "en"), `is not started: ${message}`);
   assert.deepEqual(one(covers), [`seat tester on line default is not started: ${message}`]);
   const { message: _m, ...toOthers } = covers;
-  assert.equal(startFailure(toOthers, "tester", "default"), `is not started: ${SANDBOX_COVERS}`);
+  assert.equal(
+    startFailure(toOthers, "tester", "default", "en"),
+    `is not started: ${SANDBOX_COVERS}`,
+  );
   // It did start, each time: no failure to tell of, and still not nothing.
   assert.match(one(many).join("|"), /^[^|]*ended soon after each start \(5 restarts[^|]*$/);
   assert.deepEqual(one({ code: "backoff", until, restarts: 1 }), []);
@@ -342,6 +345,6 @@ test("seatChecks: a seat that only reads for now, three batches in a row", () =>
   );
   for (const other of [null, { note, batches: 2 }, { note: "retrying", batches: 9 }])
     assert.deepEqual(said(other), []);
-  assert.match(hostNote({ note: "retrying", batches: 0 }), /does not answer; it tries again/);
-  assert.equal(hostNote({ note: "later\u001b[2J", batches: 0 }).includes("\u001b"), false);
+  assert.match(hostNote({ note: "retrying", batches: 0 }, "en"), /does not answer; it tries again/);
+  assert.equal(hostNote({ note: "later\u001b[2J", batches: 0 }, "en").includes("\u001b"), false);
 });

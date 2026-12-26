@@ -207,12 +207,21 @@ test("for batolin's tool (seat_socket_for): on any system with such sockets, the
 // it can read goes out with an answer.
 test("why such a seat cannot answer, in its own words", () => {
   for (const why of ["platform", "collaborators", "declared", "socket_path", "socket_failed"]) {
-    for (const said of [blockedNote(why, "opencode"), blockedFinding(why, null, "opencode")]) {
+    for (const said of [
+      blockedNote(why, "en", "opencode"),
+      blockedFinding(why, null, "en", "opencode"),
+    ]) {
       assert.match(said, /batolin's tool does not work for it/);
       assert.doesNotMatch(said, /sandbox|danger-full-access/);
     }
-    assert.doesNotMatch(blockedNote(why, "codex"), /batolin's tool/);
+    assert.doesNotMatch(blockedNote(why, "en", "codex"), /batolin's tool/);
   }
-  assert.match(blockedFinding("collaborators", null, "opencode"), /which can read your files/);
-  assert.match(blockedFinding("platform", null, "codex"), /sandbox is let through on macOS only/);
+  assert.match(
+    blockedFinding("collaborators", null, "en", "opencode"),
+    /which can read your files/,
+  );
+  assert.match(
+    blockedFinding("platform", null, "en", "codex"),
+    /sandbox is let through on macOS only/,
+  );
 });

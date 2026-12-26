@@ -14,7 +14,7 @@ const ABOUT_CHARS = 200;
  * CLI."`, or either alone; a long description cut. Null for neither.
  */
 export function lineWords(w: { title?: unknown; about?: unknown }): string | null {
-  const title = typeof w.title === "string" ? short(w.title) : null;
+  const title = typeof w.title === "string" ? short(w.title, "en") : null;
   const about = typeof w.about === "string" ? cut(w.about) : null;
   if (title === null) return about === null ? null : `, its owner says of it: ${about}`;
   return `, called ${title} by its owner${about === null ? "" : `, who says of it: ${about}`}`;
