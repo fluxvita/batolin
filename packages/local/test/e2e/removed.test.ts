@@ -106,4 +106,67 @@ describe("an account removed from a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     assert.doesNotMatch(stdout, /cleared on/);
     all.done();
   });
+
+  // Fails if the administrator cannot tell whose computer came in, or its person that somebody else
+  // did; if whoever took the code stays on the hub; or if its person cannot come in under the name
+  // they were to have, or finds the other's computer among theirs.
+  it("the pairing code used by somebody else first: removed, and in under the same name", {
+    timeout: 300_000,
+  }, async (t) => {
+    const all = devices(t);
+    const [box, thief, laptop] = ["box", "thief", "laptop"].map((n) => all.device(n)) as [
+      Device,
+      Device,
+      Device,
+    ];
+    const port = await freePort("127.0.0.1");
+    const at = `127.0.0.1:${port}`;
+    await localsUp(all, [box, thief, laptop]);
+    await hubUp(all, box, port);
+    const add = async () => {
+      const { stdout } = await box.ok(["hub", "user", "add", "alice"], { answers: MINE });
+      return /\n {2}([0-9A-Z-]{92})\n/.exec(stdout)?.[1] ?? "";
+    };
+    const join = (d: Device, code: string) =>
+      d.cli(["device", "join", "--lan", at, "--pair", "-", "--name", d.name], {
+        answers: [{ when: /not shown\): $/, type: code }, ...NEW_PASS],
+      });
+    const code = await add();
+    const took = await join(thief, code);
+    assert.equal(took.code, 0, took.stderr);
+    const check = /its check code, ([0-9A-Z]{5}-[0-9A-Z]{5}),/.exec(took.stdout)?.[1] ?? "none";
+    await connected(all, thief);
+    await all.wait("the administrator is told which computer, by its check code", async () => {
+      const { stderr } = await box.ok(["hub", "user", "ls"]);
+      return stderr.includes("lan:alice joined with the pairing code") && stderr.includes(check)
+        ? true
+        : null;
+    });
+    const late = await join(laptop, code);
+    assert.notEqual(late.code, 0);
+    assert.match(late.stderr, /SOMEBODY HAS JOINED WITH THIS PAIRING CODE ALREADY/);
+
+    // All on one computer here: while it is connected, it is the hub's as well as it can tell.
+    await thief.ok(["local", "stop"]);
+    const gone = await all.wait("removed, once it is not connected", async () => {
+      const r = await box.cli(["hub", "user", "remove", "alice"], { answers: MINE });
+      return r.code === 0 ? r : null;
+    });
+    assert.ok(gone.stderr.includes(`check code ${check}`), gone.stderr);
+    assert.match(gone.stderr, /the name "alice" can be given to a new account/);
+    await all.wait("whoever took it finds the computer revoked", async () =>
+      /revoked/.test((await thief.cli(["doctor"])).stdout) ? true : null,
+    );
+
+    const mine = await join(laptop, await add());
+    assert.equal(mine.code, 0, mine.stderr);
+    assert.match(mine.stdout, /This computer is lan:alice's.*It is the account's only device/s);
+    await connected(all, laptop);
+    const own = await laptop.json<{ name: string }[]>(["device", "list"]);
+    assert.deepEqual(
+      own.map((d) => d.name),
+      ["laptop"],
+    );
+    all.done();
+  });
 });
