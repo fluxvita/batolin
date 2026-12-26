@@ -86,6 +86,7 @@ import { operatorOnly, proposalHandlers, proposalState } from "./cloud-proposals
 import { guardConfig, readOnlyModes } from "./config-guard.ts";
 import { ConfigStore, type DeclaredPart } from "./config-store.ts";
 import {
+  type Conn,
   type ConnectionStats,
   Connections,
   type RequestHandler,
@@ -148,6 +149,7 @@ import { notTakenIn, spelledDefault } from "./taken-in.ts";
 import { Transcripts } from "./transcripts.ts";
 import { Undeclared } from "./undeclared.ts";
 import { CountedUsage, NO_USAGE_LIMITS, type UsageLimits } from "./usage.ts";
+import type { WasSeat } from "./was-seat.ts";
 import { derivedSeats, LocalWildcards, rulesAllowName } from "./wildcard.ts";
 import { WindowListening } from "./window-listening.ts";
 import { seatEnv } from "./writable.ts";
@@ -537,6 +539,8 @@ export class LocalProcess {
       isJoined: (line, seat) => this.adapters?.isJoined(line, seat) ?? false,
       leaveJoined: (line, seat) => this.adapters?.leaveJoined(line, seat),
       dropJoins: (host, sessionId) => store?.joins.dropSession(host, sessionId),
+      leftByUnregister: (line, seat, instance) =>
+        this.adapters?.leftByUnregister(line, seat, instance) ?? null,
       takenFrom: (seat, instance, why, start) =>
         this.adapters?.takenFrom(seat, instance, why, start),
       seatNames: (line) => this.status?.seatNames(line) ?? [],
@@ -547,6 +551,8 @@ export class LocalProcess {
       nextFor: (line, seat) => this.adapters?.nextFor(line, seat) ?? null,
       waitToJoin: (session, line, seat) =>
         this.adapters === null ? "unlisted" : this.adapters.waitToJoin(session, line, seat),
+      askNoMore: (session) => this.adapters?.askNoMore(session) ?? null,
+      tellWasSeat: (session) => this.adapters?.tellWasSeat(session) ?? false,
       stopWaiting: (session) => this.adapters?.stopWaiting(session) ?? null,
       ...(this.adapters === null ? {} : { looking: this.adapters.looking }),
       launchedOnly: (host) => extra.config?.view().config?.adapters.get(host)?.claim === "launched",
@@ -606,6 +612,7 @@ export class LocalProcess {
       store === null
         ? null
         : new Messages({
+            wasSeat: (conn: Conn) => this.wasSeatOf(conn),
             upstream: () => this.cloud?.upstream() ?? upstreamIn(this.paths.home),
             store,
             rules: refuseWhileRemoving(extra.rules ?? DEFAULT_RULES_SOURCE, isRemoving),
@@ -1231,7 +1238,7 @@ export class LocalProcess {
         paused_accounts: [],
         ...(caller.kind === "operator"
           ? {
-              joins_refused: this.adapters?.joined.refused().slice(0, REFUSED_MAX) ?? [],
+              joins_refused: this.adapters?.joinsRefused().slice(0, REFUSED_MAX) ?? [],
               ending_lines: this.endingLines?.list() ?? [],
               undeclared_seats: this.undeclared?.list() ?? [],
               for_you: store?.forPerson.counts() ?? { unread: 0, questions: 0 },
@@ -1428,6 +1435,8 @@ export class LocalProcess {
           // 4.2: a session whose seat went to another while it was closed is told so at its start.
           const id = caller.kind === "unclaimed" ? this.callers.sessionIdOf(conn) : null;
           const superseded = id === null ? null : (store?.joins.supersededSeat(id) ?? null);
+          // And one still named for a seat it is not any more, for whatever reason (#866).
+          const was = caller.kind === "unclaimed" ? this.wasSeatOf(conn) : null;
           // 4.13: a session whose line was removed under it, by the command it runs. Its hook
           // takes that itself (inbox.take): it would not show it from here.
           const gone =
@@ -1438,6 +1447,7 @@ export class LocalProcess {
             fields: {
               ...{ ...extra?.fields, ...fields, ...agent },
               ...(superseded === null ? {} : { superseded }),
+              ...(was === null ? {} : { was_seat: was }),
               ...(gone === null ? {} : { line_removed: { line: gone.line, seat: gone.seat } }),
             },
             written: (ok) => {
@@ -1728,6 +1738,13 @@ export class LocalProcess {
       onChanged: (host) => this.adapters?.instancesAnew(host),
       onFailed: record,
     });
+  }
+
+  /** The seat that a connection's session is named for and is not any more (4.2 "离开", #866). */
+  private wasSeatOf(conn: Conn): WasSeat | null {
+    const session = this.callers.hostSessionOf(conn);
+    if (session === null || session.host === null || session.sessionId === null) return null;
+    return this.adapters?.wasSeat(session.host, session.sessionId) ?? null;
   }
 
   /**

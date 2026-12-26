@@ -163,7 +163,10 @@ export function clientExchange(endpoint: Endpoint = {}): Exchange {
           replies.push({ ok: false, code: error.code });
         }
       }
-      return Object.assign(replies, { caller: client.caller, superseded: client.superseded });
+      return Object.assign(replies, {
+        ...{ caller: client.caller, superseded: client.superseded },
+        wasSeat: client.wasSeat,
+      });
     } catch (error) {
       throw signal.aborted ? signal.reason : error;
     } finally {

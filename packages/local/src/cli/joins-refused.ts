@@ -5,6 +5,7 @@ import type { JoinRefused } from "../local/joined-sessions.ts";
 import { inCurly, quoted } from "../names.ts";
 import { allSeen, seen } from "../seen.ts";
 import { quoteWord } from "../ui/shell.ts";
+import { readWasSeat, wasSeatNote } from "./was-seat.ts";
 import { type Language, ours } from "./words/catalogue.ts";
 import { sharedWords } from "./words/shared.ts";
 
@@ -31,6 +32,11 @@ export function joinRefusedLine(r: JoinRefused, holder: string | null, language:
     who: say("session", { host: seen(r.host), name: name === null ? seen(id) : named(name) }),
     seat: `${seen(line)}:${seen(seat)}`,
   };
+  // Named for it still: with what the local process says of the seat now.
+  const was = readWasSeat(r);
+  if (was !== null && (reason === "left" || reason === "unregistered")) {
+    return say("was_named", { who: its.who, why: ours(wasSeatNote(was, language)) });
+  }
   const command = allSeen(`${id}${line}${seat}`)
     ? `batolin seat rebind ${seat} ${quoteWord(id)} --line ${line}`
     : "batolin seat rebind";
@@ -44,8 +50,6 @@ export function joinRefusedLine(r: JoinRefused, holder: string | null, language:
       });
     case "rebound":
       return say("join_rebound", { ...its, command });
-    case "left":
-      return say("join_left", its);
     case "admin":
       return say("join_admin", { ...its, command });
     case "line_missing":
