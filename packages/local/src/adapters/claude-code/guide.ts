@@ -26,7 +26,9 @@ What you will be asked
   prompt.
 What it costs
   Each batch of messages a session works on is a turn on that account, as if you had typed.`,
-    zh: `Claude Code
+    zh: [
+      "32449173",
+      `Claude Code
 
 接入
   btl start                     列出你的账号，默认账号已经勾上
@@ -44,5 +46,6 @@ What it costs
   batolin 要在一个新目录里启动席位之前，你先在那里执行一次 claude，接受信任的提示。
 花不花额度
   会话每处理一批消息，就用一轮那个账号的额度，和你自己打字一样。`,
+    ],
   },
 };
