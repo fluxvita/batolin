@@ -1,4 +1,4 @@
-// `batolin reply <id> [--urgent] [--as-person]` (4.6, 4.13): the reply line of a delivered message. The body is read from
+// `batolin reply <id> [--urgent] [--mark <mark>] [--as-person]` (4.6, 4.13): the reply line of a delivered message. The body is read from
 // standard input (so the shell expands nothing in it), and goes to the message's sending seat,
 // seat.<sender>, or to the person who sent it, person.<id> (0042), with reply_to: whether the message was sent to you or on a Thread (to answer on
 // the Thread, batolin send <subject>). The sender is read from the stored message (msg.get with
@@ -8,15 +8,19 @@
 // checked as any (4.5, 6.2). By an operator it is a person's message, under send's check (0042).
 
 import { encodeSegment, LOCAL_PERSON } from "@fluxvita/batolin-protocol/subjects.ts";
-import { RequestError } from "../../client.ts";
+import { type Client, RequestError } from "../../client.ts";
 import { type Command, UsageError } from "../command.ts";
 import { listenHere, onlyAgy } from "../listening.ts";
+import { withCommand } from "../marker-for-id.ts";
 import {
+  asInput,
   asWhom,
   bodyOrRefused,
   emitSent,
+  markOf,
   type SentResult,
   sayNoAnswer,
+  sayUnmarked,
   settled,
   whereAnswered,
 } from "./send.ts";
@@ -30,45 +34,70 @@ function answered(
   return typeof from.user === "string" ? `person.${encodeSegment(from.user)}` : LOCAL_PERSON;
 }
 
+export interface Answered {
+  /** The message's whole id: what was given may be a short one (4.6, 0037). */
+  id: string;
+  /** The subject an answer goes to. */
+  to: string;
+  from: { kind?: string; name?: string; user?: string | null };
+}
+
+/**
+ * Whom an answer to message `id` goes to, looked up without reading it. `command`: what is named
+ * instead where a marker was given for an id.
+ */
+export async function answeredBy(
+  client: Pick<Client, "request">,
+  id: string,
+  signal: AbortSignal,
+  command: string,
+): Promise<Answered> {
+  let message: { id?: string; from?: Answered["from"] };
+  try {
+    message = (await client.request(
+      "msg.get",
+      { message_id: id, as: "object", mark_read: false },
+      { signal },
+    )) as typeof message;
+  } catch (err) {
+    if (err instanceof RequestError && err.code === "not_allowed") {
+      throw new RequestError({ code: "not_found", message: `no message ${id}` });
+    }
+    throw withCommand(err, command);
+  }
+  const from = message.from ?? {};
+  const to = answered(from);
+  if (to === null) {
+    const who = from.kind === "source" ? `the source ${from.name ?? ""}` : "batolin itself";
+    throw new RequestError({
+      code: "not_allowed",
+      message: `message ${id} is from ${who}, which cannot receive messages`,
+    });
+  }
+  return { id: message.id ?? id, to, from };
+}
+
 export const reply: Command = {
   name: "reply",
   summary: "reply to a message's sending seat, or to the person who sent it, from standard input",
-  usage: "batolin reply <id> [--urgent] [--as-person] [--listen]",
+  usage: "batolin reply <id> [--urgent] [--mark progress|question|done] [--as-person] [--listen]",
   options: {
     "as-person": { type: "boolean" },
     urgent: { type: "boolean" },
+    mark: { type: "string" },
     listen: { type: "boolean" },
   },
   async run(ctx, { values, positionals }) {
     const [id, ...rest] = positionals;
-    if (id === undefined || rest.length > 0) throw new UsageError("give one message id");
+    if (id === undefined) throw new UsageError("give one message id");
+    if (rest.length > 0) throw asInput(ctx, "reply", id, values);
     if (values["listen"] === true) onlyAgy(ctx, "--listen");
+    const mark = markOf(values);
     const client = await ctx.connect();
     asWhom(ctx, client, values["as-person"] === true);
-    let message: { id?: string; from?: { kind?: string; name?: string; user?: string | null } };
-    try {
-      message = (await client.request(
-        "msg.get",
-        { message_id: id, as: "object", mark_read: false },
-        { signal: ctx.signal },
-      )) as typeof message;
-    } catch (err) {
-      if (err instanceof RequestError && err.code === "not_allowed") {
-        throw new RequestError({ code: "not_found", message: `no message ${id}` });
-      }
-      throw err;
-    }
-    const from = message.from;
-    const to = answered(from);
-    if (to === null) {
-      const who = from?.kind === "source" ? `the source ${from.name ?? ""}` : "batolin itself";
-      throw new RequestError({
-        code: "not_allowed",
-        message: `message ${id} is from ${who}, which cannot receive messages`,
-      });
-    }
+    const { id: whole, to, from } = await answeredBy(client, id, ctx.signal, "reply");
     const body = bodyOrRefused(await ctx.readStdin());
-    if (from?.kind === "seat") await sayNoAnswer(ctx, client, from.name ?? "");
+    if (from.kind === "seat") await sayNoAnswer(ctx, client, from.name ?? "");
     let result: SentResult;
     try {
       result = (await client.request(
@@ -77,8 +106,9 @@ export const reply: Command = {
         {
           subject: to,
           body,
-          reply_to: message.id ?? id,
+          reply_to: whole,
           ...(values["urgent"] === true ? { urgent: true } : {}),
+          ...mark,
         },
         { signal: ctx.signal },
       )) as SentResult;
@@ -91,8 +121,9 @@ export const reply: Command = {
       }
       throw err;
     }
-    if (from?.kind === "seat") await settled(ctx, client, result, from.name ?? "");
+    if (from.kind === "seat") await settled(ctx, client, result, from.name ?? "");
     emitSent(ctx, client, result);
+    sayUnmarked(ctx, mark.mark, result);
     await whereAnswered(ctx, client, result.id);
     return values["listen"] === true ? listenHere(ctx, true) : undefined;
   },

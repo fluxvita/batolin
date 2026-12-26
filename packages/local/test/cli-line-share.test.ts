@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
+import { validateRules } from "@fluxvita/batolin-protocol/rules.ts";
 import { pulledHere } from "../src/cli/cloud-lines.ts";
+import { cameAlongText, willComeAlong } from "../src/cli/coming-along.ts";
 import type { CommandContext } from "../src/cli/command.ts";
-import { UsageError } from "../src/cli/command.ts";
+import { EXIT, UsageError } from "../src/cli/command.ts";
 import {
   deviceLines,
   deviceLinesAdd,
@@ -13,7 +15,10 @@ import {
   deviceLinesRemove,
 } from "../src/cli/commands/device-lines.ts";
 import { checkShared, lineShare, lineShareCommand } from "../src/cli/commands/line-share.ts";
-import type { Client, RequestError } from "../src/client.ts";
+import { confirmPage } from "../src/cli/confirm-page.ts";
+import { shownUpstream } from "../src/cli/proposal-wait.ts";
+import type { Language } from "../src/cli/words/catalogue.ts";
+import { type Client, RequestError } from "../src/client.ts";
 import { RULES_TEXT_MAX_BYTES } from "../src/rules-text.ts";
 import { Sandbox } from "./helpers.ts";
 
@@ -27,7 +32,7 @@ const code = (c: string) => (e: unknown) => (e as RequestError).code === c;
 describe("line share's checks (5.10)", () => {
   // Fails if rules the control plane takes are refused here.
   it("taken: valid rules, the hub bound", () => {
-    checkShared("team", '{"version": 1}');
+    checkShared("team", '{"version": 1}', "en");
     checkShared(
       "team",
       JSON.stringify({
@@ -35,6 +40,7 @@ describe("line share's checks (5.10)", () => {
         star: { hub: "orch" },
         devices: [{ device: K1, match: ["orch"] }],
       }),
+      "en",
     );
   });
 
@@ -42,12 +48,15 @@ describe("line share's checks (5.10)", () => {
   // not bound (or bound to another name), too long, default, not a name.
   it("refused before anything is submitted", () => {
     assert.throws(
-      () => checkShared("team", '{"version": 1, "nope": 1}'),
+      () => checkShared("team", '{"version": 1, "nope": 1}', "en"),
       (e: RequestError) => e.code === "bad_request" && Array.isArray(e.details["problems"]),
     );
-    assert.throws(() => checkShared("team", '{"version": 1, "version": 1}'), code("bad_request"));
     assert.throws(
-      () => checkShared("team", JSON.stringify({ version: 2, star: { hub: "orch" } })),
+      () => checkShared("team", '{"version": 1, "version": 1}', "en"),
+      code("bad_request"),
+    );
+    assert.throws(
+      () => checkShared("team", JSON.stringify({ version: 2, star: { hub: "orch" } }), "en"),
       (e: RequestError) => e.code === "bad_request" && /\/star\/hub/.test(e.message),
     );
     assert.throws(
@@ -59,13 +68,14 @@ describe("line share's checks (5.10)", () => {
             star: { hub: "orch" },
             devices: [{ device: K1, match: ["dev"] }],
           }),
+          "en",
         ),
       code("bad_request"),
     );
     const long = `{"version": 1, "names": ["${"a".repeat(RULES_TEXT_MAX_BYTES)}"]}`;
-    assert.throws(() => checkShared("team", long), /longer than 256 KiB/);
-    assert.throws(() => checkShared("default", '{"version": 1}'), code("bad_request"));
-    assert.throws(() => checkShared("no such", '{"version": 1}'), UsageError);
+    assert.throws(() => checkShared("team", long, "en"), /longer than 256 KiB/);
+    assert.throws(() => checkShared("default", '{"version": 1}', "en"), code("bad_request"));
+    assert.throws(() => checkShared("no such", '{"version": 1}', "en"), UsageError);
   });
 });
 
@@ -81,6 +91,7 @@ function runner(t: TestContext, env: NodeJS.ProcessEnv = {}) {
     },
   } as unknown as Client;
   const ctx = {
+    language: async () => "en",
     env: { BATOLIN_HOME: sb.home, PATH: "/usr/bin:/bin", ...env },
     stdin: Readable.from([]),
     stdout: new PassThrough(),
@@ -158,7 +169,7 @@ describe("line share and device lines: who, and the file (4.13, 4.2)", () => {
 function pulling(
   t: TestContext,
   pendingFor: number,
-  o: { lines?: string[]; decided?: Record<string, unknown> } = {},
+  o: { lines?: string[]; decided?: Record<string, unknown>; words?: object | null } = {},
 ) {
   const r = runner(t);
   const asked: string[] = [];
@@ -173,6 +184,10 @@ function pulling(
         return {
           cloud: { device_id: K1, lines: [...(o.lines ?? []), ...(joined ? ["team"] : [])] },
         };
+      }
+      if (op === "line.describe") {
+        if (o.words === null) throw new RequestError({ code: "unknown_op", message: "unknown" });
+        return o.words ?? { title: null, about: null, by: null, at: null, pending: false };
       }
       if (op === "cloud.propose") {
         proposed.push(params as Record<string, unknown>);
@@ -201,10 +216,10 @@ describe("waiting for a line's rules to be pulled here (5.0)", () => {
     const p = pulling(t, 3);
     p.join();
     const deps = { sleep: async () => {} };
-    assert.equal(await pulledHere(p.ctx, p.client, "team", deps), true);
+    assert.equal(await pulledHere(p.ctx, p.client, "team", "en", deps), true);
     assert.equal(p.asked.filter((o) => o === "line.list").length, 4);
     const never = pulling(t, 0);
-    assert.equal(await pulledHere(never.ctx, never.client, "team", deps), false);
+    assert.equal(await pulledHere(never.ctx, never.client, "team", "en", deps), false);
   });
 
   // Fails if line share returns before the line's rules are pulled here (the draft's base not
@@ -215,6 +230,39 @@ describe("waiting for a line's rules to be pulled here (5.0)", () => {
     const share = lineShareCommand({ sleep: async () => {} });
     await share.run(p.ctx, { values: {} as never, positionals: ["team"] });
     assert.equal(p.asked.filter((o) => o === "line.list").length, 3);
+  });
+
+  // Fails if the line's name and description are not shown in full, with who will see them, before
+  // the share is submitted; if the share does not say which it showed; or if it says so of none.
+  it("line share shows the name and description that go with it", async (t) => {
+    const about = `Ships "it" ${"x".repeat(300)}`;
+    const at = "2026-12-26T10:00:00.000Z";
+    const run = async (words: object | null) => {
+      const p = pulling(t, 0, { words });
+      writeFileSync(p.rulesFile("team"), '{"version": 1}', { mode: 0o600 });
+      const err: string[] = [];
+      let before = "";
+      const { client } = p;
+      const request = client.request.bind(client);
+      client.request = (async (op: string, params?: Record<string, unknown>) => {
+        if (op === "cloud.propose") before = err.join("");
+        return request(op, params);
+      }) as Client["request"];
+      const ctx = { ...p.ctx, stderr: { write: (t: string) => err.push(t) } } as never;
+      await lineShareCommand({ sleep: async () => {} }).run(ctx, {
+        values: {} as never,
+        positionals: ["team"],
+      });
+      return { before, described: p.proposed[0]?.["described"] };
+    };
+    const some = await run({ title: "Release team", about, by: null, at, pending: false });
+    assert.equal(some.described, at);
+    assert.ok(some.before.includes('  name: "Release team"\n'), some.before);
+    assert.ok(some.before.includes(`  about: "Ships \\"it\\" ${"x".repeat(300)}"\n`), some.before);
+    assert.match(some.before, /Everyone who takes part in the line sees them/);
+    for (const none of [null, { title: null, about: null, by: null, at, pending: false }]) {
+      assert.deepEqual(await run(none), { before: "", described: undefined });
+    }
   });
 
   // Fails if device lines add returns before the line's rules are pulled here.
@@ -366,6 +414,7 @@ describe("device lines remove: here at once (0035)", () => {
     let told = false;
     const out: unknown[] = [];
     const ctx = {
+      language: async () => "en",
       env: { BATOLIN_HOME: sb.home, PATH: "/usr/bin:/bin" },
       stdin: Readable.from([]),
       stdout: new PassThrough(),
@@ -394,5 +443,150 @@ describe("device lines remove: here at once (0035)", () => {
       /no longer takes part in team here; .* is told when it is reached/,
     );
     assert.match(String(out[1]), /no longer takes part in team; its names there are released/);
+  });
+});
+
+describe("line share and device lines add at a Chinese terminal (0054)", () => {
+  const HAN = /\p{Script=Han}/u;
+  /** As pulling, at such a terminal: what is written to standard error, and the results' text. */
+  function there(t: TestContext, o: Parameters<typeof pulling>[2] = {}, language: Language = "zh") {
+    const r = pulling(t, 0, o);
+    const [err, out]: [string[], string[]] = [[], []];
+    /** What had been written when the proposal was submitted. */
+    let before = "";
+    const request = r.client.request.bind(r.client);
+    r.client.request = (async (op: string, ...rest: [Record<string, unknown>]) => {
+      if (op === "cloud.propose") before = err.join("");
+      return request(op, ...rest);
+    }) as typeof r.client.request;
+    const ctx = r.ctx as unknown as Record<string, unknown>;
+    ctx["language"] = async () => language;
+    ctx["json"] = false;
+    ctx["emit"] = (_: unknown, text: () => string) => out.push(text());
+    r.ctx.stderr.on?.("data", (d: Buffer) => err.push(d.toString()));
+    return { ...r, err, out, before: () => before };
+  }
+
+  // Fails if who will see the line's name and description is not told before it is shared, or not
+  // how to change them first; or part of what is said there is English.
+  it("what everyone will see is told first, then the result", async (t) => {
+    const words = { title: "官网改版", about: "only ours", by: "person", at: "a", pending: false };
+    const r = there(t, { words });
+    writeFileSync(r.rulesFile("team"), '{"version": 1}', { mode: 0o600 });
+    const run = lineShareCommand({ sleep: async () => {} });
+    assert.equal(await run.run(r.ctx, { values: {} as never, positionals: ["team"] }), EXIT.ok);
+    assert.equal(
+      r.before(),
+      [
+        "共享 team 时，它的名称和说明会一起放上去，参加这条 line 的人都看得到：",
+        '  名称："官网改版"',
+        '  说明："only ours"',
+        "想先改，这次就不要确认：执行 batolin line describe team 改好，再共享一次。",
+        "",
+      ].join("\n"),
+    );
+    assert.match(
+      r.out[0] ?? "",
+      /^要把 team 放到云端上，到这里确认：\n {2}https:\/\/c\.example\S+\n在等确认……/,
+    );
+    assert.match(
+      r.out[1] ?? "",
+      /^team 已经放到云端上，这台电脑参加了它（已确认）。lines\/team\/rules\.json /,
+    );
+    for (const l of [...r.err, ...r.out].join("\n").split("\n"))
+      if (l.trim() !== "" && !/^ {2}http/.test(l)) assert.match(l, HAN, l);
+  });
+
+  // Fails if what is on the screen changes in either language: read both, side by side
+  // (test/fixtures/line-share.*.txt; BATOLIN_TEST_WRITE=1 writes them anew).
+  it("the whole screen, as kept: before it is confirmed, and after", async (t) => {
+    const drawn: string[][] = [];
+    for (const language of ["en", "zh"] as const) {
+      const words = { title: "Website", about: "the new home page", by: "person", at: "a" };
+      const r = there(t, { words: { ...words, pending: false } }, language);
+      const rules = JSON.stringify({ version: 2, sources: { ci: { publish: ["t.ci.>"] } } });
+      writeFileSync(r.rulesFile("team"), rules, { mode: 0o600 });
+      const run = lineShareCommand({ sleep: async () => {} });
+      await run.run(r.ctx, { values: {} as never, positionals: ["team"] });
+      const at = shownUpstream("the hub", language);
+      const parsed = validateRules(rules, "team", "rules.json").rules;
+      const names = [
+        { kind: "seat", name: "dev" },
+        { kind: "seat", name: "test" },
+        { kind: "source", name: "ci" },
+      ];
+      const came = {
+        registered: ["dev", "test"],
+        not_registered: [
+          { kind: "source", name: "ci", reason: "not_allowed" },
+          { kind: "seat", name: "old", reason: "no_answer" },
+        ],
+      };
+      const page = {
+        kind: "line.create",
+        proposal_id: "P".repeat(22),
+        initiator: { user: "lan:alice", device: K1, device_name: "laptop" },
+        params: { name: "team", rules, joining: { device: K1, name: "laptop" } },
+      };
+      const screen = [
+        "# before it is confirmed",
+        ...willComeAlong({ names } as never, "team", at, language, parsed, "<this device>"),
+        r.before().trimEnd(),
+        ...confirmPage(page, language),
+        "",
+        "# on a public deployment, where it is confirmed on its page",
+        r.out[0] ?? "",
+        "",
+        "# after it",
+        r.out[1] ?? "",
+        ...cameAlongText(came as never, at, language),
+        "",
+      ].join("\n");
+      const file = new URL(`./fixtures/line-share.${language}.txt`, import.meta.url);
+      if (process.env["BATOLIN_TEST_WRITE"] === "1") writeFileSync(file, screen);
+      assert.equal(screen, readFileSync(file, "utf8"), language);
+      drawn.push(screen.split("\n"));
+    }
+    assert.equal(drawn[0]?.length, drawn[1]?.length, "line for line");
+  });
+
+  // Fails if a proposal refused, or a mistake in the command, is English there.
+  it("refused, and wrong", async (t) => {
+    const no = there(t, { decided: { state: "rejected" } });
+    writeFileSync(no.rulesFile("team"), '{"version": 1}', { mode: 0o600 });
+    const share = lineShareCommand({ sleep: async () => {} });
+    const said = (r: ReturnType<typeof there>, command: typeof share, ...positionals: string[]) =>
+      command.run(r.ctx, { values: {} as never, positionals }).then(
+        () => assert.fail("not refused"),
+        (e: Error) => e.message,
+      );
+    assert.equal(
+      await said(no, share, "team"),
+      "把 team 放到云端上：rejected。什么都没有变。team 还只在这台电脑上。",
+    );
+    assert.equal(
+      await said(there(t), share, "default"),
+      "line default 没有规则文件，没法共享（lines/default/rules.json）",
+    );
+    assert.equal(await said(there(t), share, "a b"), '"a b" 不能当 line 的名字');
+    assert.equal(
+      await said(there(t, { lines: ["team"] }), share, "team"),
+      "line team 已经在云端上。要改它的规则，用 rules push",
+    );
+    // Fails if the problems of the file, which are English still, come with nothing said of that.
+    const bad = there(t);
+    writeFileSync(bad.rulesFile("team"), '{"version": 1, "names": "x"}', { mode: 0o600 });
+    assert.equal(
+      await said(bad, share, "team"),
+      "team 的规则文件有错，什么都没有提交（上面几条是英文）",
+    );
+    assert.match(bad.err.join(""), /^lines\/team\/rules\.json\S* error: /);
+    assert.deepEqual(bad.proposed, [], "nothing submitted");
+    const add = deviceLinesChangeCommand("add", { sleep: async () => {} });
+    assert.equal(await said(there(t), add), "至少写一条 line");
+    assert.equal(await said(there(t, { lines: ["team"] }), add, "team"), "这台电脑已经参加了 team");
+    const part = there(t);
+    await add.run(part.ctx, { values: {} as never, positionals: ["team"] });
+    assert.match(part.out.at(-1) ?? "", /^这台电脑参加了 team（已确认）$/);
   });
 });

@@ -389,6 +389,7 @@ export async function computer(
         stderr: new PassThrough(),
         signal: new AbortController().signal,
         json: true,
+        language: async () => "en",
         inHostSession: async () => false,
         connect: operator,
         emit: (r: unknown) => results.push(r),

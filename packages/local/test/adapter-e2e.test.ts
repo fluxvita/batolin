@@ -12,6 +12,7 @@ import {
   identity,
   inProcessWithStore,
   Sandbox,
+  STAND_IN_PID,
   until,
   writeFileSync,
 } from "./helpers.ts";
@@ -52,7 +53,7 @@ async function rig(t: TestContext) {
   const host = new FakeHost();
   host.next = {
     sessionId: "s-dev",
-    pid: 4242,
+    pid: STAND_IN_PID,
     kind: "background",
     name: "default:dev",
     status: "idle",
@@ -113,7 +114,10 @@ describe("a real adapter loop against the local process (4.8, 4.14)", () => {
   // between the adapter's loop and the local process.
   it("launch, started, claim, stop, exited", async (t) => {
     const prepared = new FakeHost();
-    prepared.next = { ...bgSession("s-dev", 4242, "default:dev", "busy"), shortId: "abc12345" };
+    prepared.next = {
+      ...bgSession("s-dev", STAND_IN_PID, "default:dev", "busy"),
+      shortId: "abc12345",
+    };
     const {
       local,
       store,
@@ -139,7 +143,7 @@ describe("a real adapter loop against the local process (4.8, 4.14)", () => {
     // The launcher starts dev through the adapter; adapter.started binds the instance.
     await until(() => seat("dev")?.sessionId === "s-dev", 10_000);
     const dev = seat("dev");
-    assert.equal(dev?.hostPid, 4242);
+    assert.equal(dev?.hostPid, STAND_IN_PID);
     assert.equal(dev?.hostId, "abc12345");
     assert.ok(
       host.commands.some((c) => c.args.includes("--bg")),
@@ -150,12 +154,12 @@ describe("a real adapter loop against the local process (4.8, 4.14)", () => {
       await adapter.scanOnce();
       return (await status("dev"))?.["state"] === "working";
     }, 10_000);
-    assert.equal(local.adapters?.byPid(4242)?.claimed?.seat, "dev");
+    assert.equal(local.adapters?.byPid(STAND_IN_PID)?.claimed?.seat, "dev");
 
     // A session a person opened, named by the convention, is claimed.
     host.sessions.push({
       sessionId: "s-pal",
-      pid: 4343,
+      pid: STAND_IN_PID + 1,
       kind: "interactive",
       name: "default:pal",
       status: "idle",
@@ -198,7 +202,7 @@ describe("a real adapter loop against the local process (4.8, 4.14)", () => {
     ] as string;
     await until(() => r.host.writes.some((w) => w.text.includes("do it now")));
     assert.equal(r.host.writes[0]?.mode, "now");
-    assert.equal(r.host.writes[0]?.pid, 4242);
+    assert.equal(r.host.writes[0]?.pid, STAND_IN_PID);
     await until(() => r.store.messaging.delivery(id, "dev")?.stage === "handed");
     // The host takes the turn it woke: busy in its list.
     const dev = r.host.sessions.find((x) => x.sessionId === "s-dev");
@@ -282,10 +286,10 @@ describe("a real adapter loop against the local process (4.8, 4.14)", () => {
     await u.hello({ session_hint: { host: "claude-code", session_id: "s-pal" } });
     const reg = ok(await u.request("seat.register", { name: "pal" }));
     assert.equal(r.instance("pal")?.hostEnv, null, "no adapter serves it yet");
-    r.host.sessions.push({ ...bgSession("s-pal", 4545, "pal", "idle"), state: "done" });
+    r.host.sessions.push({ ...bgSession("s-pal", STAND_IN_PID + 2, "pal", "idle"), state: "done" });
     await until(async () => {
       await r.adapter.scanOnce();
-      return r.instance("pal")?.hostPid === 4545;
+      return r.instance("pal")?.hostPid === STAND_IN_PID + 2;
     }, 10_000);
     await until(async () => {
       await r.adapter.scanOnce();
@@ -298,7 +302,7 @@ describe("a real adapter loop against the local process (4.8, 4.14)", () => {
     await orch.hello({ credential });
     ok(await orch.request("msg.publish", { subject: "seat.pal", body: "over to you" }));
     await until(() => r.host.writes.some((w) => w.text.includes("over to you")), 10_000);
-    assert.equal(r.host.writes.find((w) => w.text.includes("over to you"))?.pid, 4545);
+    assert.equal(r.host.writes.find((w) => w.text.includes("over to you"))?.pid, STAND_IN_PID + 2);
     // The session keeps its credential.
     const again = await r.sb.raw();
     t.after(() => again.close());

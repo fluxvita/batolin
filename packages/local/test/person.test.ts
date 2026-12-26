@@ -133,6 +133,21 @@ describe("a person's message in the session (4.6)", () => {
     );
   });
 
+  // Fails if a person's mark is kept but not shown to the seat, or the mark of a seat's answer by
+  // batolin reply is lost on the way to the person.
+  it("a mark: shown to the seat; and on the answer", async (t) => {
+    const { w, write, take } = await rig(t);
+    const { id } = ok(await write({ mark: "question" })) as { id: string };
+    const [batch] = await take();
+    assert.match(batch?.text ?? "", /^mark: question$/m);
+    const { credential } = w.store.identities.issueCredential("seat", "default", "dev");
+    const env = { BATOLIN_HOME: w.sb.home, BATOLIN_CREDENTIAL: credential, PATH: "/usr/bin:/bin" };
+    const r = await cli(["reply", id.slice(-8), "--mark", "done"], env);
+    assert.equal(r.code, EXIT.ok, r.err);
+    const m = w.store.getMessage(r.out.trim());
+    assert.deepEqual([m?.subject, m?.mark], ["person.local", "done"]);
+  });
+
   // Fails if a person's messages wake a seat without end, or count against another sender's limit.
   it("person_seat_hour: past it, passive and said", async (t) => {
     const { w, write } = await rig(t);
@@ -293,6 +308,7 @@ describe("batolin send by a person", () => {
       const asked: string[] = [];
       const ctx = {
         stderr: { write: (s: string) => (err += s) },
+        ...{ stdout: {}, env: {}, json: false },
         signal: new AbortController().signal,
       } as unknown as Parameters<typeof settled>[0];
       const client = {

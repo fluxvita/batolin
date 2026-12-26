@@ -56,6 +56,8 @@ function source() {
   let lines = ["a", "b"];
   let inbox: Inbox = { rev: 0, proposals: [], joins: [] };
   const revListeners = new Set<() => void>();
+  let forYou = { unread: 1, questions: 1 };
+  const forYouListeners = new Set<(now: typeof forYou) => void>();
   const s: BoardSource = {
     follow: async (line, onEvent) => {
       opens.push(line);
@@ -78,6 +80,11 @@ function source() {
       revListeners.add(l);
       return () => revListeners.delete(l);
     },
+    forYou: async () => forYou,
+    onForYou: (l) => {
+      forYouListeners.add(l);
+      return () => forYouListeners.delete(l);
+    },
   };
   return {
     s,
@@ -90,6 +97,11 @@ function source() {
       inbox = i;
       for (const l of revListeners) l();
     },
+    setForYou: (now: typeof forYou) => {
+      forYou = now;
+      for (const l of forYouListeners) l(now);
+    },
+    followsForYou: () => forYouListeners.size,
   };
 }
 
@@ -100,6 +112,52 @@ const settle = async () => {
 const state = (seat: string, value: string) => ({ event: "state", status: { seat, state: value } });
 
 describe("board.follow (4.13)", () => {
+  // Fails if a board is not given how many of the seats' messages to the person there are (0055),
+  // first and at each change; or it is still followed with no board left.
+  it("for_you: in the result, and pushed as it changes", async () => {
+    const src = source();
+    const boards = new Boards(src.s, clock().timers);
+    const [one, two]: [Event[], Event[]] = [[], []];
+    const first = await boards.open({ lines: "all" }, (e) => one.push(e));
+    assert.deepEqual((first.result as Event)["for_you"], { unread: 1, questions: 1 });
+    src.setForYou({ unread: 0, questions: 1 });
+    const second = await boards.open({ lines: ["a"] }, (e) => two.push(e));
+    assert.deepEqual((second.result as Event)["for_you"], { unread: 0, questions: 1 });
+    src.setForYou({ unread: 2, questions: 1 });
+    const told = (events: Event[]) => events.filter((e) => e["type"] === "for_you");
+    assert.deepEqual(told(one), [
+      { type: "for_you", unread: 0, questions: 1 },
+      { type: "for_you", unread: 2, questions: 1 },
+    ]);
+    assert.deepEqual(told(two), [{ type: "for_you", unread: 2, questions: 1 }]);
+    first.board.close();
+    second.board.close();
+    assert.equal(src.followsForYou(), 0);
+  });
+
+  // Fails if a board that opens while the first asks is given nothing; or the answer, asked for
+  // before, takes the place of a value pushed meanwhile.
+  it("for_you: two boards opening at once; a value pushed before the answer", async () => {
+    for (const pushed of [false, true]) {
+      const src = source();
+      let answer: () => void = () => {};
+      src.s.forYou = () =>
+        new Promise((r) => {
+          answer = () => r({ unread: 1, questions: 1 });
+        });
+      const boards = new Boards(src.s, clock().timers);
+      const both = [1, 2].map(() => boards.open({ lines: ["a"] }, () => {}));
+      await settle();
+      if (pushed) src.setForYou({ unread: 5, questions: 0 });
+      answer();
+      const now = pushed ? { unread: 5, questions: 0 } : { unread: 1, questions: 1 };
+      for (const o of await Promise.all(both)) {
+        assert.deepEqual((o.result as Event)["for_you"], now);
+        o.board.close();
+      }
+    }
+  });
+
   // Fails if the result is not the lines followed and the inbox, a name's values within
   // BOARD_MERGE_MS are not merged into the last, synced does not send what waits first, or a gone
   // name's waiting value is sent after it.
@@ -109,7 +167,8 @@ describe("board.follow (4.13)", () => {
     const boards = new Boards(src.s, c.timers);
     const events: Event[] = [];
     const { result } = await boards.open({ lines: ["a"] }, (e) => events.push(e));
-    assert.deepEqual(result, { lines: ["a"], inbox: { rev: 0, proposals: [], joins: [] } });
+    const { for_you: _, ...rest } = result as Event;
+    assert.deepEqual(rest, { lines: ["a"], inbox: { rev: 0, proposals: [], joins: [] } });
     const a = src.followed.get("a");
     a?.onEvent(state("dev", "working"));
     a?.onEvent(state("dev", "idle"));

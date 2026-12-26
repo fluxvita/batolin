@@ -4,6 +4,9 @@
 
 import { type Client, RequestError } from "../client.ts";
 import type { CommandContext } from "./command.ts";
+import { waiting } from "./waiting.ts";
+import type { Language } from "./words/catalogue.ts";
+import { menuWords } from "./words/menu.ts";
 
 /** How long the connection is waited for (initial value, 4.13). */
 export const HUB_WAIT_MS = 15_000;
@@ -29,14 +32,25 @@ const PASSING: ReadonlySet<unknown> = new Set(["offline", "connecting"]);
 export async function connectedWithin(
   ask: AskLocal,
   ms: number,
-  o: { waiting?: () => void; enough?: () => Promise<boolean>; stopped?: boolean } = {},
+  o: { waiting?: Around; enough?: () => Promise<boolean>; stopped?: boolean } = {},
 ): Promise<boolean> {
   const look = async () =>
     ((await ask("local.status", {})) as { cloud?: { state?: unknown } | null }).cloud?.state;
   const first = await look();
   if (first === "connected") return true;
   if (o.stopped !== true && !PASSING.has(first)) return false;
-  o.waiting?.();
+  return (o.waiting ?? ((wait) => wait()))(() => keepLooking(ask, ms, look, o));
+}
+
+/** What a person sees goes around the wait itself; not called when there is nothing to wait for. */
+export type Around = (wait: () => Promise<boolean>) => Promise<boolean>;
+
+async function keepLooking(
+  ask: AskLocal,
+  ms: number,
+  look: () => Promise<unknown>,
+  o: { enough?: () => Promise<boolean>; stopped?: boolean },
+): Promise<boolean> {
   try {
     await ask("device.connect", {});
   } catch (err) {
@@ -62,7 +76,7 @@ export async function connectedWithin(
 export async function onceConnected<T>(
   ask: AskLocal,
   send: () => Promise<T>,
-  waiting?: () => void,
+  waiting?: Around,
 ): Promise<T> {
   try {
     return await send();
@@ -86,7 +100,7 @@ const needsOldHub = (stage: string) => stage !== "committed" && stage !== "start
 export async function oldHubWithin(
   ask: AskLocal,
   under: { proposal_id: string; stage: string },
-  waiting?: () => void,
+  waiting?: Around,
 ): Promise<void> {
   if (!needsOldHub(under.stage)) return;
   await connectedWithin(ask, hubWaitHooks.waitMs, {
@@ -101,7 +115,14 @@ export async function oldHubWithin(
 }
 
 /** How long is waited, as a person is told. */
-export const waitText = () => `up to ${Math.ceil(hubWaitHooks.waitMs / 1000)} s`;
+export const waitText = () => `up to ${waitSeconds()} s`;
+const waitSeconds = () => String(Math.ceil(hubWaitHooks.waitMs / 1000));
+
+/** The wait for the hub's connection as a person sees it; `plain` where nothing is drawn. */
+export const forHub =
+  (ctx: CommandContext, plain: string, language: Language): Around =>
+  (wait) =>
+    waiting(ctx, menuWords(language)("waiting_hub", { seconds: waitSeconds() }), wait, { plain });
 
 /** `client`'s requests, ended with the command. */
 export const askWith =
@@ -114,13 +135,10 @@ export function viaHub(
   ctx: CommandContext,
   client: Client,
   op: string,
-  params: Record<string, unknown> = {},
+  params: Record<string, unknown>,
+  language: Language,
 ): Promise<unknown> {
+  const plain = menuWords(language)("waiting_link", { seconds: waitSeconds() });
   const ask = askWith(ctx, client);
-  return onceConnected(
-    ask,
-    () => ask(op, params),
-    () =>
-      ctx.stderr.write(`batolin: not connected now: waiting for the connection, ${waitText()}\n`),
-  );
+  return onceConnected(ask, () => ask(op, params), forHub(ctx, `batolin: ${plain}\n`, language));
 }

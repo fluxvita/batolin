@@ -160,7 +160,7 @@ describe("a LAN hub with another certificate, the pinned one not there", () => {
     const until = new Date(1_800_000_000_000 + 10 * MIN).toISOString();
     const s = r.link.status();
     assert.deepEqual(s.other_hubs, [{ origin: THERE, certificate: code, until }]);
-    const [said] = lanCloudChecks(s, 1_800_000_000_000);
+    const [said] = lanCloudChecks("en", s, 1_800_000_000_000);
     assert.match(said?.message ?? "", /looks for the hub it knows first/);
     assert.ok(
       said?.message.includes(code) && said.message.includes(localTime(Date.parse(until) / 1000)),
@@ -236,10 +236,10 @@ describe("a LAN hub with another certificate, the pinned one not there", () => {
     const text = noticesText(told?.fields.cloud_notices as never, "the hub");
     assert.ok(text.includes(code) && text.includes("device connect --back"), text);
     assert.doesNotMatch(text, /notices from the hub/);
-    assert.equal(lanCloudChecks(r.link.status(), 0)[0]?.code, "hub_followed");
+    assert.equal(lanCloudChecks("en", r.link.status(), 0)[0]?.code, "hub_followed");
     told?.written(true);
     assert.equal(withHubFollowed(null, r.link), null);
-    assert.ok(!lanCloudChecks(r.link.status(), 0).some((f) => f.code === "hub_followed"));
+    assert.ok(!lanCloudChecks("en", r.link.status(), 0).some((f) => f.code === "hub_followed"));
 
     assert.equal(r.link.goBack()?.origin, HERE);
     assert.deepEqual(r.at(), [HERE, 1]);

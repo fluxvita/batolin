@@ -25,6 +25,8 @@ import { CLI_ENTRY } from "../src/hook-entry.ts";
 import { localParts } from "../src/local/process.ts";
 import { assertNotRoot, identity, inProcessWithStore, Sandbox, writeFileSync } from "./helpers.ts";
 
+const CLOCK = new URL("./statusline-clock.mjs", import.meta.url).href;
+
 assertNotRoot();
 
 async function run(argv: string[], env: NodeJS.ProcessEnv, input?: { tty: boolean; text: string }) {
@@ -156,21 +158,7 @@ describe("batolin statusline install and uninstall", () => {
       `${JSON.stringify({ statusLine: { type: "command", command: "printf 'mine'" } })}\n`,
     );
     assert.equal((await run(["statusline", "install", "--yes"], s.env)).code, EXIT.ok);
-    // A process of its own, as the host runs it: its time limit counts from its own start.
-    const shown = await new Promise<string>((resolve) => {
-      const child = spawn(process.execPath, [CLI_ENTRY, "statusline", "run"], {
-        env: s.env,
-        stdio: ["pipe", "pipe", "ignore"],
-      });
-      let out = "";
-      child.stdout.setEncoding("utf8");
-      child.stdout.on("data", (c: string) => {
-        out += c;
-      });
-      child.on("close", () => resolve(out));
-      child.stdin.end("{}");
-    });
-    assert.equal(shown, "mine");
+    assert.equal(await shown(s.env), "mine");
   });
 
   // Fails if a session can install without --yes, or its change is not recorded first (the
@@ -213,10 +201,13 @@ describe("batolin statusline install and uninstall", () => {
   });
 });
 
-/** `statusline run` as its own process, as the host runs it. */
-function runLine(env: NodeJS.ProcessEnv, input = "{}") {
-  return new Promise<{ out: string }>((resolve) => {
-    const child = spawn(process.execPath, [CLI_ENTRY, "statusline", "run"], {
+/**
+ * What `statusline run` shows, a process of its own, as the host runs it. Its two seconds do not go
+ * by the clock (statusline-clock.mjs): a busy computer may need longer only to start it.
+ */
+function shown(env: NodeJS.ProcessEnv): Promise<string> {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, ["--import", CLOCK, CLI_ENTRY, "statusline", "run"], {
       env,
       stdio: ["pipe", "pipe", "ignore"],
     });
@@ -225,20 +216,9 @@ function runLine(env: NodeJS.ProcessEnv, input = "{}") {
     child.stdout.on("data", (c: string) => {
       out += c;
     });
-    child.on("close", () => resolve({ out }));
-    child.stdin.end(input);
+    child.on("close", () => resolve(out));
+    child.stdin.end("{}");
   });
-}
-
-/**
- * What the status line shows, asked again while it shows nothing: it gives up after 2 s from its
- * start, by design, which on a busy computer is not enough. One that never finds what it is to
- * show shows nothing each time.
- */
-async function shown(env: NodeJS.ProcessEnv): Promise<string> {
-  let out = "";
-  for (let i = 0; i < 6 && out === ""; i++) out = (await runLine(env)).out;
-  return out;
 }
 
 describe("batolin statusline: what is batolin's, and the record", () => {
@@ -295,8 +275,8 @@ describe("batolin statusline: what is batolin's, and the record", () => {
       })}\n`,
       { mode: 0o600 },
     );
-    const r = await runLine(s.env);
-    assert.equal(r.out, "");
+    const out = await shown(s.env);
+    assert.equal(out, "");
     assert.equal(existsSync(ran), false, "not run");
   });
 

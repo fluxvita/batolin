@@ -32,6 +32,7 @@ import type { JoinRefused } from "./joined-sessions.ts";
 import type { ResidentProcess } from "./resident.ts";
 import type { RulesStore } from "./rules-store.ts";
 import { type SessionOf, setupCaller } from "./setup.ts";
+import type { ForYou } from "./store/for-person.ts";
 import type { EndingLine, RemovalStep } from "./store/line-removals.ts";
 import type { RunEvent } from "./store/store.ts";
 import type { UndeclaredSeat } from "./undeclared.ts";
@@ -94,6 +95,8 @@ export interface LocalStatus {
   undeclared_seats?: UndeclaredSeat[];
   /** Operators only: removals that stopped, after which step and why (4.13; doctor). */
   stopped_removals?: { line: string; after: RemovalStep; why: string }[];
+  /** Operators only: what the seats wrote to the person here (4.13, 0055): unread; waiting. */
+  for_you?: ForYou;
   unclaimed_names?: UnclaimedName[];
   /** Operators only: batolin's plugins as the hosts' processes that run have them loaded (4.14). */
   host_plugins?: (HostPlugin & { host: string })[];

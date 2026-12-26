@@ -11,6 +11,7 @@ import { readLine, yesNo } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { hubWaitsThere } from "../doctor-lan.ts";
 import { visible } from "../picker.ts";
+import { waiting } from "../waiting.ts";
 import { connectsNoMore } from "./doctor.ts";
 import { interactive } from "./hub.ts";
 
@@ -45,10 +46,10 @@ export const deviceConnect: Command = {
       ctx.emit({}, () => `connecting to ${upstream} again; see batolin local status`);
       return EXIT.ok;
     }
-    const s = await looked(ctx, client);
+    const s = await waiting(ctx, "Looking for the hub on this network", () => looked(ctx, client));
     const state = s.state === "connected" ? "connected" : s.hub_waiting ? "hub_waiting" : null;
     // The hub is there, and does not take this device; or its own files are of no use.
-    const why = connectsNoMore(s);
+    const why = connectsNoMore("en", s);
     if (why !== null) {
       // This very command is what doctor says of it: here it was taken again just now.
       const message =
@@ -68,7 +69,7 @@ export const deviceConnect: Command = {
       state === "connected"
         ? `connected to the hub at ${visible(s.origin ?? "?")}`
         : state === "hub_waiting"
-          ? hubWaitsThere(visible(s.origin ?? "?"))
+          ? hubWaitsThere(visible(s.origin ?? "?"), "en")
           : "the hub was not found; it is looked for again at intervals: see batolin doctor",
     );
     return EXIT.ok;

@@ -39,26 +39,33 @@ import {
   isPattern,
   LOCAL_PERSON,
   matches,
+  OWN_PERSON,
   parseSubject,
 } from "@fluxvita/batolin-protocol/subjects.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
+import { wasSeatNote } from "../cli/was-seat.ts";
 import type { Upstream } from "../cloud/deployment.ts";
 import type { OutboxOutcome } from "../cloud/outbox.ts";
 import type { CloudSubs } from "../cloud/subscriptions.ts";
 import { type LauncherView, launcherNoticeFields } from "../launcher/view.ts";
 import type { Capabilities } from "../protocol/hello.ts";
 import { ulid } from "../ulid.ts";
-import type { RequestContext } from "./connections.ts";
+import type { Conn, RequestContext } from "./connections.ts";
+import type { EndedTurns } from "./ended-turns.ts";
 import { FINISH_WAITS_MAX, type FinishWaits } from "./finish.ts";
 import { type ClaimedHow, type Notice, notice } from "./format.ts";
-import { resolveMessageId } from "./message-ids.ts";
+import { GivenMarkers } from "./given-markers.ts";
+import { notTheMarker, resolveMessageId } from "./message-ids.ts";
 import { type NamePolicy, removingRefusal } from "./policy.ts";
+import { wholeParts } from "./quoted.ts";
 import type { SeatState } from "./states.ts";
 import type { SubChange } from "./store/cloud-lines.ts";
+import { ALL_HOUR_MAX, type OverLimit, SEAT_HOUR_MAX } from "./store/for-person.ts";
 import type { Delivery, NewDelivery, Sender, StoredSubscription } from "./store/messaging.ts";
 import { knownUndelivered, owesOutcome } from "./store/messaging.ts";
-import type { RunEvent, Store, StoredMessage } from "./store/store.ts";
+import { messageBytes, type RunEvent, type Store, type StoredMessage } from "./store/store.ts";
 import { type UsageLimits, wakes } from "./usage.ts";
+import type { WasSeat } from "./was-seat.ts";
 
 /**
  * The `limited_by` values of the queue limit (4.10, 4.14): the queue as a whole is full, or this
@@ -109,6 +116,8 @@ export interface SeatStateNotice {
 }
 
 export interface MessagesOptions {
+  /** The seat a connection's session is still named for, and is not (Adapters.wasSeat). */
+  wasSeat?: (conn: Conn) => WasSeat | null;
   /** What this device is joined to, as a person is told (deployment.ts); absent: the cloud. */
   upstream?: () => Upstream;
   store: Store;
@@ -193,7 +202,19 @@ export interface RelayPort {
   partyOfUser(line: string, user: string): string | null | undefined;
   /** Whether the hub said on this connection that it takes envelope version 2 (0042). */
   takesPeople(): boolean;
+  /** Whether it said that it takes version 3, with quotes and files (0059). */
+  takesParts(): boolean;
 }
+
+/** `at` as a clock on this computer shows it, at most a day on from `now`. */
+function clockTime(at: number, now: number): string {
+  const d = new Date(at);
+  const time = d.toTimeString().slice(0, 5);
+  return d.toDateString() === new Date(now).toDateString() ? time : `${time} tomorrow`;
+}
+
+/** Rolls back a message to the seat's user that is over the limit (4.10). */
+class OverUserLimit extends Error {}
 
 /** One delivery as msg.publish reports it (4.14): an estimate at accept time. */
 export interface DeliveryReport {
@@ -207,8 +228,12 @@ export class Messages {
   private readonly now: () => number;
   /** Told after a commit that queued deliveries for these seats (wakes waiting takes). */
   onQueued: (line: string, seats: readonly string[]) => void = () => {};
+  /** The markers each seat was given lately (4.6): what a wrong id may be. */
+  readonly markers = new GivenMarkers();
   /** What senders wait for to finish (4.14 `notify`); set once the states are served. */
   finish: FinishWaits | null = null;
+  /** Whose turn took a person's message and ended (4.14 `turn_ended`); set with it. */
+  endedTurns: EndedTurns | null = null;
   /**
    * The seats' current states, for `$sys.seat` (4.7: a subscriber first gets the current
    * value); set once the states are served. `seats` lists the seat names on a line.
@@ -296,10 +321,12 @@ export class Messages {
    * see, or one on another line.
    */
   private replyTarget(line: string, seat: string | null, given: string): string {
-    const id = resolveMessageId(
-      given,
-      (part, limit) => this.o.store.messageIdsMatching(line, part, limit),
-      (m) => seat === null || this.handedOrSent(m, seat),
+    const id = notTheMarker(this.o.store, this.markers, { line, seat, given }, () =>
+      resolveMessageId(
+        given,
+        (part, limit) => this.o.store.messageIdsMatching(line, part, limit),
+        (m) => seat === null || this.handedOrSent(m, seat),
+      ),
     );
     // Not an id at all: the fields' own check refuses it (bad_request).
     if (!isCanonicalUlid(id)) return id;
@@ -338,7 +365,7 @@ export class Messages {
    * msg.sent (4.14, 0042): what became of a person's message on its way to another computer. An
    * operator asks, as no seat of theirs is told: `waiting` for the hub's answer (`connected`:
    * whether it can come now), `taken`, `refused` with its reason (never sent, too: `expired`,
-   * `not_sent`), or `unknown`: given to it before this process started, or too long ago.
+   * `hub_unsupported`, `not_sent`), or `unknown`: given to it before this process started, or too long ago.
    */
   private sent(ctx: RequestContext): unknown {
     const { caller } = ctx;
@@ -371,6 +398,17 @@ export class Messages {
    */
   private publish(ctx: RequestContext): unknown {
     const { caller } = ctx;
+    if (caller.kind === "unclaimed") {
+      // Named for a seat it is not any more: why, and what to do (4.2 "离开", #866). Its person asks
+      // for the seat again, not the session by itself.
+      const was = this.o.wasSeat?.(ctx.conn) ?? null;
+      throw new ProtocolError(
+        "not_allowed",
+        was === null
+          ? "this session is not a seat, so it cannot send: join first, batolin join <line>:<name>"
+          : `this session is named like a seat, and is none, so it cannot send: ${wasSeatNote(was, "en")}. Join only if your user has asked for it, or says yes when you ask`,
+      );
+    }
     if (caller.kind !== "seat" && caller.kind !== "source" && caller.kind !== "operator") {
       throw new ProtocolError("not_allowed", `a caller of kind ${caller.kind} cannot publish`);
     }
@@ -385,7 +423,7 @@ export class Messages {
       frame = { ...frame, reply_to };
     }
     const {
-      subject,
+      subject: given,
       body,
       deliver,
       reply_to: replyTo,
@@ -393,9 +431,12 @@ export class Messages {
       dedup_key: dedupKey,
       author,
       urgent,
+      mark,
+      asked_parts: asked,
+      also_to: alsoTo,
     } = messageFields(frame, person ? "person" : caller.kind);
+    const subject = given === OWN_PERSON ? this.ownPerson(caller) : given;
     const notify = notifyAsked(frame["notify"], { kind: caller.kind, name }, subject);
-    const size = bytes(body);
 
     const line = caller.line;
     const toPerson = subject.startsWith("person.");
@@ -525,6 +566,26 @@ export class Messages {
         `${inbox} is on another computer, and the batolin on the hub's computer does not carry a person's messages yet: upgrade batolin there`,
       );
     }
+    const parts =
+      asked === undefined
+        ? null
+        : wholeParts(asked, body, {
+            message: (given) => {
+              const m = this.o.store.getMessage(this.replyTarget(line, null, given));
+              if (m === null) throw new ProtocolError("not_found", `no message ${given}`);
+              return m;
+            },
+            user,
+            here: ours,
+          });
+    // It would pass the message on without its parts, and say nothing (0059). Not connected, the
+    // outbox looks before it sends.
+    if (parts !== null && !here && relay?.connected() === true && !relay.takesParts()) {
+      throw new ProtocolError(
+        "not_allowed",
+        `${inbox} is on another computer, and the batolin on the hub's computer does not carry quotes and files yet: upgrade batolin there`,
+      );
+    }
     const relayed = relay !== null && !here && !(toPerson && oldHub);
     if (notify && relayed) {
       throw new ProtocolError(
@@ -568,9 +629,13 @@ export class Messages {
       // (an unknown parameter, ignored as 4.14 says); null on the local layer.
       sig: null,
       ...(urgent === undefined ? {} : { urgent }),
+      ...(mark === undefined ? {} : { mark }),
       ...(typeof author === "string" ? { author } : {}),
       ...(typeof dedupKey === "string" ? { dedup_key: dedupKey } : {}),
+      ...(parts === null ? {} : { parts }),
+      ...(alsoTo === undefined ? {} : { also_to: alsoTo }),
     };
+    const size = messageBytes(message);
     const store = this.o.store;
     const original = store.duplicateOf(message);
     if (original !== null) {
@@ -672,21 +737,37 @@ export class Messages {
     // Out for the relay with it, all or nothing (5.3: kept here until the relay answers); the
     // deliveries made here recorded by (id, seat), so the relay sending it back to this device
     // does not deliver them twice (5.10).
-    const accepted = store.accept(message, deliveries, limited, () => {
-      if (relayed) {
-        store.cloudLines.outboxAdd(message.id, line, message.ts);
-        // Kept from now; moved on when the relay takes it (it may be much later).
-        const at = this.now();
-        for (const d of deliveries) store.cloudLines.markDelivered(message.id, d.seat, line, at);
-      }
-      for (const d of publisher === null ? [] : deliveries) {
-        // One that does not wake it is no answer to a seat that went to sleep for it (4.14).
-        if (d.ceiling === "now" || d.ceiling === "turn") {
-          this.finish?.replied(line, name, d.seat, message.reply_to);
+    let over: OverLimit | null = null;
+    const keep = () =>
+      store.accept(message, deliveries, limited, () => {
+        // Counted as it is kept (4.10): over the limit, all of it is rolled back.
+        if (toPerson) {
+          const asked = message.reply_to === null ? null : store.getMessage(message.reply_to);
+          over = store.forPerson.charge(message, asked, this.now());
+          if (over !== null) throw new OverUserLimit();
         }
-        if (notify) this.finish?.add(line, message.id, name, d.seat);
-      }
-    });
+        if (relayed) {
+          store.cloudLines.outboxAdd(message.id, line, message.ts);
+          // Kept from now; moved on when the relay takes it (it may be much later).
+          const at = this.now();
+          for (const d of deliveries) store.cloudLines.markDelivered(message.id, d.seat, line, at);
+        }
+        for (const d of publisher === null ? [] : deliveries) {
+          // One that does not wake it is no answer to a seat that went to sleep for it (4.14); nor is
+          // one that says it is only on the way.
+          if (mark !== "progress" && (d.ceiling === "now" || d.ceiling === "turn")) {
+            this.finish?.replied(line, name, d.seat, message.reply_to);
+          }
+          if (notify) this.finish?.add(line, message.id, name, d.seat);
+        }
+      });
+    let accepted: ReturnType<typeof keep>;
+    try {
+      accepted = keep();
+    } catch (err) {
+      if (!(err instanceof OverUserLimit) || over === null) throw err;
+      throw this.overUserLimit(message, over);
+    }
     if (!accepted.duplicate && deliveries.length > 0) {
       this.onQueued(
         line,
@@ -705,10 +786,48 @@ export class Messages {
       // 4.14 as of !233: what was handed to the relay is not listed in deliveries.
       relayed: !accepted.duplicate && relayed,
       ...(notify ? { notify: true } : {}),
+      ...(mark === undefined ? {} : { mark }),
       // The person may be at another of their computers, which it does not reach (0042).
       ...(toPerson && oldHub ? { kept_here: true } : {}),
       ...(near === null ? {} : { near_limit: near }),
     };
+  }
+
+  /**
+   * The subject a seat's `person.me` stands for (0055): its own user's. Refused when that user has a
+   * seat called `me` there, for it could be meant: never guessed. Another user's does not count, or
+   * by such a name they would keep others from writing to theirs.
+   */
+  private ownPerson(caller: Caller): string {
+    if (caller.kind !== "seat") {
+      throw bad(`${OWN_PERSON} is a session's own user: only a seat writes to it`);
+    }
+    const { line } = caller;
+    const user = this.userOn(line);
+    const own = personSubject(user);
+    const there = this.seatExists(line, "me") || this.o.relay?.named(line, "me") === true;
+    if (there && this.isUsers(line, user, "me", this.partiesOf(line))) {
+      throw bad(
+        `line ${line} has a seat called me: nothing was sent. For that seat, write to seat.me; for your user, to ${own}`,
+      );
+    }
+    return own;
+  }
+
+  /** A seat's message to its user not taken (4.10): on record, and said with when there is room. */
+  private overUserLimit(message: StoredMessage, over: OverLimit): ProtocolError {
+    const { line, subject, from } = message;
+    const next = clockTime(over.next, this.now());
+    const reason =
+      over.whose === "seat"
+        ? `a seat writes to its user ${SEAT_HOUR_MAX} times an hour at most, not counting its first answer to each message of theirs`
+        : `the seats on this computer write to their user ${ALL_HOUR_MAX} times an hour at most, all together`;
+    const ts = new Date(this.now()).toISOString();
+    this.record({ ts, type: "rejected", line, subject, from, reason });
+    return new ProtocolError(
+      "limit_reached",
+      `not sent: ${reason}. The next can go at ${next}: put what is left to say into that one`,
+    );
   }
 
   /**
@@ -1459,7 +1578,7 @@ export class Messages {
         seat,
       );
       const urgent = urgentHere(message, seat, parties);
-      deliveries.push({ seat, sender, bytes: bytes(message.body), ceiling: top, urgent });
+      deliveries.push({ seat, sender, bytes: messageBytes(message), ceiling: top, urgent });
       records.push(seat);
     }
     store.transaction(() => {
@@ -1662,7 +1781,9 @@ export class Messages {
         // Which way it was left: the cloud (its cache forgotten), or its line (0035).
         reason: o.why ?? "left_cloud",
       });
-      if (m.from.kind === "person") this.noteOfPerson(m.id, "not_sent");
+      if (m.from.kind === "person") {
+        this.noteOfPerson(m.id, o.why === "hub_unsupported" ? o.why : "not_sent");
+      }
       if (seat !== null) {
         this.sendNotice(m.line, rules, {
           kind: "not_sent",

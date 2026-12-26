@@ -44,7 +44,7 @@ async function two(t: TestContext) {
   const step = (d: Device, answers: Answer[], onOutput?: (x: string) => Promise<void> | null) =>
     d.cli(["start", "--several"], {
       ms: 120_000,
-      env: { NO_COLOR: "1" },
+      env: { NO_COLOR: "1", BATOLIN_LANG: "en" },
       answers,
       ...(onOutput === undefined ? {} : { onOutput }),
     });

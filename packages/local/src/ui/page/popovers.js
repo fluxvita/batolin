@@ -333,7 +333,10 @@ export function createPopoversController(deps) {
       (e) => {
         const target = e.target instanceof Element ? e.target.closest("[data-ui-tip]") : null;
         if (target instanceof HTMLElement && target.dataset["uiTip"]) {
-          target.setAttribute("title", target.dataset["uiTip"]);
+          // Unless it was given other words meanwhile, by a click say: those stay.
+          if (target.getAttribute("title") === null) {
+            target.setAttribute("title", target.dataset["uiTip"]);
+          }
           delete target.dataset["uiTip"];
         }
         hideUiTooltip();
@@ -403,7 +406,9 @@ export function createPopoversController(deps) {
     } else {
       /** @type {Record<import("./notify.js").HistoryKind, string>} */
       const labels = { gov: "Gov", seat: "Seat", snooze: "Snooze" };
-      for (const h of page.decisionHistory.slice(0, 20)) {
+      /** @type {import("./notify.js").DecisionHistoryEntry[]} */
+      const latest = page.decisionHistory.slice(0, 20);
+      for (const h of latest) {
         const row = document.createElement("div");
         row.className = "hist-row";
         row.append(
@@ -454,6 +459,16 @@ export function createPopoversController(deps) {
         }
         deps.saveNotifyPrefs({ desktop: v });
       }),
+      mkToggle(
+        "Notify me when a session asks me something (without its text)",
+        Boolean(prefs.forYouDesktop),
+        (v) => {
+          if (v && typeof Notification !== "undefined" && Notification.permission === "default") {
+            void Notification.requestPermission();
+          }
+          deps.saveNotifyPrefs({ forYouDesktop: v });
+        },
+      ),
       mkToggle("Overdue reminder (SLA)", prefs.sla, (v) => deps.saveNotifyPrefs({ sla: v })),
     );
     const testRow = document.createElement("div");

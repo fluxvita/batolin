@@ -11,6 +11,7 @@ import { existingDataDirId } from "../../data-id.ts";
 import { readOwnFile } from "../../files.ts";
 import { resolveHome } from "../../home.ts";
 import { labelProblem } from "../../local/account-refs.ts";
+import { BUILTIN_SINGLE } from "../../local/builtin-adapters.ts";
 import { validateConfig } from "../../protocol/config.ts";
 import { table } from "../../render.ts";
 import { allSeen, seen } from "../../seen.ts";
@@ -21,9 +22,10 @@ import { pluginState } from "../antigravity-plugin.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { installedHooks } from "../hook-check.ts";
 import { sessionVarsInEnv } from "../session-env.ts";
-import { isSession, refuseSessionDir, SetupRecorder } from "../setup-run.ts";
+import { isSession, openCodeDir, refuseSessionDir, SetupRecorder } from "../setup-run.ts";
 import { str } from "../text.ts";
 import { geminiConfigDir, pluginBlocker, pluginStep } from "./antigravity-setup.ts";
+import { codexAccount } from "./codex-account.ts";
 import { dshAccountAdd, dshAccountRm } from "./dsh-account.ts";
 import { hookInstall, hookOwner, hookUninstall } from "./hook-setup.ts";
 import { undecline } from "./several.ts";
@@ -32,7 +34,7 @@ import { undecline } from "./several.ts";
 const DIR_VARIABLE: Record<string, string> = { "claude-code": "CLAUDE_CONFIG_DIR" };
 
 /** The hosts with one login (4.14 `accounts: single`): add and rm turn them on and off. */
-const SINGLE_HOSTS: readonly string[] = ["antigravity"];
+const SINGLE_HOSTS = BUILTIN_SINGLE;
 
 /** The host the commands act on: --host, else claude-code. */
 function hostOf(values: Record<string, unknown>): { host: string; variable: string } {
@@ -50,8 +52,8 @@ function singleHostOf(values: Record<string, unknown>): string | null {
 
 /**
  * `account add --host <host>` or `account rm --host <host>` for a host with one login (4.13):
- * config.json's adapters.<host>.enabled set or taken out by the local process, then batolin's
- * plugin put there or taken out. A session needs --yes, and every change is recorded first.
+ * config.json's adapters.<host>.enabled set or taken out by the local process, then, for
+ * Antigravity, batolin's plugin put there or taken out. A session needs --yes, and every change is recorded first.
  */
 async function singleHost(
   ctx: CommandContext,
@@ -65,7 +67,8 @@ async function singleHost(
   if (session && !yes) throw new UsageError(`account ${mode} needs --yes when a session runs it`);
   // Turned on only with its plugin in place: one that cannot be put there leaves everything as
   // it was, config.json included (never on without the plugin that brings messages in).
-  const blocked = mode === "add" ? pluginBlocker(ctx) : null;
+  const plugged = host === "antigravity";
+  const blocked = mode === "add" && plugged ? pluginBlocker(ctx) : null;
   if (blocked !== null) {
     ctx.emit(
       { host, changed: false, backup: null, plugin: blocked },
@@ -76,7 +79,7 @@ async function singleHost(
   }
   const recorder = new SetupRecorder(ctx, client, session, `account ${mode}`);
   const config = join(resolveHome(ctx.env), "config.json");
-  const where = geminiConfigDir(ctx);
+  const where = plugged ? geminiConfigDir(ctx) : openCodeDir(ctx.env);
   await recorder.before(
     [config],
     [{ host, config_dir: where, action: mode === "add" ? "add" : "remove" }],
@@ -95,8 +98,18 @@ async function singleHost(
     throw e;
   }
   if (mode === "add") undecline(resolveHome(ctx.env), { host, dir: null });
+  const backup = r.backup === null ? "" : ` (config.json as it was: ${r.backup})`;
+  if (!plugged) {
+    ctx.emit({ host, changed: r.changed, backup: r.backup }, () =>
+      mode === "add"
+        ? `batolin ${r.changed ? "starts" : "already starts"} ${host} sessions for the seats declared for it${backup}`
+        : r.changed
+          ? `batolin no longer starts ${host} sessions; its seats' instances end${backup}`
+          : `batolin does not start ${host} sessions`,
+    );
+    return EXIT.ok;
+  }
   if (!ctx.json) {
-    const backup = r.backup === null ? "" : ` (config.json as it was: ${r.backup})`;
     ctx.stdout.write(
       mode === "add"
         ? r.changed
@@ -286,7 +299,7 @@ export interface SingleHostRow {
   /** The host's data directories, from batolin's own list (not from the adapter). */
   data_dirs: string[];
   /** batolin's plugin in the host's configuration (cli/antigravity-plugin.ts pluginState). */
-  plugin: "current" | "older" | "absent" | "occupied" | "linked" | "not there";
+  plugin: "none needed" | "current" | "older" | "absent" | "occupied" | "linked" | "not there";
   sessions: "listed" | "cannot list" | "adapter offline";
 }
 
@@ -309,6 +322,15 @@ async function singleHostRow(
   } catch {
     // Not readable: not shown as enabled.
   }
+  const sessions =
+    online === undefined
+      ? "adapter offline"
+      : (online.unlisted ?? []).length > 0
+        ? "cannot list"
+        : "listed";
+  if (host !== "antigravity") {
+    return { host, enabled, data_dirs: [], plugin: "none needed", sessions };
+  }
   const gemini = geminiConfigDir(ctx);
   let dataId: string | null = null;
   try {
@@ -321,12 +343,7 @@ async function singleHostRow(
     enabled,
     data_dirs: ANTIGRAVITY_DIRS.map((d) => join(gemini, "..", d)),
     plugin: pluginState(gemini, VERSION, dataId) ?? "not there",
-    sessions:
-      online === undefined
-        ? "adapter offline"
-        : (online.unlisted ?? []).length > 0
-          ? "cannot list"
-          : "listed",
+    sessions,
   };
 }
 
@@ -348,7 +365,7 @@ export const accountLs: Command = {
             [
               row.host,
               row.enabled ? "yes" : "no",
-              row.data_dirs.join(", "),
+              row.data_dirs.join(", ") || "-",
               row.plugin,
               row.sessions,
             ],
@@ -383,7 +400,7 @@ export const accountAdd: Command = {
   name: "account add",
   summary: "have batolin look for sessions in this account too, and install its hook",
   usage:
-    "batolin account add <config directory> [--host <host>] [--label <name>] [--yes] | --host antigravity [--label <name>] [--yes] | --host dsh [<DSH_HOME>] [--profile <name>] [--dsh <path>] [--label <name>] [--yes]",
+    "batolin account add <config directory> [--host <host>] [--label <name>] [--yes] | --host antigravity|opencode [--label <name>] [--yes] | --host dsh [<DSH_HOME>] [--profile <name>] [--dsh <path>] [--label <name>] [--yes] | --host codex [<CODEX_HOME>] [--label <name>] [--yes]",
   options: {
     host: { type: "string" },
     yes: { type: "boolean" },
@@ -396,6 +413,10 @@ export const accountAdd: Command = {
     if (values["host"] === "dsh") return dshAccountAdd(ctx, values, positionals);
     if (values["profile"] !== undefined || values["dsh"] !== undefined) {
       throw new UsageError("--profile and --dsh are for --host dsh");
+    }
+    if (values["host"] === "codex") {
+      labelParam(values);
+      return codexAccount(ctx, "add", values, positionals);
     }
     const single = singleHostOf(values);
     if (single !== null) {
@@ -467,11 +488,12 @@ export const accountRm: Command = {
   name: "account rm",
   summary: "stop batolin looking for sessions in this account, and take its hook out",
   usage:
-    "batolin account rm <config directory> [--host <host>] [--yes] | --host antigravity [--yes] | --host dsh [<DSH_HOME>] [--dsh <path>] [--yes]",
+    "batolin account rm <config directory> [--host <host>] [--yes] | --host antigravity|opencode [--yes] | --host dsh [<DSH_HOME>] [--dsh <path>] [--yes] | --host codex [<CODEX_HOME>] [--yes]",
   options: { host: { type: "string" }, yes: { type: "boolean" }, dsh: { type: "string" } },
   async run(ctx, { values, positionals }) {
     if (values["host"] === "dsh") return dshAccountRm(ctx, values, positionals);
     if (values["dsh"] !== undefined) throw new UsageError("--dsh is for --host dsh");
+    if (values["host"] === "codex") return codexAccount(ctx, "rm", values, positionals);
     const single = singleHostOf(values);
     if (single !== null) {
       if (positionals.length > 0) {

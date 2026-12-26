@@ -13,6 +13,7 @@ import {
   inProcessWithStore,
   type RawConn,
   Sandbox,
+  STAND_IN_PID,
   testDeclaration,
   until,
   writeFileSync,
@@ -142,7 +143,7 @@ describe("a seat gone from config.json (4.8, 0051)", () => {
     const l = (await next) as { launch: string; start: { env: Record<string, string> } };
     const { instance } = ok(
       await a.conn.request("adapter.started", {
-        ...{ launch: l.launch, session_id: "s1", pid: 4242 },
+        ...{ launch: l.launch, session_id: "s1", pid: STAND_IN_PID },
         capabilities: CAPS,
       }),
     );
@@ -192,7 +193,7 @@ describe("a seat gone from config.json (4.8, 0051)", () => {
     const a = await p.adapter();
     const { instance } = ok(
       await a.conn.request("adapter.claim", {
-        ...{ line: "default", seat: "dev", session_id: "s1", pid: 4242 },
+        ...{ line: "default", seat: "dev", session_id: "s1", pid: STAND_IN_PID },
         host_env: LISTED[0],
         capabilities: CAPS,
       }),
@@ -224,7 +225,7 @@ describe("a seat gone from config.json (4.8, 0051)", () => {
     const a = await p.adapter();
     const { instance } = ok(
       await a.conn.request("adapter.claim", {
-        ...{ line: "default", seat: "dev", session_id: "s1", pid: 4242 },
+        ...{ line: "default", seat: "dev", session_id: "s1", pid: STAND_IN_PID },
         host_env: LISTED[0],
         capabilities: CAPS,
       }),
@@ -272,7 +273,12 @@ describe("a seat gone from config.json (4.8, 0051)", () => {
     ok(await p.send("one"));
     const { instance } = ok(
       await a.conn.request("adapter.started", {
-        ...{ launch: (await next)["launch"], session_id: "s1", pid: 4242, capabilities: CAPS },
+        ...{
+          launch: (await next)["launch"],
+          session_id: "s1",
+          pid: STAND_IN_PID,
+          capabilities: CAPS,
+        },
       }),
     );
     await a.observed(instance, "busy");
@@ -295,7 +301,12 @@ describe("a seat gone from config.json (4.8, 0051)", () => {
     for (const open of [true, false]) {
       const s = await serve(t, [MANUAL]);
       const p = await s.run();
-      const session = { host: "claude-code", sessionId: "s1", hostPid: 4242, hostStart: null };
+      const session = {
+        host: "claude-code",
+        sessionId: "s1",
+        hostPid: STAND_IN_PID,
+        hostStart: null,
+      };
       const caps = { push: [], take: [], confirms: false };
       const { identities, joins } = p.store;
       const i = identities.newInstance("default", "dev", "declared", caps, session);
@@ -383,7 +394,12 @@ describe("a seat gone from config.json (4.8, 0051)", () => {
     ok(await p.send("one"));
     const { instance } = ok(
       await a.conn.request("adapter.started", {
-        ...{ launch: (await next)["launch"], session_id: "s1", pid: 4242, capabilities: CAPS },
+        ...{
+          launch: (await next)["launch"],
+          session_id: "s1",
+          pid: STAND_IN_PID,
+          capabilities: CAPS,
+        },
       }),
     );
     await a.observed(instance, "busy");
@@ -449,7 +465,12 @@ describe("a seat gone from config.json (4.8, 0051)", () => {
     ok(await p.send("one"));
     const { instance } = ok(
       await a.conn.request("adapter.started", {
-        ...{ launch: (await next)["launch"], session_id: "s1", pid: 4242, capabilities: CAPS },
+        ...{
+          launch: (await next)["launch"],
+          session_id: "s1",
+          pid: STAND_IN_PID,
+          capabilities: CAPS,
+        },
       }),
     );
     await a.observed(instance, "idle");
@@ -473,7 +494,7 @@ describe("a seat gone from config.json (4.8, 0051)", () => {
     const a = await p.adapter();
     ok(
       await a.conn.request("adapter.claim", {
-        ...{ line: "default", seat: "dev", session_id: "s1", pid: 4242 },
+        ...{ line: "default", seat: "dev", session_id: "s1", pid: STAND_IN_PID },
         host_env: LISTED[0],
         capabilities: CAPS,
       }),

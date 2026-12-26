@@ -70,10 +70,16 @@ async function proposeAndWait(
   },
   deps: WaitDeps,
 ): Promise<number> {
-  const submitted = (await viaHub(ctx, client, "cloud.propose", {
-    kind: o.kind,
-    params: o.params,
-  })) as Submitted;
+  const submitted = (await viaHub(
+    ctx,
+    client,
+    "cloud.propose",
+    {
+      kind: o.kind,
+      params: o.params,
+    },
+    "en",
+  )) as Submitted;
   if (!showable(submitted)) {
     throw new RequestError({
       code: "internal",
@@ -83,7 +89,7 @@ async function proposeAndWait(
   ctx.emit({ state: "pending", ...submitted }, () =>
     [
       `${o.asked}, confirm at:`,
-      `  ${confirmWhere(submitted)}`,
+      `  ${confirmWhere(submitted, "en")}`,
       "Waiting for the confirmation…",
     ].join("\n"),
   );
@@ -91,7 +97,7 @@ async function proposeAndWait(
     ctx,
     client,
     submitted.proposal_id,
-    { what: o.what, unchanged: o.unchanged, ms: o.ms },
+    { language: "en", what: o.what, unchanged: o.unchanged, ms: o.ms },
     deps,
   );
   ctx.emit({ state: "confirmed", proposal_id: submitted.proposal_id }, () => o.done);

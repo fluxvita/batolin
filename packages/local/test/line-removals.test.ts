@@ -21,6 +21,8 @@ const VALUES: Record<string, string | number> = {
   "joins.joined_by": "session",
   "credentials.kind": "seat",
   "cloud_sub_queue.action": "add",
+  "seat_descriptions.title_by": "person",
+  "seat_descriptions.about_by": "session",
   "cloud_sub_queue.fallback": 0,
 };
 

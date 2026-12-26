@@ -1,0 +1,1884 @@
+// "For you" list across all lines (decision 0055, spec §4.13 & §4.14, #715):
+//   - Reads `person.inbox` (`waiting: true` + newest page, paginated via `before: next`) and marks
+//     messages via `person.mark` (`as: "read" | "dismissed"`, at most 100 IDs per request).
+//   - Driven strictly by `board.follow`'s `for_you: { unread, questions }` result and events
+//     (hidden when `for_you` is `null` on an older local process; zero extra `log.follow` streams).
+//   - Waiting `question`s come first (oldest first) and are NEVER folded; remaining messages
+//     follow newest first and fold consecutive messages from the same `(line, seat)`.
+//   - Renders plain text with 0048 safe HTTPS link confirmation only (exact host shown alone on
+//     each chip; full URL & path in confirmation; never truncates a URL across the 240-char cut),
+//     clearly separated from verified proposals/joins and terminal prompts.
+//   - Reuses the single shared #707 composer (`drawerCtrl.publishToSeat`), keeping inline reply
+//     drafts isolated by `message.id` while `"New message"` shares per-seat drafts with the drawer.
+
+import { te } from "./canvas-shared.js";
+import {
+  CANNOT_ANSWER_WARNING,
+  DELIVER_NOW_NOTE,
+  describeReplyBlocked,
+  PERMISSION_WAIT_NOTE,
+  SENDING_UNAVAILABLE_MESSAGE,
+  TURN_ENDED_NO_ANSWER_MESSAGE,
+} from "./capabilities.js";
+import { normalizeAlsoTo, normalizePartsCount, renderMessageExtras } from "./drawer-compose.js";
+import {
+  formatSeatAddressFirst,
+  formatSeatHeading,
+  hostCapabilities,
+  isSeat,
+  seatDisplayInfo,
+} from "./graph.js";
+import { iconEl } from "./icons.js";
+import { watchSeat } from "./same-seat.js";
+import { textElement, visible } from "./text.js";
+import { agoText, clock, parseLinks } from "./threads.js";
+
+export const FOR_YOU_DISCLAIMER = "Written by your sessions — not verified by batolin.";
+export const FOR_YOU_MARK_MAX = 100;
+
+/**
+ * @typedef {{
+ *   id: string,
+ *   line: string,
+ *   seat: string,
+ *   ts: string,
+ *   subject: string,
+ *   body: string,
+ *   mark: "question" | "done" | "progress" | null,
+ *   replyTo: string | null,
+ *   read: boolean,
+ *   answered: boolean,
+ *   dismissed: boolean,
+ *   isWaitingQuestion: boolean,
+ *   parts?: unknown[],
+ *   parts_count?: number,
+ *   also_to?: string[],
+ * }} ForYouItem
+ *
+ * @typedef {{
+ *   key: string,
+ *   line: string,
+ *   seat: string,
+ *   lead: ForYouItem,
+ *   extra: ForYouItem[],
+ *   all: ForYouItem[],
+ *   isWaitingSection: boolean,
+ *   unreadIds: string[],
+ * }} ForYouFoldGroup
+ */
+
+/**
+ * Parses `for_you` from `board.follow`'s initial result or `{ type: "for_you" }` event.
+ * Returns `null` when an older local process omits `for_you` or sets it to `null` (spec §4.13).
+ * @param {unknown} raw
+ * @returns {{ unread: number, questions: number } | null}
+ */
+export function parseForYouCounts(raw) {
+  if (raw === null || raw === undefined || typeof raw !== "object") return null;
+  const obj = /** @type {Record<string, unknown>} */ (raw);
+  const u = Number(obj["unread"]);
+  const q = Number(obj["questions"]);
+  if (!Number.isFinite(u) || !Number.isFinite(q)) return null;
+  return {
+    unread: Math.max(0, Math.floor(u)),
+    questions: Math.max(0, Math.floor(q)),
+  };
+}
+
+/**
+ * Normalizes one `person.inbox` page response (`{ messages: [{ message, read, answered, dismissed }], next }`).
+ * @param {unknown} raw
+ * @returns {{ items: ForYouItem[], next: string | null }}
+ */
+export function normalizePersonInboxPage(raw) {
+  if (raw === null || raw === undefined || typeof raw !== "object") {
+    return { items: [], next: null };
+  }
+  const obj = /** @type {Record<string, unknown>} */ (raw);
+  const rawList = Array.isArray(obj["messages"]) ? obj["messages"] : [];
+  const next = typeof obj["next"] === "string" && obj["next"] !== "" ? obj["next"] : null;
+  /** @type {ForYouItem[]} */
+  const items = [];
+  for (const row of rawList) {
+    if (row === null || typeof row !== "object") continue;
+    const rec = /** @type {Record<string, unknown>} */ (row);
+    const msg =
+      rec["message"] !== null && typeof rec["message"] === "object"
+        ? /** @type {Record<string, unknown>} */ (rec["message"])
+        : null;
+    if (msg === null) continue;
+    const id = typeof msg["id"] === "string" ? msg["id"] : "";
+    const line = typeof msg["line"] === "string" ? msg["line"] : "";
+    const from =
+      msg["from"] !== null && typeof msg["from"] === "object"
+        ? /** @type {Record<string, unknown>} */ (msg["from"])
+        : null;
+    const seat = from?.["kind"] === "seat" && typeof from["name"] === "string" ? from["name"] : "";
+    if (id === "" || line === "" || seat === "") continue;
+    const rawMark = msg["mark"];
+    const mark =
+      rawMark === "question" || rawMark === "done" || rawMark === "progress" ? rawMark : null;
+    const read = rec["read"] === true;
+    const answered = rec["answered"] === true;
+    const dismissed = rec["dismissed"] === true;
+    items.push({
+      id,
+      line,
+      seat,
+      ts: typeof msg["ts"] === "string" ? msg["ts"] : "",
+      subject: typeof msg["subject"] === "string" ? msg["subject"] : "",
+      body: typeof msg["body"] === "string" ? msg["body"] : "",
+      mark,
+      replyTo:
+        typeof msg["reply_to"] === "string" && msg["reply_to"] !== "" ? msg["reply_to"] : null,
+      read,
+      answered,
+      dismissed,
+      isWaitingQuestion: mark === "question" && !answered && !dismissed,
+      ...(Array.isArray(msg["parts"]) ? { parts: msg["parts"] } : {}),
+      ...(typeof msg["parts_count"] === "number" ? { parts_count: msg["parts_count"] } : {}),
+      ...(Array.isArray(msg["also_to"]) ? { also_to: normalizeAlsoTo(msg["also_to"]) } : {}),
+    });
+  }
+  return { items, next };
+}
+
+/** @param {string} a @param {string} b */
+function cmpAsc(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * Orders and folds `"For you"` messages strictly per spec §4.13 & decision 0055:
+ *   1. Waiting questions (`mark === "question" && !answered && !dismissed`) come FIRST, ordered
+ *      oldest first (`先来的在前`) so the longest-waiting question is answered first, and are
+ *      never folded so every unanswered question stands directly visible.
+ *   2. All other messages follow ordered newest first (`其余按时间，新的在前`).
+ *   3. Within the non-waiting section, consecutive messages from the same `(line, seat)` fold together.
+ * @param {Iterable<ForYouItem>} items
+ * @param {{ waitingOnly?: boolean }} [opts]
+ * @returns {ForYouFoldGroup[]}
+ */
+export function sortAndFoldForYouItems(items, opts = {}) {
+  /** @type {Map<string, ForYouItem>} */
+  const dedup = new Map();
+  for (const it of items) dedup.set(it.id, it);
+  const all = [...dedup.values()];
+  const waiting = all
+    .filter((it) => it.isWaitingQuestion)
+    .sort((a, b) => cmpAsc(a.ts, b.ts) || cmpAsc(a.id, b.id));
+  const rest = opts.waitingOnly
+    ? []
+    : all
+        .filter((it) => !it.isWaitingQuestion)
+        .sort((a, b) => cmpAsc(b.ts, a.ts) || cmpAsc(b.id, a.id));
+
+  /** @type {ForYouFoldGroup[]} */
+  const waitingGroups = waiting.map((item) => ({
+    key: `w:${item.id}`,
+    line: item.line,
+    seat: item.seat,
+    lead: item,
+    extra: [],
+    all: [item],
+    isWaitingSection: true,
+    unreadIds: item.read ? [] : [item.id],
+  }));
+
+  /**
+   * @param {ForYouItem[]} list
+   * @returns {ForYouFoldGroup[]}
+   */
+  const foldRest = (list) => {
+    /** @type {ForYouFoldGroup[]} */
+    const groups = [];
+    for (const item of list) {
+      const prev = groups[groups.length - 1];
+      if (prev !== undefined && prev.line === item.line && prev.seat === item.seat) {
+        prev.extra.push(item);
+        prev.all.push(item);
+        if (!item.read) prev.unreadIds.push(item.id);
+      } else {
+        groups.push({
+          key: `r:${item.id}`,
+          line: item.line,
+          seat: item.seat,
+          lead: item,
+          extra: [],
+          all: [item],
+          isWaitingSection: false,
+          unreadIds: item.read ? [] : [item.id],
+        });
+      }
+    }
+    return groups;
+  };
+
+  return [...waitingGroups, ...foldRest(rest)];
+}
+
+/**
+ * Splits message IDs into chunks of at most `FOR_YOU_MARK_MAX` (100) for `person.mark`.
+ * @param {readonly string[]} ids
+ * @param {number} [maxChunk]
+ * @returns {string[][]}
+ */
+export function chunkMarkIds(ids, maxChunk = FOR_YOU_MARK_MAX) {
+  const unique = [...new Set(ids.filter((id) => typeof id === "string" && id !== ""))];
+  /** @type {string[][]} */
+  const out = [];
+  const step = Math.max(1, Math.min(FOR_YOU_MARK_MAX, maxChunk));
+  for (let i = 0; i < unique.length; i += step) {
+    out.push(unique.slice(i, i + step));
+  }
+  return out;
+}
+
+/**
+ * Builds the privacy-preserving desktop notification copy for a new waiting question (0055 §5):
+ * names only the seat and line — never includes any text from the message body.
+ * @param {string} seat
+ * @param {string} line
+ * @returns {{ title: string, body: string }}
+ */
+export function formatForYouQuestionNotification(seat, line) {
+  return {
+    title: `@${seat} is asking you`,
+    body: `Line ${line}`,
+  };
+}
+
+/**
+ * Returns true strictly when `seatObj.signals.question` is non-null (spec §4.13: an active prompt
+ * inside the session's own window that a batolin message cannot answer).
+ * @param {Record<string, unknown> | undefined} seatObj
+ * @returns {boolean}
+ */
+export function hasInWindowPrompt(seatObj) {
+  if (seatObj === undefined || seatObj === null || typeof seatObj !== "object") return false;
+  const sig = /** @type {Record<string, unknown> | undefined} */ (seatObj["signals"]);
+  if (sig === undefined || sig === null || typeof sig !== "object") return false;
+  return sig["question"] !== null && sig["question"] !== undefined;
+}
+
+/**
+ * Computes pre-send caveats for replying or writing to `(line, seat)` from `"For you"` (spec §4.13):
+ *   - Seat gone from `line`
+ *   - Seat stopped without `waiting_for_message` wake-up
+ *   - Seat currently paused on an in-window prompt (`signals.question !== null`)
+ *   - Seat waiting on tool permission (`PERMISSION_WAIT_NOTE`, suppressed when `windowPrompt` already warns)
+ *   - Line rules `cannot_answer` (`CANNOT_ANSWER_WARNING`)
+ * @param {{
+ *   line: string,
+ *   seat: string,
+ *   seatObj: Record<string, unknown> | undefined,
+ *   lineKnown: boolean,
+ *   cannotAnswer: boolean,
+ *   replyBlockedCause?: string | null,
+ * }} input
+ * @returns {{
+ *   seatGone: string | null,
+ *   seatStopped: string | null,
+ *   windowPrompt: string | null,
+ *   permissionWait: string | null,
+ *   replyBlocked: string | null,
+ *   cannotAnswer: string | null,
+ * }}
+ */
+export function describeForYouSeatCaveats(input) {
+  const { line, seat, seatObj, lineKnown, cannotAnswer } = input;
+  if (lineKnown && seatObj === undefined) {
+    return {
+      seatGone: `@${seat} is no longer on line ${line}. A message cannot reach it unless the seat is added again; you can mark a waiting question as needing no answer.`,
+      seatStopped: null,
+      windowPrompt: null,
+      permissionWait: null,
+      replyBlocked: null,
+      cannotAnswer: cannotAnswer ? CANNOT_ANSWER_WARNING : null,
+    };
+  }
+  const state = seatObj?.["state"];
+  const isStopped = state === "stopped" || (seatObj !== undefined && seatObj["instance"] === null);
+  const launcherCode = /** @type {{ code?: unknown } | null | undefined} */ (seatObj?.["launcher"])
+    ?.code;
+  const seatStopped =
+    seatObj !== undefined && isStopped && launcherCode !== "waiting_for_message"
+      ? `@${seat} is stopped and does not start when a message arrives. Start it or open a session so it receives your message.`
+      : null;
+  const att = /** @type {{ kind?: unknown } | undefined} */ (seatObj?.["attention"]);
+  const windowPrompt = hasInWindowPrompt(seatObj)
+    ? `@${seat} is waiting on a prompt in its own session window. Sending a message here does not answer that prompt — enter the session to answer it.`
+    : null;
+  const permissionWait =
+    windowPrompt === null && att?.kind === "permission" ? PERMISSION_WAIT_NOTE : null;
+  const rb = describeReplyBlocked(seatObj?.["reply_blocked"], {
+    cause: input.replyBlockedCause ?? null,
+  });
+  return {
+    seatGone: null,
+    seatStopped,
+    windowPrompt,
+    permissionWait,
+    replyBlocked: rb !== null ? rb.fullText : null,
+    cannotAnswer: cannotAnswer ? CANNOT_ANSWER_WARNING : null,
+  };
+}
+
+/**
+ * Collects all seats owned by `me` across all followed lines for `"New message"` in `"For you"`,
+ * placing seats of `activeLine` first. Never includes foreign collaborators' seats or sources.
+ * @param {Map<string, { objects?: Map<string, Record<string, unknown>> }>} allLines
+ * @param {string | null} activeLine
+ * @param {Map<string, Record<string, unknown>>} activeObjects
+ * @param {string} me
+ * @returns {{ key: string, line: string, seat: string, state: string }[]}
+ */
+export function collectOwnedSeatsAcrossLines(allLines, activeLine, activeObjects, me) {
+  /** @type {Map<string, { key: string, line: string, seat: string, state: string }>} */
+  const found = new Map();
+  /**
+   * @param {string} ln
+   * @param {Map<string, Record<string, unknown>> | undefined} objs
+   */
+  const ingest = (ln, objs) => {
+    if (!ln || !(objs instanceof Map)) return;
+    for (const [name, o] of objs.entries()) {
+      if (!isSeat(o)) continue;
+      const owner = typeof o["user"] === "string" ? o["user"] : "";
+      if (owner !== "" && owner !== me) continue;
+      const key = `${ln}\0${name}`;
+      found.set(key, {
+        key,
+        line: ln,
+        seat: name,
+        state: typeof o["state"] === "string" ? o["state"] : "unknown",
+      });
+    }
+  };
+  for (const [ln, snap] of allLines.entries()) ingest(ln, snap.objects);
+  if (activeLine !== null && activeLine !== "") ingest(activeLine, activeObjects);
+  return [...found.values()].sort(
+    (a, b) =>
+      (a.line === activeLine ? 0 : 1) - (b.line === activeLine ? 0 : 1) ||
+      cmpAsc(a.line, b.line) ||
+      cmpAsc(a.seat, b.seat),
+  );
+}
+
+/**
+ * Renders `fullBody` strictly as plain text with 0048-validated HTTPS link chips that show the
+ * exact host alone (decision 0048; full address & path in the confirmation sheet). Parses links on
+ * the complete text before applying `opts.maxChars`, leaving any link that crosses the cut as plain
+ * text so a truncated URL never opens a wrong address.
+ * @param {Document} doc
+ * @param {HTMLElement} host
+ * @param {string} fullBody
+ * @param {{
+ *   line: string,
+ *   seat: string,
+ *   openLinkConfirm?: (lk: { url: string, host: string, label: string }, src: { seat: string, line: string, title: string | null }) => void,
+ * }} ctx
+ * @param {{ maxChars?: number | null }} [opts]
+ */
+export function renderForYouMessageBody(doc, host, fullBody, ctx, opts = {}) {
+  host.replaceChildren();
+  const maxChars =
+    typeof opts.maxChars === "number" && Number.isFinite(opts.maxChars) && opts.maxChars > 0
+      ? Math.floor(opts.maxChars)
+      : null;
+  const isTruncated = maxChars !== null && fullBody.length > maxChars;
+  const safeLinks = parseLinks(fullBody);
+  if (safeLinks.length === 0 || ctx.openLinkConfirm === undefined) {
+    const shown = isTruncated ? `${fullBody.slice(0, maxChars).trimEnd()}…` : fullBody;
+    host.append(textElement(doc, "p", shown, { className: "fy-body-text", multiline: true }));
+    return;
+  }
+  const limit = isTruncated ? maxChars : fullBody.length;
+  const p = doc.createElement("p");
+  p.className = "fy-body-text";
+  let cursor = 0;
+  let appendedEllipsis = false;
+  for (const lk of safeLinks) {
+    const idx = fullBody.indexOf(lk.url, cursor);
+    if (idx < 0) continue;
+    if (idx >= limit) break;
+    if (idx > cursor) {
+      p.append(doc.createTextNode(visible(fullBody.slice(cursor, idx), { multiline: true })));
+    }
+    if (idx + lk.url.length > limit) {
+      // Link crosses the preview cut: leave the clipped prefix as plain text rather than a broken URL.
+      p.append(
+        doc.createTextNode(
+          visible(`${fullBody.slice(idx, limit).trimEnd()}…`, { multiline: true }),
+        ),
+      );
+      cursor = limit;
+      appendedEllipsis = true;
+      break;
+    }
+    const btn = doc.createElement("button");
+    btn.type = "button";
+    btn.className = "dec-ref-chip safe-link-btn fy-safe-link";
+    btn.setAttribute("data-safe-link-host", lk.host);
+    btn.title = visible(lk.url);
+    btn.append(
+      iconEl(doc, "external-arrow", { size: 10 }),
+      te(doc, "span", lk.host, { className: "safe-link-host" }),
+    );
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      ctx.openLinkConfirm?.(lk, {
+        seat: ctx.seat,
+        line: ctx.line,
+        title: "For you message",
+      });
+    });
+    p.append(btn);
+    cursor = idx + lk.url.length;
+  }
+  if (cursor < limit) {
+    const tail = isTruncated
+      ? `${fullBody.slice(cursor, limit).trimEnd()}…`
+      : fullBody.slice(cursor);
+    p.append(doc.createTextNode(visible(tail, { multiline: true })));
+    if (isTruncated) appendedEllipsis = true;
+  } else if (isTruncated && !appendedEllipsis) {
+    p.append(doc.createTextNode("…"));
+  }
+  host.append(p);
+}
+
+/**
+ * Controller for the `"For you"` section inside `#triage-dock` (decision 0055, #715).
+ * @param {{
+ *   doc?: Document,
+ *   page: any,
+ *   ask: (op: string, params?: Record<string, unknown>, line?: string | null) => Promise<any>,
+ *   drawerCtrl: {
+ *     getSeatDraft: (line: string | null, seat: string) => string,
+ *     setSeatDraft: (line: string | null, seat: string, val: string) => void,
+ *     isSeatInFlight: (line: string | null, seat: string) => boolean,
+ *     syncComposerRules: (line: string | null, seat: string) => void,
+ *     getSentOutcome: (messageId: string, line: string | null, seat: string, relayed: boolean) => { state: string, text: string },
+ *     isTurnEndedWithoutAnswer?: (messageId: string, line: string | null, seat: string, opts?: { isMultiRecipient?: boolean, extraReplies?: Iterable<{ id?: string | null, replyTo?: string | null, seat?: string | null }> | null }) => boolean,
+ *     refreshLineSentEvents?: (line: string | null) => Promise<boolean>,
+ *     publishToSeat: (opts: { line: string | null, seat: string | null, body?: string, deliverNow?: boolean, replyTo?: string | null }) => Promise<{ ok: boolean, messageId: string | null, relayed: boolean, limitNotice: string | null, errorText: string | null }>,
+ *     openLinkConfirm: (lk: { url: string, host: string, label: string }, src: { seat: string, line: string, title: string | null }) => void,
+ *     openSeatDrawer: (seat: string, opts?: { line?: string, tab?: "overview" | "transcript" }) => void,
+ *     enterSeatAction: (seat: string, line: string, btn: HTMLButtonElement) => Promise<void> | void,
+ *   },
+ *   maxWaitingPages?: number,
+ *   onNotifyQuestion?: (item: ForYouItem) => void,
+ *   draw: () => void,
+ * }} deps
+ */
+export function createForYouController(deps) {
+  const doc = deps.doc ?? document;
+  const { page, drawerCtrl } = deps;
+  const maxWaitingPages = Math.max(1, deps.maxWaitingPages ?? 20);
+  const rootEl = doc.createElement("section");
+  rootEl.id = "for-you-sec";
+  rootEl.className = "tr-foryou-sec";
+
+  /** @type {Map<string, ForYouItem>} */
+  const itemsById = new Map();
+  /** @type {string | null} */
+  let nextCursor = null;
+  let loadedOlderPages = false;
+  let unshownWaitingCount = 0;
+  let loading = false;
+  let loadingMore = false;
+  let fetchSeq = 0;
+  let waitingOnly = false;
+  let newMsgOpen = false;
+  /** @type {string} `"<line>\0<seat>"` or `""` when not yet chosen */
+  let newMsgTarget = "";
+  let newMsgDeliverNow = false;
+  /** @type {{ messageId: string, line: string, seat: string, relayed: boolean, limitNotice: string | null } | null} */
+  let newMsgSent = null;
+  /** @type {string | null} */
+  let newMsgError = null;
+
+  /** @type {string | null} message ID whose inline reply box is currently open */
+  let activeReplyId = null;
+  let replyDeliverNow = false;
+  /** @type {string | null} */
+  let replyError = null;
+  /** @type {Map<string, string>} reply drafts isolated per `message.id` */
+  const replyDraftsByMessageId = new Map();
+  /** @type {Map<string, { messageId: string, line: string, seat: string, relayed: boolean, limitNotice: string | null }>} */
+  const replySentByQuestion = new Map();
+  /** @type {Set<string>} tracks one-shot `log.query` checks per `(messageId, answeredState)` */
+  const queriedLogStates = new Set();
+
+  /**
+   * Checks whether `(messageId, line, seat)` ended its turn without a `reply_to` answer, also
+   * considering `"For you"` inbox items on `line` (#780).
+   * @param {string} messageId
+   * @param {string} line
+   * @param {string} seat
+   * @returns {boolean}
+   */
+  function isSentTurnEnded(messageId, line, seat) {
+    if (typeof drawerCtrl.isTurnEndedWithoutAnswer !== "function") return false;
+    /** @type {{ id: string, replyTo: string | null, seat: string }[]} */
+    const extraReplies = [];
+    for (const fy of itemsById.values()) {
+      if (fy.line === line && fy.replyTo !== null) {
+        extraReplies.push({ id: fy.id, replyTo: fy.replyTo, seat: fy.seat });
+      }
+    }
+    return drawerCtrl.isTurnEndedWithoutAnswer(messageId, line, seat, { extraReplies });
+  }
+
+  /**
+   * Refreshes `log.query` once on `line` when a message sent from `"For you"` to a seat on another
+   * line (`line !== page.line`) sees that seat become `"idle"` via `board.follow`, so `turn_ended`
+   * appears without switching the active board line (#780).
+   * @param {string} messageId
+   * @param {string} line
+   * @param {string} seat
+   */
+  function maybeRefreshCrossLineTurnEnded(messageId, line, seat) {
+    if (
+      messageId === "" ||
+      line === "" ||
+      line === page.line ||
+      typeof drawerCtrl.refreshLineSentEvents !== "function"
+    ) {
+      return;
+    }
+    const { seatObj } = seatObjectFor(line, seat);
+    if (seatObj?.["state"] !== "idle") return;
+    const idleKey = `idle:${messageId}:${String(seatObj["since"] ?? "idle")}`;
+    if (queriedLogStates.has(idleKey)) return;
+    queriedLogStates.add(idleKey);
+    void drawerCtrl.refreshLineSentEvents(line);
+  }
+
+  /**
+   * Builds the quiet clickable `"Its turn ended, with no answer here."` action button opening
+   * `seat`'s Conversation (`seat.transcript.follow`) tab (#780).
+   * @param {string} messageId
+   * @param {string} line
+   * @param {string} seat
+   * @returns {HTMLButtonElement}
+   */
+  function buildTurnEndedButton(messageId, line, seat) {
+    const btn = doc.createElement("button");
+    btn.type = "button";
+    btn.className = "msg-turn-ended fy-turn-ended";
+    btn.setAttribute("data-turn-ended-for", messageId);
+    btn.setAttribute("data-turn-ended-seat", seat);
+    btn.append(
+      iconEl(doc, "transcript", { size: 11 }),
+      te(doc, "span", TURN_ENDED_NO_ANSWER_MESSAGE),
+    );
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      drawerCtrl.openSeatDrawer(seat, { line, tab: "transcript" });
+    });
+    return btn;
+  }
+
+  /** @type {Set<string>} */
+  const expandedFolds = new Set();
+  /** @type {Set<string>} */
+  const expandedItems = new Set();
+  /** @type {Set<string>} */
+  const seenQuestionIds = new Set();
+  let questionsSeeded = false;
+  /** @type {Set<string>} */
+  const rulesRequestedLines = new Set();
+  let lastRenderSig = "";
+  /**
+   * The seat each draft is written to, as it was when its box was opened (same-seat.js): kept as
+   * long as the draft, by the question answered or the seat written to.
+   * @type {Map<string, { line: string, seat: string, watch: ReturnType<typeof watchSeat>, draft: () => string, told: number }>}
+   */
+  const watches = new Map();
+  /**
+   * The boxes shown now, by the same keys: what to do when their seat was looked at again.
+   * @type {Map<string, () => void>}
+   */
+  const shownBoxes = new Map();
+
+  /**
+   * Looks at the seats of all drafts again; a box shown says it in place, also while typed in.
+   * At every draw of the page, the list shown or not: a seat gone for a moment is seen only then.
+   */
+  function lookAtSeats() {
+    for (const w of watches.values()) {
+      const { seatObj, lineKnown } = seatObjectFor(w.line, w.seat);
+      if (seatObj !== undefined || lineKnown) w.watch.see(seatObj, page.localDevice);
+    }
+    for (const update of shownBoxes.values()) update();
+  }
+
+  /** Once the boxes are made anew: a seat nobody writes to any more is not watched. */
+  function forgetUnwritten() {
+    for (const [key, w] of watches) {
+      if (!shownBoxes.has(key) && w.draft().trim() === "") watches.delete(key);
+    }
+  }
+
+  /** @param {string} line @param {string} seat */
+  function seatObjectFor(line, seat) {
+    if (line === page.line && page.status?.objects instanceof Map) {
+      const direct = page.status.objects.get(seat);
+      if (direct !== undefined) return { seatObj: direct, lineKnown: true };
+    }
+    const snap = page.allLines instanceof Map ? page.allLines.get(line) : undefined;
+    if (snap?.objects instanceof Map) {
+      return {
+        seatObj: snap.objects.get(seat),
+        lineKnown: snap.objects.size > 0 || line === page.line,
+      };
+    }
+    return {
+      seatObj: undefined,
+      lineKnown:
+        Array.isArray(page.lineOrder) &&
+        page.lineOrder.length > 0 &&
+        !page.lineOrder.includes(line),
+    };
+  }
+
+  /** @param {string} line @param {string} seat */
+  function ensureLineRules(line, seat) {
+    if (!line || !seat || !page.connected) return;
+    if (page.cannotAnswerByLine instanceof Map && page.cannotAnswerByLine.has(line)) return;
+    if (rulesRequestedLines.has(line)) return;
+    rulesRequestedLines.add(line);
+    drawerCtrl.syncComposerRules(line, seat);
+  }
+
+  /**
+   * Returns `"For you"`'s authoritative waiting vs resolved message IDs for `buildThreads`
+   * (spec §4.13, #715): answered or `"No answer needed"` waits nowhere; read-and-not-answered still waits.
+   * @returns {{ waitingIds: Set<string>, resolvedIds: Set<string> } | null}
+   */
+  function getThreadDecisionState() {
+    if (!page.forYouSupported) return null;
+    /** @type {Set<string>} */
+    const waitingIds = new Set();
+    /** @type {Set<string>} */
+    const resolvedIds = new Set();
+    for (const item of itemsById.values()) {
+      if (item.isWaitingQuestion) waitingIds.add(item.id);
+      else resolvedIds.add(item.id);
+    }
+    return { waitingIds, resolvedIds };
+  }
+
+  /** @param {readonly string[]} ids @param {"read" | "dismissed"} as */
+  async function markMessages(ids, as) {
+    const chunks = chunkMarkIds(ids);
+    if (chunks.length === 0) return;
+    /** @type {Map<string, { read: boolean, dismissed: boolean, isWaitingQuestion: boolean }>} */
+    const prevById = new Map();
+    for (const id of ids) {
+      const cur = itemsById.get(id);
+      if (cur !== undefined && !prevById.has(id)) {
+        prevById.set(id, {
+          read: cur.read,
+          dismissed: cur.dismissed,
+          isWaitingQuestion: cur.isWaitingQuestion,
+        });
+        cur.read = true;
+        if (as === "dismissed") cur.dismissed = true;
+        cur.isWaitingQuestion = cur.mark === "question" && !cur.answered && !cur.dismissed;
+      }
+    }
+    render({ force: true });
+    deps.draw();
+    let rolledBack = false;
+    for (let idx = 0; idx < chunks.length; idx++) {
+      const chunk = chunks[idx];
+      if (chunk === undefined) continue;
+      let ok = false;
+      try {
+        const r = await deps.ask("person.mark", { message_ids: chunk, as });
+        ok = Boolean(r?.ok);
+      } catch {
+        ok = false;
+      }
+      if (!ok) {
+        for (let restIdx = idx; restIdx < chunks.length; restIdx++) {
+          for (const id of chunks[restIdx] ?? []) {
+            const cur = itemsById.get(id);
+            const prev = prevById.get(id);
+            if (cur !== undefined && prev !== undefined) {
+              cur.read = prev.read;
+              cur.dismissed = prev.dismissed;
+              cur.isWaitingQuestion = prev.isWaitingQuestion;
+            }
+          }
+        }
+        rolledBack = true;
+        break;
+      }
+    }
+    if (rolledBack) {
+      render({ force: true });
+      deps.draw();
+    }
+  }
+
+  /** @param {{ initial?: boolean }} [opts] */
+  async function refreshInbox(opts = {}) {
+    if (!page.forYouSupported) return;
+    if (opts.initial === true) {
+      itemsById.clear();
+      nextCursor = null;
+      loadedOlderPages = false;
+      queriedLogStates.clear();
+    }
+    const mySeq = ++fetchSeq;
+    loading = true;
+    render();
+    const [firstWaitRes, allRes] = await Promise.all([
+      deps.ask("person.inbox", { waiting: true, limit: 50 }),
+      deps.ask("person.inbox", { limit: 50 }),
+    ]);
+    if (mySeq !== fetchSeq) return;
+    if (!firstWaitRes?.ok && !allRes?.ok) {
+      loading = false;
+      render();
+      return;
+    }
+    const firstWaitPage = firstWaitRes?.ok
+      ? normalizePersonInboxPage(firstWaitRes.result)
+      : { items: [], next: null };
+    /** @type {ForYouItem[]} */
+    const allWaitingItems = [...firstWaitPage.items];
+    let waitNext = firstWaitPage.next;
+    let pagesFetched = 1;
+    while (waitNext !== null && pagesFetched < maxWaitingPages) {
+      const moreWaitRes = await deps.ask("person.inbox", {
+        waiting: true,
+        limit: 50,
+        before: waitNext,
+      });
+      if (mySeq !== fetchSeq) return;
+      if (!moreWaitRes?.ok) break;
+      const moreWaitPage = normalizePersonInboxPage(moreWaitRes.result);
+      pagesFetched++;
+      if (moreWaitPage.items.length === 0) {
+        waitNext = null;
+        break;
+      }
+      for (const it of moreWaitPage.items) allWaitingItems.push(it);
+      waitNext = moreWaitPage.next;
+    }
+    loading = false;
+    const allPage = allRes?.ok
+      ? normalizePersonInboxPage(allRes.result)
+      : { items: [], next: null };
+
+    // Merge fresh pages into `itemsById` without dropping older paginated messages or the item
+    // currently being answered.
+    /** @type {Set<string>} */
+    const freshIds = new Set();
+    /** @type {Set<string>} */
+    const freshWaitingIds = new Set();
+    for (const it of allPage.items) {
+      freshIds.add(it.id);
+      itemsById.set(it.id, it);
+    }
+    for (const it of allWaitingItems) {
+      freshIds.add(it.id);
+      freshWaitingIds.add(it.id);
+      itemsById.set(it.id, it);
+    }
+    if (waitNext === null) {
+      for (const [oldId, oldItem] of itemsById.entries()) {
+        if (!freshIds.has(oldId) && oldItem.isWaitingQuestion && !freshWaitingIds.has(oldId)) {
+          oldItem.isWaitingQuestion = false;
+          if (!oldItem.dismissed) oldItem.answered = true;
+        }
+      }
+    }
+    if (!loadedOlderPages) {
+      nextCursor = allPage.next;
+    }
+
+    // `log.follow` only follows `page.line`: ask `log.query` once for any sent message's own line
+    // when an answer came back unanswered or was sent on another line so `not_sent` / `rejected`
+    // reasons show immediately without switching lines.
+    if (typeof drawerCtrl.refreshLineSentEvents === "function") {
+      /** @type {Set<string>} */
+      const linesToQuery = new Set();
+      for (const [qId, tracked] of replySentByQuestion.entries()) {
+        const qItem = itemsById.get(qId);
+        const out = drawerCtrl.getSentOutcome(
+          tracked.messageId,
+          tracked.line,
+          tracked.seat,
+          tracked.relayed,
+        );
+        const stateKey = `${tracked.messageId}:${qItem?.answered ? "1" : "0"}`;
+        if (
+          tracked.line !== "" &&
+          out.state !== "refused" &&
+          out.state !== "handed" &&
+          (tracked.line !== page.line || qItem?.answered === false) &&
+          !queriedLogStates.has(stateKey)
+        ) {
+          queriedLogStates.add(stateKey);
+          linesToQuery.add(tracked.line);
+        }
+      }
+      if (newMsgSent !== null && newMsgSent.line !== "" && newMsgSent.line !== page.line) {
+        const nmOut = drawerCtrl.getSentOutcome(
+          newMsgSent.messageId,
+          newMsgSent.line,
+          newMsgSent.seat,
+          newMsgSent.relayed,
+        );
+        const nmKey = `new:${newMsgSent.messageId}`;
+        if (nmOut.state !== "refused" && nmOut.state !== "handed" && !queriedLogStates.has(nmKey)) {
+          queriedLogStates.add(nmKey);
+          linesToQuery.add(newMsgSent.line);
+        }
+      }
+      if (linesToQuery.size > 0) {
+        await Promise.all([...linesToQuery].map((ln) => drawerCtrl.refreshLineSentEvents?.(ln)));
+        if (mySeq !== fetchSeq) return;
+      }
+    }
+
+    const currentWaiting = [...itemsById.values()].filter((it) => it.isWaitingQuestion);
+    const totalExpectedWaiting = Math.max(0, page.forYouCounts?.questions ?? 0);
+    unshownWaitingCount =
+      waitNext !== null ? Math.max(1, totalExpectedWaiting - currentWaiting.length) : 0;
+
+    // Seed pre-existing questions on initial fetch; notify only for newly arrived waiting questions.
+    if (!questionsSeeded || opts.initial === true) {
+      for (const it of currentWaiting) seenQuestionIds.add(it.id);
+      questionsSeeded = true;
+    } else {
+      for (const it of currentWaiting) {
+        if (!seenQuestionIds.has(it.id)) {
+          seenQuestionIds.add(it.id);
+          deps.onNotifyQuestion?.(it);
+        }
+      }
+    }
+    render();
+    deps.draw();
+  }
+
+  async function loadMore() {
+    if (loadingMore || nextCursor === null || !page.forYouSupported) return;
+    const cursor = nextCursor;
+    const mySeq = fetchSeq;
+    loadingMore = true;
+    render({ force: true });
+    const r = await deps.ask("person.inbox", { limit: 50, before: cursor });
+    if (mySeq !== fetchSeq) {
+      loadingMore = false;
+      return;
+    }
+    loadingMore = false;
+    if (r?.ok) {
+      const pg = normalizePersonInboxPage(r.result);
+      for (const it of pg.items) itemsById.set(it.id, it);
+      nextCursor = pg.next;
+      loadedOlderPages = true;
+    }
+    render({ force: true });
+  }
+
+  /**
+   * Opens `"New message"`, empty (`"Choose a seat"`) unless explicitly opened from a seat's details.
+   * @param {{ line: string, seat: string } | null} [target]
+   */
+  function openNewMessage(target = null) {
+    newMsgOpen = true;
+    newMsgTarget = target?.line && target.seat ? `${target.line}\0${target.seat}` : "";
+    newMsgDeliverNow = false;
+    newMsgError = null;
+    newMsgSent = null;
+    render({ force: true });
+  }
+
+  /**
+   * Builds a disabled composer placeholder shown in `"New message"` while `"Choose a seat"` is selected.
+   * @param {() => void} onCancel
+   */
+  function buildUnchosenSeatComposer(onCancel) {
+    const form = doc.createElement("form");
+    form.className = "fy-composer is-unchosen";
+    form.dataset["fyComposeSeat"] = "";
+    const ta = doc.createElement("textarea");
+    ta.className = "drawer-compose-input fy-compose-input";
+    ta.rows = 2;
+    ta.disabled = true;
+    ta.placeholder = "Choose a seat above to write a message…";
+    const foot = doc.createElement("div");
+    foot.className = "drawer-compose-foot fy-compose-foot";
+    const left = doc.createElement("div");
+    left.className = "drawer-compose-left fy-compose-left";
+    const right = doc.createElement("div");
+    right.className = "dec-actions fy-compose-actions";
+    const cancelBtn = doc.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "btn-subtle sm";
+    cancelBtn.textContent = "Cancel";
+    cancelBtn.addEventListener("click", onCancel);
+    const sendBtn = doc.createElement("button");
+    sendBtn.type = "submit";
+    sendBtn.className = "btn-gold sm fy-send-btn";
+    sendBtn.disabled = true;
+    sendBtn.append(iconEl(doc, "send", { size: 11 }), te(doc, "span", "Send"));
+    right.append(cancelBtn, sendBtn);
+    foot.append(left, right);
+    form.append(ta, foot);
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+    });
+    return form;
+  }
+
+  /**
+   * Builds the shared #707 composer widget for `(line, seat)` (used both for inline `reply_to`
+   * replies and for `"New message"`).
+   * @param {{
+   *   line: string,
+   *   seat: string,
+   *   replyTo: string | null,
+   *   deliverNow: boolean,
+   *   onDeliverChange: (isNow: boolean) => void,
+   *   errorText: string | null,
+   *   onSent: (res: { messageId: string | null, relayed: boolean, limitNotice: string | null }) => void,
+   *   onError: (msg: string | null) => void,
+   *   onCancel?: () => void,
+   * }} cfg
+   */
+  function buildSharedComposer(cfg) {
+    ensureLineRules(cfg.line, cfg.seat);
+    const { seatObj, lineKnown } = seatObjectFor(cfg.line, cfg.seat);
+    const cannotSet =
+      page.cannotAnswerByLine instanceof Map ? page.cannotAnswerByLine.get(cfg.line) : null;
+    const cannotAnswer = cannotSet instanceof Set && cannotSet.has(cfg.seat);
+    const rbCause =
+      page.replyBlockedCauses instanceof Map
+        ? (page.replyBlockedCauses.get(`${cfg.line}\0${cfg.seat}`) ?? null)
+        : null;
+    const caveats = describeForYouSeatCaveats({
+      line: cfg.line,
+      seat: cfg.seat,
+      seatObj,
+      lineKnown,
+      cannotAnswer,
+      replyBlockedCause: rbCause,
+    });
+    const unavailable =
+      page.sendingUnavailableReason !== null && page.sendingUnavailableReason !== undefined
+        ? String(page.sendingUnavailableReason)
+        : page.capabilities?.supportsApiV1 === false
+          ? SENDING_UNAVAILABLE_MESSAGE
+          : null;
+    const sending = drawerCtrl.isSeatInFlight(cfg.line, cfg.seat);
+    const disabled = unavailable !== null || sending;
+
+    const form = doc.createElement("form");
+    form.className = "fy-composer";
+    form.dataset["fyComposeSeat"] = `${cfg.line}:${cfg.seat}`;
+
+    for (const warnText of [
+      caveats.seatGone,
+      caveats.seatStopped,
+      caveats.windowPrompt,
+      caveats.replyBlocked,
+      caveats.cannotAnswer,
+    ]) {
+      if (warnText !== null) {
+        const w = textElement(doc, "div", warnText, { className: "drawer-compose-warn" });
+        w.setAttribute("role", "alert");
+        form.append(w);
+      }
+    }
+    if (caveats.permissionWait !== null) {
+      form.append(
+        textElement(doc, "p", caveats.permissionWait, { className: "drawer-compose-perm-note" }),
+      );
+    }
+
+    const replyMsgId = cfg.replyTo;
+    const getDraft = () =>
+      replyMsgId !== null
+        ? (replyDraftsByMessageId.get(replyMsgId) ?? "")
+        : drawerCtrl.getSeatDraft(cfg.line, cfg.seat);
+    const setDraft = (/** @type {string} */ val) => {
+      if (replyMsgId !== null) {
+        if (val === "") replyDraftsByMessageId.delete(replyMsgId);
+        else replyDraftsByMessageId.set(replyMsgId, val);
+      } else {
+        drawerCtrl.setSeatDraft(cfg.line, cfg.seat, val);
+      }
+    };
+
+    const watchKey = replyMsgId ?? `new\0${cfg.line}\0${cfg.seat}`;
+    if (!watches.has(watchKey)) {
+      const { line, seat } = cfg;
+      watches.set(watchKey, { line, seat, watch: watchSeat(), draft: getDraft, told: 0 });
+      lookAtSeats();
+    }
+    const watched = watches.get(watchKey);
+    const otherSeat = textElement(doc, "div", "", { className: "fy-other-seat" });
+    otherSeat.setAttribute("role", "alert");
+    const tellOther = () => {
+      const note = getDraft().trim() === "" ? "" : (watched?.watch.note() ?? "");
+      const times = watched?.watch.times() ?? 0;
+      if (watched !== undefined && note !== "" && times !== watched.told) {
+        watched.told = times;
+        // "Now" was meant for the session that was there.
+        cfg.onDeliverChange(false);
+        turnInp.checked = true;
+        nowInp.checked = false;
+        nowNote.hidden = true;
+      }
+      if (otherSeat.textContent !== note) otherSeat.textContent = note;
+      otherSeat.className = note === "" ? "fy-other-seat" : "fy-other-seat drawer-compose-warn";
+      otherSeat.hidden = note === "";
+    };
+
+    const ta = doc.createElement("textarea");
+    ta.className = "drawer-compose-input fy-compose-input";
+    ta.rows = 2;
+    ta.disabled = disabled;
+    ta.placeholder =
+      unavailable !== null
+        ? unavailable
+        : replyMsgId !== null
+          ? `Reply to @${cfg.seat} on ${cfg.line}…`
+          : `Message @${cfg.seat} on ${cfg.line}…`;
+    ta.value = getDraft();
+
+    const nowNote = textElement(doc, "p", cfg.deliverNow ? DELIVER_NOW_NOTE : "", {
+      className: "drawer-compose-now-note",
+    });
+    nowNote.hidden = !cfg.deliverNow;
+
+    const radioName = `fy-deliver-${cfg.replyTo ?? "new"}-${cfg.line}-${cfg.seat}`;
+    const deliveryWrap = doc.createElement("div");
+    deliveryWrap.className = "drawer-compose-delivery fy-compose-delivery";
+    deliveryWrap.setAttribute("role", "radiogroup");
+    deliveryWrap.setAttribute("aria-label", "Delivery timing");
+
+    const turnLbl = doc.createElement("label");
+    turnLbl.className = "radio-inline";
+    const turnInp = doc.createElement("input");
+    turnInp.type = "radio";
+    turnInp.name = radioName;
+    turnInp.value = "turn";
+    turnInp.checked = !cfg.deliverNow;
+    turnInp.disabled = disabled;
+    turnInp.addEventListener("change", () => {
+      if (turnInp.checked) {
+        cfg.onDeliverChange(false);
+        nowNote.hidden = true;
+        nowNote.textContent = "";
+      }
+    });
+    turnLbl.append(turnInp, te(doc, "span", "When this turn ends"));
+
+    const nowLbl = doc.createElement("label");
+    nowLbl.className = "radio-inline";
+    const nowInp = doc.createElement("input");
+    nowInp.type = "radio";
+    nowInp.name = radioName;
+    nowInp.value = "now";
+    nowInp.checked = cfg.deliverNow;
+    nowInp.disabled = disabled;
+    nowInp.addEventListener("change", () => {
+      if (nowInp.checked) {
+        cfg.onDeliverChange(true);
+        nowNote.hidden = false;
+        nowNote.textContent = DELIVER_NOW_NOTE;
+      }
+    });
+    nowLbl.append(nowInp, te(doc, "span", "Now"));
+    deliveryWrap.append(turnLbl, nowLbl);
+
+    const sendBtn = doc.createElement("button");
+    sendBtn.type = "submit";
+    sendBtn.className = "btn-gold sm fy-send-btn";
+    sendBtn.disabled = disabled || ta.value.trim() === "";
+    sendBtn.append(
+      iconEl(doc, "send", { size: 11 }),
+      te(doc, "span", sending ? "Sending…" : "Send"),
+    );
+
+    ta.addEventListener("input", () => {
+      setDraft(ta.value);
+      tellOther();
+      sendBtn.disabled = disabled || ta.value.trim() === "";
+    });
+
+    const hintEl = textElement(doc, "span", cfg.errorText ?? "", { className: "hint error" });
+    hintEl.hidden = cfg.errorText === null || cfg.errorText === "";
+
+    const foot = doc.createElement("div");
+    foot.className = "drawer-compose-foot fy-compose-foot";
+    const left = doc.createElement("div");
+    left.className = "drawer-compose-left fy-compose-left";
+    left.append(deliveryWrap, hintEl);
+
+    const right = doc.createElement("div");
+    right.className = "dec-actions fy-compose-actions";
+    const fyAdapters = Array.isArray(page.localRawStatus?.["adapters"])
+      ? page.localRawStatus["adapters"]
+      : [];
+    if (caveats.windowPrompt !== null && hostCapabilities(seatObj, fyAdapters).canAttach) {
+      const enterBtn = doc.createElement("button");
+      enterBtn.type = "button";
+      enterBtn.className = "btn-subtle sm";
+      enterBtn.append(iconEl(doc, "terminal", { size: 11 }), te(doc, "span", "Enter session"));
+      enterBtn.addEventListener("click", () => {
+        void drawerCtrl.enterSeatAction(cfg.seat, cfg.line, enterBtn);
+      });
+      right.append(enterBtn);
+    }
+    if (cfg.onCancel !== undefined) {
+      const cancelBtn = doc.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "btn-subtle sm";
+      cancelBtn.textContent = "Cancel";
+      cancelBtn.addEventListener("click", cfg.onCancel);
+      right.append(cancelBtn);
+    }
+    right.append(sendBtn);
+    foot.append(left, right);
+
+    form.append(otherSeat, ta, nowNote, foot);
+    shownBoxes.set(watchKey, tellOther);
+    tellOther();
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (ta.value.trim() === "") return;
+      // Told only at this moment that the name is another's: read first, then sent.
+      const before = watched?.told;
+      lookAtSeats();
+      if (watched?.told !== before) return;
+      cfg.onError(null);
+      sendBtn.disabled = true;
+      const res = await drawerCtrl.publishToSeat({
+        line: cfg.line,
+        seat: cfg.seat,
+        ...(replyMsgId !== null ? { body: ta.value } : {}),
+        deliverNow: nowInp.checked,
+        replyTo: replyMsgId,
+      });
+      if (!res.ok) {
+        cfg.onError(res.errorText);
+        render({ force: true });
+        return;
+      }
+      if (replyMsgId !== null) {
+        replyDraftsByMessageId.delete(replyMsgId);
+      }
+      watches.delete(watchKey);
+      cfg.onSent({
+        messageId: res.messageId,
+        relayed: res.relayed,
+        limitNotice: res.limitNotice,
+      });
+      void refreshInbox();
+    });
+    return form;
+  }
+
+  /**
+   * Computes a deterministic signature of all state rendered inside `#for-you-sec` so background
+   * board draws do not rebuild the DOM (preserving text selection and button focus) when unchanged.
+   * @param {number} nowMs
+   * @param {ForYouFoldGroup[]} groups
+   * @param {{ key: string, line: string, seat: string, state: string }[]} owned
+   */
+  function computeRenderSignature(nowMs, groups, owned) {
+    const counts = page.forYouCounts ?? { unread: 0, questions: 0 };
+    const ageBucket = Math.floor(nowMs / 30_000);
+    const ownedSig = newMsgOpen
+      ? owned
+          .map((s) => {
+            const cannot =
+              page.cannotAnswerByLine instanceof Map &&
+              page.cannotAnswerByLine.get(s.line)?.has(s.seat)
+                ? 1
+                : 0;
+            const { seatObj: ownObj } = seatObjectFor(s.line, s.seat);
+            const ownInfo = seatDisplayInfo(ownObj, s.seat, page.localDevice);
+            return `${s.key}:${s.state}:${ownInfo.title ?? ""}:${ownInfo.sessionName ?? ""}:${cannot}:${drawerCtrl.isSeatInFlight(s.line, s.seat) ? 1 : 0}`;
+          })
+          .join(",")
+      : "";
+    const newTurnEnded =
+      newMsgOpen && newMsgSent !== null && newMsgSent.messageId !== ""
+        ? isSentTurnEnded(newMsgSent.messageId, newMsgSent.line, newMsgSent.seat)
+        : false;
+    const newOutSig =
+      newMsgOpen && newMsgSent !== null
+        ? `${
+            drawerCtrl.getSentOutcome(
+              newMsgSent.messageId,
+              newMsgSent.line,
+              newMsgSent.seat,
+              newMsgSent.relayed,
+            ).text
+          }:${newTurnEnded ? 1 : 0}`
+        : "";
+    const groupSig = groups
+      .map((g) =>
+        g.all
+          .map((it) => {
+            const { seatObj, lineKnown } = seatObjectFor(it.line, it.seat);
+            const sInfo = seatDisplayInfo(seatObj, it.seat, page.localDevice);
+            const cannot =
+              page.cannotAnswerByLine instanceof Map &&
+              page.cannotAnswerByLine.get(it.line)?.has(it.seat)
+                ? 1
+                : 0;
+            const win = hasInWindowPrompt(seatObj) ? 1 : 0;
+            const perm =
+              /** @type {{ kind?: unknown } | undefined} */ (seatObj?.["attention"])?.kind ===
+              "permission"
+                ? 1
+                : 0;
+            const st = String(seatObj?.["state"] ?? (lineKnown ? "gone" : "unk"));
+            const pSig = `${normalizePartsCount(it)}:${it.also_to?.length ?? 0}`;
+            const tr = replySentByQuestion.get(it.id);
+            const trEnded =
+              tr !== undefined ? isSentTurnEnded(tr.messageId, tr.line, tr.seat) : false;
+            const outText =
+              tr !== undefined
+                ? `${drawerCtrl.getSentOutcome(tr.messageId, tr.line, tr.seat, tr.relayed).text}:${trEnded ? 1 : 0}`
+                : "";
+            return `${it.id}:${it.read ? 1 : 0}:${it.answered ? 1 : 0}:${it.dismissed ? 1 : 0}:${it.isWaitingQuestion ? 1 : 0}:${st}:${sInfo.title ?? ""}:${sInfo.sessionName ?? ""}:${win}:${perm}:${cannot}:${pSig}:${outText}`;
+          })
+          .join(";"),
+      )
+      .join("|");
+    return [
+      page.line ?? "",
+      counts.unread,
+      counts.questions,
+      loading ? 1 : 0,
+      loadingMore ? 1 : 0,
+      waitingOnly ? 1 : 0,
+      newMsgOpen ? 1 : 0,
+      newMsgTarget,
+      newMsgDeliverNow ? 1 : 0,
+      newMsgError ?? "",
+      newOutSig,
+      activeReplyId ?? "",
+      replyDeliverNow ? 1 : 0,
+      replyError ?? "",
+      unshownWaitingCount,
+      nextCursor ?? "",
+      String(page.sendingUnavailableReason ?? ""),
+      page.capabilities?.supportsApiV1 === false ? 0 : 1,
+      [...expandedFolds].sort().join(","),
+      [...expandedItems].sort().join(","),
+      ageBucket,
+      ownedSig,
+      groupSig,
+    ].join("§");
+  }
+
+  /** @param {{ force?: boolean }} [opts] */
+  function render(opts = {}) {
+    if (!page.forYouSupported) {
+      rootEl.hidden = true;
+      rootEl.replaceChildren();
+      lastRenderSig = "";
+      return;
+    }
+    lookAtSeats();
+    if (opts.force !== true) {
+      const activeEl = /** @type {{ tagName?: string, tag?: string } | null} */ (doc.activeElement);
+      const activeTag = String(activeEl?.tagName ?? activeEl?.tag ?? "").toUpperCase();
+      if (
+        activeEl !== null &&
+        typeof rootEl.contains === "function" &&
+        rootEl.contains(/** @type {Node} */ (activeEl)) &&
+        (activeTag === "TEXTAREA" || activeTag === "SELECT")
+      ) {
+        return;
+      }
+    }
+
+    const nowMs = Date.now();
+    const groups = sortAndFoldForYouItems(itemsById.values(), { waitingOnly });
+    const owned = newMsgOpen
+      ? collectOwnedSeatsAcrossLines(
+          page.allLines instanceof Map ? page.allLines : new Map(),
+          page.line,
+          page.status?.objects instanceof Map ? page.status.objects : new Map(),
+          page.me,
+        )
+      : [];
+    const sig = computeRenderSignature(nowMs, groups, owned);
+    if (opts.force !== true && sig === lastRenderSig && rootEl.childNodes.length > 0) {
+      return;
+    }
+    lastRenderSig = sig;
+
+    rootEl.hidden = false;
+    shownBoxes.clear();
+    rootEl.replaceChildren();
+
+    const counts = page.forYouCounts ?? { unread: 0, questions: 0 };
+    const headWrap = doc.createElement("div");
+    headWrap.className = "fy-head";
+
+    const titleRow = doc.createElement("div");
+    titleRow.className = "fy-title-row";
+    const titleLeft = doc.createElement("div");
+    titleLeft.className = "fy-title-left";
+    titleLeft.append(
+      te(doc, "strong", "For you", { className: "fy-title" }),
+      ...(counts.questions > 0
+        ? [te(doc, "span", `${counts.questions} waiting`, { className: "prio-tag is-p1" })]
+        : []),
+      ...(counts.unread > 0
+        ? [te(doc, "span", `${counts.unread} unread`, { className: "badge-muted" })]
+        : []),
+    );
+
+    const headActs = doc.createElement("div");
+    headActs.className = "fy-head-acts";
+    const filterAllBtn = doc.createElement("button");
+    filterAllBtn.type = "button";
+    filterAllBtn.id = "fy-filter-all-btn";
+    filterAllBtn.className = `btn-subtle sm${!waitingOnly ? " is-on" : ""}`;
+    filterAllBtn.setAttribute("aria-pressed", String(!waitingOnly));
+    filterAllBtn.textContent = "All";
+    filterAllBtn.addEventListener("click", () => {
+      if (waitingOnly) {
+        waitingOnly = false;
+        render({ force: true });
+      }
+    });
+    const filterWaitingBtn = doc.createElement("button");
+    filterWaitingBtn.type = "button";
+    filterWaitingBtn.id = "fy-filter-waiting-btn";
+    filterWaitingBtn.className = `btn-subtle sm${waitingOnly ? " is-on" : ""}`;
+    filterWaitingBtn.setAttribute("aria-pressed", String(waitingOnly));
+    filterWaitingBtn.textContent = "Waiting for you";
+    filterWaitingBtn.addEventListener("click", () => {
+      if (!waitingOnly) {
+        waitingOnly = true;
+        render({ force: true });
+      }
+    });
+    headActs.append(filterAllBtn, filterWaitingBtn);
+
+    // "Mark read" marks ONLY unread items currently shown (never inside closed folds or filtered out).
+    /** @type {string[]} */
+    const unreadShownIds = [];
+    for (const grp of groups) {
+      if (!grp.lead.read) unreadShownIds.push(grp.lead.id);
+      if (expandedFolds.has(grp.key)) {
+        for (const ex of grp.extra) {
+          if (!ex.read) unreadShownIds.push(ex.id);
+        }
+      }
+    }
+    if (unreadShownIds.length > 0) {
+      const markAllBtn = doc.createElement("button");
+      markAllBtn.type = "button";
+      markAllBtn.id = "fy-mark-all-read-btn";
+      markAllBtn.className = "btn-subtle sm";
+      markAllBtn.textContent = "Mark read";
+      markAllBtn.addEventListener("click", () => {
+        void markMessages(unreadShownIds, "read");
+      });
+      headActs.append(markAllBtn);
+    }
+
+    const newMsgBtn = doc.createElement("button");
+    newMsgBtn.type = "button";
+    newMsgBtn.id = "fy-new-msg-btn";
+    newMsgBtn.className = "btn-subtle sm";
+    newMsgBtn.setAttribute("aria-expanded", String(newMsgOpen));
+    newMsgBtn.append(iconEl(doc, "plus", { size: 10 }), te(doc, "span", "New message"));
+    newMsgBtn.addEventListener("click", () => {
+      newMsgOpen = !newMsgOpen;
+      if (newMsgOpen) {
+        newMsgTarget = "";
+        newMsgDeliverNow = false;
+        newMsgSent = null;
+      }
+      newMsgError = null;
+      render({ force: true });
+    });
+    headActs.append(newMsgBtn);
+    titleRow.append(titleLeft, headActs);
+
+    const disclaimer = textElement(doc, "p", FOR_YOU_DISCLAIMER, { className: "fy-disclaimer" });
+    headWrap.append(titleRow, disclaimer);
+    rootEl.append(headWrap);
+
+    if (newMsgOpen) {
+      const box = doc.createElement("div");
+      box.className = "fy-new-box";
+      if (owned.length === 0) {
+        box.append(textElement(doc, "p", "You have no seats yet.", { className: "hint" }));
+      } else {
+        if (newMsgTarget !== "" && !owned.some((s) => s.key === newMsgTarget)) {
+          newMsgTarget = "";
+        }
+        const chosen = owned.find((s) => s.key === newMsgTarget);
+        const pickRow = doc.createElement("div");
+        pickRow.className = "fy-seat-pick-row";
+        const lbl = textElement(doc, "label", "To seat", { className: "fy-pick-lbl" });
+        lbl.setAttribute("for", "fy-new-seat-select");
+        const sel = doc.createElement("select");
+        sel.id = "fy-new-seat-select";
+        sel.className = "fy-seat-select";
+        const emptyOpt = doc.createElement("option");
+        emptyOpt.value = "";
+        emptyOpt.textContent = "Choose a seat";
+        emptyOpt.selected = chosen === undefined;
+        sel.append(emptyOpt);
+        for (const s of owned) {
+          const { seatObj: ownObj } = seatObjectFor(s.line, s.seat);
+          const seatRecipient = formatSeatAddressFirst(ownObj, s.seat, page.localDevice);
+          const opt = doc.createElement("option");
+          opt.value = s.key;
+          opt.textContent = visible(`${s.line} · ${seatRecipient} (${s.state})`);
+          opt.selected = s.key === newMsgTarget;
+          sel.append(opt);
+        }
+        sel.addEventListener("change", () => {
+          const hadFocus = doc.activeElement === sel;
+          newMsgTarget = sel.value;
+          newMsgDeliverNow = false;
+          newMsgError = null;
+          newMsgSent = null;
+          render({ force: true });
+          if (hadFocus) {
+            const nextSel = /** @type {{ focus?: () => void } | null} */ (
+              rootEl.querySelector("#fy-new-seat-select")
+            );
+            nextSel?.focus?.();
+          }
+        });
+        const openSeatBtn = doc.createElement("button");
+        openSeatBtn.type = "button";
+        openSeatBtn.className = "btn-subtle sm";
+        openSeatBtn.disabled = chosen === undefined;
+        openSeatBtn.textContent = "Open details";
+        openSeatBtn.addEventListener("click", () => {
+          const cur = owned.find((s) => s.key === newMsgTarget);
+          if (cur !== undefined) drawerCtrl.openSeatDrawer(cur.seat, { line: cur.line });
+        });
+        pickRow.append(lbl, sel, openSeatBtn);
+        box.append(pickRow);
+
+        if (chosen === undefined) {
+          box.append(
+            buildUnchosenSeatComposer(() => {
+              newMsgOpen = false;
+              render({ force: true });
+            }),
+          );
+        } else {
+          if (chosen.line !== page.line) {
+            box.append(
+              textElement(
+                doc,
+                "p",
+                `Quoting messages is not offered here because @${chosen.seat} is on another line (${chosen.line}); open its details on ${chosen.line} to quote messages from that line.`,
+                { className: "hint fy-cross-line-quote-note" },
+              ),
+            );
+          }
+          if (newMsgSent !== null && newMsgSent.messageId !== "") {
+            maybeRefreshCrossLineTurnEnded(newMsgSent.messageId, chosen.line, chosen.seat);
+            const out = drawerCtrl.getSentOutcome(
+              newMsgSent.messageId,
+              chosen.line,
+              chosen.seat,
+              newMsgSent.relayed,
+            );
+            box.append(
+              textElement(doc, "p", newMsgSent.limitNotice ?? out.text, {
+                className: `fy-sent-note${out.state === "refused" ? " is-error" : ""}`,
+              }),
+            );
+            if (
+              out.state !== "refused" &&
+              isSentTurnEnded(newMsgSent.messageId, chosen.line, chosen.seat)
+            ) {
+              box.append(buildTurnEndedButton(newMsgSent.messageId, chosen.line, chosen.seat));
+            }
+          }
+          box.append(
+            buildSharedComposer({
+              line: chosen.line,
+              seat: chosen.seat,
+              replyTo: null,
+              deliverNow: newMsgDeliverNow,
+              onDeliverChange: (v) => {
+                newMsgDeliverNow = v;
+              },
+              errorText: newMsgError,
+              onError: (err) => {
+                newMsgError = err;
+              },
+              onSent: (res) => {
+                newMsgDeliverNow = false;
+                newMsgSent =
+                  res.messageId !== null
+                    ? {
+                        messageId: res.messageId,
+                        line: chosen.line,
+                        seat: chosen.seat,
+                        relayed: res.relayed,
+                        limitNotice: res.limitNotice,
+                      }
+                    : null;
+                render({ force: true });
+              },
+              onCancel: () => {
+                newMsgOpen = false;
+                render({ force: true });
+              },
+            }),
+          );
+        }
+      }
+      rootEl.append(box);
+    }
+
+    if (groups.length === 0) {
+      rootEl.append(
+        textElement(
+          doc,
+          "p",
+          loading
+            ? "Loading messages…"
+            : waitingOnly
+              ? "No questions waiting for your answer."
+              : "No messages from your sessions yet.",
+          { className: "fy-empty hint" },
+        ),
+      );
+      return;
+    }
+
+    const listEl = doc.createElement("div");
+    listEl.className = "fy-list";
+
+    /** @param {ForYouItem} item @param {boolean} isNested */
+    const renderItemCard = (item, isNested) => {
+      const card = doc.createElement("div");
+      card.className = `fy-card${!item.read ? " is-unread" : ""}${item.isWaitingQuestion ? " is-waiting" : ""}${isNested ? " is-nested" : ""}`;
+      card.dataset["forYouId"] = item.id;
+      card.addEventListener("click", (e) => {
+        const tgt = /** @type {Element | null} */ (e.target instanceof Element ? e.target : null);
+        if (tgt !== null && tgt.closest("button, textarea, input, select, label, form") !== null) {
+          return;
+        }
+        if (!item.read) void markMessages([item.id], "read");
+      });
+
+      const meta = doc.createElement("div");
+      meta.className = "fy-card-meta";
+      const leftMeta = doc.createElement("div");
+      leftMeta.className = "fy-meta-left";
+      if (!item.read) {
+        const dot = doc.createElement("span");
+        dot.className = "fy-unread-dot";
+        dot.title = "Unread";
+        leftMeta.append(dot);
+      }
+      const { seatObj } = seatObjectFor(item.line, item.seat);
+      const seatHeading = formatSeatHeading(seatObj, item.seat, page.localDevice);
+      leftMeta.append(te(doc, "span", item.line, { className: "tl-line-pill" }));
+      const seatBtn = doc.createElement("button");
+      seatBtn.type = "button";
+      seatBtn.className = "tr-seat-tag";
+      seatBtn.textContent = visible(seatHeading);
+      seatBtn.title = visible(`Open ${seatHeading} details (${item.line})`);
+      seatBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (!item.read) void markMessages([item.id], "read");
+        drawerCtrl.openSeatDrawer(item.seat, { line: item.line });
+      });
+      leftMeta.append(seatBtn);
+
+      if (item.mark === "question") {
+        leftMeta.append(
+          te(
+            doc,
+            "span",
+            item.answered
+              ? "Question · Answered"
+              : item.dismissed
+                ? "Question · No answer needed"
+                : "Needs answer",
+            { className: item.isWaitingQuestion ? "prio-tag is-p1" : "badge-muted" },
+          ),
+        );
+      } else if (item.mark === "done") {
+        leftMeta.append(te(doc, "span", "Done", { className: "badge-ok" }));
+      } else if (item.mark === "progress") {
+        leftMeta.append(te(doc, "span", "Progress", { className: "badge-muted" }));
+      }
+
+      const timeEl = te(doc, "span", `${clock(item.ts)} · ${agoText(item.ts, nowMs)}`, {
+        className: "tr-card-age",
+      });
+      meta.append(leftMeta, timeEl);
+      card.append(meta);
+
+      // Surface active in-window prompt caveat right on the item when the reply composer is closed
+      // (while open, buildSharedComposer displays the warning + "Enter session" once inside the box).
+      if (item.isWaitingQuestion && activeReplyId !== item.id && hasInWindowPrompt(seatObj)) {
+        card.append(
+          textElement(
+            doc,
+            "p",
+            `@${item.seat} also has an active prompt in its own session window — enter the session to answer that prompt.`,
+            { className: "fy-window-caveat" },
+          ),
+        );
+      }
+
+      const isLong = item.body.length > 260 || item.body.split("\n").length > 5;
+      const isExpanded =
+        !isLong ||
+        item.isWaitingQuestion ||
+        activeReplyId === item.id ||
+        expandedItems.has(item.id);
+      const bodyWrap = doc.createElement("div");
+      bodyWrap.className = "fy-body-wrap";
+      const extrasEl = renderMessageExtras(doc, item);
+      if (item.body.trim() !== "" || extrasEl === null) {
+        renderForYouMessageBody(
+          doc,
+          bodyWrap,
+          item.body,
+          {
+            line: item.line,
+            seat: item.seat,
+            openLinkConfirm: drawerCtrl.openLinkConfirm,
+          },
+          { maxChars: isExpanded ? null : 240 },
+        );
+      }
+      if (extrasEl !== null) {
+        bodyWrap.append(extrasEl);
+      }
+      card.append(bodyWrap);
+
+      // Show live delivery / non-delivery outcome if a reply was sent in this session (including
+      // when an answer failed to arrive and `answered` flipped back to false!).
+      const trackedReply = replySentByQuestion.get(item.id);
+      if (trackedReply !== undefined) {
+        maybeRefreshCrossLineTurnEnded(
+          trackedReply.messageId,
+          trackedReply.line,
+          trackedReply.seat,
+        );
+        const outcome = drawerCtrl.getSentOutcome(
+          trackedReply.messageId,
+          trackedReply.line,
+          trackedReply.seat,
+          trackedReply.relayed,
+        );
+        if (outcome.state === "refused" || !item.answered) {
+          card.append(
+            textElement(doc, "p", trackedReply.limitNotice ?? outcome.text, {
+              className: `fy-sent-note${outcome.state === "refused" ? " is-error" : ""}`,
+            }),
+          );
+        }
+        if (
+          outcome.state !== "refused" &&
+          isSentTurnEnded(trackedReply.messageId, trackedReply.line, trackedReply.seat)
+        ) {
+          card.append(
+            buildTurnEndedButton(trackedReply.messageId, trackedReply.line, trackedReply.seat),
+          );
+        }
+      }
+
+      const acts = doc.createElement("div");
+      acts.className = "fy-card-acts";
+      if (isLong && !item.isWaitingQuestion && activeReplyId !== item.id) {
+        const expBtn = doc.createElement("button");
+        expBtn.type = "button";
+        expBtn.className = "btn-subtle sm";
+        expBtn.textContent = expandedItems.has(item.id) ? "Show less" : "Read full message";
+        expBtn.addEventListener("click", () => {
+          if (expandedItems.has(item.id)) expandedItems.delete(item.id);
+          else {
+            expandedItems.add(item.id);
+            if (!item.read) void markMessages([item.id], "read");
+          }
+          render({ force: true });
+        });
+        acts.append(expBtn);
+      } else if (!item.read) {
+        const readBtn = doc.createElement("button");
+        readBtn.type = "button";
+        readBtn.className = "btn-subtle sm";
+        readBtn.textContent = "Mark read";
+        readBtn.addEventListener("click", () => {
+          void markMessages([item.id], "read");
+        });
+        acts.append(readBtn);
+      }
+
+      const replyBtn = doc.createElement("button");
+      replyBtn.type = "button";
+      replyBtn.className = `${item.isWaitingQuestion ? "btn-gold sm" : "btn-subtle sm"} fy-reply-btn`;
+      replyBtn.append(
+        iconEl(doc, "send", { size: 10 }),
+        te(doc, "span", activeReplyId === item.id ? "Close reply" : "Reply"),
+      );
+      replyBtn.addEventListener("click", () => {
+        if (activeReplyId === item.id) {
+          activeReplyId = null;
+          replyError = null;
+        } else {
+          activeReplyId = item.id;
+          replyDeliverNow = false;
+          replyError = null;
+          if (!item.read) void markMessages([item.id], "read");
+        }
+        render({ force: true });
+      });
+      acts.append(replyBtn);
+
+      if (item.isWaitingQuestion) {
+        const dismissBtn = doc.createElement("button");
+        dismissBtn.type = "button";
+        dismissBtn.className = "btn-subtle sm fy-dismiss-btn";
+        dismissBtn.textContent = "No answer needed";
+        dismissBtn.addEventListener("click", () => {
+          if (activeReplyId === item.id) activeReplyId = null;
+          void markMessages([item.id], "dismissed");
+        });
+        acts.append(dismissBtn);
+      }
+      card.append(acts);
+
+      // Inline reply composer: keeps the full original message directly above while writing.
+      if (activeReplyId === item.id) {
+        card.append(
+          buildSharedComposer({
+            line: item.line,
+            seat: item.seat,
+            replyTo: item.id,
+            deliverNow: replyDeliverNow,
+            onDeliverChange: (v) => {
+              replyDeliverNow = v;
+            },
+            errorText: replyError,
+            onError: (err) => {
+              replyError = err;
+            },
+            onSent: (res) => {
+              if (res.messageId !== null) {
+                replySentByQuestion.set(item.id, {
+                  messageId: res.messageId,
+                  line: item.line,
+                  seat: item.seat,
+                  relayed: res.relayed,
+                  limitNotice: res.limitNotice,
+                });
+              }
+              activeReplyId = null;
+              replyDeliverNow = false;
+              render({ force: true });
+            },
+            onCancel: () => {
+              activeReplyId = null;
+              replyError = null;
+              render({ force: true });
+            },
+          }),
+        );
+      }
+
+      return card;
+    };
+
+    for (const grp of groups) {
+      const grpWrap = doc.createElement("div");
+      grpWrap.className = "fy-fold-group";
+      grpWrap.append(renderItemCard(grp.lead, false));
+      if (grp.extra.length > 0) {
+        const foldOpen = expandedFolds.has(grp.key);
+        const foldBtn = doc.createElement("button");
+        foldBtn.type = "button";
+        foldBtn.className = "fy-fold-toggle";
+        foldBtn.setAttribute("aria-expanded", String(foldOpen));
+        const unreadExtra = grp.extra.filter((e) => !e.read).length;
+        foldBtn.textContent = foldOpen
+          ? `Hide ${grp.extra.length} consecutive from @${grp.seat}`
+          : `+${grp.extra.length} more from @${grp.seat}${unreadExtra > 0 ? ` (${unreadExtra} unread)` : ""}`;
+        foldBtn.addEventListener("click", () => {
+          if (expandedFolds.has(grp.key)) {
+            expandedFolds.delete(grp.key);
+          } else {
+            expandedFolds.add(grp.key);
+            const extraUnread = grp.extra.filter((e) => !e.read).map((e) => e.id);
+            if (extraUnread.length > 0) void markMessages(extraUnread, "read");
+          }
+          render({ force: true });
+        });
+        grpWrap.append(foldBtn);
+        if (foldOpen) {
+          for (const ex of grp.extra) grpWrap.append(renderItemCard(ex, true));
+        }
+      }
+      listEl.append(grpWrap);
+    }
+    rootEl.append(listEl);
+
+    if (unshownWaitingCount > 0) {
+      rootEl.append(
+        textElement(
+          doc,
+          "p",
+          `${unshownWaitingCount} older ${unshownWaitingCount === 1 ? "question" : "questions"} waiting for your answer are not shown yet — answer or dismiss some above to load them.`,
+          { className: "fy-older-waiting-note hint" },
+        ),
+      );
+    }
+
+    if (nextCursor !== null && !waitingOnly) {
+      const moreWrap = doc.createElement("div");
+      moreWrap.className = "fy-more-row";
+      const moreBtn = doc.createElement("button");
+      moreBtn.type = "button";
+      moreBtn.id = "fy-load-more-btn";
+      moreBtn.className = "btn-subtle sm";
+      moreBtn.disabled = loadingMore;
+      moreBtn.textContent = loadingMore ? "Loading…" : "Load older messages";
+      moreBtn.addEventListener("click", () => void loadMore());
+      moreWrap.append(moreBtn);
+      rootEl.append(moreWrap);
+    }
+    forgetUnwritten();
+  }
+
+  return {
+    element: rootEl,
+    refreshInbox,
+    loadMore,
+    markMessages,
+    openNewMessage,
+    getThreadDecisionState,
+    lookAtSeats,
+    render,
+  };
+}

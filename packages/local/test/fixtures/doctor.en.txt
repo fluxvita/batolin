@@ -1,0 +1,387 @@
+# The page
+data directory: /Users/alice/.batolin (checks passed)
+local process: pid 4242, version 0.4.0, started 2026-12-26T01:00:00.000Z
+command line: version 0.4.0
+device key: none yet (made when this device joins)
+cloud: not joined
+rules and config.json: ok
+  ok: no problems in the rules files or config.json
+built-in adapter: claude-code running (pid 4250)
+built-in adapter: codex unavailable
+adapters: 1 online
+  claude-code 2.1.0 (built in), online since 2026-12-26T01:00:01.000Z
+error: too many connections: yours outside sessions (at most 256); only how the local process stands could be looked at. Close what holds them, or run batolin local stop, then run this again
+warning: seat dev on line default cannot start yet: Claude Code has not been trusted in /Users/alice/proj with the default account; run cd '/Users/alice/proj' && claude, accept the trust prompt and leave it
+info: batolin's hook for SessionStart, Stop in /Users/alice/.claude/settings.json is written the older way (it does not run the data directory's fixed entry, and breaks when its program goes): run batolin start
+note: cannot read the environment of the claude-code resident process 4300
+1 error, 1 warning, 1 info
+
+# no_arguments
+takes no arguments
+# with_probe
+--yes, --cwd and --timeout go with --probe
+# checking
+Checking how batolin stands on this computer
+# data_dir
+data directory: /Users/alice/proj (checks passed)
+# local_process
+local process: pid 4242, version 0.4.0, started 2026-12-26T01:00:00.000Z
+# command_line
+command line: version 0.4.0
+# hub_is
+hub: connected (https://192.0.2.7:7443)
+# cloud_is
+cloud: not joined
+cloud: unknown (local process too old)
+# state_connecting
+connecting
+# state_connected
+connected
+# state_offline
+offline
+# state_replaced
+replaced
+# state_revoked
+revoked
+# state_reregister_required
+reregister_required
+# state_not_admitted
+not_admitted
+# state_unusable
+unusable
+# builtin_running
+running
+# builtin_starting
+starting
+# builtin_backoff
+backoff
+# builtin_unavailable
+unavailable
+# builtin_disabled
+disabled
+# builtin_stopping
+stopping
+# builtin_waiting_external
+waiting_external
+# rules_ok
+rules and config.json: ok
+# rules_problems
+rules and config.json: problems
+# builtin_is
+built-in adapter: claude-code running
+# builtin_pid
+built-in adapter: claude-code running (pid 4242)
+# adapters_none
+adapters: none online
+# adapters_online
+adapters: 3 online
+# adapter
+  claude-code 2.1.0, online since 2026-12-26T01:00:00.000Z
+# adapter_builtin
+  claude-code 2.1.0 (built in), online since 2026-12-26T01:00:00.000Z
+# note
+note: …
+# error
+error: …
+# warning
+warning: the test session was not cleaned up: permission denied
+# info
+info: …
+# counts
+0 errors, 1 warning, 3 info
+# disabled
+batolin is disabled (batolin uninstall left it so): nothing starts the local process by itself, and hooks keep quiet; batolin start enables it again
+# language_env
+the language batolin speaks to you: BATOLIN_LANG is neither zh nor en; it is passed over. Choose one with batolin language zh, en or system
+# language_unreadable
+the language batolin speaks to you: language.json cannot be read; it is passed over. Choose one with batolin language zh, en or system
+# language_none
+the language batolin speaks to you: language.json says none of zh, en, system; it is passed over. Choose one with batolin language zh, en or system
+# version_differs
+the local process runs version 0.3.0, this command line is 0.4.0: run batolin local stop, and the next command starts it with the installed version
+# no_adapter
+no claude-code adapter is online: the seats declared with kind claude-code will not be started
+# builtin_down
+the built-in claude-code adapter is not running: /Users/alice/.batolin/bin/batolin, which batolin recorded for its host, is not there any more, and no other was found: batolin start looks for it again; to use an external adapter instead, set adapters.claude-code.builtin to false in config.json
+the built-in claude-code adapter is not running: its host's command is not on PATH; to use an external adapter instead, set adapters.claude-code.builtin to false in config.json
+the built-in claude-code adapter is not running: it exited (1) and is started again at 2026-12-26T01:00:00.000Z; to use an external adapter instead, set adapters.claude-code.builtin to false in config.json
+# unlisted
+the claude-code adapter cannot list the sessions in CLAUDE_CONFIG_DIR=/Users/alice/.claude-work: sessions there are not visible
+the claude-code adapter cannot list the sessions in the default environment: sessions there are not visible
+# cleared_builtin
+laptop is in batolin's built-in list of claude-code session variables, but the dsh adapter selects the account by it: it is cleared from every instance
+# cleared
+the claude-code adapter declared laptop session-only, but the dsh adapter selects the account by it: it is cleared from every instance
+# turn_unavailable
+this claude-code version has not been probed for delivering a message at the start of a session's next turn (turn): messages are delivered when the session is idle, or the session takes them itself, and everything works as usual; to enable it, run batolin doctor --probe (it starts a test session and uses a little of your usage)
+# resident_unread
+cannot read the environment of the claude-code resident process 4242
+# resident_serves
+the claude-code resident process 4242 serves CLAUDE_CONFIG_DIR=/Users/alice/.claude-work
+# resident_env
+the claude-code resident process 4242 carries dev: every background session it serves gets them, and they change how it reaches the model or which batolin it talks to; stop the host's resident process and start it again from a clean terminal
+# resident_proxy
+the claude-code resident process 4242 carries dev: background sessions go on using these proxy and certificate settings; if you did not set them on purpose, stop the host's resident process and start it again from a clean terminal
+# resident_also
+the claude-code resident process 4242 also carries: TERM (a session variable, emptied for instances)
+the claude-code resident process 4242 also carries: dev (read with ps on macOS as a best effort: a name may be missing or misread)
+# lookup_over
+the processes of 3 caller(s) could not be read, last at 2026-12-26T01:00:00.000Z: permission denied; they counted as an agent session's then, and it has recovered: they can be read now
+# lookup_failed
+in the last hour the processes of 3 caller(s) could not be read, last at 2026-12-26T01:00:00.000Z: permission denied; without a credential such a caller counts as an agent session's, your own commands too, until they can be read again
+in the last hour the processes of 3 caller(s) could not be read, last at 2026-12-26T01:00:00.000Z: ps failed; without a credential such a caller counts as an agent session's, your own commands too, until they can be read again
+# plugin_refused
+dsh (profile work) still runs batolin's plugin 0.3.0, which does not work with batolin 0.4.0: no message reaches its sessions until you restart it
+a dsh with /Users/alice/.dsh still runs batolin's plugin 0.3.0, which does not work with batolin 0.4.0: no message reaches its sessions until you restart it
+# plugin_may_be_old
+a dsh that is open may still run batolin's older plugin: restart it to load 0.4.0
+# plugin_not_reloaded
+dsh (profile work) still runs batolin's plugin 0.3.0: restart it to load 0.4.0
+# not_taken_in
+seat dev on line team runs in /Users/alice/.claude-work, which is not taken in, so it is not started (those that are: /Users/alice/.claude): run batolin account add --host codex, or name an account that is taken in with CLAUDE_CONFIG_DIR in the seat's start.env in config.json
+seat dev on line team runs in claude-code's default account (no CLAUDE_CONFIG_DIR in its start.env), which is not taken in, so it is not started (none is): run batolin account add --host codex, or name an account that is taken in with CLAUDE_CONFIG_DIR in the seat's start.env in config.json
+# other_name
+seat dev on line team runs in /Users/alice/.claude-work, which is taken in under another name, so it is not started: take CLAUDE_CONFIG_DIR out of the seat's start.env and env_pass in config.json (it is claude-code's default account)
+seat dev on line team runs in /Users/alice/.claude-work, which is taken in under another name, so it is not started: set CLAUDE_CONFIG_DIR to /Users/alice/.claude-work in the seat's start.env in config.json
+# skill_missing
+batolin's skill is not in /Users/alice/proj: sessions of this account are not pointed at batolin guide when it matters; run batolin start
+# skill_older
+batolin's skill in /Users/alice/.claude/settings.json is of an older version: batolin start updates it
+# skill_occupied
+/Users/alice/.claude/settings.json is something else (not this batolin's): batolin leaves it alone; batolin guide works without the skill
+# skill_linked
+/Users/alice/proj (or a directory in it) is a symbolic link, often into a repository that gets committed: batolin does not write its skill through it; put it there yourself if you want it (batolin guide works without it)
+# hook_missing
+batolin's hook for SessionStart is not in /Users/alice/.claude/settings.json: sessions you open with this account get no hint at their start and take no messages at the start of a turn; run batolin start
+batolin's hook for SessionStart is not in /Users/alice/.claude/settings.json: sessions you open with this account get no hint at their start and take no messages at the start of a turn; it is a symbolic link, which batolin start and hook install leave alone: add them yourself (batolin hook print)
+batolin's hook for SessionStart is not in /Users/alice/.claude/settings.json: sessions you open with this account get no hint at their start and take no messages at the start of a turn; batolin hook install cannot read it (Unexpected end of JSON input): fix the file first, then run batolin start
+# hook_older
+batolin's hook for SessionStart in /Users/alice/.claude/settings.json is written the older way (it does not run the data directory's fixed entry, and breaks when its program goes): run batolin start
+# entry_link
+the hook entry /Users/alice/.batolin/bin/batolin is a symbolic link, which batolin will not write over: delete it, then run batolin start
+# entry_not_file
+the hook entry /Users/alice/.batolin/bin/batolin is not a regular file, which batolin will not write over: delete it, then run batolin start
+# entry_links
+the hook entry /Users/alice/.batolin/bin/batolin has 3 hard links, which batolin will not write over: delete it, then run batolin start
+# entry_owner
+the hook entry /Users/alice/.batolin/bin/batolin is owned by uid 501, which batolin will not write over: delete it, then run batolin start
+# entry_not_ours
+/Users/alice/.batolin/bin/batolin is not batolin's hook entry: run batolin start
+# entry_none
+there is no hook entry /Users/alice/.batolin/bin/batolin yet (the hooks run it): run batolin start
+# entry_gone
+the hook entry runs a Node.js that is gone (/Users/alice/.claude/settings.json): run batolin start
+the hook entry runs a batolin entry file that is gone (/Users/alice/.claude/settings.json): run batolin start
+# entry_temporary
+the hook entry runs a Node.js in a temporary place or a package runner's cache (/Users/alice/.claude/settings.json): run batolin start
+# entry_version
+the hook entry runs batolin 0.3.0, this command line is 0.4.0: run batolin start
+# entry_unsafe
+the hook entry's target does not pass the ownership check (others may change it): permission denied
+# agy_rule
+command(batolin) is allowed in /Users/alice/.claude/settings.json: it also lets a session write what batolin prints, other sessions' messages in it, into any file, outside the sandbox and without asking you. To take it out: /permissions in agy, or delete that entry from this file. Antigravity then decides about batolin's commands as about any other, each time; in its auto mode it may still not ask. Rules added under Project or Shared are not looked at here
+# agy_rules
+command(batolin), unsandboxed(batolin) are allowed in /Users/alice/.claude/settings.json: each also lets a session write what batolin prints, other sessions' messages in it, into any file, outside the sandbox and without asking you. To take them out: /permissions in agy, or delete those entries from this file. Antigravity then decides about batolin's commands as about any other, each time; in its auto mode it may still not ask. Rules added under Project or Shared are not looked at here
+# plugin_occupied
+/Users/alice/.batolin/bin/batolin is not this batolin's (another data directory's, or something else): batolin leaves it alone
+# plugin_linked
+/Users/alice/proj, its parent ~/.gemini, plugins/ or /Users/alice/.batolin/bin/batolin is a symbolic link (often into a repository that is committed): batolin does not put its plugin there
+# plugin_unused
+batolin's plugin is in /Users/alice/.batolin/bin/batolin, but Antigravity is not enabled: batolin account add --host antigravity turns it on, batolin account rm --host antigravity takes the plugin out
+# plugin_no_config
+Antigravity is enabled, but /Users/alice/proj is not there: open Antigravity once, then run batolin account add --host antigravity
+# plugin_missing
+Antigravity is enabled, but batolin's plugin is not in /Users/alice/.batolin/bin/batolin: messages are not brought into its conversations; run batolin account add --host antigravity
+# plugin_older
+batolin's plugin in /Users/alice/.batolin/bin/batolin is of an older version: batolin account add --host antigravity updates it
+# where_is
+seat dev on line team: it receives messages and cannot answer them: its start.options.batolin_socket is deny; take that out of config.json to let it answer
+seat dev on line team: the mode of its dsh session has no batolin tool (dsh's Chat mode has none): it cannot answer, so its messages wait; open a session in Standard mode and have it join this seat, which it can once this one has been so for 3 minutes
+# where_does
+seat dev on line team is not started: permission denied
+seat dev on line team could not be started at 2026-12-26T00:55:00.000Z (permission denied); it is tried again at 2026-12-26T01:00:00.000Z, or now with batolin account add --host codex
+# where_waits
+seat dev on line team is waiting since 2026-12-26T00:50:00.000Z for its session 3f2a, which is open elsewhere (looked at again at 2026-12-26T01:05:00.000Z): close it there and the seat goes on in it; or give that session the seat with batolin seat rebind; or give its conversation up and start a new one with batolin seat start dev --line team --new-session
+# reserved_source
+seat dev on line team: source is reserved (`From source <name>` names a source); the seat goes on working until it is released or unregistered, and cannot be taken again: give it another name
+# reserved_person
+seat dev on line team: person is reserved (`From person <user>` names a person); the seat goes on working until it is released or unregistered, and cannot be taken again: give it another name
+# not_reached
+seat dev on line team: its dsh session is closed, or open in a dsh without batolin's plugin: its messages wait until it is open. If it is open now, run batolin start, then restart that dsh
+# session_not_found
+seat dev on line team: batolin does not find its session in the accounts taken in, so its messages wait. If it runs in another account: batolin account add <config directory>, then have it join again (batolin account ls lists those taken in)
+# not_reported_yet
+seat dev on line team has not reported yet: it reports at its next turn
+# no_hook
+seat dev on line team is a session you opened without batolin's hook (or it has not had a turn since it was taken): messages it should take at the start of a turn are held, and it gets no hint at its start; install the hook with batolin hook install
+# no_plugin
+seat dev on line team is a session you opened without batolin's plugin (or it has not had a turn since it was taken): messages it should take at the start of a turn are held, and it gets no hint at its start; put batolin's plugin there with batolin account add --host antigravity
+# name_mismatch
+seat dev on line team is a session now named team:api, and still this seat: that seat has a live instance, or its name may not be taken by a rename (the rules or the hub do not allow it, it has management rights, or it is under a wildcard seat); to move it, use batolin seat rebind or batolin seat unregister
+seat dev on line team is a session now named team:api, and still this seat: that seat has a live instance, or its name may not be taken by a rename (the rules or the cloud do not allow it, it has management rights, or it is under a wildcard seat); to move it, use batolin seat rebind or batolin seat unregister
+# batches_full
+seat dev on line team was handed 8 batches of messages that are not finished, as many as it may have: since 2026-12-26T01:00:00.000Z new messages wait until one is finished (its turn ends, or its host confirms it). If it is not working and this stays, run batolin seat stop dev --line team, then batolin seat start dev --line team: the messages waiting are sent then, those handed before are shown as unconfirmed
+seat dev on line team was handed 8 batches of messages that are not finished, as many as it may have: since 2026-12-26T01:00:00.000Z new messages wait until one is finished (its turn ends, or its host confirms it). If it is not working and this stays, close the session and open it again: the messages waiting are sent then, those handed before are shown as unconfirmed
+# turn_stopped
+seat dev on line team: its last turn stopped: its account or key was not accepted, since 2026-12-26T01:00:00.000Z. Sign in with dsh again, or store a key that works in it (dsh web, Models). What it had been given is in its session already, and is not sent again: once that is dealt with, write to it to go on
+# turn_stopped_only
+seat dev on line team: its last turn stopped: the model's service had an error, since 2026-12-26T01:00:00.000Z. What it had been given is in its session already, and is not sent again: write to it to go on
+# turn_fix_account
+Sign in to claude-code with that account again
+# turn_fix_quota
+Wait for it to come back, or have the seat use another account
+# turn_fix_look
+See what it said: batolin seat show dev --line team --follow --transcript
+# failed_deliveries
+seat dev on line team did not get 1 message: its session could not take it. See which with batolin queue dev --line team
+seat dev on line team did not get 3 messages: its session could not take them. See which with batolin queue dev --line team
+# too_many_restarts
+seat dev on line team failed: it ended soon after each start (5 restarts within 10 minutes) and is not started again; see batolin log, and once the cause is dealt with, run batolin seat clear dev --line team
+# cannot_start_yet
+seat dev on line team cannot start yet: Claude Code has not been trusted in /Users/alice/proj with the default account; run cd '/Users/alice/proj' && claude, accept the trust prompt and leave it
+seat dev on line team cannot start yet: Claude Code has not been trusted in /Users/alice/proj with the account /Users/alice/.claude-work; a name here has characters that are not seen as they are (shown as ?): look at it, and only if it is yours, open Claude Code there yourself and accept the trust prompt
+# untrusted_failed
+seat dev on line team failed: the host has not been trusted in /Users/alice/proj; open the host there once and accept the trust prompt, then run batolin seat clear dev --line team
+seat dev on line team failed: the host has not been trusted in its directory; open the host there once and accept the trust prompt, then run batolin seat clear dev --line team
+# codex_no_repository
+seat dev on line team cannot start: Codex runs only in a git repository, and /Users/alice/proj is in none; run git init there, or add --skip-git-repo-check to the seat's start.argv in config.json
+# cannot_start
+seat dev on line team cannot start: permission denied
+# codex_no_network
+seat dev on line team has no network, whatever your own Codex settings say: what it needs from there is to be fetched beforehand
+# codex_project_config
+seat dev on line team does not read its repository's .codex (its MCP servers, hooks and rules among it)
+# mode_in_argv
+the seat team:dev gives --permission-mode in start.argv, which batolin does not read: write it as start.permission_mode, or a read-only seat is not kept from changing batolin's configuration
+# not_started
+seat dev on line team is not started: permission denied
+# path_mute
+seat dev on line team runs, since 2026-12-26T01:00:00.000Z, without these entries of PATH, which its session could write or which depend on the directory it is in: /Users/alice/proj/bin; it gets messages and cannot answer them: give it a working directory that does not hold batolin (not your home directory), or install batolin elsewhere
+# path_shortened
+seat dev on line team runs, since 2026-12-26T01:00:00.000Z, without these entries of PATH, which its session could write or which depend on the directory it is in: /Users/alice/proj/bin; in the session, run a command from there by its full path, or a project's own with pnpm exec or npx
+# cannot_answer_one
+on line team, the rules do not let dev answer you when you write to it (batolin send): to allow it, give the rules version 4 and add person.* to publish.allow
+# cannot_answer
+on line team, the rules do not let dev answer you when you write to them (batolin send): to allow it, give the rules version 4 and add person.* to publish.allow
+# day_used
+this computer has used all 256 wake-ups of the last 24 hours on line team: until then messages wake no session here, and wait for its next turn. To allow more, raise limits.line_day in the line's rules (batolin rules show)
+# day_near
+this computer has 3 of 256 wake-ups left today on line team. To allow more, raise limits.line_day in the line's rules (batolin rules show)
+# line_not_checked
+line team could not be looked at: permission denied
+# line_nothing
+line team has nothing yet: it appears when a seat names it, or with batolin line init (it is the current line, which commands without a line look at; batolin line use <line> changes it)
+# connections
+205 of at most 256 connections to the local process: your own commands outside sessions; past it they are refused: look for a script or batolin ui left running many times
+205 of at most 256 connections to the local process: the sessions together; past it theirs are refused, not yours: look for a session waiting many times over (batolin wait, inbox take); claude-code session 3f2a has 24
+205 of at most 256 connections to the local process: the sessions together; past it theirs are refused, not yours: look for a session waiting many times over (batolin wait, inbox take); a host session not known has 24
+205 of at most 256 connections to the local process: the adapters; past it another host's is refused
+205 of at most 256 connections to the local process: connections that have not been answered yet; past it the oldest silent one is closed: look for a program that connects and says nothing
+# reserved
+too many connections: yours outside sessions (at most 256); only how the local process stands could be looked at. Close what holds them, or run batolin local stop, then run this again
+# refused
+the local process is running and refused doctor's connection: too many connections: yours outside sessions (at most 256); nothing else could be checked. Close what holds them (a script, batolin ui left running many times), then run this again
+# key_is
+device key: 3f2a
+# key_none
+device key: none yet (made when this device joins)
+# key_refused
+device key: refused: permission denied
+# key_unusable
+cloud.json or the device key cannot be used: permission denied
+cloud.json or the device key cannot be used: unknown
+# leaving
+permission denied; no line on https://192.0.2.7:7443 is newly taken part in until that is fixed (removing leaving.json gives up the leaves not yet told)
+# name_not_registered
+seat laptop on line team is not registered on https://192.0.2.7:7443: offline; it gets no Thread messages there until it is, tried again at the next connection
+source gh on line team is not registered on https://192.0.2.7:7443: not_allowed; it can send nothing there until the line's rules list it in sources and bind it to this device in devices (batolin rules push team)
+source gh on line team is not registered on https://192.0.2.7:7443: offline; it can send nothing there until it is, tried again at 2026-12-26T01:00:00.000Z
+# revoked
+this device is revoked on https://192.0.2.7:7443: batolin device reset-key, then batolin device join --lan 192.0.2.7
+# reregister
+this device was offline longer than https://192.0.2.7:7443 allows: join again with batolin device join --lan 192.0.2.7
+# replaced
+another connection replaced this device's: batolin device connect
+# not_admitted
+your account is not on https://192.0.2.7:7443's admission list: suspended until it is again
+# clock_behind
+this machine's clock is 42 s behind https://192.0.2.7:7443's (the hub takes proofs within 60 s)
+# clock_ahead
+this machine's clock is 42 s ahead of https://192.0.2.7:7443's (the hub takes proofs within 60 s)
+# not_registered
+seat dev on line team is declared but not registered on the hub: permission denied
+# declared_elsewhere
+seat dev on line team is declared here, but another device holds the name: it does not start here. Take it out of config.json here, or let the name go there: batolin seat unregister dev --line team
+seat dev on line team is declared here, but your device "mini" holds the name: it does not start here. Take it out of config.json here, or let the name go there: batolin seat unregister dev --line team
+# not_followed
+on line team, the $sys.seat of seats not on this device is not followed (too many subscribed to): api, qa-1
+# hub_not_followed
+the LAN hub at https://192.0.2.7:7443 is not online (never connected yet): its machine may be asleep or off. A hub of its network at https://192.0.2.8:7443 was found and is not followed (it expired): waiting does not help. If it is yours, have this device marked to join again (batolin device rejoin on another of your devices), then batolin device join --lan <address> --rejoin here
+# hub_restored
+the LAN hub at https://192.0.2.7:7443 was restored from a backup (seen 2026-12-26T01:00:00.000Z). What was changed on it after the backup (a device revoked, rules, a line shared or removed) may have to be done again
+# hub_no_backup
+the LAN hub has never been backed up: should this machine be lost, every device joins a new network. batolin hub backup <file>, kept on another machine
+# hub_backup_of_no_use
+the LAN hub has a new certificate since its last backup, which is of no use now: should this machine be lost, every device joins a new network. batolin hub backup <file>, kept on another machine
+# hub_backup_old
+the LAN hub was last backed up at 2026-12-26T01:00:00.000Z: should this machine be lost, what was changed since is lost with it. batolin hub backup <file>, kept on another machine
+# hub_offline_long
+the LAN hub is not online (never connected yet): its machine may be asleep or off; if the hub was handed over meanwhile, have this device marked to join again (batolin device rejoin on another of your devices), then batolin device join --lan <address> --rejoin here
+# proposals_expire
+1 proposal waits for this device's confirmation: batolin confirm (a proposal expires: then whoever submitted it has to submit it again)
+3 proposals wait for this device's confirmation: batolin confirm (a proposal expires: then whoever submitted it has to submit it again)
+# user_reset
+the administrator's confirm key was reset locally on the hub's machine (2026-12-26T01:00:00.000Z): if it was not you, look at that machine
+# hub_unchecked
+this machine has a LAN hub: it is checked when batolin doctor runs in your own terminal
+# hub_not_answering
+the LAN hub's process (pid 4242) is there and does not answer: busy, or stuck. If it stays so: batolin hub stop, then batolin hub start (its log: /Users/alice/.batolin/bin/batolin)
+# hub_left_running
+the LAN hub here is running: the hub in this data directory is of another network (3f2a), last run 2026-12-20, 3 devices registered in it; this device belongs to the hub at https://192.0.2.7:7443. If it is not wanted: batolin hub stop, then batolin hub remove
+# hub_left_enabled
+the LAN hub here is enabled, and not started: the hub in this data directory is of another network (3f2a), last run 2026-12-20, 3 devices registered in it; this device belongs to the hub at https://192.0.2.7:7443. If it is not wanted: batolin hub remove
+# hub_not_running
+the LAN hub is enabled on this machine but not running: batolin hub start (its log: /Users/alice/.batolin/bin/batolin)
+# hub_says
+the LAN hub: it runs version 0.3.0, this batolin is 0.4.0: batolin start restarts it (the devices connect again by themselves)
+# hub_same_user
+the LAN hub's data is this user's, and this user's sessions (attached to a host account) can change it directly: a separate operating system user for the hub is recommended
+# hub_idle_sleep
+the hub could not ask the system not to sleep while idle: permission denied
+# hub_listen_lost
+the hub's LAN address 192.0.2.7 (given with --listen) is not this machine's any more: it listens on 127.0.0.1 only; batolin hub start --listen <address>
+# hub_address_lost
+the hub's LAN address 192.0.2.7 on en0 is gone or no longer qualifies: it listens on 127.0.0.1 only; batolin hub start --listen <address>
+the hub's LAN address 192.0.2.7 on its interface is gone or no longer qualifies: it listens on 127.0.0.1 only; batolin hub start --listen <address>
+# mdns_unavailable
+mDNS cannot be used here: whether two hubs advertise this network was not checked
+# hub_twice
+3 hubs advertise this network (certificates a1b2…): an old hub back after a restore, or the network split; stop the one that should not run
+# probe_timeout
+--timeout takes a whole number of seconds
+# probe_yes
+--probe needs --yes when not run in a terminal
+# probe_ask
+doctor --probe starts a test Claude Code session, which uses some of your usage. Continue?
+# probe_not_run
+probe not run
+# probe_passed
+probe passed on Claude Code 0.4.0: "priority":"later" waits for the end of the turn; recorded
+# probe_not_supported
+probe on Claude Code 0.4.0: "priority":"later" does not wait for the end of the turn (permission denied); nothing recorded
+# probe_failed
+probe failed at version: cannot read the Claude Code version; nothing recorded
+probe failed at version: interrupted; nothing recorded
+# probe_failed_on
+probe failed at turn on Claude Code 0.4.0: the probe's time limit passed; nothing recorded
+probe failed at record on Claude Code 0.4.0: the version could not be recorded: permission denied; nothing recorded
+# probe_removed
+removed a session an earlier probe left: laptop
+# hub_may_wait
+the LAN hub at https://192.0.2.7:7443 is not online (never connected yet): its machine may be asleep or off. It is looked for on the network at intervals; batolin device connect looks now. Or it waits for an answer, having said before that another hub was made with its key: batolin hub superseded, on the hub's computer
+# hub_other_works
+another hub of this network was made with this one's key (certificate 1, at https://192.0.2.7:7443): this one goes on as it was. batolin hub superseded asks whether it is one you restored
+# hub_other_waits
+another hub of this network was made with this one's key (certificate 1, at https://192.0.2.7:7443): this one takes nothing until you answer. batolin hub superseded asks whether it is one you restored
+# hub_other_not_yours
+another hub of this network was made with this one's key (certificate 1, at https://192.0.2.7:7443), and you said it is not yours: somebody has a backup of this hub. batolin hub rekey, on a device of the administrator, gives it a new certificate

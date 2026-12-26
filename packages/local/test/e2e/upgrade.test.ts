@@ -31,7 +31,7 @@ describe("this version's start on the hub's computer, over a released one runnin
   // this version's, or is another network, address or certificate; if laptop, its batolin still
   // the earlier one, does not connect again by itself; or if a message taken from either computer
   // while all this went on is lost, arrives twice or out of order, or laptop's were refused.
-  for (const tag of ["v0.2.3", "v0.2.2", "v0.2.1", "v0.2.0"]) {
+  for (const tag of ["v0.3.0", "v0.2.4", "v0.2.3", "v0.2.2", "v0.2.1", "v0.2.0"]) {
     it(`over ${tag}: the hub replaced, the other computer back, no message lost`, {
       timeout: 240_000,
       skip: withoutTag(tag),

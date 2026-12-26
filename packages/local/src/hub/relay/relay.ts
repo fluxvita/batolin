@@ -17,6 +17,7 @@ import {
   PERSON_ENVELOPE,
   type Envelope as ProtocolEnvelope,
   parseEnvelope,
+  personVersion,
 } from "@fluxvita/batolin-protocol/message.ts";
 import { isCanonicalUlid, isName } from "@fluxvita/batolin-protocol/names.ts";
 import {
@@ -426,15 +427,17 @@ export class Relay {
     const parsed = parseSubject(env.subject);
     const seat = parsed.ok && parsed.value.kind === "seat" ? parsed.value.seat : "";
     const parties = this.view.parties(env.line);
+    const version = personVersion(env);
     const none = new Refused("not_allowed", `no seat ${seat} this sender may reach`);
     if (!this.isUsers(env.line, user, seat, parties)) throw none;
     const seatIn = (s: LineSnapshot) => s.names.find((n) => n.kind === "seat" && n.name === seat);
-    const to = seatIn(snap) ?? seatIn(this.registerHeld(snap, seat, (d) => this.readsPeople(d)));
+    const to = seatIn(snap) ?? seatIn(this.registerHeld(snap, seat, (d) => this.reads(d, version)));
     if (to === undefined) throw none;
-    if (!this.readsPeople(to.device)) {
+    if (!this.reads(to.device, version)) {
+      const what = env.parts === undefined ? "messages from a person" : "quotes and files";
       throw new Refused(
         "unsupported_target",
-        `the batolin on the device of ${seat} does not take messages from a person yet`,
+        `the batolin on the device of ${seat} does not take ${what} yet`,
       );
     }
     const sender = `person:${user}`;
@@ -497,17 +500,17 @@ export class Relay {
   /** Whether `device` is `user`'s, not revoked, and reads messages from and to people. */
   private isTheirs(device: string, user: string): boolean {
     const info = this.view.deviceInfo(device);
-    return info !== null && !info.revoked && info.user === user && this.readsPeople(device);
+    return (
+      info !== null && !info.revoked && info.user === user && this.reads(device, PERSON_ENVELOPE)
+    );
   }
 
-  /** Whether `device` said in its last hello that it reads envelope version 2 (0042). */
-  private readsPeople(device: string): boolean {
+  /** Whether `device` said in its last hello that it reads this envelope version (5.10). */
+  private reads(device: string, version: number): boolean {
     const r = this.db
       .prepare("SELECT envelope_versions FROM relay_devices WHERE device = ?")
       .get(device) as { envelope_versions: string } | undefined;
-    return (
-      r !== undefined && (JSON.parse(r.envelope_versions) as number[]).includes(PERSON_ENVELOPE)
-    );
+    return r !== undefined && (JSON.parse(r.envelope_versions) as number[]).includes(version);
   }
 
   /**
@@ -1182,7 +1185,7 @@ export class Relay {
         !reaches((snap as LineSnapshot).rules, seat)
       ) {
         why = "not_allowed";
-      } else if (from.kind === "person" && !this.readsPeople(device)) {
+      } else if (from.kind === "person" && !this.reads(device, personVersion(env))) {
         // Its batolin went back to an earlier one since.
         why = "unsupported_target";
       }

@@ -6,6 +6,8 @@ import { theRegistration } from "../../cloud/registrations.ts";
 import { type DeviceKeyState, readDeviceKey } from "../../device-key.ts";
 import { checkHome, resolveHome } from "../../home.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
+import type { Language } from "../words/catalogue.ts";
+import { doctorWords } from "../words/doctor.ts";
 
 /** This device's key where it is registered, or will be (the data directory checked, 4.2). */
 export function deviceKeyIn(env: NodeJS.ProcessEnv): DeviceKeyState {
@@ -16,14 +18,15 @@ export function deviceKeyIn(env: NodeJS.ProcessEnv): DeviceKeyState {
 }
 
 /** The device key in words, for doctor and device show. */
-export function deviceKeyText(state: DeviceKeyState): string {
+export function deviceKeyText(language: Language, state: DeviceKeyState): string {
+  const say = doctorWords(language);
   switch (state.kind) {
     case "present":
-      return `device key: ${state.key.thumbprint}`;
+      return say("key_is", { id: state.key.thumbprint });
     case "absent":
-      return "device key: none yet (made when this device joins)";
+      return say("key_none");
     case "unusable":
-      return `device key: refused: ${state.reason}`;
+      return say("key_refused", { why: state.reason });
   }
 }
 
@@ -46,7 +49,7 @@ export const deviceShow: Command = {
   async run(ctx, { positionals }) {
     if (positionals.length > 0) throw new UsageError("takes no arguments");
     const state = deviceKeyIn(ctx.env);
-    ctx.emit(deviceKeyJson(state), () => deviceKeyText(state));
+    ctx.emit(deviceKeyJson(state), () => deviceKeyText("en", state));
     // A refused key file is an error-level problem (4.13), as in doctor.
     return state.kind === "unusable" ? EXIT.problems : EXIT.ok;
   },

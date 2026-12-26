@@ -1,14 +1,18 @@
 // A seat whose sandbox could write batolin's own is not started (4.8): the data directory,
 // batolin's program, the Node.js that runs it, or the host's program the seat runs. The sandbox a
-// person chose would then say nothing: those run outside it, and do what these files say. For every host with a sandbox; a mode without one promises nothing here.
+// person chose would then say nothing: those run outside it, and do what these files say. The same
+// for a mode whose rules keep a session to its working directory (`guarded_write_modes`); one that
+// keeps it to nothing promises nothing here.
 
 import { existsSync, readdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { ACCOUNT_ENV as CODEX_ACCOUNT_ENV } from "../adapters/codex/declaration.ts";
 import { ACCOUNT_ENV, MODE_VARIABLE as DSH_MODE_VARIABLE } from "../adapters/dsh/declaration.ts";
+import { HOST as OPENCODE } from "../adapters/opencode/declaration.ts";
 import { currentHosts } from "./host-exe.ts";
-import { type SandboxFacts, throughWritable, writingSandbox } from "./writable.ts";
+import { isSandbox, type SandboxFacts, throughWritable, writingSandbox } from "./writable.ts";
 
 /** The reason of such a seat's `start_failed` (4.14). */
 export const SANDBOX_COVERS = "sandbox_covers_batolin";
@@ -40,7 +44,10 @@ export interface Guarded {
   /** The host's executable batolin start found (hosts.json). */
   hostExe: (host: string) => string | null;
   /** The account directory a seat with this environment runs in (4.11); null: none known. */
-  accountDir?: (host: string, env: Readonly<Record<string, string>>) => string | null;
+  accountDir?: (
+    host: string,
+    env: Readonly<Record<string, string>>,
+  ) => string | readonly string[] | null;
   /** /tmp but in a test. */
   tmp?: string;
 }
@@ -76,7 +83,17 @@ export function ownPaths(home: string): Own[] {
 /** The variable that names a host's account directory, and its own below the home directory. */
 const ACCOUNT_DIRS: Readonly<Record<string, readonly [string, string]>> = {
   dsh: [ACCOUNT_ENV[0], ".dsh"],
+  codex: [CODEX_ACCOUNT_ENV[0], ".codex"],
 };
+
+/** Where OpenCode has a person's settings and plugins, its login, and the packages it loads. */
+const openCodeDirs = (of: (name: string) => string | undefined): string[] =>
+  Object.entries({
+    XDG_CONFIG_HOME: ".config",
+    XDG_DATA_HOME: ".local/share",
+    XDG_STATE_HOME: ".local/state",
+    XDG_CACHE_HOME: ".cache",
+  }).map(([name, dir]) => join(of(name) || join(of("HOME") || homedir(), dir), "opencode"));
 
 /** What a seat's sandbox may not write (4.8), on this computer. */
 export const guardedBy = (home: string, env: NodeJS.ProcessEnv = process.env): Guarded => ({
@@ -85,6 +102,7 @@ export const guardedBy = (home: string, env: NodeJS.ProcessEnv = process.env): G
   hostExe: (host) => currentHosts(home)[host]?.exe ?? null,
   // As written, not its real path: a link the session can turn counts.
   accountDir: (host, seat) => {
+    if (host === OPENCODE) return openCodeDirs((name) => seat[name] || env[name]);
     const known = ACCOUNT_DIRS[host];
     if (known === undefined) return null;
     const [variable, name] = known;
@@ -150,9 +168,15 @@ function ofHost(host: string, start: SeatStart, o: Guarded, writable: readonly s
 function inAccount(host: string, start: SeatStart, o: Guarded, writable: readonly string[]) {
   const passed = (start.env_pass ?? []).flatMap((k) => (o.env[k] ? [[k, o.env[k]]] : []));
   const named = o.accountDir?.(host, { ...Object.fromEntries(passed), ...start.env }) ?? null;
-  if (named === null) return undefined;
-  // A relative one is from where the host runs.
-  const dir = resolve(start.cwd, named);
+  for (const dir of [named ?? []].flat()) {
+    // A relative one is from where the host runs.
+    const hit = inOneOf(resolve(start.cwd, dir), start, writable);
+    if (hit !== undefined) return hit;
+  }
+  return undefined;
+}
+
+function inOneOf(dir: string, start: SeatStart, writable: readonly string[]) {
   const what = "its account directory";
   const inIt = throughWritable(start.cwd, [dir]) && !inWorktree(start.cwd, dir);
   if (inIt || throughWritable(dir, writable)) return { what, path: dir };
@@ -197,7 +221,8 @@ export function sandboxCovers(
 ): string | null {
   const runsIn = writingSandbox(facts, start.permission_mode);
   if (runsIn === null) return null;
-  const writable = [start.cwd, ...tempDirs(start, o)];
+  const sandbox = isSandbox(facts, runsIn);
+  const writable = [start.cwd, ...(sandbox ? tempDirs(start, o) : [])];
   const hit =
     o.own.find(
       ({ path }) => throughWritable(path, writable) || throughWritable(start.cwd, [path]),
@@ -207,7 +232,7 @@ export function sandboxCovers(
     inAccount(host, start, o, writable);
   if (hit === undefined) return null;
   // The remedy first: a state object keeps 256 characters of it.
-  const why = `give it another working directory, or a mode without a sandbox: from ${start.cwd} its sandbox (${runsIn}) could write ${hit.what}, ${hit.path}`;
+  const why = `give it another working directory, or a read-only mode if it changes no files: from ${start.cwd} ${sandbox ? "its sandbox" : "its mode"} (${runsIn}) could write ${hit.what}, ${hit.path}`;
   const elsewhere =
     start.permission_mode === null &&
     MODE_VARIABLES.some((k) => start.env?.[k] || start.env_pass?.includes(k));

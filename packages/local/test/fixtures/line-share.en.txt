@@ -1,0 +1,27 @@
+# before it is confirmed
+its seats here go on the hub too: dev, test
+not registered by the rules of team as they are, and can send nothing there: ci (list each in sources, and bind it to this device, <this device>, in devices)
+When you share team, its name and description go along. Everyone who takes part in the line sees them:
+  name: "Website"
+  about: "the new home page"
+To change them, do not confirm this: run batolin line describe team, then share it again.
+Proposal PPPPPPPPPPPPPPPPPPPPPP: line.create
+  proposed by lan:alice, asked for at ?, open until ?
+  on the device named:
+  │ "laptop"
+  create line "team"; what its rules give by name:
+    the source ci publishes to t.ci.>; bound to no device: only an inbound channel can use it
+  and the device "laptop" (check code 52H8M-A52H8), which submitted it, joins it
+  its rules:
+    {"version":2,"sources":{"ci":{"publish":["t.ci.>"]}}}
+
+# on a public deployment, where it is confirmed on its page
+To put team on the cloud, confirm at:
+  https://c.example/confirm/p
+Waiting for the confirmation… (nothing changes until then)
+
+# after it
+team is on the cloud, and this device takes part in it (confirmed); lines/team/rules.json is now the draft of its rules
+registered on the hub: 2 (dev, test)
+not registered on the hub: source ci: not_allowed
+not registered on the hub: seat old: no answer yet (batolin doctor says how it stands)

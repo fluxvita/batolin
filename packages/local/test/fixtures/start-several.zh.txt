@@ -1,0 +1,366 @@
+# joined, a line chosen
+?
+要几台电脑一起用吗？
+中枢把你的几台电脑连起来，上面的会话就能互相发消息：一台电脑跑中枢，别的加入。
+  - 以后再说 | 默认
+  - 在这台电脑上开一个中枢
+  - 加入已经有的中枢
+以后再设：batolin start --several
+◇  在局域网里找中枢…
+│  没有中枢回应
+│
+?
+中枢的地址
+照中枢那台电脑显示的写：<address>[:<port>]。下一步要比对核对码。
+  > 
+◇  这台电脑已加入中枢
+│
+?
+这台电脑参加哪些 line？
+line 是一组互相发消息的会话，比如一个项目一条。
+  [ ] team
+  [ ] lab
+  (现在一条都不参加)
+以后再加：batolin device lines add <line>
+◇  这台电脑参加了 team
+│
+?
+把 team 设成默认的 line 吗？
+你输入的命令没有写明哪条 line 时，就用它。
+  - 是 | 默认
+  - 不，还用 default
+以后再改：batolin line use team
+◇  team 是默认的 line 了  别的 line 上的会话不会动。要把一个会话换过来，在它里面说：加入 batolin 的 team 这条 line，当 <名字>
+│
+
+# two lines
+◇  这台电脑已加入中枢
+│
+?
+这台电脑参加哪些 line？
+line 是一组互相发消息的会话，比如一个项目一条。
+  [ ] team
+  [ ] lab
+  (现在一条都不参加)
+以后再加：batolin device lines add <line>
+◇  这台电脑参加了 team、lab
+│
+
+# a hub nearby, not joined
+?
+要几台电脑一起用吗？
+中枢把你的几台电脑连起来，上面的会话就能互相发消息：一台电脑跑中枢，别的加入。
+  - 以后再说 | 默认
+  - 在这台电脑上开一个中枢
+  - 加入已经有的中枢
+以后再设：batolin start --several
+◇  在局域网里找中枢…
+│
+?
+要加入哪个中枢？
+这些是局域网里有回应的。下一步要比对核对码。
+  - 192.0.2.7:7443
+  - 自己输入地址…
+=
+停在这里：没有加入
+还没有做的：让这台电脑加入中枢；选要参加的 line
+接着做：batolin start --several（只做这一步：batolin device join --lan）
+
+# no address
+?
+要几台电脑一起用吗？
+中枢把你的几台电脑连起来，上面的会话就能互相发消息：一台电脑跑中枢，别的加入。
+  - 以后再说 | 默认
+  - 在这台电脑上开一个中枢
+  - 加入已经有的中枢
+以后再设：batolin start --several
+◇  在局域网里找中枢…
+│  没有中枢回应
+│
+?
+中枢的地址
+照中枢那台电脑显示的写：<address>[:<port>]。下一步要比对核对码。
+  > 
+=
+停在这里：没有写地址
+还没有做的：让这台电脑加入中枢；选要参加的 line
+接着做：batolin start --several（只做这一步：batolin device join --lan）
+
+# the lines not confirmed
+◇  这台电脑已加入中枢
+│
+?
+这台电脑参加哪些 line？
+line 是一组互相发消息的会话，比如一个项目一条。
+  [ ] team
+  [ ] lab
+  (现在一条都不参加)
+以后再加：batolin device lines add <line>
+=
+停在这里：没有加 line
+还没有做的：选要参加的 line
+接着做：batolin start --several（只做这一步：batolin device lines add team）
+
+# a command that fails
+◇  这台电脑已加入中枢
+│
+?
+这台电脑参加哪些 line？
+line 是一组互相发消息的会话，比如一个项目一条。
+  [ ] team
+  [ ] lab
+  (现在一条都不参加)
+以后再加：batolin device lines add <line>
+=
+停在这里：batolin device lines add 没有做完
+还没有做的：选要参加的 line
+接着做：batolin start --several（只做这一步：batolin device lines add team）
+
+# not now
+?
+要几台电脑一起用吗？
+中枢把你的几台电脑连起来，上面的会话就能互相发消息：一台电脑跑中枢，别的加入。
+  - 以后再说 | 默认
+  - 在这台电脑上开一个中枢
+  - 加入已经有的中枢
+以后再设：batolin start --several
+
+# no hub here after all
+?
+要几台电脑一起用吗？
+中枢把你的几台电脑连起来，上面的会话就能互相发消息：一台电脑跑中枢，别的加入。
+  - 以后再说 | 默认
+  - 在这台电脑上开一个中枢
+  - 加入已经有的中枢
+以后再设：batolin start --several
+=
+停在这里：中枢没有设好
+还没有做的：在这台电脑上开中枢；共享一条 line；批准另一台电脑
+接着做：batolin start --several（只做这一步：batolin hub start）
+
+# given up at the lines
+?
+要几台电脑一起用吗？
+中枢把你的几台电脑连起来，上面的会话就能互相发消息：一台电脑跑中枢，别的加入。
+  - 以后再说 | 默认
+  - 在这台电脑上开一个中枢
+  - 加入已经有的中枢
+以后再设：batolin start --several
+◇  在局域网里找中枢…
+│  没有中枢回应
+│
+?
+中枢的地址
+照中枢那台电脑显示的写：<address>[:<port>]。下一步要比对核对码。
+  > 
+◇  这台电脑已加入中枢
+│
+?
+这台电脑参加哪些 line？
+line 是一组互相发消息的会话，比如一个项目一条。
+  [ ] team
+  [ ] lab
+  (现在一条都不参加)
+以后再加：batolin device lines add <line>
+=
+停在这里
+做好了、都留着的：这台电脑已加入中枢
+还没有做的：选要参加的 line
+接着做：batolin start --several（只做这一步：batolin device lines add <line>）
+
+# no line typed
+◇  这台电脑已加入中枢
+│
+?
+这台电脑参加哪条 line？
+line 是一组互相发消息的会话，比如一个项目一条。照另一台电脑上的名字写；现在不参加就直接回车。
+  > 
+以后再加：batolin device lines add <line>
+  ! line 的名字只用 a-z、0-9、_ 和 -，最多 64 字节
+◇  没有加 line  随时可以加：batolin device lines add <line>
+│
+
+# in all of them
+◇  这台电脑已加入中枢
+│
+◇  line  你的 line 这台电脑全都参加了：team、lab
+│
+
+# in one already, no other wanted
+◇  这台电脑已加入中枢
+│
+?
+还要参加哪些 line？已经参加了：team
+line 是一组互相发消息的会话，比如一个项目一条。
+  [ ] lab
+  (不再参加别的)
+以后再加：batolin device lines add <line>
+◇  没有再加：这台电脑参加着 team  随时可以加：batolin device lines add <line>
+│
+
+# in one already, another added
+◇  这台电脑已加入中枢
+│
+?
+还要参加哪些 line？已经参加了：team
+line 是一组互相发消息的会话，比如一个项目一条。
+  [ ] lab
+  (不再参加别的)
+以后再加：batolin device lines add <line>
+◇  这台电脑参加了 lab
+│
+?
+把 lab 设成默认的 line 吗？
+你输入的命令没有写明哪条 line 时，就用它。
+  - 是 | 默认
+  - 不，还用 default
+以后再改：batolin line use lab
+
+# in one already, the hub lists none
+◇  这台电脑已加入中枢
+│
+?
+还要参加哪些 line？已经参加了：team
+line 是一组互相发消息的会话，比如一个项目一条。照另一台电脑上的名字写；现在不参加就直接回车。
+  > 
+以后再加：batolin device lines add <line>
+  ! line 的名字只用 a-z、0-9、_ 和 -，最多 64 字节
+◇  没有再加：这台电脑参加着 team  随时可以加：batolin device lines add <line>
+│
+
+# a public cloud's
+◇  几台电脑一起用  这台电脑登记在公网云端上，而这一步只管局域网中枢：什么都没有做
+│
+
+# a line not shared
+?
+要几台电脑一起用吗？
+中枢把你的几台电脑连起来，上面的会话就能互相发消息：一台电脑跑中枢，别的加入。
+  - 以后再说 | 默认
+  - 在这台电脑上开一个中枢
+  - 加入已经有的中枢
+以后再设：batolin start --several
+◇  这台电脑上的中枢在运行
+│
+?
+你的几台电脑共享哪条 line？
+line 是一组互相发消息的会话，比如一个项目一条。共享之后，line 上的会话不管在你哪台电脑上，都能找到对方。每台电脑都有自己的一条 default，那一条不共享。
+  - team
+  - 新建一条…
+=
+停在这里：team 没有共享
+做好了、都留着的：这台电脑上的中枢在运行
+还没有做的：共享一条 line；批准另一台电脑
+接着做：batolin start --several（只做这一步：batolin line share team）
+
+# a hub, a line shared, a computer let in
+?
+要几台电脑一起用吗？
+中枢把你的几台电脑连起来，上面的会话就能互相发消息：一台电脑跑中枢，别的加入。
+  - 以后再说 | 默认
+  - 在这台电脑上开一个中枢
+  - 加入已经有的中枢
+以后再设：batolin start --several
+◇  这台电脑上的中枢在运行
+│
+?
+你的几台电脑共享哪条 line？
+line 是一组互相发消息的会话，比如一个项目一条。共享之后，line 上的会话不管在你哪台电脑上，都能找到对方。每台电脑都有自己的一条 default，那一条不共享。
+  - team
+  - 新建一条…
+◇  team 已经共享
+│
+?
+把 team 设成默认的 line 吗？
+你输入的命令没有写明哪条 line 时，就用它。
+  - 是 | 默认
+  - 不，还用 default
+以后再改：batolin line use team
+◇  team 是默认的 line 了  别的 line 上的会话不会动。要把一个会话换过来，在它里面说：加入 batolin 的 team 这条 line，当 <名字>
+│
+◇  等另一台电脑加入
+│  在那台电脑上：装好 batolin，执行 batolin start，选「加入已经有的中枢」。它一加入，这里马上会问你。
+│  那边找不到中枢的话：batolin device join --lan [::1]:<port>，再执行 batolin device lines add team
+│  按回车就不等了，已经做好的都留着。
+
+
+◇  已批准一台电脑
+│
+◇  等它选好参加的 line，或者等别的电脑加入
+│  按回车就不等了，已经做好的都留着。
+│  “laptop” 现在参加 team 了
+│  没有别的电脑要加入的话，按回车。
+│
+◇  不再等了  以后有电脑加入，用 batolin device approve 批准
+│
+
+# the same, Enter pressed at once
+?
+要几台电脑一起用吗？
+中枢把你的几台电脑连起来，上面的会话就能互相发消息：一台电脑跑中枢，别的加入。
+  - 以后再说 | 默认
+  - 在这台电脑上开一个中枢
+  - 加入已经有的中枢
+以后再设：batolin start --several
+◇  这台电脑上的中枢在运行
+│
+?
+你的几台电脑共享哪条 line？
+line 是一组互相发消息的会话，比如一个项目一条。共享之后，line 上的会话不管在你哪台电脑上，都能找到对方。每台电脑都有自己的一条 default，那一条不共享。
+  - team
+  - 新建一条…
+◇  team 已经共享
+│
+?
+把 team 设成默认的 line 吗？
+你输入的命令没有写明哪条 line 时，就用它。
+  - 是 | 默认
+  - 不，还用 default
+以后再改：batolin line use team
+◇  team 是默认的 line 了  别的 line 上的会话不会动。要把一个会话换过来，在它里面说：加入 batolin 的 team 这条 line，当 <名字>
+│
+◇  等另一台电脑加入
+│  在那台电脑上：装好 batolin，执行 batolin start，选「加入已经有的中枢」。它一加入，这里马上会问你。
+│  那边找不到中枢的话：batolin device join --lan [::1]:<port>，再执行 batolin device lines add team
+│  按回车就不等了，已经做好的都留着。
+
+
+◇  已批准一台电脑
+│
+◇  等它选好参加的 line，或者等别的电脑加入
+│  按回车就不等了，已经做好的都留着。
+│  “laptop” 现在参加 team 了
+│
+◇  不再等了  以后有电脑加入，用 batolin device approve 批准
+│
+
+# a hub for this computer only
+?
+要几台电脑一起用吗？
+中枢把你的几台电脑连起来，上面的会话就能互相发消息：一台电脑跑中枢，别的加入。
+  - 以后再说 | 默认
+  - 在这台电脑上开一个中枢
+  - 加入已经有的中枢
+以后再设：batolin start --several
+◇  这台电脑上的中枢在运行
+│
+?
+你的几台电脑共享哪条 line？
+line 是一组互相发消息的会话，比如一个项目一条。共享之后，line 上的会话不管在你哪台电脑上，都能找到对方。每台电脑都有自己的一条 default，那一条不共享。
+  - team
+  - 新建一条…
+?
+新 line 的名字
+  > team
+  ! line 的名字只用 a-z、0-9、_ 和 -，最多 64 字节
+◇  lab 已经共享
+│
+?
+把 lab 设成默认的 line 吗？
+你输入的命令没有写明哪条 line 时，就用它。
+  - 是 | 默认
+  - 不，还用 default
+以后再改：batolin line use lab
+◇  别的电脑加入不了  中枢只用 127.0.0.1（先 batolin hub stop，再 batolin hub start --listen <address>）
+│
+

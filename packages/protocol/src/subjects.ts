@@ -154,6 +154,11 @@ function matchSegments(pattern: string[], subject: string[]): boolean {
 
 /** The subject of the person on a line only here (4.3). */
 export const LOCAL_PERSON = "person.local";
+/**
+ * What a seat may write for its own user's subject (4.14, 0055): the local process puts the real one
+ * in its place before anything is kept, sent or judged. No address: nobody is reached by it.
+ */
+export const OWN_PERSON = "person.me";
 
 // ---- transliterating an external name into a segment ----
 

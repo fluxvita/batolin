@@ -5,7 +5,10 @@
 // Colour is never the only difference. Without raw mode nothing is drawn: the caller asks another way.
 
 import { styleText } from "node:util";
+import { COMMAND_NAMES } from "./command-names.ts";
 import { type Key, quits, rawKeys, rowsOf, type Terminal, visible, width } from "./picker.ts";
+import type { Language } from "./words/catalogue.ts";
+import { menuWords } from "./words/menu.ts";
 
 type Style = Parameters<typeof styleText>[0];
 
@@ -35,6 +38,16 @@ const WIDEST = 100;
 /** Some terminals say 0 for a width they do not know. */
 const UNKNOWN_WIDTH = 80;
 
+/** Whether this terminal is given plain characters only. */
+export function asciiOnly(env: Readonly<Record<string, string | undefined>>): boolean {
+  const locale = env["LC_ALL"] || env["LC_CTYPE"] || env["LANG"] || "UTF-8";
+  return env["TERM"] === "dumb" || env["TERM"] === "linux" || !/utf-?8/i.test(locale);
+}
+
+/** `~` for the home directory, wherever a path in `text` begins with it. */
+export const tilde = (text: string, home: string): string =>
+  home.length > 1 ? text.replaceAll(`${home}/`, "~/") : text;
+
 /** What is asked: its title, and what helps to answer before and after the choices. */
 export interface Question {
   title: string;
@@ -55,17 +68,70 @@ export interface Choice {
 /** How a question ended without an answer: given up, the input's end, a signal, no raw mode. */
 export type Unanswered = "aborted" | "eof" | "interrupted" | "no_raw";
 
+/** Chinese, its punctuation and full-width forms: a line may be broken next to these. */
+const WIDE = /[\p{Script=Han}\u3000-\u303f\uff00-\uffef]/u;
+/** Never the first of a line; and never the last. */
+const NOT_FIRST = /[。，、；：？！…）】」』》〉”’)\]%]/u;
+const NOT_LAST = /[（【「『《〈“‘([]/u;
+
 /**
- * `text` in lines of at most `max` columns, broken at spaces. A longer word is cut, but not a path:
- * in one piece it can be copied, and the terminal goes on with it in the next row.
+ * A command to type, in a text: its name, its options and what stands for a value. A word is its own
+ * only where an option or a value follows, or punctuation, or the end (`batolin line use team`), for
+ * in `batolin start again` it is the sentence's.
+ */
+const TO_TYPE = new RegExp(
+  `(?<![\\w-])(?:batolin|btl) (?:${[...COMMAND_NAMES]
+    .sort((a, b) => b.length - a.length)
+    .join(
+      "|",
+    )})(?![\\w-])(?: (?:--[a-z][\\w-]*(?:=\\S+)?|<[^>]+>(?:\\[[^\\]]*\\])?|"[^"]*"|[\\w.:=[\\]@/-]+(?= --| <|[，。；：、）」,;)]|$)))*`,
+  "g",
+);
+/** In place of a space a line is not broken at. */
+const KEPT = "\u0000";
+
+/** The pieces of `text` between which a line may be broken, and whether a space stands before each. */
+function pieces(text: string): { text: string; space: boolean }[] {
+  const out: { text: string; space: boolean }[] = [];
+  for (const word of text.split(" ")) {
+    let space = true;
+    let piece = "";
+    let last = "";
+    for (const ch of word) {
+      const apart = WIDE.test(last) || WIDE.test(ch);
+      if (piece !== "" && apart && !NOT_FIRST.test(ch) && !NOT_LAST.test(last)) {
+        out.push({ text: piece, space });
+        space = false;
+        piece = "";
+      }
+      piece += ch;
+      last = ch;
+    }
+    out.push({ text: piece, space });
+  }
+  return out;
+}
+
+/**
+ * `text` in lines of at most `columns`: broken at spaces, and between Chinese characters, but not so
+ * that punctuation is left alone. A command to type that fits a line is not broken: it is copied. A
+ * longer word is cut, but not a path: in one piece it can be copied too, and the terminal goes on
+ * with it in the next row.
  */
 export function wrap(text: string, columns: number): string[] {
   const max = Math.max(1, columns);
   const lines: string[] = [];
   let line = "";
-  for (const word of text.split(" ")) {
-    let rest = word;
-    if (line !== "" && width(line) + 1 + width(rest) > max) {
+  const whole = text.replace(TO_TYPE, (command, at: number) => {
+    // With the punctuation that has to stay on its line.
+    let end = at + command.length;
+    while (NOT_FIRST.test(text[end] ?? "")) end++;
+    return width(text.slice(at, end)) <= max ? command.replaceAll(" ", KEPT) : command;
+  });
+  for (const { text: piece, space } of pieces(whole)) {
+    let rest = piece.replaceAll(KEPT, " ");
+    const between = space ? " " : "";
+    if (line !== "" && width(line) + between.length + width(rest) > max) {
       lines.push(line);
       line = "";
     }
@@ -75,10 +141,11 @@ export function wrap(text: string, columns: number): string[] {
         if (cut !== "" && width(cut + ch) > max) break;
         cut += ch;
       }
+      while (cut.length > 1 && NOT_FIRST.test(rest[cut.length] ?? "")) cut = cut.slice(0, -1);
       lines.push(cut);
       rest = rest.slice(cut.length);
     }
-    line = line === "" ? rest : `${line} ${rest}`;
+    line = line === "" ? rest : `${line}${between}${rest}`;
   }
   return [...lines, line];
 }
@@ -102,15 +169,21 @@ export class Steps {
   private readonly sign: typeof UNICODE;
   private readonly home: string;
 
-  constructor(term: Terminal, env: Readonly<Record<string, string | undefined>>) {
+  private readonly words: ReturnType<typeof menuWords>;
+
+  /** `language`: the command's, English until it is said in Chinese whole (decision 0054). */
+  constructor(
+    term: Terminal,
+    env: Readonly<Record<string, string | undefined>>,
+    language: Language,
+  ) {
+    this.words = menuWords(language);
     this.term = term;
     this.home = env["HOME"] ?? "";
     const out = term.output as { isTTY?: boolean };
     const dumb = env["TERM"] === "dumb";
     this.plain = out.isTTY !== true || dumb || (env["NO_COLOR"] ?? "") !== "";
-    const locale = env["LC_ALL"] || env["LC_CTYPE"] || env["LANG"] || "UTF-8";
-    const ascii = dumb || env["TERM"] === "linux" || !/utf-?8/i.test(locale);
-    this.sign = ascii ? ASCII : UNICODE;
+    this.sign = asciiOnly(env) ? ASCII : UNICODE;
   }
 
   /** The first line of the run. */
@@ -148,6 +221,20 @@ export class Steps {
     this.write(this.text(text));
   }
 
+  /** What a line of this run begins with, for a wait drawn in it (waiting.ts). */
+  get bar(): string {
+    return this.row("");
+  }
+
+  /** What a check found, under the last heading: its mark, and the text beside it. */
+  found(mark: string, text: string): void {
+    this.write(
+      wrap(this.shown(text), this.room() - 2).map((l, i) =>
+        this.row(`${i === 0 ? mark : " "} ${l}`),
+      ),
+    );
+  }
+
   /** An empty line with nothing drawn: what comes next, or came, is not ours. */
   apart(): void {
     this.write([""]);
@@ -160,13 +247,17 @@ export class Steps {
 
   /**
    * The last lines of the run. `ready`: what went well, said first. `next`: what to do now, which
-   * stands out: how, and on a line of its own what.
+   * stands out: how, and on a line of its own what. `after`: said last, apart from it.
    */
   close(
     texts: readonly string[],
-    o: { ready?: string | null; next?: { how: string; what: string; more: string } | null } = {},
+    o: {
+      ready?: string | null;
+      next?: { how: string; what: string; more: string } | null;
+      after?: readonly string[];
+    } = {},
   ): void {
-    const { ready = null, next = null } = o;
+    const { ready = null, next = null, after = [] } = o;
     if (ready !== null) {
       this.write([
         this.row(this.style("green", `${this.sign.ok} ${this.shown(ready)}`)),
@@ -182,6 +273,10 @@ export class Steps {
         ...what.map((l) => `  ${this.style(["bold", "cyan"], l)}`),
         ...wrap(this.shown(next.more), this.room()),
       );
+    }
+    if (after.length > 0) {
+      if (lines.length > 0) lines.push("");
+      lines.push(...after.flatMap((t) => wrap(this.shown(t), this.room())));
     }
     const end = this.barred() ? `${this.style("gray", this.sign.end)}  ` : "  ";
     this.write([
@@ -216,7 +311,7 @@ export class Steps {
         ? []
         : [this.entry(this.style("cyan", "+"), { label: o.extra }, at === choices.length)]),
     ];
-    const keys = ["move", "space choose", "enter go on"];
+    const keys = [this.words("move"), this.words("mark"), this.words("go_on")];
     const ending = await this.ask<"done" | "extra">(
       q,
       entries,
@@ -266,7 +361,12 @@ export class Steps {
       q,
       entries,
       () => at,
-      [letters.length === 0 ? "move" : `or ${letters.join("/")} move`, "enter choose"],
+      [
+        letters.length === 0
+          ? this.words("move")
+          : this.words("letters_move", { letters: letters.join("/") }),
+        this.words("choose"),
+      ],
       (key, typed) => {
         const back = key.name === "backspace";
         if (key.name === "up") at = (at + choices.length - 1) % choices.length;
@@ -420,7 +520,7 @@ export class Steps {
   /** A question that got no answer: said so where it stood (not without raw mode: nothing was). */
   private ended(q: Question, how: "extra" | Unanswered, after = this.gap()): void {
     if (how === "aborted" || how === "eof" || how === "interrupted")
-      this.step(q.title, ["given up"], "off", after);
+      this.step(q.title, [this.words("given_up")], "off", after);
   }
 
   private entry(mark: string, c: Choice, here: boolean): string {
@@ -432,7 +532,7 @@ export class Steps {
 
   /** Text as it may go to the terminal, `~` for the home directory. */
   private shown(text: string): string {
-    return visible(this.home.length > 1 ? text.replaceAll(`${this.home}/`, "~/") : text);
+    return visible(tilde(text, this.home));
   }
 
   /** A mark and a title, in as many lines as it needs. */

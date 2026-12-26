@@ -852,7 +852,7 @@ it("cloud.json gone: the cache cleared; a cloud.json: the cache claimed for it",
   const calls: string[] = [];
   const sync = {
     clear: () => calls.push("clear"),
-    claim: (origin: string, device: string) => calls.push(`claim ${origin} ${device}`),
+    claim: (...of: string[]) => calls.push(`claim ${of.join(" ")}`),
   };
   const link = new CloudLink({
     home: sb.home,
@@ -870,7 +870,7 @@ it("cloud.json gone: the cache cleared; a cloud.json: the cache claimed for it",
   const id = deviceKey(sb.home).thumbprint;
   writeCloudFile(sb.home, { ...FILE, device_id: id });
   c.advance(CHECK_MS);
-  assert.deepEqual(calls.at(-1), `claim ${FILE.origin} ${id}`);
+  assert.deepEqual(calls.at(-1), `claim ${FILE.origin} ${id} ${FILE.origin}`);
   chmodSync(join(sb.home, CLOUD_FILE), 0o644);
   c.advance(CHECK_MS);
   assert.notEqual(calls.at(-1), "clear", "refused is not gone");
@@ -1221,6 +1221,21 @@ describe("openStream: a stream's events to it alone, in order", () => {
     });
     assert.deepEqual(s.ends, [], "never opened: never ended");
   });
+});
+
+// Fails if the cache is not claimed for the hub's network, the same before and after it moved.
+it("hub.moved followed: the cache claimed for the same network", async (t) => {
+  const claims: string[][] = [];
+  const cache = { clear: () => {}, claim: (...of: string[]) => claims.push(of) };
+  const s = movedRig(t, { cache: cache as never });
+  s.first.push({ event: "hub.moved", moved: signMoved(s.old.keyPem, s.content) });
+  await new Promise((r) => setImmediate(r));
+  const network = `lan:${Buffer.alloc(16, 7).toString("base64url")}`;
+  assert.deepEqual(
+    claims.map((c) => c[0]),
+    [network, network],
+  );
+  assert.notEqual(claims[0]?.[2], claims[1]?.[2], "at another address");
 });
 
 /** A started link pinned to an old LAN hub; a hub.moved to epoch 2 it signed, to push. */

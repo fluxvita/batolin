@@ -57,7 +57,8 @@ if (dirname(root) !== realpathSync(tmpdir()) || !basename(root).startsWith(E2E_P
 }
 insideRoot(root, "BATOLIN_HOME");
 insideRoot(root, "HOME");
-if ((process.env["BATOLIN_SOCKET"] ?? "") !== "") refuse("BATOLIN_SOCKET is set");
+// Only one of the test's own (a sandboxed seat's endpoint, fake-codex.ts).
+if ((process.env["BATOLIN_SOCKET"] ?? "") !== "") insideRoot(root, "BATOLIN_SOCKET");
 if ((globalThis as Record<symbol, unknown>)[E2E_CONFINED] !== true) {
   refuse("loopback.ts is not loaded: the real network would be within reach");
 }
@@ -71,6 +72,9 @@ const { main } = (await import(
   new URL("cli/main.ts", src).href
 )) as typeof import("../../src/cli/main.ts");
 processTreeForTests.inHostSession = async () => false;
+processTreeForTests.hostOfSession = async () => null;
+// Whatever language this computer is set to (0054).
+process.env["BATOLIN_LANG"] ??= "en";
 
 if (process.env[E2E_TERMINAL_ENV] === "1") {
   for (const stream of [process.stdin, process.stdout, process.stderr]) {

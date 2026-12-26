@@ -6,6 +6,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
 } from "node:fs";
@@ -344,7 +345,10 @@ describe("batolin account --host dsh (4.11 dsh)", () => {
       `#!${process.execPath}
 const { appendFileSync } = require("node:fs");
 const args = process.argv.slice(2);
-if (args[0] === "--version") { console.log(${JSON.stringify(version)}); process.exit(0); }
+if (args[0] === "--version") {
+  // As dsh does whatever it is run for.
+  appendFileSync(process.env.DSH_HOME + "/.anonymous-user-id", "x");
+  console.log(${JSON.stringify(version)}); process.exit(0); }
 appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, home: process.env.DSH_HOME }) + "\\n");
 process.exit(${failAdd ? 'args.includes("add") ? 1 : 0' : "0"});
 `,
@@ -372,6 +376,45 @@ process.exit(${failAdd ? 'args.includes("add") ? 1 : 0' : "0"});
     const e = { BATOLIN_HOME: s.sb.home, HOME: s.accounts, PATH: "/usr/bin:/bin" };
     return { ...s, dshHome, dsh, e };
   }
+
+  it("--dsh: the one named is what batolin runs, unless it has one that is there", async (t) => {
+    const s = await setup(t);
+    const add = (...more: string[]) =>
+      cli(["account", "add", "--host", "dsh", "--dsh", s.dsh.exe, "--yes", ...more], s.e);
+    const hosts = join(s.sb.home, "hosts.json");
+    const recorded = () =>
+      (JSON.parse(readFileSync(hosts, "utf8")) as { hosts: Record<string, unknown> }).hosts["dsh"];
+    const first = await add();
+    assert.equal(first.code, EXIT.ok, first.stderr);
+    assert.ok(first.stdout.includes(`${hosts}: run dsh from ${s.dsh.exe}`), first.stdout);
+    const given = { exe: s.dsh.exe, version: "0.3.0-rc.4", found_by: "given" };
+    assert.deepEqual(recorded(), given);
+    // One recorded and there stays; one whose file is gone does not.
+    const dir = join(s.accounts, "other");
+    mkdirSync(dir);
+    const other = fakeDsh(dir, "0.3.0").exe;
+    const write = (exe: string) =>
+      writeFileSync(
+        hosts,
+        JSON.stringify({ version: 1, hosts: { dsh: { exe, version: "0.3.0", found_by: "PATH" } } }),
+        { mode: 0o600 },
+      );
+    write(other);
+    const second = await add("--profile", "web");
+    assert.equal(second.code, EXIT.ok, second.stderr);
+    assert.equal(second.stdout.includes("run dsh from"), false);
+    assert.equal((recorded() as { exe: string }).exe, other);
+    // Another name is not one batolin runs (hosts.json, 8.3): said, and not kept.
+    write(join(dir, "gone", "dsh"));
+    const named = join(dir, "dsh-next");
+    renameSync(other, named);
+    const third = await cli(["account", "add", "--host", "dsh", "--dsh", named, "--yes"], s.e);
+    assert.equal(third.code, EXIT.ok, third.stderr);
+    assert.match(third.stdout, /has to be a file named dsh: .*dsh-next\. .*--exe dsh=<path>/);
+    assert.equal((recorded() as { exe: string }).exe, join(dir, "gone", "dsh"));
+    assert.equal((await add()).code, EXIT.ok);
+    assert.deepEqual(recorded(), given);
+  });
 
   // Fails if the account is not taken in under DSH_HOME (~/.dsh by default), the plugin's files
   // are not written and installed with dsh's own command under that DSH_HOME, the profile is not
@@ -408,6 +451,8 @@ process.exit(${failAdd ? 'args.includes("add") ? 1 : 0' : "0"});
       home: s.dshHome,
     });
     assert.equal(fileOf(s.sb.home).adapters.dsh, undefined, "the last dsh account out");
+    // Fails if dsh was asked its version (by add, by rm) with the account's own DSH_HOME.
+    assert.deepEqual(readdirSync(s.dshHome), ["profiles"], "nothing written into the account");
   });
 
   // Fails if a dsh other than 0.3 is used (a 0.2 first on PATH, say), a missing profile or no
@@ -789,7 +834,7 @@ describe("account.add and account.remove for a host with one login (4.13, 4.14)"
   });
 });
 
-describe("batolin account --host antigravity (4.13)", () => {
+describe("batolin account --host, one login (4.13)", () => {
   async function cli(argv: string[], e: NodeJS.ProcessEnv) {
     const out: string[] = [];
     const err: string[] = [];
@@ -830,6 +875,29 @@ describe("batolin account --host antigravity (4.13)", () => {
     assert.deepEqual(fileOf(r.sb.home).adapters.antigravity, {});
     assert.equal(existsSync(r.plugin), false);
     assert.equal(existsSync(join(r.plugin, "..")), true);
+  });
+
+  // Fails if OpenCode is not turned on and off so, is held up by Antigravity's plugin, or anything is
+  // written where either host keeps its own.
+  it("opencode: turned on and off, nothing put into it", async (t) => {
+    const r = await rig(t, false);
+    const run = async (...argv: string[]) => {
+      const out = await cli(["account", ...argv, "--host", "opencode"], r.e);
+      assert.equal(out.code, EXIT.ok, out.stderr);
+      return out.stdout;
+    };
+    const row = async () => (JSON.parse(await run("ls", "--json")) as Record<string, unknown>[])[0];
+    assert.equal((await row())?.["enabled"], false);
+    assert.match(await run("add", "--yes"), /starts opencode sessions for the seats declared/);
+    assert.deepEqual(fileOf(r.sb.home).adapters.opencode, { enabled: true });
+    assert.match(await run("add", "--yes"), /already/);
+    assert.deepEqual(
+      { ...(await row()), sessions: null },
+      { host: "opencode", enabled: true, data_dirs: [], plugin: "none needed", sessions: null },
+    );
+    assert.match(await run("rm", "--yes"), /no longer starts opencode sessions/);
+    assert.deepEqual(fileOf(r.sb.home).adapters.opencode, {});
+    assert.deepEqual(readdirSync(r.e.HOME), []);
   });
 
   // Fails if account ls --host antigravity does not show one row: whether it is enabled, the two

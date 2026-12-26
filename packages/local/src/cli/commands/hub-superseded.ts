@@ -21,16 +21,20 @@ import {
   unanswered,
 } from "../../hub/lan/superseded.ts";
 import { BUSY_TIMEOUT_MS } from "../../sqlite.ts";
-import { readLine, yesNo } from "../asking.ts";
+import { readLine, yesNoIn } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { visible } from "../picker.ts";
+import { inARow, type Language, ours } from "../words/catalogue.ts";
+import { hubWords } from "../words/hub.ts";
+import { supersededWords } from "../words/hub-superseded.ts";
 import { connectHere, interactive, operatorHubDir } from "./hub.ts";
 import { putAside, refuseUnfinished } from "./hub-remove.ts";
 
 /** Replaced by tests: the person, and the network. */
 export const hubSupersededHooks = {
   interactive,
-  yes: yesNo,
+  yes: (ctx: CommandContext, question: string, language: Language) =>
+    yesNoIn(language)(ctx, question),
   line: readLine,
   discover: () => discover(),
   observe: (origin: string) => observeHub(origin),
@@ -54,27 +58,29 @@ export function othersToAnswer(dir: string): Other[] {
 
 export const hubSuperseded: Command = {
   name: "hub superseded",
+  chinese: true,
   summary: "say whether another hub made with this one's key is yours",
   usage: "batolin hub superseded [--restored <certificate code> | --not-me]",
   options: { restored: { type: "string" }, "not-me": { type: "boolean" } },
   async run(ctx, { values, positionals }) {
-    if (positionals.length > 0) throw new UsageError(`unexpected argument ${positionals[0]}`);
+    const language = await ctx.language("stderr");
+    const [say, out] = [supersededWords(language), supersededWords(await ctx.language("stdout"))];
+    const [more] = positionals;
+    if (more !== undefined) throw new UsageError(say("unexpected", { given: visible(more) }));
     if (values["restored"] !== undefined && values["not-me"] === true) {
-      throw new UsageError("--restored and --not-me are two answers: give one");
+      throw new UsageError(say("one_answer"));
     }
     const dir = await operatorHubDir(ctx, "hub superseded");
     const home = join(dir, "..");
     const hub = readHub(dir);
     if (hub === null) {
-      ctx.emit({ state: "none" }, () => "no hub on this machine");
+      ctx.emit({ state: "none" }, () => out("no_hub"));
       return EXIT.ok;
     }
     const s = await hubStatus(dir);
     refuseUnfinished(dir, s);
     if (s !== null && s.moved_away !== null) {
-      throw refused("this hub was handed over: the other one is its successor", [
-        "batolin hub status says where it went",
-      ]);
+      throw refused(say("handed_over"), [say("handed_over_see")]);
     }
     // One said not to be theirs may be said to be after all, by its code.
     const known = () => (values["restored"] === undefined ? othersToAnswer(dir) : seen(dir, hub));
@@ -84,15 +90,10 @@ export const hubSuperseded: Command = {
     }
     const others = known();
     if (others.length === 0) {
-      ctx.emit({ state: "none", others: [] }, () =>
-        [
-          "no other hub made with this one's key has been seen",
-          "It is looked for by mDNS: on a network that does not pass it, none is found",
-        ].join("\n"),
-      );
+      ctx.emit({ state: "none", others: [] }, () => [out("none_seen"), out("none_how")].join("\n"));
       return EXIT.ok;
     }
-    return answerSuperseded(ctx, { home, dir, others }, values);
+    return answerSuperseded(ctx, { home, dir, others }, values, language);
   },
 };
 
@@ -107,7 +108,10 @@ export async function answerSuperseded(
   ctx: CommandContext,
   a: Asked,
   values: Record<string, unknown>,
+  /** The command's: hub start asks this too. */
+  language: Language,
 ): Promise<number> {
+  const say = supersededWords(language);
   const { others } = a;
   const given = values["restored"];
   if (typeof given === "string") {
@@ -115,53 +119,59 @@ export async function answerSuperseded(
     const mine = others.find((o) => code(o.code) === code(given));
     if (mine === undefined) {
       throw new UsageError(
-        `--restored ${given}: none of them has that code (${others.map((o) => o.code).join(", ")}): nothing changed`,
+        say("not_that_code", {
+          given: visible(given),
+          codes: inARow(
+            others.map((o) => o.code),
+            language,
+          ),
+        }),
       );
     }
-    return restored(ctx, a, mine);
+    return restored(ctx, a, mine, language);
   }
-  if (values["not-me"] === true) return notMine(ctx, a);
+  if (values["not-me"] === true) return notMine(ctx, a, language);
   ctx.stderr.write(
     [
-      `Another hub of this network was seen, made with this one's key${others.length === 1 ? "" : `: ${others.length} of them`}. Where it is and since when are by its own word:`,
-      ...others.map(
-        (o, i) =>
-          `  ${others.length === 1 ? "" : `${i + 1}. `}certificate ${o.code}, at ${o.origin}, since ${new Date(o.at * 1000).toISOString()}`,
-      ),
-      "If you restored this hub from a backup, run batolin hub status on that computer: it is yours only if it shows the same code.",
+      others.length === 1 ? say("seen_one") : say("seen_more", { count: String(others.length) }),
+      ...others.map((o, i) => {
+        const time = new Date(o.at * 1000).toISOString();
+        const its = say("other", { code: o.code, origin: o.origin, time });
+        return `  ${others.length === 1 ? "" : `${i + 1}. `}${its}`;
+      }),
+      say("compare"),
       "",
     ].join("\n"),
   );
   if (!hubSupersededHooks.interactive(ctx)) {
-    throw new UsageError("not in a terminal: give --restored <certificate code>, or --not-me");
+    throw new UsageError(say("no_terminal"));
   }
-  const mine = await whichIsMine(ctx, others);
-  if (mine !== null) return restored(ctx, a, mine);
-  ctx.stderr.write(
-    "Then somebody has a backup of this hub, or its key. This one goes on, and is to get a new certificate.\n",
-  );
-  if (await hubSupersededHooks.yes(ctx, "Is none of them yours, for certain?")) {
-    return notMine(ctx, a);
+  const mine = await whichIsMine(ctx, others, language);
+  if (mine !== null) return restored(ctx, a, mine, language);
+  ctx.stderr.write(`${say("then_somebody")}\n`);
+  if (await hubSupersededHooks.yes(ctx, say("for_certain"), language)) {
+    return notMine(ctx, a, language);
   }
-  ctx.stderr.write("batolin: nothing changed\n");
+  ctx.stderr.write(`batolin: ${say("nothing_changed")}\n`);
   return EXIT.ok;
 }
 
-async function whichIsMine(ctx: CommandContext, others: Other[]): Promise<Other | null> {
+async function whichIsMine(
+  ctx: CommandContext,
+  others: Other[],
+  language: Language,
+): Promise<Other | null> {
+  const say = supersededWords(language);
   const [only] = others;
   if (others.length === 1 && only !== undefined) {
-    const question = `Did you restore it, and does it show ${only.code} there?`;
-    return (await hubSupersededHooks.yes(ctx, question)) ? only : null;
+    const question = say("did_you", { code: only.code });
+    return (await hubSupersededHooks.yes(ctx, question, language)) ? only : null;
   }
-  const answer = await hubSupersededHooks.line(
-    ctx,
-    "The one you restored, which shows its code there, by number (Enter for none): ",
-  );
+  const answer = await hubSupersededHooks.line(ctx, say("which"));
   if (answer === null || answer.trim() === "") return null;
   const at = /^\d+$/.test(answer.trim()) ? Number(answer) - 1 : -1;
   const mine = others[at];
-  if (mine === undefined)
-    throw new UsageError(`${visible(answer)} is none of them: nothing changed`);
+  if (mine === undefined) throw new UsageError(say("not_one", { given: visible(answer) }));
   return mine;
 }
 
@@ -182,16 +192,23 @@ function undelivered(dir: string): number | null {
 }
 
 /** Theirs: this hub ends, its files put aside, and this computer's device goes to the other. */
-async function restored(ctx: CommandContext, a: Asked, to: Other): Promise<number> {
+async function restored(
+  ctx: CommandContext,
+  a: Asked,
+  to: Other,
+  language: Language,
+): Promise<number> {
+  const outLanguage = await ctx.language("stdout");
+  const [say, out] = [supersededWords(language), supersededWords(outLanguage)];
   const { home, dir } = a;
   const hub = readHub(dir);
   const s = await hubStatus(dir);
-  if (hub === null || s === null) throw refused("the hub's files are gone: nothing changed");
+  if (hub === null || s === null) throw refused(say("files_gone"));
   const stopped = await stopHub(dir);
   if (stopped.state === "timeout" || stopped.state === "unsure") {
     throw new RequestError({
       code: "internal",
-      message: `the hub (pid ${stopped.pid}) has not stopped: nothing changed. batolin hub stop, then this again`,
+      message: say("not_stopped", { pid: String(stopped.pid) }),
     });
   }
   const waiting = undelivered(dir);
@@ -209,7 +226,7 @@ async function restored(ctx: CommandContext, a: Asked, to: Other): Promise<numbe
   }
   const aside = await putAside(home, dir, s, "superseded");
   const follows = own !== null && (inTime || !pinsThis);
-  if (follows) await connectHere(ctx);
+  if (follows) await connectHere(ctx, hubWords(language));
   const others = a.others.filter((o) => o.fingerprint !== to.fingerprint && !o.not_mine);
   const result = {
     ...{ state: "superseded", by: to.code, address: to.origin, put_aside: aside },
@@ -217,35 +234,32 @@ async function restored(ctx: CommandContext, a: Asked, to: Other): Promise<numbe
   };
   ctx.emit(result, () =>
     [
-      `this hub is over: the network's hub is the one at ${to.origin}, certificate ${to.code}`,
-      `Its files are put aside: ${aside}. They hold its private key and all its state; batolin deletes nothing of it. Delete it yourself once you are sure.`,
-      ...(waiting === null || waiting === 0
-        ? []
-        : [
-            `${waiting} message${waiting === 1 ? "" : "s"} it had not delivered ${waiting === 1 ? "stays" : "stay"} there, and ${waiting === 1 ? "its sender is" : "their senders are"} not told. What was changed on this hub since the backup is not in the other one either.`,
-          ]),
-      "Its other devices look for the new hub by themselves, and follow it once they have not found this one for 10 minutes; at once with batolin device connect on them.",
+      out("over", { origin: to.origin, code: to.code }),
+      out("aside", { path: aside }),
+      ...(waiting === null || waiting === 0 ? [] : [out("undelivered", { n: waiting })]),
+      out("others_follow"),
       ...(follows || own === null
         ? []
-        : [
-            `This computer cannot follow by itself any more (more than 30 days): batolin device rejoin <this device> on another of your devices, then batolin device join --lan ${to.origin.slice("https://".length)} --rejoin here`,
-          ]),
-      ...(others.length === 0
-        ? []
-        : [
-            `Not yours: ${others.map((o) => `${o.code} at ${o.origin}`).join(", ")}. Somebody has a backup of this hub. The new one has another certificate; have your devices on soon, so that each finds it before the other.`,
-          ]),
-      `Should this have been a mistake: batolin hub restore ${aside} --stale`,
+        : [out("cannot_follow", { address: to.origin.slice("https://".length) })]),
+      ...(others.length === 0 ? [] : [out("not_yours", { others: codesAt(others, outLanguage) })]),
+      out("mistake", { path: aside }),
     ].join("\n"),
   );
   return EXIT.ok;
 }
 
+const codesAt = (others: Other[], language: Language) => {
+  const say = supersededWords(language);
+  const each = others.map((o) => say("code_at", { code: o.code, origin: o.origin }));
+  return ours(inARow(each, language));
+};
+
 /** None is theirs: somebody has the key. This hub goes on, and says so until it has another. */
-async function notMine(ctx: CommandContext, a: Asked): Promise<number> {
+async function notMine(ctx: CommandContext, a: Asked, language: Language): Promise<number> {
+  const [say, out] = [supersededWords(language), supersededWords(await ctx.language("stdout"))];
   const { home, dir, others } = a;
   const hub = readHub(dir);
-  if (hub === null) throw refused("the hub's files are gone: nothing changed");
+  if (hub === null) throw refused(say("files_gone"));
   const prints = others.map((o) => o.fingerprint);
   // Read before the answer is there: one that waits goes on as soon as it is.
   const before = await hubStatus(dir);
@@ -258,32 +272,26 @@ async function notMine(ctx: CommandContext, a: Asked): Promise<number> {
       if (Date.now() >= end) {
         throw new RequestError({
           code: "internal",
-          message: `the answer is kept, and the hub has not gone on yet: batolin hub status (its log: ${s.log})`,
+          message: say("kept_not_yet", { path: s.log }),
         });
       }
       await new Promise((r) => setTimeout(r, 100));
     }
-    await connectHere(ctx);
+    await connectHere(ctx, hubWords(language));
   }
   if (!running && hubEnabled(dir)) {
     const started = await spawnHub(home, ctx.env);
     if (!started.ok) {
       throw new RequestError({
         code: "internal",
-        message: `the answer is kept, and the hub did not start: ${started.reason}`,
+        message: say("kept_not_started", { why: started.reason }),
       });
     }
     running = true;
-    await connectHere(ctx);
+    await connectHere(ctx, hubWords(language));
   }
   ctx.emit({ state: "not_mine", codes: others.map((o) => o.code), running }, () =>
-    [
-      running
-        ? "this hub goes on"
-        : "the answer is kept; the hub is stopped, and batolin hub start starts it",
-      "Somebody has a backup of it, and can pass for it. Give it a new certificate now: batolin hub rekey, on a device of the administrator. Until then batolin doctor goes on saying so.",
-      "A device that went with the other one joins again: batolin device rejoin <device>, then batolin device join --lan <address> --rejoin on it.",
-    ].join("\n"),
+    [out(running ? "goes_on" : "kept_stopped"), out("rekey"), out("went_with_it")].join("\n"),
   );
   return EXIT.ok;
 }

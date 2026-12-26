@@ -3,6 +3,10 @@
 // never edited once released. Those not yet applied run in one transaction (sqlite.ts runSteps,
 // which says what a step may therefore not hold).
 
+import { SEAT_DESCRIPTIONS } from "./descriptions.ts";
+import { FOR_PERSON, FOR_PERSON_COUNTED } from "./for-person.ts";
+import { LINE_DESCRIPTIONS, LINE_SHARES } from "./line-descriptions.ts";
+
 /**
  * The run log's `file` field, and `line` made optional (4.14): `files` events name the
  * rules file or the local configuration whose adoption state changed, and device-wide events
@@ -503,6 +507,11 @@ const URGENT = `
   ALTER TABLE events ADD COLUMN urgent_ignored INTEGER;
 `;
 
+// What the sender says its message is (4.14 `mark`, 0042); null for none.
+const MARK = `
+  ALTER TABLE messages ADD COLUMN mark TEXT;
+`;
+
 // What stopped at `failed` because its session could not take it (4.14 "停在 failed 的"): `again` is
 // 1 while one more round is owed it, 2 once given; `failed_instance` the instance (seq) it stopped
 // at. `told`: its sender was told that it stopped (1), and how it ended (2).
@@ -791,6 +800,21 @@ const CLOUD_NOTICES_NUMBERING = `
   ) STRICT;
 `;
 
+// What a person's message quotes and sends along, and the other seats it was written to (4.14
+// `parts`, `also_to`, 0059), as JSON; null for none.
+const PARTS = `
+  ALTER TABLE messages ADD COLUMN parts TEXT;
+  ALTER TABLE messages ADD COLUMN also_to TEXT;
+`;
+
+// The person said that a session named for a seat it left, or lost, is not to be asked about it any
+// more (4.2 "离开", #866); and when it was last told of it, by a hook that has to ask whether to
+// (session.tell_was_seat). Both go with the departure: named otherwise, or a seat again, no more.
+const ASKED_NO_MORE = `
+  ALTER TABLE departures ADD COLUMN asked_no_more INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE departures ADD COLUMN told_at INTEGER;
+`;
+
 export const MIGRATIONS: readonly string[] = [
   // 1: messages (the 4.6 envelope plus what the local process fills in: line, ts,
   // redelivered), dedup records by dedup_key and by id (4.6; their `ts` is the arrival time),
@@ -957,6 +981,14 @@ export const MIGRATIONS: readonly string[] = [
   DECLARED_NAMES,
   FINISH_WAITS,
   CLOUD_NOTICES_NUMBERING,
+  MARK,
+  FOR_PERSON,
+  FOR_PERSON_COUNTED,
+  SEAT_DESCRIPTIONS,
+  LINE_DESCRIPTIONS,
+  LINE_SHARES,
+  PARTS,
+  ASKED_NO_MORE,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

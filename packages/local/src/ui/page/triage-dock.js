@@ -1,10 +1,13 @@
 // Floating multi-decision triage dock (#triage-dock).
 
 import { te } from "./canvas-shared.js";
-import { clip, hostCapabilities, seatTitle } from "./graph.js";
+import { clip, formatSeatHeading, hostCapabilities, seatDisplayInfo } from "./graph.js";
 import { iconEl } from "./icons.js";
-import { visible } from "./text.js";
+import { quoted, visible } from "./text.js";
 import { agoText, attentionItems, formatExpiryShort } from "./threads.js";
+
+/** @type {WeakMap<Element, () => void>} */
+const pillToggleHandlers = new WeakMap();
 
 /**
  * Floating Multi-Decision Triage Deck (`#triage-dock`).
@@ -12,13 +15,19 @@ import { agoText, attentionItems, formatExpiryShort } from "./threads.js";
  *   doc: Document,
  *   dockEl: HTMLElement,
  *   needsPill: HTMLButtonElement,
+ *   forYouPill?: HTMLButtonElement | null,
  *   objects: Map<string, Record<string, unknown>>,
  *   threads: Map<string, import("./threads.js").Thread>,
  *   localDevice: string,
  *   localAccounts?: readonly Record<string, unknown>[],
+ *   adapters?: readonly unknown[],
  *   archivedAlerts: Set<string>,
  *   otherLineBlockers: { line: string, seat: string, kind: string, detail: string }[],
  *   inbox?: import("./threads.js").DecisionInbox,
+ *   forYouSupported?: boolean,
+ *   forYouCounts?: { unread: number, questions: number } | null,
+ *   forYouElement?: HTMLElement | null,
+ *   focusForYou?: boolean,
  *   priorityOverrides?: Map<string, "P0" | "P1" | "P2">,
  *   triageOpen: boolean,
  *   suppressDock: boolean,
@@ -39,23 +48,49 @@ import { agoText, attentionItems, formatExpiryShort } from "./threads.js";
  */
 export function renderTriageDock(ctx) {
   const { doc, dockEl, needsPill } = ctx;
+  const fySupported = ctx.forYouSupported === true;
   const raw = attentionItems(
     ctx.objects,
     ctx.threads,
     ctx.localDevice,
     ctx.priorityOverrides,
     ctx.localAccounts,
+    { skipPersonMessages: fySupported },
   );
   const items = raw.filter((it) => !ctx.archivedAlerts.has(it.key));
   const other = ctx.otherLineBlockers;
   const proposals = ctx.inbox?.proposals ?? [];
   const joins = ctx.inbox?.joins ?? [];
   const govCount = proposals.length + joins.length;
-  const totalAll = items.length + other.length + govCount;
+  const fyQuestions = fySupported ? Math.max(0, ctx.forYouCounts?.questions ?? 0) : 0;
+  const fyUnread = fySupported ? Math.max(0, ctx.forYouCounts?.unread ?? 0) : 0;
+  // Spec §4.13 (0055): only waiting questions count toward the decision number in the top bar.
+  const totalAll = items.length + other.length + govCount + fyQuestions;
+  const forYouPill = ctx.forYouPill ?? null;
 
-  needsPill.hidden = totalAll === 0;
+  if (forYouPill !== null) {
+    forYouPill.hidden = !fySupported;
+    if (fySupported) {
+      const fyCount = fyQuestions > 0 ? fyQuestions : fyUnread;
+      const fyLabel = fyCount > 0 ? `For you · ${fyCount}` : "For you";
+      forYouPill.classList.toggle("has-waiting", fyQuestions > 0);
+      forYouPill.classList.toggle("has-unread", fyQuestions === 0 && fyUnread > 0);
+      forYouPill.replaceChildren(
+        iconEl(doc, fyQuestions > 0 ? "question" : "threads", { size: 12 }),
+        te(doc, "span", fyLabel),
+      );
+      forYouPill.title =
+        fyQuestions > 0
+          ? `For you (${fyQuestions} waiting for your answer)`
+          : fyUnread > 0
+            ? `For you (${fyUnread} unread from your sessions)`
+            : "For you — messages from your sessions and new message";
+    }
+  }
+
+  needsPill.hidden = forYouPill !== null ? totalAll === 0 : totalAll === 0 && !fySupported;
   if (totalAll > 0) {
-    const extCount = other.length + govCount;
+    const extCount = other.length + govCount + fyQuestions;
     needsPill.replaceChildren(
       iconEl(doc, "bell", { size: 13 }),
       te(
@@ -64,39 +99,102 @@ export function renderTriageDock(ctx) {
         extCount > 0 && items.length > 0 ? `${items.length}+${extCount}` : String(totalAll),
       ),
     );
+    const parts = [`${items.length} on this line`];
+    if (fyQuestions > 0) parts.push(`${fyQuestions} waiting in For you`);
+    if (govCount > 0) parts.push(`${govCount} proposals/joins`);
+    if (other.length > 0) parts.push(`${other.length} on other lines`);
+    needsPill.title = `${parts.join(", ")} (T)`;
+  } else if (forYouPill === null && fySupported) {
+    needsPill.replaceChildren(
+      iconEl(doc, "bell", { size: 13 }),
+      te(doc, "span", fyUnread > 0 ? `For you · ${fyUnread}` : "For you"),
+    );
     needsPill.title =
-      govCount > 0
-        ? `${items.length} on this line, ${govCount} proposals/joins, ${other.length} on other lines (T)`
-        : other.length > 0
-          ? `${items.length} on this line, ${other.length} on other lines (T)`
-          : `${items.length} need your decision (T)`;
+      fyUnread > 0
+        ? `For you (${fyUnread} unread messages from your sessions)`
+        : "For you — messages from your sessions and new message";
   }
 
-  if (totalAll === 0 || ctx.suppressDock) {
+  const forYouFirst = fySupported && (fyQuestions > 0 || ctx.focusForYou === true);
+  const showDock = !ctx.suppressDock && (totalAll > 0 || (fySupported && ctx.triageOpen));
+  if (!showDock) {
     dockEl.hidden = true;
-    if (totalAll === 0) {
+    if (totalAll === 0 && !fySupported) {
       dockEl.removeAttribute("data-sig");
       dockEl.replaceChildren();
     }
-    return { count: items.length + govCount, totalAllLines: totalAll };
+    return { count: items.length + govCount + fyQuestions, totalAllLines: totalAll };
   }
 
   dockEl.hidden = false;
   const hasBad =
     items.some((it) => it.priority === "P0" || it.kind === "failed" || it.kind === "quota") ||
     proposals.some((p) => p.kind === "hub.handover");
-  const sig = `${ctx.triageOpen ? "open" : "closed"}|${ctx.activeIndex}|${items.map((i) => `${i.key}:${i.priority}:${i.detail.slice(0, 24)}`).join(",")}|${other.map((o) => `${o.line}:${o.seat}`).join(",")}|gov:${proposals.map((p) => p.proposal_id).join(",")}:${joins.map((j) => j.index).join(",")}`;
+  const adapterSig = Array.isArray(ctx.adapters)
+    ? ctx.adapters
+        .map((a) =>
+          a !== null && typeof a === "object"
+            ? `${String(/** @type {Record<string, unknown>} */ (a)["host"] ?? "")}:${Array.isArray(/** @type {Record<string, unknown>} */ (a)["attach_command"]) ? 1 : 0}:${/** @type {Record<string, unknown>} */ (a)["transcript"] === false ? 0 : 1}`
+            : "",
+        )
+        .join(",")
+    : "";
+  const sig = `${ctx.triageOpen ? "open" : "closed"}|${ctx.activeIndex}|${items
+    .map((i) => {
+      const sObj = i.seat ? ctx.objects.get(i.seat) : undefined;
+      const sInfo = i.seat ? seatDisplayInfo(sObj, i.seat, ctx.localDevice) : null;
+      return `${i.key}:${i.priority}:${sInfo?.title ?? ""}:${sInfo?.sessionName ?? ""}:${i.detail.slice(0, 24)}`;
+    })
+    .join(
+      ",",
+    )}|${other.map((o) => `${o.line}:${o.seat}`).join(",")}|gov:${proposals.map((p) => p.proposal_id).join(",")}:${joins.map((j) => j.index).join(",")}|fy:${fySupported ? 1 : 0}:${fyQuestions}:${fyUnread}:${forYouFirst ? "first" : "last"}|ad:${adapterSig}`;
 
   if (dockEl.getAttribute("data-sig") === sig) {
-    return { count: items.length + govCount, totalAllLines: totalAll };
+    if (ctx.triageOpen && fySupported && ctx.forYouElement && !dockEl.contains(ctx.forYouElement)) {
+      const stackEl = dockEl.querySelector(".triage-stack");
+      if (stackEl !== null) {
+        ctx.forYouElement.classList.toggle("is-first", forYouFirst);
+        const headEl = stackEl.querySelector(".tr-stack-head");
+        if (forYouFirst && headEl?.nextSibling) {
+          stackEl.insertBefore(ctx.forYouElement, headEl.nextSibling);
+        } else {
+          stackEl.append(ctx.forYouElement);
+        }
+      }
+    }
+    return { count: items.length + govCount + fyQuestions, totalAllLines: totalAll };
   }
   dockEl.setAttribute("data-sig", sig);
 
-  const pill = doc.createElement("button");
-  pill.type = "button";
+  const prevActive =
+    /** @type {(HTMLElement & { selectionStart?: number | null, selectionEnd?: number | null, setSelectionRange?: (s: number, e: number) => void }) | null} */ (
+      doc.activeElement
+    );
+  const hadDockFocus =
+    prevActive !== null &&
+    typeof dockEl.contains === "function" &&
+    dockEl.contains(/** @type {Node} */ (prevActive));
+  const prevSelStart =
+    hadDockFocus && typeof prevActive?.selectionStart === "number"
+      ? prevActive.selectionStart
+      : null;
+  const prevSelEnd =
+    hadDockFocus && typeof prevActive?.selectionEnd === "number" ? prevActive.selectionEnd : null;
+
+  let pill = /** @type {HTMLButtonElement | undefined} */ (
+    [...dockEl.children].find((c) => c.classList?.contains("triage-pill"))
+  );
+  if (pill === undefined) {
+    pill = doc.createElement("button");
+    pill.type = "button";
+    const createdPill = pill;
+    createdPill.addEventListener("click", () => {
+      pillToggleHandlers.get(createdPill)?.();
+    });
+  }
+  pillToggleHandlers.set(pill, ctx.onToggleOpen);
   pill.className = `triage-pill${hasBad ? " has-bad" : ""}`;
   pill.title = ctx.triageOpen ? "Collapse inbox (T)" : "Expand inbox (T)";
-  pill.addEventListener("click", ctx.onToggleOpen);
 
   const cnt = doc.createElement("span");
   cnt.className = "tr-cnt";
@@ -124,6 +222,13 @@ export function renderTriageDock(ctx) {
     govChip.append(iconEl(doc, "shield", { size: 10 }), te(doc, "span", String(govCount)));
     chips.append(govChip);
   }
+  if (fyQuestions > 0) {
+    const fyChip = doc.createElement("span");
+    fyChip.className = "tr-mini";
+    fyChip.title = `${fyQuestions} waiting in For you`;
+    fyChip.append(iconEl(doc, "question", { size: 10 }), te(doc, "span", String(fyQuestions)));
+    chips.append(fyChip);
+  }
   if (other.length > 0) {
     const oChip = doc.createElement("span");
     oChip.className = "tr-mini is-other-line";
@@ -134,39 +239,60 @@ export function renderTriageDock(ctx) {
     );
     chips.append(oChip);
   }
-  pill.append(
+  pill.replaceChildren(
     cnt,
     chips,
     iconEl(doc, ctx.triageOpen ? "chevron-up" : "chevron-down", { size: 12 }),
   );
-
-  if (!ctx.triageOpen) {
-    dockEl.replaceChildren(pill);
-    return { count: items.length + govCount, totalAllLines: totalAll };
+  if (pill.parentNode !== dockEl || dockEl.children[0] !== pill) {
+    dockEl.insertBefore(pill, dockEl.children[0] ?? null);
   }
 
-  const stack = doc.createElement("div");
-  stack.className = "triage-stack";
+  if (!ctx.triageOpen) {
+    for (const ch of [...dockEl.children]) {
+      if (ch !== pill) ch.remove();
+    }
+    return { count: items.length + govCount + fyQuestions, totalAllLines: totalAll };
+  }
 
-  const head = doc.createElement("div");
-  head.className = "tr-stack-head";
-  head.append(
-    te(
-      doc,
-      "span",
-      items.length > 0
-        ? `Needs you (${items.length})`
-        : `Line clear · other lines (${other.length})`,
-    ),
+  let stack = /** @type {HTMLElement | undefined} */ (
+    [...dockEl.children].find((c) => c.classList?.contains("triage-stack"))
   );
+  if (stack === undefined) {
+    stack = doc.createElement("div");
+    stack.className = "triage-stack";
+    dockEl.append(stack);
+  }
+
+  let head = /** @type {HTMLElement | undefined} */ (
+    [...stack.children].find((c) => c.classList?.contains("tr-stack-head"))
+  );
+  if (head === undefined) {
+    head = doc.createElement("div");
+    head.className = "tr-stack-head";
+    stack.insertBefore(head, stack.children[0] ?? null);
+  }
   const closeBtn = doc.createElement("button");
   closeBtn.type = "button";
   closeBtn.className = "ic-btn sm";
   closeBtn.title = "Collapse (T)";
   closeBtn.append(iconEl(doc, "close", { size: 12 }));
   closeBtn.addEventListener("click", ctx.onToggleOpen);
-  head.append(closeBtn);
-  stack.append(head);
+  head.replaceChildren(
+    te(
+      doc,
+      "span",
+      items.length > 0
+        ? `Needs you (${items.length})`
+        : other.length > 0
+          ? `Line clear · other lines (${other.length})`
+          : "Inbox",
+    ),
+    closeBtn,
+  );
+
+  /** @type {HTMLElement[]} */
+  const restNodes = [];
 
   const activeIdx =
     items.length > 0 ? ((ctx.activeIndex % items.length) + items.length) % items.length : 0;
@@ -198,11 +324,25 @@ export function renderTriageDock(ctx) {
       ctx.onCyclePriority?.(item.key, item.priority);
     });
     const seatObj = seatName ? ctx.objects.get(seatName) : undefined;
-    const displaySeat = seatName ? (seatTitle(seatObj, seatName) ?? `@${seatName}`) : item.badge;
+    const seatInfo = seatName ? seatDisplayInfo(seatObj, seatName, ctx.localDevice) : null;
+    const displaySeat = seatName
+      ? seatInfo?.kind === "title" && seatInfo.title !== null
+        ? `${quoted(clip(seatInfo.title, 20))} (@${seatName})`
+        : seatInfo?.kind === "session" && seatInfo.sessionName !== null
+          ? `@${seatName} · session ${quoted(clip(seatInfo.sessionName, 16))}`
+          : `@${seatName}`
+      : item.badge;
+    const fullHeading = seatName
+      ? formatSeatHeading(seatObj, seatName, ctx.localDevice)
+      : item.badge;
+    const remoteDev =
+      seatInfo?.isRemote && typeof seatObj?.["device_name"] === "string"
+        ? ` on ${seatObj["device_name"]}`
+        : "";
     const tag = doc.createElement("button");
     tag.type = "button";
     tag.className = `tr-seat-tag${isBad ? " is-bad" : ""}`;
-    tag.title = visible(seatName ? `View ${displaySeat} details` : item.badge);
+    tag.title = visible(seatName ? `View ${fullHeading}${remoteDev} details` : item.badge);
     tag.append(iconEl(doc, kindIcon, { size: 11 }), te(doc, "span", displaySeat));
     tag.addEventListener("click", () => {
       if (seatName && ctx.objects.has(seatName)) ctx.onInspectSeat(seatName);
@@ -225,6 +365,7 @@ export function renderTriageDock(ctx) {
     }
     card.append(top);
 
+    const caps = hostCapabilities(seatObj, ctx.adapters);
     const optCount = item.question?.optionItems.length ?? 0;
     if (optCount > 0 && item.question !== undefined && ctx.onOpenDecision !== undefined) {
       const decRow = doc.createElement("div");
@@ -236,7 +377,7 @@ export function renderTriageDock(ctx) {
       decBtn.append(iconEl(doc, "layers", { size: 11 }), te(doc, "span", `Question (${optCount})`));
       decBtn.addEventListener("click", () => ctx.onOpenDecision?.(item));
       decRow.append(decBtn);
-      if (ctx.onEnterSeat !== undefined && seatName) {
+      if (caps.canAttach && ctx.onEnterSeat !== undefined && seatName) {
         const enterBtn = doc.createElement("button");
         enterBtn.type = "button";
         enterBtn.className = "btn-subtle sm";
@@ -259,18 +400,13 @@ export function renderTriageDock(ctx) {
       const row = doc.createElement("div");
       row.className = "tr-cmd-row";
       row.append(
-        te(
-          doc,
-          "span",
-          "Web sending is not supported yet; click Enter to reply in the host terminal.",
-          {
-            className: "hint",
-          },
-        ),
+        te(doc, "span", "Write to a seat from its details.", {
+          className: "hint",
+        }),
       );
       const acts = doc.createElement("div");
       acts.className = "dec-actions";
-      if (ctx.onEnterSeat !== undefined && seatName) {
+      if (caps.canAttach && ctx.onEnterSeat !== undefined && seatName) {
         const enterBtn = doc.createElement("button");
         enterBtn.type = "button";
         enterBtn.className = "btn-gold sm";
@@ -291,7 +427,6 @@ export function renderTriageDock(ctx) {
     } else {
       const row = doc.createElement("div");
       row.className = "tr-cmd-row";
-      const caps = hostCapabilities(seatObj);
       const acts = doc.createElement("div");
       acts.className = "dec-actions";
       if (caps.canAttach && ctx.onEnterSeat !== undefined && seatName) {
@@ -305,7 +440,10 @@ export function renderTriageDock(ctx) {
         const viewTx = doc.createElement("button");
         viewTx.type = "button";
         viewTx.className = "btn-subtle sm";
-        viewTx.append(iconEl(doc, "transcript", { size: 11 }), te(doc, "span", "Transcript"));
+        viewTx.append(
+          iconEl(doc, caps.supportsTranscript ? "transcript" : "layers", { size: 11 }),
+          te(doc, "span", caps.supportsTranscript ? "Transcript" : "Details"),
+        );
         viewTx.addEventListener("click", () => {
           if (seatName) ctx.onInspectSeat(seatName);
         });
@@ -322,7 +460,7 @@ export function renderTriageDock(ctx) {
       row.append(acts);
       card.append(row);
     }
-    stack.append(card);
+    restNodes.push(card);
   });
 
   // 0034 / #383 Decision Inbox: LAN Hub Governance Proposals & Device Join Requests
@@ -382,16 +520,15 @@ export function renderTriageDock(ctx) {
       );
       main.append(
         top,
-        te(doc, "span", `${j.device_name}${j.address ? ` · ${j.address}` : ""}`, {
-          className: "tr-gov-title",
-        }),
+        te(doc, "span", quoted(j.device_name), { className: "tr-gov-title" }),
+        ...(j.address ? [te(doc, "span", j.address, { className: "tr-gov-sub" })] : []),
         te(doc, "span", `Request #${j.index} · claim to view code`, { className: "tr-gov-sub" }),
       );
       btn.append(main, te(doc, "span", "Claim", { className: "btn-subtle sm" }));
       btn.addEventListener("click", () => ctx.onOpenJoin?.(j));
       gSec.append(btn);
     }
-    stack.append(gSec);
+    restNodes.push(gSec);
   }
 
   if (other.length > 0) {
@@ -412,9 +549,57 @@ export function renderTriageDock(ctx) {
       btn.addEventListener("click", () => ctx.onJumpOtherLine(o.line, o.seat));
       sec.append(btn);
     }
-    stack.append(sec);
+    restNodes.push(sec);
   }
 
-  dockEl.replaceChildren(pill, stack);
-  return { count: items.length + govCount, totalAllLines: totalAll };
+  // Update sibling cards around `ctx.forYouElement` in place so `forYouElement` (and any focused
+  // reply textarea inside it) is never detached or reparented when counts or board items change.
+  const fyEl =
+    fySupported && ctx.forYouElement !== null && ctx.forYouElement !== undefined
+      ? ctx.forYouElement
+      : null;
+  for (const ch of [...stack.children]) {
+    if (ch !== head && (fyEl === null || ch !== fyEl)) {
+      ch.remove();
+    }
+  }
+  if (fyEl !== null) {
+    fyEl.classList.toggle("is-first", forYouFirst);
+    if (fyEl.parentNode !== stack) {
+      stack.append(fyEl);
+    }
+    if (forYouFirst) {
+      stack.append(...restNodes);
+    } else {
+      for (const n of restNodes) {
+        stack.insertBefore(n, fyEl);
+      }
+    }
+  } else {
+    stack.append(...restNodes);
+  }
+
+  if (
+    hadDockFocus &&
+    prevActive !== null &&
+    doc.activeElement !== prevActive &&
+    typeof dockEl.contains === "function" &&
+    dockEl.contains(/** @type {Node} */ (prevActive)) &&
+    typeof prevActive.focus === "function"
+  ) {
+    prevActive.focus({ preventScroll: true });
+    if (
+      prevSelStart !== null &&
+      prevSelEnd !== null &&
+      typeof prevActive.setSelectionRange === "function"
+    ) {
+      try {
+        prevActive.setSelectionRange(prevSelStart, prevSelEnd);
+      } catch {
+        // Non-text element.
+      }
+    }
+  }
+
+  return { count: items.length + govCount + fyQuestions, totalAllLines: totalAll };
 }
