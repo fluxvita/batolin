@@ -196,6 +196,29 @@ test("seatChecks: a seat whose launch failed (start_failed)", () => {
   assert.deepEqual(one({ code: "backoff", until, restarts: 2, ...at }), [
     "seat tester on line default could not be started at 2026-12-18T10:00:00.000Z (not_logged_in: run codex login); it is tried again at 2026-12-18T10:00:04.000Z, or now with batolin seat clear tester --line default",
   ]);
+  // Its last turn ended in an error (4.16): the class, since when, and what to do for each.
+  const turned = (host: string, error: string, language: "en" | "zh" = "en") => {
+    const attention = { reason: "account", since: "2026-12-26T10:00:00.000Z", error };
+    const o = { line: "default", seat: "tester", instance: null, host, attention };
+    const [f, ...more] = seatChecks(language, [o as never]);
+    assert.deepEqual([f?.level, f?.code, more], ["warning", "turn_stopped", []]);
+    return f?.message ?? "";
+  };
+  assert.equal(
+    turned("dsh", "account"),
+    "seat tester on line default: its last turn stopped: its account or key was not accepted, since 2026-12-26T10:00:00.000Z. Sign in with dsh again, or store a key that works in it (dsh web, Models). What it had been given is in its session already, and is not sent again: once that is dealt with, write to it to go on",
+  );
+  assert.match(turned("codex", "account"), /Sign in to codex with that account again\. What/);
+  assert.match(turned("dsh", "quota"), /quota is used up.*use another account\. What/);
+  assert.match(turned("dsh", "transient"), /had an error, since [^ ]+Z\. What/);
+  // The command as it is taken: --transcript goes with --follow.
+  const look = /batolin seat show tester --line default --follow --transcript\./;
+  for (const e of ["request", "unknown", "of-a-later-version"])
+    assert.match(turned("dsh", e), look);
+  assert.match(
+    turned("dsh", "account", "zh"),
+    /上一轮没做完：账号或密钥没有被接受.*用 dsh 重新登录/,
+  );
   // What dsh's adapter says of a sign-in is read in Chinese too, word for word its sentence.
   for (const code of ["MISSING_CREDENTIAL", "ACCOUNT_SIGN_IN_REQUIRED", "AUTH"]) {
     const message = signInReason({ code }) ?? "";

@@ -392,6 +392,8 @@ export function remoteObject(
     ...describedIn(r),
     usage: [],
     waiting_for: waitingFor === null ? null : cutBytes(waitingFor, REPORT_WAITING_FOR_BYTES),
+    // Never sent (4.16): this device's own seats only.
+    attention: null,
     same_name: [],
     name_mismatch: null,
     follows_name: null,
@@ -545,6 +547,7 @@ function offlineSeat(line: string, seat: string): RemoteSeatStatus {
     ...NOT_DESCRIBED,
     usage: [],
     waiting_for: null,
+    attention: null,
     same_name: [],
     name_mismatch: null,
     follows_name: null,

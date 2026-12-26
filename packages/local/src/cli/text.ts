@@ -181,6 +181,25 @@ export function waitingForSession(
   });
 }
 
+const TURN_ERRORS = ["account", "quota", "transient", "request"] as const;
+
+/** Its last turn ended in an error (4.16 `attention`): the class, since when and in words; or null. */
+export function turnStopped(
+  attention: unknown,
+  language: Language,
+): { error: (typeof TURN_ERRORS)[number] | "unknown"; since: string; text: string } | null {
+  if (typeof attention !== "object" || attention === null) return null;
+  const a = attention as Record<string, unknown>;
+  // Any other reason (a newer local process) is not for this to word.
+  if (typeof a["error"] !== "string" || typeof a["since"] !== "string") return null;
+  const error = TURN_ERRORS.find((e) => e === a["error"]) ?? "unknown";
+  return {
+    error,
+    since: visible(a["since"]),
+    text: sharedWords(language)(`turn_${error}`),
+  };
+}
+
 const SIGN_IN_SAID = [
   "dsh_no_key",
   "dsh_signed_out",

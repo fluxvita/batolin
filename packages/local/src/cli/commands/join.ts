@@ -168,12 +168,18 @@ export function notTakenIn(dir: string, seat: string): string {
 /** What session.leave answers. */
 export interface Left {
   left: { line: string; seat: string; waiting?: boolean } | null;
+  /** No seat, and its person does not want back the one it is named for. */
+  asked_no_more?: boolean;
+  was?: { line: string; seat: string };
 }
 
-export function hasLeft({ left }: Left): string {
+export function hasLeft({ left, asked_no_more: no, was }: Left): string {
+  if (left === null && no === true && was !== undefined) {
+    return `this session stays no seat, and is not asked again; batolin join ${was.line}:${was.seat} in it brings the seat back`;
+  }
   if (left === null) return "this session is no seat, and waits for none";
   if (left.waiting === true) return `this session no longer waits for ${left.line}:${left.seat}`;
-  return `this session left ${left.line}:${left.seat}, and goes on without a seat; the name and what is queued for it stay`;
+  return `this session left ${left.line}:${left.seat}, and goes on without a seat; the name and what is queued for it stay (to only close the window, there was no need to leave: opened again, a session is its seat still)`;
 }
 
 export const join: Command = {
@@ -228,7 +234,8 @@ export const join: Command = {
 
 export const leave: Command = {
   name: "leave",
-  summary: "leave this session's seat, or stop waiting for one; the session goes on",
+  summary:
+    "give up this session's seat, or stop waiting for one; the seat and its messages stay. Closing the window is not leaving",
   usage: "batolin leave",
   async run(ctx, { positionals }) {
     if (positionals.length > 0) throw new UsageError("takes no arguments");

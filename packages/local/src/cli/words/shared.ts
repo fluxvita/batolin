@@ -10,6 +10,12 @@ export const en = {
 
   covered: "is not started: {why}",
   no_code: "no code",
+  // A seat blocked on a turn that a host error ended, by its class (4.16).
+  turn_account: "its last turn stopped: its account or key was not accepted",
+  turn_quota: "its last turn stopped: its account's quota is used up",
+  turn_transient: "its last turn stopped: the model's service had an error",
+  turn_request: "its last turn stopped: the model's service refused the request",
+  turn_unknown: "its last turn stopped: its host reported an error",
   // As the dsh adapter gives them (adapters/dsh/failures.ts), word for word.
   dsh_no_key: "dsh has no API key for this seat's provider: store it in dsh (dsh web, Models)",
   dsh_signed_out: "dsh is not signed in to DeepSeek: sign in with dsh",
@@ -95,8 +101,15 @@ export const en = {
     "{who} is {seat} no more: {other} took the seat while it was closed; to have it back: batolin join {seat} in it, once the other is closed or to wait for that, or at once: {command}",
   join_rebound:
     "{who} is not {seat}: the seat was given to another session (seat rebind); to have it back: batolin join {seat} in it, or {command}",
-  join_left:
-    "{who} is not {seat}: it left the seat itself (batolin leave); batolin join {seat} in it, or a new name, brings it back",
+  was_named: "{who} is named like a seat, and is none: {why}",
+  was_on: " on {date}",
+  was_left: "it left{on}; the seat is still there: batolin join {seat} in it takes it again",
+  was_removed:
+    "the seat was removed{on}, and what waited for it is gone: batolin join {seat} in it makes the seat anew",
+  was_given: "another session was given the seat{on}: batolin join {seat} in it waits for it",
+  was_free:
+    "another session had the seat, and it is free now: batolin join {seat} in it takes it again",
+  was_held: "another session is that seat now: batolin join {seat} in it waits for it",
   join_admin:
     "{who} is not {seat} again by itself, a seat with management rights; to give it the seat again: {command}",
   join_line_missing: "{who} is not {seat} again: the line {line} is not on this computer any more",
@@ -183,6 +196,11 @@ export const zh: Chinese<typeof en> = {
 
   covered: ["69067928", "没有启动：{why}"],
   no_code: ["c08cc470", "没有错误码"],
+  turn_account: ["8f21b6ca", "上一轮没做完：账号或密钥没有被接受"],
+  turn_quota: ["b0b74f63", "上一轮没做完：账号的额度用完了"],
+  turn_transient: ["d8bb87cd", "上一轮没做完：模型服务出错"],
+  turn_request: ["c2f89d1e", "上一轮没做完：模型服务拒绝了这次请求"],
+  turn_unknown: ["49d4e3ba", "上一轮没做完：它的宿主报了错"],
   dsh_no_key: [
     "789733f5",
     "dsh 里没有这个席位要用的 API 密钥：在 dsh 里存一个（dsh web 的 Models）",
@@ -300,10 +318,16 @@ export const zh: Chinese<typeof en> = {
     "88b9a44e",
     "{who} 不是 {seat}：这个席位交给了另一个会话（seat rebind）。要拿回来，在它里面执行 batolin join {seat}，或者 {command}",
   ],
-  join_left: [
-    "fe68a8c1",
-    "{who} 不是 {seat}：它自己离开了（batolin leave）。要回来，在它里面执行 batolin join {seat}，或者给它改个名字",
+  was_named: ["3838200c", "{who} 的名字像席位，其实不是：{why}"],
+  was_on: ["e8a6241b", " {date} "],
+  was_left: ["a71277af", "它{on}离开了，席位还在。要坐回去，在它里面执行 batolin join {seat}"],
+  was_removed: [
+    "8a4f1cda",
+    "席位{on}删掉了，以前排队的消息不会回来。要重新建一个，在它里面执行 batolin join {seat}",
   ],
+  was_given: ["ab205d40", "席位{on}给了别的会话。要它等着接，在它里面执行 batolin join {seat}"],
+  was_free: ["598f2226", "席位给过别的会话，现在空着。要坐回去，在它里面执行 batolin join {seat}"],
+  was_held: ["07c2bb47", "席位现在是别的会话的。要它等着接，在它里面执行 batolin join {seat}"],
   join_admin: ["a71529a0", "{who} 不会自己回到 {seat}，这个席位有管理权。要再交给它：{command}"],
   join_line_missing: ["b7a7b83b", "{who} 没有回到 {seat}：这台电脑上已经没有 line {line}"],
   join_not_allowed: [

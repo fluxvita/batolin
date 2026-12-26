@@ -94,7 +94,7 @@ import { visible } from "../picker.ts";
 import { blockedFinding, blockPasses } from "../reply-blocked.ts";
 import { isSession } from "../setup-run.ts";
 import { type SkillState, skillState } from "../skill.ts";
-import { startFailure, waitingForSession } from "../text.ts";
+import { startFailure, turnStopped, waitingForSession } from "../text.ts";
 import { paint, personLooks, signOf, waiting } from "../waiting.ts";
 import { inARow, type Language, type Ours, ours } from "../words/catalogue.ts";
 import { en as doctorEnglish, doctorWords } from "../words/doctor.ts";
@@ -429,6 +429,7 @@ interface SeatObject {
   name_mismatch?: string | null;
   follows_name?: boolean | null;
   reply_blocked?: string | null;
+  attention?: unknown;
   session_not_found?: true;
   batches_full?: { batches: number; since: string; launched: boolean } | null;
   failed_deliveries?: number | null;
@@ -601,6 +602,30 @@ export function seatChecks(
         code: "read_only_for_now",
         host: o.host ?? o.line,
         message: readOnlyFinding(where, noted, language),
+      });
+    }
+    // 4.16: its last turn ended in an error, and what it was given is not done.
+    const stopped = turnStopped(o.attention, language);
+    if (stopped !== null) {
+      const { error, since } = stopped;
+      const fix =
+        error === "transient"
+          ? null
+          : error === "quota"
+            ? say("turn_fix_quota")
+            : error !== "account"
+              ? say("turn_fix_look", { seat, line })
+              : o.host === "dsh"
+                ? say("turn_fix_dsh")
+                : say("turn_fix_account", { host: shown(o.host ?? "") });
+      found.push({
+        level: "warning",
+        code: "turn_stopped",
+        host: o.host ?? o.line,
+        message:
+          fix === null
+            ? say("turn_stopped_only", { where, what: ours(stopped.text), time: since })
+            : say("turn_stopped", { where, what: ours(stopped.text), time: since, fix: ours(fix) }),
       });
     }
     // 4.14 "送不进去": stopped at failed.
@@ -1379,7 +1404,9 @@ export async function doctorReport(
   // nothing wrong.
   for (const r of joinsRefused(local)) {
     checks.push({
-      level: ["superseded", "rebound", "left"].includes(r.reason) ? "info" : "warning",
+      level: ["superseded", "rebound", "unregistered", "left"].includes(r.reason)
+        ? "info"
+        : "warning",
       code: "join_refused",
       host: r.host,
       message: joinRefusedLine(r, null, language),

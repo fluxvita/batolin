@@ -26,7 +26,7 @@ const said = (language: Language): (string | null)[] => {
   const l = language;
   const day = { left: 3, max: 200, resets_at: AT };
   const reasons = [
-    ...["superseded", "rebound", "left", "admin", "line_missing"],
+    ...["superseded", "rebound", "unregistered", "left", "admin", "line_missing"],
     ...["not_allowed", "name_taken", "offline", "newer"],
   ];
   const wrong = ["not_allowed", "line_removed", "no_tool", "name_taken", "offline", "newer"];

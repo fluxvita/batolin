@@ -25,7 +25,7 @@ import type { BatchesFull } from "./delivery.ts";
 import { resolveMessageId } from "./message-ids.ts";
 import type { RulesState } from "./rules-store.ts";
 import type { SeatSignals } from "./signals.ts";
-import type { HostNote, SeatState, States } from "./states.ts";
+import type { Attention, HostNote, SeatState, States } from "./states.ts";
 import type { InstanceRecord, SeatRecord } from "./store/identities.ts";
 import type { Store } from "./store/store.ts";
 import type { UsageLeft, UsageLimits } from "./usage.ts";
@@ -95,6 +95,11 @@ export interface SeatStatus {
   title_by: DescribedBy | null;
   about_by: DescribedBy | null;
   waiting_for: string | null;
+  /**
+   * The error that ended its last turn, while it is blocked on that (4.16), or null. This computer's
+   * seats only: not sent to a cloud or a hub, and null for another device's seat.
+   */
+  attention: Attention | null;
   /** Unclaimed sessions of the same name (4.2). */
   /** `pid` is null for a per_batch host's conversation with no process now (4.14). */
   same_name: { session_id: string; pid: number | null; name: string | null }[];
@@ -405,6 +410,7 @@ function unknownObject(line: string, seat: string, kind: "seat" | "source"): unk
     usage: null,
     ...NOT_DESCRIBED,
     waiting_for: null,
+    attention: null,
     same_name: null,
     name_mismatch: null,
     follows_name: null,
@@ -790,6 +796,7 @@ export class Status {
       usage: this.o.usage?.seatLeft(line, seat) ?? [],
       ...store.descriptions.get(line, seat),
       waiting_for: state === "blocked" ? (view?.waitingFor ?? null) : null,
+      attention: state === "blocked" ? (view?.attention ?? null) : null,
       same_name: this.o.sameName?.(line, seat) ?? [],
       name_mismatch: this.o.nameMismatch?.(line, seat) ?? null,
       follows_name: this.o.followsName?.(line, seat) ?? null,
@@ -1673,7 +1680,7 @@ export class Status {
 function followSignature(o: StatusObject): string {
   return "instance" in o
     ? JSON.stringify([
-        ...[o.state, o.waiting_for, o.instance, o.capabilities, o.launcher],
+        ...[o.state, o.waiting_for, o.attention, o.instance, o.capabilities, o.launcher],
         ...[o.title, o.title_by, o.about, o.about_by],
       ])
     : JSON.stringify([o.state, o.since]);

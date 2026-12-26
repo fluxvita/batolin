@@ -221,6 +221,16 @@ line team 上的席位 dev 的会话已经改名为 team:api，但席位没有�
 # batches_full
 line team 上的席位 dev 从 2026-12-26T01:00:00.000Z 起收不到新消息：已经交给它 8 批，都还没有处理完，到上限了。处理完一批（那一轮结束，或者宿主确认）才会再送。要是它没有在干活、又一直这样，先执行 batolin seat stop dev --line team，再执行 batolin seat start dev --line team：等着的消息到时会送出，之前交给它的会显示为 unconfirmed（没有回执）
 line team 上的席位 dev 从 2026-12-26T01:00:00.000Z 起收不到新消息：已经交给它 8 批，都还没有处理完，到上限了。处理完一批（那一轮结束，或者宿主确认）才会再送。要是它没有在干活、又一直这样，关掉这个会话再打开：等着的消息到时会送出，之前交给它的会显示为 unconfirmed（没有回执）
+# turn_stopped
+line team 上的席位 dev：上一轮没做完：账号或密钥没有被接受（从 2026-12-26T01:00:00.000Z 起）。用 dsh 重新登录，或者在 dsh 里存一个能用的密钥（dsh web 的 Models）。已经交给它的在会话里了，不会再送一遍：处理好之后，再发一条让它接着做
+# turn_stopped_only
+line team 上的席位 dev：上一轮没做完：模型服务出错（从 2026-12-26T01:00:00.000Z 起）。已经交给它的在会话里了，不会再送一遍：再发一条让它接着做
+# turn_fix_account
+用那个账号重新登录 claude-code
+# turn_fix_quota
+等额度恢复，或者让席位换一个账号
+# turn_fix_look
+看它说了什么：batolin seat show dev --line team --follow --transcript
 # failed_deliveries
 line team 上的席位 dev 有 1 条消息没有收到：它的会话收不下。看是哪些：batolin queue dev --line team
 line team 上的席位 dev 有 3 条消息没有收到：它的会话收不下。看是哪些：batolin queue dev --line team
