@@ -292,7 +292,8 @@ describe("session.leave (4.2, 4.13, 4.14)", () => {
   });
 
   // Fails if a hook that asks is told yes twice in a day, also of two that ask at once or after the
-  // session is closed and opened; not again after a day, or for good once the clock is set back; not anew when it leaves anew; or at all when
+  // session is closed and opened; not again after a day, or for good once the clock is set
+  // back, or every time then; yes when that could not be kept; not anew when it leaves anew; or at all when
   // the person said no, the session is a seat, or it is named for none it was.
   it("told that it is none: once a day, the local process keeps when", async (t) => {
     const s = await rig(t);
@@ -323,6 +324,15 @@ describe("session.leave (4.2, 4.13, 4.14)", () => {
     assert.equal(await ask(), true, "a day on");
     told(-day);
     assert.equal(await ask(), true, "the clock was set back");
+    assert.equal(await ask(), false, "and once then");
+    told(day);
+    const { leave } = s.store.joins;
+    s.store.joins.leave = () => {
+      throw new Error("disk full");
+    };
+    assert.equal(await ask(), false, "it could not be kept");
+    s.store.joins.leave = leave;
+    assert.equal(await ask(), true, "it can again");
     ok(await s.join("a", "team:dev"));
     ok(await s.from("terminal", "seat.unregister", { seat: "dev" }, { line: "team" }));
     assert.equal(await ask(), true, "removed: anew");
@@ -330,6 +340,33 @@ describe("session.leave (4.2, 4.13, 4.14)", () => {
     told(2 * day);
     assert.equal(await ask(), false, "asked no more");
     assert.equal(code(await s.from("terminal", "session.tell_was_seat")), "not_allowed");
+  });
+
+  // Fails if a session named for a seat it is not is told only that it is none when it sends or
+  // answers, or to join without asking; or if one that is named otherwise is told of a seat it was.
+  it("sending: refused, with why it is no seat and what brings it back", async (t) => {
+    const s = await rig(t);
+    const a = { ...s.sessions.a, name: "team:dev" };
+    await s.list(a, s.sessions.b);
+    ok(await s.claim("a", 200, "dev"));
+    ok(await s.from("a", "session.leave"));
+    await s.list(a, s.sessions.b);
+    const said = async () => {
+      const e = error(await s.from("a", "msg.publish", { subject: "seat.ops", body: "hello" }));
+      assert.equal(e["code"], "not_allowed");
+      return e.message;
+    };
+    const named = /this session is named like a seat, and is none, so it cannot send: /;
+    assert.match(
+      await said(),
+      /none, so it cannot send: it left on \d+ \w+; the seat is still there: batolin join team:dev in it takes it again\. Ask your user before you join/,
+    );
+    ok(await s.from("terminal", "seat.unregister", { seat: "dev" }, { line: "team" }));
+    assert.match(await said(), /cannot send: the seat was removed.* makes the seat anew\. Ask/);
+    await s.list(s.sessions.a, s.sessions.b);
+    const plain = await said();
+    assert.match(plain, /this session is not a seat, so it cannot send: join first/);
+    assert.doesNotMatch(plain, named);
   });
 
   // Fails if one that lost its seat while it was closed is not told, or told twice.

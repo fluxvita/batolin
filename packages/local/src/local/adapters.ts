@@ -906,7 +906,15 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     if (departure === null || (told !== null && told <= now && now - told < TOLD_AGAIN_MS)) {
       return false;
     }
-    this.o.store.joins.leave({ ...departure, toldAt: now });
+    try {
+      this.o.store.joins.leave({ ...departure, toldAt: now });
+    } catch (e) {
+      // Not said rather than said at every turn.
+      this.o.log?.(
+        `${sessionId}: not told that it is no seat, for that could not be kept: ${String(e)}`,
+      );
+      return false;
+    }
     return true;
   }
 

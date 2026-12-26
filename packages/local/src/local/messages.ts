@@ -43,13 +43,14 @@ import {
   parseSubject,
 } from "@fluxvita/batolin-protocol/subjects.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
+import { wasSeatNote } from "../cli/was-seat.ts";
 import type { Upstream } from "../cloud/deployment.ts";
 import type { OutboxOutcome } from "../cloud/outbox.ts";
 import type { CloudSubs } from "../cloud/subscriptions.ts";
 import { type LauncherView, launcherNoticeFields } from "../launcher/view.ts";
 import type { Capabilities } from "../protocol/hello.ts";
 import { ulid } from "../ulid.ts";
-import type { RequestContext } from "./connections.ts";
+import type { Conn, RequestContext } from "./connections.ts";
 import type { EndedTurns } from "./ended-turns.ts";
 import { FINISH_WAITS_MAX, type FinishWaits } from "./finish.ts";
 import { type ClaimedHow, type Notice, notice } from "./format.ts";
@@ -64,6 +65,7 @@ import type { Delivery, NewDelivery, Sender, StoredSubscription } from "./store/
 import { knownUndelivered, owesOutcome } from "./store/messaging.ts";
 import { messageBytes, type RunEvent, type Store, type StoredMessage } from "./store/store.ts";
 import { type UsageLimits, wakes } from "./usage.ts";
+import type { WasSeat } from "./was-seat.ts";
 
 /**
  * The `limited_by` values of the queue limit (4.10, 4.14): the queue as a whole is full, or this
@@ -114,6 +116,8 @@ export interface SeatStateNotice {
 }
 
 export interface MessagesOptions {
+  /** The seat a connection's session is still named for, and is not (Adapters.wasSeat). */
+  wasSeat?: (conn: Conn) => WasSeat | null;
   /** What this device is joined to, as a person is told (deployment.ts); absent: the cloud. */
   upstream?: () => Upstream;
   store: Store;
@@ -395,9 +399,14 @@ export class Messages {
   private publish(ctx: RequestContext): unknown {
     const { caller } = ctx;
     if (caller.kind === "unclaimed") {
+      // Named for a seat it is not any more: why, and what to do (4.2 "离开", #866). Its person asks
+      // for the seat again, not the session by itself.
+      const was = this.o.wasSeat?.(ctx.conn) ?? null;
       throw new ProtocolError(
         "not_allowed",
-        "this session is not a seat, so it cannot send: join first, batolin join <line>:<name>",
+        was === null
+          ? "this session is not a seat, so it cannot send: join first, batolin join <line>:<name>"
+          : `this session is named like a seat, and is none, so it cannot send: ${wasSeatNote(was, "en")}. Ask your user before you join`,
       );
     }
     if (caller.kind !== "seat" && caller.kind !== "source" && caller.kind !== "operator") {
