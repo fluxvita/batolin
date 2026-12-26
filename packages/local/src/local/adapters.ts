@@ -296,6 +296,8 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   private readonly unlistedBefore = new Map<string, Set<string>>();
   /** host kind → the scan set sent when its previous list came (JSON). */
   private readonly scanAtLastList = new Map<string, string>();
+  /** When the last list of each host was begun (ms). */
+  private readonly listBegun = new Map<string, number>();
   /** instance seq → how many full lists in a row it was missing from. */
   private readonly missing = new Map<number, number>();
   /**
@@ -880,6 +882,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     this.unlistedNow.delete(host);
     this.unlistedBefore.delete(host);
     this.scanAtLastList.delete(host);
+    this.listBegun.delete(host);
     for (const p of this.running.get(host)?.values() ?? []) p.sessions = [];
     this.versions.delete(host);
     // What it reported is void (4.14): counts of missing lists, same-name sessions it listed,
@@ -1510,6 +1513,27 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     return s.name;
   }
 
+  /**
+   * Whether the seat's live instance is a session its host's adapter does not find, so that nothing
+   * can be put into it (4.14 `session_not_found`): no adapter has ever had it (it became the seat by
+   * its marker alone), and a whole list begun since does not have it. In another account than those
+   * taken in, most often. Not said of a host whose sessions share a process, or have none between
+   * batches: those are found by other means (4.14 "请适配器找一个会话").
+   */
+  sessionNotFound(line: string, seat: string): boolean {
+    const instance = this.o.store.identities.seat(line, seat)?.instance ?? null;
+    if (instance === null || instance.ended !== null || instance.host === null) return false;
+    const { host, sessionId, hostEnv, created } = instance;
+    if (sessionId === null || hostEnv !== null) return false;
+    const declared = this.o.declarations.get(host);
+    if (!this.attached.has(host) || this.perBatch(host) || declared?.accounts === "single")
+      return false;
+    if ((this.unlistedNow.get(host)?.size ?? 0) > 0) return false;
+    const begun = this.listBegun.get(host);
+    if (begun === undefined || begun <= Date.parse(created)) return false;
+    return !this.listed.get(host)?.some((s) => listedAs(instance, s, false));
+  }
+
   /** A session any adapter listed with this id, with its host kind (seat rebind by id). */
   bySessionAnyHost(sessionId: string): HostSession | null {
     for (const [host, list] of this.listed) {
@@ -1700,6 +1724,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     if (started !== undefined && !Number.isSafeInteger(started)) {
       throw bad("scan_started_at must be a time in milliseconds");
     }
+    this.listBegun.set(host, typeof started === "number" ? started : this.now());
     // The scan environments this list left out: a degraded entry when one stops being listed
     // (not again while it stays so, nor when it comes back).
     // Against the environments both in the scan set already sent when the previous list came
