@@ -86,8 +86,8 @@ function launcherText(view: unknown): string | null {
 function launcherSays(o: StateObject): string | null {
   const { launcher } = o as { launcher?: unknown };
   return (
-    waitingForSession(launcher, o.seat, o.line) ??
-    startFailure(launcher, o.seat, o.line) ??
+    waitingForSession(launcher, o.seat, o.line, "en") ??
+    startFailure(launcher, o.seat, o.line, "en") ??
     launcherText(launcher)
   );
 }
@@ -112,7 +112,7 @@ function note(o: StateObject): string {
       );
     }
   }
-  if (typeof o["reply_blocked"] === "string") parts.push(blockedNote(o["reply_blocked"]));
+  if (typeof o["reply_blocked"] === "string") parts.push(blockedNote(o["reply_blocked"], "en"));
   const launcher = launcherSays(o);
   if (launcher !== null) parts.push(`launcher: ${launcher}`);
   if (typeof o["unconfirmed"] === "number" && o["unconfirmed"] > 0) {
@@ -126,7 +126,7 @@ function note(o: StateObject): string {
   if (hour !== null && step === "near") {
     parts.push(`${hour.left} of ${hour.max} wake-ups left this hour`);
   } else if (hour !== null && step === "used_up") {
-    parts.push(`all ${hour.max} wake-ups of the last hour used${comeBack(hour)}`);
+    parts.push(`all ${hour.max} wake-ups of the last hour used${comeBack(hour, "en")}`);
   }
   return parts.join("; ");
 }
@@ -176,7 +176,7 @@ export function abouts(objects: readonly StateObject[]): string[] {
       const about = [...String(o["about"])];
       const cut = about.slice(0, ABOUT_CHARS).join("");
       const text = about.length > ABOUT_CHARS ? `"${inside(cut)}\u2026"` : quoted(cut);
-      const title = typeof o["title"] === "string" ? ` ${short(o["title"])}` : "";
+      const title = typeof o["title"] === "string" ? ` ${short(o["title"], "en")}` : "";
       return `  ${shown(o.seat)}${title}: ${text}`;
     }),
     ...(more > 0 ? [`  and ${more} more: batolin seat show <seat>`] : []),
@@ -234,7 +234,7 @@ export const status: Command = {
       : await localLines(client, objects, ctx.signal);
     const words = ctx.json ? null : await askLineWords(client, ctx.signal);
     const day = dayOf(objects);
-    const near = day === null ? null : dayText(day, objects[0]?.line ?? "default");
+    const near = day === null ? null : dayText(day, objects[0]?.line ?? "default", "en");
     const person = await personLooks(ctx);
     const state = HEADER.indexOf("STATE");
     const rows = () =>
@@ -298,25 +298,25 @@ async function localLines(
   const remote = Array.isArray(s.remote_wildcard_seats)
     ? (s.remote_wildcard_seats as { line: string; prefix: string }[])
     : [];
-  const forYou = forYouLine(s.for_you);
+  const forYou = forYouLine(s.for_you, "en");
   const head = [
     ...(forYou === null ? [] : [forYou]),
     ...(waiting === null ? [] : [waiting]),
-    ...wildcards.map((w) => wildcardLine(w)),
-    ...remote.map((w) => remoteWildcardLine(w)),
+    ...wildcards.map((w) => wildcardLine(w, "en")),
+    ...remote.map((w) => remoteWildcardLine(w, "en")),
   ];
   const tail = joinsRefused(s).map((r) => {
     const its = seats.find((o) => o["line"] === r.line && o["seat"] === r.seat)?.["session_name"];
-    return joinRefusedLine(r, typeof its === "string" ? its : null);
+    return joinRefusedLine(r, typeof its === "string" ? its : null, "en");
   });
   return {
     head,
     tail: [
-      ...stoppedRemovals(s).map((r) => stoppedRemovalText(r)),
-      ...endingLines(s).map((e) => endingLineText(e)),
-      ...undeclaredSeats(s).map((u) => undeclaredSeatText(u)),
+      ...stoppedRemovals(s).map((r) => stoppedRemovalText(r, "en")),
+      ...endingLines(s).map((e) => endingLineText(e, "en")),
+      ...undeclaredSeats(s).map((u) => undeclaredSeatText(u, "en")),
       ...tail,
-      ...unclaimedNames(s).map((u) => unclaimedNameLine(u)),
+      ...unclaimedNames(s).map((u) => unclaimedNameLine(u, "en")),
     ],
   };
 }
@@ -473,7 +473,7 @@ export function showSeat(o: StateObject): string {
     `waiting for: ${shown(String(o["waiting_for"] ?? "-"))}`,
     `same-name sessions: ${list(sameName.map((s) => `${quoted(s.name)} (session ${seen(s.session_id)}${s.pid === null ? "" : `, pid ${s.pid}`})`))}`,
     `session name: ${typeof o["name_mismatch"] === "string" ? `${quoted(o["name_mismatch"])} (not this seat's)` : "-"}`,
-    ...(typeof o["reply_blocked"] === "string" ? [blockedNote(o["reply_blocked"])] : []),
+    ...(typeof o["reply_blocked"] === "string" ? [blockedNote(o["reply_blocked"], "en")] : []),
     `launcher: ${launcherSays(o) ?? "-"}`,
     `open: ${open === null ? "-" : openText(open)}`,
     ...(attach === undefined ? [] : [`attach: ${attach === null ? "-" : openText(attach)}`]),

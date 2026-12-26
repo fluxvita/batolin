@@ -1326,7 +1326,7 @@ export async function doctorReport(
   }
   // Seats somebody took out of config.json by hand, their messages here for a while (4.8).
   for (const u of undeclaredSeats(local)) {
-    const message = undeclaredSeatText(u, undefined, language);
+    const message = undeclaredSeatText(u, language);
     checks.push({ level: "info", code: "seat_undeclared", host: "local", message });
   }
   // An open dsh that goes on with the plugin of another version (4.13).

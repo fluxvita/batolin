@@ -21,7 +21,7 @@ type Finding = Check & { host: string };
  * What to say of a hub that runs another version than this command line's (5.11), and what to do;
  * null when it runs this one, or none runs.
  */
-export function otherVersion(s: HubStatus, language: Language = "en"): string | null {
+export function otherVersion(s: HubStatus, language: Language): string | null {
   // One that does not answer says nothing of its version.
   if (!s.running || !answered(s) || s.version === VERSION) return null;
   const say = sharedWords(language);

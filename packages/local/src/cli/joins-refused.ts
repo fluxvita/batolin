@@ -23,11 +23,7 @@ export function joinsRefused(local: { joins_refused?: unknown }): JoinRefused[] 
  * One line of it. `holder`: the name of the session that has the seat now, when known: other
  * people's and sessions' words, shown plain.
  */
-export function joinRefusedLine(
-  r: JoinRefused,
-  holder: string | null = null,
-  language: Language = "en",
-): string {
+export function joinRefusedLine(r: JoinRefused, holder: string | null, language: Language): string {
   const say = sharedWords(language);
   const { session_id: id, name, line, seat, reason } = r;
   const named = language === "zh" ? quoted : inCurly;

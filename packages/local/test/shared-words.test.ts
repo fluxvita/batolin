@@ -58,7 +58,7 @@ const said = (language: Language): (string | null)[] => {
     stoppedRemovalText({ line: "team", why: "EACCES", after: "started" } as never, l),
     ...[0, 1, 4].flatMap((queued) =>
       [5, 2_000_000].map((drops_at) =>
-        undeclaredSeatText({ line: "team", seat: "dev", queued, drops_at } as never, 10, l),
+        undeclaredSeatText({ line: "team", seat: "dev", queued, drops_at } as never, l, 10),
       ),
     ),
     ...reasons.map((reason) => joinRefusedLine({ ...session, reason } as never, NAME, l)),

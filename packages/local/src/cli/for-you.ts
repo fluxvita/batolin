@@ -11,7 +11,7 @@ import { sharedWords } from "./words/shared.ts";
  * Said before the seats; null for nothing to say, or what is no count of theirs. Numbers alone: a
  * person often gives this output to a session, which is not to learn from it who wrote or what.
  */
-export function forYouLine(value: unknown, language: Language = "en"): string | null {
+export function forYouLine(value: unknown, language: Language): string | null {
   const say = sharedWords(language);
   const { unread, questions } = (value ?? {}) as { unread?: unknown; questions?: unknown };
   const count = (n: unknown) => (typeof n === "number" && Number.isSafeInteger(n) && n > 0 ? n : 0);

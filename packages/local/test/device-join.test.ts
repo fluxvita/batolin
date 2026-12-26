@@ -101,11 +101,11 @@ describe("the check code", () => {
 
   // Fails if a name the cloud refuses is taken here, or one it takes is refused.
   it("device names as the cloud takes them", () => {
-    assert.equal(deviceNameProblem("build-box"), null);
-    assert.equal(deviceNameProblem("é".repeat(32)), null, "64 bytes");
-    assert.match(deviceNameProblem("") ?? "", /empty/);
-    assert.match(deviceNameProblem(`${"é".repeat(32)}x`) ?? "", /64 bytes/);
-    assert.match(deviceNameProblem("lap​top") ?? "", /not seen/);
+    assert.equal(deviceNameProblem("build-box", "en"), null);
+    assert.equal(deviceNameProblem("é".repeat(32), "en"), null, "64 bytes");
+    assert.match(deviceNameProblem("", "en") ?? "", /empty/);
+    assert.match(deviceNameProblem(`${"é".repeat(32)}x`, "en") ?? "", /64 bytes/);
+    assert.match(deviceNameProblem("lap​top", "en") ?? "", /not seen/);
   });
 });
 
@@ -128,6 +128,7 @@ describe("joinCloud", () => {
       address: ADDRESS,
       name: "build-box",
       joinKey: null,
+      language: "en" as const,
       signal: new AbortController().signal,
       onPending: (p) => {
         shown.push(p);
@@ -204,6 +205,7 @@ describe("joinCloud", () => {
           address: ADDRESS,
           name: "x",
           joinKey: null,
+          language: "en" as const,
           signal: new AbortController().signal,
           onPending: () => {},
           fetch: cloud.fetch,
@@ -232,6 +234,7 @@ describe("joinCloud", () => {
         address: ADDRESS,
         name: "x",
         joinKey: null,
+        language: "en" as const,
         signal: new AbortController().signal,
         onPending: () => {},
         fetch: cloud.fetch,
@@ -253,6 +256,7 @@ describe("joinCloud", () => {
         address: ADDRESS,
         name: "x",
         joinKey: null,
+        language: "en" as const,
         signal: new AbortController().signal,
         onPending: () => assert.fail("not pending"),
         fetch: limited.fetch,
@@ -279,6 +283,7 @@ describe("joinCloud", () => {
       address: ADDRESS,
       name: "ci-runner",
       joinKey: "bjk_the-key",
+      language: "en" as const,
       signal: new AbortController().signal,
       onPending: () => assert.fail("no user code with a join key"),
       fetch: cloud.fetch,
@@ -304,6 +309,7 @@ describe("joinCloud", () => {
         address: ADDRESS,
         name: "x",
         joinKey: "bjk_x",
+        language: "en" as const,
         signal: new AbortController().signal,
         onPending: () => {},
         fetch: other.fetch,
@@ -323,6 +329,7 @@ describe("joinCloud", () => {
       home: dir,
       name: "x",
       joinKey: "bjk_x",
+      language: "en" as const,
       signal: new AbortController().signal,
       onPending: () => {},
       fetch: cloud.fetch,
@@ -351,6 +358,7 @@ describe("joinCloud", () => {
         address: ADDRESS,
         name: "x",
         joinKey: null,
+        language: "en" as const,
         signal: stop.signal,
         onPending: () => stop.abort(),
         fetch: cloud.fetch,
@@ -631,6 +639,7 @@ describe("joinCloud, after review", () => {
         address: ADDRESS,
         name: "x",
         joinKey: null,
+        language: "en" as const,
         signal: stop.signal,
         onPending: () => {},
         fetch: interrupting,
@@ -650,7 +659,13 @@ describe("joinCloud, after review", () => {
     const dir = home(t);
     (await import("../src/device-key.ts")).deviceKey(dir);
     writeCloudFile(dir, { origin: ORIGIN, device_id: "A".repeat(43), device_name: "x" });
-    const base = { address: ADDRESS, name: "x", joinKey: "bjk_x", onPending: () => {} };
+    const base = {
+      address: ADDRESS,
+      name: "x",
+      joinKey: "bjk_x",
+      language: "en" as const,
+      onPending: () => {},
+    };
     await assert.rejects(
       joinCloud({ ...base, home: dir, signal: new AbortController().signal }),
       (err: unknown) => err instanceof RequestError && err.code === "not_allowed",
@@ -683,6 +698,7 @@ describe("joinCloud, after review", () => {
         address: ADDRESS,
         name: "x",
         joinKey: null,
+        language: "en" as const,
         signal: new AbortController().signal,
         onPending: () => {},
         fetch: cloud.fetch,

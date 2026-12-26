@@ -169,10 +169,7 @@ const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 export const devicesIn = (c: HubContents) => `${c.devices} device${c.devices === 1 ? "" : "s"}`;
 
 /** What `s` is, in words: which hub was left here, and where this device belongs now. */
-export function leftHub(
-  s: Extract<Standing, { state: "left" }>,
-  language: Language = "en",
-): string {
+export function leftHub(s: Extract<Standing, { state: "left" }>, language: Language): string {
   const say = sharedWords(language);
   const devices = say("left_devices", { n: s.contents.devices });
   const known = s.last_run === null ? devices : say("left_ran", { date: day(s.last_run), devices });

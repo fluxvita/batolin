@@ -114,7 +114,7 @@ export function deviceConfirmKeyResetCommand(deps: ResetDeps = {}): Command {
         ctx.stderr.write("batolin: nothing changed\n");
         return EXIT.ok;
       }
-      const problem = passphraseProblem(passphrase);
+      const problem = passphraseProblem(passphrase, "en");
       if (problem !== null) throw new UsageError(problem);
       const now = (deps.now ?? (() => new Date()))();
       const path = join(dir, CONFIRM_KEY_FILE);

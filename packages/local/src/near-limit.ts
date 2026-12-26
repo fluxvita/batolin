@@ -25,7 +25,7 @@ export function nearStep(u: Pick<LimitUse, "left" | "max">): "near" | "used_up" 
 }
 
 /** When spent wake-ups come back: one by one, each as it leaves the window (4.10). */
-export function comeBack(u: Pick<LimitUse, "resets_at">, language: Language = "en"): string {
+export function comeBack(u: Pick<LimitUse, "resets_at">, language: Language): string {
   return u.resets_at === null
     ? ""
     : sharedWords(language)("comes_back", { time: seen(u.resets_at) });
@@ -47,7 +47,7 @@ export function dayOf(objects: readonly object[]): LimitUse | null {
 }
 
 /** The line's day (`line_day`), counted on this computer only; null while there is plenty. */
-export function dayText(u: LimitUse, line: string, language: Language = "en"): string | null {
+export function dayText(u: LimitUse, line: string, language: Language): string | null {
   const say = sharedWords(language);
   const step = nearStep(u);
   if (step === null) return null;
@@ -76,7 +76,7 @@ export function sentNotes(r: Sent, line: string): string[] {
       "kept on this computer only, where your user can read it: the batolin on the hub's computer is of an earlier version and does not carry it to their others",
     );
   }
-  const day = r.near_limit === undefined ? null : dayText(r.near_limit, line);
+  const day = r.near_limit === undefined ? null : dayText(r.near_limit, line, "en");
   const held = (limit: string) => (r.deliveries ?? []).filter((d) => d.limited_by === limit);
   const not = (seats: { seat: string }[]) =>
     `accepted, but it does not wake ${seats.map((d) => seen(d.seat)).join(", ")}`;
