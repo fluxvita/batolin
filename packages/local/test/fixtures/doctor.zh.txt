@@ -252,6 +252,9 @@ line team 上的席位 dev 没有网络，不管你自己的 Codex 怎么设置�
 line team 上的席位 dev 不读仓库里的 .codex（包括里面的 MCP 服务器、hook 和规则）
 # mode_in_argv
 席位 team:dev 的 --permission-mode 写在 start.argv 里，batolin 不读那里。要写成 start.permission_mode，不然就算你写的是只读，也拦不住它改 batolin 的配置
+# old_values
+席位以前写在 start.env 里的值，还留在 batolin 的旧记录里：磁盘上要有 30 MB 空着。下次启动 batolin 时再清
+席位以前写在 start.env 里的值，还留在 batolin 的旧记录里：permission denied。下次启动 batolin 时再清
 # not_started
 line team 上的席位 dev 没有启动：permission denied
 # path_mute
