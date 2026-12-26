@@ -6,6 +6,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
 } from "node:fs";
@@ -403,7 +404,14 @@ process.exit(${failAdd ? 'args.includes("add") ? 1 : 0' : "0"});
     assert.equal(second.code, EXIT.ok, second.stderr);
     assert.equal(second.stdout.includes("run dsh from"), false);
     assert.equal((recorded() as { exe: string }).exe, other);
+    // Another name is not one batolin runs (hosts.json, 8.3): said, and not kept.
     write(join(dir, "gone", "dsh"));
+    const named = join(dir, "dsh-next");
+    renameSync(other, named);
+    const third = await cli(["account", "add", "--host", "dsh", "--dsh", named, "--yes"], s.e);
+    assert.equal(third.code, EXIT.ok, third.stderr);
+    assert.match(third.stdout, /has to be a file named dsh: .*dsh-next\. .*--exe dsh=<path>/);
+    assert.equal((recorded() as { exe: string }).exe, join(dir, "gone", "dsh"));
     assert.equal((await add()).code, EXIT.ok);
     assert.deepEqual(recorded(), given);
   });

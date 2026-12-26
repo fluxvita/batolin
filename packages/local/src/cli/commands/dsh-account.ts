@@ -364,12 +364,14 @@ export async function dshAccountAdd(
   const home = resolveHome(ctx.env);
   // The one named is what batolin runs from then on too, when it has none of its own (hosts.json):
   // else the adapter would look on PATH, and find none, or the older one --dsh was given for.
+  const wanted = givenDsh(values) && currentHosts(home)["dsh"] === undefined ? exe : null;
   const program =
-    exe !== null &&
-    givenDsh(values) &&
-    basename(exe) === "dsh" &&
-    currentHosts(home)["dsh"] === undefined
-      ? { exe, version: (await dshVersion(ctx, exe)).version, found_by: "given" as const }
+    wanted !== null && basename(wanted) === "dsh"
+      ? {
+          exe: wanted,
+          version: (await dshVersion(ctx, wanted)).version,
+          found_by: "given" as const,
+        }
       : null;
   const hosts = join(home, HOSTS_FILE);
   const config = join(home, "config.json");
@@ -378,6 +380,11 @@ export async function dshAccountAdd(
   };
   out(`${config}: take in the dsh account ${dshHome}`);
   if (program !== null) out(`${hosts}: run dsh from ${program.exe}`);
+  else if (wanted !== null) {
+    out(
+      `not kept as the dsh batolin runs, which has to be a file named dsh: ${wanted}. Until there is one on PATH, or given with batolin start --exe dsh=<path>, no dsh session is seen`,
+    );
+  }
   if (profileDir !== null) {
     out(
       `${join(profileDir, "package.json")}: add batolin's dsh plugin (dsh plugin --profile ${profile} add)`,
