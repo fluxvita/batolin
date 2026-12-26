@@ -899,7 +899,11 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         dt.items.add(new File(["check item 1\\ncheck item 2"], "checklist.md", { type: "text/markdown" }));
         fileInp.files = dt.files;
         fileInp.dispatchEvent(new Event("change", { bubbles: true }));
-        await new Promise((r) => setTimeout(r, 40));
+        // The page reads the file first, and then shows it: on a slow computer not at once.
+        for (let i = 0; i < 100; i++) {
+          if (document.querySelector("#drawer-attach-tray [data-attach-id]")) break;
+          await new Promise((r) => setTimeout(r, 50));
+        }
 
         const fanoutChip = document.querySelector("#drawer-fanout-bar [data-fanout-seat]");
         const attachChip = document.querySelector("#drawer-attach-tray [data-attach-id]");
