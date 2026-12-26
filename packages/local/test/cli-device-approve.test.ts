@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable, Writable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
+import { stripVTControlCharacters } from "node:util";
 import { yesNoIn } from "../src/cli/asking.ts";
 import { type CommandContext, EXIT, UsageError } from "../src/cli/command.ts";
 import {
@@ -603,19 +604,24 @@ describe("device approve --list against a hub that says more", () => {
 });
 
 describe("asking in the terminal (4.13)", () => {
-  function tty() {
+  /** `keys`: whether it gives each key as it is pressed, so that the choices can be drawn. */
+  function tty(keys = true) {
     const input = new PassThrough() as PassThrough & {
       isTTY: boolean;
       isRaw: boolean;
-      setRawMode: (raw: boolean) => void;
+      setRawMode?: (raw: boolean) => void;
     };
     input.isTTY = true;
     input.isRaw = false;
-    input.setRawMode = (raw) => {
-      input.isRaw = raw;
-    };
+    if (keys) {
+      input.setRawMode = (raw) => {
+        input.isRaw = raw;
+      };
+    }
+    let drawn = "";
     const output = new Writable({
-      write(_chunk, _e, cb) {
+      write(chunk, _e, cb) {
+        drawn += String(chunk);
         cb();
       },
     });
@@ -627,7 +633,7 @@ describe("asking in the terminal (4.13)", () => {
       stderr: output,
       signal: stop.signal,
     } as unknown as CommandContext;
-    return { ctx, input, stop };
+    return { ctx, input, stop, drawn: () => drawn };
   }
   const tick = () => new Promise((r) => setImmediate(r));
 
@@ -674,4 +680,73 @@ describe("asking in the terminal (4.13)", () => {
       ctrlC.input.write("y\x03");
       await assert.rejects(quit, { name: "AbortError" });
     });
+
+  // Fails if the word for no is what says yes, or the other way round: chosen by what is read, a
+  // computer would be approved by who refuses it.
+  for (const [language, yes, no] of [
+    ["en", "Yes", "No"],
+    ["zh", "是", "否"],
+  ] as const)
+    it(`what is chosen is what is read (${language})`, async () => {
+      for (const [typed, label, want] of [
+        ["\x1b[A\r", yes, true],
+        ["y\r", yes, true],
+        ["\r", no, false],
+        ["n\r", no, false],
+      ] as const) {
+        const x = tty();
+        const answer = yesNoIn(language)(x.ctx, "Is it?");
+        await tick();
+        // Both are there, yes first, before anything is chosen.
+        const rows = x.drawn().split("\n");
+        const at = (word: string) =>
+          rows.findIndex((r) => new RegExp(`[●○] ${word}$`).test(plain(r)));
+        assert.ok(at(yes) >= 0 && at(no) === at(yes) + 1, x.drawn());
+        const before = x.drawn().length;
+        x.input.write(typed);
+        assert.equal(await answer, want, JSON.stringify(typed));
+        // What it leaves on the screen: the one chosen, and not the other.
+        const left = plain(x.drawn().slice(before)).split("\n").slice(-4).join("\n");
+        assert.match(left, new RegExp(`(?:^|\\s)${label}(?:\\s|$)`), left);
+      }
+    });
+
+  // Fails if anything but y or yes is a yes where the choices cannot be drawn and a line is typed.
+  for (const language of ["en", "zh"] as const)
+    it(`typed on a line: yes for y or yes only (${language})`, async () => {
+      for (const [typed, want] of [
+        ["y\n", true],
+        ["YES\n", true],
+        ["\n", false],
+        ["n\n", false],
+        ["yess\n", false],
+        ["是\n", false],
+        ["否\n", false],
+        ["MY72B-18J9Y\n", false],
+        ["YB72B-18J9Y\n", false],
+      ] as const) {
+        const x = tty(false);
+        const answer = yesNoIn(language)(x.ctx, "Is it?");
+        await tick();
+        assert.ok(x.drawn().endsWith("Is it? [y/N] "), x.drawn());
+        x.input.write(typed);
+        assert.equal(await answer, want, JSON.stringify(typed));
+      }
+      // The input's end, also after a y that was not entered; and an interruption.
+      for (const typed of ["", "y"]) {
+        const ended = tty(false);
+        const eof = yesNoIn(language)(ended.ctx, "Is it?");
+        await tick();
+        ended.input.end(typed);
+        assert.equal(await eof, false, `the input ended after ${JSON.stringify(typed)}`);
+      }
+      const cut = tty(false);
+      const stopped = yesNoIn(language)(cut.ctx, "Is it?");
+      await tick();
+      cut.stop.abort();
+      assert.equal(await stopped, false, "interrupted");
+    });
 });
+
+/** Text as it is read: without what colours it and moves the cursor. */
+const plain = (text: string) => stripVTControlCharacters(text);
