@@ -4,7 +4,9 @@
 // lifts a limit or changes rules or configuration (the same limit as 4.6's `system` notices).
 
 import { type Command, EXIT, UsageError } from "../command.ts";
+import { guidePage } from "../guide-page.ts";
 import { GUIDE_PARTS, hostWithPart, PARTS_BY_NAME } from "../guide-parts.ts";
+import { personReads } from "../language.ts";
 import { sessionHint } from "../session-env.ts";
 import { skillText } from "../skill.ts";
 
@@ -292,16 +294,18 @@ export const GUIDE = guideFor("command");
 export const guide: Command = {
   name: "guide",
   summary: "how to use batolin, for the agent in a session",
-  usage: "batolin guide [--host <host>]",
-  options: { host: { type: "string" } },
+  usage: "batolin guide [--host <host>] [--for-session]",
+  options: { host: { type: "string" }, "for-session": { type: "boolean" } },
   async run(ctx, { values, positionals }) {
     if (positionals.length > 0) throw new UsageError("takes no arguments");
-    const named = values["host"];
+    const named = typeof values["host"] === "string" ? hostWithPart(values["host"]) : null;
+    if (values["for-session"] !== true && (await personReads(ctx, ctx.stdout))) {
+      const page = guidePage(await ctx.language("stdout"), named);
+      ctx.emit({ text: page }, () => page.trimEnd());
+      return EXIT.ok;
+    }
     // Which sentences are given, no more: not who the caller is (4.2).
-    const host =
-      typeof named === "string"
-        ? hostWithPart(named)
-        : ((await ctx.hostAbove?.()) ?? sessionHint(ctx.env)?.host ?? null);
+    const host = named ?? (await ctx.hostAbove?.()) ?? sessionHint(ctx.env)?.host ?? null;
     const text = guideFor("command", host);
     ctx.emit({ text }, () => text.trimEnd());
     return EXIT.ok;
