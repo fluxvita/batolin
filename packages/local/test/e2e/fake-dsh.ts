@@ -82,6 +82,7 @@ if (argv[0] === "web") {
   };
   // What a session is given it takes a turn for, and says when it begins and is over, as dsh does:
   // one that comes meanwhile waits for the next turn, one that steers goes into the one that runs.
+  // With one that waits, the next turn begins at once: it is not idle in between.
   const said = (m) => m.content.map((c) => c.text).join("");
   const status = (a, now) => {
     a.status = now;
@@ -89,12 +90,12 @@ if (argv[0] === "web") {
   };
   const turn = (a) => {
     a.got.push(a.next.shift());
-    status(a, "running");
+    if (a.status === "idle") status(a, "running");
     emit("session/event", a.session, { type: "turn/start", data: {} });
     setTimeout(() => {
       emit("session/event", a.session, { type: "turn/end", data: { reason: { kind: "completed" } } });
-      status(a, "idle");
       if (a.next.length > 0) turn(a);
+      else status(a, "idle");
     }, 300);
   };
   const does = {
