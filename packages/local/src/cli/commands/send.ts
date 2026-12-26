@@ -14,6 +14,7 @@ import { encodeSegment, LOCAL_PERSON, OWN_PERSON } from "@fluxvita/batolin-proto
 import { type Client, RequestError } from "../../client.ts";
 import { quoted } from "../../names.ts";
 import { type Sent, sentNotes } from "../../near-limit.ts";
+import { seen } from "../../seen.ts";
 import { type Command, type CommandContext, UsageError } from "../command.ts";
 import { listenHere, onlyAgy } from "../listening.ts";
 import { visible } from "../picker.ts";
@@ -100,15 +101,35 @@ export interface SentResult extends Sent {
   mark?: Mark;
 }
 
+/**
+ * What comes next of a message for one seat (4.13), in words: at the moment of sending nothing is
+ * delivered yet, and the mode alone (`review now`) read as if it were.
+ */
+export function goesIn({ seat, mode }: Delivery): string {
+  switch (mode) {
+    case "now":
+      return `${seat}: accepted, goes in as soon as it can`;
+    case "turn":
+      return `${seat}: accepted, goes in once it is idle`;
+    case "passive":
+      return `${seat}: accepted, it sees it at its next turn`;
+    case "hold":
+      return `${seat}: accepted, kept until it asks for it`;
+    case null:
+      return `${seat}: not accepted (its queue is full)`;
+    // A newer batolin's, which this command does not know.
+    default:
+      return `${seat}: accepted (${seen(mode)})`;
+  }
+}
+
 /** What send and reply print: the result, and on standard error what the limits do to it (4.10). */
 export function emitSent(
   ctx: Pick<CommandContext, "emit" | "stderr">,
   client: Pick<Client, "caller">,
   result: SentResult,
 ): void {
-  ctx.emit(result, () =>
-    [result.id, ...result.deliveries.map((d) => `${d.seat} ${d.mode}`)].join("\n"),
-  );
+  ctx.emit(result, () => [result.id, ...result.deliveries.map(goesIn)].join("\n"));
   const line = "line" in client.caller ? client.caller.line : "default";
   for (const note of sentNotes(result, line)) ctx.stderr.write(`batolin: ${note}\n`);
 }

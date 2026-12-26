@@ -54,6 +54,25 @@ describe("the lines", () => {
     });
     assert.deepEqual(lineChange({ type: "state", line: "qa" }), { refetch: false });
     assert.deepEqual(lineChange({ type: "line" }), { refetch: false });
+    assert.deepEqual(lineChange({ type: "described", line: "ops", action: "title" }), {
+      refetch: true,
+    });
+    assert.deepEqual(lineChange({ type: "described", line: "ops", seat: "api", action: "title" }), {
+      refetch: false,
+    });
+    const namedRows = lineRows(
+      [{ line: "ops", title: "Release Team", pending: true, seats: 2, sources: 0 }],
+      "ops",
+    );
+    assert.equal(
+      namedRows[0]?.text,
+      '"Release Team" (ops) (current): 2 seats, 0 sources (not on the hub yet)',
+    );
+    const spoofRows = lineRows(
+      [{ line: "ops", title: 'x" (other)', pending: false, seats: 1, sources: 0 }],
+      "default",
+    );
+    assert.equal(spoofRows[0]?.text, '"x\\" (other)" (ops): 1 seat, 0 sources');
   });
 });
 

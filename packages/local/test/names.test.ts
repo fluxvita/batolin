@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { hubLines } from "../src/cli/commands/line-remove.ts";
 import { showSeat } from "../src/cli/commands/status.ts";
@@ -8,6 +7,7 @@ import { whoConfirms } from "../src/cli/confirming.ts";
 import { joinRefusedLine } from "../src/cli/joins-refused.ts";
 import { noticesText } from "../src/cli/notices.ts";
 import { width } from "../src/cli/picker.ts";
+import * as approve from "../src/cli/words/device-approve.ts";
 import { mismatch, mismatchError } from "../src/hub/lan/hub-schema.ts";
 import type { JoinRefused } from "../src/local/joined-sessions.ts";
 import { inCurly, quoted } from "../src/names.ts";
@@ -67,11 +67,14 @@ describe("a name in quotes", () => {
 describe("the confirmation page's names", () => {
   const D = "d".repeat(43);
   const page = (kind: string, params: Record<string, unknown>) =>
-    confirmPage({
-      ...{ proposal_id: "p", kind, created: 1_800_000_000, exp: 1_800_000_900 },
-      initiator: { user: "lan:julian", device: D, device_name: NAME },
-      params: { device: D, ...params },
-    });
+    confirmPage(
+      {
+        ...{ proposal_id: "p", kind, created: 1_800_000_000, exp: 1_800_000_900 },
+        initiator: { user: "lan:julian", device: D, device_name: NAME },
+        params: { device: D, ...params },
+      },
+      "en",
+    );
 
   // Fails if a device's name is in a sentence of the page's, or not as a name in quotes, for any
   // kind that names one; or the device that asks is not said by its name.
@@ -138,12 +141,10 @@ describe("the confirmation page's names", () => {
       const rest = after.map((l) => l.split("\n")[0]).join("\n");
       assert.ok(!rest.includes("compared x"), rest);
     }
-    const asked = readFileSync(
-      new URL("../src/cli/commands/device-approve.ts", import.meta.url),
-      "utf8",
-    );
-    const question = /`Is that device at hand[^`]*`/.exec(asked)?.[0] ?? "";
-    assert.ok(question.includes("check_code") && !question.includes("name"), question);
+    // And no name in the question after it, in either language.
+    for (const question of [approve.en.at_hand, approve.zh.at_hand[1]]) {
+      assert.deepEqual(question.match(/\{\w+\}/g), ["{code}"], question);
+    }
   });
 
   // Fails if a name inside a line of the page is long enough to be broken into a line of its own.
@@ -176,7 +177,10 @@ describe("the confirmation page's names", () => {
       const said = page(kind, params).join("\n");
       assert.ok(said.includes(`line "${line}"`), said);
     }
-    const summary = confirmSummary({ proposal_id: "p", kind: "line.remove", params: { line } });
+    const summary = confirmSummary(
+      { proposal_id: "p", kind: "line.remove", params: { line } },
+      "en",
+    );
     assert.ok(summary.includes(`line "${line}"`), summary);
   });
 
@@ -211,11 +215,14 @@ describe("the confirmation page's names", () => {
       joining: { device: D, name: NAME },
     });
     assert.equal(quotedOnly(made), 3, made.join("\n"));
-    const summary = confirmSummary({
-      proposal_id: "p",
-      kind: "line.remove",
-      params: { line: NAME },
-    });
+    const summary = confirmSummary(
+      {
+        proposal_id: "p",
+        kind: "line.remove",
+        params: { line: NAME },
+      },
+      "en",
+    );
     assert.equal(quotedOnly([summary]), 1);
   });
 });
@@ -257,7 +264,7 @@ describe("other places names are said", () => {
     const side = { ...old, device_name: "box", hub_schema: { core: 2, lan: 1, relay: 1 } };
     const refused = mismatchError(mismatch(old, side) as NonNullable<ReturnType<typeof mismatch>>);
     assert.equal(refused.message.split(`"${SHOWN}"`).length - 1, 2, refused.message);
-    const who = whoConfirms({ account: "lan:maria", device_name: NAME });
+    const who = whoConfirms({ account: "lan:maria", device_name: NAME }, "x", "en");
     assert.ok(who.includes(`"${SHOWN}"`), who);
     for (const said of [listed, refused.message, who]) assert.ok(!said.includes(NAME), said);
   });
@@ -280,6 +287,7 @@ describe("other places names are said", () => {
     const said = joinRefusedLine(
       { ...refused, name: NAME, reason: "superseded" } as JoinRefused,
       NAME,
+      "en",
     );
     assert.equal(said.split(`\u201c${SHOWN}\u201d`).length - 1, 2, "both sessions'");
     assert.ok(said.includes(`\u201c${SHOWN}\u201d`), said);

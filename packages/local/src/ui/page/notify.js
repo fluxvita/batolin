@@ -275,7 +275,7 @@ export function fireBackgroundDesktopNotification(opts) {
  *   state: { liveNudgeTimer: number, liveNudgeSeq: number },
  *   cfg: {
  *     tone: "question" | "alert" | "done",
- *     priority: "P0" | "P1" | "P2" | "完成",
+ *     priority: "P0" | "P1" | "P2" | "Done",
  *     seat: string,
  *     title: string,
  *     sub?: string,

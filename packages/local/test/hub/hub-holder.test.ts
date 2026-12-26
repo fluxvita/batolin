@@ -179,7 +179,9 @@ describe("a hub that does not answer (5.11)", () => {
     assert.deepEqual([s.running, s.not_answering], [false, { pid: h.pid }]);
     const shown = await cli(t, h.home, ["hub", "status"]);
     assert.match(shown.text, new RegExp(`^not answering \\(pid ${h.pid}\\).*batolin hub stop`));
-    const found = (await hubMachineChecks(h.home, [])).filter((c) => /^hub_not_/.test(c.code));
+    const found = (await hubMachineChecks("en", h.home, [])).filter((c) =>
+      /^hub_not_/.test(c.code),
+    );
     assert.deepEqual(
       found.map((c) => [c.level, c.code]),
       [["warning", "hub_not_answering"]],

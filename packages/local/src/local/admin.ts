@@ -33,6 +33,7 @@ import type { RulesStore } from "./rules-store.ts";
 import { type SessionOf, setupCaller } from "./setup.ts";
 import type { ForYou } from "./store/for-person.ts";
 import type { EndingLine, RemovalStep } from "./store/line-removals.ts";
+import type { NotCleared } from "./store/start-values.ts";
 import type { RunEvent } from "./store/store.ts";
 import type { UndeclaredSeat } from "./undeclared.ts";
 import type { WildcardStatus } from "./wildcard.ts";
@@ -92,6 +93,8 @@ export interface LocalStatus {
   ending_lines?: EndingLine[];
   /** Seats gone from config.json by hand, still here for a while (4.8). */
   undeclared_seats?: UndeclaredSeat[];
+  /** Why the store still has values of start.env that older versions kept (4.8); null: it has none. */
+  old_values?: NotCleared | null;
   /** Operators only: removals that stopped, after which step and why (4.13; doctor). */
   stopped_removals?: { line: string; after: RemovalStep; why: string }[];
   /** Operators only: what the seats wrote to the person here (4.13, 0055): unread; waiting. */

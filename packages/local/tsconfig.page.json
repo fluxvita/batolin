@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "checkJs": true,
+    "noEmit": true,
+    "lib": ["es2024", "dom", "dom.iterable"]
+  },
+  "include": ["src/ui/page"]
+}

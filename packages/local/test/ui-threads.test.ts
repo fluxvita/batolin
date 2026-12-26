@@ -68,9 +68,11 @@ import {
   dryRunDispatch,
   effectiveKind,
   evaluatePermissions,
+  extractAlsoTo,
   filterThreads,
   findMatchingWildcard,
   fleetTier,
+  formatAlsoToNote,
   formatQuotaObservedAt,
   formatQuotaResetShort,
   isRoutineSystemNotice,
@@ -104,7 +106,9 @@ import {
   subtreeImpact,
   systemSubjectSeat,
   taskTreeSummary,
+  threadAlsoTo,
   threadOrder,
+  threadPrimarySeat,
   titleOf,
 } from "../src/ui/page/threads.js";
 
@@ -1403,14 +1407,110 @@ describe("batolin ui: 0038 dsh host, 0036 transcript & 0034 decision inbox", () 
         },
       },
     };
+    const sampleAdapters = [
+      {
+        host: "dsh",
+        default_capabilities: { push: ["turn", "passive"], take: [], confirms: false },
+        account_env: ["DSH_HOME"],
+        accounts: "config_dir",
+        permission_modes: ["read-only", "workspace-write", "danger-full-access"],
+        skip_permission_modes: ["danger-full-access"],
+        session_permission_modes: ["read-only"],
+        default_permission_mode: "workspace-write",
+        default_account: "explicit",
+        open_command: null,
+        attach_command: null,
+        transcript: true,
+      },
+      {
+        host: "codex",
+        default_capabilities: { push: ["turn", "passive"], take: [], confirms: false },
+        account_env: ["CODEX_HOME"],
+        accounts: "config_dir",
+        permission_modes: ["read-only", "workspace-write", "danger-full-access"],
+        skip_permission_modes: ["danger-full-access"],
+        session_permission_modes: ["read-only"],
+        default_permission_mode: "read-only",
+        default_account: "explicit",
+        open_command: null,
+        attach_command: null,
+        transcript: true,
+      },
+      {
+        host: "acp-custom",
+        default_capabilities: { push: ["turn"], take: [], confirms: false },
+        account_env: ["ACP_HOME"],
+        accounts: "config_dir",
+        permission_modes: ["read-only"],
+        skip_permission_modes: [],
+        session_permission_modes: ["read-only"],
+        default_permission_mode: null,
+        open_command: null,
+        attach_command: null,
+        transcript: false,
+      },
+    ];
     assert.equal(hostIconName("dsh"), "dsh");
-    assert.deepEqual(hostCapabilities(dshSeat), {
+    assert.equal(hostIconName("codex"), "codex");
+    assert.equal(hostIconName("mystery-host"), "server");
+    assert.deepEqual(hostCapabilities(dshSeat, sampleAdapters), {
       host: "dsh",
       canAttach: false,
+      canOpen: false,
       canSteerNow: false,
       supportsTranscript: true,
       defaultAccountExplicit: true,
+      singleAccount: false,
+      permissionModes: ["read-only", "workspace-write", "danger-full-access"],
+      skipPermissionModes: ["danger-full-access"],
+      sessionPermissionModes: ["read-only"],
+      defaultPermissionMode: "workspace-write",
     });
+    assert.deepEqual(
+      hostCapabilities(
+        {
+          seat: "codex-worker",
+          host: "codex",
+          state: "working",
+          instance: "1.1",
+          attach: null,
+          open: null,
+        },
+        sampleAdapters,
+      ),
+      {
+        host: "codex",
+        canAttach: false,
+        canOpen: false,
+        canSteerNow: false,
+        supportsTranscript: true,
+        defaultAccountExplicit: true,
+        singleAccount: false,
+        permissionModes: ["read-only", "workspace-write", "danger-full-access"],
+        skipPermissionModes: ["danger-full-access"],
+        sessionPermissionModes: ["read-only"],
+        defaultPermissionMode: "read-only",
+      },
+    );
+    assert.equal(
+      hostCapabilities(
+        { seat: "acp-1", host: "acp-custom", state: "idle", instance: "1.2" },
+        sampleAdapters,
+      ).supportsTranscript,
+      false,
+    );
+    assert.equal(
+      hostCapabilities({
+        seat: "mystery-1",
+        host: "mystery-host",
+        state: "idle",
+        instance: "1.3",
+        attach: { argv: ["mystery", "attach", "123"], env: {} },
+        open: { argv: ["mystery", "open", "123"], env: {} },
+        capabilities: { push: ["now", "turn"], take: [], confirms: true },
+      }).canAttach,
+      true,
+    );
     assert.equal(context(dshSeat), 0.47);
     assert.deepEqual(seatQuestion(dshSeat), {
       kind: "permission",
@@ -1715,9 +1815,7 @@ describe("batolin ui: 0031 wildcard agent creation & auto-spawn on unspecified t
         hold_problem: null,
       },
     ],
-    remote_wildcard_seats: [
-      { line: "my-fleet", prefix: "gpu-", device_name: "linux-box", kind: "dsh" },
-    ],
+    remote_wildcard_seats: [{ line: "my-fleet", prefix: "gpu-" }],
   };
 
   it("normalizes local + remote 0031 wildcard pools and generates collision-free seat names", () => {
@@ -3718,5 +3816,93 @@ describe("batolin ui: collab archive search & urgency smart sort", () => {
       minSrcY >= 34,
       `sources must leave top margin for Sources heading (got y=${minSrcY})`,
     );
+  });
+
+  it("extracts and formats also_to co-recipients on multi-seat threads without self or duplicates (#837)", () => {
+    assert.deepEqual(extractAlsoTo(null), []);
+    assert.deepEqual(extractAlsoTo({ subject: "seat.qa" }), []);
+    assert.deepEqual(
+      extractAlsoTo({
+        subject: "seat.qa",
+        also_to: ["orch", "qa", "  ", "docs", "orch", 42 as unknown as string],
+      }),
+      ["orch", "docs"],
+    );
+
+    assert.equal(formatAlsoToNote([]), null);
+    assert.deepEqual(formatAlsoToNote(["orch"]), {
+      short: "also to @orch",
+      full: "also to @orch",
+      seats: ["orch"],
+    });
+    assert.deepEqual(formatAlsoToNote(["orch", "docs"]), {
+      short: "also to @orch, @docs",
+      full: "also to @orch, @docs",
+      seats: ["orch", "docs"],
+    });
+    assert.deepEqual(formatAlsoToNote(["orch", "docs", "api", "ui"]), {
+      short: "also to @orch, @docs +2",
+      full: "also to @orch, @docs, @api, @ui",
+      seats: ["orch", "docs", "api", "ui"],
+    });
+
+    const states = new Map<string, Record<string, unknown>>([
+      ["qa", { seat: "qa", state: "idle", instance: "1.1" }],
+      ["orch", { seat: "orch", state: "working", instance: "1.2" }],
+    ]);
+    const threads = buildThreads(
+      [
+        {
+          id: "m-qa",
+          ts: "2026-12-26T05:00:00Z",
+          subject: "seat.qa",
+          from: { kind: "person", name: "alice" },
+          origin: "person",
+          reply_to: null,
+          refs: [],
+          body: "Verify release checklist",
+          also_to: ["orch"],
+        },
+        {
+          id: "m-orch",
+          ts: "2026-12-26T05:00:00Z",
+          subject: "seat.orch",
+          from: { kind: "person", name: "alice" },
+          origin: "person",
+          reply_to: null,
+          refs: [],
+          body: "Verify release checklist",
+          also_to: ["qa"],
+        },
+        {
+          id: "m-solo",
+          ts: "2026-12-26T05:01:00Z",
+          subject: "seat.qa",
+          from: { kind: "person", name: "alice" },
+          origin: "person",
+          reply_to: null,
+          refs: [],
+          body: "Single-recipient check",
+        },
+      ],
+      states,
+    );
+
+    const qaThread = threads.get("m-qa");
+    const orchThread = threads.get("m-orch");
+    const soloThread = threads.get("m-solo");
+    assert.ok(qaThread && orchThread && soloThread);
+    assert.equal(threadPrimarySeat(qaThread), "qa");
+    assert.equal(threadPrimarySeat(orchThread), "orch");
+    assert.deepEqual(threadAlsoTo(qaThread), ["orch"]);
+    assert.deepEqual(threadAlsoTo(orchThread), ["qa"]);
+    assert.deepEqual(threadAlsoTo(soloThread), []);
+
+    const qaSummary = taskTreeSummary("m-qa", threads, states);
+    const orchSummary = taskTreeSummary("m-orch", threads, states);
+    const soloSummary = taskTreeSummary("m-solo", threads, states);
+    assert.deepEqual(qaSummary?.alsoTo, ["orch"]);
+    assert.deepEqual(orchSummary?.alsoTo, ["qa"]);
+    assert.deepEqual(soloSummary?.alsoTo, []);
   });
 });

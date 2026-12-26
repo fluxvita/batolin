@@ -65,12 +65,12 @@ test("start's doctor step: errors and warnings listed, info counted", () => {
       { level: "error", code: "rules", message: "not valid", file: "lines/ops/rules.json" },
     ],
   };
-  assert.deepEqual(doctorFindings(result), [
+  assert.deepEqual(doctorFindings(result, "en"), [
     "warning: a warning",
     "error: an error",
     "error: lines/ops/rules.json: not valid",
     "2 more notes: batolin doctor shows them",
   ]);
-  assert.deepEqual(doctorFindings({ checks: [] }), []);
-  assert.deepEqual(doctorFindings(null), []);
+  assert.deepEqual(doctorFindings({ checks: [] }, "en"), []);
+  assert.deepEqual(doctorFindings(null, "en"), []);
 });

@@ -644,7 +644,7 @@ async function revokeDevice(
     return unrevoked("the local process's answer to cloud.propose cannot be shown");
   }
   say(`To revoke this device (${file.device_id}) on ${file.origin}, confirm at:`);
-  say(`  ${confirmWhere(submitted)}`);
+  say(`  ${confirmWhere(submitted, "en")}`);
   if (force) {
     ctx.stderr.write(`${unrevokedWarning(upstreamForEnv(ctx.env))}\n`);
     return "forced";
@@ -655,6 +655,7 @@ async function revokeDevice(
       c,
       submitted.proposal_id,
       {
+        language: "en",
         what: "the revocation",
         unchanged: "the data directory is kept",
         ms: 0,

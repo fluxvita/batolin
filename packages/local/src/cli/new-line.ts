@@ -3,8 +3,8 @@
 
 import { RequestError } from "../client.ts";
 
-/** `err` as the refusal of a line that is not here, `command` with --new-line in it; else as is. */
-export function noSuchLine(err: unknown, line: string, command: string): unknown {
+/** `err` as the refusal of a line that is not here, with `how` to make it a new one; else as is. */
+export function noSuchLine(err: unknown, line: string, how: string): unknown {
   if (!(err instanceof RequestError) || err.code !== "unknown_name") return err;
   const { lines } = err.details;
   if (!Array.isArray(lines)) return err;
@@ -14,6 +14,6 @@ export function noSuchLine(err: unknown, line: string, command: string): unknown
     code: err.code,
     message: `there is no line ${line} on this computer${
       names.length === 0 ? "" : ` (its lines: ${names.join(", ")})`
-    }; to make it a new line: ${command} --new-line`,
+    }; to make it a new line: ${how}`,
   });
 }

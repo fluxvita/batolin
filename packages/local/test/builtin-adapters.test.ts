@@ -168,6 +168,43 @@ test("the host's command not on PATH: unavailable until a check finds it", () =>
   assert.equal(r.state()?.state, "starting");
 });
 
+// Fails if a host found since (batolin start records it) is still said to be missing when somebody
+// asks, its adapter started only at the next check; or if one that is not there, or runs, is started.
+test("asked how they stand: a host found since is started at once", () => {
+  const r = rig();
+  r.b.lookAgain();
+  assert.equal(r.children.length, 0, "not before it began");
+  r.flags.available = false;
+  r.b.start();
+  r.b.lookAgain();
+  assert.deepEqual([r.children.length, r.state()?.state], [0, "unavailable"]);
+  r.flags.available = true;
+  r.b.lookAgain();
+  assert.deepEqual([r.children.length, r.state()?.state], [1, "starting"]);
+  r.b.lookAgain();
+  assert.equal(r.children.length, 1);
+});
+
+// Fails if the program of a host that a person turned off is still looked for at every question.
+test("asked how they stand: one turned off is not looked for", () => {
+  let asked = 0;
+  const r = rig({
+    available: () => {
+      asked++;
+      return false;
+    },
+  });
+  r.b.start();
+  assert.equal(r.state()?.state, "unavailable");
+  r.b.lookAgain();
+  const before = asked;
+  assert.ok(before > 1, "looked for while it is on");
+  r.flags.enabled = false;
+  r.b.lookAgain();
+  assert.equal(asked, before);
+  assert.equal(r.state()?.state, "disabled");
+});
+
 // Fails if builtin becoming false does not SIGTERM the running adapter, or not SIGKILL it after
 // 10 s, or the state is not stopping then disabled, or it is started again.
 test("builtin true → false: SIGTERM, stopping, SIGKILL after 10 s, then disabled", () => {
@@ -420,12 +457,15 @@ test("explicit hosts: the version is read with an account directory of its own",
       ["codex", "CODEX_HOME"],
     ],
   );
+  // One login, and its own directories are no more to be touched for it.
+  const xdg = ["CONFIG", "DATA", "STATE", "CACHE"].map((d) => `XDG_${d}_HOME`);
+  assert.deepEqual(BUILTIN_HOST_LOOKUP["opencode"]?.scratchEnv, xdg);
 });
 
 // Fails if a host with one login (Antigravity) counts as an account taken in while it is not
 // enabled: an entry holding other settings only (claim, as a real-machine test writes) put it in
 // configured_accounts, and so made hub start ask for --same-user; or an enabled one is left out.
-test("configured_accounts: Antigravity only once enabled", async () => {
+test("configured_accounts: a host with one login only once enabled", async () => {
   const { configuredAccounts } = await import("../src/local/admin.ts");
   const { validateConfig } = await import("../src/protocol/config.ts");
   const hosts = (adapters: Record<string, unknown>) => {
@@ -436,6 +476,8 @@ test("configured_accounts: Antigravity only once enabled", async () => {
   assert.deepEqual(hosts({ antigravity: { claim: "launched" } }), []);
   assert.deepEqual(hosts({ antigravity: { enabled: false } }), []);
   assert.deepEqual(hosts({ antigravity: { enabled: true } }), ["antigravity"]);
+  assert.deepEqual(hosts({ opencode: { claim: "launched" } }), []);
+  assert.deepEqual(hosts({ opencode: { enabled: true } }), ["opencode"]);
   assert.deepEqual(hosts({ "claude-code": { claim: "launched" } }), ["claude-code"]);
   // An adapter that declares one login is held to it too; one that declares config_dir is not.
   const declared = (accounts: "single" | "config_dir") => () => ({ accounts });

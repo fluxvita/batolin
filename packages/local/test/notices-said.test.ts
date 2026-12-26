@@ -1,0 +1,72 @@
+// What happened to a person's account, as they read it before any command's own output, in both
+// languages (0054): every notice, of a hub and of a cloud. A warning that comes to say less in one of
+// them is seen beside the other. BATOLIN_TEST_WRITE=1 writes the samples anew.
+
+import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
+import { PassThrough } from "node:stream";
+import { test } from "node:test";
+import type { Language } from "../src/cli/language.ts";
+import { noticesText, slowStart } from "../src/cli/notices.ts";
+
+const at = 1_798_279_200;
+const HUB = [
+  { action: "device.added", at, device: "desk", reason: "device_code" },
+  { action: "device.added", at, device: "desk", reason: "newer" },
+  { action: "confirm_key.added", at, device: "desk", reason: "laptop" },
+  { action: "confirm_key.added", at, device: "desk" },
+  { action: "confirm_key.revoked", at, device: "desk", reason: "laptop" },
+  { action: "user.reset", at, reason: "laptop" },
+  { action: "user.reset", at },
+  { action: "line.removed", at, line: "team", device: "laptop" },
+  { action: "line.removed", at, line: "team" },
+  { action: "newer.kind", at },
+];
+const CLOUD = [
+  ...["passkey.added", "passkey.removed", "passkey.reset", "passkey.counter_regressed"].map(
+    (action) => ({ action, at }),
+  ),
+  { action: "device.added", at, device: "desk", reason: "device_code" },
+  { action: "device.added", at, device: "desk", reason: "join_key" },
+];
+
+test("every notice, line for line", () => {
+  const drawn = (["en", "zh"] as const).map((language) => {
+    const text = `${noticesText(HUB, "the hub", language)}\n${noticesText(CLOUD, "the cloud", language)}`;
+    const file = new URL(`fixtures/notices.${language}.txt`, import.meta.url);
+    if (process.env["BATOLIN_TEST_WRITE"] === "1") writeFileSync(file, text);
+    assert.equal(text, readFileSync(file, "utf8"), language);
+    return text.split("\n");
+  });
+  assert.equal(drawn[0]?.length, drawn[1]?.length);
+  for (const l of drawn[1] ?? []) assert.ok(l === "" || l.startsWith("batolin: !! "), l);
+});
+
+// Fails if a name goes to the terminal as it came in one language and not in the other.
+test("a device's and a line's name: made visible in both", () => {
+  const evil = "x\u001b[2J\u202ey";
+  const notices = [
+    { action: "device.added", at, device: evil, reason: "device_code" },
+    { action: "confirm_key.revoked", at, device: evil, reason: evil },
+    { action: "line.removed", at, line: evil, device: evil },
+    { action: evil, at },
+  ];
+  for (const language of ["en", "zh"] as const) {
+    const text = noticesText(notices, "the hub", language);
+    for (const hidden of ["\u001b", "\u202e"]) assert.equal(text.includes(hidden), false, language);
+    assert.ok(text.includes("“x?[2J?y”"), language);
+  }
+});
+
+test("long in starting: in the person's language, English when that is not to be told", async () => {
+  const said = async (language: () => Promise<Language>) => {
+    const err = Object.assign(new PassThrough(), { isTTY: true });
+    slowStart(err, false, undefined, language).onSlowStart?.(1500);
+    await new Promise((r) => setImmediate(r));
+    return String(err.read());
+  };
+  assert.equal(await said(async () => "zh"), "batolin 还在启动，最多再等 2 秒\n");
+  const en = "batolin is still starting; waiting for it, 2 seconds more at most\n";
+  assert.equal(await said(async () => "en"), en);
+  assert.equal(await said(() => Promise.reject(new Error("no"))), en);
+});

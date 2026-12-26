@@ -135,6 +135,45 @@ describe("batolin seat add", () => {
     assert.equal((seatsOf(sb.home) ?? []).length, 1);
   });
 
+  // Fails if an OpenCode seat is not written as its adapter takes it, what its mode means is not
+  // said, or a session declares one before a person turned the host on, or one that writes.
+  it("opencode: its command, its model and mode; a session only once it is on, and reading", async (t) => {
+    const sb = await serve(t);
+    const cwd = join(realpathSync(sb.home), "work");
+    mkdirSync(cwd);
+    const env = { BATOLIN_HOME: sb.home, HOME: sb.home, PATH: "/usr/bin:/bin" };
+    const add = (name: string, more: string[], session = false) =>
+      cli(
+        ["seat", "add", name, "--host", "opencode", "--cwd", cwd, "--yes", ...more],
+        env,
+        "",
+        session,
+      );
+    const off = await add("one", [], true);
+    assert.notEqual(off.code, EXIT.ok);
+    assert.match(off.stderr, /own terminal/);
+    assert.equal((await cli(["account", "add", "--host", "opencode", "--yes"], env)).code, EXIT.ok);
+    const on = await add("one", [], true);
+    assert.equal(on.code, EXIT.ok, on.stderr);
+    assert.match(on.stderr, /reads any file you can read, and can send .* rules, not isolation/);
+    const writes = await add("two", ["--permission-mode", "edit"], true);
+    assert.notEqual(writes.code, EXIT.ok);
+    const mine = await add("two", ["--permission-mode", "full", "--model", "acme/large"]);
+    assert.equal(mine.code, EXIT.ok, mine.stderr);
+    assert.match(mine.stderr, /runs commands, .* without asking, as you/);
+    const starts = (seatsOf(sb.home) as { start: Record<string, unknown> }[]).map((s) => s.start);
+    assert.deepEqual(
+      starts.map((s) => [s["argv"], s["permission_mode"] ?? null, s["options"] ?? null]),
+      [
+        [["opencode"], null, null],
+        [["opencode"], "full", { model: "acme/large" }],
+      ],
+    );
+    const own = await add("three", ["--", "opencode", "--auto"]);
+    assert.equal(own.code, EXIT.usage);
+    assert.match(own.stderr, /opencode alone/);
+  });
+
   // Fails if the name of the seat's directory or account starts another line of what is asked, or
   // changes the terminal: a session can name both.
   it("an odd directory and account: shown on their line", async (t) => {

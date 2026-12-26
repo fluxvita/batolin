@@ -47,7 +47,7 @@ test("a Codex seat in no git repository is told of before it starts", (t) => {
     }),
   );
   assert.ok(config, JSON.stringify(problems));
-  const found = codexRepoChecks(config);
+  const found = codexRepoChecks("en", config);
   assert.deepEqual(
     found.map((f) => [f.level, f.code, f.message.split(" ").slice(0, 2).join(" ")]),
     [
@@ -74,7 +74,7 @@ test("a Codex seat's sandbox: why it cannot start, and what it does without", (t
     argv = ["codex"],
     home = join(root, "home"),
   ) =>
-    codexSandboxChecks([
+    codexSandboxChecks("en", [
       {
         line: "default",
         name: "dev",

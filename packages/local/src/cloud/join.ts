@@ -9,6 +9,8 @@
 // A device joins one cloud: a `cloud.json` for another cloud, or for another key, is refused
 // (`batolin device reset-key` first).
 
+import type { Language } from "../cli/words/catalogue.ts";
+import { type JoinWords, joinWords } from "../cli/words/device-join.ts";
 import { AbortedError, RequestError } from "../client.ts";
 import { type DeviceKey, deviceKey, readDeviceKey } from "../device-key.ts";
 import type { CloudAddress } from "./address.ts";
@@ -61,15 +63,13 @@ export function checkCode(thumbprint: string): string {
 /** Characters not seen as they are (a device name may have none; text is shown without). */
 export const UNSEEN = "\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Default_Ignorable_Code_Point}";
 
-export function deviceNameProblem(name: string): string | null {
-  if (name === "") return "the device name is empty";
+export function deviceNameProblem(name: string, language: Language): string | null {
+  const say = joinWords(language);
+  if (name === "") return say("name_empty");
   if (Buffer.byteLength(name) > DEVICE_NAME_MAX_BYTES) {
-    return `the device name is over ${DEVICE_NAME_MAX_BYTES} bytes`;
+    return say("name_long", { bytes: String(DEVICE_NAME_MAX_BYTES) });
   }
-  if (new RegExp(`[${UNSEEN}]`, "u").test(name)) {
-    return "the device name has characters that are not seen as they are";
-  }
-  return null;
+  return new RegExp(`[${UNSEEN}]`, "u").test(name) ? say("name_unseen") : null;
 }
 
 export interface JoinOptions {
@@ -81,6 +81,8 @@ export interface JoinOptions {
   /** A join key (from standard input), or null for the device code flow. */
   joinKey: string | null;
   signal: AbortSignal;
+  /** The command's: English until it is said in Chinese whole (decision 0054). */
+  language: Language;
   /** Called once the person has a user code to enter (the device code flow only). */
   onPending: (p: Pending) => void;
   /** Stands in for fetch in tests. */
@@ -103,9 +105,13 @@ export interface Joined {
  * (access_denied with its batolin_error, expired_token, invalid_grant, …), unreachable.
  */
 export async function joinCloud(o: JoinOptions): Promise<Joined> {
+  const say = joinWords(o.language);
   const { dir: place, cloud: state } = theRegistration(o.home);
   if (state.kind === "unusable") {
-    throw new RequestError({ code: "bad_request", message: state.reason });
+    throw new RequestError({
+      code: "bad_request",
+      message: say("record_unusable", { why: state.reason }),
+    });
   }
   if (state.kind === "present") {
     const had = state.file;
@@ -113,14 +119,14 @@ export async function joinCloud(o: JoinOptions): Promise<Joined> {
     if (key.kind === "unusable") {
       throw new RequestError({
         code: "bad_request",
-        message: `the device key is refused: ${key.reason} (batolin doctor)`,
+        message: say("device_key_refused", { why: key.reason }),
       });
     }
     const mine = key.kind === "present" ? key.key.thumbprint : null;
     if (had.origin === o.address.origin && had.device_id === mine) {
       return { file: had, already: true };
     }
-    throw leaveFirst(o.home, had, `batolin device join ${o.address.origin}`);
+    throw leaveFirst(o.home, had, `batolin device join ${o.address.origin}`, o.language);
   }
   const dir = newRegistrationDir(o.home);
   const key = deviceKey(dir);
@@ -142,6 +148,7 @@ export async function joinCloud(o: JoinOptions): Promise<Joined> {
 
 /** The device code flow: authorized, shown, polled until confirmed; the device id. */
 async function deviceCode(o: JoinOptions, key: DeviceKey, client: TokenClient): Promise<string> {
+  const say = joinWords(o.language);
   const now = o.now ?? Date.now;
   const sleep = o.sleep ?? abortableSleep;
   const started = await client.post(o.address.deviceAuthorization, {
@@ -150,7 +157,7 @@ async function deviceCode(o: JoinOptions, key: DeviceKey, client: TokenClient): 
     device_name: o.name,
   });
   stopIfAborted(o.signal);
-  if (started.kind !== "ok") throw refusal(started, "the cloud did not take the device");
+  if (started.kind !== "ok") throw refusal(started, "cloud_refused", say);
   const b = started.body;
   const { device_code: code, user_code: userCode } = b;
   const uri = b["verification_uri"];
@@ -164,7 +171,7 @@ async function deviceCode(o: JoinOptions, key: DeviceKey, client: TokenClient): 
     !Number.isSafeInteger(expiresIn) ||
     expiresIn <= 0
   ) {
-    throw new RequestError({ code: "unreachable", message: "not a device authorization reply" });
+    throw new RequestError({ code: "unreachable", message: say("bad_authorization") });
   }
   let interval =
     typeof b["interval"] === "number" && Number.isSafeInteger(b["interval"]) && b["interval"] > 0
@@ -183,7 +190,7 @@ async function deviceCode(o: JoinOptions, key: DeviceKey, client: TokenClient): 
     if (now() >= deadline) {
       throw new RequestError({
         code: "expired_token",
-        message: "the user code expired before it was confirmed; run the command again",
+        message: say("expired_cloud"),
       });
     }
     const sent = now();
@@ -194,19 +201,20 @@ async function deviceCode(o: JoinOptions, key: DeviceKey, client: TokenClient): 
     });
     // A request does not take the signal: an interrupt during it is seen here.
     stopIfAborted(o.signal);
-    if (reply.kind === "ok") return deviceIdFrom(reply.body, key, sent);
+    if (reply.kind === "ok") return deviceIdFrom(reply.body, key, sent, say);
     if (reply.kind === "error" && reply.error === "authorization_pending") continue;
     // RFC 8628 3.5: the interval grows by 5 s.
     if (reply.kind === "error" && reply.error === "slow_down") {
       interval += 5;
       continue;
     }
-    throw refusal(reply, "the device was not approved");
+    throw refusal(reply, "not_approved", say);
   }
 }
 
 /** The join key grant: the key redeemed at once; the device id. */
 async function joinKey(o: JoinOptions, key: DeviceKey, client: TokenClient): Promise<string> {
+  const say = joinWords(o.language);
   const sent = (o.now ?? Date.now)();
   const reply = await client.post(o.address.tokenEndpoint, {
     grant_type: JOIN_KEY_GRANT,
@@ -214,29 +222,41 @@ async function joinKey(o: JoinOptions, key: DeviceKey, client: TokenClient): Pro
     device_jwk: JSON.stringify(publicJwk(key.jwk)),
     device_name: o.name,
   });
-  if (reply.kind !== "ok") throw refusal(reply, "the join key was not taken");
-  return deviceIdFrom(reply.body, key, sent);
+  if (reply.kind !== "ok") throw refusal(reply, "key_refused", say);
+  return deviceIdFrom(reply.body, key, sent, say);
 }
 
 /** The device id of a token reply, which must be this device's; the token is dropped. */
-function deviceIdFrom(body: Record<string, unknown>, key: DeviceKey, sent: number): string {
+function deviceIdFrom(
+  body: Record<string, unknown>,
+  key: DeviceKey,
+  sent: number,
+  say: JoinWords,
+): string {
   const token = tokenFrom(body, key, sent);
-  if (typeof token === "string") throw new RequestError({ code: "unreachable", message: token });
+  if (typeof token === "string") {
+    throw new RequestError({ code: "unreachable", message: say("bad_token", { why: token }) });
+  }
   return token.deviceId;
 }
 
 /** A reply that is not a success, as the command's error: the cloud's code and reason. */
-function refusal(reply: Exclude<OAuthReply, { kind: "ok" }>, what: string): RequestError {
+function refusal(
+  reply: Exclude<OAuthReply, { kind: "ok" }>,
+  what: "cloud_refused" | "not_approved" | "key_refused",
+  say: JoinWords,
+): RequestError {
   if (reply.kind === "unreachable") {
     // A certificate TLS does not trust (5.11): a LAN hub's is self-signed. Only said: the public
     // flow is never left for the LAN one on a TLS failure (a man in the middle would choose it).
-    const lan = reply.untrusted === true ? "; if this is a LAN hub, add --lan" : "";
-    return new RequestError({ code: "unreachable", message: `${what}: ${reply.reason}${lan}` });
+    const said = say(what, { why: reply.reason });
+    const message = reply.untrusted === true ? say("add_lan", { said }) : said;
+    return new RequestError({ code: "unreachable", message });
   }
   const why = reply.batolinError === null ? "" : ` (${reply.batolinError})`;
   return new RequestError({
     code: reply.error,
-    message: `${what}: ${reply.description ?? reply.error}${why}`,
+    message: say(what, { why: `${reply.description ?? reply.error}${why}` }),
     ...(reply.batolinError === null ? {} : { batolin_error: reply.batolinError }),
     ...(reply.retryAfterS === null ? {} : { retry_after: reply.retryAfterS }),
   });

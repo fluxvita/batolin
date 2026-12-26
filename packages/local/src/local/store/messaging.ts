@@ -97,6 +97,14 @@ export function knownUndelivered(d: Pick<Delivery, "stage" | "told" | "again">):
   return d.stage === "failed" && d.told > 0 && d.again !== 1;
 }
 
+/** A message of a person, and when the turn it went into began. */
+export interface PersonTurn {
+  messageId: string;
+  line: string;
+  seat: string;
+  started: string;
+}
+
 /** One delivery handed over: which, and with what mode. */
 export interface Handed {
   messageId: string;
@@ -347,6 +355,37 @@ export class Messaging {
         d.urgent === true ? 1 : 0,
       );
     }
+  }
+
+  /**
+   * The messages of a person whose turn began at `from` or later and that are finished (4.14
+   * "结束"), of one seat or of all: whose turn's end is looked for (`turn_ended`).
+   */
+  personTurns(from: string, at: { line: string; seat: string } | null): PersonTurn[] {
+    return this.db
+      .prepare(
+        `SELECT message_id AS messageId, line, seat, turn_started_at AS started FROM deliveries
+         WHERE sender LIKE 'person:%' AND turn_started_at >= ?
+           AND (stage = 'confirmed' OR (stage = 'handed' AND awaits_ack = 0))
+           ${at === null ? "" : "AND line = ? AND seat = ?"} ORDER BY message_id`,
+      )
+      .all(from, ...(at === null ? [] : [at.line, at.seat])) as unknown as PersonTurn[];
+  }
+
+  /**
+   * Whether `seat` answered the message: with one that has it as `reply_to`, whatever it says it is
+   * (`mark`), but for one that did not arrive.
+   */
+  answeredBy(line: string, seat: string, messageId: string): boolean {
+    const r = this.db
+      .prepare(
+        `SELECT 1 FROM messages m
+         WHERE m.line = ? AND m.reply_to = ? AND m.from_kind = 'seat' AND m.from_name = ?
+           AND NOT EXISTS (SELECT 1 FROM events e WHERE e.message_id = m.id
+             AND e.type IN ('rejected', 'not_sent', 'expired')) LIMIT 1`,
+      )
+      .get(line, messageId, seat);
+    return r !== undefined;
   }
 
   /** A message's deliveries. */

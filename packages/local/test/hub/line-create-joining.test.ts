@@ -145,7 +145,7 @@ describe("line.create's joining on a LAN hub, end to end (5.10)", () => {
       proposal_id: string;
     };
     const shown = result(await ch.ask("proposal.show", { proposal_id: id }));
-    const page = confirmPage(shown["content"] as Record<string, unknown>).join("\n");
+    const page = confirmPage(shown["content"] as Record<string, unknown>, "en").join("\n");
     assert.match(page, /the device "box" \(check code [0-9A-Z-]+\), which submitted it, joins it/);
     assert.deepEqual(result(await r.decide(ch, r.members.admin, id, "confirm")), {
       state: "confirmed",

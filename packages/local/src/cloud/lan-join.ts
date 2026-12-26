@@ -15,6 +15,8 @@
 // person, which is what the check code is for.
 
 import { createHash, randomBytes } from "node:crypto";
+import type { Language } from "../cli/words/catalogue.ts";
+import { type JoinWords, joinWords } from "../cli/words/device-join.ts";
 import { AbortedError, RequestError } from "../client.ts";
 import type { PublicJwk } from "../confirm-key.ts";
 import { type DeviceKey, deviceKey, readDeviceKey } from "../device-key.ts";
@@ -49,6 +51,8 @@ const USER_CODE = /^[BCDFGHJKLMNPQRSTVWXZ]{4}-[BCDFGHJKLMNPQRSTVWXZ]{4}$/;
 export const WITHDRAW_MS = 15_000;
 
 export interface LanJoinOptions {
+  /** The command's: English until it is said in Chinese whole (decision 0054). */
+  language: Language;
   /** The checked data directory. */
   home: string;
   /** The hub's address, https://host:port. */
@@ -122,12 +126,17 @@ export interface LanJoined {
 export function joinedAlready(
   home: string,
   origin: string,
-  account: string | null = null,
+  account: string | null,
+  language: Language,
 ): LanJoined | null {
+  const say = joinWords(language);
   const address = cloudAddress(origin);
   const { dir, cloud: state } = theRegistration(home);
   if (state.kind === "unusable") {
-    throw new LanJoinError({ code: "bad_request", message: state.reason });
+    throw new LanJoinError({
+      code: "bad_request",
+      message: say("record_unusable", { why: state.reason }),
+    });
   }
   if (state.kind !== "present") return null;
   const had = state.file;
@@ -140,14 +149,21 @@ export function joinedAlready(
     return { file: had, already: true, here: own !== null };
   }
   const into = account === null ? "" : ` --account ${account}`;
-  throw leaveFirst(home, had, `batolin device join --lan ${shownAddress(address.origin)}${into}`);
+  throw leaveFirst(
+    home,
+    had,
+    `batolin device join --lan ${shownAddress(address.origin)}${into}`,
+    language,
+  );
 }
 
 /** Joins the LAN hub at `o.origin` and writes cloud.json; or finds it joined already. */
 export async function joinLan(o: LanJoinOptions): Promise<LanJoined> {
+  const language = o.language;
+  const say = joinWords(language);
   const address = cloudAddress(o.origin);
   if (o.rejoin === undefined) {
-    const had = joinedAlready(o.home, o.origin, o.account);
+    const had = joinedAlready(o.home, o.origin, o.account, language);
     if (had !== null) return had;
   }
   const now = o.now ?? Date.now;
@@ -171,26 +187,25 @@ export async function joinLan(o: LanJoinOptions): Promise<LanJoined> {
     rejoin: o.rejoin === undefined ? "false" : "true",
   });
   stopIfAborted(o.signal);
-  if (committed.kind !== "ok") throw refusal(committed, "the hub did not take the join");
+  if (committed.kind !== "ok") throw refusal(committed, "hub_refused", say);
   const { join_id: joinId, n_h: nH, network_id: networkId } = committed.body;
   if (typeof joinId !== "string" || typeof nH !== "string" || !isNetworkId(networkId)) {
-    throw unreachable("the hub's reply to the commit is not one");
+    throw unreachable(say("bad_commit"));
   }
   if (o.rejoin !== undefined && networkId !== had?.network_id) {
     throw new LanJoinError({
       code: "not_allowed",
-      message:
-        "this is another network than the one this device joined: join it anew (batolin device join --lan). Nothing was written",
+      message: say("other_network"),
     });
   }
   const pin = observing.pin();
-  if (pin === null) throw unreachable("no certificate was seen");
+  if (pin === null) throw unreachable(say("no_certificate"));
   const revealed = await post("/lan/join/reveal", {
     join_id: joinId,
     n_d: nD.toString("base64url"),
   });
   stopIfAborted(o.signal);
-  if (revealed.kind !== "ok") throw refusal(revealed, "the hub did not take the join");
+  if (revealed.kind !== "ok") throw refusal(revealed, "hub_refused", say);
   const b = revealed.body;
   const { device_code: code, user_code: userCode, check_code: given } = b;
   const expiresIn = b["expires_in"];
@@ -203,7 +218,7 @@ export async function joinLan(o: LanJoinOptions): Promise<LanJoined> {
     !Number.isSafeInteger(expiresIn) ||
     expiresIn <= 0
   ) {
-    throw unreachable("the hub's reply to the reveal is not one");
+    throw unreachable(say("bad_reveal"));
   }
   // Computed here over what this device saw: a hub in the middle shows another.
   let checkCode: string;
@@ -216,13 +231,12 @@ export async function joinLan(o: LanJoinOptions): Promise<LanJoined> {
       nH,
     });
   } catch {
-    throw unreachable("the hub's n_h is not 32 bytes");
+    throw unreachable(say("bad_n_h"));
   }
   if (checkCode !== given) {
     throw new LanJoinError({
       code: "bad_credential",
-      message:
-        "the hub's check code is not the one this device computed: something between this device and the hub changed what was sent. Nothing was written",
+      message: say("other_code"),
     });
   }
   let interval =
@@ -246,7 +260,7 @@ export async function joinLan(o: LanJoinOptions): Promise<LanJoined> {
     if (now() >= deadline) {
       throw new LanJoinError({
         code: "expired_token",
-        message: "the user code expired before it was approved; run the command again",
+        message: say("expired_hub"),
       });
     }
     sent = now();
@@ -267,23 +281,24 @@ export async function joinLan(o: LanJoinOptions): Promise<LanJoined> {
       interval = Math.min(interval + 5, MAX_INTERVAL_S);
       continue;
     }
-    throw refusal(reply, "the device was not approved");
+    throw refusal(reply, "not_approved", say);
   }
   const token = tokenFrom(body, key, sent);
-  if (typeof token === "string") throw unreachable(token);
+  if (typeof token === "string") throw unreachable(say("bad_token", { why: token }));
   // From here the device is registered: anything that stops the join withdraws it. Not a
   // rejoin's: that device was the account's before, and stays so; nothing is written.
   const withdraw = async (why: string): Promise<never> => {
     if (o.rejoin !== undefined) {
       throw new LanJoinError({
         code: "not_allowed",
-        message: `${why}: cloud.json is as it was`,
+        message: say("as_it_was", { why }),
       });
     }
     // The epoch the token reply gave, when it gave one (a hub.moved must be later).
     const given = body["epoch"];
     const done = await withdrawDevice(address, key, token.token, pin, {
       networkId,
+      language,
       epoch: typeof given === "number" && Number.isSafeInteger(given) ? given : 0,
       now,
       // A withdrawal begun on an interruption stops on the next one; else on the first.
@@ -294,32 +309,32 @@ export async function joinLan(o: LanJoinOptions): Promise<LanJoined> {
       ...(o.withdrawing === undefined ? {} : { waiting: o.withdrawing }),
     });
     throw new LanJoinError(
-      { code: "not_allowed", message: `${why}${withdrawalSaid(done)}` },
+      { code: "not_allowed", message: withdrawalSaid(why, done, language) },
       true,
       done.kind === "withdrawn",
     );
   };
   // Interrupted once approved (Ctrl-C between the token and cloud.json): not recognized (5.11).
-  if (o.signal.aborted) return withdraw("interrupted once approved");
+  if (o.signal.aborted) return withdraw(say("why_interrupted"));
   if (body["fingerprint"] !== pin.fingerprint) {
-    return withdraw("the hub's token reply names another certificate than the one this join saw");
+    return withdraw(say("why_certificate"));
   }
   if (body["network_id"] !== networkId) {
-    return withdraw("the hub's token reply names another network than the commit gave");
+    return withdraw(say("why_network"));
   }
   const account = body["account"];
   const epoch = body["epoch"];
   if (typeof account !== "string" || !/^lan:[a-z0-9][a-z0-9._-]{0,31}$/.test(account)) {
-    return withdraw("the hub's token reply names no account");
+    return withdraw(say("why_no_account"));
   }
   if (typeof epoch !== "number" || !Number.isSafeInteger(epoch) || epoch < 1) {
-    return withdraw("the hub's token reply gives no epoch");
+    return withdraw(say("why_no_epoch"));
   }
   if (o.rejoin !== undefined) {
     // Its account is the one it was: not asked about again (5.11).
   } else if (o.account !== null) {
     if (o.account !== account) {
-      return withdraw(`approved into ${account}, not ${o.account} (--account)`);
+      return withdraw(say("why_other_account", { account, wanted: o.account }));
     }
   } else {
     let yes = false;
@@ -329,7 +344,7 @@ export async function joinLan(o: LanJoinOptions): Promise<LanJoined> {
       // Interrupted while asked: not recognized (5.11).
       yes = false;
     }
-    if (!yes) return withdraw(`approved into ${account}, which was not recognized`);
+    if (!yes) return withdraw(say("why_not_yours", { account }));
   }
   const file: CloudFile = {
     ...(had ?? {}),
@@ -438,6 +453,8 @@ async function withdrawOnce(
 }
 
 export interface WithdrawOptions {
+  /** The command's: English until it is said in Chinese whole (decision 0054). */
+  language: Language;
   /** What the join saw of the network (5.11): to check a hub.moved against. */
   networkId: string;
   epoch: number;
@@ -552,11 +569,9 @@ export async function withdrawDevice(
     }
     if (now() + wait > deadline) return { kind: "not_done", stopped: false };
     o.waiting?.(
-      `${
-        t.kind === "moving"
-          ? "the hub is handing over: withdrawing this device again once it is done"
-          : "the hub does not answer: withdrawing this device again"
-      }, until ${until} at most; stopping now (Ctrl-C again) leaves this device valid on the hub`,
+      joinWords(o.language)(t.kind === "moving" ? "again_moving" : "again_silent", {
+        time: until,
+      }),
     );
     try {
       await sleep(wait, stop);
@@ -568,22 +583,16 @@ export async function withdrawDevice(
 }
 
 /** What the person is told of a withdrawal (5.11): done, refused (as the hub said), or not. */
-export function withdrawalSaid(w: Withdrawal): string {
-  if (w.kind === "withdrawn") {
-    return ": this device withdrew itself, nothing was written; join again (batolin device reset-key first)";
-  }
-  const still = ", and this device could not withdraw itself: it is still valid on the hub";
-  if (w.kind === "refused" && w.code === "not_allowed") {
-    // The administrator's last device, say: a revocation from another device is refused alike.
-    return `${still} (the hub refused: not_allowed${w.message === "" ? "" : `, ${w.message}`})`;
-  }
-  const why =
-    w.kind === "refused"
-      ? ` (the hub refused: ${w.code})`
-      : w.stopped
-        ? " (stopped)"
-        : " (the hub did not take it in time)";
-  return `${still}${why}; have the account's owner revoke it from another device (batolin device revoke)`;
+export function withdrawalSaid(why: string, w: Withdrawal, language: Language): string {
+  const say = joinWords(language);
+  if (w.kind === "withdrawn") return say("withdrawn", { why });
+  if (w.kind === "not_done") return say(w.stopped ? "still_stopped" : "still_late", { why });
+  if (w.code !== "not_allowed") return say("still_refused", { why, code: w.code });
+  // The administrator's last device, say: a revocation from another device is refused alike, so
+  // it is not advised.
+  return w.message === ""
+    ? say("still_last", { why })
+    : say("still_last_why", { why, message: w.message });
 }
 
 function unreachable(message: string): LanJoinError {
@@ -591,12 +600,16 @@ function unreachable(message: string): LanJoinError {
 }
 
 /** A reply that is not a success, as the command's error: the hub's code and reason. */
-function refusal(reply: Exclude<OAuthReply, { kind: "ok" }>, what: string): LanJoinError {
-  if (reply.kind === "unreachable") return unreachable(`${what}: ${reply.reason}`);
+function refusal(
+  reply: Exclude<OAuthReply, { kind: "ok" }>,
+  what: "hub_refused" | "not_approved",
+  say: JoinWords,
+): LanJoinError {
+  if (reply.kind === "unreachable") return unreachable(say(what, { why: reply.reason }));
   const why = reply.batolinError === null ? "" : ` (${reply.batolinError})`;
   return new LanJoinError({
     code: reply.error,
-    message: `${what}: ${reply.description ?? reply.error}${why}`,
+    message: say(what, { why: `${reply.description ?? reply.error}${why}` }),
   });
 }
 

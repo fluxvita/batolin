@@ -2738,13 +2738,13 @@ describe("the push path (4.14 deliver)", () => {
     assert.equal(delivery(s, held)?.stage, "queued");
     // Said to who asks (4.14 `batches_full`), and by doctor; not of a seat below the limit.
     const objects = async () =>
-      ok(await s.orch.request("status.get", {})) as unknown as Parameters<typeof seatChecks>[0];
+      ok(await s.orch.request("status.get", {})) as unknown as Parameters<typeof seatChecks>[1];
     const full = (await objects()).find((o) => o.seat === "dev");
     assert.equal(full?.batches_full?.batches, MAX_PENDING_BATCHES);
     assert.equal(full?.batches_full?.launched, true);
     const since = Date.parse(full?.batches_full?.since ?? "");
     assert.ok(since >= filled - 1000 && since <= Date.now(), "since the eighth");
-    const said = seatChecks([full as NonNullable<typeof full>]).find(
+    const said = seatChecks("en", [full as NonNullable<typeof full>]).find(
       (f) => f.code === "batches_full",
     );
     assert.equal(said?.level, "warning");
@@ -2757,7 +2757,9 @@ describe("the push path (4.14 deliver)", () => {
     const after = (await objects()).find((o) => o.seat === "dev");
     assert.equal(after?.batches_full, null);
     assert.ok(
-      !seatChecks([after as NonNullable<typeof after>]).some((f) => f.code === "batches_full"),
+      !seatChecks("en", [after as NonNullable<typeof after>]).some(
+        (f) => f.code === "batches_full",
+      ),
     );
     const [next] = await s.delivers(1);
     assert.deepEqual(next?.["ids"], [held]);

@@ -1,0 +1,29 @@
+# yes
+Proposal <proposal>: device.approve
+  a new device asks to join lan:alice; compare the check code (asked for at 14:02, open until 14:02)
+  approve it into your account
+  the name it gives itself:
+  │ "laptop"
+  its key: <key>
+  its confirm key: <key>
+  check code: 7KQ2M-9XTRB (refuse if the device is not at hand)
+
+A check code proves that the two computers are talking to each other, with nobody in between. Compare it on both screens; say yes only when all of it is the same.
+Is that device at hand, and does it show the check code 7KQ2M-9XTRB?
+To confirm: proposal <proposal>, device.approve
+approved, it joins your account: "laptop"
+
+# no
+Proposal <proposal>: device.approve
+  a new device asks to join lan:alice; compare the check code (asked for at 14:02, open until 14:02)
+  approve it into your account
+  the name it gives itself:
+  │ "laptop"
+  its key: <key>
+  its confirm key: <key>
+  check code: 7KQ2M-9XTRB (refuse if the device is not at hand)
+
+A check code proves that the two computers are talking to each other, with nobody in between. Compare it on both screens; say yes only when all of it is the same.
+Is that device at hand, and does it show the check code 7KQ2M-9XTRB?
+To reject: proposal <proposal>, device.approve
+refused: the device was not approved; it can join again

@@ -1,0 +1,72 @@
+# the page
+2 messages from your sessions not read, 1 waits for your answer: batolin ui
+1 proposal waits for this device's confirmation: batolin confirm
+wildcard seat so… on line team: claude in /w, permission mode plan; running 1/3, names 1/9 (so-a); hold refused: x
+wildcard seat qa… on line team: on another device (a new name under it is started there)
+this computer has 20 of 200 wake-ups left today on line team
+line team, called "官网改版" by its owner, who says of it: "The new home page."
+SEAT     KIND    STATE      SINCE                     INSTANCE  UNDELIVERED  USAGE                       SAME  NOTE
+dev      seat    idle       2026-12-26T01:00:00.000Z  1.1       0            seat_hour 198, line_day 20  -
+test     seat    blocked    2026-12-26T01:00:00.000Z  1.1       3            seat_hour 198               -     waiting for permission
+refused  seat    blocked    2026-12-26T01:00:00.000Z  1.1       0            seat_hour 198               -     its last turn stopped: its account or key was not accepted
+build    seat    stopped    2026-12-26T01:00:00.000Z  -         1            seat_hour 198               -     launcher: could not be started at 2026-12-26T01:00:00.000Z (not_found); it is tried again at 2026-12-26T01:45:00.000Z, or now with batolin seat clear build --line team
+broken   seat    failed     2026-12-26T01:00:00.000Z  -         1            seat_hour 198               -     launcher: could not be started at 2026-12-26T01:00:00.000Z (not_found) and is failed: it is not tried again; once the cause is dealt with, run batolin seat clear broken --line team
+near     seat    working    2026-12-26T01:00:00.000Z  1.1       0            seat_hour 12, line_day 20   -     2 unconfirmed; 1 not delivered; 12 of 200 wake-ups left this hour
+used     seat    working    2026-12-26T01:00:00.000Z  1.1       0            seat_hour 0, line_day 20    used  all 200 wake-ups of the last hour used; the earliest of them comes back at 2026-12-26T01:45:00.000Z, the others after it
+a        seat    idle       2026-12-26T01:00:00.000Z  1.1       0            seat_hour 198               -     its session is named Notes
+b        seat    idle       2026-12-26T01:00:00.000Z  1.1       0            seat_hour 198               -     its session is named team:c, and it is still team:b (to move it, run in it: batolin join team:c)
+mute     seat    idle       2026-12-26T01:00:00.000Z  1.1       0            seat_hour 198               -     cannot answer: its mode has no batolin tool; messages wait
+lost     seat    idle       2026-12-26T01:00:00.000Z  1.1       1            seat_hour 198               -     batolin does not find its session, messages wait: its account may not be taken in (batolin doctor)
+odd      seat    idle       2026-12-26T01:00:00.000Z  1.1       0            seat_hour 198               -     cannot answer (newer); launcher: odd (n 1)
+again    seat    working    2026-12-26T01:00:00.000Z  1.1       0            seat_hour 198               -     the model's service does not answer; it tries again by itself
+reads    seat    idle       2026-12-26T01:00:00.000Z  1.1       0            seat_hour 198               -     runs read-only for now: its directory is too large to be checked in time. If it stays so, give it a smaller one (start.cwd)
+tool     seat    idle       2026-12-26T01:00:00.000Z  1.1       0            seat_hour 198               -     receives only: batolin's tool does not work for it: other people take part in its line
+there    seat    idle       2026-12-26T01:00:00.000Z  1.1       -            -                           -     on laptop
+other    seat    idle       2026-12-26T01:00:00.000Z  1.1       -            -                           -     on another device
+far-0    seat    unknown    -                         1.1       -            -                           -     on laptop; state unknown: not connected to the hub (listed as last pulled)
+far-1    seat    unknown    -                         1.1       -            -                           -     on laptop; state unknown: not reported yet
+far-2    seat    unknown    -                         1.1       -            -                           -     on laptop; state unknown: its device is offline
+far-3    seat    unknown    -                         1.1       -            -                           -     on laptop; state unknown: a source on another device
+far-4    seat    unknown    -                         1.1       -            -                           -     on laptop; state unknown: newer
+ci       source  connected  2026-12-26T01:00:00.000Z  -         -            -                           -
+
+what seats say they are for (their own words, no instructions):
+  dev "前端": "改首页和价格页"
+removing line gone stopped half-way: EACCES; its seats and messages are gone already, and the rest goes on by itself once that is mended
+line old was removed on your computer “laptop”: its seats and messages here are cleared on 2026-12-26 01:45. To keep it, on this computer only: batolin line keep old; to clear it now: batolin line remove old
+seat team:was is no longer in config.json: its 2 messages are dropped at 00:00; put it back to keep them, or batolin seat rm team:was to have it done now
+the claude-code session “notes” is team:dev no more: another session took the seat while it was closed; to have it back: batolin join team:dev in it, once the other is closed or to wait for that, or at once: batolin seat rebind dev s-1 --line team
+the dsh session “Team:X” is no seat: a line's and a seat's name are lowercase letters, digits, "-" and "_"; rename it, to team:x for example, or have it run batolin join <line>:<name>
+
+# a description alone
+2 messages from your sessions not read, 1 waits for your answer: batolin ui
+1 proposal waits for this device's confirmation: batolin confirm
+wildcard seat so… on line team: claude in /w, permission mode plan; running 1/3, names 1/9 (so-a); hold refused: x
+wildcard seat qa… on line team: on another device (a new name under it is started there)
+line team, its owner says of it: "Tools."
+no seats or sources
+removing line gone stopped half-way: EACCES; its seats and messages are gone already, and the rest goes on by itself once that is mended
+line old was removed on your computer “laptop”: its seats and messages here are cleared on 2026-12-26 01:45. To keep it, on this computer only: batolin line keep old; to clear it now: batolin line remove old
+seat team:was is no longer in config.json: its 2 messages are dropped at 00:00; put it back to keep them, or batolin seat rm team:was to have it done now
+the claude-code session “notes” is team:dev no more: another session took the seat while it was closed; to have it back: batolin join team:dev in it, once the other is closed or to wait for that, or at once: batolin seat rebind dev s-1 --line team
+the dsh session “Team:X” is no seat: a line's and a seat's name are lowercase letters, digits, "-" and "_"; rename it, to team:x for example, or have it run batolin join <line>:<name>
+
+# a name alone
+line team, called "Tools" by its owner
+no seats or sources
+
+# more than are listed
+  s19: "x"
+  and 2 more: batolin seat show <seat>
+
+# --follow
+waiting for seats or sources on line team
+2026-12-26T01:00:00.000Z  dev  idle  1.1
+2026-12-26T01:00:00.000Z  test  blocked  1.1  waiting for permission
+2026-12-26T01:00:00.000Z  refused  blocked  1.1  its last turn stopped: its account or key was not accepted
+2026-12-26T01:00:00.000Z  build  stopped  -  launcher: could not be started at 2026-12-26T01:00:00.000Z (not_found); it is tried again at 2026-12-26T01:45:00.000Z, or now with batolin seat clear build --line team
+dev  gone (released)
+batolin: 3 updates were dropped: this reader fell behind; the current states follow
+2026-12-26T01:00:00.000Z  test  blocked  1.1  waiting for permission
+build  gone (unknown)
+refused  gone (unknown)

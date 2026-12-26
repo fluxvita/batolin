@@ -326,7 +326,7 @@ export function apply(ctx, config = {}) {
         session_id: id,
         title: s.title,
         status: s.agent.status === "running" ? "running" : "idle",
-        cwd: typeof s.agent.session?.cwd === "string" ? s.agent.session.cwd : null,
+        cwd: typeof s.agent.session?.header?.cwd === "string" ? s.agent.session.header.cwd : null,
         tool: toolOf(s.agent),
       });
     }

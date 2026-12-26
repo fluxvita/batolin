@@ -26,6 +26,9 @@
       "suspicious": {
         "noExplicitAny": "error"
       },
+      "correctness": {
+        "noUndeclaredVariables": "error"
+      },
       "complexity": {
         "useLiteralKeys": "off"
       }

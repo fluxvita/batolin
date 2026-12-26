@@ -16,6 +16,7 @@ import { join } from "node:path";
 import type { AdapterEvent, AdapterHello } from "../claude-code/link.ts";
 import { type AdapterLink, type Connect, RequestError } from "../claude-code/link.ts";
 import type { DeliverEvent, InstanceRef, LaunchEvent, LaunchStart } from "../claude-code/types.ts";
+import { cwdPart } from "../claude-code/types.ts";
 import { hostCommand } from "../host-command.ts";
 import { AmbiguousRecord, TranscriptStreams } from "../transcript.ts";
 import { type BatchOptions, type BatchResult, runBatch, SESSION_ID } from "./batch.ts";
@@ -310,19 +311,28 @@ export class CodexAdapter {
     const controller = new AbortController();
     if (event.resume !== null) this.batches.set(event.resume, controller);
     let reported: Promise<unknown> = Promise.resolve();
-    const result = await this.runOne(
-      {
-        ...info,
-        resume: event.resume,
-        prompt: event.start.prompt.trim() === "" ? DEFAULT_START_PROMPT : event.start.prompt,
-        onRead: (id) => {
-          this.batches.set(id, controller);
-          this.launched.set(id, info);
-          reported = this.reportStarted(event, id);
+    let result: BatchResult;
+    try {
+      result = await this.runOne(
+        {
+          ...info,
+          resume: event.resume,
+          prompt: event.start.prompt.trim() === "" ? DEFAULT_START_PROMPT : event.start.prompt,
+          onRead: (id) => {
+            this.batches.set(id, controller);
+            this.launched.set(id, info);
+            reported = this.reportStarted(event, id);
+          },
         },
-      },
-      controller,
-    );
+        controller,
+      );
+    } catch (error) {
+      // Not left as running, or the session could never be gone on with; and nothing of it runs on
+      // beside the next. The link reports it.
+      controller.abort();
+      for (const [id, c] of this.batches) if (c === controller) this.batches.delete(id);
+      throw error;
+    }
     await reported;
     if (!result.read) {
       const why = result.error ?? "Codex did not take the first batch";
@@ -435,7 +445,29 @@ export class CodexAdapter {
     controller: AbortController,
   ): Promise<void> {
     // A person may have this session open in Codex's TUI: exec does not say so (item 2).
-    const batch = this.runOne({ ...info, resume: id, prompt: event.text }, controller);
+    let read = false;
+    const onRead = () => {
+      read = true;
+    };
+    const run = async () =>
+      this.runOne({ ...info, resume: id, prompt: event.text, onRead }, controller);
+    // Nobody else hears of what it throws (#919): the adapter would end, and its other seats' turns
+    // with it. Sent again only where the session did not have it yet. That holds because runBatch
+    // throws nothing once Codex is started: from then on the message may be in the session, seen or
+    // not.
+    const batch = run().catch((error: unknown): BatchResult => {
+      controller.abort();
+      return {
+        ...{ sessionId: read ? id : null, read, failure: read ? null : "not_started" },
+        ...{ turn: read ? "failed" : null, turnFailure: read ? "unknown" : null },
+        ...{
+          timedOut: false,
+          exit: null,
+          signal: null,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      };
+    });
     await this.reportState(id);
     const result = await batch;
     if (!result.read) {
@@ -490,6 +522,8 @@ export class CodexAdapter {
             status: null,
             state: null,
             host_env: this.envOf(i.session_id),
+            // Each batch runs there.
+            ...cwdPart(this.launched.get(i.session_id)?.cwd),
           })),
         listed: [],
       });
