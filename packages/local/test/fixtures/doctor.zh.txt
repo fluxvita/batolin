@@ -5,8 +5,8 @@
 电脑的密钥：还没有（这台电脑加入时生成）
 云端：没有加入
 规则和 config.json：没有问题
-内置适配器：claude-code running（pid 4250）
-内置适配器：codex unavailable
+内置适配器：claude-code 在运行（pid 4250）
+内置适配器：codex 用不了
 适配器：1 个在线
   claude-code 2.1.0（内置），2026-12-26T01:00:01.000Z 起在线
 错误：连接太多：你自己在会话外的命令（最多 256 个）。只查得了后台进程的情况。关掉占着连接的程序，或者执行 batolin local stop，再执行一次这条命令
@@ -32,6 +32,36 @@
 # cloud_is
 云端：没有加入
 云端：不清楚（后台进程太旧）
+# state_connecting
+正在连
+# state_connected
+已连上
+# state_offline
+没有连上
+# state_replaced
+已由另一个连接接替
+# state_revoked
+已吊销
+# state_reregister_required
+要重新登记
+# state_not_admitted
+没有被接纳
+# state_unusable
+用不了
+# builtin_running
+在运行
+# builtin_starting
+正在启动
+# builtin_backoff
+稍后再试
+# builtin_unavailable
+用不了
+# builtin_disabled
+已停用
+# builtin_stopping
+正在停下
+# builtin_waiting_external
+在等外部的适配器断开
 # rules_ok
 规则和 config.json：没有问题
 # rules_problems

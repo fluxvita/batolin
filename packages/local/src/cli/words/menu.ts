@@ -28,6 +28,7 @@ export const en = {
     "the system does not let this command reach batolin (EPERM). It seems to run in a sandbox, from which batolin cannot be reached.",
   interrupted: "interrupted",
 
+  failed: "{code}: {why}",
   usage_wrong: "usage: {why}",
   usage: "usage: {usage}",
   dash_value:
@@ -62,6 +63,7 @@ export const zh: Chinese<typeof en> = {
   ],
   interrupted: ["d512d96e", "已中断"],
 
+  failed: ["5204e227", "{why}\n错误码：{code}"],
   usage_wrong: ["18e3316b", "用法不对：{why}"],
   usage: ["821cda10", "用法：{usage}"],
   dash_value: [
