@@ -2354,6 +2354,29 @@ const backend: UiBackend = {
             );
           });
         }
+        const demoAdapters = (localStatusSnapshot()["adapters"] as Record<string, unknown>[]) ?? [];
+        for (const targetName of [name, ...(others ?? [])]) {
+          if (targetName === "ui") continue;
+          const tObj = l.objects.get(targetName);
+          if (tObj === undefined || !("instance" in tObj) || tObj["instance"] === null) continue;
+          const tRelayed = typeof tObj["device_name"] === "string" && tObj["device_name"] !== LOCAL;
+          if (tRelayed) continue;
+          const tState = tObj["state"];
+          if (tState === "blocked" || tState === "failed" || tState === "stopped") continue;
+          const tHost = typeof tObj["host"] === "string" ? tObj["host"] : "";
+          const tAd = demoAdapters.find((a) => a["host"] === tHost);
+          if (tAd !== undefined && tAd["transcript"] === false) continue;
+          later(160, () => {
+            record(l, {
+              type: "turn_ended",
+              line: l.name,
+              seat: targetName,
+              subject: `seat.${targetName}`,
+              message_id: msg.id,
+              instance: "1.1",
+            });
+          });
+        }
         return {
           id: msg.id,
           duplicate: false,
