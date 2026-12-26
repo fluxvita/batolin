@@ -2945,6 +2945,20 @@ describe("the push path (4.14 deliver)", () => {
     assert.deepEqual(pushOf(s), ["turn"]);
   });
 
+  // Fails if what up to 0.4.0 was judged of a seat whose batches each go to a process of their own
+  // keeps its push off when its adapter comes back.
+  it("judged to skip confirmation, of a per_batch host: push comes back", async (t) => {
+    const s = await pushable(t);
+    const seq = s.store.identities.seat("default", "dev")?.instance?.seq as number;
+    s.store.identities.setSkipsConfirmation(seq, "skip_permission_declared");
+    s.a.conn.close();
+    await until(() => s.local.adapters?.online("claude-code") === false);
+    const b = await s.adapter({ ...DECLARATION, instances: "per_batch" });
+    await b.event("instances");
+    assert.deepEqual(pushOf(s), ["now", "turn"]);
+    assert.equal(s.store.identities.instance(seq)?.skipsConfirmation, null);
+  });
+
   // Fails if a seat judged to skip confirmation is forgotten across a restart of the local
   // process: its adapter attaching again would turn push back on.
   it("judged to skip confirmation, then a restart: push stays off", async (t) => {
