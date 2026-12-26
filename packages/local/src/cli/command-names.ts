@@ -89,6 +89,7 @@ export const COMMAND_NAMES: readonly string[] = [
   "send",
   "session ls",
   "start",
+  "stats",
   "status",
   "statusline install",
   "statusline run",

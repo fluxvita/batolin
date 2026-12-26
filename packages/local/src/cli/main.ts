@@ -87,6 +87,7 @@ import { seatUnregister } from "./commands/seat-unregister.ts";
 import { send } from "./commands/send.ts";
 import { sessionLs } from "./commands/session-ls.ts";
 import { start } from "./commands/start.ts";
+import { stats } from "./commands/stats.ts";
 import { seatShow, status, wait } from "./commands/status.ts";
 import { statuslineRun } from "./commands/statusline.ts";
 import { statuslineInstall, statuslineUninstall } from "./commands/statusline-setup.ts";
@@ -125,6 +126,7 @@ export const COMMANDS: readonly Command[] = [
   guideRules,
   guideSkill,
   hookClaudeCode,
+  stats,
   statuslineRun,
   statuslineInstall,
   statuslineUninstall,
