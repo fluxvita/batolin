@@ -162,9 +162,13 @@ export function deviceResetKeyCommand(deps: ResetKeyDeps = {}): Command {
                 "the revocation is not confirmed yet; nothing changed, the old key stays in use " +
                 "(the proposal can still be confirmed; run this again afterwards)",
               expiredMessage:
-                `${upstreamForEnv(ctx.env)} cannot be reached and the revocation's proposal has expired; nothing ` +
-                "changed, the old key stays in use. If it was confirmed meanwhile, run this " +
+                `${upstreamForEnv(ctx.env)} cannot be reached, and the time to confirm the revocation is over; nothing ` +
+                "changed on this computer, the old key stays in use. If it was confirmed elsewhere in time, run this " +
                 "again once connected: the device is then seen revoked",
+              offlineTimeoutMessage:
+                `${upstreamForEnv(ctx.env)} cannot be reached, so it is not known whether the revocation was ` +
+                "confirmed; nothing changed on this computer, the old key stays in use. Run this " +
+                "again once connected",
             },
             deps,
           );
