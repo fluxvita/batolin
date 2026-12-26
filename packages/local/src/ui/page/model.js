@@ -2,6 +2,7 @@
 // "看到什么"), as plain data: rows of strings the page then puts in as text. No DOM here, so the
 // tests run it in Node.
 
+import { describeReplyBlocked, resolveSeatSandbox } from "./capabilities.js";
 import { quoted } from "./text.js";
 
 /**
@@ -201,11 +202,42 @@ function usageLeft(u) {
 }
 
 /**
+ * Formats an `open` command (`{ argv, env }`, spec §4.14) into a single shell line for display.
+ * @param {unknown} raw
+ * @returns {string | null}
+ */
+function formatOpenCommand(raw) {
+  if (raw === null || raw === undefined || typeof raw !== "object") return null;
+  const obj = /** @type {{ argv?: unknown, env?: unknown }} */ (raw);
+  if (!Array.isArray(obj.argv) || obj.argv.length === 0) return null;
+  const words = obj.argv.filter((w) => typeof w === "string");
+  if (words.length !== obj.argv.length) return null;
+  /** @param {string} w */
+  const q = (w) => (/^[A-Za-z0-9._/:=-]+$/.test(w) ? w : `'${w.replaceAll("'", "'\\''")}'`);
+  /** @type {string[]} */
+  const envParts = [];
+  if (obj.env !== null && typeof obj.env === "object" && !Array.isArray(obj.env)) {
+    for (const [k, v] of Object.entries(/** @type {Record<string, unknown>} */ (obj.env))) {
+      if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && typeof v === "string") {
+        envParts.push(`${k}=${q(v)}`);
+      }
+    }
+  }
+  return [...envParts, ...words.map(q)].join(" ");
+}
+
+/**
  * One seat's or source's row: the cells, by heading, as text.
  * @param {Record<string, unknown>} o a state object (4.14)
+ * @param {{
+ *   line?: string | null,
+ *   adapters?: readonly unknown[] | null,
+ *   wildcardSeats?: readonly Record<string, unknown>[] | null,
+ *   replyBlockedCause?: string | null,
+ * }} [opts]
  * @returns {{ name: string, kind: "seat" | "source", cells: [string, string][] }}
  */
-export function seatRow(o) {
+export function seatRow(o, opts = {}) {
   const name = String(o["seat"]);
   const usage = /** @type {{ limit: string, left: number, max?: number }[]} */ (o["usage"] ?? []);
   const usageText = usage.map(usageLeft).join(", ") || "-";
@@ -221,24 +253,59 @@ export function seatRow(o) {
   }
   const launcher = /** @type {{ code?: string } | null} */ (o["launcher"]);
   const mismatch = o["name_mismatch"];
+  const sandbox = resolveSeatSandbox(o, opts);
+  const rb = describeReplyBlocked(o["reply_blocked"], { cause: opts.replyBlockedCause ?? null });
+  const openLine = formatOpenCommand(o["open"]);
+  const rawTitle = typeof o["title"] === "string" && o["title"] !== "" ? o["title"] : null;
+  const rawAbout = typeof o["about"] === "string" && o["about"] !== "" ? o["about"] : null;
+  const titleCell =
+    rawTitle === null
+      ? "-"
+      : o["title_by"] === "session"
+        ? `${quoted(rawTitle)} (written by session)`
+        : quoted(rawTitle);
+  const aboutCell =
+    rawAbout === null
+      ? "-"
+      : o["about_by"] === "session"
+        ? `${quoted(rawAbout)} (written by session)`
+        : quoted(rawAbout);
+  const titleRows =
+    rawTitle === null ? /** @type {[string, string][]} */ ([]) : [["title", titleCell]];
+  const aboutRows =
+    rawAbout === null ? /** @type {[string, string][]} */ ([]) : [["about", aboutCell]];
+  /** @type {[string, string][]} */
+  const cells = [
+    ["state", String(o["state"])],
+    ...titleRows,
+    ...aboutRows,
+    ["host", text(o["host"])],
+    ...(sandbox !== null
+      ? [
+          /** @type {[string, string]} */ ([
+            sandbox.isSandbox ? "sandbox" : "permission mode",
+            sandbox.mode,
+          ]),
+        ]
+      : []),
+    ["session", text(o["session_name"] ?? o["session_id"])],
+    ["account", text(o["account"])],
+    ["running", o["instance"] === null ? "no" : "yes"],
+    ["waiting for", text(o["waiting_for"])],
+    ...(rb !== null ? [/** @type {[string, string]} */ (["reply", rb.fullText])] : []),
+    ["usage", usageText],
+    [
+      "queued",
+      `${Number(o["undelivered"] ?? 0)} undelivered, ${Number(o["unconfirmed"] ?? 0)} unconfirmed`,
+    ],
+    ["name", typeof mismatch === "string" ? `session named ${mismatch}, not ${name}` : "-"],
+    ["launcher", launcher?.code ?? "-"],
+    ...(openLine !== null ? [/** @type {[string, string]} */ (["open", openLine])] : []),
+  ];
   return {
     name,
     kind: "seat",
-    cells: [
-      ["state", String(o["state"])],
-      ["host", text(o["host"])],
-      ["session", text(o["session_name"] ?? o["session_id"])],
-      ["account", text(o["account"])],
-      ["running", o["instance"] === null ? "no" : "yes"],
-      ["waiting for", text(o["waiting_for"])],
-      ["usage", usageText],
-      [
-        "queued",
-        `${Number(o["undelivered"] ?? 0)} undelivered, ${Number(o["unconfirmed"] ?? 0)} unconfirmed`,
-      ],
-      ["name", typeof mismatch === "string" ? `session named ${mismatch}, not ${name}` : "-"],
-      ["launcher", launcher?.code ?? "-"],
-    ],
+    cells,
   };
 }
 

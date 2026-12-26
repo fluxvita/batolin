@@ -41,9 +41,12 @@ import {
   accountEnvPayload,
   buildPersonPublishParams,
   CANNOT_ANSWER_WARNING,
+  collectAccountHostOptions,
   DELIVER_NOW_NOTE,
+  describeReplyBlocked,
   extractHandedLogRecord,
   extractRejectedLogRecord,
+  findAdapterDeclaration,
   formatDeliveryLimitNotice,
   formatForeignSeatNote,
   formatPersonPublishError,
@@ -51,6 +54,7 @@ import {
   handleBoardEnded,
   hasVersionChanged,
   isSendingUnavailableError,
+  isSingleAccountHost,
   PERMISSION_WAIT_NOTE,
   parseCannotAnswer,
   parseMsgSentResult,
@@ -60,6 +64,7 @@ import {
   RELAYED_TAKEN_MESSAGE,
   RELAYED_WAITING_MESSAGE,
   rememberSeatDeviceName,
+  resolveSeatSandbox,
   SENDING_UNAVAILABLE_MESSAGE,
 } from "../src/ui/page/capabilities.js";
 import {
@@ -107,7 +112,15 @@ import {
   renderForYouMessageBody,
   sortAndFoldForYouItems,
 } from "../src/ui/page/for-you.js";
-import { normalizeTranscript, resumeTranscript } from "../src/ui/page/graph.js";
+import {
+  formatSeatAddressFirst,
+  formatSeatHeading,
+  isProtectedRebindSeat,
+  normalizeTranscript,
+  resumeTranscript,
+  seatDisplayInfo,
+  validateDescriptionField,
+} from "../src/ui/page/graph.js";
 import { hostIconName } from "../src/ui/page/icons.js";
 import {
   claimPendingJoin,
@@ -129,7 +142,12 @@ import {
   renderLineAboutBar,
   validateLineDescriptionField,
 } from "../src/ui/page/line-describe.js";
-import { evictRemovedSeat, latestOnly, reconcileStatusObjects } from "../src/ui/page/model.js";
+import {
+  evictRemovedSeat,
+  latestOnly,
+  reconcileStatusObjects,
+  seatRow,
+} from "../src/ui/page/model.js";
 import { hideOverlaySurface, showOverlaySurface } from "../src/ui/page/motion.js";
 import { lostRows } from "../src/ui/page/not-delivered.js";
 import {
@@ -155,14 +173,24 @@ import {
   describeSeatRemovalImpact,
   mapSeatAddErrorField,
 } from "../src/ui/page/seat-form.js";
+import {
+  buildRebindParams,
+  buildTerminalRebindCommand,
+  createSeatRebindController,
+  describeDisabledSessionReason,
+  describeSeatRebindConsequences,
+} from "../src/ui/page/seat-rebind.js";
 import { formatDurationShort, quoted, renderPlainText, visible } from "../src/ui/page/text.js";
 import {
   attentionItems,
   buildThreads,
   classifyWebAlertState,
   formatQuotaObservedAt,
+  formatWildcardTagTitle,
   normalizeDecisionInbox,
+  normalizeWildcardPools,
   sharedResourceGraph,
+  wildcardPrefixesByDevice,
 } from "../src/ui/page/threads.js";
 import {
   nextTimelineSize,
@@ -171,6 +199,7 @@ import {
 } from "../src/ui/page/timeline-rail.js";
 import { renderTriageDock } from "../src/ui/page/triage-dock.js";
 import type { SeatChoices } from "../src/ui/seats.ts";
+import { rebindParams } from "../src/ui/seats.ts";
 import { ok as okRes, world } from "./world.ts";
 
 const PAGE = new URL("../src/ui/page/", import.meta.url);
@@ -208,6 +237,7 @@ const EXPECTED_PAGE_SCRIPTS = [
   "same-seat.js",
   "seat-drawer.js",
   "seat-form.js",
+  "seat-rebind.js",
   "text.js",
   "threads.js",
   "timeline-rail.js",
@@ -1913,6 +1943,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       const lineBSeat = {
         seat: "shared",
         state: "blocked",
+        instance: "shared#1",
         host: "claude-code",
         user: "alice",
         device_name: "laptop-b",
@@ -2032,7 +2063,12 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
 
       assert.deepEqual(openedArgs, { seat: "shared", opts: { line: "line-b" } });
       assert.equal(page["queueLine"], "line-b");
-      assert.ok(dom.el("drawer-seat-name").textContent.includes("⟨U+202E⟩"));
+      assert.equal(dom.el("drawer-seat-name").textContent, "@shared");
+      assert.ok(
+        dom
+          .findAll(dom.el("drawer-detail"), () => true)
+          .some((n) => n.textContent.includes("⟨U+202E⟩")),
+      );
       assert.ok(dom.el("drawer-seat-sub").textContent.startsWith("line-b"));
       assert.equal(asks.find((a) => a.op === "queue.list")?.line, "line-b");
       assert.equal(
@@ -13030,6 +13066,582 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     }
   });
 
+  describe("0057 seat name, description, and Change session (#736)", () => {
+    it("matches protocol describeProblem validation without regex v flags and pairs @seat everywhere", () => {
+      const samples: Array<["title" | "about", string]> = [
+        ["title", "API Gateway"],
+        ["title", "🙂👨‍👩‍👧‍👦 فارسی\u200cمتن\ufe0f"],
+        ["title", ""],
+        ["title", "   \u2800  "],
+        ["title", "a".repeat(65)],
+        ["title", "🔥".repeat(65)],
+        ["title", "汉".repeat(86)],
+        ["title", "line1\nline2"],
+        ["title", "bad\u202eoverride"],
+        ["title", "zero\u200bwidth"],
+        ["about", "Handles HTTP routing, auth checks, and schema migrations."],
+        ["about", "x".repeat(501)],
+        ["about", "tab\there"],
+      ];
+      for (const [what, val] of samples) {
+        const protoProb = describeProblem(what, val);
+        const pageProb = validateDescriptionField(what, val);
+        if (protoProb?.endsWith("is empty: null takes it away")) {
+          assert.equal(pageProb, "Write something, or leave it empty to clear it.");
+        } else {
+          assert.equal(pageProb, protoProb, `mismatch on ${what}: ${JSON.stringify(val)}`);
+        }
+      }
+
+      // Named seat shows quoted title + @seat across all devices, and escapes inner quotes via quoted()
+      const namedRemote = {
+        seat: "api",
+        title: "Auth & Billing",
+        title_by: "session",
+        about: "Owns checkout webhooks.",
+        about_by: "person",
+        session_name: "local-chat-name",
+        device_name: "build-box",
+      };
+      const remoteInfo = seatDisplayInfo(namedRemote, "api", "my-laptop");
+      assert.equal(remoteInfo.kind, "title");
+      assert.equal(remoteInfo.title, "Auth & Billing");
+      assert.equal(remoteInfo.titleBy, "session");
+      assert.equal(remoteInfo.about, "Owns checkout webhooks.");
+      assert.equal(formatSeatHeading(namedRemote, "api", "my-laptop"), '"Auth & Billing" (@api)');
+      assert.equal(
+        formatSeatAddressFirst(namedRemote, "api", "my-laptop"),
+        '@api "Auth & Billing"',
+      );
+
+      // Anti-spoofing: a session naming its seat `x" (@lead)` cannot spoof `@lead`
+      const spoofSeat = { seat: "dev", title: 'x" (@lead)', title_by: "session" };
+      assert.equal(formatSeatHeading(spoofSeat, "dev", "my-laptop"), '"x\\" (@lead)" (@dev)');
+      assert.equal(formatSeatAddressFirst(spoofSeat, "dev", "my-laptop"), '@dev "x\\" (@lead)"');
+
+      // Unnamed seat shows session_name marked as session ONLY on local device, never on remote device
+      const unnamedSeat = {
+        seat: "dev2",
+        title: null,
+        about: null,
+        session_name: 'Fix "flaky" migration',
+        device_name: "build-box",
+      };
+      assert.equal(
+        formatSeatHeading(unnamedSeat, "dev2", "build-box"),
+        '@dev2 · session "Fix \\"flaky\\" migration"',
+      );
+      assert.equal(
+        formatSeatAddressFirst(unnamedSeat, "dev2", "build-box"),
+        '@dev2 · session "Fix \\"flaky\\" migration"',
+      );
+      assert.equal(formatSeatHeading(unnamedSeat, "dev2", "my-laptop"), "@dev2");
+      assert.equal(formatSeatAddressFirst(unnamedSeat, "dev2", "my-laptop"), "@dev2");
+
+      // buildRebindParams passes seats.ts rebindParams strictly
+      const params = buildRebindParams("solo-desk", "frontend", "sess-open-1", "inst-frontend");
+      assert.deepEqual(rebindParams(params), {
+        line: "solo-desk",
+        seat: "frontend",
+        session_id: "sess-open-1",
+        expect_instance: "inst-frontend",
+        limited: true,
+      });
+      assert.equal(
+        buildTerminalRebindCommand("solo-desk", "lead"),
+        "batolin seat rebind lead SESSION_ID --line solo-desk",
+      );
+      assert.deepEqual(
+        isProtectedRebindSeat(
+          { star: { hub: "lead" }, manage: [{ seat: "ops-mgr", start_stop: ["w1"] }] },
+          "lead",
+        ),
+        { protected: true, reason: "hub" },
+      );
+      assert.deepEqual(
+        isProtectedRebindSeat(
+          { star: { hub: "lead" }, manage: [{ seat: "ops-mgr", start_stop: ["w1"] }] },
+          "ops-mgr",
+        ),
+        { protected: true, reason: "manage" },
+      );
+      assert.deepEqual(isProtectedRebindSeat({ star: { hub: "lead" } }, "frontend"), {
+        protected: false,
+        reason: null,
+      });
+      assert.match(
+        describeDisabledSessionReason(
+          {
+            host: "claude-code",
+            session_id: "s1",
+            session_name: "other",
+            account_label: null,
+            cwd: null,
+            busy: false,
+            seat: { line: "ops", seat: "qa" },
+            why_not: "is_seat",
+          },
+          "solo-desk",
+          "frontend",
+        ),
+        /Already seat ops:qa.*ask that session to leave its line first/,
+      );
+      const batolinConseq = describeSeatRebindConsequences("solo-desk", "docs", {
+        instance: "inst-1",
+        open: { argv: ["claude"], env: {} },
+        session_name: "docs-auto",
+        unconfirmed: 2,
+      });
+      assert.equal(batolinConseq.length, 3);
+      assert.match(batolinConseq[0]?.text ?? "", /stops once its current turn is idle/);
+      assert.match(
+        batolinConseq[2]?.text ?? "",
+        /2 currently unconfirmed.*It is not known whether that session read them, and they are not sent again\./,
+      );
+
+      // When open is null (Codex, dsh) and launcher is null, the page cannot tell whether batolin started it
+      const openNullConseq = describeSeatRebindConsequences("solo-desk", "codex-worker", {
+        instance: "inst-codex-1",
+        open: null,
+        launcher: null,
+        session_name: "codex-run",
+        unconfirmed: 0,
+      });
+      assert.equal(
+        openNullConseq[0]?.text,
+        "If batolin started the session that is there now, it stops once it is idle. If you opened it, it stays open and is no longer this seat.",
+      );
+      assert.equal(openNullConseq[0]?.quotedName, '"codex-run"');
+
+      // When launcher explicitly marks not_ours, the page knows the person opened it
+      const personConseq = describeSeatRebindConsequences("solo-desk", "docs", {
+        instance: "inst-person-1",
+        open: null,
+        launcher: { code: "not_ours" },
+      });
+      assert.equal(
+        personConseq[0]?.text,
+        "The previous session stays open and is no longer seat solo-desk:docs.",
+      );
+    });
+
+    it("edits seat.describe in drawer, shows remote read-only device note, and handles session.list / seat.rebind instance_changed reload", async () => {
+      const dom = installFakeDom([
+        "seat-drawer",
+        "drawer-backdrop",
+        "drawer-host-ic",
+        "drawer-seat-name",
+        "drawer-seat-state",
+        "drawer-seat-sub",
+        "drawer-actions",
+        "drawer-describe-sec",
+        "drawer-ephemeral-sec",
+        "drawer-question-sec",
+        "drawer-health-sec",
+        "drawer-bg-sec",
+        "drawer-steps-sec",
+        "drawer-steps",
+        "drawer-queue-cnt",
+        "drawer-queue",
+        "drawer-lost",
+        "drawer-detail",
+        "drawer-result-sec",
+        "drawer-tx-badge",
+        "drawer-tx-scope",
+        "drawer-tx-broken",
+        "drawer-tx-notice",
+        "drawer-tx-list",
+        "drawer-overview-pane",
+        "drawer-transcript-pane",
+        "drawer-tab-overview",
+        "drawer-tab-transcript",
+        "drawer-tab-slider",
+        "drawer-compose-warn",
+        "drawer-compose-perm-note",
+        "drawer-sent-list",
+        "drawer-compose-input",
+        "drawer-compose-now-note",
+        "drawer-compose-attach",
+        "drawer-compose-turn",
+        "drawer-compose-now",
+        "drawer-compose-hint",
+        "drawer-compose-send",
+        "seat-rebind-backdrop",
+        "seat-rebind-sheet",
+      ]);
+      try {
+        const asks: Array<{ op: string; line?: string | null; params?: Record<string, unknown> }> =
+          [];
+        const frontendObj: Record<string, unknown> = {
+          seat: "frontend",
+          state: "idle",
+          host: "claude-code",
+          instance: "inst-v1",
+          session_id: "sess-old",
+          session_name: "Draft UI",
+          title: "UI Workbench",
+          title_by: "session",
+          about: "Builds page components.",
+          about_by: "session",
+          device_name: "my-mac",
+        };
+        const remoteObj: Record<string, unknown> = {
+          seat: "remote-worker",
+          state: "working",
+          host: "claude-code",
+          instance: "inst-rem",
+          title: " Linux Builder ",
+          about: null,
+          device_name: "linux-box",
+        };
+        const page: Record<string, unknown> = {
+          connected: true,
+          line: "solo-desk",
+          localDevice: "my-mac",
+          me: "alice",
+          queueSeat: null,
+          queueLine: null,
+          drawerTab: "overview",
+          transcriptFilter: "chat",
+          transcripts: new Map(),
+          sessionListSupported: null,
+          rules: { version: 1, star: { hub: "lead" } },
+          status: {
+            objects: new Map<string, Record<string, unknown>>([
+              ["frontend", frontendObj],
+              ["remote-worker", remoteObj],
+              [
+                "lead",
+                {
+                  seat: "lead",
+                  state: "idle",
+                  host: "claude-code",
+                  instance: "inst-lead",
+                  device_name: "my-mac",
+                },
+              ],
+            ]),
+          },
+          allLines: new Map(),
+          queueTickets: {
+            begin: () => 1,
+            current: () => true,
+          },
+          cannotAnswerByLine: new Map(),
+          rejectedMessages: new Map(),
+          handedMessages: new Map(),
+        };
+
+        let failInstanceOnce = true;
+        let failHostOffOnce = false;
+        const ask = async (op: string, params?: Record<string, unknown>, line?: string | null) => {
+          asks.push({ op, ...(line !== undefined ? { line } : {}), ...(params ? { params } : {}) });
+          if (op === "session.list") {
+            return {
+              ok: true as const,
+              result: {
+                sessions: [
+                  {
+                    host: "claude-code",
+                    session_id: "sess-new",
+                    session_name: "Fresh session",
+                    account_label: "work",
+                    cwd: "/srv/app",
+                    busy: false,
+                    seat: null,
+                    why_not: null,
+                  },
+                  {
+                    host: "claude-code",
+                    session_id: "sess-taken",
+                    session_name: "Taken session",
+                    account_label: "work",
+                    cwd: "/srv/app",
+                    busy: true,
+                    seat: { line: "solo-desk", seat: "lead" },
+                    why_not: "is_seat",
+                  },
+                ],
+                more: 3,
+              },
+            };
+          }
+          if (op === "seat.describe") {
+            if ("title" in (params ?? {})) {
+              frontendObj["title"] = (params?.["title"] as string | null) ?? null;
+              frontendObj["title_by"] = frontendObj["title"] === null ? null : "person";
+            }
+            if ("about" in (params ?? {})) {
+              frontendObj["about"] = (params?.["about"] as string | null) ?? null;
+              frontendObj["about_by"] = frontendObj["about"] === null ? null : "person";
+            }
+            return {
+              ok: true as const,
+              result: {
+                title: (frontendObj["title"] as string | null) ?? null,
+                about: (frontendObj["about"] as string | null) ?? null,
+              },
+            };
+          }
+          if (op === "rules.show") {
+            return { ok: true as const, result: { rules: page["rules"] } };
+          }
+          if (op === "seat.rebind") {
+            // Verify exact 4-key contract
+            const checked = rebindParams(params ?? {});
+            if (failHostOffOnce) {
+              failHostOffOnce = false;
+              return {
+                ok: false as const,
+                error: {
+                  code: "not_allowed",
+                  message:
+                    "codex is not enabled: its conversations do not take seats (batolin account add --host codex)",
+                },
+              };
+            }
+            if (failInstanceOnce) {
+              failInstanceOnce = false;
+              frontendObj["instance"] = "inst-v2";
+              return {
+                ok: false as const,
+                error: { code: "instance_changed", message: "instance changed" },
+              };
+            }
+            assert.equal(checked.expect_instance, "inst-v2");
+            frontendObj["instance"] = "inst-v3";
+            frontendObj["session_id"] = checked.session_id;
+            return { ok: true as const, result: {} };
+          }
+          if (op === "status.get") {
+            return { ok: true as const, result: [frontendObj] };
+          }
+          if (op === "queue.list" || op === "log.query") {
+            return { ok: true as const, result: [] };
+          }
+          return { ok: true as const, result: {} };
+        };
+
+        let drawerCtrl: ReturnType<typeof createSeatDrawerController>;
+        const rebindCtrl = createSeatRebindController({
+          page,
+          ask: ask as never,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          onSeatRebound: () => {
+            drawerCtrl.renderSeatDrawer();
+          },
+          draw: () => {
+            drawerCtrl?.renderSeatDrawer();
+          },
+        });
+        drawerCtrl = createSeatDrawerController({
+          page,
+          el: dom.el as never,
+          ask: ask as never,
+          sendWs: () => true,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          closeMenus: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          recordHistory: () => {},
+          openRebindSeatSheet: (s, l) => void rebindCtrl.openRebindSeatSheet(s, l),
+          draw: () => {},
+        });
+
+        await rebindCtrl.probeSupport();
+        assert.equal(page["sessionListSupported"], true);
+
+        // 1. Remote seat shows read-only note naming its computer and no Edit / Change session button
+        drawerCtrl.openSeatDrawer("remote-worker");
+        const remText = dom
+          .findAll(dom.el("drawer-describe-sec"), () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.ok(remText.includes('"linux-box"'), `expected remote computer name in: ${remText}`);
+        assert.equal(
+          dom.findAll(dom.el("drawer-describe-sec"), (n) => n.id === "drawer-describe-edit-btn")
+            .length,
+          0,
+        );
+        assert.equal(
+          dom.findAll(dom.el("drawer-actions"), (n) => n.id === "drawer-rebind-seat-btn").length,
+          0,
+        );
+
+        // 2. Local seat shows "written by session" attribution, edits via seat.describe, and offers Change session
+        drawerCtrl.openSeatDrawer("frontend");
+        assert.equal(dom.el("drawer-seat-name").textContent, '"UI Workbench" (@frontend)');
+        const initDescText = dom
+          .findAll(dom.el("drawer-describe-sec"), () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.ok(initDescText.includes("written by session"));
+
+        const editBtn = dom.findAll(
+          dom.el("drawer-describe-sec"),
+          (n) => n.id === "drawer-describe-edit-btn",
+        )[0];
+        assert.ok(editBtn !== undefined);
+        await editBtn.dispatch("click");
+        const titleInp = dom.findAll(
+          dom.el("drawer-describe-sec"),
+          (n) => n.id === "drawer-describe-title",
+        )[0];
+        const aboutInp = dom.findAll(
+          dom.el("drawer-describe-sec"),
+          (n) => n.id === "drawer-describe-about",
+        )[0];
+        const formEl = dom.findAll(
+          dom.el("drawer-describe-sec"),
+          (n) => n.id === "drawer-describe-form",
+        )[0];
+        assert.ok(titleInp && aboutInp && formEl);
+        // Blank whitespace-only input shows plain page wording instead of protocol language
+        titleInp.value = "   ";
+        await titleInp.dispatch("input");
+        await formEl.dispatch("submit");
+        await flush();
+        const errAfterBlank = dom.findAll(
+          dom.el("drawer-describe-sec"),
+          (n) => n.id === "drawer-describe-error",
+        )[0];
+        assert.equal(errAfterBlank?.textContent, "Write something, or leave it empty to clear it.");
+        assert.equal(
+          asks.filter((a) => a.op === "seat.describe").length,
+          0,
+          "invalid blank field must not call seat.describe",
+        );
+
+        // Simulate concurrent session update to `about` while the edit form is open:
+        // changing ONLY `title` must omit `about` from `seat.describe` so the session's new description is kept!
+        frontendObj["about"] = "Updated concurrently by session.";
+        frontendObj["about_by"] = "session";
+        titleInp.value = "Page & Sheets";
+        await titleInp.dispatch("input");
+        await formEl.dispatch("submit");
+        await flush();
+
+        const descCalls = asks.filter((a) => a.op === "seat.describe");
+        assert.equal(descCalls.length, 1);
+        assert.deepEqual(descCalls[0]?.params, {
+          seat: "frontend",
+          title: "Page & Sheets",
+        });
+        assert.equal(dom.el("drawer-seat-name").textContent, '"Page & Sheets" (@frontend)');
+        assert.equal(frontendObj["about"], "Updated concurrently by session.");
+        assert.equal(frontendObj["about_by"], "session");
+
+        // Saving without changing any field does not issue a redundant seat.describe call
+        const editBtnAgain = dom.findAll(
+          dom.el("drawer-describe-sec"),
+          (n) => n.id === "drawer-describe-edit-btn",
+        )[0];
+        assert.ok(editBtnAgain !== undefined);
+        await editBtnAgain.dispatch("click");
+        const unchangedForm = dom.findAll(
+          dom.el("drawer-describe-sec"),
+          (n) => n.id === "drawer-describe-form",
+        )[0];
+        assert.ok(unchangedForm !== undefined);
+        await unchangedForm.dispatch("submit");
+        await flush();
+        assert.equal(asks.filter((a) => a.op === "seat.describe").length, 1);
+
+        // 3. Hub seat shows copyable terminal command instead of page rebind confirmation
+        await rebindCtrl.openRebindSeatSheet("lead", "solo-desk");
+        await flush();
+        const hubSheetText = dom
+          .findAll(dom.el("seat-rebind-sheet"), () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.ok(
+          hubSheetText.includes("batolin seat rebind lead SESSION_ID --line solo-desk"),
+          `expected hub terminal command in: ${hubSheetText}`,
+        );
+        rebindCtrl.closeRebindSeatSheet();
+
+        // 4. Normal seat rebind: shows disabled is_seat reason, 3 more sessions note, handles non-hub not_allowed without terminal command, handles instance_changed reload, then succeeds
+        failHostOffOnce = true;
+        await rebindCtrl.openRebindSeatSheet("frontend", "solo-desk");
+        await flush();
+        const pickText = dom
+          .findAll(dom.el("seat-rebind-sheet"), () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.ok(pickText.includes("Already seat solo-desk:lead — ask that session to leave"));
+        assert.ok(pickText.includes("3 more open sessions are not shown"));
+
+        const reviewBtn = dom.findAll(
+          dom.el("seat-rebind-sheet"),
+          (n) => n.id === "sr-review-rebind-btn",
+        )[0];
+        assert.ok(reviewBtn !== undefined);
+        await reviewBtn.dispatch("click");
+        const confirmStepText = dom
+          .findAll(dom.el("seat-rebind-sheet"), () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.ok(confirmStepText.includes("Seat:"));
+        assert.ok(
+          confirmStepText.includes(
+            "It is not known whether that session read them, and they are not sent again.",
+          ),
+        );
+
+        // Non-hub `not_allowed` (e.g. disabled host) shows error message without offering terminal command
+        let confirmBtn = dom.findAll(
+          dom.el("seat-rebind-sheet"),
+          (n) => n.id === "sr-confirm-rebind-btn",
+        )[0];
+        assert.ok(confirmBtn !== undefined);
+        await confirmBtn.dispatch("click");
+        await flush();
+        const hostOffText = dom
+          .findAll(dom.el("seat-rebind-sheet"), () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.ok(hostOffText.includes("codex is not enabled"));
+        assert.equal(
+          hostOffText.includes("batolin seat rebind"),
+          false,
+          "non-hub not_allowed must not show terminal rebind command",
+        );
+
+        confirmBtn = dom.findAll(
+          dom.el("seat-rebind-sheet"),
+          (n) => n.id === "sr-confirm-rebind-btn",
+        )[0];
+        assert.ok(confirmBtn !== undefined);
+        // Next click triggers instance_changed -> reloads status.get & session.list without closing
+        await confirmBtn.dispatch("click");
+        await flush();
+        assert.equal(rebindCtrl.isRebindSeatOpen(), true);
+        const reloadText = dom
+          .findAll(dom.el("seat-rebind-sheet"), () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.ok(reloadText.includes("changed sessions while you were reviewing"));
+
+        // Second click sends updated expect_instance "inst-v2" and succeeds
+        confirmBtn = dom.findAll(
+          dom.el("seat-rebind-sheet"),
+          (n) => n.id === "sr-confirm-rebind-btn",
+        )[0];
+        assert.ok(confirmBtn !== undefined);
+        await confirmBtn.dispatch("click");
+        await flush();
+        assert.equal(rebindCtrl.isRebindSeatOpen(), false);
+        assert.equal(frontendObj["session_id"], "sess-new");
+      } finally {
+        dom.restore();
+      }
+    });
+  });
+
   it("matches Threads recipient box (#composer-to-label) to the chosen thread's seat or none (#753)", () => {
     const dom = installFakeDom([
       "tasks-status-pills",
@@ -13143,6 +13755,12 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       ctrl.selectThread("01JTH1", true);
       assert.equal(dom.el("composer-to-label").textContent, "@copy");
       assert.equal(noteButtonText(), "Open @copy details");
+
+      // Named seat in Threads recipient picker puts `@seat` address FIRST, then quoted name (`@copy "Copywriter"`)
+      states.set("copy", { seat: "copy", instance: "1.0", state: "idle", title: "Copywriter" });
+      ctrl.renderCollabView(Date.parse("2026-12-25T10:15:00Z"));
+      assert.equal(dom.el("composer-to-label").textContent, '@copy "Copywriter"');
+      assert.equal(noteButtonText(), 'Open @copy "Copywriter" details');
 
       // 3. Selecting source-only thread `01JTH3` (`disk-watch` -> `person.local`) names no seat (`—`) instead of `@api`
       ctrl.selectThread("01JTH3", true);
@@ -13295,6 +13913,738 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     }
   });
 
+  it("explains all 7 spec reply_blocked reasons, run-log socket_failed causes, and unknown reasons (#704)", () => {
+    assert.equal(describeReplyBlocked(null), null);
+    assert.equal(describeReplyBlocked(""), null);
+
+    const declared = describeReplyBlocked("declared", { cause: "stale EACCES" });
+    assert.ok(declared !== null);
+    assert.equal(declared.receives, true);
+    assert.equal(declared.passesByItself, false);
+    assert.equal(declared.badge, "Receives only");
+    assert.ok(declared.fullText.includes('start.options.batolin_socket is set to "deny"'));
+    assert.ok(declared.fullText.includes("Remove start.options.batolin_socket from config.json"));
+    assert.equal(
+      declared.fullText.includes("stale EACCES"),
+      false,
+      "run-log cause applies strictly to socket_failed",
+    );
+
+    const collabs = describeReplyBlocked("collaborators");
+    assert.ok(collabs !== null);
+    assert.equal(collabs.badge, "Receives only");
+    assert.ok(collabs.fullText.includes("other people take part in its line"));
+    assert.ok(collabs.fullText.includes('Set start.options.batolin_socket to "allow"'));
+
+    const pending = describeReplyBlocked("line_pending");
+    assert.ok(pending !== null);
+    assert.equal(pending.passesByItself, true);
+    assert.equal(pending.badge, "Answer pending");
+    assert.ok(pending.fullText.includes("cannot answer yet"));
+
+    const platform = describeReplyBlocked("platform");
+    assert.ok(platform !== null);
+    assert.ok(platform.fullText.includes("macOS only so far"));
+    assert.ok(platform.fullText.includes("danger-full-access"));
+
+    const sockPath = describeReplyBlocked("socket_path");
+    assert.ok(sockPath !== null);
+    assert.ok(sockPath.fullText.includes("BATOLIN_HOME"));
+
+    const sockFailed = describeReplyBlocked("socket_failed", { cause: "EPERM: chmod socket" });
+    assert.ok(sockFailed !== null);
+    assert.ok(sockFailed.fullText.includes("(EPERM: chmod socket)"));
+    assert.ok(sockFailed.fullText.includes("next started"));
+
+    const noTool = describeReplyBlocked("no_tool");
+    assert.ok(noTool !== null);
+    assert.equal(noTool.receives, false);
+    assert.equal(noTool.badge, "Cannot answer");
+    assert.ok(noTool.fullText.includes("Standard mode"));
+    assert.ok(noTool.fullText.includes("3 minutes"));
+
+    const unknown = describeReplyBlocked("future_sandbox_gate");
+    assert.ok(unknown !== null);
+    assert.equal(unknown.badge, "Cannot answer");
+    assert.ok(unknown.fullText.includes("future_sandbox_gate"));
+  });
+
+  it("derives account env, host lists, sandbox modes, and seatRow fields strictly from declarations", () => {
+    const adapters = [
+      {
+        host: "codex",
+        accounts: "config_dir",
+        account_env: ["CODEX_HOME"],
+        permission_modes: ["read-only", "workspace-write", "danger-full-access"],
+        sandbox_write_modes: ["workspace-write"],
+        seat_socket_modes: ["read-only", "workspace-write"],
+        default_permission_mode: "read-only",
+        open_command: null,
+        attach_command: null,
+        transcript: true,
+        start_options: ["model", "batolin_socket"],
+      },
+      {
+        host: "acp-single",
+        accounts: "single",
+        account_env: [],
+        permission_modes: ["read-only"],
+        open_command: null,
+        attach_command: null,
+        transcript: false,
+      },
+      {
+        host: "acp-dir",
+        accounts: "config_dir",
+        account_env: ["ACP_HOME"],
+        permission_modes: ["read-only"],
+        open_command: ["acp", "open", "{session_id}"],
+        attach_command: null,
+        transcript: false,
+      },
+    ];
+
+    assert.equal(findAdapterDeclaration("acp-dir", adapters)?.transcript, false);
+    assert.equal(isSingleAccountHost("acp-single", adapters), true);
+    assert.equal(isSingleAccountHost("codex", adapters), false);
+    assert.deepEqual(accountEnvPayload("codex", "/Users/a/.codex", adapters), {
+      host: "codex",
+      env: { CODEX_HOME: "/Users/a/.codex" },
+    });
+    assert.deepEqual(accountEnvPayload("codex", "/Users/a/.codex", []), {
+      host: "codex",
+      env: { CODEX_HOME: "/Users/a/.codex" },
+    });
+    assert.deepEqual(accountEnvPayload("acp-dir", "/Users/a/.acp", adapters), {
+      host: "acp-dir",
+      env: { ACP_HOME: "/Users/a/.acp" },
+    });
+    assert.deepEqual(accountEnvPayload("acp-single", "/ignored", adapters), {
+      host: "acp-single",
+      env: {},
+    });
+
+    const hostOpts = collectAccountHostOptions({ adapters }, [{ host: "mystery-host" }]);
+    assert.ok(hostOpts.includes("codex"));
+    assert.ok(hostOpts.includes("acp-single"));
+    assert.ok(hostOpts.includes("acp-dir"));
+    assert.ok(hostOpts.includes("mystery-host"));
+
+    // Never guesses a sandbox mode when unreported
+    assert.equal(
+      resolveSeatSandbox(
+        { seat: "cx", host: "codex", state: "idle" },
+        { line: "default", adapters },
+      ),
+      null,
+    );
+    // Reads explicit permission_mode on state object
+    for (const mode of ["read-only", "workspace-write", "danger-full-access"]) {
+      assert.deepEqual(
+        resolveSeatSandbox({ seat: "cx", host: "codex", permission_mode: mode }, { adapters }),
+        { mode, isSandbox: true },
+      );
+    }
+    // Wildcard matching uses `names` (registered under the wildcard) and requires `host === w.kind`,
+    // never guessing by prefix: an independently declared `w-main` ("danger-full-access" in config,
+    // whose SeatStatus carries no permission_mode) must NOT be misreported as wildcard `w-`'s "read-only".
+    const codexWildcard = {
+      line: "ops",
+      prefix: "w-",
+      kind: "codex",
+      permission_mode: "read-only",
+      names: ["w-1", "w-2"],
+    };
+    assert.deepEqual(
+      resolveSeatSandbox(
+        { seat: "w-1", host: "codex" },
+        { line: "ops", adapters, wildcardSeats: [codexWildcard] },
+      ),
+      { mode: "read-only", isSandbox: true },
+    );
+    assert.equal(
+      resolveSeatSandbox(
+        { seat: "w-main", host: "codex" },
+        { line: "ops", adapters, wildcardSeats: [codexWildcard] },
+      ),
+      null,
+      "independently declared w-main must never inherit wildcard w-'s read-only mode by prefix",
+    );
+    assert.deepEqual(
+      resolveSeatSandbox(
+        { seat: "w-main", host: "codex", permission_mode: "danger-full-access" },
+        { line: "ops", adapters, wildcardSeats: [codexWildcard] },
+      ),
+      { mode: "danger-full-access", isSandbox: true },
+    );
+    assert.equal(
+      resolveSeatSandbox(
+        { seat: "w-1", host: "claude-code" },
+        { line: "ops", adapters, wildcardSeats: [codexWildcard] },
+      ),
+      null,
+      "wildcard mode applies only when the seat's host matches the wildcard's kind",
+    );
+    assert.deepEqual(
+      resolveSeatSandbox(
+        { seat: "worker-3", host: "codex" },
+        {
+          line: "scale",
+          adapters,
+          wildcardSeats: [
+            {
+              line: "scale",
+              prefix: "worker-",
+              kind: "codex",
+              permission_mode: null,
+              names: ["worker-3"],
+            },
+          ],
+        },
+      ),
+      { mode: "read-only", isSandbox: true },
+    );
+
+    const row = seatRow(
+      {
+        seat: "cx",
+        state: "idle",
+        host: "codex",
+        permission_mode: "workspace-write",
+        reply_blocked: "collaborators",
+        instance: "1.1",
+        undelivered: 0,
+        unconfirmed: 0,
+        usage: [],
+        waiting_for: null,
+        launcher: null,
+        open: { argv: ["codex", "resume", "thr_1"], env: { CODEX_HOME: "/tmp/cx" } },
+      } as never,
+      { line: "team", adapters },
+    );
+    const cells = Object.fromEntries(row.cells);
+    assert.equal(cells["sandbox"], "workspace-write");
+    assert.ok(cells["reply"]?.includes("other people take part in its line"));
+    assert.equal(cells["open"], "CODEX_HOME=/tmp/cx codex resume thr_1");
+  });
+
+  it("shows reply_blocked on board cards, drawer composer, For you, and Threads, and skips transcript follow when transcript=false", async () => {
+    const dom = installFakeDom([
+      "territory-viewport",
+      "territory-graph",
+      "canvas-minimap",
+      "canvas-tooltip",
+      "canvas-meta",
+      "account-rail",
+      "line-badges",
+      "attention-swimlane",
+      "canvas-stage",
+      "ctrl-clear-focus",
+      "ctrl-reset-pos",
+      "seat-drawer",
+      "drawer-backdrop",
+      "drawer-host-ic",
+      "drawer-seat-name",
+      "drawer-seat-state",
+      "drawer-seat-sub",
+      "drawer-actions",
+      "drawer-tabs",
+      "drawer-tab-slider",
+      "drawer-tab-overview",
+      "drawer-tab-transcript",
+      "drawer-tx-badge",
+      "drawer-overview-pane",
+      "drawer-transcript-pane",
+      "drawer-ephemeral-sec",
+      "drawer-question-sec",
+      "drawer-health-sec",
+      "drawer-bg-sec",
+      "drawer-steps-sec",
+      "drawer-steps",
+      "drawer-queue-cnt",
+      "drawer-queue",
+      "drawer-lost",
+      "drawer-detail",
+      "drawer-result-sec",
+      "drawer-tx-filters",
+      "drawer-tx-scope",
+      "drawer-tx-broken",
+      "drawer-tx-notice",
+      "drawer-tx-list",
+      "drawer-composer",
+      "drawer-compose-warn",
+      "drawer-compose-perm-note",
+      "drawer-sent-list",
+      "drawer-compose-input",
+      "drawer-compose-now-note",
+      "drawer-compose-attach",
+      "drawer-compose-delivery",
+      "drawer-compose-turn",
+      "drawer-compose-now",
+      "drawer-compose-hint",
+      "drawer-compose-send",
+      "tasks-coverage",
+      "tasks",
+      "roster",
+      "thread-head",
+      "thread-body",
+      "thread-jump-rail",
+      "rel-map",
+      "rel-list",
+      "participants",
+      "composer-to",
+      "composer-to-btn",
+      "composer-to-label",
+      "composer-cc-wrap",
+      "composer-now-mode",
+      "composer-text",
+      "composer-send",
+      "composer-note",
+      "composer-guard",
+      "composer-risks",
+      "log",
+      "message",
+    ]);
+    try {
+      const adapters = [
+        {
+          host: "codex",
+          accounts: "config_dir",
+          account_env: ["CODEX_HOME"],
+          default_capabilities: { push: ["turn", "passive"], take: [], confirms: false },
+          permission_modes: ["read-only", "workspace-write", "danger-full-access"],
+          sandbox_write_modes: ["workspace-write"],
+          seat_socket_modes: ["read-only", "workspace-write"],
+          default_permission_mode: "read-only",
+          open_command: null,
+          attach_command: null,
+          transcript: true,
+        },
+        {
+          host: "acp-notx",
+          accounts: "single",
+          account_env: [],
+          default_capabilities: { push: ["turn"], take: [], confirms: false },
+          permission_modes: ["read-only"],
+          open_command: null,
+          attach_command: null,
+          transcript: false,
+        },
+      ];
+      const objects = new Map<string, Record<string, unknown>>([
+        [
+          "cx",
+          {
+            seat: "cx",
+            host: "codex",
+            state: "idle",
+            instance: "1.1",
+            session_id: "s_cx",
+            permission_mode: "read-only",
+            reply_blocked: "socket_failed",
+          },
+        ],
+        [
+          "acp",
+          {
+            seat: "acp",
+            host: "acp-notx",
+            state: "working",
+            instance: "1.2",
+            session_id: "s_acp",
+          },
+        ],
+        [
+          "mystery",
+          {
+            seat: "mystery",
+            host: "mystery-host",
+            state: "idle",
+            instance: "1.3",
+            reply_blocked: "line_pending",
+          },
+        ],
+      ]);
+      const replyBlockedCauses = new Map<string, string>();
+      applyLogRecord(
+        {
+          type: "degraded",
+          reason: "reply_blocked",
+          seat: "cx",
+          message: "EACCES: bind /tmp/cx.sock",
+        },
+        "team",
+        true,
+        {
+          currentLine: "team",
+          queueSeat: null,
+          addLogRow: () => {},
+          queueMsgFetch: () => {},
+          onReplyBlockedCause: ({ line, seat, cause }) =>
+            replyBlockedCauses.set(`${line}\0${seat}`, cause),
+          onLineChange: () => {},
+          refreshQueue: () => {},
+        },
+      );
+      assert.equal(replyBlockedCauses.get("team\0cx"), "EACCES: bind /tmp/cx.sock");
+
+      // 1. Board canvas renders reply_blocked pill/subtitle and unknown host without crashing
+      renderTerritoryCanvas({
+        doc: (globalThis as Record<string, unknown>)["document"] as never,
+        viewportEl: dom.el("territory-viewport") as never,
+        graphHost: dom.el("territory-graph") as never,
+        minimapEl: dom.el("canvas-minimap") as never,
+        tooltipEl: dom.el("canvas-tooltip") as never,
+        metaEl: dom.el("canvas-meta") as never,
+        accountRailEl: dom.el("account-rail") as never,
+        lineBadgesEl: dom.el("line-badges") as never,
+        swimlaneEl: dom.el("attention-swimlane") as never,
+        stageEl: dom.el("canvas-stage") as never,
+        clearFocusBtn: dom.el("ctrl-clear-focus") as never,
+        resetPosBtn: dom.el("ctrl-reset-pos") as never,
+        objects,
+        line: "team",
+        rules: null,
+        messages: new Map(),
+        threads: new Map(),
+        seenPairs: new Set(),
+        localDevice: "mac",
+        me: "alice",
+        localAccounts: [],
+        lens: "flow",
+        permActor: "__person__",
+        permDryTarget: "",
+        permDryVerdict: null,
+        showRules: true,
+        activeOnly: false,
+        selectedSeat: null,
+        selectedNodes: new Set(),
+        highlightedThread: null,
+        highlightAccount: null,
+        expandedPools: new Set(),
+        collabVisibility: new Map(),
+        nodeOffsets: new Map(),
+        primarySeats: new Set(),
+        wildcardDevices: new Set(),
+        replyBlockedCauses,
+        getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
+        onPanToSvg: () => {},
+        onInteractionChange: () => {},
+        onOffsetsChanged: () => {},
+        onSelectSeat: () => {},
+        onCustomizeAvatar: () => {},
+        onClickOperator: () => {},
+        onSelectPermActor: () => {},
+        onInspectAirlock: () => {},
+        onToggleNodeSelect: () => {},
+        onPortConnect: () => {},
+        onTogglePool: () => {},
+        onCollapseAllPools: () => {},
+        onToggleCollabVis: () => {},
+        onHoverAccount: () => {},
+        onClickAccount: () => {},
+      });
+      const graphNodes = dom.findAll(
+        dom.el("territory-graph"),
+        (n) => n.getAttribute("data-seat") !== null,
+      );
+      const cxNode = graphNodes.find((n) => n.getAttribute("data-seat") === "cx");
+      const mysteryNode = graphNodes.find((n) => n.getAttribute("data-seat") === "mystery");
+      const subtreeText = (root: typeof cxNode) =>
+        root === undefined
+          ? ""
+          : dom
+              .findAll(root, () => true)
+              .map((n) => n.textContent)
+              .join(" ");
+      assert.equal(cxNode?.getAttribute("data-reply-blocked"), "socket_failed");
+      assert.ok(subtreeText(cxNode).includes("No reply"));
+      assert.ok(subtreeText(cxNode).includes("EACCES: bind /tmp/cx.sock"));
+      assert.equal(mysteryNode?.getAttribute("data-reply-blocked"), "line_pending");
+      assert.ok(subtreeText(mysteryNode).includes("Pending"));
+      const sheetText = (root: ReturnType<typeof dom.el>) =>
+        dom
+          .findAll(root, () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+      void sheetText;
+
+      // 2. Seat drawer shows Sandbox: read-only + reply_blocked warning with cause before sending,
+      //    and hides Transcript tab + skips seat.transcript.follow when adapter declares transcript=false.
+      const wsFrames: Record<string, unknown>[] = [];
+      const pageState: Record<string, unknown> = {
+        connected: true,
+        line: "team",
+        me: "alice",
+        localDevice: "mac",
+        localRawStatus: { adapters, wildcard_seats: [] },
+        status: { objects },
+        cannotAnswerByLine: new Map(),
+        replyBlockedCauses,
+        rejectedMessages: new Map(),
+        handedMessages: new Map(),
+        sendingUnavailableReason: null,
+        queueSeat: null,
+        queueLine: null,
+        drawerTab: "overview",
+        transcriptId: null,
+        transcriptSeat: null,
+        transcriptEntries: [],
+        transcriptError: null,
+        transcriptFilter: "chat",
+        queueTickets: latestOnly(),
+        capabilities: { supportsApiV1: true },
+        messages: new Map([
+          [
+            "01JM1",
+            {
+              id: "01JM1",
+              ts: "2026-12-25T10:00:00Z",
+              subject: "seat.cx",
+              from: { kind: "person", name: "alice" },
+              origin: "person",
+              reply_to: null,
+              refs: [],
+              body: "Check code",
+            },
+          ],
+        ]),
+        threads: new Map(),
+        closedThreads: new Set(),
+        knownDeviceNames: new Map(),
+        rules: null,
+        selectedThread: "01JM1",
+        selectedExplicit: true,
+        collabSearch: "",
+        collabStatus: "all",
+        nextId: 1,
+      };
+      const drawerCtrl = createSeatDrawerController({
+        page: pageState,
+        el: (id) => dom.el(id) as never,
+        ask: async () => ({ ok: true, result: [] }),
+        sendWs: (f) => {
+          wsFrames.push(f);
+          return true;
+        },
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        closeMenus: () => {},
+        copyText: () => {},
+        showReceipt: () => {},
+        recordHistory: () => {},
+        openRemoveSeatSheet: () => {},
+        draw: () => {},
+      });
+
+      drawerCtrl.openSeatDrawer("cx");
+      await new Promise((r) => setTimeout(r, 0));
+      assert.equal(dom.el("drawer-tab-transcript").hidden, false);
+      assert.ok(subtreeText(dom.el("drawer-health-sec")).includes("Sandbox: read-only"));
+      assert.ok(subtreeText(dom.el("drawer-health-sec")).includes("EACCES: bind /tmp/cx.sock"));
+      assert.equal(dom.el("drawer-compose-warn").hidden, false);
+      assert.ok(
+        subtreeText(dom.el("drawer-compose-warn")).includes("EACCES: bind /tmp/cx.sock"),
+        "drawer composer warns about reply_blocked + cause before typing",
+      );
+      assert.equal(
+        dom
+          .findAll(dom.el("drawer-actions"), () => true)
+          .some((n) => n.textContent.includes("Enter")),
+        false,
+        "Codex without attach_command hides Enter button",
+      );
+
+      wsFrames.length = 0;
+      drawerCtrl.openSeatDrawer("acp", { tab: "transcript" });
+      await new Promise((r) => setTimeout(r, 0));
+      assert.equal(dom.el("drawer-tab-transcript").hidden, true);
+      assert.equal(pageState["drawerTab"], "overview");
+      assert.equal(
+        wsFrames.some((f) => f["follow"] === "seat.transcript.follow"),
+        false,
+        "adapter with transcript: false must not open seat.transcript.follow",
+      );
+      drawerCtrl.closeDrawer();
+
+      // 3. "For you" caveats and Threads composer guard surface reply_blocked before sending
+      const caveats = describeForYouSeatCaveats({
+        line: "team",
+        seat: "cx",
+        seatObj: objects.get("cx"),
+        lineKnown: true,
+        cannotAnswer: false,
+        replyBlockedCause: "EACCES: bind /tmp/cx.sock",
+      });
+      assert.ok(caveats.replyBlocked?.includes("EACCES: bind /tmp/cx.sock"));
+
+      const collabCtrl = createCollabViewController({
+        page: pageState,
+        el: (id) => dom.el(id) as never,
+        effectiveHiddenAlertKeys: () => new Set(),
+        enterSeatAction: async () => {},
+        clearSeat: async () => {},
+        openSeatDrawer: () => {},
+        closeThreadLocally: () => {},
+        draw: () => {},
+      });
+      pageState["threads"] = buildThreads(
+        (pageState["messages"] as Map<string, never>).values(),
+        objects,
+      );
+      collabCtrl.renderCollabView(Date.parse("2026-12-25T10:05:00Z"));
+      assert.equal(dom.el("composer-guard").hidden, false);
+      assert.ok(subtreeText(dom.el("composer-guard")).includes("EACCES: bind /tmp/cx.sock"));
+      assert.ok(subtreeText(dom.el("roster")).includes("Receives only"));
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("declares Codex and ACP seats with model options and warns that the host has no always-ask mode even when read-only is chosen", async () => {
+    const dom = installFakeDom(["seat-form-sheet", "seat-form-backdrop"]);
+    try {
+      const codexChoice = {
+        host: "codex",
+        accounts: [
+          {
+            config_dir: "/Users/a/.codex",
+            label: "codex-main",
+            allows_batolin: null,
+            profiles: null,
+          },
+        ],
+        permission_modes: ["read-only"],
+        mode_required: false,
+        mode_default: null,
+        options: { model: ["gpt-5-codex"] },
+      };
+      const params = buildSeatAddParams(
+        {
+          line: "default",
+          name: "cx",
+          host: "codex",
+          cwd: "/srv/repo",
+          run: "on_message",
+          account: "/Users/a/.codex",
+          permission_mode: "read-only",
+          provider: "ignored-provider",
+          model: "gpt-5-codex",
+          profile: "ignored-profile",
+          prompt: "",
+        },
+        codexChoice,
+      );
+      assert.deepEqual(params, {
+        line: "default",
+        name: "cx",
+        host: "codex",
+        cwd: "/srv/repo",
+        run: "on_message",
+        account: "/Users/a/.codex",
+        permission_mode: "read-only",
+        options: { model: "gpt-5-codex" },
+      });
+      const cmd = buildTerminalAddCommand(
+        {
+          line: "default",
+          name: "cx",
+          host: "codex",
+          cwd: "/srv/repo",
+          run: "on_message",
+          account: "/Users/a/.codex",
+          permission_mode: "read-only",
+          provider: "ignored",
+          model: "gpt-5-codex",
+          profile: "ignored",
+          prompt: "",
+        },
+        { hostChoice: codexChoice },
+      );
+      assert.ok(cmd.command.includes("--model gpt-5-codex"));
+      assert.equal(cmd.command.includes("--provider"), false);
+      assert.equal(cmd.command.includes("--profile"), false);
+
+      let addCalls = 0;
+      const ctrl = createSeatFormController({
+        page: { line: "default", lineOrder: ["default"] },
+        ask: (async (op: string, reqParams: Record<string, unknown> = {}) => {
+          if (op === "seat.choices") {
+            return { ok: true, result: { hosts: [codexChoice], directories: ["/srv/repo"] } };
+          }
+          if (op === "seat.add") {
+            addCalls += 1;
+            const declaration = {
+              line: reqParams["line"],
+              name: reqParams["name"],
+              kind: reqParams["host"],
+              start: {
+                argv: ["codex"],
+                cwd: reqParams["cwd"],
+                ...(reqParams["permission_mode"]
+                  ? { permission_mode: reqParams["permission_mode"] }
+                  : {}),
+              },
+            };
+            return {
+              ok: true,
+              result: {
+                changed: reqParams["check"] !== true,
+                declaration,
+                sha256: "sha-codex",
+              },
+            };
+          }
+          return { ok: true, result: {} };
+        }) as never,
+        captureFocusTarget: () => null,
+        restoreFocusTarget: () => {},
+        copyText: () => {},
+        showReceipt: () => {},
+        onLinesChanged: () => {},
+        onSeatRemoved: () => {},
+      });
+
+      await ctrl.openNewSeatSheet({ line: "default" });
+      const sheet = dom.el("seat-form-sheet");
+      const sheetText = () =>
+        dom
+          .findAll(sheet, () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+      assert.ok(sheetText().includes("Codex runs only in a git repository."));
+      assert.ok(sheetText().includes("no mode that asks you each time"));
+      const modelInp = dom.findAll(sheet, (n) => n.id === "sf-model")[0];
+      assert.equal(modelInp?.value, "gpt-5-codex");
+      assert.equal(dom.findAll(sheet, (n) => n.id === "sf-profile").length, 0);
+
+      // Even when "read-only" is explicitly chosen, confirmation still states the host has no always-ask mode
+      const nameInp = dom.findAll(sheet, (n) => n.id === "sf-name")[0];
+      const modeSel = dom.findAll(sheet, (n) => n.id === "sf-permission-mode")[0];
+      assert.ok(nameInp !== undefined && modeSel !== undefined);
+      nameInp.value = "cx-review";
+      nameInp.dispatch("input");
+      modeSel.value = "read-only";
+      modeSel.dispatch("change");
+
+      const form = dom.findAll(sheet, (n) => n.id === "seat-form")[0];
+      form?.dispatch("submit");
+      await new Promise((r) => setTimeout(r, 0));
+      assert.ok(
+        sheetText().includes(
+          'This host has no mode that asks you each time; commands allowed in "read-only" run without asking.',
+        ),
+      );
+
+      const confirmBtn = dom.findAll(sheet, (n) => n.id === "sf-confirm-add-btn")[0];
+      confirmBtn?.dispatch("click");
+      await new Promise((r) => setTimeout(r, 0));
+      assert.equal(addCalls, 2);
+    } finally {
+      dom.restore();
+    }
+  });
+
   describe("0058 line name, description, and pending indicator (#736)", () => {
     it("validates line title/about identically to protocol describeProblem and keeps <line> paired across switcher, header, and islands", () => {
       const samples: Array<["title" | "about", string]> = [
@@ -13362,7 +14712,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           message: "only the line owner's devices can change its name and description",
         };
         let rulesSource: string | null = "invalid";
-        let stored = {
+        const stored = {
           title: "Release Ops" as string | null,
           about: 'Release "train" coordination.' as string | null,
           pending: true,
@@ -13565,6 +14915,477 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           .map((n) => n.textContent)
           .join(" ");
         assert.ok(collabSheetText.includes(LINE_OWNER_ONLY_NOTICE));
+      } finally {
+        dom.restore();
+      }
+    });
+  });
+
+  describe("board warm context bar and wildcard device box marks (#814)", () => {
+    it("renders the context bar for warm (65%..81%) seats in Needs you alongside critical seats", () => {
+      const dom = installFakeDom([
+        "territory-viewport",
+        "territory-graph",
+        "canvas-minimap",
+        "canvas-tooltip",
+        "canvas-meta",
+        "account-rail",
+        "line-badges",
+        "attention-swimlane",
+        "canvas-stage",
+        "ctrl-clear-focus",
+        "ctrl-reset-pos",
+      ]);
+      try {
+        const ctxSignal = (pct: number) => ({
+          state: "known",
+          used_percent: pct,
+          source: "statusline",
+          observed_at: "2026-12-26T00:00:00Z",
+        });
+        const objs = new Map<string, Record<string, unknown>>([
+          [
+            "hub",
+            { seat: "hub", user: "alice", device_name: "my-mac", state: "idle", instance: "i0" },
+          ],
+          [
+            "warm-blocked",
+            {
+              seat: "warm-blocked",
+              user: "alice",
+              device_name: "my-mac",
+              state: "blocked",
+              instance: "i1",
+              waiting_for: "Approve migration?",
+              signals: { context: ctxSignal(72) },
+            },
+          ],
+          [
+            "healthy-blocked",
+            {
+              seat: "healthy-blocked",
+              user: "alice",
+              device_name: "my-mac",
+              state: "blocked",
+              instance: "i2",
+              waiting_for: "Pick env?",
+              signals: { context: ctxSignal(40) },
+            },
+          ],
+          [
+            "crit-work",
+            {
+              seat: "crit-work",
+              user: "alice",
+              device_name: "my-mac",
+              state: "working",
+              instance: "i3",
+              signals: { context: ctxSignal(88) },
+            },
+          ],
+          [
+            "w1",
+            { seat: "w1", user: "alice", device_name: "my-mac", state: "idle", instance: "i4" },
+          ],
+          [
+            "w2",
+            { seat: "w2", user: "alice", device_name: "my-mac", state: "idle", instance: "i5" },
+          ],
+          [
+            "w3",
+            { seat: "w3", user: "alice", device_name: "my-mac", state: "idle", instance: "i6" },
+          ],
+        ]);
+
+        renderTerritoryCanvas({
+          doc: dom.doc as never,
+          viewportEl: dom.el("territory-viewport") as never,
+          graphHost: dom.el("territory-graph") as never,
+          minimapEl: dom.el("canvas-minimap") as never,
+          tooltipEl: dom.el("canvas-tooltip") as never,
+          metaEl: dom.el("canvas-meta") as never,
+          accountRailEl: dom.el("account-rail") as never,
+          lineBadgesEl: dom.el("line-badges") as never,
+          swimlaneEl: dom.el("attention-swimlane") as never,
+          stageEl: dom.el("canvas-stage") as never,
+          clearFocusBtn: dom.el("ctrl-clear-focus") as never,
+          resetPosBtn: dom.el("ctrl-reset-pos") as never,
+          objects: objs,
+          line: "my-fleet",
+          rules: { version: 2, star: { hub: "hub" } },
+          messages: new Map() as never,
+          threads: new Map(),
+          seenPairs: new Set(),
+          localDevice: "my-mac",
+          me: "alice",
+          lens: "flow",
+          permActor: "__person__",
+          permDryVerdict: null,
+          showRules: true,
+          activeOnly: false,
+          selectedSeat: null,
+          selectedNodes: new Set(),
+          highlightedThread: null,
+          highlightAccount: null,
+          expandedPools: new Set(),
+          collabVisibility: new Map(),
+          nodeOffsets: new Map(),
+          renderRev: "r-warm-814",
+          getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
+          onPanToSvg: () => {},
+          onInteractionChange: () => {},
+          onOffsetsChanged: () => {},
+          onSelectSeat: () => {},
+          onClickOperator: () => {},
+          onSelectPermActor: () => {},
+          onInspectAirlock: () => {},
+          onToggleNodeSelect: () => {},
+          onPortConnect: () => {},
+          onTogglePool: () => {},
+          onToggleCollabVis: () => {},
+          onHoverAccount: () => {},
+          onClickAccount: () => {},
+        });
+
+        const lane = dom.el("attention-swimlane");
+        const cardOf = (seat: string) => dom.findAll(lane, (n) => n.attrs["data-seat"] === seat)[0];
+        const warmCard = cardOf("warm-blocked");
+        const critCard = cardOf("crit-work");
+        const healthyCard = cardOf("healthy-blocked");
+        assert.ok(warmCard && critCard && healthyCard);
+
+        const warmBars = dom.findAll(warmCard, (n) => n.className.includes("attn-card-bar"));
+        assert.equal(warmBars.length, 1, "warm (72%) seat in Needs you must render .attn-card-bar");
+        assert.ok(warmBars[0]?.className.includes("is-warm"));
+
+        const critBars = dom.findAll(critCard, (n) => n.className.includes("attn-card-bar"));
+        assert.equal(
+          critBars.length,
+          1,
+          "critical (88%) seat in Needs you must render .attn-card-bar",
+        );
+        assert.ok(critBars[0]?.className.includes("is-critical"));
+
+        const healthyBars = dom.findAll(healthyCard, (n) => n.className.includes("attn-card-bar"));
+        assert.equal(healthyBars.length, 0, "healthy (40%) seat must not render .attn-card-bar");
+      } finally {
+        dom.restore();
+      }
+    });
+
+    it("infers remote wildcard computers from real { line, prefix } local.status entries and matching remote seats, with a plain-language title", () => {
+      const dom = installFakeDom([
+        "territory-viewport",
+        "territory-graph",
+        "canvas-minimap",
+        "canvas-tooltip",
+        "canvas-meta",
+        "account-rail",
+        "line-badges",
+        "attention-swimlane",
+        "canvas-stage",
+        "ctrl-clear-focus",
+        "ctrl-reset-pos",
+      ]);
+      try {
+        // Real `local.status` shape (§4.14): `remote_wildcard_seats` has `{ line, prefix }` only.
+        const pools = normalizeWildcardPools(
+          {
+            device_name: "my-mac",
+            wildcard_seats: [
+              { line: "my-fleet", prefix: "agent-", kind: "claude-code", hold: "held" },
+              {
+                line: "my-fleet",
+                prefix: "refused-",
+                kind: "dsh",
+                hold: "refused",
+                hold_problem: "name_taken",
+              },
+            ],
+            remote_wildcard_seats: [
+              { line: "my-fleet", prefix: "gpu-" },
+              { line: "my-fleet", prefix: "tpu-" },
+            ],
+          },
+          "my-fleet",
+        );
+        assert.equal(
+          pools.find((p) => p.prefix === "gpu-")?.deviceName,
+          null,
+          "remote_wildcard_seats never carries device_name in local.status",
+        );
+
+        const objs = new Map<string, Record<string, unknown>>([
+          ["hub", { seat: "hub", user: "alice", state: "idle", instance: "i0" }],
+          [
+            "gpu-worker",
+            {
+              seat: "gpu-worker",
+              user: "alice",
+              device_name: "linux-box",
+              state: "working",
+              instance: "i1",
+            },
+          ],
+          [
+            "plain-worker",
+            {
+              seat: "plain-worker",
+              user: "alice",
+              device_name: "plain-box",
+              state: "idle",
+              instance: "i2",
+            },
+          ],
+        ]);
+
+        const wcDevices = wildcardPrefixesByDevice(pools, objs.values(), {
+          localDevice: "my-mac",
+          me: "alice",
+        });
+        assert.deepEqual(
+          [...wcDevices.entries()],
+          [
+            ["my-mac", ["agent-"]],
+            ["linux-box", ["gpu-"]],
+          ],
+        );
+        assert.equal(
+          formatWildcardTagTitle(["gpu-"]),
+          "Seats named gpu-… are started here when a message comes for them.",
+        );
+        assert.equal(
+          formatWildcardTagTitle(["gpu-", "worker-"]),
+          "Seats named gpu-… or worker-… are started here when a message comes for them.",
+        );
+        assert.equal(
+          formatWildcardTagTitle(["gpu-", "worker-", "eval-"]),
+          "Seats named gpu-…, worker-…, or eval-… are started here when a message comes for them.",
+        );
+
+        renderTerritoryCanvas({
+          doc: dom.doc as never,
+          viewportEl: dom.el("territory-viewport") as never,
+          graphHost: dom.el("territory-graph") as never,
+          minimapEl: dom.el("canvas-minimap") as never,
+          tooltipEl: dom.el("canvas-tooltip") as never,
+          metaEl: dom.el("canvas-meta") as never,
+          accountRailEl: dom.el("account-rail") as never,
+          lineBadgesEl: dom.el("line-badges") as never,
+          swimlaneEl: dom.el("attention-swimlane") as never,
+          stageEl: dom.el("canvas-stage") as never,
+          clearFocusBtn: dom.el("ctrl-clear-focus") as never,
+          resetPosBtn: dom.el("ctrl-reset-pos") as never,
+          objects: objs,
+          line: "my-fleet",
+          rules: { version: 2, star: { hub: "hub" } },
+          messages: new Map() as never,
+          threads: new Map(),
+          seenPairs: new Set(),
+          localDevice: "my-mac",
+          me: "alice",
+          wildcardDevices: wcDevices,
+          lens: "flow",
+          permActor: "__person__",
+          permDryVerdict: null,
+          showRules: true,
+          activeOnly: false,
+          selectedSeat: null,
+          selectedNodes: new Set(),
+          highlightedThread: null,
+          highlightAccount: null,
+          expandedPools: new Set(),
+          collabVisibility: new Map(),
+          nodeOffsets: new Map(),
+          renderRev: "r-wc-814",
+          getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
+          onPanToSvg: () => {},
+          onInteractionChange: () => {},
+          onOffsetsChanged: () => {},
+          onSelectSeat: () => {},
+          onAddAgent: () => {},
+          onClickOperator: () => {},
+          onSelectPermActor: () => {},
+          onInspectAirlock: () => {},
+          onToggleNodeSelect: () => {},
+          onPortConnect: () => {},
+          onTogglePool: () => {},
+          onToggleCollabVis: () => {},
+          onHoverAccount: () => {},
+          onClickAccount: () => {},
+        });
+
+        const graph = dom.el("territory-graph");
+        const macBox = dom.findAll(graph, (n) => n.attrs["data-encl"] === "my-mac")[0];
+        const linuxBox = dom.findAll(graph, (n) => n.attrs["data-encl"] === "linux-box")[0];
+        const plainBox = dom.findAll(graph, (n) => n.attrs["data-encl"] === "plain-box")[0];
+        assert.ok(macBox && linuxBox && plainBox);
+
+        assert.equal(macBox.attrs["data-has-wildcard"], "true");
+        const macTag = dom.findAll(macBox, (n) =>
+          (n.attrs["class"] ?? "").includes("t-encl-tag"),
+        )[0];
+        assert.equal(macTag?.textContent, "LOCAL · *");
+        assert.equal(
+          macTag?.attrs["title"],
+          "Seats named agent-… are started here when a message comes for them.",
+        );
+
+        assert.equal(linuxBox.attrs["data-has-wildcard"], "true");
+        const linuxTag = dom.findAll(linuxBox, (n) =>
+          (n.attrs["class"] ?? "").includes("t-encl-tag"),
+        )[0];
+        assert.equal(linuxTag?.textContent, "RELAY · *");
+        assert.equal(
+          linuxTag?.attrs["title"],
+          "Seats named gpu-… are started here when a message comes for them.",
+        );
+        const linuxSvgTitle = dom.findAll(
+          linuxBox,
+          (n) =>
+            n.tag.toLowerCase() === "title" &&
+            n.textContent.includes("Seats named gpu-… are started here"),
+        )[0];
+        assert.equal(
+          linuxSvgTitle?.textContent,
+          "Seats named gpu-… are started here when a message comes for them.",
+        );
+        assert.equal(
+          dom.findAll(linuxBox, (n) => (n.attrs["class"] ?? "") === "t-encl-add").length,
+          1,
+          "remote computer box with wildcard seat must render .t-encl-add when onAddAgent is present",
+        );
+
+        // `tpu-` has no matching remote seat yet, and `plain-box` has none, so `plain-box` stays unmarked.
+        assert.equal(plainBox.attrs["data-has-wildcard"], undefined);
+        const plainTag = dom.findAll(plainBox, (n) =>
+          (n.attrs["class"] ?? "").includes("t-encl-tag"),
+        )[0];
+        assert.equal(plainTag?.textContent, "RELAY");
+        assert.equal(plainTag?.attrs["title"], undefined);
+        assert.equal(
+          dom.findAll(plainBox, (n) => (n.attrs["class"] ?? "") === "t-encl-add").length,
+          0,
+          "remote computer box without wildcard seat must not render .t-encl-add",
+        );
+      } finally {
+        dom.restore();
+      }
+    });
+
+    it("leaves every remote computer box unmarked when remote_wildcard_seats has no matching remote seat yet", () => {
+      const dom = installFakeDom([
+        "territory-viewport",
+        "territory-graph",
+        "canvas-minimap",
+        "canvas-tooltip",
+        "canvas-meta",
+        "account-rail",
+        "line-badges",
+        "attention-swimlane",
+        "canvas-stage",
+        "ctrl-clear-focus",
+        "ctrl-reset-pos",
+      ]);
+      try {
+        const pools = normalizeWildcardPools(
+          {
+            device_name: "my-mac",
+            wildcard_seats: [],
+            remote_wildcard_seats: [{ line: "my-fleet", prefix: "gpu-" }],
+          },
+          "my-fleet",
+        );
+        const objs = new Map<string, Record<string, unknown>>([
+          ["hub", { seat: "hub", user: "alice", state: "idle", instance: "i0" }],
+          [
+            "build-worker",
+            {
+              seat: "build-worker",
+              user: "alice",
+              device_name: "linux-box",
+              state: "idle",
+              instance: "i1",
+            },
+          ],
+          // Exact prefix match (`seat === prefix`) is not a wildcard child (§4.8 requires >=1 char more).
+          [
+            "gpu-",
+            {
+              seat: "gpu-",
+              user: "alice",
+              device_name: "other-box",
+              state: "idle",
+              instance: "i2",
+            },
+          ],
+        ]);
+
+        const wcDevices = wildcardPrefixesByDevice(pools, objs.values(), {
+          localDevice: "my-mac",
+          me: "alice",
+        });
+        assert.equal(wcDevices.size, 0);
+
+        renderTerritoryCanvas({
+          doc: dom.doc as never,
+          viewportEl: dom.el("territory-viewport") as never,
+          graphHost: dom.el("territory-graph") as never,
+          minimapEl: dom.el("canvas-minimap") as never,
+          tooltipEl: dom.el("canvas-tooltip") as never,
+          metaEl: dom.el("canvas-meta") as never,
+          accountRailEl: dom.el("account-rail") as never,
+          lineBadgesEl: dom.el("line-badges") as never,
+          swimlaneEl: dom.el("attention-swimlane") as never,
+          stageEl: dom.el("canvas-stage") as never,
+          clearFocusBtn: dom.el("ctrl-clear-focus") as never,
+          resetPosBtn: dom.el("ctrl-reset-pos") as never,
+          objects: objs,
+          line: "my-fleet",
+          rules: { version: 2, star: { hub: "hub" } },
+          messages: new Map() as never,
+          threads: new Map(),
+          seenPairs: new Set(),
+          localDevice: "my-mac",
+          me: "alice",
+          wildcardDevices: wcDevices,
+          lens: "flow",
+          permActor: "__person__",
+          permDryVerdict: null,
+          showRules: true,
+          activeOnly: false,
+          selectedSeat: null,
+          selectedNodes: new Set(),
+          highlightedThread: null,
+          highlightAccount: null,
+          expandedPools: new Set(),
+          collabVisibility: new Map(),
+          nodeOffsets: new Map(),
+          renderRev: "r-wc-none-814",
+          getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
+          onPanToSvg: () => {},
+          onInteractionChange: () => {},
+          onOffsetsChanged: () => {},
+          onSelectSeat: () => {},
+          onClickOperator: () => {},
+          onSelectPermActor: () => {},
+          onInspectAirlock: () => {},
+          onToggleNodeSelect: () => {},
+          onPortConnect: () => {},
+          onTogglePool: () => {},
+          onToggleCollabVis: () => {},
+          onHoverAccount: () => {},
+          onClickAccount: () => {},
+        });
+
+        const graph = dom.el("territory-graph");
+        for (const name of ["my-mac", "linux-box", "other-box"]) {
+          const box = dom.findAll(graph, (n) => n.attrs["data-encl"] === name)[0];
+          assert.ok(box, `expected enclosure for ${name}`);
+          assert.equal(box.attrs["data-has-wildcard"], undefined);
+          const tag = dom.findAll(box, (n) => (n.attrs["class"] ?? "").includes("t-encl-tag"))[0];
+          assert.ok(!tag?.textContent.includes("*"), `${name} tag must not carry · *`);
+        }
       } finally {
         dom.restore();
       }

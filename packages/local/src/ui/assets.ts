@@ -38,6 +38,7 @@ const SCRIPTS = [
   "same-seat.js",
   "seat-drawer.js",
   "seat-form.js",
+  "seat-rebind.js",
   "text.js",
   "threads.js",
   "timeline-rail.js",
@@ -260,7 +261,7 @@ const SHELL = `<!doctype html>
 <form id="log-filter"><input name="seat" autocomplete="off" placeholder="seat" aria-label="seat"><input name="subject" autocomplete="off" placeholder="subject" aria-label="subject"><button type="submit" title="Filter logs" aria-label="Filter"><span class="btn-ic" data-icon="filter"></span></button></form></div>
 <ul id="log" class="log"></ul><div id="message" class="message"></div></section>
 <section class="screen rules-panel"><div class="screen-head"><h2>Rules</h2><div class="rules-actions"><span id="rules-verdict" class="rules-verdict" hidden></span><button type="button" id="rules-check-btn" class="ic-btn sm" title="Check rules (rules.check)"><span class="btn-ic" data-icon="check"></span></button><button type="button" id="rules-edit-btn" class="ic-btn sm" title="Read and edit rules (rules.read / rules.write)"><span class="btn-ic" data-icon="edit"></span></button><button type="button" id="rules-save-btn" class="btn-gold sm" title="Write rules (rules.write)" hidden><span class="btn-ic" data-icon="save"></span></button><button type="button" id="rules-cancel-btn" class="ic-btn sm" title="Cancel edit" hidden><span class="btn-ic" data-icon="close"></span></button></div></div><div id="rules"></div></section>
-<section class="panel side-sec"><div class="card-head"><h3>Accounts</h3><div class="card-head-acts"><button id="account-add-btn" type="button" class="ic-btn sm" title="Add account (account.add)"><span class="btn-ic" data-icon="plus"></span></button><button id="accounts-again" type="button" class="ic-btn sm" title="Refresh accounts"><span class="btn-ic" data-icon="refresh"></span></button></div></div><form id="account-add-form" class="acct-add-bar" hidden><select id="acct-add-host" aria-label="host"><option value="claude-code">claude-code</option><option value="dsh">dsh</option><option value="antigravity">antigravity</option></select><input id="acct-add-dir" type="text" placeholder="/path/to/config-dir" autocomplete="off" aria-label="config_dir"><button type="submit" class="btn-gold sm" title="Add account"><span class="btn-ic" data-icon="check"></span></button><button type="button" id="acct-add-cancel" class="ic-btn sm" title="Cancel"><span class="btn-ic" data-icon="close"></span></button></form><div id="accounts"></div></section>
+<section class="panel side-sec"><div class="card-head"><h3>Accounts</h3><div class="card-head-acts"><button id="account-add-btn" type="button" class="ic-btn sm" title="Add account (account.add)"><span class="btn-ic" data-icon="plus"></span></button><button id="accounts-again" type="button" class="ic-btn sm" title="Refresh accounts"><span class="btn-ic" data-icon="refresh"></span></button></div></div><form id="account-add-form" class="acct-add-bar" hidden><select id="acct-add-host" aria-label="host"><option value="claude-code">claude-code</option><option value="codex">codex</option><option value="dsh">dsh</option><option value="antigravity">antigravity</option></select><input id="acct-add-dir" type="text" placeholder="/path/to/config-dir" autocomplete="off" aria-label="config_dir"><button type="submit" class="btn-gold sm" title="Add account"><span class="btn-ic" data-icon="check"></span></button><button type="button" id="acct-add-cancel" class="ic-btn sm" title="Cancel"><span class="btn-ic" data-icon="close"></span></button></form><div id="accounts"></div></section>
 <section class="panel side-sec"><div class="card-head"><h3>Doctor</h3><button id="doctor-again" type="button" class="ic-btn sm" title="Re-run doctor"><span class="btn-ic" data-icon="refresh"></span></button></div><div id="doctor"></div></section>
 </div>
 </main>
@@ -315,6 +316,7 @@ const SHELL = `<!doctype html>
 </div>
 <div class="drawer-split">
 <div id="drawer-overview-pane" class="drawer-pane drawer-pane-left">
+<section id="drawer-describe-sec" class="drawer-sec drawer-describe-sec" hidden></section>
 <section id="drawer-ephemeral-sec" class="drawer-ephemeral-sec" hidden></section>
 <section id="drawer-question-sec" class="drawer-sec is-gold-sec" hidden></section>
 <section id="drawer-health-sec" class="drawer-health" hidden></section>
@@ -380,6 +382,9 @@ const SHELL = `<!doctype html>
 <!-- 0051 Declare / Remove Seat Dialog -->
 <div id="seat-form-backdrop" class="drawer-backdrop seat-form-backdrop" hidden></div>
 <section id="seat-form-sheet" class="seat-form-sheet" role="dialog" aria-modal="true" aria-label="Declare or remove seat" hidden></section>
+<!-- 0057 Change Seat Session Dialog -->
+<div id="seat-rebind-backdrop" class="drawer-backdrop seat-form-backdrop" hidden></div>
+<section id="seat-rebind-sheet" class="seat-form-sheet" role="dialog" aria-modal="true" aria-label="Change seat session" hidden></section>
 <!-- 0058 Line Name & Description Dialog -->
 <div id="line-describe-backdrop" class="drawer-backdrop seat-form-backdrop" hidden></div>
 <section id="line-describe-sheet" class="seat-form-sheet" role="dialog" aria-modal="true" aria-label="Line name and description" hidden></section>

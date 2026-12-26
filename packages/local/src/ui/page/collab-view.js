@@ -3,10 +3,10 @@
 // Sending happens from the seat detail drawer (decision 0042).
 // Pure DOM nodes only; 100% CSP safe.
 
-import { WRITE_FROM_DETAILS_MESSAGE } from "./capabilities.js";
+import { describeReplyBlocked, WRITE_FROM_DETAILS_MESSAGE } from "./capabilities.js";
 import { renderRelations, renderRoster, renderTasks, renderThread } from "./collab.js";
-import { isSeat } from "./graph.js";
-import { textElement } from "./text.js";
+import { formatSeatAddressFirst, isSeat } from "./graph.js";
+import { textElement, visible } from "./text.js";
 import {
   buildThreads,
   filterThreads,
@@ -120,6 +120,9 @@ export function createCollabViewController(deps) {
       threads: threadsMap,
       line: page.line,
       states: page.status.objects,
+      adapters: Array.isArray(page.localRawStatus?.["adapters"])
+        ? page.localRawStatus["adapters"]
+        : [],
       knownDeviceNames: page.knownDeviceNames,
       deliveries: new Map(),
       rejectedMessages: page.rejectedMessages,
@@ -173,7 +176,9 @@ export function createCollabViewController(deps) {
       ...seatNames.map((s) => {
         const opt = document.createElement("option");
         opt.value = s;
-        opt.textContent = `@${s}`;
+        opt.textContent = visible(
+          formatSeatAddressFirst(page.status.objects.get(s), s, page.localDevice),
+        );
         return opt;
       }),
     );
@@ -182,7 +187,11 @@ export function createCollabViewController(deps) {
     }
     const toBtn = /** @type {HTMLButtonElement} */ (el("composer-to-btn"));
     toBtn.disabled = true;
-    el("composer-to-label").textContent = targetSeat !== null ? `@${targetSeat}` : "—";
+    const targetLabel =
+      targetSeat !== null
+        ? formatSeatAddressFirst(page.status.objects.get(targetSeat), targetSeat, page.localDevice)
+        : null;
+    el("composer-to-label").textContent = targetLabel !== null ? visible(targetLabel) : "—";
     el("composer-cc-wrap").hidden = true;
     const nowChk = /** @type {HTMLInputElement} */ (el("composer-now-mode"));
     nowChk.disabled = true;
@@ -194,11 +203,11 @@ export function createCollabViewController(deps) {
     sendBtn.disabled = true;
     sendBtn.hidden = true;
     const note = el("composer-note");
-    if (targetSeat !== null) {
+    if (targetSeat !== null && targetLabel !== null) {
       const openBtn = document.createElement("button");
       openBtn.type = "button";
       openBtn.className = "btn-subtle sm";
-      openBtn.textContent = `Open @${targetSeat} details`;
+      openBtn.textContent = visible(`Open ${targetLabel} details`);
       openBtn.addEventListener("click", () => deps.openSeatDrawer(targetSeat));
       note.replaceChildren(
         t("span", `${WRITE_FROM_DETAILS_MESSAGE} `, { className: "hint" }),
@@ -207,7 +216,20 @@ export function createCollabViewController(deps) {
     } else {
       note.replaceChildren(t("span", WRITE_FROM_DETAILS_MESSAGE, { className: "hint" }));
     }
-    el("composer-guard").hidden = true;
+    const guardEl = el("composer-guard");
+    const targetObj = targetSeat !== null ? page.status.objects.get(targetSeat) : undefined;
+    const rbCause =
+      targetSeat !== null && page.replyBlockedCauses instanceof Map
+        ? (page.replyBlockedCauses.get(`${page.line ?? ""}\0${targetSeat}`) ?? null)
+        : null;
+    const targetRb = describeReplyBlocked(targetObj?.["reply_blocked"], { cause: rbCause });
+    if (targetRb !== null) {
+      guardEl.hidden = false;
+      guardEl.textContent = targetRb.fullText;
+    } else {
+      guardEl.hidden = true;
+      guardEl.textContent = "";
+    }
     el("composer-risks").hidden = true;
   }
 

@@ -1403,14 +1403,110 @@ describe("batolin ui: 0038 dsh host, 0036 transcript & 0034 decision inbox", () 
         },
       },
     };
+    const sampleAdapters = [
+      {
+        host: "dsh",
+        default_capabilities: { push: ["turn", "passive"], take: [], confirms: false },
+        account_env: ["DSH_HOME"],
+        accounts: "config_dir",
+        permission_modes: ["read-only", "workspace-write", "danger-full-access"],
+        skip_permission_modes: ["danger-full-access"],
+        session_permission_modes: ["read-only"],
+        default_permission_mode: "workspace-write",
+        default_account: "explicit",
+        open_command: null,
+        attach_command: null,
+        transcript: true,
+      },
+      {
+        host: "codex",
+        default_capabilities: { push: ["turn", "passive"], take: [], confirms: false },
+        account_env: ["CODEX_HOME"],
+        accounts: "config_dir",
+        permission_modes: ["read-only", "workspace-write", "danger-full-access"],
+        skip_permission_modes: ["danger-full-access"],
+        session_permission_modes: ["read-only"],
+        default_permission_mode: "read-only",
+        default_account: "explicit",
+        open_command: null,
+        attach_command: null,
+        transcript: true,
+      },
+      {
+        host: "acp-custom",
+        default_capabilities: { push: ["turn"], take: [], confirms: false },
+        account_env: ["ACP_HOME"],
+        accounts: "config_dir",
+        permission_modes: ["read-only"],
+        skip_permission_modes: [],
+        session_permission_modes: ["read-only"],
+        default_permission_mode: null,
+        open_command: null,
+        attach_command: null,
+        transcript: false,
+      },
+    ];
     assert.equal(hostIconName("dsh"), "dsh");
-    assert.deepEqual(hostCapabilities(dshSeat), {
+    assert.equal(hostIconName("codex"), "codex");
+    assert.equal(hostIconName("mystery-host"), "server");
+    assert.deepEqual(hostCapabilities(dshSeat, sampleAdapters), {
       host: "dsh",
       canAttach: false,
+      canOpen: false,
       canSteerNow: false,
       supportsTranscript: true,
       defaultAccountExplicit: true,
+      singleAccount: false,
+      permissionModes: ["read-only", "workspace-write", "danger-full-access"],
+      skipPermissionModes: ["danger-full-access"],
+      sessionPermissionModes: ["read-only"],
+      defaultPermissionMode: "workspace-write",
     });
+    assert.deepEqual(
+      hostCapabilities(
+        {
+          seat: "codex-worker",
+          host: "codex",
+          state: "working",
+          instance: "1.1",
+          attach: null,
+          open: null,
+        },
+        sampleAdapters,
+      ),
+      {
+        host: "codex",
+        canAttach: false,
+        canOpen: false,
+        canSteerNow: false,
+        supportsTranscript: true,
+        defaultAccountExplicit: true,
+        singleAccount: false,
+        permissionModes: ["read-only", "workspace-write", "danger-full-access"],
+        skipPermissionModes: ["danger-full-access"],
+        sessionPermissionModes: ["read-only"],
+        defaultPermissionMode: "read-only",
+      },
+    );
+    assert.equal(
+      hostCapabilities(
+        { seat: "acp-1", host: "acp-custom", state: "idle", instance: "1.2" },
+        sampleAdapters,
+      ).supportsTranscript,
+      false,
+    );
+    assert.equal(
+      hostCapabilities({
+        seat: "mystery-1",
+        host: "mystery-host",
+        state: "idle",
+        instance: "1.3",
+        attach: { argv: ["mystery", "attach", "123"], env: {} },
+        open: { argv: ["mystery", "open", "123"], env: {} },
+        capabilities: { push: ["now", "turn"], take: [], confirms: true },
+      }).canAttach,
+      true,
+    );
     assert.equal(context(dshSeat), 0.47);
     assert.deepEqual(seatQuestion(dshSeat), {
       kind: "permission",
@@ -1715,9 +1811,7 @@ describe("batolin ui: 0031 wildcard agent creation & auto-spawn on unspecified t
         hold_problem: null,
       },
     ],
-    remote_wildcard_seats: [
-      { line: "my-fleet", prefix: "gpu-", device_name: "linux-box", kind: "dsh" },
-    ],
+    remote_wildcard_seats: [{ line: "my-fleet", prefix: "gpu-" }],
   };
 
   it("normalizes local + remote 0031 wildcard pools and generates collision-free seat names", () => {
