@@ -80,13 +80,34 @@ if (argv[0] === "web") {
     agents: { get: (id) => agents.get(id), list: () => [...agents.values()] },
     sessions: { flush: async () => {} },
   };
-  const reads = (a) => (m) => {
-    a.got.push(m.content.map((c) => c.text).join(""));
+  // What a session is given it takes a turn for, and says when it begins and is over, as dsh does:
+  // one that comes meanwhile waits for the next turn, one that steers goes into the one that runs.
+  const said = (m) => m.content.map((c) => c.text).join("");
+  const status = (a, now) => {
+    a.status = now;
+    emit("agent/status");
+  };
+  const turn = (a) => {
+    a.got.push(a.next.shift());
+    status(a, "running");
+    emit("session/event", a.session, { type: "turn/start", data: {} });
+    setTimeout(() => {
+      emit("session/event", a.session, { type: "turn/end", data: { reason: { kind: "completed" } } });
+      status(a, "idle");
+      if (a.next.length > 0) turn(a);
+    }, 300);
   };
   const does = {
     open: ({ session, title }) => {
-      const a = { status: "idle", got: [], session: { id: session, title, cwd: "/", header: {} } };
-      a.steer = a.followup = reads(a);
+      const a = {
+        ...{ status: "idle", got: [], next: [] },
+        session: { id: session, title, cwd: "/", header: {} },
+      };
+      a.followup = (m) => {
+        a.next.push(said(m));
+        if (a.status === "idle") turn(a);
+      };
+      a.steer = (m) => a.got.push(said(m));
       agents.set(session, a);
       // Its record, there from now on: a session closed is told from one deleted by it.
       mkdirSync(join(process.env.DSH_HOME, "sessions", "-w-", session), { recursive: true });
