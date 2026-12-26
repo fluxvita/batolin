@@ -1978,7 +1978,9 @@ describe("batolin start on a real terminal (a pseudo-terminal)", () => {
     });
     assert.doesNotMatch(await run(), /English: batolin/, "chosen: not said");
     rmSync(join(s.sb.home, "language.json"));
-    const latin = await runIn({ ...env, LANG: "zh_CN.GB2312" });
+    // By LC_ALL: where the system has no such locale, Python (pty.ts) puts LC_CTYPE=C.UTF-8 in its
+    // place, but leaves that one alone.
+    const latin = await runIn({ ...env, LC_ALL: "zh_CN.GB2312" });
     assert.match(latin, /English: batolin language en/);
     assert.doesNotMatch(latin, /\p{Script=Han}/u, "not readable there");
     // What others may write in the way of the entry: said in Chinese too, with the reason.
