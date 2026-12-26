@@ -42,6 +42,7 @@ import {
   startText,
 } from "./process-start.ts";
 import { ancestors, namedAsHost, type ProcessSnapshots } from "./proctree.ts";
+import { SessionTitles } from "./session-titles.ts";
 import { IDLE_SETTLE_MS, type States } from "./states.ts";
 import type { Identities, InstanceRecord, RecordedSession } from "./store/identities.ts";
 import type { DepartureRecord, JoinRecord } from "./store/joins.ts";
@@ -200,6 +201,12 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   /** The sessions an adapter that lists only some is asked for (4.14 `look_for`). */
   readonly looking = new LookFor((host, event) => {
     this.attached.get(host)?.stream.emit("look_for", { ...event });
+  });
+  /** The titles its lists leave out, asked of an adapter that gives them (4.14). */
+  private readonly titles = new SessionTitles((host, event) => {
+    const stream = this.attached.get(host)?.stream;
+    stream?.emit("session_titles", { ...event });
+    return stream !== undefined;
   });
   /** Whether a line is on this device (4.15; set by the local process): none is made anew. */
   lineExists: (line: string) => boolean = () => true;
@@ -838,6 +845,13 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       ["adapter.failed", (ctx) => this.failed(ctx)],
       ["adapter.exited", (ctx) => this.exited(ctx)],
       ["adapter.quota", (ctx) => this.quota(ctx)],
+      [
+        "adapter.titles",
+        (ctx) => {
+          this.titles.answer(adapterHost(ctx.caller), ctx.request.frame);
+          return {};
+        },
+      ],
     ];
   }
 
@@ -1200,12 +1214,13 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
 
   /**
    * session.list (4.14): the open sessions here as their adapters last listed them, those a seat
-   * can be given to first. `more`: how many are not in it.
+   * can be given to first. `more`: how many are not in it. The names an adapter keeps back are asked
+   * of it now, for this answer alone (session-titles.ts).
    */
-  openSessions(o: {
+  async openSessions(o: {
     label(host: string, env: HostEnv): string | null;
     hostOff(host: string): boolean;
-  }): { sessions: OpenSession[]; more: number } {
+  }): Promise<{ sessions: OpenSession[]; more: number }> {
     const all: OpenSession[] = [];
     for (const [host, list] of this.listed) {
       for (const s of list) {
@@ -1232,6 +1247,12 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
         });
       }
     }
+    const unnamed = new Set(all.filter((s) => s.session_name === null).map((s) => s.host));
+    const asked = [...unnamed].filter((h) => this.o.declarations.get(h)?.session_titles === true);
+    const titles = new Map(
+      await Promise.all(asked.map(async (h) => [h, await this.titles.ask(h)] as const)),
+    );
+    for (const s of all) s.session_name ??= titles.get(s.host)?.get(s.session_id) ?? null;
     const order = (s: OpenSession) => (s.why_not === null ? 0 : 1);
     const name = (s: OpenSession) => `${s.session_name ?? ""}\u0000${s.session_id}`;
     all.sort((a, b) => order(a) - order(b) || (name(a) < name(b) ? -1 : 1));
