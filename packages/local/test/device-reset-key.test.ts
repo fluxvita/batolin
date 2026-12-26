@@ -366,7 +366,9 @@ describe("batolin device reset-key", () => {
       (err: unknown) =>
         err instanceof RequestError &&
         err.code === "timeout" &&
-        /run this again afterwards/.test(err.message),
+        /it is not known whether the revocation was confirmed; nothing changed on this computer, the old key stays in use\. Run this again once connected$/.test(
+          err.message,
+        ),
     );
     assert.ok(clock < 120_000, "--timeout first");
   });
