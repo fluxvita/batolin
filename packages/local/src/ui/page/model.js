@@ -256,9 +256,29 @@ export function seatRow(o, opts = {}) {
   const sandbox = resolveSeatSandbox(o, opts);
   const rb = describeReplyBlocked(o["reply_blocked"], { cause: opts.replyBlockedCause ?? null });
   const openLine = formatOpenCommand(o["open"]);
+  const rawTitle = typeof o["title"] === "string" && o["title"] !== "" ? o["title"] : null;
+  const rawAbout = typeof o["about"] === "string" && o["about"] !== "" ? o["about"] : null;
+  const titleCell =
+    rawTitle === null
+      ? "-"
+      : o["title_by"] === "session"
+        ? `${quoted(rawTitle)} (written by session)`
+        : quoted(rawTitle);
+  const aboutCell =
+    rawAbout === null
+      ? "-"
+      : o["about_by"] === "session"
+        ? `${quoted(rawAbout)} (written by session)`
+        : quoted(rawAbout);
+  const titleRows =
+    rawTitle === null ? /** @type {[string, string][]} */ ([]) : [["title", titleCell]];
+  const aboutRows =
+    rawAbout === null ? /** @type {[string, string][]} */ ([]) : [["about", aboutCell]];
   /** @type {[string, string][]} */
   const cells = [
     ["state", String(o["state"])],
+    ...titleRows,
+    ...aboutRows,
     ["host", text(o["host"])],
     ...(sandbox !== null
       ? [

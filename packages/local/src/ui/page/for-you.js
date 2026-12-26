@@ -20,7 +20,13 @@ import {
   SENDING_UNAVAILABLE_MESSAGE,
 } from "./capabilities.js";
 import { normalizeAlsoTo, normalizePartsCount, renderMessageExtras } from "./drawer-compose.js";
-import { hostCapabilities, isSeat } from "./graph.js";
+import {
+  formatSeatAddressFirst,
+  formatSeatHeading,
+  hostCapabilities,
+  isSeat,
+  seatDisplayInfo,
+} from "./graph.js";
 import { iconEl } from "./icons.js";
 import { watchSeat } from "./same-seat.js";
 import { textElement, visible } from "./text.js";
@@ -1131,7 +1137,9 @@ export function createForYouController(deps) {
               page.cannotAnswerByLine.get(s.line)?.has(s.seat)
                 ? 1
                 : 0;
-            return `${s.key}:${s.state}:${cannot}:${drawerCtrl.isSeatInFlight(s.line, s.seat) ? 1 : 0}`;
+            const { seatObj: ownObj } = seatObjectFor(s.line, s.seat);
+            const ownInfo = seatDisplayInfo(ownObj, s.seat, page.localDevice);
+            return `${s.key}:${s.state}:${ownInfo.title ?? ""}:${ownInfo.sessionName ?? ""}:${cannot}:${drawerCtrl.isSeatInFlight(s.line, s.seat) ? 1 : 0}`;
           })
           .join(",")
       : "";
@@ -1149,6 +1157,7 @@ export function createForYouController(deps) {
         g.all
           .map((it) => {
             const { seatObj, lineKnown } = seatObjectFor(it.line, it.seat);
+            const sInfo = seatDisplayInfo(seatObj, it.seat, page.localDevice);
             const cannot =
               page.cannotAnswerByLine instanceof Map &&
               page.cannotAnswerByLine.get(it.line)?.has(it.seat)
@@ -1167,7 +1176,7 @@ export function createForYouController(deps) {
               tr !== undefined
                 ? drawerCtrl.getSentOutcome(tr.messageId, tr.line, tr.seat, tr.relayed).text
                 : "";
-            return `${it.id}:${it.read ? 1 : 0}:${it.answered ? 1 : 0}:${it.dismissed ? 1 : 0}:${it.isWaitingQuestion ? 1 : 0}:${st}:${win}:${perm}:${cannot}:${pSig}:${outText}`;
+            return `${it.id}:${it.read ? 1 : 0}:${it.answered ? 1 : 0}:${it.dismissed ? 1 : 0}:${it.isWaitingQuestion ? 1 : 0}:${st}:${sInfo.title ?? ""}:${sInfo.sessionName ?? ""}:${win}:${perm}:${cannot}:${pSig}:${outText}`;
           })
           .join(";"),
       )
@@ -1356,9 +1365,11 @@ export function createForYouController(deps) {
         emptyOpt.selected = chosen === undefined;
         sel.append(emptyOpt);
         for (const s of owned) {
+          const { seatObj: ownObj } = seatObjectFor(s.line, s.seat);
+          const seatRecipient = formatSeatAddressFirst(ownObj, s.seat, page.localDevice);
           const opt = doc.createElement("option");
           opt.value = s.key;
-          opt.textContent = visible(`${s.line} · @${s.seat} (${s.state})`);
+          opt.textContent = visible(`${s.line} · ${seatRecipient} (${s.state})`);
           opt.selected = s.key === newMsgTarget;
           sel.append(opt);
         }
@@ -1499,12 +1510,14 @@ export function createForYouController(deps) {
         dot.title = "Unread";
         leftMeta.append(dot);
       }
+      const { seatObj } = seatObjectFor(item.line, item.seat);
+      const seatHeading = formatSeatHeading(seatObj, item.seat, page.localDevice);
       leftMeta.append(te(doc, "span", item.line, { className: "tl-line-pill" }));
       const seatBtn = doc.createElement("button");
       seatBtn.type = "button";
       seatBtn.className = "tr-seat-tag";
-      seatBtn.textContent = visible(`@${item.seat}`);
-      seatBtn.title = visible(`Open @${item.seat} details (${item.line})`);
+      seatBtn.textContent = visible(seatHeading);
+      seatBtn.title = visible(`Open ${seatHeading} details (${item.line})`);
       seatBtn.addEventListener("click", (e) => {
         e.stopPropagation();
         if (!item.read) void markMessages([item.id], "read");
@@ -1539,7 +1552,6 @@ export function createForYouController(deps) {
 
       // Surface active in-window prompt caveat right on the item when the reply composer is closed
       // (while open, buildSharedComposer displays the warning + "Enter session" once inside the box).
-      const { seatObj } = seatObjectFor(item.line, item.seat);
       if (item.isWaitingQuestion && activeReplyId !== item.id && hasInWindowPrompt(seatObj)) {
         card.append(
           textElement(

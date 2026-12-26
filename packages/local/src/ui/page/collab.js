@@ -23,15 +23,17 @@ import {
 } from "./drawer-compose.js";
 import {
   clip,
+  formatSeatAddressFirst,
+  formatSeatHeading,
   hostCapabilities,
   isSeat,
+  seatDisplayInfo,
   seatQuestion,
-  seatTitle,
   stateClass,
   topology,
 } from "./graph.js";
 import { iconEl } from "./icons.js";
-import { renderPlainText, textElement, visible } from "./text.js";
+import { quoted, renderPlainText, textElement, visible } from "./text.js";
 import {
   agoText,
   clock,
@@ -111,13 +113,12 @@ const DELIVERY_TEXT = {
  * }} View
  */
 
-/** Human-readable seat display label (falls back to raw id). @param {View} v @param {string} name */
+/** Human-readable seat display label (always keeps `@seat` beside any seat title per 0057). @param {View} v @param {string} name */
 function seatLabel(v, name) {
-  if (name === v.me) return name;
+  if (name === v.me || name === "You" || name === "batolin") return name;
   const o = v.states.get(name);
-  const title = seatTitle(o, name);
-  if (title !== null && title !== "") return title;
-  return name;
+  if (o === undefined) return name;
+  return formatSeatHeading(o, name, v.localDevice);
 }
 
 /**
@@ -384,7 +385,9 @@ export function renderRoster(target, v) {
   /** @param {Record<string, unknown>} o @param {boolean} hub */
   const member = (o, hub) => {
     const name = String(o["seat"]);
-    const label = seatLabel(v, name);
+    const info = seatDisplayInfo(o, name, v.localDevice);
+    const addrFirst = formatSeatAddressFirst(o, name, v.localDevice);
+    const avatarSeed = info.title ?? info.sessionName ?? name;
     const st = stateClass(o["state"]);
     const b = h("button", `member st-${st}${hub ? " hub" : ""}`);
     b.type = "button";
@@ -396,10 +399,15 @@ export function renderRoster(target, v) {
           ? act
           : stateWord(o);
     const text = h("span", "member-text");
-    const sub = label !== name ? `@${name} · ${clip(what, 24)}` : clip(what, 32);
-    text.append(t("b", label), t("small", sub));
+    const primaryLine =
+      info.kind === "title" && info.title !== null ? `@${name} ${quoted(info.title)}` : `@${name}`;
+    const sub =
+      info.kind === "session" && info.sessionName !== null
+        ? `session ${quoted(clip(info.sessionName, 14))} · ${clip(what, 18)}`
+        : clip(what, 32);
+    text.append(t("b", primaryLine), t("small", sub));
     b.append(
-      avatar(name, kindOf(v, name), label, seatAvOpts(v, name, 26, true)),
+      avatar(name, kindOf(v, name), avatarSeed, seatAvOpts(v, name, 26, true)),
       text,
       h("i", "presence"),
     );
@@ -417,8 +425,11 @@ export function renderRoster(target, v) {
           th.status !== "done" && (th.assignees.includes(name) || th.participants.includes(name)),
       )
       .sort((a, b2) => (b2.updated < a.updated ? -1 : b2.updated > a.updated ? 1 : 0))[0];
+    const aboutTail = info.about ? ` — ${clip(info.about, 80)}` : "";
     b.title = visible(
-      latest !== undefined ? `Open latest thread for "${label}"` : `Send to "${label}" (@${name})`,
+      latest !== undefined
+        ? `Open latest thread for ${addrFirst}${aboutTail}`
+        : `Send to ${addrFirst}${aboutTail}`,
     );
     b.addEventListener("click", () => {
       if (latest !== undefined) v.onSelect(latest.id);

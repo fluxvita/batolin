@@ -1,7 +1,7 @@
 // Floating multi-decision triage dock (#triage-dock).
 
 import { te } from "./canvas-shared.js";
-import { clip, hostCapabilities, seatTitle } from "./graph.js";
+import { clip, formatSeatHeading, hostCapabilities, seatDisplayInfo } from "./graph.js";
 import { iconEl } from "./icons.js";
 import { quoted, visible } from "./text.js";
 import { agoText, attentionItems, formatExpiryShort } from "./threads.js";
@@ -139,7 +139,15 @@ export function renderTriageDock(ctx) {
         )
         .join(",")
     : "";
-  const sig = `${ctx.triageOpen ? "open" : "closed"}|${ctx.activeIndex}|${items.map((i) => `${i.key}:${i.priority}:${i.detail.slice(0, 24)}`).join(",")}|${other.map((o) => `${o.line}:${o.seat}`).join(",")}|gov:${proposals.map((p) => p.proposal_id).join(",")}:${joins.map((j) => j.index).join(",")}|fy:${fySupported ? 1 : 0}:${fyQuestions}:${fyUnread}:${forYouFirst ? "first" : "last"}|ad:${adapterSig}`;
+  const sig = `${ctx.triageOpen ? "open" : "closed"}|${ctx.activeIndex}|${items
+    .map((i) => {
+      const sObj = i.seat ? ctx.objects.get(i.seat) : undefined;
+      const sInfo = i.seat ? seatDisplayInfo(sObj, i.seat, ctx.localDevice) : null;
+      return `${i.key}:${i.priority}:${sInfo?.title ?? ""}:${sInfo?.sessionName ?? ""}:${i.detail.slice(0, 24)}`;
+    })
+    .join(
+      ",",
+    )}|${other.map((o) => `${o.line}:${o.seat}`).join(",")}|gov:${proposals.map((p) => p.proposal_id).join(",")}:${joins.map((j) => j.index).join(",")}|fy:${fySupported ? 1 : 0}:${fyQuestions}:${fyUnread}:${forYouFirst ? "first" : "last"}|ad:${adapterSig}`;
 
   if (dockEl.getAttribute("data-sig") === sig) {
     if (ctx.triageOpen && fySupported && ctx.forYouElement && !dockEl.contains(ctx.forYouElement)) {
@@ -316,11 +324,25 @@ export function renderTriageDock(ctx) {
       ctx.onCyclePriority?.(item.key, item.priority);
     });
     const seatObj = seatName ? ctx.objects.get(seatName) : undefined;
-    const displaySeat = seatName ? (seatTitle(seatObj, seatName) ?? `@${seatName}`) : item.badge;
+    const seatInfo = seatName ? seatDisplayInfo(seatObj, seatName, ctx.localDevice) : null;
+    const displaySeat = seatName
+      ? seatInfo?.kind === "title" && seatInfo.title !== null
+        ? `${quoted(clip(seatInfo.title, 20))} (@${seatName})`
+        : seatInfo?.kind === "session" && seatInfo.sessionName !== null
+          ? `@${seatName} · session ${quoted(clip(seatInfo.sessionName, 16))}`
+          : `@${seatName}`
+      : item.badge;
+    const fullHeading = seatName
+      ? formatSeatHeading(seatObj, seatName, ctx.localDevice)
+      : item.badge;
+    const remoteDev =
+      seatInfo?.isRemote && typeof seatObj?.["device_name"] === "string"
+        ? ` on ${seatObj["device_name"]}`
+        : "";
     const tag = doc.createElement("button");
     tag.type = "button";
     tag.className = `tr-seat-tag${isBad ? " is-bad" : ""}`;
-    tag.title = visible(seatName ? `View ${displaySeat} details` : item.badge);
+    tag.title = visible(seatName ? `View ${fullHeading}${remoteDev} details` : item.badge);
     tag.append(iconEl(doc, kindIcon, { size: 11 }), te(doc, "span", displaySeat));
     tag.addEventListener("click", () => {
       if (seatName && ctx.objects.has(seatName)) ctx.onInspectSeat(seatName);

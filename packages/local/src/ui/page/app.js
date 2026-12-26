@@ -24,7 +24,14 @@ import {
   formatForYouQuestionNotification,
   parseForYouCounts,
 } from "./for-you.js";
-import { hostCapabilities, isSeat, seatBackground, seatTitle, stateClass } from "./graph.js";
+import {
+  formatSeatHeading,
+  hostCapabilities,
+  isSeat,
+  seatBackground,
+  seatDisplayInfo,
+  stateClass,
+} from "./graph.js";
 import { hostIconName, iconEl } from "./icons.js";
 import { createInboxSheetController } from "./inbox-sheet.js";
 import {
@@ -87,6 +94,7 @@ import {
 import { createPopoversController } from "./popovers.js";
 import { createSeatDrawerController } from "./seat-drawer.js";
 import { createSeatFormController } from "./seat-form.js";
+import { createSeatRebindController } from "./seat-rebind.js";
 import { quoted, textElement, visible } from "./text.js";
 import {
   attentionItems,
@@ -885,6 +893,7 @@ const drawerCtrl = createSeatDrawerController({
     popoversCtrl.syncHistoryDot();
   },
   openRemoveSeatSheet: (seat, line) => void seatFormCtrl.openRemoveSeatSheet(seat, line),
+  openRebindSeatSheet: (seat, line) => void seatRebindCtrl.openRebindSeatSheet(seat, line),
   draw,
 });
 
@@ -941,6 +950,23 @@ const seatFormCtrl = createSeatFormController({
     if (line !== page.line) void backfillLine(line);
     draw();
   },
+});
+
+const seatRebindCtrl = createSeatRebindController({
+  page,
+  ask,
+  captureFocusTarget,
+  restoreFocusTarget,
+  copyText,
+  showReceipt,
+  onSeatRebound: async (line, seat) => {
+    await backfillLine(line);
+    if (page.queueSeat === seat && (page.queueLine ?? page.line) === line) {
+      drawerCtrl.renderSeatDrawer();
+    }
+    draw();
+  },
+  draw,
 });
 
 const lineDescribeCtrl = createLineDescribeController({
@@ -1388,6 +1414,7 @@ function onPush(m) {
       page.forYouCounts = null;
       forYouCtrl.render();
     }
+    void seatRebindCtrl.probeSupport();
     el("triage-dock").removeAttribute("data-sig");
     draw();
     return;
@@ -1715,7 +1742,7 @@ function renderEntryDesk() {
         }),
         t(
           "span",
-          `${seatTitle(o, sName) ?? `@${sName}`} (${rb !== null ? `${st} · ${rb.badge}` : st})`,
+          `${formatSeatHeading(o, sName, page.localDevice)} (${rb !== null ? `${st} · ${rb.badge}` : st})`,
         ),
       );
       openBtn.addEventListener("click", () => {
@@ -1775,7 +1802,7 @@ function renderPaletteResults() {
   const adapters = Array.isArray(page.localRawStatus?.["adapters"])
     ? page.localRawStatus["adapters"]
     : [];
-  /** @type {{ line: string, lineLabel: string, seat: string, state: string, title: string | null, canAttach: boolean, replyBlocked: import("./capabilities.js").ReplyBlockedDescription | null }[]} */
+  /** @type {{ line: string, lineLabel: string, seat: string, state: string, heading: string, canAttach: boolean, replyBlocked: import("./capabilities.js").ReplyBlockedDescription | null }[]} */
   const matches = [];
   for (const snap of collectAllLineSnapshots()) {
     const lMeta = page.lineMeta.get(snap.line) ?? null;
@@ -1783,16 +1810,17 @@ function renderPaletteResults() {
     for (const o of snap.objects.values()) {
       if (!isSeat(o)) continue;
       const seat = String(o["seat"]);
-      const title = seatTitle(o, seat);
+      const info = seatDisplayInfo(o, seat, page.localDevice);
+      const heading = formatSeatHeading(o, seat, page.localDevice);
       const hay =
-        `${snap.line} ${lMeta?.title ?? ""} ${lMeta?.about ?? ""} ${seat} ${title ?? ""}`.toLowerCase();
+        `${snap.line} ${lMeta?.title ?? ""} ${lMeta?.about ?? ""} ${seat} ${info.title ?? ""} ${info.sessionName ?? ""} ${info.about ?? ""}`.toLowerCase();
       if (q && !hay.includes(q)) continue;
       matches.push({
         line: snap.line,
         lineLabel,
         seat,
         state: stateClass(o["state"]),
-        title,
+        heading,
         canAttach: hostCapabilities(o, adapters).canAttach,
         replyBlocked: describeReplyBlocked(o["reply_blocked"]),
       });
@@ -1810,7 +1838,7 @@ function renderPaletteResults() {
       openBtn.type = "button";
       openBtn.className = "btn-subtle sm";
       openBtn.textContent = visible(
-        `${m.lineLabel} / ${m.title ? `${m.title} (@${m.seat})` : `@${m.seat}`} · ${m.state}${m.replyBlocked !== null ? ` · ${m.replyBlocked.badge}` : ""}`,
+        `${m.lineLabel} / ${m.heading} · ${m.state}${m.replyBlocked !== null ? ` · ${m.replyBlocked.badge}` : ""}`,
       );
       if (m.replyBlocked !== null) openBtn.title = visible(m.replyBlocked.fullText);
       openBtn.addEventListener("click", () => {
@@ -2846,6 +2874,9 @@ function wire() {
   el("seat-form-backdrop").addEventListener("click", () => {
     if (!seatFormCtrl.isSeatFormWriting()) seatFormCtrl.closeSeatFormSheet();
   });
+  document.getElementById("seat-rebind-backdrop")?.addEventListener("click", () => {
+    if (!seatRebindCtrl.isRebindSeatWriting()) seatRebindCtrl.closeRebindSeatSheet();
+  });
   document.getElementById("line-describe-backdrop")?.addEventListener("click", () => {
     if (!lineDescribeCtrl.isLineDescribeWriting()) lineDescribeCtrl.closeLineDescribeSheet();
   });
@@ -2935,7 +2966,10 @@ function wire() {
       return;
     }
     if (e.key === "Escape") {
-      if (lineDescribeCtrl.isLineDescribeOpen()) {
+      if (seatRebindCtrl.isRebindSeatOpen()) {
+        e.preventDefault();
+        if (!seatRebindCtrl.isRebindSeatWriting()) seatRebindCtrl.closeRebindSeatSheet();
+      } else if (lineDescribeCtrl.isLineDescribeOpen()) {
         e.preventDefault();
         if (!lineDescribeCtrl.isLineDescribeWriting()) lineDescribeCtrl.closeLineDescribeSheet();
       } else if (seatFormCtrl.isSeatFormOpen()) {
