@@ -19,7 +19,7 @@ export const en = {
   how_checked: " (approved with a check code on one of your devices)",
   how_paired: " (with the pairing code of your account)",
   pair_used:
-    "{account} joined with the pairing code you gave, on {device}, check code {code}: ask them whether it is the one their computer shows (batolin device list there). If it is not, somebody else has the account",
+    "{account} joined with the pairing code you gave, on {device}, check code {code}: ask them whether it is the one their computer shows (batolin device list there). If it is not, somebody else has the account: remove it at once (batolin hub user remove {name}), then add them anew (batolin hub user add {name}, which says so if that name cannot be used again)",
   key_added: "a confirm key was registered for your device {device}{by}",
   key_revoked:
     "the confirm key of your device {device} was revoked{by}: it confirms nothing until it has another",
@@ -76,25 +76,25 @@ export const zh: Chinese<typeof en> = {
   how_checked: ["22f40c11", "（在你的一台电脑上比对核对码之后批准的）"],
   how_paired: ["690ec17d", "（用你账号的配对码）"],
   pair_used: [
-    "863c25a1",
-    "{account} 用你给的配对码加入了，电脑是 {device}，核对码 {code}。问一下对方，和那台电脑显示的是不是一样（在那边执行 batolin device list）。不一样，就是别人拿到了这个账号",
+    "5a718584",
+    "{account} 用你给的配对码加入了，电脑是 {device}，核对码 {code}。问一下对方，那台电脑显示的是不是这个（在那边执行 batolin device list）。不是的话，就是别人占了这个账号：马上删掉它（batolin hub user remove {name}），再重新添加对方（batolin hub user add {name}；这个名字不能再用的话，它会说明）",
   ],
   key_added: ["9dcd2dd7", "你的电脑 {device} 有了一把新的确认密钥{by}"],
   key_revoked: ["ab46f0e1", "你的电脑 {device} 的确认密钥作废了{by}：有新的之前，它什么都确认不了"],
   user_reset: ["82207c6f", "你账号的确认密钥全都重设了{by}：每台电脑有新的之前，什么都确认不了"],
   user_reset_by: [
     "15f370b9",
-    "中枢的管理员重设了你账号的确认密钥{by}：在你的一台电脑上用掉重设码之前，每台都什么都确认不了（batolin device confirm-key reset --code -）。不是你要求的话，马上去问管理员为什么",
+    "中枢的管理员重设了你账号的确认密钥{by}。在你的一台电脑上用掉重设码之前，每台都什么都确认不了：batolin device confirm-key reset --code -。不是你要求的话，马上去问管理员为什么",
   ],
   by_their_device: ["74fe3093", "（在管理员的电脑 {device} 上确认的）"],
   how_reset: ["28fa99ef", "（用你账号的重设码）"],
   reset_used: [
     "638b75ff",
-    "你给 {account} 的重设码用掉了，电脑是 {device}，核对码 {code}。问一下对方，是不是本人在显示这个核对码的电脑上用的（在那边执行 batolin device list）。不是的话，有人在以对方的名义确认：再重设一次这个账号，请对方在另一台电脑上用新的重设码，并马上在那台上吊销这一台",
+    "你给 {account} 的重设码用掉了，电脑是 {device}，核对码 {code}。问一下对方，是不是本人在显示这个核对码的电脑上用的（在那边执行 batolin device list）。不是的话，有人在以对方的名义确认：再重设一次这个账号，让对方换一台电脑用新的重设码，然后马上用那台把 {device} 吊销",
   ],
   reset_spoilt: [
     "fb9cfee0",
-    "你给 {account} 的重设码作废了：有人输错了五次，最后一次在电脑 {device} 上，核对码 {code}。问一下对方，是不是本人输的。不是的话，那台电脑在别人手里：请对方在另一台电脑上用新的重设码，并马上在那台上吊销这一台。要新的重设码：batolin hub user reset {name}",
+    "你给 {account} 的重设码作废了：有人输错了五次，最后一次在电脑 {device} 上，核对码 {code}。问一下对方，是不是本人输的。不是的话，{device} 在别人手里：让对方换一台电脑用新的重设码，然后马上用那台把 {device} 吊销。要新的重设码：batolin hub user reset {name}",
   ],
   on_hub: ["c7f8d7a6", "（在中枢那台电脑上做的）"],
   by_device: ["35c38969", "（在你的电脑 {device} 上确认的）"],
@@ -126,7 +126,7 @@ export const zh: Chinese<typeof en> = {
   invite_declined: ["5abe2e47", "{account} 谢绝了你的邀请，没有参加 line {line}"],
   invite_expired: [
     "3370d32b",
-    "你给 {account} 的邀请过期了，对方没有及时接受，line {line}。要再邀请：batolin invite create {line} --to {name}",
+    "你邀请 {account} 参加 line {line}，对方没有及时接受，邀请过期了。要再邀请：batolin invite create {line} --to {name}",
   ],
   unknown: ["b00f4668", "通知 {action}"],
   not_you_hub: [

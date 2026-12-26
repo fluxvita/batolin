@@ -138,9 +138,11 @@ describe("an account removed from a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     await connected(all, thief);
     await all.wait("the administrator is told which computer, by its check code", async () => {
       const { stderr } = await box.ok(["hub", "user", "ls"]);
-      return stderr.includes("lan:alice joined with the pairing code") && stderr.includes(check)
-        ? true
-        : null;
+      if (!stderr.includes("lan:alice joined with the pairing code")) return null;
+      assert.ok(stderr.includes(`check code ${check}`), stderr);
+      // What to do about it, as it is done below.
+      assert.match(stderr, /at once \(batolin hub user remove alice\), .*hub user add alice,/);
+      return true;
     });
     const late = await join(laptop, code);
     assert.notEqual(late.code, 0);

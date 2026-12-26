@@ -269,7 +269,7 @@ export const zh: Chinese<typeof en> = {
     "cba9bf18",
     "重设 {account} 的确认密钥：谁用了重设码，谁就能以 {account} 的名义确认任何事",
   ],
-  reset_ask: ["1c07614c", "这是给在自己每台电脑上都忘了口令、并且来找你的人用的：先亲自问过本人"],
+  reset_ask: ["1c07614c", "给这样的人用：在自己每台电脑上都忘了口令，来找你帮忙。先亲自问过本人"],
   reset_void: [
     "5e8df823",
     "对方的确认密钥马上全部作废；那些电脑照常收发消息，但是用掉重设码之前，什么都确认不了",
@@ -278,7 +278,10 @@ export const zh: Chinese<typeof en> = {
     "08e4156c",
     "重设码只在这里显示一次，一小时内有效，只能用一次，在对方的下面任何一台电脑上都能用：",
   ],
-  reset_unknown: ["a40de426", "其中有对方不认识的：不要确认；请对方先吊销它，或者问清是谁在用"],
+  reset_unknown: [
+    "a40de426",
+    "其中有对方不认识的，就不要确认：让对方先吊销它，或者问清楚它在谁手里",
+  ],
   reset_told: ["bfe224b4", "对方的电脑会马上收到通知：是你做的，在哪台电脑上做的"],
 
   invite: ["5c7ea12e", "邀请 {user} 参加 line {line}"],
@@ -303,14 +306,14 @@ export const zh: Chinese<typeof en> = {
   ],
   invite_unchecked: [
     "4347b555",
-    '还没有人核对过这些电脑是不是 {user} 的。先当面或打电话问本人，不要用 batolin 问：在对方的电脑上执行 "batolin device list"，显示的核对码是不是一样？',
+    '注意：还没有人核对过这些电脑是不是 {user} 的。先当面或打电话问本人，不要用 batolin 问：在对方的电脑上执行 "batolin device list"，显示的核对码是不是一样？',
   ],
-  wakes: ["86054fd0", "这些消息会叫醒两边的会话：你的会话用你的用量，对方的用对方的"],
+  wakes: ["86054fd0", "这些消息会叫醒两边的会话：你的会话花你的额度，对方的花对方的"],
   wakes_none: ["82ca780c", "这些消息不会叫醒会话：等会话下一轮时才送到"],
   open: ["49d70f18", "让你的这些席位和 {user} 在 line {line} 上的所有席位互相发消息：{names}"],
   open_ask: [
     "f8d09de1",
-    '先当面或打电话问 {user}，不要用 batolin 问：在对方的电脑上执行 "batolin device list"，显示的是不是这个核对码？',
+    '注意：先当面或打电话问 {user}，不要用 batolin 问：在对方的电脑上执行 "batolin device list"，显示的是不是这个核对码？',
   ],
   code_joined: ["b4fb2a7f", "它的核对码：{code}，{time} 加入"],
   ask_wrong: [
@@ -319,15 +322,15 @@ export const zh: Chinese<typeof en> = {
   ],
   rules_unchecked: [
     "391d2d8b",
-    '这份规则会让 {user} 的消息通过，而还没有人核对过这些电脑是不是 {user} 的。先当面或打电话问本人，不要用 batolin 问：在对方的电脑上执行 "batolin device list"，显示的核对码是不是一样？',
+    '注意：这份规则会放 {user} 的消息进来，而还没有人核对过这些电脑是不是 {user} 的。先当面或打电话问本人，不要用 batolin 问：在对方的电脑上执行 "batolin device list"，显示的核对码是不是一样？',
   ],
-  accept_not_once: ["0f7590a6", "不是马上：{user} 要先问你哪台电脑是你的，并确认"],
+  accept_not_once: ["0f7590a6", "不是马上就通：{user} 要先问你哪台电脑是你的，再确认"],
   accept_open: ["aa36c2a8", "从那以后，{user} 的这些席位和你的所有席位可以互相发消息：{names}"],
-  accept_wakes: ["e926a30b", "这些消息会叫醒你的会话，用的是你的用量"],
+  accept_wakes: ["e926a30b", "这些消息会叫醒你的会话，花你的额度"],
   accept_no_wake: ["2b88958e", "这些消息不会叫醒你的会话：等下一轮时才送到"],
-  accept_more: ["f55cee6e", "以后 {user} 可以放开更多，而且不会再问你"],
+  accept_more: ["f55cee6e", "注意：以后 {user} 可以放开更多，不会再问你"],
 
-  uninvite: ["04827fd3", "收回给 {user} 的邀请，line {line}：对方不能再接受它"],
+  uninvite: ["04827fd3", "收回给 {user} 的邀请（line {line}）：对方不能再接受"],
   accept: ["c66c5973", "接受 {user} 的邀请，参加 line {line}"],
   accept_names: ["a452b0bb", "你在那里的席位，名字以 {prefix} 开头"],
   accept_seen: [
@@ -336,7 +339,7 @@ export const zh: Chinese<typeof en> = {
   ],
   accept_later: [
     "3211e17c",
-    "现在，任何人的席位都不能和你的互相发消息。以后 {user} 可以放开，也可以让这些消息叫醒你的会话，而且不会再问你",
+    "现在，任何人的席位都不能和你的互相发消息。注意：以后 {user} 可以放开，也可以让这些消息叫醒你的会话，不会再问你",
   ],
   accept_leave: ["66e1e8d7", "你随时可以退出：batolin line leave {line}"],
   accept_here: [
@@ -348,17 +351,14 @@ export const zh: Chinese<typeof en> = {
     "电脑 {device} 上已经有一条自己的 line {line}，所以它不参加：原来那条照旧，席位和消息都不变",
   ],
 
-  account_goes: [
-    "bf48e3cf",
-    "永久删除：从这个局域网中枢上删掉账号 {user}。不能撤销，也不会先问 {user}",
-  ],
+  account_goes: ["bf48e3cf", "撤不回：从这个局域网中枢上永久删掉账号 {user}，也不会先问对方"],
   account_devices: ["f38fcc1e", "{user} 的电脑，以后都连不上了："],
   account_device: ["63f6f8d5", "核对码 {code}"],
   account_stays: [
     "2446a6ed",
     "已经在那些电脑上的东西会留在那里，别人发来的消息也是：在这里收不回来",
   ],
-  account_lines: ["b2c8cc86", "{user} 的 line 全部删除，别人在上面的席位也一起删除："],
+  account_lines: ["b2c8cc86", "注意：{user} 的 line 全部删除，别人在上面的席位也一起删除："],
   line_nobody_else: ["4e6e218f", "{line}：没有别人的席位"],
   line_seats_of: ["25db19c1", "{line}：有这些人的席位：{users}"],
   user_devices: ["2106c9aa", "{user}（{n} 台电脑）"],
@@ -375,7 +375,7 @@ export const zh: Chinese<typeof en> = {
   ],
   account_more: [
     "34d72968",
-    "你确认之前 {user} 又添的东西也一起删除；如果因此要多删别人的东西，就什么都不做，先给你看",
+    "你确认之前 {user} 又加的东西也会一起删除。要是会因此多删别人的东西，就什么都不做，先给你看",
   ],
   revoke: ["7a6e5ddb", "撤不回，吊销一台电脑："],
   revoke_then: [

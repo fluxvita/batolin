@@ -30,6 +30,8 @@ function saysOf(
   language: Language,
 ): string | null {
   const { device, by, line, lan } = n;
+  // As it is typed.
+  const name = n.account.replace(/^lan:/, "");
   switch (action) {
     case "passkey.added":
       return say("passkey_added");
@@ -53,13 +55,11 @@ function saysOf(
     }
     // The administrator's, of the codes they gave (0053).
     case "pair_code.used":
-      return say("pair_used", { account: n.account, device, code: n.code });
+      return say("pair_used", { account: n.account, device, code: n.code, name });
     case "reset_code.used":
       return say("reset_used", { account: n.account, device, code: n.code });
-    case "reset_code.spoilt": {
-      const name = n.account.replace(/^lan:/, "");
+    case "reset_code.spoilt":
       return say("reset_spoilt", { account: n.account, device, code: n.code, name });
-    }
     case "confirm_key.added":
       return say("key_added", { device, by: ours(by) });
     case "confirm_key.revoked":

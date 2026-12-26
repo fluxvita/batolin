@@ -48,17 +48,14 @@ export const zh: Chinese<typeof en> = {
     "65669073",
     "没有接受。接受用 batolin invite accept {line}，谢绝用 batolin invite decline {line}",
   ],
-  not_accepted: ["09b4738f", "没有接受成（{why}）"],
-  again: ["b67b9a8a", "这台电脑还是加入了。要再试一次：batolin invite accept {line}"],
-  none: ["d27413ee", "没有给你的邀请，line {line}。有哪些，用 batolin invite ls 看"],
+  not_accepted: ["09b4738f", "没有接受（{why}）"],
+  again: ["b67b9a8a", "不过这台电脑已经加入了。要再试一次：batolin invite accept {line}"],
+  none: ["d27413ee", "line {line} 没有给你的邀请。有哪些，用 batolin invite ls 看"],
   rules_changed: [
     "7c15267a",
-    "没有接受成：{who} 邀请你之后，line {line} 的规则变了，当时选的已经不适用。请对方再邀请你一次",
+    "没有接受：{who} 邀请你之后，line {line} 的规则变了，当时选的已经不适用。请对方再邀请你一次",
   ],
-  gone: [
-    "029216b9",
-    "没有接受成：line {line} 的那份邀请已经不在了。有哪些，用 batolin invite ls 看",
-  ],
+  gone: ["029216b9", "没有接受：line {line} 的那份邀请已经不在了。有哪些，用 batolin invite ls 看"],
   takes_part: [
     "b9e88283",
     "你参加了 line {line}，这台电脑也参加了。会话加入时，名字要以 {prefix} 开头：batolin join {line}:{prefix}<name>",
