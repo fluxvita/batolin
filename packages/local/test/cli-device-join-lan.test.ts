@@ -270,7 +270,10 @@ describe("batolin device join --lan at a Chinese terminal (0054)", () => {
       await said("--lan", "127.0.0.1", "--name", "a\u200bb", "--account", "lan:x"),
       /用法不对：电脑的名字里有看不见的字符。用 --name 另起一个\n/,
     );
-    assert.match(await said(...lan, j.passFile), /^batolin: unreachable: 中枢没有接受这次加入：/m);
+    assert.match(
+      await said(...lan, j.passFile),
+      /^batolin: 中枢没有接受这次加入：.*（unreachable）$/m,
+    );
     createConfirmKey(j.sb.home, PASS);
     const wrong = join(tempDir(t), "wrong");
     writeFileSync(wrong, "not the passphrase at all\n", { mode: 0o600 });

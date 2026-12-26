@@ -100,7 +100,7 @@ export async function askPassphrase(
     signal: ctx.signal,
   };
   const once = async (prompt: string): Promise<string | null> => {
-    const r = await readSecret(term, `${prompt}: `);
+    const r = await readSecret(term, say("asked", { prompt }));
     if (r === "interrupted") throw new AbortedError("the passphrase prompt", ctx.signal.reason);
     if (r === "no_raw") {
       throw new UsageError(say("not_hidden", { option }));

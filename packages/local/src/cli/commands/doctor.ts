@@ -96,7 +96,7 @@ import { type SkillState, skillState } from "../skill.ts";
 import { startFailure, waitingForSession } from "../text.ts";
 import { paint, personLooks, signOf, waiting } from "../waiting.ts";
 import { inARow, type Language, type Ours, ours } from "../words/catalogue.ts";
-import { doctorWords } from "../words/doctor.ts";
+import { en as doctorEnglish, doctorWords } from "../words/doctor.ts";
 import { hookState } from "./account.ts";
 import { geminiConfigDir } from "./antigravity-setup.ts";
 import { deviceKeyIn, deviceKeyJson, deviceKeyText } from "./device.ts";
@@ -1124,10 +1124,15 @@ export function doctorPage(
   const adapters = local.adapters ?? [];
   const builtins = local.builtin_adapters ?? [];
   const counts = countLevels(checks);
+  /** A state in the page's language; one this command does not know, as it is. */
+  const word = (of: "state" | "builtin", state: string) => {
+    const key = `${of}_${state}`;
+    return Object.hasOwn(doctorEnglish, key) ? ours(say(key as "state_connected")) : state;
+  };
   const state = (() => {
     if (cloud === undefined) return say("cloud_unknown");
     if (cloud.state === "none") return say("not_joined");
-    return say("state_at", { state: cloud.state, origin: cloud.origin ?? "?" });
+    return say("state_at", { state: word("state", cloud.state), origin: cloud.origin ?? "?" });
   })();
   return [
     say("data_dir", { dir: local.data_dir }),
@@ -1147,8 +1152,8 @@ export function doctorPage(
           .map((l) => `  ${l}`)),
     ...builtins.map(({ host, state, pid }) =>
       pid === null
-        ? say("builtin_is", { host, state })
-        : say("builtin_pid", { host, state, pid: String(pid) }),
+        ? say("builtin_is", { host, state: word("builtin", state) })
+        : say("builtin_pid", { host, state: word("builtin", state), pid: String(pid) }),
     ),
     adapters.length === 0 ? say("adapters_none") : say("adapters_online", { n: adapters.length }),
     ...adapters.map((a) =>
