@@ -292,7 +292,8 @@ describe("session.leave (4.2, 4.13, 4.14)", () => {
   });
 
   // Fails if a hook that asks is told yes twice in a day, also of two that ask at once or after the
-  // session is closed and opened; not again after a day, or for good once the clock is set back; not anew when it leaves anew; or at all when
+  // session is closed and opened; not again after a day, or for good once the clock is set
+  // back, or every time then; yes when that could not be kept; not anew when it leaves anew; or at all when
   // the person said no, the session is a seat, or it is named for none it was.
   it("told that it is none: once a day, the local process keeps when", async (t) => {
     const s = await rig(t);
@@ -323,6 +324,15 @@ describe("session.leave (4.2, 4.13, 4.14)", () => {
     assert.equal(await ask(), true, "a day on");
     told(-day);
     assert.equal(await ask(), true, "the clock was set back");
+    assert.equal(await ask(), false, "and once then");
+    told(day);
+    const { leave } = s.store.joins;
+    s.store.joins.leave = () => {
+      throw new Error("disk full");
+    };
+    assert.equal(await ask(), false, "it could not be kept");
+    s.store.joins.leave = leave;
+    assert.equal(await ask(), true, "it can again");
     ok(await s.join("a", "team:dev"));
     ok(await s.from("terminal", "seat.unregister", { seat: "dev" }, { line: "team" }));
     assert.equal(await ask(), true, "removed: anew");
