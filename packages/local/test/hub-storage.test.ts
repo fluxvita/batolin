@@ -241,8 +241,10 @@ describe("two hubs in one store", () => {
   // Fails if the upgrade loses whose the one cache was, or anything in it is not the first's.
   it("a store of before: all of it the first registration's", (t) => {
     const { paths } = new Sandbox(t);
-    const hubs = MIGRATIONS.findIndex((m) => m.includes("CREATE TABLE cloud_owners"));
-    const old = openDatabase(paths.store, { migrations: MIGRATIONS.slice(0, hubs) });
+    // As 0.4.0 left it: the steps up to the first that came after.
+    const next = MIGRATIONS.findIndex((m) => m.includes("CREATE TABLE start_values"));
+    assert.ok(next > 0 && next < MIGRATIONS.length - 1);
+    const old = openDatabase(paths.store, { migrations: MIGRATIONS.slice(0, next) });
     old.exec(`
       INSERT INTO cloud_cache_owner (id, origin, device_id, user) VALUES (1, 'net-1', 'd1', 'corp:a');
       INSERT INTO cloud_lines (line) VALUES ('team');
