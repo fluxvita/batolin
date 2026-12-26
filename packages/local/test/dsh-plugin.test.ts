@@ -51,7 +51,8 @@ async function until(pred: () => boolean, ms = 3000) {
 
 interface FakeAgent {
   status: string;
-  session: { id: string; cwd: string };
+  // As dsh 0.3.0-rc.5 has it: the directory in the header, nowhere else.
+  session: { id: string; header: { cwd: string } };
   sent: { how: string; message: { source: { kind: string }; content: unknown } }[];
   steer(m: never): void;
   followup(m: never): void;
@@ -60,7 +61,7 @@ interface FakeAgent {
 function agent(id: string, status = "idle"): FakeAgent {
   const a: FakeAgent = {
     status,
-    session: { id, cwd: "/work" },
+    session: { id, header: { cwd: "/work" } },
     sent: [],
     steer: (m) => a.sent.push({ how: "steer", message: m }),
     followup: (m) => a.sent.push({ how: "followup", message: m }),
@@ -477,8 +478,7 @@ test("the tool: the calling agent's session, a subagent's root; never the argume
     ...agent("session-child-0000-4000-8000-000000000001"),
     session: {
       id: "session-child-0000-4000-8000-000000000001",
-      cwd: "/work",
-      header: { origin: "subagent", parentSession: S1 },
+      header: { cwd: "/work", origin: "subagent", parentSession: S1 },
     },
   };
   const s = await setup(t, {
@@ -491,6 +491,7 @@ test("the tool: the calling agent's session, a subagent's root; never the argume
             ...{ ok: true, id: "01JABCDEFGHJKMNPQRSTVWXYZ0", note: "Few are left.", status: null },
             // An adapter from before urgent says nothing of it.
             ...(p.urgent && p.to !== "old" ? { urgent: true } : {}),
+            ...(p.mark !== null && p.to !== "old" ? { mark: p.mark } : {}),
             ...(p.notify && p.to !== "old" ? { notify: true } : {}),
           };
     },
@@ -504,7 +505,15 @@ test("the tool: the calling agent's session, a subagent's root; never the argume
   assert.ok(tool, "registered");
   assert.equal(tool.timeoutMs, 30000);
   const sent = await tool.execute(
-    { action: "send", to: "orch", text: "hi", urgent: true, session_id: S2, seat: "other" },
+    {
+      action: "send",
+      to: "orch",
+      text: "hi",
+      urgent: true,
+      mark: "question",
+      session_id: S2,
+      seat: "other",
+    },
     { agent: root, signal: new AbortController().signal },
   );
   assert.deepEqual(sent, {
@@ -519,6 +528,7 @@ test("the tool: the calling agent's session, a subagent's root; never the argume
     "the caller's, not the argument's",
   );
   assert.equal((seen[0] as { urgent: boolean }).urgent, true);
+  assert.equal((seen[0] as { mark: string | null }).mark, "question");
   const fromChild = await tool.execute({ action: "status" }, { agent: child });
   assert.equal((seen[1] as { sessionId: string }).sessionId, S1, "a subagent counts as its root");
   assert.equal((seen[1] as { urgent: boolean }).urgent, false, "only when the model says so");
@@ -528,7 +538,10 @@ test("the tool: the calling agent's session, a subagent's root; never the argume
   );
   assert.match(String(old["summary"]), /Few are left\. It was not sent as urgent: .*batolin start/);
   const plain = await tool.execute({ action: "send", to: "old", text: "x" }, { agent: root });
-  assert.doesNotMatch(String(plain["summary"]), /urgent|told/);
+  assert.doesNotMatch(String(plain["summary"]), /urgent|mark|told/);
+  const marked = { action: "send", to: "old", text: "x", mark: "done" };
+  const without = await tool.execute(marked, { agent: root });
+  assert.match(String(without["summary"]), /It was sent without its mark: .*batolin start/);
   // Told when it is finished (4.14): send only, and said when it will not be.
   const told = async (args: object) => {
     const r = await tool.execute({ text: "x", notify: true, ...args }, { agent: root });
@@ -543,7 +556,7 @@ test("the tool: the calling agent's session, a subagent's root; never the argume
   );
   const nobody = await tool.execute({ action: "send", to: "orch", text: "x" }, {});
   assert.equal(nobody["ok"], false);
-  assert.equal(seen.length, 7, "no caller: nothing sent");
+  assert.equal(seen.length, 8, "no caller: nothing sent");
 });
 
 // Fails if a subagent, a question asked beside a session, or a session of a kind not known here
@@ -552,7 +565,7 @@ test("the tool: the calling agent's session, a subagent's root; never the argume
 test("the tool: join and leave, by the session itself only", async (t) => {
   const seen: { sessionId: string; seat: string | null; newLine: boolean }[] = [];
   let answer: object = {};
-  const of = (header: unknown) => ({ ...agent(S1), session: { id: S1, cwd: "/work", header } });
+  const of = (header: unknown) => ({ ...agent(S1), session: { id: S1, header } });
   const s = await setup(t, {
     onPublish: async (p) => {
       seen.push(p);
@@ -722,7 +735,7 @@ test("the tool's card: what was sent to whom; the model's result as before", asy
   const tool = s.tools[0] as Tool;
   /** The call and its result as dsh keeps and replays them: JSON, the presenters asked anew. */
   const shown = async (args: Record<string, unknown>) => {
-    const own = { ...agent(S1), session: { id: S1, cwd: "/work", header: {} } };
+    const own = { ...agent(S1), session: { id: S1, header: {} } };
     const value = await tool.execute(args, { agent: own });
     const content = tool.output.render(args, value);
     const meta = tool.output.presentationMeta(args, value);

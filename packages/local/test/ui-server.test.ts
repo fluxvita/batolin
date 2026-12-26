@@ -533,24 +533,31 @@ describe("batolin ui: the lists, as the specification has them", () => {
       "local.status",
       "log.query",
       "msg.get",
+      "msg.sent",
+      "person.inbox",
       "primary.list",
       "queue.list",
       "rules.check",
       "rules.read",
       "rules.show",
       "seat.choices",
+      "session.list",
       "status.get",
       "ui.info",
     ]);
     assert.deepEqual([...CHANGES].sort(), [
       "account.add",
       "account.remove",
+      "line.describe",
       "line.use",
       "msg.publish",
+      "person.mark",
       "rules.write",
       "seat.add",
       "seat.clear",
+      "seat.describe",
       "seat.enter",
+      "seat.rebind",
       "seat.remove",
       "seat.start",
       "seat.stop",
@@ -634,10 +641,11 @@ describe("batolin ui: the credential and the list", () => {
     assert.equal(s.fake.calls.length, 0);
   });
 
-  // Fails if a rules file as large as may be saved cannot be sent (rules.check, rules.write), or
+  // Fails if a rules file as large as may be saved cannot be sent (rules.check, rules.write), or a
+  // person's files (msg.publish); or
   // anything may be past its cap: another request 64 KiB, these 1 MiB, the exchange 64 KiB; or a
   // body past 64 KiB is taken from a request without the credential.
-  it("the body's cap: 1 MiB for rules.check and rules.write, else 64 KiB", async (t) => {
+  it("the body's cap: 1 MiB for a rules file and a person's files, else 64 KiB", async (t) => {
     const s = await start(t);
     const auth = { authorization: `Bearer ${await session(s)}` };
     /** A request of `op` whose body is `bytes` long. */
@@ -648,7 +656,7 @@ describe("batolin ui: the credential and the list", () => {
     };
     const status = async (op: string, bytes: number, headers: Record<string, string>) =>
       (await post(s, "api", sized(op, bytes), headers)).status;
-    for (const op of ["rules.check", "rules.write"]) {
+    for (const op of ["rules.check", "rules.write", "msg.publish"]) {
       assert.equal(await status(op, MAX_LARGE_BODY_BYTES, auth), 200, op);
       assert.equal(await status(op, MAX_LARGE_BODY_BYTES + 1, auth), 413, op);
       assert.equal(await status(op, MAX_BODY_BYTES + 1, {}), 403, op);
@@ -657,7 +665,7 @@ describe("batolin ui: the credential and the list", () => {
     assert.equal(await status("line.list", MAX_BODY_BYTES + 1, auth), 413);
     assert.deepEqual(
       s.fake.calls.map((c) => c.op),
-      ["rules.check", "rules.write", "line.list"],
+      ["rules.check", "rules.write", "msg.publish", "line.list"],
     );
     const exchange = { token: "x".repeat(MAX_BODY_BYTES) };
     assert.equal((await post(s, "session", exchange)).status, 413);

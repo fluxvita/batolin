@@ -6,7 +6,7 @@
 ## 10. 以后再说
 
 - 所有者的设备签名成员与规则，正文只加密给签过名的设备，云端读不到正文、伪造不了成员：[#23](https://github.com/fluxvita/batolin/issues/23)
-- 经 ACP 起的后台席位先接 OpenCode：[#24](https://github.com/fluxvita/batolin/issues/24)，做法见决定记录 0027，排在 Codex 之后。还没核实的是能不能每次启动时给它权限规则、不改用户的配置，做不到就换一种宿主。
+- 经 ACP 起的后台席位先接 OpenCode：[#24](https://github.com/fluxvita/batolin/issues/24)，做法见决定记录 0027 和规格 4.11「OpenCode」。规则和协议实测过，只读的席位用真的模型走通过一次；另两档、多个席位同时启动的还没有。登录着 OpenCode 账号时，只读和改文件两档不启动。
 - 认出并终止席位之间的循环：[#25](https://github.com/fluxvita/batolin/issues/25)
 - 管理席位在别的用户的设备上生成席位：[#26](https://github.com/fluxvita/batolin/issues/26)
 - 设备失联后的自动补位：[#27](https://github.com/fluxvita/batolin/issues/27)
@@ -24,7 +24,7 @@
 
 ## 12. 还没有依据的地方
 
-- Codex 的入口实测，挡 0.3.0：[#35](https://github.com/fluxvita/batolin/issues/35)。静态部分见 `research/codex-probes.md` §8–10，还差 B 档实测
+- Codex 的入口实测，挡 0.4.0：[#35](https://github.com/fluxvita/batolin/issues/35)。静态部分见 `research/codex-probes.md` §8–10，还差 B 档实测
 - 用户的管理策略不许自定义权限档案时，Codex 启动会报什么，没有测过（4.11「沙箱里的席位怎么回消息」）。现在按 `bad_start` 说明；测过再定要不要单列一种 `reply_blocked` 的原因。
 - 所有标「初值」的数字：[#36](https://github.com/fluxvita/batolin/issues/36)
 - Claude Code 的行为大多只在 2.1.326、2.1.330 上测过一次，1.0 之前在当时的版本上重测：[#37](https://github.com/fluxvita/batolin/issues/37)

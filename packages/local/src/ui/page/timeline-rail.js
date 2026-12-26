@@ -7,11 +7,74 @@ import { visible } from "./text.js";
 import {
   clock,
   deviceCoverage,
+  formatAlsoToNote,
   isThreadRelevantToMe,
   rootOf,
   taskTreeSummary,
   threadOrder,
 } from "./threads.js";
+
+/**
+ * Computes the next timeline dock size state (`"normal" | "compact" | "expanded"`).
+ * - `"toggle"`: single-click on `#tl-toggle-size` collapses to a single header bar (`"compact"`)
+ *   from `"normal"` or `"expanded"`, and restores `"normal"` from `"compact"`.
+ * - `"tall"`: visible `"Taller"` / `"Normal height"` button toggles `"expanded"` vs `"normal"`.
+ * - `"dblclick"`: double-click on `.tl-head` shortcut toggles `"expanded"` vs `"normal"`.
+ * - `"filter"`: clicking a filter button while collapsed opens `"normal"` so matching rows show.
+ * @typedef {"normal" | "compact" | "expanded"} TimelineSize
+ * @param {TimelineSize} current
+ * @param {"toggle" | "tall" | "dblclick" | "filter"} action
+ * @returns {TimelineSize}
+ */
+export function nextTimelineSize(current, action) {
+  if (action === "toggle") return current === "compact" ? "normal" : "compact";
+  if (action === "tall" || action === "dblclick") {
+    return current === "expanded" ? "normal" : "expanded";
+  }
+  return current === "compact" ? "normal" : current;
+}
+
+/**
+ * Synchronizes `#timeline-dock`, `#tl-body`, `#tl-toggle-size`, and optional `#tl-toggle-tall`
+ * DOM attributes & labels with the active `TimelineSize`.
+ * @param {Document} doc
+ * @param {HTMLElement} dockEl
+ * @param {HTMLElement} bodyEl
+ * @param {HTMLElement} toggleBtn
+ * @param {TimelineSize} size
+ * @param {HTMLElement | null} [tallBtn]
+ */
+export function syncTimelineDockSize(doc, dockEl, bodyEl, toggleBtn, size, tallBtn = null) {
+  const isCompact = size === "compact";
+  const isExpanded = size === "expanded";
+  dockEl.classList.toggle("is-compact", isCompact);
+  dockEl.classList.toggle("is-expanded", isExpanded);
+  bodyEl.hidden = isCompact;
+  const label = isCompact ? "Expand timeline" : "Collapse timeline";
+  toggleBtn.title = label;
+  toggleBtn.setAttribute("aria-label", label);
+  toggleBtn.setAttribute("aria-expanded", String(!isCompact));
+  const icSlot =
+    (typeof toggleBtn.querySelector === "function" ? toggleBtn.querySelector(".btn-ic") : null) ??
+    toggleBtn.firstElementChild ??
+    toggleBtn.children?.[0] ??
+    null;
+  if (icSlot !== null && icSlot !== undefined) {
+    icSlot.replaceChildren(iconEl(doc, isCompact ? "chevron-up" : "chevron-down", { size: 13 }));
+  }
+  if (tallBtn !== null && tallBtn !== undefined) {
+    const tallLabel = isExpanded ? "Normal height" : "Taller";
+    tallBtn.title = isExpanded ? "Restore normal timeline height" : "Switch to taller timeline";
+    tallBtn.setAttribute("aria-pressed", String(isExpanded));
+    const textSlot =
+      (typeof tallBtn.querySelector === "function" ? tallBtn.querySelector("span") : null) ??
+      tallBtn.firstElementChild ??
+      tallBtn.children?.[0] ??
+      null;
+    if (textSlot !== null && textSlot !== undefined) textSlot.textContent = tallLabel;
+    else tallBtn.textContent = tallLabel;
+  }
+}
 
 /**
  * Layer 3: Bottom Interactive Task Timeline Rail (Single-Line & Multi-Line Parallel mode).
@@ -81,7 +144,6 @@ export function renderTimelineRail(ctx) {
     isThreadRelevantToMe(e.summary.root, e.threads, ctx.me),
   ).length;
 
-  /** @type {const} */
   const filterDefs = [
     {
       key: /** @type {const} */ ("all"),
@@ -110,7 +172,8 @@ export function renderTimelineRail(ctx) {
       b.addEventListener("click", () => ctx.onFilterChange(d.key));
       return b;
     },
-    (node, d) => {
+    (el, d) => {
+      const node = /** @type {HTMLElement} */ (el);
       node.className = `tl-fbtn${ctx.filter === d.key ? " is-on" : ""}`;
       node.title = `${d.label} (${d.count})`;
       const c = node.querySelector(".tl-fcnt");
@@ -294,6 +357,13 @@ export function renderTimelineRail(ctx) {
           else ctx.onOpenThread(ev.threadId);
         });
         track.append(chip);
+      }
+      const alsoNote = formatAlsoToNote(s.alsoTo);
+      if (alsoNote !== null) {
+        const alsoEl = te(doc, "span", alsoNote.short, { className: "tl-also" });
+        alsoEl.title = visible(alsoNote.full);
+        alsoEl.setAttribute("data-also-to", alsoNote.seats.join(","));
+        track.append(alsoEl);
       }
       track.append(te(doc, "span", clock(s.root.updated), { className: "tl-time" }));
     },

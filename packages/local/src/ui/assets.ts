@@ -15,24 +15,35 @@ const SCRIPTS = [
   "capabilities.js",
   "collab-view.js",
   "collab.js",
+  "constellation-interior.js",
   "constellation.js",
   "dom.js",
+  "drawer-compose.js",
+  "ending-lines.js",
+  "for-you.js",
   "graph.js",
   "icons.js",
   "inbox-sheet.js",
+  "line-describe.js",
+  "message-flight.js",
   "model.js",
   "motion.js",
+  "not-delivered.js",
   "notify.js",
   "ops-view.js",
   "overlay.js",
   "overview.js",
   "perm-inspector.js",
   "popovers.js",
+  "same-seat.js",
   "seat-drawer.js",
+  "seat-form.js",
+  "seat-rebind.js",
   "text.js",
   "threads.js",
   "timeline-rail.js",
   "triage-dock.js",
+  "wakes.js",
 ] as const;
 
 const SHELL = `<!doctype html>
@@ -65,6 +76,7 @@ const SHELL = `<!doctype html>
 </nav>
 <div class="top-right">
 <button type="button" id="bg-pill" class="bg-pill-btn" title="Background tasks summary" hidden></button>
+<button type="button" id="for-you-pill" class="needs-btn is-for-you-pill" title="Messages for you from your sessions" hidden></button>
 <button type="button" id="needs-pill" class="needs-btn" title="Decision inbox and seats needing attention" hidden></button>
 <button type="button" id="history-toggle-btn" class="hdr-btn is-icon-only" title="Session activity" aria-label="Session activity" aria-expanded="false"><span class="btn-ic" data-icon="clock"></span></button>
 <button type="button" id="notify-toggle-btn" class="hdr-btn is-icon-only" title="Notification settings" aria-label="Notification settings" aria-expanded="false"><span class="btn-ic" data-icon="bell"></span></button>
@@ -81,6 +93,12 @@ const SHELL = `<!doctype html>
 <div id="live-nudge-bar" class="live-nudge-bar" role="status" aria-live="polite" hidden></div>
 
 <main>
+<div class="top-notes">
+<div id="line-about-bar" class="top-note line-about-bar" role="region" aria-label="Line description" hidden></div>
+<div id="ending-lines" class="top-note-list" role="status" hidden></div>
+<div id="refused-names" class="top-note is-warn" role="status" hidden></div>
+<div id="wakes-note" class="top-note is-warn" role="status" hidden></div>
+</div>
 <div id="view-now" class="workspace-shell">
 <section id="canvas-stage" class="canvas-stage" aria-label="Board canvas">
 <canvas id="canvas-ambient" class="canvas-ambient" aria-hidden="true"></canvas>
@@ -91,14 +109,14 @@ const SHELL = `<!doctype html>
 <div id="entry-presence" class="ed-presence"></div>
 <form id="entry-form" class="ed-card">
 <div class="ed-input-wrap">
-<textarea id="entry-text" rows="2" disabled placeholder="Sending messages from the web UI is not supported yet (requires person-sender protocol); enter the seat below or switch to Board."></textarea>
+<textarea id="entry-text" rows="2" disabled placeholder="Write to a seat from its details."></textarea>
 </div>
 <div id="entry-note" class="cmd-note-row"></div>
 <div class="ed-foot">
 <div class="ed-foot-left">
 <button type="button" id="entry-open-board-btn" class="btn-subtle sm"><span>Open board</span></button>
 </div>
-<button type="submit" id="entry-send-btn" class="btn-gold" disabled title="Sending from the web UI is not supported yet"><span class="btn-ic" data-icon="send"></span><span>Send unavailable</span></button>
+<button type="submit" id="entry-send-btn" class="btn-gold" disabled title="Write to a seat from its details."><span class="btn-ic" data-icon="send"></span><span>Open a seat</span></button>
 </div>
 </form>
 <div id="entry-zero-bar" class="ed-zero-bar" hidden></div>
@@ -106,11 +124,12 @@ const SHELL = `<!doctype html>
 </div>
 </section>
 
-<!-- Decision Inbox & Permission Inspector -->
+<!-- Top Canvas HUD Bar (Decision Inbox, Permission Inspector, & Board Controls) -->
+<div class="canvas-top-bar">
+<div class="canvas-top-left">
 <div id="triage-dock" class="triage-dock" hidden></div>
 <div id="perm-inspector" class="perm-inspector" hidden></div>
-
-<!-- Top-Right Canvas Controls -->
+</div>
 <div class="canvas-float-tr">
 <div id="lens-switch" class="lens-switch" role="tablist" aria-label="Canvas lens switch">
 <span id="lens-slider" class="seg-slider" aria-hidden="true"></span>
@@ -124,6 +143,8 @@ const SHELL = `<!doctype html>
 <button type="button" id="ctrl-smart-sort" class="ctrl-btn" title="Reorder seats by urgency (S)"><span class="btn-ic" data-icon="spark"></span></button>
 <button type="button" id="ctrl-reset-pos" class="ctrl-btn" title="Reset layout positions" hidden><span class="btn-ic" data-icon="reset-pos"></span></button>
 <button type="button" id="ctrl-clear-focus" class="ctrl-btn is-accent" title="Clear highlight and filter (Esc)" hidden><span class="btn-ic" data-icon="close"></span></button>
+<button type="button" id="new-seat-btn" class="btn-subtle sm" title="New seat"><span class="btn-ic" data-icon="plus"></span><span>New seat</span></button>
+</div>
 </div>
 </div>
 
@@ -162,6 +183,7 @@ const SHELL = `<!doctype html>
 <span id="tool-slider" class="seg-slider" aria-hidden="true"></span>
 <button type="button" id="tool-pan-btn" class="zh-btn is-on" title="Pan tool (H)"><span class="btn-ic" data-icon="hand"></span></button>
 <button type="button" id="tool-select-btn" class="zh-btn" title="Box select tool (V)"><span class="btn-ic" data-icon="cursor"></span></button>
+<button type="button" id="sel-count-badge" class="sel-badge" title="Clear selection (Esc)" hidden></button>
 </div>
 </div>
 
@@ -189,7 +211,7 @@ const SHELL = `<!doctype html>
 </section>
 
 <!-- Bottom Thread Timeline -->
-<section id="timeline-dock" class="timeline-dock" aria-label="Thread timeline">
+<section id="timeline-dock" class="timeline-dock is-compact" aria-label="Thread timeline">
 <div class="tl-head">
 <div class="tl-head-left">
 <span class="tl-title-ic" data-icon="timeline"></span>
@@ -198,10 +220,11 @@ const SHELL = `<!doctype html>
 </div>
 <div class="tl-head-right">
 <span id="tl-hint" class="tl-hint"></span>
-<button type="button" id="tl-toggle-size" class="ic-btn sm" title="Expand / collapse timeline"><span class="btn-ic" data-icon="chevron-up"></span></button>
+<button type="button" id="tl-toggle-tall" class="btn-subtle sm" title="Switch to taller timeline" aria-pressed="false"><span>Taller</span></button>
+<button type="button" id="tl-toggle-size" class="ic-btn sm" title="Expand timeline" aria-label="Expand timeline" aria-expanded="false"><span class="btn-ic" data-icon="chevron-up"></span></button>
 </div>
 </div>
-<div id="tl-body" class="tl-body"></div>
+<div id="tl-body" class="tl-body" hidden></div>
 </section>
 </div>
 
@@ -212,12 +235,15 @@ const SHELL = `<!doctype html>
 </aside>
 <section class="thread">
 <div id="thread-head" class="thread-headwrap"></div>
+<div class="thread-stage">
 <ol id="thread-body" class="timeline"></ol>
+<div id="thread-jump-rail" class="tx-jump-rail" aria-label="Message timeline anchors" hidden></div>
+</div>
 <form id="composer" class="composer">
-<div class="composer-to"><select id="composer-to" class="sr-only-sel" tabindex="-1" aria-hidden="true"></select><button type="button" id="composer-to-btn" class="ui-picker-btn is-composer" disabled title="Sending from the web UI is not supported yet" aria-haspopup="listbox" aria-expanded="false"><span class="btn-ic" data-icon="send"></span><span id="composer-to-label">…</span><span class="ui-picker-chev" data-icon="chevron-down"></span></button><span id="composer-mode" class="composer-mode-pill">Read-only</span><label id="composer-cc-wrap" class="check-pill cc" hidden><input type="checkbox" id="composer-cc" disabled><span>CC</span></label><label class="check-pill"><input type="checkbox" id="composer-now-mode" disabled><span>now</span></label><div id="composer-risks" class="cmd-risks" hidden></div></div>
+<div class="composer-to"><select id="composer-to" class="sr-only-sel" tabindex="-1" aria-hidden="true"></select><button type="button" id="composer-to-btn" class="ui-picker-btn is-composer" disabled title="Write to a seat from its details." aria-haspopup="listbox" aria-expanded="false"><span class="btn-ic" data-icon="send"></span><span id="composer-to-label">…</span><span class="ui-picker-chev" data-icon="chevron-down"></span></button><span id="composer-mode" class="composer-mode-pill">From details</span><label id="composer-cc-wrap" class="check-pill cc" hidden><input type="checkbox" id="composer-cc" disabled><span>CC</span></label><label class="check-pill"><input type="checkbox" id="composer-now-mode" disabled><span>now</span></label><div id="composer-risks" class="cmd-risks" hidden></div></div>
 <p id="composer-guard" class="cmd-guard" hidden></p>
-<textarea id="composer-text" rows="2" disabled placeholder="Sending messages from the web UI is not supported yet (requires person-sender protocol)."></textarea>
-<div class="composer-foot"><p id="composer-note" class="hint"></p><button type="submit" id="composer-send" class="btn-gold sm" disabled title="Sending from the web UI is not supported yet"><span class="btn-ic" data-icon="send"></span><span>Send unavailable</span></button></div>
+<textarea id="composer-text" rows="2" disabled placeholder="Write to a seat from its details."></textarea>
+<div class="composer-foot"><p id="composer-note" class="hint"></p><button type="submit" id="composer-send" class="btn-gold sm" disabled hidden title="Write to a seat from its details."><span class="btn-ic" data-icon="send"></span><span>Open details</span></button></div>
 </form>
 </section>
 <aside class="context">
@@ -235,7 +261,7 @@ const SHELL = `<!doctype html>
 <form id="log-filter"><input name="seat" autocomplete="off" placeholder="seat" aria-label="seat"><input name="subject" autocomplete="off" placeholder="subject" aria-label="subject"><button type="submit" title="Filter logs" aria-label="Filter"><span class="btn-ic" data-icon="filter"></span></button></form></div>
 <ul id="log" class="log"></ul><div id="message" class="message"></div></section>
 <section class="screen rules-panel"><div class="screen-head"><h2>Rules</h2><div class="rules-actions"><span id="rules-verdict" class="rules-verdict" hidden></span><button type="button" id="rules-check-btn" class="ic-btn sm" title="Check rules (rules.check)"><span class="btn-ic" data-icon="check"></span></button><button type="button" id="rules-edit-btn" class="ic-btn sm" title="Read and edit rules (rules.read / rules.write)"><span class="btn-ic" data-icon="edit"></span></button><button type="button" id="rules-save-btn" class="btn-gold sm" title="Write rules (rules.write)" hidden><span class="btn-ic" data-icon="save"></span></button><button type="button" id="rules-cancel-btn" class="ic-btn sm" title="Cancel edit" hidden><span class="btn-ic" data-icon="close"></span></button></div></div><div id="rules"></div></section>
-<section class="panel side-sec"><div class="card-head"><h3>Accounts</h3><div class="card-head-acts"><button id="account-add-btn" type="button" class="ic-btn sm" title="Add account (account.add)"><span class="btn-ic" data-icon="plus"></span></button><button id="accounts-again" type="button" class="ic-btn sm" title="Refresh accounts"><span class="btn-ic" data-icon="refresh"></span></button></div></div><form id="account-add-form" class="acct-add-bar" hidden><select id="acct-add-host" aria-label="host"><option value="claude-code">claude-code</option><option value="dsh">dsh</option><option value="antigravity">antigravity</option></select><input id="acct-add-dir" type="text" placeholder="/path/to/config-dir" autocomplete="off" aria-label="config_dir"><button type="submit" class="btn-gold sm" title="Add account"><span class="btn-ic" data-icon="check"></span></button><button type="button" id="acct-add-cancel" class="ic-btn sm" title="Cancel"><span class="btn-ic" data-icon="close"></span></button></form><div id="accounts"></div></section>
+<section class="panel side-sec"><div class="card-head"><h3>Accounts</h3><div class="card-head-acts"><button id="account-add-btn" type="button" class="ic-btn sm" title="Add account (account.add)"><span class="btn-ic" data-icon="plus"></span></button><button id="accounts-again" type="button" class="ic-btn sm" title="Refresh accounts"><span class="btn-ic" data-icon="refresh"></span></button></div></div><form id="account-add-form" class="acct-add-bar" hidden><select id="acct-add-host" aria-label="host"><option value="claude-code">claude-code</option><option value="codex">codex</option><option value="dsh">dsh</option><option value="antigravity">antigravity</option></select><input id="acct-add-dir" type="text" placeholder="/path/to/config-dir" autocomplete="off" aria-label="config_dir"><button type="submit" class="btn-gold sm" title="Add account"><span class="btn-ic" data-icon="check"></span></button><button type="button" id="acct-add-cancel" class="ic-btn sm" title="Cancel"><span class="btn-ic" data-icon="close"></span></button></form><div id="accounts"></div></section>
 <section class="panel side-sec"><div class="card-head"><h3>Doctor</h3><button id="doctor-again" type="button" class="ic-btn sm" title="Re-run doctor"><span class="btn-ic" data-icon="refresh"></span></button></div><div id="doctor"></div></section>
 </div>
 </main>
@@ -261,7 +287,7 @@ const SHELL = `<!doctype html>
 <button type="button" id="pal-use-line-btn" class="btn-subtle sm" title="Set selected line as the local active line (line.use)">Set active line</button>
 </div>
 <div class="pal-submit-wrap">
-<button type="submit" id="now-send" class="btn-gold" disabled title="Sending from the web UI is not supported yet"><span class="btn-ic" data-icon="send"></span><span>Send unavailable</span></button>
+<button type="submit" id="now-send" class="btn-gold" disabled title="Write to a seat from its details."><span class="btn-ic" data-icon="send"></span><span>Open seat</span></button>
 </div>
 </div>
 </form>
@@ -290,6 +316,7 @@ const SHELL = `<!doctype html>
 </div>
 <div class="drawer-split">
 <div id="drawer-overview-pane" class="drawer-pane drawer-pane-left">
+<section id="drawer-describe-sec" class="drawer-sec drawer-describe-sec" hidden></section>
 <section id="drawer-ephemeral-sec" class="drawer-ephemeral-sec" hidden></section>
 <section id="drawer-question-sec" class="drawer-sec is-gold-sec" hidden></section>
 <section id="drawer-health-sec" class="drawer-health" hidden></section>
@@ -300,6 +327,7 @@ const SHELL = `<!doctype html>
 </section>
 <div class="drawer-sec-head"><span class="drawer-subhead">Queue and delivery</span><span id="drawer-queue-cnt" class="badge-muted mono">0</span></div>
 <ul id="drawer-queue" class="queue"></ul>
+<section id="drawer-lost" class="drawer-sec" hidden></section>
 <details class="drawer-meta-fold" open>
 <summary class="drawer-subhead">State object fields</summary>
 <dl id="drawer-detail" class="detail"></dl>
@@ -315,19 +343,32 @@ const SHELL = `<!doctype html>
 </div>
 <span id="drawer-tx-scope" class="badge-muted"><span class="btn-ic" data-icon="lock"></span><span>Read-only</span></span>
 </div>
+<div id="drawer-tx-broken" class="tx-notice is-warn" role="status" hidden></div>
 <div id="drawer-tx-notice" class="tx-notice" hidden></div>
 <ul id="drawer-tx-list" class="tx-list"></ul>
 </div>
 </div>
 <form id="drawer-composer" class="drawer-composer">
-<textarea id="drawer-compose-input" class="drawer-compose-input" rows="2" disabled placeholder="Sending messages from the web UI is not supported yet."></textarea>
+<div id="drawer-compose-warn" class="drawer-compose-warn" role="alert" hidden></div>
+<p id="drawer-compose-perm-note" class="drawer-compose-perm-note" hidden></p>
+<ul id="drawer-sent-list" class="drawer-sent-list" aria-label="Messages sent from this page" hidden></ul>
+<div id="drawer-fanout-bar" class="drawer-compose-tray drawer-fanout-bar" aria-label="Additional recipients" hidden></div>
+<div id="drawer-attach-tray" class="drawer-compose-tray" aria-label="Attached plain-text files" hidden></div>
+<div id="drawer-ref-popover" class="drawer-ref-popover" role="listbox" aria-label="Seat and message references" hidden></div>
+<input type="file" id="drawer-compose-file" multiple hidden>
+<textarea id="drawer-compose-input" class="drawer-compose-input" rows="2" placeholder="Write a message to this seat…"></textarea>
+<p id="drawer-compose-now-note" class="drawer-compose-now-note" hidden></p>
 <div class="drawer-compose-foot">
 <div class="drawer-compose-left">
-<button type="button" id="drawer-compose-attach" class="btn-subtle sm drawer-compose-attach-btn" disabled><span class="btn-ic" data-icon="paperclip"></span><span>Attach</span></button>
-<label class="check-inline"><input type="checkbox" id="drawer-compose-now" disabled><span>now</span></label>
-<span id="drawer-compose-hint" class="hint">Sending messages from the web UI is not supported yet</span>
+<button type="button" id="drawer-compose-attach" class="btn-subtle sm drawer-compose-attach-btn" title="Attach or paste plain-text files" hidden disabled><span class="btn-ic" data-icon="paperclip"></span><span>Attach</span></button>
+<button type="button" id="drawer-compose-at" class="btn-subtle sm drawer-compose-attach-btn" title="Also send to other own seats on this line" hidden disabled><span class="btn-ic" data-icon="at"></span><span>Also to…</span></button>
+<div id="drawer-compose-delivery" class="drawer-compose-delivery" role="radiogroup" aria-label="Delivery timing">
+<label class="radio-inline"><input type="radio" id="drawer-compose-turn" name="drawer-compose-deliver" value="turn" checked><span>When this turn ends</span></label>
+<label class="radio-inline"><input type="radio" id="drawer-compose-now" name="drawer-compose-deliver" value="now"><span>Now</span></label>
 </div>
-<button type="submit" id="drawer-compose-send" class="btn-gold sm" disabled><span class="btn-ic" data-icon="send"></span><span>Send unavailable</span></button>
+<span id="drawer-compose-hint" class="hint"></span>
+</div>
+<button type="submit" id="drawer-compose-send" class="btn-gold sm"><span class="btn-ic" data-icon="send"></span><span>Send</span></button>
 </div>
 </form>
 </aside>
@@ -338,6 +379,15 @@ const SHELL = `<!doctype html>
 <!-- 0048 External Link Confirmation Dialog -->
 <div id="link-confirm-backdrop" class="drawer-backdrop link-confirm-backdrop" hidden></div>
 <section id="link-confirm-sheet" class="link-confirm-sheet" role="dialog" aria-modal="true" aria-label="Open external link" hidden></section>
+<!-- 0051 Declare / Remove Seat Dialog -->
+<div id="seat-form-backdrop" class="drawer-backdrop seat-form-backdrop" hidden></div>
+<section id="seat-form-sheet" class="seat-form-sheet" role="dialog" aria-modal="true" aria-label="Declare or remove seat" hidden></section>
+<!-- 0057 Change Seat Session Dialog -->
+<div id="seat-rebind-backdrop" class="drawer-backdrop seat-form-backdrop" hidden></div>
+<section id="seat-rebind-sheet" class="seat-form-sheet" role="dialog" aria-modal="true" aria-label="Change seat session" hidden></section>
+<!-- 0058 Line Name & Description Dialog -->
+<div id="line-describe-backdrop" class="drawer-backdrop seat-form-backdrop" hidden></div>
+<section id="line-describe-sheet" class="seat-form-sheet" role="dialog" aria-modal="true" aria-label="Line name and description" hidden></section>
 <section id="overlay-shell" class="overlay-shell" aria-label="Desktop overlay" hidden></section>
 <div id="morph-layer" class="morph-layer" aria-hidden="true"></div>
 <div id="ui-menu" class="ui-menu" role="listbox" hidden></div>

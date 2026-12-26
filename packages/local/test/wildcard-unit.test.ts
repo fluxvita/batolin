@@ -248,7 +248,7 @@ describe("what doctor and status say of them (4.8)", () => {
     const codes = (
       s: WildcardStatus,
       adapters: { host: string; skip_permission_modes?: string[] }[] = [],
-    ) => wildcardChecks([s], adapters).map((f) => [f.level, f.code]);
+    ) => wildcardChecks([s], adapters, "en").map((f) => [f.level, f.code]);
     assert.deepEqual(codes(status()), [["info", "wildcard_seat"]]);
     assert.deepEqual(codes(status({ hold: "refused", hold_problem: "name_taken" })), [
       ["info", "wildcard_seat"],
@@ -277,24 +277,24 @@ describe("what doctor and status say of them (4.8)", () => {
     ]);
     assert.deepEqual(codes(status({ prefix: "source" })), [["info", "wildcard_seat"]]);
     assert.match(
-      wildcardChecks([status({ hold: "refused", hold_problem: "name_taken" })], [])[1]?.message ??
-        "",
+      wildcardChecks([status({ hold: "refused", hold_problem: "name_taken" })], [], "en")[1]
+        ?.message ?? "",
       /refused its prefix \(name_taken\)/,
     );
-    assert.deepEqual(wildcardChecks(undefined, []), []);
+    assert.deepEqual(wildcardChecks(undefined, [], "en"), []);
   });
 
   // Fails if status's line leaves out its line, prefix, command, directory, permission mode,
   // limits, names or hold, or shows another device's text with its control characters.
   it("status's line", () => {
     assert.equal(
-      wildcardLine(status({ permission_mode: "auto" })),
+      wildcardLine(status({ permission_mode: "auto" }), "en"),
       "wildcard seat dev… on line team: claude --x in /srv/app, permission mode auto; running 1/2, names 1/8 (dev001); hold local",
     );
     assert.match(
-      wildcardLine(status({ hold: "refused", hold_problem: "name_taken" })),
+      wildcardLine(status({ hold: "refused", hold_problem: "name_taken" }), "en"),
       /hold refused: name_taken$/,
     );
-    assert.ok(!wildcardLine(status({ cwd: "/srv/\u001b[2J" })).includes("\u001b"));
+    assert.ok(!wildcardLine(status({ cwd: "/srv/\u001b[2J" }), "en").includes("\u001b"));
   });
 });

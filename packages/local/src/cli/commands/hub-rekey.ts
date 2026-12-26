@@ -38,10 +38,16 @@ export const hubRekey: Command = {
     const client = await operator(ctx, "batolin hub rekey");
     const before = await seen(ctx, client, home);
     const had = pinned(home);
-    const submitted = (await viaHub(ctx, client, "cloud.propose", {
-      kind: "hub.rekey",
-      params: {},
-    })) as Submitted;
+    const submitted = (await viaHub(
+      ctx,
+      client,
+      "cloud.propose",
+      {
+        kind: "hub.rekey",
+        params: {},
+      },
+      "en",
+    )) as Submitted;
     if (!showable(submitted)) {
       throw new RequestError({ code: "internal", message: "cloud.propose gave no proposal id" });
     }
@@ -49,10 +55,11 @@ export const hubRekey: Command = {
     const file = values["passphrase-file"];
     const done = await confirmHere(ctx, {
       command: "batolin hub rekey",
+      language: "en",
       submitted,
       kind: "hub.rekey",
       passphraseFile: typeof file === "string" ? file : undefined,
-      ask: hubRekeyHooks.ask ?? (inTerminal(ctx) ? (q) => askInTerminal(ctx, q) : null),
+      ask: hubRekeyHooks.ask ?? (inTerminal(ctx) ? (q) => askInTerminal(ctx, q, "en") : null),
     });
     if (done === "rejected" || done === "failed") {
       ctx.emit({ state: done, proposal_id: id }, () => `the new certificate ${id}: ${done}`);
@@ -143,7 +150,7 @@ async function seen(ctx: CommandContext, client: Client, home: string): Promise<
       db.close();
     }
   }
-  const listed = (await viaHub(ctx, client, "cloud.devices")) as {
+  const listed = (await viaHub(ctx, client, "cloud.devices", {}, "en")) as {
     device: string;
     name: string;
     last_seen: number | null;

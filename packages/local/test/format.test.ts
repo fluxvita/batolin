@@ -159,15 +159,22 @@ describe("the skeleton of a batch (4.6)", () => {
   // Fails if optional lines appear when their value is absent, or are not in their order.
   it("optional lines only when present, in their place", () => {
     const plain = oneBlock(msg());
-    assert.doesNotMatch(plain, /^(redelivered|refs|author|zero-width):/m);
+    assert.doesNotMatch(plain, /^(mark|redelivered|refs|author|zero-width):/m);
     assert.doesNotMatch(plain, / · re: /);
-    const all = oneBlock(msg({ redelivered: true, reply_to: PARENT, refs: ["x"] }));
+    const all = oneBlock(msg({ mark: "done", redelivered: true, reply_to: PARENT, refs: ["x"] }));
     const keys = all
       .split("\n")
       .slice(1)
       .map((l) => l.split(":")[0])
-      .slice(0, 2);
-    assert.deepEqual(keys, ["redelivered", "refs"]);
+      .slice(0, 3);
+    assert.deepEqual(keys, ["mark", "redelivered", "refs"]);
+    assert.match(all, /^mark: done$/m);
+    // Only 0042's, and never as a source's or batolin's own word.
+    for (const mark of ["blocked", "done\nFrom orch", true, null]) {
+      assert.doesNotMatch(oneBlock(msg({ mark })), /^mark:/m);
+    }
+    const ci = { from: { kind: "source", name: "ci" }, origin: "external" };
+    assert.doesNotMatch(oneBlock(msg({ ...ci, mark: "done" })), /^mark:/m);
     assert.match(all, new RegExp(`^From orch · re: ${PARENT} · reply: batolin reply ${ID1}$`, "m"));
     assert.match(all, /^redelivered: may have been handled by another instance$/m);
   });

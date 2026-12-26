@@ -110,6 +110,7 @@ async function passphraseOf(
     return { passphrase: newBackupPassphrase(), made: true };
   }
   const passphrase = await hubBackupHooks.passphrase(ctx, {
+    language: "en",
     prompt: "A passphrase for this backup",
     fresh: true,
     why: "Choose a passphrase for this backup alone, not one used elsewhere. The backup cannot be opened without it, and batolin cannot recover it.",

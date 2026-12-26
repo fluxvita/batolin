@@ -2,6 +2,9 @@
 // "看到什么"), as plain data: rows of strings the page then puts in as text. No DOM here, so the
 // tests run it in Node.
 
+import { describeReplyBlocked, resolveSeatSandbox } from "./capabilities.js";
+import { quoted } from "./text.js";
+
 /**
  * @typedef {{ message: Record<string, unknown>, stage: string, mode: string }} Queued
  * @typedef {{ host: string, config_dir: string, default: boolean, hook: string,
@@ -48,26 +51,43 @@ export function queueStale(event, seat) {
 
 /**
  * The line list: line.list's rows, the current line marked, then changed by `line` events.
- * @param {{ line: string, seats: number, sources: number, rules?: { state?: string } }[]} list
+ * When a line carries a `title` (0058), pairs `"title" (<line>)` so fixed `<line>` stays visible.
+ * @param {{ line: string, seats: number, sources: number, title?: string | null, about?: string | null, pending?: boolean, rules?: { state?: string } }[]} list
  * @param {string | null} current local.status's current_line (null: never set, `default` used)
  */
 export function lineRows(list, current) {
   const shown = current ?? "default";
-  return list.map((l) => ({
-    line: l.line,
-    current: l.line === shown,
-    text: `${l.line}${l.line === shown ? " (current)" : ""}: ${l.seats} seat${l.seats === 1 ? "" : "s"}, ${l.sources} source${l.sources === 1 ? "" : "s"}${l.rules?.state !== undefined && l.rules.state !== "ok" ? `, rules ${l.rules.state}` : ""}`,
-  }));
+  return list.map((l) => {
+    const title = typeof l.title === "string" && l.title.trim() !== "" ? l.title : null;
+    const about = typeof l.about === "string" && l.about.trim() !== "" ? l.about : null;
+    const pending = l.pending === true;
+    const head = title !== null ? `${quoted(title)} (${l.line})` : l.line;
+    return {
+      line: l.line,
+      title,
+      about,
+      pending,
+      current: l.line === shown,
+      text: `${head}${l.line === shown ? " (current)" : ""}: ${l.seats} seat${l.seats === 1 ? "" : "s"}, ${l.sources} source${l.sources === 1 ? "" : "s"}${l.rules?.state !== undefined && l.rules.state !== "ok" ? `, rules ${l.rules.state}` : ""}${pending ? " (not on the hub yet)" : ""}`,
+    };
+  });
 }
 
 /**
- * What a `line` run log event changes: the line list to fetch again, the current line to
- * change. A current line not in the list is kept as it is (line use may name a line with
- * nothing yet).
+ * What a `line` or line-level `described` run log event changes: the line list to fetch again,
+ * the current line to change. A current line not in the list is kept as it is (line use may name
+ * a line with nothing yet).
  * @param {Record<string, unknown>} record
  * @returns {{ refetch: boolean, current?: string }}
  */
 export function lineChange(record) {
+  if (
+    record["type"] === "described" &&
+    typeof record["line"] === "string" &&
+    record["seat"] === undefined
+  ) {
+    return { refetch: true };
+  }
   if (record["type"] !== "line" || typeof record["line"] !== "string") return { refetch: false };
   if (record["action"] === "current") return { refetch: true, current: record["line"] };
   return { refetch: true };
@@ -115,6 +135,56 @@ export function applyStatus(view, event) {
 }
 
 /**
+ * Replaces `objects` in place with the authoritative `status.get` array so seats that were
+ * removed while a stream was reconnecting or between polls do not linger in `page.status` or
+ * `page.allLines`.
+ * @param {Map<string, Record<string, unknown>>} objects
+ * @param {readonly unknown[]} list
+ */
+export function reconcileStatusObjects(objects, list) {
+  objects.clear();
+  for (const item of list) {
+    if (item !== null && typeof item === "object") {
+      const rec = /** @type {Record<string, unknown>} */ (item);
+      if (typeof rec["seat"] === "string" && rec["seat"] !== "") {
+        objects.set(rec["seat"], rec);
+      }
+    }
+  }
+}
+
+/**
+ * Immediately evicts a removed seat from both the active line's `status.objects` and the
+ * cross-line `allLines` overview snapshot when `seat.remove` reports `stays === false`.
+ * When `stays === true` (a live session continues running undeclared), the object is kept
+ * until `status.get` / `status.follow` updates its launcher state.
+ * @param {{
+ *   line?: string | null,
+ *   status?: { objects?: Map<string, Record<string, unknown>> },
+ *   allLines?: Map<string, { objects?: Map<string, Record<string, unknown>> }>,
+ *   selectedNodes?: Set<string>,
+ * }} page
+ * @param {string} line
+ * @param {string} seat
+ * @param {boolean} [stays]
+ */
+export function evictRemovedSeat(page, line, seat, stays = false) {
+  if (stays) return false;
+  let removed = false;
+  if (page.allLines instanceof Map) {
+    removed = (page.allLines.get(line)?.objects?.delete(seat) ?? false) || removed;
+  }
+  if (page.line === line && page.status?.objects instanceof Map) {
+    removed = page.status.objects.delete(seat) || removed;
+  }
+  if (page.line === line && page.selectedNodes instanceof Set) {
+    page.selectedNodes.delete(seat);
+    page.selectedNodes.delete(`src:${seat}`);
+  }
+  return removed;
+}
+
+/**
  * What is left of one limit; from 80 % used it says so (4.10; the queue's are no wake-ups).
  * @param {{ limit: string, left: number, max?: number }} u
  */
@@ -132,11 +202,42 @@ function usageLeft(u) {
 }
 
 /**
+ * Formats an `open` command (`{ argv, env }`, spec §4.14) into a single shell line for display.
+ * @param {unknown} raw
+ * @returns {string | null}
+ */
+function formatOpenCommand(raw) {
+  if (raw === null || raw === undefined || typeof raw !== "object") return null;
+  const obj = /** @type {{ argv?: unknown, env?: unknown }} */ (raw);
+  if (!Array.isArray(obj.argv) || obj.argv.length === 0) return null;
+  const words = obj.argv.filter((w) => typeof w === "string");
+  if (words.length !== obj.argv.length) return null;
+  /** @param {string} w */
+  const q = (w) => (/^[A-Za-z0-9._/:=-]+$/.test(w) ? w : `'${w.replaceAll("'", "'\\''")}'`);
+  /** @type {string[]} */
+  const envParts = [];
+  if (obj.env !== null && typeof obj.env === "object" && !Array.isArray(obj.env)) {
+    for (const [k, v] of Object.entries(/** @type {Record<string, unknown>} */ (obj.env))) {
+      if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && typeof v === "string") {
+        envParts.push(`${k}=${q(v)}`);
+      }
+    }
+  }
+  return [...envParts, ...words.map(q)].join(" ");
+}
+
+/**
  * One seat's or source's row: the cells, by heading, as text.
  * @param {Record<string, unknown>} o a state object (4.14)
+ * @param {{
+ *   line?: string | null,
+ *   adapters?: readonly unknown[] | null,
+ *   wildcardSeats?: readonly Record<string, unknown>[] | null,
+ *   replyBlockedCause?: string | null,
+ * }} [opts]
  * @returns {{ name: string, kind: "seat" | "source", cells: [string, string][] }}
  */
-export function seatRow(o) {
+export function seatRow(o, opts = {}) {
   const name = String(o["seat"]);
   const usage = /** @type {{ limit: string, left: number, max?: number }[]} */ (o["usage"] ?? []);
   const usageText = usage.map(usageLeft).join(", ") || "-";
@@ -152,24 +253,59 @@ export function seatRow(o) {
   }
   const launcher = /** @type {{ code?: string } | null} */ (o["launcher"]);
   const mismatch = o["name_mismatch"];
+  const sandbox = resolveSeatSandbox(o, opts);
+  const rb = describeReplyBlocked(o["reply_blocked"], { cause: opts.replyBlockedCause ?? null });
+  const openLine = formatOpenCommand(o["open"]);
+  const rawTitle = typeof o["title"] === "string" && o["title"] !== "" ? o["title"] : null;
+  const rawAbout = typeof o["about"] === "string" && o["about"] !== "" ? o["about"] : null;
+  const titleCell =
+    rawTitle === null
+      ? "-"
+      : o["title_by"] === "session"
+        ? `${quoted(rawTitle)} (written by session)`
+        : quoted(rawTitle);
+  const aboutCell =
+    rawAbout === null
+      ? "-"
+      : o["about_by"] === "session"
+        ? `${quoted(rawAbout)} (written by session)`
+        : quoted(rawAbout);
+  /** @type {[string, string][]} */
+  const titleRows = rawTitle === null ? [] : [["title", titleCell]];
+  /** @type {[string, string][]} */
+  const aboutRows = rawAbout === null ? [] : [["about", aboutCell]];
+  /** @type {[string, string][]} */
+  const cells = [
+    ["state", String(o["state"])],
+    ...titleRows,
+    ...aboutRows,
+    ["host", text(o["host"])],
+    ...(sandbox !== null
+      ? [
+          /** @type {[string, string]} */ ([
+            sandbox.isSandbox ? "sandbox" : "permission mode",
+            sandbox.mode,
+          ]),
+        ]
+      : []),
+    ["session", text(o["session_name"] ?? o["session_id"])],
+    ["account", text(o["account"])],
+    ["running", o["instance"] === null ? "no" : "yes"],
+    ["waiting for", text(o["waiting_for"])],
+    ...(rb !== null ? [/** @type {[string, string]} */ (["reply", rb.fullText])] : []),
+    ["usage", usageText],
+    [
+      "queued",
+      `${Number(o["undelivered"] ?? 0)} undelivered, ${Number(o["unconfirmed"] ?? 0)} unconfirmed`,
+    ],
+    ["name", typeof mismatch === "string" ? `session named ${mismatch}, not ${name}` : "-"],
+    ["launcher", launcher?.code ?? "-"],
+    ...(openLine !== null ? [/** @type {[string, string]} */ (["open", openLine])] : []),
+  ];
   return {
     name,
     kind: "seat",
-    cells: [
-      ["state", String(o["state"])],
-      ["host", text(o["host"])],
-      ["session", text(o["session_name"] ?? o["session_id"])],
-      ["account", text(o["account"])],
-      ["running", o["instance"] === null ? "no" : "yes"],
-      ["waiting for", text(o["waiting_for"])],
-      ["usage", usageText],
-      [
-        "queued",
-        `${Number(o["undelivered"] ?? 0)} undelivered, ${Number(o["unconfirmed"] ?? 0)} unconfirmed`,
-      ],
-      ["name", typeof mismatch === "string" ? `session named ${mismatch}, not ${name}` : "-"],
-      ["launcher", launcher?.code ?? "-"],
-    ],
+    cells,
   };
 }
 

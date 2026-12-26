@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
@@ -8,14 +9,20 @@ import { type Device, devices } from "./devices.ts";
 import { NOT_AMONG_FEW } from "./few.ts";
 import { hubUp, joined, localsUp, teamShared } from "./steps.ts";
 
-// An account's quota that changes, as its seats show it (4.7 `quota_level`): on this computer, to
-// those that follow the line's status (batolin ui), and on another, over the hub. The sessions are
-// played by the host's adapter; the local processes and the hub are processes of their own.
+// What a session's figures are (4.7: its account's quota level, its context use), as its seat shows
+// them: on this computer, to those that follow the line's status (batolin ui), and on another, over
+// the hub. The sessions are played by the host's adapter; the local processes and the hub are
+// processes of their own.
 
 /** Made-up processes, past what a computer gives (2^22): none is a real one. */
 const PID = 5_000_000;
 const HOST = "claude-code";
 type Level = "ok" | "near" | "at" | "unknown";
+
+interface Instance {
+  seat: string;
+  instance: string;
+}
 
 const known = (used_percent: number) => ({
   state: "known",
@@ -33,6 +40,8 @@ async function sessions(t: TestContext, d: Device, seats: Readonly<Record<string
     host_env: env(account),
   }));
   let adapter: Client | null = null;
+  const instances = new Map<string, string>();
+  const list = () => adapter?.request("adapter.sessions", { listed, sessions: all });
   t.after(() => adapter?.close());
   /** The adapter connected, to a local process started since too, with its sessions listed. */
   const attach = async () => {
@@ -41,27 +50,45 @@ async function sessions(t: TestContext, d: Device, seats: Readonly<Record<string
       client: { kind: "adapter", version: "0.0.0-test" },
       adapter: testDeclaration(HOST, { account_env: ["CLAUDE_CONFIG_DIR"] }),
     });
-    await adapter.stream("adapter.attach", {}, () => {});
-    await adapter.request("adapter.sessions", { listed, sessions: all });
+    await adapter.stream("adapter.attach", {}, (e) => {
+      const is = e.event === "instances" ? (e["instances"] as Instance[]) : [];
+      for (const i of e.event === "assigned" ? [e as unknown as Instance] : is) {
+        instances.set(i.seat, i.instance);
+      }
+    });
+    await list();
   };
   await attach();
   for (const { session_id, pid, host_env } of all) {
-    await (adapter as Client | null)?.request("adapter.claim", {
-      ...{ line: "team", seat: session_id.slice(2), session_id, pid, host_env },
+    const seat = session_id.slice(2);
+    const claimed = (await (adapter as Client | null)?.request("adapter.claim", {
+      ...{ line: "team", seat, session_id, pid, host_env },
       capabilities: { push: ["now"], confirms: false },
-    });
+    })) as Partial<Instance>;
+    if (typeof claimed.instance === "string") instances.set(seat, claimed.instance);
   }
   return {
     attach,
     quota: (account: string, quota: Record<string, unknown>) =>
       (adapter as Client | null)?.request("adapter.quota", { host_env: env(account), quota }),
-    /** What the status line of the session of `seat` says of its account, by its own connection. */
-    statusLine: async (seat: string, used_percentage: number) => {
+    /** The host's word on the session of `seat`, by the adapter: in a turn, or idle. */
+    turn: (seat: string, host_status: "busy" | "idle") =>
+      (adapter as Client | null)?.request("seat.report", {
+        ...{ line: "team", seat, instance: instances.get(seat), seq: Date.now() },
+        observed: { host_status, host_state: null },
+      }),
+    /** What the status line of the session of `seat` says, by its own connection. */
+    statusLine: async (seat: string, used_percentage: number, context?: number) => {
       const c = await connect(d.home, {
         client: { kind: "hook", version: "0" },
         sessionHint: { host: HOST, session_id: `s-${seat}` },
       });
-      const observed = { rate_limits: { five_hour: { used_percentage, resets_at: null } } };
+      const observed = {
+        rate_limits: { five_hour: { used_percentage, resets_at: null } },
+        ...(context === undefined
+          ? {}
+          : { context_window: { used_percentage: context, context_window_size: 200_000 } }),
+      };
       await c.request("seat.report", { seq: Date.now(), observed });
       c.close();
     },
@@ -144,6 +171,69 @@ describe("an account's quota that changes, every part a process of its own", {
       await there.statusLine("a", 100);
       await levelsAre("at,at,unknown");
     });
+    all.done();
+  });
+
+  // Fails if, on box, what is known of laptop's seat (its context use, quota level and account) goes
+  // away at any moment while its session begins and ends turns, having nothing new to say of them; or
+  // if one of those changes of state does not come.
+  it("another computer's seat keeps its figures through its turns", {
+    timeout: 240_000,
+  }, async (t) => {
+    const all = devices(t);
+    const box = all.device("box");
+    const laptop = all.device("laptop");
+    const CLAUDE_CONFIG_DIR = join(laptop.userHome, "one");
+    mkdirSync(CLAUDE_CONFIG_DIR, { recursive: true, mode: 0o700 });
+    laptop.configure({
+      adapters: { [HOST]: { builtin: false, scan: [{ CLAUDE_CONFIG_DIR }] } },
+    });
+    const port = await freePort("127.0.0.1");
+    await localsUp(all, [box, laptop]);
+    await hubUp(all, box, port);
+    await joined(all, box, laptop, port);
+    await teamShared(all, box, laptop);
+    const there = await sessions(t, laptop, { a: "one" });
+
+    /** Each state object of a that box was given, in order: its state, and what is known of it. */
+    const seen: string[] = [];
+    const page = await connect(box.home, { line: "team" });
+    t.after(() => page.close());
+    await page.stream("status.follow", {}, (e) => {
+      const s = e["status"] as
+        | {
+            seat: string;
+            state: string;
+            account_ref?: string | null;
+            signals?: { quota_level: Level; context: { used_percent?: number } };
+          }
+        | undefined;
+      if (s?.seat !== "a") return;
+      const known = `${s.signals?.context.used_percent} ${s.signals?.quota_level}`;
+      seen.push(`${s.state}: ${known}${typeof s.account_ref === "string" ? "" : " no account"}`);
+    });
+    const last = (wanted: string) =>
+      all.wait(`"${wanted}" last on box`, async () => (seen.at(-1) === wanted ? true : null));
+
+    await all.step("its status line said, once", async () => {
+      await there.statusLine("a", 85, 42);
+      await there.turn("a", "idle");
+      await last("idle: 42 near");
+    });
+    const from = seen.length;
+    await all.step("two turns, nothing new said", async () => {
+      for (let n = 0; n < 2; n++) {
+        await there.turn("a", "busy");
+        await last("working: 42 near");
+        await there.turn("a", "idle");
+        await last("idle: 42 near");
+      }
+    });
+    assert.deepEqual(
+      seen.slice(from).filter((x) => !x.endsWith(": 42 near")),
+      [],
+      `all that box was given: ${seen.join(" | ")}`,
+    );
     all.done();
   });
 });

@@ -33,7 +33,7 @@ import { released, withoutTag } from "./release.ts";
 // were asked for in one place (0043) writes it, and as this version leaves it: the same files, byte
 // for byte, read alike by both. The released version's own code writes and reads here.
 
-const TAG = "v0.2.3";
+const TAG = "v0.3.0";
 const PASS = "correct horse battery staple";
 const DER = Buffer.from("not a certificate, but bytes enough for one");
 

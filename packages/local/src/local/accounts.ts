@@ -63,6 +63,8 @@ const BUILTIN_ACCOUNT_ENV: Record<string, readonly string[]> = {
   "claude-code": CLAUDE_CODE_ACCOUNT_ENV,
   antigravity: [],
   dsh: ["DSH_HOME"],
+  codex: ["CODEX_HOME"],
+  opencode: [],
 };
 
 /** account.add and account.remove (4.13 "接入命令"): seats, sessions and operators. */
@@ -196,6 +198,10 @@ function completed(host: string, env: Env): Env {
   }
   // dsh keeps an account's credentials, sessions and storage under DSH_HOME, ~/.dsh unset.
   if (host === "dsh" && (full["DSH_HOME"] ?? "") === "") full["DSH_HOME"] = join(homedir(), ".dsh");
+  // Codex the same under CODEX_HOME, ~/.codex unset.
+  if (host === "codex" && (full["CODEX_HOME"] ?? "") === "") {
+    full["CODEX_HOME"] = join(homedir(), ".codex");
+  }
   return full;
 }
 
@@ -206,6 +212,7 @@ function completed(host: string, env: Env): Env {
  */
 export function accountDir(host: string, env: Env): string | null {
   if (host === "dsh") return real(completed(host, env)["DSH_HOME"] as string);
+  if (host === "codex") return real(completed(host, env)["CODEX_HOME"] as string);
   if (host !== "claude-code") return null;
   return real(completed(host, env)["CLAUDE_CONFIG_DIR"] as string);
 }

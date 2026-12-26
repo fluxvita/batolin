@@ -37,6 +37,14 @@ export const ENTRY = fileURLToPath(new URL("./entry.ts", import.meta.url));
 /** Preloads loopback.ts into every process, by its URL (no spaces, where NODE_OPTIONS splits). */
 export const NODE_OPTIONS = `--import=${new URL("./loopback.ts", import.meta.url).href}`;
 
+/**
+ * The line of a wait (cli/waiting.ts), drawn over and taken away: no part of what a command says,
+ * which the answers are matched against to its end.
+ */
+const WAIT_LINE =
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: what the terminal is told to do
+  /\r?(?:\x1b\[\?25l)?\x1b\[2K(?:\x1b\[\?25h|(?:(?!\x1b\[\?25h)[^\r\n])*)/g;
+
 /** The most one command may take before it is killed and the test fails. */
 const COMMAND_MS = 60_000;
 
@@ -147,14 +155,17 @@ export function devices(t: TestContext): Devices {
   const logs = () =>
     [...homes]
       .flatMap(([name, home]) =>
-        [join(home, "local.log"), join(home, "adapter-dsh.log"), join(hubDir(home), "hub.log")].map(
-          (file) => {
-            const text = textOf(file).trimEnd().split("\n").slice(-15).join("\n");
-            return text === ""
-              ? ""
-              : `--- ${name}: ${file.slice(home.length + 1)} (its end)\n${text}`;
-          },
-        ),
+        [
+          join(home, "local.log"),
+          join(home, "adapter-dsh.log"),
+          join(home, "adapter-codex.log"),
+          join(hubDir(home), "hub.log"),
+        ].map((file) => {
+          const text = textOf(file).trimEnd().split("\n").slice(-15).join("\n");
+          return text === ""
+            ? ""
+            : `--- ${name}: ${file.slice(home.length + 1)} (its end)\n${text}`;
+        }),
       )
       .filter((x) => x !== "")
       .join("\n");
@@ -263,7 +274,9 @@ export function devices(t: TestContext): Devices {
       }
       child.stdin.end();
     };
-    const take = (k: "stdout" | "stderr") => (d: string) => {
+    const take = (k: "stdout" | "stderr") => (drawn: string) => {
+      const d = drawn.replace(WAIT_LINE, "");
+      if (d === "") return;
       out[k] += d;
       out.all += d;
       if (meanwhile === null) {

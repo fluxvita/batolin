@@ -50,11 +50,28 @@ export interface StatusForChoices {
   configured_accounts?:
     | { host: string; config_dir: string | null; account_label?: string | null }[]
     | null;
-  adapters?: ({ host: string } & SeatHostFacts)[];
+  adapters?: ({ host: string; start_options?: readonly string[] } & SeatHostFacts)[];
 }
 
-/** The options asked for in the form, by host (4.14 seat.add: what a session may set). */
-const OPTIONS: Readonly<Record<string, readonly string[]>> = { dsh: ["provider", "model"] };
+/** The start.options a session or the page may set (4.14 seat.add `limited`). */
+const SESSION_SAFE_OPTIONS = new Set(["provider", "model"]);
+
+/** Fallback options by built-in host when `start_options` is not present on `facts`. */
+const BUILTIN_OPTIONS: Readonly<Record<string, readonly string[]>> = {
+  dsh: ["provider", "model"],
+  codex: ["model"],
+};
+
+function optionsForHost(
+  host: string,
+  facts: ({ start_options?: readonly string[] } & SeatHostFacts) | undefined,
+): readonly string[] {
+  const declared = Array.isArray(facts?.start_options)
+    ? facts.start_options.filter((k) => typeof k === "string" && SESSION_SAFE_OPTIONS.has(k))
+    : null;
+  if (declared !== null && declared.length > 0) return declared;
+  return BUILTIN_OPTIONS[host] ?? [];
+}
 
 function profilesIn(dshHome: string): string[] {
   try {
@@ -81,8 +98,9 @@ export function seatChoices(status: StatusForChoices, config: Config | null): Se
       const facts = status.adapters?.find((x) => x.host === a.host) ?? builtinSeatFacts(a.host);
       const modes = [...(facts?.session_permission_modes ?? [])];
       const asks = modes.includes("manual");
+      const optionKeys = optionsForHost(a.host, facts);
       const options = Object.fromEntries(
-        (OPTIONS[a.host] ?? []).map((k) => {
+        optionKeys.map((k) => {
           const used = seats
             .filter((s) => s.kind === a.host)
             .map((s) => (s.start?.options as Record<string, unknown> | undefined)?.[k])
@@ -146,4 +164,34 @@ export async function writeSeat(
     await record({ outcome: "failed", message: "config.json was not changed" });
     throw err;
   }
+}
+
+const REBIND = ["line", "seat", "session_id", "expect_instance"] as const;
+
+/**
+ * seat.rebind as the page may ask it (4.13, decision 0057): these four, all of them, and nothing
+ * else (no `create`, no `pid`), always with the page's limits; so that what was looked at is what
+ * is done, whatever the page is made to say.
+ */
+export function rebindParams(given: Record<string, unknown>): {
+  line: string;
+  seat: string;
+  session_id: string;
+  expect_instance: string | null;
+  limited: true;
+} {
+  const { line, seat, session_id, expect_instance } = given;
+  if (
+    Object.keys(given).some((k) => !(REBIND as readonly string[]).includes(k)) ||
+    typeof line !== "string" ||
+    typeof seat !== "string" ||
+    typeof session_id !== "string" ||
+    (expect_instance !== null && typeof expect_instance !== "string")
+  ) {
+    throw new RequestError({
+      code: "bad_request",
+      message: `seat.rebind from the page takes ${REBIND.join(", ")}: all of them, and nothing else`,
+    });
+  }
+  return { line, seat, session_id, expect_instance, limited: true };
 }

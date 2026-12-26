@@ -75,6 +75,7 @@ export type ControlChannel = Pick<
   | "nameUnregister"
   | "nameHold"
   | "nameUnhold"
+  | "lineDescribe"
   | "subAdd"
   | "subRemove"
   | "statusReport"
@@ -232,6 +233,7 @@ export const FROZEN_OPS: ReadonlySet<string> = new Set([
   "name.unregister",
   "name.hold",
   "name.unhold",
+  "line.describe",
   "sub.add",
   "sub.remove",
   "msg.send",
@@ -1155,6 +1157,8 @@ export class DeviceServer {
       case "name.unhold":
         ch().nameUnhold(caller, p);
         return {};
+      case "line.describe":
+        return ch().lineDescribe(caller, p);
       case "sub.add":
         return ch().subAdd(caller, p);
       case "sub.remove":

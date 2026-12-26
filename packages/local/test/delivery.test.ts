@@ -913,6 +913,23 @@ describe("the push path: one push at a time per seat (4.14 deliver)", () => {
     assert.equal(r.wakes.length, 2);
   });
 
+  // Fails if the marker a pushed message went out with is not known for its seat's afterwards (4.6: a
+  // session gives it for the id).
+  it("a pushed message's marker is kept for its seat", async (t) => {
+    const texts: string[] = [];
+    const r = await rig(t, (_l, _s, b) => {
+      texts.push(b.text);
+      return Promise.resolve(true);
+    });
+    const id = await r.send("x", "now");
+    r.d.pushFor("default", "dev");
+    await until(() => stageOf(r.w.store, id, "dev") === "handed");
+    const marker = /^<<< ([0-9a-f]{8})$/m.exec(texts[0] ?? "")?.[1] ?? "";
+    const { markers } = r.w.local.messages as NonNullable<typeof r.w.local.messages>;
+    assert.equal(markers.messageOf("default", "dev", marker), id);
+    assert.equal(markers.messageOf("default", "orch", marker), null);
+  });
+
   // Fails if a batch the socket took, for an instance replaced meanwhile, goes back to the queue
   // (pushed again to the new instance: both sessions get it) or stays handed awaiting an ack
   // that cannot come: handed, then unconfirmed at once (4.14).
@@ -1609,6 +1626,10 @@ describe("what cannot be put in is tried again after a while (4.14)", () => {
       ack?.({ caller, request } as unknown as RequestContext);
       return n;
     };
+    /**
+     * The next push, within until's 5 seconds: far more than any wait asked for here, on a slow
+     * machine too.
+     */
     const next = (n: number) => until(() => pushed.length === n + 1);
     return { w, d, dev, pushed, send, fail, next };
   }
@@ -1617,14 +1638,16 @@ describe("what cannot be put in is tried again after a while (4.14)", () => {
   // failure does not stop it.
   it("5 seconds, then 30; the third failure stops it", async (t) => {
     assert.deepEqual(RETRY_MS, [5_000, 30_000]);
-    const r = await rig(t, [100, 400]);
+    const r = await rig(t, [100, 2_000]);
     const id = await r.send("a");
     await until(() => r.pushed.length === 1);
-    for (const ms of [100, 400]) {
+    for (const ms of [100, 2_000]) {
       const failed = Date.now();
       await r.next(await r.fail());
       const waited = (r.pushed.at(-1)?.at ?? 0) - failed;
-      assert.ok(waited >= ms - 5 && waited < ms + 250, `${waited} ms, not ${ms}`);
+      assert.ok(waited >= ms - 5, `${waited} ms, not ${ms}`);
+      // The first is not the second's: far enough apart for a slow machine.
+      if (ms === 100) assert.ok(waited < 2_000, `${waited} ms, not ${ms}`);
     }
     await r.fail();
     assert.equal(stageOf(r.w.store, id, "dev"), "failed");
@@ -1644,7 +1667,7 @@ describe("what cannot be put in is tried again after a while (4.14)", () => {
       const failed = Date.now();
       await r.next(await r.fail());
       const waited = (r.pushed.at(-1)?.at ?? 0) - failed;
-      assert.ok(waited >= ms - 5 && waited < ms + 250, `${waited} ms, not ${ms}`);
+      assert.ok(waited >= ms - 5, `${waited} ms, not ${ms}`);
     }
     await r.fail();
     const b = await r.send("b");

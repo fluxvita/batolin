@@ -478,6 +478,10 @@ export class Delivery {
           used += sizeOf(batch);
           batches.push(batch);
           for (const x of current) handed.push({ messageId: x.c.row.messageId, seat, mode });
+          const marked = current.flatMap((x) =>
+            markersIn(x.block).map((m) => [m, x.c.row.messageId] as const),
+          );
+          this.o.messages.markers.gave(line, seat, marked);
           current = [];
           blocksSize = 0;
         };
@@ -880,6 +884,7 @@ export class Delivery {
       if (!next.urgent) released = true;
       for (const h of next.handed) this.reserved.add(key(h.messageId, h.seat));
       this.goingOut(k, instance.seq, next.marked);
+      this.o.messages.markers.gave(line, seat, next.marked);
       const at = new Date(this.now()).toISOString();
       const turns = this.o.store.messaging.turnsSeen(line, seat).n;
       let ok: boolean;
@@ -1450,6 +1455,7 @@ export class Delivery {
     }
     this.o.messages.wake(target.line, told);
     this.o.messages.finish?.soon();
+    this.o.messages.endedTurns?.soon();
     // An acknowledged batch is no longer pending on the instance: the next may go (4.14).
     if (rows.length > 0) this.pushFor(target.line, target.seat);
     return { unknown };

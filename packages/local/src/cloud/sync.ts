@@ -38,6 +38,7 @@ import type {
   LineView,
 } from "../local/store/cloud-lines.ts";
 import { ConnectionLost, DEVICE_RULES_VERSIONS } from "./connection.ts";
+import { hubWords } from "./line-words.ts";
 
 /** What the sync needs of the connection (CloudConnection.request). */
 export interface SyncPort {
@@ -271,10 +272,11 @@ export class CloudSync {
 
   /**
    * The cache is for this cloud and device from now on: what it held for another (cloud.json
-   * naming another cloud or device, also across restarts) is forgotten.
+   * naming another cloud or device, also across restarts) is forgotten. A LAN hub at another
+   * address is the same one: what waits for it is sent there (CloudLines.claim).
    */
-  claim(origin: string, deviceId: string): void {
-    if (this.o.lines.claim(origin, deviceId)) {
+  claim(cloud: string, deviceId: string, origin?: string): void {
+    if (this.o.lines.claim(cloud, deviceId, origin)) {
       this.newEpoch();
       this.joinings.clear();
     }
@@ -654,6 +656,7 @@ export class CloudSync {
         subscriptions,
         ...parties,
         holds,
+        described: hubWords(first, (first["described"] ?? {}) as Record<string, unknown>),
         ...(this.o.draftText === undefined
           ? {}
           : { draftText: () => this.o.draftText?.(line) ?? null }),

@@ -37,23 +37,32 @@ export const SKILL_PLACES: Readonly<Record<string, readonly string[]>> = {
   "claude-code": ["skills", "batolin", "SKILL.md"],
 };
 
-/** The skill's text for this version and data directory (4.13: what to read, nothing more). */
-export function skillText(version: string, dataId: string): string {
-  return `---
-name: batolin
-description: How to work with other agent sessions through batolin. Read it when the user asks this session to join a line or to be a seat, wants to hand work to another session or seat, to wait for another session to finish, or when messages from batolin (a batch starting with "[batolin]") arrive in this session. Not needed otherwise.
-batolin: ${version} ${dataId}
----
-
-batolin passes messages between agent sessions: sessions take part as seats, send each other
-work, wait for each other, and get the messages sent to them.
-
-Run \`batolin guide\` first and follow it: it says how to see the seats, hand work over, wait,
-read what is sent to you and reply, and take part as a seat.
-
+/**
+ * The skill's text (4.13: what to read, nothing more), the same whether the session has batolin's
+ * tool or runs commands (0056). `owner`: the version and data directory whose file it is; null for
+ * a copy a person puts in place, which batolin neither updates nor removes.
+ */
+export function skillText(owner: { version: string; dataId: string } | null): string {
+  const field = owner === null ? "" : `\nbatolin: ${owner.version} ${owner.dataId}`;
+  const whose =
+    owner === null
+      ? ""
+      : `
 This file is batolin's: batolin start, batolin account add and batolin hook install write it,
 and changes made to it are overwritten.
 `;
+  return `---
+name: batolin
+description: How to work with other agent sessions, and to reach your user when they are away, through batolin. Read it when the user asks this session to join a line or to be a seat, or wants to hand work to another session or seat, or to wait for another session to finish; when messages from batolin (a batch starting with "[batolin]") arrive in this session; and, if this session is a seat, before your turn ends when the work is done or stuck and your user is away. Not needed otherwise.${field}
+---
+
+batolin passes messages between agent sessions, and from a session to its user: sessions take part
+as seats, send each other work, wait for each other, and get the messages sent to them.
+
+First read how to use it, and follow that. If you have a tool named batolin, call it with
+action: guide. If not, run \`batolin guide\`. It says how to see the seats, hand work over, read
+what is sent to you and reply, and take part as a seat.
+${whose}`;
 }
 
 /** The `batolin` field of a skill's frontmatter: version and data directory identifier. */
@@ -194,7 +203,7 @@ export function planSkillInstall(
   try {
     const blocked = obstacle(place);
     if (blocked !== null) return end(blocked.result, blocked.message);
-    const text = skillText(version, dataId);
+    const text = skillText({ version, dataId });
     const st = entry(place.file);
     if (st === null) {
       // Its own directory holding something else (another skill named batolin): not ours.

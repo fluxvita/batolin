@@ -346,7 +346,7 @@ describe("batolin hub superseded", () => {
     const p = await place(t);
     p.restored("192.168.1.30");
     const found = async () =>
-      (await hubMachineChecks(p.home, [])).filter((f) =>
+      (await hubMachineChecks("en", p.home, [])).filter((f) =>
         ["hub_superseded", "hub_not_running"].includes(f.code),
       );
     await assert.rejects(p.start(), WAITS);

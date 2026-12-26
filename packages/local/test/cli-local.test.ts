@@ -139,6 +139,7 @@ describe("batolin local status", () => {
         joins_refused: [],
         ending_lines: [],
         undeclared_seats: [],
+        for_you: { unread: 0, questions: 0 },
         stopped_removals: [],
         unclaimed_names: [],
         host_plugins: [],
@@ -385,6 +386,7 @@ describe("batolin seat unregister", () => {
     assert.equal((await run(["seat", "register", "ops"], env)).code, EXIT.ok, "the name is free");
     assert.deepEqual(JSON.parse((await run(["seat", "unregister", "ops", "--json"], env)).stdout), {
       taken_by: null,
+      session: null,
     });
     const unknown = await run(["seat", "unregister", "nobody", "--json"], env);
     assert.equal(unknown.code, EXIT.error);

@@ -11,6 +11,7 @@ import {
   inProcessWithStore,
   type RawConn,
   Sandbox,
+  STAND_IN_PID,
   testDeclaration,
   until,
   writeFileSync,
@@ -92,7 +93,7 @@ async function serve(t: TestContext, config: Record<string, unknown>) {
       await adapter.request("adapter.started", {
         launch: launched["launch"],
         session_id: `s-${name}`,
-        pid: 4000 + Math.floor(Math.random() * 1000),
+        pid: STAND_IN_PID + Math.floor(Math.random() * 1000),
         capabilities: { push: ["now"], confirms: false },
       }),
     );
@@ -153,7 +154,7 @@ describe("wildcard seats on a line not on the cloud (4.8)", () => {
       await s.adapter.request("adapter.started", {
         launch: first["launch"],
         session_id: "s1",
-        pid: 4242,
+        pid: STAND_IN_PID,
         capabilities: { push: ["now"], confirms: false },
       }),
     );
@@ -306,7 +307,7 @@ describe("wildcard seats on a line not on the cloud (4.8)", () => {
       line: "default",
       seat: "dev009",
       session_id: "s-9",
-      pid: 4999,
+      pid: STAND_IN_PID + 1000,
       host_env: {},
       capabilities: { push: ["now"], confirms: false },
     });

@@ -5,7 +5,7 @@
 // Pure DOM nodes only; 100% CSP safe.
 
 import { createAvatarMedallion, getSeatAvatar } from "./avatars.js";
-import { SENDING_UNAVAILABLE_MESSAGE } from "./capabilities.js";
+import { describeReplyBlocked, WRITE_FROM_DETAILS_MESSAGE } from "./capabilities.js";
 import {
   context,
   contextHealth,
@@ -27,6 +27,7 @@ import { activeSnoozeEntries, formatHistoryTime, isSnoozed } from "./notify.js";
 import {
   formatDurationShort,
   formatRelativeShort,
+  quoted,
   renderPlainText,
   textElement,
   visible,
@@ -89,6 +90,27 @@ export function pruneOverlayDedupeKeys(seenKeys, resolvedKeys, activeVisibleKeys
   for (const k of resolvedKeys) {
     if (!rawBlockerKeys.has(k)) resolvedKeys.delete(k);
   }
+}
+
+/**
+ * A device waiting to join, among what needs the person. Its name is its own choice: quoted, and
+ * never taken for a seat's (`join #3` cannot be one).
+ * @param {import("./threads.js").DecisionJoin} j
+ * @param {"P0" | "P1" | "P2"} priority
+ * @returns {OverlayBlocker}
+ */
+export function joinBlocker(j, priority) {
+  return {
+    key: `join|${j.index}`,
+    line: "LAN Hub",
+    seat: `join #${j.index}`,
+    seatTitle: quoted(j.device_name),
+    kind: "join",
+    priority,
+    detail: `${j.rejoin ? "Rejoin" : "Join"} · request #${j.index}`,
+    bad: false,
+    join: j,
+  };
 }
 
 /**
@@ -183,6 +205,9 @@ export function createOverlayController(deps) {
     /** Consecutive render ticks where inspected seat was absent from snapshot. */
     inspMissingTicks: 0,
   };
+
+  const adaptersList = () =>
+    Array.isArray(page.localRawStatus?.["adapters"]) ? page.localRawStatus["adapters"] : [];
 
   /** @param {OverlayBlocker | null | undefined} b */
   function isAlertBlocker(b) {
@@ -405,16 +430,12 @@ export function createOverlayController(deps) {
       const key = `join|${j.index}`;
       rawBlockerKeys.add(key);
       if (state.resolvedKeys.has(key) || isSnoozed(page.snoozedUntil, key, nowMs)) continue;
-      blockers.push({
-        key,
-        line: "LAN Hub",
-        seat: j.device_name,
-        kind: "join",
-        priority: deriveDecisionPriority({ kind: "join" }, page.priorityOverrides.get(key) ?? null),
-        detail: `${j.rejoin ? "Rejoin" : "Join"} · request #${j.index}`,
-        bad: false,
-        join: j,
-      });
+      blockers.push(
+        joinBlocker(
+          j,
+          deriveDecisionPriority({ kind: "join" }, page.priorityOverrides.get(key) ?? null),
+        ),
+      );
     }
 
     const liveQuotaAccounts = [
@@ -478,7 +499,7 @@ export function createOverlayController(deps) {
           detail: it.detail || it.title,
           fullBody,
           bad: it.priority === "P0" || it.kind === "failed" || it.kind === "quota",
-          canAttach: hostCapabilities(obj).canAttach,
+          canAttach: hostCapabilities(obj, adaptersList()).canAttach,
           ...(it.question !== undefined ? { question: it.question } : {}),
           ...(it.threadId !== undefined ? { threadId: it.threadId } : {}),
         });
@@ -896,7 +917,6 @@ export function createOverlayController(deps) {
     }
     if (nextMode !== "expanded") {
       state.replyKey = null;
-      state.rejectKey = null;
       if (
         page.activeDecision !== null ||
         page.activeSpawn !== null ||
@@ -2164,7 +2184,7 @@ export function createOverlayController(deps) {
 
           const headActs = document.createElement("div");
           headActs.className = "ov-insp-acts";
-          if (hostCapabilities(s.obj).canAttach) {
+          if (hostCapabilities(s.obj, adaptersList()).canAttach) {
             const enterBtn = document.createElement("button");
             enterBtn.type = "button";
             enterBtn.className = "ov-foot-btn";
@@ -2320,7 +2340,7 @@ export function createOverlayController(deps) {
           composeWrap.className = "ov-insp-compose-wrap";
           const noteRow = document.createElement("div");
           noteRow.className = "ov-insp-compose";
-          noteRow.append(t("span", SENDING_UNAVAILABLE_MESSAGE, { className: "hint" }));
+          noteRow.append(t("span", WRITE_FROM_DETAILS_MESSAGE, { className: "hint" }));
           composeWrap.append(noteRow);
           wrap.append(composeWrap);
 
@@ -2342,7 +2362,9 @@ export function createOverlayController(deps) {
           if (page.decisionHistory.length === 0) {
             listEl.append(t("div", "No actions in this session yet", { className: "ov-empty" }));
           } else {
-            for (const h of page.decisionHistory.slice(0, 12)) {
+            /** @type {import("./notify.js").DecisionHistoryEntry[]} */
+            const latest = page.decisionHistory.slice(0, 12);
+            for (const h of latest) {
               const row = document.createElement("div");
               row.className = "hist-row";
               row.append(
@@ -2588,7 +2610,7 @@ export function createOverlayController(deps) {
 
                 const unavail = document.createElement("div");
                 unavail.className = "ov-inline-actions";
-                unavail.append(t("span", SENDING_UNAVAILABLE_MESSAGE, { className: "hint" }));
+                unavail.append(t("span", WRITE_FROM_DETAILS_MESSAGE, { className: "hint" }));
                 if (b.canAttach !== false) {
                   const enterBtn = document.createElement("button");
                   enterBtn.type = "button";
@@ -2661,7 +2683,7 @@ export function createOverlayController(deps) {
                 });
                 acts.append(recBtn);
               }
-              if (hostCapabilities(s.obj).canAttach) {
+              if (hostCapabilities(s.obj, adaptersList()).canAttach) {
                 const enterBtn = document.createElement("button");
                 enterBtn.type = "button";
                 enterBtn.className = "ov-foot-btn";
@@ -2709,6 +2731,7 @@ export function createOverlayController(deps) {
                 },
               );
               const sBg = seatBackground(s.obj);
+              const sRb = describeReplyBlocked(s.obj["reply_blocked"]);
               mainRow.append(
                 sAv,
                 iconEl(document, s.isHub ? "hub" : hostIconName(s.host), { size: 12 }),
@@ -2716,6 +2739,15 @@ export function createOverlayController(deps) {
                   ? [iconEl(document, "star-solid", { size: 10, className: "t-primary-star" })]
                   : []),
                 seatLabelSpan,
+                ...(sRb !== null
+                  ? [
+                      (() => {
+                        const rTag = t("span", sRb.badge, { className: "tag is-warn" });
+                        rTag.title = visible(sRb.fullText);
+                        return rTag;
+                      })(),
+                    ]
+                  : []),
                 ...(sBg !== null
                   ? [
                       (() => {
