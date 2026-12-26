@@ -2,6 +2,8 @@
 // what it starts with Node.js (pnpm): no connection but to this computer. loopback.ts, which
 // batolin's own processes have, leaves TCP alone. What was asked for is written down, a line each,
 // in the file that BL_TEST_REFUSED names.
+//
+// What dsh starts that is no Node.js program is not kept from anything: nothing in these tests does.
 
 import dns from "node:dns";
 import { appendFileSync } from "node:fs";
