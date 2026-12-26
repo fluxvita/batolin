@@ -103,6 +103,7 @@ import {
   type SeveralDeps,
   severalComputers,
   sharesLine,
+  tellsLanguage,
   undecline,
 } from "./several.ts";
 
@@ -715,6 +716,7 @@ export function startCommand(deps: StartDeps = {}): Command {
       "dsh-seat-profile": { type: "boolean" },
       several: { type: "boolean" },
     },
+    chinese: true,
     async run(ctx, { values, positionals }) {
       const [out, err] = [await ctx.language("stdout"), await ctx.language("stderr")];
       const both = { w: startWords(out), x: startWords(err) };
@@ -1314,7 +1316,7 @@ export function startCommand(deps: StartDeps = {}): Command {
         const before = (await partOf(client, home, ctx.signal)) !== null || answeredLater(home);
         const wrong = check.code !== EXIT.ok && check.code !== EXIT.problems;
         if (several || (!before && !wrong && check.code !== EXIT.problems)) {
-          const at = { home, line, steps: steps ?? new Steps(term, ctx.env, out) };
+          const at = { home, line, steps: steps ?? new Steps(term, ctx.env, out), language: out };
           const r = await severalComputers(ctx, at, deps.several);
           if (r.failed) failed = true;
           // Interrupted (Ctrl-C at a line typed): nothing more is asked of anyone, but what is done
@@ -1361,6 +1363,8 @@ export function startCommand(deps: StartDeps = {}): Command {
       if (stopped !== null) last.push(...stopped);
       const well = !failed && stopped === null && check.code === EXIT.ok;
       if (drawn !== null) {
+        // Each in its own language, for whoever reads neither page well (decision 0054, 2).
+        if (tellsLanguage(home)) last.push(...IN_EACH_LANGUAGE);
         drawn.close(last, {
           ready: well ? w("ready") : null,
           next:
@@ -1435,6 +1439,9 @@ export function doctorFindings(result: unknown, language: Language): string[] {
   }
   return shown;
 }
+
+/** How to read all this in the other language. */
+const IN_EACH_LANGUAGE = ["English: batolin language en", "中文：batolin language zh"];
 
 /** `--exe <host>=auto`: the one chosen before is forgotten, the fixed places looked in again. */
 const AUTO = "auto";

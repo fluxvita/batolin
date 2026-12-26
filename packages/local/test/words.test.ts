@@ -17,6 +17,7 @@ import * as language from "../src/cli/words/language.ts";
 import * as lines from "../src/cli/words/lines.ts";
 import * as menu from "../src/cli/words/menu.ts";
 import * as passphrase from "../src/cli/words/passphrase.ts";
+import * as several from "../src/cli/words/several.ts";
 import * as shared from "../src/cli/words/shared.ts";
 import * as start from "../src/cli/words/start.ts";
 import * as startQuestions from "../src/cli/words/start-questions.ts";
@@ -49,6 +50,7 @@ const CATALOGUES: Record<
   lines,
   menu,
   passphrase,
+  several,
   shared,
   start,
   "start-questions": startQuestions,
@@ -70,7 +72,12 @@ const SAME: [string, RegExp][] = [
 ];
 
 /** Texts with nothing to translate: a host's own word, or none in Chinese. */
-const AS_THEY_ARE = new Set(["doctor.plugin_profile", "doctor.plugin_home", "doctor.where_waits"]);
+const AS_THEY_ARE = new Set([
+  "doctor.plugin_profile",
+  "doctor.plugin_home",
+  "doctor.where_waits",
+  "several.lines",
+]);
 
 describe("what a person reads, in both languages (0054)", () => {
   // Fails if an English text is changed and nobody looked at its Chinese.
@@ -169,6 +176,7 @@ const SAID_BY: Record<string, string[]> = {
   "hub stop": ["commands/hub.ts"],
   language: ["commands/language.ts"],
   "line share": ["commands/line-share.ts", "cloud-lines.ts", "proposal-wait.ts"],
+  start: ["commands/start.ts", "commands/several.ts", "start-questions.ts", "allow-question.ts"],
 };
 /** Commands of such a file that are English still: each from where it begins to its end. */
 const ENGLISH_STILL: Record<string, string[]> = {

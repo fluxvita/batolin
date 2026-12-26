@@ -85,7 +85,6 @@ export const en = {
   profiles_later: "Later: batolin account add --host dsh --profile <name>",
 
   line: "Pick a default line",
-  a_line: "A line is a group of sessions that message each other, for example one per project.",
   line_why:
     "A line is a group of sessions that message each other, for example one per project. Commands you type use this one when you don't name another.",
   line_later:
@@ -188,7 +187,6 @@ export const zh: Chinese<typeof en> = {
   profiles_later: ["deab0b39", "以后再装：batolin account add --host dsh --profile <name>"],
 
   line: ["28de23c4", "选一条默认的 line"],
-  a_line: ["fc6173cb", "line 是一组互相发消息的会话，比如一个项目一条。"],
   line_why: [
     "84573944",
     "line 是一组互相发消息的会话，比如一个项目一条。你输入的命令没有写明哪条 line 时，就用这一条。",

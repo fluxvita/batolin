@@ -358,6 +358,7 @@ describe("a session known by its process tree only (4.2, 4.13)", () => {
       stdout: new PassThrough(),
       stderr: new PassThrough(),
       json: false,
+      language: async () => "en",
       emit: () => {},
       signal: new AbortController().signal,
       inHostSession: async () => true,

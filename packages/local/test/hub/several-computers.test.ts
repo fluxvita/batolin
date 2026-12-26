@@ -109,7 +109,7 @@ function rig(t: TestContext, script: [RegExp, unknown][], o: { cloud?: Cloud; as
   const go = (run: SeveralDeps["run"] = async () => 0, more: SeveralDeps = {}) =>
     severalComputers(
       ctx,
-      { home: sb.home, line: "default", steps: paper.steps },
+      { home: sb.home, line: "default", steps: paper.steps, language: "en" },
       {
         ...a.deps,
         nearby: async () => [],
@@ -467,7 +467,7 @@ describe("two computers, start to end", () => {
     };
     const done = severalComputers(
       ctx,
-      { home: c.home, line: "default", steps: paper.steps },
+      { home: c.home, line: "default", steps: paper.steps, language: "en" },
       { ...a.deps, ...o, run },
     );
     return { done, said: paper.text, left: a.left };

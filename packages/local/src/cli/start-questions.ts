@@ -75,9 +75,6 @@ const accountsQuestion = (words: QuestionWords): Question => ({
   after: [words("accounts_later")],
 });
 
-/** What a line is, in a sentence. */
-export const aLine = (language: Language): string => questionWords(language)("a_line");
-
 const lineQuestion = (words: QuestionWords): Question => ({
   title: words("line"),
   before: [words("line_why")],

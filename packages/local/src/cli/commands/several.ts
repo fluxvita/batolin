@@ -5,7 +5,7 @@
 // next. What is done already is seen in the files and the local process, never remembered, so
 // start --several goes on wherever it was left.
 
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { AbortedError, AdvisedError, Client, RequestError } from "../../client.ts";
@@ -19,10 +19,12 @@ import { terminalOf } from "../asking.ts";
 import { cloudLines } from "../cloud-lines.ts";
 import { type Command, type CommandContext, EXIT, type OptionValues } from "../command.ts";
 import { viaHub } from "../hub-connection.ts";
+import { LANGUAGE_FILE } from "../language.ts";
 import type { Choice, Question, Steps } from "../look.ts";
 import { enterWithin, visible } from "../picker.ts";
-import { aLine } from "../start-questions.ts";
 import { waiting } from "../waiting.ts";
+import { inARow, type Language, ours } from "../words/catalogue.ts";
+import { type SeveralWords, severalWords } from "../words/several.ts";
 import { deviceApprove } from "./device-approve.ts";
 import { deviceJoin, nearbyHubs, whichHub } from "./device-join.ts";
 import { deviceLinesAdd } from "./device-lines.ts";
@@ -85,6 +87,19 @@ function keepAnswer(home: string, answer: Record<string, unknown>): void {
 /** Whether "not now" was answered before; a file that cannot be read counts as not. */
 export function answeredLater(home: string): boolean {
   return startAnswers(home)["several"] === "later";
+}
+
+/** How often start says how to change the language (decision 0054, 2). */
+const LANGUAGE_TOLD = 3;
+
+/** Whether start is to say it now, counted: not to one who chose, nor more than so often. */
+export function tellsLanguage(home: string): boolean {
+  if (existsSync(join(home, LANGUAGE_FILE))) return false;
+  const told = startAnswers(home)["language_told"];
+  const n = typeof told === "number" ? told : 0;
+  if (n >= LANGUAGE_TOLD) return false;
+  keepAnswer(home, { language_told: n + 1 });
+  return true;
 }
 
 /** An account found: its host, and its directory (null: a host with one login has none). */
@@ -227,6 +242,8 @@ interface Around {
   home: string;
   line: string;
   steps: Steps;
+  /** What it says, and the commands it runs. */
+  language: Language;
 }
 
 /**
@@ -246,17 +263,20 @@ export async function severalComputers(
   } catch (err) {
     const quiet = err instanceof GaveUp || err instanceof AbortedError || ctx.signal.aborted;
     await step.settle();
+    const { say } = step;
+    const listed = (all: string[]) =>
+      ours(all.reduce((a, b) => say("then", { all: ours(a), next: ours(b) })));
     const why =
       quiet && !(err instanceof GaveUp && err.message !== "")
-        ? ""
-        : `: ${err instanceof Error ? err.message : String(err)}`;
+        ? say("stopped")
+        : say("stopped_why", { why: err instanceof Error ? err.message : String(err) });
     const stopped = [
-      `Stopped here${why}`,
+      why,
       // What to do first, a step a line (main.ts does so for the command itself).
       ...(err instanceof AdvisedError ? err.advice : []),
-      ...(step.done.length > 0 ? [`Done, and kept: ${step.done.join("; ")}`] : []),
-      ...(step.left.length > 0 ? [`Not done: ${step.left.join("; ")}`] : []),
-      `Go on: ${SEVERAL}${step.single === null ? "" : ` (only this: ${step.single})`}`,
+      ...(step.done.length > 0 ? [say("done", { list: listed(step.done) })] : []),
+      ...(step.left.length > 0 ? [say("left", { list: listed(step.left) })] : []),
+      step.single === null ? say("go_on") : say("go_on_only", { command: step.single }),
     ];
     return { failed: !quiet, stopped, line: step.line };
   }
@@ -270,6 +290,7 @@ class Step {
   line: string | null = null;
   /** The command that does alone what is being done now. */
   single: string | null = null;
+  readonly say: SeveralWords;
   private readonly ctx: CommandContext;
   private readonly o: Around;
   private readonly d: Required<SeveralDeps>;
@@ -277,6 +298,7 @@ class Step {
   constructor(ctx: CommandContext, o: Around, d: Required<SeveralDeps>) {
     this.ctx = ctx;
     this.o = o;
+    this.say = severalWords(o.language);
     this.d = d;
   }
 
@@ -309,24 +331,20 @@ class Step {
   async go(): Promise<void> {
     let part = await this.part();
     if (part === "cloud") {
-      this.o.steps.step("Several computers", [
-        "this computer is registered with a public cloud: this step is for a hub on the local network only, nothing done",
-      ]);
+      this.o.steps.step(this.say("computers"), [this.say("on_cloud")]);
       return;
     }
     if (part === null) {
       const picked = await this.d.choose(
         {
-          title: "Several computers used together?",
-          before: [
-            "A hub connects your computers, so that sessions on them can message each other: one computer runs it, the others join.",
-          ],
-          after: [`Later: ${SEVERAL}`],
+          title: this.say("ask"),
+          before: [this.say("ask_why")],
+          after: [this.say("ask_later")],
         },
         [
-          { label: "Not now", hint: "default" },
-          { label: "Start a hub on this computer" },
-          { label: "Join a hub that is there already" },
+          { label: this.say("not_now"), hint: this.say("by_default") },
+          { label: this.say("start_hub") },
+          { label: this.say("join_hub") },
         ],
       );
       if (picked === null) throw new GaveUp();
@@ -354,8 +372,6 @@ class Step {
     let last: unknown = null;
     const ctx: CommandContext = {
       ...this.ctx,
-      // This one is English still: so are the commands it runs, said in Chinese alone or not.
-      language: async () => "en",
       emit: (result, text) => {
         last = result;
         if (!quiet) this.ctx.emit(result, text);
@@ -368,7 +384,7 @@ class Step {
     if (code !== EXIT.ok) {
       throw new RequestError({
         code: "internal",
-        message: `batolin ${command.name} did not finish`,
+        message: this.say("not_finished", { command: command.name }),
       });
     }
     return (last ?? {}) as Record<string, unknown>;
@@ -408,13 +424,13 @@ class Step {
   /** A line's name typed; `empty` for Enter alone. */
   private lineName(q: Question, empty: string): Promise<string> {
     return this.typed(q, empty, (name) =>
-      name === "" || isName(name) ? null : "a line name is [a-z0-9_-]+, at most 64 bytes",
+      name === "" || isName(name) ? null : this.say("line_form"),
     );
   }
 
   private async control(operation: string): Promise<unknown> {
     const client = await this.ctx.connect();
-    return viaHub(this.ctx, client, "cloud.control", { operation, params: {} }, "en");
+    return viaHub(this.ctx, client, "cloud.control", { operation, params: {} }, this.o.language);
   }
 
   private async useLine(line: string): Promise<void> {
@@ -422,38 +438,40 @@ class Step {
     this.single = `batolin line use ${line}`;
     const picked = await this.d.choose(
       {
-        title: `Make ${line} your default line?`,
-        before: ["Commands you type use it when you don't name another."],
-        after: [`Later: batolin line use ${line}`],
+        title: this.say("make_default", { line }),
+        before: [this.say("default_why")],
+        after: [this.say("default_later", { line })],
       },
-      [{ label: "Yes", hint: "default" }, { label: `No, keep ${this.o.line}` }],
+      [
+        { label: this.say("yes"), hint: this.say("by_default") },
+        { label: this.say("no_keep", { line: this.o.line }) },
+      ],
     );
     if (picked === null) throw new GaveUp();
     if (picked !== 0) return;
     await this.run(lineUse, {}, [line], true);
-    this.done.push(`${line} is the default line`);
-    this.o.steps.step(`${line} is the default line`, [
-      `sessions on another line stay there; to move one, say in it: join batolin's line ${line} as <name>`,
-    ]);
+    const now = this.say("is_default", { line });
+    this.done.push(now);
+    this.o.steps.step(now, [this.say("others_stay", { line })]);
   }
 
   // ---- the hub's computer ----
 
   private async asHub(): Promise<void> {
     const dir = hubDir(this.o.home);
-    this.left = ["the hub on this computer", "a line to share", "the other computer approved"];
+    this.left = [this.say("to_hub"), this.say("to_share"), this.say("to_approve")];
     this.single = "batolin hub start";
     const runs = (await runningHub(dir)) !== null;
     if (!runs) {
       this.doing = {
-        what: "the hub runs on this computer",
+        what: this.say("hub_runs"),
         done: async () => (await runningHub(dir)) !== null,
         next: "batolin line share <line>",
       };
       await this.run(hubStart, {}, []);
-      if ((await runningHub(dir)) === null) throw new GaveUp("no hub is set up");
+      if ((await runningHub(dir)) === null) throw new GaveUp(this.say("no_hub"));
     }
-    this.did("the hub runs on this computer", !runs);
+    this.did(this.say("hub_runs"), !runs);
 
     this.single = "batolin line share <line>";
     const line = await this.sharedLine();
@@ -465,9 +483,7 @@ class Step {
     const command = status === null ? null : joinCommand(status.listen, status.port);
     if (command === null) {
       // --listen 127.0.0.1 was chosen: nobody to wait for.
-      this.o.steps.step("No other computer can join", [
-        "the hub listens on 127.0.0.1 only (batolin hub stop, then batolin hub start --listen <address>)",
-      ]);
+      this.o.steps.step(this.say("nobody_joins"), [this.say("loopback")]);
       return;
     }
     await this.approveJoins(command, line);
@@ -481,26 +497,24 @@ class Step {
     )
       .map((l) => l.line)
       .filter((l) => l !== "default");
-    const shared = (await cloudLines(this.ctx, client, "en")).lines;
+    const shared = (await cloudLines(this.ctx, client, this.o.language)).lines;
     const picked = await this.d.choose(
       {
-        title: "Which line do your computers share?",
-        before: [
-          `${aLine("en")} Sessions on a shared line reach each other from any of your computers. Each computer has a line default of its own, which is not shared.`,
-        ],
+        title: this.say("which_shared"),
+        before: [this.say("shared_why")],
       },
       [
         ...mine.map((label) =>
-          shared.includes(label) ? { label, hint: "on the hub already" } : { label },
+          shared.includes(label) ? { label, hint: this.say("on_hub") } : { label },
         ),
-        { label: "A new line…" },
+        { label: this.say("new_line") },
       ],
     );
     if (picked === null) throw new GaveUp();
     let line = mine[picked];
     if (line === undefined) {
-      line = await this.lineName({ title: "The new line's name" }, "team");
-      if (line === "default") throw new GaveUp("default is each computer's own: not shared");
+      line = await this.lineName({ title: this.say("new_name") }, "team");
+      if (line === "default") throw new GaveUp(this.say("default_own"));
       // Its default rules file, as line init writes it (one there already is kept).
       await client.request("line.init", { line }, { signal: this.ctx.signal });
     }
@@ -508,14 +522,14 @@ class Step {
     if (!there) {
       this.single = `batolin line share ${line}`;
       this.doing = {
-        what: `${line} is shared`,
+        what: this.say("is_shared", { line }),
         done: () => this.takesPart([line]),
         next: "batolin device approve",
       };
       const r = await this.run(lineShare, {}, [line]);
-      if (r["state"] !== "confirmed") throw new GaveUp(`${line} is not shared`);
+      if (r["state"] !== "confirmed") throw new GaveUp(this.say("not_shared", { line }));
     }
-    this.did(`${line} is shared`, !there);
+    this.did(this.say("is_shared", { line }), !there);
     return line;
   }
 
@@ -524,12 +538,9 @@ class Step {
     const { steps } = this.o;
     const waits = (title: string, texts: string[]) => {
       steps.begin(title);
-      for (const text of [...texts, "Enter: stop waiting; what is done stays."]) steps.say(text);
+      for (const text of [...texts, this.say("enter_stops")]) steps.say(text);
     };
-    waits("Waiting for the other computer to join", [
-      "There: install batolin, run batolin start, and choose “Join a hub that is there already”. It is asked about here as soon as it joins.",
-      `If it does not find the hub: ${command}, then batolin device lines add ${line}`,
-    ]);
+    waits(this.say("waiting_join"), [this.say("there"), this.say("not_found", { command, line })]);
     const taken = () => linesTaken(this.o.home) ?? [];
     const key = (x: { device: string; line: string }) => `${x.device} ${x.line}`;
     const told = new Set(taken().map(key));
@@ -551,14 +562,14 @@ class Step {
       return null;
     };
     for (;;) {
-      const came = await waiting(this.ctx, "Waiting", next, { bar: steps.bar });
+      const came = await waiting(this.ctx, this.say("waiting"), next, { bar: steps.bar });
       if (came === null) break;
       if (came.joining) {
         try {
           const r = await this.run(deviceApprove, {}, []);
           if (r["state"] === "confirmed") {
-            this.did("a computer is approved");
-            waits("Waiting for it to choose its lines, or for another computer to join", []);
+            this.did(this.say("approved"));
+            waits(this.say("waiting_more"), []);
           }
         } catch (err) {
           // Gone meanwhile (withdrawn, expired): the next one is waited for.
@@ -569,76 +580,77 @@ class Step {
       }
       for (const x of came.fresh) {
         told.add(key(x));
-        steps.say(`${inCurly(x.name)} takes part in ${x.line} now`);
+        steps.say(this.say("takes_part", { device: inCurly(x.name), line: x.line }));
       }
       if (came.fresh.length > 0) {
-        steps.say("Press Enter if no other computer is to join.");
+        steps.say(this.say("enter_done"));
         deadline = Date.now() + this.d.joinsWaitMs;
       }
       // One left as it was is not asked about again at once, and Enter can stop it.
       if (await this.d.pause(this.ctx, JOINS_LOOK_MS)) break;
     }
     steps.pause();
-    steps.step("Not waiting any more", ["batolin device approve approves one that joins later"]);
+    steps.step(this.say("no_more"), [this.say("approve_later")]);
   }
 
   // ---- another computer ----
 
   private async asMember(): Promise<void> {
-    this.left = ["this computer joined to the hub", "a line to take part in"];
+    this.left = [this.say("to_join"), this.say("to_take_part")];
     const joined = (await this.part()) !== null;
     if (!joined) {
       this.single = "batolin device join --lan";
       const address = await this.hubAddress();
       this.doing = {
-        what: "this computer has joined the hub",
+        what: this.say("joined"),
         done: async () => theRegistration(this.o.home).cloud.kind === "present",
         next: "batolin device lines add <line>",
       };
       await this.run(deviceJoin, { lan: true }, [address]);
-      if ((await this.part()) === null) throw new GaveUp("not joined");
+      if ((await this.part()) === null) throw new GaveUp(this.say("not_joined"));
     }
-    this.did("this computer has joined the hub", !joined);
+    this.did(this.say("joined"), !joined);
 
     this.single = "batolin device lines add <line>";
     const wanted = await this.wantedLines();
     if (wanted.length === 0) {
-      this.o.steps.step("No line added", ["batolin device lines add <line> any time"]);
+      this.o.steps.step(this.say("none_added"), [this.say("any_time")]);
       return;
     }
     this.single = `batolin device lines add ${wanted.join(" ")}`;
+    const takesPart = this.say("part_in", { lines: inARow(wanted, this.o.language) });
     this.doing = {
-      what: `this computer takes part in ${wanted.join(", ")}`,
+      what: takesPart,
       done: () => this.takesPart(wanted),
       next: `batolin line use ${wanted[0]}`,
     };
     const r = await this.run(deviceLinesAdd, {}, wanted);
-    if (r["state"] !== "confirmed") throw new GaveUp("no line added");
-    this.did(`this computer takes part in ${wanted.join(", ")}`);
+    if (r["state"] !== "confirmed") throw new GaveUp(this.say("no_line"));
+    this.did(takesPart);
     this.line = wanted[0] as string;
     if (wanted.length === 1) await this.useLine(wanted[0] as string);
   }
 
   /** The hub's address: one found nearby, or typed. */
   private async hubAddress(): Promise<string> {
-    this.o.steps.begin("Looking for hubs on the local network…");
-    const hubs = await this.d.nearby(this.ctx, "en", {}, this.o.steps.bar);
-    if (hubs.length === 0) this.o.steps.say("none answered");
+    this.o.steps.begin(this.say("looking"));
+    const hubs = await this.d.nearby(this.ctx, this.o.language, {}, this.o.steps.bar);
+    if (hubs.length === 0) this.o.steps.say(this.say("none_answered"));
     this.o.steps.pause();
     if (hubs.length > 0) {
-      const picked = await this.d.choose(whichHub("en"), [
+      const picked = await this.d.choose(whichHub(this.o.language), [
         ...hubs.map(({ label }) => ({ label })),
-        { label: "Type an address…" },
+        { label: this.say("type_address") },
       ]);
       if (picked === null) throw new GaveUp();
       const hub = hubs[picked];
       if (hub !== undefined) return hub.address;
     }
     const typed = await this.typed({
-      title: "The hub's address",
-      before: ["As its computer shows it: <address>[:<port>]. A check code is compared next."],
+      title: this.say("address"),
+      before: [this.say("address_how")],
     });
-    if (typed === "") throw new GaveUp("no address");
+    if (typed === "") throw new GaveUp(this.say("no_address"));
     return typed;
   }
 
@@ -647,7 +659,7 @@ class Step {
    * when the hub does not know the request (an older one) or lists none.
    */
   private async wantedLines(): Promise<string[]> {
-    const { lines: here } = await cloudLines(this.ctx, await this.ctx.connect(), "en");
+    const { lines: here } = await cloudLines(this.ctx, await this.ctx.connect(), this.o.language);
     let listed: string[] = [];
     try {
       const r = await this.control("line.available");
@@ -657,14 +669,12 @@ class Step {
     } catch (err) {
       if (!(err instanceof RequestError && err.code === "unknown_op")) throw err;
     }
-    const after = ["Later: batolin device lines add <line>"];
+    const after = [this.say("lines_later")];
     if (listed.length === 0) {
       const name = await this.lineName(
         {
-          title: "Which line does this computer take part in?",
-          before: [
-            `${aLine("en")} Its name as the other computer has it; Enter alone for none now.`,
-          ],
+          title: this.say("which_line"),
+          before: [this.say("line_typed")],
           after,
         },
         "",
@@ -673,15 +683,15 @@ class Step {
     }
     const rest = listed.filter((l) => !here.includes(l));
     if (rest.length === 0) {
-      this.o.steps.step("Lines", [
-        `this computer takes part in all your lines: ${here.map(visible).join(", ")}`,
+      this.o.steps.step(this.say("lines"), [
+        this.say("part_in_all", { lines: inARow(here.map(visible), this.o.language) }),
       ]);
       return [];
     }
     const picked = await this.d.chooseSome(
-      { title: "Which lines does this computer take part in?", before: [aLine("en")], after },
+      { title: this.say("which_lines"), before: [this.say("a_line")], after },
       rest.map((label) => ({ label, selected: false })),
-      "none now",
+      this.say("none_now"),
     );
     if (picked === null) throw new GaveUp();
     return picked.map((i) => rest[i] as string);
