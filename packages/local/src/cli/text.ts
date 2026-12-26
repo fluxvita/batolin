@@ -181,6 +181,8 @@ export function waitingForSession(
   });
 }
 
+const SIGN_IN_SAID = ["dsh_no_key", "dsh_signed_out", "dsh_key_refused"] as const;
+
 /**
  * A seat whose last launch failed (4.14 launcher `start_failed`; `backoff` and `too_many_restarts`
  * with that failure): when, why, whether it is tried again, and what a person can do; null for any
@@ -199,7 +201,13 @@ export function startFailure(
   const said = (v: unknown) => (typeof v === "string" && v !== "" ? visible(v) : null);
   if (l["reason"] === SANDBOX_COVERS)
     return say("covered", { why: said(l["message"]) ?? SANDBOX_COVERS });
-  const why = [said(l["reason"]) ?? say("no_code"), said(l["message"])]
+  // The adapter's own sentence, in the reader's language when it is one known here.
+  const english = sharedWords("en");
+  const known = SIGN_IN_SAID.find((k) => l["message"] === english(k));
+  const why = [
+    said(l["reason"]) ?? say("no_code"),
+    known === undefined ? said(l["message"]) : say(known),
+  ]
     .filter((x) => x !== null)
     .join(": ");
   const its = { at: visible(l["at"]), why, command: `batolin seat clear ${seat} --line ${line}` };

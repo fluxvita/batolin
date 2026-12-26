@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import {
   chmodSync,
+  chownSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
@@ -24,6 +25,7 @@ import {
   hookEntryScript,
   inTemporaryPlace,
   isHookEntryFile,
+  othersMayWrite,
   readHookEntry,
   type Unsafe,
   unsafePath,
@@ -110,6 +112,90 @@ describe("writing the entry", () => {
     );
     assert.deepEqual(again, { written: false, unsafe: bad(other) });
     assert.equal(readFileSync(hookEntryPath(r.home), "utf8"), before, "kept as it was");
+  });
+
+  // Fails if hooks whose Node.js or entry file is gone stay broken because the new target fails the
+  // check (an upgrade of Node.js on such a computer); or if an entry that still runs, one that
+  // cannot be looked at, or one whose new target is not there either, is touched.
+  it("an unsafe target: written over an entry whose own is gone, and no other", (t) => {
+    const r = rig(t);
+    const bad = (path: string): Unsafe => ({ path, how: "writable", mode: "775" });
+    const file = (name: string) => {
+      const dir = join(r.root, name);
+      mkdirSync(dir);
+      writeFileSync(join(dir, "node"), "", { mode: 0o755 });
+      return join(dir, "node");
+    };
+    const [old, next] = [file("26.1"), file("26.2")];
+    const again = (node: string) => writeHookEntry(r.home, { ...r, node }, undefined, bad).written;
+    writeHookEntry(r.home, { ...r, node: old }, undefined, bad);
+    assert.equal(again(next), false, "the old one is there");
+    chmodSync(join(r.root, "26.1"), 0o000);
+    assert.equal(again(next), false, "it cannot be told that it is gone");
+    chmodSync(join(r.root, "26.1"), 0o700);
+    rmSync(join(r.root, "26.1"), { recursive: true });
+    assert.equal(again(join(r.root, "26.2", "none")), false, "nothing to run there");
+    const done = writeHookEntry(r.home, { ...r, node: next }, undefined, bad);
+    assert.deepEqual(done, { written: true, unsafe: bad(next) }, "written, and said all the same");
+    assert.equal(readHookEntry(r.home)?.node, next);
+    // The entry file gone, the same.
+    rmSync(r.main);
+    const main = join(r.root, "main2.js");
+    writeFileSync(main, "");
+    assert.equal(writeHookEntry(r.home, { node: next, main }, undefined, bad).written, true);
+  });
+
+  // Fails if macOS's group admin, whose members can write anywhere by sudo, counts as others; or if
+  // anything more is let through with it: others, another group, another system.
+  it("othersMayWrite: all but macOS's group admin alone", () => {
+    const may = (mode: number, gid: number, on: NodeJS.Platform) =>
+      othersMayWrite({ mode: 0o40000 | mode, gid }, on);
+    assert.equal(may(0o775, 80, "darwin"), false);
+    assert.equal(may(0o755, 20, "darwin"), false);
+    assert.equal(may(0o777, 80, "darwin"), true, "others too");
+    assert.equal(may(0o757, 80, "darwin"), true, "others");
+    assert.equal(may(0o775, 20, "darwin"), true, "another group");
+    assert.equal(may(0o775, 80, "linux"), true, "another system");
+  });
+
+  // Fails if, with Homebrew's Node.js (its Cellar writable by the group admin), doctor warns, or the
+  // entry stays at the Node.js of before an upgrade; or if what belongs to somebody else, or is
+  // writable by all, passes for being in that group.
+  it("Homebrew's Node.js upgraded: the entry follows, and doctor does not warn", (t) => {
+    if (process.platform !== "darwin" || process.getgroups?.().includes(80) !== true) {
+      t.skip("for a macOS account of the group admin");
+      return;
+    }
+    const base = [tmpdir(), process.cwd()]
+      .map((d) => realpathSync(d))
+      .find((d) => unsafePath(d) === null);
+    if (base === undefined) {
+      t.skip("no directory here passes the ownership check by itself");
+      return;
+    }
+    const root = realpathSync(mkdtempSync(join(base, ".bl-entry-brew-")));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const cellar = join(root, "Cellar");
+    mkdirSync(cellar);
+    chownSync(cellar, -1, 80);
+    chmodSync(cellar, 0o775);
+    const node = (version: string) => {
+      mkdirSync(join(cellar, version));
+      writeFileSync(join(cellar, version, "node"), "", { mode: 0o755 });
+      return join(cellar, version, "node");
+    };
+    const main = join(root, "main.js");
+    writeFileSync(main, "");
+    const home = join(root, "data");
+    mkdirSync(home, { mode: 0o700 });
+    const [old, next] = [node("26.1"), node("26.2")];
+    assert.deepEqual(writeHookEntry(home, { node: old, main }), { written: true, unsafe: null });
+    assert.deepEqual(writeHookEntry(home, { node: next, main }), { written: true, unsafe: null });
+    assert.equal(readHookEntry(home)?.node, next);
+    assert.doesNotMatch(hookEntryProblems("en", home).join("\n"), /ownership check/);
+    assert.match(why(unsafePath(next, 1)), /is owned by/, "whoever the group is");
+    chmodSync(cellar, 0o777);
+    assert.match(why(unsafePath(next)), /is writable by group or other \(mode 777\)/);
   });
 
   // Fails if a directory group or others may write, above the file, is not named; or a file not

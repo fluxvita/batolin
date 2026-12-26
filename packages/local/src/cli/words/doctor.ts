@@ -154,6 +154,8 @@ export const en = {
     "{where}: person is reserved (`From person <user>` names a person); the seat goes on working until it is released or unregistered, and cannot be taken again: give it another name",
   not_reached:
     "{where}: its dsh session is closed, or open in a dsh without batolin's plugin: its messages wait until it is open. If it is open now, run batolin start, then restart that dsh",
+  session_not_found:
+    "{where}: batolin does not find its session in the accounts taken in, so its messages wait. If it runs in another account: batolin account add <config directory>, then have it join again (batolin account ls lists those taken in)",
   not_reported_yet: "{where} has not reported yet: it reports at its next turn",
   no_hook:
     "{where} is a session you opened without batolin's hook (or it has not had a turn since it was taken): messages it should take at the start of a turn are held, and it gets no hint at its start; install the hook with batolin hook install",
@@ -563,6 +565,10 @@ export const zh: Chinese<typeof en> = {
   not_reached: [
     "e07d370f",
     "{where} 的消息在等着：它的 dsh 会话关了，或者开在没有 batolin 插件的 dsh 里。现在是开着的话，执行 batolin start，再重启那个 dsh",
+  ],
+  session_not_found: [
+    "f272c141",
+    "{where}：在已接入的账号里找不到它的会话，它的消息都在等。要是它用的是别的账号：执行 batolin account add <config directory>，再让它重新加入（batolin account ls 列出已接入的）",
   ],
   not_reported_yet: ["2e4821f7", "{where} 还没有报到，下一轮开始时会报到"],
   no_hook: [

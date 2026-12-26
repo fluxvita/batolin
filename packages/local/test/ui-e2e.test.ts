@@ -184,30 +184,45 @@ class CdpSession {
     assert.equal(ok, true, `click target not found: ${selector}`);
   }
 
+  /**
+   * A press and release of the mouse where `selector` is. It may move between being measured and
+   * pressed: on a slow computer the map is drawn first and fitted to the window a third of a second
+   * later. So what was pressed is looked at, and one that was missed is measured again.
+   */
   async clickReal(selector: string): Promise<void> {
-    const pt = await this.eval<{ x: number; y: number } | null>(`(() => {
-      const n = document.querySelector(${JSON.stringify(selector)});
-      if (!n) return null;
-      const r = n.getBoundingClientRect();
-      if (r.width <= 0 || r.height <= 0) return null;
-      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-    })()`);
-    assert.ok(pt !== null, `clickReal target not visible: ${selector}`);
-    await this.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: pt.x, y: pt.y });
-    await this.send("Input.dispatchMouseEvent", {
-      type: "mousePressed",
-      x: pt.x,
-      y: pt.y,
-      button: "left",
-      clickCount: 1,
-    });
-    await this.send("Input.dispatchMouseEvent", {
-      type: "mouseReleased",
-      x: pt.x,
-      y: pt.y,
-      button: "left",
-      clickCount: 1,
-    });
+    const q = JSON.stringify(selector);
+    let hit = "";
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const pt = await this.eval<{ x: number; y: number } | null>(`(() => {
+        const n = document.querySelector(${q});
+        if (!n) return null;
+        const r = n.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) return null;
+        window.__pressed = undefined;
+        addEventListener("pointerdown", (e) => {
+          const n = document.querySelector(${q});
+          const t = e.target;
+          // A box inside a seat is covered by the seat's text: the seat was pressed all the same.
+          const whole = n?.closest("[data-seat]") ?? n;
+          const name = t.nodeName + (t.id ? "#" + t.id : "") + "." + (t.getAttribute?.("class") ?? "");
+          window.__pressed = { on: whole?.contains(t) === true, name };
+        }, { capture: true, once: true });
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      })()`);
+      assert.ok(pt !== null, `clickReal target not visible: ${selector}`);
+      const at = { x: pt.x, y: pt.y };
+      await this.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...at });
+      const left = { ...at, button: "left", clickCount: 1 };
+      await this.send("Input.dispatchMouseEvent", { type: "mousePressed", ...left });
+      await this.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...left });
+      const pressed = await this.eval<{ on: boolean; name: string } | null>(
+        "window.__pressed ?? null",
+      );
+      if (pressed?.on) return;
+      hit = pressed?.name ?? "nothing";
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    assert.fail(`clickReal pressed ${hit}, not ${selector}`);
   }
 
   async screenshot(name: string): Promise<void> {

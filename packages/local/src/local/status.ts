@@ -111,6 +111,8 @@ export interface SeatStatus {
    * device's).
    */
   reply_blocked: string | null;
+  /** Its host's adapter does not find its session: its messages wait (4.14). Absent when it does. */
+  session_not_found?: true;
   /** Its batches not finished, once at the limit and nothing more is pushed (4.14), or null. */
   batches_full: BatchesFull | null;
   launcher: LauncherView | null;
@@ -217,6 +219,8 @@ export interface StatusOptions {
   nameMismatch?: (line: string, seat: string) => string | null;
   /** Whether the seat goes with its session's name (Adapters.followsName). */
   followsName?: (line: string, seat: string) => boolean | null;
+  /** Whether its adapter does not find its session (Adapters.sessionNotFound). */
+  sessionNotFound?: (line: string, seat: string) => boolean;
   /** Its unfinished batches when at the limit (Delivery.batchesFull). */
   batchesFull?: (line: string, seat: string) => BatchesFull | null;
   /** The `open_command` its adapter declared for a host kind (4.14), or null. */
@@ -787,6 +791,7 @@ export class Status {
       name_mismatch: this.o.nameMismatch?.(line, seat) ?? null,
       follows_name: this.o.followsName?.(line, seat) ?? null,
       reply_blocked: this.o.replyBlocked?.(line, seat, instance?.instance ?? null) ?? null,
+      ...(this.o.sessionNotFound?.(line, seat) === true ? { session_not_found: true } : {}),
       batches_full: this.o.batchesFull?.(line, seat) ?? null,
       launcher,
       open: instance === null ? null : this.openOf(instance),
