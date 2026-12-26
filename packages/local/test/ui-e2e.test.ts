@@ -157,6 +157,19 @@ class CdpSession {
     );
   }
 
+  /** Chooses a line, once it is listed: before that the choice is of nothing, and lost (#843). */
+  async chooseLine(line: string): Promise<void> {
+    const name = JSON.stringify(line);
+    await this.waitFor(
+      `[...(document.getElementById("line-select")?.options ?? [])].some((o) => o.value === ${name})`,
+    );
+    await this.eval(`(() => {
+      const sel = document.getElementById("line-select");
+      sel.value = ${name};
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+    })()`);
+  }
+
   async click(selector: string): Promise<void> {
     const ok = await this.eval<boolean>(`(() => {
       const n = document.querySelector(${JSON.stringify(selector)});
@@ -2693,11 +2706,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor(
         'document.getElementById("status")?.classList.contains("on") && !document.getElementById("for-you-pill").hidden && !document.getElementById("needs-pill").hidden',
       );
-      await cdp.eval(`(() => {
-        const sel = document.getElementById("line-select");
-        sel.value = "my-fleet";
-        sel.dispatchEvent(new Event("change", { bubbles: true }));
-      })()`);
+      await cdp.chooseLine("my-fleet");
       await cdp.waitFor('document.getElementById("line-badges").childElementCount > 0');
       for (const width of [1470, 1100, 1040, 961, 960, 920, 801, 800, 640, 560, 480]) {
         await cdp.send("Emulation.setDeviceMetricsOverride", {
@@ -2756,11 +2765,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor(
         'document.getElementById("status")?.classList.contains("on") && !document.getElementById("triage-dock").hidden',
       );
-      await cdp.eval(`(() => {
-        const sel = document.getElementById("line-select");
-        sel.value = "my-fleet";
-        sel.dispatchEvent(new Event("change", { bubbles: true }));
-      })()`);
+      await cdp.chooseLine("my-fleet");
       await cdp.waitFor(
         '!document.getElementById("triage-dock").hidden && document.querySelectorAll("#canvas-meta .cm-pill").length >= 3',
       );
@@ -2865,11 +2870,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor(
         'window.innerHeight === 813 && document.getElementById("status")?.classList.contains("on") && document.querySelector("#territory-graph .t-operator") !== null',
       );
-      await cdp.eval(`(() => {
-        const sel = document.getElementById("line-select");
-        sel.value = "my-fleet";
-        sel.dispatchEvent(new Event("change", { bubbles: true }));
-      })()`);
+      await cdp.chooseLine("my-fleet");
       await cdp.waitFor(
         'document.querySelectorAll("#territory-graph .t-node").length >= 3 && document.getElementById("timeline-dock") !== null',
       );
@@ -3217,11 +3218,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor(
         'document.getElementById("status")?.classList.contains("on") && document.querySelectorAll("#territory-graph [data-seat]").length >= 1',
       );
-      await cdp.eval(`(() => {
-        const sel = document.getElementById("line-select");
-        sel.value = "solo-desk";
-        sel.dispatchEvent(new Event("change", { bubbles: true }));
-      })()`);
+      await cdp.chooseLine("solo-desk");
       await cdp.waitFor(
         "document.querySelector('#territory-graph [data-seat=\"frontend\"]') !== null",
       );
@@ -3326,11 +3323,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor(
         'document.getElementById("status")?.classList.contains("on") && document.querySelectorAll("#territory-graph [data-seat]").length >= 1',
       );
-      await cdp.eval(`(() => {
-        const sel = document.getElementById("line-select");
-        sel.value = "solo-desk";
-        sel.dispatchEvent(new Event("change", { bubbles: true }));
-      })()`);
+      await cdp.chooseLine("solo-desk");
       await cdp.waitFor(
         '(document.getElementById("line-picker-label")?.textContent ?? "").includes("solo-desk")',
       );
