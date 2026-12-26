@@ -13,7 +13,6 @@ import {
   AdvisedError,
   Client,
   DisabledError,
-  IN_SANDBOX,
   LocalUnavailable,
   RequestError,
 } from "../client.ts";
@@ -479,9 +478,7 @@ function report(e: unknown, command: Command, json: boolean, io: Io, language: L
     // 4.13 uninstall: a session is told only that batolin is disabled; a person also how to
     // enable it again (a session is not advised to start things, as 4.14 "适配器").
     const message =
-      sessionHint(io.env) === null
-        ? "batolin is disabled (batolin uninstall left it so): run batolin start to enable it again"
-        : "batolin is disabled";
+      sessionHint(io.env) === null ? menuWords(language)("disabled") : "batolin is disabled";
     if (json) asJson("unreachable", message);
     else err(`batolin: unreachable: ${message}`);
     return EXIT.unreachable;
@@ -489,7 +486,10 @@ function report(e: unknown, command: Command, json: boolean, io: Io, language: L
   if (e instanceof LocalUnavailable || e instanceof UnsafeHomeError) {
     // Whether it was the connection that was refused, or the data directory looked at before.
     const sandboxed = e instanceof UnsafeHomeError && e.code === "EPERM";
-    const message = sandboxed ? IN_SANDBOX : e.message;
+    const say = menuWords(language);
+    const message = sandboxed
+      ? say("sandboxed")
+      : say(e instanceof UnsafeHomeError ? "home_refused" : "not_reached", { why: e.message });
     if (json) asJson("unreachable", message);
     else {
       err(`batolin: unreachable: ${message}`);
@@ -515,7 +515,7 @@ function report(e: unknown, command: Command, json: boolean, io: Io, language: L
     return EXIT.ok;
   }
   if (e instanceof AbortedError) {
-    err("batolin: interrupted");
+    err(`batolin: ${menuWords(language)("interrupted")}`);
     return 130;
   }
   err(`batolin: internal: ${e instanceof Error ? e.message : String(e)}`);

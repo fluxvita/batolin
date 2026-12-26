@@ -159,6 +159,11 @@ export interface AdapterDeclaration {
    * for one that joins or registers (`look_for`); false if absent.
    */
   lists_some_sessions?: boolean;
+  /**
+   * 4.14 `session_titles`: its lists leave out the titles of ordinary sessions, and it gives them
+   * when a person lists the sessions; false if absent.
+   */
+  session_titles?: boolean;
 }
 
 /** Whether instances of the host this declaration is for are known by their session id alone. */
@@ -488,6 +493,10 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
   if (listsSome !== undefined && typeof listsSome !== "boolean") {
     throw bad(`adapter.lists_some_sessions must be true or false, not ${echo(listsSome)}`);
   }
+  const titles = value["session_titles"];
+  if (titles !== undefined && typeof titles !== "boolean") {
+    throw bad(`adapter.session_titles must be true or false, not ${echo(titles)}`);
+  }
   const openByStatus = value["open_by_status"];
   if (openByStatus !== undefined && typeof openByStatus !== "boolean") {
     throw bad(`adapter.open_by_status must be true or false, not ${echo(openByStatus)}`);
@@ -525,6 +534,7 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
     ...(installDirs === undefined ? {} : { install_dirs: installDirs }),
     ...(openByStatus === undefined ? {} : { open_by_status: openByStatus }),
     ...(listsSome === undefined ? {} : { lists_some_sessions: listsSome }),
+    ...(titles === undefined ? {} : { session_titles: titles }),
   };
 }
 

@@ -461,7 +461,8 @@ function rulesLines(draw: Draw, params: Record<string, unknown>): string[] {
   if (changes.other.length > 0) {
     lines.push(`  ${say("other_changes")}`, ...changes.other.map(show));
   }
-  const released = (params["names_released"] ?? []) as Record<string, unknown>[];
+  const given = params["names_released"];
+  const released = Array.isArray(given) ? (given as Record<string, unknown>[]) : [];
   return [...lines, ...releasedLines(draw, released), ...fullTexts(draw, params)];
 }
 

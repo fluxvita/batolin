@@ -7,6 +7,8 @@ export const en = {
   why: "Choose a passphrase for batolin on this computer, not the one you log in with. It protects the confirm key, which confirms changes to the network. batolin cannot recover it.",
   again: "{prompt}, again",
   not_same: "the two passphrases typed are not the same",
+  not_terminal:
+    "not in a terminal: give the passphrase in a file only you can read, with {option} <path>",
   not_hidden: "this terminal cannot hide what is typed: give the passphrase with {option} <path>",
 
   file_unusable: "the passphrase file cannot be used: {why}",
@@ -32,6 +34,7 @@ export const zh: Chinese<typeof en> = {
   ],
   again: ["7c361854", "{prompt}，再输一遍"],
   not_same: ["1ef37036", "两次输的口令不一样"],
+  not_terminal: ["854e4db2", "不在终端里：把口令放进只有你能读的文件，用 {option} <path> 给"],
   not_hidden: ["290def74", "这个终端没法隐藏输入的字：用 {option} <path> 给口令"],
 
   file_unusable: ["6378a0ea", "口令文件用不了：{why}"],

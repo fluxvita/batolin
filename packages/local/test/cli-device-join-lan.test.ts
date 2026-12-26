@@ -46,6 +46,8 @@ async function cli(
   env: NodeJS.ProcessEnv,
   onLine?: (line: string) => void,
   signal?: AbortSignal,
+  /** At a terminal of a person's that is Chinese. */
+  chinese = false,
 ) {
   const out: string[] = [];
   const err: string[] = [];
@@ -61,9 +63,15 @@ async function cli(
     }
   });
   stderr.on("data", (d: Buffer) => err.push(d.toString()));
+  if (chinese) for (const x of [stdout, stderr]) Object.assign(x, { isTTY: true });
   const code = await main(
     argv,
-    { env, stdin: Readable.from([]), stdout, stderr, ...(signal === undefined ? {} : { signal }) },
+    {
+      ...{ env: chinese ? { ...env, BATOLIN_LANG: "zh", NO_COLOR: "1" } : env, stdout, stderr },
+      stdin: Readable.from([]),
+      ...(signal === undefined ? {} : { signal }),
+      ...(chinese ? { inHostSession: async () => false } : {}),
+    },
     COMMANDS,
   );
   return { code, stdout: out.join(""), stderr: err.join("") };
@@ -206,6 +214,77 @@ describe("batolin device join --lan (4.13, 5.11)", () => {
   });
 });
 
+describe("batolin device join --lan at a Chinese terminal (0054)", () => {
+  const HAN = /\p{Script=Han}/u;
+
+  // Fails if part of what it says is English there, or the codes and the command to run on the
+  // other computer are not in it.
+  it("waiting for the approval, then joined", async (t) => {
+    const r = await rig(t);
+    const admin = await r.connect(r.members.admin);
+    const j = joiner(t);
+    const local = inProcessWithStore(t, j.sb, (store) => ({
+      ...localParts(j.sb.paths, store, () => {}),
+      snapshots: new ProcessSnapshots({
+        read: async () => `${process.pid} 1 ${process.geteuid?.() ?? 0} x`,
+      }),
+      envReader: async () => null,
+    }));
+    await local.start(identity(j.sb.home));
+    const approvals: Promise<unknown>[] = [];
+    const args = joinArgs(r, j.passFile).filter((a) => a !== "--json");
+    const done = await cli(
+      [...args, "--timeout", "20"],
+      j.env,
+      (line) => {
+        const code = /^ {2}batolin device approve (\S+)$/.exec(line)?.[1];
+        if (code !== undefined) approvals.push(approve(r, admin, code));
+      },
+      undefined,
+      true,
+    );
+    assert.equal(done.code, EXIT.ok, done.stderr + done.stdout);
+    assert.deepEqual(await Promise.all(approvals), [{ state: "confirmed" }]);
+    assert.match(done.stdout, /\n核对码（到那边比对，不要在那边输入）：[0-9A-Z]{5}-[0-9A-Z]{5}\n/);
+    assert.match(
+      done.stdout,
+      /\n已加入局域网中枢 https:\/\/127\.0\.0\.1:\d+，名字是 "laptop"（\S+），已连上\n$/,
+    );
+    const lines = done.stdout.split("\n").filter((l) => l !== "" && !l.startsWith("  batolin "));
+    for (const l of lines) assert.match(l, HAN, l);
+  });
+
+  // Fails if a refusal is English there, its code left out, or a passphrase forgotten is told
+  // without the commands that help.
+  it("what is refused", async (t) => {
+    const j = joiner(t);
+    const said = async (...args: string[]) =>
+      (await cli(["device", "join", ...args], j.env, undefined, undefined, true)).stderr;
+    const lan = ["--lan", "127.0.0.1:9", "--account", "lan:alice", "--passphrase-file"];
+    assert.match(await said(), /^batolin: 用法不对：写云端的地址\n用法：batolin device join /);
+    assert.match(
+      await said("--lan", "https://x"),
+      /用法不对：中枢的地址写成 <address>\[:<port>\]\n/,
+    );
+    assert.match(
+      await said("--lan", "127.0.0.1", "--name", "a\u200bb", "--account", "lan:x"),
+      /用法不对：电脑的名字里有看不见的字符。用 --name 另起一个\n/,
+    );
+    assert.match(await said(...lan, j.passFile), /^batolin: unreachable: 中枢没有接受这次加入：/m);
+    createConfirmKey(j.sb.home, PASS);
+    const wrong = join(tempDir(t), "wrong");
+    writeFileSync(wrong, "not the passphrase at all\n", { mode: 0o600 });
+    const forgotten = await said(...lan, wrong);
+    assert.match(forgotten, /bad_request: 口令不对，.*什么都没有发出去。忘了口令的话：/);
+    for (const c of [
+      "device revoke <this device>",
+      "device reset-key",
+      "device confirm-key reset --local",
+    ])
+      assert.ok(forgotten.includes(`batolin ${c}`), c);
+  });
+});
+
 /** The command's arguments for a join to the rig's hub. */
 const joinArgs = (r: Awaited<ReturnType<typeof rig>>, passFile: string, account = "lan:julian") => [
   "device",
@@ -313,6 +392,7 @@ describe("batolin device join --lan: what stays and what goes (#187's review)", 
         stdout: Object.assign(new PassThrough(), { isTTY: true }),
         stderr: new PassThrough(),
         signal: new AbortController().signal,
+        language: async () => "en",
         json,
         inHostSession: async () => false,
       } as unknown as CommandContext;
@@ -404,6 +484,7 @@ describe("batolin device join --lan interrupted once approved (5.11)", () => {
       stdout: new PassThrough(),
       stderr: new PassThrough(),
       signal: stop.signal,
+      language: async () => "en",
       json: true,
       inHostSession: async () => false,
       connect: async () => {
@@ -441,13 +522,16 @@ describe("batolin device join --lan interrupted once approved (5.11)", () => {
 describe("the pending text (4.13)", () => {
   // Fails if the hub's text reaches the terminal with its control characters.
   it("the user code and check code shown as data", () => {
-    const text = lanPendingText({
-      user_code: "\u001b[2JEVIL",
-      check_code: "\u2028X",
-      verification_uri: null,
-      verification_uri_complete: null,
-      expires_in: 300,
-    });
+    const text = lanPendingText(
+      {
+        user_code: "\u001b[2JEVIL",
+        check_code: "\u2028X",
+        verification_uri: null,
+        verification_uri_complete: null,
+        expires_in: 300,
+      },
+      "en",
+    );
     assert.ok(!text.includes("\u001b") && !text.includes("\u2028"), text);
   });
 
@@ -455,13 +539,16 @@ describe("the pending text (4.13)", () => {
   // the hub's own computer, which asks by itself while start waits there, is not named before the
   // command for when it does not.
   it("says which code is typed and which compared", () => {
-    const text = lanPendingText({
-      user_code: "VQBC-WKMG",
-      check_code: "V6PEC-1MKA2",
-      verification_uri: null,
-      verification_uri_complete: null,
-      expires_in: 300,
-    });
+    const text = lanPendingText(
+      {
+        user_code: "VQBC-WKMG",
+        check_code: "V6PEC-1MKA2",
+        verification_uri: null,
+        verification_uri_complete: null,
+        expires_in: 300,
+      },
+      "en",
+    );
     // What a check code is first, then the code on a line of its own (0049).
     const [what, gap, check, look, command] = text.split("\n");
     assert.match(what ?? "", /^A check code proves that the two computers/);
@@ -561,6 +648,7 @@ describe("batolin device join --lan --rejoin (5.11 移交中枢)", () => {
       stdout: new PassThrough(),
       stderr: new PassThrough(),
       signal: stop.signal,
+      language: async () => "en",
       json: true,
       inHostSession: async () => false,
       connect: async () => {
@@ -740,6 +828,7 @@ describe("batolin device join --lan without an address (5.11 发现)", () => {
       stdout: new PassThrough(),
       stderr,
       signal: new AbortController().signal,
+      language: async () => "en",
       json: true,
       inHostSession: async () => false,
       connect: async () => {

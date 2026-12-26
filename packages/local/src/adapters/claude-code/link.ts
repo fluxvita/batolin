@@ -42,6 +42,8 @@ export type AdapterEvent =
   | ({ event: "assigned" } & InstanceRef)
   /** One of the host's sessions to list from now on, if that process runs it (4.14). */
   | ({ event: "look_for" } & LookForEvent)
+  /** The titles of its sessions wanted, for a person who lists them (4.14): adapter.titles. */
+  | { event: "session_titles"; request_id: string }
   | ({ event: "deliver" } & DeliverEvent)
   | ({ event: "launch" } & LaunchEvent)
   | ({ event: "stop" } & InstanceRef)
