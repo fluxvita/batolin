@@ -871,7 +871,7 @@ flowchart LR
 | 列出自己账号下的设备，吊销其中的一台（例如丢了、被偷了的，5.10 `device.revoke`）。只有操作者能用 | `batolin device list`、`batolin device revoke <设备名>`、`batolin device revoke --id=<设备标识>` |
 | 局域网中枢上，把自己的一台设备标为「待重新加入」（移交时离线、过了期限才回来的设备，5.11「移交中枢」）：经 `cloud.propose` 交 `device.rejoin`，当场确认（下面「局域网上交了就当场确认」）。只有操作者能用 | `batolin device rejoin <设备名>`、`batolin device rejoin --id=<设备标识>` |
 | 把这台设备登记到一个云端（5.10）：走设备码流程，打印用户码、确认地址和核对码；带 `--join-key` 时用入网密钥；带 `--lan` 时连局域网中枢（5.11），走带承诺的核对码，另带 `--pair <配对码>` 时用配对码，带 `--rejoin` 时重新加入。只有操作者能用，会话里执行回 `not_allowed`（同 4.13 别的 `device` 命令）：加入局域网要生成或解开确认密钥，会话若能自己带 `--passphrase-file` 生成，它就知道口令，等于能以本人的名义确认一切；`--account` 是给操作者在脚本里用的。拿到令牌后写 `cloud.json`（4.15），等本机进程连上云端（`local.status` 的 `cloud.state` 为 `connected`）才报成功 | `batolin device join <云端地址>`、`batolin device join --lan [<地址>[:<端口>]] [--pair <配对码> | --rejoin] [--account lan:<名字>]`（`--pair -` 在终端里问配对码、不显示，不在终端里或终端藏不住输入时，用管道或文件给标准输入，码不留在命令历史里；`hub user add` 给人看的就是这种写法；`--pair` 不和 `--account`、`--rejoin` 同用） |
-| 局域网中枢（5.11）：在这台设备上起中枢并建管理员账号（已经建好的中枢，停着时用 `hub start --listen` 换地址，5.11「地址与监听」）；停中枢、看中枢的状态；建账号并生成配对码；重设一个账号的确认密钥；移交、接受移交、强制接管；备份与恢复。只有操作者能用 | `batolin hub start [--listen <地址>[:<端口>]] [--admin <名字>] [--same-user] [--allow-idle-sleep] [--passphrase-file <文件>]`、`batolin hub stop [--force]`、`batolin hub status`、`batolin hub user add <名字> [--line <line> [--prefix <前缀>] [--expires <时长>] [--open <席位或前缀>]… [--wake]]`、`batolin hub user ls`、`batolin hub user reset <名字> [--local]`、`batolin hub handover <设备>`、`batolin hub accept [--listen <地址>[:<端口>]] [--same-user] [--passphrase-file <文件>] [--] [<proposal_id>]`、`batolin hub accept --abandon [--old-hub-gone] [<proposal_id>]`、`batolin hub remove [--yes]`、`batolin hub takeover --force`、`batolin hub backup <文件>`、`batolin hub restore <文件>` |
+| 局域网中枢（5.11）：在这台设备上起中枢并建管理员账号（已经建好的中枢，停着时用 `hub start --listen` 换地址，5.11「地址与监听」）；停中枢、看中枢的状态；建账号并生成配对码；删除账号；重设一个账号的确认密钥；移交、接受移交、强制接管；备份与恢复。只有操作者能用 | `batolin hub start [--listen <地址>[:<端口>]] [--admin <名字>] [--same-user] [--allow-idle-sleep] [--passphrase-file <文件>]`、`batolin hub stop [--force]`、`batolin hub status`、`batolin hub user add <名字> [--line <line> [--prefix <前缀>] [--expires <时长>] [--open <席位或前缀>]… [--wake]]`、`batolin hub user ls`、`batolin hub user remove <名字>`、`batolin hub user reset <名字> [--local]`、`batolin hub handover <设备>`、`batolin hub accept [--listen <地址>[:<端口>]] [--same-user] [--passphrase-file <文件>] [--] [<proposal_id>]`、`batolin hub accept --abandon [--old-hub-gone] [<proposal_id>]`、`batolin hub remove [--yes]`、`batolin hub takeover --force`、`batolin hub backup <文件>`、`batolin hub restore <文件>` |
 | 局域网中枢上：用这台设备的确认密钥确认一份提案；批准自己的一台新设备（只在交互终端里）；改本机口令；用重设码登记新的确认密钥（5.11「人在场」「忘了口令」）。只有操作者能用 | `batolin confirm [<proposal_id>] [--reject]`、`batolin device approve [<用户码>]`、`batolin device approve --list`、`batolin device approve --reject <序号>`、`batolin device passphrase`、`batolin device confirm-key reset --code <重设码>` |
 | 被另一条连接顶替（`replaced`）之后重新连上云端（5.10） | `batolin device connect` |
 | 看本设备的标识（设备公钥的 JWK 指纹，5.10）：只读，还没有密钥时说还没有、不生成；密钥文件被拒（格式或权限不对）时退出码 `5`，`batolin doctor` 同样报这一项，按 `error` 级 | `batolin device show` |
@@ -1574,7 +1574,7 @@ flowchart LR
 | `local.follow` | O | — | 开流：先给一个事件 `{"event":"status","stream":…,"status":{同 local.status 的完整回复}}`；之后只在有变化来源的顶层字段变了时再给一个 `{"event":"status","stream":…,"status":{<变了的顶层字段>…}}`，本机进程在它们变的地方发，不靠轮询，同一个 250 毫秒内的多次变化合成一个。有变化来源的是 `cloud`（含 `confirmable`、`joins_waiting`、`inbox_rev`）、`adapters`、`builtin_adapters`、`accounts`、`remote_accounts`（中枢的 `accounts.changed` 之后重取，5.10）、`paused_accounts`、`wildcard_seats`、`current_line`、`for_you`（4.13「写给用户的消息」）、`invites`、`openings`、`ending_lines`（5.0「line 被删除」）；`resident_processes` 只在被问时才读（要读宿主常驻进程的环境），不推，要看时再问 `local.status`。`batolin ui` 用它推本机状态、得知决策收件箱的变化（4.13「页面的接口」） | 4.13 |
 | `local.stop` | S、U、O | 可选 `instances`（布尔，默认 `false`） | —：调用方是会话时，只在这条连接 `hello` 报的 `client.version` 比本机进程的版本高时接受（`start` 第 1 步换成更新的本机进程；只能往高换，免得两份安装让本机进程来回换），`instances` 必须是 `false`，否则回 `not_allowed`。版本是调用方自己报的，会话直连 socket 可以报假的，所以这是护栏。接受时本机进程自己写一条 `setup` 运行记录（`command` 为 `local.stop`），不靠命令行报。回复之后本机进程按 4.13 停止。`instances` 为 `true` 时（4.13 `uninstall`），先停启动器、再经各自的适配器停掉 batolin 启动的全部实例（4.14「停止」），最多等 30 秒（初值），然后不论停没停完都退出；不改任何席位的设置（不同于 `seat.stop`）。回复里带 `{stopping: [{line, seat, instance}]}`；没有适配器在线、到时还没停下的实例写进运行记录（`degraded`，`reason` 为 `instance_not_stopped`），命令行在 `uninstall` 的汇总里逐个列出，提示人自己关掉 | 4.13 |
 | `device.connect` | O | — | —：本机进程重新连云端，用于被顶替（`replaced`）之后；没有登记到云端时回 `not_found` | 4.13、5.10 |
-| `cloud.propose` | O | `kind`、`params`；可选 `described`（只随 `line.create`：把这条 line 的名称和描述显示给人看过了，值是显示的那份的 `at`，4.13） | `{proposal_id, confirm_url}`，连局域网中枢时另带 `confirm_by`（5.11）：本机进程用设备私钥签好提案（5.10「提案」），经它的控制通道交给云端（`proposal.submit`）；命令行不另开到云端的连接（那会把本机进程那条挤掉）。只接受可以由设备发起的种类，`line.rules` 除外（回 `bad_request`）；局域网中枢上另有 `device.rejoin`、`hub.handover`、`user.add`、`user.reset`、`invite.revoke`、`invite.accept`、`invite.open`（5.11）：改规则只经 `rules.push`，交上去的就是检查过的那份草稿和它的基础版本（护栏：本机进程之外的程序拿得到设备私钥，就能自己交）；提案内容里的设备名由云端在创建时填。带 `described` 的：和本机此刻那份的 `at` 不同（显示之后又改了）回 `bad_request`，什么都不交；交了的，本机进程记下这份提案，确认了、line 也到了这台电脑上，才把名称和描述交给中枢；没有确认的、过期的，记的就作废（决定记录 0058）。`invite.accept` 要这台设备参加（`join` 为 `true`），而这台设备上已经有同名的 line 的，回 `bad_request`，什么都不交。没有登记到云端时回 `not_found`，连不上时回 `offline` | 4.13、5.10 |
+| `cloud.propose` | O | `kind`、`params`；可选 `described`（只随 `line.create`：把这条 line 的名称和描述显示给人看过了，值是显示的那份的 `at`，4.13） | `{proposal_id, confirm_url}`，连局域网中枢时另带 `confirm_by`（5.11）：本机进程用设备私钥签好提案（5.10「提案」），经它的控制通道交给云端（`proposal.submit`）；命令行不另开到云端的连接（那会把本机进程那条挤掉）。只接受可以由设备发起的种类，`line.rules` 除外（回 `bad_request`）；局域网中枢上另有 `device.rejoin`、`hub.handover`、`user.add`、`user.remove`、`user.reset`、`invite.revoke`、`invite.accept`、`invite.open`（5.11）：改规则只经 `rules.push`，交上去的就是检查过的那份草稿和它的基础版本（护栏：本机进程之外的程序拿得到设备私钥，就能自己交）；提案内容里的设备名由云端在创建时填。带 `described` 的：和本机此刻那份的 `at` 不同（显示之后又改了）回 `bad_request`，什么都不交；交了的，本机进程记下这份提案，确认了、line 也到了这台电脑上，才把名称和描述交给中枢；没有确认的、过期的，记的就作废（决定记录 0058）。`invite.accept` 要这台设备参加（`join` 为 `true`），而这台设备上已经有同名的 line 的，回 `bad_request`，什么都不交。没有登记到云端时回 `not_found`，连不上时回 `offline` | 4.13、5.10 |
 | `cloud.leave` | O | `line` | `{line, told}`：这台设备退出一条联网的 line，本机先生效（4.13 `device lines remove`，决定记录 0035）：先记进 `leaving.json`，再照中枢让它退出时那样放掉这条 line 上的东西；连着中枢就马上交 `device.lines.leave`（5.10），`told` 是中枢是否已经收到，没连着为 `false`，等连上时再交。已经在退出中的照样回（重试不出错）；这台设备本来没参加这条 line（包括没有加入任何中枢、没有 `cloud.json`）时回 `not_joined`。`cloud.propose` 交的 `device.lines` 的 `lines` 里有正在退出的 line 时回 `bad_request`，不论 `base` 里有没有它。`leaving.json` 记着是哪台设备的退出（`cloud.json` 的 `device_id`），换了密钥或者重新加入之后不再替新的设备交。中枢在 `hello` 里给的 line 里有正在退出的，即使这次连上时退出已经交上，也不因此重新参加（这份列表是中枢收到退出之前写的）。退出在本机生效时，本机待发出里这条 line 的消息不再发出，照 4.6 告诉发件的席位（`not_sent`，带 `line`）；正发给中继、还在等回复的那一条不删，按回复处理：中继收下就算发出，没等到回复才按 `not_sent` 处理。`leaving.json` 读不出来（权限不对、不是普通文件、内容不合格），或者里面记着退出、此刻却读不出 `cloud.json` 里这台设备的 `device_id` 时，回 `internal`，写明是哪一种，什么都不做；`local.status` 的 `cloud.leaving_problem` 写明原因，修好或者删掉它之前，这台设备不新参加任何联网的 line（删掉就放弃了还没交上的退出） | 4.13 |
 | `collaborator.list` | O | 可选 `line` | `{line, view, owner, self, collaborators, stale}`：`line` 不写时是当前 line（4.13「当前 line」）。`view` 是 `owner` 或 `collaborator`（同 `sync.pull`）；`owner` 是所有者的稳定标识（同 `sync.pull`）；`self` 是这台设备的用户的稳定标识（`hello` 回复里的 `user`，5.10）；`collaborators` 是本机缓存的协作者名单 `[{user, name, prefix}]`（`sync.pull` 的 `collaborators`：所有者的设备是全部，协作者的设备只有他自己）；`stale` 为 `true` 表示这台设备现在连不上云端，名单可能已经过时。没有登记到云端回 `not_found`；这条 line 是本机的（没有参加，包括 `default`）回 `not_found`，`message` 说明它不是联网的 line、没有协作者；参加了但还没拉到过这条 line 的快照（刚参加、一直连不上）回 `offline`。名单里有协作者的显示名、稳定标识和前缀，只给操作者，会话里调用回 `not_allowed`：这是护栏（同 4.2 的认定）；协作者的设备上本来就只缓存他自己那一项，那是云端裁的，是边界（6.2） | 4.13、6.1 |
 | `cloud.proposal` | O | `proposal_id` | `{state, reason}`：经控制通道转发 `proposal.get` | 4.13、5.10 |
@@ -2599,8 +2599,9 @@ sequenceDiagram
 | `internal` | 云端自己的错误；也是提案执行时出了不该出的问题时 `failed` 的 `reason`（例如 `collaborator.remove` 重写后的规则校验不过） |
 | `invite_invalid` | 邀请不存在、已经用掉、作废或过期（`invite.accept` 的 `failed` 的 `reason`）；邀请链接的页面对这几种只显示同一句话 |
 | `rules_changed` | 改规则的提案所基于的 `rules_version` 已经不是当前的（`line.rules`）；提交时是请求的错误码，确认时是 `failed` 的 `reason`。局域网中枢上，邀请里选的放开放不进当前的规则时也是它（5.11「放开」）。4.14 里也有它 |
-| `devices_changed` | 局域网中枢：确认 `invite.open`，或者新放开某个用户的 `line.rules` 时，那个账号有了页面上没列过的设备（`failed` 的 `reason`，5.11「放开」） |
-| `lines_changed` | 设备参加的 line 在 `device.lines` 提交之后变了（`failed` 的 `reason`，5.10 `device.lines`）；或者 `line.remove` 提交之后，参加那条 line 的设备、协作者变了 |
+| `devices_changed` | 局域网中枢：确认 `invite.open`，或者新放开某个用户的 `line.rules` 时，那个账号有了页面上没列过的设备（`failed` 的 `reason`，5.11「放开」）；或者 `user.remove` 提交之后，那个账号的设备变了（5.11「删除账号」） |
+| `user_removed` | 局域网中枢：提案只关于一个账号，而那个账号被删掉了（`cancelled` 的 `reason`，5.11「删除账号」） |
+| `lines_changed` | 设备参加的 line 在 `device.lines` 提交之后变了（`failed` 的 `reason`，5.10 `device.lines`）；或者 `line.remove`、`user.remove` 提交之后，要删的 line、参加它的设备或者协作者变了 |
 
 - `stale_holder`、`expired`、`queue_full`、`duplicate_id`、`unregistered`、`unsupported_target` 只出现在 `msg.send` 回复和队列项的 `reason` 里，不是请求的错误码。
 - 第 8 节的标注：中继和控制面对设备做的检查（`not_joined`、归属、持有代号、信封的核对、按用户的可见范围）是边界；收件设备的重查、单连接、提示类的通知是护栏；256 条在途、帧上限、`inflight_sends` 是流量控制，不是安全措施。
@@ -2646,7 +2647,7 @@ sequenceDiagram
   - `passkey.add`、`passkey.remove` 不用。确认密钥随设备走：设备批准时一并登记它的确认密钥（公钥在 `device.approve` 的参数里），设备吊销时一并作废；怀疑一把泄露，就吊销那台设备、重新加入。一把确认密钥作废时，它签过、中枢还没执行的确认一并作废；`pending` 的提案不受影响，用别的设备确认。
   - 局域网中枢不接受的种类，交来回 `not_allowed`：
     - `join_key.issue`：局域网没有入网密钥的兑换路径（`/oauth/token` 在局域网里只认设备码和配对码），签出来也用不了。
-  - 只在局域网有的种类，都从设备的 `proposal.submit` 交：`user.add`（`{name}`，可选 `invite`，只有管理员能交、由他确认；账号有过设备的回 `not_allowed`，见「配对码」「一次做完」）、`user.reset`（`{name}`，管理员确认，下面「忘了口令」）、`invite.open`（`{line, user}`，line 的所有者确认，下面「放开」）、`hub.handover`（管理员确认，之后由目标设备本身再确认一次：经目标设备的连接、用它自己的确认密钥签，也就是由 `batolin hub accept` 做；目标账号的其他设备不能代它确认，只能拒绝）、`device.rejoin`（设备归属的那个人确认，下面「移交中枢」）。这两种的参数指定一台设备，二选一：`device`（设备标识）或者 `device_name`（调用方账号下的设备名，在账号内唯一）；两个都给或者都不给回 `bad_request`，按名字找不到回 `not_found`。中枢解析之后，提案内容里一律存 `device`（标识），另加 `device_name` 和 `account`，供确认时显示。替别的账号的设备交（管理员替人交 `device.rejoin`，或者 `hub.handover` 的目标在别的账号下）只能给 `device`：名字只在账号内唯一。按 `device` 交 `device.rejoin` 时，设备不属于调用方的账号、调用方又不是管理员，一律回 `not_found`，和设备不存在一样，不让人拿它探测别人有哪些设备。
+  - 只在局域网有的种类，都从设备的 `proposal.submit` 交：`user.add`（`{name}`，可选 `invite`，只有管理员能交、由他确认；账号有过设备的回 `not_allowed`，见「配对码」「一次做完」）、`user.remove`（`{name}`，只有管理员能交、由他确认，下面「删除账号」）、`user.reset`（`{name}`，管理员确认，下面「忘了口令」）、`invite.open`（`{line, user}`，line 的所有者确认，下面「放开」）、`hub.handover`（管理员确认，之后由目标设备本身再确认一次：经目标设备的连接、用它自己的确认密钥签，也就是由 `batolin hub accept` 做；目标账号的其他设备不能代它确认，只能拒绝）、`device.rejoin`（设备归属的那个人确认，下面「移交中枢」）。这两种的参数指定一台设备，二选一：`device`（设备标识）或者 `device_name`（调用方账号下的设备名，在账号内唯一）；两个都给或者都不给回 `bad_request`，按名字找不到回 `not_found`。中枢解析之后，提案内容里一律存 `device`（标识），另加 `device_name` 和 `account`，供确认时显示。替别的账号的设备交（管理员替人交 `device.rejoin`，或者 `hub.handover` 的目标在别的账号下）只能给 `device`：名字只在账号内唯一。按 `device` 交 `device.rejoin` 时，设备不属于调用方的账号、调用方又不是管理员，一律回 `not_found`，和设备不存在一样，不让人拿它探测别人有哪些设备。
   - 通知（5.10）在局域网里加上这几种，推给这个账号的所有设备：
     - `confirm_key.added`、`confirm_key.revoked`：`{device_name, at, by}`，`confirm_key.added` 另带 `device_id`、`key`（这把公钥的 JWK 指纹，RFC 7638，同设备标识的写法）、`first`（这台设备的记录上是不是第一把），凭重设码登记的再带 `how`，值为 `reset_code`。`device_name` 是确认密钥所在的那台设备；`by` 是确认了这件事的那台设备的名字，没有别的设备确认时为 `null`（中枢那台在 `hub start` 时登记、配对码加入、设备放弃自己、`--local` 重设）。有了 `by`，本人看得出是不是自己的哪台设备干的。
     - **这台设备自己刚登记的那一把，在这台设备上不提示**：人刚在这里起了中枢或者加入，再说「不是你就去吊销」只会吓着他。显示通知的一方（命令行、`batolin ui`）在三样都对上时略过它：`device_id` 是这台设备，`first` 为 `true`，`key` 等于本机 `confirm-key.json` 里 `public_jwk` 的指纹。略过的照常确认收到、留在运行记录里。
@@ -2659,6 +2660,7 @@ sequenceDiagram
     - `pair_code.used`：`{account, device_name, check_code, at}`，只推给管理员的设备：有人用掉了一个配对码（决定记录 0053）。`check_code` 是那台设备的核对码，就是 `batolin device list` 给它列的那个（5.10，由设备公钥算出，随时能再看），在哪台设备上看都一样。命令行写明请管理员向本人问：不是同一个，就是别人拿到了这个账号。
     - `reset_code.used`、`reset_code.spoilt`：内容同 `pair_code.used`，也只推给管理员的设备：重设码用掉了，或者输错满 5 次作废了（下面「忘了口令」）。`device_name`、`check_code` 是用掉它的、或者交来最后一次错码的那台设备的。
     - `user.reset`：`{at, by}`，`by` 同上（管理员确认时是管理员那台设备的名字，`--local` 时为 `null`）。
+    - `user.removed`：`{account, lines, at, by}`：管理员删掉了一个账号（下面「删除账号」）。推给管理员的所有设备，`lines` 是 `null`、`by` 同上；另推给他参加过的每条 line 的所有者，`lines` 是这个所有者自己的那几条、`by` 为 `null`。他拥有的 line 里的协作者收到的是 `line.removed`（5.10），`by` 为 `null`。
     - `invite.waiting`：`{line, account, prefix, expires, at}`，推给被邀请的人的所有设备，`account` 是邀请人；还没有设备的，等第一台加入时推。`invite.accepted`、`invite.declined`、`invite.expired`：`{line, account, at}`，推给所有者的所有设备，`account` 是被邀请的人；每份邀请只告诉一次。`invite.accepted` 另带 `opens`：`now`（接受的同时放开了）、`waiting`（选了放开，在等所有者认人）、`none`；为 `now`、`waiting` 的再带 `match`（选好的那几项），为 `waiting` 的另带 `until`（Unix 毫秒）和 `devices`：`[{device_name, check_code}]`，这个账号没认过的设备。`invite.opened`：`{line, account, at}`，推给被邀请的人的所有设备，`account` 是所有者：所有者认过人，放开生效了。
 - 改口令只在本机：`batolin device passphrase` 输入旧口令解开私钥，再用新口令加密存回，中枢不知道也不用知道。
 
@@ -2761,6 +2763,37 @@ sequenceDiagram
   - 列不出来、接受时出错的，加入照样算成功：退出码是 `0`，写明出了什么事、之后用哪条命令。同名的 line 照「邀请」处理。
 - 指纹是完整的 256 位，冒充不了中枢；密钥只在认准中枢之后才交出，中间人拿不到它。配对码泄露的后果同 6.1 的邀请链接：拿到的人在过期前能抢先用它，成为这个账号。
 
+**删除账号**
+
+决定记录 0053 第 5 节。`batolin hub user remove <名字>`，提案 `user.remove`（`{name}`），只有管理员能交、由他用确认密钥确认；对方可能正是要防的那个人，所以不要他同意，也不先告诉他。撤不回。
+
+- 不能删的，交的时候就回 `not_allowed`，写明原因：管理员自己；中枢正开在他电脑上的那个人，先把中枢移交走。怎么认：和中枢同一个数据目录的 `cloud.json` 里登记着的那台设备是他的；或者他有设备正经回环地址连着中枢（中枢另用一个系统用户跑的，同 `hub user reset --local`）。后一样只在那台连着时认得出，是护栏。没有这个账号回 `not_found`。
+- **中枢创建提案时加上**下面几项，设备自己带了的回 `bad_request`：
+  - `devices`：他没吊销的设备，`[{device, check_code}]`，按标识排。不给设备名：名字是他自己起的，只有他自己看得到（6.2），管理员要认一台，认核对码。
+  - `owns`：他拥有的每条 line，`[{line, collaborators: [{user, name, devices}]}]`，写法同 `line.remove` 的 `collaborators_shown`，不带前缀。
+  - `takes_part`：他作为协作者参加的 line，`[{line, owner}]`。管理员在这里会看到别人的 line 名：不写出来，他就不知道自己要拿走什么。中枢本来就是他的，6.2 对他挡不住什么（第 8 章）。
+  - `name_kept`：这个名字删掉之后还能不能再建（下面），`true` 是不能。
+- **确认页**逐条列出：有几台设备和各自的核对码；参加哪些 line；他拥有的每一条 line，每一条里还有谁、那个人有几台设备在里面，写明这些人的席位也会一起没有；这个名字以后能不能再用；已经送到他设备上的收不回，他的设备上留着的内容也删不掉。
+- **执行时先核对，都在确认的同一个事务里**。不一样的落成 `failed`，什么都不做，重新交一次，免得删掉人没看到的：
+  - 他此刻是管理员，或者中枢正开在他的电脑上：`reason` 为 `not_allowed`。
+  - 没吊销的设备和 `devices` 不同（按集合比）：`devices_changed`。
+  - 他拥有的 line、哪一条里的协作者或者哪一位参加着的台数、他参加的 line 不同：`lines_changed`。名字变了不算。
+  - `name_kept` 从 `false` 变成了 `true`：`lines_changed`。
+- **然后照这个次序做**，有一样不成就全都不做：
+  1. 他拥有的每条 line 照 `line.remove` 删除（5.10），协作者照样收到 `line.removed`。
+  2. 从他参加的每条 line 移除，照 `collaborator.remove`（5.10）：名字注销，规则里针对他的 `grants`、`open` 去掉，他还没送出的消息丢掉。
+  3. 发给他的邀请作废，不论等着接受还是接受了在等认人（「放开」）；他发出的已经随第 1 步作废。「认过」的记录里，他认过的、别人认过他的设备的，都删掉。
+  4. 吊销他的全部设备，照 `device.revoke`（5.10）：连接以 `revoked` 结束，令牌作废，还没确认的、由这些设备交的提案落成 `cancelled`。确认密钥、没用过的配对码和重设码、重新加入的标记、等着批给他的加入，一并作废。
+  5. 别人交的、还没确认、只关于他的提案落成 `cancelled`，`reason` 为 `user_removed`：绑定他的 `invite.create`、把他移除的 `collaborator.remove`、他名下的 `user.add`、`user.reset`、`device.rejoin`、别的 `user.remove`。
+  6. 账号从名单里去掉。吊销过的设备指纹留着，那些密钥不能再加入。
+- 之后他的设备和被吊销的一样（5.10「设备被吊销之后」）：它们上面的 line 回到本机，会话和队列都在，只是谁也到不了。管理员的设备和他参加过的 line 的所有者收到 `user.removed`。
+- **给过权限的名字，删掉之后不能再建**：哪条 line 的规则里写到过它（`grants`、`open`），或者它拥有过 line。稳定标识就是 `lan:<名字>`，同名的新人和旧人分不出来：离线的设备还缓存着旧规则，会把新人当成他。
+  - 写进规则、建 line 的那个事务里就记下这个名字，不等删除时回头去查：那时规则已经改写过了。只记名字和记下的时刻。升级到有这张表的版本时，从当时每条 line 的规则和所有者补一遍；补不到的是升级之前写进去又去掉的，那时中枢上还不能有第二个人。
+  - 记着、又没有这个账号的名字，`user.add` 回 `not_allowed`，写明它给过权限、换一个名字。
+  - 别的名字删掉之后可以再建，是新的账号，什么都不继承：从前在前缀里登记的席位已经注销，持有代号接着往上（5.0），发给它们的消息不会送到新人那里。配对码被人抢先用掉时就靠这个：删掉，再 `hub user add` 同一个名字。
+- 中枢正在移交时，同别的提案一样不收（`hub_moving`）。记着的名字要交给新中枢、也写进备份；从备份恢复会让备份之后删掉的账号回来，恢复时怎么问，见「备份和恢复」。
+- 命令行：确认之后写明做了什么；提案落成 `failed` 的，写明什么都没有删，再执行一次会重新列出来。中枢是旧版本、不认得这一种的，写明要升级中枢那台电脑。
+
 **移交中枢**
 
 - 管理员发起：`batolin hub handover <目标设备>`，交 `hub.handover` 并当场用确认密钥做第一次确认（4.13「局域网上交了就当场确认」）；目标设备上的人执行 `batolin hub accept`：命令行先用这台设备的确认密钥做第二次确认（只接受种类是 `hub.handover`、目标正是这台设备的提案；第二次确认只能这样做，因为它表示目标设备已经准备好接手：在别的设备上确认了，中枢冻结，目标却没在起新中枢，10 分钟后白白失败），再让本机进程照下面「移交时交出状态」起新中枢（4.14 `hub.accept`，生成新的证书）。第二次确认之前先查这台机器上有没有以前的中枢，下面第一、三种不确认，也就不冻结现在的中枢：
@@ -2809,9 +2842,10 @@ sequenceDiagram
 
 **旧中枢不在了：强制接管、备份和恢复**
 
-- 旧中枢关机不回来、设备丢了、数据坏了时，没有它的签名，信任链就断了。`batolin hub takeover --force` 在一台设备上起一个新中枢（新的 `network_id`），等于重新组网：从这台设备的缓存里恢复 line、规则和它看得到的名字与订阅；账号只有执行它的人自己，他成为管理员；别的人和设备要重新加入；旧中枢里排着的消息丢失。规则里 `grants`、`open` 写着的旧账号标识，在那个人重新加入、用回同一个名字之前不生效。
+- 旧中枢关机不回来、设备丢了、数据坏了时，没有它的签名，信任链就断了。`batolin hub takeover --force` 在一台设备上起一个新中枢（新的 `network_id`），等于重新组网：从这台设备的缓存里恢复 line、规则和它看得到的名字与订阅；账号只有执行它的人自己，他成为管理员；别的人和设备要重新加入；旧中枢里排着的消息丢失。规则里 `grants`、`open` 写着的旧账号标识，在那个人重新加入、用回同一个名字之前不生效；从缓存恢复的规则里写到的名字，不算「给过权限」（「删除账号」），否则谁都用不回自己的名字。
 - `batolin hub backup <文件>` 把中枢的状态导出成一个文件，用管理员为这个备份设的口令加密（scrypt 加 AES-256-GCM，同上）。备份里有证书私钥和全部消息正文（没有任何人的口令，中枢本来就没有），保管它就是保管整个网络。
 - `batolin hub restore <文件>` 在一台设备上恢复：恢复出来的中枢先用备份里的旧私钥签一条 `hub.moved`（新证书、`epoch` 加一），再换上新证书工作。设备照上面「地址变了」找到它、认这条签名换钉；原来的中枢之后回来，纪元号更低，换过钉的设备不认它。还没换钉的设备仍可能连上原来的中枢，所以恢复之后要让原来的中枢停下（它回来时 `batolin doctor` 看得到两个同 `network_id` 的广播，给 `warning`）。
+- **备份之后删掉的账号会跟着备份回来**，连同他的设备，中枢自己不知道。`batolin hub restore` 在中枢启动之前按账号列出设备时，一并问有没有备份之后删过的账号；答了的，当场照「删除账号」删掉（先列出会跟着没有的 line 和里面别人的席位），中枢开起来他就连不上（决定记录 0053）。
 - 网络分成两个（强制接管之后旧中枢又回来）时，`batolin doctor` 在两边都看得到对方的 mDNS 广播时提示（`warning`）。
 
 **地址与监听**
@@ -3061,6 +3095,7 @@ flowchart LR
 | 沙箱里的席位经它专用的端点（4.14）被注入，或者跑了恶意代码 | 以这个席位的名义收发消息、改自己的订阅；读到规则允许它订阅的 Thread 上以前的正文（4.15，和平常的端点一样）。**把读得到的文件当消息传出去**：只读的沙箱不挡读，联网的 line 上会到别的设备。请一个没在沙箱里的席位替它做事，或者发一条消息让本机进程在沙箱外启动一个「有消息才启动」的席位；它们照不照做由规则的 `publish` 和它们自己决定。这几条去不掉 | 对沙箱里的程序，这是**边界**，依赖宿主的沙箱真的只放行了这一个文件：身份由端点决定，请求有允许清单，不能写本机配置、不能声明席位、不能直接启停；有协作者的 line 默认不放行；沙箱写得到数据目录或 batolin 的程序的席位根本不启动（4.8）。对沙箱外面同一个用户的程序仍是护栏：它们连得上任何一个端点（前提 1）。`danger-full-access` 没有沙箱，不适用 |
 | 送进会话的消息（别的会话、外部来源）诱导 Agent 执行接入命令 | `hook uninstall`、`account rm` 把 batolin 从某个账号上拿掉，那个账号的会话不再被认领、收不到 `passive` 消息。`line use` 换掉当前 line：操作者之后不写 line 的命令（`send`、`seat stop`、`seat clear`、`status`）都落在另一条 line 上，同名的席位会被当成要找的那个。`hook install` 把 hook 和 skill 装进别的账号。会话可以反复让本机进程重启（报一个更高的版本就行）：每次重启，正在等待的命令（`wait`、`--follow`）失败，交出未结束的消息标为未确认，`batolin ui` 断开；实例不停，熔断的状态照旧。都能撤回，都不放宽 batolin 的限制 | 默认权限模式下宿主让人逐条确认命令（护栏，跳过确认的模式下没有）；不像账号目录的、版本库工作区里的目录拒绝写，有 `disabled` 标记时会话不能 `start`，这两条都是护栏：不论本机进程在不在，认定调用方是不是会话靠的是环境里的宿主会话标记和进程关系（4.2），会话清掉这些变量、再脱离进程树执行，就被当成操作者；作用于一条 line 的命令输出第一行写明是哪条 line；`setup` 运行记录、`doctor`、`account ls` 事后看得到（护栏，4.13「接入命令」） |
 | 局域网里的陌生设备（咖啡馆 Wi-Fi、同网段的别人），面对局域网中枢 | 看得到有个中枢在（mDNS 广播），能发起加入、占用待批的名额；没有账号所有者的批准、没有配对码就进不来；冒充不了中枢，读不了消息 | 加入时带承诺的核对码（靠人比对，护栏）或配对码里的完整证书指纹，之后钉住证书（边界）；确认要那个人设备上的确认密钥（对别的设备是边界，5.11） |
+| 局域网中枢的管理员删除一个账号 | 那个人拥有的 line 连同别人在里面的席位、排着的消息一起没有，撤不回；管理员在确认页上看得到别人的 line 名、谁参加着 | 只有管理员用确认密钥确认得了，由中枢执行，是边界；确认页逐条列出要没有的，之后变了的不执行，是护栏。全体成员本来就要信任管理员（下一行） |
 | 局域网中枢那台机器、能控制它的人，或者它上面和中枢同一个操作系统用户之下的会话 | 等同下面「云端被攻破」的全部：读经它转发的消息正文、全部规则和名字，改它的存储（批准设备、改规则、登记确认密钥的公钥，从而以任何人的名义「确认」），用证书私钥签 `hub.moved` 把全部设备导到任意地址。拿不到任何人的口令或确认私钥（中枢不经手它们） | 全体成员要信任中枢那台机器和管理员；用单独的操作系统用户跑中枢（同一用户且接入了账号时 `hub start` 要明确确认、`doctor` 给 `warning`）；不是边界（前提 1，5.11）。`hub user reset --local` 认「经回环连着中枢的那台成员设备」，也是护栏：中枢机器上有人做了 TCP 转发（`ssh -L`、`socat` 到 `127.0.0.1`），远端的设备看起来就是回环的；但能做到这一步的人本来就在中枢机器上，能改中枢的全部存储。地址变了时，设备看到出示的是同一张证书就只改地址（5.11「地址变了」），所以局域网里一个原样转发 TLS 的中继能让设备把地址改成它；它只看得到密文，伤的是可用性和流量的元数据，冒充不了中枢，是护栏。管理员账号只剩一台没吊销的设备时，`device revoke` 和 `device reset-key` 都会被拒（免得把自己锁在外面），也是护栏；这时怀疑那一台的私钥泄露，出路是先加入第二台设备（由现有这台批准）再 `reset-key`，或者移交中枢 |
 | 中枢的备份文件失窃，或者恢复之后原来的中枢又回来 | 拿到备份又知道备份口令的人：同上一行，还能在局域网里冒充中枢的地址。原中枢回来：换过钉的设备只认纪元号最高的中枢；还没换钉的设备仍可能连上它，或者被一条纪元号很大的 `hub.moved` 锁住 | 备份用口令加密（scrypt 加 AES-256-GCM）；恢复时换证书、纪元号加一；被锁住的设备重新加入（5.11）；口令的强度由人决定，是护栏 |
 | 旧中枢在移交之后 | 在 `exp` 之前给离线的设备推合法的 `hub.moved`（指向新中枢）；`exp` 之后应删掉私钥和状态；中枢移回这台机器时，在新中枢接手之后，给同一份 `hub.moved` 再签一次就删（5.11「移回来」） | 设备拒绝纪元号更低的中枢；旧中枢的主人不删，私钥就还在：对还没换钉的设备，他能冒充中枢，也能签纪元号很大的 `hub.moved` 把它们锁住，这些设备要重新加入（5.11）；是护栏 |
