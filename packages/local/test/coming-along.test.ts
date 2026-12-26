@@ -52,7 +52,8 @@ describe("the seats and sources that come along", () => {
       DEVICE,
     );
     assert.equal(seats, "its seats here go on the hub too: dev, waiting");
-    assert.equal(sources, "its sources here go on the hub too: ci, cron");
+    // Fails if one that cannot be registered is said to go along too.
+    assert.equal(sources, "its sources here go on the hub too: ci");
     assert.match(not ?? "", /^not registered by the rules of team .*: cron \(/);
     assert.deepEqual(rest, []);
     assert.equal(

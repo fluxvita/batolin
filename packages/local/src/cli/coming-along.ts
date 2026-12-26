@@ -82,11 +82,15 @@ export function willComeAlong(
   const row = (names: string[]) => inARow(names, language);
   const seats = list(along.names, "seat");
   const sources = list(along.names, "source");
+  // Those the rules do not let register are told apart, not among those that go along.
+  const not =
+    rules === null
+      ? []
+      : sources.filter((s) => !rules.sources.has(s) || boundDevice(rules, s) !== device);
+  const go = sources.filter((s) => !not.includes(s));
   const out = [];
   if (seats.length > 0) out.push(say("seats_along", { at, names: row(seats) }));
-  if (sources.length > 0) out.push(say("sources_along", { at, names: row(sources) }));
-  if (rules === null) return out;
-  const not = sources.filter((s) => !rules.sources.has(s) || boundDevice(rules, s) !== device);
+  if (go.length > 0) out.push(say("sources_along", { at, names: row(go) }));
   if (not.length > 0) {
     out.push(say("not_by_rules", { line, names: row(not), device: String(device) }));
   }
