@@ -9,6 +9,12 @@ export interface GuidePart {
   command: string;
   /** For one that has batolin's tool. */
   tool: string;
+  /**
+   * For a person in their terminal, in each language (decision 0054): how the host is taken in, what
+   * to say to a session, what they will be asked, what it costs, what does not work. Its first line
+   * is its heading. From the getting-started guide; what was not tried is said to be so.
+   */
+  person: Readonly<Record<"en" | "zh", string>>;
 }
 
 /** Said of a host where nothing is different: written out, so that a new host's is not forgotten. */
