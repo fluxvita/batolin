@@ -112,7 +112,10 @@ test("adapter.sessions: seat titles only, no pid, killed left out, host_id for t
     listed: true,
     conversations: [
       conv(C1, "default:fe"),
-      conv(C2, "default:be", { appDataDir: APP_DIR, status: "CASCADE_RUN_STATUS_RUNNING" }),
+      conv(C2, "default:be", {
+        ...{ appDataDir: APP_DIR, status: "CASCADE_RUN_STATUS_RUNNING" },
+        workspace: "",
+      }),
       conv(C3, "default:qa", { killed: true }),
       conv(C4, ""),
       conv(C5, "Fix the login page", { appDataDir: APP_DIR }),
@@ -130,7 +133,9 @@ test("adapter.sessions: seat titles only, no pid, killed left out, host_id for t
         state: null,
         host_env: {},
         host_id: C1,
+        cwd: realpathSync(tmpdir()),
       },
+      // Its index names no workspace: none is told.
       {
         session_id: C2,
         pid: null,
@@ -445,6 +450,11 @@ test("instances with a launch: batches run as launched", async () => {
     [b.exe, b.extraArgs, b.cwd, b.conversation],
     ["/opt/agy", ["--x"], "/srv/launched", C1],
   );
+  // Listed as being there too, where its index names no workspace.
+  r.set({ listed: true, conversations: [conv(C1, "default:fe", { workspace: null })] });
+  await r.adapter.scanOnce();
+  const listed = r.sent.findLast((s) => s.op === "adapter.sessions")?.params["sessions"];
+  assert.equal((listed as { cwd?: string }[])[0]?.cwd, "/srv/launched");
   assert.deepEqual(b.env, { PLAIN: "p", BATOLIN: "1" });
   await r.done();
 });
@@ -508,6 +518,20 @@ const relaunch = {
   resume: C1,
   first_launch: "L1",
 };
+
+// Fails if a seat with no prompt in its declaration, for which an empty text comes, begins with
+// nothing: agy has no conversation without a first message.
+test("a launch with no prompt: batolin's own", async () => {
+  const p = played();
+  const r = await rig(() => null, Date.now, { runBatch: p.runBatch });
+  void r.adapter.onEvent({ ...relaunch, resume: null, first_launch: "L2" });
+  await tick();
+  const [first] = p.calls;
+  p.release();
+  await tick();
+  await r.done();
+  assert.equal(first?.prompt, DEFAULT_START_PROMPT);
+});
 
 // Fails if two agy runs can be in one conversation at once: two turn batches, a launch going on
 // with it while a turn batch runs, or a launch while a stopped batch is still ending. A batch
@@ -1037,4 +1061,41 @@ test("look_for: listed only when that process runs it", async () => {
   assert.deepEqual(await ask({ pid: 11 }, killed), []);
   assert.deepEqual(await ask({ by: "joined" }), [[id, null]], "checked when it joined");
   assert.deepEqual(await ask({ by: "joined" }, killed), []);
+});
+
+// Fails if the adapter keeps an error of its own to itself: the link would not report the launch
+// failed (adapter-wire.test.ts), and the seat would stay stopped with nothing said.
+test("what it throws at a launch goes to the link", async () => {
+  const r = await rig(() => null);
+  try {
+    const broken = { ...relaunch, resume: null, start: null };
+    await assert.rejects(r.adapter.onEvent(broken as never), TypeError);
+  } finally {
+    await r.done();
+  }
+});
+
+// Fails if a resume so broken off leaves its conversation as running, for later ones to wait on for
+// good; or one that waited its turn throws where nobody hears it, which ends the whole adapter.
+test("a resume that throws, at once or after its wait, can be tried again", async () => {
+  let release: (() => void) | null = null;
+  let calls = 0;
+  const r = await rig(() => null, Date.now, {
+    runBatch: async () => {
+      calls += 1;
+      if (calls === 1) await new Promise<void>((done) => (release = done));
+      throw new TypeError(`no such thing ${calls}`);
+    },
+  });
+  const first = r.adapter.onEvent(relaunch);
+  await tick();
+  const waited = r.adapter.onEvent({ ...relaunch, launch: "L3" });
+  await tick();
+  assert.equal(calls, 1, "the second waits");
+  (release as (() => void) | null)?.();
+  await assert.rejects(first, /no such thing/);
+  await r.adapter.scanOnce();
+  await assert.rejects(waited, /no such thing 2/);
+  await assert.rejects(r.adapter.onEvent(relaunch), /no such thing 3/);
+  await r.done();
 });

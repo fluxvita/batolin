@@ -39,6 +39,10 @@ export interface AdapterSession {
   cwd?: string;
 }
 
+/** `cwd` as a listed session has it: known, or not there at all; never guessed at (4.14). */
+export const cwdPart = (cwd: string | null | undefined): Pick<AdapterSession, "cwd"> =>
+  cwd == null || cwd === "" ? {} : { cwd };
+
 /** The `adapter` field of `hello` (specification 4.14, "版本与握手"). */
 export interface AdapterDeclaration {
   host: string;
@@ -47,6 +51,8 @@ export interface AdapterDeclaration {
     exe: string[];
     exclude_args: string[];
     resident_args: string[];
+    /** 4.14: the ends of paths its program is at, where its name is not the host's. */
+    exe_paths?: string[];
     /** 4.14 `include_args`: for a host run by a general interpreter (dsh under `node`). */
     include_args?: string[];
     /** 4.14: the scripts by which an interpreter among `exe` is the host. */
@@ -65,9 +71,13 @@ export interface AdapterDeclaration {
   /** Those of permission_modes that skip confirmation (4.11). */
   skip_permission_modes: string[];
   sandbox_write_modes?: string[];
+  /** Those without one, whose rules let the working directory be changed (4.8). */
+  guarded_write_modes?: string[];
   default_permission_mode?: string;
   read_only_permission_modes?: string[];
   seat_socket_modes?: string[];
+  /** Why (4.14): for its sandbox (absent too), or for batolin's tool, a host without one. */
+  seat_socket_for?: "sandbox" | "tool";
   /**
    * How to open a session the host's own way (4.14 `open_command`): an argv template with one
    * placeholder, `{session_id}` or `{host_id}`, exactly once, filled in literally by the local
@@ -94,6 +104,8 @@ export interface AdapterDeclaration {
   open_by_status?: boolean;
   /** 4.14 `lists_some_sessions`: its lists leave some out; it is asked for one (`look_for`). */
   lists_some_sessions?: boolean;
+  /** 4.14 `session_titles`: it gives the titles its lists leave out, asked for them. */
+  session_titles?: boolean;
   /** 4.14 `transcript`: whether the adapter reads its sessions' records. */
   transcript?: boolean;
   /** 4.14 `session_permission_modes`: the modes a session may declare a seat with. */
@@ -121,7 +133,8 @@ export type LaunchFailureCode =
   | "resume_copy"
   | "bad_resume"
   | "not_logged_in"
-  | "settings_unwritable";
+  | "settings_unwritable"
+  | "adapter_error";
 
 export interface InstanceRef {
   line: string;
@@ -160,6 +173,8 @@ export interface LaunchEvent {
   first_launch: string;
   /** Its own endpoint, for a seat in one of `seat_socket_modes` (4.14); null when it has none. */
   seat_socket?: string | null;
+  /** Why it has none (4.14 `reply_blocked`). */
+  reply_blocked?: string | null;
 }
 
 /** A `deliver` event, without the envelope fields. `text` is already wrapped and batched. */

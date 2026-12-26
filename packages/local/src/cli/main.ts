@@ -13,12 +13,12 @@ import {
   AdvisedError,
   Client,
   DisabledError,
-  IN_SANDBOX,
   LocalUnavailable,
   RequestError,
 } from "../client.ts";
 import { upstreamForEnv } from "../cloud/deployment.ts";
 import { resolveHome, SOCKET_ENV, UnsafeHomeError } from "../home.ts";
+import { hostNamed } from "../host-aliases.ts";
 import { lineGoneOf } from "../line-gone.ts";
 import { ProcessSnapshots } from "../local/proctree.ts";
 import { LOCAL_STOP_WAIT_MS } from "../local/stop.ts";
@@ -45,7 +45,7 @@ import { devicePassphrase } from "./commands/device-passphrase.ts";
 import { deviceRejoinCommand } from "./commands/device-rejoin.ts";
 import { deviceResetKey } from "./commands/device-reset-key.ts";
 import { doctor } from "./commands/doctor.ts";
-import { guide, guideRules } from "./commands/guide.ts";
+import { guide, guideRules, guideSkill } from "./commands/guide.ts";
 import { hookAntigravity, hookClaudeCode } from "./commands/hook.ts";
 import { hookInstall, hookPrint, hookUninstall } from "./commands/hook-setup.ts";
 import { hubAccept, hubStart, hubStatusCommand, hubStop, hubUserReset } from "./commands/hub.ts";
@@ -53,6 +53,7 @@ import { hubHandoverCommand } from "./commands/hub-handover.ts";
 import { hubRemove } from "./commands/hub-remove.ts";
 import { hubUserAdd, hubUserLs } from "./commands/hub-user.ts";
 import { join, leave } from "./commands/join.ts";
+import { language } from "./commands/language.ts";
 import { lineInit, lineLs, lineUse } from "./commands/line.ts";
 import { lineDescribe, lineShow } from "./commands/line-describe.ts";
 import { lineKeep, lineRemove } from "./commands/line-remove.ts";
@@ -91,12 +92,14 @@ import { statuslineInstall, statuslineUninstall } from "./commands/statusline-se
 import { subAdd, subLs, subRm } from "./commands/sub.ts";
 import { ui } from "./commands/ui.ts";
 import { uninstall } from "./commands/uninstall.ts";
+import { type Language, languageFor } from "./language.ts";
 import { noticesText, slowStart, thisDevice, worthTelling } from "./notices.ts";
 import { visible } from "./picker.ts";
 import { LeftPending } from "./proposal-wait.ts";
-import { inHostSession, processTreeForTests, sessionHint } from "./session-env.ts";
+import { hostOfSession, inHostSession, processTreeForTests, sessionHint } from "./session-env.ts";
 import { unknownSession } from "./text.ts";
 import { waiting } from "./waiting.ts";
+import { menuWords } from "./words/menu.ts";
 
 export { sessionHint };
 
@@ -119,6 +122,7 @@ export const COMMANDS: readonly Command[] = [
   doctor,
   guide,
   guideRules,
+  guideSkill,
   hookClaudeCode,
   statuslineRun,
   statuslineInstall,
@@ -129,6 +133,7 @@ export const COMMANDS: readonly Command[] = [
   hookUninstall,
   join,
   leave,
+  language,
   lineInit,
   lineKeep,
   lineLs,
@@ -204,6 +209,8 @@ export interface Io {
   again?: AbortSignal;
   /** In place of the process tree check (tests run inside whatever session runs them). */
   inHostSession?: () => Promise<boolean>;
+  /** Which builtin host it runs in, by its process tree; by the process table otherwise. */
+  hostAbove?: () => Promise<string | null>;
   /** In place of this computer's processes, for that check (tests). */
   processes?: ProcessSnapshots;
 }
@@ -292,6 +299,7 @@ export async function main(
   }
 
   const clients: Client[] = [];
+  const languages: { stdout?: Promise<Language>; stderr?: Promise<Language> } = {};
   // Interrupted (SIGINT, SIGTERM), or standard output gone: a long command (--follow) ends.
   const signal = AbortSignal.any([io.signal ?? new AbortController().signal, outputClosed]);
   const ctx: CommandContext = {
@@ -306,6 +314,14 @@ export async function main(
       io.inHostSession ??
       (io.processes === undefined ? processTreeForTests.inHostSession : undefined) ??
       (() => inHostSession(process.pid, io.processes)),
+    language(stream) {
+      languages[stream] ??= languageFor(ctx, io[stream], resolveHome(io.env));
+      return languages[stream];
+    },
+    hostAbove:
+      io.hostAbove ??
+      (io.processes === undefined ? processTreeForTests.hostOfSession : undefined) ??
+      (() => hostOfSession(process.pid, io.processes)),
     ...(globals.line === undefined ? {} : { line: globals.line }),
     async connect(options = {}) {
       const hint = sessionHint(io.env);
@@ -313,7 +329,7 @@ export async function main(
       const credential = io.env["BATOLIN_CREDENTIAL"];
       const client = await waiting(
         ctx,
-        "Connecting to batolin",
+        menuWords(await languageOf(command, ctx))("connecting"),
         (say) =>
           Client.connect({
             client: { kind: "cli", version: VERSION },
@@ -321,7 +337,7 @@ export async function main(
             autospawn: options.autospawn ?? true,
             stoppingWaitMs: options.stoppingWaitMs ?? LOCAL_STOP_WAIT_MS,
             ...(options.ignoreDisabled === true ? { ignoreDisabled: true } : {}),
-            ...slowStart(io.stderr, globals.json, say),
+            ...slowStart(io.stderr, globals.json, say, () => ctx.language("stderr")),
             signal,
             ...(hint === null ? {} : { sessionHint: hint }),
             ...(credential === undefined || credential === "" ? {} : { credential }),
@@ -334,7 +350,10 @@ export async function main(
       const told = await worthTelling(client.cloudNotices, resolveHome(io.env), () =>
         thisDevice(client, signal),
       );
-      if (told.length > 0) io.stderr.write(noticesText(told, upstreamForEnv(io.env)));
+      if (told.length > 0) {
+        const language = await ctx.language("stderr");
+        io.stderr.write(noticesText(told, upstreamForEnv(io.env), language));
+      }
       // 4.13: the line removed under this session, said once, beside the command's own output.
       const gone = lineGoneOf(client.lineRemoved);
       if (gone !== null) io.stderr.write(`batolin: ${gone}\n`);
@@ -367,8 +386,11 @@ export async function main(
         allowPositionals: true,
       });
     } catch (e) {
-      throw new UsageError(usageOf(e as Error));
+      throw new UsageError(usageOf(e as Error, await languageOf(command, ctx)));
     }
+    // 4.13: a host's short name goes no further than here.
+    const { host } = args.values;
+    if (typeof host === "string") args.values["host"] = hostNamed(host);
     const code = (await command.run(ctx, args)) ?? EXIT.ok;
     // Ended by its output failing (a --follow stops through its signal and returns): a reader
     // gone keeps the command's own code; another write error is reported.
@@ -383,7 +405,7 @@ export async function main(
     if (command.quiet === true) return EXIT.ok;
     if (outputClosed.aborted) return closedExit(outputClosed.reason as OutputClosed, io);
     await explainRefusal(e, io);
-    return report(e, command, globals.json, io);
+    return report(e, command, globals.json, io, await languageOf(command, ctx));
   } finally {
     for (const c of clients) c.close();
   }
@@ -405,11 +427,11 @@ function closedExit(closed: OutputClosed, io: Io): number {
  * starting with "-" given apart from its option (`--id -abc`) is taken for an option there: a
  * device id is base64url and may well start with "-", so the way to write it is said.
  */
-function usageOf(e: Error): string {
+function usageOf(e: Error, language: Language): string {
   const m = /^Option '(--[a-z][a-z-]*)' argument is ambiguous/.exec(e.message);
   if (m === null) return e.message;
   const option = m[1] as string;
-  return `${option}'s value starts with "-" (a device id may): write it as ${option}=<value>, as in ${option}=-abc`;
+  return menuWords(language)("dash_value", { option });
 }
 
 /**
@@ -428,20 +450,27 @@ async function explainRefusal(e: unknown, io: Io): Promise<void> {
   );
 }
 
+/** The language of what is wrong with a command: its own, and English for one with English alone. */
+const languageOf = async (command: Command, ctx: CommandContext): Promise<Language> =>
+  command.chinese === true ? ctx.language("stderr") : "en";
+
 /** Maps an error to its message and exit code (4.13). */
-function report(e: unknown, command: Command, json: boolean, io: Io): number {
+function report(e: unknown, command: Command, json: boolean, io: Io, language: Language): number {
   const err = (text: string) => io.stderr.write(`${seenText(text)}\n`);
+  const failed = (code: string, why: string) =>
+    `batolin: ${menuWords(language)("failed", { code, why })}`;
   const asJson = (code: string, message: string, details: Record<string, unknown> = {}) =>
     io.stdout.write(`${JSON.stringify({ error: { code, message, ...details } })}\n`);
   if (e instanceof UsageError) {
-    err(`batolin: usage: ${e.message}`);
-    err(`usage: ${command.usage}`);
+    const say = menuWords(language);
+    err(`batolin: ${say("usage_wrong", { why: e.message })}`);
+    err(say("usage", { usage: command.usage }));
     return EXIT.usage;
   }
   if (e instanceof RequestError) {
     if (json) asJson(e.code, e.message, e.details);
     // A message may come from the hub, through the local process: shown as data.
-    else err(`batolin: ${visible(e.code)}: ${visible(e.message)}`);
+    else err(failed(visible(e.code), visible(e.message)));
     if (!json && e instanceof AdvisedError) for (const line of e.advice) err(visible(line));
     // A short id that is more than one message (4.6, 0037): a usage error, the whole ids listed.
     if (e.code === "ambiguous") {
@@ -457,20 +486,21 @@ function report(e: unknown, command: Command, json: boolean, io: Io): number {
     // 4.13 uninstall: a session is told only that batolin is disabled; a person also how to
     // enable it again (a session is not advised to start things, as 4.14 "适配器").
     const message =
-      sessionHint(io.env) === null
-        ? "batolin is disabled (batolin uninstall left it so): run batolin start to enable it again"
-        : "batolin is disabled";
+      sessionHint(io.env) === null ? menuWords(language)("disabled") : "batolin is disabled";
     if (json) asJson("unreachable", message);
-    else err(`batolin: unreachable: ${message}`);
+    else err(failed("unreachable", message));
     return EXIT.unreachable;
   }
   if (e instanceof LocalUnavailable || e instanceof UnsafeHomeError) {
     // Whether it was the connection that was refused, or the data directory looked at before.
     const sandboxed = e instanceof UnsafeHomeError && e.code === "EPERM";
-    const message = sandboxed ? IN_SANDBOX : e.message;
+    const say = menuWords(language);
+    const message = sandboxed
+      ? say("sandboxed")
+      : say(e instanceof UnsafeHomeError ? "home_refused" : "not_reached", { why: e.message });
     if (json) asJson("unreachable", message);
     else {
-      err(`batolin: unreachable: ${message}`);
+      err(failed("unreachable", message));
       // Not told to get out of it: a person may have put it there on purpose, as batolin does with
       // the seats it gives a socket of their own.
       const own = (io.env[SOCKET_ENV] ?? "") !== "";
@@ -493,7 +523,7 @@ function report(e: unknown, command: Command, json: boolean, io: Io): number {
     return EXIT.ok;
   }
   if (e instanceof AbortedError) {
-    err("batolin: interrupted");
+    err(`batolin: ${menuWords(language)("interrupted")}`);
     return 130;
   }
   err(`batolin: internal: ${e instanceof Error ? e.message : String(e)}`);

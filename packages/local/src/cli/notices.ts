@@ -11,47 +11,61 @@ import { theRegistration } from "../cloud/registrations.ts";
 import { readConfirmKey } from "../confirm-key.ts";
 import { thumbprint } from "../hub/jws.ts";
 import { inCurly } from "../names.ts";
+import type { Language } from "./language.ts";
+import { ours } from "./words/catalogue.ts";
+import { noticeWords } from "./words/notices.ts";
 
-/** What each notice says. */
-const SAYS: Record<string, (device: string, how: string, by: string, line: string) => string> = {
-  "passkey.added": () => "a passkey was registered on your account",
-  "passkey.removed": () => "a passkey was removed from your account",
-  "passkey.reset": () => "your passkeys were reset by the deployment's administrator",
-  "passkey.counter_regressed": () =>
-    "a passkey's signature counter went back (it may have been copied); its confirmation was refused",
-  "device.added": (device, how) => `device ${device} was registered on your account${how}`,
-  "confirm_key.added": (device, _how, by) =>
-    `a confirm key was registered for your device ${device}${by}`,
-  "confirm_key.revoked": (device, _how, by) =>
-    `the confirm key of your device ${device} was revoked${by}: it confirms nothing until it has another`,
-  "user.reset": (_device, _how, by) =>
-    by === ""
-      ? "your account's confirm keys were reset on the hub's machine: your devices confirm nothing until each has a new one"
-      : `your account's confirm keys were reset by the hub's administrator${by}: your devices confirm nothing until one of them is given the reset code (batolin device confirm-key reset --code -). If you did not ask for it, ask them why at once`,
-  "line.removed": (device, _how, _by, line) =>
-    `the line ${line} was removed${device === "" ? " by its owner" : ` (confirmed on your device ${device})`}`,
+type Said = Record<"device" | "by" | "line" | "reason" | "account" | "code", string> & {
+  lan: boolean;
 };
 
-const HOW: Record<string, string> = {
-  device_code: " (device code flow)",
-  join_key: " (with a join key)",
-};
-
-/** How a device was added on a LAN hub: approved on a device of the account (device approve). */
-const LAN_HOW: Record<string, string> = {
-  device_code: " (approved with a check code on one of your devices)",
-  pair_code: " (with the pairing code of your account)",
-};
-
-/** To a LAN hub's administrator, of the codes they gave (0053): `on`, the device and its check code. */
-const OF_CODES: Record<string, (account: string, on: string) => string> = {
-  "pair_code.used": (account, on) =>
-    `${account} joined with the pairing code you gave, on ${on}: ask them whether it is the one their computer shows (batolin device list there). If it is not, somebody else has the account`,
-  "reset_code.used": (account, on) =>
-    `the reset code you gave ${account} was used, on ${on}: ask them whether that was them, on the computer that shows this code (batolin device list there). If it was not, somebody else confirms in their name: reset the account again, have them use the new code on another computer, and revoke that one there at once`,
-  "reset_code.spoilt": (account, on) =>
-    `the reset code you gave ${account} is void: five wrong ones were given, the last on ${on}. Ask them whether that was them. If it was not, somebody else has that device: have them use the new code on another one, and revoke that one there at once. For a new code: batolin hub user reset ${account.replace(/^lan:/, "")}`,
-};
+/** What each notice says; null for one this command does not know. */
+function saysOf(action: string, n: Said, say: ReturnType<typeof noticeWords>): string | null {
+  const { device, by, line, lan } = n;
+  switch (action) {
+    case "passkey.added":
+      return say("passkey_added");
+    case "passkey.removed":
+      return say("passkey_removed");
+    case "passkey.reset":
+      return say("passkey_reset");
+    case "passkey.counter_regressed":
+      return say("passkey_counter");
+    case "device.added": {
+      // On a LAN hub: approved on a device of the account (device approve).
+      const how =
+        n.reason === "device_code"
+          ? say(lan ? "how_checked" : "how_code")
+          : n.reason === "join_key" && !lan
+            ? say("how_key")
+            : n.reason === "pair_code" && lan
+              ? say("how_paired")
+              : "";
+      return say("device_added", { device, how: ours(how) });
+    }
+    // The administrator's, of the codes they gave (0053).
+    case "pair_code.used":
+      return say("pair_used", { account: n.account, device, code: n.code });
+    case "reset_code.used":
+      return say("reset_used", { account: n.account, device, code: n.code });
+    case "reset_code.spoilt": {
+      const name = n.account.replace(/^lan:/, "");
+      return say("reset_spoilt", { account: n.account, device, code: n.code, name });
+    }
+    case "confirm_key.added":
+      return say("key_added", { device, by: ours(by) });
+    case "confirm_key.revoked":
+      return say("key_revoked", { device, by: ours(by) });
+    case "user.reset":
+      return by === ""
+        ? say("user_reset", { by: ours(say("on_hub")) })
+        : say("user_reset_by", { by: ours(by) });
+    case "line.removed":
+      return device === "" ? say("line_by_owner", { line }) : say("line_removed", { line, device });
+    default:
+      return null;
+  }
+}
 
 /** Text without characters that are not seen as they are (as device names): nothing a
  * terminal would act on, nothing hidden. */
@@ -112,41 +126,40 @@ async function withoutOwnKey(
 export function noticesText(
   notices: readonly Record<string, unknown>[],
   upstream: Upstream = "the cloud",
+  language: Language = "en",
 ): string {
   const lan = upstream === "the hub";
+  const say = noticeWords(language);
+  const named = (v: unknown) => (typeof v === "string" && v !== "" ? inCurly(plain(v)) : "");
   const lines = notices.map((n) => {
     const action = plain(n["action"]);
     const at = when(n["at"]);
-    const says = SAYS[action];
-    const what =
-      OF_CODES[action] !== undefined
-        ? OF_CODES[action](
-            plain(n["account"]),
-            `${inCurly(plain(n["device"]))}, check code ${plain(n["check_code"])}`,
-          )
-        : says === undefined
-          ? `notice ${action}`
-          : says(
-              typeof n["device"] === "string" && n["device"] !== ""
-                ? inCurly(plain(n["device"]))
-                : "",
-              (lan ? LAN_HOW : HOW)[plain(n["reason"])] ?? "",
-              // The device it was confirmed on (a LAN hub's notices' by), when there was one.
-              n["how"] === "reset_code"
-                ? " (with the reset code of your account)"
-                : typeof n["reason"] === "string" && n["reason"] !== ""
-                  ? ` (confirmed on ${action === "user.reset" ? "their" : "your"} device ${inCurly(plain(n["reason"]))})`
-                  : "",
-              inCurly(plain(n["line"])),
-            );
-    return `batolin: !! ${at}: ${what}`;
+    // The device it was confirmed on (a LAN hub's notices' by), when there was one.
+    const on = named(n["reason"]);
+    const what = saysOf(
+      action,
+      {
+        device: named(n["device"]),
+        by:
+          n["how"] === "reset_code"
+            ? say("how_reset")
+            : on === ""
+              ? ""
+              : say(action === "user.reset" ? "by_their_device" : "by_device", { device: on }),
+        line: inCurly(plain(n["line"])),
+        reason: plain(n["reason"]),
+        account: plain(n["account"]),
+        code: plain(n["check_code"]),
+        lan,
+      },
+      say,
+    );
+    return `batolin: !! ${at}: ${what ?? say("unknown", { action })}`;
   });
   return [
-    `batolin: !! notices from ${upstream} about your account:`,
+    `batolin: !! ${say(lan ? "from_hub" : "from_cloud")}`,
     ...lines,
-    lan
-      ? "batolin: !! if this was not you, look at your devices (batolin device list) and revoke one you do not know (batolin device revoke <name>)"
-      : "batolin: !! if this was not you, check your passkeys and devices on the cloud's pages",
+    `batolin: !! ${say(lan ? "not_you_hub" : "not_you_cloud")}`,
     "",
   ].join("\n");
 }
@@ -175,13 +188,18 @@ export function slowStart(
   json: boolean,
   /** Says it on the line of the wait (waiting.ts); false where none is drawn. */
   onLine: (text: string) => boolean = () => false,
+  /** Found out only once there is something to say. */
+  language: () => Promise<Language> = async () => "en",
 ): { onSlowStart?: (ms: number) => void } {
   if (json || (stderr as { isTTY?: boolean }).isTTY !== true) return {};
   return {
     onSlowStart: (ms) => {
-      const more = `${Math.ceil(ms / 1000)} seconds more at most`;
-      if (onLine(`batolin is still starting; ${more}`)) return;
-      stderr.write(`batolin is still starting; waiting for it, ${more}\n`);
+      const n = Math.ceil(ms / 1000);
+      const tell = (l: Language) => {
+        const say = noticeWords(l);
+        if (!onLine(say("starting", { n }))) stderr.write(`${say("starting_waits", { n })}\n`);
+      };
+      void language().then(tell, () => tell("en"));
     },
   };
 }

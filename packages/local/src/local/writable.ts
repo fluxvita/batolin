@@ -77,18 +77,26 @@ export interface SeatStart {
 export interface SandboxFacts {
   /** The permission modes that are a sandbox which can write the working directory. */
   sandbox_write_modes?: readonly string[];
+  /** Those without a sandbox, whose rules let it write the working directory and nowhere else. */
+  guarded_write_modes?: readonly string[];
   /** The mode a seat that writes none runs in. */
   default_permission_mode?: string;
 }
 
 /**
- * The mode a seat with this one written runs in, when that is a sandbox that writes; else null. Not
- * a mode without a sandbox, which keeps nothing from a session anyway, nor one that writes nothing.
+ * The mode a seat with this one written runs in, when that writes the working directory and is kept
+ * to it, by a sandbox or by the host's rules; else null. Not a mode that keeps nothing from a session
+ * anyway, nor one that writes nothing.
  */
 export function writingSandbox(facts: SandboxFacts | undefined, mode: string | null) {
   const runsIn = mode ?? facts?.default_permission_mode ?? null;
-  return runsIn !== null && (facts?.sandbox_write_modes ?? []).includes(runsIn) ? runsIn : null;
+  const modes = [...(facts?.sandbox_write_modes ?? []), ...(facts?.guarded_write_modes ?? [])];
+  return runsIn !== null && modes.includes(runsIn) ? runsIn : null;
 }
+
+/** Whether such a mode is a sandbox, which writes the temporary directories too. */
+export const isSandbox = (facts: SandboxFacts | undefined, mode: string): boolean =>
+  (facts?.sandbox_write_modes ?? []).includes(mode);
 
 /** Used when no entry is left: an empty PATH is the working directory to some. */
 const SYSTEM_PATH = ["/usr/bin", "/bin"].join(delimiter);
@@ -139,11 +147,10 @@ export function seatEnv(
   o: SeatEnvOptions,
 ): { env: Record<string, string>; left: string } {
   const written = env["PATH"];
-  if (written === undefined || writingSandbox(o.facts, start.permission_mode) === null) {
-    return { env, left: "" };
-  }
+  const runsIn = writingSandbox(o.facts, start.permission_mode);
+  if (written === undefined || runsIn === null) return { env, left: "" };
   const temp = ["TMPDIR", "TMP", "TEMP"].flatMap((k) => (env[k] ? [env[k]] : []));
-  const roots = [start.cwd, o.tmp ?? "/tmp", ...temp];
+  const roots = [start.cwd, ...(isSandbox(o.facts, runsIn) ? [o.tmp ?? "/tmp", ...temp] : [])];
   const kept = filtered(written, (e) => isAbsolute(e) && !throughWritable(e, roots));
   if (kept.dropped.length === 0) return { env, left: "" };
   const beside = o.hostExe !== null && start.argv[0] === host ? [dirname(o.hostExe)] : [];

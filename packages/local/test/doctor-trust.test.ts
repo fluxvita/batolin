@@ -33,7 +33,7 @@ function rig(t: TestContext) {
       }),
     );
     assert.ok(config);
-    return untrustedSeats(config, { HOME: home });
+    return untrustedSeats("en", config, { HOME: home });
   };
   return {
     home,
@@ -135,7 +135,7 @@ test("failed for it already: one warning, with seat clear", (t) => {
   r.keep(r.home, { [r.app]: no });
   const untrusted = r.check({ dev: [r.app], later: [r.app] });
   const failed = { line: "default", seat: "dev", launcher: { code: "host_untrusted", cwd: r.app } };
-  const found = seatChecks([failed], undefined, undefined, untrusted);
+  const found = seatChecks("en", [failed], undefined, undefined, untrusted);
   assert.equal(found.length, 1);
   assert.match(
     found[0]?.message ?? "",

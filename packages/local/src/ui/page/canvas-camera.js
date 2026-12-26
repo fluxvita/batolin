@@ -265,6 +265,7 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
   let tx = 0;
   let ty = 0;
   let scale = 1;
+  let userAdjusted = false;
   let mode = /** @type {"none" | "pan" | "marquee"} */ ("none");
   let activePointerId = -1;
   let startX = 0;
@@ -451,6 +452,9 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
   viewportEl.addEventListener("pointermove", (e) => {
     if (mode === "none" || e.pointerId !== activePointerId) return;
     if (mode === "pan") {
+      if (Math.hypot(e.clientX - startX, e.clientY - startY) > 2) {
+        userAdjusted = true;
+      }
       tx += e.clientX - lastX;
       ty += e.clientY - lastY;
       lastX = e.clientX;
@@ -521,6 +525,7 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
         const next = scale * factor;
         if (next < SEMANTIC_ZOOM_OUT && e.deltaY > 0 && Date.now() > pinchCooldownUntil) {
           pinchCooldownUntil = Date.now() + 450;
+          userAdjusted = false;
           tx = 0;
           ty = 0;
           scale = 1;
@@ -528,8 +533,10 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
           opts.onEnterConstellation();
           return;
         }
+        userAdjusted = true;
         zoomTo(next, e.clientX, e.clientY);
       } else {
+        userAdjusted = true;
         tx -= e.deltaX;
         ty -= e.deltaY;
         apply();
@@ -562,6 +569,7 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
     const next = gestureBase * gScale;
     if (!opts.isConstellation() && next < SEMANTIC_ZOOM_OUT && Date.now() > pinchCooldownUntil) {
       pinchCooldownUntil = Date.now() + 450;
+      userAdjusted = false;
       tx = 0;
       ty = 0;
       scale = 1;
@@ -569,6 +577,7 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
       opts.onEnterConstellation();
       return;
     }
+    userAdjusted = true;
     zoomTo(next);
   });
   constViewEl.addEventListener("gesturechange", (e) => {
@@ -587,12 +596,14 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
   return {
     getCamera: () => ({ tx, ty, scale }),
     getScale: () => scale,
+    hasUserAdjusted: () => userAdjusted,
     syncToolMode,
     /** @param {number} factor @param {boolean} [animate] */
     zoomBy: (factor, animate = true) => {
       const next = scale * factor;
       if (!opts.isConstellation() && next < SEMANTIC_ZOOM_OUT && factor < 1) {
         cancelCameraAnim();
+        userAdjusted = false;
         tx = 0;
         ty = 0;
         scale = 1;
@@ -600,11 +611,13 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
         opts.onEnterConstellation();
         return;
       }
+      userAdjusted = true;
       if (animate) animateTo(tx, ty, next, 210);
       else zoomTo(next);
     },
     /** @param {boolean} [animate] */
     resetView: (animate = true) => {
+      userAdjusted = true;
       if (animate) animateTo(0, 0, 1, 260);
       else {
         cancelCameraAnim();
@@ -621,6 +634,7 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
       /** @type {number} */ svgH,
       /** @type {boolean} */ animate = false,
     ) => {
+      userAdjusted = true;
       const nextTx = -(svgX - svgW / 2) * scale;
       const nextTy = -(svgY - svgH / 2) * scale;
       if (animate) animateTo(nextTx, nextTy, scale, 240);
@@ -637,6 +651,7 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
      * @param {boolean} [animate]
      */
     fitToView: (pad = {}, animate = true) => {
+      userAdjusted = false;
       const svg = worldEl.querySelector("svg");
       const r = viewportEl.getBoundingClientRect();
       if (svg === null || r.width < 100 || r.height < 100) {
@@ -650,18 +665,41 @@ export function initCanvasPanZoom(viewportEl, worldEl, constViewEl, marqueeEl, o
         }
         return;
       }
+      let measuredTop = 98;
+      let measuredBottom = 68;
+      if (typeof document !== "undefined" && typeof document.querySelector === "function") {
+        for (const sel of ["header.top", ".canvas-float-tr", ".canvas-controls"]) {
+          const bar = document.querySelector(sel);
+          if (bar !== null && typeof bar.getBoundingClientRect === "function") {
+            const bb = bar.getBoundingClientRect();
+            if (bb.height > 0 && bb.bottom > r.top) {
+              measuredTop = Math.max(measuredTop, Math.ceil(bb.bottom - r.top + 10));
+            }
+          }
+        }
+        for (const sel of ["#zoom-hud", "#skydive-pill", "#account-rail"]) {
+          const bar = /** @type {HTMLElement | null} */ (document.querySelector(sel));
+          if (bar !== null && !bar.hidden && typeof bar.getBoundingClientRect === "function") {
+            const bb = bar.getBoundingClientRect();
+            if (bb.height > 0 && bb.top < r.bottom) {
+              measuredBottom = Math.max(measuredBottom, Math.ceil(r.bottom - bb.top + 10));
+            }
+          }
+        }
+      }
       const leftPad = pad.leftPad ?? 36;
       const rightPad = pad.rightPad ?? 36;
-      const topPad = pad.topPad ?? 48;
-      const bottomPad = pad.bottomPad ?? 68;
+      const topPad = pad.topPad ?? measuredTop;
+      const bottomPad = pad.bottomPad ?? measuredBottom;
       const sw = Number(svg.getAttribute("width")) || 820;
       const sh = Number(svg.getAttribute("height")) || 380;
-      const availW = Math.max(240, r.width - leftPad - rightPad);
-      const availH = Math.max(180, r.height - topPad - bottomPad);
+      const availW = Math.max(200, r.width - leftPad - rightPad);
+      const availH = Math.max(120, r.height - topPad - bottomPad);
       const fit = Math.min(availW / sw, availH / sh);
-      const nextScale = Math.max(0.58, Math.min(1.06, fit));
+      const nextScale = Math.max(MIN_SCALE, Math.min(1.06, fit));
       const nextTx = Math.round((leftPad - rightPad) / 2);
-      const nextTy = Math.round((topPad - bottomPad) / 2);
+      const minTyForTop = Math.ceil(topPad - r.height / 2 + (sh * nextScale) / 2);
+      const nextTy = Math.max(minTyForTop, Math.round((topPad - bottomPad) / 2));
       if (animate) animateTo(nextTx, nextTy, nextScale, 280);
       else {
         cancelCameraAnim();

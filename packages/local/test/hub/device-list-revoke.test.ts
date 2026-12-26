@@ -86,7 +86,7 @@ describe("device.revoke's params and the administrator's last device (5.10, 5.11
     const content = shown["content"] as { params: Record<string, unknown> };
     assert.deepEqual(content.params, { device: spare.device.id, device_name: "spare" });
     // What the page says the revocation does.
-    const page = confirmPage(shown["content"] as Record<string, unknown>).join("\n");
+    const page = confirmPage(shown["content"] as Record<string, unknown>, "en").join("\n");
     assert.match(page, /names on every line released/);
     assert.match(page, /confirm key void/);
     assert.match(page, /joins anew/);

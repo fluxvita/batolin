@@ -131,7 +131,7 @@ describe("user.reset", () => {
     const h = await hub(t);
     const id = result(await h.ask("maria"))["proposal_id"] as string;
     const shown = result(await h.admin.ask("proposal.show", { proposal_id: id }));
-    const lines = confirmPage(shown["content"] as Record<string, unknown>);
+    const lines = confirmPage(shown["content"] as Record<string, unknown>, "en");
     const at = lines.findIndex((l) => l.includes("lan:maria"));
     assert.match(
       lines[at] ?? "",

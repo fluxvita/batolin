@@ -45,7 +45,7 @@ import {
   testHooks,
   UnsafeHomeError,
 } from "../home.ts";
-import { CLI_ENTRY, writeHookEntry } from "../hook-entry.ts";
+import { CLI_ENTRY, unsafeText, writeHookEntry } from "../hook-entry.ts";
 import { type AddressCheck, movedAddressProblem } from "../hub/lan/moved.ts";
 import { startHubAlong } from "../hub/lan/start-along.ts";
 import { type AdapterPort, Launcher, NO_ADAPTERS, parseRunSpec } from "../launcher/driver.ts";
@@ -77,6 +77,7 @@ import {
   explicitDefault,
   hostAvailable,
   installDirsRefusal,
+  singleLogin,
   spawnBuiltin,
 } from "./builtin-adapters.ts";
 import { Callers } from "./callers.ts";
@@ -86,6 +87,7 @@ import { operatorOnly, proposalHandlers, proposalState } from "./cloud-proposals
 import { guardConfig, readOnlyModes } from "./config-guard.ts";
 import { ConfigStore, type DeclaredPart } from "./config-store.ts";
 import {
+  type Conn,
   type ConnectionStats,
   Connections,
   type RequestHandler,
@@ -93,6 +95,7 @@ import {
 } from "./connections.ts";
 import { Delivery, type GatherMs, wakeSource } from "./delivery.ts";
 import { SeatDescribe } from "./describe.ts";
+import { EndedTurns } from "./ended-turns.ts";
 import { EndingLines } from "./ending-lines.ts";
 import { FinishWaits } from "./finish.ts";
 import { currentHosts, goneHost, HOSTS_FILE, readHosts, searchAgain } from "./host-exe.ts";
@@ -136,7 +139,7 @@ import { guardedBy, sandboxCovers } from "./sandbox-cover.ts";
 import { needsEndpoint, othersOn, SeatAccess } from "./seat-access.ts";
 import { seatControlHandlers } from "./seat-control.ts";
 import { SeatEndpoints } from "./seat-endpoints.ts";
-import { sandboxFacts } from "./seat-session.ts";
+import { builtinSeatFacts, sandboxFacts } from "./seat-session.ts";
 import { setupHandlers } from "./setup.ts";
 import { Signals } from "./signals.ts";
 import { States } from "./states.ts";
@@ -147,6 +150,7 @@ import { notTakenIn, spelledDefault } from "./taken-in.ts";
 import { Transcripts } from "./transcripts.ts";
 import { Undeclared } from "./undeclared.ts";
 import { CountedUsage, NO_USAGE_LIMITS, type UsageLimits } from "./usage.ts";
+import type { WasSeat } from "./was-seat.ts";
 import { derivedSeats, LocalWildcards, rulesAllowName } from "./wildcard.ts";
 import { WindowListening } from "./window-listening.ts";
 import { seatEnv } from "./writable.ts";
@@ -501,6 +505,7 @@ export class LocalProcess {
       this.states.listens = (line, seat) => windows.waits(line, seat);
     }
     this.callers = new Callers({
+      ownEndpointOnly: (line, seat) => this.launcher?.ownEndpointOnly(line, seat) === true,
       lineGone: (session) => this.lineGone?.take(session) ?? null,
       ...(windows === null || store === null
         ? {}
@@ -535,6 +540,8 @@ export class LocalProcess {
       isJoined: (line, seat) => this.adapters?.isJoined(line, seat) ?? false,
       leaveJoined: (line, seat) => this.adapters?.leaveJoined(line, seat),
       dropJoins: (host, sessionId) => store?.joins.dropSession(host, sessionId),
+      leftByUnregister: (line, seat, instance) =>
+        this.adapters?.leftByUnregister(line, seat, instance) ?? null,
       takenFrom: (seat, instance, why, start) =>
         this.adapters?.takenFrom(seat, instance, why, start),
       seatNames: (line) => this.status?.seatNames(line) ?? [],
@@ -545,6 +552,8 @@ export class LocalProcess {
       nextFor: (line, seat) => this.adapters?.nextFor(line, seat) ?? null,
       waitToJoin: (session, line, seat) =>
         this.adapters === null ? "unlisted" : this.adapters.waitToJoin(session, line, seat),
+      askNoMore: (session) => this.adapters?.askNoMore(session) ?? null,
+      tellWasSeat: (session) => this.adapters?.tellWasSeat(session) ?? false,
       stopWaiting: (session) => this.adapters?.stopWaiting(session) ?? null,
       ...(this.adapters === null ? {} : { looking: this.adapters.looking }),
       launchedOnly: (host) => extra.config?.view().config?.adapters.get(host)?.claim === "launched",
@@ -604,6 +613,7 @@ export class LocalProcess {
       store === null
         ? null
         : new Messages({
+            wasSeat: (conn: Conn) => this.wasSeatOf(conn),
             upstream: () => this.cloud?.upstream() ?? upstreamIn(this.paths.home),
             store,
             rules: refuseWhileRemoving(extra.rules ?? DEFAULT_RULES_SOURCE, isRemoving),
@@ -846,17 +856,34 @@ export class LocalProcess {
         log: (line) => log.write(line),
       });
       messages.finish = finish;
-      states.onChange((v) => finish.lookAt(v.line, v.seat));
-      states.onReport((line, seat) => finish.lookAt(line, seat));
+      // Whose turn took a person's message, and ended without an answer to it (4.14 `turn_ended`).
+      const ended = new EndedTurns({
+        store,
+        view: (line, seat) => states.view(line, seat),
+        hasTranscript: (host) => this.declarations.get(host)?.transcript === true,
+        now: () => states.clock(),
+        log: (line) => log.write(line),
+      });
+      messages.endedTurns = ended;
+      const lookAt = (line: string, seat: string) => {
+        finish.lookAt(line, seat);
+        ended.lookAt(line, seat);
+      };
+      const soon = () => {
+        finish.soon();
+        ended.soon();
+      };
+      states.onChange((v) => lookAt(v.line, v.seat));
+      states.onReport(lookAt);
       // These may be inside a transaction.
-      store.identities.onSeatChange(() => finish.soon());
+      store.identities.onSeatChange(soon);
       const unconfirmed = store.messaging.onUnconfirmed;
       store.messaging.onUnconfirmed = () => {
         unconfirmed();
-        finish.soon();
+        soon();
       };
       // What an earlier local process waited for.
-      finish.soon();
+      soon();
     }
     this.status =
       store === null || states === null
@@ -919,6 +946,8 @@ export class LocalProcess {
                     this.adapters?.nameMismatch(line, seat) ?? null,
                   followsName: (line: string, seat: string) =>
                     this.adapters?.followsName(line, seat) ?? null,
+                  sessionNotFound: (line: string, seat: string) =>
+                    this.adapters?.sessionNotFound(line, seat) ?? false,
                   sessionName: (line: string, seat: string) =>
                     this.adapters?.sessionName(line, seat) ?? null,
                 }),
@@ -1176,6 +1205,8 @@ export class LocalProcess {
         this.accountRefs,
         (h) => this.declarations.get(h),
       );
+      // What was not found is looked for again first: what is said of it is acted on.
+      this.builtin?.lookAgain();
       return {
         pid: process.pid,
         version: VERSION,
@@ -1210,7 +1241,7 @@ export class LocalProcess {
         paused_accounts: [],
         ...(caller.kind === "operator"
           ? {
-              joins_refused: this.adapters?.joined.refused().slice(0, REFUSED_MAX) ?? [],
+              joins_refused: this.adapters?.joinsRefused().slice(0, REFUSED_MAX) ?? [],
               ending_lines: this.endingLines?.list() ?? [],
               undeclared_seats: this.undeclared?.list() ?? [],
               for_you: store?.forPerson.counts() ?? { unread: 0, questions: 0 },
@@ -1389,7 +1420,14 @@ export class LocalProcess {
           // 4.14 `line`, `line_from`; `lines` when it is the default one for want of knowing the
           // session: where there are seats, so an empty line is not taken for nobody there.
           const choice = this.callers.lineChoice(conn);
-          if (choice === null || !("line" in caller)) return extra;
+          // 4.14: that it knows `client.agent`; an earlier one does not say.
+          const session = this.callers.agentSession(conn);
+          const agent =
+            conn.hello?.client.agent === true
+              ? { agent: true, ...(session === null ? {} : { session }) }
+              : {};
+          if (choice === null || !("line" in caller))
+            return "agent" in agent ? { ...extra, fields: { ...extra?.fields, ...agent } } : extra;
           const fields = {
             line: caller.line,
             line_from: choice.from,
@@ -1400,6 +1438,8 @@ export class LocalProcess {
           // 4.2: a session whose seat went to another while it was closed is told so at its start.
           const id = caller.kind === "unclaimed" ? this.callers.sessionIdOf(conn) : null;
           const superseded = id === null ? null : (store?.joins.supersededSeat(id) ?? null);
+          // And one still named for a seat it is not any more, for whatever reason (#866).
+          const was = caller.kind === "unclaimed" ? this.wasSeatOf(conn) : null;
           // 4.13: a session whose line was removed under it, by the command it runs. Its hook
           // takes that itself (inbox.take): it would not show it from here.
           const gone =
@@ -1408,8 +1448,9 @@ export class LocalProcess {
               : null;
           return {
             fields: {
-              ...{ ...extra?.fields, ...fields },
+              ...{ ...extra?.fields, ...fields, ...agent },
               ...(superseded === null ? {} : { superseded }),
+              ...(was === null ? {} : { was_seat: was }),
               ...(gone === null ? {} : { line_removed: { line: gone.line, seat: gone.seat } }),
             },
             written: (ok) => {
@@ -1630,6 +1671,7 @@ export class LocalProcess {
             records: store?.launcher ?? null,
             identities: store?.identities ?? null,
             policy,
+            clearError: (line, seat) => this.states?.clearHostError(line, seat),
           }),
           ...(this.delivery?.handlers() ?? []),
           ...(this.states?.handlers() ?? []),
@@ -1691,6 +1733,9 @@ export class LocalProcess {
           sandboxFacts(host, d).default_permission_mode,
         );
       },
+      // Of a host of batolin's own, what batolin knows: no declaration loosens it.
+      forTool: (host) =>
+        (builtinSeatFacts(host) ?? this.declarations.get(host))?.seat_socket_for === "tool",
       others: (line) => othersOn(lines, line),
       onClosed: (l, why) => {
         record(l, why);
@@ -1699,6 +1744,13 @@ export class LocalProcess {
       onChanged: (host) => this.adapters?.instancesAnew(host),
       onFailed: record,
     });
+  }
+
+  /** The seat that a connection's session is named for and is not any more (4.2 "离开", #866). */
+  private wasSeatOf(conn: Conn): WasSeat | null {
+    const session = this.callers.hostSessionOf(conn);
+    if (session === null || session.host === null || session.sessionId === null) return null;
+    return this.adapters?.wasSeat(session.host, session.sessionId) ?? null;
   }
 
   /**
@@ -1872,7 +1924,7 @@ export class LocalProcess {
       if (done.written) this.log.write(`hook entry points at ${this.hookEntry.main}`);
       if (done.unsafe !== null) {
         this.log.write(
-          `hook entry: ${done.unsafe}; ${done.written ? "written all the same (there was none)" : "left as it was"}`,
+          `hook entry: ${unsafeText(done.unsafe, "en")}; ${done.written ? "written all the same (there was none)" : "left as it was"}`,
         );
         this.store?.appendEvent({
           ts: new Date().toISOString(),
@@ -2216,6 +2268,7 @@ export class LocalProcess {
     // Late connection-close callbacks must not write once the store is closed.
     this.delivery?.stop();
     this.messages?.finish?.stop();
+    this.messages?.endedTurns?.stop();
     // The store closes first: a client finding no socket starts another local process, which
     // must not open the store while this one has it open. The socket is removed while this
     // process still listens on it, so until then it answers and no other process can take the
@@ -3169,7 +3222,7 @@ export async function runLocalProcess(home: string): Promise<LocalProcess | null
       log: (l) => log.write(l),
       left: () => {
         const s = hubStanding(paths.home);
-        return s.state === "left" ? leftHub(s) : null;
+        return s.state === "left" ? leftHub(s, "en") : null;
       },
     });
   // A hand-over back to this machine cut short (5.11 "移回来"): gone on with first.
@@ -3209,8 +3262,7 @@ export function hintlessWith(
 }
 
 /**
- * Whether `host` has one login (4.14 `accounts: single`: declared so, or batolin's own
- * Antigravity before its adapter said hello) and is not enabled by the adopted local
+ * Whether `host` has one login (4.14 `accounts: single`, singleLogin) and is not enabled by the adopted local
  * configuration (4.13; none adopted: not enabled). Its sessions stay sessions, never operators
  * (4.2), but register, are claimed and are rebound as no seat.
  */
@@ -3219,8 +3271,9 @@ export function hostOffWith(
   declarations: Pick<AdapterDeclarations, "get">,
 ): (host: string) => boolean {
   return (host) => {
-    const accounts = declarations.get(host)?.accounts ?? (host === "antigravity" ? "single" : null);
-    return accounts === "single" && config()?.adapters.get(host)?.enabled !== true;
+    return (
+      singleLogin(host, declarations.get(host)) && config()?.adapters.get(host)?.enabled !== true
+    );
   };
 }
 
@@ -3233,7 +3286,7 @@ export function hostOffWith(
  */
 export function builtinActive(config: () => Config | null): (host: string) => boolean {
   return (host) => {
-    if (host === "antigravity") return config()?.adapters.get(host)?.enabled === true;
+    if (singleLogin(host)) return config()?.adapters.get(host)?.enabled === true;
     // A host whose default account is taken in explicitly (4.14): once one is, its env written or
     // a scan entry; an entry with only other settings (claim, say) takes nothing in. These are
     // the builtin hosts only, whose default_account is the registered one whatever a hello says.

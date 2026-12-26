@@ -7,6 +7,7 @@ import { visible } from "./text.js";
 import {
   clock,
   deviceCoverage,
+  formatAlsoToNote,
   isThreadRelevantToMe,
   rootOf,
   taskTreeSummary,
@@ -143,7 +144,6 @@ export function renderTimelineRail(ctx) {
     isThreadRelevantToMe(e.summary.root, e.threads, ctx.me),
   ).length;
 
-  /** @type {const} */
   const filterDefs = [
     {
       key: /** @type {const} */ ("all"),
@@ -172,7 +172,8 @@ export function renderTimelineRail(ctx) {
       b.addEventListener("click", () => ctx.onFilterChange(d.key));
       return b;
     },
-    (node, d) => {
+    (el, d) => {
+      const node = /** @type {HTMLElement} */ (el);
       node.className = `tl-fbtn${ctx.filter === d.key ? " is-on" : ""}`;
       node.title = `${d.label} (${d.count})`;
       const c = node.querySelector(".tl-fcnt");
@@ -356,6 +357,13 @@ export function renderTimelineRail(ctx) {
           else ctx.onOpenThread(ev.threadId);
         });
         track.append(chip);
+      }
+      const alsoNote = formatAlsoToNote(s.alsoTo);
+      if (alsoNote !== null) {
+        const alsoEl = te(doc, "span", alsoNote.short, { className: "tl-also" });
+        alsoEl.title = visible(alsoNote.full);
+        alsoEl.setAttribute("data-also-to", alsoNote.seats.join(","));
+        track.append(alsoEl);
       }
       track.append(te(doc, "span", clock(s.root.updated), { className: "tl-time" }));
     },

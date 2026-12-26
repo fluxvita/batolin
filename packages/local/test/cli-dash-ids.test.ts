@@ -47,7 +47,7 @@ describe("ids starting with - (#183)", () => {
     assert.match(taken.stderr, /not_found: this device has not joined a LAN hub/);
     const bare = await cli(["confirm", id], env);
     assert.equal(bare.code, EXIT.usage, "without --, an option to the parser");
-    const hint = confirmWhere({ proposal_id: id, confirm_url: null });
+    const hint = confirmWhere({ proposal_id: id, confirm_url: null }, "en");
     assert.match(hint, new RegExp(`^batolin confirm -- ${id} `));
   });
 });
