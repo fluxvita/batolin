@@ -185,6 +185,26 @@ test("asked how they stand: a host found since is started at once", () => {
   assert.equal(r.children.length, 1);
 });
 
+// Fails if the program of a host that a person turned off is still looked for at every question.
+test("asked how they stand: one turned off is not looked for", () => {
+  let asked = 0;
+  const r = rig({
+    available: () => {
+      asked++;
+      return false;
+    },
+  });
+  r.b.start();
+  assert.equal(r.state()?.state, "unavailable");
+  r.b.lookAgain();
+  const before = asked;
+  assert.ok(before > 1, "looked for while it is on");
+  r.flags.enabled = false;
+  r.b.lookAgain();
+  assert.equal(asked, before);
+  assert.equal(r.state()?.state, "disabled");
+});
+
 // Fails if builtin becoming false does not SIGTERM the running adapter, or not SIGKILL it after
 // 10 s, or the state is not stopping then disabled, or it is started again.
 test("builtin true → false: SIGTERM, stopping, SIGKILL after 10 s, then disabled", () => {

@@ -400,7 +400,8 @@ export class BuiltinAdapters {
   lookAgain(): void {
     if (!this.began || this.stopped) return;
     for (const host of this.o.hosts) {
-      const s = this.slots.get(host);
+      // One turned off since keeps its mark: its program is not looked for, let alone run.
+      const s = this.manages(host) ? this.slots.get(host) : undefined;
       if (s?.unavailable === true && s.child === null && this.o.available(host)) this.run(host);
     }
   }
