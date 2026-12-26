@@ -321,6 +321,72 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     all.done();
   });
 
+  // Fails if a change of the rules made by hand lets another person's seats in without their owner
+  // being shown whose computer it is, with the code it shows; or if that is done without the
+  // passphrase.
+  it("let in later, by the rules: whose computer it is asked first", {
+    timeout: 240_000,
+  }, async (t) => {
+    const all = devices(t);
+    const [box, laptop] = [all.device("box"), all.device("laptop")];
+    const port = await freePort("127.0.0.1");
+    await localsUp(all, [box, laptop]);
+    await hubUp(all, box, port);
+    await shared(box);
+    const joined = await paired(all, laptop, `127.0.0.1:${port}`, await added(box));
+    const check = /its check code, ([0-9A-Z]{5}-[0-9A-Z]{5}),/.exec(joined)?.[1] ?? "none";
+    await invited(box);
+    await seesIt(all, laptop);
+    await laptop.ok(["invite", "accept", "team"], { answers: MINE });
+    const dev = await seat(box, "dev");
+    const hers = await all.wait("a seat of hers registered", async () => {
+      const r = await laptop.cli(["seat", "register", "team:alice-qa", "--json"]);
+      if (r.code !== 0) return null;
+      return { env: { BATOLIN_CREDENTIAL: JSON.parse(r.stdout)["credential"] as string } };
+    });
+
+    await box.ok(["rules", "pull", "team"]);
+    const draft = join(box.home, "lines", "team", "rules.json");
+    const HERS = { user: "lan:alice", match: [{ prefix: "alice-" }] };
+    const rules = JSON.parse(readFileSync(draft, "utf8")) as Record<string, unknown>;
+    const open = [
+      { from: HERS, to: { match: ["dev"] }, deliver: "passive" },
+      { from: { match: ["dev"] }, to: HERS, deliver: "passive" },
+    ];
+    writeFileSync(draft, JSON.stringify({ ...rules, version: 3, open }));
+    const inForce = async () => (await box.ok(["rules", "show", "team"])).stdout;
+    // Enter alone: the page as it is, and nothing changed.
+    const left = await box.cli(["rules", "push", "team"], {
+      answers: [{ when: PASSPHRASE, type: "" }],
+    });
+    const page = (text: string) => {
+      assert.match(text, /nobody has checked yet that these computers are theirs\. ASK lan:alice/);
+      assert.match(text, /\n {2}│ "laptop"\n/);
+      assert.ok(text.includes(`its check code: ${check}, joined at`), text);
+    };
+    page(left.stderr);
+    assert.doesNotMatch(await inForce(), /lan:alice/);
+    const pushed = await box.ok(["rules", "push", "team"], { answers: MINE });
+    page(pushed.stderr);
+    await all.wait("hers to dev, and back", async () => {
+      await laptop.cli(["send", "dev", "-", "--line", "team"], { ...hers, input: "from alice" });
+      await box.cli(["send", "alice-qa", "-", "--line", "team"], { ...dev, input: "from dev" });
+      const queue = async (d: Device, name: string) =>
+        (await d.ok(["queue", name, "--line", "team", "--json"])).stdout;
+      return (await queue(box, "dev")).includes("from alice") &&
+        (await queue(laptop, "alice-qa")).includes("from dev")
+        ? true
+        : null;
+    });
+    // Compared once: not asked about again.
+    await box.ok(["rules", "pull", "team"]);
+    const now = JSON.parse(readFileSync(draft, "utf8")) as Record<string, unknown>;
+    writeFileSync(draft, JSON.stringify({ ...now, limits: { seat_hour: 50 } }));
+    const next = await box.ok(["rules", "push", "team"], { answers: MINE });
+    assert.doesNotMatch(next.stderr, /nobody has checked/);
+    all.done();
+  });
+
   it("turned down; taken back; and what is not there yet is said", {
     timeout: 240_000,
   }, async (t) => {
