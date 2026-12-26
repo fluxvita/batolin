@@ -61,6 +61,11 @@ export interface LaunchEvent {
    */
   seat_socket?: string | null;
   reply_blocked?: string | null;
+  /**
+   * In the `instances` event, where start.env has a credential issued again (4.11): what names it,
+   * said back in seat.report with a batch begun with it, and with that batch's end.
+   */
+  credential_ref?: string;
 }
 
 /** An instance to stop; the adapters' side adds session_id, pid and host_env (4.14 `stop`). */
