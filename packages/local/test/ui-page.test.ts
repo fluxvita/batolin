@@ -8184,6 +8184,15 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
 
       const html = Buffer.from(uiAssets().get("")?.body ?? "").toString("utf8");
       assert.ok(html.includes('id="tl-toggle-tall"'));
+      assert.ok(
+        html.includes('id="timeline-dock" class="timeline-dock is-compact"'),
+        "timeline-dock must start collapsed by default to maximize board viewport",
+      );
+      assert.ok(
+        html.includes('id="tl-toggle-size"') &&
+          html.includes('aria-expanded="false"') &&
+          html.includes('<div id="tl-body" class="tl-body" hidden></div>'),
+      );
 
       const css = readFileSync(new URL("app.css", PAGE), "utf8");
       const compactRule = /\.timeline-dock\.is-compact\s*\{[^}]*\}/.exec(css)?.[0] ?? "";
