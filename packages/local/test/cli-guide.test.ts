@@ -4,14 +4,43 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { test } from "node:test";
+import type { GuidePart } from "../src/adapters/guide-part.ts";
+import { GUIDE_PARTS } from "../src/cli/guide-parts.ts";
 import { main } from "../src/cli/main.ts";
+import { sessionVarsInEnv } from "../src/cli/session-env.ts";
 import { skillText } from "../src/cli/skill.ts";
+import { BUILTIN_HOSTS } from "../src/local/builtin-adapters.ts";
+import { hostAbove } from "../src/local/host-process.ts";
 import { localPids, Sandbox } from "./helpers.ts";
 
 // `batolin guide` (4.13 "会话怎么知道 batolin"): fixed text for the agent in a session, given
 // without the local process or any configuration.
 
-async function cli(argv: string[], home: string) {
+/** What no guide says: a command that lifts a limit, changes rules or configuration, a credential. */
+const FORBIDDEN = [
+  /\bcap\b/,
+  /\brules\b (check|explain|forget)/,
+  /seat (rebind|clear|start|stop|unregister)/,
+  /local stop/,
+  /config\.json/,
+  /BATOLIN_CREDENTIAL/,
+  /\bsub (add|rm)\b/,
+  // The LAN hub's commands are said to be the user's, never named.
+  /device (join|approve|rejoin)/,
+  /\bhub (start|accept|handover)\b/,
+  /batolin confirm/,
+];
+
+/** This test may run in a host's session itself: none of its markers. */
+const NO_SESSION = Object.fromEntries(
+  Object.entries(process.env).filter(([k]) => !sessionVarsInEnv({ [k]: "x" }).includes(k)),
+);
+
+async function cli(
+  argv: string[],
+  home: string,
+  more: { env?: NodeJS.ProcessEnv; hostAbove?: () => Promise<string | null> } = {},
+) {
   const out = new PassThrough();
   const err = new PassThrough();
   const text: string[] = [];
@@ -19,7 +48,8 @@ async function cli(argv: string[], home: string) {
   out.on("data", (d: Buffer) => text.push(d.toString()));
   err.on("data", (d: Buffer) => errors.push(d.toString()));
   const code = await main(argv, {
-    env: { ...process.env, BATOLIN_HOME: home },
+    env: more.env ?? { ...NO_SESSION, BATOLIN_HOME: home },
+    ...(more.hostAbove === undefined ? {} : { hostAbove: more.hostAbove }),
     stdin: Readable.from([]),
     stdout: out,
     stderr: err,
@@ -58,11 +88,6 @@ test("guide: the uses 4.13 lists, nothing that lifts a limit, no local process",
     "--new-line makes a new one, when they want that",
     "renames this session",
     "join only makes this session a seat",
-    // 0050: only when the user wants it, and the one form of an answer.
-    "Only when your user wants that",
-    "batolin join <line>:<name> --listen",
-    "batolin reply <id> --listen <<'E'\n",
-    "Keep the quotes around the first E",
     // 4.13: the facts for finding a seat (#266).
     "A seat can be on any device of the line",
     "batolin status                      the seats on your line, other devices' too",
@@ -88,24 +113,66 @@ test("guide: the uses 4.13 lists, nothing that lifts a limit, no local process",
   ]) {
     assert.ok(r.stdout.includes(use), use);
   }
-  for (const forbidden of [
-    /\bcap\b/,
-    /\brules\b (check|explain|forget)/,
-    /seat (rebind|clear|start|stop|unregister)/,
-    /local stop/,
-    /config\.json/,
-    /BATOLIN_CREDENTIAL/,
-    /\bsub (add|rm)\b/,
-    // The LAN hub's commands are said to be the user's, never named.
-    /device (join|approve|rejoin)/,
-    /\bhub (start|accept|handover)\b/,
-    /batolin confirm/,
-  ]) {
-    assert.doesNotMatch(r.stdout, forbidden);
-  }
+  for (const forbidden of FORBIDDEN) assert.doesNotMatch(r.stdout, forbidden);
   const json = await cli(["guide", "--json"], missing);
   assert.equal(JSON.parse(json.stdout).text.trimEnd(), r.stdout.trimEnd());
   assert.equal((await cli(["guide", "extra"], missing)).code, 2);
+});
+
+// Fails if a host whose adapter comes with batolin has no part of its own (one where nothing is
+// different says so), or a part says what no guide may.
+test("a part for each host, said by its name or a short one", async (t) => {
+  const missing = join(new Sandbox(t).home, "nowhere");
+  assert.deepEqual(Object.keys(GUIDE_PARTS).sort(), [...BUILTIN_HOSTS].sort());
+  const common = (await cli(["guide"], missing)).stdout;
+  const last = common.indexOf("\nSome things differ from host to host");
+  assert.ok(last > 0, "how to ask for one, where the host is not known");
+  for (const host of BUILTIN_HOSTS) {
+    const { code, stdout } = await cli(["guide", "--host", host], missing);
+    assert.equal(code, 0);
+    const { title, command } = GUIDE_PARTS[host] as GuidePart;
+    assert.equal(stdout, `${common.slice(0, last)}\nIn ${title}\n${command}\n`);
+    for (const line of command.split("\n")) assert.ok(line.length <= 100, line);
+    for (const forbidden of FORBIDDEN) assert.doesNotMatch(stdout, forbidden);
+  }
+  const of = async (host: string) => (await cli(["guide", "--host", host], missing)).stdout;
+  assert.equal(await of("agy"), await of("antigravity"));
+  assert.equal(await of("claude"), await of("claude-code"));
+  // 0050: only when the user wants it, and the one form of an answer.
+  for (const said of [
+    ...["Only when your user wants that", "batolin join <line>:<name> --listen"],
+    ...["batolin reply <id> --listen <<'E'\n", "Keep the quotes around the first E"],
+  ]) {
+    assert.ok((await of("agy")).includes(said), said);
+    assert.ok(!common.includes(said), `${said}: for others to read`);
+  }
+  // Every command that takes --host takes the short names.
+  const printed = async (host: string) =>
+    (await cli(["hook", "print", "--host", host], missing)).stdout;
+  assert.ok((await printed("claude")).includes("hooks"));
+  assert.equal(await printed("claude"), await printed("claude-code"));
+  const none = await cli(["guide", "--host", "nosuch"], missing);
+  assert.equal(none.code, 2);
+  assert.match(none.stderr, /no guide for host nosuch; .*antigravity, claude-code, codex, dsh/);
+});
+
+// Fails if a session is given another host's part, or none: the nearest host above it goes first,
+// then what its environment says, which an outer session's may have come in with.
+test("which host it is in: by its process, else by its marker", async (t) => {
+  const missing = join(new Sandbox(t).home, "nowhere");
+  const marker = { ...NO_SESSION, CODEX_THREAD_ID: "x" };
+  const part = async (more: Parameters<typeof cli>[2]) =>
+    /^In (.+)$/m.exec((await cli(["guide"], missing, more)).stdout)?.[1] ?? null;
+  assert.equal(await part({ env: marker, hostAbove: async () => "dsh" }), "dsh");
+  assert.equal(await part({ env: marker, hostAbove: async () => null }), "Codex");
+  assert.equal(await part({ hostAbove: async () => null }), null);
+  const process = (ppid: number) => ({ ppid, uid: 501, start: 0, exe: "x" });
+  const table = new Map([1, 2, 3, 4].map((n) => [n + 10, process(n + 9)])) as never;
+  const runs = (exe: string) => ({ exe, args: exe });
+  const above = (...exes: string[]) =>
+    hostAbove(table, new Map(exes.map((exe, i) => [13 - i, runs(exe)])) as never, 14);
+  assert.equal(above("zsh", "codex", "claude"), "codex", "the nearest");
+  assert.equal(above("zsh", "vim"), null);
 });
 
 // Fails if guide skill needs the local process, or prints more than the file to put in place.

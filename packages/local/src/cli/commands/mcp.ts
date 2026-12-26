@@ -43,10 +43,12 @@ const asAgent = (env: NodeJS.ProcessEnv) => async (signal: AbortSignal) => {
 export const mcp: Command = {
   name: "mcp",
   summary: "batolin's tool for a session, as an MCP server its host runs",
-  usage: "batolin mcp [--seat-socket <path> | --no-seat-socket <why>]",
+  usage: "batolin mcp [--seat-socket <path> | --no-seat-socket <why>] [--host <host>]",
   options: {
     "seat-socket": { type: "string" },
     "no-seat-socket": { type: "string" },
+    // Which host runs it, for the guide (4.13): given by the adapter of a seat batolin starts.
+    host: { type: "string" },
   },
   async run(ctx, { values, positionals }) {
     if (positionals.length > 0) throw new UsageError("takes no arguments");
@@ -55,6 +57,7 @@ export const mcp: Command = {
       throw new UsageError("give one of --seat-socket and --no-seat-socket, or neither");
     if ((ctx.stdin as { isTTY?: boolean }).isTTY === true)
       throw new UsageError("this is for a session's host to run, not for a terminal");
+    const named = typeof values["host"] === "string" ? values["host"] : null;
     const own = typeof socket !== "string" && typeof none !== "string";
     const over = await serve({
       ...{ input: ctx.stdin, output: ctx.stdout, version: VERSION },
@@ -62,6 +65,7 @@ export const mcp: Command = {
       call: (args, ended) =>
         callTool(args, {
           own,
+          host: async () => named ?? (own ? ((await ctx.hostAbove?.()) ?? null) : null),
           connect: own ? asAgent(withoutSessionVariables(ctx.env)) : atEndpoint(String(socket)),
           ...(typeof none === "string" ? { blocked: none } : {}),
           signal: AbortSignal.any([ctx.signal, ended]),
