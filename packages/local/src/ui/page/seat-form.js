@@ -515,6 +515,7 @@ export function createSeatFormController(deps) {
     sheet.replaceChildren(buildHeader(eyebrow, title), t("p", msg, { className: "sf-note" }), foot);
   }
 
+  /** @param {string} msg */
   function renderUnavailable(msg) {
     renderSheetMessage("NEW SEAT", "New seat", msg);
   }
@@ -662,10 +663,12 @@ export function createSeatFormController(deps) {
 
     const runSel = document.createElement("select");
     runSel.id = "sf-run";
-    for (const [val, lbl] of [
+    /** @type {[string, string][]} */
+    const runs = [
       ["on_message", "When a message arrives (on_message)"],
       ["manual", "Only when you press Start (manual)"],
-    ]) {
+    ];
+    for (const [val, lbl] of runs) {
       const opt = document.createElement("option");
       opt.value = val;
       opt.textContent = lbl;

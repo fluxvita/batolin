@@ -1098,6 +1098,10 @@ export function createOpsViewController(deps) {
   function renderAccountsRack() {
     syncAccountHostSelect();
     const target = el("accounts");
+    /**
+     * As local.status gives them; each is looked at before it is used.
+     * @type {{ host?: unknown, config_dir?: unknown, hook?: unknown, sessions?: unknown, account_ref?: unknown, account_label?: unknown, label?: unknown, quota?: unknown, default?: unknown }[]}
+     */
     const list = page.rawAccountsList;
     page.localAccounts = list.map((a) => ({
       host: typeof a.host === "string" && a.host !== "" ? a.host : "unknown",

@@ -1195,8 +1195,9 @@ export function renderConstellationCosmos(ctx) {
     const defaultHue = MORANDI_HUE_KEYS[islIdx % MORANDI_HUE_KEYS.length] ?? "sky";
     const hueKey = isl.color && Object.hasOwn(MORANDI_HUES, isl.color) ? isl.color : defaultHue;
     const hue = hueOf(hueKey);
-    const lv =
-      PEBBLE_LIGHT_VARIANTS[islIdx % PEBBLE_LIGHT_VARIANTS.length] ?? PEBBLE_LIGHT_VARIANTS[0];
+    const lv = /** @type {(typeof PEBBLE_LIGHT_VARIANTS)[number]} */ (
+      PEBBLE_LIGHT_VARIANTS[islIdx % PEBBLE_LIGHT_VARIANTS.length]
+    );
     const orbitColor = hasFail ? "#dc2626" : blockedOnlyCount > 0 ? "#e59e12" : hue.hi;
 
     // Only emit a progress arc when real tasks exist; never invent fixed fallback ratios.
@@ -1364,7 +1365,7 @@ export function renderConstellationCosmos(ctx) {
       blockedOnlyCount,
       canEditProj: isl.canEdit !== false && typeof ctx.onEditProject === "function",
       onQuickDispatchLine: ctx.onQuickDispatchLine,
-      onEditProject: ctx.onEditProject,
+      ...(ctx.onEditProject === undefined ? {} : { onEditProject: ctx.onEditProject }),
       hideTip,
     });
 

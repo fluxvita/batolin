@@ -54,10 +54,22 @@ import {
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
-/** @param {string} tag @param {unknown} text @param {{ multiline?: boolean, className?: string }} [o] */
-const t = (tag, text, o) => textElement(document, tag, text, o);
+/**
+ * @template {keyof HTMLElementTagNameMap} K
+ * @param {K} tag
+ * @param {unknown} text
+ * @param {{ multiline?: boolean, className?: string }} [o]
+ * @returns {HTMLElementTagNameMap[K]}
+ */
+const t = (tag, text, o) =>
+  /** @type {HTMLElementTagNameMap[K]} */ (textElement(document, tag, text, o));
 
-/** @param {string} tag @param {string} [className] */
+/**
+ * @template {keyof HTMLElementTagNameMap} K
+ * @param {K} tag
+ * @param {string} [className]
+ * @returns {HTMLElementTagNameMap[K]}
+ */
 function h(tag, className) {
   const e = document.createElement(tag);
   if (className !== undefined) e.className = className;
@@ -102,12 +114,14 @@ const DELIVERY_TEXT = {
  *   searchQuery?: string,
  *   statusFilter?: "all" | "needs_you" | "active" | "done",
  *   archivedAlerts?: Set<string>,
+ *   rejectedMessages?: Map<string, { reason: string, type: string, seat: string | null }>,
+ *   knownDeviceNames?: Map<string, string>,
  *   onSelect: (id: string | null) => void,
  *   onClear: (seat: string) => void,
  *   onToggleClose: (id: string) => void,
  *   onFocusReply: (seat: string) => void,
  *   onCopy?: (text: string, btn?: HTMLButtonElement | null) => void,
- *   onChooseOption?: (seat: string, o: Record<string, unknown>, opt: import("./graph.js").SeatQuestionOption, btn?: HTMLButtonElement | null) => void,
+ *   onChooseOption?: (seat: string, o: Record<string, unknown>, opt: import("./graph.js").DecisionOption, btn?: HTMLButtonElement | null) => void,
  *   onOpenDecision?: (seat: string, o: Record<string, unknown>) => void,
  *   onCustomizeAvatar?: (seat: string, triggerEl: Element) => void,
  * }} View
@@ -1316,6 +1330,7 @@ export function renderRelations(target, v) {
   nodes.append(node(th, meX, top, "me"));
   svg.append(lines, nodes);
 
+  /** @type {Element[]} */
   const mapNodes = [svg];
   if (rel.parent === null && kids.length === 0) {
     mapNodes.push(t("p", "Standalone thread with no parent or child refs.", { className: "hint" }));

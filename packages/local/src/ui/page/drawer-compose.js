@@ -479,7 +479,7 @@ export async function readPlainTextFile(file, existingPartsBytes = 0, existingPa
     if (typeof file.text === "function") {
       rawText = await file.text();
     } else {
-      rawText = await readBlobTextFallback(/** @type {unknown as Blob} */ (file));
+      rawText = await readBlobTextFallback(/** @type {Blob} */ (/** @type {unknown} */ (file)));
     }
   } catch {
     return { ok: false, error: `Could not read ${quoted(baseName)}.` };

@@ -600,18 +600,20 @@ export function layout(topo, width) {
     inner = W - PAD * 2;
   }
 
-  const isStar = topo.mode === "star" && topo.hub !== null;
-  const hub = isStar
-    ? {
-        x: Math.round(W / 2 - HUB_W / 2),
-        y: PAD + 6,
-        w: HUB_W,
-        h: HUB_H,
-        name: topo.hub.name,
-        obj: topo.hub.obj,
-        device: topo.hub.device,
-      }
-    : null;
+  const starHub = topo.mode === "star" ? topo.hub : null;
+  const isStar = starHub !== null;
+  const hub =
+    starHub !== null
+      ? {
+          x: Math.round(W / 2 - HUB_W / 2),
+          y: PAD + 6,
+          w: HUB_W,
+          h: HUB_H,
+          name: starHub.name,
+          obj: starHub.obj,
+          device: starHub.device,
+        }
+      : null;
 
   const sources = topo.sources.map((obj, i) => ({
     x: isStar ? PAD : PAD + i * (SOURCE_W + 14),
@@ -889,9 +891,9 @@ export function normalizePriority(raw) {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
   const exact = /^(P[012])$/i.exec(trimmed);
-  if (exact !== null) return /** @type {"P0" | "P1" | "P2"} */ (exact[1].toUpperCase());
+  if (exact !== null) return /** @type {"P0" | "P1" | "P2"} */ (String(exact[1]).toUpperCase());
   const tag = /^\[(P[012])(?:\s|\]|:|-)/i.exec(trimmed);
-  if (tag !== null) return /** @type {"P0" | "P1" | "P2"} */ (tag[1].toUpperCase());
+  if (tag !== null) return /** @type {"P0" | "P1" | "P2"} */ (String(tag[1]).toUpperCase());
   return null;
 }
 
@@ -1385,7 +1387,7 @@ export function formatTranscriptTime(rawAt, now = new Date()) {
  *
  * @typedef {{
  *   entry: TranscriptItem,
- *   stepKind: "tool_call" | "tool_result" | "progress",
+ *   stepKind: "batolin" | "user" | "tool_call" | "tool_result" | "progress",
  * }} TranscriptActivityStep
  *
  * @typedef {{
@@ -2915,6 +2917,7 @@ export function territoryLayout(opts) {
  *   cx: number, cy: number, r: number,
  *   seats: StateObject[], workingCount: number, blockedCount: number, waitCount: number,
  *   doneTasks: number, totalTasks: number,
+ *   about?: string | null, pending?: boolean, canEdit?: boolean,
  * }} CosmosIsland
  * @typedef {{
  *   id: string, kind: "device" | "quota", label: string, accountPath?: string, sub: string,
@@ -3385,7 +3388,7 @@ export function constellationLayout(opts) {
       w: resW,
       h: resH,
       level: d.level,
-      local: d.local,
+      ...(d.local === undefined ? {} : { local: d.local }),
       contended: d.contended,
       lines: d.lines,
     });
@@ -3410,7 +3413,7 @@ export function constellationLayout(opts) {
       ...(typeof q.usedPct === "number" ? { usedPct: q.usedPct } : {}),
       ...(q.observedLabel ? { observedLabel: q.observedLabel } : {}),
       ...(q.quotaDetail ? { quotaDetail: q.quotaDetail } : {}),
-      host: q.host,
+      ...(q.host === undefined ? {} : { host: q.host }),
       contended: q.contended,
       lines: q.lines,
     });
@@ -3864,9 +3867,10 @@ export function stepSoftCosmosPhysics(nodes, rawDtSec, center, bounds, opts = {}
   /** @param {{ pinned?: boolean, pinOrder?: number }} node */
   const pinRank = (node) => (node.pinned ? Math.max(0, node.pinOrder ?? 0) : -1);
 
-  /** @type {number[]} */
+  // Every index below n is there, which an array's type does not say.
+  /** @type {{ [i: number]: any }} */
   const fx = new Array(n).fill(0);
-  /** @type {number[]} */
+  /** @type {{ [i: number]: any }} */
   const fy = new Array(n).fill(0);
 
   for (let i = 0; i < n; i++) {

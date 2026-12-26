@@ -917,7 +917,6 @@ export function createOverlayController(deps) {
     }
     if (nextMode !== "expanded") {
       state.replyKey = null;
-      state.rejectKey = null;
       if (
         page.activeDecision !== null ||
         page.activeSpawn !== null ||
@@ -2363,7 +2362,9 @@ export function createOverlayController(deps) {
           if (page.decisionHistory.length === 0) {
             listEl.append(t("div", "No actions in this session yet", { className: "ov-empty" }));
           } else {
-            for (const h of page.decisionHistory.slice(0, 12)) {
+            /** @type {import("./notify.js").DecisionHistoryEntry[]} */
+            const latest = page.decisionHistory.slice(0, 12);
+            for (const h of latest) {
               const row = document.createElement("div");
               row.className = "hist-row";
               row.append(
