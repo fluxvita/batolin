@@ -10,10 +10,14 @@ import { call, PROBLEM_TEXT, startSession } from "./boot.js";
 import { collectMarqueeContainedKeys, pruneStaleSelectedNodes } from "./canvas-camera.js";
 import {
   describeReplyBlocked,
+  extractHandedLogRecord,
+  extractRejectedLogRecord,
+  extractTurnEndedLogRecord,
   handleBoardEnded,
   hasVersionChanged,
   parseCannotAnswer,
   parseUiInfo,
+  recordTurnEnded,
   WRITE_FROM_DETAILS_MESSAGE,
 } from "./capabilities.js";
 import { createCollabViewController } from "./collab-view.js";
@@ -323,6 +327,8 @@ const page = {
   rejectedMessages: new Map(),
   /** @type {Map<string, { messageId: string, line: string, seat: string | null, ts: string }>} */
   handedMessages: new Map(),
+  /** @type {import("./capabilities.js").TurnEndedStore} */
+  turnEndedMessages: new Map(),
   /** @type {string | null} */
   sendingUnavailableReason: null,
   rulesRev: 0,
@@ -1013,7 +1019,7 @@ const collabCtrl = createCollabViewController({
   effectiveHiddenAlertKeys,
   enterSeatAction: (seat, line, btn) => drawerCtrl.enterSeatAction(seat, line, btn),
   clearSeat: (seat) => drawerCtrl.lifecycleSeatAction("seat.clear", seat, page.line ?? ""),
-  openSeatDrawer: (seat) => drawerCtrl.openSeatDrawer(seat),
+  openSeatDrawer: (seat, opts) => drawerCtrl.openSeatDrawer(seat, opts),
   closeThreadLocally: (rootId) => {
     page.closedThreads.add(rootId);
     draw();
@@ -1122,6 +1128,17 @@ async function fetchLineSnapshot(line) {
   if (logRes.ok) {
     const events = logQueryEvents(logRes.result);
     for (const rec of events) {
+      const rej = extractRejectedLogRecord(rec);
+      if (rej !== null)
+        page.rejectedMessages.set(rej.messageId, { ...rej, line: rej.line || line });
+      const handed = extractHandedLogRecord(rec);
+      if (handed !== null) {
+        page.handedMessages.set(handed.messageId, { ...handed, line: handed.line || line });
+      }
+      const ended = extractTurnEndedLogRecord(rec);
+      if (ended !== null) {
+        recordTurnEnded(page.turnEndedMessages, { ...ended, line: ended.line || line });
+      }
       if (
         rec["type"] === "degraded" &&
         rec["reason"] === "reply_blocked" &&
@@ -1342,6 +1359,11 @@ function ingestLogRecord(record, line, live) {
     onHanded: (handed) => {
       page.handedMessages.set(handed.messageId, handed);
       drawerCtrl.syncComposer();
+    },
+    onTurnEnded: (ended) => {
+      recordTurnEnded(page.turnEndedMessages, ended);
+      drawerCtrl.syncComposer();
+      draw();
     },
     onReplyBlockedCause: ({ line: rLine, seat, cause }) => {
       page.replyBlockedCauses.set(`${rLine}\0${seat}`, cause);

@@ -53,7 +53,7 @@ function t(tag, text, o) {
  *   effectiveHiddenAlertKeys: () => Set<string>,
  *   enterSeatAction: (seat: string, line: string, btn?: HTMLButtonElement | null) => Promise<void>,
  *   clearSeat: (seat: string) => Promise<void>,
- *   openSeatDrawer: (seat: string) => void,
+ *   openSeatDrawer: (seat: string, opts?: { line?: string, tab?: "overview" | "transcript" }) => void,
  *   closeThreadLocally: (rootId: string) => void,
  *   getForYouThreadState?: () => import("./threads.js").ForYouThreadState | null,
  *   draw: () => void,
@@ -126,6 +126,8 @@ export function createCollabViewController(deps) {
       knownDeviceNames: page.knownDeviceNames,
       deliveries: new Map(),
       rejectedMessages: page.rejectedMessages,
+      turnEndedMessages: page.turnEndedMessages,
+      allMessages: page.messages,
       rules: page.rules,
       localDevice: page.localDevice,
       me: page.me,
@@ -140,6 +142,11 @@ export function createCollabViewController(deps) {
       onClear: (/** @type {string} */ seat) => void deps.clearSeat(seat),
       onToggleClose: (/** @type {string} */ id) => deps.closeThreadLocally(id),
       onFocusReply: (/** @type {string} */ seat) => deps.openSeatDrawer(seat),
+      onOpenTranscript: (/** @type {string} */ seat) =>
+        deps.openSeatDrawer(seat, {
+          ...(page.line ? { line: page.line } : {}),
+          tab: "transcript",
+        }),
     };
 
     const visibleRoots = filterThreads(allRoots, page.collabSearch, page.collabStatus, threadsMap);

@@ -12,14 +12,18 @@
 import {
   buildPersonPublishParams,
   CANNOT_ANSWER_WARNING,
+  canShowSeatConversation,
   DELIVER_NOW_NOTE,
   describeReplyBlocked,
   extractHandedLogRecord,
   extractRejectedLogRecord,
+  extractTurnEndedLogRecord,
   formatDeliveryLimitNotice,
   formatForeignSeatNote,
   formatPersonPublishError,
   formatRejectedReason,
+  getTurnEndedForSeat,
+  hasArrivedReplyToMessage,
   isSendingUnavailableError,
   PERMISSION_WAIT_NOTE,
   parseCannotAnswer,
@@ -28,9 +32,11 @@ import {
   RELAYED_SENT_MESSAGE,
   RELAYED_TAKEN_MESSAGE,
   RELAYED_WAITING_MESSAGE,
+  recordTurnEnded,
   rememberSeatDeviceName,
   resolveSeatSandbox,
   SENDING_UNAVAILABLE_MESSAGE,
+  TURN_ENDED_NO_ANSWER_MESSAGE,
 } from "./capabilities.js";
 import {
   applyInlineMentionCompletion,
@@ -325,9 +331,18 @@ export function createSeatDrawerController(deps) {
         if (!page.handedMessages.has(handed.messageId)) updated = true;
         page.handedMessages.set(handed.messageId, { ...handed, line: handed.line || line });
       }
+      const ended = extractTurnEndedLogRecord(rec);
+      if (ended !== null && page.turnEndedMessages instanceof Map) {
+        if (recordTurnEnded(page.turnEndedMessages, { ...ended, line: ended.line || line })) {
+          updated = true;
+        }
+      }
     }
-    if (updated && page.queueSeat !== null && drawerLine() === line) {
-      syncComposer();
+    if (updated) {
+      if (page.queueSeat !== null && drawerLine() === line) {
+        syncComposer();
+      }
+      deps.draw();
     }
     return updated;
   }
@@ -336,6 +351,71 @@ export function createSeatDrawerController(deps) {
   async function refreshOpenDrawerSentEvents(line, seat) {
     if (seat === "") return;
     await refreshLineSentEvents(line);
+  }
+
+  /**
+   * Opens or focuses `seat`'s Conversation (`seat.transcript.follow`) tab in the Seat Drawer (#780).
+   * @param {string} targetSeat
+   * @param {string | null} [targetLine]
+   */
+  function openSeatConversation(targetSeat, targetLine = drawerLine()) {
+    const resolvedLine = targetLine && targetLine !== "" ? targetLine : page.line;
+    if (page.queueSeat === targetSeat && drawerLine() === resolvedLine) {
+      if (page.transcriptId === null || page.transcriptSeat !== targetSeat) {
+        followSeatTranscript(targetSeat, resolvedLine);
+      }
+      setDrawerTab("transcript");
+      const txTab = document.getElementById("drawer-tab-transcript");
+      if (txTab instanceof HTMLElement && !txTab.hidden) txTab.focus();
+      const txPane = document.getElementById("drawer-transcript-pane");
+      if (txPane instanceof HTMLElement && typeof txPane.scrollIntoView === "function") {
+        txPane.scrollIntoView({ block: "nearest" });
+      }
+      return;
+    }
+    openSeatDrawer(targetSeat, {
+      ...(resolvedLine ? { line: resolvedLine } : {}),
+      tab: "transcript",
+    });
+  }
+
+  /**
+   * Returns true when `(messageId, line, seat)` has a `turn_ended` record without any arrived
+   * `reply_to === messageId` answer, on a local seat whose conversation the page can show (#780).
+   * @param {string} messageId
+   * @param {string | null} line
+   * @param {string} seat
+   * @param {{
+   *   isMultiRecipient?: boolean,
+   *   extraReplies?: Iterable<{ id?: string | null, replyTo?: string | null, seat?: string | null }> | null,
+   * }} [opts]
+   * @returns {boolean}
+   */
+  function isTurnEndedWithoutAnswer(messageId, line, seat, opts = {}) {
+    if (messageId === "" || seat === "") return false;
+    if (page.rejectedMessages?.has(messageId) === true) return false;
+    if (sentCheckState.get(messageId)?.state === "refused") return false;
+    if (getTurnEndedForSeat(page.turnEndedMessages, messageId, seat, line) === null) return false;
+    const o = drawerObject(line, seat);
+    if (
+      !canShowSeatConversation(o, {
+        localDevice: page.localDevice,
+        me: page.me,
+        adapters: adaptersList(),
+        knownDeviceNames: page.knownDeviceNames,
+        line,
+        seat,
+      })
+    ) {
+      return false;
+    }
+    const lineMsgMap = messagesForLine(line);
+    return !hasArrivedReplyToMessage(messageId, lineMsgMap?.values(), {
+      seat,
+      ...(opts.isMultiRecipient === true ? { isMultiRecipient: true } : {}),
+      rejectedMessages: page.rejectedMessages,
+      ...(opts.extraReplies ? { extraReplies: opts.extraReplies } : {}),
+    });
   }
 
   /** @param {string | null} line @param {string} seat @param {boolean} forceRefresh */
@@ -1017,6 +1097,8 @@ export function createSeatDrawerController(deps) {
     const repliesById = new Map();
     if (msgs !== null && items.length > 0) {
       for (const m of msgs.values()) {
+        const repId = typeof m["id"] === "string" ? m["id"] : "";
+        if (repId !== "" && page.rejectedMessages?.has(repId) === true) continue;
         const subj = typeof m["subject"] === "string" ? m["subject"] : "";
         const replyTo = typeof m["reply_to"] === "string" ? m["reply_to"] : "";
         const from = /** @type {{ kind?: unknown, name?: unknown } | undefined} */ (m["from"]);
@@ -1320,6 +1402,29 @@ export function createSeatDrawerController(deps) {
           });
           if (extrasEl !== null) li.append(extrasEl);
 
+          const showTurnEnded =
+            !hasReply &&
+            rej === null &&
+            sentStatus?.state !== "refused" &&
+            isTurnEndedWithoutAnswer(item.id, line, item.seat, {
+              isMultiRecipient: (item.also_to?.length ?? 0) > 0,
+            });
+          if (showTurnEnded) {
+            const turnBtn = document.createElement("button");
+            turnBtn.type = "button";
+            turnBtn.className = "msg-turn-ended";
+            turnBtn.setAttribute("data-turn-ended-for", item.id);
+            turnBtn.setAttribute("data-turn-ended-seat", item.seat);
+            turnBtn.append(
+              iconEl(document, "transcript", { size: 11 }),
+              t("span", TURN_ENDED_NO_ANSWER_MESSAGE),
+            );
+            turnBtn.addEventListener("click", () => {
+              openSeatConversation(item.seat, line);
+            });
+            li.append(turnBtn);
+          }
+
           if (hasReply) {
             const repWrap = document.createElement("div");
             repWrap.className = "drawer-sent-replies";
@@ -1339,7 +1444,7 @@ export function createSeatDrawerController(deps) {
             li.append(repWrap);
           }
           const sigKey = `${key}\0${item.id}`;
-          const nextSig = `${metaText}\0${replies.length}`;
+          const nextSig = `${metaText}\0${replies.length}\0${showTurnEnded ? 1 : 0}`;
           if (lastSentRowSig.get(sigKey) !== nextSig) {
             lastSentRowSig.set(sigKey, nextSig);
             scrollTarget = li;
@@ -3721,6 +3826,7 @@ export function createSeatDrawerController(deps) {
     setSeatDraft,
     isSeatInFlight,
     getSentOutcome,
+    isTurnEndedWithoutAnswer,
     refreshLineSentEvents,
     publishToSeat,
     openLinkConfirm,
