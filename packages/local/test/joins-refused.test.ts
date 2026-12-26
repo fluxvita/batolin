@@ -27,7 +27,7 @@ test("what is said of a session that is not back in its seat", () => {
   );
   assert.match(
     joinRefusedLine(refused("left"), null, "en"),
-    /left the seat itself.*batolin join team:dev in it/,
+    /named like a seat, and is none: it left; the seat is still there: batolin join team:dev in it/,
   );
   assert.match(
     joinRefusedLine(refused("line_missing"), null, "en"),

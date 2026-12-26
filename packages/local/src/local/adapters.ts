@@ -29,7 +29,13 @@ import type { RequestContext, Stream, StreamHandler } from "./connections.ts";
 import type { Batch, DeliveryPort } from "./delivery.ts";
 import type { ClaimedHow } from "./format.ts";
 import type { HostSession, HostSessions } from "./host-sessions.ts";
-import { JoinedSessions, type JoinPort, type JoinRefusal, SETTLE_MS } from "./joined-sessions.ts";
+import {
+  JoinedSessions,
+  type JoinPort,
+  type JoinRefusal,
+  type JoinRefused,
+  SETTLE_MS,
+} from "./joined-sessions.ts";
 import { seatNamed, stillLeft } from "./joins.ts";
 import { LookFor } from "./look-for.ts";
 import { editDistance, othersThan } from "./near-names.ts";
@@ -48,6 +54,7 @@ import type { Identities, InstanceRecord, RecordedSession } from "./store/identi
 import type { DepartureRecord, JoinRecord } from "./store/joins.ts";
 import type { Store } from "./store/store.ts";
 import { accountOnly, canonical, notTakenIn, takenIn } from "./taken-in.ts";
+import { type WasSeat, wasSeat } from "./was-seat.ts";
 
 /** An instance's account environment (4.14 "账号环境"). */
 export type HostEnv = Record<string, string>;
@@ -99,6 +106,8 @@ export interface OpenSession {
   seat: { line: string; seat: string } | null;
   /** Why no seat can be given to it (seat.rebind), or null when one can. */
   why_not: "is_seat" | "started_by_batolin" | "host_off" | null;
+  /** The seat it is still named for, and is not any more. */
+  was_seat?: WasSeat;
 }
 
 /** Whose seat a session that joined took, closed for long (4.14 `taken_from`). */
@@ -191,6 +200,9 @@ interface Attached {
   /** The scan set last sent, as JSON. */
   scan: string;
 }
+
+/** How long a session that has to ask is not told again that it is not a seat (4.2). */
+const TOLD_AGAIN_MS = 24 * 60 * 60 * 1000;
 
 export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   private readonly o: AdaptersOptions;
@@ -663,7 +675,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   takenFrom(
     [line, seat]: readonly [string, string],
     instance: InstanceRecord,
-    why: "left" | "rebound",
+    why: "left" | "rebound" | "unregistered",
     start: RecordedStart | null = instance.hostStart,
   ): void {
     const { host, sessionId, hostEnv } = instance;
@@ -679,6 +691,44 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       ...{ name: s?.name ?? instance.claimedName, pid: instance.hostPid },
       ...{ pidStart: startText(start), seen: this.now(), line, seat, why },
     });
+  }
+
+  /**
+   * A seat was unregistered: for its session that is leaving it (4.2 "离开"), or a session named for the
+   * seat would be claimed as it again at the next list: a closed one too, where its host lists those
+   * (Antigravity). The same for any other listed by that name now; one that waits for the seat, having
+   * joined it, takes it still (nextFor). Not a session that has become another seat since. Its last
+   * session, when it is listed; null otherwise. Whether it is open is not known in every host.
+   */
+  leftByUnregister(
+    line: string,
+    seat: string,
+    instance: InstanceRecord | null,
+  ): { host: string; session_name: string | null } | null {
+    const { identities, joins } = this.o.store;
+    const free = (host: string, sessionId: string) =>
+      // One batolin started comes and goes with its launcher (4.8). Of the other two either would do
+      // for a session that joined and is open: each is there for the one the other does not know.
+      !identities.startedSession(host, sessionId) &&
+      !identities.liveInstancesOf(host).some((x) => x.instance.sessionId === sessionId) &&
+      this.joinOf(host, sessionId) === null;
+    for (const [host, list] of this.listed) {
+      for (const s of list.filter(
+        (s) => s.name === `${line}:${seat}` && free(host, s.session_id),
+      )) {
+        joins.leave({
+          ...{ host, account: this.accountOf(host, s), sessionId: s.session_id, name: s.name },
+          ...{ pid: s.pid, pidStart: null, seen: this.now(), line, seat, why: "unregistered" },
+        });
+      }
+    }
+    const { host, sessionId } = instance ?? { host: null, sessionId: null };
+    if (instance === null || host === null || sessionId === null || !free(host, sessionId)) {
+      return null;
+    }
+    this.takenFrom([line, seat], instance, "unregistered");
+    const s = this.listed.get(host)?.find((x) => x.session_id === sessionId);
+    return s === undefined ? null : { host, session_name: s.name };
   }
 
   /**
@@ -783,6 +833,107 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       const start = readStart(d.pidStart);
       return d.pid === hostPid && (start === null || sameStart(start, hostStart));
     });
+  }
+
+  /**
+   * The seat this session is still named for, and is not any more (4.14 `was_seat`): its name as its
+   * host lists it, or as it was then when no list has it yet (a hook at its start).
+   */
+  wasSeat(host: string, sessionId: string): WasSeat | null {
+    const { identities, joins, messaging } = this.o.store;
+    if (identities.liveInstancesOf(host).some((x) => x.instance.sessionId === sessionId)) {
+      return null;
+    }
+    const s = this.listed.get(host)?.find((x) => x.session_id === sessionId);
+    const mine = (r: { sessionId: string; account: string }) =>
+      r.sessionId === sessionId && (s === undefined || r.account === this.accountOf(host, s));
+    const departure = joins.departuresOf(host).find(mine) ?? null;
+    const record = joins.ofHost(host).find(mine) ?? null;
+    const name = s === undefined ? (record?.name ?? departure?.name ?? null) : s.name;
+    return wasSeat(departure, record, name, {
+      held: (line, seat) => {
+        const instance = identities.seat(line, seat)?.instance ?? null;
+        return instance !== null && instance.ended === null;
+      },
+      waiting: (line, seat) =>
+        identities.seat(line, seat) === null
+          ? null
+          : // Without batolin's own notices: what somebody sent it.
+            messaging.queueOf(line, seat, ["queued"]).filter((d) => d.sender !== "system").length,
+    });
+  }
+
+  /**
+   * local.status `joins_refused` (4.14), each still named for its seat with how that seat is now. Not
+   * one whose host does not tell whether it is open: closed ones would stay there for good.
+   */
+  joinsRefused(): JoinRefused[] {
+    return this.joined.refused().flatMap((r) => {
+      const was = this.wasSeat(r.host, r.session_id);
+      if (was === null) return [r];
+      const s = this.listed.get(r.host)?.find((x) => x.session_id === r.session_id);
+      if (s?.pid === null && s.may_be_open) return [];
+      const { reason, at, held, waiting } = was;
+      return [{ ...r, reason, at, held, waiting }];
+    });
+  }
+
+  /**
+   * Its person does not want the seat back that this session is still named for: kept, so that it is
+   * not asked again (4.2 "离开"). The seat; null when it is named for none it was.
+   */
+  askNoMore({ host, sessionId }: RecordedSession): { line: string; seat: string } | null {
+    const was = host === null || sessionId === null ? null : this.wasSeat(host, sessionId);
+    if (host === null || sessionId === null || was === null) return null;
+    const departure = this.departureOf(host, sessionId, was);
+    if (departure !== null) this.o.store.joins.leave({ ...departure, askedNoMore: true });
+    return { line: was.line, seat: was.seat };
+  }
+
+  /**
+   * Whether a session is to be told now that it is not the seat it is named for (4.14
+   * session.tell_was_seat): once in TOLD_AGAIN_MS, and never when its person wants no more of it.
+   * That it was told is kept before it is: read and written with nothing in between, so that of
+   * several hooks that ask at once one is answered yes.
+   */
+  tellWasSeat({ host, sessionId }: RecordedSession): boolean {
+    const was = host === null || sessionId === null ? null : this.wasSeat(host, sessionId);
+    if (host === null || sessionId === null || was === null || was.asked_no_more) return false;
+    const departure = this.departureOf(host, sessionId, was);
+    const now = this.now();
+    const told = departure?.toldAt ?? null;
+    // A clock set back does not keep it silent.
+    if (departure === null || (told !== null && told <= now && now - told < TOLD_AGAIN_MS)) {
+      return false;
+    }
+    try {
+      this.o.store.joins.leave({ ...departure, toldAt: now });
+    } catch (e) {
+      // Not said rather than said at every turn.
+      this.o.log?.(
+        `${sessionId}: not told that it is no seat, for that could not be kept: ${String(e)}`,
+      );
+      return false;
+    }
+    return true;
+  }
+
+  /** What is kept of a session that is not the seat `was`, as one that left it. */
+  private departureOf(
+    host: string,
+    sessionId: string,
+    { line, seat }: { line: string; seat: string },
+  ): DepartureRecord | null {
+    const { joins } = this.o.store;
+    const record = joins.ofHost(host).find((r) => r.sessionId === sessionId);
+    if (record === undefined) {
+      return joins.departuresOf(host).find((d) => d.sessionId === sessionId) ?? null;
+    }
+    const { account, name, pid, pidStart } = record;
+    return {
+      ...{ host, account, sessionId, name, pid, pidStart, line, seat },
+      ...{ seen: this.now(), why: "superseded" },
+    };
   }
 
   /** A session by its record is another seat for this run (BATOLIN_SEAT, 4.2): it leaves this one. */
@@ -1231,6 +1382,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
         if (s.pid === null && s.status === null && !s.may_be_open) continue;
         const { claimed } = this.hostSession(host, s);
         const state = this.sessionState(host, s.session_id);
+        const was = claimed === null ? this.wasSeat(host, s.session_id) : null;
         all.push({
           host,
           session_id: s.session_id,
@@ -1247,6 +1399,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
                 : o.hostOff(host)
                   ? "host_off"
                   : null,
+          ...(was === null ? {} : { was_seat: was }),
         });
       }
     }

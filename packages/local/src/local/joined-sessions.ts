@@ -61,6 +61,7 @@ export type JoinRefusal =
   | "admin"
   | "superseded"
   | "rebound"
+  | "unregistered"
   | "left";
 
 /** 4.14 local.status `joins_refused`. */
@@ -71,6 +72,10 @@ export interface JoinRefused {
   line: string;
   seat: string;
   reason: JoinRefusal;
+  /** Of one named for the seat still: when it left or lost it, and how the seat is (`was_seat`). */
+  at?: string | null;
+  held?: boolean;
+  waiting?: number | null;
 }
 
 /** The most of them local.status gives (4.14). */
@@ -158,7 +163,8 @@ export class JoinedSessions {
       if (s === undefined || line === null || seat === null || why === null) continue;
       if (s.name !== `${line}:${seat}` || this.port.seatOf(d) !== null) continue;
       if (refused.length >= REFUSED_MAX) break;
-      refused.push({ host, session_id: d.sessionId, name: s.name, line, seat, reason: why });
+      const at = new Date(d.seen).toISOString();
+      refused.push({ host, session_id: d.sessionId, name: s.name, line, seat, reason: why, at });
     }
     for (const { line, seat, records: queue } of judgeJoins(left, view).waiting) {
       for (const r of queue) {

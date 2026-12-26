@@ -23,6 +23,7 @@ import * as shared from "../src/cli/words/shared.ts";
 import * as start from "../src/cli/words/start.ts";
 import * as startQuestions from "../src/cli/words/start-questions.ts";
 import * as status from "../src/cli/words/status.ts";
+import * as wasSeat from "../src/cli/words/was-seat.ts";
 import { nextStep } from "../src/hub/lan/accept-record.ts";
 import { rulesChanges } from "../src/hub/proposals/rules-diff.ts";
 import { contentOf, drawnIn, kept, SAMPLES } from "./confirm-samples.ts";
@@ -58,6 +59,7 @@ const CATALOGUES: Record<
   start,
   "start-questions": startQuestions,
   status,
+  "was-seat": wasSeat,
 };
 const textsOf = (e: English) => (typeof e === "string" ? [e] : [e.one, e.other]);
 /** The 0-9 of the characters a name may have are no numbers; 10-20 and 0-95 are. */
@@ -82,6 +84,7 @@ const AS_THEY_ARE = new Set([
   "doctor.plugin_home",
   "doctor.where_waits",
   "several.lines",
+  "shared.was_on",
 ]);
 
 describe("what a person reads, in both languages (0054)", () => {

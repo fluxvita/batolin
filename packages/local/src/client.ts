@@ -296,6 +296,8 @@ export class Client {
   readonly lineChoice: LineChoice;
   /** The seat this session joined, which went to another while it was closed (4.2); as it came. */
   readonly superseded: unknown;
+  /** The seat this session is still named for, and is not any more (4.14 `was_seat`); as it came. */
+  readonly wasSeat: unknown;
   /** This session's line and seat, removed under it and said once (4.13 `line_removed`); as it came. */
   readonly lineRemoved: unknown;
   /** Whether the local process knows `client.agent`, which was sent; an older one passes it over. */
@@ -313,6 +315,7 @@ export class Client {
     reserved: boolean,
     lineChoice: LineChoice,
     superseded: unknown,
+    wasSeat: unknown,
     lineRemoved: unknown,
     agent: boolean,
     session: unknown,
@@ -325,6 +328,7 @@ export class Client {
     this.reserved = reserved;
     this.lineChoice = lineChoice;
     this.superseded = superseded;
+    this.wasSeat = wasSeat;
     this.lineRemoved = lineRemoved;
     this.agent = agent;
     this.session = session;
@@ -414,6 +418,7 @@ export class Client {
           : null,
       },
       reply["superseded"] ?? null,
+      reply["was_seat"] ?? null,
       reply["line_removed"] ?? null,
       reply["agent"] === true,
       reply["session"] ?? null,
