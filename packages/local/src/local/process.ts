@@ -1493,6 +1493,11 @@ export class LocalProcess {
             : statsHandlers({
                 store,
                 parties: (line) => this.rules?.rules(line).parties ?? NO_PARTIES,
+                self: (line) => {
+                  const { cloudLines: lines } = store;
+                  // Not known who: only on a line shared with others does it matter.
+                  return partyOfUser({ lines }, line, lines.selfUser() ?? "");
+                },
                 seatNames: (line) => this.status?.seatNames(line) ?? [],
                 gatherMs: (extra.gather ?? GATHER_MS).idle,
                 keptMs: () => store.retention().eventsMs,

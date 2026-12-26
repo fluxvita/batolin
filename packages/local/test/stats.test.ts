@@ -8,10 +8,12 @@ import { describe, it } from "node:test";
 import { statsPage, took } from "../src/cli/commands/stats.ts";
 import { width } from "../src/cli/picker.ts";
 import { statsWords } from "../src/cli/words/stats.ts";
+import { unknownUser } from "../src/cloud/parties.ts";
 import { GATHER_MS } from "../src/local/delivery.ts";
+import { localParts } from "../src/local/process.ts";
 import { type Stats, statsOf, timesOf, waitedFor } from "../src/local/stats.ts";
 import type { Store } from "../src/local/store/store.ts";
-import { assertNotRoot } from "./helpers.ts";
+import { assertNotRoot, identity, inProcessWithStore, Sandbox } from "./helpers.ts";
 import { code, ok, world } from "./world.ts";
 
 assertNotRoot();
@@ -53,11 +55,11 @@ it("half within, and nine in ten: none of too few", () => {
 });
 
 /** Messages put into a store as they came and went, at times of the test's own. */
-function log(store: Store) {
+function log(store: Store, line = "default") {
   const db = (store as unknown as { db: DatabaseSync }).db;
   let n = 0;
   const event = (ms: number, type: string, more: Record<string, string | number>) => {
-    const row = { ts: at(ms), type, line: "default", ...more };
+    const row = { ts: at(ms), type, line, ...more };
     const keys = Object.keys(row);
     db.prepare(
       `INSERT INTO events (${keys.join(", ")}) VALUES (${keys.map(() => "?").join(", ")})`,
@@ -76,13 +78,13 @@ function log(store: Store) {
     if (more.gone !== true) {
       db.prepare(
         `INSERT INTO messages (id, line, ts, subject, from_kind, from_name, origin, deliver, reply_to, refs, body)
-         VALUES (?, 'default', ?, ?, 'seat', ?, 'session', 'now', ?, '[]', 'a secret')`,
-      ).run(id, at(accepted), subject, by, more.reply_to ?? null);
+         VALUES (?, ?, ?, ?, 'seat', ?, 'session', 'now', ?, '[]', 'a secret')`,
+      ).run(id, line, at(accepted), subject, by, more.reply_to ?? null);
       if (queued !== null)
         db.prepare(
           `INSERT INTO deliveries (message_id, line, seat, sender, bytes, ceiling, stage, updated, queued_at)
-           VALUES (?, 'default', ?, ?, 1, 'now', 'handed', ?, ?)`,
-        ).run(id, to, `seat:${by}`, at(accepted), at(queued));
+           VALUES (?, ?, ?, ?, 1, 'now', 'handed', ?, ?)`,
+        ).run(id, line, to, `seat:${by}`, at(accepted), at(queued));
     }
     if (handed !== null)
       event(handed, "handed", {
@@ -146,7 +148,12 @@ describe("log.stats (4.14)", () => {
     sent("ops", "fe", [-2 * DAY, -2 * DAY, -2 * DAY + 5]);
 
     const o = {
-      ...{ store: w.store, parties: () => ({ collaborators: [] }), gatherMs: 1_500 },
+      ...{
+        store: w.store,
+        parties: () => ({ collaborators: [] }),
+        self: () => null,
+        gatherMs: 1_500,
+      },
       ...{ seatNames: () => ["fe", "ops"], now: () => T + 2_000_000 },
     };
     const s = await statsOf(o, "default", T - DAY);
@@ -187,25 +194,72 @@ describe("log.stats (4.14)", () => {
     assert.deepEqual([s.gather_ms, GATHER_MS.idle], [0, 1_500]);
   });
 
-  // Fails if other people's seats are named, or told apart, to one who shares a line with them.
+  // Fails if whom this computer is of is asked of anything but what the hub said: with no seat here,
+  // a collaborator was taken for the owner, and told the names of the owner's seats.
+  it("a collaborator's computer, without a seat: by the user the hub says it is", async (t) => {
+    const sb = new Sandbox(t);
+    const local = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
+    await local.start(identity(sb.home));
+    const { store } = local;
+    assert.ok(store);
+    log(store, "ops").sent("boss", "ann-fe", [0, 0, 1_600]);
+    const lines = store.cloudLines;
+    lines.claim("https://hub.example.com", "A".repeat(43));
+    lines.setJoined(["ops"]);
+    lines.put({
+      ...{ line: "ops", version: 1, retention_days: 14, rulesProblem: null, subscriptions: [] },
+      rulesText: JSON.stringify({ version: 3 }),
+      // Hers on another computer: the hub says so.
+      names: [{ kind: "seat", name: "ann-fe", device: null, holder: 1, user: "lan:ann" }],
+      ...{ view: "collaborator", owner: "lan:boss" },
+      collaborators: [{ user: "lan:ann", name: "Ann", prefix: "ann-" }],
+    });
+    const op = await sb.raw();
+    t.after(() => op.close());
+    await op.helloReply({ line: "ops" });
+    const asked = async () => {
+      const s = ok(await op.request("log.stats", { from: at(-DAY) })) as unknown as Stats;
+      return s.pairs.map((p) => [p.from.kind, p.to.kind]);
+    };
+    lines.setSelfUser("lan:ann");
+    assert.deepEqual(await asked(), [["others", "seat"]], "the owner's not named, hers is");
+    lines.setSelfUser(null);
+    assert.deepEqual(await asked(), [["others", "others"]], "not known who");
+  });
+
+  // Fails if other people's seats are named, or told apart, to one who shares a line with them: the
+  // owner's to a collaborator too, also where they have no seat here; or one that nobody is known to
+  // have, or any when it is not known who this is. Or if one's own on another computer are not.
   it("other people's seats are one", async (t) => {
     const w = await world(t);
     const { sent } = log(w.store);
-    for (const by of ["bob-api", "bob-qa"]) sent(by, "fe", [0, 0, 1_600]);
-    sent("fe", "bob-qa", [5_000, null, null]);
-    const s = await statsOf(
-      {
-        ...{ store: w.store, gatherMs: 1_500, seatNames: () => ["fe"], now: () => T + DAY / 2 },
-        parties: () => ({ collaborators: [{ user: "lan:bob", prefix: "bob" }] }) as never,
-      },
-      ...(["default", T - DAY] as const),
-    );
-    const others = { kind: "others", name: null };
-    assert.deepEqual(s.pairs, [
-      { from: others, to: { kind: "seat", name: "fe" }, n: 2 },
-      { from: { kind: "seat", name: "fe" }, to: others, n: 1 },
-    ]);
-    assert.doesNotMatch(JSON.stringify(s), /bob/);
+    sent("boss", "ann-fe", [0, 0, 1_600]);
+    sent("ann-fe", "ann-far", [5_000, null, null]);
+    sent("bob-qa", "boss", [6_000, null, null]);
+    sent("new", "boss", [7_000, null, null]);
+    const ann = "lan:ann";
+    const collaborators = [
+      { user: ann, prefix: "ann-" },
+      { user: "lan:bob", prefix: "bob-" },
+    ];
+    const ownerOf = (name: string) =>
+      name === "new"
+        ? unknownUser(name)
+        : (collaborators.find((c) => name.startsWith(c.prefix))?.user ?? null);
+    const seen = async (self: string | null | undefined, here: string[]) => {
+      const o = { store: w.store, gatherMs: 1_500, now: () => T + DAY / 2, self: () => self };
+      const more = { parties: () => ({ collaborators, ownerOf }), seatNames: () => here };
+      const s = await statsOf({ ...o, ...more }, "default", T - DAY);
+      const as = (p: Stats["pairs"][number]["from"]) => p.name ?? p.kind;
+      return s.pairs.map((p) => `${as(p.from)} → ${as(p.to)} ${p.n}`).sort();
+    };
+    const hers = ["ann-fe → ann-far 1", "others → ann-fe 1", "others → others 2"];
+    assert.deepEqual(await seen(ann, ["ann-fe"]), hers);
+    assert.deepEqual(await seen(ann, []), hers, "her last seat here removed");
+    const boss = ["boss → others 1", "others → boss 2", "others → others 1"];
+    assert.deepEqual(await seen(null, ["boss"]), boss);
+    assert.deepEqual(await seen(null, []), boss);
+    assert.deepEqual(await seen(undefined, []), ["others → others 4"], "not known who");
   });
 });
 

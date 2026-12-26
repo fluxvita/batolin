@@ -67,6 +67,11 @@ export interface Stats {
 export interface StatsOptions {
   store: Store;
   parties: (line: string) => Parties;
+  /**
+   * Which of them this computer's person is (cloud/parties.ts partyOfUser): null the line's owner;
+   * undefined when that is not known.
+   */
+  self: (line: string) => string | null | undefined;
   /** The seats on this computer (Status.seatNames). */
   seatNames: (line: string) => string[];
   gatherMs: number;
@@ -131,9 +136,11 @@ export async function statsOf(o: StatsOptions, line: string, from: number): Prom
   const log = await store.statsLog(line, since);
   const here = new Set(o.seatNames(line));
   const parties = o.parties(line);
-  // A seat here is this person's, and so is one named as they are.
-  const mine = here.size === 0 ? null : partyOf([...here][0] as string, parties);
-  const isOthers = (name: string) => !here.has(name) && partyOf(name, parties) !== mine;
+  // By who this computer's person is, never by a seat: there may be none here, or one not known yet
+  // whose it is. A name that nobody is known to have is another's.
+  const self = o.self(line);
+  const isOthers = (name: string) =>
+    !here.has(name) && (self === undefined || partyOf(name, parties) !== self);
 
   const seen = new Map<string, Seen[]>();
   const limited = new Set<string>();
