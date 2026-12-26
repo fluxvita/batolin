@@ -16,7 +16,7 @@ export const seatUnregister: Command = {
     const client = await ctx.connect();
     const r = (await client.request("seat.unregister", { seat })) as {
       taken_by?: { session_name: string | null } | null;
-      /** Its session, when its host lists it still (an older batolin does not say). */
+      /** The session that was it, open or closed (an older batolin says none, or only a listed one). */
       session?: { host: string; session_name: string | null } | null;
     };
     const by = r.taken_by;
@@ -34,7 +34,8 @@ export const seatUnregister: Command = {
         ...(its == null
           ? []
           : [
-              `its session${named(its.session_name)} is no seat any more, and its name does not make it one again`,
+              // Of one named otherwise its name says nothing of a seat.
+              `its session${named(its.session_name)} is no seat any more${its.session_name === `${line}:${seat}` ? ", and its name does not make it one again" : ""}`,
             ]),
       ]
         .join("; ")
