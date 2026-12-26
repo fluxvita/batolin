@@ -334,7 +334,7 @@ export async function main(
             autospawn: options.autospawn ?? true,
             stoppingWaitMs: options.stoppingWaitMs ?? LOCAL_STOP_WAIT_MS,
             ...(options.ignoreDisabled === true ? { ignoreDisabled: true } : {}),
-            ...slowStart(io.stderr, globals.json, say),
+            ...slowStart(io.stderr, globals.json, say, () => ctx.language("stderr")),
             signal,
             ...(hint === null ? {} : { sessionHint: hint }),
             ...(credential === undefined || credential === "" ? {} : { credential }),
@@ -347,7 +347,10 @@ export async function main(
       const told = await worthTelling(client.cloudNotices, resolveHome(io.env), () =>
         thisDevice(client, signal),
       );
-      if (told.length > 0) io.stderr.write(noticesText(told, upstreamForEnv(io.env)));
+      if (told.length > 0) {
+        const language = await ctx.language("stderr");
+        io.stderr.write(noticesText(told, upstreamForEnv(io.env), language));
+      }
       // 4.13: the line removed under this session, said once, beside the command's own output.
       const gone = lineGoneOf(client.lineRemoved);
       if (gone !== null) io.stderr.write(`batolin: ${gone}\n`);

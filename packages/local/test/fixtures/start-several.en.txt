@@ -185,7 +185,47 @@ Later: batolin device lines add <line>
 │
 ◇  Lines  this computer takes part in all your lines: team, lab
 │
-◇  No line added  batolin device lines add <line> any time
+
+# in one already, no other wanted
+◇  This computer has joined the hub
+│
+?
+Which other lines does this computer take part in? In already: team
+A line is a group of sessions that message each other, for example one per project.
+  [ ] lab
+  (none more)
+Later: batolin device lines add <line>
+◇  No line added: this computer takes part in team  batolin device lines add <line> any time
+│
+
+# in one already, another added
+◇  This computer has joined the hub
+│
+?
+Which other lines does this computer take part in? In already: team
+A line is a group of sessions that message each other, for example one per project.
+  [ ] lab
+  (none more)
+Later: batolin device lines add <line>
+◇  This computer takes part in lab
+│
+?
+Make lab your default line?
+Commands you type use it when you don't name another.
+  - Yes | default
+  - No, keep default
+Later: batolin line use lab
+
+# in one already, the hub lists none
+◇  This computer has joined the hub
+│
+?
+Which other lines does this computer take part in? In already: team
+A line is a group of sessions that message each other, for example one per project. Its name as the other computer has it; Enter alone for none now.
+  > 
+Later: batolin device lines add <line>
+  ! a line name is [a-z0-9_-]+, at most 64 bytes
+◇  No line added: this computer takes part in team  batolin device lines add <line> any time
 │
 
 # a public cloud's

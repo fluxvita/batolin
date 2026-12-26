@@ -391,6 +391,20 @@ export class BuiltinAdapters {
     return this.o.hosts.includes(host) && this.active(host) && this.o.enabled(host);
   }
 
+  /**
+   * A host whose command was not found is looked for again, and its adapter started if it is there
+   * now: asked for how they stand, so that what is said is so. The first `batolin start` records what
+   * it finds outside PATH (hosts.json) after this process began, and with nothing changed in
+   * config.json the next check could be a minute away.
+   */
+  lookAgain(): void {
+    if (!this.began || this.stopped) return;
+    for (const host of this.o.hosts) {
+      const s = this.slots.get(host);
+      if (s?.unavailable === true && s.child === null && this.o.available(host)) this.run(host);
+    }
+  }
+
   states(): BuiltinState[] {
     // One still stopping after it was made inactive is listed until it is gone.
     const listed = this.o.hosts.filter((h) => this.active(h) || this.slots.get(h)?.child);

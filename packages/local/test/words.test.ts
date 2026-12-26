@@ -16,6 +16,7 @@ import * as hub from "../src/cli/words/hub.ts";
 import * as language from "../src/cli/words/language.ts";
 import * as lines from "../src/cli/words/lines.ts";
 import * as menu from "../src/cli/words/menu.ts";
+import * as notices from "../src/cli/words/notices.ts";
 import * as passphrase from "../src/cli/words/passphrase.ts";
 import * as several from "../src/cli/words/several.ts";
 import * as shared from "../src/cli/words/shared.ts";
@@ -50,6 +51,7 @@ const CATALOGUES: Record<
   language,
   lines,
   menu,
+  notices,
   passphrase,
   several,
   shared,
@@ -160,6 +162,7 @@ const SAID_BY: Record<string, string[]> = {
     "../cloud/lan-join.ts",
     "../cloud/own-hub.ts",
   ],
+  "device lines": ["commands/device-lines.ts", "cloud-lines.ts", "coming-along.ts"],
   "device lines add": ["commands/device-lines.ts", "cloud-lines.ts", "coming-along.ts"],
   doctor: [
     "commands/doctor.ts",

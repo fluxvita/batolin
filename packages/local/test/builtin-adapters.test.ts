@@ -168,6 +168,23 @@ test("the host's command not on PATH: unavailable until a check finds it", () =>
   assert.equal(r.state()?.state, "starting");
 });
 
+// Fails if a host found since (batolin start records it) is still said to be missing when somebody
+// asks, its adapter started only at the next check; or if one that is not there, or runs, is started.
+test("asked how they stand: a host found since is started at once", () => {
+  const r = rig();
+  r.b.lookAgain();
+  assert.equal(r.children.length, 0, "not before it began");
+  r.flags.available = false;
+  r.b.start();
+  r.b.lookAgain();
+  assert.deepEqual([r.children.length, r.state()?.state], [0, "unavailable"]);
+  r.flags.available = true;
+  r.b.lookAgain();
+  assert.deepEqual([r.children.length, r.state()?.state], [1, "starting"]);
+  r.b.lookAgain();
+  assert.equal(r.children.length, 1);
+});
+
 // Fails if builtin becoming false does not SIGTERM the running adapter, or not SIGKILL it after
 // 10 s, or the state is not stopping then disabled, or it is started again.
 test("builtin true → false: SIGTERM, stopping, SIGKILL after 10 s, then disabled", () => {

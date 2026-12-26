@@ -21,7 +21,14 @@ const USUAL: Record<string, string | { key: string }> = {
   ...{ dir: "~/.claude", given: "a b", name: "web", host: "dsh", hosts: "claude-code, dsh" },
   ...{ path: "/opt/bin/dsh", version: "0.4.0", pid: "4242", was: "0.3.0", why: "EACCES" },
   ...{ command: "batolin line share team", how: "path", list: "/usr/bin/dsh (0.2.0)" },
-  ...{ range: ">=0.3.0", hook: "added", skill: "unchanged", more: "", what: "dsh", back: "" },
+  ...{
+    range: ">=0.3.0",
+    hook: { key: "did_added" },
+    skill: { key: "did_unchanged" },
+    more: "",
+    what: "dsh",
+    back: "",
+  },
   ...{ result: "updated", line: "team", lines: "team", device: "laptop", finding: "…" },
   ...{ all: "a", next: "b" },
 };

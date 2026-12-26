@@ -1197,6 +1197,8 @@ export class LocalProcess {
         this.accountRefs,
         (h) => this.declarations.get(h),
       );
+      // What was not found is looked for again first: what is said of it is acted on.
+      this.builtin?.lookAgain();
       return {
         pid: process.pid,
         version: VERSION,
