@@ -1626,7 +1626,10 @@ describe("what cannot be put in is tried again after a while (4.14)", () => {
       ack?.({ caller, request } as unknown as RequestContext);
       return n;
     };
-    /** The next push, within until's 5 seconds: far more than any wait asked for here, on a slow machine too. */
+    /**
+     * The next push, within until's 5 seconds: far more than any wait asked for here, on a slow
+     * machine too.
+     */
     const next = (n: number) => until(() => pushed.length === n + 1);
     return { w, d, dev, pushed, send, fail, next };
   }
@@ -1635,14 +1638,16 @@ describe("what cannot be put in is tried again after a while (4.14)", () => {
   // failure does not stop it.
   it("5 seconds, then 30; the third failure stops it", async (t) => {
     assert.deepEqual(RETRY_MS, [5_000, 30_000]);
-    const r = await rig(t, [100, 400]);
+    const r = await rig(t, [100, 2_000]);
     const id = await r.send("a");
     await until(() => r.pushed.length === 1);
-    for (const ms of [100, 400]) {
+    for (const ms of [100, 2_000]) {
       const failed = Date.now();
       await r.next(await r.fail());
       const waited = (r.pushed.at(-1)?.at ?? 0) - failed;
       assert.ok(waited >= ms - 5, `${waited} ms, not ${ms}`);
+      // The first is not the second's: far enough apart for a slow machine.
+      if (ms === 100) assert.ok(waited < 2_000, `${waited} ms, not ${ms}`);
     }
     await r.fail();
     assert.equal(stageOf(r.w.store, id, "dev"), "failed");
