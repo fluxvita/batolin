@@ -104,7 +104,8 @@ test("the hello declaration", () => {
   assert.deepEqual(declaration("2.1.330"), {
     host: "claude-code",
     host_process: {
-      exe: ["claude"],
+      exe: ["claude", "claude.exe"],
+      exe_paths: ["claude/versions/*"],
       exclude_args: ["daemon run", "bg-pty-host"],
       resident_args: ["daemon run"],
     },

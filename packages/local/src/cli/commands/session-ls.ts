@@ -6,6 +6,7 @@ import { quoted } from "../../names.ts";
 import { table } from "../../render.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { olderProcess } from "../older-process.ts";
+import { readWasSeat, wasSeatNote } from "../was-seat.ts";
 
 interface Listed {
   host: string;
@@ -16,6 +17,8 @@ interface Listed {
   busy: boolean | null;
   seat: { line: string; seat: string } | null;
   why_not: string | null;
+  /** 4.14 `was_seat`; an older local process does not say. */
+  was_seat?: unknown;
 }
 
 /** Why a seat cannot be given to it, but for its being one, which its own column says. */
@@ -24,6 +27,13 @@ const WHY_NOT: Readonly<Record<string, string>> = {
   started_by_batolin: "started by batolin: takes no other seat",
   host_off: "its program is not enabled in batolin",
 };
+
+/** Why it takes no seat; else the seat it is still named for, and is not any more. */
+function noteOf(s: Listed): string {
+  if (s.why_not !== null) return WHY_NOT[s.why_not] ?? s.why_not;
+  const was = readWasSeat(s.was_seat);
+  return was === null ? "" : `named like a seat, and is none: ${wasSeatNote(was, "en")}`;
+}
 
 /** Whether a session of Antigravity's could be open and not be here (4.11): it is used here. */
 async function hasAntigravity(client: Client, ctx: CommandContext, all: Listed[]) {
@@ -63,7 +73,7 @@ export const sessionLs: Command = {
         s.cwd === null ? "-" : quoted(s.cwd),
         s.account_label === null ? "-" : quoted(s.account_label),
         s.session_id,
-        s.why_not === null ? "" : (WHY_NOT[s.why_not] ?? s.why_not),
+        noteOf(s),
       ]);
       return [
         rows.length === 0

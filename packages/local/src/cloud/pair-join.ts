@@ -4,6 +4,8 @@
 // secret goes to it, over a connection held to that certificate, with the device's key and its
 // confirm key, and the device is the account's. Nobody compares anything here: the code did it.
 
+import type { Language } from "../cli/words/catalogue.ts";
+import { type JoinWords, joinWords } from "../cli/words/device-join.ts";
 import type { RequestError } from "../client.ts";
 import type { PublicJwk } from "../confirm-key.ts";
 import { deviceKey } from "../device-key.ts";
@@ -27,14 +29,16 @@ export async function hubOfCode(
   origin: string,
   code: SecretCode,
   signal: AbortSignal,
+  language: Language,
 ): Promise<Pin> {
+  const say = joinWords(language);
   let seen: Awaited<ReturnType<typeof observeHub>>;
   try {
     seen = await observeHub(cloudAddress(origin).origin, signal);
   } catch (err) {
     throw new LanJoinError({
       code: "unavailable",
-      message: `cannot reach a hub at ${origin} (${(err as Error).message}): nothing was sent`,
+      message: say("pair_no_hub", { hub: origin, why: (err as Error).message }),
     });
   }
   seen.close();
@@ -42,7 +46,7 @@ export async function hubOfCode(
   if (fingerprint !== code.fingerprint) {
     throw new LanJoinError({
       code: "bad_credential",
-      message: `the hub at ${origin} is not the one this pairing code was made on: nothing was sent. Check the address; if the hub was moved to another computer since, ask its administrator for a new code`,
+      message: say("pair_other_hub", { hub: origin }),
     });
   }
   return { certificate: seen.certificate.toString("base64url"), fingerprint };
@@ -58,6 +62,8 @@ export async function joinByCode(o: {
   code: SecretCode;
   pin: Pin;
   signal: AbortSignal;
+  /** The language its failures are said in (0054). */
+  language: Language;
   /** The hub has the confirm key from here on: it stays, whatever fails after. */
   onRegistered: () => void;
   now?: () => number;
@@ -80,7 +86,7 @@ export async function joinByCode(o: {
     confirm_jwk: JSON.stringify(o.confirmJwk),
     device_name: o.name,
   });
-  if (reply.kind !== "ok") throw refused(reply);
+  if (reply.kind !== "ok") throw refused(reply, joinWords(o.language));
   o.onRegistered();
   const token = tokenFrom(reply.body, key, sent);
   const { account, network_id: networkId, epoch, fingerprint } = reply.body;
@@ -97,8 +103,7 @@ export async function joinByCode(o: {
     throw new LanJoinError(
       {
         code: "internal",
-        message:
-          "the hub registered this device, but its reply is not one this batolin reads: run the same command again, or tell the administrator",
+        message: joinWords(o.language)("pair_bad_reply"),
       },
       true,
     );
@@ -118,30 +123,28 @@ export async function joinByCode(o: {
 }
 
 /** Why the hub did not take the code, in words for who came with it. */
-function refused(reply: Exclude<OAuthReply, { kind: "ok" }>): RequestError {
+function refused(reply: Exclude<OAuthReply, { kind: "ok" }>, say: JoinWords): RequestError {
   if (reply.kind !== "error") {
     return new LanJoinError({
       code: "unavailable",
-      message: `the hub did not answer (${reply.reason}): run the same command again`,
+      message: say("pair_no_answer", { why: reply.reason }),
     });
   }
   // Whoever has the code first is the account (0053): the one it was meant for is to say so.
   if (reply.batolinError === "pair_code_used") {
     return new LanJoinError({
       code: "not_allowed",
-      message:
-        "SOMEBODY HAS JOINED WITH THIS PAIRING CODE ALREADY. If that was not you on another computer, tell the hub's administrator at once: whoever used it has your account",
+      message: say("pair_used"),
     });
   }
   if (reply.batolinError === "pair_code_expired") {
     return new LanJoinError({
       code: "not_allowed",
-      message:
-        "this pairing code is no longer valid (it lasts 24 hours, and a newer one replaces it): ask the hub's administrator for a new one",
+      message: say("pair_expired"),
     });
   }
   return new LanJoinError({
     code: "not_allowed",
-    message: `the hub did not take the pairing code (${reply.batolinError ?? reply.error})`,
+    message: say("pair_refused", { why: String(reply.batolinError ?? reply.error) }),
   });
 }

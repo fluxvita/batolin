@@ -10,9 +10,12 @@
 import { closeSync, constants, fstatSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { AbortedError } from "../client.ts";
+import type { ConfirmKeyError } from "../confirm-key.ts";
 import { openOwnFile } from "../files.ts";
 import { type CommandContext, UsageError } from "./command.ts";
 import { readSecret, type Terminal } from "./picker.ts";
+import type { Language } from "./words/catalogue.ts";
+import { passphraseWords } from "./words/passphrase.ts";
 
 /** A passphrase file larger than this is not one. */
 const FILE_MAX_BYTES = 8192;
@@ -22,42 +25,38 @@ const FILE_MAX_BYTES = 8192;
  * must be the passphrase alone: not empty, no other line break, no byte order mark, valid UTF-8;
  * anything else is a usage error rather than a passphrase quietly not the one meant.
  */
-export function passphraseFromFile(path: string): string {
+export function passphraseFromFile(path: string, language: Language): string {
+  const say = passphraseWords(language);
   const full = resolve(path);
   let fd: number;
   try {
     fd = openOwnFile(full, constants.O_RDONLY);
   } catch (e) {
-    throw new UsageError(`the passphrase file cannot be used: ${(e as Error).message}`);
+    throw new UsageError(say("file_unusable", { why: (e as Error).message }));
   }
   try {
     const st = fstatSync(fd);
     if ((st.mode & 0o077) !== 0) {
-      throw new UsageError(
-        `the passphrase file ${full} may be read by others (mode ${(st.mode & 0o777).toString(8)}): make it 600`,
-      );
+      const mode = (st.mode & 0o777).toString(8);
+      throw new UsageError(say("file_others", { path: full, mode }));
     }
     if (st.size > FILE_MAX_BYTES) {
-      throw new UsageError(`the passphrase file ${full} is too large to be one`);
+      throw new UsageError(say("file_large", { path: full }));
     }
     let text: string;
     try {
       text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readFileSync(fd));
     } catch {
-      throw new UsageError(`the passphrase file ${full} is not UTF-8 text`);
+      throw new UsageError(say("file_not_text", { path: full }));
     }
     if (text.endsWith("\r\n")) text = text.slice(0, -2);
     else if (text.endsWith("\n")) text = text.slice(0, -1);
-    if (text === "") throw new UsageError(`the passphrase file ${full} is empty`);
+    if (text === "") throw new UsageError(say("file_empty", { path: full }));
     if (/[\r\n]/.test(text)) {
-      throw new UsageError(
-        `the passphrase file ${full} has more than one line: it holds the passphrase alone`,
-      );
+      throw new UsageError(say("file_lines", { path: full }));
     }
     if (text.startsWith("\uFEFF")) {
-      throw new UsageError(
-        `the passphrase file ${full} starts with a byte order mark: save it without one`,
-      );
+      throw new UsageError(say("file_mark", { path: full }));
     }
     return text;
   } finally {
@@ -65,13 +64,11 @@ export function passphraseFromFile(path: string): string {
   }
 }
 
-/** Said where one is chosen (0049). */
-const WHY_A_PASSPHRASE =
-  "Choose a passphrase for batolin on this computer, not the one you log in with. It protects the confirm key, which confirms changes to the network. batolin cannot recover it.";
-
 export interface PassphraseAsk {
   /** What it is for, said in the prompt: "Your batolin passphrase on this computer". */
   prompt: string;
+  /** The command's: English until it is said in Chinese whole (decision 0054). */
+  language: Language;
   /** A new passphrase: typed twice, both the same. */
   fresh?: boolean;
   /** The file given (--passphrase-file or the like), if any. */
@@ -88,15 +85,14 @@ export async function askPassphrase(
   ctx: CommandContext,
   ask: PassphraseAsk,
 ): Promise<string | null> {
-  if (ask.file !== undefined) return passphraseFromFile(ask.file);
+  const say = passphraseWords(ask.language);
+  if (ask.file !== undefined) return passphraseFromFile(ask.file, ask.language);
   const tty =
     (ctx.stdin as { isTTY?: boolean }).isTTY === true &&
     (ctx.stdout as { isTTY?: boolean }).isTTY === true;
   const option = ask.option ?? "--passphrase-file";
   if (!tty) {
-    throw new UsageError(
-      `not in a terminal: give the passphrase in a file only you can read, with ${option} <path>`,
-    );
+    throw new UsageError(say("not_terminal", { option }));
   }
   const term: Terminal = {
     input: ctx.stdin as Terminal["input"],
@@ -104,20 +100,34 @@ export async function askPassphrase(
     signal: ctx.signal,
   };
   const once = async (prompt: string): Promise<string | null> => {
-    const r = await readSecret(term, `${prompt}: `);
+    const r = await readSecret(term, say("asked", { prompt }));
     if (r === "interrupted") throw new AbortedError("the passphrase prompt", ctx.signal.reason);
     if (r === "no_raw") {
-      throw new UsageError(
-        `this terminal cannot hide what is typed: give the passphrase with ${option} <path>`,
-      );
+      throw new UsageError(say("not_hidden", { option }));
     }
     return r === "eof" ? null : r;
   };
-  if (ask.fresh === true) ctx.stderr.write(`${WHY_A_PASSPHRASE}\n`);
+  if (ask.fresh === true) ctx.stderr.write(`${say("why")}\n`);
   const first = await once(ask.prompt);
   if (first === null || ask.fresh !== true) return first;
-  const again = await once(`${ask.prompt}, again`);
+  const again = await once(say("again", { prompt: ask.prompt }));
   if (again === null) return null;
-  if (again !== first) throw new UsageError("the two passphrases typed are not the same");
+  if (again !== first) throw new UsageError(say("not_same"));
   return first;
+}
+
+/** What is wrong with the passphrase or the confirm key, in `language`: English where it has none. */
+export function keyTrouble(e: ConfirmKeyError, language: Language): string {
+  const say = passphraseWords(language);
+  switch (e.said?.is) {
+    case "wrong":
+    case "key_gone":
+      return say(e.said.is);
+    case "key_file":
+      return say("key_file", { path: e.said.path });
+    case "memory":
+      return say("memory", e.said);
+    default:
+      return e.message;
+  }
 }

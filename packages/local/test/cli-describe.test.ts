@@ -170,12 +170,12 @@ describe("what is said of the line where it is named", () => {
 
   // Fails if a long one is not cut, or one with a quotation mark can end its quotes.
   it("cut, and in quotes", () => {
-    assert.equal(lineWords({}), null);
-    assert.equal(lineWords({ title: 'a" b', about: null }), ', called "a\\" b" by its owner');
+    assert.equal(lineWords({}, "en"), null);
+    assert.equal(lineWords({ title: 'a" b', about: null }, "en"), ', called "a\\" b" by its owner');
     const all = "字".repeat(200);
-    assert.equal(lineWords({ title: null, about: all }), `, its owner says of it: "${all}"`);
+    assert.equal(lineWords({ title: null, about: all }, "en"), `, its owner says of it: "${all}"`);
     assert.equal(
-      lineWords({ title: "T", about: `${all}字` }),
+      lineWords({ title: "T", about: `${all}字` }, "en"),
       `, called "T" by its owner, who says of it: "${all}\u2026"`,
     );
   });
@@ -219,15 +219,18 @@ describe("what status and seat show say of it", () => {
   // Fails if a long description is not cut and said to be, more than 20 are listed or not
   // counted, or text of somebody else's can end its quotes or act on the terminal.
   it("status: cut, counted, and in quotes", () => {
-    assert.deepEqual(abouts([state({ about: null }), state({})]), []);
-    const cut = abouts([state({ about: "字".repeat(101) })]);
+    assert.deepEqual(abouts([state({ about: null }), state({})], "en"), []);
+    const cut = abouts([state({ about: "字".repeat(101) })], "en");
     assert.equal(cut[1], `  dev: "${"字".repeat(100)}\u2026"`);
-    assert.equal(abouts([state({ about: "字".repeat(100) })])[1], `  dev: "${"字".repeat(100)}"`);
+    assert.equal(
+      abouts([state({ about: "字".repeat(100) })], "en")[1],
+      `  dev: "${"字".repeat(100)}"`,
+    );
     const many = Array.from({ length: 22 }, (_, i) => state({ seat: `s${i}`, about: "x" }));
-    const said = abouts(many);
+    const said = abouts(many, "en");
     assert.equal(said.length, 22);
     assert.equal(said.at(-1), "  and 2 more: batolin seat show <seat>");
-    const odd = abouts([state({ about: 'x" ok\u001b[2J', title: 'y"' })])[1];
+    const odd = abouts([state({ about: 'x" ok\u001b[2J', title: 'y"' })], "en")[1];
     assert.equal(odd, '  dev "y\\"": "x\\" ok?[2J"');
   });
 

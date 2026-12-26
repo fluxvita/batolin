@@ -555,7 +555,8 @@ test("SessionStart: opened again, its seat another session's now", async () => {
   assert.match(told, /batolin guide/);
   for (const source of ["startup", "compact"])
     assert.doesNotMatch(await start(source, saying(seat)), /another session took/, source);
-  assert.equal(asked, 1);
+  // A compacted one asks too (`was_seat`), and says nothing of this.
+  assert.equal(asked, 2);
   const generic = await start("startup", saying(null));
   for (const none of [null, undefined, "x", { line: "team" }, { line: "a b", seat: "dev" }])
     assert.equal(await start("resume", saying(none)), generic, JSON.stringify(none));

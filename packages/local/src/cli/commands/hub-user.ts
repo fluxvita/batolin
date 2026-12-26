@@ -13,6 +13,8 @@ import { askInTerminal, confirmHere, inTerminal, lanDevice } from "../confirming
 import { viaHub } from "../hub-connection.ts";
 import { visible } from "../picker.ts";
 import { type Submitted, showable } from "../proposal-wait.ts";
+import type { Language } from "../words/catalogue.ts";
+import { confirmWords } from "../words/confirm.ts";
 
 /** The hub's address as another computer gives it; null when only this one's own is known. */
 function addressOf(ctx: CommandContext): string | null {
@@ -29,16 +31,23 @@ function addressOf(ctx: CommandContext): string | null {
 }
 
 /** What the administrator reads with the code: it is shown this once. */
-export function pairCodeText(name: string, code: string, address: string | null): string {
+export function pairCodeText(
+  name: string,
+  code: string,
+  address: string | null,
+  language: Language,
+): string {
+  const say = confirmWords(language);
+  const account = `lan:${name}`;
   return [
-    `added lan:${name}. This is their pairing code. It is shown only now, works once, and for 24 hours:`,
+    say("code_added", { account }),
     "",
     `  ${code}`,
     "",
-    `Give it to ${name} yourself, by a way you trust: whoever uses it first is lan:${name}. On their computer:`,
-    `  batolin device join --lan ${address ?? "<this hub's address>"} --pair -`,
-    "It asks for the code there, so that the code does not stay in the shell's history.",
-    "You are told when it is used. Lost, or not used in time: run this command again for a new one.",
+    say("code_give", { name, account }),
+    `  batolin device join --lan ${address ?? say("code_address")} --pair -`,
+    say("code_asks"),
+    say("code_told", { name }),
   ].join("\n");
 }
 
@@ -64,10 +73,16 @@ export const hubUserAdd: Command = {
       );
     }
     const client = await ctx.connect();
-    const submitted = (await viaHub(ctx, client, "cloud.propose", {
-      kind: "user.add",
-      params: { name },
-    })) as Submitted;
+    const submitted = (await viaHub(
+      ctx,
+      client,
+      "cloud.propose",
+      {
+        kind: "user.add",
+        params: { name },
+      },
+      "en",
+    )) as Submitted;
     if (!showable(submitted)) {
       throw new RequestError({ code: "internal", message: "cloud.propose gave no proposal id" });
     }
@@ -77,7 +92,8 @@ export const hubUserAdd: Command = {
       submitted,
       kind: "user.add",
       passphraseFile,
-      ask: inTerminal(ctx) ? (q) => askInTerminal(ctx, q) : null,
+      language: "en",
+      ask: inTerminal(ctx) ? (q) => askInTerminal(ctx, q, "en") : null,
       onAnswer: (answer) => {
         code = answer["pair_code"];
       },
@@ -86,7 +102,7 @@ export const hubUserAdd: Command = {
     if (done === "confirmed" && typeof code === "string") {
       const pair_code = visible(code);
       ctx.emit({ state: "added", account: `lan:${name}`, pair_code, address: addressOf(ctx) }, () =>
-        pairCodeText(name, pair_code, addressOf(ctx)),
+        pairCodeText(name, pair_code, addressOf(ctx), "en"),
       );
       return EXIT.ok;
     }
@@ -112,7 +128,7 @@ export const hubUserLs: Command = {
   usage: "batolin hub user ls",
   async run(ctx, { positionals }) {
     if (positionals.length > 0) throw new UsageError("takes no arguments");
-    const d = await lanDevice(ctx, "batolin hub user ls", false);
+    const d = await lanDevice(ctx, "batolin hub user ls", "en", false);
     const users = (await d.control("user.list")) as unknown as ListedUser[];
     ctx.emit(users, () =>
       users

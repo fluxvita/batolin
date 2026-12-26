@@ -50,7 +50,7 @@ export interface HostLookup {
   /** The host's own installer's directories (4.14 `install_dirs`), `~` not yet expanded. */
   installDirs: readonly string[];
   /** The variable naming the host's data directory, given a throwaway one for `--version`. */
-  scratchEnv?: string;
+  scratchEnv?: string | readonly string[];
 }
 
 /** `file` in its directory's real path, its own name kept; as given when that cannot be told. */
@@ -228,12 +228,14 @@ export async function withScratchDir<T>(fn: (dir: string) => Promise<T>): Promis
 
 /** Reads a version with `scratchEnv` naming an empty directory of its own, removed after. */
 async function versionIn(
-  scratchEnv: string | undefined,
+  scratchEnv: string | readonly string[] | undefined,
   env: NodeJS.ProcessEnv,
   read: (env: NodeJS.ProcessEnv) => Promise<string | null>,
 ): Promise<string | null> {
   if (scratchEnv === undefined) return read(env);
-  return withScratchDir((dir) => read({ ...env, [scratchEnv]: dir }));
+  return withScratchDir((dir) =>
+    read({ ...env, ...Object.fromEntries([scratchEnv].flat().map((name) => [name, dir])) }),
+  );
 }
 
 /** Whether `version` is within `range` (a semver range of `>=`, `<`, `^` and `||` terms). */
@@ -388,6 +390,7 @@ export const HOST_EXE_NAMES: Readonly<Record<string, string>> = {
   antigravity: "agy",
   dsh: "dsh",
   codex: "codex",
+  opencode: "opencode",
 };
 
 export function readHosts(home: string): Record<string, FoundHost> {

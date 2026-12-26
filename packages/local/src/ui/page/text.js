@@ -10,7 +10,10 @@ const BIDI = new Set([
   0x061c, 0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068, 0x2069,
 ]);
 
-/** `U+XXXX` in angle brackets: how a character that may not be shown as itself is shown. */
+/**
+ * `U+XXXX` in angle brackets: how a character that may not be shown as itself is shown.
+ * @param {number} code
+ */
 function mark(code) {
   return `⟨U+${code.toString(16).toUpperCase().padStart(4, "0")}⟩`;
 }

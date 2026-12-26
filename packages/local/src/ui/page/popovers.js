@@ -406,7 +406,9 @@ export function createPopoversController(deps) {
     } else {
       /** @type {Record<import("./notify.js").HistoryKind, string>} */
       const labels = { gov: "Gov", seat: "Seat", snooze: "Snooze" };
-      for (const h of page.decisionHistory.slice(0, 20)) {
+      /** @type {import("./notify.js").DecisionHistoryEntry[]} */
+      const latest = page.decisionHistory.slice(0, 20);
+      for (const h of latest) {
         const row = document.createElement("div");
         row.className = "hist-row";
         row.append(

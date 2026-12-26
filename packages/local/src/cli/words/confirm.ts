@@ -1,0 +1,192 @@
+// The words of `batolin confirm` and of what is said around the page to confirm (confirming.ts),
+// the page's own apart (confirm-page.ts).
+
+import { type Chinese, type Language, speaker } from "./catalogue.ts";
+
+export const en = {
+  one_id: "takes at most one proposal id",
+  bad_id: "a proposal id is 22 base64url characters",
+  not_lan:
+    "this device has not joined a LAN hub: proposals are confirmed with a confirm key on a LAN hub only (on a public deployment, on its web page)",
+  no_key:
+    "this device has no confirm key: it is made when the device joins a LAN hub (batolin device join --lan)",
+  handover_here:
+    "a hand-over of the hub to this device is confirmed by taking it over: {command} (nothing signed)",
+  no_content: "the hub's proposal has no content",
+  other_content: "the hub gave another proposal's content than {id}'s: nothing sent",
+  bad_listed: "the hub listed a proposal id that is not one",
+  decided_confirm: "proposal {id} is {state}: nothing to confirm",
+  decided_reject: "proposal {id} is {state}: nothing to reject",
+  decided_show: "proposal {id} is {state}: nothing to show",
+  decided_approve: "proposal {id} is {state}: nothing to approve",
+
+  to_confirm: "To confirm: {summary}",
+  to_reject: "To reject: {summary}",
+  ask_confirm: "Your batolin passphrase on this computer, to confirm it",
+  ask_reject: "Your batolin passphrase on this computer, to reject it",
+  ask_confirm_or_not:
+    "Your batolin passphrase on this computer, to confirm it (Enter alone: not now)",
+  ask_reject_or_not:
+    "Your batolin passphrase on this computer, to reject it (Enter alone: not now)",
+  not_sent: "{why}: nothing sent",
+  cannot_sign: "cannot sign: {why} (cloud.json's network_id, or the hub's nonce): nothing sent",
+
+  which_confirm: "Which proposal do you want to confirm?",
+  which_reject: "Which proposal do you want to reject?",
+  a_proposal: "A proposal is a change to the network, asked for and not made yet.",
+  not_terminal:
+    "not in a terminal: give the proposal id (batolin confirm -- <proposal_id>); waiting:\n{list}",
+  listed: "{id}  {kind}  expires {time}",
+  none_confirm: "nothing to confirm",
+  none_reject: "nothing to reject",
+
+  nothing_sent: "nothing sent",
+  confirmed: "proposal {id}: confirmed",
+  rejected: "proposal {id}: rejected",
+  failed: "proposal {id}: failed ({reason})",
+  other_state: "proposal {id}: {state}",
+  confirmed_here: "proposal {id}: confirmed here, pending",
+  who_on: "To be confirmed by {account} on the device {device}, who runs: {command}",
+  who: "To be confirmed by {account} on one of its devices, who runs: {command}",
+  who_unknown: "To be confirmed by the account that confirms it now, which runs: {command}",
+
+  no_terminal_left:
+    "Not in a terminal and no --passphrase-file: submitted, not confirmed. {who} (it expires at about {time}; nothing changes until it is confirmed)",
+  waiting_for_it: "Waiting for it… (nothing changes until then)",
+  confirm_now: "Confirm it now with this device's confirm key?",
+  pick_confirm: "Confirm it",
+  pick_reject: "Reject it",
+  pick_leave: "Not now: leave it pending",
+  typed_choice: "{question} y: confirm, r: reject, anything else: leave it pending [y/r/N] ",
+  left_until:
+    "Left pending: confirm it later with: {command} (it expires at {time}; nothing changes until it is confirmed), or reject it with: {reject}",
+  left: "Left pending: confirm it later with: {command} (nothing changes until it is confirmed), or reject it with: {reject}",
+  still_pending: "{why}. It is still pending: {command}",
+  sent_lost: "Sent; its answer was lost with the connection: waiting for the result",
+  confirmed_then: "Confirmed here. {who}",
+  on_a_device: "batolin confirm {id} (on one of your devices)",
+  wait_confirmation: "Waiting for the confirmation… (nothing changes until then)",
+  ended: "{what} is {state}; nothing changed, {unchanged}",
+  ended_why: "{what} is {state} ({reason}); nothing changed, {unchanged}",
+  not_yet:
+    "{what} is not confirmed yet; nothing changed, {unchanged} (the proposal can still be confirmed)",
+  not_known:
+    "{at} cannot be reached, so it is not known whether {what} was confirmed; nothing changed on this computer. That shows once connected",
+  too_late:
+    "{at} cannot be reached, and the time to confirm {what} is over; nothing changed on this computer. If it was confirmed elsewhere in time, that shows once connected",
+  answer_not_shown: "the local process's answer to cloud.propose cannot be shown",
+  at_hub: "the hub",
+  at_cloud: "the cloud",
+
+  code_added:
+    "added {account}. This is their pairing code. It is shown only now, works once, and for 24 hours:",
+  code_give:
+    "Give it to {name} yourself, by a way you trust: whoever uses it first is {account}. On their computer:",
+  code_address: "<this hub's address>",
+  code_asks: "It asks for the code there, so that the code does not stay in the shell's history.",
+  code_told:
+    "You are told when it is used. Lost, or not used in time: run batolin hub user add {name} again for a new one.",
+} as const;
+
+export const zh: Chinese<typeof en> = {
+  one_id: ["2a8a5f2b", "最多给一个提案编号"],
+  bad_id: ["e0ba8ecc", "提案编号是 22 个字符（字母、数字、- 和 _）"],
+  not_lan: [
+    "6b02d622",
+    "这台电脑没有加入局域网中枢。只有局域网中枢上的改动在终端里确认；公网的在它的网页上确认",
+  ],
+  no_key: ["af15c88f", "这台电脑没有确认密钥。加入局域网中枢时会生成：batolin device join --lan"],
+  handover_here: ["9ed8ef88", "中枢移交给这台电脑，要用接手来确认：{command}。这次什么都没有签"],
+  no_content: ["957d36f7", "中枢给的提案没有内容"],
+  other_content: ["84cf786f", "中枢给的不是提案 {id} 的内容。什么都没有发出去"],
+  bad_listed: ["a251d594", "中枢列出的一个提案编号不合格"],
+  decided_confirm: ["8cd0e925", "提案 {id} 是 {state}，不能再确认"],
+  decided_reject: ["a8c728c2", "提案 {id} 是 {state}，不能再拒绝"],
+  decided_show: ["abd934ba", "提案 {id} 是 {state}，不能再查看"],
+  decided_approve: ["9abc8077", "提案 {id} 是 {state}，不能再批准"],
+
+  to_confirm: ["7bec26f7", "要确认的是：{summary}"],
+  to_reject: ["5e47f895", "要拒绝的是：{summary}"],
+  ask_confirm: ["290de9ee", "输入这台电脑的 batolin 口令来确认"],
+  ask_reject: ["fbfc171e", "输入这台电脑的 batolin 口令来拒绝"],
+  ask_confirm_or_not: ["a87318fa", "输入这台电脑的 batolin 口令来确认（直接回车：先不确认）"],
+  ask_reject_or_not: ["f0a2a1cc", "输入这台电脑的 batolin 口令来拒绝（直接回车：先不拒绝）"],
+  not_sent: ["5e34d15d", "{why}。什么都没有发出去"],
+  cannot_sign: [
+    "6666cbb6",
+    "没法签名：{why}（cloud.json 里的 network_id，或中枢给的 nonce）。什么都没有发出去",
+  ],
+
+  which_confirm: ["9ffbd596", "要确认哪一份？"],
+  which_reject: ["bc899cfd", "要拒绝哪一份？"],
+  a_proposal: ["d06af59f", "提案是有人提出、还没有生效的改动。"],
+  not_terminal: [
+    "9576dc8e",
+    "不在终端里：写明提案编号（batolin confirm -- <proposal_id>）。在等的有：\n{list}",
+  ],
+  listed: ["744ff190", "{id}  {kind}  {time} 过期"],
+  none_confirm: ["c27b51ae", "没有要确认的"],
+  none_reject: ["67a0004c", "没有要拒绝的"],
+
+  nothing_sent: ["32ea96a6", "什么都没有发出去"],
+  confirmed: ["04ebca1f", "提案 {id}：confirmed（已确认）"],
+  rejected: ["6b8b579d", "提案 {id}：rejected（已拒绝）"],
+  failed: ["beea9143", "提案 {id}：failed（没有做成：{reason}）"],
+  other_state: ["97cdefb6", "提案 {id}：{state}"],
+  confirmed_here: ["1dfb40e0", "提案 {id}：这边已确认，pending（还在等另一边）"],
+  who_on: ["12527501", "还要 {account} 在电脑 {device} 上确认，执行：{command}"],
+  who: ["b46c4627", "还要 {account} 在自己的一台电脑上确认，执行：{command}"],
+  who_unknown: ["51c80cb9", "还要由此刻能确认的那个账号确认，执行：{command}"],
+
+  no_terminal_left: [
+    "8b35b582",
+    "不在终端里，也没有给 --passphrase-file：已提交，还没有确认。{who}（大约 {time} 过期；确认之前什么都不变）",
+  ],
+  waiting_for_it: ["31334e26", "在等……（确认之前什么都不变）"],
+  confirm_now: ["fcd6f36f", "现在用这台电脑的确认密钥确认吗？"],
+  pick_confirm: ["3f587de3", "确认"],
+  pick_reject: ["8e44049b", "拒绝"],
+  pick_leave: ["b0040165", "先放着，以后再定"],
+  typed_choice: ["349bbf87", "{question} y 确认，r 拒绝，其他：先放着 [y/r/N] "],
+  left_until: [
+    "279f1545",
+    "先放着。{time} 之前可以确认：{command}；要拒绝：{reject}。确认之前什么都不变",
+  ],
+  left: ["96171940", "先放着，以后可以确认：{command}；要拒绝：{reject}。确认之前什么都不变"],
+  still_pending: ["e40955fa", "{why}。提案还在，可以再确认：{command}"],
+  sent_lost: ["b65e141b", "已经发出去了，但连接断了，没收到答复：正在等结果"],
+  confirmed_then: ["be0c2b9d", "这边已确认。{who}"],
+  on_a_device: ["a82fad1e", "batolin confirm {id}（在你的一台电脑上）"],
+  wait_confirmation: ["ff038815", "在等确认……（确认之前什么都不变）"],
+  ended: ["4bfd4af9", "{what}：{state}。什么都没有变。{unchanged}"],
+  ended_why: ["141423f8", "{what}：{state}（{reason}）。什么都没有变。{unchanged}"],
+  not_yet: ["85de152e", "{what} 还没有确认。什么都没有变。{unchanged}（之后仍可以确认）"],
+  not_known: [
+    "fb1e61d2",
+    "连不上{at}，不知道 {what} 有没有确认。这台电脑上什么都没有变，连上之后会看到结果",
+  ],
+  too_late: [
+    "ffa0600b",
+    "连不上{at}，{what} 的确认时限也过了。这台电脑上什么都没有变。如果过期之前在别处确认过，连上之后会看到",
+  ],
+  answer_not_shown: ["67b564a5", "后台进程对 cloud.propose 的回复没法显示"],
+  at_hub: ["03cd90c9", "局域网中枢"],
+  at_cloud: ["51c1d66e", "云端"],
+
+  code_added: [
+    "5c545326",
+    "已添加账号 {account}。下面是给对方的配对码，只在这里显示一次，24 小时内有效，只能用一次：",
+  ],
+  code_give: [
+    "6f76442c",
+    "用你信得过的办法亲自交给 {name}：谁先用它，谁就是 {account}。在对方的电脑上执行：",
+  ],
+  code_address: ["cfd05ca5", "<这个中枢的地址>"],
+  code_asks: ["c4da6b40", "配对码在那边会另外问，这样不会留在 shell 的历史里。"],
+  code_told: [
+    "2c7f79c4",
+    "用掉时会通知你。丢了，或者过期没用：再执行一次 batolin hub user add {name}，会给一个新的。",
+  ],
+};
+
+export const confirmWords = (language: Language) => speaker(en, zh, language);

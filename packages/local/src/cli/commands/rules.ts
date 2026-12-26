@@ -145,17 +145,18 @@ export function rulesPushCommand(deps: WaitDeps = {}): Command {
       }
       const file = values["passphrase-file"];
       const passphraseFile = typeof file === "string" ? file : undefined;
-      const ask = deps.ask ?? (inTerminal(ctx) ? (q: string) => askInTerminal(ctx, q) : null);
+      const ask = deps.ask ?? (inTerminal(ctx) ? (q: string) => askInTerminal(ctx, q, "en") : null);
       tellPending(ctx, submitted, { ask, passphraseFile }, () =>
         [
           `To change the rules of ${line}, confirm at:`,
-          `  ${confirmWhere(submitted)}`,
+          `  ${confirmWhere(submitted, "en")}`,
           "Waiting for the confirmation… (the rules in effect stay until then)",
         ].join("\n"),
       );
       // On a LAN hub, confirmed right here when this account confirms it (4.13); left pending (by
       // the person, or nothing to confirm it with here): not waited for.
       const done = await confirmHere(ctx, {
+        language: "en",
         command: "batolin rules push",
         submitted,
         kind: "line.rules",
@@ -168,6 +169,7 @@ export function rulesPushCommand(deps: WaitDeps = {}): Command {
         client,
         submitted.proposal_id,
         {
+          language: "en",
           what: "the rule change",
           unchanged: "the rules in effect stay",
           ms: timeoutS * 1000,

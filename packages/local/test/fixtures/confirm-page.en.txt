@@ -1,0 +1,296 @@
+# device.approve: a new device
+Proposal pppppppppppppppppppppp: device.approve
+  a new device asks to join lan:alice; compare the check code (asked for at 2027-01-15 08:00, open until 2027-01-15 08:15)
+  approve it into your account
+  the name it gives itself:
+  │ "mini"
+  its key: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
+  its confirm key: KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK
+  check code: 7KQ2M-9XTRB (refuse if the device is not at hand)
+proposal pppppppppppppppppppppp, device.approve
+
+# device.approve: a device that joins again, somebody else's
+Proposal pppppppppppppppppppppp: device.approve
+  a device asks to join lan:bob again; compare the check code (asked for at 2027-01-15 08:00, open until 2027-01-15 08:15)
+  a device of lan:bob joins again: the same device, its name, lines and confirm key kept
+  the name it goes by:
+  │ "mini"
+  you approve it ON BEHALF OF lan:bob, whose device it is
+  its key: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
+  its confirm key: KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK
+  check code: 7KQ2M-9XTRB (refuse if the device is not at hand)
+proposal pppppppppppppppppppppp, device.approve
+
+# hub.handover: the hub handed over, to another account
+Proposal pppppppppppppppppppppp: hub.handover
+  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  on the device named:
+  │ "laptop"
+  hand this LAN hub over to a device of lan:bob
+  device name:
+  │ "mini"
+  its key: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
+  once it is confirmed on that device (batolin hub accept), this hub freezes, hands its state over and stops serving
+  the administrator's identity goes to lan:bob
+  until then it can be withdrawn (batolin confirm --reject)
+proposal pppppppppppppppppppppp, hub.handover
+
+# device.rejoin: a device marked to join again
+Proposal pppppppppppppppppppppp: device.rejoin
+  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  on the device named:
+  │ "laptop"
+  mark a device of lan:alice to join again, for 24 hours
+  device name:
+  │ "mini"
+  its key: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
+  it then joins with its own keys and a check code someone of that account (or the administrator) compares
+proposal pppppppppppppppppppppp, device.rejoin
+
+# user.add: a person added
+Proposal pppppppppppppppppppppp: user.add
+  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  on the device named:
+  │ "laptop"
+  add the account lan:bob to this LAN hub, with a pairing code for its first device
+  the code is shown here once: hand it to the person yourself, by a way you trust
+  whoever uses it first within 24 hours is that account; a code given for it before is void
+proposal pppppppppppppppppppppp, user.add
+
+# user.add: a person given another code, a device of the last one never connected
+Proposal pppppppppppppppppppppp: user.add
+  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  on the device named:
+  │ "laptop"
+  add the account lan:bob to this LAN hub, with a pairing code for its first device
+  the code is shown here once: hand it to the person yourself, by a way you trust
+  whoever uses it first within 24 hours is that account; a code given for it before is void
+  a device came in by a code given before and never connected: it is let go, and may come in with the new one
+  device name:
+  │ "mini"
+  its check code: 0G842-10G84
+proposal pppppppppppppppppppppp, user.add
+
+# device.revoke: a device revoked
+Proposal pppppppppppppppppppppp: device.revoke
+  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  on the device named:
+  │ "laptop"
+  revoke a device, for good:
+  device name:
+  │ "mini"
+  its key: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
+  its names on every line released, what the relay holds for it dropped, its token and its confirm key void
+  to be used again, it joins anew
+proposal pppppppppppppppppppppp, device.revoke
+
+# device.revoke: a device with a long name, one that tries to pass for the page
+Proposal pppppppppppppppppppppp: device.revoke
+  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  on the device named:
+  │ "laptop"
+  revoke a device, for good:
+  device name:
+  │ "mini\"? ␣its key: xxxxxxxxxxxxx
+  │ xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+  │ xxxxxxxxxxxxxxx"
+  its key: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
+  its names on every line released, what the relay holds for it dropped, its token and its confirm key void
+  to be used again, it joins anew
+proposal pppppppppppppppppppppp, device.revoke
+
+# line.create: a line shared with rules of its own
+Proposal pppppppppppppppppppppp: line.create
+  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  on the device named:
+  │ "laptop"
+  create line "team"; what its rules give by name:
+    the source ci publishes to t.build.>, t.release.>; bound to "laptop" (check code 00000-00000)
+    the source form publishes to t.form.>; bound to no device: only an inbound channel can use it
+    the source old publishes to t.old.>; bound to "mini" (check code 0G842-10G84) (REVOKED)
+    the hub lead; bound to no device
+    only "laptop" (check code 00000-00000) can register ci, names starting dev-
+    only "mini" (check code 0G842-10G84) (REVOKED) can register old
+    only (not shown) (check code 10G84-210G8) can register x
+  and the device "laptop" (check code 00000-00000), which submitted it, joins it
+  its rules:
+    {"version":4,"sources":{"ci":{"publish":["t.build.>","t.release.>"]},"form":{"publish":["t.form.>"]},"old":{"publish":["t.old.>"]}},"star":{"hub":"lead"},"devices":[{"device":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","match":["ci",{"prefix":"dev-"}]},{"device":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB","match":["old"]},{"device":"CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC","match":["x"]}]}
+proposal pppppppppppppppppppppp, line.create
+
+# line.create: its hub bound to a device
+Proposal pppppppppppppppppppppp: line.create
+  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  on the device named:
+  │ "laptop"
+  create line "team"; what its rules give by name:
+    the hub lead; bound to "laptop" (check code 00000-00000)
+    only "laptop" (check code 00000-00000) can register lead
+  its rules:
+    {"version":4,"star":{"hub":"lead"},"devices":[{"device":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","match":["lead"]}]}
+proposal pppppppppppppppppppppp, line.create
+
+# line.create: a line shared with the default rules
+Proposal pppppppppppppppppppppp: line.create
+  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  on the device named:
+  │ "laptop"
+  create line "team" with the default rules (this batolin's): any device may register any seat name, seats may write to each other, no source publishes
+  and the device "laptop" (check code 00000-00000), which submitted it, joins it
+proposal pppppppppppppppppppppp, line.create
+
+# line.create: a line whose rules give nothing by name
+Proposal pppppppppppppppppppppp: line.create
+  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  on the device named:
+  │ "laptop"
+  create line "team"; what its rules give by name:
+    nothing: every name has the default rights
+  its rules:
+    {"version":4,"names":["dev"]}
+proposal pppppppppppppppppppppp, line.create
+
+# line.create: a line whose rules do not read
+Proposal pppppppppppppppppppppp: line.create
+  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  on the device named:
+  │ "laptop"
+  create line "team"; what its rules give by name:
+    (the rules below)
+  its rules:
+    {
+proposal pppppppppppppppppppppp, line.create
+
+# line.rules: rules that may give more
+Proposal pppppppppppppppppppppp: line.rules
+  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  on the device named:
+  │ "laptop"
+  change the rules of line "team"
+  MAY GIVE MORE THAN BEFORE:
+    a device's names changed: "laptop" (check code 00000-00000): ["a"] -> ["a","c"]
+    a binding removed: "mini" (check code 0G842-10G84) (REVOKED): ["b"] -> (not written)
+    names bound to a device: (not shown) (check code 10G84-210G8): (not written) -> ["d"]
+    star changed: (not written) -> {"hub":"lead"}
+    a grant changed: "Bob" lan:bob: {"user":"lan:bob"} -> {"user":"lan:bob","limits":{"seat_hour":5}}
+    a grant removed: lan:carol: {"user":"lan:carol"} -> (not written)
+    a grant added: lan:dave: (not written) -> {"user":"lan:dave"}
+    an opening removed: "Bob" lan:bob -> the owner: {"from":{"user":"lan:bob","match":["bob-dev"]},"to":{"match":["orch"]}} -> (not written)
+    an opening added: the owner -> "Bob" lan:bob: (not written) -> {"from":{"match":["orch"]},"to":{"user":"lan:bob","match":["bob-dev"]}}
+    names removed: any name may be used: ["dev"] -> (not written)
+    limits.seat_hour raised: 60 -> 90
+    limits.line_day removed: back to 1000: 100 -> (not written)
+  names released:
+    b (seat)
+    ci (source)
+    z (other)
+  new rules:
+    {"version":4,"devices":[{"device":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","match":["a","c"]},{"device":"CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC","match":["d"]}],"grants":[{"user":"lan:bob","limits":{"seat_hour":5}},{"user":"lan:dave"}],"open":[{"from":{"match":["orch"]},"to":{"user":"lan:bob","match":["bob-dev"]}}],"limits":{"seat_hour":90},"star":{"hub":"lead"}}
+  rules now:
+    {"version":4,"devices":[{"device":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","match":["a"]},{"device":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB","match":["b"]}],"grants":[{"user":"lan:bob"},{"user":"lan:carol"}],"open":[{"from":{"user":"lan:bob","match":["bob-dev"]},"to":{"match":["orch"]}}],"names":["dev"],"limits":{"seat_hour":60,"line_day":100}}
+proposal pppppppppppppppppppppp, line.rules: 12 changes that MAY GIVE MORE THAN BEFORE
+
+# line.rules: names widened
+Proposal pppppppppppppppppppppp: line.rules
+  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  on the device named:
+  │ "laptop"
+  change the rules of line "team"
+  MAY GIVE MORE THAN BEFORE:
+    names widened: ["dev"] -> ["dev","test"]
+  new rules:
+    {"version":4,"names":["dev","test"]}
+  rules now:
+    {"version":4,"names":["dev"]}
+proposal pppppppppppppppppppppp, line.rules: 1 change that MAY GIVE MORE THAN BEFORE
+
+# line.rules: rules that give no more
+Proposal pppppppppppppppppppppp: line.rules
+  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  on the device named:
+  │ "laptop"
+  change the rules of line "team"
+  nothing that may give more than before
+  other changes:
+    names narrowed: ["dev","test"] -> ["dev"]
+    limits.seat_hour lowered: 60 -> 30
+    limits.line_day written at its effective value: (not written) -> 1000
+    static subscriptions changed: [{"seat":"dev","subject":"t.build.>"}] -> (not written)
+    version changed: 4 -> 3
+  new rules:
+    {"version":3,"names":["dev"],"limits":{"seat_hour":30,"line_day":1000}}
+  rules now:
+    {"version":4,"names":["dev","test"],"limits":{"seat_hour":60},"subscriptions":[{"seat":"dev","subject":"t.build.>"}]}
+proposal pppppppppppppppppppppp, line.rules: nothing that may give more than before
+
+# line.rules: rules that cannot be compared
+Proposal pppppppppppppppppppppp: line.rules
+  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  on the device named:
+  │ "laptop"
+  change the rules of line "team"
+  (the rules cannot be compared: see the full texts)
+  new rules:
+    {}
+  rules now:
+    {
+proposal pppppppppppppppppppppp, line.rules: the rules cannot be compared
+
+# device.lines: a device's lines
+Proposal pppppppppppppppppppppp: device.lines
+  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  on the device named:
+  │ "laptop"
+  device name:
+  │ "mini"
+  its key: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
+  it takes part in exactly: team, docs
+  will join: docs
+  will leave: old (its names on each are unregistered)
+proposal pppppppppppppppppppppp, device.lines
+
+# device.lines: a device on no line any more, none left
+Proposal pppppppppppppppppppppp: device.lines
+  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  on the device named:
+  │ "laptop"
+  device name:
+  │ "mini"
+  its key: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
+  it takes part in exactly: (none)
+  will join: (none)
+  will leave: (none)
+proposal pppppppppppppppppppppp, device.lines
+
+# line.remove: a line removed
+Proposal pppppppppppppppppppppp: line.remove
+  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  on the device named:
+  │ "laptop"
+  REMOVE line "team", for good: its rules, its names and what waits on the hub; this cannot be undone
+  your devices on it, each clearing its own seats and queues 7 days after it hears of this (at once where you ran the command):
+    "laptop" (check code 00000-00000)
+  collaborators, who only leave it (nothing is cleared on their devices):
+    "Bob" lan:bob: 1 device, names starting bob-
+    lan:carol: 2 devices, names starting carol-
+  names released:
+    dev (seat)
+  the line's name can be used again
+proposal pppppppppppppppppppppp, line.remove: line "team" goes, for good
+
+# line.remove: a line removed that nobody takes part in
+Proposal pppppppppppppppppppppp: line.remove
+  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  on the device named:
+  │ "laptop"
+  REMOVE line "team", for good: its rules, its names and what waits on the hub; this cannot be undone
+  no device of yours takes part in it
+  the line's name can be used again
+proposal pppppppppppppppppppppp, line.remove: line "team" goes, for good
+
+# line.paint: a kind this batolin does not know
+Proposal pppppppppppppppppppppp: line.paint
+  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  on the device named:
+  │ "laptop"
+  colour: "blue"
+proposal pppppppppppppppppppppp, line.paint

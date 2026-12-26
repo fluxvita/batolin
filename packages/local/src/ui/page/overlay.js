@@ -5,7 +5,7 @@
 // Pure DOM nodes only; 100% CSP safe.
 
 import { createAvatarMedallion, getSeatAvatar } from "./avatars.js";
-import { WRITE_FROM_DETAILS_MESSAGE } from "./capabilities.js";
+import { describeReplyBlocked, WRITE_FROM_DETAILS_MESSAGE } from "./capabilities.js";
 import {
   context,
   contextHealth,
@@ -205,6 +205,9 @@ export function createOverlayController(deps) {
     /** Consecutive render ticks where inspected seat was absent from snapshot. */
     inspMissingTicks: 0,
   };
+
+  const adaptersList = () =>
+    Array.isArray(page.localRawStatus?.["adapters"]) ? page.localRawStatus["adapters"] : [];
 
   /** @param {OverlayBlocker | null | undefined} b */
   function isAlertBlocker(b) {
@@ -496,7 +499,7 @@ export function createOverlayController(deps) {
           detail: it.detail || it.title,
           fullBody,
           bad: it.priority === "P0" || it.kind === "failed" || it.kind === "quota",
-          canAttach: hostCapabilities(obj).canAttach,
+          canAttach: hostCapabilities(obj, adaptersList()).canAttach,
           ...(it.question !== undefined ? { question: it.question } : {}),
           ...(it.threadId !== undefined ? { threadId: it.threadId } : {}),
         });
@@ -914,7 +917,6 @@ export function createOverlayController(deps) {
     }
     if (nextMode !== "expanded") {
       state.replyKey = null;
-      state.rejectKey = null;
       if (
         page.activeDecision !== null ||
         page.activeSpawn !== null ||
@@ -2182,7 +2184,7 @@ export function createOverlayController(deps) {
 
           const headActs = document.createElement("div");
           headActs.className = "ov-insp-acts";
-          if (hostCapabilities(s.obj).canAttach) {
+          if (hostCapabilities(s.obj, adaptersList()).canAttach) {
             const enterBtn = document.createElement("button");
             enterBtn.type = "button";
             enterBtn.className = "ov-foot-btn";
@@ -2360,7 +2362,9 @@ export function createOverlayController(deps) {
           if (page.decisionHistory.length === 0) {
             listEl.append(t("div", "No actions in this session yet", { className: "ov-empty" }));
           } else {
-            for (const h of page.decisionHistory.slice(0, 12)) {
+            /** @type {import("./notify.js").DecisionHistoryEntry[]} */
+            const latest = page.decisionHistory.slice(0, 12);
+            for (const h of latest) {
               const row = document.createElement("div");
               row.className = "hist-row";
               row.append(
@@ -2679,7 +2683,7 @@ export function createOverlayController(deps) {
                 });
                 acts.append(recBtn);
               }
-              if (hostCapabilities(s.obj).canAttach) {
+              if (hostCapabilities(s.obj, adaptersList()).canAttach) {
                 const enterBtn = document.createElement("button");
                 enterBtn.type = "button";
                 enterBtn.className = "ov-foot-btn";
@@ -2727,6 +2731,7 @@ export function createOverlayController(deps) {
                 },
               );
               const sBg = seatBackground(s.obj);
+              const sRb = describeReplyBlocked(s.obj["reply_blocked"]);
               mainRow.append(
                 sAv,
                 iconEl(document, s.isHub ? "hub" : hostIconName(s.host), { size: 12 }),
@@ -2734,6 +2739,15 @@ export function createOverlayController(deps) {
                   ? [iconEl(document, "star-solid", { size: 10, className: "t-primary-star" })]
                   : []),
                 seatLabelSpan,
+                ...(sRb !== null
+                  ? [
+                      (() => {
+                        const rTag = t("span", sRb.badge, { className: "tag is-warn" });
+                        rTag.title = visible(sRb.fullText);
+                        return rTag;
+                      })(),
+                    ]
+                  : []),
                 ...(sBg !== null
                   ? [
                       (() => {

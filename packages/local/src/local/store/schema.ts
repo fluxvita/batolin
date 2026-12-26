@@ -807,6 +807,14 @@ const PARTS = `
   ALTER TABLE messages ADD COLUMN also_to TEXT;
 `;
 
+// The person said that a session named for a seat it left, or lost, is not to be asked about it any
+// more (4.2 "离开", #866); and when it was last told of it, by a hook that has to ask whether to
+// (session.tell_was_seat). Both go with the departure: named otherwise, or a seat again, no more.
+const ASKED_NO_MORE = `
+  ALTER TABLE departures ADD COLUMN asked_no_more INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE departures ADD COLUMN told_at INTEGER;
+`;
+
 export const MIGRATIONS: readonly string[] = [
   // 1: messages (the 4.6 envelope plus what the local process fills in: line, ts,
   // redelivered), dedup records by dedup_key and by id (4.6; their `ts` is the arrival time),
@@ -980,6 +988,7 @@ export const MIGRATIONS: readonly string[] = [
   LINE_DESCRIPTIONS,
   LINE_SHARES,
   PARTS,
+  ASKED_NO_MORE,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

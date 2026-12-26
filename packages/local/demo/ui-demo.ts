@@ -16,10 +16,19 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
+import {
+  alsoTo as checkAlsoTo,
+  askedParts as checkAskedParts,
+  checkSizes,
+  type Part,
+  quoteText,
+} from "@fluxvita/batolin-protocol/parts.ts";
 import { EMPTY_DIRECTORY, validateRules } from "@fluxvita/batolin-protocol/rules.ts";
 import { canonicalize } from "../src/hub/proposals/jcs.ts";
 import { rulesChanges } from "../src/hub/proposals/rules-diff.ts";
+import { describeProblem } from "../src/protocol/description.ts";
 import { uiAssets } from "../src/ui/assets.ts";
+import { rebindParams } from "../src/ui/seats.ts";
 import { type UiBackend, UiServer } from "../src/ui/server.ts";
 
 type Obj = Record<string, unknown>;
@@ -39,6 +48,8 @@ interface Msg {
   reply_to: string | null;
   refs: string[];
   body: string;
+  parts?: Part[];
+  also_to?: string[];
 }
 
 interface DemoProposal {
@@ -76,6 +87,7 @@ const ME = "alice";
 const LOCAL = "alice-laptop";
 const PORT = Number(process.env["PORT"] ?? 4700);
 const DEMO_AUTOPLAY = process.env["UI_DEMO_NO_AUTOPLAY"] !== "1";
+let rebindSeq = 0;
 
 function sha256Base64Url(input: unknown): string {
   return createHash("sha256").update(JSON.stringify(input), "utf8").digest("base64url");
@@ -109,8 +121,13 @@ function seat(name: string, o: Obj = {}): Obj {
     state: "idle",
     host: "claude-code",
     account: "~/.claude",
+    session_id: `sess-${name}`,
     session_name: name,
-    instance: { pid: 1000 + Math.floor(Math.random() * 8000) },
+    instance: `inst-${name}`,
+    title: null,
+    about: null,
+    title_by: null,
+    about_by: null,
     waiting_for: null,
     attention: null,
     usage: [{ limit: "seat_hour", left: 40 }],
@@ -131,6 +148,9 @@ function source(name: string, state = "connected"): Obj {
 
 interface Line {
   name: string;
+  title: string | null;
+  about: string | null;
+  pending: boolean;
   rules: Obj;
   rulesText: string;
   objects: Map<string, Obj>;
@@ -144,6 +164,9 @@ function line(name: string, rules: Obj, objs: Obj[]): Line {
   const fullRules = { limits: { seat_hour: 60 }, ...rules };
   const l: Line = {
     name,
+    title: null,
+    about: null,
+    pending: false,
     rules,
     rulesText: `${JSON.stringify(fullRules, null, 2)}\n`,
     objects: new Map(objs.map((o) => [String(o["seat"]), o])),
@@ -189,6 +212,8 @@ const def = line(
       account: "~/.codex",
       state: "stopped",
       instance: null,
+      permission_mode: "read-only",
+      reply_blocked: "declared",
       signals: {},
     }),
     source("github"),
@@ -205,7 +230,12 @@ const solo = line(
     }),
     seat("frontend", { host: "antigravity", account: "antigravity" }),
     seat("backend", { account: "~/.claude" }),
-    seat("tests", { host: "codex", account: "~/.codex", failed_deliveries: 2 }),
+    seat("tests", {
+      host: "codex",
+      account: "~/.codex",
+      permission_mode: "workspace-write",
+      failed_deliveries: 2,
+    }),
     seat("docs", { account: "~/.claude", state: "stopped", instance: null, signals: {} }),
     // The line's wake-ups of the day are used up: said at its top (#702).
     seat("review", {
@@ -518,6 +548,7 @@ const fleet = line(
       device_name: "linux-box",
       host: "codex",
       account: "~/.codex",
+      permission_mode: "workspace-write",
       signals: {
         context: knownCtx(83),
         quota_level: "ok",
@@ -535,6 +566,24 @@ const fleet = line(
             { text: "生成 dist/SHA256SUMS 校验", done: false },
           ],
         },
+        transcript: [
+          {
+            at: new Date(Date.now() - 4 * 60_000).toISOString(),
+            kind: "batolin",
+            text: "[batch 01JG · from orch] Build 0.2.0 release tarballs from main and record SHA256SUMS.",
+          },
+          {
+            at: new Date(Date.now() - 3 * 60_000).toISOString(),
+            kind: "tool_call",
+            tool: "bash",
+            text: "pnpm --filter @fluxvita/batolin-cloud build",
+          },
+          {
+            at: new Date(Date.now() - 50_000).toISOString(),
+            kind: "assistant",
+            text: "Built packages/local cleanly; compiling packages/cloud artifacts next.",
+          },
+        ],
       },
     }),
     seat("bench", {
@@ -691,7 +740,14 @@ const team = line(
       account: "~/.claude-work",
       signals: { context: knownCtx(78), quota_level: "at" },
     }),
-    seat("api", { user: ME, device_name: "alice-desktop", host: "codex", account: "~/.codex" }),
+    seat("api", {
+      user: ME,
+      device_name: "alice-desktop",
+      host: "codex",
+      account: "~/.codex",
+      permission_mode: "read-only",
+      reply_blocked: "collaborators",
+    }),
     // §6.2 Privacy boundary: foreign collaborators expose NO device_name or account by default.
     // `transparent_preview` simulates opt-in visibility when toggled in the UI.
     seat("sam-core", {
@@ -1070,6 +1126,8 @@ function send(
     urgent?: boolean;
     /** Handed over only after so many ms, as to a session in a turn. */
     wait?: number;
+    parts?: Part[] | null;
+    also_to?: string[] | null;
   } = {},
 ): Msg {
   const ts = new Date(Date.now() - (o.ago ?? 0) * 60_000).toISOString();
@@ -1085,6 +1143,8 @@ function send(
     reply_to: o.reply_to ?? null,
     refs: o.refs ?? [],
     body,
+    ...(o.parts !== undefined && o.parts !== null ? { parts: o.parts } : {}),
+    ...(o.also_to !== undefined && o.also_to !== null ? { also_to: o.also_to } : {}),
   };
   l.messages.set(m.id, m);
   const seatName = to.startsWith("seat.") ? to.slice(5) : undefined;
@@ -1638,6 +1698,80 @@ function localStatusSnapshot(): Obj {
     user: ME,
     version: "0.2.1-demo",
     configured_accounts: demoAccounts.map((a) => ({ host: a.host, config_dir: a.config_dir })),
+    adapters: [
+      {
+        host: "claude-code",
+        version: "0.2.1-demo",
+        builtin: true,
+        online_since: new Date(now - 3600_000).toISOString(),
+        default_capabilities: { push: ["now", "turn", "passive"], take: [], confirms: true },
+        account_env: ["CLAUDE_CONFIG_DIR"],
+        accounts: "config_dir",
+        instances: "resident",
+        permission_modes: ["manual", "acceptEdits", "bypassPermissions"],
+        skip_permission_modes: ["bypassPermissions"],
+        session_permission_modes: ["manual"],
+        open_command: ["claude", "--resume", "{host_id}"],
+        attach_command: ["claude", "--resume", "{host_id}"],
+        transcript: true,
+      },
+      {
+        host: "antigravity",
+        version: "0.2.1-demo",
+        builtin: true,
+        online_since: new Date(now - 3600_000).toISOString(),
+        default_capabilities: { push: ["turn", "passive"], take: [], confirms: false },
+        account_env: [],
+        accounts: "single",
+        instances: "resident",
+        permission_modes: [],
+        skip_permission_modes: [],
+        session_permission_modes: [],
+        open_command: ["agy", "--conversation={session_id}"],
+        attach_command: ["agy", "--conversation={host_id}"],
+        transcript: true,
+      },
+      {
+        host: "dsh",
+        version: "0.2.1-demo",
+        builtin: true,
+        online_since: new Date(now - 3600_000).toISOString(),
+        default_capabilities: { push: ["turn", "passive"], take: [], confirms: false },
+        account_env: ["DSH_HOME"],
+        accounts: "config_dir",
+        instances: "per_batch",
+        permission_modes: ["read-only", "workspace-write", "danger-full-access"],
+        skip_permission_modes: ["danger-full-access"],
+        session_permission_modes: ["read-only"],
+        default_permission_mode: "workspace-write",
+        default_account: "explicit",
+        open_command: null,
+        attach_command: null,
+        transcript: true,
+        start_options: ["provider", "model", "approvals", "approval_timeout_seconds"],
+      },
+      {
+        host: "codex",
+        version: "0.2.1-demo",
+        builtin: true,
+        online_since: new Date(now - 3600_000).toISOString(),
+        default_capabilities: { push: ["turn", "passive"], take: [], confirms: false },
+        account_env: ["CODEX_HOME"],
+        accounts: "config_dir",
+        instances: "per_batch",
+        permission_modes: ["read-only", "workspace-write", "danger-full-access"],
+        skip_permission_modes: ["danger-full-access"],
+        session_permission_modes: ["read-only"],
+        sandbox_write_modes: ["workspace-write"],
+        seat_socket_modes: ["read-only", "workspace-write"],
+        default_permission_mode: "read-only",
+        default_account: "explicit",
+        open_command: null,
+        attach_command: null,
+        transcript: true,
+        start_options: ["model", "batolin_socket"],
+      },
+    ],
     accounts: [
       {
         account_ref: "acct_claude_default",
@@ -1709,7 +1843,20 @@ function localStatusSnapshot(): Obj {
           level: "ok",
           source: "statusline",
           observed_at: new Date(now - 4 * 60_000).toISOString(),
-          windows: [{ group: null, name: "five_hour", used_percent: 46, resets_at: null }],
+          windows: [
+            {
+              group: null,
+              name: "five_hour",
+              used_percent: 46,
+              resets_at: new Date(now + 3 * 3600_000).toISOString(),
+            },
+            {
+              group: null,
+              name: "weekly",
+              used_percent: 21,
+              resets_at: new Date(now + 4 * 24 * 3600_000).toISOString(),
+            },
+          ],
         },
       },
       {
@@ -1764,7 +1911,7 @@ const backend: UiBackend = {
         const o = target.objects.get(seatName);
         if (o === undefined) throw reqErr("not_found", `no seat ${seatName}`);
         const host = String(o["host"] ?? "claude-code");
-        if (host === "dsh" || o["instance"] === null) {
+        if (host === "dsh" || host === "codex" || o["instance"] === null) {
           throw reqErr("no_attach", `seat ${seatName} has no attachable terminal session`);
         }
         const dev = typeof o["device_name"] === "string" ? o["device_name"] : LOCAL;
@@ -1800,8 +1947,49 @@ const backend: UiBackend = {
         return lines.map((x) => {
           const all = [...x.objects.values()];
           const seats = all.filter((o) => "instance" in o).length;
-          return { line: x.name, seats, sources: all.length - seats, rules: { state: "ok" } };
+          return {
+            line: x.name,
+            seats,
+            sources: all.length - seats,
+            rules: { state: "ok" },
+            title: x.title,
+            about: x.about,
+            pending: x.pending,
+          };
         });
+      case "line.describe": {
+        const targetName = typeof params["line"] === "string" ? params["line"] : l.name;
+        const target = lines.find((x) => x.name === targetName);
+        if (target === undefined) throw reqErr("not_found", `no line ${targetName} here`);
+        const hasWrite = "title" in params || "about" in params;
+        if (hasWrite) {
+          for (const what of ["title", "about"] as const) {
+            if (!(what in params) || params[what] === undefined) continue;
+            const val = params[what];
+            if (val !== null && typeof val !== "string") {
+              throw reqErr("bad_request", `${what} must be a string or null`);
+            }
+            if (typeof val === "string") {
+              const prob = describeProblem(what, val);
+              if (prob !== null) throw reqErr("bad_request", prob);
+            }
+            target[what] = val;
+          }
+          record(target, {
+            type: "described",
+            line: target.name,
+            from: { kind: "person", user: null },
+            action: "title about",
+          });
+        }
+        return {
+          title: target.title,
+          about: target.about,
+          by: target.title !== null || target.about !== null ? ME : null,
+          at: target.title !== null || target.about !== null ? new Date().toISOString() : null,
+          pending: target.pending,
+        };
+      }
       case "rules.show": {
         const target = lineOf(typeof params["line"] === "string" ? params["line"] : lineName);
         return {
@@ -2048,8 +2236,25 @@ const backend: UiBackend = {
       case "msg.publish": {
         const subject = String(params["subject"] ?? "");
         const body = typeof params["body"] === "string" ? params["body"] : "";
-        if (!subject.startsWith("seat.") || body.trim() === "") {
-          throw reqErr("bad_request", "subject must be seat.<name> and body must be non-empty");
+        let asked: ReturnType<typeof checkAskedParts> = null;
+        let others: string[] | null = null;
+        try {
+          asked = checkAskedParts(params["parts"]);
+          others = subject.startsWith("seat.")
+            ? checkAlsoTo(params["also_to"], subject.slice("seat.".length))
+            : null;
+        } catch (err) {
+          const e = err as { code?: string; message?: string };
+          throw reqErr(e.code ?? "bad_request", e.message ?? "invalid parts or also_to");
+        }
+        if (!subject.startsWith("seat.") || (body.trim() === "" && asked === null)) {
+          throw reqErr(
+            "bad_request",
+            "subject must be seat.<name> and body or parts must be non-empty",
+          );
+        }
+        if (others !== null && (params["deliver"] === "now" || params["urgent"] === true)) {
+          throw reqErr("bad_request", "also_to cannot be combined with deliver: now");
         }
         const name = subject.slice("seat.".length);
         const o = l.objects.get(name);
@@ -2057,12 +2262,57 @@ const backend: UiBackend = {
         if (typeof o["user"] === "string" && o["user"] !== "" && o["user"] !== ME) {
           throw reqErr("not_allowed", `${name} is another user's seat`);
         }
+        let resolvedParts: Part[] | null = null;
+        if (asked !== null) {
+          resolvedParts = asked.map((p): Part => {
+            if (p.kind === "file") return p;
+            if ("seat" in p) {
+              const sObj = l.objects.get(p.seat);
+              const dev = typeof sObj?.["device_name"] === "string" ? sObj["device_name"] : LOCAL;
+              if (sObj === undefined || dev !== LOCAL) {
+                throw reqErr("unknown_name", `there is no seat ${p.seat} on this computer`);
+              }
+              return {
+                kind: "quote",
+                from: { kind: "seat", name: p.seat },
+                ...quoteText(p.text.trimStart()),
+              };
+            }
+            const found =
+              l.messages.get(p.message_id) ??
+              [...l.messages.values()].find((cand) => cand.id.endsWith(p.message_id));
+            if (found === undefined) throw reqErr("not_found", `no message ${p.message_id}`);
+            if (found.subject.startsWith("$sys.")) {
+              throw reqErr("bad_request", "a notice of batolin's cannot be quoted");
+            }
+            const qFrom =
+              found.from.kind === "person"
+                ? ({ kind: "person" } as const)
+                : found.from.kind === "source"
+                  ? ({ kind: "source", name: found.from.name } as const)
+                  : ({ kind: "seat", name: found.from.name } as const);
+            return {
+              kind: "quote",
+              from: qFrom,
+              message_id: found.id,
+              ...quoteText(found.body.trimStart()),
+            };
+          });
+          try {
+            checkSizes(resolvedParts, body);
+          } catch (err) {
+            const e = err as { code?: string; message?: string };
+            throw reqErr(e.code ?? "body_too_large", e.message ?? "message too large");
+          }
+        }
         const deliver = params["deliver"] === "now" ? "now" : "turn";
         const mode = deliver;
         const replyTo = typeof params["reply_to"] === "string" ? params["reply_to"] : undefined;
-        const msg = send(l, { kind: "person", user: null }, subject, body, {
+        const msg = send(l, { kind: "person", name: ME }, subject, body, {
           mode,
           ...(replyTo !== undefined ? { reply_to: replyTo } : {}),
+          parts: resolvedParts,
+          also_to: others,
         });
         if (replyTo !== undefined) {
           const fyItem = demoForYou.find((item) => item.message["id"] === replyTo);
@@ -2104,6 +2354,29 @@ const backend: UiBackend = {
             );
           });
         }
+        const demoAdapters = (localStatusSnapshot()["adapters"] as Record<string, unknown>[]) ?? [];
+        for (const targetName of [name, ...(others ?? [])]) {
+          if (targetName === "ui") continue;
+          const tObj = l.objects.get(targetName);
+          if (tObj === undefined || !("instance" in tObj) || tObj["instance"] === null) continue;
+          const tRelayed = typeof tObj["device_name"] === "string" && tObj["device_name"] !== LOCAL;
+          if (tRelayed) continue;
+          const tState = tObj["state"];
+          if (tState === "blocked" || tState === "failed" || tState === "stopped") continue;
+          const tHost = typeof tObj["host"] === "string" ? tObj["host"] : "";
+          const tAd = demoAdapters.find((a) => a["host"] === tHost);
+          if (tAd !== undefined && tAd["transcript"] === false) continue;
+          later(160, () => {
+            record(l, {
+              type: "turn_ended",
+              line: l.name,
+              seat: targetName,
+              subject: `seat.${targetName}`,
+              message_id: msg.id,
+              instance: "1.1",
+            });
+          });
+        }
         return {
           id: msg.id,
           duplicate: false,
@@ -2134,6 +2407,21 @@ const backend: UiBackend = {
               mode_required: true,
               mode_default: "manual",
               options: {},
+            },
+            {
+              host: "codex",
+              accounts: [
+                {
+                  config_dir: "~/.codex",
+                  label: "~/.codex",
+                  allows_batolin: null,
+                  profiles: null,
+                },
+              ],
+              permission_modes: ["read-only"],
+              mode_required: false,
+              mode_default: null,
+              options: { model: ["gpt-5-codex"] },
             },
             {
               host: "dsh",
@@ -2192,9 +2480,11 @@ const backend: UiBackend = {
           ? params["argv"]
           : host === "dsh"
             ? ["dsh", "--profile", "batolin"]
-            : host === "antigravity"
-              ? ["agy"]
-              : ["claude"];
+            : host === "codex"
+              ? ["codex"]
+              : host === "antigravity"
+                ? ["agy"]
+                : ["claude"];
         const acctDir =
           typeof params["account"] === "string" && params["account"].trim() !== ""
             ? params["account"].trim()
@@ -2230,6 +2520,11 @@ const backend: UiBackend = {
           state: "stopped",
           account: acctDir,
           account_label: acctLabel,
+          ...(params["permission_mode"]
+            ? { permission_mode: params["permission_mode"] }
+            : host === "codex"
+              ? { permission_mode: "read-only" }
+              : {}),
           session_name: null,
           session_id: null,
           instance: null,
@@ -2247,6 +2542,186 @@ const backend: UiBackend = {
           onBoard({ type: "status", line: target.name, status: { ...created } });
         }
         return { changed: true, backup: null, declaration, sha256: hash };
+      }
+      case "seat.describe": {
+        const seatName = String(params["seat"] ?? "");
+        const existing = l.objects.get(seatName);
+        if (existing === undefined || !("instance" in existing)) {
+          throw reqErr("not_found", `no seat ${seatName} on line ${l.name}`);
+        }
+        const dev = typeof existing["device_name"] === "string" ? existing["device_name"] : LOCAL;
+        if (dev !== LOCAL) {
+          throw reqErr(
+            "not_local",
+            `${seatName} is on another device: its name and description are changed there`,
+          );
+        }
+        for (const what of ["title", "about"] as const) {
+          if (!(what in params) || params[what] === undefined) continue;
+          const val = params[what];
+          if (val !== null && typeof val !== "string") {
+            throw reqErr("bad_request", `${what} must be a string or null`);
+          }
+          if (typeof val === "string") {
+            const prob = describeProblem(what, val);
+            if (prob !== null) throw reqErr("bad_request", prob);
+          }
+          if (val !== existing[what]) {
+            existing[what] = val;
+            existing[`${what}_by`] = val === null ? null : "person";
+          }
+        }
+        for (const li of listeners.get(l.name) ?? []) {
+          if (li.kind === "status") li.onEvent({ event: "state", status: { ...existing } });
+        }
+        for (const onBoard of boardListeners) {
+          onBoard({ type: "status", line: l.name, status: { ...existing } });
+        }
+        return {
+          title: (existing["title"] as string | null | undefined) ?? null,
+          about: (existing["about"] as string | null | undefined) ?? null,
+        };
+      }
+      case "session.list": {
+        const claimedBySession = new Map<string, { line: string; seat: string }>();
+        for (const ln of lines) {
+          for (const [sName, obj] of ln.objects.entries()) {
+            if (!("instance" in obj) || obj["instance"] === null) continue;
+            const dev = typeof obj["device_name"] === "string" ? obj["device_name"] : LOCAL;
+            if (dev !== LOCAL) continue;
+            const sid = typeof obj["session_id"] === "string" ? obj["session_id"] : "";
+            if (sid !== "") claimedBySession.set(sid, { line: ln.name, seat: sName });
+          }
+        }
+        const pool = [
+          {
+            host: "claude-code",
+            session_id: "sess-open-cc-1",
+            session_name: "Refactor auth handler",
+            account_label: "work",
+            cwd: "/srv/batolin",
+            busy: false,
+            why: null as "started_by_batolin" | "host_off" | null,
+          },
+          {
+            host: "antigravity",
+            session_id: "sess-open-agy-2",
+            session_name: "solo-desk:scratch",
+            account_label: null,
+            cwd: "/srv/docs",
+            busy: true,
+            why: null as "started_by_batolin" | "host_off" | null,
+          },
+          {
+            host: "claude-code",
+            session_id: "sess-frontend",
+            session_name: "frontend",
+            account_label: "work",
+            cwd: "/srv/batolin",
+            busy: false,
+            why: null as "started_by_batolin" | "host_off" | null,
+          },
+          {
+            host: "claude-code",
+            session_id: "sess-batolin-launched",
+            session_name: "auto-worker",
+            account_label: "work",
+            cwd: "/srv/batolin",
+            busy: false,
+            why: "started_by_batolin" as const,
+          },
+          {
+            host: "codex",
+            session_id: "sess-codex-off",
+            session_name: "local-audit",
+            account_label: null,
+            cwd: "/srv/batolin",
+            busy: null,
+            why: "host_off" as const,
+          },
+        ];
+        const sessions = pool
+          .map((item) => {
+            const held = claimedBySession.get(item.session_id) ?? null;
+            return {
+              host: item.host,
+              session_id: item.session_id,
+              session_name: item.session_name,
+              account_label: item.account_label,
+              cwd: item.cwd,
+              busy: item.busy,
+              seat: held,
+              why_not: held !== null ? ("is_seat" as const) : item.why,
+            };
+          })
+          .sort((a, b) => Number(a.why_not !== null) - Number(b.why_not !== null));
+        return { sessions, more: 0 };
+      }
+      case "seat.rebind": {
+        const checked = rebindParams(params);
+        const target = lineOf(checked.line);
+        const starHub = (target.rules["star"] as { hub?: unknown } | undefined)?.hub;
+        const isManager =
+          Array.isArray(target.rules["manage"]) &&
+          target.rules["manage"].some(
+            (m) => (m as { seat?: unknown } | null)?.seat === checked.seat,
+          );
+        if (starHub === checked.seat || isManager) {
+          throw reqErr(
+            "not_allowed",
+            `${checked.seat} manages other seats, or is the hub of line ${checked.line}: its session is changed in a terminal: batolin seat rebind ${checked.seat} <session> --line ${checked.line}`,
+          );
+        }
+        const existing = target.objects.get(checked.seat);
+        if (existing === undefined || !("instance" in existing)) {
+          throw reqErr("not_found", `no seat ${checked.seat} on line ${checked.line}`);
+        }
+        const currentInst = typeof existing["instance"] === "string" ? existing["instance"] : null;
+        if (currentInst !== checked.expect_instance) {
+          throw reqErr(
+            "instance_changed",
+            `seat ${checked.seat} has another session than the one looked at: nothing was changed, look again`,
+          );
+        }
+        const listRes = (await backend.request("session.list", {}, checked.line, "")) as {
+          sessions: Array<{
+            host: string;
+            session_id: string;
+            session_name: string | null;
+            busy: boolean | null;
+            seat: { line: string; seat: string } | null;
+            why_not: string | null;
+          }>;
+        };
+        const chosen = listRes.sessions.find((s) => s.session_id === checked.session_id);
+        if (chosen === undefined) {
+          throw reqErr(
+            "not_found",
+            `no host session ${checked.session_id} is listed by an adapter`,
+          );
+        }
+        if (chosen.why_not === "is_seat" && chosen.seat !== null) {
+          throw reqErr("taken", `session ${checked.session_id} is ${chosen.seat.seat}'s instance`);
+        }
+        if (chosen.why_not !== null) {
+          throw reqErr(
+            "not_allowed",
+            `session ${checked.session_id} cannot take a seat (${chosen.why_not})`,
+          );
+        }
+        rebindSeq += 1;
+        existing["host"] = chosen.host;
+        existing["session_id"] = chosen.session_id;
+        existing["session_name"] = chosen.session_name;
+        existing["instance"] = `inst-${checked.seat}-r${rebindSeq}`;
+        existing["state"] = chosen.busy === true ? "working" : "idle";
+        for (const li of listeners.get(target.name) ?? []) {
+          if (li.kind === "status") li.onEvent({ event: "state", status: { ...existing } });
+        }
+        for (const onBoard of boardListeners) {
+          onBoard({ type: "status", line: target.name, status: { ...existing } });
+        }
+        return { seat: checked.seat, session_id: checked.session_id };
       }
       case "seat.remove": {
         const line = String(params["line"] ?? l.name);
@@ -2414,12 +2889,13 @@ const backend: UiBackend = {
       case "account.add": {
         const host = String(params["host"] ?? "");
         const env = (params["env"] as Record<string, unknown> | undefined) ?? {};
+        const firstEnvVal = Object.values(env).find((v) => typeof v === "string" && v !== "");
         const dir =
-          host === "claude-code"
-            ? String(env["CLAUDE_CONFIG_DIR"] ?? "")
-            : host === "dsh"
-              ? String(env["DSH_HOME"] ?? "")
-              : "~/.gemini/antigravity";
+          host === "antigravity"
+            ? "~/.gemini/antigravity"
+            : typeof firstEnvVal === "string"
+              ? firstEnvVal
+              : "";
         if (!host || (host !== "antigravity" && !dir)) {
           throw reqErr("bad_request", "missing host or account path");
         }
@@ -2437,12 +2913,13 @@ const backend: UiBackend = {
       case "account.remove": {
         const host = String(params["host"] ?? "");
         const env = (params["env"] as Record<string, unknown> | undefined) ?? {};
+        const firstEnvVal = Object.values(env).find((v) => typeof v === "string" && v !== "");
         const dir =
-          host === "claude-code"
-            ? String(env["CLAUDE_CONFIG_DIR"] ?? "")
-            : host === "dsh"
-              ? String(env["DSH_HOME"] ?? "")
-              : "~/.gemini/antigravity";
+          host === "antigravity"
+            ? "~/.gemini/antigravity"
+            : typeof firstEnvVal === "string"
+              ? firstEnvVal
+              : "";
         const idx = demoAccounts.findIndex((a) => a.host === host && a.config_dir === dir);
         if (idx >= 0) demoAccounts.splice(idx, 1);
         return { removed: idx >= 0 };

@@ -6,8 +6,10 @@
 // restarts an older local process).
 //
 // Before pointing it somewhere, the two files and every directory above them are checked: owned
-// by this user or root, not writable by group or other. When that does not hold, an entry that is
-// there is left as it is, and a first one is written anyway (or the hooks could not run at all);
+// by this user or root, not writable by group or other, but for macOS's group admin, whose members
+// can change any file with sudo (Homebrew's directories are so). When that does not hold, an entry
+// that is there is left as it is, unless what it runs is gone, and a first one is written anyway (or
+// the hooks could not run at all);
 // either way it is recorded (degraded hook_entry_unsafe). The check is a guardrail: within one
 // operating-system user whoever can write those paths can change other things too (8.1 premise
 // 1); it keeps out paths other users can write.
@@ -16,6 +18,7 @@ import {
   chmodSync,
   closeSync,
   constants,
+  existsSync,
   fchmodSync,
   fsyncSync,
   lstatSync,
@@ -30,6 +33,9 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { type Language, ours } from "./cli/words/catalogue.ts";
+import { doctorWords } from "./cli/words/doctor.ts";
+import { sharedWords } from "./cli/words/shared.ts";
 import { checkOwnDir, openOwnFile, readOwnFile } from "./files.ts";
 import { VERSION } from "./version.ts";
 
@@ -67,37 +73,72 @@ export function realDirPath(path: string): string {
   return join(realpathSync(dirname(path)), basename(path));
 }
 
+/** A path that others may change what the entry runs through, or that is not there: which, and how. */
+export type Unsafe = { path: string } & (
+  | { how: "gone" }
+  | { how: "owned"; uid: string }
+  | { how: "writable"; mode: string }
+);
+
+/** Why, in words. */
+export function unsafeText(u: Unsafe, language: Language): string {
+  const say = sharedWords(language);
+  switch (u.how) {
+    case "gone":
+      return say("path_gone", { path: u.path });
+    case "owned":
+      return say("path_owned", { path: u.path, uid: u.uid });
+    case "writable":
+      return say("path_writable", { path: u.path, mode: u.mode });
+  }
+}
+
+/** The group admin of macOS, by its number: a name could be given to another. */
+const MACOS_ADMIN = 80;
+
+/**
+ * Whether someone else than the owner and root may write what has this mode and group. macOS's
+ * group admin alone does not count: its members can write anywhere with sudo as it is.
+ */
+export function othersMayWrite(
+  { mode, gid }: { mode: number; gid: number },
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if ((mode & 0o002) !== 0) return true;
+  return (mode & 0o020) !== 0 && !(platform === "darwin" && gid === MACOS_ADMIN);
+}
+
 /**
  * The first path, of `file` and every directory above it, not owned by `euid` or root or
- * writable by group or other, with why; null when all hold. A file that is not there fails.
+ * that others may write (othersMayWrite), with why; null when all hold. A file that is not there fails.
  * When `file` is a symbolic link, the directories of what it points at are checked as well: the
  * entry runs that file.
  */
-export function unsafePath(file: string, euid: number = process.geteuid?.() ?? -1): string | null {
+export function unsafePath(file: string, euid: number = process.geteuid?.() ?? -1): Unsafe | null {
   const walked = unsafeWalk(file, euid);
   if (walked !== null) return walked;
   let real: string;
   try {
     real = realpathSync(file);
   } catch {
-    return `${file} is not there`;
+    return { path: file, how: "gone" };
   }
   return real === file ? null : unsafeWalk(real, euid);
 }
 
 /** unsafePath along `file`'s own path, as it is written. */
-function unsafeWalk(file: string, euid: number): string | null {
+function unsafeWalk(file: string, euid: number): Unsafe | null {
   let path = file;
   for (;;) {
     let st: ReturnType<typeof statSync>;
     try {
       st = statSync(path);
     } catch {
-      return `${path} is not there`;
+      return { path, how: "gone" };
     }
-    if (st.uid !== euid && st.uid !== 0) return `${path} is owned by uid ${st.uid}`;
-    if ((st.mode & 0o022) !== 0) {
-      return `${path} is writable by group or other (mode ${(st.mode & 0o777).toString(8)})`;
+    if (st.uid !== euid && st.uid !== 0) return { path, how: "owned", uid: String(st.uid) };
+    if (othersMayWrite(st)) {
+      return { path, how: "writable", mode: (st.mode & 0o777).toString(8) };
     }
     const up = dirname(path);
     if (up === path) return null;
@@ -130,24 +171,36 @@ export function readHookEntry(home: string): { node: string; main: string } | nu
   return { node: un(m[1] as string), main: un(m[2] as string) };
 }
 
+/** Whether nothing is at `path`; one that cannot be looked at is taken to be there. */
+function isGone(path: string): boolean {
+  try {
+    statSync(path);
+    return false;
+  } catch (err) {
+    const { code } = err as NodeJS.ErrnoException;
+    return code === "ENOENT" || code === "ENOTDIR";
+  }
+}
+
 export interface EntryWritten {
   /** The entry was written now (it was not there, or pointed elsewhere). */
   written: boolean;
   /** Why the target's paths did not pass the check (degraded hook_entry_unsafe), or null. */
-  unsafe: string | null;
+  unsafe: Unsafe | null;
 }
 
 /**
  * Points the entry of data directory `home` at `target` (real paths are taken here): written only
  * when its text changes, through a temporary file renamed over; `bin/` made and checked as the
  * data directory's own (4.2). A target that fails the check keeps an existing entry as it is,
- * and is written only when there is none yet.
+ * and is written only when there is none yet, or when what that one runs is gone: its hooks cannot
+ * run at all, as with none.
  */
 export function writeHookEntry(
   home: string,
   target: { node: string; main: string },
   euid: number = process.geteuid?.() ?? -1,
-  check: (path: string) => string | null = (path) => unsafePath(path, euid),
+  check: (path: string) => Unsafe | null = (path) => unsafePath(path, euid),
 ): EntryWritten {
   const real = { node: realDirPath(target.node), main: realDirPath(target.main) };
   const unsafe = check(real.node) ?? check(real.main);
@@ -159,7 +212,13 @@ export function writeHookEntry(
   }
   const path = hookEntryPath(home);
   const now = readOwnFile(path);
-  if (unsafe !== null && now !== null) return { written: false, unsafe };
+  if (unsafe !== null && now !== null) {
+    const old = readHookEntry(home);
+    const broken = old !== null && (isGone(old.node) || isGone(old.main));
+    if (!broken || !existsSync(real.node) || !existsSync(real.main)) {
+      return { written: false, unsafe };
+    }
+  }
   const text = hookEntryScript(home, real);
   if (now === text) return { written: false, unsafe };
   const tmp = join(bin, `.batolin.${process.pid}.tmp`);
@@ -226,9 +285,11 @@ export function packageVersion(main: string): string | null {
  * paths that fail the ownership check. Empty when all is well.
  */
 export function hookEntryProblems(
+  language: Language,
   home: string,
   euid: number = process.geteuid?.() ?? -1,
 ): string[] {
+  const say = doctorWords(language);
   const path = hookEntryPath(home);
   // What is at the entry's path: a link, not a regular file, or more than one name cannot be
   // replaced by batolin start either, while the hooks still run it through sh.
@@ -240,56 +301,42 @@ export function hookEntryProblems(
   }
   if (st !== null) {
     const wrong = st.isSymbolicLink()
-      ? "is a symbolic link"
+      ? say("entry_link", { path })
       : !st.isFile()
-        ? "is not a regular file"
+        ? say("entry_not_file", { path })
         : st.nlink !== 1
-          ? `has ${st.nlink} hard links`
+          ? say("entry_links", { path, n: st.nlink })
           : st.uid !== euid
-            ? `is owned by uid ${st.uid}`
+            ? say("entry_owner", { path, uid: String(st.uid) })
             : null;
-    if (wrong !== null) {
-      return [
-        `the hook entry ${path} ${wrong}, which batolin will not write over: delete it, then run batolin start`,
-      ];
-    }
+    if (wrong !== null) return [wrong];
   }
   const target = readHookEntry(home);
   if (target === null) {
-    return [
-      st !== null
-        ? `${path} is not batolin's hook entry: run batolin start`
-        : `there is no hook entry ${path} yet (the hooks run it): run batolin start`,
-    ];
+    return [say(st !== null ? "entry_not_ours" : "entry_none", { path })];
   }
   const found: string[] = [];
   for (const [what, file] of [
     ["Node.js", target.node],
-    ["batolin entry file", target.main],
+    [ours(say("entry_file")), target.main],
   ] as const) {
     try {
       statSync(file);
     } catch {
-      found.push(`the hook entry runs a ${what} that is gone (${file}): run batolin start`);
+      found.push(say("entry_gone", { what, file }));
       continue;
     }
     if (inTemporaryPlace(file)) {
-      found.push(
-        `the hook entry runs a ${what} in a temporary place or a package runner's cache (${file}): run batolin start`,
-      );
+      found.push(say("entry_temporary", { what, file }));
     }
   }
   const version = packageVersion(target.main);
   if (version !== null && version !== VERSION) {
-    found.push(
-      `the hook entry runs batolin ${version}, this command line is ${VERSION}: run batolin start`,
-    );
+    found.push(say("entry_version", { was: version, version: VERSION }));
   }
   const unsafe = unsafePath(target.node, euid) ?? unsafePath(target.main, euid);
   if (unsafe !== null) {
-    found.push(
-      `the hook entry's target does not pass the ownership check (others may change it): ${unsafe}`,
-    );
+    found.push(say("entry_unsafe", { why: ours(unsafeText(unsafe, language)) }));
   }
   return found;
 }
