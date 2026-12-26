@@ -1801,11 +1801,11 @@ describe("a seat's start.env after a restart of the local process (4.11)", () =>
         : [seat("dev", { run: "on_message", start: { ...seat("dev").start, env } })],
   });
   /** A seat of a per_batch host started with a key, and then a local process begun anew. */
-  function restarted(t: TestContext, now: unknown) {
+  function restarted(t: TestContext, now: unknown, idle = () => true) {
     const w = world(t, withEnv({ A_KEY: KEY, CODEX_HOME: "/c" }));
     const over: Partial<LauncherOptions> = {
       perBatch: () => true,
-      ...{ idle: { isIdle: () => true }, wake: { canWake: () => true } },
+      ...{ idle: { isIdle: idle }, wake: { canWake: () => true } },
     };
     const before = w.launcher(over);
     const { instance } = startLast(w, before) as { instance: string };
@@ -1874,6 +1874,22 @@ describe("a seat's start.env after a restart of the local process (4.11)", () =>
       assert.equal(w.adapters.last().start.env["A_KEY"], env["A_KEY"]);
       assert.deepEqual(w.store.launcher.restarts("default", "dev", w.clock.now), []);
     });
+
+  // Fails if a turn that runs is cut off for a value that changed.
+  it("a value changed while a turn runs: ended once it is idle", (t) => {
+    let idle = false;
+    const env = { A_KEY: "another", CODEX_HOME: "/c" };
+    const { w, l, instance } = restarted(t, withEnv(env), () => idle);
+    assert.equal(w.adapters.stops.length, 0);
+    assert.equal(l.reason("default", "dev")?.code, "start_changed");
+    assert.equal(l.holds("default", "dev"), true, "nothing more is handed over");
+    idle = true;
+    l.poke();
+    assert.deepEqual(
+      w.adapters.stops.map((s) => s.instance),
+      [instance],
+    );
+  });
 
   // Fails if a seat is stopped, or its messages handed over, only because what it is started with is
   // not to be seen at the moment; or if nobody is told once it is.

@@ -85,7 +85,7 @@ export class StartValues {
 
   /**
    * Writes the store anew without its free pages, and empties the log beside it. Everything waits
-   * for it: about a second for 50 MB, three for 500. Not in a transaction.
+   * for it: about 0.3 s for 15 MB, 2.5 s for 150. Not in a transaction.
    */
   clear(free: (dir: string) => number = freeBytes): NotCleared | null {
     if (!this.toClear) return null;

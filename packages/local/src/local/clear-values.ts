@@ -8,7 +8,7 @@ import type { NotCleared, StartValues } from "./store/start-values.ts";
 export const CLEAR_AFTER_MS = 5_000;
 /** How soon it is looked at again whether something is at work. */
 export const CLEAR_AGAIN_MS = 60_000;
-/** A store up to this takes about a second (measured: 50 MB in 0.9 s, 500 MB in 3 s). */
+/** A store up to this takes about a second (measured: 15 MB in 0.3 s, 150 MB in 2.5 s). */
 export const CLEAR_AT_ONCE_BYTES = 50_000_000;
 
 export interface ClearValuesOptions {

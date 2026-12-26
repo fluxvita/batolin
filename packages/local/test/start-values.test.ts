@@ -1,6 +1,7 @@
 // The digests kept in the place of start.env's values (4.8, 4.11), and clearing the store of those
 // that older versions kept. What the releases themselves wrote: e2e/upgrade-start-env.test.ts.
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,11 +14,12 @@ import {
   withoutValues,
 } from "../src/launcher/start-env.ts";
 import { CLEAR_AT_ONCE_BYTES, ClearValues } from "../src/local/clear-values.ts";
+import { localParts } from "../src/local/process.ts";
 import { MIGRATIONS, START_VALUES_INDEX } from "../src/local/store/schema.ts";
 import type { NotCleared } from "../src/local/store/start-values.ts";
 import { Store } from "../src/local/store/store.ts";
 import { migrate } from "../src/sqlite.ts";
-import { removeTree } from "./helpers.ts";
+import { identity, inProcessWithStore, removeTree, Sandbox } from "./helpers.ts";
 
 const KEY = "made-up-key-0123456789abcdef";
 const digest = digestWith(new Uint8Array(32));
@@ -146,4 +148,49 @@ test("cleared after the start; a large store once nothing is at work", async () 
   const large = await run(CLEAR_AT_ONCE_BYTES + 1, [true, true, false], null);
   assert.deepEqual([large.cleared, large.looks], [1, [true, true, false]]);
   assert.match((await run(1, [], { why: "space", mb: 30 })).said ?? "", /30 MB free are needed$/);
+});
+
+// Fails if a command given while the store is written anew, which holds the local process up, is
+// refused or gives up: it is to be answered late. The time is that of a store of 150 MB.
+test("while it is cleared: a look and a write wait, and are answered", async (t) => {
+  const sb = new Sandbox(t);
+  const local = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
+  await local.start(identity(sb.home));
+  const op = await sb.raw();
+  t.after(() => op.close());
+  assert.equal((await op.helloReply())["ok"], true);
+  assert.equal((await op.request("seat.register", { name: "dev" }))["ok"], true);
+  const store = local.store as Store;
+  // A person's, without what a session this test may be run from has in its environment.
+  const { PATH, HOME, BATOLIN_HOME } = sb.env();
+  const env = { PATH, HOME, BATOLIN_HOME };
+  const cli = join(import.meta.dirname, "../src/cli/main.ts");
+  const run = (args: string[]) => {
+    const child = spawn(process.execPath, [cli, ...args], { env, stdio: "pipe" });
+    let out = "";
+    for (const from of [child.stdout, child.stderr]) from.on("data", (d) => (out += d));
+    child.stdin.end();
+    return new Promise<[number | null, string]>((r) => child.on("close", (code) => r([code, out])));
+  };
+  let from = 0;
+  const clear = new ClearValues({
+    values: {
+      ...{ toClear: true, bytes: 1, notCleared: null },
+      clear: () => {
+        from = Date.now();
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2_500);
+        return store.startValues.clear();
+      },
+    },
+    // Once both commands are about to ask.
+    ...{ busy: () => false, log: () => {}, afterMs: 150 },
+  });
+  t.after(() => clear.stop());
+  const asked = [run(["status"]), run(["seat", "register", "late"])];
+  clear.start();
+  const [status, wrote] = await Promise.all(asked);
+  assert.ok(from > 0 && Date.now() - from >= 2_500, "they came while it was held up");
+  assert.deepEqual([status?.[0], wrote?.[0]], [0, 0], `${status?.[1]}\n${wrote?.[1]}`);
+  assert.match(status?.[1] ?? "", /dev/);
+  assert.notEqual(store.identities.seat("default", "late"), null);
 });
