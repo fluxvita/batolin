@@ -1146,11 +1146,14 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     );
     // Its instances can be pushed to again (push fell away when it went, 4.14): what each
     // instance's adapter reported for it (or its defaults, for a session handed to it), never
-    // more; push stays off for a seat judged to skip confirmation (4.11).
+    // more; push stays off for a seat judged to skip confirmation (4.11), which up to 0.4.0 was
+    // done to a `per_batch` host's too: taken back.
+    const batches = this.perBatch(host);
     for (const { instance } of this.o.store.identities.liveInstancesOf(host)) {
       const reported = instance.reported ?? { push: [], confirms: false };
+      if (batches) this.o.store.identities.clearSkipsConfirmation(instance.seq);
       this.o.store.identities.updateCapabilities(instance.seq, {
-        push: instance.skipsConfirmation !== null ? [] : reported.push,
+        push: instance.skipsConfirmation !== null && !batches ? [] : reported.push,
         confirms: reported.confirms,
       });
     }
