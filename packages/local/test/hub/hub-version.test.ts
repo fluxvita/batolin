@@ -10,6 +10,7 @@ import { EXIT } from "../../src/cli/command.ts";
 import { renewHub } from "../../src/cli/hub-renew.ts";
 import { main } from "../../src/cli/main.ts";
 import { HANDOVER_FILE, writeAcceptRecord } from "../../src/hub/lan/accept-record.ts";
+import { hubPutAside } from "../../src/hub/lan/backup.ts";
 import {
   type HubStatus,
   hubDir,
@@ -18,6 +19,10 @@ import {
   spawnHub,
   stopHubProcess,
 } from "../../src/hub/lan/control.ts";
+import { type Hub, readHub } from "../../src/hub/lan/hub-data.ts";
+import { readKeptMoved } from "../../src/hub/lan/kept-moved.ts";
+import { installRestored, restoreHub } from "../../src/hub/lan/restore.ts";
+import { lookForOthers } from "../../src/hub/lan/superseded.ts";
 import { processAlive } from "../../src/local/lock.ts";
 import { VERSION } from "../../src/version.ts";
 import { assertNotRoot, writeFileSync } from "../helpers.ts";
@@ -183,6 +188,50 @@ describe("a hub of another version (4.13, 5.11)", () => {
       db.close();
     }
     assert.equal((await status(c)).pid, old.pid);
+  });
+
+  // Fails if a hub that would not start again before a person answers (0052) is stopped for its
+  // version: the network would be left without one.
+  it("waits for an answer about another hub: left running, and said", {
+    timeout: 60_000,
+  }, async (t) => {
+    const { c } = await hubOf(t, "0.0.9");
+    const { pid } = await status(c);
+    const dir = hubDir(c.home);
+    const hub = readHub(dir) as Hub;
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "bl-hubother-")));
+    t.after(() => rmSync(home, { recursive: true, force: true }));
+    const { listen } = hub.file;
+    const address = "192.168.1.30";
+    restoreHub(home, hubPutAside(dir), { listen: { ...listen, address }, port: 7443 });
+    const other = readHub(installRestored(home)) as Hub;
+    await lookForOthers(dir, hub, {
+      discover: async () => [
+        {
+          ...{ address, port: 7443, networkId: hub.file.network_id },
+          fingerprint10: other.file.certificate.fingerprint.slice(0, 10),
+        },
+      ],
+      observe: async () => ({
+        ...{ certificate: other.der, moved: async () => readKeptMoved(hubDir(home)) },
+        close: () => {},
+      }),
+    });
+    assert.deepEqual(await renew(c, env), { state: "waits", works: true });
+    const said = await start(t, c);
+    assert.match(said.text, /waits for your answer, it goes on meanwhile.*batolin hub superseded/);
+    assert.equal((await status(c)).pid, pid);
+    // Started anew it waits, and is there; answered, the same process goes on, its device with it.
+    await runAs(c, VERSION);
+    const waits = await status(c);
+    assert.deepEqual([waits.running, waits.waiting], [true, true]);
+    assert.deepEqual(await renew(c, env), { state: "waits", works: false });
+    const r = await c.cli(["hub", "superseded", "--not-me"]);
+    assert.equal(r.code, EXIT.ok, r.stderr);
+    const on = await status(c);
+    assert.deepEqual([on.running, on.waiting, on.pid], [true, false, waits.pid]);
+    await c.request("device.connect");
+    assert.ok(await c.connected(30_000), c.cloudState());
   });
 
   // Fails if a hub is restarted while it is handed over, or while one is taken over here (at any

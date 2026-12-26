@@ -714,6 +714,7 @@ The line `hub:` shows the connection (`connected`, `connecting`, `offline`). Wha
 | The hub's LAN address is lost (on the hub's computer) | error | 8.9. |
 | Idle sleep is not held off (on the hub's computer) | info | The reason is given; the hub runs anyway. |
 | No backup of the hub that is of use (on the hub's computer) | info | 8.13. |
+| Another hub was made with this one's key (on the hub's computer) | warning | `btl hub superseded` (8.13). |
 | The hub was restored from a backup | info | See what has to be done again (8.13). |
 
 Run in a session, `doctor` does not check the hub's computer; run it in your own terminal for that.
@@ -737,6 +738,14 @@ btl hub restore ~/hub.backup
 It says what the backup holds and what has to be done again, and asks: whether the computer the hub was on was lost or stolen (its device is revoked then), or else, once it has looked for the old hub, that it is gone for good; which accounts you removed since; and which other devices were lost or revoked since. On a computer that is not in the network yet, it asks for a new batolin passphrase, and that computer becomes one of the administrator's devices. Then the hub runs there, and your other devices find it and follow by themselves: those that are on now within minutes, those that are off when they come on, within 30 days. If somebody else has the old hub's computer, or opened a hub from your backup, the devices connected to that one stay with it until you join them again: `btl device join --lan <address> --rejoin` on each, approved on the new hub's computer, within 24 hours.
 
 A device that does not follow joins again as in 8.8. Messages that waited in the old hub are lost.
+
+If the old computer turns up again and its hub starts, it looks for the restored one first, and does not work beside it: it waits, takes no messages, and asks you. Your devices wait with it, and `btl status` on each says so. While it runs it looks too, and tells your devices. Answer in your own terminal, on the old computer:
+
+```sh
+btl hub superseded
+```
+
+It shows the code of the other hub's certificate. It is yours only if `btl hub status` on the computer you restored on shows the same code. If you say yes, the old hub is put aside in `~/.batolin/hub.superseded-<time>/`, nothing deleted, and that computer joins the restored hub. If you say no, somebody else has your backup: the old hub goes on, and you give it a new certificate (below). A yes that was wrong is undone with `btl hub restore <that directory> --stale`. The hub is looked for by mDNS: on a network that blocks it, nothing is found.
 
 A backup works until the hub's certificate changes: after a restore, a hand-over (8.7) or a rekey, make a new one.
 

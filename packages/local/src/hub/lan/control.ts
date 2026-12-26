@@ -32,6 +32,7 @@ import {
 import { reportedVersion } from "./hub-schema.ts";
 import { readLastBackup } from "./last-backup.ts";
 import { HUB_STATUS_PATH, HUB_USER_RESET_PATH, openLanStores } from "./start.ts";
+import { othersSeen } from "./superseded.ts";
 
 /** The hub's directory under the data directory (5.11: `hub/`, the owner's only). */
 export const HUB_DIR = "hub";
@@ -261,6 +262,8 @@ export interface MovedAway {
 export interface HubStatus {
   /** Its process answered, as the hub's. */
   running: boolean;
+  /** It runs and does nothing until a person answers (0052, waiting.ts): `others` says of whom. */
+  waiting: boolean;
   /**
    * The lock's process is there and did not answer in time (busy, or stuck): not "not running".
    * Null when it answered, or none is there.
@@ -301,6 +304,11 @@ export interface HubStatus {
   storage_unread: boolean;
   /** When it was last backed up here (0052), `current` while that backup is of its certificate. */
   last_backup: { at: string; current: boolean } | null;
+  /**
+   * Other hubs seen that were made with this one's key (0052): each by its certificate's code, where
+   * it answered and since when it runs by its own word; `not_mine` once a person said so.
+   */
+  others: { code: string; origin: string; at: number; not_mine: boolean }[];
   /** A hand-over to this machine not finished yet (hub accept), or null. */
   handover: { proposal_id: string; stage: string; next: string | null } | null;
 }
@@ -337,6 +345,7 @@ export async function hubStatus(dir: string): Promise<HubStatus | null> {
   const stored = readStored(dir, hub.file.epoch);
   return {
     running: pid !== null,
+    waiting: live?.waiting === true,
     not_answering: holder === null || holder.is === "other" ? null : { pid: holder.pid },
     pid,
     version: live?.version ?? null,
@@ -354,6 +363,9 @@ export async function hubStatus(dir: string): Promise<HubStatus | null> {
     moved_away: stored.moved_away,
     storage_unread: stored.unread,
     last_backup: lastBackupOf(dir, hub.file.certificate.fingerprint),
+    others: othersSeen(dir, hub).map(({ code, origin, at, not_mine }) => ({
+      ...{ code, origin, at, not_mine },
+    })),
     handover: handoverOf(dir),
     log: join(dir, HUB_LOG),
   };
@@ -478,6 +490,7 @@ function askStatus(
   idle_sleep: AwakeState | null;
   epoch: number | null;
   version: string | null;
+  waiting: boolean;
 } | null> {
   return new Promise((resolve) => {
     const req = request(
@@ -510,6 +523,7 @@ function askStatus(
               idle_sleep?: unknown;
               epoch?: unknown;
               version?: unknown;
+              waiting?: unknown;
             };
             resolve(
               res.statusCode === 200 && typeof o.online_devices === "number"
@@ -522,6 +536,7 @@ function askStatus(
                     idle_sleep: awakeStateOf(o.idle_sleep),
                     epoch: typeof o.epoch === "number" ? o.epoch : null,
                     version: reportedVersion(o.version),
+                    waiting: o.waiting === true,
                   }
                 : null,
             );

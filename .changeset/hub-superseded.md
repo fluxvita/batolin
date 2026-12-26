@@ -1,0 +1,5 @@
+---
+"@fluxvita/batolin": minor
+---
+
+An old LAN hub that comes back after it was restored elsewhere does not run beside the new one: it asks you first. A hub now looks for another made with its own key before it starts, and every 10 minutes while it runs. Until you answer it is there and takes no messages, and its devices wait with it: nobody who has a backup of the hub can draw them away in the meantime. For that the devices need this version too; an older one still goes over to the other hub. `batolin hub superseded` shows the other's certificate code: say that you restored it, and the old hub is put aside, nothing deleted, and its computer joins the new one; say that you did not, and the hub goes on and tells you to give it a new certificate, as somebody has your backup. `batolin hub status` and `batolin doctor` show it, and your devices are told. A wrong yes is undone with `batolin hub restore <the directory put aside> --stale`. `batolin hub remove` no longer says that a hub is in use when its network has a later one.

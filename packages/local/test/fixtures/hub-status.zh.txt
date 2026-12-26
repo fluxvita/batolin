@@ -26,6 +26,55 @@
 上次备份：还没有过（batolin hub backup <file>）
 日志：/home/alice/.batolin/hub/hub.log
 
+# another made with its key, a person to say whose
+正在运行（pid 4242），版本 0.0.1
+  它是 0.0.1 版，这里的 batolin 是 <this>：执行 batolin start 会重启它（各台电脑会自己再连上）
+看见另一个同一网络的中枢，是用这一个的钥匙做的：
+  证书 7Q2M4-XK9TD-0B6HR-W3ENV，在 https://192.168.1.9:7443，它自己说是 2027-01-15T08:00:00.000Z 开始的
+  这一个照常工作。它是不是你的，用这一条回答：batolin hub superseded
+监听：127.0.0.1:7443, 192.168.1.8:7443
+证书指纹：iJFCVn99Phil_YJtG5vRt5OJd6b0s1UTpy2aK2qsEPw
+证书核对码：H28M4-NKZFM-Z1H9F-XG9PH
+网络：7Qd2kP0sAbCdEfGhIjKlMn，epoch 2
+管理员：lan:alice
+闲置时自动睡眠：现在不让电脑睡
+连着的电脑：2
+等批准的电脑：0
+上次备份：还没有过（batolin hub backup <file>）
+日志：/home/alice/.batolin/hub/hub.log
+
+# the same, one said not to be theirs
+没有在运行
+看见另一个同一网络的中枢，是用这一个的钥匙做的：
+  证书 7Q2M4-XK9TD-0B6HR-W3ENV，在 https://192.168.1.9:7443，它自己说是 2027-01-15T08:00:00.000Z 开始的
+  证书 7Q2M4-XK9TD-0B6HR-W3ENV，在 https://192.168.1.9:7443，它自己说是 2027-01-15T08:00:00.000Z 开始的；你说过不是你的
+  这一个在等你回答，回答之前什么都不收：batolin hub superseded
+监听：127.0.0.1:7443, 192.168.1.8:7443
+证书指纹：iJFCVn99Phil_YJtG5vRt5OJd6b0s1UTpy2aK2qsEPw
+证书核对码：H28M4-NKZFM-Z1H9F-XG9PH
+网络：7Qd2kP0sAbCdEfGhIjKlMn，epoch 2
+管理员：lan:alice
+闲置时自动睡眠：运行期间不让电脑睡
+上次备份：还没有过（batolin hub backup <file>）
+日志：/home/alice/.batolin/hub/hub.log
+
+# one said not to be theirs, alone
+正在运行（pid 4242），版本 0.0.1
+  它是 0.0.1 版，这里的 batolin 是 <this>：执行 batolin start 会重启它（各台电脑会自己再连上）
+看见另一个同一网络的中枢，是用这一个的钥匙做的：
+  证书 7Q2M4-XK9TD-0B6HR-W3ENV，在 https://192.168.1.9:7443，它自己说是 2027-01-15T08:00:00.000Z 开始的；你说过不是你的
+  有人手里有这个中枢的备份：在管理员的一台电脑上执行 batolin hub rekey
+监听：127.0.0.1:7443, 192.168.1.8:7443
+证书指纹：iJFCVn99Phil_YJtG5vRt5OJd6b0s1UTpy2aK2qsEPw
+证书核对码：H28M4-NKZFM-Z1H9F-XG9PH
+网络：7Qd2kP0sAbCdEfGhIjKlMn，epoch 2
+管理员：lan:alice
+闲置时自动睡眠：现在不让电脑睡
+连着的电脑：2
+等批准的电脑：0
+上次备份：还没有过（batolin hub backup <file>）
+日志：/home/alice/.batolin/hub/hub.log
+
 # backed up
 正在运行（pid 4242），版本 0.0.1
   它是 0.0.1 版，这里的 batolin 是 <this>：执行 batolin start 会重启它（各台电脑会自己再连上）

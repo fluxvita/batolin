@@ -41,6 +41,7 @@ function link(device: string | null = DEVICE): CloudLink {
     stop() {},
     deviceId: () => device,
     linkName: () => null,
+    pinned: () => null,
     status: () => ({ state: "connected", origin: ORIGIN, device_id: device }),
     connect: () => "not_joined",
     request: async () => {

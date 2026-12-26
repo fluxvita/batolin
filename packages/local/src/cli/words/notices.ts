@@ -31,6 +31,8 @@ export const en = {
   not_you_cloud: "if this was not you, check your passkeys and devices on the cloud's pages",
   starting: "batolin is still starting; {n} seconds more at most",
   starting_waits: "batolin is still starting; waiting for it, {n} seconds more at most",
+  hub_superseded:
+    "another hub of your network runs, made with your hub's key: certificate {code}, at {origin}, since {time} by its own word. Your hub goes on as it was. On its computer, batolin hub superseded asks whether the other is one you restored; if not, somebody has a backup of your hub",
 } as const satisfies Record<string, English>;
 
 export const zh: Chinese<typeof en> = {
@@ -59,6 +61,10 @@ export const zh: Chinese<typeof en> = {
   not_you_cloud: ["40651cc6", "不是你做的话：到云端的页面上看看你的通行密钥和电脑"],
   starting: ["924149d1", "batolin 还在启动，最多再等 {n} 秒"],
   starting_waits: ["08f4c99d", "batolin 还在启动，最多再等 {n} 秒"],
+  hub_superseded: [
+    "10d71d69",
+    "你的网络里有另一个中枢在运行，是用你的中枢的钥匙做的：证书 {code}，在 {origin}，它自己说是 {time} 开始的。你的中枢照常工作。到中枢那台电脑上执行 batolin hub superseded，回答那一个是不是你恢复的；不是的话，就是有人手里有你的中枢的备份",
+  ],
 };
 
 export const noticeWords = (language: Language) => speaker(en, zh, language);

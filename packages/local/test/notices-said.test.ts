@@ -20,6 +20,10 @@ const HUB = [
   { action: "user.reset", at },
   { action: "line.removed", at, line: "team", device: "laptop" },
   { action: "line.removed", at, line: "team" },
+  {
+    ...{ action: "hub.superseded", at, since: at - 3600 },
+    ...{ reason: "7Q2M4-XK9TD-0B6HR-W3ENV", address: "https://192.0.2.8:7443" },
+  },
   { action: "newer.kind", at },
 ];
 const CLOUD = [

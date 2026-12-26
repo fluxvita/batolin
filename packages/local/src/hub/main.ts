@@ -8,7 +8,8 @@ import { join } from "node:path";
 import { resolveHome } from "../home.ts";
 import { LocalLog } from "../log.ts";
 import { HUB_LOG, hubDir } from "./lan/control.ts";
-import { type LanHub, startLanHub } from "./lan/start.ts";
+import { type LanHub, LanHubWaits, startLanHub } from "./lan/start.ts";
+import { startWaitingHub } from "./lan/waiting.ts";
 
 // The command that started this process reads stderr only until the hub answers.
 process.stderr.on("error", () => {});
@@ -16,13 +17,21 @@ process.stderr.on("error", () => {});
 const dir = hubDir(resolveHome());
 const log = new LocalLog(join(dir, HUB_LOG));
 let stopping = false;
-const start = (): Promise<LanHub> =>
+const say = (line: string) => log.write(line);
+const start = (answered = false): Promise<Pick<LanHub, "close">> =>
   startLanHub(dir, {
-    log: (line) => log.write(line),
+    log: say,
+    answered,
     // Handed over and past hub.moved's exp: retired, nothing more to run (5.11).
     onRetired: () => process.exit(0),
     // A new certificate (hub.rekey): the same hub started anew with it, in this process.
     onRekeyed: () => void again(),
+  }).catch((err: unknown) => {
+    // Another hub was made with its key (0052): there for its devices, and nothing else, until a
+    // person answers (batolin hub superseded).
+    if (!(err instanceof LanHubWaits)) throw err;
+    say(err.message);
+    return startWaitingHub(dir, { log: say, onAnswered: () => void again(true) });
   });
 const refuse = (err: unknown): never => {
   const reason = (err as Error).message;
@@ -30,10 +39,10 @@ const refuse = (err: unknown): never => {
   process.stderr.write(`batolin hub: refusing to start: ${reason}\n`);
   process.exit(1);
 };
-const again = async () => {
+const again = async (answered = false) => {
   try {
     await hub.close();
-    if (!stopping) hub = await start();
+    if (!stopping) hub = await start(answered);
   } catch (err) {
     refuse(err);
   }

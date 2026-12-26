@@ -315,9 +315,6 @@ seat dev on line team is declared here, but another device holds the name: it do
 seat dev on line team is declared here, but your device "mini" holds the name: it does not start here. Take it out of config.json here, or let the name go there: batolin seat unregister dev --line team
 # not_followed
 on line team, the $sys.seat of seats not on this device is not followed (too many subscribed to): api, qa-1
-# hub_offline
-the LAN hub at https://192.0.2.7:7443 is not online (never connected yet): its machine may be asleep or off. It is looked for on the network at intervals; batolin device connect looks now
-the LAN hub at https://192.0.2.7:7443 is not online (last connected 2026-12-26T01:00:00.000Z): its machine may be asleep or off. It is looked for on the network at intervals; batolin device connect looks now
 # hub_not_followed
 the LAN hub at https://192.0.2.7:7443 is not online (never connected yet): its machine may be asleep or off. A hub of its network at https://192.0.2.8:7443 was found and is not followed (it expired): waiting does not help. If it is yours, have this device marked to join again (batolin device rejoin on another of your devices), then batolin device join --lan <address> --rejoin here
 # hub_restored
@@ -380,3 +377,11 @@ probe failed at turn on Claude Code 0.4.0: the probe's time limit passed; nothin
 probe failed at record on Claude Code 0.4.0: the version could not be recorded: permission denied; nothing recorded
 # probe_removed
 removed a session an earlier probe left: laptop
+# hub_may_wait
+the LAN hub at https://192.0.2.7:7443 is not online (never connected yet): its machine may be asleep or off. It is looked for on the network at intervals; batolin device connect looks now. Or it waits for an answer, having said before that another hub was made with its key: batolin hub superseded, on the hub's computer
+# hub_other_works
+another hub of this network was made with this one's key (certificate 1, at https://192.0.2.7:7443): this one goes on as it was. batolin hub superseded asks whether it is one you restored
+# hub_other_waits
+another hub of this network was made with this one's key (certificate 1, at https://192.0.2.7:7443): this one takes nothing until you answer. batolin hub superseded asks whether it is one you restored
+# hub_other_not_yours
+another hub of this network was made with this one's key (certificate 1, at https://192.0.2.7:7443), and you said it is not yours: somebody has a backup of this hub. batolin hub rekey, on a device of the administrator, gives it a new certificate

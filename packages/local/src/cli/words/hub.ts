@@ -138,6 +138,16 @@ export const en = {
     "the commit was sent and its answer not received: batolin hub accept sends it again (or takes the hub.moved the old hub pushes); batolin hub accept --abandon gives it up only once the old hub has unfrozen, or when it is gone",
   next_committed: "the network is this machine's: batolin hub accept finishes it",
   next_done: "done: this machine is the hub",
+
+  others: "another hub of this network was seen, made with this one's key:",
+  other_hub: "certificate {code}, at {origin}, since {time} by its own word",
+  other_not_yours:
+    "certificate {code}, at {origin}, since {time} by its own word; not yours, you said",
+  others_goes_on: "This one goes on as it was: batolin hub superseded",
+  others_waits:
+    "This one waits for your answer, and takes nothing until then: batolin hub superseded",
+  others_backup:
+    "Somebody has a backup of this hub: batolin hub rekey, on a device of the administrator",
 } as const;
 
 export const zh: Chinese<typeof en> = {
@@ -320,6 +330,22 @@ export const zh: Chinese<typeof en> = {
   ],
   next_committed: ["4b5382d0", "网络已经归这台电脑，把它做完：batolin hub accept"],
   next_done: ["f8c44171", "做完了：这台电脑就是中枢"],
+
+  others: ["3b0ea3a6", "看见另一个同一网络的中枢，是用这一个的钥匙做的："],
+  other_hub: ["325838cc", "证书 {code}，在 {origin}，它自己说是 {time} 开始的"],
+  other_not_yours: [
+    "cc7fc182",
+    "证书 {code}，在 {origin}，它自己说是 {time} 开始的；你说过不是你的",
+  ],
+  others_goes_on: [
+    "7c10b53a",
+    "这一个照常工作。它是不是你的，用这一条回答：batolin hub superseded",
+  ],
+  others_waits: ["b2041232", "这一个在等你回答，回答之前什么都不收：batolin hub superseded"],
+  others_backup: [
+    "027ee408",
+    "有人手里有这个中枢的备份：在管理员的一台电脑上执行 batolin hub rekey",
+  ],
 };
 
 export const hubWords = (language: Language) => speaker(en, zh, language);

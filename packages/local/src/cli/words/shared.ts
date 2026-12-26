@@ -187,6 +187,14 @@ export const en = {
   path_gone: "{path} is not there",
   path_owned: "{path} is owned by uid {uid}",
   path_writable: "{path} is writable by group or other (mode {mode})",
+
+  // Another hub was made with this one's key, and the person has not said whose it is (0052).
+  hub_waits:
+    "this computer's hub waits for your answer, and takes nothing until then: another hub was made with its key, by you or by somebody else. Run batolin hub superseded in your own terminal",
+  hub_waits_works:
+    "this computer's hub waits for your answer, it goes on meanwhile, and does not start again before you answer: another hub was made with its key, by you or by somebody else. Run batolin hub superseded in your own terminal",
+  hub_waits_there:
+    "the LAN hub at {hub} waits for its person's answer and takes nothing until then: another hub was made with its key. On the hub's computer: batolin hub superseded",
 } as const;
 
 export const zh: Chinese<typeof en> = {
@@ -427,6 +435,19 @@ export const zh: Chinese<typeof en> = {
   path_gone: ["8bbb8b42", "{path} 不存在"],
   path_owned: ["e87e307f", "{path} 属于别的用户（uid {uid}）"],
   path_writable: ["d45ba25f", "同组的人或者别的用户能改 {path}（权限 {mode}）"],
+
+  hub_waits: [
+    "2bba5162",
+    "这台电脑上的中枢在等你回答，回答之前什么都不收：有人用它的钥匙另做了一个中枢，可能是你，也可能是别人。在你自己的终端里执行：batolin hub superseded",
+  ],
+  hub_waits_works: [
+    "54c2806d",
+    "这台电脑上的中枢在等你回答。这期间它照常工作，但是停了以后，回答之前不会再启动：有人用它的钥匙另做了一个中枢，可能是你，也可能是别人。在你自己的终端里执行：batolin hub superseded",
+  ],
+  hub_waits_there: [
+    "cc810891",
+    "{hub} 上的局域网中枢在等它的主人回答，回答之前什么都不收：有人用它的钥匙另做了一个中枢。到中枢那台电脑上执行：batolin hub superseded",
+  ],
 };
 
 export const sharedWords = (language: Language) => speaker(en, zh, language);

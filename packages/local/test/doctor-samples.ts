@@ -176,6 +176,7 @@ const MORE: Partial<Record<Key, Given[]>> = {
   hub_not_followed: [
     { which: { key: "hub_at" }, other: "https://192.0.2.8:7443", why: "it expired" },
   ],
+  hub_may_wait: [{ off: { key: "hub_offline", with: { which: { key: "hub_at" } } } }],
   hub_restored: [{ which: { key: "hub_at" } }],
   proposals_expire: [{ waiting: { key: "proposals_wait", with: { n: 1 } } }, {}],
   hub_address_lost: [{}, { interface: { key: "its_interface" } }],

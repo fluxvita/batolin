@@ -365,6 +365,15 @@ export const en = {
   probe_not_cleaned: "the test session was not cleaned up: {why}",
   probe_not_recorded: "the version could not be recorded: {why}",
   ps_failed: "ps failed",
+
+  hub_may_wait:
+    "{off}. Or it waits for an answer, having said before that another hub was made with its key: batolin hub superseded, on the hub's computer",
+  hub_other_works:
+    "another hub of this network was made with this one's key (certificate {code}, at {origin}): this one goes on as it was. batolin hub superseded asks whether it is one you restored",
+  hub_other_waits:
+    "another hub of this network was made with this one's key (certificate {code}, at {origin}): this one takes nothing until you answer. batolin hub superseded asks whether it is one you restored",
+  hub_other_not_yours:
+    "another hub of this network was made with this one's key (certificate {code}, at {origin}), and you said it is not yours: somebody has a backup of this hub. batolin hub rekey, on a device of the administrator, gives it a new certificate",
 } as const;
 
 export const zh: Chinese<typeof en> = {
@@ -914,6 +923,23 @@ export const zh: Chinese<typeof en> = {
   probe_not_cleaned: ["4663a017", "测试会话没有清理掉：{why}"],
   probe_not_recorded: ["9bae4537", "没能记下这个版本：{why}"],
   ps_failed: ["68595459", "ps 执行失败"],
+
+  hub_may_wait: [
+    "995bcfce",
+    "{off}。它之前说过，有人用它的钥匙另做了一个中枢，所以也可能是在等人回答：到中枢那台电脑上执行 batolin hub superseded",
+  ],
+  hub_other_works: [
+    "1a5d5c12",
+    "有人用这个中枢的钥匙另做了一个同一网络的中枢（证书 {code}，在 {origin}）：这一个照常工作。它是不是你恢复的，用 batolin hub superseded 回答",
+  ],
+  hub_other_waits: [
+    "31ba2bba",
+    "有人用这个中枢的钥匙另做了一个同一网络的中枢（证书 {code}，在 {origin}）：你回答之前，这一个什么都不收。它是不是你恢复的，用 batolin hub superseded 回答",
+  ],
+  hub_other_not_yours: [
+    "19008252",
+    "有人用这个中枢的钥匙另做了一个同一网络的中枢（证书 {code}，在 {origin}），你说过不是你的：有人手里有这个中枢的备份。在管理员的一台电脑上执行 batolin hub rekey，给它换一张新证书",
+  ],
 };
 
 export const doctorWords = (language: Language) => speaker(en, zh, language);

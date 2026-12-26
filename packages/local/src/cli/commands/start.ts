@@ -64,6 +64,7 @@ import {
   type OptionValues,
   UsageError,
 } from "../command.ts";
+import { hubWaits } from "../doctor-lan.ts";
 import { accountEnvOf, runningAccounts } from "../host-accounts.ts";
 import { askWith, connectedWithin } from "../hub-connection.ts";
 import { type Renewed, renewHub } from "../hub-renew.ts";
@@ -643,6 +644,8 @@ function hubRenewed(
   say: (text: string) => void,
   warn: (text: string) => void,
   { w, x }: { w: StartWords; x: StartWords },
+  /** What is warned with. */
+  language: Language,
 ): boolean {
   const version = VERSION;
   const was = (words: StartWords) =>
@@ -673,6 +676,9 @@ function hubRenewed(
       return false;
     case "not_answering":
       warn(x("hub_not_answering", { version, pid }));
+      return false;
+    case "waits":
+      warn(hubWaits(r.works, language));
       return false;
     case "started":
       say(w("hub_started", { pid }));
@@ -899,7 +905,7 @@ export function startCommand(deps: StartDeps = {}): Command {
       // This computer's hub too, whether or not the local process was replaced now: an update of
       // batolin changes neither until it is restarted. The hub is a person's (5.11).
       const hub = session ? null : await during(x("after_hub"), () => renewHub(home, ctx.env));
-      if (hub !== null && !hubRenewed(hub, say, warn, both)) failed = true;
+      if (hub !== null && !hubRenewed(hub, say, warn, both, err)) failed = true;
       // This computer back on it before the check below: not said to be offline for that.
       if (hub?.state === "restarted" || hub?.state === "started") {
         await during(x("to_hub"), () => backOnHub(ctx, client));

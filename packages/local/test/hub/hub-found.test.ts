@@ -14,11 +14,11 @@ import {
   readCloudFile,
   writeCloudFile,
 } from "../../src/cloud/cloud-file.ts";
-import { CloudLink } from "../../src/cloud/cloud-link.ts";
-import { observeHub } from "../../src/cloud/pinned.ts";
+import { CloudLink, SEEK_AFTER } from "../../src/cloud/cloud-link.ts";
 import { DEVICE_KEY_FILE } from "../../src/device-key.ts";
 import { makeCertificate, pemOf } from "../../src/hub/lan/certificate.ts";
 import { signMoved } from "../../src/hub/lan/moved.ts";
+import { observeHub } from "../../src/hub/lan/observe.ts";
 import { Sandbox } from "../helpers.ts";
 import { LOOPBACK_TOO, type Member, NETWORK, rig } from "./lan-rig.ts";
 import { freePort } from "./ports.ts";
@@ -171,9 +171,9 @@ describe("a device finding its LAN hub again (5.11 地址变了)", () => {
     }
   });
 
-  // Fails if the pinned hub, answering where it was, is "followed" to where it is, and the look
-  // by mDNS left out for it.
-  it("the pinned hub still at its address: nothing followed there, looked for by mDNS", async (t) => {
+  // Fails if a device whose pinned hub answers where it was, though it does not get through, looks
+  // for another: one made from a backup of the hub's would be found, and followed (0052).
+  it("the pinned hub still at its address: nothing followed, none looked for", async (t) => {
     const r = await rig(t);
     let looks = 0;
     const d = await lostDevice(
@@ -190,7 +190,9 @@ describe("a device finding its LAN hub again (5.11 地址变了)", () => {
       },
     );
     const before = d.file();
-    assert.ok(await until(() => looks > 0), d.logs.join("\n"));
+    const failed = () => d.logs.filter((l) => /renewal failed|cannot connect/.test(l)).length;
+    assert.ok(await until(() => failed() >= SEEK_AFTER + 1), d.logs.join("\n"));
+    assert.equal(looks, 0);
     assert.deepEqual(d.file(), before);
     assert.doesNotMatch(d.logs.join("\n"), /: following/);
   });

@@ -15,7 +15,9 @@ import type { Language } from "./language.ts";
 import { ours } from "./words/catalogue.ts";
 import { noticeWords } from "./words/notices.ts";
 
-type Said = { device: string; by: string; line: string; reason: string; lan: boolean };
+type Said = Record<"device" | "by" | "line" | "reason" | "at" | "since", string> & {
+  lan: boolean;
+};
 
 /** What each notice says; null for one this command does not know. */
 function saysOf(action: string, n: Said, say: ReturnType<typeof noticeWords>): string | null {
@@ -47,6 +49,8 @@ function saysOf(action: string, n: Said, say: ReturnType<typeof noticeWords>): s
       return say("user_reset", { by: ours(by === "" ? say("on_hub") : by) });
     case "line.removed":
       return device === "" ? say("line_by_owner", { line }) : say("line_removed", { line, device });
+    case "hub.superseded":
+      return say("hub_superseded", { code: n.reason, origin: n.at, time: n.since });
     default:
       return null;
   }
@@ -129,6 +133,7 @@ export function noticesText(
         line: inCurly(plain(n["line"])),
         reason: plain(n["reason"]),
         lan,
+        ...{ at: plain(n["address"]), since: when(n["since"]) },
       },
       say,
     );

@@ -1260,6 +1260,7 @@ export class LocalProcess {
             mode: null,
             last_connected_at: null,
             not_followed: null,
+            hub_waiting: false,
           }),
           // The LAN hub restored from a backup, as this device saw it (0052), for doctor: Unix
           // seconds, or null.
@@ -1267,6 +1268,14 @@ export class LocalProcess {
             const link = this.cloud?.linkName() ?? null;
             const at = link === null ? null : (store?.hubWentBackAt(link) ?? null);
             return at === null ? null : Math.floor(at / 1000);
+          })(),
+          // When the pinned hub told of another made with its key (hub.superseded, 0052), for
+          // doctor: Unix seconds, or null.
+          hub_superseded_at: (() => {
+            const id = this.cloud?.deviceId() ?? null;
+            const pinned = this.cloud?.pinned() ?? null;
+            if (id === null || pinned === null) return null;
+            return store?.cloudNotices.supersededAt(id, pinned) ?? null;
           })(),
           // The latest user.reset notice (5.11 "忘了口令"), for doctor: Unix seconds,
           // null.

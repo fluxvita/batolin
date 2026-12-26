@@ -10,12 +10,11 @@ import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { AdvisedError, RequestError } from "../../client.ts";
 import { CLOUD_FILE, type CloudFile, writeCloudFile } from "../../cloud/cloud-file.ts";
-import { observeHub } from "../../cloud/pinned.ts";
 import { newRegistrationDir, theRegistration } from "../../cloud/registrations.ts";
 import { createConfirmKey, readConfirmKey } from "../../confirm-key.ts";
 import { deviceKey } from "../../device-key.ts";
 import { prepareHome, resolveHome } from "../../home.ts";
-import { type Backup, BackupError, openBackup } from "../../hub/lan/backup.ts";
+import { type Backup, BackupError, hubPutAside, openBackup } from "../../hub/lan/backup.ts";
 import { fingerprintOf } from "../../hub/lan/certificate.ts";
 import { type HubStatus, hubStatus, spawnHub } from "../../hub/lan/control.ts";
 import { isSetAside } from "../../hub/lan/hand-back.ts";
@@ -24,6 +23,7 @@ import { keepsRemovedLinesOut, parseHubSchema } from "../../hub/lan/hub-schema.t
 import { certificateCode } from "../../hub/lan/join-check-code.ts";
 import { discover } from "../../hub/lan/mdns/service.ts";
 import { madeFrom, movedAddressProblem } from "../../hub/lan/moved.ts";
+import { observeHub } from "../../hub/lan/observe.ts";
 import { installRestored, RestoreError, restoreHub } from "../../hub/lan/restore.ts";
 import { listenProblemNow } from "../../local/hub-accept.ts";
 import { quoted } from "../../names.ts";
@@ -67,7 +67,7 @@ export const hubRestore: Command = {
   name: "hub restore",
   summary: "make a LAN hub again from its backup, on this computer",
   usage:
-    "batolin hub restore <file> [--listen <address>[:<port>]] [--removed-user <name>]... [--revoke <device>]... [--old-computer lost|kept] [--old-hub-gone | --old-hub-taken] [--stale] [--same-user] [--backup-passphrase-file <path>] [--passphrase-file <path>]",
+    "batolin hub restore <file | hub put aside> [--listen <address>[:<port>]] [--removed-user <name>]... [--revoke <device>]... [--old-computer lost|kept] [--old-hub-gone | --old-hub-taken] [--stale] [--same-user] [--backup-passphrase-file <path>] [--passphrase-file <path>]",
   options: {
     listen: { type: "string" },
     "removed-user": { type: "string", multiple: true },
@@ -96,7 +96,12 @@ export const hubRestore: Command = {
     const dir = await operatorHubDir(ctx, "hub restore");
     const home = prepareHome(resolveHome(ctx.env)).path;
     try {
-      return await restore(ctx, { home, dir, path: resolve(given), values });
+      const path = resolve(given);
+      const aside = statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
+      if (aside && path === resolve(dir)) {
+        throw refused("that is the hub of this computer itself", ["batolin hub start starts it"]);
+      }
+      return await restore(ctx, { home, dir, path, putAside: aside, values });
     } catch (err) {
       if (err instanceof Declined) {
         ctx.stderr.write("batolin: nothing changed\n");
@@ -112,6 +117,8 @@ interface Asked {
   home: string;
   dir: string;
   path: string;
+  /** `path` is a hub put aside on this computer (hub superseded), not a backup's file. */
+  putAside: boolean;
   values: Record<string, unknown>;
 }
 
@@ -134,7 +141,7 @@ async function restore(ctx: CommandContext, a: Asked): Promise<number> {
       "Restore on one of the administrator's computers, or on one that is not in this network yet",
     ]);
   }
-  ctx.stderr.write(`${summary(backup, devices, key.thumbprint).join("\n")}\n`);
+  ctx.stderr.write(`${summary(backup, devices, key.thumbprint, a.putAside).join("\n")}\n`);
   const now = hubRestoreHooks.now();
   if (now < backup.at) {
     await agreed(
@@ -147,7 +154,8 @@ async function restore(ctx: CommandContext, a: Asked): Promise<number> {
   const old = await oldComputer(ctx, backup, devices, key.thumbprint, values);
   const taken = await lookForOld(ctx, backup, cloud, { values, old });
   // One in somebody else's hands cannot be stopped, whether it runs now or not: that was said.
-  if (!taken) {
+  // Nor is one put aside: it does not run, being the one restored.
+  if (!taken && !a.putAside) {
     await agreed(
       ctx,
       "Two hubs of one network at once lose messages: the old one must not run any more, and not come back. If somebody else has its computer or its key, answer no, and run this again with --old-hub-taken.",
@@ -157,10 +165,12 @@ async function restore(ctx: CommandContext, a: Asked): Promise<number> {
         : "--old-hub-gone, or --old-hub-taken when somebody else has it",
     );
   }
-  const removed = await removedSince(ctx, accountsOf(backup), devices, values);
+  // One put aside is as it was when it stopped: nothing was changed on it since.
+  const asks = a.putAside ? { "removed-user": [], revoke: [], ...values } : values;
+  const removed = await removedSince(ctx, accountsOf(backup), devices, asks);
   const gone = new Set(removed.map((a) => a.user));
   const left = devices.filter((d) => !gone.has(d.user));
-  const revoke = await toRevoke(ctx, left, { me: key.thumbprint, old, values });
+  const revoke = await toRevoke(ctx, left, { me: key.thumbprint, old, values: asks });
   if (!(await sameUserConfirmed(ctx, values, "en"))) return EXIT.ok;
   const where = await listenOn(ctx, backup, values["listen"] as string | undefined);
 
@@ -220,6 +230,9 @@ async function restore(ctx: CommandContext, a: Asked): Promise<number> {
       `the hub is back, on this computer: ${address} port ${file.port}, epoch ${file.epoch}`,
       `its certificate's code: ${code} (batolin hub status shows it again)`,
       ...(aside === null ? [] : [`the hub that was here is put aside: ${aside}`]),
+      ...(a.putAside
+        ? [`${a.path} still holds the old private key: delete it once you are sure`]
+        : []),
       ...removed.map((a) => {
         const lines = a.lines.map(visible).join(", ");
         const owned =
@@ -245,6 +258,8 @@ async function restore(ctx: CommandContext, a: Asked): Promise<number> {
 }
 
 async function opened(ctx: CommandContext, a: Asked): Promise<Backup> {
+  // Its owner reads it as it is: it has no passphrase.
+  if (a.putAside) return hubPutAside(a.path, hubRestoreHooks.now());
   let text: string;
   try {
     text = readFileSync(a.path, "utf8");
@@ -452,7 +467,7 @@ async function removedSince(
   return accounts.filter((_, i) => at.includes(i));
 }
 
-function summary(backup: Backup, devices: Registered[], me: string): string[] {
+function summary(backup: Backup, devices: Registered[], me: string, aside: boolean): string[] {
   const db = new DatabaseSync(":memory:");
   let admin: string;
   let lines: number;
@@ -471,6 +486,13 @@ function summary(backup: Backup, devices: Registered[], me: string): string[] {
   const there = devices.filter((d) => !d.revoked);
   const old = there.filter((d) => d.id !== me && !d.keepsOut).map((d) => quoted(d.name));
   const n = (count: number, what: string) => `${count} ${what}${count === 1 ? "" : "s"}`;
+  if (aside) {
+    return [
+      `The hub put aside is of network ${backup.hub.network_id}, epoch ${backup.hub.epoch}: administrator ${visible(admin)}, ${n(there.length, "device")}, ${n(lines, "line")}.`,
+      "It comes back as it was when it stopped, with a new certificate. What was changed on the other hub since is not in it, and the messages it had not delivered are lost.",
+      "A device that went with the other hub joins again: batolin device rejoin <device> here, then batolin device join --lan <address> --rejoin on it.",
+    ];
+  }
   return [
     `The backup is of network ${backup.hub.network_id}, made at ${backup.at.toISOString()} by batolin ${visible(backup.batolin)}: administrator ${visible(admin)}, ${n(there.length, "device")}, ${n(lines, "line")}.`,
     "The network goes back to then. What was changed since is not in it, and is to be done again:",
