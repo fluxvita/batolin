@@ -1018,6 +1018,14 @@ const GONE_CONSEQUENCE =
  * it may (before the commit, or once the old hub unfroze); the old hub not reached, the
  * consequence said and the person's word asked (or --old-hub-gone), then asked again with it.
  */
+/**
+ * Given up at these, the hub there is has stopped for the hand-over and does not know: it goes on
+ * once its time is up. At `committing` it has gone on already, or is gone (5.11).
+ */
+const HUB_PAUSED_IN: ReadonlySet<string> = new Set(["initialized", "transferred"]);
+const STILL_PAUSED =
+  "the hub you have is still paused for this hand-over, and goes on by itself within 10 minutes of when you confirmed it here. Messages between computers wait until then, and go out after it";
+
 async function abandon(
   ctx: CommandContext,
   proposalId: string | undefined,
@@ -1054,10 +1062,11 @@ async function abandon(
     r = await ask(true);
   }
   const a = r.abandoned;
-  ctx.emit(
-    { state: "abandoned", ...a },
-    () =>
+  ctx.emit({ state: "abandoned", ...a }, () =>
+    [
       `the hand-over ${visible(a.proposal_id)} (${visible(a.stage)}) is given up: what it made here is removed`,
+      ...(HUB_PAUSED_IN.has(a.stage) ? [STILL_PAUSED] : []),
+    ].join("\n"),
   );
   return EXIT.ok;
 }

@@ -139,6 +139,7 @@ const ENGLISH_STILL: Record<string, string[]> = {
     "hubAccept",
     "sayLeftBehind",
     "GONE_CONSEQUENCE",
+    "STILL_PAUSED",
     "abandon",
     "handoverToMe",
   ],
