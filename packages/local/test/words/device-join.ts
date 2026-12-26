@@ -8,6 +8,8 @@ export const words: Words = {
       "commands/device-join.ts",
       "../cloud/join.ts",
       "../cloud/lan-join.ts",
+      "../cloud/pair-join.ts",
+      "secret-code-asked.ts",
       "../cloud/own-hub.ts",
     ],
   },

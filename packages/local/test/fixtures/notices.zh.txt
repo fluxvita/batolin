@@ -1,15 +1,34 @@
 batolin: !! 中枢的通知，关于你的账号：
 batolin: !! 2026-12-26T10:00:00.000Z: 电脑 “desk” 登记到了你的账号（在你的一台电脑上比对核对码之后批准的）
+batolin: !! 2026-12-26T10:00:00.000Z: 电脑 “desk” 登记到了你的账号（用你账号的配对码）
+batolin: !! 2026-12-26T10:00:00.000Z: lan:bob 用你给的配对码加入了，电脑是 “desk”，核对码 7KQ2M-9XTRB。问一下对方，那台电脑显示的是不是这个（在那边执行 batolin device list）。不是的话，就是别人占了这个账号：马上删掉它（batolin hub user remove bob），再重新添加对方（batolin hub user add bob；这个名字不能再用的话，它会说明）
+batolin: !! 2026-12-26T10:00:00.000Z: 你给 lan:bob 的重设码用掉了，电脑是 “desk”，核对码 7KQ2M-9XTRB。问一下对方，是不是本人在显示这个核对码的电脑上用的（在那边执行 batolin device list）。不是的话，有人在以对方的名义确认：再重设一次这个账号，让对方换一台电脑用新的重设码，然后马上用那台把 “desk” 吊销
+batolin: !! 2026-12-26T10:00:00.000Z: 你给 lan:bob 的重设码作废了：有人输错了五次，最后一次在电脑 “desk” 上，核对码 7KQ2M-9XTRB。问一下对方，是不是本人输的。不是的话，“desk” 在别人手里：让对方换一台电脑用新的重设码，然后马上用那台把 “desk” 吊销。要新的重设码：batolin hub user reset bob
+batolin: !! 2026-12-26T10:00:00.000Z: 你的电脑 “desk” 有了一把新的确认密钥（用你账号的重设码）
 batolin: !! 2026-12-26T10:00:00.000Z: 电脑 “desk” 登记到了你的账号
 batolin: !! 2026-12-26T10:00:00.000Z: 你的电脑 “desk” 有了一把新的确认密钥（在你的电脑 “laptop” 上确认的）
 batolin: !! 2026-12-26T10:00:00.000Z: 你的电脑 “desk” 有了一把新的确认密钥
 batolin: !! 2026-12-26T10:00:00.000Z: 你的电脑 “desk” 的确认密钥作废了（在你的电脑 “laptop” 上确认的）：有新的之前，它什么都确认不了
-batolin: !! 2026-12-26T10:00:00.000Z: 你账号的确认密钥全都重设了（在你的电脑 “laptop” 上确认的）：每台电脑有新的之前，什么都确认不了
+batolin: !! 2026-12-26T10:00:00.000Z: 中枢的管理员重设了你账号的确认密钥（在管理员的电脑 “laptop” 上确认的）。在你的一台电脑上用掉重设码之前，每台都什么都确认不了：batolin device confirm-key reset --code -。不是你要求的话，马上去问管理员为什么
 batolin: !! 2026-12-26T10:00:00.000Z: 你账号的确认密钥全都重设了（在中枢那台电脑上做的）：每台电脑有新的之前，什么都确认不了
 batolin: !! 2026-12-26T10:00:00.000Z: line “team” 被删除了（在你的电脑 “laptop” 上确认的）
 batolin: !! 2026-12-26T10:00:00.000Z: line “team” 被它的所有者删除了
+batolin: !! 2026-12-26T10:00:00.000Z: 中枢上已经没有 line “team” 了：它的所有者 lan:bob 被中枢的管理员删掉了
+batolin: !! 2026-12-26T10:00:00.000Z: 账号 lan:bob 从这个中枢上删掉了（在你的电脑 “laptop” 上确认的）
 batolin: !! 2026-12-26T10:00:00.000Z: 通知 newer.kind
 batolin: !! 不是你做的话：看看你有哪些电脑（batolin device list），把不认识的吊销（batolin device revoke <name>）
+
+batolin: !! 中枢的通知：
+batolin: !! 2026-12-26T10:00:00.000Z: lan:bob 邀请你参加 line ops：接受用 batolin invite accept ops，谢绝用 batolin invite decline ops
+batolin: !! 2026-12-26T10:00:00.000Z: lan:bob 接受了你的邀请，参加了 line ops。对方的席位和你的还不能互相发消息，要你在这条 line 的规则里放开
+batolin: !! 2026-12-26T10:00:00.000Z: lan:bob 谢绝了你的邀请，没有参加 line ops
+batolin: !! 2026-12-26T10:00:00.000Z: 你邀请 lan:bob 参加 line ops，对方没有及时接受，邀请过期了。要再邀请：batolin invite create ops --to bob
+batolin: !! 2026-12-26T10:00:00.000Z: 中枢的管理员删掉了账号 lan:carol：它不再参加这些 line：ops、team
+batolin: !! 2026-12-26T10:00:00.000Z: lan:bob 确认了你的电脑：对方在 line ops 上的一些席位和你的，现在可以互相发消息了
+batolin: !! 2026-12-26T10:00:00.000Z: lan:bob 接受了你的邀请，参加了 line ops：你的席位 api、qa-* 和对方的现在可以互相发消息了
+batolin: !! 2026-12-26T10:00:00.000Z: lan:bob 接受了邀请，参加了 line ops。先确认那台电脑是谁的：batolin invite open ops --to bob。在那之前，一条消息都过不去
+batolin: !! 2026-12-26T10:00:00.000Z: lan:bob 接受了邀请，参加了 line ops，电脑是 "mini"（核对码 7KQ2M-9XTRB）。先问对方这台是不是自己的，再执行：batolin invite open ops --to bob。在那之前，一条消息都过不去
+batolin: !! 2026-12-26T10:00:00.000Z: lan:bob 接受了邀请，参加了 line ops，电脑是 "mini"（核对码 7KQ2M-9XTRB）、"desk"（核对码 7KQ2M-9XTRB）。先问对方这几台是不是都是自己的，再执行：batolin invite open ops --to bob。在那之前，一条消息都过不去；过了 10:00 就不放开了
 
 batolin: !! 云端的通知，关于你的账号：
 batolin: !! 2026-12-26T10:00:00.000Z: 有一把通行密钥登记到了你的账号

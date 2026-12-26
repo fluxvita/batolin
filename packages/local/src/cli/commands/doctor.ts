@@ -90,12 +90,14 @@ import { type HostNoteView, READ_ONLY_BATCHES, readOnlyFinding } from "../host-n
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
 import { chosenLanguage, PASSED_OVER } from "../language.ts";
 import { otherPlugins } from "../loaded-plugins.ts";
+import { waitingOpeningLine, waitingOpenings } from "../opened.ts";
 import { visible } from "../picker.ts";
 import { blockedFinding, blockPasses } from "../reply-blocked.ts";
 import { isSession } from "../setup-run.ts";
 import { type SkillState, skillState } from "../skill.ts";
 import { startFailure, turnStopped, waitingForSession } from "../text.ts";
 import { paint, personLooks, signOf, waiting } from "../waiting.ts";
+import { waitingInviteLine, waitingInvites } from "../waiting-invites.ts";
 import { inARow, type Language, type Ours, ours } from "../words/catalogue.ts";
 import { en as doctorEnglish, doctorWords } from "../words/doctor.ts";
 import { hookState } from "./account.ts";
@@ -1366,6 +1368,23 @@ export async function doctorReport(
       code: "language_unknown",
       host: "local",
       message: say(`language_${what}`),
+    });
+  }
+
+  for (const i of waitingInvites(local)) {
+    checks.push({
+      level: "info",
+      code: "invite_waiting",
+      host: "local",
+      message: waitingInviteLine(i, language),
+    });
+  }
+  for (const o of waitingOpenings(local)) {
+    checks.push({
+      level: "info",
+      code: "opening_waiting",
+      host: "local",
+      message: waitingOpeningLine(o, language),
     });
   }
 

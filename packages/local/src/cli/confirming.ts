@@ -43,6 +43,8 @@ export interface LanDevice {
   networkId: string;
   /** This device's id (cloud.json's device_id). */
   deviceId: string;
+  /** The hub certificate's, as cloud.json has it. */
+  fingerprint: string | null;
   control: Control;
 }
 
@@ -83,7 +85,13 @@ export async function lanDevice(
       string,
       unknown
     >;
-  return { dir, networkId: cloud.file.network_id, deviceId: cloud.file.device_id, control };
+  return {
+    dir,
+    networkId: cloud.file.network_id,
+    deviceId: cloud.file.device_id,
+    fingerprint: cloud.file.fingerprint ?? null,
+    control,
+  };
 }
 
 /**
@@ -162,8 +170,6 @@ export async function decide(
     orNotNow?: boolean;
   },
 ): Promise<Record<string, unknown> | null> {
-  // Hashed here, from what is shown: never the hub's hash (5.11).
-  const hash = createHash("sha256").update(canonicalize(o.content)).digest();
   // Said again right before the passphrase: a long page cannot push it off the screen.
   const say = confirmWords(o.language);
   const summary = confirmSummary(o.content, o.language);
@@ -177,6 +183,23 @@ export async function decide(
         option: "--passphrase-file",
       });
   if (passphrase === null || (o.orNotNow === true && passphrase === "")) return null;
+  return decideWith(d, o.id, o.content, o.kind, passphrase, o.language);
+}
+
+/**
+ * Proposal `id`, its `content` as it was just shown, decided with this device's confirm key, which
+ * `passphrase` unlocks: the hub's answer.
+ */
+export async function decideWith(
+  d: Pick<LanDevice, "dir" | "networkId" | "control">,
+  id: string,
+  content: Record<string, unknown>,
+  kind: ConfirmKind,
+  passphrase: string,
+  language: Language,
+): Promise<Record<string, unknown>> {
+  // Hashed here, from what is shown: never the hub's hash (5.11).
+  const hash = createHash("sha256").update(canonicalize(content)).digest();
   let key: KeyObject;
   try {
     const file = readConfirmKey(d.dir);
@@ -188,12 +211,12 @@ export async function decide(
     if (e instanceof ConfirmKeyError) {
       throw new RequestError({
         code: "bad_request",
-        message: say("not_sent", { why: keyTrouble(e, o.language) }),
+        message: confirmWords(language)("not_sent", { why: keyTrouble(e, language) }),
       });
     }
     throw e;
   }
-  return answerChallenge(d, { id: o.id, kind: o.kind, hash, key, language: o.language });
+  return answerChallenge(d, { id, kind, hash, key, language });
 }
 
 /**
@@ -262,6 +285,8 @@ export async function confirmHere(
     ask: ((question: string) => Promise<Choice>) | null;
     /** Tests only: the passphrase typed, "" for Enter alone, null given up. */
     passphrase?: () => Promise<string | null>;
+    /** Given the hub's answer to the decision: what a confirmation gives only there (5.11). */
+    onAnswer?: (answer: Record<string, unknown>, content: Record<string, unknown>) => void;
   },
 ): Promise<
   "public" | "left" | "not_ours" | Choice | "confirmed" | "rejected" | "pending" | "sent" | "failed"
@@ -351,6 +376,7 @@ export async function confirmHere(
     throw err;
   }
   if (decided === null) return left();
+  o.onAnswer?.(decided, content);
   const state = String(decided["state"]);
   // Confirmed here, another confirmation to come: only a hub.handover has one (its target's,
   // 5.11 confirm_by); pending after any other is not taken for done.

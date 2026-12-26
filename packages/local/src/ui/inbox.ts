@@ -314,6 +314,17 @@ export class UiInbox {
     const passphrase = passphraseOf(params["proof"]);
     const content = await pendingContent(this.o.control, id, kind, LANGUAGE);
     if (kind === "confirm") refuseHandoverHere(content, this.deviceId(), "hub.accept", LANGUAGE);
+    // Its code is in the answer alone (5.11), which the page has no place to show yet.
+    if (
+      kind === "confirm" &&
+      (content["kind"] === "user.add" || content["kind"] === "user.reset")
+    ) {
+      throw new RequestError({
+        code: "not_allowed",
+        message:
+          "an account is added or reset in a terminal, where its code is shown: batolin confirm",
+      });
+    }
     changed(content, given);
     const decided = await this.signed(id, content, kind, passphrase, networkId);
     return {

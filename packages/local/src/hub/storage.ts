@@ -441,6 +441,12 @@ export const LINE_DESCRIPTIONS = `
 `;
 
 /**
+ * The invitations go along in a hand-over (0053). No table changes: an earlier batolin would refuse
+ * a table it does not expect only once the hub is frozen, another version is refused before (0040).
+ */
+export const INVITES_HANDED_OVER = "SELECT 1;";
+
+/**
  * control.db's core chain (decision 0028): what the hub needs, LAN or public; counted in
  * user_version. Its third step marks the database as having two chains.
  */
@@ -463,6 +469,7 @@ export const CONTROL_MIGRATIONS: readonly string[] = [
   NAME_HOLDS_HANDED_OVER,
   NOTICES_NUMBERING,
   LINE_DESCRIPTIONS,
+  INVITES_HANDED_OVER,
 ];
 
 /**

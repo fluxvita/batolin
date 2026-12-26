@@ -74,6 +74,8 @@ export const en = {
   host_read_only_long:
     "{where} could not change files in its last {batches} batches, and runs read-only for now: its directory is too large to be checked in time. If it stays so, give it a smaller one (start.cwd)",
 
+  gone_with_owner:
+    "the line {line} is gone from the hub: its owner {owner} was removed by the hub's administrator. What is on this computer stays, as a line of its own: batolin line remove {line} clears it, batolin line keep {line} keeps it and says no more",
   gone_by_owner:
     "line {line} was removed by its owner; what is on this computer stays, as a line of its own: batolin line remove {line} clears it, batolin line keep {line} keeps it and says no more",
   clears_by:
@@ -187,6 +189,9 @@ export const en = {
   path_gone: "{path} is not there",
   path_owned: "{path} is owned by uid {uid}",
   path_writable: "{path} is writable by group or other (mode {mode})",
+
+  invites_you:
+    "{who} invites you to the line {line}, until {time}: batolin invite accept {line} (it says what that means first), or batolin invite decline {line}",
 } as const;
 
 export const zh: Chinese<typeof en> = {
@@ -281,6 +286,10 @@ export const zh: Chinese<typeof en> = {
     "{where} 最近 {batches} 批都改不了文件，现在按只读在跑：目录太大，没来得及核对完。一直这样的话，给它换一个小一点的目录（start.cwd）",
   ],
 
+  gone_with_owner: [
+    "1cc15f36",
+    "中枢上已经没有 line {line} 了：它的所有者 {owner} 被中枢的管理员删掉了。这台电脑上的内容还在，成了只在这里的一条 line。清掉：batolin line remove {line}；留着、不再提醒：batolin line keep {line}",
+  ],
   gone_by_owner: [
     "5768b056",
     "所有者删除了 line {line}。这台电脑上的内容还在，成了只在这里的一条 line。清掉：batolin line remove {line}；留着、不再提醒：batolin line keep {line}",
@@ -427,6 +436,11 @@ export const zh: Chinese<typeof en> = {
   path_gone: ["8bbb8b42", "{path} 不存在"],
   path_owned: ["e87e307f", "{path} 属于别的用户（uid {uid}）"],
   path_writable: ["d45ba25f", "同组的人或者别的用户能改 {path}（权限 {mode}）"],
+
+  invites_you: [
+    "ec756ebe",
+    "{who} 邀请你参加 line {line}，{time} 之前有效。接受用 batolin invite accept {line}（会先说明接受意味着什么），谢绝用 batolin invite decline {line}",
+  ],
 };
 
 export const sharedWords = (language: Language) => speaker(en, zh, language);
