@@ -278,7 +278,10 @@ describe("batolin device join --lan at a Chinese terminal (0054)", () => {
     const wrong = join(tempDir(t), "wrong");
     writeFileSync(wrong, "not the passphrase at all\n", { mode: 0o600 });
     const forgotten = await said(...lan, wrong);
-    assert.match(forgotten, /bad_request: 口令不对，.*什么都没有发出去。忘了口令的话：/);
+    assert.match(
+      forgotten,
+      /batolin: 口令不对，.*什么都没有发出去。忘了口令的话：.*（bad_request）\n/,
+    );
     for (const c of [
       "device revoke <this device>",
       "device reset-key",
