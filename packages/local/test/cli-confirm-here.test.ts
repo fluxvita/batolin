@@ -547,6 +547,21 @@ describe("confirming on the spot at a Chinese terminal (0054)", () => {
     );
   });
 
+  // Fails if a proposal submitted where nobody can be asked is not said to be unconfirmed still, by
+  // whom and until when it can be, and that nothing has changed: it would be taken for done.
+  it("no terminal and no file: submitted, not confirmed", async (t) => {
+    const r = fake(t, { chinese: true });
+    const by = { account: "lan:alice", device_name: null };
+    assert.equal(await r.here({ file: false, by }), "left");
+    assert.match(
+      r.err(),
+      new RegExp(
+        `^不在终端里，也没有给 --passphrase-file：已提交，还没有确认。还要 lan:alice 在自己的一台电脑上确认，执行：batolin confirm ${ID}（大约 \\d\\d:\\d\\d 过期；确认之前什么都不变）\\n$`,
+      ),
+    );
+    assert.deepEqual(r.ops, []);
+  });
+
   // Fails if the choices are not those read there, or anything but a choice made confirms.
   it("the choices, where they cannot be drawn", async () => {
     for (const [typed, want] of [

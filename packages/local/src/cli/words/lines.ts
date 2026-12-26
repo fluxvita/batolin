@@ -60,7 +60,7 @@ export const zh: Chinese<typeof en> = {
   shared_already: ["4f05d0ac", "line {line} 已经在{at}上。要改它的规则，用 rules push"],
   no_rules: ["df0b72a6", "line {line} 没有规则文件，没法共享（lines/{line}/rules.json）"],
   long_rules: ["3a1acd03", "{line} 的规则文件超过 {kib} KiB"],
-  bad_rules: ["f7c2746e", "{line} 的规则文件有错，什么都没有提交"],
+  bad_rules: ["f7c2746e", "{line} 的规则文件有错，什么都没有提交（上面几条是英文）"],
   star_unbound: ["ebab3bdb", "/star/hub：中心席位 {seat} 要在 devices 里绑定到一台电脑"],
   goes_along: [
     "08cd5b62",
