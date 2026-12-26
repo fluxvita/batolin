@@ -12,6 +12,7 @@ import {
   severalComputers,
 } from "../../src/cli/commands/several.ts";
 import { type Choice, Steps } from "../../src/cli/look.ts";
+import type { Language } from "../../src/cli/words/catalogue.ts";
 import { AdvisedError, type Client, RequestError } from "../../src/client.ts";
 import { prepareHome } from "../../src/home.ts";
 import { hubDir } from "../../src/hub/lan/control.ts";
@@ -55,14 +56,14 @@ function answers(script: [RegExp, unknown][]) {
 }
 
 /** What the step draws on, and what it said there. */
-function drawn() {
+function drawn(language: Language = "en") {
   let text = "";
   const output = new PassThrough();
   output.on("data", (d: Buffer) => {
     text += d.toString();
   });
   const term = { input: Readable.from([]), output, signal: new AbortController().signal };
-  return { steps: new Steps(term, { NO_COLOR: "1" }, "en"), text: () => text };
+  return { steps: new Steps(term, { NO_COLOR: "1" }, language), text: () => text };
 }
 
 type Ask = (op: string, params: Record<string, unknown>) => unknown;
@@ -85,9 +86,14 @@ const MEMBER: Cloud = {
 };
 
 /** The step on a data directory of its own, its commands recorded, not run. */
-function rig(t: TestContext, script: [RegExp, unknown][], o: { cloud?: Cloud; ask?: Ask } = {}) {
+function rig(
+  t: TestContext,
+  script: [RegExp, unknown][],
+  o: { cloud?: Cloud; ask?: Ask; language?: Language } = {},
+) {
   const sb = new Sandbox(t);
-  const paper = drawn();
+  const language = o.language ?? "en";
+  const paper = drawn(language);
   const emitted: string[] = [];
   const ran: string[] = [];
   const a = answers(script);
@@ -104,12 +110,13 @@ function rig(t: TestContext, script: [RegExp, unknown][], o: { cloud?: Cloud; as
   const ctx = {
     signal: stop.signal,
     connect: async () => client,
+    language: async () => language,
     emit: (_r: unknown, text: () => string) => void emitted.push(text()),
   } as unknown as CommandContext;
   const go = (run: SeveralDeps["run"] = async () => 0, more: SeveralDeps = {}) =>
     severalComputers(
       ctx,
-      { home: sb.home, line: "default", steps: paper.steps, language: "en" },
+      { home: sb.home, line: "default", steps: paper.steps, language },
       {
         ...a.deps,
         nearby: async () => [],
@@ -207,6 +214,105 @@ describe("start's several-computers step", () => {
     ]);
     assert.equal((await none.go()).failed, false);
     assert.deepEqual(none.ran, []);
+  });
+});
+
+describe("what the step asks and says, in both languages (0054)", () => {
+  /** The questions of a run, as they are put, among what it says. */
+  function pages(r: ReturnType<typeof rig>) {
+    const out: string[] = [];
+    let from = 0;
+    const said = () => {
+      const text = r.said().slice(from);
+      from = r.said().length;
+      if (text.trim() !== "") out.push(text.trim());
+    };
+    const put = (q: { title: string; before?: readonly string[]; after?: readonly string[] }) => {
+      said();
+      out.push(["?", q.title, ...(q.before ?? [])].join("\n"));
+    };
+    const rest = (q: { after?: readonly string[] }) => out.push(...(q.after ?? []));
+    const deps: SeveralDeps = {
+      choose: async (q, choices) => {
+        put(q);
+        out.push(...choices.map((c) => `  - ${c.label}${c.hint ? ` | ${c.hint}` : ""}`));
+        rest(q);
+        return r.deps.choose(q, choices);
+      },
+      chooseSome: async (q, choices, none) => {
+        put(q);
+        out.push(...choices.map((c) => `  [ ] ${c.label}`), `  (${none})`);
+        rest(q);
+        return r.deps.chooseSome(q, choices);
+      },
+      type: async (q, initial, wrong) => {
+        put(q);
+        out.push(`  > ${initial}`);
+        rest(q);
+        const why = wrong("Not A Name");
+        if (why !== null) out.push(`  ! ${why}`);
+        return r.deps.type(q, initial, wrong);
+      },
+    };
+    return { out, said, deps };
+  }
+
+  // Fails if any of it changes in either language: read both, side by side
+  // (test/fixtures/start-several.*.txt; BATOLIN_TEST_WRITE=1 writes them anew). Or if a command it
+  // runs is in another language than it is.
+  it("each way through, as kept", async (t) => {
+    const team: Ask = (op) => (op === "line.available" ? [{ line: "team" }, { line: "lab" }] : {});
+    const nearby = async () => [{ address: "192.0.2.7:7443", label: "192.0.2.7:7443" }];
+    const kept: string[][] = [];
+    for (const language of ["en", "zh"] as const) {
+      const all: string[] = [];
+      const go = async (
+        title: string,
+        script: unknown[],
+        o: { cloud?: Cloud; ask?: Ask },
+        does: (r: ReturnType<typeof rig>, c: CommandContext) => void = () => {},
+        near = false,
+      ) => {
+        const r = rig(
+          t,
+          script.map((a) => [/./, a]),
+          { ...o, language },
+        );
+        const p = pages(r);
+        const run: SeveralDeps["run"] = async (c) => {
+          assert.equal(await c.language("stdout"), language);
+          does(r, c);
+          return 0;
+        };
+        const { stopped } = await r.go(run, { ...p.deps, ...(near ? { nearby } : {}) });
+        p.said();
+        assert.deepEqual(r.left, [], title);
+        const end = stopped === null ? [] : ["=", ...stopped];
+        all.push(`# ${title}`, ...p.out, ...end, "");
+      };
+      const joins = (r: ReturnType<typeof rig>, c: CommandContext) => {
+        cloudFile(r.sb.home);
+        r.now.cloud = { ...MEMBER, lines: [] };
+        c.emit({ state: "confirmed" }, () => "");
+      };
+      await go("joined, a line chosen", [2, "192.0.2.7", ["team"], 0], { ask: team }, joins);
+      await go("two lines", [["team", "lab"]], { ask: team, cloud: MEMBER }, joins);
+      await go("a hub nearby, not joined", [2, 0], { ask: team }, undefined, true);
+      await go("no address", [2, ""], { ask: team });
+      await go("not now", [0], {});
+      await go("no hub here after all", [1], {});
+      await go("given up at the lines", [2, "192.0.2.7", null], { ask: team }, joins);
+      await go("no line typed", [""], { cloud: MEMBER });
+      await go("in all of them", [], { ask: team, cloud: { ...MEMBER, lines: ["team", "lab"] } });
+      const cloud = { state: "connected", mode: "cloud", origin: "https://cloud.example.test" };
+      await go("a public cloud's", [], { cloud });
+      const text = `${all.join("\n")}\n`;
+      const file = new URL(`../fixtures/start-several.${language}.txt`, import.meta.url);
+      if (process.env["BATOLIN_TEST_WRITE"] === "1") writeFileSync(file, text);
+      assert.equal(text, readFileSync(file, "utf8"), language);
+      kept.push(text.split("\n"));
+    }
+    assert.equal(kept[0]?.length, kept[1]?.length, "line for line");
   });
 });
 
@@ -445,7 +551,7 @@ describe("two computers, start to end", () => {
       },
       emit: () => {},
       readStdin: async () => "",
-      language: async () => "zh",
+      language: async () => "en",
     } as unknown as CommandContext;
     const approve = deviceApproveCommand({ ask: async () => true, passphrase: async () => PASS });
     const extra: Record<string, OptionValues> = {
@@ -453,8 +559,6 @@ describe("two computers, start to end", () => {
       "device join": { account: "lan:julian", name: "desk", timeout: "30" },
     };
     const run: SeveralDeps["run"] = async (x, command, values, positionals) => {
-      // Fails if a command said in Chinese is so inside this one, which is not yet (0054, 4).
-      assert.equal(await x.language("stdout"), "en", command.name);
       const cmd = command.name === "device approve" ? approve : command;
       const pass = ["hub start", "device join", "line share", "device lines add"].includes(cmd.name)
         ? { "passphrase-file": c.passFile }

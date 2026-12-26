@@ -1,0 +1,164 @@
+# joined, a line chosen
+?
+Several computers used together?
+A hub connects your computers, so that sessions on them can message each other: one computer runs it, the others join.
+  - Not now | default
+  - Start a hub on this computer
+  - Join a hub that is there already
+Later: batolin start --several
+◇  Looking for hubs on the local network…
+│  none answered
+│
+?
+The hub's address
+As its computer shows it: <address>[:<port>]. A check code is compared next.
+  > 
+◇  This computer has joined the hub
+│
+?
+Which lines does this computer take part in?
+A line is a group of sessions that message each other, for example one per project.
+  [ ] team
+  [ ] lab
+  (none now)
+Later: batolin device lines add <line>
+◇  This computer takes part in team
+│
+?
+Make team your default line?
+Commands you type use it when you don't name another.
+  - Yes | default
+  - No, keep default
+Later: batolin line use team
+◇  team is the default line  sessions on another line stay there; to move one, say in it: join batolin's line team as <name>
+│
+
+# two lines
+◇  This computer has joined the hub
+│
+?
+Which lines does this computer take part in?
+A line is a group of sessions that message each other, for example one per project.
+  [ ] team
+  [ ] lab
+  (none now)
+Later: batolin device lines add <line>
+◇  This computer takes part in team, lab
+│
+
+# a hub nearby, not joined
+?
+Several computers used together?
+A hub connects your computers, so that sessions on them can message each other: one computer runs it, the others join.
+  - Not now | default
+  - Start a hub on this computer
+  - Join a hub that is there already
+Later: batolin start --several
+◇  Looking for hubs on the local network…
+│
+?
+Which hub do you want to join?
+These answered on the local network. A check code is compared next.
+  - 192.0.2.7:7443
+  - Type an address…
+=
+Stopped here: not joined
+Not done: this computer joined to the hub; a line to take part in
+Go on: batolin start --several (only this: batolin device join --lan)
+
+# no address
+?
+Several computers used together?
+A hub connects your computers, so that sessions on them can message each other: one computer runs it, the others join.
+  - Not now | default
+  - Start a hub on this computer
+  - Join a hub that is there already
+Later: batolin start --several
+◇  Looking for hubs on the local network…
+│  none answered
+│
+?
+The hub's address
+As its computer shows it: <address>[:<port>]. A check code is compared next.
+  > 
+=
+Stopped here: no address
+Not done: this computer joined to the hub; a line to take part in
+Go on: batolin start --several (only this: batolin device join --lan)
+
+# not now
+?
+Several computers used together?
+A hub connects your computers, so that sessions on them can message each other: one computer runs it, the others join.
+  - Not now | default
+  - Start a hub on this computer
+  - Join a hub that is there already
+Later: batolin start --several
+
+# no hub here after all
+?
+Several computers used together?
+A hub connects your computers, so that sessions on them can message each other: one computer runs it, the others join.
+  - Not now | default
+  - Start a hub on this computer
+  - Join a hub that is there already
+Later: batolin start --several
+=
+Stopped here: no hub is set up
+Not done: the hub on this computer; a line to share; the other computer approved
+Go on: batolin start --several (only this: batolin hub start)
+
+# given up at the lines
+?
+Several computers used together?
+A hub connects your computers, so that sessions on them can message each other: one computer runs it, the others join.
+  - Not now | default
+  - Start a hub on this computer
+  - Join a hub that is there already
+Later: batolin start --several
+◇  Looking for hubs on the local network…
+│  none answered
+│
+?
+The hub's address
+As its computer shows it: <address>[:<port>]. A check code is compared next.
+  > 
+◇  This computer has joined the hub
+│
+?
+Which lines does this computer take part in?
+A line is a group of sessions that message each other, for example one per project.
+  [ ] team
+  [ ] lab
+  (none now)
+Later: batolin device lines add <line>
+=
+Stopped here
+Done, and kept: this computer has joined the hub
+Not done: a line to take part in
+Go on: batolin start --several (only this: batolin device lines add <line>)
+
+# no line typed
+◇  This computer has joined the hub
+│
+?
+Which line does this computer take part in?
+A line is a group of sessions that message each other, for example one per project. Its name as the other computer has it; Enter alone for none now.
+  > 
+Later: batolin device lines add <line>
+  ! a line name is [a-z0-9_-]+, at most 64 bytes
+◇  No line added  batolin device lines add <line> any time
+│
+
+# in all of them
+◇  This computer has joined the hub
+│
+◇  Lines  this computer takes part in all your lines: team, lab
+│
+◇  No line added  batolin device lines add <line> any time
+│
+
+# a public cloud's
+◇  Several computers  this computer is registered with a public cloud: this step is for a hub on the local network only, nothing done
+│
+

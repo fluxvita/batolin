@@ -30,7 +30,7 @@ import {
 import { main } from "../src/cli/main.ts";
 import { startWords } from "../src/cli/words/start.ts";
 import { LocalUnavailable, RequestError } from "../src/client.ts";
-import { CLI_ENTRY, readHookEntry } from "../src/hook-entry.ts";
+import { CLI_ENTRY, readHookEntry, writeHookEntry } from "../src/hook-entry.ts";
 import { readHosts } from "../src/local/host-exe.ts";
 import { localParts } from "../src/local/process.ts";
 import { VERSION } from "../src/version.ts";
@@ -1913,6 +1913,46 @@ describe("batolin start on a real terminal (a pseudo-terminal)", () => {
     assert.doesNotMatch(s.calls(), /--profile web/);
     const kept = JSON.parse(readFileSync(join(s.sb.home, "start.json"), "utf8"));
     assert.deepEqual(Object.values(kept.dsh_profiles_declined), [["web"]]);
+  });
+
+  // Fails if a sentence of start's is English at a terminal in Chinese, or a Chinese one is written
+  // where it stays English (a pipe, --json); if how to change the language is not said, in both, or
+  // is said for good.
+  it("the whole of it in Chinese", async (t) => {
+    const s = await withDsh(t, ["tui", "web"]);
+    rmSync(join(s.sb.home, "start.json"));
+    // As the local process puts it there when it starts.
+    writeHookEntry(s.sb.home, { node: process.execPath, main: CLI_ENTRY });
+    const env = { ...s.env, BATOLIN_LANG: "zh", LANG: "zh_CN.UTF-8" };
+    const run = async (...answers: [string, string][]) => {
+      const term = onTerminal(t, ["start", "--exe", `dsh=${s.dsh}`], env);
+      for (const [shown, typed] of answers) await term.type(shown, typed);
+      const code = await within(term.exit, `never ended:\n${term.out()}`, 15_000);
+      assert.ok(code === EXIT.ok || code === EXIT.problems, `${code}\n${term.out()}`);
+      return flat(term.out());
+    };
+    const out = await run(
+      ["添加一个路径", "\r"],
+      ["装进 dsh 的哪些 profile", `${KEY.space}${KEY.enter}`],
+      ["不再问你？", `${KEY.down}${KEY.enter}`],
+      ["选一条默认的 line", "proj\r"],
+      ["要几台电脑一起用吗？", "\r"],
+    );
+    assert.match(out, /batolin \S+ 正在运行/);
+    assert.match(out, /dsh：batolin 的插件已经装进 tui。正开着的 dsh 要重启才会用上它/);
+    assert.match(out, /默认的 line：proj（规则：\S+）/);
+    assert.match(out, /在每个会话里说：[\s│]+加入 batolin 的 proj 这条 line，当 <名字>/);
+    assert.match(out, /English: batolin language en[\s\S]*中文：batolin language zh/);
+    const english = out
+      .replace(/English: batolin language en/, "")
+      .replace(/batolin (?:account|line|start|language|rules|hub|doctor|seat|guide)[ \w<>.-]*/g, "")
+      .replace(/\S*[/.<>=]\S*/g, "");
+    assert.doesNotMatch(english, /[a-z]{2,}(?:,? [a-z]{2,}){2,}/i);
+    // Again: twice more, then no more; never once a person has chosen.
+    const told = [await run(), await run(), await run()].map((o) => o.includes("English: batolin"));
+    assert.deepEqual(told, [true, true, false]);
+    const piped = await cli(["start", "--yes"], env);
+    assert.doesNotMatch(piped.stdout + piped.stderr, /\p{Script=Han}/u);
   });
 
   // Fails if a dsh account found through a link is kept by another name than account add takes it

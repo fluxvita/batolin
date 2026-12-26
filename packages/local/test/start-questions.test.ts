@@ -234,6 +234,54 @@ describe("what batolin start asks, in both languages", () => {
     }
   });
 
+  // Fails if a word that is no answer takes in an account or a host, or puts batolin's plugin into a
+  // profile, where no menu can be drawn: each question there that a y would have done something at.
+  it("no other word is a yes at any question, in both languages", async () => {
+    const dshHome = `${HOME}/.dsh`;
+    const offers: [string, string[]][] = [
+      ["one profile, with the host's Yes", ["web"]],
+      ["several, one by one", ["web", "tui"]],
+    ];
+    for (const language of ["en", "zh"] as const) {
+      for (const [what, profiles] of offers) {
+        for (const dshIn of [false, true]) {
+          const go = async (word: string) => {
+            const typed = Array<string>(20).fill(word);
+            const singles = [
+              single("antigravity", null, "home"),
+              single("dsh", dshHome, "default", dshIn),
+              single("codex", `${HOME}/.codex`, "default"),
+              single("codex", `${HOME}/codex-3`, "env"),
+            ];
+            const dsh = () => ({ dshHome, profiles, declined: [] });
+            const r = rig(language, { typed, over: { singles, dsh, line: false } });
+            const answers = await askAll(r.q);
+            return {
+              asked: r.asked.length,
+              accounts: r.q.accounts.filter((a) => a.selected).map((a) => a.config_dir),
+              hosts: singles.filter((s) => s.selected && !s.enabled).map((s) => s.host),
+              profiles: answers.dsh.get(dshHome)?.profiles ?? [],
+              allow: answers.allow?.yes.length,
+            };
+          };
+          const label = `${language}: ${what}, dsh ${dshIn ? "in" : "not in"}`;
+          const y = await go("y");
+          // A y does something at each of them: else a word that did nothing would show nothing.
+          assert.equal(y.accounts.length, 6, label);
+          const hosts = ["antigravity", ...(dshIn ? [] : ["dsh"]), "codex", "codex"];
+          assert.deepEqual(y.hosts, hosts, label);
+          assert.deepEqual(y.profiles, profiles, label);
+          assert.equal(y.allow, 2, label);
+          for (const word of ["n", "是", "确认", "好", "yep"]) {
+            const r = await go(word);
+            assert.deepEqual(r.accounts, [`${HOME}/.claude`, `${HOME}/scan`], `${label}: ${word}`);
+            assert.deepEqual([r.hosts, r.profiles, r.allow], [[], [], 0], `${label}: ${word}`);
+          }
+        }
+      }
+    }
+  });
+
   // Fails if giving up at a question is taken for an answer to it: something would be written.
   it("the input's end, Ctrl-C and Ctrl-D give up, at every question", async () => {
     const language = "zh";

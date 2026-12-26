@@ -56,7 +56,9 @@ const CATALOGUES: Record<
   "start-questions": startQuestions,
 };
 const textsOf = (e: English) => (typeof e === "string" ? [e] : [e.one, e.other]);
-const all = (text: string, pattern: RegExp) => [...new Set(text.match(pattern) ?? [])].sort();
+/** The 0-9 of the characters a name may have are no numbers; 10-20 and 0-95 are. */
+const all = (text: string, pattern: RegExp) =>
+  [...new Set(text.replace(/(?<!\d)0-9(?!\d)/g, "").match(pattern) ?? [])].sort();
 /** A command of batolin's as it is typed, the longest name first. */
 const COMMAND = `\\b(?:batolin|btl) (?:${COMMANDS.map((c) => c.name)
   .sort((a, b) => b.length - a.length)
@@ -67,8 +69,7 @@ const SAME: [string, RegExp][] = [
   ["commands", new RegExp(COMMAND, "g")],
   ["options", /(?<![\w-])--[a-z][a-z-]*/g],
   ["files and settings", /\b[a-z_]+(?:\.[a-z_{}]+)+/g],
-  // Not the 0-9 of the characters a name may have.
-  ["numbers", /(?<![\w{]|\b0-)(?!0-9)\d+(?![\w}])/g],
+  ["numbers", /(?<![\w{])\d+(?![\w}])/g],
 ];
 
 /** Texts with nothing to translate: a host's own word, or none in Chinese. */
@@ -218,7 +219,17 @@ const STAYS: RegExp[] = [
   // A command line to type, not a sentence.
   /^batolin [a-z -]+ (?:--lan )?\$\{[^ ]*$/,
   /^batolin [a-z -]+ --[a-z-]+$/,
-  /^batolin account add --host \$\{/,
+  /^batolin account add (?:<directory>$|--host \$\{)/,
+  /^batolin device lines add \$\{wanted\./,
+  // start: said to a session, or where no person reads at a terminal.
+  /^--several asks in a terminal, /,
+  /^\$\{SEVERAL\} is for an operator: /,
+  /^batolin start needs --yes when /,
+  /^batolin was disabled on purpose /,
+  /^this computer's hub is a person's: /,
+  /^default line: \$\{line\} \(its rules file is written with its first seat\)$/,
+  // Said in each language, on either page.
+  /^(?:English|中文)[:：] ?batolin language (?:en|zh)$/,
   // At the end of the text a session reads.
   /^Some things differ from host to host\. /,
   /^batolin [a-z -]+ --lan \$\{host\}/,
@@ -240,6 +251,8 @@ describe("a command said in Chinese is so whole (0054, 4)", () => {
       const whole = readFileSync(new URL(`../src/cli/${file}`, import.meta.url), "utf8");
       const source = without(whole, ENGLISH_STILL[file] ?? [])
         .replace(/\/\*[\s\S]*?\*\//g, "")
+        // What goes into the run's log.
+        .replace(/\brecorder\.(?:changed|failed)\([^;]*;/g, "")
         .replace(/^\s*(?:\/\/|import\b|\} from\b).*$/gm, "");
       const own = [...source.matchAll(/"((?:[^"\\\n]|\\.)*)"|`((?:[^`\\]|\\.)*)`/g)]
         .map((m) => (m[1] ?? m[2] ?? "").replace(/\\n$/, "").trim())

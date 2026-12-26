@@ -70,8 +70,8 @@ line 是一组互相发消息的会话，比如一个项目一条。你输入的
 要用 /home/alice/mine（你添加的）吗？ [Y/n] 
 Antigravity 也要用 batolin 吗？ [y/N] 
 dsh 也要用 batolin 吗？ [y/N] 
-要用 Codex，/home/alice/.codex 吗？ [y/N] 
-要用 Codex，/home/alice/codex-3 吗？ [y/N] 
+Codex 账号 /home/alice/.codex 要用 batolin 吗？ [y/N] 
+Codex 账号 /home/alice/codex-3 要用 batolin 吗？ [y/N] 
 让这 2 个账号里的会话执行 batolin 的命令时不再问你？ [y/N] 
 选一条默认的 line [default]: 
 
@@ -177,16 +177,16 @@ batolin 让会话之间能互相发消息。你勾上的每个账号里，它会
 Claude Code: 已经在用 1 个账号；再加一个：batolin account add <directory>
 
 # nothing new
-Claude Code: 已经在用 2 个账号，另外找到 1 个没有用；加一个：batolin account add <directory>
+Claude Code: 已经在用 2 个账号，另外找到 1 个，还没在用；加一个：batolin account add <directory>
 
 # nothing new
 Claude Code: 还没用过；加一个：batolin account add <directory>
 
 # nothing new
-Claude Code: 找到 1 个，没有用；加一个：batolin account add <directory>
+Claude Code: 找到 1 个，还没在用；加一个：batolin account add <directory>
 
 # nothing new of another host
 Claude Code: 还没用过；加一个：batolin account add <directory>
-Antigravity: 找到了，没有用。要用它：batolin account add --host antigravity
-dsh: 找到 1 个，没有用；加一个：batolin account add --host dsh
+Antigravity: 找到了，还没在用。要用它：batolin account add --host antigravity
+dsh: 找到 1 个，还没在用；加一个：batolin account add --host dsh
 
