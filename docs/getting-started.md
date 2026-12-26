@@ -20,7 +20,7 @@ Run the `batolin` commands below in your own terminal. A Claude Code session can
 
 **Who:** your agent can do this for you (see [For agents](../README.md#for-agents-installing-batolin-for-your-user) in the README).
 
-Requires Node.js 24 or later and Claude Code (`claude` on your `PATH`). Antigravity is optional: its desktop app, its command line `agy`, or both. So is dsh 0.3 (section 7.2).
+Requires Node.js 24 or later and Claude Code (`claude` on your `PATH`), opened and logged in once: `btl start` passes over an account Claude Code has not used yet. Antigravity is optional: its desktop app, its command line `agy`, or both. So is dsh 0.3 (section 7.2).
 
 ```sh
 npm install --global @fluxvita/batolin
@@ -51,7 +51,7 @@ If Antigravity's data directory (`~/.gemini/antigravity` or `~/.gemini/antigravi
 
 Not in a terminal (for example when a Claude Code session runs it for you), it asks nothing: `btl start --yes` takes in what it would select (the default account, those taken in before, and the accounts running Claude Code sessions use), `--account <config directory>` (repeated) names the accounts, `--line <line>` the line. Off a terminal it never takes Antigravity in; `btl account add --host antigravity --yes` does (section 7).
 
-Later: `btl account add <config directory>` and `btl account rm <config directory>` take one account in or out; `btl line use <line>` changes the current line; `btl uninstall` takes the hooks out and stops batolin (`--purge` deletes the data directory too).
+Later: `btl account add <config directory>` and `btl account rm <config directory>` take one account in or out; `btl line use <line>` changes the current line; `btl language en`, `zh` or `system` chooses the language batolin speaks to you in the terminal (from 0.4.0 on); `btl uninstall` takes the hooks out and stops batolin (`--purge` deletes the data directory too).
 
 ## 3. Before the sessions: trust and permissions
 
@@ -75,11 +75,20 @@ or, for a seat batolin starts, in its `start.argv`: `["claude", "--allowedTools"
 
 **Who:** you open the sessions and say what each is to be; the agent in it runs the command.
 
-In two terminals:
+**With one account**, run `claude` in two terminals, and go on below.
+
+**With a second account**, batolin has to have it first: messages do not reach a session of an account that is not taken in. Open that account once and log in, exit, then take it in, in your own terminal:
 
 ```sh
-claude                                              # your usual account
-CLAUDE_CONFIG_DIR=/home/alice/.claude-work claude   # the second account
+CLAUDE_CONFIG_DIR=~/.claude-work claude   # once: log in, then exit
+btl account add ~/.claude-work
+```
+
+Then, in two terminals:
+
+```sh
+claude                                    # your usual account
+CLAUDE_CONFIG_DIR=~/.claude-work claude   # the second account
 ```
 
 In the first session, ask:
@@ -92,11 +101,14 @@ In the second, the same with `review`. The agent runs `batolin join default:orch
 batolin status
 ```
 
-lists `orch` and `review` with their state (`idle` while waiting for you).
+lists `orch` and `review` with their state (`idle` while waiting for you). `UNDELIVERED` is how many messages wait for a seat, `USAGE` how many more times messages may wake it this hour (`seat_hour`) and wake seats on the line today (`line_day`), and `SAME` which other open sessions have the same name. NOTE says what is out of the ordinary.
+
+- **When a seat stays `unknown` and its messages wait,** its session's account may not be taken in: `btl account ls` lists those that are. Take it in with `btl account add <config directory>`, then ask the session to join again.
 
 - **Closed and opened again** (`claude --resume`), the session is that seat again, and after `/clear` it stays that seat (with batolin's hook in its account, section 2).
 - **When another session is that seat already,** this one waits, and takes the seat by itself once that one closes. A session that is another seat already does not wait: ask it to leave that one first. Opened again after another session took its seat, a session is told so, and does not take it back: ask it to join again.
-- **To stop being a seat,** ask it to leave the line (`batolin leave`): the session goes on without a seat. The seat's name stays, with the messages that wait for it.
+- **To stop being a seat,** ask it to leave the line (`batolin leave`): the session goes on without a seat. The seat stays, with the messages that wait for it, for this session or another to take. Closing the window is not leaving: messages wait, and opened again the session is that seat.
+- **To remove a seat for good,** run `btl seat unregister <seat>` in your own terminal: the seat is gone, and the messages that waited for it are dropped. (One declared in `config.json`: `btl seat rm`, section 6.)
 - **To give a seat to another session,** see which are open with `btl session ls`, then run `btl seat rebind review <session id>` in your own terminal. The seat's messages and rules stay with it; the session that had it goes on without a seat; if batolin started it, it is stopped once it is idle.
 - **When the line is not there,** a slip of the keyboard say, joining makes no new one: it lists the lines there are. To make one, say so; the agent then adds `--new-line`.
 - **When a session is not the seat you expect,** `batolin status` says why at its end, and what to do. It also lists Claude Code sessions named for one of your lines with a name no seat can have, `Default:Dev` for example, and gives one that works: a line's and a seat's name have only lowercase letters, digits, `-` and `_`.
@@ -155,16 +167,16 @@ opens batolin's page in your browser: your lines, their seats and what they are 
 First trust its working directory, with the account the seat will use (section 3):
 
 ```sh
-cd /home/alice/projects/app && claude    # accept the trust prompt, then exit
+cd ~/projects/app && claude    # accept the trust prompt, then exit
 ```
 
 Then declare it:
 
 ```sh
-btl seat add tester --host claude-code --cwd /home/alice/projects/app
+btl seat add tester --host claude-code --cwd ~/projects/app
 ```
 
-It shows what it will write and asks once (off a terminal, give `--yes`), backs `config.json` up, and batolin takes the seat up at once. Without `--cwd` it is the current directory; `--run always` or `manual` changes when it starts; `--prompt` and `--account <config directory>` set the rest; a command of your own goes after `--`. `btl seat add` writes this into `~/.batolin/config.json`, which you can also write by hand:
+It shows what it will write and asks once (off a terminal, give `--yes`), backs `config.json` up, and batolin takes the seat up at once. Without `--cwd` it is the current directory; `--run always` or `manual` changes when it starts; `--prompt` and `--account <config directory>` set the rest; a command of your own goes after `--`. `btl seat add` writes what is below into `~/.batolin/config.json`, which you can also write by hand. Run by a session, it leaves out `--allowedTools`: what a session may run without asking is yours to decide. Unless you allowed batolin's commands for that account (section 3), such a seat may have nobody to approve its answer; add the option yourself, or allow them.
 
 To take a declared seat away again: `btl seat rm tester`. It says what goes with it and asks once; what runs ends its turn first, new messages are refused at once, and the senders of what was not delivered are told.
 
@@ -177,7 +189,7 @@ To take a declared seat away again: `btl seat rm tester`. It says what goes with
       "run": "on_message",
       "start": {
         "argv": ["claude", "--allowedTools", "Bash(batolin:*)"],
-        "cwd": "/home/alice/projects/app",
+        "cwd": "/Users/alice/projects/app",
         "prompt": "You are the tester seat. Run batolin guide, then do what the messages ask."
       }
     }
@@ -193,7 +205,7 @@ Written by hand, run `batolin status` to have it taken up at once. To pause a se
 
 If its directory was not trusted, `tester` shows as failed and `batolin doctor` says so: trust the directory as above, then `batolin seat clear tester`.
 
-## 7. Antigravity and dsh on the same computer
+## 7. Antigravity, dsh and Codex on the same computer
 
 ### 7.1 Antigravity
 
@@ -246,7 +258,7 @@ A conversation learns which seat it is from the first message batolin brings it,
       "run": "on_message",
       "start": {
         "argv": ["agy"],
-        "cwd": "/home/alice/projects/app",
+        "cwd": "/Users/alice/projects/app",
         "prompt": "You are the researcher seat. Run batolin guide, then do what the messages ask."
       }
     }
@@ -294,7 +306,7 @@ This takes in the dsh account at `~/.dsh` and, with dsh's own `dsh plugin` comma
 **A seat started by a message**, as in section 6, with the provider and model dsh is to use:
 
 ```sh
-btl seat add coder --host dsh --cwd /home/alice/projects/app --provider <provider> --model <model>
+btl seat add coder --host dsh --cwd ~/projects/app --provider <provider> --model <model>
 ```
 
 It runs in the profile `batolin` unless `--profile` names another; `--account <DSH_HOME>` names another dsh home. It writes `"kind": "dsh"`, the profile in `argv` and the model in `options`:
@@ -308,7 +320,7 @@ It runs in the profile `batolin` unless `--profile` names another; `--account <D
       "run": "on_message",
       "start": {
         "argv": ["dsh", "--profile", "batolin"],
-        "cwd": "/home/alice/projects/app",
+        "cwd": "/Users/alice/projects/app",
         "prompt": "You are the coder seat. Run batolin guide, then do what the messages ask.",
         "options": { "provider": "<provider>", "model": "<model>" }
       }
@@ -319,6 +331,8 @@ It runs in the profile `batolin` unless `--profile` names another; `--account <D
 
 `provider` and `model` are dsh's names for them. For another `DSH_HOME`, add `"env": { "DSH_HOME": "<its directory>" }` to `start`. For each batch of messages, batolin runs one dsh process in that profile, which continues the seat's session for one turn and then exits. If you have that session open in dsh's web at that moment, dsh will not let a second process into it: batolin tries again later.
 
+**Its API key** is best stored in dsh itself (dsh web, Models). To give a seat a key of its own, name the variable that holds it in `start.env_pass`, for example `"env_pass": ["DEEPSEEK_API_KEY"]`; its value is taken from the environment batolin's local process was started in, and is not kept. Set later, it takes a restart: `btl local stop`, then `btl start` where the variable is set. dsh keeps a variable from the commands the seat runs when its name has `KEY`, `SECRET`, `TOKEN` or `PASSWORD` in it; under another name they can read it. Do not write the key itself into `start.env`: it would stay in `config.json` and in batolin's records, both in your data directory.
+
 **Approvals.** No one is there to approve a tool call in such a turn, so dsh refuses at once what it would have asked you about; the agent gets the error and goes on, and you can see it in the seat's conversation (below). Allow what the seat needs in the `batolin` profile, or set `"permission_mode"` in `start` to one of dsh's presets, `read-only` or `workspace-write`.
 
 **What a writing seat finds on `PATH`.** A seat in `workspace-write`, which is also what it is in when `start` names no `permission_mode`, gets your `PATH` without the directories its session can write (its working directory, the temporary directories) and without relative entries. A project's own tools are run by their path or with `pnpm exec` or `npx`. `btl doctor` lists what was left out. Do not make your home directory such a seat's working directory: a seat whose session could write batolin's own files or dsh's program is not started, and `btl doctor` and `btl status` say which of them it is.
@@ -328,6 +342,19 @@ It runs in the profile `batolin` unless `--profile` names another; `--account <D
 **Sessions you open in dsh.** With batolin's plugin in the profile you open dsh with (after upgrading batolin, run `btl start` once), ask a session to join, as in section 4 ("Join batolin's line default as dev"): it does so with its `batolin` tool, and sends and replies as that seat with the same tool. Use dsh's Standard mode: in Chat mode (from dsh 0.3.0-rc.3 on) a session does not have batolin's tool, and can neither join nor send nor reply. Closed and opened again, it is that seat again. While it is closed, its messages wait for it; once it has been closed for three minutes, another session that joins the seat takes it, with those messages. Titled `<line>:<seat>`, a session is taken for that seat as well. A message for it joins the turn after the current step while it is working, and starts a new turn when it is idle. One limit: dsh's web runs all its sessions in one process, so a `batolin` command run there cannot tell which session it is in. The tool can; for looking around by command, name the line (`batolin status <line>`). An open dsh goes on with the plugin it has loaded, until you restart it or it loads its plugins anew (when you change one in it). Restarting always works. `btl doctor` says which dsh still has an old one.
 
 **Watch a seat's conversation:** `btl seat show coder --follow --transcript` (read-only, on this computer, and only for you). No command enters a dsh session; open it in dsh's web.
+
+### 7.3 Codex, for trying out
+
+**Who:** taking a Codex account in is your choice; your agent can run the commands when you ask.
+
+From 0.4.0 on. Read `btl guide --host codex` first, in your own terminal: what such a seat may do, what it costs, and what has not been tried yet. Then:
+
+```sh
+btl account add --host codex
+btl seat add reviewer --host codex --cwd ~/projects/app   # a git repository
+```
+
+Only the sessions batolin starts are seats: a Codex session you open yourself cannot join. By default the seat only reads files.
 
 # Part 2: several computers
 

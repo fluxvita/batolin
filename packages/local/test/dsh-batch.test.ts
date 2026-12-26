@@ -20,6 +20,8 @@ interface Scenario {
   approval?: boolean;
   /** The turn's end reason. */
   turnEnd?: string;
+  /** What it says of an `error`. */
+  turnError?: Record<string, unknown>;
   /** Never answers session/wait (a turn that hangs). */
   hang?: boolean;
   /** Ignores shutdown and stays (it must be ended by the batch). */
@@ -72,7 +74,7 @@ process.stdin.on("data", (d) => {
         if (s.hang) break;
         // A turn waiting on an approval ends only once it is answered.
         if (s.approval) { waitId = m.id; break; }
-        setTimeout(() => { event("turn/end", { turn: 1, reason: { kind: s.turnEnd ?? "completed" } }); ok({}); }, 20);
+        setTimeout(() => { event("turn/end", { turn: 1, reason: { kind: s.turnEnd ?? "completed", ...(s.turnError ? { error: s.turnError } : {}) } }); ok({}); }, 20);
         break;
       case "shutdown": if (!s.stay) { ok({}); setTimeout(() => process.exit(0), 5); } break;
     }
@@ -280,4 +282,14 @@ test("no signal after the process is gone", async (t) => {
   await new Promise((res) => setTimeout(res, 300));
   assert.equal(sent.length, after, "no SIGKILL once it exited");
   assert.ok(!sent.some(([, s]) => s === "SIGKILL"), "it went on SIGTERM");
+});
+
+test("the error a turn ended in comes with its code; one without a code, with none", async (t) => {
+  const given = { code: "MISSING_CREDENTIAL", message: "refused: sk-made-up" };
+  const f = fake(t, { turnEnd: "error", turnError: given });
+  const r = await runBatch({ ...base(f), first: true });
+  assert.deepEqual(r.turnError, { code: "MISSING_CREDENTIAL" });
+  const bare = await runBatch({ ...base(fake(t, { turnEnd: "error" })), first: true });
+  assert.deepEqual(bare.turnError, { code: "" });
+  assert.equal((await runBatch({ ...base(fake(t)), first: true })).turnError, null);
 });
