@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { describe, it } from "node:test";
@@ -284,11 +284,14 @@ describe('batolin hub user add --line with a hub of an earlier batolin (5.11 "�
 
 describe('asked about as they join (5.11 "一次做完")', () => {
   // Fails if whatever goes wrong after joining is thrown: the command would say that joining failed.
-  it("the hub does not say whether there are any: said, and never thrown", async () => {
+  it("the hub does not say whether there are any: said, and never thrown", async (t) => {
     let said = "";
+    // A home of its own: without one it would be the person's (~/.batolin).
+    const home = join(new Sandbox(t).home, "home");
+    const env = { [HOME_ENV]: home };
     const ctx = {
       stderr: { write: (s: string) => (said += s) },
-      ...{ stdout: {}, stdin: {}, env: {}, json: false, signal: new AbortController().signal },
+      ...{ stdout: {}, stdin: {}, env, json: false, signal: new AbortController().signal },
       ...{ inHostSession: async () => false, connect: () => Promise.reject(new Error("gone")) },
     };
     await askAboutInvites(ctx as never, "a passphrase of theirs", { terminal: true });
@@ -297,6 +300,7 @@ describe('asked about as they join (5.11 "一次做完")', () => {
       /^this computer has joined\. Whether you are invited to a line could not be/,
     );
     assert.doesNotMatch(said, /passphrase/);
+    assert.ok(existsSync(home), "looked in the home given");
   });
 });
 

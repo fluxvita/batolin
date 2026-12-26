@@ -119,7 +119,6 @@ async function proposeHere(
   return EXIT.ok;
 }
 
-/** `invite create` on a LAN hub; its --expires in seconds. */
 /** What an invitation is asked for with, but whom and until when: --prefix, --open and --wake. */
 export async function invitationAsked(
   ctx: CommandContext,
@@ -162,6 +161,7 @@ export const THEN_ASK_THEM =
 export const takenPrefix = (prefix: string, line: string) =>
   `names that begin with "${prefix}" are taken on ${line}: give another with --prefix`;
 
+/** `invite create` on a LAN hub; its --expires in seconds. */
 export async function inviteOnLan(
   ctx: CommandContext,
   line: string,
