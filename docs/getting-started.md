@@ -51,7 +51,7 @@ If Antigravity's data directory (`~/.gemini/antigravity` or `~/.gemini/antigravi
 
 Not in a terminal (for example when a Claude Code session runs it for you), it asks nothing: `btl start --yes` takes in what it would select (the default account, those taken in before, and the accounts running Claude Code sessions use), `--account <config directory>` (repeated) names the accounts, `--line <line>` the line. Off a terminal it never takes Antigravity in; `btl account add --host antigravity --yes` does (section 7).
 
-Later: `btl account add <config directory>` and `btl account rm <config directory>` take one account in or out; `btl line use <line>` changes the current line; `btl language en`, `zh` or `system` chooses the language batolin speaks to you in the terminal; `btl uninstall` takes the hooks out and stops batolin (`--purge` deletes the data directory too).
+Later: `btl account add <config directory>` and `btl account rm <config directory>` take one account in or out; `btl line use <line>` changes the current line; `btl language en`, `zh` or `system` chooses the language batolin speaks to you in the terminal (from 0.4.0 on); `btl uninstall` takes the hooks out and stops batolin (`--purge` deletes the data directory too).
 
 ## 3. Before the sessions: trust and permissions
 
@@ -344,7 +344,7 @@ It runs in the profile `batolin` unless `--profile` names another; `--account <D
 
 **Who:** taking a Codex account in is your choice; your agent can run the commands when you ask.
 
-Read `btl guide --host codex` first, in your own terminal: what such a seat may do, what it costs, and what has not been tried yet. Then:
+From 0.4.0 on. Read `btl guide --host codex` first, in your own terminal: what such a seat may do, what it costs, and what has not been tried yet. Then:
 
 ```sh
 btl account add --host codex

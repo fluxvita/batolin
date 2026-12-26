@@ -53,7 +53,7 @@ btl start
 
 不在终端里时（例如 Claude Code 会话替你执行时），它什么都不问：`btl start --yes` 接入它本来会勾选的那些（默认账号、之前接入过的、正在跑的 Claude Code 会话用的账号），`--account <配置目录>`（可以重复）指定账号，`--line <line>` 指定 line。不在终端里时它从不接入 Antigravity；要接入用 `btl account add --host antigravity --yes`（第 7 节）。
 
-以后：`btl account add <配置目录>`、`btl account rm <配置目录>` 接入或拿掉一个账号；`btl line use <line>` 换当前 line；`btl language zh`、`en` 或 `system` 选 batolin 在终端里对你用哪种语言；`btl uninstall` 拿掉 hook、停掉 batolin（`--purge` 连数据目录一起删）。
+以后：`btl account add <配置目录>`、`btl account rm <配置目录>` 接入或拿掉一个账号；`btl line use <line>` 换当前 line；`btl language zh`、`en` 或 `system` 选 batolin 在终端里对你用哪种语言（0.4.0 起）；`btl uninstall` 拿掉 hook、停掉 batolin（`--purge` 连数据目录一起删）。
 
 ## 3. 起会话之前：信任和权限
 
@@ -103,7 +103,7 @@ CLAUDE_CONFIG_DIR=~/.claude-work claude   # the second account
 batolin status
 ```
 
-会列出 `orch` 和 `review` 和它们的状态（等你时是 `idle`）。`UNDELIVERED` 是有几条消息在等这个席位；`USAGE` 是消息这一小时还能叫醒它几次（`seat_hour`）、今天还能叫醒这条 line 上的席位几次（`line_day`）；`SAME` 是还有哪些开着的会话和它同名；NOTE 写的是不寻常的地方。
+会列出 `orch` 和 `review` 和它们的状态（等你时是 `idle`）。表头在中文终端里是中文：`UNDELIVERED`（未送达）是有几条消息在等这个席位；`USAGE`（额度）是消息这一小时还能叫醒它几次（`seat_hour`）、今天还能叫醒这条 line 上的席位几次（`line_day`）；`SAME`（同名）是还有哪些开着的会话和它同名；`NOTE`（备注）写的是不寻常的地方。
 
 - **席位一直是 `unknown`、消息又在等**，可能是它那个会话的账号没有接入：`btl account ls` 列出已经接入的。用 `btl account add <配置目录>` 接入，再让那个会话重新加入。
 
@@ -346,7 +346,7 @@ btl seat add coder --host dsh --cwd ~/projects/app --provider <provider> --model
 
 **谁来做**：接不接入 Codex 账号由你决定；你吩咐了，命令 Agent 可以执行。
 
-先在你自己的终端里看 `btl guide --host codex`：这样的席位能做什么、花不花额度、哪些还没有试过。然后：
+0.4.0 起可以用。先在你自己的终端里看 `btl guide --host codex`：这样的席位能做什么、花不花额度、哪些还没有试过。然后：
 
 ```sh
 btl account add --host codex
