@@ -8,7 +8,7 @@
 //   - Inline `@name` mention completion in prose (completes name only; adds zero recipients).
 //   - Explicit `"Also to…"` multi-seat picker (up to 5 own seats on the same line, `also_to`
 //     carrying 1..4 other seats, mutually exclusive with `"Now"`, naming all recipients on Send).
-//   - Retention (14 days), > 4 KiB inline-batch truncation notice, and one-time confirmation for
+//   - Retention (by default up to 14 days), > 4 KiB inline-batch truncation notice, and one-time confirmation for
 //     filenames that look like keys or credentials (`.env`, `id_rsa`, `*.pem`, etc.).
 // Pure DOM nodes only; 100% CSP safe; written without the regex `v` flag.
 
@@ -37,7 +37,7 @@ export const MAX_TOTAL_TEXT_ATTACHMENT_BYTES = MAX_PARTS_BYTES;
 
 export const BINARY_ATTACHMENT_UNSUPPORTED_NOTE =
   "Only UTF-8 plain-text files can be attached (binary and image files are not supported).";
-export const FILE_RETENTION_NOTE = "Kept as long as the message (14 days).";
+export const FILE_RETENTION_NOTE = "Kept as long as the message, by default up to 14 days.";
 export const FILE_TRUNCATION_NOTE =
   "Over 4 KiB: the session sees the beginning first and has to fetch the rest.";
 
@@ -986,7 +986,7 @@ export function renderDrawerPartsTray(doc, hostEl, opts) {
       textElement(
         doc,
         "span",
-        `Attach ${quoted(sec.name)}? Its name looks like a key or secret file, and files are kept as long as the message (14 days).`,
+        `Attach ${quoted(sec.name)}? Its name looks like a key or secret file, and files are kept as long as the message, by default up to 14 days.`,
         { className: "drawer-secret-text" },
       ),
     );
