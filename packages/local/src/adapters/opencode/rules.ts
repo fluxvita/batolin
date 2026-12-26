@@ -298,7 +298,7 @@ type Json = Record<string, unknown>;
 const isObject = (v: unknown): v is Json =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
-/** One of the configurations `opencode debug config` lists; `path` is missing for batolin's own. */
+/** One of the configurations OpenCode lists; `path` is missing for batolin's own. */
 interface Listed {
   path: string | null;
   info: Json;
@@ -314,7 +314,7 @@ function listed(config: unknown): Listed[] | null {
     }));
 }
 
-/** The person's own MCP servers, as `opencode debug config` lists them: name, and file. */
+/** The person's own MCP servers, as OpenCode lists them: name, and file. */
 export function serversOf(config: unknown): { name: string; path: string }[] {
   return (listed(config) ?? []).flatMap(({ path, info }) => {
     const servers = isObject(info["mcp"]) ? info["mcp"]["servers"] : null;
@@ -323,23 +323,45 @@ export function serversOf(config: unknown): { name: string; path: string }[] {
   });
 }
 
+/**
+ * Why a seat that may not do everything is not started with these logins; null when it is: batolin
+ * cannot check all of what such a login brings. `status` has both sentences in Chinese too
+ * (cli/words/shared.ts), by their words. A server's address is never put into a command.
+ */
+export function accountProblem(accounts: readonly string[] | null): string | null {
+  if (accounts === null) return "OpenCode does not list its logins";
+  const [first] = accounts;
+  if (first === undefined) return null;
+  if (first === "opencode")
+    return "OpenCode is logged in to an OpenCode account, which brings settings of its own, so this seat is not started. Log out: opencode auth logout opencode (your own OpenCode is logged out too). Then log in with a provider's key: opencode auth login opencode-go";
+  return `OpenCode is logged in to ${first.slice(0, SERVER_SHOWN)}, which brings settings of its own, so this seat is not started. Log out of it in OpenCode (yours is logged out too), and log in with a provider's key`;
+}
+/** So much of a server's address, that the sentence is not cut in `status`. */
+const SERVER_SHOWN = 70;
+
 /** Why no seat is started with a person's configuration; empty when one is. */
-export function configProblems(config: unknown): string[] {
+export function configProblems(config: unknown, mode: PermissionMode = "read-only"): string[] {
   const entries = listed(config);
-  if (entries === null || entries.length === 0) return ["opencode debug config lists nothing"];
+  if (entries === null || entries.length === 0) return ["OpenCode does not list its configuration"];
   const problems: string[] = [];
-  for (const { path, info } of entries) {
-    if (path === null) continue;
+  // batolin's own is the last of those that are no file's; another that is none counts as well.
+  const own = entries.findLast((entry) => entry.path === null);
+  for (const entry of entries) {
+    if (entry === own) continue;
+    const { path, info } = entry;
+    const whose = path ?? "settings that are no file's";
     const policies = Array.isArray(info["policies"]) ? info["policies"].filter(isObject) : [];
     for (const { action, resource, effect } of policies) {
       const what = `${String(action)} ${String(resource)}`;
-      if (["tool.use", "plugin.use", "mcp.use"].includes(String(action)) && effect !== "deny")
-        problems.push(`${path}: policies allow ${what}, which goes before batolin's rules`);
-      else if (
+      if (["tool.use", "plugin.use", "mcp.use"].includes(String(action)) && effect !== "deny") {
+        // `full` runs with a login that brings settings: what they allow, it may do anyway.
+        if (path === null && mode === "full") continue;
+        problems.push(`${whose}: policies allow ${what}, which goes before batolin's rules`);
+      } else if (
         (action === "mcp.use" && matches(String(resource), SERVER)) ||
         (action === "tool.use" && matches(String(resource), `${TOOL}:*`))
       )
-        problems.push(`${path}: policies deny ${what}, and with it batolin's tool`);
+        problems.push(`${whose}: policies deny ${what}, and with it batolin's tool`);
     }
   }
   for (const { name, path } of serversOf(config))
@@ -348,7 +370,7 @@ export function configProblems(config: unknown): string[] {
 }
 
 /**
- * The agents that do not end with the rules given, by `opencode debug agents`: what comes after
+ * The agents that do not end with the rules given, as OpenCode lists them: what comes after
  * them may only forbid more. Null when it lists no agent, or not the one a seat runs as.
  */
 export function uncovered(agents: unknown, given: Given): string[] | null {

@@ -14,6 +14,11 @@ export const en = {
   dsh_no_key: "dsh has no API key for this seat's provider: store it in dsh (dsh web, Models)",
   dsh_signed_out: "dsh is not signed in to DeepSeek: sign in with dsh",
   dsh_key_refused: "dsh's API key was refused: put in one that works",
+  // As the OpenCode adapter gives them (adapters/opencode/rules.ts), word for word.
+  opencode_account:
+    "OpenCode is logged in to an OpenCode account, which brings settings of its own, so this seat is not started. Log out: opencode auth logout opencode (your own OpenCode is logged out too). Then log in with a provider's key: opencode auth login opencode-go",
+  opencode_server:
+    "OpenCode is logged in to {server}, which brings settings of its own, so this seat is not started. Log out of it in OpenCode (yours is logged out too), and log in with a provider's key",
   start_backoff:
     "could not be started at {at} ({why}); it is tried again at {time}, or now with {command}",
   start_on_message:
@@ -184,6 +189,14 @@ export const zh: Chinese<typeof en> = {
   ],
   dsh_signed_out: ["e09ec814", "dsh 没有登录 DeepSeek：先用 dsh 登录"],
   dsh_key_refused: ["2ea3ad1a", "dsh 的 API 密钥被拒绝了：换一个能用的"],
+  opencode_account: [
+    "566b235b",
+    "OpenCode 登录着一个 OpenCode 账号，它会带来自己的设置，所以不启动这个席位。先退出：opencode auth logout opencode（你自己平时用的 OpenCode 也会退出）。再用模型服务的 key 登录，例如 opencode auth login opencode-go",
+  ],
+  opencode_server: [
+    "a0993b38",
+    "OpenCode 登录着 {server}，它会带来自己的设置，所以不启动这个席位。先在 OpenCode 里退出它（你自己平时用的 OpenCode 也会退出），再用模型服务的 key 登录",
+  ],
   start_backoff: ["841c1cbe", "{at} 没能启动（{why}）；{time} 再试，想现在就试：{command}"],
   start_on_message: [
     "bc97e233",

@@ -6,6 +6,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import type { Look } from "../src/adapters/opencode/look.ts";
 import { type Ask, asking, prepare, type Seat } from "../src/adapters/opencode/prepare.ts";
 import type { Rule } from "../src/adapters/opencode/rules.ts";
 
@@ -15,6 +16,8 @@ interface Theirs {
   config?: Record<string, unknown>;
   /** Rules of the person's agents. */
   agents?: Record<string, Rule[]>;
+  /** The logins that bring settings of their own. */
+  accounts?: string[] | null;
   /** Passes the rules in its environment over. */
   deaf?: boolean;
 }
@@ -22,20 +25,22 @@ interface Theirs {
 /** OpenCode as it answers: the person's configuration, then the one in the environment. */
 function opencode(theirs: Theirs = {}) {
   const asked: string[] = [];
-  const ask: Ask = async (args, env) => {
+  const ask: Ask = async (args) => {
     asked.push(args.join(" "));
-    if (args[0] === "--version") return theirs.version === undefined ? "2.6.7\n" : theirs.version;
+    return theirs.version === undefined ? "2.6.7\n" : theirs.version;
+  };
+  const look: Look = async (env) => {
+    asked.push("look");
     const ours = JSON.parse(env["OPENCODE_CONFIG_CONTENT"] ?? "{}") as {
       permissions?: Rule[];
       agents?: Record<string, { permissions: Rule[] }>;
     };
-    if (args.includes("config"))
-      return JSON.stringify([{ path: FILE, info: theirs.config ?? {} }, { info: ours }]);
     const base: Rule[] = [{ action: "*", resource: "*", effect: "allow" }];
     const given = theirs.deaf ? {} : ours;
     const names = new Set(["build", "general", ...Object.keys(theirs.agents ?? {})]);
-    return JSON.stringify(
-      [...names].map((id) => ({
+    return {
+      config: [{ path: FILE, info: theirs.config ?? {} }, { info: ours }],
+      agents: [...names].map((id) => ({
         id,
         permissions: [
           ...base,
@@ -44,9 +49,10 @@ function opencode(theirs: Theirs = {}) {
           ...(given.agents?.[id]?.permissions ?? []),
         ],
       })),
-    );
+      accounts: theirs.accounts === undefined ? [] : theirs.accounts,
+    };
   };
-  return { ask, asked };
+  return { with: [ask, look] as const, ask, look, asked };
 }
 
 function seat(t: TestContext, mode: Seat["mode"]): Seat {
@@ -62,29 +68,27 @@ const content = (env: Record<string, string>) =>
 
 test("a seat's environment: its own, and the rules of its mode", async (t) => {
   for (const mode of ["read-only", "edit", "full"] as const) {
-    const { ask, asked } = opencode();
-    const r = await prepare(seat(t, mode), ask);
+    const { ask, look, asked } = opencode();
+    const r = await prepare(seat(t, mode), ask, look);
     assert.ok(typeof r === "object", String(r));
     assert.deepEqual([r.mode, r.notes, r.env["HOME"]], [mode, [], "/Users/alice"]);
     assert.equal(r.env["OPENCODE_CONFIG_PROJECT_DISABLE"], "1");
     assert.deepEqual(content(r.env).permissions[0], {
       ...{ action: "*", resource: "*", effect: "deny" },
     });
-    assert.deepEqual(asked, [
-      ...["--version", "--standalone debug config", "--standalone debug agents"],
-    ]);
+    assert.deepEqual(asked, ["--version", "look"]);
   }
 });
 
 test("edit: its directory is checked first; not done in time, it reads only", async (t) => {
   const s = seat(t, "edit");
   symlinkSync("/tmp", join(s.cwd, "out"));
-  const r = await prepare(s, opencode().ask);
+  const r = await prepare(s, ...opencode().with);
   assert.ok(typeof r === "object");
   assert.ok(content(r.env).permissions.some((p) => p.action === "edit" && p.resource === "out/*"));
   mkdirSync(join(s.cwd, "closed"));
   chmodSync(join(s.cwd, "closed"), 0o000);
-  const less = await prepare(s, opencode().ask);
+  const less = await prepare(s, ...opencode().with);
   chmodSync(join(s.cwd, "closed"), 0o700);
   assert.ok(typeof less === "object");
   assert.equal(less.mode, "read-only");
@@ -102,7 +106,7 @@ test("edit: rules that would be too large: it reads only", async (t) => {
   for (let i = 0; i < 20; i++) symlinkSync("/tmp", join(s.cwd, `a-link-${i}`));
   const agents = { mine: [{ action: "*", resource: "*", effect: "allow" as const }] };
   const large = async (theirs: Theirs, most: number) => {
-    const r = await prepare(s, opencode(theirs).ask, most);
+    const r = await prepare(s, ...opencode(theirs).with, most);
     assert.ok(typeof r === "object", String(r));
     const size = Buffer.byteLength(r.env["OPENCODE_CONFIG_CONTENT"] ?? "");
     const writes = content(r.env).permissions.some((p) => p.action === "edit");
@@ -124,7 +128,7 @@ test("edit: rules that would be too large: it reads only", async (t) => {
 
 test("full: the person's MCP servers, but for those whose name does not do", async (t) => {
   const config = { mcp: { servers: { docs: {}, "a.b": {}, automation: {} } } };
-  const r = await prepare(seat(t, "full"), opencode({ config }).ask);
+  const r = await prepare(seat(t, "full"), ...opencode({ config }).with);
   assert.ok(typeof r === "object");
   const named = content(r.env).permissions.filter((p) => p.effect === "allow");
   assert.ok(named.some((p) => p.action === "docs_*"));
@@ -132,22 +136,22 @@ test("full: the person's MCP servers, but for those whose name does not do", asy
   assert.equal(r.notes.length, 2);
   for (const note of r.notes) assert.ok(note.includes(FILE), note);
   // In another mode they are not given, and nothing is said of them.
-  const less = await prepare(seat(t, "read-only"), opencode({ config }).ask);
+  const less = await prepare(seat(t, "read-only"), ...opencode({ config }).with);
   assert.deepEqual(typeof less === "object" && less.notes, []);
 });
 
 test("an agent of the person's with rules of its own gets the seat's too", async (t) => {
   const agents = { mine: [{ action: "*", resource: "*", effect: "allow" as const }] };
-  const { ask, asked } = opencode({ agents });
-  const r = await prepare(seat(t, "read-only"), ask);
+  const { ask, look, asked } = opencode({ agents });
+  const r = await prepare(seat(t, "read-only"), ask, look);
   assert.ok(typeof r === "object", String(r));
   assert.deepEqual(Object.keys(content(r.env).agents), ["build", "mine"]);
-  assert.equal(asked.filter((a) => a.endsWith("agents")).length, 2);
+  assert.equal(asked.filter((a) => a === "look").length, 2);
 });
 
 test("not started: why", async (t) => {
   const why = async (theirs: Theirs, mode: Seat["mode"] = "read-only") => {
-    const r = await prepare(seat(t, mode), opencode(theirs).ask);
+    const r = await prepare(seat(t, mode), ...opencode(theirs).with);
     assert.equal(typeof r, "string", JSON.stringify(r));
     return r as string;
   };
@@ -162,13 +166,20 @@ test("not started: why", async (t) => {
   );
   // Nor is its version asked with what the working directory has loaded.
   let first: Record<string, string> = {};
-  await prepare(seat(t, "full"), async (_, env) => {
+  const { ask, look } = opencode();
+  const asks: Ask = async (_, env) => {
     first = env;
     return null;
-  });
+  };
+  await prepare(seat(t, "full"), asks, look);
   assert.equal(first["OPENCODE_CONFIG_PROJECT_DISABLE"], "1");
-  const mute: Ask = async (args) => (args[0] === "--version" ? "2.6.7" : null);
-  assert.match(String(await prepare(seat(t, "full"), mute)), /lists nothing$/);
+  assert.match(String(await prepare(seat(t, "full"), ask, async () => null)), /does not answer/);
+  for (const mode of ["read-only", "edit"] as const)
+    assert.match(await why({ accounts: ["opencode"] }, mode), /logged in to an OpenCode account/);
+  // What it brings takes nothing from a seat that may do everything.
+  const all = await prepare(seat(t, "full"), ...opencode({ accounts: ["opencode"] }).with);
+  assert.ok(typeof all === "object", String(all));
+  assert.match(await why({ accounts: null }), /does not list its logins$/);
 });
 
 test("asking a program: its output, or null; it is given no input, and not waited for", async (t) => {

@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
 import {
+  accountProblem,
   configProblems,
   configuration,
   environment,
@@ -22,6 +23,8 @@ import {
   uncovered,
   versionProblem,
 } from "../src/adapters/opencode/rules.ts";
+import { sharedWords } from "../src/cli/words/shared.ts";
+import { START_FAILED_MESSAGE_MAX } from "../src/launcher/driver.ts";
 
 /** What OpenCode makes of the rules: the last that fits. */
 function effect(rules: readonly Rule[], action: string, resource = "x"): string {
@@ -189,7 +192,39 @@ it("a configuration of the person's that says otherwise: no start, and which fil
     /an MCP server of the name batolin$/,
   );
   for (const nothing of [null, {}, [], "x", [{ type: "directory" }]])
-    assert.deepEqual(configProblems(nothing), ["opencode debug config lists nothing"]);
+    assert.deepEqual(configProblems(nothing), ["OpenCode does not list its configuration"]);
+});
+
+// Fails if settings that came without a file, before batolin's own, are passed over.
+it("settings that are no file's count too; batolin's own are the last of them", () => {
+  const policies = [{ action: "plugin.use", resource: "*", effect: "allow" }];
+  const [problem, ...more] = configProblems([{ info: { policies } }, ...theirs({})]);
+  assert.match(problem ?? "", /^settings that are no file's: policies allow plugin\.use \*/);
+  assert.deepEqual(more, []);
+  assert.deepEqual(configProblems([{ info: { policies } }, ...theirs({})], "full"), []);
+  // What a file of the person's says counts for every mode, and so does what takes the tool away.
+  assert.equal(configProblems(theirs({ policies }), "full").length, 1);
+  const deny = [{ action: "mcp.use", resource: "*", effect: "deny" }];
+  assert.equal(configProblems([{ info: { policies: deny } }, ...theirs({})], "full").length, 1);
+});
+
+it("a login that brings settings of its own: no start, and how to go on", () => {
+  assert.equal(accountProblem([]), null);
+  // `status` shows no more of a reason than this, and knows them by their words.
+  const far = `https://${"a".repeat(300)}.example`;
+  const en = sharedWords("en");
+  for (const [login, words] of [
+    ["opencode", en("opencode_account")],
+    ["https://ai.example", en("opencode_server", { server: "https://ai.example" })],
+    [far, en("opencode_server", { server: far.slice(0, 70) })],
+  ] as const) {
+    const why = accountProblem([login]) ?? "";
+    assert.equal(why, words);
+    assert.ok(why.length <= START_FAILED_MESSAGE_MAX, `${why.length}`);
+  }
+  // Nothing of an address gets into what a person might paste.
+  assert.ok(!(accountProblem(["https://x/; rm -rf y"]) ?? "").includes("opencode auth"));
+  assert.equal(accountProblem(null), "OpenCode does not list its logins");
 });
 
 it("the person's servers are told with their file; batolin's own configuration has none", () => {

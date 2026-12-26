@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { signInReason } from "../src/adapters/dsh/failures.ts";
+import { accountProblem } from "../src/adapters/opencode/rules.ts";
 import { seatChecks, turnChecks } from "../src/cli/commands/doctor.ts";
 import { seatKey } from "../src/cli/doctor-trust.ts";
 import { hostNote } from "../src/cli/host-note.ts";
@@ -203,6 +204,15 @@ test("seatChecks: a seat whose launch failed (start_failed)", () => {
     const zh = startFailure(its, "tester", "default", "zh") ?? "";
     assert.match(zh, /not_logged_in: dsh (里没有|没有登录|的 API 密钥)/, code);
     assert.equal(zh.includes(message), false, code);
+  }
+  for (const [login, starts] of [
+    ["opencode", "OpenCode 登录着一个 OpenCode 账号"],
+    ["https://ai.example", "OpenCode 登录着 https://ai.example，"],
+  ] as const) {
+    const message = accountProblem([login]) ?? "";
+    const its = { code: "start_failed", retry: "on_message", ...at, message };
+    assert.ok(startFailure(its, "tester", "default", "en")?.includes(message));
+    assert.ok(startFailure(its, "tester", "default", "zh")?.includes(`: ${starts}`), login);
   }
   const many = { code: "too_many_restarts", restarts: 5, window_ms: 600_000 };
   assert.match(

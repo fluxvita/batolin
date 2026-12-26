@@ -99,6 +99,23 @@ test("a session that never opens: ended", { timeout: 15_000 }, async (t) => {
   assert.equal(r.error, "timed out before its turn");
 });
 
+// Fails if what a turn needs is only waited for once the session is open: an agent that waits for a
+// session's servers itself would hold it back, and have given them up by then.
+test("what a turn needs, not there: the session is not waited for", {
+  timeout: 15_000,
+}, async (t) => {
+  for (const scenario of [{ mute: true }, {}]) {
+    const { f, batch } = rig(t, scenario);
+    const ready = async () => {
+      await new Promise((r) => setTimeout(r, 200));
+      throw new Error("no tool in time");
+    };
+    const r = await batch({ ready });
+    assert.deepEqual([r.entered, r.failure, r.error], ["no", "not_started", "no tool in time"]);
+    assert.deepEqual([r.timedOut, f.turns()], [false, []]);
+  }
+});
+
 // Fails if what a callback throws, at once or later, gets out: it would end the local process.
 test("a callback that throws: told, and the turn goes on", async (t) => {
   const busy = () => {

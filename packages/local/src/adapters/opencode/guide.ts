@@ -1,6 +1,6 @@
 // What is different in an OpenCode session (../guide-part.ts): batolin's own doing (adapter.ts,
-// rules.ts; decision 0027 "OpenCode"). Seats that only read were seen at work on OpenCode 2.6.7 with
-// a stand-in for the model; the other two modes were not.
+// rules.ts; decision 0027 "OpenCode"). A seat that only reads was seen at work on OpenCode 2.6.7
+// with a real model; the other two modes were not.
 
 import type { GuidePart } from "../guide-part.ts";
 
@@ -21,10 +21,12 @@ ${SEAT}`,
   tool: `${ONLY_ITS_OWN}
 ${SEAT}`,
   person: {
-    en: `OpenCode 2.6: for trying out; not run with a real model yet
+    en: `OpenCode 2.6: for trying out; only seats that read were tried with a real model
 
 Take it in
-  Log in to OpenCode first, then:
+  Log in to OpenCode with a provider's key first, as by opencode auth login opencode-go. Logged in
+  to an OpenCode account, only seats with --permission-mode full are started: log out of that,
+  which logs your own OpenCode out too. Then:
   btl account add --host opencode
   Nothing is written into OpenCode's own settings.
 A seat that starts when a message comes
@@ -44,11 +46,13 @@ What does not work
   With other people on the line it gets messages and cannot answer them, unless you allow it:
   btl status says how.`,
     zh: [
-      "daf0fae3",
-      `OpenCode 2.6：可以试用，还没有用真的模型跑过
+      "3c1be9c2",
+      `OpenCode 2.6：可以试用，只有只读的席位用真的模型试过
 
 接入
-  先在 OpenCode 里登录好，再执行：
+  先用模型服务的 key 登录 OpenCode，例如 opencode auth login opencode-go。
+  登录着 OpenCode 账号时，只有 --permission-mode full 的席位会启动，别的要先退出那个账号，
+  你自己平时用的 OpenCode 也会跟着退出。然后执行：
   btl account add --host opencode
   不往 OpenCode 自己的设置里写任何东西。
 让席位有消息才启动

@@ -15,10 +15,17 @@ import {
   type Reach,
 } from "../per-batch.ts";
 import { DEFAULT_PERMISSION_MODE, declaration, HOST } from "./declaration.ts";
+import { looking } from "./look.ts";
 import { asking, prepare } from "./prepare.ts";
 import { PERMISSION_MODES, type PermissionMode, SERVER } from "./rules.ts";
 import { toolReady } from "./tool-ready.ts";
 
+/**
+ * For all that is looked at before a batch. With the wait for the tool (TOOL_MS) it leaves time to
+ * spare of what the local process gives a launch (4.15, 60 s): given up there, another is started,
+ * and what is wrong is never told.
+ */
+export const PREPARE_MS = 20_000;
 /** A turn with no sign of going on for so long, and no tool running, is cancelled (0027). */
 export const QUIET_MS = 5 * 60_000;
 
@@ -125,9 +132,11 @@ export class OpenCodeAdapter extends PerBatchAdapter<RunInfo> {
   protected async runBatch(b: Batch<RunInfo>): Promise<BatchOutcome> {
     const { exe, cwd, env, mode, model, reach } = b.info;
     const none = { sessionId: b.resume, entered: "no" as const, turnError: null };
+    const looks = AbortSignal.any([b.signal, AbortSignal.timeout(PREPARE_MS)]);
     const ready = await this.prepare(
       { exe, cwd, env, mode, model },
-      asking({ exe, cwd }, b.signal),
+      asking({ exe, cwd }, looks),
+      looking({ exe, cwd }, looks),
     );
     if (b.signal.aborted) return { ...none, failure: "not_started", error: "stopped" };
     if (typeof ready === "string") return { ...none, failure: "bad_start", error: ready };

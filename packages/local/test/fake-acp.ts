@@ -46,6 +46,8 @@ export interface Scenario {
   /** Starts the tool's server so many ms after the session is open; a turn has it only once it is
    * connected (`has`), as OpenCode's. Given with `replies`. */
   toolAfter?: number;
+  /** The tool's server ends as it starts; the agent says nothing of it, as OpenCode. */
+  toolFails?: boolean;
   stopReason?: string;
   /** Written as it is, in the middle of the turn. */
   raw?: string;
@@ -95,7 +97,8 @@ const connect = ([server]) => {
   const own = Object.fromEntries(server.env.map((e) => [e.name, e.value]));
   tool = { has: false, last: 1, waits: new Map() };
   setTimeout(() => {
-    const c = spawn(server.command, server.args, { env: { ...process.env, ...own }, stdio: ["pipe", "pipe", "ignore"] });
+    const c = spawn(server.command, s.toolFails ? ["-e", "process.exit(1)"] : server.args, { env: { ...process.env, ...own }, stdio: ["pipe", "pipe", "ignore"] });
+    c.stdin.on("error", () => {});
     let out = "";
     c.stdout.on("data", (d) => {
       const lines = (out + d).split("\\n");

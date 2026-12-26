@@ -2,7 +2,7 @@
 // batches run against a fake agent that speaks ACP. No real host is ever run.
 
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, utimesSync } from "node:fs";
 import { dirname } from "node:path";
 import { type TestContext, test } from "node:test";
 import { runBatch } from "../src/adapters/acp/batch.ts";
@@ -12,11 +12,13 @@ import {
   errorClass,
   isRetry,
   OpenCodeAdapter,
+  PREPARE_MS,
   READS_ONLY,
 } from "../src/adapters/opencode/adapter.ts";
 import { declaration } from "../src/adapters/opencode/declaration.ts";
 import type { Seat } from "../src/adapters/opencode/prepare.ts";
-import { toolReady } from "../src/adapters/opencode/tool-ready.ts";
+import { TOOL_MS, toolReady } from "../src/adapters/opencode/tool-ready.ts";
+import { validateConfig } from "../src/protocol/config.ts";
 import { fakeAcp, type Message, type Scenario } from "./fake-acp.ts";
 import { until, writeFileSync } from "./helpers.ts";
 
@@ -347,4 +349,23 @@ test("the tool waited for: until it says so, no longer than given, and no more o
   await assert.rejects(never.wait(going), /did not have batolin's tool within 0\.1 s/);
   await assert.rejects(never.wait(AbortSignal.abort()));
   never.done();
+  // Made only after OpenCode has given up, and seen late here: the session does not have it.
+  const late = toolReady(50);
+  writeFileSync(late.file, "");
+  utimesSync(late.file, new Date(), new Date(Date.now() + 10_000));
+  await assert.rejects(late.wait(going), /did not have batolin's tool/);
+  late.done();
+  // Over with the batch, it is not looked for any more.
+  const over = toolReady(60_000);
+  const left = over.wait(going);
+  over.done();
+  await assert.rejects(left);
+});
+
+// Fails if what is done before the first message can take as long as the local process waits for a
+// launch; or if the tool is waited for as long as OpenCode does (more than 25 s, seen on 2.6.7).
+test("the time before a first message: less than a launch is given", () => {
+  const limit = validateConfig('{"version":1}').config?.launcher.launch_timeout_seconds ?? 0;
+  assert.ok(PREPARE_MS + TOOL_MS + 10_000 < limit * 1_000);
+  assert.ok(TOOL_MS <= 25_000);
 });

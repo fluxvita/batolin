@@ -181,7 +181,23 @@ export function waitingForSession(
   });
 }
 
-const SIGN_IN_SAID = ["dsh_no_key", "dsh_signed_out", "dsh_key_refused"] as const;
+const SIGN_IN_SAID = [
+  "dsh_no_key",
+  "dsh_signed_out",
+  "dsh_key_refused",
+  "opencode_account",
+] as const;
+
+/** OpenCode's sentence that names a server, in the reader's language; null for any other. */
+function inServerWords(message: unknown, say: ReturnType<typeof sharedWords>): string | null {
+  const [before = "", after = ""] = sharedWords("en")("opencode_server", { server: "\n" }).split(
+    "\n",
+  );
+  if (typeof message !== "string" || !message.startsWith(before) || !message.endsWith(after))
+    return null;
+  const server = message.slice(before.length, message.length - after.length);
+  return server === "" ? null : say("opencode_server", { server: visible(server) });
+}
 
 /**
  * A seat whose last launch failed (4.14 launcher `start_failed`; `backoff` and `too_many_restarts`
@@ -206,7 +222,7 @@ export function startFailure(
   const known = SIGN_IN_SAID.find((k) => l["message"] === english(k));
   const why = [
     said(l["reason"]) ?? say("no_code"),
-    known === undefined ? said(l["message"]) : say(known),
+    known === undefined ? (inServerWords(l["message"], say) ?? said(l["message"])) : say(known),
   ]
     .filter((x) => x !== null)
     .join(": ");

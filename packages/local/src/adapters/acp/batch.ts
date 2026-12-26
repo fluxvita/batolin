@@ -91,8 +91,8 @@ export interface BatchOptions {
   /** Called when that changes. */
   onProgress?: (progress: Progress) => void;
   /**
-   * Waited for once the session is open, before anything is told of it and before the prompt: what
-   * the turn needs from its beginning. Throws: no prompt is sent, and the batch did not start.
+   * Called as the session is asked for, with its servers: the prompt waits for it, and where it
+   * rejects nothing is sent, and the session is not waited for either.
    */
   ready?: () => Promise<void>;
   /** Batolin's version, told to the agent. */
@@ -544,6 +544,7 @@ export function runBatch(o: BatchOptions): Promise<BatchResult> {
 
     const run = async () => {
       let resuming = false;
+      let ready: Promise<void> = Promise.resolve();
       try {
         const hello = await request("initialize", {
           protocolVersion: PROTOCOL_VERSION,
@@ -565,8 +566,13 @@ export function runBatch(o: BatchOptions): Promise<BatchResult> {
           return;
         }
         const where = { cwd: o.cwd, mcpServers: o.mcpServers ?? [] };
+        ready = Promise.resolve(o.ready?.());
+        // Looked at below; not left without a handler where the session fails first.
+        ready.catch(() => {});
+        // Only its rejection counts here.
+        const refused = ready.then(() => new Promise<never>(() => {}));
         if (o.resume === null) {
-          const made = await request("session/new", where);
+          const made = await Promise.race([request("session/new", where), refused]);
           const id = isObject(made) ? made["sessionId"] : undefined;
           if (!isSessionId(id)) {
             result.failure = "bad_start";
@@ -578,7 +584,7 @@ export function runBatch(o: BatchOptions): Promise<BatchResult> {
           resuming = true;
           if (!resumes) phase = "replay";
           const how = resumes ? "session/resume" : "session/load";
-          await request(how, { sessionId: o.resume, ...where });
+          await Promise.race([request(how, { sessionId: o.resume, ...where }), refused]);
           result.sessionId = o.resume;
         }
       } catch (error) {
@@ -596,7 +602,7 @@ export function runBatch(o: BatchOptions): Promise<BatchResult> {
       }
       phase = "setup";
       try {
-        await Promise.race([o.ready?.(), halted]);
+        await Promise.race([ready, halted]);
         if (!ending) await Promise.race([o.onSession?.(result.sessionId), halted]);
       } catch (error) {
         result.failure = "not_started";
