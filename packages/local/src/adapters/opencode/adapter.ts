@@ -17,6 +17,7 @@ import {
 import { DEFAULT_PERMISSION_MODE, declaration, HOST } from "./declaration.ts";
 import { asking, prepare } from "./prepare.ts";
 import { PERMISSION_MODES, type PermissionMode, SERVER } from "./rules.ts";
+import { toolReady } from "./tool-ready.ts";
 
 /** A turn with no sign of going on for so long, and no tool running, is cancelled (0027). */
 export const QUIET_MS = 5 * 60_000;
@@ -34,6 +35,7 @@ export interface OpenCodeOptions extends PerBatchOptions {
   /** Replaced in tests. */
   run?: typeof runBatch;
   prepare?: typeof prepare;
+  toolReady?: typeof toolReady;
 }
 
 /** Why a seat's session cannot reach batolin (4.14 `reply_blocked`), for its tool to say. */
@@ -50,7 +52,7 @@ const BLOCKED: Readonly<Record<string, string>> = {
 export const READS_ONLY =
   "From batolin: for now you can only read files, because your working directory is too large to be checked in time. Do not try to change files or look for another way: if that is what you are asked, say that you cannot, and why.";
 
-export function toolServer(reach: Reach): McpServer {
+export function toolServer(reach: Reach, listed: string): McpServer {
   const way =
     reach.socket !== null
       ? ["--seat-socket", reach.socket]
@@ -59,7 +61,7 @@ export function toolServer(reach: Reach): McpServer {
   return {
     name: SERVER,
     command: process.execPath,
-    args: [CLI_ENTRY, "mcp", "--host", HOST, ...way],
+    args: [CLI_ENTRY, "mcp", "--host", HOST, "--listed", listed, ...way],
     env: [],
   };
 }
@@ -83,11 +85,13 @@ export class OpenCodeAdapter extends PerBatchAdapter<RunInfo> {
     "You are a batolin seat. Read the batolin tool's guide (action: guide), and AGENTS.md in your working directory if there is one.";
   private readonly run_: typeof runBatch;
   private readonly prepare: typeof prepare;
+  private readonly toolReady: typeof toolReady;
 
   constructor(options: OpenCodeOptions) {
     super(options);
     this.run_ = options.run ?? runBatch;
     this.prepare = options.prepare ?? prepare;
+    this.toolReady = options.toolReady ?? toolReady;
   }
 
   protected declaration(): AdapterDeclaration {
@@ -133,9 +137,11 @@ export class OpenCodeAdapter extends PerBatchAdapter<RunInfo> {
     b.onNote(lasting);
     const { onRead, resume, signal, timeoutMs } = b;
     const prompt = lasting === null ? b.prompt : `${READS_ONLY}\n\n${b.prompt}`;
+    const tool = this.toolReady();
     const r = await this.run_({
+      ready: () => tool.wait(signal),
       ...{ exe, args: ["acp"], cwd, env: ready.env, resume, prompt, signal, timeoutMs, onRead },
-      ...{ version: this.o.version, mcpServers: [toolServer(reach)] },
+      ...{ version: this.o.version, mcpServers: [toolServer(reach, tool.file)] },
       // OpenCode has the message from when it is sent, also where the turn then fails.
       ...{ keepsPrompt: true, quietMs: QUIET_MS, isRetry },
       onProgress: ({ retrying }) => {
@@ -144,7 +150,7 @@ export class OpenCodeAdapter extends PerBatchAdapter<RunInfo> {
           this.o.log(`${cwd}: the model's service does not answer; OpenCode asks again`);
       },
       onRefused: (kind) => this.o.log(`${cwd}: refused a permission it asked for (${kind})`),
-    });
+    }).finally(tool.done);
     // Whatever it was at as it ended, how it ran is what holds.
     b.onNote(lasting);
     const bad = r.promptError !== null || r.stop === null || r.stop === "cancelled";

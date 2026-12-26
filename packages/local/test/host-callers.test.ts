@@ -101,6 +101,8 @@ const SESSIONS: [string, string, string, string][] = [
   // a server below it, where the sessions' commands run.
   ["opencode of @opencode/cli", "opencode", "opencode.exe", `${NPM}/bin/opencode acp`],
   ["its other name", "opencode", "opencode.exe", "opencode2"],
+  // Linux names a process by the link it was started by.
+  ["its other name on Linux", "opencode", "opencode2", "/usr/bin/opencode2 acp"],
   [
     "its server",
     "opencode",

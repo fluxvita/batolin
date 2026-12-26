@@ -90,6 +90,11 @@ export interface BatchOptions {
   isRetry?: (update: Readonly<Record<string, unknown>>) => boolean;
   /** Called when that changes. */
   onProgress?: (progress: Progress) => void;
+  /**
+   * Waited for once the session is open, before anything is told of it and before the prompt: what
+   * the turn needs from its beginning. Throws: no prompt is sent, and the batch did not start.
+   */
+  ready?: () => Promise<void>;
   /** Batolin's version, told to the agent. */
   version: string;
   /**
@@ -591,7 +596,8 @@ export function runBatch(o: BatchOptions): Promise<BatchResult> {
       }
       phase = "setup";
       try {
-        await Promise.race([o.onSession?.(result.sessionId), halted]);
+        await Promise.race([o.ready?.(), halted]);
+        if (!ending) await Promise.race([o.onSession?.(result.sessionId), halted]);
       } catch (error) {
         result.failure = "not_started";
         result.error ??= (error as Error).message;

@@ -2,6 +2,8 @@
 // batches run against a fake agent that speaks ACP. No real host is ever run.
 
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { dirname } from "node:path";
 import { type TestContext, test } from "node:test";
 import { runBatch } from "../src/adapters/acp/batch.ts";
 import type { AdapterLink } from "../src/adapters/claude-code/link.ts";
@@ -14,8 +16,9 @@ import {
 } from "../src/adapters/opencode/adapter.ts";
 import { declaration } from "../src/adapters/opencode/declaration.ts";
 import type { Seat } from "../src/adapters/opencode/prepare.ts";
+import { toolReady } from "../src/adapters/opencode/tool-ready.ts";
 import { fakeAcp, type Message, type Scenario } from "./fake-acp.ts";
-import { until } from "./helpers.ts";
+import { until, writeFileSync } from "./helpers.ts";
 
 interface Named {
   name: string;
@@ -29,6 +32,8 @@ async function rig(t: TestContext, scenario: Scenario = {}, refuses: string | nu
   /** What a batch is prepared to run in, where that is not the seat's mode. */
   let ready: Seat["mode"] | null = null;
   const f = fakeAcp(t, scenario);
+  /** Whether OpenCode has the tool in time. */
+  let tool = () => {};
   const sent: { op: string; params: Record<string, unknown> }[] = [];
   const logs: string[] = [];
   const seats: Seat[] = [];
@@ -54,6 +59,7 @@ async function rig(t: TestContext, scenario: Scenario = {}, refuses: string | nu
       const env = { ...seat.env, PREPARED: "1", MARK: "prepared" };
       return refuses ?? { env, mode: ready ?? seat.mode, notes: ["a note"] };
     },
+    toolReady: () => ({ file: "/t/listed", wait: async () => tool(), done: () => {} }),
     // The fake in place of the program; what it is run with is the adapter's.
     run: (o) => runBatch({ ...o, exe: f.exe, args: [...f.args.slice(0, 2), ...(o.args ?? [])] }),
   });
@@ -96,7 +102,13 @@ async function rig(t: TestContext, scenario: Scenario = {}, refuses: string | nu
       .map((p) => (p["observed"] as Record<string, unknown>)["host_note"] ?? null)
       .filter((n, i, all) => i === 0 || n !== all[i - 1]);
   const prepares = (mode: Seat["mode"] | null) => (ready = mode);
-  return { f, adapter, logs, seats, ops, launch, deliver, ends, noted, prepares };
+  const withoutTool = () => {
+    tool = () => {
+      throw new Error("no tool in time");
+    };
+  };
+  const with_ = { withoutTool };
+  return { f, adapter, logs, seats, ops, launch, deliver, ends, noted, prepares, ...with_ };
 }
 
 test("the declaration: what a seat may be, and nothing that was not measured", () => {
@@ -138,7 +150,7 @@ test("a launch, and the next batch in the same session, each with batolin's tool
     const [server, ...others] = servers(m);
     assert.deepEqual([server?.name, others], ["batolin", []]);
     assert.deepEqual(server?.args.slice(1), [
-      ...["mcp", "--host", "opencode", "--seat-socket", "/run/seat.sock"],
+      ...["mcp", "--host", "opencode", "--listed", "/t/listed", "--seat-socket", "/run/seat.sock"],
     ]);
     // What it is told by its environment, the host might keep, and hands on.
     assert.deepEqual(server?.env, []);
@@ -165,7 +177,7 @@ test("a seat with no way to batolin: its tool is told why", async (t) => {
   const made = r.f.sent().find((m) => m.method === "session/new");
   const [server] = servers(made);
   assert.deepEqual(server?.args.slice(1), [
-    ...["mcp", "--host", "opencode"],
+    ...["mcp", "--host", "opencode", "--listed", "/t/listed"],
     ...["--no-seat-socket", "other people take part in its line"],
   ]);
 });
@@ -307,4 +319,32 @@ test("the model's service asked again: noted while it is so", async (t) => {
   await r.deliver("m1");
   await until(() => r.ends().length === 2);
   assert.equal(r.noted().at(-1), null, "a seat declared so is not for now");
+});
+
+// Fails if a session is sent a message before it has batolin's tool, by which alone it can answer:
+// it would do the work, and nobody would hear of it; or if the message is then lost.
+test("no tool in time: nothing is sent, and it is said to have failed", async (t) => {
+  const r = await rig(t);
+  r.withoutTool();
+  await r.launch();
+  const [failed] = r.ops("adapter.failed");
+  assert.deepEqual([failed?.["code"], failed?.["reason"]], ["not_started", "no tool in time"]);
+  assert.deepEqual([r.ops("adapter.started"), r.f.turns()], [[], []]);
+});
+
+test("the tool waited for: until it says so, no longer than given, and no more once stopped", async () => {
+  const going = new AbortController().signal;
+  const there = toolReady(5_000);
+  let ready = false;
+  const waiting = there.wait(going).then(() => (ready = true));
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(ready, false);
+  writeFileSync(there.file, "");
+  await waiting;
+  there.done();
+  assert.equal(existsSync(dirname(there.file)), false, "nothing is left of it");
+  const never = toolReady(100);
+  await assert.rejects(never.wait(going), /did not have batolin's tool within 0\.1 s/);
+  await assert.rejects(never.wait(AbortSignal.abort()));
+  never.done();
 });

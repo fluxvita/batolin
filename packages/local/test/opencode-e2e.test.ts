@@ -82,7 +82,8 @@ describe("the OpenCode adapter against a local process", () => {
   // reach it, or its answer by batolin's tool, over the seat's own endpoint, does not come back; or
   // the next message begins another session.
   it("a message starts the seat, it answers by the tool, and goes on in its session", async (t) => {
-    const r = await rig(t, { replies: "Looks right." });
+    // Its server takes longer than a turn waits for one.
+    const r = await rig(t, { replies: "Looks right.", toolAfter: 500 });
     const op = await r.sb.raw();
     t.after(() => op.close());
     assert.equal((await op.helloReply())["ok"], true);
@@ -96,7 +97,7 @@ describe("the OpenCode adapter against a local process", () => {
     for (const [n, body] of ["Look at it.", "And once more."].entries()) {
       const sent = await orch.request("msg.publish", { subject: "seat.be", body });
       assert.equal(sent["ok"], true, JSON.stringify(sent));
-      await until(() => answers().length === n + 1).catch(() =>
+      await until(() => answers().length === n + 1, 60_000).catch(() =>
         assert.fail(`no answer: ${JSON.stringify(r.agent.told())}\n${r.logs.join("\n")}`),
       );
     }
@@ -105,6 +106,7 @@ describe("the OpenCode adapter against a local process", () => {
     assert.equal(turns[0]?.text, "You are the be seat.");
     assert.match(turns.map((x) => x.text).join("\n"), /Look at it\..*And once more\./s);
     assert.equal(new Set(turns.map((x) => x.session)).size, 1, "the same session goes on");
+    assert.ok(turns.length > 1 && turns.every((x) => x.tool), "each turn begins with the tool");
     assert.equal(r.store.identities.seat("default", "be")?.instance?.ended, null);
   });
 });
