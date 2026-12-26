@@ -462,7 +462,7 @@ describe("batolin's own hosts", () => {
       }),
     );
     assert.ok(config, JSON.stringify(problems));
-    const found = coveringChecks(config, p.guarded);
+    const found = coveringChecks("en", config, p.guarded);
     assert.deepEqual(
       found.map((c) => [c.level, c.code, c["seat"]]),
       [

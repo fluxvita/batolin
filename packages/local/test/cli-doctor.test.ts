@@ -13,6 +13,7 @@ import { declaration } from "../src/adapters/claude-code/declaration.ts";
 import type { AdapterHello } from "../src/adapters/claude-code/link.ts";
 import { connectAdapter } from "../src/adapters/claude-code/wire.ts";
 import { EXIT } from "../src/cli/command.ts";
+import { doctor } from "../src/cli/commands/doctor.ts";
 import { main } from "../src/cli/main.ts";
 import { DEVICE_KEY_FILE, deviceKey, readDeviceKey } from "../src/device-key.ts";
 import type { Adapters } from "../src/local/adapters.ts";
@@ -21,6 +22,7 @@ import { ProcessSnapshots } from "../src/local/proctree.ts";
 import type { AdapterDeclaration } from "../src/protocol/hello.ts";
 import {
   assertNotRoot,
+  connect,
   identity,
   inProcessWithStore,
   Sandbox,
@@ -30,14 +32,16 @@ import {
 
 assertNotRoot();
 
-async function cli(argv: string[], env: NodeJS.ProcessEnv) {
-  const stdout = new PassThrough();
-  const stderr = new PassThrough();
+async function cli(argv: string[], env: NodeJS.ProcessEnv, { tty = false } = {}) {
+  const [stdout, stderr] = [new PassThrough(), new PassThrough()].map((s) =>
+    tty ? Object.assign(s, { isTTY: true }) : s,
+  ) as [PassThrough, PassThrough];
   const out: string[] = [];
   const err: string[] = [];
   stdout.on("data", (d: Buffer) => out.push(d.toString()));
   stderr.on("data", (d: Buffer) => err.push(d.toString()));
-  const code = await main(argv, { env, stdin: Readable.from([]), stdout, stderr });
+  const io = { env, stdin: Readable.from([]), stdout, stderr };
+  const code = await main(argv, tty ? { ...io, inHostSession: async () => false } : io);
   await new Promise((r) => setImmediate(r));
   return { code, stdout: out.join(""), stderr: err.join("") };
 }
@@ -109,6 +113,51 @@ describe("batolin doctor: the language in the terminal (4.13)", () => {
     );
     assert.match(found[0]?.message ?? "", /: BATOLIN_LANG is neither zh nor en; it is passed over/);
     assert.match(found[1]?.message ?? "", /language\.json cannot be read; .* batolin language zh/);
+  });
+});
+
+describe("batolin doctor at a Chinese terminal (0054)", () => {
+  const zh = { BATOLIN_LANG: "zh", LANG: "zh_CN.UTF-8", TERM: "xterm", NO_COLOR: "1" };
+
+  // Fails if a line is left in English without saying so: half a page is worse than none.
+  it("every line in Chinese, or marked as English; what is found as it is in English", async (t) => {
+    const s = await serve(t, [seat("dev", "manual", "default", "codex")]);
+    const [there, json] = [
+      await cli(["doctor"], { ...s.env, ...zh }, { tty: true }),
+      await cli(["doctor", "--json"], { ...s.env, ...zh }, { tty: true }),
+    ];
+    const lines = there.stdout.trimEnd().split("\n");
+    assert.deepEqual(
+      lines.filter((l) => !/\p{Script=Han}/u.test(l)),
+      [],
+    );
+    assert.match(there.stdout, /^数据目录：.*（检查通过）$/m);
+    const { checks } = JSON.parse(json.stdout) as { checks: { level: string; message: string }[] };
+    // In JSON nothing is Chinese, whatever the terminal; and each finding has its line.
+    assert.doesNotMatch(json.stdout, /\p{Script=Han}/u);
+    assert.ok(checks.length > 0);
+    assert.equal(
+      lines.filter((l) => /^(?:\S )?(?:错误|警告|说明)：/.test(l)).length,
+      checks.length,
+    );
+    // Marked as in English: the worst first on the last line.
+    assert.match(lines.at(-1) ?? "", /^[!x✗+✓] \d+ 个错误，\d+ 个警告，\d+ 条说明$/);
+  });
+
+  // Fails if start, English still, which runs doctor for its findings, gets them in Chinese.
+  it("a command that runs it for its JSON gets English", async (t) => {
+    const s = await serve(t, []);
+    let result: unknown;
+    const client = await connect(s.sb.home);
+    t.after(() => client.close());
+    const ctx = {
+      ...{ env: { ...s.env, ...zh }, json: true, stdin: {}, stdout: {}, stderr: {} },
+      ...{ signal: new AbortController().signal, language: async () => "zh" },
+      ...{ inHostSession: async () => false, connect: async () => client },
+      emit: (r: unknown) => (result = r),
+    };
+    await doctor.run(ctx as never, { values: {}, positionals: [] });
+    assert.doesNotMatch(JSON.stringify(result), /\p{Script=Han}/u);
   });
 });
 

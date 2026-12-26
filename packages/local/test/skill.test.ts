@@ -195,19 +195,19 @@ describe("doctor on the skill (4.13)", () => {
   it("missing and occupied warn; older informs; current says nothing", (t) => {
     const a = account(t);
     const state = (id: string | null = ID) => skillState(a.dir, "claude-code", "0.2.0", id);
-    assert.equal(skillCheck(a.dir, state())?.level, "warning");
+    assert.equal(skillCheck("en", a.dir, state())?.level, "warning");
     install(a.dir, "0.1.0");
-    assert.equal(skillCheck(a.dir, state())?.level, "info");
+    assert.equal(skillCheck("en", a.dir, state())?.level, "info");
     install(a.dir, "0.2.0");
-    assert.equal(skillCheck(a.dir, state()), null);
+    assert.equal(skillCheck("en", a.dir, state()), null);
     install(a.dir, "0.3.0");
     assert.equal(state(), "current", "a newer one is left");
-    assert.equal(skillCheck(a.dir, state(OTHER))?.code, "skill_occupied");
+    assert.equal(skillCheck("en", a.dir, state(OTHER))?.code, "skill_occupied");
     const b = account(t);
     mkdirSync(join(b.dir, "..", "dotfiles"));
     symlinkSync(join(b.dir, "..", "dotfiles"), join(b.dir, "skills"));
     assert.equal(
-      skillCheck(b.dir, skillState(b.dir, "claude-code", "0.2.0", ID))?.code,
+      skillCheck("en", b.dir, skillState(b.dir, "claude-code", "0.2.0", ID))?.code,
       "skill_linked",
     );
   });

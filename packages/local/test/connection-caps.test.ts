@@ -811,8 +811,8 @@ describe("doctor and the caps", () => {
   it("near a cap: a warning; none otherwise", () => {
     const c = (open: number, max: number) => ({ open, max });
     const far = { operator: c(204, 256), sessions: c(9, 256), adapters: c(3, 32) };
-    assert.deepEqual(connectionChecks({ ...far, waiting: c(0, 64) }), []);
-    const near = connectionChecks({ ...far, operator: c(205, 256), waiting: c(64, 64) });
+    assert.deepEqual(connectionChecks("en", { ...far, waiting: c(0, 64) }), []);
+    const near = connectionChecks("en", { ...far, operator: c(205, 256), waiting: c(64, 64) });
     assert.deepEqual(
       near.map((x) => [x.level, x.message.split(" connections")[0]]),
       [
@@ -820,7 +820,7 @@ describe("doctor and the caps", () => {
         ["warning", "64 of at most 64"],
       ],
     );
-    assert.deepEqual(connectionChecks(undefined), []);
+    assert.deepEqual(connectionChecks("en", undefined), []);
   });
 
   // Fails if doctor, itself refused at the operator's cap, says the local process cannot be
@@ -834,7 +834,7 @@ describe("doctor and the caps", () => {
       },
       inHostSession: async () => false,
     } as unknown as CommandContext;
-    const r = await doctorReport(ctx, false).catch((e: unknown) => String(e));
+    const r = await doctorReport("en", ctx, false).catch((e: unknown) => String(e));
     assert.ok(typeof r === "object", String(r));
     assert.equal(r.problems, true);
     assert.deepEqual(

@@ -484,7 +484,7 @@ export class Callers {
   /** What a request a reserved connection may not make is answered. */
   async reservedRefusal(): Promise<ProtocolError> {
     const top = topProcesses(this.identities.values(), await this.processNames());
-    return new ProtocolError("limit_reached", operatorFull(top));
+    return new ProtocolError("limit_reached", operatorFull(top, "en"));
   }
 
   /** Whether `conn`'s hello is held for a launch (within MAX_HELD). */

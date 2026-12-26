@@ -19,6 +19,7 @@ describe("an open dsh with another version of batolin's plugin", () => {
   // say its profile is not told apart by its directory, or one turned away is said to work.
   it("what is said of each", () => {
     const said = otherPlugins(
+      "en",
       {
         host_plugins: [
           plugin(),
@@ -47,7 +48,7 @@ describe("an open dsh with another version of batolin's plugin", () => {
       },
     ]);
     // An older local process does not say.
-    assert.deepEqual(otherPlugins({}, "0.2.4"), []);
+    assert.deepEqual(otherPlugins("en", {}, "0.2.4"), []);
   });
 
   /** An adapter of dsh attached to a local process of the test's own. */

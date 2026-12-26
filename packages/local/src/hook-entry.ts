@@ -30,6 +30,8 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { type Language, ours } from "./cli/words/catalogue.ts";
+import { doctorWords } from "./cli/words/doctor.ts";
 import { checkOwnDir, openOwnFile, readOwnFile } from "./files.ts";
 import { VERSION } from "./version.ts";
 
@@ -226,9 +228,11 @@ export function packageVersion(main: string): string | null {
  * paths that fail the ownership check. Empty when all is well.
  */
 export function hookEntryProblems(
+  language: Language,
   home: string,
   euid: number = process.geteuid?.() ?? -1,
 ): string[] {
+  const say = doctorWords(language);
   const path = hookEntryPath(home);
   // What is at the entry's path: a link, not a regular file, or more than one name cannot be
   // replaced by batolin start either, while the hooks still run it through sh.
@@ -240,56 +244,42 @@ export function hookEntryProblems(
   }
   if (st !== null) {
     const wrong = st.isSymbolicLink()
-      ? "is a symbolic link"
+      ? say("entry_link", { path })
       : !st.isFile()
-        ? "is not a regular file"
+        ? say("entry_not_file", { path })
         : st.nlink !== 1
-          ? `has ${st.nlink} hard links`
+          ? say("entry_links", { path, n: st.nlink })
           : st.uid !== euid
-            ? `is owned by uid ${st.uid}`
+            ? say("entry_owner", { path, uid: String(st.uid) })
             : null;
-    if (wrong !== null) {
-      return [
-        `the hook entry ${path} ${wrong}, which batolin will not write over: delete it, then run batolin start`,
-      ];
-    }
+    if (wrong !== null) return [wrong];
   }
   const target = readHookEntry(home);
   if (target === null) {
-    return [
-      st !== null
-        ? `${path} is not batolin's hook entry: run batolin start`
-        : `there is no hook entry ${path} yet (the hooks run it): run batolin start`,
-    ];
+    return [say(st !== null ? "entry_not_ours" : "entry_none", { path })];
   }
   const found: string[] = [];
   for (const [what, file] of [
     ["Node.js", target.node],
-    ["batolin entry file", target.main],
+    [ours(say("entry_file")), target.main],
   ] as const) {
     try {
       statSync(file);
     } catch {
-      found.push(`the hook entry runs a ${what} that is gone (${file}): run batolin start`);
+      found.push(say("entry_gone", { what, file }));
       continue;
     }
     if (inTemporaryPlace(file)) {
-      found.push(
-        `the hook entry runs a ${what} in a temporary place or a package runner's cache (${file}): run batolin start`,
-      );
+      found.push(say("entry_temporary", { what, file }));
     }
   }
   const version = packageVersion(target.main);
   if (version !== null && version !== VERSION) {
-    found.push(
-      `the hook entry runs batolin ${version}, this command line is ${VERSION}: run batolin start`,
-    );
+    found.push(say("entry_version", { was: version, version: VERSION }));
   }
   const unsafe = unsafePath(target.node, euid) ?? unsafePath(target.main, euid);
   if (unsafe !== null) {
-    found.push(
-      `the hook entry's target does not pass the ownership check (others may change it): ${unsafe}`,
-    );
+    found.push(say("entry_unsafe", { why: unsafe }));
   }
   return found;
 }
