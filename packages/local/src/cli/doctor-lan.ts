@@ -13,6 +13,7 @@ import { newerThanThis } from "./hub-renew.ts";
 import { visible } from "./picker.ts";
 import { inARow, type Language, ours } from "./words/catalogue.ts";
 import { doctorWords } from "./words/doctor.ts";
+import { sharedWords } from "./words/shared.ts";
 
 type Finding = Check & { host: string };
 
@@ -20,14 +21,13 @@ type Finding = Check & { host: string };
  * What to say of a hub that runs another version than this command line's (5.11), and what to do;
  * null when it runs this one, or none runs.
  */
-export function otherVersion(s: HubStatus): string | null {
+export function otherVersion(s: HubStatus, language: Language = "en"): string | null {
   // One that does not answer says nothing of its version.
   if (!s.running || !answered(s) || s.version === VERSION) return null;
-  const its = s.version === null ? "an older version" : `version ${visible(s.version)}`;
-  if (newerThanThis(s.version)) {
-    return `it runs ${its}, newer than this batolin (${VERSION}): update batolin here`;
-  }
-  return `it runs ${its}, this batolin is ${VERSION}: batolin start restarts it (the devices connect again by themselves)`;
+  const say = sharedWords(language);
+  if (s.version === null) return say("hub_older", { ours: VERSION });
+  const its = { its: visible(s.version), ours: VERSION };
+  return say(newerThanThis(s.version) ? "hub_newer" : "hub_other", its);
 }
 
 /** Tests only: how doctor looks for hubs by mDNS (a test never sends to the LAN, 5.11). */
@@ -126,9 +126,6 @@ export async function hubMachineChecks(
   inSession = false,
 ): Promise<Finding[]> {
   const say = doctorWords(language);
-  // What leftHub and otherVersion say has no Chinese yet: English whole, then.
-  const en = doctorWords("en");
-  const inEnglish = (text: string) => say("in_english", { text });
   const dir = hubDir(home);
   const hub = readHub(dir);
   if (hub === null) return [];
@@ -159,9 +156,9 @@ export async function hubMachineChecks(
       level: "warning",
       code: "hub_left",
       host,
-      message: inEnglish(
-        en(s.running ? "hub_left_running" : "hub_left_enabled", { what: leftHub(standing) }),
-      ),
+      message: say(s.running ? "hub_left_running" : "hub_left_enabled", {
+        what: leftHub(standing, language),
+      }),
     });
   } else if (s.enabled && !s.running) {
     out.push({
@@ -171,13 +168,13 @@ export async function hubMachineChecks(
       message: say("hub_not_running", { path: s.log }),
     });
   }
-  const other = otherVersion(s);
+  const other = otherVersion(s, language);
   if (other !== null) {
     out.push({
       level: "warning",
       code: "hub_version",
       host,
-      message: inEnglish(en("hub_says", { what: other })),
+      message: say("hub_says", { what: other }),
     });
   }
   // Unknown (config.json not adopted) is taken as attached, as hub start takes it.

@@ -6,6 +6,8 @@
 import { statSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import type { Language } from "../cli/words/catalogue.ts";
+import { sharedWords } from "../cli/words/shared.ts";
 import { theRegistration, usableRegistrations } from "../cloud/registrations.ts";
 import { readDeviceKey } from "../device-key.ts";
 import { HUB_LOG, hubDir } from "../hub/lan/control.ts";
@@ -167,14 +169,13 @@ const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 export const devicesIn = (c: HubContents) => `${c.devices} device${c.devices === 1 ? "" : "s"}`;
 
 /** What `s` is, in words: which hub was left here, and where this device belongs now. */
-export function leftHub(s: Extract<Standing, { state: "left" }>): string {
-  const known = [
-    ...(s.last_run === null ? [] : [`last run ${day(s.last_run)}`]),
-    `${devicesIn(s.contents)} registered in it`,
-  ];
-  const what =
-    s.why === "network"
-      ? `the hub in this data directory is of another network (${s.network_id})`
-      : `the hub in this data directory is an earlier one of this network (${s.network_id}), whose hub has moved since`;
-  return `${what}, ${known.join(", ")}; this device belongs to the hub at ${s.joined.origin}`;
+export function leftHub(
+  s: Extract<Standing, { state: "left" }>,
+  language: Language = "en",
+): string {
+  const say = sharedWords(language);
+  const devices = say("left_devices", { n: s.contents.devices });
+  const known = s.last_run === null ? devices : say("left_ran", { date: day(s.last_run), devices });
+  const its = { id: s.network_id, known, hub: s.joined.origin };
+  return say(s.why === "network" ? "left_network" : "left_earlier", its);
 }

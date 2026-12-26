@@ -12,7 +12,7 @@
 错误：连接太多：你自己在会话外的命令（最多 256 个）。只查得了后台进程的情况。关掉占着连接的程序，或者执行 batolin local stop，再执行一次这条命令
 警告：line default 上的席位 dev 还不能启动：Claude Code 还没有信任 /Users/alice/proj（默认账号）。执行 cd '/Users/alice/proj' && claude，接受信任提示后退出
 说明：/Users/alice/.claude/settings.json 里 batolin 的 hook（SessionStart、Stop）是旧的写法：它不经过数据目录里固定的入口，原来的程序没了它就失效。执行 batolin start
-说明：读不出 claude-code 常驻进程 4300 的环境变量
+附注：读不出 claude-code 常驻进程 4300 的环境变量
 1 个错误，1 个警告，1 条说明
 
 # no_arguments
@@ -35,7 +35,7 @@
 # rules_ok
 规则和 config.json：没有问题
 # rules_problems
-规则和 config.json：有问题
+规则和 config.json：有问题（下面几条是英文）
 # builtin_is
 内置适配器：claude-code running
 # builtin_pid
@@ -49,7 +49,7 @@
 # adapter_builtin
   claude-code 2.1.0（内置），2026-12-26T01:00:00.000Z 起在线
 # note
-说明：…
+附注：…
 # error
 错误：…
 # warning
@@ -58,8 +58,6 @@
 说明：…
 # counts
 0 个错误，1 个警告，3 条说明
-# in_english
-（英文）…
 # disabled
 batolin 停用着（执行过 batolin uninstall）：后台进程不会自己启动，hook 也不出声。重新启用：batolin start
 # language_env
@@ -164,9 +162,13 @@ Antigravity 打开了，但 /Users/alice/proj 不存在。先打开一次 Antigr
 # plugin_older
 /Users/alice/.batolin/bin/batolin 里 batolin 的插件是旧版，更新它：batolin account add --host antigravity
 # where_is
-（英文）seat dev on line team: it runs version 0.3.0
+line team 上的席位 dev：它收得到消息，但回不了：它的 start.options.batolin_socket 是 deny。要让它能回，从 config.json 里去掉这一项
+line team 上的席位 dev：它回不了，消息先等着：它的 dsh 会话所在的模式没有 batolin 工具（dsh 的 Chat 模式就没有）。用 Standard 模式打开一个会话，让它加入这个席位；要等现在这个这样满 3 分钟才行
 # where_does
-（英文）seat dev on line team it runs version 0.3.0
+line team 上的席位 dev 没有启动：permission denied
+line team 上的席位 dev 2026-12-26T00:55:00.000Z 没能启动（permission denied）；2026-12-26T01:00:00.000Z 再试，想现在就试：batolin account add --host codex
+# where_waits
+line team 上的席位 dev 从 2026-12-26T00:50:00.000Z 起在等它的会话 3f2a，那个会话在别处开着（2026-12-26T01:05:00.000Z 再看一次）。三个办法：在那边关掉它，席位就接着用；把席位交给那个会话：batolin seat rebind；放弃原来的对话，另开一个新的：batolin seat start dev --line team --new-session
 # reserved_source
 line team 上的席位 dev：source 是保留的名字（`From source <name>` 说的是来源）。这个席位现在还能用，释放或注销之后就不能再用这个名字了，给它换一个
 # reserved_person
@@ -217,9 +219,9 @@ line team 的规则不让 dev 回复你（你用 batolin send 写给它时）。
 # cannot_answer
 line team 的规则不让 dev 回复你（你用 batolin send 写给它们时）。要允许：把规则的 version 改成 4，在 publish.allow 里加上 person.*
 # day_used
-（英文）this computer has used all 20 wake-ups of the last 24 hours on line team: until then messages wake no session here, and wait for its next turn. To allow more, raise limits.line_day in the line's rules (batolin rules show)
+这台电脑最近 24 小时在 line team 上的 256 次叫醒都用完了：在那之前，消息叫不醒这里的会话，要等它自己的下一轮。要放宽，调高这条 line 规则里的 limits.line_day（batolin rules show）
 # day_near
-（英文）this computer has used all 20 wake-ups of the last 24 hours on line team. To allow more, raise limits.line_day in the line's rules (batolin rules show)
+这台电脑今天在 line team 上还能叫醒 3 次（上限 256 次）。要放宽，调高这条 line 规则里的 limits.line_day（batolin rules show）
 # line_not_checked
 没能查看 line team：permission denied
 # line_nothing
@@ -283,13 +285,13 @@ https://192.0.2.7:7443 上的局域网中枢不在线（上次连上是 2026-12-
 # hub_not_answering
 局域网中枢没有回应（pid 4242）：进程还在，在忙或者卡住了。一直这样的话，先 batolin hub stop，再 batolin hub start（日志：/Users/alice/.batolin/bin/batolin）
 # hub_left_running
-（英文）the LAN hub here is running: it runs version 0.3.0. If it is not wanted: batolin hub stop, then batolin hub remove
+这里的局域网中枢正在运行：这个数据目录里的中枢属于另一个网络（3f2a），上次运行 2026-12-20，里面登记了 3 台电脑；这台电脑现在属于 https://192.0.2.7:7443 上的中枢。不要它的话，先 batolin hub stop，再 batolin hub remove
 # hub_left_enabled
-（英文）the LAN hub here is enabled, and not started: it runs version 0.3.0. If it is not wanted: batolin hub remove
+这里的局域网中枢启用着，但没有启动：这个数据目录里的中枢属于另一个网络（3f2a），上次运行 2026-12-20，里面登记了 3 台电脑；这台电脑现在属于 https://192.0.2.7:7443 上的中枢。不要它的话：batolin hub remove
 # hub_not_running
 这台电脑上的局域网中枢启用着，却没有在运行：batolin hub start（日志：/Users/alice/.batolin/bin/batolin）
 # hub_says
-（英文）the LAN hub: it runs version 0.3.0
+局域网中枢：它是 0.3.0 版，这里的 batolin 是 0.4.0：执行 batolin start 会重启它（各台电脑会自己再连上）
 # hub_same_user
 这个系统用户名下的会话，不用你确认就能直接改局域网中枢的数据：数据也归这个系统用户。建议另建一个系统用户，专门跑中枢
 # hub_idle_sleep

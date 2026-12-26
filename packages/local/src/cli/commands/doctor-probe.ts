@@ -22,7 +22,7 @@ import { BASE_VARIABLES } from "../../env.ts";
 import { readOwnFile } from "../../files.ts";
 import { checkHome, resolveHome } from "../../home.ts";
 import { validateConfig } from "../../protocol/config.ts";
-import { yesNo } from "../asking.ts";
+import { yesNoIn } from "../asking.ts";
 import { type CommandContext, EXIT, type OptionValues, UsageError } from "../command.ts";
 import type { Language } from "../words/catalogue.ts";
 import { doctorWords } from "../words/doctor.ts";
@@ -138,13 +138,7 @@ export async function doctorProbe(
   const interactive = (ctx.stdin as { isTTY?: boolean }).isTTY === true;
   if (values["yes"] !== true) {
     if (!interactive) throw new UsageError(say("probe_yes"));
-    if (
-      !(await yesNo(
-        ctx, // Its yes and no have no Chinese yet (asking.ts): English whole.
-        doctorWords("en")("probe_ask"),
-      ))
-    )
-      return report({ outcome: "declined" });
+    if (!(await yesNoIn(asks)(ctx, say("probe_ask")))) return report({ outcome: "declined" });
   }
 
   // Operators only (4.13): the local process identifies the caller.

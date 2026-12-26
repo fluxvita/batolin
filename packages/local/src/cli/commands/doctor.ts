@@ -438,7 +438,7 @@ interface SeatObject {
 export function dayCheck(language: Language, line: string, objects: readonly object[]): Finding[] {
   const say = doctorWords(language);
   const day = dayOf(objects);
-  const text = day === null ? null : dayText(day, line);
+  const text = day === null ? null : dayText(day, line, language);
   if (day === null || text === null) return [];
   const used = nearStep(day) === "used_up";
   return [
@@ -446,11 +446,8 @@ export function dayCheck(language: Language, line: string, objects: readonly obj
       level: used ? "warning" : "info",
       code: "line_day",
       host: line,
-      // near-limit.ts has no Chinese yet.
-      message: say("in_english", {
-        text: doctorWords("en")(used ? "day_used" : "day_near", {
-          day: used ? text : `${text}${comeBack(day)}`,
-        }),
+      message: say(used ? "day_used" : "day_near", {
+        day: used ? text : `${text}${comeBack(day, language)}`,
       }),
     },
   ];
@@ -483,9 +480,6 @@ export function seatChecks(
   causes: ReadonlyMap<string, string> = new Map(),
 ): Finding[] {
   const say = doctorWords(language);
-  // What reply-blocked.ts and text.ts say of a seat has no Chinese yet: English whole, then.
-  const en = doctorWords("en");
-  const inEnglish = (text: string) => say("in_english", { text });
   const found: Finding[] = [];
   for (const o of objects) {
     const { seat, line } = o;
@@ -559,12 +553,14 @@ export function seatChecks(
         host: o.host ?? o.line,
         line: o.line,
         seat: o.seat,
-        message: inEnglish(
-          en("where_is", {
-            where: en("where", { seat, line }),
-            what: blockedFinding(o.reply_blocked, cause === undefined ? null : shown(cause)),
-          }),
-        ),
+        message: say("where_is", {
+          where,
+          what: blockedFinding(
+            o.reply_blocked,
+            cause === undefined ? null : shown(cause),
+            language,
+          ),
+        }),
       });
     }
     // 4.14 "送入": at the limit of batches handed and not finished, so nothing more is pushed.
@@ -594,7 +590,7 @@ export function seatChecks(
       });
     }
     // 4.14: its last launch failed, whether the launcher tries again by itself or not.
-    const failure = startFailure(o.launcher, o.seat, o.line);
+    const failure = startFailure(o.launcher, o.seat, o.line, language);
     if (failure !== null && o.launcher !== null && o.launcher !== undefined) {
       const l = o.launcher;
       const covers = l.reason === SANDBOX_COVERS;
@@ -603,7 +599,7 @@ export function seatChecks(
         code: covers ? SANDBOX_COVERS : "start_failed",
         host: o.line,
         ...(covers ? { line: o.line, seat: o.seat } : {}),
-        message: inEnglish(en("where_does", { where: en("where", { seat, line }), what: failure })),
+        message: say("where_does", { where, what: failure }),
       });
     } else if (o.launcher?.code === "too_many_restarts") {
       // Started, and gone again each time: nothing the launcher knows says why.
@@ -619,15 +615,13 @@ export function seatChecks(
       });
     }
     // 4.8: no failure, but nobody else ends it, and its messages wait.
-    const waiting = waitingForSession(o.launcher, o.seat, o.line);
+    const waiting = waitingForSession(o.launcher, o.seat, o.line, language);
     if (waiting !== null) {
       found.push({
         level: "warning",
         code: "waiting_for_session",
         host: o.line,
-        message: inEnglish(
-          en("where_does", { where: en("where", { seat, line }), what: `is ${waiting}` }),
-        ),
+        message: say("where_waits", { where, what: waiting }),
       });
     }
     if (o.launcher?.code === "host_untrusted") {
@@ -1177,8 +1171,6 @@ export async function doctorReport(
   verbose: boolean,
 ): Promise<{ json: DoctorJson; text: () => string; problems: boolean }> {
   const say = doctorWords(language);
-  // What another file says that has no Chinese yet.
-  const inEnglish = (text: string) => say("in_english", { text });
   // Connecting checks the data directory and the endpoint (4.2): a failure exits 4 with the
   // reason. It starts the local process if needed: whether it can start is part of the check.
   // doctor runs with the disabled mark too, and may start the local process (4.13 uninstall);
@@ -1324,17 +1316,17 @@ export async function doctorReport(
       level: e.clears_at === null ? "info" : "warning",
       code: "line_removed_elsewhere",
       host: "local",
-      message: inEnglish(endingLineText(e)),
+      message: endingLineText(e, language),
     });
   }
   // A removal that stopped half-way (4.13): the line takes nothing meanwhile.
   for (const r of stoppedRemovals(local)) {
-    const message = inEnglish(stoppedRemovalText(r));
+    const message = stoppedRemovalText(r, language);
     checks.push({ level: "error", code: "line_removal_stopped", host: "local", message });
   }
   // Seats somebody took out of config.json by hand, their messages here for a while (4.8).
   for (const u of undeclaredSeats(local)) {
-    const message = inEnglish(undeclaredSeatText(u));
+    const message = undeclaredSeatText(u, undefined, language);
     checks.push({ level: "info", code: "seat_undeclared", host: "local", message });
   }
   // An open dsh that goes on with the plugin of another version (4.13).
@@ -1354,7 +1346,7 @@ export async function doctorReport(
       level: ["superseded", "rebound", "left"].includes(r.reason) ? "info" : "warning",
       code: "join_refused",
       host: r.host,
-      message: inEnglish(joinRefusedLine(r)),
+      message: joinRefusedLine(r, null, language),
     });
   }
 
@@ -1630,7 +1622,8 @@ export async function doctorReport(
     ...wildcardChecks(
       (local as { wildcard_seats?: WildcardStatus[] }).wildcard_seats,
       (local.adapters ?? []) as { host: string; skip_permission_modes?: string[] }[],
-    ).map((c) => ({ ...c, message: inEnglish(c.message) })),
+      language,
+    ),
     ...(await hubMachineChecks(
       language,
       home,

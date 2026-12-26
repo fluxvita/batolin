@@ -4,19 +4,23 @@
 
 import type { Client } from "../client.ts";
 import type { CommandContext } from "./command.ts";
+import type { Language } from "./words/catalogue.ts";
+import { sharedWords } from "./words/shared.ts";
 
 /**
  * Said before the seats; null for nothing to say, or what is no count of theirs. Numbers alone: a
  * person often gives this output to a session, which is not to learn from it who wrote or what.
  */
-export function forYouLine(value: unknown): string | null {
+export function forYouLine(value: unknown, language: Language = "en"): string | null {
+  const say = sharedWords(language);
   const { unread, questions } = (value ?? {}) as { unread?: unknown; questions?: unknown };
   const count = (n: unknown) => (typeof n === "number" && Number.isSafeInteger(n) && n > 0 ? n : 0);
-  const [u, q] = [count(unread), count(questions)];
-  const messages = (n: number) => `${n} ${n === 1 ? "message" : "messages"} from your sessions`;
-  const waits = q === 1 ? "waits for your answer" : "wait for your answer";
-  if (u === 0) return q === 0 ? null : `${messages(q)} ${waits}: batolin ui`;
-  return `${messages(u)} not read${q === 0 ? "" : `, ${q} ${waits}`}: batolin ui`;
+  const [n, q] = [count(unread), count(questions)];
+  if (n === 0) return q === 0 ? null : say("for_you_waits", { n: q });
+  if (q === 0) return say("for_you", { n });
+  return q === 1
+    ? say("for_you_one_waits", { n })
+    : say("for_you_some_wait", { n, questions: String(q) });
 }
 
 /** Messages one person.mark takes at most (4.14). */

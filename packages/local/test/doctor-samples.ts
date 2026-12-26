@@ -8,11 +8,22 @@ import type { Check } from "../src/checks.ts";
 import { doctorPage } from "../src/cli/commands/doctor.ts";
 import { inARow, type Language, ours } from "../src/cli/words/catalogue.ts";
 import { doctorWords, en } from "../src/cli/words/doctor.ts";
+import { en as shared, sharedWords } from "../src/cli/words/shared.ts";
 import { VERSION } from "../src/version.ts";
 
 type Key = keyof typeof en;
-/** What a text is given: a value, several in a row, or another text by its key. */
-type Given = Record<string, string | number | string[] | { key: Key; with?: Given }>;
+/** Another text, by its key. */
+interface Text {
+  key: Key;
+  with?: Given;
+}
+/** One that status says too, by its key there (words/shared.ts). */
+interface Shared {
+  shared: keyof typeof shared;
+  with?: Given;
+}
+/** What a text is given: a value, several in a row, or another text. */
+type Given = { [name: string]: string | number | string[] | Text | Shared };
 
 const HOME = "/Users/alice";
 /** What a name in braces is filled with, where nothing else is said below. */
@@ -25,7 +36,7 @@ const USUAL: Given = {
   ...{ command: "batolin account add --host codex", variable: "CLAUDE_CONFIG_DIR", seconds: "42" },
   ...{ env: `CLAUDE_CONFIG_DIR=${HOME}/.claude-work`, open: "205", max: "256", batches: "8" },
   ...{ restarts: "5", minutes: "10", address: "192.0.2.7", interface: "en0", step: "turn" },
-  ...{ paths: `${HOME}/proj/bin`, rules: "command(batolin)", what: "it runs version 0.3.0" },
+  ...{ paths: `${HOME}/proj/bin`, rules: "command(batolin)", what: { shared: "covered" } },
   ...{ state: "running", origin: "https://192.0.2.7:7443", adapter: "claude-code 2.1.0" },
   ...{
     text: "…",
@@ -34,7 +45,11 @@ const USUAL: Given = {
     accounts: `${HOME}/.claude`,
     list: "a1b2…",
   },
-  ...{ day: "this computer has used all 20 wake-ups of the last 24 hours on line team" },
+  day: { shared: "day_used" },
+  // Of the sentences status says too.
+  ...{ at: "2026-12-26T00:55:00.000Z", since: "2026-12-26T00:50:00.000Z", left: "3" },
+  ...{ session: "3f2a", next: "2026-12-26T01:05:00.000Z", known: { shared: "left_ran" } },
+  ...{ date: "2026-12-20", devices: { shared: "left_devices" }, its: "0.3.0", ours: "0.4.0" },
   where: { key: "where" },
   seats: ["api", "qa-1"],
   upstream: { key: "the_hub" },
@@ -55,6 +70,8 @@ const USUAL: Given = {
 };
 
 const NODE: Given = { command: "node poll.js" };
+const MEND: Shared = { shared: "fix_declared" };
+const LEFT: Shared = { shared: "left_network" };
 const REJOIN = "batolin device join --lan 192.0.2.7";
 /** The holders of connections, as the warning ends with them. */
 const held = (who: Given[string]): Given[string] => ({
@@ -103,6 +120,16 @@ const MORE: Partial<Record<Key, Given[]>> = {
       fix: { key: "trust_host" },
     },
   ],
+  where_is: [
+    { what: { shared: "mute", with: { why: { shared: "why_declared" }, fix: MEND } } },
+    { what: { shared: "mute_no_tool" } },
+  ],
+  where_does: [{ what: { shared: "covered" } }, { what: { shared: "start_backoff" } }],
+  where_waits: [{ what: { shared: "waits_session" } }],
+  day_near: [{ day: { shared: "day_near" } }],
+  hub_left_running: [{ what: LEFT }],
+  hub_left_enabled: [{ what: LEFT }],
+  hub_says: [{ what: { shared: "hub_other" } }],
   mode_in_argv: [{ seat: "team:dev" }],
   connections: [
     {},
@@ -157,15 +184,6 @@ const MORE: Partial<Record<Key, Given[]>> = {
   warning: [{ text: { key: "probe_not_cleaned" } }],
 };
 
-/**
- * Texts around what another file says that has no Chinese yet: doctor gives them in English whole,
- * marked so, till then.
- */
-const ENGLISH_YET = new Set<Key>([
-  ...(["day_used", "day_near", "where_is", "where_does"] as const),
-  ...(["hub_left_running", "hub_left_enabled", "hub_says"] as const),
-]);
-
 /** Reasons the samples give, as the system, a host or the local process has them: in English. */
 export const REASONS = [
   "permission denied",
@@ -175,30 +193,29 @@ export const REASONS = [
 
 /** Every text of the catalogue, by its key: on a line of its own, or within those it is part of. */
 function sentences(language: Language): string[] {
-  const sayIn = (l: Language) =>
-    doctorWords(l) as (key: Key, given: Record<string, unknown>) => string;
-  const say = sayIn(language);
+  type Say = (key: string, given: Record<string, unknown>) => string;
+  const [say, sayShared] = [doctorWords(language) as Say, sharedWords(language) as Say];
   const within = new Set<Key>();
-  const names = (key: Key) =>
-    [...JSON.stringify(en[key]).matchAll(/\{(\w+)\}/g)].map((m) => m[1] as string);
-  const drawn = (key: Key, given: Given, l = language): string => {
-    const filled = names(key).map((name) => {
-      const value = given[name] ?? USUAL[name];
-      if (value === undefined) throw new Error(`${key}: nothing for {${name}}`);
-      if (Array.isArray(value)) return [name, inARow(value, l)];
-      if (typeof value !== "object") return [name, value];
-      within.add(value.key);
-      return [name, ours(drawn(value.key, value.with ?? {}, l))];
-    });
-    return sayIn(l)(key, Object.fromEntries(filled));
-  };
-  const whole = (key: Key, given: Given) =>
-    language === "zh" && ENGLISH_YET.has(key)
-      ? say("in_english", { text: drawn(key, given, "en") })
-      : drawn(key, given);
+  const fill = (text: unknown, given: Given): Record<string, unknown> =>
+    Object.fromEntries(
+      [...JSON.stringify(text).matchAll(/\{(\w+)\}/g)].map(([, name = ""]) => {
+        const value = given[name] ?? USUAL[name];
+        if (value === undefined)
+          throw new Error(`nothing for {${name}} in ${JSON.stringify(text)}`);
+        if (Array.isArray(value)) return [name, inARow(value, language)];
+        if (typeof value !== "object") return [name, value];
+        if ("key" in value) {
+          within.add(value.key);
+          return [name, ours(drawn(value.key, value.with ?? {}))];
+        }
+        const filled = fill(shared[value.shared], value.with ?? {});
+        return [name, ours(sayShared(value.shared, filled))];
+      }),
+    );
+  const drawn = (key: Key, given: Given): string => say(key, fill(en[key], given));
   const all = (Object.keys(en) as Key[]).map((key) => ({
     key,
-    lines: (MORE[key] ?? [{}]).map((given) => whole(key, given)),
+    lines: (MORE[key] ?? [{}]).map((given) => drawn(key, given)),
   }));
   return all.flatMap(({ key, lines }) => (within.has(key) ? [] : [`# ${key}`, ...lines]));
 }

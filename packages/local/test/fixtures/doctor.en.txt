@@ -59,8 +59,6 @@ warning: the test session was not cleaned up: permission denied
 info: …
 # counts
 0 errors, 1 warning, 3 info
-# in_english
-…
 # disabled
 batolin is disabled (batolin uninstall left it so): nothing starts the local process by itself, and hooks keep quiet; batolin start enables it again
 # language_env
@@ -165,9 +163,13 @@ Antigravity is enabled, but batolin's plugin is not in /Users/alice/.batolin/bin
 # plugin_older
 batolin's plugin in /Users/alice/.batolin/bin/batolin is of an older version: batolin account add --host antigravity updates it
 # where_is
-seat dev on line team: it runs version 0.3.0
+seat dev on line team: it receives messages and cannot answer them: its start.options.batolin_socket is deny; take that out of config.json to let it answer
+seat dev on line team: the mode of its dsh session has no batolin tool (dsh's Chat mode has none): it cannot answer, so its messages wait; open a session in Standard mode and have it join this seat, which it can once this one has been so for 3 minutes
 # where_does
-seat dev on line team it runs version 0.3.0
+seat dev on line team is not started: permission denied
+seat dev on line team could not be started at 2026-12-26T00:55:00.000Z (permission denied); it is tried again at 2026-12-26T01:00:00.000Z, or now with batolin account add --host codex
+# where_waits
+seat dev on line team is waiting since 2026-12-26T00:50:00.000Z for its session 3f2a, which is open elsewhere (looked at again at 2026-12-26T01:05:00.000Z): close it there and the seat goes on in it; or give that session the seat with batolin seat rebind; or give its conversation up and start a new one with batolin seat start dev --line team --new-session
 # reserved_source
 seat dev on line team: source is reserved (`From source <name>` names a source); the seat goes on working until it is released or unregistered, and cannot be taken again: give it another name
 # reserved_person
@@ -218,9 +220,9 @@ on line team, the rules do not let dev answer you when you write to it (batolin 
 # cannot_answer
 on line team, the rules do not let dev answer you when you write to them (batolin send): to allow it, give the rules version 4 and add person.* to publish.allow
 # day_used
-this computer has used all 20 wake-ups of the last 24 hours on line team: until then messages wake no session here, and wait for its next turn. To allow more, raise limits.line_day in the line's rules (batolin rules show)
+this computer has used all 256 wake-ups of the last 24 hours on line team: until then messages wake no session here, and wait for its next turn. To allow more, raise limits.line_day in the line's rules (batolin rules show)
 # day_near
-this computer has used all 20 wake-ups of the last 24 hours on line team. To allow more, raise limits.line_day in the line's rules (batolin rules show)
+this computer has 3 of 256 wake-ups left today on line team. To allow more, raise limits.line_day in the line's rules (batolin rules show)
 # line_not_checked
 line team could not be looked at: permission denied
 # line_nothing
@@ -284,13 +286,13 @@ this machine has a LAN hub: it is checked when batolin doctor runs in your own t
 # hub_not_answering
 the LAN hub's process (pid 4242) is there and does not answer: busy, or stuck. If it stays so: batolin hub stop, then batolin hub start (its log: /Users/alice/.batolin/bin/batolin)
 # hub_left_running
-the LAN hub here is running: it runs version 0.3.0. If it is not wanted: batolin hub stop, then batolin hub remove
+the LAN hub here is running: the hub in this data directory is of another network (3f2a), last run 2026-12-20, 3 devices registered in it; this device belongs to the hub at https://192.0.2.7:7443. If it is not wanted: batolin hub stop, then batolin hub remove
 # hub_left_enabled
-the LAN hub here is enabled, and not started: it runs version 0.3.0. If it is not wanted: batolin hub remove
+the LAN hub here is enabled, and not started: the hub in this data directory is of another network (3f2a), last run 2026-12-20, 3 devices registered in it; this device belongs to the hub at https://192.0.2.7:7443. If it is not wanted: batolin hub remove
 # hub_not_running
 the LAN hub is enabled on this machine but not running: batolin hub start (its log: /Users/alice/.batolin/bin/batolin)
 # hub_says
-the LAN hub: it runs version 0.3.0
+the LAN hub: it runs version 0.3.0, this batolin is 0.4.0: batolin start restarts it (the devices connect again by themselves)
 # hub_same_user
 the LAN hub's data is this user's, and this user's sessions (attached to a host account) can change it directly: a separate operating system user for the hub is recommended
 # hub_idle_sleep

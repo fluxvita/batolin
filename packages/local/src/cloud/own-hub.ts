@@ -6,6 +6,8 @@
 
 import { isIPv4 } from "node:net";
 import { join } from "node:path";
+import type { Language } from "../cli/words/catalogue.ts";
+import { joinWords } from "../cli/words/device-join.ts";
 import { AdvisedError } from "../client.ts";
 import { DEFAULT_PORT } from "../hub/lan/addresses.ts";
 import { HUB_DIR } from "../hub/lan/control.ts";
@@ -48,34 +50,28 @@ export function shownAddress(origin: string): string {
  * The refusal of a device registered as `file` says that is to join elsewhere, and how it would:
  * `command` joins what was asked for. Nothing has been changed.
  */
-export function leaveFirst(home: string, file: CloudFile, command: string): AdvisedError {
-  const fill = command.includes("<name>")
-    ? ["Fill in <name>: your account on the hub joined (its first is its administrator's)."]
-    : [];
+export function leaveFirst(
+  home: string,
+  file: CloudFile,
+  command: string,
+  language: Language = "en",
+): AdvisedError {
+  const say = joinWords(language);
+  const fill = command.includes("<name>") ? [say("fill_in")] : [];
   if (ownHub(home, file) === null) {
     return new AdvisedError(
       "not_allowed",
-      `this device is registered to ${file.origin} as ${file.device_id}, and a device belongs to one hub or cloud: nothing changed`,
-      [
-        "To move it:",
-        "  batolin device reset-key",
-        `  ${command}`,
-        ...fill,
-        "The first revokes it there (you confirm that): the names of its seats there are let go, and its lines are no longer synced; they stay on this computer.",
-      ],
+      say("elsewhere", { hub: file.origin, id: file.device_id }),
+      [say("to_move"), "  batolin device reset-key", `  ${command}`, ...fill, say("moves_away")],
     );
   }
-  return new AdvisedError(
-    "not_allowed",
-    `this computer has a hub of its own and is registered to that one (${file.origin}), and a device belongs to one hub: nothing changed`,
-    [
-      "To give that hub up and join the other:",
-      "  batolin hub stop",
-      "  batolin device reset-key --force",
-      `  ${command}`,
-      ...fill,
-      "The hub here then stays stopped: other devices on it can no longer connect to it, and the lines shared on it are no longer synced; they stay on this computer. --force, because a hub does not let its administrator's last device go.",
-      "To keep that network, hand its hub to another of its devices first: batolin hub handover <device>",
-    ],
-  );
+  return new AdvisedError("not_allowed", say("own_hub", { hub: file.origin }), [
+    say("to_give_up"),
+    "  batolin hub stop",
+    "  batolin device reset-key --force",
+    `  ${command}`,
+    ...fill,
+    say("hub_stops"),
+    say("to_keep"),
+  ]);
 }

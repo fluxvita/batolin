@@ -2,9 +2,11 @@
 // `joins_refused`), as status and doctor say it to a person: why, and what to do.
 
 import type { JoinRefused } from "../local/joined-sessions.ts";
-import { inCurly } from "../names.ts";
+import { inCurly, quoted } from "../names.ts";
 import { allSeen, seen } from "../seen.ts";
 import { quoteWord } from "../ui/shell.ts";
+import type { Language } from "./words/catalogue.ts";
+import { sharedWords } from "./words/shared.ts";
 
 /** Of local.status, whatever batolin it is of: what is not of the shape is left out. */
 export function joinsRefused(local: { joins_refused?: unknown }): JoinRefused[] {
@@ -21,34 +23,44 @@ export function joinsRefused(local: { joins_refused?: unknown }): JoinRefused[] 
  * One line of it. `holder`: the name of the session that has the seat now, when known: other
  * people's and sessions' words, shown plain.
  */
-export function joinRefusedLine(r: JoinRefused, holder: string | null = null): string {
+export function joinRefusedLine(
+  r: JoinRefused,
+  holder: string | null = null,
+  language: Language = "en",
+): string {
+  const say = sharedWords(language);
   const { session_id: id, name, line, seat, reason } = r;
-  const who = `the ${seen(r.host)} session ${name === null ? seen(id) : inCurly(name)}`;
-  const at = `${seen(line)}:${seen(seat)}`;
-  const give = allSeen(`${id}${line}${seat}`)
+  const named = language === "zh" ? quoted : inCurly;
+  const its = {
+    who: say("session", { host: seen(r.host), name: name === null ? seen(id) : named(name) }),
+    seat: `${seen(line)}:${seen(seat)}`,
+  };
+  const command = allSeen(`${id}${line}${seat}`)
     ? `batolin seat rebind ${seat} ${quoteWord(id)} --line ${line}`
     : "batolin seat rebind";
-  const again = `to give it the seat again: ${give}`;
+  // A newer batolin's local process may give one this command does not know.
   switch (reason as string) {
     case "superseded":
-      return `${who} is ${at} no more: ${
-        holder === null ? "another session" : inCurly(holder)
-      } took the seat while it was closed; to have it back: batolin join ${at} in it, once the other is closed or to wait for that, or at once: ${give}`;
+      return say("join_superseded", {
+        ...its,
+        other: holder === null ? say("another_session") : named(holder),
+        command,
+      });
     case "rebound":
-      return `${who} is not ${at}: the seat was given to another session (seat rebind); to have it back: batolin join ${at} in it, or ${give}`;
+      return say("join_rebound", { ...its, command });
     case "left":
-      return `${who} is not ${at}: it left the seat itself (batolin leave); batolin join ${at} in it, or a new name, brings it back`;
+      return say("join_left", its);
     case "admin":
-      return `${who} is not ${at} again by itself, a seat with management rights; ${again}`;
+      return say("join_admin", { ...its, command });
     case "line_missing":
-      return `${who} is not ${at} again: the line ${seen(line)} is not on this computer any more`;
+      return say("join_line_missing", { ...its, line: seen(line) });
     case "not_allowed":
-      return `${who} is not ${at} again: the line's rules, or this computer's configuration, do not allow it (batolin rules show --line ${seen(line)}, batolin doctor)`;
+      return say("join_not_allowed", { ...its, line: seen(line) });
     case "name_taken":
-      return `${who} is not ${at} again: another computer on the line has that seat`;
+      return say("join_name_taken", its);
     case "offline":
-      return `${who} is not ${at} again yet: the line is on a hub or cloud that is not reached, where the seat has to be registered; tried again once it is`;
+      return say("join_offline", its);
     default:
-      return `${who} is not ${at} again, for a reason this command does not know (update batolin)`;
+      return say("join_unknown", its);
   }
 }

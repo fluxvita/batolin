@@ -31,7 +31,6 @@ export const en = {
   n_errors: { one: "{n} error", other: "{n} errors" },
   n_warnings: { one: "{n} warning", other: "{n} warnings" },
   counts: "{errors}, {warnings}, {n} info",
-  in_english: "{text}",
 
   // The local process and the adapters.
   disabled:
@@ -146,6 +145,7 @@ export const en = {
   where: "seat {seat} on line {line}",
   where_is: "{where}: {what}",
   where_does: "{where} {what}",
+  where_waits: "{where} is {what}",
   reserved_source:
     "{where}: source is reserved (`From source <name>` names a source); the seat goes on working until it is released or unregistered, and cannot be taken again: give it another name",
   reserved_person:
@@ -342,21 +342,20 @@ export const zh: Chinese<typeof en> = {
   not_joined: ["d2f2c284", "没有加入"],
   cloud_unknown: ["c491aed0", "不清楚（后台进程太旧）"],
   rules_ok: ["ea621c28", "规则和 config.json：没有问题"],
-  rules_problems: ["04badcc5", "规则和 config.json：有问题"],
+  rules_problems: ["04badcc5", "规则和 config.json：有问题（下面几条是英文）"],
   builtin_is: ["03743049", "内置适配器：{host} {state}"],
   builtin_pid: ["25b5dc8b", "内置适配器：{host} {state}（pid {pid}）"],
   adapters_none: ["4d50c19b", "适配器：没有在线的"],
   adapters_online: ["6688f140", "适配器：{n} 个在线"],
   adapter: ["b84cb306", "  {adapter}，{time} 起在线"],
   adapter_builtin: ["8a5d456f", "  {adapter}（内置），{time} 起在线"],
-  note: ["0ef3dcb3", "说明：{text}"],
+  note: ["0ef3dcb3", "附注：{text}"],
   error: ["6036b359", "错误：{text}"],
   warning: ["e213f9f4", "警告：{text}"],
   info: ["ab1ed849", "说明：{text}"],
   n_errors: ["b9c2a9a2", "{n} 个错误"],
   n_warnings: ["c4958171", "{n} 个警告"],
   counts: ["a34678ce", "{errors}，{warnings}，{n} 条说明"],
-  in_english: ["ada0db1b", "（英文）{text}"],
 
   disabled: [
     "6247f3aa",
@@ -546,6 +545,7 @@ export const zh: Chinese<typeof en> = {
   where: ["49096d4a", "line {line} 上的席位 {seat}"],
   where_is: ["28eca7b0", "{where}：{what}"],
   where_does: ["50eaf35e", "{where} {what}"],
+  where_waits: ["c5a540c3", "{where} {what}"],
   reserved_source: [
     "30c60c49",
     "{where}：source 是保留的名字（`From source <name>` 说的是来源）。这个席位现在还能用，释放或注销之后就不能再用这个名字了，给它换一个",

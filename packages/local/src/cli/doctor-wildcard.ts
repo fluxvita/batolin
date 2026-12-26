@@ -7,28 +7,46 @@ import { SKIP_PERMISSION_MODES } from "../adapters/claude-code/declaration.ts";
 import type { Check } from "../checks.ts";
 import type { WildcardStatus } from "../local/wildcard.ts";
 import { visible } from "./picker.ts";
+import { inARow, type Language } from "./words/catalogue.ts";
+import { sharedWords } from "./words/shared.ts";
 
 type Finding = Check & { host: string };
 
 /** What a wildcard seat starts, in words: its command, directory and permission mode. */
-function starts(w: WildcardStatus): string {
-  const mode = w.permission_mode === null ? "" : `, permission mode ${visible(w.permission_mode)}`;
-  return `${w.argv.map((a) => visible(a)).join(" ")} in ${visible(w.cwd)}${mode}`;
+function starts(w: WildcardStatus, language: Language): string {
+  const its = { command: w.argv.map((a) => visible(a)).join(" "), dir: visible(w.cwd) };
+  return w.permission_mode === null
+    ? sharedWords(language)("starts", its)
+    : sharedWords(language)("starts_mode", { ...its, mode: visible(w.permission_mode) });
 }
 
 /** Its line as status prints it first (text only, 4.8). */
-export function wildcardLine(w: WildcardStatus): string {
-  const names = w.names.length === 0 ? "" : ` (${w.names.map((n) => visible(n)).join(", ")})`;
-  const hold = w.hold === "refused" ? `refused: ${visible(w.hold_problem ?? "unknown")}` : w.hold;
-  return (
-    `wildcard seat ${visible(w.prefix)}… on line ${visible(w.line)}: ${starts(w)}; ` +
-    `running ${w.running}/${w.max_running}, names ${w.names.length}/${w.max_names}${names}; hold ${hold}`
+export function wildcardLine(w: WildcardStatus, language: Language = "en"): string {
+  const say = sharedWords(language);
+  const why = visible(w.hold_problem ?? "unknown");
+  const list = inARow(
+    w.names.map((n) => visible(n)),
+    language,
   );
+  const count = `${w.names.length}/${w.max_names}`;
+  return say("wildcard", {
+    prefix: visible(w.prefix),
+    line: visible(w.line),
+    starts: starts(w, language),
+    running: String(w.running),
+    most: String(w.max_running),
+    names: list === "" ? count : language === "zh" ? `${count}（${list}）` : `${count} (${list})`,
+    hold: w.hold === "refused" ? say("hold_refused", { why }) : String(w.hold),
+  });
 }
 
 /** Another device's wildcard seat as status prints it first (text only, 4.8). */
-export function remoteWildcardLine(w: { line: string; prefix: string }): string {
-  return `wildcard seat ${visible(w.prefix)}… on line ${visible(w.line)}: on another device (a new name under it is started there)`;
+export function remoteWildcardLine(
+  w: { line: string; prefix: string },
+  language: Language = "en",
+): string {
+  const its = { prefix: visible(w.prefix), line: visible(w.line) };
+  return sharedWords(language)("wildcard_elsewhere", its);
 }
 
 /**
@@ -48,15 +66,22 @@ function skipModes(
 export function wildcardChecks(
   wildcards: readonly WildcardStatus[] | undefined,
   adapters: readonly { host: string; skip_permission_modes?: string[] }[],
+  language: Language = "en",
 ): Finding[] {
+  const say = sharedWords(language);
   const out: Finding[] = [];
   for (const w of wildcards ?? []) {
-    const where = `the wildcard seat ${visible(w.prefix)}… on line ${visible(w.line)}`;
+    const its = { prefix: visible(w.prefix), line: visible(w.line) };
     out.push({
       level: "info",
       code: "wildcard_seat",
       host: w.kind,
-      message: `${where} starts ${starts(w)} for any name it matches a message is sent to (at most ${w.max_running} running, ${w.max_names} names)`,
+      message: say("wildcard_info", {
+        ...its,
+        starts: starts(w, language),
+        most: String(w.max_running),
+        names: String(w.max_names),
+      }),
     });
     // A prefix that could make source or person (0037, 0042): the name is never made under it.
     for (const name of ["source", "person"]) {
@@ -65,7 +90,7 @@ export function wildcardChecks(
         level: "info",
         code: "wildcard_reserved_name",
         host: w.kind,
-        message: `${where}: ${name} is reserved, so it is never one of its names (its other names are)`,
+        message: say("wildcard_reserved", { ...its, name }),
       });
     }
     if (w.hold === "refused") {
@@ -73,7 +98,7 @@ export function wildcardChecks(
         level: "warning",
         code: "wildcard_hold_refused",
         host: w.kind,
-        message: `${where}: the hub refused its prefix (${visible(w.hold_problem ?? "unknown")}): messages to its names from other devices do not start it`,
+        message: say("wildcard_refused", { ...its, why: visible(w.hold_problem ?? "unknown") }),
       });
     }
     if (w.permission_mode !== null && skipModes(w.kind, adapters).includes(w.permission_mode)) {
@@ -81,7 +106,7 @@ export function wildcardChecks(
         level: "warning",
         code: "wildcard_skips_confirmation",
         host: w.kind,
-        message: `${where} runs in permission mode ${visible(w.permission_mode)}, which skips confirmation: any seat that may send to its names makes it run, and the rules and the configuration are mostly changed by agents`,
+        message: say("wildcard_skips", { ...its, mode: visible(w.permission_mode) }),
       });
     }
   }

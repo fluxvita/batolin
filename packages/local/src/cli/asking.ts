@@ -5,6 +5,7 @@ import type { CommandContext } from "./command.ts";
 import { type Choice, type Question, Steps } from "./look.ts";
 import type { Terminal } from "./picker.ts";
 import type { Language } from "./words/catalogue.ts";
+import { menuWords } from "./words/menu.ts";
 
 export const terminalOf = (ctx: CommandContext): Terminal => ({
   input: ctx.stdin as Terminal["input"],
@@ -23,29 +24,33 @@ export async function pickOne(
   return typeof at === "number" ? at : null;
 }
 
-const YES: Choice = { label: "Yes", word: "yes" };
-const NO: Choice = { label: "No", word: "no" };
-
 /**
  * A yes or no question. Enter alone is `byDefault`; at the input's end it is a no. Ctrl-C ends the
  * command, as its signal does (AbortedError), rather than go on to its next question. Drawn on
  * standard error when standard output is not the terminal's, or is JSON.
  */
-export async function yesNo(
-  ctx: CommandContext,
-  question: string,
-  byDefault = false,
-): Promise<boolean> {
-  const at = await drawn(ctx, { title: question }, [YES, NO], {
-    cursor: byDefault ? 0 : 1,
-    otherwise: 1,
-    language: "en",
-  });
-  if (at !== "no_raw") return at === 0;
-  const line = await readLine(ctx, `${question} ${byDefault ? "[Y/n]" : "[y/N]"} `, true);
-  if (line === null) return false;
-  return line === "" ? byDefault : /^y(es)?$/i.test(line);
-}
+export const yesNoIn =
+  (language: Language) =>
+  async (ctx: CommandContext, question: string, byDefault = false): Promise<boolean> => {
+    const say = menuWords(language);
+    const choices: Choice[] = [
+      { label: say("yes"), word: "yes" },
+      { label: say("no"), word: "no" },
+    ];
+    const at = await drawn(ctx, { title: question }, choices, {
+      cursor: byDefault ? 0 : 1,
+      otherwise: 1,
+      language,
+    });
+    if (at !== "no_raw") return at === 0;
+    // Answered with the same letters in every language (decision 0054, 3).
+    const line = await readLine(ctx, `${question} ${byDefault ? "[Y/n]" : "[y/N]"} `, true);
+    if (line === null) return false;
+    return line === "" ? byDefault : /^y(es)?$/i.test(line);
+  };
+
+/** yesNo for a command that is not said in Chinese yet. */
+export const yesNo = yesNoIn("en");
 
 /**
  * `choices` drawn (Steps.one): an index, null at the input's end, or no_raw. Throws AbortedError
@@ -106,7 +111,3 @@ export async function readLine(
     ctx.stdin.resume();
   });
 }
-
-/** What a check code is, said once before the first one is to be compared (0049). */
-export const CHECK_CODE =
-  "A check code proves that the two computers are talking to each other, with nobody in between. Compare it on both screens; say yes only when all of it is the same.";

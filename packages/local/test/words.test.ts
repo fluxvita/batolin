@@ -6,10 +6,13 @@ import { COMMANDS } from "../src/cli/main.ts";
 import { type English, hashOf, ours, speaker } from "../src/cli/words/catalogue.ts";
 import * as confirm from "../src/cli/words/confirm.ts";
 import * as page from "../src/cli/words/confirm-page.ts";
+import * as approve from "../src/cli/words/device-approve.ts";
+import * as join from "../src/cli/words/device-join.ts";
 import * as doctor from "../src/cli/words/doctor.ts";
 import * as language from "../src/cli/words/language.ts";
 import * as menu from "../src/cli/words/menu.ts";
 import * as passphrase from "../src/cli/words/passphrase.ts";
+import * as shared from "../src/cli/words/shared.ts";
 import { rulesChanges } from "../src/hub/proposals/rules-diff.ts";
 import { contentOf, drawnIn, kept, SAMPLES } from "./confirm-samples.ts";
 import * as doctorSamples from "./doctor-samples.ts";
@@ -24,10 +27,13 @@ const CATALOGUES: Record<
 > = {
   "confirm-page": page,
   confirm,
+  "device-approve": approve,
+  "device-join": join,
   doctor,
   language,
   menu,
   passphrase,
+  shared,
 };
 const textsOf = (e: English) => (typeof e === "string" ? [e] : [e.one, e.other]);
 const all = (text: string, pattern: RegExp) => [...new Set(text.match(pattern) ?? [])].sort();
@@ -44,8 +50,8 @@ const SAME: [string, RegExp][] = [
   ["numbers", /(?<![\w{])\d+(?![\w}])/g],
 ];
 
-/** Texts with a word of a host's that is not translated, and none of ours. */
-const AS_THEY_ARE = new Set(["doctor.plugin_profile", "doctor.plugin_home"]);
+/** Texts with nothing to translate: a host's own word, or none in Chinese. */
+const AS_THEY_ARE = new Set(["doctor.plugin_profile", "doctor.plugin_home", "doctor.where_waits"]);
 
 describe("what a person reads, in both languages (0054)", () => {
   // Fails if an English text is changed and nobody looked at its Chinese.
@@ -111,11 +117,20 @@ describe("what a person reads, in both languages (0054)", () => {
 });
 
 /** What batolin help says of the commands: in Chinese later, with the others' (0054, 4). */
-const HELP = new Set(COMMANDS.flatMap((c) => [c.summary, ...c.usage.split("\n")]));
+const HELP = new Set(
+  COMMANDS.flatMap((c) => [c.name, c.summary, ...c.usage.split("\n").map((l) => l.trim())]),
+);
 
 /** The files that write what a command said in Chinese says; what in them stays English, and why. */
 const SAID_BY: Record<string, string[]> = {
   confirm: ["commands/confirm.ts", "confirm-page.ts"],
+  "device approve": ["commands/device-approve.ts", "confirm-page.ts"],
+  "device join": [
+    "commands/device-join.ts",
+    "../cloud/join.ts",
+    "../cloud/lan-join.ts",
+    "../cloud/own-hub.ts",
+  ],
   doctor: [
     "commands/doctor.ts",
     "commands/doctor-probe.ts",
@@ -130,18 +145,21 @@ const SAID_BY: Record<string, string[]> = {
 };
 const STAYS: RegExp[] = [
   // Only a session is told so, which reads English.
-  /^batolin language is for operators: /,
+  /^batolin [a-z ]+ is for operators: /,
+  // What was cut short, for the log: a person is told that it was interrupted.
   // Only where nobody reads at a terminal.
   /^not in a terminal: /,
   /^doctor --probe is for operators, not sessions$/,
-  // Names in the code, never shown as they are; and a command, whole.
+  // Names in the code, never shown as they are; and what a command has in place of an address.
   /^the (?:hub|cloud)$/,
   /^<hub address>$/,
-  /^batolin device join (?:--lan )?\$\{[^ ]+(?: [^ ]+)?\}$/,
-  /^batolin account add --host \$\{/,
-  // Said by commands that are English still; doctor marks what it takes from there as English.
-  /^(?:an older version$|it runs \$\{its\}, )/,
+  /^waiting for the confirmation$/,
+  // A command line to type, not a sentence.
+  /^batolin [a-z -]+ (?:--lan )?\$\{[^ ]*$/,
+  /^batolin [a-z -]+ --[a-z-]+$/,
+  // What start says, in English still.
   /^a dsh that is open may still run batolin's older plugin: /,
+  /^batolin account add --host \$\{/,
 ];
 
 describe("a command said in Chinese is so whole (0054, 4)", () => {
@@ -159,9 +177,9 @@ describe("a command said in Chinese is so whole (0054, 4)", () => {
         .replace(/\/\*[\s\S]*?\*\//g, "")
         .replace(/^\s*(?:\/\/|import\b|\} from\b).*$/gm, "");
       const own = [...source.matchAll(/"((?:[^"\\\n]|\\.)*)"|`((?:[^`\\]|\\.)*)`/g)]
-        .map((m) => m[1] ?? m[2] ?? "")
+        .map((m) => (m[1] ?? m[2] ?? "").replace(/\\n$/, "").trim())
         .filter((s) => /[a-z]{2,} [a-z]{2,}/.test(s.replace(/\$\{[^}]*\}/g, "")))
-        .filter((s) => !HELP.has(s) && !new RegExp(`^${COMMAND}$`).test(s))
+        .filter((s) => ![...HELP].some((h) => h.includes(s)) && !new RegExp(`^${COMMAND}$`).test(s))
         .filter((s) => !STAYS.some((r) => r.test(s)));
       assert.deepEqual(own, [], file);
     }
@@ -179,7 +197,6 @@ describe("what doctor may say, in both languages (0054)", () => {
   // read than either. Reasons from elsewhere are as they are, and commands, paths and names.
   it("no English sentence in a Chinese one", () => {
     const lines = doctorSamples.drawnIn("zh").split("\n");
-    assert.ok(lines.some((l) => l.startsWith("（英文）this computer has used all")));
     const left = (line: string) =>
       doctorSamples.REASONS.reduce((l, reason) => l.replaceAll(reason, ""), line)
         .replace(new RegExp(COMMAND, "g"), "")
@@ -187,7 +204,7 @@ describe("what doctor may say, in both languages (0054)", () => {
     const english = (line: string) => /[a-z]{2,}(?:,? [a-z]{2,}){2,}/i.test(left(line));
     assert.ok(english("this computer has used all 20 wake-ups：在那之前，消息叫不醒"), "told");
     assert.deepEqual(
-      lines.filter((l) => !l.startsWith("#") && !l.startsWith("（英文）") && english(l)),
+      lines.filter((l) => !l.startsWith("#") && english(l)),
       [],
     );
   });
@@ -243,6 +260,20 @@ describe("the page to confirm, in both languages (0054, 5.11)", () => {
           assert.ok(page.split(value).length > times, `${language}: ${value} in\n${page}`);
         }
       }
+    }
+  });
+
+  // Fails if what a hub gives for the names let go, no list of them, stops the page being drawn.
+  it("names_released that is no list: the page without it", () => {
+    const [sample] = SAMPLES.filter((x) => x.what === "names widened");
+    assert.ok(sample !== undefined);
+    for (const language of ["en", "zh"] as const) {
+      const pageOf = (names_released: unknown): string[] =>
+        confirmPage(
+          contentOf({ ...sample, params: { ...sample.params, names_released } }),
+          language,
+        );
+      for (const odd of [7, {}, "dev", null]) assert.deepEqual(pageOf(odd), pageOf([]));
     }
   });
 

@@ -4,8 +4,10 @@
 // of config.json by hand (4.8, `undeclared_seats`).
 
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
-import { inCurly } from "../names.ts";
+import { inCurly, quoted } from "../names.ts";
 import { seen } from "../seen.ts";
+import type { Language } from "./words/catalogue.ts";
+import { sharedWords } from "./words/shared.ts";
 
 export interface EndingLine {
   line: string;
@@ -35,14 +37,13 @@ function when(ms: number): string {
   return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
 }
 
-export function endingLineText(e: EndingLine): string {
+export function endingLineText(e: EndingLine, language: Language = "en"): string {
+  const say = sharedWords(language);
   const { line } = e;
-  if (e.clears_at === null) {
-    return `line ${line} was removed by its owner; what is on this computer stays, as a line of its own: batolin line remove ${line} clears it, batolin line keep ${line} keeps it and says no more`;
-  }
-  const where =
-    e.by === null ? "on another of your computers" : `on your computer ${inCurly(e.by)}`;
-  return `line ${line} was removed ${where}: its seats and messages here are cleared on ${when(e.clears_at)}. To keep it, on this computer only: batolin line keep ${line}; to clear it now: batolin line remove ${line}`;
+  if (e.clears_at === null) return say("gone_by_owner", { line });
+  const its = { line, time: when(e.clears_at) };
+  if (e.by === null) return say("clears", its);
+  return say("clears_by", { ...its, device: language === "zh" ? quoted(e.by) : inCurly(e.by) });
 }
 
 export interface StoppedRemoval {
@@ -65,10 +66,10 @@ export function stoppedRemovals(local: { stopped_removals?: unknown }): StoppedR
   );
 }
 
-export function stoppedRemovalText(r: StoppedRemoval): string {
+export function stoppedRemovalText(r: StoppedRemoval, language: Language = "en"): string {
   const cleared = ["cleared", "undeclared", "moved"].includes(r.after);
-  const rest = cleared ? "its seats and messages are gone already, and the rest" : "it";
-  return `removing line ${r.line} stopped half-way: ${seen(r.why)}; ${rest} goes on by itself once that is mended`;
+  const its = { line: r.line, why: seen(r.why) };
+  return sharedWords(language)(cleared ? "removal_cleared" : "removal", its);
 }
 
 export interface UndeclaredSeat {
@@ -94,14 +95,17 @@ export function undeclaredSeats(local: { undeclared_seats?: unknown }): Undeclar
 }
 
 /** `now`: a time already past is one that waits for its session to stop. */
-export function undeclaredSeatText(u: UndeclaredSeat, now = Date.now()): string {
-  const name = `${u.line}:${u.seat}`;
-  const gone = `seat ${name} is no longer in config.json`;
-  if (u.queued === 0) return gone;
-  const its = u.queued === 1 ? "its 1 message is" : `its ${u.queued} messages are`;
+export function undeclaredSeatText(
+  u: UndeclaredSeat,
+  now = Date.now(),
+  language: Language = "en",
+): string {
+  const say = sharedWords(language);
+  const seat = `${u.line}:${u.seat}`;
+  if (u.queued === 0) return say("undeclared", { seat });
+  if (u.drops_at <= now) return say("undeclared_stopped", { seat, n: u.queued });
   const at = new Date(u.drops_at);
   const two = (n: number) => String(n).padStart(2, "0");
-  const when =
-    u.drops_at <= now ? "once it has stopped" : `at ${two(at.getHours())}:${two(at.getMinutes())}`;
-  return `${gone}: ${its} dropped ${when}; put it back to keep them, or batolin seat rm ${name} to have it done now`;
+  const time = `${two(at.getHours())}:${two(at.getMinutes())}`;
+  return say("undeclared_at", { seat, n: u.queued, time });
 }
