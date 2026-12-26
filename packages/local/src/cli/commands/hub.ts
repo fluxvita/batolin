@@ -1014,11 +1014,6 @@ const GONE_CONSEQUENCE =
   "the old hub cannot be reached. Give the hand-over up only if the old hub is gone and the hand-over did not complete: if it did take the commit, the devices follow its hub.moved to a hub that no longer exists (this one, given up), and each has to join again.";
 
 /**
- * batolin hub accept --abandon (5.11 "放弃接手"): the local process gives the hand-over up when
- * it may (before the commit, or once the old hub unfroze); the old hub not reached, the
- * consequence said and the person's word asked (or --old-hub-gone), then asked again with it.
- */
-/**
  * Given up at these, the hub there is has stopped for the hand-over and does not know: it goes on
  * once its time is up. At `committing` it has gone on already, or is gone (5.11).
  */
@@ -1026,6 +1021,11 @@ const HUB_PAUSED_IN: ReadonlySet<string> = new Set(["initialized", "transferred"
 const STILL_PAUSED =
   "the hub you have is still paused for this hand-over, and goes on by itself within 10 minutes of when you confirmed it here. Messages between computers wait until then, and go out after it";
 
+/**
+ * batolin hub accept --abandon (5.11 "放弃接手"): the local process gives the hand-over up when
+ * it may (before the commit, or once the old hub unfroze); the old hub not reached, the
+ * consequence said and the person's word asked (or --old-hub-gone), then asked again with it.
+ */
 async function abandon(
   ctx: CommandContext,
   proposalId: string | undefined,
