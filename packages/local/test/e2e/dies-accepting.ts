@@ -8,7 +8,8 @@ import { syncBuiltinESMExports } from "node:module";
 import { basename } from "node:path";
 
 const at = process.env["BL_E2E_DIES_AT"];
-if (at !== "committing" && at !== "committed") throw new Error("dies-accepting: not set up");
+if (at !== "initialized" && at !== "committing" && at !== "committed")
+  throw new Error("dies-accepting: not set up");
 const rename = fs.renameSync;
 fs.renameSync = (from, to) => {
   rename(from, to);
