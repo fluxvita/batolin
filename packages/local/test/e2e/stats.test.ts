@@ -103,7 +103,7 @@ it("messages that went: to a free seat, after a turn, to a session closed meanwh
     { from: { kind: "person", name: null }, to: { kind: "seat", name: "fe" }, n: 3 },
   ]);
   const page = (await box.ok(["stats", "team", "--since", "1h"])).stdout;
-  assert.match(page, /^team, the last 1 hour, seats on this computer$/m);
+  assert.match(page, /^line team, the last 1 hour, seats on this computer$/m);
   assert.match(page, /^fe: 1 more was not timed: 1 waited for its session to be open$/m);
   assert.match(page, /^who wrote to whom: you → fe 3$/m);
   for (const [argv, why] of [

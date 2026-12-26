@@ -9,9 +9,9 @@ export const en = {
   since_form: "--since is a number and m, h or d: 30m, 24h, 7d",
   operators: "batolin stats is for people: run it in your own terminal",
 
-  head: "{line}, the last {span}, seats on this computer",
+  head: "line {line}, the last {span}, seats on this computer",
   kept: "The log goes back to {time} only: no more is counted.",
-  nothing: "{line}, the last {span}: no messages to or from seats on this computer",
+  nothing: "line {line}, the last {span}: no messages to or from seats on this computer",
 
   seat: "seat",
   received: "received",
@@ -63,9 +63,9 @@ export const zh: Chinese<typeof en> = {
   since_form: ["9e5b8079", "--since 写一个数字加 m、h 或 d：30m、24h、7d"],
   operators: ["42c75882", "batolin stats 是给人看的：在你自己的终端里执行"],
 
-  head: ["525f6b9d", "{line}，最近 {span}，这台电脑上的席位"],
-  kept: ["fac19706", "记录只留到 {time}，更早的没有算进来。"],
-  nothing: ["43ea9d64", "{line}，最近 {span}：这台电脑上的席位没有收发消息"],
+  head: ["a62ab49e", "line {line}，最近 {span}，这台电脑上的席位"],
+  kept: ["fac19706", "记录最早只到 {time}，更早的没有算进来。"],
+  nothing: ["5a9ce300", "line {line}，最近 {span}：这台电脑上的席位没有收发消息"],
 
   seat: ["5d2c13d6", "席位"],
   received: ["318c5ad5", "收到"],

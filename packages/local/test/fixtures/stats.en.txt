@@ -1,5 +1,5 @@
 # a day
-team, the last 24 hours, seats on this computer
+line team, the last 24 hours, seats on this computer
 
 seat    received  sent  while free            waited for a turn     answered in
                         half within  9 in 10  half within  9 in 10  half within
@@ -16,7 +16,7 @@ not delivered: 2 (1 refused, 1 could not be put into the session); which: batoli
 who wrote to whom: fe → review 17, review → fe 16, you → fe 9, other people's seats → fe 6, ci (a source) → build.done 4, and 27 more
 
 # a month asked for, the log kept for less
-team, the last 30 days, seats on this computer
+line team, the last 30 days, seats on this computer
 The log goes back to 2026-12-26 08:00 only: no more is counted.
 
 seat  received  sent  while free            waited for a turn     answered in
@@ -30,4 +30,4 @@ ops: 2 more were not timed: 2 waited for its session to be open
 who wrote to whom: fe → review 17
 
 # nothing
-team, the last 24 hours: no messages to or from seats on this computer
+line team, the last 24 hours: no messages to or from seats on this computer
