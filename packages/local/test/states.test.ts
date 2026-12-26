@@ -971,6 +971,7 @@ describe("a turn a host error ended (4.11, 4.16)", () => {
     s.fromAdapter("waiting", {}, { waiting_for: "permission prompt" });
     assert.equal(s.state(), "blocked");
     assert.equal(view(s)?.hostError, false);
+    assert.equal(view(s)?.attention, null, "the person is asked, whatever ended the turn before");
     assert.equal(s.states.isIdle("default", "dev"), false);
     assert.notEqual(view(s)?.since, since, "a new reason: since restarts");
   });
@@ -1339,6 +1340,11 @@ describe("a turn a host error ended: the order of reports (4.11, 4.16)", () => {
     });
     t.after(() => again.stop());
     assert.equal(again.view("default", "dev")?.state, "unknown", "until the adapter reports");
+    assert.equal(
+      again.view("default", "dev")?.attention,
+      null,
+      "and no reason for a state not known",
+    );
     const handler = again.handlers()[0]?.[1] as (ctx: RequestContext) => unknown;
     handler({
       conn: {} as Conn,
@@ -1356,6 +1362,7 @@ describe("a turn a host error ended: the order of reports (4.11, 4.16)", () => {
       },
     });
     assert.equal(again.view("default", "dev")?.state, "blocked");
+    assert.equal(again.view("default", "dev")?.attention?.reason, "quota");
     // Cleared, it is cleared in the store too.
     o.hookAt(7000, { turn: "start" });
     assert.equal(s.w.store.identities.instance(s.instance.seq)?.hostError, null);
