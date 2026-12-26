@@ -87,7 +87,7 @@ Then run `btl guide` to learn how to send work to other seats and wait for them.
 
 Name the line in the commands you run, for example `btl status <line>` and `btl rules show <line>`: a session's commands without a line act on `default`, not on the current line your user chose.
 
-**Several computers (a LAN hub).** Starting a hub, joining a device, approving one and confirming a proposal are your user's to do, in their own terminal: they type a passphrase and compare check codes. batolin refuses most of these commands from a session, as a guardrail, not a security boundary. If your user wants several computers, ask them to do it and point them to [Several computers: a LAN hub](https://github.com/fluxvita/batolin/blob/v0.2.4/docs/getting-started.md#8-several-computers-a-lan-hub) in the getting-started guide.
+**Several computers (a LAN hub).** Starting a hub, joining a device, approving one and confirming a proposal are your user's to do, in their own terminal: they type a passphrase and compare check codes. batolin refuses most of these commands from a session, as a guardrail, not a security boundary. If your user wants several computers, ask them to do it and point them to [Several computers: a LAN hub](https://github.com/fluxvita/batolin/blob/v0.3.0/docs/getting-started.md#8-several-computers-a-lan-hub) in the getting-started guide.
 
 **Always ask your user before you:**
 
@@ -140,7 +140,7 @@ btl start          # btl is batolin's short name
 
 The line's rules, with the defaults, are in `~/.batolin/lines/<line>/rules.json`; `btl rules show` prints what is in effect.
 
-The full walkthrough, with a second Claude account, a seat batolin starts when a message arrives for it, several computers through a LAN hub, and what to do when something does not work: [`docs/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.2.4/docs/getting-started.md) (in Chinese: [`docs/zh-CN/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.2.4/docs/zh-CN/getting-started.md)).
+The full walkthrough, with a second Claude account, a seat batolin starts when a message arrives for it, several computers through a LAN hub, and what to do when something does not work: [`docs/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.3.0/docs/getting-started.md) (in Chinese: [`docs/zh-CN/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.3.0/docs/zh-CN/getting-started.md)).
 
 ## Status and limits
 
@@ -181,7 +181,7 @@ npm uninstall --global @fluxvita/batolin
 
 ## Documents
 
-- Getting started, on one computer and then on several through a LAN hub: [`docs/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.2.4/docs/getting-started.md); in Chinese, [`docs/zh-CN/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.2.4/docs/zh-CN/getting-started.md)
+- Getting started, on one computer and then on several through a LAN hub: [`docs/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.3.0/docs/getting-started.md); in Chinese, [`docs/zh-CN/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.3.0/docs/zh-CN/getting-started.md)
 - Specification (Chinese): [`docs/zh-CN/spec/spec.md`](docs/zh-CN/spec/spec.md)
 - Scope of the first version and its milestones: [`docs/zh-CN/process/v1-scope.md`](docs/zh-CN/process/v1-scope.md)
 - All documents: [`docs/zh-CN/README.md`](docs/zh-CN/README.md)
