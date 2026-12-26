@@ -569,6 +569,7 @@ describe("cloud.control (4.14, 5.11)", () => {
       r.replies.push(reply);
       return r.call("cloud.control", { operation, params: { proposal_id: id } });
     };
+    await run("proposal.show", { content: {} });
     await run("proposal.challenge", { nonce: "n" });
     await assert.rejects(run("proposal.confirm", { frame: { ok: false, error: { code: "x" } } }));
     assert.deepEqual(told, []);
