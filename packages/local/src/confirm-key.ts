@@ -39,6 +39,8 @@ import {
   writeSync,
 } from "node:fs";
 import { join } from "node:path";
+import type { Language } from "./cli/words/catalogue.ts";
+import { joinWords } from "./cli/words/device-join.ts";
 import {
   openOwnFile,
   readOwnFile,
@@ -143,11 +145,11 @@ export interface ConfirmKeyFile {
 }
 
 /** Why a passphrase may not be set, or null. Counted in code points after NFC. */
-export function passphraseProblem(passphrase: string): string | null {
+export function passphraseProblem(passphrase: string, language: Language = "en"): string | null {
+  const say = joinWords(language);
   const n = [...passphrase.normalize("NFC")].length;
-  if (n < PASSPHRASE_MIN) return `a passphrase is at least ${PASSPHRASE_MIN} characters`;
-  if (n > PASSPHRASE_MAX) return `a passphrase is at most ${PASSPHRASE_MAX} characters`;
-  return null;
+  if (n < PASSPHRASE_MIN) return say("pass_short", { count: String(PASSPHRASE_MIN) });
+  return n > PASSPHRASE_MAX ? say("pass_long", { count: String(PASSPHRASE_MAX) }) : null;
 }
 
 /** The additional authenticated data: the JCS text of what the file says around the key. */

@@ -341,21 +341,37 @@ describe("what is said of a withdrawal (5.11)", () => {
   // device) sends the person to revoke it from another device (refused alike), or one not done
   // (stopped, or the deadline) does not say the device is still valid and how to revoke it.
   it("done; refused with its code; not_allowed as it is; not done", () => {
-    assert.match(withdrawalSaid({ kind: "withdrawn" }), /withdrew itself, nothing was written/);
-    const other = withdrawalSaid({ kind: "refused", code: "bad_request", message: "" });
+    assert.match(
+      withdrawalSaid("x", { kind: "withdrawn" }),
+      /withdrew itself, nothing was written/,
+    );
+    const other = withdrawalSaid("x", { kind: "refused", code: "bad_request", message: "" });
     assert.match(
       other,
       /still valid on the hub \(the hub refused: bad_request\); .*batolin device revoke/,
     );
-    const last = withdrawalSaid({
+    const last = withdrawalSaid("x", {
       kind: "refused",
       code: "not_allowed",
       message: "this is the administrator's last device",
     });
     assert.match(last, /the hub refused: not_allowed, this is the administrator's last device/);
     assert.doesNotMatch(last, /device revoke/);
+    // The same in Chinese: still valid, and no advice that would be refused as well.
+    const chinese = (w: Parameters<typeof withdrawalSaid>[1]) => withdrawalSaid("x", w, "zh");
+    const none = chinese({ kind: "refused", code: "not_allowed", message: "last" });
+    assert.match(none, /在中枢上仍然有效：.*（中枢拒绝：not_allowed，last）$/);
+    assert.doesNotMatch(none, /吊销/);
+    for (const w of [
+      { kind: "refused", code: "bad_request", message: "" },
+      { kind: "not_done", stopped: true },
+      { kind: "not_done", stopped: false },
+    ] as const) {
+      assert.match(chinese(w), /在中枢上仍然有效：.*吊销它：batolin device revoke$/);
+    }
+    assert.match(chinese({ kind: "withdrawn" }), /已经自己退出，什么都没有写下/);
     for (const stopped of [true, false]) {
-      const said = withdrawalSaid({ kind: "not_done", stopped });
+      const said = withdrawalSaid("x", { kind: "not_done", stopped });
       assert.match(said, /still valid on the hub .*batolin device revoke/);
       assert.match(said, stopped ? /\(stopped\)/ : /did not take it in time/);
     }

@@ -445,6 +445,7 @@ describe("two computers, start to end", () => {
       },
       emit: () => {},
       readStdin: async () => "",
+      language: async () => "zh",
     } as unknown as CommandContext;
     const approve = deviceApproveCommand({ ask: async () => true, passphrase: async () => PASS });
     const extra: Record<string, OptionValues> = {
@@ -452,6 +453,8 @@ describe("two computers, start to end", () => {
       "device join": { account: "lan:julian", name: "desk", timeout: "30" },
     };
     const run: SeveralDeps["run"] = async (x, command, values, positionals) => {
+      // Fails if a command said in Chinese is so inside this one, which is not yet (0054, 4).
+      assert.equal(await x.language("stdout"), "en", command.name);
       const cmd = command.name === "device approve" ? approve : command;
       const pass = ["hub start", "device join", "line share", "device lines add"].includes(cmd.name)
         ? { "passphrase-file": c.passFile }

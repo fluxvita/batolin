@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
-import { chmodSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable, Writable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
-import { yesNo } from "../src/cli/asking.ts";
+import { stripVTControlCharacters } from "node:util";
+import { yesNoIn } from "../src/cli/asking.ts";
 import { type CommandContext, EXIT, UsageError } from "../src/cli/command.ts";
 import {
   deviceApproveCommand,
@@ -63,7 +64,7 @@ async function rig(t: TestContext) {
   const hub = initHub(dir, { networkId: NETWORK, port: 0, listen: loopback });
   const stores = openLanStores(dir);
   initNetwork(stores.control, {
-    admin: "julian",
+    admin: "alice",
     device: { id: key.thumbprint, name: "box", confirmKey: confirmJwk },
   });
   stores.relay.close();
@@ -146,10 +147,13 @@ async function rig(t: TestContext) {
       values?: Record<string, unknown>;
       /** Chooses among the joins listed (their lines); recorded in `offered`. */
       choose?: (options: readonly string[]) => number | null;
+      /** A person whose terminal is Chinese. */
+      chinese?: boolean;
     } = {},
   ) => {
     const offered: string[][] = [];
     const results: unknown[] = [];
+    const said: string[] = [];
     const err: string[] = [];
     const questions: string[] = [];
     const stderr = new PassThrough();
@@ -165,13 +169,17 @@ async function rig(t: TestContext) {
       stderr,
       signal: new AbortController().signal,
       json: true,
+      language: async () => (o.chinese === true ? "zh" : "en"),
       inHostSession: async () => false,
       connect: async () => {
         const c = await connect(sb.home, { client: { kind: "cli", version: "0.0.0" } });
         clients.push(c);
         return c;
       },
-      emit: (r: unknown) => results.push(r),
+      emit: (r: unknown, text: () => string) => {
+        results.push(r);
+        said.push(text());
+      },
       readStdin: async () => "",
     } as unknown as CommandContext;
     const ask = o.ask;
@@ -198,7 +206,7 @@ async function rig(t: TestContext) {
           }),
     });
     const code = await command.run(ctx, { values: (o.values ?? {}) as never, positionals: args });
-    return { code, results, err: err.join(""), questions, offered };
+    return { code, results, said, err: err.join(""), questions, offered };
   };
   /** local.status's cloud.confirmable, as the local process has it (4.13). */
   const confirmable = async () => {
@@ -393,6 +401,81 @@ describe("batolin device approve (4.13, 5.11)", () => {
   });
 });
 
+describe("batolin device approve at a Chinese terminal (0054)", () => {
+  const HAN = /\p{Script=Han}/u;
+
+  // Fails if part of it is English, the check code is not in the page and in the question, or a
+  // no is not a rejection there.
+  it("the page, what a check code is, the question and the result", async (t) => {
+    const r = await rig(t);
+    const j = await r.join();
+    const done = await r.run([j.userCode], { ask: () => true, chinese: true });
+    assert.equal(done.code, EXIT.ok, done.err);
+    assert.deepEqual(done.questions, [`那台电脑在你手边，显示的核对码也是 ${j.checkCode}，对吗？`]);
+    assert.ok(
+      done.err.includes(`  核对码：${j.checkCode}（那台电脑不在手边，就不要批准）\n`),
+      done.err,
+    );
+    assert.match(done.err, /\n核对码用来证明两台电脑是直接在和对方通信，中间没有别人。/);
+    assert.deepEqual(done.said, ['已批准，它加入了你的账号："laptop"']);
+    for (const l of done.err.split("\n").filter((x) => x.trim() !== "" && !x.includes("│"))) {
+      assert.match(l, HAN, l);
+    }
+    const other = await r.join();
+    const no = await r.run([other.userCode], { ask: () => false, chinese: true });
+    assert.match(no.err, /\n要拒绝的是：提案 /);
+    assert.deepEqual(no.said, ["已拒绝：那台电脑没有被批准，它可以再申请"]);
+  });
+
+  // Fails if what is on the screen changes in either language: read both, side by side
+  // (test/fixtures/device-approve.*.txt; BATOLIN_TEST_WRITE=1 writes them anew).
+  it("the whole screen, as kept", async (t) => {
+    for (const language of ["en", "zh"] as const) {
+      const r = await rig(t);
+      const j = await r.join();
+      const parts: string[] = [];
+      for (const yes of [true, false]) {
+        const { userCode } = yes ? j : await r.join();
+        const done = await r.run([userCode], { ask: () => yes, chinese: language === "zh" });
+        const [page, rest] = done.err.split(/(?=\n(?:To confirm|To reject|要确认的是|要拒绝的是))/);
+        parts.push(
+          `# ${yes ? "yes" : "no"}\n${page}\n${done.questions[0]}${rest}${done.said[0]}\n`,
+        );
+      }
+      const screen = parts
+        .join("\n")
+        .replace(/[\w-]{43}/g, "<key>")
+        .replace(/[\w-]{22}(?![\w-])/g, "<proposal>")
+        .replace(/[0-9A-Z]{5}-[0-9A-Z]{5}/g, "7KQ2M-9XTRB")
+        .replace(/(?:\d{4}-\d\d-\d\d )?\d\d:\d\d/g, "14:02")
+        .replace(/\{"kty".*?\}/g, "<key>");
+      const file = new URL(`./fixtures/device-approve.${language}.txt`, import.meta.url);
+      if (process.env["BATOLIN_TEST_WRITE"] === "1") writeFileSync(file, screen);
+      assert.equal(screen, readFileSync(file, "utf8"), language);
+    }
+  });
+
+  // Fails if one of its refusals or the joins listed are English there.
+  it("the joins waiting, and what is refused", async (t) => {
+    const r = await rig(t);
+    const list = async () => (await r.run([], { values: { list: true }, chinese: true })).said;
+    assert.deepEqual(await list(), ["没有电脑在等批准"]);
+    const j = await r.join();
+    assert.match(String(await list()), /^1 {2}"laptop" {2}来自 127\.0\.0\.1 {2}\S+ 起在等$/);
+    const refused = async (args: string[], o: object = {}) =>
+      r.run(args, { ask: () => true, chinese: true, ...o }).then(
+        () => assert.fail("not refused"),
+        (e: Error) => e.message,
+      );
+    assert.match(await refused([j.checkCode]), /^这是核对码，是用来比对的。/);
+    assert.match(await refused(["nonsense"]), /^加入码是 8 个字母（/);
+    assert.match(await refused(["BBBB-BBBB"]), /^没有电脑在用这个加入码等。输错会计数/);
+    assert.match(await refused(["a", "b"]), /^写新电脑显示的加入码/);
+    assert.match(await refused(["a"], { values: { list: true } }), /^--list 和 --reject <index>/);
+    assert.match(await refused([], { values: { reject: "x" } }), /^--reject 后面写 batolin device/);
+  });
+});
+
 describe("a user code as typed (5.10)", () => {
   // Fails if case or the hyphen matter, or a letter outside the alphabet is taken.
   it("any case, with or without the hyphen; consonants only", () => {
@@ -461,6 +544,7 @@ describe("device approve against a hub that answers otherwise", () => {
       stdout: new PassThrough(),
       stderr: new PassThrough(),
       signal: new AbortController().signal,
+      language: async () => "en",
       json: true,
       inHostSession: async () => false,
       connect: async () => client,
@@ -493,6 +577,7 @@ describe("device approve --list against a hub that says more", () => {
       stdout: new PassThrough(),
       stderr: new PassThrough(),
       signal: new AbortController().signal,
+      language: async () => "en",
       json: true,
       inHostSession: async () => false,
       connect: async () => ({
@@ -519,19 +604,24 @@ describe("device approve --list against a hub that says more", () => {
 });
 
 describe("asking in the terminal (4.13)", () => {
-  function tty() {
+  /** `keys`: whether it gives each key as it is pressed, so that the choices can be drawn. */
+  function tty(keys = true) {
     const input = new PassThrough() as PassThrough & {
       isTTY: boolean;
       isRaw: boolean;
-      setRawMode: (raw: boolean) => void;
+      setRawMode?: (raw: boolean) => void;
     };
     input.isTTY = true;
     input.isRaw = false;
-    input.setRawMode = (raw) => {
-      input.isRaw = raw;
-    };
+    if (keys) {
+      input.setRawMode = (raw) => {
+        input.isRaw = raw;
+      };
+    }
+    let drawn = "";
     const output = new Writable({
-      write(_chunk, _e, cb) {
+      write(chunk, _e, cb) {
+        drawn += String(chunk);
         cb();
       },
     });
@@ -543,48 +633,120 @@ describe("asking in the terminal (4.13)", () => {
       stderr: output,
       signal: stop.signal,
     } as unknown as CommandContext;
-    return { ctx, input, stop };
+    return { ctx, input, stop, drawn: () => drawn };
   }
   const tick = () => new Promise((r) => setImmediate(r));
 
   // Fails if anything but y or yes (any case) is a yes: an empty line, n, nay, the input ended,
-  // an interruption.
-  it("yes for y or yes only", async () => {
-    for (const [typed, want] of [
-      ["y\r", true],
-      ["yes\r", true],
-      ["YES\r", true],
-      ["\r", false],
-      ["n\r", false],
-      ["nay\r", false],
-      ["yess\r", false],
-      // A check code typed in its place, a y in it.
-      ["MY72B-18J9Y\r", false],
-      ["YB72B-18J9Y\r", false],
-      ["yb\x7f\r", true],
-      ["y\x1b[B\r", false],
-      ["\x1b[A\r", true],
-    ] as const) {
-      const x = tty();
-      const answer = yesNo(x.ctx, "Is it?");
+  // an interruption; or if a language has an answer of its own (0054, 3).
+  for (const language of ["en", "zh"] as const)
+    it(`yes for y or yes only (${language})`, async () => {
+      const yesNo = yesNoIn(language);
+      for (const [typed, want] of [
+        ["y\r", true],
+        ["yes\r", true],
+        ["YES\r", true],
+        ["\r", false],
+        ["n\r", false],
+        ["nay\r", false],
+        ["yess\r", false],
+        // A check code typed in its place, a y in it.
+        ["MY72B-18J9Y\r", false],
+        ["YB72B-18J9Y\r", false],
+        ["是\r", false],
+        ["yb\x7f\r", true],
+        ["y\x1b[B\r", false],
+        ["\x1b[A\r", true],
+      ] as const) {
+        const x = tty();
+        const answer = yesNo(x.ctx, "Is it?");
+        await tick();
+        x.input.write(typed);
+        assert.equal(await answer, want, JSON.stringify(typed));
+      }
+      const ended = tty();
+      const eof = yesNo(ended.ctx, "Is it?");
       await tick();
-      x.input.write(typed);
-      assert.equal(await answer, want, JSON.stringify(typed));
-    }
-    const ended = tty();
-    const eof = yesNo(ended.ctx, "Is it?");
-    await tick();
-    ended.input.end();
-    assert.equal(await eof, false, "the input ended");
-    const cut = tty();
-    const interrupted = yesNo(cut.ctx, "Is it?");
-    await tick();
-    cut.stop.abort();
-    await assert.rejects(interrupted, { name: "AbortError" });
-    const ctrlC = tty();
-    const quit = yesNo(ctrlC.ctx, "Is it?");
-    await tick();
-    ctrlC.input.write("y\x03");
-    await assert.rejects(quit, { name: "AbortError" });
-  });
+      ended.input.end();
+      assert.equal(await eof, false, "the input ended");
+      const cut = tty();
+      const interrupted = yesNo(cut.ctx, "Is it?");
+      await tick();
+      cut.stop.abort();
+      await assert.rejects(interrupted, { name: "AbortError" });
+      const ctrlC = tty();
+      const quit = yesNo(ctrlC.ctx, "Is it?");
+      await tick();
+      ctrlC.input.write("y\x03");
+      await assert.rejects(quit, { name: "AbortError" });
+    });
+
+  // Fails if the word for no is what says yes, or the other way round: chosen by what is read, a
+  // computer would be approved by who refuses it.
+  for (const [language, yes, no] of [
+    ["en", "Yes", "No"],
+    ["zh", "是", "否"],
+  ] as const)
+    it(`what is chosen is what is read (${language})`, async () => {
+      for (const [typed, label, want] of [
+        ["\x1b[A\r", yes, true],
+        ["y\r", yes, true],
+        ["\r", no, false],
+        ["n\r", no, false],
+      ] as const) {
+        const x = tty();
+        const answer = yesNoIn(language)(x.ctx, "Is it?");
+        await tick();
+        // Both are there, yes first, before anything is chosen.
+        const rows = x.drawn().split("\n");
+        const at = (word: string) =>
+          rows.findIndex((r) => new RegExp(`[●○] ${word}$`).test(plain(r)));
+        assert.ok(at(yes) >= 0 && at(no) === at(yes) + 1, x.drawn());
+        const before = x.drawn().length;
+        x.input.write(typed);
+        assert.equal(await answer, want, JSON.stringify(typed));
+        // What it leaves on the screen: the one chosen, and not the other.
+        const left = plain(x.drawn().slice(before)).split("\n").slice(-4).join("\n");
+        assert.match(left, new RegExp(`(?:^|\\s)${label}(?:\\s|$)`), left);
+      }
+    });
+
+  // Fails if anything but y or yes is a yes where the choices cannot be drawn and a line is typed.
+  for (const language of ["en", "zh"] as const)
+    it(`typed on a line: yes for y or yes only (${language})`, async () => {
+      for (const [typed, want] of [
+        ["y\n", true],
+        ["YES\n", true],
+        ["\n", false],
+        ["n\n", false],
+        ["yess\n", false],
+        ["是\n", false],
+        ["否\n", false],
+        ["MY72B-18J9Y\n", false],
+        ["YB72B-18J9Y\n", false],
+      ] as const) {
+        const x = tty(false);
+        const answer = yesNoIn(language)(x.ctx, "Is it?");
+        await tick();
+        assert.ok(x.drawn().endsWith("Is it? [y/N] "), x.drawn());
+        x.input.write(typed);
+        assert.equal(await answer, want, JSON.stringify(typed));
+      }
+      // The input's end, also after a y that was not entered; and an interruption.
+      for (const typed of ["", "y"]) {
+        const ended = tty(false);
+        const eof = yesNoIn(language)(ended.ctx, "Is it?");
+        await tick();
+        ended.input.end(typed);
+        assert.equal(await eof, false, `the input ended after ${JSON.stringify(typed)}`);
+      }
+      const cut = tty(false);
+      const stopped = yesNoIn(language)(cut.ctx, "Is it?");
+      await tick();
+      cut.stop.abort();
+      assert.equal(await stopped, false, "interrupted");
+    });
 });
+
+/** Text as it is read: without what colours it and moves the cursor. */
+const plain = (text: string) => stripVTControlCharacters(text);

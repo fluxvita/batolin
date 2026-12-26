@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes, verify } from "node:crypto";
-import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
@@ -243,6 +243,50 @@ describe("batolin confirm at a Chinese terminal (0054)", () => {
     const two = await atTerminal(["confirm", "a", "b"], r.env);
     assert.equal(two.code, EXIT.usage);
     assert.match(two.stderr, /^batolin: 用法不对：最多给一个提案编号\n用法：batolin confirm \[/);
+  });
+
+  // Fails if what every command may say (batolin disabled, not reached, no terminal to ask in) is
+  // English there, or Chinese for a command that has none.
+  it("what every command may say", async (t) => {
+    // Joined to a hub, and disabled: nothing is started.
+    const { home } = new Sandbox(t);
+    createConfirmKey(home, PASS);
+    writeCloudFile(home, {
+      origin: "https://127.0.0.1:7443",
+      device_id: deviceKey(home).thumbprint,
+      device_name: "box",
+      ...LAN_PIN,
+    });
+    const env = { BATOLIN_HOME: home, PATH: "/usr/bin:/bin" };
+    writeFileSync(join(home, "disabled"), "", { mode: 0o600 });
+    const off = await atTerminal(["confirm", "A".repeat(22)], env);
+    assert.equal(off.code, EXIT.unreachable, off.stderr);
+    assert.equal(
+      off.stderr,
+      "batolin: unreachable: batolin 停用着（执行过 batolin uninstall）。重新启用：batolin start\n",
+    );
+    const r = await rig(t);
+    const id = await r.propose();
+    const listed = await atTerminal(["confirm"], r.env);
+    assert.equal(listed.code, EXIT.usage);
+    assert.match(
+      listed.stderr,
+      /^batolin: 用法不对：不在终端里：写明提案编号（batolin confirm -- <proposal_id>）。在等的有：\n/,
+    );
+    assert.ok(listed.stderr.includes(`${id}  device.revoke  `), listed.stderr);
+    const open = join(tempDir(t, "bl-open-"), "home");
+    mkdirSync(open, { mode: 0o755 });
+    chmodSync(open, 0o755);
+    const [said, english] = [
+      await atTerminal(["confirm", id], { ...env, BATOLIN_HOME: open }),
+      await atTerminal(["status"], { ...env, BATOLIN_HOME: open }),
+    ];
+    assert.equal(said.code, EXIT.unreachable, said.stderr);
+    assert.match(
+      said.stderr,
+      /^batolin: unreachable: 数据目录用不了：the data directory .* has mode 0755/,
+    );
+    assert.match(english.stderr, /^batolin: unreachable: the data directory /);
   });
 
   // Fails if a command not said in Chinese yet is so in part: the page it shares with confirm, the
