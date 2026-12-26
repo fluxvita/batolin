@@ -365,9 +365,13 @@ async function askSeveral(
     return;
   }
   for (const s of all) {
-    const what = words("host_account", { host: name, dir: s.config_dir ?? s.label });
-    if (s.enabled) q.steps.say(words("what_how", { what, how: words("by_scan") }));
-    else s.selected = yes(await askText(q, `${words("take_in", { what: visible(what) })} [y/N] `));
+    const its = { host: name, dir: s.config_dir ?? s.label };
+    if (s.enabled) {
+      q.steps.say(words("what_how", { what: words("host_account", its), how: words("by_scan") }));
+      continue;
+    }
+    const question = words("take_in_host", { ...its, dir: visible(its.dir) });
+    s.selected = yes(await askText(q, `${question} [y/N] `));
   }
 }
 
