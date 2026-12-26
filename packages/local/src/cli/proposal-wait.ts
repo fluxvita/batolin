@@ -83,8 +83,8 @@ export async function waitForProposal(
           code: "offline",
           message:
             o.expiredMessage ??
-            `${upstreamForEnv(ctx.env)} cannot be reached and the proposal for ${o.what} has expired; nothing ` +
-              `changed, ${o.unchanged}. If it was confirmed meanwhile, that shows once connected`,
+            `${upstreamForEnv(ctx.env)} cannot be reached, and the time to confirm ${o.what} is over; nothing ` +
+              `changed on this computer, ${o.unchanged}. If it was confirmed elsewhere in time, that shows once connected`,
         });
       }
       wait = Math.min(wait * 2, OFFLINE_BACKOFF_MAX_MS);

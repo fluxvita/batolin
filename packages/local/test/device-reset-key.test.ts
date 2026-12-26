@@ -348,7 +348,9 @@ describe("batolin device reset-key", () => {
       (err: unknown) =>
         err instanceof RequestError &&
         err.code === "offline" &&
-        /has expired/.test(err.message) &&
+        /the time to confirm the revocation is over; nothing changed on this computer/.test(
+          err.message,
+        ) &&
         /run this again once connected: the device is then seen revoked/.test(err.message),
     );
     assert.deepEqual(waits.slice(0, 6), [4_000, 8_000, 16_000, 2_000, 4_000, 8_000]);
