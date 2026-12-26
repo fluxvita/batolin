@@ -107,7 +107,8 @@ lists `orch` and `review` with their state (`idle` while waiting for you). `UNDE
 
 - **Closed and opened again** (`claude --resume`), the session is that seat again, and after `/clear` it stays that seat (with batolin's hook in its account, section 2).
 - **When another session is that seat already,** this one waits, and takes the seat by itself once that one closes. A session that is another seat already does not wait: ask it to leave that one first. Opened again after another session took its seat, a session is told so, and does not take it back: ask it to join again.
-- **To stop being a seat,** ask it to leave the line (`batolin leave`): the session goes on without a seat. The seat's name stays, with the messages that wait for it.
+- **To stop being a seat,** ask it to leave the line (`batolin leave`): the session goes on without a seat. The seat stays, with the messages that wait for it, for this session or another to take. Closing the window is not leaving: messages wait, and opened again the session is that seat.
+- **To remove a seat for good,** run `btl seat unregister <seat>` in your own terminal: the seat is gone, and the messages that waited for it are dropped. (One declared in `config.json`: `btl seat rm`, section 6.)
 - **To give a seat to another session,** see which are open with `btl session ls`, then run `btl seat rebind review <session id>` in your own terminal. The seat's messages and rules stay with it; the session that had it goes on without a seat; if batolin started it, it is stopped once it is idle.
 - **When the line is not there,** a slip of the keyboard say, joining makes no new one: it lists the lines there are. To make one, say so; the agent then adds `--new-line`.
 - **When a session is not the seat you expect,** `batolin status` says why at its end, and what to do. It also lists Claude Code sessions named for one of your lines with a name no seat can have, `Default:Dev` for example, and gives one that works: a line's and a seat's name have only lowercase letters, digits, `-` and `_`.
@@ -329,6 +330,8 @@ It runs in the profile `batolin` unless `--profile` names another; `--account <D
 ```
 
 `provider` and `model` are dsh's names for them. For another `DSH_HOME`, add `"env": { "DSH_HOME": "<its directory>" }` to `start`. For each batch of messages, batolin runs one dsh process in that profile, which continues the seat's session for one turn and then exits. If you have that session open in dsh's web at that moment, dsh will not let a second process into it: batolin tries again later.
+
+**Its API key** is best stored in dsh itself (dsh web, Models). To give a seat a key of its own, name the variable that holds it in `start.env_pass`, for example `"env_pass": ["DEEPSEEK_API_KEY"]`; its value is taken from the environment batolin's local process was started in, and is not kept. Set later, it takes a restart: `btl local stop`, then `btl start` where the variable is set. dsh keeps a variable from the commands the seat runs when its name has `KEY`, `SECRET`, `TOKEN` or `PASSWORD` in it; under another name they can read it. Do not write the key itself into `start.env`: it would stay in `config.json` and in batolin's records, both in your data directory.
 
 **Approvals.** No one is there to approve a tool call in such a turn, so dsh refuses at once what it would have asked you about; the agent gets the error and goes on, and you can see it in the seat's conversation (below). Allow what the seat needs in the `batolin` profile, or set `"permission_mode"` in `start` to one of dsh's presets, `read-only` or `workspace-write`.
 
