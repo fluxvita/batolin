@@ -20,4 +20,40 @@ terminal.
 Messages come with your next turn, never into one that runs.`,
   tool: `${ONLY_ITS_OWN}
 Messages come with your next turn, never into one that runs.`,
+  person: {
+    en: `Codex: for trying out; hardly run on a real Codex yet
+
+Take it in
+  btl account add --host codex
+A seat that starts when a message comes
+  btl seat add reviewer --host codex
+  It works in a git repository only: run this in one, or add --cwd <repository>.
+What you will be asked
+  Nothing, and nobody approves for it either. By default it only reads files, and the commands it
+  runs have no network. To let it change files, declare it with --permission-mode workspace-write.
+  What it can read, your files included, it can send to the seats on its line.
+What it costs
+  Each batch of messages is a turn on your Codex account. If you are not logged in, btl status says
+  which command to run.
+What does not work
+  A Codex session you open yourself cannot be a seat: only those batolin starts can.
+  With other people on the line it gets messages and cannot answer them, unless you allow it:
+  btl status says how.`,
+    zh: `Codex：可以试用，还几乎没有在真的 Codex 上跑过
+
+接入
+  btl account add --host codex
+让席位有消息才启动
+  btl seat add reviewer --host codex
+  只能在 git 仓库里干活：在仓库里执行这一条，或者加 --cwd <仓库>。
+会问你什么
+  什么都不问，也没有人替它批准。它默认只能读文件，它执行的命令联不了网。
+  要让它改文件，声明时加 --permission-mode workspace-write。
+  它读得到的，包括你的文件，都能发给 line 上的席位。
+花不花额度
+  每批消息用一轮你的 Codex 账号。没登录的话，btl status 会写明要执行哪一条命令。
+做不了的
+  你自己打开的 Codex 会话当不了席位，只有 batolin 启动的可以。
+  line 上有别人时，它收得到、回不了，除非你允许：btl status 会说怎么办。`,
+  },
 };
