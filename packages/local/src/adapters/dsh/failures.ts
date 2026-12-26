@@ -16,12 +16,17 @@ const CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
 const CLASSES: Readonly<Record<string, HostErrorClass>> = {
   MISSING_CREDENTIAL: "account",
   ACCOUNT_SIGN_IN_REQUIRED: "account",
+  ACCOUNT_TOKEN_INVALID: "account",
+  INVALID_CREDENTIAL: "account",
   AUTH: "account",
   QUOTA: "quota",
+  ACCOUNT_QUOTA: "quota",
   RATE_LIMIT: "transient",
   SERVER: "transient",
   TIMEOUT: "transient",
+  TRANSPORT: "transient",
   INVALID_REQUEST: "request",
+  UNKNOWN_MODEL: "request",
   CONTEXT_WINDOW_EXCEEDED: "request",
 };
 
@@ -41,7 +46,9 @@ export function signInReason(error: TurnError | null): string | null {
     case "MISSING_CREDENTIAL":
       return "dsh has no API key for this seat's provider: store it in dsh (dsh web, Models)";
     case "ACCOUNT_SIGN_IN_REQUIRED":
+    case "ACCOUNT_TOKEN_INVALID":
       return "dsh is not signed in to DeepSeek: sign in with dsh";
+    case "INVALID_CREDENTIAL":
     case "AUTH":
       return "dsh's API key was refused: put in one that works";
     default:

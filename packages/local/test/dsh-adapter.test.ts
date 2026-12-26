@@ -1838,7 +1838,12 @@ test("a resume that throws can be tried again", async (t) => {
 const signedOut = (code: string) => ok({ turnEnd: "error", turnError: { code } });
 
 test("nobody signed in: the launch fails and the next one goes on with the session it left (4.14)", async (t) => {
-  for (const code of ["MISSING_CREDENTIAL", "ACCOUNT_SIGN_IN_REQUIRED", "AUTH"]) {
+  for (const code of [
+    "MISSING_CREDENTIAL",
+    "ACCOUNT_SIGN_IN_REQUIRED",
+    "ACCOUNT_TOKEN_INVALID",
+    "AUTH",
+  ]) {
     const batches: BatchOptions[] = [];
     let result = signedOut(code);
     const ids = [S1, S2];
@@ -1963,6 +1968,7 @@ test("a turn that failed is reported with its class, and the next turn as newer 
   const codes: [string, string][] = [
     ["ACCOUNT_SIGN_IN_REQUIRED", "account"],
     ["QUOTA", "quota"],
+    ["ACCOUNT_QUOTA", "quota"],
     ["SERVER", "transient"],
     ["CONTEXT_WINDOW_EXCEEDED", "request"],
     ["toString", "unknown"],
