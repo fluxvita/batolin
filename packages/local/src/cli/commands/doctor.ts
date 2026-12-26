@@ -1409,6 +1409,14 @@ export async function doctorReport(
     const message = undeclaredSeatText(u, language);
     checks.push({ level: "info", code: "seat_undeclared", host: "local", message });
   }
+  // The old records could not be cleared of the values of start.env yet (4.8).
+  const old = local.old_values ?? null;
+  if (old !== null) {
+    const say = doctorWords(language);
+    const why = old.why === "space" ? ours(say("old_values_space", { n: old.mb })) : old.message;
+    const message = say("old_values", { why });
+    checks.push({ level: "info", code: "old_values", host: "local", message });
+  }
   // An open dsh that goes on with the plugin of another version (4.13).
   for (const { refused, message } of otherPlugins(language, local, VERSION)) {
     checks.push({

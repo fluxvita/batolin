@@ -17,7 +17,8 @@ import { LineDescriptions } from "./line-descriptions.ts";
 import { LineGoneNotes } from "./line-gone.ts";
 import { LineRemovals } from "./line-removals.ts";
 import { Messaging, type NewDelivery } from "./messaging.ts";
-import { MIGRATIONS } from "./schema.ts";
+import { MIGRATIONS, START_VALUES_INDEX } from "./schema.ts";
+import { StartValues, takeOutValues } from "./start-values.ts";
 import { UsageRecords, WAKES_KEPT_MS } from "./usage.ts";
 import { CloudHolds, WildcardNames } from "./wildcard-names.ts";
 import { WindowListens } from "./window-listens.ts";
@@ -173,6 +174,8 @@ export class Store {
   readonly lineGone: LineGoneNotes;
   /** The conversations that wait for their messages in their window (4.11). */
   readonly windowListens: WindowListens;
+  /** The digests in the place of start.env's values, and clearing the old values away (4.8). */
+  readonly startValues: StartValues;
   /** The launcher's records (4.8). */
   readonly launcher: LauncherRecords;
   /** Subscriptions, caps, deliveries and host tags (4.4, 4.6, 4.10). */
@@ -217,7 +220,8 @@ export class Store {
     this.db = db;
     this.now = now;
     this.identities = new Identities(db, now);
-    this.launcher = new LauncherRecords(db);
+    this.startValues = new StartValues(db);
+    this.launcher = new LauncherRecords(db, this.startValues.digest);
     this.joins = new Joins(db);
     this.lineGone = new LineGoneNotes(db);
     this.windowListens = new WindowListens(db);
@@ -273,13 +277,27 @@ export class Store {
    * with the reason; the local process then refuses to start.
    */
   static open(path: string, options: StoreOptions = {}): Store {
+    let isNew = false;
     const db = openDatabase(path, {
       migrations: MIGRATIONS,
+      beforeMigrate: (raw) => {
+        const { user_version } = raw.prepare("PRAGMA user_version").get() as Record<string, number>;
+        isNew = user_version === 0;
+      },
       ...(options.fullfsync === undefined ? {} : { fullfsync: options.fullfsync }),
       afterCheck: () => storeFaults.afterCheck?.(),
+      withMigration: (raw, v) => {
+        if (v === START_VALUES_INDEX + 1) takeOutValues(raw, isNew);
+      },
       midMigration: (v) => storeFaults.midMigration?.(v),
     });
-    return new Store(db, options.now ?? Date.now);
+    try {
+      db.exec("PRAGMA secure_delete = OFF");
+      return new Store(db, options.now ?? Date.now);
+    } catch (error) {
+      db.close();
+      throw error;
+    }
   }
 
   close(): void {

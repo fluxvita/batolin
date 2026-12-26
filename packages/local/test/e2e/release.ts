@@ -62,14 +62,11 @@ export function released(root: string, tag: string): string {
   const commit = checkedCommit(tag, commitOf(tag));
   const dir = join(root, tag);
   mkdirSync(dir);
-  const tar = execFileSync(
-    "git",
-    ["-C", REPO, "archive", commit, "packages/local/src", "packages/local/package.json"].concat(
-      "packages/protocol",
-    ),
-    { maxBuffer: 64 * 1024 * 1024 },
-  );
-  execFileSync("tar", ["-x", "-C", dir], { input: tar });
+  // By a file: tar may be done before it has read a pipe to its end, which then breaks.
+  const tar = join(root, `${tag}.tar`);
+  const paths = ["packages/local/src", "packages/local/package.json", "packages/protocol"];
+  execFileSync("git", ["-C", REPO, "archive", "-o", tar, commit, ...paths]);
+  execFileSync("tar", ["-xf", tar, "-C", dir]);
   // As pnpm links it.
   const link = join(dir, "packages/local/node_modules/@fluxvita/batolin-protocol");
   mkdirSync(dirname(link), { recursive: true });

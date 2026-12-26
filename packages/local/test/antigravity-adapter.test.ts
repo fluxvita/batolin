@@ -1099,3 +1099,34 @@ test("a resume that throws, at once or after its wait, can be tried again", asyn
   await assert.rejects(r.adapter.onEvent(relaunch), /no such thing 3/);
   await r.done();
 });
+
+// Fails if what a message's batch throws ends the adapter, and its other seats' turns with it (#919);
+// if the message is not told to have failed; or if one the session had is sent again.
+test("a batch that throws: failed before the session has its message, not after", async () => {
+  const prompts: string[] = [];
+  const acks: unknown[] = [];
+  const result = { conversationId: C1, status: "SUCCESS", exit: 0, signal: null };
+  const r = await rig(
+    (op, params) => {
+      if (op === "inbox.ack") acks.push([params["ids"], params["stage"], params["reason"]]);
+      return op === "adapter.claim" ? { instance: "1.1" } : null;
+    },
+    Date.now,
+    {
+      runBatch: async (o) => {
+        prompts.push(o.prompt);
+        if (o.prompt === "before") throw new Error("lost");
+        o.onInit?.(C1, null);
+        if (o.prompt === "after") throw new Error("lost");
+        return { ...result, timedOut: false, error: null };
+      },
+    },
+  );
+  r.set({ listed: true, conversations: [conv(C1, "default:fe")] });
+  await r.adapter.scanOnce();
+  for (const id of ["before", "after", "m3"]) await r.adapter.onEvent(turn(id));
+  for (let i = 0; i < 100 && prompts.length < 3; i++) await tick();
+  await r.done();
+  assert.deepEqual(prompts, ["before", "after", "m3"]);
+  assert.deepEqual(acks, [[["before"], "failed", "not_started"]]);
+});

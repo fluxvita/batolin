@@ -257,7 +257,8 @@ export function fakeAcp(t: TestContext, scenario: Scenario = {}) {
   const read = <T>(key: string): T[] => {
     const file = join(dir, "record.jsonl");
     if (!existsSync(file)) return [];
-    const rows = readFileSync(file, "utf8").trim().split("\n");
+    // The last line may be half written yet: it counts once it is ended.
+    const rows = readFileSync(file, "utf8").split("\n").slice(0, -1);
     return rows
       .map((l) => (JSON.parse(l) as Record<string, T>)[key])
       .filter((r) => r !== undefined);
