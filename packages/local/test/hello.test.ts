@@ -367,6 +367,25 @@ describe("an adapter's default_account (4.14)", () => {
   });
 });
 
+describe("where a host's program is (4.14 exe_paths)", () => {
+  // Fails if one that fits nearly any program is taken, or a declaration with one loses it.
+  it("the last steps of a path, two of them named", () => {
+    const with_ = (exe_paths: unknown) => ({
+      ...FULL,
+      host_process: { ...FULL.host_process, exe_paths },
+    });
+    for (const good of [["claude/versions/*"], ["*/a/b"], ["a/b"], []])
+      assert.deepEqual(hello(with_(good)).adapter?.host_process.exe_paths, good);
+    for (const bad of [
+      ...["*", "a/*", "*/*/a", "/a/b", "a//b", "a/b/", "a/../b", "./a/b", "a/**/b", "a/b*", ""],
+      `a/${"b".repeat(255)}`,
+    ])
+      refused(with_([bad]), /adapter\.host_process\.exe_paths/);
+    refused(with_(Array.from({ length: 9 }, (_, i) => `a/b${i}`)), /more than 8/);
+    refused(with_("a/b"), /exe_paths/);
+  });
+});
+
 describe("an adapter's start_options and host_process.include_args (4.14)", () => {
   // Fails if a declaration without them gains them, a declared list is lost, or a list that is
   // not distinct non-empty strings is accepted.

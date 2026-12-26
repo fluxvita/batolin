@@ -33,6 +33,8 @@ export const en = {
     "A line is a group of sessions that message each other, for example one per project. Its name as the other computer has it; Enter alone for none now.",
   lines_later: "Later: batolin device lines add <line>",
   none_now: "none now",
+  which_more: "Which other lines does this computer take part in? In already: {lines}",
+  none_more: "none more",
 
   computers: "Several computers",
   lines: "Lines",
@@ -61,6 +63,7 @@ export const en = {
   joined: "this computer has joined the hub",
   part_in: "this computer takes part in {lines}",
   none_added: "No line added",
+  none_added_more: "No line added: this computer takes part in {lines}",
   any_time: "batolin device lines add <line> any time",
   looking: "Looking for hubs on the local network…",
   none_answered: "none answered",
@@ -124,6 +127,8 @@ export const zh: Chinese<typeof en> = {
   ],
   lines_later: ["8f17caa7", "以后再加：batolin device lines add <line>"],
   none_now: ["c8e75457", "现在一条都不参加"],
+  which_more: ["f676d6c9", "还要参加哪些 line？已经参加了：{lines}"],
+  none_more: ["0bd32ee2", "不再参加别的"],
 
   computers: ["cb292156", "几台电脑一起用"],
   lines: ["3b26a542", "line"],
@@ -157,6 +162,7 @@ export const zh: Chinese<typeof en> = {
   joined: ["e34e8042", "这台电脑已加入中枢"],
   part_in: ["7906a1e9", "这台电脑参加了 {lines}"],
   none_added: ["3ed9a78b", "没有加 line"],
+  none_added_more: ["a025e90a", "没有再加：这台电脑参加着 {lines}"],
   any_time: ["dab6c7f0", "随时可以加：batolin device lines add <line>"],
   looking: ["2968cd86", "在局域网里找中枢…"],
   none_answered: ["90bab06c", "没有中枢回应"],

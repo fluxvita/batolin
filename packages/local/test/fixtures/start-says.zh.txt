@@ -54,8 +54,16 @@ install_dsh: 。安装它：npm install --global @deepseek-ai/dsh
 exe_not_there: dsh：/opt/bin/dsh 不存在
 exe_gone: dsh：一直在用的 /opt/bin/dsh 不见了，重新找过
 setting: 设置 ~/.claude
-account_in: ~/.claude：在用；hook added；skill unchanged；batolin 的命令已允许
-account_taken: ~/.claude：开始用；hook added；skill unchanged；batolin 的命令没能允许
+did_added: 已加上
+did_replaced: 已换成新的
+did_removed: 已去掉
+did_unchanged: 没有变
+did_skipped: 跳过了
+did_failed: 没装上
+did_declined: 没有加，照你选的
+did_occupied: 没有动，那里已经有别的东西
+account_in: ~/.claude：在用；hook 已加上；skill 没有变；batolin 的命令已允许
+account_taken: ~/.claude：开始用；hook 已加上；skill 没有变；batolin 的命令没能允许
 allowed: ；batolin 的命令已允许
 not_allowed: ；batolin 的命令没能允许
 odd: （不像账号目录）
@@ -142,6 +150,8 @@ a_line: line 是一组互相发消息的会话，比如一个项目一条。
 line_typed: line 是一组互相发消息的会话，比如一个项目一条。照另一台电脑上的名字写；现在不参加就直接回车。
 lines_later: 以后再加：batolin device lines add <line>
 none_now: 现在一条都不参加
+which_more: 还要参加哪些 line？已经参加了：team
+none_more: 不再参加别的
 computers: 几台电脑一起用
 lines: line
 on_cloud: 这台电脑登记在公网云端上，而这一步只管局域网中枢：什么都没有做
@@ -165,6 +175,7 @@ approve_later: 以后有电脑加入，用 batolin device approve 批准
 joined: 这台电脑已加入中枢
 part_in: 这台电脑参加了 team
 none_added: 没有加 line
+none_added_more: 没有再加：这台电脑参加着 team
 any_time: 随时可以加：batolin device lines add <line>
 looking: 在局域网里找中枢…
 none_answered: 没有中枢回应

@@ -619,9 +619,15 @@ class Step {
     this.did(this.say("joined"), !joined);
 
     this.single = "batolin device lines add <line>";
-    const wanted = await this.wantedLines();
+    const { wanted, here, all } = await this.wantedLines();
     if (wanted.length === 0) {
-      this.o.steps.step(this.say("none_added"), [this.say("any_time")]);
+      // In all of them: said already.
+      if (all) return;
+      const lines = inARow(here, this.o.language);
+      this.o.steps.step(
+        here.length === 0 ? this.say("none_added") : this.say("none_added_more", { lines }),
+        [this.say("any_time")],
+      );
       return;
     }
     this.single = `batolin device lines add ${wanted.join(" ")}`;
@@ -663,10 +669,14 @@ class Step {
 
   /**
    * The lines to take part in: chosen among the account's (line.available), none at first; typed
-   * when the hub does not know the request (an older one) or lists none.
+   * when the hub does not know the request (an older one) or lists none. With those it takes part in
+   * already, named in the question (#898); `all`: there is no other.
    */
-  private async wantedLines(): Promise<string[]> {
-    const { lines: here } = await cloudLines(this.ctx, await this.ctx.connect(), this.o.language);
+  private async wantedLines(): Promise<{ wanted: string[]; here: string[]; all: boolean }> {
+    const joined = await cloudLines(this.ctx, await this.ctx.connect(), this.o.language);
+    const here = joined.lines.map(visible);
+    const lines = inARow(here, this.o.language);
+    const more = here.length > 0;
     let listed: string[] = [];
     try {
       const r = await this.control("line.available");
@@ -680,27 +690,29 @@ class Step {
     if (listed.length === 0) {
       const name = await this.lineName(
         {
-          title: this.say("which_line"),
+          title: more ? this.say("which_more", { lines }) : this.say("which_line"),
           before: [this.say("line_typed")],
           after,
         },
         "",
       );
-      return name === "" || here.includes(name) ? [] : [name];
+      return { wanted: name === "" || here.includes(name) ? [] : [name], here, all: false };
     }
     const rest = listed.filter((l) => !here.includes(l));
     if (rest.length === 0) {
-      this.o.steps.step(this.say("lines"), [
-        this.say("part_in_all", { lines: inARow(here.map(visible), this.o.language) }),
-      ]);
-      return [];
+      this.o.steps.step(this.say("lines"), [this.say("part_in_all", { lines })]);
+      return { wanted: [], here, all: true };
     }
     const picked = await this.d.chooseSome(
-      { title: this.say("which_lines"), before: [this.say("a_line")], after },
+      {
+        title: more ? this.say("which_more", { lines }) : this.say("which_lines"),
+        before: [this.say("a_line")],
+        after,
+      },
       rest.map((label) => ({ label, selected: false })),
-      this.say("none_now"),
+      this.say(more ? "none_more" : "none_now"),
     );
     if (picked === null) throw new GaveUp();
-    return picked.map((i) => rest[i] as string);
+    return { wanted: picked.map((i) => rest[i] as string), here, all: false };
   }
 }

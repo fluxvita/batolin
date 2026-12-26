@@ -54,6 +54,14 @@ install_dsh: ; install it: npm install --global @deepseek-ai/dsh
 exe_not_there: dsh: /opt/bin/dsh is not there
 exe_gone: dsh: /opt/bin/dsh, used until now, is not there any more: looked for again
 setting: Setting up ~/.claude
+did_added: added
+did_replaced: replaced
+did_removed: removed
+did_unchanged: unchanged
+did_skipped: skipped
+did_failed: failed
+did_declined: declined
+did_occupied: occupied
 account_in: ~/.claude: in; hook added; skill unchanged; batolin's commands allowed
 account_taken: ~/.claude: taken in; hook added; skill unchanged; batolin's commands not allowed
 allowed: ; batolin's commands allowed
@@ -142,6 +150,8 @@ a_line: A line is a group of sessions that message each other, for example one p
 line_typed: A line is a group of sessions that message each other, for example one per project. Its name as the other computer has it; Enter alone for none now.
 lines_later: Later: batolin device lines add <line>
 none_now: none now
+which_more: Which other lines does this computer take part in? In already: team
+none_more: none more
 computers: Several computers
 lines: Lines
 on_cloud: this computer is registered with a public cloud: this step is for a hub on the local network only, nothing done
@@ -165,6 +175,7 @@ approve_later: batolin device approve approves one that joins later
 joined: this computer has joined the hub
 part_in: this computer takes part in team
 none_added: No line added
+none_added_more: No line added: this computer takes part in team
 any_time: batolin device lines add <line> any time
 looking: Looking for hubs on the local network…
 none_answered: none answered

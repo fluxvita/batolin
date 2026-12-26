@@ -47,7 +47,7 @@ import {
   sameStart,
   startText,
 } from "./process-start.ts";
-import { ancestors, namedAsHost, type ProcessSnapshots } from "./proctree.ts";
+import { ancestors, isNamedOrAt, type ProcessSnapshots } from "./proctree.ts";
 import { SessionTitles } from "./session-titles.ts";
 import { IDLE_SETTLE_MS, type States } from "./states.ts";
 import type { Identities, InstanceRecord, RecordedSession } from "./store/identities.ts";
@@ -1779,7 +1779,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       known.delete(pid);
       ended.add(pid);
     }
-    const exe = this.o.declarations.get(host)?.host_process.exe ?? [];
+    const hostProcess = this.o.declarations.get(host)?.host_process ?? { exe: [] };
     const own = new Set(ancestors(table, process.pid));
     let left = 0;
     // Which sessions are in each is of now (they come and go): in none that is not reported now.
@@ -1799,7 +1799,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       } else if (ended.has(pid)) continue;
       if (e === undefined || e.uid !== (process.geteuid?.() ?? -1) || own.has(pid)) continue;
       // Without its command line, by the executable alone.
-      if (!namedAsHost(e.exe, commands.get(pid)?.args ?? "", exe)) continue;
+      if (!isNamedOrAt(e.exe, commands.get(pid)?.args ?? "", hostProcess)) continue;
       if (known.size >= SESSION_PROCESSES_MAX) left += 1;
       else known.set(pid, { start: e.start, sessions });
     }

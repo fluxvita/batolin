@@ -47,6 +47,11 @@ export interface AdapterDeclaration {
     exclude_args: string[];
     resident_args: string[];
     /**
+     * 4.14 `exe_paths`, optional: the ends of paths its program is at (`claude/versions/*`), for one
+     * whose name is not the host's. Matching either this or `exe` is enough.
+     */
+    exe_paths?: string[];
+    /**
      * 4.14 `include_args`, optional: when non-empty, a process of `exe` counts as this host's only
      * if its arguments hold one of these (a host run by a general interpreter, dsh under `node`).
      * Kept absent when the declaration leaves it out.
@@ -220,6 +225,35 @@ function optionalStrings(
   const list = stringArray(object[key], field);
   if (new Set(list).size !== list.length) throw bad(`${field} lists a value twice`);
   return list;
+}
+
+/** The most `exe_paths`, and how long each may be: a guardrail. */
+const EXE_PATHS_MAX = 8;
+const EXE_PATH_BYTES = 256;
+
+/**
+ * adapter.host_process.exe_paths (4.14): each the last few steps of a path, two of them at least
+ * named, `*` for any one.
+ */
+function exePathsOf(hp: Record<string, unknown>): string[] | undefined {
+  const field = "adapter.host_process.exe_paths";
+  const paths = optionalStrings(hp, "exe_paths", field);
+  if (paths === undefined) return undefined;
+  if (paths.length > EXE_PATHS_MAX) throw bad(`${field} has more than ${EXE_PATHS_MAX}`);
+  const wrong = paths.find((path) => {
+    const steps = path.split("/");
+    return (
+      Buffer.byteLength(path) > EXE_PATH_BYTES ||
+      steps.some((s) => ["", ".", ".."].includes(s) || (s.includes("*") && s !== "*")) ||
+      steps.filter((s) => s !== "*").length < 2
+    );
+  });
+  if (wrong !== undefined) {
+    throw bad(
+      `${field} has ${echo(wrong)}: the last steps of a path, two of them named at least, * for any one`,
+    );
+  }
+  return paths;
 }
 
 /** adapter.host_process.scripts (4.14): each key one of `exe`, each with its scripts. */
@@ -396,6 +430,7 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
   };
   const includeArgs = optionalStrings(hp, "include_args", "adapter.host_process.include_args");
   const scripts = scriptsOf(hp, hostProcess.exe);
+  const exePaths = exePathsOf(hp);
   const multi = optionalStrings(
     hp,
     "multi_session_args",
@@ -532,6 +567,7 @@ export function parseAdapter(value: unknown): AdapterDeclaration {
     host,
     host_process: {
       ...hostProcess,
+      ...(exePaths === undefined ? {} : { exe_paths: exePaths }),
       ...(includeArgs === undefined ? {} : { include_args: includeArgs }),
       ...(scripts === undefined ? {} : { scripts }),
       ...(multi === undefined ? {} : { multi_session_args: multi }),

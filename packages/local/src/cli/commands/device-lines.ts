@@ -18,7 +18,7 @@ import {
 import { type Command, EXIT, UsageError } from "../command.ts";
 import type { WaitDeps } from "../proposal-wait.ts";
 import { shownUpstream } from "../proposal-wait.ts";
-import { inARow } from "../words/catalogue.ts";
+import { inARow, ours } from "../words/catalogue.ts";
 import { type LinesWords, linesWords } from "../words/lines.ts";
 import { operator } from "./account.ts";
 
@@ -26,14 +26,16 @@ export const deviceLines: Command = {
   name: "device lines",
   summary: "list the lines on the cloud or LAN hub this device takes part in",
   usage: "batolin device lines",
+  chinese: true,
   async run(ctx, { positionals }) {
-    if (positionals.length > 0) throw new UsageError("takes no arguments (add or remove a line)");
+    const [language, out] = [await ctx.language("stderr"), await ctx.language("stdout")];
+    if (positionals.length > 0) throw new UsageError(linesWords(language)("no_arguments"));
     // Operators only: refused in a session from its environment first (4.13).
     const client = await operator(ctx, "batolin device lines");
-    const { lines } = await cloudLines(ctx, client, "en");
+    const { lines } = await cloudLines(ctx, client, language);
     ctx.emit({ lines }, () =>
       lines.length === 0
-        ? `this device takes part in no line on ${upstreamForEnv(ctx.env)}`
+        ? linesWords(out)("in_none", { at: ours(shownUpstream(upstreamForEnv(ctx.env), out)) })
         : lines.join("\n"),
     );
     return EXIT.ok;
