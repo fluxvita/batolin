@@ -15870,6 +15870,17 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
             },
           ],
           [
+            "remote-no-device",
+            {
+              seat: "remote-no-device",
+              host: "claude-code",
+              user: "alice",
+              state: "unknown",
+              remote_reason: "hub_offline",
+              instance: null,
+            },
+          ],
+          [
             "headless",
             { seat: "headless", host: "acp-headless", user: "alice", state: "idle", instance: "4" },
           ],
@@ -15900,6 +15911,15 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           false,
         );
         assert.equal(
+          canShowSeatConversation(states.get("remote-no-device"), {
+            localDevice: "my-mac",
+            me: "alice",
+            adapters,
+          }),
+          false,
+          "a remote seat carrying remote_reason without device_name must not show a local conversation link",
+        );
+        assert.equal(
           canShowSeatConversation(states.get("headless"), {
             localDevice: "my-mac",
             me: "alice",
@@ -15925,12 +15945,37 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
               ts: "2026-12-26T06:10:00.000Z",
               from: { kind: "person", name: "alice" },
               subject: "seat.dev",
-              also_to: ["ui", "remote-worker", "headless"],
+              also_to: ["ui", "remote-worker", "remote-no-device", "headless"],
               refs: [],
               body: "Verify release bundle",
             },
           ],
+          [
+            "m2",
+            {
+              id: "m2",
+              line: "my-fleet",
+              ts: "2026-12-26T06:10:30.000Z",
+              from: { kind: "person", name: "alice" },
+              subject: "seat.dev",
+              reply_to: "m1",
+              refs: [],
+              body: "Follow-up note without turn_ended",
+            },
+          ],
         ]);
+        let allMessagesScans = 0;
+        const trackedAllMessages = {
+          get size() {
+            return allMessages.size;
+          },
+          get: (k: string) => allMessages.get(k),
+          has: (k: string) => allMessages.has(k),
+          values: () => {
+            allMessagesScans += 1;
+            return allMessages.values();
+          },
+        };
         const turnEndedMessages: TurnEndedStore = new Map();
         const openedTranscripts: string[] = [];
 
@@ -15949,7 +15994,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
               adapters,
               deliveries: new Map(),
               turnEndedMessages,
-              allMessages: allMessages as never,
+              allMessages: trackedAllMessages as never,
               rules: null,
               localDevice: "my-mac",
               me: "alice",
@@ -15964,8 +16009,20 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           );
         };
 
-        // Initial render before turn_ended: bubble mounted via keyedList with zero turn_ended lines.
+        // Initial render before turn_ended (even when another message ID has turn_ended): zero scans of allMessages!
+        recordTurnEnded(turnEndedMessages, {
+          messageId: "m-other-thread",
+          line: "my-fleet",
+          seat: "dev",
+          instance: "i0",
+          ts: "2026-12-26T06:00:00.000Z",
+        });
         renderNow();
+        assert.equal(
+          allMessagesScans,
+          0,
+          "messages without a turn_ended record must not copy or scan allMessages",
+        );
         const threadBtns = () =>
           dom.findAll(
             dom.el("thread-body"),
@@ -15973,8 +16030,8 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           );
         assert.equal(threadBtns().length, 0);
 
-        // Record turn_ended for all 4 recipients: only local transcript-capable own seats (`dev`, `ui`) appear in place!
-        for (const s of ["dev", "ui", "remote-worker", "headless"]) {
+        // Record turn_ended for all 5 recipients: only local transcript-capable own seats (`dev`, `ui`) appear in place!
+        for (const s of ["dev", "ui", "remote-worker", "remote-no-device", "headless"]) {
           const rec = extractTurnEndedLogRecord({
             type: "turn_ended",
             line: "my-fleet",
@@ -15987,6 +16044,11 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           recordTurnEnded(turnEndedMessages, rec);
         }
         renderNow();
+        assert.equal(
+          allMessagesScans,
+          1,
+          "only m1 (with an eligible local turn_ended) copies allMessages; m2 does not",
+        );
         assert.deepEqual(
           threadBtns().map((b) => b.attrs["data-turn-ended-seat"]),
           ["dev", "ui"],
