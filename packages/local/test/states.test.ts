@@ -32,6 +32,8 @@ async function setup(
   options: {
     declared?: string | null;
     launched?: boolean;
+    /** Its host takes each batch in a process of its own (4.14 `instances`). */
+    perBatch?: boolean;
     signals?: Signals;
     accountRefOf?: (host: string, env: Record<string, string>) => string | null;
   } = {},
@@ -58,6 +60,7 @@ async function setup(
     testDeclaration("claude-code", {
       permission_modes: ["auto", "bypassPermissions"],
       skip_permission_modes: ["bypassPermissions"],
+      ...(options.perBatch === true ? { instances: "per_batch" as const } : {}),
     }),
   );
   const states = new States({
@@ -797,6 +800,33 @@ describe("a seat that skips confirmation (4.11)", () => {
       "turn",
     ]);
     assert.deepEqual(degraded(claimed.w), []);
+  });
+
+  // Fails if a host whose batches each go to a process of their own loses its push by any of the
+  // ways to tell the mode, or by what an earlier version judged.
+  it("not of a per_batch host, whatever says the mode", async (t) => {
+    const report = { capabilities: { push: CC.push, confirms: CC.confirms } };
+    for (const [what, more] of [
+      ["declared", { declared: "bypassPermissions", launched: true }],
+      ["hook", {}],
+      ["blocked", {}],
+      ["judged before", {}],
+    ] as const) {
+      const s = await setup(t, { perBatch: true, ...more });
+      if (what === "judged before") {
+        s.w.store.identities.setSkipsConfirmation(s.instance.seq, "skip_permission_declared");
+      }
+      s.fromAdapter("idle", { host_state: "idle" }, report);
+      if (what === "hook") s.fromHook({ permission_mode: "bypassPermissions" });
+      s.states.pushed("default", "dev");
+      if (what === "blocked") s.fromAdapter("waiting");
+      s.fromAdapter("idle", { host_state: "idle" }, report);
+      const now = s.w.store.identities.instance(s.instance.seq);
+      assert.deepEqual(now?.capabilities.push, CC.push, what);
+      assert.equal(s.states.view("default", "dev")?.skipsConfirmation, false, what);
+      const judged = degraded(s.w).filter((r) => String(r).startsWith("skip_permission"));
+      assert.deepEqual(judged, [], what);
+    }
   });
 
   /** dev idle, or as `first` says, when the first push goes; then `then` after `ms`. */
