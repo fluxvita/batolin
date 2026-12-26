@@ -30,6 +30,9 @@ const HUB = [
   { action: "line.removed", at, line: "team" },
   { action: "newer.kind", at },
 ];
+const INVITES = ["waiting", "accepted", "declined", "expired"].map((what) => ({
+  ...{ action: `invite.${what}`, at, account: "lan:bob", line: "ops" },
+}));
 const CLOUD = [
   ...["passkey.added", "passkey.removed", "passkey.reset", "passkey.counter_regressed"].map(
     (action) => ({ action, at }),
@@ -40,7 +43,7 @@ const CLOUD = [
 
 test("every notice, line for line", () => {
   const drawn = (["en", "zh"] as const).map((language) => {
-    const text = `${noticesText(HUB, "the hub", language)}\n${noticesText(CLOUD, "the cloud", language)}`;
+    const text = `${noticesText(HUB, "the hub", language)}\n${noticesText(INVITES, "the hub", language)}\n${noticesText(CLOUD, "the cloud", language)}`;
     const file = new URL(`fixtures/notices.${language}.txt`, import.meta.url);
     if (process.env["BATOLIN_TEST_WRITE"] === "1") writeFileSync(file, text);
     assert.equal(text, readFileSync(file, "utf8"), language);

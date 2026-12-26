@@ -16,6 +16,7 @@ import type { CloudStatus, ConnectResult } from "../cloud/cloud-link.ts";
 import type { Upstream } from "../cloud/deployment.ts";
 import type { Registering } from "../cloud/existing.ts";
 import { isUnknownUser } from "../cloud/parties.ts";
+import type { WaitingInvite } from "../cloud/waiting-invites.ts";
 import { type Config, checkAgainstAdapter } from "../protocol/config.ts";
 import type { AdapterDeclaration } from "../protocol/hello.ts";
 import { compareVersions } from "../semver.ts";
@@ -99,6 +100,8 @@ export interface LocalStatus {
   stopped_removals?: { line: string; after: RemovalStep; why: string }[];
   /** Operators only: what the seats wrote to the person here (4.13, 0055): unread; waiting. */
   for_you?: ForYou;
+  /** Operators only: the invitations that wait for the person, on a LAN hub (5.11 "邀请"). */
+  invites?: WaitingInvite[];
   unclaimed_names?: UnclaimedName[];
   /** Operators only: batolin's plugins as the hosts' processes that run have them loaded (4.14). */
   host_plugins?: (HostPlugin & { host: string })[];

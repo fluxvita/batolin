@@ -96,6 +96,7 @@ import { isSession } from "../setup-run.ts";
 import { type SkillState, skillState } from "../skill.ts";
 import { startFailure, turnStopped, waitingForSession } from "../text.ts";
 import { paint, personLooks, signOf, waiting } from "../waiting.ts";
+import { waitingInviteLine, waitingInvites } from "../waiting-invites.ts";
 import { inARow, type Language, type Ours, ours } from "../words/catalogue.ts";
 import { en as doctorEnglish, doctorWords } from "../words/doctor.ts";
 import { hookState } from "./account.ts";
@@ -1366,6 +1367,15 @@ export async function doctorReport(
       code: "language_unknown",
       host: "local",
       message: say(`language_${what}`),
+    });
+  }
+
+  for (const i of waitingInvites(local)) {
+    checks.push({
+      level: "info",
+      code: "invite_waiting",
+      host: "local",
+      message: waitingInviteLine(i, language),
     });
   }
 

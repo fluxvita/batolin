@@ -73,6 +73,32 @@ export const SAMPLES: readonly Sample[] = [
       ],
     },
   },
+  {
+    what: "somebody without a computer invited, in place of an earlier invitation",
+    kind: "invite.create",
+    params: {
+      ...{ line: "team", bind: "lan:bob", prefix: "bob-", expires_in: 86_400, has_device: false },
+      replaces: { prefix: "b-", created: 1_799_990_000 },
+    },
+  },
+  {
+    what: "an invitation taken back",
+    kind: "invite.revoke",
+    params: { line: "team", user: "lan:bob" },
+  },
+  {
+    what: "an invitation accepted, this computer taking part",
+    kind: "invite.accept",
+    params: {
+      ...{ line: "ops", prefix: "alice-", inviter: { user: "lan:bob" } },
+      joining: { device: D, name: "laptop" },
+    },
+  },
+  {
+    what: "an invitation accepted, this computer having a line of that name",
+    kind: "invite.accept",
+    params: { line: "ops", prefix: "alice-", inviter: { user: "lan:bob" }, joining: null },
+  },
   { what: "a device revoked", kind: "device.revoke", params: who },
   {
     what: "a device with a long name, one that tries to pass for the page",

@@ -1,0 +1,275 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, it } from "node:test";
+import { bindable, freePort } from "../hub/ports.ts";
+import { type Device, type Devices, devices, PASS } from "./devices.ts";
+import { NOT_AMONG_FEW } from "./few.ts";
+import { CONFIRMED, connected, hubUp, joined, localsUp, PASSPHRASE, seat } from "./steps.ts";
+
+// Another person invited to a line on a LAN hub (5.11 "邀请", decision 0053), every part a process of
+// its own (devices.ts): box is julian's, the hub's computer; laptop is alice's.
+
+const NEW_PASS = [
+  { when: /New batolin passphrase for this computer: $/, type: PASS },
+  { when: /New batolin passphrase for this computer, again: $/, type: PASS },
+];
+const MINE = [{ when: PASSPHRASE, type: PASS }];
+interface Invites {
+  sent: { line: string; user: string; prefix: string }[];
+  received: { line: string; inviter: string; prefix: string }[];
+}
+const invites = (d: Device) => d.json<Invites>(["invite", "ls"]);
+const linesOf = async (d: Device) => (await d.json<{ lines: string[] }>(["device", "lines"])).lines;
+
+/** alice's account made on box; the pairing code. */
+async function added(box: Device): Promise<string> {
+  const { stdout } = await box.ok(["hub", "user", "add", "alice"], { answers: MINE });
+  return /\n {2}([0-9A-Z-]{92})\n/.exec(stdout)?.[1] ?? "";
+}
+
+async function paired(all: Devices, d: Device, at: string, code: string): Promise<string> {
+  const ran = await d.ok(["device", "join", "--lan", at, "--pair", "-", "--name", d.name], {
+    answers: [{ when: /not shown\): $/, type: code }, ...NEW_PASS],
+  });
+  await connected(all, d);
+  return ran.stdout + ran.stderr;
+}
+
+const shared = async (box: Device) => {
+  await box.ok(["line", "init", "team"]);
+  await box.ok(["line", "share", "team"], { answers: CONFIRMED });
+};
+const invited = (box: Device, ...more: string[]) =>
+  box.ok(["invite", "create", "team", "--to", "alice", ...more], { answers: MINE });
+
+/** `d` was told of an invitation, on any command of its person's. */
+const seesIt = (all: Devices, d: Device) =>
+  all.wait(`${d.name} sees the invitation`, async () => {
+    const { stdout } = await d.ok(["status"]);
+    return /lan:julian invites you to the line team, until .*invite accept team/.test(stdout)
+      ? true
+      : null;
+  });
+
+describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
+  // Fails if whoever is invited before their first computer is there is not told; if accepting does
+  // not bring this computer onto the line; if it opens anything by itself; or the owner is not told.
+  it("before the first computer joins; accepted there; nothing opened by it", {
+    timeout: 240_000,
+  }, async (t) => {
+    const all = devices(t);
+    const [box, laptop] = [all.device("box"), all.device("laptop")];
+    const port = await freePort("127.0.0.1");
+    await localsUp(all, [box, laptop]);
+    await hubUp(all, box, port);
+    await shared(box);
+    const nobody = await box.cli(["invite", "create", "team", "--to", "bob"], { answers: [] });
+    assert.notEqual(nobody.code, 0);
+    assert.match(
+      nobody.stderr,
+      /there is no account lan:bob on this hub: its administrator adds it/,
+    );
+    const code = await added(box);
+    const made = await invited(box);
+    assert.match(made.stderr, /lan:alice has no device yet/);
+    assert.match(made.stdout, /invited lan:alice to team\. They see it on their computers/);
+    assert.deepEqual(
+      (await invites(box)).sent.map((i) => [i.line, i.user, i.prefix]),
+      [["team", "lan:alice", "alice-"]],
+    );
+
+    await paired(all, laptop, `127.0.0.1:${port}`, code);
+    await seesIt(all, laptop);
+    const accepted = await laptop.ok(["invite", "accept", "team"], { answers: MINE });
+    assert.match(accepted.stderr, /WITHOUT ASKING YOU AGAIN/);
+    assert.match(accepted.stdout, /you take part in team, with this computer.*team:alice-<name>/s);
+    assert.deepEqual(await linesOf(laptop), ["team"]);
+    await all.wait("the owner is told", async () => {
+      const { stderr } = await box.ok(["invite", "ls"]);
+      return stderr.includes("lan:alice accepted your invitation to team") ? true : null;
+    });
+
+    const dev = await seat(box, "dev");
+    const hers = await all.wait("a seat of hers registered", async () => {
+      const r = await laptop.cli(["seat", "register", "team:alice-qa", "--json"]);
+      if (r.code !== 0) return null;
+      return { env: { BATOLIN_CREDENTIAL: JSON.parse(r.stdout)["credential"] as string } };
+    });
+    // Names outside her prefix are not hers; and neither reaches the other yet.
+    assert.notEqual((await laptop.cli(["seat", "register", "team:qa"])).code, 0);
+    // Taken here, refused by the hub: the sender is told, nothing arrives.
+    for (const [from, to, as, there] of [
+      [box, "alice-qa", dev, laptop],
+      [laptop, "dev", hers, box],
+    ] as const) {
+      const r = await from.cli(["send", to, "-", "--line", "team"], { ...as, input: "hello" });
+      const sender = to === "dev" ? "alice-qa" : "dev";
+      if (r.code === 0) {
+        await all.wait(`${sender} is told that it was refused`, async () => {
+          const got = await from.json<{ message: { body: string } }[]>([
+            ...["queue", sender, "--line", "team"],
+          ]);
+          return got.some((e) => /was refused.*not_allowed/.test(e.message.body)) ? true : null;
+        });
+      } else assert.match(r.stderr, /not_allowed|may reach/);
+      const arrived = await there.json<{ message: { body: string } }[]>([
+        ...["queue", to, "--line", "team"],
+      ]);
+      assert.ok(!arrived.some((e) => e.message.body === "hello"), `${to} has it`);
+    }
+    // Who else is there is not hers to see; what is hers, the owner sees.
+    const names = async (d: Device) =>
+      (await d.json<{ seat: string }[]>(["status", "team"])).map((s) => s.seat).sort();
+    assert.deepEqual(await names(laptop), ["alice-qa"]);
+    await all.wait("the owner sees her seat", async () =>
+      (await names(box)).includes("alice-qa") ? true : null,
+    );
+    all.done();
+  });
+
+  // Fails if a line of her own of that name is touched: joined, its seats outside the prefix would
+  // go, their messages with them (5.0).
+  it("a line of that name on her computer: left as it is, whenever it was made", {
+    timeout: 240_000,
+  }, async (t) => {
+    const all = devices(t);
+    const [box, laptop] = [all.device("box"), all.device("laptop")];
+    const port = await freePort("127.0.0.1");
+    await localsUp(all, [box, laptop]);
+    await hubUp(all, box, port);
+    await shared(box);
+    await paired(all, laptop, `127.0.0.1:${port}`, await added(box));
+    await invited(box);
+    await seesIt(all, laptop);
+    /** All there is on her own team. */
+    const own = async () => ({
+      seats: (await laptop.json<{ seat: string }[]>(["status", "team"])).map((s) => s.seat),
+      queued: (
+        await laptop.json<{ message: { body: string } }[]>(["queue", "ops", "--line", "team"])
+      ).map((e) => e.message.body),
+      rules: readFileSync(join(laptop.home, "lines", "team", "rules.json"), "utf8"),
+      lines: await linesOf(laptop),
+    });
+
+    // Made while the page is read, before the passphrase is typed.
+    let before: Awaited<ReturnType<typeof own>> | null = null;
+    const late = await laptop.cli(["invite", "accept", "team"], {
+      answers: [
+        {
+          when: PASSPHRASE,
+          type: async () => {
+            await laptop.ok(["line", "init", "team"]);
+            await seat(laptop, "ops");
+            const writer = await seat(laptop, "writer");
+            await laptop.ok(["send", "ops", "-", "--line", "team"], {
+              ...writer,
+              input: "keep me",
+            });
+            before = await own();
+            return PASS;
+          },
+        },
+      ],
+    });
+    assert.notEqual(late.code, 0);
+    assert.match(late.stderr, /not accepted: this computer has a line team of its own since/);
+    assert.ok(before !== null);
+    const { seats, queued, lines } = before as Awaited<ReturnType<typeof own>>;
+    assert.deepEqual([[...seats].sort(), queued, lines], [["ops", "writer"], ["keep me"], []]);
+    assert.deepEqual(await own(), before);
+    assert.equal((await invites(laptop)).received.length, 1, "still there to accept");
+
+    // Again: the person takes part, this computer does not.
+    const without = await laptop.ok(["invite", "accept", "team"], { answers: MINE });
+    assert.match(without.stderr, /"laptop" has a line "team" of its own already, so it does NOT/);
+    assert.match(without.stdout, /you take part in team, but this computer does not/);
+    assert.deepEqual(await own(), before);
+    const { collaborators } = await box.json<{ collaborators: { user: string }[] }>([
+      "collaborator",
+      "ls",
+      "team",
+    ]);
+    assert.deepEqual(
+      collaborators.map((c) => c.user),
+      ["lan:alice"],
+    );
+    all.done();
+  });
+
+  // Fails if an invitation is lost, or cannot be accepted, once the hub is on another computer.
+  it("made before the hub was handed over, accepted after", { timeout: 240_000 }, async (t) => {
+    const LAN = "192.168.77.1";
+    const all = devices(t);
+    const [box, desk, laptop] = ["box", "desk", "laptop"].map((n) => all.device(n)) as [
+      Device,
+      Device,
+      Device,
+    ];
+    const on = (await bindable("::1", 0)) ? "::1" : "127.0.0.2";
+    const ports = [await freePort("127.0.0.1", on), await freePort("127.0.0.1", on)] as const;
+    for (const d of [box, desk, laptop]) {
+      d.also("./one-lan.ts", { BL_E2E_LAN_ON: on, BL_E2E_LAN_PORT: String(ports[0]) });
+    }
+    await localsUp(all, [box, desk, laptop]);
+    await hubUp(all, box, ports[0], LAN);
+    await joined(all, box, desk, ports[0], LAN);
+    await shared(box);
+    await paired(all, laptop, `${LAN}:${ports[0]}`, await added(box));
+    await invited(box);
+    await seesIt(all, laptop);
+    await box.ok(["hub", "handover", "desk"], { answers: CONFIRMED });
+    await desk.ok(["hub", "accept", "--listen", `${LAN}:${ports[1]}`, "--same-user"], {
+      answers: CONFIRMED.slice(1),
+      ms: 60_000,
+    });
+    await all.wait("laptop at desk's", async () => {
+      const { cloud } = await laptop.json<{ cloud: { origin: string; state: string } }>([
+        "local",
+        "status",
+      ]);
+      return cloud.origin.endsWith(`:${ports[1]}`) && cloud.state === "connected" ? true : null;
+    });
+    await laptop.ok(["invite", "accept", "team"], { answers: MINE });
+    assert.deepEqual(await linesOf(laptop), ["team"]);
+    all.done();
+  });
+
+  it("turned down; taken back; and what is not there yet is said", {
+    timeout: 240_000,
+  }, async (t) => {
+    const all = devices(t);
+    const [box, laptop] = [all.device("box"), all.device("laptop")];
+    const port = await freePort("127.0.0.1");
+    await localsUp(all, [box, laptop]);
+    await hubUp(all, box, port);
+    await shared(box);
+    await paired(all, laptop, `127.0.0.1:${port}`, await added(box));
+    for (const [option, said] of [
+      [["--open", "dev"], /an invitation cannot open seats to each other yet/],
+      [["--wake"], /an invitation cannot open seats to each other yet/],
+      [["--bind", "lan:alice"], /on a LAN hub, --to <name> says who it is for/],
+    ] as const) {
+      const r = await box.cli(["invite", "create", "team", "--to", "alice", ...option]);
+      assert.equal(r.code, 2, r.stderr);
+      assert.match(r.stderr, said);
+    }
+    assert.deepEqual((await invites(box)).sent, []);
+    await invited(box);
+    await seesIt(all, laptop);
+    const declined = await laptop.ok(["invite", "decline", "team"]);
+    assert.match(declined.stdout, /you do not take part in team\. lan:julian is told/);
+    await all.wait("status says it no more", async () =>
+      (await laptop.ok(["status"])).stdout.includes("invites you") ? null : true,
+    );
+    const none = await laptop.cli(["invite", "accept", "team"], { answers: [] });
+    assert.match(none.stderr, /there is no invitation to team for you: batolin invite ls/);
+    const again = await invited(box, "--prefix", "al-");
+    assert.match(again.stderr, /names that begin with "al-"/);
+    assert.ok(again.stderr.includes("lan:alice declined your invitation to team"), again.stderr);
+    const back = await box.ok(["invite", "revoke", "team", "--to", "alice"], { answers: MINE });
+    assert.match(back.stdout, /the invitation of lan:alice to team is taken back/);
+    assert.deepEqual((await invites(laptop)).received, []);
+    all.done();
+  });
+});

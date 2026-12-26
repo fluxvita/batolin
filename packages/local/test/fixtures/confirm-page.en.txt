@@ -90,6 +90,53 @@ Proposal pppppppppppppppppppppp: user.reset
   their computers are told at once that you did this, and on which device
 proposal pppppppppppppppppppppp, user.reset
 
+# invite.create: somebody without a computer invited, in place of an earlier invitation
+Proposal pppppppppppppppppppppp: invite.create
+  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  on the device named:
+  │ "laptop"
+  invite lan:bob to the line "team"
+  their seats there get names that begin with "bob-"
+  they accept it on their own computer, until 2027-01-16 08:00
+  once they accept, you see their seats on this line, by name and state; their seats and yours still cannot write to each other
+  lan:bob has no device yet: they see the invitation once their first one has joined
+  it takes the place of the invitation you made at 2027-01-15 05:13 (names with "b-"), which is void then
+proposal pppppppppppppppppppppp, invite.create
+
+# invite.revoke: an invitation taken back
+Proposal pppppppppppppppppppppp: invite.revoke
+  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  on the device named:
+  │ "laptop"
+  take back the invitation of lan:bob to the line "team": they cannot accept it any more
+proposal pppppppppppppppppppppp, invite.revoke
+
+# invite.accept: an invitation accepted, this computer taking part
+Proposal pppppppppppppppppppppp: invite.accept
+  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  on the device named:
+  │ "laptop"
+  accept the invitation of lan:bob to the line "ops"
+  your seats there get names that begin with "alice-"
+  lan:bob sees your account's name, and your seats there with their state; you do not see anyone else's
+  nobody's seats and yours can write to each other yet. lan:bob can allow that later, and let such messages wake your sessions, WITHOUT ASKING YOU AGAIN
+  you can leave at any time: batolin line leave ops
+  this computer, "laptop", takes part in the line; another of yours: batolin device lines add ops, there
+proposal pppppppppppppppppppppp, invite.accept
+
+# invite.accept: an invitation accepted, this computer having a line of that name
+Proposal pppppppppppppppppppppp: invite.accept
+  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  on the device named:
+  │ "laptop"
+  accept the invitation of lan:bob to the line "ops"
+  your seats there get names that begin with "alice-"
+  lan:bob sees your account's name, and your seats there with their state; you do not see anyone else's
+  nobody's seats and yours can write to each other yet. lan:bob can allow that later, and let such messages wake your sessions, WITHOUT ASKING YOU AGAIN
+  you can leave at any time: batolin line leave ops
+  the computer "laptop" has a line "ops" of its own already, so it does NOT take part: that one stays as it is, with its seats and messages
+proposal pppppppppppppppppppppp, invite.accept
+
 # device.revoke: a device revoked
 Proposal pppppppppppppppppppppp: device.revoke
   proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15

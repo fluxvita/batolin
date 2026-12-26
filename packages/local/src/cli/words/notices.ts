@@ -6,6 +6,7 @@ import { type Chinese, type English, speaker } from "./catalogue.ts";
 
 export const en = {
   from_hub: "notices from the hub about your account:",
+  from_hub_plain: "notices from the hub:",
   from_cloud: "notices from the cloud about your account:",
   passkey_added: "a passkey was registered on your account",
   passkey_removed: "a passkey was removed from your account",
@@ -36,6 +37,13 @@ export const en = {
   by_device: " (confirmed on your device {device})",
   line_by_owner: "the line {line} was removed by its owner",
   line_removed: "the line {line} was removed (confirmed on your device {device})",
+  invite_waiting:
+    "{account} invites you to the line {line}: batolin invite accept {line}, or batolin invite decline {line}",
+  invite_accepted:
+    "{account} accepted your invitation to {line}. Their seats and yours cannot write to each other until you allow it in the line's rules.",
+  invite_declined: "{account} declined your invitation to {line}",
+  invite_expired:
+    "your invitation of {account} to {line} was not accepted in time. To ask again: batolin invite create {line} --to {name}",
   unknown: "notice {action}",
   not_you_hub:
     "if this was not you, look at your devices (batolin device list) and revoke one you do not know (batolin device revoke <name>)",
@@ -46,6 +54,7 @@ export const en = {
 
 export const zh: Chinese<typeof en> = {
   from_hub: ["3a9aa4ed", "中枢的通知，关于你的账号："],
+  from_hub_plain: ["6dfb3961", "中枢的通知："],
   from_cloud: ["601ae7f9", "云端的通知，关于你的账号："],
   passkey_added: ["105bec4d", "有一把通行密钥登记到了你的账号"],
   passkey_removed: ["cb167c48", "有一把通行密钥从你的账号里去掉了"],
@@ -81,6 +90,19 @@ export const zh: Chinese<typeof en> = {
   by_device: ["35c38969", "（在你的电脑 {device} 上确认的）"],
   line_by_owner: ["a242e35a", "line {line} 被它的所有者删除了"],
   line_removed: ["e1afefd6", "line {line} 被删除了（在你的电脑 {device} 上确认的）"],
+  invite_waiting: [
+    "a6ad62e0",
+    "{account} 邀请你参加 line {line}：接受用 batolin invite accept {line}，谢绝用 batolin invite decline {line}",
+  ],
+  invite_accepted: [
+    "a0ebbaf5",
+    "{account} 接受了你的邀请，参加了 line {line}。对方的席位和你的还不能互相发消息，要你在这条 line 的规则里放开",
+  ],
+  invite_declined: ["5abe2e47", "{account} 谢绝了你的邀请，没有参加 line {line}"],
+  invite_expired: [
+    "3370d32b",
+    "你给 {account} 的邀请过期了，对方没有及时接受，line {line}。要再邀请：batolin invite create {line} --to {name}",
+  ],
   unknown: ["b00f4668", "通知 {action}"],
   not_you_hub: [
     "ba939c2e",

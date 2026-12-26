@@ -76,10 +76,10 @@ const CHUNK_BYTES = 512 * 1024;
 
 /**
  * What a hand-over hands over, in this order (5.11: the accounts, the devices, the confirm keys'
- * public keys, the lines, the rules, the names, the prefixes held for wildcard seats, the
+ * public keys, the lines, the rules, the invitations, the names, the prefixes held for wildcard seats, the
  * subscriptions, the notices, the relay's queue). Not handed over: tokens and what only guards
  * against floods (access_tokens, dpop_jti, rate_counts, code_failures), what a LAN hub does not
- * use (device_authorizations, join_keys, invites), the joins waiting (they join again), the
+ * use (device_authorizations, join_keys), the joins waiting (they join again), the
  * proposals still pending (cancelled), the pairing codes (they carry this hub's certificate: the new
  * hub gives new ones), what each device last said of the hub's storage version
  * (lan_device_schemas: the new hub learns it from each next hello, 0040), and the databases' own
@@ -95,6 +95,7 @@ export const HANDED_OVER: readonly { db: "control" | "relay"; table: string; whe
   { db: "control", table: "lines" },
   { db: "control", table: "line_rules" },
   { db: "control", table: "collaborators" },
+  { db: "control", table: "invites" },
   { db: "control", table: "device_lines" },
   { db: "control", table: "names" },
   { db: "control", table: "name_holders" },

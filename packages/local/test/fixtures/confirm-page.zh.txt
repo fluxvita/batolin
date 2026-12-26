@@ -90,6 +90,53 @@
   对方的电脑会马上收到通知：是你做的，在哪台电脑上做的
 提案 pppppppppppppppppppppp，user.reset
 
+# invite.create: somebody without a computer invited, in place of an earlier invitation
+提案 pppppppppppppppppppppp：invite.create
+  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  邀请 lan:bob 参加 line "team"
+  对方在那里的席位，名字以 "bob-" 开头
+  对方在自己的电脑上接受，2027-01-16 08:00 之前有效
+  对方接受之后，你看得到对方在这条 line 上的席位：名字和状态；对方的席位和你的仍然不能互相发消息
+  lan:bob 还没有电脑：第一台加入之后，就看得到这份邀请
+  它顶替你在 2027-01-15 05:13 发的那份邀请（名字以 "b-" 开头），那份随即作废
+提案 pppppppppppppppppppppp，invite.create
+
+# invite.revoke: an invitation taken back
+提案 pppppppppppppppppppppp：invite.revoke
+  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  收回给 lan:bob 的邀请，line "team"：对方不能再接受它
+提案 pppppppppppppppppppppp，invite.revoke
+
+# invite.accept: an invitation accepted, this computer taking part
+提案 pppppppppppppppppppppp：invite.accept
+  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  接受 lan:bob 的邀请，参加 line "ops"
+  你在那里的席位，名字以 "alice-" 开头
+  lan:bob 看得到你的账号名，和你在那里的席位及其状态；你看不到任何别人的
+  现在，任何人的席位都不能和你的互相发消息。以后 lan:bob 可以放开，也可以让这些消息叫醒你的会话，而且不会再问你
+  你随时可以退出：batolin line leave ops
+  这台电脑 "laptop" 会参加这条 line；要让你的另一台也参加，在那台上执行 batolin device lines add ops
+提案 pppppppppppppppppppppp，invite.accept
+
+# invite.accept: an invitation accepted, this computer having a line of that name
+提案 pppppppppppppppppppppp：invite.accept
+  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  接受 lan:bob 的邀请，参加 line "ops"
+  你在那里的席位，名字以 "alice-" 开头
+  lan:bob 看得到你的账号名，和你在那里的席位及其状态；你看不到任何别人的
+  现在，任何人的席位都不能和你的互相发消息。以后 lan:bob 可以放开，也可以让这些消息叫醒你的会话，而且不会再问你
+  你随时可以退出：batolin line leave ops
+  电脑 "laptop" 上已经有一条自己的 line "ops"，所以它不参加：原来那条照旧，席位和消息都不变
+提案 pppppppppppppppppppppp，invite.accept
+
 # device.revoke: a device revoked
 提案 pppppppppppppppppppppp：device.revoke
   lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效

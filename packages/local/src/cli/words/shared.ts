@@ -187,6 +187,9 @@ export const en = {
   path_gone: "{path} is not there",
   path_owned: "{path} is owned by uid {uid}",
   path_writable: "{path} is writable by group or other (mode {mode})",
+
+  invites_you:
+    "{who} invites you to the line {line}, until {time}: batolin invite accept {line} (it says what that means first), or batolin invite decline {line}",
 } as const;
 
 export const zh: Chinese<typeof en> = {
@@ -427,6 +430,11 @@ export const zh: Chinese<typeof en> = {
   path_gone: ["8bbb8b42", "{path} 不存在"],
   path_owned: ["e87e307f", "{path} 属于别的用户（uid {uid}）"],
   path_writable: ["d45ba25f", "同组的人或者别的用户能改 {path}（权限 {mode}）"],
+
+  invites_you: [
+    "ec756ebe",
+    "{who} 邀请你参加 line {line}，{time} 之前有效。接受用 batolin invite accept {line}（会先说明接受意味着什么），谢绝用 batolin invite decline {line}",
+  ],
 };
 
 export const sharedWords = (language: Language) => speaker(en, zh, language);

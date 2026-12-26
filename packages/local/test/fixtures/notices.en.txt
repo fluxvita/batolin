@@ -16,6 +16,12 @@ batolin: !! 2026-12-26T10:00:00.000Z: the line “team” was removed by its own
 batolin: !! 2026-12-26T10:00:00.000Z: notice newer.kind
 batolin: !! if this was not you, look at your devices (batolin device list) and revoke one you do not know (batolin device revoke <name>)
 
+batolin: !! notices from the hub:
+batolin: !! 2026-12-26T10:00:00.000Z: lan:bob invites you to the line ops: batolin invite accept ops, or batolin invite decline ops
+batolin: !! 2026-12-26T10:00:00.000Z: lan:bob accepted your invitation to ops. Their seats and yours cannot write to each other until you allow it in the line's rules.
+batolin: !! 2026-12-26T10:00:00.000Z: lan:bob declined your invitation to ops
+batolin: !! 2026-12-26T10:00:00.000Z: your invitation of lan:bob to ops was not accepted in time. To ask again: batolin invite create ops --to bob
+
 batolin: !! notices from the cloud about your account:
 batolin: !! 2026-12-26T10:00:00.000Z: a passkey was registered on your account
 batolin: !! 2026-12-26T10:00:00.000Z: a passkey was removed from your account

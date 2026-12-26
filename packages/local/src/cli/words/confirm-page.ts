@@ -60,6 +60,28 @@ export const en = {
     "one of these they do not know: do not confirm; have them revoke it, or ask who has it",
   reset_told: "their computers are told at once that you did this, and on which device",
 
+  invite: "invite {user} to the line {line}",
+  invite_names: "their seats there get names that begin with {prefix}",
+  invite_until: "they accept it on their own computer, until {time}",
+  invite_then:
+    "once they accept, you see their seats on this line, by name and state; their seats and yours still cannot write to each other",
+  invite_no_device:
+    "{user} has no device yet: they see the invitation once their first one has joined",
+  invite_replaces:
+    "it takes the place of the invitation you made at {time} (names with {prefix}), which is void then",
+  uninvite: "take back the invitation of {user} to the line {line}: they cannot accept it any more",
+  accept: "accept the invitation of {user} to the line {line}",
+  accept_names: "your seats there get names that begin with {prefix}",
+  accept_seen:
+    "{user} sees your account's name, and your seats there with their state; you do not see anyone else's",
+  accept_later:
+    "nobody's seats and yours can write to each other yet. {user} can allow that later, and let such messages wake your sessions, WITHOUT ASKING YOU AGAIN",
+  accept_leave: "you can leave at any time: batolin line leave {line}",
+  accept_here:
+    "this computer, {device}, takes part in the line; another of yours: batolin device lines add {line}, there",
+  accept_not_here:
+    "the computer {device} has a line {line} of its own already, so it does NOT take part: that one stays as it is, with its seats and messages",
+
   revoke: "revoke a device, for good:",
   revoke_then:
     "its names on every line released, what the relay holds for it dropped, its token and its confirm key void",
@@ -207,6 +229,39 @@ export const zh: Chinese<typeof en> = {
   ],
   reset_unknown: ["a40de426", "其中有对方不认识的：不要确认；请对方先吊销它，或者问清是谁在用"],
   reset_told: ["bfe224b4", "对方的电脑会马上收到通知：是你做的，在哪台电脑上做的"],
+
+  invite: ["5c7ea12e", "邀请 {user} 参加 line {line}"],
+  invite_names: ["4d146be7", "对方在那里的席位，名字以 {prefix} 开头"],
+  invite_until: ["07a9a36d", "对方在自己的电脑上接受，{time} 之前有效"],
+  invite_then: [
+    "126034f3",
+    "对方接受之后，你看得到对方在这条 line 上的席位：名字和状态；对方的席位和你的仍然不能互相发消息",
+  ],
+  invite_no_device: ["ade43653", "{user} 还没有电脑：第一台加入之后，就看得到这份邀请"],
+  invite_replaces: [
+    "223d4191",
+    "它顶替你在 {time} 发的那份邀请（名字以 {prefix} 开头），那份随即作废",
+  ],
+  uninvite: ["04827fd3", "收回给 {user} 的邀请，line {line}：对方不能再接受它"],
+  accept: ["c66c5973", "接受 {user} 的邀请，参加 line {line}"],
+  accept_names: ["a452b0bb", "你在那里的席位，名字以 {prefix} 开头"],
+  accept_seen: [
+    "e1643988",
+    "{user} 看得到你的账号名，和你在那里的席位及其状态；你看不到任何别人的",
+  ],
+  accept_later: [
+    "3211e17c",
+    "现在，任何人的席位都不能和你的互相发消息。以后 {user} 可以放开，也可以让这些消息叫醒你的会话，而且不会再问你",
+  ],
+  accept_leave: ["66e1e8d7", "你随时可以退出：batolin line leave {line}"],
+  accept_here: [
+    "cde487b6",
+    "这台电脑 {device} 会参加这条 line；要让你的另一台也参加，在那台上执行 batolin device lines add {line}",
+  ],
+  accept_not_here: [
+    "22d6cc36",
+    "电脑 {device} 上已经有一条自己的 line {line}，所以它不参加：原来那条照旧，席位和消息都不变",
+  ],
 
   revoke: ["7a6e5ddb", "撤不回，吊销一台电脑："],
   revoke_then: [

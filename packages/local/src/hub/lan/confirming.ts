@@ -14,10 +14,16 @@
 import { createHash, randomBytes, verify } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
+import { quoted } from "../../names.ts";
 import type { DeviceConnection, LanOps } from "../device/server.ts";
 import { b64url, publicKey } from "../jws.ts";
 import { canonicalize } from "../proposals/jcs.ts";
-import type { HandoverParams, Proposals, StoredProposal } from "../proposals/proposals.ts";
+import {
+  type HandoverParams,
+  joiningDevice,
+  type Proposals,
+  type StoredProposal,
+} from "../proposals/proposals.ts";
 import { currentConfirmKey } from "./confirm-keys.ts";
 import { type ConfirmKind, confirmationPreimage } from "./confirm-preimage.ts";
 
@@ -106,7 +112,9 @@ export class Confirming implements LanOps {
    * round nor one for the other. Its second confirmation comes from the target device itself
    * (the one that then takes the hub over); the target's account may turn it down from any of its
    * devices. Once the administrator has confirmed, until the target confirms, the administrator
-   * may still reject it (5.11 "撤回": withdraw it), never confirm it again.
+   * may still reject it (5.11 "撤回": withdraw it), never confirm it again. An invite.accept with
+   * which a device joins the line is confirmed on that device alone (joiningDevice), and may be
+   * rejected on any of the account's.
    */
   private decidable(
     c: Pick<DeviceConnection, "user" | "device">,
@@ -127,6 +135,8 @@ export class Confirming implements LanOps {
       if (!first && !second && !withdrawing) return null;
       return this.o.proposals.confirmable(initiator, id);
     }
+    const joining = p === null ? null : joiningDevice(p.content);
+    if (kind === "confirm" && joining !== null && joining.device !== c.device) return null;
     return this.o.proposals.confirmable(user, id);
   }
 
@@ -222,6 +232,14 @@ export class Confirming implements LanOps {
     // Its account must be the one that may decide this proposal so now.
     const proposal = this.decidable(c, id, kind);
     if (proposal === null) {
+      const there = this.decidable(c, id);
+      const joining = there === null ? null : joiningDevice(there.content);
+      if (joining !== null) {
+        throw new ProtocolError(
+          "not_allowed",
+          `confirm this on ${quoted(joining.name)}, the computer that is to take part: batolin confirm ${id} there`,
+        );
+      }
       throw new ProtocolError("not_allowed", `this device's account may not decide ${id} now`);
     }
     // The nonce: this connection's for this proposal, unexpired, used once (either way).

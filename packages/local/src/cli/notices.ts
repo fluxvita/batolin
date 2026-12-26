@@ -15,7 +15,7 @@ import type { Language } from "./language.ts";
 import { ours } from "./words/catalogue.ts";
 import { noticeWords } from "./words/notices.ts";
 
-type Said = Record<"device" | "by" | "line" | "reason" | "account" | "code", string> & {
+type Said = Record<"device" | "by" | "line" | "typed" | "reason" | "account" | "code", string> & {
   lan: boolean;
 };
 
@@ -63,9 +63,28 @@ function saysOf(action: string, n: Said, say: ReturnType<typeof noticeWords>): s
     case "line.removed":
       return device === "" ? say("line_by_owner", { line }) : say("line_removed", { line, device });
     default:
+      return inviteSaid(action, n, say);
+  }
+}
+
+/** Of invitations (5.11 "邀请"): the other person's account, and the line, as it is typed. */
+function inviteSaid(action: string, n: Said, say: ReturnType<typeof noticeWords>): string | null {
+  const { account, typed: line } = n;
+  switch (action) {
+    case "invite.waiting":
+      return say("invite_waiting", { account, line });
+    case "invite.accepted":
+      return say("invite_accepted", { account, line });
+    case "invite.declined":
+      return say("invite_declined", { account, line });
+    case "invite.expired":
+      return say("invite_expired", { account, line, name: account.replace(/^lan:/, "") });
+    default:
       return null;
   }
 }
+const ofInvite = (n: Record<string, unknown>) =>
+  /^invite\.(?:waiting|accepted|declined|expired)$/.test(plain(n["action"]));
 
 /** Text without characters that are not seen as they are (as device names): nothing a
  * terminal would act on, nothing hidden. */
@@ -147,6 +166,7 @@ export function noticesText(
               ? ""
               : say(action === "user.reset" ? "by_their_device" : "by_device", { device: on }),
         line: inCurly(plain(n["line"])),
+        typed: plain(n["line"]),
         reason: plain(n["reason"]),
         account: plain(n["account"]),
         code: plain(n["check_code"]),
@@ -156,6 +176,10 @@ export function noticesText(
     );
     return `batolin: !! ${at}: ${what ?? say("unknown", { action })}`;
   });
+  // An invitation is nothing done to the account: no warning goes with it.
+  if (notices.every(ofInvite)) {
+    return [`batolin: !! ${say("from_hub_plain")}`, ...lines, ""].join("\n");
+  }
   return [
     `batolin: !! ${say(lan ? "from_hub" : "from_cloud")}`,
     ...lines,

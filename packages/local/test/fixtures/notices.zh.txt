@@ -16,6 +16,12 @@ batolin: !! 2026-12-26T10:00:00.000Z: line “team” 被它的所有者删除�
 batolin: !! 2026-12-26T10:00:00.000Z: 通知 newer.kind
 batolin: !! 不是你做的话：看看你有哪些电脑（batolin device list），把不认识的吊销（batolin device revoke <name>）
 
+batolin: !! 中枢的通知：
+batolin: !! 2026-12-26T10:00:00.000Z: lan:bob 邀请你参加 line ops：接受用 batolin invite accept ops，谢绝用 batolin invite decline ops
+batolin: !! 2026-12-26T10:00:00.000Z: lan:bob 接受了你的邀请，参加了 line ops。对方的席位和你的还不能互相发消息，要你在这条 line 的规则里放开
+batolin: !! 2026-12-26T10:00:00.000Z: lan:bob 谢绝了你的邀请，没有参加 line ops
+batolin: !! 2026-12-26T10:00:00.000Z: 你给 lan:bob 的邀请过期了，对方没有及时接受，line ops。要再邀请：batolin invite create ops --to bob
+
 batolin: !! 云端的通知，关于你的账号：
 batolin: !! 2026-12-26T10:00:00.000Z: 有一把通行密钥登记到了你的账号
 batolin: !! 2026-12-26T10:00:00.000Z: 有一把通行密钥从你的账号里去掉了
