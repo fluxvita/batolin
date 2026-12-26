@@ -103,6 +103,33 @@ describe("the page to confirm, in both languages (0054, 5.11)", () => {
     }
   });
 
+  // Fails if a space inside a name or a value goes with those of the page's own words: the page
+  // would show other than what is signed, and two names that differ in a space only would look alike.
+  it("names and values with full-width brackets and spaces are shown as they are", () => {
+    const name = "a （b） c ） （d";
+    const rules = '{"version":4,"$comment":"（x） y （ z ）","names":["dev"]}';
+    const content = (kind: string, params: object) => ({
+      ...contentOf({ what: "", kind, params: params as Record<string, unknown> }),
+      initiator: { user: "lan:alice", device: "x", device_name: name },
+    });
+    const line = { line: "team", previous: rules, rules, names_released: [] };
+    const joining = { device: "x", name: "e （f） g" };
+    for (const [c, values] of [
+      [content("device.revoke", { device: "k （l） m", device_name: name }), ["k （l） m"]],
+      [content("line.rules", line), [rules, rules]],
+      [content("line.create", { name: "team", rules, joining }), [rules, '"e （f） g"']],
+      [content("line.paint", { colour: "（red） or （ blue ）" }), ['"（red） or （ blue ）"']],
+    ] as const) {
+      for (const language of ["en", "zh"] as const) {
+        const page = confirmPage(c, language).join("\n");
+        for (const value of [`"${name}"`, ...values]) {
+          const times = values.filter((v) => v === value).length || 1;
+          assert.ok(page.split(value).length > times, `${language}: ${value} in\n${page}`);
+        }
+      }
+    }
+  });
+
   // Fails if a text of the page is drawn by no sample: nobody would have seen it in either language.
   it("every text is in a sample", () => {
     for (const [language, texts] of [
