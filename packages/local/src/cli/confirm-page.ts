@@ -196,6 +196,23 @@ export function confirmPage(content: Record<string, unknown>, language: Language
         ...neverConnectedLines(params["never_connected"], say),
       );
       break;
+    case "user.reset": {
+      const devices = Array.isArray(params["devices"]) ? params["devices"] : [];
+      const account = `lan:${text(params["name"])}`;
+      lines.push(
+        `  ${say("reset", { account })}`,
+        `  ${say("reset_ask")}`,
+        `  ${say("reset_void")}`,
+        `  ${say("reset_code")}`,
+        ...devices.flatMap((d: { device?: unknown; device_name?: unknown }) => [
+          ...nameLines(say("device_name"), d.device_name),
+          `  ${say("its_check_code", { code: text(checkCode(String(d.device))) })}`,
+        ]),
+        `  ${say("reset_unknown")}`,
+        `  ${say("reset_told")}`,
+      );
+      break;
+    }
     case "device.revoke":
       lines.push(
         `  ${say("revoke")}`,

@@ -43,6 +43,8 @@ export interface LanDevice {
   networkId: string;
   /** This device's id (cloud.json's device_id). */
   deviceId: string;
+  /** The hub certificate's, as cloud.json has it. */
+  fingerprint: string | null;
   control: Control;
 }
 
@@ -83,7 +85,13 @@ export async function lanDevice(
       string,
       unknown
     >;
-  return { dir, networkId: cloud.file.network_id, deviceId: cloud.file.device_id, control };
+  return {
+    dir,
+    networkId: cloud.file.network_id,
+    deviceId: cloud.file.device_id,
+    fingerprint: cloud.file.fingerprint ?? null,
+    control,
+  };
 }
 
 /**

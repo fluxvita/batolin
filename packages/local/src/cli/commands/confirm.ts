@@ -25,7 +25,7 @@ import {
 import { visible } from "../picker.ts";
 import type { Language } from "../words/catalogue.ts";
 import { confirmWords } from "../words/confirm.ts";
-import { pairCodeText } from "./hub-user.ts";
+import { pairCodeText, resetCodeText } from "./hub-user.ts";
 
 /** A proposal id as the hub makes them. */
 const PROPOSAL_ID = /^[A-Za-z0-9_-]{22}$/;
@@ -104,6 +104,15 @@ export const confirm: Command = {
       const pair_code = visible(code);
       ctx.emit({ proposal_id: id, state, pair_code }, () =>
         pairCodeText(visible(name), pair_code, null, out),
+      );
+      return EXIT.ok;
+    }
+    const reset = decided["reset_code"];
+    if (state === "confirmed" && typeof reset === "string") {
+      const name = String((content["params"] as { name?: unknown } | undefined)?.name);
+      const reset_code = visible(reset);
+      ctx.emit({ proposal_id: id, state, reset_code }, () =>
+        resetCodeText(visible(name), reset_code, out),
       );
       return EXIT.ok;
     }

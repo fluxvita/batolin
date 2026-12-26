@@ -48,6 +48,18 @@ export const en = {
     "a device came in by a code given before and never connected: it is let go, and may come in with the new one",
   its_check_code: "its check code: {code}",
 
+  reset:
+    "reset the confirm keys of {account}: whoever uses the code can confirm everything in {account}'s name",
+  reset_ask:
+    "for a person who forgot the passphrase on every computer of theirs, and asked you: ask them yourself first",
+  reset_void:
+    "their confirm keys are void at once; their computers send and receive as before, and confirm nothing until the code is used",
+  reset_code:
+    "the code is shown here once, works once, for an hour, on any of these computers of theirs:",
+  reset_unknown:
+    "one of these they do not know: do not confirm; have them revoke it, or ask who has it",
+  reset_told: "their computers are told at once that you did this, and on which device",
+
   revoke: "revoke a device, for good:",
   revoke_then:
     "its names on every line released, what the relay holds for it dropped, its token and its confirm key void",
@@ -179,6 +191,22 @@ export const zh: Chinese<typeof en> = {
     "有一台电脑用以前的配对码加入过，但从没连上过：它的登记会去掉，可以用新的配对码再加入",
   ],
   its_check_code: ["55f8c908", "它的核对码：{code}"],
+
+  reset: [
+    "cba9bf18",
+    "重设 {account} 的确认密钥：谁用了重设码，谁就能以 {account} 的名义确认任何事",
+  ],
+  reset_ask: ["1c07614c", "这是给在自己每台电脑上都忘了口令、并且来找你的人用的：先亲自问过本人"],
+  reset_void: [
+    "5e8df823",
+    "对方的确认密钥马上全部作废；那些电脑照常收发消息，但是用掉重设码之前，什么都确认不了",
+  ],
+  reset_code: [
+    "08e4156c",
+    "重设码只在这里显示一次，一小时内有效，只能用一次，在对方的下面任何一台电脑上都能用：",
+  ],
+  reset_unknown: ["a40de426", "其中有对方不认识的：不要确认；请对方先吊销它，或者问清是谁在用"],
+  reset_told: ["bfe224b4", "对方的电脑会马上收到通知：是你做的，在哪台电脑上做的"],
 
   revoke: ["7a6e5ddb", "撤不回，吊销一台电脑："],
   revoke_then: [

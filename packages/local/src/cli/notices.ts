@@ -43,15 +43,23 @@ function saysOf(action: string, n: Said, say: ReturnType<typeof noticeWords>): s
               : "";
       return say("device_added", { device, how: ours(how) });
     }
-    // The administrator's: somebody came in by the code they gave.
+    // The administrator's, of the codes they gave (0053).
     case "pair_code.used":
       return say("pair_used", { account: n.account, device, code: n.code });
+    case "reset_code.used":
+      return say("reset_used", { account: n.account, device, code: n.code });
+    case "reset_code.spoilt": {
+      const name = n.account.replace(/^lan:/, "");
+      return say("reset_spoilt", { account: n.account, device, code: n.code, name });
+    }
     case "confirm_key.added":
       return say("key_added", { device, by: ours(by) });
     case "confirm_key.revoked":
       return say("key_revoked", { device, by: ours(by) });
     case "user.reset":
-      return say("user_reset", { by: ours(by === "" ? say("on_hub") : by) });
+      return by === ""
+        ? say("user_reset", { by: ours(say("on_hub")) })
+        : say("user_reset_by", { by: ours(by) });
     case "line.removed":
       return device === "" ? say("line_by_owner", { line }) : say("line_removed", { line, device });
     default:
@@ -132,7 +140,12 @@ export function noticesText(
       action,
       {
         device: named(n["device"]),
-        by: on === "" ? "" : say("by_device", { device: on }),
+        by:
+          n["how"] === "reset_code"
+            ? say("how_reset")
+            : on === ""
+              ? ""
+              : say(action === "user.reset" ? "by_their_device" : "by_device", { device: on }),
         line: inCurly(plain(n["line"])),
         reason: plain(n["reason"]),
         account: plain(n["account"]),

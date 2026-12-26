@@ -46,6 +46,7 @@ import { checkTimes, JwsError, verifyJws } from "../jws.ts";
 import { namedDevice } from "../lan/device-param.ts";
 import type { UserAddParams } from "../lan/pairing.ts";
 import type { RejoinParams } from "../lan/rejoins.ts";
+import type { UserResetParams } from "../lan/reset-codes.ts";
 import { hasUnsafe } from "../text.ts";
 import { canonicalize, JcsError } from "./jcs.ts";
 
@@ -102,6 +103,7 @@ export const PROPOSAL_KINDS = [
   "hub.handover",
   "device.rejoin",
   "user.add",
+  "user.reset",
 ] as const;
 export type ProposalKind = (typeof PROPOSAL_KINDS)[number];
 /**
@@ -120,6 +122,7 @@ const DEVICE_KINDS: readonly string[] = [
   "hub.handover",
   "device.rejoin",
   "user.add",
+  "user.reset",
 ];
 
 /** A join key's lifetime (5.10: initial value 1 hour), and the range one may be issued for. */
@@ -277,7 +280,8 @@ export type ProposalRequest =
   | { kind: "passkey.remove"; params: { credential_id: string } }
   | { kind: "hub.handover"; params: { device: string } }
   | { kind: "device.rejoin"; params: { device?: string; device_name?: string } }
-  | { kind: "user.add"; params: UserAddParams };
+  | { kind: "user.add"; params: UserAddParams }
+  | { kind: "user.reset"; params: UserResetParams };
 
 /**
  * The parameters as the content holds them: a target device's name as it was then, and what the
@@ -323,7 +327,8 @@ export type ProposalParams =
   | { kind: "passkey.remove"; params: { credential_id: string } }
   | { kind: "hub.handover"; params: HandoverParams }
   | { kind: "device.rejoin"; params: RejoinParams }
-  | { kind: "user.add"; params: UserAddParams };
+  | { kind: "user.add"; params: UserAddParams }
+  | { kind: "user.reset"; params: UserResetParams };
 
 /**
  * hub.handover's parameters as the content holds them (5.11 "移交中枢"): the target device, its
@@ -377,7 +382,7 @@ export interface Decision {
  * result page once, never kept in the clear nor sent anywhere else (5.10).
  */
 export type Confirmation =
-  | { ok: true; join_key?: string; invite_url?: string; pair_code?: string }
+  | { ok: true; join_key?: string; invite_url?: string; pair_code?: string; reset_code?: string }
   | { ok: false; state: "failed"; reason: string; message: string }
   | { ok: false; state: "not_pending" };
 
@@ -389,7 +394,11 @@ interface Submitter {
 }
 
 /** What a confirmation gives, once, to who confirmed; the hub keeps its hash. */
-type Secret = { join_key: string } | { invite_url: string } | { pair_code: string };
+type Secret =
+  | { join_key: string }
+  | { invite_url: string }
+  | { pair_code: string }
+  | { reset_code: string };
 
 /**
  * A LAN hub's own kinds (5.11): hub.handover. A public deployment has none (not_allowed). The
@@ -417,6 +426,10 @@ export interface LanKinds {
   checkUserAdd(by: { user: string }, params: Record<string, unknown>): UserAddParams;
   /** Carries out a confirmed user.add: the account, and its pairing code (throws). */
   addUser(params: UserAddParams, now: number): { pair_code: string };
+  /** user.reset's params submitted by `by`, checked (throws ControlError). */
+  checkUserReset(by: { user: string }, params: Record<string, unknown>): UserResetParams;
+  /** Carries out a confirmed user.reset, on the device named `by`: its reset code (throws). */
+  resetUser(params: UserResetParams, now: number, by: string | null): { reset_code: string };
 }
 
 /** What carries out a confirmed proposal: the control plane. */
@@ -1177,6 +1190,8 @@ export class Proposals {
       }
       case "user.add":
         return this.lanKinds().addUser(content.params, now);
+      case "user.reset":
+        return this.lanKinds().resetUser(content.params, now, by);
     }
   }
 
@@ -1734,6 +1749,8 @@ export class Proposals {
         return this.lanKinds().checkRejoin(by, given);
       case "user.add":
         return this.lanKinds().checkUserAdd(by, given);
+      case "user.reset":
+        return this.lanKinds().checkUserReset(by, given);
       default:
         throw new ControlError("bad_request", "unknown proposal kind");
     }

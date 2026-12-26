@@ -70,6 +70,7 @@ import type { AddressCheck } from "./moved.ts";
 import { PAIR_CODE_GRANT } from "./pair-grant.ts";
 import { addUser, checkUserAdd, pairCodeGrant } from "./pairing.ts";
 import { checkRejoin, clearRejoin, markRejoin, rejoined } from "./rejoins.ts";
+import { checkUserReset, ResetCodes, resetUser } from "./reset-codes.ts";
 import { Users } from "./users.ts";
 
 /** The process's own status for `batolin hub status` (127.0.0.1 only, the holder's request). */
@@ -326,6 +327,10 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
         // user.add (5.11 "人", pairing.ts).
         checkUserAdd: (by, params) => checkUserAdd(db, by, params),
         addUser: (params, at) => addUser(db, params, hub.file.certificate.fingerprint, at),
+        // user.reset (5.11 "忘了口令", reset-codes.ts).
+        checkUserReset: (by, params) => checkUserReset(db, by, params),
+        resetUser: (params, at, by) =>
+          resetUser(db, params, hub.file.certificate.fingerprint, at, by),
       },
       log,
       ...now,
@@ -439,6 +444,11 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
         joining,
         new LinesAvailable(db),
         new Users(db, hub.file.certificate.fingerprint, options.now ?? Date.now),
+        new ResetCodes({
+          db,
+          fingerprint: hub.file.certificate.fingerprint,
+          now: options.now ?? Date.now,
+        }),
         new LineContentsOps({
           db,
           connected: (device) => deviceServer.connectionOf(device) !== null,

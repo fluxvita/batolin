@@ -86,6 +86,12 @@ export const en = {
   code_asks: "It asks for the code there, so that the code does not stay in the shell's history.",
   code_told:
     "You are told when it is used. Lost, or not used in time: run batolin hub user add {name} again for a new one.",
+
+  reset_done:
+    "{account}'s confirm keys are void. This is their reset code. It is shown only now, works once, and for an hour:",
+  reset_give: "Give it to {name} yourself, by a way you trust. On one of their computers:",
+  reset_told:
+    "You are told when it is used. Lost, or not used in time: run batolin hub user reset {name} again for a new one.",
 } as const;
 
 export const zh: Chinese<typeof en> = {
@@ -186,6 +192,16 @@ export const zh: Chinese<typeof en> = {
   code_told: [
     "2c7f79c4",
     "用掉时会通知你。丢了，或者过期没用：再执行一次 batolin hub user add {name}，会给一个新的。",
+  ],
+
+  reset_done: [
+    "a069c8ef",
+    "{account} 的确认密钥全都作废了。下面是给对方的重设码，只在这里显示一次，一小时内有效，只能用一次：",
+  ],
+  reset_give: ["37e01d96", "用你信得过的办法亲自交给 {name}。在对方的一台电脑上执行："],
+  reset_told: [
+    "e45cfa23",
+    "用掉时会通知你。丢了，或者过期没用：再执行一次 batolin hub user reset {name}，会给一个新的。",
   ],
 };
 

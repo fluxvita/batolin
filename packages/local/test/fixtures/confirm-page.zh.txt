@@ -71,6 +71,25 @@
   它的核对码：0G842-10G84
 提案 pppppppppppppppppppppp，user.add
 
+# user.reset: a person's confirm keys reset
+提案 pppppppppppppppppppppp：user.reset
+  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  重设 lan:bob 的确认密钥：谁用了重设码，谁就能以 lan:bob 的名义确认任何事
+  这是给在自己每台电脑上都忘了口令、并且来找你的人用的：先亲自问过本人
+  对方的确认密钥马上全部作废；那些电脑照常收发消息，但是用掉重设码之前，什么都确认不了
+  重设码只在这里显示一次，一小时内有效，只能用一次，在对方的下面任何一台电脑上都能用：
+  电脑的名字：
+  │ "mini"
+  它的核对码：0G842-10G84
+  电脑的名字：
+  │ "desk"
+  它的核对码：10G84-210G8
+  其中有对方不认识的：不要确认；请对方先吊销它，或者问清是谁在用
+  对方的电脑会马上收到通知：是你做的，在哪台电脑上做的
+提案 pppppppppppppppppppppp，user.reset
+
 # device.revoke: a device revoked
 提案 pppppppppppppppppppppp：device.revoke
   lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效

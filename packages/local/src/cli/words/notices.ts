@@ -24,6 +24,14 @@ export const en = {
     "the confirm key of your device {device} was revoked{by}: it confirms nothing until it has another",
   user_reset:
     "your account's confirm keys were reset{by}: your devices confirm nothing until each has a new one",
+  user_reset_by:
+    "your account's confirm keys were reset by the hub's administrator{by}: your devices confirm nothing until one of them is given the reset code (batolin device confirm-key reset --code -). If you did not ask for it, ask them why at once",
+  by_their_device: " (confirmed on their device {device})",
+  how_reset: " (with the reset code of your account)",
+  reset_used:
+    "the reset code you gave {account} was used, on {device}, check code {code}: ask them whether that was them, on the computer that shows this code (batolin device list there). If it was not, somebody else confirms in their name: reset the account again, have them use the new code on another computer, and revoke that one there at once",
+  reset_spoilt:
+    "the reset code you gave {account} is void: five wrong ones were given, the last on {device}, check code {code}. Ask them whether that was them. If it was not, somebody else has that device: have them use the new code on another one, and revoke that one there at once. For a new code: batolin hub user reset {name}",
   on_hub: " on the hub's machine",
   by_device: " (confirmed on your device {device})",
   line_by_owner: "the line {line} was removed by its owner",
@@ -55,6 +63,20 @@ export const zh: Chinese<typeof en> = {
   key_added: ["9dcd2dd7", "你的电脑 {device} 有了一把新的确认密钥{by}"],
   key_revoked: ["ab46f0e1", "你的电脑 {device} 的确认密钥作废了{by}：有新的之前，它什么都确认不了"],
   user_reset: ["82207c6f", "你账号的确认密钥全都重设了{by}：每台电脑有新的之前，什么都确认不了"],
+  user_reset_by: [
+    "15f370b9",
+    "中枢的管理员重设了你账号的确认密钥{by}：在你的一台电脑上用掉重设码之前，每台都什么都确认不了（batolin device confirm-key reset --code -）。不是你要求的话，马上去问管理员为什么",
+  ],
+  by_their_device: ["74fe3093", "（在管理员的电脑 {device} 上确认的）"],
+  how_reset: ["28fa99ef", "（用你账号的重设码）"],
+  reset_used: [
+    "638b75ff",
+    "你给 {account} 的重设码用掉了，电脑是 {device}，核对码 {code}。问一下对方，是不是本人在显示这个核对码的电脑上用的（在那边执行 batolin device list）。不是的话，有人在以对方的名义确认：再重设一次这个账号，请对方在另一台电脑上用新的重设码，并马上在那台上吊销这一台",
+  ],
+  reset_spoilt: [
+    "fb9cfee0",
+    "你给 {account} 的重设码作废了：有人输错了五次，最后一次在电脑 {device} 上，核对码 {code}。问一下对方，是不是本人输的。不是的话，那台电脑在别人手里：请对方在另一台电脑上用新的重设码，并马上在那台上吊销这一台。要新的重设码：batolin hub user reset {name}",
+  ],
   on_hub: ["c7f8d7a6", "（在中枢那台电脑上做的）"],
   by_device: ["35c38969", "（在你的电脑 {device} 上确认的）"],
   line_by_owner: ["a242e35a", "line {line} 被它的所有者删除了"],

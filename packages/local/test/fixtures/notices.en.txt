@@ -2,11 +2,14 @@ batolin: !! notices from the hub about your account:
 batolin: !! 2026-12-26T10:00:00.000Z: device “desk” was registered on your account (approved with a check code on one of your devices)
 batolin: !! 2026-12-26T10:00:00.000Z: device “desk” was registered on your account (with the pairing code of your account)
 batolin: !! 2026-12-26T10:00:00.000Z: lan:bob joined with the pairing code you gave, on “desk”, check code 7KQ2M-9XTRB: ask them whether it is the one their computer shows (batolin device list there). If it is not, somebody else has the account
+batolin: !! 2026-12-26T10:00:00.000Z: the reset code you gave lan:bob was used, on “desk”, check code 7KQ2M-9XTRB: ask them whether that was them, on the computer that shows this code (batolin device list there). If it was not, somebody else confirms in their name: reset the account again, have them use the new code on another computer, and revoke that one there at once
+batolin: !! 2026-12-26T10:00:00.000Z: the reset code you gave lan:bob is void: five wrong ones were given, the last on “desk”, check code 7KQ2M-9XTRB. Ask them whether that was them. If it was not, somebody else has that device: have them use the new code on another one, and revoke that one there at once. For a new code: batolin hub user reset bob
+batolin: !! 2026-12-26T10:00:00.000Z: a confirm key was registered for your device “desk” (with the reset code of your account)
 batolin: !! 2026-12-26T10:00:00.000Z: device “desk” was registered on your account
 batolin: !! 2026-12-26T10:00:00.000Z: a confirm key was registered for your device “desk” (confirmed on your device “laptop”)
 batolin: !! 2026-12-26T10:00:00.000Z: a confirm key was registered for your device “desk”
 batolin: !! 2026-12-26T10:00:00.000Z: the confirm key of your device “desk” was revoked (confirmed on your device “laptop”): it confirms nothing until it has another
-batolin: !! 2026-12-26T10:00:00.000Z: your account's confirm keys were reset (confirmed on your device “laptop”): your devices confirm nothing until each has a new one
+batolin: !! 2026-12-26T10:00:00.000Z: your account's confirm keys were reset by the hub's administrator (confirmed on their device “laptop”): your devices confirm nothing until one of them is given the reset code (batolin device confirm-key reset --code -). If you did not ask for it, ask them why at once
 batolin: !! 2026-12-26T10:00:00.000Z: your account's confirm keys were reset on the hub's machine: your devices confirm nothing until each has a new one
 batolin: !! 2026-12-26T10:00:00.000Z: the line “team” was removed (confirmed on your device “laptop”)
 batolin: !! 2026-12-26T10:00:00.000Z: the line “team” was removed by its owner

@@ -71,6 +71,25 @@ Proposal pppppppppppppppppppppp: user.add
   its check code: 0G842-10G84
 proposal pppppppppppppppppppppp, user.add
 
+# user.reset: a person's confirm keys reset
+Proposal pppppppppppppppppppppp: user.reset
+  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  on the device named:
+  │ "laptop"
+  reset the confirm keys of lan:bob: whoever uses the code can confirm everything in lan:bob's name
+  for a person who forgot the passphrase on every computer of theirs, and asked you: ask them yourself first
+  their confirm keys are void at once; their computers send and receive as before, and confirm nothing until the code is used
+  the code is shown here once, works once, for an hour, on any of these computers of theirs:
+  device name:
+  │ "mini"
+  its check code: 0G842-10G84
+  device name:
+  │ "desk"
+  its check code: 10G84-210G8
+  one of these they do not know: do not confirm; have them revoke it, or ask who has it
+  their computers are told at once that you did this, and on which device
+proposal pppppppppppppppppppppp, user.reset
+
 # device.revoke: a device revoked
 Proposal pppppppppppppppppppppp: device.revoke
   proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15

@@ -62,6 +62,17 @@ export const SAMPLES: readonly Sample[] = [
     kind: "user.add",
     params: { name: "bob", never_connected: [{ device: E, device_name: "mini" }] },
   },
+  {
+    what: "a person's confirm keys reset",
+    kind: "user.reset",
+    params: {
+      name: "bob",
+      devices: [
+        { device: E, device_name: "mini" },
+        { device: F, device_name: "desk" },
+      ],
+    },
+  },
   { what: "a device revoked", kind: "device.revoke", params: who },
   {
     what: "a device with a long name, one that tries to pass for the page",

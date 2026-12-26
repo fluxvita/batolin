@@ -46,7 +46,8 @@ import { type Command, type CommandContext, EXIT, UsageError } from "../command.
 import { viaHub } from "../hub-connection.ts";
 import type { Question } from "../look.ts";
 import { askPassphrase, keyTrouble } from "../passphrase.ts";
-import { readSecret, type Terminal, visible } from "../picker.ts";
+import { visible } from "../picker.ts";
+import { secretCodeGiven } from "../secret-code-asked.ts";
 import { isSession } from "../setup-run.ts";
 import { waiting } from "../waiting.ts";
 import { inARow, type Language } from "../words/catalogue.ts";
@@ -522,23 +523,14 @@ async function pairCode(
   for (const option of ["account", "rejoin"]) {
     if (values[option] !== undefined) throw new UsageError(say("pair_alone", { option }));
   }
-  const given = values["pair"] === "-" ? await askedCode(ctx, say) : String(values["pair"]);
+  const given = await secretCodeGiven(ctx, String(values["pair"]), {
+    asked: say("pair_asked"),
+    notHidden: say("pair_not_hidden"),
+  });
   const code = readSecretCode(given);
   // Not echoed: it may be most of a code that is good.
   if (code === null) throw new UsageError(say("pair_whole"));
   return code;
-}
-
-/** --pair -: asked for in a terminal, not echoed; else the whole of standard input. */
-async function askedCode(ctx: CommandContext, say: JoinWords): Promise<string> {
-  if (!isTerminal(ctx)) return ctx.readStdin();
-  const term = { input: ctx.stdin as Terminal["input"], output: ctx.stdout, signal: ctx.signal };
-  const r = await readSecret(term, say("pair_asked"));
-  if (r === null || r === "interrupted" || r === "eof") {
-    throw new AbortedError("the pairing code's prompt", ctx.signal.reason);
-  }
-  if (r === "no_raw") throw new UsageError(say("pair_not_hidden"));
-  return r;
 }
 
 interface OwnDevice {

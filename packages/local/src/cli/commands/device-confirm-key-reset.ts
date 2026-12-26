@@ -6,8 +6,8 @@
 // (batolin hub user reset <name> --local --key <file>). Until the hub registers it, this device
 // confirms nothing; the person is told so and asked first (--yes out of a terminal). The old key
 // file is not removed: renamed (confirm-key.replaced-<time>.json, still only the owner's), in
-// case the passphrase comes back. Operators only. `--code` (a reset code, 0.4.0) is not in this
-// version.
+// case the passphrase comes back. Operators only. With `--code <code>`, a reset code the
+// administrator gave this device's person: confirm-key-by-code.ts.
 
 import { renameSync } from "node:fs";
 import { join } from "node:path";
@@ -26,6 +26,7 @@ import { writeResetFile } from "../../confirm-key-reset.ts";
 import { prepareHome, resolveHome } from "../../home.ts";
 import { yesNo } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
+import { resetByCode } from "../confirm-key-by-code.ts";
 import { askPassphrase } from "../passphrase.ts";
 import { isSession } from "../setup-run.ts";
 
@@ -42,8 +43,9 @@ export interface ResetDeps {
 export function deviceConfirmKeyResetCommand(deps: ResetDeps = {}): Command {
   return {
     name: "device confirm-key reset",
-    summary: "make a new confirm key for a LAN hub's administrator who forgot every passphrase",
-    usage: "batolin device confirm-key reset --local [--passphrase-file <path>] [--yes]",
+    summary: "make a new confirm key, when the passphrase is forgotten on every device",
+    usage:
+      "batolin device confirm-key reset (--code <reset code> | --local [--yes]) [--passphrase-file <path>]",
     options: {
       local: { type: "boolean" },
       code: { type: "string" },
@@ -52,13 +54,20 @@ export function deviceConfirmKeyResetCommand(deps: ResetDeps = {}): Command {
     },
     async run(ctx, { values, positionals }) {
       if (positionals.length > 0) throw new UsageError("takes no arguments");
-      if (values["code"] !== undefined) {
-        throw new UsageError("--code (a reset code) is not in this version of batolin");
-      }
-      if (values["local"] !== true) {
+      const code = values["code"];
+      if ((code !== undefined) === (values["local"] === true)) {
         throw new UsageError(
-          "only --local is in this version: on the hub's machine, for its administrator",
+          "--code with the reset code the hub's administrator gave you, or --local, for the administrator on the hub's machine",
         );
+      }
+      if (typeof code === "string") {
+        if (values["yes"] !== undefined) throw new UsageError("--yes goes with --local");
+        const file = values["passphrase-file"];
+        return resetByCode(ctx, {
+          code,
+          passphraseFile: typeof file === "string" ? file : undefined,
+          now: deps.now ?? (() => new Date()),
+        });
       }
       if (await isSession(ctx, null)) {
         throw new RequestError({
