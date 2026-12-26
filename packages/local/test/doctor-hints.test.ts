@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { signInReason } from "../src/adapters/dsh/failures.ts";
 import { seatChecks, turnChecks } from "../src/cli/commands/doctor.ts";
 import { seatKey } from "../src/cli/doctor-trust.ts";
 import { hostNote } from "../src/cli/host-note.ts";
@@ -194,6 +195,15 @@ test("seatChecks: a seat whose launch failed (start_failed)", () => {
   assert.deepEqual(one({ code: "backoff", until, restarts: 2, ...at }), [
     "seat tester on line default could not be started at 2026-12-18T10:00:00.000Z (not_logged_in: run codex login); it is tried again at 2026-12-18T10:00:04.000Z, or now with batolin seat clear tester --line default",
   ]);
+  // What dsh's adapter says of a sign-in is read in Chinese too, word for word its sentence.
+  for (const code of ["MISSING_CREDENTIAL", "ACCOUNT_SIGN_IN_REQUIRED", "AUTH"]) {
+    const message = signInReason({ code }) ?? "";
+    const its = { code: "start_failed", retry: "on_message", ...at, message };
+    assert.ok(startFailure(its, "tester", "default", "en")?.includes(message));
+    const zh = startFailure(its, "tester", "default", "zh") ?? "";
+    assert.match(zh, /not_logged_in: dsh (里没有|没有登录|的 API 密钥)/, code);
+    assert.equal(zh.includes(message), false, code);
+  }
   const many = { code: "too_many_restarts", restarts: 5, window_ms: 600_000 };
   assert.match(
     one({ ...many, ...at }).join("|"),

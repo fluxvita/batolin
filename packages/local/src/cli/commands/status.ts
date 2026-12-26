@@ -37,7 +37,7 @@ import { type StatusWords, statusWords } from "../words/status.ts";
 import { namesSeat, shown } from "./doctor.ts";
 
 /** A state object (4.14): a seat's, or a source's (no `instance`). */
-type StateObject = Record<string, unknown> & {
+export type StateObject = Record<string, unknown> & {
   line: string;
   seat: string;
   state: string;
@@ -128,6 +128,7 @@ function note(o: StateObject, language: Language): string {
     parts.push(blockedNote(o["reply_blocked"], language, hostOf(o)));
   const host = o["host_note"];
   if (host) parts.push(hostNote(host as HostNoteView, language));
+  if (o["session_not_found"] === true) parts.push(say("not_found"));
   const launcher = launcherSays(o, language);
   if (launcher !== null) parts.push(say("launcher", { text: launcher }));
   if (typeof o["unconfirmed"] === "number" && o["unconfirmed"] > 0) {
@@ -529,6 +530,7 @@ export function showSeat(o: StateObject): string {
       ? [blockedNote(o["reply_blocked"], "en", hostOf(o))]
       : []),
     ...(o["host_note"] ? [hostNote(o["host_note"] as HostNoteView, "en")] : []),
+    ...(o["session_not_found"] === true ? [statusWords("en")("not_found")] : []),
     `launcher: ${launcherSays(o, "en") ?? "-"}`,
     `open: ${open === null ? "-" : openText(open)}`,
     ...(attach === undefined ? [] : [`attach: ${attach === null ? "-" : openText(attach)}`]),

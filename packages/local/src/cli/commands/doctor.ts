@@ -429,6 +429,7 @@ interface SeatObject {
   name_mismatch?: string | null;
   follows_name?: boolean | null;
   reply_blocked?: string | null;
+  session_not_found?: true;
   batches_full?: { batches: number; since: string; launched: boolean } | null;
   failed_deliveries?: number | null;
   host_note?: HostNoteView | null;
@@ -495,6 +496,16 @@ export function seatChecks(
         host: o.host ?? o.line,
         message: say(o.seat === "source" ? "reserved_source" : "reserved_person", { where }),
       });
+    }
+    // Nothing reaches it, whatever its hook and name say: that alone is to be put right.
+    if (o.session_not_found === true) {
+      found.push({
+        level: "warning",
+        code: "session_not_found",
+        host: o.host ?? o.line,
+        message: say("session_not_found", { where }),
+      });
+      continue;
     }
     const take = o.capabilities?.take ?? [];
     // dsh has no hook, and its seats never take (4.11 "dsh"): batolin's plugin in the dsh that has

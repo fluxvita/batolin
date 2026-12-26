@@ -148,7 +148,7 @@ describe("through a local process", () => {
     assert.deepEqual([nobody.code, nobody.err], [EXIT.ok, ""]);
     const none = await setup(t, 10);
     const held = await none.cli(["send", "dev", "-"], none.orch);
-    assert.match(held.out, /^\S+\ndev passive\n$/);
+    assert.match(held.out, /^\S+\ndev: accepted, it sees it at its next turn\n$/);
     assert.match(
       held.err,
       /^batolin: accepted, but it does not wake dev: .*all 10 .*comes back at/,

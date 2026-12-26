@@ -15,6 +15,7 @@ used    seat    working    2026-12-26T01:00:00.000Z  1.1       0            seat
 a       seat    idle       2026-12-26T01:00:00.000Z  1.1       0            seat_hour 198               -     its session is named Notes
 b       seat    idle       2026-12-26T01:00:00.000Z  1.1       0            seat_hour 198               -     its session is named team:c, and it is still team:b (to move it, run in it: batolin join team:c)
 mute    seat    idle       2026-12-26T01:00:00.000Z  1.1       0            seat_hour 198               -     cannot answer: its mode has no batolin tool; messages wait
+lost    seat    idle       2026-12-26T01:00:00.000Z  1.1       1            seat_hour 198               -     batolin does not find its session, messages wait: its account may not be taken in (batolin doctor)
 odd     seat    idle       2026-12-26T01:00:00.000Z  1.1       0            seat_hour 198               -     cannot answer (newer); launcher: odd (n 1)
 again   seat    working    2026-12-26T01:00:00.000Z  1.1       0            seat_hour 198               -     the model's service does not answer; it tries again by itself
 reads   seat    idle       2026-12-26T01:00:00.000Z  1.1       0            seat_hour 198               -     runs read-only for now: its directory is too large to be checked in time. If it stays so, give it a smaller one (start.cwd)

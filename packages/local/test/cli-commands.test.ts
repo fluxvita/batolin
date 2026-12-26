@@ -65,7 +65,7 @@ describe("batolin send (4.6, 4.13)", () => {
     );
     assert.deepEqual([r.code, r.stderr], [0, ""]);
     const [id, delivery] = r.stdout.trimEnd().split("\n");
-    assert.equal(delivery, "dev turn");
+    assert.equal(delivery, "dev: accepted, goes in once it is idle");
     const m = w.store.getMessage(id as string);
     assert.equal(m?.body, "line 1\n$HOME `x`\n");
     assert.equal(m?.reply_to, parent);
