@@ -101,6 +101,8 @@ export interface DeliveryOptions {
   now?: () => number;
   /** A seat no longer declared, on its way out (4.8): nothing of its queue is handed over. */
   withdrawn?: (line: string, seat: string) => boolean;
+  /** What comes for the seat is to wait for the launcher (Launcher.holds, 4.11). */
+  held?: (line: string, seat: string) => boolean;
   /**
    * The clock turn starts are recorded by: the seats' states' (States.clock), so seat.wait's
    * `after` compares one clock. Default `now`.
@@ -831,6 +833,7 @@ export class Delivery {
       const instance = this.o.store.identities.seat(line, seat)?.instance ?? null;
       if (instance === null || instance.ended !== null) return;
       if (this.o.withdrawn?.(line, seat) === true) return;
+      if (this.o.held?.(line, seat) === true) return;
       // 4.14 "送不进去": what failed goes first, after a while; to another instance, or with an
       // urgent message, at once.
       const retry = this.retrying.get(k);

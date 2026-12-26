@@ -20,6 +20,7 @@ const RELEASES: Readonly<Record<string, string>> = {
   "v0.2.3": "bc1564ea929792e297e5fd109e780c888941ef14",
   "v0.2.4": "19e6978f24ba7c6a5e7f84528bb2c8de0e46796b",
   "v0.3.0": "9cf9af85526778164a800cd264dd58750fbe4354",
+  "v0.4.0": "e0ce773b768c4c7fbdbbf124acdbc04124ef8c80",
 };
 
 /** The commit `tag` is on in this clone; null without the tag (a shallow one's, as CI's). */
@@ -61,14 +62,11 @@ export function released(root: string, tag: string): string {
   const commit = checkedCommit(tag, commitOf(tag));
   const dir = join(root, tag);
   mkdirSync(dir);
-  const tar = execFileSync(
-    "git",
-    ["-C", REPO, "archive", commit, "packages/local/src", "packages/local/package.json"].concat(
-      "packages/protocol",
-    ),
-    { maxBuffer: 64 * 1024 * 1024 },
-  );
-  execFileSync("tar", ["-x", "-C", dir], { input: tar });
+  // By a file: tar may be done before it has read a pipe to its end, which then breaks.
+  const tar = join(root, `${tag}.tar`);
+  const paths = ["packages/local/src", "packages/local/package.json", "packages/protocol"];
+  execFileSync("git", ["-C", REPO, "archive", "-o", tar, commit, ...paths]);
+  execFileSync("tar", ["-xf", tar, "-C", dir]);
   // As pnpm links it.
   const link = join(dir, "packages/local/node_modules/@fluxvita/batolin-protocol");
   mkdirSync(dirname(link), { recursive: true });

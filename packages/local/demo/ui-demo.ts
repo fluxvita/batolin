@@ -2584,16 +2584,32 @@ const backend: UiBackend = {
       }
       case "session.list": {
         const claimedBySession = new Map<string, { line: string; seat: string }>();
+        const liveSeats = new Set<string>();
         for (const ln of lines) {
           for (const [sName, obj] of ln.objects.entries()) {
             if (!("instance" in obj) || obj["instance"] === null) continue;
             const dev = typeof obj["device_name"] === "string" ? obj["device_name"] : LOCAL;
             if (dev !== LOCAL) continue;
+            liveSeats.add(`${ln.name}:${sName}`);
             const sid = typeof obj["session_id"] === "string" ? obj["session_id"] : "";
             if (sid !== "") claimedBySession.set(sid, { line: ln.name, seat: sName });
           }
         }
-        const pool = [
+        const pool: Array<{
+          host: string;
+          session_id: string;
+          session_name: string | null;
+          account_label: string | null;
+          cwd: string | null;
+          busy: boolean | null;
+          why: "started_by_batolin" | "host_off" | null;
+          was?: {
+            line: string;
+            seat: string;
+            reason: "left" | "unregistered" | "rebound" | "superseded";
+            at: string | null;
+          };
+        }> = [
           {
             host: "claude-code",
             session_id: "sess-open-cc-1",
@@ -2601,7 +2617,31 @@ const backend: UiBackend = {
             account_label: "work",
             cwd: "/srv/batolin",
             busy: false,
-            why: null as "started_by_batolin" | "host_off" | null,
+            why: null,
+          },
+          {
+            host: "claude-code",
+            session_id: "sess-open-cc-plain",
+            session_name: "Draft release checklist",
+            account_label: "work",
+            cwd: "/srv/batolin",
+            busy: false,
+            why: null,
+          },
+          {
+            host: "claude-code",
+            session_id: "sess-left-docs",
+            session_name: "solo-desk:docs",
+            account_label: "work",
+            cwd: "/srv/docs",
+            busy: false,
+            why: null,
+            was: {
+              line: "solo-desk",
+              seat: "docs",
+              reason: "left",
+              at: new Date(Date.now() - 40 * 60_000).toISOString(),
+            },
           },
           {
             host: "antigravity",
@@ -2610,7 +2650,28 @@ const backend: UiBackend = {
             account_label: null,
             cwd: "/srv/docs",
             busy: true,
-            why: null as "started_by_batolin" | "host_off" | null,
+            why: null,
+            was: {
+              line: "solo-desk",
+              seat: "scratch",
+              reason: "unregistered",
+              at: new Date(Date.now() - 18 * 60_000).toISOString(),
+            },
+          },
+          {
+            host: "claude-code",
+            session_id: "sess-rebound-backend",
+            session_name: "solo-desk:backend",
+            account_label: "work",
+            cwd: "/srv/batolin",
+            busy: false,
+            why: null,
+            was: {
+              line: "solo-desk",
+              seat: "backend",
+              reason: "rebound",
+              at: new Date(Date.now() - 12 * 60_000).toISOString(),
+            },
           },
           {
             host: "claude-code",
@@ -2619,7 +2680,7 @@ const backend: UiBackend = {
             account_label: "work",
             cwd: "/srv/batolin",
             busy: false,
-            why: null as "started_by_batolin" | "host_off" | null,
+            why: null,
           },
           {
             host: "claude-code",
@@ -2628,7 +2689,7 @@ const backend: UiBackend = {
             account_label: "work",
             cwd: "/srv/batolin",
             busy: false,
-            why: "started_by_batolin" as const,
+            why: "started_by_batolin",
           },
           {
             host: "codex",
@@ -2637,12 +2698,29 @@ const backend: UiBackend = {
             account_label: null,
             cwd: "/srv/batolin",
             busy: null,
-            why: "host_off" as const,
+            why: "host_off",
           },
         ];
         const sessions = pool
           .map((item) => {
             const held = claimedBySession.get(item.session_id) ?? null;
+            const seatExists =
+              item.was !== undefined &&
+              lines.some((ln) => ln.name === item.was?.line && ln.objects.has(item.was.seat));
+            const wasSeat =
+              held === null && item.was !== undefined
+                ? {
+                    line: item.was.line,
+                    seat: item.was.seat,
+                    reason:
+                      !seatExists && item.was.reason !== "unregistered"
+                        ? ("unregistered" as const)
+                        : item.was.reason,
+                    at: item.was.at,
+                    held: liveSeats.has(`${item.was.line}:${item.was.seat}`),
+                    waiting: seatExists ? 0 : null,
+                  }
+                : undefined;
             return {
               host: item.host,
               session_id: item.session_id,
@@ -2652,6 +2730,7 @@ const backend: UiBackend = {
               busy: item.busy,
               seat: held,
               why_not: held !== null ? ("is_seat" as const) : item.why,
+              ...(wasSeat !== undefined ? { was_seat: wasSeat } : {}),
             };
           })
           .sort((a, b) => Number(a.why_not !== null) - Number(b.why_not !== null));

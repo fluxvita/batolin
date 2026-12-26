@@ -815,6 +815,16 @@ const ASKED_NO_MORE = `
   ALTER TABLE departures ADD COLUMN told_at INTEGER;
 `;
 
+// The salt of the digests kept in the place of start.env's values (4.8), and whether the file is
+// still to be cleared of the values it had (start-values.ts, which makes the one row).
+const START_VALUES = `
+  CREATE TABLE start_values (
+    id       INTEGER PRIMARY KEY CHECK (id = 1),
+    salt     BLOB NOT NULL,
+    to_clear INTEGER NOT NULL
+  ) STRICT;
+`;
+
 export const MIGRATIONS: readonly string[] = [
   // 1: messages (the 4.6 envelope plus what the local process fills in: line, ts,
   // redelivered), dedup records by dedup_key and by id (4.6; their `ts` is the arrival time),
@@ -989,6 +999,7 @@ export const MIGRATIONS: readonly string[] = [
   LINE_SHARES,
   PARTS,
   ASKED_NO_MORE,
+  START_VALUES,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */
@@ -1004,6 +1015,9 @@ export const EVENTS_FILE_AND_OPTIONAL_LINE_INDEX = MIGRATIONS.indexOf(
  * number. Kept in one place so renumbering (when another migration lands first) is one move.
  */
 export const LAUNCH_MIGRATION = MIGRATIONS.indexOf(LAUNCHES);
+
+/** The index of START_VALUES in MIGRATIONS (tests build the store before it). */
+export const START_VALUES_INDEX = MIGRATIONS.indexOf(START_VALUES);
 
 /** The index of LAUNCHER in MIGRATIONS (tests build the store before it). */
 export const LAUNCHER_INDEX = MIGRATIONS.indexOf(LAUNCHER);

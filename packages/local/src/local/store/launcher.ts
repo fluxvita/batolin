@@ -7,6 +7,7 @@
 
 import type { DatabaseSync } from "node:sqlite";
 import { BACKOFF, HOUR_MS, type Reason, type StartFailure } from "../../launcher/plan.ts";
+import type { Digest } from "../../launcher/start-env.ts";
 
 /** A seat's persisted state; the defaults when the launcher never recorded anything for it. */
 export interface LauncherSeat {
@@ -103,9 +104,12 @@ function toLaunch(r: Row): LaunchRow {
 
 export class LauncherRecords {
   private readonly db: DatabaseSync;
+  /** Of start.env's values, in the place of the values (start-env.ts). */
+  readonly digest: Digest;
 
-  constructor(db: DatabaseSync) {
+  constructor(db: DatabaseSync, digest: Digest) {
     this.db = db;
+    this.digest = digest;
   }
 
   seat(line: string, name: string): LauncherSeat {

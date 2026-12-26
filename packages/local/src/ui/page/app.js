@@ -445,7 +445,7 @@ const page = {
   /** @type {"all" | "needs" | "mine"} */
   timelineFilter: "all",
   /** @type {"normal" | "compact" | "expanded"} */
-  timelineSize: "normal",
+  timelineSize: "compact",
   /** @type {string | null} */
   highlightedThread: null,
   /** @type {string | null} */

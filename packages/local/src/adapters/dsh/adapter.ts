@@ -628,15 +628,34 @@ export class DshAdapter {
     controller: AbortController,
   ): Promise<void> {
     await this.reportState(id, true);
-    const result = await this.o.runBatch({
-      ...batchBase(info),
-      ...this.approvalHooks(id, info),
-      sessionId: id,
-      first: false,
-      permissionMode: null,
-      prompt: event.text,
-      timeoutMs: this.o.batchTimeoutMs,
-      signal: controller.signal,
+    let read = false;
+    const run = async () =>
+      this.o.runBatch({
+        ...batchBase(info),
+        ...this.approvalHooks(id, info),
+        sessionId: id,
+        first: false,
+        permissionMode: null,
+        prompt: event.text,
+        timeoutMs: this.o.batchTimeoutMs,
+        signal: controller.signal,
+        onRead: () => {
+          read = true;
+        },
+      });
+    // Nobody else hears of what it throws (#919): the adapter would end, and its other seats' turns
+    // with it. Sent again only where the session did not have it yet.
+    const result = await run().catch((error: unknown): BatchResult => {
+      controller.abort();
+      return {
+        ...{ read, failure: read ? null : "not_started", turnError: null },
+        ...{ turnEnd: read ? "error" : null, timedOut: false },
+        ...{
+          exit: null,
+          signal: null,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      };
     });
     if (!result.read) {
       if (result.failure === "still_running") {

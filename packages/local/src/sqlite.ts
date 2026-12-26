@@ -30,6 +30,8 @@ export interface OpenDatabaseOptions {
    * shape converted to this one's (the cloud's single migration chain, decision 0028).
    */
   beforeMigrate?: (db: DatabaseSync) => void;
+  /** Runs right after the migration to `version`, in its transaction: what SQL cannot do of it. */
+  withMigration?: (db: DatabaseSync, version: number) => void;
 }
 
 /**
@@ -68,7 +70,10 @@ export function openDatabase(path: string, options: OpenDatabaseOptions): Databa
       setPragma(db, "checkpoint_fullfsync", fullfsync ? "ON" : "OFF", fullfsync ? 1 : 0);
     }
     options.beforeMigrate?.(db);
-    migrate(db, path, options.migrations, options.midMigration);
+    migrate(db, path, options.migrations, (version) => {
+      options.withMigration?.(db, version);
+      options.midMigration?.(version);
+    });
     // SQLite opened (or created) -wal and -shm itself, after the check: check them again
     // under the same rules, so one planted in between is not kept in use.
     checkExisting(path, ["-wal", "-shm"]);

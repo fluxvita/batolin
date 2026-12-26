@@ -60,7 +60,12 @@ else if (args[0] === "acp") {
   return bin;
 }
 
-async function rig(t: TestContext, scenario: Scenario, toolMs?: number) {
+async function rig(
+  t: TestContext,
+  scenario: Scenario,
+  toolMs?: number,
+  more: Record<string, string> = {},
+) {
   // The first to be undone, though made last: a batch that still runs writes into the fake's place.
   let stop = async () => {};
   t.after(() => stop());
@@ -72,13 +77,24 @@ async function rig(t: TestContext, scenario: Scenario, toolMs?: number) {
   mkdirSync(join(sb.home, "lines"), { mode: 0o700 });
   const own = { mode: 0o600 };
   writeFileSync(join(sb.home, "lines/default/rules.json"), JSON.stringify({ version: 1 }), own);
-  const env = { PATH: `${bin}:/usr/bin:/bin` };
-  const start = { argv: ["opencode"], cwd, prompt: "You are the be seat.", env };
-  const seats = [{ line: "default", name: "be", kind: "opencode", run: "on_message", start }];
-  const adapters = { opencode: { enabled: true, builtin: false } };
-  writeFileSync(join(sb.home, "config.json"), JSON.stringify({ version: 1, adapters, seats }), own);
-  const local = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
-  await local.start(identity(sb.home));
+  /** The seat as config.json declares it, with these variables besides. */
+  const declare = (env: Record<string, string>) => {
+    const start = { argv: ["opencode"], cwd, prompt: "You are the be seat." };
+    const its = { ...start, env: { PATH: `${bin}:/usr/bin:/bin`, ...env } };
+    const seats = [
+      { line: "default", name: "be", kind: "opencode", run: "on_message", start: its },
+    ];
+    const adapters = { opencode: { enabled: true, builtin: false } };
+    const doc = JSON.stringify({ version: 1, adapters, seats });
+    writeFileSync(join(sb.home, "config.json"), doc, own);
+  };
+  declare(more);
+  const begin = async () => {
+    const made = inProcessWithStore(t, sb, (store) => localParts(sb.paths, store, () => {}));
+    await made.start(identity(sb.home));
+    return made;
+  };
+  const local = await begin();
   const logs: string[] = [];
   const adapter = new OpenCodeAdapter({
     connect: (hello) => connectAdapter(hello, { home: sb.home }),
@@ -91,7 +107,7 @@ async function rig(t: TestContext, scenario: Scenario, toolMs?: number) {
     adapter.stop();
     await running;
   };
-  return { agent, sb, store: local.store as Store, logs };
+  return { agent, sb, store: local.store as Store, logs, local, begin, declare };
 }
 
 /** The person's own connection, and the seat `orch`, which sends and is answered. */
@@ -166,4 +182,65 @@ describe("the OpenCode adapter against a local process", () => {
       assert.ok(turns.every((x) => x.tool));
       assert.equal(turns.filter((x) => x.text.includes("Look at it.")).length, 1);
     });
+
+  // Fails if a seat whose start.env did not change begins anew after a restart of the local process,
+  // or one whose value did goes on with the old conversation; or if a message that comes then is
+  // lost, or its batch is run without the value.
+  for (const [what, key, sessions] of [
+    ["the same value", "one", 1],
+    ["another value", "two", 2],
+  ] as const)
+    it(`after a restart, ${what} in start.env: ${sessions === 1 ? "goes on" : "begins anew"}`, async (t) => {
+      const r = await rig(t, { replies: "Done." }, undefined, { MARK: "one" });
+      const first = await asOrch(t, r);
+      const send = async (from: typeof first.orch, body: string) => {
+        const sent = await from.request("msg.publish", { subject: "seat.be", body });
+        assert.equal(sent["ok"], true, JSON.stringify(sent));
+      };
+      const has = (body: string) => r.agent.turns().filter((x) => x.text.includes(body));
+      await send(first.orch, "Before.");
+      await until(() => r.agent.told().length === 1, 60_000);
+      r.local.stop();
+      r.declare({ MARK: key });
+      const again = await r.begin();
+      const orch = await asOrch(t, { ...r, store: again.store as Store }).catch((e) =>
+        assert.fail(e),
+      );
+      await send(orch.orch, "After.");
+      await until(() => r.agent.told().length === 2, 60_000).catch(() =>
+        assert.fail(`${JSON.stringify(r.agent.turns())}\n${r.logs.join("\n")}`),
+      );
+      assert.equal(has("After.").length, 1);
+      assert.equal(new Set(r.agent.turns().map((x) => x.session)).size, sessions);
+      assert.equal(r.agent.starts().at(-1)?.mark, key);
+    });
+
+  // Fails if what comes for a seat whose environment is not known at the moment is given to its
+  // adapter, which cannot run it, and is told to have failed.
+  it("after a restart with a config.json that is not valid: a message waits for it", async (t) => {
+    const r = await rig(t, { replies: "Done." }, undefined, { MARK: "one" });
+    const first = await asOrch(t, r);
+    const send = async (from: typeof first.orch, body: string) => {
+      const sent = await from.request("msg.publish", { subject: "seat.be", body });
+      assert.equal(sent["ok"], true, JSON.stringify(sent));
+      return (sent["result"] as { id: string }).id;
+    };
+    await send(first.orch, "Before.");
+    await until(() => r.agent.told().length === 1, 60_000);
+    r.local.stop();
+    writeFileSync(join(r.sb.home, "config.json"), "{", { mode: 0o600 });
+    const again = await r.begin();
+    const store = again.store as Store;
+    const { orch } = await asOrch(t, { ...r, store });
+    await until(() => again.adapters?.online("opencode") === true, 30_000);
+    const id = await send(orch, "After.");
+    await new Promise((done) => setTimeout(done, 1_000));
+    const queued = store.messaging.queueOf("default", "be", ["queued"]).map((d) => d.messageId);
+    assert.ok(queued.includes(id), r.logs.join("\n"));
+    assert.equal(r.agent.turns().filter((x) => x.text.includes("After.")).length, 0);
+    r.declare({ MARK: "one" });
+    await until(() => r.agent.told().length === 2, 90_000);
+    assert.equal(r.agent.turns().filter((x) => x.text.includes("After.")).length, 1);
+    assert.equal(new Set(r.agent.turns().map((x) => x.session)).size, 1, "the same conversation");
+  });
 });

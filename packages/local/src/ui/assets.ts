@@ -211,7 +211,7 @@ const SHELL = `<!doctype html>
 </section>
 
 <!-- Bottom Thread Timeline -->
-<section id="timeline-dock" class="timeline-dock" aria-label="Thread timeline">
+<section id="timeline-dock" class="timeline-dock is-compact" aria-label="Thread timeline">
 <div class="tl-head">
 <div class="tl-head-left">
 <span class="tl-title-ic" data-icon="timeline"></span>
@@ -221,10 +221,10 @@ const SHELL = `<!doctype html>
 <div class="tl-head-right">
 <span id="tl-hint" class="tl-hint"></span>
 <button type="button" id="tl-toggle-tall" class="btn-subtle sm" title="Switch to taller timeline" aria-pressed="false"><span>Taller</span></button>
-<button type="button" id="tl-toggle-size" class="ic-btn sm" title="Collapse timeline" aria-label="Collapse timeline" aria-expanded="true"><span class="btn-ic" data-icon="chevron-down"></span></button>
+<button type="button" id="tl-toggle-size" class="ic-btn sm" title="Expand timeline" aria-label="Expand timeline" aria-expanded="false"><span class="btn-ic" data-icon="chevron-up"></span></button>
 </div>
 </div>
-<div id="tl-body" class="tl-body"></div>
+<div id="tl-body" class="tl-body" hidden></div>
 </section>
 </div>
 

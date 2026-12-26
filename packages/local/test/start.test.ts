@@ -352,19 +352,24 @@ describe("batolin start: a local process of another version", () => {
       "writeEntry",
       "local.stop",
     ]);
-    const unsafe = ctxWith(t, ["0.0.1", VERSION]);
-    const said: string[] = [];
-    await localProcess(
-      unsafe.ctx,
-      unsafe.sb.home,
-      {
-        stopWaitMs: 1000,
-        writeEntry: () => ({ unsafe: { path: "/tmp/x", how: "owned", uid: "7" } }),
-      },
-      (x) => said.push(x),
-      WORDS,
-    );
-    assert.ok(said.some((x) => /hook entry was not pointed at this batolin \(\/tmp\/x/.test(x)));
+    for (const [language, says] of [
+      ["en", /hook entry was not pointed at this batolin \(\/tmp\/x is owned by uid 7\)/],
+      ["zh", /hook 的入口没能指向这个 batolin（\/tmp\/x 属于别的用户（uid 7））/],
+    ] as const) {
+      const unsafe = ctxWith(t, ["0.0.1", VERSION]);
+      const said: string[] = [];
+      await localProcess(
+        unsafe.ctx,
+        unsafe.sb.home,
+        {
+          stopWaitMs: 1000,
+          writeEntry: () => ({ unsafe: { path: "/tmp/x", how: "owned", uid: "7" } }),
+        },
+        (x) => said.push(x),
+        { w: startWords(language), x: startWords(language), out: language },
+      );
+      assert.match(said.join("\n"), says);
+    }
   });
 
   // Fails if the new version is started while the old one's process is still there, its socket
