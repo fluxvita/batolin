@@ -469,6 +469,12 @@ export class States {
     const t = this.track(line, seat, instance);
     if (kind === "adapter") {
       const o = observedAdapter(observed);
+      // Before an older report is dropped: what it says of the credential stays true (4.11).
+      const ref = optionalText(p["credential_ref"], "credential_ref");
+      if (ref !== null) {
+        const done = o.turnEnd !== null && o.turnEnd.error === null;
+        store.identities.credentialUsed(line, seat, ref, done);
+      }
       // An older report of the adapter's is dropped, whatever it holds; one with the same seq is
       // taken (4.11: two changes seen within one ms, the later one counts).
       if (t.adapterSeq !== null && seq < t.adapterSeq) return null;
