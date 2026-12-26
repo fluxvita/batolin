@@ -3,7 +3,7 @@
 // Sending happens from the seat detail drawer (decision 0042).
 // Pure DOM nodes only; 100% CSP safe.
 
-import { WRITE_FROM_DETAILS_MESSAGE } from "./capabilities.js";
+import { describeReplyBlocked, WRITE_FROM_DETAILS_MESSAGE } from "./capabilities.js";
 import { renderRelations, renderRoster, renderTasks, renderThread } from "./collab.js";
 import { formatSeatAddressFirst, isSeat } from "./graph.js";
 import { textElement, visible } from "./text.js";
@@ -120,6 +120,9 @@ export function createCollabViewController(deps) {
       threads: threadsMap,
       line: page.line,
       states: page.status.objects,
+      adapters: Array.isArray(page.localRawStatus?.["adapters"])
+        ? page.localRawStatus["adapters"]
+        : [],
       knownDeviceNames: page.knownDeviceNames,
       deliveries: new Map(),
       rejectedMessages: page.rejectedMessages,
@@ -213,7 +216,20 @@ export function createCollabViewController(deps) {
     } else {
       note.replaceChildren(t("span", WRITE_FROM_DETAILS_MESSAGE, { className: "hint" }));
     }
-    el("composer-guard").hidden = true;
+    const guardEl = el("composer-guard");
+    const targetObj = targetSeat !== null ? page.status.objects.get(targetSeat) : undefined;
+    const rbCause =
+      targetSeat !== null && page.replyBlockedCauses instanceof Map
+        ? (page.replyBlockedCauses.get(`${page.line ?? ""}\0${targetSeat}`) ?? null)
+        : null;
+    const targetRb = describeReplyBlocked(targetObj?.["reply_blocked"], { cause: rbCause });
+    if (targetRb !== null) {
+      guardEl.hidden = false;
+      guardEl.textContent = targetRb.fullText;
+    } else {
+      guardEl.hidden = true;
+      guardEl.textContent = "";
+    }
     el("composer-risks").hidden = true;
   }
 

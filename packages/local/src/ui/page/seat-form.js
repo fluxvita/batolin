@@ -83,6 +83,34 @@ function h(tag, cls) {
  */
 
 /**
+ * @param {HostChoice | null | undefined} hc
+ * @param {string} draftHost
+ * @returns {boolean}
+ */
+function hostSupportsProfile(hc, draftHost) {
+  if (hc !== null && hc !== undefined) {
+    return hc.accounts.some((a) => a.profiles !== null && a.profiles !== undefined);
+  }
+  return draftHost.trim() === "dsh";
+}
+
+/**
+ * @param {HostChoice | null | undefined} hc
+ * @param {"provider" | "model"} key
+ * @param {string} draftHost
+ * @returns {boolean}
+ */
+function hostSupportsOption(hc, key, draftHost) {
+  if (hc !== null && hc !== undefined) {
+    return Object.hasOwn(hc.options ?? {}, key);
+  }
+  const h = draftHost.trim();
+  if (h === "dsh") return key === "provider" || key === "model";
+  if (h === "codex") return key === "model";
+  return false;
+}
+
+/**
  * Builds `seat.add` params strictly from the user's draft (never sending `limited: false`).
  * @param {SeatFormDraft} draft
  * @param {HostChoice | null} hostChoice
@@ -104,14 +132,18 @@ export function buildSeatAddParams(draft, hostChoice = null) {
     params["permission_mode"] = hostChoice.mode_default;
   }
   if (draft.prompt.trim() !== "") params["prompt"] = draft.prompt;
-  if (draft.host === "dsh") {
-    /** @type {Record<string, string>} */
-    const options = {};
-    if (draft.provider.trim() !== "") options["provider"] = draft.provider.trim();
-    if (draft.model.trim() !== "") options["model"] = draft.model.trim();
-    if (Object.keys(options).length > 0) params["options"] = options;
+  /** @type {Record<string, string>} */
+  const options = {};
+  if (hostSupportsOption(hostChoice, "provider", draft.host) && draft.provider.trim() !== "") {
+    options["provider"] = draft.provider.trim();
+  }
+  if (hostSupportsOption(hostChoice, "model", draft.host) && draft.model.trim() !== "") {
+    options["model"] = draft.model.trim();
+  }
+  if (Object.keys(options).length > 0) params["options"] = options;
+  if (hostSupportsProfile(hostChoice, draft.host)) {
     const profile = draft.profile.trim();
-    if (profile !== "") params["argv"] = ["dsh", "--profile", profile];
+    if (profile !== "") params["argv"] = [draft.host.trim() || "dsh", "--profile", profile];
   }
   return params;
 }
@@ -121,11 +153,12 @@ export function buildSeatAddParams(draft, hostChoice = null) {
  * user opted into. Uses uppercase placeholders with no angle brackets (safe to paste into a shell)
  * and includes the typed initial prompt when present (`--prompt -` for multiline).
  * @param {SeatFormDraft} draft
- * @param {{ runAlways?: boolean, skipPrompts?: boolean, customArgv?: boolean, replace?: boolean }} [opts]
+ * @param {{ runAlways?: boolean, skipPrompts?: boolean, customArgv?: boolean, replace?: boolean, hostChoice?: HostChoice | null }} [opts]
  * @returns {{ command: string, promptNote: string | null, placeholderNote: string | null }}
  */
 export function buildTerminalAddCommand(draft, opts = {}) {
   const line = draft.line.trim() || "default";
+  const hc = opts.hostChoice ?? null;
   /** @type {string[]} */
   const placeholders = [];
   const name = draft.name.trim() || "NAME";
@@ -145,11 +178,14 @@ export function buildTerminalAddCommand(draft, opts = {}) {
   } else if (draft.permission_mode.trim() !== "") {
     parts.push("--permission-mode", quoteShellWord(draft.permission_mode.trim()));
   }
-  if (draft.host === "dsh") {
-    if (draft.provider.trim() !== "")
-      parts.push("--provider", quoteShellWord(draft.provider.trim()));
-    if (draft.model.trim() !== "") parts.push("--model", quoteShellWord(draft.model.trim()));
-    if (draft.profile.trim() !== "") parts.push("--profile", quoteShellWord(draft.profile.trim()));
+  if (hostSupportsOption(hc, "provider", draft.host) && draft.provider.trim() !== "") {
+    parts.push("--provider", quoteShellWord(draft.provider.trim()));
+  }
+  if (hostSupportsOption(hc, "model", draft.host) && draft.model.trim() !== "") {
+    parts.push("--model", quoteShellWord(draft.model.trim()));
+  }
+  if (hostSupportsProfile(hc, draft.host) && draft.profile.trim() !== "") {
+    parts.push("--profile", quoteShellWord(draft.profile.trim()));
   }
   if (opts.replace) parts.push("--replace");
   let promptNote = null;
@@ -437,19 +473,11 @@ export function createSeatFormController(deps) {
     const firstAcct = hc.accounts[0];
     draft.account = firstAcct?.config_dir ?? "";
     draft.permission_mode = hc.mode_default ?? "";
-    if (hc.host === "dsh") {
-      draft.profile = firstAcct?.profiles?.[0] ?? "batolin";
-      if (draft.provider === "" && (hc.options["provider"]?.length ?? 0) > 0) {
-        draft.provider = hc.options["provider"]?.[0] ?? "";
-      }
-      if (draft.model === "" && (hc.options["model"]?.length ?? 0) > 0) {
-        draft.model = hc.options["model"]?.[0] ?? "";
-      }
-    } else {
-      draft.profile = "";
-      draft.provider = "";
-      draft.model = "";
-    }
+    draft.profile = hostSupportsProfile(hc, hc.host) ? (firstAcct?.profiles?.[0] ?? "batolin") : "";
+    draft.provider = hostSupportsOption(hc, "provider", hc.host)
+      ? (hc.options["provider"]?.[0] ?? "")
+      : "";
+    draft.model = hostSupportsOption(hc, "model", hc.host) ? (hc.options["model"]?.[0] ?? "") : "";
   }
 
   /** @type {Set<string>} */
@@ -574,16 +602,18 @@ export function createSeatFormController(deps) {
     acctSel.addEventListener("change", () => {
       draft.account = acctSel.value;
       const nextAcct = selectedAccountChoice(hc);
-      if (hc.host === "dsh") {
+      if (hostSupportsProfile(hc, hc.host)) {
         draft.profile = nextAcct?.profiles?.[0] ?? "batolin";
       }
       renderForm();
     });
     const acctNote =
-      hc.host === "claude-code" && acct?.allows_batolin === false
+      acct?.allows_batolin === false
         ? t(
             "p",
-            "This Claude Code account has not pre-allowed batolin commands. Sessions started from this page will pause and ask before replying.",
+            hc.host === "claude-code"
+              ? "This Claude Code account has not pre-allowed batolin commands. Sessions started from this page will pause and ask before replying."
+              : "This account has not pre-allowed batolin commands. Sessions started from this page will pause and ask before replying.",
             { className: "sf-warn" },
           )
         : undefined;
@@ -674,10 +704,15 @@ export function createSeatFormController(deps) {
       "p",
       hc.mode_required
         ? 'Say how much it asks. "manual" asks every time.'
-        : "This host has no always-ask mode on the page; leaving default uses the account or profile default, and batolin does not guarantee it will ask.",
+        : "This host has no mode that asks you each time; leaving default writes no mode, and batolin does not guarantee it will ask.",
       { className: hc.mode_required ? "sf-hint" : "sf-warn" },
     );
 
+    const cwdExtra = h("div", "sf-cwd-extra");
+    cwdExtra.append(dirList, dirHelp);
+    if (hc.host === "codex") {
+      cwdExtra.append(t("p", "Codex runs only in a git repository.", { className: "sf-hint" }));
+    }
     const grid = h("div", "sf-grid");
     grid.append(
       makeField("line", "Line", lineInp, lineList),
@@ -687,14 +722,15 @@ export function createSeatFormController(deps) {
     );
     form.append(
       grid,
-      makeField("cwd", "Working directory", cwdInp, h("div", "sf-cwd-extra")),
+      makeField("cwd", "Working directory", cwdInp, cwdExtra),
       makeField("run", "When it runs", runSel, runHint),
       makeField("permission_mode", "Permission mode", modeSel, modeNote),
     );
-    const cwdExtra = form.querySelector(".sf-cwd-extra");
-    cwdExtra?.append(dirList, dirHelp);
 
-    if (hc.host === "dsh") {
+    const hasProfile = hostSupportsProfile(hc, hc.host);
+    const hasProvider = hostSupportsOption(hc, "provider", hc.host);
+    const hasModel = hostSupportsOption(hc, "model", hc.host);
+    if (hasProfile) {
       const profList = acct?.profiles ?? [];
       const profControl = document.createElement("input");
       profControl.type = "text";
@@ -715,7 +751,7 @@ export function createSeatFormController(deps) {
       }
       const profExtra = h("div", "");
       profExtra.append(profDl);
-      if (profList.length === 0) {
+      if (profList.length === 0 && hc.host === "dsh") {
         profExtra.append(
           t(
             "p",
@@ -724,46 +760,67 @@ export function createSeatFormController(deps) {
           ),
         );
       }
-      const provInp = document.createElement("input");
-      provInp.type = "text";
-      provInp.id = "sf-provider";
-      provInp.value = draft.provider;
-      provInp.placeholder = "dsh provider name";
-      provInp.setAttribute("list", "sf-provider-list");
-      provInp.addEventListener("input", () => {
-        draft.provider = provInp.value;
-        updateTermCmd();
-      });
-      const provDl = document.createElement("datalist");
-      provDl.id = "sf-provider-list";
-      for (const p of hc.options["provider"] ?? []) {
-        const opt = document.createElement("option");
-        opt.value = p;
-        provDl.append(opt);
-      }
-      const modelInp = document.createElement("input");
-      modelInp.type = "text";
-      modelInp.id = "sf-model";
-      modelInp.value = draft.model;
-      modelInp.placeholder = "dsh model name";
-      modelInp.setAttribute("list", "sf-model-list");
-      modelInp.addEventListener("input", () => {
-        draft.model = modelInp.value;
-        updateTermCmd();
-      });
-      const modelDl = document.createElement("datalist");
-      modelDl.id = "sf-model-list";
-      for (const m of hc.options["model"] ?? []) {
-        const opt = document.createElement("option");
-        opt.value = m;
-        modelDl.append(opt);
-      }
-      const dshGrid = h("div", "sf-grid");
-      dshGrid.append(
-        makeField("provider", "dsh provider", provInp, provDl),
-        makeField("model", "dsh model", modelInp, modelDl),
+      form.append(
+        makeField("profile", hc.host === "dsh" ? "dsh profile" : "Profile", profControl, profExtra),
       );
-      form.append(makeField("profile", "dsh profile", profControl, profExtra), dshGrid);
+    }
+    if (hasProvider || hasModel) {
+      const optWrap = hasProvider && hasModel ? h("div", "sf-grid") : null;
+      if (hasProvider) {
+        const provInp = document.createElement("input");
+        provInp.type = "text";
+        provInp.id = "sf-provider";
+        provInp.value = draft.provider;
+        provInp.placeholder = hc.host === "dsh" ? "dsh provider name" : "Optional provider name";
+        provInp.setAttribute("list", "sf-provider-list");
+        provInp.addEventListener("input", () => {
+          draft.provider = provInp.value;
+          updateTermCmd();
+        });
+        const provDl = document.createElement("datalist");
+        provDl.id = "sf-provider-list";
+        for (const p of hc.options["provider"] ?? []) {
+          const opt = document.createElement("option");
+          opt.value = p;
+          provDl.append(opt);
+        }
+        const provField = makeField(
+          "provider",
+          hc.host === "dsh" ? "dsh provider" : "Provider (optional)",
+          provInp,
+          provDl,
+        );
+        if (optWrap !== null) optWrap.append(provField);
+        else form.append(provField);
+      }
+      if (hasModel) {
+        const modelInp = document.createElement("input");
+        modelInp.type = "text";
+        modelInp.id = "sf-model";
+        modelInp.value = draft.model;
+        modelInp.placeholder = hc.host === "dsh" ? "dsh model name" : "Optional model name";
+        modelInp.setAttribute("list", "sf-model-list");
+        modelInp.addEventListener("input", () => {
+          draft.model = modelInp.value;
+          updateTermCmd();
+        });
+        const modelDl = document.createElement("datalist");
+        modelDl.id = "sf-model-list";
+        for (const m of hc.options["model"] ?? []) {
+          const opt = document.createElement("option");
+          opt.value = m;
+          modelDl.append(opt);
+        }
+        const modelField = makeField(
+          "model",
+          hc.host === "dsh" ? "dsh model" : "Model (optional)",
+          modelInp,
+          modelDl,
+        );
+        if (optWrap !== null) optWrap.append(modelField);
+        else form.append(modelField);
+      }
+      if (optWrap !== null) form.append(optWrap);
     }
 
     const promptInp = document.createElement("textarea");
@@ -812,7 +869,7 @@ export function createSeatFormController(deps) {
       makeOptChk("customArgv", "Custom start command (--)"),
       makeOptChk("replace", "Replace existing (--replace)"),
     );
-    const initialCmd = buildTerminalAddCommand(draft, termOpts);
+    const initialCmd = buildTerminalAddCommand(draft, { ...termOpts, hostChoice: hc });
     const termCmd = t("pre", initialCmd.command, {
       className: "sf-term-cmd mono",
     });
@@ -835,7 +892,7 @@ export function createSeatFormController(deps) {
 
     function updateTermCmd() {
       hasSavedDraft = true;
-      const next = buildTerminalAddCommand(draft, termOpts);
+      const next = buildTerminalAddCommand(draft, { ...termOpts, hostChoice: hc });
       termCmd.textContent = next.command;
       termPlaceholderNote.textContent = next.placeholderNote ?? "";
       termPlaceholderNote.hidden = next.placeholderNote === null;
@@ -942,19 +999,24 @@ export function createSeatFormController(deps) {
       );
     }
     body.append(meta);
-    if (hc?.host === "claude-code" && acct?.allows_batolin === false) {
+    if (acct?.allows_batolin === false) {
       body.append(
         t(
           "p",
-          "This Claude Code account has not pre-allowed batolin commands; the seat will pause and ask before replying.",
+          hc?.host === "claude-code"
+            ? "This Claude Code account has not pre-allowed batolin commands; the seat will pause and ask before replying."
+            : "This account has not pre-allowed batolin commands; the seat will pause and ask before replying.",
           { className: "sf-warn" },
         ),
       );
-    } else if (hc !== null && !hc.mode_required && !params["permission_mode"]) {
+    }
+    if (hc !== null && !hc.mode_required) {
       body.append(
         t(
           "p",
-          "No permission mode is written; this seat uses the account or profile default, and batolin does not guarantee it will ask.",
+          params["permission_mode"]
+            ? `This host has no mode that asks you each time; commands allowed in "${String(params["permission_mode"])}" run without asking.`
+            : "This host has no mode that asks you each time. No permission mode is written; this seat uses the host, account, or profile default, and batolin does not guarantee it will ask.",
           { className: "sf-warn" },
         ),
       );

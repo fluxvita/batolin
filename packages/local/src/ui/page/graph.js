@@ -928,23 +928,118 @@ export function contextHealth(input) {
 }
 
 /**
- * Host runtime capabilities derived from decision records 0036 & 0038.
+ * Host runtime capabilities derived strictly from the seat's state object and `local.status.adapters`
+ * (spec §4.14 `hello` & `local.status`, issue #704) — never from hardcoded host names.
  * @param {StateObject | undefined} o
- * @returns {{ host: string, canAttach: boolean, canSteerNow: boolean, supportsTranscript: boolean, defaultAccountExplicit: boolean }}
+ * @param {readonly unknown[] | null | undefined} [adapters]
+ * @returns {{
+ *   host: string,
+ *   canAttach: boolean,
+ *   canOpen: boolean,
+ *   canSteerNow: boolean,
+ *   supportsTranscript: boolean,
+ *   defaultAccountExplicit: boolean,
+ *   singleAccount: boolean,
+ *   permissionModes: string[],
+ *   skipPermissionModes: string[],
+ *   sessionPermissionModes: string[],
+ *   defaultPermissionMode: string | null,
+ * }}
  */
-export function hostCapabilities(o) {
+export function hostCapabilities(o, adapters = []) {
   const host = typeof o?.["host"] === "string" && o["host"] !== "" ? o["host"] : "";
-  const isDsh = host === "dsh" || host.startsWith("dsh-");
+  const adRaw = Array.isArray(adapters)
+    ? adapters.find(
+        (a) =>
+          a !== null &&
+          typeof a === "object" &&
+          /** @type {Record<string, unknown>} */ (a)["host"] === host,
+      )
+    : undefined;
+  const ad =
+    adRaw !== undefined && adRaw !== null && typeof adRaw === "object"
+      ? /** @type {Record<string, unknown>} */ (adRaw)
+      : null;
+
+  /** @param {unknown} v @returns {string[]} */
+  const listOf = (v) =>
+    Array.isArray(v) ? v.filter((x) => typeof x === "string" && x !== "") : [];
+
+  const isRemote = o !== undefined && o !== null && "remote_reason" in o;
   const hasExplicitAttach =
-    typeof o?.["attach"] === "object" && o?.["attach"] !== null
-      ? true
-      : Array.isArray(o?.["attach_argv"]) && o["attach_argv"].length > 0;
+    (typeof o?.["attach"] === "object" && o["attach"] !== null) ||
+    (Array.isArray(o?.["attach_argv"]) && o["attach_argv"].length > 0);
+  const explicitNoAttach =
+    o !== undefined &&
+    o !== null &&
+    (isRemote ||
+      ("attach" in o && o["attach"] === null) ||
+      ("attach_argv" in o && o["attach_argv"] === null));
+  const adapterAttachCmd =
+    ad !== null && Array.isArray(ad["attach_command"]) ? listOf(ad["attach_command"]) : null;
+  const adapterHasAttach =
+    ad !== null && "attach_command" in ad
+      ? adapterAttachCmd !== null && adapterAttachCmd.length > 0
+      : null;
+
+  const hasExplicitOpen = typeof o?.["open"] === "object" && o["open"] !== null;
+  const explicitNoOpen = o !== undefined && o !== null && "open" in o && o["open"] === null;
+  const adapterOpenCmd =
+    ad !== null && Array.isArray(ad["open_command"]) ? listOf(ad["open_command"]) : null;
+  const adapterHasOpen =
+    ad !== null && "open_command" in ad
+      ? adapterOpenCmd !== null && adapterOpenCmd.length > 0
+      : null;
+
+  const canAttach = hasExplicitAttach
+    ? true
+    : explicitNoAttach
+      ? false
+      : adapterHasAttach !== null
+        ? adapterHasAttach
+        : o !== undefined && o !== null;
+
+  const canOpen = hasExplicitOpen
+    ? true
+    : explicitNoOpen
+      ? false
+      : adapterHasOpen !== null
+        ? adapterHasOpen
+        : false;
+
+  const seatCaps =
+    o?.["capabilities"] !== null && typeof o?.["capabilities"] === "object"
+      ? /** @type {Record<string, unknown>} */ (o["capabilities"])
+      : null;
+  const adCaps =
+    ad?.["default_capabilities"] !== null && typeof ad?.["default_capabilities"] === "object"
+      ? /** @type {Record<string, unknown>} */ (ad["default_capabilities"])
+      : null;
+  const pushModes = Array.isArray(seatCaps?.["push"])
+    ? listOf(seatCaps["push"])
+    : Array.isArray(adCaps?.["push"])
+      ? listOf(adCaps["push"])
+      : null;
+  const canSteerNow = pushModes !== null ? pushModes.includes("now") : true;
+
+  const supportsTranscript =
+    ad !== null && typeof ad["transcript"] === "boolean" ? ad["transcript"] : true;
+
   return {
     host,
-    canAttach: isDsh ? hasExplicitAttach : true,
-    canSteerNow: !isDsh,
-    supportsTranscript: host === "claude-code" || host === "antigravity" || isDsh,
-    defaultAccountExplicit: isDsh,
+    canAttach,
+    canOpen,
+    canSteerNow,
+    supportsTranscript,
+    defaultAccountExplicit: ad?.["default_account"] === "explicit",
+    singleAccount: ad?.["accounts"] === "single",
+    permissionModes: ad !== null ? listOf(ad["permission_modes"]) : [],
+    skipPermissionModes: ad !== null ? listOf(ad["skip_permission_modes"]) : [],
+    sessionPermissionModes: ad !== null ? listOf(ad["session_permission_modes"]) : [],
+    defaultPermissionMode:
+      typeof ad?.["default_permission_mode"] === "string" && ad["default_permission_mode"] !== ""
+        ? ad["default_permission_mode"]
+        : null,
   };
 }
 

@@ -9,8 +9,10 @@
 
 import {
   accountEnvPayload,
+  collectAccountHostOptions,
   extractHandedLogRecord,
   extractRejectedLogRecord,
+  isSingleAccountHost,
   parseCannotAnswer,
 } from "./capabilities.js";
 import { renderMessageExtras } from "./drawer-compose.js";
@@ -51,6 +53,7 @@ function t(tag, text, o) {
  *   queueMsgFetch: (id: string, line: string) => void,
  *   onRejected?: (rej: { type?: "rejected" | "not_sent" | "expired", messageId: string, line: string, seat: string | null, reason: string, ts: string }) => void,
  *   onHanded?: (handed: { messageId: string, line: string, seat: string | null, ts: string }) => void,
+ *   onReplyBlockedCause?: (info: { line: string, seat: string, cause: string }) => void,
  *   onLineChange: (lc: { refetch: boolean, current?: string }) => void,
  *   refreshQueue: () => void,
  * }} ctx
@@ -61,6 +64,22 @@ export function applyLogRecord(record, line, live, ctx) {
   if (rej !== null) ctx.onRejected?.({ ...rej, line: rej.line || line });
   const handed = extractHandedLogRecord(record);
   if (handed !== null) ctx.onHanded?.({ ...handed, line: handed.line || line });
+  if (
+    record["type"] === "degraded" &&
+    record["reason"] === "reply_blocked" &&
+    typeof record["seat"] === "string" &&
+    record["seat"] !== "" &&
+    typeof record["message"] === "string" &&
+    record["message"].trim() !== ""
+  ) {
+    const rLine =
+      typeof record["line"] === "string" && record["line"] !== "" ? record["line"] : line;
+    ctx.onReplyBlockedCause?.({
+      line: rLine,
+      seat: record["seat"],
+      cause: record["message"].trim(),
+    });
+  }
   const msgId = typeof record["message_id"] === "string" ? record["message_id"] : null;
   if (msgId !== null) ctx.queueMsgFetch(msgId, line);
   if (!live) return;
@@ -1038,7 +1057,46 @@ export function createOpsViewController(deps) {
     deps.draw();
   }
 
+  function syncAccountHostSelect() {
+    const hostSel = /** @type {HTMLSelectElement | null} */ (
+      document.getElementById("acct-add-host")
+    );
+    const dirInp = /** @type {HTMLInputElement | null} */ (document.getElementById("acct-add-dir"));
+    if (hostSel === null) return;
+    const prev = hostSel.value;
+    const hosts = collectAccountHostOptions(page.localRawStatus, page.rawAccountsList);
+    if (prev !== "" && !hosts.includes(prev)) hosts.push(prev);
+    const currentOpts = Array.from(hostSel.options ?? []).map((o) => o.value);
+    if (currentOpts.length !== hosts.length || currentOpts.some((val, idx) => val !== hosts[idx])) {
+      hostSel.replaceChildren(
+        ...hosts.map((h) => {
+          const opt = document.createElement("option");
+          opt.value = h;
+          opt.textContent = h;
+          opt.selected = h === prev;
+          return opt;
+        }),
+      );
+      if (prev !== "" && hosts.includes(prev)) hostSel.value = prev;
+      else if (hosts[0] !== undefined) hostSel.value = hosts[0];
+    }
+    if (dirInp !== null) {
+      const adapters = Array.isArray(page.localRawStatus?.["adapters"])
+        ? page.localRawStatus["adapters"]
+        : [];
+      const single = isSingleAccountHost(hostSel.value || hosts[0] || "", adapters);
+      dirInp.disabled = single;
+      if (single) {
+        dirInp.value = "";
+        dirInp.placeholder = "(single login — no directory)";
+      } else {
+        dirInp.placeholder = "/path/to/config-dir";
+      }
+    }
+  }
+
   function renderAccountsRack() {
+    syncAccountHostSelect();
     const target = el("accounts");
     const list = page.rawAccountsList;
     page.localAccounts = list.map((a) => ({
@@ -1264,6 +1322,7 @@ export function createOpsViewController(deps) {
     saveEditedRules,
     loadAccounts,
     renderAccountsRack,
+    syncAccountHostSelect,
     addAccount,
     loadDoctor,
   };

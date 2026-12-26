@@ -3331,7 +3331,8 @@ button.skydive-pill:not(:disabled):active {
 .t-stripe-claude,
 .t-stripe-codex,
 .t-stripe-antigravity,
-.t-stripe-dsh {
+.t-stripe-dsh,
+.t-stripe-server {
   display: none;
 }
 .t-stripe-hub {
@@ -3360,6 +3361,31 @@ button.skydive-pill:not(:disabled):active {
 .t-node.is-hub .t-node-sub {
   fill: var(--ink-2);
   opacity: 0.9;
+}
+.t-node-sub.is-reply-blocked {
+  fill: #9a5b00;
+  opacity: 0.96;
+  font-weight: 600;
+}
+.t-node.is-reply-blocked .t-node-box {
+  stroke: rgba(217, 119, 6, 0.34);
+}
+.t-reply-pill-bg {
+  fill: rgba(245, 184, 46, 0.19);
+  stroke: rgba(217, 119, 6, 0.32);
+  stroke-width: 0.9;
+}
+.t-reply-pill-txt {
+  font: 600 8.5px var(--sans);
+  fill: #7c4d03;
+  letter-spacing: 0.01em;
+}
+.t-reply-pill-bg.is-pending {
+  fill: rgba(14, 165, 233, 0.13);
+  stroke: rgba(2, 132, 199, 0.28);
+}
+.t-reply-pill-txt.is-pending {
+  fill: #075985;
 }
 .t-node-ic {
   color: var(--ink-3);
@@ -6287,6 +6313,29 @@ button.skydive-pill:not(:disabled):active {
 .drawer-compose-warn[hidden] {
   display: none;
 }
+.drawer-reply-blocked {
+  margin-top: 6px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: rgba(245, 184, 46, 0.14);
+  color: #7c4d03;
+  font: 500 11.5px / 1.45 var(--sans);
+}
+.drawer-reply-blocked.is-pending {
+  background: rgba(14, 165, 233, 0.11);
+  color: #075985;
+}
+.drawer-reply-blocked .drawer-subhead {
+  color: inherit;
+  margin-bottom: 2px;
+}
+.drawer-reply-blocked p {
+  margin: 0;
+}
+.sandbox-pill {
+  font-family: var(--mono);
+  font-size: 11px;
+}
 .drawer-compose-now-note {
   margin: 0;
   font: 500 11px / 1.4 var(--sans);
@@ -8637,7 +8686,8 @@ button.prio-tag:hover {
   font: 600 10px var(--sans);
   white-space: nowrap;
 }
-.tag.ask {
+.tag.ask,
+.tag.is-warn {
   background: rgba(245, 184, 46, 0.18);
   color: var(--gold-ink);
 }

@@ -20,6 +20,7 @@ const pillToggleHandlers = new WeakMap();
  *   threads: Map<string, import("./threads.js").Thread>,
  *   localDevice: string,
  *   localAccounts?: readonly Record<string, unknown>[],
+ *   adapters?: readonly unknown[],
  *   archivedAlerts: Set<string>,
  *   otherLineBlockers: { line: string, seat: string, kind: string, detail: string }[],
  *   inbox?: import("./threads.js").DecisionInbox,
@@ -129,6 +130,15 @@ export function renderTriageDock(ctx) {
   const hasBad =
     items.some((it) => it.priority === "P0" || it.kind === "failed" || it.kind === "quota") ||
     proposals.some((p) => p.kind === "hub.handover");
+  const adapterSig = Array.isArray(ctx.adapters)
+    ? ctx.adapters
+        .map((a) =>
+          a !== null && typeof a === "object"
+            ? `${String(/** @type {Record<string, unknown>} */ (a)["host"] ?? "")}:${Array.isArray(/** @type {Record<string, unknown>} */ (a)["attach_command"]) ? 1 : 0}:${/** @type {Record<string, unknown>} */ (a)["transcript"] === false ? 0 : 1}`
+            : "",
+        )
+        .join(",")
+    : "";
   const sig = `${ctx.triageOpen ? "open" : "closed"}|${ctx.activeIndex}|${items
     .map((i) => {
       const sObj = i.seat ? ctx.objects.get(i.seat) : undefined;
@@ -137,7 +147,7 @@ export function renderTriageDock(ctx) {
     })
     .join(
       ",",
-    )}|${other.map((o) => `${o.line}:${o.seat}`).join(",")}|gov:${proposals.map((p) => p.proposal_id).join(",")}:${joins.map((j) => j.index).join(",")}|fy:${fySupported ? 1 : 0}:${fyQuestions}:${fyUnread}:${forYouFirst ? "first" : "last"}`;
+    )}|${other.map((o) => `${o.line}:${o.seat}`).join(",")}|gov:${proposals.map((p) => p.proposal_id).join(",")}:${joins.map((j) => j.index).join(",")}|fy:${fySupported ? 1 : 0}:${fyQuestions}:${fyUnread}:${forYouFirst ? "first" : "last"}|ad:${adapterSig}`;
 
   if (dockEl.getAttribute("data-sig") === sig) {
     if (ctx.triageOpen && fySupported && ctx.forYouElement && !dockEl.contains(ctx.forYouElement)) {
@@ -355,6 +365,7 @@ export function renderTriageDock(ctx) {
     }
     card.append(top);
 
+    const caps = hostCapabilities(seatObj, ctx.adapters);
     const optCount = item.question?.optionItems.length ?? 0;
     if (optCount > 0 && item.question !== undefined && ctx.onOpenDecision !== undefined) {
       const decRow = doc.createElement("div");
@@ -366,7 +377,7 @@ export function renderTriageDock(ctx) {
       decBtn.append(iconEl(doc, "layers", { size: 11 }), te(doc, "span", `Question (${optCount})`));
       decBtn.addEventListener("click", () => ctx.onOpenDecision?.(item));
       decRow.append(decBtn);
-      if (ctx.onEnterSeat !== undefined && seatName) {
+      if (caps.canAttach && ctx.onEnterSeat !== undefined && seatName) {
         const enterBtn = doc.createElement("button");
         enterBtn.type = "button";
         enterBtn.className = "btn-subtle sm";
@@ -395,7 +406,7 @@ export function renderTriageDock(ctx) {
       );
       const acts = doc.createElement("div");
       acts.className = "dec-actions";
-      if (ctx.onEnterSeat !== undefined && seatName) {
+      if (caps.canAttach && ctx.onEnterSeat !== undefined && seatName) {
         const enterBtn = doc.createElement("button");
         enterBtn.type = "button";
         enterBtn.className = "btn-gold sm";
@@ -416,7 +427,6 @@ export function renderTriageDock(ctx) {
     } else {
       const row = doc.createElement("div");
       row.className = "tr-cmd-row";
-      const caps = hostCapabilities(seatObj);
       const acts = doc.createElement("div");
       acts.className = "dec-actions";
       if (caps.canAttach && ctx.onEnterSeat !== undefined && seatName) {
@@ -430,7 +440,10 @@ export function renderTriageDock(ctx) {
         const viewTx = doc.createElement("button");
         viewTx.type = "button";
         viewTx.className = "btn-subtle sm";
-        viewTx.append(iconEl(doc, "transcript", { size: 11 }), te(doc, "span", "Transcript"));
+        viewTx.append(
+          iconEl(doc, caps.supportsTranscript ? "transcript" : "layers", { size: 11 }),
+          te(doc, "span", caps.supportsTranscript ? "Transcript" : "Details"),
+        );
         viewTx.addEventListener("click", () => {
           if (seatName) ctx.onInspectSeat(seatName);
         });
