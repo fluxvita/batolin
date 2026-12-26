@@ -170,7 +170,9 @@ test("while it is cleared: a look and a write wait, and are answered", async (t)
     let out = "";
     for (const from of [child.stdout, child.stderr]) from.on("data", (d) => (out += d));
     child.stdin.end();
-    return new Promise<[number | null, string]>((r) => child.on("close", (code) => r([code, out])));
+    return new Promise<[code: number | null, out: string, at: number]>((r) =>
+      child.on("close", (code) => r([code, out, Date.now()])),
+    );
   };
   let from = 0;
   const clear = new ClearValues({
@@ -182,14 +184,16 @@ test("while it is cleared: a look and a write wait, and are answered", async (t)
         return store.startValues.clear();
       },
     },
-    // Once both commands are about to ask.
-    ...{ busy: () => false, log: () => {}, afterMs: 150 },
+    // Before either can have asked: node alone takes longer to start.
+    ...{ busy: () => false, log: () => {}, afterMs: 20 },
   });
   t.after(() => clear.stop());
   const asked = [run(["status"]), run(["seat", "register", "late"])];
   clear.start();
   const [status, wrote] = await Promise.all(asked);
-  assert.ok(from > 0 && Date.now() - from >= 2_500, "they came while it was held up");
+  // Each answered only after it was held up: one answered before says nothing.
+  for (const [what, r] of Object.entries({ status, wrote }))
+    assert.ok(from > 0 && (r?.[2] ?? 0) - from >= 2_500, `${what} was answered before`);
   assert.deepEqual([status?.[0], wrote?.[0]], [0, 0], `${status?.[1]}\n${wrote?.[1]}`);
   assert.match(status?.[1] ?? "", /dev/);
   assert.notEqual(store.identities.seat("default", "late"), null);
