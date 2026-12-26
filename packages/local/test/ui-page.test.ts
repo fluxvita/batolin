@@ -186,10 +186,11 @@ import {
   buildThreads,
   classifyWebAlertState,
   formatQuotaObservedAt,
+  formatWildcardTagTitle,
   normalizeDecisionInbox,
   normalizeWildcardPools,
   sharedResourceGraph,
-  wildcardDeviceNames,
+  wildcardPrefixesByDevice,
 } from "../src/ui/page/threads.js";
 import {
   nextTimelineSize,
@@ -15072,7 +15073,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       }
     });
 
-    it("extracts WildcardPool.deviceName via wildcardDeviceNames and marks remote computer boxes with wildcard seats", () => {
+    it("infers remote wildcard computers from real { line, prefix } local.status entries and matching remote seats, with a plain-language title", () => {
       const dom = installFakeDom([
         "territory-viewport",
         "territory-graph",
@@ -15087,24 +15088,35 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         "ctrl-reset-pos",
       ]);
       try {
+        // Real `local.status` shape (§4.14): `remote_wildcard_seats` has `{ line, prefix }` only.
         const pools = normalizeWildcardPools(
           {
             device_name: "my-mac",
-            wildcard_seats: [{ line: "my-fleet", prefix: "agent-", kind: "claude-code" }],
+            wildcard_seats: [
+              { line: "my-fleet", prefix: "agent-", kind: "claude-code", hold: "held" },
+              {
+                line: "my-fleet",
+                prefix: "refused-",
+                kind: "dsh",
+                hold: "refused",
+                hold_problem: "name_taken",
+              },
+            ],
             remote_wildcard_seats: [
-              { line: "my-fleet", prefix: "gpu-", device_name: "linux-box", kind: "dsh" },
+              { line: "my-fleet", prefix: "gpu-" },
+              { line: "my-fleet", prefix: "tpu-" },
             ],
           },
           "my-fleet",
         );
-        const wcDevices = wildcardDeviceNames(pools);
-        assert.deepEqual([...wcDevices].sort(), ["linux-box", "my-mac"]);
+        assert.equal(
+          pools.find((p) => p.prefix === "gpu-")?.deviceName,
+          null,
+          "remote_wildcard_seats never carries device_name in local.status",
+        );
 
         const objs = new Map<string, Record<string, unknown>>([
-          [
-            "hub",
-            { seat: "hub", user: "alice", device_name: "my-mac", state: "idle", instance: "i0" },
-          ],
+          ["hub", { seat: "hub", user: "alice", state: "idle", instance: "i0" }],
           [
             "gpu-worker",
             {
@@ -15126,6 +15138,30 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
             },
           ],
         ]);
+
+        const wcDevices = wildcardPrefixesByDevice(pools, objs.values(), {
+          localDevice: "my-mac",
+          me: "alice",
+        });
+        assert.deepEqual(
+          [...wcDevices.entries()],
+          [
+            ["my-mac", ["agent-"]],
+            ["linux-box", ["gpu-"]],
+          ],
+        );
+        assert.equal(
+          formatWildcardTagTitle(["gpu-"]),
+          "Seats named gpu-… are started here when a message comes for them.",
+        );
+        assert.equal(
+          formatWildcardTagTitle(["gpu-", "worker-"]),
+          "Seats named gpu-… or worker-… are started here when a message comes for them.",
+        );
+        assert.equal(
+          formatWildcardTagTitle(["gpu-", "worker-", "eval-"]),
+          "Seats named gpu-…, worker-…, or eval-… are started here when a message comes for them.",
+        );
 
         renderTerritoryCanvas({
           doc: dom.doc as never,
@@ -15180,9 +15216,20 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         });
 
         const graph = dom.el("territory-graph");
+        const macBox = dom.findAll(graph, (n) => n.attrs["data-encl"] === "my-mac")[0];
         const linuxBox = dom.findAll(graph, (n) => n.attrs["data-encl"] === "linux-box")[0];
         const plainBox = dom.findAll(graph, (n) => n.attrs["data-encl"] === "plain-box")[0];
-        assert.ok(linuxBox && plainBox);
+        assert.ok(macBox && linuxBox && plainBox);
+
+        assert.equal(macBox.attrs["data-has-wildcard"], "true");
+        const macTag = dom.findAll(macBox, (n) =>
+          (n.attrs["class"] ?? "").includes("t-encl-tag"),
+        )[0];
+        assert.equal(macTag?.textContent, "LOCAL · *");
+        assert.equal(
+          macTag?.attrs["title"],
+          "Seats named agent-… are started here when a message comes for them.",
+        );
 
         assert.equal(linuxBox.attrs["data-has-wildcard"], "true");
         const linuxTag = dom.findAll(linuxBox, (n) =>
@@ -15190,21 +15237,155 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         )[0];
         assert.equal(linuxTag?.textContent, "RELAY · *");
         assert.equal(
+          linuxTag?.attrs["title"],
+          "Seats named gpu-… are started here when a message comes for them.",
+        );
+        const linuxSvgTitle = dom.findAll(
+          linuxBox,
+          (n) =>
+            n.tag.toLowerCase() === "title" &&
+            n.textContent.includes("Seats named gpu-… are started here"),
+        )[0];
+        assert.equal(
+          linuxSvgTitle?.textContent,
+          "Seats named gpu-… are started here when a message comes for them.",
+        );
+        assert.equal(
           dom.findAll(linuxBox, (n) => (n.attrs["class"] ?? "") === "t-encl-add").length,
           1,
           "remote computer box with wildcard seat must render .t-encl-add when onAddAgent is present",
         );
 
+        // `tpu-` has no matching remote seat yet, and `plain-box` has none, so `plain-box` stays unmarked.
         assert.equal(plainBox.attrs["data-has-wildcard"], undefined);
         const plainTag = dom.findAll(plainBox, (n) =>
           (n.attrs["class"] ?? "").includes("t-encl-tag"),
         )[0];
         assert.equal(plainTag?.textContent, "RELAY");
+        assert.equal(plainTag?.attrs["title"], undefined);
         assert.equal(
           dom.findAll(plainBox, (n) => (n.attrs["class"] ?? "") === "t-encl-add").length,
           0,
           "remote computer box without wildcard seat must not render .t-encl-add",
         );
+      } finally {
+        dom.restore();
+      }
+    });
+
+    it("leaves every remote computer box unmarked when remote_wildcard_seats has no matching remote seat yet", () => {
+      const dom = installFakeDom([
+        "territory-viewport",
+        "territory-graph",
+        "canvas-minimap",
+        "canvas-tooltip",
+        "canvas-meta",
+        "account-rail",
+        "line-badges",
+        "attention-swimlane",
+        "canvas-stage",
+        "ctrl-clear-focus",
+        "ctrl-reset-pos",
+      ]);
+      try {
+        const pools = normalizeWildcardPools(
+          {
+            device_name: "my-mac",
+            wildcard_seats: [],
+            remote_wildcard_seats: [{ line: "my-fleet", prefix: "gpu-" }],
+          },
+          "my-fleet",
+        );
+        const objs = new Map<string, Record<string, unknown>>([
+          ["hub", { seat: "hub", user: "alice", state: "idle", instance: "i0" }],
+          [
+            "build-worker",
+            {
+              seat: "build-worker",
+              user: "alice",
+              device_name: "linux-box",
+              state: "idle",
+              instance: "i1",
+            },
+          ],
+          // Exact prefix match (`seat === prefix`) is not a wildcard child (§4.8 requires >=1 char more).
+          [
+            "gpu-",
+            {
+              seat: "gpu-",
+              user: "alice",
+              device_name: "other-box",
+              state: "idle",
+              instance: "i2",
+            },
+          ],
+        ]);
+
+        const wcDevices = wildcardPrefixesByDevice(pools, objs.values(), {
+          localDevice: "my-mac",
+          me: "alice",
+        });
+        assert.equal(wcDevices.size, 0);
+
+        renderTerritoryCanvas({
+          doc: dom.doc as never,
+          viewportEl: dom.el("territory-viewport") as never,
+          graphHost: dom.el("territory-graph") as never,
+          minimapEl: dom.el("canvas-minimap") as never,
+          tooltipEl: dom.el("canvas-tooltip") as never,
+          metaEl: dom.el("canvas-meta") as never,
+          accountRailEl: dom.el("account-rail") as never,
+          lineBadgesEl: dom.el("line-badges") as never,
+          swimlaneEl: dom.el("attention-swimlane") as never,
+          stageEl: dom.el("canvas-stage") as never,
+          clearFocusBtn: dom.el("ctrl-clear-focus") as never,
+          resetPosBtn: dom.el("ctrl-reset-pos") as never,
+          objects: objs,
+          line: "my-fleet",
+          rules: { version: 2, star: { hub: "hub" } },
+          messages: new Map() as never,
+          threads: new Map(),
+          seenPairs: new Set(),
+          localDevice: "my-mac",
+          me: "alice",
+          wildcardDevices: wcDevices,
+          lens: "flow",
+          permActor: "__person__",
+          permDryVerdict: null,
+          showRules: true,
+          activeOnly: false,
+          selectedSeat: null,
+          selectedNodes: new Set(),
+          highlightedThread: null,
+          highlightAccount: null,
+          expandedPools: new Set(),
+          collabVisibility: new Map(),
+          nodeOffsets: new Map(),
+          renderRev: "r-wc-none-814",
+          getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
+          onPanToSvg: () => {},
+          onInteractionChange: () => {},
+          onOffsetsChanged: () => {},
+          onSelectSeat: () => {},
+          onClickOperator: () => {},
+          onSelectPermActor: () => {},
+          onInspectAirlock: () => {},
+          onToggleNodeSelect: () => {},
+          onPortConnect: () => {},
+          onTogglePool: () => {},
+          onToggleCollabVis: () => {},
+          onHoverAccount: () => {},
+          onClickAccount: () => {},
+        });
+
+        const graph = dom.el("territory-graph");
+        for (const name of ["my-mac", "linux-box", "other-box"]) {
+          const box = dom.findAll(graph, (n) => n.attrs["data-encl"] === name)[0];
+          assert.ok(box, `expected enclosure for ${name}`);
+          assert.equal(box.attrs["data-has-wildcard"], undefined);
+          const tag = dom.findAll(box, (n) => (n.attrs["class"] ?? "").includes("t-encl-tag"))[0];
+          assert.ok(!tag?.textContent.includes("*"), `${name} tag must not carry · *`);
+        }
       } finally {
         dom.restore();
       }

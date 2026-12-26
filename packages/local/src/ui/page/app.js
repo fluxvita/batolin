@@ -110,7 +110,7 @@ import {
   shouldNudgeInQuietMode,
   taskTreeSummary,
   threadOrder,
-  wildcardDeviceNames,
+  wildcardPrefixesByDevice,
 } from "./threads.js";
 import { createWakesNote } from "./wakes.js";
 
@@ -2199,7 +2199,10 @@ function renderAll() {
       });
     } else if (!page.entryMode && !cameraInteracting) {
       const wildcards = normalizeWildcardPools(page.localRawStatus, page.line ?? "");
-      const wcDevices = wildcardDeviceNames(wildcards);
+      const wcDevices = wildcardPrefixesByDevice(wildcards, page.status.objects.values(), {
+        localDevice: page.localDevice,
+        me: page.me,
+      });
       page.lastLayout = renderTerritoryCanvas({
         doc: document,
         viewportEl: el("territory-viewport"),

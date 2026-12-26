@@ -2931,6 +2931,9 @@ button.skydive-pill:not(:disabled):active {
   letter-spacing: 0.06em;
   opacity: 0.82;
 }
+.t-encl-wc-tip {
+  cursor: help;
+}
 .t-encl-add {
   cursor: pointer;
   opacity: 0.55;

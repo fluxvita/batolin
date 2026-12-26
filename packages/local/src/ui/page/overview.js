@@ -63,6 +63,7 @@ import {
   activeFlowEdges,
   descendants,
   evaluatePermissions,
+  formatWildcardTagTitle,
   openGates,
   rootOf,
 } from "./threads.js";
@@ -116,7 +117,7 @@ const TERRITORY_RENDER_CACHE = new WeakMap();
  *   collabVisibility: Map<string, "blackbox" | "transparent">,
  *   nodeOffsets: Map<string, { dx: number, dy: number }>,
  *   primarySeats?: Set<string>,
- *   wildcardDevices?: Set<string>,
+ *   wildcardDevices?: ReadonlySet<string> | ReadonlyMap<string, readonly string[]>,
  *   ephemeralSeats?: ReadonlySet<string> | ReadonlyMap<string, { taskTitle?: string }>,
  *   replyBlockedCauses?: ReadonlyMap<string, string> | null,
  *   renderRev?: string,
@@ -290,7 +291,14 @@ export function renderTerritoryCanvas(ctx) {
         .sort()
         .join(","),
       ctx.primarySeats ? [...ctx.primarySeats].sort().join(",") : "",
-      ctx.wildcardDevices ? [...ctx.wildcardDevices].sort().join(",") : "",
+      ctx.wildcardDevices instanceof Map
+        ? [...ctx.wildcardDevices.entries()]
+            .map(([k, v]) => `${k}:${v.join("+")}`)
+            .sort()
+            .join(",")
+        : ctx.wildcardDevices
+          ? [...ctx.wildcardDevices].sort().join(",")
+          : "",
       [...ctx.objects.values()]
         .filter((o) => "instance" in o)
         .map(
@@ -855,20 +863,39 @@ export function renderTerritoryCanvas(ctx) {
       dn.textContent = visible(clip(enc.name, 18));
       eg.append(dn);
 
-      const hasWildcard = !enc.isForeign && ctx.wildcardDevices?.has(enc.name) === true;
+      const wcPrefixes = enc.isForeign
+        ? null
+        : ctx.wildcardDevices instanceof Map
+          ? (ctx.wildcardDevices.get(enc.name) ?? null)
+          : ctx.wildcardDevices?.has(enc.name) === true
+            ? []
+            : null;
+      const hasWildcard = wcPrefixes !== null;
       if (hasWildcard) eg.setAttribute("data-has-wildcard", "true");
       const canSpawnHere =
         typeof ctx.onAddAgent === "function" && !enc.asleep && (enc.local || hasWildcard);
 
       const baseTag = enc.asleep ? "SLEEP" : enc.local ? "LOCAL" : "RELAY";
+      const wcTip = wcPrefixes !== null ? visible(formatWildcardTagTitle(wcPrefixes)) : null;
       const tag = svgEl(doc, "text", {
         x: enc.x + enc.w - (canSpawnHere ? 32 : 11),
         y: enc.y + 20,
         "text-anchor": "end",
         class: `t-encl-tag${enc.local ? "" : " remote"}${hasWildcard ? " has-wildcard" : ""}`,
+        ...(wcTip !== null ? { title: wcTip } : {}),
       });
       tag.textContent = hasWildcard ? `${baseTag} · *` : baseTag;
-      eg.append(tag);
+      if (wcTip !== null) {
+        const tagGroup = svgEl(doc, "g", { class: "t-encl-wc-tip" });
+        const say = svgEl(doc, "title", {});
+        say.textContent = wcTip;
+        tagGroup.append(say, tag);
+        tagGroup.addEventListener("mouseenter", (ev) => showTip(ev, enc.name, wcTip));
+        tagGroup.addEventListener("mouseleave", hideTip);
+        eg.append(tagGroup);
+      } else {
+        eg.append(tag);
+      }
 
       if (canSpawnHere) {
         const addG = svgEl(doc, "g", {
