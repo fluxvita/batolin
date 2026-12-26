@@ -6,6 +6,7 @@ import { COMMANDS } from "../src/cli/main.ts";
 import { type English, hashOf, speaker } from "../src/cli/words/catalogue.ts";
 import * as confirm from "../src/cli/words/confirm.ts";
 import * as page from "../src/cli/words/confirm-page.ts";
+import * as language from "../src/cli/words/language.ts";
 import * as menu from "../src/cli/words/menu.ts";
 import * as passphrase from "../src/cli/words/passphrase.ts";
 import { rulesChanges } from "../src/hub/proposals/rules-diff.ts";
@@ -21,6 +22,7 @@ const CATALOGUES: Record<
 > = {
   "confirm-page": page,
   confirm,
+  language,
   menu,
   passphrase,
 };
@@ -89,14 +91,17 @@ describe("what a person reads, in both languages (0054)", () => {
   });
 });
 
+/** What batolin help says of the commands: in Chinese later, with the others' (0054, 4). */
+const HELP = new Set(COMMANDS.flatMap((c) => [c.summary, ...c.usage.split("\n")]));
+
 /** The files that write what a command said in Chinese says; what in them stays English, and why. */
 const SAID_BY: Record<string, string[]> = {
   confirm: ["commands/confirm.ts", "confirm-page.ts"],
+  language: ["commands/language.ts"],
 };
 const STAYS: RegExp[] = [
-  // batolin help: later, with the other commands' (0054, 4).
-  /^confirm or reject a proposal with this device's confirm key \(LAN hub\)$/,
-  /^batolin confirm \[--reject\]/,
+  // Only a session is told so, which reads English.
+  /^batolin language is for operators: /,
   // Only where nobody reads at a terminal.
   /^not in a terminal: /,
 ];
@@ -118,7 +123,8 @@ describe("a command said in Chinese is so whole (0054, 4)", () => {
       const own = [...source.matchAll(/"((?:[^"\\\n]|\\.)*)"|`((?:[^`\\]|\\.)*)`/g)]
         .map((m) => m[1] ?? m[2] ?? "")
         .filter((s) => /[a-z]{2,} [a-z]{2,}/.test(s.replace(/\$\{[^}]*\}/g, "")))
-        .filter((s) => !new RegExp(`^${COMMAND}$`).test(s) && !STAYS.some((r) => r.test(s)));
+        .filter((s) => !HELP.has(s) && !new RegExp(`^${COMMAND}$`).test(s))
+        .filter((s) => !STAYS.some((r) => r.test(s)));
       assert.deepEqual(own, [], file);
     }
   });
