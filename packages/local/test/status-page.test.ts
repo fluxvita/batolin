@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { PassThrough } from "node:stream";
 import { describe, it } from "node:test";
-import type { CommandContext } from "../src/cli/command.ts";
+import { type CommandContext, UsageError } from "../src/cli/command.ts";
 import { followPrinter, status } from "../src/cli/commands/status.ts";
 import { width } from "../src/cli/picker.ts";
 import type { Language } from "../src/cli/words/catalogue.ts";
@@ -58,7 +58,23 @@ const LOCAL = {
   for_you: { unread: 2, questions: 1 },
   cloud: { confirmable: 1 },
   ending_lines: [{ line: "old", by: "laptop", clears_at: Date.parse(LATER) }],
-  unclaimed_names: [{ host: "dsh", name: "Team:X", reason: "bad_name" }],
+  unclaimed_names: [{ host: "dsh", session_id: "s-2", name: "Team:X", reason: "bad_name" }],
+  stopped_removals: [{ line: "gone", after: "cleared", why: "EACCES" }],
+  undeclared_seats: [{ line: "team", seat: "was", queued: 2, drops_at: Date.parse("2999-01-01") }],
+  joins_refused: [
+    {
+      ...{ host: "claude-code", session_id: "s-1", name: "notes" },
+      ...{ line: "team", seat: "dev", reason: "superseded" },
+    },
+  ],
+  wildcard_seats: [
+    {
+      ...{ prefix: "so", line: "team", kind: "claude-code", argv: ["claude"], cwd: "/w" },
+      ...{ permission_mode: "plan", max_running: 3, max_names: 9, running: 1 },
+      ...{ names: ["so-a"], hold: "refused", hold_problem: "x" },
+    },
+  ],
+  remote_wildcard_seats: [{ line: "team", prefix: "qa" }],
 };
 const WORDS = { title: "官网改版", about: "The new home page." };
 
@@ -137,6 +153,73 @@ describe("batolin status, in both languages", () => {
       const file = new URL(`./fixtures/status.${language}.txt`, import.meta.url);
       if (process.env["BATOLIN_TEST_WRITE"] === "1") writeFileSync(file, text);
       assert.equal(text, readFileSync(file, "utf8"), language);
+    }
+  });
+
+  // Fails if one of the lines before the table or after it is not on the page: one made up wrong is
+  // passed over in silence, and the page kept would show nothing of it. Or if one is English there.
+  it("each line around the table is there, and in Chinese", async () => {
+    const [en, zh] = [await page("en", { seats: [] }), await page("zh", { seats: [] })];
+    for (const [english, chinese] of [
+      [/^2 messages from your sessions/m, /^你的会话有 2 条消息/m],
+      [/^1 proposal waits/m, /^有 1 份提案等/m],
+      [
+        /^wildcard seat so… on line team: .*refused: x/m,
+        /^line team 上的通配席位 so…：.*被拒绝：x/m,
+      ],
+      [/^wildcard seat qa… .*on another device/m, /^line team 上的通配席位 qa…：在另一台电脑上/m],
+      [/^removing line gone stopped half-way/m, /^删除 line gone 做到一半停下了/m],
+      [/^line old was removed on your computer/m, /清掉：你在电脑 "laptop" 上删除了 line old/],
+      [/^seat team:was is no longer in config\.json/m, /^config\.json 里已经没有席位 team:was/m],
+      [/session “notes” is team:dev no more/, /会话 "notes" 不再是 team:dev/],
+      [/session “Team:X” is no seat/, /会话 "Team:X" 不是席位/],
+    ] as const) {
+      assert.match(en, english);
+      assert.match(zh, chinese);
+      assert.doesNotMatch(zh, english);
+    }
+  });
+
+  // Fails if what goes to standard error is in the language of standard output: with one of them a
+  // file, Chinese would be written into it.
+  it("a mistake, updates dropped, the stream's end: in the language of standard error", async () => {
+    for (const [out, err, wrong, dropped, ended] of [
+      ["en", "zh", "最多写一条 line", /漏掉了 3 次更新/, /状态不再更新了：gone/],
+      [
+        "zh",
+        "en",
+        "give at most one line",
+        /3 updates were dropped/,
+        /the status stream ended: gone/,
+      ],
+    ] as const) {
+      let said = "";
+      const stderr = {
+        write: (s: string) => {
+          said += s;
+          return true;
+        },
+      };
+      const client = {
+        caller: { kind: "operator", line: "team" },
+        stream: async (_: string, __: object, on: (e: object) => void) => {
+          on({ event: "lost", count: 3 });
+          return { ended: Promise.resolve({ reason: "gone" }), close: async () => {} };
+        },
+      };
+      const ctx = {
+        ...{ env: {}, json: false, stdout: new PassThrough(), stderr, emit: () => {} },
+        signal: new AbortController().signal,
+        language: async (stream: string) => (stream === "stdout" ? out : err),
+        connect: async () => client,
+      } as unknown as CommandContext;
+      await assert.rejects(
+        status.run(ctx, { values: {}, positionals: ["a", "b"] }) as Promise<unknown>,
+        (e: unknown) => e instanceof UsageError && e.message === wrong,
+      );
+      await status.run(ctx, { values: { follow: true }, positionals: [] });
+      assert.match(said, dropped);
+      assert.match(said, ended);
     }
   });
 
