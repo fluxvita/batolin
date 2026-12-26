@@ -702,7 +702,8 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   ): { host: string; session_name: string | null } | null {
     const { identities, joins } = this.o.store;
     const free = (host: string, sessionId: string) =>
-      // One batolin started comes and goes with its launcher (4.8).
+      // One batolin started comes and goes with its launcher (4.8). Of the other two either would do
+      // for a session that joined and is open: each is there for the one the other does not know.
       !identities.startedSession(host, sessionId) &&
       !identities.liveInstancesOf(host).some((x) => x.instance.sessionId === sessionId) &&
       this.joinOf(host, sessionId) === null;

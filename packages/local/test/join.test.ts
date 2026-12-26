@@ -357,6 +357,18 @@ describe("session.leave (4.2, 4.13, 4.14)", () => {
     }
   });
 
+  // Fails if a session batolin started is taken for one that left: its launcher decides on it.
+  it("unregistered: not one batolin started", async (t) => {
+    const s = await rig(t);
+    const a = { ...s.sessions.a, name: "team:dev" };
+    await s.list(a);
+    ok(await s.claim("a", 200, "dev"));
+    s.store.identities.startedSession = (_host, id) => id === "a";
+    const r = await s.from("terminal", "seat.unregister", { seat: "dev" }, { line: "team" });
+    assert.deepEqual(ok(r), { taken_by: null, session: null });
+    assert.deepEqual(s.store.joins.departuresOf("claude-code"), []);
+  });
+
   // Fails if another session of the same name, listed when the seat is removed, makes it anew at the
   // next list: the person said that the seat is to go. One named so later is a new one, and does.
   it("unregistered: nor another session of that name, there already", async (t) => {
