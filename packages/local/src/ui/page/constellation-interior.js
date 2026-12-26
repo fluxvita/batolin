@@ -557,7 +557,9 @@ export function renderStarIslandInterior(opts) {
   const seatUnit = isl.seats.length === 1 ? "seat" : "seats";
   const metaBits = [...(hasDistinctTitle ? [isl.line] : []), `${isl.seats.length} ${seatUnit}`];
   if (busyCount > 0) metaBits.push(`${busyCount} busy`);
-  if (isl.waitCount > 0) metaBits.push(`${isl.waitCount} wait`);
+  if (isl.waitCount > 0) {
+    metaBits.push(`${isl.waitCount} ${isl.waitCount === 1 ? "needs you" : "need you"}`);
+  }
   const fullMeta = metaBits.join(" · ");
   const metaTxt = svgEl(doc, "text", {
     x: 0,
@@ -596,10 +598,16 @@ export function renderStarIslandInterior(opts) {
     contentGroup.append(bg);
   }
 
-  // Hover/selection-revealed quick actions capsule (hidden at rest)
+  // Hover/focus/touch-revealed quick actions capsule (hidden at rest on fine pointer)
   const actionsGroup = svgEl(doc, "g", { class: "c-isl-actions" });
   const qx = canEditProj ? -32 : -21;
-  const qBtn = svgEl(doc, "g", { class: "c-isl-quick cc-quick-btn" });
+  const lineLabel = hasDistinctTitle ? `${displayLabel} (${isl.line})` : isl.line;
+  const qBtn = svgEl(doc, "g", {
+    class: "c-isl-quick cc-quick-btn",
+    tabindex: "0",
+    role: "button",
+    "aria-label": visible(`Jump to seat on line ${lineLabel}`),
+  });
   qBtn.append(svgEl(doc, "rect", { x: qx, y: btnY, width: 42, height: btnH, rx: btnH / 2 }));
   const qt = svgEl(doc, "text", { x: qx + 21, y: btnY + btnH - 4.8, "text-anchor": "middle" });
   qt.textContent = "Jump";
@@ -613,10 +621,22 @@ export function renderStarIslandInterior(opts) {
     opts.hideTip();
     opts.onQuickDispatchLine(isl.line, qBtn);
   });
+  qBtn.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    e.preventDefault();
+    e.stopPropagation();
+    opts.hideTip();
+    opts.onQuickDispatchLine(isl.line, qBtn);
+  });
   actionsGroup.append(qBtn);
 
   if (canEditProj) {
-    const eBtn = svgEl(doc, "g", { class: "c-isl-quick c-isl-edit" });
+    const eBtn = svgEl(doc, "g", {
+      class: "c-isl-quick c-isl-edit",
+      tabindex: "0",
+      role: "button",
+      "aria-label": visible(`Edit name and description for line ${lineLabel}`),
+    });
     eBtn.append(svgEl(doc, "rect", { x: qx + 46, y: btnY, width: 20, height: btnH, rx: btnH / 2 }));
     appendSvgIcon(doc, eBtn, "edit", qx + 51, btnY + 2.8, 10.5, "c-isl-edit-ic");
     eBtn.addEventListener("pointerdown", (e) => {
@@ -624,6 +644,13 @@ export function renderStarIslandInterior(opts) {
       e.preventDefault();
     });
     eBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      opts.hideTip();
+      opts.onEditProject?.(isl.line);
+    });
+    eBtn.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      e.preventDefault();
       e.stopPropagation();
       opts.hideTip();
       opts.onEditProject?.(isl.line);

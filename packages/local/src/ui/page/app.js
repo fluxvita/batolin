@@ -87,6 +87,7 @@ import {
   launchSignalPulse,
   markSeats,
   nextTimelineSize,
+  parseTimelineSizePref,
   prefersReducedMotion,
   renderConstellationCosmos,
   renderPermissionInspector,
@@ -94,6 +95,7 @@ import {
   renderTimelineRail,
   renderTriageDock,
   syncTimelineDockSize,
+  TIMELINE_SIZE_PREF_KEY,
 } from "./overview.js";
 import { createPopoversController } from "./popovers.js";
 import { createSeatDrawerController } from "./seat-drawer.js";
@@ -445,7 +447,7 @@ const page = {
   /** @type {"all" | "needs" | "mine"} */
   timelineFilter: "all",
   /** @type {"normal" | "compact" | "expanded"} */
-  timelineSize: "compact",
+  timelineSize: parseTimelineSizePref(readPref(TIMELINE_SIZE_PREF_KEY)),
   /** @type {string | null} */
   highlightedThread: null,
   /** @type {string | null} */
@@ -2509,6 +2511,7 @@ let timelineTransitionHandler = null;
 function applyTimelineSize(nextSize) {
   if (page.timelineSize === nextSize) return;
   page.timelineSize = nextSize;
+  writePref(TIMELINE_SIZE_PREF_KEY, nextSize);
   const dock = el("timeline-dock");
   syncTimelineDockSize(
     document,

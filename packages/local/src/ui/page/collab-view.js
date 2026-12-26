@@ -41,6 +41,40 @@ export function resolveThreadTargetSeat(thread, seatNames) {
   return null;
 }
 
+/**
+ * Scrolls the thread detail section into view when the user picks a thread in narrow single-column
+ * layout (`<= 720px`, or whenever `.thread` stacks below `.rail`), leaving wide side-by-side
+ * layouts untouched (#499, #561).
+ * @param {HTMLElement | null} collabEl
+ * @param {HTMLElement | null} threadEl
+ * @returns {boolean}
+ */
+export function revealSelectedThreadOnNarrow(collabEl, threadEl) {
+  if (collabEl === null || threadEl === null) return false;
+  const win =
+    collabEl.ownerDocument?.defaultView ?? (typeof window !== "undefined" ? window : null);
+  const winW = typeof win?.innerWidth === "number" && win.innerWidth > 0 ? win.innerWidth : 0;
+  let isStacked = winW > 0 && winW <= 720;
+  if (
+    !isStacked &&
+    typeof threadEl.getBoundingClientRect === "function" &&
+    typeof collabEl.getBoundingClientRect === "function"
+  ) {
+    const tr = threadEl.getBoundingClientRect();
+    const cr = collabEl.getBoundingClientRect();
+    if (cr.height > 0 && tr.top - cr.top > cr.height * 0.5) {
+      isStacked = true;
+    }
+  }
+  if (!isStacked) return false;
+  if (typeof threadEl.scrollIntoView === "function") {
+    threadEl.scrollIntoView({ block: "start" });
+  } else if (typeof threadEl.offsetTop === "number") {
+    collabEl.scrollTop = Math.max(0, threadEl.offsetTop - 8);
+  }
+  return true;
+}
+
 /** @param {string} tag @param {unknown} text @param {{ className?: string }} [o] */
 function t(tag, text, o) {
   return textElement(document, tag, text, o);
@@ -64,9 +98,23 @@ export function createCollabViewController(deps) {
 
   /** @param {string | null} id @param {boolean} explicit */
   function selectThread(id, explicit) {
+    const prev = page.selectedThread;
     page.selectedThread = id;
     page.selectedExplicit = explicit;
     deps.draw();
+    if (explicit && id !== null) {
+      if (prev !== id) {
+        const bodyEl = document.getElementById("thread-body");
+        if (bodyEl !== null) bodyEl.scrollTop = 0;
+      }
+      const collabEl = document.getElementById("view-collab");
+      const threadSec = /** @type {HTMLElement | null} */ (
+        collabEl?.querySelector?.(":scope > section.thread") ??
+          document.getElementById("thread-head")?.parentElement ??
+          null
+      );
+      revealSelectedThreadOnNarrow(collabEl, threadSec);
+    }
   }
 
   /** @param {number} now */

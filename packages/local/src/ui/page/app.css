@@ -4189,9 +4189,23 @@ button.skydive-pill:not(:disabled):active {
 }
 .c-island:hover .c-isl-actions,
 .c-island.is-hi .c-isl-actions,
+.c-island:focus .c-isl-actions,
 .c-island:focus-within .c-isl-actions {
   opacity: 1;
   pointer-events: auto;
+}
+.c-island:focus .c-isl-actions,
+.c-island:focus-within .c-isl-actions {
+  transition: none;
+}
+.c-island:focus,
+.c-isl-quick:focus {
+  outline: none;
+}
+.c-island:focus-visible .c-pebble-hit {
+  stroke: var(--blue);
+  stroke-width: 2;
+  stroke-dasharray: none;
 }
 /* Adaptive outer star-orbit + enclosed inner-orbit relay */
 .c-isl-outer-orbit {
@@ -4251,11 +4265,6 @@ button.skydive-pill:not(:disabled):active {
   font-variant-numeric: tabular-nums;
   fill: #3c4657;
 }
-.c-seat-overflow {
-  font: 700 8.5px var(--mono);
-  fill: #3c4657;
-  pointer-events: none;
-}
 .c-isl-badge rect {
   fill: #fef0cc;
   stroke: rgba(217, 119, 6, 0.34);
@@ -4289,11 +4298,17 @@ button.skydive-pill:not(:disabled):active {
 .c-isl-badge.is-bad text {
   fill: var(--bad);
 }
-.c-isl-quick:hover rect {
+.c-isl-quick:hover rect,
+.c-isl-quick:focus-visible rect {
   fill: #1e2430;
   stroke: #1e2430;
 }
-.c-isl-quick:hover text {
+.c-isl-quick:focus-visible rect {
+  stroke: var(--blue);
+  stroke-width: 1.5;
+}
+.c-isl-quick:hover text,
+.c-isl-quick:focus-visible text {
   fill: #ffffff;
 }
 .c-isl-edit {
@@ -4301,14 +4316,26 @@ button.skydive-pill:not(:disabled):active {
   transition: opacity 0.16s var(--ease);
 }
 .c-island:hover .c-isl-edit,
-.c-isl-edit:hover {
+.c-island:focus-within .c-isl-edit,
+.c-isl-edit:hover,
+.c-isl-edit:focus-visible {
   opacity: 1;
 }
 .c-isl-edit-ic {
   color: #3a4658;
 }
-.c-isl-edit:hover .c-isl-edit-ic {
+.c-isl-edit:hover .c-isl-edit-ic,
+.c-isl-edit:focus-visible .c-isl-edit-ic {
   color: #ffffff;
+}
+@media (hover: none), (pointer: coarse) {
+  .c-isl-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .c-isl-edit {
+    opacity: 1;
+  }
 }
 .c-ghost-island {
   cursor: pointer;
@@ -4347,6 +4374,11 @@ button.skydive-pill:not(:disabled):active {
 }
 .c-ghost-island:hover .c-ghost-lbl {
   fill: var(--blue);
+}
+.c-ghost-island:focus-visible .c-ghost-pebble {
+  stroke: var(--blue);
+  stroke-width: 2;
+  stroke-dasharray: none;
 }
 
 /* ── Scheme 1: Docked Left Vertical "Needs You" Swimlane + Fixed Spatial Ghost Footprints ── */
