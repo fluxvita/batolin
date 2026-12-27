@@ -65,6 +65,7 @@ async function rig(
   scenario: Scenario,
   toolMs?: number,
   more: Record<string, string> = {},
+  mode?: string,
 ) {
   // The first to be undone, though made last: a batch that still runs writes into the fake's place.
   let stop = async () => {};
@@ -79,7 +80,10 @@ async function rig(
   writeFileSync(join(sb.home, "lines/default/rules.json"), JSON.stringify({ version: 1 }), own);
   /** The seat as config.json declares it, with these variables besides. */
   const declare = (env: Record<string, string>) => {
-    const start = { argv: ["opencode"], cwd, prompt: "You are the be seat." };
+    const start = {
+      ...{ argv: ["opencode"], cwd, prompt: "You are the be seat." },
+      ...(mode === undefined ? {} : { permission_mode: mode }),
+    };
     const its = { ...start, env: { PATH: `${bin}:/usr/bin:/bin`, ...env } };
     const seats = [
       { line: "default", name: "be", kind: "opencode", run: "on_message", start: its },
@@ -185,13 +189,14 @@ describe("the OpenCode adapter against a local process", () => {
 
   // Fails if a seat whose start.env did not change begins anew after a restart of the local process,
   // or one whose value did goes on with the old conversation; or if a message that comes then is
-  // lost, or its batch is run without the value.
-  for (const [what, key, sessions] of [
+  // lost, or its batch is run without the value; in the mode that skips confirmation too (#943).
+  for (const [what, key, sessions, mode] of [
     ["the same value", "one", 1],
     ["another value", "two", 2],
+    ["a seat in full, the same value", "one", 1, "full"],
   ] as const)
     it(`after a restart, ${what} in start.env: ${sessions === 1 ? "goes on" : "begins anew"}`, async (t) => {
-      const r = await rig(t, { replies: "Done." }, undefined, { MARK: "one" });
+      const r = await rig(t, { replies: "Done." }, undefined, { MARK: "one" }, mode);
       const first = await asOrch(t, r);
       const send = async (from: typeof first.orch, body: string) => {
         const sent = await from.request("msg.publish", { subject: "seat.be", body });

@@ -73,6 +73,12 @@ export interface RegistrationOptions {
     tokenExtras(device: string): Record<string, unknown>;
     /** Whether the join this device code was given for was cleared (access_denied). */
     voided(deviceCodeHash: string): boolean;
+    /** A grant of its own (5.11 pair_code), or null when it is not one. */
+    grant?(
+      grant: string | null,
+      req: IncomingMessage,
+      form: URLSearchParams,
+    ): Promise<TokenAnswer> | null;
   };
   now?: () => number;
   log?: (line: string) => void;
@@ -487,7 +493,7 @@ export class Registration {
    * In one transaction: `take` (the code or key, the device recorded), the device's standing,
    * and its token. A throw anywhere rolls all of it back.
    */
-  private give(
+  give(
     device: string,
     take: (
       db: DatabaseSync,
@@ -513,6 +519,15 @@ export class Registration {
         server_time: this.now(),
       },
     };
+  }
+
+  /** A LAN hub's own grant, answered; null when `grant` is none of its. */
+  lanGrant(
+    grant: string | null,
+    req: IncomingMessage,
+    form: URLSearchParams,
+  ): Promise<TokenAnswer> | null {
+    return this.o.lan?.grant?.(grant, req, form) ?? null;
   }
 
   /** The request's DPoP proof, checked for a POST to `path` at any of this cloud's addresses. */
