@@ -1076,23 +1076,15 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
       me: "alice",
       width: 1100,
     });
-    assert.ok(attnLay.attentionLane !== null, "produces top swimlane metadata when alerts exist");
-    assert.deepEqual(attnLay.attentionLane.seats, ["f-p1", "e-crit"]);
-    assert.equal(attnLay.attentionLane.items.length, 2);
-    assert.equal(attnLay.attentionLane.items[0]?.priority, "P1");
-    assert.equal(attnLay.attentionLane.items[1]?.pct, 95);
-    assert.equal(
-      attnLay.attentionGhosts.length,
-      2,
-      "reserves exact ghost slots for elevated seats",
-    );
+    assert.equal(attnLay.attentionLane, null, "Needs-you seats stay in place on the board");
+    assert.equal(attnLay.attentionGhosts.length, 0, "no ghost placeholders replace board seats");
     const fNode = attnLay.nodes.find((n) => n.name === "f-p1");
+    const eNode = attnLay.nodes.find((n) => n.name === "e-crit");
     const aNode = attnLay.nodes.find((n) => n.name === "a-healthy");
-    const fGhost = attnLay.attentionGhosts.find((g) => g.seat === "f-p1");
-    assert.ok(fNode !== undefined && aNode !== undefined && fGhost !== undefined);
-    assert.equal(fNode.elevated, true);
-    assert.equal(fNode.y, fGhost.y, "fixed spatial grid coordinates never shift");
-    assert.ok(fGhost.y > aNode.y, "ghost footprint preserves exact home slot in row 2");
+    assert.ok(fNode !== undefined && eNode !== undefined && aNode !== undefined);
+    assert.equal(Boolean(fNode.elevated), false);
+    assert.equal(Boolean(eNode.elevated), false);
+    assert.ok(fNode.y > aNode.y, "fixed spatial grid coordinates keep exact home slot in row 2");
 
     // 4. Mesh: zero fake hub bus
     const meshLay = territoryLayout({
@@ -3102,10 +3094,11 @@ describe("batolin ui: collab archive search & urgency smart sort", () => {
       me: "alice",
       width: 1100,
     });
-    const blockedLaneItem = lay.attentionLane?.items.find((it) => it.seat === "s1");
-    assert.ok(blockedLaneItem !== undefined, "blocked seat appears in attention lane");
+    assert.equal(lay.attentionLane, null, "blocked seat stays in place on the board");
+    const blockedNode = lay.nodes.find((n) => n.name === "s1");
+    assert.ok(blockedNode !== undefined && !blockedNode.elevated);
     assert.equal(
-      blockedLaneItem.priority,
+      seatQuestion(blockedNode.obj)?.priority ?? null,
       null,
       "blocked seat without priority must not default to P1",
     );
@@ -3545,10 +3538,13 @@ describe("batolin ui: collab archive search & urgency smart sort", () => {
       me: "alice",
       width: 1100,
     });
+    assert.equal(lay.attentionLane, null, "Needs-you seats stay in place on the board");
+    const ctx99Node = lay.nodes.find((n) => n.name === "ctx-99");
+    assert.ok(ctx99Node !== undefined && !ctx99Node.elevated);
     assert.equal(
-      lay.attentionLane?.items.find((it) => it.seat === "ctx-99")?.pct,
+      contextHealth(ctx99Node.obj)?.pct,
       99,
-      "attentionLane item pct must display 99 for 99.6% context",
+      "in-place board node pct must display 99 for 99.6% context",
     );
   });
 
@@ -3765,7 +3761,7 @@ describe("batolin ui: collab archive search & urgency smart sort", () => {
     assert.equal(th.participants.includes("lan_3aalice"), false);
   });
 
-  it("populates recognizable Needs-you ghost reason labels and reserves top room for Sources heading (#732)", () => {
+  it("keeps Needs-you seats in place on the board without elevating ghosts and reserves top room for Sources heading (#732)", () => {
     const lay = territoryLayout({
       objects: [
         { seat: "hub", user: "alice", device_name: "d1", state: "idle", instance: "i0" },
@@ -3804,12 +3800,13 @@ describe("batolin ui: collab archive search & urgency smart sort", () => {
       width: 1200,
     });
 
-    const bySeat = new Map(lay.attentionGhosts.map((g) => [g.seat, g]));
-    assert.equal(bySeat.get("ask-seat")?.reasonLabel, "question");
-    assert.equal(bySeat.get("ask-seat")?.subtitle, "Which bundle?");
-    assert.equal(bySeat.get("perm-seat")?.reasonLabel, "permission");
-    assert.equal(bySeat.get("fail-seat")?.reasonLabel, "failed");
-    assert.equal(bySeat.get("fail-seat")?.subtitle, "exit 1");
+    assert.equal(lay.attentionLane, null);
+    assert.equal(lay.attentionGhosts.length, 0);
+    for (const s of ["ask-seat", "perm-seat", "fail-seat"]) {
+      const node = lay.nodes.find((n) => n.name === s);
+      assert.ok(node !== undefined, `${s} must remain in lay.nodes`);
+      assert.equal(Boolean(node.elevated), false, `${s} must stay in place on the board`);
+    }
     assert.equal(lay.sources.length, 2);
     const minSrcY = Math.min(...lay.sources.map((s) => s.y));
     assert.ok(

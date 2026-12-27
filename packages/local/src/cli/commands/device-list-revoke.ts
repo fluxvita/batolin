@@ -10,6 +10,8 @@ import { type Command, type CommandContext, EXIT, UsageError } from "../command.
 import { viaHub } from "../hub-connection.ts";
 import { visible } from "../picker.ts";
 import type { WaitDeps } from "../proposal-wait.ts";
+import type { Language } from "../words/catalogue.ts";
+import { deviceWords } from "../words/devices.ts";
 import { operator } from "./account.ts";
 
 /** A device as device.list gives it (5.10). */
@@ -25,24 +27,24 @@ interface Listed {
 const DEVICE_ID = /^[A-Za-z0-9_-]{43}$/;
 
 /** This account's devices (cloud.devices), each as device.list gives it. */
-async function devices(ctx: CommandContext, client: Client): Promise<Listed[]> {
-  const listed = await viaHub(ctx, client, "cloud.devices", {}, "en");
+async function devices(ctx: CommandContext, client: Client, language: Language): Promise<Listed[]> {
+  const listed = await viaHub(ctx, client, "cloud.devices", {}, language);
   if (!Array.isArray(listed)) {
-    throw new RequestError({ code: "internal", message: "cloud.devices gave no list" });
+    throw new RequestError({ code: "internal", message: deviceWords(language)("no_list") });
   }
   return listed as Listed[];
 }
 
 /** One device on one line, for a terminal (names shown as data). */
-function line(d: Listed): string {
-  const seen =
-    typeof d.last_seen === "number" ? new Date(d.last_seen).toISOString() : "never connected";
+function line(d: Listed, say: ReturnType<typeof deviceWords>): string {
   return [
     quoted(d.name),
     visible(String(d.check_code)),
-    d.self ? "this device" : null,
-    `last seen ${seen}`,
-    d.revoked ? "revoked" : null,
+    d.self ? say("this_one") : null,
+    typeof d.last_seen === "number"
+      ? say("last_seen", { time: new Date(d.last_seen).toISOString() })
+      : say("never"),
+    d.revoked ? say("revoked") : null,
   ]
     .filter((x) => x !== null)
     .join("  ");
@@ -52,16 +54,26 @@ export const deviceList: Command = {
   name: "device list",
   summary: "list the devices of this device's account",
   usage: "batolin device list",
+  chinese: true,
   async run(ctx, { positionals }) {
-    if (positionals.length > 0) throw new UsageError("takes no arguments");
+    const [language, out] = [await ctx.language("stderr"), await ctx.language("stdout")];
+    const result = deviceWords(out);
+    if (positionals.length > 0) throw new UsageError(deviceWords(language)("no_arguments"));
     const client = await operator(ctx, "batolin device list");
-    const listed = await devices(ctx, client);
+    const listed = await devices(ctx, client, language);
     ctx.emit(listed, () =>
-      listed.length === 0 ? "no devices" : listed.map((d) => line(d)).join("\n"),
+      listed.length === 0 ? result("none") : listed.map((d) => line(d, result)).join("\n"),
     );
     return EXIT.ok;
   },
 };
+
+/** The hub's "no such device" in the person's language, by the word for it; anything else as it is. */
+function noSuch(err: unknown, language: Language): unknown {
+  const why = err instanceof RequestError ? err.details["why"] : undefined;
+  if (why !== "no_such" && why !== "no_such_admin") return err;
+  return new RequestError({ code: "not_found", message: deviceWords(language)(why) });
+}
 
 /** `device revoke`, its waits replaceable by tests. */
 export function deviceRevokeCommand(deps: WaitDeps = {}): Command {
@@ -76,23 +88,24 @@ export function deviceRevokeCommand(deps: WaitDeps = {}): Command {
       timeout: { type: "string" },
       "passphrase-file": { type: "string" },
     },
+    chinese: true,
     async run(ctx, { values, positionals }) {
+      const [language, out] = [await ctx.language("stderr"), await ctx.language("stdout")];
+      const say = deviceWords(language);
       const id = values["id"];
       if (typeof id === "string" ? positionals.length > 0 : positionals.length !== 1) {
-        throw new UsageError("give the device: by its name, or by --id=<device id>");
+        throw new UsageError(say("which"));
       }
       if (typeof id === "string" && !DEVICE_ID.test(id)) {
-        throw new UsageError("a device id is 43 base64url characters");
+        throw new UsageError(say("id_form"));
       }
       const name = typeof id === "string" ? null : (positionals[0] as string);
-      timeoutOf(values, "en");
+      timeoutOf(values, language);
       const client = await operator(ctx, "batolin device revoke");
       // This device itself: device reset-key revokes it and then replaces its key (4.13).
-      const self = (await devices(ctx, client)).find((d) => d.self);
+      const self = (await devices(ctx, client, language)).find((d) => d.self);
       if (self !== undefined && (id === self.device || name === self.name)) {
-        throw new UsageError(
-          "that is this device: batolin device reset-key revokes it and then replaces its key",
-        );
+        throw new UsageError(say("itself"));
       }
       const shown = name === null ? (id as string) : quoted(name);
       const pid = await proposeAndWait(
@@ -102,15 +115,19 @@ export function deviceRevokeCommand(deps: WaitDeps = {}): Command {
           command: "batolin device revoke",
           kind: "device.revoke",
           params: name === null ? { device: id } : { device_name: name },
-          toConfirm: `To revoke the device ${shown}, confirm at:`,
-          language: "en",
-          what: `the revocation of ${shown}`,
-          unchanged: "the device is not revoked",
+          toConfirm: say("to_confirm", { device: shown }),
+          language,
+          what: say("revocation", { device: shown }),
+          unchanged: say("unchanged"),
           values,
         },
         deps,
+      ).catch((err) => {
+        throw noSuch(err, language);
+      });
+      ctx.emit({ state: "confirmed", proposal_id: pid }, () =>
+        deviceWords(out)("done", { device: shown }),
       );
-      ctx.emit({ state: "confirmed", proposal_id: pid }, () => `the device ${shown} is revoked`);
       return EXIT.ok;
     },
   };

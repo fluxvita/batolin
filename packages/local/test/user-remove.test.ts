@@ -71,23 +71,33 @@ describe("the page of user.remove", () => {
 
 describe("after it", () => {
   it("what was removed in fact, none of a thing said too", () => {
-    assert.deepEqual(removedText(PARAMS, { devices: 1, owned: ["docs", "notes"], left: ["ops"] }), [
-      "removed the account lan:bob: 1 device, 2 lines of its own (docs, notes), and its seats on 1 line of others (ops). The people whose seats went, and the owner of ops, are told",
-    ]);
+    assert.deepEqual(
+      removedText(PARAMS, { devices: 1, owned: ["docs", "notes"], left: ["ops"] }, "en"),
+      [
+        "removed the account lan:bob: 1 device, 2 lines of its own (docs, notes), and its seats on 1 line of others (ops). Told of it: the people whose seats went, and the owner of ops",
+      ],
+    );
     const none = { ...PARAMS, devices: [], owns: [], takes_part: [] };
-    assert.deepEqual(removedText(none, { devices: 0, owned: [], left: [] }), [
+    assert.deepEqual(removedText(none, { devices: 0, owned: [], left: [] }, "en"), [
       "removed the account lan:bob: no devices, no lines of its own, and on no line of others.",
     ]);
   });
 
   // Fails if more was removed than the person was shown, and they are not told.
   it("more than the page showed: which", () => {
-    const [, more] = removedText(PARAMS, {
-      ...{ devices: 3, owned: ["docs", "notes", "x"], left: ["ops", "y"] },
-    });
+    const more = (language: "en" | "zh") =>
+      removedText(
+        PARAMS,
+        { devices: 3, owned: ["docs", "notes", "x"], left: ["ops", "y"] },
+        language,
+      )[1];
     assert.equal(
-      more,
+      more("en"),
       'since the page was shown lan:bob had added 2 devices and the line "x", with nobody else\'s seats on it and its part in the line "y": removed too',
+    );
+    assert.equal(
+      more("zh"),
+      '页面显示之后 lan:bob 又加了 2 台电脑、line "x"（上面没有别人的席位）、line "y" 上的席位，也一起删除了',
     );
   });
 });

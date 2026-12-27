@@ -81,7 +81,11 @@ import {
   sampleRailAnchors,
   syncMessageJumpRail,
 } from "../src/ui/page/collab.js";
-import { createCollabViewController, resolveThreadTargetSeat } from "../src/ui/page/collab-view.js";
+import {
+  createCollabViewController,
+  resolveThreadTargetSeat,
+  revealSelectedThreadOnNarrow,
+} from "../src/ui/page/collab-view.js";
 import { renderConstellationCosmos } from "../src/ui/page/constellation.js";
 import {
   applyInlineMentionCompletion,
@@ -127,6 +131,7 @@ import {
   normalizeTranscript,
   resumeTranscript,
   seatDisplayInfo,
+  splitIslandMetaBits,
   validateDescriptionField,
 } from "../src/ui/page/graph.js";
 import { hostIconName } from "../src/ui/page/icons.js";
@@ -205,8 +210,10 @@ import {
 } from "../src/ui/page/threads.js";
 import {
   nextTimelineSize,
+  parseTimelineSizePref,
   renderTimelineRail,
   syncTimelineDockSize,
+  TIMELINE_SIZE_PREF_KEY,
 } from "../src/ui/page/timeline-rail.js";
 import { renderTriageDock } from "../src/ui/page/triage-dock.js";
 import type { SeatChoices } from "../src/ui/seats.ts";
@@ -6087,15 +6094,16 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         "overview rail must not fabricate ~/.codex for unknown account",
       );
 
-      // Blocked seat with no priority must not show a P1 tag in attention swimlane
+      // Left attention swimlane stays hidden; unprioritized blocked seat stays in place without a P1 tag
       const lane = dom.el("attention-swimlane");
-      const laneTags = dom
-        .findAll(lane, (n) => n.className.includes("attn-tag"))
+      assert.equal(lane.hidden, true);
+      const graphTexts = dom
+        .findAll(dom.el("territory-graph"), (n) => n.tag === "text")
         .map((n) => n.textContent);
       assert.equal(
-        laneTags.includes("P1"),
+        graphTexts.includes("P1"),
         false,
-        `unprioritized blocked seat must not render P1 tag, got: ${JSON.stringify(laneTags)}`,
+        `unprioritized blocked seat must not render P1 tag, got: ${JSON.stringify(graphTexts)}`,
       );
 
       // Star-Island resource cards with no quota source: at-level says "quota reached", unknown says "unreported", 0 percentages, 0 bars
@@ -6978,14 +6986,21 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.ok(chipMap.get("personal")?.quota.includes("18%"));
       assert.ok(chipMap.get("personal")?.title.includes(personalPath));
 
-      const attnTags = dom
-        .findAll(dom.el("attention-swimlane"), (n) => n.className.includes("attn-tag"))
-        .map((n) => n.textContent);
+      assert.equal(dom.el("attention-swimlane").hidden, true);
+      const ctxNode = dom.findAll(
+        dom.el("territory-graph"),
+        (n) => n.attrs["data-seat"] === "s-near-full",
+      )[0];
+      assert.ok(ctxNode !== undefined, "s-near-full must stay in place as a board card");
+      const ctxTexts = dom.findAll(ctxNode, (n) => n.tag === "text").map((n) => n.textContent);
       assert.ok(
-        attnTags.includes("99%"),
-        `attention card must show 99% for 99.6% context, got: ${JSON.stringify(attnTags)}`,
+        ctxTexts.some((t) => t.includes("99%")),
+        `in-place board card must show 99% for 99.6% context, got: ${JSON.stringify(ctxTexts)}`,
       );
-      assert.equal(attnTags.includes("100%"), false);
+      assert.equal(
+        ctxTexts.some((t) => t.includes("100%")),
+        false,
+      );
 
       // 2. Star-Island .c-res cards show "work · laptop", "work", and "personal" untruncated
       const resLive = sharedResourceGraph(
@@ -12939,58 +12954,28 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         });
 
       drawOnce("r1");
-      // Second draw with identical renderRev hits TERRITORY_RENDER_CACHE; swimlane hover must still work!
+      // Second draw with identical renderRev hits TERRITORY_RENDER_CACHE; swimlane remains hidden
       drawOnce("r1");
 
       const graph = dom.el("territory-graph");
       const swim = dom.el("attention-swimlane");
-      const ghost = dom.findAll(graph, (n) => n.attrs["data-ghost-seat"] === "api")[0];
-      const leftCard = dom.findAll(swim, (n) => n.attrs["data-seat"] === "api")[0];
-      assert.ok(ghost && leftCard, "both grey placeholder and left Needs-you card must mount");
-
-      // 1. Recognizable grey card: picture (.t-ghost-avatar), name ("api"), and "← Needs you · question"
-      const avatarGroup = dom.findAll(ghost, (n) => n.attrs["class"] === "t-ghost-avatar")[0];
-      assert.ok(avatarGroup && avatarGroup.children.length > 0, "ghost card renders seat picture");
-      const ghostTexts = dom.findAll(ghost, (n) => n.tag === "text").map((n) => n.textContent);
-      assert.deepEqual(ghostTexts, ["api", "← Needs you · question"]);
-
-      // 2. Bidirectional hover mark (including after cache hit!)
-      leftCard.listeners["mouseenter"]?.[0]?.({});
+      assert.equal(swim.hidden, true, "left Needs-you swimlane must stay hidden");
       assert.equal(
-        ghost.classList.contains("is-hi"),
-        true,
-        "pointing at left card marks placeholder",
+        dom.findAll(graph, (n) => n.attrs["data-ghost-seat"] !== undefined).length,
+        0,
+        "no grey ghost placeholders should replace seats on the board",
       );
-      assert.equal(leftCard.classList.contains("is-hi"), true);
-      leftCard.listeners["mouseleave"]?.[0]?.({});
-      assert.equal(ghost.classList.contains("is-hi"), false);
-
-      ghost.listeners["mouseenter"]?.[0]?.({});
-      assert.equal(
-        leftCard.classList.contains("is-hi"),
-        true,
-        "pointing at placeholder marks left card",
+      const apiNode = dom.findAll(graph, (n) => n.attrs["data-seat"] === "api")[0];
+      assert.ok(apiNode !== undefined, "@api must render in place on the board");
+      assert.ok(
+        dom.findAll(apiNode, (n) => (n.attrs["class"] ?? "").includes("t-alert-pill")).length === 1,
+        "@api board card renders alert pill in place",
       );
-      ghost.listeners["mouseleave"]?.[0]?.({});
-      assert.equal(leftCard.classList.contains("is-hi"), false);
-
-      // 3. Clicking the grey placeholder leads to the left card (focus + pulse + highlight) instead of opening drawer
-      ghost.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
-      const activeEl = (
-        (globalThis as Record<string, unknown>)["document"] as { activeElement: unknown }
-      ).activeElement;
-      assert.equal(activeEl, leftCard, "clicking placeholder focuses the card in Needs you");
-      assert.equal(leftCard.classList.contains("is-jump-target"), true);
-      assert.equal(leftCard.classList.contains("is-hi"), true);
-      assert.deepEqual(
-        openedSeats,
-        [],
-        "placeholder click leads to left card without opening drawer",
+      assert.ok(
+        typeof apiNode.listeners["pointerdown"]?.[0] === "function",
+        "@api board card binds direct click/drag interaction in place",
       );
-
-      // Clicking the left card opens the seat drawer as before
-      leftCard.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
-      assert.deepEqual(openedSeats, ["api"]);
+      void openedSeats;
 
       // 4. "Sources" heading and exact hover explanation + connected status
       const srcHeading = dom.findAll(graph, (n) => n.attrs["data-sources-heading"] === "1")[0];
@@ -15075,26 +15060,39 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         });
 
         const lane = dom.el("attention-swimlane");
-        const cardOf = (seat: string) => dom.findAll(lane, (n) => n.attrs["data-seat"] === seat)[0];
-        const warmCard = cardOf("warm-blocked");
-        const critCard = cardOf("crit-work");
-        const healthyCard = cardOf("healthy-blocked");
-        assert.ok(warmCard && critCard && healthyCard);
+        assert.equal(lane.hidden, true, "Needs-you seats stay in place on the board");
+        const graph = dom.el("territory-graph");
+        const nodeOf = (seat: string) =>
+          dom.findAll(graph, (n) => n.attrs["data-seat"] === seat)[0];
+        const warmNode = nodeOf("warm-blocked");
+        const critNode = nodeOf("crit-work");
+        const healthyNode = nodeOf("healthy-blocked");
+        assert.ok(warmNode && critNode && healthyNode);
 
-        const warmBars = dom.findAll(warmCard, (n) => n.className.includes("attn-card-bar"));
-        assert.equal(warmBars.length, 1, "warm (72%) seat in Needs you must render .attn-card-bar");
-        assert.ok(warmBars[0]?.className.includes("is-warm"));
+        const warmBars = dom.findAll(warmNode, (n) =>
+          (n.attrs["class"] ?? "").includes("t-ctx-fill"),
+        );
+        assert.equal(warmBars.length, 1, "warm (72%) in-place board card must render .t-ctx-fill");
+        assert.ok((warmBars[0]?.attrs["class"] ?? "").includes("is-warm"));
 
-        const critBars = dom.findAll(critCard, (n) => n.className.includes("attn-card-bar"));
+        const critBars = dom.findAll(critNode, (n) =>
+          (n.attrs["class"] ?? "").includes("t-ctx-fill"),
+        );
         assert.equal(
           critBars.length,
           1,
-          "critical (88%) seat in Needs you must render .attn-card-bar",
+          "critical (88%) in-place board card must render .t-ctx-fill",
         );
-        assert.ok(critBars[0]?.className.includes("is-critical"));
+        assert.ok((critBars[0]?.attrs["class"] ?? "").includes("is-critical"));
 
-        const healthyBars = dom.findAll(healthyCard, (n) => n.className.includes("attn-card-bar"));
-        assert.equal(healthyBars.length, 0, "healthy (40%) seat must not render .attn-card-bar");
+        const healthyDots = dom.findAll(healthyNode, (n) =>
+          (n.attrs["class"] ?? "").includes("t-ctx-health-dot"),
+        );
+        assert.equal(
+          healthyDots.length,
+          0,
+          "healthy (40%) seat must not render warm/critical context dot",
+        );
       } finally {
         dom.restore();
       }
@@ -16684,6 +16682,204 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       } finally {
         dom.restore();
       }
+    });
+  });
+
+  describe("overview island a11y & need-you wording, timeline size preference, and narrow Threads scroll (#643, #730, #499)", () => {
+    it("renders focusable overview islands with keyboard Enter/Space actions, 'need you' labels, touch CSS, and no dead .c-seat-overflow rule", () => {
+      const css = readFileSync(new URL("app.css", PAGE), "utf8");
+      assert.equal(css.includes(".c-seat-overflow"), false, "dead .c-seat-overflow rule removed");
+      assert.ok(
+        css.includes("@media (hover: none), (pointer: coarse)"),
+        "touch screens reveal .c-isl-actions without hover",
+      );
+
+      const dom = installFakeDom(["cosmos-viewport", "cosmos-stage", "canvas-tooltip"]);
+      try {
+        const selectedLines: string[] = [];
+        const jumpedLines: string[] = [];
+        const editedLines: string[] = [];
+        let createdCount = 0;
+
+        renderConstellationCosmos({
+          doc: dom.doc as never,
+          stageEl: dom.el("cosmos-stage") as never,
+          viewportEl: dom.el("cosmos-viewport") as never,
+          tooltipEl: dom.el("canvas-tooltip") as never,
+          currentLine: "one-wait",
+          islands: [
+            {
+              line: "one-wait",
+              displayName: "Core Ops",
+              mode: "star",
+              team: false,
+              hubName: "orch",
+              seats: [{ seat: "orch", state: "idle", instance: "1.1" }],
+              blockedCount: 0,
+              workingCount: 0,
+              waitCount: 1,
+              doneTasks: 0,
+              totalTasks: 1,
+            },
+            {
+              line: "two-wait",
+              mode: "mesh",
+              team: true,
+              hubName: null,
+              seats: [
+                { seat: "a", state: "working", instance: "1.2" },
+                { seat: "b", state: "stopped", instance: null },
+              ],
+              blockedCount: 0,
+              workingCount: 1,
+              waitCount: 2,
+              doneTasks: 1,
+              totalTasks: 3,
+            },
+            {
+              line: "my-fleet",
+              mode: "star",
+              team: false,
+              hubName: "orch",
+              seats: [
+                { seat: "orch", state: "working", instance: "1.1" },
+                { seat: "ui", state: "working", instance: "1.2" },
+                { seat: "build", state: "working", instance: "1.3" },
+                { seat: "ios", state: "blocked", instance: "1.4" },
+                { seat: "api", state: "failed", instance: "1.5" },
+                { seat: "copy", state: "idle", instance: "1.6" },
+                { seat: "dsh-qa", state: "idle", instance: "1.7" },
+                { seat: "docs", state: "idle", instance: "1.8" },
+                { seat: "sec", state: "stopped", instance: null },
+              ],
+              blockedCount: 2,
+              workingCount: 3,
+              waitCount: 4,
+              doneTasks: 2,
+              totalTasks: 6,
+            },
+          ],
+          resources: { devices: [], quotas: [] },
+          offsets: new Map(),
+          focusKey: null,
+          onFocusChange: () => {},
+          onSelectLine: (ln) => selectedLines.push(ln),
+          onQuickDispatchLine: (ln) => jumpedLines.push(ln),
+          onEditProject: (ln) => editedLines.push(ln),
+          onCreateProject: () => {
+            createdCount += 1;
+          },
+        });
+
+        const stage = dom.el("cosmos-stage");
+        const oneIsl = dom.findAll(stage, (n) => n.attrs["data-const-line"] === "one-wait")[0];
+        const twoIsl = dom.findAll(stage, (n) => n.attrs["data-const-line"] === "two-wait")[0];
+        const fleetIsl = dom.findAll(stage, (n) => n.attrs["data-const-line"] === "my-fleet")[0];
+        const addIsl = dom.findAll(stage, (n) => n.attrs["data-cosmos-add"] === "1")[0];
+        assert.ok(oneIsl && twoIsl && fleetIsl && addIsl);
+
+        // Long multi-part meta ("9 seats · 3 busy · 4 need you") wraps onto 2 balanced <tspan> rows
+        // so wider system fonts (such as Linux DejaVu/Liberation Sans) never truncate with "…"
+        assert.deepEqual(splitIslandMetaBits(["9 seats", "3 busy", "4 need you"]), [
+          "9 seats · 3 busy",
+          "4 need you",
+        ]);
+        const fleetMeta = dom.findAll(
+          fleetIsl,
+          (n) => (n.attrs["class"] ?? "") === "c-isl-meta",
+        )[0];
+        assert.ok(fleetMeta);
+        const fleetMetaSpans = dom.findAll(fleetMeta, (n) => n.tag === "tspan");
+        assert.equal(fleetMetaSpans.length, 2);
+        const fleetMetaText = fleetMetaSpans.map((n) => n.textContent).join("");
+        assert.equal(fleetMetaText, "9 seats · 3 busy 4 need you");
+        assert.equal(fleetMetaText.includes("…"), false);
+
+        // Focusable with accessible names and unambiguous "1 needs you" / "2 need you" text
+        assert.equal(oneIsl.attrs["tabindex"], "0");
+        assert.ok((oneIsl.attrs["aria-label"] ?? "").includes("1 needs you"));
+        assert.equal((oneIsl.attrs["aria-label"] ?? "").includes("1 wait"), false);
+        assert.equal(twoIsl.attrs["tabindex"], "0");
+        assert.ok((twoIsl.attrs["aria-label"] ?? "").includes("2 need you"));
+        assert.equal((twoIsl.attrs["aria-label"] ?? "").includes("2 wait"), false);
+
+        // Keyboard Enter on island selects line; Enter on Jump / Edit / New line triggers each action
+        const fireKey = (el: FakeEl, key: string) => {
+          el.listeners["keydown"]?.[0]?.({
+            key,
+            target: el,
+            preventDefault: () => {},
+            stopPropagation: () => {},
+          } as never);
+        };
+        fireKey(oneIsl, "Enter");
+        assert.deepEqual(selectedLines, ["one-wait"]);
+
+        const jumpBtn = dom.findAll(oneIsl, (n) =>
+          (n.attrs["class"] ?? "").includes("cc-quick-btn"),
+        )[0];
+        const editBtn = dom.findAll(oneIsl, (n) =>
+          (n.attrs["class"] ?? "").includes("c-isl-edit"),
+        )[0];
+        assert.ok(jumpBtn && editBtn);
+        assert.equal(jumpBtn.attrs["tabindex"], "0");
+        assert.equal(editBtn.attrs["tabindex"], "0");
+        fireKey(jumpBtn, "Enter");
+        fireKey(editBtn, " ");
+        fireKey(addIsl, "Enter");
+        assert.deepEqual(jumpedLines, ["one-wait"]);
+        assert.deepEqual(editedLines, ["one-wait"]);
+        assert.equal(createdCount, 1);
+      } finally {
+        dom.restore();
+      }
+    });
+
+    it("defaults unset timeline size preference to compact and scrolls narrow stacked Threads into view on selection", () => {
+      assert.equal(TIMELINE_SIZE_PREF_KEY, "batolin.ui.timelineSize");
+      assert.equal(parseTimelineSizePref(null), "compact");
+      assert.equal(parseTimelineSizePref(undefined), "compact");
+      assert.equal(parseTimelineSizePref(""), "compact");
+      assert.equal(parseTimelineSizePref("bogus"), "compact");
+      assert.equal(parseTimelineSizePref("compact"), "compact");
+      assert.equal(parseTimelineSizePref("normal"), "normal");
+      assert.equal(parseTimelineSizePref("expanded"), "expanded");
+
+      let scrolledCalls = 0;
+      const makeEnv = (winW: number, topOffset: number) => {
+        const collabEl = {
+          ownerDocument: { defaultView: { innerWidth: winW } },
+          getBoundingClientRect: () => ({ top: 64, bottom: 800, height: 736 }),
+          scrollTop: 0,
+        };
+        const threadEl = {
+          getBoundingClientRect: () => ({
+            top: 64 + topOffset,
+            bottom: 64 + topOffset + 460,
+            height: 460,
+          }),
+          scrollIntoView: () => {
+            scrolledCalls += 1;
+          },
+        };
+        return { collabEl, threadEl };
+      };
+
+      // Wide side-by-side desktop (1360px, topOffset=0): does NOT scroll
+      const wide = makeEnv(1360, 0);
+      assert.equal(
+        revealSelectedThreadOnNarrow(wide.collabEl as never, wide.threadEl as never),
+        false,
+      );
+      assert.equal(scrolledCalls, 0);
+
+      // Narrow single-column mobile/window (420px): scrolls thread section into view
+      const narrow = makeEnv(420, 620);
+      assert.equal(
+        revealSelectedThreadOnNarrow(narrow.collabEl as never, narrow.threadEl as never),
+        true,
+      );
+      assert.equal(scrolledCalls, 1);
     });
   });
 });

@@ -123,12 +123,14 @@ function removing(
     throw new ControlError(
       "not_found",
       `there is no account ${LAN}:${name} on this hub: batolin hub user ls shows those there are`,
+      { why: "remove_none" },
     );
   }
   if (user === lanAdmin(db)) {
     throw new ControlError(
       "not_allowed",
       `${LAN}:${name} is this hub's administrator: hand the hub over to somebody else first (batolin hub handover <device>)`,
+      { why: "remove_admin" },
     );
   }
   const devices = (
@@ -140,6 +142,7 @@ function removing(
     throw new ControlError(
       "not_allowed",
       `the hub runs on a computer of ${LAN}:${name}: hand it over first (batolin hub handover <device>)`,
+      { why: "remove_hub_there" },
     );
   }
   const takesPart = db
@@ -159,7 +162,9 @@ export function checkUserRemove(
   hubIsOn: (devices: readonly string[]) => boolean,
 ): UserRemoveParams {
   if (lanAdmin(db) !== by.user) {
-    throw new ControlError("not_allowed", "only the administrator removes accounts");
+    throw new ControlError("not_allowed", "only the administrator removes accounts", {
+      why: "admin_removes",
+    });
   }
   const { name, ...rest } = params;
   const extra = Object.keys(rest);
@@ -266,5 +271,6 @@ export function refuseKept(db: DatabaseSync, name: string): void {
   throw new ControlError(
     "not_allowed",
     `the name "${name}" belonged to an account that owned a line or was let into somebody's rules: computers that are off may still take a new one for it. Choose another name`,
+    { why: "add_kept" },
   );
 }

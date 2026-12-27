@@ -13,8 +13,6 @@ export const words: Words = {
       "user-remove-page.ts",
     ],
   },
-  // What hub user remove says.
-  englishStill: { "user-remove-page.ts": ["removedText"] },
   stays: [
     // Only a session is told so, which reads English.
     /^\$\{command\} is for operators: /,
