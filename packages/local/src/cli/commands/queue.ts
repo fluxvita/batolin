@@ -1,9 +1,11 @@
-// `batolin queue <seat>` (4.13; 4.14 queue.list): the seat's messages not finished, oldest
+// `batolin queue [<line>:]<seat>` (4.13; 4.14 queue.list): the seat's messages not finished, oldest
 // first, with their stage and mode.
 
 import { table } from "../../render.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
+import { seatHere } from "../no-seat.ts";
 import { type From, fromText, onLine } from "../text.ts";
+import { seatTarget } from "./seat-register.ts";
 
 interface Entry {
   message: { id: string; ts: string; subject: string; from?: From };
@@ -14,17 +16,18 @@ interface Entry {
 export const queue: Command = {
   name: "queue",
   summary: "show a seat's queued, handed and failed messages",
-  usage: "batolin queue <seat>",
+  usage: "batolin queue [<line>:]<seat> [--line <line>]",
   async run(ctx, { positionals }) {
     if (positionals.length !== 1) throw new UsageError("give one seat");
-    const client = await ctx.connect();
-    const r = (await client.request(
-      "queue.list",
-      { seat: positionals[0] },
-      {
-        signal: ctx.signal,
-      },
-    )) as Entry[];
+    const { line, name } = seatTarget(positionals[0] as string);
+    if (line !== null && (ctx.line ?? line) !== line) {
+      throw new UsageError(`${line}:${name} is given, and --line ${ctx.line}`);
+    }
+    const client = await ctx.connect(line === null ? {} : { line });
+    const p = { seat: name };
+    const r = (await client.request("queue.list", p, { signal: ctx.signal })) as Entry[];
+    // Nothing waits for a seat that is not there either: not the same to who asks (#956).
+    if (r.length === 0) await seatHere(ctx, client, name, (target) => `batolin queue ${target}`);
     ctx.emit(r, () =>
       onLine(
         client,
