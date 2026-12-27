@@ -44,14 +44,6 @@ export interface RealHost {
   answers: Record<Question, Answer>;
 }
 
-/** An answer still to be written. */
-export const later: Answer = { unseen: "not written yet", by: "#891" };
-/** All of them: a host whose turn has not come. */
-export const allLater: Record<Question, Answer> = {
-  ...{ recognized: later, unchanged: later, "not signed in": later },
-  ...{ "whole way": later, "errors said": later },
-};
-
 /**
  * Fails where a program run here could write the person's own home directory (not HOME, which is
  * the test's): looked at before a seat that may run any command is started. It is asked, and
