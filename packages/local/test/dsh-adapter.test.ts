@@ -1404,6 +1404,64 @@ test("the tool in a session whose line was removed: said first", async (t) => {
   assert.match((await said("r3"))["message"] ?? "", /^this session is not a batolin seat/);
 });
 
+// Fails if a session whose seat another has now is still told that it is that seat, until its next
+// report is refused (#981): by a join, or as the local process says it; if one of another seat, or of
+// the same name on another line, is let go of with it; or if an answer that comes late takes the seat
+// from the one that has it since.
+test("a seat another session has now: the one before is told at once that it is none", async (t) => {
+  let seq = 0;
+  let meanwhile = () => {};
+  // No report is refused here: what goes, goes for the other's sake.
+  const p = await pluginRig(t, (op, params) => {
+    if (op !== "adapter.join") return {};
+    const instance = `1.${++seq}`;
+    meanwhile();
+    return { joined: true, line: params["line"], seat: params["name"], instance };
+  });
+  const S3 = "session-9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+  const S4 = "session-1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f";
+  const all = [S1, S2, S3, S4];
+  p.send({
+    type: "sessions",
+    sessions: all.map((session_id) => ({ session_id, title: "notes", status: "idle" })),
+  });
+  let n = 0;
+  const ask = async (session_id: string, m: object) => {
+    const id = `r${++n}`;
+    p.send({ type: "publish", request_id: id, session_id, ...m });
+    await until(() => p.got.some((g) => g["request_id"] === id));
+    return p.got.find((g) => g["request_id"] === id) as Record<string, unknown>;
+  };
+  const seats = async () => {
+    const said: (string | null)[] = [];
+    for (const session of all) {
+      const r = await ask(session, { action: "status" });
+      const s = r["status"] as { line: string; seat: string } | null | undefined;
+      if (!s) assert.equal((r["error"] as { code: string }).code, "not_seat");
+      said.push(s ? `${s.line}:${s.seat}` : null);
+    }
+    return said;
+  };
+  await ask(S1, { action: "join", seat: "team:dev" });
+  await ask(S3, { action: "join", seat: "team:ops" });
+  await ask(S4, { action: "join", seat: "home:dev" });
+  assert.deepEqual(await seats(), ["team:dev", null, "team:ops", "home:dev"]);
+  await ask(S2, { action: "join", seat: "team:dev" });
+  assert.deepEqual(await seats(), [null, "team:dev", "team:ops", "home:dev"], "joined");
+  const assigned = (session_id: string) =>
+    p.adapter.onEvent({
+      ...{ event: "assigned", line: "team", seat: "dev" },
+      ...{ instance: `1.${++seq}`, session_id, pid: null },
+    } as never);
+  await assigned(S1);
+  assert.deepEqual(await seats(), ["team:dev", null, "team:ops", "home:dev"], "assigned");
+  assert.equal(p.adapter.instances().length, 3);
+  // It went on to S1 again before S2 has the answer to its join.
+  meanwhile = () => void assigned(S1);
+  await ask(S2, { action: "join", seat: "team:dev" });
+  assert.deepEqual(await seats(), ["team:dev", null, "team:ops", "home:dev"], "answered late");
+});
+
 // Fails if a publish for a session not claimed is sent (it is not_seat), status is not the
 // claimed seat, send and reply do not go through adapter.publish as the held instance (urgent only when asked, a seat
 // name to seat.<name>, a subject as it is, a reply by reply_to), the local process's refusal is
