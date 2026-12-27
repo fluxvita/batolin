@@ -69,6 +69,7 @@ import { askPassphrase, keyTrouble } from "../passphrase.ts";
 import { visible } from "../picker.ts";
 import { isSession } from "../setup-run.ts";
 import { waiting } from "../waiting.ts";
+import { CONFIRM_HANG, note } from "../window-lines.ts";
 import { inARow, type Language } from "../words/catalogue.ts";
 import { joinWords } from "../words/device-join.ts";
 import { type HubWords, hubWords } from "../words/hub.ts";
@@ -882,7 +883,7 @@ export const hubAccept: Command = {
       }
       await sayLeftBehind(ctx, control, dir);
       // Shown before the passphrase: what is typed for is what is on the screen.
-      ctx.stderr.write(`${confirmPage(content, "en").join("\n")}\n`);
+      await note(ctx, confirmPage(content, "en").join("\n"), CONFIRM_HANG);
       const decided = await decide(
         ctx,
         { dir: place, networkId: cloud.file.network_id, control },
