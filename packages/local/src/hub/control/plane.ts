@@ -91,7 +91,7 @@ export interface ConfirmedOps {
    */
   openBetween(p: OpenedBetween): void;
   /** `collaborator.remove`, confirmed by `user` (5.10): the owner removes them, or they leave. */
-  removeCollaborator(user: string, p: { line: string; user: string }): void;
+  removeCollaborator(user: string, p: { line: string; user: string }): RemovedCollaborator;
   /**
    * `line.remove`, confirmed by `user` (5.10, decision 0047): the line goes, with everything on
    * it. Only while who takes part is as in `shown`: lines_changed otherwise. Returns what the
@@ -112,6 +112,16 @@ export interface ConfirmedOps {
 export interface ShownOfLine {
   devices: string[];
   collaborators: { user: string; devices: number }[];
+}
+
+/** A person taken off a line, or gone from it, as the notices say it (5.10 collaborator.remove). */
+export interface RemovedCollaborator {
+  /** The line's version from then on. */
+  version: number;
+  owner: string;
+  user: string;
+  /** Their devices that took part in the line. */
+  devices: string[];
 }
 
 /** A line as it was when it was removed: whom to tell, and the version it had last. */
@@ -633,7 +643,11 @@ export class ControlPlane implements ControlView {
       revokeInvite: (user, p) => this.revokeInviteIn(user, p),
       acceptInvite: (user, p) => after.push(this.acceptInviteIn(user, p)),
       openBetween: (p) => after.push(this.openBetweenIn(p)),
-      removeCollaborator: (user, p) => after.push(this.removeCollaboratorIn(user, p)),
+      removeCollaborator: (user, p) => {
+        const { removed, announce } = this.removeCollaboratorIn(user, p);
+        after.push(announce);
+        return removed;
+      },
       removeLine: (user, p) => {
         const { removed, announce } = this.removeLineIn(user, p);
         after.push(announce);
@@ -905,7 +919,10 @@ export class ControlPlane implements ControlView {
    * without them (internal if that fails: nothing changes, and it is logged loudly). The line's
    * version always moves. Their inbound channels: none yet (5.7 is not built).
    */
-  private removeCollaboratorIn(user: string, p: { line: string; user: string }): () => void {
+  private removeCollaboratorIn(
+    user: string,
+    p: { line: string; user: string },
+  ): { removed: RemovedCollaborator; announce: () => void } {
     const l = this.db.prepare("SELECT owner FROM lines WHERE name = ?").get(p.line) as
       | { owner: string }
       | undefined;
@@ -982,7 +999,7 @@ export class ControlPlane implements ControlView {
         id: string;
       }[]
     ).map((r) => r.id);
-    return () => {
+    const announce = () => {
       this.changed(p.line, version, released);
       for (const a of after) {
         this.endFollowsOf(a.device, a.lines, "not_joined");
@@ -996,6 +1013,7 @@ export class ControlPlane implements ControlView {
         }
       }
     };
+    return { removed: { version, owner: l.owner, user: target, devices }, announce };
   }
 
   /**

@@ -381,3 +381,55 @@ describe("an invitation on a LAN hub", () => {
     assert.equal((await h.list(h.admin)).sent.length, 2);
   });
 });
+
+describe("a person off a line: who is told (5.10, #984)", () => {
+  /** maria, on julian's line team, is off it: asked for by `by`. What each account was told of it. */
+  const off = async (t: TestContext, by: "admin" | "other") => {
+    const h = await hub(t);
+    await h.line();
+    assert.deepEqual(await h.invited(), { state: "confirmed" });
+    assert.deepEqual(result(await h.decide(await h.accept(), "other")), { state: "confirmed" });
+    const asked = await h.ask("collaborator.remove", { line: "team", user: "lan:maria" }, by);
+    assert.deepEqual(result(await h.decide(asked, by)), { state: "confirmed" });
+    const version = h.db.prepare("SELECT version FROM lines WHERE name = 'team'").get()?.[
+      "version"
+    ];
+    const all = h.db
+      .prepare(
+        "SELECT a.name, n.event FROM user_notices n LEFT JOIN lan_accounts a USING (user_id) ORDER BY a.name, n.seq",
+      )
+      .all() as { name: string; event: string }[];
+    const told = all
+      .map((n) => {
+        const { at: _, ...event } = JSON.parse(n.event) as Record<string, unknown>;
+        return { to: n.name, ...event };
+      })
+      .filter((n) => String((n as Record<string, unknown>)["event"]).startsWith("collaborator."));
+    return { told, version, device: h.r.members.other.device.id };
+  };
+
+  // Fails if the owner, who did it, is told; if she is not, on which computers and by which version
+  // of the line; or if anybody else is.
+  it("taken off by the owner: she is told", async (t) => {
+    const { told, version, device } = await off(t, "admin");
+    assert.deepEqual(told, [
+      {
+        ...{ to: "maria", event: "collaborator.removed", line: "team", version },
+        ...{ account: "lan:julian", self: false, devices: [device], asked_on: null },
+      },
+    ]);
+  });
+
+  // Fails if the owner is not told, or of more than who and which line; or if the computer she asked
+  // it on is not named, so that it says it once more.
+  it("left by herself: the owner is told, and her other computers", async (t) => {
+    const { told, version, device } = await off(t, "other");
+    assert.deepEqual(told, [
+      { to: "julian", event: "collaborator.left", line: "team", account: "lan:maria" },
+      {
+        ...{ to: "maria", event: "collaborator.removed", line: "team", version },
+        ...{ account: "lan:julian", self: true, devices: [device], asked_on: device },
+      },
+    ]);
+  });
+});

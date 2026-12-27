@@ -38,6 +38,7 @@ import {
   leftOutFor,
   type NameKind,
   namesLost,
+  type RemovedCollaborator,
   type RemovedLine,
 } from "../control/plane.ts";
 import { rememberJti } from "../device/dpop.ts";
@@ -206,6 +207,8 @@ export interface CollaboratorRemoveParams {
   /** Their name as their provider last gave it, when proposed. */
   name: string | null;
   prefix: string;
+  /** Whose line it is, by stable identifier: who leaves reads it on the page. */
+  owner: string;
   names_released: NameReleased[];
 }
 
@@ -1259,10 +1262,12 @@ export class Proposals {
         }
         this.o.lanKinds?.invites.accepted(ops, content.params.invite_id, now);
         return undefined;
-      case "collaborator.remove":
-        ops.removeCollaborator(user, content.params);
+      case "collaborator.remove": {
+        const gone = ops.removeCollaborator(user, content.params);
         this.o.lanKinds?.invites.left(content.params.line, content.params.user);
+        this.tellOffLine(content.params.line, gone, user, content.initiator.device, now);
         return undefined;
+      }
       case "line.remove":
         this.removeLine(proposalId, content.params, user, ops, now, by);
         return undefined;
@@ -1517,6 +1522,38 @@ export class Proposals {
         now,
       );
     }
+  }
+
+  /**
+   * Who is told of a person off a line (5.10): them, on all their devices; and its owner, when they
+   * left by themselves. Nobody else on the line. Not of an account removed (removeUser).
+   */
+  private tellOffLine(
+    line: string,
+    gone: RemovedCollaborator,
+    by: string,
+    initiator: string | null,
+    now: number,
+  ): void {
+    const { db } = this.o;
+    const { owner, user, version } = gone;
+    const self = by === user;
+    if (self) {
+      const account = stableIdOf(db, user) ?? user;
+      addNotice(db, owner, { event: "collaborator.left", line, account }, now);
+    }
+    const account = stableIdOf(db, owner) ?? owner;
+    addNotice(
+      db,
+      user,
+      {
+        ...{ event: "collaborator.removed", line, version, account, self },
+        devices: gone.devices,
+        // Whoever leaves has just been told there: its status need not say so.
+        asked_on: self ? initiator : null,
+      },
+      now,
+    );
   }
 
   /** Marks the device's pending proposals cancelled (initiator_revoked); their ids. */
@@ -1794,6 +1831,7 @@ export class Proposals {
           user: target,
           name: them.name,
           prefix: c.prefix,
+          owner: stableIdOf(this.o.db, l.owner) ?? "",
           names_released: held.map((n) => ({
             name: n.name,
             kind: n.kind,

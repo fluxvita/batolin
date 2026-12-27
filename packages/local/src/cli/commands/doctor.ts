@@ -80,6 +80,8 @@ import { wildcardChecks } from "../doctor-wildcard.ts";
 import {
   endingLines,
   endingLineText,
+  leftLines,
+  leftLineText,
   stoppedRemovals,
   stoppedRemovalText,
   undeclaredSeats,
@@ -1457,6 +1459,11 @@ export async function doctorReport(
       host: "local",
       message: endingLineText(e, language),
     });
+  }
+  // Another person's lines this user is no longer on, still here (5.0): nothing goes by itself.
+  for (const l of leftLines(local)) {
+    const message = leftLineText(l, language);
+    checks.push({ level: "info", code: "line_left", host: "local", message });
   }
   // A removal that stopped half-way (4.13): the line takes nothing meanwhile.
   for (const r of stoppedRemovals(local)) {

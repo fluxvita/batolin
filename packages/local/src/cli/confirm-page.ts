@@ -20,6 +20,7 @@ import { isDefaultRules } from "../local/line-files.ts";
 import { quoted } from "../names.ts";
 import { invitePage, unknownDevices } from "./invite-page.ts";
 import { nameLines, short as shortName } from "./names.ts";
+import { offLinePage } from "./off-line-page.ts";
 import { personTime } from "./person-time.ts";
 import { visible } from "./picker.ts";
 import { userRemovePage } from "./user-remove-page.ts";
@@ -224,6 +225,9 @@ export function confirmPage(content: Record<string, unknown>, language: Language
     }
     case "user.remove":
       lines.push(...userRemovePage(params, draw));
+      break;
+    case "collaborator.remove":
+      lines.push(...offLinePage(params, initiator["user"], draw));
       break;
     case "device.revoke":
       lines.push(

@@ -177,7 +177,7 @@
   │ "laptop"
   接受 lan:bob 的邀请，参加 line "ops"
   你在那里的席位，名字以 "alice-" 开头
-  lan:bob 看得到你的账号名，和你在那里的席位及其状态；你看不到任何别人的
+  lan:bob 看得到你的账号名，和你在那里的席位及其状态；别人的席位，你只看得到和你的席位之间放开了的那些：名字和状态
   不是马上就通：lan:bob 要先问你哪台电脑是你的，再确认
   从那以后，lan:bob 的这些席位和你的所有席位可以互相发消息：api
   这些消息会叫醒你的会话，花你的额度
@@ -193,7 +193,7 @@
   │ "laptop"
   接受 lan:bob 的邀请，参加 line "ops"
   你在那里的席位，名字以 "alice-" 开头
-  lan:bob 看得到你的账号名，和你在那里的席位及其状态；你看不到任何别人的
+  lan:bob 看得到你的账号名，和你在那里的席位及其状态；别人的席位，你只看得到和你的席位之间放开了的那些：名字和状态
   从那以后，lan:bob 的这些席位和你的所有席位可以互相发消息：api
   这些消息不会叫醒你的会话：等下一轮时才送到
   注意：以后 lan:bob 可以放开更多，不会再问你
@@ -234,7 +234,7 @@
   │ "laptop"
   接受 lan:bob 的邀请，参加 line "ops"
   你在那里的席位，名字以 "alice-" 开头
-  lan:bob 看得到你的账号名，和你在那里的席位及其状态；你看不到任何别人的
+  lan:bob 看得到你的账号名，和你在那里的席位及其状态；别人的席位，你只看得到和你的席位之间放开了的那些：名字和状态
   现在，任何人的席位都不能和你的互相发消息。注意：以后 lan:bob 可以放开，也可以让这些消息叫醒你的会话，不会再问你
   你随时可以退出：batolin line leave ops
   这台电脑 "laptop" 会参加这条 line；要让你的另一台也参加，在那台上执行 batolin device lines add ops
@@ -247,10 +247,10 @@
   │ "laptop"
   接受 lan:bob 的邀请，参加 line "ops"
   你在那里的席位，名字以 "alice-" 开头
-  lan:bob 看得到你的账号名，和你在那里的席位及其状态；你看不到任何别人的
+  lan:bob 看得到你的账号名，和你在那里的席位及其状态；别人的席位，你只看得到和你的席位之间放开了的那些：名字和状态
   现在，任何人的席位都不能和你的互相发消息。注意：以后 lan:bob 可以放开，也可以让这些消息叫醒你的会话，不会再问你
   你随时可以退出：batolin line leave ops
-  电脑 "laptop" 上已经有一条自己的 line "ops"，所以它不参加：原来那条照旧，席位和消息都不变
+  电脑 "laptop" 上已经有一条自己的 line "ops"，所以它先不参加：席位和消息都不变
 提案 pppppppppppppppppppppp，invite.accept
 
 # user.remove: a person removed, with lines, on lines of others, whose name is kept
@@ -288,6 +288,81 @@
   名字 "bob" 以后可以给新的账号用，新账号得不到这个账号的任何东西
   你确认之前 lan:bob 又加的东西也会一起删除。要是会因此多删别人的东西，就什么都不做，先给你看
 提案 pppppppppppppppppppppp，user.remove：撤不回，账号 lan:bob 会被删除
+
+# collaborator.remove: a person taken off a line, with seats and a source there
+提案 pppppppppppppppppppppp：collaborator.remove
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  把 lan:bob 从 line "ops" 上移除：会通知对方，不会先问
+  对方的电脑都退出这条 line，对方的这些席位从上面去掉：bob-dev、bob-qa
+  对方的这些来源也从上面去掉：bob-ci
+  规则里给对方的权限和放开的席位，一并去掉
+  对方和这条 line 上别人之间还没送到的消息丢掉；已经送到对方电脑上的留在那里，收不回
+  对方电脑上的东西都留在那里，会话不断
+  以后要对方回来，得重新邀请
+提案 pppppppppppppppppppppp，collaborator.remove
+
+# collaborator.remove: a person taken off a line, with nothing there
+提案 pppppppppppppppppppppp：collaborator.remove
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  把 lan:bob 从 line "ops" 上移除：会通知对方，不会先问
+  对方的电脑都退出这条 line；对方在上面没有席位
+  规则里给对方的权限和放开的席位，一并去掉
+  对方和这条 line 上别人之间还没送到的消息丢掉；已经送到对方电脑上的留在那里，收不回
+  对方电脑上的东西都留在那里，会话不断
+  以后要对方回来，得重新邀请
+提案 pppppppppppppppppppppp，collaborator.remove
+
+# collaborator.remove: another person's line left, with a seat and a source there
+提案 pppppppppppppppppppppp：collaborator.remove
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  退出 lan:bob 的 line "ops"，你的电脑全部退出
+  你的这些席位不再在那条 line 上：alice-dev
+  你的这些来源不再在那条 line 上：alice-ci
+  它们和消息都留在你的电脑上，在各台电脑自己的 line "ops" 里；会话不断
+  你和这条 line 上别人之间还没送到的消息丢掉
+  会通知 lan:bob。要再回来，得有新的邀请
+提案 pppppppppppppppppppppp，collaborator.remove
+
+# collaborator.remove: another person's line left, with nothing there
+提案 pppppppppppppppppppppp：collaborator.remove
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  退出 lan:bob 的 line "ops"，你的电脑全部退出
+  你和这条 line 上别人之间还没送到的消息丢掉
+  会通知 lan:bob。要再回来，得有新的邀请
+提案 pppppppppppppppppppppp，collaborator.remove
+
+# collaborator.remove: a person taken off a line, by a hub that tells nobody (0.4.1)
+提案 pppppppppppppppppppppp：collaborator.remove
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  把 lan:bob 从 line "ops" 上移除：不会先问对方
+  对方的电脑都退出这条 line，对方的这些席位从上面去掉：bob-dev
+  规则里给对方的权限和放开的席位，一并去掉
+  对方和这条 line 上别人之间还没送到的消息丢掉；已经送到对方电脑上的留在那里，收不回
+  对方电脑上的东西都留在那里，会话不断
+  以后要对方回来，得重新邀请
+提案 pppppppppppppppppppppp，collaborator.remove
+
+# collaborator.remove: another person's line left, by a hub that does not say whose (0.4.1)
+提案 pppppppppppppppppppppp：collaborator.remove
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  退出 line "ops"，你的电脑全部退出
+  你的这些席位不再在那条 line 上：alice-dev
+  它们和消息都留在你的电脑上，在各台电脑自己的 line "ops" 里；会话不断
+  你和这条 line 上别人之间还没送到的消息丢掉
+  要再回来，得有新的邀请
+提案 pppppppppppppppppppppp，collaborator.remove
 
 # device.revoke: a device revoked
 提案 pppppppppppppppppppppp：device.revoke
@@ -378,6 +453,22 @@
     {
 提案 pppppppppppppppppppppp，line.create
 
+# line.rules: an opening taken back, and no more
+提案 pppppppppppppppppppppp：line.rules
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  修改 line "team" 的规则
+  没有哪处可能给出更多权限
+  其他改动：
+    去掉一处放开：所有者 -> "Bob" lan:bob：{"from":{"match":["orch"]},"to":{"user":"lan:bob","match":[{"prefix":"bob-"}]}} ->（没有写）
+    去掉一处放开："Bob" lan:bob -> 所有者：{"from":{"user":"lan:bob","match":[{"prefix":"bob-"}]},"to":{"match":["orch"]}} ->（没有写）
+  新的规则：
+    {"version":4,"open":[]}
+  现在的规则：
+    {"version":4,"open":[{"from":{"match":["orch"]},"to":{"user":"lan:bob","match":[{"prefix":"bob-"}]}},{"from":{"user":"lan:bob","match":[{"prefix":"bob-"}]},"to":{"match":["orch"]}}]}
+提案 pppppppppppppppppppppp，line.rules：没有哪处可能给出更多权限
+
 # line.rules: rules that may give more
 提案 pppppppppppppppppppppp：line.rules
   lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15 之前有效
@@ -392,11 +483,12 @@
     改动一项授权："Bob" lan:bob：{"user":"lan:bob"} -> {"user":"lan:bob","limits":{"seat_hour":5}}
     去掉一项授权：lan:carol：{"user":"lan:carol"} ->（没有写）
     增加一项授权：lan:dave：（没有写）-> {"user":"lan:dave"}
-    去掉一处放开："Bob" lan:bob -> 所有者：{"from":{"user":"lan:bob","match":["bob-dev"]},"to":{"match":["orch"]}} ->（没有写）
     增加一处放开：所有者 -> "Bob" lan:bob：（没有写）-> {"from":{"match":["orch"]},"to":{"user":"lan:bob","match":["bob-dev"]}}
     去掉了 names：任何名字都可以用：["dev"] ->（没有写）
     limits.seat_hour 调高：60 -> 90
     去掉 limits.line_day：回到 1000：100 ->（没有写）
+  其他改动：
+    去掉一处放开："Bob" lan:bob -> 所有者：{"from":{"user":"lan:bob","match":["bob-dev"]},"to":{"match":["orch"]}} ->（没有写）
   放掉的名字：
     b（席位）
     ci（来源）
@@ -405,7 +497,7 @@
     {"version":4,"devices":[{"device":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","match":["a","c"]},{"device":"CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC","match":["d"]}],"grants":[{"user":"lan:bob","limits":{"seat_hour":5}},{"user":"lan:dave"}],"open":[{"from":{"match":["orch"]},"to":{"user":"lan:bob","match":["bob-dev"]}}],"limits":{"seat_hour":90},"star":{"hub":"lead"}}
   现在的规则：
     {"version":4,"devices":[{"device":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","match":["a"]},{"device":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB","match":["b"]}],"grants":[{"user":"lan:bob"},{"user":"lan:carol"}],"open":[{"from":{"user":"lan:bob","match":["bob-dev"]},"to":{"match":["orch"]}}],"names":["dev"],"limits":{"seat_hour":60,"line_day":100}}
-提案 pppppppppppppppppppppp，line.rules：有 12 处可能比以前给出更多权限
+提案 pppppppppppppppppppppp，line.rules：有 11 处可能比以前给出更多权限
 
 # line.rules: names widened
 提案 pppppppppppppppppppppp：line.rules

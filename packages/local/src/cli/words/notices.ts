@@ -41,6 +41,8 @@ export const en = {
   user_removed: "the account {account} was removed from this hub{by}",
   user_left:
     "the hub's administrator removed the account {account}: it no longer takes part in {lines}",
+  left_yours: "{account} left your line {line}",
+  taken_off: "{account} took you off the line {line}",
   line_removed: "the line {line} was removed (confirmed on your device {device})",
   invite_waiting:
     "{account} invites you to the line {line}: batolin invite accept {line}, or batolin invite decline {line}",
@@ -105,6 +107,8 @@ export const zh: Chinese<typeof en> = {
   ],
   user_removed: ["b8a56eaf", "账号 {account} 从这个中枢上删掉了{by}"],
   user_left: ["cc15c6e2", "中枢的管理员删掉了账号 {account}：它不再参加这些 line：{lines}"],
+  left_yours: ["66dca2ef", "{account} 退出了你的 line {line}"],
+  taken_off: ["f0489e83", "{account} 把你从 line {line} 上移除了"],
   line_removed: ["e1afefd6", "line {line} 被删除了（在你的电脑 {device} 上确认的）"],
   invite_waiting: [
     "a6ad62e0",

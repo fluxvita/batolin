@@ -102,8 +102,9 @@ describe("an account removed from a LAN hub", { skip: NOT_AMONG_FEW }, () => {
       /revoked/.test((await laptop.cli(["doctor"])).stdout) ? true : null,
     );
     const { stdout } = await laptop.ok(["status", "--line", "docs"]);
+    assert.match(stdout, /^The hub no longer takes this computer: it was revoked, or its account/m);
     assert.match(stdout, /notes/);
-    assert.doesNotMatch(stdout, /cleared on/);
+    assert.doesNotMatch(stdout, /cleared on|no more, since/);
     all.done();
   });
 

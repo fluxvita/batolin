@@ -467,7 +467,8 @@ export const lineRemove: Command = lineRemoveCommand();
 
 export const lineKeep: Command = {
   name: "line keep",
-  summary: "keep a line that was removed on another computer, as this computer's own",
+  summary:
+    "keep a line that is gone from the hub, or that you are no longer on, as this computer's own",
   usage: "batolin line keep <line>",
   async run(ctx, { positionals }) {
     if (positionals.length !== 1) throw new UsageError("takes one line");

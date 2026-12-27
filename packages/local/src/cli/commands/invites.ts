@@ -9,6 +9,7 @@ import type { WaitingInvite, WaitingOpening } from "../../cloud/waiting-invites.
 import { LAN_NAME } from "../../hub/lan/account-name.ts";
 import { table } from "../../render.ts";
 import { readLine, terminalOf, yesNoIn } from "../asking.ts";
+import { comingAlong, withoutPrefix } from "../coming-along.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { confirmPage } from "../confirm-page.ts";
 import {
@@ -26,6 +27,7 @@ import { namesOpened, namesToOpen, waitingOpeningLine } from "../opened.ts";
 import { personTime } from "../person-time.ts";
 import { visible } from "../picker.ts";
 import { type Submitted, showable, waitForProposal } from "../proposal-wait.ts";
+import { CONFIRM_HANG, lineBreaks, note } from "../window-lines.ts";
 import { inARow, type Language, ours } from "../words/catalogue.ts";
 import { confirmWords } from "../words/confirm.ts";
 import { invitedWords } from "../words/invited.ts";
@@ -69,7 +71,7 @@ function accountOf(to: unknown, language: Language): string {
  * Submits a proposal and confirms it here, where this command may; the exit code. `failed`: the
  * words for a reason the hub gives when it could not be carried out.
  */
-async function proposeHere(
+export async function proposeHere(
   ctx: CommandContext,
   o: {
     command: string;
@@ -78,7 +80,7 @@ async function proposeHere(
     passphraseFile: unknown;
     /** Said once it is confirmed; of the page that was, when it depends on what was on it. */
     done: string | ((content: Record<string, unknown>) => string);
-    what: "the_invitation" | "taking_back" | "accepting" | "opening";
+    what: "the_invitation" | "taking_back" | "accepting" | "opening" | "taking_off" | "leaving";
     failed?: Partial<Record<string, string>>;
   },
 ): Promise<number> {
@@ -326,7 +328,7 @@ export const inviteAccept: Command = {
       submitted,
       passphraseFile: values["passphrase-file"],
       what: "accepting",
-      done: joins ? takesPart(line, invite.prefix, out) : doesNot(line, out),
+      done: joins ? takesPart(line, invite.prefix, out) : await doesNot(ctx, invite, out),
       failed: notAccepted(invite, language),
     });
   },
@@ -383,7 +385,8 @@ export async function askAboutInvites(
 ): Promise<void> {
   const { language } = o;
   const say = invitedWords(language);
-  const write = (text: string) => ctx.stderr.write(`${text}\n`);
+  const broken = await lineBreaks(ctx, "stderr");
+  const write = (text: string) => ctx.stderr.write(`${broken(text)}\n`);
   let d: LanDevice;
   let received: WaitingInvite[];
   try {
@@ -405,13 +408,13 @@ export async function askAboutInvites(
       const { submitted, joins } = await askedToAccept(ctx, i.line, language);
       const id = submitted.proposal_id;
       const content = await pendingContent(d.control, id, "confirm", language, "invite.accept");
-      write(confirmPage(content, language).join("\n"));
+      await note(ctx, confirmPage(content, language).join("\n"), CONFIRM_HANG);
       const yes = await yesNoIn(language)(ctx, say("accept"));
       const kind = yes ? "confirm" : "reject";
       const answer = await decideWith(d, id, content, kind, passphrase, language);
       if (!yes) write(say("left", of(i)));
       else if (answer["state"] === "confirmed") {
-        write(joins ? takesPart(i.line, i.prefix, language) : doesNot(i.line, language));
+        write(joins ? takesPart(i.line, i.prefix, language) : await doesNot(ctx, i, language));
       } else {
         const reason = String(answer["reason"]);
         throw new Error(
@@ -434,10 +437,15 @@ const takesPart = (line: string, prefix: string, language: Language) => {
   return `${say("takes_part", given)}\n${say("to_start", given)}`;
 };
 
-const doesNot = (line: string, language: Language) => {
+/** With the seats that will not go along when it does: their names are not the person's there. */
+async function doesNot(ctx: CommandContext, i: WaitingInvite, language: Language): Promise<string> {
   const say = invitedWords(language);
-  return `${say("not_here", { line })}\n${say("see_there", { line })}`;
-};
+  const stay = withoutPrefix(await comingAlong(ctx, i.line), i.prefix, language);
+  return [
+    say("not_here", { line: i.line, user: visible(i.inviter) }),
+    ...(stay === null ? [] : [say("later_not", { line: i.line, ...stay })]),
+  ].join("\n");
+}
 
 /**
  * What an invitation opens, asked of a person at a terminal (4.13): none of their seats by default,

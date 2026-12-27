@@ -102,14 +102,36 @@ export const en = {
   accept: "accept the invitation of {user} to the line {line}",
   accept_names: "your seats there get names that begin with {prefix}",
   accept_seen:
-    "{user} sees your account's name, and your seats there with their state; you do not see anyone else's",
+    "{user} sees your account's name, and your seats there with their state; of other people's seats you see only those opened between them and yours, by name and state",
   accept_later:
     "nobody's seats and yours can write to each other yet. {user} can allow that later, and let such messages wake your sessions, WITHOUT ASKING YOU AGAIN",
+  off_line: "take {user} off the line {line}; {user} is told, not asked",
+  // From a hub of 0.4.1, which tells nobody of it, nor whose line it is.
+  off_line_untold: "take {user} off the line {line}; {user} is not asked",
+  off_seats:
+    "their computers take part in it no more, and these seats of theirs go from it: {names}",
+  off_no_seats: "their computers take part in it no more; they have no seat on it",
+  off_sources: "these sources of theirs go from it: {names}",
+  off_rules: "what the line's rules give them, and what was opened to them, is taken out",
+  off_messages:
+    "messages between them and others on the line that are not delivered yet are dropped; what was delivered to their computers stays there, and cannot be taken back",
+  off_stays: "what is on their computers stays there, and their sessions go on",
+  off_back: "to have them back, invite them again",
+  leave_line: "leave the line {line} of {user}, with all your computers",
+  leave_line_only: "leave the line {line}, with all your computers",
+  leave_seats: "these seats of yours are on it no more: {names}",
+  leave_sources: "these sources of yours are on it no more: {names}",
+  leave_stays:
+    "on your computers they stay, with their messages, on a line {line} of each computer's own; their sessions go on",
+  leave_messages:
+    "messages between you and others on the line that are not delivered yet are dropped",
+  leave_back: "to come back you need a new invitation",
+  leave_told: "{user} is told. To come back you need a new invitation",
   accept_leave: "you can leave at any time: batolin line leave {line}",
   accept_here:
     "this computer, {device}, takes part in the line; another of yours: batolin device lines add {line}, there",
   accept_not_here:
-    "the computer {device} has a line {line} of its own already, so it does NOT take part: that one stays as it is, with its seats and messages",
+    "the computer {device} has a line {line} of its own already, so it does NOT take part yet: its seats and messages stay as they are",
 
   account_goes:
     "FOR GOOD: remove the account {user} from this LAN hub. This cannot be undone, and {user} is not asked",
@@ -334,21 +356,44 @@ export const zh: Chinese<typeof en> = {
   accept: ["c66c5973", "接受 {user} 的邀请，参加 line {line}"],
   accept_names: ["a452b0bb", "你在那里的席位，名字以 {prefix} 开头"],
   accept_seen: [
-    "e1643988",
-    "{user} 看得到你的账号名，和你在那里的席位及其状态；你看不到任何别人的",
+    "790abb9f",
+    "{user} 看得到你的账号名，和你在那里的席位及其状态；别人的席位，你只看得到和你的席位之间放开了的那些：名字和状态",
   ],
   accept_later: [
     "3211e17c",
     "现在，任何人的席位都不能和你的互相发消息。注意：以后 {user} 可以放开，也可以让这些消息叫醒你的会话，不会再问你",
   ],
+  off_line: ["09f525b9", "把 {user} 从 line {line} 上移除：会通知对方，不会先问"],
+  off_line_untold: ["695bb63c", "把 {user} 从 line {line} 上移除：不会先问对方"],
+  off_seats: ["ea11d532", "对方的电脑都退出这条 line，对方的这些席位从上面去掉：{names}"],
+  off_no_seats: ["eb385a1a", "对方的电脑都退出这条 line；对方在上面没有席位"],
+  off_sources: ["f440d5aa", "对方的这些来源也从上面去掉：{names}"],
+  off_rules: ["1d1f6392", "规则里给对方的权限和放开的席位，一并去掉"],
+  off_messages: [
+    "c309460a",
+    "对方和这条 line 上别人之间还没送到的消息丢掉；已经送到对方电脑上的留在那里，收不回",
+  ],
+  off_stays: ["470eb5c3", "对方电脑上的东西都留在那里，会话不断"],
+  off_back: ["00d855eb", "以后要对方回来，得重新邀请"],
+  leave_line: ["0d89e6fa", "退出 {user} 的 line {line}，你的电脑全部退出"],
+  leave_line_only: ["69da9f7f", "退出 line {line}，你的电脑全部退出"],
+  leave_seats: ["f6c3eacf", "你的这些席位不再在那条 line 上：{names}"],
+  leave_sources: ["8a639a48", "你的这些来源不再在那条 line 上：{names}"],
+  leave_stays: [
+    "56fda6d5",
+    "它们和消息都留在你的电脑上，在各台电脑自己的 line {line} 里；会话不断",
+  ],
+  leave_messages: ["461d32d1", "你和这条 line 上别人之间还没送到的消息丢掉"],
+  leave_back: ["adda5325", "要再回来，得有新的邀请"],
+  leave_told: ["76422b44", "会通知 {user}。要再回来，得有新的邀请"],
   accept_leave: ["66e1e8d7", "你随时可以退出：batolin line leave {line}"],
   accept_here: [
     "cde487b6",
     "这台电脑 {device} 会参加这条 line；要让你的另一台也参加，在那台上执行 batolin device lines add {line}",
   ],
   accept_not_here: [
-    "22d6cc36",
-    "电脑 {device} 上已经有一条自己的 line {line}，所以它不参加：原来那条照旧，席位和消息都不变",
+    "ee851447",
+    "电脑 {device} 上已经有一条自己的 line {line}，所以它先不参加：席位和消息都不变",
   ],
 
   account_goes: ["bf48e3cf", "撤不回：从这个局域网中枢上永久删掉账号 {user}，也不会先问对方"],

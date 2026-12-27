@@ -30,6 +30,9 @@ export const en = {
     "OpenCode is logged in to {server}, which brings settings of its own, so this seat is not started. Log out of it in OpenCode (yours is logged out too), and log in with a provider's key",
   // As every adapter gives it (adapters/start-error.ts), word for word.
   no_directory: "its directory {dir} does not exist",
+  // As the OpenCode adapter gives them (adapters/opencode/prepare.ts), word for word.
+  program_not_there: "its program {exe} is not there",
+  program_does_not_run: "its program {exe} does not run: {exe} --version in a terminal shows why",
   start_backoff:
     "could not be started at {at} ({why}); it is tried again at {time}, or now with {command}",
   start_on_message:
@@ -79,6 +82,10 @@ export const en = {
   host_read_only_long:
     "{where} could not change files in its last {batches} batches, and runs read-only for now: its directory is too large to be checked in time. If it stays so, give it a smaller one (start.cwd)",
 
+  off_line:
+    "you take part in the line {line} of {user} no more, since {time}. What is on this computer stays, as a line of its own: batolin line remove {line} clears it, batolin line keep {line} keeps it and says no more",
+  not_taken:
+    "{hub} no longer takes this computer: it was revoked, or its account was removed. What is on this computer stays; it exchanges nothing with other computers. To join anew: batolin doctor tells how",
   gone_with_owner:
     "the line {line} is gone from the hub: its owner {owner} was removed by the hub's administrator. What is on this computer stays, as a line of its own: batolin line remove {line} clears it, batolin line keep {line} keeps it and says no more",
   gone_by_owner:
@@ -230,6 +237,11 @@ export const zh: Chinese<typeof en> = {
     "OpenCode 登录着 {server}，它会带来自己的设置，所以不启动这个席位。先在 OpenCode 里退出它（你自己平时用的 OpenCode 也会退出），再用模型服务的 key 登录",
   ],
   no_directory: ["ca7a5faa", "它的目录 {dir} 不存在"],
+  program_not_there: ["5eabf170", "它的程序 {exe} 不在那里"],
+  program_does_not_run: [
+    "89eebdd7",
+    "它的程序 {exe} 跑不起来。在终端里执行 {exe} --version，看是什么原因",
+  ],
   start_backoff: ["841c1cbe", "{at} 没能启动（{why}）；{time} 再试，想现在就试：{command}"],
   start_on_message: [
     "bc97e233",
@@ -296,6 +308,14 @@ export const zh: Chinese<typeof en> = {
     "{where} 最近 {batches} 批都改不了文件，现在按只读在跑：目录太大，没来得及核对完。一直这样的话，给它换一个小一点的目录（start.cwd）",
   ],
 
+  off_line: [
+    "51f5fa31",
+    "从 {time} 起，你不再参加 {user} 的 line {line}。这台电脑上的都留着，成了它自己的一条 line：batolin line remove {line} 清掉，batolin line keep {line} 留着、不再提",
+  ],
+  not_taken: [
+    "2ea08365",
+    "{hub}不再接受这台电脑：它被吊销了，或者账号被删掉了。这台电脑上的都还在，只是不再和别的电脑相通。要重新加入，看 batolin doctor 怎么说",
+  ],
   gone_with_owner: [
     "1cc15f36",
     "中枢上已经没有 line {line} 了：它的所有者 {owner} 被中枢的管理员删掉了。这台电脑上的内容还在，成了只在这里的一条 line。清掉：batolin line remove {line}；留着、不再提醒：batolin line keep {line}",
