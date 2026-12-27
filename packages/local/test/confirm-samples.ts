@@ -78,7 +78,7 @@ export const SAMPLES: readonly Sample[] = [
     kind: "invite.create",
     params: {
       ...{ line: "team", bind: "lan:bob", prefix: "bob-", expires_in: 86_400, has_device: false },
-      replaces: { prefix: "b-", created: 1_799_990_000 },
+      replaces: { prefix: "b-", created: 1_768_454_000 },
     },
   },
   {
@@ -231,8 +231,9 @@ export const contentOf = (s: Sample): Record<string, unknown> => ({
   proposal_id: "p".repeat(22),
   kind: s.kind,
   initiator: s.initiator ?? by,
-  created: 1_800_000_000,
-  exp: 1_800_000_900,
+  // A day that is never today, on which a time is said without its date (person-time.ts).
+  created: 1_768_464_000,
+  exp: 1_768_464_900,
   params: s.params,
 });
 
