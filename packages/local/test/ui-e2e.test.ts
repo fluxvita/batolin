@@ -4373,6 +4373,145 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     }
   });
 
+  it("renders Not delivered (last 24h) inside For you, folds >3 rows, and refreshes local.status when a stopped seat with queued mail is removed (#996)", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && !document.getElementById("for-you-pill").hidden',
+      );
+      await cdp.click("#for-you-pill");
+      await cdp.waitFor('document.getElementById("fy-not-delivered") !== null');
+
+      const initial = await cdp.eval<{
+        title: string;
+        rowCount: number;
+        targets: string[];
+        whys: string[];
+        firstSnippet: string;
+        toggleLabel: string;
+        buttonInsideRows: number;
+      }>(`(() => {
+        const box = document.getElementById("fy-not-delivered");
+        const rows = Array.from(box.querySelectorAll(".fy-nd-row"));
+        return {
+          title: box.querySelector(".fy-nd-title")?.textContent ?? "",
+          rowCount: rows.length,
+          targets: rows.map((r) => r.querySelector(".fy-nd-target")?.textContent ?? ""),
+          whys: rows.map((r) => r.querySelector(".fy-nd-why")?.textContent ?? ""),
+          firstSnippet: rows[0]?.querySelector(".fy-nd-text")?.textContent ?? "",
+          toggleLabel: document.getElementById("fy-nd-toggle-btn")?.textContent ?? "",
+          buttonInsideRows: box.querySelectorAll(".fy-nd-row button").length,
+        };
+      })()`);
+
+      assert.equal(initial.title, "In the last 24 hours, 4 messages you wrote did not get there:");
+      assert.equal(initial.rowCount, 3, "default fold shows newest 3 items");
+      assert.deepEqual(initial.targets, [
+        "my-fleet:canary-runner",
+        "team-line:deploy-bot",
+        "my-fleet:bench-2",
+      ]);
+      assert.deepEqual(initial.whys, [
+        "the seat is no more",
+        "the line's rules do not allow it any more",
+        "it waited too long",
+      ]);
+      assert.equal(
+        initial.firstSnippet,
+        '"Verify canary rollout metrics before promoting build 42"',
+        "multiline body renders strictly as quoted single-line snippet",
+      );
+      assert.equal(initial.toggleLabel, "Show 1 more");
+      assert.equal(initial.buttonInsideRows, 0, "no clickable dead links on undelivered targets");
+
+      await cdp.click("#fy-nd-toggle-btn");
+      await cdp.waitFor('document.querySelectorAll("#fy-not-delivered .fy-nd-row").length === 4');
+      const expanded = await cdp.eval<{
+        fourthTarget: string;
+        fourthWhy: string;
+        toggleLabel: string;
+      }>(`(() => {
+        const rows = Array.from(document.querySelectorAll("#fy-not-delivered .fy-nd-row"));
+        return {
+          fourthTarget: rows[3]?.querySelector(".fy-nd-target")?.textContent ?? "",
+          fourthWhy: rows[3]?.querySelector(".fy-nd-why")?.textContent ?? "",
+          toggleLabel: document.getElementById("fy-nd-toggle-btn")?.textContent ?? "",
+        };
+      })()`);
+      assert.equal(expanded.fourthTarget, "solo-desk:sync-worker");
+      assert.equal(expanded.fourthWhy, "the hub, or the other computer, did not take it");
+      assert.equal(expanded.toggleLabel, "Show fewer");
+
+      // Write a message to stopped seat `gamma` on `default` via "New message", then remove `gamma`:
+      // `local.follow` does NOT push `not_delivered`, so `board.follow`'s `gone` event must trigger
+      // an explicit `local.status` refresh that surfaces `default:gamma` immediately!
+      await cdp.click("#fy-new-msg-btn");
+      await cdp.waitFor('document.getElementById("fy-new-seat-select") !== null');
+      await cdp.eval(`(() => {
+        const sel = document.getElementById("fy-new-seat-select");
+        const opt = Array.from(sel.options).find((o) => o.value === "default\\0gamma");
+        sel.value = opt.value;
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      await cdp.waitFor(
+        'document.querySelector("#for-you-sec .fy-new-box textarea.fy-compose-input") !== null',
+      );
+      await cdp.eval(`(() => {
+        const ta = document.querySelector("#for-you-sec .fy-new-box textarea.fy-compose-input");
+        ta.value = "Archive architecture ADR before removing gamma seat";
+        ta.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await cdp.click("#for-you-sec .fy-new-box button.fy-send-btn");
+      await cdp.waitFor(
+        '(document.querySelector("#for-you-sec .fy-new-box .fy-sent-note")?.textContent ?? "") !== ""',
+      );
+
+      // Remove `default:gamma` via the remove-seat sheet flow (check -> confirm)
+      await cdp.chooseLine("default");
+      await cdp.waitFor(
+        "document.querySelector('#territory-graph [data-seat=\"gamma\"]') !== null",
+      );
+      await cdp.clickReal('#territory-graph [data-seat="gamma"]');
+      await cdp.waitFor('!document.getElementById("seat-drawer").hidden');
+      await cdp.click("#drawer-remove-seat-btn");
+      await cdp.waitFor('document.getElementById("sf-confirm-remove-btn") !== null');
+      await cdp.click("#sf-confirm-remove-btn");
+      await cdp.waitFor(
+        'document.getElementById("seat-form-sheet").hidden && document.getElementById("seat-drawer").hidden',
+      );
+
+      // Ensure For you is visible and verify `default:gamma` now appears at the top of Not delivered!
+      await cdp.eval(`(() => {
+        if (document.querySelector("#triage-dock .triage-stack") === null) {
+          document.getElementById("for-you-pill").click();
+        }
+      })()`);
+      await cdp.waitFor(
+        '(document.querySelector("#fy-not-delivered .fy-nd-title")?.textContent ?? "").includes("5 messages")',
+      );
+      const afterRemove = await cdp.eval<{
+        topTarget: string;
+        topWhy: string;
+        topSnippet: string;
+      }>(`(() => {
+        const first = document.querySelector("#fy-not-delivered .fy-nd-row");
+        return {
+          topTarget: first?.querySelector(".fy-nd-target")?.textContent ?? "",
+          topWhy: first?.querySelector(".fy-nd-why")?.textContent ?? "",
+          topSnippet: first?.querySelector(".fy-nd-text")?.textContent ?? "",
+        };
+      })()`);
+      assert.equal(afterRemove.topTarget, "default:gamma");
+      assert.equal(afterRemove.topWhy, "the seat is no more");
+      assert.equal(afterRemove.topSnippet, '"Archive architecture ADR before removing gamma seat"');
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
   it("shows was_seat reasons, copies 'join <line>:<seat>' for removed seats, and gives free left seats back with confirmation (#878)", async () => {
     const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
     try {

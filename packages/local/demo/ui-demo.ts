@@ -971,6 +971,55 @@ function emitDemoForYou(): void {
   }
 }
 
+interface DemoNotDelivered {
+  message_id: string;
+  line: string;
+  seat: string;
+  written: string;
+  at: string;
+  why: string;
+  body: string;
+}
+
+const demoNotDelivered: DemoNotDelivered[] = [
+  {
+    message_id: "01JFND00000000000000000004",
+    line: "my-fleet",
+    seat: "canary-runner",
+    written: new Date(Date.now() - 14 * 60_000).toISOString(),
+    at: new Date(Date.now() - 11 * 60_000).toISOString(),
+    why: "seat_gone",
+    body: "Verify canary rollout metrics before promoting build 42\nInclude p99 latency check.",
+  },
+  {
+    message_id: "01JFND00000000000000000003",
+    line: "team-line",
+    seat: "deploy-bot",
+    written: new Date(Date.now() - 48 * 60_000).toISOString(),
+    at: new Date(Date.now() - 45 * 60_000).toISOString(),
+    why: "not_allowed",
+    body: "Trigger staging smoke suite on release-candidate branch",
+  },
+  {
+    message_id: "01JFND00000000000000000002",
+    line: "my-fleet",
+    seat: "bench-2",
+    written: new Date(Date.now() - 3 * 3600_000).toISOString(),
+    at: new Date(Date.now() - 2 * 3600_000).toISOString(),
+    why: "too_long",
+    body: "Re-run cold-start memory benchmark with 64 concurrent workers and export flamegraph summary",
+  },
+  {
+    message_id: "01JFND00000000000000000001",
+    line: "solo-desk",
+    seat: "sync-worker",
+    written: new Date(Date.now() - 6 * 3600_000).toISOString(),
+    at: new Date(Date.now() - 5 * 3600_000).toISOString(),
+    why: "refused",
+    body: "Push weekly changelog snapshot",
+  },
+];
+
 const demoHubAddresses = [
   { address: "192.168.1.20:7420", interface: "en0" },
   { address: "10.0.0.15:7420", interface: "utun0" },
@@ -1907,6 +1956,10 @@ function localStatusSnapshot(): Obj {
       inbox_rev: inboxRev,
     },
     for_you: demoForYouCounts(),
+    not_delivered: {
+      count: demoNotDelivered.length,
+      messages: demoNotDelivered.slice(0, 20).map((m) => ({ ...m })),
+    },
     wildcard_seats: demoWildcards.map((w) => ({ ...w, names: [...w.names] })),
     remote_wildcard_seats: demoRemoteWildcards.map((w) => ({ ...w, names: [...w.names] })),
   };
@@ -2936,7 +2989,27 @@ const backend: UiBackend = {
         if (params["sha256"] !== hash) {
           throw reqErr("file_changed", "config.json changed since check");
         }
+        if (isStopped) {
+          const atIso = new Date().toISOString();
+          const personMsgs = [...target.messages.values()]
+            .filter((m) => m.from.kind === "person" && m.subject === `seat.${name}`)
+            .reverse();
+          for (const m of personMsgs) {
+            if (!demoNotDelivered.some((nd) => nd.message_id === m.id)) {
+              demoNotDelivered.unshift({
+                message_id: m.id,
+                line: target.name,
+                seat: name,
+                written: m.ts,
+                at: atIso,
+                why: "seat_gone",
+                body: m.body,
+              });
+            }
+          }
+        }
         target.objects.delete(name);
+        target.queues.delete(name);
         for (const li of listeners.get(target.name) ?? []) {
           if (li.kind === "status") li.onEvent({ event: "gone", seat: name });
         }
