@@ -410,7 +410,7 @@ async function errorsSaid(t: TestContext): Promise<void> {
 export const dsh: RealHost = {
   variable: "BL_TEST_DSH",
   contained,
-  passed: null,
+  passed: "0.3.0-rc.5",
   answers: {
     ...{ recognized: { run: recognized }, unchanged: { run: unchanged } },
     "not signed in": {
