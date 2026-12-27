@@ -6,6 +6,7 @@ import type { Client, LineChoice } from "../client.ts";
 import { SANDBOX_COVERS } from "../local/sandbox-cover.ts";
 import { seen } from "../seen.ts";
 import { UsageError } from "./command.ts";
+import { localTime } from "./person-time.ts";
 import { visible } from "./picker.ts";
 import type { Language } from "./words/catalogue.ts";
 import { sharedWords } from "./words/shared.ts";
@@ -169,13 +170,11 @@ export function waitingForSession(
   if (typeof launcher !== "object" || launcher === null) return null;
   const l = launcher as Record<string, unknown>;
   if (l["code"] !== "waiting_for_session") return null;
-  const [session, since, next] = [l["session_id"], l["since"], l["next_at"]].map((v) =>
-    typeof v === "string" ? visible(v) : "?",
-  );
+  const session = typeof l["session_id"] === "string" ? visible(l["session_id"]) : "?";
   return sharedWords(language)("waits_session", {
-    since: since as string,
-    session: session as string,
-    next: next as string,
+    since: localTime(l["since"]),
+    session,
+    next: localTime(l["next_at"]),
     seat,
     line,
   });
@@ -195,7 +194,7 @@ export function turnStopped(
   const error = TURN_ERRORS.find((e) => e === a["error"]) ?? "unknown";
   return {
     error,
-    since: visible(a["since"]),
+    since: localTime(a["since"]),
     text: sharedWords(language)(`turn_${error}`),
   };
 }
@@ -266,10 +265,10 @@ export function startFailure(
   ]
     .filter((x) => x !== null)
     .join(": ");
-  const its = { at: visible(l["at"]), why, command: `batolin seat clear ${seat} --line ${line}` };
+  const its = { at: localTime(l["at"]), why, command: `batolin seat clear ${seat} --line ${line}` };
   switch (l["code"]) {
     case "backoff":
-      return say("start_backoff", { ...its, time: visible(String(l["until"])) });
+      return say("start_backoff", { ...its, time: localTime(l["until"]) });
     case "too_many_restarts":
       return say("start_restarts", {
         ...its,

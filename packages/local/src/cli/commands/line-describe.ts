@@ -7,6 +7,7 @@ import { quoted } from "../../names.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { describeOptions, given } from "../describe-options.ts";
 import { olderProcess } from "../older-process.ts";
+import { localTime } from "../person-time.ts";
 
 export interface LineWords {
   title: string | null;
@@ -25,7 +26,7 @@ export function wordsText(w: LineWords): string[] {
     `about: ${said(w.about)}`,
     ...(w.at === null
       ? []
-      : [`last changed: ${w.at}${w.by === null ? "" : ` on ${quoted(w.by)}`}`]),
+      : [`last changed: ${localTime(w.at)}${w.by === null ? "" : ` on ${quoted(w.by)}`}`]),
     ...(w.pending ? ["not on the hub yet: other computers do not see them"] : []),
   ];
 }

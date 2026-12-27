@@ -6,6 +6,7 @@ import { RequestError } from "../../client.ts";
 import type { Otherwise, Party, SeatStats, Stats, Times } from "../../local/stats.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { olderProcess } from "../older-process.ts";
+import { localTime } from "../person-time.ts";
 import { visible, width } from "../picker.ts";
 import { isSession } from "../setup-run.ts";
 import { str } from "../text.ts";
@@ -142,13 +143,6 @@ export function statsPage(s: Stats, since: Since, language: Language): string[] 
 
 const listed = (texts: readonly string[], language: Language): Ours =>
   ours(inARow(texts, language));
-
-/** A moment as this computer's clock has it, to the minute. */
-function localTime(at: string): string {
-  const d = new Date(at);
-  const two = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
-}
 
 async function ask(ctx: CommandContext, named: string | undefined, since: Since): Promise<Stats> {
   const client = await ctx.connect(named === undefined ? {} : { line: named });

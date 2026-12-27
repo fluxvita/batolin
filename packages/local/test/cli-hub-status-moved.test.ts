@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { handedOverLines, movedAwayLines } from "../src/cli/commands/hub.ts";
 
+// Times in sentences are this computer's (4.13).
+process.env["TZ"] = "UTC";
+
 // hub status on a hub handed over to another device (5.11): what it says, first.
 
 // Fails if a hub that was handed over is shown without saying so, to which device, at which
@@ -22,7 +25,7 @@ test("hub status: handed over, or handing over, said", () => {
   );
   assert.deepEqual(moved, [
     `handed over to device "tablet?[2J" (${"D".repeat(43)}) at 192.168.1.30:7443, epoch 2: this hub is frozen`,
-    "it only tells devices still to come where the network went (hub.moved), until 2027-01-15T08:00:00.000Z",
+    "it only tells devices still to come where the network went (hub.moved), until 2027-01-15 08:00",
   ]);
   const moving = movedAwayLines(
     {
@@ -58,7 +61,7 @@ test("hub status: retired after a hand-over, said from its record", () => {
       "en",
     ),
     [
-      'no hub on this machine: it was handed over to device "tablet" at 192.168.1.30:7443 at 2027-01-15T08:00:00.000Z (epoch 2), and retired at 2027-01-22T08:00:00.000Z',
+      'no hub on this machine: it was handed over to device "tablet" at 192.168.1.30:7443 at 2027-01-15 08:00 (epoch 2), and retired at 2027-01-22 08:00',
       "this device is now a member of that hub; batolin hub start here makes a new network",
     ],
   );

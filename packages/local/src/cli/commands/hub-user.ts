@@ -12,7 +12,7 @@ import type { ListedUser } from "../../hub/lan/pairing.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { askInTerminal, confirmHere, inTerminal, lanDevice } from "../confirming.ts";
 import { viaHub } from "../hub-connection.ts";
-import { personTime } from "../person-time.ts";
+import { localTime, personTime } from "../person-time.ts";
 import { visible } from "../picker.ts";
 import { type Submitted, showable } from "../proposal-wait.ts";
 import { removedText } from "../user-remove-page.ts";
@@ -395,7 +395,7 @@ export const hubUserLs: Command = {
             result("devices", { n: u.devices }),
             u.pairing_until === null
               ? null
-              : result("code_unused", { time: new Date(u.pairing_until).toISOString() }),
+              : result("code_unused", { time: localTime(u.pairing_until) }),
           ]
             .filter((x) => x !== null)
             .join("  "),

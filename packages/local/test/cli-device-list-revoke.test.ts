@@ -6,6 +6,9 @@ import { deviceList, deviceRevokeCommand } from "../src/cli/commands/device-list
 import type { Client, RequestError } from "../src/client.ts";
 import { Sandbox } from "./helpers.ts";
 
+// Times in sentences are this computer's (4.13).
+process.env["TZ"] = "UTC";
+
 // `batolin device list` and `batolin device revoke` (4.13) against a stand-in local process: its
 // cloud.devices, and cloud.propose on a public deployment (confirmed on its page).
 
@@ -83,7 +86,7 @@ describe("batolin device list (4.13)", () => {
     await deviceList.run(r.ctx, { values: {} as never, positionals: [] });
     assert.deepEqual(r.results, [LISTED]);
     const text = r.out.join("\n");
-    assert.match(text, /"box" {2}AAAAA-BBBBB {2}this device {2}last seen 1970-01-01T00:00:00.000Z/);
+    assert.match(text, /"box" {2}AAAAA-BBBBB {2}this device {2}last seen 1970-01-01 00:00/);
     assert.match(text, /CCCCC-DDDDD {2}last seen never connected/);
     assert.ok(!text.includes("\u001b"), "a name shown as data");
   });

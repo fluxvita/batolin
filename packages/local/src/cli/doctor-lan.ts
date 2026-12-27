@@ -11,7 +11,7 @@ import { discover, type Found } from "../hub/lan/mdns/service.ts";
 import { hubContents, hubStanding, leftHub } from "../local/hub-standing.ts";
 import { VERSION } from "../version.ts";
 import { newerThanThis } from "./hub-renew.ts";
-import { personTime } from "./person-time.ts";
+import { localTime, personTime } from "./person-time.ts";
 import { visible } from "./picker.ts";
 import { inARow, type Language, ours } from "./words/catalogue.ts";
 import { doctorWords } from "./words/doctor.ts";
@@ -144,7 +144,7 @@ export function lanCloudChecks(
     const last = c.last_connected_at ?? null;
     const lastMs = last === null ? Number.NaN : Date.parse(last);
     const when =
-      last === null ? say("never_connected") : say("last_connected", { time: visible(last) });
+      last === null ? say("never_connected") : say("last_connected", { time: localTime(last) });
     const long = !Number.isFinite(lastMs) || now - lastMs > MOVED_LIFE_MS;
     const off =
       other ??
@@ -177,7 +177,7 @@ export function lanCloudChecks(
       level: "warning",
       code: "user_reset",
       host: "cloud",
-      message: say("user_reset", { time: new Date(reset * 1000).toISOString() }),
+      message: say("user_reset", { time: localTime(reset * 1000) }),
     });
   }
   const back = c.hub_went_back_at ?? null;
@@ -186,7 +186,7 @@ export function lanCloudChecks(
       level: "info",
       code: "hub_restored",
       host: "cloud",
-      message: say("hub_restored", { time: new Date(back * 1000).toISOString(), which }),
+      message: say("hub_restored", { time: localTime(back * 1000), which }),
     });
   }
   return out;
@@ -302,7 +302,7 @@ export async function hubMachineChecks(
         : !b.current
           ? say("hub_backup_of_no_use")
           : old
-            ? say("hub_backup_old", { time: visible(b.at) })
+            ? say("hub_backup_old", { time: localTime(b.at) })
             : null;
     if (message !== null) {
       out.push({

@@ -67,6 +67,7 @@ import {
   waitText,
 } from "../hub-connection.ts";
 import { askPassphrase, keyTrouble } from "../passphrase.ts";
+import { localTime } from "../person-time.ts";
 import { visible } from "../picker.ts";
 import { isSession } from "../setup-run.ts";
 import { waiting } from "../waiting.ts";
@@ -240,7 +241,7 @@ export function hubStatusLines(s: HubStatus, language: Language): string[] {
     s.last_backup === null
       ? say("no_backup")
       : say(s.last_backup.current ? "backed_up" : "backed_up_old", {
-          time: visible(s.last_backup.at),
+          time: localTime(s.last_backup.at),
         }),
     ...(s.handover === null ? [] : handoverLines(s.handover, language)),
     say("log", { path: s.log }),
@@ -258,8 +259,7 @@ function othersLines(s: HubStatus, say: HubWords): string[] {
   return [
     say("others"),
     ...s.others.map((o) => {
-      const at = new Date(o.at * 1000).toISOString();
-      const what = { code: o.code, origin: o.origin, time: at };
+      const what = { code: o.code, origin: o.origin, time: localTime(o.at * 1000) };
       return `  ${say(o.not_mine ? "other_not_yours" : "other_hub", what)}`;
     }),
     `  ${say(unanswered ? (s.running && !s.waiting ? "others_goes_on" : "others_waits") : "others_backup")}`,
@@ -286,13 +286,12 @@ export function handedOverLines(r: HandedOver, language: Language): string[] {
   const say = hubWords(language);
   const name = r.to.device_name;
   const device = name === null ? say("another_device") : say("device", { name: quoted(name) });
-  const iso = (s: number) => new Date(s * 1000).toISOString();
   return [
     say("retired", {
       to: wentTo(device, r.to.address, say),
-      time: iso(r.at),
+      time: localTime(r.at * 1000),
       epoch: String(r.epoch),
-      end: iso(r.exp),
+      end: localTime(r.exp * 1000),
     }),
     say("member_now"),
   ];
@@ -310,9 +309,7 @@ export function movedAwayLines(m: HubStatus["moved_away"], language: Language): 
   if (m.state === "moving") return [say("handing", its)];
   return [
     say("handed", its),
-    m.exp === null
-      ? say("tells")
-      : say("tells_until", { time: new Date(m.exp * 1000).toISOString() }),
+    m.exp === null ? say("tells") : say("tells_until", { time: localTime(m.exp * 1000) }),
   ];
 }
 

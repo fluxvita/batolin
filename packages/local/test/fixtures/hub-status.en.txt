@@ -30,7 +30,7 @@ log: /home/alice/.batolin/hub/hub.log
 running (pid 4242), version 0.0.1
   it runs version 0.0.1, this batolin is <this>: batolin start restarts it (the devices connect again by themselves)
 another hub of this network was seen, made with this one's key:
-  certificate 7Q2M4-XK9TD-0B6HR-W3ENV, at https://192.168.1.9:7443, since 2027-01-15T08:00:00.000Z by its own word
+  certificate 7Q2M4-XK9TD-0B6HR-W3ENV, at https://192.168.1.9:7443, since 2027-01-15 08:00 by its own word
   This one goes on as it was: batolin hub superseded
 listening on: 127.0.0.1:7443, 192.168.1.8:7443
 certificate fingerprint: iJFCVn99Phil_YJtG5vRt5OJd6b0s1UTpy2aK2qsEPw
@@ -46,8 +46,8 @@ log: /home/alice/.batolin/hub/hub.log
 # the same, one said not to be theirs
 not running
 another hub of this network was seen, made with this one's key:
-  certificate 7Q2M4-XK9TD-0B6HR-W3ENV, at https://192.168.1.9:7443, since 2027-01-15T08:00:00.000Z by its own word
-  certificate 7Q2M4-XK9TD-0B6HR-W3ENV, at https://192.168.1.9:7443, since 2027-01-15T08:00:00.000Z by its own word; not yours, you said
+  certificate 7Q2M4-XK9TD-0B6HR-W3ENV, at https://192.168.1.9:7443, since 2027-01-15 08:00 by its own word
+  certificate 7Q2M4-XK9TD-0B6HR-W3ENV, at https://192.168.1.9:7443, since 2027-01-15 08:00 by its own word; not yours, you said
   This one waits for your answer, and takes nothing until then: batolin hub superseded
 listening on: 127.0.0.1:7443, 192.168.1.8:7443
 certificate fingerprint: iJFCVn99Phil_YJtG5vRt5OJd6b0s1UTpy2aK2qsEPw
@@ -62,7 +62,7 @@ log: /home/alice/.batolin/hub/hub.log
 running (pid 4242), version 0.0.1
   it runs version 0.0.1, this batolin is <this>: batolin start restarts it (the devices connect again by themselves)
 another hub of this network was seen, made with this one's key:
-  certificate 7Q2M4-XK9TD-0B6HR-W3ENV, at https://192.168.1.9:7443, since 2027-01-15T08:00:00.000Z by its own word; not yours, you said
+  certificate 7Q2M4-XK9TD-0B6HR-W3ENV, at https://192.168.1.9:7443, since 2027-01-15 08:00 by its own word; not yours, you said
   Somebody has a backup of this hub: batolin hub rekey, on a device of the administrator
 listening on: 127.0.0.1:7443, 192.168.1.8:7443
 certificate fingerprint: iJFCVn99Phil_YJtG5vRt5OJd6b0s1UTpy2aK2qsEPw
@@ -86,7 +86,7 @@ administrator: lan:alice
 idle sleep: held off
 devices connected: 2
 joins waiting for approval: 0
-last backup: 2026-12-26T01:00:00.000Z
+last backup: 2026-12-26 01:00
 log: /home/alice/.batolin/hub/hub.log
 
 # backed up, of an earlier certificate
@@ -100,7 +100,7 @@ administrator: lan:alice
 idle sleep: held off
 devices connected: 2
 joins waiting for approval: 0
-last backup: 2026-12-26T01:00:00.000Z, of an earlier certificate: of no use now
+last backup: 2026-12-26 01:00, of an earlier certificate: of no use now
 log: /home/alice/.batolin/hub/hub.log
 
 # stopped by a person
@@ -156,7 +156,7 @@ log: /home/alice/.batolin/hub/hub.log
 running (pid 4242), version 0.0.1
   it runs version 0.0.1, this batolin is <this>: batolin start restarts it (the devices connect again by themselves)
 handed over to device "mini" (BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB) at 192.168.1.9:7443, epoch 3: this hub is frozen
-it only tells devices still to come where the network went (hub.moved), until 2027-01-15T08:00:00.000Z
+it only tells devices still to come where the network went (hub.moved), until 2027-01-15 08:00
 listening on: 127.0.0.1:7443, 192.168.1.8:7443
 certificate fingerprint: iJFCVn99Phil_YJtG5vRt5OJd6b0s1UTpy2aK2qsEPw
 certificate code: H28M4-NKZFM-Z1H9F-XG9PH
@@ -198,9 +198,9 @@ hand-over to this machine: p, committing
 log: /home/alice/.batolin/hub/hub.log
 
 # retired here
-no hub on this machine: it was handed over to device "mini" at h:1 at 2027-01-15T08:00:00.000Z (epoch 3), and retired at 2027-01-22T08:00:00.000Z
+no hub on this machine: it was handed over to device "mini" at h:1 at 2027-01-15 08:00 (epoch 3), and retired at 2027-01-22 08:00
 this device is now a member of that hub; batolin hub start here makes a new network
 
 # retired here, whom to not known
-no hub on this machine: it was handed over to another device at 2027-01-15T08:00:00.000Z (epoch 3), and retired at 2027-01-22T08:00:00.000Z
+no hub on this machine: it was handed over to another device at 2027-01-15 08:00 (epoch 3), and retired at 2027-01-22 08:00
 this device is now a member of that hub; batolin hub start here makes a new network

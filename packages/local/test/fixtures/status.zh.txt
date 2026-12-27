@@ -14,10 +14,10 @@ line team，所有者叫它 "官网改版"，说明是："The new home page."
 dev      席位  idle       2026-12-26T01:00:00.000Z  1.1   0       seat_hour 198, line_day 20  -
 test     席位  blocked    2026-12-26T01:00:00.000Z  1.1   3       seat_hour 198               -     在等 permission
 refused  席位  blocked    2026-12-26T01:00:00.000Z  1.1   0       seat_hour 198               -     上一轮没做完：账号或密钥没有被接受
-build    席位  stopped    2026-12-26T01:00:00.000Z  -     1       seat_hour 198               -     启动器：2026-12-26T01:00:00.000Z 没能启动（not_found）；2026-12-26T01:45:00.000Z 再试，想现在就试：batolin seat clear build --line team
-broken   席位  failed     2026-12-26T01:00:00.000Z  -     1       seat_hour 198               -     启动器：2026-12-26T01:00:00.000Z 没能启动（not_found），状态是 failed（已失败）：不会再试了，处理好原因之后执行 batolin seat clear broken --line team
+build    席位  stopped    2026-12-26T01:00:00.000Z  -     1       seat_hour 198               -     启动器：2026-12-26 01:00 没能启动（not_found）；2026-12-26 01:45 再试，想现在就试：batolin seat clear build --line team
+broken   席位  failed     2026-12-26T01:00:00.000Z  -     1       seat_hour 198               -     启动器：2026-12-26 01:00 没能启动（not_found），状态是 failed（已失败）：不会再试了，处理好原因之后执行 batolin seat clear broken --line team
 near     席位  working    2026-12-26T01:00:00.000Z  1.1   0       seat_hour 12, line_day 20   -     2 条没有回执；1 条没有送到；这一小时还能叫醒 12 次（上限 200 次）
-used     席位  working    2026-12-26T01:00:00.000Z  1.1   0       seat_hour 0, line_day 20    used  最近一小时的 200 次叫醒都用完了；最早的一次在 2026-12-26T01:45:00.000Z 恢复，其余的在它之后
+used     席位  working    2026-12-26T01:00:00.000Z  1.1   0       seat_hour 0, line_day 20    used  最近一小时的 200 次叫醒都用完了；最早的一次在 2026-12-26 01:45 恢复，其余的在它之后
 a        席位  idle       2026-12-26T01:00:00.000Z  1.1   0       seat_hour 198               -     它的会话名是 Notes
 b        席位  idle       2026-12-26T01:00:00.000Z  1.1   0       seat_hour 198               -     它的会话名是 team:c，但它还是 team:b（要换过去，在那个会话里执行：batolin join team:c）
 mute     席位  idle       2026-12-26T01:00:00.000Z  1.1   0       seat_hour 198               -     回不了：它的模式里没有 batolin 工具，消息先等着
@@ -95,7 +95,7 @@ line team，所有者叫它 "Tools"
 2026-12-26T01:00:00.000Z  dev  idle  1.1
 2026-12-26T01:00:00.000Z  test  blocked  1.1  在等 permission
 2026-12-26T01:00:00.000Z  refused  blocked  1.1  上一轮没做完：账号或密钥没有被接受
-2026-12-26T01:00:00.000Z  build  stopped  -  启动器：2026-12-26T01:00:00.000Z 没能启动（not_found）；2026-12-26T01:45:00.000Z 再试，想现在就试：batolin seat clear build --line team
+2026-12-26T01:00:00.000Z  build  stopped  -  启动器：2026-12-26 01:00 没能启动（not_found）；2026-12-26 01:45 再试，想现在就试：batolin seat clear build --line team
 dev  不在了（released）
 batolin: 漏掉了 3 次更新：这边读得太慢。下面是现在的状态
 2026-12-26T01:00:00.000Z  test  blocked  1.1  在等 permission

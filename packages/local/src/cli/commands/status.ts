@@ -35,6 +35,7 @@ import { askLineWords } from "../line-words.ts";
 import { short } from "../names.ts";
 import { notDeliveredLines } from "../not-delivered.ts";
 import { waitingOpeningLine, waitingOpenings } from "../opened.ts";
+import { localTime } from "../person-time.ts";
 import { visible } from "../picker.ts";
 import { shownUpstream } from "../proposal-wait.ts";
 import { blockedNote } from "../reply-blocked.ts";
@@ -540,7 +541,7 @@ const list = (items: string[]) => (items.length === 0 ? "none" : items.join("; "
 export function showSeat(o: StateObject): string {
   // On another device: where, and why its state is not known (4.14).
   const where = remoteNote(o, statusWords("en"));
-  const since = o.since === null ? "-" : shown(o.since);
+  const since = o.since === null ? "-" : localTime(o.since);
   if (isSource(o)) {
     return [
       `source: ${shown(o.seat)}`,
@@ -572,7 +573,7 @@ export function showSeat(o: StateObject): string {
     `instance: ${shown(String(o["instance"] ?? "-"))}`,
     `host: ${seen(String(o["host"] ?? "-"))}`,
     `session: ${seen(String(o["session_id"] ?? "-"))}`,
-    `last active: ${String(o["last_active"] ?? "-")}`,
+    `last active: ${o["last_active"] ? localTime(o["last_active"]) : "-"}`,
     `capabilities: ${
       caps === null
         ? "-"
@@ -608,7 +609,7 @@ function usageText(usage: unknown): string[] {
   return usage.map((u) => {
     const e = u as { limit?: unknown; left?: unknown; max?: unknown; resets_at?: unknown };
     const of = typeof e.max === "number" ? ` of ${e.max}` : "";
-    return `${String(e.limit)} ${String(e.left)}${of} left${e.resets_at ? ` (the earliest used comes back at ${String(e.resets_at)})` : ""}`;
+    return `${String(e.limit)} ${String(e.left)}${of} left${e.resets_at ? ` (the earliest used comes back at ${localTime(e.resets_at)})` : ""}`;
   });
 }
 
@@ -803,7 +804,7 @@ export const wait: Command = {
       },
       { signal: ctx.signal },
     )) as StateObject;
-    ctx.emit(o, () => `${o.seat}: ${o.state} (since ${o.since})`);
+    ctx.emit(o, () => `${o.seat}: ${o.state} (since ${localTime(o.since)})`);
     return EXIT.ok;
   },
 };

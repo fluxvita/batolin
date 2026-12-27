@@ -22,6 +22,7 @@ import {
   refuseHandoverHere,
   whoConfirms,
 } from "../confirming.ts";
+import { localTime } from "../person-time.ts";
 import { visible } from "../picker.ts";
 import { CONFIRM_HANG, emitsBroken, note } from "../window-lines.ts";
 import { type Language, ours } from "../words/catalogue.ts";
@@ -38,11 +39,6 @@ interface Listed {
   may_confirm?: boolean;
   created: unknown;
   expires_at: unknown;
-}
-
-/** A time the hub gives (Unix milliseconds, 5.11), for a person. */
-function shownTime(t: unknown): string {
-  return typeof t === "number" && Number.isFinite(t) ? new Date(t).toISOString() : "?";
 }
 
 const tty = (ctx: CommandContext) =>
@@ -153,7 +149,7 @@ async function choose(
     say("listed", {
       id: visible(String(p.proposal_id)),
       kind: visible(String(p.kind)),
-      time: shownTime(p.expires_at),
+      time: localTime(p.expires_at),
     });
   if (!tty(ctx)) {
     throw new UsageError(say("not_terminal", { list: listed.map(line).join("\n") }));

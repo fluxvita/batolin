@@ -29,6 +29,9 @@ import { Store } from "../src/local/store/store.ts";
 import { VERSION } from "../src/version.ts";
 import { identity, inProcessWithStore, Sandbox } from "./helpers.ts";
 
+// Times in sentences are this computer's (4.13).
+process.env["TZ"] = "UTC";
+
 const NET = "KioqKioqKioqKioqKioqKg";
 const NOW = Date.parse("2026-12-14T00:00:00.000Z");
 const DAY = 24 * 3600_000;
@@ -64,7 +67,7 @@ describe("this device on a LAN hub (5.11)", () => {
     assert.equal(w?.code, "hub_offline");
     assert.match(
       w?.message ?? "",
-      /192\.168\.1\.20:7443 is not online \(last connected 2026-12-13T00:00:00\.000Z\): its machine may be asleep or off\. .*batolin device connect looks now$/,
+      /192\.168\.1\.20:7443 is not online \(last connected 2026-12-13 00:00\): its machine may be asleep or off\. .*batolin device connect looks now$/,
     );
     // One that told of another hub made with its key may wait for a person; no guess otherwise.
     const waits = /Or it waits for an answer, .*: batolin hub superseded, on the hub's computer$/;
