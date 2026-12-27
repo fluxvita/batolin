@@ -115,3 +115,12 @@ test("start_failed in a notice: code, time, reason, retry; never message", () =>
     retry: "none",
   });
 });
+
+// Fails if what is installed on this computer goes to a session, or in a notice, which others read.
+test("no_adapter: the command that was not found is the operator's alone", () => {
+  const view = launcherView({ code: "no_adapter", kind: "codex", command: "codex" });
+  assert.deepEqual(view, { code: "no_adapter", kind: "codex", command: "codex" });
+  const others = { code: "no_adapter", kind: "codex" };
+  assert.deepEqual(launcherForOthers(view), others);
+  assert.deepEqual(launcherNoticeFields(view), others);
+});

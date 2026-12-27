@@ -589,6 +589,12 @@ export class BuiltinAdapters {
   }
 }
 
+/** The command of `host` that was not found, by what its builtin adapter is; null when it was. */
+export function missingCommand(host: string, states: readonly BuiltinState[]): string | null {
+  const its = states.find((s) => s.host === host);
+  return its?.state === "unavailable" ? (HOST_COMMANDS[host] ?? null) : null;
+}
+
 /**
  * Whether the command a builtin host needs is there: the one `batolin start` recorded
  * (hosts.json, its file still there), else on `path`.

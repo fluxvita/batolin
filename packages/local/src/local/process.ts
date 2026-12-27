@@ -78,6 +78,7 @@ import {
   explicitDefault,
   hostAvailable,
   installDirsRefusal,
+  missingCommand,
   singleLogin,
   spawnBuiltin,
 } from "./builtin-adapters.ts";
@@ -862,6 +863,7 @@ export class LocalProcess {
       if (this.states !== null) this.states.onEntered = (e) => delivery.enteredSession(e);
       if (this.launcher !== null) {
         this.launcher.released = (line, seat) => delivery.pushFor(line, seat);
+        this.launcher.programMissing = (kind) => missingCommand(kind, this.builtin?.states() ?? []);
       }
       store?.identities.onSeatChange((line, seat) => delivery.pushFor(line, seat));
     }
