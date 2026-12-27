@@ -339,6 +339,31 @@
   会通知 lan:bob。要再回来，得有新的邀请
 提案 pppppppppppppppppppppp，collaborator.remove
 
+# collaborator.remove: a person taken off a line, by a hub that tells nobody (0.4.1)
+提案 pppppppppppppppppppppp：collaborator.remove
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  把 lan:bob 从 line "ops" 上移除：不会先问对方
+  对方的电脑都退出这条 line，对方的这些席位从上面去掉：bob-dev
+  规则里给对方的权限和放开的席位，一并去掉
+  对方和这条 line 上别人之间还没送到的消息丢掉；已经送到对方电脑上的留在那里，收不回
+  对方电脑上的东西都留在那里，会话不断
+  以后要对方回来，得重新邀请
+提案 pppppppppppppppppppppp，collaborator.remove
+
+# collaborator.remove: another person's line left, by a hub that does not say whose (0.4.1)
+提案 pppppppppppppppppppppp：collaborator.remove
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  退出 line "ops"，你的电脑全部退出
+  你的这些席位不再在那条 line 上：alice-dev
+  它们和消息都留在你的电脑上，在各台电脑自己的 line "ops" 里；会话不断
+  你和这条 line 上别人之间还没送到的消息丢掉
+  要再回来，得有新的邀请
+提案 pppppppppppppppppppppp，collaborator.remove
+
 # device.revoke: a device revoked
 提案 pppppppppppppppppppppp：device.revoke
   lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15 之前有效

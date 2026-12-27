@@ -466,6 +466,16 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
       });
       assert.notEqual(late.code, 0);
       assert.ok(!(await bodies(laptop, "alice-qa")).includes("too late"));
+      // Its session goes on, and may write on: refused there, nothing of it with dev.
+      const back = await laptop.cli(["send", "dev", "-", "--line", "team"], {
+        ...hers,
+        input: "too late, back",
+      });
+      assert.notEqual(back.code, 0);
+      assert.match(back.stderr, /there is no seat dev on line team/);
+      assert.ok(!(await bodies(box, "dev")).includes("too late, back"));
+      const seen = await laptop.json<{ seat: string }[]>(["status", "team"]);
+      assert.ok(!seen.some((s) => s.seat === "dev"), "dev, no more to be seen");
       const { collaborators } = await box.json<{ collaborators: unknown[] }>([
         ...["collaborator", "ls", "team"],
       ]);
