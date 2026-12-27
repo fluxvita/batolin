@@ -111,6 +111,24 @@ it("an account removed since the backup is removed again, before the hub starts"
   assert.throws(() => checkUserAdd(db, { user: user.julian }, { name: "alice" }), /belonged to an/);
 });
 
+// Fails if of two who were on each other's lines, one is refused, or left in part, for the other
+// having gone first.
+for (const names of [
+  ["alice", "maria"],
+  ["maria", "alice"],
+]) {
+  it(`two at once, each on the other's line: ${names.join(", then ")}`, async (t) => {
+    const { restored, shown, user } = await backedUp(t);
+    const { db, made, count } = restored({ removed: names.map(shown) });
+    assert.equal(made.removed.length, 2);
+    for (const name of names) assert.equal(lanUser(db, name), null, name);
+    assert.equal(count("lines", "name != 'team'"), 0);
+    assert.equal(count("lines", "1"), 1, "the administrator's stays");
+    assert.equal(count("collaborators", "1"), 0);
+    assert.equal(count("devices", `revoked_at IS NULL AND user != '${user.julian}'`), 0);
+  });
+}
+
 // Fails if, with nothing said of her, any of it is gone; or if the administrator can be.
 it("one that nothing is said of is there as it was; the administrator is never removed", async (t) => {
   const { restored, shown, user } = await backedUp(t);

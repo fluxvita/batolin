@@ -20,9 +20,10 @@ import { type Backup, BackupError, openBackup } from "../../hub/lan/backup.ts";
 import { fingerprintOf } from "../../hub/lan/certificate.ts";
 import { type HubStatus, hubStatus, spawnHub } from "../../hub/lan/control.ts";
 import { isSetAside } from "../../hub/lan/hand-back.ts";
-import type { Listen } from "../../hub/lan/hub-data.ts";
+import { type Hub, type Listen, readHub } from "../../hub/lan/hub-data.ts";
 import { keepsRemovedLinesOut, parseHubSchema } from "../../hub/lan/hub-schema.ts";
 import { certificateCode } from "../../hub/lan/join-check-code.ts";
+import { readKeptMoved } from "../../hub/lan/kept-moved.ts";
 import { discover } from "../../hub/lan/mdns/service.ts";
 import { madeFrom, movedAddressProblem } from "../../hub/lan/moved.ts";
 import { type RemovedUser, removedWith, type UserRemoveParams } from "../../hub/lan/removal.ts";
@@ -124,7 +125,9 @@ async function restore(ctx: CommandContext, a: Asked): Promise<number> {
   const backup = await opened(ctx, a);
   const here = await hubStatus(dir);
   checkHere(home, dir, here, backup);
-  const { place, cloud } = memberOf(home, backup, values["stale"] === true);
+  const stale = values["stale"] === true;
+  if (!stale && restoredHere(home, dir, here, backup)) return await finish(ctx, home, dir);
+  const { place, cloud } = memberOf(home, backup, stale);
   const devices = devicesOf(backup);
   const key = deviceKey(place);
   const known = devices.find((d) => d.id === key.thumbprint);
@@ -200,14 +203,7 @@ async function restore(ctx: CommandContext, a: Asked): Promise<number> {
     network_id: file.network_id,
     epoch: file.epoch,
   });
-  const started = await spawnHub(home, ctx.env);
-  if (!started.ok) {
-    throw new RequestError({
-      code: "internal",
-      message: `the hub is restored, and did not start: ${started.reason}. batolin hub start starts it`,
-    });
-  }
-  await connectHere(ctx, hubWords("en"));
+  await startIt(ctx, home);
   const code = certificateCode(file.certificate.fingerprint);
   const others = left.filter(
     (d) => !d.revoked && d.id !== key.thumbprint && !revoke.includes(d.id),
@@ -241,6 +237,61 @@ async function restore(ctx: CommandContext, a: Asked): Promise<number> {
       ...(taken && old?.lost === false ? [`Not yet done here: ${stopTheirOwn(old)}`] : []),
       "Backups made before are of no use any more. Make a new one now: batolin hub backup <file>",
     ].join("\n"),
+  );
+  return EXIT.ok;
+}
+
+async function startIt(ctx: CommandContext, home: string): Promise<void> {
+  const started = await spawnHub(home, ctx.env);
+  if (!started.ok) {
+    throw new RequestError({
+      code: "internal",
+      message: `the hub is restored, and did not start: ${started.reason}. batolin hub start starts it`,
+    });
+  }
+  await connectHere(ctx, hubWords("en"));
+}
+
+/**
+ * Whether the hub here, not running, was made from this very backup and this computer is registered
+ * with it already: a restore cut short as it was about to start it. Made anew, it would be one more
+ * hub of the network, with another certificate.
+ */
+function restoredHere(home: string, dir: string, here: HubStatus | null, backup: Backup): boolean {
+  if (here === null) return false;
+  const { cloud } = theRegistration(home);
+  const { hub, der } = backup;
+  const pinned = { certificate: der, network_id: hub.network_id, epoch: hub.epoch };
+  const made = madeFrom(readKeptMoved(dir), pinned, hubRestoreHooks.addressCheck);
+  return (
+    made !== null &&
+    made.fingerprint === here.fingerprint &&
+    cloud.kind === "present" &&
+    cloud.file.fingerprint === here.fingerprint
+  );
+}
+
+/** What restoredHere found is started; what was asked before it was cut short is done already. */
+async function finish(ctx: CommandContext, home: string, dir: string): Promise<number> {
+  ctx.stderr.write(
+    "The hub was restored from this backup on this computer already, and does not run: it is started, as it is. To make it from the backup once more: --stale\n",
+  );
+  await startIt(ctx, home);
+  const { file } = readHub(dir) as Hub;
+  const code = certificateCode(file.certificate.fingerprint);
+  const { address } = file.listen;
+  ctx.emit(
+    {
+      ...{ state: "started", network_id: file.network_id, epoch: file.epoch, address },
+      ...{ port: file.port, fingerprint: file.certificate.fingerprint, code },
+    },
+    () =>
+      [
+        `the hub is back, on this computer: ${address} port ${file.port}, epoch ${file.epoch}`,
+        `its certificate's code: ${code} (batolin hub status shows it again)`,
+        "Your other devices follow by themselves within 30 days of the restore, once they are on and find it on the network. One that does not: batolin device rejoin <device> here, then batolin device join --lan <address> --rejoin on it",
+        "Backups made before are of no use any more. Make a new one now: batolin hub backup <file>",
+      ].join("\n"),
   );
   return EXIT.ok;
 }
@@ -508,6 +559,7 @@ function summary(backup: Backup, devices: Registered[], me: string): string[] {
     "The network goes back to then. What was changed since is not in it, and is to be done again:",
     "- a device revoked, a collaborator removed, rules made stricter: as before that change, until it is made again",
     "- an account removed: valid again, and its devices with it: say so when asked (or with --removed-user), and it is removed again before the hub starts",
+    "- an account made and removed since: the backup knows nothing of it; name it with --removed-user <name>, so that its name is not given to anybody else",
     "- an invitation taken back: open again, until it expires or is taken back again",
     "- a line removed: there again, until its owner removes it again",
     "- a line, an account or a device added: not there; the line stays on its computers and can be shared again",
