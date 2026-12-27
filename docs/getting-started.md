@@ -3,7 +3,7 @@
 This guide has two parts and an appendix:
 
 - **Part 1: one computer** (sections 1–7). Two Claude Code sessions hand work to each other, one of them on a second Claude account; a third seat is started by batolin only when a message arrives for it; and Antigravity's conversations and dsh's sessions take part next to Claude Code's.
-- **Part 2: several computers** (section 8). Computers of one local network join through a LAN hub, with Claude Code and Antigravity on any of them.
+- **Part 2: several computers** (sections 8 and 9). Computers of one local network join through a LAN hub, with Claude Code and Antigravity on any of them. Section 9 is about another person, with computers and accounts of their own, on a line of yours.
 - **Appendix: handing it to your agent.** Prompts you can give your own agent (Claude Code, say) so it sets up what it is allowed to, one for each part and computer role.
 
 Each section starts with **Who**: what your agent can do for you, and what you have to do yourself. batolin refuses the steps that are yours when a session tries them; that refusal is a guardrail against a session that goes wrong, not a security boundary.
@@ -758,6 +758,95 @@ btl hub rekey
 ```
 
 It names the devices not back yet: turn them on soon, as each goes by the old key until it has connected once.
+
+## 9. Another person on your LAN hub
+
+**Who:** you, in your own terminal, on the computer named; the other person on theirs. A session cannot do any of this for either of you.
+
+Somebody on the same network, with computers and accounts of their own, can work with you on a line of yours. Here you are `alice`, the administrator of the hub on `box`, and they are `bob`, whose computer is `desk`. A computer is on one hub at a time: one that is on another hub leaves that first.
+
+What they get, and do not get:
+- Their seats on your line have names that begin with `bob-`. You see their account and those seats, by name and state.
+- They see only those of your seats that you open to them, by name and state: not what such a seat says of itself, where it runs, or why it stopped.
+- Nothing is delivered between their seats and yours until you have checked that the computer is theirs.
+- Each of you pays for your own sessions.
+
+### 9.1 Add them and invite them (on box)
+
+```sh
+btl hub user add bob --line team
+```
+
+It asks which of your seats may exchange messages with theirs, all of theirs, and whether such messages may wake a session, which costs the person whose session it is. With none chosen, which is what Enter alone does, nothing gets through; you can open some later (9.4). Then it shows the page to confirm, and asks for your passphrase.
+
+After that it shows a **pairing code**, once. Whoever uses it first is `bob`: give it to them yourself, in a way you trust. It lasts 24 hours. For a new one, run the command again.
+
+### 9.2 They join, and accept (on desk)
+
+With batolin installed and `btl start` done:
+
+```sh
+btl device join --lan 192.168.1.20 --pair -
+```
+
+It asks for the pairing code, and for a new batolin passphrase for that computer. Then it shows your invitation, and asks whether they accept. Enter alone is no: the invitation stays, and `btl invite accept team` accepts it later, `btl invite decline team` turns it down.
+
+A computer that has a line `team` of its own does not take part by that. It says so, and what to run: `btl device lines add team`. **Seats on it whose names do not begin with `bob-` are no seats any more after that, and messages that wait for them are dropped.** The command lists them, and how many messages wait, before it asks for the passphrase.
+
+### 9.3 Check that the computer is theirs (on box)
+
+You are told when they have accepted. Ask them, in person or by phone and not through batolin, for the check code of their computer (`btl device list` there). Then:
+
+```sh
+btl invite open team --to bob
+```
+
+The page shows the code of each computer of theirs that you have not checked yet. If it is another one, or a computer they do not know, do not confirm: somebody else may have used their pairing code. Remove the account (9.5) and add them anew; under another name, if it says that `bob` cannot be used again.
+
+Do this by the day that `btl status` shows. After it nothing is opened by this command any more, and you open the seats as in 9.4.
+
+Now they have a session take a seat, by saying in it `Join batolin's line team as bob-dev.`, and the seats you opened and theirs reach each other as in section 5.
+
+An OpenCode seat of yours, or a Codex seat without full access, gets messages on such a line and cannot answer them, unless you allow it; `btl status` says how. Once nobody else is on the line, it can again.
+
+### 9.4 Open more, or take it back
+
+Which seats may write to each other is in the line's rules (8.6), under `open`, one entry for each direction. Get the rules in effect first: what 9.3 opened is in them, and not in your draft yet.
+
+```sh
+btl rules pull team
+```
+
+Then edit `~/.batolin/lines/team/rules.json`; its `version` has to be 3 or 4:
+
+```json
+"open": [
+  { "from": { "match": ["dev"] }, "to": { "user": "lan:bob", "match": [{ "prefix": "bob-" }] }, "deliver": "turn" },
+  { "from": { "user": "lan:bob", "match": [{ "prefix": "bob-" }] }, "to": { "match": ["dev"] }, "deliver": "turn" }
+]
+```
+
+A side without `user` is yours. `turn` wakes the seat; without `deliver` a message waits for the seat's next turn. Take an entry out to take it back. `btl rules push team` submits the change. The other person is not asked again when you open more.
+
+### 9.5 When it ends
+
+| | Who | What goes |
+|---|---|---|
+| `btl line leave team` | they, on a computer of theirs | they leave the line, with all their computers; you are told |
+| `btl collaborator rm team bob` | you | they are off this line; they are told. Their account stays |
+| `btl hub user remove bob` | you, the administrator | their account, for good: their computers cannot connect any more, and the lines they own go, with the seats others have there |
+
+Each shows first what goes and what stays, and asks for your passphrase. What was delivered to their computers stays there. On their computers, their seats and sessions stay too, on a line of their own.
+
+### 9.6 They forgot their passphrase
+
+On every computer of theirs? You run:
+
+```sh
+btl hub user reset bob
+```
+
+It shows a **reset code**, once, for an hour. Give it to them as you gave the pairing code. On one of their computers they run `btl device confirm-key reset --code -`, which asks for the code and a new passphrase. With one computer that still works, they do as in 8.10 instead.
 
 ## When something does not work
 
