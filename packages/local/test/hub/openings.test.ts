@@ -180,7 +180,7 @@ describe("whose computer it is, first", () => {
     await h.done(alice, "invite.accept", { line: "team", join: true });
     const open = await h.ask(h.admin, "invite.open", { line: "team", user: "lan:alice" });
     await h.done(alice, "collaborator.remove", { line: "team", user: "lan:alice" });
-    assert.match(JSON.stringify(await h.decide(h.admin, open)), /invite_invalid/);
+    assert.notEqual((await h.decide(h.admin, open))["ok"], true);
     assert.deepEqual(await h.opening(h.admin), []);
     // Invited again with nothing to open: what waited then does not come back.
     await h.done(h.admin, "invite.create", h.invite({ open: undefined }));

@@ -26,17 +26,24 @@ import { confirmPage, confirmSummary } from "./confirm-page.ts";
 import { viaHub } from "./hub-connection.ts";
 import { askPassphrase, keyTrouble } from "./passphrase.ts";
 import { visible } from "./picker.ts";
-import type { Submitted } from "./proposal-wait.ts";
+import {
+  type About,
+  type Submitted,
+  type TakesPart,
+  takesPartIn,
+  voided,
+} from "./proposal-wait.ts";
 import { isSession } from "./setup-run.ts";
 import { CONFIRM_HANG, note } from "./window-lines.ts";
 import type { Language } from "./words/catalogue.ts";
 import { confirmWords } from "./words/confirm.ts";
 
 /** An operation forwarded to the hub through cloud.control; its result. */
-export type Control = (
-  op: string,
-  params?: Record<string, unknown>,
-) => Promise<Record<string, unknown>>;
+export interface Control {
+  (op: string, params?: Record<string, unknown>): Promise<Record<string, unknown>>;
+  /** Whether this computer takes part in a line; absent, it is taken not to. */
+  takesPart?: TakesPart;
+}
 
 export interface LanDevice {
   /** The directory of the registration it is there by, its confirm key in it (registrations.ts). */
@@ -86,6 +93,7 @@ export async function lanDevice(
       string,
       unknown
     >;
+  control.takesPart = (line) => takesPartIn(client, line, ctx.signal);
   return {
     dir,
     networkId: cloud.file.network_id,
@@ -141,6 +149,8 @@ export async function pendingContent(
       message: say("other_content", { id: visible(id) }),
     });
   }
+  const over = await voided(shown, about(id, content), language, partOf(control));
+  if (over !== null) throw over;
   if (shown["state"] !== "pending") {
     throw new RequestError({
       code: "not_found",
@@ -149,6 +159,19 @@ export async function pendingContent(
   }
   return content;
 }
+
+/** What proposal `id` is for, by its content. */
+function about(id: string, content: Record<string, unknown>): About {
+  const { bind, name, line } = (content["params"] ?? {}) as Record<string, unknown>;
+  const who = bind ?? name;
+  return {
+    ...{ id, kind: String(content["kind"]) },
+    ...(typeof who === "string" ? { who } : {}),
+    ...(typeof line === "string" ? { line } : {}),
+  };
+}
+
+const partOf = (control: Control): TakesPart => control.takesPart ?? (async () => false);
 
 /**
  * Confirms or rejects proposal `id` whose `content` was just shown: the passphrase asked (or
@@ -217,7 +240,23 @@ export async function decideWith(
     }
     throw e;
   }
-  return answerChallenge(d, { id, kind, hash, key, language });
+  const over = async () => {
+    // Void while the passphrase was typed: whether because another did the same is asked.
+    const now = await d.control("proposal.show", { proposal_id: id }).catch(() => null);
+    const why =
+      now === null ? null : await voided(now, about(id, content), language, partOf(d.control));
+    if (why !== null) throw why;
+  };
+  let answer: Record<string, unknown>;
+  try {
+    answer = await answerChallenge(d, { id, kind, hash, key, language });
+  } catch (err) {
+    const { code } = err instanceof RequestError ? err : { code: "" };
+    if (code === "not_found" || code === "not_allowed") await over();
+    throw err;
+  }
+  if (answer["state"] === "not_pending") await over();
+  return answer;
 }
 
 /**

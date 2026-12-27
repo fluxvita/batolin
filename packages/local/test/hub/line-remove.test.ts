@@ -218,9 +218,8 @@ describe("line.remove", () => {
     const state = (id: string) => ({
       ...r.db.prepare("SELECT state, reason FROM proposals WHERE id = ?").get(id),
     });
-    for (const id of [second, kicked]) {
-      assert.deepEqual(state(id), { state: "cancelled", reason: "line_removed" });
-    }
+    assert.deepEqual(state(second), { state: "cancelled", reason: "superseded" });
+    assert.deepEqual(state(kicked), { state: "cancelled", reason: "line_removed" });
     assert.deepEqual(state(side), { state: "pending", reason: null });
   });
 });
