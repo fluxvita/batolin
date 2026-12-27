@@ -1293,6 +1293,12 @@ export class Messages {
     this.sendNotice(line, rules, { kind: "reply_closed", seat, line });
   }
 
+  /** Nobody else is on its line any more: told with the first batch that can answer (4.11). */
+  replyReopenedNotice(line: string, seat: string): void {
+    const rules = this.o.rules.rules(line).rules ?? DEFAULT_RULES;
+    this.sendNotice(line, rules, { kind: "reply_reopened", seat, line });
+  }
+
   /**
    * A seat's state changed (4.7): a `$sys.seat.<seat>` notice to the seats whose subscriptions
    * the rules let it reach (`to`: only these, for a new subscriber's current value). Not limited
