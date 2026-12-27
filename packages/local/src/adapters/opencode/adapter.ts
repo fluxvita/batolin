@@ -17,7 +17,7 @@ import {
 import { noDirectory } from "../start-error.ts";
 import { DEFAULT_PERMISSION_MODE, declaration, HOST } from "./declaration.ts";
 import { looking } from "./look.ts";
-import { asking, prepare } from "./prepare.ts";
+import { asking, noProgram, prepare } from "./prepare.ts";
 import { PERMISSION_MODES, type PermissionMode, SERVER } from "./rules.ts";
 import { toolReady } from "./tool-ready.ts";
 
@@ -134,7 +134,7 @@ export class OpenCodeAdapter extends PerBatchAdapter<RunInfo> {
     const { exe, cwd, env, mode, model, reach } = b.info;
     const none = { sessionId: b.resume, entered: "no" as const, turnError: null };
     // Before OpenCode is asked anything there, which then only fails.
-    const missing = noDirectory(cwd);
+    const missing = noDirectory(cwd) ?? noProgram({ exe, cwd });
     if (missing !== null) return { ...none, failure: "not_started", error: missing };
     const looks = AbortSignal.any([b.signal, AbortSignal.timeout(PREPARE_MS)]);
     const ready = await this.prepare(

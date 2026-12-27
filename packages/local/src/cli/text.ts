@@ -208,8 +208,8 @@ const SIGN_IN_SAID = [
 ] as const;
 
 /**
- * An adapter's sentence that names one thing (OpenCode's server, a seat's directory), in the
- * reader's language, what it names as it is; null for any other.
+ * An adapter's sentence that names one thing, once or more (OpenCode's server, a seat's directory or
+ * program), in the reader's language, what it names as it is; null for any other.
  */
 function naming(message: unknown, language: Language): string | null {
   if (typeof message !== "string") return null;
@@ -217,11 +217,16 @@ function naming(message: unknown, language: Language): string | null {
   for (const filled of [
     (w: typeof say, server: string) => w("opencode_server", { server }),
     (w: typeof say, dir: string) => w("no_directory", { dir }),
+    (w: typeof say, exe: string) => w("program_not_there", { exe }),
+    (w: typeof say, exe: string) => w("program_does_not_run", { exe }),
   ]) {
-    const [before = "", after = ""] = filled(english, "\n").split("\n");
-    if (!message.startsWith(before) || !message.endsWith(after)) continue;
-    const named = message.slice(before.length, message.length - after.length);
-    if (named !== "") return filled(say, visible(named));
+    const parts = filled(english, "\n").split("\n");
+    const before = parts[0] ?? "";
+    // As long as what the sentence's own words leave, shared by the places it is named in.
+    const length = (message.length - parts.join("").length) / (parts.length - 1);
+    if (!Number.isInteger(length) || length <= 0) continue;
+    const named = message.slice(before.length, before.length + length);
+    if (filled(english, named) === message) return filled(say, visible(named));
   }
   return null;
 }
