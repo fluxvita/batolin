@@ -20,6 +20,11 @@ import { connected, hubUp, joined, localsUp, seat, seats, teamShared } from "./s
 
 const NEXT = "99.0.0";
 
+/**
+ * The databases with steps to run. relay.db is not among them: it has had none since v0.3.0, so
+ * from a release of today there is nothing to be killed in there. A step added to it has to be
+ * added here too: the check on KILLED looks at these two alone.
+ */
 const STORES = {
   "local.db": { at: ["local.db"], steps: MIGRATIONS, beside: [] },
   // Beside the core's, those of a LAN hub: counted in meta, not in user_version.
@@ -81,8 +86,8 @@ const waiting = async (d: Device, name: string) =>
  * and from the first. With no step to run there is nothing to be killed in.
  */
 const KILLED: readonly (readonly [string, readonly (keyof typeof STORES)[]])[] = [
+  ["v0.4.1", ["control.db"]],
   ["v0.4.0", ["local.db"]],
-  ["v0.3.0", ["control.db"]],
   ["v0.2.0", ["local.db", "control.db"]],
 ];
 
