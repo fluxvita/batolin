@@ -79,7 +79,7 @@ export const hubSuperseded: Command = {
       return EXIT.ok;
     }
     const s = await hubStatus(dir);
-    refuseUnfinished(dir, s);
+    refuseUnfinished(dir, s, language);
     if (s !== null && s.moved_away !== null) {
       throw refused(say("handed_over"), [say("handed_over_see")]);
     }

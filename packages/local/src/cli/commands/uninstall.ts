@@ -56,7 +56,7 @@ import {
   type OptionValues,
   UsageError,
 } from "../command.ts";
-import { personTime } from "../person-time.ts";
+import { localTime } from "../person-time.ts";
 import { visible } from "../picker.ts";
 import {
   confirmWhere,
@@ -273,7 +273,7 @@ export function hubGoes(home: string, s: HubStatus | null): string {
   if (s !== null && s.fingerprint !== last.fingerprint) {
     return `${goes} for good, as the backups of it were made before its certificate changed. ${lost}`;
   }
-  const time = personTime(Date.parse(last.at) / 1000);
+  const time = localTime(last.at);
   const { path } = last;
   const there = path !== undefined && existsSync(path);
   const inside = there && isWithin(home, path);

@@ -18,12 +18,14 @@ import {
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parseJson } from "@fluxvita/batolin-protocol/json-strict.ts";
+import { seen } from "../../seen.ts";
 import { BUSY_TIMEOUT_MS } from "../../sqlite.ts";
 import { VERSION } from "../../version.ts";
 import { canonicalize } from "../proposals/jcs.ts";
 import { readAcceptRecord } from "./accept-record.ts";
 import { lanAdmin } from "./accounts.ts";
 import { listenProblem } from "./addresses.ts";
+import { BackupError } from "./backup-says.ts";
 import { certificateProblem, fingerprintOf } from "./certificate.ts";
 import { type HubFile, readHub } from "./hub-data.ts";
 import { type HubSchema, hubSchema, parseHubSchema } from "./hub-schema.ts";
@@ -39,9 +41,6 @@ import {
   PASSPHRASE_MAX,
   SALT_BYTES,
 } from "./passphrase-kdf.ts";
-
-/** A backup that cannot be made, or read: why, for a person. */
-export class BackupError extends Error {}
 
 /** The tables of control.db a backup keeps; every other one is emptied in it. */
 export const BACKED_UP: ReadonlySet<string> = new Set([
@@ -83,12 +82,12 @@ export function newBackupPassphrase(): string {
 }
 
 /** Why a passphrase of one's own is not one for a backup, or null. */
-export function ownPassphraseProblem(passphrase: string): string | null {
+export function ownPassphraseProblem(passphrase: string): BackupError | null {
   const n = [...passphrase.normalize("NFC")].length;
   if (n < OWN_PASSPHRASE_MIN) {
-    return `a backup's passphrase is at least ${OWN_PASSPHRASE_MIN} characters`;
+    return new BackupError("too_short", { count: String(OWN_PASSPHRASE_MIN) });
   }
-  return n > PASSPHRASE_MAX ? `a passphrase is at most ${PASSPHRASE_MAX} characters` : null;
+  return n > PASSPHRASE_MAX ? new BackupError("too_long", { count: String(PASSPHRASE_MAX) }) : null;
 }
 
 const plain = (typed: string): string =>
@@ -140,10 +139,10 @@ function controlOf(dir: string): Buffer {
       .prepare("SELECT state FROM lan_handovers WHERE state IN ('moving', 'moved') LIMIT 1")
       .get() as { state: string } | undefined;
     if (moved?.state === "moving") {
-      throw new BackupError("the hub is being handed over: back it up once that has ended");
+      throw new BackupError("handing_over");
     }
     if (moved !== undefined) {
-      throw new BackupError("the hub was handed over: back it up on the computer that has it now");
+      throw new BackupError("handed_over");
     }
     image = Buffer.from(from.serialize());
   } finally {
@@ -164,7 +163,7 @@ function controlOf(dir: string): Buffer {
     }
     copy.exec("VACUUM");
     if (copy.prepare("PRAGMA foreign_key_check").get() !== undefined) {
-      throw new BackupError("the hub's storage refers to what it does not have: not backed up");
+      throw new BackupError("not_whole");
     }
     return Buffer.from(copy.serialize());
   } finally {
@@ -175,10 +174,10 @@ function controlOf(dir: string): Buffer {
 /** What a backup of the hub in `dir` holds. */
 function contentOf(dir: string, own: string | null, now: Date): Record<string, unknown> {
   const hub = readHub(dir);
-  if (hub === null) throw new BackupError(`there is no hub in ${dir}`);
+  if (hub === null) throw new BackupError("no_hub_in", { path: dir });
   const accepting = readAcceptRecord(dir);
   if (accepting !== null && accepting.stage !== "started") {
-    throw new BackupError("a hand-over to this computer is not finished: batolin hub accept first");
+    throw new BackupError("accept_first");
   }
   return {
     at: now.toISOString(),
@@ -211,7 +210,7 @@ export function makeBackup(
   own: string | null,
   now: Date = new Date(),
 ): string {
-  if (readHub(dir) === null) throw new BackupError("there is no hub on this computer to back up");
+  if (readHub(dir) === null) throw new BackupError("no_hub");
   const content = contentOf(dir, own, now);
   const kdf: Kdf = {
     ...{ name: "scrypt", N: KDF_N, r: KDF_R, p: KDF_P },
@@ -236,7 +235,7 @@ function keyOf(passphrase: string, kdf: Kdf): Buffer {
   try {
     return deriveKey(asMeant(passphrase), kdf);
   } catch (e) {
-    throw e instanceof KdfError ? new BackupError(e.message) : e;
+    throw e instanceof KdfError ? new BackupError("scrypt", { why: e.message }) : e;
   }
 }
 
@@ -260,7 +259,7 @@ export function openBackup(text: string, passphrase: string): Backup {
   const data = bytesOf(f["ciphertext"]);
   const kdf = f["kdf"];
   if (typeof f["version"] === "number" && f["version"] > 1) {
-    throw new BackupError("the backup was made by a newer batolin: upgrade this one first");
+    throw new BackupError("newer");
   }
   if (
     f["version"] !== 1 ||
@@ -269,7 +268,7 @@ export function openBackup(text: string, passphrase: string): Backup {
     data === null ||
     data.length <= TAG_BYTES
   ) {
-    throw new BackupError("this is not a backup of a batolin hub");
+    throw new BackupError("no_backup");
   }
   const key = keyOf(passphrase, kdf);
   let plain: Buffer;
@@ -279,7 +278,7 @@ export function openBackup(text: string, passphrase: string): Backup {
     decipher.setAuthTag(data.subarray(-TAG_BYTES));
     plain = Buffer.concat([decipher.update(data.subarray(0, -TAG_BYTES)), decipher.final()]);
   } catch {
-    throw new BackupError("that is not this backup's passphrase, or the file was changed");
+    throw new BackupError("not_opened");
   } finally {
     key.fill(0);
   }
@@ -290,55 +289,69 @@ export function openBackup(text: string, passphrase: string): Backup {
   }
 }
 
+/** What makes what was inside of no use, by its text. */
+type Unusable =
+  | "holds_no_hub"
+  | "no_time"
+  | "no_device"
+  | "no_network"
+  | "bad_epoch"
+  | "no_listen"
+  | "no_certificate"
+  | "other_certificate"
+  | "other_key"
+  | "no_state"
+  | "bad_state";
+
 /** What was inside, checked: whoever knows a passphrase can write a file that opens with it. */
 function checked(c: unknown): Backup {
-  const bad = (what: string) => new BackupError(`the backup cannot be used: ${what}`);
-  if (!isObject(c) || !isObject(c["hub"])) throw bad("it does not hold a hub");
+  const bad = (key: Unusable) => new BackupError(key);
+  if (!isObject(c) || !isObject(c["hub"])) throw bad("holds_no_hub");
   const hub = c["hub"] as unknown as HubFile;
   const at = new Date(typeof c["at"] === "string" ? c["at"] : Number.NaN);
   const der = bytesOf(c["certificate"]);
   const control = bytesOf(c["control"]);
   const schema = parseHubSchema(c["schema"]);
   if (Number.isNaN(at.getTime()) || typeof c["batolin"] !== "string" || schema === null) {
-    throw bad("it does not say when it was made, or by which batolin");
+    throw bad("no_time");
   }
   const own = c["own"];
   if (own !== null && (typeof own !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(own))) {
-    throw bad("it does not say which device had the hub");
+    throw bad("no_device");
   }
-  if (!isNetworkId(hub.network_id)) throw bad("it names no network");
+  if (!isNetworkId(hub.network_id)) throw bad("no_network");
   // One more than this is the restored hub's.
   if (!Number.isSafeInteger(hub.epoch) || hub.epoch < 1 || !Number.isSafeInteger(hub.epoch + 1)) {
-    throw bad("its epoch is not one");
+    throw bad("bad_epoch");
   }
   const listen: unknown = hub.listen;
   const address = isObject(listen) ? listen["address"] : undefined;
   if (address !== null && (typeof address !== "string" || listenProblem(address) !== null)) {
-    throw bad("it does not say where the hub listened");
+    throw bad("no_listen");
   }
-  const problem = der === null ? "there is none" : certificateProblem(der);
-  if (der === null || problem !== null) throw bad(`its certificate: ${problem}`);
+  if (der === null) throw bad("no_certificate");
+  const problem = certificateProblem(der);
+  if (problem !== null) throw new BackupError("bad_certificate", { why: problem });
   if (fingerprintOf(der) !== hub.certificate?.fingerprint) {
-    throw bad("its certificate is not the hub's");
+    throw bad("other_certificate");
   }
   const keyPem = c["key"];
   if (typeof keyPem !== "string" || !isKeyOf(keyPem, der)) {
-    throw bad("its private key is not the certificate's");
+    throw bad("other_key");
   }
   const mine = hubSchema();
   if ((["core", "lan", "relay"] as const).some((k) => schema[k] > mine[k])) {
-    throw new BackupError(
-      `the backup was made by a newer batolin (${c["batolin"]}): upgrade this one first`,
-    );
+    const version = seen(c["batolin"]);
+    throw new BackupError("newer_by", { version });
   }
-  if (control === null) throw bad("its state is not there");
+  if (control === null) throw bad("no_state");
   const db = new DatabaseSync(":memory:");
   try {
     db.deserialize(control);
     const sound = db.prepare("PRAGMA integrity_check").get() as { integrity_check: string };
     if (sound.integrity_check !== "ok" || lanAdmin(db) === null) throw new Error("not whole");
   } catch {
-    throw bad("its state is not whole");
+    throw bad("bad_state");
   } finally {
     db.close();
   }

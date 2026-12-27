@@ -16,8 +16,9 @@ import { BUSY_TIMEOUT_MS } from "../../sqlite.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { askInTerminal, type Choice, confirmHere, inTerminal } from "../confirming.ts";
 import { viaHub } from "../hub-connection.ts";
-import { visible } from "../picker.ts";
 import { type Submitted, showable } from "../proposal-wait.ts";
+import { inARow, type Language } from "../words/catalogue.ts";
+import { rekeyWords } from "../words/hub-rekey.ts";
 import { operator } from "./account.ts";
 
 export const hubRekeyHooks = {
@@ -29,14 +30,18 @@ export const hubRekeyHooks = {
 
 export const hubRekey: Command = {
   name: "hub rekey",
+  chinese: true,
   summary: "give the LAN hub a new certificate (its backup may be in other hands)",
   usage: "batolin hub rekey [--passphrase-file <path>]",
   options: { "passphrase-file": { type: "string" } },
   async run(ctx, { values, positionals }) {
-    if (positionals.length > 0) throw new UsageError("takes no arguments");
+    // What is asked and refused goes to the terminal by standard error, the result by the other.
+    const [language, outLanguage] = [await ctx.language("stderr"), await ctx.language("stdout")];
+    const [say, out] = [rekeyWords(language), rekeyWords(outLanguage)];
+    if (positionals.length > 0) throw new UsageError(say("no_arguments"));
     const home = prepareHome(resolveHome(ctx.env)).path;
     const client = await operator(ctx, "batolin hub rekey");
-    const before = await seen(ctx, client, home);
+    const before = await seen(ctx, client, home, language);
     const had = pinned(home);
     const submitted = (await viaHub(
       ctx,
@@ -46,27 +51,27 @@ export const hubRekey: Command = {
         kind: "hub.rekey",
         params: {},
       },
-      "en",
+      language,
     )) as Submitted;
     if (!showable(submitted)) {
-      throw new RequestError({ code: "internal", message: "cloud.propose gave no proposal id" });
+      throw new RequestError({ code: "internal", message: say("not_shown") });
     }
     const id = submitted.proposal_id;
     const file = values["passphrase-file"];
     const done = await confirmHere(ctx, {
       command: "batolin hub rekey",
-      language: "en",
+      language,
       submitted,
       kind: "hub.rekey",
       passphraseFile: typeof file === "string" ? file : undefined,
-      ask: hubRekeyHooks.ask ?? (inTerminal(ctx) ? (q) => askInTerminal(ctx, q, "en") : null),
+      ask: hubRekeyHooks.ask ?? (inTerminal(ctx) ? (q) => askInTerminal(ctx, q, language) : null),
     });
     if (done === "rejected" || done === "failed") {
-      ctx.emit({ state: done, proposal_id: id }, () => `the new certificate ${id}: ${done}`);
+      ctx.emit({ state: done, proposal_id: id }, () => out(done, { id }));
       return EXIT.error;
     }
     if (done !== "confirmed") {
-      ctx.emit({ state: "submitted", proposal_id: id }, () => `submitted: ${id}`);
+      ctx.emit({ state: "submitted", proposal_id: id }, () => out("submitted", { id }));
       return EXIT.ok;
     }
     const back = await within(hubRekeyHooks.hubMs, async () => {
@@ -77,13 +82,12 @@ export const hubRekey: Command = {
     if (!back) {
       throw new RequestError({
         code: "internal",
-        message:
-          "the hub took a new certificate, and this computer is not connected to it yet: batolin status shows when it is, batolin hub status on the hub's computer how it stands",
+        message: say("not_connected"),
       });
     }
     let off: Seen[] = [];
     await within(hubRekeyHooks.devicesMs, async () => {
-      const now = await seen(ctx, client, home).catch(() => null);
+      const now = await seen(ctx, client, home, language).catch(() => null);
       if (now === null) return false;
       off = now.filter((d) => before.find((b) => b.id === d.id)?.last_seen === d.last_seen);
       return off.length === 0;
@@ -97,14 +101,19 @@ export const hubRekey: Command = {
       },
       () =>
         [
-          `the hub has a new certificate: epoch ${file2.epoch}, code ${code}`,
+          out("done", { epoch: String(file2.epoch), code }),
           ...(off.length === 0
             ? []
             : [
-                `Not back yet: ${off.map((d) => quoted(d.name)).join(", ")}. Until each has connected once it still goes by the old key, and could be led away with it: turn them on soon. They follow by themselves within 30 days.`,
-                "One led away: batolin device connect --back on it, within 30 days. If it does not find the hub then: batolin device rejoin <device> here, then batolin device join --lan <address> --rejoin on it.",
+                out("not_back", {
+                  names: inARow(
+                    off.map((d) => quoted(d.name)),
+                    outLanguage,
+                  ),
+                }),
+                out("led_away"),
               ]),
-          "Backups made before are of no use any more. Make a new one now, with another passphrase, on the hub's computer: batolin hub backup <file>",
+          out("backup_again"),
         ].join("\n"),
     );
     return EXIT.ok;
@@ -128,7 +137,12 @@ function pinned(home: string): { epoch: number; fingerprint: string } | null {
  * The hub's devices and when each last began a connection: every account's on the hub's own
  * computer; this account's elsewhere, which is all the hub tells.
  */
-async function seen(ctx: CommandContext, client: Client, home: string): Promise<Seen[]> {
+async function seen(
+  ctx: CommandContext,
+  client: Client,
+  home: string,
+  language: Language,
+): Promise<Seen[]> {
   const { cloud } = theRegistration(home);
   const dir = hubDir(home);
   if (
@@ -150,7 +164,7 @@ async function seen(ctx: CommandContext, client: Client, home: string): Promise<
       db.close();
     }
   }
-  const listed = (await viaHub(ctx, client, "cloud.devices", {}, "en")) as {
+  const listed = (await viaHub(ctx, client, "cloud.devices", {}, language)) as {
     device: string;
     name: string;
     last_seen: number | null;

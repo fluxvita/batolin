@@ -364,6 +364,7 @@ describe("batolin device connect on a LAN", () => {
     const ctx = {
       ...{ env: { BATOLIN_HOME: sb.home }, stderr, stdin: Readable.from([]) },
       signal: new AbortController().signal,
+      language: async () => "en",
       emit: (_: unknown, text: () => string) => said.push(text()),
       connect: async () => ({
         request: async (op: string, p: Record<string, unknown>) => {

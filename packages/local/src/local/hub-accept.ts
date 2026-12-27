@@ -784,14 +784,16 @@ async function finish(
  * the port is written into hub.moved, so it is never changed afterwards; found taken before the
  * hand-over freezes the old hub, or before its state is handed over).
  */
-export function listenProblemNow(address: string, port: number): Promise<string | null> {
+export async function listenProblemNow(address: string, port: number): Promise<string | null> {
+  const why = await listenErrorNow(address, port);
+  return why === null ? null : `${address} port ${port} cannot be listened on (${why})`;
+}
+
+/** The same, the system's code alone (EADDRINUSE), for who says it in the person's language. */
+export function listenErrorNow(address: string, port: number): Promise<string | null> {
   return new Promise((resolve) => {
     const server = createServer();
-    server.once("error", (err) =>
-      resolve(
-        `${address} port ${port} cannot be listened on (${(err as NodeJS.ErrnoException).code ?? err.message})`,
-      ),
-    );
+    server.once("error", (err) => resolve((err as NodeJS.ErrnoException).code ?? err.message));
     server.listen(port, address, () => server.close(() => resolve(null)));
   });
 }

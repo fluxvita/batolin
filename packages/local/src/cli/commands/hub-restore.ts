@@ -16,7 +16,8 @@ import { deviceKey } from "../../device-key.ts";
 import { prepareHome, resolveHome } from "../../home.ts";
 import { LAN_NAME } from "../../hub/lan/account-name.ts";
 import { parseListen } from "../../hub/lan/addresses.ts";
-import { type Backup, BackupError, hubPutAside, openBackup } from "../../hub/lan/backup.ts";
+import { type Backup, hubPutAside, openBackup } from "../../hub/lan/backup.ts";
+import { BackupError, RestoreError } from "../../hub/lan/backup-says.ts";
 import { fingerprintOf } from "../../hub/lan/certificate.ts";
 import { type HubStatus, hubStatus, spawnHub } from "../../hub/lan/control.ts";
 import { isSetAside } from "../../hub/lan/hand-back.ts";
@@ -28,18 +29,22 @@ import { discover } from "../../hub/lan/mdns/service.ts";
 import { madeFrom, movedAddressProblem } from "../../hub/lan/moved.ts";
 import { observeHub } from "../../hub/lan/observe.ts";
 import { type RemovedUser, removedWith, type UserRemoveParams } from "../../hub/lan/removal.ts";
-import { installRestored, RestoreError, restoreHub } from "../../hub/lan/restore.ts";
-import { listenProblemNow } from "../../local/hub-accept.ts";
+import { installRestored, restoreHub } from "../../hub/lan/restore.ts";
+import { listenErrorNow } from "../../local/hub-accept.ts";
 import { quoted } from "../../names.ts";
 import { BUSY_TIMEOUT_MS } from "../../sqlite.ts";
-import { readLine, yesNo } from "../asking.ts";
+import { readLine, yesNoIn } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { accountGoes } from "../confirm-page.ts";
 import { short } from "../names.ts";
 import { askPassphrase } from "../passphrase.ts";
+import { localTime } from "../person-time.ts";
 import { visible } from "../picker.ts";
 import { removedText } from "../user-remove-page.ts";
+import { inARow, type Language, ours } from "../words/catalogue.ts";
 import { hubWords } from "../words/hub.ts";
+import { saysWhy } from "../words/hub-backup.ts";
+import { restoreSaysWhy, restoreWords } from "../words/hub-restore.ts";
 import {
   chooseListen,
   connectHere,
@@ -55,7 +60,8 @@ import { putAside, refuseUnfinished } from "./hub-remove.ts";
 /** Replaced by tests: the person, the network, and the time. */
 export const hubRestoreHooks = {
   interactive,
-  yes: yesNo,
+  yes: (ctx: CommandContext, question: string, language: Language) =>
+    yesNoIn(language)(ctx, question),
   line: readLine,
   passphrase: askPassphrase,
   discover: () => discover(),
@@ -72,6 +78,7 @@ class Declined extends Error {}
 
 export const hubRestore: Command = {
   name: "hub restore",
+  chinese: true,
   summary: "make a LAN hub again from its backup, on this computer",
   usage:
     "batolin hub restore <file | hub put aside> [--listen <address>[:<port>]] [--removed-user <name>]... [--revoke <device>]... [--old-computer lost|kept] [--old-hub-gone | --old-hub-taken] [--stale] [--same-user] [--backup-passphrase-file <path>] [--passphrase-file <path>]",
@@ -88,17 +95,18 @@ export const hubRestore: Command = {
     "passphrase-file": { type: "string" },
   },
   async run(ctx, { values, positionals }) {
-    const [given, ...more] = positionals;
-    if (given === undefined) throw new UsageError("which file? batolin hub restore <file>");
-    if (more.length > 0) throw new UsageError(`unexpected argument ${more[0]}`);
+    // What is asked and refused goes to the terminal by standard error, the result by the other.
+    const language = await ctx.language("stderr");
+    const say = restoreWords(language);
+    const [given, more] = positionals;
+    if (given === undefined) throw new UsageError(say("which_file"));
+    if (more !== undefined) throw new UsageError(say("unexpected", { given: visible(more) }));
     const lost = values["old-computer"];
     if (lost !== undefined && lost !== "lost" && lost !== "kept") {
-      throw new UsageError("--old-computer is lost or kept");
+      throw new UsageError(say("lost_or_kept"));
     }
     if (values["old-hub-taken"] === true && values["old-hub-gone"] === true) {
-      throw new UsageError(
-        "--old-hub-taken is for a hub in somebody else's hands, which may come back: not with --old-hub-gone",
-      );
+      throw new UsageError(say("taken_not_gone"));
     }
     const dir = await operatorHubDir(ctx, "hub restore");
     const home = prepareHome(resolveHome(ctx.env)).path;
@@ -106,15 +114,16 @@ export const hubRestore: Command = {
       const path = resolve(given);
       const aside = statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
       if (aside && path === resolve(dir)) {
-        throw refused("that is the hub of this computer itself", ["batolin hub start starts it"]);
+        throw refused(say("own_hub"), [say("own_hub_start")]);
       }
-      return await restore(ctx, { home, dir, path, putAside: aside, values });
+      return await restore(ctx, { home, dir, path, putAside: aside, values, language });
     } catch (err) {
       if (err instanceof Declined) {
-        ctx.stderr.write("batolin: nothing changed\n");
+        ctx.stderr.write(`batolin: ${say("nothing_changed")}\n`);
         return EXIT.ok;
       }
-      if (err instanceof BackupError || err instanceof RestoreError) throw refused(err.message);
+      if (err instanceof BackupError) throw refused(saysWhy(err, language));
+      if (err instanceof RestoreError) throw refused(restoreSaysWhy(err, language));
       throw err;
     }
   },
@@ -127,65 +136,69 @@ interface Asked {
   /** `path` is a hub put aside on this computer (hub superseded), not a backup's file. */
   putAside: boolean;
   values: Record<string, unknown>;
+  /** What is asked, and refused. */
+  language: Language;
 }
 
 async function restore(ctx: CommandContext, a: Asked): Promise<number> {
-  const { home, dir, values } = a;
+  const { home, dir, values, language } = a;
+  const outLanguage = await ctx.language("stdout");
+  const [say, out] = [restoreWords(language), restoreWords(outLanguage)];
   const backup = await opened(ctx, a);
   const here = await hubStatus(dir);
-  checkHere(home, dir, here, backup);
+  checkHere(home, dir, here, backup, language);
   const stale = values["stale"] === true;
   if (!stale && restoredHere(home, dir, here, backup)) {
-    return await finish(ctx, home, dir, notDone(dir, backup, values));
+    return await finish(ctx, home, dir, notDone(dir, backup, values, language), language);
   }
-  const { place, cloud } = memberOf(home, backup, stale);
+  const { place, cloud } = memberOf(home, backup, stale, language);
   const devices = devicesOf(backup);
   const key = deviceKey(place);
   const known = devices.find((d) => d.id === key.thumbprint);
   if (known?.revoked === true) {
-    throw refused("this computer's device was revoked in the backup, for good", [
-      "batolin device reset-key first; then this again: it is registered anew",
-    ]);
+    throw refused(say("was_revoked"), [say("reset_key")]);
   }
   if (known?.admins === false) {
-    throw refused("this computer's device is a collaborator's: the hub is the administrator's", [
-      "Restore on one of the administrator's computers, or on one that is not in this network yet",
-    ]);
+    throw refused(say("collaborators"), [say("administrators")]);
   }
-  ctx.stderr.write(`${summary(backup, devices, key.thumbprint, a.putAside).join("\n")}\n`);
+  ctx.stderr.write(
+    `${summary(backup, devices, key.thumbprint, a.putAside, language).join("\n")}\n`,
+  );
   const now = hubRestoreHooks.now();
   if (now < backup.at) {
     await agreed(
       ctx,
-      `This computer's clock (${now.toISOString()}) is behind the time the backup was made: certificates and tokens go by it. Set it right first, unless you know better.`,
-      "Go on with this clock?",
+      say("clock_behind", { time: toTheSecond(now) }),
+      say("clock_go_on"),
       null,
+      language,
     );
   }
-  const old = await oldComputer(ctx, backup, devices, key.thumbprint, values);
-  const taken = await lookForOld(ctx, backup, cloud, { values, old });
+  const old = await oldComputer(ctx, backup, devices, key.thumbprint, values, language);
+  const taken = await lookForOld(ctx, backup, cloud, { values, old, language });
   // One in somebody else's hands cannot be stopped, whether it runs now or not: that was said.
   // Nor is one put aside: it does not run, being the one restored.
   if (!taken && !a.putAside) {
     await agreed(
       ctx,
-      "Two hubs of one network at once lose messages: the old one must not run any more, and not come back. If somebody else has its computer or its key, answer no, and run this again with --old-hub-taken.",
-      "Is the old hub stopped for good, or gone?",
-      values["old-hub-gone"] === true
-        ? ""
-        : "--old-hub-gone, or --old-hub-taken when somebody else has it",
+      say("two_hubs"),
+      say("is_it_gone"),
+      values["old-hub-gone"] === true ? "" : say("gone_option"),
+      language,
     );
   }
   // One put aside is as it was when it stopped: nothing was changed on it since.
   const asks = a.putAside ? { "removed-user": [], revoke: [], ...values } : values;
-  const since = await removedSince(ctx, backup, devices, asks);
+  const since = await removedSince(ctx, backup, devices, asks, language);
   const left = devices.filter((d) => !since.users.has(d.user));
-  const revoke = await toRevoke(ctx, left, { me: key.thumbprint, old, values: asks });
-  if (!(await sameUserConfirmed(ctx, values, "en"))) return EXIT.ok;
-  const where = await listenOn(ctx, backup, values["listen"] as string | undefined);
+  const revoke = await toRevoke(ctx, left, {
+    ...{ me: key.thumbprint, old, values: asks, language },
+  });
+  if (!(await sameUserConfirmed(ctx, values, language))) return EXIT.ok;
+  const where = await listenOn(ctx, backup, values["listen"] as string | undefined, language);
 
   // Its confirm key as it is now: one it had when the backup was made may have been reset since.
-  const own = await confirmKeyHere(ctx, place, values);
+  const own = await confirmKeyHere(ctx, place, values, language);
   let made: ReturnType<typeof restoreHub>;
   const name = cloud?.device_name ?? machineName();
   try {
@@ -217,9 +230,9 @@ async function restore(ctx: CommandContext, a: Asked): Promise<number> {
     network_id: file.network_id,
     epoch: file.epoch,
   });
-  await startIt(ctx, home);
+  await startIt(ctx, home, language);
   const code = certificateCode(file.certificate.fingerprint);
-  const none = inNoLine(dir, key.thumbprint);
+  const none = inNoLine(dir, key.thumbprint, outLanguage);
   const others = left.filter(
     (d) => !d.revoked && d.id !== key.thumbprint && !revoke.includes(d.id),
   );
@@ -232,32 +245,72 @@ async function restore(ctx: CommandContext, a: Asked): Promise<number> {
     ...{ devices: others.map(({ id, name }) => ({ id, name })), lines_to_add: none.lines },
   };
   ctx.emit(result, () =>
-    [
-      `the hub is back, on this computer: ${address} port ${file.port}, epoch ${file.epoch}`,
-      `its certificate's code: ${code} (batolin hub status shows it again)`,
-      ...(aside === null ? [] : [`the hub that was here is put aside: ${aside}`]),
-      ...(a.putAside
-        ? [`${a.path} still holds the old private key: delete it once you are sure`]
-        : []),
-      ...since.going.flatMap((g, i) => removedText({ ...g }, made.removed[i] as RemovedUser, "en")),
-      ...since.unknown.map((n) => `The name lan:${n} is not given again`),
-      ...none.said,
-      ...(others.length === 0
-        ? []
-        : [
-            `Yet to come: ${others.map((d) => quoted(d.name)).join(", ")}. They follow by themselves within 30 days, once they are on and find it on the network, after looking for the old hub for 10 minutes; at once with batolin device connect on them, where you compare the code above.`,
-            ...(taken
-              ? [
-                  "One connected to the other hub does not, and what it sends is read there. They are marked to join again, for 24 hours: until then the first of the two commands is not needed.",
-                ]
-              : []),
-            `One that does not: batolin device rejoin <device> here, then batolin device join --lan ${address.includes(":") ? `[${address}]` : address}:${file.port} --rejoin, on it.`,
-          ]),
-      ...(taken && old?.lost === false ? [`Not yet done here: ${stopTheirOwn(old)}`] : []),
-      "Backups made before are of no use any more. Make a new one now: batolin hub backup <file>",
-    ].join("\n"),
+    restoredLines(
+      {
+        ...{ address, port: file.port, epoch: file.epoch, code, aside, taken },
+        ...{ from: a.putAside ? a.path : null, others: others.map((d) => d.name) },
+        ...{ removed: since.going.map((g, i) => [g, made.removed[i] as RemovedUser]) },
+        ...{ unknown: since.unknown, noLine: none.said },
+        revoked: revoke.map((id) => devices.find((d) => d.id === id)?.name ?? id),
+        toStop: taken && old?.lost === false ? old.name : null,
+      },
+      outLanguage,
+    ).join("\n"),
   );
   return EXIT.ok;
+}
+
+interface Restored {
+  address: string;
+  port: number;
+  epoch: number;
+  code: string;
+  /** Where the hub that was here went. */
+  aside: string | null;
+  /** The hub put aside that this was made from; null when from a backup's file. */
+  from: string | null;
+  /** The devices revoked before the hub started, by name. */
+  revoked: string[];
+  removed: [UserRemoveParams, RemovedUser][];
+  unknown: string[];
+  noLine: string[];
+  /** The devices that are to follow, by name. */
+  others: string[];
+  /** The old hub runs in somebody else's hands. */
+  taken: boolean;
+  /** The computer whose hub its person is still to stop. */
+  toStop: string | null;
+}
+
+/** What is said once the hub is back. */
+export function restoredLines(r: Restored, language: Language): string[] {
+  const say = restoreWords(language);
+  const { address, port, epoch, code } = r;
+  const at = `${address.includes(":") ? `[${address}]` : address}:${port}`;
+  const before = [
+    ...r.revoked.map((name) => say("device_revoked", { name: quoted(name) })),
+    ...r.removed.flatMap(([shown, gone]) => removedText({ ...shown }, gone, language)),
+    ...r.unknown.map((name) => say("name_kept", { name })),
+  ];
+  return [
+    say("back", { address, port: String(port), epoch: String(epoch) }),
+    say("its_code", { code }),
+    ...(r.aside === null ? [] : [say("put_aside", { path: visible(r.aside) })]),
+    ...(r.from === null ? [] : [say("old_key", { path: visible(r.from) })]),
+    ...(before.length === 0 ? [] : [say("done_before"), ...before.map((l) => `  ${l}`)]),
+    ...r.noLine,
+    ...(r.others.length === 0
+      ? []
+      : [
+          say("yet_to_come", { names: inARow(r.others.map(quoted), language) }),
+          ...(r.taken ? [say("connected_elsewhere")] : []),
+          say("one_that_does_not", { address: at }),
+        ]),
+    ...(r.toStop === null
+      ? []
+      : [say("not_yet_done", { what: ours(stopTheirOwn({ name: r.toStop }, language)) })]),
+    say("backup_again"),
+  ];
 }
 
 /** The most lines named to a person who restored on a computer that takes part in none. */
@@ -267,7 +320,11 @@ const LINES_NAMED = 5;
  * Of a computer new to the network: it is on none of the lines, and an empty list of them could
  * pass for a restore that brought none back. The administrator's own, which it can have.
  */
-function inNoLine(dir: string, device: string): { said: string[]; lines: string[] } {
+function inNoLine(
+  dir: string,
+  device: string,
+  language: Language,
+): { said: string[]; lines: string[] } {
   const db = new DatabaseSync(join(dir, "control.db"), {
     readOnly: true,
     timeout: BUSY_TIMEOUT_MS,
@@ -286,24 +343,22 @@ function inNoLine(dir: string, device: string): { said: string[]; lines: string[
   }
   if (lines.length === 0) return { said: [], lines };
   const more = lines.length - LINES_NAMED;
-  const names = lines.slice(0, LINES_NAMED).map(visible).join(", ");
-  return {
-    said: [
-      `This computer takes part in none of the lines yet. To have it take part: batolin device lines add <line>. Yours: ${names}${more > 0 ? `, and ${more} more` : ""}`,
-    ],
-    lines,
-  };
+  const names = inARow(lines.slice(0, LINES_NAMED).map(visible), language);
+  const say = restoreWords(language);
+  const said =
+    more > 0 ? say("no_lines_more", { names, count: String(more) }) : say("no_lines", { names });
+  return { said: [said], lines };
 }
 
-async function startIt(ctx: CommandContext, home: string): Promise<void> {
+async function startIt(ctx: CommandContext, home: string, language: Language): Promise<void> {
   const started = await spawnHub(home, ctx.env);
   if (!started.ok) {
     throw new RequestError({
       code: "internal",
-      message: `the hub is restored, and did not start: ${started.reason}. batolin hub start starts it`,
+      message: restoreWords(language)("not_started", { why: started.reason }),
     });
   }
-  await connectHere(ctx, hubWords("en"));
+  await connectHere(ctx, hubWords(language));
 }
 
 /**
@@ -329,7 +384,10 @@ function restoredHere(home: string, dir: string, here: HubStatus | null, backup:
 interface NotDone {
   what: string;
   option: string;
-  instead: string;
+  /** The command that does it, once the hub runs; none for a name, or for where it listens. */
+  instead?: string;
+  /** --listen: where. */
+  address?: string;
 }
 
 /**
@@ -337,7 +395,13 @@ interface NotDone {
  * restore cut short was given are; but it may have been restored, and stopped, long ago, and this
  * be somebody who has thought of one device more.
  */
-export function notDone(dir: string, backup: Backup, values: Record<string, unknown>): NotDone[] {
+export function notDone(
+  dir: string,
+  backup: Backup,
+  values: Record<string, unknown>,
+  language: Language,
+): NotDone[] {
+  const say = restoreWords(language);
   const devices = devicesOf(backup);
   const { admin, others } = accountsOf(backup);
   const db = new DatabaseSync(join(dir, "control.db"), {
@@ -351,7 +415,9 @@ export function notDone(dir: string, backup: Backup, values: Record<string, unkn
         ? []
         : [
             {
-              what: `device ${quoted(devices.find((d) => d.id === id)?.name ?? id)} revoked`,
+              what: say("device_revoked", {
+                name: quoted(devices.find((d) => d.id === id)?.name ?? id),
+              }),
               ...{ option, instead: "batolin device revoke <device>" },
             },
           ];
@@ -361,19 +427,19 @@ export function notDone(dir: string, backup: Backup, values: Record<string, unkn
         instead: "batolin hub user remove <name>",
       };
       if (has("SELECT 1 FROM lan_accounts WHERE name = ?", name)) {
-        return [{ what: `account lan:${name} removed`, option, instead }];
+        return [{ what: say("account_removed", { name }), option, instead }];
       }
       const kept = has("SELECT 1 FROM lan_kept_names WHERE stable = ?", `lan:${name}`);
       // Its account went: whether its name can be given again is as `hub user remove` has it.
       if (kept || others.some((a) => a.name === name)) return [];
       // A name alone can be kept by a restore only.
-      return [{ what: `the name lan:${name} kept from others`, option, instead: "" }];
+      return [{ what: say("name_kept_from", { name }), option }];
     };
     const hub = readHub(dir);
     const at = values["listen"] as string | undefined;
     const listens = (given: string): NotDone[] => {
       const parsed = parseListen(given);
-      if (parsed === null) throw new UsageError(hubWords("en")("not_an_address", { given }));
+      if (parsed === null) throw new UsageError(hubWords(language)("not_an_address", { given }));
       const same =
         parsed.address === hub?.file.listen.address &&
         (!portGiven(given) || parsed.port === hub.file.port);
@@ -381,20 +447,20 @@ export function notDone(dir: string, backup: Backup, values: Record<string, unkn
         ? []
         : [
             {
-              what: `listening on ${visible(given)}`,
-              ...{ option: "--listen", instead: `batolin hub start --listen ${visible(given)}` },
+              what: say("listening_on", { address: visible(given) }),
+              ...{ option: "--listen", address: visible(given) },
             },
           ];
     };
     return [
       ...((values["revoke"] as string[] | undefined) ?? []).flatMap((g) =>
-        revoked(named(devices, g), "--revoke"),
+        revoked(named(devices, g, language), "--revoke"),
       ),
       ...(values["old-computer"] === "lost" && devices.some((d) => d.id === backup.own)
         ? revoked(backup.own as string, "--old-computer")
         : []),
       ...((values["removed-user"] as string[] | undefined) ?? []).flatMap((g) =>
-        removed(accountNamed(g, admin)),
+        removed(accountNamed(g, admin, language)),
       ),
       ...(at === undefined ? [] : listens(at)),
     ];
@@ -412,33 +478,29 @@ async function finish(
   home: string,
   dir: string,
   missing: readonly NotDone[],
+  language: Language,
 ): Promise<number> {
+  const outLanguage = await ctx.language("stdout");
+  const [say, out] = [restoreWords(language), restoreWords(outLanguage)];
   if (missing.length > 0) {
-    const each = (of: string[]) => [...new Set(of)].filter((x) => x !== "").join(", ");
-    const what = each(missing.map((m) => m.what));
-    const instead = each(
-      missing.map((m) => m.instead).filter((x) => !x.startsWith("batolin hub start")),
-    );
+    const each = (of: (string | undefined)[]) =>
+      inARow([...new Set(of)].filter((x) => x !== undefined) as string[], language);
+    const what = ours(each(missing.map((m) => m.what)));
+    const commands = each(missing.map((m) => m.instead));
     const listen = missing.find((m) => m.option === "--listen");
-    throw new AdvisedError(
-      "not_allowed",
-      `The hub was restored from this backup on this computer already, and ${what} ${missing.length === 1 ? "is" : "are"} not done in it: nothing was changed`,
-      [
-        `To start it as it is, run this again without ${each(missing.map((m) => m.option))}`,
-        ...(instead === "" ? [] : [`Once it runs: ${instead}`]),
-        ...(listen === undefined ? [] : [`To have it listen there: ${listen.instead}`]),
-        "To make it from the backup once more, losing what was changed since: --stale",
-      ],
-    );
+    throw refused(say(missing.length === 1 ? "one_not_done" : "more_not_done", { what }), [
+      say("without", { options: each(missing.map((m) => m.option)) }),
+      ...(commands === "" ? [] : [say("once_it_runs", { commands })]),
+      ...(listen === undefined ? [] : [say("listen_there", { address: listen.address ?? "" })]),
+      say("once_more"),
+    ]);
   }
-  ctx.stderr.write(
-    "The hub was restored from this backup on this computer already, and does not run: it is started, as it is, with what was changed since. To make it from the backup once more: --stale\n",
-  );
-  await startIt(ctx, home);
+  ctx.stderr.write(`${say("started_as_is")}\n`);
+  await startIt(ctx, home, language);
   const { file } = readHub(dir) as Hub;
   const code = certificateCode(file.certificate.fingerprint);
   const { address } = file.listen;
-  const none = inNoLine(dir, deviceKey(theRegistration(home).dir).thumbprint);
+  const none = inNoLine(dir, deviceKey(theRegistration(home).dir).thumbprint, outLanguage);
   ctx.emit(
     {
       ...{ state: "started", network_id: file.network_id, epoch: file.epoch, address },
@@ -447,11 +509,15 @@ async function finish(
     },
     () =>
       [
-        `the hub is back, on this computer: ${address} port ${file.port}, epoch ${file.epoch}`,
-        `its certificate's code: ${code} (batolin hub status shows it again)`,
+        out("back", {
+          address: String(address),
+          port: String(file.port),
+          epoch: String(file.epoch),
+        }),
+        out("its_code", { code }),
         ...none.said,
-        "Your other devices follow by themselves within 30 days of the restore, once they are on and find it on the network. One that does not: batolin device rejoin <device> here, then batolin device join --lan <address> --rejoin on it",
-        "Backups made before are of no use any more. Make a new one now: batolin hub backup <file>",
+        out("others_follow"),
+        out("backup_again"),
       ].join("\n"),
   );
   return EXIT.ok;
@@ -459,16 +525,18 @@ async function finish(
 
 async function opened(ctx: CommandContext, a: Asked): Promise<Backup> {
   // Its owner reads it as it is: it has no passphrase.
+  const { language } = a;
+  const say = restoreWords(language);
   if (a.putAside) return hubPutAside(a.path, hubRestoreHooks.now());
   let text: string;
   try {
     text = readFileSync(a.path, "utf8");
   } catch (err) {
-    throw new UsageError(`${visible(a.path)} cannot be read: ${(err as Error).message}`);
+    throw new UsageError(say("unreadable", { path: visible(a.path), why: (err as Error).message }));
   }
   const passphrase = await hubRestoreHooks.passphrase(ctx, {
-    language: "en",
-    prompt: "The backup's passphrase",
+    language,
+    prompt: say("passphrase"),
     file: a.values["backup-passphrase-file"] as string | undefined,
     option: "--backup-passphrase-file",
   });
@@ -477,28 +545,31 @@ async function opened(ctx: CommandContext, a: Asked): Promise<Backup> {
 }
 
 /** What is in this data directory already, which a restore does not go over. */
-function checkHere(home: string, dir: string, s: HubStatus | null, backup: Backup): void {
-  refuseUnfinished(dir, s);
+function checkHere(
+  home: string,
+  dir: string,
+  s: HubStatus | null,
+  backup: Backup,
+  language: Language,
+): void {
+  const say = restoreWords(language);
+  refuseUnfinished(dir, s, language);
   if (isSetAside(home)) {
-    throw refused("a hub handed over from here is still being taken back", [
-      "batolin hub status says where it stands",
-    ]);
+    throw refused(say("taken_back"), [say("taken_back_see")]);
   }
   if (s === null) return;
   if (s.running || s.not_answering !== null) {
-    throw refused("a hub is running on this computer: nothing changed", [
-      "batolin hub stop first. To move a hub that runs, hand it over: batolin hub handover <device>; nothing is lost then",
-    ]);
+    throw refused(say("hub_runs"), [say("hub_runs_stop")]);
   }
   if (s.network_id !== backup.hub.network_id) {
-    throw refused(`this computer has the hub of another network (${s.network_id})`, [
-      "If it is not wanted any more: batolin hub remove, then this again",
+    throw refused(say("other_network", { id: visible(s.network_id) }), [
+      say("other_network_remove"),
     ]);
   }
   if (s.moved_away !== null) {
     const { device, device_name } = s.moved_away;
     const to = device_name === null ? visible(device) : quoted(device_name);
-    throw refused(`this network's hub was handed over to ${to}: it is there, not lost`);
+    throw refused(say("handed_over", { to }));
   }
 }
 
@@ -510,24 +581,21 @@ function memberOf(
   home: string,
   backup: Backup,
   stale: boolean,
+  language: Language,
 ): { place: string; cloud: CloudFile | null } {
+  const say = restoreWords(language);
   const { dir: place, cloud } = theRegistration(home);
   if (cloud.kind === "absent") return { place: newRegistrationDir(home), cloud: null };
-  if (cloud.kind === "unusable") throw refused(`cloud.json cannot be used: ${cloud.reason}`);
+  if (cloud.kind === "unusable") throw refused(say("cloud_unusable", { why: cloud.reason }));
   const { file } = cloud;
   if (file.network_id !== backup.hub.network_id) {
-    throw refused(`this device belongs to another hub, at ${file.origin}`, [
-      "Restore on a computer of the backup's network, or on one that is in none",
+    throw refused(say("belongs_elsewhere", { origin: visible(file.origin) }), [
+      say("belongs_where"),
     ]);
   }
   if ((file.epoch ?? 0) > backup.hub.epoch && !stale) {
-    throw refused(
-      `the network has had another hub since this backup was made (epoch ${file.epoch}; the backup's is ${backup.hub.epoch})`,
-      [
-        "Use a backup made since, if there is one",
-        "If this is the only one left: --stale. Accounts, lines and rules come back, and every device that went with the later hub joins again: batolin device rejoin <device> here, then batolin device join --lan <address> --rejoin on it",
-      ],
-    );
+    const [now, then] = [String(file.epoch), String(backup.hub.epoch)];
+    throw refused(say("later_hub", { now, then }), [say("later_backup"), say("only_one_left")]);
   }
   return { place, cloud: file };
 }
@@ -607,8 +675,15 @@ function within<T>(backup: Backup, f: (db: DatabaseSync) => T): T {
   }
 }
 
-const seenOn = (d: Registered) =>
-  `last seen ${d.last_seen === null ? "never" : new Date(d.last_seen).toISOString().slice(0, 10)}`;
+const seenOn = (d: Registered, language: Language) => {
+  const say = restoreWords(language);
+  return d.last_seen === null
+    ? say("never_seen")
+    : say("last_seen", { time: localTime(d.last_seen).slice(0, 10) });
+};
+/** A moment to the second: a clock behind by less than a minute is told from the backup's time. */
+const toTheSecond = (d: Date) =>
+  `${localTime(d.getTime())}:${String(d.getSeconds()).padStart(2, "0")}`;
 
 /** What the person answers `question` with, word by word; none by Enter. */
 async function answered(ctx: CommandContext, question: string): Promise<string[]> {
@@ -618,9 +693,10 @@ async function answered(ctx: CommandContext, question: string): Promise<string[]
 }
 
 /** Which of `count` things listed `n` is. */
-function numbered(n: string, count: number): number {
+function numbered(n: string, count: number, language: Language): number {
   const at = /^\d+$/.test(n) ? Number(n) - 1 : -1;
-  if (at < 0 || at >= count) throw new UsageError(`${visible(n)} is none of them: nothing changed`);
+  if (at < 0 || at >= count)
+    throw new UsageError(restoreWords(language)("not_one", { given: visible(n) }));
   return at;
 }
 
@@ -634,13 +710,14 @@ interface RemovedSince {
 }
 
 /** The account's name in `written`, that of one that can be removed. */
-function accountNamed(written: string, admin: string): string {
+function accountNamed(written: string, admin: string, language: Language): string {
+  const say = restoreWords(language);
   const name = written.replace(/^lan:/, "");
   if (!LAN_NAME.test(name)) {
-    throw new UsageError(`${visible(written)} is not an account's name: nothing changed`);
+    throw new UsageError(say("not_a_name", { given: visible(written) }));
   }
   if (name === admin) {
-    throw new UsageError(`lan:${name} is the administrator, who is not removed: nothing changed`);
+    throw new UsageError(say("is_admin", { name }));
   }
   return name;
 }
@@ -651,36 +728,47 @@ async function removedSince(
   backup: Backup,
   devices: Registered[],
   values: Record<string, unknown>,
+  language: Language,
 ): Promise<RemovedSince> {
+  const say = restoreWords(language);
   const { admin, others } = accountsOf(backup);
   const given = values["removed-user"] as string[] | undefined;
   const names = new Set<string>();
-  const byName = (written: string) => names.add(accountNamed(written, admin));
+  const byName = (written: string) => names.add(accountNamed(written, admin, language));
   if (given !== undefined) for (const g of given) byName(g);
   else if (others.length > 0) {
     if (!hubRestoreHooks.interactive(ctx)) {
-      ctx.stderr.write(
-        `Not asked which accounts were removed since the backup: ${others.map((a) => `lan:${visible(a.name)}`).join(", ")} valid again. For one that was: --removed-user <name>\n`,
+      const all = inARow(
+        others.map((a) => `lan:${visible(a.name)}`),
+        language,
       );
+      ctx.stderr.write(`${say("not_asked", { names: all })}\n`);
       return { users: new Set(), going: [], unknown: [] };
     }
     const of = (a: Account) => {
       const own = devices.filter((d) => d.user === a.user && !d.revoked);
-      if (own.length === 0) return "no device";
-      return own.map((d) => `${quoted(d.name)} (${seenOn(d)})`).join(", ");
+      if (own.length === 0) return say("no_device");
+      return inARow(
+        own.map((d) =>
+          say("device_row", { device: quoted(d.name), seen: ours(seenOn(d, language)) }),
+        ),
+        language,
+      );
     };
     ctx.stderr.write(
       [
-        "The other accounts in the backup, with their devices:",
-        ...others.map((a, i) => `  ${i + 1}. lan:${visible(a.name)}: ${of(a)}`),
+        say("other_accounts"),
+        ...others.map((a, i) => {
+          const row = { name: visible(a.name), devices: ours(of(a)) };
+          return `  ${i + 1}. ${say("account_row", row)}`;
+        }),
         "",
       ].join("\n"),
     );
-    const question =
-      "Those you removed since, by number, and by lan:<name> any made and removed since (Enter for none): ";
+    const question = say("which_removed");
     for (const x of await answered(ctx, question)) {
       if (x.startsWith("lan:")) byName(x);
-      else names.add((others[numbered(x, others.length)] as Account).name);
+      else names.add((others[numbered(x, others.length, language)] as Account).name);
     }
   }
   const known = others.filter((a) => names.has(a.name));
@@ -690,18 +778,26 @@ async function removedSince(
     await agreed(
       ctx,
       [
-        "Removed again, before the hub starts:",
-        ...going.flatMap((g) => accountGoes(g, "en")),
-        ...unknown.map((n) => `  lan:${n} is not in the backup: its name is not given again`),
+        say("removed_again"),
+        ...going.flatMap((g) => accountGoes(g, language)),
+        ...unknown.map((name) => `  ${say("not_in_backup", { name })}`),
       ].join("\n"),
-      "Is that right?",
+      say("is_that_right"),
       given === undefined ? null : "",
+      language,
     );
   }
   return { users: new Set(known.map((a) => a.user)), going, unknown };
 }
 
-function summary(backup: Backup, devices: Registered[], me: string, aside: boolean): string[] {
+function summary(
+  backup: Backup,
+  devices: Registered[],
+  me: string,
+  aside: boolean,
+  language: Language,
+): string[] {
+  const say = restoreWords(language);
   const db = new DatabaseSync(":memory:");
   let admin: string;
   let lines: number;
@@ -719,30 +815,31 @@ function summary(backup: Backup, devices: Registered[], me: string, aside: boole
   }
   const there = devices.filter((d) => !d.revoked);
   const old = there.filter((d) => d.id !== me && !d.keepsOut).map((d) => quoted(d.name));
-  const n = (count: number, what: string) => `${count} ${what}${count === 1 ? "" : "s"}`;
+  const { hub, at, batolin } = backup;
+  const its = {
+    ...{ id: visible(hub.network_id), name: visible(admin) },
+    devices: ours(say("devices", { n: there.length })),
+    lines: ours(say("lines", { n: lines })),
+  };
   if (aside) {
     return [
-      `The hub put aside is of network ${backup.hub.network_id}, epoch ${backup.hub.epoch}: administrator ${visible(admin)}, ${n(there.length, "device")}, ${n(lines, "line")}.`,
-      "It comes back as it was when it stopped, with a new certificate. What was changed on the other hub since is not in it, and the messages it had not delivered are lost.",
-      "A device that went with the other hub joins again: batolin device rejoin <device> here, then batolin device join --lan <address> --rejoin on it.",
+      say("aside_is_of", { ...its, epoch: String(hub.epoch) }),
+      say("aside_as_it_was"),
+      say("aside_rejoin"),
     ];
   }
   return [
-    `The backup is of network ${backup.hub.network_id}, made at ${backup.at.toISOString()} by batolin ${visible(backup.batolin)}: administrator ${visible(admin)}, ${n(there.length, "device")}, ${n(lines, "line")}.`,
-    "The network goes back to then. What was changed since is not in it, and is to be done again:",
-    "- a device revoked, a collaborator removed, rules made stricter: as before that change, until it is made again",
-    "- an account removed: valid again, and its devices with it: say so when asked (or with --removed-user), and it is removed again before the hub starts",
-    "- an account made and removed since: the backup knows nothing of it; name it with --removed-user <name>, so that its name is not given to anybody else",
-    "- an invitation taken back: open again, until it expires or is taken back again",
-    "- a line removed: there again, until its owner removes it again",
-    "- a line, an account or a device added: not there; the line stays on its computers and can be shared again",
-    "- a name given up and taken again: its session is let go once, and what it had waiting to be sent is refused",
-    "Messages that were waiting in the old hub are lost, and their senders are not told.",
-    ...(old.length === 0
-      ? []
-      : [
-          `With an older batolin than a restore needs when the backup was made, or not known which: ${old.join(", ")}. A line removed since the backup comes back on them: upgrade them first, if they are not yet, or remove the line again afterwards.`,
-        ]),
+    say("is_of", { ...its, time: localTime(at.getTime()), version: visible(batolin) }),
+    say("goes_back"),
+    say("again_revoked"),
+    say("again_account"),
+    say("again_unknown"),
+    say("again_invited"),
+    say("again_line"),
+    say("again_added"),
+    say("again_name"),
+    say("messages_lost"),
+    ...(old.length === 0 ? [] : [say("too_old", { names: inARow(old, language) })]),
   ];
 }
 
@@ -755,15 +852,19 @@ async function agreed(
   said: string,
   question: string,
   option: string | null,
+  language: Language,
 ): Promise<void> {
+  const say = restoreWords(language);
   ctx.stderr.write(`${said}\n`);
   if (option === "") return;
   if (!hubRestoreHooks.interactive(ctx)) {
     throw new UsageError(
-      option === null ? `not in a terminal: ${said}` : `not in a terminal: give ${option}`,
+      option === null
+        ? say("no_terminal_said", { said: ours(said) })
+        : say("no_terminal_give", { option: ours(option) }),
     );
   }
-  if (!(await hubRestoreHooks.yes(ctx, question))) throw new Declined();
+  if (!(await hubRestoreHooks.yes(ctx, question, language))) throw new Declined();
 }
 
 /**
@@ -777,9 +878,10 @@ async function lookForOld(
   ctx: CommandContext,
   backup: Backup,
   cloud: CloudFile | null,
-  o: { values: Record<string, unknown>; old: OldComputer | null },
+  o: { values: Record<string, unknown>; old: OldComputer | null; language: Language },
 ): Promise<boolean> {
-  const { values, old } = o;
+  const { values, old, language } = o;
+  const say = restoreWords(language);
   const { hub, der } = backup;
   const at = (address: string, port: number) =>
     `https://${address.includes(":") ? `[${address}]` : address}:${port}`;
@@ -818,36 +920,30 @@ async function lookForOld(
   // Said, it holds though the hub does not answer now: a stolen computer may be asleep.
   const said = values["old-hub-taken"] === true || old?.lost === true;
   const taken = said || alive.length > 0;
-  if (taken) await outOfTheirHands(ctx, alive.sort(), said, old);
+  if (taken) await outOfTheirHands(ctx, alive.sort(), said, old, language);
   if (later.length === 0) return taken;
   ctx.stderr.write(
     [
-      "Another hub of this network is running, made with the key in this backup:",
-      ...later.map(
-        (l) =>
-          `- ${l.origin}, certificate ${l.code}, since ${new Date(l.at * 1000).toISOString()} by its own word`,
+      say("another_runs"),
+      ...later.map((l) =>
+        say("another_row", {
+          origin: visible(l.origin),
+          code: l.code,
+          time: localTime(l.at * 1000),
+        }),
       ),
-      "If you moved the hub or restored it yourself, batolin hub status there shows the same code: use that one. If not, somebody has this backup and passes for your hub.",
+      say("another_whose"),
       "",
     ].join("\n"),
   );
   if (values["stale"] === true) return taken;
   if (!hubRestoreHooks.interactive(ctx)) {
-    throw refused("another hub of this network is running: nothing changed", [
-      "If it is not yours: --stale restores beside it, and the devices that went with it join again",
-    ]);
+    throw refused(say("another_refused"), [say("another_stale")]);
   }
-  if (await hubRestoreHooks.yes(ctx, "Is one of them yours (the same code shown there)?")) {
-    throw refused("the network has its hub already: nothing changed", [
-      "Its devices follow it. To move it here: batolin hub handover <this device>, there",
-    ]);
+  if (await hubRestoreHooks.yes(ctx, say("is_one_yours"), language)) {
+    throw refused(say("has_its_hub"), [say("move_that_one")]);
   }
-  await agreed(
-    ctx,
-    "Devices that went with the other one have to join again: batolin device rejoin <device> here, then batolin device join --lan <address> --rejoin on it. The others follow yours.",
-    "Restore yours all the same?",
-    null,
-  );
+  await agreed(ctx, say("went_with_other"), say("yours_all_same"), null, language);
   return taken;
 }
 
@@ -861,40 +957,30 @@ async function outOfTheirHands(
   origins: string[],
   said: boolean,
   old: OldComputer | null,
+  language: Language,
 ): Promise<void> {
-  const there = `the hub is still there, at ${origins.join(" and ")}`;
-  const no = refused(`${there}: nothing is to be restored`, [
-    "To move it to this computer: batolin hub handover <this device>, there. Nothing is lost then",
-    "If it is yours, and somebody may have a backup of it: batolin hub rekey, on a device of the administrator",
-    "If it is in somebody else's hands: --old-hub-taken",
-  ]);
+  const say = restoreWords(language);
+  const at = { origins: inARow(origins, language) };
+  const no = refused(say("still_there", at), [say("move_it"), say("rekey_it"), say("if_taken")]);
   if (!said && !hubRestoreHooks.interactive(ctx)) throw no;
   ctx.stderr.write(
     [
-      origins.length === 0
-        ? "The old hub was not found now. It may come back, and while it runs:"
-        : `${there[0]?.toUpperCase()}${there.slice(1)}. While it runs:`,
-      "- a device connected to it stays with it, and does not come to yours by itself. What it sends meanwhile can be read there",
-      "- on each of them, once yours runs: batolin device join --lan <address of yours> --rejoin, approved here. They are marked for it for 24 hours, and listed at the end",
-      ...(old?.lost === true
-        ? [
-            `- the device of the computer it was on (${short(old.name, "en")}) is revoked, before yours starts`,
-          ]
-        : []),
-      ...(old?.lost === false ? [`- ${stopTheirOwn(old)}`] : []),
-      "If it is still yours, do not restore: hand it over (batolin hub handover), or renew its certificate (batolin hub rekey).",
+      origins.length === 0 ? say("not_seen_now") : say("seen_now", at),
+      say("stays_with_it"),
+      say("bring_each"),
+      ...(old?.lost === true ? [say("lost_revoked", { device: short(old.name, language) })] : []),
+      ...(old?.lost === false ? [`- ${stopTheirOwn(old, language)}`] : []),
+      say("if_still_yours"),
       "",
     ].join("\n"),
   );
   if (said) return;
-  const question =
-    "Is it, or its key, in somebody else's hands (stolen, or opened from this backup)?";
-  if (!(await hubRestoreHooks.yes(ctx, question))) throw no;
+  if (!(await hubRestoreHooks.yes(ctx, say("whose_hands"), language))) throw no;
 }
 
 /** The hub on a computer its person still has: they alone can stop it, whoever else has its key. */
-const stopTheirOwn = (old: OldComputer) =>
-  `the hub on ${short(old.name, "en")} itself is yours to stop, or it runs again once that computer is on: batolin hub stop, on it. Then have it join yours, as any other`;
+const stopTheirOwn = (old: Pick<OldComputer, "name">, language: Language) =>
+  restoreWords(language)("stop_own", { device: short(old.name, language) });
 
 /** The computer the hub was on, when it is another than this one, its device in the backup. */
 interface OldComputer {
@@ -915,7 +1001,9 @@ async function oldComputer(
   devices: Registered[],
   me: string,
   values: Record<string, unknown>,
+  language: Language,
 ): Promise<OldComputer | null> {
+  const say = restoreWords(language);
   const d = devices.find((x) => x.id === backup.own && !x.revoked && x.id !== me);
   const named = (values["revoke"] as string[] | undefined) ?? [];
   if (d === undefined) return null;
@@ -924,25 +1012,24 @@ async function oldComputer(
   if (said !== undefined) return { id, name, lost: said === "lost" };
   if (named.includes(id) || named.includes(name)) return null;
   if (!hubRestoreHooks.interactive(ctx)) {
-    throw new UsageError(
-      `not in a terminal: say what became of the computer the hub was on (${short(name, "en")}), with --old-computer lost or --old-computer kept`,
-    );
+    throw new UsageError(say("no_terminal_computer", { device: short(name, language) }));
   }
-  const question = `The hub was on ${short(name, "en")}. Is that computer lost or stolen? Its device is revoked then`;
-  return { id, name, lost: await hubRestoreHooks.yes(ctx, question) };
+  const question = say("is_it_lost", { device: short(name, language) });
+  return { id, name, lost: await hubRestoreHooks.yes(ctx, question, language) };
 }
 
 /** The devices revoked before the hub starts: the old computer's when it is lost, and others. */
 async function toRevoke(
   ctx: CommandContext,
   devices: Registered[],
-  o: { me: string; old: OldComputer | null; values: Record<string, unknown> },
+  o: { me: string; old: OldComputer | null; values: Record<string, unknown>; language: Language },
 ): Promise<string[]> {
-  const { me, old, values } = o;
+  const { me, old, values, language } = o;
+  const say = restoreWords(language);
   const there = devices.filter((d) => !d.revoked && d.id !== me);
   const chosen = new Set<string>();
   for (const given of (values["revoke"] as string[] | undefined) ?? []) {
-    chosen.add(named(there, given));
+    chosen.add(named(there, given, language));
   }
   const interactiveHere = hubRestoreHooks.interactive(ctx);
   if (old?.lost === true) chosen.add(old.id);
@@ -950,30 +1037,36 @@ async function toRevoke(
   if (values["revoke"] === undefined && interactiveHere && rest.length > 0) {
     ctx.stderr.write(
       [
-        "The other devices in the backup; those of other accounts say whose:",
-        ...rest.map(
-          (d, i) =>
-            `  ${i + 1}. ${quoted(d.name)}${d.admins ? "" : `, of ${d.account === null ? "another account" : `lan:${visible(d.account)}`}`} (${seenOn(d)})`,
-        ),
+        say("other_devices"),
+        ...rest.map((d, i) => {
+          const row = { device: quoted(d.name), seen: ours(seenOn(d, language)) };
+          const whose =
+            d.account === null ? ours(say("another_account")) : `lan:${visible(d.account)}`;
+          const its = d.admins ? say("device_row", row) : say("device_row_of", { ...row, whose });
+          return `  ${i + 1}. ${its}`;
+        }),
         "",
       ].join("\n"),
     );
-    const question = "Those revoked since, or lost, by number (Enter for none): ";
-    const at = (await answered(ctx, question)).map((n) => numbered(n, rest.length));
+    const question = say("which_revoked");
+    const at = (await answered(ctx, question)).map((n) => numbered(n, rest.length, language));
     for (const [i, d] of rest.entries()) if (at.includes(i)) chosen.add(d.id);
   }
   return [...chosen];
 }
 
 /** A device by its id, or by its name when only one has it. */
-function named(devices: Registered[], given: string): string {
+function named(devices: Registered[], given: string, language: Language): string {
+  const say = restoreWords(language);
   const found = devices.filter((d) => d.id === given || d.name === given);
   const [one, two] = found;
-  if (one === undefined) throw new UsageError(`--revoke ${given}: the backup has no such device`);
+  if (one === undefined) throw new UsageError(say("no_such_device", { given: visible(given) }));
   if (two !== undefined) {
-    throw new UsageError(
-      `--revoke ${given}: several have that name: give one's id (${found.map((d) => d.id).join(", ")})`,
+    const ids = inARow(
+      found.map((d) => d.id),
+      language,
     );
+    throw new UsageError(say("several_devices", { given: visible(given), ids }));
   }
   return one.id;
 }
@@ -983,7 +1076,9 @@ async function listenOn(
   ctx: CommandContext,
   backup: Backup,
   given: string | undefined,
+  language: Language,
 ): Promise<{ listen: Listen; port: number }> {
+  const say = restoreWords(language);
   const { listen: had, port } = backup.hub;
   const mine = Object.values(networkInterfaces()).some((list) =>
     list?.some((i) => i.address === had.address),
@@ -993,15 +1088,17 @@ async function listenOn(
     given === undefined && mine
       ? { listen: before, port }
       : await (async () => {
-          const chosen = await chooseListen(ctx, given, "en");
+          const chosen = await chooseListen(ctx, given, language);
           return given !== undefined && portGiven(given) ? chosen : { ...chosen, port };
         })();
   if (where.listen.address === null || where.port === 0) {
-    throw new UsageError("the hub needs an address other devices reach, and a port: --listen");
+    throw new UsageError(say("needs_address"));
   }
   for (const address of ["127.0.0.1", where.listen.address]) {
-    const busy = await listenProblemNow(address, where.port);
-    if (busy !== null) throw refused(`${busy}: nothing changed`, ["Another with --listen"]);
+    const why = await listenErrorNow(address, where.port);
+    if (why === null) continue;
+    const at = { address, port: String(where.port), why };
+    throw refused(say("listen_busy", at), [say("another_listen")]);
   }
   return where;
 }
@@ -1011,12 +1108,13 @@ async function confirmKeyHere(
   ctx: CommandContext,
   place: string,
   values: Record<string, unknown>,
+  language: Language,
 ): Promise<{ publicKey: unknown; fresh: boolean }> {
   const has = readConfirmKey(place);
   if (has !== null) return { publicKey: has.public_jwk, fresh: false };
   const passphrase = await hubRestoreHooks.passphrase(ctx, {
-    language: "en",
-    prompt: "New batolin passphrase for this computer",
+    language,
+    prompt: restoreWords(language)("new_passphrase"),
     fresh: true,
     file: values["passphrase-file"] as string | undefined,
   });

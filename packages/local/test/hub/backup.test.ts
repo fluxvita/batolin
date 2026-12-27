@@ -7,13 +7,13 @@ import { describe, it } from "node:test";
 import {
   BACKED_UP,
   type Backup,
-  BackupError,
   makeBackup,
   NOT_BACKED_UP,
   newBackupPassphrase,
   openBackup,
   ownPassphraseProblem,
 } from "../../src/hub/lan/backup.ts";
+import { BackupError } from "../../src/hub/lan/backup-says.ts";
 import { deriveKey, type Kdf } from "../../src/hub/lan/passphrase-kdf.ts";
 import { canonicalize } from "../../src/hub/proposals/jcs.ts";
 import { NETWORK, rig } from "./lan-rig.ts";
@@ -160,9 +160,9 @@ describe("a hub's backup", () => {
   });
 
   it("asks more of a passphrase of one's own than a confirm key does", () => {
-    assert.match(ownPassphraseProblem("x".repeat(19)) ?? "", /at least 20/);
+    assert.match(ownPassphraseProblem("x".repeat(19))?.message ?? "", /at least 20/);
     assert.equal(ownPassphraseProblem("x".repeat(20)), null);
-    assert.match(ownPassphraseProblem("x".repeat(100_000)) ?? "", /at most/);
+    assert.match(ownPassphraseProblem("x".repeat(100_000))?.message ?? "", /at most/);
   });
 
   it("is not made of a hub that is being handed over, or was", async (t) => {

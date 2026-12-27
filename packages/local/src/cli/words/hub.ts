@@ -132,6 +132,10 @@ export const en = {
   member_now: "this device is now a member of that hub; batolin hub start here makes a new network",
   taking: "hand-over to this machine: {id}, {stage}",
   next: "next: {what}",
+  taken_over_here: "a hub is being taken over here ({id}, {stage}): nothing changed",
+  accept_goes_on: "batolin hub accept goes on with it",
+  handing_over_to: "the hub is being handed over to {to}: nothing changed",
+  handing_over_ends: "On {to}: batolin hub accept finishes it, or gives it up with --abandon",
   next_begun:
     "batolin hub accept goes on with it; or give it up with batolin hub accept --abandon (nothing was handed over yet)",
   next_committing:
@@ -320,6 +324,13 @@ export const zh: Chinese<typeof en> = {
   ],
   taking: ["3d4bfd6d", "正在移交给这台电脑：{id}，{stage}"],
   next: ["0425bdce", "下一步：{what}"],
+  taken_over_here: ["23d463f4", "这台电脑正在接收一个中枢（{id}，{stage}）：什么都没有变"],
+  accept_goes_on: ["fbdb3461", "接着做：batolin hub accept"],
+  handing_over_to: ["a55feef5", "中枢正在移交到 {to}：什么都没有变"],
+  handing_over_ends: [
+    "184ef6fd",
+    "到 {to} 上执行 batolin hub accept 就做完；要放弃，加上 --abandon",
+  ],
   next_begun: [
     "fd8fe180",
     "接着做：batolin hub accept；不要了：batolin hub accept --abandon（还什么都没有交过来）",

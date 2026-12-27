@@ -6,16 +6,12 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
 import { ControlPlane } from "../../src/hub/control/plane.ts";
 import { type Backup, makeBackup, openBackup } from "../../src/hub/lan/backup.ts";
+import { RestoreError } from "../../src/hub/lan/backup-says.ts";
 import { hubDir } from "../../src/hub/lan/control.ts";
 import { type Hub, type Listen, readHub, writeHubFile } from "../../src/hub/lan/hub-data.ts";
 import { readKeptMoved } from "../../src/hub/lan/kept-moved.ts";
 import { checkMoved } from "../../src/hub/lan/moved.ts";
-import {
-  installRestored,
-  RESTORING_DIR,
-  RestoreError,
-  restoreHub,
-} from "../../src/hub/lan/restore.ts";
+import { installRestored, RESTORING_DIR, restoreHub } from "../../src/hub/lan/restore.ts";
 import { startLanHub } from "../../src/hub/lan/start.ts";
 import { removeTree } from "../helpers.ts";
 import { confirmJwk } from "./confirm-jwk.ts";
@@ -242,7 +238,7 @@ describe("a hub made again from its backup", () => {
         () => restoreHub(home, b, { ...where, ...o }),
         (e: Error) => e instanceof RestoreError && why.test(e.message),
       );
-    refused({ revoke: ["nobody"] }, /no device nobody/);
+    refused({ revoke: ["nobody"] }, /the backup has no such device/);
     refused({ listen: listen(null) }, /an address other devices reach/);
     refused({ listen: listen("127.0.0.1") }, /loopback/);
     refused({ port: 0 }, /a port/);
