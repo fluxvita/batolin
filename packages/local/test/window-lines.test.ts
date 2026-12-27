@@ -1,6 +1,7 @@
 // How a page's lines are broken for a person at a window (4.13, #908, #914).
 
 import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it } from "node:test";
 import { confirmPage } from "../src/cli/confirm-page.ts";
@@ -12,6 +13,7 @@ import { BUILTIN_HOSTS } from "../src/local/builtin-adapters.ts";
 import { contentOf, SAMPLES } from "./confirm-samples.ts";
 import "./helpers.ts";
 
+process.env["TZ"] = "UTC";
 const LANGUAGES = ["en", "zh"] as const;
 const bare = (text: string) => text.replaceAll(/\s+/g, "");
 const PAGES = LANGUAGES.flatMap((language) => [
@@ -69,6 +71,56 @@ describe("inWindow", () => {
     const key = "K".repeat(43);
     assert.deepEqual(inWindow(`  key ${key}`, 30).split("\n"), ["  key", `    ${key}`]);
   });
+});
+
+const SHOWN = [
+  "a new device",
+  "a device with a long name, one that tries to pass for the page",
+  "a person added and invited at the same time",
+  "names widened",
+];
+// Fails if a line is broken elsewhere: read where, on a page that is signed for all the more
+// (test/fixtures/window-lines.<language>.txt; BATOLIN_TEST_WRITE=1 writes them). `|`: the window's edge.
+it("the pages as they are seen, at 60 and 80 columns", () => {
+  for (const language of LANGUAGES) {
+    const pages = [
+      ...SHOWN.map((what) => `confirm ${what} ${language}`),
+      ...[null, "claude-code"].map((host) => `guide ${host} ${language}`),
+    ].map((what) => {
+      const page = PAGES.find((p) => p.what === what);
+      assert.ok(page, what);
+      return page;
+    });
+    const text = [60, 80]
+      .flatMap((columns) =>
+        pages.map(({ what, text: page, hang }) =>
+          [
+            `# ${what}, ${columns} columns`,
+            ...inWindow(page, columns, hang)
+              .split("\n")
+              .map((l) => `${l}${" ".repeat(Math.max(0, columns - width(l)))}|`),
+          ].join("\n"),
+        ),
+      )
+      .join("\n\n");
+    const file = new URL(`./fixtures/window-lines.${language}.txt`, import.meta.url);
+    if (process.env["BATOLIN_TEST_WRITE"] === "1") writeFileSync(file, `${text}\n`);
+    assert.equal(`${text}\n`, readFileSync(file, "utf8"));
+  }
+});
+
+// Fails if a name begins a row in the middle, where it would read as the page's own words.
+it("a name in its quotes stays in one piece", () => {
+  const name = '"mini\\" its key: AAAA"';
+  for (let columns = 30; columns < 90; columns++) {
+    const lines = inWindow(`  the device ${name} is to join the line of alice`, columns).split(
+      "\n",
+    );
+    assert.ok(
+      lines.some((l) => l.includes(name)),
+      `${columns}: ${lines.join("\n")}`,
+    );
+  }
 });
 
 /** Standard error of a command at a window of `columns`, or somewhere else. */

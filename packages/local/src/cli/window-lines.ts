@@ -5,7 +5,7 @@
 
 import type { CommandContext } from "./command.ts";
 import { personReads } from "./language.ts";
-import { WIDEST, wrap } from "./look.ts";
+import { KEPT, WIDEST, wrap } from "./look.ts";
 import { width } from "./picker.ts";
 
 /** The fewest columns a description keeps beside what it describes; with fewer it goes below. */
@@ -38,7 +38,12 @@ export function inWindow(text: string, columns: number, hang = 2): string {
 }
 
 function under(first: string, others: string, text: string, max: number): string[] {
-  const lines = wrap(text, max - width(others), { cut: false });
+  const room = max - width(others);
+  // A name somebody else chose, in its quotes: no row begins in the middle of it, as one of ours.
+  const whole = text.replace(/"(?:\\.|[^"\\])*"/g, (q) =>
+    width(q) <= room ? q.replaceAll(" ", KEPT) : q,
+  );
+  const lines = wrap(whole, room, { cut: false });
   return lines.map((l, i) => `${i === 0 ? first : others}${l}`);
 }
 

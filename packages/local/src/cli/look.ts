@@ -88,7 +88,7 @@ const TO_TYPE = new RegExp(
   "g",
 );
 /** In place of a space a line is not broken at. */
-const KEPT = "\u0000";
+export const KEPT = "\u0000";
 
 /** The pieces of `text` between which a line may be broken, and whether a space stands before each. */
 function pieces(text: string): { text: string; space: boolean }[] {

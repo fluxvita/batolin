@@ -1,0 +1,270 @@
+# confirm a new device en, 60 columns
+Proposal pppppppppppppppppppppp: device.approve             |
+  a new device asks to join lan:alice; compare the check    |
+    code (asked for at 2027-01-15 08:00, open until         |
+    2027-01-15 08:15)                                       |
+  approve it into your account                              |
+  the name it gives itself:                                 |
+  │ "mini"                                                  |
+  its key: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB      |
+  its confirm key:                                          |
+    KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK             |
+  check code: 7KQ2M-9XTRB (refuse if the device is not at   |
+    hand)                                                   |
+
+# confirm a device with a long name, one that tries to pass for the page en, 60 columns
+Proposal pppppppppppppppppppppp: device.revoke              |
+  proposed by lan:alice, asked for at 2027-01-15 08:00,     |
+    open until 2027-01-15 08:15                             |
+  on the device named:                                      |
+  │ "laptop"                                                |
+  revoke a device, for good:                                |
+  device name:                                              |
+  │ "mini\"? ␣its key: xxxxxxxxxxxxx                        |
+  │ xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx                        |
+  │ xxxxxxxxxxxxxxx"                                        |
+  its key: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB      |
+  its names on every line released, what the relay holds    |
+    for it dropped, its token and its confirm key void      |
+  to be used again, it joins anew                           |
+
+# confirm a person added and invited at the same time en, 60 columns
+Proposal pppppppppppppppppppppp: user.add                   |
+  proposed by lan:alice, asked for at 2027-01-15 08:00,     |
+    open until 2027-01-15 08:15                             |
+  on the device named:                                      |
+  │ "laptop"                                                |
+  FIRST, the account:                                       |
+  add the account lan:bob to this LAN hub, with a pairing   |
+    code for its first device                               |
+  the code is shown here once: hand it to the person        |
+    yourself, by a way you trust                            |
+  whoever uses it first within 24 hours is that account; a  |
+    code given for it before is void                        |
+                                                            |
+  AND, at the same time, the invitation:                    |
+  invite lan:bob to the line "team"                         |
+  their seats there get names that begin with "bob-"        |
+  they accept it on their own computer, until 2027-01-16    |
+    08:00                                                   |
+  once they accept, you see their seats on this line, by    |
+    name and state; their seats and yours still cannot write|
+    to each other                                           |
+  lan:bob has no device yet: they see the invitation once   |
+    their first one has joined                              |
+
+# confirm names widened en, 60 columns
+Proposal pppppppppppppppppppppp: line.rules                 |
+  proposed by lan:alice, asked for at 2027-01-15 08:00,     |
+    open until 2027-01-15 08:15                             |
+  on the device named:                                      |
+  │ "laptop"                                                |
+  change the rules of line "team"                           |
+  MAY GIVE MORE THAN BEFORE:                                |
+    names widened: ["dev"] -> ["dev","test"]                |
+  new rules:                                                |
+    {"version":4,"names":["dev","test"]}                    |
+  rules now:                                                |
+    {"version":4,"names":["dev"]}                           |
+
+# guide null en, 60 columns
+For an agent in a session: batolin guide --for-session      |
+                                                            |
+batolin lets your agent sessions hand work to each other.   |
+Each one that takes part is a seat, with a name; a group of |
+seats is a line.                                            |
+                                                            |
+Begin                                                       |
+  btl start                     connects your accounts; run |
+                                it again after each upgrade |
+  Then say in a session: Join batolin's line default as dev.|
+                                                            |
+See what they are doing                                     |
+  btl status                    who is there, and what each |
+                                is doing                    |
+  btl ui                        the same in a browser; write|
+                                to them there, and read what|
+                                they wrote to you           |
+  btl log                       how far each message has got|
+                                                            |
+When something is not right                                 |
+  btl doctor                    what is wrong, and what to  |
+                                do                          |
+                                                            |
+A seat that starts when a message comes, and need not stay  |
+open                                                        |
+  btl seat add <name> --host <host>                         |
+                                                            |
+Several computers                                           |
+  btl start --several                                       |
+                                                            |
+When you no longer want it                                  |
+  btl uninstall                 takes out what it put into  |
+                                your hosts, and stops it,   |
+                                with the sessions it started|
+                                                            |
+By host: how to take it in, what you will be asked, what it |
+costs                                                       |
+  btl guide --host claude       also agy, dsh, codex,       |
+                                opencode                    |
+                                                            |
+The whole guide:                                            |
+  https://github.com/fluxvita/batolin/blob/main/docs/getting-started.md|
+
+# guide claude-code en, 60 columns
+For an agent in a session:                                  |
+batolin guide --for-session --host claude-code              |
+                                                            |
+Claude Code                                                 |
+                                                            |
+Take it in                                                  |
+  btl start                     lists your accounts, the    |
+                                default one already ticked  |
+  btl account add <its configuration directory>             |
+                                another account             |
+Say to a session                                            |
+  Join batolin's line default as dev.                       |
+  From then on messages reach it by themselves. Closed and  |
+  opened again, it is still that seat.                      |
+What you will be asked                                      |
+  Claude Code asks you before a session runs a batolin      |
+  command. To be asked no more:                             |
+  btl account allow-batolin                                 |
+  The sessions of every Claude Code account you took in can |
+  then run any batolin command without asking you: send     |
+  messages, which can set other seats to work, and declare  |
+  new seats. For one account alone, add its configuration   |
+  directory. To take it back, add --undo.                   |
+  Before batolin starts a seat in a new directory, run      |
+  claude there once and accept its trust prompt.            |
+What it costs                                               |
+  Each batch of messages a session works on is a turn on    |
+  that account, as if you had typed.                        |
+
+# confirm a new device en, 80 columns
+Proposal pppppppppppppppppppppp: device.approve                                 |
+  a new device asks to join lan:alice; compare the check code (asked for at     |
+    2027-01-15 08:00, open until 2027-01-15 08:15)                              |
+  approve it into your account                                                  |
+  the name it gives itself:                                                     |
+  │ "mini"                                                                      |
+  its key: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB                          |
+  its confirm key: KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK                  |
+  check code: 7KQ2M-9XTRB (refuse if the device is not at hand)                 |
+
+# confirm a device with a long name, one that tries to pass for the page en, 80 columns
+Proposal pppppppppppppppppppppp: device.revoke                                  |
+  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15   |
+    08:15                                                                       |
+  on the device named:                                                          |
+  │ "laptop"                                                                    |
+  revoke a device, for good:                                                    |
+  device name:                                                                  |
+  │ "mini\"? ␣its key: xxxxxxxxxxxxx                                            |
+  │ xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx                                            |
+  │ xxxxxxxxxxxxxxx"                                                            |
+  its key: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB                          |
+  its names on every line released, what the relay holds for it dropped, its    |
+    token and its confirm key void                                              |
+  to be used again, it joins anew                                               |
+
+# confirm a person added and invited at the same time en, 80 columns
+Proposal pppppppppppppppppppppp: user.add                                       |
+  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15   |
+    08:15                                                                       |
+  on the device named:                                                          |
+  │ "laptop"                                                                    |
+  FIRST, the account:                                                           |
+  add the account lan:bob to this LAN hub, with a pairing code for its first    |
+    device                                                                      |
+  the code is shown here once: hand it to the person yourself, by a way you     |
+    trust                                                                       |
+  whoever uses it first within 24 hours is that account; a code given for it    |
+    before is void                                                              |
+                                                                                |
+  AND, at the same time, the invitation:                                        |
+  invite lan:bob to the line "team"                                             |
+  their seats there get names that begin with "bob-"                            |
+  they accept it on their own computer, until 2027-01-16 08:00                  |
+  once they accept, you see their seats on this line, by name and state; their  |
+    seats and yours still cannot write to each other                            |
+  lan:bob has no device yet: they see the invitation once their first one has   |
+    joined                                                                      |
+
+# confirm names widened en, 80 columns
+Proposal pppppppppppppppppppppp: line.rules                                     |
+  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15   |
+    08:15                                                                       |
+  on the device named:                                                          |
+  │ "laptop"                                                                    |
+  change the rules of line "team"                                               |
+  MAY GIVE MORE THAN BEFORE:                                                    |
+    names widened: ["dev"] -> ["dev","test"]                                    |
+  new rules:                                                                    |
+    {"version":4,"names":["dev","test"]}                                        |
+  rules now:                                                                    |
+    {"version":4,"names":["dev"]}                                               |
+
+# guide null en, 80 columns
+For an agent in a session: batolin guide --for-session                          |
+                                                                                |
+batolin lets your agent sessions hand work to each other. Each one that takes   |
+part is a seat, with a name; a group of seats is a line.                        |
+                                                                                |
+Begin                                                                           |
+  btl start                     connects your accounts; run it again after each |
+                                upgrade                                         |
+  Then say in a session: Join batolin's line default as dev.                    |
+                                                                                |
+See what they are doing                                                         |
+  btl status                    who is there, and what each is doing            |
+  btl ui                        the same in a browser; write to them there, and |
+                                read what they wrote to you                     |
+  btl log                       how far each message has got                    |
+                                                                                |
+When something is not right                                                     |
+  btl doctor                    what is wrong, and what to do                   |
+                                                                                |
+A seat that starts when a message comes, and need not stay open                 |
+  btl seat add <name> --host <host>                                             |
+                                                                                |
+Several computers                                                               |
+  btl start --several                                                           |
+                                                                                |
+When you no longer want it                                                      |
+  btl uninstall                 takes out what it put into your hosts, and stops|
+                                it, with the sessions it started                |
+                                                                                |
+By host: how to take it in, what you will be asked, what it costs               |
+  btl guide --host claude       also agy, dsh, codex, opencode                  |
+                                                                                |
+The whole guide:                                                                |
+  https://github.com/fluxvita/batolin/blob/main/docs/getting-started.md         |
+
+# guide claude-code en, 80 columns
+For an agent in a session: batolin guide --for-session --host claude-code       |
+                                                                                |
+Claude Code                                                                     |
+                                                                                |
+Take it in                                                                      |
+  btl start                     lists your accounts, the default one already    |
+                                ticked                                          |
+  btl account add <its configuration directory>                                 |
+                                another account                                 |
+Say to a session                                                                |
+  Join batolin's line default as dev.                                           |
+  From then on messages reach it by themselves. Closed and opened again, it is  |
+  still that seat.                                                              |
+What you will be asked                                                          |
+  Claude Code asks you before a session runs a batolin command. To be asked no  |
+  more:                                                                         |
+  btl account allow-batolin                                                     |
+  The sessions of every Claude Code account you took in can then run any batolin|
+  command without asking you: send messages, which can set other seats to work, |
+  and declare new seats. For one account alone, add its configuration directory.|
+  To take it back, add --undo.                                                  |
+  Before batolin starts a seat in a new directory, run claude there once and    |
+  accept its trust prompt.                                                      |
+What it costs                                                                   |
+  Each batch of messages a session works on is a turn on that account, as if you|
+  had typed.                                                                    |
