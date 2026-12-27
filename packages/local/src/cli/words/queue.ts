@@ -97,7 +97,7 @@ export const zh: Chinese<typeof en> = {
   ago: ["6401900b", "{time}前"],
   row: ["d6d5933d", "  {id}  {ago}  {from}  {text}"],
   sure: ["49c90a1e", "去掉吗？"],
-  unchanged: ["6726a7a7", "什么都没有改"],
+  unchanged: ["6726a7a7", "什么都没有变"],
   done: ["b66a2884", "去掉了 {n} 条"],
   told: ["d480d7f7", "已告诉发件方"],
   not_told: ["be577222", "{sender} 在别的电脑上，不会知道"],

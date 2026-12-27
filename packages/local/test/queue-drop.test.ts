@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
 import { EXIT } from "../src/cli/command.ts";
+import { type Entry, queuePage } from "../src/cli/commands/queue.ts";
+import { goingText, result, whyKept } from "../src/cli/commands/queue-drop.ts";
 import { COMMANDS, main } from "../src/cli/main.ts";
+import type { From } from "../src/cli/text.ts";
+import { queueWords } from "../src/cli/words/queue.ts";
 import type { Capabilities } from "../src/protocol/hello.ts";
 import { assertNotRoot } from "./helpers.ts";
 import { code, GH, ok, world } from "./world.ts";
@@ -157,6 +162,62 @@ describe("queue.drop (4.14)", () => {
   });
 });
 
+const at = (minutes: number) =>
+  new Date(Date.UTC(2027, 0, 15, 12) - minutes * 60_000).toISOString();
+const entry = (n: number, stage: Entry["stage"], more: object): Entry => ({
+  message: {
+    id: `01KH0000000000000000000A${n}0`,
+    ts: at(n * 7),
+    subject: "seat.fe",
+    from: { kind: "seat", name: "review", instance: "2.1" } as From,
+    ...more,
+  },
+  stage,
+  mode: stage === "hold" ? "hold" : "turn",
+});
+const WAITING: Entry[] = [
+  entry(1, "handed", { body: "look at the build again" }),
+  entry(2, "unconfirmed", { body: "and the docs" }),
+  entry(3, "failed", { body: "把登录页的字改大一点，现在太小了\n第二行" }),
+  entry(4, "queued", { from: { kind: "person", user: null }, body: `long ${"word ".repeat(20)}` }),
+  entry(5, "hold", {
+    ...{ from: { kind: "source", name: "ci" }, subject: "build.done", body: "red" },
+  }),
+];
+
+// Fails if what is seen of a queue, and of taking out of it, changes in one language unseen: read
+// the samples in test/fixtures. After a change that is meant: BATOLIN_TEST_WRITE=1.
+it("the screens, whole, in both languages", () => {
+  for (const language of ["en", "zh"] as const) {
+    const say = queueWords(language);
+    const [handed, unconfirmed, ...rest] = WAITING.map((e) => e.message.id) as [string, string];
+    const going = WAITING.slice(2);
+    const text = [
+      queuePage(WAITING, language).trimEnd(),
+      queuePage([], language),
+      [
+        whyKept({ id: handed, stage: "handed" }, "fe", say),
+        whyKept({ id: unconfirmed, stage: "unconfirmed" }, "fe", say),
+        whyKept({ id: "ABCD", stage: "gone" }, "fe", say),
+        goingText(going, "fe", Date.parse(at(0)), language),
+        say("sure"),
+      ].join("\n"),
+      result(
+        (rest as string[]).map((id, i) => ({
+          id,
+          sender: [null, "review", "far"][i] ?? null,
+          told: i === 1,
+        })),
+        say,
+      ),
+      say("nothing", { seat: "fe" }),
+    ].join("\n\n");
+    const file = new URL(`./fixtures/queue.${language}.txt`, import.meta.url);
+    if (process.env["BATOLIN_TEST_WRITE"] === "1") writeFileSync(file, `${text}\n`);
+    assert.equal(`${text}\n`, readFileSync(file, "utf8"));
+  }
+});
+
 /** The command as a person runs it at a terminal, `answer` typed to its question. */
 async function atTerminal(
   argv: string[],
@@ -237,6 +298,11 @@ describe("batolin queue drop", () => {
     assert.deepEqual([r.code, r.out], [EXIT.error, "taken out: 1\nthe senders are told\n"], r.err);
     assert.match(r.err, new RegExp(`${a} is in the session already: it cannot be taken out\n$`));
     assert.deepEqual([s.stage(a), s.stage(b)], ["handed", undefined]);
+    const again = await atTerminal(["queue", "drop", "dev", a], s.w.sb.home);
+    assert.deepEqual(
+      [again.code, again.out, again.err],
+      [EXIT.error, "", `${a} is in the session already: it cannot be taken out\n`],
+    );
   });
 
   // Fails if part of what it says at a Chinese terminal is English.

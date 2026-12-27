@@ -44,7 +44,8 @@ export async function waitingFor(
 
 const EXPLAINED = ["queued", "hold", "handed", "unconfirmed", "failed", "turn", "passive"] as const;
 
-function page(r: readonly Entry[], language: Language): string {
+/** The table of what waits. */
+export function queuePage(r: readonly Entry[], language: Language): string {
   const say = queueWords(language);
   if (r.length === 0) return say("empty");
   const heads = (["h_stage", "h_mode", "h_from", "h_subject", "h_time"] as const).map((k) =>
@@ -72,7 +73,7 @@ export const queue: Command = {
     const again = (target: string) => `batolin queue ${target}`;
     const r = await waitingFor(ctx, client, name, again, { say, language });
     const out = await ctx.language("stdout");
-    ctx.emit(r, () => onLine(client, page(r, out)));
+    ctx.emit(r, () => onLine(client, queuePage(r, out)));
     return EXIT.ok;
   },
 };

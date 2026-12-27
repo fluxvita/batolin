@@ -12,7 +12,7 @@ import { atSeat } from "../no-seat.ts";
 import { olderProcess } from "../older-process.ts";
 import { visible } from "../picker.ts";
 import { isSession } from "../setup-run.ts";
-import { ours } from "../words/catalogue.ts";
+import { type Language, ours } from "../words/catalogue.ts";
 import { type QueueWords, queueWords } from "../words/queue.ts";
 import { statsWords } from "../words/stats.ts";
 import { interactive } from "./hub.ts";
@@ -41,17 +41,41 @@ function firstLine(body: string | undefined): string {
   return `"${cut.length > TEXT_MAX ? `${cut.slice(0, TEXT_MAX - 1).join("")}…` : text}"`;
 }
 
-const whyKept = ({ id, stage }: Kept, seat: string, say: QueueWords): string =>
+export const whyKept = ({ id, stage }: Kept, seat: string, say: QueueWords): string =>
   stage === "gone"
     ? say("not_there", { id, seat })
     : say(stage === "unconfirmed" ? "may_be_in" : "is_in", { id });
 
-function result(dropped: readonly Dropped[], say: QueueWords): string {
+/** How it went. */
+export function result(dropped: readonly Dropped[], say: QueueWords): string {
   const away = dropped.flatMap((d) => (d.sender !== null && !d.told ? [d.sender] : []));
   return [
     say("done", { n: dropped.length }),
     ...(dropped.some((d) => d.told) ? [say("told")] : []),
     ...[...new Set(away)].map((sender) => say("not_told", { sender })),
+  ].join("\n");
+}
+
+/** What is about to be taken out, before the question. */
+export function goingText(
+  going: readonly Entry[],
+  seat: string,
+  now: number,
+  language: Language,
+): string {
+  const say = queueWords(language);
+  return [
+    say("going", { n: going.length, seat }),
+    ...going.map(({ message: m }) => {
+      const age = took(Math.max(0, now - Date.parse(m.ts)), statsWords(language));
+      const ago = ours(say("ago", { time: ours(age) }));
+      return say("row", {
+        id: m.id,
+        ago,
+        from: ours(senderOf(m.from, say)),
+        text: firstLine(m.body),
+      });
+    }),
   ].join("\n");
 }
 
@@ -97,13 +121,7 @@ export const queueDrop: Command = {
     const going = [...chosen];
     if (going.length > 0 && values["yes"] !== true) {
       if (!interactive(ctx)) throw new UsageError(say("needs_yes"));
-      note(say("going", { n: going.length, seat }));
-      for (const { message: m } of going) {
-        const age = took(Math.max(0, Date.now() - Date.parse(m.ts)), statsWords(language));
-        const ago = ours(say("ago", { time: ours(age) }));
-        const from = ours(senderOf(m.from, say));
-        note(say("row", { id: m.id, ago, from, text: firstLine(m.body) }));
-      }
+      note(goingText(going, seat, Date.now(), language));
       if (!(await yesNoIn(language)(ctx, say("sure")))) {
         note(`batolin: ${say("unchanged")}`);
         return EXIT.ok;
@@ -127,9 +145,12 @@ export const queueDrop: Command = {
       kept.push(...r.kept);
     }
     const out = queueWords(await ctx.language("stdout"));
-    ctx.emit({ dropped, kept }, () =>
-      dropped.length > 0 ? result(dropped, out) : kept.length > 0 ? "" : out("nothing", { seat }),
-    );
+    // Why each stays is said already.
+    if (ctx.json || dropped.length > 0 || kept.length === 0) {
+      ctx.emit({ dropped, kept }, () =>
+        dropped.length > 0 ? result(dropped, out) : out("nothing", { seat }),
+      );
+    }
     // Asked for by name, and still there.
     return kept.length > 0 && !everything ? EXIT.error : EXIT.ok;
   },
