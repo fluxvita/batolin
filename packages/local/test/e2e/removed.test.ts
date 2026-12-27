@@ -95,7 +95,10 @@ describe("an account removed from a LAN hub", { skip: NOT_AMONG_FEW }, () => {
         ? true
         : null;
     });
+    // It may have come between the two commands of a round: status, not at a terminal, leaves it.
+    told += (await tablet.ok(["line", "ls"], { answers: [] })).stderr;
     assert.match(told, /is gone from the hub: its owner lan:alice was removed/);
+    assert.equal(told.split("is gone from the hub").length, 2, "said once");
     assert.doesNotMatch(told, /by its owner/);
     // Her own computer: revoked, with its line and its seat as they were.
     await all.wait("hers finds itself revoked", async () =>
