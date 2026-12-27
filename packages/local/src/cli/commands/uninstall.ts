@@ -261,7 +261,7 @@ export function hubGoes(home: string, s: HubStatus | null): string {
   const on = handedOn(dir, s);
   if (on !== null) {
     const rest = on.points
-      ? ". A device that has not gone over yet no longer learns here where it went, and joins again"
+      ? ". A device that has not gone over yet no longer learns here where it went, and has to join again"
       : "";
     return `delete the data directory ${home}, what is left of the hub handed over (hub/) with it. The network goes on with the hub on ${on.to}${rest}`;
   }

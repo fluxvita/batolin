@@ -63,7 +63,7 @@ describe("uninstall on a LAN hub's computer (5.11)", () => {
     const moved = hubGoes(sb.home, away("moved"));
     assert.match(
       moved,
-      /The network goes on with the hub on "mini"\. A device that has not gone over/,
+      /The network goes on with the hub on "mini"\. A device that has not gone over yet no longer learns here where it went, and has to join again$/,
     );
     assert.doesNotMatch(moved, /ends|backup/);
     assert.ok(hubGoes(sb.home, away("moved", null)).includes("B".repeat(43)));
