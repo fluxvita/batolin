@@ -104,8 +104,8 @@ export const SAMPLES: readonly Sample[] = [
       ...{ line: "team", bind: "lan:bob", prefix: "bob-", expires_in: 86_400, has_device: true },
       ...{ open: { match: ["api"], wake: false }, replaces: null },
       devices: [
-        { device: E, name: "mini", joined: 1_799_990_000, known: false },
-        { device: F, name: "desk", joined: 1_799_990_000, known: true },
+        { device: E, name: "mini", joined: 1_768_454_000, known: false },
+        { device: F, name: "desk", joined: 1_768_454_000, known: true },
       ],
     },
   },
@@ -114,7 +114,7 @@ export const SAMPLES: readonly Sample[] = [
     kind: "invite.open",
     params: {
       ...{ line: "team", user: "lan:bob", open: { match: ["api", "dev"], wake: true } },
-      devices: [{ device: E, name: "mini", joined: 1_799_990_000 }],
+      devices: [{ device: E, name: "mini", joined: 1_768_454_000 }],
     },
   },
   {
@@ -139,7 +139,7 @@ export const SAMPLES: readonly Sample[] = [
     {},
     { rules: [{ from: [{ user: "lan:bob" }], to: ["api"], send: true }] },
     {
-      unknown_devices_shown: [{ user: "lan:bob", device: E, name: "mini", joined: 1_799_990_000 }],
+      unknown_devices_shown: [{ user: "lan:bob", device: E, name: "mini", joined: 1_768_454_000 }],
     },
   ),
   {
