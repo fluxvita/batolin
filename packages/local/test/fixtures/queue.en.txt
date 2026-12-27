@@ -1,0 +1,23 @@
+ID                          STAGE        MODE  FROM               SUBJECT     TIME
+01KH0000000000000000000A10  handed       turn  seat review (2.1)  seat.fe     2027-01-15T11:53:00.000Z
+01KH0000000000000000000A20  unconfirmed  turn  seat review (2.1)  seat.fe     2027-01-15T11:46:00.000Z
+01KH0000000000000000000A30  failed       turn  seat review (2.1)  seat.fe     2027-01-15T11:39:00.000Z
+01KH0000000000000000000A40  queued       turn  you                seat.fe     2027-01-15T11:32:00.000Z
+01KH0000000000000000000A50  hold         hold  source ci          build.done  2027-01-15T11:25:00.000Z
+
+no messages
+
+01KH0000000000000000000A10 is in the session already: it cannot be taken out
+01KH0000000000000000000A20 was given to the session, and whether it got there is not known: it cannot be taken out
+ABCD is not in the queue of fe
+3 messages are not to go to fe any more:
+  01KH0000000000000000000A30  21 min ago  seat review (2.1)  "把登录页的字改大一点，现在太小了"
+  01KH0000000000000000000A40  28 min ago  you  "long word word word word word word word word word word word…"
+  01KH0000000000000000000A50  35 min ago  source ci  "red"
+Take them out?
+
+taken out: 3
+the senders are told
+far is on another computer and is not told
+
+nothing in the queue of fe can be taken out

@@ -836,6 +836,7 @@ export class LocalProcess {
         : new Delivery({
             store,
             messages,
+            takenOut: (line, seat, ids) => this.status?.takenOut(line, seat, ids),
             ...(extra.truncateBytes === undefined ? {} : { truncateBytes: extra.truncateBytes }),
             ...(extra.usage === undefined ? {} : { usage: extra.usage }),
             ...(this.states === null
