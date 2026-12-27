@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { validateRules } from "@fluxvita/batolin-protocol/rules.ts";
-import { cameAlong, cameAlongText, comingAlong, willComeAlong } from "../src/cli/coming-along.ts";
+import {
+  cameAlong,
+  cameAlongText,
+  comingAlong,
+  type Whose,
+  willComeAlong,
+} from "../src/cli/coming-along.ts";
 import type { CommandContext } from "../src/cli/command.ts";
 import type { Client } from "../src/client.ts";
 
@@ -70,17 +76,29 @@ describe("the seats and sources that come along", () => {
       context(() => ROWS.slice(0, 3)),
       "team",
     );
-    const said = (prefix?: string | null) =>
-      willComeAlong(along, "team", "the hub", "en", null, null, prefix);
-    assert.deepEqual(said("d"), [
+    const said = (whose?: Whose) =>
+      willComeAlong(along, "team", "the hub", "en", null, null, whose);
+    assert.deepEqual(said({ prefix: "d" }), [
       "its seats here go on the hub too: dev",
       "these seats do not go along, as their names do not begin with d: waiting (2 messages wait). Once this computer takes part they are no seats here either: their sessions go on without one, and messages that wait for them are DROPPED. To keep those, have them dealt with first (batolin queue team:<seat>)",
     ]);
     assert.deepEqual(said(), ["its seats here go on the hub too: dev, waiting"]);
     // A hub that does not say the prefix: not silent, and none said to go along.
-    const unsaid = said(null);
-    assert.equal(unsaid.length, 1);
-    assert.match(unsaid[0] ?? "", /the prefix this line gave you do not go along.* DROPPED/);
+    const unsaid = said({ prefix: null });
+    assert.equal(unsaid[0], "its seats here: dev, waiting (2 messages wait)");
+    assert.match(unsaid[1] ?? "", /the prefix this line gave you do not go along.* DROPPED/);
+    // Nor when it is not known whose the line is, or what is here: never said to go along.
+    for (const [a, whose] of [
+      [along, "unknown"],
+      [null, "unknown"],
+      [null, { prefix: null }],
+      [null, { prefix: "d" }],
+    ] as const) {
+      const text = willComeAlong(a, "team", "the hub", "en", null, null, whose).join("\n");
+      assert.match(text, /are DROPPED/, JSON.stringify([a !== null, whose]));
+      assert.doesNotMatch(text, /go on the hub too/);
+    }
+    assert.deepEqual(willComeAlong(null, "team", "the hub", "en"), []);
     const refused = (kind: "seat" | "source", reason: string, prefix: string | null) =>
       cameAlongText(
         { registered: [], not_registered: [{ kind, name: "dev", reason }] },

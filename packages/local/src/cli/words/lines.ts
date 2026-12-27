@@ -28,6 +28,9 @@ export const en = {
     "these seats do not go along, as their names do not begin with {prefix}: {names}. Once this computer takes part they are no seats here either: their sessions go on without one, and messages that wait for them are DROPPED. To keep those, have them dealt with first (batolin queue {line}:<seat>)",
   not_by_some_prefix:
     "seats whose names do not begin with the prefix this line gave you do not go along. Once this computer takes part they are no seats here either: their sessions go on without one, and messages that wait for them are DROPPED. To keep those, have them dealt with first (batolin queue {line}:<seat>)",
+  whose_unknown:
+    "whose line {line} is could not be read. If it is another person's, seats whose names do not begin with the prefix it gave you do not go along: once this computer takes part they are no seats here either, their sessions go on without one, and messages that wait for them are DROPPED. To keep those, have them dealt with first (batolin queue {line}:<seat>)",
+  seats_here: "its seats here: {names}",
   with_waiting: { one: "{name} ({n} message waits)", other: "{name} ({n} messages wait)" },
   sources_along: "its sources here go on {at} too: {names}",
   not_by_rules:
@@ -91,6 +94,11 @@ export const zh: Chinese<typeof en> = {
     "db7c09dc",
     "名字不以这条 line 给你的前缀开头的席位，不会一起参加。注意：这台电脑参加以后，它们在这里也不再是席位，会话照常，等着它们的消息会丢掉。不想丢的，先处理完再参加（看有什么：batolin queue {line}:<席位>）",
   ],
+  whose_unknown: [
+    "397a3022",
+    "没能读到 line {line} 是谁的。它要是别人的，名字不以它给你的前缀开头的席位，不会一起参加：这台电脑参加以后，它们在这里也不再是席位，会话照常，等着它们的消息会丢掉。不想丢的，先处理完再参加（看有什么：batolin queue {line}:<席位>）",
+  ],
+  seats_here: ["3f8bdec2", "它在这台电脑上的席位：{names}"],
   with_waiting: ["ee77788b", "{name}（{n} 条在等）"],
   sources_along: ["22914d7e", "它在这台电脑上的来源也会登记到{at}：{names}"],
   not_by_rules: [

@@ -13,6 +13,7 @@ import {
   cameAlong,
   cameAlongText,
   comingAlong,
+  type Whose,
   willComeAlong,
 } from "../coming-along.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
@@ -44,29 +45,30 @@ export const deviceLines: Command = {
 };
 
 /**
- * Of the lines this account may take part in, those of another person, each with this person's prefix
- * there (5.11 `line.available`), null from a hub that does not say it; none where it cannot be asked (the cloud).
+ * Whose each of the lines is that this account may take part in (5.11 `line.available`); a line not
+ * in it, and all where it cannot be asked (the cloud, an older hub, no answer), is not known.
  */
-async function othersLines(
+async function whoseLines(
   ctx: CommandContext,
   client: Client,
   language: Language,
-): Promise<Map<string, string | null>> {
+): Promise<(line: string) => Whose> {
+  const known = new Map<string, Whose>();
   try {
     const params = { operation: "line.available", params: {} };
     const r = await viaHub(ctx, client, "cloud.control", params, language);
-    return new Map(
-      (Array.isArray(r) ? r : []).flatMap(
-        (l: { line?: unknown; view?: unknown; prefix?: unknown }) =>
-          typeof l.line === "string" && l.view === "collaborator"
-            ? ([[l.line, typeof l.prefix === "string" ? l.prefix : null]] as const)
-            : [],
-      ),
-    );
+    for (const l of (Array.isArray(r) ? r : []) as Record<string, unknown>[]) {
+      const { line, view, prefix } = l;
+      if (typeof line !== "string") continue;
+      if (view === "owner") known.set(line, "own");
+      if (view === "collaborator") {
+        known.set(line, { prefix: typeof prefix === "string" ? prefix : null });
+      }
+    }
   } catch (err) {
     if (ctx.signal.aborted) throw err;
-    return new Map();
   }
+  return (line) => known.get(line) ?? "unknown";
 }
 
 /** `device lines add`, its waits replaceable by tests (5.10 device.lines, confirmed). */
@@ -107,10 +109,10 @@ export function deviceLinesChangeCommand(change: "add", deps: WaitDeps = {}): Co
       // Of each line that is new; its rules are the hub's, not known here yet: not said which
       // sources they refuse.
       const along = new Map<string, ComingAlong | null>();
-      const guest = await othersLines(ctx, client, language);
+      const whose = await whoseLines(ctx, client, language);
       for (const l of positionals) along.set(l, await comingAlong(ctx, l));
       for (const [l, a] of along) {
-        for (const text of willComeAlong(a, l, at, language, null, null, guest.get(l)))
+        for (const text of willComeAlong(a, l, at, language, null, null, whose(l)))
           ctx.stderr.write(`${of(l, text, say)}\n`);
       }
       let id: string;
@@ -153,8 +155,9 @@ export function deviceLinesChangeCommand(change: "add", deps: WaitDeps = {}): Co
         seen = here && seen;
         if (!here) continue;
         const c = await cameAlong(ctx, a, l, deps);
-        const prefix = guest.get(l);
-        const mine = prefix == null ? null : { line: l, prefix };
+        const w = whose(l);
+        const mine =
+          typeof w !== "object" || w.prefix === null ? null : { line: l, prefix: w.prefix };
         said.push(
           ...cameAlongText(c, shownUpstream(upstream, out), out, mine).map((text) =>
             of(l, text, result),
