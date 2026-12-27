@@ -159,6 +159,8 @@ describe("what stays", () => {
     result(await h.alice.ch.ask("invite.decline", { line: "team" }));
     assert.match(JSON.stringify(await h.decide(h.alice, fails)), /invite_invalid/);
     assert.deepEqual(await h.state(h.alice, waits), WAITS);
+    const told = h.alice.ch.unasked.filter((f) => f["proposal_id"] === h.id(waits));
+    assert.deepEqual(told, [], "nor is anything said of them");
   });
 
   // Fails if two changes of one line's rules, or of one device's lines, are taken for the same.
