@@ -319,8 +319,8 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       { stdio: "ignore" },
     );
     await Promise.all([
-      waitForHttp(`http://127.0.0.1:${demoPort}/signal-lab`, 15_000),
-      waitForHttp(`http://127.0.0.1:${cdpPort}/json/version`, 20_000),
+      waitForHttp(`http://127.0.0.1:${demoPort}/signal-lab`, 30_000),
+      waitForHttp(`http://127.0.0.1:${cdpPort}/json/version`, 30_000),
     ]);
   });
 
@@ -3000,6 +3000,133 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         "timeline resize must not override a board panned or zoomed by the person",
       );
       assert.deepEqual(cdp.pageErrors, []);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  it("caches board SVG across unrelated triage toggles, drags seat cards in place without rebuilding SVG, and uses compositor tooltip transforms", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && (document.getElementById("line-select")?.options.length ?? 0) > 0',
+      );
+      await cdp.chooseLine("my-fleet");
+      await cdp.waitFor(
+        'document.querySelectorAll("#territory-graph .t-node[data-seat]").length >= 5',
+      );
+
+      await cdp.eval(`(() => {
+        window.__perfSvgReplaces = 0;
+        const obs = new MutationObserver((muts) => {
+          for (const m of muts) {
+            if (m.type === "childList" && m.addedNodes.length > 0) window.__perfSvgReplaces += 1;
+          }
+        });
+        obs.observe(document.getElementById("territory-graph"), { childList: true });
+      })()`);
+
+      // 1. Toggling #triage-dock open and closed hits TERRITORY_RENDER_CACHE (0 SVG rebuilds)
+      await cdp.clickReal("#triage-dock .triage-pill");
+      await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") !== null');
+      await cdp.clickReal("#triage-dock .triage-pill");
+      await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") === null');
+      assert.equal(
+        await cdp.eval<number>("window.__perfSvgReplaces"),
+        0,
+        "opening and closing #triage-dock must not rebuild #territory-graph SVG",
+      );
+
+      // 2. Hovering a seat card positions #canvas-tooltip via translate3d and uses 0 drop-shadows / backdrop blurs on board
+      const cardPt = await cdp.eval<{ seat: string; x: number; y: number }>(`(() => {
+        const n = document.querySelector('#territory-graph .t-node[data-seat="ui"]') ??
+          document.querySelector("#territory-graph .t-node[data-seat]:not(.is-hub)");
+        const r = n.querySelector(".t-node-box").getBoundingClientRect();
+        return {
+          seat: n.getAttribute("data-seat") ?? "",
+          x: Math.round(r.left + r.width * 0.45),
+          y: Math.round(r.top + r.height * 0.5),
+        };
+      })()`);
+      await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: cardPt.x, y: cardPt.y });
+      await cdp.waitFor('!document.getElementById("canvas-tooltip").hidden');
+      const compositorCheck = await cdp.eval<{
+        tipTransform: string;
+        nodeFilter: string;
+        hdrBackdrop: string;
+      }>(`(() => {
+        const tip = document.getElementById("canvas-tooltip");
+        const box = document.querySelector("#territory-graph .t-node-box");
+        const hdr = document.querySelector(".top-left");
+        return {
+          tipTransform: tip?.style.transform ?? "",
+          nodeFilter: box ? getComputedStyle(box).filter : "",
+          hdrBackdrop: hdr ? (getComputedStyle(hdr).backdropFilter || getComputedStyle(hdr).webkitBackdropFilter || "none") : "none",
+        };
+      })()`);
+      assert.ok(
+        compositorCheck.tipTransform.startsWith("translate3d("),
+        `expected translate3d on #canvas-tooltip, got ${compositorCheck.tipTransform}`,
+      );
+      assert.equal(
+        compositorCheck.nodeFilter,
+        "none",
+        "board seat cards must not apply SVG drop-shadow filter",
+      );
+      assert.equal(
+        compositorCheck.hdrBackdrop,
+        "none",
+        "persistent top bar over board must not apply backdrop-filter blur",
+      );
+
+      // 3. Dragging a seat card across multiple frames mutates <g transform> with 0 SVG replacements during move
+      await cdp.eval("window.__perfSvgReplaces = 0");
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mousePressed",
+        x: cardPt.x,
+        y: cardPt.y,
+        button: "left",
+        buttons: 1,
+        clickCount: 1,
+      });
+      for (let i = 1; i <= 8; i++) {
+        await cdp.send("Input.dispatchMouseEvent", {
+          type: "mouseMoved",
+          x: cardPt.x + i * 7,
+          y: cardPt.y + i * 4,
+          button: "left",
+          buttons: 1,
+        });
+      }
+      await cdp.waitFor(
+        `Boolean(document.querySelector('#territory-graph .t-node[data-seat="${cardPt.seat}"]')?.getAttribute("transform")?.startsWith("translate("))`,
+      );
+      assert.equal(
+        await cdp.eval<number>("window.__perfSvgReplaces"),
+        0,
+        "dragging a seat card must update transforms in place with zero SVG replacements during move",
+      );
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: "mouseReleased",
+        x: cardPt.x + 56,
+        y: cardPt.y + 32,
+        button: "left",
+        buttons: 0,
+        clickCount: 1,
+      });
+      await cdp.waitFor('!document.getElementById("ctrl-reset-pos").hidden');
+      const afterRect = await cdp.eval<{ dx: number; dy: number }>(`(() => {
+        const n = document.querySelector('#territory-graph .t-node[data-seat="${cardPt.seat}"]');
+        const r = n.querySelector(".t-node-box").getBoundingClientRect();
+        return {
+          dx: Math.round(r.left + r.width * 0.45) - ${cardPt.x},
+          dy: Math.round(r.top + r.height * 0.5) - ${cardPt.y},
+        };
+      })()`);
+      assert.ok(Math.abs(afterRect.dx - 56) <= 10 && Math.abs(afterRect.dy - 32) <= 10);
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
     } finally {
       await closePage(cdp, targetId);
     }

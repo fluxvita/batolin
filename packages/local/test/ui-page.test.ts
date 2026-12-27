@@ -13016,6 +13016,243 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     }
   });
 
+  it("caches SVG DOM without renderRev, refreshes live callbacks, avoids mousemove reflows, and drags in place", () => {
+    const dom = installFakeDom([
+      "territory-viewport",
+      "territory-graph",
+      "canvas-minimap",
+      "canvas-tooltip",
+      "canvas-meta",
+      "account-rail",
+      "line-badges",
+      "attention-swimlane",
+      "canvas-stage",
+      "ctrl-clear-focus",
+      "ctrl-reset-pos",
+    ]);
+    const prevRaf = (globalThis as Record<string, unknown>)["requestAnimationFrame"];
+    delete (globalThis as Record<string, unknown>)["requestAnimationFrame"];
+    try {
+      const winListeners: Record<string, ((ev: unknown) => void)[]> = {};
+      const win = (globalThis as Record<string, unknown>)["window"] as Record<string, unknown>;
+      win["addEventListener"] = (ev: string, fn: (e: unknown) => void) => {
+        winListeners[ev] ??= [];
+        winListeners[ev].push(fn);
+      };
+      win["removeEventListener"] = (ev: string, fn: (e: unknown) => void) => {
+        winListeners[ev] = (winListeners[ev] ?? []).filter((f) => f !== fn);
+      };
+      const tvp = dom.el("territory-viewport") as unknown as Record<string, unknown>;
+      tvp["clientWidth"] = 1280;
+      tvp["clientHeight"] = 720;
+      let vpRectReads = 0;
+      tvp["getBoundingClientRect"] = () => {
+        vpRectReads += 1;
+        return { left: 0, top: 0, width: 1280, height: 720 };
+      };
+
+      const graph = dom.el("territory-graph");
+      let graphReplaces = 0;
+      const origGraphReplace = graph.replaceChildren.bind(graph);
+      graph.replaceChildren = (...ns) => {
+        graphReplaces += 1;
+        origGraphReplace(...ns);
+      };
+
+      const tip = dom.el("canvas-tooltip");
+      let tipReplaces = 0;
+      const origTipReplace = tip.replaceChildren.bind(tip);
+      tip.replaceChildren = (...ns) => {
+        tipReplaces += 1;
+        origTipReplace(...ns);
+      };
+
+      const objs = new Map<string, Record<string, unknown>>([
+        ["hub", { seat: "hub", user: "alice", host: "claude-code", state: "idle", instance: "i0" }],
+        ["api", { seat: "api", user: "alice", host: "codex", state: "working", instance: "i1" }],
+        ["ui", { seat: "ui", user: "alice", host: "claude-code", state: "idle", instance: "i2" }],
+      ]);
+      const nodeOffsets = new Map<string, { dx: number; dy: number }>();
+      const clickedByFirst: string[] = [];
+      const clickedBySecond: string[] = [];
+      let offsetsCommitted = 0;
+
+      const renderWith = (onSelect: (seat: string) => void) =>
+        renderTerritoryCanvas({
+          doc: dom.doc as never,
+          viewportEl: tvp as never,
+          graphHost: graph as never,
+          minimapEl: dom.el("canvas-minimap") as never,
+          tooltipEl: tip as never,
+          metaEl: dom.el("canvas-meta") as never,
+          accountRailEl: dom.el("account-rail") as never,
+          lineBadgesEl: dom.el("line-badges") as never,
+          swimlaneEl: dom.el("attention-swimlane") as never,
+          stageEl: dom.el("canvas-stage") as never,
+          clearFocusBtn: dom.el("ctrl-clear-focus") as never,
+          resetPosBtn: dom.el("ctrl-reset-pos") as never,
+          objects: objs,
+          line: "my-fleet",
+          rules: { version: 2, star: { hub: "hub" } },
+          messages: new Map(),
+          threads: new Map(),
+          seenPairs: new Set(),
+          localDevice: "desktop",
+          me: "alice",
+          lens: "flow",
+          permActor: "__person__",
+          permDryVerdict: null,
+          showRules: true,
+          activeOnly: false,
+          selectedSeat: null,
+          selectedNodes: new Set(),
+          highlightedThread: null,
+          highlightAccount: null,
+          expandedPools: new Set(),
+          collabVisibility: new Map(),
+          nodeOffsets,
+          getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
+          onPanToSvg: () => {},
+          onInteractionChange: () => {},
+          onOffsetsChanged: () => {
+            offsetsCommitted += 1;
+          },
+          onSelectSeat: onSelect,
+          onClickOperator: () => {},
+          onSelectPermActor: () => {},
+          onInspectAirlock: () => {},
+          onToggleNodeSelect: () => {},
+          onPortConnect: () => {},
+          onTogglePool: () => {},
+          onToggleCollabVis: () => {},
+          onHoverAccount: () => {},
+          onClickAccount: () => {},
+        });
+
+      // 1. Intrinsic render cache hits WITHOUT renderRev and delegates to latest callback closures
+      renderWith((s) => clickedByFirst.push(s));
+      assert.equal(graphReplaces, 1);
+      const svg1 = graph.children[0];
+      assert.ok(svg1 !== undefined);
+
+      renderWith((s) => clickedBySecond.push(s));
+      assert.equal(
+        graphReplaces,
+        1,
+        "identical board inputs must hit TERRITORY_RENDER_CACHE without renderRev",
+      );
+      assert.equal(graph.children[0], svg1);
+
+      const apiNode = dom.findAll(graph, (n) => n.attrs["data-seat"] === "api")[0];
+      assert.ok(apiNode !== undefined);
+      apiNode.listeners["pointerdown"]?.[0]?.({
+        button: 0,
+        clientX: 200,
+        clientY: 200,
+        target: null,
+        stopPropagation: () => {},
+        preventDefault: () => {},
+      } as never);
+      for (const fn of [...(winListeners["pointerup"] ?? [])]) {
+        fn({ button: 0, clientX: 200, clientY: 200, shiftKey: false });
+      }
+      assert.deepEqual(clickedByFirst, []);
+      assert.deepEqual(
+        clickedBySecond,
+        ["api"],
+        "cached SVG must invoke the latest onSelectSeat closure",
+      );
+
+      // 2. 60 consecutive mousemove events measure viewport rect at most once and position via translate3d
+      vpRectReads = 0;
+      tipReplaces = 0;
+      for (let step = 0; step < 60; step++) {
+        apiNode.listeners["mousemove"]?.[0]?.({
+          clientX: 120 + step,
+          clientY: 160,
+        } as never);
+      }
+      assert.equal(tip.hidden, false);
+      assert.ok(
+        vpRectReads <= 1,
+        `expected <= 1 getBoundingClientRect read across 60 mousemoves, got ${vpRectReads}`,
+      );
+      assert.ok(
+        tipReplaces <= 1,
+        `expected <= 1 tooltip replaceChildren across 60 mousemoves, got ${tipReplaces}`,
+      );
+      assert.ok(
+        String(tip.style["transform"] ?? "").startsWith("translate3d("),
+        `expected translate3d tooltip transform, got ${String(tip.style["transform"])}`,
+      );
+
+      // 3. Dragging across 12 pointermove frames translates <g> in place with 0 SVG replacements until drop
+      (svg1 as unknown as Record<string, unknown>)["getBoundingClientRect"] = () => ({
+        left: 0,
+        top: 0,
+        width: Number(svg1.attrs["width"]),
+        height: Number(svg1.attrs["height"]),
+      });
+      const replacesBeforeDrag = graphReplaces;
+      apiNode.listeners["pointerdown"]?.[0]?.({
+        button: 0,
+        clientX: 200,
+        clientY: 200,
+        target: null,
+        stopPropagation: () => {},
+        preventDefault: () => {},
+      } as never);
+      for (let step = 1; step <= 12; step++) {
+        for (const fn of [...(winListeners["pointermove"] ?? [])]) {
+          fn({ clientX: 200 + step * 5, clientY: 200 + step * 3, altKey: true });
+        }
+      }
+      assert.equal(
+        graphReplaces,
+        replacesBeforeDrag,
+        "active pointermove frames must update transforms in place with zero SVG replacements",
+      );
+      assert.equal(apiNode.attrs["transform"], "translate(60 36)");
+
+      for (const fn of [...(winListeners["pointerup"] ?? [])]) {
+        fn({ button: 0, clientX: 260, clientY: 236, shiftKey: false });
+      }
+      assert.equal(offsetsCommitted, 1);
+      assert.deepEqual(nodeOffsets.get("api"), { dx: 60, dy: 36 });
+
+      // Follow-up draw after onOffsetsChanged hits the updated cache with zero extra SVG replacement
+      const replacesAfterDrop = graphReplaces;
+      renderWith((s) => clickedBySecond.push(s));
+      assert.equal(
+        graphReplaces,
+        replacesAfterDrop,
+        "post-drop draw() must hit updated render cache",
+      );
+
+      // 4. Real state mutation invalidates cache immediately even without renderRev
+      objs.set("ui", {
+        seat: "ui",
+        user: "alice",
+        host: "claude-code",
+        state: "blocked",
+        instance: "i2",
+      });
+      renderWith((s) => clickedBySecond.push(s));
+      assert.equal(
+        graphReplaces,
+        replacesAfterDrop + 1,
+        "state change must invalidate render cache",
+      );
+      const uiNode = dom.findAll(graph, (n) => n.attrs["data-seat"] === "ui")[0];
+      assert.ok((uiNode?.attrs["class"] ?? "").includes("st-blocked"));
+    } finally {
+      if (prevRaf !== undefined) {
+        (globalThis as Record<string, unknown>)["requestAnimationFrame"] = prevRaf;
+      }
+      dom.restore();
+    }
+  });
+
   it("guards showOverlaySurface/hideOverlaySurface against same-frame rAF races and cancels active WAAPI animations", () => {
     const dom = installFakeDom(["test-surface", "test-backdrop"]);
     const g = globalThis as Record<string, unknown>;
