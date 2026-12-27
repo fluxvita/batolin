@@ -780,7 +780,7 @@ btl device join --lan 192.168.1.20 --pair -
 
 It asks for the pairing code, and for a new batolin passphrase for that computer. Then it shows your invitation, and asks whether they accept. Enter alone is no: the invitation stays, and `btl invite accept team` accepts it later, `btl invite decline team` turns it down.
 
-A computer that has a line `team` of its own does not take part by that. It says so, and what to run.
+A computer that has a line `team` of its own does not take part by that. It says so, and what to run: `btl device lines add team`. **Seats on it whose names do not begin with `bob-` are no seats any more after that, and messages that wait for them are dropped.** The command lists them, and how many messages wait, before it asks for the passphrase.
 
 ### 9.3 Check that the computer is theirs (on box)
 
@@ -790,7 +790,7 @@ You are told when they have accepted. Ask them, in person or by phone and not th
 btl invite open team --to bob
 ```
 
-The page shows the code of each computer of theirs that you have not checked yet. If it is another one, or a computer they do not know, do not confirm: somebody else may have used their pairing code. Remove the account (9.5) and add them anew.
+The page shows the code of each computer of theirs that you have not checked yet. If it is another one, or a computer they do not know, do not confirm: somebody else may have used their pairing code. Remove the account (9.5) and add them anew; under another name, if it says that `bob` cannot be used again.
 
 Now they have a session take a seat, by saying in it `Join batolin's line team as bob-dev.`, and the seats you opened and theirs reach each other as in section 5.
 
@@ -798,7 +798,13 @@ An OpenCode seat of yours, or a Codex seat without full access, gets messages on
 
 ### 9.4 Open more, or take it back
 
-Which seats may write to each other is in the line's rules (8.6), under `open`, one entry for each direction:
+Which seats may write to each other is in the line's rules (8.6), under `open`, one entry for each direction. Get the rules in effect first: what 9.3 opened is in them, and not in your draft yet.
+
+```sh
+btl rules pull team
+```
+
+Then edit `~/.batolin/lines/team/rules.json`; its `version` has to be 3 or higher:
 
 ```json
 "open": [
