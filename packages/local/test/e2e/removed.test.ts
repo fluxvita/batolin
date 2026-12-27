@@ -87,8 +87,8 @@ describe("an account removed from a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     // Said once as a notice, and as long as the line is there still.
     let told = "";
     await all.wait("maria is told why", async () => {
-      const { stdout, stderr } = await tablet.ok(["status"]);
-      told += stderr;
+      told += (await tablet.ok(["line", "ls"], { answers: [] })).stderr;
+      const { stdout } = await tablet.ok(["status"]);
       return /the line docs is gone from the hub: its owner lan:alice was removed by the hub's administrator\. What is on this computer stays/.test(
         stdout,
       )
