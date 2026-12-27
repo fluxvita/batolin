@@ -3,12 +3,15 @@
 
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { describe, it } from "node:test";
 import { type CommandContext, UsageError } from "../src/cli/command.ts";
 import { followPrinter, status } from "../src/cli/commands/status.ts";
 import { width } from "../src/cli/picker.ts";
 import type { Language } from "../src/cli/words/catalogue.ts";
+import { writeCloudFile } from "../src/cloud/cloud-file.ts";
+import { LAN_PIN, Sandbox, TEST_HOME } from "./helpers.ts";
 
 // Times are given by the clock here.
 process.env["TZ"] = "UTC";
@@ -87,7 +90,7 @@ const WORDS = { title: "官网改版", about: "The new home page." };
 /** What `batolin status` prints in `language`. */
 async function page(
   language: Language,
-  o: { seats?: object[]; words?: object; local?: object } = {},
+  o: { seats?: object[]; words?: object; local?: object; home?: string } = {},
 ): Promise<string> {
   let text = "";
   const client = {
@@ -100,7 +103,8 @@ async function page(
           : (o.words ?? WORDS),
   };
   const ctx = {
-    env: { NO_COLOR: "1" },
+    // Never the data directory of whoever runs this: what it is joined to is said on the page.
+    env: { NO_COLOR: "1", BATOLIN_HOME: o.home ?? join(TEST_HOME, "not-joined") },
     stdout: new PassThrough(),
     stderr: new PassThrough(),
     json: false,
@@ -135,19 +139,32 @@ function followed(language: Language): string {
 describe("batolin status, in both languages", () => {
   // Fails if the page changes in either: read both, side by side (test/fixtures/status.*.txt;
   // BATOLIN_TEST_WRITE=1 writes them anew).
-  it("the page and --follow, as kept", async () => {
+  it("the page and --follow, as kept", async (t) => {
+    const lan = new Sandbox(t).home;
+    writeCloudFile(lan, {
+      ...{ origin: "https://127.0.0.1:7443", device_id: "D".repeat(43), device_name: "box" },
+      ...{ ...LAN_PIN, network_id: Buffer.alloc(16, 0x5a).toString("base64url") },
+    });
     for (const language of ["en", "zh"] as const) {
       const about = (n: number) => seat(`s${n}`, "idle", { about: "x" });
       const parts: [string, string][] = [
         ["the page", await page(language)],
         // The account is gone, or this computer: of what lines it is off, no word beside it (#987).
-        [
-          "a computer the hub no longer takes",
-          await page(language, {
-            ...{ seats: [], words: {} },
-            local: { cloud: { state: "revoked" }, left_lines: LOCAL.left_lines },
-          }),
-        ],
+        ...(await Promise.all(
+          [
+            { what: "a computer the hub no longer takes", home: lan },
+            { what: "one the cloud no longer takes", home: undefined },
+          ].map(
+            async ({ what, home }): Promise<[string, string]> => [
+              what,
+              await page(language, {
+                ...{ seats: [], words: {} },
+                local: { cloud: { state: "revoked" }, left_lines: LOCAL.left_lines },
+                ...(home === undefined ? {} : { home }),
+              }),
+            ],
+          ),
+        )),
         ["a description alone", await page(language, { seats: [], words: { about: "Tools." } })],
         ["a name alone", await page(language, { seats: [], words: { title: "Tools" }, local: {} })],
         [

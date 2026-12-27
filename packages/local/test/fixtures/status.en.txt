@@ -44,6 +44,11 @@ The hub no longer takes this computer: it was revoked, or its account was remove
 line team
 no seats or sources
 
+# one the cloud no longer takes
+The cloud no longer takes this computer: it was revoked, or its account was removed. What is on this computer stays; it exchanges nothing with other computers. To join anew: batolin doctor tells how
+line team
+no seats or sources
+
 # a description alone
 2 messages from your sessions not read, 1 waits for your answer: batolin ui
 1 proposal waits for this device's confirmation: batolin confirm

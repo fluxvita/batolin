@@ -407,6 +407,18 @@ describe("another person's line this user is no longer on (5.0, #984)", () => {
     anew.join(8);
     anew.ending.left(anew.off());
     assert.deepEqual([anew.did, anew.ending.leftLines()], [[], []], "on it again since");
+    // Off it while this computer was off, and on it again since: the notice, the lines, and the
+    // notice once more, the new one's version not pulled yet, then pulled.
+    for (const version of [null, 9]) {
+      const back = world(t);
+      back.join(6);
+      back.ending.left(back.off());
+      back.join(version);
+      back.ending.keep("team");
+      back.ending.left(back.off());
+      assert.deepEqual([back.did, back.ending.leftLines()], [["gone team"], []], `at ${version}`);
+      assert.deepEqual(back.store.cloudLines.joined(), ["team"]);
+    }
     const leaving = world(t);
     leaving.join(6);
     leaving.leaving.add("team");
