@@ -8,6 +8,7 @@ import { PROTOCOL_VERSION } from "@fluxvita/batolin-protocol/limits.ts";
 import { LANGUAGE_ENV } from "../src/cli/language.ts";
 import { COMMANDS, main } from "../src/cli/main.ts";
 import { noticesText, thisDevice, worthTelling } from "../src/cli/notices.ts";
+import { Client } from "../src/client.ts";
 import { writeCloudFile } from "../src/cloud/cloud-file.ts";
 import type { CloudHandler, CloudLink, Link, LinkParams } from "../src/cloud/cloud-link.ts";
 import { helloNotices, parseNotice } from "../src/cloud/notices.ts";
@@ -100,12 +101,54 @@ describe("cloud_notices in hello", () => {
     assert.equal("cloud_notices" in (await again.helloReply({})), false, "shown once");
   });
 
+  // Fails if a client that shows them to nobody is given them, or they count as shown by it; if one
+  // that does not say, an earlier one, is not given them; or if what is no answer passes for one.
+  it("a client that shows them to nobody: kept; one that does not say: as before", async (t) => {
+    const w = await joined(t);
+    const hello = async (client: object) => {
+      const c = await w.sb.raw();
+      t.after(() => c.close());
+      return c.helloReply({ client: { kind: "cli", ...client } });
+    };
+    const unshown = () => w.store.cloudNotices.unshown(DEVICE).length;
+    assert.equal("cloud_notices" in (await hello({ notices: false })), false);
+    assert.equal(unshown(), 2);
+    const wrong = (await hello({ notices: "no" })) as { error?: { code?: string } };
+    assert.equal(wrong.error?.code, "bad_request");
+    // Any connection of this version's, unless it says that it shows them: start's, the page's.
+    const own = { home: w.sb.home, autospawn: false };
+    const quiet = await Client.connect({ client: { kind: "cli" }, ...own });
+    quiet.close();
+    assert.deepEqual([quiet.cloudNotices, unshown()], [[], 2]);
+    assert.equal(((await hello({}))["cloud_notices"] as unknown[]).length, 2);
+    await until(() => unshown() === 0, 5_000);
+  });
+
+  // Fails if a command in no terminal takes them or prints them, or the next one in a terminal does
+  // not say them, once.
+  it("not where nobody reads: kept until a command in a terminal", async (t) => {
+    const w = await joined(t);
+    const run = async (isTTY: boolean, argv: string[]) => {
+      const [stdout, stderr] = [new PassThrough(), Object.assign(new PassThrough(), { isTTY })];
+      const io = { env: { [HOME_ENV]: w.sb.home }, stdin: Readable.from([]), stdout, stderr };
+      assert.equal(await main(argv, { ...io, inHostSession: async () => false }), 0);
+      await new Promise((r) => setImmediate(r));
+      return String(stderr.read() ?? "");
+    };
+    for (const argv of [["line", "ls"], ["--json", "local", "status"], ["status"]]) {
+      assert.doesNotMatch(await run(false, argv), /passkey|notices from/, argv.join(" "));
+    }
+    assert.equal(w.store.cloudNotices.unshown(DEVICE).length, 2);
+    assert.match(await run(true, ["line", "ls"]), /a passkey was registered on your account/);
+    assert.doesNotMatch(await run(true, ["line", "ls"]), /passkey/);
+  });
+
   // Fails if the command line does not write them prominently to standard error, or puts
   // them in --json's standard output.
   it("the command line: on standard error, also with --json", async (t) => {
     const w = await joined(t);
     const stdout = new PassThrough();
-    const stderr = new PassThrough();
+    const stderr = Object.assign(new PassThrough(), { isTTY: true });
     const out: string[] = [];
     const err: string[] = [];
     stdout.on("data", (d: Buffer) => out.push(d.toString()));
