@@ -43,16 +43,16 @@ jobs:
       - name: Install pnpm (package.json packageManager)
         run: npm install --global --no-fund --no-audit "$(node -p 'require("./package.json").packageManager')"
       - run: pnpm install --frozen-lockfile
-      # As in check.yml.
+      # As in check.yml: a release adds its tag to both.
       - name: The tags of earlier releases
         run: |
           for n in 1 2 3 4 5; do
             git fetch --depth=1 https://github.com/fluxvita/batolin.git \
               tag v0.2.0 tag v0.2.1 tag v0.2.2 tag v0.2.3 tag v0.2.4 tag v0.3.0 \
-              tag v0.4.0 && exit 0
+              tag v0.4.0 tag v0.4.1 && exit 0
             sleep $((n * 5))
           done
-          echo "::error::the tags v0.2.0 to v0.4.0 could not be fetched"
+          echo "::error::the tags v0.2.0 to v0.4.1 could not be fetched"
           exit 1
       - name: The tests, in ${{ matrix.days }} days
         env:
@@ -70,7 +70,10 @@ jobs:
           trap right EXIT
           sudo date -s "@$((real + DAYS * 86400))"
           code=0
-          pnpm test || code=$?
+          # What `pnpm test` runs, but all of it, whatever fails: the next run is a week away.
+          pnpm -r --no-bail run test || code=1
+          node --test --import ./scripts/test-stdout.ts --test-concurrency=4 --test-timeout=30000 \
+            --test-force-exit 'scripts/**/*.test.ts' || code=1
           # Set back meanwhile, all of it would have passed for nothing.
           ahead=$((($(date +%s) - $(now)) / 3600))
           echo "the clock was $ahead hours ahead at the end"
