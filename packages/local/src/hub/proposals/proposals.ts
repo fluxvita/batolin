@@ -206,6 +206,8 @@ export interface CollaboratorRemoveParams {
   /** Their name as their provider last gave it, when proposed. */
   name: string | null;
   prefix: string;
+  /** Whose line it is, by stable identifier: who leaves reads it on the page. */
+  owner: string;
   names_released: NameReleased[];
 }
 
@@ -1794,6 +1796,7 @@ export class Proposals {
           user: target,
           name: them.name,
           prefix: c.prefix,
+          owner: stableIdOf(this.o.db, l.owner) ?? "",
           names_released: held.map((n) => ({
             name: n.name,
             kind: n.kind,

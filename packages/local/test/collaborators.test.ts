@@ -190,7 +190,7 @@ describe("collaborator ls, rm; line leave", () => {
       kind: "collaborator.remove",
       params: { line: "ops", user: bob },
     });
-    assert.match(r.texts.at(-1) ?? "", /you have left ops/);
+    assert.match(r.texts.at(-1) ?? "", /you left the line ops/);
     const owner = rig({ "collaborator.list": [{ ...owned, stale: false }] });
     await assert.rejects(
       run(lineLeaveCommand(instant), owner.ctx, ["ops"]),

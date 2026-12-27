@@ -70,7 +70,7 @@ function accountOf(to: unknown, language: Language): string {
  * Submits a proposal and confirms it here, where this command may; the exit code. `failed`: the
  * words for a reason the hub gives when it could not be carried out.
  */
-async function proposeHere(
+export async function proposeHere(
   ctx: CommandContext,
   o: {
     command: string;
@@ -79,7 +79,7 @@ async function proposeHere(
     passphraseFile: unknown;
     /** Said once it is confirmed; of the page that was, when it depends on what was on it. */
     done: string | ((content: Record<string, unknown>) => string);
-    what: "the_invitation" | "taking_back" | "accepting" | "opening";
+    what: "the_invitation" | "taking_back" | "accepting" | "opening" | "taking_off" | "leaving";
     failed?: Partial<Record<string, string>>;
   },
 ): Promise<number> {

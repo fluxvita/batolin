@@ -289,6 +289,56 @@ Proposal pppppppppppppppppppppp: user.remove
   whatever lan:bob adds before you confirm goes as well; if that takes more of what is other people's, nothing is done, and you are shown it first
 proposal pppppppppppppppppppppp, user.remove: the account lan:bob goes, for good
 
+# collaborator.remove: a person taken off a line, with seats and a source there
+Proposal pppppppppppppppppppppp: collaborator.remove
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
+  on the device named:
+  │ "laptop"
+  take lan:bob off the line "ops"; lan:bob is told, not asked
+  their computers take part in it no more, and these seats of theirs go from it: bob-dev, bob-qa
+  these sources of theirs go from it: bob-ci
+  what the line's rules give them, and what was opened to them, is taken out
+  messages between them and others on the line that are not delivered yet are dropped; what was delivered to their computers stays there, and cannot be taken back
+  what is on their computers stays there, and their sessions go on
+  to have them back, invite them again
+proposal pppppppppppppppppppppp, collaborator.remove
+
+# collaborator.remove: a person taken off a line, with nothing there
+Proposal pppppppppppppppppppppp: collaborator.remove
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
+  on the device named:
+  │ "laptop"
+  take lan:bob off the line "ops"; lan:bob is told, not asked
+  their computers take part in it no more; they have no seat on it
+  what the line's rules give them, and what was opened to them, is taken out
+  messages between them and others on the line that are not delivered yet are dropped; what was delivered to their computers stays there, and cannot be taken back
+  what is on their computers stays there, and their sessions go on
+  to have them back, invite them again
+proposal pppppppppppppppppppppp, collaborator.remove
+
+# collaborator.remove: another person's line left, with a seat and a source there
+Proposal pppppppppppppppppppppp: collaborator.remove
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
+  on the device named:
+  │ "laptop"
+  leave the line "ops" of lan:bob, with all your computers
+  these seats of yours are on it no more: alice-dev
+  these sources of yours are on it no more: alice-ci
+  on your computers they stay, with their messages, on a line "ops" of each computer's own; their sessions go on
+  messages between you and others on the line that are not delivered yet are dropped
+  lan:bob is told. To come back you need a new invitation
+proposal pppppppppppppppppppppp, collaborator.remove
+
+# collaborator.remove: another person's line left, with nothing there
+Proposal pppppppppppppppppppppp: collaborator.remove
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
+  on the device named:
+  │ "laptop"
+  leave the line "ops" of lan:bob, with all your computers
+  messages between you and others on the line that are not delivered yet are dropped
+  lan:bob is told. To come back you need a new invitation
+proposal pppppppppppppppppppppp, collaborator.remove
+
 # device.revoke: a device revoked
 Proposal pppppppppppppppppppppp: device.revoke
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15

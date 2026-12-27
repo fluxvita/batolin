@@ -4,6 +4,8 @@ import type { Words } from "../words-list.ts";
 export const words: Words = {
   catalogue,
   saidBy: {
+    "collaborator rm": ["commands/collaborators.ts", "commands/invites.ts"],
+    "line leave": ["commands/collaborators.ts", "commands/invites.ts"],
     "hub user add": ["commands/hub-user.ts", "user-remove-page.ts"],
     "hub user ls": ["commands/hub-user.ts"],
     "hub user remove": ["commands/hub-user.ts", "user-remove-page.ts"],
@@ -15,12 +17,7 @@ export const words: Words = {
     "invite revoke": ["commands/invites.ts"],
   },
   englishStill: {
-    "commands/collaborators.ts": [
-      "collaboratorLs",
-      "collaboratorRmCommand",
-      "lineLeaveCommand",
-      "removal",
-    ],
+    "commands/collaborators.ts": ["collaboratorLs"],
   },
   stays: [
     // What was cut short, for the log: a person is told that it was interrupted.

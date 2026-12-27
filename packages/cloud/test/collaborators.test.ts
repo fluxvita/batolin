@@ -439,6 +439,7 @@ test("collaborator.remove: what it takes away", async (t) => {
     user: "corp:bob",
     name: "User bob",
     prefix: "b-",
+    owner: "corp:alice",
     names_released: [{ name: "b-dev", kind: "seat", device_name: null }],
   });
   const done = await confirm(s.r.cloud, made.proposal_id, s.alice.session, s.alice.authenticator);

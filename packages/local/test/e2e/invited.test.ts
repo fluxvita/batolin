@@ -397,6 +397,116 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     all.done();
   });
 
+  // Fails if a person is taken off a line, or leaves it, without the one who does it being asked
+  // there and shown what goes; if Enter alone does it; if a seat on the person's computer, its
+  // instance or what it had is lost; if a message passes afterwards, or one on its way, their
+  // computer being off, is there when it is back (#983).
+  it("taken off by the owner, their computer on or off; and leaving", {
+    timeout: 300_000,
+  }, async (t) => {
+    const all = devices(t);
+    const [box, laptop] = [all.device("box"), all.device("laptop")];
+    const port = await freePort("127.0.0.1");
+    await localsUp(all, [box, laptop]);
+    await hubUp(all, box, port);
+    await shared(box);
+    const dev = await seat(box, "dev");
+    await paired(all, laptop, `127.0.0.1:${port}`, await added(box));
+    const bodies = async (d: Device, name: string) =>
+      (await d.json<{ message: { body: string } }[]>(["queue", name, "--line", "team"])).map(
+        (e) => e.message.body,
+      );
+    const qa = async () =>
+      (await laptop.json<{ seat: string; instance: string | null }[]>(["status", "team"])).find(
+        (s) => s.seat === "alice-qa",
+      )?.instance;
+    let hers = { env: { BATOLIN_CREDENTIAL: "" } };
+    let n = 0;
+    /** alice is on team with alice-qa, open to dev; a message each way. */
+    const on = async () => {
+      await box.ok(["invite", "create", "team", "--to", "alice", "--open", "dev"], {
+        answers: MINE,
+      });
+      await seesIt(all, laptop);
+      await laptop.ok(["invite", "accept", "team"], { answers: MINE });
+      if (!(await linesOf(laptop)).includes("team")) {
+        await laptop.ok(["device", "lines", "add", "team"], { answers: MINE });
+      }
+      if (n++ === 0) {
+        hers = await all.wait("a seat of hers registered", async () => {
+          const r = await laptop.cli(["seat", "register", "team:alice-qa", "--json"]);
+          if (r.code !== 0) return null;
+          return { env: { BATOLIN_CREDENTIAL: JSON.parse(r.stdout)["credential"] as string } };
+        });
+      }
+      const [there, back] = [`to dev ${n}`, `to alice ${n}`];
+      await all.wait("a message each way", async () => {
+        await laptop.cli(["send", "dev", "-", "--line", "team"], { ...hers, input: there });
+        await box.cli(["send", "alice-qa", "-", "--line", "team"], { ...dev, input: back });
+        return (await bodies(box, "dev")).includes(there) &&
+          (await bodies(laptop, "alice-qa")).includes(back)
+          ? true
+          : null;
+      });
+      return back;
+    };
+    /** She is off it: hers as it was, on a line of her own, and nothing passes. */
+    const off = async (had: string, instance: string | null | undefined) => {
+      await all.wait("off the line, on both", async () => {
+        const names = (await box.json<{ seat: string }[]>(["status", "team"])).map((s) => s.seat);
+        return !(await linesOf(laptop)).includes("team") && !names.includes("alice-qa")
+          ? true
+          : null;
+      });
+      assert.equal(await qa(), instance, "the same instance");
+      assert.ok((await bodies(laptop, "alice-qa")).includes(had), "what waited for it");
+      const late = await box.cli(["send", "alice-qa", "-", "--line", "team"], {
+        ...dev,
+        input: "too late",
+      });
+      assert.notEqual(late.code, 0);
+      assert.ok(!(await bodies(laptop, "alice-qa")).includes("too late"));
+      const { collaborators } = await box.json<{ collaborators: unknown[] }>([
+        ...["collaborator", "ls", "team"],
+      ]);
+      assert.deepEqual(collaborators, []);
+    };
+
+    const first = await on();
+    const kept = await qa();
+    const NOT_NOW = { answers: [{ when: PASSPHRASE, type: "" }] };
+    const not = await box.cli(["collaborator", "rm", "team", "alice"], NOT_NOW);
+    assert.match(not.stderr, /take lan:alice off the line "team"; lan:alice is told, not asked\n/);
+    assert.match(not.stderr, /these seats of theirs go from it: alice-qa\n/);
+    assert.match(not.stderr, /not delivered yet are dropped; .* cannot be taken back\n/);
+    assert.deepEqual(await linesOf(laptop), ["team"], "Enter alone: nothing");
+    const taken = await box.ok(["collaborator", "rm", "team", "alice"], { answers: MINE });
+    assert.match(taken.stdout, /lan:alice is off the line team\n$/);
+    await off(first, kept);
+
+    // Her computer off, a message on its way to it.
+    const second = await on();
+    const before = await qa();
+    await laptop.ok(["local", "stop"]);
+    await box.ok(["send", "alice-qa", "-", "--line", "team"], { ...dev, input: "on its way" });
+    await box.ok(["collaborator", "rm", "team", "lan:alice"], { answers: MINE });
+    await localsUp(all, [laptop]);
+    await off(second, before);
+    assert.ok(!(await bodies(laptop, "alice-qa")).includes("on its way"));
+
+    const third = await on();
+    const last = await qa();
+    const mine = await laptop.cli(["line", "leave", "team"], NOT_NOW);
+    assert.match(mine.stderr, /leave the line "team" of lan:julian, with all your computers\n/);
+    assert.match(mine.stderr, /these seats of yours are on it no more: alice-qa\n/);
+    assert.match(mine.stderr, /they stay, with their messages, .*; their sessions go on\n/);
+    assert.deepEqual(await linesOf(laptop), ["team"], "Enter alone: nothing");
+    const left = await laptop.ok(["line", "leave", "team"], { answers: MINE });
+    assert.match(left.stdout, /you left the line team\n$/);
+    await off(third, last);
+    all.done();
+  });
+
   // Fails if a change of the rules made by hand lets another person's seats in without their owner
   // being shown whose computer it is, with the code it shows; or if that is done without the
   // passphrase.
