@@ -410,12 +410,28 @@ export class DshAdapter {
     const home = ref.host_env?.["DSH_HOME"];
     if (home) this.instanceHomes.set(ref.session_id, home);
     else this.instanceHomes.delete(ref.session_id);
-    this.owned.set(ref.session_id, {
+    this.hold({
       line: ref.line,
       seat: ref.seat,
       instance: ref.instance,
       session_id: ref.session_id,
     });
+  }
+
+  /**
+   * A session is this seat now, so no other is: the one that was is let go of here, not at its next
+   * report, for until then the tool would tell it that it is the seat (#981). An answer that comes
+   * after the seat went on to another (`assigned`) is of an earlier instance: not taken on.
+   */
+  private hold(i: Instance): void {
+    // The local process's own number, after the dot, only grows (4.14 `from`).
+    const number = (x: Instance) => Number(x.instance.split(".")[1]);
+    const others = [...this.owned.values()].filter(
+      (o) => o.session_id !== i.session_id && o.line === i.line && o.seat === i.seat,
+    );
+    if (others.some((o) => number(o) > number(i))) return;
+    for (const o of others) this.owned.delete(o.session_id);
+    this.owned.set(i.session_id, i);
   }
 
   private async tryRequest(op: string, params: Record<string, unknown>): Promise<unknown> {
@@ -551,7 +567,7 @@ export class DshAdapter {
       capabilities: { push: BATCH_PUSH, confirms: false },
     })) as { instance?: string } | undefined;
     if (typeof r?.instance === "string") {
-      this.owned.set(sessionId, {
+      this.hold({
         line: event.line,
         seat: event.seat,
         instance: r.instance,
@@ -1213,7 +1229,7 @@ export class DshAdapter {
         this.reported.delete(p.sessionId);
       } else if (r["joined"] === true) {
         const { line, seat, instance } = r as { line: string; seat: string; instance: string };
-        this.owned.set(p.sessionId, { line, seat, instance, session_id: p.sessionId });
+        this.hold({ line, seat, instance, session_id: p.sessionId });
         this.instanceHomes.set(p.sessionId, p.dshHome);
         this.held.set(p.sessionId, { dshHome: p.dshHome, approval: null });
       }
@@ -1262,7 +1278,7 @@ export class DshAdapter {
         capabilities: { push: PLUGIN_PUSH, confirms: true },
       })) as { instance: string };
       this.claimRefusals.delete(s.sessionId);
-      this.owned.set(s.sessionId, {
+      this.hold({
         line: name.line,
         seat: name.seat,
         instance: result.instance,
