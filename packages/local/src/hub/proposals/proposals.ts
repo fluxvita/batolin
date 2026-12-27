@@ -983,7 +983,6 @@ export class Proposals {
         } catch (err) {
           if (!(err instanceof ControlError)) throw err;
           failure = err;
-          done = [];
           this.o.db
             .prepare(
               // Marked told already, by the confirmation's UPDATE in this transaction.
