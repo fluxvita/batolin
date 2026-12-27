@@ -23,6 +23,8 @@ batolin: !! 2026-12-26T10:00:00.000Z: lan:bob invites you to the line ops: batol
 batolin: !! 2026-12-26T10:00:00.000Z: lan:bob accepted your invitation to ops. Their seats and yours cannot write to each other until you allow it in the line's rules.
 batolin: !! 2026-12-26T10:00:00.000Z: lan:bob declined your invitation to ops
 batolin: !! 2026-12-26T10:00:00.000Z: your invitation of lan:bob to ops was not accepted in time. To ask again: batolin invite create ops --to bob
+batolin: !! 2026-12-26T10:00:00.000Z: lan:bob left your line “ops”
+batolin: !! 2026-12-26T10:00:00.000Z: lan:carol took you off the line “ops”
 batolin: !! 2026-12-26T10:00:00.000Z: the hub's administrator removed the account lan:carol: it no longer takes part in ops, team
 batolin: !! 2026-12-26T10:00:00.000Z: lan:bob confirmed your computer: seats of theirs and yours on ops can write to each other now
 batolin: !! 2026-12-26T10:00:00.000Z: lan:bob accepted your invitation to ops: your seats api, qa-* and theirs can write to each other now

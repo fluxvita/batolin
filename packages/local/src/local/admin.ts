@@ -33,7 +33,7 @@ import type { ResidentProcess } from "./resident.ts";
 import type { RulesStore } from "./rules-store.ts";
 import { type SessionOf, setupCaller } from "./setup.ts";
 import type { ForYou } from "./store/for-person.ts";
-import type { EndingLine, RemovalStep } from "./store/line-removals.ts";
+import type { EndingLine, LeftLine, RemovalStep } from "./store/line-removals.ts";
 import type { NotCleared } from "./store/start-values.ts";
 import type { RunEvent } from "./store/store.ts";
 import type { UndeclaredSeat } from "./undeclared.ts";
@@ -92,6 +92,8 @@ export interface LocalStatus {
   joins_refused?: JoinRefused[];
   /** Operators only: lines removed on another of the user's computers, still here (5.0). */
   ending_lines?: EndingLine[];
+  /** Operators only: another person's lines this user is no longer on, still here (5.0). */
+  left_lines?: LeftLine[];
   /** Seats gone from config.json by hand, still here for a while (4.8). */
   undeclared_seats?: UndeclaredSeat[];
   /** Why the store still has values of start.env that older versions kept (4.8); null: it has none. */

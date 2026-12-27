@@ -63,6 +63,7 @@ const LOCAL = {
   for_you: { unread: 2, questions: 1 },
   cloud: { confirmable: 1 },
   ending_lines: [{ line: "old", by: "laptop", clears_at: Date.parse(LATER) }],
+  left_lines: [{ line: "ops", owner: "lan:bob", at: Date.parse(AT) / 1000 }],
   unclaimed_names: [{ host: "dsh", session_id: "s-2", name: "Team:X", reason: "bad_name" }],
   stopped_removals: [{ line: "gone", after: "cleared", why: "EACCES" }],
   undeclared_seats: [{ line: "team", seat: "was", queued: 2, drops_at: Date.parse("2999-01-01") }],
@@ -139,6 +140,14 @@ describe("batolin status, in both languages", () => {
       const about = (n: number) => seat(`s${n}`, "idle", { about: "x" });
       const parts: [string, string][] = [
         ["the page", await page(language)],
+        // The account is gone, or this computer: of what lines it is off, no word beside it (#987).
+        [
+          "a computer the hub no longer takes",
+          await page(language, {
+            ...{ seats: [], words: {} },
+            local: { cloud: { state: "revoked" }, left_lines: LOCAL.left_lines },
+          }),
+        ],
         ["a description alone", await page(language, { seats: [], words: { about: "Tools." } })],
         ["a name alone", await page(language, { seats: [], words: { title: "Tools" }, local: {} })],
         [

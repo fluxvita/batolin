@@ -52,6 +52,31 @@ export function endingLineText(e: EndingLine, language: Language): string {
   return say("clears_by", { ...its, device: language === "zh" ? quoted(e.by) : inCurly(e.by) });
 }
 
+export interface LeftLine {
+  line: string;
+  owner: string;
+  /** Unix seconds. */
+  at: number;
+}
+
+/** Another person's lines this user is no longer on, still here (local.status `left_lines`, 5.0). */
+export function leftLines(local: { left_lines?: unknown }): LeftLine[] {
+  if (!Array.isArray(local.left_lines)) return [];
+  return local.left_lines.filter(
+    (l): l is LeftLine =>
+      typeof l === "object" &&
+      l !== null &&
+      isName(l.line) &&
+      typeof l.owner === "string" &&
+      Number.isFinite(new Date(l.at * 1000).getTime()),
+  );
+}
+
+export function leftLineText(l: LeftLine, language: Language): string {
+  const its = { line: l.line, user: seen(l.owner), time: when(l.at * 1000) };
+  return sharedWords(language)("off_line", its);
+}
+
 export interface StoppedRemoval {
   line: string;
   /** The last step done: begun, let_go, cleared, undeclared, moved. */

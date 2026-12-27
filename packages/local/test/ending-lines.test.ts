@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
-import type { LineRemovedNotice } from "../src/cloud/notices.ts";
+import type { LineRemovedNotice, OffLineNotice } from "../src/cloud/notices.ts";
 import { COMMAND_GRACE_MS, EndingLines, OWN_REMOVAL_MS } from "../src/local/ending-lines.ts";
 import { ENDING_KEEP_MS } from "../src/local/line-removal.ts";
 import { Store } from "../src/local/store/store.ts";
@@ -81,7 +81,20 @@ function world(t: TestContext) {
       ...over,
     },
   });
+  const off = (over: Partial<OffLineNotice["removed"]> = {}): OffLineNotice => ({
+    ...{ seq: 2, event: "collaborator.removed", at: T0 / 1000, device_name: null, method: null },
+    removed: {
+      line: "team",
+      own: false,
+      version: 7,
+      devices: [ME],
+      account: "lan:alice",
+      ...{ asked_on: null },
+      ...over,
+    },
+  });
   return {
+    off,
     store,
     ending,
     did,
@@ -345,5 +358,64 @@ describe("removed from this computer", () => {
     w.empty();
     w.ending.take(w.notice());
     assert.deepEqual([w.did, w.ending.list()], [[], []]);
+  });
+});
+
+describe("another person's line this user is no longer on (5.0, #984)", () => {
+  const left = [{ line: "team", owner: "lan:alice", at: T0 / 1000 }];
+
+  // Fails if it is not off the line, is not said until a person says otherwise, clears or tells
+  // anything here by itself, or sends what waited for it to a line of that name later; if the day
+  // is when this computer learnt of it; or if it is spoken of as removed by its owner too.
+  it("off it, and said until it is kept, cleared or joined again", async (t) => {
+    const w = world(t);
+    w.join(6);
+    const waited = w.queue();
+    const n = w.off();
+    w.later(ENDING_KEEP_MS * 5);
+    w.ending.left(n);
+    assert.deepEqual(w.did, ["gone team"], "its seats are not told, nothing is cleared");
+    assert.deepEqual([w.ending.leftLines(), w.ending.list()], [left, []]);
+    assert.deepEqual([w.waiting(), w.dropped], [[], [waited]]);
+    await w.ending.check();
+    assert.deepEqual(w.did, ["gone team"]);
+    // Its owner removes the line later: this computer is not among those told, and says it once.
+    w.ending.take(w.notice({ version: 9, owner: false, devices: [] }));
+    assert.deepEqual([w.ending.leftLines(), w.ending.list()], [left, []]);
+    assert.equal(w.ending.keep("team"), true);
+    assert.deepEqual(w.ending.leftLines(), []);
+    assert.equal(w.ending.keep("team"), false);
+  });
+
+  // Fails if the computer the person left from says it, or one whose line of that name is another:
+  // never shared, joined anew since, or being removed.
+  it("only that very line, and only where it is to be said", (t) => {
+    const elsewhere = world(t);
+    elsewhere.join(6);
+    elsewhere.ending.left(elsewhere.off({ devices: ["N".repeat(43)] }));
+    assert.deepEqual([elsewhere.did, elsewhere.ending.leftLines()], [[], []]);
+    // Where they left it themselves: known, for what refuses a message to it, and not said.
+    const here = world(t);
+    here.join(6);
+    here.ending.left(here.off({ own: true, asked_on: ME }));
+    assert.deepEqual([here.did, here.ending.leftLines()], [["gone team"], []]);
+    assert.equal(here.ending.leftOwner("team"), "lan:alice");
+    const own = world(t);
+    own.ending.left(own.off());
+    assert.deepEqual([own.did, own.ending.leftLines()], [[], []], "never shared");
+    const anew = world(t);
+    anew.join(8);
+    anew.ending.left(anew.off());
+    assert.deepEqual([anew.did, anew.ending.leftLines()], [[], []], "on it again since");
+    const leaving = world(t);
+    leaving.join(6);
+    leaving.leaving.add("team");
+    leaving.ending.left(leaving.off());
+    assert.deepEqual([leaving.leaving.size, leaving.ending.leftLines()], [0, []]);
+    const nothing = world(t);
+    nothing.join(6);
+    nothing.empty();
+    nothing.ending.left(nothing.off());
+    assert.deepEqual(nothing.ending.leftLines(), [], "no such line here");
   });
 });

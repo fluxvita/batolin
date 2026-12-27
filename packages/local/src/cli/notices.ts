@@ -71,6 +71,10 @@ function saysOf(
     case "line.removed":
       if (n.account !== "") return say("line_with_owner", { line, account: n.account });
       return device === "" ? say("line_by_owner", { line }) : say("line_removed", { line, device });
+    case "collaborator.left":
+      return say("left_yours", { account: n.account, line });
+    case "collaborator.removed":
+      return say("taken_off", { account: n.account, line });
     case "user.removed": {
       const { lines } = n.notice;
       if (!Array.isArray(lines)) return say("user_removed", { account: n.account, by: ours(by) });
@@ -123,7 +127,9 @@ const ofAnother = (n: Record<string, unknown>) =>
 /** Of others, and nothing done to the person's own account. */
 const ofOthers = (n: Record<string, unknown>) =>
   (n["action"] === "user.removed" && Array.isArray(n["lines"])) ||
-  /^invite\.(?:waiting|opened|accepted|declined|expired)$/.test(plain(n["action"]));
+  /^(?:invite\.(?:waiting|opened|accepted|declined|expired)|collaborator\.(?:left|removed))$/.test(
+    plain(n["action"]),
+  );
 
 /** Text without characters that are not seen as they are (as device names): nothing a
  * terminal would act on, nothing hidden. */

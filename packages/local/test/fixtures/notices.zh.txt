@@ -23,6 +23,8 @@ batolin: !! 2026-12-26T10:00:00.000Z: lan:bob 邀请你参加 line ops：接受�
 batolin: !! 2026-12-26T10:00:00.000Z: lan:bob 接受了你的邀请，参加了 line ops。对方的席位和你的还不能互相发消息，要你在这条 line 的规则里放开
 batolin: !! 2026-12-26T10:00:00.000Z: lan:bob 谢绝了你的邀请，没有参加 line ops
 batolin: !! 2026-12-26T10:00:00.000Z: 你邀请 lan:bob 参加 line ops，对方没有及时接受，邀请过期了。要再邀请：batolin invite create ops --to bob
+batolin: !! 2026-12-26T10:00:00.000Z: lan:bob 退出了你的 line “ops”
+batolin: !! 2026-12-26T10:00:00.000Z: lan:carol 把你从 line “ops” 上移除了
 batolin: !! 2026-12-26T10:00:00.000Z: 中枢的管理员删掉了账号 lan:carol：它不再参加这些 line：ops、team
 batolin: !! 2026-12-26T10:00:00.000Z: lan:bob 确认了你的电脑：对方在 line ops 上的一些席位和你的，现在可以互相发消息了
 batolin: !! 2026-12-26T10:00:00.000Z: lan:bob 接受了你的邀请，参加了 line ops：你的席位 api、qa-* 和对方的现在可以互相发消息了

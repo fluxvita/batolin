@@ -451,7 +451,7 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
       return back;
     };
     /** She is off it: hers as it was, on a line of her own, and nothing passes. */
-    const off = async (had: string, instance: string | null | undefined) => {
+    const off = async (had: string, instance: string | null | undefined, self = false) => {
       await all.wait("off the line, on both", async () => {
         const names = (await box.json<{ seat: string }[]>(["status", "team"])).map((s) => s.seat);
         return !(await linesOf(laptop)).includes("team") && !names.includes("alice-qa")
@@ -472,7 +472,10 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
         input: "too late, back",
       });
       assert.notEqual(back.code, 0);
-      assert.match(back.stderr, /there is no seat dev on line team/);
+      assert.match(
+        back.stderr,
+        /there is no seat dev on line team: this computer takes part in the line of lan:julian no more/,
+      );
       assert.ok(!(await bodies(box, "dev")).includes("too late, back"));
       const seen = await laptop.json<{ seat: string }[]>(["status", "team"]);
       assert.ok(!seen.some((s) => s.seat === "dev"), "dev, no more to be seen");
@@ -480,7 +483,19 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
         ...["collaborator", "ls", "team"],
       ]);
       assert.deepEqual(collaborators, []);
+      // Where she left from it was said already; a session is never told.
+      const said = async (o = {}) => (await laptop.ok(["status"], o)).stdout;
+      const gone =
+        /you take part in the line team of lan:julian no more, since \d{4}-.*line keep team/;
+      if (self) assert.doesNotMatch(await said(), gone);
+      else await all.wait("status says it", async () => (gone.test(await said()) ? true : null));
+      assert.doesNotMatch(await said(hers), gone);
     };
+    /** `d`'s person is told `what`, before any command's own output. */
+    const told = (d: Device, what: RegExp) =>
+      all.wait(`${d.name} is told`, async () =>
+        what.test((await d.ok(["line", "ls"])).stderr) ? true : null,
+      );
 
     const first = await on();
     const kept = await qa();
@@ -492,7 +507,10 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     assert.deepEqual(await linesOf(laptop), ["team"], "Enter alone: nothing");
     const taken = await box.ok(["collaborator", "rm", "team", "alice"], { answers: MINE });
     assert.match(taken.stdout, /lan:alice is off the line team\n$/);
+    await told(laptop, /lan:julian took you off the line “team”/);
     await off(first, kept);
+    assert.match((await laptop.ok(["line", "keep", "team"])).stdout, /team stays/);
+    assert.doesNotMatch((await laptop.ok(["status"])).stdout, /no more, since/);
 
     // Her computer off, a message on its way to it.
     const second = await on();
@@ -513,7 +531,8 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     assert.deepEqual(await linesOf(laptop), ["team"], "Enter alone: nothing");
     const left = await laptop.ok(["line", "leave", "team"], { answers: MINE });
     assert.match(left.stdout, /you left the line team\n$/);
-    await off(third, last);
+    await told(box, /lan:alice left your line “team”/);
+    await off(third, last, true);
     all.done();
   });
 

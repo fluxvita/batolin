@@ -15,6 +15,7 @@
 // line shows (it can run the command line, or change the data directory).
 
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
+import { isStableUser } from "@fluxvita/batolin-protocol/rules.ts";
 import type {
   CloudNotices,
   DeviceToAskOf,
@@ -49,6 +50,8 @@ export const NOTICE_EVENTS: readonly NoticeEvent[] = [
   "invite.expired",
   "invite.opened",
   "user.removed",
+  "collaborator.left",
+  "collaborator.removed",
 ];
 
 /** To a LAN hub's administrator, of a code they gave: whose, and on which device (0053). */
@@ -101,6 +104,43 @@ export interface LineRemovedNotice extends Notice {
     /** Its owner, when the line went with their account (`because`: user_removed, 5.11). */
     account?: string;
   };
+}
+
+/** A collaborator.removed notice as the hub gave it (5.10), before it is kept. */
+export interface OffLineNotice extends Notice {
+  event: "collaborator.removed";
+  removed: {
+    line: string;
+    /** Whether they left by themselves. */
+    own: boolean;
+    /** The line's version from then on. */
+    version: number;
+    /** This user's devices that took part in it. */
+    devices: string[];
+    /** The one they left on, told there already; null: none, or not said. */
+    asked_on: string | null;
+    /** Whose line it is. */
+    account: string;
+  };
+}
+
+function offLine(f: Record<string, unknown>, seq: number, at: number): Notice | string {
+  const { line, version, account, self, devices, asked_on: on } = f;
+  const why = (what: string) => `collaborator.removed ${seq}: ${what}`;
+  if (!isName(line)) return why("line is not a line name");
+  if (typeof version !== "number" || !Number.isSafeInteger(version)) {
+    return why("version is not a whole number");
+  }
+  if (!isStableUser(account)) return why("account is not a user");
+  if (typeof self !== "boolean") return why("self is not true or false");
+  if (!Array.isArray(devices) || devices.some((d) => typeof d !== "string")) {
+    return why("devices is not a list of devices");
+  }
+  const removed: OffLineNotice["removed"] = {
+    ...{ line, own: self, version, account, asked_on: typeof on === "string" ? on : null },
+    devices: devices as string[],
+  };
+  return { seq, event: "collaborator.removed", at, device_name: null, method: null, removed };
 }
 
 function lineRemoved(f: Record<string, unknown>, seq: number, at: number): Notice | string {
@@ -180,6 +220,13 @@ export function parseNotice(f: Record<string, unknown>): Notice | string {
     return `${event} ${seq}: at must be Unix seconds`;
   }
   if (event === "line.removed") return lineRemoved(f, seq, at);
+  if (event === "collaborator.removed") return offLine(f, seq, at);
+  if (event === "collaborator.left") {
+    const { line, account } = f;
+    if (!isName(line)) return `${event} ${seq}: line is not a line name`;
+    if (!isStableUser(account)) return `${event} ${seq}: account is not a user`;
+    return { seq, event, at, device_name: null, method: null, invite: { line, account } };
+  }
   if (event.startsWith("invite.")) {
     const { line, account } = f;
     if (!isName(line)) return `${event} ${seq}: line is not a line name`;
@@ -268,6 +315,8 @@ export interface NoticeKeeperOptions {
    * computer. One it throws for is not kept, so not acknowledged, and is given again.
    */
   lineRemoved?(n: LineRemovedNotice): { own: boolean };
+  /** Acts on a collaborator.removed notice, before it is kept, in the same way (5.0). */
+  offLine?(n: OffLineNotice): void;
   /** Told of each notice kept for the first time (for the run log). */
   kept?(deviceId: string, n: Notice): void;
 }
@@ -285,8 +334,8 @@ export class NoticeKeeper {
 
   /**
    * As a CloudHandler that hears hello before any other: whether the hub numbers its notices anew,
-   * before any of them is looked at; then the line.removed notices in it are acted on before the
-   * lines it names are looked at (5.0).
+   * before any of them is looked at; then the line.removed and collaborator.removed notices in it are
+   * acted on before the lines it names are looked at (5.0).
    */
   readonly first = {
     hello: (reply: Record<string, unknown>): void => {
@@ -295,7 +344,8 @@ export class NoticeKeeper {
       if (!Array.isArray(list)) return;
       for (const f of list) {
         const event = (f as Record<string, unknown> | null)?.["event"];
-        if (event === "line.removed") this.actOn(parseNotice(f as Record<string, unknown>));
+        if (event === "line.removed" || event === "collaborator.removed")
+          this.actOn(parseNotice(f as Record<string, unknown>));
       }
     },
   };
@@ -313,13 +363,18 @@ export class NoticeKeeper {
     this.o.log("cloud: the hub numbers its notices anew: counted from the start here too");
   }
 
-  /** Whether `n` may be kept: a line.removed that could not be acted on may not. */
+  /** Whether `n` may be kept: one to be acted on that could not be may not. */
   private actOn(n: Notice | string): boolean {
-    if (typeof n === "string" || n.event !== "line.removed") return true;
+    if (typeof n === "string") return true;
+    if (n.event !== "line.removed" && n.event !== "collaborator.removed") return true;
     const device = this.o.deviceId();
     if (device !== null && this.o.notices.isKept(device, n.seq)) return true;
-    const notice = n as LineRemovedNotice;
     try {
+      if (n.event === "collaborator.removed") {
+        this.o.offLine?.(n as OffLineNotice);
+        return true;
+      }
+      const notice = n as LineRemovedNotice;
       const { own } = this.o.lineRemoved?.(notice) ?? { own: false };
       notice.removed.own = own;
       return true;
@@ -378,7 +433,7 @@ export class NoticeKeeper {
     }
     if (device === null) return;
     if (!this.actOn(n)) return;
-    if (!this.o.notices.keep(device, n.event === "line.removed" ? keptRemoved(n) : n)) return;
+    if (!this.o.notices.keep(device, n.removed === undefined ? n : keptRemoved(n))) return;
     try {
       this.o.kept?.(device, n);
     } catch (err) {
@@ -418,9 +473,9 @@ export class NoticeKeeper {
   }
 }
 
-/** What is kept of a line.removed notice: not the devices, which are of no use later. */
+/** What is kept of a notice of a line gone: not the devices, which are of no use later. */
 function keptRemoved(n: Notice): Notice {
-  const { line, own, account } = (n as LineRemovedNotice).removed;
+  const { line, own, account } = (n as LineRemovedNotice | OffLineNotice).removed;
   return { ...n, removed: { line, own, ...(account === undefined ? {} : { account }) } };
 }
 
@@ -448,7 +503,7 @@ export interface HelloNotice {
   device_id?: string;
   key?: string;
   first?: boolean;
-  /** line.removed: which line. */
+  /** line.removed, collaborator.*: which line. */
   line?: string;
   /** confirm_key.added: by a reset code. */
   how?: string;
@@ -521,7 +576,7 @@ export function makeNoticeKeeper(
   store: Store,
   link: () => NoticeLink | null,
   log: (line: string) => void,
-  lineRemoved?: NoticeKeeperOptions["lineRemoved"],
+  acts: Pick<NoticeKeeperOptions, "lineRemoved" | "offLine"> = {},
 ): NoticeKeeper {
   return new NoticeKeeper({
     notices: store.cloudNotices,
@@ -532,7 +587,7 @@ export function makeNoticeKeeper(
       return l.request("notice.ack", { seq });
     },
     log,
-    ...(lineRemoved === undefined ? {} : { lineRemoved }),
+    ...acts,
     kept: (_device, n) => store.appendEvent(noticeRunEvent(n, new Date().toISOString())),
   });
 }

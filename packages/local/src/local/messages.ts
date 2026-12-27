@@ -121,6 +121,8 @@ export interface MessagesOptions {
   /** What this device is joined to, as a person is told (deployment.ts); absent: the cloud. */
   upstream?: () => Upstream;
   store: Store;
+  /** Whose `line` was, which this user is no longer on (5.0); null for any other. */
+  leftLine?: (line: string) => string | null;
   rules: RulesSource;
   /** Whether a seat is declared in the local configuration (4.1: such a name exists). */
   policy: Pick<NamePolicy, "isDeclared">;
@@ -554,7 +556,10 @@ export class Messages {
       !underHold &&
       (relay === null || relay.holds(line, inbox) || !relay.named(line, inbox))
     ) {
-      throw new ProtocolError("unknown_name", `there is no seat ${inbox} on line ${line}`);
+      const owner = this.o.leftLine?.(line) ?? null;
+      const why =
+        owner === null ? "" : `: this computer takes part in the line of ${owner} no more`;
+      throw new ProtocolError("unknown_name", `there is no seat ${inbox} on line ${line}${why}`);
     }
     // A hub of an earlier batolin takes neither (0042): a person is told now, and a seat's answer
     // stays here, where its person may read it. Not connected, it is not known: kept, and the

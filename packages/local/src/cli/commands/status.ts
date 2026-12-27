@@ -5,6 +5,7 @@
 
 import type { Client, OpenStream } from "../../client.ts";
 import { AbortedError, RequestError } from "../../client.ts";
+import { type Upstream, upstreamForEnv } from "../../cloud/deployment.ts";
 import type { WildcardStatus } from "../../local/wildcard.ts";
 import { inside, quoted } from "../../names.ts";
 import { comeBack, dayOf, dayText, limitUse, nearStep } from "../../near-limit.ts";
@@ -17,6 +18,8 @@ import { remoteWildcardLine, wildcardLine } from "../doctor-wildcard.ts";
 import {
   endingLines,
   endingLineText,
+  leftLines,
+  leftLineText,
   stoppedRemovals,
   stoppedRemovalText,
   undeclaredSeats,
@@ -29,6 +32,7 @@ import { askLineWords } from "../line-words.ts";
 import { short } from "../names.ts";
 import { waitingOpeningLine, waitingOpenings } from "../opened.ts";
 import { visible } from "../picker.ts";
+import { shownUpstream } from "../proposal-wait.ts";
 import { blockedNote } from "../reply-blocked.ts";
 import {
   duration,
@@ -43,6 +47,7 @@ import { unclaimedNameLine, unclaimedNames } from "../unclaimed-names.ts";
 import { paint, personLooks, type State, signOf } from "../waiting.ts";
 import { waitingInviteLine, waitingInvites } from "../waiting-invites.ts";
 import { type Language, ours } from "../words/catalogue.ts";
+import { sharedWords } from "../words/shared.ts";
 import { type StatusWords, statusWords } from "../words/status.ts";
 import { namesSeat, shown } from "./doctor.ts";
 
@@ -280,7 +285,7 @@ export const status: Command = {
     // waiting for this device's confirmation (4.13), then this device's wildcard seats (4.8).
     const { head, tail } = ctx.json
       ? { head: [], tail: [] }
-      : await localLines(client, objects, ctx.signal, out);
+      : await localLines(client, objects, ctx.signal, out, upstreamForEnv(ctx.env));
     const words = ctx.json ? null : await askLineWords(client, ctx.signal, out);
     const day = dayOf(objects);
     const near = day === null ? null : dayText(day, objects[0]?.line ?? "default", out);
@@ -332,17 +337,19 @@ async function localLines(
   seats: readonly StateObject[],
   signal: AbortSignal,
   language: Language,
+  upstream: Upstream,
 ): Promise<{ head: string[]; tail: string[] }> {
   let s: {
     joins_refused?: unknown;
     ending_lines?: unknown;
+    left_lines?: unknown;
     undeclared_seats?: unknown;
     stopped_removals?: unknown;
     unclaimed_names?: unknown;
     for_you?: unknown;
     invites?: unknown;
     openings?: unknown;
-    cloud?: { confirmable?: unknown };
+    cloud?: { confirmable?: unknown; state?: unknown };
     wildcard_seats?: unknown;
     remote_wildcard_seats?: unknown;
   };
@@ -358,7 +365,12 @@ async function localLines(
     ? (s.remote_wildcard_seats as { line: string; prefix: string }[])
     : [];
   const forYou = forYouLine(s.for_you, language);
+  // Of a computer the hub takes no more, no line is told of beside: none of them goes on (#987).
+  const revoked = s.cloud?.state === "revoked";
+  // At the beginning of a sentence.
+  const at = shownUpstream(upstream, language).replace(/^t/, "T");
   const head = [
+    ...(revoked ? [sharedWords(language)("not_taken", { hub: ours(at) })] : []),
     ...(forYou === null ? [] : [forYou]),
     ...(waiting === null ? [] : [waiting]),
     ...waitingInvites(s).map((i) => waitingInviteLine(i, language)),
@@ -375,6 +387,7 @@ async function localLines(
     tail: [
       ...stoppedRemovals(s).map((r) => stoppedRemovalText(r, language)),
       ...endingLines(s).map((e) => endingLineText(e, language)),
+      ...(revoked ? [] : leftLines(s).map((l) => leftLineText(l, language))),
       ...undeclaredSeats(s).map((u) => undeclaredSeatText(u, language)),
       ...tail,
       ...unclaimedNames(s).map((u) => unclaimedNameLine(u, language)),

@@ -28,7 +28,10 @@ export type NoticeEvent =
   | "invite.expired"
   | "invite.opened"
   /** An account was removed (5.11 "删除账号"): to the administrator, and to owners of its lines. */
-  | "user.removed";
+  | "user.removed"
+  /** Of a person off a line (5.10): to its owner, that they left; to them, on all their devices. */
+  | "collaborator.left"
+  | "collaborator.removed";
 
 /** A notice as the cloud sent it, checked. */
 export interface Notice {
@@ -47,11 +50,14 @@ export interface Notice {
   key?: NoticeKey;
   /** device.added on a LAN hub: which device, by which proposal; an older hub does not say. */
   approval?: NoticeApproval;
-  /** line.removed: which line, and whether it was asked for on this computer (5.10). */
+  /**
+   * line.removed: which line, and whether it was asked for on this computer (5.10).
+   * collaborator.removed: which line, whose, and as `own` whether they left by themselves.
+   */
   removed?: NoticeRemoved;
   /** pair_code.used, reset_code.used, reset_code.spoilt: whose account it is, and the device's check code. */
   pairing?: NoticePairing;
-  /** invite.*: which line, and the other person's account. */
+  /** invite.*, collaborator.left: which line, and the other person's account. */
   invite?: NoticeInvite;
   /** user.removed: which. */
   account?: NoticeAccount;
@@ -341,7 +347,8 @@ export class CloudNotices {
    * say just that.
    */
   approvedHere(n: Notice): boolean {
-    if (n.event === "line.removed") return n.removed?.own === true;
+    if (n.event === "line.removed" || n.event === "collaborator.removed")
+      return n.removed?.own === true;
     const since = this.now() - APPROVAL_RETENTION_MS;
     if (n.event === "confirm_key.added") {
       if (n.key?.first !== true) return false;
@@ -382,11 +389,13 @@ function more(
   json: unknown,
 ): Pick<Notice, "key" | "approval" | "removed" | "pairing" | "invite" | "account"> {
   if (typeof json !== "string") return {};
-  if (event === "line.removed") return { removed: JSON.parse(json) as NoticeRemoved };
+  if (event === "line.removed" || event === "collaborator.removed")
+    return { removed: JSON.parse(json) as NoticeRemoved };
   if (event === "pair_code.used" || String(event).startsWith("reset_code."))
     return { pairing: JSON.parse(json) as NoticePairing };
   if (event === "user.removed") return { account: JSON.parse(json) as NoticeAccount };
-  if (String(event).startsWith("invite.")) return { invite: JSON.parse(json) as NoticeInvite };
+  if (event === "collaborator.left" || String(event).startsWith("invite."))
+    return { invite: JSON.parse(json) as NoticeInvite };
   return event === "device.added"
     ? { approval: JSON.parse(json) as NoticeApproval }
     : { key: JSON.parse(json) as NoticeKey };

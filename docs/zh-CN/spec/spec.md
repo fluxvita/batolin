@@ -890,7 +890,7 @@ flowchart LR
 | 看一条 line 实际生效的规则：有值的键都写出来（没写的上限补上初值），只能靠不写表达的默认逐项说明（4.14 `rules.show`） | `batolin rules show [<line>]` |
 | 让本机进程忘掉一份采用过的规则文件；line 还在时重新写出默认规则文件，这也是回到默认规则的办法（4.15） | `batolin rules forget <line>` |
 | 还没有席位时先建一条 line，生成它的默认规则文件，供人先改规则再开会话 | `batolin line init <line>` |
-| 删除一条 line：本机的席位、队列和规则文件，自己是所有者的连中枢上的一起（决定记录 0047，见下「删除一条 line」）；别的设备上删了的，留在这台设备上当本机的 line。只有操作者能用 | `batolin line remove <line> [--use <line>] [--on-hub]`、`batolin line keep <line>` |
+| 删除一条 line：本机的席位、队列和规则文件，自己是所有者的连中枢上的一起（决定记录 0047，见下「删除一条 line」）；别的设备上删了的、自己不再参加的，留在这台设备上当本机的 line。只有操作者能用 | `batolin line remove <line> [--use <line>] [--on-hub]`、`batolin line keep <line>` |
 | 联网的 line 上把云端的规则拉下来当草稿、把改好的草稿交上去等人确认（5.10） | `batolin rules pull <line>`、`batolin rules push <line>` |
 | 把一条本机的 line 联网：以它的规则文件为第一份规则建 line，这台设备一并参加（5.10 `line.create`）。只有操作者能用 | `batolin line share <line>` |
 | 让这台设备参加或退出一条联网的 line（参加经 5.10 `device.lines`，要人确认；退出本机先生效、不要口令，经 5.10 `device.lines.leave` 补交，决定记录 0035）。只有操作者能用 | `batolin device lines`、`batolin device lines add <line>…`、`batolin device lines remove <line>` |
@@ -1318,6 +1318,7 @@ flowchart LR
     5. `lines/<line>/` 挪到 `<数据目录>/removed/<line>-<时刻>/`，不删；忘掉采用过的规则（同 `rules forget`，不重新写出）。
     6. 记下这条 line 删过了（4.2「删过的 line」），写一条 `line` 运行记录，`action` 为 `removed`。以前的运行记录留着，它不含正文。删的是当前 line 的，换成第 1 步记下的那条；自动清的没有人选，换成 `default`，`status` 在下一次显示时说明一次。
   - **别的设备上删了、轮到这台设备清的**：见 5.0「line 被删除」。这期间 `status` 末尾和 `doctor`（`warning`）写明哪条 line、在哪台设备上删的、哪天清；界面在页面顶部写明同样的，不论正在看哪条 line，并给出留下它的命令（只给命令，不替人执行）。命令自己正要清的（得知后一分钟内到期）不写，除非过了 5 分钟还在。`batolin line remove <line>` 现在就清；`batolin line keep <line>` 留下它，从此是一条平常的本机 line。
+  - **不再参加的别人的 line**（4.14 `left_lines`，5.0「不再是协作者」）：没有到点清掉这回事。`status` 末尾每条一行，`doctor` 报 `info`，只给操作者：从什么时候起（用通知的 `at`）不再参加谁的哪条 line。`line remove` 清掉，`line keep` 留着、不再提。中枢不再接受这台电脑的（吊销了，或者账号删掉了），`status` 开头说这一句，不再说这些 line。
 
 ### 4.14 本机协议
 
@@ -2183,7 +2184,7 @@ flowchart LR
   - 协作者的设备：同样记下、说明，但从不自动清。
   - 这期间人又让这台设备参加了同名的 line（`device lines add`、`line share`），或者执行了 `line keep`：不清了。旧的那条待发出的消息在得知时就去掉，照 4.6 告诉发件的席位，绝不发进新的那条。新旧按 `version` 分：待发出的消息记着排队时这条 line 的 `version`，不大于通知里 `version` 的是旧的；没记着的（升级之前排的）也当旧的退回，不发，也不悄悄丢。
   - 设备正在退出这条 line（`leaving.json`）时它被删了：退出的记录去掉，不再交，本机的照退出的样子留着，不清。
-- **不再是协作者**（`collaborator.remove`，自己离开的和被移除的一样）：这个人的每台设备退出这条 line，照退出处理：席位、实例和队列留在本机自己的同名 line 里，会话不断，本机不清任何东西。为什么没了，由 `collaborator.removed` 通知说明（5.10）；和 `line.removed` 一样先处理通知再看 `lines`，`devices` 里没有这台设备的、`version` 对不上的不动，旧的那条待发出的消息退回发件的席位。这条 line 记进 `local.status` 的 `left_lines`（不放进 `ending_lines`：不认得它的命令行和页面会说成所有者删掉了 line）：`status` 说从什么时候起不再参加谁的 line、本机的都还在，到人执行 `line remove` 或 `line keep`，或者又参加了这条 line 为止。不另给席位发系统通知。
+- **不再是协作者**（`collaborator.remove`，自己离开的和被移除的一样）：这个人的每台设备退出这条 line，照退出处理：席位、实例和队列留在本机自己的同名 line 里，会话不断，本机不清任何东西。为什么没了，由 `collaborator.removed` 通知说明（5.10）；和 `line.removed` 一样先处理通知再看 `lines`，`devices` 里没有这台设备的、`version` 对不上的不动，旧的那条待发出的消息退回发件的席位。这条 line 记进 `local.status` 的 `left_lines`（不放进 `ending_lines`：不认得它的命令行和页面会说成所有者删掉了 line）：`status` 说从什么时候起不再参加谁的 line、本机的都还在，到人执行 `line remove` 或 `line keep`，或者又参加了这条 line 为止。`asked_on` 是这台设备的，照样记下，但不进 `left_lines`，`status` 不说。不另给席位发系统通知。
   - 在那以前，本机的席位发给这条 line 上不在本机的名字，照旧回 `unknown_name`，`message` 里另说明这台电脑不再参加那条 line：不说的话，像是对方的席位没了。
 - **参加时已经在的席位和来源**：设备参加一条 line（`line share`，或者第一次、再一次 `device lines add`）时，这条 line 上本机已经有的，不论怎么来的（按会话名认领的、`seat register` 的、凭据登记的、通配声明派生的），都由本机进程登记到控制面，不要人或会话重做一遍。
   - 登记哪些：有活着的实例的，或者队列里还有没结束的消息的席位；登记过的来源。没有实例、队列也空的旧席位只留着本机的记录，等它再有实例时登记，免得早就不用的名字占住共享的 line。
@@ -2597,7 +2598,7 @@ sequenceDiagram
 - `line.removed` 也是这样一条通知（决定记录 0047）：`{"event":"line.removed","at":…,"line":…,"version":<删掉时的 `version`>,"proposal_id":…,"by":<确认所在的设备名|null>,"owner":true|false,"devices":[…]}`，管理员删除账号带走的另有 `"because":"user_removed","account":"lan:<名字>"`（5.11「删除账号」）。给所有者的全部设备，`owner` 为 `true`；给每位协作者的全部设备，`owner` 为 `false`，这一份的 `by` 为 `null`。`devices` 是执行那一刻参加着这条 line 的、属于收通知的那个用户的设备标识。设备照 5.0「line 被删除」处理。旧设备不认识它（见下），只看得到 `lines.changed`：line 回到本机，不清。
 - 协作者离开了一条 line，或者被移除（`collaborator.remove` 执行时，在同一个事务里记下）：
   - 给所有者的全部设备：`{"event":"collaborator.left","at":…,"line":…,"account":<离开的人的稳定标识>}`，只在他自己离开时有；所有者自己移除的不通知所有者。
-  - 给那个人的全部设备：`{"event":"collaborator.removed","at":…,"line":…,"version":<执行之后的 `version`>,"account":<所有者的稳定标识>,"self":true|false,"devices":[…]}`。`self` 为真是自己离开。`devices` 是执行那一刻参加着这条 line 的、他的设备标识，自己离开时不含确认的那一台（人刚在那里做完，不用再说）。设备照 5.0「不再是协作者」处理；命令行只在 `self` 为假时把它当通知提示。
+  - 给那个人的全部设备：`{"event":"collaborator.removed","at":…,"line":…,"version":<执行之后的 `version`>,"account":<所有者的稳定标识>,"self":true|false,"devices":[…],"asked_on":<设备标识|null>}`。`self` 为真是自己离开。`devices` 是执行那一刻参加着这条 line 的、他的设备标识；`asked_on` 是自己离开时交这份提案的那一台，别的时候为 `null`：人刚在那里做完，那台的 `status` 不再说。设备照 5.0「不再是协作者」处理；命令行只在 `self` 为假时把它当通知提示。
   - 只告诉这两个人，不告诉 line 上别的参加的人；不写对方在别处的任何东西。删除账号带走的（5.11「删除账号」）不发这两种：所有者收到的是 `user.removed`，那个人的设备已经吊销。
 - 设备收到不认识的通知（带 `seq` 和 `at` 的）：记下、照常确认、不显示、不报错，后面的通知不受影响。新的种类因此可以只加不改。
 - 每条通知带一个按用户递增的 `seq`。设备记下之后回 `notice.ack`（参数 `seq`：已经记下的连续的最大序号）；云端按设备记一个游标，只在收到确认时推进，没确认的在下一次 `hello` 的 `notices` 里再给，设备按 `seq` 去重。云端保留一条通知，直到这个用户所有设备的游标都越过它，最长 90 天（和离线上限一致：离线更久的设备反正要重新登记）。
