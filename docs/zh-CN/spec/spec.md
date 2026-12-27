@@ -1124,6 +1124,7 @@ flowchart LR
 - **会话把自己登记成席位**：`batolin seat register [<line>:]<名字>`。写了 `<line>:` 就登到那条 line 上（连本机进程时 `hello` 带这个 line）；同时又经 `--line` 或 `BATOLIN_LINE` 给了另一条 line 时是用法错误（退出码 `2`），一样时照常；不写时，未认领的会话落在 `default`（当前 line 只对操作者生效）。这是会话成为席位的另一条路，不必请人改会话名：登记时会话名是什么都行；之后人把会话名改成另一个 `<line>:<席位>` 时跟随（4.2），会话结束时照 4.1 处理。只认得出是哪种宿主、认不出是哪一个会话的（4.2），登记不了，提示改用这种宿主的认领办法（dsh 是把会话标题改成 `<line>:<席位>`）。line 不存在时不建，和 `batolin join` 一样列出已有的，要新建加 `--new-line`；操作者在交互终端里执行的，问一次。`default` 每台设备都有（4.2），不算不存在；当前 line（4.13「当前 line」）也不算，哪怕上面还什么都没有：它是特意选定的。
 - **协作者的几条命令**（`invite create`、`invite revoke`、`invite ls`、`invite accept`、`invite decline`、`invite open`、`collaborator ls`、`collaborator rm`、`line leave`）：只有操作者能用，会话里执行回 `not_allowed`，`batolin guide` 里不写；这道限制和 4.2 的认定一样是护栏。真正拦住这些提案的，是人在网页上用通行密钥确认（5.1），以及云端对提案的检查（5.10），后者是边界。
   - `invite create`、`collaborator rm` 和 `line leave` 经 `cloud.propose` 交提案（5.10 的 `invite.create`、`collaborator.remove`）。局域网中枢上当场确认：显示确认页，要口令，只按回车是「现在不」，什么都不变；公网部署上打印确认地址，之后和 `rules push` 一样用 `cloud.proposal` 等到结果：默认一直等，`--timeout` 可以改，超时退出码 `3`；`rejected`、`expired`、`failed`、`cancelled` 的退出码 `1`，带上状态和原因；被中断时 `130`；`--json` 的输出同 `device reset-key`。
+  - **提案的结果怎么说**（交提案的命令和 `batolin confirm` 都一样）：`cancelled`、`reason` 为 `superseded` 的，要看这边要的东西有没有得到。得到了的（`collaborator.remove`、`invite.open`、`invite.revoke`、`user.remove`、`device.approve`、`device.revoke`、`line.remove`）不算失败：说「这件事已经由另一份提案做完了」，退出码 `0`，`--json` 是 `{state: "cancelled", reason: "superseded", proposal_id}`，一直在等结果的命令照已经做成的往下走。没有得到的退出码 `1`，不往下走：`invite.create`（放开的席位、叫不叫得醒可能和这一份不同）说这个人已经由另一份提案邀请了，这一份没有执行，到 `batolin invite ls` 看现在生效的；`user.add`、`user.reset`（码只在确认的那边显示过）说码在那边显示过，要新的码执行哪条命令。`invite.accept` 只让接受它的那台电脑参加：这台电脑已经参加了那条 line 的，算得到了；没有的退出码 `1`，说邀请已经在另一台电脑上接受了、这台还没有参加，要参加执行 `batolin device lines add <line>`。`reason` 为 `collaborator_gone` 的说对方已经不在这条 line 上了，什么都没有变，退出码 `1`。`failed` 的把常见的 `reason` 说成人话，并说明什么都没有变；不认得的原样给出代号，`--json` 里总有代号。
   - `invite create`：`--prefix` 必填，要合名字的语法；`--bind` 是稳定的用户标识（`<提供方 id>:<账号标识>`，第一个冒号两边都不能为空），命令行不替人把用户名或邮箱解析成标识，要按名字找人用网页；`--expires` 是时长，写成整数加单位 `h` 或 `d`（例如 `12h`、`7d`），换算成 `expires_in` 的秒数，要在 1 小时到 30 天之间（5.10 `invite.create`），不写时是网页的默认（7 天）。这几项不合格都是用法错误（退出码 `2`），不交给云端，和 `device join` 的 `--name` 一样。打印确认地址时，绑定的用户只打印稳定标识，不把人输入的东西说成核实过的名字；名字由确认页按 `bind_shown` 显示。邀请链接只在确认之后的结果页上出现，命令行拿不到，也不打印（5.10）；确认之后命令行提示去那一页复制链接。邀请的列表和作废只在网页上（5.10 `invite.revoke`）。
   - **局域网中枢上的 `invite`**（5.11「邀请」）：
     - `create`：`--to` 必填，写账号的名字；`--prefix` 不写时用名字加 `-`，名字里的 `.` 换成 `-`；`--expires` 同上。用了 `--bind` 的是用法错误，指向 `--to`；公网部署上用了 `--to` 的指向 `--bind`。`--open` 可以重复，写我的一个席位名，或者以 `*` 结尾的前缀；`--wake` 只和 `--open` 一起用。在终端里没写 `--open` 的，分开问两件事：我的哪些席位可以和他的互发（列出这条 line 上我的席位来选，默认一个都不选）；选了的，再问互发的消息能不能唤醒对方的席位（默认不能）。不在终端里没写就是不放开。前缀已经有人用的（`name_taken`），请人用 `--prefix` 另给一个。确认之后写明：对方在自己的电脑上会看到，用 `batolin invite accept <line>` 接受；现在两边的席位还不能互发。
@@ -2487,7 +2488,16 @@ sequenceDiagram
   - 验证：`clientDataJSON.type` 是 `webauthn.get`；挑战、`origin` 精确匹配；`rpIdHash` 是依赖方标识的哈希；UP、UV 标志都在；签名对得上登记时的公钥；签名计数为 0 表示认证器不支持计数，不比较，不为 0 而倒退了拒绝这次确认，并通知这个用户的所有设备（`passkey.counter_regressed`）。
 - **提案**：每一项要人确认的操作是一份提案（5.1）。提案创建之后不能改，要改就是一份新提案。提案的内容是这个对象按 RFC 8785（JCS）规范化之后的字节：`{v, proposal_id, kind, params, initiator, created, exp, origin}`，`initiator` 是 `{user, device, device_name}`（`user` 是发起人的稳定标识，4.15 `grants` 的 `<提供方 id>:<账号标识>`，局域网上是 `lan:<名字>`，只用于显示：谁能确认、执行时以谁的身份，看控制面自己记下的发起用户，不看内容；在网页上发起的，`device`、`device_name` 为 `null`；`device_name` 是创建提案那一刻这台设备的名字），`origin` 是云端的地址，`created`、`exp` 是 Unix 秒数的整数。`exp` 是 `created` 加 15 分钟（初值），网页上发起的和设备交的一样；设备交的提案另取它 JWS 里的 `exp` 和这个两者较早的；`device.approve` 取它那个设备码的过期时刻（`expires_in`）。确认页只从这份对象渲染，执行也只用这份对象，不按执行时的实时状态另算。`proposal_id` 是随机的，不可猜。确认页只给能确认它的用户看，别的登录用户拿到地址也看不到内容。
 - **确认**：WebAuthn 的挑战是 `SHA-256("batolin-confirm-v1" ‖ 0x00 ‖ 内容的 SHA-256 ‖ 随机数)`。随机数至少 128 位，存在云端，和（提案，网页会话）绑定，只能用一次，初值 5 分钟过期，验证时原子地消耗。核对通过之后提案从 `pending` 原子地变成 `confirmed`，只执行一次；变成 `confirmed` 和执行在同一个事务里。人也可以在确认页上拒绝，提案变成 `rejected`。
-- 提案的状态：`pending`；`confirmed`（人确认了，已经执行）；`rejected`（人拒绝了）；`expired`（过期还没确认）；`failed`（人确认了，但执行时失败，整体回滚，什么都没改变；例如 `line.create` 的名字在确认时已经被占了，`device.lines` 执行时确认的人已经不是那条 line 的所有者）；`cancelled`（发起的设备被吊销了，或者用户的通行密钥被重置了，还没确认的提案作废）。`failed` 和 `cancelled` 带 `reason`：`failed` 的是执行时遇到的错误码（例如 `line_taken`、`not_allowed`），`cancelled` 的是 `initiator_revoked`、`passkey_reset`、`line_removed`（它说的那条 line 删掉了），局域网中枢上另有 `hub_moved`（移交时作废，5.11）、`join_rejected`（加入请求被 `join.reject` 清掉，对应的 `device.approve` 作废，5.11）、`join_superseded`（同一台设备又来加入，旧的那份作废，5.11）。确认页显示状态和原因。
+- 提案的状态：`pending`；`confirmed`（人确认了，已经执行）；`rejected`（人拒绝了）；`expired`（过期还没确认）；`failed`（人确认了，但执行时失败，整体回滚，什么都没改变；例如 `line.create` 的名字在确认时已经被占了，`device.lines` 执行时确认的人已经不是那条 line 的所有者）；`cancelled`（发起的设备被吊销了，或者用户的通行密钥被重置了，还没确认的提案作废）。`failed` 和 `cancelled` 带 `reason`：`failed` 的是执行时遇到的错误码（例如 `line_taken`、`not_allowed`），`cancelled` 的是 `initiator_revoked`、`passkey_reset`、`line_removed`（它说的那条 line 删掉了）、`superseded`（同一件事已经由另一份提案做完了，见下）、`collaborator_gone`（它说的那个人已经不在那条 line 上，见下），局域网中枢上另有 `hub_moved`（移交时作废，5.11）、`join_rejected`（加入请求被 `join.reject` 清掉，对应的 `device.approve` 作废，5.11）、`join_superseded`（同一台设备又来加入，旧的那份作废，5.11）。确认页显示状态和原因。
+- **同一件事只做一次**：一份提案确认并执行成功时，在同一个事务里，同一个用户还在 `pending` 的、说的是同一件事的提案落成 `cancelled`，`reason` 为 `superseded`。留着它们，之后再确认就会再做一次：例如把移除过、又请回来的人再移除一次。种类相同、对象也相同的才算同一件事：
+  - `collaborator.remove`、`invite.create`、`invite.open`：line 和人（不绑定人的邀请不算，它们各是各的）；
+  - `invite.revoke`、`invite.accept`：`invite_id`；
+  - `user.add`、`user.reset`、`user.remove`：账号名；
+  - `device.approve`、`device.revoke`：设备标识，不看名字；
+  - `line.remove`：line。
+  - 别的种类不算：两份 `line.rules`、`device.lines` 可以不一样，各有自己的比较（`base`）；`hub.handover` 有自己的结束办法。
+  - `collaborator.remove` 执行之后（被移除，或者自己离开），这条 line 上关于这个人的，不论是谁交的：别的 `collaborator.remove` 同样落成 `superseded`，`invite.open` 落成 `cancelled`，`reason` 为 `collaborator_gone`。`invite.create` 留着：它可能正是请这个人回来的。
+  - 执行失败的什么都不撤。撤掉的照常告诉交它的设备（`proposal.decided`），待确认的数目随即少掉。
 - 提案种类，每一种只能从写明的地方发起：
 
 | 种类 | 从哪里发起 | 谁能确认 | 参数 |
@@ -2527,7 +2537,7 @@ sequenceDiagram
 - `device.lines`：列表里每一条 line，设备归属的用户都必须是所有者，或者是这条 line 的协作者（6.1），否则提交时就回 `not_allowed`。`base` 是交的一方当时看到的这台设备参加的列表（设备交的取它的 `local.status` 的 `cloud.lines`，网页建的取页面打开时的），网页和设备交的都要带。提案内容里没有 `base` 的，确认时一律以 `lines_changed` 失败，不整表替换。执行时在同一个事务里比较：这台设备当前参加的列表和 `base` 不同（按集合比，不看顺序），整份落成 `failed`，`reason` 为 `lines_changed`，什么都不改；人看到之后按当前的列表重新交。确认页除了完整的列表，另列两栏：「将加入」（在 `lines`、不在 `base` 里的）和「将退出」（在 `base`、不在 `lines` 里的），退出一栏写明那条 line 上这台设备的名字会被注销。设备退出一条 line 时，它在这条 line 上拥有的名字按 5.0 注销：订阅一并删除，中继里发给它们的消息清空。
 - `line.remove`（决定记录 0047）：交的设备的用户不是这条 line 的所有者，或者没有这条 line，都回 `not_allowed`，不加区分；交的设备不必参加着它。云端创建提案时加上：`devices_shown`，参加着的、所有者自己的每台设备 `[{device, name}]`；`collaborators_shown`，`[{user, name, prefix, devices}]`，`devices` 是他参加着的设备有几台，不给名字和标识（6.2）；`names_released`，会注销的名字。设备自己带了这些的，回 `bad_request`。确认页列出它们，写明后果：规则和名字都没了，撤不回；这个用户自己的设备 7 天后清掉它们上面的席位和队列，协作者的设备只退出；line 名可以再用。
   - 执行时在同一个事务里：确认的人仍是所有者，否则 `failed`，`reason` 为 `not_allowed`；所有者自己的设备和提案里的不同（按集合比），或者协作者、哪一位参加着的台数不同，`failed`，`reason` 为 `lines_changed`，重新交一次，免得删掉人没看到的。名字变了不算，席位随时在变。
-  - 然后：全部名字、前缀持有、订阅注销；中继里这条 line 的项连正文一起清掉，还没推过的给发件设备排 `msg.rejected`（`reason` 为 `unregistered`），同设备退出；还开着的邀请、入站通道作废；协作者名单、规则、参加的列表删掉；还在 `pending` 的、只关于这条 line 的提案（`line.rules`、`invite.create`、`collaborator.remove`、别的 `line.remove`）落成 `cancelled`，`reason` 为 `line_removed`；`device.lines` 的照 `base` 比较，以 `lines_changed` 失败。提交之后给参加着的设备推 `lines.changed`，并记下 `line.removed` 通知。
+  - 然后：全部名字、前缀持有、订阅注销；中继里这条 line 的项连正文一起清掉，还没推过的给发件设备排 `msg.rejected`（`reason` 为 `unregistered`），同设备退出；还开着的邀请、入站通道作废；协作者名单、规则、参加的列表删掉；还在 `pending` 的、只关于这条 line 的提案（`line.rules`、`invite.create`、`collaborator.remove`）落成 `cancelled`，`reason` 为 `line_removed`，别的 `line.remove` 是 `superseded`；`device.lines` 的照 `base` 比较，以 `lines_changed` 失败。提交之后给参加着的设备推 `lines.changed`，并记下 `line.removed` 通知。
   - 名字随即可以再用。之后建的同名 line，`version` 和各个名字的持有代号都接着删掉的那条往上，不从头开始（控制面为此留着删掉的 line 的名字、最后的 `version` 和各名字最后的持有代号，不留别的）：离线很久的设备靠它们看出这是另一条，不会接着用旧的缓存，也不会收到旧持有者的东西。
 - **同一条 line 上的这几种执行互斥**：`line.rules`、`invite.accept`、`collaborator.remove` 执行时都要读协作者名单和规则、再改其中之一，同一条 line 上的这些执行必须一个接一个（例如都放在同一时刻只允许一个的写事务里，或者都先锁住同一行 line 记录），免得两个都通过检查、都提交（写偏斜）。
 - **前缀不重叠**：「重叠」同 4.15 `devices` 的判断（两个确切的名字相同、确切的名字被前缀匹配到、一个前缀以另一个开头）。一位协作者的前缀不能与这条 line 上已经登记的名字、别的协作者的前缀、还有效的邀请的前缀、规则里 `grants` 和 `open` 之外引用到的名字和前缀（包括主题里写出的字面席位名，见「交给控制面的规则」）、`open` 里所有者一侧的名字和前缀重叠。`invite.create` 和 `invite.accept` 执行时都对照当时的规则和名单查，不符时落成 `failed`，`reason` 为 `name_taken`；`line.rules` 执行时也对照当时的名单再查一遍（见 `line.rules`）。
@@ -2693,6 +2703,8 @@ sequenceDiagram
 | `rules_changed` | 改规则的提案所基于的 `rules_version` 已经不是当前的（`line.rules`）；提交时是请求的错误码，确认时是 `failed` 的 `reason`。局域网中枢上，邀请里选的放开放不进当前的规则时也是它（5.11「放开」）。4.14 里也有它 |
 | `devices_changed` | 局域网中枢：确认 `invite.open`，或者新放开某个用户的 `line.rules` 时，那个账号有了页面上没列过的设备（`failed` 的 `reason`，5.11「放开」） |
 | `name_kept` | 局域网中枢：`user.remove` 提交之后，那个名字变成不能再给别人用的了（`failed` 的 `reason`，5.11「删除账号」） |
+| `superseded` | 同一件事已经由另一份提案做完了（`cancelled` 的 `reason`，5.10「同一件事只做一次」） |
+| `collaborator_gone` | 提案说的人已经不在那条 line 上（`cancelled` 的 `reason`，5.10「同一件事只做一次」） |
 | `user_removed` | 局域网中枢：提案只关于一个账号，而那个账号被删掉了（`cancelled` 的 `reason`，5.11「删除账号」） |
 | `lines_changed` | 设备参加的 line 在 `device.lines` 提交之后变了（`failed` 的 `reason`，5.10 `device.lines`）；或者 `line.remove`、`user.remove` 提交之后，要删的 line、参加它的设备或者协作者变了（`user.remove` 只算会多带走别人的东西的，5.11「删除账号」） |
 
@@ -2880,7 +2892,7 @@ sequenceDiagram
   4. 发给他的邀请作废，不论等着接受还是接受了在等认人（「放开」）；他发出的已经随第 2 步作废。「认过」的记录里，他认过的、别人认过他的设备的，都删掉。
   5. 还没确认的提案，**由他确认的，和参数里指着这个账号或者他的设备的，都落成 `cancelled`**，`reason` 为 `user_removed`。免得它们挂在别人的待办里，确认了又做不成。照种类的全表（5.10、本节）：
      - 由他确认的，不论哪一种。
-     - 指着他或者他的设备的：`invite.create`（绑定他）、`invite.open`、`invite.revoke`、`collaborator.remove`、`device.rejoin`、`hub.handover`（目标是他的设备）、`user.add`、`user.reset`、别的 `user.remove`。
+     - 指着他或者他的设备的：`invite.create`（绑定他）、`invite.open`、`invite.revoke`、`collaborator.remove`、`device.rejoin`、`hub.handover`（目标是他的设备）、`user.add`、`user.reset`；别的 `user.remove` 是 `superseded`（5.10「同一件事只做一次」）。
      - 别人的 `line.rules`、`line.create`、`line.remove` 里提到他的，照旧留着：它们还关于别的，确认时照自己的规则核对，合不上的落成 `failed`。
      - 其余的（`device.approve`、`device.revoke`、`device.lines`、`invite.accept`）总是由设备归属的那个人或者被邀请的人确认，在第一类里。`join_key.issue`、`passkey.add`、`passkey.remove` 局域网上没有。
   6. 账号从名单里去掉。吊销过的设备指纹留着，那些密钥不能再加入。

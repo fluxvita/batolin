@@ -44,6 +44,42 @@ const offline = () => {
   throw new RequestError({ code: "offline", message: "not connected" });
 };
 
+// Fails if a command that waits takes the same done by another for a failure, or says nothing of it (#1021); or
+// if any other end of one made void passes for done.
+it("done by another meanwhile: said, and the command goes on", async () => {
+  let said = "";
+  const client = (reason: string) =>
+    ({ request: async () => ({ state: "cancelled", reason }) }) as unknown as Client;
+  const ctx = {
+    env: { BATOLIN_HOME: join(TEST_HOME, "not-joined") },
+    signal: new AbortController().signal,
+    stderr: { write: (text: string) => (said += text) },
+  } as unknown as CommandContext;
+  const o: WaitOptions = { language: "en", what: "it", unchanged: "as before", ms: 0 };
+  await waitForProposal(ctx, client("superseded"), "p", o);
+  assert.equal(said, "batolin: this was done already, by another proposal\n");
+  await assert.rejects(waitForProposal(ctx, client("collaborator_gone"), "p", o), {
+    code: "cancelled",
+  });
+  // Accepted on another computer: this one takes part, or does not.
+  const accepted = (lines: string[]) =>
+    ({
+      request: async (op: string) =>
+        op === "local.status" ? { cloud: { lines } } : { state: "cancelled", reason: "superseded" },
+    }) as unknown as Client;
+  const accept = { ...o, kind: "invite.accept", line: "team" };
+  await waitForProposal(ctx, accepted(["ops", "team"]), "p", accept);
+  await assert.rejects(waitForProposal(ctx, accepted(["ops"]), "p", accept), {
+    code: "cancelled",
+    message:
+      /this one does not take part yet\. To have it take part: batolin device lines add team$/,
+  });
+  const invite = { ...o, kind: "invite.create", who: "lan:bob" };
+  await assert.rejects(waitForProposal(ctx, client("superseded"), "p", invite), {
+    code: "cancelled",
+  });
+});
+
 // Offline, another device may have confirmed it, which this one cannot know: nothing may be said
 // of how things stand on the hub ("the device is not revoked").
 describe("waiting for a proposal while the hub cannot be reached (4.13)", () => {

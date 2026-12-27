@@ -314,7 +314,7 @@ describe("what the hub knew of her computers", () => {
     result(await h.decide(h.admin, first));
     const id = result(second)["proposal_id"] as string;
     const r = h.db.prepare("SELECT state, reason FROM proposals WHERE id = ?").get(id);
-    assert.deepEqual([r?.["state"], r?.["reason"]], ["cancelled", "user_removed"]);
+    assert.deepEqual([r?.["state"], r?.["reason"]], ["cancelled", "superseded"]);
   });
 });
 

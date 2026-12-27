@@ -17,7 +17,7 @@ import { visible } from "../picker.ts";
 import { type Submitted, showable } from "../proposal-wait.ts";
 import { removedText } from "../user-remove-page.ts";
 import { inARow, type Language, ours } from "../words/catalogue.ts";
-import { confirmWords } from "../words/confirm.ts";
+import { confirmWords, whyFailed } from "../words/confirm.ts";
 import { personWords } from "../words/person.ts";
 import { expiresIn } from "./collaborators.ts";
 import { fromOldHub, invitationAsked, listed } from "./invites.ts";
@@ -342,7 +342,11 @@ async function addAndInvite(
     ...{ name, invite, passphraseFile: values["passphrase-file"], language, out },
     lost: say("lost_both", { name, line }),
     failed: (reason) =>
-      none(reason === "name_taken" ? taken : say("not_done", { why: visible(reason) })),
+      none(
+        reason === "name_taken"
+          ? taken
+          : say("not_done", { why: ours(whyFailed(reason, language)) }),
+      ),
     refused: (err) => {
       // Never again without the invitation: the account would be there and the invitation not.
       if (err.code === "bad_request" && /unknown params: invite/.test(err.message)) {
@@ -479,7 +483,7 @@ export const hubUserRemove: Command = {
           why: ours(
             Object.hasOwn(NOT_REMOVED, reason)
               ? say(NOT_REMOVED[reason] as WhyNot, { name })
-              : visible(reason),
+              : whyFailed(reason, language),
           ),
         }),
       });

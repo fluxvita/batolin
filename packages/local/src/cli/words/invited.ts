@@ -14,7 +14,7 @@ export const en = {
   accept: "Accept this invitation? Your passphrase of just now confirms it.",
   left: "not accepted; the invitation is still there until {time}: batolin invite accept {line}, or batolin invite decline {line}",
   interrupted: "not accepted: batolin invite accept {line}, or batolin invite decline {line}",
-  not_accepted: "not accepted ({why})",
+  not_accepted: "not accepted ({why}); nothing was changed",
   again: "this computer has joined all the same; to try again: batolin invite accept {line}",
   none: "there is no invitation to {line} for you: batolin invite ls shows those there are",
   rules_changed:
@@ -49,7 +49,7 @@ export const zh: Chinese<typeof en> = {
     "65669073",
     "没有接受。接受用 batolin invite accept {line}，谢绝用 batolin invite decline {line}",
   ],
-  not_accepted: ["09b4738f", "没有接受（{why}）"],
+  not_accepted: ["90c97e33", "没有接受（{why}）。什么都没有变"],
   again: ["b67b9a8a", "不过这台电脑已经加入了。要再试一次：batolin invite accept {line}"],
   none: ["d27413ee", "line {line} 没有给你的邀请。有哪些，用 batolin invite ls 看"],
   rules_changed: [

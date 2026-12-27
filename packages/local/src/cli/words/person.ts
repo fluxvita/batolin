@@ -27,7 +27,7 @@ export const en = {
   old_invites: "the batolin on the hub's computer does not take invitations yet: upgrade it there",
 
   undone: "{why}. Nothing was done, and no account was added",
-  not_done: "not done ({why})",
+  not_done: "not done ({why}); nothing was changed",
   account_state: "the account {name}: {state}",
   account_rejected: "the account {name}: rejected",
   lost_add:
@@ -153,7 +153,7 @@ export const en = {
   still_on: "{user} still takes part",
   still_part: "you still take part",
   what_unchanged: "{what} is not done",
-  what_failed: "{what}: not done ({why})",
+  what_failed: "{what}: not done ({why}); nothing was changed",
   what_rejected: "{what}: rejected",
   none_to_take_back:
     "lan:{name} has no invitation to {line} to take back: batolin invite ls shows those there are",
@@ -232,7 +232,7 @@ export const zh: Chinese<typeof en> = {
   old_invites: ["de874115", "中枢那台电脑上的 batolin 还不支持邀请：先在那台上升级"],
 
   undone: ["85d94569", "{why}。什么都没有做，也没有添加账号"],
-  not_done: ["7c259b1d", "没有做成（{why}）"],
+  not_done: ["27926752", "没有做成（{why}）。什么都没有变"],
   account_state: ["fb644285", "账号 {name}：{state}"],
   account_rejected: ["6ec72068", "账号 {name}：这份提案已拒绝"],
   lost_add: [
@@ -388,7 +388,7 @@ export const zh: Chinese<typeof en> = {
   still_on: ["fe9c8bb6", "{user} 还在这条 line 上"],
   still_part: ["607b839f", "你还参加着这条 line"],
   what_unchanged: ["fccbe551", "没有{what}"],
-  what_failed: ["dcc85657", "没有{what}（{why}）"],
+  what_failed: ["fdb5ca9c", "没有{what}（{why}）。什么都没有变"],
   what_rejected: ["bd1d2cc7", "没有{what}：已拒绝"],
   none_to_take_back: [
     "f97b1496",

@@ -26,10 +26,10 @@ import { Steps } from "../look.ts";
 import { namesOpened, namesToOpen, waitingOpeningLine } from "../opened.ts";
 import { personTime } from "../person-time.ts";
 import { visible } from "../picker.ts";
-import { type Submitted, showable, waitForProposal } from "../proposal-wait.ts";
+import { DoneByAnother, type Submitted, showable, waitForProposal } from "../proposal-wait.ts";
 import { CONFIRM_HANG, lineBreaks, note } from "../window-lines.ts";
 import { inARow, type Language, ours } from "../words/catalogue.ts";
-import { confirmWords } from "../words/confirm.ts";
+import { confirmWords, whyFailed } from "../words/confirm.ts";
 import { invitedWords } from "../words/invited.ts";
 import { personWords } from "../words/person.ts";
 
@@ -109,14 +109,21 @@ export async function proposeHere(
   });
   if (state === "sent") {
     const what = say(o.what);
-    const wait = { what, unchanged: say("what_unchanged", { what: ours(what) }), ms: 0, language };
+    const { bind, line } = (page["params"] ?? {}) as { bind?: unknown; line?: unknown };
+    const wait = {
+      ...{ what, unchanged: say("what_unchanged", { what: ours(what) }), ms: 0, language },
+      ...{ kind: o.kind, who: typeof bind === "string" ? bind : undefined },
+      line: typeof line === "string" ? line : undefined,
+    };
     await waitForProposal(ctx, await ctx.connect(), id, wait);
   } else if (state === "failed") {
     const said = o.failed?.[String(reason)];
     throw new RequestError({
       code: "not_allowed",
       message:
-        said ?? say("what_failed", { what: ours(say(o.what)), why: visible(String(reason)) }),
+        said ??
+        say("what_failed", { what: ours(say(o.what)), why: ours(whyFailed(reason, language)) }),
+      reason: String(reason),
     });
   } else if (state === "rejected") {
     ctx.emit({ state, proposal_id: id }, () =>
@@ -418,13 +425,20 @@ export async function askAboutInvites(
       } else {
         const reason = String(answer["reason"]);
         throw new Error(
-          notAccepted(i, language)[reason] ?? say("not_accepted", { why: visible(reason) }),
+          notAccepted(i, language)[reason] ??
+            say("not_accepted", { why: ours(whyFailed(reason, language)) }),
         );
       }
     } catch (err) {
       if (err instanceof AbortedError || ctx.signal.aborted) {
         for (const rest of received.slice(n)) write(say("interrupted", { line: rest.line }));
         return;
+      }
+      // Accepted already, here or on another computer: it says what there is to do.
+      const { reason } = err instanceof RequestError ? err.details : { reason: null };
+      if (err instanceof DoneByAnother || reason === "superseded") {
+        write((err as Error).message);
+        continue;
       }
       write(`${(err as Error).message}\n${say("again", { line: i.line })}`);
     }
