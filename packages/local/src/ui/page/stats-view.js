@@ -65,7 +65,7 @@ export const STATS_UNSUPPORTED_NOTE =
  *   seats: NormalizedSeatStats[],
  *   pairs: { from: NormalizedStatsParty, to: NormalizedStatsParty, n: number }[],
  *   pairs_more: number,
- *   not_delivered: { rejected: number, expired: number, not_sent: number, failed: number },
+ *   not_delivered: { rejected: number, expired: number, dropped: number, not_sent: number, failed: number },
  * }} NormalizedLogStats
  */
 
@@ -191,6 +191,7 @@ export function normalizeLogStats(raw) {
     not_delivered: {
       rejected: nonNegInt(ndRaw["rejected"]),
       expired: nonNegInt(ndRaw["expired"]),
+      dropped: nonNegInt(ndRaw["dropped"]),
       not_sent: nonNegInt(ndRaw["not_sent"]),
       failed: nonNegInt(ndRaw["failed"]),
     },
@@ -287,7 +288,8 @@ export function formatSeatUntimedNote(s) {
 }
 
 /**
- * Formats the non-delivery summary (`rejected`, `expired`, `not_sent`, `failed`), or `null` when 0.
+ * Formats the non-delivery summary (`rejected`, `expired`, `not_sent`, `failed`, `dropped`), or
+ * `null` when 0, matching `cli/commands/stats.ts` and `cli/words/stats.ts`.
  * @param {NormalizedLogStats["not_delivered"]} nd
  * @returns {{ total: number, text: string } | null}
  */
@@ -298,7 +300,8 @@ export function formatNotDeliveredSummary(nd) {
   if (nd.expired > 0) parts.push(`${nd.expired} expired`);
   if (nd.not_sent > 0) parts.push(`${nd.not_sent} not sent to the hub`);
   if (nd.failed > 0) parts.push(`${nd.failed} could not be put into the session`);
-  const total = nd.rejected + nd.expired + nd.not_sent + nd.failed;
+  if (nd.dropped > 0) parts.push(`${nd.dropped} taken out by you`);
+  const total = nd.rejected + nd.expired + nd.dropped + nd.not_sent + nd.failed;
   if (total <= 0) return null;
   return {
     total,

@@ -17001,11 +17001,17 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       putSent("ops", "fe", [62_000, 62_000, 110_000]);
       putSent("ops", "fe", [65_000, 65_000, 110_000]);
       putState(109_900, "fe", "idle");
-      // Untimed urgent + passive along + rejected non-delivery
+      // Untimed urgent + passive along + rejected & queue-dropped non-deliveries
       putSent("ops", "fe", [130_000, 130_000, 130_040], { urgent: true });
       putSent("ops", "fe", [140_000, 140_000, 200_000], { mode: "passive" });
       putEvent(210_000, "rejected", {
         subject: "seat.fe",
+        from_json: fromJson("ops"),
+      });
+      putEvent(215_000, "expired", {
+        seat: "fe",
+        subject: "seat.fe",
+        reason: "dropped",
         from_json: fromJson("ops"),
       });
       // Foreign collaborators on shared line (`bob-secret`, `carol-hidden`, and unknown `mystery-peer`)
@@ -17106,7 +17112,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         assert.ok(
           allText.includes("@fe: 2 more were not timed: 1 urgent, 1 went along with others."),
         );
-        assert.ok(allText.includes("not delivered: 1 (1 refused)"));
+        assert.ok(allText.includes("not delivered: 2 (1 refused, 1 taken out by you)"), allText);
 
         // `fe` has n=11 free (`data-most-ms` present) and n=2 turn (`data-most-ms` absent, cell text '-')
         const feRow = dom.findAll(
@@ -17177,7 +17183,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         null,
       );
       assert.equal(
-        formatNotDeliveredSummary({ rejected: 0, expired: 0, not_sent: 0, failed: 0 }),
+        formatNotDeliveredSummary({ rejected: 0, expired: 0, dropped: 0, not_sent: 0, failed: 0 }),
         null,
       );
       assert.ok(formatDrawerSeatStatsSummary(normalized, "fe") !== null);
@@ -17246,7 +17252,7 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
               { from: { kind: "person", name: null }, to: { kind: "seat", name: "ui" }, n: 8 },
             ],
             pairs_more: 0,
-            not_delivered: { rejected: 0, expired: 0, not_sent: 0, failed: 0 },
+            not_delivered: { rejected: 0, expired: 0, dropped: 0, not_sent: 0, failed: 0 },
           };
           return { ok: true, result: sample };
         };

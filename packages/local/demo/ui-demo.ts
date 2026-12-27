@@ -2295,14 +2295,16 @@ const backend: UiBackend = {
         const sortedPairs = [...pairsMap.values()]
           .map((p) => ({ ...p, n: p.n * scale }))
           .sort((a, b) => b.n - a.n);
-        const notDelivered = { rejected: 0, expired: 0, not_sent: 0, failed: 0 };
+        const notDelivered = { rejected: 0, expired: 0, dropped: 0, not_sent: 0, failed: 0 };
         for (const ev of l.log) {
           const evTs = typeof ev["ts"] === "string" ? Date.parse(ev["ts"]) : Number.NaN;
           if (Number.isFinite(evTs) && evTs < fromMs) continue;
           const tp = ev["type"];
           if (tp === "rejected") notDelivered.rejected += 1;
-          else if (tp === "expired") notDelivered.expired += 1;
-          else if (tp === "not_sent") notDelivered.not_sent += 1;
+          else if (tp === "expired") {
+            if (ev["reason"] === "dropped") notDelivered.dropped += 1;
+            else notDelivered.expired += 1;
+          } else if (tp === "not_sent") notDelivered.not_sent += 1;
           else if (tp === "failed") notDelivered.failed += 1;
         }
         const out: Stats = {
