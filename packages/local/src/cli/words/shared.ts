@@ -57,7 +57,7 @@ export const en = {
   fix_declared: "take that out of config.json to let it answer",
   why_collaborators: "other people take part in its line",
   fix_collaborators:
-    'set start.options.batolin_socket to "allow" in config.json if its session, which can read your files, may send to them',
+    'it can answer again by itself once they have all left. For it to answer while they are there: set start.options.batolin_socket to "allow" in config.json, if its session, which can read your files, may send to them',
   why_line_pending: "who takes part in its line is not known yet",
   fix_line_pending: "it can answer again once the line has been read from its cloud or hub",
   why_platform: "its host's sandbox is let through on macOS only so far",
@@ -265,8 +265,8 @@ export const zh: Chinese<typeof en> = {
   fix_declared: ["4c3597c6", "要让它能回，从 config.json 里去掉这一项"],
   why_collaborators: ["473da8c1", "它的 line 有别人参加"],
   fix_collaborators: [
-    "6bae33ea",
-    '设了之后，它就能给那些人发消息，而它的会话读得到你的文件。你同意，才在 config.json 里把 start.options.batolin_socket 设成 "allow"',
+    "c19686a5",
+    '他们都走了，它自己就又能回。要在他们还在的时候就能回，得在 config.json 里把 start.options.batolin_socket 设成 "allow"：那样它就能给那些人发消息，而它的会话读得到你的文件，你同意才设',
   ],
   why_line_pending: ["1d9a2993", "还不知道它的 line 有谁参加"],
   fix_line_pending: ["09d41177", "从云端或中枢读到这条 line 之后就能回了"],
