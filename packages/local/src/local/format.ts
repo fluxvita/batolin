@@ -12,6 +12,7 @@ import { randomBytes } from "node:crypto";
 import { isMark } from "@fluxvita/batolin-protocol/message.ts";
 import { isCanonicalUlid, isName } from "@fluxvita/batolin-protocol/names.ts";
 import type { Part as MessagePart, QuotePart } from "@fluxvita/batolin-protocol/parts.ts";
+import { isStableUser } from "@fluxvita/batolin-protocol/rules.ts";
 import { isPattern, isSubject } from "@fluxvita/batolin-protocol/subjects.ts";
 import type { Upstream } from "../cloud/deployment.ts";
 import { lineGoneText } from "../line-gone.ts";
@@ -734,6 +735,31 @@ function newLineText(others: readonly string[]): string {
   return `a line made just now by that name${rest}`;
 }
 
+/** A message to another person's seat that nothing in the line's rules opens to its sender (4.15). */
+export interface Unopened {
+  line: string;
+  /** The seat it was to, and whose that is, by their stable identifier. */
+  seat: string;
+  user: string;
+  /** What their invitation opens waits for this user still: `batolin invite open` does it. */
+  waits: boolean;
+}
+
+/** Said to the sender: why, and that only its user can change it. */
+function notOpened(id: string, u: Unopened): string {
+  if (!isName(u.line) || !isName(u.seat)) throw new Error(`not a seat: ${u.line}:${u.seat}`);
+  if (!isStableUser(u.user)) throw new Error(`not a user: ${u.user}`);
+  const name = /^lan:([a-z0-9][a-z0-9._-]*)$/.exec(u.user)?.[1];
+  const how =
+    u.waits && name !== undefined
+      ? `batolin invite open ${u.line} --to ${name}, or the line's rules`
+      : "in the line's rules";
+  return (
+    `message ${id} to seat ${u.seat} was refused: on line ${u.line} nothing is opened from this seat ` +
+    `to it, a seat of ${u.user}. Only your user can open it: ${how}. Do not send it again before\n`
+  );
+}
+
 /** The notices the local process sends a seat, with the values their template takes. */
 export type Notice =
   /** A message stopped at `failed` after the attempts limit (4.14 "收件的各步"). */
@@ -788,6 +814,8 @@ export type Notice =
       recipient?: string;
       /** Delivered to the subscribers here already (a Thread while offline): only not beyond. */
       here?: boolean;
+      /** Why, as this computer sees by the line's rules, which it has as its owner's (6.2). */
+      unopened?: Unopened;
     }
   /**
    * Not sent to the relay: this device left the cloud (cloud.json gone, or naming another) while
@@ -1058,6 +1086,9 @@ export function notice(
     case "message_rejected": {
       checkId(n.id);
       if (!WORD.test(n.reason)) throw new Error(`not a code: ${n.reason}`);
+      if (n.unopened !== undefined) {
+        return { subject: inbox, body: notOpened(n.id, n.unopened) };
+      }
       if (n.recipient !== undefined && !isName(n.recipient)) {
         throw new Error(`not a seat name: ${n.recipient}`);
       }

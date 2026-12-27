@@ -683,6 +683,10 @@ export class LocalProcess {
                     user: (line: string) => store.cloudLines.selfUserOn(line),
                     partyOfUser: (line: string, user: string) =>
                       partyOfUser({ lines: store.cloudLines }, line, user),
+                    opensWaiting: (line: string, user: string) =>
+                      (extra.waitingInvites?.openings() ?? []).some(
+                        (o) => o.role === "owner" && o.line === line && o.user === user,
+                      ),
                     takesPeople: () => cloud.takesPeople(),
                     takesParts: () => cloud.takesParts(),
                   },
