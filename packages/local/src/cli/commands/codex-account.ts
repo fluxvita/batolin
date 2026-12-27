@@ -9,6 +9,7 @@ import { resolveHome } from "../../home.ts";
 import { seen } from "../../seen.ts";
 import { yesNo } from "../asking.ts";
 import { type CommandContext, EXIT, UsageError } from "../command.ts";
+import { sayProgramMissing } from "../program-missing.ts";
 import { isSession, refuseSessionDir, SetupRecorder } from "../setup-run.ts";
 import { undecline } from "./several.ts";
 
@@ -65,6 +66,7 @@ export async function codexAccount(
     throw error;
   }
   if (mode === "add") undecline(resolveHome(ctx.env), { host: "codex", dir: codexHome });
+  if (mode === "add") await sayProgramMissing(ctx, client, "codex", false);
   if (ctx.json) {
     ctx.emit({ host: "codex", config_dir: codexHome, changed: r.changed }, () => "");
   } else if (mode === "add") {

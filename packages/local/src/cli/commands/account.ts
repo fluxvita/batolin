@@ -21,6 +21,7 @@ import { recordAllowed } from "../allowed-record.ts";
 import { pluginState } from "../antigravity-plugin.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { installedHooks } from "../hook-check.ts";
+import { sayProgramMissing } from "../program-missing.ts";
 import { sessionVarsInEnv } from "../session-env.ts";
 import { isSession, openCodeDir, refuseSessionDir, SetupRecorder } from "../setup-run.ts";
 import { str } from "../text.ts";
@@ -100,6 +101,7 @@ async function singleHost(
   if (mode === "add") undecline(resolveHome(ctx.env), { host, dir: null });
   const backup = r.backup === null ? "" : ` (config.json as it was: ${r.backup})`;
   if (!plugged) {
+    if (mode === "add") await sayProgramMissing(ctx, client, host, false);
     ctx.emit({ host, changed: r.changed, backup: r.backup }, () =>
       mode === "add"
         ? `batolin ${r.changed ? "starts" : "already starts"} ${host} sessions for the seats declared for it${backup}`
@@ -466,6 +468,7 @@ export const accountAdd: Command = {
           : `${seen(dir)} is an account batolin looks in already\n`,
       );
     }
+    await sayProgramMissing(ctx, client, host, false);
     // The other half of taking it in: its hook (as hook install --config-dir).
     const hook = await hookInstall.run(ctx, {
       values: {
