@@ -684,6 +684,37 @@ describe("session.leave (4.2, 4.13, 4.14)", () => {
     assert.equal(s.held("team:dev"), "a2");
   });
 
+  // Fails if a session that is opened again, and only told that it is no seat now, or told to say no
+  // more of it, has the process kept that it had before it was closed: another may have that by now.
+  for (const [what, op] of [
+    ["told", "session.tell_was_seat"],
+    ["asked no more", "session.leave"],
+  ] as const)
+    it(`BATOLIN_SEAT: not refused for the process a session had before, that one ${what}`, async (t) => {
+      const s = await rig(t);
+      const before = { host: "claude-code", account: '[["CLAUDE_CONFIG_DIR",""]]', sessionId: "a" };
+      // As its seat was unregistered while it was closed.
+      s.store.joins.leave(
+        {
+          ...{ ...before, line: "team", seat: "dev", name: "team:dev", why: "unregistered" },
+          ...{ pid: 200, pidStart: null, seen: Date.now() },
+        },
+        false,
+      );
+      // Open again, in another process; its first one's number is a new session's.
+      await s.list(
+        { ...s.sessions.c, session_id: "a", name: "team:dev" },
+        { ...s.sessions.a, session_id: "new", name: "new" },
+      );
+      const r = ok(await s.from("c", op)) as Frame;
+      if (op === "session.tell_was_seat") assert.equal(r["tell"], true);
+      assert.equal(s.store.joins.departure(before)?.askedNoMore, op === "session.leave", "noted");
+      const env = { name: "dev", via: "env" };
+      const hook = { client: { kind: "hook", version: "0" }, pid: 300, line: "team" };
+      const taken = await (await s.conn.open(hook)).request("seat.register", env);
+      assert.equal(taken["ok"], true, JSON.stringify(taken));
+    });
+
   // Fails if a session is refused the seat of its environment because one that was closed had its
   // process number (#912): one that joined it, was claimed for it by its name, or waited for it;
   // and the seat then removed. Its start is the same here: often it is not known at all.
