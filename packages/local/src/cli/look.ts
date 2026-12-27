@@ -34,7 +34,7 @@ const ASCII: typeof UNICODE = {
 /** Under this many columns no line is drawn down the left. */
 const BARRED = 60;
 /** Text is no wider than this, however wide the window. */
-const WIDEST = 100;
+export const WIDEST = 100;
 /** Some terminals say 0 for a width they do not know. */
 const UNKNOWN_WIDTH = 80;
 
@@ -115,10 +115,10 @@ function pieces(text: string): { text: string; space: boolean }[] {
 /**
  * `text` in lines of at most `columns`: broken at spaces, and between Chinese characters, but not so
  * that punctuation is left alone. A command to type that fits a line is not broken: it is copied. A
- * longer word is cut, but not a path: in one piece it can be copied too, and the terminal goes on
+ * longer word is cut (unless `cut` is false), but not a path: in one piece it can be copied too, and the terminal goes on
  * with it in the next row.
  */
-export function wrap(text: string, columns: number): string[] {
+export function wrap(text: string, columns: number, { cut: cuts = true } = {}): string[] {
   const max = Math.max(1, columns);
   const lines: string[] = [];
   let line = "";
@@ -135,7 +135,7 @@ export function wrap(text: string, columns: number): string[] {
       lines.push(line);
       line = "";
     }
-    while (width(rest) > max && !rest.includes("/")) {
+    while (cuts && width(rest) > max && !rest.includes("/")) {
       let cut = "";
       for (const ch of rest) {
         if (cut !== "" && width(cut + ch) > max) break;

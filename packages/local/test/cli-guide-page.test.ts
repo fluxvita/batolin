@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { guidePage } from "../src/cli/guide-page.ts";
 import { COMMANDS, main } from "../src/cli/main.ts";
 import { width } from "../src/cli/picker.ts";
+import { inWindow } from "../src/cli/window-lines.ts";
 import { BUILTIN_HOSTS } from "../src/local/builtin-adapters.ts";
 import "./helpers.ts";
 
@@ -33,7 +34,9 @@ test("the pages: commands that are there, the same in both languages", () => {
   for (const host of PAGES) {
     const [en, zh] = [guidePage("en", host), guidePage("zh", host)];
     for (const page of [en, zh]) {
-      for (const line of page.split("\n")) assert.ok(width(line) <= 100, line);
+      // An address stays whole.
+      for (const line of inWindow(page, 80, 0).split("\n"))
+        assert.ok(width(line) <= 80 || /^\s*https:\S+$/.test(line), line);
       for (const { command, options } of named(page)) {
         const { options: has = {} } = COMMANDS.find((c) => c.name === command) ?? {};
         for (const option of options) assert.ok(option in has, `${command} --${option}`);
