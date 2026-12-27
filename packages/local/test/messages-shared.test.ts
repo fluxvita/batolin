@@ -479,8 +479,6 @@ describe("a seat's state on a shared line", () => {
     ok(await dev.request("sub.add", { subject: "$sys.seat.a-open" }));
   });
 
-  // Fails if the state of a name this device does not see is told to a seat here (subscribed to
-  // every seat's state), or that of one it sees is not.
   // Fails if the owner's seat is not told that nothing is opened to the seat it wrote to, and whose
   // it is; or if that is said of any other refusal, of a seat it is opened to, or on the computer
   // of somebody who may not know that such a seat is there.
@@ -501,7 +499,7 @@ describe("a seat's state on a shared line", () => {
     const no = { accepted: false, reason: "not_allowed" };
     assert.equal(
       await told({ role: "owner", answer: no }, "a-dev", "b-two"),
-      "message ID to seat b-two was refused: on line ops nothing is opened from this seat to it, a seat of corp:bob. Only your user can open it: in the line's rules. Do not send it again before\n",
+      "message ID to seat b-two was refused: on line ops nothing is opened from this seat to it, a seat of corp:bob. Only your user can open it, in the line's rules. Do not send it again before that\n",
     );
     const as = /^message ID was refused \((not_allowed|queue_full)\); it will not be delivered$/m;
     const open = [{ from: { match: ["a-dev"] }, to: { user: BOB, match: ["b-two"] } }];
@@ -512,6 +510,8 @@ describe("a seat's state on a shared line", () => {
     assert.match(await told({ answer: no }, "b-dev", "a-open"), as);
   });
 
+  // Fails if the state of a name this device does not see is told to a seat here (subscribed to
+  // every seat's state), or that of one it sees is not.
   it("$sys.seat notices: none of a name not seen", async (t) => {
     const s = await serve(t);
     const dev = await s.seat("b-dev");

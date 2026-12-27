@@ -750,13 +750,14 @@ function notOpened(id: string, u: Unopened): string {
   if (!isName(u.line) || !isName(u.seat)) throw new Error(`not a seat: ${u.line}:${u.seat}`);
   if (!isStableUser(u.user)) throw new Error(`not a user: ${u.user}`);
   const name = /^lan:([a-z0-9][a-z0-9._-]*)$/.exec(u.user)?.[1];
+  // The invitation may have been of other seats: what it opens is not known here.
   const how =
     u.waits && name !== undefined
-      ? `batolin invite open ${u.line} --to ${name}, or the line's rules`
-      : "in the line's rules";
+      ? `Only your user can open it. What the invitation of ${u.user} opens still waits for them: batolin invite open ${u.line} --to ${name}. If this seat is not in it, in the line's rules`
+      : "Only your user can open it, in the line's rules";
   return (
     `message ${id} to seat ${u.seat} was refused: on line ${u.line} nothing is opened from this seat ` +
-    `to it, a seat of ${u.user}. Only your user can open it: ${how}. Do not send it again before\n`
+    `to it, a seat of ${u.user}. ${how}. Do not send it again before that\n`
   );
 }
 
