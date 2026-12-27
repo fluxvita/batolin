@@ -26,6 +26,7 @@ import { namesOpened, namesToOpen, waitingOpeningLine } from "../opened.ts";
 import { personTime } from "../person-time.ts";
 import { visible } from "../picker.ts";
 import { type Submitted, showable, waitForProposal } from "../proposal-wait.ts";
+import { CONFIRM_HANG, note } from "../window-lines.ts";
 import { inARow, type Language, ours } from "../words/catalogue.ts";
 import { confirmWords } from "../words/confirm.ts";
 import { invitedWords } from "../words/invited.ts";
@@ -383,35 +384,38 @@ export async function askAboutInvites(
 ): Promise<void> {
   const { language } = o;
   const say = invitedWords(language);
-  const write = (text: string) => ctx.stderr.write(`${text}\n`);
+  const write = (text: string) => note(ctx, text);
   let d: LanDevice;
   let received: WaitingInvite[];
   try {
     d = await lanDevice(ctx, "batolin device join", language);
     received = (await listed(d, language)).received.filter((i) => isName(i.line));
   } catch {
-    write(say("not_read"));
+    await write(say("not_read"));
     return;
   }
   if (received.length === 0) return;
   const of = (i: WaitingInvite) => ({ line: i.line, time: personTime(i.expires / 1000) });
   if (!o.terminal) {
-    for (const i of received) write(say("nobody_to_ask", { ...of(i), who: visible(i.inviter) }));
+    for (const i of received)
+      await write(say("nobody_to_ask", { ...of(i), who: visible(i.inviter) }));
     return;
   }
-  write(received.length === 1 ? say("one") : say("several", { count: String(received.length) }));
+  await write(
+    received.length === 1 ? say("one") : say("several", { count: String(received.length) }),
+  );
   for (const [n, i] of received.entries()) {
     try {
       const { submitted, joins } = await askedToAccept(ctx, i.line, language);
       const id = submitted.proposal_id;
       const content = await pendingContent(d.control, id, "confirm", language, "invite.accept");
-      write(confirmPage(content, language).join("\n"));
+      await note(ctx, confirmPage(content, language).join("\n"), CONFIRM_HANG);
       const yes = await yesNoIn(language)(ctx, say("accept"));
       const kind = yes ? "confirm" : "reject";
       const answer = await decideWith(d, id, content, kind, passphrase, language);
-      if (!yes) write(say("left", of(i)));
+      if (!yes) await write(say("left", of(i)));
       else if (answer["state"] === "confirmed") {
-        write(joins ? takesPart(i.line, i.prefix, language) : doesNot(i.line, language));
+        await write(joins ? takesPart(i.line, i.prefix, language) : doesNot(i.line, language));
       } else {
         const reason = String(answer["reason"]);
         throw new Error(
@@ -420,10 +424,10 @@ export async function askAboutInvites(
       }
     } catch (err) {
       if (err instanceof AbortedError || ctx.signal.aborted) {
-        for (const rest of received.slice(n)) write(say("interrupted", { line: rest.line }));
+        for (const rest of received.slice(n)) await write(say("interrupted", { line: rest.line }));
         return;
       }
-      write(`${(err as Error).message}\n${say("again", { line: i.line })}`);
+      await write(`${(err as Error).message}\n${say("again", { line: i.line })}`);
     }
   }
 }
