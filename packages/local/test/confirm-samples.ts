@@ -58,6 +58,14 @@ export const SAMPLES: readonly Sample[] = [
   { what: "a device marked to join again", kind: "device.rejoin", params: who },
   { what: "a person added", kind: "user.add", params: { name: "bob" } },
   {
+    what: "a person added and invited at the same time",
+    kind: "user.add",
+    params: {
+      name: "bob",
+      invite: { line: "team", prefix: "bob-", expires_in: 86_400, open: null, replaces: null },
+    },
+  },
+  {
     what: "a person given another code, a device of the last one never connected",
     kind: "user.add",
     params: { name: "bob", never_connected: [{ device: E, device_name: "mini" }] },

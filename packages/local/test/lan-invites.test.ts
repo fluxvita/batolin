@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { describe, it } from "node:test";
-import { askedToOpen } from "../src/cli/commands/invites.ts";
+import { describe, it, type TestContext } from "node:test";
+import { hubUserAdd } from "../src/cli/commands/hub-user.ts";
+import { askAboutInvites, askedToOpen } from "../src/cli/commands/invites.ts";
 import { confirmPage } from "../src/cli/confirm-page.ts";
 import { noticesText } from "../src/cli/notices.ts";
 import {
@@ -11,9 +14,17 @@ import {
   waitingOpenings,
 } from "../src/cli/opened.ts";
 import { waitingInviteLine, waitingInvites } from "../src/cli/waiting-invites.ts";
+import { RequestError } from "../src/client.ts";
+import { writeCloudFile } from "../src/cloud/cloud-file.ts";
 import { parseNotice } from "../src/cloud/notices.ts";
 import { LOOK_AGAIN_MS, WaitingInvites } from "../src/cloud/waiting-invites.ts";
+import { createConfirmKey } from "../src/confirm-key.ts";
+import { deviceKey } from "../src/device-key.ts";
+import { HOME_ENV, prepareHome } from "../src/home.ts";
 import { checkCode } from "../src/hub/device/register.ts";
+import { assertNotRoot, LAN_PIN, Sandbox } from "./helpers.ts";
+
+assertNotRoot();
 
 // Invitations on a LAN hub (5.11 "邀请", decision 0053) on a person's computer: what they read
 // before they confirm, the notices, and the ones that wait. The commands with a hub: e2e/invited.
@@ -151,6 +162,23 @@ describe('the pages of what is opened (5.11 "放开")', () => {
     assert.ok(rules.includes(CODE) && !rules.includes("\n  ok"), rules);
   });
 
+  // Fails if whoever confirms cannot see that it is two things, or a computer is shown as theirs.
+  it("user.add with an invitation: both, each under its own word", () => {
+    const invite = { line: "ops", prefix: "bob-", expires_in: 3600, replaces: null, open };
+    const text = page("user.add", { name: "bob", invite });
+    assert.match(
+      text,
+      /FIRST, the account:\n {2}add the account lan:bob[\s\S]*\n\n {2}AND, at the same/,
+    );
+    assert.match(
+      text,
+      /AND, at the same time, the invitation:\n {2}invite lan:bob to the line "ops"/,
+    );
+    assert.match(text, /opened only once you have confirmed which computer is theirs/);
+    assert.doesNotMatch(text, /its check code/);
+    assert.doesNotMatch(page("user.add", { name: "bob" }), /FIRST|AND, at/);
+  });
+
   it("--open: names, and prefixes with a star", () => {
     assert.deepEqual(namesToOpen(["api", "qa-*"]), ["api", { prefix: "qa-" }]);
     for (const bad of ["*", "a b", "A", "a**", ""]) assert.equal(namesToOpen([bad]), null, bad);
@@ -203,6 +231,150 @@ describe("which seats are opened, asked at a terminal no list is drawn on", () =
     assert.deepEqual((await ask("api", "y")).got, { match: ["api"], wake: true });
     for (const other of ["carol-y", "gh"])
       await assert.rejects(ask(other), /these are your seats on ops: api, dev, qa-1$/);
+  });
+});
+
+describe('batolin hub user add --line, refused by the hub (5.11 "一次做完")', () => {
+  /**
+   * The command with a hub that refuses with `error`, or, with `confirming`, takes the proposal and
+   * answers its confirmation with that: what it was asked for, and what is said.
+   */
+  const refused = async (
+    t: TestContext,
+    error: { code: string; message: string; sent?: boolean },
+    line?: string,
+    confirming = false,
+  ) => {
+    const sb = new Sandbox(t);
+    const home = prepareHome(join(sb.home, "home"), undefined, { socket: false }).path;
+    writeCloudFile(home, {
+      ...{ origin: "https://127.0.0.1:7443", device_id: deviceKey(home).thumbprint },
+      ...{ device_name: "box", ...LAN_PIN },
+    });
+    createConfirmKey(home, "a passphrase of theirs");
+    const file = join(sb.home, "pass");
+    writeFileSync(file, "a passphrase of theirs\n", { mode: 0o600 });
+    const asked: unknown[] = [];
+    const ID = "AbCdEfGhIjKlMnOpQrStUv";
+    const content = {
+      ...{ proposal_id: ID, kind: "user.add", created: 1, expires: 2, initiator: {} },
+      params: { name: "alice", invite: { line, prefix: "alice-", expires_in: 3600 } },
+    };
+    const control = ({ operation }: { operation: string }) => {
+      if (operation === "proposal.list") return [{ proposal_id: ID, may_confirm: true }];
+      if (operation === "proposal.show") return { state: "pending", content };
+      if (operation === "proposal.challenge") return { nonce: "A".repeat(43) };
+      assert.equal(operation, "proposal.confirm");
+      asked.push("confirm");
+      throw new RequestError(error);
+    };
+    const client = {
+      caller: { kind: "operator", line: "team" },
+      request: async (
+        op: string,
+        p: { kind?: unknown; params?: { invite?: { line?: unknown } } },
+      ) => {
+        if (op === "collaborator.list") return { view: "owner", collaborators: [] };
+        if (op === "cloud.control" && confirming) return control(p as never);
+        assert.equal(op, "cloud.propose", "nothing else is done");
+        asked.push([p.kind, p.params?.invite?.line]);
+        if (confirming) return { proposal_id: ID, confirm_url: null, confirm_by: null };
+        throw new RequestError(error);
+      },
+    };
+    const none = { write: () => true };
+    const ctx = {
+      ...{ env: { [HOME_ENV]: home }, json: false, stdin: {}, stdout: none, stderr: none },
+      ...{ signal: new AbortController().signal, emit: () => assert.fail("done") },
+      ...{ inHostSession: async () => false, connect: async () => client },
+      ...(line === undefined ? {} : { line }),
+    };
+    let said: RequestError | undefined;
+    try {
+      await hubUserAdd.run(ctx as never, {
+        values: { "passphrase-file": file },
+        positionals: ["alice"],
+      });
+    } catch (err) {
+      said = err as RequestError;
+    }
+    return { asked, code: said?.code, said: said?.message };
+  };
+  const NOTHING = "Nothing was done, and no account was added";
+
+  // Fails if it is asked for again without the invitation: the account would be there and the
+  // invitation not, and the owner think both done; or if they are not told which computer to upgrade.
+  it("a hub of an earlier batolin: asked for once; which computer to upgrade", async (t) => {
+    const r = await refused(t, { code: "bad_request", message: "unknown params: invite" }, "team");
+    assert.equal(
+      r.said,
+      `the batolin on the hub's computer cannot do both at once: upgrade it there. ${NOTHING}`,
+    );
+    assert.deepEqual(r.asked, [["user.add", "team"]], "once");
+  });
+
+  // Fails if the owner is left to look whether the account was added.
+  it("whatever the reason: the reason, then that nothing was done", async (t) => {
+    const had = "lan:alice has had a device: another one joins by the check code";
+    for (const [error, said] of [
+      [{ code: "not_allowed", message: had }, `${had}. ${NOTHING}`],
+      [{ code: "bad_request", message: "no seat of yours." }, `no seat of yours. ${NOTHING}`],
+      [{ code: "name_taken", message: "x" }, new RegExp(`are taken on team: .*\\. ${NOTHING}$`)],
+      [{ code: "not_joined", message: "x" }, /does not take part in team: nothing was done\./],
+    ] as const) {
+      const r = await refused(t, error, "team");
+      if (typeof said === "string") assert.equal(r.said, said);
+      else assert.match(r.said ?? "", said);
+      assert.equal(r.asked.length, 1);
+    }
+  });
+
+  // Fails if a lost answer is told as nothing done: the account may be there, and its code with it.
+  it("confirmed, and the answer lost: never that nothing was done; how to get a code", async (t) => {
+    const lost = { code: "offline", message: "the connection is gone", sent: true };
+    const r = await refused(t, lost, "team", true);
+    assert.deepEqual(r.asked, [["user.add", "team"], "confirm"], "each once");
+    assert.match(r.said ?? "", /the account may have been added, and invited to team, but its/);
+    assert.match(r.said ?? "", /: batolin hub user add alice gives a new one$/);
+    assert.doesNotMatch(r.said ?? "", /othing was done|no account/);
+  });
+
+  // Fails if one that may be there is told as nothing done: they would ask for it a second time.
+  it("asked for, and the answer lost: as it is told, never that nothing was done", async (t) => {
+    const message = "The proposal may have been submitted already: look before submitting it again";
+    const r = await refused(t, { code: "offline", message, sent: true }, "team");
+    assert.deepEqual([r.code, r.said, r.asked.length], ["offline", message, 1]);
+  });
+
+  it("without --line: as the hub says it", async (t) => {
+    const r = await refused(t, { code: "not_allowed", message: "only the administrator" });
+    assert.deepEqual([r.code, r.said], ["not_allowed", "only the administrator"]);
+    assert.deepEqual(r.asked, [["user.add", undefined]]);
+  });
+});
+
+describe('asked about as they join (5.11 "一次做完")', () => {
+  // Fails if whatever goes wrong after joining is thrown: the command would say that joining failed.
+  it("the hub does not say whether there are any: said, and never thrown", async (t) => {
+    let said = "";
+    // A home of its own: without one it would be the person's (~/.batolin).
+    const home = join(new Sandbox(t).home, "home");
+    const env = { [HOME_ENV]: home };
+    const ctx = {
+      stderr: { write: (s: string) => (said += s) },
+      ...{ stdout: {}, stdin: {}, env, json: false, signal: new AbortController().signal },
+      ...{ inHostSession: async () => false, connect: () => Promise.reject(new Error("gone")) },
+    };
+    await askAboutInvites(ctx as never, "a passphrase of theirs", {
+      terminal: true,
+      language: "en",
+    });
+    assert.match(
+      said,
+      /^this computer has joined\. Whether you are invited to a line could not be/,
+    );
+    assert.doesNotMatch(said, /passphrase/);
+    assert.ok(existsSync(home), "looked in the home given");
   });
 });
 

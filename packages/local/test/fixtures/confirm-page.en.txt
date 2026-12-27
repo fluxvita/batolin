@@ -57,6 +57,24 @@ Proposal pppppppppppppppppppppp: user.add
   whoever uses it first within 24 hours is that account; a code given for it before is void
 proposal pppppppppppppppppppppp, user.add
 
+# user.add: a person added and invited at the same time
+Proposal pppppppppppppppppppppp: user.add
+  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  on the device named:
+  │ "laptop"
+  FIRST, the account:
+  add the account lan:bob to this LAN hub, with a pairing code for its first device
+  the code is shown here once: hand it to the person yourself, by a way you trust
+  whoever uses it first within 24 hours is that account; a code given for it before is void
+
+  AND, at the same time, the invitation:
+  invite lan:bob to the line "team"
+  their seats there get names that begin with "bob-"
+  they accept it on their own computer, until 2027-01-16 08:00
+  once they accept, you see their seats on this line, by name and state; their seats and yours still cannot write to each other
+  lan:bob has no device yet: they see the invitation once their first one has joined
+proposal pppppppppppppppppppppp, user.add
+
 # user.add: a person given another code, a device of the last one never connected
 Proposal pppppppppppppppppppppp: user.add
   proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15

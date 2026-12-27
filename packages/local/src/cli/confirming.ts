@@ -170,8 +170,6 @@ export async function decide(
     orNotNow?: boolean;
   },
 ): Promise<Record<string, unknown> | null> {
-  // Hashed here, from what is shown: never the hub's hash (5.11).
-  const hash = createHash("sha256").update(canonicalize(o.content)).digest();
   // Said again right before the passphrase: a long page cannot push it off the screen.
   const say = confirmWords(o.language);
   const summary = confirmSummary(o.content, o.language);
@@ -185,6 +183,23 @@ export async function decide(
         option: "--passphrase-file",
       });
   if (passphrase === null || (o.orNotNow === true && passphrase === "")) return null;
+  return decideWith(d, o.id, o.content, o.kind, passphrase, o.language);
+}
+
+/**
+ * Proposal `id`, its `content` as it was just shown, decided with this device's confirm key, which
+ * `passphrase` unlocks: the hub's answer.
+ */
+export async function decideWith(
+  d: Pick<LanDevice, "dir" | "networkId" | "control">,
+  id: string,
+  content: Record<string, unknown>,
+  kind: ConfirmKind,
+  passphrase: string,
+  language: Language,
+): Promise<Record<string, unknown>> {
+  // Hashed here, from what is shown: never the hub's hash (5.11).
+  const hash = createHash("sha256").update(canonicalize(content)).digest();
   let key: KeyObject;
   try {
     const file = readConfirmKey(d.dir);
@@ -196,12 +211,12 @@ export async function decide(
     if (e instanceof ConfirmKeyError) {
       throw new RequestError({
         code: "bad_request",
-        message: say("not_sent", { why: keyTrouble(e, o.language) }),
+        message: confirmWords(language)("not_sent", { why: keyTrouble(e, language) }),
       });
     }
     throw e;
   }
-  return answerChallenge(d, { id: o.id, kind: o.kind, hash, key, language: o.language });
+  return answerChallenge(d, { id, kind, hash, key, language });
 }
 
 /**

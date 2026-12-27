@@ -8,14 +8,17 @@ import { AbortedError, type Client, RequestError } from "../../client.ts";
 import type { WaitingInvite, WaitingOpening } from "../../cloud/waiting-invites.ts";
 import { LAN_NAME } from "../../hub/lan/account-name.ts";
 import { table } from "../../render.ts";
-import { readLine, terminalOf, yesNo } from "../asking.ts";
+import { readLine, terminalOf, yesNo, yesNoIn } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
+import { confirmPage } from "../confirm-page.ts";
 import {
   askInTerminal,
   confirmHere,
+  decideWith,
   inTerminal,
   type LanDevice,
   lanDevice,
+  pendingContent,
 } from "../confirming.ts";
 import { viaHub } from "../hub-connection.ts";
 import { Steps } from "../look.ts";
@@ -23,6 +26,8 @@ import { namesOpened, namesToOpen, waitingOpeningLine } from "../opened.ts";
 import { personTime } from "../person-time.ts";
 import { visible } from "../picker.ts";
 import { type Submitted, showable, waitForProposal } from "../proposal-wait.ts";
+import type { Language } from "../words/catalogue.ts";
+import { invitedWords } from "../words/invited.ts";
 
 const OLD_HUB = "the batolin on the hub's computer does not take invitations yet: upgrade it there";
 
@@ -122,24 +127,21 @@ async function proposeHere(
   return EXIT.ok;
 }
 
-/** `invite create` on a LAN hub; its --expires in seconds. */
-export async function inviteOnLan(
+/** What an invitation is asked for with, but whom and until when: --prefix, --open and --wake. */
+export async function invitationAsked(
   ctx: CommandContext,
   line: string,
+  name: string,
   values: Record<string, unknown>,
-  expires_in: number,
-): Promise<number> {
+): Promise<{ client: Client; prefix: string; open: Opened | null }> {
   const given = (values["open"] ?? []) as string[];
-  if (values["wake"] === true && given.length === 0)
+  if (values["wake"] === true && given.length === 0) {
     throw new UsageError("--wake goes with --open");
+  }
   const names = namesToOpen(given);
   if (names === null) {
     throw new UsageError("--open is a seat of yours, or the beginning of some and *: api, 'qa-*'");
   }
-  if (values["bind"] !== undefined) {
-    throw new UsageError("on a LAN hub, --to <name> says who it is for, not --bind");
-  }
-  const name = accountOf(values["to"]);
   const prefix = values["prefix"] ?? `${name.replaceAll(".", "-")}-`;
   if (!isName(prefix)) {
     throw new UsageError("--prefix is what their seats' names begin with ([a-z0-9_-]+)");
@@ -152,6 +154,33 @@ export async function inviteOnLan(
       : inTerminal(ctx) && values["passphrase-file"] === undefined
         ? await askedToOpen(ctx, client, line, name, prefix)
         : null;
+  return { client, prefix, open };
+}
+
+interface Opened {
+  match: (string | { prefix: string })[];
+  wake: boolean;
+}
+
+/** Said once it is made, when what was chosen waits for the owner. */
+export const THEN_ASK_THEM =
+  "You are told when they do. Then ask them whether that computer is theirs, and confirm it: until you have, no message passes.";
+
+export const takenPrefix = (prefix: string, line: string) =>
+  `names that begin with "${prefix}" are taken on ${line}: give another with --prefix`;
+
+/** `invite create` on a LAN hub; its --expires in seconds. */
+export async function inviteOnLan(
+  ctx: CommandContext,
+  line: string,
+  values: Record<string, unknown>,
+  expires_in: number,
+): Promise<number> {
+  if (values["bind"] !== undefined) {
+    throw new UsageError("on a LAN hub, --to <name> says who it is for, not --bind");
+  }
+  const name = accountOf(values["to"]);
+  const { client, prefix, open } = await invitationAsked(ctx, line, name, values);
   const params = {
     ...{ line, prefix, bind: `lan:${name}`, expires_in },
     ...(open === null ? {} : { open }),
@@ -175,12 +204,12 @@ export async function inviteOnLan(
         open === null
           ? "You are told when they do. Their seats and yours cannot write to each other yet."
           : waits
-            ? "You are told when they do. Then ask them whether that computer is theirs, and confirm it: until you have, no message passes."
+            ? THEN_ASK_THEM
             : `Once they accept, your seats ${namesOpened(open.match)} and theirs can write to each other. You are told when they do.`,
       ].join("\n");
     },
     failed: {
-      name_taken: `names that begin with "${prefix}" are taken on ${line}: give another with --prefix`,
+      name_taken: takenPrefix(prefix, line),
       invite_invalid: `not invited: what was asked of lan:${name} for ${line} changed since. batolin invite ls shows what there is`,
       not_allowed: `not invited: lan:${name} takes part in ${line} already`,
     },
@@ -231,7 +260,7 @@ interface Listed {
   opening: WaitingOpening[];
 }
 
-async function listed(d: LanDevice): Promise<Listed> {
+export async function listed(d: LanDevice): Promise<Listed> {
   const r = (await hubSays(d.control("invite.list"))) as Partial<Record<keyof Listed, unknown>>;
   const list = (v: unknown) => (Array.isArray(v) ? v : []);
   return { sent: list(r.sent), received: list(r.received), opening: list(r.opening) };
@@ -267,9 +296,6 @@ export const inviteLs: Command = {
   },
 };
 
-const noneFor = (line: string) =>
-  `there is no invitation to ${line} for you: batolin invite ls shows those there are`;
-
 export const inviteAccept: Command = {
   name: "invite accept",
   summary: "accept an invitation to a line, with this computer (LAN hub)",
@@ -280,55 +306,126 @@ export const inviteAccept: Command = {
     const d = await lanDevice(ctx, "batolin invite accept", "en");
     // For what is said once it is done: whose it is, and which names.
     const invite = (await listed(d)).received.find((i) => i.line === line);
-    if (invite === undefined) throw new RequestError({ code: "not_found", message: noneFor(line) });
-    const client = await ctx.connect();
-    const ask = (join: boolean) =>
-      hubSays(
-        viaHub(
-          ctx,
-          client,
-          "cloud.propose",
-          { kind: "invite.accept", params: { line, join } },
-          "en",
-        ),
-        { not_found: noneFor(line) },
-      );
-    let joins = true;
-    let submitted: unknown;
-    try {
-      submitted = await ask(true);
-    } catch (err) {
-      // A line of that name here: the person takes part, this computer does not.
-      if (!(err instanceof RequestError) || err.details["line_here"] !== true) throw err;
-      joins = false;
-      submitted = await ask(false);
-    }
+    if (invite === undefined)
+      throw new RequestError({ code: "not_found", message: invitedWords("en")("none", { line }) });
+    const { submitted, joins } = await askedToAccept(ctx, line, "en");
     return proposeHere(ctx, {
       command: "batolin invite accept",
       kind: "invite.accept",
-      submitted: submitted as Submitted,
+      submitted,
       passphraseFile: values["passphrase-file"],
       what: "accepting the invitation",
-      done: joins ? takesPart(line, invite.prefix) : doesNot(line),
-      failed: {
-        rules_changed: `not accepted: the rules of ${line} changed since ${visible(invite.inviter)} invited you, and what they chose does not fit them any more. Ask them to invite you again`,
-        invite_invalid: `not accepted: that invitation to ${line} is not there any more. batolin invite ls shows what there is`,
-      },
+      done: joins ? takesPart(line, invite.prefix, "en") : doesNot(line, "en"),
+      failed: notAccepted(invite, "en"),
     });
   },
 };
 
-const takesPart = (line: string, prefix: string) =>
-  [
-    `you take part in ${line}, with this computer. A session joins it with a name that begins with ${visible(prefix)}: batolin join ${line}:${visible(prefix)}<name>`,
-    `To have batolin start one itself: btl seat add ${line}:${visible(prefix)}<name>`,
-  ].join("\n");
+/** The proposal to accept, with this computer; without it when it has a line of that name. */
+async function askedToAccept(
+  ctx: CommandContext,
+  line: string,
+  language: Language,
+): Promise<{ submitted: Submitted; joins: boolean }> {
+  const client = await ctx.connect();
+  const ask = async (join: boolean) => ({
+    submitted: (await hubSays(
+      viaHub(
+        ctx,
+        client,
+        "cloud.propose",
+        { kind: "invite.accept", params: { line, join } },
+        language,
+      ),
+      { not_found: invitedWords(language)("none", { line }) },
+    )) as Submitted,
+    joins: join,
+  });
+  try {
+    return await ask(true);
+  } catch (err) {
+    // A line of that name here: the person takes part, this computer does not.
+    if (!(err instanceof RequestError) || err.details["line_here"] !== true) throw err;
+    return ask(false);
+  }
+}
 
-const doesNot = (line: string) =>
-  [
-    `you take part in ${line}, but this computer does not: it has a line ${line} of its own.`,
-    `See what is on that line: batolin line show ${line}. Once this computer has no line of that name any more: batolin device lines add ${line}. Or run that on another computer of yours.`,
-  ].join("\n");
+const notAccepted = (i: WaitingInvite, language: Language): Partial<Record<string, string>> => {
+  const say = invitedWords(language);
+  return {
+    rules_changed: say("rules_changed", { line: i.line, who: visible(i.inviter) }),
+    invite_invalid: say("gone", { line: i.line }),
+  };
+};
+
+/**
+ * The invitations of whoever has just joined with a pairing code (5.11 "一次做完"): each shown as the
+ * hub has it and asked about by itself, none accepted unless they say so; confirmed with the
+ * passphrase they set a moment ago in this command, which is kept nowhere but here. Whatever goes
+ * wrong, this computer has joined: said, with the command for later, and never thrown.
+ */
+export async function askAboutInvites(
+  ctx: CommandContext,
+  passphrase: string,
+  o: { terminal: boolean; language: Language },
+): Promise<void> {
+  const { language } = o;
+  const say = invitedWords(language);
+  const write = (text: string) => ctx.stderr.write(`${text}\n`);
+  let d: LanDevice;
+  let received: WaitingInvite[];
+  try {
+    d = await lanDevice(ctx, "batolin device join", language);
+    received = (await listed(d)).received.filter((i) => isName(i.line));
+  } catch {
+    write(say("not_read"));
+    return;
+  }
+  if (received.length === 0) return;
+  const of = (i: WaitingInvite) => ({ line: i.line, time: personTime(i.expires / 1000) });
+  if (!o.terminal) {
+    for (const i of received) write(say("nobody_to_ask", { ...of(i), who: visible(i.inviter) }));
+    return;
+  }
+  write(received.length === 1 ? say("one") : say("several", { count: String(received.length) }));
+  for (const [n, i] of received.entries()) {
+    try {
+      const { submitted, joins } = await askedToAccept(ctx, i.line, language);
+      const id = submitted.proposal_id;
+      const content = await pendingContent(d.control, id, "confirm", language, "invite.accept");
+      write(confirmPage(content, language).join("\n"));
+      const yes = await yesNoIn(language)(ctx, say("accept"));
+      const kind = yes ? "confirm" : "reject";
+      const answer = await decideWith(d, id, content, kind, passphrase, language);
+      if (!yes) write(say("left", of(i)));
+      else if (answer["state"] === "confirmed") {
+        write(joins ? takesPart(i.line, i.prefix, language) : doesNot(i.line, language));
+      } else {
+        const reason = String(answer["reason"]);
+        throw new Error(
+          notAccepted(i, language)[reason] ?? say("not_accepted", { why: visible(reason) }),
+        );
+      }
+    } catch (err) {
+      if (err instanceof AbortedError || ctx.signal.aborted) {
+        for (const rest of received.slice(n)) write(say("interrupted", { line: rest.line }));
+        return;
+      }
+      write(`${(err as Error).message}\n${say("again", { line: i.line })}`);
+    }
+  }
+}
+
+const takesPart = (line: string, prefix: string, language: Language) => {
+  const say = invitedWords(language);
+  const given = { line, prefix: visible(prefix) };
+  return `${say("takes_part", given)}\n${say("to_start", given)}`;
+};
+
+const doesNot = (line: string, language: Language) => {
+  const say = invitedWords(language);
+  return `${say("not_here", { line })}\n${say("see_there", { line })}`;
+};
 
 /**
  * What an invitation opens, asked of a person at a terminal (4.13): none of their seats by default,
@@ -439,8 +536,11 @@ export const inviteDecline: Command = {
     const line = lineArg(positionals);
     const d = await lanDevice(ctx, "batolin invite decline", "en", false);
     const invite = (await listed(d)).received.find((i) => i.line === line);
-    if (invite === undefined) throw new RequestError({ code: "not_found", message: noneFor(line) });
-    await hubSays(d.control("invite.decline", { line }), { not_found: noneFor(line) });
+    if (invite === undefined)
+      throw new RequestError({ code: "not_found", message: invitedWords("en")("none", { line }) });
+    await hubSays(d.control("invite.decline", { line }), {
+      not_found: invitedWords("en")("none", { line }),
+    });
     ctx.emit(
       { line, declined: true },
       () => `declined: you do not take part in ${line}. ${visible(invite.inviter)} is told.`,

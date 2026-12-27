@@ -44,6 +44,8 @@ export const en = {
   add_user_code: "the code is shown here once: hand it to the person yourself, by a way you trust",
   add_user_first:
     "whoever uses it first within 24 hours is that account; a code given for it before is void",
+  both_account: "FIRST, the account:",
+  both_invite: "AND, at the same time, the invitation:",
   never_connected:
     "a device came in by a code given before and never connected: it is let go, and may come in with the new one",
   its_check_code: "its check code: {code}",
@@ -235,6 +237,8 @@ export const zh: Chinese<typeof en> = {
   add_user: ["9aaab963", "在这个局域网中枢上添加账号 {account}，并生成配对码，给它的第一台电脑用"],
   add_user_code: ["7cc69169", "配对码只在这里显示一次：用你信得过的办法亲自交给对方"],
   add_user_first: ["dfb9aae3", "24 小时内谁先用它，谁就是这个账号；以前给它的配对码作废"],
+  both_account: ["7e635bd0", "一是账号："],
+  both_invite: ["7baa3580", "二是同时发出的邀请："],
   never_connected: [
     "37c50239",
     "有一台电脑用以前的配对码加入过，但从没连上过：它的登记会去掉，可以用新的配对码再加入",

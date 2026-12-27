@@ -186,14 +186,24 @@ export function confirmPage(content: Record<string, unknown>, language: Language
     case "invite.open":
       lines.push(...invitePage(kind, content, draw));
       break;
-    case "user.add":
+    case "user.add": {
+      const along = params["invite"] as Record<string, unknown> | undefined;
+      if (along !== undefined) lines.push(`  ${say("both_account")}`);
       lines.push(
         `  ${say("add_user", { account: `lan:${text(params["name"])}` })}`,
         `  ${say("add_user_code")}`,
         `  ${say("add_user_first")}`,
         ...neverConnectedLines(params["never_connected"], say),
       );
+      if (along !== undefined) {
+        // None of theirs is there yet: those that never connected go before it is made.
+        const bind = `lan:${String(params["name"])}`;
+        const whole = { ...along, bind, has_device: false, devices: [] };
+        lines.push("", `  ${say("both_invite")}`);
+        lines.push(...invitePage("invite.create", { ...content, params: whole }, draw));
+      }
       break;
+    }
     case "user.reset": {
       const devices = Array.isArray(params["devices"]) ? params["devices"] : [];
       const account = `lan:${text(params["name"])}`;

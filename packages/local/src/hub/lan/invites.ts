@@ -92,6 +92,28 @@ export function checkInvite(
   };
 }
 
+/**
+ * As checkInvite, for an invitation made along with an account (5.11 "一次做完"): the account may not
+ * be there yet, and has no computer once it is given its code, so none is listed.
+ */
+export function checkAlong(
+  db: DatabaseSync,
+  by: { user: string },
+  p: { line: string; name: string; prefix: string; open?: unknown },
+  now: number,
+): Pick<InviteCreateParams, "replaces" | "open"> {
+  const bind = `${LAN}:${p.name}`;
+  if (userOfStableId(db, bind) !== null) {
+    const { replaces, open } = checkInvite(db, by, { ...p, bind }, now);
+    return { replaces: replaces ?? null, ...(open === undefined ? {} : { open }) };
+  }
+  if (p.open === undefined) return { replaces: null };
+  const open = openAsked(p.open);
+  const them = { userId: "", user: bind, name: p.name, prefix: p.prefix };
+  openingFits(db, p.line, them, open);
+  return { replaces: null, open };
+}
+
 /** `open` as a device gives it: its names are the rules' to check (openingFits). */
 function openAsked(v: unknown): Opened {
   const { match, wake, ...rest } = (v ?? {}) as Record<string, unknown>;

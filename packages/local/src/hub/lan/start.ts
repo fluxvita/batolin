@@ -63,6 +63,7 @@ import { hubSchema } from "./hub-schema.ts";
 import {
   accepted,
   checkAccept,
+  checkAlong,
   checkInvite,
   checkRevoke,
   Invites,
@@ -350,6 +351,7 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
         // 5.11 "邀请", invites.ts.
         invites: {
           check: (by, params, at) => checkInvite(db, by, params, at),
+          checkAlong: (by, params, at) => checkAlong(db, by, params, at),
           invite: (ops, user, params, id, at) => invite(db, ops, user, params, id, at),
           checkRevoke: (params, at) => checkRevoke(db, params, at),
           stillOpen: (id, at) => stillOpen(db, id, at),

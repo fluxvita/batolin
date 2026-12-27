@@ -20,6 +20,7 @@ import {
 } from "../device/register.ts";
 import { deviceJwk, deviceName, GrantError, type Registration } from "../device/registration.ts";
 import { JwsError, type PublicJwk, publicKey, thumbprint } from "../jws.ts";
+import type { InviteCreateParams } from "../proposals/proposals.ts";
 import { LAN_NAME } from "./account-name.ts";
 import { addLanUser, LAN, lanAdmin, lanUser } from "./account-rows.ts";
 import {
@@ -73,7 +74,18 @@ export interface UserAddParams {
    * records go. Absent when there are none.
    */
   never_connected?: { device: string; device_name: string }[];
+  /**
+   * The administrator's own line they are invited to in the same confirmation (5.11 "一次做完"). With
+   * no device of theirs to list: those that never connected go before it is made.
+   */
+  invite?: AlongInvite;
 }
+
+/** An invitation made along with an account: invite.create's params, but whom it is to. */
+export type AlongInvite = Pick<
+  InviteCreateParams,
+  "line" | "prefix" | "expires_in" | "replaces" | "open"
+>;
 
 /** Whether a device of account `user` ever connected: then it is not paired again by a code. */
 function hadDevice(db: DatabaseSync, user: string): boolean {

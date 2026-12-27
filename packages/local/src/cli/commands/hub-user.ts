@@ -2,7 +2,8 @@
 // administrator adds a person's account to the LAN hub, confirmed here with this device's confirm
 // key, and is given the pairing code to hand to them, once; and lists the accounts. Operators only.
 
-import { RequestError } from "../../client.ts";
+import { isName } from "@fluxvita/batolin-protocol/names.ts";
+import { AdvisedError, RequestError } from "../../client.ts";
 import { ownHub, shownAddress } from "../../cloud/own-hub.ts";
 import { theRegistration } from "../../cloud/registrations.ts";
 import { prepareHome, resolveHome } from "../../home.ts";
@@ -11,10 +12,13 @@ import type { ListedUser } from "../../hub/lan/pairing.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { askInTerminal, confirmHere, inTerminal, lanDevice } from "../confirming.ts";
 import { viaHub } from "../hub-connection.ts";
+import { personTime } from "../person-time.ts";
 import { visible } from "../picker.ts";
 import { type Submitted, showable } from "../proposal-wait.ts";
 import type { Language } from "../words/catalogue.ts";
 import { confirmWords } from "../words/confirm.ts";
+import { expiresIn } from "./collaborators.ts";
+import { invitationAsked, listed, THEN_ASK_THEM, takenPrefix } from "./invites.ts";
 
 /** The hub's address as another computer gives it; null when only this one's own is known. */
 function addressOf(ctx: CommandContext): string | null {
@@ -66,6 +70,20 @@ export function resetCodeText(name: string, code: string, language: Language): s
   ].join("\n");
 }
 
+const NOTHING_DONE = "Nothing was done, and no account was added";
+
+/**
+ * `err`, and that nothing was done: its code, details and advice as they were. One that may have
+ * gone out, its answer lost, is left as it is: what became of it is not known.
+ */
+function undone(err: RequestError): RequestError {
+  if (err.code === "offline" && err.details["sent"] !== false) return err;
+  const message = `${err.message.replace(/\.$/, "")}. ${NOTHING_DONE}`;
+  return err instanceof AdvisedError
+    ? new AdvisedError(err.code, message, err.advice)
+    : new RequestError({ ...err.details, code: err.code, message });
+}
+
 /**
  * A proposal of the administrator's whose confirmation gives a code, here at once: the code, or the
  * exit code when there is none (left pending, rejected, failed), said already.
@@ -78,6 +96,11 @@ async function codeConfirmed(
     /** The answer's field with the code. */
     field: string;
     name: string;
+    /** user.add's own: the invitation that goes along; and why it was not done, in words. */
+    invite?: Record<string, unknown>;
+    failed?: (reason: string) => string;
+    /** What to say in place of a refusal when it is asked for: nothing is done by then. */
+    refused?: (err: RequestError) => RequestError;
     passphraseFile: unknown;
     /** Confirmed, its answer lost with the connection: the code with it. */
     lost: string;
@@ -91,20 +114,27 @@ async function codeConfirmed(
     );
   }
   const client = await ctx.connect();
-  const submitted = (await viaHub(
-    ctx,
-    client,
-    "cloud.propose",
-    {
-      kind: o.kind,
-      params: { name: o.name },
-    },
-    "en",
-  )) as Submitted;
+  let submitted: Submitted;
+  try {
+    submitted = (await viaHub(
+      ctx,
+      client,
+      "cloud.propose",
+      {
+        kind: o.kind,
+        params: { name: o.name, ...(o.invite === undefined ? {} : { invite: o.invite }) },
+      },
+      "en",
+    )) as Submitted;
+  } catch (err) {
+    if (err instanceof RequestError && o.refused !== undefined) throw o.refused(err);
+    throw err;
+  }
   if (!showable(submitted)) {
     throw new RequestError({ code: "internal", message: "cloud.propose gave no proposal id" });
   }
   let code: unknown;
+  let reason: unknown;
   const done = await confirmHere(ctx, {
     command: o.command,
     submitted,
@@ -114,6 +144,7 @@ async function codeConfirmed(
     ask: inTerminal(ctx) ? (q) => askInTerminal(ctx, q, "en") : null,
     onAnswer: (answer) => {
       code = answer[o.field];
+      reason = answer["reason"];
     },
   });
   const id = submitted.proposal_id;
@@ -126,7 +157,12 @@ async function codeConfirmed(
   if (done === "confirmed" || done === "sent") {
     throw new RequestError({ code: "internal", message: o.lost });
   }
-  ctx.emit({ state: done, proposal_id: id }, () => `the account ${o.name}: ${done}`);
+  if (done === "failed" && o.failed !== undefined) {
+    throw new RequestError({ code: "not_allowed", message: o.failed(String(reason)) });
+  }
+  // Only of one that is over: left to somebody else, it may still be confirmed.
+  const nothing = o.invite !== undefined && done === "rejected" ? `. ${NOTHING_DONE}` : "";
+  ctx.emit({ state: done, proposal_id: id }, () => `the account ${o.name}: ${done}${nothing}`);
   return EXIT.error;
 }
 
@@ -160,11 +196,26 @@ export async function resetByAdministrator(
 export const hubUserAdd: Command = {
   name: "hub user add",
   summary: "add a person's account to the LAN hub, and get the pairing code for their first device",
-  usage: "batolin hub user add <name> [--passphrase-file <path>]",
-  options: { "passphrase-file": { type: "string" } },
+  usage:
+    "batolin hub user add <name> [--passphrase-file <path>]\n" +
+    "       batolin hub user add <name> --line <line> [--prefix <prefix>] [--expires <12h|7d>] [--open <seat or prefix*>]... [--wake] [--passphrase-file <path>]   (invited to a line of yours at the same time)",
+  options: {
+    "passphrase-file": { type: "string" },
+    // --line is taken out before (command.ts): ctx.line.
+    prefix: { type: "string" },
+    expires: { type: "string" },
+    open: { type: "string", multiple: true },
+    wake: { type: "boolean" },
+  },
   async run(ctx, { values, positionals }) {
     if (positionals.length !== 1) throw new UsageError("takes the account's name");
     const name = accountName(positionals[0] as string);
+    if (ctx.line !== undefined) return addAndInvite(ctx, name, ctx.line, values);
+    if (["prefix", "expires", "open", "wake"].some((o) => values[o] !== undefined)) {
+      throw new UsageError(
+        "--prefix, --expires, --open and --wake are about an invitation: they go with --line",
+      );
+    }
     const pair_code = await codeConfirmed(ctx, {
       ...{ command: "batolin hub user add", kind: "user.add", field: "pair_code" },
       ...{ name, passphraseFile: values["passphrase-file"] },
@@ -172,12 +223,85 @@ export const hubUserAdd: Command = {
     });
     if (typeof pair_code === "number") return pair_code;
     const address = addressOf(ctx);
+    const still = await stillInvited(ctx, name);
     ctx.emit({ state: "added", account: `lan:${name}`, pair_code, address }, () =>
-      pairCodeText(name, pair_code, address, "en"),
+      [pairCodeText(name, pair_code, address, "en"), ...still].join("\n"),
     );
     return EXIT.ok;
   },
 };
+
+/** The invitations this account has to lines of one's own, made with a code before: still there. */
+async function stillInvited(ctx: CommandContext, name: string): Promise<string[]> {
+  try {
+    const { sent } = await listed(await lanDevice(ctx, "batolin hub user add", "en", false));
+    return sent
+      .filter((i) => i.user === `lan:${name}`)
+      .map(
+        (i) =>
+          `Their invitation to ${visible(i.line)} is still there, until ${personTime(i.expires / 1000)}.`,
+      );
+  } catch {
+    // The code is what matters here, and must be shown whatever this does.
+    return [];
+  }
+}
+
+/** `--line`: the account, its code and an invitation to a line of one's own, or none of them. */
+async function addAndInvite(
+  ctx: CommandContext,
+  name: string,
+  line: string,
+  values: Record<string, unknown>,
+): Promise<number> {
+  if (!isName(line)) throw new UsageError("--line is a line's name");
+  const expires_in = expiresIn(values["expires"] as string | undefined);
+  await lanDevice(ctx, "batolin hub user add", "en");
+  const elsewhere = `this computer does not take part in ${line}: nothing was done. Run this on one that does, or: batolin device lines add ${line}`;
+  const notYours = `${line} is not yours, so you cannot invite to it: nothing was done, and no account was added. Add the account alone (batolin hub user add ${name}); the line's owner invites them`;
+  const refused = (message: string) => new RequestError({ code: "not_allowed", message });
+  let view: unknown;
+  try {
+    const client = await ctx.connect();
+    const r = await client.request("collaborator.list", { line }, { signal: ctx.signal });
+    view = (r as { view?: unknown }).view;
+  } catch (err) {
+    if (err instanceof RequestError && err.code === "not_found") throw refused(elsewhere);
+    throw err instanceof RequestError ? undone(err) : err;
+  }
+  if (view !== "owner") throw refused(notYours);
+  const { prefix, open } = await invitationAsked(ctx, line, name, values);
+  const invite = { line, prefix, expires_in, ...(open === null ? {} : { open }) };
+  const none = (why: string) => `${why}. ${NOTHING_DONE}`;
+  const pair_code = await codeConfirmed(ctx, {
+    ...{ command: "batolin hub user add", kind: "user.add", field: "pair_code" },
+    ...{ name, invite, passphraseFile: values["passphrase-file"] },
+    lost: `the account may have been added, and invited to ${line}, but its pairing code did not arrive: batolin hub user add ${name} gives a new one`,
+    failed: (reason) =>
+      none(reason === "name_taken" ? takenPrefix(prefix, line) : `not done (${visible(reason)})`),
+    refused: (err) => {
+      // Never again without the invitation: the account would be there and the invitation not.
+      if (err.code === "bad_request" && /unknown params: invite/.test(err.message)) {
+        return refused(
+          none("the batolin on the hub's computer cannot do both at once: upgrade it there"),
+        );
+      }
+      if (err.code === "not_joined") return refused(elsewhere);
+      return err.code === "name_taken" ? refused(none(takenPrefix(prefix, line))) : undone(err);
+    },
+  });
+  if (typeof pair_code === "number") return pair_code;
+  const address = addressOf(ctx);
+  const until = personTime(Date.now() / 1000 + expires_in);
+  ctx.emit({ state: "added", account: `lan:${name}`, pair_code, address, invited: line }, () =>
+    [
+      pairCodeText(name, pair_code, address, "en"),
+      `They are invited to ${line}, too: once they have joined with this code, the same command asks them whether they accept, until ${until}.`,
+      ...(open === null ? [] : [THEN_ASK_THEM]),
+    ].join("\n"),
+  );
+  return EXIT.ok;
+}
 
 export const hubUserLs: Command = {
   name: "hub user ls",
