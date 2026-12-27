@@ -1278,6 +1278,7 @@ export class LocalProcess {
               undeclared_seats: this.undeclared?.list() ?? [],
               old_values: this.clearValues?.notCleared() ?? null,
               for_you: store?.forPerson.counts() ?? { unread: 0, questions: 0 },
+              not_delivered: store?.notDelivered() ?? { count: 0, messages: [] },
               invites: extra.waitingInvites?.list() ?? [],
               openings: extra.waitingInvites?.openings() ?? [],
               stopped_removals: this.lineRemoval?.stopped() ?? [],

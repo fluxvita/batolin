@@ -64,6 +64,18 @@ const SEATS = [
 ];
 const LOCAL = {
   for_you: { unread: 2, questions: 1 },
+  not_delivered: {
+    count: 5,
+    messages: [
+      { why: "seat_gone", body: "have a look at the login page\nand the footer" },
+      { why: "too_long", body: "x".repeat(80) },
+      { why: "newer", body: "\u001b[31mred" },
+      { why: "left", body: "the fourth, counted alone" },
+    ].map((m, i) => ({
+      ...{ message_id: `${i}`, line: "team", seat: "ops" },
+      ...{ written: new Date(Date.now() - (i * 60 + 12) * 60_000).toISOString(), at: AT, ...m },
+    })),
+  },
   cloud: { confirmable: 1 },
   ending_lines: [{ line: "old", by: "laptop", clears_at: Date.parse(LATER) }],
   left_lines: [{ line: "ops", owner: "lan:bob", at: Date.parse(AT) / 1000 }],
@@ -165,6 +177,20 @@ describe("batolin status, in both languages", () => {
             ],
           ),
         )),
+        [
+          "the other reasons a message of one's own did not get there",
+          await page(language, {
+            ...{ seats: [], words: {} },
+            local: {
+              not_delivered: {
+                count: 3,
+                messages: ["not_allowed", "left", "refused"].map((why) => ({
+                  ...{ ...LOCAL.not_delivered.messages[0], why, body: "hello" },
+                })),
+              },
+            },
+          }),
+        ],
         ["a description alone", await page(language, { seats: [], words: { about: "Tools." } })],
         ["a name alone", await page(language, { seats: [], words: { title: "Tools" }, local: {} })],
         [
