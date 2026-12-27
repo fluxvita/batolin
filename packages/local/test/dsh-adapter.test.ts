@@ -45,6 +45,13 @@ const ok = (o: Partial<BatchResult> = {}): BatchResult => ({
   ...o,
 });
 
+/** Where a plugin's socket goes, in a directory of its own, gone after the test. */
+function pluginSocket(t: TestContext): string {
+  const dir = mkdtempSync(join(tmpdir(), "bl-dshp-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return join(dir, "dsh-plugin.sock");
+}
+
 function home(t: TestContext): string {
   const dir = mkdtempSync(join(tmpdir(), "bl-dshhome-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -556,7 +563,7 @@ async function pluginRig(
   over: Partial<DshOptions> = {},
 ) {
   const { connect } = await import("node:net");
-  const sock = join(mkdtempSync(join(tmpdir(), "bl-dshp-")), "dsh-plugin.sock");
+  const sock = pluginSocket(t);
   const r = await rig(t, answer, { pluginSocket: sock, ...over });
   const socket = connect(sock);
   await new Promise<void>((res) => socket.once("connect", () => res()));
@@ -991,7 +998,7 @@ test("the plugin back in the middle of a scan: pushes only after the next", asyn
 
 test("a plugin of a DSH_HOME not taken in is disconnected, unanswered", async (t) => {
   const { connect } = await import("node:net");
-  const sock = join(mkdtempSync(join(tmpdir(), "bl-dshp-")), "dsh-plugin.sock");
+  const sock = pluginSocket(t);
   await rig(t, () => ({}), { pluginSocket: sock });
   const socket = connect(sock);
   t.after(() => socket.destroy());
@@ -1122,7 +1129,7 @@ const ownStart = async () => {
 // person's shell, whose commands would all be a session's; 4.14 session_processes).
 test("the processes plugins connect from: checked, each once, gone with the connection", async (t) => {
   const { connect } = await import("node:net");
-  const sock = join(mkdtempSync(join(tmpdir(), "bl-dshp-")), "dsh-plugin.sock");
+  const sock = pluginSocket(t);
   t.after(() => rmSync(dirname(sock), { recursive: true, force: true }));
   const logs: string[] = [];
   const r = await rig(t, () => ({}), { pluginSocket: sock, log: (l) => logs.push(l) });
@@ -1189,7 +1196,7 @@ test("the processes plugins connect from: checked, each once, gone with the conn
 // local process refused counts as made.
 test("a refused plugin's process is reported too, until the local process has it", async (t) => {
   const { connect } = await import("node:net");
-  const sock = join(mkdtempSync(join(tmpdir(), "bl-dshp-")), "dsh-plugin.sock");
+  const sock = pluginSocket(t);
   t.after(() => rmSync(dirname(sock), { recursive: true, force: true }));
   let refusing = false;
   const r = await rig(
@@ -1713,7 +1720,7 @@ test("a plugin of another version: its sessions may be open, while its dsh runs"
 // is refused (it would not try again until its dsh starts again) or is not heard afterwards.
 test("a plugin there before the accounts are known: not refused, heard once they are", async (t) => {
   const { connect } = await import("node:net");
-  const sock = join(mkdtempSync(join(tmpdir(), "bl-dshp-")), "dsh-plugin.sock");
+  const sock = pluginSocket(t);
   t.after(() => rmSync(dirname(sock), { recursive: true, force: true }));
   let known = () => {};
   const accounts = new Promise<void>((r) => {
