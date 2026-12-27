@@ -260,6 +260,18 @@ it("the screens, whole, in both languages", () => {
   }
 });
 
+// Fails if the time said is that of the first in the list though another of the same limit goes in
+// sooner, or none is said because one of them has none.
+it("several held by one limit: the time is that of the soonest", () => {
+  const source = { from: { kind: "source", name: "gh" } };
+  const soonest = (...its: Entry[]) =>
+    / from (\S+)$/m.exec(queuePage(its, "fe", "en", Date.parse(at(0))))?.[1];
+  const [later, sooner] = [held(1, "seat_hour", 30, 180, source), held(2, "seat_hour", 30, 12)];
+  assert.equal(soonest(later, sooner), "12:12");
+  assert.equal(soonest(sooner, later), "12:12");
+  assert.equal(soonest({ ...later, resets_at: null }, sooner), "12:12");
+});
+
 /** The command as a person runs it at a terminal, `answer` typed to its question. */
 async function atTerminal(
   argv: string[],

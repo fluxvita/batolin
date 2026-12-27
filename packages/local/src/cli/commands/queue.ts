@@ -105,8 +105,9 @@ function limitedLines(
         : from?.kind === "person" && from.user === null
           ? say("limited_you", what)
           : say(kind, { ...what, sender: ours(senderOf(bare(from), say)) });
-    const at = first.resets_at;
-    return [at == null ? text : say("next_from", { text: ours(text), time: clock(at, now) })];
+    // One of a source's may wait for a limit more than the others: the next is whichever is first.
+    const [at] = its.flatMap((e) => (e.resets_at == null ? [] : [e.resets_at])).sort();
+    return [at === undefined ? text : say("next_from", { text: ours(text), time: clock(at, now) })];
   });
 }
 
