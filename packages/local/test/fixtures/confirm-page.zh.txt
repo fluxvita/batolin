@@ -378,6 +378,22 @@
     {
 提案 pppppppppppppppppppppp，line.create
 
+# line.rules: an opening taken back, and no more
+提案 pppppppppppppppppppppp：line.rules
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15 之前有效
+  提出它的电脑：
+  │ "laptop"
+  修改 line "team" 的规则
+  没有哪处可能给出更多权限
+  其他改动：
+    去掉一处放开：所有者 -> "Bob" lan:bob：{"from":{"match":["orch"]},"to":{"user":"lan:bob","match":[{"prefix":"bob-"}]}} ->（没有写）
+    去掉一处放开："Bob" lan:bob -> 所有者：{"from":{"user":"lan:bob","match":[{"prefix":"bob-"}]},"to":{"match":["orch"]}} ->（没有写）
+  新的规则：
+    {"version":4,"open":[]}
+  现在的规则：
+    {"version":4,"open":[{"from":{"match":["orch"]},"to":{"user":"lan:bob","match":[{"prefix":"bob-"}]}},{"from":{"user":"lan:bob","match":[{"prefix":"bob-"}]},"to":{"match":["orch"]}}]}
+提案 pppppppppppppppppppppp，line.rules：没有哪处可能给出更多权限
+
 # line.rules: rules that may give more
 提案 pppppppppppppppppppppp：line.rules
   lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15 之前有效
@@ -392,11 +408,12 @@
     改动一项授权："Bob" lan:bob：{"user":"lan:bob"} -> {"user":"lan:bob","limits":{"seat_hour":5}}
     去掉一项授权：lan:carol：{"user":"lan:carol"} ->（没有写）
     增加一项授权：lan:dave：（没有写）-> {"user":"lan:dave"}
-    去掉一处放开："Bob" lan:bob -> 所有者：{"from":{"user":"lan:bob","match":["bob-dev"]},"to":{"match":["orch"]}} ->（没有写）
     增加一处放开：所有者 -> "Bob" lan:bob：（没有写）-> {"from":{"match":["orch"]},"to":{"user":"lan:bob","match":["bob-dev"]}}
     去掉了 names：任何名字都可以用：["dev"] ->（没有写）
     limits.seat_hour 调高：60 -> 90
     去掉 limits.line_day：回到 1000：100 ->（没有写）
+  其他改动：
+    去掉一处放开："Bob" lan:bob -> 所有者：{"from":{"user":"lan:bob","match":["bob-dev"]},"to":{"match":["orch"]}} ->（没有写）
   放掉的名字：
     b（席位）
     ci（来源）
@@ -405,7 +422,7 @@
     {"version":4,"devices":[{"device":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","match":["a","c"]},{"device":"CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC","match":["d"]}],"grants":[{"user":"lan:bob","limits":{"seat_hour":5}},{"user":"lan:dave"}],"open":[{"from":{"match":["orch"]},"to":{"user":"lan:bob","match":["bob-dev"]}}],"limits":{"seat_hour":90},"star":{"hub":"lead"}}
   现在的规则：
     {"version":4,"devices":[{"device":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","match":["a"]},{"device":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB","match":["b"]}],"grants":[{"user":"lan:bob"},{"user":"lan:carol"}],"open":[{"from":{"user":"lan:bob","match":["bob-dev"]},"to":{"match":["orch"]}}],"names":["dev"],"limits":{"seat_hour":60,"line_day":100}}
-提案 pppppppppppppppppppppp，line.rules：有 12 处可能比以前给出更多权限
+提案 pppppppppppppppppppppp，line.rules：有 11 处可能比以前给出更多权限
 
 # line.rules: names widened
 提案 pppppppppppppppppppppp：line.rules

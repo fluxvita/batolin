@@ -378,6 +378,22 @@ Proposal pppppppppppppppppppppp: line.create
     {
 proposal pppppppppppppppppppppp, line.create
 
+# line.rules: an opening taken back, and no more
+Proposal pppppppppppppppppppppp: line.rules
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
+  on the device named:
+  │ "laptop"
+  change the rules of line "team"
+  nothing that may give more than before
+  other changes:
+    an opening removed: the owner -> "Bob" lan:bob: {"from":{"match":["orch"]},"to":{"user":"lan:bob","match":[{"prefix":"bob-"}]}} -> (not written)
+    an opening removed: "Bob" lan:bob -> the owner: {"from":{"user":"lan:bob","match":[{"prefix":"bob-"}]},"to":{"match":["orch"]}} -> (not written)
+  new rules:
+    {"version":4,"open":[]}
+  rules now:
+    {"version":4,"open":[{"from":{"match":["orch"]},"to":{"user":"lan:bob","match":[{"prefix":"bob-"}]}},{"from":{"user":"lan:bob","match":[{"prefix":"bob-"}]},"to":{"match":["orch"]}}]}
+proposal pppppppppppppppppppppp, line.rules: nothing that may give more than before
+
 # line.rules: rules that may give more
 Proposal pppppppppppppppppppppp: line.rules
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
@@ -392,11 +408,12 @@ Proposal pppppppppppppppppppppp: line.rules
     a grant changed: "Bob" lan:bob: {"user":"lan:bob"} -> {"user":"lan:bob","limits":{"seat_hour":5}}
     a grant removed: lan:carol: {"user":"lan:carol"} -> (not written)
     a grant added: lan:dave: (not written) -> {"user":"lan:dave"}
-    an opening removed: "Bob" lan:bob -> the owner: {"from":{"user":"lan:bob","match":["bob-dev"]},"to":{"match":["orch"]}} -> (not written)
     an opening added: the owner -> "Bob" lan:bob: (not written) -> {"from":{"match":["orch"]},"to":{"user":"lan:bob","match":["bob-dev"]}}
     names removed: any name may be used: ["dev"] -> (not written)
     limits.seat_hour raised: 60 -> 90
     limits.line_day removed: back to 1000: 100 -> (not written)
+  other changes:
+    an opening removed: "Bob" lan:bob -> the owner: {"from":{"user":"lan:bob","match":["bob-dev"]},"to":{"match":["orch"]}} -> (not written)
   names released:
     b (seat)
     ci (source)
@@ -405,7 +422,7 @@ Proposal pppppppppppppppppppppp: line.rules
     {"version":4,"devices":[{"device":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","match":["a","c"]},{"device":"CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC","match":["d"]}],"grants":[{"user":"lan:bob","limits":{"seat_hour":5}},{"user":"lan:dave"}],"open":[{"from":{"match":["orch"]},"to":{"user":"lan:bob","match":["bob-dev"]}}],"limits":{"seat_hour":90},"star":{"hub":"lead"}}
   rules now:
     {"version":4,"devices":[{"device":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","match":["a"]},{"device":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB","match":["b"]}],"grants":[{"user":"lan:bob"},{"user":"lan:carol"}],"open":[{"from":{"user":"lan:bob","match":["bob-dev"]},"to":{"match":["orch"]}}],"names":["dev"],"limits":{"seat_hour":60,"line_day":100}}
-proposal pppppppppppppppppppppp, line.rules: 12 changes that MAY GIVE MORE THAN BEFORE
+proposal pppppppppppppppppppppp, line.rules: 11 changes that MAY GIVE MORE THAN BEFORE
 
 # line.rules: names widened
 Proposal pppppppppppppppppppppp: line.rules
