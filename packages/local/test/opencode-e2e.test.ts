@@ -241,6 +241,8 @@ describe("the OpenCode adapter against a local process", () => {
     assert.equal(blocked(), "collaborators");
     r.store.cloudLines.setJoined([]);
     assert.equal(blocked(), null);
+    // As it is idle: given to a session at work, a message goes without what is only to come along.
+    await until(() => r.local.states?.view("default", "be")?.state === "idle", 30_000);
     await ask("After.");
     await until(() => r.agent.told().length === 2, 60_000).catch(() =>
       assert.fail(`${JSON.stringify(r.agent.turns())}\n${r.logs.join("\n")}`),

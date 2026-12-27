@@ -49,15 +49,19 @@ test("another hub: not known, of what was on the one before alone", (t) => {
 test("its list has come: known, and each is told of, in the list or not", (t) => {
   const { lines, told, now } = rig(t);
   lines.claim(B, "dev-1");
-  told.length = 0;
+  // Set without its word (a line left here meanwhile, say): nothing more is known.
+  lines.setJoined([]);
+  assert.deepEqual(now("team", "ops"), [null, null]);
   lines.setJoined(["team"]);
+  told.length = 0;
+  lines.listHeard();
   assert.deepEqual(told.sort(), [
     ["ops", false],
     ["team", null],
   ]);
   assert.deepEqual(now("ops"), [false]);
   told.length = 0;
-  lines.setJoined(["team"]);
+  lines.listHeard();
   assert.deepEqual(told, [], "nothing more to be told");
 });
 
@@ -68,7 +72,7 @@ test("another hub twice, with no list between: of both", (t) => {
   lines.claim(C, "dev-1");
   assert.deepEqual(now("team", "ops"), [null, null]);
   told.length = 0;
-  lines.setJoined([]);
+  lines.listHeard();
   assert.deepEqual(told.sort(), [
     ["ops", false],
     ["team", false],

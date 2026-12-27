@@ -129,6 +129,11 @@ test("the others have left: back from the next batch on, once that is known", ()
   // One started while they were there never had any.
   assert.equal(access.open(l("L3", { ...team, seat: "late" }))?.blocked, "collaborators");
   const before = changed.length;
+  // The list there is still names them (one of several has left, or the hub is not reached and the
+  // list is the one from before): however often it is looked at.
+  access.recheck("team");
+  access.recheck("team");
+  assert.deepEqual([access.blocked("L1"), reopened, changed.length], ["collaborators", [], before]);
   // Not known who is there: as it was, for the reason it was.
   shared.clear();
   unsure.add("team");
@@ -153,7 +158,10 @@ test("the others have left: back from the next batch on, once that is known", ()
   shared.add("team");
   access.recheck("team");
   assert.equal(open.size, 0);
-  assert.deepEqual(closed, ["team/coder collaborators", "team/coder collaborators"]);
+  // The one that never had an endpoint too: it had been told that it can answer.
+  assert.deepEqual(closed, [
+    ...["team/coder collaborators", "team/coder collaborators", "team/late collaborators"],
+  ]);
   assert.equal(access.blocked("L3"), "collaborators");
 });
 

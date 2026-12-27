@@ -73,7 +73,7 @@ async function rig(
     await running;
   });
   const instance = () => store.identities.seat("default", "be")?.instance ?? null;
-  return { f, sb, store, adapter, instance };
+  return { f, sb, store, adapter, instance, local };
 }
 
 describe("the Codex adapter against a local process", () => {
@@ -148,6 +148,8 @@ describe("the Codex adapter against a local process", () => {
     assert.equal(await blocked(), "collaborators");
     r.store.cloudLines.setJoined([]);
     assert.equal(await blocked(), null);
+    // As it is idle: given to a session at work, a message goes without what is only to come along.
+    await until(() => r.local.states?.view("default", "be")?.state === "idle", 30_000);
     const sent = await op.request("msg.publish", { subject: "seat.be", body: "After." });
     assert.equal(sent["ok"], true, JSON.stringify(sent));
     await until(() => r.f.calls().length === 2);

@@ -166,7 +166,11 @@ export class SeatAccess {
       this.judge(k);
       if (k.blocked !== before) changed.add(k.l.kind);
       if (k.blocked === null) {
-        if (before === "collaborators") this.o.onReopened(k.l);
+        if (before === "collaborators") {
+          // Told that it can, one that never had any too: it is told when it cannot again.
+          k.had = true;
+          this.o.onReopened(k.l);
+        }
         continue;
       }
       this.o.endpoints.stop(k.l.launch);

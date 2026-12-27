@@ -370,11 +370,15 @@ export class CloudLines {
     return this.unheard.has(line);
   }
 
-  /** What was not known is, now: the lines, to be told of like any that changed. */
-  private heard(): string[] {
-    const lines = [...this.unheard];
-    this.unheard.clear();
-    return lines;
+  /**
+   * The cloud or hub has said which lines it has here (hello's, lines.changed), and they are set
+   * (setJoined, which others call as well, without its word): what was not known is, but for
+   * `held`, those it names that are not taken part in for now. Each is told of, in its list or not.
+   */
+  listHeard(held: readonly string[] = []): void {
+    const known = [...this.unheard].filter((line) => !held.includes(line));
+    for (const line of known) this.unheard.delete(line);
+    this.tell(known);
   }
 
   /** Whether `line` is taken part in. */
@@ -437,8 +441,7 @@ export class CloudLines {
       }
       this.db.exec("COMMIT");
       this.changed();
-      // Those the cloud had not been heard of as well, in its list or not.
-      this.tell(new Set([...added, ...removed, ...this.heard()]));
+      this.tell([...added, ...removed]);
     } catch (err) {
       this.db.exec("ROLLBACK");
       throw err;
@@ -477,7 +480,9 @@ export class CloudLines {
       this.db.exec("COMMIT");
       this.landed.clear();
       this.changed();
-      this.tell(new Set([...before, ...this.heard()]));
+      const all = new Set([...before, ...this.unheard]);
+      this.unheard.clear();
+      this.tell(all);
       this.dropped(dropped);
     } catch (err) {
       this.db.exec("ROLLBACK");

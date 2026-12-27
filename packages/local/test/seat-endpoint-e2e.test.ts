@@ -458,7 +458,10 @@ test("a seat batolin starts: its launch's endpoint, but while others are on the 
   const { id } = ok(
     await person.request("msg.publish", { subject: "seat.coder", body: "meanwhile" }),
   ) as { id: string };
+  // One left here without the hub's word says nothing of the others.
   store.cloudLines.setJoined([]);
+  assert.equal(local.launcher?.replyBlocked("default", "coder", instance), "collaborators");
+  store.cloudLines.listHeard();
   assert.equal((await told())[1], null, "it is this computer's alone");
   assert.equal(reopened().length, 2);
   store.cloudLines.setJoined(["default"]);
