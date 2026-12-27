@@ -9,7 +9,7 @@
 
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { LIMITS } from "@fluxvita/batolin-protocol/limits.ts";
-import { isName } from "@fluxvita/batolin-protocol/names.ts";
+import { isCanonicalUlid, isName } from "@fluxvita/batolin-protocol/names.ts";
 import { type DeliveryMode, type LimitName, MODES } from "@fluxvita/batolin-protocol/rules.ts";
 import type { Shown } from "../adapters/claude-code/types.ts";
 import { markersIn } from "../markers.ts";
@@ -28,11 +28,17 @@ import {
   shortIds,
 } from "./format.ts";
 import type { LineGoneTold } from "./line-gone.ts";
-import { currentMode, type Messages } from "./messages.ts";
+import { currentMode, type Dropped, type Messages } from "./messages.ts";
 import { shownOf } from "./shown.ts";
 import { BUSY, type Entered } from "./states.ts";
 import type { Handed, Delivery as Row } from "./store/messaging.ts";
-import { type RunEvent, type Store, type StoredMessage, urgentFields } from "./store/store.ts";
+import {
+  DROPPED,
+  type RunEvent,
+  type Store,
+  type StoredMessage,
+  urgentFields,
+} from "./store/store.ts";
 import { NO_USAGE_LIMITS, type UsageLimits, wakes } from "./usage.ts";
 import type { WindowListening } from "./window-listening.ts";
 
@@ -53,6 +59,14 @@ export const MAX_WAIT_MS = 10 * 60 * 1000;
  */
 export interface DeliveryPort {
   push(line: string, seat: string, batch: Batch): Promise<boolean>;
+}
+
+/** The most messages one queue.drop takes. */
+const DROP_MAX = 200;
+/** One that queue.drop left as it is: with the session (`handed`), perhaps, or in this queue no more. */
+export interface Kept {
+  id: string;
+  stage: "handed" | "unconfirmed" | "gone";
 }
 
 /** One batch as inbox.take returns it (and a `deliver` event carries it). */
@@ -261,6 +275,7 @@ export class Delivery {
     return [
       ["inbox.take", (ctx) => this.take(ctx)],
       ["inbox.ack", (ctx) => this.ack(ctx)],
+      ["queue.drop", (ctx) => this.queueDrop(ctx)],
     ];
   }
 
@@ -1206,6 +1221,52 @@ export class Delivery {
       }
       if (r.wakes.length > 0) this.usage.wake(line, seat, r.wakes);
     });
+  }
+
+  /**
+   * `queue.drop` (4.14, #951): a person takes messages out of a seat's queue that have not gone to its
+   * session. What has, or is on its way there this moment, stays as it is, and is said to. Which of
+   * them went is settled here, all at once: nothing is awaited between looking and taking out.
+   */
+  private queueDrop(ctx: RequestContext): { dropped: Dropped[]; kept: Kept[] } {
+    const { caller, request } = ctx;
+    if (caller.kind !== "operator") throw new ProtocolError("not_allowed", "for a person only");
+    const { seat, message_ids: ids } = request.frame;
+    if (!isName(seat)) throw new ProtocolError("bad_request", "seat must be a seat name");
+    if (
+      !Array.isArray(ids) ||
+      ids.length === 0 ||
+      ids.length > DROP_MAX ||
+      !ids.every(isCanonicalUlid)
+    ) {
+      throw new ProtocolError("bad_request", `message_ids must be 1 to ${DROP_MAX} message ids`);
+    }
+    const { store, messages } = this.o;
+    const { line } = caller;
+    const kept: Kept[] = [];
+    const rows: Row[] = [];
+    const { dropped, told } = store.transaction(() => {
+      for (const id of new Set(ids as string[])) {
+        const d = store.messaging.delivery(id, seat);
+        if (d === null || d.line !== line) kept.push({ id, stage: "gone" });
+        else if (this.reserved.has(key(id, seat))) kept.push({ id, stage: "handed" });
+        else if (d.stage === "queued" || d.stage === "failed") rows.push(d);
+        else kept.push({ id, stage: d.stage === "unconfirmed" ? "unconfirmed" : "handed" });
+      }
+      const out = messages.takenOut(line, seat, rows);
+      store.messaging.dropDeliveries(rows);
+      const ts = new Date(this.now()).toISOString();
+      for (const { messageId: id } of rows) {
+        const m = store.getMessage(id);
+        store.appendEvent({
+          ...{ ts, type: "expired", line, seat, message_id: id, reason: DROPPED },
+          ...(m === null ? {} : { subject: m.subject, from: m.from }),
+        });
+      }
+      return out;
+    });
+    messages.wake(line, told);
+    return { dropped, kept };
   }
 
   /**

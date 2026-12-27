@@ -170,7 +170,13 @@ describe("log.stats (4.14)", () => {
       [ops?.received, ops?.sent, ops?.otherwise.not_open, ops?.free.n],
       [2, 7, 1, 1],
     );
-    assert.deepEqual(s.not_delivered, { rejected: 1, expired: 0, not_sent: 0, failed: 0 });
+    assert.deepEqual(s.not_delivered, {
+      rejected: 1,
+      expired: 0,
+      dropped: 0,
+      not_sent: 0,
+      failed: 0,
+    });
     assert.doesNotMatch(JSON.stringify(s), /secret/);
     const all = await statsOf(o, "default", T - 3 * DAY);
     assert.equal(all.seats.find((x) => x.seat === "fe")?.received, 10);
@@ -294,9 +300,9 @@ const BUSY: Stats = {
     { from: { kind: "source", name: "ci" }, to: { kind: "subject", name: "build.done" }, n: 4 },
   ],
   pairs_more: 27,
-  not_delivered: { rejected: 1, expired: 0, not_sent: 0, failed: 1 },
+  not_delivered: { rejected: 1, expired: 0, dropped: 0, not_sent: 0, failed: 1 },
 };
-const LOST_NONE = { rejected: 0, expired: 0, not_sent: 0, failed: 0 };
+const LOST_NONE = { rejected: 0, expired: 0, dropped: 0, not_sent: 0, failed: 0 };
 const SAMPLES: [string, Stats, Parameters<typeof statsPage>[1]][] = [
   ["a day", BUSY, { ms: DAY, n: 24, unit: "h" }],
   [
