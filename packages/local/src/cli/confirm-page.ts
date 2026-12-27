@@ -56,6 +56,10 @@ export interface Draw {
   language: Language;
 }
 
+/** What goes with an account, as the page to confirm has it, for a hub restored (hub-restore.ts). */
+export const accountGoes = (params: object, language: Language): string[] =>
+  userRemovePage({ ...params }, drawIn(language));
+
 function drawIn(language: Language): Draw {
   const say = pageWords(language);
   const short = (name: unknown) => shortName(name, language);
@@ -173,6 +177,9 @@ export function confirmPage(content: Record<string, unknown>, language: Language
           : [`  ${say("handover_admin", { user: user(params["user"]) })}`]),
         `  ${say("handover_until")}`,
       );
+      break;
+    case "hub.rekey":
+      lines.push(`  ${say("rekey")}`, `  ${say("rekey_then")}`);
       break;
     case "device.rejoin":
       lines.push(

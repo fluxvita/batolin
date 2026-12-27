@@ -30,6 +30,7 @@ import {
   readHub,
 } from "./hub-data.ts";
 import { reportedVersion } from "./hub-schema.ts";
+import { readLastBackup } from "./last-backup.ts";
 import { HUB_STATUS_PATH, HUB_USER_RESET_PATH, openLanStores } from "./start.ts";
 
 /** The hub's directory under the data directory (5.11: `hub/`, the owner's only). */
@@ -298,6 +299,8 @@ export interface HubStatus {
    * null for not being known, not for there being none.
    */
   storage_unread: boolean;
+  /** When it was last backed up here (0052), `current` while that backup is of its certificate. */
+  last_backup: { at: string; current: boolean } | null;
   /** A hand-over to this machine not finished yet (hub accept), or null. */
   handover: { proposal_id: string; stage: string; next: string | null } | null;
 }
@@ -350,9 +353,15 @@ export async function hubStatus(dir: string): Promise<HubStatus | null> {
     idle_sleep: live?.idle_sleep ?? null,
     moved_away: stored.moved_away,
     storage_unread: stored.unread,
+    last_backup: lastBackupOf(dir, hub.file.certificate.fingerprint),
     handover: handoverOf(dir),
     log: join(dir, HUB_LOG),
   };
+}
+
+function lastBackupOf(dir: string, fingerprint: string): HubStatus["last_backup"] {
+  const b = readLastBackup(dir);
+  return b === null ? null : { at: b.at, current: b.fingerprint === fingerprint };
 }
 
 /** Whether the running hub said how it stands (its count of devices is always in the answer). */

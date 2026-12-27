@@ -175,6 +175,21 @@ export function hubParts(o: HubPartsOptions) {
   const notices = makeNoticeKeeper(store, () => cloud, log, {
     lineRemoved: (n) => lineRemovedSink.take(n, from),
     offLine: (n) => lineRemovedSink.left(n, from),
+    // A hub restored from a backup has the lines removed since again (0052): one that is gone
+    // here is left, as a person leaves one (0035), and does not come back by itself. One taken
+    // part in now was made anew under the name, and stays.
+    wentBack: (named) => {
+      const link = cloud.linkName();
+      // One that joined a hub restored before has nothing to be told.
+      if (link !== null && !cloud.firstConnection()) store.setHubWentBackAt(link, Date.now());
+      for (const line of named) {
+        const { lineRemovals } = store;
+        const gone = lineRemovals.wasRemoved(line) || lineRemovals.get(line) !== null;
+        if (!gone || lines.isJoined(line)) continue;
+        leaving.add(line);
+        log(`cloud: line ${line} was removed, and the hub has it again: left`);
+      }
+    },
   });
   // This device's seat states (5.10 status.report): each change while ready, and every seat
   // held here once after sync.ready (step 6, a ready hook). The state objects come from the

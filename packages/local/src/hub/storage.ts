@@ -447,6 +447,18 @@ export const LINE_DESCRIPTIONS = `
 export const INVITES_HANDED_OVER = "SELECT 1;";
 
 /**
+ * The version a line made from here on is past, one the hub knows nothing of included: at most one
+ * row, none but on a hub restored from a backup (decision 0052). A line made since the backup is
+ * not in it, nor is that it was removed, and a device still has the version it had.
+ */
+export const VERSIONS_FLOOR = `
+  CREATE TABLE versions_floor (
+    one     INTEGER PRIMARY KEY CHECK (one = 1),
+    version INTEGER NOT NULL
+  ) STRICT;
+`;
+
+/**
  * control.db's core chain (decision 0028): what the hub needs, LAN or public; counted in
  * user_version. Its third step marks the database as having two chains.
  */
@@ -470,6 +482,7 @@ export const CONTROL_MIGRATIONS: readonly string[] = [
   NOTICES_NUMBERING,
   LINE_DESCRIPTIONS,
   INVITES_HANDED_OVER,
+  VERSIONS_FLOOR,
 ];
 
 /**

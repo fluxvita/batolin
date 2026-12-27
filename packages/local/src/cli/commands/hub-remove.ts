@@ -85,7 +85,7 @@ const refused = (message: string, advice: string[]) =>
   new AdvisedError("not_allowed", message, advice);
 
 /** A hand-over to or from here that is under way: nothing is removed under it. */
-function refuseUnfinished(dir: string, s: HubStatus | null): void {
+export function refuseUnfinished(dir: string, s: HubStatus | null): void {
   const accept = readAcceptRecord(dir);
   if (accept !== null && accept.stage !== "started") {
     throw refused(
@@ -162,7 +162,7 @@ async function locked<T>(dir: string, work: () => T): Promise<T> {
 }
 
 /** hub/ renamed to hub.removed-<time>/, as it is; its new path. */
-async function putAside(home: string, dir: string, s: HubStatus): Promise<string> {
+export async function putAside(home: string, dir: string, s: HubStatus): Promise<string> {
   const at = new Date(hubRemoveHooks.now()).toISOString().replace(/[-:]|\.\d+/g, "");
   let to = join(home, `${HUB_DIR}.removed-${at}`);
   for (let n = 2; existsSync(to); n++) to = join(home, `${HUB_DIR}.removed-${at}-${n}`);

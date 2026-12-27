@@ -2,52 +2,90 @@
 正在运行（pid 4242），版本 0.0.1
   它是 0.0.1 版，这里的 batolin 是 <this>：执行 batolin start 会重启它（各台电脑会自己再连上）
 监听：127.0.0.1:7443, 192.168.1.8:7443
-证书指纹：3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a
+证书指纹：iJFCVn99Phil_YJtG5vRt5OJd6b0s1UTpy2aK2qsEPw
+证书核对码：H28M4-NKZFM-Z1H9F-XG9PH
 网络：7Qd2kP0sAbCdEfGhIjKlMn，epoch 2
 管理员：lan:alice
 闲置时自动睡眠：现在不让电脑睡
 连着的电脑：2
 等批准的电脑：0
+上次备份：还没有过（batolin hub backup <file>）
 日志：/home/alice/.batolin/hub/hub.log
 
 # running, an older one, joins waiting
 正在运行（pid 4242），版本不清楚（是旧版 batolin 的）
   它是旧版本，这里的 batolin 是 <this>：执行 batolin start 会重启它（各台电脑会自己再连上）
 监听：127.0.0.1:7443, 192.168.1.8:7443
-证书指纹：3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a
+证书指纹：iJFCVn99Phil_YJtG5vRt5OJd6b0s1UTpy2aK2qsEPw
+证书核对码：H28M4-NKZFM-Z1H9F-XG9PH
 网络：7Qd2kP0sAbCdEfGhIjKlMn，epoch 2
 管理员：lan:alice
 闲置时自动睡眠：允许（--allow-idle-sleep）
 连着的电脑：2
 等批准的电脑：3（batolin device approve --list）
+上次备份：还没有过（batolin hub backup <file>）
+日志：/home/alice/.batolin/hub/hub.log
+
+# backed up
+正在运行（pid 4242），版本 0.0.1
+  它是 0.0.1 版，这里的 batolin 是 <this>：执行 batolin start 会重启它（各台电脑会自己再连上）
+监听：127.0.0.1:7443, 192.168.1.8:7443
+证书指纹：iJFCVn99Phil_YJtG5vRt5OJd6b0s1UTpy2aK2qsEPw
+证书核对码：H28M4-NKZFM-Z1H9F-XG9PH
+网络：7Qd2kP0sAbCdEfGhIjKlMn，epoch 2
+管理员：lan:alice
+闲置时自动睡眠：现在不让电脑睡
+连着的电脑：2
+等批准的电脑：0
+上次备份：2026-12-26T01:00:00.000Z
+日志：/home/alice/.batolin/hub/hub.log
+
+# backed up, of an earlier certificate
+正在运行（pid 4242），版本 0.0.1
+  它是 0.0.1 版，这里的 batolin 是 <this>：执行 batolin start 会重启它（各台电脑会自己再连上）
+监听：127.0.0.1:7443, 192.168.1.8:7443
+证书指纹：iJFCVn99Phil_YJtG5vRt5OJd6b0s1UTpy2aK2qsEPw
+证书核对码：H28M4-NKZFM-Z1H9F-XG9PH
+网络：7Qd2kP0sAbCdEfGhIjKlMn，epoch 2
+管理员：lan:alice
+闲置时自动睡眠：现在不让电脑睡
+连着的电脑：2
+等批准的电脑：0
+上次备份：2026-12-26T01:00:00.000Z，是换证书之前的，现在用不上了
 日志：/home/alice/.batolin/hub/hub.log
 
 # stopped by a person
 没有在运行（执行过 hub stop，不会自己再起来）
 监听：127.0.0.1:7443, 192.168.1.8:7443
-证书指纹：3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a
+证书指纹：iJFCVn99Phil_YJtG5vRt5OJd6b0s1UTpy2aK2qsEPw
+证书核对码：H28M4-NKZFM-Z1H9F-XG9PH
 网络：7Qd2kP0sAbCdEfGhIjKlMn，epoch 2
 管理员：lan:alice
 闲置时自动睡眠：运行期间不让电脑睡
+上次备份：还没有过（batolin hub backup <file>）
 日志：/home/alice/.batolin/hub/hub.log
 
 # not running
 没有在运行
 监听：127.0.0.1:7443, 192.168.1.8:7443
-证书指纹：3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a
+证书指纹：iJFCVn99Phil_YJtG5vRt5OJd6b0s1UTpy2aK2qsEPw
+证书核对码：H28M4-NKZFM-Z1H9F-XG9PH
 网络：7Qd2kP0sAbCdEfGhIjKlMn，epoch 2
 管理员：还没有
 闲置时自动睡眠：允许（--allow-idle-sleep）
+上次备份：还没有过（batolin hub backup <file>）
 日志：/home/alice/.batolin/hub/hub.log
 
 # there and silent
 没有回应（pid 4242）：进程还在，在忙或者卡住了。一直这样的话，先 batolin hub stop，再 batolin hub start
 监听：127.0.0.1:7443, 192.168.1.8:7443
-证书指纹：3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a
+证书指纹：iJFCVn99Phil_YJtG5vRt5OJd6b0s1UTpy2aK2qsEPw
+证书核对码：H28M4-NKZFM-Z1H9F-XG9PH
 网络：7Qd2kP0sAbCdEfGhIjKlMn，epoch 2
 管理员：不清楚
 读不出它的数据（别的进程锁着，或者坏了）：不清楚它是不是正在移交
 闲置时自动睡眠：没能拦住：caffeinate is not here
+上次备份：还没有过（batolin hub backup <file>）
 日志：/home/alice/.batolin/hub/hub.log
 
 # handing over
@@ -55,12 +93,14 @@
   它是 0.0.1 版，这里的 batolin 是 <this>：执行 batolin start 会重启它（各台电脑会自己再连上）
 正在移交给电脑 "mini"（BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB），地址 192.168.1.9:7443，epoch 3：这期间这个中枢是冻结的（不收改动）
 监听：127.0.0.1:7443, 192.168.1.8:7443
-证书指纹：3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a
+证书指纹：iJFCVn99Phil_YJtG5vRt5OJd6b0s1UTpy2aK2qsEPw
+证书核对码：H28M4-NKZFM-Z1H9F-XG9PH
 网络：7Qd2kP0sAbCdEfGhIjKlMn，epoch 2
 管理员：lan:alice
 闲置时自动睡眠：现在不让电脑睡
 连着的电脑：2
 等批准的电脑：0
+上次备份：还没有过（batolin hub backup <file>）
 日志：/home/alice/.batolin/hub/hub.log
 
 # handed over
@@ -69,12 +109,14 @@
 已经移交给电脑 "mini"（BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB），地址 192.168.1.9:7443，epoch 3：这个中枢冻结了（不收改动）
 它只负责告诉还没跟过去的电脑网络搬到了哪里（hub.moved），到 2027-01-15T08:00:00.000Z 为止
 监听：127.0.0.1:7443, 192.168.1.8:7443
-证书指纹：3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a
+证书指纹：iJFCVn99Phil_YJtG5vRt5OJd6b0s1UTpy2aK2qsEPw
+证书核对码：H28M4-NKZFM-Z1H9F-XG9PH
 网络：7Qd2kP0sAbCdEfGhIjKlMn，epoch 2
 管理员：lan:alice
 闲置时自动睡眠：现在不让电脑睡
 连着的电脑：2
 等批准的电脑：0
+上次备份：还没有过（batolin hub backup <file>）
 日志：/home/alice/.batolin/hub/hub.log
 
 # handed over, no name nor address known
@@ -83,21 +125,25 @@
 已经移交给电脑（BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB），epoch 3：这个中枢冻结了（不收改动）
 它只负责告诉还没跟过去的电脑网络搬到了哪里（hub.moved），到移交的记录过期为止
 监听：127.0.0.1:7443, 192.168.1.8:7443
-证书指纹：3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a
+证书指纹：iJFCVn99Phil_YJtG5vRt5OJd6b0s1UTpy2aK2qsEPw
+证书核对码：H28M4-NKZFM-Z1H9F-XG9PH
 网络：7Qd2kP0sAbCdEfGhIjKlMn，epoch 2
 管理员：lan:alice
 闲置时自动睡眠：现在不让电脑睡
 连着的电脑：2
 等批准的电脑：0
+上次备份：还没有过（batolin hub backup <file>）
 日志：/home/alice/.batolin/hub/hub.log
 
 # being taken here
 没有在运行
 监听：127.0.0.1:7443, 192.168.1.8:7443
-证书指纹：3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a3f9a
+证书指纹：iJFCVn99Phil_YJtG5vRt5OJd6b0s1UTpy2aK2qsEPw
+证书核对码：H28M4-NKZFM-Z1H9F-XG9PH
 网络：7Qd2kP0sAbCdEfGhIjKlMn，epoch 2
 管理员：lan:alice
 闲置时自动睡眠：现在不让电脑睡
+上次备份：还没有过（batolin hub backup <file>）
 正在移交给这台电脑：p，committing
   下一步：最后一步已经发出去，没收到答复。再发一次（或者收下原来的中枢送来的 hub.moved）：batolin hub accept。要等原来的中枢解冻了，或者它已经不在了，才能放弃：batolin hub accept --abandon
 日志：/home/alice/.batolin/hub/hub.log

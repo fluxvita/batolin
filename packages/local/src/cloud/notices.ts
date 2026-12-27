@@ -315,6 +315,12 @@ export interface NoticeKeeperOptions {
    * computer. One it throws for is not kept, so not acknowledged, and is given again.
    */
   lineRemoved?(n: LineRemovedNotice): { own: boolean };
+  /**
+   * The hub's storage has gone back (its `notices_id` is another): it says that this device takes
+   * part in `lines`. Before the new name is kept, so that one it throws for, or a stop after it,
+   * has it done again at the next hello.
+   */
+  wentBack?(lines: string[]): void;
   /** Acts on a collaborator.removed notice, before it is kept, in the same way (5.0). */
   offLine?(n: OffLineNotice): void;
   /** Told of each notice kept for the first time (for the run log). */
@@ -327,6 +333,8 @@ export class NoticeKeeper {
   private acking: Promise<void> = Promise.resolve();
   /** The gaps logged already (device:seq), each once. */
   private readonly gapsLogged = new Set<string>();
+  /** This connection's notices are of a numbering not taken yet: none is, all are given again. */
+  private held = false;
 
   constructor(o: NoticeKeeperOptions) {
     this.o = o;
@@ -339,7 +347,8 @@ export class NoticeKeeper {
    */
   readonly first = {
     hello: (reply: Record<string, unknown>): void => {
-      this.numbering(reply["notices_id"]);
+      this.held = !this.numbering(reply["notices_id"], reply["lines"]);
+      if (this.held) return;
       const list = reply["notices"];
       if (!Array.isArray(list)) return;
       for (const f of list) {
@@ -350,17 +359,28 @@ export class NoticeKeeper {
     },
   };
 
-  /** hello's `notices_id` (5.10): absent from a hub that never numbered them anew. */
-  private numbering(id: unknown): void {
+  /**
+   * hello's `notices_id` (5.10): absent from a hub that never numbered them anew. False when it is
+   * another and could not be taken.
+   */
+  private numbering(id: unknown, lines: unknown): boolean {
     const device = this.o.deviceId();
-    if (id === undefined || device === null) return;
+    if (id === undefined || device === null) return true;
     if (typeof id !== "string" || !/^[A-Za-z0-9_-]{22}$/.test(id)) {
       this.o.log("cloud: hello's notices_id is not one: ignored");
-      return;
+      return true;
     }
-    if (!this.o.notices.renumbered(device, id)) return;
+    if (this.o.notices.numbering(device) === id) return true;
+    try {
+      this.o.wentBack?.(Array.isArray(lines) ? lines.filter((l) => isName(l)) : []);
+      this.o.notices.renumbered(device, id);
+    } catch (err) {
+      this.o.log(`cloud: the hub's notices wait for the next connection: ${String(err)}`);
+      return false;
+    }
     this.gapsLogged.clear();
     this.o.log("cloud: the hub numbers its notices anew: counted from the start here too");
+    return true;
   }
 
   /** Whether `n` may be kept: one to be acted on that could not be may not. */
@@ -388,6 +408,7 @@ export class NoticeKeeper {
   hello(reply: Record<string, unknown>): void {
     // Kept as long as the cloud keeps them (90 days).
     this.o.notices.sweep();
+    if (this.held) return;
     const list = reply["notices"];
     if (list === undefined) return;
     if (!Array.isArray(list)) {
@@ -409,6 +430,7 @@ export class NoticeKeeper {
     if (!(NOTICE_EVENTS as readonly unknown[]).includes(f["event"]) && !unknownNotice(f)) {
       return false;
     }
+    if (this.held) return true;
     this.take(f);
     this.ackAfter();
     return true;
@@ -576,7 +598,7 @@ export function makeNoticeKeeper(
   store: Store,
   link: () => NoticeLink | null,
   log: (line: string) => void,
-  acts: Pick<NoticeKeeperOptions, "lineRemoved" | "offLine"> = {},
+  acts: Pick<NoticeKeeperOptions, "lineRemoved" | "offLine" | "wentBack"> = {},
 ): NoticeKeeper {
   return new NoticeKeeper({
     notices: store.cloudNotices,
