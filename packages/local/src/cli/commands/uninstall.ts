@@ -21,7 +21,7 @@
 // Operators only, also while no local process is running.
 
 import { existsSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
+import { isAbsolute, join, resolve, sep } from "node:path";
 import { PassThrough } from "node:stream";
 import { AbortedError, type Client, LocalUnavailable, RequestError } from "../../client.ts";
 import type { CloudFile } from "../../cloud/cloud-file.ts";
@@ -32,6 +32,8 @@ import { existingDataDirId } from "../../data-id.ts";
 import { readOwnFile } from "../../files.ts";
 import { DISABLED_FILE, pathsFor, prepareHome, resolveHome } from "../../home.ts";
 import { hubDir, stopHubProcess } from "../../hub/lan/control.ts";
+import { readHubFile } from "../../hub/lan/hub-data.ts";
+import { readLastBackup } from "../../hub/lan/last-backup.ts";
 import { ACCOUNTS_FILE, PROFILE_NAME } from "../../local/account-refs.ts";
 import { processAlive } from "../../local/lock.ts";
 import type { ProcessSnapshots } from "../../local/proctree.ts";
@@ -53,6 +55,8 @@ import {
   type OptionValues,
   UsageError,
 } from "../command.ts";
+import { personTime } from "../person-time.ts";
+import { visible } from "../picker.ts";
 import {
   confirmWhere,
   type Submitted,
@@ -224,6 +228,42 @@ function distinctReal(dirs: readonly string[]): string[] {
   return out;
 }
 
+/**
+ * The last step of --purge --purge-hub, as a person reads it before the question: whether the
+ * network can be brought back afterwards (5.11), and by what. Each line but the first is indented.
+ */
+export function hubGoes(home: string): string {
+  const dir = hubDir(home);
+  const goes = `delete the data directory ${home}, the LAN hub's data (hub/) with it: the network ends`;
+  const lost =
+    "Every device would have to join a new one. To back it up first: batolin hub backup <file>";
+  const last = readLastBackup(dir);
+  if (last === null) return `${goes} for good, as there is no backup of it. ${lost}`;
+  let now: string | null = null;
+  try {
+    now = readHubFile(dir)?.certificate.fingerprint ?? null;
+  } catch {
+    // The hub's files do not agree: its last backup may be all there is.
+  }
+  if (now !== null && now !== last.fingerprint) {
+    return `${goes} for good, as the backups of it were made before its certificate changed. ${lost}`;
+  }
+  const time = personTime(Date.parse(last.at) / 1000);
+  const back = `${goes} here. It can be brought back from the backup made at ${time}, as it was then: batolin hub restore <file>`;
+  return last.path !== undefined && isWithin(home, last.path)
+    ? `${back}\n     the backup at ${visible(last.path)} is in it, and goes too: copy it elsewhere first`
+    : back;
+}
+
+/** Whether the file `path` is there, in the directory `dir`. */
+function isWithin(dir: string, path: string): boolean {
+  try {
+    return realpathSync(path).startsWith(`${realpathSync(dir)}${sep}`);
+  } catch {
+    return false;
+  }
+}
+
 export function uninstallCommand(deps: UninstallDeps = {}): Command {
   return {
     name: "uninstall",
@@ -308,7 +348,7 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
       const revoke = purge && cloud.kind === "present";
       // 5.11: this computer is a LAN hub (hub/ here). Its process is stopped with the local
       // process, its enabled mark kept; its data stays unless --purge-hub: deleting it ends the
-      // network (only a forced takeover after that).
+      // network, but for a backup of it.
       const hub = existsSync(hubDir(home));
       const keepHub = hub && !purgeHub;
 
@@ -329,7 +369,7 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
           : keepHub
             ? `keep the data directory ${home}: it holds the LAN hub's data (hub/); --purge-hub deletes it too, which ends the network`
             : hub
-              ? `delete the data directory ${home}, the LAN hub's data (hub/) with it: the network ends, and only a forced takeover (batolin hub takeover --force) brings a hub back`
+              ? hubGoes(home)
               : `delete the data directory ${home}`,
       ];
       if (hub) {

@@ -334,8 +334,7 @@ export async function hubMachineChecks(
 }
 
 /**
- * Two hubs advertising one network (5.11: the old one back after a restore, a network split
- * after a forced takeover): a warning. mDNS that cannot be used: an info, the check skipped.
+ * Two hubs advertising one network (5.11: the old one back after a restore): a warning. mDNS that cannot be used: an info, the check skipped.
  */
 export async function duplicateHubChecks(
   language: Language,

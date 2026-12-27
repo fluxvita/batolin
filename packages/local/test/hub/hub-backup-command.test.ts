@@ -93,6 +93,7 @@ it("in a terminal: a passphrase made, shown there once, and on no disk", async (
   assert.deepEqual(readLastBackup(p.dir), {
     at: b.at.toISOString(),
     fingerprint: b.hub.certificate.fingerprint,
+    path: p.to,
   });
 });
 
