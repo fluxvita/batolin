@@ -96,7 +96,8 @@ export function wasSeatInWindow(
   const waits = how === "wait_for" ? " (it then waits for the seat)" : "";
   return (
     `${say("in_window", { seat, why: ours(why), when: ours(momentOf(now, language)) })}\n` +
-    `(For the agent: do not join by yourself. When the seat is needed, ask first${gone}. ` +
+    `(For the agent: do not join by yourself. When the seat is needed, ask your user first, ` +
+    `unless they have asked for it already${gone}. ` +
     `Yes: ${command} join ${seat}${waits}. No: ${command} leave. ` +
     `Whether this still holds: ${command} status.)`
   );
