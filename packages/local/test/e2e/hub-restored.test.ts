@@ -66,6 +66,15 @@ describe("a hub made again from its backup, every part a process of its own", {
       const [box, laptop, tablet, spare] = ["box", "laptop", "tablet", "spare"].map((n) =>
         all.device(n),
       ) as [Device, Device, Device, Device];
+      // What laptop's commands print on standard error: the earlier batolin says a notice with
+      // whichever comes first.
+      let laptopSaid = "";
+      const run = laptop.cli;
+      laptop.cli = async (...given) => {
+        const ran = await run(...given);
+        laptopSaid += ran.stderr;
+        return ran;
+      };
       if (earlier !== null) laptop.runs(released(all.root, earlier));
       const on = (await bindable("::1", 0)) ? "::1" : "127.0.0.2";
       const port = await freePort("127.0.0.1", on);
@@ -138,6 +147,7 @@ describe("a hub made again from its backup, every part a process of its own", {
         await box.ok(["local", "stop"]);
         await send("while there was no hub");
       });
+      laptopSaid = "";
       const its = await all.step("spare restores it", async () => {
         const r = await spare.ok(["hub", "restore", file, ...listen], {
           answers: [
@@ -150,6 +160,10 @@ describe("a hub made again from its backup, every part a process of its own", {
           ms: 60_000,
         });
         assert.match(r.all, /Yet to come: "laptop", "tablet"\./);
+        assert.match(
+          r.all,
+          /takes part in none of the lines yet\. To have it take part: .*\. Yours: team$/m,
+        );
         const old = /With an older batolin than a restore needs[^\n]*: ([^.\n]*)\. A line/.exec(
           r.all,
         );
@@ -200,8 +214,37 @@ describe("a hub made again from its backup, every part a process of its own", {
         await spare.ok(["line", "init", "other"]);
         await spare.ok(["line", "share", "other"], { answers: CONFIRMED });
       });
+      // Fails if the person is told that somebody compared a check code for spare; or, on the
+      // earlier batolin, is not told of it at all, as of a way of joining it does not know (#1027).
+      await all.step(
+        "told of spare: as the hub was restored, and no more than is true",
+        async () => {
+          const heard = async (d: Device, last: RegExp) => {
+            let said = "";
+            await all.wait(`${d.name} is told`, async () => {
+              said += (await d.ok(["line", "ls"], { answers: [] })).stderr;
+              return last.test(said) ? true : null;
+            });
+            return said;
+          };
+          const key = /a confirm key was registered for your device “[^”]+”/;
+          const now = await heard(tablet, key);
+          const how = " \\(as the hub was restored from a backup, on that computer\\)$";
+          assert.match(now, new RegExp(`device “[^”]+” was registered on your account${how}`, "m"));
+          assert.match(now, new RegExp(`${key.source}${how}`, "m"));
+          if (earlier === null) return;
+          await all.wait("laptop has been told", async () => {
+            await laptop.ok(["line", "ls"]);
+            return key.test(laptopSaid) ? true : null;
+          });
+          const then = laptopSaid;
+          assert.match(then, /: device “[^”]+” was registered on your account$/m);
+          assert.doesNotMatch(now + then, /check code on one|join key/);
+        },
+      );
       if (earlier === null) {
-        // Fails if the old hub does not take a device that went over and came back, or it goes again.
+        // Fails if the old hub does not take a device that went over and came back, or it goes
+        // again.
         await all.step("laptop goes back: box's hub knows it still", async () => {
           await spare.ok(["hub", "stop"]);
           await box.ok(["hub", "start", "--allow-idle-sleep"]);
@@ -217,6 +260,23 @@ describe("a hub made again from its backup, every part a process of its own", {
       all.done();
     });
   }
+
+  // Why the notice of a computer restored on keeps a `method` the earlier ones know (5.10): fails
+  // once they take another too, or no longer take this one with a field more.
+  it(`${LATEST} drops a notice with a method it does not know`, {
+    skip: withoutTag(LATEST),
+  }, async (t) => {
+    const old = (await import(`${released(devices(t).root, LATEST)}cloud/notices.ts`)) as {
+      parseNotice(f: Record<string, unknown>): unknown;
+    };
+    const of = (method: string) =>
+      old.parseNotice({
+        ...{ event: "device.added", seq: 1, at: 1, device_name: "spare", method },
+        restored: true,
+      });
+    assert.match(String(of("restored")), /method must be/);
+    assert.equal(typeof of("join_key"), "object");
+  });
 
   // Fails if a restore cut short anywhere cannot be finished by the same command again; if a hub
   // runs meanwhile, here or on box; if one more is made once this computer is registered with it
@@ -287,7 +347,8 @@ describe("a hub made again from its backup, every part a process of its own", {
       const made = JSON.parse(readFileSync(join(spare.home, "hub", "hub.json"), "utf8")) as {
         certificate: { fingerprint: string };
       };
-      await spare.ok(argv, { ms: 60_000 });
+      const back = await spare.ok(argv, { ms: 60_000 });
+      assert.match(back.all, /takes part in none of the lines yet\. .*\. Yours: team$/m);
       const now = await spare.json<{ running: boolean; fingerprint: string }>(["hub", "status"]);
       assert.deepEqual([now.running, now.fingerprint], [true, made.certificate.fingerprint]);
       assert.equal((await box.json<{ running: boolean }>(["hub", "status"])).running, false);
@@ -298,8 +359,8 @@ describe("a hub made again from its backup, every part a process of its own", {
   });
 
   // Fails if the owner cannot restore the hub while the old one runs in somebody else's hands; if
-  // box is not revoked, or is asked about; if a device of bob's, removed since, is not; or if laptop, connected to the old one all along, cannot
-  // be brought over.
+  // box is not revoked, or is asked about; if a device of bob's, removed since, is not; or if
+  // laptop, connected to the old one all along, cannot be brought over.
   for (const running of [true, false]) {
     const name = running
       ? "box stolen, its hub running: on spare, laptop brought over by hand"
@@ -440,11 +501,14 @@ describe("a hub made again from its backup, every part a process of its own", {
       const not = await box.cli(argv);
       assert.notEqual(not.code, 0);
       assert.match(not.all, /not in a terminal: give --old-hub-gone/);
-      const r = await box.json<{ epoch: number; put_aside: string; address: string }>([
-        ...argv,
-        "--old-hub-gone",
-      ]);
+      const r = await box.json<{
+        epoch: number;
+        put_aside: string;
+        address: string;
+        lines_to_add: string[];
+      }>([...argv, "--old-hub-gone"]);
       assert.deepEqual([r.epoch, r.address], [before + 1, LAN]);
+      assert.deepEqual(r.lines_to_add, [], "on team as before: nothing to say of it");
       assert.ok(readdirSync(r.put_aside).includes("control.db"), "the old one, whole");
     });
     await all.step("both in it again, team as it was", async () => {

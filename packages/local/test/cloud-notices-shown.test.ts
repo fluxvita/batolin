@@ -413,6 +413,39 @@ describe("the confirm key this device has just registered itself (5.11)", () => 
     assert.equal(await thisDevice(client(false), signal), DEVICE);
   });
 
+  // Fails if, between the hub and the command line, it is lost that a device or its key was
+  // registered as the hub was restored (0052, #1027), or with it which device and key they are; or
+  // if what is no `true` passes for it.
+  it("registered as the hub was restored: kept, and given, with all else", (t) => {
+    const sb = new Sandbox(t);
+    const store = Store.open(sb.paths.store, { fullfsync: false });
+    t.after(() => store.close());
+    const [device, key, proposal] = ["L".repeat(43), "K".repeat(43), "P".repeat(22)];
+    store.cloudNotices.recordApproval(proposal, { device, confirmKey: key });
+    const added = { device_name: "spare", method: "join_key" };
+    const keyed = { device_name: "spare", by: null };
+    const kept = [
+      n(1, "device.added", { ...added, restored: true }),
+      n(2, "device.added", { ...added, restored: true, device_id: device, proposal_id: proposal }),
+      n(3, "confirm_key.added", { ...keyed, restored: true }),
+      n(4, "confirm_key.added", { ...keyed, restored: true, device_id: device, key, first: true }),
+      n(5, "device.added", { ...added, restored: "yes" }),
+      n(6, "confirm_key.revoked", { ...keyed, restored: true }),
+    ];
+    for (const one of kept) store.cloudNotices.keep(DEVICE, one);
+    const given = helloNotices(store.cloudNotices, DEVICE)?.fields.cloud_notices ?? [];
+    assert.deepEqual(
+      given.map((g) => g.restored),
+      [true, true, true, true, undefined, undefined],
+    );
+    assert.deepEqual(
+      given.map((g) => (g as { approved_here?: boolean }).approved_here),
+      [undefined, true, undefined, true, undefined, undefined],
+      "by which device and key, as before",
+    );
+    assert.deepEqual([given[3]?.device_id, given[3]?.key, given[3]?.first], [device, key, true]);
+  });
+
   // Fails if a device approved on this computer, or its first confirm key, is told of here; or if
   // any other is not: approved elsewhere, another proposal or device or key than the one confirmed
   // here, a reset's key, one the hub says less of, or one approved more than 30 days ago.

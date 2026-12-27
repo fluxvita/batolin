@@ -219,6 +219,7 @@ async function restore(ctx: CommandContext, a: Asked): Promise<number> {
   });
   await startIt(ctx, home);
   const code = certificateCode(file.certificate.fingerprint);
+  const none = inNoLine(dir, key.thumbprint);
   const others = left.filter(
     (d) => !d.revoked && d.id !== key.thumbprint && !revoke.includes(d.id),
   );
@@ -228,7 +229,7 @@ async function restore(ctx: CommandContext, a: Asked): Promise<number> {
     ...{ port: file.port, fingerprint: file.certificate.fingerprint, code, put_aside: aside },
     ...{ revoked: revoke, names_kept: since.unknown.map((n) => `lan:${n}`) },
     removed_users: since.going.map((g, i) => ({ account: `lan:${g.name}`, ...made.removed[i] })),
-    ...{ devices: others.map(({ id, name }) => ({ id, name })) },
+    ...{ devices: others.map(({ id, name }) => ({ id, name })), lines_to_add: none.lines },
   };
   ctx.emit(result, () =>
     [
@@ -240,6 +241,7 @@ async function restore(ctx: CommandContext, a: Asked): Promise<number> {
         : []),
       ...since.going.flatMap((g, i) => removedText({ ...g }, made.removed[i] as RemovedUser, "en")),
       ...since.unknown.map((n) => `The name lan:${n} is not given again`),
+      ...none.said,
       ...(others.length === 0
         ? []
         : [
@@ -256,6 +258,41 @@ async function restore(ctx: CommandContext, a: Asked): Promise<number> {
     ].join("\n"),
   );
   return EXIT.ok;
+}
+
+/** The most lines named to a person who restored on a computer that takes part in none. */
+const LINES_NAMED = 5;
+
+/**
+ * Of a computer new to the network: it is on none of the lines, and an empty list of them could
+ * pass for a restore that brought none back. The administrator's own, which it can have.
+ */
+function inNoLine(dir: string, device: string): { said: string[]; lines: string[] } {
+  const db = new DatabaseSync(join(dir, "control.db"), {
+    readOnly: true,
+    timeout: BUSY_TIMEOUT_MS,
+  });
+  let lines: string[];
+  try {
+    if (db.prepare("SELECT 1 FROM device_lines WHERE device = ?").get(device) !== undefined) {
+      return { said: [], lines: [] };
+    }
+    const own = db.prepare(
+      "SELECT name FROM lines WHERE owner = (SELECT value FROM meta WHERE key = 'lan_admin') ORDER BY name",
+    );
+    lines = (own.all() as { name: string }[]).map((l) => l.name);
+  } finally {
+    db.close();
+  }
+  if (lines.length === 0) return { said: [], lines };
+  const more = lines.length - LINES_NAMED;
+  const names = lines.slice(0, LINES_NAMED).map(visible).join(", ");
+  return {
+    said: [
+      `This computer takes part in none of the lines yet. To have it take part: batolin device lines add <line>. Yours: ${names}${more > 0 ? `, and ${more} more` : ""}`,
+    ],
+    lines,
+  };
 }
 
 async function startIt(ctx: CommandContext, home: string): Promise<void> {
@@ -401,15 +438,18 @@ async function finish(
   const { file } = readHub(dir) as Hub;
   const code = certificateCode(file.certificate.fingerprint);
   const { address } = file.listen;
+  const none = inNoLine(dir, deviceKey(theRegistration(home).dir).thumbprint);
   ctx.emit(
     {
       ...{ state: "started", network_id: file.network_id, epoch: file.epoch, address },
       ...{ port: file.port, fingerprint: file.certificate.fingerprint, code },
+      lines_to_add: none.lines,
     },
     () =>
       [
         `the hub is back, on this computer: ${address} port ${file.port}, epoch ${file.epoch}`,
         `its certificate's code: ${code} (batolin hub status shows it again)`,
+        ...none.said,
         "Your other devices follow by themselves within 30 days of the restore, once they are on and find it on the network. One that does not: batolin device rejoin <device> here, then batolin device join --lan <address> --rejoin on it",
         "Backups made before are of no use any more. Make a new one now: batolin hub backup <file>",
       ].join("\n"),

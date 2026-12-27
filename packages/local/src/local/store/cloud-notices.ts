@@ -51,6 +51,8 @@ export interface Notice {
   key?: NoticeKey;
   /** device.added on a LAN hub: which device, by which proposal; an older hub does not say. */
   approval?: NoticeApproval;
+  /** device.added, confirm_key.added: as the hub was restored from a backup, on that device (0052). */
+  restored?: true;
   /**
    * line.removed: which line, and whether it was asked for on this computer (5.10).
    * collaborator.removed: which line, whose, and as `own` whether they left by themselves.
@@ -419,14 +421,12 @@ export class CloudNotices {
 
 function detailOf(n: Notice): string | null {
   const detail = n.key ?? n.approval ?? n.removed ?? n.pairing ?? n.invite ?? n.account ?? n.other;
+  if (n.restored === true) return JSON.stringify({ ...detail, restored: true });
   return detail === undefined ? null : JSON.stringify(detail);
 }
 
 /** What key_json holds, by the notice's event. */
-function more(
-  event: unknown,
-  json: unknown,
-): Pick<Notice, "key" | "approval" | "removed" | "pairing" | "invite" | "account" | "other"> {
+function more(event: unknown, json: unknown): Partial<Notice> {
   if (typeof json !== "string") return {};
   if (event === "line.removed" || event === "collaborator.removed")
     return { removed: JSON.parse(json) as NoticeRemoved };
@@ -436,7 +436,14 @@ function more(
   if (event === "collaborator.left" || String(event).startsWith("invite."))
     return { invite: JSON.parse(json) as NoticeInvite };
   if (event === "hub.superseded") return { other: JSON.parse(json) as NoticeOther };
-  return event === "device.added"
-    ? { approval: JSON.parse(json) as NoticeApproval }
-    : { key: JSON.parse(json) as NoticeKey };
+  const { restored, ...detail } = JSON.parse(json) as { restored?: true; device_id?: string };
+  return {
+    ...(restored === true ? { restored } : {}),
+    // Alone, when the hub said neither which device nor which key.
+    ...(detail.device_id === undefined
+      ? {}
+      : event === "device.added"
+        ? { approval: detail as NoticeApproval }
+        : { key: detail as NoticeKey }),
+  };
 }
