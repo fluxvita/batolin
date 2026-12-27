@@ -199,7 +199,7 @@ const held = (n: number, limited_by: string, max: number, minutes: number, more 
   ...entry(n, "queued", { body: "x", ...more }),
   ...{ limited_by, max, resets_at: at(-minutes) },
 });
-/** One of each limit; two of one sender's; one there is no time for; and one not known here. */
+/** One of each limit; two of one sender's; two of a limit of 0; and one not known here. */
 const LIMITED: Entry[] = [
   held(1, "sender_seat_hour", 10, 32),
   held(2, "sender_seat_hour", 10, 32, { from: { kind: "seat", name: "review", instance: "2.2" } }),
@@ -207,9 +207,14 @@ const LIMITED: Entry[] = [
   held(4, "person_seat_hour", 30, 5, { from: { kind: "person", user: null } }),
   held(5, "seat_hour", 30, 12, { from: { kind: "seat", name: "ops" } }),
   held(6, "line_day", 1000, 20 * 60),
-  { ...held(7, "line_external_day", 200, 0), resets_at: null },
-  held(8, "of_a_later_version", 1, 1),
-  entry(9, "queued", { body: "not held" }),
+  held(7, "line_external_day", 200, 3 * 60),
+  { ...held(8, "sender_seat_hour", 0, 0), resets_at: null },
+  {
+    ...held(9, "sender_seat_hour", 0, 0, { from: { kind: "seat", name: "ops" } }),
+    resets_at: null,
+  },
+  held(10, "of_a_later_version", 1, 1),
+  entry(11, "queued", { body: "not held" }),
 ];
 const WAITING: Entry[] = [
   entry(1, "handed", { body: "look at the build again" }),

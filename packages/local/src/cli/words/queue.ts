@@ -59,6 +59,11 @@ export const en = {
     other:
       "{n} messages wait because of a limit: sources outside have woken the seats of this line here {max} times within 24 hours ({limit})",
   },
+  limited_to_none: {
+    one: "{n} message does not wake {seat}: the rules set {limit} to 0. It goes in with the seat's next turn",
+    other:
+      "{n} messages do not wake {seat}: the rules set {limit} to 0. They go in with the seat's next turn",
+  },
   next_from: "{text}; the next goes in from {time}",
 
   which: "give the seat, then the ids of the messages (batolin queue <seat> shows them), or --all",
@@ -126,6 +131,10 @@ export const zh: Chinese<typeof en> = {
   limited_outside: [
     "6e9c4169",
     "有 {n} 条在等次数：外面的来源 24 小时里已经叫醒这条 line 在这台电脑上的席位 {max} 次（{limit}）",
+  ],
+  limited_to_none: [
+    "1218cc0e",
+    "有 {n} 条不会叫醒 {seat}：规则里 {limit} 是 0。它们随席位的下一轮一起带上",
   ],
   next_from: ["68b88d6d", "{text}，{time} 起送下一条"],
 

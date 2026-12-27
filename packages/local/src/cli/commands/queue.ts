@@ -79,7 +79,8 @@ function limitedLines(
     // One of a later batolin's that is not known here: nothing is said of it.
     if (e.limited_by === undefined || !Object.hasOwn(LIMITED, e.limited_by)) continue;
     const { from } = e.message;
-    const whose = LIMITED[e.limited_by as keyof typeof LIMITED] === "limited_sender";
+    // A limit of 0 is nobody's doing.
+    const whose = e.max !== 0 && LIMITED[e.limited_by as keyof typeof LIMITED] === "limited_sender";
     const who =
       whose && from !== undefined && from.kind !== "system"
         ? { ...from, instance: undefined }
@@ -94,9 +95,10 @@ function limitedLines(
     const what = {
       n: its.length,
       seat,
-      max: String(first.max ?? 0),
+      max: String(first.max ?? "?"),
       limit: first.limited_by as string,
     };
+    if (first.max === 0) return [say("limited_to_none", what)];
     const text =
       kind !== "limited_sender"
         ? say(kind, what)
