@@ -5,8 +5,10 @@
 // - Its turn began and failed (turnFailure): `turn.failed` carries a message only, with no code.
 //   The class is one of 4.16's.
 //
-// The texts are those in the source of Codex 0.179.0, matched from their beginning; none has been
-// seen from a running Codex (item 8), and a text not listed is never guessed at.
+// The texts are those in the source of Codex 0.179.0, matched from their beginning; a text not
+// listed is never guessed at. A running Codex, 0.179.0 and 0.180.0, was seen to give these, with a
+// played model's service: not logged in, 401, the usage limit, at capacity, high demand, a stream
+// that is cut off. What the real service answers when a plan is used up has not been seen (item 8).
 
 import type { LaunchFailureCode } from "../claude-code/types.ts";
 
@@ -74,6 +76,8 @@ const TURN: readonly [RegExp, TurnFailure][] = [
   [/^We[’']re currently experiencing high demand/, "transient"],
   [/^request timed out/, "transient"],
   [/^exceeded retry limit, last status: 5/, "transient"],
+  // Asked too often for now. A plan that is used up has its own words, above.
+  [/^exceeded retry limit, last status: 429\b/, "transient"],
   [/^Connection failed: /, "transient"],
 ];
 

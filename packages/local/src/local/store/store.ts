@@ -78,6 +78,9 @@ export interface StoredMessage {
 export const messageBytes = (m: Pick<StoredMessage, "body" | "parts">): number =>
   Buffer.byteLength(m.body) + partsBytes(m.parts ?? []);
 
+/** The run log's reason for a message a person took out of a queue (`expired`, 4.14). */
+export const DROPPED = "dropped";
+
 /** A run log event (4.14). */
 export interface RunEvent {
   ts: string;
@@ -555,16 +558,18 @@ export class Store {
        WHERE line = ? AND ts >= ? AND type IN ('limited', 'failed') AND message_id IS NOT NULL`,
       ...[line, first],
     );
-    const lost = { rejected: 0, expired: 0, not_sent: 0, failed: 0 };
+    const lost = { rejected: 0, expired: 0, dropped: 0, not_sent: 0, failed: 0 };
     for (const r of await rows(
-      `SELECT e.type, count(DISTINCT coalesce(e.message_id, e.seq) || coalesce(e.seat, '')) AS n
+      `SELECT CASE WHEN e.type = 'expired' AND e.reason = '${DROPPED}' THEN 'dropped' ELSE e.type END
+                AS what,
+              count(DISTINCT coalesce(e.message_id, e.seq) || coalesce(e.seat, '')) AS n
        FROM events e LEFT JOIN messages m ON m.id = e.message_id
        WHERE e.line = ? AND e.ts >= ? AND e.type IN ('rejected', 'expired', 'not_sent')
          AND e.subject IS NOT NULL AND coalesce(m.from_kind, '') <> 'system'
-         AND coalesce(json_extract(e.from_json, '$.kind'), '') <> 'system' GROUP BY e.type`,
+         AND coalesce(json_extract(e.from_json, '$.kind'), '') <> 'system' GROUP BY what`,
       ...[line, from],
     ))
-      lost[r["type"] as "rejected" | "expired" | "not_sent"] = Number(r["n"]);
+      lost[r["what"] as Exclude<keyof typeof lost, "failed">] = Number(r["n"]);
     lost.failed = Number(
       (
         await rows(

@@ -61,7 +61,8 @@ export interface Stats {
   pairs: { from: Party; to: Party; n: number }[];
   /** Messages of the pairs not named. */
   pairs_more: number;
-  not_delivered: { rejected: number; expired: number; not_sent: number; failed: number };
+  /** `dropped`: a person took it out of the queue; not one of `expired`. */
+  not_delivered: Record<"rejected" | "expired" | "dropped" | "not_sent" | "failed", number>;
 }
 
 export interface StatsOptions {
