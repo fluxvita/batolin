@@ -680,7 +680,7 @@ export class LocalProcess {
                       ),
                     shared: (line: string) => shared({ lines: store.cloudLines }, line),
                     sent: () => void extra.outbox?.send(),
-                    user: () => store.cloudLines.selfUser(),
+                    user: (line: string) => store.cloudLines.selfUserOn(line),
                     partyOfUser: (line: string, user: string) =>
                       partyOfUser({ lines: store.cloudLines }, line, user),
                     takesPeople: () => cloud.takesPeople(),
@@ -1136,8 +1136,8 @@ export class LocalProcess {
         : this.endingLinesOver(store, this.lineRemoval, extra);
     if (extra.lineRemovedSink !== undefined && this.endingLines !== null) {
       const ending = this.endingLines;
-      extra.lineRemovedSink.take = (n) => ending.take(n);
-      extra.lineRemovedSink.left = (n) => ending.left(n);
+      extra.lineRemovedSink.take = (n, from) => ending.take(n, from);
+      extra.lineRemovedSink.left = (n, from) => ending.left(n, from);
       // Joined again, by a person: it does not end (5.0).
       store?.cloudLines.onLineChanged((line) => {
         if (store.cloudLines.isJoined(line)) ending.keep(line);
@@ -2132,7 +2132,7 @@ export class LocalProcess {
     const parties = this.rules?.rules(line).parties ?? NO_PARTIES;
     const here = this.status?.seatNames(line) ?? [];
     if (!store.cloudLines.isJoined(line)) return { subject: LOCAL_PERSON, seats: here, parties };
-    const user = store.cloudLines.selfUser();
+    const user = store.cloudLines.selfUserOn(line);
     if (user === null) return null;
     // On their other computers too; another user's are not theirs to write to (6.2).
     const party = partyOfUser({ lines: store.cloudLines }, line, user);
@@ -2198,13 +2198,7 @@ export class LocalProcess {
   ): EndingLines {
     return new EndingLines({
       removals: store.lineRemovals,
-      lines: store.cloudLines,
-      deviceId: () => this.cloud?.deviceId() ?? null,
-      leaving: {
-        has: (line) => extra.leaving?.has(line) ?? false,
-        remove: (line) => extra.leaving?.remove(line),
-      },
-      gone: (line) => extra.cloudSync?.gone?.(line),
+      isJoined: (line) => store.cloudLines.isJoined(line),
       exists: (line) => this.lineExists(line),
       tell: (line, clearsAt) => this.messages?.lineEndingNotice(line, clearsAt),
       clear: async (line) => {
@@ -2837,6 +2831,7 @@ export function localParts(
   const localChanges = new ChangeSignal();
   // One registration at most today; a second has parts of its own (0043).
   const hub = hubParts({
+    hub: "",
     dir: theRegistration(paths.home).dir,
     home: paths.home,
     store,

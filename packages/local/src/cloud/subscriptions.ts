@@ -381,8 +381,8 @@ export function keepSubscriptions(
 ): void {
   store.transaction(() => {
     // Another hub joined: this device's id is another by now, the cache's owner is the one then.
-    const owner = store.cloudLines.ownerDevice();
     for (const line of lines) {
+      const owner = store.cloudLines.ownerDeviceOn(line);
       const names = store.cloudLines.get(line)?.names ?? [];
       const held = (seat: string) =>
         holds(line, seat) ||
