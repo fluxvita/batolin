@@ -7,13 +7,17 @@ import { type Command, type CommandContext, EXIT, UsageError } from "../command.
 import { atSeat, seatHere } from "../no-seat.ts";
 import { visible } from "../picker.ts";
 import { type From, onLine } from "../text.ts";
-import type { Language } from "../words/catalogue.ts";
+import { type Language, ours } from "../words/catalogue.ts";
 import { type QueueWords, queueWords } from "../words/queue.ts";
 
 export interface Entry {
   message: { id: string; ts: string; subject: string; from?: From; body?: string };
   stage: "queued" | "hold" | "handed" | "unconfirmed" | "failed";
   mode: string | null;
+  /** The limit it waits for, how many that allows, and from when it goes in (4.14); else none. */
+  limited_by?: string;
+  max?: number;
+  resets_at?: string | null;
 }
 
 /** Who a message is from, in words. */
@@ -44,8 +48,80 @@ export async function waitingFor(
 
 const EXPLAINED = ["queued", "hold", "handed", "unconfirmed", "failed", "turn", "passive"] as const;
 
-/** The table of what waits. */
-export function queuePage(r: readonly Entry[], language: Language): string {
+/** `HH:MM` as this computer's clock has it; on another day, that day before it. */
+function clock(at: string, now: number): string {
+  const d = new Date(at);
+  const two = (n: number) => String(n).padStart(2, "0");
+  const time = `${two(d.getHours())}:${two(d.getMinutes())}`;
+  return d.toDateString() === new Date(now).toDateString()
+    ? time
+    : `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${time}`;
+}
+
+const LIMITED = {
+  sender_seat_hour: "limited_sender",
+  person_seat_hour: "limited_sender",
+  seat_hour: "limited_seat",
+  line_day: "limited_line",
+  line_external_day: "limited_outside",
+} as const;
+
+/** Which messages a limit holds back (#999): whose, and from when the next goes in. */
+function limitedLines(
+  r: readonly Entry[],
+  seat: string,
+  now: number,
+  language: Language,
+): string[] {
+  const say = queueWords(language);
+  const groups = new Map<string, Entry[]>();
+  for (const e of r) {
+    // One of a later batolin's that is not known here: nothing is said of it.
+    if (e.limited_by === undefined || !Object.hasOwn(LIMITED, e.limited_by)) continue;
+    const { from } = e.message;
+    // A limit of 0 is nobody's doing.
+    const whose = e.max !== 0 && LIMITED[e.limited_by as keyof typeof LIMITED] === "limited_sender";
+    const who =
+      whose && from !== undefined && from.kind !== "system"
+        ? { ...from, instance: undefined }
+        : null;
+    const key = JSON.stringify([e.limited_by, who]);
+    groups.set(key, [...(groups.get(key) ?? []), e]);
+  }
+  return [...groups.values()].flatMap((its) => {
+    const [first] = its as [Entry];
+    const kind = LIMITED[first.limited_by as keyof typeof LIMITED];
+    const { from } = first.message;
+    const what = {
+      n: its.length,
+      seat,
+      max: String(first.max ?? "?"),
+      limit: first.limited_by as string,
+    };
+    if (first.max === 0) return [say("limited_to_none", what)];
+    const text =
+      kind !== "limited_sender"
+        ? say(kind, what)
+        : from?.kind === "person" && from.user === null
+          ? say("limited_you", what)
+          : say(kind, { ...what, sender: ours(senderOf(bare(from), say)) });
+    // One of a source's may wait for a limit more than the others: the next is whichever is first.
+    const [at] = its.flatMap((e) => (e.resets_at == null ? [] : [e.resets_at])).sort();
+    return [at === undefined ? text : say("next_from", { text: ours(text), time: clock(at, now) })];
+  });
+}
+
+/** Without which session it was: the limit is the seat's. */
+const bare = (from: From | undefined): From | undefined =>
+  from?.kind === "seat" ? { kind: "seat", name: from.name } : from;
+
+/** The table of what waits for `seat`. */
+export function queuePage(
+  r: readonly Entry[],
+  seat: string,
+  language: Language,
+  now = Date.now(),
+): string {
   const say = queueWords(language);
   if (r.length === 0) return say("empty");
   const heads = (["h_stage", "h_mode", "h_from", "h_subject", "h_time"] as const).map((k) =>
@@ -57,7 +133,10 @@ export function queuePage(r: readonly Entry[], language: Language): string {
   ]);
   const there = EXPLAINED.filter((w) => r.some((e) => e.stage === w || e.mode === w));
   const meant = language === "zh" ? there.map((w) => `${say(`is_${w}`)}\n`) : [];
-  return `${table(["ID", ...heads], rows)}${meant.length === 0 ? "" : `\n${meant.join("")}`}`;
+  const held = limitedLines(r, seat, now, language).map((l) => `${l}\n`);
+  return [table(["ID", ...heads], rows), ...[held, meant].map((t) => t.join(""))]
+    .filter((t) => t !== "")
+    .join("\n");
 }
 
 export const queue: Command = {
@@ -73,7 +152,7 @@ export const queue: Command = {
     const again = (target: string) => `batolin queue ${target}`;
     const r = await waitingFor(ctx, client, name, again, { say, language });
     const out = await ctx.language("stdout");
-    ctx.emit(r, () => onLine(client, queuePage(r, out)));
+    ctx.emit(r, () => onLine(client, queuePage(r, name, out)));
     return EXIT.ok;
   },
 };
