@@ -43,8 +43,8 @@ More, with a second account, seats that start by themselves and several computer
 | **Claude Code** | yes | yes | used every day |
 | **dsh** 0.3 | yes, with batolin's plugin | yes | used on a real dsh |
 | **Antigravity** | `agy`: yes; a window that is open shows a message once you enter the conversation again. The desktop app: a message waits until you next write there | yes, by `agy` | used on a real Antigravity |
-| **Codex** | no | for trying out | on a real Codex, with a stand-in for the model. Whether a seat in its sandbox can answer is not verified |
-| **OpenCode** 2.6 | no | for trying out | a seat that only reads, once with a real model |
+| **Codex** | no | for trying out | on a real Codex, with a stand-in for the model: messages, answers, and going on after a restart, by a seat without a sandbox. Whether a seat in its sandbox can answer is not verified |
+| **OpenCode** 2.6 | no | for trying out | the same on a real OpenCode, with a stand-in for the model. With a real model once, by a seat that only reads |
 
 `btl guide --host <name>` says for each what it may do, what it costs and what does not work.
 

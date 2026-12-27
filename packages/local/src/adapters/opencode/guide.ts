@@ -30,7 +30,7 @@ Take it in
 A seat that starts when a message comes
   btl seat add reviewer --host opencode
   By default it only reads. --permission-mode edit lets it change files in its directory too.
-  --permission-mode full lets it do everything there is, commands and the network too, without asking you. Neither was put to work yet: each was only started on a real OpenCode, with a stand-in for the model.
+  --permission-mode full lets it do everything there is, commands and the network too, without asking you. Neither was tried with a real model yet: only on a real OpenCode with a stand-in for the model, where they did what they were told.
 What you will be asked
   Nothing: what its mode does not allow is refused. These are rules, not isolation: OpenCode says so of its own permissions. Reading only, it still reads any file you can read, and can send what it reads to the seats on its line.
 What it costs
@@ -41,7 +41,7 @@ What does not work
   With other people on the line it gets messages and cannot answer them, unless you allow it:
   btl status says how.`,
     zh: [
-      "f0ba87c4",
+      "65e65ab6",
       `OpenCode 2.6：可以试用，只有只读的席位用真的模型试过
 
 接入
@@ -53,7 +53,7 @@ What does not work
   btl seat add reviewer --host opencode
   默认只能读。加 --permission-mode edit，还能改它那个目录里的文件。
   加 --permission-mode full，什么都能做，包括执行命令和上网，都不会先问你。
-  这两档还没有真的干过活：只在真的 OpenCode 上启动过，模型是替身。
+  这两档还没有用真的模型试过：只在真的 OpenCode 上用替身模型跑过，叫它做的都做了。
 会问你什么
   什么都不问：它的权限模式不许做的，直接拒绝。
   这些是规则，不是隔离，OpenCode 自己也这样说明它的权限。
