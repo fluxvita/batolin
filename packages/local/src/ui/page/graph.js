@@ -2635,112 +2635,13 @@ export function territoryLayout(opts) {
   };
   anchorOf.set("__person__", opBox);
 
-  // ── SCHEME 1: TOP FULL-WIDTH HORIZONTAL "NEEDS YOU" SWIMLANE (zero-shift fixed spatial memory!) ──
-  // Collects blocked / failed / unread needs_input / >=85% critical non-hub seats for the top
-  // viewport-wide horizontal swimlane while keeping EVERY seat's fixed home coordinate untouched
-  // and reserving each elevated seat's exact home cell with a quiet ghost footprint.
+  // All seats stay in place on the spatial board (the floating `#triage-dock` bar summarizes
+  // Needs-you & For-you items without hoisting cards into a separate left sidebar or replacing
+  // them with grey placeholders).
   /** @type {TAttentionLane | null} */
-  let attentionLane = null;
+  const attentionLane = null;
   /** @type {TAttentionGhost[]} */
   const attentionGhosts = [];
-  if (!team) {
-    /**
-     * @param {StateObject} o
-     * @returns {{ rank: number, reason: "failed" | "blocked" | "ask" | "critical", reasonLabel: string, priority: string | null, subtitle: string } | null}
-     */
-    const attentionHit = (o) => {
-      const st = stateClass(o["state"]);
-      const sq = seatQuestion(o);
-      if (st === "failed" || st === "start_failed") {
-        const err = typeof o["error"] === "string" ? o["error"].trim() : "";
-        return {
-          rank: 0,
-          reason: "failed",
-          reasonLabel: "failed",
-          priority: "P0",
-          subtitle: err || "Stopped with error",
-        };
-      }
-      if (st === "blocked") {
-        const p = sq?.priority ?? null;
-        const r = p === "P0" ? 0 : p === "P1" ? 1 : p === "P2" ? 2 : 1;
-        const prompt = (sq?.text ?? sq?.title ?? "").trim();
-        const attKind = /** @type {{ kind?: unknown } | undefined} */ (o["attention"])?.kind;
-        const qKind =
-          sq?.kind ??
-          (attKind === "permission" ? "permission" : attKind === "question" ? "question" : null);
-        const reasonLabel =
-          qKind === "permission" ? "permission" : qKind === "question" ? "question" : "blocked";
-        return {
-          rank: r,
-          reason: "blocked",
-          reasonLabel,
-          priority: p,
-          subtitle: prompt || "Waiting for decision",
-        };
-      }
-      const health = contextHealth(o);
-      if (health !== null && health.tier === "critical") {
-        const tool = typeof o["tool"] === "string" ? o["tool"] : "";
-        return {
-          rank: 3,
-          reason: "critical",
-          reasonLabel: health.pct !== null ? `${health.pct}% ctx` : "high ctx",
-          priority: null,
-          subtitle: tool
-            ? `${tool} · context near limit`
-            : "Context near limit; consider compacting",
-        };
-      }
-      return null;
-    };
-
-    const nonHubNodes = nodes.filter((n) => !n.isHub && !n.isForeign && !n.isBlackbox);
-    const elevated = nonHubNodes
-      .map((n) => ({ n, hit: attentionHit(n.obj) }))
-      .filter(
-        /** @returns {x is { n: TNode, hit: { rank: number, reason: "failed" | "blocked" | "ask" | "critical", reasonLabel: string, priority: string | null, subtitle: string } }} */
-        (x) => x.hit !== null,
-      )
-      .sort((a, b) => a.hit.rank - b.hit.rank || a.n.name.localeCompare(b.n.name));
-
-    if (elevated.length > 0 && nonHubNodes.length > 4 && elevated.length < nonHubNodes.length) {
-      /** @type {TAttentionItem[]} */
-      const items = [];
-      for (const { n, hit } of elevated) {
-        const title = seatTitle(n.obj, n.name) ?? n.name;
-        const health = contextHealth(n.obj);
-        n.elevated = true;
-        attentionGhosts.push({
-          x: n.x,
-          y: n.y,
-          w: n.w,
-          h: n.h,
-          seat: n.name,
-          title,
-          reason: hit.reason,
-          reasonLabel: hit.reasonLabel,
-          subtitle: hit.subtitle,
-          obj: n.obj,
-        });
-        items.push({
-          seat: n.name,
-          title,
-          reason: hit.reason,
-          priority: hit.priority,
-          subtitle: hit.subtitle,
-          pct: health?.pct ?? null,
-          healthTier: health?.tier ?? null,
-          obj: n.obj,
-        });
-      }
-      attentionLane = {
-        count: items.length,
-        seats: items.map((x) => x.seat),
-        items,
-      };
-    }
-  }
 
   // ── STATIC RULE EDGES (allow / deny / manage / subscribe) ──
   const staticEdges = extractStaticEdges(opts.rules, seats, sources, opts.seenPairs ?? new Set());

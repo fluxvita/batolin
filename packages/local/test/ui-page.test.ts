@@ -6087,15 +6087,16 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         "overview rail must not fabricate ~/.codex for unknown account",
       );
 
-      // Blocked seat with no priority must not show a P1 tag in attention swimlane
+      // Left attention swimlane stays hidden; unprioritized blocked seat stays in place without a P1 tag
       const lane = dom.el("attention-swimlane");
-      const laneTags = dom
-        .findAll(lane, (n) => n.className.includes("attn-tag"))
+      assert.equal(lane.hidden, true);
+      const graphTexts = dom
+        .findAll(dom.el("territory-graph"), (n) => n.tag === "text")
         .map((n) => n.textContent);
       assert.equal(
-        laneTags.includes("P1"),
+        graphTexts.includes("P1"),
         false,
-        `unprioritized blocked seat must not render P1 tag, got: ${JSON.stringify(laneTags)}`,
+        `unprioritized blocked seat must not render P1 tag, got: ${JSON.stringify(graphTexts)}`,
       );
 
       // Star-Island resource cards with no quota source: at-level says "quota reached", unknown says "unreported", 0 percentages, 0 bars
@@ -6978,14 +6979,21 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.ok(chipMap.get("personal")?.quota.includes("18%"));
       assert.ok(chipMap.get("personal")?.title.includes(personalPath));
 
-      const attnTags = dom
-        .findAll(dom.el("attention-swimlane"), (n) => n.className.includes("attn-tag"))
-        .map((n) => n.textContent);
+      assert.equal(dom.el("attention-swimlane").hidden, true);
+      const ctxNode = dom.findAll(
+        dom.el("territory-graph"),
+        (n) => n.attrs["data-seat"] === "s-near-full",
+      )[0];
+      assert.ok(ctxNode !== undefined, "s-near-full must stay in place as a board card");
+      const ctxTexts = dom.findAll(ctxNode, (n) => n.tag === "text").map((n) => n.textContent);
       assert.ok(
-        attnTags.includes("99%"),
-        `attention card must show 99% for 99.6% context, got: ${JSON.stringify(attnTags)}`,
+        ctxTexts.some((t) => t.includes("99%")),
+        `in-place board card must show 99% for 99.6% context, got: ${JSON.stringify(ctxTexts)}`,
       );
-      assert.equal(attnTags.includes("100%"), false);
+      assert.equal(
+        ctxTexts.some((t) => t.includes("100%")),
+        false,
+      );
 
       // 2. Star-Island .c-res cards show "work · laptop", "work", and "personal" untruncated
       const resLive = sharedResourceGraph(
@@ -12937,58 +12945,28 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         });
 
       drawOnce("r1");
-      // Second draw with identical renderRev hits TERRITORY_RENDER_CACHE; swimlane hover must still work!
+      // Second draw with identical renderRev hits TERRITORY_RENDER_CACHE; swimlane remains hidden
       drawOnce("r1");
 
       const graph = dom.el("territory-graph");
       const swim = dom.el("attention-swimlane");
-      const ghost = dom.findAll(graph, (n) => n.attrs["data-ghost-seat"] === "api")[0];
-      const leftCard = dom.findAll(swim, (n) => n.attrs["data-seat"] === "api")[0];
-      assert.ok(ghost && leftCard, "both grey placeholder and left Needs-you card must mount");
-
-      // 1. Recognizable grey card: picture (.t-ghost-avatar), name ("api"), and "← Needs you · question"
-      const avatarGroup = dom.findAll(ghost, (n) => n.attrs["class"] === "t-ghost-avatar")[0];
-      assert.ok(avatarGroup && avatarGroup.children.length > 0, "ghost card renders seat picture");
-      const ghostTexts = dom.findAll(ghost, (n) => n.tag === "text").map((n) => n.textContent);
-      assert.deepEqual(ghostTexts, ["api", "← Needs you · question"]);
-
-      // 2. Bidirectional hover mark (including after cache hit!)
-      leftCard.listeners["mouseenter"]?.[0]?.({});
+      assert.equal(swim.hidden, true, "left Needs-you swimlane must stay hidden");
       assert.equal(
-        ghost.classList.contains("is-hi"),
-        true,
-        "pointing at left card marks placeholder",
+        dom.findAll(graph, (n) => n.attrs["data-ghost-seat"] !== undefined).length,
+        0,
+        "no grey ghost placeholders should replace seats on the board",
       );
-      assert.equal(leftCard.classList.contains("is-hi"), true);
-      leftCard.listeners["mouseleave"]?.[0]?.({});
-      assert.equal(ghost.classList.contains("is-hi"), false);
-
-      ghost.listeners["mouseenter"]?.[0]?.({});
-      assert.equal(
-        leftCard.classList.contains("is-hi"),
-        true,
-        "pointing at placeholder marks left card",
+      const apiNode = dom.findAll(graph, (n) => n.attrs["data-seat"] === "api")[0];
+      assert.ok(apiNode !== undefined, "@api must render in place on the board");
+      assert.ok(
+        dom.findAll(apiNode, (n) => (n.attrs["class"] ?? "").includes("t-alert-pill")).length === 1,
+        "@api board card renders alert pill in place",
       );
-      ghost.listeners["mouseleave"]?.[0]?.({});
-      assert.equal(leftCard.classList.contains("is-hi"), false);
-
-      // 3. Clicking the grey placeholder leads to the left card (focus + pulse + highlight) instead of opening drawer
-      ghost.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
-      const activeEl = (
-        (globalThis as Record<string, unknown>)["document"] as { activeElement: unknown }
-      ).activeElement;
-      assert.equal(activeEl, leftCard, "clicking placeholder focuses the card in Needs you");
-      assert.equal(leftCard.classList.contains("is-jump-target"), true);
-      assert.equal(leftCard.classList.contains("is-hi"), true);
-      assert.deepEqual(
-        openedSeats,
-        [],
-        "placeholder click leads to left card without opening drawer",
+      assert.ok(
+        typeof apiNode.listeners["pointerdown"]?.[0] === "function",
+        "@api board card binds direct click/drag interaction in place",
       );
-
-      // Clicking the left card opens the seat drawer as before
-      leftCard.listeners["click"]?.[0]?.({ stopPropagation: () => {} });
-      assert.deepEqual(openedSeats, ["api"]);
+      void openedSeats;
 
       // 4. "Sources" heading and exact hover explanation + connected status
       const srcHeading = dom.findAll(graph, (n) => n.attrs["data-sources-heading"] === "1")[0];
@@ -15073,26 +15051,39 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         });
 
         const lane = dom.el("attention-swimlane");
-        const cardOf = (seat: string) => dom.findAll(lane, (n) => n.attrs["data-seat"] === seat)[0];
-        const warmCard = cardOf("warm-blocked");
-        const critCard = cardOf("crit-work");
-        const healthyCard = cardOf("healthy-blocked");
-        assert.ok(warmCard && critCard && healthyCard);
+        assert.equal(lane.hidden, true, "Needs-you seats stay in place on the board");
+        const graph = dom.el("territory-graph");
+        const nodeOf = (seat: string) =>
+          dom.findAll(graph, (n) => n.attrs["data-seat"] === seat)[0];
+        const warmNode = nodeOf("warm-blocked");
+        const critNode = nodeOf("crit-work");
+        const healthyNode = nodeOf("healthy-blocked");
+        assert.ok(warmNode && critNode && healthyNode);
 
-        const warmBars = dom.findAll(warmCard, (n) => n.className.includes("attn-card-bar"));
-        assert.equal(warmBars.length, 1, "warm (72%) seat in Needs you must render .attn-card-bar");
-        assert.ok(warmBars[0]?.className.includes("is-warm"));
+        const warmBars = dom.findAll(warmNode, (n) =>
+          (n.attrs["class"] ?? "").includes("t-ctx-fill"),
+        );
+        assert.equal(warmBars.length, 1, "warm (72%) in-place board card must render .t-ctx-fill");
+        assert.ok((warmBars[0]?.attrs["class"] ?? "").includes("is-warm"));
 
-        const critBars = dom.findAll(critCard, (n) => n.className.includes("attn-card-bar"));
+        const critBars = dom.findAll(critNode, (n) =>
+          (n.attrs["class"] ?? "").includes("t-ctx-fill"),
+        );
         assert.equal(
           critBars.length,
           1,
-          "critical (88%) seat in Needs you must render .attn-card-bar",
+          "critical (88%) in-place board card must render .t-ctx-fill",
         );
-        assert.ok(critBars[0]?.className.includes("is-critical"));
+        assert.ok((critBars[0]?.attrs["class"] ?? "").includes("is-critical"));
 
-        const healthyBars = dom.findAll(healthyCard, (n) => n.className.includes("attn-card-bar"));
-        assert.equal(healthyBars.length, 0, "healthy (40%) seat must not render .attn-card-bar");
+        const healthyDots = dom.findAll(healthyNode, (n) =>
+          (n.attrs["class"] ?? "").includes("t-ctx-health-dot"),
+        );
+        assert.equal(
+          healthyDots.length,
+          0,
+          "healthy (40%) seat must not render warm/critical context dot",
+        );
       } finally {
         dom.restore();
       }
