@@ -104,6 +104,13 @@ describe("user.remove (5.11)", () => {
       ["docs", "user_removed", "lan:alice", false, 0],
     );
     assert.deepEqual(h.told("julian", "line.removed"), []);
+    // Once: not that she left ops and team too, as when a person is taken off a line alone (#984).
+    // Of hers nothing is left to be told (user_notices, above).
+    for (const who of ["julian", "maria"]) {
+      for (const event of ["collaborator.left", "collaborator.removed"]) {
+        assert.deepEqual(h.told(who, event), [], `${who}: ${event}`);
+      }
+    }
   });
 
   // Fails if her computers are told that her lines were removed: they would clear their seats and
