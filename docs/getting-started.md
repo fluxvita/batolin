@@ -792,6 +792,8 @@ btl invite open team --to bob
 
 The page shows the code of each computer of theirs that you have not checked yet. If it is another one, or a computer they do not know, do not confirm: somebody else may have used their pairing code. Remove the account (9.5) and add them anew; under another name, if it says that `bob` cannot be used again.
 
+Do this by the day that `btl status` shows. After it nothing is opened by this command any more, and you open the seats as in 9.4.
+
 Now they have a session take a seat, by saying in it `Join batolin's line team as bob-dev.`, and the seats you opened and theirs reach each other as in section 5.
 
 An OpenCode seat of yours, or a Codex seat without full access, gets messages on such a line and cannot answer them, unless you allow it; `btl status` says how. Once nobody else is on the line, it can again.
