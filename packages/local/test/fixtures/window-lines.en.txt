@@ -144,9 +144,6 @@ Proposal pppppppppppppppppppppp: line.rules                 |
         (not written)                                       |
     a grant added: lan:dave: (not written) ->               |
         {"user":"lan:dave"}                                 |
-    an opening removed: "Bob" lan:bob -> the owner:         |
-        {"from":{"user":"lan:bob","match":["bob-dev"]},"to":{"match":["orch"]}}|
-        -> (not written)                                    |
     an opening added: the owner -> "Bob" lan:bob: (not      |
         written) ->                                         |
         {"from":{"match":["orch"]},"to":{"user":"lan:bob","match":["bob-dev"]}}|
@@ -155,6 +152,10 @@ Proposal pppppppppppppppppppppp: line.rules                 |
     limits.seat_hour raised: 60 -> 90                       |
     limits.line_day removed: back to 1000: 100 -> (not      |
         written)                                            |
+  other changes:                                            |
+    an opening removed: "Bob" lan:bob -> the owner:         |
+        {"from":{"user":"lan:bob","match":["bob-dev"]},"to":{"match":["orch"]}}|
+        -> (not written)                                    |
   names released:                                           |
     b (seat)                                                |
     ci (source)                                             |
@@ -368,14 +369,15 @@ Proposal pppppppppppppppppppppp: line.rules                                     
         {"user":"lan:bob","limits":{"seat_hour":5}}                             |
     a grant removed: lan:carol: {"user":"lan:carol"} -> (not written)           |
     a grant added: lan:dave: (not written) -> {"user":"lan:dave"}               |
-    an opening removed: "Bob" lan:bob -> the owner:                             |
-        {"from":{"user":"lan:bob","match":["bob-dev"]},"to":{"match":["orch"]}} |
-        -> (not written)                                                        |
     an opening added: the owner -> "Bob" lan:bob: (not written) ->              |
         {"from":{"match":["orch"]},"to":{"user":"lan:bob","match":["bob-dev"]}} |
     names removed: any name may be used: ["dev"] -> (not written)               |
     limits.seat_hour raised: 60 -> 90                                           |
     limits.line_day removed: back to 1000: 100 -> (not written)                 |
+  other changes:                                                                |
+    an opening removed: "Bob" lan:bob -> the owner:                             |
+        {"from":{"user":"lan:bob","match":["bob-dev"]},"to":{"match":["orch"]}} |
+        -> (not written)                                                        |
   names released:                                                               |
     b (seat)                                                                    |
     ci (source)                                                                 |
