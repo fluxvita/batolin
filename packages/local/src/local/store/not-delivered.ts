@@ -81,15 +81,18 @@ export function notDelivered(
   // One that was in a session once is not among them, whatever became of it since: an ack that
   // never came, say.
   const handed = new Set<string>();
-  const ids = new Set(ended.map((r) => r.id));
+  const ids = JSON.stringify([...new Set(ended.map((r) => r.id))]);
   const since = ended.reduce(
     (t, r) => (r.written < t ? r.written : t),
     ended[0]?.written as string,
   );
   for (const h of db
-    .prepare("SELECT message_id, seat FROM events WHERE ts >= ? AND type = 'handed'")
-    .iterate(since) as Iterable<{ message_id: string; seat: string }>) {
-    if (ids.has(h.message_id)) handed.add(`${h.message_id}\0${h.seat}`);
+    .prepare(
+      `SELECT message_id, seat FROM events WHERE ts >= ? AND type = 'handed'
+          AND message_id IN (SELECT value FROM json_each(?))`,
+    )
+    .iterate(since, ids) as Iterable<{ message_id: string; seat: string }>) {
+    handed.add(`${h.message_id}\0${h.seat}`);
   }
   const seen = new Set<string>();
   const messages = ended.flatMap((r): NotDelivered[] => {
