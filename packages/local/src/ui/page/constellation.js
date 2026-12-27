@@ -52,9 +52,11 @@ function hueOf(c) {
  * @param {number} r
  * @param {number} fontPx
  * @param {number} maxWidthPx
+ * @param {boolean} [trailingSpace]
  */
-function applyFittedSvgText(textEl, raw, r, fontPx, maxWidthPx) {
-  const full = visible(raw);
+function applyFittedSvgText(textEl, raw, r, fontPx, maxWidthPx, trailingSpace = false) {
+  const suffix = trailingSpace ? " " : "";
+  const full = `${visible(raw)}${suffix}`;
   const measure = /** @type {{ getComputedTextLength?: () => number }} */ (
     /** @type {unknown} */ (textEl)
   ).getComputedTextLength;
@@ -65,10 +67,10 @@ function applyFittedSvgText(textEl, raw, r, fontPx, maxWidthPx) {
       if (raw.length <= 2) return;
       let lo = 2;
       let hi = raw.length - 1;
-      let best = `${visible(raw.slice(0, 2).trimEnd())}…`;
+      let best = `${visible(raw.slice(0, 2).trimEnd())}…${suffix}`;
       while (lo <= hi) {
         const mid = (lo + hi) >> 1;
-        const cand = `${visible(raw.slice(0, mid).trimEnd())}…`;
+        const cand = `${visible(raw.slice(0, mid).trimEnd())}…${suffix}`;
         textEl.textContent = cand;
         if (measure.call(textEl) <= maxWidthPx) {
           best = cand;
@@ -83,7 +85,7 @@ function applyFittedSvgText(textEl, raw, r, fontPx, maxWidthPx) {
       // Unattached or synthetic SVG nodes may throw on getComputedTextLength.
     }
   }
-  textEl.textContent = visible(fitPebbleLabel(raw, r, fontPx, maxWidthPx));
+  textEl.textContent = `${visible(fitPebbleLabel(raw, r, fontPx, maxWidthPx))}${suffix}`;
 }
 
 /**
@@ -211,6 +213,7 @@ function isSpuriousLostCapture(ev, activePid) {
  *   metaY: number,
  *   nameTxt: SVGElement | null,
  *   metaTxt: SVGElement | null,
+ *   metaItems: { el: SVGElement, raw: string, y: number, trailingSpace: boolean }[],
  *   ig: SVGElement,
  *   surfaceGroup: SVGElement,
  *   clipPathEl: SVGElement,
@@ -372,7 +375,7 @@ export function renderConstellationCosmos(ctx) {
 
   const svg = svgEl(doc, "svg", {
     viewBox: `0 0 ${lay.width} ${lay.height}`,
-    role: "img",
+    role: "group",
     "aria-label": "batolin all-lines overview",
   });
 
@@ -705,14 +708,14 @@ export function renderConstellationCosmos(ctx) {
           const maxW = Math.max(40, safeHalf * 2);
           applyFittedSvgText(nd.nameTxt, nd.fullLabel, nd.r, nd.labelFontPx, maxW);
         }
-        if (nd.metaTxt !== null) {
-          const chord = polygonChordAtY(poly, contentCy + nd.metaY - 3);
+        for (const item of nd.metaItems) {
+          const chord = polygonChordAtY(poly, contentCy + item.y - 3);
           const safeHalf =
             chord !== null
               ? Math.min(contentCx - chord.left, chord.right - contentCx) - 5
               : nd.r * 0.8;
           const maxW = Math.max(40, safeHalf * 2);
-          applyFittedSvgText(nd.metaTxt, nd.fullMeta, nd.r, 8.8, maxW);
+          applyFittedSvgText(item.el, item.raw, nd.r, 8.5, maxW, item.trailingSpace);
         }
 
         // Only draw progress arcs when there are measurable tasks (`loadRatio !== null`)
@@ -1273,6 +1276,8 @@ export function renderConstellationCosmos(ctx) {
         .filter(Boolean)
         .join(" "),
       "data-const-line": isl.line,
+      tabindex: "0",
+      role: "group",
     });
     ig.style?.setProperty?.("--drag-stroke", hue.dragStroke);
     if (ctx.animateEnter && !reducedMotion) {
@@ -1349,6 +1354,7 @@ export function renderConstellationCosmos(ctx) {
       fullMeta,
       nameTxt,
       metaTxt,
+      metaItems,
       innerRelay,
       innerHi,
       innerSat,
@@ -1370,6 +1376,14 @@ export function renderConstellationCosmos(ctx) {
     });
 
     ig.append(contentGroup);
+    const ariaHasName = Boolean(
+      isl.displayName && isl.displayName !== "" && isl.displayName !== isl.line,
+    );
+    const ariaBadgeBits = [];
+    if (failedCount > 0) ariaBadgeBits.push(`${failedCount} failed`);
+    if (blockedOnlyCount > 0) ariaBadgeBits.push(`${blockedOnlyCount} blocked`);
+    const ariaName = `Line ${ariaHasName ? `${quoted(isl.displayName)} (${isl.line})` : isl.line} — ${fullMeta}${ariaBadgeBits.length > 0 ? ` · ${ariaBadgeBits.join(" · ")}` : ""}`;
+    ig.setAttribute("aria-label", visible(ariaName));
     islandsLayer.append(ig);
 
     const nodeIdx = pebbleNodes.length;
@@ -1399,6 +1413,7 @@ export function renderConstellationCosmos(ctx) {
       metaY,
       nameTxt,
       metaTxt,
+      metaItems,
       ig,
       surfaceGroup,
       clipPathEl,
@@ -1549,6 +1564,11 @@ export function renderConstellationCosmos(ctx) {
       // Reorder z-index BEFORE setPointerCapture: DOM re-insertion after capture drops it in Chromium/Safari
       if (ig.nextSibling !== null) islandsLayer.append(ig);
       if (surfaceGroup.nextSibling !== null) surfacesLayer.append(surfaceGroup);
+      if (
+        typeof (/** @type {{ focus?: (o?: FocusOptions) => void }} */ (ig).focus) === "function"
+      ) {
+        /** @type {{ focus: (o?: FocusOptions) => void }} */ (ig).focus({ preventScroll: true });
+      }
       activePointerId = e.pointerId;
       dragStartClientX = e.clientX;
       dragStartClientY = e.clientY;
@@ -1618,13 +1638,48 @@ export function renderConstellationCosmos(ctx) {
       ctx.onFocusChange(runtime.pinnedFocus);
       if (!reducedMotion) wakePhysics();
     });
+    ig.addEventListener("focusin", () => {
+      runtime.hoveredIdx = nodeIdx;
+      runtime.hoverFocus = `line:${isl.line}`;
+      surfaceGroup.classList.add("is-hover");
+      outerGroup.classList.add("is-hover");
+      applySpotlight();
+      ctx.onFocusChange(`line:${isl.line}`);
+      if (!reducedMotion) wakePhysics();
+    });
+    ig.addEventListener("focusout", (e) => {
+      const next = /** @type {Node | null} */ (e.relatedTarget);
+      if (next !== null && typeof ig.contains === "function" && ig.contains(next)) return;
+      surfaceGroup.classList.remove("is-hover");
+      outerGroup.classList.remove("is-hover");
+      if (runtime.hoveredIdx === nodeIdx) runtime.hoveredIdx = -1;
+      if (runtime.hoverFocus === `line:${isl.line}`) runtime.hoverFocus = null;
+      applySpotlight();
+      ctx.onFocusChange(runtime.pinnedFocus);
+      if (!reducedMotion) wakePhysics();
+    });
+    ig.addEventListener("keydown", (e) => {
+      if (e.target !== ig) return;
+      if (e.key !== "Enter" && e.key !== " ") return;
+      e.preventDefault();
+      e.stopPropagation();
+      hideTip();
+      const ib = ig.getBoundingClientRect();
+      ctx.onSelectLine(isl.line, { cx: ib.left + ib.width / 2, cy: ib.top + ib.height / 2 });
+    });
   });
 
   // 5. Compact "+ New line" Dashed Soft Pebble Island
   if (lay.addGhost !== null && typeof ctx.onCreateProject === "function") {
     const gh = lay.addGhost;
     const prevGhost = prevNodesById.get("__add_ghost__");
-    const gg = svgEl(doc, "g", { class: "c-island c-ghost-island", "data-cosmos-add": "1" });
+    const gg = svgEl(doc, "g", {
+      class: "c-island c-ghost-island",
+      "data-cosmos-add": "1",
+      tabindex: "0",
+      role: "button",
+      "aria-label": "New line",
+    });
     const fillPath = svgEl(doc, "path", { class: "c-ghost-pebble" });
     const contentGroup = svgEl(doc, "g", { class: "c-isl-content" });
     appendSvgIcon(doc, contentGroup, "plus", -9, -18, 18, "c-ghost-ic");
@@ -1674,6 +1729,7 @@ export function renderConstellationCosmos(ctx) {
       metaY: 0,
       nameTxt: null,
       metaTxt: null,
+      metaItems: [],
       ig: gg,
       surfaceGroup: dummyGroup,
       clipPathEl: dummyEl,
@@ -1695,6 +1751,13 @@ export function renderConstellationCosmos(ctx) {
     pebbleNodes.push(ghostNd);
 
     gg.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      hideTip();
+      ctx.onCreateProject?.();
+    });
+    gg.addEventListener("keydown", (ev) => {
+      if (ev.key !== "Enter" && ev.key !== " ") return;
+      ev.preventDefault();
       ev.stopPropagation();
       hideTip();
       ctx.onCreateProject?.();
@@ -1750,6 +1813,30 @@ export function renderConstellationCosmos(ctx) {
     }
   }
 
+  /** @type {{ add?: boolean, line?: string | null, sub?: string | null } | null} */
+  let preservedFocus = null;
+  const prevActive = /** @type {Element | null} */ (doc.activeElement ?? null);
+  if (
+    prevActive !== null &&
+    typeof stageEl.contains === "function" &&
+    stageEl.contains(prevActive) &&
+    typeof prevActive.closest === "function"
+  ) {
+    if (prevActive.closest('[data-cosmos-add="1"]') !== null) {
+      preservedFocus = { add: true };
+    } else {
+      const islNode = prevActive.closest("[data-const-line]");
+      if (islNode !== null) {
+        const sub = prevActive.classList?.contains("cc-quick-btn")
+          ? ".cc-quick-btn"
+          : prevActive.classList?.contains("c-isl-edit")
+            ? ".c-isl-edit"
+            : null;
+        preservedFocus = { line: islNode.getAttribute("data-const-line"), sub };
+      }
+    }
+  }
+
   COSMOS_RUNTIMES.set(stageEl, runtime);
   stageEl.replaceChildren(svg);
   for (const job of resTextJobs) {
@@ -1758,6 +1845,32 @@ export function renderConstellationCosmos(ctx) {
   }
   syncGeometryFrame();
   applySpotlight();
+
+  if (preservedFocus !== null) {
+    /** @type {Element | null} */
+    let nextFocusEl = null;
+    if (preservedFocus.add) {
+      nextFocusEl = svg.querySelector('[data-cosmos-add="1"]');
+    } else if (typeof preservedFocus.line === "string" && preservedFocus.line !== "") {
+      const nextIsl =
+        [...svg.querySelectorAll("[data-const-line]")].find(
+          (el) => el.getAttribute("data-const-line") === preservedFocus.line,
+        ) ?? null;
+      nextFocusEl =
+        nextIsl !== null && preservedFocus.sub
+          ? (nextIsl.querySelector(preservedFocus.sub) ?? nextIsl)
+          : nextIsl;
+    }
+    const focusFn =
+      nextFocusEl !== null
+        ? /** @type {{ focus?: (o?: FocusOptions) => void }} */ (
+            /** @type {unknown} */ (nextFocusEl)
+          ).focus
+        : undefined;
+    if (typeof focusFn === "function") {
+      focusFn.call(nextFocusEl, { preventScroll: true });
+    }
+  }
 
   // Keep playable cosmos filling 100% of viewport when window resizes
   if (typeof ResizeObserver === "function") {
