@@ -884,7 +884,7 @@ flowchart LR
 | 看某个席位的细节，以及怎么用宿主原生的方式打开它（状态对象的 `open`，输出怎么排由实现定）。`--follow` 一直跟着状态对象，每次变了重打一遍；再加 `--transcript`，同时跟随这个会话自己的对话，只读，先给最近 `--tail <n>` 条（默认 50）。`--transcript` 只有操作者能用，只看这台设备上的席位（4.14 `seat.transcript.follow`，决定记录 0036） | `batolin seat show <席位> [--follow [--transcript [--tail <n>]]]` |
 | 看运行记录：实时跟随，或按时间段、席位、主题筛 | `batolin log [--follow]` |
 | 看这台设备上的席位收发了多少消息、多快送到（4.12「数字」）；只给操作者，默认最近 24 小时 | `batolin stats [<line>] [--since <30m、24h、7d>]` |
-| 看某个席位排队中的和「交出去但没确认」的消息 | `batolin queue <席位>` |
+| 看某个席位排队中的和「交出去但没确认」的消息。没有这个席位的，回错误（退出码 `1`），不说成没有消息；这台设备别的 line 上有同名席位时，对操作者给出那条命令，会话只知道没有。席位在别的设备上的，说明在哪台、到那台上看 | `batolin queue [<line>:]<席位>` |
 | 看订阅表 | `batolin sub ls` |
 | 检查规则文件写得对不对，并说明某个席位能发到哪、能订阅什么 | `batolin rules check`、`batolin rules explain <席位>` |
 | 看一条 line 实际生效的规则：有值的键都写出来（没写的上限补上初值），只能靠不写表达的默认逐项说明（4.14 `rules.show`） | `batolin rules show [<line>]` |
