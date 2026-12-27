@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
-import type { LineRemovedNotice } from "../src/cloud/notices.ts";
-import { COMMAND_GRACE_MS, EndingLines, OWN_REMOVAL_MS } from "../src/local/ending-lines.ts";
+import type { LineRemovedNotice, OffLineNotice } from "../src/cloud/notices.ts";
+import {
+  COMMAND_GRACE_MS,
+  EndingLines,
+  type NoticeFrom,
+  OWN_REMOVAL_MS,
+} from "../src/local/ending-lines.ts";
 import { ENDING_KEEP_MS } from "../src/local/line-removal.ts";
 import { Store } from "../src/local/store/store.ts";
 import { ulid } from "../src/ulid.ts";
@@ -40,17 +45,19 @@ function world(t: TestContext) {
     now: () => now,
   });
   /** A notice as it comes by one registration: '' the first, any other name another. */
-  const take = (n: LineRemovedNotice, hub = "") => {
+  const from = (hub: string): NoticeFrom => {
     const lines = store.cloudLines.of(hub);
-    return ending.take(n, {
+    return {
       ...{ hub, lines, deviceId: () => ME },
       leaving: { has: (l) => leaving.has(l), remove: (l) => void leaving.delete(l) },
       gone: (line) => {
         did.push(`gone ${line}`);
         lines.setJoined(lines.joined().filter((l) => l !== line));
       },
-    });
+    };
   };
+  const take = (n: LineRemovedNotice, hub = "") => ending.take(n, from(hub));
+  const left = (n: OffLineNotice, hub = "") => ending.left(n, from(hub));
   /** This computer takes part in `team`, at `version` (null: not pulled yet). */
   const join = (version: number | null, hub = "") => {
     const lines = store.cloudLines.of(hub);
@@ -88,10 +95,24 @@ function world(t: TestContext) {
       ...over,
     },
   });
+  const off = (over: Partial<OffLineNotice["removed"]> = {}): OffLineNotice => ({
+    ...{ seq: 2, event: "collaborator.removed", at: T0 / 1000, device_name: null, method: null },
+    removed: {
+      line: "team",
+      own: false,
+      version: 7,
+      devices: [ME],
+      account: "lan:alice",
+      ...{ asked_on: null },
+      ...over,
+    },
+  });
   return {
+    off,
     store,
     ending,
     take,
+    left,
     did,
     dropped,
     leaving,
@@ -394,5 +415,100 @@ describe("the same name at two hubs (0043)", () => {
     assert.deepEqual(w.ending.list(), []);
     w.take(w.notice(), "second");
     assert.equal(w.ending.list().length, 1);
+  });
+});
+
+describe("another person's line this user is no longer on (5.0, #984)", () => {
+  const left = [{ line: "team", owner: "lan:alice", at: T0 / 1000 }];
+
+  // Fails if it is not off the line, is not said until a person says otherwise, clears or tells
+  // anything here by itself, or sends what waited for it to a line of that name later; if the day
+  // is when this computer learnt of it; or if it is spoken of as removed by its owner too.
+  it("off it, and said until it is kept, cleared or joined again", async (t) => {
+    const w = world(t);
+    w.join(6);
+    const waited = w.queue();
+    const n = w.off();
+    w.later(ENDING_KEEP_MS * 5);
+    w.left(n);
+    assert.deepEqual(w.did, ["gone team"], "its seats are not told, nothing is cleared");
+    assert.deepEqual([w.ending.leftLines(), w.ending.list()], [left, []]);
+    assert.deepEqual([w.waiting(), w.dropped], [[], [waited]]);
+    await w.ending.check();
+    assert.deepEqual(w.did, ["gone team"]);
+    // Its owner removes the line later: this computer is not among those told, and says it once.
+    w.take(w.notice({ version: 9, owner: false, devices: [] }));
+    assert.deepEqual([w.ending.leftLines(), w.ending.list()], [left, []]);
+    assert.equal(w.ending.keep("team"), true);
+    assert.deepEqual(w.ending.leftLines(), []);
+    assert.equal(w.ending.keep("team"), false);
+  });
+
+  // Fails if one hub's word that this user is off its line takes another hub's of that name off here,
+  // drops what waits for it, or is said of a line that was on another since (0043).
+  it("two hubs with a line of that name: only that hub's own", (t) => {
+    const w = world(t);
+    w.join(3);
+    const id = w.queue();
+    w.left(w.off(), "second");
+    assert.deepEqual([w.did, w.ending.leftLines(), w.waiting()], [[], [], [id]]);
+    assert.ok(w.store.cloudLines.isJoined("team"));
+    const since = world(t);
+    since.join(3);
+    since.store.cloudLines.of("").setJoined([]);
+    since.join(3, "second");
+    // The late word of the first, now that it is on the second.
+    since.left(since.off());
+    assert.deepEqual([since.did, since.ending.leftLines()], [[], []]);
+    assert.ok(since.store.cloudLines.isJoined("team"));
+    since.store.cloudLines.of("second").setJoined([]);
+    since.left(since.off());
+    assert.deepEqual([since.did, since.ending.leftLines()], [[], []]);
+    since.left(since.off(), "second");
+    assert.deepEqual(since.ending.leftLines(), left);
+  });
+
+  // Fails if the computer the person left from says it, or one whose line of that name is another:
+  // never shared, joined anew since, or being removed.
+  it("only that very line, and only where it is to be said", (t) => {
+    const elsewhere = world(t);
+    elsewhere.join(6);
+    elsewhere.left(elsewhere.off({ devices: ["N".repeat(43)] }));
+    assert.deepEqual([elsewhere.did, elsewhere.ending.leftLines()], [[], []]);
+    // Where they left it themselves: known, for what refuses a message to it, and not said.
+    const here = world(t);
+    here.join(6);
+    here.left(here.off({ own: true, asked_on: ME }));
+    assert.deepEqual([here.did, here.ending.leftLines()], [["gone team"], []]);
+    assert.equal(here.ending.leftOwner("team"), "lan:alice");
+    const own = world(t);
+    own.left(own.off());
+    assert.deepEqual([own.did, own.ending.leftLines()], [[], []], "never shared");
+    const anew = world(t);
+    anew.join(8);
+    anew.left(anew.off());
+    assert.deepEqual([anew.did, anew.ending.leftLines()], [[], []], "on it again since");
+    // Off it while this computer was off, and on it again since: the notice, the lines, and the
+    // notice once more, the new one's version not pulled yet, then pulled.
+    for (const version of [null, 9]) {
+      const back = world(t);
+      back.join(6);
+      back.left(back.off());
+      back.join(version);
+      back.ending.keep("team");
+      back.left(back.off());
+      assert.deepEqual([back.did, back.ending.leftLines()], [["gone team"], []], `at ${version}`);
+      assert.deepEqual(back.store.cloudLines.joined(), ["team"]);
+    }
+    const leaving = world(t);
+    leaving.join(6);
+    leaving.leaving.add("team");
+    leaving.left(leaving.off());
+    assert.deepEqual([leaving.leaving.size, leaving.ending.leftLines()], [0, []]);
+    const nothing = world(t);
+    nothing.join(6);
+    nothing.empty();
+    nothing.left(nothing.off());
+    assert.deepEqual(nothing.ending.leftLines(), [], "no such line here");
   });
 });

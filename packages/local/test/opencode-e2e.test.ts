@@ -65,6 +65,7 @@ async function rig(
   scenario: Scenario,
   toolMs?: number,
   more: Record<string, string> = {},
+  mode?: string,
 ) {
   // The first to be undone, though made last: a batch that still runs writes into the fake's place.
   let stop = async () => {};
@@ -79,7 +80,10 @@ async function rig(
   writeFileSync(join(sb.home, "lines/default/rules.json"), JSON.stringify({ version: 1 }), own);
   /** The seat as config.json declares it, with these variables besides. */
   const declare = (env: Record<string, string>) => {
-    const start = { argv: ["opencode"], cwd, prompt: "You are the be seat." };
+    const start = {
+      ...{ argv: ["opencode"], cwd, prompt: "You are the be seat." },
+      ...(mode === undefined ? {} : { permission_mode: mode }),
+    };
     const its = { ...start, env: { PATH: `${bin}:/usr/bin:/bin`, ...env } };
     const seats = [
       { line: "default", name: "be", kind: "opencode", run: "on_message", start: its },
@@ -185,13 +189,14 @@ describe("the OpenCode adapter against a local process", () => {
 
   // Fails if a seat whose start.env did not change begins anew after a restart of the local process,
   // or one whose value did goes on with the old conversation; or if a message that comes then is
-  // lost, or its batch is run without the value.
-  for (const [what, key, sessions] of [
+  // lost, or its batch is run without the value; in the mode that skips confirmation too (#943).
+  for (const [what, key, sessions, mode] of [
     ["the same value", "one", 1],
     ["another value", "two", 2],
+    ["a seat in full, the same value", "one", 1, "full"],
   ] as const)
     it(`after a restart, ${what} in start.env: ${sessions === 1 ? "goes on" : "begins anew"}`, async (t) => {
-      const r = await rig(t, { replies: "Done." }, undefined, { MARK: "one" });
+      const r = await rig(t, { replies: "Done." }, undefined, { MARK: "one" }, mode);
       const first = await asOrch(t, r);
       const send = async (from: typeof first.orch, body: string) => {
         const sent = await from.request("msg.publish", { subject: "seat.be", body });
@@ -214,6 +219,39 @@ describe("the OpenCode adapter against a local process", () => {
       assert.equal(new Set(r.agent.turns().map((x) => x.session)).size, sessions);
       assert.equal(r.agent.starts().at(-1)?.mark, key);
     });
+
+  // Fails if a seat that others on its line kept from answering still cannot once they have left, or
+  // needs another conversation for it (#989).
+  it("others on the line, and gone: the next batch has its tool again", async (t) => {
+    const r = await rig(t, { replies: "Done." });
+    const { orch } = await asOrch(t, r);
+    const ask = async (body: string) =>
+      assert.equal((await orch.request("msg.publish", { subject: "seat.be", body }))["ok"], true);
+    await ask("Before.");
+    await until(() => r.agent.told().length === 1, 60_000);
+    const instance = r.store.identities.seat("default", "be")?.instance?.instance as string;
+    const blocked = () => r.local.launcher?.replyBlocked("default", "be", instance);
+    r.store.cloudLines.setJoined(["default"]);
+    r.store.cloudLines.put({
+      ...{ line: "default", version: 1, retention_days: 14, rulesProblem: null },
+      ...{ rulesText: JSON.stringify({ version: 1 }), names: [], subscriptions: [] },
+      ...{ view: "owner" as const, owner: "corp:alice" },
+      collaborators: [{ user: "corp:bob", name: "Bob", prefix: "b-" }],
+    });
+    assert.equal(blocked(), "collaborators");
+    r.store.cloudLines.setJoined([]);
+    assert.equal(blocked(), null);
+    // As it is idle: given to a session at work, a message goes without what is only to come along.
+    await until(() => r.local.states?.view("default", "be")?.state === "idle", 30_000);
+    await ask("After.");
+    await until(() => r.agent.told().length === 2, 60_000).catch(() =>
+      assert.fail(`${JSON.stringify(r.agent.turns())}\n${r.logs.join("\n")}`),
+    );
+    const after = r.agent.turns().filter((x) => x.text.includes("After."));
+    assert.equal(after.length, 1);
+    assert.match(after[0]?.text ?? "", /nobody else takes part in line default any more/);
+    assert.equal(new Set(r.agent.turns().map((x) => x.session)).size, 1, "the same conversation");
+  });
 
   // Fails if what comes for a seat whose environment is not known at the moment is given to its
   // adapter, which cannot run it, and is told to have failed.

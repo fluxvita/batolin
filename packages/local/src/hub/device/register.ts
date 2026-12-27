@@ -155,7 +155,7 @@ export function countFailure(db: DatabaseSync, keys: [string, string][], now: nu
 }
 
 /** How a device was registered, as device.added says it (5.10). */
-export type RegisteredBy = "device_code" | "join_key";
+export type RegisteredBy = "device_code" | "join_key" | "pair_code";
 
 /**
  * Records `device` (a key's thumbprint) as `user`'s, in the caller's transaction: a new device,

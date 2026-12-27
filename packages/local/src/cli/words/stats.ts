@@ -40,6 +40,7 @@ export const en = {
   lost_expired: "{n} expired",
   lost_not_sent: "{n} not sent to the hub",
   lost_failed: "{n} could not be put into the session",
+  lost_dropped: "{n} taken out by you",
 
   pairs: "who wrote to whom: {list}",
   pairs_more: "who wrote to whom: {list}, and {n} more",
@@ -91,6 +92,7 @@ export const zh: Chinese<typeof en> = {
   lost_expired: ["754bcc24", "过期 {n}"],
   lost_not_sent: ["46dc0116", "没发到中枢 {n}"],
   lost_failed: ["b2564bb2", "送不进会话 {n}"],
+  lost_dropped: ["d0db23dd", "你去掉的 {n}"],
 
   pairs: ["f69f9714", "谁写给谁：{list}"],
   pairs_more: ["48395a26", "谁写给谁：{list}，另外还有 {n} 条"],

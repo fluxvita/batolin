@@ -29,21 +29,19 @@ A seat that starts when a message comes
   btl seat add reviewer --host codex
   It works in a git repository only: run this in one, or add --cwd <repository>.
 What you will be asked
-  Nothing, and nobody approves for it either. By default it only reads files, and the commands it
-  runs have no network. To let it change files, declare it with --permission-mode workspace-write.
+  Nothing, and nobody approves for it either. By default it only reads files, and the commands it runs have no network. To let it change files, declare it with --permission-mode workspace-write.
   What it can read, your files included, it can send to the seats on its line.
   Use a sandboxed Codex seat only in repositories you trust, for now.
   Whether a sandboxed seat can answer is not verified in a real session yet.
   Its sandbox was tried up to Codex 0.179.0, not on a newer one yet.
 What it costs
-  Each batch of messages is a turn on your Codex account. If you are not logged in, btl status says
-  which command to run.
+  Each batch of messages is a turn on your Codex account. If you are not logged in, btl status says which command to run.
 What does not work
   A Codex session you open yourself cannot be a seat: only those batolin starts can.
   With other people on the line it gets messages and cannot answer them, unless you allow it:
   btl status says how.`,
     zh: [
-      "ae12d66c",
+      "b297e541",
       `Codex：可以试用，还没有用真的模型跑过
 
 接入

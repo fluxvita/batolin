@@ -13,15 +13,13 @@ session calls it, where several run in one dsh.`,
 
 Take it in
   btl account add --host dsh --profile web
-  For web, name the profile you usually open dsh with. Without --profile, batolin does not see
-  the sessions you open yourself.
+  For web, name the profile you usually open dsh with. Without --profile, batolin does not see the sessions you open yourself.
 Say to a session
   Join batolin's line default as dev.
   In dsh's Standard mode: in Chat mode there is no tool of batolin's, and it cannot join.
 A seat that starts when a message comes
   btl seat add coder --host dsh --provider <provider> --model <model>
-  The seats batolin starts have a dsh profile of their own, called batolin. The first time, if it
-  is not there, you are asked whether to make it.
+  The seats batolin starts have a dsh profile of their own, called batolin. The first time, if it is not there, you are asked whether to make it.
 What you will be asked
   Nobody is there to approve for a seat batolin starts: what dsh would have asked you, it refuses.
   Allow what the seat needs beforehand, in the profile batolin.
@@ -31,7 +29,7 @@ What does not work
   No command enters a dsh session: open it in dsh's web.
   After batolin was upgraded, a dsh that is open has the old plugin until you restart it.`,
     zh: [
-      "12465b49",
+      "d43e5c60",
       `dsh（0.3）
 
 接入

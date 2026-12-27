@@ -205,6 +205,8 @@ export interface PlanInput {
    * seat stays stopped with the reason, and it does not count towards its backoff.
    */
   hostReady: (kind: string) => boolean;
+  /** The command of this host that was not found, which is why no adapter of it is online. */
+  programMissing?: (kind: string) => string | null;
   /**
    * A declared seat on a line on the cloud that the control plane has not registered for this
    * device yet (5.0): not started until it is.
@@ -249,7 +251,7 @@ export type Reason =
    */
   | ({ code: "account_not_taken_in"; kind: string } & AccountNotTakenIn)
   /** No adapter of the seat's host kind is online (4.14); not counted towards its backoff. */
-  | { code: "no_adapter"; kind: string }
+  | { code: "no_adapter"; kind: string; command?: string }
   | { code: "limit_instances"; max: number }
   /** Its wildcard seat has max_running instances already (4.8). */
   | { code: "limit_running"; prefix: string; max: number }
@@ -639,7 +641,9 @@ export function plan(input: PlanInput): Plan {
       continue;
     }
     if (!input.hostReady(seat.spec.kind)) {
-      report(seat, { code: "no_adapter", kind: seat.spec.kind });
+      const { kind } = seat.spec;
+      const command = input.programMissing?.(kind) ?? null;
+      report(seat, { code: "no_adapter", kind, ...(command === null ? {} : { command }) });
       continue;
     }
     candidates.push({ seat, restart: w.restart });

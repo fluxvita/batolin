@@ -825,6 +825,18 @@ const START_VALUES = `
   ) STRICT;
 `;
 
+// Lines of another person's that this user is no longer on, still here (5.0 "不再是协作者"): said by
+// status until a person clears the line, keeps it, or takes part in it again. quiet: this is where
+// they left it, and were told so: status does not say it, only what refuses a message to it.
+const LEFT_LINES = `
+  CREATE TABLE left_lines (
+    line  TEXT PRIMARY KEY,
+    owner TEXT NOT NULL,
+    at    INTEGER NOT NULL,
+    quiet INTEGER NOT NULL
+  ) STRICT;
+`;
+
 // Which registration's each is (decision 0043), by its place (registrations.ts); '' is the first, the
 // only one until now. What waits for a hub, or is held at one, says so itself, and not by its line
 // alone: it may outlast that (a name registered just as its line was left), and has to go with it.
@@ -1041,6 +1053,7 @@ export const MIGRATIONS: readonly string[] = [
   PARTS,
   ASKED_NO_MORE,
   START_VALUES,
+  LEFT_LINES,
   HUBS,
 ];
 

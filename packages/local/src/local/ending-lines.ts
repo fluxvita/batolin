@@ -12,10 +12,10 @@
 // name whose it is (decision 0043): a hub speaks of its own line only, and another hub may have one
 // of the same name; the line here is that hub's it is on, or was last on.
 
-import type { LineRemovedNotice } from "../cloud/notices.ts";
+import type { LineRemovedNotice, OffLineNotice } from "../cloud/notices.ts";
 import { ENDING_KEEP_MS } from "./line-removal.ts";
 import type { CloudLines } from "./store/cloud-lines.ts";
-import type { EndingLine, LineRemovals } from "./store/line-removals.ts";
+import type { EndingLine, LeftLine, LineRemovals } from "./store/line-removals.ts";
 
 /** A removal confirmed this soon after it was submitted here is carried out here at once (5.0). */
 export const OWN_REMOVAL_MS = 15 * 60_000;
@@ -108,6 +108,9 @@ export class EndingLines {
     const fresh = this.o.removals.ending({
       line,
       by: n.device_name,
+      ...(n.removed.owner || n.removed.account === undefined
+        ? {}
+        : { owner_removed: n.removed.account }),
       at: n.at,
       learned_at: learned,
       clears_at,
@@ -117,15 +120,54 @@ export class EndingLines {
     return { own };
   }
 
+  /**
+   * This user is no longer on another person's line (5.0 "不再是协作者"): off it here, and said by
+   * status from now on. Nothing is cleared, and its seats are not told: they go on as they are.
+   */
+  left(n: OffLineNotice, from: NoticeFrom): void {
+    const { line, version, account, devices } = n.removed;
+    const device = from.deviceId();
+    // As for a line removed: one here that has nothing to do with it is left alone.
+    if (device === null || !devices.includes(device)) return;
+    from.lines.dropOutboxUpTo(line, version);
+    if (from.leaving.has(line)) {
+      from.leaving.remove(line);
+      return;
+    }
+    if (from.lines.isJoined(line)) {
+      const now = from.lines.get(line)?.version;
+      if (typeof now !== "number" || now > version) return;
+      from.gone(line);
+    }
+    // Another hub's, now or since.
+    if (this.o.isJoined(line) || this.o.removals.lastHubOf(line) !== from.hub) return;
+    if (this.o.removals.get(line) !== null || !this.o.exists(line)) return;
+    const former = this.o.removals.formerVersion(line, from.hub);
+    if (former === null || former > version) return;
+    this.o.removals.left({ line, owner: account, at: n.at }, n.removed.asked_on === device);
+    this.o.changed();
+  }
+
+  /** The lines this user is no longer on, still here, for local.status. */
+  leftLines(): LeftLine[] {
+    return this.o.removals.leftLines();
+  }
+
+  /** Whose `line` was, which this user is no longer on, also where they left it; null: no such. */
+  leftOwner(line: string): string | null {
+    return this.o.removals.leftOwner(line);
+  }
+
   /** The lines that end here, for local.status. */
   list(): EndingLine[] {
     return this.o.removals.endingLines();
   }
 
-  /** A person keeps the line (line.keep), or it was joined again: it does not end. */
+  /** A person keeps the line (line.keep), or it was joined again: nothing more is said of it. */
   keep(line: string): boolean {
     this.held.delete(line);
-    const was = this.o.removals.notEnding(line);
+    const ended = this.o.removals.notEnding(line);
+    const was = this.o.removals.notLeft(line) || ended;
     if (was) this.o.changed();
     return was;
   }

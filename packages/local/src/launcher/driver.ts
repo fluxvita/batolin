@@ -61,6 +61,11 @@ export interface LaunchEvent {
    */
   seat_socket?: string | null;
   reply_blocked?: string | null;
+  /**
+   * In the `instances` event, where start.env has a credential issued again (4.11): what names it,
+   * said back in seat.report with a batch begun with it, and with that batch's end.
+   */
+  credential_ref?: string;
 }
 
 /** An instance to stop; the adapters' side adds session_id, pid and host_env (4.14 `stop`). */
@@ -383,6 +388,8 @@ export class Launcher implements AdapterListener {
    * before this process began is put together again (startEnv).
    */
   private readonly startEnvs = new Map<string, Readonly<Record<string, string>>>();
+  /** The host's command that was not found here (plan.ts): set by who starts the adapters. */
+  programMissing: (kind: string) => string | null = () => null;
   /** What waited for the seat (holds) can go now: set by who hands it over. */
   released: (line: string, seat: string) => void = () => {};
   /** The launches an adapter was told of without their environment, which was not known. */
@@ -925,6 +932,7 @@ export class Launcher implements AdapterListener {
       },
       exists: this.o.exists,
       hostReady: (kind) => this.o.adapters.online(kind),
+      programMissing: this.programMissing,
     });
 
     this.reports.clear();

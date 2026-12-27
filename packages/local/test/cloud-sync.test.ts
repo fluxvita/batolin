@@ -725,6 +725,42 @@ describe("review: what the cloud gives is checked, nothing loops, nothing is los
     assert.deepEqual(r.cache.joined(), []);
   });
 
+  // Fails if what this computer does by itself with its lines passes for the word of a cloud it has
+  // not heard yet: who is on the others is not known until that says which it has here (#989), at
+  // hello or later. The one that is held back is not either, for leaving.json cannot be read.
+  it("another cloud: its lines not known until it says; not by a line left here", async (t) => {
+    const r = rig(t);
+    const unheard = () => ["a", "b"].map((l) => r.cache.isUnheard(l));
+    for (const l of ["a", "b"]) {
+      r.cloud.lines.set(l, { version: 1, rules: RULES, names: [], subscriptions: [] });
+    }
+    r.sync.claim("https://a.example", "dev-1");
+    await r.sync.connected(r.cloud, { lines: ["a", "b"] });
+    assert.deepEqual(unheard(), [false, false]);
+    r.sync.claim("https://b.example", "dev-1");
+    assert.deepEqual(unheard(), [true, true]);
+    await r.sync.leave("a");
+    r.sync.gone("a");
+    assert.deepEqual(unheard(), [true, true], "left here: the cloud has said nothing");
+    r.sync.event({ event: "lines.changed", lines: "not a list" });
+    assert.deepEqual(unheard(), [true, true], "nor has it by what cannot be read");
+    r.sync.event({ event: "lines.changed", lines: ["b"] });
+    assert.deepEqual(unheard(), [false, false]);
+    r.sync.claim("https://c.example", "dev-1");
+    assert.deepEqual(unheard(), [false, true], "a was not on the one before");
+    await r.sync.connected(r.cloud, { lines: ["b"] });
+    assert.deepEqual(unheard(), [false, false]);
+    // leaving.json cannot be read: b, which it names, is not taken part in for now, and others may be
+    // on it.
+    r.sync.claim("https://d.example", "dev-1");
+    const held = new CloudSync({
+      ...{ lines: r.cache, timers: r.clock.timers, log: () => {} },
+      leaving: { lines: () => [], problem: () => "not JSON", send: async () => {} },
+    });
+    await held.connected(r.cloud, { lines: ["b"] });
+    assert.deepEqual([r.cache.joined(), unheard()], [[], [false, true]]);
+  });
+
   // Fails if a LAN hub at another address (handed over, restored) is taken for another cloud; if
   // the cache an earlier batolin kept under the hub's address is forgotten at the update; or if
   // another network at the same address, or this device made anew, finds the cache there.

@@ -34,7 +34,7 @@ const ASCII: typeof UNICODE = {
 /** Under this many columns no line is drawn down the left. */
 const BARRED = 60;
 /** Text is no wider than this, however wide the window. */
-const WIDEST = 100;
+export const WIDEST = 100;
 /** Some terminals say 0 for a width they do not know. */
 const UNKNOWN_WIDTH = 80;
 
@@ -88,7 +88,7 @@ const TO_TYPE = new RegExp(
   "g",
 );
 /** In place of a space a line is not broken at. */
-const KEPT = "\u0000";
+export const KEPT = "\u0000";
 
 /** The pieces of `text` between which a line may be broken, and whether a space stands before each. */
 function pieces(text: string): { text: string; space: boolean }[] {
@@ -115,10 +115,10 @@ function pieces(text: string): { text: string; space: boolean }[] {
 /**
  * `text` in lines of at most `columns`: broken at spaces, and between Chinese characters, but not so
  * that punctuation is left alone. A command to type that fits a line is not broken: it is copied. A
- * longer word is cut, but not a path: in one piece it can be copied too, and the terminal goes on
+ * longer word is cut (unless `cut` is false), but not a path: in one piece it can be copied too, and the terminal goes on
  * with it in the next row.
  */
-export function wrap(text: string, columns: number): string[] {
+export function wrap(text: string, columns: number, { cut: cuts = true } = {}): string[] {
   const max = Math.max(1, columns);
   const lines: string[] = [];
   let line = "";
@@ -126,7 +126,13 @@ export function wrap(text: string, columns: number): string[] {
     // With the punctuation that has to stay on its line.
     let end = at + command.length;
     while (NOT_FIRST.test(text[end] ?? "")) end++;
-    return width(text.slice(at, end)) <= max ? command.replaceAll(" ", KEPT) : command;
+    let from = at;
+    // Not cut, what stands around it goes on its line with it.
+    if (!cuts) {
+      while (/[^\s\p{Script=Han}]/u.test(text[end] ?? "")) end++;
+      while (NOT_LAST.test(text[from - 1] ?? "")) from--;
+    }
+    return width(text.slice(from, end)) <= max ? command.replaceAll(" ", KEPT) : command;
   });
   for (const { text: piece, space } of pieces(whole)) {
     let rest = piece.replaceAll(KEPT, " ");
@@ -135,7 +141,7 @@ export function wrap(text: string, columns: number): string[] {
       lines.push(line);
       line = "";
     }
-    while (width(rest) > max && !rest.includes("/")) {
+    while (cuts && width(rest) > max && !rest.includes("/")) {
       let cut = "";
       for (const ch of rest) {
         if (cut !== "" && width(cut + ch) > max) break;
