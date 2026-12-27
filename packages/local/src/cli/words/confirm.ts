@@ -57,7 +57,9 @@ export const en = {
   invited_by_another:
     "{user} was invited by another proposal meanwhile, and this one was not carried out. What holds: batolin invite ls",
   code_by_another:
-    "this was done by another proposal, and the code was shown there. For a new one, run this again",
+    "this was done by another proposal, and the code was shown there. For a new one: {command}",
+  accepted_elsewhere:
+    "the invitation was accepted on another computer of yours; this one does not take part yet. To have it take part: batolin device lines add {line}",
   not_there_now: "they are on that line no more; nothing was changed",
   other_state: "proposal {id}: {state}",
   confirmed_here: "proposal {id}: confirmed here, pending",
@@ -163,8 +165,12 @@ export const zh: Chinese<typeof en> = {
     "期间另一份提案已经邀请了 {user}，这一份没有执行。现在生效的是哪份，看 batolin invite ls",
   ],
   code_by_another: [
-    "27dab43b",
-    "这件事已经由另一份提案做完了，码在那边显示过。要新的码，再执行一次",
+    "1aba38d0",
+    "这件事已经由另一份提案做完了，码在那边显示过。要新的码：{command}",
+  ],
+  accepted_elsewhere: [
+    "03f546e8",
+    "邀请已经在你的另一台电脑上接受了，这台电脑还没有参加。要让它也参加：batolin device lines add {line}",
   ],
   not_there_now: ["a680cb16", "对方已经不在这条 line 上了，什么都没有变"],
   done_by_another: ["844ef5c9", "这件事已经由另一份提案做完了"],

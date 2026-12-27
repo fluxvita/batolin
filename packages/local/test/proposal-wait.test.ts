@@ -61,6 +61,19 @@ it("done by another meanwhile: said, and the command goes on", async () => {
   await assert.rejects(waitForProposal(ctx, client("collaborator_gone"), "p", o), {
     code: "cancelled",
   });
+  // Accepted on another computer: this one takes part, or does not.
+  const accepted = (lines: string[]) =>
+    ({
+      request: async (op: string) =>
+        op === "local.status" ? { cloud: { lines } } : { state: "cancelled", reason: "superseded" },
+    }) as unknown as Client;
+  const accept = { ...o, kind: "invite.accept", line: "team" };
+  await waitForProposal(ctx, accepted(["ops", "team"]), "p", accept);
+  await assert.rejects(waitForProposal(ctx, accepted(["ops"]), "p", accept), {
+    code: "cancelled",
+    message:
+      /this one does not take part yet\. To have it take part: batolin device lines add team$/,
+  });
   const invite = { ...o, kind: "invite.create", who: "lan:bob" };
   await assert.rejects(waitForProposal(ctx, client("superseded"), "p", invite), {
     code: "cancelled",

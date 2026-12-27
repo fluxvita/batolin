@@ -109,10 +109,11 @@ export async function proposeHere(
   });
   if (state === "sent") {
     const what = say(o.what);
-    const { bind } = (page["params"] ?? {}) as { bind?: unknown };
+    const { bind, line } = (page["params"] ?? {}) as { bind?: unknown; line?: unknown };
     const wait = {
       ...{ what, unchanged: say("what_unchanged", { what: ours(what) }), ms: 0, language },
       ...{ kind: o.kind, who: typeof bind === "string" ? bind : undefined },
+      line: typeof line === "string" ? line : undefined,
     };
     await waitForProposal(ctx, await ctx.connect(), id, wait);
   } else if (state === "failed") {
@@ -433,9 +434,10 @@ export async function askAboutInvites(
         for (const rest of received.slice(n)) write(say("interrupted", { line: rest.line }));
         return;
       }
-      // Accepted already: there is nothing to do again.
-      if (err instanceof DoneByAnother) {
-        write(err.message);
+      // Accepted already, here or on another computer: it says what there is to do.
+      const { reason } = err instanceof RequestError ? err.details : { reason: null };
+      if (err instanceof DoneByAnother || reason === "superseded") {
+        write((err as Error).message);
         continue;
       }
       write(`${(err as Error).message}\n${say("again", { line: i.line })}`);

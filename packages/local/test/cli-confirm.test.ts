@@ -187,16 +187,21 @@ describe("batolin confirm (4.13, 5.11)", () => {
     createConfirmKey(home, PASS);
     const id = "P".repeat(22);
     let of: object = { kind: "collaborator.remove", params: {} };
+    /** The line this computer takes part in. */
+    let here = "";
     const decided = (now: object, answer?: object) =>
       decideWith(
         {
           ...{ dir: home, networkId: NETWORK },
-          control: async (op: string) => {
-            if (op === "proposal.show") return { ...now };
-            if (op === "proposal.challenge" && answer === undefined)
-              throw new RequestError({ code: "not_allowed", message: "may not decide now" });
-            return op === "proposal.challenge" ? { nonce: "A".repeat(43) } : { ...answer };
-          },
+          control: Object.assign(
+            async (op: string) => {
+              if (op === "proposal.show") return { ...now };
+              if (op === "proposal.challenge" && answer === undefined)
+                throw new RequestError({ code: "not_allowed", message: "may not decide now" });
+              return op === "proposal.challenge" ? { nonce: "A".repeat(43) } : { ...answer };
+            },
+            { takesPart: async (line: string) => line === here },
+          ),
         },
         ...([id, { proposal_id: id, ...of }, "confirm", PASS, "en"] as const),
       );
@@ -210,19 +215,22 @@ describe("batolin confirm (4.13, 5.11)", () => {
     // What was asked for here was not given: no "done", and not the end of a success.
     for (const [kind, said] of [
       ["invite.create", /^lan:bob was invited by another proposal meanwhile, and this one was not/],
-      ["user.add", /^this was done by another proposal, and the code was shown there\. For a new/],
-      [
-        "user.reset",
-        /^this was done by another proposal, and the code was shown there\. For a new/,
-      ],
+      ["user.add", /the code was shown there\. For a new one: batolin hub user add bob$/],
+      ["user.reset", /the code was shown there\. For a new one: batolin hub user reset bob$/],
+      ["invite.accept", /^the invitation was accepted on another computer of yours; .*add team$/],
     ] as const) {
-      of = { kind, params: { bind: "lan:bob", name: "bob" } };
+      const params = kind === "invite.create" ? { bind: "lan:bob" } : { name: "bob", line: "team" };
+      of = { kind, params };
       await assert.rejects(decided(done), (err: RequestError) => {
         assert.deepEqual([err.code, err.details["reason"]], ["cancelled", "superseded"], kind);
         assert.match(err.message, said);
         return true;
       });
     }
+    // On the line already, this computer has what was asked for.
+    here = "team";
+    of = { kind: "invite.accept", params: { line: "team" } };
+    await assert.rejects(decided(done), DoneByAnother);
     of = { kind: "invite.open", params: {} };
     await assert.rejects(decided({ state: "cancelled", reason: "collaborator_gone" }), {
       code: "cancelled",

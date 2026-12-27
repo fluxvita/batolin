@@ -34,6 +34,7 @@ export interface WaitOptions {
   /** Its kind, and whom an invitation is to: whether one made void was done all the same. */
   kind?: string;
   who?: string | undefined;
+  line?: string | undefined;
   /** What the proposal does, for the messages ("the revocation", "the rule change"). */
   what: string;
   /**
@@ -106,7 +107,12 @@ export async function waitForProposal(
     }
     if (state === "confirmed") return;
     // Done, if not by this one: the command goes on as from its own.
-    const over = voided({ state, reason }, { id, kind: o.kind ?? "", ...whom(o.who) }, o.language);
+    const over = await voided(
+      { state, reason },
+      { id, kind: o.kind ?? "", ...whom(o.who), ...(o.line === undefined ? {} : { line: o.line }) },
+      o.language,
+      (line) => takesPartIn(client, line, ctx.signal),
+    );
     if (over instanceof DoneByAnother) {
       await note(ctx, `batolin: ${over.message}`);
       return;
@@ -170,11 +176,28 @@ export class LeftPending extends Error {
  * 0; `--json` gives `{state: "cancelled", reason: "superseded", proposal_id}`).
  */
 export class DoneByAnother extends Error {
+  /** As a page tells it (batolin ui). */
+  readonly code = "superseded";
   readonly proposalId: string;
   constructor(proposalId: string, language: Language) {
     super(confirmWords(language)("done_by_another"));
     this.proposalId = proposalId;
   }
+}
+
+/** Whether this computer takes part in `line`, as its local process has it. */
+export async function takesPartIn(
+  client: Client,
+  line: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const status = (await client.request(
+    "local.status",
+    {},
+    signal === undefined ? {} : { signal },
+  )) as { cloud?: { lines?: unknown } | null };
+  const lines = status.cloud?.lines;
+  return Array.isArray(lines) && lines.includes(line);
 }
 
 const whom = (who: string | undefined) => (who === undefined ? {} : { who });
@@ -183,20 +206,26 @@ const whom = (who: string | undefined) => (who === undefined ? {} : { who });
 export interface About {
   id: string;
   kind: string;
-  /** Whom an invitation is to. */
+  /** Whom an invitation is to; whose account it is. */
   who?: string;
+  /** The line of an invitation accepted. */
+  line?: string;
 }
+
+/** Whether this computer takes part in a line. */
+export type TakesPart = (line: string) => Promise<boolean>;
 
 /**
  * How one that was made void ends the command (5.10 "同一件事只做一次"): done by another; or, where the other
  * did not give what was asked for here (its own invitation, its own code), not done. Null: it ended
  * some other way.
  */
-export function voided(
+export async function voided(
   now: { state?: unknown; reason?: unknown },
   p: About,
   language: Language,
-): DoneByAnother | RequestError | null {
+  takesPart: TakesPart,
+): Promise<DoneByAnother | RequestError | null> {
   if (now.state !== "cancelled") return null;
   const say = confirmWords(language);
   const not = (message: string) =>
@@ -206,7 +235,16 @@ export function voided(
   if (p.kind === "invite.create") {
     return not(say("invited_by_another", { user: visible(p.who ?? "?") }));
   }
-  if (p.kind === "user.add" || p.kind === "user.reset") return not(say("code_by_another"));
+  if (p.kind === "user.add" || p.kind === "user.reset") {
+    const name = visible(p.who ?? "<name>");
+    const command =
+      p.kind === "user.add" ? `batolin hub user add ${name}` : `batolin hub user reset ${name}`;
+    return not(say("code_by_another", { command }));
+  }
+  // It joins the computer it is accepted on, and no other.
+  if (p.kind === "invite.accept" && p.line !== undefined && !(await takesPart(p.line))) {
+    return not(say("accepted_elsewhere", { line: visible(p.line) }));
+  }
   return new DoneByAnother(p.id, language);
 }
 
