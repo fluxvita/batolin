@@ -1,6 +1,6 @@
 # device.approve: a new device
 提案 pppppppppppppppppppppp：device.approve
-  一台新电脑要加入 lan:alice 的账号，先比对下面的核对码（2027-01-15 08:00 提出，2027-01-15 08:15 之前有效）
+  一台新电脑要加入 lan:alice 的账号，先比对下面的核对码（2026-01-15 08:00 提出，2026-01-15 08:15 之前有效）
   批准之后，它属于你的账号
   它给自己起的名字：
   │ "mini"
@@ -11,7 +11,7 @@
 
 # device.approve: a device that joins again, somebody else's
 提案 pppppppppppppppppppppp：device.approve
-  一台电脑要重新加入 lan:bob 的账号，先比对下面的核对码（2027-01-15 08:00 提出，2027-01-15 08:15 之前有效）
+  一台电脑要重新加入 lan:bob 的账号，先比对下面的核对码（2026-01-15 08:00 提出，2026-01-15 08:15 之前有效）
   lan:bob 的电脑重新加入：还是原来那台，名字、参加的 line 和确认密钥都不变
   它现在的名字：
   │ "mini"
@@ -23,7 +23,7 @@
 
 # hub.handover: the hub handed over, to another account
 提案 pppppppppppppppppppppp：hub.handover
-  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15 之前有效
   提出它的电脑：
   │ "laptop"
   把这个局域网中枢移交给 lan:bob 的一台电脑
@@ -37,7 +37,7 @@
 
 # device.rejoin: a device marked to join again
 提案 pppppppppppppppppppppp：device.rejoin
-  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15 之前有效
   提出它的电脑：
   │ "laptop"
   允许 lan:alice 的一台电脑在 24 小时内重新加入
@@ -49,7 +49,7 @@
 
 # device.revoke: a device revoked
 提案 pppppppppppppppppppppp：device.revoke
-  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15 之前有效
   提出它的电脑：
   │ "laptop"
   撤不回，吊销一台电脑：
@@ -62,7 +62,7 @@
 
 # device.revoke: a device with a long name, one that tries to pass for the page
 提案 pppppppppppppppppppppp：device.revoke
-  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15 之前有效
   提出它的电脑：
   │ "laptop"
   撤不回，吊销一台电脑：
@@ -77,7 +77,7 @@
 
 # line.create: a line shared with rules of its own
 提案 pppppppppppppppppppppp：line.create
-  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15 之前有效
   提出它的电脑：
   │ "laptop"
   建立 line "team"；它的规则按名字给出的权限：
@@ -95,7 +95,7 @@
 
 # line.create: its hub bound to a device
 提案 pppppppppppppppppppppp：line.create
-  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15 之前有效
   提出它的电脑：
   │ "laptop"
   建立 line "team"；它的规则按名字给出的权限：
@@ -107,7 +107,7 @@
 
 # line.create: a line shared with the default rules
 提案 pppppppppppppppppppppp：line.create
-  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15 之前有效
   提出它的电脑：
   │ "laptop"
   建立 line "team"，用默认规则（这一版 batolin 的）：任何电脑都可以登记任何席位名，席位之间可以互相发消息，外部来源不能发布
@@ -116,7 +116,7 @@
 
 # line.create: a line whose rules give nothing by name
 提案 pppppppppppppppppppppp：line.create
-  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15 之前有效
   提出它的电脑：
   │ "laptop"
   建立 line "team"；它的规则按名字给出的权限：
@@ -127,7 +127,7 @@
 
 # line.create: a line whose rules do not read
 提案 pppppppppppppppppppppp：line.create
-  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15 之前有效
   提出它的电脑：
   │ "laptop"
   建立 line "team"；它的规则按名字给出的权限：
@@ -138,7 +138,7 @@
 
 # line.rules: rules that may give more
 提案 pppppppppppppppppppppp：line.rules
-  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15 之前有效
   提出它的电脑：
   │ "laptop"
   修改 line "team" 的规则
@@ -167,7 +167,7 @@
 
 # line.rules: names widened
 提案 pppppppppppppppppppppp：line.rules
-  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15 之前有效
   提出它的电脑：
   │ "laptop"
   修改 line "team" 的规则
@@ -181,7 +181,7 @@
 
 # line.rules: rules that give no more
 提案 pppppppppppppppppppppp：line.rules
-  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15 之前有效
   提出它的电脑：
   │ "laptop"
   修改 line "team" 的规则
@@ -200,7 +200,7 @@
 
 # line.rules: rules that cannot be compared
 提案 pppppppppppppppppppppp：line.rules
-  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15 之前有效
   提出它的电脑：
   │ "laptop"
   修改 line "team" 的规则
@@ -213,7 +213,7 @@
 
 # device.lines: a device's lines
 提案 pppppppppppppppppppppp：device.lines
-  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15 之前有效
   提出它的电脑：
   │ "laptop"
   电脑的名字：
@@ -226,7 +226,7 @@
 
 # device.lines: a device on no line any more, none left
 提案 pppppppppppppppppppppp：device.lines
-  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15 之前有效
   提出它的电脑：
   │ "laptop"
   电脑的名字：
@@ -239,7 +239,7 @@
 
 # line.remove: a line removed
 提案 pppppppppppppppppppppp：line.remove
-  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15 之前有效
   提出它的电脑：
   │ "laptop"
   撤不回：删除 line "team"，连同它的规则、名字和中枢上还没送到的消息
@@ -255,7 +255,7 @@
 
 # line.remove: a line removed that nobody takes part in
 提案 pppppppppppppppppppppp：line.remove
-  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15 之前有效
   提出它的电脑：
   │ "laptop"
   撤不回：删除 line "team"，连同它的规则、名字和中枢上还没送到的消息
@@ -265,7 +265,7 @@
 
 # line.paint: a kind this batolin does not know
 提案 pppppppppppppppppppppp：line.paint
-  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15 之前有效
   提出它的电脑：
   │ "laptop"
   colour: "blue"

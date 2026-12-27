@@ -188,8 +188,9 @@ export const contentOf = (s: Sample): Record<string, unknown> => ({
   proposal_id: "p".repeat(22),
   kind: s.kind,
   initiator: s.initiator ?? by,
-  created: 1_800_000_000,
-  exp: 1_800_000_900,
+  // A day that is never today, on which a time is said without its date (person-time.ts).
+  created: 1_768_464_000,
+  exp: 1_768_464_900,
   params: s.params,
 });
 

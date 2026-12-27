@@ -1,6 +1,6 @@
 # device.approve: a new device
 Proposal pppppppppppppppppppppp: device.approve
-  a new device asks to join lan:alice; compare the check code (asked for at 2027-01-15 08:00, open until 2027-01-15 08:15)
+  a new device asks to join lan:alice; compare the check code (asked for at 2026-01-15 08:00, open until 2026-01-15 08:15)
   approve it into your account
   the name it gives itself:
   │ "mini"
@@ -11,7 +11,7 @@ proposal pppppppppppppppppppppp, device.approve
 
 # device.approve: a device that joins again, somebody else's
 Proposal pppppppppppppppppppppp: device.approve
-  a device asks to join lan:bob again; compare the check code (asked for at 2027-01-15 08:00, open until 2027-01-15 08:15)
+  a device asks to join lan:bob again; compare the check code (asked for at 2026-01-15 08:00, open until 2026-01-15 08:15)
   a device of lan:bob joins again: the same device, its name, lines and confirm key kept
   the name it goes by:
   │ "mini"
@@ -23,7 +23,7 @@ proposal pppppppppppppppppppppp, device.approve
 
 # hub.handover: the hub handed over, to another account
 Proposal pppppppppppppppppppppp: hub.handover
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   hand this LAN hub over to a device of lan:bob
@@ -37,7 +37,7 @@ proposal pppppppppppppppppppppp, hub.handover
 
 # device.rejoin: a device marked to join again
 Proposal pppppppppppppppppppppp: device.rejoin
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   mark a device of lan:alice to join again, for 24 hours
@@ -49,7 +49,7 @@ proposal pppppppppppppppppppppp, device.rejoin
 
 # device.revoke: a device revoked
 Proposal pppppppppppppppppppppp: device.revoke
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   revoke a device, for good:
@@ -62,7 +62,7 @@ proposal pppppppppppppppppppppp, device.revoke
 
 # device.revoke: a device with a long name, one that tries to pass for the page
 Proposal pppppppppppppppppppppp: device.revoke
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   revoke a device, for good:
@@ -77,7 +77,7 @@ proposal pppppppppppppppppppppp, device.revoke
 
 # line.create: a line shared with rules of its own
 Proposal pppppppppppppppppppppp: line.create
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   create line "team"; what its rules give by name:
@@ -95,7 +95,7 @@ proposal pppppppppppppppppppppp, line.create
 
 # line.create: its hub bound to a device
 Proposal pppppppppppppppppppppp: line.create
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   create line "team"; what its rules give by name:
@@ -107,7 +107,7 @@ proposal pppppppppppppppppppppp, line.create
 
 # line.create: a line shared with the default rules
 Proposal pppppppppppppppppppppp: line.create
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   create line "team" with the default rules (this batolin's): any device may register any seat name, seats may write to each other, no source publishes
@@ -116,7 +116,7 @@ proposal pppppppppppppppppppppp, line.create
 
 # line.create: a line whose rules give nothing by name
 Proposal pppppppppppppppppppppp: line.create
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   create line "team"; what its rules give by name:
@@ -127,7 +127,7 @@ proposal pppppppppppppppppppppp, line.create
 
 # line.create: a line whose rules do not read
 Proposal pppppppppppppppppppppp: line.create
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   create line "team"; what its rules give by name:
@@ -138,7 +138,7 @@ proposal pppppppppppppppppppppp, line.create
 
 # line.rules: rules that may give more
 Proposal pppppppppppppppppppppp: line.rules
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   change the rules of line "team"
@@ -167,7 +167,7 @@ proposal pppppppppppppppppppppp, line.rules: 12 changes that MAY GIVE MORE THAN 
 
 # line.rules: names widened
 Proposal pppppppppppppppppppppp: line.rules
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   change the rules of line "team"
@@ -181,7 +181,7 @@ proposal pppppppppppppppppppppp, line.rules: 1 change that MAY GIVE MORE THAN BE
 
 # line.rules: rules that give no more
 Proposal pppppppppppppppppppppp: line.rules
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   change the rules of line "team"
@@ -200,7 +200,7 @@ proposal pppppppppppppppppppppp, line.rules: nothing that may give more than bef
 
 # line.rules: rules that cannot be compared
 Proposal pppppppppppppppppppppp: line.rules
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   change the rules of line "team"
@@ -213,7 +213,7 @@ proposal pppppppppppppppppppppp, line.rules: the rules cannot be compared
 
 # device.lines: a device's lines
 Proposal pppppppppppppppppppppp: device.lines
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   device name:
@@ -226,7 +226,7 @@ proposal pppppppppppppppppppppp, device.lines
 
 # device.lines: a device on no line any more, none left
 Proposal pppppppppppppppppppppp: device.lines
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   device name:
@@ -239,7 +239,7 @@ proposal pppppppppppppppppppppp, device.lines
 
 # line.remove: a line removed
 Proposal pppppppppppppppppppppp: line.remove
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   REMOVE line "team", for good: its rules, its names and what waits on the hub; this cannot be undone
@@ -255,7 +255,7 @@ proposal pppppppppppppppppppppp, line.remove: line "team" goes, for good
 
 # line.remove: a line removed that nobody takes part in
 Proposal pppppppppppppppppppppp: line.remove
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   REMOVE line "team", for good: its rules, its names and what waits on the hub; this cannot be undone
@@ -265,7 +265,7 @@ proposal pppppppppppppppppppppp, line.remove: line "team" goes, for good
 
 # line.paint: a kind this batolin does not know
 Proposal pppppppppppppppppppppp: line.paint
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   colour: "blue"

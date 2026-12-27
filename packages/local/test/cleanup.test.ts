@@ -20,7 +20,8 @@ assertNotRoot();
 // launcher asks for on_message seats (4.8).
 
 const DAY = 24 * 60 * 60 * 1000;
-const NOW = Date.parse("2026-12-20T00:00:00.000Z");
+// The day it is run on: the local process itself clears away by the real clock.
+const NOW = Date.now();
 const RETENTION: Retention = {
   dedup_days: 14,
   log_days: 14,
