@@ -1,11 +1,18 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { EXIT } from "../../src/cli/command.ts";
 import { hubGoes } from "../../src/cli/commands/uninstall.ts";
-import { hubDir, hubEnabled, initializeHub } from "../../src/hub/lan/control.ts";
+import {
+  type HubStatus,
+  hubDir,
+  hubEnabled,
+  hubStatus,
+  initializeHub,
+} from "../../src/hub/lan/control.ts";
+import { writeHandedOver } from "../../src/hub/lan/handed-over.ts";
 import { type Hub, readHub } from "../../src/hub/lan/hub-data.ts";
 import { writeLastBackup } from "../../src/hub/lan/last-backup.ts";
 import { processAlive } from "../../src/local/lock.ts";
@@ -42,10 +49,37 @@ async function hubComputer(t: TestContext) {
 }
 
 describe("uninstall on a LAN hub's computer (5.11)", () => {
+  // Fails if a person whose hub went to another computer is told that the network ends here, or to
+  // hand it over first; or, while it is being handed over, that it is over already.
+  it("a hub handed over: the network goes on, and is not said to end", (t) => {
+    const sb = new Sandbox(t);
+    const dir = hubDir(sb.home);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const away = (state: string, device_name: string | null = "mini") =>
+      ({
+        fingerprint: "F".repeat(43),
+        moved_away: { ...{ device: "B".repeat(43), device_name, address: null }, state },
+      }) as unknown as HubStatus;
+    const moved = hubGoes(sb.home, away("moved"));
+    assert.match(
+      moved,
+      /The network goes on with the hub on "mini"\. A device that has not gone over/,
+    );
+    assert.doesNotMatch(moved, /ends|backup/);
+    assert.ok(hubGoes(sb.home, away("moved", null)).includes("B".repeat(43)));
+    assert.match(hubGoes(sb.home, away("moving")), /the network ends for good/);
+    // Past its time: nothing but the record is left.
+    writeHandedOver(dir, {
+      ...{ network_id: "n", epoch: 2, at: 1, exp: 2 },
+      to: { device_name: "mini", address: null, fingerprint: null },
+    });
+    assert.match(hubGoes(sb.home, null), /goes on with the hub on "mini"$/);
+  });
+
   // Fails if a person is not told, before the question, that nothing brings the network back; if
   // they are told of a backup that does not; or if the only one goes with the directory without a
   // word.
-  it("--purge-hub says whether a backup brings the network back", (t) => {
+  it("--purge-hub says whether a backup brings the network back", async (t) => {
     const sb = new Sandbox(t);
     const listen = { address: null, explicit: true, interface: null, network: null, gateway: null };
     initializeHub(sb.home, {
@@ -54,30 +88,31 @@ describe("uninstall on a LAN hub's computer (5.11)", () => {
     });
     const dir = hubDir(sb.home);
     const { fingerprint } = (readHub(dir) as Hub).file.certificate;
+    const standing = (await hubStatus(dir)) as HubStatus;
+    const goes = (s: HubStatus | null = standing) => hubGoes(sb.home, s);
     const at = "2026-01-02T10:00:00.000Z";
-    assert.match(hubGoes(sb.home), /ends for good, as there is no backup of it\. Every device/);
+    assert.match(goes(), /ends for good, as there is no backup of it\. Every device/);
     writeLastBackup(dir, { at, fingerprint });
-    const back =
-      /ends here\. It can be brought back from the backup made at 2026-01-0[123] \d\d:\d\d, as it was then: batolin hub restore <file>$/;
-    assert.match(hubGoes(sb.home), back);
+    const back = (file = "that file") =>
+      new RegExp(
+        `ends here\\. It can be brought back from the backup made at 2026-01-0[123] \\d\\d:\\d\\d, as it was then, if you still have ${file} and its passphrase: batolin hub restore <file>$`,
+      );
+    assert.match(goes(), back());
     const [inside, outside] = [join(sb.home, "kept.backup"), join(dirname(sb.home), "kept.backup")];
     for (const path of [inside, outside]) writeFileSync(path, "");
     writeLastBackup(dir, { at, fingerprint, path: inside });
     assert.ok(
-      hubGoes(sb.home).endsWith(
+      goes().endsWith(
         `\n     the backup at ${inside} is in it, and goes too: copy it elsewhere first`,
       ),
     );
     writeLastBackup(dir, { at, fingerprint, path: outside });
-    assert.match(hubGoes(sb.home), back);
+    assert.ok(goes().includes(`if you still have that file (${outside}) and its passphrase`));
     rmSync(inside);
     writeLastBackup(dir, { at, fingerprint, path: inside });
-    assert.match(hubGoes(sb.home), back, "moved away already");
+    assert.match(goes(), back(), "moved away already");
     writeLastBackup(dir, { at, fingerprint: "B".repeat(43), path: outside });
-    assert.match(
-      hubGoes(sb.home),
-      /for good, as the backups of it were made before its certificate/,
-    );
+    assert.match(goes(), /for good, as the backups of it were made before its certificate/);
   });
 
   // Fails if it does not say this computer is the hub (every other device losing its hub) and
