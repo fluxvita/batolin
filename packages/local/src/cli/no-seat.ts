@@ -30,7 +30,11 @@ async function seatNamed(ctx: CommandContext, client: Client, name: string): Pro
   }
 }
 
-/** The other lines on this computer with a seat `name`. */
+/**
+ * The other lines on this computer with a seat `name`, as far as they answer: one that does not (its
+ * seat of that name is on another computer, and the hub is away) is left out, for that there is
+ * no such seat on this line is true all the same.
+ */
 async function linesWith(
   ctx: CommandContext,
   client: Client,
@@ -43,8 +47,12 @@ async function linesWith(
   }[];
   const found: string[] = [];
   for (const { line } of lines.filter((l) => l.line !== not && l.seats > 0).slice(0, LINES_MAX)) {
-    const there = await ctx.connect({ line });
-    if ((await seatNamed(ctx, there, name)) !== null) found.push(line);
+    try {
+      const there = await ctx.connect({ line });
+      if ((await seatNamed(ctx, there, name)) !== null) found.push(line);
+    } catch (err) {
+      if (!(err instanceof RequestError)) throw err;
+    }
   }
   return found;
 }

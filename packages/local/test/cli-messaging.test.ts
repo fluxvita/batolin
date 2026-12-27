@@ -10,7 +10,7 @@ import type { CommandContext } from "../src/cli/command.ts";
 import { EXIT } from "../src/cli/command.ts";
 import { main } from "../src/cli/main.ts";
 import { seatHere } from "../src/cli/no-seat.ts";
-import type { Client } from "../src/client.ts";
+import { type Client, RequestError } from "../src/client.ts";
 import { assertNotRoot, until } from "./helpers.ts";
 import { GH, world } from "./world.ts";
 
@@ -268,6 +268,40 @@ describe("batolin msg recent / queue", () => {
     const two = await cli(["queue", "team:fe", "--line", "ops"], operator);
     assert.equal(two.code, EXIT.usage);
     assert.match(two.stderr, /team:fe is given, and --line ops/);
+  });
+
+  // Fails if another line that cannot be asked takes the place of the answer; or if this one's own
+  // failure is passed over.
+  it("queue of a seat that is not there: another line does not answer", async () => {
+    const client = (line: string, status: () => unknown) =>
+      ({
+        caller: { kind: "operator", line },
+        request: async (op: string) =>
+          op === "line.list" ? ["ops", "team"].map((l) => ({ line: l, seats: 1 })) : status(),
+      }) as unknown as Client;
+    const refuse = (code: string) => () => {
+      throw new RequestError({ code, message: code });
+    };
+    const others: Record<string, Client> = {
+      ops: client("ops", refuse("offline")),
+      team: client("team", () => [{ seat: "fe", instance: null }]),
+    };
+    const ctx = {
+      signal: new AbortController().signal,
+      connect: async ({ line }: { line: string }) => others[line],
+    } as unknown as CommandContext;
+    const here = client("default", refuse("not_found"));
+    await assert.rejects(
+      seatHere(ctx, here, "fe", (at) => `batolin queue ${at}`),
+      {
+        code: "not_found",
+        message:
+          'there is no seat "fe" on line default; there is one on team: batolin queue team:fe',
+      },
+    );
+    await assert.rejects(seatHere(ctx, client("default", refuse("offline")), "fe", String), {
+      code: "offline",
+    });
   });
 
   // Fails if a seat of another computer is said to have no messages: what waits for it is there.
