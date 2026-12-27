@@ -189,6 +189,12 @@ export class CloudLines {
     pulls: 0,
     /** By registration, whether a message is out for its relay now (`sending`). */
     sending: new Map<string, (messageId: string) => boolean>(),
+    /**
+     * Taken part in with the cloud or hub before (claim), and not heard of from this one yet: whether
+     * they still are, and who else is there, is not known. In memory alone.
+     * By registration: the word of one says nothing of what another has not said.
+     */
+    unheard: new Map<string, Set<string>>(),
   };
   /** By line, the number of the pull whose snapshot is cached. */
   private readonly landed = new Map<string, number>();
@@ -422,15 +428,19 @@ export class CloudLines {
     return rows.map((r) => r.line);
   }
 
-  /**
-   * Taken part in with the cloud or hub before (claim), and not heard of from this one yet: whether
-   * they still are, and who else is there, is not known. In memory alone.
-   */
-  private readonly unheard = new Set<string>();
+  /** This view's registration's `live.unheard`, to change it. */
+  private unheard(): Set<string> {
+    const its = this.live.unheard.get(this.writes) ?? new Set<string>();
+    this.live.unheard.set(this.writes, its);
+    return its;
+  }
 
   /** Whether it is not known yet if `line` is taken part in: another cloud or hub, not heard yet. */
   isUnheard(line: string): boolean {
-    return this.unheard.has(line);
+    // Asked of them all, one that has not said is enough: who else is there is not known.
+    return this.hub === null
+      ? [...this.live.unheard.values()].some((its) => its.has(line))
+      : this.unheard().has(line);
   }
 
   /**
@@ -439,8 +449,9 @@ export class CloudLines {
    * `held`, those it names that are not taken part in for now. Each is told of, in its list or not.
    */
   listHeard(held: readonly string[] = []): void {
-    const known = [...this.unheard].filter((line) => !held.includes(line));
-    for (const line of known) this.unheard.delete(line);
+    const unheard = this.unheard();
+    const known = [...unheard].filter((line) => !held.includes(line));
+    for (const line of known) unheard.delete(line);
     this.tell(known);
   }
 
@@ -553,8 +564,9 @@ export class CloudLines {
       this.db.prepare("DELETE FROM cloud_owners WHERE hub = ?").run(this.writes);
       this.db.exec("COMMIT");
       this.changed();
-      const all = new Set([...before, ...this.unheard]);
-      this.unheard.clear();
+      const unheard = this.unheard();
+      const all = new Set([...before, ...unheard]);
+      unheard.clear();
       this.tell(all);
       this.dropped(dropped);
     } catch (err) {
@@ -606,7 +618,8 @@ export class CloudLines {
       this.db.exec("COMMIT");
       this.changed();
       // First: whoever is told looks at once. With those of a claim before, not heard of either.
-      for (const line of before) this.unheard.add(line);
+      const unheard = this.unheard();
+      for (const line of before) unheard.add(line);
       this.tell(before);
       this.dropped(dropped);
     } catch (err) {
