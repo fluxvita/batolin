@@ -25,6 +25,7 @@ import { type CommandContext, EXIT, UsageError } from "./command.ts";
 import { lanDevice } from "./confirming.ts";
 import { askPassphrase } from "./passphrase.ts";
 import { secretCodeGiven } from "./secret-code-asked.ts";
+import { confirmKeyWords } from "./words/confirm-key.ts";
 
 /** In the registration's directory while the hub has not answered for the key made here. */
 export const CONFIRM_KEY_CODE_FILE = "confirm-key-code.json";
@@ -79,24 +80,24 @@ export async function resetByCode(
   ctx: CommandContext,
   o: { code: string; passphraseFile: string | undefined; now: () => Date },
 ): Promise<number> {
-  const device = await lanDevice(ctx, "batolin device confirm-key reset", "en", false);
+  const [language, out] = [await ctx.language("stderr"), await ctx.language("stdout")];
+  const [say, result] = [confirmKeyWords(language), confirmKeyWords(out)];
+  const device = await lanDevice(ctx, "batolin device confirm-key reset", language, false);
   const { dir } = device;
   const code = readSecretCode(
     await secretCodeGiven(ctx, o.code, {
-      asked: "The reset code (what you paste is not shown): ",
-      notHidden:
-        "this terminal cannot hide what is typed: put the code in a file, and give that as standard input to --code - (with --passphrase-file)",
+      asked: say("code_asked"),
+      notHidden: say("code_not_hidden"),
     }),
   );
   // Not echoed: it may be most of a code that is good.
   if (code === null) {
-    throw new UsageError("--code takes the whole reset code the administrator gave you");
+    throw new UsageError(say("code_whole"));
   }
   if (code.fingerprint !== device.fingerprint) {
     throw new RequestError({
       code: "not_allowed",
-      message:
-        "this reset code is not of the hub this device is on (or the hub was set up anew since): nothing was sent",
+      message: say("other_hub"),
     });
   }
   const path = join(dir, CONFIRM_KEY_FILE);
@@ -109,14 +110,14 @@ export async function resetByCode(
    */
   const make = async (put?: { retired: string | null }) => {
     const passphrase = await askPassphrase(ctx, {
-      prompt: "New batolin passphrase for this computer",
-      language: "en",
+      prompt: say("passphrase"),
+      language,
       fresh: true,
       file: o.passphraseFile,
       option: "--passphrase-file",
     });
     if (passphrase === null) return null;
-    const problem = passphraseProblem(passphrase, "en");
+    const problem = passphraseProblem(passphrase, language);
     if (problem !== null) throw new UsageError(problem);
     const away = retireConfirmKey(dir, o.now());
     let jwk: PublicJwk;
@@ -125,7 +126,10 @@ export async function resetByCode(
     } catch (err) {
       if (away !== null) renameSync(join(dir, away), path);
       if (!(err instanceof ConfirmKeyError)) throw err;
-      throw new RequestError({ code: "bad_request", message: `${err.message}: nothing changed` });
+      throw new RequestError({
+        code: "bad_request",
+        message: say("key_failed", { why: err.message }),
+      });
     }
     const note: Unanswered = { x: jwk.x, retired: put === undefined ? away : put.retired };
     replaceOwnFile(dir, CONFIRM_KEY_CODE_FILE, `${JSON.stringify(note)}\n`);
@@ -135,16 +139,14 @@ export async function resetByCode(
   const give = (jwk: PublicJwk) =>
     device.control("confirm_key.reset", { reset_key: code.secret, confirm_jwk: jwk });
   const nothing = () => {
-    ctx.stderr.write("batolin: nothing changed\n");
+    ctx.stderr.write(`batolin: ${say("nothing_changed")}\n`);
     return EXIT.ok;
   };
   const again = before !== null && has?.public_jwk.x === before.x;
   let key: { jwk: PublicJwk; retired: string | null } | null;
   if (again) {
     key = { jwk: has.public_jwk, retired: before.retired };
-    ctx.stderr.write(
-      "batolin: the hub did not answer the last time: the key made then is handed over again, under the passphrase you gave it\n",
-    );
+    ctx.stderr.write(`batolin: ${say("same_key")}\n`);
   } else key = await make();
   if (key === null) return nothing();
   /** Whether the key is of this time: refused, it goes, and the old one comes back. */
@@ -155,9 +157,7 @@ export async function resetByCode(
     } catch (err) {
       if (made || !(err instanceof RequestError && err.code === "taken")) throw err;
       // It was registered the last time, and is void since: the account was reset once more.
-      ctx.stderr.write(
-        "batolin: the hub had that key, and it is void since the account was reset again: a new one is needed\n",
-      );
+      ctx.stderr.write(`batolin: ${say("key_void")}\n`);
       const next = await make({ retired: key.retired });
       if (next === null) return nothing();
       key = next;
@@ -166,9 +166,7 @@ export async function resetByCode(
     }
   } catch (err) {
     if (unknown(err)) {
-      ctx.stderr.write(
-        "batolin: the hub did not answer: the new key may be registered or not. Run the same command again, within the hour the code lasts\n",
-      );
+      ctx.stderr.write(`batolin: ${say("no_answer")}\n`);
       throw err;
     }
     // The key of the time before stays, whatever is refused now: the person knows its passphrase,
@@ -191,9 +189,9 @@ export async function resetByCode(
     },
     () =>
       [
-        "This device confirms with its new passphrase now.",
-        ...(kept === null ? [] : [`The old key is of no use any more; it is kept as ${kept}.`]),
-        "Your other devices send and receive as before, but confirm nothing. For one to confirm again, revoke it here (batolin device revoke <name>), then on it: batolin device reset-key, and batolin device join --lan.",
+        result("confirms"),
+        ...(kept === null ? [] : [result("old_kept", { path: kept })]),
+        result("others"),
       ].join("\n"),
   );
   return EXIT.ok;

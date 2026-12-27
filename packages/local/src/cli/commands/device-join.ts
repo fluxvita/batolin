@@ -9,7 +9,7 @@
 import { unlinkSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
-import { AbortedError, RequestError } from "../../client.ts";
+import { RequestError } from "../../client.ts";
 import { CloudAddressError, cloudAddress } from "../../cloud/address.ts";
 import {
   abortableSleep,
