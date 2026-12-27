@@ -51,6 +51,7 @@ import type { UserAddParams } from "../lan/pairing.ts";
 import type { RejoinParams } from "../lan/rejoins.ts";
 import type { RemovedUser, Removing, UserRemoveParams } from "../lan/removal.ts";
 import type { UserResetParams } from "../lan/reset-codes.ts";
+import { takeAway, tellLineGone } from "../lan/take-away.ts";
 import { hasUnsafe } from "../text.ts";
 import { canonicalize, JcsError } from "./jcs.ts";
 
@@ -1377,9 +1378,7 @@ export class Proposals {
   }
 
   /**
-   * user.remove (5.11 "删除账号"), in the one transaction. The devices first: revoked, they are on no
-   * line, so nothing of what follows is told to them. Their lines would be cleared there for
-   * line.removed; they are to see that they were revoked, and no more.
+   * user.remove (5.11 "删除账号"), in the one transaction.
    */
   private removeUser(
     proposalId: string,
@@ -1390,21 +1389,11 @@ export class Proposals {
   ): Secret {
     const lan = this.lanKinds();
     const r = lan.toRemove(p);
-    for (const device of r.devices) {
-      ops.revokeDevice(device);
-      this.voidPending(device, now);
-    }
-    for (const { line, collaborators } of r.owns) {
-      // As it is now: toRemove has judged it.
-      const shown = { devices: [], collaborators };
-      this.lineGone(proposalId, line, ops.removeLine(r.user, { line, shown }), now, {
-        by: null,
-        removed: r.stable,
-      });
-    }
-    for (const { line, owner } of r.takesPart) {
-      ops.removeCollaborator(owner, { line, user: r.stable });
-    }
+    takeAway(ops, r, {
+      revoked: (device) => this.voidPending(device, now),
+      lineGone: (line, gone) =>
+        this.lineGone(proposalId, line, gone, now, { by: null, removed: r.stable }),
+    });
     const about = Object.entries(ABOUT_ACCOUNT).filter(([, key]) => key !== null);
     const named: Record<string, readonly string[]> = {
       user: [r.stable],
@@ -1503,7 +1492,7 @@ export class Proposals {
     line: string,
     gone: RemovedLine,
     now: number,
-    { by, removed }: { by: string | null; removed?: string },
+    told: { by: string | null; removed?: string },
   ): void {
     const waiting = this.o.db
       .prepare(
@@ -1514,26 +1503,7 @@ export class Proposals {
       )
       .all(now, proposalId, line) as { id: string }[];
     for (const w of waiting) this.notifyPendingChanged(w.id);
-    const told = removed === undefined ? [gone.owner, ...gone.collaborators] : gone.collaborators;
-    for (const to of told) {
-      const owner = to === gone.owner;
-      addNotice(
-        this.o.db,
-        to,
-        {
-          event: "line.removed",
-          line,
-          ...(removed === undefined ? {} : { because: "user_removed", account: removed }),
-          version: gone.version,
-          proposal_id: proposalId,
-          // A device's name is its user's to see (6.2).
-          by: owner ? by : null,
-          owner,
-          devices: gone.devices.filter((d) => d.user === to).map((d) => d.device),
-        },
-        now,
-      );
-    }
+    tellLineGone(this.o.db, line, gone, { proposalId, ...told, now });
   }
 
   /**

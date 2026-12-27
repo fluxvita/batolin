@@ -214,7 +214,7 @@ describe("a hub made again from its backup, every part a process of its own", {
         const r = await spare.ok([...argv, "--old-hub-taken", "--removed-user", "bob"], {
           ms: 60_000,
         });
-        assert.match(r.all, /Every device of lan:bob is revoked/);
+        assert.match(r.all, /removed the account lan:bob: 1 device/);
         const revokedAt = onHub(
           spare,
           (db) =>

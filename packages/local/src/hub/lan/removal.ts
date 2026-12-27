@@ -7,13 +7,16 @@
 // computer that is off may still have those rules, and would take a new account of the name for the
 // one it knew.
 
+import { randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { collaboratorsOf, stableIdOf, userOfStableId } from "../control/collaborators.ts";
 import { ControlError } from "../control/errors.ts";
+import type { ConfirmedOps } from "../control/plane.ts";
 import { addNotice } from "../device/notices.ts";
 import { checkCode } from "../device/register.ts";
 import { LAN_NAME } from "./account-name.ts";
 import { LAN, lanAdmin, lanUser } from "./account-rows.ts";
+import { takeAway, tellLineGone } from "./take-away.ts";
 
 /** The users a rules text lets in, as rows of `u`: `grants[].user`, `open[].from.user`, `.to.user`. */
 const usersIn = (text: string) => `
@@ -172,6 +175,15 @@ export function checkUserRemove(
   if (typeof name !== "string" || !LAN_NAME.test(name)) {
     throw new ControlError("bad_request", "params.name is an account's name");
   }
+  return removedWith(db, name, hubIsOn);
+}
+
+/** What goes with the account `name`, as a person is shown it. Throws ControlError. */
+export function removedWith(
+  db: DatabaseSync,
+  name: string,
+  hubIsOn: (devices: readonly string[]) => boolean,
+): UserRemoveParams {
   const r = removing(db, name, hubIsOn);
   return {
     name,
@@ -263,6 +275,34 @@ export function forgetUser(
     owned: r.owns.map((o) => o.line),
     left: r.takesPart.map((l) => l.line),
   };
+}
+
+/**
+ * An account that a person says was removed since the backup a hub is restored from (decision 0052):
+ * removed again, as `p` showed it, in the caller's transaction, before that hub is ever started.
+ */
+export function removeAgain(
+  db: DatabaseSync,
+  ops: ConfirmedOps,
+  p: UserRemoveParams,
+  o: { by: string | null; now: number },
+): RemovedUser {
+  // The hub is on the administrator's computer from here on.
+  const r = toRemove(db, p, () => false);
+  // Of no proposal: those are not in a backup. A device looks its own up by this, and finds none.
+  const proposalId = randomBytes(16).toString("base64url");
+  takeAway(ops, r, {
+    lineGone: (line, gone) =>
+      tellLineGone(db, line, gone, { proposalId, by: null, removed: r.stable, now: o.now }),
+  });
+  return forgetUser(db, r, o.by, o.now);
+}
+
+/** `name` is not given again, though there is no account of it here (one made and removed since). */
+export function keepName(db: DatabaseSync, name: string, now: number): void {
+  db.prepare(
+    "INSERT INTO lan_kept_names (stable, since) VALUES (?, ?) ON CONFLICT (stable) DO NOTHING",
+  ).run(`${LAN}:${name}`, now);
 }
 
 /** Whether `name` is an account's no more and never again (user.add). */
