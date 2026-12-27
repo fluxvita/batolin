@@ -12,8 +12,10 @@
 import {
   buildPersonPublishParams,
   CANNOT_ANSWER_WARNING,
+  canDropQueueStage,
   canShowSeatConversation,
   DELIVER_NOW_NOTE,
+  describeQueueDropReply,
   describeReplyBlocked,
   extractHandedLogRecord,
   extractRejectedLogRecord,
@@ -21,14 +23,20 @@ import {
   formatDeliveryLimitNotice,
   formatForeignSeatNote,
   formatPersonPublishError,
+  formatQueueAge,
+  formatQueueBeginning,
+  formatQueueSender,
   formatRejectedReason,
   getTurnEndedForSeat,
   hasArrivedReplyToMessage,
+  isCanonicalMessageUlid,
+  isDroppedByPersonRecord,
   isSendingUnavailableError,
   PERMISSION_WAIT_NOTE,
   parseCannotAnswer,
   parseMsgSentResult,
   parseSeatEnterResult,
+  QUEUE_DROP_UNSUPPORTED_NOTE,
   RELAYED_SENT_MESSAGE,
   RELAYED_TAKEN_MESSAGE,
   RELAYED_WAITING_MESSAGE,
@@ -1367,10 +1375,21 @@ export function createSeatDrawerController(deps) {
           )
             ? "Not sent"
             : "Not delivered";
+          const rejReasonText =
+            rej !== null
+              ? formatRejectedReason(rej.reason, {
+                  deviceName,
+                  type: rej.type,
+                  seat: rej.seat && rej.seat !== item.seat ? rej.seat : null,
+                  hasParts,
+                })
+              : "";
           const metaText = hasReply
             ? "Answered"
             : rej !== null
-              ? `${rejPrefix}: ${formatRejectedReason(rej.reason, { deviceName, type: rej.type, seat: rej.seat && rej.seat !== item.seat ? rej.seat : null, hasParts })}`
+              ? isDroppedByPersonRecord(rej)
+                ? rejReasonText
+                : `${rejPrefix}: ${rejReasonText}`
               : sentStatus?.state === "refused"
                 ? `${sentPrefix}: ${formatRejectedReason(sentStatus.reason, { deviceName, hasParts })}`
                 : isHanded
@@ -1512,15 +1531,19 @@ export function createSeatDrawerController(deps) {
     const hasParts = Boolean(sentEntry?.hasParts) || normalizePartsCount(storedMsg) > 0;
     const rej = page.rejectedMessages?.get(messageId) ?? null;
     if (rej !== null) {
+      const reasonText = formatRejectedReason(rej.reason, {
+        deviceName,
+        type: rej.type,
+        seat: rej.seat && rej.seat !== seat ? rej.seat : null,
+        hasParts,
+      });
+      if (isDroppedByPersonRecord(rej)) {
+        return { state: "refused", text: reasonText };
+      }
       const prefix = /hub_unsupported/i.test(rej.reason) ? "Not sent" : "Not delivered";
       return {
         state: "refused",
-        text: `${prefix}: ${formatRejectedReason(rej.reason, {
-          deviceName,
-          type: rej.type,
-          seat: rej.seat && rej.seat !== seat ? rej.seat : null,
-          hasParts,
-        })}`,
+        text: `${prefix}: ${reasonText}`,
       };
     }
     const sentStatus = sentCheckState.get(messageId) ?? null;
@@ -2561,6 +2584,8 @@ export function createSeatDrawerController(deps) {
     const targetLine = opts.line && opts.line !== "" ? opts.line : page.line;
     if (page.queueSeat === null || page.queueSeat !== seat || drawerLine() !== targetLine) {
       drawerOpenGen += 1;
+      confirmingQueueDrop = null;
+      queueDropInFlightId = null;
     }
     if (page.queueSeat !== null && (page.queueSeat !== seat || drawerLine() !== targetLine)) {
       markActiveRetryClosed();
@@ -2589,6 +2614,8 @@ export function createSeatDrawerController(deps) {
 
   function closeDrawer() {
     drawerOpenGen += 1;
+    confirmingQueueDrop = null;
+    queueDropInFlightId = null;
     markActiveRetryClosed();
     closeLinkConfirm(false);
     closeRefPopover();
@@ -2607,12 +2634,333 @@ export function createSeatDrawerController(deps) {
     deps.draw();
   }
 
+  /** @type {{ line: string, seat: string, id: string } | null} */
+  let confirmingQueueDrop = null;
+  /** @type {string | null} */
+  let queueDropInFlightId = null;
+  /** @type {Map<string, { kind: "dropped" | "kept" | "error", text: string }>} */
+  const queueDropOutcomeBySeat = new Map();
+  /** @type {{ line: string, seat: string, raw: Record<string, unknown>[] } | null} */
+  let cachedQueueSnapshot = null;
+
+  /**
+   * Renders `#drawer-queue` from `rawList` (`queue.list` entries) plus any open confirmation or
+   * latest `queue.drop` outcome for `{line, seat}` (#966).
+   * @param {string} line
+   * @param {string} seat
+   * @param {Record<string, unknown>[]} rawList
+   * @param {{ focusDefaultNoId?: string | null, focusAskId?: string | null }} [focusOpts]
+   */
+  function renderQueueItems(line, seat, rawList, focusOpts = {}) {
+    const list = el("drawer-queue");
+    const cnt = el("drawer-queue-cnt");
+    const rows = queueRows(/** @type {never} */ (rawList));
+    cnt.textContent = String(rows.length);
+
+    const o = drawerObject(line, seat);
+    const isForeign =
+      typeof o?.["user"] === "string" &&
+      o["user"] !== "" &&
+      page.me !== "" &&
+      o["user"] !== page.me;
+    const canDropOnSeat =
+      !isForeign && (o === undefined || isSeatHere(o, page.localDevice ?? null));
+    const seatKeyStr = `${line}/${seat}`;
+
+    // If a background `queue.list` refresh removed or advanced the message currently being confirmed,
+    // drop the stale confirmation prompt cleanly unless its `queue.drop` request is already in flight.
+    if (
+      confirmingQueueDrop !== null &&
+      confirmingQueueDrop.line === line &&
+      confirmingQueueDrop.seat === seat &&
+      queueDropInFlightId === null
+    ) {
+      const stillDroppable = rawList.some((entry) => {
+        const msg =
+          entry["message"] !== null && typeof entry["message"] === "object"
+            ? /** @type {Record<string, unknown>} */ (entry["message"])
+            : null;
+        return msg?.["id"] === confirmingQueueDrop?.id && canDropQueueStage(entry["stage"]);
+      });
+      if (!stillDroppable) confirmingQueueDrop = null;
+    }
+
+    /** @type {HTMLElement[]} */
+    const children = [];
+    const outcome = queueDropOutcomeBySeat.get(seatKeyStr) ?? null;
+    if (outcome !== null) {
+      const banner = document.createElement("li");
+      banner.className = `q-drop-outcome is-${outcome.kind}`;
+      banner.setAttribute("role", "status");
+      banner.setAttribute("data-q-drop-outcome", outcome.kind);
+      const textSpan = t("span", outcome.text, { className: "q-drop-outcome-text" });
+      const dismissBtn = document.createElement("button");
+      dismissBtn.type = "button";
+      dismissBtn.className = "ic-btn sm q-drop-outcome-close";
+      dismissBtn.title = "Dismiss";
+      dismissBtn.setAttribute("aria-label", "Dismiss notice");
+      dismissBtn.textContent = "×";
+      dismissBtn.addEventListener("click", () => {
+        queueDropOutcomeBySeat.delete(seatKeyStr);
+        if (
+          cachedQueueSnapshot !== null &&
+          cachedQueueSnapshot.line === line &&
+          cachedQueueSnapshot.seat === seat
+        ) {
+          renderQueueItems(line, seat, cachedQueueSnapshot.raw);
+        }
+      });
+      banner.append(textSpan, dismissBtn);
+      children.push(banner);
+    }
+
+    if (rows.length === 0) {
+      children.push(t("li", "Queue is empty", { className: "hint" }));
+      list.replaceChildren(...children);
+      return;
+    }
+
+    const lineMsgs = messagesForLine(line);
+    const nowMs = Date.now();
+    /** @type {HTMLButtonElement | null} */
+    let focusTarget = null;
+
+    for (let idx = 0; idx < rows.length; idx += 1) {
+      const row = rows[idx];
+      if (row === undefined) continue;
+      const entry = rawList[idx] ?? {};
+      const msg =
+        entry["message"] !== null && typeof entry["message"] === "object"
+          ? /** @type {Record<string, unknown>} */ (entry["message"])
+          : {};
+      const msgId = row.messageId;
+      const fallbackMsg = msgId !== null ? lineMsgs?.get(msgId) : undefined;
+      const fromObj = msg["from"] ?? fallbackMsg?.["from"];
+      const tsStr =
+        typeof msg["ts"] === "string"
+          ? msg["ts"]
+          : typeof fallbackMsg?.["ts"] === "string"
+            ? fallbackMsg["ts"]
+            : "";
+      const rawBody =
+        typeof msg["body"] === "string"
+          ? msg["body"]
+          : typeof fallbackMsg?.["body"] === "string"
+            ? fallbackMsg["body"]
+            : undefined;
+      const hasMeta = fromObj !== undefined || tsStr !== "" || rawBody !== undefined;
+      const senderLabel = formatQueueSender(fromObj, page.me ?? "");
+      const ageLabel = formatQueueAge(tsStr, nowMs);
+      const clockLabel = tsStr !== "" ? formatTranscriptTime(tsStr) : "";
+      const whenLabel =
+        ageLabel !== "" && clockLabel !== ""
+          ? `${ageLabel} (${clockLabel})`
+          : ageLabel || clockLabel;
+      const beginLabel = formatQueueBeginning(rawBody);
+
+      const isDroppable =
+        canDropOnSeat && canDropQueueStage(entry["stage"]) && isCanonicalMessageUlid(msgId);
+      const isConfirming =
+        isDroppable &&
+        confirmingQueueDrop !== null &&
+        confirmingQueueDrop.line === line &&
+        confirmingQueueDrop.seat === seat &&
+        confirmingQueueDrop.id === msgId;
+
+      const li = document.createElement("li");
+      li.className = `q-row${isConfirming ? " is-confirming" : ""}`;
+      if (msgId !== null) li.setAttribute("data-q-msg-id", msgId);
+      li.setAttribute("data-q-stage", String(entry["stage"] ?? ""));
+
+      const top = document.createElement("div");
+      top.className = "q-row-top";
+
+      const main = document.createElement("div");
+      main.className = "q-main";
+      main.append(t("span", row.text, { className: "mono" }));
+      if (hasMeta) {
+        const previewBits = [
+          ...(fromObj !== undefined ? [`from ${senderLabel}`] : []),
+          ...(whenLabel !== "" ? [whenLabel] : []),
+          ...(beginLabel !== null ? [beginLabel] : []),
+        ];
+        if (previewBits.length > 0) {
+          main.append(t("span", previewBits.join(" · "), { className: "q-preview" }));
+        }
+      }
+      top.append(main);
+
+      if (isDroppable && !isConfirming && msgId !== null) {
+        const actions = document.createElement("div");
+        actions.className = "q-actions";
+        const askBtn = document.createElement("button");
+        askBtn.type = "button";
+        askBtn.className = "btn-subtle sm q-drop-btn";
+        askBtn.setAttribute("data-q-drop-ask", msgId);
+        askBtn.textContent = "Take out";
+        askBtn.disabled = queueDropInFlightId !== null;
+        askBtn.addEventListener("click", () => {
+          confirmingQueueDrop = { line, seat, id: msgId };
+          renderQueueItems(line, seat, rawList, { focusDefaultNoId: msgId });
+        });
+        actions.append(askBtn);
+        top.append(actions);
+        if (focusOpts.focusAskId === msgId) focusTarget = askBtn;
+      }
+
+      li.append(top);
+
+      if (isConfirming && msgId !== null) {
+        const inFlight = queueDropInFlightId === msgId;
+        const confirmBox = document.createElement("div");
+        confirmBox.className = "q-drop-confirm";
+        confirmBox.setAttribute("role", "group");
+        confirmBox.setAttribute("data-q-drop-confirm", msgId);
+        confirmBox.setAttribute("aria-label", "Confirm taking message out of queue");
+
+        const summary = document.createElement("div");
+        summary.className = "q-drop-summary";
+        const whoWhen = `From ${senderLabel}${whenLabel !== "" ? ` · ${whenLabel}` : ""}`;
+        summary.append(
+          t("div", whoWhen, { className: "q-drop-meta" }),
+          t(
+            "div",
+            beginLabel !== null
+              ? `Begins: ${beginLabel}`
+              : "Begins: (message body not shown in queue envelope)",
+            { className: "q-drop-snippet" },
+          ),
+        );
+
+        const question = t(
+          "p",
+          `Take this message out of @${visible(seat)}'s queue? It will not go to the session.`,
+          { className: "q-drop-question" },
+        );
+
+        const btnRow = document.createElement("div");
+        btnRow.className = "q-drop-btns";
+
+        // "No" is placed first and focused initially so confirming accidentally keeps the message.
+        const noBtn = document.createElement("button");
+        noBtn.type = "button";
+        noBtn.className = "btn-subtle sm q-drop-no is-default-choice";
+        noBtn.setAttribute("data-q-drop-no", msgId);
+        noBtn.textContent = "No, keep";
+        noBtn.disabled = inFlight;
+        noBtn.addEventListener("click", () => {
+          if (queueDropInFlightId !== null) return;
+          confirmingQueueDrop = null;
+          renderQueueItems(line, seat, rawList, { focusAskId: msgId });
+        });
+
+        const yesBtn = document.createElement("button");
+        yesBtn.type = "button";
+        yesBtn.className = "btn-subtle sm q-drop-yes";
+        yesBtn.setAttribute("data-q-drop-yes", msgId);
+        yesBtn.textContent = inFlight ? "Taking out…" : "Yes, take out";
+        yesBtn.disabled = inFlight;
+        yesBtn.addEventListener("click", () => {
+          void submitQueueDrop(line, seat, msgId, rawList);
+        });
+
+        confirmBox.addEventListener("keydown", (e) => {
+          if (e.key === "Escape" && queueDropInFlightId === null) {
+            e.preventDefault();
+            e.stopPropagation();
+            confirmingQueueDrop = null;
+            renderQueueItems(line, seat, rawList, { focusAskId: msgId });
+          }
+        });
+
+        btnRow.append(noBtn, yesBtn);
+        confirmBox.append(summary, question, btnRow);
+        li.append(confirmBox);
+        if (focusOpts.focusDefaultNoId === msgId) focusTarget = noBtn;
+      }
+
+      children.push(li);
+    }
+
+    list.replaceChildren(...children);
+    if (focusTarget !== null) {
+      focusTarget.focus();
+    }
+  }
+
+  /**
+   * Sends `queue.drop` for a single confirmed waiting `msgId`, records the real `{ dropped, kept }`
+   * outcome for `{line, seat}`, and immediately reloads `queue.list` (#966).
+   * @param {string} line
+   * @param {string} seat
+   * @param {string} msgId
+   * @param {Record<string, unknown>[]} currentRaw
+   */
+  async function submitQueueDrop(line, seat, msgId, currentRaw) {
+    if (queueDropInFlightId !== null) return;
+    queueDropInFlightId = msgId;
+    renderQueueItems(line, seat, currentRaw);
+    const seatKeyStr = `${line}/${seat}`;
+    try {
+      const r = await deps.ask("queue.drop", { seat, message_ids: [msgId] }, line);
+      queueDropInFlightId = null;
+      confirmingQueueDrop = null;
+      if (!r.ok) {
+        const code = String(r.error?.code ?? "");
+        const text =
+          code === "not_listed" || code === "unknown_op"
+            ? QUEUE_DROP_UNSUPPORTED_NOTE
+            : visible(
+                r.error?.message
+                  ? `${code || "error"}: ${r.error.message}`
+                  : code || "Could not take message out of queue.",
+              );
+        queueDropOutcomeBySeat.set(seatKeyStr, { kind: "error", text });
+      } else {
+        const outcome = describeQueueDropReply(r.result, { seat });
+        queueDropOutcomeBySeat.set(seatKeyStr, {
+          kind: outcome.kind,
+          text: outcome.text,
+        });
+        if (outcome.droppedIds.length > 0 && page.rejectedMessages instanceof Map) {
+          const tsNow = new Date().toISOString();
+          for (const dId of outcome.droppedIds) {
+            page.rejectedMessages.set(dId, {
+              messageId: dId,
+              line,
+              seat,
+              type: "expired",
+              reason: "dropped",
+              ts: tsNow,
+            });
+          }
+          syncComposer();
+          deps.draw();
+        }
+      }
+      if (page.queueSeat === seat && drawerLine() === line) {
+        await loadQueue();
+      }
+    } catch {
+      queueDropInFlightId = null;
+      confirmingQueueDrop = null;
+      queueDropOutcomeBySeat.set(seatKeyStr, {
+        kind: "error",
+        text: "Could not take message out of queue.",
+      });
+      if (page.queueSeat === seat && drawerLine() === line) {
+        renderQueueItems(line, seat, currentRaw);
+      }
+    }
+  }
+
   async function loadQueue() {
     const seat = page.queueSeat;
     const line = drawerLine();
     const list = el("drawer-queue");
     const cnt = el("drawer-queue-cnt");
     if (seat === null || line === null || line === "") {
+      cachedQueueSnapshot = null;
       list.replaceChildren();
       cnt.textContent = "0";
       return;
@@ -2622,6 +2970,7 @@ export function createSeatDrawerController(deps) {
     const r = await deps.ask("queue.list", { seat }, line);
     if (!page.queueTickets.current(ticket, `${drawerLine() ?? ""}/${page.queueSeat ?? ""}`)) return;
     if (!r.ok) {
+      cachedQueueSnapshot = null;
       list.replaceChildren(
         t("li", `${r.error.code}${r.error.message ? `: ${r.error.message}` : ""}`, {
           className: "error",
@@ -2629,20 +2978,18 @@ export function createSeatDrawerController(deps) {
       );
       return;
     }
-    const rows = queueRows(/** @type {never} */ (r.result));
-    cnt.textContent = String(rows.length);
-    if (rows.length === 0) {
-      list.replaceChildren(t("li", "Queue is empty", { className: "hint" }));
-      return;
-    }
-    list.replaceChildren(
-      ...rows.map((row) => {
-        const li = document.createElement("li");
-        li.className = "q-row";
-        li.append(t("span", row.text, { className: "mono" }));
-        return li;
-      }),
+    const rawList = Array.isArray(r.result)
+      ? /** @type {Record<string, unknown>[]} */ (
+          r.result.filter((/** @type {unknown} */ x) => x !== null && typeof x === "object")
+        )
+      : [];
+    cachedQueueSnapshot = { line, seat, raw: rawList };
+    const activeEl = /** @type {{ getAttribute?: (name: string) => string | null } | null} */ (
+      document.activeElement
     );
+    const activeNoId =
+      typeof activeEl?.getAttribute === "function" ? activeEl.getAttribute("data-q-drop-no") : null;
+    renderQueueItems(line, seat, rawList, { focusDefaultNoId: activeNoId });
   }
 
   /** @param {{ messageCount: number, toolCount: number, active: boolean }} seg */

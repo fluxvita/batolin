@@ -226,6 +226,34 @@ describe("the block in a seat's details", () => {
     await first;
     assert.equal(box.hidden, true);
   });
+
+  // Fails if a message the person took out of a queue (expired with reason "dropped") is shown under
+  // "Not delivered, last 24 hours" instead of "Taken out by you, last 24 hours" (#966).
+  it("groups queue.drop records under 'Taken out by you, last 24 hours', never under 'Not delivered'", async (t) => {
+    const { box, said } = fakePage(t);
+    const block = createLostBlock({
+      ask: async (op, params) => {
+        if (op === "log.query") {
+          return {
+            ok: true,
+            result: {
+              events: [record("expired", "drop-1", "dev", { reason: "dropped" })],
+            },
+          };
+        }
+        const id = String(params?.["message_id"]);
+        return { ok: true, result: message(id, seat("orch"), "dev", "cancel this task")[1] };
+      },
+      box: box as never,
+      open: () => ({ line: "team", seat: "dev" }),
+      now: () => NOW,
+    });
+    await block.refresh();
+    const lines = said();
+    assert.equal(lines.includes("Not delivered, last 24 hours"), false, JSON.stringify(lines));
+    assert.deepEqual(lines.slice(0, 2), ["Taken out by you, last 24 hours", "To this seat"]);
+    assert.match(lines[2] ?? "", / · from @orch · "cancel this task"$/);
+  });
 });
 
 describe("a seat whose name the hub refused", () => {

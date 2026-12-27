@@ -109,6 +109,8 @@ export const CHANGES: ReadonlySet<string> = new Set([
   "seat.rebind",
   // A person's message to a seat (0042): the local process holds it to that.
   "msg.publish",
+  // Taking one waiting message out of a seat's queue (#966, queueDropParams).
+  "queue.drop",
   // What the person has read of what seats wrote to them.
   "person.mark",
 ]);
