@@ -40,6 +40,96 @@ export const en = {
   mark_rejoin_then:
     "it then joins with its own keys and a check code someone of that account (or the administrator) compares",
 
+  add_user: "add the account {account} to this LAN hub, with a pairing code for its first device",
+  add_user_code: "the code is shown here once: hand it to the person yourself, by a way you trust",
+  add_user_first:
+    "whoever uses it first within 24 hours is that account; a code given for it before is void",
+  both_account: "FIRST, the account:",
+  both_invite: "AND, at the same time, the invitation:",
+  never_connected:
+    "a device came in by a code given before and never connected: it is let go, and may come in with the new one",
+  its_check_code: "its check code: {code}",
+
+  reset:
+    "reset the confirm keys of {account}: whoever uses the code can confirm everything in {account}'s name",
+  reset_ask:
+    "for a person who forgot the passphrase on every computer of theirs, and asked you: ask them yourself first",
+  reset_void:
+    "their confirm keys are void at once; their computers send and receive as before, and confirm nothing until the code is used",
+  reset_code:
+    "the code is shown here once, works once, for an hour, on any of these computers of theirs:",
+  reset_unknown:
+    "one of these they do not know: do not confirm; have them revoke it, or ask who has it. If the whole account is in somebody else's hands: batolin hub user remove {name} instead",
+  reset_told: "their computers are told at once that you did this, and on which device",
+
+  invite: "invite {user} to the line {line}",
+  invite_names: "their seats there get names that begin with {prefix}",
+  invite_until: "they accept it on their own computer, until {time}",
+  invite_then:
+    "once they accept, you see their seats on this line, by name and state; their seats and yours still cannot write to each other",
+  invite_no_device:
+    "{user} has no device yet: they see the invitation once their first one has joined",
+  invite_replaces:
+    "it takes the place of the invitation you made at {time} (names with {prefix}), which is void then",
+  invite_then_see: "once they accept, you see their seats on this line, by name and state",
+  invite_open:
+    "once they accept, these seats of yours and all of theirs can write to each other: {names}",
+  invite_open_later: "these seats of yours and all of theirs can write to each other: {names}",
+  invite_seen: "they see these seats of yours, by name and state",
+  invite_open_when:
+    "this is opened only once you have confirmed which computer is theirs (batolin invite open {line} --to {name}); you are told when they have accepted",
+  invite_unchecked:
+    'nobody has checked yet that these computers are {user}\'s. ASK THEM FIRST, in person or by phone, not by batolin: does "batolin device list" on their computer show the same check code?',
+  wakes:
+    "such messages WAKE sessions on both sides: your sessions use your usage, theirs use theirs",
+  wakes_none: "such messages do not wake a session: they come with its next turn",
+  open: "let these seats of yours and all of {user}'s on the line {line} write to each other: {names}",
+  open_ask:
+    'ASK {user} FIRST, in person or by phone, not by batolin: does "batolin device list" on their computer show this check code?',
+  code_joined: "its check code: {code}, joined at {time}",
+  ask_wrong:
+    "another code, or a computer they do not know: somebody else may have used their pairing code. Do not confirm, and tell this hub's administrator",
+  rules_unchecked:
+    'these rules let messages of {user}\'s through, and nobody has checked yet that these computers are theirs. ASK {user} FIRST, in person or by phone, not by batolin: does "batolin device list" on their computer show the same check code?',
+  accept_not_once: "not at once: {user} first asks you which computer is yours, and confirms it",
+  accept_open:
+    "from then on these seats of {user} and all of yours can write to each other: {names}",
+  accept_wakes: "such messages WAKE your sessions, which uses your usage",
+  accept_no_wake: "such messages do not wake your sessions: they come with the next turn",
+  accept_more: "{user} can open more later, WITHOUT ASKING YOU AGAIN",
+
+  uninvite: "take back the invitation of {user} to the line {line}: they cannot accept it any more",
+  accept: "accept the invitation of {user} to the line {line}",
+  accept_names: "your seats there get names that begin with {prefix}",
+  accept_seen:
+    "{user} sees your account's name, and your seats there with their state; you do not see anyone else's",
+  accept_later:
+    "nobody's seats and yours can write to each other yet. {user} can allow that later, and let such messages wake your sessions, WITHOUT ASKING YOU AGAIN",
+  accept_leave: "you can leave at any time: batolin line leave {line}",
+  accept_here:
+    "this computer, {device}, takes part in the line; another of yours: batolin device lines add {line}, there",
+  accept_not_here:
+    "the computer {device} has a line {line} of its own already, so it does NOT take part: that one stays as it is, with its seats and messages",
+
+  account_goes:
+    "FOR GOOD: remove the account {user} from this LAN hub. This cannot be undone, and {user} is not asked",
+  account_devices: "the devices of {user}, which can no longer connect:",
+  account_device: "check code {code}",
+  account_stays:
+    "what is on those devices already stays there, messages from others too: nothing here can take it back",
+  account_lines: "THE LINES OF {user} ARE REMOVED, with the seats other people have on them:",
+  line_nobody_else: "{line}: nobody else's",
+  line_seats_of: "{line}: seats of {users}",
+  user_devices: { one: "{user} ({n} device)", other: "{user} ({n} devices)" },
+  user_no_devices: "{user} (no devices)",
+  account_leaves: "{user} leaves these lines of others, and the seats there go:",
+  account_left: "{line} of {user}",
+  account_name_free:
+    "the name {name} can be given to a new account, which gets nothing of this one",
+  account_name_kept:
+    "the name {name} cannot be given to an account again: computers that are off may still take a new one for this one",
+  account_more:
+    "whatever {user} adds before you confirm goes as well; if that takes more of what is other people's, nothing is done, and you are shown it first",
   revoke: "revoke a device, for good:",
   revoke_then:
     "its names on every line released, what the relay holds for it dropped, its token and its confirm key void",
@@ -112,6 +202,7 @@ export const en = {
   remove_name: "the line's name can be used again",
 
   summary: "proposal {id}, {kind}",
+  summary_remove_user: "proposal {id}, {kind}: the account {account} goes, for good",
   summary_remove: "proposal {id}, {kind}: line {line} goes, for good",
   summary_widens_nothing: "proposal {id}, {kind}: nothing that may give more than before",
   summary_widens: {
@@ -163,6 +254,129 @@ export const zh: Chinese<typeof en> = {
   mark_rejoin: ["8995bba8", "允许 {user} 的一台电脑在 24 小时内重新加入"],
   mark_rejoin_then: ["bd38695d", "它用自己原来的密钥加入，由这个账号的人（或管理员）比对核对码"],
 
+  add_user: ["9aaab963", "在这个局域网中枢上添加账号 {account}，并生成配对码，给它的第一台电脑用"],
+  add_user_code: ["7cc69169", "配对码只在这里显示一次：用你信得过的办法亲自交给对方"],
+  add_user_first: ["dfb9aae3", "24 小时内谁先用它，谁就是这个账号；以前给它的配对码作废"],
+  both_account: ["7e635bd0", "一是账号："],
+  both_invite: ["7baa3580", "二是同时发出的邀请："],
+  never_connected: [
+    "37c50239",
+    "有一台电脑用以前的配对码加入过，但从没连上过：它的登记会去掉，可以用新的配对码再加入",
+  ],
+  its_check_code: ["55f8c908", "它的核对码：{code}"],
+
+  reset: [
+    "cba9bf18",
+    "重设 {account} 的确认密钥：谁用了重设码，谁就能以 {account} 的名义确认任何事",
+  ],
+  reset_ask: ["1c07614c", "给这样的人用：在自己每台电脑上都忘了口令，来找你帮忙。先亲自问过本人"],
+  reset_void: [
+    "5e8df823",
+    "对方的确认密钥马上全部作废；那些电脑照常收发消息，但是用掉重设码之前，什么都确认不了",
+  ],
+  reset_code: [
+    "08e4156c",
+    "重设码只在这里显示一次，一小时内有效，只能用一次，在对方的下面任何一台电脑上都能用：",
+  ],
+  reset_unknown: [
+    "843d6db1",
+    "其中有对方不认识的，就不要确认：让对方先吊销它，或者问清楚它在谁手里。要是整个账号都在别人手里：改用 batolin hub user remove {name}",
+  ],
+  reset_told: ["bfe224b4", "对方的电脑会马上收到通知：是你做的，在哪台电脑上做的"],
+
+  invite: ["5c7ea12e", "邀请 {user} 参加 line {line}"],
+  invite_names: ["4d146be7", "对方在那里的席位，名字以 {prefix} 开头"],
+  invite_until: ["07a9a36d", "对方在自己的电脑上接受，{time} 之前有效"],
+  invite_then: [
+    "126034f3",
+    "对方接受之后，你看得到对方在这条 line 上的席位：名字和状态；对方的席位和你的仍然不能互相发消息",
+  ],
+  invite_no_device: ["ade43653", "{user} 还没有电脑：第一台加入之后，就看得到这份邀请"],
+  invite_replaces: [
+    "223d4191",
+    "它顶替你在 {time} 发的那份邀请（名字以 {prefix} 开头），那份随即作废",
+  ],
+  invite_then_see: ["487a39af", "对方接受之后，你看得到对方在这条 line 上的席位：名字和状态"],
+  invite_open: ["870f0e01", "对方接受之后，你的这些席位和对方的所有席位可以互相发消息：{names}"],
+  invite_open_later: ["21cca2a2", "你的这些席位和对方的所有席位可以互相发消息：{names}"],
+  invite_seen: ["24a9d486", "对方看得到你的这些席位：名字和状态"],
+  invite_open_when: [
+    "3b6c9da4",
+    "要等你确认了哪台电脑是对方的，才会放开（batolin invite open {line} --to {name}）；对方接受时会通知你",
+  ],
+  invite_unchecked: [
+    "4347b555",
+    '注意：还没有人核对过这些电脑是不是 {user} 的。先当面或打电话问本人，不要用 batolin 问：在对方的电脑上执行 "batolin device list"，显示的核对码是不是一样？',
+  ],
+  wakes: ["86054fd0", "这些消息会叫醒两边的会话：你的会话花你的额度，对方的花对方的"],
+  wakes_none: ["82ca780c", "这些消息不会叫醒会话：等会话下一轮时才送到"],
+  open: ["49d70f18", "让你的这些席位和 {user} 在 line {line} 上的所有席位互相发消息：{names}"],
+  open_ask: [
+    "f8d09de1",
+    '注意：先当面或打电话问 {user}，不要用 batolin 问：在对方的电脑上执行 "batolin device list"，显示的是不是这个核对码？',
+  ],
+  code_joined: ["b4fb2a7f", "它的核对码：{code}，{time} 加入"],
+  ask_wrong: [
+    "b00e80db",
+    "核对码不一样，或者有对方不认识的电脑：可能是别人用了给对方的配对码。不要确认，并告诉这个中枢的管理员",
+  ],
+  rules_unchecked: [
+    "391d2d8b",
+    '注意：这份规则会放 {user} 的消息进来，而还没有人核对过这些电脑是不是 {user} 的。先当面或打电话问本人，不要用 batolin 问：在对方的电脑上执行 "batolin device list"，显示的核对码是不是一样？',
+  ],
+  accept_not_once: ["0f7590a6", "不是马上就通：{user} 要先问你哪台电脑是你的，再确认"],
+  accept_open: ["aa36c2a8", "从那以后，{user} 的这些席位和你的所有席位可以互相发消息：{names}"],
+  accept_wakes: ["e926a30b", "这些消息会叫醒你的会话，花你的额度"],
+  accept_no_wake: ["2b88958e", "这些消息不会叫醒你的会话：等下一轮时才送到"],
+  accept_more: ["f55cee6e", "注意：以后 {user} 可以放开更多，不会再问你"],
+
+  uninvite: ["04827fd3", "收回给 {user} 的邀请（line {line}）：对方不能再接受"],
+  accept: ["c66c5973", "接受 {user} 的邀请，参加 line {line}"],
+  accept_names: ["a452b0bb", "你在那里的席位，名字以 {prefix} 开头"],
+  accept_seen: [
+    "e1643988",
+    "{user} 看得到你的账号名，和你在那里的席位及其状态；你看不到任何别人的",
+  ],
+  accept_later: [
+    "3211e17c",
+    "现在，任何人的席位都不能和你的互相发消息。注意：以后 {user} 可以放开，也可以让这些消息叫醒你的会话，不会再问你",
+  ],
+  accept_leave: ["66e1e8d7", "你随时可以退出：batolin line leave {line}"],
+  accept_here: [
+    "cde487b6",
+    "这台电脑 {device} 会参加这条 line；要让你的另一台也参加，在那台上执行 batolin device lines add {line}",
+  ],
+  accept_not_here: [
+    "22d6cc36",
+    "电脑 {device} 上已经有一条自己的 line {line}，所以它不参加：原来那条照旧，席位和消息都不变",
+  ],
+
+  account_goes: ["bf48e3cf", "撤不回：从这个局域网中枢上永久删掉账号 {user}，也不会先问对方"],
+  account_devices: ["f38fcc1e", "{user} 的电脑，以后都连不上了："],
+  account_device: ["63f6f8d5", "核对码 {code}"],
+  account_stays: [
+    "2446a6ed",
+    "已经在那些电脑上的东西会留在那里，别人发来的消息也是：在这里收不回来",
+  ],
+  account_lines: ["b2c8cc86", "注意：{user} 的 line 全部删除，别人在上面的席位也一起删除："],
+  line_nobody_else: ["4e6e218f", "{line}：没有别人的席位"],
+  line_seats_of: ["25db19c1", "{line}：有这些人的席位：{users}"],
+  user_devices: ["2106c9aa", "{user}（{n} 台电脑）"],
+  user_no_devices: ["b5c0544c", "{user}（没有电脑）"],
+  account_leaves: ["d5ab644b", "{user} 退出别人的这些 line，在上面的席位也删除："],
+  account_left: ["afd33f9a", "{line}，属于 {user}"],
+  account_name_free: [
+    "a8e94ef2",
+    "名字 {name} 以后可以给新的账号用，新账号得不到这个账号的任何东西",
+  ],
+  account_name_kept: [
+    "589bfbaa",
+    "名字 {name} 以后不能再给任何账号用：现在关着的电脑可能会把新账号当成这一个",
+  ],
+  account_more: [
+    "34d72968",
+    "你确认之前 {user} 又加的东西也会一起删除。要是会因此多删别人的东西，就什么都不做，先给你看",
+  ],
   revoke: ["7a6e5ddb", "撤不回，吊销一台电脑："],
   revoke_then: [
     "4a90c683",
@@ -236,6 +450,7 @@ export const zh: Chinese<typeof en> = {
   remove_name: ["e442dea2", "这条 line 的名字以后可以再用"],
 
   summary: ["135c38fd", "提案 {id}，{kind}"],
+  summary_remove_user: ["da4dedd4", "提案 {id}，{kind}：撤不回，账号 {account} 会被删除"],
   summary_remove: ["b42cbd24", "提案 {id}，{kind}：撤不回，line {line} 会被删除"],
   summary_widens_nothing: ["daef5d79", "提案 {id}，{kind}：没有哪处可能给出更多权限"],
   summary_widens: ["1460b8d4", "提案 {id}，{kind}：有 {n} 处可能比以前给出更多权限"],

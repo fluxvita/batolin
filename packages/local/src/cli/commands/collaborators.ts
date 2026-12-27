@@ -10,8 +10,11 @@
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { isStableUser } from "@fluxvita/batolin-protocol/rules.ts";
 import { type Client, RequestError } from "../../client.ts";
+import { theRegistration } from "../../cloud/registrations.ts";
+import { prepareHome, resolveHome } from "../../home.ts";
 import { table } from "../../render.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
+import { lanDevice } from "../confirming.ts";
 import { viaHub } from "../hub-connection.ts";
 import {
   confirmWhere,
@@ -20,7 +23,11 @@ import {
   type WaitDeps,
   waitForProposal,
 } from "../proposal-wait.ts";
+import { type Language, ours } from "../words/catalogue.ts";
+import { confirmWords } from "../words/confirm.ts";
+import { personWords } from "../words/person.ts";
 import { operator } from "./account.ts";
+import { inviteOnLan } from "./invites.ts";
 
 /** An invitation's validity, in seconds (5.10 invite.create `expires_in`). */
 const EXPIRES_MIN_S = 3600;
@@ -29,26 +36,30 @@ const EXPIRES_MAX_S = 30 * 24 * 3600;
 const EXPIRES_DEFAULT_S = 7 * 24 * 3600;
 
 /** --expires as seconds: a whole number and h or d (4.13); a usage error otherwise. */
-export function expiresIn(text: string | undefined): number {
+export function expiresIn(text: string | undefined, language: Language): number {
   if (text === undefined) return EXPIRES_DEFAULT_S;
   const m = /^([1-9][0-9]{0,5})([hd])$/.exec(text);
   const s = m === null ? Number.NaN : Number(m[1]) * (m[2] === "h" ? 3600 : 24 * 3600);
   if (!(s >= EXPIRES_MIN_S && s <= EXPIRES_MAX_S)) {
-    throw new UsageError("--expires is a whole number of hours or days (12h, 7d), 1h to 30d");
+    throw new UsageError(personWords(language)("expires_form"));
   }
   return s;
 }
 
 /** --timeout as ms (0: until it is decided). */
-function timeoutMs(value: unknown): number {
+function timeoutMs(value: unknown, language: Language = "en"): number {
   const s = value === undefined ? 0 : Number(value);
-  if (!Number.isSafeInteger(s) || s < 0) throw new UsageError("--timeout is whole seconds");
+  if (!Number.isSafeInteger(s) || s < 0) {
+    throw new UsageError(personWords(language)("timeout_form"));
+  }
   return s * 1000;
 }
 
-function lineArg(positionals: readonly string[], i: number): string {
+function lineArg(positionals: readonly string[], i: number, language: Language = "en"): string {
   const line = positionals[i];
-  if (line === undefined || !isName(line)) throw new UsageError("takes a line name");
+  if (line === undefined || !isName(line)) {
+    throw new UsageError(personWords(language)("a_line"));
+  }
   return line;
 }
 
@@ -69,7 +80,11 @@ async function proposeAndWait(
     done: string;
   },
   deps: WaitDeps,
+  /** What is asked and refused, and the result: English until a command is said in Chinese whole. */
+  language: Language = "en",
+  out: Language = "en",
 ): Promise<number> {
+  const result = personWords(out);
   const submitted = (await viaHub(
     ctx,
     client,
@@ -78,26 +93,26 @@ async function proposeAndWait(
       kind: o.kind,
       params: o.params,
     },
-    "en",
+    language,
   )) as Submitted;
   if (!showable(submitted)) {
     throw new RequestError({
       code: "internal",
-      message: "the local process's answer to cloud.propose cannot be shown",
+      message: confirmWords(language)("answer_not_shown"),
     });
   }
   ctx.emit({ state: "pending", ...submitted }, () =>
     [
-      `${o.asked}, confirm at:`,
-      `  ${confirmWhere(submitted, "en")}`,
-      "Waiting for the confirmation…",
+      result("confirm_at", { asked: ours(o.asked) }),
+      `  ${confirmWhere(submitted, out)}`,
+      result("waiting"),
     ].join("\n"),
   );
   await waitForProposal(
     ctx,
     client,
     submitted.proposal_id,
-    { language: "en", what: o.what, unchanged: o.unchanged, ms: o.ms },
+    { language, what: o.what, unchanged: o.unchanged, ms: o.ms },
     deps,
   );
   ctx.emit({ state: "confirmed", proposal_id: submitted.proposal_id }, () => o.done);
@@ -107,32 +122,48 @@ async function proposeAndWait(
 export function inviteCreateCommand(deps: WaitDeps = {}): Command {
   return {
     name: "invite create",
-    summary: "invite a collaborator to a line on the cloud (confirmed on the cloud's page)",
+    summary: "invite another person to a line of yours",
     usage:
-      "batolin invite create <line> --prefix <prefix> [--bind <user>] [--expires <12h|7d>] [--timeout <seconds>]",
+      "batolin invite create <line> --to <name> [--prefix <prefix>] [--expires <12h|7d>] [--open <seat or prefix*>]... [--wake] [--passphrase-file <file>]   (on a LAN hub)\n" +
+      "       batolin invite create <line> --prefix <prefix> [--bind <user>] [--expires <12h|7d>] [--timeout <seconds>]   (on a public deployment, confirmed on its page)",
     options: {
+      to: { type: "string" },
+      "passphrase-file": { type: "string" },
+      open: { type: "string", multiple: true },
+      wake: { type: "boolean" },
       prefix: { type: "string" },
       bind: { type: "string" },
       expires: { type: "string" },
       timeout: { type: "string" },
     },
+    chinese: true,
     async run(ctx, { values, positionals }) {
-      if (positionals.length !== 1) throw new UsageError("takes one line");
-      const line = lineArg(positionals, 0);
+      const [language, out] = [await ctx.language("stderr"), await ctx.language("stdout")];
+      const [say, result] = [personWords(language), personWords(out)];
+      if (positionals.length !== 1) throw new UsageError(say("one_line"));
+      const line = lineArg(positionals, 0, language);
+      const { cloud } = theRegistration(prepareHome(resolveHome(ctx.env)).path);
+      if (cloud.kind === "present" && cloud.file.mode === "lan") {
+        const expires = expiresIn(values["expires"] as string | undefined, language);
+        await lanDevice(ctx, "batolin invite create", language);
+        return inviteOnLan(ctx, line, values, expires);
+      }
+      for (const name of ["to", "open", "wake", "passphrase-file"]) {
+        if (values[name] === undefined) continue;
+        throw new UsageError(
+          name === "to" ? say("lan_only_to") : say("lan_only", { option: name }),
+        );
+      }
       const prefix = values["prefix"] as string | undefined;
       if (prefix === undefined || !isName(prefix)) {
-        throw new UsageError(
-          "--prefix is required: the names the collaborator may use start with it ([a-z0-9_-]+)",
-        );
+        throw new UsageError(say("prefix_required"));
       }
       const bind = values["bind"] as string | undefined;
       if (bind !== undefined && !isStableUser(bind)) {
-        throw new UsageError(
-          "--bind is a stable user identifier, <provider id>:<account>; to find someone by name or email, invite on the cloud's page",
-        );
+        throw new UsageError(say("bind_form"));
       }
-      const expires = expiresIn(values["expires"] as string | undefined);
-      const ms = timeoutMs(values["timeout"]);
+      const expires = expiresIn(values["expires"] as string | undefined, language);
+      const ms = timeoutMs(values["timeout"], language);
       const client = await operator(ctx, "invite create");
       return proposeAndWait(
         ctx,
@@ -141,13 +172,18 @@ export function inviteCreateCommand(deps: WaitDeps = {}): Command {
           kind: "invite.create",
           params: { line, prefix, bind: bind ?? null, expires_in: expires },
           // Only the identifier as given: the name is the confirmation page's (bind_shown).
-          asked: `To invite a collaborator to ${line} with the prefix ${prefix} (${bind === undefined ? "not bound to an account: anyone with the link can accept" : `bound to ${bind}`})`,
-          what: "the invitation",
-          unchanged: "no invitation was made",
+          asked:
+            bind === undefined
+              ? result("cloud_asked", { line, prefix })
+              : result("cloud_asked_bound", { line, prefix, user: bind }),
+          what: say("the_invitation"),
+          unchanged: say("cloud_unchanged"),
           ms,
-          done: `the invitation is made: copy its link from the page you confirmed on (it is shown there once, and never here)`,
+          done: result("cloud_done"),
         },
         deps,
+        language,
+        out,
       );
     },
   };

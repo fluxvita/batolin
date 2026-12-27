@@ -2945,6 +2945,102 @@ describe("the push path (4.14 deliver)", () => {
     assert.deepEqual(pushOf(s), ["turn"]);
   });
 
+  // Fails if what up to 0.4.0 was judged of a seat whose batches each go to a process of their own
+  // keeps its push off when its adapter comes back.
+  it("judged to skip confirmation, of a per_batch host: push comes back", async (t) => {
+    const s = await pushable(t);
+    const seq = s.store.identities.seat("default", "dev")?.instance?.seq as number;
+    s.store.identities.setSkipsConfirmation(seq, "skip_permission_declared");
+    s.a.conn.close();
+    await until(() => s.local.adapters?.online("claude-code") === false);
+    const b = await s.adapter({ ...DECLARATION, instances: "per_batch" });
+    await b.event("instances");
+    assert.deepEqual(pushOf(s), ["now", "turn"]);
+    assert.equal(s.store.identities.instance(seq)?.skipsConfirmation, null);
+  });
+
+  const given = (event: Record<string, unknown>) => {
+    const [i] = event["instances"] as { launch?: Record<string, unknown> }[];
+    const start = i?.launch?.["start"] as { env: Record<string, string> } | undefined;
+    return {
+      launch: i?.launch !== undefined,
+      credential: start?.env["BATOLIN_CREDENTIAL"],
+      ref: i?.launch?.["credential_ref"],
+    };
+  };
+  const NO_MARK = { ...DECLARATION, instances: "per_batch" as const, session_env: [] };
+
+  // Fails if the adapter of a host whose commands have no session marker is not given a credential
+  // for each instance that goes on (4.11), or is given one more whenever it is told its instances
+  // anew; or if the seat is not known by it; or if one of a host with a marker is given any.
+  it("a credential issued again as the adapter comes, once; for a host without a marker", async (t) => {
+    const s = await pushable(t);
+    let last = s.a;
+    /** The adapter come again: what it is given at once, and when told its instances anew. */
+    const back = async (declaration: typeof DECLARATION) => {
+      last.conn.close();
+      await until(() => s.local.adapters?.online("claude-code") === false);
+      last = await s.adapter(declaration);
+      const first = given(await last.event("instances"));
+      s.local.adapters?.instancesAnew("claude-code");
+      return [first, given(await last.event("instances"))] as const;
+    };
+    const [first, anew] = await back(NO_MARK);
+    assert.equal(first.launch, true);
+    assert.equal(first.credential?.split(".")[1], first.ref);
+    const holder = s.store.identities.verifyCredential(first.credential as string);
+    assert.deepEqual([holder?.line, holder?.name], ["default", "dev"]);
+    assert.deepEqual(anew, { launch: true, credential: undefined, ref: undefined });
+    const [again] = await back(NO_MARK);
+    assert.notEqual(again.credential, first.credential);
+    assert.equal(s.store.identities.verifyCredential(first.credential as string), null, "unused");
+    const marked = {
+      ...NO_MARK,
+      session_env: ["SOME_SESSION_ID"],
+      session_only_env: ["SOME_SESSION_ID"],
+    };
+    const [none] = await back(marked);
+    assert.deepEqual(none, { launch: true, credential: undefined, ref: undefined });
+  });
+
+  // Fails if a seat whose start.env is not known as its adapter comes, config.json being broken after
+  // batolin was started again (4.11), goes on without a credential once it is mended; or is given
+  // one each time its adapter is told its instances from then on.
+  it("config.json broken as the adapter comes: the credential with the launch, once", async (t) => {
+    const seats = [{ ...DEV, start: { ...DEV.start, env: { NOTE: "made up" } } }];
+    const s = await serve(t, { version: 1, seats });
+    const first = await s.adapter(NO_MARK);
+    await first.event("instances");
+    const { launch } = await first.event("launch");
+    const started = { launch, session_id: "s1", pid: null };
+    const capabilities = { push: ["turn"], confirms: false };
+    ok(await first.conn.request("adapter.started", { ...started, capabilities }));
+    first.conn.close();
+    s.local.stop();
+    const file = join(s.sb.home, "config.json");
+    const good = readFileSync(file, "utf8");
+    writeFileSync(file, "{", { mode: 0o600 });
+    const again = inProcessWithStore(t, s.sb, (store) => ({
+      ...localParts(s.sb.paths, store, () => {}),
+      snapshots: ALONE(),
+    }));
+    await again.start(identity(s.sb.home));
+    const conn = await s.sb.raw();
+    t.after(() => conn.close());
+    const hello = { client: { kind: "adapter", version: "9.9" }, adapter: NO_MARK };
+    assert.equal((await conn.helloReply(hello))["ok"], true);
+    const { id } = await conn.request("adapter.attach");
+    const told = async () =>
+      given(await conn.next((f) => f["stream"] === id && f["event"] === "instances", 90_000));
+    assert.deepEqual(await told(), { launch: false, credential: undefined, ref: undefined });
+    writeFileSync(file, good, { mode: 0o600 });
+    const mended = await told();
+    const holder = (again.store as Store).identities.verifyCredential(mended.credential as string);
+    assert.equal(holder?.name, "dev");
+    again.adapters?.instancesAnew("claude-code");
+    assert.deepEqual(await told(), { launch: true, credential: undefined, ref: undefined });
+  });
+
   // Fails if a seat judged to skip confirmation is forgotten across a restart of the local
   // process: its adapter attaching again would turn push back on.
   it("judged to skip confirmation, then a restart: push stays off", async (t) => {
@@ -3927,8 +4023,11 @@ describe("instances: per_batch (4.7, 4.14)", () => {
       },
     });
     const config = (cwd: string) => ({ ...ENABLED, seats: [seatOf(cwd)] });
+    // Its commands are known by a marker of the session's (4.2): no credential is issued again.
+    const session = ["ANTIGRAVITY_CONVERSATION_ID"];
+    const MARKED = { ...PER_BATCH, session_env: session, session_only_env: session };
     const s = await serve(t, config("/srv/launched"));
-    const first = await s.adapter(PER_BATCH);
+    const first = await s.adapter(MARKED);
     await first.event("instances");
     const launch = await first.event("launch");
     const env = (launch["start"] as { env: Record<string, string> }).env;
@@ -3959,7 +4058,7 @@ describe("instances: per_batch (4.7, 4.14)", () => {
     process.env["EXAMPLE_TOKEN"] = "secret-value-2";
     first.conn.close();
     await until(() => s.local.adapters?.online("antigravity") === false);
-    const again = await s.adapter(PER_BATCH);
+    const again = await s.adapter(MARKED);
     const instances = (await again.event("instances"))["instances"] as Record<string, unknown>[];
     const fe = instances.find((i) => i["seat"] === "fe");
     const relaunch = fe?.["launch"] as {
