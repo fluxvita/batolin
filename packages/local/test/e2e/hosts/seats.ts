@@ -142,7 +142,7 @@ export async function seatsOf(
 }
 
 /** `batolin` where a session's commands find it: the tests' entry, with what that needs. */
-function batolinOnPath(box: Device): void {
+export function batolinOnPath(box: Device): void {
   const quoted = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
   const env = Object.entries(box.environment()).map(([k, v]) => `export ${k}=${quoted(v)}\n`);
   const command = [process.execPath, ENTRY].map(quoted).join(" ");
