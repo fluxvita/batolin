@@ -625,6 +625,12 @@ test("no adapter online for the host: no launch, reported, no start spent, no ba
     },
   ]);
   assert.equal(p.next_at, null, "the adapter coming online triggers the next plan");
+  // With the program that was not found, when that is why (#924).
+  const missing = run([seat()], { hostReady: offline, programMissing: () => "claude" });
+  assert.deepEqual(
+    missing.actions.map((a) => ("reason" in a ? a.reason : null)),
+    [{ code: "no_adapter", kind: "claude-code", command: "claude" }],
+  );
   // A seat of another host still starts, and is not limited by the one that could not.
   const other = seat({ spec: spec({ name: "ops", kind: "dsh" }), name: "ops" });
   const both = run([seat(), other], {
