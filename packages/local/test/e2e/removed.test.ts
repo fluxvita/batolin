@@ -138,7 +138,7 @@ describe("an account removed from a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     const check = /its check code, ([0-9A-Z]{5}-[0-9A-Z]{5}),/.exec(took.stdout)?.[1] ?? "none";
     await connected(all, thief);
     await all.wait("the administrator is told which computer, by its check code", async () => {
-      const { stderr } = await box.ok(["hub", "user", "ls"]);
+      const { stderr } = await box.ok(["hub", "user", "ls"], { answers: [] });
       if (!stderr.includes("lan:alice joined with the pairing code")) return null;
       assert.ok(stderr.includes(`check code ${check}`), stderr);
       // What to do about it, as it is done below.

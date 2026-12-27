@@ -644,7 +644,9 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     const none = await laptop.cli(["invite", "accept", "team"], { answers: [] });
     assert.match(none.stderr, /there is no invitation to team for you: batolin invite ls/);
     await all.wait("the owner is told", async () =>
-      (await box.ok(["invite", "ls"])).stderr.includes("lan:alice declined your invitation to team")
+      (await box.ok(["invite", "ls"], { answers: [] })).stderr.includes(
+        "lan:alice declined your invitation to team",
+      )
         ? true
         : null,
     );
@@ -742,7 +744,9 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     await all.wait("no proposal waits there", async () =>
       /waits? for this device's confirm/.test((await tablet.ok(["status"])).stdout) ? null : true,
     );
-    assert.ok(!(await box.ok(["invite", "ls"])).stderr.includes("lan:bob declined"));
+    assert.ok(
+      !(await box.ok(["invite", "ls"], { answers: [] })).stderr.includes("lan:bob declined"),
+    );
     all.done();
   });
 
