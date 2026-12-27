@@ -218,6 +218,14 @@ function inServerWords(message: unknown, say: ReturnType<typeof sharedWords>): s
   return server === "" ? null : say("opencode_server", { server: visible(server) });
 }
 
+/** A seat whose host's program was not found here (4.14 `no_adapter`); null for any other account. */
+export function programMissing(launcher: unknown, language: Language): string | null {
+  if (typeof launcher !== "object" || launcher === null) return null;
+  const { code, command } = launcher as Record<string, unknown>;
+  if (code !== "no_adapter" || typeof command !== "string") return null;
+  return sharedWords(language)("no_program", { command: visible(command) });
+}
+
 /**
  * A seat whose last launch failed (4.14 launcher `start_failed`; `backoff` and `too_many_restarts`
  * with that failure): when, why, whether it is tried again, and what a person can do; null for any

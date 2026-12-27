@@ -11,7 +11,7 @@ import { existingDataDirId } from "../../data-id.ts";
 import { readOwnFile } from "../../files.ts";
 import { resolveHome } from "../../home.ts";
 import { labelProblem } from "../../local/account-refs.ts";
-import { BUILTIN_SINGLE } from "../../local/builtin-adapters.ts";
+import { BUILTIN_SINGLE, startedOnly } from "../../local/builtin-adapters.ts";
 import { validateConfig } from "../../protocol/config.ts";
 import { table } from "../../render.ts";
 import { allSeen, seen } from "../../seen.ts";
@@ -21,6 +21,7 @@ import { recordAllowed } from "../allowed-record.ts";
 import { pluginState } from "../antigravity-plugin.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { installedHooks } from "../hook-check.ts";
+import { sayProgramMissing } from "../program-missing.ts";
 import { sessionVarsInEnv } from "../session-env.ts";
 import { isSession, openCodeDir, refuseSessionDir, SetupRecorder } from "../setup-run.ts";
 import { str } from "../text.ts";
@@ -100,6 +101,7 @@ async function singleHost(
   if (mode === "add") undecline(resolveHome(ctx.env), { host, dir: null });
   const backup = r.backup === null ? "" : ` (config.json as it was: ${r.backup})`;
   if (!plugged) {
+    if (mode === "add") await sayProgramMissing(ctx, client, host, false);
     ctx.emit({ host, changed: r.changed, backup: r.backup }, () =>
       mode === "add"
         ? `batolin ${r.changed ? "starts" : "already starts"} ${host} sessions for the seats declared for it${backup}`
@@ -300,7 +302,8 @@ export interface SingleHostRow {
   data_dirs: string[];
   /** batolin's plugin in the host's configuration (cli/antigravity-plugin.ts pluginState). */
   plugin: "none needed" | "current" | "older" | "absent" | "occupied" | "linked" | "not there";
-  sessions: "listed" | "cannot list" | "adapter offline";
+  /** `started_only`: a host none of whose sessions is ever listed, but those batolin starts. */
+  sessions: "listed" | "cannot list" | "started_only" | "adapter offline";
 }
 
 /** The data directories of Antigravity's two programs (4.11 "Antigravity"). */
@@ -325,9 +328,11 @@ async function singleHostRow(
   const sessions =
     online === undefined
       ? "adapter offline"
-      : (online.unlisted ?? []).length > 0
-        ? "cannot list"
-        : "listed";
+      : startedOnly(host)
+        ? "started_only"
+        : (online.unlisted ?? []).length > 0
+          ? "cannot list"
+          : "listed";
   if (host !== "antigravity") {
     return { host, enabled, data_dirs: [], plugin: "none needed", sessions };
   }
@@ -367,7 +372,7 @@ export const accountLs: Command = {
               row.enabled ? "yes" : "no",
               row.data_dirs.join(", ") || "-",
               row.plugin,
-              row.sessions,
+              row.sessions === "started_only" ? "only those batolin starts" : row.sessions,
             ],
           ],
         ),
@@ -466,6 +471,7 @@ export const accountAdd: Command = {
           : `${seen(dir)} is an account batolin looks in already\n`,
       );
     }
+    await sayProgramMissing(ctx, client, host, false);
     // The other half of taking it in: its hook (as hook install --config-dir).
     const hook = await hookInstall.run(ctx, {
       values: {
