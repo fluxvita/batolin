@@ -111,7 +111,13 @@ export interface Computer {
    */
   cli(
     argv: string[],
-    o?: { onLine?: (line: string) => void; signal?: AbortSignal; env?: NodeJS.ProcessEnv },
+    o?: {
+      onLine?: (line: string) => void;
+      signal?: AbortSignal;
+      env?: NodeJS.ProcessEnv;
+      /** Its standard error a terminal, where a person reads the notices (4.14). */
+      terminal?: boolean;
+    },
   ): Promise<Ran>;
   /**
    * Notes the pid of the hub running here (one started otherwise than by cli(), say through the
@@ -294,7 +300,7 @@ export async function computer(
       const out: string[] = [];
       const err: string[] = [];
       const stdout = new PassThrough();
-      const stderr = new PassThrough();
+      const stderr = Object.assign(new PassThrough(), { isTTY: opts.terminal === true });
       let partial = "";
       stdout.on("data", (d: Buffer) => {
         out.push(d.toString());

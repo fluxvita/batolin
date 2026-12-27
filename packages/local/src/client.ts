@@ -165,6 +165,12 @@ export interface ConnectOptions {
    */
   client: { kind: string; version?: string; agent?: true };
   /**
+   * Whether what the hub has to tell the person (4.14 `cloud_notices`) is taken: only by who shows it
+   * to them there and then, for it counts as shown from then on. Not, unless it is said: a
+   * connection that forgets makes a notice late, never lost.
+   */
+  notices?: boolean;
+  /**
    * Data directory to use instead of looking up the endpoint. Without it the endpoint is found
    * from `env` in the order of 4.14: BATOLIN_SOCKET, BATOLIN_HOME, `~/.batolin`.
    */
@@ -373,7 +379,7 @@ export class Client {
     const hello: Record<string, unknown> = {
       op: "hello",
       v: PROTOCOL_VERSION,
-      client: options.client,
+      client: { ...options.client, notices: options.notices === true },
     };
     const pid = options.pid === undefined ? process.pid : options.pid;
     if (pid !== null) hello["pid"] = pid;

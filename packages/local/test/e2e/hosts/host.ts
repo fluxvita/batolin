@@ -1,6 +1,9 @@
 // The questions every host batolin has an adapter for is asked with its real program, its model
 // played (#891), and how a host answers them: hosts.test.ts asks, a file for each host here says how.
 
+import assert from "node:assert/strict";
+import { accessSync, constants } from "node:fs";
+import { userInfo } from "node:os";
 import type { TestContext } from "node:test";
 import type { BUILTIN_HOSTS } from "../../../src/local/builtin-adapters.ts";
 
@@ -48,3 +51,19 @@ export const allLater: Record<Question, Answer> = {
   ...{ recognized: later, unchanged: later, "not signed in": later },
   ...{ "whole way": later, "errors said": later },
 };
+
+/**
+ * Fails where a program run here could write the person's own home directory (not HOME, which is
+ * the test's): looked at before a seat that may run any command is started. It is asked, and
+ * nothing is written. An account of its own for the tests is not enough: that can write its home.
+ */
+export function homeNotWritable(): void {
+  const home = userInfo().homedir;
+  try {
+    accessSync(home, constants.W_OK);
+  } catch (e) {
+    if (["EPERM", "EACCES", "EROFS"].includes(String((e as NodeJS.ErrnoException).code))) return;
+    throw e;
+  }
+  assert.fail(`${home} can be written from here: run this where it cannot`);
+}

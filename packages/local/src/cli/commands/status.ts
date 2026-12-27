@@ -30,6 +30,7 @@ import { type HostNoteView, hostNote } from "../host-note.ts";
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
 import { askLineWords } from "../line-words.ts";
 import { short } from "../names.ts";
+import { notDeliveredLines } from "../not-delivered.ts";
 import { waitingOpeningLine, waitingOpenings } from "../opened.ts";
 import { visible } from "../picker.ts";
 import { shownUpstream } from "../proposal-wait.ts";
@@ -347,6 +348,7 @@ async function localLines(
     stopped_removals?: unknown;
     unclaimed_names?: unknown;
     for_you?: unknown;
+    not_delivered?: unknown;
     invites?: unknown;
     openings?: unknown;
     cloud?: { confirmable?: unknown; state?: unknown };
@@ -372,6 +374,7 @@ async function localLines(
   const head = [
     ...(revoked ? [sharedWords(language)("not_taken", { hub: ours(at) })] : []),
     ...(forYou === null ? [] : [forYou]),
+    ...notDeliveredLines(s.not_delivered, Date.now(), language),
     ...(waiting === null ? [] : [waiting]),
     ...waitingInvites(s).map((i) => waitingInviteLine(i, language)),
     ...waitingOpenings(s).map((o) => waitingOpeningLine(o, language)),
