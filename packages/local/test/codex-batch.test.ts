@@ -159,7 +159,9 @@ test("a failed turn's class goes by the message's beginning; any other text is u
       "request",
     ],
     ["exceeded retry limit, last status: 503 Service Unavailable", "transient"],
-    ["exceeded retry limit, last status: 429 Too Many Requests", "unknown"],
+    ["exceeded retry limit, last status: 429 Too Many Requests, request id: x", "transient"],
+    ["exceeded retry limit, last status: 408 Request Timeout", "unknown"],
+    ["You’ve hit your usage limit. Try again later.", "quota"],
     ["The tool said: You've hit your usage limit.", "unknown"],
     ["turn failed", "unknown"],
   ];

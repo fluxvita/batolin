@@ -14,6 +14,8 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
+import { connectAdapter } from "../src/adapters/claude-code/wire.ts";
+import { declaration } from "../src/adapters/opencode/declaration.ts";
 import { EXIT } from "../src/cli/command.ts";
 import { COMMANDS, main } from "../src/cli/main.ts";
 import { accountHandlers } from "../src/local/accounts.ts";
@@ -891,10 +893,23 @@ describe("batolin account --host, one login (4.13)", () => {
     assert.match(await run("add", "--yes"), /starts opencode sessions for the seats declared/);
     assert.deepEqual(fileOf(r.sb.home).adapters.opencode, { enabled: true });
     assert.match(await run("add", "--yes"), /already/);
-    assert.deepEqual(
-      { ...(await row()), sessions: null },
-      { host: "opencode", enabled: true, data_dirs: [], plugin: "none needed", sessions: null },
+    assert.deepEqual(await row(), {
+      ...{ host: "opencode", enabled: true, data_dirs: [], plugin: "none needed" },
+      sessions: "adapter offline",
+    });
+    // Online, it lists none, on purpose: not that it cannot (#969).
+    const link = await connectAdapter(
+      {
+        ...{ op: "hello", v: 1, client: { kind: "adapter", version: "9.9" } },
+        ...{ pid: process.pid, adapter: declaration() },
+      },
+      { home: r.sb.home },
     );
+    t.after(() => link.close());
+    await link.attach(async () => {});
+    await link.request("adapter.sessions", { listed: [], sessions: [] });
+    assert.equal((await row())?.["sessions"], "started_only");
+    assert.match(await run("ls"), / only those batolin starts\n/);
     assert.match(await run("rm", "--yes"), /no longer starts opencode sessions/);
     assert.deepEqual(fileOf(r.sb.home).adapters.opencode, {});
     assert.deepEqual(readdirSync(r.e.HOME), []);

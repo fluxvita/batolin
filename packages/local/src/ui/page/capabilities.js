@@ -241,6 +241,8 @@ export function formatRejectedReason(reason, opts = {}) {
   const withSeat = (text) => (seatLabel !== "" ? `For @${visible(seatLabel)}: ${text}` : text);
 
   if (opts.type === "expired") {
+    // The person did it (batolin queue drop): not that it waited too long.
+    if (clean === "dropped") return withSeat("Taken out by you.");
     if (/\bunregistered\b/i.test(clean)) {
       return withSeat("The seat was removed before it got the message.");
     }
@@ -956,7 +958,7 @@ const SANDBOX_REPLY_BLOCKED = {
   collaborators: {
     why: "other people take part in its line",
     action:
-      'Set start.options.batolin_socket to "allow" in config.json if its session, which can read your files, may send to them.',
+      'It can answer again by itself once they have all left. For it to answer while they are there: set start.options.batolin_socket to "allow" in config.json, if its session, which can read your files, may send to them.',
   },
   line_pending: {
     why: "who takes part in its line is not known yet",
