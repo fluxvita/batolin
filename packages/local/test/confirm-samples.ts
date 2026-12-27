@@ -294,6 +294,16 @@ export const SAMPLES: readonly Sample[] = [
     params: { name: "team", rules: "{" },
   },
   changes(
+    "an opening taken back, and no more",
+    {
+      open: [
+        { from: { match: ["orch"] }, to: { user: "lan:bob", match: [{ prefix: "bob-" }] } },
+        { from: { user: "lan:bob", match: [{ prefix: "bob-" }] }, to: { match: ["orch"] } },
+      ],
+    },
+    { open: [] },
+  ),
+  changes(
     "rules that may give more",
     {
       devices: [

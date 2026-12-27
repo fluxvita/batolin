@@ -24,21 +24,15 @@ ${SEAT}`,
     en: `OpenCode 2.6: for trying out; only seats that read were tried with a real model
 
 Take it in
-  Log in to OpenCode with a provider's key first, as by opencode auth login opencode-go. Logged in
-  to an OpenCode account, only seats with --permission-mode full are started: log out of that,
-  which logs your own OpenCode out too. Then:
+  Log in to OpenCode with a provider's key first, as by opencode auth login opencode-go. Logged in to an OpenCode account, only seats with --permission-mode full are started: log out of that, which logs your own OpenCode out too. Then:
   btl account add --host opencode
   Nothing is written into OpenCode's own settings.
 A seat that starts when a message comes
   btl seat add reviewer --host opencode
   By default it only reads. --permission-mode edit lets it change files in its directory too.
-  --permission-mode full lets it do everything there is, commands and the network too, without
-  asking you. Neither was put to work yet: each was only started on a real OpenCode, with a
-  stand-in for the model.
+  --permission-mode full lets it do everything there is, commands and the network too, without asking you. Neither was put to work yet: each was only started on a real OpenCode, with a stand-in for the model.
 What you will be asked
-  Nothing: what its mode does not allow is refused. These are rules, not isolation: OpenCode says
-  so of its own permissions. Reading only, it still reads any file you can read, and can send what
-  it reads to the seats on its line.
+  Nothing: what its mode does not allow is refused. These are rules, not isolation: OpenCode says so of its own permissions. Reading only, it still reads any file you can read, and can send what it reads to the seats on its line.
 What it costs
   Each batch of messages is a turn on the model you use in OpenCode; --model names another.
 What does not work
@@ -47,13 +41,12 @@ What does not work
   With other people on the line it gets messages and cannot answer them, unless you allow it:
   btl status says how.`,
     zh: [
-      "76ba94d5",
+      "f0ba87c4",
       `OpenCode 2.6：可以试用，只有只读的席位用真的模型试过
 
 接入
   先用模型服务的 key 登录 OpenCode，例如 opencode auth login opencode-go。
-  登录着 OpenCode 账号时，只有 --permission-mode full 的席位会启动，别的要先退出那个账号，
-  你自己平时用的 OpenCode 也会跟着退出。然后执行：
+  登录着 OpenCode 账号时，只有 --permission-mode full 的席位会启动，别的要先退出那个账号，你自己平时用的 OpenCode 也会跟着退出。然后执行：
   btl account add --host opencode
   不往 OpenCode 自己的设置里写任何东西。
 让席位有消息才启动
