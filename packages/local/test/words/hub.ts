@@ -7,10 +7,11 @@ export const words: Words = {
     "hub start": ["commands/hub.ts"],
     "hub status": ["commands/hub.ts"],
     "hub stop": ["commands/hub.ts"],
+    // A code for another person: commands/hub-user.ts, with hub user add.
+    "hub user reset": ["commands/hub.ts"],
   },
   englishStill: {
     "commands/hub.ts": [
-      "hubUserReset",
       "hubAccept",
       "sayLeftBehind",
       "GONE_CONSEQUENCE",

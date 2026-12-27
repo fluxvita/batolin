@@ -494,7 +494,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     const { joins } = this.o.store;
     for (const d of joins.departuresOf(host).filter(mine)) {
       joins.forgetDeparture(d);
-      joins.leave({ ...d, sessionId });
+      joins.leave({ ...d, sessionId }, true);
     }
     for (const r of joins.ofHost(host).filter(mine)) {
       joins.drop(r);
@@ -688,11 +688,14 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       this.o.store.joins.dropSession(host, sessionId);
       return;
     }
-    this.o.store.joins.leave({
-      ...{ host, account: this.accountOf(host, { host_env: env }), sessionId },
-      ...{ name: s?.name ?? instance.claimedName, pid: instance.hostPid },
-      ...{ pidStart: startText(start), seen: this.now(), line, seat, why },
-    });
+    this.o.store.joins.leave(
+      {
+        ...{ host, account: this.accountOf(host, { host_env: env }), sessionId },
+        ...{ name: s?.name ?? instance.claimedName, pid: instance.hostPid },
+        ...{ pidStart: startText(start), seen: this.now(), line, seat, why },
+      },
+      s !== undefined || instance.ended === null,
+    );
   }
 
   /**
@@ -713,11 +716,14 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     const { identities, joins } = this.o.store;
     const waits = new Set(this.joined.waitingFor(line, seat).map((w) => w.sessionId));
     const records = joins.ofSeat(line, seat).filter((r) => !waits.has(r.sessionId));
-    for (const { host, account, sessionId, name, pid, pidStart } of records) {
-      joins.leave({
-        ...{ host, account, sessionId, name, pid, pidStart, line, seat },
-        ...{ seen: this.now(), why: "unregistered" },
-      });
+    for (const { host, account, sessionId, name, pid, pidStart, since } of records) {
+      joins.leave(
+        {
+          ...{ host, account, sessionId, name, pid, pidStart, line, seat },
+          ...{ seen: this.now(), why: "unregistered" },
+        },
+        since !== null,
+      );
     }
     const free = (host: string, sessionId: string) =>
       // One batolin started comes and goes with its launcher (4.8). Of the other two either would do
@@ -729,10 +735,13 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       for (const s of list.filter(
         (s) => s.name === `${line}:${seat}` && free(host, s.session_id),
       )) {
-        joins.leave({
-          ...{ host, account: this.accountOf(host, s), sessionId: s.session_id, name: s.name },
-          ...{ pid: s.pid, pidStart: null, seen: this.now(), line, seat, why: "unregistered" },
-        });
+        joins.leave(
+          {
+            ...{ host, account: this.accountOf(host, s), sessionId: s.session_id, name: s.name },
+            ...{ pid: s.pid, pidStart: null, seen: this.now(), line, seat, why: "unregistered" },
+          },
+          true,
+        );
       }
     }
     const { host, sessionId } = instance ?? { host: null, sessionId: null };
@@ -806,10 +815,13 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       else this.sameNames.set(k, others);
     }
     if (left === null) return null;
-    this.o.store.joins.leave({
-      ...{ host, account: this.accountOf(host, s), sessionId, name: s.name, pid: s.pid },
-      ...{ pidStart: startText(session.hostStart), seen: this.now(), ...left, why: "left" },
-    });
+    this.o.store.joins.leave(
+      {
+        ...{ host, account: this.accountOf(host, s), sessionId, name: s.name, pid: s.pid },
+        ...{ pidStart: startText(session.hostStart), seen: this.now(), ...left, why: "left" },
+      },
+      true,
+    );
     this.joined.again(host);
     return left;
   }
@@ -902,11 +914,17 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
    * Its person does not want the seat back that this session is still named for: kept, so that it is
    * not asked again (4.2 "离开"). The seat; null when it is named for none it was.
    */
-  askNoMore({ host, sessionId }: RecordedSession): { line: string; seat: string } | null {
+  askNoMore({ host, sessionId, hostPid }: RecordedSession): {
+    line: string;
+    seat: string;
+  } | null {
     const was = host === null || sessionId === null ? null : this.wasSeat(host, sessionId);
     if (host === null || sessionId === null || was === null) return null;
     const departure = this.departureOf(host, sessionId, was);
-    if (departure !== null) this.o.store.joins.leave({ ...departure, askedNoMore: true });
+    // Of a process it had before, there is nothing to keep.
+    if (departure !== null) {
+      this.o.store.joins.leave({ ...departure, askedNoMore: true }, departure.pid === hostPid);
+    }
     return { line: was.line, seat: was.seat };
   }
 
@@ -916,7 +934,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
    * That it was told is kept before it is: read and written with nothing in between, so that of
    * several hooks that ask at once one is answered yes.
    */
-  tellWasSeat({ host, sessionId }: RecordedSession): boolean {
+  tellWasSeat({ host, sessionId, hostPid }: RecordedSession): boolean {
     const was = host === null || sessionId === null ? null : this.wasSeat(host, sessionId);
     if (host === null || sessionId === null || was === null || was.asked_no_more) return false;
     const departure = this.departureOf(host, sessionId, was);
@@ -927,7 +945,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       return false;
     }
     try {
-      this.o.store.joins.leave({ ...departure, toldAt: now });
+      this.o.store.joins.leave({ ...departure, toldAt: now }, departure.pid === hostPid);
     } catch (e) {
       // Not said rather than said at every turn.
       this.o.log?.(

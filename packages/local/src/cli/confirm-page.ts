@@ -217,7 +217,7 @@ export function confirmPage(content: Record<string, unknown>, language: Language
           ...nameLines(say("device_name"), d.device_name),
           `  ${say("its_check_code", { code: text(checkCode(String(d.device))) })}`,
         ]),
-        `  ${say("reset_unknown")}`,
+        `  ${say("reset_unknown", { name: text(params["name"]) })}`,
         `  ${say("reset_told")}`,
       );
       break;

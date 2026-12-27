@@ -172,9 +172,14 @@ describe("user.add", () => {
     const device = await h.device();
     assert.equal((await h.pair(pair_code as string, device)).status, 200);
     h.seen(device);
-    assert.equal(code(await h.add("alice")), "not_allowed");
+    // How many of theirs are on the hub, for the command to say.
+    const inUse = async () => {
+      const { error } = (await h.add("alice")) as { error?: Record<string, unknown> };
+      return [error?.["code"], error?.["in_use"]];
+    };
+    assert.deepEqual(await inUse(), ["not_allowed", 1]);
     h.db.prepare("UPDATE devices SET revoked_at = 'x' WHERE id = ?").run(device.id);
-    assert.equal(code(await h.add("alice")), "not_allowed", "revoked since, too");
+    assert.deepEqual(await inUse(), ["not_allowed", 0], "revoked since, too");
     // Also when no device of theirs has connected yet, as right after hub start.
     h.db.prepare("UPDATE devices SET last_seen = NULL").run();
     assert.equal(code(await h.add("julian")), "not_allowed");
