@@ -476,7 +476,8 @@ const takesByHook = (host: string | null | undefined): host is string =>
 /**
  * The seat checks of 4.11 (as !260 gives them), all warnings: a session a person opened that
  * was taken for a seat (an instance with a host session and no `open`) whose hook has never
- * reported (`take` empty), of a host that has one; a seat failed because the host was not trusted in its directory.
+ * reported (`take` empty), of a host that has one; a seat failed because the host was not trusted
+ * in its directory.
  */
 export function seatChecks(
   language: Language,
