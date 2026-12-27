@@ -1,9 +1,13 @@
 // The words of `batolin hub restore`: what the backup is of, what is asked, what is refused, and
 // what is said at the end. What makes a backup of no use is in hub-backup.ts.
 
+import { RESTORE_SAYS, type RestoreError } from "../../hub/lan/backup-says.ts";
 import { type Chinese, type English, type Language, speaker } from "./catalogue.ts";
 
 export const en = {
+  // What the hub's own code refuses, by the same keys.
+  ...RESTORE_SAYS,
+
   which_file: "which file? batolin hub restore <file>",
   unexpected: "unexpected argument {given}",
   lost_or_kept: "--old-computer is lost or kept",
@@ -165,13 +169,9 @@ export const en = {
   not_one: "{given} is none of them: nothing changed",
   not_a_name: "{given} is not an account's name: nothing changed",
   is_admin: "lan:{name} is the administrator, who is not removed: nothing changed",
-  no_such_device: "--revoke {given}: the backup has no such device",
   several_devices: "--revoke {given}: several have that name: give one's id ({ids})",
-  needs_address: "the hub needs an address other devices reach, and a port: --listen",
   listen_busy: "{address} port {port} cannot be listened on ({why}): nothing changed",
   another_listen: "Another with --listen",
-  no_admin: "the backup has no administrator",
-  in_place: "{path} is there already: nothing was put in its place",
   no_terminal_said: "not in a terminal: {said}",
   no_terminal_give: "not in a terminal: give {option}",
   no_terminal_computer:
@@ -406,6 +406,7 @@ export const zh: Chinese<typeof en> = {
   not_one: ["046c5484", "{given} 不是其中的一个：什么都没有变"],
   not_a_name: ["26dc548e", "{given} 不是账号名：什么都没有变"],
   is_admin: ["e20047f6", "lan:{name} 是管理员，不能删：什么都没有变"],
+  bad_address: ["1ab9c2eb", "{why}"],
   no_such_device: ["8a1ed3ee", "--revoke {given}：备份里没有这台电脑"],
   several_devices: ["57356368", "--revoke {given}：有几台叫这个名字：写它的标识（{ids}）"],
   needs_address: ["bf11e2c3", "中枢要有别的电脑连得到的地址和端口：--listen"],
@@ -427,3 +428,7 @@ export const zh: Chinese<typeof en> = {
 
 /** Says these texts in `language`. */
 export const restoreWords = (language: Language) => speaker(en, zh, language);
+
+/** Why the hub refused, as it carries it, in `language`. */
+export const restoreSaysWhy = (e: RestoreError, language: Language): string =>
+  (restoreWords(language) as (key: string, given: object) => string)(e.why, e.given);

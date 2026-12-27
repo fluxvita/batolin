@@ -103,7 +103,7 @@ export function place(
     assert.deepEqual(files0(), before, "nothing changed");
     return { code, err: readAll(stderr) };
   };
-  return { spare: spare.home, here, backup, net, terminal, asked, run };
+  return { spare: spare.home, here, backup, files, net, terminal, asked, run };
 }
 export type Place = ReturnType<typeof place>;
 

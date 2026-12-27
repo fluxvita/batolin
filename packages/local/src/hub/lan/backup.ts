@@ -18,8 +18,6 @@ import {
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { parseJson } from "@fluxvita/batolin-protocol/json-strict.ts";
-import type { Language } from "../../cli/words/catalogue.ts";
-import { backupWords } from "../../cli/words/hub-backup.ts";
 import { seen } from "../../seen.ts";
 import { BUSY_TIMEOUT_MS } from "../../sqlite.ts";
 import { VERSION } from "../../version.ts";
@@ -27,6 +25,7 @@ import { canonicalize } from "../proposals/jcs.ts";
 import { readAcceptRecord } from "./accept-record.ts";
 import { lanAdmin } from "./accounts.ts";
 import { listenProblem } from "./addresses.ts";
+import { BackupError } from "./backup-says.ts";
 import { certificateProblem, fingerprintOf } from "./certificate.ts";
 import { type HubFile, readHub } from "./hub-data.ts";
 import { type HubSchema, hubSchema, parseHubSchema } from "./hub-schema.ts";
@@ -42,16 +41,6 @@ import {
   PASSPHRASE_MAX,
   SALT_BYTES,
 } from "./passphrase-kdf.ts";
-
-/** A backup that cannot be made, or read: why, for a person. */
-export class BackupError extends Error {
-  /** Why, in the person's language; the message is the English. */
-  readonly why: (language: Language) => string;
-  constructor(why: (say: ReturnType<typeof backupWords>) => string) {
-    super(why(backupWords("en")));
-    this.why = (language) => why(backupWords(language));
-  }
-}
 
 /** The tables of control.db a backup keeps; every other one is emptied in it. */
 export const BACKED_UP: ReadonlySet<string> = new Set([
@@ -93,13 +82,12 @@ export function newBackupPassphrase(): string {
 }
 
 /** Why a passphrase of one's own is not one for a backup, or null. */
-export function ownPassphraseProblem(passphrase: string, language: Language): string | null {
-  const say = backupWords(language);
+export function ownPassphraseProblem(passphrase: string): BackupError | null {
   const n = [...passphrase.normalize("NFC")].length;
   if (n < OWN_PASSPHRASE_MIN) {
-    return say("too_short", { count: String(OWN_PASSPHRASE_MIN) });
+    return new BackupError("too_short", { count: String(OWN_PASSPHRASE_MIN) });
   }
-  return n > PASSPHRASE_MAX ? say("too_long", { count: String(PASSPHRASE_MAX) }) : null;
+  return n > PASSPHRASE_MAX ? new BackupError("too_long", { count: String(PASSPHRASE_MAX) }) : null;
 }
 
 const plain = (typed: string): string =>
@@ -151,10 +139,10 @@ function controlOf(dir: string): Buffer {
       .prepare("SELECT state FROM lan_handovers WHERE state IN ('moving', 'moved') LIMIT 1")
       .get() as { state: string } | undefined;
     if (moved?.state === "moving") {
-      throw new BackupError((say) => say("handing_over"));
+      throw new BackupError("handing_over");
     }
     if (moved !== undefined) {
-      throw new BackupError((say) => say("handed_over"));
+      throw new BackupError("handed_over");
     }
     image = Buffer.from(from.serialize());
   } finally {
@@ -175,7 +163,7 @@ function controlOf(dir: string): Buffer {
     }
     copy.exec("VACUUM");
     if (copy.prepare("PRAGMA foreign_key_check").get() !== undefined) {
-      throw new BackupError((say) => say("not_whole"));
+      throw new BackupError("not_whole");
     }
     return Buffer.from(copy.serialize());
   } finally {
@@ -186,10 +174,10 @@ function controlOf(dir: string): Buffer {
 /** What a backup of the hub in `dir` holds. */
 function contentOf(dir: string, own: string | null, now: Date): Record<string, unknown> {
   const hub = readHub(dir);
-  if (hub === null) throw new BackupError((say) => say("no_hub_in", { path: dir }));
+  if (hub === null) throw new BackupError("no_hub_in", { path: dir });
   const accepting = readAcceptRecord(dir);
   if (accepting !== null && accepting.stage !== "started") {
-    throw new BackupError((say) => say("accept_first"));
+    throw new BackupError("accept_first");
   }
   return {
     at: now.toISOString(),
@@ -222,7 +210,7 @@ export function makeBackup(
   own: string | null,
   now: Date = new Date(),
 ): string {
-  if (readHub(dir) === null) throw new BackupError((say) => say("no_hub"));
+  if (readHub(dir) === null) throw new BackupError("no_hub");
   const content = contentOf(dir, own, now);
   const kdf: Kdf = {
     ...{ name: "scrypt", N: KDF_N, r: KDF_R, p: KDF_P },
@@ -247,7 +235,7 @@ function keyOf(passphrase: string, kdf: Kdf): Buffer {
   try {
     return deriveKey(asMeant(passphrase), kdf);
   } catch (e) {
-    throw e instanceof KdfError ? new BackupError((say) => say("scrypt", { why: e.message })) : e;
+    throw e instanceof KdfError ? new BackupError("scrypt", { why: e.message }) : e;
   }
 }
 
@@ -271,7 +259,7 @@ export function openBackup(text: string, passphrase: string): Backup {
   const data = bytesOf(f["ciphertext"]);
   const kdf = f["kdf"];
   if (typeof f["version"] === "number" && f["version"] > 1) {
-    throw new BackupError((say) => say("newer"));
+    throw new BackupError("newer");
   }
   if (
     f["version"] !== 1 ||
@@ -280,7 +268,7 @@ export function openBackup(text: string, passphrase: string): Backup {
     data === null ||
     data.length <= TAG_BYTES
   ) {
-    throw new BackupError((say) => say("no_backup"));
+    throw new BackupError("no_backup");
   }
   const key = keyOf(passphrase, kdf);
   let plain: Buffer;
@@ -290,7 +278,7 @@ export function openBackup(text: string, passphrase: string): Backup {
     decipher.setAuthTag(data.subarray(-TAG_BYTES));
     plain = Buffer.concat([decipher.update(data.subarray(0, -TAG_BYTES)), decipher.final()]);
   } catch {
-    throw new BackupError((say) => say("not_opened"));
+    throw new BackupError("not_opened");
   } finally {
     key.fill(0);
   }
@@ -317,7 +305,7 @@ type Unusable =
 
 /** What was inside, checked: whoever knows a passphrase can write a file that opens with it. */
 function checked(c: unknown): Backup {
-  const bad = (key: Unusable) => new BackupError((say) => say(key));
+  const bad = (key: Unusable) => new BackupError(key);
   if (!isObject(c) || !isObject(c["hub"])) throw bad("holds_no_hub");
   const hub = c["hub"] as unknown as HubFile;
   const at = new Date(typeof c["at"] === "string" ? c["at"] : Number.NaN);
@@ -343,7 +331,7 @@ function checked(c: unknown): Backup {
   }
   if (der === null) throw bad("no_certificate");
   const problem = certificateProblem(der);
-  if (problem !== null) throw new BackupError((say) => say("bad_certificate", { why: problem }));
+  if (problem !== null) throw new BackupError("bad_certificate", { why: problem });
   if (fingerprintOf(der) !== hub.certificate?.fingerprint) {
     throw bad("other_certificate");
   }
@@ -354,7 +342,7 @@ function checked(c: unknown): Backup {
   const mine = hubSchema();
   if ((["core", "lan", "relay"] as const).some((k) => schema[k] > mine[k])) {
     const version = seen(c["batolin"]);
-    throw new BackupError((say) => say("newer_by", { version }));
+    throw new BackupError("newer_by", { version });
   }
   if (control === null) throw bad("no_state");
   const db = new DatabaseSync(":memory:");

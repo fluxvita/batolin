@@ -10,9 +10,11 @@ import type { CommandContext } from "../../src/cli/command.ts";
 import { refuseUnfinished } from "../../src/cli/commands/hub-remove.ts";
 import { hubRestoreHooks, restoredLines } from "../../src/cli/commands/hub-restore.ts";
 import { inARow, type Language } from "../../src/cli/words/catalogue.ts";
+import { saysWhy } from "../../src/cli/words/hub-backup.ts";
 import * as catalogue from "../../src/cli/words/hub-restore.ts";
 import type { AdvisedError } from "../../src/client.ts";
 import { type AcceptRecord, writeAcceptRecord } from "../../src/hub/lan/accept-record.ts";
+import { BackupError } from "../../src/hub/lan/backup-says.ts";
 import { type HubStatus, hubDir } from "../../src/hub/lan/control.ts";
 import { VERSION } from "../../src/version.ts";
 import { Sandbox } from "../helpers.ts";
@@ -209,6 +211,18 @@ it("a hand-over under way: refused in the person's language", (t) => {
   const [zh, how] = said("zh", null);
   assert.match(zh ?? "", /^这台电脑正在接收一个中枢（P{22}，committing）：什么都没有变$/);
   assert.match(how ?? "", /^最后一步已经发出去/);
+});
+
+// Fails if what the hub's own code refuses is said in English on a Chinese terminal, or with what it
+// is about left out.
+it("a backup of no use: refused in the person's language", async (t) => {
+  const p = place(t);
+  writeFileSync(p.files.pass, "not the passphrase it has\n", { mode: 0o600 });
+  const { err } = await p.run([], { BATOLIN_LANG: "zh", NO_COLOR: "1" }, true);
+  assert.match(err, /^batolin: 这不是这份备份的口令，或者文件被改过$/m);
+  const newer = new BackupError("newer_by", { version: "9.0.0" });
+  assert.match(newer.message, /newer batolin \(9\.0\.0\)/);
+  assert.match(saysWhy(newer, "zh"), /更新的 batolin（9\.0\.0）/);
 });
 
 // Fails if a screen changed in either language and nobody read the two side by side; if one has a

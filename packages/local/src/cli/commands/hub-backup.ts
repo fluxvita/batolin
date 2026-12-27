@@ -11,13 +11,13 @@ import { readDeviceKey } from "../../device-key.ts";
 import { createOwnFile, openOwnFile, readOwnFile, syncDirectory } from "../../files.ts";
 import {
   ASKED_BACK,
-  BackupError,
   makeBackup,
   newBackupPassphrase,
   openBackup,
   ownPassphraseProblem,
   writtenDown,
 } from "../../hub/lan/backup.ts";
+import { BackupError } from "../../hub/lan/backup-says.ts";
 import { readHubFile } from "../../hub/lan/hub-data.ts";
 import { writeLastBackup } from "../../hub/lan/last-backup.ts";
 import { readLine } from "../asking.ts";
@@ -25,7 +25,7 @@ import { type Command, type CommandContext, EXIT, UsageError } from "../command.
 import { askPassphrase } from "../passphrase.ts";
 import { visible } from "../picker.ts";
 import type { Language } from "../words/catalogue.ts";
-import { backupWords } from "../words/hub-backup.ts";
+import { backupWords, saysWhy } from "../words/hub-backup.ts";
 import { interactive, operatorHubDir } from "./hub.ts";
 
 /** Replaced by tests: whether there is a person, and what they type. */
@@ -116,8 +116,8 @@ async function passphraseOf(
     file,
   });
   if (passphrase === null) return null;
-  const problem = ownPassphraseProblem(passphrase, language);
-  if (problem !== null) throw new UsageError(problem);
+  const problem = ownPassphraseProblem(passphrase);
+  if (problem !== null) throw new UsageError(saysWhy(problem, language));
   return { passphrase, made: false };
 }
 
@@ -133,7 +133,8 @@ function sealed(dir: string, passphrase: string, language: Language): string {
   try {
     return makeBackup(dir, passphrase, ownDevice(dirname(dir), readHubFile(dir)?.network_id));
   } catch (err) {
-    if (err instanceof BackupError) throw new AdvisedError("not_allowed", err.why(language), []);
+    if (err instanceof BackupError)
+      throw new AdvisedError("not_allowed", saysWhy(err, language), []);
     throw err;
   }
 }

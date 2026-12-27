@@ -1,9 +1,13 @@
 // The words of `batolin hub backup`, and why a hub cannot be backed up or a backup not be used,
 // which `batolin hub restore` says too (hub/lan/backup.ts).
 
+import { BACKUP_SAYS, type BackupError } from "../../hub/lan/backup-says.ts";
 import { type Chinese, type English, type Language, speaker } from "./catalogue.ts";
 
 export const en = {
+  // What the hub's own code refuses, by the same keys.
+  ...BACKUP_SAYS,
+
   which_file: "which file? batolin hub backup <file>",
   unexpected: "unexpected argument {given}",
   shown:
@@ -24,33 +28,6 @@ export const en = {
   one_of: "--own-passphrase is typed, --passphrase-file is read: give one of them",
   no_terminal:
     "not in a terminal, where the passphrase would be shown: give one of your own in a file only you can read, with --passphrase-file <path>",
-  too_short: "a backup's passphrase is at least {count} characters",
-  too_long: "a passphrase is at most {count} characters",
-
-  no_hub: "there is no hub on this computer to back up",
-  no_hub_in: "there is no hub in {path}",
-  handing_over: "the hub is being handed over: back it up once that has ended",
-  handed_over: "the hub was handed over: back it up on the computer that has it now",
-  accept_first: "a hand-over to this computer is not finished: batolin hub accept first",
-  not_whole: "the hub's storage refers to what it does not have: not backed up",
-  scrypt: "the passphrase could not be worked on: {why}",
-
-  newer: "the backup was made by a newer batolin: upgrade this one first",
-  newer_by: "the backup was made by a newer batolin ({version}): upgrade this one first",
-  no_backup: "this is not a backup of a batolin hub",
-  not_opened: "that is not this backup's passphrase, or the file was changed",
-  holds_no_hub: "the backup cannot be used: it does not hold a hub",
-  no_time: "the backup cannot be used: it does not say when it was made, or by which batolin",
-  no_device: "the backup cannot be used: it does not say which device had the hub",
-  no_network: "the backup cannot be used: it names no network",
-  bad_epoch: "the backup cannot be used: its epoch is not one",
-  no_listen: "the backup cannot be used: it does not say where the hub listened",
-  bad_certificate: "the backup cannot be used: its certificate: {why}",
-  no_certificate: "the backup cannot be used: it has no certificate",
-  other_certificate: "the backup cannot be used: its certificate is not the hub's",
-  other_key: "the backup cannot be used: its private key is not the certificate's",
-  no_state: "the backup cannot be used: its state is not there",
-  bad_state: "the backup cannot be used: its state is not whole",
 } as const satisfies Record<string, English>;
 
 export const zh: Chinese<typeof en> = {
@@ -110,3 +87,7 @@ export const zh: Chinese<typeof en> = {
 
 /** Says these texts in `language`. */
 export const backupWords = (language: Language) => speaker(en, zh, language);
+
+/** Why the hub refused, as it carries it, in `language`. */
+export const saysWhy = (e: BackupError, language: Language): string =>
+  (backupWords(language) as (key: string, given: object) => string)(e.why, e.given);

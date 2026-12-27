@@ -16,7 +16,8 @@ import { deviceKey } from "../../device-key.ts";
 import { prepareHome, resolveHome } from "../../home.ts";
 import { LAN_NAME } from "../../hub/lan/account-name.ts";
 import { parseListen } from "../../hub/lan/addresses.ts";
-import { type Backup, BackupError, hubPutAside, openBackup } from "../../hub/lan/backup.ts";
+import { type Backup, hubPutAside, openBackup } from "../../hub/lan/backup.ts";
+import { BackupError, RestoreError } from "../../hub/lan/backup-says.ts";
 import { fingerprintOf } from "../../hub/lan/certificate.ts";
 import { type HubStatus, hubStatus, spawnHub } from "../../hub/lan/control.ts";
 import { isSetAside } from "../../hub/lan/hand-back.ts";
@@ -28,7 +29,7 @@ import { discover } from "../../hub/lan/mdns/service.ts";
 import { madeFrom, movedAddressProblem } from "../../hub/lan/moved.ts";
 import { observeHub } from "../../hub/lan/observe.ts";
 import { type RemovedUser, removedWith, type UserRemoveParams } from "../../hub/lan/removal.ts";
-import { installRestored, RestoreError, restoreHub } from "../../hub/lan/restore.ts";
+import { installRestored, restoreHub } from "../../hub/lan/restore.ts";
 import { listenErrorNow } from "../../local/hub-accept.ts";
 import { quoted } from "../../names.ts";
 import { BUSY_TIMEOUT_MS } from "../../sqlite.ts";
@@ -42,7 +43,8 @@ import { visible } from "../picker.ts";
 import { removedText } from "../user-remove-page.ts";
 import { inARow, type Language, ours } from "../words/catalogue.ts";
 import { hubWords } from "../words/hub.ts";
-import { restoreWords } from "../words/hub-restore.ts";
+import { saysWhy } from "../words/hub-backup.ts";
+import { restoreSaysWhy, restoreWords } from "../words/hub-restore.ts";
 import {
   chooseListen,
   connectHere,
@@ -120,9 +122,8 @@ export const hubRestore: Command = {
         ctx.stderr.write(`batolin: ${say("nothing_changed")}\n`);
         return EXIT.ok;
       }
-      if (err instanceof BackupError || err instanceof RestoreError) {
-        throw refused(err.why(language));
-      }
+      if (err instanceof BackupError) throw refused(saysWhy(err, language));
+      if (err instanceof RestoreError) throw refused(restoreSaysWhy(err, language));
       throw err;
     }
   },
