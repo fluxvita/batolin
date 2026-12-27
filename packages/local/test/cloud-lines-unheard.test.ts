@@ -91,3 +91,28 @@ test("no hub any more: known, and told of", (t) => {
   ]);
   assert.deepEqual(now("team", "ops"), [false, false]);
 });
+
+// Fails if one hub's list, or this computer's leaving it, makes known what another hub has not said
+// (0043): a seat in a sandbox would be let write to a line others may be on.
+test("two hubs: what one says is of its own lines", (t) => {
+  const { lines, now, told } = rig(t);
+  const second = lines.of("second");
+  second.claim(A, "dev-2");
+  second.setJoined(["docs"]);
+  lines.of("").claim(B, "dev-1");
+  assert.deepEqual(now("team", "ops"), [null, null]);
+  told.length = 0;
+  second.listHeard();
+  assert.deepEqual([now("team", "ops"), told], [[null, null], []]);
+  assert.deepEqual([second.isUnheard("team"), lines.of("").isUnheard("team")], [false, true]);
+  second.claim(C, "dev-2");
+  assert.deepEqual(now("team", "docs"), [null, null]);
+  lines.of("").listHeard();
+  assert.deepEqual(now("team", "docs"), [false, null], "each by its own hub's word");
+  second.clear();
+  assert.deepEqual(now("docs"), [false]);
+  lines.of("").setJoined(["team"]);
+  lines.of("").claim(C, "dev-1");
+  second.clear();
+  assert.deepEqual(now("team"), [null], "left the one: nothing is known of the other's");
+});
