@@ -278,8 +278,8 @@ export function forgetUser(
 }
 
 /**
- * An account that a person says was removed since the backup a hub is restored from (decision 0052):
- * removed again, as `p` showed it, in the caller's transaction, before that hub is ever started.
+ * An account that a person says was removed since the backup a hub is restored from (decision
+ * 0052): removed again, as `p` showed it, in the caller's transaction, before that hub is ever started.
  */
 export function removeAgain(
   db: DatabaseSync,

@@ -49,7 +49,8 @@ export const BACKED_UP: ReadonlySet<string> = new Set([
   ...["lines", "line_rules", "collaborators", "device_lines", "removed_lines", "versions_floor"],
   ...["names", "name_holders", "name_holds", "subscriptions"],
   ...["user_notices", "notice_counters", "device_notice_cursors", "notices_numbering"],
-  // The invitations and what they open, who knows whose computers, the names not given again (0053).
+  // The invitations and what they open, who knows whose computers, and the names not given again
+  // (0053).
   ...["invites", "lan_invite_opens", "lan_known_devices", "lan_kept_names"],
   // Each device's batolin, for the restore to say which are too old for it; it is dropped there.
   "lan_device_schemas",
