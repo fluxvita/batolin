@@ -252,7 +252,7 @@ describe("a hub made again from its backup, every part a process of its own", {
     await box.ok(["hub", "stop"]);
     const argv = ["hub", "restore", file, "--backup-passphrase-file", pass, "--same-user"];
     argv.push("--passphrase-file", own, "--listen", `${LAN}:${port}`);
-    argv.push("--old-computer", "kept", "--old-hub-gone");
+    argv.push("--old-computer", "kept", "--old-hub-gone", "--removed-user", "lan:zoe");
     const hubs = () =>
       readdirSync(spare.home)
         .filter((f) => f.startsWith("hub"))
@@ -277,6 +277,12 @@ describe("a hub made again from its backup, every part a process of its own", {
         }
       });
     }
+    await all.step("one more thing asked for: refused, not left out", async () => {
+      const r = await spare.cli([...argv, "--revoke", "laptop"]);
+      assert.notEqual(r.code, 0);
+      assert.match(r.all, /device "laptop" revoked is not done in it: nothing was changed/);
+      assert.equal((await spare.json<{ running: boolean }>(["hub", "status"])).running, false);
+    });
     await all.step("the same once more: it runs, and laptop follows", async () => {
       const made = JSON.parse(readFileSync(join(spare.home, "hub", "hub.json"), "utf8")) as {
         certificate: { fingerprint: string };
