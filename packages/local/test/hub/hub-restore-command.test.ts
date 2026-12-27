@@ -394,8 +394,8 @@ describe("batolin hub restore, before anything is changed", () => {
     assert.match(await said("lan:bob"), /Removed again, before the hub starts:\n.*lan:bob/);
   });
 
-  // Fails if what is asked for of a hub that is restored already is left out without a word, or what
-  // is done in it is taken for not done: a restore cut short could not be finished then.
+  // Fails if what is asked for of a hub that is restored already is left out without a word, or
+  // what is done in it is taken for not done: a restore cut short could not be finished then.
   it("restored already, and not running: what is not done in it is said, nothing started", async (t) => {
     const [bobs, mine, box] = ["B", "C", "D"].map((c) => c.repeat(43)) as [string, string, string];
     const p = place(t, (db) => {

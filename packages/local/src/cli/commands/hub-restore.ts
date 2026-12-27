@@ -354,8 +354,8 @@ export function notDone(dir: string, backup: Backup, values: Record<string, unkn
 }
 
 /**
- * What restoredHere found is started, when nothing that was asked for is missing in it; else refused
- * with nothing changed, not left out without a word.
+ * What restoredHere found is started, when nothing that was asked for is missing in it; else
+ * refused with nothing changed, not left out without a word.
  */
 async function finish(
   ctx: CommandContext,
