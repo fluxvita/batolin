@@ -250,7 +250,7 @@ Proposal pppppppppppppppppppppp: invite.accept
   lan:bob sees your account's name, and your seats there with their state; of other people's seats you see only those opened between them and yours, by name and state
   nobody's seats and yours can write to each other yet. lan:bob can allow that later, and let such messages wake your sessions, WITHOUT ASKING YOU AGAIN
   you can leave at any time: batolin line leave ops
-  the computer "laptop" has a line "ops" of its own already, so it does NOT take part: that one stays as it is, with its seats and messages
+  the computer "laptop" has a line "ops" of its own already, so it does NOT take part yet: its seats and messages stay as they are
 proposal pppppppppppppppppppppp, invite.accept
 
 # user.remove: a person removed, with lines, on lines of others, whose name is kept

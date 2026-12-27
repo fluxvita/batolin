@@ -9,6 +9,7 @@ import type { WaitingInvite, WaitingOpening } from "../../cloud/waiting-invites.
 import { LAN_NAME } from "../../hub/lan/account-name.ts";
 import { table } from "../../render.ts";
 import { readLine, terminalOf, yesNoIn } from "../asking.ts";
+import { comingAlong } from "../coming-along.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { confirmPage } from "../confirm-page.ts";
 import {
@@ -29,6 +30,7 @@ import { type Submitted, showable, waitForProposal } from "../proposal-wait.ts";
 import { inARow, type Language, ours } from "../words/catalogue.ts";
 import { confirmWords } from "../words/confirm.ts";
 import { invitedWords } from "../words/invited.ts";
+import { linesWords } from "../words/lines.ts";
 import { personWords } from "../words/person.ts";
 
 /** What a hub of an earlier batolin answers: it knows neither the kinds nor the operations. */
@@ -326,7 +328,7 @@ export const inviteAccept: Command = {
       submitted,
       passphraseFile: values["passphrase-file"],
       what: "accepting",
-      done: joins ? takesPart(line, invite.prefix, out) : doesNot(line, out),
+      done: joins ? takesPart(line, invite.prefix, out) : await doesNot(ctx, invite, out),
       failed: notAccepted(invite, language),
     });
   },
@@ -411,7 +413,7 @@ export async function askAboutInvites(
       const answer = await decideWith(d, id, content, kind, passphrase, language);
       if (!yes) write(say("left", of(i)));
       else if (answer["state"] === "confirmed") {
-        write(joins ? takesPart(i.line, i.prefix, language) : doesNot(i.line, language));
+        write(joins ? takesPart(i.line, i.prefix, language) : await doesNot(ctx, i, language));
       } else {
         const reason = String(answer["reason"]);
         throw new Error(
@@ -434,10 +436,22 @@ const takesPart = (line: string, prefix: string, language: Language) => {
   return `${say("takes_part", given)}\n${say("to_start", given)}`;
 };
 
-const doesNot = (line: string, language: Language) => {
+/** With the seats that would not go along: their names are not the person's there (5.11). */
+async function doesNot(ctx: CommandContext, i: WaitingInvite, language: Language): Promise<string> {
   const say = invitedWords(language);
-  return `${say("not_here", { line })}\n${say("see_there", { line })}`;
-};
+  const seats = ((await comingAlong(ctx, i.line))?.names ?? []).filter((n) => n.kind === "seat");
+  const stay = seats.map((n) => n.name).filter((n) => !n.startsWith(i.prefix));
+  return [
+    say("not_here", { line: i.line, user: visible(i.inviter) }),
+    ...(stay.length === 0
+      ? []
+      : [
+          linesWords(language)("not_by_prefix", {
+            ...{ prefix: visible(i.prefix), names: inARow(stay, language) },
+          }),
+        ]),
+  ].join("\n");
+}
 
 /**
  * What an invitation opens, asked of a person at a terminal (4.13): none of their seats by default,

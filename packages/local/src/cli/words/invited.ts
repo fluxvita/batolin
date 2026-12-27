@@ -23,9 +23,8 @@ export const en = {
   takes_part:
     "you take part in {line}, with this computer. A session joins it with a name that begins with {prefix}: batolin join {line}:{prefix}<name>",
   to_start: "For batolin to start one itself: btl seat add {line}:{prefix}<name>",
-  not_here: "you take part in {line}, but this computer does not: it has a line {line} of its own.",
-  see_there:
-    "See what is on that line: batolin line show {line}. Once this computer has no line of that name any more: batolin device lines add {line}. Or run that on another computer of yours.",
+  not_here:
+    "you take part in the line {line}, but this computer does not yet: it has a line {line} of its own. To have it take part, with the seats on it: batolin device lines add {line}. {user} then sees them, by name and state. What is on it: batolin line show {line}",
 } as const;
 
 export const zh: Chinese<typeof en> = {
@@ -62,12 +61,8 @@ export const zh: Chinese<typeof en> = {
   ],
   to_start: ["8a416415", "要让 batolin 自己启动一个会话：btl seat add {line}:{prefix}<name>"],
   not_here: [
-    "5c97bc1a",
-    "你参加了 line {line}，但是这台电脑没有参加：它有一条自己的 line {line}。",
-  ],
-  see_there: [
-    "336348c0",
-    "看那条 line 上有什么：batolin line show {line}。这台电脑上没有同名的 line 之后，再执行 batolin device lines add {line}。也可以在你的另一台电脑上执行它。",
+    "9c5a4737",
+    "你参加了 line {line}，但这台电脑还没有：它有一条自己的 line {line}。要让它带着上面的席位参加：batolin device lines add {line}，之后 {user} 看得到这些席位的名字和状态。先看上面有什么：batolin line show {line}",
   ],
 };
 

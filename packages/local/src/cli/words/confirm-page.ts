@@ -109,7 +109,7 @@ export const en = {
   accept_here:
     "this computer, {device}, takes part in the line; another of yours: batolin device lines add {line}, there",
   accept_not_here:
-    "the computer {device} has a line {line} of its own already, so it does NOT take part: that one stays as it is, with its seats and messages",
+    "the computer {device} has a line {line} of its own already, so it does NOT take part yet: its seats and messages stay as they are",
 
   account_goes:
     "FOR GOOD: remove the account {user} from this LAN hub. This cannot be undone, and {user} is not asked",
@@ -347,8 +347,8 @@ export const zh: Chinese<typeof en> = {
     "这台电脑 {device} 会参加这条 line；要让你的另一台也参加，在那台上执行 batolin device lines add {line}",
   ],
   accept_not_here: [
-    "22d6cc36",
-    "电脑 {device} 上已经有一条自己的 line {line}，所以它不参加：原来那条照旧，席位和消息都不变",
+    "ee851447",
+    "电脑 {device} 上已经有一条自己的 line {line}，所以它先不参加：席位和消息都不变",
   ],
 
   account_goes: ["bf48e3cf", "撤不回：从这个局域网中枢上永久删掉账号 {user}，也不会先问对方"],

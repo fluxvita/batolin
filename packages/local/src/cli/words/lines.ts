@@ -23,6 +23,9 @@ export const en = {
   change_first:
     "To change them, do not confirm this: run batolin line describe {line}, then share it again.",
   seats_along: "its seats here go on {at} too: {names}",
+  // On another person's line (5.11): a name that does not begin with one's prefix there.
+  not_by_prefix:
+    "these do not go along, as their names do not begin with {prefix}: {names}. Once this computer takes part they are no seats here either: their sessions go on without one, and messages that wait for them are DROPPED",
   sources_along: "its sources here go on {at} too: {names}",
   not_by_rules:
     "not registered by the rules of {line} as they are, and can send nothing there: {names} (list each in sources, and bind it to this device, {device}, in devices)",
@@ -37,6 +40,8 @@ export const en = {
     "{line} is on {at} (confirmed); this device takes part in it once its local process hears of it",
   registered: "registered on {at}: {count} ({names})",
   not_registered: "not registered on {at}: {kind} {name}: {why}",
+  stayed:
+    "no seats of {line} any more, as their names do not begin with {prefix}: {names}. Messages that waited for them are dropped, and their senders told. For a seat there, take another name: batolin join {line}:{prefix}<name>",
   no_answer: "no answer yet (batolin doctor says how it stands)",
   kind_seat: "seat",
   kind_source: "source",
@@ -75,6 +80,10 @@ export const zh: Chinese<typeof en> = {
     "想先改，这次就不要确认：执行 batolin line describe {line} 改好，再共享一次。",
   ],
   seats_along: ["b6e89692", "它在这台电脑上的席位也会登记到{at}：{names}"],
+  not_by_prefix: [
+    "b6d36aee",
+    "这些不会一起参加，因为名字不以 {prefix} 开头：{names}。注意：这台电脑参加以后，它们在这里也不再是席位，会话照常，等着它们的消息会丢掉",
+  ],
   sources_along: ["22914d7e", "它在这台电脑上的来源也会登记到{at}：{names}"],
   not_by_rules: [
     "4ee1d3ee",
@@ -95,6 +104,10 @@ export const zh: Chinese<typeof en> = {
   ],
   registered: ["bf961e2c", "已在{at}登记 {count} 个（{names}）"],
   not_registered: ["63a488b1", "没有在{at}登记：{kind} {name}：{why}"],
+  stayed: [
+    "e2ce0c59",
+    "这些不再是 line {line} 上的席位，因为名字不以 {prefix} 开头：{names}。等着它们的消息丢掉了，也告诉了发件方。要在那里有席位，另用一个名字：batolin join {line}:{prefix}<name>",
+  ],
   no_answer: ["d7688aa5", "还没有答复（进展看 batolin doctor）"],
   kind_seat: ["5d2c13d6", "席位"],
   kind_source: ["41cf6794", "来源"],

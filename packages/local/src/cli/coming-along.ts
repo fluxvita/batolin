@@ -6,6 +6,7 @@ import { boundDevice, type Rules } from "@fluxvita/batolin-protocol/rules.ts";
 import type { Client } from "../client.ts";
 import type { Registering } from "../cloud/existing.ts";
 import type { CommandContext } from "./command.ts";
+import { visible } from "./picker.ts";
 import type { WaitDeps } from "./proposal-wait.ts";
 import { inARow, type Language } from "./words/catalogue.ts";
 import { linesWords } from "./words/lines.ts";
@@ -76,11 +77,15 @@ export function willComeAlong(
   language: Language,
   rules: Rules | null = null,
   device: string | null = null,
+  // On another person's line: this person's prefix there. No other seat is registered (5.11).
+  prefix: string | null = null,
 ): string[] {
   if (along === null) return [];
   const say = linesWords(language);
   const row = (names: string[]) => inARow(names, language);
-  const seats = list(along.names, "seat");
+  const all = list(along.names, "seat");
+  const seats = all.filter((s) => prefix === null || s.startsWith(prefix));
+  const stay = all.filter((s) => !seats.includes(s));
   const sources = list(along.names, "source");
   // Those the rules do not let register are told apart, not among those that go along.
   const not =
@@ -90,6 +95,9 @@ export function willComeAlong(
   const go = sources.filter((s) => !not.includes(s));
   const out = [];
   if (seats.length > 0) out.push(say("seats_along", { at, names: row(seats) }));
+  if (stay.length > 0) {
+    out.push(say("not_by_prefix", { prefix: visible(prefix ?? ""), names: row(stay) }));
+  }
   if (go.length > 0) out.push(say("sources_along", { at, names: row(go) }));
   if (not.length > 0) {
     out.push(say("not_by_rules", { line, names: row(not), device: String(device) }));
@@ -148,14 +156,36 @@ async function refused(
 }
 
 /** The lines that say what came of them. */
-export function cameAlongText(came: CameAlong, at: string, language: Language): string[] {
+export function cameAlongText(
+  came: CameAlong,
+  at: string,
+  language: Language,
+  // On another person's line: which it is, and this person's prefix there.
+  guest: { line: string; prefix: string } | null = null,
+): string[] {
   const say = linesWords(language);
   const out = [];
   if (came.registered.length > 0) {
     const count = String(came.registered.length);
     out.push(say("registered", { at, count, names: inARow(came.registered, language) }));
   }
+  // Refused for their names alone: told in words, with what to do.
+  const stayed = came.not_registered.filter(
+    (n) =>
+      guest !== null &&
+      n.kind === "seat" &&
+      n.reason === "not_allowed" &&
+      !n.name.startsWith(guest.prefix),
+  );
+  if (guest !== null && stayed.length > 0) {
+    const names = inARow(
+      stayed.map((n) => n.name),
+      language,
+    );
+    out.push(say("stayed", { line: guest.line, prefix: visible(guest.prefix), names }));
+  }
   for (const n of came.not_registered) {
+    if (stayed.includes(n)) continue;
     const kind = n.kind === "seat" || n.kind === "source" ? say(`kind_${n.kind}`) : String(n.kind);
     const why = n.reason === "no_answer" ? say("no_answer") : n.reason;
     out.push(say("not_registered", { at, kind, name: n.name, why }));

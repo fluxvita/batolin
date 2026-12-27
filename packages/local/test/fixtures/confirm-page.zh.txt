@@ -250,7 +250,7 @@
   lan:bob 看得到你的账号名，和你在那里的席位及其状态；别人的席位，你只看得到和你的席位之间放开了的那些：名字和状态
   现在，任何人的席位都不能和你的互相发消息。注意：以后 lan:bob 可以放开，也可以让这些消息叫醒你的会话，不会再问你
   你随时可以退出：batolin line leave ops
-  电脑 "laptop" 上已经有一条自己的 line "ops"，所以它不参加：原来那条照旧，席位和消息都不变
+  电脑 "laptop" 上已经有一条自己的 line "ops"，所以它先不参加：席位和消息都不变
 提案 pppppppppppppppppppppp，invite.accept
 
 # user.remove: a person removed, with lines, on lines of others, whose name is kept

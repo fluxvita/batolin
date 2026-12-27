@@ -129,9 +129,10 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     all.done();
   });
 
-  // Fails if a line of her own of that name is touched: joined, its seats outside the prefix would
-  // go, their messages with them (5.0).
-  it("a line of that name on her computer: left as it is, whenever it was made", {
+  // Fails if a line of her own of that name is touched by accepting: her seats there would be seen by
+  // another unasked; if she is told to have it go, and her seats and messages with it (#985); or if,
+  // taken along when she says so, she is not told before of a seat that goes, and its messages.
+  it("a line of that name on her computer: left as it is, and taken along when she says so", {
     timeout: 240_000,
   }, async (t) => {
     const all = devices(t);
@@ -162,6 +163,7 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
           type: async () => {
             await laptop.ok(["line", "init", "team"]);
             await seat(laptop, "ops");
+            await seat(laptop, "alice-qa");
             const writer = await seat(laptop, "writer");
             await laptop.ok(["send", "ops", "-", "--line", "team"], {
               ...writer,
@@ -177,14 +179,25 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     assert.match(late.stderr, /not accepted: this computer has a line team of its own since/);
     assert.ok(before !== null);
     const { seats, queued, lines } = before as Awaited<ReturnType<typeof own>>;
-    assert.deepEqual([[...seats].sort(), queued, lines], [["ops", "writer"], ["keep me"], []]);
+    assert.deepEqual(
+      [[...seats].sort(), queued, lines],
+      [["alice-qa", "ops", "writer"], ["keep me"], []],
+    );
     assert.deepEqual(await own(), before);
     assert.equal((await invites(laptop)).received.length, 1, "still there to accept");
 
     // Again: the person takes part, this computer does not.
     const without = await laptop.ok(["invite", "accept", "team"], { answers: MINE });
     assert.match(without.stderr, /"laptop" has a line "team" of its own already, so it does NOT/);
-    assert.match(without.stdout, /you take part in team, but this computer does not/);
+    assert.match(
+      without.stdout,
+      /you take part in the line team, but this computer does not yet: .*: batolin device lines add team\. lan:julian then sees them/,
+    );
+    assert.match(
+      without.stdout,
+      /\nthese do not go along, .* begin with alice-: ops\. .* that wait for them are DROPPED/,
+    );
+    assert.doesNotMatch(without.stdout, /no line of that name/);
     assert.deepEqual(await own(), before);
     const { collaborators } = await box.json<{ collaborators: { user: string }[] }>([
       "collaborator",
@@ -195,6 +208,28 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
       collaborators.map((c) => c.user),
       ["lan:alice"],
     );
+
+    const along = await laptop.ok(["device", "lines", "add", "team"], { answers: MINE });
+    assert.match(
+      along.stderr,
+      /its seats here go on .* too: alice-qa\nthese do not go along, .* begin with alice-: ops\. .* are DROPPED/,
+    );
+    assert.match(along.stdout, /registered on .*: 1 \(alice-qa\)/);
+    assert.match(
+      along.stdout,
+      /no seats of team any more, .* begin with alice-: ops\. .* dropped, .*: batolin join team:alice-<name>/,
+    );
+    // As it was said (5.0): let go here too, once its session is told, and what waited dropped.
+    await all.wait("ops let go, as it was said", async () =>
+      (await own()).queued.includes("keep me") ? null : true,
+    );
+    assert.deepEqual(await linesOf(laptop), ["team"]);
+    await all.wait("julian sees hers, and none of the others", async () => {
+      const there = await box.json<{ seat: string }[]>(["status", "team"]);
+      const names = there.map((s) => s.seat);
+      assert.ok(!names.includes("ops") && !names.includes("writer"), names.join());
+      return names.includes("alice-qa") ? true : null;
+    });
     all.done();
   });
 
