@@ -1,6 +1,6 @@
 # device.approve: a new device
 Proposal pppppppppppppppppppppp: device.approve
-  a new device asks to join lan:alice; compare the check code (asked for at 2027-01-15 08:00, open until 2027-01-15 08:15)
+  a new device asks to join lan:alice; compare the check code (asked for at 2026-01-15 08:00, open until 2026-01-15 08:15)
   approve it into your account
   the name it gives itself:
   │ "mini"
@@ -11,7 +11,7 @@ proposal pppppppppppppppppppppp, device.approve
 
 # device.approve: a device that joins again, somebody else's
 Proposal pppppppppppppppppppppp: device.approve
-  a device asks to join lan:bob again; compare the check code (asked for at 2027-01-15 08:00, open until 2027-01-15 08:15)
+  a device asks to join lan:bob again; compare the check code (asked for at 2026-01-15 08:00, open until 2026-01-15 08:15)
   a device of lan:bob joins again: the same device, its name, lines and confirm key kept
   the name it goes by:
   │ "mini"
@@ -23,7 +23,7 @@ proposal pppppppppppppppppppppp, device.approve
 
 # hub.handover: the hub handed over, to another account
 Proposal pppppppppppppppppppppp: hub.handover
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   hand this LAN hub over to a device of lan:bob
@@ -37,7 +37,7 @@ proposal pppppppppppppppppppppp, hub.handover
 
 # device.rejoin: a device marked to join again
 Proposal pppppppppppppppppppppp: device.rejoin
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   mark a device of lan:alice to join again, for 24 hours
@@ -49,7 +49,7 @@ proposal pppppppppppppppppppppp, device.rejoin
 
 # user.add: a person added
 Proposal pppppppppppppppppppppp: user.add
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   add the account lan:bob to this LAN hub, with a pairing code for its first device
@@ -59,7 +59,7 @@ proposal pppppppppppppppppppppp, user.add
 
 # user.add: a person added and invited at the same time
 Proposal pppppppppppppppppppppp: user.add
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   FIRST, the account:
@@ -70,14 +70,14 @@ Proposal pppppppppppppppppppppp: user.add
   AND, at the same time, the invitation:
   invite lan:bob to the line "team"
   their seats there get names that begin with "bob-"
-  they accept it on their own computer, until 2027-01-16 08:00
+  they accept it on their own computer, until 2026-01-16 08:00
   once they accept, you see their seats on this line, by name and state; their seats and yours still cannot write to each other
   lan:bob has no device yet: they see the invitation once their first one has joined
 proposal pppppppppppppppppppppp, user.add
 
 # user.add: a person given another code, a device of the last one never connected
 Proposal pppppppppppppppppppppp: user.add
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   add the account lan:bob to this LAN hub, with a pairing code for its first device
@@ -91,7 +91,7 @@ proposal pppppppppppppppppppppp, user.add
 
 # user.reset: a person's confirm keys reset
 Proposal pppppppppppppppppppppp: user.reset
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   reset the confirm keys of lan:bob: whoever uses the code can confirm everything in lan:bob's name
@@ -110,25 +110,25 @@ proposal pppppppppppppppppppppp, user.reset
 
 # invite.create: somebody without a computer invited, in place of an earlier invitation
 Proposal pppppppppppppppppppppp: invite.create
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   invite lan:bob to the line "team"
   their seats there get names that begin with "bob-"
-  they accept it on their own computer, until 2027-01-16 08:00
+  they accept it on their own computer, until 2026-01-16 08:00
   once they accept, you see their seats on this line, by name and state; their seats and yours still cannot write to each other
   lan:bob has no device yet: they see the invitation once their first one has joined
-  it takes the place of the invitation you made at 2027-01-15 05:13 (names with "b-"), which is void then
+  it takes the place of the invitation you made at 2026-01-15 05:13 (names with "b-"), which is void then
 proposal pppppppppppppppppppppp, invite.create
 
 # invite.create: somebody without a computer invited, seats to be opened that wake
 Proposal pppppppppppppppppppppp: invite.create
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   invite lan:bob to the line "team"
   their seats there get names that begin with "bob-"
-  they accept it on their own computer, until 2027-01-16 08:00
+  they accept it on their own computer, until 2026-01-16 08:00
   once they accept, you see their seats on this line, by name and state
   these seats of yours and all of theirs can write to each other: api, qa-*
   such messages WAKE sessions on both sides: your sessions use your usage, theirs use theirs
@@ -139,12 +139,12 @@ proposal pppppppppppppppppppppp, invite.create
 
 # invite.create: somebody invited with computers nobody has checked, seats opened that do not wake
 Proposal pppppppppppppppppppppp: invite.create
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   invite lan:bob to the line "team"
   their seats there get names that begin with "bob-"
-  they accept it on their own computer, until 2027-01-16 08:00
+  they accept it on their own computer, until 2026-01-16 08:00
   once they accept, you see their seats on this line, by name and state
   once they accept, these seats of yours and all of theirs can write to each other: api
   such messages do not wake a session: they come with its next turn
@@ -152,13 +152,13 @@ Proposal pppppppppppppppppppppp: invite.create
   nobody has checked yet that these computers are lan:bob's. ASK THEM FIRST, in person or by phone, not by batolin: does "batolin device list" on their computer show the same check code?
   device name:
   │ "mini"
-  its check code: 0G842-10G84, joined at 2027-01-15 05:13
+  its check code: 0G842-10G84, joined at 2026-01-15 05:13
   another code, or a computer they do not know: somebody else may have used their pairing code. Do not confirm, and tell this hub's administrator
 proposal pppppppppppppppppppppp, invite.create
 
 # invite.open: seats opened, once it is known whose computer it is
 Proposal pppppppppppppppppppppp: invite.open
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   let these seats of yours and all of lan:bob's on the line "team" write to each other: api, dev
@@ -166,13 +166,13 @@ Proposal pppppppppppppppppppppp: invite.open
   ASK lan:bob FIRST, in person or by phone, not by batolin: does "batolin device list" on their computer show this check code?
   device name:
   │ "mini"
-  its check code: 0G842-10G84, joined at 2027-01-15 05:13
+  its check code: 0G842-10G84, joined at 2026-01-15 05:13
   another code, or a computer they do not know: somebody else may have used their pairing code. Do not confirm, and tell this hub's administrator
 proposal pppppppppppppppppppppp, invite.open
 
 # invite.accept: an invitation accepted that opens seats, the computer still to be confirmed
 Proposal pppppppppppppppppppppp: invite.accept
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   accept the invitation of lan:bob to the line "ops"
@@ -188,7 +188,7 @@ proposal pppppppppppppppppppppp, invite.accept
 
 # invite.accept: an invitation accepted that opens seats at once, waking nobody
 Proposal pppppppppppppppppppppp: invite.accept
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   accept the invitation of lan:bob to the line "ops"
@@ -203,7 +203,7 @@ proposal pppppppppppppppppppppp, invite.accept
 
 # line.rules: rules that let in somebody whose computers nobody has checked
 Proposal pppppppppppppppppppppp: line.rules
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   change the rules of line "team"
@@ -211,7 +211,7 @@ Proposal pppppppppppppppppppppp: line.rules
   these rules let messages of lan:bob's through, and nobody has checked yet that these computers are theirs. ASK lan:bob FIRST, in person or by phone, not by batolin: does "batolin device list" on their computer show the same check code?
   device name:
   │ "mini"
-  its check code: 0G842-10G84, joined at 2027-01-15 05:13
+  its check code: 0G842-10G84, joined at 2026-01-15 05:13
   another code, or a computer they do not know: somebody else may have used their pairing code. Do not confirm, and tell this hub's administrator
   new rules:
     {"version":4,"rules":[{"from":[{"user":"lan:bob"}],"to":["api"],"send":true}]}
@@ -221,7 +221,7 @@ proposal pppppppppppppppppppppp, line.rules: nothing that may give more than bef
 
 # invite.revoke: an invitation taken back
 Proposal pppppppppppppppppppppp: invite.revoke
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   take back the invitation of lan:bob to the line "team": they cannot accept it any more
@@ -229,7 +229,7 @@ proposal pppppppppppppppppppppp, invite.revoke
 
 # invite.accept: an invitation accepted, this computer taking part
 Proposal pppppppppppppppppppppp: invite.accept
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   accept the invitation of lan:bob to the line "ops"
@@ -242,7 +242,7 @@ proposal pppppppppppppppppppppp, invite.accept
 
 # invite.accept: an invitation accepted, this computer having a line of that name
 Proposal pppppppppppppppppppppp: invite.accept
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   accept the invitation of lan:bob to the line "ops"
@@ -255,7 +255,7 @@ proposal pppppppppppppppppppppp, invite.accept
 
 # user.remove: a person removed, with lines, on lines of others, whose name is kept
 Proposal pppppppppppppppppppppp: user.remove
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   FOR GOOD: remove the account lan:bob from this LAN hub. This cannot be undone, and lan:bob is not asked
@@ -274,7 +274,7 @@ proposal pppppppppppppppppppppp, user.remove: the account lan:bob goes, for good
 
 # user.remove: a person removed who had nothing
 Proposal pppppppppppppppppppppp: user.remove
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   FOR GOOD: remove the account lan:bob from this LAN hub. This cannot be undone, and lan:bob is not asked
@@ -291,7 +291,7 @@ proposal pppppppppppppppppppppp, user.remove: the account lan:bob goes, for good
 
 # device.revoke: a device revoked
 Proposal pppppppppppppppppppppp: device.revoke
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   revoke a device, for good:
@@ -304,7 +304,7 @@ proposal pppppppppppppppppppppp, device.revoke
 
 # device.revoke: a device with a long name, one that tries to pass for the page
 Proposal pppppppppppppppppppppp: device.revoke
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   revoke a device, for good:
@@ -319,7 +319,7 @@ proposal pppppppppppppppppppppp, device.revoke
 
 # line.create: a line shared with rules of its own
 Proposal pppppppppppppppppppppp: line.create
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   create line "team"; what its rules give by name:
@@ -337,7 +337,7 @@ proposal pppppppppppppppppppppp, line.create
 
 # line.create: its hub bound to a device
 Proposal pppppppppppppppppppppp: line.create
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   create line "team"; what its rules give by name:
@@ -349,7 +349,7 @@ proposal pppppppppppppppppppppp, line.create
 
 # line.create: a line shared with the default rules
 Proposal pppppppppppppppppppppp: line.create
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   create line "team" with the default rules (this batolin's): any device may register any seat name, seats may write to each other, no source publishes
@@ -358,7 +358,7 @@ proposal pppppppppppppppppppppp, line.create
 
 # line.create: a line whose rules give nothing by name
 Proposal pppppppppppppppppppppp: line.create
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   create line "team"; what its rules give by name:
@@ -369,7 +369,7 @@ proposal pppppppppppppppppppppp, line.create
 
 # line.create: a line whose rules do not read
 Proposal pppppppppppppppppppppp: line.create
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   create line "team"; what its rules give by name:
@@ -380,7 +380,7 @@ proposal pppppppppppppppppppppp, line.create
 
 # line.rules: rules that may give more
 Proposal pppppppppppppppppppppp: line.rules
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   change the rules of line "team"
@@ -409,7 +409,7 @@ proposal pppppppppppppppppppppp, line.rules: 12 changes that MAY GIVE MORE THAN 
 
 # line.rules: names widened
 Proposal pppppppppppppppppppppp: line.rules
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   change the rules of line "team"
@@ -423,7 +423,7 @@ proposal pppppppppppppppppppppp, line.rules: 1 change that MAY GIVE MORE THAN BE
 
 # line.rules: rules that give no more
 Proposal pppppppppppppppppppppp: line.rules
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   change the rules of line "team"
@@ -442,7 +442,7 @@ proposal pppppppppppppppppppppp, line.rules: nothing that may give more than bef
 
 # line.rules: rules that cannot be compared
 Proposal pppppppppppppppppppppp: line.rules
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   change the rules of line "team"
@@ -455,7 +455,7 @@ proposal pppppppppppppppppppppp, line.rules: the rules cannot be compared
 
 # device.lines: a device's lines
 Proposal pppppppppppppppppppppp: device.lines
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   device name:
@@ -468,7 +468,7 @@ proposal pppppppppppppppppppppp, device.lines
 
 # device.lines: a device on no line any more, none left
 Proposal pppppppppppppppppppppp: device.lines
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   device name:
@@ -481,7 +481,7 @@ proposal pppppppppppppppppppppp, device.lines
 
 # line.remove: a line removed
 Proposal pppppppppppppppppppppp: line.remove
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   REMOVE line "team", for good: its rules, its names and what waits on the hub; this cannot be undone
@@ -497,7 +497,7 @@ proposal pppppppppppppppppppppp, line.remove: line "team" goes, for good
 
 # line.remove: a line removed that nobody takes part in
 Proposal pppppppppppppppppppppp: line.remove
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   REMOVE line "team", for good: its rules, its names and what waits on the hub; this cannot be undone
@@ -507,7 +507,7 @@ proposal pppppppppppppppppppppp, line.remove: line "team" goes, for good
 
 # line.paint: a kind this batolin does not know
 Proposal pppppppppppppppppppppp: line.paint
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
   on the device named:
   │ "laptop"
   colour: "blue"

@@ -19,7 +19,7 @@ export type LauncherView =
   | { code: "requires_missing"; path: string }
   | { code: "host_untrusted"; cwd: string }
   | ({ code: "account_not_taken_in"; kind: string } & AccountNotTakenIn)
-  | { code: "no_adapter"; kind: string }
+  | { code: "no_adapter"; kind: string; command?: string }
   | { code: "host_settings_invalid"; kind: string }
   | { code: "limit_instances"; max: number }
   | { code: "limit_running"; prefix: string; max: number }
@@ -92,7 +92,7 @@ export function launcherView(reason: Reason | null): LauncherView | null {
  * Fields never in a notice (4.6, 4.14): free text from the local configuration, account
  * directories, and the adapter's account of a failed start (for the operator only).
  */
-const FREE_TEXT = new Set(["path", "cwd", "message", "wanted", "accounts"]);
+const FREE_TEXT = new Set(["path", "cwd", "message", "wanted", "accounts", "command"]);
 
 /**
  * The launcher's account for a caller that is no operator: without account directories, and without
@@ -101,7 +101,14 @@ const FREE_TEXT = new Set(["path", "cwd", "message", "wanted", "accounts"]);
 export function launcherForOthers(view: LauncherView | null): LauncherView | null {
   // Another device's seat has none, an older version's not even the key.
   if (view == null) return view;
-  const { wanted: _w, accounts: _a, message: _m, ...rest } = view as Record<string, unknown>;
+  // Nor what is installed here: the operator's to put right.
+  const {
+    wanted: _w,
+    accounts: _a,
+    message: _m,
+    command: _c,
+    ...rest
+  } = view as Record<string, unknown>;
   return rest as LauncherView;
 }
 

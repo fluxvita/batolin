@@ -3848,6 +3848,10 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor(
         '!document.getElementById("constellation-view").hidden && document.querySelector(\'#cosmos-stage [data-const-line="my-fleet"]\') !== null',
       );
+      // What needs you is counted from the messages, which are read after the island is there.
+      await cdp.waitFor(
+        '/needs? you/.test(document.querySelector(\'#cosmos-stage [data-const-line="my-fleet"]\')?.getAttribute("aria-label") ?? "")',
+      );
       const islCheck = await cdp.eval<{
         tabIndex: string | null;
         ariaLabel: string;

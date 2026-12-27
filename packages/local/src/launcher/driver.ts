@@ -388,6 +388,8 @@ export class Launcher implements AdapterListener {
    * before this process began is put together again (startEnv).
    */
   private readonly startEnvs = new Map<string, Readonly<Record<string, string>>>();
+  /** The host's command that was not found here (plan.ts): set by who starts the adapters. */
+  programMissing: (kind: string) => string | null = () => null;
   /** What waited for the seat (holds) can go now: set by who hands it over. */
   released: (line: string, seat: string) => void = () => {};
   /** The launches an adapter was told of without their environment, which was not known. */
@@ -930,6 +932,7 @@ export class Launcher implements AdapterListener {
       },
       exists: this.o.exists,
       hostReady: (kind) => this.o.adapters.online(kind),
+      programMissing: this.programMissing,
     });
 
     this.reports.clear();

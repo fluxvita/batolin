@@ -30,7 +30,15 @@ import { short } from "../names.ts";
 import { waitingOpeningLine, waitingOpenings } from "../opened.ts";
 import { visible } from "../picker.ts";
 import { blockedNote } from "../reply-blocked.ts";
-import { duration, onLine, startFailure, str, turnStopped, waitingForSession } from "../text.ts";
+import {
+  duration,
+  onLine,
+  programMissing,
+  startFailure,
+  str,
+  turnStopped,
+  waitingForSession,
+} from "../text.ts";
 import { unclaimedNameLine, unclaimedNames } from "../unclaimed-names.ts";
 import { paint, personLooks, type State, signOf } from "../waiting.ts";
 import { waitingInviteLine, waitingInvites } from "../waiting-invites.ts";
@@ -94,6 +102,7 @@ function launcherSays(o: StateObject, language: Language): string | null {
   return (
     waitingForSession(launcher, o.seat, o.line, language) ??
     startFailure(launcher, o.seat, o.line, language) ??
+    programMissing(launcher, language) ??
     launcherText(launcher)
   );
 }

@@ -71,6 +71,7 @@ export const COMMAND_NAMES: readonly string[] = [
   "probe-mark",
   "publish",
   "queue",
+  "queue drop",
   "reply",
   "rules check",
   "rules explain",
