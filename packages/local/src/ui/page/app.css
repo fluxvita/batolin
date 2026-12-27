@@ -3212,27 +3212,22 @@ button.skydive-pill:not(:disabled):active {
 }
 @keyframes bat-sheen-glide {
   0% {
-    transform: translateX(-22%);
-    opacity: 0.72;
+    opacity: 0.62;
   }
   100% {
-    transform: translateX(22%);
-    opacity: 0.95;
+    opacity: 0.96;
   }
 }
 @keyframes bat-sheen-flow {
   0% {
-    transform: translateX(-24%);
-    opacity: 0.78;
+    opacity: 0.68;
   }
   100% {
-    transform: translateX(24%);
     opacity: 1;
   }
 }
 @keyframes bat-sheen-once {
   0% {
-    transform: translateX(-34%);
     opacity: 0;
   }
   22% {
@@ -3242,18 +3237,15 @@ button.skydive-pill:not(:disabled):active {
     opacity: 0.9;
   }
   100% {
-    transform: translateX(34%);
     opacity: 0;
   }
 }
 @keyframes bat-sheen-breathe {
   0%,
   100% {
-    transform: translateX(-14%);
     opacity: 0.48;
   }
   50% {
-    transform: translateX(14%);
     opacity: 0.94;
   }
 }
@@ -5921,6 +5913,7 @@ button.skydive-pill:not(:disabled):active {
   left: 50%;
   transform: translateX(-50%);
   z-index: 46;
+  pointer-events: none;
   display: inline-flex;
   align-items: center;
   gap: 10px;
