@@ -14,24 +14,29 @@ import { newRegistrationDir, theRegistration } from "../../cloud/registrations.t
 import { createConfirmKey, readConfirmKey } from "../../confirm-key.ts";
 import { deviceKey } from "../../device-key.ts";
 import { prepareHome, resolveHome } from "../../home.ts";
+import { LAN_NAME } from "../../hub/lan/account-name.ts";
 import { type Backup, BackupError, hubPutAside, openBackup } from "../../hub/lan/backup.ts";
 import { fingerprintOf } from "../../hub/lan/certificate.ts";
 import { type HubStatus, hubStatus, spawnHub } from "../../hub/lan/control.ts";
 import { isSetAside } from "../../hub/lan/hand-back.ts";
-import type { Listen } from "../../hub/lan/hub-data.ts";
+import { type Hub, type Listen, readHub } from "../../hub/lan/hub-data.ts";
 import { keepsRemovedLinesOut, parseHubSchema } from "../../hub/lan/hub-schema.ts";
 import { certificateCode } from "../../hub/lan/join-check-code.ts";
+import { readKeptMoved } from "../../hub/lan/kept-moved.ts";
 import { discover } from "../../hub/lan/mdns/service.ts";
 import { madeFrom, movedAddressProblem } from "../../hub/lan/moved.ts";
 import { observeHub } from "../../hub/lan/observe.ts";
+import { type RemovedUser, removedWith, type UserRemoveParams } from "../../hub/lan/removal.ts";
 import { installRestored, RestoreError, restoreHub } from "../../hub/lan/restore.ts";
 import { listenProblemNow } from "../../local/hub-accept.ts";
 import { quoted } from "../../names.ts";
 import { readLine, yesNo } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
+import { accountGoes } from "../confirm-page.ts";
 import { short } from "../names.ts";
 import { askPassphrase } from "../passphrase.ts";
 import { visible } from "../picker.ts";
+import { removedText } from "../user-remove-page.ts";
 import { hubWords } from "../words/hub.ts";
 import {
   chooseListen,
@@ -127,7 +132,9 @@ async function restore(ctx: CommandContext, a: Asked): Promise<number> {
   const backup = await opened(ctx, a);
   const here = await hubStatus(dir);
   checkHere(home, dir, here, backup);
-  const { place, cloud } = memberOf(home, backup, values["stale"] === true);
+  const stale = values["stale"] === true;
+  if (!stale && restoredHere(home, dir, here, backup)) return await finish(ctx, home, dir);
+  const { place, cloud } = memberOf(home, backup, stale);
   const devices = devicesOf(backup);
   const key = deviceKey(place);
   const known = devices.find((d) => d.id === key.thumbprint);
@@ -167,9 +174,8 @@ async function restore(ctx: CommandContext, a: Asked): Promise<number> {
   }
   // One put aside is as it was when it stopped: nothing was changed on it since.
   const asks = a.putAside ? { "removed-user": [], revoke: [], ...values } : values;
-  const removed = await removedSince(ctx, accountsOf(backup), devices, asks);
-  const gone = new Set(removed.map((a) => a.user));
-  const left = devices.filter((d) => !gone.has(d.user));
+  const since = await removedSince(ctx, backup, devices, asks);
+  const left = devices.filter((d) => !since.users.has(d.user));
   const revoke = await toRevoke(ctx, left, { me: key.thumbprint, old, values: asks });
   if (!(await sameUserConfirmed(ctx, values, "en"))) return EXIT.ok;
   const where = await listenOn(ctx, backup, values["listen"] as string | undefined);
@@ -181,7 +187,8 @@ async function restore(ctx: CommandContext, a: Asked): Promise<number> {
   try {
     made = restoreHub(home, backup, {
       ...where,
-      ...{ revoke, removed: [...gone], rejoin: taken },
+      ...{ revoke, rejoin: taken },
+      ...{ removed: since.going, unknownRemoved: since.unknown },
       now,
       addressCheck: hubRestoreHooks.addressCheck,
       ...(cloud === null ? {} : { seen: statSync(join(place, CLOUD_FILE)).mtimeMs }),
@@ -206,14 +213,7 @@ async function restore(ctx: CommandContext, a: Asked): Promise<number> {
     network_id: file.network_id,
     epoch: file.epoch,
   });
-  const started = await spawnHub(home, ctx.env);
-  if (!started.ok) {
-    throw new RequestError({
-      code: "internal",
-      message: `the hub is restored, and did not start: ${started.reason}. batolin hub start starts it`,
-    });
-  }
-  await connectHere(ctx, hubWords("en"));
+  await startIt(ctx, home);
   const code = certificateCode(file.certificate.fingerprint);
   const others = left.filter(
     (d) => !d.revoked && d.id !== key.thumbprint && !revoke.includes(d.id),
@@ -222,7 +222,8 @@ async function restore(ctx: CommandContext, a: Asked): Promise<number> {
   const result = {
     ...{ state: "restored", network_id: file.network_id, epoch: file.epoch, address },
     ...{ port: file.port, fingerprint: file.certificate.fingerprint, code, put_aside: aside },
-    ...{ revoked: revoke, removed_users: removed.map((a) => a.name) },
+    ...{ revoked: revoke, names_kept: since.unknown.map((n) => `lan:${n}`) },
+    removed_users: since.going.map((g, i) => ({ account: `lan:${g.name}`, ...made.removed[i] })),
     ...{ devices: others.map(({ id, name }) => ({ id, name })) },
   };
   ctx.emit(result, () =>
@@ -233,12 +234,8 @@ async function restore(ctx: CommandContext, a: Asked): Promise<number> {
       ...(a.putAside
         ? [`${a.path} still holds the old private key: delete it once you are sure`]
         : []),
-      ...removed.map((a) => {
-        const lines = a.lines.map(visible).join(", ");
-        const owned =
-          lines === "" ? "" : `, and so are its lines, with nobody to manage them: ${lines}`;
-        return `Every device of lan:${visible(a.name)} is revoked. The account itself is still there${owned}. This batolin cannot remove an account`;
-      }),
+      ...since.going.flatMap((g, i) => removedText({ ...g }, made.removed[i] as RemovedUser, "en")),
+      ...since.unknown.map((n) => `The name lan:${n} is not given again`),
       ...(others.length === 0
         ? []
         : [
@@ -253,6 +250,61 @@ async function restore(ctx: CommandContext, a: Asked): Promise<number> {
       ...(taken && old?.lost === false ? [`Not yet done here: ${stopTheirOwn(old)}`] : []),
       "Backups made before are of no use any more. Make a new one now: batolin hub backup <file>",
     ].join("\n"),
+  );
+  return EXIT.ok;
+}
+
+async function startIt(ctx: CommandContext, home: string): Promise<void> {
+  const started = await spawnHub(home, ctx.env);
+  if (!started.ok) {
+    throw new RequestError({
+      code: "internal",
+      message: `the hub is restored, and did not start: ${started.reason}. batolin hub start starts it`,
+    });
+  }
+  await connectHere(ctx, hubWords("en"));
+}
+
+/**
+ * Whether the hub here, not running, was made from this very backup and this computer is registered
+ * with it already: a restore cut short as it was about to start it. Made anew, it would be one more
+ * hub of the network, with another certificate.
+ */
+function restoredHere(home: string, dir: string, here: HubStatus | null, backup: Backup): boolean {
+  if (here === null) return false;
+  const { cloud } = theRegistration(home);
+  const { hub, der } = backup;
+  const pinned = { certificate: der, network_id: hub.network_id, epoch: hub.epoch };
+  const made = madeFrom(readKeptMoved(dir), pinned, hubRestoreHooks.addressCheck);
+  return (
+    made !== null &&
+    made.fingerprint === here.fingerprint &&
+    cloud.kind === "present" &&
+    cloud.file.fingerprint === here.fingerprint
+  );
+}
+
+/** What restoredHere found is started; what was asked before it was cut short is done already. */
+async function finish(ctx: CommandContext, home: string, dir: string): Promise<number> {
+  ctx.stderr.write(
+    "The hub was restored from this backup on this computer already, and does not run: it is started, as it is. To make it from the backup once more: --stale\n",
+  );
+  await startIt(ctx, home);
+  const { file } = readHub(dir) as Hub;
+  const code = certificateCode(file.certificate.fingerprint);
+  const { address } = file.listen;
+  ctx.emit(
+    {
+      ...{ state: "started", network_id: file.network_id, epoch: file.epoch, address },
+      ...{ port: file.port, fingerprint: file.certificate.fingerprint, code },
+    },
+    () =>
+      [
+        `the hub is back, on this computer: ${address} port ${file.port}, epoch ${file.epoch}`,
+        `its certificate's code: ${code} (batolin hub status shows it again)`,
+        "Your other devices follow by themselves within 30 days of the restore, once they are on and find it on the network. One that does not: batolin device rejoin <device> here, then batolin device join --lan <address> --rejoin on it",
+        "Backups made before are of no use any more. Make a new one now: batolin hub backup <file>",
+      ].join("\n"),
   );
   return EXIT.ok;
 }
@@ -377,26 +429,31 @@ function devicesOf(backup: Backup): Registered[] {
 interface Account {
   user: string;
   name: string;
-  /** The lines it owns. */
-  lines: string[];
 }
 
-/** The accounts in the backup but the administrator's. */
-function accountsOf(backup: Backup): Account[] {
+/** The accounts in the backup: the administrator's name, and the others. */
+function accountsOf(backup: Backup): { admin: string; others: Account[] } {
+  return within(backup, (db) => {
+    const rows = db
+      .prepare(
+        `SELECT user_id AS user, name,
+           user_id = (SELECT value FROM meta WHERE key = 'lan_admin') AS admin
+         FROM lan_accounts ORDER BY name`,
+      )
+      .all() as { user: string; name: string; admin: number }[];
+    return {
+      admin: rows.find((a) => a.admin === 1)?.name ?? "?",
+      others: rows.filter((a) => a.admin !== 1).map(({ user, name }) => ({ user, name })),
+    };
+  });
+}
+
+/** `f` on the state in the backup. */
+function within<T>(backup: Backup, f: (db: DatabaseSync) => T): T {
   const db = new DatabaseSync(":memory:");
   try {
     db.deserialize(backup.control);
-    const rows = db
-      .prepare(
-        `SELECT user_id AS user, name FROM lan_accounts
-         WHERE user_id != (SELECT value FROM meta WHERE key = 'lan_admin') ORDER BY name`,
-      )
-      .all() as { user: string; name: string }[];
-    const lines = db.prepare("SELECT name FROM lines WHERE owner = ? ORDER BY name");
-    return rows.map((a) => ({
-      ...a,
-      lines: (lines.all(a.user) as { name: string }[]).map((l) => l.name),
-    }));
+    return f(db);
   } finally {
     db.close();
   }
@@ -405,66 +462,92 @@ function accountsOf(backup: Backup): Account[] {
 const seenOn = (d: Registered) =>
   `last seen ${d.last_seen === null ? "never" : new Date(d.last_seen).toISOString().slice(0, 10)}`;
 
-/** Which of `count` things listed the person names by number; none by Enter. */
-async function byNumber(ctx: CommandContext, question: string, count: number): Promise<number[]> {
+/** What the person answers `question` with, word by word; none by Enter. */
+async function answered(ctx: CommandContext, question: string): Promise<string[]> {
   const answer = await hubRestoreHooks.line(ctx, question);
   if (answer === null) throw new Declined();
-  return answer
-    .split(/[\s,]+/)
-    .filter((x) => x !== "")
-    .map((n) => {
-      const at = /^\d+$/.test(n) ? Number(n) - 1 : -1;
-      if (at < 0 || at >= count) {
-        throw new UsageError(`${visible(n)} is none of them: nothing changed`);
-      }
-      return at;
-    });
+  return answer.split(/[\s,]+/).filter((x) => x !== "");
+}
+
+/** Which of `count` things listed `n` is. */
+function numbered(n: string, count: number): number {
+  const at = /^\d+$/.test(n) ? Number(n) - 1 : -1;
+  if (at < 0 || at >= count) throw new UsageError(`${visible(n)} is none of them: nothing changed`);
+  return at;
+}
+
+/** The accounts removed since the backup: what goes with each, and names it knows nothing of. */
+interface RemovedSince {
+  /** Their user ids. */
+  users: Set<string>;
+  going: UserRemoveParams[];
+  /** Made since the backup and removed again: a computer that is off may still know them (0053). */
+  unknown: string[];
 }
 
 /** The accounts the person removed since the backup: valid again in it, with their devices (0053). */
 async function removedSince(
   ctx: CommandContext,
-  accounts: Account[],
+  backup: Backup,
   devices: Registered[],
   values: Record<string, unknown>,
-): Promise<Account[]> {
+): Promise<RemovedSince> {
+  const { admin, others } = accountsOf(backup);
   const given = values["removed-user"] as string[] | undefined;
-  if (given !== undefined) {
-    return [...new Set(given.map((g) => g.replace(/^lan:/, "")))].map((name) => {
-      const a = accounts.find((x) => x.name === name);
-      if (a === undefined) {
-        throw new UsageError(
-          `--removed-user ${name}: the backup has no such account beside the administrator's`,
-        );
-      }
-      return a;
-    });
-  }
-  if (accounts.length === 0) return [];
-  if (!hubRestoreHooks.interactive(ctx)) {
-    ctx.stderr.write(
-      `Not asked which accounts were removed since the backup: ${accounts.map((a) => `lan:${visible(a.name)}`).join(", ")} valid again. For one that was: --removed-user <name>\n`,
-    );
-    return [];
-  }
-  const of = (a: Account) => {
-    const own = devices.filter((d) => d.user === a.user && !d.revoked);
-    if (own.length === 0) return "no device";
-    return own.map((d) => `${quoted(d.name)} (${seenOn(d)})`).join(", ");
+  const names = new Set<string>();
+  const byName = (written: string) => {
+    const name = written.replace(/^lan:/, "");
+    if (!LAN_NAME.test(name)) {
+      throw new UsageError(`${visible(written)} is not an account's name: nothing changed`);
+    }
+    if (name === admin) {
+      throw new UsageError(`lan:${name} is the administrator, who is not removed: nothing changed`);
+    }
+    names.add(name);
   };
-  ctx.stderr.write(
-    [
-      "The other accounts in the backup, with their devices:",
-      ...accounts.map((a, i) => `  ${i + 1}. lan:${visible(a.name)}: ${of(a)}`),
-      "",
-    ].join("\n"),
-  );
-  const at = await byNumber(
-    ctx,
-    "Those you removed since, by number (Enter for none): ",
-    accounts.length,
-  );
-  return accounts.filter((_, i) => at.includes(i));
+  if (given !== undefined) for (const g of given) byName(g);
+  else if (others.length > 0) {
+    if (!hubRestoreHooks.interactive(ctx)) {
+      ctx.stderr.write(
+        `Not asked which accounts were removed since the backup: ${others.map((a) => `lan:${visible(a.name)}`).join(", ")} valid again. For one that was: --removed-user <name>\n`,
+      );
+      return { users: new Set(), going: [], unknown: [] };
+    }
+    const of = (a: Account) => {
+      const own = devices.filter((d) => d.user === a.user && !d.revoked);
+      if (own.length === 0) return "no device";
+      return own.map((d) => `${quoted(d.name)} (${seenOn(d)})`).join(", ");
+    };
+    ctx.stderr.write(
+      [
+        "The other accounts in the backup, with their devices:",
+        ...others.map((a, i) => `  ${i + 1}. lan:${visible(a.name)}: ${of(a)}`),
+        "",
+      ].join("\n"),
+    );
+    const question =
+      "Those you removed since, by number, and by lan:<name> any made and removed since (Enter for none): ";
+    for (const x of await answered(ctx, question)) {
+      if (x.startsWith("lan:")) byName(x);
+      else names.add((others[numbered(x, others.length)] as Account).name);
+    }
+  }
+  const known = others.filter((a) => names.has(a.name));
+  const unknown = [...names].filter((n) => !known.some((a) => a.name === n));
+  const going = within(backup, (db) => known.map((a) => removedWith(db, a.name, () => false)));
+  if (names.size > 0) {
+    await agreed(
+      ctx,
+      [
+        "Removed again, before the hub starts:",
+        ...going.flatMap((g) => accountGoes(g, "en")),
+        ...unknown.map((n) => `  lan:${n} is not in the backup: its name is not given again`),
+      ].join("\n"),
+      "Is that right?",
+      given === undefined ? null : "",
+    );
+  }
+  return { users: new Set(known.map((a) => a.user)), going, unknown };
 }
 
 function summary(backup: Backup, devices: Registered[], me: string, aside: boolean): string[] {
@@ -497,7 +580,9 @@ function summary(backup: Backup, devices: Registered[], me: string, aside: boole
     `The backup is of network ${backup.hub.network_id}, made at ${backup.at.toISOString()} by batolin ${visible(backup.batolin)}: administrator ${visible(admin)}, ${n(there.length, "device")}, ${n(lines, "line")}.`,
     "The network goes back to then. What was changed since is not in it, and is to be done again:",
     "- a device revoked, a collaborator removed, rules made stricter: as before that change, until it is made again",
-    "- an account removed: valid again, and its devices with it: say so when asked (or with --removed-user), and they are revoked",
+    "- an account removed: valid again, and its devices with it: say so when asked (or with --removed-user), and it is removed again before the hub starts",
+    "- an account made and removed since: the backup knows nothing of it; name it with --removed-user <name>, so that its name is not given to anybody else",
+    "- an invitation taken back: open again, until it expires or is taken back again",
     "- a line removed: there again, until its owner removes it again",
     "- a line, an account or a device added: not there; the line stays on its computers and can be shared again",
     "- a name given up and taken again: its session is let go once, and what it had waiting to be sent is refused",
@@ -723,7 +808,7 @@ async function toRevoke(
       ].join("\n"),
     );
     const question = "Those revoked since, or lost, by number (Enter for none): ";
-    const at = await byNumber(ctx, question, rest.length);
+    const at = (await answered(ctx, question)).map((n) => numbered(n, rest.length));
     for (const [i, d] of rest.entries()) if (at.includes(i)) chosen.add(d.id);
   }
   return [...chosen];

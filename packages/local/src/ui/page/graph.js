@@ -2635,112 +2635,13 @@ export function territoryLayout(opts) {
   };
   anchorOf.set("__person__", opBox);
 
-  // ── SCHEME 1: TOP FULL-WIDTH HORIZONTAL "NEEDS YOU" SWIMLANE (zero-shift fixed spatial memory!) ──
-  // Collects blocked / failed / unread needs_input / >=85% critical non-hub seats for the top
-  // viewport-wide horizontal swimlane while keeping EVERY seat's fixed home coordinate untouched
-  // and reserving each elevated seat's exact home cell with a quiet ghost footprint.
+  // All seats stay in place on the spatial board (the floating `#triage-dock` bar summarizes
+  // Needs-you & For-you items without hoisting cards into a separate left sidebar or replacing
+  // them with grey placeholders).
   /** @type {TAttentionLane | null} */
-  let attentionLane = null;
+  const attentionLane = null;
   /** @type {TAttentionGhost[]} */
   const attentionGhosts = [];
-  if (!team) {
-    /**
-     * @param {StateObject} o
-     * @returns {{ rank: number, reason: "failed" | "blocked" | "ask" | "critical", reasonLabel: string, priority: string | null, subtitle: string } | null}
-     */
-    const attentionHit = (o) => {
-      const st = stateClass(o["state"]);
-      const sq = seatQuestion(o);
-      if (st === "failed" || st === "start_failed") {
-        const err = typeof o["error"] === "string" ? o["error"].trim() : "";
-        return {
-          rank: 0,
-          reason: "failed",
-          reasonLabel: "failed",
-          priority: "P0",
-          subtitle: err || "Stopped with error",
-        };
-      }
-      if (st === "blocked") {
-        const p = sq?.priority ?? null;
-        const r = p === "P0" ? 0 : p === "P1" ? 1 : p === "P2" ? 2 : 1;
-        const prompt = (sq?.text ?? sq?.title ?? "").trim();
-        const attKind = /** @type {{ kind?: unknown } | undefined} */ (o["attention"])?.kind;
-        const qKind =
-          sq?.kind ??
-          (attKind === "permission" ? "permission" : attKind === "question" ? "question" : null);
-        const reasonLabel =
-          qKind === "permission" ? "permission" : qKind === "question" ? "question" : "blocked";
-        return {
-          rank: r,
-          reason: "blocked",
-          reasonLabel,
-          priority: p,
-          subtitle: prompt || "Waiting for decision",
-        };
-      }
-      const health = contextHealth(o);
-      if (health !== null && health.tier === "critical") {
-        const tool = typeof o["tool"] === "string" ? o["tool"] : "";
-        return {
-          rank: 3,
-          reason: "critical",
-          reasonLabel: health.pct !== null ? `${health.pct}% ctx` : "high ctx",
-          priority: null,
-          subtitle: tool
-            ? `${tool} · context near limit`
-            : "Context near limit; consider compacting",
-        };
-      }
-      return null;
-    };
-
-    const nonHubNodes = nodes.filter((n) => !n.isHub && !n.isForeign && !n.isBlackbox);
-    const elevated = nonHubNodes
-      .map((n) => ({ n, hit: attentionHit(n.obj) }))
-      .filter(
-        /** @returns {x is { n: TNode, hit: { rank: number, reason: "failed" | "blocked" | "ask" | "critical", reasonLabel: string, priority: string | null, subtitle: string } }} */
-        (x) => x.hit !== null,
-      )
-      .sort((a, b) => a.hit.rank - b.hit.rank || a.n.name.localeCompare(b.n.name));
-
-    if (elevated.length > 0 && nonHubNodes.length > 4 && elevated.length < nonHubNodes.length) {
-      /** @type {TAttentionItem[]} */
-      const items = [];
-      for (const { n, hit } of elevated) {
-        const title = seatTitle(n.obj, n.name) ?? n.name;
-        const health = contextHealth(n.obj);
-        n.elevated = true;
-        attentionGhosts.push({
-          x: n.x,
-          y: n.y,
-          w: n.w,
-          h: n.h,
-          seat: n.name,
-          title,
-          reason: hit.reason,
-          reasonLabel: hit.reasonLabel,
-          subtitle: hit.subtitle,
-          obj: n.obj,
-        });
-        items.push({
-          seat: n.name,
-          title,
-          reason: hit.reason,
-          priority: hit.priority,
-          subtitle: hit.subtitle,
-          pct: health?.pct ?? null,
-          healthTier: health?.tier ?? null,
-          obj: n.obj,
-        });
-      }
-      attentionLane = {
-        count: items.length,
-        seats: items.map((x) => x.seat),
-        items,
-      };
-    }
-  }
 
   // ── STATIC RULE EDGES (allow / deny / manage / subscribe) ──
   const staticEdges = extractStaticEdges(opts.rules, seats, sources, opts.seenPairs ?? new Set());
@@ -3117,6 +3018,71 @@ export function pebbleRadiusForSeats(seatCount) {
 }
 
 /**
+ * Splits an island's metadata segments (`["9 seats", "3 busy", "4 need you"]`) onto at most two
+ * balanced lines whenever the joined single-line text exceeds `18` characters so wider system
+ * fonts (such as Linux DejaVu / Liberation Sans) never truncate `"N need(s) you"` with an ellipsis.
+ * @param {readonly string[]} metaBits
+ * @returns {string[]}
+ */
+export function splitIslandMetaBits(metaBits) {
+  if (metaBits.length <= 1) return [...metaBits];
+  const single = metaBits.join(" · ");
+  if (single.length <= 18) return [single];
+  let bestIdx = 1;
+  let bestMax = Number.POSITIVE_INFINITY;
+  for (let i = 1; i < metaBits.length; i++) {
+    const left = metaBits.slice(0, i).join(" · ");
+    const right = metaBits.slice(i).join(" · ");
+    const worst = Math.max(left.length, right.length);
+    if (worst < bestMax) {
+      bestMax = worst;
+      bestIdx = i;
+    }
+  }
+  return [metaBits.slice(0, bestIdx).join(" · "), metaBits.slice(bestIdx).join(" · ")];
+}
+
+/**
+ * Computes an island's effective pebble radius, guaranteeing enough vertical and chord room when
+ * its metadata wraps onto two lines alongside an optional failed/blocked badge.
+ * @param {{
+ *   line: string,
+ *   displayName?: string,
+ *   seats: StateObject[],
+ *   workingCount: number,
+ *   blockedCount: number,
+ *   waitCount: number,
+ * }} item
+ */
+function islandPebbleRadius(item) {
+  const base = pebbleRadiusForSeats(item.seats.length);
+  const hasDistinctTitle = Boolean(
+    item.displayName && item.displayName !== "" && item.displayName !== item.line,
+  );
+  const busyCount =
+    item.seats.length > 0
+      ? item.seats.filter((s) => stateClass(s["state"]) === "working").length
+      : item.workingCount;
+  const seatUnit = item.seats.length === 1 ? "seat" : "seats";
+  const metaBits = [
+    ...(hasDistinctTitle ? [item.line] : []),
+    `${item.seats.length} ${seatUnit}`,
+    ...(busyCount > 0 ? [`${busyCount} busy`] : []),
+    ...(item.waitCount > 0
+      ? [`${item.waitCount} ${item.waitCount === 1 ? "needs you" : "need you"}`]
+      : []),
+  ];
+  if (splitIslandMetaBits(metaBits).length <= 1) return base;
+  const hasBadge =
+    item.blockedCount > 0 ||
+    item.seats.some((s) => {
+      const st = stateClass(s["state"]);
+      return st === "failed" || st === "start_failed" || st === "blocked";
+    });
+  return Math.min(104, Math.max(base, hasBadge ? 84 : 68));
+}
+
+/**
  * Fits a line label cleanly inside a pebble of radius `r` (accounting for wide CJK and bold Latin
  * glyphs) or an explicit `maxWidthPx` budget so text never overflows into neighboring pebbles.
  * @param {string} raw
@@ -3248,7 +3214,7 @@ export function constellationLayout(opts) {
   const finalW = Math.max(960, Math.round(opts.width), totalResW + 36);
 
   // 1. Seat-scaled base radii + viewport bounds with full radius clearance so pebbles never shear flat
-  const radii = opts.islands.map((item) => pebbleRadiusForSeats(item.seats.length));
+  const radii = opts.islands.map((item) => islandPebbleRadius(item));
   const maxR = radii.reduce((acc, r) => Math.max(acc, r), 64);
 
   // Fill the full viewport height (reserving bottom space for resource spine + floating Cmd+K pill)

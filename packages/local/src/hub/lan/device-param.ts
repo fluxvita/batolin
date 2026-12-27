@@ -24,6 +24,7 @@ export function namedDevice(
   kind: string,
   user: string,
   params: Record<string, unknown>,
+  none = () => new ControlError("not_found", "no device of yours by that name"),
 ): NamedDevice | undefined {
   const keys = Object.keys(params);
   const byId = keys.length === 1 && keys[0] === "device" && typeof params["device"] === "string";
@@ -43,6 +44,6 @@ export function namedDevice(
       "SELECT id, user, name, revoked_at FROM devices WHERE user = ? AND name = ? AND revoked_at IS NULL",
     )
     .get(user, params["device_name"] as string) as NamedDevice | undefined;
-  if (d === undefined) throw new ControlError("not_found", "no device of yours by that name");
+  if (d === undefined) throw none();
   return d;
 }

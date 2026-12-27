@@ -307,9 +307,16 @@ describe("device lines add: base (0029)", () => {
 describe("device lines add: several at once", () => {
   // Fails if what comes along with each line is not said with the line it is on, before it is
   // submitted and after; or if a name on both lines cannot be told apart in --json. One line
-  // alone: said without it.
+  // alone: said without it. Or if seats are said to go along where the hub did not answer whose the
+  // line is, or answered without it: what may be lost is said then.
   it("what comes along, line by line", async (t) => {
-    for (const given of [["team", "lab"], ["team"]]) {
+    const owned = ["team", "lab"].map((line) => ({ line, view: "owner" }));
+    for (const [given, available] of [
+      [["team", "lab"], owned],
+      [["team"], owned],
+      [["team"], null],
+      [["team"], owned.slice(1)],
+    ] as const) {
       const p = pulling(t, 0);
       const plain = p.client.request.bind(p.client);
       const on = (line: string) =>
@@ -341,18 +348,30 @@ describe("device lines add: several at once", () => {
       // line.list there knows team only: lab's rules are taken as pulled too.
       const listed = p.client.request.bind(p.client);
       p.client.request = (async (op: string, params?: unknown) => {
+        if (op === "cloud.control") {
+          assert.deepEqual(params, { operation: "line.available", params: {} });
+          if (available === null)
+            throw new RequestError({ code: "unknown_op", message: "unknown request" });
+          return available;
+        }
         if (op === "line.list") return given.map((line) => ({ line, rules: { state: "ok" } }));
         const r = (await listed(op, params as never)) as { cloud?: { lines: string[] } };
         if (op === "local.status" && (r.cloud?.lines.length ?? 0) > 0)
-          r.cloud = { ...r.cloud, lines: given };
+          r.cloud = { ...r.cloud, lines: [...given] };
         return r;
       }) as never;
       const add = deviceLinesChangeCommand("add", { sleep: async () => {} });
-      await add.run(ctx, { values: {} as never, positionals: given });
+      await add.run(ctx, { values: {} as never, positionals: [...given] });
       const { registered, not_registered: not } = out as {
         registered: string[];
         not_registered: { name: string; reason: string }[];
       };
+      if (available !== owned) {
+        assert.doesNotMatch(before, /go on .* too/);
+        assert.match(before, /^its seats here: dev$/m);
+        assert.match(before, /^whose line team is could not be read\. .* are DROPPED\./m);
+        continue;
+      }
       if (given.length === 1) {
         assert.match(before, /^its seats here go on .* too: dev$/m);
         assert.deepEqual([registered, not], [["dev"], []]);

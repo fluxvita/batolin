@@ -1,0 +1,31 @@
+== left
+batolin, 26 Dec 18:52: this session is named team:dev, but it is no seat. It left the seat on 26 Dec; the seat is still there. The session gets no messages and can send none.
+(For the agent: do not join by yourself. When the seat is needed, ask your user first, unless they have asked for it already. Yes: batolin join team:dev. No: batolin leave. Whether this still holds: batolin status.)
+
+== left, one message waits
+batolin, 26 Dec 18:52: this session is named team:dev, but it is no seat. It left the seat on 26 Dec; the seat is still there, and 1 message waits for it. The session gets no messages and can send none.
+(For the agent: do not join by yourself. When the seat is needed, ask your user first, unless they have asked for it already. Yes: batolin join team:dev. No: batolin leave. Whether this still holds: batolin status.)
+
+== left, two wait, no day known
+batolin, 26 Dec 18:52: this session is named team:dev, but it is no seat. It left the seat; the seat is still there, and 2 messages wait for it. The session gets no messages and can send none.
+(For the agent: do not join by yourself. When the seat is needed, ask your user first, unless they have asked for it already. Yes: batolin join team:dev. No: batolin leave. Whether this still holds: batolin status.)
+
+== left, another is it
+batolin, 26 Dec 18:52: this session is named team:dev, but it is no seat. It left the seat on 26 Dec, and another session is that seat. The session gets no messages and can send none.
+(For the agent: do not join by yourself. When the seat is needed, ask your user first, unless they have asked for it already. Yes: batolin join team:dev (it then waits for the seat). No: batolin leave. Whether this still holds: batolin status.)
+
+== removed
+batolin, 26 Dec 18:52: this session is named team:dev, but it is no seat. The seat was removed on 26 Dec. The session gets no messages and can send none.
+(For the agent: do not join by yourself. When the seat is needed, ask your user first, unless they have asked for it already (what waited for the old one is gone). Yes: batolin join team:dev. No: batolin leave. Whether this still holds: batolin status.)
+
+== removed, another is it
+batolin, 26 Dec 18:52: this session is named team:dev, but it is no seat. The seat was removed on 26 Dec, and another session is that seat. The session gets no messages and can send none.
+(For the agent: do not join by yourself. When the seat is needed, ask your user first, unless they have asked for it already. Yes: batolin join team:dev (it then waits for the seat). No: batolin leave. Whether this still holds: batolin status.)
+
+== given to another
+batolin, 26 Dec 18:52: this session is named team:dev, but it is no seat. Another session was given the seat on 26 Dec. The session gets no messages and can send none.
+(For the agent: do not join by yourself. When the seat is needed, ask your user first, unless they have asked for it already. Yes: batolin join team:dev (it then waits for the seat). No: batolin leave. Whether this still holds: batolin status.)
+
+== given to another once, free now
+batolin, 26 Dec 18:52: this session is named team:dev, but it is no seat. Another session had the seat, and the seat is free. The session gets no messages and can send none.
+(For the agent: do not join by yourself. When the seat is needed, ask your user first, unless they have asked for it already. Yes: batolin join team:dev. No: batolin leave. Whether this still holds: batolin status.)

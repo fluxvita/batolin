@@ -80,6 +80,8 @@ import { wildcardChecks } from "../doctor-wildcard.ts";
 import {
   endingLines,
   endingLineText,
+  leftLines,
+  leftLineText,
   stoppedRemovals,
   stoppedRemovalText,
   undeclaredSeats,
@@ -90,12 +92,14 @@ import { type HostNoteView, READ_ONLY_BATCHES, readOnlyFinding } from "../host-n
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
 import { chosenLanguage, PASSED_OVER } from "../language.ts";
 import { otherPlugins } from "../loaded-plugins.ts";
+import { waitingOpeningLine, waitingOpenings } from "../opened.ts";
 import { visible } from "../picker.ts";
 import { blockedFinding, blockPasses } from "../reply-blocked.ts";
 import { isSession } from "../setup-run.ts";
 import { type SkillState, skillState } from "../skill.ts";
 import { startFailure, turnStopped, waitingForSession } from "../text.ts";
 import { paint, personLooks, signOf, waiting } from "../waiting.ts";
+import { waitingInviteLine, waitingInvites } from "../waiting-invites.ts";
 import { inARow, type Language, type Ours, ours } from "../words/catalogue.ts";
 import { en as doctorEnglish, doctorWords } from "../words/doctor.ts";
 import { hookState } from "./account.ts";
@@ -475,9 +479,18 @@ export function namesSeat(name: string): boolean {
 }
 
 /**
+ * The hosts batolin puts a hook, or a plugin with one, into, by which a session takes messages at
+ * the start of a turn. The seats of any other have no `take`, and nothing to be installed.
+ */
+const HOOKED: readonly string[] = ["claude-code", "antigravity"];
+const takesByHook = (host: string | null | undefined): host is string =>
+  typeof host === "string" && HOOKED.includes(host);
+
+/**
  * The seat checks of 4.11 (as !260 gives them), all warnings: a session a person opened that
  * was taken for a seat (an instance with a host session and no `open`) whose hook has never
- * reported (`take` empty); a seat failed because the host was not trusted in its directory.
+ * reported (`take` empty), of a host that has one; a seat failed because the host was not trusted
+ * in its directory.
  */
 export function seatChecks(
   language: Language,
@@ -532,7 +545,12 @@ export function seatChecks(
           message: say("not_reached", { where }),
         });
       }
-    } else if (o.instance && o.host && (o.open ?? null) === null && take.length === 0) {
+    } else if (
+      o.instance &&
+      takesByHook(o.host) &&
+      (o.open ?? null) === null &&
+      take.length === 0
+    ) {
       // Its account has the hook (Antigravity: the plugin): a session just taken has not had a
       // turn yet, nothing to fix.
       if (hookInstalled(o.host, typeof o.account === "string" ? o.account : null)) {
@@ -802,6 +820,51 @@ function projectConfig(cwd: string): boolean {
     if (existsSync(join(at, ".codex", "config.toml"))) return true;
     if (existsSync(join(at, ".git")) || dirname(at) === at) return false;
   }
+}
+
+/** A word of a variable's name that says it holds a key, and those that say it only points at one. */
+const SECRET_WORD = /^(?:(?:api)?key|secret|token|password|passwd)$/i;
+const POINTS_AT = /^(?:id|name|path|file|dir|url)$/i;
+
+/** By the name alone: `ANTHROPIC_AUTH_TOKEN`, not `MAX_OUTPUT_TOKENS` or `SSH_KEY_PATH`. */
+function namesASecret(variable: string): boolean {
+  const words = variable.split("_");
+  if (words.some((w) => /^public$/i.test(w))) return false;
+  return words.some((w) => SECRET_WORD.test(w)) && !POINTS_AT.test(words.at(-1) ?? "");
+}
+
+/**
+ * Keys written as values into the start.env of declared seats (4.11): they stay in config.json and
+ * its copy. The variables are named, never their values.
+ */
+export function keyInEnvChecks(
+  language: Language,
+  config: {
+    seats: readonly RepoSeat[];
+    wildcards: readonly (Omit<RepoSeat, "name"> & { prefix: string })[];
+  },
+): Finding[] {
+  const say = doctorWords(language);
+  const seats = [
+    ...config.seats.map((s) => ({ ...s, named: s.name })),
+    ...config.wildcards.map((w) => ({ ...w, named: `${w.prefix}…` })),
+  ];
+  return seats.flatMap(({ line, kind, named, start }) => {
+    const found = Object.entries(start?.env ?? {})
+      .filter(([name, value]) => value !== "" && namesASecret(name))
+      .map(([name]) => name);
+    if (found.length === 0) return [];
+    const where = say("where", { seat: named, line });
+    const variables = ours(inARow(found, language));
+    return [
+      {
+        level: "warning" as const,
+        code: "key_in_env",
+        host: kind,
+        message: say("key_in_env", { where, variables }),
+      },
+    ];
+  });
 }
 
 /**
@@ -1335,6 +1398,23 @@ export async function doctorReport(
     });
   }
 
+  for (const i of waitingInvites(local)) {
+    checks.push({
+      level: "info",
+      code: "invite_waiting",
+      host: "local",
+      message: waitingInviteLine(i, language),
+    });
+  }
+  for (const o of waitingOpenings(local)) {
+    checks.push({
+      level: "info",
+      code: "opening_waiting",
+      host: "local",
+      message: waitingOpeningLine(o, language),
+    });
+  }
+
   // The hosts of declared seats with no adapter online: those seats are not started (4.14).
   const online = new Set(adapters.map((a) => a.host));
   for (const host of (local.declared_hosts ?? []).filter((h) => !online.has(h))) {
@@ -1391,6 +1471,11 @@ export async function doctorReport(
       message: endingLineText(e, language),
     });
   }
+  // Another person's lines this user is no longer on, still here (5.0): nothing goes by itself.
+  for (const l of leftLines(local)) {
+    const message = leftLineText(l, language);
+    checks.push({ level: "info", code: "line_left", host: "local", message });
+  }
   // A removal that stopped half-way (4.13): the line takes nothing meanwhile.
   for (const r of stoppedRemovals(local)) {
     const message = stoppedRemovalText(r, language);
@@ -1400,6 +1485,14 @@ export async function doctorReport(
   for (const u of undeclaredSeats(local)) {
     const message = undeclaredSeatText(u, language);
     checks.push({ level: "info", code: "seat_undeclared", host: "local", message });
+  }
+  // The old records could not be cleared of the values of start.env yet (4.8).
+  const old = local.old_values ?? null;
+  if (old !== null) {
+    const say = doctorWords(language);
+    const why = old.why === "space" ? ours(say("old_values_space", { n: old.mb })) : old.message;
+    const message = say("old_values", { why });
+    checks.push({ level: "info", code: "old_values", host: "local", message });
   }
   // An open dsh that goes on with the plugin of another version (4.13).
   for (const { refused, message } of otherPlugins(language, local, VERSION)) {
@@ -1457,6 +1550,7 @@ export async function doctorReport(
       if (config !== null) checks.push(...codexSandboxChecks(language, config.seats));
       checks.push(...accountChecks(language, config, ctx.env));
       checks.push(...modeInArgvChecks(language, config?.seats ?? []));
+      if (config !== null) checks.push(...keyInEnvChecks(language, config));
     } catch {
       // Not readable: the rules checks say why.
     }

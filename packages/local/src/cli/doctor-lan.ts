@@ -11,8 +11,8 @@ import { discover, type Found } from "../hub/lan/mdns/service.ts";
 import { hubContents, hubStanding, leftHub } from "../local/hub-standing.ts";
 import { VERSION } from "../version.ts";
 import { newerThanThis } from "./hub-renew.ts";
+import { personTime } from "./person-time.ts";
 import { visible } from "./picker.ts";
-import { localTime } from "./text.ts";
 import { inARow, type Language, ours } from "./words/catalogue.ts";
 import { doctorWords } from "./words/doctor.ts";
 import { sharedWords } from "./words/shared.ts";
@@ -102,7 +102,7 @@ export function otherHubs(
   const say = sharedWords(language);
   return o.until === null
     ? say("other_hub_left", its)
-    : say("other_hub_waited", { ...its, time: localTime(Date.parse(o.until) / 1000) });
+    : say("other_hub_waited", { ...its, time: personTime(Date.parse(o.until) / 1000) });
 }
 
 /** Of a device that went over to a hub with another certificate: which, and how to go back. */
@@ -112,7 +112,7 @@ export const hubFollowedText = (
 ): string =>
   sharedWords(language)("hub_followed", {
     ...{ code: visible(f.certificate), origin: visible(f.to), before: visible(f.from) },
-    time: localTime(Date.parse(f.until) / 1000),
+    time: personTime(Date.parse(f.until) / 1000),
   });
 
 /**

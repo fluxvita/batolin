@@ -31,6 +31,7 @@ import { type Hub, initHub, type Listen, writeHubFile } from "./hub-data.ts";
 import { keepMoved } from "./kept-moved.ts";
 import { type AddressCheck, MOVED_LONGEST_S, movedAddressProblem, signMoved } from "./moved.ts";
 import { markAllRejoin } from "./rejoins.ts";
+import { keepName, type RemovedUser, removeAgain, type UserRemoveParams } from "./removal.ts";
 import { openLanStores } from "./start.ts";
 
 /** Where a hub is made before it is `hub/`. */
@@ -46,10 +47,12 @@ export interface RestoreOptions {
   /** The devices (ids) revoked before the hub is ever started. */
   revoke?: readonly string[];
   /**
-   * The accounts (user ids) removed since the backup, which has them again: every device of theirs
-   * is revoked before the hub is ever started. Removing the account itself goes here too (0053).
+   * The accounts removed since the backup, which has them again: removed before the hub is ever
+   * started, as they were shown (removedWith).
    */
-  removed?: readonly string[];
+  removed?: readonly UserRemoveParams[];
+  /** Accounts made since the backup and removed again: their names, not given to anybody else. */
+  unknownRemoved?: readonly string[];
   /** The old hub runs in somebody else's hands: the devices are marked to join again. */
   rejoin?: boolean;
   /**
@@ -123,15 +126,21 @@ function goOn(db: DatabaseSync, revoke: readonly string[], now: Date, at: number
   }
 }
 
-/** The devices, not revoked, of accounts removed since the backup. */
-function devicesOfRemoved(db: DatabaseSync, users: readonly string[]): string[] {
-  const admin = lanAdmin(db);
-  return users.flatMap((user) => {
-    if (user === admin) throw new RestoreError("the administrator's account cannot be removed");
-    const rows = db
-      .prepare("SELECT id FROM devices WHERE user = ? AND revoked_at IS NULL")
-      .all(user) as { id: string }[];
-    return rows.map((r) => r.id);
+/** The accounts removed since the backup, removed again; what went with each, in their order. */
+function removeSince(db: DatabaseSync, o: RestoreOptions, now: Date): RemovedUser[] {
+  const at = now.getTime();
+  const plane = new ControlPlane({
+    db,
+    log: () => {},
+    now: () => at,
+    revokingIn: (device, by) => {
+      revokeConfirmKeysOfDevice(db, device, now, by);
+    },
+  });
+  return plane.inTransaction((ops) => {
+    for (const name of o.unknownRemoved ?? []) keepName(db, name, at);
+    const by = o.register?.name ?? null;
+    return (o.removed ?? []).map((p) => removeAgain(db, ops, p, { by, now: at }));
   });
 }
 
@@ -156,7 +165,11 @@ function register(db: DatabaseSync, d: NonNullable<RestoreOptions["register"]>, 
  * Makes the hub of `backup` in `hub.restoring/` of the data directory `home`; nothing else there
  * is touched. installRestored makes it the hub. The backup's private key is not kept in it.
  */
-export function restoreHub(home: string, backup: Backup, o: RestoreOptions): Hub {
+export function restoreHub(
+  home: string,
+  backup: Backup,
+  o: RestoreOptions,
+): Hub & { removed: RemovedUser[] } {
   const now = o.now ?? new Date();
   const { address } = o.listen;
   const origin =
@@ -184,13 +197,15 @@ export function restoreHub(home: string, backup: Backup, o: RestoreOptions): Hub
     }
     // Opened as any hub's: one of an earlier batolin is brought up to this one here.
     const stores = openLanStores(dir);
+    let removed: RemovedUser[];
     try {
       goOn(
         stores.control,
-        [...new Set([...(o.revoke ?? []), ...devicesOfRemoved(stores.control, o.removed ?? [])])],
+        [...new Set(o.revoke ?? [])],
         now,
         Math.floor(Math.max(now.getTime(), backup.at.getTime(), o.seen ?? 0)),
       );
+      removed = removeSince(stores.control, o, now);
       if (o.register !== undefined) register(stores.control, o.register, now);
       if (o.rejoin === true) {
         markAllRejoin(stores.control, o.register?.device ?? null, now.getTime());
@@ -226,7 +241,7 @@ export function restoreHub(home: string, backup: Backup, o: RestoreOptions): Hub
     );
     enableHub(dir);
     syncDirectory(dir);
-    return { ...made, file };
+    return { ...made, file, removed };
   } catch (err) {
     rmSync(dir, { recursive: true, force: true });
     throw err;

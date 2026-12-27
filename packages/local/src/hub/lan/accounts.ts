@@ -14,16 +14,18 @@ import type { Providers } from "../control/plane.ts";
 import type { Admission } from "../device/auth.ts";
 import type { MetaChain } from "../storage.ts";
 import { LAN_NAME } from "./account-name.ts";
+import { addLanUser, LAN, LanAccountError, lanAdmin, lanUser } from "./account-rows.ts";
 import { addConfirmKey, LAN_CONFIRM_KEYS } from "./confirm-keys.ts";
 import { LAN_DEVICE_SCHEMAS } from "./device-schemas.ts";
 import { LAN_HANDOVERS } from "./handover.ts";
 import { LAN_JOINS } from "./joining.ts";
+import { knownToAll, LAN_OPENINGS } from "./openings.ts";
+import { LAN_PAIR_CODES } from "./pairing.ts";
 import { LAN_REJOINS } from "./rejoins.ts";
+import { LAN_KEPT_NAMES } from "./removal.ts";
+import { LAN_RESET_CODES } from "./reset-codes.ts";
 
-/** The provider id of local accounts (4.15 `grants`: `lan:<name>`). */
-export const LAN = "lan";
-
-export { LAN_NAME };
+export { addLanUser, LAN, LAN_NAME, LanAccountError, lanAdmin, lanUser };
 
 /** The LAN chain's first step: the local accounts. The administrator is in meta (`lan_admin`). */
 const LAN_ACCOUNTS = `
@@ -48,54 +50,12 @@ export const LAN_CHAIN: MetaChain = {
     LAN_HANDOVERS,
     LAN_REJOINS,
     LAN_DEVICE_SCHEMAS,
+    LAN_PAIR_CODES,
+    LAN_RESET_CODES,
+    LAN_OPENINGS,
+    LAN_KEPT_NAMES,
   ],
 };
-
-/** A refusal: what is wrong, in words for a person. */
-export class LanAccountError extends Error {}
-
-/** The user id of local account `name`, or null. */
-export function lanUser(db: DatabaseSync, name: string): string | null {
-  const r = db.prepare("SELECT user_id FROM lan_accounts WHERE name = ?").get(name) as
-    | { user_id: string }
-    | undefined;
-  return r?.user_id ?? null;
-}
-
-/** The administrator's user id, or null before the network is initialized. */
-export function lanAdmin(db: DatabaseSync): string | null {
-  const r = db.prepare("SELECT value FROM meta WHERE key = 'lan_admin'").get() as
-    | { value: string }
-    | undefined;
-  return r?.value ?? null;
-}
-
-/**
- * Records local account `name` (in the caller's transaction); refuses a name not of the syntax,
- * or taken. Its user id.
- */
-export function addLanUser(db: DatabaseSync, name: string, now: Date = new Date()): string {
-  if (!LAN_NAME.test(name)) {
-    throw new LanAccountError(
-      `${JSON.stringify(name)} is not an account name: 1 to 32 of a-z, 0-9, ".", "_", "-", a letter or digit first`,
-    );
-  }
-  if (lanUser(db, name) !== null) throw new LanAccountError(`account ${name} is already there`);
-  const id = randomBytes(16).toString("base64url");
-  const created = now.toISOString();
-  db.prepare("INSERT INTO users (id, created) VALUES (?, ?)").run(id, created);
-  db.prepare("INSERT INTO lan_accounts (user_id, name, created) VALUES (?, ?, ?)").run(
-    id,
-    name,
-    created,
-  );
-  db.prepare("INSERT INTO user_ids (user_id, stable, name) VALUES (?, ?, ?)").run(
-    id,
-    `${LAN}:${name}`,
-    name,
-  );
-  return id;
-}
 
 /**
  * Records device `id` (its key's thumbprint) of `user`, in the caller's transaction. Refuses a
@@ -136,6 +96,7 @@ export function initNetwork(
     addLanDevice(db, { ...device, user, ...now });
     // After the device: a key is registered to a device recorded.
     addConfirmKey(db, { device: device.id, jwk: confirmKey, ...now });
+    knownToAll(db, device.id);
     db.exec("COMMIT");
     return { user };
   } catch (err) {

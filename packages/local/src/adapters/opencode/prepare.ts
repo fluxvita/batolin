@@ -4,6 +4,8 @@
 // before the batch runs: a guardrail.
 
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
 import type { Look } from "./look.ts";
 import {
   accountProblem,
@@ -65,6 +67,10 @@ const RULES_BYTES = (process.platform === "linux" ? 120 : 256) * 1024;
 const fits = (given: Given, most: number) =>
   Object.values(environment(given)).every((value) => Buffer.byteLength(value) <= most);
 
+/** That a seat's program, given by its path, is not there, in words (cli/text.ts knows them). */
+export const noProgram = ({ exe, cwd }: Pick<Seat, "exe" | "cwd">): string | null =>
+  !exe.includes("/") || existsSync(resolve(cwd, exe)) ? null : `its program ${exe} is not there`;
+
 /** What a batch is run with, or why it is not run. */
 export async function prepare(
   seat: Seat,
@@ -73,7 +79,9 @@ export async function prepare(
   most: number = RULES_BYTES,
 ): Promise<Prepared | string> {
   const version = await ask(["--version"], { ...seat.env, ...NOTHING_OF_THE_DIRECTORY });
-  if (version === null) return "opencode --version fails";
+  // Why is not passed on: what it wrote may have secrets in it.
+  if (version === null)
+    return `its program ${seat.exe} does not run: ${seat.exe} --version in a terminal shows why`;
   const wrong = versionProblem(version, seat.mode);
   if (wrong !== null) return wrong;
 

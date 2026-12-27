@@ -333,7 +333,7 @@ btl seat add coder --host dsh --cwd ~/projects/app --provider <provider> --model
 
 `provider`、`model` 写 dsh 对它们的叫法。别的 `DSH_HOME` 在 `start` 里加 `"env": { "DSH_HOME": "<它的目录>" }`。每一批消息，batolin 在那个 profile 里起一个 dsh 进程，接着这个席位的会话跑一轮，然后退出。那时你正在 dsh 的 web 里开着这个会话的话，dsh 不让第二个进程进来：batolin 过一会儿再试。
 
-**它的 API 密钥**最好存在 dsh 里（dsh web 的 Models）。要给一个席位单独的密钥，把放密钥的变量名写进 `start.env_pass`，例如 `"env_pass": ["DEEPSEEK_API_KEY"]`；值取自启动 batolin 后台进程时的环境，不会存下来。之后才设的变量，要重启才取得到：先 `btl local stop`，再在设了这个变量的终端里执行 `btl start`。变量名里有 `KEY`、`SECRET`、`TOKEN` 或 `PASSWORD` 的，dsh 不会传给席位执行的命令；用别的名字，那些命令就读得到。不要把密钥本身写进 `start.env`：它会留在 `config.json` 和 batolin 的记录里，两样都在你的数据目录中。
+**它的 API 密钥**最好存在 dsh 里（dsh web 的 Models）。要给一个席位单独的密钥，把放密钥的变量名写进 `start.env_pass`，例如 `"env_pass": ["DEEPSEEK_API_KEY"]`；值取自启动 batolin 后台进程时的环境，不会存下来。以后每次启动 batolin 都要有这个变量，重启电脑之后也是，没有的话席位会登录不上。之后才设的变量，要重启才取得到：先 `btl local stop`，再在设了这个变量的终端里执行 `btl start`。变量名里有 `KEY`、`SECRET`、`TOKEN` 或 `PASSWORD` 的，dsh 不会传给席位执行的命令；用别的名字，那些命令就读得到。不要把密钥本身写进 `start.env`：它会留在 `config.json` 里，也留在 `config.json.bak` 里，那是 batolin 上次改它之前存的一份（0.4.1 之前，还会留在 batolin 的记录里）。
 
 **审批。** 这样的一轮里没有人来批准工具调用，所以本来会问你的，dsh 当场拒绝；Agent 拿到错误接着做，你在席位的会话记录里看得到（见下）。在 `batolin` 这个 profile 里放开席位要用的权限，或者在 `start` 里把 `"permission_mode"` 设成 dsh 的预设之一：`read-only` 或 `workspace-write`。
 
@@ -737,7 +737,7 @@ btl hub backup ~/hub.backup
 btl hub restore ~/hub.backup
 ```
 
-它说明备份里有什么、哪些事要重做，然后问你：原来那台电脑是不是丢了或被偷了（是就吊销它的设备），不是的话，找一找原来的中枢，再问它是不是彻底没了；之后删过哪些账号；还有哪些设备丢了或者吊销过。在还不属于这个网络的电脑上，它问一个新的 batolin 口令，这台电脑成为管理员的一台设备。之后中枢就在这里跑，你的别的设备会自己找到它、跟过来：现在开着的要 10 到 15 分钟，关着的在 30 天内开机就行。它们先确认旧中枢不是正在重启。想让某一台马上跟，在它上面执行 `btl device connect`，把显示的核对码和中枢那台电脑上 `btl hub status` 的比对。如果原来那台电脑在别人手里，或者有人拿你的备份开了一个中枢，连着那一个的设备会留在那边，要你在 24 小时内逐台重新加入：在每台上执行 `btl device join --lan <地址> --rejoin`，在新中枢那台电脑上批准。
+它说明备份里有什么、哪些事要重做，然后问你：原来那台电脑是不是丢了或被偷了（是就吊销它的设备），不是的话，找一找原来的中枢，再问它是不是彻底没了；之后删过哪些账号（先列出会跟着没有的，再删一次）；还有哪些设备丢了或者吊销过。在还不属于这个网络的电脑上，它问一个新的 batolin 口令，这台电脑成为管理员的一台设备。之后中枢就在这里跑，你的别的设备会自己找到它、跟过来：现在开着的要 10 到 15 分钟，关着的在 30 天内开机就行。它们先确认旧中枢不是正在重启。想让某一台马上跟，在它上面执行 `btl device connect`，把显示的核对码和中枢那台电脑上 `btl hub status` 的比对。如果原来那台电脑在别人手里，或者有人拿你的备份开了一个中枢，连着那一个的设备会留在那边，要你在 24 小时内逐台重新加入：在每台上执行 `btl device join --lan <地址> --rejoin`，在新中枢那台电脑上批准。
 
 设备跟过去之后说一次，带着那个核对码。跟到的中枢不是你的，就是别人拿到了你的备份：30 天内在那台设备上执行 `btl device connect --back`，它回到原来的中枢，不再跟另一个。这段时间里它发的消息，那边读得到。然后给中枢换一张新证书（见下）。
 

@@ -8,6 +8,7 @@ import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import type { CommandContext } from "../src/cli/command.ts";
 import { rulesPushCommand } from "../src/cli/commands/rules.ts";
+import type { Language } from "../src/cli/words/catalogue.ts";
 import { type Client, RequestError } from "../src/client.ts";
 import { writeCloudFile } from "../src/cloud/cloud-file.ts";
 import { ConnectionLost } from "../src/cloud/connection.ts";
@@ -318,7 +319,8 @@ describe("canonicalize, as the draft comparison uses it", () => {
 });
 
 describe("batolin rules push", () => {
-  function cli(answers: Record<string, unknown[]>) {
+  function cli(answers: Record<string, unknown[]>, language: Language = "en") {
+    const texts: string[] = [];
     const out: Record<string, unknown>[] = [];
     const errors: string[] = [];
     const stderr = new PassThrough();
@@ -339,10 +341,14 @@ describe("batolin rules push", () => {
             return a;
           },
         }) as unknown as Client,
-      emit: (result: unknown) => out.push(result as Record<string, unknown>),
+      language: async () => language,
+      emit: (result: unknown, text: () => string) => {
+        out.push(result as Record<string, unknown>);
+        texts.push(text());
+      },
       readStdin: async () => "",
     } as unknown as CommandContext;
-    return { ctx, out, errors };
+    return { ctx, out, errors, texts };
   }
   const deps = { pollMs: 1, sleep: async () => {} };
 
@@ -369,6 +375,26 @@ describe("batolin rules push", () => {
         err instanceof RequestError &&
         err.code === "failed" &&
         err.details["reason"] === "rules_changed",
+    );
+  });
+
+  // Fails if part of it is English at a Chinese terminal (0054): where to confirm, how it ended, or
+  // that nothing changed.
+  it("in Chinese, whole", async () => {
+    const pushed = { proposal_id: ID, confirm_url: `${ORIGIN}/confirm/${ID}` };
+    const states = [[{ state: "confirmed" }], [{ state: "failed", reason: "rules_changed" }]];
+    const [ok, no] = states.map((s) => cli({ "rules.push": [pushed], "cloud.proposal": s }, "zh"));
+    const run = (c = ok) =>
+      rulesPushCommand(deps).run(c?.ctx as never, { values: {}, positionals: ["ops"] });
+    await run();
+    assert.deepEqual(ok?.texts, [
+      `要修改 line ops 的规则，到这里确认：\n  ${ORIGIN}/confirm/${ID}\n在等确认……（在那之前，现在的规则照旧有效）`,
+      "line ops 的规则改好了（已确认）；这台电脑取到新规则后生效",
+    ]);
+    await assert.rejects(run(no), /^Error: 这次规则改动：.*什么都没有变。现在的规则照旧有效。$/);
+    await assert.rejects(
+      rulesPushCommand(deps).run(cli({}, "zh").ctx, { values: {}, positionals: [] }),
+      /只写一条 line/,
     );
   });
 

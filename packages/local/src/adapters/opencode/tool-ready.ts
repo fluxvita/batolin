@@ -52,7 +52,11 @@ export function toolReady(most: number = TOOL_MS): ToolReady {
     },
     done: () => {
       over.abort();
-      rmSync(dir, { recursive: true, force: true });
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {
+        // Left behind: what became of the batch is not lost for it.
+      }
     },
   };
 }

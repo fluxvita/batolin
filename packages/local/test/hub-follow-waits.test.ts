@@ -6,7 +6,7 @@ import type { CommandContext } from "../src/cli/command.ts";
 import { deviceConnect, deviceConnectHooks } from "../src/cli/commands/device-connect.ts";
 import { lanCloudChecks } from "../src/cli/doctor-lan.ts";
 import { noticesText } from "../src/cli/notices.ts";
-import { localTime } from "../src/cli/text.ts";
+import { personTime } from "../src/cli/person-time.ts";
 import { certificateFingerprint, readCloudFile, writeCloudFile } from "../src/cloud/cloud-file.ts";
 import {
   CloudLink,
@@ -163,7 +163,7 @@ describe("a LAN hub with another certificate, the pinned one not there", () => {
     const [said] = lanCloudChecks("en", s, 1_800_000_000_000);
     assert.match(said?.message ?? "", /looks for the hub it knows first/);
     assert.ok(
-      said?.message.includes(code) && said.message.includes(localTime(Date.parse(until) / 1000)),
+      said?.message.includes(code) && said.message.includes(personTime(Date.parse(until) / 1000)),
     );
     assert.ok(!said?.message.includes(until), "the person's clock, not UTC as it is kept");
     await r.pass(10 * MIN - 2000);

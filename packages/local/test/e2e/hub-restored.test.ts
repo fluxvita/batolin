@@ -8,6 +8,7 @@ import { until, writeFileSync } from "../helpers.ts";
 import { bindable, freePort } from "../hub/ports.ts";
 import { type Device, type Devices, devices, PASS } from "./devices.ts";
 import { NOT_AMONG_FEW } from "./few.ts";
+import { LATEST, released, withoutTag } from "./release.ts";
 import {
   CONFIRMED,
   cloud,
@@ -52,142 +53,239 @@ describe("a hub made again from its backup, every part a process of its own", {
   // Fails if spare, which was in no network, does not become the hub and the administrator's
   // device; if box, said to be lost, is not revoked; if laptop or tablet does not follow by itself,
   // or a message one of them sent the other while there was no hub does not arrive; if nothing can
-  // be confirmed on spare; or if the same backup is taken again beside the hub that runs.
-  it("box lost: on spare, the others come by themselves, what waited arrives", {
+  // be confirmed on spare; or if the same backup is taken again beside the hub that runs. All of it
+  // the same with laptop on the release before, but that it is named as one to upgrade.
+  for (const earlier of [null, LATEST]) {
+    const also = earlier === null ? "" : `, laptop on ${earlier}`;
+    const skip = earlier === null ? false : withoutTag(earlier);
+    it(`box lost: on spare, the others come by themselves, what waited arrives${also}`, {
+      timeout: 300_000,
+      skip,
+    }, async (t) => {
+      const all = devices(t);
+      const [box, laptop, tablet, spare] = ["box", "laptop", "tablet", "spare"].map((n) =>
+        all.device(n),
+      ) as [Device, Device, Device, Device];
+      if (earlier !== null) laptop.runs(released(all.root, earlier));
+      const on = (await bindable("::1", 0)) ? "::1" : "127.0.0.2";
+      const port = await freePort("127.0.0.1", on);
+      for (const d of [box, laptop, tablet, spare]) {
+        d.also("./one-lan.ts", {
+          BL_E2E_LAN_ON: on,
+          BL_E2E_LAN_PORT: String(port),
+          // laptop never by itself in this test's time: its person says so. An earlier one does not
+          // wait, and goes over at once.
+          BL_E2E_LAN_FOLLOW_MS: d === laptop ? "3600000" : "3000",
+        });
+      }
+      await localsUp(all, [box, laptop, tablet, spare]);
+      await hubUp(all, box, port, LAN);
+      for (const d of [laptop, tablet]) await joined(all, box, d, port, LAN);
+      await teamShared(all, box, laptop);
+      await tablet.ok(["device", "lines", "add", "team"], { answers: CONFIRMED });
+      const from = await seat(laptop, "writer");
+      await seat(tablet, "reader");
+      const send = (body: string) =>
+        laptop.ok(["send", "reader", "-", "--line", "team"], { ...from, input: body });
+      const has = (body: string) =>
+        all.wait(`"${body}" there`, async () =>
+          (
+            await tablet.json<{ message: { body: string } }[]>([
+              "queue",
+              "reader",
+              "--line",
+              "team",
+            ])
+          ).some((e) => e.message.body === body)
+            ? true
+            : null,
+        );
+      await send("before");
+      await has("before");
+
+      const file = join(all.root, "kept.backup");
+      const passphrase = await all.step("box backs its hub up", async () => {
+        const r = await box.ok(["hub", "backup", file], {
+          answers: [
+            {
+              when: /^ {2}([0-9A-Z-]{31})$[\s\S]*from what you wrote down: $/m,
+              type: (m) => m[1]?.slice(-7) ?? "",
+            },
+          ],
+        });
+        const shown = /^ {2}([0-9A-Z]{5}(-[0-9A-Z]{5}){4}-[0-9A-Z])$/m.exec(r.all)?.[1];
+        assert.ok(shown !== undefined, r.all);
+        return shown;
+      });
+      const listen = ["--listen", `${LAN}:${port}`, "--same-user"];
+      await all.step("not beside the hub that runs", async () => {
+        const r = await spare.cli(["hub", "restore", file, ...listen], {
+          answers: [
+            { when: /The backup's passphrase: $/, type: passphrase },
+            { when: /Is that computer lost or stolen\?[^◇]*$/, type: "n" },
+            { when: /in somebody else's hands[^◇]*$/, type: "n" },
+          ],
+        });
+        assert.notEqual(r.code, 0);
+        assert.match(r.all, /the hub is still there, at https:\/\/192\.168\.77\.1/);
+        assert.deepEqual(
+          readdirSync(spare.home).filter((f) => f.startsWith("hub") || /^(cloud|confirm)/.test(f)),
+          [],
+        );
+      });
+      await all.step("box is gone; laptop goes on writing", async () => {
+        await box.ok(["hub", "stop"]);
+        await box.ok(["local", "stop"]);
+        await send("while there was no hub");
+      });
+      const its = await all.step("spare restores it", async () => {
+        const r = await spare.ok(["hub", "restore", file, ...listen], {
+          answers: [
+            { when: /The backup's passphrase: $/, type: passphrase },
+            { when: /Is that computer lost or stolen\?[^◇]*$/, type: "y" },
+            { when: /by number \(Enter for none\): $/, type: "" },
+            { when: /New batolin passphrase for this computer: $/, type: PASS },
+            { when: /New batolin passphrase for this computer, again: $/, type: PASS },
+          ],
+          ms: 60_000,
+        });
+        assert.match(r.all, /Yet to come: "laptop", "tablet"\./);
+        const old = /With an older batolin than a restore needs[^\n]*: ([^.\n]*)\. A line/.exec(
+          r.all,
+        );
+        assert.equal(old?.[1], earlier === null ? undefined : '"laptop"', r.all);
+        const code = /certificate's code: (\S+)/.exec(r.all)?.[1] ?? "none";
+        assert.ok((await spare.ok(["hub", "status"])).all.includes(code));
+        return code;
+      });
+      if (earlier === null) {
+        await all.step(
+          "laptop waits, says so, and goes over at once when its person says so",
+          async () => {
+            // Looked for just before the hub is there: again 30 s later at the soonest, as below.
+            const found = async () => {
+              const said = (await laptop.ok(["status", "--line", "team"])).all;
+              return said.includes(its) && said.includes("looks for the hub it knows first")
+                ? true
+                : null;
+            };
+            await all.wait("laptop has found it", found, 120_000);
+            const no = await laptop.cli(["device", "connect"]);
+            assert.notEqual(no.code, 0);
+            assert.match(no.all, /not in a terminal: give --certificate/);
+            await laptop.ok(["device", "connect", "--certificate", its]);
+          },
+        );
+      }
+      await all.step("the others follow; what waited arrives", async () => {
+        // Looked for just before the hub is there, it is looked for again 30 s later at the
+        // soonest, when a connection is tried (up to 60 s apart).
+        for (const d of [spare, laptop, tablet]) await connected(all, d, 120_000);
+        await has("while there was no hub");
+        await send("after");
+        await has("after");
+        const seats = await laptop.json<{ seat: string; device: string }[]>(["status", "team"]);
+        assert.deepEqual(seats.map((s) => s.seat).sort(), ["reader", "writer"]);
+      });
+      await all.step("spare is the administrator's, box is not in it any more", async () => {
+        const listed = await spare.json<{ name: string; self: boolean; revoked: boolean }[]>([
+          "device",
+          "list",
+        ]);
+        const said = JSON.stringify(listed);
+        assert.equal(listed.filter((d) => d.self && !d.revoked).length, 1, said);
+        assert.equal(listed.filter((d) => !d.revoked).length, 3, said);
+        // box's: the one revoked.
+        assert.equal(listed.filter((d) => d.revoked).length, 1, said);
+        await spare.ok(["line", "init", "other"]);
+        await spare.ok(["line", "share", "other"], { answers: CONFIRMED });
+      });
+      if (earlier === null) {
+        // Fails if the old hub does not take a device that went over and came back, or it goes again.
+        await all.step("laptop goes back: box's hub knows it still", async () => {
+          await spare.ok(["hub", "stop"]);
+          await box.ok(["hub", "start", "--allow-idle-sleep"]);
+          const back = await laptop.ok(["device", "connect", "--back"]);
+          assert.match(back.all, /is back with the hub/);
+          await connected(all, laptop, 120_000);
+          const pinned = async (d: Device) =>
+            (JSON.parse(readFileSync(join(d.home, "cloud.json"), "utf8")) as CloudFile).epoch;
+          assert.deepEqual([await pinned(laptop), await pinned(tablet)], [1, 2]);
+          await onTeam(all, laptop);
+        });
+      }
+      all.done();
+    });
+  }
+
+  // Fails if a restore cut short anywhere cannot be finished by the same command again; if a hub
+  // runs meanwhile, here or on box; if one more is made once this computer is registered with it
+  // (the devices would go by a certificate that is not there); or if laptop does not follow.
+  it("cut short at each step: the same again finishes it, one hub at most", {
     timeout: 300_000,
   }, async (t) => {
     const all = devices(t);
-    const [box, laptop, tablet, spare] = ["box", "laptop", "tablet", "spare"].map((n) =>
-      all.device(n),
-    ) as [Device, Device, Device, Device];
+    const [box, laptop, spare] = ["box", "laptop", "spare"].map((n) => all.device(n)) as [
+      Device,
+      Device,
+      Device,
+    ];
     const on = (await bindable("::1", 0)) ? "::1" : "127.0.0.2";
     const port = await freePort("127.0.0.1", on);
-    for (const d of [box, laptop, tablet, spare]) {
-      d.also("./one-lan.ts", {
-        BL_E2E_LAN_ON: on,
-        BL_E2E_LAN_PORT: String(port),
-        // laptop never by itself in this test's time: its person says so.
-        BL_E2E_LAN_FOLLOW_MS: d === laptop ? "3600000" : "3000",
+    const net = {
+      ...{ BL_E2E_LAN_ON: on, BL_E2E_LAN_PORT: String(port) },
+      BL_E2E_LAN_FOLLOW_MS: "3000",
+    };
+    for (const d of [box, laptop, spare]) d.also("./one-lan.ts", net);
+    await localsUp(all, [box, laptop, spare]);
+    await hubUp(all, box, port, LAN);
+    await joined(all, box, laptop, port, LAN);
+    await teamShared(all, box, laptop);
+    const [file, pass, own] = ["kept.backup", "pass", "own"].map((f) => join(all.root, f)) as [
+      string,
+      string,
+      string,
+    ];
+    writeFileSync(pass, "twenty characters it is\n", { mode: 0o600 });
+    writeFileSync(own, `${PASS}\n`, { mode: 0o600 });
+    await box.ok(["hub", "backup", file, "--passphrase-file", pass]);
+    await box.ok(["hub", "stop"]);
+    const argv = ["hub", "restore", file, "--backup-passphrase-file", pass, "--same-user"];
+    argv.push("--passphrase-file", own, "--listen", `${LAN}:${port}`);
+    argv.push("--old-computer", "kept", "--old-hub-gone");
+    const hubs = () =>
+      readdirSync(spare.home)
+        .filter((f) => f.startsWith("hub"))
+        .map((f) => f.replace(/\d.*$/, ""))
+        .sort();
+    // Each goes further than the one before; what is there afterwards, beside what was there.
+    for (const [at, left] of [
+      ["made", ["hub.restoring"]],
+      ["installed", ["hub"]],
+      ["aside", ["hub.removed-", "hub.restoring"]],
+      ["registered", ["hub", "hub.removed-"]],
+    ] as const) {
+      await all.step(`cut short: ${at}`, async () => {
+        spare.also("./dies-restoring.ts", { ...net, BL_E2E_DIES_AT: at });
+        const r = await spare.cli(argv, { ms: 60_000 });
+        assert.notEqual(r.code, 0, r.all);
+        assert.deepEqual(hubs(), left, r.all);
+        spare.also("./one-lan.ts", net);
+        for (const d of [box, spare]) {
+          const s = await d.cli(["hub", "status", "--json"]);
+          assert.doesNotMatch(s.stdout, /"running": *true/, `${d.name}: ${s.all}`);
+        }
       });
     }
-    await localsUp(all, [box, laptop, tablet, spare]);
-    await hubUp(all, box, port, LAN);
-    for (const d of [laptop, tablet]) await joined(all, box, d, port, LAN);
-    await teamShared(all, box, laptop);
-    await tablet.ok(["device", "lines", "add", "team"], { answers: CONFIRMED });
-    const from = await seat(laptop, "writer");
-    await seat(tablet, "reader");
-    const send = (body: string) =>
-      laptop.ok(["send", "reader", "-", "--line", "team"], { ...from, input: body });
-    const has = (body: string) =>
-      all.wait(`"${body}" there`, async () =>
-        (
-          await tablet.json<{ message: { body: string } }[]>(["queue", "reader", "--line", "team"])
-        ).some((e) => e.message.body === body)
-          ? true
-          : null,
-      );
-    await send("before");
-    await has("before");
-
-    const file = join(all.root, "kept.backup");
-    const passphrase = await all.step("box backs its hub up", async () => {
-      const r = await box.ok(["hub", "backup", file], {
-        answers: [
-          {
-            when: /^ {2}([0-9A-Z-]{31})$[\s\S]*from what you wrote down: $/m,
-            type: (m) => m[1]?.slice(-7) ?? "",
-          },
-        ],
-      });
-      const shown = /^ {2}([0-9A-Z]{5}(-[0-9A-Z]{5}){4}-[0-9A-Z])$/m.exec(r.all)?.[1];
-      assert.ok(shown !== undefined, r.all);
-      return shown;
-    });
-    const listen = ["--listen", `${LAN}:${port}`, "--same-user"];
-    await all.step("not beside the hub that runs", async () => {
-      const r = await spare.cli(["hub", "restore", file, ...listen], {
-        answers: [
-          { when: /The backup's passphrase: $/, type: passphrase },
-          { when: /Is that computer lost or stolen\?[^◇]*$/, type: "n" },
-          { when: /in somebody else's hands[^◇]*$/, type: "n" },
-        ],
-      });
-      assert.notEqual(r.code, 0);
-      assert.match(r.all, /the hub is still there, at https:\/\/192\.168\.77\.1/);
-      assert.deepEqual(
-        readdirSync(spare.home).filter((f) => f.startsWith("hub") || /^(cloud|confirm)/.test(f)),
-        [],
-      );
-    });
-    await all.step("box is gone; laptop goes on writing", async () => {
-      await box.ok(["hub", "stop"]);
-      await box.ok(["local", "stop"]);
-      await send("while there was no hub");
-    });
-    const its = await all.step("spare restores it", async () => {
-      const r = await spare.ok(["hub", "restore", file, ...listen], {
-        answers: [
-          { when: /The backup's passphrase: $/, type: passphrase },
-          { when: /Is that computer lost or stolen\?[^◇]*$/, type: "y" },
-          { when: /by number \(Enter for none\): $/, type: "" },
-          { when: /New batolin passphrase for this computer: $/, type: PASS },
-          { when: /New batolin passphrase for this computer, again: $/, type: PASS },
-        ],
-        ms: 60_000,
-      });
-      assert.match(r.all, /Yet to come: "laptop", "tablet"\./);
-      const code = /certificate's code: (\S+)/.exec(r.all)?.[1] ?? "none";
-      assert.ok((await spare.ok(["hub", "status"])).all.includes(code));
-      return code;
-    });
-    await all.step(
-      "laptop waits, says so, and goes over at once when its person says so",
-      async () => {
-        // Looked for just before the hub is there: again 30 s later at the soonest, as below.
-        const found = async () => {
-          const said = (await laptop.ok(["status", "--line", "team"])).all;
-          return said.includes(its) && said.includes("looks for the hub it knows first")
-            ? true
-            : null;
-        };
-        await all.wait("laptop has found it", found, 120_000);
-        const no = await laptop.cli(["device", "connect"]);
-        assert.notEqual(no.code, 0);
-        assert.match(no.all, /not in a terminal: give --certificate/);
-        await laptop.ok(["device", "connect", "--certificate", its]);
-      },
-    );
-    await all.step("the others follow; what waited arrives", async () => {
-      // Looked for just before the hub is there, it is looked for again 30 s later at the soonest,
-      // when a connection is tried (up to 60 s apart).
-      for (const d of [spare, laptop, tablet]) await connected(all, d, 120_000);
-      await has("while there was no hub");
-      await send("after");
-      await has("after");
-    });
-    await all.step("spare is the administrator's, box is not in it any more", async () => {
-      const listed = await spare.json<{ name: string; self: boolean; revoked: boolean }[]>([
-        "device",
-        "list",
-      ]);
-      const said = JSON.stringify(listed);
-      assert.equal(listed.filter((d) => d.self && !d.revoked).length, 1, said);
-      assert.equal(listed.filter((d) => !d.revoked).length, 3, said);
-      // box's: the one revoked.
-      assert.equal(listed.filter((d) => d.revoked).length, 1, said);
-      await spare.ok(["line", "init", "other"]);
-      await spare.ok(["line", "share", "other"], { answers: CONFIRMED });
-    });
-    // Fails if the old hub does not take a device that went over and came back, or it goes again.
-    await all.step("laptop goes back: box's hub knows it still", async () => {
-      await spare.ok(["hub", "stop"]);
-      await box.ok(["hub", "start", "--allow-idle-sleep"]);
-      assert.match((await laptop.ok(["device", "connect", "--back"])).all, /is back with the hub/);
-      await connected(all, laptop, 120_000);
-      const pinned = async (d: Device) =>
-        (JSON.parse(readFileSync(join(d.home, "cloud.json"), "utf8")) as CloudFile).epoch;
-      assert.deepEqual([await pinned(laptop), await pinned(tablet)], [1, 2]);
+    await all.step("the same once more: it runs, and laptop follows", async () => {
+      const made = JSON.parse(readFileSync(join(spare.home, "hub", "hub.json"), "utf8")) as {
+        certificate: { fingerprint: string };
+      };
+      await spare.ok(argv, { ms: 60_000 });
+      const now = await spare.json<{ running: boolean; fingerprint: string }>(["hub", "status"]);
+      assert.deepEqual([now.running, now.fingerprint], [true, made.certificate.fingerprint]);
+      assert.equal((await box.json<{ running: boolean }>(["hub", "status"])).running, false);
+      for (const d of [spare, laptop]) await connected(all, d, 120_000);
       await onTeam(all, laptop);
     });
     all.done();
@@ -245,10 +343,19 @@ describe("a hub made again from its backup, every part a process of its own", {
           const no = await spare.cli([...kept, "--stale", "--old-hub-gone"]);
           assert.notEqual(no.code, 0);
         }
-        const r = await spare.ok([...argv, "--old-hub-taken", "--removed-user", "bob"], {
-          ms: 60_000,
-        });
-        assert.match(r.all, /Every device of lan:bob is revoked/);
+        const r = await spare.ok(
+          [...argv, "--old-hub-taken", "--removed-user", "bob", "--removed-user", "lan:zoe"],
+          {
+            ms: 60_000,
+          },
+        );
+        assert.match(r.all, /removed the account lan:bob: 1 device/);
+        // Made and removed since the backup: said to be kept from others, and it is.
+        assert.match(r.all, /The name lan:zoe is not given again/);
+        const kept = onHub(spare, (db) =>
+          db.prepare("SELECT 1 AS n FROM lan_kept_names WHERE stable = 'lan:zoe'").get(),
+        );
+        assert.equal(kept?.["n"], 1);
         const revokedAt = onHub(
           spare,
           (db) =>

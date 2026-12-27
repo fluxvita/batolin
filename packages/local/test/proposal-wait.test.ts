@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 import type { CommandContext } from "../src/cli/command.ts";
 import { type WaitOptions, waitForProposal } from "../src/cli/proposal-wait.ts";
 import { type Client, RequestError } from "../src/client.ts";
+import { TEST_HOME } from "./helpers.ts";
 
 /** Waits on a clock of its own, the local process answering as `answer` says; what it ends with. */
 async function endOf(answer: () => object, o: Partial<WaitOptions>): Promise<RequestError> {
@@ -10,7 +12,7 @@ async function endOf(answer: () => object, o: Partial<WaitOptions>): Promise<Req
   const client = { request: async () => answer() } as unknown as Client;
   const ctx = {
     language: async () => "en",
-    env: {},
+    env: { BATOLIN_HOME: join(TEST_HOME, "not-joined") },
     signal: new AbortController().signal,
   } as unknown as CommandContext;
   try {

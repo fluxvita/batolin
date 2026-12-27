@@ -64,6 +64,27 @@ describe("cloud.confirmable (4.13)", () => {
     assert.equal(m.c.count(), null, "not connected: not known");
   });
 
+  // Fails if one just decided here is counted until the hub says that something changed, which may be
+  // a second later; is counted again by an answer the hub gave before; or if one that waits for
+  // another confirmation, which this account may give, is taken for done.
+  it("decided here: not counted from then on, whatever an earlier answer has", async () => {
+    const m = make();
+    m.c.state("connected");
+    await settle();
+    m.c.decided("a", "confirmed");
+    assert.equal(m.c.count(), 1, "at once");
+    await settle();
+    assert.equal(m.asked(), 2, "and asked again");
+    assert.equal(m.c.count(), 1, "an answer that has it still");
+    m.c.decided("b", "pending");
+    assert.equal(m.c.count(), 1, "its other confirmation is to come");
+    m.answerWith(async () => ({ ok: true, result: [] }));
+    m.c.event({ event: "proposals.changed" });
+    await settle();
+    await settle();
+    assert.equal(m.c.count(), 0);
+  });
+
   // Fails if proposals.changed does not ask again (or is taken as some other event's), asks
   // made meanwhile are not merged into one after the one out, an answer arriving after a
   // disconnection is taken, or one wanted meanwhile is asked while disconnected.

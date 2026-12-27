@@ -1,0 +1,84 @@
+# All the tests, on a day that has not come yet: what is true only until some day (an expiry written
+# into a test, a period counted from a fixed date) fails here before it fails for everybody.
+#
+# The clock of the whole machine is set, not that of a process: the tests start processes with an
+# environment of their own, and look at the times of files, and all of these have to agree. So this
+# is for a machine that is thrown away after it, and for no other: never do this on your computer.
+#
+# Once a week, and by hand; it stops no pull request and no release. The checks of those are
+# check.yml's. What needs the network is done before the clock is set, and the clock is set right
+# again after the tests, or the machine could not hand in what it has to say.
+
+name: later
+
+on:
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: later
+  cancel-in-progress: false
+
+jobs:
+  test:
+    if: github.repository == 'fluxvita/batolin'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        days: ["30", "365"]
+    name: test (in ${{ matrix.days }} days)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+      - name: Install pnpm (package.json packageManager)
+        run: npm install --global --no-fund --no-audit "$(node -p 'require("./package.json").packageManager')"
+      - run: pnpm install --frozen-lockfile
+      # As in check.yml: a release adds its tag to both.
+      - name: The tags of earlier releases
+        run: |
+          for n in 1 2 3 4 5; do
+            git fetch --depth=1 https://github.com/fluxvita/batolin.git \
+              tag v0.2.0 tag v0.2.1 tag v0.2.2 tag v0.2.3 tag v0.2.4 tag v0.3.0 \
+              tag v0.4.0 tag v0.4.1 && exit 0
+            sleep $((n * 5))
+          done
+          echo "::error::the tags v0.2.0 to v0.4.1 could not be fetched"
+          exit 1
+      - name: The tests, in ${{ matrix.days }} days
+        env:
+          DAYS: ${{ matrix.days }}
+          BATOLIN_E2E_TAGS: "1"
+        run: |
+          test "$(id -u)" != 0
+          # Nothing may set it right meanwhile.
+          sudo systemctl stop chrony systemd-timesyncd 2>/dev/null || true
+          # The time since the machine started goes on as it did, whatever the clock says.
+          up() { cut -d. -f1 /proc/uptime; }
+          real=$(date +%s) began=$(up)
+          now() { echo $((real + $(up) - began)); }
+          right() { sudo date -s "@$(now)" >/dev/null; }
+          trap right EXIT
+          sudo date -s "@$((real + DAYS * 86400))"
+          code=0
+          # What `pnpm test` runs, but all of it, whatever fails: the next run is a week away.
+          pnpm -r --no-bail run test || code=1
+          node --test --import ./scripts/test-stdout.ts --test-concurrency=4 --test-timeout=30000 \
+            --test-force-exit 'scripts/**/*.test.ts' || code=1
+          # Set back meanwhile, all of it would have passed for nothing.
+          ahead=$((($(date +%s) - $(now)) / 3600))
+          echo "the clock was $ahead hours ahead at the end"
+          if [ "$ahead" -lt $((DAYS * 24 - 1)) ]; then
+            echo "::error::the clock did not stay $DAYS days ahead: this run shows nothing"
+            exit 1
+          fi
+          exit "$code"

@@ -6,6 +6,7 @@ import { seatChecks, turnChecks } from "../src/cli/commands/doctor.ts";
 import { seatKey } from "../src/cli/doctor-trust.ts";
 import { hostNote } from "../src/cli/host-note.ts";
 import { startFailure } from "../src/cli/text.ts";
+import { BUILTIN_HOSTS } from "../src/local/builtin-adapters.ts";
 import { SANDBOX_COVERS } from "../src/local/sandbox-cover.ts";
 
 // doctor's onboarding hints (4.11, 4.13): a session a person opened without the hook and a seat
@@ -72,6 +73,21 @@ test("seatChecks: taken, no turn yet: the account's hook decides", () => {
     unknown.map((f) => [f.level, f.code]),
     [["warning", "no_hook"]],
   );
+});
+
+// Fails if a seat of a host batolin has no hook for is said to lack one: batolin started it, and it
+// never takes at a turn's start (#923). Every host batolin comes with is asked of, so that a new one
+// is put on one side or the other.
+test("seatChecks: a hook is missed only where there is one", () => {
+  const told = (host: string) =>
+    seatChecks("en", [
+      seat({ instance: "1.1", host, open: null, capabilities: { push: ["turn"], take: [] } }),
+    ]).map((f) => f.code);
+  assert.deepEqual(Object.fromEntries(BUILTIN_HOSTS.map((host) => [host, told(host)])), {
+    ...{ "claude-code": ["no_hook"], antigravity: ["no_hook"] },
+    ...{ dsh: [], codex: [], opencode: [] },
+  });
+  assert.deepEqual(told("another-host"), [], "an adapter of its own: not batolin's to know");
 });
 
 // Fails if a just-taken Antigravity seat with batolin's plugin there (of this version) is warned

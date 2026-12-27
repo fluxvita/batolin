@@ -3,11 +3,13 @@ import { execFileSync, spawnSync } from "node:child_process";
 import {
   closeSync,
   constants,
+  fstatSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -70,6 +72,53 @@ describe("files in the data directory", () => {
     linkSync(join(dir, "f"), join(dir, "g"));
     unsafe(() => readOwnFile(join(dir, "f")), /has 2 hard links/);
     unsafe(() => appendOwnFile(join(dir, "f"), "y"), /has 2 hard links/);
+  });
+
+  // Fails if a read ends with an error because its file is being removed or replaced just then, says
+  // that there is none, or gives what was before though the new one has come; or if a file with a
+  // second name, or a write to one that is going, passes with it. (How many links there are is
+  // simulated: Linux shows none for a moment, others never.)
+  it("a file being removed or replaced as it is read", (t) => {
+    const f = join(scratch(t), "f");
+    writeFileSync(f, "old");
+    let looks = 0;
+    const links = (of: (look: number) => number) => (fd: number) =>
+      Object.assign(fstatSync(fd), { nlink: of(++looks) });
+    assert.equal(
+      readOwnFile(
+        f,
+        links(() => 0),
+      ),
+      "old",
+      "still there after every try",
+    );
+    assert.ok(looks > 1, "tried again first");
+    looks = 0;
+    const replaced = links((look) => {
+      if (look > 1) return 1;
+      rmSync(f);
+      writeFileSync(f, "new");
+      return 0;
+    });
+    assert.equal(readOwnFile(f, replaced), "new");
+    const removed = links(() => {
+      rmSync(f);
+      return 0;
+    });
+    assert.equal(readOwnFile(f, removed), null, "gone at the next try");
+    writeFileSync(f, "x");
+    unsafe(
+      () =>
+        readOwnFile(
+          f,
+          links(() => 2),
+        ),
+      /has 2 hard links/,
+    );
+    unsafe(
+      () => openOwnFile(f, constants.O_WRONLY, 0o600, undefined, { stat: links(() => 0) }),
+      /has 0 hard links/,
+    );
   });
 
   // Fails if a file owned by another user is accepted (simulated with another euid).

@@ -6,6 +6,7 @@
 import type { Client, OpenStream } from "../../client.ts";
 import { AbortedError, RequestError } from "../../client.ts";
 import type { OtherHub } from "../../cloud/cloud-link.ts";
+import { type Upstream, upstreamForEnv } from "../../cloud/deployment.ts";
 import { resolveHome } from "../../home.ts";
 import { hubDir, hubStatus } from "../../hub/lan/control.ts";
 import type { WildcardStatus } from "../../local/wildcard.ts";
@@ -20,6 +21,8 @@ import { remoteWildcardLine, wildcardLine } from "../doctor-wildcard.ts";
 import {
   endingLines,
   endingLineText,
+  leftLines,
+  leftLineText,
   stoppedRemovals,
   stoppedRemovalText,
   undeclaredSeats,
@@ -30,13 +33,26 @@ import { type HostNoteView, hostNote } from "../host-note.ts";
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
 import { askLineWords } from "../line-words.ts";
 import { short } from "../names.ts";
+import { notDeliveredLines } from "../not-delivered.ts";
+import { waitingOpeningLine, waitingOpenings } from "../opened.ts";
 import { visible } from "../picker.ts";
+import { shownUpstream } from "../proposal-wait.ts";
 import { blockedNote } from "../reply-blocked.ts";
 import { isSession } from "../setup-run.ts";
-import { duration, onLine, startFailure, str, turnStopped, waitingForSession } from "../text.ts";
+import {
+  duration,
+  onLine,
+  programMissing,
+  startFailure,
+  str,
+  turnStopped,
+  waitingForSession,
+} from "../text.ts";
 import { unclaimedNameLine, unclaimedNames } from "../unclaimed-names.ts";
 import { paint, personLooks, type State, signOf } from "../waiting.ts";
+import { waitingInviteLine, waitingInvites } from "../waiting-invites.ts";
 import { type Language, ours } from "../words/catalogue.ts";
+import { sharedWords } from "../words/shared.ts";
 import { type StatusWords, statusWords } from "../words/status.ts";
 import { namesSeat, shown } from "./doctor.ts";
 import { othersToAnswer } from "./hub-superseded.ts";
@@ -97,6 +113,7 @@ function launcherSays(o: StateObject, language: Language): string | null {
   return (
     waitingForSession(launcher, o.seat, o.line, language) ??
     startFailure(launcher, o.seat, o.line, language) ??
+    programMissing(launcher, language) ??
     launcherText(launcher)
   );
 }
@@ -274,7 +291,7 @@ export const status: Command = {
     // waiting for this device's confirmation (4.13), then this device's wildcard seats (4.8).
     const { head, tail, waits } = ctx.json
       ? { head: [], tail: [], waits: [] }
-      : await localLines(client, objects, ctx.signal, out);
+      : await localLines(client, objects, ctx.signal, out, upstreamForEnv(ctx.env));
     if (!ctx.json) {
       const here = await hubLines(ctx, out);
       head.unshift(...here, ...(here.length === 0 ? waits : []));
@@ -343,16 +360,22 @@ async function localLines(
   seats: readonly StateObject[],
   signal: AbortSignal,
   language: Language,
+  upstream: Upstream,
 ): Promise<{ head: string[]; tail: string[]; waits: string[] }> {
   let s: {
     joins_refused?: unknown;
     ending_lines?: unknown;
+    left_lines?: unknown;
     undeclared_seats?: unknown;
     stopped_removals?: unknown;
     unclaimed_names?: unknown;
     for_you?: unknown;
+    not_delivered?: unknown;
+    invites?: unknown;
+    openings?: unknown;
     cloud?: {
       confirmable?: unknown;
+      state?: unknown;
       hub_waiting?: unknown;
       origin?: unknown;
       other_hubs?: OtherHub[];
@@ -372,9 +395,17 @@ async function localLines(
     ? (s.remote_wildcard_seats as { line: string; prefix: string }[])
     : [];
   const forYou = forYouLine(s.for_you, language);
+  // Of a computer the hub takes no more, no line is told of beside: none of them goes on (#987).
+  const revoked = s.cloud?.state === "revoked";
+  // At the beginning of a sentence.
+  const at = shownUpstream(upstream, language).replace(/^t/, "T");
   const head = [
+    ...(revoked ? [sharedWords(language)("not_taken", { hub: ours(at) })] : []),
     ...(forYou === null ? [] : [forYou]),
+    ...notDeliveredLines(s.not_delivered, Date.now(), language),
     ...(waiting === null ? [] : [waiting]),
+    ...waitingInvites(s).map((i) => waitingInviteLine(i, language)),
+    ...waitingOpenings(s).map((o) => waitingOpeningLine(o, language)),
     ...wildcards.map((w) => wildcardLine(w, language)),
     ...remote.map((w) => remoteWildcardLine(w, language)),
   ];
@@ -382,15 +413,16 @@ async function localLines(
     const its = seats.find((o) => o["line"] === r.line && o["seat"] === r.seat)?.["session_name"];
     return joinRefusedLine(r, typeof its === "string" ? its : null, language);
   });
-  const at = s.cloud?.hub_waiting === true ? visible(String(s.cloud.origin)) : null;
+  const hub = s.cloud?.hub_waiting === true ? visible(String(s.cloud.origin)) : null;
   const other = otherHubs(s.cloud?.other_hubs, visible(String(s.cloud?.origin)), language);
   return {
     head,
     // On another computer than the hub's: that its hub waits for its person.
-    waits: at !== null ? [hubWaitsThere(at, language)] : other === null ? [] : [other],
+    waits: hub !== null ? [hubWaitsThere(hub, language)] : other === null ? [] : [other],
     tail: [
       ...stoppedRemovals(s).map((r) => stoppedRemovalText(r, language)),
       ...endingLines(s).map((e) => endingLineText(e, language)),
+      ...(revoked ? [] : leftLines(s).map((l) => leftLineText(l, language))),
       ...undeclaredSeats(s).map((u) => undeclaredSeatText(u, language)),
       ...tail,
       ...unclaimedNames(s).map((u) => unclaimedNameLine(u, language)),

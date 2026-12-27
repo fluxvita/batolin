@@ -422,6 +422,7 @@ export class Callers {
     this.o = options;
     this.euid = options.euid ?? process.geteuid?.() ?? -1;
     this.now = options.now ?? Date.now;
+    if (options.identities) options.identities.onRevoked = (ids) => this.retireCredentials(ids);
   }
 
   /** Identifies the caller of a connection from its hello. Throws ProtocolError to refuse. */
