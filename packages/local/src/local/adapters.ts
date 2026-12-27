@@ -22,7 +22,7 @@ import type { AdapterListener, AdapterPort, InstanceRef, LaunchEvent } from "../
 import { type Config, wildcardMatches } from "../protocol/config.ts";
 import { type Capabilities, parseCapabilityParts, perBatch } from "../protocol/hello.ts";
 import type { AdapterDeclarations } from "./adapter-declarations.ts";
-import { explicitDefault, listsSome, openByStatus } from "./builtin-adapters.ts";
+import { explicitDefault, listsSome, openByStatus, startedOnly } from "./builtin-adapters.ts";
 import { ClearedSessions } from "./cleared-sessions.ts";
 import { type Away, ClosedHolders } from "./closed-holders.ts";
 import type { RequestContext, Stream, StreamHandler } from "./connections.ts";
@@ -1138,8 +1138,8 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       version: this.versions.get(host) ?? null,
       online_since: new Date(a.since).toISOString(),
       scan: JSON.parse(a.scan) as HostEnv[],
-      unlisted: (JSON.parse(a.scan) as HostEnv[]).filter((e) =>
-        this.unlistedNow.get(host)?.has(canonical(e)),
+      unlisted: (JSON.parse(a.scan) as HostEnv[]).filter(
+        (e) => !startedOnly(host) && this.unlistedNow.get(host)?.has(canonical(e)),
       ),
     }));
   }
@@ -1947,7 +1947,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     const was = this.unlistedNow.get(host) ?? new Set<string>();
     this.unlistedBefore.set(host, was);
     this.unlistedNow.set(host, unlisted);
-    if ([...unlisted].some((k) => !was.has(k))) {
+    if (!startedOnly(host) && [...unlisted].some((k) => !was.has(k))) {
       this.o.store.appendEvent({
         ts: new Date(this.now()).toISOString(),
         type: "degraded",
