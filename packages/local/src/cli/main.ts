@@ -104,7 +104,7 @@ import { uninstall } from "./commands/uninstall.ts";
 import { type Language, languageFor } from "./language.ts";
 import { noticesText, slowStart, thisDevice, worthTelling } from "./notices.ts";
 import { visible } from "./picker.ts";
-import { LeftPending } from "./proposal-wait.ts";
+import { DoneByAnother, LeftPending } from "./proposal-wait.ts";
 import { hostOfSession, inHostSession, processTreeForTests, sessionHint } from "./session-env.ts";
 import { unknownSession } from "./text.ts";
 import { waiting } from "./waiting.ts";
@@ -548,6 +548,13 @@ function report(
       const pending = { state: "pending", proposal_id: e.proposalId, confirm_by: e.confirmBy };
       io.stdout.write(`${JSON.stringify(pending)}\n`);
     } else if (e.next !== null) err(e.next);
+    return EXIT.ok;
+  }
+  if (e instanceof DoneByAnother) {
+    if (json) {
+      const its = { state: "cancelled", reason: "superseded", proposal_id: e.proposalId };
+      io.stdout.write(`${JSON.stringify(its)}\n`);
+    } else err(`batolin: ${e.message}`);
     return EXIT.ok;
   }
   if (e instanceof AbortedError) {

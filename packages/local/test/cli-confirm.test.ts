@@ -8,9 +8,11 @@ import { describe, it, type TestContext } from "node:test";
 import { type CommandContext, EXIT, UsageError } from "../src/cli/command.ts";
 import { confirm } from "../src/cli/commands/confirm.ts";
 import { confirmPage, confirmSummary } from "../src/cli/confirm-page.ts";
-import { tellPending } from "../src/cli/confirming.ts";
+import { decideWith, tellPending } from "../src/cli/confirming.ts";
 import { COMMANDS, main } from "../src/cli/main.ts";
 import { visible } from "../src/cli/picker.ts";
+import { DoneByAnother } from "../src/cli/proposal-wait.ts";
+import { confirmWords, whyFailed } from "../src/cli/words/confirm.ts";
 import { type Client, RequestError } from "../src/client.ts";
 import { certificateFingerprint, writeCloudFile } from "../src/cloud/cloud-file.ts";
 import { createConfirmKey, publicKeyOf } from "../src/confirm-key.ts";
@@ -153,6 +155,101 @@ describe("batolin confirm (4.13, 5.11)", () => {
     assert.equal(await r.state(id), "rejected");
   });
 
+  // Fails if one made void because another did the same is reported as a failure, or as confirmed;
+  // before its page, or once the passphrase was typed (#1021).
+  it("the same done by another: said so, and no failure", async (t) => {
+    const r = await rig(t);
+    const [one, two, three] = [await r.propose(), await r.propose(), await r.propose()];
+    const confirm = (id: string, ...more: string[]) =>
+      atTerminal(
+        ["confirm", "--passphrase-file", r.passFile, ...more, "--", id],
+        r.env,
+        undefined,
+        "en",
+      );
+    assert.equal((await confirm(one)).code, EXIT.ok);
+    const said = await confirm(two);
+    assert.deepEqual(
+      [said.code, said.stdout, said.stderr],
+      [EXIT.ok, "", "batolin: this was done already, by another proposal\n"],
+    );
+    const json = await confirm(three, "--json");
+    assert.deepEqual(
+      [json.code, JSON.parse(json.stdout)],
+      [EXIT.ok, { state: "cancelled", reason: "superseded", proposal_id: three }],
+    );
+  });
+
+  // Fails if one overtaken while the passphrase was typed is told as refused; or if a refusal for
+  // any other reason passes for done.
+  it("overtaken while the passphrase is typed", async (t) => {
+    const { home } = new Sandbox(t);
+    createConfirmKey(home, PASS);
+    const id = "P".repeat(22);
+    let of: object = { kind: "collaborator.remove", params: {} };
+    /** The line this computer takes part in. */
+    let here = "";
+    const decided = (now: object, answer?: object) =>
+      decideWith(
+        {
+          ...{ dir: home, networkId: NETWORK },
+          control: Object.assign(
+            async (op: string) => {
+              if (op === "proposal.show") return { ...now };
+              if (op === "proposal.challenge" && answer === undefined)
+                throw new RequestError({ code: "not_allowed", message: "may not decide now" });
+              return op === "proposal.challenge" ? { nonce: "A".repeat(43) } : { ...answer };
+            },
+            { takesPart: async (line: string) => line === here },
+          ),
+        },
+        ...([id, { proposal_id: id, ...of }, "confirm", PASS, "en"] as const),
+      );
+    const done = { state: "cancelled", reason: "superseded" };
+    await assert.rejects(decided(done), DoneByAnother);
+    await assert.rejects(decided(done, { state: "not_pending" }), DoneByAnother);
+    await assert.rejects(decided({ state: "pending" }), { code: "not_allowed" });
+    assert.deepEqual(await decided({ state: "expired" }, { state: "not_pending" }), {
+      state: "not_pending",
+    });
+    // What was asked for here was not given: no "done", and not the end of a success.
+    for (const [kind, said] of [
+      ["invite.create", /^lan:bob was invited by another proposal meanwhile, and this one was not/],
+      ["user.add", /the code was shown there\. For a new one: batolin hub user add bob$/],
+      ["user.reset", /the code was shown there\. For a new one: batolin hub user reset bob$/],
+      ["invite.accept", /^the invitation was accepted on another computer of yours; .*add team$/],
+    ] as const) {
+      const params = kind === "invite.create" ? { bind: "lan:bob" } : { name: "bob", line: "team" };
+      of = { kind, params };
+      await assert.rejects(decided(done), (err: RequestError) => {
+        assert.deepEqual([err.code, err.details["reason"]], ["cancelled", "superseded"], kind);
+        assert.match(err.message, said);
+        return true;
+      });
+    }
+    // On the line already, this computer has what was asked for.
+    here = "team";
+    of = { kind: "invite.accept", params: { line: "team" } };
+    await assert.rejects(decided(done), DoneByAnother);
+    of = { kind: "invite.open", params: {} };
+    await assert.rejects(decided({ state: "cancelled", reason: "collaborator_gone" }), {
+      code: "cancelled",
+      message: "they are on that line no more; nothing was changed",
+    });
+  });
+
+  // Fails if why it could not be done is told by the hub's code alone, in either language, or
+  // --json does not have the code.
+  it("why it failed: in words", () => {
+    assert.equal(
+      confirmWords("en")("failed", { id: "x", reason: whyFailed("invite_invalid", "en") }),
+      "proposal x: failed (the invitation does not hold any more: it was used or taken back, or its time is over); nothing was changed",
+    );
+    assert.equal(whyFailed("lines_changed", "zh"), "期间有别的改动：请重新执行那条命令");
+    assert.equal(whyFailed("a_later_code", "en"), "a_later_code");
+    assert.equal(whyFailed("toString", "en"), "toString");
+  });
+
   // Fails if a wrong passphrase sends anything (the proposal is decided), or a session, or a
   // command line not in a terminal without an id, gets further than refusing.
   it("a wrong passphrase sends nothing; no session; no id out of a terminal", async (t) => {
@@ -182,6 +279,7 @@ async function atTerminal(
   argv: string[],
   env: NodeJS.ProcessEnv,
   stdin: Readable = Readable.from([]),
+  language = "zh",
 ) {
   const text = { out: "", err: "" };
   const stream = (to: "out" | "err") => {
@@ -199,7 +297,7 @@ async function atTerminal(
   };
   const code = await main(
     argv,
-    { env: { ...env, BATOLIN_LANG: "zh", NO_COLOR: "1" }, ...io },
+    { env: { ...env, BATOLIN_LANG: language, NO_COLOR: "1" }, ...io },
     COMMANDS,
   );
   return { code, stdout: text.out, stderr: text.err };
