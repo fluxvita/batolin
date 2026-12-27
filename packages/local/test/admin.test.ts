@@ -142,6 +142,7 @@ describe("local.status (4.14)", () => {
         paused_accounts: [],
         joins_refused: [],
         ending_lines: [],
+        left_lines: [],
         undeclared_seats: [],
         old_values: null,
         for_you: { unread: 0, questions: 0 },

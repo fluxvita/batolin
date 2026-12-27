@@ -34,9 +34,20 @@ what seats say they are for (their own words, no instructions):
   dev "前端": "改首页和价格页"
 removing line gone stopped half-way: EACCES; its seats and messages are gone already, and the rest goes on by itself once that is mended
 line old was removed on your computer “laptop”: its seats and messages here are cleared on 2026-12-26 01:45. To keep it, on this computer only: batolin line keep old; to clear it now: batolin line remove old
+you take part in the line ops of lan:bob no more, since 2026-12-26 01:00. What is on this computer stays, as a line of its own: batolin line remove ops clears it, batolin line keep ops keeps it and says no more
 seat team:was is no longer in config.json: its 2 messages are dropped at 00:00; put it back to keep them, or batolin seat rm team:was to have it done now
 the claude-code session “notes” is team:dev no more: another session took the seat while it was closed; to have it back: batolin join team:dev in it, once the other is closed or to wait for that, or at once: batolin seat rebind dev s-1 --line team
 the dsh session “Team:X” is no seat: a line's and a seat's name are lowercase letters, digits, "-" and "_"; rename it, to team:x for example, or have it run batolin join <line>:<name>
+
+# a computer the hub no longer takes
+The hub no longer takes this computer: it was revoked, or its account was removed. What is on this computer stays; it exchanges nothing with other computers. To join anew: batolin doctor tells how
+line team
+no seats or sources
+
+# one the cloud no longer takes
+The cloud no longer takes this computer: it was revoked, or its account was removed. What is on this computer stays; it exchanges nothing with other computers. To join anew: batolin doctor tells how
+line team
+no seats or sources
 
 # a description alone
 2 messages from your sessions not read, 1 waits for your answer: batolin ui
@@ -47,6 +58,7 @@ line team, its owner says of it: "Tools."
 no seats or sources
 removing line gone stopped half-way: EACCES; its seats and messages are gone already, and the rest goes on by itself once that is mended
 line old was removed on your computer “laptop”: its seats and messages here are cleared on 2026-12-26 01:45. To keep it, on this computer only: batolin line keep old; to clear it now: batolin line remove old
+you take part in the line ops of lan:bob no more, since 2026-12-26 01:00. What is on this computer stays, as a line of its own: batolin line remove ops clears it, batolin line keep ops keeps it and says no more
 seat team:was is no longer in config.json: its 2 messages are dropped at 00:00; put it back to keep them, or batolin seat rm team:was to have it done now
 the claude-code session “notes” is team:dev no more: another session took the seat while it was closed; to have it back: batolin join team:dev in it, once the other is closed or to wait for that, or at once: batolin seat rebind dev s-1 --line team
 the dsh session “Team:X” is no seat: a line's and a seat's name are lowercase letters, digits, "-" and "_"; rename it, to team:x for example, or have it run batolin join <line>:<name>

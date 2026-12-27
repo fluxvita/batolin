@@ -825,6 +825,18 @@ const START_VALUES = `
   ) STRICT;
 `;
 
+// Lines of another person's that this user is no longer on, still here (5.0 "不再是协作者"): said by
+// status until a person clears the line, keeps it, or takes part in it again. quiet: this is where
+// they left it, and were told so: status does not say it, only what refuses a message to it.
+const LEFT_LINES = `
+  CREATE TABLE left_lines (
+    line  TEXT PRIMARY KEY,
+    owner TEXT NOT NULL,
+    at    INTEGER NOT NULL,
+    quiet INTEGER NOT NULL
+  ) STRICT;
+`;
+
 export const MIGRATIONS: readonly string[] = [
   // 1: messages (the 4.6 envelope plus what the local process fills in: line, ts,
   // redelivered), dedup records by dedup_key and by id (4.6; their `ts` is the arrival time),
@@ -1000,6 +1012,7 @@ export const MIGRATIONS: readonly string[] = [
   PARTS,
   ASKED_NO_MORE,
   START_VALUES,
+  LEFT_LINES,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */

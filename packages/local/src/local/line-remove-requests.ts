@@ -133,7 +133,7 @@ export function lineRemoveHandlers(o: LineRemoveOptions): [string, RequestHandle
         if (!o.keep(line)) {
           throw new ProtocolError(
             "not_found",
-            `the line ${line} is not one removed on another computer and still here`,
+            `the line ${line} is not one that is gone from the hub and still here`,
           );
         }
         return {};

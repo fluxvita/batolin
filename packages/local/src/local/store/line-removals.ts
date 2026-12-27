@@ -48,6 +48,7 @@ export const CLEARED: readonly string[] = [
   "launcher_restarts",
   "launcher_seats",
   "launches",
+  "left_lines",
   "line_descriptions",
   "line_shares",
   "messages",
@@ -91,6 +92,15 @@ export interface EndingLine {
   clears_at: number | null;
   /** Another user's line that went with their account (5.11 "删除账号"): which. */
   owner_removed?: string;
+}
+
+/** Another person's line this user is no longer on, still here (5.0; local.status `left_lines`). */
+export interface LeftLine {
+  line: string;
+  /** Whose it is, by stable identifier. */
+  owner: string;
+  /** Since when, Unix seconds, as the hub says. */
+  at: number;
 }
 
 /** A delivery that will not be made, for the run log. */
@@ -253,7 +263,7 @@ export class LineRemovals {
    * name was never shared, and does not end.
    */
   notFormer(line: string): void {
-    for (const table of ["former_lines", "ending_lines"]) {
+    for (const table of ["former_lines", "ending_lines", "left_lines"]) {
       this.db.prepare(`DELETE FROM ${table} WHERE line = ?`).run(line);
     }
   }
@@ -296,6 +306,35 @@ export class LineRemovals {
   /** `line` does not end here; whether it did. */
   notEnding(line: string): boolean {
     return Number(this.db.prepare("DELETE FROM ending_lines WHERE line = ?").run(line).changes) > 0;
+  }
+
+  /** This user is no longer on `l.line`: the last word of it stands. `quiet`: status says nothing. */
+  left(l: LeftLine, quiet: boolean): void {
+    this.db
+      .prepare("INSERT OR REPLACE INTO left_lines (line, owner, at, quiet) VALUES (?, ?, ?, ?)")
+      .run(l.line, l.owner, l.at, quiet ? 1 : 0);
+  }
+
+  leftOwner(line: string): string | null {
+    const r = this.db.prepare("SELECT owner FROM left_lines WHERE line = ?").get(line);
+    return (r?.["owner"] as string | undefined) ?? null;
+  }
+
+  leftLines(): LeftLine[] {
+    return (
+      this.db
+        .prepare("SELECT line, owner, at FROM left_lines WHERE quiet = 0 ORDER BY line")
+        .all() as {
+        line: string;
+        owner: string;
+        at: number;
+      }[]
+    ).map((r) => ({ ...r, at: Number(r.at) }));
+  }
+
+  /** Nothing more is said of having left `line`; whether something was. */
+  notLeft(line: string): boolean {
+    return Number(this.db.prepare("DELETE FROM left_lines WHERE line = ?").run(line).changes) > 0;
   }
 
   /** Whether `line` was removed here, and not made again by a person or a session since (4.2). */

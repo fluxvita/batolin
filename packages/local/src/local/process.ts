@@ -24,7 +24,12 @@ import { CloudInbox } from "../cloud/inbox.ts";
 import { LanInbox } from "../cloud/lan-inbox.ts";
 import { LeavingLines } from "../cloud/leaving.ts";
 import { CloudNames } from "../cloud/names.ts";
-import { helloNotices, type LineRemovedNotice, makeNoticeKeeper } from "../cloud/notices.ts";
+import {
+  helloNotices,
+  type LineRemovedNotice,
+  makeNoticeKeeper,
+  type OffLineNotice,
+} from "../cloud/notices.ts";
 import { CloudOutbox } from "../cloud/outbox.ts";
 import { partiesFor, partyOfUser, shared } from "../cloud/parties.ts";
 import { theRegistration } from "../cloud/registrations.ts";
@@ -634,6 +639,7 @@ export class LocalProcess {
             wasSeat: (conn: Conn) => this.wasSeatOf(conn),
             upstream: () => this.cloud?.upstream() ?? upstreamIn(this.paths.home),
             store,
+            leftLine: (line) => this.endingLines?.leftOwner(line) ?? null,
             rules: refuseWhileRemoving(extra.rules ?? DEFAULT_RULES_SOURCE, isRemoving),
             policy,
             ...(extra.usage === undefined ? {} : { usage: extra.usage }),
@@ -1137,6 +1143,7 @@ export class LocalProcess {
     if (extra.lineRemovedSink !== undefined && this.endingLines !== null) {
       const ending = this.endingLines;
       extra.lineRemovedSink.take = (n) => ending.take(n);
+      extra.lineRemovedSink.left = (n) => ending.left(n);
       // Joined again, by a person: it does not end (5.0).
       store?.cloudLines.onLineChanged((line) => {
         if (store.cloudLines.isJoined(line)) ending.keep(line);
@@ -1267,6 +1274,7 @@ export class LocalProcess {
           ? {
               joins_refused: this.adapters?.joinsRefused().slice(0, REFUSED_MAX) ?? [],
               ending_lines: this.endingLines?.list() ?? [],
+              left_lines: this.endingLines?.leftLines() ?? [],
               undeclared_seats: this.undeclared?.list() ?? [],
               old_values: this.clearValues?.notCleared() ?? null,
               for_you: store?.forPerson.counts() ?? { unread: 0, questions: 0 },
@@ -2423,7 +2431,7 @@ export interface Registry {
   accountLink: AccountLink;
   /** Pulls a line on the cloud (CloudSync.pull), for rules.pull (4.14). */
   cloudSync: CloudSyncPort;
-  /** Where the hub's line.removed notices go: set by the local process (5.0). */
+  /** Where the hub's notices of lines gone go: set by the local process (5.0). */
   lineRemovedSink: LineRemovedSink;
   /** The lines this device is leaving without the hub (0035). */
   leaving: LeavingLines;
@@ -2450,6 +2458,8 @@ export interface Registry {
 /** What rules.pull needs of the cloud's sync (CloudSync). */
 export interface LineRemovedSink {
   take: (n: LineRemovedNotice) => { own: boolean };
+  /** A collaborator.removed notice's. */
+  left: (n: OffLineNotice) => void;
 }
 
 export interface CloudSyncPort {
@@ -2896,18 +2906,15 @@ export function localParts(
   });
   // The cloud's notices to this user's devices (5.10): kept once, acknowledged, recorded in the
   // run log (notice), shown to the operator (helloExtra). On the cloud link made just below.
-  // What a line.removed notice does here is the local process's (EndingLines, set there).
-  const lineRemovedSink: LineRemovedSink = {
-    take: () => {
-      throw new Error("the local process is not ready");
-    },
+  // What a notice of a line gone does here is the local process's (EndingLines, set there).
+  const notReady = () => {
+    throw new Error("the local process is not ready");
   };
-  const notices = makeNoticeKeeper(
-    store,
-    () => cloud,
-    log,
-    (n) => lineRemovedSink.take(n),
-  );
+  const lineRemovedSink: LineRemovedSink = { take: notReady, left: notReady };
+  const notices = makeNoticeKeeper(store, () => cloud, log, {
+    lineRemoved: (n) => lineRemovedSink.take(n),
+    offLine: (n) => lineRemovedSink.left(n),
+  });
   // This device's seat states (5.10 status.report): each change while ready, and every seat
   // held here once after sync.ready (step 6, a ready hook). The state objects come from the
   // local process's Status, made later (useStatus).

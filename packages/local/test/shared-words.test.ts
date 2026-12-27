@@ -2,7 +2,12 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { otherVersion } from "../src/cli/doctor-lan.ts";
 import { remoteWildcardLine, wildcardChecks, wildcardLine } from "../src/cli/doctor-wildcard.ts";
-import { endingLineText, stoppedRemovalText, undeclaredSeatText } from "../src/cli/ending-lines.ts";
+import {
+  endingLineText,
+  leftLineText,
+  stoppedRemovalText,
+  undeclaredSeatText,
+} from "../src/cli/ending-lines.ts";
 import { forYouLine } from "../src/cli/for-you.ts";
 import { hostNote, readOnlyFinding } from "../src/cli/host-note.ts";
 import { joinRefusedLine } from "../src/cli/joins-refused.ts";
@@ -59,6 +64,7 @@ const said = (language: Language): (string | null)[] => {
     endingLineText({ line: "team", by: NAME, clears_at: 1_800_000_000_000 } as never, l),
     endingLineText({ line: "team", by: null, clears_at: 1_800_000_000_000 } as never, l),
     endingLineText({ line: "team", by: null, clears_at: null } as never, l),
+    leftLineText({ line: "team", owner: "lan:alice", at: 1_768_464_000 }, l),
     stoppedRemovalText({ line: "team", why: "EACCES", after: "cleared" } as never, l),
     stoppedRemovalText({ line: "team", why: "EACCES", after: "started" } as never, l),
     ...[0, 1, 4].flatMap((queued) =>
