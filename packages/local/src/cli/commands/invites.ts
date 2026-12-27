@@ -109,7 +109,11 @@ export async function proposeHere(
   });
   if (state === "sent") {
     const what = say(o.what);
-    const wait = { what, unchanged: say("what_unchanged", { what: ours(what) }), ms: 0, language };
+    const { bind } = (page["params"] ?? {}) as { bind?: unknown };
+    const wait = {
+      ...{ what, unchanged: say("what_unchanged", { what: ours(what) }), ms: 0, language },
+      ...{ kind: o.kind, who: typeof bind === "string" ? bind : undefined },
+    };
     await waitForProposal(ctx, await ctx.connect(), id, wait);
   } else if (state === "failed") {
     const said = o.failed?.[String(reason)];

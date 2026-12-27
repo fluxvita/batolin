@@ -115,7 +115,10 @@ async function proposeAndWait(
     ctx,
     client,
     submitted.proposal_id,
-    { language, what: o.what, unchanged: o.unchanged, ms: o.ms },
+    {
+      ...{ language, what: o.what, unchanged: o.unchanged, ms: o.ms, kind: o.kind },
+      who: typeof o.params["bind"] === "string" ? o.params["bind"] : undefined,
+    },
     deps,
   );
   ctx.emit({ state: "confirmed", proposal_id: submitted.proposal_id }, () => o.done);

@@ -53,6 +53,12 @@ export const en = {
   why_line_taken: "there is a line of that name already",
   why_not_allowed: "you may not do this any more",
   done_by_another: "this was done already, by another proposal",
+  // Not what was asked for here: another's choices, or a code that was shown there alone.
+  invited_by_another:
+    "{user} was invited by another proposal meanwhile, and this one was not carried out. What holds: batolin invite ls",
+  code_by_another:
+    "this was done by another proposal, and the code was shown there. For a new one, run this again",
+  not_there_now: "they are on that line no more; nothing was changed",
   other_state: "proposal {id}: {state}",
   confirmed_here: "proposal {id}: confirmed here, pending",
   who_on: "To be confirmed by {account} on the device {device}, who runs: {command}",
@@ -152,6 +158,15 @@ export const zh: Chinese<typeof en> = {
   why_changed: ["7fa63363", "期间有别的改动：请重新执行那条命令"],
   why_line_taken: ["20382093", "已经有同名的 line"],
   why_not_allowed: ["6305c0b7", "你现在不能做这件事"],
+  invited_by_another: [
+    "392a527a",
+    "期间另一份提案已经邀请了 {user}，这一份没有执行。现在生效的是哪份，看 batolin invite ls",
+  ],
+  code_by_another: [
+    "27dab43b",
+    "这件事已经由另一份提案做完了，码在那边显示过。要新的码，再执行一次",
+  ],
+  not_there_now: ["a680cb16", "对方已经不在这条 line 上了，什么都没有变"],
   done_by_another: ["844ef5c9", "这件事已经由另一份提案做完了"],
   other_state: ["97cdefb6", "提案 {id}：{state}"],
   confirmed_here: ["1dfb40e0", "提案 {id}：这边已确认，pending（还在等另一边）"],

@@ -186,6 +186,7 @@ describe("batolin confirm (4.13, 5.11)", () => {
     const { home } = new Sandbox(t);
     createConfirmKey(home, PASS);
     const id = "P".repeat(22);
+    let of: object = { kind: "collaborator.remove", params: {} };
     const decided = (now: object, answer?: object) =>
       decideWith(
         {
@@ -197,7 +198,7 @@ describe("batolin confirm (4.13, 5.11)", () => {
             return op === "proposal.challenge" ? { nonce: "A".repeat(43) } : { ...answer };
           },
         },
-        ...([id, { proposal_id: id }, "confirm", PASS, "en"] as const),
+        ...([id, { proposal_id: id, ...of }, "confirm", PASS, "en"] as const),
       );
     const done = { state: "cancelled", reason: "superseded" };
     await assert.rejects(decided(done), DoneByAnother);
@@ -205,6 +206,27 @@ describe("batolin confirm (4.13, 5.11)", () => {
     await assert.rejects(decided({ state: "pending" }), { code: "not_allowed" });
     assert.deepEqual(await decided({ state: "expired" }, { state: "not_pending" }), {
       state: "not_pending",
+    });
+    // What was asked for here was not given: no "done", and not the end of a success.
+    for (const [kind, said] of [
+      ["invite.create", /^lan:bob was invited by another proposal meanwhile, and this one was not/],
+      ["user.add", /^this was done by another proposal, and the code was shown there\. For a new/],
+      [
+        "user.reset",
+        /^this was done by another proposal, and the code was shown there\. For a new/,
+      ],
+    ] as const) {
+      of = { kind, params: { bind: "lan:bob", name: "bob" } };
+      await assert.rejects(decided(done), (err: RequestError) => {
+        assert.deepEqual([err.code, err.details["reason"]], ["cancelled", "superseded"], kind);
+        assert.match(err.message, said);
+        return true;
+      });
+    }
+    of = { kind: "invite.open", params: {} };
+    await assert.rejects(decided({ state: "cancelled", reason: "collaborator_gone" }), {
+      code: "cancelled",
+      message: "they are on that line no more; nothing was changed",
     });
   });
 

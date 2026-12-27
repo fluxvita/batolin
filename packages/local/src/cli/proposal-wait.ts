@@ -6,6 +6,7 @@ import { type Upstream, upstreamForEnv } from "../cloud/deployment.ts";
 import { abortableSleep } from "../cloud/join.ts";
 import { SUBMISSION_MAX_S } from "../cloud/proofs.ts";
 import type { CommandContext } from "./command.ts";
+import { visible } from "./picker.ts";
 import { note } from "./window-lines.ts";
 import type { Language } from "./words/catalogue.ts";
 import { confirmWords, whyFailed } from "./words/confirm.ts";
@@ -30,6 +31,9 @@ export interface WaitDeps {
 export interface WaitOptions {
   /** The command's: English until it is said in Chinese whole (decision 0054). */
   language: Language;
+  /** Its kind, and whom an invitation is to: whether one made void was done all the same. */
+  kind?: string;
+  who?: string | undefined;
   /** What the proposal does, for the messages ("the revocation", "the rule change"). */
   what: string;
   /**
@@ -102,10 +106,12 @@ export async function waitForProposal(
     }
     if (state === "confirmed") return;
     // Done, if not by this one: the command goes on as from its own.
-    if (isSuperseded(state, reason)) {
-      await note(ctx, `batolin: ${say("done_by_another")}`);
+    const over = voided({ state, reason }, { id, kind: o.kind ?? "", ...whom(o.who) }, o.language);
+    if (over instanceof DoneByAnother) {
+      await note(ctx, `batolin: ${over.message}`);
       return;
     }
+    if (over !== null) throw over;
     if (state !== "pending") {
       throw new RequestError({
         code: state,
@@ -159,10 +165,6 @@ export class LeftPending extends Error {
   }
 }
 
-/** The hub's word for one made void because the same was done by another (5.10). */
-export const isSuperseded = (state: unknown, reason: unknown): boolean =>
-  state === "cancelled" && reason === "superseded";
-
 /**
  * What was asked for was done already, by another proposal, and this one is void: no failure (main: said, exit
  * 0; `--json` gives `{state: "cancelled", reason: "superseded", proposal_id}`).
@@ -173,6 +175,39 @@ export class DoneByAnother extends Error {
     super(confirmWords(language)("done_by_another"));
     this.proposalId = proposalId;
   }
+}
+
+const whom = (who: string | undefined) => (who === undefined ? {} : { who });
+
+/** What a proposal is for, as far as its end is told by it. */
+export interface About {
+  id: string;
+  kind: string;
+  /** Whom an invitation is to. */
+  who?: string;
+}
+
+/**
+ * How one that was made void ends the command (5.10 "同一件事只做一次"): done by another; or, where the other
+ * did not give what was asked for here (its own invitation, its own code), not done. Null: it ended
+ * some other way.
+ */
+export function voided(
+  now: { state?: unknown; reason?: unknown },
+  p: About,
+  language: Language,
+): DoneByAnother | RequestError | null {
+  if (now.state !== "cancelled") return null;
+  const say = confirmWords(language);
+  const not = (message: string) =>
+    new RequestError({ code: "cancelled", message, reason: String(now.reason) });
+  if (now.reason === "collaborator_gone") return not(say("not_there_now"));
+  if (now.reason !== "superseded") return null;
+  if (p.kind === "invite.create") {
+    return not(say("invited_by_another", { user: visible(p.who ?? "?") }));
+  }
+  if (p.kind === "user.add" || p.kind === "user.reset") return not(say("code_by_another"));
+  return new DoneByAnother(p.id, language);
 }
 
 export interface Submitted {

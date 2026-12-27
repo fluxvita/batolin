@@ -26,7 +26,7 @@ import { confirmPage, confirmSummary } from "./confirm-page.ts";
 import { viaHub } from "./hub-connection.ts";
 import { askPassphrase, keyTrouble } from "./passphrase.ts";
 import { visible } from "./picker.ts";
-import { DoneByAnother, isSuperseded, type Submitted } from "./proposal-wait.ts";
+import { type About, type Submitted, voided } from "./proposal-wait.ts";
 import { isSession } from "./setup-run.ts";
 import { CONFIRM_HANG, note } from "./window-lines.ts";
 import type { Language } from "./words/catalogue.ts";
@@ -141,7 +141,8 @@ export async function pendingContent(
       message: say("other_content", { id: visible(id) }),
     });
   }
-  if (isSuperseded(shown["state"], shown["reason"])) throw new DoneByAnother(id, language);
+  const over = voided(shown, about(id, content), language);
+  if (over !== null) throw over;
   if (shown["state"] !== "pending") {
     throw new RequestError({
       code: "not_found",
@@ -149,6 +150,15 @@ export async function pendingContent(
     });
   }
   return content;
+}
+
+/** What proposal `id` is for, by its content. */
+function about(id: string, content: Record<string, unknown>): About {
+  const { bind } = (content["params"] ?? {}) as { bind?: unknown };
+  return {
+    ...{ id, kind: String(content["kind"]) },
+    ...(typeof bind === "string" ? { who: bind } : {}),
+  };
 }
 
 /**
@@ -221,9 +231,8 @@ export async function decideWith(
   const over = async () => {
     // Void while the passphrase was typed: whether because another did the same is asked.
     const now = await d.control("proposal.show", { proposal_id: id }).catch(() => null);
-    if (now !== null && isSuperseded(now["state"], now["reason"])) {
-      throw new DoneByAnother(id, language);
-    }
+    const why = now === null ? null : voided(now, about(id, content), language);
+    if (why !== null) throw why;
   };
   let answer: Record<string, unknown>;
   try {

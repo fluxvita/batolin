@@ -61,6 +61,10 @@ it("done by another meanwhile: said, and the command goes on", async () => {
   await assert.rejects(waitForProposal(ctx, client("collaborator_gone"), "p", o), {
     code: "cancelled",
   });
+  const invite = { ...o, kind: "invite.create", who: "lan:bob" };
+  await assert.rejects(waitForProposal(ctx, client("superseded"), "p", invite), {
+    code: "cancelled",
+  });
 });
 
 // Offline, another device may have confirmed it, which this one cannot know: nothing may be said

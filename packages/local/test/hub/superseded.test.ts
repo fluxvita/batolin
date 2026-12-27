@@ -138,6 +138,22 @@ describe("a proposal that waits while the same is done by another", () => {
       assert.ok(list.includes(h.id(elsewhere)));
     });
 
+  // Fails if "for a new one, run this again" is no longer so.
+  for (const [kind, code] of [
+    ["user.add", "pair_code"],
+    ["user.reset", "reset_code"],
+  ] as const)
+    it(`${kind}: asked again, it gives a code`, async (t) => {
+      const h = await people(t);
+      const params = { name: kind === "user.add" ? "bob" : "alice" };
+      const waits = await h.ask(h.admin, kind, params);
+      const first = await h.done(h.admin, kind, params);
+      assert.deepEqual(await h.state(h.admin, waits), DONE);
+      const again = await h.done(h.admin, kind, params);
+      assert.equal(typeof again[code], "string");
+      assert.notEqual(again[code], first[code]);
+    });
+
   // Fails if a kind is looked at by what it is not done to; device.approve is as the hub makes it
   // (one join of a device at a time), and only its row is looked at.
   it("each kind that has an object is tried above", () => {
