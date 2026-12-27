@@ -362,6 +362,7 @@ describe("batolin hub restore, before anything is changed", () => {
     answers("");
     const kept = (await p.run()).err;
     assert.match(kept, /- an account removed: valid again, and its devices with it/);
+    assert.match(kept, /- an account made and removed since:[^\n]*--removed-user <name>/);
     assert.match(kept, /1\. lan:bob: "bobs" \(last seen never\)/);
     assert.match(kept, /\d\. "bobs", of lan:bob \(last seen never\)/);
     assert.match(kept, /\d\. "mine" \(last seen never\)/);
