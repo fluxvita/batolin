@@ -90,12 +90,14 @@ import { type HostNoteView, READ_ONLY_BATCHES, readOnlyFinding } from "../host-n
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
 import { chosenLanguage, PASSED_OVER } from "../language.ts";
 import { otherPlugins } from "../loaded-plugins.ts";
+import { waitingOpeningLine, waitingOpenings } from "../opened.ts";
 import { visible } from "../picker.ts";
 import { blockedFinding, blockPasses } from "../reply-blocked.ts";
 import { isSession } from "../setup-run.ts";
 import { type SkillState, skillState } from "../skill.ts";
 import { startFailure, turnStopped, waitingForSession } from "../text.ts";
 import { paint, personLooks, signOf, waiting } from "../waiting.ts";
+import { waitingInviteLine, waitingInvites } from "../waiting-invites.ts";
 import { inARow, type Language, type Ours, ours } from "../words/catalogue.ts";
 import { en as doctorEnglish, doctorWords } from "../words/doctor.ts";
 import { hookState } from "./account.ts";
@@ -464,9 +466,18 @@ export function namesSeat(name: string): boolean {
 }
 
 /**
+ * The hosts batolin puts a hook, or a plugin with one, into, by which a session takes messages at
+ * the start of a turn. The seats of any other have no `take`, and nothing to be installed.
+ */
+const HOOKED: readonly string[] = ["claude-code", "antigravity"];
+const takesByHook = (host: string | null | undefined): host is string =>
+  typeof host === "string" && HOOKED.includes(host);
+
+/**
  * The seat checks of 4.11 (as !260 gives them), all warnings: a session a person opened that
  * was taken for a seat (an instance with a host session and no `open`) whose hook has never
- * reported (`take` empty); a seat failed because the host was not trusted in its directory.
+ * reported (`take` empty), of a host that has one; a seat failed because the host was not trusted
+ * in its directory.
  */
 export function seatChecks(
   language: Language,
@@ -521,7 +532,12 @@ export function seatChecks(
           message: say("not_reached", { where }),
         });
       }
-    } else if (o.instance && o.host && (o.open ?? null) === null && take.length === 0) {
+    } else if (
+      o.instance &&
+      takesByHook(o.host) &&
+      (o.open ?? null) === null &&
+      take.length === 0
+    ) {
       // Its account has the hook (Antigravity: the plugin): a session just taken has not had a
       // turn yet, nothing to fix.
       if (hookInstalled(o.host, typeof o.account === "string" ? o.account : null)) {
@@ -1366,6 +1382,23 @@ export async function doctorReport(
       code: "language_unknown",
       host: "local",
       message: say(`language_${what}`),
+    });
+  }
+
+  for (const i of waitingInvites(local)) {
+    checks.push({
+      level: "info",
+      code: "invite_waiting",
+      host: "local",
+      message: waitingInviteLine(i, language),
+    });
+  }
+  for (const o of waitingOpenings(local)) {
+    checks.push({
+      level: "info",
+      code: "opening_waiting",
+      host: "local",
+      message: waitingOpeningLine(o, language),
     });
   }
 
