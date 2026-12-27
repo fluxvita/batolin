@@ -94,8 +94,9 @@ export function wakeSource(
   const usage = options.usage ?? NO_USAGE_LIMITS;
   return {
     canWake: (line, seat) => {
+      // None declared for its host, no adapter of it ever here: by the messages' own ceiling. It
+      // is then the adapter that is missing, and is said to be (`no_adapter`).
       const caps = options.capabilities(line, seat);
-      if (caps === undefined) return false;
       // One answer per sender for this look (the limits may have changed since the last).
       const cache = new Map<string, LimitName | null>();
       return store.messaging.queueOf(line, seat, ["queued"]).some((d) => {
