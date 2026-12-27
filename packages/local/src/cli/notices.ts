@@ -49,13 +49,15 @@ function saysOf(
     case "device.added": {
       // On a LAN hub: approved on a device of the account (device approve).
       const how =
-        n.reason === "device_code"
-          ? say(lan ? "how_checked" : "how_code")
-          : n.reason === "join_key" && !lan
-            ? say("how_key")
-            : n.reason === "pair_code" && lan
-              ? say("how_paired")
-              : "";
+        n.notice["restored"] === true
+          ? say("how_restored")
+          : n.reason === "device_code"
+            ? say(lan ? "how_checked" : "how_code")
+            : n.reason === "join_key" && !lan
+              ? say("how_key")
+              : n.reason === "pair_code" && lan
+                ? say("how_paired")
+                : "";
       return say("device_added", { device, how: ours(how) });
     }
     // The administrator's, of the codes they gave (0053).
@@ -226,11 +228,13 @@ export function noticesText(
       {
         device: named(n["device"]),
         by:
-          n["how"] === "reset_code"
-            ? say("how_reset")
-            : on === ""
-              ? ""
-              : say(action === "user.reset" ? "by_their_device" : "by_device", { device: on }),
+          n["restored"] === true
+            ? say("how_restored")
+            : n["how"] === "reset_code"
+              ? say("how_reset")
+              : on === ""
+                ? ""
+                : say(action === "user.reset" ? "by_their_device" : "by_device", { device: on }),
         line: inCurly(plain(n["line"])),
         typed: plain(n["line"]),
         reason: plain(n["reason"]),

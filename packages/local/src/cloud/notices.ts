@@ -87,6 +87,10 @@ function noticeKey(f: Record<string, unknown>): NoticeKey | null {
   return { device_id: device, key, first, ...(how === "reset_code" ? { how } : {}) };
 }
 
+/** Whether the device, or its key, was registered as the hub was restored on it (0052). */
+const restored = (f: Record<string, unknown>): { restored?: true } =>
+  f["restored"] === true ? { restored: true } : {};
+
 /** An account of a LAN hub's, as a notice names it. */
 const LOCAL_ACCOUNT = /^lan:[a-z0-9][a-z0-9._-]{0,31}$/;
 
@@ -302,7 +306,11 @@ export function parseNotice(f: Record<string, unknown>): Notice | string {
       return `${event} ${seq}: device_name is not a device name`;
     }
     const key = event === "confirm_key.added" ? noticeKey(f) : null;
-    return { seq, event, at, device_name: name, method: by, ...(key === null ? {} : { key }) };
+    const more = {
+      ...(key === null ? {} : { key }),
+      ...(event === "confirm_key.added" && restored(f)),
+    };
+    return { seq, event, at, device_name: name, method: by, ...more };
   }
   if (event !== "device.added") {
     return { seq, event: event as NoticeEvent, at, device_name: null, method: null };
@@ -324,7 +332,7 @@ export function parseNotice(f: Record<string, unknown>): Notice | string {
     /^[A-Za-z0-9_-]{22}$/.test(proposal_id)
       ? { approval: { device_id, proposal_id } }
       : {};
-  return { seq, event: "device.added", at, device_name: name, method, ...approval };
+  return { seq, event: "device.added", at, device_name: name, method, ...approval, ...restored(f) };
 }
 
 export interface NoticeKeeperOptions {
@@ -535,7 +543,11 @@ export function noticeRunEvent(n: Notice, ts: string): RunEvent {
     type: "notice",
     action: n.event,
     ...(n.device_name === null ? {} : { device: n.device_name }),
-    ...(n.method === null ? {} : { reason: n.method }),
+    ...(n.restored === true
+      ? { reason: "restored" }
+      : n.method === null
+        ? {}
+        : { reason: n.method }),
     ...(n.removed === undefined ? {} : { line: n.removed.line }),
     ...(n.invite === undefined ? {} : { line: n.invite.line }),
   };
@@ -561,6 +573,8 @@ export interface HelloNotice {
   back_until?: string;
   /** confirm_key.added: by a reset code. */
   how?: string;
+  /** device.added, confirm_key.added: as the hub was restored, on that device. */
+  restored?: true;
   /** CODE_EVENTS, user.removed: whose account; line.removed: its owner's, removed. The check code. */
   account?: string;
   check_code?: string;
@@ -592,6 +606,7 @@ export function helloNotices(
         device: n.device_name,
         reason: n.method,
         ...n.key,
+        ...(n.restored === true ? { restored: true as const } : {}),
         ...(n.removed === undefined
           ? {}
           : {

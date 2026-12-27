@@ -5,6 +5,8 @@ batolin: !! 2026-12-26 10:00: lan:bob joined with the pairing code you gave, on 
 batolin: !! 2026-12-26 10:00: the reset code you gave lan:bob was used, on “desk”, check code 7KQ2M-9XTRB: ask them whether that was them, on the computer that shows this code (batolin device list there). If it was not, somebody else confirms in their name: reset the account again, have them use the new code on another computer, and revoke that one there at once
 batolin: !! 2026-12-26 10:00: the reset code you gave lan:bob is void: five wrong ones were given, the last on “desk”, check code 7KQ2M-9XTRB. Ask them whether that was them. If it was not, somebody else has that device: have them use the new code on another one, and revoke that one there at once. For a new code: batolin hub user reset bob
 batolin: !! 2026-12-26 10:00: a confirm key was registered for your device “desk” (with the reset code of your account)
+batolin: !! 2026-12-26 10:00: device “desk” was registered on your account (as the hub was restored from a backup, on that computer)
+batolin: !! 2026-12-26 10:00: a confirm key was registered for your device “desk” (as the hub was restored from a backup, on that computer)
 batolin: !! 2026-12-26 10:00: device “desk” was registered on your account
 batolin: !! 2026-12-26 10:00: a confirm key was registered for your device “desk” (confirmed on your device “laptop”)
 batolin: !! 2026-12-26 10:00: a confirm key was registered for your device “desk”
