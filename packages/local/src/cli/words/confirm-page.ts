@@ -102,14 +102,14 @@ export const en = {
   accept: "accept the invitation of {user} to the line {line}",
   accept_names: "your seats there get names that begin with {prefix}",
   accept_seen:
-    "{user} sees your account's name, and your seats there with their state; you do not see anyone else's",
+    "{user} sees your account's name, and your seats there with their state; of other people's seats you see only those opened between them and yours, by name and state",
   accept_later:
     "nobody's seats and yours can write to each other yet. {user} can allow that later, and let such messages wake your sessions, WITHOUT ASKING YOU AGAIN",
   accept_leave: "you can leave at any time: batolin line leave {line}",
   accept_here:
     "this computer, {device}, takes part in the line; another of yours: batolin device lines add {line}, there",
   accept_not_here:
-    "the computer {device} has a line {line} of its own already, so it does NOT take part: that one stays as it is, with its seats and messages",
+    "the computer {device} has a line {line} of its own already, so it does NOT take part yet: its seats and messages stay as they are",
 
   account_goes:
     "FOR GOOD: remove the account {user} from this LAN hub. This cannot be undone, and {user} is not asked",
@@ -334,8 +334,8 @@ export const zh: Chinese<typeof en> = {
   accept: ["c66c5973", "接受 {user} 的邀请，参加 line {line}"],
   accept_names: ["a452b0bb", "你在那里的席位，名字以 {prefix} 开头"],
   accept_seen: [
-    "e1643988",
-    "{user} 看得到你的账号名，和你在那里的席位及其状态；你看不到任何别人的",
+    "790abb9f",
+    "{user} 看得到你的账号名，和你在那里的席位及其状态；别人的席位，你只看得到和你的席位之间放开了的那些：名字和状态",
   ],
   accept_later: [
     "3211e17c",
@@ -347,8 +347,8 @@ export const zh: Chinese<typeof en> = {
     "这台电脑 {device} 会参加这条 line；要让你的另一台也参加，在那台上执行 batolin device lines add {line}",
   ],
   accept_not_here: [
-    "22d6cc36",
-    "电脑 {device} 上已经有一条自己的 line {line}，所以它不参加：原来那条照旧，席位和消息都不变",
+    "ee851447",
+    "电脑 {device} 上已经有一条自己的 line {line}，所以它先不参加：席位和消息都不变",
   ],
 
   account_goes: ["bf48e3cf", "撤不回：从这个局域网中枢上永久删掉账号 {user}，也不会先问对方"],

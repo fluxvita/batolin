@@ -129,9 +129,10 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     all.done();
   });
 
-  // Fails if a line of her own of that name is touched: joined, its seats outside the prefix would
-  // go, their messages with them (5.0).
-  it("a line of that name on her computer: left as it is, whenever it was made", {
+  // Fails if a line of her own of that name is touched by accepting: her seats there would be seen by
+  // another unasked; if she is told to have it go, and her seats and messages with it (#985); or if,
+  // taken along when she says so, she is not told before of a seat that goes, and its messages.
+  it("a line of that name on her computer: left as it is, and taken along when she says so", {
     timeout: 240_000,
   }, async (t) => {
     const all = devices(t);
@@ -162,10 +163,14 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
           type: async () => {
             await laptop.ok(["line", "init", "team"]);
             await seat(laptop, "ops");
-            const writer = await seat(laptop, "writer");
+            const writer = await seat(laptop, "alice-qa");
+            await seat(laptop, "alice-dev");
             await laptop.ok(["send", "ops", "-", "--line", "team"], {
               ...writer,
               input: "keep me",
+            });
+            await laptop.ok(["send", "ops", "-", "--line", "team", "--as-person"], {
+              input: "from alice",
             });
             before = await own();
             return PASS;
@@ -177,14 +182,25 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     assert.match(late.stderr, /not accepted: this computer has a line team of its own since/);
     assert.ok(before !== null);
     const { seats, queued, lines } = before as Awaited<ReturnType<typeof own>>;
-    assert.deepEqual([[...seats].sort(), queued, lines], [["ops", "writer"], ["keep me"], []]);
+    assert.deepEqual(
+      [[...seats].sort(), queued, lines],
+      [["alice-dev", "alice-qa", "ops"], ["keep me", "from alice"], []],
+    );
     assert.deepEqual(await own(), before);
     assert.equal((await invites(laptop)).received.length, 1, "still there to accept");
 
     // Again: the person takes part, this computer does not.
     const without = await laptop.ok(["invite", "accept", "team"], { answers: MINE });
     assert.match(without.stderr, /"laptop" has a line "team" of its own already, so it does NOT/);
-    assert.match(without.stdout, /you take part in team, but this computer does not/);
+    assert.match(
+      without.stdout,
+      /you take part in the line team, but this computer does not yet: .*: batolin device lines add team\. lan:julian then sees them/,
+    );
+    assert.match(
+      without.stdout,
+      /\nwhen this computer takes part, these seats do not go along, .* begin with alice-: ops \(2 messages wait\)\. .* DROPPED/,
+    );
+    assert.doesNotMatch(without.stdout, /no line of that name/);
     assert.deepEqual(await own(), before);
     const { collaborators } = await box.json<{ collaborators: { user: string }[] }>([
       "collaborator",
@@ -195,6 +211,66 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
       collaborators.map((c) => c.user),
       ["lan:alice"],
     );
+
+    // Told before anything is confirmed; Enter alone, and nothing goes.
+    const not = await laptop.cli(["device", "lines", "add", "team"], {
+      answers: [{ when: PASSPHRASE, type: "" }],
+    });
+    assert.match(not.stderr, /begin with alice-: ops \(2 messages wait\)\. .* are DROPPED/);
+    assert.deepEqual(await own(), before);
+    // The same where start asks which lines to take part in.
+    const step = await laptop.cli(["start", "--several"], {
+      ms: 120_000,
+      env: { NO_COLOR: "1", BATOLIN_LANG: "en" },
+      answers: [
+        { when: /Which lines does this computer take part in\?\n[^◇]*team\n[^◇]*\n$/, type: " " },
+        { when: /to confirm it \(Enter alone: not now\)[^\n]*(\n.*)?$/, type: "" },
+      ],
+    });
+    const told = step.all.replace(/\s*\n[│ ]*/g, " ");
+    assert.match(
+      told,
+      /begin with alice-: ops \(2 messages wait\)\. .* are DROPPED.*to confirm it/,
+    );
+    assert.deepEqual(await own(), before);
+    const along = await laptop.ok(["device", "lines", "add", "team"], { answers: MINE });
+    assert.match(
+      along.stderr,
+      /its seats here go on .* too: alice-dev\nthese seats do not go along, .* begin with alice-: ops \(2 messages wait\)\. .* DROPPED/,
+    );
+    assert.match(along.stdout, /registered on .*: 1 \(alice-dev\)/);
+    assert.match(
+      along.stdout,
+      /no seats of team any more, .* begin with alice-: ops\. .* are dropped; .*: batolin join team:alice-<name>/,
+    );
+    // As it was said (5.0): let go here too, once its session is told, and what waited dropped.
+    // Hers to it as a person goes with the seat, within 10 s.
+    await all.wait("ops let go, as it was said", async () =>
+      (await laptop.cli(["queue", "ops", "--line", "team"])).stderr.includes("there is no seat")
+        ? true
+        : null,
+    );
+    const { stdout: log } = await laptop.ok(["log", "--line", "team"]);
+    assert.equal(
+      log.match(/ (expired|rejected) .* seat=ops {2}subject=seat\.ops /g)?.length,
+      2,
+      log,
+    );
+    await all.wait("whoever sent it is told", async () => {
+      const got = await laptop.json<{ message: { body: string } }[]>([
+        ...["queue", "alice-qa", "--line", "team"],
+      ]);
+      return got.some((e) => /dropped before it was delivered: .* to seat ops/.test(e.message.body))
+        ? true
+        : null;
+    });
+    assert.deepEqual(await linesOf(laptop), ["team"]);
+    await all.wait("julian sees hers, and none of the others", async () => {
+      const there = await box.json<{ seat: string }[]>(["status", "team"]);
+      const names = there.map((s) => s.seat);
+      assert.ok(!names.includes("ops"), names.join());
+      return names.includes("alice-dev") ? true : null;
+    });
     all.done();
   });
 
