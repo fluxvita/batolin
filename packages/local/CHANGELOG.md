@@ -1,5 +1,26 @@
 # @fluxvita/batolin
 
+## 0.4.2
+
+### Patch Changes
+
+- edabc64: Antigravity: what is said of a conversation that is named like a seat and is none is two short paragraphs now, the first for you, in the language you read in the terminal, the second for the agent. It is shown in the window, and was six lines in English.
+- 8ff9d9c: A session whose environment names its seat (`BATOLIN_SEAT`) is no longer refused that seat, "this session left its seat", because an earlier session that was closed when its seat was removed had the same process number.
+- 15445dc: A Codex seat whose turn ended because the model's service was asked too often (HTTP 429) is told as an error of that service, which may be over the next time, and no longer as one batolin does not know.
+- fcfc972: A seat whose host's program is not on this computer says so. `batolin status` said that it waits for a message, also with one there; it now names the program that was not found, and what to do: install it, then run `batolin start` in a terminal that has it. `batolin account add` and `batolin seat add` say it as well. Only `batolin doctor` did.
+- acae831: `batolin doctor` no longer warns that the Codex and OpenCode adapters cannot list the sessions in the default environment. Nothing was wrong: batolin works with these hosts by the sessions it starts itself, and lists no others. `batolin account ls --host opencode` says so in the place of `cannot list`.
+- 741b0cb: `batolin doctor`, and `batolin start` in its checks, no longer tell a Codex or an OpenCode seat to install batolin's hook. There is none for these hosts, and nothing was wrong with the seat.
+- e1b019e: An OpenCode seat whose program is not there, or is there and does not run, is said so with the program's path, and with the command that shows why, in place of `opencode --version fails`.
+- 003ae63: In a terminal, `batolin guide`, the page to confirm, `batolin device join`, and what is said of a command that is refused or wrong break their lines at the window: the rest of a line goes on set in under it, and a command to type stays in one piece.
+- 97380c6: `batolin queue drop <seat> <id>` takes a message out of a seat's queue before its session has it; `--all` takes out all that can be. It lists them and asks first. One the session already has stays, and is said to. A sender on this computer is told; one on another computer is not, and the command says so. `batolin queue` is in Chinese at a Chinese terminal, and `batolin stats` counts what you took out apart from what expired.
+- ae23cbe: `batolin queue <seat>` says when messages wait because a limit on wake-ups is used up: how many, whose limit it is, and from when the next one goes in. Such a seat looked free and its messages stuck.
+- 9799715: `batolin queue <seat>` says so when there is no such seat on the line it looks at, and which line of this computer has one; it used to say "no messages". It takes `<line>:<seat>`. For a seat on another computer it says that what waits is there.
+- d41b774: A seat whose directory is not there (moved, renamed, a disk not connected) is said to lack its directory, which is named, and no longer looks as if its host were not installed.
+- 25bf66f: Keep seats waiting on you in place on the spatial board instead of hoisting them into a separate left "Needs you" sidebar with dashed placeholders, leaving the floating top triage bar as the single summary entry point and giving the board full horizontal viewport width.
+- c4b0f2e: On the page, all-lines overview islands can be reached and acted on with the keyboard or a touch screen and label waiting threads as "need you", the timeline remembers its chosen height across reloads, and choosing a thread in a narrow window scrolls its messages into view.
+- cb7db14: On Linux, a command that read one of batolin's files just as it was removed or replaced, such as `batolin hub status` while the hub stopped, could end with "has 0 hard links; expected 1". It no longer does.
+- @fluxvita/batolin-protocol@0.4.2
+
 ## 0.4.1
 
 ### Patch Changes
