@@ -34,6 +34,33 @@ export const en = {
   is_turn: "turn: starts a turn once the seat is free",
   is_passive: "passive: goes along with the next turn",
 
+  limited_sender: {
+    one: "{n} message waits because of a limit: {sender} has woken {seat} {max} times within the hour ({limit})",
+    other:
+      "{n} messages wait because of a limit: {sender} has woken {seat} {max} times within the hour ({limit})",
+  },
+  limited_you: {
+    one: "{n} message waits because of a limit: you have woken {seat} {max} times within the hour ({limit})",
+    other:
+      "{n} messages wait because of a limit: you have woken {seat} {max} times within the hour ({limit})",
+  },
+  limited_seat: {
+    one: "{n} message waits because of a limit: {seat} has been woken {max} times within the hour ({limit})",
+    other:
+      "{n} messages wait because of a limit: {seat} has been woken {max} times within the hour ({limit})",
+  },
+  limited_line: {
+    one: "{n} message waits because of a limit: the seats of this line here have been woken {max} times within 24 hours ({limit})",
+    other:
+      "{n} messages wait because of a limit: the seats of this line here have been woken {max} times within 24 hours ({limit})",
+  },
+  limited_outside: {
+    one: "{n} message waits because of a limit: sources outside have woken the seats of this line here {max} times within 24 hours ({limit})",
+    other:
+      "{n} messages wait because of a limit: sources outside have woken the seats of this line here {max} times within 24 hours ({limit})",
+  },
+  next_from: "{text}; the next goes in from {time}",
+
   which: "give the seat, then the ids of the messages (batolin queue <seat> shows them), or --all",
   not_both: "give ids or --all, not both",
   operators: "a session takes nothing out of a queue: run batolin queue drop in your own terminal",
@@ -85,6 +112,22 @@ export const zh: Chinese<typeof en> = {
   is_failed: ["34b9de5f", "failed：没能送进会话，不再试了"],
   is_turn: ["3ec6ee4d", "turn：席位一空下来就为它开一轮"],
   is_passive: ["57b0b457", "passive：随下一轮一起带上"],
+
+  limited_sender: [
+    "f600aff3",
+    "有 {n} 条在等次数：{sender} 这一小时里已经叫醒 {seat} {max} 次（{limit}）",
+  ],
+  limited_you: ["61922c1a", "有 {n} 条在等次数：你这一小时里已经叫醒 {seat} {max} 次（{limit}）"],
+  limited_seat: ["f5755b9e", "有 {n} 条在等次数：{seat} 这一小时里已经被叫醒 {max} 次（{limit}）"],
+  limited_line: [
+    "4f72ad62",
+    "有 {n} 条在等次数：这条 line 在这台电脑上的席位，24 小时里已经被叫醒 {max} 次（{limit}）",
+  ],
+  limited_outside: [
+    "6e9c4169",
+    "有 {n} 条在等次数：外面的来源 24 小时里已经叫醒这条 line 在这台电脑上的席位 {max} 次（{limit}）",
+  ],
+  next_from: ["68b88d6d", "{text}，{time} 起送下一条"],
 
   which: ["a1aadefb", "先写席位，再写消息的 id（看 batolin queue <seat>），或者写 --all"],
   not_both: ["7612b113", "写 id 或者 --all，不要都写"],

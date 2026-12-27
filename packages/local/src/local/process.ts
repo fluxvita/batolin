@@ -785,6 +785,7 @@ export class LocalProcess {
             store,
             markers: messages.markers,
             rules: extra.rules ?? DEFAULT_RULES_SOURCE,
+            ...(extra.usage === undefined ? {} : { usage: extra.usage }),
             sync: (line) => messages.sync(line),
             sessionOf: (conn) => this.callers.sessionIdOf(conn),
             read: (line, seat, id) => this.delivery?.read(line, seat, id),

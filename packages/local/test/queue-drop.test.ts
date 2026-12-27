@@ -2,21 +2,26 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
+import { DEFAULT_RULES, type Rules } from "@fluxvita/batolin-protocol/rules.ts";
 import { EXIT } from "../src/cli/command.ts";
 import { type Entry, queuePage } from "../src/cli/commands/queue.ts";
 import { goingText, result, whyKept } from "../src/cli/commands/queue-drop.ts";
 import { COMMANDS, main } from "../src/cli/main.ts";
 import type { From } from "../src/cli/text.ts";
 import { queueWords } from "../src/cli/words/queue.ts";
+import { CountedUsage } from "../src/local/usage.ts";
 import type { Capabilities } from "../src/protocol/hello.ts";
 import { assertNotRoot } from "./helpers.ts";
 import { code, GH, ok, world } from "./world.ts";
 
 assertNotRoot();
+// The samples have times of day.
+process.env["TZ"] = "UTC";
 
 // `batolin queue drop` and queue.drop (4.13, 4.14; #951): a person takes out what waits for a seat and has
 // not gone to its session.
 
+const LIMITS_ONE: Rules = { ...DEFAULT_RULES, limits: { sender_seat_hour: 1 } };
 const TAKES: Capabilities = { push: [], take: ["now", "turn", "passive"], confirms: false };
 
 async function setup(t: TestContext) {
@@ -190,6 +195,22 @@ const entry = (n: number, stage: Entry["stage"], more: object): Entry => ({
   stage,
   mode: stage === "hold" ? "hold" : "turn",
 });
+const held = (n: number, limited_by: string, max: number, minutes: number, more = {}): Entry => ({
+  ...entry(n, "queued", { body: "x", ...more }),
+  ...{ limited_by, max, resets_at: at(-minutes) },
+});
+/** One of each limit; two of one sender's; one there is no time for; and one not known here. */
+const LIMITED: Entry[] = [
+  held(1, "sender_seat_hour", 10, 32),
+  held(2, "sender_seat_hour", 10, 32, { from: { kind: "seat", name: "review", instance: "2.2" } }),
+  held(3, "sender_seat_hour", 10, 40, { from: { kind: "source", name: "ci" } }),
+  held(4, "person_seat_hour", 30, 5, { from: { kind: "person", user: null } }),
+  held(5, "seat_hour", 30, 12, { from: { kind: "seat", name: "ops" } }),
+  held(6, "line_day", 1000, 20 * 60),
+  { ...held(7, "line_external_day", 200, 0), resets_at: null },
+  held(8, "of_a_later_version", 1, 1),
+  entry(9, "queued", { body: "not held" }),
+];
 const WAITING: Entry[] = [
   entry(1, "handed", { body: "look at the build again" }),
   entry(2, "unconfirmed", { body: "and the docs" }),
@@ -208,8 +229,9 @@ it("the screens, whole, in both languages", () => {
     const [handed, unconfirmed, ...rest] = WAITING.map((e) => e.message.id) as [string, string];
     const going = WAITING.slice(2);
     const text = [
-      queuePage(WAITING, language).trimEnd(),
-      queuePage([], language),
+      queuePage(WAITING, "fe", language).trimEnd(),
+      queuePage([], "fe", language),
+      queuePage(LIMITED, "fe", language, Date.parse(at(0))).trimEnd(),
       [
         whyKept({ id: handed, stage: "handed" }, "fe", say),
         whyKept({ id: unconfirmed, stage: "unconfirmed" }, "fe", say),
@@ -274,6 +296,51 @@ async function atTerminal(
   await new Promise((resolve) => setImmediate(resolve));
   return { code: status, ...text };
 }
+
+describe("batolin queue, a limit used up (#999)", () => {
+  // Fails if a message a limit holds back is shown as any other that waits, or one that no limit
+  // holds is said to be; or if what is said is not of the seat and the sender it is about.
+  it("said of the messages held back, and of those alone", async (t) => {
+    const w = await world(
+      t,
+      { version: 1, sources: GH, limits: { sender_seat_hour: 1 } },
+      (store) => ({
+        usage: new CountedUsage({
+          store,
+          rules: { rules: () => ({ rules: LIMITS_ONE, refusal: "" }) },
+        }),
+      }),
+    );
+    await w.seat("dev", TAKES);
+    const orch = await w.seat("orch", TAKES);
+    const pal = await w.seat("pal", TAKES);
+    const send = async (from: typeof orch, body: string) =>
+      ok(await from.request("msg.publish", { subject: "seat.dev", body }))["id"] as string;
+    const op = await w.open();
+    const list = async () =>
+      ok(await op.request("queue.list", { seat: "dev" })) as unknown as (Entry & {
+        resets_at?: string;
+      })[];
+    const a = await send(orch, "a");
+    assert.deepEqual(
+      (await list()).map((e) => "limited_by" in e),
+      [false],
+    );
+    w.store.usage.record("default", "dev", ["seat:orch"], false);
+    const b = await send(pal, "b");
+    const [ofOrch, ofPal] = await list();
+    assert.equal(ofOrch?.message.id, a);
+    assert.deepEqual([ofOrch?.limited_by, ofOrch?.max], ["sender_seat_hour", 1]);
+    const left = Date.parse(ofOrch?.resets_at ?? "") - Date.now();
+    assert.ok(left > 59 * 60_000 && left <= 60 * 60_000, String(left));
+    assert.deepEqual([ofPal?.message.id, ofPal?.limited_by], [b, undefined]);
+    const shown = await atTerminal(["queue", "dev"], w.sb.home);
+    assert.match(
+      shown.out,
+      /^1 message waits because of a limit: seat orch has woken dev 1 times within the hour \(sender_seat_hour\); the next goes in from (?:\d{4}-\d\d-\d\d )?\d\d:\d\d$/m,
+    );
+  });
+});
 
 describe("batolin queue drop", () => {
   // Fails if it takes out without a yes, does not say which or from whom, takes a part of an id for
