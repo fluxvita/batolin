@@ -241,6 +241,8 @@ export function formatRejectedReason(reason, opts = {}) {
   const withSeat = (text) => (seatLabel !== "" ? `For @${visible(seatLabel)}: ${text}` : text);
 
   if (opts.type === "expired") {
+    // The person did it (batolin queue drop): not that it waited too long.
+    if (clean === "dropped") return withSeat("Taken out by you.");
     if (/\bunregistered\b/i.test(clean)) {
       return withSeat("The seat was removed before it got the message.");
     }

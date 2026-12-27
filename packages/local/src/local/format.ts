@@ -892,6 +892,8 @@ const FINISH_TEXT = {
     `message ${id} was not delivered to seat ${seat}: it waited too long, and was dropped`,
   unregistered: (id: string, seat: string) =>
     `message ${id} was not delivered to seat ${seat}: the seat was unregistered`,
+  dropped: (id: string, seat: string) =>
+    `message ${id} was not delivered to seat ${seat}: your user took it out of its queue`,
   not_allowed: (id: string, seat: string) =>
     `message ${id} was not delivered to seat ${seat}: the rules no longer allow it`,
   unknown: (id: string, seat: string) =>
@@ -1065,6 +1067,9 @@ export function notice(
           subject: inbox,
           body: `message ${n.id} was not delivered: seat ${n.recipient} is no longer there (unregistered)\n`,
         };
+      }
+      if (n.reason === "dropped" && n.recipient !== undefined) {
+        return { subject: inbox, body: `${FINISH_TEXT.dropped(n.id, n.recipient)}\n` };
       }
       return {
         subject: inbox,

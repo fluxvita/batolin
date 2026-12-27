@@ -66,6 +66,7 @@ import { msgRecent } from "./commands/msg-recent.ts";
 import { probeMark } from "./commands/probe-mark.ts";
 import { publish } from "./commands/publish.ts";
 import { queue } from "./commands/queue.ts";
+import { queueDrop } from "./commands/queue-drop.ts";
 import { reply } from "./commands/reply.ts";
 import {
   rulesCheck,
@@ -160,6 +161,7 @@ export const COMMANDS: readonly Command[] = [
   probeMark,
   publish,
   queue,
+  queueDrop,
   rulesCheck,
   rulesExplain,
   rulesForget,

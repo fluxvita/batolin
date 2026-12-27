@@ -819,7 +819,7 @@ stateDiagram-v2
   - 加急的、随别的一起送的（`passive`、`hold`）不计时，只计条数；batolin 自己的通知不算。推不出来的记为不清楚，不猜。
   - 起点是在这台设备上排上队的时刻，不用发件方写的，两台设备的时钟差不影响。投递记录比运行记录清得早（只留最近 `history_messages` 条），清掉了的，发件席位在这台设备上时用它发出的时刻，否则算不清楚。
   - 时长给「一半在多久以内」和「九成在多久以内」，少于 10 条的不给后一个。答复的时长从交出去到收件席位第一条 `reply_to` 它的消息，是干活的时间，和送达分开。
-  - 只有这台设备上的席位；消息在中枢和路上花的时间不给。
+  - 只有这台设备上的席位；消息在中枢和路上花的时间不给。没有送到的按原因分开计，人自己从队列里去掉的单列。
 
 一个 line 的运行视图大概是这样：节点是席位、来源和 Thread，连线是最近一段时间的消息流，线上的数字是条数。
 
@@ -885,6 +885,7 @@ flowchart LR
 | 看运行记录：实时跟随，或按时间段、席位、主题筛 | `batolin log [--follow]` |
 | 看这台设备上的席位收发了多少消息、多快送到（4.12「数字」）；只给操作者，默认最近 24 小时 | `batolin stats [<line>] [--since <30m、24h、7d>]` |
 | 看某个席位排队中的和「交出去但没确认」的消息。没有这个席位的，回错误（退出码 `1`），不说成没有消息；这台设备别的 line 上有同名席位时，对操作者给出那条命令，会话只知道没有。席位在别的设备上的，说明在哪台、到那台上看 | `batolin queue [<line>:]<席位>` |
+| 从某个席位的队列里去掉还没交给会话的消息；只给操作者（见下面「去掉排着的消息」） | `batolin queue drop [<line>:]<席位> <id>... [--all] [--yes]` |
 | 看订阅表 | `batolin sub ls` |
 | 检查规则文件写得对不对，并说明某个席位能发到哪、能订阅什么 | `batolin rules check`、`batolin rules explain <席位>` |
 | 看一条 line 实际生效的规则：有值的键都写出来（没写的上限补上初值），只能靠不写表达的默认逐项说明（4.14 `rules.show`） | `batolin rules show [<line>]` |
@@ -1107,6 +1108,7 @@ flowchart LR
   - 查这些用的是这种宿主适配器的声明（`session_permission_modes`、`permission_modes`、`start_options`，4.14 `hello`）。它的适配器还没 `hello` 过时，自带的宿主用本机进程登记自带适配器的那份；外部的宿主没有声明可查，会话声明它回 `not_allowed`。
   - 这些都是同一个操作系统用户之内的护栏：会话本来就能直接改 `config.json`（8.1 前提 1）。另有一处说明：dsh 的 `--profile` 可以是这个账号下任何已有的 profile，人在其中某个里放开过权限的，会话也能选它。
 - **去掉一个声明**：`batolin seat rm <席位> [--yes]`（决定记录 0051），只有操作者能用。只去掉本机配置 `seats` 里恰好是这个名字的那一项（人已经手工去掉、还在 10 分钟里的也收：不改文件，当场收尾，4.8）；从通配声明派生出来的、登记来的不是这一项，说明各自怎么去掉。先写明会没掉什么：batolin 启动的实例做完手上这一轮就停（人打开的会话照常继续，只是不再是席位），新消息马上不收，还有几条没送到的消息会作废；它此刻在等人（`blocked`）的，写明它要等人答了才会停、名字和消息在那之前一直悬着，可以先 `batolin seat stop` 停掉它；还有是不是中枢（`star`）或 `ui.primary` 里列着的；问一次，不在交互终端里要 `--yes`。之后照 4.8「席位从配置里删掉了」处理，写法（备份、临时文件、`setup` 运行记录）同 `seat add`。
+- **去掉排着的消息**：`batolin queue drop [<line>:]<席位> <id>... [--yes]`，`--all` 是此刻能去掉的全部；只有操作者能用。去掉的只是「送给这个席位」，消息本身还在记录里。能去掉的是没有交给会话的：`queued`、`hold`、`failed`；`handed`、`unconfirmed` 的已经在会话里或者可能在，说明去不掉，不改，不妨碍同一次里别的。`id` 可以写短的（4.6「短 id」），只在这个席位的队列里找。先列出每条的 `id`、多久以前、谁发的、正文第一行，问一次，不在交互终端里要 `--yes`。去掉了哪些，以本机进程执行那一刻为准（4.14 `queue.drop`）：问的时候还排着、这时已经送走的，说已经交给会话了。发件席位在这台设备上的告诉它；在别的设备上的不会知道（中枢在这台设备收下时就不再留着这条消息），输出里写明是谁。点名的有一条没去掉，退出码 `1`。席位正好叫 `drop` 的，看它的队列写 `batolin queue <line>:drop`。
 - **加入**（决定记录 0045）：`batolin join <line>:<名字>` 让执行它的会话成为席位，是会话成为席位的主要办法。经 `session.join`（4.14）。
   - 成功：说现在是哪条 line 的哪个席位、这条 line 上还有哪些席位、用法见 `batolin guide`。不给凭据：会话由它的进程和会话 ID 认出来，凭据打印进对话只会留在记录里。
   - **会话所在的账号没有接入**（Claude Code：按会话自己环境里的 `CLAUDE_CONFIG_DIR` 算出目录，不在适配器现在扫描的账号里，`local.status` 的 `adapters` 的 `scan`）：照样成为席位，但适配器找不到它，什么都送不进去。回复里不说「续接之后要重新加入」，改为说明消息还到不了、是哪个账号，请它的用户在自己的终端里执行 `batolin account add <目录>`，再加入一次。目录只写给这个会话自己。
@@ -1596,7 +1598,8 @@ flowchart LR
 | `seat.unregister` | O；S 只能注销自己 | `seat` | `{taken_by, session}`：`taken_by` 有在排队的会话接手时是 `{session_name}`，否则为 `null`；`session` 是占着它的最后那个会话 `{host, session_name}`，开着、关着都给，名字是最近知道的，不知道为 `null`；没有这样的会话，或者它已经是别的席位、由 batolin 启动的，为 `null`；见下面「注销」 | 4.1、5.0 |
 | `queue.list` | S、U、O | `seat` | `[{message, stage, mode}]`，`stage` 是下面之一：`queued`（排着队，等推送或取）；`hold`（按此刻算出的送达方式只能留着等查询，4.6 第 4、5 项变了会回到 `queued`）；`handed`（交出去了，还没结束：给得出确认的在等确认，给不出确认的在等一轮的边界，见「收件的各步」的「结束」）；`unconfirmed`（交出去后标为未确认，可以补读）；`failed`（送入失败，不再送）。已经结束的不列出（给不出确认的宿主上，经 `inbox.take` 交出的在交出时即已结束） | 4.13 |
 | `log.query` | S、U、O | 可选 `from`、`to`、`seat`、`subject`、`types`（只要这几种 `type` 的事件，1 到 32 个）、`limit`、`before` | `{events, next}`：运行记录事件的数组 | 4.12 |
-| `log.stats` | O | `from`：从哪个时刻起，早于运行记录保留期的按保留期算 | `{line, from, to, gather_ms, seats, pairs, pairs_more, not_delivered}`。`from` 是实际从哪算起；`gather_ms` 是空闲时有意等的那一段（4.6）。`seats` 每项 `{seat, received, sent, free, turn, otherwise, urgent, along, unclear, answered}`：`free`、`turn`、`answered` 是 `{n, half, most}`（毫秒，没有的为 `null`），`otherwise` 是 `{not_open, failed, limited}` 各几条。`pairs` 是谁写给谁最多的 5 对（初值）`{from, to, n}`，两头是 `{kind, name}`，`kind` 为 `seat`、`person`、`source`、`subject`，或者 `others`：line 上别人的席位合成一个，`name` 为 `null`，不说有几个、叫什么（谁是「自己」按这台设备的用户，不从席位推；不知道是谁的名字算别人的）；`pairs_more` 是其余的条数。`not_delivered` 是 `{rejected, expired, not_sent, failed}` 各几条。不含正文；谁和谁往来只给操作者看，席位和未认领的会话回 `not_allowed` | 4.12 |
+| `queue.drop` | O | `seat`；`message_ids`：1 到 200 条消息的完整标识 | `{dropped, kept}`：把没有交给会话的消息从 `seat` 的队列里去掉，在一个事务里看和去掉。`dropped` 每项 `{id, sender, told}`：`sender` 是要告诉的发件席位（来源、人发的，席位发给自己的，那个席位已经不在了的，为 `null`），`told` 为假的是它在别的设备上，告诉不到。`kept` 每项 `{id, stage}`，没有去掉的：`handed`（交出去了，或者此刻正在交）、`unconfirmed`、`gone`（不在这个队列里）。去掉的各写一条 `expired` 运行记录，`reason` 是 `dropped`；这台设备上的发件席位收到系统通知（`message_rejected`，`reason` 是 `dropped`；带 `notify` 发的由那一条通知说，不另外告诉），等着的 `wait --after` 随即回 `delivery_failed` | 4.13 |
+| `log.stats` | O | `from`：从哪个时刻起，早于运行记录保留期的按保留期算 | `{line, from, to, gather_ms, seats, pairs, pairs_more, not_delivered}`。`from` 是实际从哪算起；`gather_ms` 是空闲时有意等的那一段（4.6）。`seats` 每项 `{seat, received, sent, free, turn, otherwise, urgent, along, unclear, answered}`：`free`、`turn`、`answered` 是 `{n, half, most}`（毫秒，没有的为 `null`），`otherwise` 是 `{not_open, failed, limited}` 各几条。`pairs` 是谁写给谁最多的 5 对（初值）`{from, to, n}`，两头是 `{kind, name}`，`kind` 为 `seat`、`person`、`source`、`subject`，或者 `others`：line 上别人的席位合成一个，`name` 为 `null`，不说有几个、叫什么（谁是「自己」按这台设备的用户，不从席位推；不知道是谁的名字算别人的）；`pairs_more` 是其余的条数。`not_delivered` 是 `{rejected, expired, dropped, not_sent, failed}` 各几条，`dropped` 是人从队列里去掉的，不算在 `expired` 里。不含正文；谁和谁往来只给操作者看，席位和未认领的会话回 `not_allowed` | 4.12 |
 | `log.follow` | S、U、O | 可选 `seat`、`subject` | 开流：`log` 事件 `{"event":"log","stream":…,"record":{运行记录事件}}` | 4.12 |
 | `rules.check` | S、U、O | — （两份文件都查：所有规则文件和本机配置） | `{ok, problems: [{file, severity, path, line?, column?, message}]}`：`severity` 是 `error`（拒收）或 `warning`（提示），`path` 是 JSON Pointer，只有语法错误才有行和列（4.15） | 4.13 |
 | `line.use` | S、U、O | `line` | —：设定当前 line（4.13「当前 line」），之后 `local.status` 的 `current_line` 就是它（不再为 `null`）。之后不带 `line` 的 `hello` 用它，已经连着的连接不变 | 4.13 |
@@ -1677,7 +1680,7 @@ flowchart LR
   - `files`：规则文件或本机配置的采用状态变了（4.15），`reason` 是 `adopted`、`stale`、`invalid`、`conflict`、`forgotten` 之一，另带 `file`。
   - `attention`：席位的 `attention` 变了，或者为它做了一件事（4.16）。`reason` 是 `permission`、`question`、`host_error`、`quota`、`account`（进入）、`cleared`（清掉）、`recover`（推了一次恢复的文案）、`exhausted`（恢复的次数用完）、`paused`、`resumed`（这个席位所在的账号暂停、解除）之一。
   - `described`：一个席位或一条 line 的名称或描述改了（决定记录 0057、0058）。席位的带 `seat`，`from` 是谁改的，`action` 是 `title`、`about` 或两样，不带内容。
-  - `expired`：一条消息超过保留期还没结束，被清掉了（4.10「队列里的消息有多久」）。带 `message_id`，`reason` 是它被清掉时所处的阶段：`queued`、`hold`、`handed`、`unconfirmed`、`failed` 之一；收件席位被注销时清掉的，`reason` 是 `unregistered`。它不是送入失败：`failed` 那一种事件只记宿主拒收或送不进去。`reason` 为 `handed` 的，是交出之后一直没等到确认（宿主给得出确认的）或一轮的开始（给不出确认的），不是正常投递的结果。
+  - `expired`：一条消息超过保留期还没结束，被清掉了（4.10「队列里的消息有多久」）。带 `message_id`，`reason` 是它被清掉时所处的阶段：`queued`、`hold`、`handed`、`unconfirmed`、`failed` 之一；收件席位被注销时清掉的，`reason` 是 `unregistered`；人从队列里去掉的（`queue.drop`），`reason` 是 `dropped`。它不是送入失败：`failed` 那一种事件只记宿主拒收或送不进去。`reason` 为 `handed` 的，是交出之后一直没等到确认（宿主给得出确认的）或一轮的开始（给不出确认的），不是正常投递的结果。
   - `registration`：联网的 line 上，席位的名字登记不上：连上后自动登记事先声明的席位、或者注销配置里已经删掉的事先声明席位失败了（5.10「重连之后的顺序」第 3 步），或者 line 联网之前就在这里的席位登记被拒、因此放掉（5.0）；`action` 是 `register` 或 `unregister`。`reason` 是云端回的错误码（例如 `name_taken`、`not_allowed`、`internal`）；`name_taken` 而占用者是同一个用户时带 `device`（那台设备的名字）。
   - `notice`：收到了云端给用户所有设备的通知（5.10，例如 `passkey.added`）。`action` 是通知的事件名；`device` 是通知里的设备名（有的话）；`reason` 是通知里的方式（例如 `device.added` 的 `method`）。
   - `subscription`：联网的 line 上，重连后提交的订阅改动被控制面拒绝了（5.10「重连之后的顺序」第 4 步）。`action` 是 `add` 或 `remove`，`subject` 是订阅写法，`reason` 是云端回的错误码；同时给席位发 `subscription_rejected` 的系统通知（4.6）。

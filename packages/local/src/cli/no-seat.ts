@@ -4,7 +4,10 @@
 
 import { type Client, RequestError } from "../client.ts";
 import { quoted } from "../names.ts";
-import type { CommandContext } from "./command.ts";
+import { type CommandContext, UsageError } from "./command.ts";
+import { seatTarget } from "./commands/seat-register.ts";
+import { inARow, type Language, ours } from "./words/catalogue.ts";
+import type { QueueWords } from "./words/queue.ts";
 
 /** As many lines are looked at: one connection each. */
 const LINES_MAX = 20;
@@ -54,6 +57,25 @@ async function linesWith(
   return found;
 }
 
+/** Connects to the line of `arg`, `[<line>:]<seat>`; gives the seat's name with it. */
+export async function atSeat(
+  ctx: CommandContext,
+  arg: string,
+  say: QueueWords,
+): Promise<{ client: Client; name: string }> {
+  let its: ReturnType<typeof seatTarget>;
+  try {
+    its = seatTarget(arg);
+  } catch (err) {
+    throw err instanceof UsageError ? new UsageError(say("target_form")) : err;
+  }
+  const { line, name } = its;
+  if (line !== null && (ctx.line ?? line) !== line) {
+    throw new UsageError(say("two_lines", { named: arg, line: ctx.line as string }));
+  }
+  return { client: await ctx.connect(line === null ? {} : { line }), name };
+}
+
 /**
  * Throws unless `name` is a seat of this computer on the client's line. `again`: the command for the
  * seat of another line, given as `<line>:<seat>`.
@@ -63,28 +85,35 @@ export async function seatHere(
   client: Client,
   name: string,
   again: (target: string) => string,
+  { say, language }: { say: QueueWords; language: Language },
 ): Promise<void> {
   const { caller } = client;
   const line = "line" in caller ? caller.line : "default";
   const seat = await seatNamed(ctx, client, name);
   if (seat === null) {
-    const none = `there is no seat ${quoted(name)} on line ${line}`;
     // A session knows its own line, and is not told of the others.
-    const others = caller.kind === "operator" ? await linesWith(ctx, client, name, line) : [];
+    const person = caller.kind === "operator";
+    const others = person ? await linesWith(ctx, client, name, line) : [];
+    const its = { name: quoted(name), line };
+    const commands = others.map((l) => again(`${l}:${name}`));
     throw new RequestError({
       code: "not_found",
       message:
         others.length > 0
-          ? `${none}; there is one on ${others.join(", ")}: ${others.map((l) => again(`${l}:${name}`)).join(", or ")}`
-          : caller.kind === "operator"
-            ? `${none}: batolin status ${line} shows those there are`
-            : none,
+          ? say("no_seat_but", {
+              ...its,
+              lines: ours(inARow(others, language)),
+              commands: commands.reduce((one, two) => say("or", { one, two })),
+            })
+          : say(person ? "no_seat_see" : "no_seat", its),
     });
   }
   if (!("remote_reason" in seat)) return;
-  const on = typeof seat.device_name === "string" ? ` (${quoted(seat.device_name)})` : "";
   throw new RequestError({
     code: "not_local",
-    message: `seat ${name} is on another computer${on}: run this there`,
+    message:
+      typeof seat.device_name === "string"
+        ? say("seat_away_on", { name, device: quoted(seat.device_name) })
+        : say("seat_away", { name }),
   });
 }

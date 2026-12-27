@@ -10,6 +10,7 @@ import type { CommandContext } from "../src/cli/command.ts";
 import { EXIT } from "../src/cli/command.ts";
 import { main } from "../src/cli/main.ts";
 import { seatHere } from "../src/cli/no-seat.ts";
+import { queueWords } from "../src/cli/words/queue.ts";
 import { type Client, RequestError } from "../src/client.ts";
 import { assertNotRoot, until } from "./helpers.ts";
 import { GH, world } from "./world.ts";
@@ -60,6 +61,8 @@ async function setup(t: TestContext) {
   });
   return { w, operator, dev: as("seat", "dev"), gh: as("source", "gh") };
 }
+
+const EN = { say: queueWords("en"), language: "en" } as const;
 
 describe("batolin sub add / sub ls / sub rm", () => {
   // Fails if the subject or --fallback is not passed, the table or --json is wrong, or removing
@@ -292,14 +295,14 @@ describe("batolin msg recent / queue", () => {
     } as unknown as CommandContext;
     const here = client("default", refuse("not_found"));
     await assert.rejects(
-      seatHere(ctx, here, "fe", (at) => `batolin queue ${at}`),
+      seatHere(ctx, here, "fe", (at) => `batolin queue ${at}`, EN),
       {
         code: "not_found",
         message:
           'there is no seat "fe" on line default; there is one on team: batolin queue team:fe',
       },
     );
-    await assert.rejects(seatHere(ctx, client("default", refuse("offline")), "fe", String), {
+    await assert.rejects(seatHere(ctx, client("default", refuse("offline")), "fe", String, EN), {
       code: "offline",
     });
   });
@@ -312,7 +315,7 @@ describe("batolin msg recent / queue", () => {
       request: async () => [seat],
     } as unknown as Client;
     const ctx = { signal: new AbortController().signal } as unknown as CommandContext;
-    await assert.rejects(seatHere(ctx, client, "fe", String), {
+    await assert.rejects(seatHere(ctx, client, "fe", String, EN), {
       code: "not_local",
       message: 'seat fe is on another computer ("mini"): run this there',
     });
