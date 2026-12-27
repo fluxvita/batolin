@@ -152,8 +152,8 @@ describe("a hub made again from its backup, every part a process of its own", {
         assert.ok((await spare.ok(["hub", "status"])).all.includes(code));
       });
       await all.step("the others follow; what waited arrives", async () => {
-        // Looked for just before the hub is there, it is looked for again 30 s later at the soonest,
-        // when a connection is tried (up to 60 s apart).
+        // Looked for just before the hub is there, it is looked for again 30 s later at the
+        // soonest, when a connection is tried (up to 60 s apart).
         for (const d of [spare, laptop, tablet]) await connected(all, d, 120_000);
         await has("while there was no hub");
         await send("after");
