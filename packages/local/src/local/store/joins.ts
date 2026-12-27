@@ -145,8 +145,12 @@ export class Joins {
     this.db.prepare("DELETE FROM joins WHERE line = ?").run(line);
   }
 
-  /** The session leaves its seat: its record goes, and it is not taken by its name again. */
-  leave(r: DepartureRecord): void {
+  /**
+   * The session leaves its seat: its record goes, and it is not taken by its name again. `runs`: the
+   * process of `r` is one that left, whose environment says that seat no more. Not of a session that
+   * is closed: its process is over, and another may have that number by now.
+   */
+  leave(r: DepartureRecord, runs: boolean): void {
     this.drop(r);
     this.db
       .prepare(
@@ -161,6 +165,7 @@ export class Joins {
         r.toldAt ?? null,
       );
     this.db.prepare("DELETE FROM left_processes WHERE seen < ?").run(r.seen - LEFT_KEPT_MS);
+    if (!runs) return;
     this.db
       .prepare(
         `INSERT OR REPLACE INTO left_processes (host, session_id, pid, pid_start, seen)
