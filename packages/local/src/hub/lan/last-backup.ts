@@ -1,6 +1,6 @@
 // When this hub was last backed up (5.11, decision 0052): `last-backup.json` in its directory, for
-// hub status and doctor to say. It holds nothing of the backup but the certificate it is of: once
-// the hub has another, that backup does not bring it back.
+// hub status, doctor and uninstall to say. It holds nothing of the backup but the certificate it is
+// of, and where it was put: once the hub has another certificate, it does not bring it back.
 
 import { join } from "node:path";
 import { readOwnFile, replaceOwnFile } from "../../files.ts";
@@ -10,6 +10,8 @@ const LAST_BACKUP_FILE = "last-backup.json";
 export interface LastBackup {
   at: string;
   fingerprint: string;
+  /** Where it was written; not said by an earlier batolin. It may have been moved since. */
+  path?: string;
 }
 
 export function writeLastBackup(dir: string, b: LastBackup): void {
