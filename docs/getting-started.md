@@ -766,7 +766,7 @@ What they get, and do not get:
 btl hub user add bob --line team
 ```
 
-It asks which of your seats and theirs may write to each other, and whether such messages may wake a session, which costs the person whose session it is. Choose none, if you like, and open some later (9.4). Then it shows the page to confirm, and asks for your passphrase.
+It asks which of your seats may exchange messages with theirs, all of theirs, and whether such messages may wake a session, which costs the person whose session it is. With none chosen, which is what Enter alone does, nothing gets through; you can open some later (9.4). Then it shows the page to confirm, and asks for your passphrase.
 
 After that it shows a **pairing code**, once. Whoever uses it first is `bob`: give it to them yourself, in a way you trust. It lasts 24 hours. For a new one, run the command again.
 
@@ -794,7 +794,7 @@ The page shows the code of each computer of theirs that you have not checked yet
 
 Now they have a session take a seat, by saying in it `Join batolin's line team as bob-dev.`, and the seats you opened and theirs reach each other as in section 5.
 
-A sandboxed Codex or OpenCode seat of yours gets messages on such a line and cannot answer them, unless you allow it; `btl status` says how. Once nobody else is on the line, it can again.
+An OpenCode seat of yours, or a Codex seat without full access, gets messages on such a line and cannot answer them, unless you allow it; `btl status` says how. Once nobody else is on the line, it can again.
 
 ### 9.4 Open more, or take it back
 
