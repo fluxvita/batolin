@@ -34,6 +34,7 @@ import type { RulesStore } from "./rules-store.ts";
 import { type SessionOf, setupCaller } from "./setup.ts";
 import type { ForYou } from "./store/for-person.ts";
 import type { EndingLine, LeftLine, RemovalStep } from "./store/line-removals.ts";
+import type { NotDelivered } from "./store/not-delivered.ts";
 import type { NotCleared } from "./store/start-values.ts";
 import type { RunEvent } from "./store/store.ts";
 import type { UndeclaredSeat } from "./undeclared.ts";
@@ -102,6 +103,8 @@ export interface LocalStatus {
   stopped_removals?: { line: string; after: RemovalStep; why: string }[];
   /** Operators only: what the seats wrote to the person here (4.13, 0055): unread; waiting. */
   for_you?: ForYou;
+  /** Operators only: what the person here wrote that did not get to a session, for a day (4.13). */
+  not_delivered?: { count: number; messages: NotDelivered[] };
   /** Operators only: the invitations that wait for the person, on a LAN hub (5.11 "邀请"). */
   invites?: WaitingInvite[];
   /** Operators only: what an invitation opens, waiting for its owner to say whose computer it is. */

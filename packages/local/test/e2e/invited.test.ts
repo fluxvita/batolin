@@ -250,6 +250,14 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
         ? true
         : null,
     );
+    // Hers as a person: said to her, no notice, and never to a session (#993).
+    const said = (await laptop.ok(["status"])).stdout;
+    assert.match(
+      said,
+      /In the last 24 hours, 1 message you wrote did not get there:\n {2}written .* ago to team:ops: "from alice": the seat is no more\n/,
+    );
+    const inSession = await laptop.ok(["status"], await seat(laptop, "alice-new"));
+    assert.doesNotMatch(inSession.stdout, /did not get there|from alice/);
     const { stdout: log } = await laptop.ok(["log", "--line", "team"]);
     assert.equal(
       log.match(/ (expired|rejected) .* seat=ops {2}subject=seat\.ops /g)?.length,
