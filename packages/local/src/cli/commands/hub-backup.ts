@@ -158,7 +158,7 @@ function write(
     syncDirectory(dirname(path));
     const back = openBackup(readOwnFile(path) ?? "", passphrase);
     const made = { at: back.at.toISOString(), fingerprint: back.hub.certificate.fingerprint };
-    writeLastBackup(dir, made);
+    writeLastBackup(dir, { ...made, path });
     return made;
   } catch (err) {
     rmSync(path, { force: true });

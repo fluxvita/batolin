@@ -21,7 +21,7 @@
 // Operators only, also while no local process is running.
 
 import { existsSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
+import { isAbsolute, join, resolve, sep } from "node:path";
 import { PassThrough } from "node:stream";
 import { AbortedError, type Client, LocalUnavailable, RequestError } from "../../client.ts";
 import type { CloudFile } from "../../cloud/cloud-file.ts";
@@ -31,12 +31,15 @@ import { theRegistration } from "../../cloud/registrations.ts";
 import { existingDataDirId } from "../../data-id.ts";
 import { readOwnFile } from "../../files.ts";
 import { DISABLED_FILE, pathsFor, prepareHome, resolveHome } from "../../home.ts";
-import { hubDir, stopHubProcess } from "../../hub/lan/control.ts";
+import { type HubStatus, hubDir, hubStatus, stopHubProcess } from "../../hub/lan/control.ts";
+import { readHandedOver } from "../../hub/lan/handed-over.ts";
+import { readLastBackup } from "../../hub/lan/last-backup.ts";
 import { ACCOUNTS_FILE, PROFILE_NAME } from "../../local/account-refs.ts";
 import { processAlive } from "../../local/lock.ts";
 import type { ProcessSnapshots } from "../../local/proctree.ts";
 import { exited, lockingProcess } from "../../local/stop.ts";
 import { Store } from "../../local/store/store.ts";
+import { quoted } from "../../names.ts";
 import { seen } from "../../seen.ts";
 import { readAllowed } from "../allowed-record.ts";
 import {
@@ -53,6 +56,8 @@ import {
   type OptionValues,
   UsageError,
 } from "../command.ts";
+import { personTime } from "../person-time.ts";
+import { visible } from "../picker.ts";
 import {
   confirmWhere,
   type Submitted,
@@ -224,6 +229,70 @@ function distinctReal(dirs: readonly string[]): string[] {
   return out;
 }
 
+/** The LAN hub here that is over, handed to another computer: whom to, and what still goes by it. */
+interface HandedOn {
+  to: string;
+  /** It tells the devices that have not gone over yet where the hub went (hub.moved), still. */
+  points: boolean;
+}
+
+/** Null when it was not handed over, that is under way, or it cannot be told. */
+export function handedOn(dir: string, s: HubStatus | null): HandedOn | null {
+  if (s?.moved_away?.state === "moved") {
+    const { device, device_name: name } = s.moved_away;
+    return { to: name === null ? visible(device) : quoted(name), points: true };
+  }
+  const left = s === null ? readHandedOver(dir)?.to : undefined;
+  if (left === undefined) return null;
+  const { device_name: name, address } = left;
+  return {
+    to: name !== null ? quoted(name) : visible(address ?? "another computer"),
+    points: false,
+  };
+}
+
+/**
+ * The last step of --purge --purge-hub, as a person reads it before the question: whether the
+ * network can be brought back afterwards (5.11), and by what. Each line but the first is indented.
+ */
+export function hubGoes(home: string, s: HubStatus | null): string {
+  const dir = hubDir(home);
+  const goes = `delete the data directory ${home}, the LAN hub's data (hub/) with it: the network ends`;
+  const on = handedOn(dir, s);
+  if (on !== null) {
+    const rest = on.points
+      ? ". A device that has not gone over yet no longer learns here where it went, and has to join again"
+      : "";
+    return `delete the data directory ${home}, what is left of the hub handed over (hub/) with it. The network goes on with the hub on ${on.to}${rest}`;
+  }
+  const lost =
+    "Every device would have to join a new one. To back it up first: batolin hub backup <file>";
+  const last = readLastBackup(dir);
+  if (last === null) return `${goes} for good, as there is no backup of it. ${lost}`;
+  // Its files do not agree when nothing is known of it: the last backup may be all there is.
+  if (s !== null && s.fingerprint !== last.fingerprint) {
+    return `${goes} for good, as the backups of it were made before its certificate changed. ${lost}`;
+  }
+  const time = personTime(Date.parse(last.at) / 1000);
+  const { path } = last;
+  const there = path !== undefined && existsSync(path);
+  const inside = there && isWithin(home, path);
+  const file = there && !inside ? `that file (${visible(path)})` : "that file";
+  const back = `${goes} here. It can be brought back from the backup made at ${time}, as it was then, if you still have ${file} and its passphrase: batolin hub restore <file>`;
+  return inside
+    ? `${back}\n     the backup at ${visible(path)} is in it, and goes too: copy it elsewhere first`
+    : back;
+}
+
+/** Whether the file `path` is there, in the directory `dir`. */
+function isWithin(dir: string, path: string): boolean {
+  try {
+    return realpathSync(path).startsWith(`${realpathSync(dir)}${sep}`);
+  } catch {
+    return false;
+  }
+}
+
 export function uninstallCommand(deps: UninstallDeps = {}): Command {
   return {
     name: "uninstall",
@@ -308,8 +377,10 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
       const revoke = purge && cloud.kind === "present";
       // 5.11: this computer is a LAN hub (hub/ here). Its process is stopped with the local
       // process, its enabled mark kept; its data stays unless --purge-hub: deleting it ends the
-      // network (only a forced takeover after that).
+      // network, but for a backup of it.
       const hub = existsSync(hubDir(home));
+      const standing = hub ? await hubStatus(hubDir(home)).catch(() => null) : null;
+      const over = hub ? handedOn(hubDir(home), standing) : null;
       const keepHub = hub && !purgeHub;
 
       // Numbered as they will be done.
@@ -327,12 +398,18 @@ export function uninstallCommand(deps: UninstallDeps = {}): Command {
         !purge
           ? `keep the data directory ${home} (batolin start carries on from it)`
           : keepHub
-            ? `keep the data directory ${home}: it holds the LAN hub's data (hub/); --purge-hub deletes it too, which ends the network`
+            ? over === null
+              ? `keep the data directory ${home}: it holds the LAN hub's data (hub/); --purge-hub deletes it too, which ends the network`
+              : `keep the data directory ${home}: it holds what is left of the hub handed over (hub/); --purge-hub deletes it too`
             : hub
-              ? `delete the data directory ${home}, the LAN hub's data (hub/) with it: the network ends, and only a forced takeover (batolin hub takeover --force) brings a hub back`
+              ? hubGoes(home, standing)
               : `delete the data directory ${home}`,
       ];
-      if (hub) {
+      if (over !== null) {
+        say(
+          `the LAN hub of this computer was handed over to ${over.to}: the network goes on there.`,
+        );
+      } else if (hub) {
         say(
           "this computer is the LAN hub: uninstalling it leaves every other device without its hub.",
         );
