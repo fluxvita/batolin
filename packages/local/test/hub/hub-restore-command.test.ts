@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readdirSync } from "node:fs";
+import { mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
-import { hubRestoreHooks } from "../../src/cli/commands/hub-restore.ts";
+import { hubRestoreHooks, notDone } from "../../src/cli/commands/hub-restore.ts";
 import { main } from "../../src/cli/main.ts";
 import { type CloudFile, writeCloudFile } from "../../src/cloud/cloud-file.ts";
 import type { ObservedHub } from "../../src/cloud/pinned.ts";
@@ -15,6 +15,7 @@ import { hubDir, initializeHub } from "../../src/hub/lan/control.ts";
 import { readHub } from "../../src/hub/lan/hub-data.ts";
 import { certificateCode } from "../../src/hub/lan/join-check-code.ts";
 import { readKeptMoved } from "../../src/hub/lan/kept-moved.ts";
+import { removedWith } from "../../src/hub/lan/removal.ts";
 import { installRestored, restoreHub } from "../../src/hub/lan/restore.ts";
 import { CONTROL_MIGRATIONS, VERSIONS_FLOOR } from "../../src/hub/storage.ts";
 import { readAll, Sandbox, writeFileSync } from "../helpers.ts";
@@ -391,6 +392,67 @@ describe("batolin hub restore, before anything is changed", () => {
     assert.match(await said("julian"), /lan:julian is the administrator, who is not removed/);
     assert.match(await said("No Name"), /No Name is not an account's name: nothing changed/);
     assert.match(await said("lan:bob"), /Removed again, before the hub starts:\n.*lan:bob/);
+  });
+
+  // Fails if what is asked for of a hub that is restored already is left out without a word, or what
+  // is done in it is taken for not done: a restore cut short could not be finished then.
+  it("restored already, and not running: what is not done in it is said, nothing started", async (t) => {
+    const [bobs, mine, box] = ["B", "C", "D"].map((c) => c.repeat(43)) as [string, string, string];
+    const p = place(t, (db) => {
+      db.prepare("INSERT INTO users (id, created) VALUES ('u-bob', '2026-01-01')").run();
+      db.prepare(
+        "INSERT INTO lan_accounts (user_id, name, created) VALUES ('u-bob', 'bob', '2026-01-01')",
+      ).run();
+      for (const [id, name, user] of [
+        [bobs, "bobs", "u-bob"],
+        [mine, "mine", admin(db)],
+        [box, "box", admin(db)],
+      ] as const) {
+        device(db, id, user);
+        db.prepare("UPDATE devices SET name = ? WHERE id = ?").run(name, id);
+      }
+    });
+    const backup = { ...p.backup, own: box };
+    const restored = (o: object) => {
+      rmSync(join(p.spare, "hub"), { recursive: true, force: true });
+      const made = restoreHub(p.spare, p.backup, {
+        ...{ listen: { ...LISTEN, address: "192.0.2.7" }, port: 7443, ...o },
+      });
+      installRestored(p.spare);
+      const { fingerprint } = made.file.certificate;
+      const certificate = made.der.toString("base64url");
+      member(p, { fingerprint, certificate, epoch: made.file.epoch });
+    };
+    const missing = (values: object) =>
+      notDone(join(p.spare, "hub"), backup, { ...values }).map((m) => m.what);
+    const all = {
+      ...{ revoke: ["mine"], "removed-user": ["lan:bob", "zoe"], "old-computer": "lost" },
+      listen: "192.0.2.7",
+    };
+    restored({});
+    assert.deepEqual(missing({}), []);
+    assert.deepEqual(missing({ ...all, listen: "192.0.2.8:7443" }), [
+      'device "mine" revoked',
+      'device "box" revoked',
+      "account lan:bob removed",
+      "the name lan:zoe kept from others",
+      "listening on 192.0.2.8:7443",
+    ]);
+    const r = await p.run(["--revoke", "mine", "--removed-user", "bob"]);
+    assert.equal(r.code, 1);
+    assert.match(r.err, /and device "mine" revoked, account lan:bob removed are not done in it/);
+    assert.match(r.err, /run this again without --revoke, --removed-user\n/);
+    assert.match(
+      r.err,
+      /Once it runs: batolin device revoke <device>, batolin hub user remove <name>/,
+    );
+    assert.match((await p.run(["--revoke", "nobody"])).err, /the backup has no such device/);
+    const db = new DatabaseSync(":memory:");
+    db.deserialize(p.backup.control);
+    const bob = removedWith(db, "bob", () => false);
+    db.close();
+    restored({ revoke: [mine, box], removed: [bob], unknownRemoved: ["zoe"] });
+    assert.deepEqual(missing(all), []);
   });
 
   // Fails if a device is judged by its version, whose number moves with the plans for a release: by
