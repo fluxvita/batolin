@@ -18,6 +18,7 @@ import { LineDescriptions } from "./line-descriptions.ts";
 import { LineGoneNotes } from "./line-gone.ts";
 import { LineRemovals } from "./line-removals.ts";
 import { Messaging, type NewDelivery } from "./messaging.ts";
+import { notDelivered } from "./not-delivered.ts";
 import { MIGRATIONS, START_VALUES_INDEX } from "./schema.ts";
 import { StartValues, takeOutValues } from "./start-values.ts";
 import { UsageRecords, WAKES_KEPT_MS } from "./usage.ts";
@@ -633,6 +634,11 @@ export class Store {
   /** Appends a run log event (committed when this returns). */
   appendEvent(event: RunEvent): void {
     this.insertEvent(event);
+  }
+
+  /** What the person here wrote in the last day that did not get to a session (#993). */
+  notDelivered(): ReturnType<typeof notDelivered> {
+    return notDelivered(this.db, this.now(), this.cloudLines.selfUser());
   }
 
   getMessage(id: string): StoredMessage | null {

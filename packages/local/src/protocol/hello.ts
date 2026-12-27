@@ -195,6 +195,8 @@ export interface Hello {
     version?: string;
     /** It calls for an agent (4.2, decision 0056): never an operator, and nothing it inherits counts. */
     agent?: true;
+    /** Whether it shows the person what the hub tells them (4.14); absent: an earlier client. */
+    notices?: boolean;
   };
   pid?: number;
   session_hint?: { host: string; session_id: string };
@@ -632,6 +634,11 @@ export function parseHello(frame: Record<string, unknown>): Hello {
   if (agent !== undefined) {
     if (typeof agent !== "boolean") throw bad("client.agent must be true or false");
     if (agent) hello.client.agent = true;
+  }
+  const notices = client["notices"];
+  if (notices !== undefined) {
+    if (typeof notices !== "boolean") throw bad("client.notices must be true or false");
+    hello.client.notices = notices;
   }
   const pid = frame["pid"];
   if (pid !== undefined) {

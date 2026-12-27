@@ -8,6 +8,7 @@ import type { Kept } from "../../local/delivery.ts";
 import type { Dropped } from "../../local/messages.ts";
 import { yesNoIn } from "../asking.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
+import { firstLine } from "../first-line.ts";
 import { atSeat } from "../no-seat.ts";
 import { olderProcess } from "../older-process.ts";
 import { visible } from "../picker.ts";
@@ -21,8 +22,6 @@ import { took } from "./stats.ts";
 
 /** As many are taken out in one request (queue.drop). */
 const AT_ONCE = 200;
-/** Of a message's first line. */
-const TEXT_MAX = 60;
 /** The fewest characters of an id that stand for it (4.6). */
 const PART_MIN = 4;
 
@@ -33,12 +32,6 @@ function meant(given: string, all: readonly Entry[]): Entry[] {
   const part = given.toUpperCase();
   if (part.length < PART_MIN) return [];
   return all.filter(({ message: { id } }) => id.startsWith(part) || id.endsWith(part));
-}
-
-function firstLine(body: string | undefined): string {
-  const text = visible((body ?? "").trim().split("\n", 1)[0] ?? "");
-  const cut = [...text];
-  return `"${cut.length > TEXT_MAX ? `${cut.slice(0, TEXT_MAX - 1).join("")}…` : text}"`;
 }
 
 export const whyKept = ({ id, stage }: Kept, seat: string, say: QueueWords): string =>

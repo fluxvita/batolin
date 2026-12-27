@@ -139,6 +139,7 @@ describe("batolin local status", () => {
         joins_refused: [],
         ending_lines: [],
         left_lines: [],
+        not_delivered: { count: 0, messages: [] },
         undeclared_seats: [],
         old_values: null,
         for_you: { unread: 0, questions: 0 },

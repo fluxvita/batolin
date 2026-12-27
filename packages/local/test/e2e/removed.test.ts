@@ -87,8 +87,8 @@ describe("an account removed from a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     // Said once as a notice, and as long as the line is there still.
     let told = "";
     await all.wait("maria is told why", async () => {
-      const { stdout, stderr } = await tablet.ok(["status"]);
-      told += stderr;
+      told += (await tablet.ok(["line", "ls"], { answers: [] })).stderr;
+      const { stdout } = await tablet.ok(["status"]);
       return /the line docs is gone from the hub: its owner lan:alice was removed by the hub's administrator\. What is on this computer stays/.test(
         stdout,
       )
@@ -138,7 +138,7 @@ describe("an account removed from a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     const check = /its check code, ([0-9A-Z]{5}-[0-9A-Z]{5}),/.exec(took.stdout)?.[1] ?? "none";
     await connected(all, thief);
     await all.wait("the administrator is told which computer, by its check code", async () => {
-      const { stderr } = await box.ok(["hub", "user", "ls"]);
+      const { stderr } = await box.ok(["hub", "user", "ls"], { answers: [] });
       if (!stderr.includes("lan:alice joined with the pairing code")) return null;
       assert.ok(stderr.includes(`check code ${check}`), stderr);
       // What to do about it, as it is done below.
