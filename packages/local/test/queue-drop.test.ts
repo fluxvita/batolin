@@ -1,0 +1,288 @@
+import assert from "node:assert/strict";
+import { PassThrough, Readable } from "node:stream";
+import { describe, it, type TestContext } from "node:test";
+import { EXIT } from "../src/cli/command.ts";
+import { COMMANDS, main } from "../src/cli/main.ts";
+import type { Capabilities } from "../src/protocol/hello.ts";
+import { assertNotRoot } from "./helpers.ts";
+import { code, GH, ok, world } from "./world.ts";
+
+assertNotRoot();
+
+// `batolin queue drop` and queue.drop (4.13, 4.14; #951): a person takes out what waits for a seat and has
+// not gone to its session.
+
+const TAKES: Capabilities = { push: [], take: ["now", "turn", "passive"], confirms: false };
+
+async function setup(t: TestContext) {
+  const w = await world(t, { version: 1, sources: GH });
+  const dev = await w.seat("dev", TAKES);
+  const orch = await w.seat("orch", TAKES);
+  const op = await w.open();
+  const send = async (body: string, more: object = {}) =>
+    ok(await orch.request("msg.publish", { subject: "seat.dev", body, ...more }))["id"] as string;
+  const drop = async (ids: string[], seat = "dev") =>
+    ok(await op.request("queue.drop", { seat, message_ids: ids })) as {
+      dropped: { id: string; sender: string | null; told: boolean }[];
+      kept: { id: string; stage: string }[];
+    };
+  /** What batolin told orch, each notice's text. */
+  const told = () =>
+    w.store.messaging
+      .queueOf("default", "orch", ["queued"])
+      .map((d) => w.store.getMessage(d.messageId)?.body ?? "");
+  const stage = (id: string) => w.store.messaging.delivery(id, "dev")?.stage;
+  const reserved = (w.local.delivery as unknown as { reserved: Set<string> }).reserved;
+  return { w, dev, orch, op, send, drop, told, stage, reserved };
+}
+
+describe("queue.drop (4.14)", () => {
+  // Fails if the message stays, or goes from the record; if the session gets it later; if its sender is
+  // not told, or in other words; or if the log says it waited too long.
+  it("one that waits: gone from the queue, the sender told, the message kept", async (t) => {
+    const s = await setup(t);
+    const [a, b] = [await s.send("first"), await s.send("second")];
+    assert.deepEqual(await s.drop([a]), {
+      dropped: [{ id: a, sender: "orch", told: true }],
+      kept: [],
+    });
+    assert.deepEqual(s.told(), [
+      `message ${a} was not delivered to seat dev: your user took it out of its queue\n`,
+    ]);
+    assert.equal(s.w.store.getMessage(a)?.body, "first");
+    const its = s.w.store.events().filter((e) => e.type === "expired");
+    assert.deepEqual(
+      its.map((e) => [e.message_id, e.seat, e.reason]),
+      [[a, "dev", "dropped"]],
+    );
+    const got = ok(await s.dev.request("inbox.take", { at: "turn_start" })) as {
+      batches: { ids: string[] }[];
+    };
+    assert.deepEqual(
+      got.batches.flatMap((x) => x.ids),
+      [b],
+    );
+  });
+
+  // Fails if one that is in the session, may be, or is on its way there this moment is said to be
+  // taken out, or is changed; or if it keeps the others of the request from going.
+  it("one the session has, or is being given: stays, and is said to", async (t) => {
+    const s = await setup(t);
+    const ids = [];
+    for (const body of ["handed", "unconfirmed", "failed", "leaving", "waits"])
+      ids.push(await s.send(body));
+    const [handed, unconfirmed, failed, leaving, waits] = ids as [
+      string,
+      string,
+      string,
+      string,
+      string,
+    ];
+    for (const [id, stage] of [
+      [handed, "handed"],
+      [unconfirmed, "unconfirmed"],
+      [failed, "failed"],
+    ] as const)
+      s.w.store.messaging.setStage(id, "dev", stage);
+    s.reserved.add(`${leaving}\u0000dev`);
+    const none = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    const r = await s.drop([...ids, none]);
+    s.reserved.clear();
+    assert.deepEqual(
+      r.dropped.map((d) => d.id),
+      [failed, waits],
+    );
+    assert.deepEqual(r.kept, [
+      { id: handed, stage: "handed" },
+      { id: unconfirmed, stage: "unconfirmed" },
+      { id: leaving, stage: "handed" },
+      { id: none, stage: "gone" },
+    ]);
+    assert.deepEqual([handed, unconfirmed, leaving, failed, waits].map(s.stage), [
+      "handed",
+      "unconfirmed",
+      "queued",
+      undefined,
+      undefined,
+    ]);
+    assert.deepEqual((await s.drop([waits])).kept, [{ id: waits, stage: "gone" }], "not twice");
+  });
+
+  // Fails if one sent with notify is told of twice, or as something else; if who waits for the
+  // answer goes on waiting; or if a person's own message is said to have told a seat.
+  it("who waits for it: told once, and waits no more", async (t) => {
+    const s = await setup(t);
+    const id = await s.send("build", { notify: true });
+    const waiting = s.orch.request("seat.wait", {
+      seat: "dev",
+      until: ["idle"],
+      after: id,
+      timeout_ms: 5000,
+    });
+    await s.drop([id]);
+    assert.equal(code(await waiting), "delivery_failed");
+    assert.equal(s.told().filter((x) => x.includes(id)).length, 1, JSON.stringify(s.told()));
+    assert.match(s.told().join(""), /your user took it out of its queue/);
+    const mine = ok(await s.op.request("msg.publish", { subject: "seat.dev", body: "x" }))["id"];
+    assert.deepEqual((await s.drop([mine as string])).dropped, [
+      { id: mine, sender: null, told: false },
+    ]);
+  });
+
+  // Fails if a session, the seat's own too, can take anything out; or ids of no message's form pass.
+  it("for a person only", async (t) => {
+    const s = await setup(t);
+    const id = await s.send("x");
+    const asks = { seat: "dev", message_ids: [id] };
+    const none = await s.w.open({ session_hint: { host: "claude-code", session_id: "u1" } });
+    for (const who of [s.dev, s.orch, none])
+      assert.equal(code(await who.request("queue.drop", asks)), "not_allowed");
+    assert.equal(s.stage(id), "queued");
+    for (const message_ids of [[], [id.slice(-6)], id, Array(201).fill(id)])
+      assert.equal(
+        code(await s.op.request("queue.drop", { seat: "dev", message_ids })),
+        "bad_request",
+      );
+  });
+
+  // Fails if the figures count what a person took out as expired, or not at all.
+  it("log.stats: apart from what expired", async (t) => {
+    const s = await setup(t);
+    await s.drop([await s.send("a"), await s.send("b")]);
+    const from = new Date(Date.now() - 3_600_000).toISOString();
+    const r = ok(await s.op.request("log.stats", { from }));
+    assert.deepEqual(r["not_delivered"], {
+      ...{ rejected: 0, expired: 0, dropped: 2, not_sent: 0, failed: 0 },
+    });
+  });
+});
+
+/** The command as a person runs it at a terminal, `answer` typed to its question. */
+async function atTerminal(
+  argv: string[],
+  home: string,
+  o: {
+    answer?: string;
+    language?: string;
+    session?: boolean;
+    tty?: boolean;
+    asked?: () => void;
+  } = {},
+) {
+  const text = { out: "", err: "" };
+  const stream = (to: "out" | "err") => {
+    const s = Object.assign(new PassThrough(), { isTTY: o.tty ?? true });
+    s.on("data", (d: Buffer) => {
+      text[to] += d.toString();
+    });
+    return s;
+  };
+  // Read only once the question stands: what happens in between is `asked`.
+  const typed = Readable.from(
+    (async function* () {
+      o.asked?.();
+      yield Buffer.from(`${o.answer ?? ""}\n`);
+    })(),
+  );
+  const status = await main(
+    argv,
+    {
+      env: { BATOLIN_HOME: home, BATOLIN_LANG: o.language ?? "en", NO_COLOR: "1" },
+      stdin: Object.assign(typed, { isTTY: o.tty ?? true }),
+      stdout: stream("out"),
+      stderr: stream("err"),
+      inHostSession: async () => o.session === true,
+    },
+    COMMANDS,
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  return { code: status, ...text };
+}
+
+describe("batolin queue drop", () => {
+  // Fails if it takes out without a yes, does not say which or from whom, takes a part of an id for
+  // none, or says something else of how it went.
+  it("asks, saying which; a no changes nothing", async (t) => {
+    const s = await setup(t);
+    const id = await s.send(`fix the login${"x".repeat(80)}\nmore`);
+    const home = s.w.sb.home;
+    const no = await atTerminal(["queue", "drop", "dev", id.slice(-6).toLowerCase()], home, {
+      answer: "",
+    });
+    assert.deepEqual([no.code, no.out], [EXIT.ok, ""], no.err);
+    assert.match(no.err, /^1 message is not to go to dev any more:\n/);
+    assert.match(
+      no.err,
+      new RegExp(`\\n {2}${id} {2}[\\d.]+ s ago {2}seat orch \\S+ {2}"fix the loginx+…"\\n`),
+    );
+    assert.match(no.err, /Take them out\? \[y\/N\] .*nothing changed\n$/s);
+    assert.equal(s.stage(id), "queued");
+    const yes = await atTerminal(["queue", "drop", `default:dev`, id], home, { answer: "y" });
+    assert.deepEqual(
+      [yes.code, yes.out],
+      [EXIT.ok, "taken out: 1\nthe senders are told\n"],
+      yes.err,
+    );
+    assert.equal(s.stage(id), undefined);
+  });
+
+  // Fails if one that went to the session while the question stood is said to be taken out.
+  it("one that goes to the session while it asks: said so, not taken out", async (t) => {
+    const s = await setup(t);
+    const [a, b] = [await s.send("a"), await s.send("b")];
+    const r = await atTerminal(["queue", "drop", "dev", a, b], s.w.sb.home, {
+      answer: "y",
+      asked: () => s.w.store.messaging.setStage(a, "dev", "handed"),
+    });
+    assert.deepEqual([r.code, r.out], [EXIT.error, "taken out: 1\nthe senders are told\n"], r.err);
+    assert.match(r.err, new RegExp(`${a} is in the session already: it cannot be taken out\n$`));
+    assert.deepEqual([s.stage(a), s.stage(b)], ["handed", undefined]);
+  });
+
+  // Fails if part of what it says at a Chinese terminal is English.
+  it("in Chinese, with the queue itself", async (t) => {
+    const s = await setup(t);
+    const id = await s.send("修一下登录");
+    const zh = { language: "zh" };
+    const home = s.w.sb.home;
+    const list = await atTerminal(["queue", "dev"], home, zh);
+    assert.match(list.out, /^line default\nID +阶段 +方式 +发件方 +主题 +时间\n/);
+    assert.match(list.out, new RegExp(`\n${id} +\\S+ +\\S+ +席位 orch `));
+    assert.match(list.out, /\n(?:queued|hold)：/);
+    const r = await atTerminal(["queue", "drop", "dev", "--all"], home, { ...zh, answer: "y" });
+    assert.deepEqual([r.code, r.out], [EXIT.ok, "去掉了 1 条\n已告诉发件方\n"], r.err);
+    assert.match(
+      r.err,
+      /^这 1 条不再送给 dev：\n {2}\S+ {2}[\d.]+ 秒前 {2}席位 orch \S+ {2}"修一下登录"\n去掉吗？/,
+    );
+    const none = await atTerminal(["queue", "drop", "dev", "--all"], home, zh);
+    assert.deepEqual([none.code, none.out], [EXIT.ok, "dev 的队列里没有能去掉的\n"]);
+    const nobody = await atTerminal(["queue", "drop", "web", id], home, zh);
+    assert.equal(nobody.code, EXIT.error);
+    assert.match(nobody.err, /line default 上没有席位 "web"。有哪些，看 batolin status default/);
+  });
+
+  // Fails if a session gets through at the command, it goes ahead unasked where nobody can be
+  // asked, or --json is anything but what was done.
+  it("a session, no terminal, --json", async (t) => {
+    const s = await setup(t);
+    const id = await s.send("x");
+    const home = s.w.sb.home;
+    const session = await atTerminal(["queue", "drop", "dev", id, "--yes"], home, {
+      session: true,
+    });
+    assert.deepEqual([session.code, session.out], [EXIT.error, ""]);
+    assert.match(session.err, /not_allowed: a session takes nothing out of a queue/);
+    const unasked = await atTerminal(["queue", "drop", "dev", id], home, { tty: false });
+    assert.equal(unasked.code, EXIT.usage);
+    assert.match(unasked.err, /needs --yes/);
+    for (const args of [["dev"], ["dev", id, "--all"], []])
+      assert.equal((await atTerminal(["queue", "drop", ...args], home)).code, EXIT.usage);
+    assert.equal(s.stage(id), "queued");
+    const json = await atTerminal(["queue", "drop", "dev", id, "--yes", "--json"], home);
+    assert.deepEqual(JSON.parse(json.out), {
+      dropped: [{ id, sender: "orch", told: true }],
+      kept: [],
+    });
+  });
+});

@@ -5,6 +5,4 @@ const files = ["commands/queue.ts", "commands/queue-drop.ts", "no-seat.ts"];
 export const words: Words = {
   catalogue,
   saidBy: { queue: files, "queue drop": files },
-  // Command lines to type.
-  stays: [/^batolin queue (?:drop )?\$\{/],
 };

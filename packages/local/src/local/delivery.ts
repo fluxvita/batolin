@@ -107,6 +107,8 @@ export function wakeSource(
 }
 
 export interface DeliveryOptions {
+  /** A person took these out of a seat's queue: who waits for one of them hears it. */
+  takenOut?: (line: string, seat: string, ids: readonly string[]) => void;
   store: Store;
   messages: Messages;
   usage?: UsageLimits;
@@ -1265,6 +1267,11 @@ export class Delivery {
       }
       return out;
     });
+    this.o.takenOut?.(
+      line,
+      seat,
+      rows.map((d) => d.messageId),
+    );
     messages.wake(line, told);
     return { dropped, kept };
   }
