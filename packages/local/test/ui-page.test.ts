@@ -17333,5 +17333,265 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         dom.restore();
       }
     });
+
+    it("invalidates cached getThreadDecisionState when answering or dismissing a question so rebuildAllLineThreads drops Needs you immediately", async () => {
+      const dom = installFakeDom([]);
+      let forYouCtrl: ReturnType<typeof createForYouController> | null = null;
+      try {
+        const q1 = {
+          id: "01JFYREV000000000000000001",
+          line: "my-fleet",
+          ts: "2026-12-26T10:00:00.000Z",
+          from: { kind: "seat", name: "ios" },
+          subject: "person.operator",
+          mark: "question",
+          body: "First question?",
+          reply_to: null,
+          refs: [],
+        };
+        const q2 = {
+          id: "01JFYREV000000000000000002",
+          line: "my-fleet",
+          ts: "2026-12-26T10:01:00.000Z",
+          from: { kind: "seat", name: "api" },
+          subject: "person.operator",
+          mark: "question",
+          body: "Second question?",
+          reply_to: null,
+          refs: [],
+        };
+
+        const allLines = new Map<string, LineSnapshot>();
+        const fleet = ensureLineSnapshot(allLines, "my-fleet");
+        fleet.messages.set(q1.id, q1 as never);
+        fleet.messages.set(q2.id, q2 as never);
+        fleet.objects.set("ios", { seat: "ios", state: "idle", instance: { pid: 1 } });
+        fleet.objects.set("api", { seat: "api", state: "idle", instance: { pid: 2 } });
+
+        const pageState = {
+          connected: true,
+          line: "my-fleet" as string | null,
+          lineOrder: ["my-fleet"],
+          localDevice: "mac-studio",
+          me: "operator",
+          triageOpen: true,
+          forYouSupported: true,
+          forYouCounts: { unread: 2, questions: 2 },
+          capabilities: { supportsApiV1: true },
+          messages: fleet.messages,
+          status: { objects: new Map(fleet.objects) },
+          threads: new Map(),
+          closedThreads: new Set<string>(),
+          allLines,
+          activeThreadCacheKey: "",
+          cannotAnswerByLine: new Map(),
+          replyBlockedCauses: new Map(),
+        };
+
+        let q1Dismissed = false;
+        let q2Answered = false;
+        const inboxRows = () => [
+          {
+            message: q1,
+            read: q1Dismissed,
+            answered: false,
+            dismissed: q1Dismissed,
+          },
+          {
+            message: q2,
+            read: q2Answered,
+            answered: q2Answered,
+            dismissed: false,
+          },
+        ];
+
+        forYouCtrl = createForYouController({
+          doc: dom.doc as never,
+          page: pageState,
+          ask: (async (op: string, params: Record<string, unknown> = {}) => {
+            if (op === "person.inbox") {
+              const rows = inboxRows();
+              const filtered =
+                params["waiting"] === true ? rows.filter((r) => !r.answered && !r.dismissed) : rows;
+              return { ok: true, result: { messages: filtered, next: null } };
+            }
+            if (op === "person.mark") {
+              if (params["as"] === "dismissed") q1Dismissed = true;
+              return { ok: true, result: {} };
+            }
+            return { ok: true, result: {} };
+          }) as never,
+          drawerCtrl: {
+            getSeatDraft: () => "",
+            setSeatDraft: () => {},
+            isSeatInFlight: () => false,
+            syncComposerRules: () => {},
+            getSentOutcome: () => ({ state: "handed", text: "Delivered" }),
+            publishToSeat: async () => {
+              q2Answered = true;
+              return {
+                ok: true,
+                messageId: "01JFYANS000000000000000001",
+                relayed: false,
+                limitNotice: null,
+                errorText: null,
+              };
+            },
+            openLinkConfirm: () => {},
+            openSeatDrawer: () => {},
+            enterSeatAction: () => {},
+          },
+          draw: () => {},
+        });
+
+        await forYouCtrl.refreshInbox({ initial: true });
+        rebuildAllLineThreads(pageState, forYouCtrl.getThreadDecisionState());
+        assert.equal(pageState.threads.get(q1.id)?.status, "needs_you");
+        assert.equal(pageState.threads.get(q2.id)?.status, "needs_you");
+
+        // 1. Clicking "No answer needed" on q1 must invalidate getThreadDecisionState() and clear Needs you
+        const q1Card = dom.findAll(
+          forYouCtrl.element as never,
+          (n) => n.dataset["forYouId"] === q1.id,
+        )[0];
+        assert.ok(q1Card);
+        dom.findAll(q1Card, (n) => n.className.includes("fy-dismiss-btn"))[0]?.dispatch("click");
+        await new Promise((r) => setTimeout(r, 10));
+        rebuildAllLineThreads(pageState, forYouCtrl.getThreadDecisionState());
+        assert.equal(
+          pageState.threads.get(q1.id)?.status,
+          "quiet",
+          "dismissing a question must invalidate cached getThreadDecisionState() so thread leaves Needs you",
+        );
+        assert.equal(pageState.threads.get(q2.id)?.status, "needs_you");
+
+        // 2. Answering q2 must also invalidate getThreadDecisionState() on refreshInbox() and clear Needs you
+        const q2Card = dom.findAll(
+          forYouCtrl.element as never,
+          (n) => n.dataset["forYouId"] === q2.id,
+        )[0];
+        assert.ok(q2Card);
+        dom.findAll(q2Card, (n) => n.className.includes("fy-reply-btn"))[0]?.dispatch("click");
+        const q2CardOpen = dom.findAll(
+          forYouCtrl.element as never,
+          (n) => n.dataset["forYouId"] === q2.id,
+        )[0];
+        assert.ok(q2CardOpen);
+        const ta = dom.findAll(q2CardOpen, (n) => n.tag === "textarea")[0];
+        assert.ok(ta);
+        ta.value = "Proceed with option B";
+        ta.dispatch("input");
+        dom.findAll(q2CardOpen, (n) => n.tag === "form")[0]?.dispatch("submit");
+        await new Promise((r) => setTimeout(r, 15));
+        rebuildAllLineThreads(pageState, forYouCtrl.getThreadDecisionState());
+        assert.equal(
+          pageState.threads.get(q2.id)?.status,
+          "quiet",
+          "answering a question must invalidate cached getThreadDecisionState() so thread leaves Needs you",
+        );
+      } finally {
+        forYouCtrl?.stopOutcomePoll();
+        dom.restore();
+      }
+    });
+
+    it("stops polling unsettled cross-line New message outcomes after MAX_OUTCOME_POLL_ATTEMPTS (8)", async () => {
+      const dom = installFakeDom([]);
+      let forYouCtrl: ReturnType<typeof createForYouController> | null = null;
+      try {
+        const teamObjects = new Map<string, Record<string, unknown>>([
+          [
+            "stopped-helper",
+            {
+              seat: "stopped-helper",
+              user: "operator",
+              device_name: "mac-studio",
+              host: "codex",
+              state: "stopped",
+              instance: null,
+            },
+          ],
+        ]);
+        const pageState: Record<string, unknown> = {
+          connected: true,
+          line: "my-fleet",
+          lineOrder: ["my-fleet", "team-line"],
+          localDevice: "mac-studio",
+          me: "operator",
+          triageOpen: true,
+          forYouSupported: true,
+          forYouCounts: { unread: 0, questions: 0 },
+          capabilities: { supportsApiV1: true },
+          status: { objects: new Map() },
+          messages: new Map(),
+          allLines: new Map([["team-line", { objects: teamObjects, messages: new Map() }]]),
+          cannotAnswerByLine: new Map(),
+          replyBlockedCauses: new Map(),
+        };
+
+        let refreshCalls = 0;
+        forYouCtrl = createForYouController({
+          doc: dom.doc as never,
+          page: pageState,
+          ask: (async (op: string) => {
+            if (op === "person.inbox") {
+              return { ok: true, result: { messages: [], next: null } };
+            }
+            return { ok: true, result: {} };
+          }) as never,
+          drawerCtrl: {
+            getSeatDraft: () => "Queued for a stopped seat",
+            setSeatDraft: () => {},
+            isSeatInFlight: () => false,
+            syncComposerRules: () => {},
+            // Never settles: stays `"sent"` ("Queued") across every lookup.
+            getSentOutcome: () => ({ state: "sent", text: "Queued" }),
+            refreshLineSentEvents: async () => {
+              refreshCalls += 1;
+              return false;
+            },
+            publishToSeat: async () => ({
+              ok: true,
+              messageId: "01JFYUNSETTLED000000000001",
+              relayed: false,
+              limitNotice: null,
+              errorText: null,
+            }),
+            openLinkConfirm: () => {},
+            openSeatDrawer: () => {},
+            enterSeatAction: () => {},
+          },
+          sentPollMs: 10,
+          sentPollMaxMs: 15,
+          draw: () => {},
+        });
+
+        await forYouCtrl.refreshInbox({ initial: true });
+        forYouCtrl.openNewMessage({ line: "team-line", seat: "stopped-helper" });
+        const box = dom.findAll(
+          forYouCtrl.element as never,
+          (n) => n.className === "fy-new-box",
+        )[0];
+        assert.ok(box);
+        dom.findAll(box, (n) => n.tag === "form")[0]?.dispatch("submit");
+        await new Promise((r) => setTimeout(r, 5));
+        const afterInitialLookup = refreshCalls;
+        assert.equal(afterInitialLookup, 1, "initial post-send refreshInbox performs 1 lookup");
+
+        // Wait well past >18 intervals (`10 + 15*7 = 115ms` for 8 attempts; 360ms would run >20 if uncapped).
+        await new Promise((r) => setTimeout(r, 360));
+        assert.equal(
+          refreshCalls - afterInitialLookup,
+          8,
+          "must cap automatic backoff lookups at exactly 8 attempts when outcome stays unsettled",
+        );
+
+        await new Promise((r) => setTimeout(r, 80));
+        assert.equal(refreshCalls - afterInitialLookup, 8);
+      } finally {
+        forYouCtrl?.stopOutcomePoll();
+        dom.restore();
+      }
+    });
   });
 });
