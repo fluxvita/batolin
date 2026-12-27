@@ -199,7 +199,7 @@ it("a hand-over under way: refused in the person's language", (t) => {
   ]);
   assert.deepEqual(said("zh", away), [
     '中枢正在移交到 "mini"：什么都没有变',
-    '在 "mini" 上：做完用 batolin hub accept，放弃再加 --abandon',
+    '到 "mini" 上执行 batolin hub accept 就做完；要放弃，加上 --abandon',
   ]);
   const record: AcceptRecord = {
     ...{ v: 1, proposal_id: "P".repeat(22), stage: "committing", port: 7443, old_epoch: 1 },

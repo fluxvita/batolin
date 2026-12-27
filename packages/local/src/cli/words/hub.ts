@@ -327,7 +327,10 @@ export const zh: Chinese<typeof en> = {
   taken_over_here: ["23d463f4", "这台电脑正在接收一个中枢（{id}，{stage}）：什么都没有变"],
   accept_goes_on: ["fbdb3461", "接着做：batolin hub accept"],
   handing_over_to: ["a55feef5", "中枢正在移交到 {to}：什么都没有变"],
-  handing_over_ends: ["184ef6fd", "在 {to} 上：做完用 batolin hub accept，放弃再加 --abandon"],
+  handing_over_ends: [
+    "184ef6fd",
+    "到 {to} 上执行 batolin hub accept 就做完；要放弃，加上 --abandon",
+  ],
   next_begun: [
     "fd8fe180",
     "接着做：batolin hub accept；不要了：batolin hub accept --abandon（还什么都没有交过来）",
