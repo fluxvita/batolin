@@ -24,8 +24,8 @@ import {
 } from "../confirming.ts";
 import { visible } from "../picker.ts";
 import { CONFIRM_HANG, emitsBroken, note } from "../window-lines.ts";
-import type { Language } from "../words/catalogue.ts";
-import { confirmWords } from "../words/confirm.ts";
+import { type Language, ours } from "../words/catalogue.ts";
+import { confirmWords, whyFailed } from "../words/confirm.ts";
 import { pairCodeText, resetCodeText } from "./hub-user.ts";
 
 /** A proposal id as the hub makes them. */
@@ -120,7 +120,7 @@ export const confirm: Command = {
       return EXIT.ok;
     }
     emit({ proposal_id: id, state, ...(reason === undefined ? {} : { reason }) }, () => {
-      if (state === "failed") return result("failed", { id, reason: visible(String(reason)) });
+      if (state === "failed") return result("failed", { id, reason: ours(whyFailed(reason, out)) });
       if (state === "confirmed" || state === "rejected") return result(state, { id });
       return result("other_state", { id, state: visible(state) });
     });

@@ -6,8 +6,9 @@ import { type Upstream, upstreamForEnv } from "../cloud/deployment.ts";
 import { abortableSleep } from "../cloud/join.ts";
 import { SUBMISSION_MAX_S } from "../cloud/proofs.ts";
 import type { CommandContext } from "./command.ts";
+import { note } from "./window-lines.ts";
 import type { Language } from "./words/catalogue.ts";
-import { confirmWords } from "./words/confirm.ts";
+import { confirmWords, whyFailed } from "./words/confirm.ts";
 
 /** How often cloud.proposal is asked while the person decides. */
 const PROPOSAL_POLL_MS = 2_000;
@@ -100,13 +101,23 @@ export async function waitForProposal(
       wait = Math.min(wait * 2, OFFLINE_BACKOFF_MAX_MS);
     }
     if (state === "confirmed") return;
+    // Done, if not by this one: the command goes on as from its own.
+    if (isSuperseded(state, reason)) {
+      await note(ctx, `batolin: ${say("done_by_another")}`);
+      return;
+    }
     if (state !== "pending") {
       throw new RequestError({
         code: state,
         message:
           reason === null
             ? say("ended", { what: o.what, state, unchanged: o.unchanged })
-            : say("ended_why", { what: o.what, state, reason, unchanged: o.unchanged }),
+            : say("ended_why", {
+                what: o.what,
+                state,
+                reason: state === "failed" ? whyFailed(reason, o.language) : reason,
+                unchanged: o.unchanged,
+              }),
         ...(reason === null ? {} : { reason }),
       });
     }
@@ -145,6 +156,22 @@ export class LeftPending extends Error {
     this.proposalId = submitted.proposal_id;
     this.confirmBy = submitted.confirm_by ?? null;
     this.next = next;
+  }
+}
+
+/** The hub's word for one made void because the same was done by another (5.10). */
+export const isSuperseded = (state: unknown, reason: unknown): boolean =>
+  state === "cancelled" && reason === "superseded";
+
+/**
+ * What was asked for was done already, by another proposal, and this one is void: no failure (main: said, exit
+ * 0; `--json` gives `{state: "cancelled", reason: "superseded", proposal_id}`).
+ */
+export class DoneByAnother extends Error {
+  readonly proposalId: string;
+  constructor(proposalId: string, language: Language) {
+    super(confirmWords(language)("done_by_another"));
+    this.proposalId = proposalId;
   }
 }
 

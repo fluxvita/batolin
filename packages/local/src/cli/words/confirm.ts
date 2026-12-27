@@ -1,6 +1,7 @@
 // The words of `batolin confirm` and of what is said around the page to confirm (confirming.ts),
 // the page's own apart (confirm-page.ts).
 
+import { visible } from "../picker.ts";
 import { type Chinese, type Language, speaker } from "./catalogue.ts";
 
 export const en = {
@@ -43,7 +44,15 @@ export const en = {
   nothing_sent: "nothing sent",
   confirmed: "proposal {id}: confirmed",
   rejected: "proposal {id}: rejected",
-  failed: "proposal {id}: failed ({reason})",
+  failed: "proposal {id}: failed ({reason}); nothing was changed",
+  // Why one could not be carried out, by the hub's code (whyFailed); any other code as it is.
+  why_invite_invalid:
+    "the invitation does not hold any more: it was used or taken back, or its time is over",
+  why_not_found: "what it is about is not there any more",
+  why_changed: "something else was changed meanwhile: run the command again",
+  why_line_taken: "there is a line of that name already",
+  why_not_allowed: "you may not do this any more",
+  done_by_another: "this was done already, by another proposal",
   other_state: "proposal {id}: {state}",
   confirmed_here: "proposal {id}: confirmed here, pending",
   who_on: "To be confirmed by {account} on the device {device}, who runs: {command}",
@@ -137,7 +146,13 @@ export const zh: Chinese<typeof en> = {
   nothing_sent: ["32ea96a6", "什么都没有发出去"],
   confirmed: ["04ebca1f", "提案 {id}：confirmed（已确认）"],
   rejected: ["6b8b579d", "提案 {id}：rejected（已拒绝）"],
-  failed: ["beea9143", "提案 {id}：failed（没有做成：{reason}）"],
+  failed: ["0f8fa8a3", "提案 {id}：failed（没有做成：{reason}）。什么都没有变"],
+  why_invite_invalid: ["36bed1bf", "邀请已经无效：用过了、收回了，或者过期了"],
+  why_not_found: ["b735da6e", "它说的人、电脑或 line 已经不在了"],
+  why_changed: ["7fa63363", "期间有别的改动：请重新执行那条命令"],
+  why_line_taken: ["20382093", "已经有同名的 line"],
+  why_not_allowed: ["6305c0b7", "你现在不能做这件事"],
+  done_by_another: ["844ef5c9", "这件事已经由另一份提案做完了"],
   other_state: ["97cdefb6", "提案 {id}：{state}"],
   confirmed_here: ["1dfb40e0", "提案 {id}：这边已确认，pending（还在等另一边）"],
   who_on: ["12527501", "还要 {account} 在电脑 {device} 上确认，执行：{command}"],
@@ -206,3 +221,20 @@ export const zh: Chinese<typeof en> = {
 };
 
 export const confirmWords = (language: Language) => speaker(en, zh, language);
+
+const WHY = {
+  invite_invalid: "why_invite_invalid",
+  not_found: "why_not_found",
+  rules_changed: "why_changed",
+  lines_changed: "why_changed",
+  line_taken: "why_line_taken",
+  not_allowed: "why_not_allowed",
+} as const;
+
+/** Why a proposal could not be carried out, in words where there are any; else the hub's code. */
+export const whyFailed = (reason: unknown, language: Language): string => {
+  const code = String(reason);
+  return Object.hasOwn(WHY, code)
+    ? confirmWords(language)(WHY[code as keyof typeof WHY])
+    : visible(code);
+};

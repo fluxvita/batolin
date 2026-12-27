@@ -5,11 +5,12 @@
 //
 // Its state goes from pending once (5.10): to confirmed (confirmed and performed), rejected (the
 // person refused), expired, failed (confirmed, but performing it failed: all rolled back, the
-// reason the error's code) or cancelled (its initiating device revoked: initiator_revoked). Each
-// change is a single conditional UPDATE (WHERE state = 'pending'), and a confirmation changes
-// the state and performs the operation in one transaction (ControlPlane.inTransaction), so it is
-// performed at most once and only together with the change. A proposal whose initiating device
-// is revoked can no longer be confirmed from the moment the revocation commits (the UPDATE's
+// reason the error's code) or cancelled (its initiating device revoked: initiator_revoked; the same
+// done by another: superseded). Each change is a single conditional UPDATE (WHERE state =
+// 'pending'), and a confirmation changes the state and performs the operation in one transaction
+// (ControlPlane.inTransaction), so it is performed at most once and only together with the change.
+// A proposal whose initiating device is revoked can no longer be confirmed from the moment the
+// revocation commits (the UPDATE's
 // condition), and is then recorded as cancelled.
 //
 // Devices submit proposals over the control channel (proposal.submit): a JWS of type
@@ -431,6 +432,17 @@ interface Submitter {
   rulesVersions?: readonly number[];
 }
 
+/** Why a proposal is void: the same was done by another; who it is for is on the line no more. */
+export const SUPERSEDED = "superseded";
+export const COLLABORATOR_GONE = "collaborator_gone";
+
+/** One made void by another's being carried out: the device that submitted it is told. */
+interface Cancelled {
+  id: string;
+  device: string | null;
+  reason: string;
+}
+
 /** What a confirmation gives, once, to who confirmed; the hub keeps its hash. */
 type Secret =
   | { join_key: string }
@@ -468,6 +480,35 @@ export const ABOUT_ACCOUNT: Readonly<
   "device.lines": null,
   "invite.accept": null,
   // Not on a LAN hub.
+  "join_key.issue": null,
+  "passkey.add": null,
+  "passkey.remove": null,
+};
+
+/**
+ * What a kind of proposal is done to, by its parameters: two of one kind and one account that agree in
+ * all of them mean the same thing, and once one is carried out the others that wait are void
+ * (superseded, 5.10): confirmed after all, they would do it once more. Null: two may well differ, or it
+ * has a check of its own (`base`), or its own ending. A new kind is put here, or this does not compile.
+ */
+export const SAME_OBJECT: Readonly<Record<ProposalKind, readonly string[] | null>> = {
+  "collaborator.remove": ["line", "user"],
+  "invite.create": ["line", "bind"],
+  "invite.open": ["line", "user"],
+  "invite.revoke": ["invite_id"],
+  "invite.accept": ["invite_id"],
+  "user.add": ["name"],
+  "user.reset": ["name"],
+  "user.remove": ["name"],
+  // By its identifier: two devices may have one name.
+  "device.approve": ["device"],
+  "device.revoke": ["device"],
+  "line.remove": ["line"],
+  "line.create": null,
+  "line.rules": null,
+  "device.lines": null,
+  "device.rejoin": null,
+  "hub.handover": null,
   "join_key.issue": null,
   "passkey.add": null,
   "passkey.remove": null,
@@ -905,6 +946,7 @@ export class Proposals {
   ): Confirmation {
     const now = this.now();
     const voided: string[] = [];
+    let done: Cancelled[] = [];
     let initiator: string | null = null;
     let failure: ControlError | null = null;
     let secret: Secret | undefined;
@@ -930,6 +972,8 @@ export class Proposals {
           // Under a savepoint: a failure undoes the operation alone, and the proposal is
           // recorded as failed in this same transaction (5.10).
           ops.attempt(() => {
+            // First: a line or an account removed takes what is about it with it, for that reason.
+            done = this.superseded(proposalId, content, userId, now);
             secret = this.perform(proposalId, content, userId, ops, now, by);
             if (content.kind === "device.revoke") {
               // Its pending proposals are cancelled with the revocation, in this transaction.
@@ -939,6 +983,7 @@ export class Proposals {
         } catch (err) {
           if (!(err instanceof ControlError)) throw err;
           failure = err;
+          done = [];
           this.o.db
             .prepare(
               // Marked told already, by the confirmation's UPDATE in this transaction.
@@ -963,6 +1008,10 @@ export class Proposals {
     }
     if (initiator !== null) this.decided(initiator, proposalId, { state: "confirmed" });
     for (const v of voided) this.announceVoided(v);
+    for (const { id, device, reason } of done) {
+      this.notifyPendingChanged(id);
+      if (device !== null) this.decided(device, id, { state: "cancelled", reason });
+    }
     return secret === undefined ? { ok: true } : { ok: true, ...secret };
   }
 
@@ -1554,6 +1603,43 @@ export class Proposals {
       },
       now,
     );
+  }
+
+  /**
+   * `content` is being carried out, in the same transaction: the others of `user` that wait to have the same
+   * done are void. With somebody off a line, so are, whoever asked for them, those to take them off
+   * it, and to open seats of it to them; not an invitation, which may be what brings them back.
+   */
+  private superseded(
+    proposalId: string,
+    content: ProposalContent,
+    user: string,
+    now: number,
+  ): Cancelled[] {
+    const params = content.params as unknown as Record<string, unknown>;
+    const cancel = (kind: ProposalKind, reason: string, whose: string | null): Cancelled[] => {
+      const keys = SAME_OBJECT[kind];
+      // One that names nobody (an invitation for whoever has its link) is no other's like.
+      if (keys === null || keys.some((k) => typeof params[k] !== "string")) return [];
+      const same = keys.map((k) => `AND json_extract(content, '$.params.${k}') = ?`).join(" ");
+      return (
+        this.o.db
+          .prepare(
+            `UPDATE proposals SET state = 'cancelled', reason = ?, announced = 1, decided = ?
+             WHERE state = 'pending' AND id != ? AND kind = ? AND user_id = coalesce(?, user_id) ${same}
+             RETURNING id, initiator_device`,
+          )
+          .all(reason, now, proposalId, kind, whose, ...keys.map((k) => params[k] as string)) as {
+          id: string;
+          initiator_device: string | null;
+        }[]
+      ).map((r) => ({ id: r.id, device: r.initiator_device, reason }));
+    };
+    if (content.kind !== "collaborator.remove") return cancel(content.kind, SUPERSEDED, user);
+    return [
+      ...cancel("collaborator.remove", SUPERSEDED, null),
+      ...cancel("invite.open", COLLABORATOR_GONE, null),
+    ];
   }
 
   /** Marks the device's pending proposals cancelled (initiator_revoked); their ids. */

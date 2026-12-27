@@ -26,7 +26,7 @@ import { confirmPage, confirmSummary } from "./confirm-page.ts";
 import { viaHub } from "./hub-connection.ts";
 import { askPassphrase, keyTrouble } from "./passphrase.ts";
 import { visible } from "./picker.ts";
-import type { Submitted } from "./proposal-wait.ts";
+import { DoneByAnother, isSuperseded, type Submitted } from "./proposal-wait.ts";
 import { isSession } from "./setup-run.ts";
 import { CONFIRM_HANG, note } from "./window-lines.ts";
 import type { Language } from "./words/catalogue.ts";
@@ -141,6 +141,7 @@ export async function pendingContent(
       message: say("other_content", { id: visible(id) }),
     });
   }
+  if (isSuperseded(shown["state"], shown["reason"])) throw new DoneByAnother(id, language);
   if (shown["state"] !== "pending") {
     throw new RequestError({
       code: "not_found",
@@ -217,7 +218,23 @@ export async function decideWith(
     }
     throw e;
   }
-  return answerChallenge(d, { id, kind, hash, key, language });
+  const over = async () => {
+    // Void while the passphrase was typed: whether because another did the same is asked.
+    const now = await d.control("proposal.show", { proposal_id: id }).catch(() => null);
+    if (now !== null && isSuperseded(now["state"], now["reason"])) {
+      throw new DoneByAnother(id, language);
+    }
+  };
+  let answer: Record<string, unknown>;
+  try {
+    answer = await answerChallenge(d, { id, kind, hash, key, language });
+  } catch (err) {
+    const { code } = err instanceof RequestError ? err : { code: "" };
+    if (code === "not_found" || code === "not_allowed") await over();
+    throw err;
+  }
+  if (answer["state"] === "not_pending") await over();
+  return answer;
 }
 
 /**

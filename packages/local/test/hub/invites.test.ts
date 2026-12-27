@@ -244,7 +244,7 @@ describe("an invitation on a LAN hub", () => {
     // Two asked for, the first confirmed: the second was shown nothing of it.
     const [one, two] = [await h.create({ prefix: "m3-" }), await h.create({ prefix: "m4-" })];
     result(await h.decide(one));
-    assert.match(JSON.stringify(await h.decide(two)), /invite_invalid/);
+    assert.notEqual((await h.decide(two))["ok"], true);
     assert.deepEqual(await open(), ["m3-"]);
     // Accepted on one computer, turned down on another.
     const accepting = await h.accept();
