@@ -9,7 +9,7 @@ import type { WaitingInvite, WaitingOpening } from "../../cloud/waiting-invites.
 import { LAN_NAME } from "../../hub/lan/account-name.ts";
 import { table } from "../../render.ts";
 import { readLine, terminalOf, yesNoIn } from "../asking.ts";
-import { comingAlong } from "../coming-along.ts";
+import { comingAlong, withoutPrefix } from "../coming-along.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { confirmPage } from "../confirm-page.ts";
 import {
@@ -30,7 +30,6 @@ import { type Submitted, showable, waitForProposal } from "../proposal-wait.ts";
 import { inARow, type Language, ours } from "../words/catalogue.ts";
 import { confirmWords } from "../words/confirm.ts";
 import { invitedWords } from "../words/invited.ts";
-import { linesWords } from "../words/lines.ts";
 import { personWords } from "../words/person.ts";
 
 /** What a hub of an earlier batolin answers: it knows neither the kinds nor the operations. */
@@ -436,20 +435,13 @@ const takesPart = (line: string, prefix: string, language: Language) => {
   return `${say("takes_part", given)}\n${say("to_start", given)}`;
 };
 
-/** With the seats that would not go along: their names are not the person's there (5.11). */
+/** With the seats that will not go along when it does: their names are not the person's there. */
 async function doesNot(ctx: CommandContext, i: WaitingInvite, language: Language): Promise<string> {
   const say = invitedWords(language);
-  const seats = ((await comingAlong(ctx, i.line))?.names ?? []).filter((n) => n.kind === "seat");
-  const stay = seats.map((n) => n.name).filter((n) => !n.startsWith(i.prefix));
+  const stay = withoutPrefix(await comingAlong(ctx, i.line), i.prefix, language);
   return [
     say("not_here", { line: i.line, user: visible(i.inviter) }),
-    ...(stay.length === 0
-      ? []
-      : [
-          linesWords(language)("not_by_prefix", {
-            ...{ prefix: visible(i.prefix), names: inARow(stay, language) },
-          }),
-        ]),
+    ...(stay === null ? [] : [say("later_not", { line: i.line, ...stay })]),
   ].join("\n");
 }
 

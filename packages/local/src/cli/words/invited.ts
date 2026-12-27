@@ -25,6 +25,8 @@ export const en = {
   to_start: "For batolin to start one itself: btl seat add {line}:{prefix}<name>",
   not_here:
     "you take part in the line {line}, but this computer does not yet: it has a line {line} of its own. To have it take part, with the seats on it: batolin device lines add {line}. {user} then sees them, by name and state. What is on it: batolin line show {line}",
+  later_not:
+    "when this computer takes part, these seats do not go along, as their names do not begin with {prefix}: {names}. They are no seats here either from then on: their sessions go on without one, and messages that wait for them are DROPPED. To keep those, have them dealt with first (batolin queue {line}:<seat>)",
 } as const;
 
 export const zh: Chinese<typeof en> = {
@@ -63,6 +65,10 @@ export const zh: Chinese<typeof en> = {
   not_here: [
     "9c5a4737",
     "你参加了 line {line}，但这台电脑还没有：它有一条自己的 line {line}。要让它带着上面的席位参加：batolin device lines add {line}，之后 {user} 看得到这些席位的名字和状态。先看上面有什么：batolin line show {line}",
+  ],
+  later_not: [
+    "add57662",
+    "以后让这台电脑参加时，这些席位不会一起参加，因为名字不以 {prefix} 开头：{names}。从那时起，它们在这里也不再是席位，会话照常，等着它们的消息会丢掉。不想丢的，先处理完再参加（看有什么：batolin queue {line}:<席位>）",
   ],
 };
 

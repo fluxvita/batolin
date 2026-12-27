@@ -70,13 +70,17 @@ describe("the seats and sources that come along", () => {
       context(() => ROWS.slice(0, 3)),
       "team",
     );
-    const said = (prefix: string | null) =>
+    const said = (prefix?: string | null) =>
       willComeAlong(along, "team", "the hub", "en", null, null, prefix);
     assert.deepEqual(said("d"), [
       "its seats here go on the hub too: dev",
-      "these do not go along, as their names do not begin with d: waiting. Once this computer takes part they are no seats here either: their sessions go on without one, and messages that wait for them are DROPPED",
+      "these seats do not go along, as their names do not begin with d: waiting (2 messages wait). Once this computer takes part they are no seats here either: their sessions go on without one, and messages that wait for them are DROPPED. To keep those, have them dealt with first (batolin queue team:<seat>)",
     ]);
-    assert.deepEqual(said(null), ["its seats here go on the hub too: dev, waiting"]);
+    assert.deepEqual(said(), ["its seats here go on the hub too: dev, waiting"]);
+    // A hub that does not say the prefix: not silent, and none said to go along.
+    const unsaid = said(null);
+    assert.equal(unsaid.length, 1);
+    assert.match(unsaid[0] ?? "", /the prefix this line gave you do not go along.* DROPPED/);
     const refused = (kind: "seat" | "source", reason: string, prefix: string | null) =>
       cameAlongText(
         { registered: [], not_registered: [{ kind, name: "dev", reason }] },

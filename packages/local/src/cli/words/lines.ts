@@ -25,7 +25,10 @@ export const en = {
   seats_along: "its seats here go on {at} too: {names}",
   // On another person's line (5.11): a name that does not begin with one's prefix there.
   not_by_prefix:
-    "these do not go along, as their names do not begin with {prefix}: {names}. Once this computer takes part they are no seats here either: their sessions go on without one, and messages that wait for them are DROPPED",
+    "these seats do not go along, as their names do not begin with {prefix}: {names}. Once this computer takes part they are no seats here either: their sessions go on without one, and messages that wait for them are DROPPED. To keep those, have them dealt with first (batolin queue {line}:<seat>)",
+  not_by_some_prefix:
+    "seats whose names do not begin with the prefix this line gave you do not go along. Once this computer takes part they are no seats here either: their sessions go on without one, and messages that wait for them are DROPPED. To keep those, have them dealt with first (batolin queue {line}:<seat>)",
+  with_waiting: { one: "{name} ({n} message waits)", other: "{name} ({n} messages wait)" },
   sources_along: "its sources here go on {at} too: {names}",
   not_by_rules:
     "not registered by the rules of {line} as they are, and can send nothing there: {names} (list each in sources, and bind it to this device, {device}, in devices)",
@@ -41,7 +44,7 @@ export const en = {
   registered: "registered on {at}: {count} ({names})",
   not_registered: "not registered on {at}: {kind} {name}: {why}",
   stayed:
-    "no seats of {line} any more, as their names do not begin with {prefix}: {names}. Messages that waited for them are dropped, and their senders told. For a seat there, take another name: batolin join {line}:{prefix}<name>",
+    "no seats of {line} any more, as their names do not begin with {prefix}: {names}. Messages that waited for them are dropped; the seats that sent them are told. For a seat there, take another name: batolin join {line}:{prefix}<name>",
   no_answer: "no answer yet (batolin doctor says how it stands)",
   kind_seat: "seat",
   kind_source: "source",
@@ -81,9 +84,14 @@ export const zh: Chinese<typeof en> = {
   ],
   seats_along: ["b6e89692", "它在这台电脑上的席位也会登记到{at}：{names}"],
   not_by_prefix: [
-    "b6d36aee",
-    "这些不会一起参加，因为名字不以 {prefix} 开头：{names}。注意：这台电脑参加以后，它们在这里也不再是席位，会话照常，等着它们的消息会丢掉",
+    "72ed2feb",
+    "这些席位不会一起参加，因为名字不以 {prefix} 开头：{names}。注意：这台电脑参加以后，它们在这里也不再是席位，会话照常，等着它们的消息会丢掉。不想丢的，先处理完再参加（看有什么：batolin queue {line}:<席位>）",
   ],
+  not_by_some_prefix: [
+    "db7c09dc",
+    "名字不以这条 line 给你的前缀开头的席位，不会一起参加。注意：这台电脑参加以后，它们在这里也不再是席位，会话照常，等着它们的消息会丢掉。不想丢的，先处理完再参加（看有什么：batolin queue {line}:<席位>）",
+  ],
+  with_waiting: ["ee77788b", "{name}（{n} 条在等）"],
   sources_along: ["22914d7e", "它在这台电脑上的来源也会登记到{at}：{names}"],
   not_by_rules: [
     "4ee1d3ee",
@@ -105,8 +113,8 @@ export const zh: Chinese<typeof en> = {
   registered: ["bf961e2c", "已在{at}登记 {count} 个（{names}）"],
   not_registered: ["63a488b1", "没有在{at}登记：{kind} {name}：{why}"],
   stayed: [
-    "e2ce0c59",
-    "这些不再是 line {line} 上的席位，因为名字不以 {prefix} 开头：{names}。等着它们的消息丢掉了，也告诉了发件方。要在那里有席位，另用一个名字：batolin join {line}:{prefix}<name>",
+    "2e62d66a",
+    "这些不再是 line {line} 上的席位，因为名字不以 {prefix} 开头：{names}。等着它们的消息丢掉了，发来的席位会收到通知。要在那里有席位，另用一个名字：batolin join {line}:{prefix}<name>",
   ],
   no_answer: ["d7688aa5", "还没有答复（进展看 batolin doctor）"],
   kind_seat: ["5d2c13d6", "席位"],

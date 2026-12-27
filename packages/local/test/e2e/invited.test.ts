@@ -163,11 +163,14 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
           type: async () => {
             await laptop.ok(["line", "init", "team"]);
             await seat(laptop, "ops");
-            await seat(laptop, "alice-qa");
-            const writer = await seat(laptop, "writer");
+            const writer = await seat(laptop, "alice-qa");
+            await seat(laptop, "alice-dev");
             await laptop.ok(["send", "ops", "-", "--line", "team"], {
               ...writer,
               input: "keep me",
+            });
+            await laptop.ok(["send", "ops", "-", "--line", "team", "--as-person"], {
+              input: "from alice",
             });
             before = await own();
             return PASS;
@@ -181,7 +184,7 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     const { seats, queued, lines } = before as Awaited<ReturnType<typeof own>>;
     assert.deepEqual(
       [[...seats].sort(), queued, lines],
-      [["alice-qa", "ops", "writer"], ["keep me"], []],
+      [["alice-dev", "alice-qa", "ops"], ["keep me", "from alice"], []],
     );
     assert.deepEqual(await own(), before);
     assert.equal((await invites(laptop)).received.length, 1, "still there to accept");
@@ -195,7 +198,7 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     );
     assert.match(
       without.stdout,
-      /\nthese do not go along, .* begin with alice-: ops\. .* that wait for them are DROPPED/,
+      /\nwhen this computer takes part, these seats do not go along, .* begin with alice-: ops \(2 messages wait\)\. .* DROPPED/,
     );
     assert.doesNotMatch(without.stdout, /no line of that name/);
     assert.deepEqual(await own(), before);
@@ -209,26 +212,49 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
       ["lan:alice"],
     );
 
+    // Told before anything is confirmed; Enter alone, and nothing goes.
+    const not = await laptop.cli(["device", "lines", "add", "team"], {
+      answers: [{ when: PASSPHRASE, type: "" }],
+    });
+    assert.match(not.stderr, /begin with alice-: ops \(2 messages wait\)\. .* are DROPPED/);
+    assert.deepEqual(await own(), before);
     const along = await laptop.ok(["device", "lines", "add", "team"], { answers: MINE });
     assert.match(
       along.stderr,
-      /its seats here go on .* too: alice-qa\nthese do not go along, .* begin with alice-: ops\. .* are DROPPED/,
+      /its seats here go on .* too: alice-dev\nthese seats do not go along, .* begin with alice-: ops \(2 messages wait\)\. .* DROPPED/,
     );
-    assert.match(along.stdout, /registered on .*: 1 \(alice-qa\)/);
+    assert.match(along.stdout, /registered on .*: 1 \(alice-dev\)/);
     assert.match(
       along.stdout,
-      /no seats of team any more, .* begin with alice-: ops\. .* dropped, .*: batolin join team:alice-<name>/,
+      /no seats of team any more, .* begin with alice-: ops\. .* are dropped; .*: batolin join team:alice-<name>/,
     );
     // As it was said (5.0): let go here too, once its session is told, and what waited dropped.
+    // Hers to it as a person goes with the seat, within 10 s.
     await all.wait("ops let go, as it was said", async () =>
-      (await own()).queued.includes("keep me") ? null : true,
+      (await laptop.cli(["queue", "ops", "--line", "team"])).stderr.includes("there is no seat")
+        ? true
+        : null,
     );
+    const { stdout: log } = await laptop.ok(["log", "--line", "team"]);
+    assert.equal(
+      log.match(/ (expired|rejected) .* seat=ops {2}subject=seat\.ops /g)?.length,
+      2,
+      log,
+    );
+    await all.wait("whoever sent it is told", async () => {
+      const got = await laptop.json<{ message: { body: string } }[]>([
+        ...["queue", "alice-qa", "--line", "team"],
+      ]);
+      return got.some((e) => /dropped before it was delivered: .* to seat ops/.test(e.message.body))
+        ? true
+        : null;
+    });
     assert.deepEqual(await linesOf(laptop), ["team"]);
     await all.wait("julian sees hers, and none of the others", async () => {
       const there = await box.json<{ seat: string }[]>(["status", "team"]);
       const names = there.map((s) => s.seat);
-      assert.ok(!names.includes("ops") && !names.includes("writer"), names.join());
-      return names.includes("alice-qa") ? true : null;
+      assert.ok(!names.includes("ops"), names.join());
+      return names.includes("alice-dev") ? true : null;
     });
     all.done();
   });

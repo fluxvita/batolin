@@ -18,6 +18,8 @@ const LOOK_EVERY_MS = 250;
 interface Name {
   kind: "seat" | "source";
   name: string;
+  /** A seat's messages not delivered yet. */
+  waiting?: number;
 }
 
 export interface ComingAlong {
@@ -31,7 +33,7 @@ export interface ComingAlong {
 /** What came of the names: `reason` the hub's code, or `no_answer`. */
 export interface CameAlong {
   registered: string[];
-  not_registered: (Name & { reason: string })[];
+  not_registered: (Pick<Name, "kind" | "name"> & { reason: string })[];
 }
 
 /**
@@ -54,7 +56,7 @@ export async function comingAlong(ctx: CommandContext, line: string): Promise<Co
       if (r.state === "connected" || r.state === "disconnected")
         return [{ kind: "source", name: r.seat }];
       const used = r.instance != null || (r.undelivered ?? 0) + (r.unconfirmed ?? 0) > 0;
-      return used ? [{ kind: "seat", name: r.seat }] : [];
+      return used ? [{ kind: "seat", name: r.seat, waiting: r.undelivered ?? 0 }] : [];
     });
     return { client, names, since };
   } catch (err) {
@@ -65,6 +67,15 @@ export async function comingAlong(ctx: CommandContext, line: string): Promise<Co
 
 const list = (names: readonly Name[], kind: Name["kind"]) =>
   names.filter((n) => n.kind === kind).map((n) => n.name);
+
+/** The seats without `prefix`, each with how many messages it would lose; null when there is none. */
+export function withoutPrefix(along: ComingAlong | null, prefix: string, language: Language) {
+  const say = linesWords(language);
+  const names = (along?.names ?? [])
+    .filter((n) => n.kind === "seat" && !n.name.startsWith(prefix))
+    .map(({ name, waiting: n = 0 }) => (n > 0 ? say("with_waiting", { name, n }) : name));
+  return names.length === 0 ? null : { prefix: visible(prefix), names: inARow(names, language) };
+}
 
 /**
  * The lines that say, before it is submitted, what will be registered on `at`; `rules`: the
@@ -77,15 +88,15 @@ export function willComeAlong(
   language: Language,
   rules: Rules | null = null,
   device: string | null = null,
-  // On another person's line: this person's prefix there. No other seat is registered (5.11).
-  prefix: string | null = null,
+  // On another person's line: this person's prefix there, null when the hub does not say it (0.4.1).
+  // Seats without it are let go (5.0): said before anything is confirmed.
+  prefix?: string | null,
 ): string[] {
   if (along === null) return [];
   const say = linesWords(language);
   const row = (names: string[]) => inARow(names, language);
   const all = list(along.names, "seat");
-  const seats = all.filter((s) => prefix === null || s.startsWith(prefix));
-  const stay = all.filter((s) => !seats.includes(s));
+  const seats = all.filter((s) => prefix === undefined || (prefix && s.startsWith(prefix)));
   const sources = list(along.names, "source");
   // Those the rules do not let register are told apart, not among those that go along.
   const not =
@@ -95,9 +106,9 @@ export function willComeAlong(
   const go = sources.filter((s) => !not.includes(s));
   const out = [];
   if (seats.length > 0) out.push(say("seats_along", { at, names: row(seats) }));
-  if (stay.length > 0) {
-    out.push(say("not_by_prefix", { prefix: visible(prefix ?? ""), names: row(stay) }));
-  }
+  if (prefix === null && all.length > 0) out.push(say("not_by_some_prefix", { line }));
+  const stay = prefix ? withoutPrefix(along, prefix, language) : null;
+  if (stay !== null) out.push(say("not_by_prefix", { line, ...stay }));
   if (go.length > 0) out.push(say("sources_along", { at, names: row(go) }));
   if (not.length > 0) {
     out.push(say("not_by_rules", { line, names: row(not), device: String(device) }));
@@ -134,7 +145,7 @@ export async function cameAlong(
           ? await refused(ctx, along, n.name)
           : null;
     if (reason === null) out.registered.push(n.name);
-    else out.not_registered.push({ ...n, reason });
+    else out.not_registered.push({ kind: n.kind, name: n.name, reason });
   }
   return out;
 }
