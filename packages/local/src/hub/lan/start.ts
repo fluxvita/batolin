@@ -61,14 +61,15 @@ import { ownStart } from "./holder.ts";
 import { type Listen, readHub, writeHubFile } from "./hub-data.ts";
 import { hubSchema } from "./hub-schema.ts";
 import {
+  accepted,
   checkAccept,
   checkInvite,
   checkRevoke,
   Invites,
   invite,
+  openSeats,
   stillOpen,
   sweepInvites,
-  tellInviter,
 } from "./invites.ts";
 import { Joining } from "./joining.ts";
 import { expOf, readKeptMoved } from "./kept-moved.ts";
@@ -77,6 +78,7 @@ import { LinesAvailable } from "./lines-available.ts";
 import { LocalResetRefused, resetAdminLocally } from "./local-reset.ts";
 import { Advertiser, advertisable, type MdnsTransport } from "./mdns/service.ts";
 import type { AddressCheck } from "./moved.ts";
+import { approvedBy, checkOpen, leftLine, rulesConfirmed, unknownIn } from "./openings.ts";
 import { PAIR_CODE_GRANT } from "./pair-grant.ts";
 import { addUser, checkUserAdd, pairCodeGrant } from "./pairing.ts";
 import { checkRejoin, clearRejoin, markRejoin, rejoined } from "./rejoins.ts";
@@ -326,7 +328,11 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
       control: controlPlane,
       refused: { kinds: LAN_REFUSED_KINDS, why: "a LAN hub does not take this kind of proposal" },
       // A joined device's confirm key, registered with it (5.11 "设备加入").
-      approvingIn: (id, params, by) => joining.approvingIn(id, params, by),
+      approvingIn: (id, params, by) => {
+        joining.approvingIn(id, params, by);
+        // The same device again (5.11 "移交中枢") is known to whom it was.
+        if (params.rejoin !== true) approvedBy(db, params.device, by);
+      },
       lanKinds: {
         checkHandover: (by, params) => handing().kinds().checkHandover(by, params),
         handover: (id, params, at) => handing().kinds().handover(id, params, at),
@@ -348,7 +354,12 @@ export async function startLanHub(dir: string, options: LanHubOptions = {}): Pro
           checkRevoke: (params, at) => checkRevoke(db, params, at),
           stillOpen: (id, at) => stillOpen(db, id, at),
           checkAccept: (by, params, at) => checkAccept(db, by, params, at),
-          accepted: (id, at) => tellInviter(db, id, "invite.accepted", at),
+          accepted: (ops, id, at) => accepted(db, ops, id, at),
+          checkOpen: (user, p, at) => checkOpen(db, user, p, at),
+          open: (ops, user, p, at) => openSeats(db, ops, user, p, at),
+          left: (line, user) => leftLine(db, line, user),
+          unknownIn: (user, previous, rules) => unknownIn(db, user, previous, rules),
+          rulesConfirmed: (user, p, at) => rulesConfirmed(db, user, p, at),
         },
       },
       log,

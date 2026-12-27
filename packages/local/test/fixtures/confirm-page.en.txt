@@ -103,6 +103,104 @@ Proposal pppppppppppppppppppppp: invite.create
   it takes the place of the invitation you made at 2027-01-15 05:13 (names with "b-"), which is void then
 proposal pppppppppppppppppppppp, invite.create
 
+# invite.create: somebody without a computer invited, seats to be opened that wake
+Proposal pppppppppppppppppppppp: invite.create
+  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  on the device named:
+  │ "laptop"
+  invite lan:bob to the line "team"
+  their seats there get names that begin with "bob-"
+  they accept it on their own computer, until 2027-01-16 08:00
+  once they accept, you see their seats on this line, by name and state
+  these seats of yours and all of theirs can write to each other: api, qa-*
+  such messages WAKE sessions on both sides: your sessions use your usage, theirs use theirs
+  they see these seats of yours, by name and state
+  lan:bob has no device yet: they see the invitation once their first one has joined
+  this is opened only once you have confirmed which computer is theirs (batolin invite open team --to bob); you are told when they have accepted
+proposal pppppppppppppppppppppp, invite.create
+
+# invite.create: somebody invited with computers nobody has checked, seats opened that do not wake
+Proposal pppppppppppppppppppppp: invite.create
+  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  on the device named:
+  │ "laptop"
+  invite lan:bob to the line "team"
+  their seats there get names that begin with "bob-"
+  they accept it on their own computer, until 2027-01-16 08:00
+  once they accept, you see their seats on this line, by name and state
+  once they accept, these seats of yours and all of theirs can write to each other: api
+  such messages do not wake a session: they come with its next turn
+  they see these seats of yours, by name and state
+  nobody has checked yet that these computers are lan:bob's. ASK THEM FIRST, in person or by phone, not by batolin: does "batolin device list" on their computer show the same check code?
+  device name:
+  │ "mini"
+  its check code: 0G842-10G84, joined at 2027-01-15 05:13
+  another code, or a computer they do not know: somebody else may have used their pairing code. Do not confirm, and tell this hub's administrator
+proposal pppppppppppppppppppppp, invite.create
+
+# invite.open: seats opened, once it is known whose computer it is
+Proposal pppppppppppppppppppppp: invite.open
+  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  on the device named:
+  │ "laptop"
+  let these seats of yours and all of lan:bob's on the line "team" write to each other: api, dev
+  such messages WAKE sessions on both sides: your sessions use your usage, theirs use theirs
+  ASK lan:bob FIRST, in person or by phone, not by batolin: does "batolin device list" on their computer show this check code?
+  device name:
+  │ "mini"
+  its check code: 0G842-10G84, joined at 2027-01-15 05:13
+  another code, or a computer they do not know: somebody else may have used their pairing code. Do not confirm, and tell this hub's administrator
+proposal pppppppppppppppppppppp, invite.open
+
+# invite.accept: an invitation accepted that opens seats, the computer still to be confirmed
+Proposal pppppppppppppppppppppp: invite.accept
+  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  on the device named:
+  │ "laptop"
+  accept the invitation of lan:bob to the line "ops"
+  your seats there get names that begin with "alice-"
+  lan:bob sees your account's name, and your seats there with their state; you do not see anyone else's
+  not at once: lan:bob first asks you which computer is yours, and confirms it
+  from then on these seats of lan:bob and all of yours can write to each other: api
+  such messages WAKE your sessions, which uses your usage
+  lan:bob can open more later, WITHOUT ASKING YOU AGAIN
+  you can leave at any time: batolin line leave ops
+  this computer, "laptop", takes part in the line; another of yours: batolin device lines add ops, there
+proposal pppppppppppppppppppppp, invite.accept
+
+# invite.accept: an invitation accepted that opens seats at once, waking nobody
+Proposal pppppppppppppppppppppp: invite.accept
+  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  on the device named:
+  │ "laptop"
+  accept the invitation of lan:bob to the line "ops"
+  your seats there get names that begin with "alice-"
+  lan:bob sees your account's name, and your seats there with their state; you do not see anyone else's
+  from then on these seats of lan:bob and all of yours can write to each other: api
+  such messages do not wake your sessions: they come with the next turn
+  lan:bob can open more later, WITHOUT ASKING YOU AGAIN
+  you can leave at any time: batolin line leave ops
+  this computer, "laptop", takes part in the line; another of yours: batolin device lines add ops, there
+proposal pppppppppppppppppppppp, invite.accept
+
+# line.rules: rules that let in somebody whose computers nobody has checked
+Proposal pppppppppppppppppppppp: line.rules
+  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  on the device named:
+  │ "laptop"
+  change the rules of line "team"
+  nothing that may give more than before
+  these rules let messages of lan:bob's through, and nobody has checked yet that these computers are theirs. ASK lan:bob FIRST, in person or by phone, not by batolin: does "batolin device list" on their computer show the same check code?
+  device name:
+  │ "mini"
+  its check code: 0G842-10G84, joined at 2027-01-15 05:13
+  another code, or a computer they do not know: somebody else may have used their pairing code. Do not confirm, and tell this hub's administrator
+  new rules:
+    {"version":4,"rules":[{"from":[{"user":"lan:bob"}],"to":["api"],"send":true}]}
+  rules now:
+    {"version":4}
+proposal pppppppppppppppppppppp, line.rules: nothing that may give more than before
+
 # invite.revoke: an invitation taken back
 Proposal pppppppppppppppppppppp: invite.revoke
   proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15

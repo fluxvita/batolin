@@ -82,6 +82,59 @@ export const SAMPLES: readonly Sample[] = [
     },
   },
   {
+    what: "somebody without a computer invited, seats to be opened that wake",
+    kind: "invite.create",
+    params: {
+      ...{ line: "team", bind: "lan:bob", prefix: "bob-", expires_in: 86_400, has_device: false },
+      ...{ open: { match: ["api", { prefix: "qa-" }], wake: true }, devices: [], replaces: null },
+    },
+  },
+  {
+    what: "somebody invited with computers nobody has checked, seats opened that do not wake",
+    kind: "invite.create",
+    params: {
+      ...{ line: "team", bind: "lan:bob", prefix: "bob-", expires_in: 86_400, has_device: true },
+      ...{ open: { match: ["api"], wake: false }, replaces: null },
+      devices: [
+        { device: E, name: "mini", joined: 1_799_990_000, known: false },
+        { device: F, name: "desk", joined: 1_799_990_000, known: true },
+      ],
+    },
+  },
+  {
+    what: "seats opened, once it is known whose computer it is",
+    kind: "invite.open",
+    params: {
+      ...{ line: "team", user: "lan:bob", open: { match: ["api", "dev"], wake: true } },
+      devices: [{ device: E, name: "mini", joined: 1_799_990_000 }],
+    },
+  },
+  {
+    what: "an invitation accepted that opens seats, the computer still to be confirmed",
+    kind: "invite.accept",
+    params: {
+      ...{ line: "ops", prefix: "alice-", inviter: { user: "lan:bob" } },
+      ...{ joining: { device: D, name: "laptop" }, open: { match: ["api"], wake: true } },
+    },
+  },
+  {
+    what: "an invitation accepted that opens seats at once, waking nobody",
+    kind: "invite.accept",
+    params: {
+      ...{ line: "ops", prefix: "alice-", inviter: { user: "lan:bob" } },
+      joining: { device: D, name: "laptop" },
+      open: { match: ["api"], wake: false, at_once: true },
+    },
+  },
+  changes(
+    "rules that let in somebody whose computers nobody has checked",
+    {},
+    { rules: [{ from: [{ user: "lan:bob" }], to: ["api"], send: true }] },
+    {
+      unknown_devices_shown: [{ user: "lan:bob", device: E, name: "mini", joined: 1_799_990_000 }],
+    },
+  ),
+  {
     what: "an invitation taken back",
     kind: "invite.revoke",
     params: { line: "team", user: "lan:bob" },

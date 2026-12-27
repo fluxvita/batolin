@@ -69,6 +69,33 @@ export const en = {
     "{user} has no device yet: they see the invitation once their first one has joined",
   invite_replaces:
     "it takes the place of the invitation you made at {time} (names with {prefix}), which is void then",
+  invite_then_see: "once they accept, you see their seats on this line, by name and state",
+  invite_open:
+    "once they accept, these seats of yours and all of theirs can write to each other: {names}",
+  invite_open_later: "these seats of yours and all of theirs can write to each other: {names}",
+  invite_seen: "they see these seats of yours, by name and state",
+  invite_open_when:
+    "this is opened only once you have confirmed which computer is theirs (batolin invite open {line} --to {name}); you are told when they have accepted",
+  invite_unchecked:
+    'nobody has checked yet that these computers are {user}\'s. ASK THEM FIRST, in person or by phone, not by batolin: does "batolin device list" on their computer show the same check code?',
+  wakes:
+    "such messages WAKE sessions on both sides: your sessions use your usage, theirs use theirs",
+  wakes_none: "such messages do not wake a session: they come with its next turn",
+  open: "let these seats of yours and all of {user}'s on the line {line} write to each other: {names}",
+  open_ask:
+    'ASK {user} FIRST, in person or by phone, not by batolin: does "batolin device list" on their computer show this check code?',
+  code_joined: "its check code: {code}, joined at {time}",
+  ask_wrong:
+    "another code, or a computer they do not know: somebody else may have used their pairing code. Do not confirm, and tell this hub's administrator",
+  rules_unchecked:
+    'these rules let messages of {user}\'s through, and nobody has checked yet that these computers are theirs. ASK {user} FIRST, in person or by phone, not by batolin: does "batolin device list" on their computer show the same check code?',
+  accept_not_once: "not at once: {user} first asks you which computer is yours, and confirms it",
+  accept_open:
+    "from then on these seats of {user} and all of yours can write to each other: {names}",
+  accept_wakes: "such messages WAKE your sessions, which uses your usage",
+  accept_no_wake: "such messages do not wake your sessions: they come with the next turn",
+  accept_more: "{user} can open more later, WITHOUT ASKING YOU AGAIN",
+
   uninvite: "take back the invitation of {user} to the line {line}: they cannot accept it any more",
   accept: "accept the invitation of {user} to the line {line}",
   accept_names: "your seats there get names that begin with {prefix}",
@@ -242,6 +269,40 @@ export const zh: Chinese<typeof en> = {
     "223d4191",
     "它顶替你在 {time} 发的那份邀请（名字以 {prefix} 开头），那份随即作废",
   ],
+  invite_then_see: ["487a39af", "对方接受之后，你看得到对方在这条 line 上的席位：名字和状态"],
+  invite_open: ["870f0e01", "对方接受之后，你的这些席位和对方的所有席位可以互相发消息：{names}"],
+  invite_open_later: ["21cca2a2", "你的这些席位和对方的所有席位可以互相发消息：{names}"],
+  invite_seen: ["24a9d486", "对方看得到你的这些席位：名字和状态"],
+  invite_open_when: [
+    "3b6c9da4",
+    "要等你确认了哪台电脑是对方的，才会放开（batolin invite open {line} --to {name}）；对方接受时会通知你",
+  ],
+  invite_unchecked: [
+    "4347b555",
+    '还没有人核对过这些电脑是不是 {user} 的。先当面或打电话问本人，不要用 batolin 问：在对方的电脑上执行 "batolin device list"，显示的核对码是不是一样？',
+  ],
+  wakes: ["86054fd0", "这些消息会叫醒两边的会话：你的会话用你的用量，对方的用对方的"],
+  wakes_none: ["82ca780c", "这些消息不会叫醒会话：等会话下一轮时才送到"],
+  open: ["49d70f18", "让你的这些席位和 {user} 在 line {line} 上的所有席位互相发消息：{names}"],
+  open_ask: [
+    "f8d09de1",
+    '先当面或打电话问 {user}，不要用 batolin 问：在对方的电脑上执行 "batolin device list"，显示的是不是这个核对码？',
+  ],
+  code_joined: ["b4fb2a7f", "它的核对码：{code}，{time} 加入"],
+  ask_wrong: [
+    "b00e80db",
+    "核对码不一样，或者有对方不认识的电脑：可能是别人用了给对方的配对码。不要确认，并告诉这个中枢的管理员",
+  ],
+  rules_unchecked: [
+    "391d2d8b",
+    '这份规则会让 {user} 的消息通过，而还没有人核对过这些电脑是不是 {user} 的。先当面或打电话问本人，不要用 batolin 问：在对方的电脑上执行 "batolin device list"，显示的核对码是不是一样？',
+  ],
+  accept_not_once: ["0f7590a6", "不是马上：{user} 要先问你哪台电脑是你的，并确认"],
+  accept_open: ["aa36c2a8", "从那以后，{user} 的这些席位和你的所有席位可以互相发消息：{names}"],
+  accept_wakes: ["e926a30b", "这些消息会叫醒你的会话，用的是你的用量"],
+  accept_no_wake: ["2b88958e", "这些消息不会叫醒你的会话：等下一轮时才送到"],
+  accept_more: ["f55cee6e", "以后 {user} 可以放开更多，而且不会再问你"],
+
   uninvite: ["04827fd3", "收回给 {user} 的邀请，line {line}：对方不能再接受它"],
   accept: ["c66c5973", "接受 {user} 的邀请，参加 line {line}"],
   accept_names: ["a452b0bb", "你在那里的席位，名字以 {prefix} 开头"],

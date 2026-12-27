@@ -45,6 +45,7 @@ export const DEVICE_PROPOSAL_KINDS: readonly string[] = [
   "hub.handover",
   "invite.revoke",
   "invite.accept",
+  "invite.open",
 ];
 
 const PROPOSAL_STATES: readonly string[] = [

@@ -46,6 +46,7 @@ export const COMMAND_NAMES: readonly string[] = [
   "invite create",
   "invite decline",
   "invite ls",
+  "invite open",
   "invite revoke",
   "join",
   "language",

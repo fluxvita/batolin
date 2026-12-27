@@ -90,6 +90,7 @@ import { type HostNoteView, READ_ONLY_BATCHES, readOnlyFinding } from "../host-n
 import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
 import { chosenLanguage, PASSED_OVER } from "../language.ts";
 import { otherPlugins } from "../loaded-plugins.ts";
+import { waitingOpeningLine, waitingOpenings } from "../opened.ts";
 import { visible } from "../picker.ts";
 import { blockedFinding, blockPasses } from "../reply-blocked.ts";
 import { isSession } from "../setup-run.ts";
@@ -1376,6 +1377,14 @@ export async function doctorReport(
       code: "invite_waiting",
       host: "local",
       message: waitingInviteLine(i, language),
+    });
+  }
+  for (const o of waitingOpenings(local)) {
+    checks.push({
+      level: "info",
+      code: "opening_waiting",
+      host: "local",
+      message: waitingOpeningLine(o, language),
     });
   }
 
