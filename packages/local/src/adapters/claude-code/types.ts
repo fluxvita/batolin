@@ -146,7 +146,8 @@ export interface InstanceRef {
   host_env?: HostEnv;
   /**
    * In the `instances` event, for a per_batch host's instance batolin started: its latest
-   * launch, without a credential (4.14), so its batches go on as launched.
+   * launch (4.14), so its batches go on as launched. With a credential of its own only as the
+   * adapter comes, and only for a host without `session_env` (4.11).
    */
   launch?: LaunchEvent;
 }
@@ -175,6 +176,11 @@ export interface LaunchEvent {
   seat_socket?: string | null;
   /** Why it has none (4.14 `reply_blocked`). */
   reply_blocked?: string | null;
+  /**
+   * In the `instances` event, where start.env has a credential issued again (4.11): what names it,
+   * said back in seat.report with a batch begun with it, and with that batch's end.
+   */
+  credential_ref?: string;
 }
 
 /** A `deliver` event, without the envelope fields. `text` is already wrapped and batched. */

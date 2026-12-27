@@ -9,6 +9,7 @@ import { GUIDE_PARTS, hostWithPart, PARTS_BY_NAME } from "../guide-parts.ts";
 import { personReads } from "../language.ts";
 import { sessionHint } from "../session-env.ts";
 import { skillText } from "../skill.ts";
+import { lineBreaks, STRAIGHT } from "../window-lines.ts";
 import { guideWords } from "../words/guide.ts";
 
 /**
@@ -304,7 +305,8 @@ export const guide: Command = {
     const named = typeof values["host"] === "string" ? hostWithPart(values["host"], wrong) : null;
     if (values["for-session"] !== true && (await personReads(ctx, ctx.stdout))) {
       const page = guidePage(await ctx.language("stdout"), named);
-      ctx.emit({ text: page }, () => page.trimEnd());
+      const breaks = await lineBreaks(ctx, "stdout");
+      ctx.emit({ text: page }, () => breaks(page.trimEnd(), STRAIGHT));
       return EXIT.ok;
     }
     // Which sentences are given, no more: not who the caller is (4.2).

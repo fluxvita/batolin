@@ -56,6 +56,191 @@ export const SAMPLES: readonly Sample[] = [
     params: { ...who, user: "lan:bob" },
   },
   { what: "a device marked to join again", kind: "device.rejoin", params: who },
+  { what: "a person added", kind: "user.add", params: { name: "bob" } },
+  {
+    what: "a person added and invited at the same time",
+    kind: "user.add",
+    params: {
+      name: "bob",
+      invite: { line: "team", prefix: "bob-", expires_in: 86_400, open: null, replaces: null },
+    },
+  },
+  {
+    what: "a person given another code, a device of the last one never connected",
+    kind: "user.add",
+    params: { name: "bob", never_connected: [{ device: E, device_name: "mini" }] },
+  },
+  {
+    what: "a person's confirm keys reset",
+    kind: "user.reset",
+    params: {
+      name: "bob",
+      devices: [
+        { device: E, device_name: "mini" },
+        { device: F, device_name: "desk" },
+      ],
+    },
+  },
+  {
+    what: "somebody without a computer invited, in place of an earlier invitation",
+    kind: "invite.create",
+    params: {
+      ...{ line: "team", bind: "lan:bob", prefix: "bob-", expires_in: 86_400, has_device: false },
+      replaces: { prefix: "b-", created: 1_768_454_000 },
+    },
+  },
+  {
+    what: "somebody without a computer invited, seats to be opened that wake",
+    kind: "invite.create",
+    params: {
+      ...{ line: "team", bind: "lan:bob", prefix: "bob-", expires_in: 86_400, has_device: false },
+      ...{ open: { match: ["api", { prefix: "qa-" }], wake: true }, devices: [], replaces: null },
+    },
+  },
+  {
+    what: "somebody invited with computers nobody has checked, seats opened that do not wake",
+    kind: "invite.create",
+    params: {
+      ...{ line: "team", bind: "lan:bob", prefix: "bob-", expires_in: 86_400, has_device: true },
+      ...{ open: { match: ["api"], wake: false }, replaces: null },
+      devices: [
+        { device: E, name: "mini", joined: 1_768_454_000, known: false },
+        { device: F, name: "desk", joined: 1_768_454_000, known: true },
+      ],
+    },
+  },
+  {
+    what: "seats opened, once it is known whose computer it is",
+    kind: "invite.open",
+    params: {
+      ...{ line: "team", user: "lan:bob", open: { match: ["api", "dev"], wake: true } },
+      devices: [{ device: E, name: "mini", joined: 1_768_454_000 }],
+    },
+  },
+  {
+    what: "an invitation accepted that opens seats, the computer still to be confirmed",
+    kind: "invite.accept",
+    params: {
+      ...{ line: "ops", prefix: "alice-", inviter: { user: "lan:bob" } },
+      ...{ joining: { device: D, name: "laptop" }, open: { match: ["api"], wake: true } },
+    },
+  },
+  {
+    what: "an invitation accepted that opens seats at once, waking nobody",
+    kind: "invite.accept",
+    params: {
+      ...{ line: "ops", prefix: "alice-", inviter: { user: "lan:bob" } },
+      joining: { device: D, name: "laptop" },
+      open: { match: ["api"], wake: false, at_once: true },
+    },
+  },
+  changes(
+    "rules that let in somebody whose computers nobody has checked",
+    {},
+    { rules: [{ from: [{ user: "lan:bob" }], to: ["api"], send: true }] },
+    {
+      unknown_devices_shown: [{ user: "lan:bob", device: E, name: "mini", joined: 1_768_454_000 }],
+    },
+  ),
+  {
+    what: "an invitation taken back",
+    kind: "invite.revoke",
+    params: { line: "team", user: "lan:bob" },
+  },
+  {
+    what: "an invitation accepted, this computer taking part",
+    kind: "invite.accept",
+    params: {
+      ...{ line: "ops", prefix: "alice-", inviter: { user: "lan:bob" } },
+      joining: { device: D, name: "laptop" },
+    },
+  },
+  {
+    what: "an invitation accepted, this computer having a line of that name",
+    kind: "invite.accept",
+    params: { line: "ops", prefix: "alice-", inviter: { user: "lan:bob" }, joining: null },
+  },
+  {
+    what: "a person removed, with lines, on lines of others, whose name is kept",
+    kind: "user.remove",
+    params: {
+      name: "bob",
+      devices: [{ device: E }, { device: F }],
+      owns: [
+        {
+          line: "ops",
+          collaborators: [
+            { user: "lan:carol", devices: 1 },
+            { user: "lan:dan", devices: 2 },
+            { user: "lan:erin", devices: 0 },
+          ],
+        },
+        { line: "notes", collaborators: [] },
+      ],
+      takes_part: [{ line: "team", owner: "lan:alice" }],
+      name_kept: true,
+    },
+  },
+  {
+    what: "a person removed who had nothing",
+    kind: "user.remove",
+    params: { name: "bob", devices: [], owns: [], takes_part: [], name_kept: false },
+  },
+  {
+    what: "a person taken off a line, with seats and a source there",
+    kind: "collaborator.remove",
+    params: {
+      ...{ line: "ops", user: "lan:bob", name: "bob", prefix: "bob-", owner: "lan:alice" },
+      names_released: [
+        { name: "bob-dev", kind: "seat", device_name: null },
+        { name: "bob-qa", kind: "seat", device_name: null },
+        { name: "bob-ci", kind: "source", device_name: null },
+      ],
+    },
+  },
+  {
+    what: "a person taken off a line, with nothing there",
+    kind: "collaborator.remove",
+    params: {
+      ...{ line: "ops", user: "lan:bob", name: "bob", prefix: "bob-", owner: "lan:alice" },
+      names_released: [],
+    },
+  },
+  {
+    what: "another person's line left, with a seat and a source there",
+    kind: "collaborator.remove",
+    params: {
+      ...{ line: "ops", user: by.user, name: "alice", prefix: "alice-", owner: "lan:bob" },
+      names_released: [
+        { name: "alice-dev", kind: "seat", device_name: "laptop" },
+        { name: "alice-ci", kind: "source", device_name: "laptop" },
+      ],
+    },
+  },
+  {
+    what: "another person's line left, with nothing there",
+    kind: "collaborator.remove",
+    params: {
+      ...{ line: "ops", user: by.user, name: "alice", prefix: "alice-", owner: "lan:bob" },
+      names_released: [],
+    },
+  },
+  {
+    what: "a person taken off a line, by a hub that tells nobody (0.4.1)",
+    kind: "collaborator.remove",
+    params: {
+      ...{ line: "ops", user: "lan:bob", name: "bob", prefix: "bob-" },
+      names_released: [{ name: "bob-dev", kind: "seat", device_name: null }],
+    },
+  },
+  {
+    what: "another person's line left, by a hub that does not say whose (0.4.1)",
+    kind: "collaborator.remove",
+    params: {
+      ...{ line: "ops", user: by.user, name: "alice", prefix: "alice-", owner: "" },
+      names_released: [{ name: "alice-dev", kind: "seat", device_name: "laptop" }],
+    },
+  },
   { what: "a device revoked", kind: "device.revoke", params: who },
   {
     what: "a device with a long name, one that tries to pass for the page",
@@ -108,6 +293,16 @@ export const SAMPLES: readonly Sample[] = [
     kind: "line.create",
     params: { name: "team", rules: "{" },
   },
+  changes(
+    "an opening taken back, and no more",
+    {
+      open: [
+        { from: { match: ["orch"] }, to: { user: "lan:bob", match: [{ prefix: "bob-" }] } },
+        { from: { user: "lan:bob", match: [{ prefix: "bob-" }] }, to: { match: ["orch"] } },
+      ],
+    },
+    { open: [] },
+  ),
   changes(
     "rules that may give more",
     {
@@ -188,8 +383,9 @@ export const contentOf = (s: Sample): Record<string, unknown> => ({
   proposal_id: "p".repeat(22),
   kind: s.kind,
   initiator: s.initiator ?? by,
-  created: 1_800_000_000,
-  exp: 1_800_000_900,
+  // A day that is never today, on which a time is said without its date (person-time.ts).
+  created: 1_768_464_000,
+  exp: 1_768_464_900,
   params: s.params,
 });
 

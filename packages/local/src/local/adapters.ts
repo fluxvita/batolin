@@ -22,7 +22,7 @@ import type { AdapterListener, AdapterPort, InstanceRef, LaunchEvent } from "../
 import { type Config, wildcardMatches } from "../protocol/config.ts";
 import { type Capabilities, parseCapabilityParts, perBatch } from "../protocol/hello.ts";
 import type { AdapterDeclarations } from "./adapter-declarations.ts";
-import { explicitDefault, listsSome, openByStatus } from "./builtin-adapters.ts";
+import { explicitDefault, listsSome, openByStatus, startedOnly } from "./builtin-adapters.ts";
 import { ClearedSessions } from "./cleared-sessions.ts";
 import { type Away, ClosedHolders } from "./closed-holders.ts";
 import type { RequestContext, Stream, StreamHandler } from "./connections.ts";
@@ -190,7 +190,7 @@ type Launcher = AdapterListener & {
   detached(kind: string): InstanceRef[];
   /** A session is a seat's instance again: a launch detached from it is let go. */
   release(sessionId: string): void;
-  /** A per_batch instance of ours: its latest launch, rebuilt without a credential (4.14). */
+  /** A per_batch instance of ours: its latest launch, rebuilt, no credential in it (4.14). */
   perBatchLaunch?(line: string, seat: string, instance: string): LaunchEvent | null;
 };
 
@@ -199,6 +199,8 @@ interface Attached {
   since: number;
   /** The scan set last sent, as JSON. */
   scan: string;
+  /** The instances (by seq) it is still to be given a credential for (servedBy). */
+  owed: Set<number>;
 }
 
 /** How long a session that has to ask is not told again that it is not a seat (4.2). */
@@ -492,7 +494,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     const { joins } = this.o.store;
     for (const d of joins.departuresOf(host).filter(mine)) {
       joins.forgetDeparture(d);
-      joins.leave({ ...d, sessionId });
+      joins.leave({ ...d, sessionId }, true);
     }
     for (const r of joins.ofHost(host).filter(mine)) {
       joins.drop(r);
@@ -686,11 +688,14 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       this.o.store.joins.dropSession(host, sessionId);
       return;
     }
-    this.o.store.joins.leave({
-      ...{ host, account: this.accountOf(host, { host_env: env }), sessionId },
-      ...{ name: s?.name ?? instance.claimedName, pid: instance.hostPid },
-      ...{ pidStart: startText(start), seen: this.now(), line, seat, why },
-    });
+    this.o.store.joins.leave(
+      {
+        ...{ host, account: this.accountOf(host, { host_env: env }), sessionId },
+        ...{ name: s?.name ?? instance.claimedName, pid: instance.hostPid },
+        ...{ pidStart: startText(start), seen: this.now(), line, seat, why },
+      },
+      s !== undefined || instance.ended === null,
+    );
   }
 
   /**
@@ -711,11 +716,14 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     const { identities, joins } = this.o.store;
     const waits = new Set(this.joined.waitingFor(line, seat).map((w) => w.sessionId));
     const records = joins.ofSeat(line, seat).filter((r) => !waits.has(r.sessionId));
-    for (const { host, account, sessionId, name, pid, pidStart } of records) {
-      joins.leave({
-        ...{ host, account, sessionId, name, pid, pidStart, line, seat },
-        ...{ seen: this.now(), why: "unregistered" },
-      });
+    for (const { host, account, sessionId, name, pid, pidStart, since } of records) {
+      joins.leave(
+        {
+          ...{ host, account, sessionId, name, pid, pidStart, line, seat },
+          ...{ seen: this.now(), why: "unregistered" },
+        },
+        since !== null,
+      );
     }
     const free = (host: string, sessionId: string) =>
       // One batolin started comes and goes with its launcher (4.8). Of the other two either would do
@@ -727,10 +735,13 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       for (const s of list.filter(
         (s) => s.name === `${line}:${seat}` && free(host, s.session_id),
       )) {
-        joins.leave({
-          ...{ host, account: this.accountOf(host, s), sessionId: s.session_id, name: s.name },
-          ...{ pid: s.pid, pidStart: null, seen: this.now(), line, seat, why: "unregistered" },
-        });
+        joins.leave(
+          {
+            ...{ host, account: this.accountOf(host, s), sessionId: s.session_id, name: s.name },
+            ...{ pid: s.pid, pidStart: null, seen: this.now(), line, seat, why: "unregistered" },
+          },
+          true,
+        );
       }
     }
     const { host, sessionId } = instance ?? { host: null, sessionId: null };
@@ -804,10 +815,13 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       else this.sameNames.set(k, others);
     }
     if (left === null) return null;
-    this.o.store.joins.leave({
-      ...{ host, account: this.accountOf(host, s), sessionId, name: s.name, pid: s.pid },
-      ...{ pidStart: startText(session.hostStart), seen: this.now(), ...left, why: "left" },
-    });
+    this.o.store.joins.leave(
+      {
+        ...{ host, account: this.accountOf(host, s), sessionId, name: s.name, pid: s.pid },
+        ...{ pidStart: startText(session.hostStart), seen: this.now(), ...left, why: "left" },
+      },
+      true,
+    );
     this.joined.again(host);
     return left;
   }
@@ -900,11 +914,17 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
    * Its person does not want the seat back that this session is still named for: kept, so that it is
    * not asked again (4.2 "离开"). The seat; null when it is named for none it was.
    */
-  askNoMore({ host, sessionId }: RecordedSession): { line: string; seat: string } | null {
+  askNoMore({ host, sessionId, hostPid }: RecordedSession): {
+    line: string;
+    seat: string;
+  } | null {
     const was = host === null || sessionId === null ? null : this.wasSeat(host, sessionId);
     if (host === null || sessionId === null || was === null) return null;
     const departure = this.departureOf(host, sessionId, was);
-    if (departure !== null) this.o.store.joins.leave({ ...departure, askedNoMore: true });
+    // Of a process it had before, there is nothing to keep.
+    if (departure !== null) {
+      this.o.store.joins.leave({ ...departure, askedNoMore: true }, departure.pid === hostPid);
+    }
     return { line: was.line, seat: was.seat };
   }
 
@@ -914,7 +934,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
    * That it was told is kept before it is: read and written with nothing in between, so that of
    * several hooks that ask at once one is answered yes.
    */
-  tellWasSeat({ host, sessionId }: RecordedSession): boolean {
+  tellWasSeat({ host, sessionId, hostPid }: RecordedSession): boolean {
     const was = host === null || sessionId === null ? null : this.wasSeat(host, sessionId);
     if (host === null || sessionId === null || was === null || was.asked_no_more) return false;
     const departure = this.departureOf(host, sessionId, was);
@@ -925,7 +945,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       return false;
     }
     try {
-      this.o.store.joins.leave({ ...departure, toldAt: now });
+      this.o.store.joins.leave({ ...departure, toldAt: now }, departure.pid === hostPid);
     } catch (e) {
       // Not said rather than said at every turn.
       this.o.log?.(
@@ -1118,8 +1138,8 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       version: this.versions.get(host) ?? null,
       online_since: new Date(a.since).toISOString(),
       scan: JSON.parse(a.scan) as HostEnv[],
-      unlisted: (JSON.parse(a.scan) as HostEnv[]).filter((e) =>
-        this.unlistedNow.get(host)?.has(canonical(e)),
+      unlisted: (JSON.parse(a.scan) as HostEnv[]).filter(
+        (e) => !startedOnly(host) && this.unlistedNow.get(host)?.has(canonical(e)),
       ),
     }));
   }
@@ -1134,8 +1154,13 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
       throw new ProtocolError("taken", `an adapter.attach stream for ${host} is open already`);
     }
     const scan = this.scanSet(host);
-    stream.emit("instances", { instances: this.servedBy(host), scan });
-    this.attached.set(host, { stream, since: this.now(), scan: JSON.stringify(scan) });
+    // Known by their credential alone (4.11): each instance that goes on has one more, once each
+    // time its adapter comes.
+    const unmarked = this.o.declarations.get(host)?.session_env.length === 0;
+    const going = unmarked ? this.o.store.identities.liveInstancesOf(host) : [];
+    const owed = new Set(going.map(({ instance }) => instance.seq));
+    stream.emit("instances", { instances: this.servedBy(host, owed), scan });
+    this.attached.set(host, { stream, since: this.now(), scan: JSON.stringify(scan), owed });
     const some = listsSome(host, this.o.declarations.get(host));
     const joined = this.o.store.joins.ofHost(host).filter((r) => r.supersededBy === null);
     this.looking.attached(
@@ -1146,11 +1171,14 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     );
     // Its instances can be pushed to again (push fell away when it went, 4.14): what each
     // instance's adapter reported for it (or its defaults, for a session handed to it), never
-    // more; push stays off for a seat judged to skip confirmation (4.11).
+    // more; push stays off for a seat judged to skip confirmation (4.11), which up to 0.4.0 was
+    // done to a `per_batch` host's too: taken back.
+    const batches = this.perBatch(host);
     for (const { instance } of this.o.store.identities.liveInstancesOf(host)) {
       const reported = instance.reported ?? { push: [], confirms: false };
+      if (batches) this.o.store.identities.clearSkipsConfirmation(instance.seq);
       this.o.store.identities.updateCapabilities(instance.seq, {
-        push: instance.skipsConfirmation !== null ? [] : reported.push,
+        push: instance.skipsConfirmation !== null && !batches ? [] : reported.push,
         confirms: reported.confirms,
       });
     }
@@ -1482,9 +1510,10 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
   /**
    * Every instance the adapter of `host` serves (4.14 `instances`): the seats' own, and those
    * detached from their seats that still run (it stops them; it must not claim them back by
-   * their names).
+   * their names). `owed`: those whose launch is given a credential, and then are so no more. One
+   * whose launch is not known yet has it with that.
    */
-  private servedBy(host: string): Record<string, unknown>[] {
+  private servedBy(host: string, owed: Set<number>): Record<string, unknown>[] {
     const detached = (this.launcher?.detached(host) ?? []).flatMap((r) => {
       const i = this.instanceOf(r.line, r.seat, r.instance);
       return i === null ? [] : [this.ref(r.line, r.seat, i)];
@@ -1498,7 +1527,12 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
         const launch = perBatchHost
           ? (this.launcher?.perBatchLaunch?.(line, seat, instance.instance) ?? null)
           : null;
-        return launch === null ? ref : { ...ref, launch };
+        if (launch === null) return ref;
+        if (!owed.delete(instance.seq)) return { ...ref, launch };
+        const again = this.o.store.identities.issueCredentialAgain(line, seat);
+        const env = { ...launch.start.env, BATOLIN_CREDENTIAL: again.credential };
+        const start = { ...launch.start, env };
+        return { ...ref, launch: { ...launch, start, credential_ref: again.ref } };
       }),
       ...detached,
     ];
@@ -1580,8 +1614,9 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
    * told (4.14), or which seats they are.
    */
   instancesAnew(host: string): void {
-    this.attached.get(host)?.stream.emit("instances", {
-      instances: this.servedBy(host),
+    const to = this.attached.get(host);
+    to?.stream.emit("instances", {
+      instances: this.servedBy(host, to.owed),
       scan: this.scanSet(host),
     });
   }
@@ -1912,7 +1947,7 @@ export class Adapters implements AdapterPort, HostSessions, DeliveryPort {
     const was = this.unlistedNow.get(host) ?? new Set<string>();
     this.unlistedBefore.set(host, was);
     this.unlistedNow.set(host, unlisted);
-    if ([...unlisted].some((k) => !was.has(k))) {
+    if (!startedOnly(host) && [...unlisted].some((k) => !was.has(k))) {
       this.o.store.appendEvent({
         ts: new Date(this.now()).toISOString(),
         type: "degraded",

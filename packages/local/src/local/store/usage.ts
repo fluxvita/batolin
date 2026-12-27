@@ -24,6 +24,8 @@ export class UsageRecords {
   private readonly byLine: StatementSync;
   private readonly byLineExternal: StatementSync;
   private readonly pruneBefore: StatementSync;
+  /** The same four, for the wake that is so many back from the last. */
+  private readonly nth: Record<"seat" | "sender" | "line" | "external", StatementSync>;
 
   constructor(db: DatabaseSync, now: () => number) {
     this.db = db;
@@ -39,6 +41,16 @@ export class UsageRecords {
     this.byLineExternal = db.prepare(
       `${count} line = ? AND sender IS NULL AND external = 1 AND ts > ?`,
     );
+    const nth = (where: string) =>
+      db.prepare(
+        `SELECT ts FROM wakes WHERE ${where} AND ts > ? ORDER BY ts DESC LIMIT 1 OFFSET ?`,
+      );
+    this.nth = {
+      seat: nth("line = ? AND seat = ? AND sender IS NULL"),
+      sender: nth("line = ? AND seat = ? AND sender = ?"),
+      line: nth("line = ? AND sender IS NULL"),
+      external: nth("line = ? AND sender IS NULL AND external = 1"),
+    };
     this.pruneBefore = db.prepare("DELETE FROM wakes WHERE ts < ?");
   }
 
@@ -71,6 +83,23 @@ export class UsageRecords {
             : this.byLine.get(scope.line, since)
     ) as { n: number; oldest: string | null };
     return { n: Number(r.n), oldest: r.oldest };
+  }
+
+  /**
+   * The `nth` latest wake (1: the last) `scope` counts after `since` (ISO), null with fewer: once it
+   * has left the window, fewer than `nth` are counted.
+   */
+  latest(scope: WakeScope, since: string, nth: number): string | null {
+    const back = nth - 1;
+    const { line } = scope;
+    const r = (
+      scope.kind === "seat"
+        ? this.nth.seat.get(line, scope.seat, since, back)
+        : scope.kind === "sender"
+          ? this.nth.sender.get(line, scope.seat, scope.sender, since, back)
+          : this.nth[scope.external ? "external" : "line"].get(line, since, back)
+    ) as { ts: string } | undefined;
+    return r?.ts ?? null;
   }
 
   /** Drops the wakes older than `before` (ISO). Returns how many. */

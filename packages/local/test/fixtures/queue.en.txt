@@ -1,0 +1,44 @@
+ID                          STAGE        MODE  FROM               SUBJECT     TIME
+01KH0000000000000000000A10  handed       turn  seat review (2.1)  seat.fe     2027-01-15T11:53:00.000Z
+01KH0000000000000000000A20  unconfirmed  turn  seat review (2.1)  seat.fe     2027-01-15T11:46:00.000Z
+01KH0000000000000000000A30  failed       turn  seat review (2.1)  seat.fe     2027-01-15T11:39:00.000Z
+01KH0000000000000000000A40  queued       turn  you                seat.fe     2027-01-15T11:32:00.000Z
+01KH0000000000000000000A50  hold         hold  source ci          build.done  2027-01-15T11:25:00.000Z
+
+no messages
+
+ID                           STAGE   MODE  FROM               SUBJECT  TIME
+01KH0000000000000000000A10   queued  turn  seat review (2.1)  seat.fe  2027-01-15T11:53:00.000Z
+01KH0000000000000000000A20   queued  turn  seat review (2.2)  seat.fe  2027-01-15T11:46:00.000Z
+01KH0000000000000000000A30   queued  turn  source ci          seat.fe  2027-01-15T11:39:00.000Z
+01KH0000000000000000000A40   queued  turn  you                seat.fe  2027-01-15T11:32:00.000Z
+01KH0000000000000000000A50   queued  turn  seat ops           seat.fe  2027-01-15T11:25:00.000Z
+01KH0000000000000000000A60   queued  turn  seat review (2.1)  seat.fe  2027-01-15T11:18:00.000Z
+01KH0000000000000000000A70   queued  turn  seat review (2.1)  seat.fe  2027-01-15T11:11:00.000Z
+01KH0000000000000000000A80   queued  turn  seat review (2.1)  seat.fe  2027-01-15T11:04:00.000Z
+01KH0000000000000000000A90   queued  turn  seat ops           seat.fe  2027-01-15T10:57:00.000Z
+01KH0000000000000000000A100  queued  turn  seat review (2.1)  seat.fe  2027-01-15T10:50:00.000Z
+01KH0000000000000000000A110  queued  turn  seat review (2.1)  seat.fe  2027-01-15T10:43:00.000Z
+
+2 messages wait because of a limit: seat review has woken fe 10 times within the hour (sender_seat_hour); the next goes in from 12:32
+1 message waits because of a limit: source ci has woken fe 10 times within the hour (sender_seat_hour); the next goes in from 12:40
+1 message waits because of a limit: you have woken fe 30 times within the hour (person_seat_hour); the next goes in from 12:05
+1 message waits because of a limit: fe has been woken 30 times within the hour (seat_hour); the next goes in from 12:12
+1 message waits because of a limit: the seats of this line here have been woken 1000 times within 24 hours (line_day); the next goes in from 2027-01-16 08:00
+1 message waits because of a limit: sources outside have woken the seats of this line here 200 times within 24 hours (line_external_day); the next goes in from 15:00
+2 messages do not wake fe: the rules set sender_seat_hour to 0. They go in with the seat's next turn
+
+01KH0000000000000000000A10 is in the session already: it cannot be taken out
+01KH0000000000000000000A20 was given to the session, and whether it got there is not known: it cannot be taken out
+ABCD is not in the queue of fe
+3 messages are not to go to fe any more:
+  01KH0000000000000000000A30  21 min ago  seat review (2.1)  "把登录页的字改大一点，现在太小了"
+  01KH0000000000000000000A40  28 min ago  you  "long word word word word word word word word word word word…"
+  01KH0000000000000000000A50  35 min ago  source ci  "red"
+Take them out?
+
+taken out: 3
+the senders are told
+far is on another computer and is not told
+
+nothing in the queue of fe can be taken out

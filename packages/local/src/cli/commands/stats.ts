@@ -62,7 +62,7 @@ function columns(over: readonly [string, number][], rows: readonly string[][]): 
 }
 
 const NOT_TIMED = ["not_open", "failed", "limited", "urgent", "along", "unclear"] as const;
-const LOST = ["rejected", "expired", "not_sent", "failed"] as const;
+const LOST = ["rejected", "expired", "not_sent", "failed", "dropped"] as const;
 
 export function statsPage(s: Stats, since: Since, language: Language): string[] {
   const say = statsWords(language);

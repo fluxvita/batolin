@@ -1,5 +1,24 @@
 # @fluxvita/batolin
 
+## 0.4.1
+
+### Patch Changes
+
+- 156099c: A message to an OpenCode seat that cannot be handed over, as with a full disk, is tried again. It used to end the adapter, and the turns of its other seats with it.
+- 156099c: Should handing a message to a Codex, dsh or Antigravity session fail in a way that was not foreseen, the message is tried again, and the adapter and its other seats go on. No such case is known.
+- 156099c: `batolin status` and `batolin doctor` no longer say, for a second or so after you confirmed or rejected something on this computer, that it still waits for you.
+- 0216f2f: A dsh seat can answer again after batolin was stopped and started, in whatever mode it runs. It got its messages and worked on them, but `batolin reply` in its session ended with `not_found`, for as long as it went on in that conversation. The same is mended for a seat that lost it as another dsh session was renamed.
+- 156099c: `batolin doctor` warns when a seat's `start.env` has a key written into it, by the variable's name, and says how to use `start.env_pass` instead, whose value does not go into `config.json`.
+- 156099c: batolin no longer keeps the values of a seat's `start.env` in its records of launches: the variables' names, with a salted digest of each value. What older versions kept is taken out as this version first starts, and cleared from `local.db` shortly after, which writes the file anew: it needs twice its size free on the disk for that, and `batolin doctor` says when it could not be done. The values stay in `config.json`, in `config.json.bak`, and for a Claude Code seat in the settings file of its session.
+  
+  A Codex, OpenCode, dsh or Antigravity seat whose `start.env` was changed begins a new conversation once batolin is started again. It used to go on in the old one with the values from before.
+- 156099c: `batolin guide --host opencode` says more exactly what was tried: seats that change files, or do everything, were only started, not put to work yet.
+- 2e316a3: A dsh or Codex seat in `danger-full-access`, or an OpenCode seat in `full`, gets its messages again after batolin was stopped and started. They were taken and then waited for good, the seat shown as idle. What waits from before goes in once batolin is started again, and the seat goes on in its conversation. Seats in other modes were not affected.
+- 156099c: `batolin stats`: how many messages the seats on this computer had, and how long they took, over the last day or `--since`. What waited for a turn to end is told apart from what a free seat had at once. For a person only; never the text of a message.
+- 156099c: In "Change session" on the page, an open session whose title looks like a seat name (`<line>:<seat>`) and is no longer that seat (`was_seat`) says which seat it was and why (it left, the seat was removed, or another session was given it), with a confirmation shortcut to give a free seat back to it, a copy button for `"join <line>:<seat>"` when the seat was removed, and a clear note when another session holds the seat now (#878).
+- 156099c: Start the board's bottom thread timeline collapsed to its single summary bar by default so the spatial board gets the full viewport height on load, expanding when a filter chip, "Taller", or the expand button is clicked.
+- @fluxvita/batolin-protocol@0.4.1
+
 ## 0.4.0
 
 ### Minor Changes

@@ -146,6 +146,7 @@ describe("hub.handover: proposed and confirmed twice (5.11)", () => {
       "device.withdraw",
       "join.reject",
       "join.claim",
+      "invite.decline",
       // A leave (0035): the device's record is kept until the new hub has it.
       "device.lines.leave",
     ]) {

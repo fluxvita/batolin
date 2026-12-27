@@ -17,6 +17,7 @@ function rig(over: { platform?: NodeJS.Platform; start?: NoEndpoint; tool?: stri
   const shared = new Set<string>();
   const unsure = new Set<string>();
   const closed: string[] = [];
+  const reopened: string[] = [];
   const changed: string[] = [];
   const failed: string[] = [];
   let n = 0;
@@ -36,6 +37,7 @@ function rig(over: { platform?: NodeJS.Platform; start?: NoEndpoint; tool?: stri
     others: (line) => (unsure.has(line) ? null : shared.has(line)),
     platform: over.platform ?? "darwin",
     onClosed: (l, why) => closed.push(`${l.line}/${l.seat} ${why}`),
+    onReopened: (l) => reopened.push(`${l.line}/${l.seat}`),
     onChanged: (host) => changed.push(host),
     onFailed: (l, cause) => failed.push(`${l.line}/${l.seat} ${cause}`),
   });
@@ -43,7 +45,7 @@ function rig(over: { platform?: NodeJS.Platform; start?: NoEndpoint; tool?: stri
     ...{ launch, line: "own", seat: "coder", kind: "codex", permission_mode: null, options: {} },
     ...more,
   });
-  return { access, open, shared, unsure, closed, changed, failed, l };
+  return { access, open, shared, unsure, closed, reopened, changed, failed, l };
 }
 const option = (batolin_socket: string) => ({ options: { batolin_socket } });
 
@@ -96,9 +98,9 @@ test("where it cannot be: the reason", () => {
   assert.equal(broken.failed.length, 2);
 });
 
-// Fails if somebody joins the line and the session can still send there, a seat elsewhere is cut
-// off with it, or it is let back in before its next launch.
-test("somebody joins the line: closed at once, until the next launch", () => {
+// Fails if somebody joins the line and the session can still send there, or a seat elsewhere is cut
+// off with it.
+test("somebody joins the line: closed at once", () => {
   const { access, shared, open, closed, l } = rig();
   access.open(l("L1", { line: "team" }));
   access.open(l("L2"));
@@ -111,11 +113,56 @@ test("somebody joins the line: closed at once, until the next launch", () => {
   access.recheck("team");
   assert.deepEqual(closed, ["team/coder collaborators"]);
   assert.deepEqual([...open.keys()], ["L2", "L3"]);
-  shared.clear();
+});
+
+// Fails if the seat stays unable to answer once nobody else is on its line (#989), or can before that
+// is known; if it is not told, or is told twice; if an endpoint is there before its next batch asks
+// for one; if one that is refused for another reason is let in with it; or if it stays open when
+// somebody joins again.
+test("the others have left: back from the next batch on, once that is known", () => {
+  const { access, shared, unsure, open, closed, reopened, changed, l } = rig();
+  const team = { line: "team" };
+  access.open(l("L1", team));
+  access.open(l("L2", { ...team, seat: "denied", ...option("deny") }));
+  shared.add("team");
   access.recheck("team");
-  assert.equal(access.open(l("L1", { line: "team" }))?.blocked, "collaborators");
-  access.keep(["L2", "L3", "L4"]);
-  assert.equal(access.open(l("L4", { line: "team" }))?.blocked, null);
+  // One started while they were there never had any.
+  assert.equal(access.open(l("L3", { ...team, seat: "late" }))?.blocked, "collaborators");
+  const before = changed.length;
+  // The list there is still names them (one of several has left, or the hub is not reached and the
+  // list is the one from before): however often it is looked at.
+  access.recheck("team");
+  access.recheck("team");
+  assert.deepEqual([access.blocked("L1"), reopened, changed.length], ["collaborators", [], before]);
+  // Not known who is there: as it was, for the reason it was.
+  shared.clear();
+  unsure.add("team");
+  access.recheck("team");
+  assert.deepEqual(
+    ["L1", "L2", "L3"].map((x) => access.blocked(x)),
+    ["collaborators", "declared", "collaborators"],
+  );
+  assert.deepEqual([open.size, reopened, changed.length], [0, [], before]);
+  unsure.clear();
+  access.recheck("team");
+  access.recheck("team");
+  assert.deepEqual(
+    ["L1", "L2", "L3"].map((x) => access.blocked(x)),
+    [null, "declared", null],
+  );
+  assert.deepEqual(reopened, ["team/coder", "team/late"], "each once");
+  assert.equal(changed.length, before + 1, "its host's adapter is told anew");
+  assert.equal(open.size, 0, "none before the next batch");
+  assert.equal(access.open(l("L1", team))?.blocked, null);
+  assert.deepEqual([...open.keys()], ["L1"]);
+  shared.add("team");
+  access.recheck("team");
+  assert.equal(open.size, 0);
+  // The one that never had an endpoint too: it had been told that it can answer.
+  assert.deepEqual(closed, [
+    ...["team/coder collaborators", "team/coder collaborators", "team/late collaborators"],
+  ]);
+  assert.equal(access.blocked("L3"), "collaborators");
 });
 
 // Fails if the endpoint of one that is over stays, or a live one's goes.
@@ -176,9 +223,13 @@ test("a line joined and not pulled yet: none meanwhile, nothing said, and back w
 // one's own or for another's; or one with collaborators, or another's, for one's own.
 test("who is on a line: other people, nobody else, or not known", () => {
   type Line = { view?: string; owner: string | null; collaborators: object[] };
-  const others = (joined: boolean, cached: Line | null) =>
-    othersOn({ isJoined: () => joined, get: () => cached } as never, "team");
+  const others = (joined: boolean, cached: Line | null, unheard = false) =>
+    othersOn(
+      { isJoined: () => joined, isUnheard: () => unheard, get: () => cached } as never,
+      "team",
+    );
   assert.equal(others(false, null), false, "only here");
+  assert.equal(others(false, null, true), null, "another hub, which has not said");
   assert.equal(others(true, { view: "owner", owner: "corp:alice", collaborators: [] }), false);
   assert.equal(others(true, null), null, "not pulled yet");
   assert.equal(others(true, { owner: null, collaborators: [] }), null, "does not say");

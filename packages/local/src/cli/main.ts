@@ -51,6 +51,14 @@ import { hookInstall, hookPrint, hookUninstall } from "./commands/hook-setup.ts"
 import { hubAccept, hubStart, hubStatusCommand, hubStop, hubUserReset } from "./commands/hub.ts";
 import { hubHandoverCommand } from "./commands/hub-handover.ts";
 import { hubRemove } from "./commands/hub-remove.ts";
+import { hubUserAdd, hubUserLs, hubUserRemove } from "./commands/hub-user.ts";
+import {
+  inviteAccept,
+  inviteDecline,
+  inviteLs,
+  inviteOpen,
+  inviteRevoke,
+} from "./commands/invites.ts";
 import { join, leave } from "./commands/join.ts";
 import { language } from "./commands/language.ts";
 import { lineInit, lineLs, lineUse } from "./commands/line.ts";
@@ -66,6 +74,7 @@ import { msgRecent } from "./commands/msg-recent.ts";
 import { probeMark } from "./commands/probe-mark.ts";
 import { publish } from "./commands/publish.ts";
 import { queue } from "./commands/queue.ts";
+import { queueDrop } from "./commands/queue-drop.ts";
 import { reply } from "./commands/reply.ts";
 import {
   rulesCheck,
@@ -99,6 +108,7 @@ import { LeftPending } from "./proposal-wait.ts";
 import { hostOfSession, inHostSession, processTreeForTests, sessionHint } from "./session-env.ts";
 import { unknownSession } from "./text.ts";
 import { waiting } from "./waiting.ts";
+import { lineBreaks } from "./window-lines.ts";
 import { menuWords } from "./words/menu.ts";
 
 export { sessionHint };
@@ -151,7 +161,10 @@ export const COMMANDS: readonly Command[] = [
   hubStart,
   hubStop,
   hubStatusCommand,
+  hubUserRemove,
   hubUserReset,
+  hubUserAdd,
+  hubUserLs,
   hubAccept,
   hubHandoverCommand(),
   log,
@@ -160,6 +173,7 @@ export const COMMANDS: readonly Command[] = [
   probeMark,
   publish,
   queue,
+  queueDrop,
   rulesCheck,
   rulesExplain,
   rulesForget,
@@ -187,6 +201,11 @@ export const COMMANDS: readonly Command[] = [
   subRm,
   wait,
   inviteCreate,
+  inviteRevoke,
+  inviteLs,
+  inviteAccept,
+  inviteDecline,
+  inviteOpen,
   collaboratorLs,
   collaboratorRm,
   lineLeave,
@@ -404,7 +423,8 @@ export async function main(
     if (command.quiet === true) return EXIT.ok;
     if (outputClosed.aborted) return closedExit(outputClosed.reason as OutputClosed, io);
     await explainRefusal(e, io);
-    return report(e, command, globals.json, io, await languageOf(command, ctx));
+    const breaks = await lineBreaks(ctx, "stderr");
+    return report(e, command, globals.json, io, await languageOf(command, ctx), breaks);
   } finally {
     for (const c of clients) c.close();
   }
@@ -454,8 +474,15 @@ const languageOf = async (command: Command, ctx: CommandContext): Promise<Langua
   command.chinese === true ? ctx.language("stderr") : "en";
 
 /** Maps an error to its message and exit code (4.13). */
-function report(e: unknown, command: Command, json: boolean, io: Io, language: Language): number {
-  const err = (text: string) => io.stderr.write(`${seenText(text)}\n`);
+function report(
+  e: unknown,
+  command: Command,
+  json: boolean,
+  io: Io,
+  language: Language,
+  breaks: (text: string) => string,
+): number {
+  const err = (text: string) => io.stderr.write(`${breaks(seenText(text))}\n`);
   const failed = (code: string, why: string) =>
     `batolin: ${menuWords(language)("failed", { code, why })}`;
   const asJson = (code: string, message: string, details: Record<string, unknown> = {}) =>

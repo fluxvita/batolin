@@ -35,9 +35,20 @@ idle：空闲；working：在干活；blocked：在等人，或者上一轮出�
   dev "前端": "改首页和价格页"
 删除 line gone 做到一半停下了：EACCES。它的席位和消息已经没有了，修好之后剩下的会自己做完
 这里的席位和消息会在 2026-12-26 01:45 清掉：你在电脑 "laptop" 上删除了 line old。想留着（只留在这台电脑上）：batolin line keep old；现在就清掉：batolin line remove old
+从 2026-12-26 01:00 起，你不再参加 lan:bob 的 line ops。这台电脑上的都留着，成了它自己的一条 line：batolin line remove ops 清掉，batolin line keep ops 留着、不再提
 config.json 里已经没有席位 team:was：它的 2 条消息会在 00:00 丢掉。想留着就把它写回去；现在就清掉：batolin seat rm team:was
 claude-code 会话 "notes" 不再是 team:dev：它关着的时候，另一个会话占用了这个席位。要拿回来，在它里面执行 batolin join team:dev（要等那个会话关掉）；马上拿回来：batolin seat rebind dev s-1 --line team
 dsh 会话 "Team:X" 不是席位：line 和席位的名字只能用小写字母、数字、「-」和「_」。给它改名，例如 team:x；或者让它执行 batolin join <line>:<name>
+
+# a computer the hub no longer takes
+局域网中枢不再接受这台电脑：它被吊销了，或者账号被删掉了。这台电脑上的都还在，只是不再和别的电脑相通。要重新加入，看 batolin doctor 怎么说
+line team
+没有席位，也没有来源
+
+# one the cloud no longer takes
+云端不再接受这台电脑：它被吊销了，或者账号被删掉了。这台电脑上的都还在，只是不再和别的电脑相通。要重新加入，看 batolin doctor 怎么说
+line team
+没有席位，也没有来源
 
 # a description alone
 你的会话有 2 条消息你还没有看，1 条在等你回答：batolin ui
@@ -48,6 +59,7 @@ line team，所有者的说明："Tools."
 没有席位，也没有来源
 删除 line gone 做到一半停下了：EACCES。它的席位和消息已经没有了，修好之后剩下的会自己做完
 这里的席位和消息会在 2026-12-26 01:45 清掉：你在电脑 "laptop" 上删除了 line old。想留着（只留在这台电脑上）：batolin line keep old；现在就清掉：batolin line remove old
+从 2026-12-26 01:00 起，你不再参加 lan:bob 的 line ops。这台电脑上的都留着，成了它自己的一条 line：batolin line remove ops 清掉，batolin line keep ops 留着、不再提
 config.json 里已经没有席位 team:was：它的 2 条消息会在 00:00 丢掉。想留着就把它写回去；现在就清掉：batolin seat rm team:was
 claude-code 会话 "notes" 不再是 team:dev：它关着的时候，另一个会话占用了这个席位。要拿回来，在它里面执行 batolin join team:dev（要等那个会话关掉）；马上拿回来：batolin seat rebind dev s-1 --line team
 dsh 会话 "Team:X" 不是席位：line 和席位的名字只能用小写字母、数字、「-」和「_」。给它改名，例如 team:x；或者让它执行 batolin join <line>:<name>

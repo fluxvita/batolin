@@ -38,6 +38,7 @@ import { type Capabilities, parseCapabilities } from "../../protocol/hello.ts";
 import { checkCode } from "../device/register.ts";
 import type { DeviceListed } from "../device/server.ts";
 import {
+  type Collaborator,
   checkPartiesRules,
   collaboratorOn,
   collaboratorsOf,
@@ -83,8 +84,14 @@ export interface ConfirmedOps {
   revokeInvite(user: string, p: { line: string; invite_id: string }): void;
   /** `invite.accept`, confirmed by `user` (5.10): they become a collaborator of the line. */
   acceptInvite(user: string, p: { line: string; invite_id: string }): void;
+  /**
+   * What an invitation opens (5.11 "放开"), written into the rules: the owner's names `match` and all
+   * of collaborator `user`'s may write to each other. rules_changed when the rules now have no
+   * place for it.
+   */
+  openBetween(p: OpenedBetween): void;
   /** `collaborator.remove`, confirmed by `user` (5.10): the owner removes them, or they leave. */
-  removeCollaborator(user: string, p: { line: string; user: string }): void;
+  removeCollaborator(user: string, p: { line: string; user: string }): RemovedCollaborator;
   /**
    * `line.remove`, confirmed by `user` (5.10, decision 0047): the line goes, with everything on
    * it. Only while who takes part is as in `shown`: lines_changed otherwise. Returns what the
@@ -105,6 +112,16 @@ export interface ConfirmedOps {
 export interface ShownOfLine {
   devices: string[];
   collaborators: { user: string; devices: number }[];
+}
+
+/** A person taken off a line, or gone from it, as the notices say it (5.10 collaborator.remove). */
+export interface RemovedCollaborator {
+  /** The line's version from then on. */
+  version: number;
+  owner: string;
+  user: string;
+  /** Their devices that took part in the line. */
+  devices: string[];
 }
 
 /** A line as it was when it was removed: whom to tell, and the version it had last. */
@@ -625,7 +642,12 @@ export class ControlPlane implements ControlView {
       createInvite: (user, p, proposalId) => this.createInviteIn(user, p, proposalId),
       revokeInvite: (user, p) => this.revokeInviteIn(user, p),
       acceptInvite: (user, p) => after.push(this.acceptInviteIn(user, p)),
-      removeCollaborator: (user, p) => after.push(this.removeCollaboratorIn(user, p)),
+      openBetween: (p) => after.push(this.openBetweenIn(p)),
+      removeCollaborator: (user, p) => {
+        const { removed, announce } = this.removeCollaboratorIn(user, p);
+        after.push(announce);
+        return removed;
+      },
       removeLine: (user, p) => {
         const { removed, announce } = this.removeLineIn(user, p);
         after.push(announce);
@@ -864,6 +886,31 @@ export class ControlPlane implements ControlView {
     return () => this.changed(p.line, version, []);
   }
 
+  private openBetweenIn(p: OpenedBetween): () => void {
+    const r = this.db.prepare("SELECT text FROM line_rules WHERE line = ?").get(p.line) as {
+      text: string;
+    };
+    const them = collaboratorsOf(this.db, p.line).find((c) => c.user === p.user);
+    if (them === undefined) {
+      throw new ControlError("not_found", `${p.user} is not a collaborator of ${p.line}`);
+    }
+    const next = withOpening(r.text, them, p);
+    try {
+      checkRulesAgainstList(this.db, next, p.line);
+    } catch (err) {
+      if (!(err instanceof ControlError)) throw err;
+      throw new ControlError("rules_changed", `the rules have no place for it now: ${err.message}`);
+    }
+    this.db
+      .prepare("UPDATE line_rules SET text = ?, adopted = ? WHERE line = ?")
+      .run(next, this.ts(), p.line);
+    this.db
+      .prepare("UPDATE lines SET rules_version = ? WHERE name = ?")
+      .run(newRulesVersion(), p.line);
+    const version = this.bump(p.line);
+    return () => this.changed(p.line, version, []);
+  }
+
   /**
    * `collaborator.remove`, in the confirmation's transaction (5.10): the confirming user the
    * owner or the one leaving (not_allowed), then still a collaborator (not_found). Off the list;
@@ -872,7 +919,10 @@ export class ControlPlane implements ControlView {
    * without them (internal if that fails: nothing changes, and it is logged loudly). The line's
    * version always moves. Their inbound channels: none yet (5.7 is not built).
    */
-  private removeCollaboratorIn(user: string, p: { line: string; user: string }): () => void {
+  private removeCollaboratorIn(
+    user: string,
+    p: { line: string; user: string },
+  ): { removed: RemovedCollaborator; announce: () => void } {
     const l = this.db.prepare("SELECT owner FROM lines WHERE name = ?").get(p.line) as
       | { owner: string }
       | undefined;
@@ -949,7 +999,7 @@ export class ControlPlane implements ControlView {
         id: string;
       }[]
     ).map((r) => r.id);
-    return () => {
+    const announce = () => {
       this.changed(p.line, version, released);
       for (const a of after) {
         this.endFollowsOf(a.device, a.lines, "not_joined");
@@ -963,6 +1013,7 @@ export class ControlPlane implements ControlView {
         }
       }
     };
+    return { removed: { version, owner: l.owner, user: target, devices }, announce };
   }
 
   /**
@@ -2523,13 +2574,64 @@ export function checkCloudRules(
   return rules;
 }
 
+/** A name, or all that begin with a prefix, as a rules file writes it (4.15). */
+export type MatchItem = string | { prefix: string };
+
+/** What is opened between a line's owner and a collaborator (5.11 "放开"). */
+export interface OpenedBetween {
+  line: string;
+  /** The collaborator, by their stable identifier. */
+  user: string;
+  /** The owner's names and prefixes, as `match` has them (4.15). */
+  match: readonly MatchItem[];
+  /** Whether messages wake the other side: `turn`, else `passive`; never `now`. */
+  wake: boolean;
+}
+
+/** Rules with two more entries of `open`, one for each way; of version 3 at least, which has it. */
+function withOpening(
+  text: string,
+  them: { user: string; prefix: string },
+  o: Pick<OpenedBetween, "match" | "wake">,
+): string {
+  const doc = JSON.parse(text) as { version?: number; open?: unknown[] };
+  const ours = { match: [...o.match] };
+  const theirs = { user: them.user, match: [{ prefix: them.prefix }] };
+  const deliver = o.wake ? "turn" : "passive";
+  const open = [
+    ...(doc.open ?? []),
+    { from: ours, to: theirs, deliver },
+    { from: theirs, to: ours, deliver },
+  ];
+  const next = { ...doc, version: Math.max(3, Number(doc.version ?? 1)), open };
+  return `${JSON.stringify(next, null, 2)}\n`;
+}
+
+/** Whether `o` would fit the line's rules now, were `them` a collaborator: else bad_request. */
+export function openingFits(
+  db: DatabaseSync,
+  line: string,
+  them: Collaborator,
+  o: Pick<OpenedBetween, "match" | "wake">,
+): void {
+  const { text } = db.prepare("SELECT text FROM line_rules WHERE line = ?").get(line) as {
+    text: string;
+  };
+  checkRulesAgainstList(db, withOpening(text, them, o), line, [...collaboratorsOf(db, line), them]);
+}
+
 /**
  * Rules checked by 4.15's format and by what depends on the collaborator list (5.10): the owner's
  * keys keep off collaborators' names; grants and open name collaborators now, and only names
  * within their prefixes. Not whether the devices in `devices` qualify: what collaborator.remove
  * rewrites is checked by this alone (a revoked device left in the rules does not stop it).
  */
-export function checkRulesAgainstList(db: DatabaseSync, text: string, line: string): Rules {
+export function checkRulesAgainstList(
+  db: DatabaseSync,
+  text: string,
+  line: string,
+  list: readonly Collaborator[] = collaboratorsOf(db, line),
+): Rules {
   if (Buffer.byteLength(text) > RULES_TEXT_MAX) {
     throw new ControlError("bad_request", `the rules are longer than ${RULES_TEXT_MAX} bytes`);
   }
@@ -2543,7 +2645,7 @@ export function checkRulesAgainstList(db: DatabaseSync, text: string, line: stri
     );
   }
   const rules = validated.rules;
-  checkPartiesRules(rules, collaboratorsOf(db, line));
+  checkPartiesRules(rules, list);
   return rules;
 }
 

@@ -21,7 +21,7 @@ assertNotRoot();
 process.env["TZ"] = "UTC";
 
 const T = Date.parse("2026-12-27T08:00:00.000Z");
-const at = (ms: number) => new Date(T + ms).toISOString();
+const at = (ms: number, t0 = T) => new Date(t0 + ms).toISOString();
 const DAY = 24 * 60 * 60 * 1000;
 
 // Fails if a wait on purpose is taken for batolin's slowness, or the other way round; if the turn a
@@ -54,12 +54,15 @@ it("half within, and nine in ten: none of too few", () => {
   assert.deepEqual(timesOf([10, 9, 8, 7, 6, 5, 4, 3, 2, 1]), { n: 10, half: 5, most: 9 });
 });
 
-/** Messages put into a store as they came and went, at times of the test's own. */
-function log(store: Store, line = "default") {
+/**
+ * Messages put into a store as they came and went, at times of the test's own: from `t0`, which is
+ * now where a local process has the store, for that clears away what is old by the real clock.
+ */
+function log(store: Store, line = "default", t0 = T) {
   const db = (store as unknown as { db: DatabaseSync }).db;
   let n = 0;
   const event = (ms: number, type: string, more: Record<string, string | number>) => {
-    const row = { ts: at(ms), type, line, ...more };
+    const row = { ts: at(ms, t0), type, line, ...more };
     const keys = Object.keys(row);
     db.prepare(
       `INSERT INTO events (${keys.join(", ")}) VALUES (${keys.map(() => "?").join(", ")})`,
@@ -170,7 +173,13 @@ describe("log.stats (4.14)", () => {
       [ops?.received, ops?.sent, ops?.otherwise.not_open, ops?.free.n],
       [2, 7, 1, 1],
     );
-    assert.deepEqual(s.not_delivered, { rejected: 1, expired: 0, not_sent: 0, failed: 0 });
+    assert.deepEqual(s.not_delivered, {
+      rejected: 1,
+      expired: 0,
+      dropped: 0,
+      not_sent: 0,
+      failed: 0,
+    });
     assert.doesNotMatch(JSON.stringify(s), /secret/);
     const all = await statsOf(o, "default", T - 3 * DAY);
     assert.equal(all.seats.find((x) => x.seat === "fe")?.received, 10);
@@ -202,7 +211,8 @@ describe("log.stats (4.14)", () => {
     await local.start(identity(sb.home));
     const { store } = local;
     assert.ok(store);
-    log(store, "ops").sent("boss", "ann-fe", [0, 0, 1_600]);
+    const now = Date.now();
+    log(store, "ops", now).sent("boss", "ann-fe", [0, 0, 1_600]);
     const lines = store.cloudLines;
     lines.claim("https://hub.example.com", "A".repeat(43));
     lines.setJoined(["ops"]);
@@ -218,7 +228,7 @@ describe("log.stats (4.14)", () => {
     t.after(() => op.close());
     await op.helloReply({ line: "ops" });
     const asked = async () => {
-      const s = ok(await op.request("log.stats", { from: at(-DAY) })) as unknown as Stats;
+      const s = ok(await op.request("log.stats", { from: at(-DAY, now) })) as unknown as Stats;
       return s.pairs.map((p) => [p.from.kind, p.to.kind]);
     };
     lines.setSelfUser("lan:ann");
@@ -294,9 +304,9 @@ const BUSY: Stats = {
     { from: { kind: "source", name: "ci" }, to: { kind: "subject", name: "build.done" }, n: 4 },
   ],
   pairs_more: 27,
-  not_delivered: { rejected: 1, expired: 0, not_sent: 0, failed: 1 },
+  not_delivered: { rejected: 1, expired: 0, dropped: 0, not_sent: 0, failed: 1 },
 };
-const LOST_NONE = { rejected: 0, expired: 0, not_sent: 0, failed: 0 };
+const LOST_NONE = { rejected: 0, expired: 0, dropped: 0, not_sent: 0, failed: 0 };
 const SAMPLES: [string, Stats, Parameters<typeof statsPage>[1]][] = [
   ["a day", BUSY, { ms: DAY, n: 24, unit: "h" }],
   [
