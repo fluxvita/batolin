@@ -25,6 +25,7 @@ import {
   NO_PARTIES,
   nameMatches,
   openedCap,
+  openedFor,
   type Parties,
   partyOf,
   type Rules,
@@ -46,6 +47,7 @@ import type { Caller } from "@fluxvita/batolin-protocol/wire.ts";
 import { wasSeatNote } from "../cli/was-seat.ts";
 import type { Upstream } from "../cloud/deployment.ts";
 import type { OutboxOutcome } from "../cloud/outbox.ts";
+import { isUnknownUser } from "../cloud/parties.ts";
 import type { CloudSubs } from "../cloud/subscriptions.ts";
 import { type LauncherView, launcherNoticeFields } from "../launcher/view.ts";
 import type { Capabilities } from "../protocol/hello.ts";
@@ -53,7 +55,7 @@ import { ulid } from "../ulid.ts";
 import type { Conn, RequestContext } from "./connections.ts";
 import type { EndedTurns } from "./ended-turns.ts";
 import { FINISH_WAITS_MAX, type FinishWaits } from "./finish.ts";
-import { type ClaimedHow, type Notice, notice } from "./format.ts";
+import { type ClaimedHow, type Notice, notice, type Unopened } from "./format.ts";
 import { GivenMarkers } from "./given-markers.ts";
 import { notTheMarker, resolveMessageId } from "./message-ids.ts";
 import { type NamePolicy, removingRefusal } from "./policy.ts";
@@ -212,6 +214,8 @@ export interface RelayPort {
   user(line: string): string | null;
   /** The party of `user` on `line` (6.2): null its owner, undefined not known there. */
   partyOfUser(line: string, user: string): string | null | undefined;
+  /** Whether what `user`'s invitation to `line` opens waits for this user (5.11 "放开"). */
+  opensWaiting?(line: string, user: string): boolean;
   /** Whether the hub said on this connection that it takes envelope version 2 (0042). */
   takesPeople(): boolean;
   /** Whether it said that it takes version 3, with quotes and files (0059). */
@@ -1790,6 +1794,25 @@ export class Messages {
   }
 
   /**
+   * Whether the owner's seat `from` wrote to a seat of a collaborator's that the rules here open to
+   * it by nothing: then that is why, and it is said. Null for any other: on a collaborator's
+   * computer above all, which has not the owner's rules, and is answered as if the seat were not
+   * there (6.2).
+   */
+  private notOpened(line: string, from: string, subject: string): Unopened | null {
+    const parsed = parseSubject(subject);
+    const { rules } = this.o.rules.rules(line);
+    if (!parsed.ok || parsed.value.kind !== "seat" || rules === null) return null;
+    if (rules.view === "collaborator") return null;
+    const parties = this.partiesOf(line);
+    const { seat } = parsed.value;
+    const user = partyOf(seat, parties);
+    if (user === null || isUnknownUser(user) || partyOf(from, parties) !== null) return null;
+    if (openedFor(rules, { user: null, name: from }, { user, name: seat }) !== null) return null;
+    return { line, seat, user, waits: this.o.relay?.opensWaiting?.(line, user) === true };
+  }
+
+  /**
    * What became of a message the relay was to deliver (5.10 msg.send's answer, or its line's
    * retention past before it was sent): a run log entry, and a notice to the sender when it is
    * a seat (4.6 as of !233).
@@ -1815,12 +1838,14 @@ export class Messages {
       });
       if (m.from.kind === "person") this.noteOfPerson(m.id, reason);
       if (seat !== null) {
+        const unopened = reason === "not_allowed" ? this.notOpened(m.line, seat, m.subject) : null;
         this.sendNotice(m.line, rules, {
           kind: "message_rejected",
           seat,
           id: m.id,
           reason,
           ...(here ? { here } : {}),
+          ...(unopened === null ? {} : { unopened }),
         });
       }
       return;

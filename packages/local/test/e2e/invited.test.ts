@@ -111,7 +111,12 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
           const got = await from.json<{ message: { body: string } }[]>([
             ...["queue", sender, "--line", "team"],
           ]);
-          return got.some((e) => /was refused.*not_allowed/.test(e.message.body)) ? true : null;
+          // The owner's seat is told why; hers, only that it was: whether dev is there, she is not.
+          const said =
+            sender === "dev"
+              ? /to seat alice-qa was refused: on line team nothing is opened from this seat to it, a seat of lan:alice\./
+              : /was refused.*not_allowed/;
+          return got.some((e) => said.test(e.message.body)) ? true : null;
         });
       } else assert.match(r.stderr, /not_allowed|may reach/);
       const arrived = await there.json<{ message: { body: string } }[]>([

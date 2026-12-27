@@ -143,7 +143,9 @@ async function serve(
     line: "ops",
     version: 1,
     retention_days: 14,
-    rulesText: JSON.stringify(shared ? (o.rules ?? VIEW) : owner ? OWNER_RULES : { version: 1 }),
+    rulesText: JSON.stringify(
+      shared ? (o.rules ?? VIEW) : owner ? (o.rules ?? OWNER_RULES) : { version: 1 },
+    ),
     rulesProblem: null,
     names: shared
       ? [
@@ -475,6 +477,37 @@ describe("a seat's state on a shared line", () => {
     assert.equal(code(hidden), "not_allowed");
     assert.match(JSON.stringify(hidden), /whose state this seat may follow/);
     ok(await dev.request("sub.add", { subject: "$sys.seat.a-open" }));
+  });
+
+  // Fails if the owner's seat is not told that nothing is opened to the seat it wrote to, and whose
+  // it is; or if that is said of any other refusal, of a seat it is opened to, or on the computer
+  // of somebody who may not know that such a seat is there.
+  it("refused by the hub: why, on the owner's computer alone, and only if so", async (t) => {
+    const told = async (o: Parameters<typeof serve>[1], from: string, to: string) => {
+      const s = await serve(t, o);
+      const c = await s.seat(from);
+      const r = ok(await c.request("msg.publish", { subject: `seat.${to}`, body: "hello" }));
+      const about = () =>
+        s.store.messaging
+          .deliveriesIn("ops", ["queued"])
+          .filter((d) => d.seat === from && d.subject === `$sys.notice.${from}`)
+          .map((d) => s.store.getMessage(d.messageId)?.body ?? "")
+          .filter((b) => b.includes(String(r["id"])));
+      await until(() => about().length === 1, 10_000);
+      return (about()[0] as string).replace(String(r["id"]), "ID");
+    };
+    const no = { accepted: false, reason: "not_allowed" };
+    assert.equal(
+      await told({ role: "owner", answer: no }, "a-dev", "b-two"),
+      "message ID to seat b-two was refused: on line ops nothing is opened from this seat to it, a seat of corp:bob. Only your user can open it, in the line's rules. Do not send it again before that\n",
+    );
+    const as = /^message ID was refused \((not_allowed|queue_full)\); it will not be delivered$/m;
+    const open = [{ from: { match: ["a-dev"] }, to: { user: BOB, match: ["b-two"] } }];
+    const rules = { version: 3, grants: [{ user: BOB }], open };
+    assert.match(await told({ role: "owner", answer: no, rules }, "a-dev", "b-two"), as);
+    const full = { accepted: false, reason: "queue_full" };
+    assert.match(await told({ role: "owner", answer: full }, "a-dev", "b-two"), as);
+    assert.match(await told({ answer: no }, "b-dev", "a-open"), as);
   });
 
   // Fails if the state of a name this device does not see is told to a seat here (subscribed to
