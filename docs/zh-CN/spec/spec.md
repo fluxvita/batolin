@@ -779,7 +779,7 @@ stateDiagram-v2
   - 实测（0.179.0，macOS，真的 `codex exec`，模型是本机的假服务）：会话里放行的那个 socket 连得上，`batolin status` 成功；没放行的平常的端点连不上。还没测的：真的模型自己执行 `batolin reply`；Linux。
 - **只在 git 版本库里跑**：`codex exec` 在版本库之外直接退出，在 Codex 里信任这个目录也不改变这一点，所以是 `bad_start`，不是 `host_untrusted`。说明写两个办法：把 `start.cwd` 换成版本库里的目录，或者人自己在 `start.argv` 里加 `--skip-git-repo-check`；batolin 不替人加，这是宿主自己的检查（4.8）。`doctor` 事先提醒：声明了的 Codex 席位，`start.cwd` 按真实路径往上找不到 `.git`（目录或文件）、`start.argv` 里又没有这个选项的，报 `warning`，内容相同；`seat add` 写完声明时同样提醒。提醒只是估计，以 Codex 自己的检查为准。
 - **没有登录**：一批没开始就因为没登录退出的，`adapter.failed` 的 `code` 是 `not_logged_in`（4.14），说明写要执行的那一行：`CODEX_HOME='<配置目录>' codex login`。登录由人做，batolin 不读、不写它的凭据文件。
-- **一轮失败**：`turn.failed` 只有一句话、没有错误码。适配器按已知的开头归成 4.16 的 `error`，认不出的是 `unknown`，不猜；已知的那几句取自源码，待测 8。适配器在这一批结束时报 `turn` 为 `end` 和 `error`（4.14「状态上报」），席位照 4.16 合成为 `blocked`；一轮正常结束报不带 `error` 的 `end`。
+- **一轮失败**：`turn.failed` 只有一句话、没有错误码。适配器按已知的开头归成 4.16 的 `error`，认不出的是 `unknown`，不猜；请求太频繁被挡下（最后的状态码是 429）归 `transient`，额度用完另有原话，归 `quota`。已知的那几句取自源码，真的服务怎么说待测 8。适配器在这一批结束时报 `turn` 为 `end` 和 `error`（4.14「状态上报」），席位照 4.16 合成为 `blocked`；一轮正常结束报不带 `error` 的 `end`。
 - **状态**：一批在跑是 `busy`，两批之间是 `idle`。
 - **会话记录**（`seat.transcript.follow`，4.14）：
   - 跟着 `CODEX_HOME/sessions/<年>/<月>/<日>/rollout-<时间>-<会话 ID>[_<记录 ID>].jsonl`，或者它压缩后的 `.jsonl.zst`（待测，§7 第 1 项：exec 的会话是不是存在这里）。会话做过回退的，才会有几份；这时取文件名里时间最新的，同一份未压缩的优先；分不出哪份最新时以 `unreadable` 结束，不猜。
