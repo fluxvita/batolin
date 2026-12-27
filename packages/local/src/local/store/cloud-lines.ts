@@ -359,6 +359,28 @@ export class CloudLines {
     return rows.map((r) => r.line);
   }
 
+  /**
+   * Taken part in with the cloud or hub before (claim), and not heard of from this one yet: whether
+   * they still are, and who else is there, is not known. In memory alone.
+   */
+  private readonly unheard = new Set<string>();
+
+  /** Whether it is not known yet if `line` is taken part in: another cloud or hub, not heard yet. */
+  isUnheard(line: string): boolean {
+    return this.unheard.has(line);
+  }
+
+  /**
+   * The cloud or hub has said which lines it has here (hello's, lines.changed), and they are set
+   * (setJoined, which others call as well, without its word): what was not known is, but for
+   * `held`, those it names that are not taken part in for now. Each is told of, in its list or not.
+   */
+  listHeard(held: readonly string[] = []): void {
+    const known = [...this.unheard].filter((line) => !held.includes(line));
+    for (const line of known) this.unheard.delete(line);
+    this.tell(known);
+  }
+
   /** Whether `line` is taken part in. */
   isJoined(line: string): boolean {
     if (this.joinedSet === null) this.joinedSet = new Set(this.joined());
@@ -458,7 +480,9 @@ export class CloudLines {
       this.db.exec("COMMIT");
       this.landed.clear();
       this.changed();
-      this.tell(before);
+      const all = new Set([...before, ...this.unheard]);
+      this.unheard.clear();
+      this.tell(all);
       this.dropped(dropped);
     } catch (err) {
       this.db.exec("ROLLBACK");
@@ -503,6 +527,8 @@ export class CloudLines {
       this.db.exec("COMMIT");
       this.landed.clear();
       this.changed();
+      // First: whoever is told looks at once. With those of a claim before, not heard of either.
+      for (const line of before) this.unheard.add(line);
       this.tell(before);
       this.dropped(dropped);
     } catch (err) {

@@ -1,14 +1,18 @@
 // Loaded by the processes of a device that runs the batolin after this one (next-version.ts): the
 // process that brings the database BL_E2E_DIES_IN (its file's name) up to date is killed as by a
 // power cut, before the last step and with none committed (sqlite.ts runSteps); with one step to
-// run, after it and before it is committed. How many had run is written to BL_E2E_DIED.
+// run, after it and before it is committed. A database may have two chains of steps, each its own
+// transaction: BL_E2E_DIES_NAMED is the one meant, as runSteps names it ("version", the first; "LAN
+// version"). How many of it had run is written to BL_E2E_DIED.
 
 import "./next-version.ts";
 import { registerHooks } from "node:module";
 
 const file = process.env["BL_E2E_DIES_IN"];
+const named = process.env["BL_E2E_DIES_NAMED"];
 const died = process.env["BL_E2E_DIED"];
-if (file === undefined || died === undefined) throw new Error("dies-migrating: not set up");
+if (file === undefined || named === undefined || died === undefined)
+  throw new Error("dies-migrating: not set up");
 
 registerHooks({
   load(url, context, next) {
@@ -18,8 +22,9 @@ registerHooks({
     const source = text.replace(
       "chain.ran(next);",
       `$&
-      globalThis.ranHere = (globalThis.ranHere ?? 0) + 1;
-      if (path.endsWith(${JSON.stringify(`/${file}`)}) && next >= chain.steps.length - 1) {
+      const meant = path.endsWith(${JSON.stringify(`/${file}`)}) && chain.named === ${JSON.stringify(named)};
+      if (meant) globalThis.ranHere = (globalThis.ranHere ?? 0) + 1;
+      if (meant && next >= chain.steps.length - 1) {
         process.getBuiltinModule("node:fs").appendFileSync(${JSON.stringify(died)}, \`\${globalThis.ranHere}\\n\`);
         process.kill(process.pid, "SIGKILL");
       }`,

@@ -8690,6 +8690,8 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         formatRejectedReason(expiredRec?.reason ?? "", { type: "expired" }),
         "The message expired before it could be sent to the hub.",
       );
+      // Fails if what the person took out of a queue is said to have waited too long.
+      assert.equal(formatRejectedReason("dropped", { type: "expired" }), "Taken out by you.");
       assert.equal(
         formatRejectedReason("unregistered", { type: "expired" }),
         "The seat was removed before it got the message.",
@@ -13944,7 +13946,8 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     assert.ok(collabs !== null);
     assert.equal(collabs.badge, "Receives only");
     assert.ok(collabs.fullText.includes("other people take part in its line"));
-    assert.ok(collabs.fullText.includes('Set start.options.batolin_socket to "allow"'));
+    assert.ok(collabs.fullText.includes("It can answer again by itself once they have all left."));
+    assert.ok(collabs.fullText.includes('set start.options.batolin_socket to "allow"'));
 
     const pending = describeReplyBlocked("line_pending");
     assert.ok(pending !== null);

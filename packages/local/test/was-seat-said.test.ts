@@ -2,6 +2,7 @@
 // words, the hook that has them, and all of it from a real local process and the hook's own command.
 
 import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { runAntigravityHook } from "../src/adapters/antigravity/hook.ts";
@@ -9,7 +10,12 @@ import { type Reply, runHook } from "../src/adapters/claude-code/hook/run.ts";
 import { clientExchange } from "../src/adapters/claude-code/wire.ts";
 import { wasSeatSaid } from "../src/cli/commands/hook.ts";
 import { keepLanguage, languageForTests } from "../src/cli/language.ts";
-import { readWasSeat, wasSeatForPerson, wasSeatForSession } from "../src/cli/was-seat.ts";
+import {
+  readWasSeat,
+  wasSeatForPerson,
+  wasSeatForSession,
+  wasSeatInWindow,
+} from "../src/cli/was-seat.ts";
 import type { WasSeat } from "../src/local/was-seat.ts";
 import { Sandbox } from "./helpers.ts";
 import { sessionsRig } from "./sessions-rig.ts";
@@ -110,6 +116,31 @@ test("the language: the person's own choice before the system's; the session's i
   assert.equal(said("en-US", "system"), "en");
 });
 
+// Fails if a case is told as another in Antigravity's window, if its person's part is not first and in
+// their language, or the session's more than one line. BATOLIN_TEST_WRITE=1 writes the samples anew.
+test("in Antigravity's window: each way it comes to that, as kept, in both languages", () => {
+  const cases: [string, Partial<WasSeat>][] = [
+    ["left", {}],
+    ["left, one message waits", { waiting: 1 }],
+    ["left, two wait, no day known", { waiting: 2, at: null }],
+    ["left, another is it", { held: true }],
+    ["removed", { reason: "unregistered", waiting: null }],
+    ["removed, another is it", { reason: "unregistered", waiting: null, held: true }],
+    ["given to another", { reason: "rebound", held: true }],
+    ["given to another once, free now", { reason: "superseded", at: null }],
+  ];
+  for (const language of ["en", "zh"] as const) {
+    const all = cases.map(([what, over]) => {
+      const said = wasSeatInWindow(was(over), "batolin", language, NOW);
+      assert.equal(said.split("\n").length, 2, what);
+      return `== ${what}\n${said}\n`;
+    });
+    const at = new URL(`fixtures/was-seat-window.${language}.txt`, import.meta.url);
+    if (process.env["BATOLIN_TEST_WRITE"] === "1") writeFileSync(at, all.join("\n"));
+    assert.equal(all.join("\n"), readFileSync(at, "utf8"), language);
+  }
+});
+
 test("for the session: it asks first, with the commands it can run", () => {
   const said = wasSeatForSession(was(), "/opt/b/batolin", NOW);
   assert.equal(
@@ -144,7 +175,9 @@ test("the hook: who is told at which start", async () => {
       wasSeat: (v) => {
         const w = readWasSeat(v);
         if (w === null) return null;
-        return w.asked_no_more ? "quiet" : { person: "FOR THE PERSON", session: "FOR THE SESSION" };
+        return w.asked_no_more
+          ? "quiet"
+          : { person: "FOR THE PERSON", session: "FOR THE SESSION", window: "" };
       },
     });
     const { systemMessage, hookSpecificOutput } = JSON.parse(out) as {
@@ -198,14 +231,14 @@ test("Antigravity: in the first turn its person starts, when it is time", async 
         });
         return Object.assign(replies, { caller: { kind: "unclaimed" }, wasSeat: value });
       },
-      wasSeat: (v) => wasSeatSaid({}, v, "batolin", NOW),
+      wasSeat: (v) => wasSeatSaid({ BATOLIN_LANG: "en" }, v, "batolin", NOW),
     });
     const { injectSteps } = JSON.parse(out) as { injectSteps: { userMessage: string }[] };
     return { ops, said: injectSteps.map((s) => s.userMessage) };
   };
   const yes: Reply = { ok: true, result: { tell: true } };
   const first = await turn(was(), yes);
-  assert.deepEqual(first.said, [wasSeatForSession(was(), "batolin", NOW)]);
+  assert.deepEqual(first.said, [wasSeatInWindow(was(), "batolin", "en", NOW)]);
   assert.deepEqual(first.ops, ["seat.report", "inbox.take", "session.tell_was_seat"]);
   // Not time yet; an older local process; one that is gone.
   const no: (Reply | null)[] = [
@@ -305,8 +338,9 @@ test("Antigravity's hook with a real local process: once, and again when it left
   const s = await sessionsRig(t);
   const a = { ...s.sessions.a, name: "team:dev" };
   await s.list(a, s.sessions.b);
-  const env = { BATOLIN_HOME: s.sb.home, ANTIGRAVITY_CONVERSATION_ID: "a" };
-  const turn = async () => {
+  const base = { BATOLIN_HOME: s.sb.home, ANTIGRAVITY_CONVERSATION_ID: "a" };
+  const turn = async (lang = "en") => {
+    const env = { ...base, BATOLIN_LANG: lang };
     const stdin = new PassThrough();
     stdin.end(JSON.stringify({ conversationId: "a", invocationNum: 0 }));
     // The rig's sessions are Claude Code's: told apart by their processes here.
@@ -326,10 +360,10 @@ test("Antigravity's hook with a real local process: once, and again when it left
   ok(await s.join("a", "team:dev"));
   assert.doesNotMatch(await turn(), /it is no seat/);
   ok(await s.from("a", "session.leave"));
-  assert.match(await turn(), /It left the seat on .*batolin join team:dev/);
+  assert.match(await turn(), /It left the seat on .*\n.*batolin join team:dev/);
   assert.equal(await turn(), "", "the same day");
   ok(await s.join("a", "team:dev"));
   ok(await s.from("terminal", "seat.unregister", { seat: "dev" }, { line: "team" }));
-  assert.match(await turn(), /The seat was removed on /);
+  assert.match(await turn("zh"), /^batolin（.*不是席位。席位在 .*删掉了。.*\n\(For the agent: /);
   assert.equal(await turn(), "");
 });

@@ -1537,6 +1537,45 @@ describe("a launch through the adapter (4.8, 4.14)", () => {
     assert.deepEqual(adapters[0]?.["unlisted"], []);
   });
 
+  // Fails if a host batolin works with by the sessions it starts alone is said to fail at listing
+  // them (#969): in local.status, by which doctor warns, or in the run log; if another host whose
+  // accounts could none of them be read, whose list is as empty, no longer is; or if an instance
+  // that is not listed is then taken for gone.
+  it("hosts that list nothing on purpose; a host that could read nothing", async (t) => {
+    for (const [host, told] of [
+      ["codex", false],
+      ["opencode", false],
+      ["claude-code", true],
+    ] as const) {
+      const single = host === "opencode";
+      const adapters = {
+        [host]: single ? { enabled: true } : host === "codex" ? { env: { [ACCOUNT]: "/a" } } : {},
+      };
+      const s = await serve(t, { version: 1, adapters });
+      const a = await s.adapter(
+        testDeclaration(host, {
+          account_env: single ? [] : [ACCOUNT],
+          ...(host === "claude-code" ? {} : { instances: "per_batch" }),
+          ...(single ? { accounts: "single", install_dirs: ["~/.opencode/bin"] } : {}),
+          ...(host === "codex" ? { default_account: "explicit" } : {}),
+        }),
+      );
+      await a.event("instances");
+      for (let n = 0; n < 2; n++) {
+        ok(await a.conn.request("adapter.sessions", { listed: [], sessions: [] }));
+      }
+      const op = await s.open();
+      const [online] = ok(await op.request("local.status"))["adapters"] as {
+        scan: unknown[];
+        unlisted: unknown[];
+      }[];
+      assert.ok((online?.scan.length ?? 0) > 0, `${host}: it was asked for one`);
+      assert.equal((online?.unlisted.length ?? 0) > 0, told, `${host}: unlisted`);
+      const failed = s.store.events().filter((e) => e.reason === "host_list_failed");
+      assert.equal(failed.length, told ? 1 : 0, `${host}: in the run log`);
+    }
+  });
+
   // Fails if an instance in an environment the list could not read is judged by it, or the
   // one left out is not in the run log (once, when it starts failing) and local.status.
   it("listed: only the environments read are judged", async (t) => {

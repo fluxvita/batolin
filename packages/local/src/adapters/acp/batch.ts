@@ -16,6 +16,7 @@
 // and how much is replayed are limited (guardrails), and past a limit the process is ended.
 
 import { spawn } from "node:child_process";
+import { startError } from "../start-error.ts";
 
 export const PROTOCOL_VERSION = 1;
 
@@ -264,7 +265,7 @@ export function runBatch(o: BatchOptions): Promise<BatchResult> {
         detached: true,
       });
     } catch (error) {
-      resolve({ ...result, failure: "not_started", error: (error as Error).message });
+      resolve({ ...result, failure: "not_started", error: startError(error, o.cwd) });
       return;
     }
 
@@ -312,7 +313,7 @@ export function runBatch(o: BatchOptions): Promise<BatchResult> {
     });
     child.on("error", (error) => {
       // Never started (no such program or directory): `close` may not come.
-      if (child.pid === undefined) gone(error);
+      if (child.pid === undefined) gone(new Error(startError(error, o.cwd)));
     });
     child.on("exit", (code, sig) => {
       result.exit = code;
