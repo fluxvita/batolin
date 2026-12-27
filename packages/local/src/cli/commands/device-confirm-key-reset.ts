@@ -24,11 +24,13 @@ import {
 } from "../../confirm-key.ts";
 import { writeResetFile } from "../../confirm-key-reset.ts";
 import { prepareHome, resolveHome } from "../../home.ts";
-import { yesNo } from "../asking.ts";
+import { yesNoIn } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { resetByCode } from "../confirm-key-by-code.ts";
 import { askPassphrase } from "../passphrase.ts";
 import { isSession } from "../setup-run.ts";
+import { ours } from "../words/catalogue.ts";
+import { confirmKeyWords } from "../words/confirm-key.ts";
 
 const tty = (ctx: CommandContext) =>
   (ctx.stdin as { isTTY?: boolean }).isTTY === true &&
@@ -52,16 +54,17 @@ export function deviceConfirmKeyResetCommand(deps: ResetDeps = {}): Command {
       yes: { type: "boolean" },
       "passphrase-file": { type: "string" },
     },
+    chinese: true,
     async run(ctx, { values, positionals }) {
-      if (positionals.length > 0) throw new UsageError("takes no arguments");
+      const [language, out] = [await ctx.language("stderr"), await ctx.language("stdout")];
+      const [say, result] = [confirmKeyWords(language), confirmKeyWords(out)];
+      if (positionals.length > 0) throw new UsageError(say("no_arguments"));
       const code = values["code"];
       if ((code !== undefined) === (values["local"] === true)) {
-        throw new UsageError(
-          "--code with the reset code the hub's administrator gave you, or --local, for the administrator on the hub's machine",
-        );
+        throw new UsageError(say("code_or_local"));
       }
       if (typeof code === "string") {
-        if (values["yes"] !== undefined) throw new UsageError("--yes goes with --local");
+        if (values["yes"] !== undefined) throw new UsageError(say("yes_with_local"));
         const file = values["passphrase-file"];
         return resetByCode(ctx, {
           code,
@@ -76,18 +79,17 @@ export function deviceConfirmKeyResetCommand(deps: ResetDeps = {}): Command {
         });
       }
       const yes = values["yes"] === true;
-      const ask = deps.ask ?? (tty(ctx) ? (question: string) => yesNo(ctx, question) : null);
+      const ask =
+        deps.ask ?? (tty(ctx) ? (question: string) => yesNoIn(language)(ctx, question) : null);
       if (!yes && ask === null) {
-        throw new UsageError(
-          "not in a terminal: say --yes to replace this device's confirm key (it confirms nothing until the hub registers the new one)",
-        );
+        throw new UsageError(say("yes_needed"));
       }
       const home = prepareHome(resolveHome(ctx.env)).path;
       const { dir, cloud } = theRegistration(home);
       if (cloud.kind !== "present" || cloud.file.mode !== "lan") {
         throw new RequestError({
           code: "not_found",
-          message: "this device has not joined a LAN hub: there is no confirm key to reset",
+          message: say("not_joined"),
         });
       }
       let had: ReturnType<typeof readConfirmKey>;
@@ -101,29 +103,27 @@ export function deviceConfirmKeyResetCommand(deps: ResetDeps = {}): Command {
       if (!yes && ask !== null) {
         let agreed = false;
         try {
-          agreed = await ask(
-            "Replace this device's confirm key with a new one? Until the hub registers it (batolin hub user reset --local on this machine), this device confirms nothing",
-          );
+          agreed = await ask(say("replace"));
         } catch {
           agreed = false;
         }
         if (!agreed) {
-          ctx.stderr.write("batolin: nothing changed\n");
+          ctx.stderr.write(`batolin: ${say("nothing_changed")}\n`);
           return EXIT.ok;
         }
       }
       const passphrase = await askPassphrase(ctx, {
-        language: "en",
-        prompt: "New batolin passphrase for this computer",
+        language,
+        prompt: say("passphrase"),
         fresh: true,
         file: typeof values["passphrase-file"] === "string" ? values["passphrase-file"] : undefined,
         option: "--passphrase-file",
       });
       if (passphrase === null) {
-        ctx.stderr.write("batolin: nothing changed\n");
+        ctx.stderr.write(`batolin: ${say("nothing_changed")}\n`);
         return EXIT.ok;
       }
-      const problem = passphraseProblem(passphrase, "en");
+      const problem = passphraseProblem(passphrase, language);
       if (problem !== null) throw new UsageError(problem);
       const now = (deps.now ?? (() => new Date()))();
       const path = join(dir, CONFIRM_KEY_FILE);
@@ -135,7 +135,10 @@ export function deviceConfirmKeyResetCommand(deps: ResetDeps = {}): Command {
       } catch (e) {
         if (backup !== null) renameSync(join(dir, backup), path);
         if (e instanceof ConfirmKeyError) {
-          throw new RequestError({ code: "bad_request", message: `${e.message}: nothing changed` });
+          throw new RequestError({
+            code: "bad_request",
+            message: say("key_failed", { why: e.message }),
+          });
         }
         throw e;
       }
@@ -150,9 +153,11 @@ export function deviceConfirmKeyResetCommand(deps: ResetDeps = {}): Command {
         },
         () =>
           [
-            `A new confirm key is made; the old one is kept as ${backup === null ? "(there was none)" : join(dir, backup)}.`,
-            "This device confirms nothing until the hub registers the new key. On this machine,",
-            "the owner of the hub's data directory runs (with the administrator's name):",
+            result("made", {
+              path: backup === null ? ours(result("none_before")) : join(dir, backup),
+            }),
+            result("until_registered"),
+            result("owner_runs"),
             `  batolin hub user reset <name> --local --key ${resetFile}`,
           ].join("\n"),
       );

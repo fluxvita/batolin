@@ -20,8 +20,9 @@ import {
 } from "../device/register.ts";
 import { deviceJwk, deviceName, GrantError, type Registration } from "../device/registration.ts";
 import { JwsError, type PublicJwk, publicKey, thumbprint } from "../jws.ts";
+import type { InviteCreateParams } from "../proposals/proposals.ts";
 import { LAN_NAME } from "./account-name.ts";
-import { addLanUser, lanAdmin, lanUser } from "./account-rows.ts";
+import { addLanUser, LAN, lanAdmin, lanUser } from "./account-rows.ts";
 import {
   addConfirmKey,
   ConfirmKeyRefused,
@@ -29,6 +30,8 @@ import {
   replaceConfirmKey,
 } from "./confirm-keys.ts";
 import { tellWaiting } from "./invites.ts";
+import { forgetKnown, linesOpenTo, waitAgain } from "./openings.ts";
+import { refuseKept } from "./removal.ts";
 import { newSecretCode, secretHash } from "./secret-code.ts";
 
 /**
@@ -57,7 +60,12 @@ export const PAIR_CODE_MS = 24 * 3600_000;
 export const PAIRS_PER_MINUTE = 10;
 
 /** Where a device that never connected has rows besides its own: nothing else is made for it. */
-const DEVICE_ROWS = ["access_tokens", "confirm_keys", "device_notice_cursors"] as const;
+const DEVICE_ROWS = [
+  "access_tokens",
+  "confirm_keys",
+  "device_notice_cursors",
+  "lan_known_devices",
+] as const;
 
 /** user.add's parameters as the content holds them. */
 export interface UserAddParams {
@@ -67,7 +75,18 @@ export interface UserAddParams {
    * records go. Absent when there are none.
    */
   never_connected?: { device: string; device_name: string }[];
+  /**
+   * The administrator's own line they are invited to in the same confirmation (5.11 "一次做完"). With
+   * no device of theirs to list: those that never connected go before it is made.
+   */
+  invite?: AlongInvite;
 }
+
+/** An invitation made along with an account: invite.create's params, but whom it is to. */
+export type AlongInvite = Pick<
+  InviteCreateParams,
+  "line" | "prefix" | "expires_in" | "replaces" | "open"
+>;
 
 /** Whether a device of account `user` ever connected: then it is not paired again by a code. */
 function hadDevice(db: DatabaseSync, user: string): boolean {
@@ -93,13 +112,31 @@ function neverConnected(db: DatabaseSync, user: string | null) {
 /** The account as it may be given a code now: none yet, or one no device ever came into. */
 function mayPair(db: DatabaseSync, name: string): string | null {
   const user = lanUser(db, name);
+  refuseKept(db, name);
   if (user !== null && user === lanAdmin(db)) {
-    throw new ControlError("not_allowed", `lan:${name} is this hub's administrator`);
+    throw new ControlError("not_allowed", `lan:${name} is this hub's administrator`, {
+      why: "add_admin",
+    });
   }
   if (user !== null && hadDevice(db, user)) {
+    const { n } = db
+      .prepare("SELECT count(*) AS n FROM devices WHERE user = ? AND revoked_at IS NULL")
+      .get(user) as { n: number };
+    // The command line says it in the person's language, by in_use.
     throw new ControlError(
       "not_allowed",
-      `lan:${name} has had a device: another one joins by the check code, approved on one of theirs. A new pairing code, when none of theirs is left, is not possible yet`,
+      `lan:${name} is in use already: another computer of theirs joins with the check code, approved on one of theirs. If somebody else used the pairing code: batolin hub user remove ${name}, then add them again`,
+      { in_use: n },
+    );
+  }
+  // Let in by a line's rules already: whoever used the code would reach its owner's seats at once,
+  // with nobody having looked whose computer it is (5.11 "放开").
+  const lines = linesOpenTo(db, `${LAN}:${name}`);
+  if (lines.length > 0) {
+    throw new ControlError(
+      "not_allowed",
+      `lan:${name} is let through in the rules of: ${lines.join(", ")}. A new code would let whoever uses it reach seats there. The owner of each line takes lan:${name} out of its rules first, and lets them in again once they are back`,
+      { why: "add_let_through", lines },
     );
   }
   return user;
@@ -112,7 +149,9 @@ export function checkUserAdd(
   params: Record<string, unknown>,
 ): UserAddParams {
   if (lanAdmin(db) !== by.user) {
-    throw new ControlError("not_allowed", "only the administrator adds accounts");
+    throw new ControlError("not_allowed", "only the administrator adds accounts", {
+      why: "admin_adds",
+    });
   }
   const { name, ...rest } = params;
   const extra = Object.keys(rest);
@@ -158,6 +197,7 @@ export function addUser(
   db.prepare(
     "UPDATE lan_pair_codes SET replaced = ? WHERE user_id = ? AND used IS NULL AND replaced IS NULL",
   ).run(now, user);
+  waitAgain(db, `${LAN}:${params.name}`);
   const { secret, code } = newSecretCode(fingerprint);
   db.prepare(
     "INSERT INTO lan_pair_codes (key_hash, user_id, created, expires, fingerprint) VALUES (?, ?, ?, ?, ?)",
@@ -291,6 +331,7 @@ export async function pairCodeGrant(
       }
       const user = takeCode(tx, { secret, fingerprint: o.fingerprint }, device.jkt, now);
       registerDeviceIn(tx, ops, { device: device.jkt, user, name, by: "pair_code", now });
+      forgetKnown(tx, device.jkt);
       try {
         if (currentConfirmKey(tx, device.jkt)?.thumbprint !== confirmKey) addConfirmKey(tx, change);
       } catch (err) {

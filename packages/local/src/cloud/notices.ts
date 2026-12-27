@@ -15,7 +15,15 @@
 // line shows (it can run the command line, or change the data directory).
 
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
-import type { CloudNotices, Notice, NoticeEvent, NoticeKey } from "../local/store/cloud-notices.ts";
+import type {
+  CloudNotices,
+  DeviceToAskOf,
+  Notice,
+  NoticeEvent,
+  NoticeInvite,
+  NoticeKey,
+  OpenedName,
+} from "../local/store/cloud-notices.ts";
 import type { RunEvent, Store } from "../local/store/store.ts";
 import { deviceNameProblem } from "./join.ts";
 
@@ -39,6 +47,8 @@ export const NOTICE_EVENTS: readonly NoticeEvent[] = [
   "invite.accepted",
   "invite.declined",
   "invite.expired",
+  "invite.opened",
+  "user.removed",
 ];
 
 /** To a LAN hub's administrator, of a code they gave: whose, and on which device (0053). */
@@ -88,11 +98,13 @@ export interface LineRemovedNotice extends Notice {
     owner: boolean;
     /** This user's devices that took part in it. */
     devices: string[];
+    /** Its owner, when the line went with their account (`because`: user_removed, 5.11). */
+    account?: string;
   };
 }
 
 function lineRemoved(f: Record<string, unknown>, seq: number, at: number): Notice | string {
-  const { line, version, proposal_id, by, owner, devices } = f;
+  const { line, version, proposal_id, by, owner, devices, because, account } = f;
   const why = (what: string) => `line.removed ${seq}: ${what}`;
   if (!isName(line)) return why("line is not a line name");
   if (typeof version !== "number" || !Number.isSafeInteger(version)) {
@@ -115,8 +127,41 @@ function lineRemoved(f: Record<string, unknown>, seq: number, at: number): Notic
     proposal_id,
     owner,
     devices: devices as string[],
+    ...(because === "user_removed" && typeof account === "string" && LOCAL_ACCOUNT.test(account)
+      ? { account }
+      : {}),
   };
   return { seq, event: "line.removed", at, device_name: by, method: null, removed };
+}
+
+const CHECK_CODE = /^[0-9A-Z]{5}-[0-9A-Z]{5}$/;
+
+/** Devices to ask their person of, each checked; those that are not so are left out. */
+export function devicesToAskOf(v: unknown): DeviceToAskOf[] {
+  return (Array.isArray(v) ? v : []).flatMap((d: Record<string, unknown> | null) => {
+    const { device_name: name, check_code: code } = d ?? {};
+    return typeof name === "string" &&
+      deviceNameProblem(name, "en") === null &&
+      typeof code === "string" &&
+      CHECK_CODE.test(code)
+      ? [{ device_name: name, check_code: code }]
+      : [];
+  });
+}
+
+/** What an invite.accepted says was opened; nothing of a hub that does not say, or not so. */
+function openedOf(f: Record<string, unknown>): Partial<NoticeInvite> {
+  const { opens, match, devices, until } = f;
+  if (opens !== "now" && opens !== "waiting") return {};
+  const names = (Array.isArray(match) ? match : []).flatMap((m: unknown): OpenedName[] => {
+    const prefix = (m as { prefix?: unknown } | null)?.prefix;
+    return isName(m) ? [m] : isName(prefix) ? [{ prefix }] : [];
+  });
+  return {
+    ...{ opens, match: names },
+    ...(opens === "waiting" ? { devices: devicesToAskOf(devices) } : {}),
+    ...(opens === "waiting" && Number.isSafeInteger(until) ? { until: until as number } : {}),
+  };
 }
 
 /** A notice from its frame (an event, or an item of hello's notices), or why it is not one. */
@@ -141,8 +186,21 @@ export function parseNotice(f: Record<string, unknown>): Notice | string {
     if (typeof account !== "string" || !LOCAL_ACCOUNT.test(account)) {
       return `${event} ${seq}: account is not a local account`;
     }
-    const about = { invite: { line, account } };
+    const about = { invite: { line, account, ...openedOf(f) } };
     return { seq, event: event as NoticeEvent, at, device_name: null, method: null, ...about };
+  }
+  if (event === "user.removed") {
+    const { account, lines, by } = f;
+    if (typeof account !== "string" || !LOCAL_ACCOUNT.test(account)) {
+      return `${event} ${seq}: account is not a local account`;
+    }
+    if (lines !== null && (!Array.isArray(lines) || !lines.every(isName))) {
+      return `${event} ${seq}: lines is not a list of lines, nor null`;
+    }
+    if (by !== null && (typeof by !== "string" || deviceNameProblem(by, "en") !== null)) {
+      return `${event} ${seq}: by is not a device name, nor null`;
+    }
+    return { seq, event, at, device_name: null, method: by, account: { account, lines } };
   }
   if (CODE_EVENTS.includes(event)) {
     const { account, device_name: device, check_code } = f;
@@ -152,7 +210,7 @@ export function parseNotice(f: Record<string, unknown>): Notice | string {
     if (typeof device !== "string" || deviceNameProblem(device, "en") !== null) {
       return `${event} ${seq}: device_name is not a device name`;
     }
-    if (typeof check_code !== "string" || !/^[0-9A-Z]{5}-[0-9A-Z]{5}$/.test(check_code)) {
+    if (typeof check_code !== "string" || !CHECK_CODE.test(check_code)) {
       return `${event} ${seq}: check_code is not one`;
     }
     const pairing = { account, check_code };
@@ -362,8 +420,8 @@ export class NoticeKeeper {
 
 /** What is kept of a line.removed notice: not the devices, which are of no use later. */
 function keptRemoved(n: Notice): Notice {
-  const { line, own } = (n as LineRemovedNotice).removed;
-  return { ...n, removed: { line, own } };
+  const { line, own, account } = (n as LineRemovedNotice).removed;
+  return { ...n, removed: { line, own, ...(account === undefined ? {} : { account }) } };
 }
 
 /** A notice as the run log records it (4.14 `notice`): action, device and reason. */
@@ -394,9 +452,16 @@ export interface HelloNotice {
   line?: string;
   /** confirm_key.added: by a reset code. */
   how?: string;
-  /** CODE_EVENTS: whose account, and the device's check code. */
+  /** CODE_EVENTS, user.removed: whose account; line.removed: its owner's, removed. The check code. */
   account?: string;
   check_code?: string;
+  /** user.removed (NoticeAccount). */
+  lines?: string[] | null;
+  /** invite.accepted (NoticeInvite). */
+  opens?: string;
+  match?: OpenedName[];
+  devices?: DeviceToAskOf[];
+  until?: number;
 }
 
 /**
@@ -418,7 +483,13 @@ export function helloNotices(
         device: n.device_name,
         reason: n.method,
         ...n.key,
-        ...(n.removed === undefined ? {} : { line: n.removed.line }),
+        ...(n.removed === undefined
+          ? {}
+          : {
+              line: n.removed.line,
+              ...(n.removed.account === undefined ? {} : { account: n.removed.account }),
+            }),
+        ...n.account,
         ...n.pairing,
         ...n.invite,
         // Done on this device: the command line does not warn of it (5.11).

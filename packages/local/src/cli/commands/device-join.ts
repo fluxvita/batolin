@@ -9,7 +9,7 @@
 import { unlinkSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
-import { AbortedError, RequestError } from "../../client.ts";
+import { RequestError } from "../../client.ts";
 import { CloudAddressError, cloudAddress } from "../../cloud/address.ts";
 import {
   abortableSleep,
@@ -53,6 +53,7 @@ import { waiting } from "../waiting.ts";
 import { inARow, type Language } from "../words/catalogue.ts";
 import { type JoinWords, joinWords } from "../words/device-join.ts";
 import { menuWords } from "../words/menu.ts";
+import { askAboutInvites } from "./invites.ts";
 
 /** How long to wait for the local process to connect, by default (seconds). */
 export const CONNECT_WAIT_S = 60;
@@ -423,6 +424,8 @@ async function joinLanCommand(
   const into = account ?? (ctx.json ? "lan:<name>" : null);
   const already = rejoin ? null : joinedAlready(home, origin, into, language);
   let joined: LanJoined;
+  // Of this command alone: what they may confirm right after with it (askAboutInvites).
+  let passphrase: string | null = null;
   if (already !== null) {
     joined = already;
   } else {
@@ -433,6 +436,7 @@ async function joinLanCommand(
       ctx.stderr.write(`batolin: ${say("nothing_sent")}\n`);
       return EXIT.ok;
     }
+    passphrase = key.passphrase;
     let approved = false;
     try {
       if (pair !== null && pin !== null) {
@@ -511,6 +515,10 @@ async function joinLanCommand(
         ...(own === null ? [] : pairedLines(account ?? "", checked ?? "", own, w.out)),
       ].join("\n"),
   );
+  if (pair !== null && passphrase !== null) {
+    const terminal = tty && values["passphrase-file"] === undefined;
+    await askAboutInvites(ctx, passphrase, { terminal, language });
+  }
   return EXIT.ok;
 }
 
@@ -574,7 +582,7 @@ async function confirmKeyFor(
   dir: string,
   file: string | undefined,
   language: Language,
-): Promise<{ jwk: PublicJwk; made: boolean } | null> {
+): Promise<{ jwk: PublicJwk; made: boolean; passphrase: string } | null> {
   const say = joinWords(language);
   let had: ReturnType<typeof readConfirmKey>;
   try {
@@ -607,7 +615,7 @@ async function confirmKeyFor(
       }
       throw e;
     }
-    return { jwk: had.public_jwk, made: false };
+    return { jwk: had.public_jwk, made: false, passphrase };
   }
   const passphrase = await askPassphrase(ctx, {
     language,
@@ -620,7 +628,7 @@ async function confirmKeyFor(
   const problem = passphraseProblem(passphrase, language);
   if (problem !== null) throw new UsageError(problem);
   try {
-    return { jwk: createConfirmKey(dir, passphrase), made: true };
+    return { jwk: createConfirmKey(dir, passphrase), made: true, passphrase };
   } catch (e) {
     if (e instanceof ConfirmKeyError) {
       throw new RequestError({ code: "bad_request", message: e.message });

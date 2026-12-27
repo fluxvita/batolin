@@ -18,10 +18,11 @@ import { checkCode } from "../hub/device/register.ts";
 import { type RulesChange, rulesChanges } from "../hub/proposals/rules-diff.ts";
 import { isDefaultRules } from "../local/line-files.ts";
 import { quoted } from "../names.ts";
-import { invitePage } from "./invite-page.ts";
+import { invitePage, unknownDevices } from "./invite-page.ts";
 import { nameLines, short as shortName } from "./names.ts";
 import { personTime } from "./person-time.ts";
 import { visible } from "./picker.ts";
+import { userRemovePage } from "./user-remove-page.ts";
 import { inARow, type Language } from "./words/catalogue.ts";
 import { type PageWords, pageWords } from "./words/confirm-page.ts";
 
@@ -51,6 +52,7 @@ export interface Draw {
   json: (v: unknown) => string;
   /** Names of fixed syntax, one after the other. */
   row: (names: readonly string[]) => string;
+  language: Language;
 }
 
 function drawIn(language: Language): Draw {
@@ -66,6 +68,7 @@ function drawIn(language: Language): Draw {
     line: (v) => (isName(v) ? quoted(v) : short(v)),
     json,
     row: (names) => inARow(names, language),
+    language,
   };
 }
 
@@ -181,16 +184,27 @@ export function confirmPage(content: Record<string, unknown>, language: Language
     case "invite.create":
     case "invite.accept":
     case "invite.revoke":
+    case "invite.open":
       lines.push(...invitePage(kind, content, draw));
       break;
-    case "user.add":
+    case "user.add": {
+      const along = params["invite"] as Record<string, unknown> | undefined;
+      if (along !== undefined) lines.push(`  ${say("both_account")}`);
       lines.push(
         `  ${say("add_user", { account: `lan:${text(params["name"])}` })}`,
         `  ${say("add_user_code")}`,
         `  ${say("add_user_first")}`,
         ...neverConnectedLines(params["never_connected"], say),
       );
+      if (along !== undefined) {
+        // None of theirs is there yet: those that never connected go before it is made.
+        const bind = `lan:${String(params["name"])}`;
+        const whole = { ...along, bind, has_device: false, devices: [] };
+        lines.push("", `  ${say("both_invite")}`);
+        lines.push(...invitePage("invite.create", { ...content, params: whole }, draw));
+      }
       break;
+    }
     case "user.reset": {
       const devices = Array.isArray(params["devices"]) ? params["devices"] : [];
       const account = `lan:${text(params["name"])}`;
@@ -203,11 +217,14 @@ export function confirmPage(content: Record<string, unknown>, language: Language
           ...nameLines(say("device_name"), d.device_name),
           `  ${say("its_check_code", { code: text(checkCode(String(d.device))) })}`,
         ]),
-        `  ${say("reset_unknown")}`,
+        `  ${say("reset_unknown", { name: text(params["name"]) })}`,
         `  ${say("reset_told")}`,
       );
       break;
     }
+    case "user.remove":
+      lines.push(...userRemovePage(params, draw));
+      break;
     case "device.revoke":
       lines.push(
         `  ${say("revoke")}`,
@@ -261,6 +278,9 @@ export function confirmSummary(content: Record<string, unknown>, language: Langu
   const params = (content["params"] ?? {}) as Record<string, unknown>;
   if (content["kind"] === "line.remove") {
     return say("summary_remove", { ...which, line: line(params["line"]) });
+  }
+  if (content["kind"] === "user.remove") {
+    return say("summary_remove_user", { ...which, account: `lan:${text(params["name"])}` });
   }
   if (content["kind"] !== "line.rules") return say("summary", which);
   try {
@@ -481,6 +501,7 @@ function rulesLines(draw: Draw, params: Record<string, unknown>): string[] {
   if (changes.other.length > 0) {
     lines.push(`  ${say("other_changes")}`, ...changes.other.map(show));
   }
+  lines.push(...unknownDevices(params["unknown_devices_shown"], draw));
   const given = params["names_released"];
   const released = Array.isArray(given) ? (given as Record<string, unknown>[]) : [];
   return [...lines, ...releasedLines(draw, released), ...fullTexts(draw, params)];

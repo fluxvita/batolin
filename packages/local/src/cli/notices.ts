@@ -12,16 +12,26 @@ import { readConfirmKey } from "../confirm-key.ts";
 import { thumbprint } from "../hub/jws.ts";
 import { inCurly } from "../names.ts";
 import type { Language } from "./language.ts";
-import { ours } from "./words/catalogue.ts";
+import { acceptedWaits, namesOpened } from "./opened.ts";
+import { inARow, ours } from "./words/catalogue.ts";
 import { noticeWords } from "./words/notices.ts";
 
 type Said = Record<"device" | "by" | "line" | "typed" | "reason" | "account" | "code", string> & {
   lan: boolean;
+  /** The notice as it came. */
+  notice: Record<string, unknown>;
 };
 
 /** What each notice says; null for one this command does not know. */
-function saysOf(action: string, n: Said, say: ReturnType<typeof noticeWords>): string | null {
+function saysOf(
+  action: string,
+  n: Said,
+  say: ReturnType<typeof noticeWords>,
+  language: Language,
+): string | null {
   const { device, by, line, lan } = n;
+  // As it is typed.
+  const name = n.account.replace(/^lan:/, "");
   switch (action) {
     case "passkey.added":
       return say("passkey_added");
@@ -45,13 +55,11 @@ function saysOf(action: string, n: Said, say: ReturnType<typeof noticeWords>): s
     }
     // The administrator's, of the codes they gave (0053).
     case "pair_code.used":
-      return say("pair_used", { account: n.account, device, code: n.code });
+      return say("pair_used", { account: n.account, device, code: n.code, name });
     case "reset_code.used":
       return say("reset_used", { account: n.account, device, code: n.code });
-    case "reset_code.spoilt": {
-      const name = n.account.replace(/^lan:/, "");
+    case "reset_code.spoilt":
       return say("reset_spoilt", { account: n.account, device, code: n.code, name });
-    }
     case "confirm_key.added":
       return say("key_added", { device, by: ours(by) });
     case "confirm_key.revoked":
@@ -61,19 +69,43 @@ function saysOf(action: string, n: Said, say: ReturnType<typeof noticeWords>): s
         ? say("user_reset", { by: ours(say("on_hub")) })
         : say("user_reset_by", { by: ours(by) });
     case "line.removed":
+      if (n.account !== "") return say("line_with_owner", { line, account: n.account });
       return device === "" ? say("line_by_owner", { line }) : say("line_removed", { line, device });
+    case "user.removed": {
+      const { lines } = n.notice;
+      if (!Array.isArray(lines)) return say("user_removed", { account: n.account, by: ours(by) });
+      // To an owner of lines it took part in.
+      const names = inARow(lines.map(plain), language);
+      return say("user_left", { account: n.account, lines: names });
+    }
     default:
-      return inviteSaid(action, n, say);
+      return inviteSaid(action, n, say, language);
   }
 }
 
 /** Of invitations (5.11 "邀请"): the other person's account, and the line, as it is typed. */
-function inviteSaid(action: string, n: Said, say: ReturnType<typeof noticeWords>): string | null {
-  const { account, typed: line } = n;
+function inviteSaid(
+  action: string,
+  n: Said,
+  say: ReturnType<typeof noticeWords>,
+  language: Language,
+): string | null {
+  const { account, typed: line, notice } = n;
   switch (action) {
     case "invite.waiting":
       return say("invite_waiting", { account, line });
+    case "invite.opened":
+      return say("invite_opened", { account, line });
     case "invite.accepted":
+      if (notice["opens"] === "waiting") {
+        const devices = Array.isArray(notice["devices"]) ? notice["devices"] : [];
+        const until = notice["until"] as number | undefined;
+        return acceptedWaits(line, account, devices, until, language);
+      }
+      if (notice["opens"] === "now") {
+        const names = namesOpened(notice["match"], language);
+        return say("invite_accepted_open", { account, line, names });
+      }
       return say("invite_accepted", { account, line });
     case "invite.declined":
       return say("invite_declined", { account, line });
@@ -83,8 +115,15 @@ function inviteSaid(action: string, n: Said, say: ReturnType<typeof noticeWords>
       return null;
   }
 }
-const ofInvite = (n: Record<string, unknown>) =>
-  /^invite\.(?:waiting|accepted|declined|expired)$/.test(plain(n["action"]));
+/** Something done on another person's account, or by them, not on this person's own. */
+const ofAnother = (n: Record<string, unknown>) =>
+  ofOthers(n) ||
+  /^(?:pair_code\.used|reset_code\.(?:used|spoilt))$/.test(plain(n["action"])) ||
+  (n["action"] === "line.removed" && plain(n["account"]) !== "");
+/** Of others, and nothing done to the person's own account. */
+const ofOthers = (n: Record<string, unknown>) =>
+  (n["action"] === "user.removed" && Array.isArray(n["lines"])) ||
+  /^invite\.(?:waiting|opened|accepted|declined|expired)$/.test(plain(n["action"]));
 
 /** Text without characters that are not seen as they are (as device names): nothing a
  * terminal would act on, nothing hidden. */
@@ -171,13 +210,15 @@ export function noticesText(
         account: plain(n["account"]),
         code: plain(n["check_code"]),
         lan,
+        notice: n,
       },
       say,
+      language,
     );
     return `batolin: !! ${at}: ${what ?? say("unknown", { action })}`;
   });
-  // An invitation is nothing done to the account: no warning goes with it.
-  if (notices.every(ofInvite)) {
+  // Another person's: what to do is said with it, and revoking there is not one's own.
+  if (notices.every(ofAnother)) {
     return [`batolin: !! ${say("from_hub_plain")}`, ...lines, ""].join("\n");
   }
   return [

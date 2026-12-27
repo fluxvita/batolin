@@ -70,6 +70,7 @@ function device(t: TestContext, o: { joined?: boolean } = {}) {
       signal: new AbortController().signal,
       json: true,
       inHostSession: async () => false,
+      language: async () => "en" as const,
       connect: async () => {
         throw new Error("not used");
       },

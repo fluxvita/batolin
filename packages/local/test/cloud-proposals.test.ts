@@ -559,6 +559,39 @@ describe("cloud.control (4.14, 5.11)", () => {
     assert.deepEqual(await run(revoke, "proposal.confirm", "confirmed"), []);
   });
 
+  // Fails if a refusal's word or count is lost on the way to the command, which then says the hub's
+  // English to whoever reads Chinese; or if anything else of it, or one that is not as it should be,
+  // is let through.
+  it("a refusal: its in_use, why and lines, each as it should be, and nothing else", async (t) => {
+    const r = rig(t, { mode: "lan" });
+    const refusal = async (more: Record<string, unknown>) => {
+      r.replies.push({
+        frame: { ok: false, error: { code: "not_allowed", message: "no", ...more } },
+      });
+      try {
+        await r.call("cloud.propose", { kind: "user.add", params: { name: "bob" } });
+      } catch (err) {
+        if (err instanceof ProtocolError) return [err.code, err.message, err.extra];
+        throw err;
+      }
+      return "not refused";
+    };
+    const good = { in_use: 0, why: "add_let_through", lines: ["ops", "team"] };
+    assert.deepEqual(await refusal({ ...good, other: "x" }), ["not_allowed", "no", good]);
+    for (const bad of [
+      { in_use: -1 },
+      { in_use: 1.5 },
+      { in_use: "2" },
+      { why: "No Such" },
+      { why: "\u001b[2J" },
+      { why: "a".repeat(41) },
+      { why: 7 },
+      { lines: "ops" },
+      { lines: ["ops", "not a name\u001b"] },
+    ])
+      assert.deepEqual(await refusal(bad), ["not_allowed", "no", {}], JSON.stringify(bad));
+  });
+
   // Fails if what is counted as waiting for this device is not told of a decision made through here,
   // or is told of one the hub refused, or of a proposal only shown.
   it("a decision made through here: told, with the state the hub gives", async (t) => {

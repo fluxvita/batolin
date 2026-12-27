@@ -352,7 +352,7 @@ export const zh: Chinese<typeof en> = {
   pair_no_answer: ["4e2086ed", "中枢没有回应（{why}）。再执行一次这条命令"],
   pair_used: [
     "15ead959",
-    "注意：已经有人用这个配对码加入了。如果不是你在另一台电脑上用的，马上告诉中枢的管理员：用了它的人拿到了你的账号",
+    "注意：这个配对码已经有人用过了。不是你在另一台电脑上用的话，马上告诉中枢的管理员：用它的人现在占着你的账号",
   ],
   pair_expired: [
     "4d80a5fa",
@@ -361,7 +361,7 @@ export const zh: Chinese<typeof en> = {
   pair_refused: ["d07d1ad6", "中枢没有接受这个配对码（{why}）"],
   paired: [
     "cc60ba6f",
-    "这台电脑现在属于 {account}。把它的核对码 {code} 告诉管理员，让对方知道加入的是你（再看用 batolin device list）。",
+    "这台电脑现在属于 {account}。把它的核对码 {code} 告诉管理员，好确认加入的是你（以后再看：batolin device list）。",
   ],
   paired_only: ["204c32fc", "这个账号只有这一台电脑。"],
   paired_others: ["5c37da7a", "这个账号还有别的电脑：{devices}。有你不认识的，马上告诉管理员。"],
