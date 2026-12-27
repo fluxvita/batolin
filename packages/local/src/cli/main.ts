@@ -351,6 +351,8 @@ export async function main(
         (say) =>
           Client.connect({
             client: { kind: "cli", version: VERSION },
+            // Where a person sees them: not a script's standard error, which nobody may read.
+            notices: (io.stderr as { isTTY?: boolean }).isTTY === true,
             env: io.env,
             autospawn: options.autospawn ?? true,
             stoppingWaitMs: options.stoppingWaitMs ?? LOCAL_STOP_WAIT_MS,

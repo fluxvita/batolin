@@ -1448,10 +1448,11 @@ export class LocalProcess {
             this.callers.origin(conn),
           ),
         // 4.14: an operator's hello reply carries the cloud's notices not shown yet (5.10);
-        // a session's does not, so that they are left for the person. A guardrail.
+        // a session's does not, so that they are left for the person, nor one that says it shows
+        // them to nobody. An earlier client does not say, and is given them. A guardrail.
         helloExtra: (caller, conn) => {
           const extra =
-            caller.kind !== "operator" || store === null
+            caller.kind !== "operator" || store === null || conn.hello?.client.notices === false
               ? null
               : helloNotices(store.cloudNotices, this.cloud?.deviceId() ?? null);
           // 4.14 `line`, `line_from`; `lines` when it is the default one for want of knowing the

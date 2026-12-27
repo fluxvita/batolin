@@ -103,7 +103,9 @@ describe("a person off a line, one of the owner's computers with an earlier bato
     await on();
     await laptop.ok(["line", "leave", "team"], { answers: MINE });
     await all.wait("box is told", async () =>
-      /lan:alice left your line/.test((await box.ok(["line", "ls"])).stderr) ? true : null,
+      /lan:alice left your line/.test((await box.ok(["line", "ls"], { answers: [] })).stderr)
+        ? true
+        : null,
     );
     // A later notice it knows: there, so the one before did not hold it up.
     await box.ok(["line", "init", "later"]);

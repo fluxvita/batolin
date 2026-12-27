@@ -87,7 +87,7 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     assert.match(accepted.stdout, /you take part in team, with this computer.*team:alice-<name>/s);
     assert.deepEqual(await linesOf(laptop), ["team"]);
     await all.wait("the owner is told", async () => {
-      const { stderr } = await box.ok(["invite", "ls"]);
+      const { stderr } = await box.ok(["invite", "ls"], { answers: [] });
       return stderr.includes("lan:alice accepted your invitation to team") ? true : null;
     });
 
@@ -502,7 +502,7 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     /** `d`'s person is told `what`, before any command's own output. */
     const told = (d: Device, what: RegExp) =>
       all.wait(`${d.name} is told`, async () =>
-        what.test((await d.ok(["line", "ls"])).stderr) ? true : null,
+        what.test((await d.ok(["line", "ls"], { answers: [] })).stderr) ? true : null,
       );
 
     const first = await on();
@@ -515,6 +515,10 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     assert.deepEqual(await linesOf(laptop), ["team"], "Enter alone: nothing");
     const taken = await box.ok(["collaborator", "rm", "team", "alice"], { answers: MINE });
     assert.match(taken.stdout, /lan:alice is off the line team\n$/);
+    // Not to a command that nobody watches, however often it runs: kept for one in a terminal.
+    for (const c of [["status"], ["line", "ls", "--json"], ["status"]]) {
+      assert.doesNotMatch((await laptop.ok(c)).stderr, /took you off/);
+    }
     await told(laptop, /lan:julian took you off the line “team”/);
     await off(first, kept);
     assert.match((await laptop.ok(["line", "keep", "team"])).stdout, /team stays/);
@@ -640,7 +644,9 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     const none = await laptop.cli(["invite", "accept", "team"], { answers: [] });
     assert.match(none.stderr, /there is no invitation to team for you: batolin invite ls/);
     await all.wait("the owner is told", async () =>
-      (await box.ok(["invite", "ls"])).stderr.includes("lan:alice declined your invitation to team")
+      (await box.ok(["invite", "ls"], { answers: [] })).stderr.includes(
+        "lan:alice declined your invitation to team",
+      )
         ? true
         : null,
     );
@@ -738,7 +744,9 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     await all.wait("no proposal waits there", async () =>
       /waits? for this device's confirm/.test((await tablet.ok(["status"])).stdout) ? null : true,
     );
-    assert.ok(!(await box.ok(["invite", "ls"])).stderr.includes("lan:bob declined"));
+    assert.ok(
+      !(await box.ok(["invite", "ls"], { answers: [] })).stderr.includes("lan:bob declined"),
+    );
     all.done();
   });
 
