@@ -1,0 +1,31 @@
+== left
+batolin（12 月 26 日 18:52）：这个会话叫 team:dev，但它不是席位。它在 12 月 26 日离开了，席位还在。这个会话收不到消息，也发不出。
+(For the agent: do not join by yourself. When the seat is needed, ask first. Yes: batolin join team:dev. No: batolin leave. Whether this still holds: batolin status.)
+
+== left, one message waits
+batolin（12 月 26 日 18:52）：这个会话叫 team:dev，但它不是席位。它在 12 月 26 日离开了，席位还在，有 1 条消息在等。这个会话收不到消息，也发不出。
+(For the agent: do not join by yourself. When the seat is needed, ask first. Yes: batolin join team:dev. No: batolin leave. Whether this still holds: batolin status.)
+
+== left, two wait, no day known
+batolin（12 月 26 日 18:52）：这个会话叫 team:dev，但它不是席位。它离开了，席位还在，有 2 条消息在等。这个会话收不到消息，也发不出。
+(For the agent: do not join by yourself. When the seat is needed, ask first. Yes: batolin join team:dev. No: batolin leave. Whether this still holds: batolin status.)
+
+== left, another is it
+batolin（12 月 26 日 18:52）：这个会话叫 team:dev，但它不是席位。它在 12 月 26 日离开了，席位是别的会话的。这个会话收不到消息，也发不出。
+(For the agent: do not join by yourself. When the seat is needed, ask first. Yes: batolin join team:dev (it then waits for the seat). No: batolin leave. Whether this still holds: batolin status.)
+
+== removed
+batolin（12 月 26 日 18:52）：这个会话叫 team:dev，但它不是席位。席位在 12 月 26 日删掉了。这个会话收不到消息，也发不出。
+(For the agent: do not join by yourself. When the seat is needed, ask first (what waited for the old one is gone). Yes: batolin join team:dev. No: batolin leave. Whether this still holds: batolin status.)
+
+== removed, another is it
+batolin（12 月 26 日 18:52）：这个会话叫 team:dev，但它不是席位。席位在 12 月 26 日删掉了，这个席位是别的会话的。这个会话收不到消息，也发不出。
+(For the agent: do not join by yourself. When the seat is needed, ask first. Yes: batolin join team:dev (it then waits for the seat). No: batolin leave. Whether this still holds: batolin status.)
+
+== given to another
+batolin（12 月 26 日 18:52）：这个会话叫 team:dev，但它不是席位。席位在 12 月 26 日给了别的会话。这个会话收不到消息，也发不出。
+(For the agent: do not join by yourself. When the seat is needed, ask first. Yes: batolin join team:dev (it then waits for the seat). No: batolin leave. Whether this still holds: batolin status.)
+
+== given to another once, free now
+batolin（12 月 26 日 18:52）：这个会话叫 team:dev，但它不是席位。席位给过别的会话，席位空着。这个会话收不到消息，也发不出。
+(For the agent: do not join by yourself. When the seat is needed, ask first. Yes: batolin join team:dev. No: batolin leave. Whether this still holds: batolin status.)
