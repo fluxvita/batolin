@@ -549,7 +549,8 @@ describe("client (4.14)", () => {
   });
 
   // Fails if hello does not carry the client kind, this process's pid by default, and only the
-  // fields given (the library never reads BATOLIN_CREDENTIAL itself).
+  // fields given (the library never reads BATOLIN_CREDENTIAL itself); or if it says that it shows
+  // the person the hub's notices without being told so: they would be taken, and never read (#1003).
   it("sends hello with the given fields and this process's pid", async (t) => {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), "bl-p-")));
     t.after(() => removeTree(dir));
@@ -574,9 +575,12 @@ describe("client (4.14)", () => {
     (
       await connect(dir, { autospawn: false, pid: null, client: { kind: "hook", version: "9" } })
     ).close();
+    (await connect(dir, { autospawn: false, pid: null, notices: true })).close();
+    const quiet = { notices: false };
     assert.deepEqual(seen, [
-      { op: "hello", v: 1, client: { kind: "test" }, pid: process.pid, line: "ops" },
-      { op: "hello", v: 1, client: { kind: "hook", version: "9" } },
+      { op: "hello", v: 1, client: { kind: "test", ...quiet }, pid: process.pid, line: "ops" },
+      { op: "hello", v: 1, client: { kind: "hook", version: "9", ...quiet } },
+      { op: "hello", v: 1, client: { kind: "test", notices: true } },
     ]);
   });
 });
