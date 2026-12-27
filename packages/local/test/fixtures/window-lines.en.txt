@@ -1,8 +1,8 @@
 # confirm a new device en, 60 columns
 Proposal pppppppppppppppppppppp: device.approve             |
   a new device asks to join lan:alice; compare the check    |
-      code (asked for at 2027-01-15 08:00, open until       |
-      2027-01-15 08:15)                                     |
+      code (asked for at 2026-01-15 08:00, open until       |
+      2026-01-15 08:15)                                     |
   approve it into your account                              |
   the name it gives itself:                                 |
   │ "mini"                                                  |
@@ -14,8 +14,8 @@ Proposal pppppppppppppppppppppp: device.approve             |
 
 # confirm a device with a long name, one that tries to pass for the page en, 60 columns
 Proposal pppppppppppppppppppppp: device.revoke              |
-  proposed by lan:alice, asked for at 2027-01-15 08:00,     |
-      open until 2027-01-15 08:15                           |
+  proposed by lan:alice, asked for at 2026-01-15 08:00,     |
+      open until 2026-01-15 08:15                           |
   on the device named:                                      |
   │ "laptop"                                                |
   revoke a device, for good:                                |
@@ -30,8 +30,8 @@ Proposal pppppppppppppppppppppp: device.revoke              |
 
 # confirm a person added and invited at the same time en, 60 columns
 Proposal pppppppppppppppppppppp: user.add                   |
-  proposed by lan:alice, asked for at 2027-01-15 08:00,     |
-      open until 2027-01-15 08:15                           |
+  proposed by lan:alice, asked for at 2026-01-15 08:00,     |
+      open until 2026-01-15 08:15                           |
   on the device named:                                      |
   │ "laptop"                                                |
   FIRST, the account:                                       |
@@ -45,7 +45,7 @@ Proposal pppppppppppppppppppppp: user.add                   |
   AND, at the same time, the invitation:                    |
   invite lan:bob to the line "team"                         |
   their seats there get names that begin with "bob-"        |
-  they accept it on their own computer, until 2027-01-16    |
+  they accept it on their own computer, until 2026-01-16    |
       08:00                                                 |
   once they accept, you see their seats on this line, by    |
       name and state; their seats and yours still cannot    |
@@ -55,8 +55,8 @@ Proposal pppppppppppppppppppppp: user.add                   |
 
 # confirm names widened en, 60 columns
 Proposal pppppppppppppppppppppp: line.rules                 |
-  proposed by lan:alice, asked for at 2027-01-15 08:00,     |
-      open until 2027-01-15 08:15                           |
+  proposed by lan:alice, asked for at 2026-01-15 08:00,     |
+      open until 2026-01-15 08:15                           |
   on the device named:                                      |
   │ "laptop"                                                |
   change the rules of line "team"                           |
@@ -69,13 +69,13 @@ Proposal pppppppppppppppppppppp: line.rules                 |
 
 # confirm somebody invited with computers nobody has checked, seats opened that do not wake en, 60 columns
 Proposal pppppppppppppppppppppp: invite.create              |
-  proposed by lan:alice, asked for at 2027-01-15 08:00,     |
-      open until 2027-01-15 08:15                           |
+  proposed by lan:alice, asked for at 2026-01-15 08:00,     |
+      open until 2026-01-15 08:15                           |
   on the device named:                                      |
   │ "laptop"                                                |
   invite lan:bob to the line "team"                         |
   their seats there get names that begin with "bob-"        |
-  they accept it on their own computer, until 2027-01-16    |
+  they accept it on their own computer, until 2026-01-16    |
       08:00                                                 |
   once they accept, you see their seats on this line, by    |
       name and state                                        |
@@ -90,15 +90,15 @@ Proposal pppppppppppppppppppppp: invite.create              |
       computer show the same check code?                    |
   device name:                                              |
   │ "mini"                                                  |
-  its check code: 0G842-10G84, joined at 2027-01-15 05:13   |
+  its check code: 0G842-10G84, joined at 2026-01-15 05:13   |
   another code, or a computer they do not know: somebody    |
       else may have used their pairing code. Do not confirm,|
       and tell this hub's administrator                     |
 
 # confirm a person removed, with lines, on lines of others, whose name is kept en, 60 columns
 Proposal pppppppppppppppppppppp: user.remove                |
-  proposed by lan:alice, asked for at 2027-01-15 08:00,     |
-      open until 2027-01-15 08:15                           |
+  proposed by lan:alice, asked for at 2026-01-15 08:00,     |
+      open until 2026-01-15 08:15                           |
   on the device named:                                      |
   │ "laptop"                                                |
   FOR GOOD: remove the account lan:bob from this LAN        |
@@ -125,8 +125,8 @@ Proposal pppppppppppppppppppppp: user.remove                |
 
 # confirm rules that may give more en, 60 columns
 Proposal pppppppppppppppppppppp: line.rules                 |
-  proposed by lan:alice, asked for at 2027-01-15 08:00,     |
-      open until 2027-01-15 08:15                           |
+  proposed by lan:alice, asked for at 2026-01-15 08:00,     |
+      open until 2026-01-15 08:15                           |
   on the device named:                                      |
   │ "laptop"                                                |
   change the rules of line "team"                           |
@@ -241,7 +241,7 @@ What it costs                                               |
 # confirm a new device en, 80 columns
 Proposal pppppppppppppppppppppp: device.approve                                 |
   a new device asks to join lan:alice; compare the check code (asked for at     |
-      2027-01-15 08:00, open until 2027-01-15 08:15)                            |
+      2026-01-15 08:00, open until 2026-01-15 08:15)                            |
   approve it into your account                                                  |
   the name it gives itself:                                                     |
   │ "mini"                                                                      |
@@ -251,8 +251,8 @@ Proposal pppppppppppppppppppppp: device.approve                                 
 
 # confirm a device with a long name, one that tries to pass for the page en, 80 columns
 Proposal pppppppppppppppppppppp: device.revoke                                  |
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until              |
-      2027-01-15 08:15                                                          |
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until              |
+      2026-01-15 08:15                                                          |
   on the device named:                                                          |
   │ "laptop"                                                                    |
   revoke a device, for good:                                                    |
@@ -267,8 +267,8 @@ Proposal pppppppppppppppppppppp: device.revoke                                  
 
 # confirm a person added and invited at the same time en, 80 columns
 Proposal pppppppppppppppppppppp: user.add                                       |
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until              |
-      2027-01-15 08:15                                                          |
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until              |
+      2026-01-15 08:15                                                          |
   on the device named:                                                          |
   │ "laptop"                                                                    |
   FIRST, the account:                                                           |
@@ -282,7 +282,7 @@ Proposal pppppppppppppppppppppp: user.add                                       
   AND, at the same time, the invitation:                                        |
   invite lan:bob to the line "team"                                             |
   their seats there get names that begin with "bob-"                            |
-  they accept it on their own computer, until 2027-01-16 08:00                  |
+  they accept it on their own computer, until 2026-01-16 08:00                  |
   once they accept, you see their seats on this line, by name and state;        |
       their seats and yours still cannot write to each other                    |
   lan:bob has no device yet: they see the invitation once their first one       |
@@ -290,8 +290,8 @@ Proposal pppppppppppppppppppppp: user.add                                       
 
 # confirm names widened en, 80 columns
 Proposal pppppppppppppppppppppp: line.rules                                     |
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until              |
-      2027-01-15 08:15                                                          |
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until              |
+      2026-01-15 08:15                                                          |
   on the device named:                                                          |
   │ "laptop"                                                                    |
   change the rules of line "team"                                               |
@@ -304,13 +304,13 @@ Proposal pppppppppppppppppppppp: line.rules                                     
 
 # confirm somebody invited with computers nobody has checked, seats opened that do not wake en, 80 columns
 Proposal pppppppppppppppppppppp: invite.create                                  |
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until              |
-      2027-01-15 08:15                                                          |
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until              |
+      2026-01-15 08:15                                                          |
   on the device named:                                                          |
   │ "laptop"                                                                    |
   invite lan:bob to the line "team"                                             |
   their seats there get names that begin with "bob-"                            |
-  they accept it on their own computer, until 2027-01-16 08:00                  |
+  they accept it on their own computer, until 2026-01-16 08:00                  |
   once they accept, you see their seats on this line, by name and state         |
   once they accept, these seats of yours and all of theirs can write to each    |
       other: api                                                                |
@@ -321,14 +321,14 @@ Proposal pppppppppppppppppppppp: invite.create                                  
       computer show the same check code?                                        |
   device name:                                                                  |
   │ "mini"                                                                      |
-  its check code: 0G842-10G84, joined at 2027-01-15 05:13                       |
+  its check code: 0G842-10G84, joined at 2026-01-15 05:13                       |
   another code, or a computer they do not know: somebody else may have used     |
       their pairing code. Do not confirm, and tell this hub's administrator     |
 
 # confirm a person removed, with lines, on lines of others, whose name is kept en, 80 columns
 Proposal pppppppppppppppppppppp: user.remove                                    |
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until              |
-      2027-01-15 08:15                                                          |
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until              |
+      2026-01-15 08:15                                                          |
   on the device named:                                                          |
   │ "laptop"                                                                    |
   FOR GOOD: remove the account lan:bob from this LAN hub. This cannot be        |
@@ -351,8 +351,8 @@ Proposal pppppppppppppppppppppp: user.remove                                    
 
 # confirm rules that may give more en, 80 columns
 Proposal pppppppppppppppppppppp: line.rules                                     |
-  proposed by lan:alice, asked for at 2027-01-15 08:00, open until              |
-      2027-01-15 08:15                                                          |
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until              |
+      2026-01-15 08:15                                                          |
   on the device named:                                                          |
   │ "laptop"                                                                    |
   change the rules of line "team"                                               |

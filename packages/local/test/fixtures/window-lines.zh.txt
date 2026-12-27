@@ -1,7 +1,7 @@
 # confirm a new device zh, 60 columns
 提案 pppppppppppppppppppppp：device.approve                 |
   一台新电脑要加入 lan:alice 的账号，先比对下面的核对码     |
-      （2027-01-15 08:00 提出，2027-01-15 08:15 之前有效）  |
+      （2026-01-15 08:00 提出，2026-01-15 08:15 之前有效）  |
   批准之后，它属于你的账号                                  |
   它给自己起的名字：                                        |
   │ "mini"                                                  |
@@ -11,7 +11,7 @@
 
 # confirm a device with a long name, one that tries to pass for the page zh, 60 columns
 提案 pppppppppppppppppppppp：device.revoke                  |
-  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15      |
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15      |
       之前有效                                              |
   提出它的电脑：                                            |
   │ "laptop"                                                |
@@ -27,7 +27,7 @@
 
 # confirm a person added and invited at the same time zh, 60 columns
 提案 pppppppppppppppppppppp：user.add                       |
-  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15      |
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15      |
       之前有效                                              |
   提出它的电脑：                                            |
   │ "laptop"                                                |
@@ -40,14 +40,14 @@
   二是同时发出的邀请：                                      |
   邀请 lan:bob 参加 line "team"                             |
   对方在那里的席位，名字以 "bob-" 开头                      |
-  对方在自己的电脑上接受，2027-01-16 08:00 之前有效         |
+  对方在自己的电脑上接受，2026-01-16 08:00 之前有效         |
   对方接受之后，你看得到对方在这条 line 上的席位：名字和    |
       状态；对方的席位和你的仍然不能互相发消息              |
   lan:bob 还没有电脑：第一台加入之后，就看得到这份邀请      |
 
 # confirm names widened zh, 60 columns
 提案 pppppppppppppppppppppp：line.rules                     |
-  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15      |
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15      |
       之前有效                                              |
   提出它的电脑：                                            |
   │ "laptop"                                                |
@@ -61,13 +61,13 @@
 
 # confirm somebody invited with computers nobody has checked, seats opened that do not wake zh, 60 columns
 提案 pppppppppppppppppppppp：invite.create                  |
-  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15      |
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15      |
       之前有效                                              |
   提出它的电脑：                                            |
   │ "laptop"                                                |
   邀请 lan:bob 参加 line "team"                             |
   对方在那里的席位，名字以 "bob-" 开头                      |
-  对方在自己的电脑上接受，2027-01-16 08:00 之前有效         |
+  对方在自己的电脑上接受，2026-01-16 08:00 之前有效         |
   对方接受之后，你看得到对方在这条 line 上的席位：名字和状态|
   对方接受之后，你的这些席位和对方的所有席位可以互相发消    |
       息：api                                               |
@@ -78,13 +78,13 @@
       "batolin device list"，显示的核对码是不是一样？       |
   电脑的名字：                                              |
   │ "mini"                                                  |
-  它的核对码：0G842-10G84，2027-01-15 05:13 加入            |
+  它的核对码：0G842-10G84，2026-01-15 05:13 加入            |
   核对码不一样，或者有对方不认识的电脑：可能是别人用了给    |
       对方的配对码。不要确认，并告诉这个中枢的管理员        |
 
 # confirm a person removed, with lines, on lines of others, whose name is kept zh, 60 columns
 提案 pppppppppppppppppppppp：user.remove                    |
-  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15      |
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15      |
       之前有效                                              |
   提出它的电脑：                                            |
   │ "laptop"                                                |
@@ -109,7 +109,7 @@
 
 # confirm rules that may give more zh, 60 columns
 提案 pppppppppppppppppppppp：line.rules                     |
-  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15      |
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15      |
       之前有效                                              |
   提出它的电脑：                                            |
   │ "laptop"                                                |
@@ -213,8 +213,8 @@ Claude Code                                                 |
 
 # confirm a new device zh, 80 columns
 提案 pppppppppppppppppppppp：device.approve                                     |
-  一台新电脑要加入 lan:alice 的账号，先比对下面的核对码（2027-01-15 08:00 提    |
-      出，2027-01-15 08:15 之前有效）                                           |
+  一台新电脑要加入 lan:alice 的账号，先比对下面的核对码（2026-01-15 08:00 提    |
+      出，2026-01-15 08:15 之前有效）                                           |
   批准之后，它属于你的账号                                                      |
   它给自己起的名字：                                                            |
   │ "mini"                                                                      |
@@ -224,7 +224,7 @@ Claude Code                                                 |
 
 # confirm a device with a long name, one that tries to pass for the page zh, 80 columns
 提案 pppppppppppppppppppppp：device.revoke                                      |
-  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效                 |
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15 之前有效                 |
   提出它的电脑：                                                                |
   │ "laptop"                                                                    |
   撤不回，吊销一台电脑：                                                        |
@@ -239,7 +239,7 @@ Claude Code                                                 |
 
 # confirm a person added and invited at the same time zh, 80 columns
 提案 pppppppppppppppppppppp：user.add                                           |
-  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效                 |
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15 之前有效                 |
   提出它的电脑：                                                                |
   │ "laptop"                                                                    |
   一是账号：                                                                    |
@@ -250,14 +250,14 @@ Claude Code                                                 |
   二是同时发出的邀请：                                                          |
   邀请 lan:bob 参加 line "team"                                                 |
   对方在那里的席位，名字以 "bob-" 开头                                          |
-  对方在自己的电脑上接受，2027-01-16 08:00 之前有效                             |
+  对方在自己的电脑上接受，2026-01-16 08:00 之前有效                             |
   对方接受之后，你看得到对方在这条 line 上的席位：名字和状态；对方的席位和你    |
       的仍然不能互相发消息                                                      |
   lan:bob 还没有电脑：第一台加入之后，就看得到这份邀请                          |
 
 # confirm names widened zh, 80 columns
 提案 pppppppppppppppppppppp：line.rules                                         |
-  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效                 |
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15 之前有效                 |
   提出它的电脑：                                                                |
   │ "laptop"                                                                    |
   修改 line "team" 的规则                                                       |
@@ -270,12 +270,12 @@ Claude Code                                                 |
 
 # confirm somebody invited with computers nobody has checked, seats opened that do not wake zh, 80 columns
 提案 pppppppppppppppppppppp：invite.create                                      |
-  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效                 |
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15 之前有效                 |
   提出它的电脑：                                                                |
   │ "laptop"                                                                    |
   邀请 lan:bob 参加 line "team"                                                 |
   对方在那里的席位，名字以 "bob-" 开头                                          |
-  对方在自己的电脑上接受，2027-01-16 08:00 之前有效                             |
+  对方在自己的电脑上接受，2026-01-16 08:00 之前有效                             |
   对方接受之后，你看得到对方在这条 line 上的席位：名字和状态                    |
   对方接受之后，你的这些席位和对方的所有席位可以互相发消息：api                 |
   这些消息不会叫醒会话：等会话下一轮时才送到                                    |
@@ -285,13 +285,13 @@ Claude Code                                                 |
       是一样？                                                                  |
   电脑的名字：                                                                  |
   │ "mini"                                                                      |
-  它的核对码：0G842-10G84，2027-01-15 05:13 加入                                |
+  它的核对码：0G842-10G84，2026-01-15 05:13 加入                                |
   核对码不一样，或者有对方不认识的电脑：可能是别人用了给对方的配对码。不要确    |
       认，并告诉这个中枢的管理员                                                |
 
 # confirm a person removed, with lines, on lines of others, whose name is kept zh, 80 columns
 提案 pppppppppppppppppppppp：user.remove                                        |
-  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效                 |
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15 之前有效                 |
   提出它的电脑：                                                                |
   │ "laptop"                                                                    |
   撤不回：从这个局域网中枢上永久删掉账号 lan:bob，也不会先问对方                |
@@ -311,7 +311,7 @@ Claude Code                                                 |
 
 # confirm rules that may give more zh, 80 columns
 提案 pppppppppppppppppppppp：line.rules                                         |
-  lan:alice 在 2027-01-15 08:00 提出，2027-01-15 08:15 之前有效                 |
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15 之前有效                 |
   提出它的电脑：                                                                |
   │ "laptop"                                                                    |
   修改 line "team" 的规则                                                       |
