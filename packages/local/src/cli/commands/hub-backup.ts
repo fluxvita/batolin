@@ -24,6 +24,8 @@ import { readLine } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { askPassphrase } from "../passphrase.ts";
 import { visible } from "../picker.ts";
+import type { Language } from "../words/catalogue.ts";
+import { backupWords } from "../words/hub-backup.ts";
 import { interactive, operatorHubDir } from "./hub.ts";
 
 /** Replaced by tests: whether there is a person, and what they type. */
@@ -31,93 +33,90 @@ export const hubBackupHooks = { interactive, passphrase: askPassphrase, line: re
 
 export const hubBackup: Command = {
   name: "hub backup",
+  chinese: true,
   summary: "back up the LAN hub on this machine into one encrypted file",
   usage: "batolin hub backup <file> [--own-passphrase | --passphrase-file <path>]",
   options: { "own-passphrase": { type: "boolean" }, "passphrase-file": { type: "string" } },
   async run(ctx, { values, positionals }) {
-    const [given, ...more] = positionals;
-    if (given === undefined) throw new UsageError("which file? batolin hub backup <file>");
-    if (more.length > 0) throw new UsageError(`unexpected argument ${more[0]}`);
+    // What is asked and refused goes to the terminal by standard error, the result by the other.
+    const language = await ctx.language("stderr");
+    const [say, out] = [backupWords(language), backupWords(await ctx.language("stdout"))];
+    const [given, more] = positionals;
+    if (given === undefined) throw new UsageError(say("which_file"));
+    if (more !== undefined) throw new UsageError(say("unexpected", { given: visible(more) }));
     const dir = await operatorHubDir(ctx, "hub backup");
     const path = resolve(given);
     // Before anybody writes a passphrase down for nothing.
-    if (lstatSync(path, { throwIfNoEntry: false }) !== undefined) throw isThere(path);
-    const chosen = await passphraseOf(ctx, values);
+    if (lstatSync(path, { throwIfNoEntry: false }) !== undefined) throw isThere(path, language);
+    const chosen = await passphraseOf(ctx, values, language);
     // Made, in memory, before one is shown: where there is nothing to back up, that is said first.
-    const text = chosen === null ? "" : sealed(dir, chosen.passphrase);
-    if (chosen === null || (chosen.made && !(await keptByThem(ctx, chosen.passphrase)))) {
-      ctx.stderr.write("batolin: nothing was backed up\n");
+    const text = chosen === null ? "" : sealed(dir, chosen.passphrase, language);
+    if (chosen === null || (chosen.made && !(await keptByThem(ctx, chosen.passphrase, language)))) {
+      ctx.stderr.write(`batolin: ${say("nothing")}\n`);
       return EXIT.ok;
     }
-    const { at, fingerprint } = write(dir, path, text, chosen.passphrase);
+    const { at, fingerprint } = write(dir, path, text, chosen.passphrase, language);
     ctx.emit({ state: "backed_up", path, at, fingerprint }, () =>
-      [
-        `the hub is backed up: ${visible(path)}`,
-        "It holds the network's key, accounts, devices, lines and rules; no messages, and nobody's passphrase.",
-        "Whoever has both the file and its passphrase can pass for this hub. What changes from now on is not in it.",
-      ].join("\n"),
+      [out("done", { path: visible(path) }), out("holds"), out("whoever")].join("\n"),
     );
     return EXIT.ok;
   },
 };
 
 /** The passphrase made, shown, and its end typed back; false when given up. */
-async function keptByThem(ctx: CommandContext, passphrase: string): Promise<boolean> {
+async function keptByThem(
+  ctx: CommandContext,
+  passphrase: string,
+  language: Language,
+): Promise<boolean> {
+  const say = backupWords(language);
   // On the terminal alone, whatever standard output goes to: never into a file or a log.
-  ctx.stderr.write(
-    [
-      "",
-      `  ${passphrase}`,
-      "",
-      "This is the backup's passphrase. It is shown this once and kept nowhere: write it down now,",
-      "and keep it apart from the file. Without it the backup cannot be opened by anyone.",
-      "",
-      "",
-    ].join("\n"),
-  );
+  ctx.stderr.write(`\n  ${passphrase}\n\n${say("shown")}\n\n`);
   for (;;) {
     const typed = await hubBackupHooks.line(
       ctx,
-      `Its last ${ASKED_BACK} characters, from what you wrote down: `,
+      say("its_end", { count: String(ASKED_BACK) }),
       true,
     );
     if (typed === null) return false;
     if (writtenDown(typed, passphrase)) return true;
-    ctx.stderr.write("Not the same: look at what you wrote down, and correct it.\n");
+    ctx.stderr.write(`${say("not_same")}\n`);
   }
 }
 
-const isThere = (path: string) =>
-  new AdvisedError("not_allowed", `${visible(path)} is there already: nothing was written`, [
-    "Give another name: a backup never replaces a file",
+const isThere = (path: string, language: Language) => {
+  const say = backupWords(language);
+  return new AdvisedError("not_allowed", say("there", { path: visible(path) }), [
+    say("another_name"),
   ]);
+};
 
 async function passphraseOf(
   ctx: CommandContext,
   values: Record<string, unknown>,
+  language: Language,
 ): Promise<{ passphrase: string; made: boolean } | null> {
+  const say = backupWords(language);
   const file = values["passphrase-file"] as string | undefined;
   const own = values["own-passphrase"] === true;
   if (own && file !== undefined) {
-    throw new UsageError("--own-passphrase is typed, --passphrase-file is read: give one of them");
+    throw new UsageError(say("one_of"));
   }
   if (!own && file === undefined) {
     if (!hubBackupHooks.interactive(ctx)) {
-      throw new UsageError(
-        "not in a terminal, where the passphrase would be shown: give one of your own in a file only you can read, with --passphrase-file <path>",
-      );
+      throw new UsageError(say("no_terminal"));
     }
     return { passphrase: newBackupPassphrase(), made: true };
   }
   const passphrase = await hubBackupHooks.passphrase(ctx, {
-    language: "en",
-    prompt: "A passphrase for this backup",
+    language,
+    prompt: say("prompt"),
     fresh: true,
-    why: "Choose a passphrase for this backup alone, not one used elsewhere. The backup cannot be opened without it, and batolin cannot recover it.",
+    why: say("why"),
     file,
   });
   if (passphrase === null) return null;
-  const problem = ownPassphraseProblem(passphrase);
+  const problem = ownPassphraseProblem(passphrase, language);
   if (problem !== null) throw new UsageError(problem);
   return { passphrase, made: false };
 }
@@ -130,11 +129,11 @@ function ownDevice(home: string, network: string | undefined): string | null {
   return key.kind === "present" ? key.key.thumbprint : null;
 }
 
-function sealed(dir: string, passphrase: string): string {
+function sealed(dir: string, passphrase: string, language: Language): string {
   try {
     return makeBackup(dir, passphrase, ownDevice(dirname(dir), readHubFile(dir)?.network_id));
   } catch (err) {
-    if (err instanceof BackupError) throw new AdvisedError("not_allowed", err.message, []);
+    if (err instanceof BackupError) throw new AdvisedError("not_allowed", err.why(language), []);
     throw err;
   }
 }
@@ -145,8 +144,9 @@ function write(
   path: string,
   text: string,
   passphrase: string,
+  language: Language,
 ): { at: string; fingerprint: string } {
-  if (!createOwnFile(path, text)) throw isThere(path);
+  if (!createOwnFile(path, text)) throw isThere(path, language);
   try {
     // It may leave on a disk pulled out right after.
     const fd = openOwnFile(path, constants.O_RDONLY);

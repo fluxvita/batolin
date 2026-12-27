@@ -1,0 +1,206 @@
+# box lost: every question, then given up at the last
+The backup is of network <network>, made at 2026-12-26 10:05 by batolin <version>: administrator julian, 4 devices, 1 line.
+The network goes back to then. What was changed since is not in it, and is to be done again:
+- a device revoked, a collaborator removed, rules made stricter: as before that change, until it is made again
+- an account removed: valid again, and its devices with it: say so when asked (or with --removed-user), and it is removed again before the hub starts
+- an account made and removed since: the backup knows nothing of it; name it with --removed-user <name>, so that its name is not given to anybody else
+- an invitation taken back: open again, until it expires or is taken back again
+- a line removed: there again, until its owner removes it again
+- a line, an account or a device added: not there; the line stays on its computers and can be shared again
+- a name given up and taken again: its session is let go once, and what it had waiting to be sent is refused
+Messages that were waiting in the old hub are lost, and their senders are not told.
+With an older batolin than a restore needs when the backup was made, or not known which: "bobs", "box", "mini", "tablet". A line removed since the backup comes back on them: upgrade them first, if they are not yet, or remove the line again afterwards.
+? The hub was on "mini". Is that computer lost or stolen? Its device is revoked then [yes]
+The old hub was not found now. It may come back, and while it runs:
+- a device connected to it stays with it, and does not come to yours by itself. What it sends meanwhile can be read there
+- on each of them, once yours runs: batolin device join --lan <address of yours> --rejoin, approved here. They are marked for it for 24 hours, and listed at the end
+- the device of the computer it was on ("mini") is revoked, before yours starts
+If it is still yours, do not restore: hand it over (batolin hub handover), or renew its certificate (batolin hub rekey).
+The other accounts in the backup, with their devices:
+  1. lan:bob: "bobs" (last seen never)
+? Those you removed since, by number, and by lan:<name> any made and removed since (Enter for none): [1 lan:zoe]
+Removed again, before the hub starts:
+  FOR GOOD: remove the account lan:bob from this LAN hub. This cannot be undone, and lan:bob is not asked
+  the devices of lan:bob, which can no longer connect:
+    check code 0G842-10G84
+  what is on those devices already stays there, messages from others too: nothing here can take it back
+  THE LINES OF lan:bob ARE REMOVED, with the seats other people have on them:
+    "docs": nobody else's
+  lan:bob leaves these lines of others, and the seats there go:
+    (none)
+  the name "bob" can be given to a new account, which gets nothing of this one
+  lan:zoe is not in the backup: its name is not given again
+? Is that right? [yes]
+The other devices in the backup; those of other accounts say whose:
+  1. "box" (last seen never)
+  2. "tablet" (last seen 2026-01-02)
+? Those revoked since, or lost, by number (Enter for none): [given up]
+batolin: nothing changed
+
+# the old hub said to be gone, and nobody removed since
+The backup is of network <network>, made at 2026-12-26 10:05 by batolin <version>: administrator julian, 4 devices, 1 line.
+The network goes back to then. What was changed since is not in it, and is to be done again:
+- a device revoked, a collaborator removed, rules made stricter: as before that change, until it is made again
+- an account removed: valid again, and its devices with it: say so when asked (or with --removed-user), and it is removed again before the hub starts
+- an account made and removed since: the backup knows nothing of it; name it with --removed-user <name>, so that its name is not given to anybody else
+- an invitation taken back: open again, until it expires or is taken back again
+- a line removed: there again, until its owner removes it again
+- a line, an account or a device added: not there; the line stays on its computers and can be shared again
+- a name given up and taken again: its session is let go once, and what it had waiting to be sent is refused
+Messages that were waiting in the old hub are lost, and their senders are not told.
+With an older batolin than a restore needs when the backup was made, or not known which: "bobs", "box", "mini", "tablet". A line removed since the backup comes back on them: upgrade them first, if they are not yet, or remove the line again afterwards.
+? The hub was on "mini". Is that computer lost or stolen? Its device is revoked then [no]
+Two hubs of one network at once lose messages: the old one must not run any more, and not come back. If somebody else has its computer or its key, answer no, and run this again with --old-hub-taken.
+? Is the old hub stopped for good, or gone? [yes]
+The other accounts in the backup, with their devices:
+  1. lan:bob: "bobs" (last seen never)
+? Those you removed since, by number, and by lan:<name> any made and removed since (Enter for none): []
+The other devices in the backup; those of other accounts say whose:
+  1. "bobs", of lan:bob (last seen never)
+  2. "box" (last seen never)
+  3. "tablet" (last seen 2026-01-02)
+? Those revoked since, or lost, by number (Enter for none): [given up]
+batolin: nothing changed
+
+# the old hub runs, and is not in other hands
+The backup is of network <network>, made at 2026-12-26 10:05 by batolin <version>: administrator julian, 4 devices, 1 line.
+The network goes back to then. What was changed since is not in it, and is to be done again:
+- a device revoked, a collaborator removed, rules made stricter: as before that change, until it is made again
+- an account removed: valid again, and its devices with it: say so when asked (or with --removed-user), and it is removed again before the hub starts
+- an account made and removed since: the backup knows nothing of it; name it with --removed-user <name>, so that its name is not given to anybody else
+- an invitation taken back: open again, until it expires or is taken back again
+- a line removed: there again, until its owner removes it again
+- a line, an account or a device added: not there; the line stays on its computers and can be shared again
+- a name given up and taken again: its session is let go once, and what it had waiting to be sent is refused
+Messages that were waiting in the old hub are lost, and their senders are not told.
+With an older batolin than a restore needs when the backup was made, or not known which: "bobs", "box", "mini", "tablet". A line removed since the backup comes back on them: upgrade them first, if they are not yet, or remove the line again afterwards.
+? The hub was on "mini". Is that computer lost or stolen? Its device is revoked then [no]
+The hub is still there, at https://192.0.2.7:7443. While it runs:
+- a device connected to it stays with it, and does not come to yours by itself. What it sends meanwhile can be read there
+- on each of them, once yours runs: batolin device join --lan <address of yours> --rejoin, approved here. They are marked for it for 24 hours, and listed at the end
+- the hub on "mini" itself is yours to stop, or it runs again once that computer is on: batolin hub stop, on it. Then have it join yours, as any other
+If it is still yours, do not restore: hand it over (batolin hub handover), or renew its certificate (batolin hub rekey).
+? Is it, or its key, in somebody else's hands (stolen, or opened from this backup)? [no]
+batolin: the hub is still there, at https://192.0.2.7:7443: nothing is to be restored
+To move it to this computer: batolin hub handover <this device>, there. Nothing is lost then
+If it is yours, and somebody may have a backup of it: batolin hub rekey, on a device of the administrator
+If it is in somebody else's hands: --old-hub-taken
+
+# the old hub runs, in other hands
+The backup is of network <network>, made at 2026-12-26 10:05 by batolin <version>: administrator julian, 4 devices, 1 line.
+The network goes back to then. What was changed since is not in it, and is to be done again:
+- a device revoked, a collaborator removed, rules made stricter: as before that change, until it is made again
+- an account removed: valid again, and its devices with it: say so when asked (or with --removed-user), and it is removed again before the hub starts
+- an account made and removed since: the backup knows nothing of it; name it with --removed-user <name>, so that its name is not given to anybody else
+- an invitation taken back: open again, until it expires or is taken back again
+- a line removed: there again, until its owner removes it again
+- a line, an account or a device added: not there; the line stays on its computers and can be shared again
+- a name given up and taken again: its session is let go once, and what it had waiting to be sent is refused
+Messages that were waiting in the old hub are lost, and their senders are not told.
+With an older batolin than a restore needs when the backup was made, or not known which: "bobs", "box", "mini", "tablet". A line removed since the backup comes back on them: upgrade them first, if they are not yet, or remove the line again afterwards.
+? The hub was on "mini". Is that computer lost or stolen? Its device is revoked then [no]
+The hub is still there, at https://192.0.2.7:7443. While it runs:
+- a device connected to it stays with it, and does not come to yours by itself. What it sends meanwhile can be read there
+- on each of them, once yours runs: batolin device join --lan <address of yours> --rejoin, approved here. They are marked for it for 24 hours, and listed at the end
+- the hub on "mini" itself is yours to stop, or it runs again once that computer is on: batolin hub stop, on it. Then have it join yours, as any other
+If it is still yours, do not restore: hand it over (batolin hub handover), or renew its certificate (batolin hub rekey).
+? Is it, or its key, in somebody else's hands (stolen, or opened from this backup)? [yes]
+The other accounts in the backup, with their devices:
+  1. lan:bob: "bobs" (last seen never)
+? Those you removed since, by number, and by lan:<name> any made and removed since (Enter for none): [given up]
+batolin: nothing changed
+
+# another made with its key, theirs
+The backup is of network <network>, made at 2026-12-26 10:05 by batolin <version>: administrator julian, 4 devices, 1 line.
+The network goes back to then. What was changed since is not in it, and is to be done again:
+- a device revoked, a collaborator removed, rules made stricter: as before that change, until it is made again
+- an account removed: valid again, and its devices with it: say so when asked (or with --removed-user), and it is removed again before the hub starts
+- an account made and removed since: the backup knows nothing of it; name it with --removed-user <name>, so that its name is not given to anybody else
+- an invitation taken back: open again, until it expires or is taken back again
+- a line removed: there again, until its owner removes it again
+- a line, an account or a device added: not there; the line stays on its computers and can be shared again
+- a name given up and taken again: its session is let go once, and what it had waiting to be sent is refused
+Messages that were waiting in the old hub are lost, and their senders are not told.
+With an older batolin than a restore needs when the backup was made, or not known which: "bobs", "box", "mini", "tablet". A line removed since the backup comes back on them: upgrade them first, if they are not yet, or remove the line again afterwards.
+? The hub was on "mini". Is that computer lost or stolen? Its device is revoked then [no]
+Another hub of this network is running, made with the key in this backup:
+- https://192.0.2.7:7443, certificate 7Q2M4-XK9TD-0B6HR-W3ENV, since 2026-12-26 10:05 by its own word
+If you moved the hub or restored it yourself, batolin hub status there shows the same code: use that one. If not, somebody has this backup and passes for your hub.
+? Is one of them yours (the same code shown there)? [yes]
+batolin: the network has its hub already: nothing changed
+Its devices follow it. To move it here: batolin hub handover <this device>, there
+
+# another made with its key, not theirs
+The backup is of network <network>, made at 2026-12-26 10:05 by batolin <version>: administrator julian, 4 devices, 1 line.
+The network goes back to then. What was changed since is not in it, and is to be done again:
+- a device revoked, a collaborator removed, rules made stricter: as before that change, until it is made again
+- an account removed: valid again, and its devices with it: say so when asked (or with --removed-user), and it is removed again before the hub starts
+- an account made and removed since: the backup knows nothing of it; name it with --removed-user <name>, so that its name is not given to anybody else
+- an invitation taken back: open again, until it expires or is taken back again
+- a line removed: there again, until its owner removes it again
+- a line, an account or a device added: not there; the line stays on its computers and can be shared again
+- a name given up and taken again: its session is let go once, and what it had waiting to be sent is refused
+Messages that were waiting in the old hub are lost, and their senders are not told.
+With an older batolin than a restore needs when the backup was made, or not known which: "bobs", "box", "mini", "tablet". A line removed since the backup comes back on them: upgrade them first, if they are not yet, or remove the line again afterwards.
+? The hub was on "mini". Is that computer lost or stolen? Its device is revoked then [no]
+Another hub of this network is running, made with the key in this backup:
+- https://192.0.2.7:7443, certificate 7Q2M4-XK9TD-0B6HR-W3ENV, since 2026-12-26 10:05 by its own word
+If you moved the hub or restored it yourself, batolin hub status there shows the same code: use that one. If not, somebody has this backup and passes for your hub.
+? Is one of them yours (the same code shown there)? [no]
+Devices that went with the other one have to join again: batolin device rejoin <device> here, then batolin device join --lan <address> --rejoin on it. The others follow yours.
+? Restore yours all the same? [no]
+batolin: nothing changed
+
+# the network has had a later hub
+batolin: the network has had another hub since this backup was made (epoch 2; the backup's is 1)
+Use a backup made since, if there is one
+If this is the only one left: --stale. Accounts, lines and rules come back, and every device that went with the later hub joins again: batolin device rejoin <device> here, then batolin device join --lan <address> --rejoin on it
+
+# this computer is with another hub
+batolin: this device belongs to another hub, at https://192.0.2.7:7443
+Restore on a computer of the backup's network, or on one that is in none
+
+# a clock behind the backup
+The backup is of network <network>, made at 2026-12-26 10:05 by batolin <version>: administrator julian, 4 devices, 1 line.
+The network goes back to then. What was changed since is not in it, and is to be done again:
+- a device revoked, a collaborator removed, rules made stricter: as before that change, until it is made again
+- an account removed: valid again, and its devices with it: say so when asked (or with --removed-user), and it is removed again before the hub starts
+- an account made and removed since: the backup knows nothing of it; name it with --removed-user <name>, so that its name is not given to anybody else
+- an invitation taken back: open again, until it expires or is taken back again
+- a line removed: there again, until its owner removes it again
+- a line, an account or a device added: not there; the line stays on its computers and can be shared again
+- a name given up and taken again: its session is let go once, and what it had waiting to be sent is refused
+Messages that were waiting in the old hub are lost, and their senders are not told.
+With an older batolin than a restore needs when the backup was made, or not known which: "bobs", "box", "mini", "tablet". A line removed since the backup comes back on them: upgrade them first, if they are not yet, or remove the line again afterwards.
+This computer's clock (2026-12-26 10:05:30) is behind the time the backup was made: certificates and tokens go by it. Set it right first, unless you know better.
+? Go on with this clock? [no]
+batolin: nothing changed
+
+# done, on the computer it was on
+the hub is back, on this computer: 192.0.2.7 port 7443, epoch 2
+its certificate's code: 7Q2M4-XK9TD-0B6HR-W3ENV (batolin hub status shows it again)
+the hub that was here is put aside: <home>/hub.removed-1
+Yet to come: "laptop", "tablet". They follow by themselves within 30 days, once they are on and find it on the network, after looking for the old hub for 10 minutes; at once with batolin device connect on them, where you compare the code above.
+One that does not: batolin device rejoin <device> here, then batolin device join --lan 192.0.2.7:7443 --rejoin, on it.
+Backups made before are of no use any more. Make a new one now: batolin hub backup <file>
+
+# done, on a new computer, the old hub in other hands
+the hub is back, on this computer: 192.0.2.7 port 7443, epoch 2
+its certificate's code: 7Q2M4-XK9TD-0B6HR-W3ENV (batolin hub status shows it again)
+Done before it started:
+  device "mini" revoked
+  removed the account lan:bob: 1 device, 1 line of its own (docs), and on no line of others.
+  The name lan:zoe is not given again
+This computer takes part in none of the lines yet. To have it take part: batolin device lines add <line>. Yours: team, ops, and 2 more
+Yet to come: "laptop", "tablet". They follow by themselves within 30 days, once they are on and find it on the network, after looking for the old hub for 10 minutes; at once with batolin device connect on them, where you compare the code above.
+One connected to the other hub does not, and what it sends is read there. They are marked to join again, for 24 hours: until then the first of the two commands is not needed.
+One that does not: batolin device rejoin <device> here, then batolin device join --lan 192.0.2.7:7443 --rejoin, on it.
+Not yet done here: the hub on "mini" itself is yours to stop, or it runs again once that computer is on: batolin hub stop, on it. Then have it join yours, as any other
+Backups made before are of no use any more. Make a new one now: batolin hub backup <file>
+
+# done, from the hub put aside, no other device
+the hub is back, on this computer: 192.0.2.7 port 7443, epoch 2
+its certificate's code: 7Q2M4-XK9TD-0B6HR-W3ENV (batolin hub status shows it again)
+the hub that was here is put aside: <home>/hub.removed-1
+<home>/hub.superseded-1 still holds the old private key: delete it once you are sure
+Backups made before are of no use any more. Make a new one now: batolin hub backup <file>

@@ -160,9 +160,9 @@ describe("a hub's backup", () => {
   });
 
   it("asks more of a passphrase of one's own than a confirm key does", () => {
-    assert.match(ownPassphraseProblem("x".repeat(19)) ?? "", /at least 20/);
-    assert.equal(ownPassphraseProblem("x".repeat(20)), null);
-    assert.match(ownPassphraseProblem("x".repeat(100_000)) ?? "", /at most/);
+    assert.match(ownPassphraseProblem("x".repeat(19), "en") ?? "", /at least 20/);
+    assert.equal(ownPassphraseProblem("x".repeat(20), "en"), null);
+    assert.match(ownPassphraseProblem("x".repeat(100_000), "en") ?? "", /at most/);
   });
 
   it("is not made of a hub that is being handed over, or was", async (t) => {

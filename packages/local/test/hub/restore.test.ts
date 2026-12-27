@@ -242,7 +242,7 @@ describe("a hub made again from its backup", () => {
         () => restoreHub(home, b, { ...where, ...o }),
         (e: Error) => e instanceof RestoreError && why.test(e.message),
       );
-    refused({ revoke: ["nobody"] }, /no device nobody/);
+    refused({ revoke: ["nobody"] }, /the backup has no such device/);
     refused({ listen: listen(null) }, /an address other devices reach/);
     refused({ listen: listen("127.0.0.1") }, /loopback/);
     refused({ port: 0 }, /a port/);

@@ -24,6 +24,8 @@ function codeOf(device: unknown): string {
 export function userRemovePage(
   p: Record<string, unknown>,
   { say, user, line, row }: Pick<Draw, "say" | "user" | "line" | "row">,
+  /** The hub runs, and they may add to it until this is confirmed; not in one being restored. */
+  goesOn = true,
 ): string[] {
   const name = String(p["name"]);
   const who = user(`lan:${name}`);
@@ -54,7 +56,7 @@ export function userRemovePage(
     `  ${say("account_leaves", { user: who })}`,
     ...orNone(left.map((l) => say("account_left", { line: line(l.line), user: user(l.owner) }))),
     `  ${say(p["name_kept"] === false ? "account_name_free" : "account_name_kept", { name: line(name) })}`,
-    `  ${say("account_more", { user: who })}`,
+    ...(goesOn ? [`  ${say("account_more", { user: who })}`] : []),
   ];
 }
 

@@ -18,6 +18,8 @@ import {
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
+import type { Language } from "../../cli/words/catalogue.ts";
+import { restoreWords } from "../../cli/words/hub-restore.ts";
 import { openOwnFile, syncDirectory } from "../../files.ts";
 import { prepareHome } from "../../home.ts";
 import { ControlPlane } from "../control/plane.ts";
@@ -38,7 +40,14 @@ import { openLanStores } from "./start.ts";
 export const RESTORING_DIR = "hub.restoring";
 
 /** A hub that cannot be restored as asked: why, for a person. */
-export class RestoreError extends Error {}
+export class RestoreError extends Error {
+  /** Why, in the person's language; the message is the English. */
+  readonly why: (language: Language) => string;
+  constructor(why: (say: ReturnType<typeof restoreWords>) => string) {
+    super(why(restoreWords("en")));
+    this.why = (language) => why(restoreWords(language));
+  }
+}
 
 export interface RestoreOptions {
   /** Where the new hub listens: an address other devices reach. */
@@ -120,7 +129,7 @@ function goOn(db: DatabaseSync, revoke: readonly string[], now: Date, at: number
   });
   for (const device of revoke) {
     if (db.prepare("SELECT 1 FROM devices WHERE id = ?").get(device) === undefined) {
-      throw new RestoreError(`the backup has no device ${device} to revoke`);
+      throw new RestoreError((say) => say("no_such_device", { given: device }));
     }
     plane.revokeDevice(device);
   }
@@ -147,7 +156,7 @@ function removeSince(db: DatabaseSync, o: RestoreOptions, now: Date): RemovedUse
 /** `d` registered as one of the administrator's devices, whose others are told. */
 function register(db: DatabaseSync, d: NonNullable<RestoreOptions["register"]>, now: Date): void {
   const user = lanAdmin(db);
-  if (user === null) throw new RestoreError("the backup has no administrator");
+  if (user === null) throw new RestoreError((say) => say("no_admin"));
   const plane = new ControlPlane({ db, log: () => {}, now: () => now.getTime() });
   plane.inTransaction((ops) => {
     const { device, name } = d;
@@ -181,10 +190,10 @@ export function restoreHub(
       ? null
       : `https://${address.includes(":") ? `[${address}]` : address}:${o.port}`;
   if (origin === null || o.port === 0) {
-    throw new RestoreError("the hub needs an address other devices reach, and a port (not 0)");
+    throw new RestoreError((say) => say("needs_address"));
   }
   const problem = (o.addressCheck ?? movedAddressProblem)(origin);
-  if (problem !== null) throw new RestoreError(problem);
+  if (problem !== null) throw new RestoreError(() => problem);
   const dir = join(home, RESTORING_DIR);
   rmSync(dir, { recursive: true, force: true });
   prepareHome(dir, undefined, { socket: false });
@@ -255,8 +264,7 @@ export function restoreHub(
 /** The hub made in `hub.restoring/` becomes `hub/`, where there must be none; its path. */
 export function installRestored(home: string): string {
   const dir = hubDir(home);
-  if (existsSync(dir))
-    throw new RestoreError(`${dir} is there already: nothing was put in its place`);
+  if (existsSync(dir)) throw new RestoreError((say) => say("in_place", { path: dir }));
   renameSync(join(home, RESTORING_DIR), dir);
   syncDirectory(home);
   return dir;

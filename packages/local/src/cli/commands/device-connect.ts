@@ -7,18 +7,22 @@ import type { Client } from "../../client.ts";
 import { RequestError } from "../../client.ts";
 import type { CloudStatus, OtherHub } from "../../cloud/cloud-link.ts";
 import { upstreamForEnv } from "../../cloud/deployment.ts";
-import { readLine, yesNo } from "../asking.ts";
+import { readLine, yesNoIn } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { hubWaitsThere } from "../doctor-lan.ts";
 import { visible } from "../picker.ts";
+import { shownUpstream } from "../proposal-wait.ts";
 import { waiting } from "../waiting.ts";
+import { inARow, type Language, ours } from "../words/catalogue.ts";
+import { connectWords } from "../words/device-connect.ts";
 import { connectsNoMore } from "./doctor.ts";
 import { interactive } from "./hub.ts";
 
 /** Replaced by tests: the person, and how long the hub is looked for. */
 export const deviceConnectHooks = {
   interactive,
-  yes: yesNo,
+  yes: (ctx: CommandContext, question: string, language: Language) =>
+    yesNoIn(language)(ctx, question),
   line: readLine,
   waitMs: 20_000,
   lookMs: 250,
@@ -28,49 +32,52 @@ const code = (s: string) => s.replace(/-/g, "").toUpperCase();
 
 export const deviceConnect: Command = {
   name: "device connect",
+  chinese: true,
   summary:
     "connect to the cloud or LAN hub again, look for the hub now, or go back to the last one",
   usage: "batolin device connect [--certificate <certificate code> | --back]",
   options: { certificate: { type: "string" }, back: { type: "boolean" } },
   async run(ctx, { values, positionals }) {
-    if (positionals.length > 0) throw new UsageError("takes no arguments");
+    // What is asked and refused goes to the terminal by standard error, the result by the other.
+    const [language, outLanguage] = [await ctx.language("stderr"), await ctx.language("stdout")];
+    const [say, out] = [connectWords(language), connectWords(outLanguage)];
+    if (positionals.length > 0) throw new UsageError(say("no_arguments"));
     const given = values["certificate"] as string | undefined;
     if (given !== undefined && values["back"] === true) {
-      throw new UsageError("--certificate and --back are two things: give one");
+      throw new UsageError(say("two_things"));
     }
     const client = await ctx.connect();
-    if (values["back"] === true) return goBack(ctx, client);
+    if (values["back"] === true) return goBack(ctx, client, language);
     await client.request("device.connect", {}, { signal: ctx.signal });
     const upstream = upstreamForEnv(ctx.env);
     if (upstream !== "the hub") {
-      ctx.emit({}, () => `connecting to ${upstream} again; see batolin local status`);
+      ctx.emit({}, () =>
+        out("connecting", { upstream: ours(shownUpstream(upstream, outLanguage)) }),
+      );
       return EXIT.ok;
     }
-    const s = await waiting(ctx, "Looking for the hub on this network", () => looked(ctx, client));
+    const s = await waiting(ctx, say("looking"), () => looked(ctx, client));
     const state = s.state === "connected" ? "connected" : s.hub_waiting ? "hub_waiting" : null;
     // The hub is there, and does not take this device; or its own files are of no use.
-    const why = connectsNoMore("en", s);
+    const why = connectsNoMore(language, s);
     if (why !== null) {
       // This very command is what doctor says of it: here it was taken again just now.
-      const message =
-        s.state === "replaced"
-          ? "another connection took this device's place again: this data directory is in use on another computer too, or somebody has its key. If it is not you, revoke this device from another of yours: batolin device revoke <this device>"
-          : why.message;
+      const message = s.state === "replaced" ? say("replaced") : why.message;
       throw new RequestError({ code: "not_allowed", message });
     }
-    if (state === null && s.other_hubs.length > 0) return over(ctx, client, s, given);
+    if (state === null && s.other_hubs.length > 0) return over(ctx, client, s, given, language);
     if (state === null && given !== undefined) {
       throw new RequestError({
         code: "not_found",
-        message: "no hub of this network was found: nothing changed",
+        message: say("none_found"),
       });
     }
     ctx.emit({ state: state ?? s.state }, () =>
       state === "connected"
-        ? `connected to the hub at ${visible(s.origin ?? "?")}`
+        ? out("connected", { origin: visible(s.origin ?? "?") })
         : state === "hub_waiting"
-          ? hubWaitsThere(visible(s.origin ?? "?"), "en")
-          : "the hub was not found; it is looked for again at intervals: see batolin doctor",
+          ? hubWaitsThere(visible(s.origin ?? "?"), outLanguage)
+          : out("not_found"),
     );
     return EXIT.ok;
   },
@@ -96,33 +103,47 @@ async function over(
   client: Client,
   s: CloudStatus,
   given: string | undefined,
+  language: Language,
 ): Promise<number> {
+  const [say, out] = [connectWords(language), connectWords(await ctx.language("stdout"))];
   const others = s.other_hubs;
   let to =
     given === undefined ? undefined : others.find((o) => code(o.certificate) === code(given));
   if (given !== undefined && to === undefined) {
     throw new UsageError(
-      `--certificate ${given}: none found has that code (${others.map((o) => o.certificate).join(", ")}): nothing changed`,
+      say("not_that_code", {
+        given: visible(given),
+        codes: inARow(
+          others.map((o) => o.certificate),
+          language,
+        ),
+      }),
     );
   }
   if (to === undefined) {
+    const origin = visible(s.origin ?? "?");
     ctx.stderr.write(
       [
-        `The hub this device knows, at ${visible(s.origin ?? "?")}, is not there. ${others.length === 1 ? "Another was" : `${others.length} others were`} found, made with its key:`,
-        ...others.map(
-          (o, i) =>
-            `  ${others.length === 1 ? "" : `${i + 1}. `}certificate ${o.certificate}, at ${visible(o.origin)}${o.until === null ? "; this device went back from it once" : ""}`,
-        ),
-        "It is yours if you restored the hub from a backup, or gave it a new certificate, and batolin hub status on that computer shows the same code. If not, somebody has a backup of your hub, and could read what this device sends.",
+        others.length === 1
+          ? say("found_one", { origin })
+          : say("found_more", { origin, count: String(others.length) }),
+        ...others.map((o, i) => {
+          const its = say(o.until === null ? "other_left" : "other", {
+            code: o.certificate,
+            origin: visible(o.origin),
+          });
+          return `  ${others.length === 1 ? "" : `${i + 1}. `}${its}`;
+        }),
+        say("whose"),
         "",
       ].join("\n"),
     );
     if (!deviceConnectHooks.interactive(ctx)) {
-      throw new UsageError("not in a terminal: give --certificate <certificate code>");
+      throw new UsageError(say("no_terminal"));
     }
-    to = (await which(ctx, others)) ?? undefined;
+    to = (await which(ctx, others, language)) ?? undefined;
     if (to === undefined) {
-      ctx.stderr.write("batolin: nothing changed\n");
+      ctx.stderr.write(`batolin: ${say("nothing_changed")}\n`);
       return EXIT.ok;
     }
   }
@@ -131,39 +152,35 @@ async function over(
     state?: unknown;
   };
   if (r.state === "pinned") {
-    ctx.emit(
-      { state: "pinned" },
-      () => "the hub this device knows is there again: it stays with it",
-    );
+    ctx.emit({ state: "pinned" }, () => out("stays"));
     return EXIT.ok;
   }
   ctx.emit({ state: "followed", address: origin, certificate }, () =>
-    [
-      `this device goes to the hub at ${visible(origin)} now, certificate ${certificate}`,
-      "Should this have been a mistake: batolin device connect --back, within 30 days",
-    ].join("\n"),
+    [out("goes", { origin: visible(origin), code: certificate }), out("mistake")].join("\n"),
   );
   return EXIT.ok;
 }
 
-async function which(ctx: CommandContext, others: OtherHub[]): Promise<OtherHub | null> {
+async function which(
+  ctx: CommandContext,
+  others: OtherHub[],
+  language: Language,
+): Promise<OtherHub | null> {
+  const say = connectWords(language);
   const [only] = others;
   if (others.length === 1 && only !== undefined) {
-    const question = `Does it show ${only.certificate} there, and shall this device go to it?`;
-    return (await deviceConnectHooks.yes(ctx, question)) ? only : null;
+    const question = say("does_it", { code: only.certificate });
+    return (await deviceConnectHooks.yes(ctx, question, language)) ? only : null;
   }
-  const answer = await deviceConnectHooks.line(
-    ctx,
-    "The one that shows its code there, by number (Enter for none): ",
-  );
+  const answer = await deviceConnectHooks.line(ctx, say("which"));
   if (answer === null || answer.trim() === "") return null;
   const its = /^\d+$/.test(answer.trim()) ? others[Number(answer) - 1] : undefined;
-  if (its === undefined)
-    throw new UsageError(`${visible(answer)} is none of them: nothing changed`);
+  if (its === undefined) throw new UsageError(say("not_one", { given: visible(answer) }));
   return its;
 }
 
-async function goBack(ctx: CommandContext, client: Client): Promise<number> {
+async function goBack(ctx: CommandContext, client: Client, language: Language): Promise<number> {
+  const out = connectWords(await ctx.language("stdout"));
   const r = (await client.request("device.connect", { back: true }, { signal: ctx.signal })) as {
     back_to?: unknown;
     certificate?: unknown;
@@ -172,14 +189,14 @@ async function goBack(ctx: CommandContext, client: Client): Promise<number> {
   if (typeof r.back_to !== "string") {
     throw new RequestError({
       code: "internal",
-      message: "nothing changed: the local process is of an older version. batolin start first",
+      message: connectWords(language)("older"),
     });
   }
   ctx.emit(r, () =>
     [
-      `this device is back with the hub at ${visible(String(r.back_to))}, certificate ${visible(String(r.certificate))}, and does not follow the other one again`,
-      "What this device sent meanwhile went to the other hub, and could be read there: going back does not undo that.",
-      "If the other hub was not yours, somebody has a backup of your hub: batolin hub rekey, on a device of the administrator",
+      out("back", { origin: visible(String(r.back_to)), code: visible(String(r.certificate)) }),
+      out("sent_there"),
+      out("not_yours"),
     ].join("\n"),
   );
   return EXIT.ok;
