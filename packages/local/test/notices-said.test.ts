@@ -22,6 +22,8 @@ const HUB = [
     ...{ device: "desk", check_code: "7KQ2M-9XTRB" },
   },
   { action: "confirm_key.added", at, device: "desk", how: "reset_code" },
+  { action: "device.added", at, device: "desk", reason: "join_key", restored: true },
+  { action: "confirm_key.added", at, device: "desk", restored: true },
   { action: "device.added", at, device: "desk", reason: "newer" },
   { action: "confirm_key.added", at, device: "desk", reason: "laptop" },
   { action: "confirm_key.added", at, device: "desk" },

@@ -153,11 +153,15 @@ function register(db: DatabaseSync, d: NonNullable<RestoreOptions["register"]>, 
     const { device, name } = d;
     const had = db.prepare("SELECT 1 FROM devices WHERE id = ?").get(device) !== undefined;
     if (!had) {
-      registerDeviceIn(db, ops, { device, user, name, by: "device_code", now: now.getTime() });
+      // Nobody compared a code, and the notice is not to say so (5.10). A batolin that does not
+      // know `restored` says nothing of how it came for a join key's on a LAN, and it would drop
+      // a notice with a `method` it does not know.
+      const by = "join_key" as const;
+      registerDeviceIn(db, ops, { device, user, name, by, now: now.getTime(), restored: true });
     }
     const jwk = d.confirmKey;
     const same = isDeepStrictEqual(currentConfirmKey(db, device)?.jwk, jwk);
-    if (!same) replaceConfirmKey(db, { device, jwk, now });
+    if (!same) replaceConfirmKey(db, { device, jwk, now, restored: true });
   });
 }
 

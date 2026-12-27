@@ -18,6 +18,7 @@ export const en = {
   how_key: " (with a join key)",
   how_checked: " (approved with a check code on one of your devices)",
   how_paired: " (with the pairing code of your account)",
+  how_restored: " (as the hub was restored from a backup, on that computer)",
   pair_used:
     "{account} joined with the pairing code you gave, on {device}, check code {code}: ask them whether it is the one their computer shows (batolin device list there). If it is not, somebody else has the account: remove it at once (batolin hub user remove {name}), then add them anew (batolin hub user add {name}, which says so if that name cannot be used again)",
   key_added: "a confirm key was registered for your device {device}{by}",
@@ -79,6 +80,7 @@ export const zh: Chinese<typeof en> = {
   how_key: ["2f2e0c02", "（用入网密钥）"],
   how_checked: ["22f40c11", "（在你的一台电脑上比对核对码之后批准的）"],
   how_paired: ["690ec17d", "（用你账号的配对码）"],
+  how_restored: ["2b51175f", "（在它上面从备份恢复中枢时登记的）"],
   pair_used: [
     "5a718584",
     "{account} 用你给的配对码加入了，电脑是 {device}，核对码 {code}。问一下对方，那台电脑显示的是不是这个（在那边执行 batolin device list）。不是的话，就是别人占了这个账号：马上删掉它（batolin hub user remove {name}），再重新添加对方（batolin hub user add {name}；这个名字不能再用的话，它会说明）",
