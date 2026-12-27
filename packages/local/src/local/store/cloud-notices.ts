@@ -26,7 +26,9 @@ export type NoticeEvent =
   | "invite.accepted"
   | "invite.declined"
   | "invite.expired"
-  | "invite.opened";
+  | "invite.opened"
+  /** An account was removed (5.11 "删除账号"): to the administrator, and to owners of its lines. */
+  | "user.removed";
 
 /** A notice as the cloud sent it, checked. */
 export interface Notice {
@@ -51,6 +53,14 @@ export interface Notice {
   pairing?: NoticePairing;
   /** invite.*: which line, and the other person's account. */
   invite?: NoticeInvite;
+  /** user.removed: which. */
+  account?: NoticeAccount;
+}
+
+/** An account removed; `lines`: the receiver's own it took part in, null to the administrator. */
+export interface NoticeAccount {
+  account: string;
+  lines: string[] | null;
 }
 
 /** What a notice of an invitation is of (5.11). */
@@ -85,6 +95,8 @@ export interface NoticePairing {
 export interface NoticeRemoved {
   line: string;
   own: boolean;
+  /** Its owner, when it went with their account. */
+  account?: string;
 }
 
 /** The approval a device.added notice is of (5.11). */
@@ -360,7 +372,7 @@ export class CloudNotices {
 }
 
 function detailOf(n: Notice): string | null {
-  const detail = n.key ?? n.approval ?? n.removed ?? n.pairing ?? n.invite;
+  const detail = n.key ?? n.approval ?? n.removed ?? n.pairing ?? n.invite ?? n.account;
   return detail === undefined ? null : JSON.stringify(detail);
 }
 
@@ -368,11 +380,12 @@ function detailOf(n: Notice): string | null {
 function more(
   event: unknown,
   json: unknown,
-): Pick<Notice, "key" | "approval" | "removed" | "pairing" | "invite"> {
+): Pick<Notice, "key" | "approval" | "removed" | "pairing" | "invite" | "account"> {
   if (typeof json !== "string") return {};
   if (event === "line.removed") return { removed: JSON.parse(json) as NoticeRemoved };
   if (event === "pair_code.used" || String(event).startsWith("reset_code."))
     return { pairing: JSON.parse(json) as NoticePairing };
+  if (event === "user.removed") return { account: JSON.parse(json) as NoticeAccount };
   if (String(event).startsWith("invite.")) return { invite: JSON.parse(json) as NoticeInvite };
   return event === "device.added"
     ? { approval: JSON.parse(json) as NoticeApproval }

@@ -74,6 +74,8 @@ export const en = {
   host_read_only_long:
     "{where} could not change files in its last {batches} batches, and runs read-only for now: its directory is too large to be checked in time. If it stays so, give it a smaller one (start.cwd)",
 
+  gone_with_owner:
+    "the line {line} is gone from the hub: its owner {owner} was removed by the hub's administrator. What is on this computer stays, as a line of its own: batolin line remove {line} clears it, batolin line keep {line} keeps it and says no more",
   gone_by_owner:
     "line {line} was removed by its owner; what is on this computer stays, as a line of its own: batolin line remove {line} clears it, batolin line keep {line} keeps it and says no more",
   clears_by:
@@ -284,6 +286,10 @@ export const zh: Chinese<typeof en> = {
     "{where} 最近 {batches} 批都改不了文件，现在按只读在跑：目录太大，没来得及核对完。一直这样的话，给它换一个小一点的目录（start.cwd）",
   ],
 
+  gone_with_owner: [
+    "1cc15f36",
+    "中枢上已经没有 line {line} 了：它的所有者 {owner} 被中枢的管理员删掉了。这台电脑上的内容还在，成了只在这里的一条 line。清掉：batolin line remove {line}；留着、不再提醒：batolin line keep {line}",
+  ],
   gone_by_owner: [
     "5768b056",
     "所有者删除了 line {line}。这台电脑上的内容还在，成了只在这里的一条 line。清掉：batolin line remove {line}；留着、不再提醒：batolin line keep {line}",

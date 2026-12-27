@@ -22,6 +22,7 @@ import { invitePage, unknownDevices } from "./invite-page.ts";
 import { nameLines, short as shortName } from "./names.ts";
 import { personTime } from "./person-time.ts";
 import { visible } from "./picker.ts";
+import { userRemovePage } from "./user-remove-page.ts";
 import { inARow, type Language } from "./words/catalogue.ts";
 import { type PageWords, pageWords } from "./words/confirm-page.ts";
 
@@ -221,6 +222,9 @@ export function confirmPage(content: Record<string, unknown>, language: Language
       );
       break;
     }
+    case "user.remove":
+      lines.push(...userRemovePage(params, draw));
+      break;
     case "device.revoke":
       lines.push(
         `  ${say("revoke")}`,
@@ -274,6 +278,9 @@ export function confirmSummary(content: Record<string, unknown>, language: Langu
   const params = (content["params"] ?? {}) as Record<string, unknown>;
   if (content["kind"] === "line.remove") {
     return say("summary_remove", { ...which, line: line(params["line"]) });
+  }
+  if (content["kind"] === "user.remove") {
+    return say("summary_remove_user", { ...which, account: `lan:${text(params["name"])}` });
   }
   if (content["kind"] !== "line.rules") return say("summary", which);
   try {

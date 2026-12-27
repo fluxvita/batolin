@@ -41,6 +41,7 @@ export const COMMAND_NAMES: readonly string[] = [
   "hub stop",
   "hub user add",
   "hub user ls",
+  "hub user remove",
   "hub user reset",
   "invite accept",
   "invite create",

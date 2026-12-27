@@ -30,6 +30,8 @@ const HUB = [
   { action: "user.reset", at },
   { action: "line.removed", at, line: "team", device: "laptop" },
   { action: "line.removed", at, line: "team" },
+  { action: "line.removed", at, line: "team", account: "lan:bob" },
+  { action: "user.removed", at, account: "lan:bob", lines: null, reason: "laptop" },
   { action: "newer.kind", at },
 ];
 const INVITES = ["waiting", "accepted", "declined", "expired"].map((what) => ({
@@ -40,6 +42,7 @@ const [MINI, DESK] = ["mini", "desk"].map((d) => ({ device_name: d, check_code: 
 // A day that is never today, on which a time is said without its date (person-time.ts).
 const LONG_AGO = Date.UTC(2026, 0, 2, 10);
 const OPENED = [
+  { action: "user.removed", at, account: "lan:carol", lines: ["ops", "team"] },
   { ...ACCEPTED, action: "invite.opened" },
   { ...ACCEPTED, opens: "now", match: ["api", { prefix: "qa-" }] },
   { ...ACCEPTED, opens: "waiting" },

@@ -13,7 +13,7 @@ import { thumbprint } from "../hub/jws.ts";
 import { inCurly } from "../names.ts";
 import type { Language } from "./language.ts";
 import { acceptedWaits, namesOpened } from "./opened.ts";
-import { ours } from "./words/catalogue.ts";
+import { inARow, ours } from "./words/catalogue.ts";
 import { noticeWords } from "./words/notices.ts";
 
 type Said = Record<"device" | "by" | "line" | "typed" | "reason" | "account" | "code", string> & {
@@ -30,6 +30,8 @@ function saysOf(
   language: Language,
 ): string | null {
   const { device, by, line, lan } = n;
+  // As it is typed.
+  const name = n.account.replace(/^lan:/, "");
   switch (action) {
     case "passkey.added":
       return say("passkey_added");
@@ -53,13 +55,11 @@ function saysOf(
     }
     // The administrator's, of the codes they gave (0053).
     case "pair_code.used":
-      return say("pair_used", { account: n.account, device, code: n.code });
+      return say("pair_used", { account: n.account, device, code: n.code, name });
     case "reset_code.used":
       return say("reset_used", { account: n.account, device, code: n.code });
-    case "reset_code.spoilt": {
-      const name = n.account.replace(/^lan:/, "");
+    case "reset_code.spoilt":
       return say("reset_spoilt", { account: n.account, device, code: n.code, name });
-    }
     case "confirm_key.added":
       return say("key_added", { device, by: ours(by) });
     case "confirm_key.revoked":
@@ -69,7 +69,15 @@ function saysOf(
         ? say("user_reset", { by: ours(say("on_hub")) })
         : say("user_reset_by", { by: ours(by) });
     case "line.removed":
+      if (n.account !== "") return say("line_with_owner", { line, account: n.account });
       return device === "" ? say("line_by_owner", { line }) : say("line_removed", { line, device });
+    case "user.removed": {
+      const { lines } = n.notice;
+      if (!Array.isArray(lines)) return say("user_removed", { account: n.account, by: ours(by) });
+      // To an owner of lines it took part in.
+      const names = inARow(lines.map(plain), language);
+      return say("user_left", { account: n.account, lines: names });
+    }
     default:
       return inviteSaid(action, n, say, language);
   }
@@ -107,7 +115,9 @@ function inviteSaid(
       return null;
   }
 }
-const ofInvite = (n: Record<string, unknown>) =>
+/** Of others, and nothing done to the person's own account. */
+const ofOthers = (n: Record<string, unknown>) =>
+  (n["action"] === "user.removed" && Array.isArray(n["lines"])) ||
   /^invite\.(?:waiting|opened|accepted|declined|expired)$/.test(plain(n["action"]));
 
 /** Text without characters that are not seen as they are (as device names): nothing a
@@ -203,7 +213,7 @@ export function noticesText(
     return `batolin: !! ${at}: ${what ?? say("unknown", { action })}`;
   });
   // An invitation is nothing done to the account: no warning goes with it.
-  if (notices.every(ofInvite)) {
+  if (notices.every(ofOthers)) {
     return [`batolin: !! ${say("from_hub_plain")}`, ...lines, ""].join("\n");
   }
   return [

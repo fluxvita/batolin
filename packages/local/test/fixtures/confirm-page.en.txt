@@ -253,6 +253,42 @@ Proposal pppppppppppppppppppppp: invite.accept
   the computer "laptop" has a line "ops" of its own already, so it does NOT take part: that one stays as it is, with its seats and messages
 proposal pppppppppppppppppppppp, invite.accept
 
+# user.remove: a person removed, with lines, on lines of others, whose name is kept
+Proposal pppppppppppppppppppppp: user.remove
+  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  on the device named:
+  │ "laptop"
+  FOR GOOD: remove the account lan:bob from this LAN hub. This cannot be undone, and lan:bob is not asked
+  the devices of lan:bob, which can no longer connect:
+    check code 0G842-10G84
+    check code 10G84-210G8
+  what is on those devices already stays there, messages from others too: nothing here can take it back
+  THE LINES OF lan:bob ARE REMOVED, with the seats other people have on them:
+    "ops": seats of lan:carol (1 device), lan:dan (2 devices), lan:erin (no devices)
+    "notes": nobody else's
+  lan:bob leaves these lines of others, and the seats there go:
+    "team" of lan:alice
+  the name "bob" cannot be given to an account again: computers that are off may still take a new one for this one
+  whatever lan:bob adds before you confirm goes as well; if that takes more of what is other people's, nothing is done, and you are shown it first
+proposal pppppppppppppppppppppp, user.remove: the account lan:bob goes, for good
+
+# user.remove: a person removed who had nothing
+Proposal pppppppppppppppppppppp: user.remove
+  proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15
+  on the device named:
+  │ "laptop"
+  FOR GOOD: remove the account lan:bob from this LAN hub. This cannot be undone, and lan:bob is not asked
+  the devices of lan:bob, which can no longer connect:
+    (none)
+  what is on those devices already stays there, messages from others too: nothing here can take it back
+  THE LINES OF lan:bob ARE REMOVED, with the seats other people have on them:
+    (none)
+  lan:bob leaves these lines of others, and the seats there go:
+    (none)
+  the name "bob" can be given to a new account, which gets nothing of this one
+  whatever lan:bob adds before you confirm goes as well; if that takes more of what is other people's, nothing is done, and you are shown it first
+proposal pppppppppppppppppppppp, user.remove: the account lan:bob goes, for good
+
 # device.revoke: a device revoked
 Proposal pppppppppppppppppppppp: device.revoke
   proposed by lan:alice, asked for at 2027-01-15 08:00, open until 2027-01-15 08:15

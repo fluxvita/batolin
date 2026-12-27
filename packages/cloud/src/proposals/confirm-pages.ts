@@ -527,6 +527,10 @@ function render(c: ProposalContent, userShown: UserShown): string {
       what = "<h2>Reset an account</h2><p>A public deployment does not take this.</p>";
       data = `<dt>Account</dt><dd><code>${shown(c.params.name)}</code></dd>`;
       break;
+    case "user.remove":
+      what = "<h2>Remove an account</h2><p>A public deployment does not take this.</p>";
+      data = `<dt>Account</dt><dd><code>${shown(c.params.name)}</code></dd>`;
+      break;
     case "invite.open":
       what = "<h2>Open seats</h2><p>A public deployment does not take this.</p>";
       data = `<dt>Line</dt><dd><code>${shown(c.params.line)}</code></dd>`;

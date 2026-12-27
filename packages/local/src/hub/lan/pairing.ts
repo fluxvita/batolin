@@ -31,6 +31,7 @@ import {
 } from "./confirm-keys.ts";
 import { tellWaiting } from "./invites.ts";
 import { forgetKnown, linesOpenTo, waitAgain } from "./openings.ts";
+import { refuseKept } from "./removal.ts";
 import { newSecretCode, secretHash } from "./secret-code.ts";
 
 /**
@@ -111,6 +112,7 @@ function neverConnected(db: DatabaseSync, user: string | null) {
 /** The account as it may be given a code now: none yet, or one no device ever came into. */
 function mayPair(db: DatabaseSync, name: string): string | null {
   const user = lanUser(db, name);
+  refuseKept(db, name);
   if (user !== null && user === lanAdmin(db)) {
     throw new ControlError("not_allowed", `lan:${name} is this hub's administrator`);
   }

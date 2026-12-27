@@ -75,7 +75,7 @@ export const TRANSFER_MS = 10 * 60_000;
 const CHUNK_BYTES = 512 * 1024;
 
 /**
- * What a hand-over hands over, in this order (5.11: the accounts, the devices, the confirm keys'
+ * What a hand-over hands over, in this order (5.11: the accounts, the names not given again, the devices, the confirm keys'
  * public keys, the lines, the rules, the invitations, the names, the prefixes held for wildcard seats, the
  * subscriptions, the notices, the relay's queue). Not handed over: tokens and what only guards
  * against floods (access_tokens, dpop_jti, rate_counts, code_failures), what a LAN hub does not
@@ -89,6 +89,8 @@ export const HANDED_OVER: readonly { db: "control" | "relay"; table: string; whe
   { db: "control", table: "users" },
   { db: "control", table: "user_ids" },
   { db: "control", table: "lan_accounts" },
+  // Before the lines and their rules, whose rows would put the names in here again.
+  { db: "control", table: "lan_kept_names" },
   { db: "control", table: "meta", where: "key = 'lan_admin'" },
   { db: "control", table: "devices" },
   { db: "control", table: "confirm_keys" },

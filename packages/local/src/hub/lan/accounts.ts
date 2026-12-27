@@ -22,6 +22,7 @@ import { LAN_JOINS } from "./joining.ts";
 import { knownToAll, LAN_OPENINGS } from "./openings.ts";
 import { LAN_PAIR_CODES } from "./pairing.ts";
 import { LAN_REJOINS } from "./rejoins.ts";
+import { LAN_KEPT_NAMES } from "./removal.ts";
 import { LAN_RESET_CODES } from "./reset-codes.ts";
 
 export { addLanUser, LAN, LAN_NAME, LanAccountError, lanAdmin, lanUser };
@@ -52,6 +53,7 @@ export const LAN_CHAIN: MetaChain = {
     LAN_PAIR_CODES,
     LAN_RESET_CODES,
     LAN_OPENINGS,
+    LAN_KEPT_NAMES,
   ],
 };
 

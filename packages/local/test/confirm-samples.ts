@@ -160,6 +160,32 @@ export const SAMPLES: readonly Sample[] = [
     kind: "invite.accept",
     params: { line: "ops", prefix: "alice-", inviter: { user: "lan:bob" }, joining: null },
   },
+  {
+    what: "a person removed, with lines, on lines of others, whose name is kept",
+    kind: "user.remove",
+    params: {
+      name: "bob",
+      devices: [{ device: E }, { device: F }],
+      owns: [
+        {
+          line: "ops",
+          collaborators: [
+            { user: "lan:carol", devices: 1 },
+            { user: "lan:dan", devices: 2 },
+            { user: "lan:erin", devices: 0 },
+          ],
+        },
+        { line: "notes", collaborators: [] },
+      ],
+      takes_part: [{ line: "team", owner: "lan:alice" }],
+      name_kept: true,
+    },
+  },
+  {
+    what: "a person removed who had nothing",
+    kind: "user.remove",
+    params: { name: "bob", devices: [], owns: [], takes_part: [], name_kept: false },
+  },
   { what: "a device revoked", kind: "device.revoke", params: who },
   {
     what: "a device with a long name, one that tries to pass for the page",
