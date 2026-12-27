@@ -21,8 +21,13 @@ const runs = {
     handover: null,
     moved_away: null,
     last_backup: null,
+    others: [],
     log: "/home/alice/.batolin/hub/hub.log",
   },
+};
+const OTHER = {
+  ...{ code: "7Q2M4-XK9TD-0B6HR-W3ENV", origin: "https://192.168.1.9:7443", at: AT },
+  not_mine: false,
 };
 const moved = {
   ...{ device: "B".repeat(43), device_name: "mini", address: "192.168.1.9:7443", epoch: 3 },
@@ -36,6 +41,12 @@ const FOUND: Record<string, object> = {
     ...{ ...runs, version: null, pending_joins: 3, allow_idle_sleep: true },
     idle_sleep: { state: "allowed" },
   },
+  "another made with its key, a person to say whose": { ...runs, others: [OTHER] },
+  "the same, one said not to be theirs": {
+    ...{ ...off, idle_sleep: null, waiting: true },
+    others: [OTHER, { ...OTHER, not_mine: true }],
+  },
+  "one said not to be theirs, alone": { ...runs, others: [{ ...OTHER, not_mine: true }] },
   "backed up": { ...runs, last_backup: { at: "2026-12-26T01:00:00.000Z", current: true } },
   "backed up, of an earlier certificate": {
     ...runs,

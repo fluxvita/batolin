@@ -102,8 +102,9 @@ export function refuseUnfinished(dir: string, s: HubStatus | null): void {
   }
 }
 
+/** Whether this device goes by the hub `s`: not by a later one of its network. */
 const joinedTo = (home: string, s: HubStatus) =>
-  memberships(home).some((m) => m.network_id === s.network_id);
+  memberships(home).some((m) => m.network_id === s.network_id && (m.epoch ?? 0) <= s.epoch);
 
 /** Says what goes, and has the person agree; false when they do not. */
 async function agreed(
@@ -117,7 +118,11 @@ async function agreed(
   // run counts for it.
   const last = Math.max(contents.others_seen ?? 0, lastRun(hubDir(home)) ?? 0);
   const others = contents.others > 0 && hubRemoveHooks.now() - last < IN_USE_MS;
-  const used = joinedTo(home, s) || others;
+  // The network has a later hub, and this device is with it: nobody is left without one.
+  const later = memberships(home).find(
+    (m) => m.network_id === s.network_id && (m.epoch ?? 0) > s.epoch,
+  );
+  const used = later === undefined && (joinedTo(home, s) || others);
   const lines = [
     `the hub of network ${s.network_id} (administrator ${s.admin ?? "none"}), with ${devicesIn(contents)} registered in it, is removed from this machine`,
     ...(used
@@ -126,6 +131,11 @@ async function agreed(
           "To keep the network, hand the hub over first: batolin hub handover <device>",
         ]
       : []),
+    ...(later === undefined
+      ? []
+      : [
+          `The network has another hub since, at ${visible(later.origin)}, and this device belongs to that one: it goes on without this one.`,
+        ]),
   ];
   ctx.stderr.write(`${lines.join("\n")}\n`);
   if (!used && yes) return true;
@@ -161,11 +171,16 @@ async function locked<T>(dir: string, work: () => T): Promise<T> {
   }
 }
 
-/** hub/ renamed to hub.removed-<time>/, as it is; its new path. */
-export async function putAside(home: string, dir: string, s: HubStatus): Promise<string> {
+/** hub/ renamed to hub.removed-<time>/ (or `as`), as it is; its new path. */
+export async function putAside(
+  home: string,
+  dir: string,
+  s: HubStatus,
+  as: "removed" | "superseded" = "removed",
+): Promise<string> {
   const at = new Date(hubRemoveHooks.now()).toISOString().replace(/[-:]|\.\d+/g, "");
-  let to = join(home, `${HUB_DIR}.removed-${at}`);
-  for (let n = 2; existsSync(to); n++) to = join(home, `${HUB_DIR}.removed-${at}-${n}`);
+  let to = join(home, `${HUB_DIR}.${as}-${at}`);
+  for (let n = 2; existsSync(to); n++) to = join(home, `${HUB_DIR}.${as}-${at}-${n}`);
   await locked(dir, () => {
     // What was agreed to is what goes: not one taken over here since.
     refuseUnfinished(dir, s);

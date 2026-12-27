@@ -26,6 +26,55 @@ joins waiting for approval: 3 (batolin device approve --list)
 last backup: none (batolin hub backup <file>)
 log: /home/alice/.batolin/hub/hub.log
 
+# another made with its key, a person to say whose
+running (pid 4242), version 0.0.1
+  it runs version 0.0.1, this batolin is <this>: batolin start restarts it (the devices connect again by themselves)
+another hub of this network was seen, made with this one's key:
+  certificate 7Q2M4-XK9TD-0B6HR-W3ENV, at https://192.168.1.9:7443, since 2027-01-15T08:00:00.000Z by its own word
+  This one goes on as it was: batolin hub superseded
+listening on: 127.0.0.1:7443, 192.168.1.8:7443
+certificate fingerprint: iJFCVn99Phil_YJtG5vRt5OJd6b0s1UTpy2aK2qsEPw
+certificate code: H28M4-NKZFM-Z1H9F-XG9PH
+network: 7Qd2kP0sAbCdEfGhIjKlMn, epoch 2
+administrator: lan:alice
+idle sleep: held off
+devices connected: 2
+joins waiting for approval: 0
+last backup: none (batolin hub backup <file>)
+log: /home/alice/.batolin/hub/hub.log
+
+# the same, one said not to be theirs
+not running
+another hub of this network was seen, made with this one's key:
+  certificate 7Q2M4-XK9TD-0B6HR-W3ENV, at https://192.168.1.9:7443, since 2027-01-15T08:00:00.000Z by its own word
+  certificate 7Q2M4-XK9TD-0B6HR-W3ENV, at https://192.168.1.9:7443, since 2027-01-15T08:00:00.000Z by its own word; not yours, you said
+  This one waits for your answer, and takes nothing until then: batolin hub superseded
+listening on: 127.0.0.1:7443, 192.168.1.8:7443
+certificate fingerprint: iJFCVn99Phil_YJtG5vRt5OJd6b0s1UTpy2aK2qsEPw
+certificate code: H28M4-NKZFM-Z1H9F-XG9PH
+network: 7Qd2kP0sAbCdEfGhIjKlMn, epoch 2
+administrator: lan:alice
+idle sleep: held off while it runs
+last backup: none (batolin hub backup <file>)
+log: /home/alice/.batolin/hub/hub.log
+
+# one said not to be theirs, alone
+running (pid 4242), version 0.0.1
+  it runs version 0.0.1, this batolin is <this>: batolin start restarts it (the devices connect again by themselves)
+another hub of this network was seen, made with this one's key:
+  certificate 7Q2M4-XK9TD-0B6HR-W3ENV, at https://192.168.1.9:7443, since 2027-01-15T08:00:00.000Z by its own word; not yours, you said
+  Somebody has a backup of this hub: batolin hub rekey, on a device of the administrator
+listening on: 127.0.0.1:7443, 192.168.1.8:7443
+certificate fingerprint: iJFCVn99Phil_YJtG5vRt5OJd6b0s1UTpy2aK2qsEPw
+certificate code: H28M4-NKZFM-Z1H9F-XG9PH
+network: 7Qd2kP0sAbCdEfGhIjKlMn, epoch 2
+administrator: lan:alice
+idle sleep: held off
+devices connected: 2
+joins waiting for approval: 0
+last backup: none (batolin hub backup <file>)
+log: /home/alice/.batolin/hub/hub.log
+
 # backed up
 running (pid 4242), version 0.0.1
   it runs version 0.0.1, this batolin is <this>: batolin start restarts it (the devices connect again by themselves)

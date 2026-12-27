@@ -30,6 +30,7 @@ import {
   type MovedContent,
   movedAddressProblem,
 } from "../hub/lan/moved.ts";
+import { type ObservedHub, observeHub } from "../hub/lan/observe.ts";
 import { cloudAddress } from "./address.ts";
 import {
   CLOUD_FILE,
@@ -49,7 +50,7 @@ import {
   REAL_TIMERS,
 } from "./connection.ts";
 import { type Upstream, upstreamOf } from "./deployment.ts";
-import { type ObservedHub, observeHub, pinnedFetch, pinnedTls, pinOf } from "./pinned.ts";
+import { pinnedFetch, pinnedTls, pinOf } from "./pinned.ts";
 import { CloudStreams, type StreamHandlers } from "./streams.ts";
 import type { CloudSync } from "./sync.ts";
 import { TokenClient } from "./token-client.ts";
@@ -82,6 +83,11 @@ export interface CloudStatus {
    * (decision 0052); null when none was. Waiting does not bring this device to it.
    */
   not_followed: { origin: string; why: string } | null;
+  /**
+   * The LAN hub is there and waits for a person's answer at its computer (0052): another hub was
+   * made with its key. This device stays with it, and nothing goes through meanwhile.
+   */
+  hub_waiting: boolean;
 }
 
 /** What CloudLink needs of a connection (CloudConnection). */
@@ -98,6 +104,8 @@ export interface Link {
   /** Whether the last hello reply says messages from and to people are taken (0042). */
   takesPeople?(): boolean;
   takesParts?(): boolean;
+  /** Whether the hub answers that it waits for a person (0052, CloudConnection). */
+  hubWaits?(): boolean;
   /** Dropped and made again after `afterMs` at the least, backing off (CloudConnection). */
   reconnectLater?(why: string, afterMs: number): void;
   /**
@@ -361,6 +369,9 @@ export const SEEK_TRY_MS = 12_000;
 export const SEEK_DEADLINE_MS = 60_000;
 const TIMED_OUT = Symbol("timed out");
 
+/** Test-only: `discover` finds the hubs of the network, by mDNS. */
+export const seekHooks = { discover: () => discover() };
+
 export class CloudLink {
   private readonly o: CloudLinkOptions;
   private readonly now: () => number;
@@ -425,6 +436,12 @@ export class CloudLink {
         return;
       }
       if (s !== "offline") return;
+      // The pinned hub answers, and waits for a person (0052): it is not lost, and not left for
+      // another made with its key.
+      if (this.current?.link.hubWaits?.() === true) {
+        this.failures = 0;
+        return;
+      }
       this.failures += 1;
       if (this.failures >= SEEK_AFTER) void this.seek();
     },
@@ -629,6 +646,8 @@ export class CloudLink {
         mode: this.current.file.mode ?? "cloud",
         last_connected_at: this.lastConnectedIso(this.current.file),
         not_followed: this.current.link.state === "connected" ? null : this.notFollowed,
+        hub_waiting:
+          this.current.link.state !== "connected" && this.current.link.hubWaits?.() === true,
       };
     }
     // Unusable while a problem stands (lastRead is "unusable" for any cloud.json that is read).
@@ -642,6 +661,7 @@ export class CloudLink {
         mode: this.unusableFile?.mode ?? null,
         last_connected_at: this.lastConnectedIso(this.unusableFile ?? null),
         not_followed: null,
+        hub_waiting: false,
       };
     }
     return {
@@ -653,7 +673,13 @@ export class CloudLink {
       mode: null,
       last_connected_at: null,
       not_followed: null,
+      hub_waiting: false,
     };
+  }
+
+  /** The pinned certificate's fingerprint, a LAN hub's; null without one. */
+  pinned(): string | null {
+    return this.current?.file.fingerprint ?? null;
   }
 
   /** What the connection is to (linkOf); null without one. */
@@ -726,7 +752,9 @@ export class CloudLink {
   /**
    * 5.11 "地址变了": a LAN hub not reached at its pinned address, looked for (at most once a
    * backoff interval): first at that very address, where a hub that moved away and came back
-   * presents another certificate, then by mDNS, which not every network lets pass. Each hub
+   * presents another certificate, then by mDNS, which not every network lets pass. While a hub
+   * presents the certificate pinned, wherever it is, none other is followed: whoever has the key
+   * from a backup of it could show a hub.moved as good (0052). Each hub
    * found for this network is tried on a connection that only observes: the certificate
    * pinned, only the address is changed; another, its GET /lan/moved must be a hub.moved the
    * pinned hub signed, later, unexpired, for this very certificate, and only then is it
@@ -756,10 +784,10 @@ export class CloudLink {
         const live = { on: true };
         const back = await this.within(this.tryFound(file, file.origin, live), SEEK_TRY_MS);
         live.on = false;
-        if (back === true) return;
+        if (back === "followed" || back === "pinned") return;
       }
       const found = await this.within(
-        (this.o.findHub?.discover ?? (() => discover()))(),
+        (this.o.findHub?.discover ?? (() => seekHooks.discover()))(),
         SEEK_TRY_MS,
       );
       if (found === TIMED_OUT) return;
@@ -776,15 +804,12 @@ export class CloudLink {
         const origin = `https://${host}:${hub.port}`;
         // Only an address a hub may be at (moved.ts: not loopback, multicast, link-local, …).
         if (addressCheck(origin) !== null) continue;
-        // The pinned hub where it was: nothing new there. Another certificate at the same
-        // address is looked at like any other: the hub moved away and came back.
-        if (origin === file.origin && hub.fingerprint10 === pinned10) continue;
         // Each bounded: one that holds the connection, or never answers, gives way to the next;
         // whatever it does after its time is not taken.
         const live = { on: true };
         const tried = await this.within(this.tryFound(file, origin, live), SEEK_TRY_MS);
         live.on = false;
-        if (tried === true) return;
+        if (tried === "followed" || tried === "pinned") return;
       }
     } catch (err) {
       this.o.log(`cloud: looking for the hub failed: ${String(err)}`);
@@ -821,22 +846,28 @@ export class CloudLink {
   }
 
   /**
-   * One hub found at `origin`, tried as seek() says; whether it was followed. Nothing is written
-   * once `live.on` is false (its time ran out).
+   * One hub found at `origin`, tried as seek() says: followed; or the pinned one, with nothing to
+   * change; or neither. Nothing is written once `live.on` is false (its time ran out).
    */
-  private async tryFound(file: CloudFile, origin: string, live: { on: boolean }): Promise<boolean> {
+  private async tryFound(
+    file: CloudFile,
+    origin: string,
+    live: { on: boolean },
+  ): Promise<"followed" | "pinned" | "no"> {
     let seen: ObservedHub;
     try {
       seen = await (this.o.findHub?.observe ?? ((o) => observeHub(o)))(origin);
     } catch {
-      return false;
+      return "no";
     }
+    let pinned = false;
     try {
       const fingerprint = certificateFingerprint(seen.certificate);
       let next: CloudFile;
-      if (fingerprint === file.fingerprint) {
+      pinned = fingerprint === file.fingerprint;
+      if (pinned) {
         // The hub pinned, where it was: nothing to follow there.
-        if (origin === file.origin) return false;
+        if (origin === file.origin) return "pinned";
         // The hub pinned, at another address: only the address changes.
         next = { ...file, origin };
       } else {
@@ -854,13 +885,16 @@ export class CloudLink {
         if (typeof checked === "string") {
           this.o.log(`cloud: the hub at ${origin} not followed: ${checked}`);
           if (this.current?.file === file) this.notFollowed = { origin, why: checked };
-          return false;
+          return "no";
         }
         // The certificate it presented must be the one its hub.moved hands over to.
         if (checked.fingerprint !== fingerprint) {
           this.o.log(`cloud: the hub at ${origin} not followed: it is not the hub.moved's`);
-          return false;
+          return "no";
         }
+        // The pinned one may have been away for a moment only (started anew): looked at once more
+        // where it was, before anything is given up for another certificate.
+        if (origin !== file.origin && (await this.pinnedIsBack(file))) return "pinned";
         next = {
           ...file,
           origin,
@@ -871,9 +905,11 @@ export class CloudLink {
       }
       // cloud.json still the one looked for (nothing followed meanwhile, on this link or on
       // disk): never back to an older pin or epoch.
-      if (!live.on || this.current?.file !== file || this.followedOn === this.current) return false;
+      if (!live.on || this.current?.file !== file || this.followedOn === this.current) {
+        return pinned ? "pinned" : "no";
+      }
       const disk = (this.o.readFile ?? readCloudFile)(this.o.home);
-      if (disk.kind !== "present") return false;
+      if (disk.kind !== "present") return pinned ? "pinned" : "no";
       const same = next.fingerprint === file.fingerprint;
       if (
         same
@@ -881,19 +917,31 @@ export class CloudLink {
           : (disk.file.epoch ?? 0) >= (next.epoch ?? 0)
       ) {
         this.o.log(`cloud: the hub at ${origin} not followed: cloud.json changed meanwhile`);
-        return false;
+        return pinned ? "pinned" : "no";
       }
       writeCloudFile(this.o.home, next);
       this.o.log(
         `cloud: the hub found at ${origin}${next.fingerprint === file.fingerprint ? "" : ` (epoch ${next.epoch})`}: following`,
       );
       setImmediate(() => this.read(true));
-      return true;
+      return "followed";
     } catch (err) {
       this.o.log(`cloud: the hub at ${origin} not followed: ${String(err)}`);
-      return false;
+      return pinned ? "pinned" : "no";
     } finally {
       seen.close();
+    }
+  }
+
+  /** Whether the pinned certificate is presented at the address this device has. */
+  private async pinnedIsBack(file: CloudFile): Promise<boolean> {
+    if ((this.o.movedAddress ?? movedAddressProblem)(file.origin) !== null) return false;
+    try {
+      const at = await (this.o.findHub?.observe ?? ((o) => observeHub(o)))(file.origin);
+      at.close();
+      return certificateFingerprint(at.certificate) === file.fingerprint;
+    } catch {
+      return false;
     }
   }
 

@@ -52,6 +52,8 @@ export interface LanCloud {
   last_connected_at?: string | null;
   user_reset_at?: number | null;
   hub_went_back_at?: number | null;
+  hub_superseded_at?: number | null;
+  hub_waiting?: boolean;
   not_followed?: { origin: string; why: string } | null;
   /** Proposals waiting for this device's confirmation (4.13); null: not known. */
   confirmable?: number | null;
@@ -69,6 +71,17 @@ export function waitingProposals(language: Language, confirmable: unknown): stri
 }
 
 /**
+ * What status (first) and start say on the computer of a hub that has seen another made with its
+ * key, and not been answered (5.11, 0052). `works`: it goes on as before, met while it ran.
+ */
+export const hubWaits = (works: boolean, language: Language): string =>
+  sharedWords(language)(works ? "hub_waits_works" : "hub_waits");
+
+/** What status and doctor say on a device whose LAN hub, at `at`, waits for its person (0052). */
+export const hubWaitsThere = (at: string, language: Language): string =>
+  sharedWords(language)("hub_waits_there", { hub: at });
+
+/**
  * This device on a LAN hub: offline is a warning (5.11 "中枢不在线"), with when it last connected
  * and where; offline past a hub.moved's life, the rejoin said too. Proposals waiting for this
  * device's confirmation (4.13): a warning. A user.reset notice (5.11 "忘了口令"; no level named: a
@@ -83,23 +96,29 @@ export function lanCloudChecks(
   const say = doctorWords(language);
   const out: Finding[] = [];
   const which = c.origin == null ? say("hub_nowhere") : say("hub_at", { hub: visible(c.origin) });
-  if (c.state === "offline") {
+  if (c.hub_waiting === true) {
+    const message = hubWaitsThere(visible(c.origin ?? "?"), language);
+    out.push({ level: "warning", code: "hub_waiting", host: "cloud", message });
+  } else if (c.state === "offline") {
     const refused = c.not_followed ?? null;
     const last = c.last_connected_at ?? null;
     const lastMs = last === null ? Number.NaN : Date.parse(last);
     const when =
       last === null ? say("never_connected") : say("last_connected", { time: visible(last) });
     const long = !Number.isFinite(lastMs) || now - lastMs > MOVED_LIFE_MS;
+    const off =
+      refused !== null
+        ? say("hub_not_followed", {
+            ...{ which, when, other: visible(refused.origin), why: visible(refused.why) },
+          })
+        : say(long ? "hub_offline_long" : "hub_offline", { which, when });
     out.push({
       level: "warning",
       code: "hub_offline",
       host: "cloud",
       message:
-        refused !== null
-          ? say("hub_not_followed", {
-              ...{ which, when, other: visible(refused.origin), why: visible(refused.why) },
-            })
-          : say(long ? "hub_offline_long" : "hub_offline", { which, when }),
+        // It told of another hub made with its key: started again, it waits for an answer.
+        (c.hub_superseded_at ?? null) === null ? off : say("hub_may_wait", { off: ours(off) }),
     });
   }
   const waiting = waitingProposals(language, c.confirmable);
@@ -188,6 +207,21 @@ export async function hubMachineChecks(
       code: "hub_not_running",
       host,
       message: say("hub_not_running", { path: s.log }),
+    });
+  }
+  // Not one handed over: that has a successor by right.
+  for (const o of s.moved_away === null ? s.others : []) {
+    const works = s.running && !s.waiting;
+    out.push({
+      level: "warning",
+      code: "hub_superseded",
+      host,
+      message: say(
+        o.not_mine ? "hub_other_not_yours" : works ? "hub_other_works" : "hub_other_waits",
+        {
+          ...{ code: o.code, origin: o.origin },
+        },
+      ),
     });
   }
   const other = otherVersion(s, language);

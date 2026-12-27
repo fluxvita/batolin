@@ -16,6 +16,7 @@ export type NoticeEvent =
   | "confirm_key.revoked"
   | "user.reset"
   | "line.removed"
+  | "hub.superseded"
   /** To the administrator: a pairing code was used (0053). */
   | "pair_code.used"
   /** To the administrator: a reset code was used, or spoilt by wrong ones (0053). */
@@ -61,6 +62,18 @@ export interface Notice {
   invite?: NoticeInvite;
   /** user.removed: which. */
   account?: NoticeAccount;
+  /** hub.superseded: the other hub (5.11). */
+  other?: NoticeOther;
+}
+
+/** The other hub a hub.superseded notice is of: its certificate's code, and its own word. */
+export interface NoticeOther {
+  /** The certificate (its fingerprint) of the hub that told of it. */
+  of: string;
+  code: string;
+  address: string;
+  /** Since when it runs (Unix seconds). */
+  since: number;
 }
 
 /** An account removed; `lines`: the receiver's own it took part in, null to the administrator. */
@@ -376,6 +389,20 @@ export class CloudNotices {
     return r?.at ?? null;
   }
 
+  /**
+   * When the hub with the certificate `fingerprint` last told of another made with its key
+   * (hub.superseded; Unix seconds), or null. One of an earlier certificate is over.
+   */
+  supersededAt(deviceId: string, fingerprint: string): number | null {
+    const r = this.db
+      .prepare(
+        `SELECT MAX(at) AS at FROM cloud_notices
+         WHERE device_id = ? AND event = 'hub.superseded' AND key_json ->> 'of' = ?`,
+      )
+      .get(deviceId, fingerprint) as { at: number | null };
+    return r.at;
+  }
+
   /** Removes notices received before the retention; returns how many. */
   sweep(): number {
     const r = this.st("sweep").run(this.now() - NOTICE_RETENTION_MS);
@@ -384,7 +411,7 @@ export class CloudNotices {
 }
 
 function detailOf(n: Notice): string | null {
-  const detail = n.key ?? n.approval ?? n.removed ?? n.pairing ?? n.invite ?? n.account;
+  const detail = n.key ?? n.approval ?? n.removed ?? n.pairing ?? n.invite ?? n.account ?? n.other;
   return detail === undefined ? null : JSON.stringify(detail);
 }
 
@@ -392,7 +419,7 @@ function detailOf(n: Notice): string | null {
 function more(
   event: unknown,
   json: unknown,
-): Pick<Notice, "key" | "approval" | "removed" | "pairing" | "invite" | "account"> {
+): Pick<Notice, "key" | "approval" | "removed" | "pairing" | "invite" | "account" | "other"> {
   if (typeof json !== "string") return {};
   if (event === "line.removed" || event === "collaborator.removed")
     return { removed: JSON.parse(json) as NoticeRemoved };
@@ -401,6 +428,7 @@ function more(
   if (event === "user.removed") return { account: JSON.parse(json) as NoticeAccount };
   if (event === "collaborator.left" || String(event).startsWith("invite."))
     return { invite: JSON.parse(json) as NoticeInvite };
+  if (event === "hub.superseded") return { other: JSON.parse(json) as NoticeOther };
   return event === "device.added"
     ? { approval: JSON.parse(json) as NoticeApproval }
     : { key: JSON.parse(json) as NoticeKey };

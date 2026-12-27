@@ -41,6 +41,7 @@ export const NOTICE_EVENTS: readonly NoticeEvent[] = [
   "confirm_key.revoked",
   "user.reset",
   "line.removed",
+  "hub.superseded",
   "pair_code.used",
   "reset_code.used",
   "reset_code.spoilt",
@@ -174,6 +175,30 @@ function lineRemoved(f: Record<string, unknown>, seq: number, at: number): Notic
   return { seq, event: "line.removed", at, device_name: by, method: null, removed };
 }
 
+/** hub.superseded (5.11, 0052): another hub made with this one's key, by its certificate's code. */
+function superseded(f: Record<string, unknown>, seq: number, at: number): Notice | string {
+  const { of, code, address, since } = f;
+  const why = (what: string) => `hub.superseded ${seq}: ${what}`;
+  if (typeof of !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(of)) {
+    return why("of is not a certificate's fingerprint");
+  }
+  if (typeof code !== "string" || !/^[0-9A-Z]{5}(-[0-9A-Z]{5}){3}$/.test(code)) {
+    return why("code is not a certificate's");
+  }
+  if (
+    typeof address !== "string" ||
+    address.length > 100 ||
+    !/^https:\/\/[0-9a-f.:[\]]+$/.test(address)
+  ) {
+    return why("address is not a hub's");
+  }
+  if (typeof since !== "number" || !Number.isSafeInteger(since) || since < 0 || since > MAX_AT_S) {
+    return why("since must be Unix seconds");
+  }
+  const other = { of, code, address, since };
+  return { seq, event: "hub.superseded", at, device_name: null, method: code, other };
+}
+
 const CHECK_CODE = /^[0-9A-Z]{5}-[0-9A-Z]{5}$/;
 
 /** Devices to ask their person of, each checked; those that are not so are left out. */
@@ -220,6 +245,7 @@ export function parseNotice(f: Record<string, unknown>): Notice | string {
     return `${event} ${seq}: at must be Unix seconds`;
   }
   if (event === "line.removed") return lineRemoved(f, seq, at);
+  if (event === "hub.superseded") return superseded(f, seq, at);
   if (event === "collaborator.removed") return offLine(f, seq, at);
   if (event === "collaborator.left") {
     const { line, account } = f;
@@ -569,6 +595,7 @@ export function helloNotices(
         ...n.account,
         ...n.pairing,
         ...n.invite,
+        ...(n.other === undefined ? {} : { address: n.other.address, since: n.other.since }),
         // Done on this device: the command line does not warn of it (5.11).
         ...(notices.approvedHere(n) ? { approved_here: true } : {}),
       })),

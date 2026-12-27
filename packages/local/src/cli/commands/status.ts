@@ -6,6 +6,8 @@
 import type { Client, OpenStream } from "../../client.ts";
 import { AbortedError, RequestError } from "../../client.ts";
 import { type Upstream, upstreamForEnv } from "../../cloud/deployment.ts";
+import { resolveHome } from "../../home.ts";
+import { hubDir, hubStatus } from "../../hub/lan/control.ts";
 import type { WildcardStatus } from "../../local/wildcard.ts";
 import { inside, quoted } from "../../names.ts";
 import { comeBack, dayOf, dayText, limitUse, nearStep } from "../../near-limit.ts";
@@ -13,7 +15,7 @@ import { table } from "../../render.ts";
 import { allSeen, seen } from "../../seen.ts";
 import { shellLine } from "../../ui/shell.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
-import { waitingProposals } from "../doctor-lan.ts";
+import { hubWaits, hubWaitsThere, waitingProposals } from "../doctor-lan.ts";
 import { remoteWildcardLine, wildcardLine } from "../doctor-wildcard.ts";
 import {
   endingLines,
@@ -35,6 +37,7 @@ import { waitingOpeningLine, waitingOpenings } from "../opened.ts";
 import { visible } from "../picker.ts";
 import { shownUpstream } from "../proposal-wait.ts";
 import { blockedNote } from "../reply-blocked.ts";
+import { isSession } from "../setup-run.ts";
 import {
   duration,
   onLine,
@@ -51,6 +54,7 @@ import { type Language, ours } from "../words/catalogue.ts";
 import { sharedWords } from "../words/shared.ts";
 import { type StatusWords, statusWords } from "../words/status.ts";
 import { namesSeat, shown } from "./doctor.ts";
+import { othersToAnswer } from "./hub-superseded.ts";
 
 /** A state object (4.14): a seat's, or a source's (no `instance`). */
 export type StateObject = Record<string, unknown> & {
@@ -284,9 +288,13 @@ export const status: Command = {
     )) as StateObject[];
     // First, in the text only (local.status, nothing asked of the hub for it): the proposals
     // waiting for this device's confirmation (4.13), then this device's wildcard seats (4.8).
-    const { head, tail } = ctx.json
-      ? { head: [], tail: [] }
+    const { head, tail, waits } = ctx.json
+      ? { head: [], tail: [], waits: [] }
       : await localLines(client, objects, ctx.signal, out, upstreamForEnv(ctx.env));
+    if (!ctx.json) {
+      const here = await hubLines(ctx, out);
+      head.unshift(...here, ...(here.length === 0 ? waits : []));
+    }
     const words = ctx.json ? null : await askLineWords(client, ctx.signal, out);
     const day = dayOf(objects);
     const near = day === null ? null : dayText(day, objects[0]?.line ?? "default", out);
@@ -327,6 +335,19 @@ export const status: Command = {
   },
 };
 
+/** On a hub's own computer, to its person: that the hub waits for their answer (5.11, 0052). */
+async function hubLines(ctx: CommandContext, language: Language): Promise<string[]> {
+  const dir = hubDir(resolveHome(ctx.env));
+  try {
+    if (othersToAnswer(dir).length === 0 || (await isSession(ctx, null))) return [];
+    const s = await hubStatus(dir);
+    return s === null || s.moved_away !== null ? [] : [hubWaits(s.running && !s.waiting, language)];
+  } catch {
+    // The hub's files do not agree: doctor's to say.
+    return [];
+  }
+}
+
 /**
  * What status prints beside the seats (text only), from local.status. First: how many proposals
  * wait for this device's confirmation (cloud.confirmable, 4.13), then this device's wildcard seats
@@ -339,7 +360,7 @@ async function localLines(
   signal: AbortSignal,
   language: Language,
   upstream: Upstream,
-): Promise<{ head: string[]; tail: string[] }> {
+): Promise<{ head: string[]; tail: string[]; waits: string[] }> {
   let s: {
     joins_refused?: unknown;
     ending_lines?: unknown;
@@ -351,14 +372,19 @@ async function localLines(
     not_delivered?: unknown;
     invites?: unknown;
     openings?: unknown;
-    cloud?: { confirmable?: unknown; state?: unknown };
+    cloud?: {
+      confirmable?: unknown;
+      state?: unknown;
+      hub_waiting?: unknown;
+      origin?: unknown;
+    };
     wildcard_seats?: unknown;
     remote_wildcard_seats?: unknown;
   };
   try {
     s = (await client.request("local.status", {}, { signal })) as typeof s;
   } catch (err) {
-    if (err instanceof RequestError) return { head: [], tail: [] };
+    if (err instanceof RequestError) return { head: [], tail: [], waits: [] };
     throw err;
   }
   const waiting = waitingProposals(language, s.cloud?.confirmable);
@@ -385,8 +411,11 @@ async function localLines(
     const its = seats.find((o) => o["line"] === r.line && o["seat"] === r.seat)?.["session_name"];
     return joinRefusedLine(r, typeof its === "string" ? its : null, language);
   });
+  const hub = s.cloud?.hub_waiting === true ? visible(String(s.cloud.origin)) : null;
   return {
     head,
+    // On another computer than the hub's: that its hub waits for its person.
+    waits: hub === null ? [] : [hubWaitsThere(hub, language)],
     tail: [
       ...stoppedRemovals(s).map((r) => stoppedRemovalText(r, language)),
       ...endingLines(s).map((e) => endingLineText(e, language)),

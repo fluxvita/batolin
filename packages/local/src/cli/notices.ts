@@ -16,7 +16,10 @@ import { acceptedWaits, namesOpened } from "./opened.ts";
 import { inARow, ours } from "./words/catalogue.ts";
 import { noticeWords } from "./words/notices.ts";
 
-type Said = Record<"device" | "by" | "line" | "typed" | "reason" | "account" | "code", string> & {
+type Said = Record<
+  "device" | "by" | "line" | "typed" | "reason" | "account" | "code" | "at" | "since",
+  string
+> & {
   lan: boolean;
   /** The notice as it came. */
   notice: Record<string, unknown>;
@@ -71,6 +74,8 @@ function saysOf(
     case "line.removed":
       if (n.account !== "") return say("line_with_owner", { line, account: n.account });
       return device === "" ? say("line_by_owner", { line }) : say("line_removed", { line, device });
+    case "hub.superseded":
+      return say("hub_superseded", { code: n.reason, origin: n.at, time: n.since });
     case "collaborator.left":
       return say("left_yours", { account: n.account, line });
     case "collaborator.removed":
@@ -216,6 +221,7 @@ export function noticesText(
         account: plain(n["account"]),
         code: plain(n["check_code"]),
         lan,
+        ...{ at: plain(n["address"]), since: when(n["since"]) },
         notice: n,
       },
       say,

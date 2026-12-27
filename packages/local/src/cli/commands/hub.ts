@@ -75,6 +75,7 @@ import { inARow, type Language } from "../words/catalogue.ts";
 import { joinWords } from "../words/device-join.ts";
 import { type HubWords, hubWords } from "../words/hub.ts";
 import { personWords } from "../words/person.ts";
+import { answerSuperseded, othersToAnswer } from "./hub-superseded.ts";
 import { resetByAdministrator } from "./hub-user.ts";
 
 function noArguments(positionals: string[], language: Language): void {
@@ -222,6 +223,7 @@ export function hubStatusLines(s: HubStatus, language: Language): string[] {
     stateLine(s, say),
     ...(other === null ? [] : [`  ${other}`]),
     ...movedAwayLines(s.moved_away, language),
+    ...othersLines(s, say),
     say("listening", { addresses: s.listen.join(", ") }),
     say("fingerprint", { print: s.fingerprint }),
     say("code", { code: certificateCode(s.fingerprint) }),
@@ -242,6 +244,25 @@ export function hubStatusLines(s: HubStatus, language: Language): string[] {
         }),
     ...(s.handover === null ? [] : handoverLines(s.handover, language)),
     say("log", { path: s.log }),
+  ];
+}
+
+/** It has seen another made with its key: the same question as hub superseded's (0052). */
+const askWhose = (ctx: CommandContext, home: string, dir: string, language: Language) =>
+  answerSuperseded(ctx, { home, dir, others: othersToAnswer(dir) }, {}, language);
+
+/** What hub status says of other hubs made with this one's key (0052). */
+function othersLines(s: HubStatus, say: HubWords): string[] {
+  if (s.others.length === 0) return [];
+  const unanswered = s.others.some((o) => !o.not_mine);
+  return [
+    say("others"),
+    ...s.others.map((o) => {
+      const at = new Date(o.at * 1000).toISOString();
+      const what = { code: o.code, origin: o.origin, time: at };
+      return `  ${say(o.not_mine ? "other_not_yours" : "other_hub", what)}`;
+    }),
+    `  ${say(unanswered ? (s.running && !s.waiting ? "others_goes_on" : "others_waits") : "others_backup")}`,
   ];
 }
 
@@ -510,6 +531,7 @@ export const hubStart: Command = {
       }
       enableHub(dir);
       const pid = await runningHub(dir);
+      if ((await hubStatus(dir))?.waiting === true) return askWhose(ctx, home, dir, language);
       if (pid !== null) {
         const allow = values["allow-idle-sleep"] === true;
         const changed = setAllowIdleSleep(dir, allow);
@@ -543,6 +565,7 @@ export const hubStart: Command = {
     }
     const s = await hubStatus(dir);
     if (s === null) throw new RequestError({ code: "internal", message: say("files_gone") });
+    if (s.waiting) return askWhose(ctx, home, dir, language);
     // The hub machine's own device reaches its hub through 127.0.0.1 (5.11), its certificate
     // pinned: cloud.json written once the port is known (the system's pick, for port 0).
     const hub = readHub(dir);

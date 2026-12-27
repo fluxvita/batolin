@@ -9,9 +9,11 @@
 //
 // Anything else that would listen or connect off loopback throws.
 
+import { existsSync, readFileSync } from "node:fs";
 import { registerHooks, syncBuiltinESMExports } from "node:module";
 import net from "node:net";
 import os from "node:os";
+import type { Found } from "../../src/hub/lan/mdns/service.ts";
 
 /** The made-up address, as devices.ts's tests type it. */
 const LAN = "192.168.77.1";
@@ -80,3 +82,13 @@ registerHooks({
     return { ...r, source };
   },
 });
+
+// With BL_E2E_LAN_FOUND, the hubs that a hub, or a device, finds on this network, as mDNS would give them: the file's
+// JSON as it is then, none while it is not there.
+const found = process.env["BL_E2E_LAN_FOUND"];
+if (found !== undefined) {
+  const { startHooks } = await import("../../src/hub/lan/start.ts");
+  const { seekHooks } = await import("../../src/cloud/cloud-link.ts");
+  startHooks.discover = seekHooks.discover = async () =>
+    existsSync(found) ? (JSON.parse(readFileSync(found, "utf8")) as Found[]) : [];
+}
