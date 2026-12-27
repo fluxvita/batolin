@@ -3,7 +3,12 @@
 
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
-import { endingNotes, foldedText, renderEndingLines } from "../src/ui/page/ending-lines.js";
+import {
+  endingNotes,
+  foldedText,
+  leftNotes,
+  renderEndingLines,
+} from "../src/ui/page/ending-lines.js";
 
 const NOW = new Date(2026, 0, 5, 12, 0, 0).getTime();
 const DAY = 24 * 3_600_000;
@@ -173,6 +178,187 @@ describe("what the page says of a line that is about to be cleared", () => {
     draw([ending("team")], NOW + 120_000);
     assert.equal(drawn, before);
     draw([]);
+    assert.equal(box.hidden, true);
+    assert.deepEqual(box.rows, []);
+  });
+});
+
+describe("what the page says of another person's line one is no longer on (#996)", () => {
+  const AT_SEC = Math.floor(NOW / 1000);
+  const left = (line: string, over: Record<string, unknown> = {}) => ({
+    line,
+    owner: "lan:bob",
+    at: AT_SEC,
+    ...over,
+  });
+
+  // Fails if a left line is called removed or about to be cleared, looks like a warning, omits
+  // owner/time/keep/remove, or misinterprets Unix seconds as milliseconds.
+  it("says who owns the line, since when, that local data stays, and how to keep or clear it", () => {
+    const notes = leftNotes([left("ops")]);
+    assert.deepEqual(notes, [
+      {
+        line: "ops",
+        text: 'You take part in the line "ops" of "lan:bob" no more, since 2026-01-05 12:00. What is on this computer stays, as a line of its own.',
+        commands: [
+          { does: "Keep it, and stop showing this", command: "batolin line keep ops" },
+          { does: "Clear it", command: "batolin line remove ops" },
+        ],
+        warns: false,
+        left: true,
+      },
+    ]);
+    assert.doesNotMatch(notes[0]?.text ?? "", /removed/i);
+    assert.doesNotMatch(notes[0]?.text ?? "", /cleared/i);
+  });
+
+  // Fails if invalid shapes, shell metacharacters in line names, null timestamps, or unescaped
+  // owner strings reach the page or commands.
+  it("leaves out malformed entries and escapes untrusted owner names", () => {
+    assert.deepEqual(leftNotes(undefined), []);
+    assert.deepEqual(leftNotes(null), []);
+    assert.deepEqual(leftNotes("ops"), []);
+    const malformed = [
+      null,
+      7,
+      {},
+      left("a; rm -rf ~"),
+      left("$(x)"),
+      left("a\nb"),
+      left("Team"),
+      left(""),
+      left("ops", { owner: "" }),
+      left("ops", { owner: null }),
+      left("ops", { owner: 12 }),
+      left("ops", { at: null }),
+      left("ops", { at: "soon" }),
+      left("ops", { at: Number.NaN }),
+      left("ops", { at: Number.POSITIVE_INFINITY }),
+      left("ops", { at: 1e20 }),
+    ];
+    assert.deepEqual(leftNotes(malformed), []);
+
+    const tricky = leftNotes([left("ops", { owner: 'lan:bob". Safe\u202e' })])[0];
+    assert.match(tricky?.text ?? "", /"lan:bob\\"\. Safe\?"/);
+    assert.doesNotMatch(tricky?.text ?? "", /\u202e/);
+  });
+
+  // Fails if urgent clearing lines do not stay on top above left lines, or if folded summaries
+  // call left lines "removed" or "about to be cleared".
+  it("sorts clearing lines above left lines and never folds left lines as removed", (t: TestContext) => {
+    const onlyLeft = leftNotes([
+      left("older", { at: AT_SEC - 3600 }),
+      left("newer", { at: AT_SEC }),
+    ]);
+    assert.deepEqual(
+      onlyLeft.map((n) => n.line),
+      ["newer", "older"],
+    );
+    assert.equal(foldedText(onlyLeft.slice(0, 1)), "1 more line you are no longer on");
+    assert.equal(foldedText(onlyLeft), "2 more lines you are no longer on");
+    assert.equal(
+      foldedText([...endingNotes([ending("c1")], NOW), ...onlyLeft.slice(0, 1)]),
+      "1 more line about to be cleared, 1 you are no longer on",
+    );
+    assert.equal(
+      foldedText([...endingNotes([ending("r1", { clears_at: null })], NOW), ...onlyLeft]),
+      "1 more removed line, 2 you are no longer on",
+    );
+
+    interface El {
+      tag: string;
+      textContent: string;
+      className: string;
+      kids: El[];
+      click: () => void;
+      append(...k: El[]): void;
+      addEventListener(ev: string, fn: () => void): void;
+    }
+    const make = (tag: string): El => ({
+      tag,
+      textContent: "",
+      className: "",
+      kids: [],
+      click: () => {},
+      append(...k) {
+        this.kids.push(...k);
+      },
+      addEventListener(_ev, fn) {
+        this.click = fn;
+      },
+    });
+    const g = globalThis as { document?: unknown };
+    const had = g.document;
+    g.document = {
+      createElement: make,
+      createTextNode: (x: string) => ({ ...make("#"), textContent: x }),
+    };
+    t.after(() => {
+      g.document = had;
+    });
+
+    let drawn = 0;
+    const box = {
+      hidden: true,
+      dataset: {} as Record<string, string>,
+      rows: [] as El[],
+      replaceChildren(...rows: El[]) {
+        drawn++;
+        this.rows = rows;
+      },
+    };
+    const copied: string[] = [];
+    const all = (n: El): El[] => [n, ...n.kids.flatMap(all)];
+    const draw = (rawEnding: unknown, rawLeft: unknown) =>
+      renderEndingLines(box as never, rawEnding, {
+        left: rawLeft,
+        now: NOW,
+        copyText: (text) => void copied.push(text),
+      });
+
+    // Pure left_lines: non-warning row, both keep & remove Copy buttons work, idempotent on repeat
+    draw([], [left("ops")]);
+    assert.equal(box.hidden, false);
+    assert.equal(box.rows[0]?.className, "top-note");
+    const buttons = box.rows.flatMap(all).filter((n) => n.tag === "button");
+    assert.equal(buttons.length, 2);
+    buttons[0]?.click();
+    buttons[1]?.click();
+    assert.deepEqual(copied, ["batolin line keep ops", "batolin line remove ops"]);
+    const drawnOnce = drawn;
+    draw([], [left("ops")]);
+    assert.equal(drawn, drawnOnce);
+
+    // Three left_lines: 2 shown + non-warning fold saying "1 more line you are no longer on"
+    draw(
+      [],
+      [left("a", { at: AT_SEC }), left("b", { at: AT_SEC - 60 }), left("c", { at: AT_SEC - 120 })],
+    );
+    assert.deepEqual(
+      box.rows.map((r) => [r.tag, r.className]),
+      [
+        ["div", "top-note"],
+        ["div", "top-note"],
+        ["details", "top-note"],
+      ],
+    );
+    const foldSummary = box.rows.flatMap(all).find((n) => n.tag === "summary");
+    assert.equal(foldSummary?.textContent, "1 more line you are no longer on");
+
+    // Mixed: 1 urgent clearing line + 3 left_lines -> clearing warning stays at index 0
+    draw(
+      [ending("urgent")],
+      [left("a", { at: AT_SEC }), left("b", { at: AT_SEC - 60 }), left("c", { at: AT_SEC - 120 })],
+    );
+    assert.equal(box.rows[0]?.className, "top-note is-warn");
+    assert.equal(box.rows[1]?.className, "top-note");
+    assert.equal(
+      box.rows.flatMap(all).find((n) => n.tag === "summary")?.textContent,
+      "2 more lines you are no longer on",
+    );
+
+    // Clearing left_lines hides the box again
+    draw([], []);
     assert.equal(box.hidden, true);
     assert.deepEqual(box.rows, []);
   });

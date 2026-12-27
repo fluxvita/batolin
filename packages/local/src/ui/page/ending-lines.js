@@ -1,7 +1,7 @@
 // The lines removed on another of the person's computers that this one clears, too, said at the top
-// of the page (specification 5.0 "line 被删除", 4.13, #731), whatever line is shown: which, by
-// whom, until when, and the command that keeps it. There is a time limit, and after it the line's
-// seats and messages here are gone. From local.status `ending_lines`, pushed by local.follow.
+// of the page (specification 5.0 "line 被删除", 4.13, #731), and another person's lines the person
+// is no longer on (5.0 "不再是协作者", #996), whatever line is shown. From local.status
+// `ending_lines` and `left_lines`, pushed by local.follow.
 //
 // Kept and cleared on the command line only: the page gives the command and does not run it.
 
@@ -19,6 +19,7 @@ const SHOWN = 2;
 /**
  * @typedef {{
  *   line: string, text: string, commands: { does: string, command: string }[], warns: boolean,
+ *   left?: boolean,
  * }} EndingNote
  */
 
@@ -89,23 +90,82 @@ export function endingNotes(raw, now) {
 }
 
 /**
- * The line the notes past SHOWN are folded into; some of them may be lines that stay.
+ * What to say of local.status's `left_lines` (another person's lines this user is no longer on,
+ * 5.0, #996), the latest first; what is not of the shape is left out.
+ * @param {unknown} raw
+ * @returns {EndingNote[]}
+ */
+export function leftNotes(raw) {
+  if (!Array.isArray(raw)) return [];
+  /** @type {{ at: number, note: EndingNote }[]} */
+  const out = [];
+  for (const item of raw) {
+    const l = /** @type {Record<string, unknown> | null} */ (item);
+    if (l === null || typeof l !== "object") continue;
+    const line = l["line"];
+    const owner = l["owner"];
+    const at = l["at"];
+    if (typeof line !== "string" || !NAME.test(line)) continue;
+    if (typeof owner !== "string" || owner === "") continue;
+    if (typeof at !== "number" || !Number.isFinite(at)) continue;
+    const ms = at * 1000;
+    if (!Number.isFinite(new Date(ms).getTime())) continue;
+    const keep = `batolin line keep ${line}`;
+    const remove = `batolin line remove ${line}`;
+    out.push({
+      at: ms,
+      note: {
+        line,
+        text: `You take part in the line ${quoted(line)} of ${quoted(owner)} no more, since ${dayAndTime(ms)}. What is on this computer stays, as a line of its own.`,
+        commands: [
+          { does: "Keep it, and stop showing this", command: keep },
+          { does: "Clear it", command: remove },
+        ],
+        warns: false,
+        left: true,
+      },
+    });
+  }
+  return out
+    .sort((a, b) => (a.at > b.at ? -1 : a.at < b.at ? 1 : a.note.line.localeCompare(b.note.line)))
+    .map((x) => x.note);
+}
+
+/**
+ * The line the notes past SHOWN are folded into; some of them may be lines that stay, or lines
+ * the person is no longer on (which are never called removed).
  * @param {EndingNote[]} rest
  */
 export function foldedText(rest) {
   const n = rest.length;
-  if (!rest.every((note) => note.warns)) return `${n} more removed ${n === 1 ? "line" : "lines"}`;
-  return n === 1 ? "1 more line is about to be cleared" : `${n} more lines are about to be cleared`;
+  const left = rest.filter((note) => note.left === true).length;
+  if (left === 0) {
+    if (!rest.every((note) => note.warns)) {
+      return `${n} more removed ${n === 1 ? "line" : "lines"}`;
+    }
+    return n === 1
+      ? "1 more line is about to be cleared"
+      : `${n} more lines are about to be cleared`;
+  }
+  if (left === n) {
+    return n === 1 ? "1 more line you are no longer on" : `${n} more lines you are no longer on`;
+  }
+  const ending = rest.filter((note) => note.left !== true);
+  const m = ending.length;
+  const endingPart = ending.every((note) => note.warns)
+    ? `${m} more ${m === 1 ? "line" : "lines"} about to be cleared`
+    : `${m} more removed ${m === 1 ? "line" : "lines"}`;
+  return `${endingPart}, ${left} you are no longer on`;
 }
 
 /**
  * Shows the notes in `box`; drawn again only when they changed.
  * @param {HTMLElement} box
  * @param {unknown} raw local.status's `ending_lines`
- * @param {{ now: number, copyText: (text: string, btn: HTMLElement) => void }} o
+ * @param {{ left?: unknown, now: number, copyText: (text: string, btn: HTMLElement) => void }} o
  */
 export function renderEndingLines(box, raw, o) {
-  const notes = endingNotes(raw, o.now);
+  const notes = [...endingNotes(raw, o.now), ...leftNotes(o.left)];
   const said = JSON.stringify(notes);
   if (box.dataset["said"] === said) return;
   box.dataset["said"] = said;
