@@ -105,8 +105,13 @@ export class HubFollows {
     const unwanted = [...kept.unwanted.filter((f) => !step.to.includes(f)), ...step.to];
     this.notices.countAnew(device, step.numbering);
     this.write({ ...kept, unwanted: unwanted.slice(-MOST) });
-    // Of the one left (store.ts hubWentBackAt): nothing was changed on the hub gone back to.
-    this.db.prepare("DELETE FROM local_settings WHERE key = 'hub_went_back_at'").run();
+    // Of the one left (store.ts hubWentBackAt): nothing was changed on the hub gone back to. Not
+    // what was recorded of another network's.
+    this.db
+      .prepare(
+        "DELETE FROM local_settings WHERE key = 'hub_went_back_at' AND value ->> '$.link' = ?",
+      )
+      .run(link);
   }
 
   /** The steps up to the one that led to `pinned`, none too old to be gone back. */

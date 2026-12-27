@@ -241,7 +241,11 @@ describe("a LAN hub with another certificate, the pinned one not there", () => {
     assert.equal(withHubFollowed(null, r.link), null);
     assert.ok(!lanCloudChecks("en", r.link.status(), 0).some((f) => f.code === "hub_followed"));
 
+    // That the hub was restored is recorded of the one left: it goes. Another network's stays.
+    const mine = `lan:${NETWORK}`;
+    r.store.setHubWentBackAt(mine, r.now());
     assert.equal(r.link.goBack()?.origin, HERE);
+    assert.equal(r.store.hubWentBackAt(mine), null);
     assert.deepEqual(r.at(), [HERE, 1]);
     assert.equal(r.link.status().hub_followed, null);
     await r.offline(3);
@@ -254,6 +258,10 @@ describe("a LAN hub with another certificate, the pinned one not there", () => {
     await tick();
     assert.deepEqual(r.at(), [HERE, 1]);
     assert.equal(await r.link.follow(code), "followed");
+    await tick();
+    r.store.setHubWentBackAt("lan:another", 7);
+    assert.equal(r.link.goBack()?.origin, HERE);
+    assert.equal(r.store.hubWentBackAt("lan:another"), 7);
   });
 
   // Fails if the hub gone over to can take the way back away by leading the device on to a third.
