@@ -19,15 +19,12 @@ Say to a session
 What you will be asked
   Claude Code asks you before a session runs a batolin command. To be asked no more:
   btl account allow-batolin
-  The sessions of every Claude Code account you took in can then run any batolin command without
-  asking you: send messages, which can set other seats to work, and declare new seats. For one
-  account alone, add its configuration directory. To take it back, add --undo.
-  Before batolin starts a seat in a new directory, run claude there once and accept its trust
-  prompt.
+  The sessions of every Claude Code account you took in can then run any batolin command without asking you: send messages, which can set other seats to work, and declare new seats. For one account alone, add its configuration directory. To take it back, add --undo.
+  Before batolin starts a seat in a new directory, run claude there once and accept its trust prompt.
 What it costs
   Each batch of messages a session works on is a turn on that account, as if you had typed.`,
     zh: [
-      "32449173",
+      "9e7b0e76",
       `Claude Code
 
 接入
