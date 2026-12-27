@@ -8,13 +8,14 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
-import { type Device, devices, ENTRY } from "../devices.ts";
+import { type Device, devices } from "../devices.ts";
 import { modelEnv, type Played, playedModel, realDsh, refused, dsh as run } from "../real-dsh.ts";
 import { localsUp, seat } from "../steps.ts";
 import { homeNotWritable, type RealHost } from "./host.ts";
+import { batolinIn, idle, plans, type Seat, seatsOf } from "./seats.ts";
 
 const KEY = { DEEPSEEK_API_KEY: "made-up" };
 
@@ -100,117 +101,35 @@ async function notSignedIn(t: TestContext): Promise<void> {
   all.done();
 }
 
-/** What the model does about a message, in turn, "Done." after that; one alone, each time. */
-type Plan = (Played | ((messages: string) => Played))[] | Played;
-
-interface Seat {
-  name: string;
-  mode: string;
-  /** What is not as in the others: a key, a directory (one of `work`, or a path), a program. */
-  key?: string;
-  cwd?: string;
-  argv0?: string;
-}
-
-/** A device with dsh's seats, each in a directory of its own, and a person's seat `ops`. */
+/** A device with dsh's seats, and a person's seat `ops` (seats.ts). */
 async function withSeats(t: TestContext, seats: Seat[], refusedKey?: string) {
   // The model asks for what these tests have written down alone; and this first all the same.
   if (seats.some((s) => s.mode === "danger-full-access")) homeNotWritable();
-  const all = devices(t);
-  const plans = new Map<string, Plan>();
-  const model = await playedModel(t, {}, (messages, key) => {
-    if (key === refusedKey) {
-      return { status: 401, error: "authentication_error", says: "invalid x-api-key" };
-    }
-    // The last message it was given: those before it are in the conversation too.
-    const at = (word: string) => messages.lastIndexOf(word);
-    const last = [...plans.keys()].sort((a, b) => at(b) - at(a))[0];
-    if (last === undefined || at(last) < 0) return null;
-    const plan = plans.get(last) as Plan;
-    const next = Array.isArray(plan) ? plan.shift() : plan;
-    return (typeof next === "function" ? next(messages) : next) ?? null;
-  });
-  const box = all.device("box");
-  realDsh(box);
-  await run(box, ["--profile", "batolin", "--from-default-profile", "sdk"]);
-  const work = (name: string) => join(box.userHome, "work", name);
-  const cwd = (s: Seat) => (s.cwd?.startsWith("/") ? s.cwd : work(s.cwd ?? s.name));
-  for (const s of seats) if (!s.cwd?.startsWith("/")) mkdirSync(cwd(s), { recursive: true });
-  const configure = (keys: Record<string, string> = {}) =>
-    box.configure({
-      adapters: { dsh: { claim: "launched", env: { DSH_HOME: join(box.userHome, ".dsh") } } },
-      seats: seats.map((s) => ({
-        ...{ line: "team", name: s.name, kind: "dsh", run: "on_message" },
-        start: {
-          argv: [s.argv0 ?? "dsh", "--profile", "batolin"],
-          ...{ cwd: cwd(s), permission_mode: s.mode },
-          options: { provider: "deepseek-official", model: "deepseek-flash" },
-          env: {
-            ...modelEnv(model.url),
-            DEEPSEEK_API_KEY: keys[s.name] ?? s.key ?? KEY.DEEPSEEK_API_KEY,
-          },
-        },
-      })),
-    });
-  configure();
-  batolinOnPath(box);
-  // By the way dsh is run: these tests' batolin, not the person's own.
-  const { stdout: found } = await run(box, ["--which", "batolin", "dsh"]);
-  const bin = join(box.userHome, "bin");
-  assert.deepEqual(found.trim().split("\n"), [join(bin, "batolin"), join(bin, "dsh")]);
-  await localsUp(all, [box]);
-  const ops = await seat(box, "ops");
-  /** What `ops` was sent: by whom, and what. */
-  const got = async () =>
-    (
-      await box.json<{ message: { body: string; from: { kind: string; name?: string } } }[]>([
-        ...["queue", "ops", "--line", "team"],
-      ])
-    ).map(({ message: m }) => `${m.from.kind} ${m.from.name ?? ""}: ${m.body.trim()}`);
-  return {
-    ...{ all, box, model, work, configure, got },
-    /** `word` said to the seat, and what the model then does; how much it had heard before. */
-    say: async (name: string, word: string, plan: Plan = []) => {
-      const before = model.heard.length;
-      plans.set(word, plan);
-      await box.ok(["send", name, "-", "--line", "team"], { ...ops, input: `say ${word}` });
-      return before;
+  const played = plans(refusedKey);
+  const model = await playedModel(t, {}, played.answer);
+  return seatsOf(t, seats, model, played, {
+    kind: "dsh",
+    prepare: async (box) => {
+      realDsh(box);
+      await run(box, ["--profile", "batolin", "--from-default-profile", "sdk"]);
     },
-    /** The first request with it. One sent before that may go in with what was sent before it. */
-    heard: (word: string, from = 0) =>
-      all.wait(`${word} at the model`, async () => {
-        return model.heard.slice(from).find((m) => m.includes(word)) ?? null;
-      }),
-    /** The seat as `batolin status` gives it, once `is` has what it waits for. */
-    state: <T>(name: string, what: string, is: (s: State) => T | null) =>
-      all.wait(`${name}: ${what}`, async () => {
-        const s = (await box.json<State[]>(["status", "team"])).find((x) => x.seat === name);
-        return s === undefined ? null : is(s);
-      }),
-  };
-}
-interface State {
-  seat: string;
-  state: string;
-  attention: { reason: string; error: string | null } | null;
-}
-const idle = (s: State) => (s.state === "idle" && s.attention === null ? true : null);
-
-/** `batolin` where a session's commands find it: the tests' entry, with what that needs. */
-function batolinOnPath(box: Device): void {
-  const quoted = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
-  const env = Object.entries(box.environment()).map(([k, v]) => `export ${k}=${quoted(v)}\n`);
-  const command = [process.execPath, ENTRY].map(quoted).join(" ");
-  const file = join(box.userHome, "bin", "batolin");
-  writeFileSync(file, `#!/bin/sh\n${env.join("")}exec ${command} "$@"\n`, { mode: 0o700 });
+    adapter: (box) => ({ claim: "launched", env: { DSH_HOME: join(box.userHome, ".dsh") } }),
+    start: (seat, key) => ({
+      argv: [seat.argv0 ?? "dsh", "--profile", "batolin"],
+      options: { provider: "deepseek-official", model: "deepseek-flash" },
+      env: { ...modelEnv(model.url), DEEPSEEK_API_KEY: key ?? KEY.DEEPSEEK_API_KEY },
+    }),
+    // By the way dsh is run: these tests' batolin, not the person's own.
+    ready: async (box) => {
+      const { stdout: found } = await run(box, ["--which", "batolin", "dsh"]);
+      const bin = join(box.userHome, "bin");
+      assert.deepEqual(found.trim().split("\n"), [join(bin, "batolin"), join(bin, "dsh")]);
+    },
+  });
 }
 
 const bash = (command: string): Played => ({ tool: "bash", input: { command } });
-/** Where that is the `batolin` it finds, and else not at all. */
-const withBatolin = (box: Device, command: string): Played => {
-  const its = join(box.userHome, "bin", "batolin");
-  return bash(`[ "$(command -v batolin)" = '${its}' ] || exit 98; ${command}`);
-};
+const withBatolin = (box: Device, command: string) => bash(batolinIn(box, command));
 
 /** It answers a message the way the message itself says to. */
 const replies = (box: Device, text: string) => (messages: string) => {
@@ -328,15 +247,10 @@ async function keyRefused(t: TestContext): Promise<void> {
 // start at once does not answer.
 async function wholeWay(t: TestContext): Promise<void> {
   const names = ["one", "two", "three"];
-  const { all, box, say, heard, got } = await withSeats(
+  const { all, box, say, heard, answered } = await withSeats(
     t,
     names.map((name) => ({ name, mode: "danger-full-access" })),
   );
-  const answered = (name: string, text: string) =>
-    all.wait(`${name}'s answer`, async () => {
-      const its = (await got()).filter((m) => m === `seat ${name}: ${text}`);
-      return its.length > 0 ? its.length : null;
-    });
   await Promise.all(names.map((n) => say(n, `word-first-${n}`, [replies(box, `first of ${n}`)])));
   for (const n of names) assert.equal(await answered(n, `first of ${n}`), 1);
   await say("one", "word-second", [replies(box, "second")]);
