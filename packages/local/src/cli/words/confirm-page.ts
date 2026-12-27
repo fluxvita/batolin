@@ -102,7 +102,7 @@ export const en = {
   accept: "accept the invitation of {user} to the line {line}",
   accept_names: "your seats there get names that begin with {prefix}",
   accept_seen:
-    "{user} sees your account's name, and your seats there with their state; you do not see anyone else's",
+    "{user} sees your account's name, and your seats there with their state; of other people's seats you see only those opened between them and yours, by name and state",
   accept_later:
     "nobody's seats and yours can write to each other yet. {user} can allow that later, and let such messages wake your sessions, WITHOUT ASKING YOU AGAIN",
   accept_leave: "you can leave at any time: batolin line leave {line}",
@@ -334,8 +334,8 @@ export const zh: Chinese<typeof en> = {
   accept: ["c66c5973", "接受 {user} 的邀请，参加 line {line}"],
   accept_names: ["a452b0bb", "你在那里的席位，名字以 {prefix} 开头"],
   accept_seen: [
-    "e1643988",
-    "{user} 看得到你的账号名，和你在那里的席位及其状态；你看不到任何别人的",
+    "790abb9f",
+    "{user} 看得到你的账号名，和你在那里的席位及其状态；别人的席位，你只看得到和你的席位之间放开了的那些：名字和状态",
   ],
   accept_later: [
     "3211e17c",
