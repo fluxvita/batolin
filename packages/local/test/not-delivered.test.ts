@@ -5,7 +5,12 @@ import assert from "node:assert/strict";
 import type { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
 import { Cleanup } from "../src/local/cleanup.ts";
-import { type NotDelivered, SAID_FOR_MS, whyNot } from "../src/local/store/not-delivered.ts";
+import {
+  type NotDelivered,
+  notDelivered,
+  SAID_FOR_MS,
+  whyNot,
+} from "../src/local/store/not-delivered.ts";
 import type { Store } from "../src/local/store/store.ts";
 import { ulid } from "../src/ulid.ts";
 import { ok, world } from "./world.ts";
@@ -128,12 +133,46 @@ describe("messages a person wrote that did not get there", () => {
       ["left", "far", "left"],
       ["refused", "far", "refused"],
     ]);
+    // Not known whose this computer is: nobody's words are given as this person's.
+    messages.relayOutcome({ kind: "expired", message: put("alice's, before", "lan:alice") });
+    assert.equal((await said())?.count, 9);
     w.store.cloudLines.claim("https://hub.example.com", "A".repeat(43));
     w.store.cloudLines.setSelfUser("lan:bob");
     messages.relayOutcome({ kind: "expired", message: put("bob's", "lan:bob") });
     messages.relayOutcome({ kind: "expired", message: put("alice's", "lan:alice") });
     const now = await said();
     assert.deepEqual([now?.count, now?.messages[0]?.body], [10, "bob's"]);
+  });
+
+  // Fails if the run log is gone through once for each of them: asked for as often as status is, a
+  // seat let go with its queue full would hold the local process up for seconds (review of #1009).
+  it("a long run log, many given up: read twice, whatever there is", async (t) => {
+    const { w, op, write } = await mine(t);
+    await w.seat("full");
+    for (let i = 0; i < 60; i++) await write("full", `n${i}`);
+    ok(await op.request("seat.unregister", { seat: "full" }));
+    const log = db(w.store);
+    let reads = 0;
+    const counted = new Proxy(log, {
+      get: (d, k) =>
+        k === "prepare"
+          ? (sql: string) => {
+              reads++;
+              // Nor inside of one: a read of the run log for each row.
+              const plan = log
+                .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+                .all(...(sql.match(/\?/g) ?? []).map(() => null));
+              const of = plan.filter((p) =>
+                /(SCAN|SEARCH) (events|e|h)\b/.test(String(p["detail"])),
+              );
+              assert.equal(of.length, 1, JSON.stringify(plan));
+              assert.doesNotMatch(JSON.stringify(plan), /CORRELATED/);
+              return d.prepare(sql);
+            }
+          : Reflect.get(d, k),
+    });
+    const got = notDelivered(counted, Date.now(), null);
+    assert.deepEqual([got.count, got.messages.length, reads], [60, 20, 2]);
   });
 
   // Fails if what the local process writes as a reason is not known here any more.

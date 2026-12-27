@@ -73,7 +73,13 @@ const LOCAL = {
       { why: "left", body: "the fourth, counted alone" },
     ].map((m, i) => ({
       ...{ message_id: `${i}`, line: "team", seat: "ops" },
-      ...{ written: new Date(Date.now() - (i * 60 + 12) * 60_000).toISOString(), at: AT, ...m },
+      ...{
+        written: new Date(
+          Date.now() - ([12, 8 * 24 * 60, 132, 192][i] ?? 0) * 60_000,
+        ).toISOString(),
+        at: AT,
+        ...m,
+      },
     })),
   },
   cloud: { confirmable: 1 },

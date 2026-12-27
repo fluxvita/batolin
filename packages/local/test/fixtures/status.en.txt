@@ -1,9 +1,9 @@
 # the page
 2 messages from your sessions not read, 1 waits for your answer: batolin ui
-5 messages you wrote did not get there (last 24 hours):
-  to team:ops, 12 min ago: "have a look at the login page": the seat is no more
-  to team:ops, 1 h ago: "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…": it waited too long
-  to team:ops, 2 h ago: "?[31mred"
+In the last 24 hours, 5 messages you wrote did not get there:
+  written 12 min ago to team:ops: "have a look at the login page": the seat is no more
+  written 8 d ago to team:ops: "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…": it waited too long
+  written 2 h ago to team:ops: "?[31mred"
   and 2 more: batolin log
 1 proposal waits for this device's confirmation: batolin confirm
 wildcard seat so… on line team: claude in /w, permission mode plan; running 1/3, names 1/9 (so-a); hold refused: x
@@ -55,19 +55,19 @@ line team
 no seats or sources
 
 # the other reasons a message of one's own did not get there
-3 messages you wrote did not get there (last 24 hours):
-  to team:ops, 12 min ago: "hello": the line's rules do not allow it any more
-  to team:ops, 12 min ago: "hello": this computer left the line before it was sent
-  to team:ops, 12 min ago: "hello": the hub did not take it
+In the last 24 hours, 3 messages you wrote did not get there:
+  written 12 min ago to team:ops: "hello": the line's rules do not allow it any more
+  written 12 min ago to team:ops: "hello": this computer left the line before it was sent
+  written 12 min ago to team:ops: "hello": the hub, or the other computer, did not take it
 line team
 no seats or sources
 
 # a description alone
 2 messages from your sessions not read, 1 waits for your answer: batolin ui
-5 messages you wrote did not get there (last 24 hours):
-  to team:ops, 12 min ago: "have a look at the login page": the seat is no more
-  to team:ops, 1 h ago: "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…": it waited too long
-  to team:ops, 2 h ago: "?[31mred"
+In the last 24 hours, 5 messages you wrote did not get there:
+  written 12 min ago to team:ops: "have a look at the login page": the seat is no more
+  written 8 d ago to team:ops: "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…": it waited too long
+  written 2 h ago to team:ops: "?[31mred"
   and 2 more: batolin log
 1 proposal waits for this device's confirmation: batolin confirm
 wildcard seat so… on line team: claude in /w, permission mode plan; running 1/3, names 1/9 (so-a); hold refused: x

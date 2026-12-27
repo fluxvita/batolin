@@ -53,33 +53,50 @@ export function whyNot(type: string, reason: string | null): WhyNot {
   return code === "not_allowed" ? "not_allowed" : "refused";
 }
 
-/** `user`: whose this computer is on the hub, as messages of theirs say it; null on none. */
+/**
+ * `user`: whose this computer is on the hub, as messages of theirs say it; null on none, or not told
+ * yet: then only those written here with no name are the person's. Another's words are never given
+ * as theirs, rather is one of their own left out.
+ *
+ * Two reads, however many there are: local.status is asked for often, and the local process does
+ * nothing else meanwhile. The run log has no index by message.
+ */
 export function notDelivered(
   db: DatabaseSync,
   now: number,
   user: string | null,
 ): { count: number; messages: NotDelivered[] } {
-  // One that was in a session once is not among them, whatever became of it since: an ack that
-  // never came, say. Not one the person took out themselves (queue.drop).
-  const rows = db
+  // Not one the person took out themselves (queue.drop).
+  const ended = db
     .prepare(
       `SELECT m.id, m.line, e.seat, m.subject, m.ts AS written, e.ts, e.type, e.reason, m.body
          FROM events e JOIN messages m ON m.id = e.message_id
         WHERE e.ts >= ? AND e.type IN ('expired', 'rejected', 'not_sent')
           AND coalesce(e.reason, '') <> ? AND m.from_kind = 'person'
-          AND (m.from_name IS NULL OR m.from_name = coalesce(?, m.from_name))
-          AND NOT EXISTS (
-            SELECT 1 FROM events h WHERE h.ts >= m.ts AND h.type = 'handed'
-              AND h.message_id = m.id AND h.seat = coalesce(e.seat, h.seat))
+          AND (m.from_name IS NULL OR m.from_name = ?)
         ORDER BY e.seq DESC`,
     )
     .all(new Date(now - SAID_FOR_MS).toISOString(), DROPPED, user) as unknown as Row[];
+  if (ended.length === 0) return { count: 0, messages: [] };
+  // One that was in a session once is not among them, whatever became of it since: an ack that
+  // never came, say.
+  const handed = new Set<string>();
+  const ids = new Set(ended.map((r) => r.id));
+  const since = ended.reduce(
+    (t, r) => (r.written < t ? r.written : t),
+    ended[0]?.written as string,
+  );
+  for (const h of db
+    .prepare("SELECT message_id, seat FROM events WHERE ts >= ? AND type = 'handed'")
+    .iterate(since) as Iterable<{ message_id: string; seat: string }>) {
+    if (ids.has(h.message_id)) handed.add(`${h.message_id}\0${h.seat}`);
+  }
   const seen = new Set<string>();
-  const messages = rows.flatMap((r): NotDelivered[] => {
+  const messages = ended.flatMap((r): NotDelivered[] => {
     const seat = r.seat ?? /^seat\.([^.]+)$/.exec(r.subject)?.[1];
     const key = `${r.id}\0${seat}`;
     // The last word of each.
-    if (seat === undefined || seen.has(key)) return [];
+    if (seat === undefined || seen.has(key) || handed.has(key)) return [];
     seen.add(key);
     const { id, line, written, ts, body } = r;
     return [
