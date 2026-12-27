@@ -28,6 +28,7 @@ import { askPassphrase, keyTrouble } from "./passphrase.ts";
 import { visible } from "./picker.ts";
 import type { Submitted } from "./proposal-wait.ts";
 import { isSession } from "./setup-run.ts";
+import { CONFIRM_HANG, note } from "./window-lines.ts";
 import type { Language } from "./words/catalogue.ts";
 import { confirmWords } from "./words/confirm.ts";
 
@@ -167,7 +168,7 @@ export async function decide(
   // Said again right before the passphrase: a long page cannot push it off the screen.
   const say = confirmWords(o.language);
   const summary = confirmSummary(o.content, o.language);
-  ctx.stderr.write(`${say(`to_${o.kind}`, { summary })}\n`);
+  await note(ctx, say(`to_${o.kind}`, { summary }));
   const passphrase = o.passphrase
     ? await o.passphrase()
     : await askPassphrase(ctx, {
@@ -278,7 +279,7 @@ export async function confirmHere(
     // (proposal.list is for operators, which a session is not).
     const about = clock(Date.now() + SUBMISSION_MAX_S * 1000);
     const who = whoConfirms(o.submitted.confirm_by ?? null, hint, language);
-    ctx.stderr.write(`${say("no_terminal_left", { who, time: about })}\n`);
+    await note(ctx, say("no_terminal_left", { who, time: about }));
     return "left";
   }
   const d = await lanDevice(ctx, o.command, language);
@@ -291,14 +292,15 @@ export async function confirmHere(
     !Array.isArray(listed) ||
     !listed.some((p) => p?.proposal_id === id && p.may_confirm === true)
   ) {
-    ctx.stderr.write(
-      `${whoConfirms(o.submitted.confirm_by ?? null, hint, language)}\n${say("waiting_for_it")}\n`,
+    await note(
+      ctx,
+      `${whoConfirms(o.submitted.confirm_by ?? null, hint, language)}\n${say("waiting_for_it")}`,
     );
     return "not_ours";
   }
   // The proposal just submitted, and of its kind: never another pending one (as batolin confirm).
   const content = await pendingContent(d.control, id, "confirm", language, o.kind);
-  ctx.stderr.write(`${confirmPage(content, language).join("\n")}\n`);
+  await note(ctx, confirmPage(content, language).join("\n"), CONFIRM_HANG);
   let choice: Choice = "confirm";
   const typed = o.ask !== null && o.passphraseFile === undefined;
   if (o.ask !== null && !typed) {
@@ -309,19 +311,18 @@ export async function confirmHere(
       choice = "leave";
     }
   }
-  const left = (): "leave" => {
+  const left = async (): Promise<"leave"> => {
     const expires = listed.find((p) => p?.proposal_id === id)?.expires_at;
     const its = { command: hint, reject: `batolin confirm --reject ${idArg}` };
-    ctx.stderr.write(
-      `${
-        typeof expires === "number" && Number.isFinite(expires)
-          ? say("left_until", { ...its, time: clock(expires) })
-          : say("left", its)
-      }\n`,
+    await note(
+      ctx,
+      typeof expires === "number" && Number.isFinite(expires)
+        ? say("left_until", { ...its, time: clock(expires) })
+        : say("left", its),
     );
     return "leave";
   };
-  if (choice === "leave") return left();
+  if (choice === "leave") return await left();
   let decided: Record<string, unknown> | null;
   try {
     decided = await decide(ctx, d, {
@@ -345,19 +346,20 @@ export async function confirmHere(
     // revocation of this device ends it, 5.10). Not a failure: the wait that follows tells
     // (device reset-key's confirmedWhenOffline, say).
     if (err instanceof RequestError && err.code === "offline" && err.details["sent"] === true) {
-      ctx.stderr.write(`${say("sent_lost")}\n`);
+      await note(ctx, say("sent_lost"));
       return "sent";
     }
     throw err;
   }
-  if (decided === null) return left();
+  if (decided === null) return await left();
   const state = String(decided["state"]);
   // Confirmed here, another confirmation to come: only a hub.handover has one (its target's,
   // 5.11 confirm_by); pending after any other is not taken for done.
   if (state === "pending" && content["kind"] === "hub.handover") {
     const next = confirmByOf(decided["confirm_by"]);
-    ctx.stderr.write(
-      `${say("confirmed_then", { who: whoConfirms(next, "batolin hub accept", language) })}\n`,
+    await note(
+      ctx,
+      say("confirmed_then", { who: whoConfirms(next, "batolin hub accept", language) }),
     );
     return "pending";
   }

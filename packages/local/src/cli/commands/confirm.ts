@@ -23,6 +23,7 @@ import {
   whoConfirms,
 } from "../confirming.ts";
 import { visible } from "../picker.ts";
+import { CONFIRM_HANG, emitsBroken, note } from "../window-lines.ts";
 import type { Language } from "../words/catalogue.ts";
 import { confirmWords } from "../words/confirm.ts";
 
@@ -57,6 +58,7 @@ export const confirm: Command = {
   },
   chinese: true,
   async run(ctx, { values, positionals }) {
+    const emit = await emitsBroken(ctx);
     // What is asked and refused goes to the terminal by standard error, the result by the other.
     const [language, out] = [await ctx.language("stderr"), await ctx.language("stdout")];
     const [say, result] = [confirmWords(language), confirmWords(out)];
@@ -72,7 +74,7 @@ export const confirm: Command = {
     const content = await pendingContent(d.control, id, kind, language);
     if (kind === "confirm") refuseHandoverHere(content, d.deviceId, "batolin hub accept", language);
     // Shown before the passphrase: what is typed for is what is on the screen.
-    ctx.stderr.write(`${confirmPage(content, language).join("\n")}\n`);
+    await note(ctx, confirmPage(content, language).join("\n"), CONFIRM_HANG);
     const decided = await decide(ctx, d, {
       id,
       content,
@@ -82,7 +84,7 @@ export const confirm: Command = {
         typeof values["passphrase-file"] === "string" ? values["passphrase-file"] : undefined,
     });
     if (decided === null) {
-      ctx.stderr.write(`batolin: ${say("nothing_sent")}\n`);
+      await note(ctx, `batolin: ${say("nothing_sent")}`);
       return EXIT.ok;
     }
     const state = String(decided["state"]);
@@ -90,13 +92,14 @@ export const confirm: Command = {
     if (state === "pending" && kind === "confirm" && content["kind"] === "hub.handover") {
       // Another confirmation to come: only a hub.handover has one (its target's, 5.11
       // confirm_by); pending after any other kind is an error, as before.
-      ctx.stderr.write(
-        `${whoConfirms(confirmByOf(decided["confirm_by"]), "batolin hub accept", language)}\n`,
+      await note(
+        ctx,
+        whoConfirms(confirmByOf(decided["confirm_by"]), "batolin hub accept", language),
       );
-      ctx.emit({ proposal_id: id, state }, () => result("confirmed_here", { id }));
+      emit({ proposal_id: id, state }, () => result("confirmed_here", { id }));
       return EXIT.ok;
     }
-    ctx.emit({ proposal_id: id, state, ...(reason === undefined ? {} : { reason }) }, () => {
+    emit({ proposal_id: id, state, ...(reason === undefined ? {} : { reason }) }, () => {
       if (state === "failed") return result("failed", { id, reason: visible(String(reason)) });
       if (state === "confirmed" || state === "rejected") return result(state, { id });
       return result("other_state", { id, state: visible(state) });
@@ -123,7 +126,7 @@ async function choose(
       ? all.filter((p) => p.may_confirm !== false)
       : all;
   if (listed.length === 0) {
-    ctx.emit({ proposals: [] }, () => result(`none_${kind}`));
+    (await emitsBroken(ctx))({ proposals: [] }, () => result(`none_${kind}`));
     return null;
   }
   const line = (p: Listed) =>

@@ -1,0 +1,309 @@
+# confirm a new device zh, 60 columns
+提案 pppppppppppppppppppppp：device.approve                 |
+  一台新电脑要加入 lan:alice 的账号，先比对下面的核对码     |
+      （2026-01-15 08:00 提出，2026-01-15 08:15 之前有效）  |
+  批准之后，它属于你的账号                                  |
+  它给自己起的名字：                                        |
+  │ "mini"                                                  |
+  它的密钥：BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB     |
+  它的确认密钥：KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK |
+  核对码：7KQ2M-9XTRB（那台电脑不在手边，就不要批准）       |
+
+# confirm a device with a long name, one that tries to pass for the page zh, 60 columns
+提案 pppppppppppppppppppppp：device.revoke                  |
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15      |
+      之前有效                                              |
+  提出它的电脑：                                            |
+  │ "laptop"                                                |
+  撤不回，吊销一台电脑：                                    |
+  电脑的名字：                                              |
+  │ "mini\"? ␣its key: xxxxxxxxxxxxx                        |
+  │ xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx                        |
+  │ xxxxxxxxxxxxxxx"                                        |
+  它的密钥：BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB     |
+  它在每条 line 上的名字都放掉，中枢上等着送给它的消息丢    |
+      掉，它的凭证和确认密钥作废                            |
+  要再用这台电脑，得重新加入                                |
+
+# confirm names widened zh, 60 columns
+提案 pppppppppppppppppppppp：line.rules                     |
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15      |
+      之前有效                                              |
+  提出它的电脑：                                            |
+  │ "laptop"                                                |
+  修改 line "team" 的规则                                   |
+  可能比以前给出更多权限：                                  |
+    names 放宽：["dev"] -> ["dev","test"]                   |
+  新的规则：                                                |
+    {"version":4,"names":["dev","test"]}                    |
+  现在的规则：                                              |
+    {"version":4,"names":["dev"]}                           |
+
+# confirm a line removed zh, 60 columns
+提案 pppppppppppppppppppppp：line.remove                    |
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15      |
+      之前有效                                              |
+  提出它的电脑：                                            |
+  │ "laptop"                                                |
+  撤不回：删除 line "team"，连同它的规则、名字和中枢上还    |
+      没送到的消息                                          |
+  你参加这条 line 的电脑，每台在得知之后 7 天清掉自己的     |
+      席位和排队的消息（执行命令的这台立刻清）：            |
+    "laptop"（核对码 00000-00000）                          |
+  协作者只是退出，他们电脑上的东西不清：                    |
+    "Bob" lan:bob：1 台电脑，名字以 bob- 开头               |
+    lan:carol：2 台电脑，名字以 carol- 开头                 |
+  放掉的名字：                                              |
+    dev（席位）                                             |
+  这条 line 的名字以后可以再用                              |
+
+# confirm rules that may give more zh, 60 columns
+提案 pppppppppppppppppppppp：line.rules                     |
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15      |
+      之前有效                                              |
+  提出它的电脑：                                            |
+  │ "laptop"                                                |
+  修改 line "team" 的规则                                   |
+  可能比以前给出更多权限：                                  |
+    一台电脑绑定的名字变了："laptop"（核对码                |
+        00000-00000）：["a"] -> ["a","c"]                   |
+    去掉一处绑定："mini"（核对码 0G842-10G84）（已吊        |
+        销）：["b"] ->（没有写）                            |
+    把名字绑定到一台电脑：（没有给出名字）（核对码          |
+        10G84-210G8）：（没有写）-> ["d"]                   |
+    star 变了：（没有写）-> {"hub":"lead"}                  |
+    改动一项授权："Bob" lan:bob：{"user":"lan:bob"} ->      |
+        {"user":"lan:bob","limits":{"seat_hour":5}}         |
+    去掉一项授权：lan:carol：{"user":"lan:carol"} ->（没    |
+        有写）                                              |
+    增加一项授权：lan:dave：（没有写）-> {"user":"lan:dave"}|
+    去掉一处放开："Bob" lan:bob -> 所有者：                 |
+        {"from":{"user":"lan:bob","match":["bob-dev"]},"to":{"match":["orch"]}}|
+        ->（没有写）                                        |
+    增加一处放开：所有者 -> "Bob" lan:bob：（没有写）->     |
+        {"from":{"match":["orch"]},"to":{"user":"lan:bob","match":["bob-dev"]}}|
+    去掉了 names：任何名字都可以用：["dev"] ->（没有写）    |
+    limits.seat_hour 调高：60 -> 90                         |
+    去掉 limits.line_day：回到 1000：100 ->（没有写）       |
+  放掉的名字：                                              |
+    b（席位）                                               |
+    ci（来源）                                              |
+    z（other）                                              |
+  新的规则：                                                |
+    {"version":4,"devices":[{"device":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","match":["a","c"]},{"device":"CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC","match":["d"]}],"grants":[{"user":"lan:bob","limits":{"seat_hour":5}},{"user":"lan:dave"}],"open":[{"from":{"match":["orch"]},"to":{"user":"lan:bob","match":["bob-dev"]}}],"limits":{"seat_hour":90},"star":{"hub":"lead"}}|
+  现在的规则：                                              |
+    {"version":4,"devices":[{"device":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","match":["a"]},{"device":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB","match":["b"]}],"grants":[{"user":"lan:bob"},{"user":"lan:carol"}],"open":[{"from":{"user":"lan:bob","match":["bob-dev"]},"to":{"match":["orch"]}}],"names":["dev"],"limits":{"seat_hour":60,"line_day":100}}|
+
+# guide null zh, 60 columns
+给会话读的那份：batolin guide --for-session                 |
+                                                            |
+batolin 让你的几个 Agent 会话互相派活。每个参加的会话是一个 |
+席位，有自己的名字；一组席位叫一条 line。                   |
+                                                            |
+开始用                                                      |
+  btl start                     接入你的账号。升级以后再执行|
+                                一次                        |
+  然后在一个会话里说：加入 batolin 的 default 这条 line，当 |
+  dev。                                                     |
+                                                            |
+看它们在做什么                                              |
+  btl status                    有哪些席位，各在做什么      |
+  btl ui                        在浏览器里看，在那里给它们发|
+                                消息；它们写给你的也在那里  |
+  btl log                       每条消息到了哪一步          |
+                                                            |
+不对劲的时候                                                |
+  btl doctor                    哪里不对，怎么办            |
+                                                            |
+让席位有消息才启动，不用一直开着                            |
+  btl seat add <名字> --host <宿主>                         |
+                                                            |
+几台电脑一起用                                              |
+  btl start --several                                       |
+                                                            |
+不用了                                                      |
+  btl uninstall                 拿掉它在各宿主里装的东西，停|
+                                掉它；batolin 启动的会话也一|
+                                起停                        |
+                                                            |
+各宿主怎么接入、会问你什么、花不花额度                      |
+  btl guide --host claude       还有 agy、dsh、codex、      |
+                                opencode                    |
+                                                            |
+完整的指南：                                                |
+  https://github.com/fluxvita/batolin/blob/main/docs/zh-CN/getting-started.md|
+
+# guide claude-code zh, 60 columns
+给会话读的那份：                                            |
+batolin guide --for-session --host claude-code              |
+                                                            |
+Claude Code                                                 |
+                                                            |
+接入                                                        |
+  btl start                     列出你的账号，默认账号已经勾|
+                                上                          |
+  btl account add <它的配置目录>                            |
+                                接入另一个账号              |
+对会话说                                                    |
+  加入 batolin 的 default 这条 line，当 dev。               |
+  之后发给它的消息会自己送到，关掉再打开还是这个席位。      |
+会问你什么                                                  |
+  会话执行 batolin 的命令之前，Claude Code 会问你。不想每次 |
+  都问：                                                    |
+  btl account allow-batolin                                 |
+  放开以后，你接入的每个 Claude Code 账号里的会话，都能不问 |
+  你就执行任何 batolin 命令：                               |
+  发消息（能让别的席位干起活来）、声明新席位。              |
+  只放开一个账号，后面写它的配置目录；收回来加 --undo。     |
+  batolin 要在一个新目录里启动席位之前，你先在那里执行一次  |
+  claude，接受信任的提示。                                  |
+花不花额度                                                  |
+  会话每处理一批消息，就用一轮那个账号的额度，和你自己打字一|
+  样。                                                      |
+
+# confirm a new device zh, 80 columns
+提案 pppppppppppppppppppppp：device.approve                                     |
+  一台新电脑要加入 lan:alice 的账号，先比对下面的核对码（2026-01-15 08:00 提    |
+      出，2026-01-15 08:15 之前有效）                                           |
+  批准之后，它属于你的账号                                                      |
+  它给自己起的名字：                                                            |
+  │ "mini"                                                                      |
+  它的密钥：BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB                         |
+  它的确认密钥：KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK                     |
+  核对码：7KQ2M-9XTRB（那台电脑不在手边，就不要批准）                           |
+
+# confirm a device with a long name, one that tries to pass for the page zh, 80 columns
+提案 pppppppppppppppppppppp：device.revoke                                      |
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15 之前有效                 |
+  提出它的电脑：                                                                |
+  │ "laptop"                                                                    |
+  撤不回，吊销一台电脑：                                                        |
+  电脑的名字：                                                                  |
+  │ "mini\"? ␣its key: xxxxxxxxxxxxx                                            |
+  │ xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx                                            |
+  │ xxxxxxxxxxxxxxx"                                                            |
+  它的密钥：BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB                         |
+  它在每条 line 上的名字都放掉，中枢上等着送给它的消息丢掉，它的凭证和确认密    |
+      钥作废                                                                    |
+  要再用这台电脑，得重新加入                                                    |
+
+# confirm names widened zh, 80 columns
+提案 pppppppppppppppppppppp：line.rules                                         |
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15 之前有效                 |
+  提出它的电脑：                                                                |
+  │ "laptop"                                                                    |
+  修改 line "team" 的规则                                                       |
+  可能比以前给出更多权限：                                                      |
+    names 放宽：["dev"] -> ["dev","test"]                                       |
+  新的规则：                                                                    |
+    {"version":4,"names":["dev","test"]}                                        |
+  现在的规则：                                                                  |
+    {"version":4,"names":["dev"]}                                               |
+
+# confirm a line removed zh, 80 columns
+提案 pppppppppppppppppppppp：line.remove                                        |
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15 之前有效                 |
+  提出它的电脑：                                                                |
+  │ "laptop"                                                                    |
+  撤不回：删除 line "team"，连同它的规则、名字和中枢上还没送到的消息            |
+  你参加这条 line 的电脑，每台在得知之后 7 天清掉自己的席位和排队的消息（执     |
+      行命令的这台立刻清）：                                                    |
+    "laptop"（核对码 00000-00000）                                              |
+  协作者只是退出，他们电脑上的东西不清：                                        |
+    "Bob" lan:bob：1 台电脑，名字以 bob- 开头                                   |
+    lan:carol：2 台电脑，名字以 carol- 开头                                     |
+  放掉的名字：                                                                  |
+    dev（席位）                                                                 |
+  这条 line 的名字以后可以再用                                                  |
+
+# confirm rules that may give more zh, 80 columns
+提案 pppppppppppppppppppppp：line.rules                                         |
+  lan:alice 在 2026-01-15 08:00 提出，2026-01-15 08:15 之前有效                 |
+  提出它的电脑：                                                                |
+  │ "laptop"                                                                    |
+  修改 line "team" 的规则                                                       |
+  可能比以前给出更多权限：                                                      |
+    一台电脑绑定的名字变了："laptop"（核对码 00000-00000）：["a"] -> ["a","c"]  |
+    去掉一处绑定："mini"（核对码 0G842-10G84）（已吊销）：["b"] ->（没有写）    |
+    把名字绑定到一台电脑：（没有给出名字）（核对码 10G84-210G8）：（没有写）    |
+        -> ["d"]                                                                |
+    star 变了：（没有写）-> {"hub":"lead"}                                      |
+    改动一项授权："Bob" lan:bob：{"user":"lan:bob"} ->                          |
+        {"user":"lan:bob","limits":{"seat_hour":5}}                             |
+    去掉一项授权：lan:carol：{"user":"lan:carol"} ->（没有写）                  |
+    增加一项授权：lan:dave：（没有写）-> {"user":"lan:dave"}                    |
+    去掉一处放开："Bob" lan:bob -> 所有者：                                     |
+        {"from":{"user":"lan:bob","match":["bob-dev"]},"to":{"match":["orch"]}} |
+        ->（没有写）                                                            |
+    增加一处放开：所有者 -> "Bob" lan:bob：（没有写）->                         |
+        {"from":{"match":["orch"]},"to":{"user":"lan:bob","match":["bob-dev"]}} |
+    去掉了 names：任何名字都可以用：["dev"] ->（没有写）                        |
+    limits.seat_hour 调高：60 -> 90                                             |
+    去掉 limits.line_day：回到 1000：100 ->（没有写）                           |
+  放掉的名字：                                                                  |
+    b（席位）                                                                   |
+    ci（来源）                                                                  |
+    z（other）                                                                  |
+  新的规则：                                                                    |
+    {"version":4,"devices":[{"device":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","match":["a","c"]},{"device":"CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC","match":["d"]}],"grants":[{"user":"lan:bob","limits":{"seat_hour":5}},{"user":"lan:dave"}],"open":[{"from":{"match":["orch"]},"to":{"user":"lan:bob","match":["bob-dev"]}}],"limits":{"seat_hour":90},"star":{"hub":"lead"}}|
+  现在的规则：                                                                  |
+    {"version":4,"devices":[{"device":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","match":["a"]},{"device":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB","match":["b"]}],"grants":[{"user":"lan:bob"},{"user":"lan:carol"}],"open":[{"from":{"user":"lan:bob","match":["bob-dev"]},"to":{"match":["orch"]}}],"names":["dev"],"limits":{"seat_hour":60,"line_day":100}}|
+
+# guide null zh, 80 columns
+给会话读的那份：batolin guide --for-session                                     |
+                                                                                |
+batolin 让你的几个 Agent 会话互相派活。每个参加的会话是一个席位，有自己的名字； |
+一组席位叫一条 line。                                                           |
+                                                                                |
+开始用                                                                          |
+  btl start                     接入你的账号。升级以后再执行一次                |
+  然后在一个会话里说：加入 batolin 的 default 这条 line，当 dev。               |
+                                                                                |
+看它们在做什么                                                                  |
+  btl status                    有哪些席位，各在做什么                          |
+  btl ui                        在浏览器里看，在那里给它们发消息；它们写给你的也|
+                                在那里                                          |
+  btl log                       每条消息到了哪一步                              |
+                                                                                |
+不对劲的时候                                                                    |
+  btl doctor                    哪里不对，怎么办                                |
+                                                                                |
+让席位有消息才启动，不用一直开着                                                |
+  btl seat add <名字> --host <宿主>                                             |
+                                                                                |
+几台电脑一起用                                                                  |
+  btl start --several                                                           |
+                                                                                |
+不用了                                                                          |
+  btl uninstall                 拿掉它在各宿主里装的东西，停掉它；batolin 启动的|
+                                会话也一起停                                    |
+                                                                                |
+各宿主怎么接入、会问你什么、花不花额度                                          |
+  btl guide --host claude       还有 agy、dsh、codex、opencode                  |
+                                                                                |
+完整的指南：                                                                    |
+  https://github.com/fluxvita/batolin/blob/main/docs/zh-CN/getting-started.md   |
+
+# guide claude-code zh, 80 columns
+给会话读的那份：batolin guide --for-session --host claude-code                  |
+                                                                                |
+Claude Code                                                                     |
+                                                                                |
+接入                                                                            |
+  btl start                     列出你的账号，默认账号已经勾上                  |
+  btl account add <它的配置目录>                                                |
+                                接入另一个账号                                  |
+对会话说                                                                        |
+  加入 batolin 的 default 这条 line，当 dev。                                   |
+  之后发给它的消息会自己送到，关掉再打开还是这个席位。                          |
+会问你什么                                                                      |
+  会话执行 batolin 的命令之前，Claude Code 会问你。不想每次都问：               |
+  btl account allow-batolin                                                     |
+  放开以后，你接入的每个 Claude Code 账号里的会话，都能不问你就执行任何 batolin |
+  命令：                                                                        |
+  发消息（能让别的席位干起活来）、声明新席位。                                  |
+  只放开一个账号，后面写它的配置目录；收回来加 --undo。                         |
+  batolin 要在一个新目录里启动席位之前，你先在那里执行一次 claude，接受信任的提 |
+  示。                                                                          |
+花不花额度                                                                      |
+  会话每处理一批消息，就用一轮那个账号的额度，和你自己打字一样。                |

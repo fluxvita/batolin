@@ -45,6 +45,7 @@ import { askPassphrase, keyTrouble } from "../passphrase.ts";
 import { visible } from "../picker.ts";
 import { isSession } from "../setup-run.ts";
 import { waiting } from "../waiting.ts";
+import { emitsBroken, note } from "../window-lines.ts";
 import type { Language } from "../words/catalogue.ts";
 import { type JoinWords, joinWords } from "../words/device-join.ts";
 import { menuWords } from "../words/menu.ts";
@@ -93,6 +94,7 @@ export function deviceJoinCommand(deps: JoinDeps = {}): Command {
     },
     chinese: true,
     async run(ctx, { values, positionals }) {
+      const emit = await emitsBroken(ctx);
       // What is asked and refused goes to the terminal by standard error, the result by the other.
       const w = await wordsOf(ctx);
       const { language, say, result } = w;
@@ -143,20 +145,20 @@ export function deviceJoinCommand(deps: JoinDeps = {}): Command {
         joinKey,
         signal: ctx.signal,
         language,
-        onPending: (p) => ctx.emit({ state: "pending", ...p }, () => pendingText(p, result)),
+        onPending: (p) => emit({ state: "pending", ...p }, () => pendingText(p, result)),
         ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
         ...(deps.now === undefined ? {} : { now: deps.now }),
         ...(deps.sleep === undefined ? {} : { sleep: deps.sleep }),
       });
       const { origin, device_id: deviceId, device_name: deviceName } = joined.file;
       if (joined.already) {
-        ctx.stderr.write(`batolin: ${say("already_cloud", { cloud: origin })}\n`);
+        await note(ctx, `batolin: ${say("already_cloud", { cloud: origin })}`);
         if (name !== deviceName) {
-          ctx.stderr.write(`batolin: ${say("name_stays", { name: w.named(deviceName) })}\n`);
+          await note(ctx, `batolin: ${say("name_stays", { name: w.named(deviceName) })}`);
         }
       }
       await waiting(ctx, say("connecting"), () => waitConnected(ctx, timeoutS * 1000, deps, say));
-      ctx.emit({ state: "connected", origin, device_id: deviceId, device_name: deviceName }, () =>
+      emit({ state: "connected", origin, device_id: deviceId, device_name: deviceName }, () =>
         result("registered", { cloud: origin, name: w.shown(deviceName), id: deviceId }),
       );
       return EXIT.ok;
@@ -369,6 +371,7 @@ async function joinLanCommand(
   deps: JoinDeps,
   w: Words,
 ): Promise<number> {
+  const emit = await emitsBroken(ctx);
   const { language, say, result } = w;
   if (values["join-key"] !== undefined) throw new UsageError(say("key_is_cloud"));
   if (values["pair"] !== undefined) {
@@ -385,7 +388,7 @@ async function joinLanCommand(
       ? await chooseHub(ctx, deps, w)
       : lanOrigin(positionals[0] as string, say);
   if (origin === null) {
-    ctx.stderr.write(`batolin: ${say("nothing_chosen")}\n`);
+    await note(ctx, `batolin: ${say("nothing_chosen")}`);
     return EXIT.ok;
   }
   const account = typeof values["account"] === "string" ? values["account"] : null;
@@ -423,7 +426,7 @@ async function joinLanCommand(
       typeof values["passphrase-file"] === "string" ? values["passphrase-file"] : undefined;
     const key = await confirmKeyFor(ctx, dir, file, language);
     if (key === null) {
-      ctx.stderr.write(`batolin: ${say("nothing_sent")}\n`);
+      await note(ctx, `batolin: ${say("nothing_sent")}`);
       return EXIT.ok;
     }
     let approved = false;
@@ -440,13 +443,13 @@ async function joinLanCommand(
         },
         signal: ctx.signal,
         language,
-        onPending: (p) => ctx.emit({ state: "pending", ...p }, () => lanPendingText(p, w.out)),
+        onPending: (p) => emit({ state: "pending", ...p }, () => lanPendingText(p, w.out)),
         onApproved: () => {
           approved = true;
           deps.onApproved?.();
         },
         // A withdrawal through a hub handing over waits (up to 30 minutes, 5.11): said each time.
-        withdrawing: (why) => ctx.stderr.write(`batolin: ${why}\n`),
+        withdrawing: (why) => void note(ctx, `batolin: ${why}`),
         // A withdrawal begun on Ctrl-C stops on the next one (5.11).
         ...(ctx.again === undefined ? {} : { again: ctx.again }),
         ...(deps.now === undefined ? {} : { now: deps.now }),
@@ -462,17 +465,17 @@ async function joinLanCommand(
   const { device_id: deviceId, device_name: deviceName } = joined.file;
   if (joined.here === true) {
     // The hub's own computer: the command was meant for another one. Nothing to wait for.
-    ctx.emit(
+    emit(
       { state: "registered", hub_here: true, origin, device_id: deviceId, device_name: deviceName },
       () => result("hub_here"),
     );
     return EXIT.ok;
   }
   if (joined.already) {
-    ctx.stderr.write(`batolin: ${say("already_hub", { hub: origin })}\n`);
+    await note(ctx, `batolin: ${say("already_hub", { hub: origin })}`);
   }
   await waiting(ctx, say("connecting"), () => waitConnected(ctx, timeoutS * 1000, deps, say));
-  ctx.emit({ state: "connected", origin, device_id: deviceId, device_name: deviceName }, () =>
+  emit({ state: "connected", origin, device_id: deviceId, device_name: deviceName }, () =>
     result("joined", { hub: origin, name: w.shown(deviceName), id: deviceId }),
   );
   return EXIT.ok;
