@@ -461,7 +461,10 @@ describe("batolin device approve at a Chinese terminal (0054)", () => {
     const list = async () => (await r.run([], { values: { list: true }, chinese: true })).said;
     assert.deepEqual(await list(), ["没有电脑在等批准"]);
     const j = await r.join();
-    assert.match(String(await list()), /^1 {2}"laptop" {2}来自 127\.0\.0\.1 {2}\S+ 起在等$/);
+    assert.match(
+      String(await list()),
+      /^1 {2}"laptop" {2}来自 127\.0\.0\.1 {2}\d{4}-\d\d-\d\d \d\d:\d\d 起在等$/,
+    );
     const refused = async (args: string[], o: object = {}) =>
       r.run(args, { ask: () => true, chinese: true, ...o }).then(
         () => assert.fail("not refused"),

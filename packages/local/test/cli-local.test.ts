@@ -13,6 +13,7 @@ import { describe, it, type TestContext } from "node:test";
 import { type CommandContext, EXIT } from "../src/cli/command.ts";
 import { localStop, localStopHooks } from "../src/cli/commands/local.ts";
 import { COMMANDS, main } from "../src/cli/main.ts";
+import { localTime } from "../src/cli/person-time.ts";
 import { BUILTIN_SESSION_VARIABLES } from "../src/env.ts";
 import { accountDir } from "../src/local/accounts.ts";
 import { localParts } from "../src/local/process.ts";
@@ -188,7 +189,7 @@ describe("batolin local status", () => {
     const text = await run(["local", "status"], env);
     assert.equal(
       text.stdout,
-      `pid: ${process.pid}\nversion: ${VERSION}\nprotocols: 1\ndata directory: ${sb.home}\nstarted: ${s.started_at}\ncloud: not joined\n`,
+      `pid: ${process.pid}\nversion: ${VERSION}\nprotocols: 1\ndata directory: ${sb.home}\nstarted: ${localTime(s.started_at)}\ncloud: not joined\n`,
     );
     const none = idle(t);
     const r = await run(["local", "status"], none);
