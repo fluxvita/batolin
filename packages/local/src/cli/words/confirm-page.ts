@@ -59,7 +59,7 @@ export const en = {
   reset_code:
     "the code is shown here once, works once, for an hour, on any of these computers of theirs:",
   reset_unknown:
-    "one of these they do not know: do not confirm; have them revoke it, or ask who has it",
+    "one of these they do not know: do not confirm; have them revoke it, or ask who has it. If the whole account is in somebody else's hands: batolin hub user remove {name} instead",
   reset_told: "their computers are told at once that you did this, and on which device",
 
   invite: "invite {user} to the line {line}",
@@ -279,8 +279,8 @@ export const zh: Chinese<typeof en> = {
     "重设码只在这里显示一次，一小时内有效，只能用一次，在对方的下面任何一台电脑上都能用：",
   ],
   reset_unknown: [
-    "a40de426",
-    "其中有对方不认识的，就不要确认：让对方先吊销它，或者问清楚它在谁手里",
+    "843d6db1",
+    "其中有对方不认识的，就不要确认：让对方先吊销它，或者问清楚它在谁手里。要是整个账号都在别人手里：改用 batolin hub user remove {name}",
   ],
   reset_told: ["bfe224b4", "对方的电脑会马上收到通知：是你做的，在哪台电脑上做的"],
 

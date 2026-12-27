@@ -104,7 +104,7 @@ Proposal pppppppppppppppppppppp: user.reset
   device name:
   │ "desk"
   its check code: 10G84-210G8
-  one of these they do not know: do not confirm; have them revoke it, or ask who has it
+  one of these they do not know: do not confirm; have them revoke it, or ask who has it. If the whole account is in somebody else's hands: batolin hub user remove bob instead
   their computers are told at once that you did this, and on which device
 proposal pppppppppppppppppppppp, user.reset
 

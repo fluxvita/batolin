@@ -76,7 +76,7 @@ describe("an account removed from a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     );
     assert.match(
       gone.stdout,
-      /^removed the account lan:alice: 1 device, 1 line of its own \(docs\), and on no line of others\. The people whose seats went, are told$/m,
+      /^removed the account lan:alice: 1 device, 1 line of its own \(docs\), and on no line of others\. Told of it: the people whose seats went$/m,
     );
     assert.deepEqual(await users(box), ["julian", "maria"]);
     const again = await box.cli(["hub", "user", "add", "alice"], { answers: [] });
@@ -147,6 +147,15 @@ describe("an account removed from a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     const late = await join(laptop, code);
     assert.notEqual(late.code, 0);
     assert.match(late.stderr, /SOMEBODY HAS JOINED WITH THIS PAIRING CODE ALREADY/);
+
+    // What the administrator may try first: each says what helps.
+    const anew = await box.cli(["hub", "user", "add", "alice"], { answers: [] });
+    assert.match(
+      anew.stderr,
+      /in use already, on 1 device\. .*batolin hub user remove alice, then/,
+    );
+    const revoked = await box.cli(["device", "revoke", "thief"], { answers: [] });
+    assert.match(revoked.stderr, /you have no such device\. .*batolin hub user remove <name>/);
 
     // All on one computer here: while it is connected, it is the hub's as well as it can tell.
     await thief.ok(["local", "stop"]);
