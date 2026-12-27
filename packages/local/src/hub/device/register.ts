@@ -174,6 +174,8 @@ export function registerDeviceIn(
     now: number;
     /** The proposal that approved it, on a LAN hub (5.11): said in device.added, with the device. */
     proposal?: string;
+    /** By nobody but a hub restored from its backup, on this very device (decision 0052). */
+    restored?: true;
   },
 ): { revived: boolean } {
   const had = db
@@ -218,7 +220,10 @@ export function registerDeviceIn(
   addNotice(
     db,
     d.user,
-    { event: "device.added", device_name: name, method: d.by, ...which },
+    {
+      ...{ event: "device.added", device_name: name, method: d.by, ...which },
+      ...(d.restored && { restored: true }),
+    },
     d.now,
   );
   new Notices(db, () => d.now).startCursor(d.device);
