@@ -362,6 +362,19 @@ test("its directory is not there: said, before OpenCode is asked anything", asyn
   assert.deepEqual(r.seats, [], "nothing asked of it");
 });
 
+// Fails if a seat whose program, given by its path, is not there is not said to lack it, by that
+// path, or if it is said of one that is.
+test("its program is not there: said, by the path it was given", async (t) => {
+  const r = await rig(t);
+  const reasons = () => r.ops("adapter.failed").map((f) => [f["code"], f["reason"]]);
+  const exe = "/nowhere/of/these/tests/opencode";
+  await r.launch({ argv: [exe] });
+  assert.deepEqual(reasons(), [["not_started", `its program ${exe} is not there`]]);
+  assert.deepEqual(r.seats, [], "nothing asked of it");
+  await r.launch({ argv: [process.execPath] });
+  assert.equal(reasons().length, 1);
+});
+
 // Fails if what a message's batch throws ends the adapter, and every other seat's turn with it; if
 // the message is not told to have failed, so that it is not sent again; or if one that had got into
 // the session is, and its work done twice.

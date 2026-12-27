@@ -57,5 +57,16 @@ describe("a host that cannot be started", () => {
     assert.ok(said("en", message).includes(`not_started: ${message}`));
     assert.ok(said("zh", message).includes(`not_started: 它的目录 ${gone} 不存在`));
     assert.ok(said("zh", "its directory was full").includes("its directory was full"));
+    const exe = join(here, "its program", "opencode");
+    const notThere = `its program ${exe} is not there`;
+    assert.ok(said("en", notThere).includes(`not_started: ${notThere}`));
+    assert.ok(said("zh", notThere).includes(`not_started: 它的程序 ${exe} 不在那里`));
+    const why = (a: string, b: string) =>
+      `its program ${a} does not run: ${b} --version in a terminal shows why`;
+    assert.ok(said("en", why(exe, exe)).includes(why(exe, exe)));
+    const zh = `它的程序 ${exe} 跑不起来。在终端里执行 ${exe} --version，看是什么原因`;
+    assert.ok(said("zh", why(exe, exe)).includes(zh));
+    // Two that are not the same: none of these sentences, so left as it is.
+    assert.ok(said("zh", why("/a/b", "/a/c")).includes(why("/a/b", "/a/c")));
   });
 });

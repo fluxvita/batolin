@@ -66,6 +66,19 @@ const content = (env: Record<string, string>) =>
     agents: Record<string, unknown>;
   };
 
+// Fails if a program that is there and fails is told without its path or without what to do, or with
+// words of its own, which may have secrets in them.
+test("a program that does not run: which, and how to see why; not its own words", async (t) => {
+  const s = seat(t, "read-only");
+  const exe = join(s.cwd, "opencode");
+  writeFileSync(exe, "#!/bin/sh\necho made-up-secret\necho made-up-secret >&2\nexit 1\n", {
+    mode: 0o700,
+  });
+  const its = { ...s, exe };
+  const r = await prepare(its, asking(its, t.signal), opencode().look);
+  assert.equal(r, `its program ${exe} does not run: ${exe} --version in a terminal shows why`);
+});
+
 test("a seat's environment: its own, and the rules of its mode", async (t) => {
   for (const mode of ["read-only", "edit", "full"] as const) {
     const { ask, look, asked } = opencode();
@@ -155,7 +168,10 @@ test("not started: why", async (t) => {
     assert.equal(typeof r, "string", JSON.stringify(r));
     return r as string;
   };
-  assert.equal(await why({ version: null }), "opencode --version fails");
+  assert.match(
+    await why({ version: null }),
+    /^its program opencode does not run: opencode --version /,
+  );
   assert.match(await why({ version: "opencode v3.0.0" }), /^OpenCode 3\.0\.0: /);
   const policies = [{ action: "tool.use", resource: "*", effect: "allow" }];
   for (const mode of ["read-only", "edit", "full"] as const)
