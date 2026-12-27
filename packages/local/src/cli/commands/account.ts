@@ -11,7 +11,7 @@ import { existingDataDirId } from "../../data-id.ts";
 import { readOwnFile } from "../../files.ts";
 import { resolveHome } from "../../home.ts";
 import { labelProblem } from "../../local/account-refs.ts";
-import { BUILTIN_SINGLE } from "../../local/builtin-adapters.ts";
+import { BUILTIN_SINGLE, startedOnly } from "../../local/builtin-adapters.ts";
 import { validateConfig } from "../../protocol/config.ts";
 import { table } from "../../render.ts";
 import { allSeen, seen } from "../../seen.ts";
@@ -300,7 +300,8 @@ export interface SingleHostRow {
   data_dirs: string[];
   /** batolin's plugin in the host's configuration (cli/antigravity-plugin.ts pluginState). */
   plugin: "none needed" | "current" | "older" | "absent" | "occupied" | "linked" | "not there";
-  sessions: "listed" | "cannot list" | "adapter offline";
+  /** `started_only`: a host none of whose sessions is ever listed, but those batolin starts. */
+  sessions: "listed" | "cannot list" | "started_only" | "adapter offline";
 }
 
 /** The data directories of Antigravity's two programs (4.11 "Antigravity"). */
@@ -325,9 +326,11 @@ async function singleHostRow(
   const sessions =
     online === undefined
       ? "adapter offline"
-      : (online.unlisted ?? []).length > 0
-        ? "cannot list"
-        : "listed";
+      : startedOnly(host)
+        ? "started_only"
+        : (online.unlisted ?? []).length > 0
+          ? "cannot list"
+          : "listed";
   if (host !== "antigravity") {
     return { host, enabled, data_dirs: [], plugin: "none needed", sessions };
   }
@@ -367,7 +370,7 @@ export const accountLs: Command = {
               row.enabled ? "yes" : "no",
               row.data_dirs.join(", ") || "-",
               row.plugin,
-              row.sessions,
+              row.sessions === "started_only" ? "only those batolin starts" : row.sessions,
             ],
           ],
         ),
