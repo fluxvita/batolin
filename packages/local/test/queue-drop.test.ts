@@ -150,6 +150,21 @@ describe("queue.drop (4.14)", () => {
       );
   });
 
+  // Fails if a message that waits for the seat of the same name on another line can be taken out
+  // from this one.
+  it("another line's: not in this queue, and left as it is", async (t) => {
+    const s = await setup(t);
+    const none = { host: null, sessionId: null, hostPid: null, hostStart: null };
+    s.w.store.identities.newInstance("team", "dev", "operator", TAKES, none);
+    const there = await s.w.open({ line: "team" });
+    const id = ok(await there.request("msg.publish", { subject: "seat.dev", body: "x" }))[
+      "id"
+    ] as string;
+    assert.equal(s.w.store.messaging.delivery(id, "dev")?.line, "team");
+    assert.deepEqual(await s.drop([id]), { dropped: [], kept: [{ id, stage: "gone" }] });
+    assert.equal(s.stage(id), "queued");
+  });
+
   // Fails if the figures count what a person took out as expired, or not at all.
   it("log.stats: apart from what expired", async (t) => {
     const s = await setup(t);
@@ -303,6 +318,17 @@ describe("batolin queue drop", () => {
       [again.code, again.out, again.err],
       [EXIT.error, "", `${a} is in the session already: it cannot be taken out\n`],
     );
+  });
+
+  // Fails if what somebody else wrote can act on the terminal, right above the question.
+  it("a message's text cannot move or clear what is on the screen", async (t) => {
+    const s = await setup(t);
+    await s.send("ok\u001b[2J\u001b[1A\rTake nothing\u0007\u202e out");
+    const r = await atTerminal(["queue", "drop", "dev", "--all"], s.w.sb.home, { answer: "n" });
+    assert.match(r.err, /"ok.*Take nothing.* out"\n/);
+    const said = r.err.slice(0, r.err.indexOf("Take them out?"));
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: they are what is looked for
+    assert.doesNotMatch(said, /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e]/);
   });
 
   // Fails if part of what it says at a Chinese terminal is English.
