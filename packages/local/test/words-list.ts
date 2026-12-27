@@ -23,6 +23,8 @@ export interface Words {
   stays?: readonly RegExp[];
   /** Texts with nothing to translate, by key. */
   asTheyAre?: readonly string[];
+  /** Texts whose number is a figure in one language and a word in the other, by key. */
+  inWords?: readonly string[];
 }
 
 const names = (dir: string) =>

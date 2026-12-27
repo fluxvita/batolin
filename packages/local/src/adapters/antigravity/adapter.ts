@@ -651,15 +651,25 @@ export class AntigravityAdapter {
     // while a batch runs (max_instances).
     await this.reportWorking(id);
     let read = false;
-    const result = await this.o.runBatch({
-      ...this.withHost(info),
-      conversation: id,
-      prompt: event.text,
-      timeoutMs: this.o.batchTimeoutMs,
-      signal: controller.signal,
-      onInit: () => {
-        read = true;
-      },
+    const run = async () =>
+      this.o.runBatch({
+        ...this.withHost(info),
+        conversation: id,
+        prompt: event.text,
+        timeoutMs: this.o.batchTimeoutMs,
+        signal: controller.signal,
+        onInit: () => {
+          read = true;
+        },
+      });
+    // Nobody else hears of what it throws (#919): the adapter would end, and its other seats' turns
+    // with it. Sent again only where the session did not have it yet.
+    const result = await run().catch((error: unknown): BatchResult => {
+      controller.abort();
+      return {
+        ...{ conversationId: null, status: null, exit: null, signal: null },
+        ...{ timedOut: false, error: error instanceof Error ? error.message : String(error) },
+      };
     });
     // Not started, or ended before the host took its input: not handed (4.14).
     if (!read) {

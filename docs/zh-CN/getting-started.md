@@ -333,7 +333,7 @@ btl seat add coder --host dsh --cwd ~/projects/app --provider <provider> --model
 
 `provider`、`model` 写 dsh 对它们的叫法。别的 `DSH_HOME` 在 `start` 里加 `"env": { "DSH_HOME": "<它的目录>" }`。每一批消息，batolin 在那个 profile 里起一个 dsh 进程，接着这个席位的会话跑一轮，然后退出。那时你正在 dsh 的 web 里开着这个会话的话，dsh 不让第二个进程进来：batolin 过一会儿再试。
 
-**它的 API 密钥**最好存在 dsh 里（dsh web 的 Models）。要给一个席位单独的密钥，把放密钥的变量名写进 `start.env_pass`，例如 `"env_pass": ["DEEPSEEK_API_KEY"]`；值取自启动 batolin 后台进程时的环境，不会存下来。之后才设的变量，要重启才取得到：先 `btl local stop`，再在设了这个变量的终端里执行 `btl start`。变量名里有 `KEY`、`SECRET`、`TOKEN` 或 `PASSWORD` 的，dsh 不会传给席位执行的命令；用别的名字，那些命令就读得到。不要把密钥本身写进 `start.env`：它会留在 `config.json` 和 batolin 的记录里，两样都在你的数据目录中。
+**它的 API 密钥**最好存在 dsh 里（dsh web 的 Models）。要给一个席位单独的密钥，把放密钥的变量名写进 `start.env_pass`，例如 `"env_pass": ["DEEPSEEK_API_KEY"]`；值取自启动 batolin 后台进程时的环境，不会存下来。以后每次启动 batolin 都要有这个变量，重启电脑之后也是，没有的话席位会登录不上。之后才设的变量，要重启才取得到：先 `btl local stop`，再在设了这个变量的终端里执行 `btl start`。变量名里有 `KEY`、`SECRET`、`TOKEN` 或 `PASSWORD` 的，dsh 不会传给席位执行的命令；用别的名字，那些命令就读得到。不要把密钥本身写进 `start.env`：它会留在 `config.json` 里，也留在 `config.json.bak` 里，那是 batolin 上次改它之前存的一份（0.4.1 之前，还会留在 batolin 的记录里）。
 
 **审批。** 这样的一轮里没有人来批准工具调用，所以本来会问你的，dsh 当场拒绝；Agent 拿到错误接着做，你在席位的会话记录里看得到（见下）。在 `batolin` 这个 profile 里放开席位要用的权限，或者在 `start` 里把 `"permission_mode"` 设成 dsh 的预设之一：`read-only` 或 `workspace-write`。
 

@@ -28,6 +28,16 @@ export interface UsageLeft {
   resets_at: string | null;
 }
 
+/** What a message waits for because of the limits (queue.list, 4.14). */
+export interface HeldBy {
+  /** The finest tier used up. */
+  limit: LimitName;
+  /** The limit in effect. */
+  max: number;
+  /** From when none is used up any more, if nothing else wakes the seat; null: not by time. */
+  resets_at: string | null;
+}
+
 /**
  * 4.6 item 5 and 4.10: the usage limits as delivery, publishing, the launcher and the state
  * objects see them.
@@ -38,6 +48,8 @@ export interface UsageLimits {
    * now and turn go as passive then (4.6 item 5).
    */
   limitedBy(line: string, seat: string, sender: string): LimitName | null;
+  /** The same, with until when: every tier that is used up has to have a wake back. */
+  heldBy(line: string, seat: string, sender: string): HeldBy | null;
   /** A wake (4.10): any push, now or turn; an inbox.take at idle; with the waking senders. */
   wake(line: string, seat: string, senders: readonly string[]): void;
   /**
@@ -55,6 +67,7 @@ export interface UsageLimits {
 
 export const NO_USAGE_LIMITS: UsageLimits = {
   limitedBy: () => null,
+  heldBy: () => null,
   wake: () => {},
   chargeStart: () => {},
   seatLeft: () => [],
@@ -98,6 +111,27 @@ export class CountedUsage implements UsageLimits {
       if (this.used(t) >= limits[t.name]) return t.name;
     }
     return null;
+  }
+
+  heldBy(line: string, seat: string, sender: string): HeldBy | null {
+    const limits = this.limits(line, seat);
+    const used = this.tiers(line, seat, sender === "system" ? [] : [sender]).filter(
+      (t) => this.used(t) >= limits[t.name],
+    );
+    const [first] = used;
+    if (first === undefined) return null;
+    // The oldest wake may not be the one: after a limit was lowered more have to go.
+    const back = used.map((t) => {
+      const max = limits[t.name];
+      const ts = max < 1 ? null : this.o.store.usage.latest(t.scope, this.since(t.windowMs), max);
+      return ts === null ? null : Date.parse(ts) + t.windowMs;
+    });
+    const never = back.includes(null);
+    return {
+      limit: first.name,
+      max: limits[first.name],
+      resets_at: never ? null : new Date(Math.max(...(back as number[]))).toISOString(),
+    };
   }
 
   wake(line: string, seat: string, senders: readonly string[]): void {

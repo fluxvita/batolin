@@ -19,6 +19,7 @@ import {
   type Pending,
 } from "../../cloud/join.ts";
 import { joinedAlready, joinLan, type LanJoined } from "../../cloud/lan-join.ts";
+import { hubOfCode, joinByCode } from "../../cloud/pair-join.ts";
 import {
   newRegistrationDir,
   theRegistration,
@@ -35,19 +36,25 @@ import {
 } from "../../confirm-key.ts";
 import { readDeviceKey } from "../../device-key.ts";
 import { prepareHome, resolveHome } from "../../home.ts";
+import { checkCode } from "../../hub/device/register.ts";
 import { DEFAULT_PORT } from "../../hub/lan/addresses.ts";
 import { discover, type Found } from "../../hub/lan/mdns/service.ts";
+import { readSecretCode, type SecretCode } from "../../hub/lan/secret-code.ts";
 import { inCurly, quoted } from "../../names.ts";
 import { pickOne, yesNoIn } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
+import { viaHub } from "../hub-connection.ts";
 import type { Question } from "../look.ts";
 import { askPassphrase, keyTrouble } from "../passphrase.ts";
 import { visible } from "../picker.ts";
+import { secretCodeGiven } from "../secret-code-asked.ts";
 import { isSession } from "../setup-run.ts";
 import { waiting } from "../waiting.ts";
-import type { Language } from "../words/catalogue.ts";
+import { emitsBroken, note } from "../window-lines.ts";
+import { inARow, type Language } from "../words/catalogue.ts";
 import { type JoinWords, joinWords } from "../words/device-join.ts";
 import { menuWords } from "../words/menu.ts";
+import { askAboutInvites } from "./invites.ts";
 
 /** How long to wait for the local process to connect, by default (seconds). */
 export const CONNECT_WAIT_S = 60;
@@ -80,6 +87,8 @@ export function deviceJoinCommand(deps: JoinDeps = {}): Command {
     usage:
       "batolin device join <cloud address> [--name <name>] [--join-key -] [--timeout <seconds>]\n" +
       "       batolin device join --lan [<address>[:<port>]] [--account lan:<name>] [--name <name>] " +
+      "[--passphrase-file <path>] [--timeout <seconds>]\n" +
+      "       batolin device join --lan [<address>[:<port>]] --pair <code|-> [--name <name>] " +
       "[--passphrase-file <path>] [--timeout <seconds>]",
     options: {
       name: { type: "string" },
@@ -93,6 +102,7 @@ export function deviceJoinCommand(deps: JoinDeps = {}): Command {
     },
     chinese: true,
     async run(ctx, { values, positionals }) {
+      const emit = await emitsBroken(ctx);
       // What is asked and refused goes to the terminal by standard error, the result by the other.
       const w = await wordsOf(ctx);
       const { language, say, result } = w;
@@ -143,20 +153,20 @@ export function deviceJoinCommand(deps: JoinDeps = {}): Command {
         joinKey,
         signal: ctx.signal,
         language,
-        onPending: (p) => ctx.emit({ state: "pending", ...p }, () => pendingText(p, result)),
+        onPending: (p) => emit({ state: "pending", ...p }, () => pendingText(p, result)),
         ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
         ...(deps.now === undefined ? {} : { now: deps.now }),
         ...(deps.sleep === undefined ? {} : { sleep: deps.sleep }),
       });
       const { origin, device_id: deviceId, device_name: deviceName } = joined.file;
       if (joined.already) {
-        ctx.stderr.write(`batolin: ${say("already_cloud", { cloud: origin })}\n`);
+        await note(ctx, `batolin: ${say("already_cloud", { cloud: origin })}`);
         if (name !== deviceName) {
-          ctx.stderr.write(`batolin: ${say("name_stays", { name: w.named(deviceName) })}\n`);
+          await note(ctx, `batolin: ${say("name_stays", { name: w.named(deviceName) })}`);
         }
       }
       await waiting(ctx, say("connecting"), () => waitConnected(ctx, timeoutS * 1000, deps, say));
-      ctx.emit({ state: "connected", origin, device_id: deviceId, device_name: deviceName }, () =>
+      emit({ state: "connected", origin, device_id: deviceId, device_name: deviceName }, () =>
         result("registered", { cloud: origin, name: w.shown(deviceName), id: deviceId }),
       );
       return EXIT.ok;
@@ -369,12 +379,11 @@ async function joinLanCommand(
   deps: JoinDeps,
   w: Words,
 ): Promise<number> {
+  const emit = await emitsBroken(ctx);
   const { language, say, result } = w;
   if (values["join-key"] !== undefined) throw new UsageError(say("key_is_cloud"));
-  if (values["pair"] !== undefined) {
-    throw new UsageError(say("no_pair"));
-  }
   const rejoin = values["rejoin"] === true;
+  const pair = values["pair"] === undefined ? null : await pairCode(ctx, values, say);
   if (rejoin && (values["account"] !== undefined || values["name"] !== undefined)) {
     throw new UsageError(say("rejoin_keeps"));
   }
@@ -385,15 +394,15 @@ async function joinLanCommand(
       ? await chooseHub(ctx, deps, w)
       : lanOrigin(positionals[0] as string, say);
   if (origin === null) {
-    ctx.stderr.write(`batolin: ${say("nothing_chosen")}\n`);
+    await note(ctx, `batolin: ${say("nothing_chosen")}`);
     return EXIT.ok;
   }
-  const account = typeof values["account"] === "string" ? values["account"] : null;
+  let account = typeof values["account"] === "string" ? values["account"] : null;
   if (account !== null && !LAN_ACCOUNT.test(account)) {
     throw new UsageError(say("account_form"));
   }
   const tty = isTerminal(ctx);
-  if (!tty && account === null && !rejoin) {
+  if (!tty && account === null && !rejoin && pair === null) {
     throw new UsageError(say("no_terminal_account"));
   }
   // A rejoin keeps the name it joined with (cloud.json's): this machine's name is not asked.
@@ -411,11 +420,15 @@ async function joinLanCommand(
   const had = rejoin ? rejoining(home, say) : undefined;
   // Its keys with it: those of a registration there already are never another's (0043).
   const dir = had?.dir ?? newRegistrationDir(home);
+  // The hub known by the code before anything is asked for or sent (5.11).
+  const pin = pair === null ? null : await hubOfCode(origin, pair, ctx.signal, language);
   // Joined already, or to another hub: said before any passphrase is asked or key made.
   // In --json the steps are likely run off a terminal, where the account must be said.
   const into = account ?? (ctx.json ? "lan:<name>" : null);
   const already = rejoin ? null : joinedAlready(home, origin, into, language);
   let joined: LanJoined;
+  // Of this command alone: what they may confirm right after with it (askAboutInvites).
+  let passphrase: string | null = null;
   if (already !== null) {
     joined = already;
   } else {
@@ -423,35 +436,55 @@ async function joinLanCommand(
       typeof values["passphrase-file"] === "string" ? values["passphrase-file"] : undefined;
     const key = await confirmKeyFor(ctx, dir, file, language);
     if (key === null) {
-      ctx.stderr.write(`batolin: ${say("nothing_sent")}\n`);
+      await note(ctx, `batolin: ${say("nothing_sent")}`);
       return EXIT.ok;
     }
+    passphrase = key.passphrase;
     let approved = false;
     try {
-      joined = await joinLan({
-        home,
-        origin,
-        name,
-        confirmJwk: key.jwk,
-        account,
-        ...(had === undefined ? {} : { rejoin: had }),
-        recognize: async (approvedInto) => {
-          return yesNoIn(language)(ctx, say("yours", { account: approvedInto }));
-        },
-        signal: ctx.signal,
-        language,
-        onPending: (p) => ctx.emit({ state: "pending", ...p }, () => lanPendingText(p, w.out)),
-        onApproved: () => {
-          approved = true;
-          deps.onApproved?.();
-        },
-        // A withdrawal through a hub handing over waits (up to 30 minutes, 5.11): said each time.
-        withdrawing: (why) => ctx.stderr.write(`batolin: ${why}\n`),
-        // A withdrawal begun on Ctrl-C stops on the next one (5.11).
-        ...(ctx.again === undefined ? {} : { again: ctx.again }),
-        ...(deps.now === undefined ? {} : { now: deps.now }),
-        ...(deps.sleep === undefined ? {} : { sleep: deps.sleep }),
-      });
+      if (pair !== null && pin !== null) {
+        const by = await joinByCode({
+          dir,
+          origin,
+          name,
+          confirmJwk: key.jwk,
+          code: pair,
+          pin,
+          language,
+          signal: ctx.signal,
+          onRegistered: () => {
+            approved = true;
+          },
+          ...(deps.now === undefined ? {} : { now: deps.now }),
+        });
+        joined = { file: by.file, already: false };
+        account = by.account;
+      } else {
+        joined = await joinLan({
+          home,
+          origin,
+          name,
+          confirmJwk: key.jwk,
+          account,
+          ...(had === undefined ? {} : { rejoin: had }),
+          recognize: async (approvedInto) => {
+            return yesNoIn(language)(ctx, say("yours", { account: approvedInto }));
+          },
+          signal: ctx.signal,
+          language,
+          onPending: (p) => emit({ state: "pending", ...p }, () => lanPendingText(p, w.out)),
+          onApproved: () => {
+            approved = true;
+            deps.onApproved?.();
+          },
+          // A withdrawal through a hub handing over waits (up to 30 minutes, 5.11): said each time.
+          withdrawing: (why) => void note(ctx, `batolin: ${why}`),
+          // A withdrawal begun on Ctrl-C stops on the next one (5.11).
+          ...(ctx.again === undefined ? {} : { again: ctx.again }),
+          ...(deps.now === undefined ? {} : { now: deps.now }),
+          ...(deps.sleep === undefined ? {} : { sleep: deps.sleep }),
+        });
+      }
     } catch (err) {
       // Made here and the device never approved: taken away (5.11). Approved (the hub has its
       // public half), it stays, whatever failed after.
@@ -462,20 +495,84 @@ async function joinLanCommand(
   const { device_id: deviceId, device_name: deviceName } = joined.file;
   if (joined.here === true) {
     // The hub's own computer: the command was meant for another one. Nothing to wait for.
-    ctx.emit(
+    emit(
       { state: "registered", hub_here: true, origin, device_id: deviceId, device_name: deviceName },
       () => result("hub_here"),
     );
     return EXIT.ok;
   }
   if (joined.already) {
-    ctx.stderr.write(`batolin: ${say("already_hub", { hub: origin })}\n`);
+    await note(ctx, `batolin: ${say("already_hub", { hub: origin })}`);
   }
   await waiting(ctx, say("connecting"), () => waitConnected(ctx, timeoutS * 1000, deps, say));
-  ctx.emit({ state: "connected", origin, device_id: deviceId, device_name: deviceName }, () =>
-    result("joined", { hub: origin, name: w.shown(deviceName), id: deviceId }),
+  const own = pair === null || joined.already ? null : await ownDevices(ctx, language);
+  const checked = own === null ? null : checkCode(deviceId);
+  emit(
+    {
+      ...{ state: "connected", origin, device_id: deviceId, device_name: deviceName },
+      ...(own === null ? {} : { account, check_code: checked, devices: own }),
+    },
+    () =>
+      [
+        result("joined", { hub: origin, name: w.shown(deviceName), id: deviceId }),
+        ...(own === null ? [] : pairedLines(account ?? "", checked ?? "", own, w.out)),
+      ].join("\n"),
   );
+  if (pair !== null && passphrase !== null) {
+    const terminal = tty && values["passphrase-file"] === undefined;
+    await askAboutInvites(ctx, passphrase, { terminal, language });
+  }
   return EXIT.ok;
+}
+
+/** The code of --pair, given on the command line or, with -, on standard input. */
+async function pairCode(
+  ctx: CommandContext,
+  values: Record<string, unknown>,
+  say: JoinWords,
+): Promise<SecretCode> {
+  for (const option of ["account", "rejoin"]) {
+    if (values[option] !== undefined) throw new UsageError(say("pair_alone", { option }));
+  }
+  const given = await secretCodeGiven(ctx, String(values["pair"]), {
+    asked: say("pair_asked"),
+    notHidden: say("pair_not_hidden"),
+  });
+  const code = readSecretCode(given);
+  // Not echoed: it may be most of a code that is good.
+  if (code === null) throw new UsageError(say("pair_whole"));
+  return code;
+}
+
+interface OwnDevice {
+  id?: unknown;
+  name?: unknown;
+  check_code?: unknown;
+  created?: unknown;
+}
+
+/** The account's devices as the hub has them (5.11: said to who came in by a code). */
+async function ownDevices(ctx: CommandContext, language: Language): Promise<OwnDevice[]> {
+  const listed = await viaHub(ctx, await ctx.connect(), "cloud.devices", {}, language);
+  return Array.isArray(listed) ? (listed as OwnDevice[]) : [];
+}
+
+/** Whose account it is now, what to answer the administrator, and any device not one's own. */
+export function pairedLines(
+  account: string,
+  code: string,
+  devices: OwnDevice[],
+  language: Language,
+): string[] {
+  const say = joinWords(language);
+  const others = devices.filter((d) => d.check_code !== code);
+  const names = others.map((d) => quoted(d.name));
+  return [
+    say("paired", { account: visible(account), code: visible(code) }),
+    others.length === 0
+      ? say("paired_only")
+      : say("paired_others", { devices: inARow(names, language) }),
+  ];
 }
 
 /**
@@ -488,7 +585,7 @@ async function confirmKeyFor(
   dir: string,
   file: string | undefined,
   language: Language,
-): Promise<{ jwk: PublicJwk; made: boolean } | null> {
+): Promise<{ jwk: PublicJwk; made: boolean; passphrase: string } | null> {
   const say = joinWords(language);
   let had: ReturnType<typeof readConfirmKey>;
   try {
@@ -521,7 +618,7 @@ async function confirmKeyFor(
       }
       throw e;
     }
-    return { jwk: had.public_jwk, made: false };
+    return { jwk: had.public_jwk, made: false, passphrase };
   }
   const passphrase = await askPassphrase(ctx, {
     language,
@@ -534,7 +631,7 @@ async function confirmKeyFor(
   const problem = passphraseProblem(passphrase, language);
   if (problem !== null) throw new UsageError(problem);
   try {
-    return { jwk: createConfirmKey(dir, passphrase), made: true };
+    return { jwk: createConfirmKey(dir, passphrase), made: true, passphrase };
   } catch (e) {
     if (e instanceof ConfirmKeyError) {
       throw new RequestError({ code: "bad_request", message: e.message });

@@ -12,7 +12,7 @@ import { checkHome, isDisabled, resolveEndpoint, resolveHome } from "../../home.
 import { onPath } from "../../path-lookup.ts";
 import type { Command, CommandContext } from "../command.ts";
 import { chosenLanguage } from "../language.ts";
-import { readWasSeat, wasSeatForPerson, wasSeatForSession } from "../was-seat.ts";
+import { readWasSeat, wasSeatForPerson, wasSeatForSession, wasSeatInWindow } from "../was-seat.ts";
 
 export const hookClaudeCode: Command = {
   name: "hook claude-code",
@@ -64,9 +64,11 @@ export function wasSeatSaid(
   const was = readWasSeat(value);
   if (was === null) return null;
   if (was.asked_no_more) return "quiet";
+  const { language } = chosenLanguage(env, resolveHome(env));
   return {
-    person: wasSeatForPerson(was, chosenLanguage(env, resolveHome(env)).language, now),
+    person: wasSeatForPerson(was, language, now),
     session: wasSeatForSession(was, command, now),
+    window: wasSeatInWindow(was, command, language, now),
   };
 }
 

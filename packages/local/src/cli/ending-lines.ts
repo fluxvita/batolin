@@ -15,6 +15,8 @@ export interface EndingLine {
   by: string | null;
   /** When it goes from here (Unix ms); null: never by itself. */
   clears_at: number | null;
+  /** On a collaborator's: the owner's account, when the line went with it. */
+  owner_removed?: string;
 }
 
 /** Of local.status, whatever batolin it is of: what is not of the shape is left out. */
@@ -26,6 +28,7 @@ export function endingLines(local: { ending_lines?: unknown }): EndingLine[] {
       e !== null &&
       isName(e.line) &&
       (e.by === null || typeof e.by === "string") &&
+      (e.owner_removed === undefined || typeof e.owner_removed === "string") &&
       (e.clears_at === null || Number.isFinite(new Date(e.clears_at).getTime())),
   );
 }
@@ -40,10 +43,38 @@ function when(ms: number): string {
 export function endingLineText(e: EndingLine, language: Language): string {
   const say = sharedWords(language);
   const { line } = e;
+  if (e.clears_at === null && e.owner_removed !== undefined) {
+    return say("gone_with_owner", { line, owner: seen(e.owner_removed) });
+  }
   if (e.clears_at === null) return say("gone_by_owner", { line });
   const its = { line, time: when(e.clears_at) };
   if (e.by === null) return say("clears", its);
   return say("clears_by", { ...its, device: language === "zh" ? quoted(e.by) : inCurly(e.by) });
+}
+
+export interface LeftLine {
+  line: string;
+  owner: string;
+  /** Unix seconds. */
+  at: number;
+}
+
+/** Another person's lines this user is no longer on, still here (local.status `left_lines`, 5.0). */
+export function leftLines(local: { left_lines?: unknown }): LeftLine[] {
+  if (!Array.isArray(local.left_lines)) return [];
+  return local.left_lines.filter(
+    (l): l is LeftLine =>
+      typeof l === "object" &&
+      l !== null &&
+      isName(l.line) &&
+      typeof l.owner === "string" &&
+      Number.isFinite(new Date(l.at * 1000).getTime()),
+  );
+}
+
+export function leftLineText(l: LeftLine, language: Language): string {
+  const its = { line: l.line, user: seen(l.owner), time: when(l.at * 1000) };
+  return sharedWords(language)("off_line", its);
 }
 
 export interface StoppedRemoval {

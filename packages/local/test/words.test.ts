@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { COMMANDS } from "../src/cli/main.ts";
-import { type English, hashOf, ours, speaker } from "../src/cli/words/catalogue.ts";
+import { hashOf, ours, speaker } from "../src/cli/words/catalogue.ts";
 import { all, CATALOGUE_FILES, COMMAND, textsOf, WORDS } from "./words-list.ts";
 
 // What holds every catalogue, whatever is in it: nothing here names one. Each is registered in
@@ -12,6 +12,7 @@ import { all, CATALOGUE_FILES, COMMAND, textsOf, WORDS } from "./words-list.ts";
 const CATALOGUES = [...WORDS].flatMap(([name, w]) =>
   [[name, w.catalogue] as const, ...Object.entries(w.also ?? {})].map(([n, c]) => ({
     ...{ name: n, en: c.en, zh: c.zh, asTheyAre: n === name ? (w.asTheyAre ?? []) : [] },
+    inWords: n === name ? (w.inWords ?? []) : [],
   })),
 );
 /** What must be the same in both: names to fill in; commands, options, files, limits; numbers. */
@@ -42,12 +43,16 @@ describe("what a person reads, in both languages (0054)", () => {
 
   // Fails if a Chinese text leaves out, or adds, a value, a command, an option or a number.
   it("the same values, commands, options, settings and numbers", () => {
-    for (const { name, en, zh, asTheyAre } of CATALOGUES) {
+    for (const { name, en, zh, asTheyAre, inWords } of CATALOGUES) {
       for (const [key, e] of Object.entries(en)) {
         const chinese = zh[key]?.[1] ?? "";
         for (const text of textsOf(e)) {
           for (const [what, pattern] of SAME) {
-            assert.deepEqual(all(chinese, pattern), all(text, pattern), `${name}.${key}: ${what}`);
+            const [has, wants] = [all(chinese, pattern), all(text, pattern)];
+            const why = `${name}.${key}: ${what}`;
+            // Let through only while it is needed.
+            if (what === "numbers" && inWords.includes(key)) assert.notDeepEqual(has, wants, why);
+            else assert.deepEqual(has, wants, why);
           }
         }
         // Unless there is nothing in it but what is given.

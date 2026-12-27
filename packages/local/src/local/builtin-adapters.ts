@@ -70,6 +70,14 @@ export function openByStatus(host: string, declared?: { open_by_status?: boolean
 }
 
 /**
+ * The hosts batolin works with by the sessions it starts alone: their adapters list no environment
+ * on purpose, so that nothing is taken for gone, and have not failed at it. By name, never told from
+ * an empty list: that is what an adapter sends that could read no account of its host as well.
+ */
+const STARTED_ONLY: ReadonlySet<string> = new Set(["codex", "opencode"]);
+export const startedOnly = (host: string): boolean => STARTED_ONLY.has(host);
+
+/**
  * Whether a host's adapter lists only some of its sessions, and is asked for another that joins
  * (4.14 `lists_some_sessions`, `look_for`): of Antigravity's always, also before it has declared
  * itself; of another host, as declared.
@@ -587,6 +595,12 @@ export class BuiltinAdapters {
     this.o.log(`adapter ${host}: exited (${how}); started again in ${Math.round(wait / 1000)} s`);
     s.timer = this.o.timers.set(() => this.run(host), wait);
   }
+}
+
+/** The command of `host` that was not found, by what its builtin adapter is; null when it was. */
+export function missingCommand(host: string, states: readonly BuiltinState[]): string | null {
+  const its = states.find((s) => s.host === host);
+  return its?.state === "unavailable" ? (HOST_COMMANDS[host] ?? null) : null;
 }
 
 /**
