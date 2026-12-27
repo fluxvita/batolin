@@ -466,9 +466,17 @@ export function namesSeat(name: string): boolean {
 }
 
 /**
+ * The hosts batolin puts a hook, or a plugin with one, into, by which a session takes messages at
+ * the start of a turn. The seats of any other have no `take`, and nothing to be installed.
+ */
+const HOOKED: readonly string[] = ["claude-code", "antigravity"];
+const takesByHook = (host: string | null | undefined): host is string =>
+  typeof host === "string" && HOOKED.includes(host);
+
+/**
  * The seat checks of 4.11 (as !260 gives them), all warnings: a session a person opened that
  * was taken for a seat (an instance with a host session and no `open`) whose hook has never
- * reported (`take` empty); a seat failed because the host was not trusted in its directory.
+ * reported (`take` empty), of a host that has one; a seat failed because the host was not trusted in its directory.
  */
 export function seatChecks(
   language: Language,
@@ -523,7 +531,12 @@ export function seatChecks(
           message: say("not_reached", { where }),
         });
       }
-    } else if (o.instance && o.host && (o.open ?? null) === null && take.length === 0) {
+    } else if (
+      o.instance &&
+      takesByHook(o.host) &&
+      (o.open ?? null) === null &&
+      take.length === 0
+    ) {
       // Its account has the hook (Antigravity: the plugin): a session just taken has not had a
       // turn yet, nothing to fix.
       if (hookInstalled(o.host, typeof o.account === "string" ? o.account : null)) {
