@@ -26,6 +26,7 @@ import {
 import { EMPTY_DIRECTORY, validateRules } from "@fluxvita/batolin-protocol/rules.ts";
 import { canonicalize } from "../src/hub/proposals/jcs.ts";
 import { rulesChanges } from "../src/hub/proposals/rules-diff.ts";
+import type { Party, SeatStats, Stats } from "../src/local/stats.ts";
 import { describeProblem } from "../src/protocol/description.ts";
 import { uiAssets } from "../src/ui/assets.ts";
 import { rebindParams } from "../src/ui/seats.ts";
@@ -2190,6 +2191,131 @@ const backend: UiBackend = {
           .slice(-limit)
           .reverse();
         return { events, next: null };
+      }
+      case "log.stats": {
+        const given = params["from"];
+        const askedFrom = typeof given === "string" ? Date.parse(given) : Number.NaN;
+        if (Number.isNaN(askedFrom)) throw reqErr("bad_request", "from must be a time");
+        const nowMs = Date.now();
+        // Demo run log retention goes back 3 days so choosing 7d exercises the clamped horizon banner.
+        const oldestMs = nowMs - 3 * 24 * 3_600_000;
+        const fromMs = Math.max(askedFrom, oldestMs);
+        const isForeignName = (name: string): boolean => {
+          const obj = l.objects.get(name);
+          const owner = typeof obj?.["user"] === "string" ? obj["user"] : ME;
+          return owner !== ME;
+        };
+        const isLocalOwnSeat = (name: string): boolean => {
+          const obj = l.objects.get(name);
+          if (obj === undefined || !("instance" in obj)) return false;
+          const owner = typeof obj["user"] === "string" ? obj["user"] : ME;
+          const dev = typeof obj["device_name"] === "string" ? obj["device_name"] : LOCAL;
+          return owner === ME && dev === LOCAL;
+        };
+        const localSeatNames = [...l.objects.keys()].filter(isLocalOwnSeat);
+        const receivedBySeat = new Map<string, number>();
+        const sentBySeat = new Map<string, number>();
+        for (const sName of localSeatNames) {
+          receivedBySeat.set(sName, 0);
+          sentBySeat.set(sName, 0);
+        }
+        const pairsMap = new Map<string, { from: Party; to: Party; n: number }>();
+        const partyForSeat = (name: string): Party =>
+          isForeignName(name) ? { kind: "others", name: null } : { kind: "seat", name };
+
+        for (const m of l.messages.values()) {
+          const mTs = Date.parse(m.ts);
+          if (Number.isFinite(mTs) && mTs < fromMs) continue;
+          if (m.from.kind === "seat" && sentBySeat.has(m.from.name)) {
+            sentBySeat.set(m.from.name, (sentBySeat.get(m.from.name) ?? 0) + 1);
+          }
+          const toSeat = m.subject.startsWith("seat.") ? m.subject.slice(5) : null;
+          if (toSeat !== null && receivedBySeat.has(toSeat)) {
+            receivedBySeat.set(toSeat, (receivedBySeat.get(toSeat) ?? 0) + 1);
+          }
+          const by: Party =
+            m.from.kind === "seat"
+              ? partyForSeat(m.from.name)
+              : m.from.kind === "person"
+                ? { kind: "person", name: null }
+                : { kind: "source", name: m.from.name };
+          const whom: Party =
+            toSeat !== null
+              ? partyForSeat(toSeat)
+              : m.subject.startsWith("person.")
+                ? { kind: "person", name: null }
+                : { kind: "subject", name: m.subject };
+          const key = JSON.stringify([by, whom]);
+          const cur = pairsMap.get(key) ?? { from: by, to: whom, n: 0 };
+          cur.n += 1;
+          pairsMap.set(key, cur);
+        }
+
+        const scale = nowMs - fromMs >= 12 * 3_600_000 ? 6 : 2;
+        const seats: SeatStats[] = localSeatNames
+          .map((sName, idx): SeatStats => {
+            const baseRecv = (receivedBySeat.get(sName) ?? 0) * scale;
+            const baseSent = (sentBySeat.get(sName) ?? 0) * scale;
+            const freeN = Math.max(0, baseRecv - Math.floor(baseRecv / 3));
+            const turnN = Math.max(0, baseRecv - freeN);
+            const ansN = Math.min(baseRecv, baseSent);
+            return {
+              seat: sName,
+              received: baseRecv,
+              sent: baseSent,
+              free: {
+                n: freeN,
+                half: freeN > 0 ? 1_520 + idx * 70 : null,
+                most: freeN >= 10 ? 2_080 + idx * 140 : null,
+              },
+              turn: {
+                n: turnN,
+                half: turnN > 0 ? 44_000 + idx * 8_000 : null,
+                most: turnN >= 10 ? 108_000 : null,
+              },
+              otherwise: {
+                not_open: l.objects.get(sName)?.["state"] === "stopped" && baseRecv > 0 ? 1 : 0,
+                failed: 0,
+                limited: 0,
+              },
+              urgent: 0,
+              along: baseRecv >= 10 ? 1 : 0,
+              unclear: 0,
+              answered: {
+                n: ansN,
+                half: ansN > 0 ? 240_000 + idx * 60_000 : null,
+                most: ansN >= 10 ? 540_000 + idx * 90_000 : null,
+              },
+            };
+          })
+          .sort(
+            (a, b) => b.received + b.sent - (a.received + a.sent) || (a.seat < b.seat ? -1 : 1),
+          );
+
+        const sortedPairs = [...pairsMap.values()]
+          .map((p) => ({ ...p, n: p.n * scale }))
+          .sort((a, b) => b.n - a.n);
+        const notDelivered = { rejected: 0, expired: 0, not_sent: 0, failed: 0 };
+        for (const ev of l.log) {
+          const evTs = typeof ev["ts"] === "string" ? Date.parse(ev["ts"]) : Number.NaN;
+          if (Number.isFinite(evTs) && evTs < fromMs) continue;
+          const tp = ev["type"];
+          if (tp === "rejected") notDelivered.rejected += 1;
+          else if (tp === "expired") notDelivered.expired += 1;
+          else if (tp === "not_sent") notDelivered.not_sent += 1;
+          else if (tp === "failed") notDelivered.failed += 1;
+        }
+        const out: Stats = {
+          line: l.name,
+          from: new Date(fromMs).toISOString(),
+          to: new Date(nowMs).toISOString(),
+          gather_ms: 1_500,
+          seats,
+          pairs: sortedPairs.slice(0, 5),
+          pairs_more: sortedPairs.slice(5).reduce((sum, p) => sum + p.n, 0),
+          not_delivered: notDelivered,
+        };
+        return out;
       }
       case "seat.start": {
         const name = String(params["seat"] ?? "");

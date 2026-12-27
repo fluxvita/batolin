@@ -7,17 +7,22 @@
 
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
+import type { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
 import type { MessageFields } from "@fluxvita/batolin-protocol/message.ts";
 import type { AskedPart } from "@fluxvita/batolin-protocol/parts.ts";
 import { DEFAULT_RULES } from "@fluxvita/batolin-protocol/rules.ts";
 import type { SentResult } from "../src/cli/commands/send.ts";
+import { took as cliStatsTook } from "../src/cli/commands/stats.ts";
+import { statsWords } from "../src/cli/words/stats.ts";
 import type { RemoteAccount } from "../src/cloud/account-link.ts";
+import { unknownUser } from "../src/cloud/parties.ts";
 import type { SeatNow } from "../src/local/accounts.ts";
 import type { AccountStatus } from "../src/local/admin.ts";
 import { MARK_MAX } from "../src/local/person-inbox.ts";
 import { envelope as envelopeOnly } from "../src/local/queries.ts";
 import type { SeatSignals } from "../src/local/signals.ts";
+import { type Stats, statsOf } from "../src/local/stats.ts";
 import type { InboxState } from "../src/local/store/for-person.ts";
 import type { RunEvent, StoredMessage } from "../src/local/store/store.ts";
 import { CountedUsage } from "../src/local/usage.ts";
@@ -196,6 +201,20 @@ import {
   normalizeSessionListResult,
   normalizeWasSeat,
 } from "../src/ui/page/seat-rebind.js";
+import {
+  createDrawerStatsBlock,
+  createOpsStatsController,
+  formatDrawerSeatStatsSummary,
+  formatNotDeliveredSummary,
+  formatSeatUntimedNote,
+  formatStatsLocalMoment,
+  formatStatsParty,
+  formatStatsTook,
+  isStatsLogClamped,
+  normalizeLogStats,
+  renderOpsStatsView,
+  STATS_UNSUPPORTED_NOTE,
+} from "../src/ui/page/stats-view.js";
 import { formatDurationShort, quoted, renderPlainText, visible } from "../src/ui/page/text.js";
 import {
   attentionItems,
@@ -256,6 +275,7 @@ const EXPECTED_PAGE_SCRIPTS = [
   "seat-drawer.js",
   "seat-form.js",
   "seat-rebind.js",
+  "stats-view.js",
   "text.js",
   "threads.js",
   "timeline-rail.js",
@@ -16878,6 +16898,487 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         true,
       );
       assert.equal(scrolledCalls, 1);
+    });
+  });
+
+  describe("message delivery and work-time statistics on the page (log.stats, #897)", () => {
+    it("formats durations identically to cli/commands/stats.ts took() and shows '-' for null or n < 10 P90", () => {
+      const say = statsWords("en");
+      const samples = [
+        0,
+        40,
+        1_500,
+        1_620,
+        9_960,
+        48_400,
+        59_600,
+        600_000,
+        3_600_000,
+        40 * 3_600_000,
+        3 * 86_400_000,
+      ];
+      assert.deepEqual(
+        samples.map((ms) => formatStatsTook(ms)),
+        samples.map((ms) => cliStatsTook(ms, say)),
+      );
+      assert.equal(formatStatsTook(null), "-");
+      assert.equal(formatStatsTook(undefined), "-");
+      assert.equal(formatStatsTook(Number.NaN), "-");
+    });
+
+    it("round-trips real statsOf() from Store: separates while free vs waited for a turn vs answered in, hides foreign seat names under others, notes clamped from horizon, and never leaks message text", async (t) => {
+      const w = await world(t);
+      for (const s of ["fe", "ops"]) await w.seat(s);
+      const db = (w.store as unknown as { db: DatabaseSync }).db;
+      const baseT = Date.parse("2026-12-27T08:00:00.000Z");
+      const at = (ms: number) => new Date(baseT + ms).toISOString();
+      const dayMs = 86_400_000;
+      let seq = 0;
+
+      const putEvent = (ms: number, type: string, more: Record<string, string | number>) => {
+        const row = { ts: at(ms), type, line: "team", ...more };
+        const keys = Object.keys(row);
+        db.prepare(
+          `INSERT INTO events (${keys.join(", ")}) VALUES (${keys.map(() => "?").join(", ")})`,
+        ).run(...(Object.values(row) as (string | number)[]));
+      };
+      const putState = (ms: number, seat: string, reason: string) =>
+        putEvent(ms, "state", { seat, reason });
+      const fromJson = (seat: string) =>
+        JSON.stringify({ kind: "seat", name: seat, instance: "1.1" });
+      const putSent = (
+        by: string,
+        to: string,
+        [accepted, queued, handed]: [number, number | null, number | null],
+        more: { mode?: string; urgent?: true; reply_to?: string } = {},
+      ) => {
+        const id = `01UISTAT${String(++seq).padStart(18, "0")}`;
+        const subject = `seat.${to}`;
+        const urgent = more.urgent === true ? { urgent: 1 } : {};
+        putEvent(accepted, "accepted", {
+          message_id: id,
+          subject,
+          from_json: fromJson(by),
+          ...urgent,
+        });
+        db.prepare(
+          `INSERT INTO messages (id, line, ts, subject, from_kind, from_name, origin, deliver, reply_to, refs, body)
+           VALUES (?, 'team', ?, ?, 'seat', ?, 'session', 'now', ?, '[]', 'TOP_SECRET_MESSAGE_BODY_897')`,
+        ).run(id, at(accepted), subject, by, more.reply_to ?? null);
+        if (queued !== null) {
+          db.prepare(
+            `INSERT INTO deliveries (message_id, line, seat, sender, bytes, ceiling, stage, updated, queued_at)
+             VALUES (?, 'team', ?, ?, 1, 'now', 'handed', ?, ?)`,
+          ).run(id, to, `seat:${by}`, at(accepted), at(queued));
+        }
+        if (handed !== null) {
+          putEvent(handed, "handed", {
+            message_id: id,
+            seat: to,
+            subject,
+            from_json: fromJson(by),
+            mode: more.mode ?? "now",
+            ...urgent,
+          });
+        }
+        return id;
+      };
+
+      putState(-dayMs * 2, "fe", "idle");
+      putState(-dayMs * 2, "ops", "idle");
+      // 11 free deliveries to `fe` (`n >= 10`, so `most` 90th percentile is present)
+      for (let i = 0; i < 11; i++) {
+        const q = i * 4_000;
+        const msgId = putSent("ops", "fe", [q, q, q + 1_500 + i * 50]);
+        if (i < 3) {
+          putSent("fe", "ops", [q + 180_000, q + 180_000, q + 181_500], { reply_to: msgId });
+        }
+      }
+      // 2 intentional turn-hold deliveries to `fe` (`n < 10`, so `turn.most === null` -> '-')
+      putState(60_000, "fe", "working");
+      putSent("ops", "fe", [62_000, 62_000, 110_000]);
+      putSent("ops", "fe", [65_000, 65_000, 110_000]);
+      putState(109_900, "fe", "idle");
+      // Untimed urgent + passive along + rejected non-delivery
+      putSent("ops", "fe", [130_000, 130_000, 130_040], { urgent: true });
+      putSent("ops", "fe", [140_000, 140_000, 200_000], { mode: "passive" });
+      putEvent(210_000, "rejected", {
+        subject: "seat.fe",
+        from_json: fromJson("ops"),
+      });
+      // Foreign collaborators on shared line (`bob-secret`, `carol-hidden`, and unknown `mystery-peer`)
+      putSent("bob-secret", "fe", [220_000, null, null]);
+      putSent("fe", "carol-hidden", [225_000, null, null]);
+      putSent("mystery-peer", "bob-secret", [230_000, null, null]);
+
+      const collaborators = [
+        { user: "lan:bob", prefix: "bob-" },
+        { user: "lan:carol", prefix: "carol-" },
+      ];
+      const ownerOf = (name: string) =>
+        name === "mystery-peer"
+          ? unknownUser(name)
+          : (collaborators.find((c) => name.startsWith(c.prefix))?.user ?? null);
+
+      // Simulate `7d` requested while this computer's run log only goes back 24h (`baseT - dayMs`).
+      const realWireStats: Stats = await statsOf(
+        {
+          store: w.store,
+          parties: () => ({ collaborators, ownerOf }),
+          self: () => null,
+          seatNames: () => ["fe", "ops"],
+          gatherMs: 1_500,
+          now: () => baseT + 300_000,
+        },
+        "team",
+        baseT - dayMs,
+      );
+
+      const normalized = normalizeLogStats(realWireStats);
+      assert.ok(normalized !== null, "real statsOf() output must normalize cleanly");
+      assert.equal(isStatsLogClamped(normalized, 7 * dayMs), true);
+      assert.equal(isStatsLogClamped(normalized, dayMs + 300_000), false);
+
+      // Even if a buggy caller passed a name on `kind: "others"`, normalizeLogStats strips it to null.
+      const forged = normalizeLogStats({
+        ...realWireStats,
+        pairs: [
+          {
+            from: { kind: "others", name: "leaked-foreign-seat" },
+            to: { kind: "seat", name: "fe" },
+            n: 5,
+          },
+        ],
+      });
+      assert.equal(forged?.pairs[0]?.from.name, null);
+      assert.equal(
+        formatStatsParty({ kind: "others", name: "leaked" as never }),
+        "other people's seats",
+      );
+
+      const dom = installFakeDom(["stats-panel", "stats-scope", "stats-body"]);
+      try {
+        const openedSeats: Array<{ seat: string; line: string }> = [];
+        renderOpsStatsView(
+          dom.doc as never,
+          { bodyEl: dom.el("stats-body") as never, scopeEl: dom.el("stats-scope") as never },
+          {
+            windowId: "7d",
+            line: "team",
+            loading: false,
+            unsupported: false,
+            errorText: null,
+            stats: normalized,
+          },
+          {
+            onOpenSeat: (seat, ln) => openedSeats.push({ seat, line: ln }),
+          },
+        );
+
+        const scopeText = dom.el("stats-scope").textContent;
+        const fromLabel = formatStatsLocalMoment(realWireStats.from);
+        assert.ok(scopeText.includes("line team, the last 7 days, seats on this computer"));
+        assert.ok(scopeText.includes(`from ${fromLabel}`));
+
+        const allText = dom
+          .findAll(dom.el("stats-body"), () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+
+        // 1. Clamped horizon warning when 7d is requested on a 1-day log
+        assert.ok(
+          allText.includes(`The log goes back to ${fromLabel} only: no more is counted.`),
+          allText,
+        );
+
+        // 2. While free (with gather_ms note) vs Waited for a turn vs Answered in kept strictly apart
+        assert.ok(allText.includes("While free"));
+        assert.ok(allText.includes("Waited for a turn"));
+        assert.ok(allText.includes("Answered in"));
+        assert.ok(
+          allText.includes(
+            "while free: how fast batolin is; 1.5 s of it is kept on purpose, for more to go along.",
+          ),
+        );
+        assert.ok(allText.includes("-: too few messages to say."));
+        assert.ok(
+          allText.includes("@fe: 2 more were not timed: 1 urgent, 1 went along with others."),
+        );
+        assert.ok(allText.includes("not delivered: 1 (1 refused)"));
+
+        // `fe` has n=11 free (`data-most-ms` present) and n=2 turn (`data-most-ms` absent, cell text '-')
+        const feRow = dom.findAll(
+          dom.el("stats-body"),
+          (n) => n.getAttribute("data-stats-seat") === "fe",
+        )[0];
+        assert.ok(feRow);
+        const freeSvg = dom.findAll(feRow, (n) =>
+          (n.getAttribute("class") ?? "").includes("stats-range-svg is-free"),
+        )[0];
+        const turnSvg = dom.findAll(feRow, (n) =>
+          (n.getAttribute("class") ?? "").includes("stats-range-svg is-turn"),
+        )[0];
+        assert.ok(freeSvg?.getAttribute("data-most-ms"), "n >= 10 draws 9 in 10 range bar");
+        assert.equal(turnSvg?.getAttribute("data-most-ms"), null, "n < 10 omits 9 in 10 range bar");
+        const turnMostCell = dom.findAll(
+          feRow,
+          (n) => n.getAttribute("data-stat-kind") === "turn-most",
+        )[0];
+        assert.equal(turnMostCell?.textContent, "-");
+
+        // `ops` has 0 turn waits (`turn.half === null`) -> zero SVG range bar drawn for turn
+        const opsRow = dom.findAll(
+          dom.el("stats-body"),
+          (n) => n.getAttribute("data-stats-seat") === "ops",
+        )[0];
+        assert.ok(opsRow);
+        assert.equal(
+          dom.findAll(opsRow, (n) =>
+            (n.getAttribute("class") ?? "").includes("stats-range-svg is-turn"),
+          ).length,
+          0,
+          "null duration must never render a fake progress bar",
+        );
+
+        // Clicking `@fe` opens Seat Drawer for `fe` on `team`
+        dom.findAll(feRow, (n) => n.className.includes("stats-seat-btn"))[0]?.dispatch("click");
+        assert.deepEqual(openedSeats, [{ seat: "fe", line: "team" }]);
+
+        // 3. Privacy redlines: `other people's seats` shown, zero foreign seat names, zero message text
+        assert.ok(allText.includes("other people's seats"), allText);
+        assert.equal(allText.includes("bob-secret"), false, "must never name collaborator seat");
+        assert.equal(allText.includes("carol-hidden"), false, "must never name collaborator seat");
+        assert.equal(allText.includes("mystery-peer"), false, "must never name unknown owner seat");
+        assert.equal(
+          allText.includes("TOP_SECRET_MESSAGE_BODY_897"),
+          false,
+          "must never contain message text",
+        );
+      } finally {
+        dom.restore();
+      }
+
+      // Format helpers edge checks
+      assert.equal(
+        formatSeatUntimedNote({
+          seat: "quiet",
+          received: 1,
+          sent: 0,
+          free: { n: 1, half: 1500, most: null },
+          turn: { n: 0, half: null, most: null },
+          otherwise: { not_open: 0, failed: 0, limited: 0 },
+          urgent: 0,
+          along: 0,
+          unclear: 0,
+          answered: { n: 0, half: null, most: null },
+        }),
+        null,
+      );
+      assert.equal(
+        formatNotDeliveredSummary({ rejected: 0, expired: 0, not_sent: 0, failed: 0 }),
+        null,
+      );
+      assert.ok(formatDrawerSeatStatsSummary(normalized, "fe") !== null);
+    });
+
+    it("handles Ops window switching, Seat Drawer 24h local-seat summary & jump to Ops, remote/foreign seat hiding, and older-process not_listed fallback", async () => {
+      const dom = installFakeDom([
+        "stats-panel",
+        "stats-scope",
+        "stats-windows",
+        "stats-body",
+        "drawer-stats-sec",
+      ]);
+      try {
+        const nowFixed = Date.parse("2026-12-27T12:00:00.000Z");
+        const pageState = {
+          line: "my-fleet" as string | null,
+          view: "now",
+          connected: true,
+        };
+        const askedCalls: Array<{ line: string | null; from: string }> = [];
+        let mode: "ok" | "not_listed" = "ok";
+
+        const ask = async (
+          op: string,
+          params: Record<string, unknown> = {},
+          line?: string | null,
+        ) => {
+          assert.equal(op, "log.stats");
+          askedCalls.push({ line: line ?? null, from: String(params["from"] ?? "") });
+          if (mode === "not_listed") {
+            return { ok: false, status: 403, error: { code: "not_listed" } };
+          }
+          const sample: Stats = {
+            line: line ?? "my-fleet",
+            from: String(params["from"]),
+            to: new Date(nowFixed).toISOString(),
+            gather_ms: 1_500,
+            seats: [
+              {
+                seat: "ui",
+                received: 14,
+                sent: 11,
+                free: { n: 12, half: 1_540, most: 2_100 },
+                turn: { n: 2, half: 42_000, most: null },
+                otherwise: { not_open: 0, failed: 0, limited: 0 },
+                urgent: 0,
+                along: 0,
+                unclear: 0,
+                answered: { n: 10, half: 180_000, most: 420_000 },
+              },
+              {
+                seat: "idle-local",
+                received: 0,
+                sent: 0,
+                free: { n: 0, half: null, most: null },
+                turn: { n: 0, half: null, most: null },
+                otherwise: { not_open: 0, failed: 0, limited: 0 },
+                urgent: 0,
+                along: 0,
+                unclear: 0,
+                answered: { n: 0, half: null, most: null },
+              },
+            ],
+            pairs: [
+              { from: { kind: "person", name: null }, to: { kind: "seat", name: "ui" }, n: 8 },
+            ],
+            pairs_more: 0,
+            not_delivered: { rejected: 0, expired: 0, not_sent: 0, failed: 0 },
+          };
+          return { ok: true, result: sample };
+        };
+
+        const opsStats = createOpsStatsController({
+          doc: dom.doc as never,
+          page: pageState,
+          el: (id) => dom.el(id) as never,
+          ask: ask as never,
+          now: () => nowFixed,
+        });
+
+        // 1. Does not poll log.stats in the background while viewing Board (`view === "now"`)
+        await opsStats.refresh();
+        assert.equal(askedCalls.length, 0);
+
+        // 2. Loads 24h stats on entering Ops (`view === "dev"`), and switches cleanly to `1h`
+        pageState.view = "dev";
+        await opsStats.refresh();
+        assert.equal(askedCalls.length, 1);
+        assert.equal(
+          Date.parse(new Date(nowFixed).toISOString()) - Date.parse(askedCalls[0]?.from ?? ""),
+          86_400_000,
+        );
+        opsStats.setWindow("1h");
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(askedCalls.length, 2);
+        assert.equal(
+          Date.parse(new Date(nowFixed).toISOString()) - Date.parse(askedCalls[1]?.from ?? ""),
+          3_600_000,
+        );
+
+        // 3. Seat Drawer 24h summary: shows for active local seat, hides for remote / foreign / zero-activity seats, and jumps to Ops -> Stats
+        let openTarget: {
+          line: string | null;
+          seat: string | null;
+          seatObj: Record<string, unknown> | undefined;
+          localDevice: string;
+          me: string;
+          connected: boolean;
+        } = {
+          line: "my-fleet",
+          seat: "ui",
+          seatObj: {
+            seat: "ui",
+            user: "alice",
+            device_name: "alice-laptop",
+            host: "antigravity",
+            state: "working",
+            instance: "inst-ui",
+          },
+          localDevice: "alice-laptop",
+          me: "alice",
+          connected: true,
+        };
+        const jumpedLines: string[] = [];
+        const drawerStats = createDrawerStatsBlock({
+          doc: dom.doc as never,
+          ask: ask as never,
+          box: dom.el("drawer-stats-sec") as never,
+          open: () => openTarget,
+          onOpenOpsStats: (ln) => {
+            jumpedLines.push(ln);
+            opsStats.focusPanel();
+          },
+          now: () => nowFixed,
+        });
+
+        await drawerStats.refresh();
+        assert.equal(dom.el("drawer-stats-sec").hidden, false);
+        const drawerText = dom
+          .findAll(dom.el("drawer-stats-sec"), () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.match(drawerText, /Last 24h/);
+        assert.match(drawerText, /14 received · 11 sent/);
+        assert.match(drawerText, /while free 1\.5 s \(9 in 10: 2\.1 s\)/);
+        assert.match(drawerText, /answered in 3 min \(9 in 10: 7 min\)/);
+
+        dom
+          .findAll(dom.el("drawer-stats-sec"), (n) => n.id === "drawer-open-stats-btn")[0]
+          ?.dispatch("click");
+        assert.deepEqual(jumpedLines, ["my-fleet"]);
+
+        // Remote seat on another computer -> hidden without asking log.stats
+        const beforeRemoteCalls = askedCalls.length;
+        openTarget = {
+          ...openTarget,
+          seat: "bench",
+          seatObj: {
+            seat: "bench",
+            user: "alice",
+            device_name: "linux-box",
+            host: "claude-code",
+            state: "idle",
+            instance: "inst-bench",
+          },
+        };
+        await drawerStats.refresh();
+        assert.equal(dom.el("drawer-stats-sec").hidden, true);
+        assert.equal(
+          askedCalls.length,
+          beforeRemoteCalls,
+          "never queries local log.stats for remote seat",
+        );
+
+        // Zero-activity local seat -> hidden
+        openTarget = {
+          ...openTarget,
+          seat: "idle-local",
+          seatObj: {
+            seat: "idle-local",
+            user: "alice",
+            device_name: "alice-laptop",
+            host: "claude-code",
+            state: "idle",
+            instance: "inst-idle",
+          },
+        };
+        await drawerStats.refresh();
+        assert.equal(dom.el("drawer-stats-sec").hidden, true);
+
+        // 4. Older local process (`not_listed`) degrades gracefully in Ops and hides in Seat Drawer
+        mode = "not_listed";
+        await opsStats.refresh({ force: true });
+        const unsupportedText = dom
+          .findAll(dom.el("stats-body"), (n) => n.tag === "p")
+          .map((n) => n.textContent)
+          .join(" ")
+          .trim();
+        assert.equal(unsupportedText, STATS_UNSUPPORTED_NOTE);
+      } finally {
+        dom.restore();
+      }
     });
   });
 });

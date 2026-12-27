@@ -532,6 +532,7 @@ describe("batolin ui: the lists, as the specification has them", () => {
       "line.list",
       "local.status",
       "log.query",
+      "log.stats",
       "msg.get",
       "msg.sent",
       "person.inbox",

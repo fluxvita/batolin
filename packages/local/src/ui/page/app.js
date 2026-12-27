@@ -101,6 +101,7 @@ import { createPopoversController } from "./popovers.js";
 import { createSeatDrawerController } from "./seat-drawer.js";
 import { createSeatFormController } from "./seat-form.js";
 import { createSeatRebindController } from "./seat-rebind.js";
+import { createDrawerStatsBlock, createOpsStatsController } from "./stats-view.js";
 import { quoted, textElement, visible } from "./text.js";
 import {
   attentionItems,
@@ -875,6 +876,46 @@ const lostBlock = createLostBlock({
   open: () => ({ line: page.queueLine ?? page.line, seat: page.queueSeat }),
 });
 
+const opsStatsCtrl = createOpsStatsController({
+  page,
+  el: (id) => document.getElementById(id),
+  ask,
+  onOpenSeat: (seat, line) => {
+    drawerCtrl.openSeatDrawer(seat, { line });
+  },
+});
+
+const drawerStatsBlock = createDrawerStatsBlock({
+  ask,
+  box: document.getElementById("drawer-stats-sec"),
+  open: () => {
+    const line = page.queueLine ?? page.line;
+    const seat = page.queueSeat;
+    const seatObj =
+      seat === null || line === null
+        ? undefined
+        : line === page.line
+          ? page.status.objects.get(seat)
+          : page.allLines.get(line)?.objects.get(seat);
+    return {
+      line,
+      seat,
+      seatObj,
+      localDevice: page.localDevice,
+      me: page.me,
+      connected: page.connected,
+    };
+  },
+  onOpenOpsStats: (targetLine) => {
+    drawerCtrl.closeDrawer();
+    if (targetLine && targetLine !== page.line) {
+      selectLine(targetLine);
+    }
+    showView("dev");
+    opsStatsCtrl.focusPanel();
+  },
+});
+
 const wakesNote = createWakesNote({
   ask,
   box: el("wakes-note"),
@@ -885,7 +926,10 @@ const wakesNote = createWakesNote({
 const drawerCtrl = createSeatDrawerController({
   page,
   whyGone: (seat) => refusedNote.whyGone(seat),
-  onSubject: () => lostBlock.changed(),
+  onSubject: () => {
+    lostBlock.changed();
+    drawerStatsBlock.changed();
+  },
   el,
   ask,
   sendWs,
@@ -1265,6 +1309,7 @@ function selectLine(line) {
   if (page.queueSeat !== null) drawerCtrl.closeDrawer();
 
   void opsCtrl.loadRules();
+  void opsStatsCtrl.refresh();
   wakesNote.lineChanged();
   void refusedNote.refresh();
   void backfillLine(line);
@@ -1346,6 +1391,8 @@ function ingestLogRecord(record, line, live) {
     if (line === page.line) wakesNote.onRecord(record);
     refusedNote.onRecord(line, record);
     lostBlock.onRecord(line, record);
+    drawerStatsBlock.onRecord(line, record);
+    opsStatsCtrl.onRecord(line, record);
     void refreshFailedCount(line, record);
   }
   applyLogRecord(record, line, live, {
@@ -1640,6 +1687,8 @@ async function onState(state) {
   void wakesNote.refresh();
   void refusedNote.refresh();
   void lostBlock.refresh();
+  void drawerStatsBlock.refresh();
+  void opsStatsCtrl.refresh();
   drawerCtrl.connected();
   void loadPrimarySeats();
   void refreshInbox().then(() => draw());
@@ -2461,6 +2510,7 @@ function showView(view) {
     updateSegmentedSlider("nav-slider", `nav.views button[data-view="${view}"]`, ""),
   );
   if (view === "now") ambient?.redraw();
+  if (view === "dev") void opsStatsCtrl.refresh();
   draw();
 }
 
@@ -2963,6 +3013,17 @@ function wire() {
     }
   });
   el("doctor-again").addEventListener("click", () => void opsCtrl.loadDoctor());
+  document.getElementById("stats-again")?.addEventListener("click", () => {
+    void opsStatsCtrl.refresh({ force: true });
+  });
+  for (const btn of document.querySelectorAll("#stats-windows button[data-stats-win]")) {
+    btn.addEventListener("click", () => {
+      const win = btn.getAttribute("data-stats-win");
+      if (win === "1h" || win === "24h" || win === "7d") {
+        opsStatsCtrl.setWindow(win);
+      }
+    });
+  }
 
   // Outside-click dismissal for top popovers
   document.addEventListener("pointerdown", (e) => {
