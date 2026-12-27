@@ -2988,7 +2988,7 @@ sequenceDiagram
 
 | 操作 | 参数 | 结果 |
 |---|---|---|
-| `line.available` | — | `[{line, view, prefix}]`：调用方这台设备所属的用户是所有者或协作者的全部 line，`view` 是 `owner` 或 `collaborator`（同 `sync.pull`），`prefix` 是他在这条 line 上的名字前缀，只有协作者的才带；不论这台设备参加了没有。只读，只给他自己的：别人的 line 不列，也不说有。`btl start` 选要参加的 line 时用（4.13），`device lines add` 据 `prefix` 在确认之前说清哪些席位会登记、哪些因为名字留在本机 |
+| `line.available` | — | `[{line, view, prefix}]`：调用方这台设备所属的用户是所有者或协作者的全部 line，`view` 是 `owner` 或 `collaborator`（同 `sync.pull`），`prefix` 是他在这条 line 上的名字前缀，只有协作者的才带；不论这台设备参加了没有。只读，只给他自己的：别人的 line 不列，也不说有。`btl start` 选要参加的 line 时用（4.13），`device lines add` 据 `prefix` 在确认之前说清哪些席位会登记、哪些因为名字不合、参加以后不再是席位（5.0「登记被拒」） |
 | `line.contents` | `line` | `{line, devices, collaborators, queued}`：删除之前给人看的（4.13，决定记录 0047），只读。`devices` 是参加着的、所有者自己的 `[{device_name, connected, seats, sources}]`，`collaborators` 是 `[{user, name, prefix, devices, seats, sources}]`，`devices` 是他参加着的设备有几台，不给设备名（6.2），`queued` 是中继里这条 line 还没送到的消息数，不给内容。只有所有者能问；不是所有者、没有这条 line，都回 `not_allowed` |
 | `user.list` | — | `[{name, admin, created, devices, pairing_until}]`：中枢上的账号，按名字排；`devices` 是没吊销的设备有几台，`pairing_until` 是还没用的配对码几时过期（Unix 毫秒），没有的为 `null`。只有管理员能问，别人回 `not_allowed` |
 | `invite.list` | — | `{sent, received, opening}`：只列还有效的邀请；`opening` 是在等所有者认人的放开（「放开」）。`sent` 是调用方拥有的 line 上发出的：`[{line, user, prefix, created, expires}]`；`received` 是发给调用方的：`[{line, inviter, prefix, created, expires}]`。`user`、`inviter` 是稳定标识，时刻是 Unix 毫秒 |

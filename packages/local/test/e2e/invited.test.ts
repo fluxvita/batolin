@@ -218,6 +218,21 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     });
     assert.match(not.stderr, /begin with alice-: ops \(2 messages wait\)\. .* are DROPPED/);
     assert.deepEqual(await own(), before);
+    // The same where start asks which lines to take part in.
+    const step = await laptop.cli(["start", "--several"], {
+      ms: 120_000,
+      env: { NO_COLOR: "1", BATOLIN_LANG: "en" },
+      answers: [
+        { when: /Which lines does this computer take part in\?\n[^◇]*team\n[^◇]*\n$/, type: " " },
+        { when: /to confirm it \(Enter alone: not now\)[^\n]*(\n.*)?$/, type: "" },
+      ],
+    });
+    const told = step.all.replace(/\s*\n[│ ]*/g, " ");
+    assert.match(
+      told,
+      /begin with alice-: ops \(2 messages wait\)\. .* are DROPPED.*to confirm it/,
+    );
+    assert.deepEqual(await own(), before);
     const along = await laptop.ok(["device", "lines", "add", "team"], { answers: MINE });
     assert.match(
       along.stderr,
