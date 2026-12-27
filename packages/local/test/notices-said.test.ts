@@ -39,13 +39,15 @@ const INVITES = ["waiting", "accepted", "declined", "expired"].map((what) => ({
 }));
 const ACCEPTED = { action: "invite.accepted", at, account: "lan:bob", line: "ops" };
 const [MINI, DESK] = ["mini", "desk"].map((d) => ({ device_name: d, check_code: "7KQ2M-9XTRB" }));
+// A day that is never today, on which a time is said without its date (person-time.ts).
+const LONG_AGO = Date.UTC(2026, 0, 2, 10);
 const OPENED = [
   { action: "user.removed", at, account: "lan:carol", lines: ["ops", "team"] },
   { ...ACCEPTED, action: "invite.opened" },
   { ...ACCEPTED, opens: "now", match: ["api", { prefix: "qa-" }] },
   { ...ACCEPTED, opens: "waiting" },
   { ...ACCEPTED, opens: "waiting", devices: [MINI] },
-  { ...ACCEPTED, opens: "waiting", devices: [MINI, DESK], until: at * 1000 },
+  { ...ACCEPTED, opens: "waiting", devices: [MINI, DESK], until: LONG_AGO },
 ];
 const CLOUD = [
   ...["passkey.added", "passkey.removed", "passkey.reset", "passkey.counter_regressed"].map(
