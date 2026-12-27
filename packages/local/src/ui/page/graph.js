@@ -1809,15 +1809,7 @@ const T_PAD = 24;
 
 /**
  * @typedef {{ x: number, y: number, w: number, h: number, name: string, obj: StateObject,
- *   device: string | null, user: string, isHub: boolean, isForeign: boolean, isBlackbox: boolean,
- *   elevated?: boolean }} TNode
- * @typedef {{ seat: string, title: string, reason: "failed" | "blocked" | "ask" | "critical",
- *   priority: string | null, subtitle: string, pct: number | null,
- *   healthTier: "healthy" | "warm" | "critical" | null, obj: StateObject }} TAttentionItem
- * @typedef {{ count: number, seats: string[], items: TAttentionItem[] }} TAttentionLane
- * @typedef {{ x: number, y: number, w: number, h: number, seat: string, title: string,
- *   reason: "failed" | "blocked" | "ask" | "critical", reasonLabel: string, subtitle: string,
- *   obj: StateObject }} TAttentionGhost
+ *   device: string | null, user: string, isHub: boolean, isForeign: boolean, isBlackbox: boolean }} TNode
  * @typedef {{ x: number, y: number, w: number, h: number, key: string, prefix: string,
  *   device: string, seats: StateObject[], working: number, idle: number, stopped: number }} TPool
  * @typedef {{ x: number, y: number, w: number, h: number, key: string, name: string, local: boolean,
@@ -1836,8 +1828,6 @@ const T_PAD = 24;
  *   operator: TOperator,
  *   zones: TZone[], divider: { x: number, y1: number, y2: number } | null, gates: TGate[],
  *   enclosures: TEnclosure[], nodes: TNode[], pools: TPool[],
- *   attentionLane: TAttentionLane | null,
- *   attentionGhosts: TAttentionGhost[],
  *   sources: (Box & { name: string, obj: StateObject })[],
  *   anchors: Map<string, Box>,
  *   busPaths: { key: string, d: string }[],
@@ -2635,14 +2625,6 @@ export function territoryLayout(opts) {
   };
   anchorOf.set("__person__", opBox);
 
-  // All seats stay in place on the spatial board (the floating `#triage-dock` bar summarizes
-  // Needs-you & For-you items without hoisting cards into a separate left sidebar or replacing
-  // them with grey placeholders).
-  /** @type {TAttentionLane | null} */
-  const attentionLane = null;
-  /** @type {TAttentionGhost[]} */
-  const attentionGhosts = [];
-
   // ── STATIC RULE EDGES (allow / deny / manage / subscribe) ──
   const staticEdges = extractStaticEdges(opts.rules, seats, sources, opts.seenPairs ?? new Set());
   /** @type {{ key: string, from: string, to: string, kind: string, used: boolean, d: string }[]} */
@@ -2797,8 +2779,6 @@ export function territoryLayout(opts) {
     enclosures,
     nodes,
     pools,
-    attentionLane,
-    attentionGhosts,
     sources: srcBoxes,
     anchors: anchorOf,
     busPaths,

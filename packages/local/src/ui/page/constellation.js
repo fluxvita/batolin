@@ -1391,7 +1391,7 @@ export function renderConstellationCosmos(ctx) {
     const ariaBadgeBits = [];
     if (failedCount > 0) ariaBadgeBits.push(`${failedCount} failed`);
     if (blockedOnlyCount > 0) ariaBadgeBits.push(`${blockedOnlyCount} blocked`);
-    const ariaName = `Line ${ariaHasName ? `${quoted(isl.displayName)} (${isl.line})` : isl.line} — ${fullMeta}${ariaBadgeBits.length > 0 ? ` · ${ariaBadgeBits.join(" · ")}` : ""}`;
+    const ariaName = `Line ${ariaHasName ? `${quoted(isl.displayName)} (${isl.line})` : isl.line} — ${fullMeta}${ariaBadgeBits.length > 0 ? ` · ${ariaBadgeBits.join(" · ")}` : ""}, press Enter to open`;
     ig.setAttribute("aria-label", visible(ariaName));
     islandsLayer.append(ig);
 

@@ -1149,7 +1149,7 @@ export function createCritterPeekSvg(doc, cfg, opts = {}) {
 
 /**
  * Creates an HTML warm-porcelain peeking medallion (or interactive button trigger) for
- * drawers, left attention swimlane, Threads bubbles, and overlay rows.
+ * drawers, Threads bubbles, and overlay rows.
  * @param {Document} doc
  * @param {SeatAvatarConfig} cfg
  * @param {{

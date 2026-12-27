@@ -2391,9 +2391,6 @@ function startBrowserApp() {
       pruneStaleSelectedNodes(page.selectedNodes, page.status.objects);
       syncSelectionBadge();
       renderEntryDesk();
-      if (page.entryMode || page.constellationMode) {
-        el("attention-swimlane").hidden = true;
-      }
 
       if (page.constellationMode) {
         const snaps = collectAllLineSnapshots();
@@ -2478,8 +2475,6 @@ function startBrowserApp() {
           metaEl: el("canvas-meta"),
           accountRailEl: el("account-rail"),
           lineBadgesEl: el("line-badges"),
-          swimlaneEl: el("attention-swimlane"),
-          stageEl: el("canvas-stage"),
           clearFocusBtn: /** @type {HTMLButtonElement} */ (el("ctrl-clear-focus")),
           resetPosBtn: /** @type {HTMLButtonElement} */ (el("ctrl-reset-pos")),
           objects: page.status.objects,

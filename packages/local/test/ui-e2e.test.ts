@@ -1798,8 +1798,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       );
 
       const board732 = await cdp.eval<{
-        swimlaneHidden: boolean;
-        ghostCount: number;
+        hasSwimlaneEl: boolean;
         inPlaceNeedsNodes: number;
         sourcesHeading: string | null;
         headingAboveSources: boolean;
@@ -1810,8 +1809,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
           (s) => s.getBoundingClientRect().top,
         );
         return {
-          swimlaneHidden: Boolean(document.getElementById("attention-swimlane")?.hidden),
-          ghostCount: document.querySelectorAll("#territory-graph .t-ghost-slot").length,
+          hasSwimlaneEl: document.getElementById("attention-swimlane") !== null,
           inPlaceNeedsNodes: ["ui", "api", "ios"].filter(
             (s) => document.querySelector(\`#territory-graph .t-node[data-seat="\${s}"]\`) !== null,
           ).length,
@@ -1819,8 +1817,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
           headingAboveSources: Boolean(hr && srcTops.length > 0 && hr.bottom <= Math.min(...srcTops) + 2),
         };
       })()`);
-      assert.equal(board732.swimlaneHidden, true, "left Needs-you sidebar must stay hidden");
-      assert.equal(board732.ghostCount, 0, "Needs-you seats must not be replaced by grey ghosts");
+      assert.equal(board732.hasSwimlaneEl, false, "retired #attention-swimlane slot removed");
       assert.equal(board732.inPlaceNeedsNodes, 3, "Needs-you seats stay in place on the board");
       assert.equal(
         board732.sourcesHeading,
@@ -2837,7 +2834,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         );
         await cdp.clickReal("#lens-flow-btn");
         await cdp.waitFor(
-          'document.getElementById("lens-flow-btn").classList.contains("is-on") && document.getElementById("perm-inspector").hidden && document.getElementById("attention-swimlane").hidden',
+          'document.getElementById("lens-flow-btn").classList.contains("is-on") && document.getElementById("perm-inspector").hidden',
         );
         await cdp.clickReal("#triage-dock .triage-pill");
         await cdp.waitFor('document.querySelector("#triage-dock .triage-stack") !== null');
@@ -3387,25 +3384,22 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       })`);
       await session.eval(`(() => {
         const host = document.getElementById("territory-graph");
+        const snapDom = () => [
+          "nodes=" + (host?.querySelectorAll(".t-node").length ?? 0),
+          "flows=" + (host?.querySelectorAll(".t-flow").length ?? 0),
+          "stars=" + (host?.querySelectorAll(".t-primary-star").length ?? 0),
+          "pills=" + (host?.querySelectorAll(".t-reply-pill").length ?? 0),
+        ].join(",");
         window.__perfSvgReplaces = 0;
-        window.__perfLastSig = host?.dataset?.canvasSig ?? "";
+        window.__perfLastSnap = snapDom();
         window.__perfSigDiffs = [];
         const obs = new MutationObserver((muts) => {
           for (const m of muts) {
             if (m.type === "childList" && m.addedNodes.length > 0) {
               window.__perfSvgReplaces += 1;
-              const prev = (window.__perfLastSig ?? "").split("|");
-              const nextStr = host?.dataset?.canvasSig ?? "";
-              const next = nextStr.split("|");
-              const diffs = [];
-              const len = Math.max(prev.length, next.length);
-              for (let i = 0; i < len; i++) {
-                if (prev[i] !== next[i]) {
-                  diffs.push("#" + i + ": " + String(prev[i] ?? "").slice(0, 48) + " -> " + String(next[i] ?? "").slice(0, 48));
-                }
-              }
-              window.__perfSigDiffs.push(diffs.join("; "));
-              window.__perfLastSig = nextStr;
+              const nextSnap = snapDom();
+              window.__perfSigDiffs.push(window.__perfLastSnap + " -> " + nextSnap);
+              window.__perfLastSnap = nextSnap;
             }
           }
         });
@@ -4574,6 +4568,10 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       assert.ok(
         islCheck.ariaLabel.includes("need you") || islCheck.ariaLabel.includes("needs you"),
         `expected 'need(s) you' in aria-label: ${islCheck.ariaLabel}`,
+      );
+      assert.ok(
+        islCheck.ariaLabel.includes("press Enter to open"),
+        `expected Enter hint in aria-label: ${islCheck.ariaLabel}`,
       );
       assert.equal(
         /\b\d+\s+wait\b/.test(islCheck.metaText),
