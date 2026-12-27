@@ -328,6 +328,7 @@ export function hubParts(o: HubPartsOptions) {
     // Where the relay's queue was made durable to (hello's queue).
     queue: (deviceId) => lines.cursor(deviceId),
     ...(makeLink === undefined ? {} : { makeLink }),
+    follows: store.hubFollows,
     // When a connection was last accepted, kept across restarts (5.11 "中枢不在线").
     lastConnected: {
       get: (link) => store.lastConnectedAt(link),

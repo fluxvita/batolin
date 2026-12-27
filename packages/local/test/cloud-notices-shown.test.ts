@@ -36,15 +36,24 @@ const ORIGIN = "https://cloud.example.test";
 const n = (seq: number, event: string, extra: Record<string, unknown> = {}) =>
   parseNotice({ event, seq, at: 1_765_000_000 + seq, ...extra }) as Notice;
 
-/** A stand-in for the local process's cloud link: joined as DEVICE, nothing more. */
-function link(device: string | null = DEVICE): CloudLink {
+/** A stand-in for the local process's cloud link: joined as DEVICE, nothing more but `followed`. */
+function link(
+  device: string | null = DEVICE,
+  followed: { seen: boolean } | null = null,
+): CloudLink {
   return {
     start() {},
     stop() {},
     deviceId: () => device,
     linkName: () => null,
     pinned: () => null,
-    status: () => ({ state: "connected", origin: ORIGIN, device_id: device }),
+    status: () => ({
+      ...{ state: "connected", origin: ORIGIN, device_id: device },
+      ...{ other_hubs: [], hub_followed: followed },
+    }),
+    hubFollowedSeen: () => {
+      if (followed !== null) followed.seen = true;
+    },
     connect: () => "not_joined",
     request: async () => {
       throw new Error("not in these tests");
@@ -101,6 +110,28 @@ describe("cloud_notices in hello", () => {
     const again = await w.sb.raw();
     t.after(() => again.close());
     assert.equal("cloud_notices" in (await again.helloReply({})), false, "shown once");
+  });
+
+  // Fails if this device's own word, that it went over to another hub (0052), counts as said by a
+  // command that shows it to nobody: its person has 30 days to go back, and would not know.
+  it("that the device follows another hub: the same, left for who shows it", async (t) => {
+    const followed = {
+      ...{ at: "2026-12-26T10:00:00.000Z", from: "https://192.0.2.7:7443", seen: false },
+      ...{ certificate: "7Q2M4-XK9TD-0B6HR-W3ENV", until: "2027-01-25T10:00:00.000Z" },
+    };
+    const cloud = link(DEVICE, followed);
+    const w = await world(t, { version: 1 }, { cloud, snapshots: table() });
+    const hello = async (client: object) => {
+      const c = await w.sb.raw();
+      t.after(() => c.close());
+      return (await c.helloReply({ client: { kind: "cli", ...client } }))["cloud_notices"];
+    };
+    assert.equal(await hello({ notices: false }), undefined);
+    assert.equal(followed.seen, false);
+    const [said] = (await hello({ notices: true })) as Record<string, unknown>[];
+    assert.deepEqual([said?.["action"], said?.["back_until"]], ["hub.followed", followed.until]);
+    await until(() => followed.seen, 5_000);
+    assert.equal(await hello({ notices: true }), undefined);
   });
 
   // Fails if a client that shows them to nobody is given them, or they count as shown by it; if one

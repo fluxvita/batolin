@@ -24,7 +24,7 @@ import type { CloudInbox } from "../cloud/inbox.ts";
 import type { LanInbox } from "../cloud/lan-inbox.ts";
 import type { LeavingLines } from "../cloud/leaving.ts";
 import { CloudNames } from "../cloud/names.ts";
-import { helloNotices } from "../cloud/notices.ts";
+import { helloNotices, withHubFollowed } from "../cloud/notices.ts";
 import type { CloudOutbox } from "../cloud/outbox.ts";
 import { partiesFor, partyOfUser, shared } from "../cloud/parties.ts";
 import { theRegistration } from "../cloud/registrations.ts";
@@ -1291,6 +1291,8 @@ export class LocalProcess {
             last_connected_at: null,
             not_followed: null,
             hub_waiting: false,
+            other_hubs: [],
+            hub_followed: null,
           }),
           // The LAN hub restored from a backup, as this device saw it (0052), for doctor: Unix
           // seconds, or null.
@@ -1464,7 +1466,10 @@ export class LocalProcess {
           const extra =
             caller.kind !== "operator" || store === null || conn.hello?.client.notices === false
               ? null
-              : helloNotices(store.cloudNotices, this.cloud?.deviceId() ?? null);
+              : withHubFollowed(
+                  helloNotices(store.cloudNotices, this.cloud?.deviceId() ?? null),
+                  this.cloud,
+                );
           // 4.14 `line`, `line_from`; `lines` when it is the default one for want of knowing the
           // session: where there are seats, so an empty line is not taken for nobody there.
           const choice = this.callers.lineChoice(conn);
@@ -1562,6 +1567,10 @@ export class LocalProcess {
             ...(store === null ? {} : { append: (e) => store.appendEvent(e) }),
             stopWithInstances: () => this.stopWithInstances(),
             cloudConnect: () => this.cloud?.connect() ?? "not_joined",
+            hubFollow: {
+              follow: async (certificate) => (await this.cloud?.follow(certificate)) ?? "gone",
+              goBack: () => this.cloud?.goBack() ?? null,
+            },
             ...(store === null
               ? {}
               : {

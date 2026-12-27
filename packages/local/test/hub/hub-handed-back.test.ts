@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { it, type TestContext } from "node:test";
 import { EXIT } from "../../src/cli/command.ts";
 import { type CloudFile, writeCloudFile } from "../../src/cloud/cloud-file.ts";
+import { seekHooks } from "../../src/cloud/cloud-link.ts";
 import { hubDir, hubStatus, runningHub } from "../../src/hub/lan/control.ts";
 import { setAsideDir } from "../../src/hub/lan/hand-back.ts";
 import { startLanHub } from "../../src/hub/lan/start.ts";
@@ -75,6 +76,12 @@ const follows = async (c: Computer, hub: Computer) =>
 it("handed back at once: the device that was off all along comes back by itself", {
   timeout: 240_000,
 }, async (t) => {
+  // tablet looks for the certificate it pins for 10 minutes first (hub-follow-waits.test.ts).
+  const wait = seekHooks.followAfterMs;
+  t.after(() => {
+    seekHooks.followAfterMs = wait;
+  });
+  seekHooks.followAfterMs = 0;
   const boxAt = await newHubPlace();
   const box = await computer(t, "box");
   const laptop = await computer(t, "laptop");

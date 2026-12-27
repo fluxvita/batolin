@@ -11,6 +11,7 @@ import { theRegistration } from "../cloud/registrations.ts";
 import { readConfirmKey } from "../confirm-key.ts";
 import { thumbprint } from "../hub/jws.ts";
 import { inCurly } from "../names.ts";
+import { hubFollowedText } from "./doctor-lan.ts";
 import type { Language } from "./language.ts";
 import { acceptedWaits, namesOpened } from "./opened.ts";
 import { inARow, ours } from "./words/catalogue.ts";
@@ -198,9 +199,27 @@ export function noticesText(
   language: Language = "en",
 ): string {
   const lan = upstream === "the hub";
+  // This device's own word (0052), not the hub's.
+  const own = notices
+    .filter((n) => n["action"] === "hub.followed")
+    .map((n) => {
+      const f = { from: plain(n["from"]), to: plain(n["address"]) };
+      const text = hubFollowedText(
+        {
+          ...f,
+          certificate: plain(n["reason"]),
+          until: plain(n["back_until"]),
+        },
+        language,
+      );
+      return `batolin: !! ${when(n["at"])}: ${text}\n`;
+    })
+    .join("");
+  const theirs = notices.filter((n) => n["action"] !== "hub.followed");
+  if (theirs.length === 0) return own;
   const say = noticeWords(language);
   const named = (v: unknown) => (typeof v === "string" && v !== "" ? inCurly(plain(v)) : "");
-  const lines = notices.map((n) => {
+  const lines = theirs.map((n) => {
     const action = plain(n["action"]);
     const at = when(n["at"]);
     // The device it was confirmed on (a LAN hub's notices' by), when there was one.
@@ -230,15 +249,15 @@ export function noticesText(
     return `batolin: !! ${at}: ${what ?? say("unknown", { action })}`;
   });
   // Another person's: what to do is said with it, and revoking there is not one's own.
-  if (notices.every(ofAnother)) {
-    return [`batolin: !! ${say("from_hub_plain")}`, ...lines, ""].join("\n");
+  if (theirs.every(ofAnother)) {
+    return `${own}${[`batolin: !! ${say("from_hub_plain")}`, ...lines, ""].join("\n")}`;
   }
-  return [
+  return `${own}${[
     `batolin: !! ${say(lan ? "from_hub" : "from_cloud")}`,
     ...lines,
     `batolin: !! ${say(lan ? "not_you_hub" : "not_you_cloud")}`,
     "",
-  ].join("\n");
+  ].join("\n")}`;
 }
 
 /**

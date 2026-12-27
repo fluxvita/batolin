@@ -26,6 +26,7 @@ import type {
   OpenedName,
 } from "../local/store/cloud-notices.ts";
 import type { RunEvent, Store } from "../local/store/store.ts";
+import type { CloudLink } from "./cloud-link.ts";
 import { deviceNameProblem } from "./join.ts";
 
 /** The latest `at` a Date can show (seconds). */
@@ -553,6 +554,11 @@ export interface HelloNotice {
   first?: boolean;
   /** line.removed, collaborator.*: which line. */
   line?: string;
+  /** hub.superseded, hub.followed: where the other hub is. */
+  address?: string;
+  /** hub.followed: where the hub before was, and until when this device can go back. */
+  from?: string;
+  back_until?: string;
   /** confirm_key.added: by a reset code. */
   how?: string;
   /** CODE_EVENTS, user.removed: whose account; line.removed: its owner's, removed. The check code. */
@@ -606,6 +612,34 @@ export function helloNotices(
           deviceId,
           unshown.map((n) => n.seq),
         );
+    },
+  };
+}
+
+/**
+ * `extra` with this device's own word, once, that it went over to a hub with another certificate
+ * (0052): told as the hub's notices are, though none of the hub's.
+ */
+export function withHubFollowed(
+  extra: ReturnType<typeof helloNotices>,
+  link: Pick<CloudLink, "status" | "hubFollowedSeen"> | null,
+): ReturnType<typeof helloNotices> {
+  const { hub_followed: f, origin } = link?.status() ?? { hub_followed: null, origin: null };
+  if (link === null || f === null || f.seen) return extra;
+  const own: HelloNotice = {
+    action: "hub.followed",
+    at: Math.floor(Date.parse(f.at) / 1000),
+    device: null,
+    reason: f.certificate,
+    address: origin ?? "",
+    from: f.from,
+    back_until: f.until,
+  };
+  return {
+    fields: { cloud_notices: [...(extra?.fields.cloud_notices ?? []), own] },
+    written: (ok) => {
+      extra?.written(ok);
+      if (ok) link.hubFollowedSeen();
     },
   };
 }

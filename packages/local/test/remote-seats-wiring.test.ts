@@ -47,6 +47,7 @@ function link(deviceId: string | null = ME) {
       device_id: ME,
       problem: null,
       skew_ms: null,
+      hub_followed: null,
     }),
     connect: () => "not_joined",
     request: async (op: string, params: Record<string, unknown>) => {
