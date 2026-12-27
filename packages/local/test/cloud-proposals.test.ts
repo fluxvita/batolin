@@ -559,6 +559,39 @@ describe("cloud.control (4.14, 5.11)", () => {
     assert.deepEqual(await run(revoke, "proposal.confirm", "confirmed"), []);
   });
 
+  // Fails if a refusal's word or count is lost on the way to the command, which then says the hub's
+  // English to whoever reads Chinese; or if anything else of it, or one that is not as it should be,
+  // is let through.
+  it("a refusal: its in_use, why and lines, each as it should be, and nothing else", async (t) => {
+    const r = rig(t, { mode: "lan" });
+    const refusal = async (more: Record<string, unknown>) => {
+      r.replies.push({
+        frame: { ok: false, error: { code: "not_allowed", message: "no", ...more } },
+      });
+      try {
+        await r.call("cloud.propose", { kind: "user.add", params: { name: "bob" } });
+      } catch (err) {
+        if (err instanceof ProtocolError) return [err.code, err.message, err.extra];
+        throw err;
+      }
+      return "not refused";
+    };
+    const good = { in_use: 0, why: "add_let_through", lines: ["ops", "team"] };
+    assert.deepEqual(await refusal({ ...good, other: "x" }), ["not_allowed", "no", good]);
+    for (const bad of [
+      { in_use: -1 },
+      { in_use: 1.5 },
+      { in_use: "2" },
+      { why: "No Such" },
+      { why: "\u001b[2J" },
+      { why: "a".repeat(41) },
+      { why: 7 },
+      { lines: "ops" },
+      { lines: ["ops", "not a name\u001b"] },
+    ])
+      assert.deepEqual(await refusal(bad), ["not_allowed", "no", {}], JSON.stringify(bad));
+  });
+
   // Fails if what is counted as waiting for this device is not told of a decision made through here,
   // or is told of one the hub refused, or of a proposal only shown.
   it("a decision made through here: told, with the state the hub gives", async (t) => {
@@ -569,6 +602,7 @@ describe("cloud.control (4.14, 5.11)", () => {
       r.replies.push(reply);
       return r.call("cloud.control", { operation, params: { proposal_id: id } });
     };
+    await run("proposal.show", { content: {} });
     await run("proposal.challenge", { nonce: "n" });
     await assert.rejects(run("proposal.confirm", { frame: { ok: false, error: { code: "x" } } }));
     assert.deepEqual(told, []);
@@ -589,7 +623,8 @@ describe("cloud.control (4.14, 5.11)", () => {
         operation: op,
         params: { proposal_id: ID, nonce: "n", signature: "s" },
       });
-    r.replies.push({ nonce: "n", expires_in: 300 }, { state: "confirmed" });
+    // Not shown here before: asked what it is, as an invitation accepted is looked at again.
+    r.replies.push({ nonce: "n", expires_in: 300 }, {}, { state: "confirmed" });
     await r.call("cloud.control", { operation: "proposal.challenge", params: { proposal_id: ID } });
     assert.deepEqual(await answer("proposal.confirm"), { state: "confirmed" });
     for (const op of ["proposal.confirm", "proposal.reject"]) {
@@ -608,6 +643,65 @@ describe("cloud.control (4.14, 5.11)", () => {
     await r.call("cloud.control", { operation: "proposal.challenge", params: { proposal_id: ID } });
     assert.deepEqual(await answer("proposal.reject"), { state: "rejected" });
   });
+});
+
+describe("an invitation accepted with this device (5.11 invite.accept)", () => {
+  const shown = (line: string, device: string | null) => ({
+    content: {
+      kind: "invite.accept",
+      params: { line, joining: device === null ? null : { device, name: "box" } },
+    },
+  });
+
+  // Fails if a device with a line of that name is sent to join it, by whichever way: what is on its
+  // own line would go (5.0).
+  it("with a line of that name here: not asked for, only without this device", async (t) => {
+    const r = rig(t, { mode: "lan" }, undefined, { lineHere: (l) => l === "team" });
+    const accept = (line: string, join: boolean) =>
+      r.call("cloud.propose", { kind: "invite.accept", params: { line, join } });
+    await assert.rejects(accept("team", true), (e: ProtocolError) => {
+      assert.deepEqual([e.code, e.extra["line_here"]], ["bad_request", true]);
+      return true;
+    });
+    assert.equal(r.sent.length, 0);
+    for (const [line, join] of [
+      ["team", false],
+      ["other", true],
+    ] as const) {
+      r.replies.push({ proposal_id: ID, confirm_url: null });
+      await accept(line, join);
+    }
+    assert.equal(r.sent.length, 2);
+  });
+
+  // Fails if it is looked at only when it was shown here just before; a page or a program may
+  // confirm without that.
+  for (const before of [true, false])
+    it(`a line made since: not confirmed, shown here before or not (${before})`, async (t) => {
+      let here = false;
+      const r = rig(t, { mode: "lan" }, undefined, { lineHere: () => here });
+      const control = (operation: string) =>
+        r.call("cloud.control", { operation, params: { proposal_id: ID } });
+      const device = r.key.thumbprint;
+      if (before) {
+        r.replies.push(shown("team", device));
+        await control("proposal.show");
+      }
+      here = true;
+      if (!before) r.replies.push(shown("team", device));
+      await assert.rejects(
+        control("proposal.confirm"),
+        refusedWith("bad_request", /its own since/),
+      );
+      assert.ok(!r.sent.some((s) => s.op === "proposal.confirm"));
+      // Turning it down, or taking part without this device, is not in its way.
+      r.replies.push({ state: "rejected" });
+      await control("proposal.reject");
+      r.replies.push(shown("team", null));
+      await control("proposal.show");
+      r.replies.push({ state: "confirmed" });
+      assert.deepEqual(await control("proposal.confirm"), { state: "confirmed" });
+    });
 });
 
 describe("cloud.propose on a LAN hub: confirm_by (5.11)", () => {

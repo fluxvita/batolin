@@ -14,6 +14,7 @@
 // once (the launch's started, 4.8), without waiting for the turn.
 
 import { spawn } from "node:child_process";
+import { startError } from "../start-error.ts";
 import { CONVERSATION_ID } from "./summaries.ts";
 
 export interface BatchOptions {
@@ -96,7 +97,7 @@ export function runBatch(o: BatchOptions): Promise<BatchResult> {
         detached: true,
       });
     } catch (error) {
-      result.error = (error as Error).message;
+      result.error = startError(error, o.cwd);
       resolve(result);
       return;
     }
@@ -139,7 +140,7 @@ export function runBatch(o: BatchOptions): Promise<BatchResult> {
       resolve(result);
     };
     child.on("error", (error) => {
-      result.error = error.message;
+      result.error = startError(error, o.cwd);
       finish();
     });
     let buffer = "";

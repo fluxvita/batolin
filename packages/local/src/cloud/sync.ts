@@ -191,7 +191,7 @@ export class CloudSync {
 
   /** Hello's lines pulled, then afterPull (steps 3 and 4). */
   private async helloPulls(epoch: number, lines: string[]): Promise<void> {
-    this.join(lines);
+    this.join(lines, true);
     for (const line of this.o.lines.joined()) {
       if (this.epoch !== epoch) return;
       try {
@@ -287,7 +287,7 @@ export class CloudSync {
     if (f["event"] === "lines.changed") {
       const lines = this.lineNames(f["lines"], "lines.changed");
       if (lines === null) return true;
-      const added = this.join(lines);
+      const added = this.join(lines, true);
       if (added.length > 0) void this.pullJoined(added);
       return true;
     }
@@ -397,23 +397,25 @@ export class CloudSync {
 
   /**
    * Sets the lines taken part in, but for those being left (0035); the ones new to it (joined
-   * now) are returned.
+   * now) are returned. `heard`: they are the hub's word, not what is known here less some.
    */
-  private join(given: string[]): string[] {
+  private join(given: string[], heard = false): string[] {
     const leaving = new Set(this.o.leaving?.lines() ?? []);
     let lines = given.filter((l) => !leaving.has(l));
     // leaving.json cannot be read: which lines are being left is not known, so none is newly
     // taken part in (a leave not told yet is never undone by it).
     const problem = this.o.leaving?.problem() ?? null;
+    let held: string[] = [];
     if (problem !== null) {
       const now = new Set(this.o.lines.joined());
-      const held = lines.filter((l) => !now.has(l));
+      held = lines.filter((l) => !now.has(l));
       if (held.length > 0) {
         this.o.log(`cloud: not taking part in ${held.join(", ")}: leaving.json: ${problem}`);
       }
       lines = lines.filter((l) => now.has(l));
     }
     const { added, removed } = this.o.lines.setJoined(lines);
+    if (heard) this.o.lines.listHeard(held);
     for (const line of removed) {
       this.changed.delete(line);
       this.ensured.delete(line);

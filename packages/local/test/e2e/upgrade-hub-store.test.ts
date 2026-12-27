@@ -3,7 +3,7 @@ import { it } from "node:test";
 import { freePort } from "../hub/ports.ts";
 import { type Device, devices } from "./devices.ts";
 import { NOT_AMONG_FEW } from "./few.ts";
-import { released, withoutTag } from "./release.ts";
+import { LATEST, released, withoutTag } from "./release.ts";
 import {
   CONFIRMED,
   cloud,
@@ -32,7 +32,7 @@ const queued = async (d: Device, to: string) =>
     .filter((e) => e.message.from.kind === "seat")
     .map((e) => e.message.body);
 
-for (const tag of ["v0.4.0"]) {
+for (const tag of [LATEST]) {
   // Fails if a message written while the hub was away, and not sent before the update, is lost by it
   // or goes twice; if the line, the seats of either computer or who this is are; or if a line this
   // computer had left, or one removed for all, is taken part in again.

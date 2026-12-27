@@ -14,13 +14,14 @@ import { CloudInbox } from "../cloud/inbox.ts";
 import { LanInbox } from "../cloud/lan-inbox.ts";
 import { LeavingLines } from "../cloud/leaving.ts";
 import { CloudNames } from "../cloud/names.ts";
-import { type LineRemovedNotice, makeNoticeKeeper } from "../cloud/notices.ts";
+import { type LineRemovedNotice, makeNoticeKeeper, type OffLineNotice } from "../cloud/notices.ts";
 import { CloudOutbox } from "../cloud/outbox.ts";
 import { RemoteFollows } from "../cloud/remote-follow.ts";
 import { RemoteSeatNotices } from "../cloud/remote-notices.ts";
 import { RemoteSeats, StatusReporter } from "../cloud/status-link.ts";
 import { adoptLocalSubscriptions, CloudSubs } from "../cloud/subscriptions.ts";
 import { CloudSync } from "../cloud/sync.ts";
+import { WaitingInvites } from "../cloud/waiting-invites.ts";
 import type { AddressCheck } from "../hub/lan/moved.ts";
 import { readRulesFile } from "../rules-text.ts";
 import { VERSION } from "../version.ts";
@@ -37,6 +38,8 @@ import type { Store } from "./store/store.ts";
 /** What rules.pull needs of the cloud's sync (CloudSync). */
 export interface LineRemovedSink {
   take: (n: LineRemovedNotice) => { own: boolean };
+  /** A collaborator.removed notice's. */
+  left: (n: OffLineNotice) => void;
 }
 
 /** A refused sync.ready: connecting again after this at the least, doubling, up to the most. */
@@ -58,7 +61,7 @@ export interface HubPartsOptions {
   accounts: () => AccountStatus[];
   /** What local.follow follows changed (4.14). */
   localChanges: ChangeSignal;
-  /** What a line.removed notice does here: the local process's (EndingLines, set there). */
+  /** What a notice of a line gone does here: the local process's (EndingLines, set there). */
   lineRemovedSink: LineRemovedSink;
   makeLink?: CloudLinkOptions["makeLink"];
   addressCheck?: AddressCheck;
@@ -159,13 +162,11 @@ export function hubParts(o: HubPartsOptions) {
   });
   // The cloud's notices to this user's devices (5.10): kept once, acknowledged, recorded in the
   // run log (notice), shown to the operator (helloExtra). On the cloud link made just below.
-  // What a line.removed notice does here is the local process's (EndingLines, set there).
-  const notices = makeNoticeKeeper(
-    store,
-    () => cloud,
-    log,
-    (n) => lineRemovedSink.take(n),
-  );
+  // What a notice of a line gone does here is the local process's (EndingLines, set there).
+  const notices = makeNoticeKeeper(store, () => cloud, log, {
+    lineRemoved: (n) => lineRemovedSink.take(n),
+    offLine: (n) => lineRemovedSink.left(n),
+  });
   // This device's seat states (5.10 status.report): each change while ready, and every seat
   // held here once after sync.ready (step 6, a ready hook). The state objects come from the
   // local process's Status, made later (useStatus).
@@ -250,6 +251,12 @@ export function hubParts(o: HubPartsOptions) {
     log,
     changed: () => localChanges.touch(),
   });
+  const waitingInvites = new WaitingInvites({
+    request: (op, params) => cloud.request(op, params),
+    lan: () => cloud.status().mode === "lan",
+    log,
+    changed: () => localChanges.touch(),
+  });
   // The decision inbox's counts on a LAN hub (local.status cloud.joins_waiting, inbox_rev).
   const lanInbox = new LanInbox({
     request: (op, params) => cloud.request(op, params),
@@ -268,6 +275,8 @@ export function hubParts(o: HubPartsOptions) {
       // Before sync: a line removed is known to be before the lines of the same hello (5.0).
       notices.first,
       sync,
+      // Before the notices, which take those of an invitation.
+      waitingInvites,
       notices,
       { state: (s) => statusReporter.state(s) },
       // Revoked: nothing is left to tell the hub of the lines it was leaving (0035).
@@ -278,7 +287,7 @@ export function hubParts(o: HubPartsOptions) {
       inbox,
       // The connection's state is in local.status's cloud (local.follow).
       { state: () => localChanges.touch() },
-      // Before Confirmable: it sees proposals.changed too (and leaves it to Confirmable).
+      // Before Confirmable: they see proposals.changed too (and leave it to Confirmable).
       lanInbox,
       confirmable,
     ],
@@ -390,6 +399,7 @@ export function hubParts(o: HubPartsOptions) {
     leaving,
     remote,
     confirmable,
+    waitingInvites,
     lanInbox,
     declaredHolds,
     outbox,

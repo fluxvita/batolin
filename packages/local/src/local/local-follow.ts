@@ -22,7 +22,10 @@ export const FOLLOWED_FIELDS = [
   "wildcard_seats",
   "current_line",
   "for_you",
+  "invites",
+  "openings",
   "ending_lines",
+  "left_lines",
 ] as const;
 
 /** Changes within this long go out as one event (4.14, initial value). */

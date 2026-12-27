@@ -279,7 +279,7 @@ describe("batolin confirm at a Chinese terminal (0054)", () => {
     chmodSync(open, 0o755);
     const [said, english] = [
       await atTerminal(["confirm", id], { ...env, BATOLIN_HOME: open }),
-      await atTerminal(["queue", "dev"], { ...env, BATOLIN_HOME: open }),
+      await atTerminal(["log"], { ...env, BATOLIN_HOME: open }),
     ];
     assert.equal(said.code, EXIT.unreachable, said.stderr);
     assert.match(
@@ -293,8 +293,8 @@ describe("batolin confirm at a Chinese terminal (0054)", () => {
   // question for the passphrase, its usage errors (0054, 4).
   it("a command that is English still is English throughout", async (t) => {
     const r = await rig(t);
-    const args = ["device", "revoke", "spare", "--passphrase-file"];
-    const usage = await atTerminal(["device", "revoke"], r.env);
+    const args = ["device", "rejoin", "box", "--passphrase-file"];
+    const usage = await atTerminal(["device", "rejoin"], r.env);
     assert.equal(usage.code, EXIT.usage);
     const wrong = join(tempDir(t, "bl-wrong-"), "pass");
     writeFileSync(wrong, "not the passphrase\n", { mode: 0o600 });
@@ -303,7 +303,7 @@ describe("batolin confirm at a Chinese terminal (0054)", () => {
       r.env,
       Object.assign(Readable.from(["y\n"]), { isTTY: true }),
     );
-    assert.match(bad.stderr, /revoke a device, for good:/);
+    assert.match(bad.stderr, /mark a device of lan:julian to join again/);
     assert.match(bad.stderr, /batolin passphrase of this computer/);
     for (const x of [usage, bad]) assert.doesNotMatch(x.stdout + x.stderr, HAN);
   });
@@ -353,23 +353,23 @@ describe("the confirm page (5.10's contents, 5.11)", () => {
         proposal_id: "p",
         kind: "device.revoke",
         initiator: { user: "lan:julian", device: "d", device_name: "evil\u001b[2Jbox" },
-        created: 1_800_000_000,
-        exp: 1_800_000_900,
+        created: 1_768_464_000,
+        exp: 1_768_464_900,
         params: { device: "x", device_name: "lap\ntop" },
       },
       "en",
     ).join("\n");
     assert.ok(!page.includes("\u001b"), page);
     assert.match(page, /device name:\n {2}│ "lap\?top"/);
-    assert.match(page, /asked for at 2027-01-1\d \d\d:\d\d, open until 2027-/);
+    assert.match(page, /asked for at 2026-01-1\d \d\d:\d\d, open until 2026-/);
     const rules = (o: Record<string, unknown>) => JSON.stringify({ v: 2, ...o });
     const lines = confirmPage(
       {
         proposal_id: "p",
         kind: "line.rules",
         initiator: { user: "lan:julian", device: "d", device_name: "box" },
-        created: 1_800_000_000,
-        exp: 1_800_000_900,
+        created: 1_768_464_000,
+        exp: 1_768_464_900,
         params: {
           line: "team",
           previous: rules({ star: false }),

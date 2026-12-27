@@ -70,6 +70,7 @@ function device(t: TestContext, o: { joined?: boolean } = {}) {
       signal: new AbortController().signal,
       json: true,
       inHostSession: async () => false,
+      language: async () => "en" as const,
       connect: async () => {
         throw new Error("not used");
       },
@@ -144,8 +145,9 @@ describe("batolin device confirm-key reset --local (5.11)", () => {
     assert.ok(!readdirSync(d.sb.home).includes(CONFIRM_KEY_RESET_FILE));
   });
 
-  // Fails if a session, a device not joined to a LAN hub, no --local, or --code gets further.
-  it("refused: a session, not joined, no --local, --code", async (t) => {
+  // Fails if a session, a device not joined to a LAN hub, neither --local nor --code, or both, gets
+  // further.
+  it("refused: a session, not joined, neither --local nor --code, both", async (t) => {
     const d = device(t);
     await assert.rejects(
       d.run({ local: true, yes: true }, {}, { CLAUDE_CODE_SESSION_ID: "s" }),

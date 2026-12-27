@@ -14,6 +14,8 @@ import {
   threadOrder,
 } from "./threads.js";
 
+export const TIMELINE_SIZE_PREF_KEY = "batolin.ui.timelineSize";
+
 /**
  * Computes the next timeline dock size state (`"normal" | "compact" | "expanded"`).
  * - `"toggle"`: single-click on `#tl-toggle-size` collapses to a single header bar (`"compact"`)
@@ -32,6 +34,17 @@ export function nextTimelineSize(current, action) {
     return current === "expanded" ? "normal" : "expanded";
   }
   return current === "compact" ? "normal" : current;
+}
+
+/**
+ * Normalizes a saved timeline dock size preference, defaulting strictly to `"compact"` when unset
+ * or unrecognized (#917, #730).
+ * @param {unknown} raw
+ * @returns {TimelineSize}
+ */
+export function parseTimelineSizePref(raw) {
+  if (raw === "normal" || raw === "expanded" || raw === "compact") return raw;
+  return "compact";
 }
 
 /**

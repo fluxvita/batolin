@@ -40,7 +40,13 @@ export const DEVICE_PROPOSAL_KINDS: readonly string[] = [
   "line.remove",
   // A LAN hub's (5.11 "移交中枢"); a public deployment refuses them.
   "device.rejoin",
+  "user.add",
+  "user.reset",
+  "user.remove",
   "hub.handover",
+  "invite.revoke",
+  "invite.accept",
+  "invite.open",
 ];
 
 const PROPOSAL_STATES: readonly string[] = [
@@ -64,6 +70,10 @@ export const CONTROL_OPS: readonly string[] = [
   "proposal.reject",
   "line.available",
   "line.contents",
+  "user.list",
+  "invite.list",
+  "invite.decline",
+  "confirm_key.reset",
 ];
 
 /** The operations that answer a challenge: on the connection it was given on only. */
@@ -126,7 +136,14 @@ export async function ask(
   const error = (reply["error"] ?? {}) as Record<string, unknown>;
   const code = typeof error["code"] === "string" ? error["code"] : "internal";
   const message = typeof error["message"] === "string" ? error["message"] : code;
-  if (isErrorCode(code) && code !== "internal") throw new ProtocolError(code, message);
+  // Of what a refusal has besides, only what a command here goes by, and only as it should be.
+  const { in_use: n, why, lines } = error;
+  const more = {
+    ...(typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? { in_use: n } : {}),
+    ...(typeof why === "string" && /^[a-z_]{1,40}$/.test(why) ? { why } : {}),
+    ...(Array.isArray(lines) && lines.every(isName) ? { lines } : {}),
+  };
+  if (isErrorCode(code) && code !== "internal") throw new ProtocolError(code, message, more);
   throw new ProtocolError(
     "internal",
     `${channel.upstream?.() ?? "the cloud"} refused ${op}: ${code}: ${message}`,
@@ -162,6 +179,10 @@ export interface ProposalOptions {
   describedAt?: (line: string) => string | null;
   /** A line shared, its words shown before it (0058). */
   shared?: (proposal: string, line: string) => void;
+  /** Whether a line of this name is here, whoever's (4.15): one accepted would take its place. */
+  lineHere?: (line: string) => boolean;
+  /** An invitation was answered here: those that wait are asked for again. */
+  invitesChanged?: () => void;
   /** Whether this device is leaving a line, its leave not with the hub yet (0035). */
   leaving?: (line: string) => boolean;
 }
@@ -292,13 +313,26 @@ function approvedBy(shown: unknown): Approved | null {
   return p["rejoin"] === true ? null : { device, confirmKey };
 }
 
+/** The line this device joins with an invite.accept shown to it; null for any other proposal. */
+function joinedBy(shown: unknown, device: string): string | null {
+  const { content } = (shown ?? {}) as { content?: { kind?: unknown; params?: unknown } };
+  if (content?.kind !== "invite.accept") return null;
+  const { line, joining } = (content.params ?? {}) as { line?: unknown; joining?: unknown };
+  const joins = (joining as { device?: unknown } | null | undefined)?.device === device;
+  return joins && typeof line === "string" ? line : null;
+}
+
 export function proposalHandlers(o: ProposalOptions): [string, RequestHandler][] {
   const now = o.now ?? Date.now;
   // proposal_id → the connection its last challenge was given on, and when.
   const challenges = new Map<string, { connection: number | null; at: number }>();
   // proposal_id → the device a device.approve was last shown with here: what is confirmed.
   const approving = new Map<string, Approved & { at: number }>();
+  // proposal_id → the line this device joins with it, as last shown here; null: none.
+  const joining = new Map<string, { line: string | null; at: number }>();
   const forget = (t: number) => {
+    for (const [id, j] of joining) if (t - j.at > SHOWN_KEPT_MS) joining.delete(id);
+    while (joining.size > CHALLENGES_KEPT) joining.delete(joining.keys().next().value as string);
     for (const [id, c] of challenges) {
       if (t - c.at > CHALLENGE_KEPT_MS) challenges.delete(id);
     }
@@ -350,7 +384,22 @@ export function proposalHandlers(o: ProposalOptions): [string, RequestHandler][]
             );
           }
         }
+        // Looked at again as it is confirmed: a session may have made the line since it was asked.
+        // Whoever confirms, the page too, comes through here; the hub cannot know.
+        if (op === "proposal.confirm" && typeof id === "string") {
+          const line = joining.has(id)
+            ? (joining.get(id)?.line ?? null)
+            : joinedBy(await ask(channel, "proposal.show", { proposal_id: id }), file.device_id);
+          if (line !== null && o.lineHere?.(line) === true) {
+            throw new ProtocolError(
+              "bad_request",
+              `not accepted: this computer has a line ${line} of its own since. Run it again to see what that means`,
+              { line_here: true },
+            );
+          }
+        }
         const result = await ask(channel, op, params);
+        if (op === "invite.decline") o.invitesChanged?.();
         if (typeof id === "string") {
           // Kept by the connection it was asked on: one that changed meanwhile has the hub's
           // nonce bound to the old one.
@@ -360,6 +409,7 @@ export function proposalHandlers(o: ProposalOptions): [string, RequestHandler][]
             o.decided?.(id, (result as { state?: unknown } | null)?.state);
           }
           if (op === "proposal.show") {
+            joining.set(id, { line: joinedBy(result, file.device_id), at: t });
             const a = approvedBy(result);
             if (a === null) approving.delete(id);
             else approving.set(id, { ...a, at: t });
@@ -411,6 +461,16 @@ export function proposalHandlers(o: ProposalOptions): [string, RequestHandler][]
         }
         const { file, key } = joined(o.home);
         const p = params as Record<string, unknown>;
+        if (kind === "invite.accept" && p["join"] === true) {
+          const line = String(p["line"]);
+          if (o.lineHere?.(line) === true) {
+            throw new ProtocolError(
+              "bad_request",
+              `this computer has a line ${line} of its own, so it cannot take part in the one you are invited to`,
+              { line_here: true },
+            );
+          }
+        }
         // A line shared with the name and description the person was shown (0058): those, or none.
         const shown = request.frame["described"];
         const named = p["name"];

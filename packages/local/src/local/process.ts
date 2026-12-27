@@ -32,6 +32,7 @@ import { RemoteFollows } from "../cloud/remote-follow.ts";
 import { type RemoteSeatNotices, remoteCurrent, remoteSeatNames } from "../cloud/remote-notices.ts";
 import { RemoteSeats, type StatusReporter } from "../cloud/status-link.ts";
 import { type CloudSubs, keepSubscriptions } from "../cloud/subscriptions.ts";
+import type { WaitingInvites } from "../cloud/waiting-invites.ts";
 import { BUILTIN_SESSION_VARIABLES, clearSessionOnly, SESSION_VARIABLES } from "../env.ts";
 import { checkOwnSocket } from "../files.ts";
 import {
@@ -75,6 +76,7 @@ import {
   explicitDefault,
   hostAvailable,
   installDirsRefusal,
+  missingCommand,
   singleLogin,
   spawnBuiltin,
 } from "./builtin-adapters.ts";
@@ -630,6 +632,7 @@ export class LocalProcess {
             wasSeat: (conn: Conn) => this.wasSeatOf(conn),
             upstream: () => this.cloud?.upstream() ?? upstreamIn(this.paths.home),
             store,
+            leftLine: (line) => this.endingLines?.leftOwner(line) ?? null,
             rules: refuseWhileRemoving(extra.rules ?? DEFAULT_RULES_SOURCE, isRemoving),
             policy,
             ...(extra.usage === undefined ? {} : { usage: extra.usage }),
@@ -782,6 +785,7 @@ export class LocalProcess {
             store,
             markers: messages.markers,
             rules: extra.rules ?? DEFAULT_RULES_SOURCE,
+            ...(extra.usage === undefined ? {} : { usage: extra.usage }),
             sync: (line) => messages.sync(line),
             sessionOf: (conn) => this.callers.sessionIdOf(conn),
             read: (line, seat, id) => this.delivery?.read(line, seat, id),
@@ -826,6 +830,7 @@ export class LocalProcess {
         : new Delivery({
             store,
             messages,
+            takenOut: (line, seat, ids) => this.status?.takenOut(line, seat, ids),
             ...(extra.truncateBytes === undefined ? {} : { truncateBytes: extra.truncateBytes }),
             ...(extra.usage === undefined ? {} : { usage: extra.usage }),
             ...(this.states === null
@@ -859,6 +864,7 @@ export class LocalProcess {
       if (this.states !== null) this.states.onEntered = (e) => delivery.enteredSession(e);
       if (this.launcher !== null) {
         this.launcher.released = (line, seat) => delivery.pushFor(line, seat);
+        this.launcher.programMissing = (kind) => missingCommand(kind, this.builtin?.states() ?? []);
       }
       store?.identities.onSeatChange((line, seat) => delivery.pushFor(line, seat));
     }
@@ -1131,6 +1137,7 @@ export class LocalProcess {
     if (extra.lineRemovedSink !== undefined && this.endingLines !== null) {
       const ending = this.endingLines;
       extra.lineRemovedSink.take = (n) => ending.take(n);
+      extra.lineRemovedSink.left = (n) => ending.left(n);
       // Joined again, by a person: it does not end (5.0).
       store?.cloudLines.onLineChanged((line) => {
         if (store.cloudLines.isJoined(line)) ending.keep(line);
@@ -1261,9 +1268,12 @@ export class LocalProcess {
           ? {
               joins_refused: this.adapters?.joinsRefused().slice(0, REFUSED_MAX) ?? [],
               ending_lines: this.endingLines?.list() ?? [],
+              left_lines: this.endingLines?.leftLines() ?? [],
               undeclared_seats: this.undeclared?.list() ?? [],
               old_values: this.clearValues?.notCleared() ?? null,
               for_you: store?.forPerson.counts() ?? { unread: 0, questions: 0 },
+              invites: extra.waitingInvites?.list() ?? [],
+              openings: extra.waitingInvites?.openings() ?? [],
               stopped_removals: this.lineRemoval?.stopped() ?? [],
               unclaimed_names: this.adapters?.unclaimedNames() ?? [],
               host_plugins: this.adapters?.hostPlugins() ?? [],
@@ -1568,6 +1578,8 @@ export class LocalProcess {
                   describedAt: (line) => store.lineDescriptions.get(line)?.at ?? null,
                   shared: (p, line) => store.lineDescriptions.shared(p, line),
                 }),
+            lineHere: (line) => line === "default" || this.lineExists(line),
+            invitesChanged: () => extra.waitingInvites?.refresh(),
             decided: (p, state) => extra.confirmable?.decided(p, state),
             home: this.paths.home,
             channel:
@@ -1774,6 +1786,12 @@ export class LocalProcess {
       onClosed: (l, why) => {
         record(l, why);
         messages?.replyClosedNotice(l.line, l.seat);
+      },
+      onReopened: (l) => {
+        store.appendEvent({
+          ...{ ts: new Date().toISOString(), type: "reply_reopened", line: l.line, seat: l.seat },
+        });
+        messages?.replyReopenedNotice(l.line, l.seat);
       },
       onChanged: (host) => this.adapters?.instancesAnew(host),
       onFailed: record,
@@ -2407,7 +2425,7 @@ export interface Registry {
   accountLink: AccountLink;
   /** Pulls a line on the cloud (CloudSync.pull), for rules.pull (4.14). */
   cloudSync: CloudSyncPort;
-  /** Where the hub's line.removed notices go: set by the local process (5.0). */
+  /** Where the hub's notices of lines gone go: set by the local process (5.0). */
   lineRemovedSink: LineRemovedSink;
   /** The lines this device is leaving without the hub (0035). */
   leaving: LeavingLines;
@@ -2418,6 +2436,7 @@ export interface Registry {
   remote: { seats: RemoteSeats; follows: RemoteFollows; notices: RemoteSeatNotices };
   /** The proposals waiting for this device's confirmation on a LAN hub (4.13, 5.11). */
   confirmable: Confirmable;
+  waitingInvites: WaitingInvites;
   /** The decision inbox's counts on a LAN hub (cloud.joins_waiting, cloud.inbox_rev). */
   lanInbox: LanInbox;
   /** Touched when something local.follow follows changed, in the parts made with the process. */
@@ -2729,6 +2748,7 @@ export function localParts(
   | "lineRemovedSink"
   | "leaving"
   | "confirmable"
+  | "waitingInvites"
   | "lanInbox"
   | "localChanges"
   | "declaredHolds"
@@ -2780,11 +2800,11 @@ export function localParts(
     },
     log,
   });
-  const lineRemovedSink: LineRemovedSink = {
-    take: () => {
-      throw new Error("the local process is not ready");
-    },
+  // What a notice of a line gone does here is the local process's (EndingLines, set there).
+  const notReady = () => {
+    throw new Error("the local process is not ready");
   };
+  const lineRemovedSink: LineRemovedSink = { take: notReady, left: notReady };
   // What local.follow follows changed, from the parts made here (4.14).
   const localChanges = new ChangeSignal();
   // One registration at most today; a second has parts of its own (0043).

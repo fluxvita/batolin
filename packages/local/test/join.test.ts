@@ -344,7 +344,7 @@ describe("session.leave (4.2, 4.13, 4.14)", () => {
     const told = (ago: number) => {
       const [d] = s.store.joins.departuresOf("claude-code");
       assert.ok(d !== undefined && typeof d.toldAt === "number", "kept with its leaving");
-      s.store.joins.leave({ ...d, toldAt: Date.now() - ago });
+      s.store.joins.leave({ ...d, toldAt: Date.now() - ago }, true);
     };
     told(day - 60 * 60 * 1000);
     assert.equal(await ask(), false, "23 hours on");
@@ -682,6 +682,77 @@ describe("session.leave (4.2, 4.13, 4.14)", () => {
     s.state.start = LATER;
     ok(await hook("a2"));
     assert.equal(s.held("team:dev"), "a2");
+  });
+
+  // Fails if a session that is opened again, and only told that it is no seat now, or told to say no
+  // more of it, has the process kept that it had before it was closed: another may have that by now.
+  for (const [what, op] of [
+    ["told", "session.tell_was_seat"],
+    ["asked no more", "session.leave"],
+  ] as const)
+    it(`BATOLIN_SEAT: not refused for the process a session had before, that one ${what}`, async (t) => {
+      const s = await rig(t);
+      const before = { host: "claude-code", account: '[["CLAUDE_CONFIG_DIR",""]]', sessionId: "a" };
+      // As its seat was unregistered while it was closed.
+      s.store.joins.leave(
+        {
+          ...{ ...before, line: "team", seat: "dev", name: "team:dev", why: "unregistered" },
+          ...{ pid: 200, pidStart: null, seen: Date.now() },
+        },
+        false,
+      );
+      // Open again, in another process; its first one's number is a new session's.
+      await s.list(
+        { ...s.sessions.c, session_id: "a", name: "team:dev" },
+        { ...s.sessions.a, session_id: "new", name: "new" },
+      );
+      const r = ok(await s.from("c", op)) as Frame;
+      if (op === "session.tell_was_seat") assert.equal(r["tell"], true);
+      assert.equal(s.store.joins.departure(before)?.askedNoMore, op === "session.leave", "noted");
+      const env = { name: "dev", via: "env" };
+      const hook = { client: { kind: "hook", version: "0" }, pid: 300, line: "team" };
+      const taken = await (await s.conn.open(hook)).request("seat.register", env);
+      assert.equal(taken["ok"], true, JSON.stringify(taken));
+    });
+
+  // Fails if a session is refused the seat of its environment because one that was closed had its
+  // process number (#912): one that joined it, was claimed for it by its name, or waited for it;
+  // and the seat then removed. Its start is the same here: often it is not known at all.
+  it("BATOLIN_SEAT: not refused for a closed session's process", async (t) => {
+    const hook = async (s: Awaited<ReturnType<typeof rig>>) =>
+      (
+        await s.conn.open({
+          ...{ client: { kind: "hook", version: "0" }, pid: 300, line: "team" },
+          session_hint: { host: "claude-code", session_id: "new" },
+        })
+      ).request("seat.register", { name: "dev", via: "env" });
+    for (const [how, sits] of [
+      ["joined", (s) => s.join("a", "team:dev")],
+      [
+        "by its name",
+        async (s) => {
+          await s.list({ ...s.sessions.a, name: "team:dev" }, s.sessions.b);
+          return s.claim("a", 200, "dev").then(ok);
+        },
+      ],
+      [
+        "waiting",
+        async (s) => {
+          ok(await s.join("b", "team:dev"));
+          return s.join("a", "team:dev");
+        },
+      ],
+    ] as [string, (s: Awaited<ReturnType<typeof rig>>) => Promise<unknown>][]) {
+      const s = await rig(t);
+      await sits(s);
+      assert.notEqual(s.held("team:dev"), null, how);
+      await s.list(s.sessions.b, s.sessions.c);
+      await s.list(s.sessions.b, s.sessions.c);
+      ok(await s.from("terminal", "seat.unregister", { seat: "dev" }, { line: "team" }));
+      await s.list({ ...s.sessions.a, session_id: "new", name: "new" }, s.sessions.b);
+      const r = await hook(s);
+      assert.equal(r["ok"], true, `${how}: ${JSON.stringify(r)}`);
+    }
   });
 });
 

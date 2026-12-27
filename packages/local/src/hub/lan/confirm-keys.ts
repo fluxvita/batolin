@@ -80,6 +80,7 @@ function insert(
   key: { jwk: PublicJwk; thumbprint: string },
   now: Date,
   by: string | null,
+  how?: string,
 ): void {
   const before = db.prepare("SELECT 1 FROM confirm_keys WHERE device = ?").get(device);
   db.prepare("INSERT INTO confirm_keys (device, thumbprint, jwk, created) VALUES (?, ?, ?, ?)").run(
@@ -90,7 +91,12 @@ function insert(
   );
   // Which device's, which key, and whether it is its first: the device that has just made it need
   // not be warned of it (5.11).
-  const more = { device_id: device, key: key.thumbprint, first: before === undefined };
+  const more = {
+    device_id: device,
+    key: key.thumbprint,
+    first: before === undefined,
+    ...(how && { how }),
+  };
   tell(db, device, "confirm_key.added", now, by, more);
 }
 
@@ -119,11 +125,11 @@ export function addConfirmKey(
 /**
  * A reset's change of key (5.11 "忘了口令"), in the caller's transaction: the device's key in force
  * (if any) revoked and `jwk` registered. For the reset paths only. Refused as addConfirmKey,
- * except for the key in force. Its thumbprint.
+ * except for the key in force. `how`: said in its notice. Its thumbprint.
  */
 export function replaceConfirmKey(
   db: DatabaseSync,
-  o: { device: string; jwk: unknown; now?: Date; by?: string | null },
+  o: { device: string; jwk: unknown; now?: Date; by?: string | null; how?: "reset_code" },
 ): { thumbprint: string } {
   const key = checked(o.jwk);
   liveDevice(db, o.device);
@@ -131,7 +137,7 @@ export function replaceConfirmKey(
   unused(db, key);
   const now = o.now ?? new Date();
   revokeConfirmKeysOfDevice(db, o.device, now, o.by ?? null);
-  insert(db, o.device, key, now, o.by ?? null);
+  insert(db, o.device, key, now, o.by ?? null, o.how);
   return { thumbprint: key.thumbprint };
 }
 

@@ -38,7 +38,7 @@ describe("line.available", () => {
     ]);
     const hers = [
       { line: "hers", view: "owner" },
-      { line: "team", view: "collaborator" },
+      { line: "team", view: "collaborator", prefix: "team-" },
     ];
     assert.deepEqual(result(await other.ask("line.available")), hers);
     assert.deepEqual(result(await other.ask("line.available", { user: julian })), hers);
