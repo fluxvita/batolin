@@ -15,7 +15,9 @@ import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import type { CommandContext } from "../cli/command.ts";
 import { accountRows } from "../cli/commands/account.ts";
 import { doctorReport } from "../cli/commands/doctor.ts";
+import type { Control } from "../cli/confirming.ts";
 import { visible } from "../cli/picker.ts";
+import { takesPartIn } from "../cli/proposal-wait.ts";
 import { sessionHint } from "../cli/session-env.ts";
 import { Client, DisabledError, RequestError } from "../client.ts";
 import { theRegistration } from "../cloud/registrations.ts";
@@ -561,18 +563,21 @@ export class CliBackend implements UiBackend {
 
   /** The decision inbox's requests (4.13): cloud.control on the main connection. */
   private decisions(session: string): UiInbox {
+    const control: Control = async (operation, params = {}) => {
+      const { client } = await this.clientFor(null);
+      return (await client.request(
+        "cloud.control",
+        { operation, params },
+        { signal: this.o.ctx.signal },
+      )) as Record<string, unknown>;
+    };
+    control.takesPart = async (line) =>
+      takesPartIn((await this.clientFor(null)).client, line, this.o.ctx.signal);
     return new UiInbox({
       home: this.o.home,
       presence: this.presence,
       session,
-      control: async (operation, params = {}) => {
-        const { client } = await this.clientFor(null);
-        return (await client.request(
-          "cloud.control",
-          { operation, params },
-          { signal: this.o.ctx.signal },
-        )) as Record<string, unknown>;
-      },
+      control,
       local: async (op, params) => {
         const { client } = await this.clientFor(null);
         return client.request(op, params, { signal: this.o.ctx.signal });
