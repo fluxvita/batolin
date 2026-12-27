@@ -1,0 +1,450 @@
+# confirm a new device en, 60 columns
+Proposal pppppppppppppppppppppp: device.approve             |
+  a new device asks to join lan:alice; compare the check    |
+      code (asked for at 2026-01-15 08:00, open until       |
+      2026-01-15 08:15)                                     |
+  approve it into your account                              |
+  the name it gives itself:                                 |
+  │ "mini"                                                  |
+  its key: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB      |
+  its confirm key:                                          |
+      KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK           |
+  check code: 7KQ2M-9XTRB (refuse if the device is not      |
+      at hand)                                              |
+
+# confirm a device with a long name, one that tries to pass for the page en, 60 columns
+Proposal pppppppppppppppppppppp: device.revoke              |
+  proposed by lan:alice, asked for at 2026-01-15 08:00,     |
+      open until 2026-01-15 08:15                           |
+  on the device named:                                      |
+  │ "laptop"                                                |
+  revoke a device, for good:                                |
+  device name:                                              |
+  │ "mini\"? ␣its key: xxxxxxxxxxxxx                        |
+  │ xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx                        |
+  │ xxxxxxxxxxxxxxx"                                        |
+  its key: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB      |
+  its names on every line released, what the relay holds    |
+      for it dropped, its token and its confirm key void    |
+  to be used again, it joins anew                           |
+
+# confirm a person added and invited at the same time en, 60 columns
+Proposal pppppppppppppppppppppp: user.add                   |
+  proposed by lan:alice, asked for at 2026-01-15 08:00,     |
+      open until 2026-01-15 08:15                           |
+  on the device named:                                      |
+  │ "laptop"                                                |
+  FIRST, the account:                                       |
+  add the account lan:bob to this LAN hub, with a           |
+      pairing code for its first device                     |
+  the code is shown here once: hand it to the person        |
+      yourself, by a way you trust                          |
+  whoever uses it first within 24 hours is that account;    |
+      a code given for it before is void                    |
+                                                            |
+  AND, at the same time, the invitation:                    |
+  invite lan:bob to the line "team"                         |
+  their seats there get names that begin with "bob-"        |
+  they accept it on their own computer, until 2026-01-16    |
+      08:00                                                 |
+  once they accept, you see their seats on this line, by    |
+      name and state; their seats and yours still cannot    |
+      write to each other                                   |
+  lan:bob has no device yet: they see the invitation        |
+      once their first one has joined                       |
+
+# confirm names widened en, 60 columns
+Proposal pppppppppppppppppppppp: line.rules                 |
+  proposed by lan:alice, asked for at 2026-01-15 08:00,     |
+      open until 2026-01-15 08:15                           |
+  on the device named:                                      |
+  │ "laptop"                                                |
+  change the rules of line "team"                           |
+  MAY GIVE MORE THAN BEFORE:                                |
+    names widened: ["dev"] -> ["dev","test"]                |
+  new rules:                                                |
+    {"version":4,"names":["dev","test"]}                    |
+  rules now:                                                |
+    {"version":4,"names":["dev"]}                           |
+
+# confirm somebody invited with computers nobody has checked, seats opened that do not wake en, 60 columns
+Proposal pppppppppppppppppppppp: invite.create              |
+  proposed by lan:alice, asked for at 2026-01-15 08:00,     |
+      open until 2026-01-15 08:15                           |
+  on the device named:                                      |
+  │ "laptop"                                                |
+  invite lan:bob to the line "team"                         |
+  their seats there get names that begin with "bob-"        |
+  they accept it on their own computer, until 2026-01-16    |
+      08:00                                                 |
+  once they accept, you see their seats on this line, by    |
+      name and state                                        |
+  once they accept, these seats of yours and all of         |
+      theirs can write to each other: api                   |
+  such messages do not wake a session: they come with       |
+      its next turn                                         |
+  they see these seats of yours, by name and state          |
+  nobody has checked yet that these computers are           |
+      lan:bob's. ASK THEM FIRST, in person or by phone, not |
+      by batolin: does "batolin device list" on their       |
+      computer show the same check code?                    |
+  device name:                                              |
+  │ "mini"                                                  |
+  its check code: 0G842-10G84, joined at 2026-01-15 05:13   |
+  another code, or a computer they do not know: somebody    |
+      else may have used their pairing code. Do not confirm,|
+      and tell this hub's administrator                     |
+
+# confirm a person removed, with lines, on lines of others, whose name is kept en, 60 columns
+Proposal pppppppppppppppppppppp: user.remove                |
+  proposed by lan:alice, asked for at 2026-01-15 08:00,     |
+      open until 2026-01-15 08:15                           |
+  on the device named:                                      |
+  │ "laptop"                                                |
+  FOR GOOD: remove the account lan:bob from this LAN        |
+      hub. This cannot be undone, and lan:bob is not asked  |
+  the devices of lan:bob, which can no longer connect:      |
+    check code 0G842-10G84                                  |
+    check code 10G84-210G8                                  |
+  what is on those devices already stays there, messages    |
+      from others too: nothing here can take it back        |
+  THE LINES OF lan:bob ARE REMOVED, with the seats other    |
+      people have on them:                                  |
+    "ops": seats of lan:carol (1 device), lan:dan (2        |
+        devices), lan:erin (no devices)                     |
+    "notes": nobody else's                                  |
+  lan:bob leaves these lines of others, and the seats       |
+      there go:                                             |
+    "team" of lan:alice                                     |
+  the name "bob" cannot be given to an account again:       |
+      computers that are off may still take a new one for   |
+      this one                                              |
+  whatever lan:bob adds before you confirm goes as well;    |
+      if that takes more of what is other people's, nothing |
+      is done, and you are shown it first                   |
+
+# confirm rules that may give more en, 60 columns
+Proposal pppppppppppppppppppppp: line.rules                 |
+  proposed by lan:alice, asked for at 2026-01-15 08:00,     |
+      open until 2026-01-15 08:15                           |
+  on the device named:                                      |
+  │ "laptop"                                                |
+  change the rules of line "team"                           |
+  MAY GIVE MORE THAN BEFORE:                                |
+    a device's names changed: "laptop" (check code          |
+        00000-00000): ["a"] -> ["a","c"]                    |
+    a binding removed: "mini" (check code 0G842-10G84)      |
+        (REVOKED): ["b"] -> (not written)                   |
+    names bound to a device: (not shown) (check code        |
+        10G84-210G8): (not written) -> ["d"]                |
+    star changed: (not written) -> {"hub":"lead"}           |
+    a grant changed: "Bob" lan:bob: {"user":"lan:bob"}      |
+        -> {"user":"lan:bob","limits":{"seat_hour":5}}      |
+    a grant removed: lan:carol: {"user":"lan:carol"} ->     |
+        (not written)                                       |
+    a grant added: lan:dave: (not written) ->               |
+        {"user":"lan:dave"}                                 |
+    an opening removed: "Bob" lan:bob -> the owner:         |
+        {"from":{"user":"lan:bob","match":["bob-dev"]},"to":{"match":["orch"]}}|
+        -> (not written)                                    |
+    an opening added: the owner -> "Bob" lan:bob: (not      |
+        written) ->                                         |
+        {"from":{"match":["orch"]},"to":{"user":"lan:bob","match":["bob-dev"]}}|
+    names removed: any name may be used: ["dev"] -> (not    |
+        written)                                            |
+    limits.seat_hour raised: 60 -> 90                       |
+    limits.line_day removed: back to 1000: 100 -> (not      |
+        written)                                            |
+  names released:                                           |
+    b (seat)                                                |
+    ci (source)                                             |
+    z (other)                                               |
+  new rules:                                                |
+    {"version":4,"devices":[{"device":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","match":["a","c"]},{"device":"CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC","match":["d"]}],"grants":[{"user":"lan:bob","limits":{"seat_hour":5}},{"user":"lan:dave"}],"open":[{"from":{"match":["orch"]},"to":{"user":"lan:bob","match":["bob-dev"]}}],"limits":{"seat_hour":90},"star":{"hub":"lead"}}|
+  rules now:                                                |
+    {"version":4,"devices":[{"device":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","match":["a"]},{"device":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB","match":["b"]}],"grants":[{"user":"lan:bob"},{"user":"lan:carol"}],"open":[{"from":{"user":"lan:bob","match":["bob-dev"]},"to":{"match":["orch"]}}],"names":["dev"],"limits":{"seat_hour":60,"line_day":100}}|
+
+# guide null en, 60 columns
+For an agent in a session: batolin guide --for-session      |
+                                                            |
+batolin lets your agent sessions hand work to each other.   |
+Each one that takes part is a seat, with a name; a group of |
+seats is a line.                                            |
+                                                            |
+Begin                                                       |
+  btl start                     connects your accounts; run |
+                                it again after each upgrade |
+  Then say in a session: Join batolin's line default as dev.|
+                                                            |
+See what they are doing                                     |
+  btl status                    who is there, and what each |
+                                is doing                    |
+  btl ui                        the same in a browser; write|
+                                to them there, and read what|
+                                they wrote to you           |
+  btl log                       how far each message has got|
+                                                            |
+When something is not right                                 |
+  btl doctor                    what is wrong, and what to  |
+                                do                          |
+                                                            |
+A seat that starts when a message comes, and need not stay  |
+open                                                        |
+  btl seat add <name> --host <host>                         |
+                                                            |
+Several computers                                           |
+  btl start --several                                       |
+                                                            |
+When you no longer want it                                  |
+  btl uninstall                 takes out what it put into  |
+                                your hosts, and stops it,   |
+                                with the sessions it started|
+                                                            |
+By host: how to take it in, what you will be asked, what it |
+costs                                                       |
+  btl guide --host claude       also agy, dsh, codex,       |
+                                opencode                    |
+                                                            |
+The whole guide:                                            |
+  https://github.com/fluxvita/batolin/blob/main/docs/getting-started.md|
+
+# guide claude-code en, 60 columns
+For an agent in a session:                                  |
+batolin guide --for-session --host claude-code              |
+                                                            |
+Claude Code                                                 |
+                                                            |
+Take it in                                                  |
+  btl start                     lists your accounts, the    |
+                                default one already ticked  |
+  btl account add <its configuration directory>             |
+                                another account             |
+Say to a session                                            |
+  Join batolin's line default as dev.                       |
+  From then on messages reach it by themselves. Closed and  |
+  opened again, it is still that seat.                      |
+What you will be asked                                      |
+  Claude Code asks you before a session runs a batolin      |
+  command. To be asked no more:                             |
+  btl account allow-batolin                                 |
+  The sessions of every Claude Code account you took in can |
+  then run any batolin command without asking you: send     |
+  messages, which can set other seats to work, and declare  |
+  new seats. For one account alone, add its configuration   |
+  directory. To take it back, add --undo.                   |
+  Before batolin starts a seat in a new directory, run      |
+  claude there once and accept its trust prompt.            |
+What it costs                                               |
+  Each batch of messages a session works on is a turn on    |
+  that account, as if you had typed.                        |
+
+# confirm a new device en, 80 columns
+Proposal pppppppppppppppppppppp: device.approve                                 |
+  a new device asks to join lan:alice; compare the check code (asked for at     |
+      2026-01-15 08:00, open until 2026-01-15 08:15)                            |
+  approve it into your account                                                  |
+  the name it gives itself:                                                     |
+  │ "mini"                                                                      |
+  its key: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB                          |
+  its confirm key: KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK                  |
+  check code: 7KQ2M-9XTRB (refuse if the device is not at hand)                 |
+
+# confirm a device with a long name, one that tries to pass for the page en, 80 columns
+Proposal pppppppppppppppppppppp: device.revoke                                  |
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until              |
+      2026-01-15 08:15                                                          |
+  on the device named:                                                          |
+  │ "laptop"                                                                    |
+  revoke a device, for good:                                                    |
+  device name:                                                                  |
+  │ "mini\"? ␣its key: xxxxxxxxxxxxx                                            |
+  │ xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx                                            |
+  │ xxxxxxxxxxxxxxx"                                                            |
+  its key: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB                          |
+  its names on every line released, what the relay holds for it dropped, its    |
+      token and its confirm key void                                            |
+  to be used again, it joins anew                                               |
+
+# confirm a person added and invited at the same time en, 80 columns
+Proposal pppppppppppppppppppppp: user.add                                       |
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until              |
+      2026-01-15 08:15                                                          |
+  on the device named:                                                          |
+  │ "laptop"                                                                    |
+  FIRST, the account:                                                           |
+  add the account lan:bob to this LAN hub, with a pairing code for its first    |
+      device                                                                    |
+  the code is shown here once: hand it to the person yourself, by a way you     |
+      trust                                                                     |
+  whoever uses it first within 24 hours is that account; a code given for it    |
+      before is void                                                            |
+                                                                                |
+  AND, at the same time, the invitation:                                        |
+  invite lan:bob to the line "team"                                             |
+  their seats there get names that begin with "bob-"                            |
+  they accept it on their own computer, until 2026-01-16 08:00                  |
+  once they accept, you see their seats on this line, by name and state;        |
+      their seats and yours still cannot write to each other                    |
+  lan:bob has no device yet: they see the invitation once their first one       |
+      has joined                                                                |
+
+# confirm names widened en, 80 columns
+Proposal pppppppppppppppppppppp: line.rules                                     |
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until              |
+      2026-01-15 08:15                                                          |
+  on the device named:                                                          |
+  │ "laptop"                                                                    |
+  change the rules of line "team"                                               |
+  MAY GIVE MORE THAN BEFORE:                                                    |
+    names widened: ["dev"] -> ["dev","test"]                                    |
+  new rules:                                                                    |
+    {"version":4,"names":["dev","test"]}                                        |
+  rules now:                                                                    |
+    {"version":4,"names":["dev"]}                                               |
+
+# confirm somebody invited with computers nobody has checked, seats opened that do not wake en, 80 columns
+Proposal pppppppppppppppppppppp: invite.create                                  |
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until              |
+      2026-01-15 08:15                                                          |
+  on the device named:                                                          |
+  │ "laptop"                                                                    |
+  invite lan:bob to the line "team"                                             |
+  their seats there get names that begin with "bob-"                            |
+  they accept it on their own computer, until 2026-01-16 08:00                  |
+  once they accept, you see their seats on this line, by name and state         |
+  once they accept, these seats of yours and all of theirs can write to each    |
+      other: api                                                                |
+  such messages do not wake a session: they come with its next turn             |
+  they see these seats of yours, by name and state                              |
+  nobody has checked yet that these computers are lan:bob's. ASK THEM FIRST,    |
+      in person or by phone, not by batolin: does "batolin device list" on their|
+      computer show the same check code?                                        |
+  device name:                                                                  |
+  │ "mini"                                                                      |
+  its check code: 0G842-10G84, joined at 2026-01-15 05:13                       |
+  another code, or a computer they do not know: somebody else may have used     |
+      their pairing code. Do not confirm, and tell this hub's administrator     |
+
+# confirm a person removed, with lines, on lines of others, whose name is kept en, 80 columns
+Proposal pppppppppppppppppppppp: user.remove                                    |
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until              |
+      2026-01-15 08:15                                                          |
+  on the device named:                                                          |
+  │ "laptop"                                                                    |
+  FOR GOOD: remove the account lan:bob from this LAN hub. This cannot be        |
+      undone, and lan:bob is not asked                                          |
+  the devices of lan:bob, which can no longer connect:                          |
+    check code 0G842-10G84                                                      |
+    check code 10G84-210G8                                                      |
+  what is on those devices already stays there, messages from others too:       |
+      nothing here can take it back                                             |
+  THE LINES OF lan:bob ARE REMOVED, with the seats other people have on them:   |
+    "ops": seats of lan:carol (1 device), lan:dan (2 devices), lan:erin (no     |
+        devices)                                                                |
+    "notes": nobody else's                                                      |
+  lan:bob leaves these lines of others, and the seats there go:                 |
+    "team" of lan:alice                                                         |
+  the name "bob" cannot be given to an account again: computers that are off    |
+      may still take a new one for this one                                     |
+  whatever lan:bob adds before you confirm goes as well; if that takes more     |
+      of what is other people's, nothing is done, and you are shown it first    |
+
+# confirm rules that may give more en, 80 columns
+Proposal pppppppppppppppppppppp: line.rules                                     |
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until              |
+      2026-01-15 08:15                                                          |
+  on the device named:                                                          |
+  │ "laptop"                                                                    |
+  change the rules of line "team"                                               |
+  MAY GIVE MORE THAN BEFORE:                                                    |
+    a device's names changed: "laptop" (check code 00000-00000): ["a"] ->       |
+        ["a","c"]                                                               |
+    a binding removed: "mini" (check code 0G842-10G84) (REVOKED): ["b"] ->      |
+        (not written)                                                           |
+    names bound to a device: (not shown) (check code 10G84-210G8): (not         |
+        written) -> ["d"]                                                       |
+    star changed: (not written) -> {"hub":"lead"}                               |
+    a grant changed: "Bob" lan:bob: {"user":"lan:bob"} ->                       |
+        {"user":"lan:bob","limits":{"seat_hour":5}}                             |
+    a grant removed: lan:carol: {"user":"lan:carol"} -> (not written)           |
+    a grant added: lan:dave: (not written) -> {"user":"lan:dave"}               |
+    an opening removed: "Bob" lan:bob -> the owner:                             |
+        {"from":{"user":"lan:bob","match":["bob-dev"]},"to":{"match":["orch"]}} |
+        -> (not written)                                                        |
+    an opening added: the owner -> "Bob" lan:bob: (not written) ->              |
+        {"from":{"match":["orch"]},"to":{"user":"lan:bob","match":["bob-dev"]}} |
+    names removed: any name may be used: ["dev"] -> (not written)               |
+    limits.seat_hour raised: 60 -> 90                                           |
+    limits.line_day removed: back to 1000: 100 -> (not written)                 |
+  names released:                                                               |
+    b (seat)                                                                    |
+    ci (source)                                                                 |
+    z (other)                                                                   |
+  new rules:                                                                    |
+    {"version":4,"devices":[{"device":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","match":["a","c"]},{"device":"CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC","match":["d"]}],"grants":[{"user":"lan:bob","limits":{"seat_hour":5}},{"user":"lan:dave"}],"open":[{"from":{"match":["orch"]},"to":{"user":"lan:bob","match":["bob-dev"]}}],"limits":{"seat_hour":90},"star":{"hub":"lead"}}|
+  rules now:                                                                    |
+    {"version":4,"devices":[{"device":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","match":["a"]},{"device":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB","match":["b"]}],"grants":[{"user":"lan:bob"},{"user":"lan:carol"}],"open":[{"from":{"user":"lan:bob","match":["bob-dev"]},"to":{"match":["orch"]}}],"names":["dev"],"limits":{"seat_hour":60,"line_day":100}}|
+
+# guide null en, 80 columns
+For an agent in a session: batolin guide --for-session                          |
+                                                                                |
+batolin lets your agent sessions hand work to each other. Each one that takes   |
+part is a seat, with a name; a group of seats is a line.                        |
+                                                                                |
+Begin                                                                           |
+  btl start                     connects your accounts; run it again after each |
+                                upgrade                                         |
+  Then say in a session: Join batolin's line default as dev.                    |
+                                                                                |
+See what they are doing                                                         |
+  btl status                    who is there, and what each is doing            |
+  btl ui                        the same in a browser; write to them there, and |
+                                read what they wrote to you                     |
+  btl log                       how far each message has got                    |
+                                                                                |
+When something is not right                                                     |
+  btl doctor                    what is wrong, and what to do                   |
+                                                                                |
+A seat that starts when a message comes, and need not stay open                 |
+  btl seat add <name> --host <host>                                             |
+                                                                                |
+Several computers                                                               |
+  btl start --several                                                           |
+                                                                                |
+When you no longer want it                                                      |
+  btl uninstall                 takes out what it put into your hosts, and stops|
+                                it, with the sessions it started                |
+                                                                                |
+By host: how to take it in, what you will be asked, what it costs               |
+  btl guide --host claude       also agy, dsh, codex, opencode                  |
+                                                                                |
+The whole guide:                                                                |
+  https://github.com/fluxvita/batolin/blob/main/docs/getting-started.md         |
+
+# guide claude-code en, 80 columns
+For an agent in a session: batolin guide --for-session --host claude-code       |
+                                                                                |
+Claude Code                                                                     |
+                                                                                |
+Take it in                                                                      |
+  btl start                     lists your accounts, the default one already    |
+                                ticked                                          |
+  btl account add <its configuration directory>                                 |
+                                another account                                 |
+Say to a session                                                                |
+  Join batolin's line default as dev.                                           |
+  From then on messages reach it by themselves. Closed and opened again, it is  |
+  still that seat.                                                              |
+What you will be asked                                                          |
+  Claude Code asks you before a session runs a batolin command. To be asked no  |
+  more:                                                                         |
+  btl account allow-batolin                                                     |
+  The sessions of every Claude Code account you took in can then run any batolin|
+  command without asking you: send messages, which can set other seats to work, |
+  and declare new seats. For one account alone, add its configuration directory.|
+  To take it back, add --undo.                                                  |
+  Before batolin starts a seat in a new directory, run claude there once and    |
+  accept its trust prompt.                                                      |
+What it costs                                                                   |
+  Each batch of messages a session works on is a turn on that account, as if you|
+  had typed.                                                                    |

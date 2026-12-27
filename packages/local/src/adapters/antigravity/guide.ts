@@ -42,15 +42,14 @@ Say to a conversation
 What you will be asked
   agy may ask you before it runs a batolin command. If you are not there, it waits for you.
 What it costs
-  Each batch of messages is a turn. One that waits in a window costs another for a message that
-  needs no answer.
+  Each batch of messages is a turn. One that waits in a window costs another for a message that needs no answer.
 What does not work
   A message does not wake a conversation in the desktop app: it sees it when you next write there.
   In an agy that was open before you took it in, batolin cannot tell which conversation runs:
   close it and open it again.
   Waiting in a window was tried on macOS only.`,
     zh: [
-      "a721a6c9",
+      "5b4070d2",
       `Antigravity（桌面应用和命令行 agy）
 
 接入

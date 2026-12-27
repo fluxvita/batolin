@@ -78,6 +78,31 @@ export function wasSeatForPerson(was: WasSeat, language: Language, now: number):
   });
 }
 
+/**
+ * For a host whose window shows the person what the session is told (Antigravity, 4.11): what it is
+ * and why, for the person, in their language; then a line for the session, in English, short, for
+ * the person sees it too. It stays in the session's context, so that line says how to look again.
+ */
+export function wasSeatInWindow(
+  was: WasSeat,
+  command: string,
+  language: Language,
+  now: number,
+): string {
+  const say = wasSeatWords(language);
+  const { why, how } = told(was, say, language);
+  const seat = `${was.line}:${was.seat}`;
+  const gone = how === "make_anew" ? " (what waited for the old one is gone)" : "";
+  const waits = how === "wait_for" ? " (it then waits for the seat)" : "";
+  return (
+    `${say("in_window", { seat, why: ours(why), when: ours(momentOf(now, language)) })}\n` +
+    `(For the agent: do not join by yourself. When the seat is needed, ask your user first, ` +
+    `unless they have asked for it already${gone}. ` +
+    `Yes: ${command} join ${seat}${waits}. No: ${command} leave. ` +
+    `Whether this still holds: ${command} status.)`
+  );
+}
+
 const ASK = {
   take_again: "whether to take the seat again",
   make_anew: "whether to make the seat anew (what waited for it is gone)",

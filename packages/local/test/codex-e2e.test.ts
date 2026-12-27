@@ -73,7 +73,7 @@ async function rig(
     await running;
   });
   const instance = () => store.identities.seat("default", "be")?.instance ?? null;
-  return { f, sb, store, adapter, instance };
+  return { f, sb, store, adapter, instance, local };
 }
 
 describe("the Codex adapter against a local process", () => {
@@ -118,6 +118,44 @@ describe("the Codex adapter against a local process", () => {
       assert.doesNotMatch(second?.stdin ?? "", /nothing else on the network/);
     }
     assert.equal(r.instance()?.ended, null);
+  });
+
+  // Fails if a seat that others on its line kept from answering still cannot once they have left, or
+  // needs another conversation for it (#989).
+  it("others on the line, and gone: the next batch is let through again", {
+    skip: process.platform !== "darwin" && "Codex's sandbox is let through on macOS only (4.11)",
+  }, async (t) => {
+    const r = await rig(t, "repo");
+    await until(() => r.instance() !== null);
+    await r.adapter.scanOnce();
+    const own = join(realpathSync(r.sb.home), "s");
+    const last = () => r.f.calls().at(-1)?.argv.join(" ") ?? "";
+    assert.ok(last().includes(`unix_sockets={"${own}/`), last());
+    const op = await r.sb.raw();
+    t.after(() => op.close());
+    assert.equal((await op.helloReply())["ok"], true);
+    const blocked = async () => {
+      const got = (await op.request("status.get", { seat: "be" }))["result"] as object[];
+      return (got[0] as { reply_blocked: string | null }).reply_blocked;
+    };
+    r.store.cloudLines.setJoined(["default"]);
+    r.store.cloudLines.put({
+      ...{ line: "default", version: 1, retention_days: 14, rulesProblem: null },
+      ...{ rulesText: JSON.stringify({ version: 1 }), names: [], subscriptions: [] },
+      ...{ view: "owner" as const, owner: "corp:alice" },
+      collaborators: [{ user: "corp:bob", name: "Bob", prefix: "b-" }],
+    });
+    assert.equal(await blocked(), "collaborators");
+    r.store.cloudLines.setJoined([]);
+    assert.equal(await blocked(), null);
+    // As it is idle: given to a session at work, a message goes without what is only to come along.
+    await until(() => r.local.states?.view("default", "be")?.state === "idle", 30_000);
+    const sent = await op.request("msg.publish", { subject: "seat.be", body: "After." });
+    assert.equal(sent["ok"], true, JSON.stringify(sent));
+    await until(() => r.f.calls().length === 2);
+    assert.match(r.f.calls()[1]?.stdin ?? "", /nobody else takes part in line default any more/);
+    assert.ok(last().includes(`unix_sockets={"${own}/`), last());
+    assert.equal(r.f.calls()[1]?.session, r.f.calls()[0]?.session, "the same conversation");
   });
 
   // Fails if a seat that writes no mode runs in whatever the user's own Codex settings say, or its

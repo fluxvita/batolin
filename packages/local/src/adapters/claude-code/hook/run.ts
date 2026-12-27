@@ -68,7 +68,8 @@ export interface HookDeps {
   wasSeat?: (value: unknown) => WasSeatSaid | null;
 }
 
-export type WasSeatSaid = { person: string; session: string } | "quiet";
+/** `window`: both in one, for a host that shows its person what the session is told. */
+export type WasSeatSaid = { person: string; session: string; window: string } | "quiet";
 
 /** Runs the hook for one event and returns what to print on standard output (often ""). */
 export async function runHook(deps: HookDeps): Promise<string> {

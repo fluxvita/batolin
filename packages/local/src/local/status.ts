@@ -505,8 +505,16 @@ export class Status {
     for (const w of [...k.waiters]) w();
   }
 
-  /** Messages dropped with a seat let go, by line, seat and id: a wait on one says so. */
-  private readonly dropped = new Map<string, "delivery_failed" | "delivery_unconfirmed">();
+  /** A person took these out of the queue of `seat` (queue.drop): waits after one end with that. */
+  takenOut(line: string, seat: string, ids: readonly string[]): void {
+    this.goneFrom(line, seat, new Map(ids.map((id) => [id, "taken_out"])));
+  }
+
+  /** Messages dropped with a seat let go, or taken out, by line, seat and id: a wait on one says so. */
+  private readonly dropped = new Map<
+    string,
+    "delivery_failed" | "delivery_unconfirmed" | "taken_out"
+  >();
 
   /**
    * What becomes of the messages to `seat`, being let go (5.0): waits after one never handed to it
@@ -514,9 +522,22 @@ export class Status {
    * Before the seat goes.
    */
   letGo(line: string, seat: string, left: { never: readonly string[]; maybe: readonly string[] }) {
-    const name = (id: string) => `${key(line, seat)}\0${id}`;
-    for (const id of left.never) this.dropped.set(name(id), "delivery_failed");
-    for (const id of left.maybe) this.dropped.set(name(id), "delivery_unconfirmed");
+    this.goneFrom(
+      line,
+      seat,
+      new Map([
+        ...left.never.map((id) => [id, "delivery_failed"] as const),
+        ...left.maybe.map((id) => [id, "delivery_unconfirmed"] as const),
+      ]),
+    );
+  }
+
+  private goneFrom(
+    line: string,
+    seat: string,
+    ids: ReadonlyMap<string, "delivery_failed" | "delivery_unconfirmed" | "taken_out">,
+  ): void {
+    for (const [id, how] of ids) this.dropped.set(`${key(line, seat)}\0${id}`, how);
     // Only to answer the waits there are and those just coming: not kept without end.
     for (const old of this.dropped.keys()) {
       if (this.dropped.size <= 1000) break;
@@ -1620,6 +1641,12 @@ export class Status {
     const notFound = new ProtocolError("not_found", `no message ${id} to ${k.name}`);
     if (!isCanonicalUlid(id)) throw notFound;
     const dropped = this.dropped.get(`${key(line, k.name)}\0${id}`);
+    if (dropped === "taken_out") {
+      throw new ProtocolError(
+        "delivery_failed",
+        `message ${id} will not be delivered: a person took it out of the queue of ${k.name}`,
+      );
+    }
     if (dropped !== undefined) {
       throw new ProtocolError(
         dropped,
