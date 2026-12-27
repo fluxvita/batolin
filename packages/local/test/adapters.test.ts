@@ -3003,6 +3003,37 @@ describe("the push path (4.14 deliver)", () => {
     assert.deepEqual(none, { launch: true, credential: undefined, ref: undefined });
   });
 
+  // Fails if a connection goes on as the seat with a credential that is good no more, once a batch
+  // with the one issued since has ended (seat.report `credential_ref`); or if one that has that is
+  // cut off with it.
+  it("a credential that goes takes the connections made with it", async (t) => {
+    const s = await pushable(t);
+    s.a.conn.close();
+    await until(() => s.local.adapters?.online("claude-code") === false);
+    const first = s.store.identities.issueCredentialAgain("default", "dev");
+    s.store.identities.credentialUsed("default", "dev", first.ref, false);
+    const a = await s.adapter(NO_MARK);
+    const { credential, ref } = given(await a.event("instances"));
+    const [old, now] = [
+      await s.open({ credential: first.credential }),
+      await s.open({ credential: credential as string }),
+    ];
+    let seq = Date.now() + 1000;
+    const report = async (observed: Record<string, unknown>) =>
+      ok(
+        await a.conn.request("seat.report", {
+          ...{ seq: ++seq, line: "default", seat: "dev", instance: s.instance },
+          ...{ observed, credential_ref: ref },
+        }),
+      );
+    await report({ host_status: "busy" });
+    ok(await old.request("status.get", { seat: "dev" }));
+    const cut = old.next((f) => f["id"] === null);
+    await report({ host_status: "idle", turn: "end" });
+    assert.equal(((await cut)["error"] as Record<string, unknown>)["code"], "caller_changed");
+    ok(await now.request("status.get", { seat: "dev" }));
+  });
+
   // Fails if a seat whose start.env is not known as its adapter comes, config.json being broken after
   // batolin was started again (4.11), goes on without a credential once it is mended; or is given
   // one each time its adapter is told its instances from then on.
