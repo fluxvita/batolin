@@ -16,7 +16,7 @@ import { Store } from "../../src/local/store/store.ts";
 import { migrate } from "../../src/sqlite.ts";
 import { ulid } from "../../src/ulid.ts";
 import { removeTree } from "../helpers.ts";
-import { released, withoutTag } from "./release.ts";
+import { LATEST, released, withoutTag } from "./release.ts";
 
 const RELEASES = ["v0.2.0", "v0.2.1", "v0.2.2", "v0.2.3", "v0.2.4", "v0.3.0", "v0.4.0", "v0.4.1"];
 const fixture = (name: string) => fileURLToPath(new URL(`../fixtures/${name}.ts`, import.meta.url));
@@ -276,13 +276,14 @@ describe("migrations in one transaction", () => {
       const dir = directory(t);
       const path = await storeOf(tag, dir);
       const before = contents(path);
-      assert.ok(before.version < MIGRATIONS.length);
+      const steps = stepsFrom(before.version);
+      // The last release may have every step there is: nothing to be killed in, all else the same.
+      if (tag !== LATEST) assert.ok(steps.length > 0);
       assert.equal(before.rows["messages"]?.length, 3);
       assert.equal(before.rows["deliveries"]?.length, 3);
       // The oldest at each step, which are the later ones' too; those at their first and last.
-      const steps = stepsFrom(before.version);
       // One, from the release before: at once, it would be two processes at one copy.
-      const ends = [...new Set([steps[0] as number, MIGRATIONS.length])];
+      const ends = steps.length === 0 ? [] : [...new Set([steps[0] as number, MIGRATIONS.length])];
       await killedAtEach(path, dir, tag === RELEASES[0] ? steps : ends);
 
       const each = join(dir, "each.db");
