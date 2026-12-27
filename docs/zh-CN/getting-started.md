@@ -804,7 +804,7 @@ btl invite open team --to bob
 btl rules pull team
 ```
 
-然后改 `~/.batolin/lines/team/rules.json`，其中的 `version` 要是 3 或更高：
+然后改 `~/.batolin/lines/team/rules.json`，其中的 `version` 要是 3 或 4：
 
 ```json
 "open": [

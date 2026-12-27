@@ -804,7 +804,7 @@ Which seats may write to each other is in the line's rules (8.6), under `open`, 
 btl rules pull team
 ```
 
-Then edit `~/.batolin/lines/team/rules.json`; its `version` has to be 3 or higher:
+Then edit `~/.batolin/lines/team/rules.json`; its `version` has to be 3 or 4:
 
 ```json
 "open": [
