@@ -9,6 +9,9 @@ export const en = {
   comes_back: "; the earliest of them comes back at {time}, the others after it",
 
   covered: "is not started: {why}",
+  // The program of a seat's host is not here (4.14 `no_adapter` with its `command`).
+  no_program:
+    "{command} was not found on this computer, so its messages wait. Install it, then run batolin start in a terminal that has it",
   no_code: "no code",
   // A seat blocked on a turn that a host error ended, by its class (4.16).
   turn_account: "its last turn stopped: its account or key was not accepted",
@@ -200,6 +203,10 @@ export const zh: Chinese<typeof en> = {
   comes_back: ["29d76cfa", "；最早的一次在 {time} 恢复，其余的在它之后"],
 
   covered: ["69067928", "没有启动：{why}"],
+  no_program: [
+    "88832a2f",
+    "这台电脑上没找到 {command}，消息先等着。装好它，再在用得了它的终端里执行一次 batolin start",
+  ],
   no_code: ["c08cc470", "没有错误码"],
   turn_account: ["8f21b6ca", "上一轮没做完：账号或密钥没有被接受"],
   turn_quota: ["b0b74f63", "上一轮没做完：账号的额度用完了"],

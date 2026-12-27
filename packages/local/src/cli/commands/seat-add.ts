@@ -37,6 +37,7 @@ import { readLine, yesNo } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { accountChecks } from "../doctor-accounts.ts";
 import { seatKey, untrustedSeats } from "../doctor-trust.ts";
+import { sayProgramMissing } from "../program-missing.ts";
 import { sandboxWhy } from "../reply-blocked.ts";
 import { isSession, SetupRecorder } from "../setup-run.ts";
 import { codexRepoChecks, codexSandboxChecks } from "./doctor.ts";
@@ -347,6 +348,7 @@ export const seatAdd: Command = {
       }
     }
     for (const text of saidOf(ctx, line, name)) say(`batolin: ${text}`);
+    await sayProgramMissing(ctx, client, host, true);
     ctx.emit(
       {
         seat: `${line}:${name}`,
