@@ -1,7 +1,7 @@
 // How a page's lines are broken for a person at a window (4.13, #908, #914).
 
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it } from "node:test";
 import { confirmPage } from "../src/cli/confirm-page.ts";
@@ -164,6 +164,24 @@ it("a name in its quotes stays in one piece", () => {
       `${columns}: ${lines.join("\n")}`,
     );
   }
+});
+
+// Fails if a command writes the page to confirm past the line breaking: at a narrow window the end
+// of a sentence would look like an item of what is signed.
+it("every page to confirm is written with its lines broken", () => {
+  const dir = new URL("../src/cli/", import.meta.url);
+  let written = 0;
+  for (const f of readdirSync(dir, { recursive: true, encoding: "utf8" })) {
+    if (!f.endsWith(".ts") || f === "confirm-page.ts") continue;
+    const source = readFileSync(new URL(f, dir), "utf8");
+    const all = source.match(/\bconfirmPage\(/g)?.length ?? 0;
+    const broken =
+      source.match(/note\(\s*ctx,\s*confirmPage\([^()]*\)\.join\("\\n"\),\s*CONFIRM_HANG,?\s*\)/g)
+        ?.length ?? 0;
+    assert.equal(broken, all, f);
+    written += all;
+  }
+  assert.ok(written >= 4, String(written));
 });
 
 /** Standard error of a command at a window of `columns`, or somewhere else. */
