@@ -105,6 +105,11 @@ const LINK_CONFIRM_ARM_MS = 400;
 
 /** The entries of a conversation kept on the page; as many as one stream gives first (4.14). */
 const TX_KEPT = 200;
+/** Coalescing window (ms) for rapid `seat.transcript.follow` `entry` bursts. */
+export const TX_STREAM_THROTTLE_MS = 85;
+/** Concise notice shown in the single-column drawer when a host adapter provides no transcript. */
+export const NO_TRANSCRIPT_HOST_NOTE =
+  "This host's adapter does not provide a live session transcript.";
 /** The first and the longest wait before a conversation is followed again (ms). */
 const TX_RETRY_MIN_MS = 1_000;
 const TX_RETRY_MAX_MS = 30_000;
@@ -170,6 +175,17 @@ export function createSeatDrawerController(deps) {
   let lastRenderWasLive = false;
   let transcriptReplaySynced = false;
   let txRenderGen = 0;
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let txRenderTimer = null;
+  /** @type {number | null} */
+  let txLastEntryRenderAt = null;
+  let txPendingRender = false;
+  /**
+   * Hosts discovered via `seat.transcript.follow` `not_available` to have no session transcript
+   * reader on the connected local process (complementing `adapter.transcript === false`).
+   * @type {Set<string>}
+   */
+  const nonTranscriptHosts = new Set();
   /** Why the conversation shown is not live now (null: it is, or none is followed). */
   /** @type {string | null} */
   let txBroken = null;
@@ -2175,7 +2191,137 @@ export function createSeatDrawerController(deps) {
     return linkConfirmOpen;
   }
 
+  function cancelTranscriptRender() {
+    if (txRenderTimer !== null) {
+      clearTimeout(txRenderTimer);
+      txRenderTimer = null;
+    }
+    txPendingRender = false;
+  }
+
+  /** @param {{ forceScrollBottom?: boolean, replaySynced?: boolean }} [renderOpts] */
+  function flushTranscriptRender(renderOpts) {
+    cancelTranscriptRender();
+    renderSeatTranscript(renderOpts);
+  }
+
+  function scheduleTranscriptEntryRender() {
+    const now = Date.now();
+    // Hold per-entry DOM rebuilds during initial tail replay before `synced` (so `synced` renders
+    // the whole tail in one pass); once live, render the leading entry immediately and coalesce
+    // rapid bursts within `TX_STREAM_THROTTLE_MS` into a single trailing render.
+    if (
+      transcriptReplaySynced &&
+      (txLastEntryRenderAt === null || now - txLastEntryRenderAt >= TX_STREAM_THROTTLE_MS)
+    ) {
+      cancelTranscriptRender();
+      txLastEntryRenderAt = now;
+      renderSeatTranscript();
+      return;
+    }
+    txPendingRender = true;
+    if (txRenderTimer !== null) return;
+    const elapsed =
+      transcriptReplaySynced && txLastEntryRenderAt !== null
+        ? Math.max(0, now - txLastEntryRenderAt)
+        : 0;
+    const waitMs = Math.max(1, TX_STREAM_THROTTLE_MS - elapsed);
+    txRenderTimer = setTimeout(() => {
+      txRenderTimer = null;
+      if (!txPendingRender) return;
+      txPendingRender = false;
+      txLastEntryRenderAt = Date.now();
+      renderSeatTranscript();
+    }, waitMs);
+    /** @type {{ unref?: () => void }} */ (/** @type {unknown} */ (txRenderTimer))?.unref?.();
+  }
+
+  /**
+   * Returns true when `o`'s host supports a session transcript (strictly data-driven via
+   * `adapter.transcript` and runtime `seat.transcript.follow` `not_available` discovery, or when
+   * fallback `signals.transcript` entries are already present).
+   * @param {Record<string, unknown> | undefined} o
+   * @returns {boolean}
+   */
+  function seatSupportsTranscript(o) {
+    const adapters = adaptersList();
+    const caps = hostCapabilities(o, adapters);
+    if (caps.host !== "") {
+      const adRaw = adapters.find(
+        (a) =>
+          a !== null &&
+          typeof a === "object" &&
+          /** @type {Record<string, unknown>} */ (a)["host"] === caps.host,
+      );
+      if (
+        adRaw !== undefined &&
+        adRaw !== null &&
+        typeof adRaw === "object" &&
+        /** @type {Record<string, unknown>} */ (adRaw)["transcript"] === true
+      ) {
+        nonTranscriptHosts.delete(caps.host);
+        return true;
+      }
+    }
+    if (!caps.supportsTranscript || (caps.host !== "" && nonTranscriptHosts.has(caps.host))) {
+      const sig = /** @type {Record<string, unknown> | undefined} */ (o?.["signals"]);
+      return normalizeTranscript(sig?.["transcript"]).length > 0;
+    }
+    return true;
+  }
+
+  /**
+   * Collapses the drawer into a clean single-column layout when the host provides no transcript,
+   * eliminating the empty right-hand grid column and half-empty single-tab segmented track.
+   * @param {boolean} supportsTx
+   * @param {{ showNotice?: boolean }} [opts]
+   */
+  function syncDrawerTranscriptChrome(supportsTx, opts = {}) {
+    const drawerNode = document.getElementById("seat-drawer");
+    drawerNode?.classList.toggle("is-no-transcript", !supportsTx);
+    const tabsWrap = document.getElementById("drawer-tabs");
+    if (tabsWrap !== null) tabsWrap.hidden = !supportsTx;
+    const txTabBtn = document.getElementById("drawer-tab-transcript");
+    if (txTabBtn !== null) txTabBtn.hidden = !supportsTx;
+    if (!supportsTx) {
+      const txPane = document.getElementById("drawer-transcript-pane");
+      if (txPane !== null) txPane.hidden = true;
+    }
+    const overviewPane = document.getElementById("drawer-overview-pane");
+    if (overviewPane === null) return;
+    let noTxNote = /** @type {HTMLElement | null} */ (
+      overviewPane.querySelector("#drawer-no-tx-note") ??
+        document.getElementById("drawer-no-tx-note")
+    );
+    const shouldShowNotice = !supportsTx && opts.showNotice === true;
+    if (shouldShowNotice) {
+      if (noTxNote === null) {
+        noTxNote = document.createElement("div");
+        noTxNote.id = "drawer-no-tx-note";
+        noTxNote.className = "tx-notice drawer-no-tx-note";
+        const healthNode = document.getElementById("drawer-health-sec");
+        if (healthNode !== null && healthNode.parentNode === overviewPane) {
+          overviewPane.insertBefore(noTxNote, healthNode.nextElementSibling);
+        } else {
+          overviewPane.append(noTxNote);
+        }
+      }
+      noTxNote.hidden = false;
+      if (noTxNote.childNodes.length === 0) {
+        noTxNote.replaceChildren(
+          iconEl(document, "transcript", { size: 12 }),
+          t("span", NO_TRANSCRIPT_HOST_NOTE),
+        );
+      }
+    } else if (noTxNote !== null) {
+      noTxNote.hidden = true;
+      noTxNote.replaceChildren();
+    }
+  }
+
   function stopSeatTranscript() {
+    cancelTranscriptRender();
+    txLastEntryRenderAt = null;
     if (page.transcriptId !== null) {
       deps.sendWs({ unfollow: page.transcriptId });
       page.transcriptId = null;
@@ -2258,6 +2404,8 @@ export function createSeatDrawerController(deps) {
     stopSentPoll();
     sayStale();
     page.transcriptId = null;
+    if (txPendingRender) flushTranscriptRender();
+    else cancelTranscriptRender();
     // A gone seat's conversation is over: it is not connected again, and does not say it will be.
     if (page.queueSeat === null || page.transcriptError !== null || subject === "gone") return;
     transcriptBroke(TX_BROKEN.connection);
@@ -2327,11 +2475,12 @@ export function createSeatDrawerController(deps) {
     if (page.transcriptId !== null) deps.sendWs({ unfollow: page.transcriptId });
     page.transcriptId = null;
     txAgain = null;
+    txLastEntryRenderAt = null;
     if (txRetry !== null) clearTimeout(txRetry);
     txRetry = null;
     sayTranscriptBroken(page.transcriptEntries.length > 0 ? TX_BROKEN.gone : null);
     // Drawn again: its last turn is not being worked on any more.
-    renderSeatTranscript();
+    flushTranscriptRender();
   }
 
   /** The followed conversation's stream ended (server.ts `ended`). */
@@ -2346,9 +2495,29 @@ export function createSeatDrawerController(deps) {
       // Refused when first asked for: there is nothing to go on from.
       stopSeatTranscript();
       page.transcriptError = error;
+      if (
+        error.code === "not_available" &&
+        /does not read its sessions' records|does not provide a session transcript/i.test(
+          error.message ?? "",
+        )
+      ) {
+        const curSeat = page.queueSeat;
+        const curObj = curSeat !== null ? drawerObject(drawerLine(), curSeat) : undefined;
+        const curHost = typeof curObj?.["host"] === "string" ? curObj["host"].trim() : "";
+        if (curHost !== "") {
+          nonTranscriptHosts.add(curHost);
+          setDrawerTab("overview");
+          syncDrawerTranscriptChrome(false, {
+            showNotice: subject !== "gone" && curObj !== undefined,
+          });
+          return;
+        }
+      }
       renderSeatTranscript();
       return;
     }
+    if (txPendingRender) flushTranscriptRender();
+    else cancelTranscriptRender();
     const code = error?.code ?? String(m.reason ?? "");
     transcriptBroke(
       code === "no_instance"
@@ -2368,7 +2537,7 @@ export function createSeatDrawerController(deps) {
       const into = txAgain ?? page.transcriptEntries;
       into.push(...parsed);
       if (into.length > TX_KEPT) into.splice(0, into.length - TX_KEPT);
-      if (txAgain === null) renderSeatTranscript();
+      if (txAgain === null) scheduleTranscriptEntryRender();
     } else if (ev["event"] === "synced") {
       const again = txAgain;
       if (again !== null) {
@@ -2376,10 +2545,13 @@ export function createSeatDrawerController(deps) {
         page.transcriptEntries = resumeTranscript(page.transcriptEntries, again);
       }
       txLiveAt = Date.now();
+      txLastEntryRenderAt = null;
       sayTranscriptBroken(null);
-      renderSeatTranscript({ forceScrollBottom: again === null, replaySynced: true });
+      flushTranscriptRender({ forceScrollBottom: again === null, replaySynced: true });
     } else if (ev["event"] === "lost" && page.transcriptId !== null) {
       // Entries were dropped on the way: read again.
+      if (txPendingRender) flushTranscriptRender();
+      else cancelTranscriptRender();
       deps.sendWs({ unfollow: page.transcriptId });
       transcriptBroke(TX_BROKEN.reading);
     }
@@ -2422,8 +2594,7 @@ export function createSeatDrawerController(deps) {
     stopSeatTranscript();
     if (!page.connected || line === null || line === "") return;
     const o = drawerObject(line, seat);
-    const caps = hostCapabilities(o, adaptersList());
-    if (!caps.supportsTranscript) return;
+    if (!seatSupportsTranscript(o)) return;
     page.transcriptSeat = seat;
     page.transcriptEntries = [];
     page.transcriptError = null;
@@ -2440,23 +2611,27 @@ export function createSeatDrawerController(deps) {
   function setDrawerTab(tab) {
     const seat = page.queueSeat;
     const o = seat !== null ? drawerObject(drawerLine(), seat) : undefined;
-    const supportsTx = hostCapabilities(o, adaptersList()).supportsTranscript;
+    const supportsTx = seatSupportsTranscript(o);
     const effectiveTab = !supportsTx && tab === "transcript" ? "overview" : tab;
     page.drawerTab = effectiveTab;
     const wide = window.matchMedia("(min-width: 720px)").matches;
     const txTabBtn = el("drawer-tab-transcript");
-    txTabBtn.hidden = !supportsTx;
+    syncDrawerTranscriptChrome(supportsTx, {
+      showNotice: subject !== "gone" && o !== undefined,
+    });
     el("drawer-tab-overview").classList.toggle("is-on", effectiveTab === "overview");
     el("drawer-tab-overview").setAttribute("aria-selected", String(effectiveTab === "overview"));
     txTabBtn.classList.toggle("is-on", supportsTx && effectiveTab === "transcript");
     txTabBtn.setAttribute("aria-selected", String(supportsTx && effectiveTab === "transcript"));
     el("drawer-overview-pane").hidden = !wide && effectiveTab !== "overview";
     el("drawer-transcript-pane").hidden = !supportsTx || (!wide && effectiveTab !== "transcript");
-    requestAnimationFrame(() =>
-      updateSegmentedSlider("drawer-tab-slider", `#drawer-tab-${effectiveTab}`, ""),
-    );
+    if (supportsTx) {
+      requestAnimationFrame(() =>
+        updateSegmentedSlider("drawer-tab-slider", `#drawer-tab-${effectiveTab}`, ""),
+      );
+    }
     if (supportsTx && (wide || effectiveTab === "transcript")) {
-      renderSeatTranscript({ forceScrollBottom: true });
+      flushTranscriptRender({ forceScrollBottom: true });
     }
   }
 
@@ -3224,9 +3399,9 @@ export function createSeatDrawerController(deps) {
     const st = gone ? "gone" : stateClass(o?.["state"]);
     const adapters = adaptersList();
     const caps = hostCapabilities(o, adapters);
-    const txTabBtn = document.getElementById("drawer-tab-transcript");
-    if (txTabBtn !== null) txTabBtn.hidden = !caps.supportsTranscript;
-    if (!caps.supportsTranscript && page.drawerTab === "transcript") {
+    const supportsTx = seatSupportsTranscript(o);
+    syncDrawerTranscriptChrome(supportsTx, { showNotice: !gone && o !== undefined });
+    if (!supportsTx && page.drawerTab === "transcript") {
       setDrawerTab("overview");
     }
     const title = seatTitle(o, seat, page.localDevice);
@@ -3245,7 +3420,13 @@ export function createSeatDrawerController(deps) {
         })
       : null;
     const rbCause = replyBlockedCauseFor(line, seat);
-    const rb = !isForeign ? describeReplyBlocked(o?.["reply_blocked"], { cause: rbCause }) : null;
+    const rb = !isForeign
+      ? describeReplyBlocked(o?.["reply_blocked"], {
+          cause: rbCause,
+          host: hostName,
+          adapters,
+        })
+      : null;
 
     el("drawer-host-ic").replaceChildren(iconEl(document, hostIconName(hostName), { size: 16 }));
     el("drawer-seat-name").textContent = visible(formatSeatHeading(o, seat, page.localDevice));
@@ -3684,9 +3865,12 @@ export function createSeatDrawerController(deps) {
       if (sandboxInfo !== null) {
         const sbChip = document.createElement("div");
         const sbTone =
-          sandboxInfo.mode === "danger-full-access"
+          sandboxInfo.mode === "danger-full-access" ||
+          caps.skipPermissionModes.includes(sandboxInfo.mode)
             ? "is-critical"
-            : sandboxInfo.mode === "workspace-write"
+            : sandboxInfo.mode === "workspace-write" ||
+                sandboxInfo.mode === "edit" ||
+                sandboxInfo.mode === "acceptEdits"
               ? "is-warm"
               : "is-healthy";
         sbChip.className = `ctx-health-pill sandbox-pill ${sbTone}`;

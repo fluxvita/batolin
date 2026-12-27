@@ -702,7 +702,7 @@ export function parseSeatEnterResult(raw) {
  * (matching `builtinSeatFacts` in `packages/local/src/local/seat-session.ts`). Whenever an adapter
  * is present in `local.status.adapters`, its declared `accounts` and `account_env` take precedence.
  */
-const OFFLINE_SINGLE_ACCOUNT_HOSTS = new Set(["antigravity"]);
+const OFFLINE_SINGLE_ACCOUNT_HOSTS = new Set(["antigravity", "opencode"]);
 const OFFLINE_DIR_ENV = {
   "claude-code": "CLAUDE_CONFIG_DIR",
   dsh: "DSH_HOME",
@@ -721,7 +721,9 @@ const OFFLINE_DIR_ENV = {
  *   sessionPermissionModes: string[],
  *   readOnlyPermissionModes: string[],
  *   sandboxWriteModes: string[],
+ *   guardedWriteModes: string[],
  *   seatSocketModes: string[],
+ *   seatSocketFor: "sandbox" | "tool" | null,
  *   defaultPermissionMode: string | null,
  *   openCommand: string[] | null,
  *   attachCommand: string[] | null,
@@ -779,7 +781,14 @@ export function findAdapterDeclaration(host, adapters = []) {
     sessionPermissionModes: stringArray(ad["session_permission_modes"]),
     readOnlyPermissionModes: stringArray(ad["read_only_permission_modes"]),
     sandboxWriteModes: stringArray(ad["sandbox_write_modes"]),
+    guardedWriteModes: stringArray(ad["guarded_write_modes"]),
     seatSocketModes: stringArray(ad["seat_socket_modes"]),
+    seatSocketFor:
+      ad["seat_socket_for"] === "tool"
+        ? "tool"
+        : ad["seat_socket_for"] === "sandbox"
+          ? "sandbox"
+          : null,
     defaultPermissionMode:
       typeof ad["default_permission_mode"] === "string" && ad["default_permission_mode"] !== ""
         ? ad["default_permission_mode"]
@@ -842,7 +851,7 @@ export function collectAccountHostOptions(localRawStatus, rawAccountsList = []) 
   if (Array.isArray(rawAccountsList)) {
     for (const item of rawAccountsList) add(item?.host);
   }
-  for (const builtin of ["claude-code", "codex", "dsh", "antigravity"]) {
+  for (const builtin of ["claude-code", "codex", "dsh", "antigravity", "opencode"]) {
     add(builtin);
   }
   return [...seen];
@@ -880,11 +889,13 @@ export function accountEnvPayload(host, configDir, adapters = []) {
   return { host: cleanHost, env: { [fallbackVar]: cleanDir } };
 }
 
-const KNOWN_SANDBOX_MODES = new Set(["read-only", "workspace-write", "danger-full-access"]);
+const SANDBOX_ONLY_MODES = new Set(["workspace-write", "danger-full-access"]);
+const OFFLINE_SANDBOX_HOSTS = new Set(["codex", "dsh"]);
 
 /**
  * Resolves a seat's known sandbox or permission mode strictly from live reported data (never
- * guessing by prefix or caching across edits to config.json):
+ * guessing by prefix, never fabricating a mode when unreported, and distinguishing OS sandboxes
+ * from rule-based permission modes such as OpenCode's `seat_socket_for: "tool"`):
  *   1. `o.sandbox` or `o.permission_mode` on the seat's state object;
  *   2. an entry in `local.status.wildcard_seats` on `line` whose `names` list explicitly contains
  *      `seat` and whose `kind` equals `o.host` (`w.permission_mode`, or the online adapter's
@@ -911,8 +922,10 @@ export function resolveSeatSandbox(o, opts = {}) {
 
   /** @type {string | null} */
   let mode = null;
+  let fromExplicitSandbox = false;
   if (typeof o["sandbox"] === "string" && o["sandbox"].trim() !== "") {
     mode = o["sandbox"].trim();
+    fromExplicitSandbox = true;
   } else if (typeof o["permission_mode"] === "string" && o["permission_mode"].trim() !== "") {
     mode = o["permission_mode"].trim();
   } else if (
@@ -938,10 +951,26 @@ export function resolveSeatSandbox(o, opts = {}) {
     }
   }
   if (mode === null || mode === "") return null;
-  const isSandbox =
-    KNOWN_SANDBOX_MODES.has(mode) ||
-    host === "codex" ||
-    Boolean(ad && (ad.sandboxWriteModes.length > 0 || ad.seatSocketModes.length > 0));
+
+  let isSandbox = false;
+  if (fromExplicitSandbox || SANDBOX_ONLY_MODES.has(mode)) {
+    isSandbox = true;
+  } else if (ad !== null) {
+    if (ad.seatSocketFor === "tool") {
+      isSandbox = false;
+    } else if (
+      ad.sandboxWriteModes.length > 0 ||
+      ad.seatSocketFor === "sandbox" ||
+      ad.permissionModes.some((m) => SANDBOX_ONLY_MODES.has(m)) ||
+      (ad.seatSocketModes.length > 0 &&
+        ad.guardedWriteModes.length === 0 &&
+        ad.permissionModes.length === 0)
+    ) {
+      isSandbox = true;
+    }
+  } else {
+    isSandbox = OFFLINE_SANDBOX_HOSTS.has(host);
+  }
   return { mode, isSandbox };
 }
 
@@ -991,11 +1020,21 @@ const SANDBOX_REPLY_BLOCKED = {
  * }} ReplyBlockedDescription
  */
 
+const TOOL_SOCKET_PLATFORM_BLOCKED = {
+  why: "this system has no such endpoint",
+  action: "Have this seat on another computer, or of another host.",
+};
+
 /**
  * Explains why a seat with `reply_blocked` cannot answer, and what to do (spec §4.11, §4.14).
  * Returns `null` when `reason` is null/empty. Unknown non-empty strings still surface clearly.
  * @param {unknown} reason
- * @param {{ cause?: string | null }} [opts]
+ * @param {{
+ *   cause?: string | null | undefined,
+ *   host?: string | null | undefined,
+ *   adapters?: readonly unknown[] | null | undefined,
+ *   seatSocketFor?: "sandbox" | "tool" | null | undefined,
+ * }} [opts]
  * @returns {ReplyBlockedDescription | null}
  */
 export function describeReplyBlocked(reason, opts = {}) {
@@ -1023,13 +1062,21 @@ export function describeReplyBlocked(reason, opts = {}) {
   }
 
   if (Object.hasOwn(SANDBOX_REPLY_BLOCKED, r)) {
-    const entry = SANDBOX_REPLY_BLOCKED[r];
+    const ad = findAdapterDeclaration(opts.host, opts.adapters);
+    const byTool =
+      opts.seatSocketFor === "tool" ||
+      ad?.seatSocketFor === "tool" ||
+      (ad === null && opts.host === "opencode");
+    const entry =
+      byTool && r === "platform" ? TOOL_SOCKET_PLATFORM_BLOCKED : SANDBOX_REPLY_BLOCKED[r];
     if (entry !== undefined) {
       const passesByItself = r === "line_pending";
       const causePart = r === "socket_failed" && cleanCause !== null ? ` (${cleanCause})` : "";
       const summary = passesByItself
         ? `Receives messages, cannot answer yet: ${entry.why}${causePart}.`
-        : `Receives messages, cannot answer: ${entry.why}${causePart}.`;
+        : byTool
+          ? `Receives messages, cannot answer, as batolin's tool does not work for it: ${entry.why}${causePart}.`
+          : `Receives messages, cannot answer: ${entry.why}${causePart}.`;
       return {
         reason: r,
         receives: true,

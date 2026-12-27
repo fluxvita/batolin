@@ -254,7 +254,11 @@ export function seatRow(o, opts = {}) {
   const launcher = /** @type {{ code?: string } | null} */ (o["launcher"]);
   const mismatch = o["name_mismatch"];
   const sandbox = resolveSeatSandbox(o, opts);
-  const rb = describeReplyBlocked(o["reply_blocked"], { cause: opts.replyBlockedCause ?? null });
+  const rb = describeReplyBlocked(o["reply_blocked"], {
+    cause: opts.replyBlockedCause ?? null,
+    host: typeof o["host"] === "string" ? o["host"] : null,
+    adapters: opts.adapters ?? null,
+  });
   const openLine = formatOpenCommand(o["open"]);
   const rawTitle = typeof o["title"] === "string" && o["title"] !== "" ? o["title"] : null;
   const rawAbout = typeof o["about"] === "string" && o["about"] !== "" ? o["about"] : null;

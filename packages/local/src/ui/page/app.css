@@ -6539,6 +6539,15 @@ button.skydive-pill:not(:disabled):active {
   .seat-drawer.is-focus-transcript .drawer-pane-left {
     display: none;
   }
+  .seat-drawer.is-no-transcript {
+    width: min(560px, calc(100vw - 48px));
+  }
+  .seat-drawer.is-no-transcript .drawer-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.drawer-no-tx-note {
+  margin: 0;
 }
 @media (max-width: 719px) {
   .seat-drawer {
