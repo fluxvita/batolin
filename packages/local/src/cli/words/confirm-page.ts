@@ -106,6 +106,8 @@ export const en = {
   accept_later:
     "nobody's seats and yours can write to each other yet. {user} can allow that later, and let such messages wake your sessions, WITHOUT ASKING YOU AGAIN",
   off_line: "take {user} off the line {line}; {user} is told, not asked",
+  // From a hub of 0.4.1, which tells nobody of it, nor whose line it is.
+  off_line_untold: "take {user} off the line {line}; {user} is not asked",
   off_seats:
     "their computers take part in it no more, and these seats of theirs go from it: {names}",
   off_no_seats: "their computers take part in it no more; they have no seat on it",
@@ -116,12 +118,14 @@ export const en = {
   off_stays: "what is on their computers stays there, and their sessions go on",
   off_back: "to have them back, invite them again",
   leave_line: "leave the line {line} of {user}, with all your computers",
+  leave_line_only: "leave the line {line}, with all your computers",
   leave_seats: "these seats of yours are on it no more: {names}",
   leave_sources: "these sources of yours are on it no more: {names}",
   leave_stays:
     "on your computers they stay, with their messages, on a line {line} of each computer's own; their sessions go on",
   leave_messages:
     "messages between you and others on the line that are not delivered yet are dropped",
+  leave_back: "to come back you need a new invitation",
   leave_told: "{user} is told. To come back you need a new invitation",
   accept_leave: "you can leave at any time: batolin line leave {line}",
   accept_here:
@@ -360,6 +364,7 @@ export const zh: Chinese<typeof en> = {
     "现在，任何人的席位都不能和你的互相发消息。注意：以后 {user} 可以放开，也可以让这些消息叫醒你的会话，不会再问你",
   ],
   off_line: ["09f525b9", "把 {user} 从 line {line} 上移除：会通知对方，不会先问"],
+  off_line_untold: ["695bb63c", "把 {user} 从 line {line} 上移除：不会先问对方"],
   off_seats: ["ea11d532", "对方的电脑都退出这条 line，对方的这些席位从上面去掉：{names}"],
   off_no_seats: ["eb385a1a", "对方的电脑都退出这条 line；对方在上面没有席位"],
   off_sources: ["f440d5aa", "对方的这些来源也从上面去掉：{names}"],
@@ -371,6 +376,7 @@ export const zh: Chinese<typeof en> = {
   off_stays: ["470eb5c3", "对方电脑上的东西都留在那里，会话不断"],
   off_back: ["00d855eb", "以后要对方回来，得重新邀请"],
   leave_line: ["0d89e6fa", "退出 {user} 的 line {line}，你的电脑全部退出"],
+  leave_line_only: ["69da9f7f", "退出 line {line}，你的电脑全部退出"],
   leave_seats: ["f6c3eacf", "你的这些席位不再在那条 line 上：{names}"],
   leave_sources: ["8a639a48", "你的这些来源不再在那条 line 上：{names}"],
   leave_stays: [
@@ -378,6 +384,7 @@ export const zh: Chinese<typeof en> = {
     "它们和消息都留在你的电脑上，在各台电脑自己的 line {line} 里；会话不断",
   ],
   leave_messages: ["461d32d1", "你和这条 line 上别人之间还没送到的消息丢掉"],
+  leave_back: ["adda5325", "要再回来，得有新的邀请"],
   leave_told: ["76422b44", "会通知 {user}。要再回来，得有新的邀请"],
   accept_leave: ["66e1e8d7", "你随时可以退出：batolin line leave {line}"],
   accept_here: [

@@ -339,6 +339,31 @@ Proposal pppppppppppppppppppppp: collaborator.remove
   lan:bob is told. To come back you need a new invitation
 proposal pppppppppppppppppppppp, collaborator.remove
 
+# collaborator.remove: a person taken off a line, by a hub that tells nobody (0.4.1)
+Proposal pppppppppppppppppppppp: collaborator.remove
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
+  on the device named:
+  │ "laptop"
+  take lan:bob off the line "ops"; lan:bob is not asked
+  their computers take part in it no more, and these seats of theirs go from it: bob-dev
+  what the line's rules give them, and what was opened to them, is taken out
+  messages between them and others on the line that are not delivered yet are dropped; what was delivered to their computers stays there, and cannot be taken back
+  what is on their computers stays there, and their sessions go on
+  to have them back, invite them again
+proposal pppppppppppppppppppppp, collaborator.remove
+
+# collaborator.remove: another person's line left, by a hub that does not say whose (0.4.1)
+Proposal pppppppppppppppppppppp: collaborator.remove
+  proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
+  on the device named:
+  │ "laptop"
+  leave the line "ops", with all your computers
+  these seats of yours are on it no more: alice-dev
+  on your computers they stay, with their messages, on a line "ops" of each computer's own; their sessions go on
+  messages between you and others on the line that are not delivered yet are dropped
+  to come back you need a new invitation
+proposal pppppppppppppppppppppp, collaborator.remove
+
 # device.revoke: a device revoked
 Proposal pppppppppppppppppppppp: device.revoke
   proposed by lan:alice, asked for at 2026-01-15 08:00, open until 2026-01-15 08:15
