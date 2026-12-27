@@ -29,7 +29,7 @@ import { madeFrom, movedAddressProblem } from "../../hub/lan/moved.ts";
 import { observeHub } from "../../hub/lan/observe.ts";
 import { type RemovedUser, removedWith, type UserRemoveParams } from "../../hub/lan/removal.ts";
 import { installRestored, RestoreError, restoreHub } from "../../hub/lan/restore.ts";
-import { listenProblemNow } from "../../local/hub-accept.ts";
+import { listenErrorNow } from "../../local/hub-accept.ts";
 import { quoted } from "../../names.ts";
 import { BUSY_TIMEOUT_MS } from "../../sqlite.ts";
 import { readLine, yesNoIn } from "../asking.ts";
@@ -552,7 +552,7 @@ function checkHere(
   language: Language,
 ): void {
   const say = restoreWords(language);
-  refuseUnfinished(dir, s);
+  refuseUnfinished(dir, s, language);
   if (isSetAside(home)) {
     throw refused(say("taken_back"), [say("taken_back_see")]);
   }
@@ -1094,8 +1094,10 @@ async function listenOn(
     throw new UsageError(say("needs_address"));
   }
   for (const address of ["127.0.0.1", where.listen.address]) {
-    const busy = await listenProblemNow(address, where.port);
-    if (busy !== null) throw refused(say("listen_busy", { why: busy }), [say("another_listen")]);
+    const why = await listenErrorNow(address, where.port);
+    if (why === null) continue;
+    const at = { address, port: String(where.port), why };
+    throw refused(say("listen_busy", at), [say("another_listen")]);
   }
   return where;
 }

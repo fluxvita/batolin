@@ -6,7 +6,7 @@ import { existsSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { AdvisedError, RequestError } from "../../client.ts";
-import { nextStep, readAcceptRecord } from "../../hub/lan/accept-record.ts";
+import { readAcceptRecord } from "../../hub/lan/accept-record.ts";
 import { HUB_DIR, type HubStatus, hubDir, hubStatus, stopHub } from "../../hub/lan/control.ts";
 import { handedOverRecord, readHandedOver } from "../../hub/lan/handed-over.ts";
 import { leaveRecord } from "../../hub/lan/start.ts";
@@ -24,7 +24,9 @@ import { BUSY_TIMEOUT_MS } from "../../sqlite.ts";
 import { readLine, yesNo } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { visible } from "../picker.ts";
-import { interactive, operatorHubDir } from "./hub.ts";
+import type { Language } from "../words/catalogue.ts";
+import { hubWords } from "../words/hub.ts";
+import { interactive, nextOf, operatorHubDir } from "./hub.ts";
 
 /** Others registered, and the hub run within this long: they still use it (initial value). */
 const IN_USE_MS = 7 * 24 * 3600_000;
@@ -44,7 +46,7 @@ export const hubRemove: Command = {
     const dir = await operatorHubDir(ctx, "hub remove");
     const home = join(dir, "..");
     const s = await hubStatus(dir);
-    refuseUnfinished(dir, s);
+    refuseUnfinished(dir, s, "en");
     if (s === null) {
       const before = readHandedOver(dir) === null ? "" : " (one was here, and was handed over)";
       ctx.emit({ state: "none" }, () => `no hub on this machine${before}`);
@@ -85,20 +87,19 @@ const refused = (message: string, advice: string[]) =>
   new AdvisedError("not_allowed", message, advice);
 
 /** A hand-over to or from here that is under way: nothing is removed under it. */
-export function refuseUnfinished(dir: string, s: HubStatus | null): void {
+export function refuseUnfinished(dir: string, s: HubStatus | null, language: Language): void {
+  const say = hubWords(language);
   const accept = readAcceptRecord(dir);
   if (accept !== null && accept.stage !== "started") {
-    throw refused(
-      `a hub is being taken over here (${accept.proposal_id}, ${accept.stage}): nothing changed`,
-      [nextStep(accept.stage) ?? "batolin hub accept goes on with it"],
-    );
+    const [id, stage] = [visible(accept.proposal_id), visible(accept.stage)];
+    throw refused(say("taken_over_here", { id, stage }), [
+      nextOf(accept.stage, say) ?? say("accept_goes_on"),
+    ]);
   }
   if (s?.moved_away?.state === "moving") {
     const { device, device_name } = s.moved_away;
     const to = device_name === null ? visible(device) : quoted(device_name);
-    throw refused(`the hub is being handed over to ${to}: nothing changed`, [
-      `On ${to}: batolin hub accept finishes it, or gives it up with --abandon`,
-    ]);
+    throw refused(say("handing_over_to", { to }), [say("handing_over_ends", { to })]);
   }
 }
 
@@ -183,7 +184,7 @@ export async function putAside(
   for (let n = 2; existsSync(to); n++) to = join(home, `${HUB_DIR}.${as}-${at}-${n}`);
   await locked(dir, () => {
     // What was agreed to is what goes: not one taken over here since.
-    refuseUnfinished(dir, s);
+    refuseUnfinished(dir, s, "en");
     renameSync(dir, to);
   });
   releasePidLock(join(to, LOCK_FILE));

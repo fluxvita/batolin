@@ -3,14 +3,20 @@
 // it has just lost a computer. BATOLIN_TEST_WRITE=1 writes the samples anew.
 
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import { it, type TestContext } from "node:test";
 import type { CommandContext } from "../../src/cli/command.ts";
+import { refuseUnfinished } from "../../src/cli/commands/hub-remove.ts";
 import { hubRestoreHooks, restoredLines } from "../../src/cli/commands/hub-restore.ts";
 import { inARow, type Language } from "../../src/cli/words/catalogue.ts";
 import * as catalogue from "../../src/cli/words/hub-restore.ts";
+import type { AdvisedError } from "../../src/client.ts";
+import { type AcceptRecord, writeAcceptRecord } from "../../src/hub/lan/accept-record.ts";
+import { type HubStatus, hubDir } from "../../src/hub/lan/control.ts";
 import { VERSION } from "../../src/version.ts";
+import { Sandbox } from "../helpers.ts";
+import { freePort } from "./ports.ts";
 import { admin, another, device, member, type Place, place, REAL } from "./restore-place.ts";
 
 process.env["TZ"] = "UTC";
@@ -86,6 +92,7 @@ async function screen(
       .replaceAll(p.backup.hub.network_id, "<network>")
       .replaceAll(p.spare, "<home>")
       .replaceAll(VERSION, "<version>")
+      .replaceAll(String(free), "7443")
       .replace(/[0-9A-Z]{5}(-[0-9A-Z]{5}){3}/g, "7Q2M4-XK9TD-0B6HR-W3ENV")
       // Now, and with its seconds where they are said.
       .replace(/\d{4}-\d\d-\d\d \d\d:\d\d(:\d\d)?/g, (_, s) => `2026-12-26 10:05${s ? ":30" : ""}`)
@@ -128,6 +135,8 @@ const SCREENS: [string, Parameters<typeof screen>[2]][] = [
   ["a clock behind the backup", { before: (p) => behind(p) }],
 ];
 const ANOTHER: { t: TestContext | null } = { t: null };
+/** A port that is free on this computer, where the address is not one it has. */
+let free = 0;
 const behind = (p: Place) =>
   void Object.assign(hubRestoreHooks, { now: () => new Date(p.backup.at.getTime() - 60_000) });
 
@@ -168,14 +177,54 @@ const ENDS: [string, (language: Language) => Partial<typeof DONE>][] = [
   ],
 ];
 
+// Fails if a hub that is on its way here, or away, is refused in English on a Chinese terminal: hub
+// restore and hub superseded say it by the same words.
+it("a hand-over under way: refused in the person's language", (t) => {
+  const sb = new Sandbox(t);
+  const dir = hubDir(sb.home);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const away = { moved_away: { state: "moving", device: "B".repeat(43), device_name: "mini" } };
+  const said = (language: Language, s: object | null) => {
+    try {
+      refuseUnfinished(dir, s as HubStatus | null, language);
+    } catch (err) {
+      const e = err as AdvisedError;
+      return [e.message, ...e.advice];
+    }
+    return [];
+  };
+  assert.deepEqual(said("en", away), [
+    'the hub is being handed over to "mini": nothing changed',
+    'On "mini": batolin hub accept finishes it, or gives it up with --abandon',
+  ]);
+  assert.deepEqual(said("zh", away), [
+    '中枢正在移交到 "mini"：什么都没有变',
+    '在 "mini" 上：做完用 batolin hub accept，放弃再加 --abandon',
+  ]);
+  const record: AcceptRecord = {
+    ...{ v: 1, proposal_id: "P".repeat(22), stage: "committing", port: 7443, old_epoch: 1 },
+    ...{ address: "https://192.0.2.7:7443", fingerprint: "F".repeat(43), old_certificate: "" },
+  };
+  writeAcceptRecord(dir, record);
+  const [zh, how] = said("zh", null);
+  assert.match(zh ?? "", /^这台电脑正在接收一个中枢（P{22}，committing）：什么都没有变$/);
+  assert.match(how ?? "", /^最后一步已经发出去/);
+});
+
 // Fails if a screen changed in either language and nobody read the two side by side; if one has a
 // line fewer or leaves a value out; or if a sentence of the Chinese is English.
 it("the whole restore, line for line", { timeout: 120_000 }, async (t) => {
   ANOTHER.t = t;
+  free = await freePort("127.0.0.1");
+  const busy = ["--old-hub-gone", "--same-user", "--listen", `192.0.2.7:${free}`];
+  const screens: typeof SCREENS = [
+    ...SCREENS,
+    ["an address this computer has not", { args: busy, typed: ["", ""] }],
+  ];
   const drawn: string[][] = [];
   for (const language of ["en", "zh"] as const) {
     const parts: string[] = [];
-    for (const [what, o] of SCREENS) parts.push(`# ${what}\n${await screen(t, language, o)}`);
+    for (const [what, o] of screens) parts.push(`# ${what}\n${await screen(t, language, o)}`);
     for (const [what, o] of ENDS) {
       parts.push(`# ${what}\n${restoredLines({ ...DONE, ...o(language) }, language).join("\n")}\n`);
     }

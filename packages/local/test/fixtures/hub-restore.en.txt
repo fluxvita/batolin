@@ -176,6 +176,32 @@ This computer's clock (2026-12-26 10:05:30) is behind the time the backup was ma
 ? Go on with this clock? [no]
 batolin: nothing changed
 
+# an address this computer has not
+The backup is of network <network>, made at 2026-12-26 10:05 by batolin <version>: administrator julian, 4 devices, 1 line.
+The network goes back to then. What was changed since is not in it, and is to be done again:
+- a device revoked, a collaborator removed, rules made stricter: as before that change, until it is made again
+- an account removed: valid again, and its devices with it: say so when asked (or with --removed-user), and it is removed again before the hub starts
+- an account made and removed since: the backup knows nothing of it; name it with --removed-user <name>, so that its name is not given to anybody else
+- an invitation taken back: open again, until it expires or is taken back again
+- a line removed: there again, until its owner removes it again
+- a line, an account or a device added: not there; the line stays on its computers and can be shared again
+- a name given up and taken again: its session is let go once, and what it had waiting to be sent is refused
+Messages that were waiting in the old hub are lost, and their senders are not told.
+With an older batolin than a restore needs when the backup was made, or not known which: "bobs", "box", "mini", "tablet". A line removed since the backup comes back on them: upgrade them first, if they are not yet, or remove the line again afterwards.
+? The hub was on "mini". Is that computer lost or stolen? Its device is revoked then [no]
+Two hubs of one network at once lose messages: the old one must not run any more, and not come back. If somebody else has its computer or its key, answer no, and run this again with --old-hub-taken.
+The other accounts in the backup, with their devices:
+  1. lan:bob: "bobs" (last seen never)
+? Those you removed since, by number, and by lan:<name> any made and removed since (Enter for none): []
+The other devices in the backup; those of other accounts say whose:
+  1. "bobs", of lan:bob (last seen never)
+  2. "box" (last seen never)
+  3. "tablet" (last seen 2026-01-02)
+? Those revoked since, or lost, by number (Enter for none): []
+batolin: warning: 192.0.2.7 is not a private address: the hub will be reachable wherever that address is
+batolin: 192.0.2.7 port 7443 cannot be listened on (EADDRNOTAVAIL): nothing changed
+Another with --listen
+
 # done, on the computer it was on
 the hub is back, on this computer: 192.0.2.7 port 7443, epoch 2
 its certificate's code: 7Q2M4-XK9TD-0B6HR-W3ENV (batolin hub status shows it again)
