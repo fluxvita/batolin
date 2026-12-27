@@ -193,7 +193,7 @@ test("kept: one record a session; gone with its seat and line", (t) => {
     pidStart: "s",
     ...({ line: "team", seat: "dev", why: "left" } as const),
   };
-  j.leave({ ...d, seen: NOW });
+  j.leave({ ...d, seen: NOW }, true);
   assert.equal(j.get(a), null);
   assert.deepEqual(j.departure(a), { ...d, seen: NOW, askedNoMore: false, toldAt: null });
   j.put(a);
@@ -215,7 +215,7 @@ test("kept: one record a session; gone with its seat and line", (t) => {
   );
   assert.equal(j.drop(record("b")), true);
   assert.equal(j.drop(record("b")), false);
-  j.leave({ ...d, seen: NOW });
+  j.leave({ ...d, seen: NOW }, true);
   j.forgetDeparture(a);
   assert.deepEqual(j.departuresOf(HOST), []);
 });
