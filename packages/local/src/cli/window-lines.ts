@@ -8,16 +8,22 @@ import { personReads } from "./language.ts";
 import { KEPT, WIDEST, wrap } from "./look.ts";
 import { width } from "./picker.ts";
 
+/** Where the rest of a line begins that begins at `indent`. */
+export type Hang = (indent: number) => number;
+const SET_IN: Hang = (indent) => indent + 2;
+/** Prose: straight under itself. */
+export const STRAIGHT: Hang = (indent) => indent;
+
 /** The fewest columns a description keeps beside what it describes; with fewer it goes below. */
 const BESIDE_MIN = 24;
 
 /**
- * `text` with each line longer than `columns` broken. A line goes on `hang` columns further in than it
- * begins; one of two columns (two spaces or more between them), under its second. A word longer
+ * `text` with each line longer than `columns` broken. A line goes on where `hang` says, by default
+ * two columns further in than it begins; one of two columns (two spaces or more between them), under its second. A word longer
  * than the room stays whole: it may be there to be copied. So does a name beside its bar, which is
  * in short pieces already (names.ts).
  */
-export function inWindow(text: string, columns: number, hang = 2): string {
+export function inWindow(text: string, columns: number, hang: Hang = SET_IN): string {
   const max = Math.min(columns, WIDEST);
   return text
     .split("\n")
@@ -29,9 +35,9 @@ export function inWindow(text: string, columns: number, hang = 2): string {
       if (left !== "" && max - at >= BESIDE_MIN) {
         return under(`${indent}${left}${gap}`, " ".repeat(at), right, max);
       }
-      const in_ = `${indent}${" ".repeat(hang)}`;
+      const in_ = " ".repeat(hang(width(indent)));
       if (max - width(in_) < 1) return [line];
-      // The first line has `hang` more columns than those after it: broken as if it had not.
+      // The first line has more columns than those after it: broken as if it had not.
       return under(indent, in_, rest, max);
     })
     .join("\n");
@@ -54,7 +60,7 @@ const known = new WeakMap<object, Promise<number | null>>();
 export async function lineBreaks(
   ctx: Reader,
   stream: "stdout" | "stderr",
-): Promise<(text: string, hang?: number) => string> {
+): Promise<(text: string, hang?: Hang) => string> {
   const out = ctx[stream] as object as { columns?: number };
   let columns = known.get(out);
   if (columns === undefined) {
@@ -68,10 +74,16 @@ export async function lineBreaks(
   return max === null ? (text) => text : (text, hang) => inWindow(text, max, hang);
 }
 
+/**
+ * Where the rest of a line stands on the page to confirm, whose own lines begin at 0, 2 and 4: never
+ * at one of these, or the end of a sentence would look like an item under it.
+ */
+export const CONFIRM_HANG: Hang = (indent) => Math.max(indent + 4, 6);
+
 /** Writes `text` and a line's end to standard error, its lines broken for who reads it. */
-export async function note(ctx: Reader, text: string): Promise<void> {
+export async function note(ctx: Reader, text: string, hang?: Hang): Promise<void> {
   const broken = await lineBreaks(ctx, "stderr");
-  ctx.stderr.write(`${broken(text)}\n`);
+  ctx.stderr.write(`${broken(text, hang)}\n`);
 }
 
 /** ctx.emit, its text's lines broken for who reads standard output. */

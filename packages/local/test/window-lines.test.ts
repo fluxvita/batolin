@@ -8,7 +8,7 @@ import { confirmPage } from "../src/cli/confirm-page.ts";
 import { guidePage } from "../src/cli/guide-page.ts";
 import { main } from "../src/cli/main.ts";
 import { width } from "../src/cli/picker.ts";
-import { inWindow } from "../src/cli/window-lines.ts";
+import { CONFIRM_HANG, inWindow, STRAIGHT } from "../src/cli/window-lines.ts";
 import { BUILTIN_HOSTS } from "../src/local/builtin-adapters.ts";
 import { contentOf, SAMPLES } from "./confirm-samples.ts";
 import "./helpers.ts";
@@ -20,12 +20,12 @@ const PAGES = LANGUAGES.flatMap((language) => [
   ...[null, ...BUILTIN_HOSTS].map((host) => ({
     what: `guide ${host} ${language}`,
     text: guidePage(language, host).trimEnd(),
-    hang: 0,
+    hang: STRAIGHT,
   })),
   ...SAMPLES.map((s) => ({
     what: `confirm ${s.what} ${language}`,
     text: confirmPage(contentOf(s), language).join("\n"),
-    hang: 2,
+    hang: CONFIRM_HANG,
   })),
 ]);
 
@@ -44,7 +44,7 @@ describe("inWindow", () => {
           if (width(line) <= Math.min(columns, 100)) assert.deepEqual(lines, [line], what);
           const indent = (l: string) => l.length - l.trimStart().length;
           for (const rest of lines.slice(1))
-            assert.ok(indent(rest) >= indent(line) + hang, `${what} ${columns}: ${rest}`);
+            assert.ok(indent(rest) >= hang(indent(line)), `${what} ${columns}: ${rest}`);
           for (const l of lines) {
             // One word, or a name beside its bar: whole.
             const one = !/\S \S/.test(l.trim()) || l.includes("\u2502");
@@ -54,11 +54,47 @@ describe("inWindow", () => {
       }
   });
 
+  // Fails if the end of a sentence on a page to confirm stands where one of that page's own lines
+  // begins, as if it were one.
+  it("the page to confirm: the rest of a line at none of the page's own levels", () => {
+    const indent = (l: string) => l.length - l.trimStart().length;
+    let seen = 0;
+    for (const { what, text } of PAGES.filter((p) => p.what.startsWith("confirm")))
+      for (let columns = 40; columns <= 100; columns++) {
+        const given = text.split("\n");
+        const levels = new Set(given.map(indent));
+        for (const line of given)
+          for (const rest of inWindow(line, columns, CONFIRM_HANG).split("\n").slice(1)) {
+            seen++;
+            assert.ok(!levels.has(indent(rest)), `${what}, ${columns}: ${rest}`);
+          }
+      }
+    assert.ok(seen > 1000, `${seen}`);
+  });
+
+  // Fails if a name is broken by the window: the row without a bar would be the page's own words.
+  it("a long name in a narrow window: a bar before each of its rows", () => {
+    const what = "confirm a device with a long name, one that tries to pass for the page en";
+    const page = PAGES.find((p) => p.what === what)?.text ?? "";
+    const bars = page.split("\n").filter((l) => l.includes("\u2502"));
+    assert.ok(bars.some((l) => width(l) > 30));
+    const shown = inWindow(page, 30, CONFIRM_HANG).split("\n");
+    assert.deepEqual(
+      shown.filter((l) => l.includes("\u2502")),
+      bars,
+    );
+    assert.ok(!shown.some((l) => /^\s*x+"?$/.test(l)), shown.join("\n"));
+  });
+
   // Fails if a description goes on under its command, a command to be typed is cut in two, or a key
   // to be compared is.
   it("a description under itself; commands, keys and addresses in one piece", () => {
     assert.equal(
-      inWindow("  btl start      connects your accounts; run it again after each upgrade", 50, 0),
+      inWindow(
+        "  btl start      connects your accounts; run it again after each upgrade",
+        50,
+        STRAIGHT,
+      ),
       [
         "  btl start      connects your accounts; run it",
         "                 again after each upgrade",
@@ -68,6 +104,12 @@ describe("inWindow", () => {
       inWindow("batolin: 这台电脑没有加入云端或局域网中枢：先执行 batolin device join", 60),
       "batolin: 这台电脑没有加入云端或局域网中枢：先执行\n  batolin device join",
     );
+    // Whole only where what stands around it fits as well.
+    for (let columns = 24; columns < 60; columns++)
+      for (const l of inWindow("say so (batolin invite open team --to bob); then", columns).split(
+        "\n",
+      ))
+        assert.ok(width(l) <= columns, `${columns}: ${l}`);
     const key = "K".repeat(43);
     assert.deepEqual(inWindow(`  key ${key}`, 30).split("\n"), ["  key", `    ${key}`]);
   });
@@ -78,6 +120,9 @@ const SHOWN = [
   "a device with a long name, one that tries to pass for the page",
   "a person added and invited at the same time",
   "names widened",
+  "somebody invited with computers nobody has checked, seats opened that do not wake",
+  "a person removed, with lines, on lines of others, whose name is kept",
+  "rules that may give more",
 ];
 // Fails if a line is broken elsewhere: read where, on a page that is signed for all the more
 // (test/fixtures/window-lines.<language>.txt; BATOLIN_TEST_WRITE=1 writes them). `|`: the window's edge.
@@ -159,6 +204,6 @@ it("what is wrong with a command, and the guide: broken for a person alone", asy
     );
   assert.equal(
     await refused(["guide"], { columns: 60 }),
-    `${inWindow(guidePage("zh", null).trimEnd(), 60, 0)}\n`,
+    `${inWindow(guidePage("zh", null).trimEnd(), 60, STRAIGHT)}\n`,
   );
 });

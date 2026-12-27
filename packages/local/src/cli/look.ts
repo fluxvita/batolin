@@ -126,7 +126,13 @@ export function wrap(text: string, columns: number, { cut: cuts = true } = {}): 
     // With the punctuation that has to stay on its line.
     let end = at + command.length;
     while (NOT_FIRST.test(text[end] ?? "")) end++;
-    return width(text.slice(at, end)) <= max ? command.replaceAll(" ", KEPT) : command;
+    let from = at;
+    // Not cut, what stands around it goes on its line with it.
+    if (!cuts) {
+      while (/[^\s\p{Script=Han}]/u.test(text[end] ?? "")) end++;
+      while (NOT_LAST.test(text[from - 1] ?? "")) from--;
+    }
+    return width(text.slice(from, end)) <= max ? command.replaceAll(" ", KEPT) : command;
   });
   for (const { text: piece, space } of pieces(whole)) {
     let rest = piece.replaceAll(KEPT, " ");

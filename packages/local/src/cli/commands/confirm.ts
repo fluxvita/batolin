@@ -23,7 +23,7 @@ import {
   whoConfirms,
 } from "../confirming.ts";
 import { visible } from "../picker.ts";
-import { emitsBroken, note } from "../window-lines.ts";
+import { CONFIRM_HANG, emitsBroken, note } from "../window-lines.ts";
 import type { Language } from "../words/catalogue.ts";
 import { confirmWords } from "../words/confirm.ts";
 import { pairCodeText, resetCodeText } from "./hub-user.ts";
@@ -75,7 +75,7 @@ export const confirm: Command = {
     const content = await pendingContent(d.control, id, kind, language);
     if (kind === "confirm") refuseHandoverHere(content, d.deviceId, "batolin hub accept", language);
     // Shown before the passphrase: what is typed for is what is on the screen.
-    await note(ctx, confirmPage(content, language).join("\n"));
+    await note(ctx, confirmPage(content, language).join("\n"), CONFIRM_HANG);
     const decided = await decide(ctx, d, {
       id,
       content,

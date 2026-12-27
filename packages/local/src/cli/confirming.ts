@@ -28,7 +28,7 @@ import { askPassphrase, keyTrouble } from "./passphrase.ts";
 import { visible } from "./picker.ts";
 import type { Submitted } from "./proposal-wait.ts";
 import { isSession } from "./setup-run.ts";
-import { note } from "./window-lines.ts";
+import { CONFIRM_HANG, note } from "./window-lines.ts";
 import type { Language } from "./words/catalogue.ts";
 import { confirmWords } from "./words/confirm.ts";
 
@@ -325,7 +325,7 @@ export async function confirmHere(
   }
   // The proposal just submitted, and of its kind: never another pending one (as batolin confirm).
   const content = await pendingContent(d.control, id, "confirm", language, o.kind);
-  await note(ctx, confirmPage(content, language).join("\n"));
+  await note(ctx, confirmPage(content, language).join("\n"), CONFIRM_HANG);
   let choice: Choice = "confirm";
   const typed = o.ask !== null && o.passphraseFile === undefined;
   if (o.ask !== null && !typed) {
