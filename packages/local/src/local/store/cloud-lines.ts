@@ -359,6 +359,24 @@ export class CloudLines {
     return rows.map((r) => r.line);
   }
 
+  /**
+   * Taken part in with the cloud or hub before (claim), and not heard of from this one yet: whether
+   * they still are, and who else is there, is not known. In memory alone.
+   */
+  private readonly unheard = new Set<string>();
+
+  /** Whether it is not known yet if `line` is taken part in: another cloud or hub, not heard yet. */
+  isUnheard(line: string): boolean {
+    return this.unheard.has(line);
+  }
+
+  /** What was not known is, now: the lines, to be told of like any that changed. */
+  private heard(): string[] {
+    const lines = [...this.unheard];
+    this.unheard.clear();
+    return lines;
+  }
+
   /** Whether `line` is taken part in. */
   isJoined(line: string): boolean {
     if (this.joinedSet === null) this.joinedSet = new Set(this.joined());
@@ -419,7 +437,8 @@ export class CloudLines {
       }
       this.db.exec("COMMIT");
       this.changed();
-      this.tell([...added, ...removed]);
+      // Those the cloud had not been heard of as well, in its list or not.
+      this.tell(new Set([...added, ...removed, ...this.heard()]));
     } catch (err) {
       this.db.exec("ROLLBACK");
       throw err;
@@ -458,7 +477,7 @@ export class CloudLines {
       this.db.exec("COMMIT");
       this.landed.clear();
       this.changed();
-      this.tell(before);
+      this.tell(new Set([...before, ...this.heard()]));
       this.dropped(dropped);
     } catch (err) {
       this.db.exec("ROLLBACK");
@@ -503,6 +522,8 @@ export class CloudLines {
       this.db.exec("COMMIT");
       this.landed.clear();
       this.changed();
+      // First: whoever is told looks at once. With those of a claim before, not heard of either.
+      for (const line of before) this.unheard.add(line);
       this.tell(before);
       this.dropped(dropped);
     } catch (err) {

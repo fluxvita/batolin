@@ -1784,6 +1784,12 @@ export class LocalProcess {
         record(l, why);
         messages?.replyClosedNotice(l.line, l.seat);
       },
+      onReopened: (l) => {
+        store.appendEvent({
+          ...{ ts: new Date().toISOString(), type: "reply_reopened", line: l.line, seat: l.seat },
+        });
+        messages?.replyReopenedNotice(l.line, l.seat);
+      },
       onChanged: (host) => this.adapters?.instancesAnew(host),
       onFailed: record,
     });

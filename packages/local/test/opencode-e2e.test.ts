@@ -220,6 +220,37 @@ describe("the OpenCode adapter against a local process", () => {
       assert.equal(r.agent.starts().at(-1)?.mark, key);
     });
 
+  // Fails if a seat that others on its line kept from answering still cannot once they have left, or
+  // needs another conversation for it (#989).
+  it("others on the line, and gone: the next batch has its tool again", async (t) => {
+    const r = await rig(t, { replies: "Done." });
+    const { orch } = await asOrch(t, r);
+    const ask = async (body: string) =>
+      assert.equal((await orch.request("msg.publish", { subject: "seat.be", body }))["ok"], true);
+    await ask("Before.");
+    await until(() => r.agent.told().length === 1, 60_000);
+    const instance = r.store.identities.seat("default", "be")?.instance?.instance as string;
+    const blocked = () => r.local.launcher?.replyBlocked("default", "be", instance);
+    r.store.cloudLines.setJoined(["default"]);
+    r.store.cloudLines.put({
+      ...{ line: "default", version: 1, retention_days: 14, rulesProblem: null },
+      ...{ rulesText: JSON.stringify({ version: 1 }), names: [], subscriptions: [] },
+      ...{ view: "owner" as const, owner: "corp:alice" },
+      collaborators: [{ user: "corp:bob", name: "Bob", prefix: "b-" }],
+    });
+    assert.equal(blocked(), "collaborators");
+    r.store.cloudLines.setJoined([]);
+    assert.equal(blocked(), null);
+    await ask("After.");
+    await until(() => r.agent.told().length === 2, 60_000).catch(() =>
+      assert.fail(`${JSON.stringify(r.agent.turns())}\n${r.logs.join("\n")}`),
+    );
+    const after = r.agent.turns().filter((x) => x.text.includes("After."));
+    assert.equal(after.length, 1);
+    assert.match(after[0]?.text ?? "", /nobody else takes part in line default any more/);
+    assert.equal(new Set(r.agent.turns().map((x) => x.session)).size, 1, "the same conversation");
+  });
+
   // Fails if what comes for a seat whose environment is not known at the moment is given to its
   // adapter, which cannot run it, and is told to have failed.
   it("after a restart with a config.json that is not valid: a message waits for it", async (t) => {

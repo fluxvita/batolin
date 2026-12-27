@@ -39,6 +39,8 @@ export interface SeatAccessOptions {
   platform?: NodeJS.Platform;
   /** One that was open is closed: other people are on its line now. */
   onClosed(l: SandboxedLaunch, why: ReplyBlocked): void;
+  /** Nobody else is on its line any more: from its next batch on it reaches batolin again. */
+  onReopened(l: SandboxedLaunch): void;
   /**
    * Whether seats of this host reach batolin is not what it was: its adapter, which starts a
    * session's next batch as it was told last, is to be told anew.
@@ -68,10 +70,14 @@ export function needsEndpoint(
 
 /**
  * Whether other people take part in a line: not in one only here, nor in one on the cloud that says
- * whose it is and has no collaborators. Null for one that does not say, as one not pulled yet.
+ * whose it is and has no collaborators. Null for one that does not say, as one not pulled yet, and
+ * for one that was on another cloud or hub, while this one has not said which lines it has here.
  */
-export function othersOn(lines: Pick<CloudLines, "isJoined" | "get">, line: string) {
-  if (!lines.isJoined(line)) return false;
+export function othersOn(
+  lines: Pick<CloudLines, "isJoined" | "isUnheard" | "get">,
+  line: string,
+): boolean | null {
+  if (!lines.isJoined(line)) return lines.isUnheard(line) ? null : false;
   if (lines.get(line)?.owner == null) return null;
   return shared({ lines: lines as CloudLines }, line);
 }
@@ -102,7 +108,7 @@ export class SeatAccess {
 
   /**
    * The endpoint of a launch, opened now unless it is; null when this seat has no use for one. One
-   * once refused stays so until the next launch, but where it was only not known who is there.
+   * once refused stays so until the next launch, but for who is on its line (recheck).
    */
   open(l: SandboxedLaunch): Access | null {
     if (!this.o.needs(l.kind, l.permission_mode)) return null;
@@ -146,16 +152,23 @@ export class SeatAccess {
   /**
    * The people on a line may have changed: what is open there and may not be is closed at once.
    * While it is not known who is there (a line joined, not pulled yet) nothing is said of it; one's
-   * own after all, there is an endpoint again from the next batch on.
+   * own after all, there is an endpoint again from the next batch on. The same once the others have
+   * left, and only when it is known that nobody else is there: until then it stays as it is.
    */
   recheck(line: string): void {
     const changed = new Set<string>();
     for (const k of this.known.values()) {
-      if (k.l.line !== line || (k.blocked !== null && !k.unsure)) continue;
+      if (k.l.line !== line) continue;
       const before = k.blocked;
+      if (before === "collaborators") {
+        if (this.o.others(line) !== false) continue;
+      } else if (before !== null && !k.unsure) continue;
       this.judge(k);
       if (k.blocked !== before) changed.add(k.l.kind);
-      if (k.blocked === null) continue;
+      if (k.blocked === null) {
+        if (before === "collaborators") this.o.onReopened(k.l);
+        continue;
+      }
       this.o.endpoints.stop(k.l.launch);
       if (!k.unsure && k.had) this.o.onClosed(k.l, k.blocked);
     }

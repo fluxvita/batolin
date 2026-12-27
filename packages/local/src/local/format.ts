@@ -820,6 +820,8 @@ export type Notice =
    * batolin (4.11, decision 0044). Who, and how it is allowed again, is for the person.
    */
   | { kind: "reply_closed"; seat: string; line: string }
+  /** Nobody else is on its line any more: its commands work again, from this batch on. */
+  | { kind: "reply_reopened"; seat: string; line: string }
   /** A session was taken for this seat (4.6, 4.13 as of !270): which seat it is now. */
   | ({ kind: "claimed"; seat: string; line: string } & ClaimedHow)
   /**
@@ -991,14 +993,21 @@ export function notice(
             : `it is not known whether message ${n.id}, tried once more, has reached seat ${n.recipient}; decide yourself whether to send it again\n`,
       };
     case "reply_closed":
+    case "reply_reopened":
       if (!isName(n.line)) throw new Error(`not a line name: ${n.line}`);
       return {
         subject: inbox,
         body:
-          `other people take part in line ${n.line} now. This session runs in a sandbox, and from ` +
-          "now on cannot reach batolin: messages still arrive, but batolin send, reply and every " +
-          "other batolin command fail. Do not look for another way to reach it. Say what you have " +
-          "to say in your answer here; your user decides whether to allow it again.\n",
+          n.kind === "reply_reopened"
+            ? `nobody else takes part in line ${n.line} any more: from now on your batolin commands ` +
+              "work again, and you can answer. What you could not send before did not go out.\n"
+            : `other people take part in line ${n.line} now. This session runs in a sandbox, and as ` +
+              "long as they do it cannot reach batolin: messages still arrive, but batolin send, " +
+              "reply and every other batolin command fail. Do not look for another way to reach it. " +
+              "Say what you have to say in your answer here; your user decides whether to allow it. " +
+              "Once nobody else is on the line you can answer again. If a later batch asks for a " +
+              "reply, try batolin reply once; if it fails, you still cannot: say it in your answer " +
+              "here.\n",
       };
     case "subscription_removed":
       if (!isPattern(n.pattern)) throw new Error(`not a pattern: ${n.pattern}`);

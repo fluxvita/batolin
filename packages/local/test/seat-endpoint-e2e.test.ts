@@ -284,7 +284,11 @@ test("a seat with its own way: a program that calls for an agent comes in by no 
 // Fails if the declaration, the launch and the endpoint do not come together: the session of a seat
 // batolin starts reaches it on the path the launch gave, the same at a later batch; and if somebody
 // joins the line, it still can. On another system than macOS none is opened (4.11).
-test("a seat batolin starts: its launch's endpoint, until somebody joins the line", async (t) => {
+//
+// Fails if, once they have left, the seat still cannot (#989), is not told, or can before it is known
+// that they have: another hub in the place of the one before says nothing of it until its list of
+// lines has come; or if what is sent on the line meanwhile goes to whoever is on it afterwards.
+test("a seat batolin starts: its launch's endpoint, but while others are on the line", async (t) => {
   const sb = new Sandbox(t);
   const start = { argv: ["x"], cwd: sb.home, prompt: "p", permission_mode: "look" };
   writeFileSync(
@@ -405,16 +409,63 @@ test("a seat batolin starts: its launch's endpoint, until somebody joins the lin
     events.map((e) => [e.type, e.line, e.seat, e.message]),
     [["degraded", "default", "coder", "collaborators"]],
   );
-  const queued = ok(await person.request("queue.list", { seat: "coder" })) as unknown as {
-    message: { body: string };
-  }[];
-  const notices = queued.map((q) => q.message.body).filter((b) => b.startsWith("other people"));
-  assert.equal(notices.length, 1);
+  const notices = async (begins: string) => {
+    const queued = ok(await person.request("queue.list", { seat: "coder" })) as unknown as {
+      message: { body: string };
+      mode: string;
+    }[];
+    return queued.filter((q) => q.message.body.startsWith(begins));
+  };
+  const [closed, ...more] = await notices("other people");
+  assert.equal(more.length, 0);
   assert.match(
-    notices[0] ?? "",
-    /^other people take part in line default now\. .*allow it again\.\n$/,
+    closed?.message.body ?? "",
+    /^other people take part in line default now\. .*try batolin reply once; if it fails, you still cannot: say it in your answer here\.\n$/,
   );
-  assert.doesNotMatch(notices[0] ?? "", /bob|batolin_socket|corp:/i);
+  assert.doesNotMatch(closed?.message.body ?? "", /bob|batolin_socket|corp:/i);
+
+  // Bob has left: from the next batch on it answers again, is told so, and that is in the run log.
+  pulled([]);
+  const [back, blocked] = await told();
+  assert.equal(blocked, null);
+  assert.equal(batch()?.seat_socket, back);
+  // A batch that ran on through all of it has the way it was begun with, which is gone.
+  assert.ok(back !== now && !existsSync(now));
+  assert.equal(local.launcher?.replyBlocked("default", "coder", instance), null);
+  const third = await RawConn.open(back as string);
+  t.after(() => third.close());
+  assert.equal(((await third.helloReply())["caller"] as { name: string }).name, "coder");
+  const reopened = () => store.events().filter((e) => e.type === "reply_reopened");
+  assert.deepEqual(
+    reopened().map((e) => [e.line, e.seat]),
+    [["default", "coder"]],
+  );
+  const [open, ...others] = await notices("nobody else");
+  assert.equal(others.length, 0);
+  assert.match(open?.message.body ?? "", /from now on your batolin commands work again/);
+  assert.notEqual(open?.mode, "now", "no batch of its own for it");
+  assert.notEqual(open?.mode, "turn");
+
+  // Bob is back, and this computer goes to another hub, which has not said which lines it has here.
+  const bob = [{ user: "corp:bob", name: "Bob", prefix: "b-" }];
+  pulled(bob);
+  await until(() => third.closed);
+  assert.deepEqual(await told(), [null, "collaborators"]);
+  store.cloudLines.claim("https://b.example", "dev-1");
+  store.cloudLines.setSelfUser("corp:alice");
+  assert.equal(local.launcher?.replyBlocked("default", "coder", instance), "collaborators");
+  // What is sent on the line now stays on this computer, whoever is on it next.
+  const { id } = ok(
+    await person.request("msg.publish", { subject: "seat.coder", body: "meanwhile" }),
+  ) as { id: string };
+  store.cloudLines.setJoined([]);
+  assert.equal((await told())[1], null, "it is this computer's alone");
+  assert.equal(reopened().length, 2);
+  store.cloudLines.setJoined(["default"]);
+  pulled(bob);
+  assert.ok(store.getMessage(id) !== null);
+  assert.deepEqual(store.cloudLines.outbox(), []);
+  assert.equal(local.launcher?.replyBlocked("default", "coder", instance), "collaborators");
 });
 
 // Fails if another seat's state is had one message at a time, or is marked as read by the refusal;
