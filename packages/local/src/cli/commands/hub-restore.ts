@@ -15,6 +15,7 @@ import { createConfirmKey, readConfirmKey } from "../../confirm-key.ts";
 import { deviceKey } from "../../device-key.ts";
 import { prepareHome, resolveHome } from "../../home.ts";
 import { LAN_NAME } from "../../hub/lan/account-name.ts";
+import { parseListen } from "../../hub/lan/addresses.ts";
 import { type Backup, BackupError, hubPutAside, openBackup } from "../../hub/lan/backup.ts";
 import { fingerprintOf } from "../../hub/lan/certificate.ts";
 import { type HubStatus, hubStatus, spawnHub } from "../../hub/lan/control.ts";
@@ -30,6 +31,7 @@ import { type RemovedUser, removedWith, type UserRemoveParams } from "../../hub/
 import { installRestored, RestoreError, restoreHub } from "../../hub/lan/restore.ts";
 import { listenProblemNow } from "../../local/hub-accept.ts";
 import { quoted } from "../../names.ts";
+import { BUSY_TIMEOUT_MS } from "../../sqlite.ts";
 import { readLine, yesNo } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { accountGoes } from "../confirm-page.ts";
@@ -133,7 +135,9 @@ async function restore(ctx: CommandContext, a: Asked): Promise<number> {
   const here = await hubStatus(dir);
   checkHere(home, dir, here, backup);
   const stale = values["stale"] === true;
-  if (!stale && restoredHere(home, dir, here, backup)) return await finish(ctx, home, dir);
+  if (!stale && restoredHere(home, dir, here, backup)) {
+    return await finish(ctx, home, dir, notDone(dir, backup, values));
+  }
   const { place, cloud } = memberOf(home, backup, stale);
   const devices = devicesOf(backup);
   const key = deviceKey(place);
@@ -284,10 +288,114 @@ function restoredHere(home: string, dir: string, here: HubStatus | null, backup:
   );
 }
 
-/** What restoredHere found is started; what was asked before it was cut short is done already. */
-async function finish(ctx: CommandContext, home: string, dir: string): Promise<number> {
+/** What an option asks for that the hub restored here has not: said, with the way to do it. */
+interface NotDone {
+  what: string;
+  option: string;
+  instead: string;
+}
+
+/**
+ * Which of the options given are not done in the hub in `dir`, restored from `backup`. All that a
+ * restore cut short was given are; but it may have been restored, and stopped, long ago, and this
+ * be somebody who has thought of one device more.
+ */
+export function notDone(dir: string, backup: Backup, values: Record<string, unknown>): NotDone[] {
+  const devices = devicesOf(backup);
+  const { admin, others } = accountsOf(backup);
+  const db = new DatabaseSync(join(dir, "control.db"), {
+    readOnly: true,
+    timeout: BUSY_TIMEOUT_MS,
+  });
+  const has = (sql: string, value: string) => db.prepare(sql).get(value) !== undefined;
+  try {
+    const revoked = (id: string, option: string): NotDone[] =>
+      has("SELECT 1 FROM devices WHERE id = ? AND revoked_at IS NOT NULL", id)
+        ? []
+        : [
+            {
+              what: `device ${quoted(devices.find((d) => d.id === id)?.name ?? id)} revoked`,
+              ...{ option, instead: "batolin device revoke <device>" },
+            },
+          ];
+    const removed = (name: string): NotDone[] => {
+      const { option, instead } = {
+        option: "--removed-user",
+        instead: "batolin hub user remove <name>",
+      };
+      if (has("SELECT 1 FROM lan_accounts WHERE name = ?", name)) {
+        return [{ what: `account lan:${name} removed`, option, instead }];
+      }
+      const kept = has("SELECT 1 FROM lan_kept_names WHERE stable = ?", `lan:${name}`);
+      // Its account went: whether its name can be given again is as `hub user remove` has it.
+      if (kept || others.some((a) => a.name === name)) return [];
+      // A name alone can be kept by a restore only.
+      return [{ what: `the name lan:${name} kept from others`, option, instead: "" }];
+    };
+    const hub = readHub(dir);
+    const at = values["listen"] as string | undefined;
+    const listens = (given: string): NotDone[] => {
+      const parsed = parseListen(given);
+      if (parsed === null) throw new UsageError(hubWords("en")("not_an_address", { given }));
+      const same =
+        parsed.address === hub?.file.listen.address &&
+        (!portGiven(given) || parsed.port === hub.file.port);
+      return same
+        ? []
+        : [
+            {
+              what: `listening on ${visible(given)}`,
+              ...{ option: "--listen", instead: `batolin hub start --listen ${visible(given)}` },
+            },
+          ];
+    };
+    return [
+      ...((values["revoke"] as string[] | undefined) ?? []).flatMap((g) =>
+        revoked(named(devices, g), "--revoke"),
+      ),
+      ...(values["old-computer"] === "lost" && devices.some((d) => d.id === backup.own)
+        ? revoked(backup.own as string, "--old-computer")
+        : []),
+      ...((values["removed-user"] as string[] | undefined) ?? []).flatMap((g) =>
+        removed(accountNamed(g, admin)),
+      ),
+      ...(at === undefined ? [] : listens(at)),
+    ];
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * What restoredHere found is started, when nothing that was asked for is missing in it; else
+ * refused with nothing changed, not left out without a word.
+ */
+async function finish(
+  ctx: CommandContext,
+  home: string,
+  dir: string,
+  missing: readonly NotDone[],
+): Promise<number> {
+  if (missing.length > 0) {
+    const each = (of: string[]) => [...new Set(of)].filter((x) => x !== "").join(", ");
+    const what = each(missing.map((m) => m.what));
+    const instead = each(
+      missing.map((m) => m.instead).filter((x) => !x.startsWith("batolin hub start")),
+    );
+    const listen = missing.find((m) => m.option === "--listen");
+    throw new AdvisedError(
+      "not_allowed",
+      `The hub was restored from this backup on this computer already, and ${what} ${missing.length === 1 ? "is" : "are"} not done in it: nothing was changed`,
+      [
+        `To start it as it is, run this again without ${each(missing.map((m) => m.option))}`,
+        ...(instead === "" ? [] : [`Once it runs: ${instead}`]),
+        ...(listen === undefined ? [] : [`To have it listen there: ${listen.instead}`]),
+        "To make it from the backup once more, losing what was changed since: --stale",
+      ],
+    );
+  }
   ctx.stderr.write(
-    "The hub was restored from this backup on this computer already, and does not run: it is started, as it is. To make it from the backup once more: --stale\n",
+    "The hub was restored from this backup on this computer already, and does not run: it is started, as it is, with what was changed since. To make it from the backup once more: --stale\n",
   );
   await startIt(ctx, home);
   const { file } = readHub(dir) as Hub;
@@ -485,6 +593,18 @@ interface RemovedSince {
   unknown: string[];
 }
 
+/** The account's name in `written`, that of one that can be removed. */
+function accountNamed(written: string, admin: string): string {
+  const name = written.replace(/^lan:/, "");
+  if (!LAN_NAME.test(name)) {
+    throw new UsageError(`${visible(written)} is not an account's name: nothing changed`);
+  }
+  if (name === admin) {
+    throw new UsageError(`lan:${name} is the administrator, who is not removed: nothing changed`);
+  }
+  return name;
+}
+
 /** The accounts the person removed since the backup: valid again in it, with their devices (0053). */
 async function removedSince(
   ctx: CommandContext,
@@ -495,16 +615,7 @@ async function removedSince(
   const { admin, others } = accountsOf(backup);
   const given = values["removed-user"] as string[] | undefined;
   const names = new Set<string>();
-  const byName = (written: string) => {
-    const name = written.replace(/^lan:/, "");
-    if (!LAN_NAME.test(name)) {
-      throw new UsageError(`${visible(written)} is not an account's name: nothing changed`);
-    }
-    if (name === admin) {
-      throw new UsageError(`lan:${name} is the administrator, who is not removed: nothing changed`);
-    }
-    names.add(name);
-  };
+  const byName = (written: string) => names.add(accountNamed(written, admin));
   if (given !== undefined) for (const g of given) byName(g);
   else if (others.length > 0) {
     if (!hubRestoreHooks.interactive(ctx)) {
