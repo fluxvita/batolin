@@ -157,6 +157,26 @@ class CdpSession {
     );
   }
 
+  /**
+   * Loads a page, `url` or the same one again, and waits until it is there: what is looked at next
+   * is never the page from before, which may well show what is waited for (#1017).
+   */
+  async load(url?: string): Promise<void> {
+    await this.eval("window.__pageBefore = true");
+    await (url === undefined ? this.send("Page.reload") : this.send("Page.navigate", { url }));
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline) {
+      const before = await this.eval<boolean>("window.__pageBefore === true").catch((e: Error) => {
+        // Asked of a page that went away before it answered: the new one is asked next.
+        if (/navigated or closed|context was destroyed/.test(e.message)) return true;
+        throw e;
+      });
+      if (!before) return;
+      await new Promise((r) => setTimeout(r, 70));
+    }
+    throw new Error(`the page was not loaded in time: ${url ?? "the same again"}`);
+  }
+
   /** Chooses a line, once it is listed: before that the choice is of nothing, and lost (#843). */
   async chooseLine(line: string): Promise<void> {
     const name = JSON.stringify(line);
@@ -2457,7 +2477,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
           };
         })();`,
       });
-      await cdp.send("Page.navigate", { url: `http://127.0.0.1:${demoPort}/` });
+      await cdp.load(`http://127.0.0.1:${demoPort}/`);
       await cdp.waitFor(
         'document.getElementById("status")?.classList.contains("on") && document.getElementById("line-select")?.options.length > 0',
       );
@@ -2517,7 +2537,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
           }));
         })();`,
       });
-      await cdp.send("Page.navigate", { url: `http://127.0.0.1:${demoPort}/` });
+      await cdp.load(`http://127.0.0.1:${demoPort}/`);
       await cdp.waitFor(
         'document.getElementById("status")?.classList.contains("on") && window.__local !== undefined',
       );
@@ -2623,7 +2643,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
           }));
         })();`,
       });
-      await cdp.send("Page.navigate", { url: `http://127.0.0.1:${demoPort}/` });
+      await cdp.load(`http://127.0.0.1:${demoPort}/`);
       await cdp.waitFor(
         'document.getElementById("status")?.classList.contains("on") && !document.getElementById("for-you-pill").hidden',
       );
@@ -3540,7 +3560,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
           };
         })();`,
       });
-      await cdp.send("Page.navigate", { url: `http://127.0.0.1:${demoPort}/` });
+      await cdp.load(`http://127.0.0.1:${demoPort}/`);
       await cdp.waitFor(
         'document.getElementById("status")?.classList.contains("on") && window.__logs780.length > 0',
       );
@@ -3819,7 +3839,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor(
         '!document.getElementById("tl-body").hidden && document.getElementById("timeline-dock").classList.contains("is-expanded")',
       );
-      await cdp.eval("location.reload()");
+      await cdp.load();
       await cdp.waitFor(
         'document.getElementById("status")?.classList.contains("on") && !document.getElementById("tl-body").hidden',
       );
@@ -3832,7 +3852,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       );
       await cdp.click("#tl-toggle-size");
       await cdp.waitFor('document.getElementById("tl-body").hidden === true');
-      await cdp.eval("location.reload()");
+      await cdp.load();
       await cdp.waitFor(
         'document.getElementById("status")?.classList.contains("on") && document.querySelectorAll("#territory-graph [data-seat]").length >= 1',
       );

@@ -248,14 +248,25 @@ export class LineRemovals {
 
   /**
    * The last version of `line` on the hub, when it is one that was shared from here and is not any
-   * more (CloudLines keeps it); null for a line that never was, or not known.
+   * more (CloudLines keeps it), at registration `hub`; null for a line that never was, or not known.
    */
-  formerVersion(line: string): number | null {
-    const r = this.db.prepare("SELECT version FROM former_lines WHERE line = ?").get(line) as
-      | { version: string | null }
-      | undefined;
+  formerVersion(line: string, hub = ""): number | null {
+    const r = this.db
+      .prepare("SELECT version FROM former_lines WHERE line = ? AND hub = ?")
+      .get(line, hub) as { version: string | null } | undefined;
     const v: unknown = r?.version == null ? null : JSON.parse(r.version);
     return typeof v === "number" ? v : null;
+  }
+
+  /**
+   * The registration `line` was last on, of those it is on no more: one shared at another since is
+   * that one's, and its line. Null: it was on none.
+   */
+  lastHubOf(line: string): string | null {
+    const r = this.db
+      .prepare("SELECT hub FROM former_lines WHERE line = ? ORDER BY seq DESC LIMIT 1")
+      .get(line) as { hub: string } | undefined;
+    return r?.hub ?? null;
   }
 
   /**

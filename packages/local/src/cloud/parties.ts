@@ -29,7 +29,7 @@ export function whose(o: PartyLookup, line: string, name: string): string | null
   const listed = cached.names.find((n) => n.name === name);
   if (listed?.user !== undefined) return listed.user === owner ? null : listed.user;
   if (o.here(line, name)) {
-    const self = o.lines.selfUser();
+    const self = o.lines.selfUserOn(line);
     if (self === null) return undefined;
     return self === owner ? null : self;
   }
