@@ -9,6 +9,9 @@ export const en = {
   comes_back: "; the earliest of them comes back at {time}, the others after it",
 
   covered: "is not started: {why}",
+  // The program of a seat's host is not here (4.14 `no_adapter` with its `command`).
+  no_program:
+    "{command} was not found on this computer, so its messages wait. Install it, then run batolin start in a terminal that has it",
   no_code: "no code",
   // A seat blocked on a turn that a host error ended, by its class (4.16).
   turn_account: "its last turn stopped: its account or key was not accepted",
@@ -25,6 +28,11 @@ export const en = {
     "OpenCode is logged in to an OpenCode account, which brings settings of its own, so this seat is not started. Log out: opencode auth logout opencode (your own OpenCode is logged out too). Then log in with a provider's key: opencode auth login opencode-go",
   opencode_server:
     "OpenCode is logged in to {server}, which brings settings of its own, so this seat is not started. Log out of it in OpenCode (yours is logged out too), and log in with a provider's key",
+  // As every adapter gives it (adapters/start-error.ts), word for word.
+  no_directory: "its directory {dir} does not exist",
+  // As the OpenCode adapter gives them (adapters/opencode/prepare.ts), word for word.
+  program_not_there: "its program {exe} is not there",
+  program_does_not_run: "its program {exe} does not run: {exe} --version in a terminal shows why",
   start_backoff:
     "could not be started at {at} ({why}); it is tried again at {time}, or now with {command}",
   start_on_message:
@@ -54,7 +62,7 @@ export const en = {
   fix_declared: "take that out of config.json to let it answer",
   why_collaborators: "other people take part in its line",
   fix_collaborators:
-    'set start.options.batolin_socket to "allow" in config.json if its session, which can read your files, may send to them',
+    'it can answer again by itself once they have all left. For it to answer while they are there: set start.options.batolin_socket to "allow" in config.json, if its session, which can read your files, may send to them',
   why_line_pending: "who takes part in its line is not known yet",
   fix_line_pending: "it can answer again once the line has been read from its cloud or hub",
   why_platform: "its host's sandbox is let through on macOS only so far",
@@ -74,6 +82,12 @@ export const en = {
   host_read_only_long:
     "{where} could not change files in its last {batches} batches, and runs read-only for now: its directory is too large to be checked in time. If it stays so, give it a smaller one (start.cwd)",
 
+  off_line:
+    "you take part in the line {line} of {user} no more, since {time}. What is on this computer stays, as a line of its own: batolin line remove {line} clears it, batolin line keep {line} keeps it and says no more",
+  not_taken:
+    "{hub} no longer takes this computer: it was revoked, or its account was removed. What is on this computer stays; it exchanges nothing with other computers. To join anew: batolin doctor tells how",
+  gone_with_owner:
+    "the line {line} is gone from the hub: its owner {owner} was removed by the hub's administrator. What is on this computer stays, as a line of its own: batolin line remove {line} clears it, batolin line keep {line} keeps it and says no more",
   gone_by_owner:
     "line {line} was removed by its owner; what is on this computer stays, as a line of its own: batolin line remove {line} clears it, batolin line keep {line} keeps it and says no more",
   clears_by:
@@ -195,6 +209,9 @@ export const en = {
     "this computer's hub waits for your answer, it goes on meanwhile, and does not start again before you answer: another hub was made with its key, by you or by somebody else. Run batolin hub superseded in your own terminal",
   hub_waits_there:
     "the LAN hub at {hub} waits for its person's answer and takes nothing until then: another hub was made with its key. On the hub's computer: batolin hub superseded",
+
+  invites_you:
+    "{who} invites you to the line {line}, until {time}: batolin invite accept {line} (it says what that means first), or batolin invite decline {line}",
 } as const;
 
 export const zh: Chinese<typeof en> = {
@@ -203,6 +220,10 @@ export const zh: Chinese<typeof en> = {
   comes_back: ["29d76cfa", "；最早的一次在 {time} 恢复，其余的在它之后"],
 
   covered: ["69067928", "没有启动：{why}"],
+  no_program: [
+    "88832a2f",
+    "这台电脑上没找到 {command}，消息先等着。装好它，再在用得了它的终端里执行一次 batolin start",
+  ],
   no_code: ["c08cc470", "没有错误码"],
   turn_account: ["8f21b6ca", "上一轮没做完：账号或密钥没有被接受"],
   turn_quota: ["b0b74f63", "上一轮没做完：账号的额度用完了"],
@@ -222,6 +243,12 @@ export const zh: Chinese<typeof en> = {
   opencode_server: [
     "a0993b38",
     "OpenCode 登录着 {server}，它会带来自己的设置，所以不启动这个席位。先在 OpenCode 里退出它（你自己平时用的 OpenCode 也会退出），再用模型服务的 key 登录",
+  ],
+  no_directory: ["ca7a5faa", "它的目录 {dir} 不存在"],
+  program_not_there: ["5eabf170", "它的程序 {exe} 不在那里"],
+  program_does_not_run: [
+    "89eebdd7",
+    "它的程序 {exe} 跑不起来。在终端里执行 {exe} --version，看是什么原因",
   ],
   start_backoff: ["841c1cbe", "{at} 没能启动（{why}）；{time} 再试，想现在就试：{command}"],
   start_on_message: [
@@ -261,8 +288,8 @@ export const zh: Chinese<typeof en> = {
   fix_declared: ["4c3597c6", "要让它能回，从 config.json 里去掉这一项"],
   why_collaborators: ["473da8c1", "它的 line 有别人参加"],
   fix_collaborators: [
-    "6bae33ea",
-    '设了之后，它就能给那些人发消息，而它的会话读得到你的文件。你同意，才在 config.json 里把 start.options.batolin_socket 设成 "allow"',
+    "c19686a5",
+    '他们都走了，它自己就又能回。要在他们还在的时候就能回，得在 config.json 里把 start.options.batolin_socket 设成 "allow"：那样它就能给那些人发消息，而它的会话读得到你的文件，你同意才设',
   ],
   why_line_pending: ["1d9a2993", "还不知道它的 line 有谁参加"],
   fix_line_pending: ["09d41177", "从云端或中枢读到这条 line 之后就能回了"],
@@ -289,6 +316,18 @@ export const zh: Chinese<typeof en> = {
     "{where} 最近 {batches} 批都改不了文件，现在按只读在跑：目录太大，没来得及核对完。一直这样的话，给它换一个小一点的目录（start.cwd）",
   ],
 
+  off_line: [
+    "51f5fa31",
+    "从 {time} 起，你不再参加 {user} 的 line {line}。这台电脑上的都留着，成了它自己的一条 line：batolin line remove {line} 清掉，batolin line keep {line} 留着、不再提",
+  ],
+  not_taken: [
+    "2ea08365",
+    "{hub}不再接受这台电脑：它被吊销了，或者账号被删掉了。这台电脑上的都还在，只是不再和别的电脑相通。要重新加入，看 batolin doctor 怎么说",
+  ],
+  gone_with_owner: [
+    "1cc15f36",
+    "中枢上已经没有 line {line} 了：它的所有者 {owner} 被中枢的管理员删掉了。这台电脑上的内容还在，成了只在这里的一条 line。清掉：batolin line remove {line}；留着、不再提醒：batolin line keep {line}",
+  ],
   gone_by_owner: [
     "5768b056",
     "所有者删除了 line {line}。这台电脑上的内容还在，成了只在这里的一条 line。清掉：batolin line remove {line}；留着、不再提醒：batolin line keep {line}",
@@ -447,6 +486,11 @@ export const zh: Chinese<typeof en> = {
   hub_waits_there: [
     "cc810891",
     "{hub} 上的局域网中枢在等它的主人回答，回答之前什么都不收：有人用它的钥匙另做了一个中枢。到中枢那台电脑上执行：batolin hub superseded",
+  ],
+
+  invites_you: [
+    "ec756ebe",
+    "{who} 邀请你参加 line {line}，{time} 之前有效。接受用 batolin invite accept {line}（会先说明接受意味着什么），谢绝用 batolin invite decline {line}",
   ],
 };
 

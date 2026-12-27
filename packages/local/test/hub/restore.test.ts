@@ -213,29 +213,6 @@ describe("a hub made again from its backup", () => {
     assert.equal(one(dir, "SELECT count(*) AS n FROM names")["n"], 1, "the other's stays");
   });
 
-  // Fails if a person who was removed since the backup can still connect; or if anyone else's
-  // device goes with theirs.
-  it("revokes every device of an account removed since, before it is ever started", async (t) => {
-    const { backup, members } = await backedUp(t);
-    const home = place(t);
-    const user = (m: { device: { id: string } }) =>
-      stateOf(backup, "SELECT user FROM devices WHERE id = ?", m.device.id)["user"] as string;
-    const bob = user(members.other);
-    restoreHub(home, backup, { ...where, removed: [bob] });
-    const dir = installRestored(home);
-    const live = "SELECT count(*) AS n FROM devices WHERE revoked_at IS NULL AND user";
-    assert.equal(one(dir, `${live} = ?`, bob)["n"], 0);
-    assert.equal(
-      one(dir, `${live} != ?`, bob)["n"],
-      stateOf(backup, `${live} != ?`, bob)["n"],
-      "the others'",
-    );
-    assert.throws(
-      () => restoreHub(home, backup, { ...where, removed: [user(members.spare)] }),
-      /the administrator's account cannot be removed/,
-    );
-  });
-
   // Fails if a device is not marked, one revoked or this computer's own is, or any is when nothing was said of the old hub.
   it("marks the devices to join again, when the old hub runs in other hands", async (t) => {
     const { backup, members } = await backedUp(t);

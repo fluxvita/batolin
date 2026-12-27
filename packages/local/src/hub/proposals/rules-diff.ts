@@ -4,7 +4,9 @@
 // changes show only in the full texts). Privileges are read broadly, "changed means listed":
 // any change to devices, sources, star, manage or seats; names gaining an entry or losing the
 // key; a limit above what was in effect (an absent one at its initial value) or a limit removed;
-// any change to grants (by user) or open (by entry), each with the users it is about.
+// any change to grants (by user), or an entry of open added, each with the users it is about.
+// Entries of open add up (4.15): one that is only taken out leaves fewer seats that can be reached,
+// and is with the rest; where another is added between the same two, it is a change, both listed.
 // Pure: no database, no HTML.
 
 import { INITIAL_LIMITS, type LimitName } from "@fluxvita/batolin-protocol/rules.ts";
@@ -122,9 +124,11 @@ export function rulesChanges(previous: string, next: string): RulesChanges {
   const ob = (before["open"] as Opening[] | undefined) ?? [];
   const oa = (after["open"] as Opening[] | undefined) ?? [];
   const sides = (o: Opening) => [o.from.user ?? null, o.to.user ?? null];
+  const opened = oa.filter((o) => !ob.some((x) => same(x, o)));
   for (const o of ob) {
     if (!oa.some((x) => same(x, o))) {
-      raising.push({
+      const changed = opened.some((x) => same(sides(x), sides(o)));
+      (changed ? raising : other).push({
         key: "open",
         users: sides(o),
         change: "opening_removed",
@@ -134,17 +138,15 @@ export function rulesChanges(previous: string, next: string): RulesChanges {
       });
     }
   }
-  for (const o of oa) {
-    if (!ob.some((x) => same(x, o))) {
-      raising.push({
-        key: "open",
-        users: sides(o),
-        change: "opening_added",
-        what: "an opening added",
-        before: undefined,
-        after: o,
-      });
-    }
+  for (const o of opened) {
+    raising.push({
+      key: "open",
+      users: sides(o),
+      change: "opening_added",
+      what: "an opening added",
+      before: undefined,
+      after: o,
+    });
   }
 
   // names: a new entry, or the key gone (any name again), may let more in.

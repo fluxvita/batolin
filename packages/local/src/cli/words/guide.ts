@@ -8,8 +8,7 @@ export const en = {
   for_session: "For an agent in a session: batolin guide --for-session{more}",
   no_arguments: "takes no arguments",
   no_host: "no guide for host {host}; there is one for: {hosts}",
-  page: `batolin lets your agent sessions hand work to each other. Each one that takes part is a seat, with
-a name; a group of seats is a line.
+  page: `batolin lets your agent sessions hand work to each other. Each one that takes part is a seat, with a name; a group of seats is a line.
 
 Begin
   btl start                     connects your accounts; run it again after each upgrade
@@ -17,8 +16,7 @@ Begin
 
 See what they are doing
   btl status                    who is there, and what each is doing
-  btl ui                        the same in a browser; write to them there, and read what they
-                                wrote to you
+  btl ui                        the same in a browser; write to them there, and read what they wrote to you
   btl log                       how far each message has got
 
 When something is not right
@@ -31,8 +29,7 @@ Several computers
   btl start --several
 
 When you no longer want it
-  btl uninstall                 takes out what it put into your hosts, and stops it, with the
-                                sessions it started
+  btl uninstall                 takes out what it put into your hosts, and stops it, with the sessions it started
 
 By host: how to take it in, what you will be asked, what it costs
   btl guide --host claude       also agy, dsh, codex, opencode
@@ -46,7 +43,7 @@ export const zh: Chinese<typeof en> = {
   no_arguments: ["7c312e47", "不带参数"],
   no_host: ["2efe152a", "没有宿主 {host} 的说明；有的是：{hosts}"],
   page: [
-    "f343a4ff",
+    "eec55106",
     `batolin 让你的几个 Agent 会话互相派活。每个参加的会话是一个席位，有自己的名字；一组席位叫一条 line。
 
 开始用

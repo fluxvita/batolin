@@ -115,12 +115,24 @@ export interface SeatStateNotice {
   launcher: LauncherView | null;
 }
 
+/**
+ * One that queue.drop took out. `sender`: the seat to be told of it, when there is one; `told`:
+ * whether it was, or knows already; not when it is on another computer.
+ */
+export interface Dropped {
+  id: string;
+  sender: string | null;
+  told: boolean;
+}
+
 export interface MessagesOptions {
   /** The seat a connection's session is still named for, and is not (Adapters.wasSeat). */
   wasSeat?: (conn: Conn) => WasSeat | null;
   /** What this device is joined to, as a person is told (deployment.ts); absent: the cloud. */
   upstream?: () => Upstream;
   store: Store;
+  /** Whose `line` was, which this user is no longer on (5.0); null for any other. */
+  leftLine?: (line: string) => string | null;
   rules: RulesSource;
   /** Whether a seat is declared in the local configuration (4.1: such a name exists). */
   policy: Pick<NamePolicy, "isDeclared">;
@@ -554,7 +566,10 @@ export class Messages {
       !underHold &&
       (relay === null || relay.holds(line, inbox) || !relay.named(line, inbox))
     ) {
-      throw new ProtocolError("unknown_name", `there is no seat ${inbox} on line ${line}`);
+      const owner = this.o.leftLine?.(line) ?? null;
+      const why =
+        owner === null ? "" : `: this computer takes part in the line of ${owner} no more`;
+      throw new ProtocolError("unknown_name", `there is no seat ${inbox} on line ${line}${why}`);
     }
     // A hub of an earlier batolin takes neither (0042): a person is told now, and a seat's answer
     // stays here, where its person may read it. Not connected, it is not known: kept, and the
@@ -1283,6 +1298,12 @@ export class Messages {
     this.sendNotice(line, rules, { kind: "reply_closed", seat, line });
   }
 
+  /** Nobody else is on its line any more: told with the first batch that can answer (4.11). */
+  replyReopenedNotice(line: string, seat: string): void {
+    const rules = this.o.rules.rules(line).rules ?? DEFAULT_RULES;
+    this.sendNotice(line, rules, { kind: "reply_reopened", seat, line });
+  }
+
   /**
    * A seat's state changed (4.7): a `$sys.seat.<seat>` notice to the seats whose subscriptions
    * the rules let it reach (`to`: only these, for a new subscriber's current value). Not limited
@@ -1469,6 +1490,41 @@ export class Messages {
       told.push(seat);
     }
     return told;
+  }
+
+  /**
+   * A person took `rows` out of the queue of `seat` (queue.drop, 4.14), in the caller's transaction:
+   * their senders here are told, unless they know already that it is not delivered; those to wake
+   * after the commit. One on another computer cannot be: the hub has forgotten the message by then.
+   */
+  takenOut(
+    line: string,
+    seat: string,
+    rows: readonly Delivery[],
+  ): { dropped: Dropped[]; told: string[] } {
+    const waited = this.finish?.ended(
+      line,
+      rows.map((d) => ({ id: d.messageId, how: "dropped" as const })),
+    );
+    const told = [...(waited?.told ?? [])];
+    const dropped = rows.map((d): Dropped => {
+      const id = d.messageId;
+      const from = this.o.store.getMessage(id)?.from;
+      const here = from?.kind === "seat" && this.seatExists(line, from.name);
+      const names = this.o.store.cloudLines.get(line)?.names ?? [];
+      const there = (name: string) => names.some((n) => n.kind === "seat" && n.name === name);
+      // Its own, or of a seat that is no more: nobody is left to be told.
+      if (from?.kind !== "seat" || from.name === seat || !(here || there(from.name)))
+        return { id, sender: null, told: false };
+      const to = waited?.ids.has(id) === true ? null : this.senderHere(line, id, seat);
+      if (to !== null && !knownUndelivered(d)) {
+        const its = { kind: "message_rejected", id, reason: "dropped", recipient: seat } as const;
+        this.noticeInTransaction(line, { ...its, seat: to });
+        told.push(to);
+      }
+      return { id, sender: from.name, told: here };
+    });
+    return { dropped, told };
   }
 
   /**

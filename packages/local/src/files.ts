@@ -24,8 +24,10 @@ import { UnsafeHomeError } from "./home.ts";
 /** A file in the data directory fails the open check. */
 export class UnsafeFileError extends UnsafeHomeError {}
 
-/** The open check's failure for a file with more than one hard link. */
+/** The open check's failure for a file with more than one hard link, or with none left. */
 export class HardLinkedError extends UnsafeFileError {}
+
+type StatFd = (fd: number) => Stats;
 
 const { O_APPEND, O_CREAT, O_EXCL, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_WRONLY } = constants;
 
@@ -39,12 +41,15 @@ const { O_APPEND, O_CREAT, O_EXCL, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_WRONLY } 
  * the whole event loop) until someone opens its other end. Non-blocking, the open returns at
  * once (or fails with ENXIO for writing with no reader) and the FIFO is refused as not a
  * regular file. The flag changes nothing for regular files.
+ *
+ * `links`: the numbers of hard links taken, for readOwnFile. `stat` is replaceable for tests.
  */
 export function openOwnFile(
   path: string,
   flags: number,
   mode = 0o600,
   euid: number = process.geteuid?.() ?? -1,
+  { links = [1], stat = fstatSync }: { links?: readonly number[]; stat?: StatFd } = {},
 ): number {
   let fd: number;
   try {
@@ -58,12 +63,12 @@ export function openOwnFile(
     throw err;
   }
   try {
-    const st = fstatSync(fd);
+    const st = stat(fd);
     if (!st.isFile()) throw new UnsafeFileError(`${path} is not a regular file`);
     if (st.uid !== euid) {
       throw new UnsafeFileError(`${path} is owned by uid ${st.uid}, not by uid ${euid}`);
     }
-    if (st.nlink !== 1) {
+    if (!links.includes(st.nlink)) {
       throw new HardLinkedError(`${path} has ${st.nlink} hard links; expected 1`);
     }
   } catch (err) {
@@ -73,7 +78,7 @@ export function openOwnFile(
   return fd;
 }
 
-/** How many times, and how far apart, a read is tried again over a second hard link. */
+/** How many times, and how far apart, a read is tried again over a second hard link, or none. */
 const LINKED_TRIES = 5;
 const LINKED_WAIT_MS = 5;
 
@@ -81,12 +86,18 @@ const LINKED_WAIT_MS = 5;
  * Contents of an existing own file; null if it does not exist. A file put in place by linking
  * a temporary one (created whole, never seen half written) has two links until the temporary
  * name goes: a read then is tried again a few times before it is refused.
+ *
+ * One with no link left is being removed or replaced this moment (Linux opens it by its name until
+ * that is done): tried again too, for what comes after it. If it still is there, what it holds is
+ * given, as a read just before would have: it has no other name somebody else could hold, and to
+ * say it does not exist may be wrong, and have a key made anew.
  */
-export function readOwnFile(path: string): string | null {
+export function readOwnFile(path: string, stat: StatFd = fstatSync): string | null {
   let fd: number;
   for (let tries = 1; ; tries++) {
     try {
-      fd = openOwnFile(path, O_RDONLY);
+      const links = tries < LINKED_TRIES ? [1] : [0, 1];
+      fd = openOwnFile(path, O_RDONLY, undefined, undefined, { links, stat });
       break;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;

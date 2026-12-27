@@ -16,6 +16,7 @@ import type { CloudStatus, ConnectResult } from "../cloud/cloud-link.ts";
 import type { Upstream } from "../cloud/deployment.ts";
 import type { Registering } from "../cloud/existing.ts";
 import { isUnknownUser } from "../cloud/parties.ts";
+import type { WaitingInvite, WaitingOpening } from "../cloud/waiting-invites.ts";
 import { type Config, checkAgainstAdapter } from "../protocol/config.ts";
 import type { AdapterDeclaration } from "../protocol/hello.ts";
 import { compareVersions } from "../semver.ts";
@@ -32,7 +33,9 @@ import type { ResidentProcess } from "./resident.ts";
 import type { RulesStore } from "./rules-store.ts";
 import { type SessionOf, setupCaller } from "./setup.ts";
 import type { ForYou } from "./store/for-person.ts";
-import type { EndingLine, RemovalStep } from "./store/line-removals.ts";
+import type { EndingLine, LeftLine, RemovalStep } from "./store/line-removals.ts";
+import type { NotDelivered } from "./store/not-delivered.ts";
+import type { NotCleared } from "./store/start-values.ts";
 import type { RunEvent } from "./store/store.ts";
 import type { UndeclaredSeat } from "./undeclared.ts";
 import type { WildcardStatus } from "./wildcard.ts";
@@ -90,12 +93,22 @@ export interface LocalStatus {
   joins_refused?: JoinRefused[];
   /** Operators only: lines removed on another of the user's computers, still here (5.0). */
   ending_lines?: EndingLine[];
+  /** Operators only: another person's lines this user is no longer on, still here (5.0). */
+  left_lines?: LeftLine[];
   /** Seats gone from config.json by hand, still here for a while (4.8). */
   undeclared_seats?: UndeclaredSeat[];
+  /** Why the store still has values of start.env that older versions kept (4.8); null: it has none. */
+  old_values?: NotCleared | null;
   /** Operators only: removals that stopped, after which step and why (4.13; doctor). */
   stopped_removals?: { line: string; after: RemovalStep; why: string }[];
   /** Operators only: what the seats wrote to the person here (4.13, 0055): unread; waiting. */
   for_you?: ForYou;
+  /** Operators only: what the person here wrote that did not get to a session, for a day (4.13). */
+  not_delivered?: { count: number; messages: NotDelivered[] };
+  /** Operators only: the invitations that wait for the person, on a LAN hub (5.11 "邀请"). */
+  invites?: WaitingInvite[];
+  /** Operators only: what an invitation opens, waiting for its owner to say whose computer it is. */
+  openings?: WaitingOpening[];
   unclaimed_names?: UnclaimedName[];
   /** Operators only: batolin's plugins as the hosts' processes that run have them loaded (4.14). */
   host_plugins?: (HostPlugin & { host: string })[];

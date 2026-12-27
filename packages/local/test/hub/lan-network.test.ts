@@ -83,7 +83,7 @@ describe("several computers of a LAN network on one machine (#188's helper)", ()
     ];
     /** What `c` is told of since it was last asked: each of `names` that comes up. */
     const told = async (c: Computer, names: string[]) => {
-      const { stderr } = await c.cli(["log", "--json"]);
+      const { stderr } = await c.cli(["log", "--json"], { terminal: true });
       return names.filter((x) => stderr.includes(`“${x}”`));
     };
     /** Whether it comes up within a while. Asked no more once it has: each is shown once. */

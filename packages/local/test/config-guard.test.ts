@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
-import { modeInArgvChecks } from "../src/cli/commands/doctor.ts";
+import { keyInEnvChecks, modeInArgvChecks } from "../src/cli/commands/doctor.ts";
 import { startCommand } from "../src/cli/commands/start.ts";
 import { SetupRecorder } from "../src/cli/setup-run.ts";
 import { RequestError } from "../src/client.ts";
@@ -446,4 +446,46 @@ describe("the seven requests that change batolin's configuration (4.13)", () => 
       [],
     );
   });
+});
+
+// Fails if a key in a seat's start.env is not told of, or its value is; or if a variable that only
+// counts tokens, or names a file, is taken for one.
+it("doctor: a key written into a seat's start.env, by its name; its value never shown", () => {
+  const start = (env: Record<string, string>) => ({ argv: ["dsh"], cwd: "/w", env });
+  const seat = (env: Record<string, string>) => ({
+    ...{ line: "default", name: "dev", kind: "dsh", start: start(env) },
+  });
+  const found = (env: Record<string, string>) =>
+    keyInEnvChecks("en", { seats: [seat(env)], wildcards: [] });
+  for (const name of [
+    ...["DEEPSEEK_API_KEY", "ANTHROPIC_AUTH_TOKEN", "SECRET", "db_password", "MY_APIKEY"],
+    ...["AWS_SECRET_ACCESS_KEY", "TOKEN_FOR_CI"],
+  ]) {
+    const [one, ...more] = found({ [name]: "value-of-it", HTTPS_PROXY: "http://192.0.2.1" });
+    assert.deepEqual([one?.level, one?.code, one?.host], ["warning", "key_in_env", "dsh"], name);
+    assert.ok(one?.message.includes(`has ${name} written`), one?.message);
+    assert.ok(!one?.message.includes("value-of-it"));
+    assert.deepEqual(more, []);
+  }
+  for (const env of [
+    { MAX_OUTPUT_TOKENS: "8000" },
+    { SSH_KEY_PATH: "/k" },
+    { AWS_ACCESS_KEY_ID: "x" },
+    { API_KEY: "" },
+    { MONKEY: "x", KEYBOARD: "us" },
+    { SSH_PUBLIC_KEY: "x" },
+    {},
+  ])
+    assert.deepEqual(found(env as Record<string, string>), [], JSON.stringify(env));
+
+  // Two in one finding; a wildcard's, by its prefix; a seat that names no start has none.
+  assert.match(
+    found({ A_KEY: "1", B_TOKEN: "2" })[0]?.message ?? "",
+    /has A_KEY(?:,| and) B_TOKEN /,
+  );
+  const wild = { line: "team", prefix: "qa", kind: "dsh", start: start({ A_KEY: "1" }) };
+  const bare = { line: "default", name: "own", kind: "dsh", start: null };
+  const both = keyInEnvChecks("zh", { seats: [bare], wildcards: [wild] });
+  assert.equal(both.length, 1);
+  assert.match(both[0]?.message ?? "", /qa….*A_KEY.*start\.env_pass/);
 });

@@ -13,7 +13,7 @@
 
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { ENTERED_MAX } from "../markers.ts";
-import { type Capabilities, parseCapabilityParts } from "../protocol/hello.ts";
+import { type Capabilities, parseCapabilityParts, perBatch } from "../protocol/hello.ts";
 import type { AdapterDeclarations } from "./adapter-declarations.ts";
 import type { RequestContext } from "./connections.ts";
 import type { RawSignals } from "./signals.ts";
@@ -469,6 +469,12 @@ export class States {
     const t = this.track(line, seat, instance);
     if (kind === "adapter") {
       const o = observedAdapter(observed);
+      // Before an older report is dropped: what it says of the credential stays true (4.11).
+      const ref = optionalText(p["credential_ref"], "credential_ref");
+      if (ref !== null) {
+        const done = o.turnEnd !== null && o.turnEnd.error === null;
+        store.identities.credentialUsed(line, seat, ref, done);
+      }
       // An older report of the adapter's is dropped, whatever it holds; one with the same seq is
       // taken (4.11: two changes seen within one ms, the later one counts).
       if (t.adapterSeq !== null && seq < t.adapterSeq) return null;
@@ -581,6 +587,8 @@ export class States {
     if (Object.keys(reported).length > 0) {
       this.o.store.identities.setReported(instance.seq, reported);
     }
+    // Judged so by an earlier version, before this one knew the host (adapters.ts clears it).
+    if (t.skipsConfirmation && this.perBatch(t.seq)) t.skipsConfirmation = false;
     if (part.push !== undefined && t.skipsConfirmation) part.push = [];
     this.o.store.identities.updateCapabilities(instance.seq, part);
   }
@@ -850,14 +858,20 @@ export class States {
 
   /**
    * Once judged to skip confirmation, push is dropped and stays off (4.11, 4.14); the run log
-   * says on what grounds (a `degraded` reason of 4.14).
+   * says on what grounds (a `degraded` reason of 4.14). Not of a host whose batches each go to a
+   * process of their own: nothing holds those for a person to approve.
    */
   private skipConfirmation(t: Tracked, reason: SkipReason): void {
-    if (t.skipsConfirmation) return;
+    if (t.skipsConfirmation || this.perBatch(t.seq)) return;
     t.skipsConfirmation = true;
     this.o.store.identities.setSkipsConfirmation(t.seq, reason);
     this.o.store.identities.updateCapabilities(t.seq, { push: [] });
     this.record({ type: "degraded", line: t.line, seat: t.seat, reason });
+  }
+
+  private perBatch(seq: number): boolean {
+    const host = this.o.store.identities.instance(seq)?.host ?? null;
+    return host !== null && perBatch(this.o.declarations.get(host));
   }
 
   // ---- tracking ----

@@ -6,8 +6,12 @@
 import assert from "node:assert/strict";
 import { PassThrough, Readable } from "node:stream";
 import { describe, it, type TestContext } from "node:test";
+import type { CommandContext } from "../src/cli/command.ts";
 import { EXIT } from "../src/cli/command.ts";
 import { main } from "../src/cli/main.ts";
+import { seatHere } from "../src/cli/no-seat.ts";
+import { queueWords } from "../src/cli/words/queue.ts";
+import { type Client, RequestError } from "../src/client.ts";
 import { assertNotRoot, until } from "./helpers.ts";
 import { GH, world } from "./world.ts";
 
@@ -57,6 +61,8 @@ async function setup(t: TestContext) {
   });
   return { w, operator, dev: as("seat", "dev"), gh: as("source", "gh") };
 }
+
+const EN = { say: queueWords("en"), language: "en" } as const;
 
 describe("batolin sub add / sub ls / sub rm", () => {
   // Fails if the subject or --fallback is not passed, the table or --json is wrong, or removing
@@ -228,6 +234,91 @@ describe("batolin msg recent / queue", () => {
     assert.equal(json[0].message.id, id);
     assert.ok(typeof json[0].stage === "string");
     assert.equal((await cli(["queue"], operator)).code, EXIT.usage);
+  });
+
+  // Fails if a seat that is not there is said to have no messages; if the line it is on is not told
+  // to a person, or is to a session; if a source passes for a seat; or if one that is there, with
+  // nothing waiting, is said not to be.
+  it("queue of a seat that is not there: said so, and where it is", async (t) => {
+    const { w, operator, dev } = await setup(t);
+    const none = { host: null, sessionId: null, hostPid: null, hostStart: null };
+    const caps = { push: [], take: [], confirms: false };
+    for (const line of ["team", "ops"])
+      w.store.identities.newInstance(line, "fe", "operator", caps, none);
+    const empty = await cli(["queue", "dev"], operator);
+    assert.deepEqual([empty.code, empty.stdout], [EXIT.ok, "line default\nno messages\n"]);
+    const there = await cli(["queue", "team:fe"], operator);
+    assert.deepEqual([there.code, there.stdout], [EXIT.ok, "line team\nno messages\n"]);
+
+    const other = await cli(["queue", "fe"], operator);
+    assert.deepEqual([other.code, other.stdout], [EXIT.error, ""]);
+    assert.match(
+      other.stderr,
+      /not_found: there is no seat "fe" on line default; there is one on ops, team: batolin queue ops:fe, or batolin queue team:fe$/m,
+    );
+    const nowhere = await cli(["queue", "team:web", "--json"], operator);
+    assert.equal(nowhere.code, EXIT.error);
+    assert.deepEqual(JSON.parse(nowhere.stdout), {
+      error: {
+        code: "not_found",
+        message: 'there is no seat "web" on line team: batolin status team shows those there are',
+      },
+    });
+    const session = await cli(["queue", "fe"], dev);
+    assert.equal(session.code, EXIT.error);
+    assert.match(session.stderr, /there is no seat "fe" on line default$/m);
+    assert.match((await cli(["queue", "gh"], operator)).stderr, /there is no seat "gh" on line/);
+    const two = await cli(["queue", "team:fe", "--line", "ops"], operator);
+    assert.equal(two.code, EXIT.usage);
+    assert.match(two.stderr, /team:fe is given, and --line ops/);
+  });
+
+  // Fails if another line that cannot be asked takes the place of the answer; or if this one's own
+  // failure is passed over.
+  it("queue of a seat that is not there: another line does not answer", async () => {
+    const client = (line: string, status: () => unknown) =>
+      ({
+        caller: { kind: "operator", line },
+        request: async (op: string) =>
+          op === "line.list" ? ["ops", "team"].map((l) => ({ line: l, seats: 1 })) : status(),
+      }) as unknown as Client;
+    const refuse = (code: string) => () => {
+      throw new RequestError({ code, message: code });
+    };
+    const others: Record<string, Client> = {
+      ops: client("ops", refuse("offline")),
+      team: client("team", () => [{ seat: "fe", instance: null }]),
+    };
+    const ctx = {
+      signal: new AbortController().signal,
+      connect: async ({ line }: { line: string }) => others[line],
+    } as unknown as CommandContext;
+    const here = client("default", refuse("not_found"));
+    await assert.rejects(
+      seatHere(ctx, here, "fe", (at) => `batolin queue ${at}`, EN),
+      {
+        code: "not_found",
+        message:
+          'there is no seat "fe" on line default; there is one on team: batolin queue team:fe',
+      },
+    );
+    await assert.rejects(seatHere(ctx, client("default", refuse("offline")), "fe", String, EN), {
+      code: "offline",
+    });
+  });
+
+  // Fails if a seat of another computer is said to have no messages: what waits for it is there.
+  it("queue of a seat on another computer: said where", async () => {
+    const seat = { seat: "fe", instance: null, device_name: "mini", remote_reason: null };
+    const client = {
+      caller: { kind: "operator", line: "team" },
+      request: async () => [seat],
+    } as unknown as Client;
+    const ctx = { signal: new AbortController().signal } as unknown as CommandContext;
+    await assert.rejects(seatHere(ctx, client, "fe", String, EN), {
+      code: "not_local",
+      message: 'seat fe is on another computer ("mini"): run this there',
+    });
   });
 });
 

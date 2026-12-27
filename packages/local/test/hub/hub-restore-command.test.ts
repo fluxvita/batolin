@@ -340,6 +340,9 @@ describe("batolin hub restore, before anything is changed", () => {
       db.prepare(
         "INSERT INTO lan_accounts (user_id, name, created) VALUES ('u-bob', 'bob', '2026-01-01')",
       ).run();
+      db.prepare(
+        "INSERT INTO lines (name, owner, version, created) VALUES ('bobs-line', 'u-bob', 1, '2026-01-01')",
+      ).run();
       for (const [id, name, user] of [
         ["B".repeat(43), "bobs", "u-bob"],
         ["C".repeat(43), "mine", admin(db)],
@@ -362,9 +365,16 @@ describe("batolin hub restore, before anything is changed", () => {
     assert.match(kept, /1\. lan:bob: "bobs" \(last seen never\)/);
     assert.match(kept, /\d\. "bobs", of lan:bob \(last seen never\)/);
     assert.match(kept, /\d\. "mine" \(last seen never\)/);
-    // Removed: not among the devices asked about after it.
+    // Removed: what goes with it is shown, and asked; then not among the devices asked about.
     answers("1");
+    const no = (await p.run()).err;
+    assert.match(no, /THE LINES OF lan:bob ARE REMOVED[^\n]*\n[^\n]*bobs-line[^\n]*nobody else's/);
+    assert.match(p.asked.at(-1) ?? "", /Is that right/);
+    assert.doesNotMatch(no, /"mine" \(last seen never\)/, "a no: nothing more is asked");
+    p.terminal({ "stopped for good": true, "Is that right": true });
+    answers("1 lan:zoe");
     const gone = (await p.run()).err;
+    assert.match(gone, /lan:zoe is not in the backup: its name is not given again/);
     assert.match(gone, /\d\. "mine" \(last seen never\)/);
     assert.doesNotMatch(gone, /"bobs", of lan:bob/);
     answers("2");
@@ -375,10 +385,11 @@ describe("batolin hub restore, before anything is changed", () => {
       off,
       /Not asked which accounts were removed since the backup: lan:bob valid again/,
     );
-    for (const name of ["julian", "nobody"]) {
-      const r = await p.run(["--old-hub-gone", "--removed-user", name]);
-      assert.match(r.err, /the backup has no such account beside the administrator's/);
-    }
+    const said = async (name: string) =>
+      (await p.run(["--old-hub-gone", "--removed-user", name])).err;
+    assert.match(await said("julian"), /lan:julian is the administrator, who is not removed/);
+    assert.match(await said("No Name"), /No Name is not an account's name: nothing changed/);
+    assert.match(await said("lan:bob"), /Removed again, before the hub starts:\n.*lan:bob/);
   });
 
   // Fails if a device is judged by its version, whose number moves with the plans for a release: by

@@ -126,7 +126,12 @@ interface RunInfo {
   model: string;
   /** `start.options.approvals` is `ask`: approvals wait this long, then are rejected (0038). */
   approvalTimeoutMs: number | null;
+  /** What names the credential in `env`, when that was issued again (4.11): said back. */
+  credentialRef: string | null;
 }
+
+/** What a session's commands are known by (4.2): dsh sets no variable of its own in them. */
+const CREDENTIAL = "BATOLIN_CREDENTIAL";
 
 /** Up to how many sessions of one process are told (4.14 `session_processes`, initial value). */
 const PROCESS_SESSIONS_MAX = 64;
@@ -335,23 +340,34 @@ export class DshAdapter {
         // An account taken out: its plugins are no longer heard.
         this.channel?.recheck();
         return this.listenForPlugins();
-      case "instances":
+      case "instances": {
         if (event.scan) this.scanEnvs = event.scan.map((e) => ({ ...e }));
         // Reported anew after a reconnect (4.14); a batolin-started one runs on as launched.
+        const before = new Map(this.owned);
         this.owned.clear();
         this.reported.clear();
         for (const ref of event.instances) {
           this.own(ref);
           const start = ref.launch?.start;
           if (start !== undefined) {
-            const info = runInfo(start, this.o.hostExe ?? null);
-            if (typeof info !== "string") this.launched.set(ref.session_id, info);
+            const info = runInfo(start, this.o.hostExe ?? null, ref.launch?.credential_ref);
+            if (typeof info === "string") continue;
+            // Told again meanwhile (a seat renamed, say), without one: what it had stays.
+            const same = before.get(ref.session_id)?.instance === ref.instance;
+            const had = same ? this.launched.get(ref.session_id) : undefined;
+            const credential = had?.env[CREDENTIAL];
+            if (info.env[CREDENTIAL] === undefined && had && credential !== undefined) {
+              info.env[CREDENTIAL] = credential;
+              info.credentialRef = had.credentialRef;
+            }
+            this.launched.set(ref.session_id, info);
           }
         }
         this.dropEnded();
         this.told = true;
         this.channel?.recheck();
         return this.listenForPlugins();
+      }
       case "assigned":
         this.own(event);
         return Promise.resolve();
@@ -394,12 +410,28 @@ export class DshAdapter {
     const home = ref.host_env?.["DSH_HOME"];
     if (home) this.instanceHomes.set(ref.session_id, home);
     else this.instanceHomes.delete(ref.session_id);
-    this.owned.set(ref.session_id, {
+    this.hold({
       line: ref.line,
       seat: ref.seat,
       instance: ref.instance,
       session_id: ref.session_id,
     });
+  }
+
+  /**
+   * A session is this seat now, so no other is: the one that was is let go of here, not at its next
+   * report, for until then the tool would tell it that it is the seat (#981). An answer that comes
+   * after the seat went on to another (`assigned`) is of an earlier instance: not taken on.
+   */
+  private hold(i: Instance): void {
+    // The local process's own number, after the dot, only grows (4.14 `from`).
+    const number = (x: Instance) => Number(x.instance.split(".")[1]);
+    const others = [...this.owned.values()].filter(
+      (o) => o.session_id !== i.session_id && o.line === i.line && o.seat === i.seat,
+    );
+    if (others.some((o) => number(o) > number(i))) return;
+    for (const o of others) this.owned.delete(o.session_id);
+    this.owned.set(i.session_id, i);
   }
 
   private async tryRequest(op: string, params: Record<string, unknown>): Promise<unknown> {
@@ -535,7 +567,7 @@ export class DshAdapter {
       capabilities: { push: BATCH_PUSH, confirms: false },
     })) as { instance?: string } | undefined;
     if (typeof r?.instance === "string") {
-      this.owned.set(sessionId, {
+      this.hold({
         line: event.line,
         seat: event.seat,
         instance: r.instance,
@@ -546,7 +578,12 @@ export class DshAdapter {
     }
   }
 
-  private batchDone(id: string, result: BatchResult, controller: AbortController): void {
+  private batchDone(
+    id: string,
+    result: BatchResult,
+    controller: AbortController,
+    credentialRef: string | null = null,
+  ): void {
     if (this.batches.get(id) === controller) this.batches.delete(id);
     if (result.failure !== null || result.turnEnd === "error" || result.timedOut) {
       this.o.log(`batch of ${id}: ${whyOf(result)}`);
@@ -557,7 +594,7 @@ export class DshAdapter {
       result.turnEnd === null
         ? undefined
         : { error: result.turnEnd === "error" ? errorClass(result.turnError) : null };
-    void this.reportState(id, false, ended);
+    void this.reportState(id, false, ended, ended === undefined ? null : credentialRef);
     this.pump(id);
   }
 
@@ -628,15 +665,39 @@ export class DshAdapter {
     controller: AbortController,
   ): Promise<void> {
     await this.reportState(id, true);
-    const result = await this.o.runBatch({
-      ...batchBase(info),
-      ...this.approvalHooks(id, info),
-      sessionId: id,
-      first: false,
-      permissionMode: null,
-      prompt: event.text,
-      timeoutMs: this.o.batchTimeoutMs,
-      signal: controller.signal,
+    let read = false;
+    const run = async () =>
+      this.o.runBatch({
+        ...batchBase(info),
+        ...this.approvalHooks(id, info),
+        sessionId: id,
+        first: false,
+        permissionMode: null,
+        prompt: event.text,
+        timeoutMs: this.o.batchTimeoutMs,
+        signal: controller.signal,
+        onRead: () => {
+          read = true;
+          // Used from here on: not by a batch that finds the session taken by the one before. Not
+          // said again should the connection be gone just now, which only an adapter that outlives
+          // it can meet: this batch may then find its credential gone.
+          if (info.credentialRef !== null)
+            void this.reportState(id, true, undefined, info.credentialRef);
+        },
+      });
+    // Nobody else hears of what it throws (#919): the adapter would end, and its other seats' turns
+    // with it. Sent again only where the session did not have it yet.
+    const result = await run().catch((error: unknown): BatchResult => {
+      controller.abort();
+      return {
+        ...{ read, failure: read ? null : "not_started", turnError: null },
+        ...{ turnEnd: read ? "error" : null, timedOut: false },
+        ...{
+          exit: null,
+          signal: null,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      };
     });
     if (!result.read) {
       if (result.failure === "still_running") {
@@ -650,7 +711,8 @@ export class DshAdapter {
       }
       await this.ack(event, result.failure ?? "not_started");
     }
-    this.batchDone(id, result, controller);
+    const ended = result.read && result.turnEnd === "completed";
+    this.batchDone(id, result, controller, ended ? info.credentialRef : null);
   }
 
   /** stop (4.8): the running batch ended, what waits dropped, the instance reported exited. */
@@ -824,12 +886,14 @@ export class DshAdapter {
 
   /**
    * An instance's state (4.7): working while a batch of ours runs, idle between batches. Sent when
-   * it changes, and again every fullReportMs; how a turn ended (`ended`), always.
+   * it changes, and again every fullReportMs; how a turn ended (`ended`), and that a batch
+   * went in with a credential issued again, always.
    */
   private async reportState(
     id: string,
     force: boolean,
     ended?: { error: string | null },
+    credentialRef: string | null = null,
   ): Promise<void> {
     const i = this.owned.get(id);
     if (i === undefined || this.link === null) return;
@@ -861,7 +925,8 @@ export class DshAdapter {
     // Later than the one before, also within a millisecond: a turn that starts right after one
     // that failed is newer than the failure (4.16).
     const seq = Math.max(this.o.now(), (last?.at ?? 0) + 1);
-    if (ended === undefined && last?.state === state && seq - last.at < this.o.fullReportMs) return;
+    const same = last?.state === state && seq - last.at < this.o.fullReportMs;
+    if (ended === undefined && credentialRef === null && same) return;
     // Kept as it is sent, not once answered: a batch may begin or end before the answer, and its
     // state is to be compared with this one, or it would pass for no change and not be sent.
     const sent = { state, at: seq };
@@ -879,6 +944,7 @@ export class DshAdapter {
         },
         ...(waitingFor === null ? {} : { waiting_for: waitingFor }),
         capabilities: push,
+        ...(credentialRef === null ? {} : { credential_ref: credentialRef }),
       });
     } catch (error) {
       // Not taken: sent again the next time.
@@ -1163,7 +1229,7 @@ export class DshAdapter {
         this.reported.delete(p.sessionId);
       } else if (r["joined"] === true) {
         const { line, seat, instance } = r as { line: string; seat: string; instance: string };
-        this.owned.set(p.sessionId, { line, seat, instance, session_id: p.sessionId });
+        this.hold({ line, seat, instance, session_id: p.sessionId });
         this.instanceHomes.set(p.sessionId, p.dshHome);
         this.held.set(p.sessionId, { dshHome: p.dshHome, approval: null });
       }
@@ -1212,7 +1278,7 @@ export class DshAdapter {
         capabilities: { push: PLUGIN_PUSH, confirms: true },
       })) as { instance: string };
       this.claimRefusals.delete(s.sessionId);
-      this.owned.set(s.sessionId, {
+      this.hold({
         line: name.line,
         seat: name.seat,
         instance: result.instance,
@@ -1270,7 +1336,11 @@ export class DshAdapter {
 }
 
 /** A launch's start as a batch's run info, or why it cannot run (4.11 "dsh"). */
-export function runInfo(start: LaunchStart, hostExe: string | null = null): RunInfo | string {
+export function runInfo(
+  start: LaunchStart,
+  hostExe: string | null = null,
+  credentialRef: string | null = null,
+): RunInfo | string {
   const argv0 = start.argv[0];
   if (argv0 === undefined || argv0 === "") return "start.argv is empty";
   // `dsh` as such: the dsh batolin start found (4.14 "什么时候拉"); a path, as written.
@@ -1298,6 +1368,7 @@ export function runInfo(start: LaunchStart, hostExe: string | null = null): RunI
     provider,
     model,
     approvalTimeoutMs: approvals === "ask" ? seconds * 1000 : null,
+    credentialRef,
   };
 }
 

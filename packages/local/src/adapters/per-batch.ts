@@ -177,7 +177,8 @@ export abstract class PerBatchAdapter<Info extends { cwd: string }> {
       backoff = Math.min(backoff * 2, this.o.backoffMaxMs);
     }
     // The batches stop() ended are gone, or killed, before the adapter is.
-    await Promise.all(this.running.values());
+    // Whatever one of them throws is told where it was run.
+    await Promise.allSettled(this.running.values());
   }
 
   stop(): void {
@@ -434,10 +435,24 @@ export abstract class PerBatchAdapter<Info extends { cwd: string }> {
     info: Info,
     controller: AbortController,
   ): Promise<void> {
-    const batch = this.runOne(
-      { info, resume: id, prompt: event.text, onRead: () => {} },
-      controller,
-    );
+    let read = false;
+    const onRead = () => {
+      read = true;
+    };
+    const run = async () =>
+      this.runOne({ info, resume: id, prompt: event.text, onRead }, controller);
+    // Nobody else hears of what it throws, and the process would end with every other seat's batch.
+    // Sent again only where it had not got into the session: else it would be done twice.
+    const batch = run().catch((error: unknown): BatchOutcome => {
+      controller.abort();
+      return {
+        sessionId: id,
+        entered: read ? "yes" : "no",
+        failure: read ? null : "not_started",
+        error: error instanceof Error ? error.message : String(error),
+        turnError: read ? "unknown" : null,
+      };
+    });
     await this.reportState(id);
     const result = await batch;
     if (result.entered === "no") await this.ack(event, result.failure ?? "not_started");
