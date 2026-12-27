@@ -26,6 +26,9 @@ import { LocalLog } from "../src/log.ts";
 import { identity, inProcessWithStore, RawConn, Sandbox, until, writeFileSync } from "./helpers.ts";
 import { world } from "./world.ts";
 
+// Times in sentences are this computer's (4.13).
+process.env["TZ"] = "UTC";
+
 // The cloud's notices shown to the person (4.14 hello `cloud_notices`, 5.10): in an operator's
 // hello reply, marked shown once written; not in a session's; written by the command line on
 // standard error, also with --json.
@@ -264,7 +267,7 @@ describe("helloNotices and noticesText", () => {
     assert.match(text, /signature counter went back/);
     // Not seen as it is, though not a control or format character (as device names).
     assert.match(noticesText([{ action: "device.added", at: 1, device: "a\u115fb" }]), /“a\?b”/);
-    assert.match(text, /1970-01-01T00:00:01\.000Z/);
+    assert.match(text, /1970-01-01 00:00: /);
   });
 
   // Fails if a time a Date cannot show breaks the command line (the notices are marked shown

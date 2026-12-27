@@ -6,6 +6,9 @@ import type { Language } from "../src/cli/words/catalogue.ts";
 import type { HubStatus } from "../src/hub/lan/control.ts";
 import { VERSION } from "../src/version.ts";
 
+// Times in sentences are this computer's (4.13).
+process.env["TZ"] = "UTC";
+
 const AT = 1_800_000_000;
 const runs = {
   ...{ running: true, pid: 4242, version: "0.0.1", enabled: true, not_answering: null },

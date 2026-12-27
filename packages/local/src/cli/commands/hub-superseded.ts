@@ -23,6 +23,7 @@ import {
 import { BUSY_TIMEOUT_MS } from "../../sqlite.ts";
 import { readLine, yesNoIn } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
+import { localTime } from "../person-time.ts";
 import { visible } from "../picker.ts";
 import { inARow, type Language, ours } from "../words/catalogue.ts";
 import { hubWords } from "../words/hub.ts";
@@ -135,7 +136,7 @@ export async function answerSuperseded(
     [
       others.length === 1 ? say("seen_one") : say("seen_more", { count: String(others.length) }),
       ...others.map((o, i) => {
-        const time = new Date(o.at * 1000).toISOString();
+        const time = localTime(o.at * 1000);
         const its = say("other", { code: o.code, origin: o.origin, time });
         return `  ${others.length === 1 ? "" : `${i + 1}. `}${its}`;
       }),

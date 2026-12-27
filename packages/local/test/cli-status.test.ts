@@ -234,7 +234,7 @@ describe("batolin seat show", () => {
       ],
     );
     assert.equal(lines[0], "seat: bot");
-    assert.match(lines[4] ?? "", /^state: idle \(since \S+\)$/);
+    assert.match(lines[4] ?? "", /^state: idle \(since \d{4}-\d\d-\d\d \d\d:\d\d\)$/);
     assert.match(
       lines[9] ?? "",
       /^capabilities: push none; take now, turn, passive; no confirmation$/,
@@ -252,7 +252,7 @@ describe("batolin seat show", () => {
     );
     assert.match(
       source.stdout,
-      /^line default\nsource: gh\nline: default\nstate: connected \(since \S+\)\nusage: none\n$/,
+      /^line default\nsource: gh\nline: default\nstate: connected \(since \d{4}-\d\d-\d\d \d\d:\d\d\)\nusage: none\n$/,
     );
     const json = JSON.parse((await cli(["seat", "show", "gh", "--json"], env)).stdout);
     assert.deepEqual(Object.keys(json[0]).sort(), ["line", "seat", "since", "state", "usage"]);
@@ -286,7 +286,7 @@ describe("the launcher's account", () => {
     }
     const env = { BATOLIN_HOME: sb.home } as NodeJS.ProcessEnv;
     const said =
-      /dev.*could not be started at \S+ \(not_started: no such file: \/home\/alice\/bin\/x\); it is tried again at \S+, or now with batolin seat clear dev --line default/;
+      /dev.*could not be started at \d{4}-\d\d-\d\d \d\d:\d\d \(not_started: no such file: \/home\/alice\/bin\/x\); it is tried again at \d{4}-\d\d-\d\d \d\d:\d\d, or now with batolin seat clear dev --line default/;
     for (const argv of [["status"], ["seat", "show", "dev"], ["doctor"]]) {
       const { stdout } = await cli(argv, env);
       assert.match(stdout.replaceAll("\n", " "), said, argv.join(" "));
@@ -341,7 +341,7 @@ describe("batolin wait", () => {
     await new Promise((r) => setTimeout(r, 100));
     await report("idle");
     assert.equal(await waiting.code, EXIT.ok, waiting.stderr());
-    assert.match(waiting.stdout(), /^bot: idle \(since \S+\)\n$/);
+    assert.match(waiting.stdout(), /^bot: idle \(since \d{4}-\d\d-\d\d \d\d:\d\d\)\n$/);
     const late = await cli(["wait", "bot", "--until", "blocked", "--timeout", "300ms"], env);
     assert.equal(late.code, EXIT.timeout);
     assert.match(late.stderr, /^batolin: timeout: /);

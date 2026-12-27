@@ -93,6 +93,7 @@ import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
 import { chosenLanguage, PASSED_OVER } from "../language.ts";
 import { otherPlugins } from "../loaded-plugins.ts";
 import { waitingOpeningLine, waitingOpenings } from "../opened.ts";
+import { localTime } from "../person-time.ts";
 import { visible } from "../picker.ts";
 import { blockedFinding, blockPasses } from "../reply-blocked.ts";
 import { isSession } from "../setup-run.ts";
@@ -279,7 +280,7 @@ export function builtinChecks(
           ? say("builtin_not_on_path")
           : say("builtin_exited", {
               code: String(b.last_exit ?? "?"),
-              time: b.next_start_at ?? "?",
+              time: localTime(b.next_start_at),
             });
     found.push({
       level,
@@ -381,7 +382,7 @@ export function cloudChecks(language: Language, c: CloudStatus | undefined): Fin
     const when =
       r.next_at === null
         ? ours(say("next_connection"))
-        : say("at_time", { time: shown(r.next_at) });
+        : say("at_time", { time: localTime(r.next_at) });
     out.push({
       level: "warning",
       code: "name_not_registered",
@@ -619,7 +620,7 @@ export function seatChecks(
         message: say("batches_full", {
           ...{ where, fix },
           batches: String(batches),
-          time: shown(since),
+          time: localTime(since),
         }),
       });
     }
@@ -950,7 +951,7 @@ export function lookupChecks(
         level: "info",
         code: "process_lookup_failed",
         host: "local",
-        message: say("lookup_over", { n: events.length, time: last.ts, why }),
+        message: say("lookup_over", { n: events.length, time: localTime(last.ts), why }),
       },
     ];
   }
@@ -959,7 +960,7 @@ export function lookupChecks(
       level: "warning",
       code: "process_lookup_failed",
       host: "local",
-      message: say("lookup_failed", { n: events.length, time: last.ts, why }),
+      message: say("lookup_failed", { n: events.length, time: localTime(last.ts), why }),
     },
   ];
 }
@@ -981,7 +982,7 @@ export function shortenedChecks(language: Language, events: readonly RunEvent[])
     const mute = left.endsWith(NO_BATOLIN);
     const text = {
       where: say("where", { seat: e.seat ?? "", line: e.line ?? "" }),
-      time: e.ts,
+      time: localTime(e.ts),
       // What the run log says after them, in English, is in the Chinese sentence itself.
       paths: shown(mute && language === "zh" ? left.slice(0, -NO_BATOLIN.length - 2) : left),
     };
@@ -1260,7 +1261,7 @@ export function doctorPage(
   return [
     say("data_dir", { dir: local.data_dir }),
     say("local_process", {
-      ...{ pid: String(local.pid), version: local.version, time: local.started_at },
+      ...{ pid: String(local.pid), version: local.version, time: localTime(local.started_at) },
     }),
     say("command_line", { version: VERSION }),
     // Unusable, it is among the findings below, as an error.
@@ -1282,7 +1283,7 @@ export function doctorPage(
     ...adapters.map((a) =>
       say(a.builtin ? "adapter_builtin" : "adapter", {
         adapter: a.version === null ? a.host : `${a.host} ${a.version}`,
-        time: a.online_since,
+        time: localTime(a.online_since),
       }),
     ),
     // The rules files' are listed above, with where they are.

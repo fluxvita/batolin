@@ -10,6 +10,7 @@ import { type Command, type CommandContext, EXIT, UsageError } from "../command.
 import { askLineWords } from "../line-words.ts";
 import { listenHere, onlyAgy } from "../listening.ts";
 import { noSuchLine } from "../new-line.ts";
+import { localTime } from "../person-time.ts";
 import { visible } from "../picker.ts";
 import { sessionHint } from "../session-env.ts";
 import { seatTarget } from "./seat-register.ts";
@@ -99,7 +100,7 @@ const NOT_WOKEN = [
 /** Whose seat it was: a session closed for long (4.2), or unable to answer for as long. */
 function takenFrom({ session_name: by, closed_since: at, reply_blocked, queued }: Taken): string {
   const whose = by === null ? "another session" : inCurly(by);
-  return `it was ${whose}'s, ${reply_blocked ? "which could not answer" : "closed"} since ${at}; ${queued} message${queued === 1 ? " waits" : "s wait"} for it`;
+  return `it was ${whose}'s, ${reply_blocked ? "which could not answer" : "closed"} since ${localTime(at)}; ${queued} message${queued === 1 ? " waits" : "s wait"} for it`;
 }
 
 /** Said when `seat` (<line>:<name>) is another session's. `leave`: how this one waits no more. */

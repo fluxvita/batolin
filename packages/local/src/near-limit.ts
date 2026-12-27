@@ -1,6 +1,7 @@
 // What is said before a usage limit is used up, and once it is (4.10): two steps, from the
 // current numbers alone. Said by status, doctor, batolin send and reply, and dsh's tool.
 
+import { localTime } from "./cli/person-time.ts";
 import type { Language } from "./cli/words/catalogue.ts";
 import { sharedWords } from "./cli/words/shared.ts";
 import { seen } from "./seen.ts";
@@ -28,7 +29,7 @@ export function nearStep(u: Pick<LimitUse, "left" | "max">): "near" | "used_up" 
 export function comeBack(u: Pick<LimitUse, "resets_at">, language: Language): string {
   return u.resets_at === null
     ? ""
-    : sharedWords(language)("comes_back", { time: seen(u.resets_at) });
+    : sharedWords(language)("comes_back", { time: localTime(u.resets_at) });
 }
 
 /** One limit of a state object's `usage`; null where none is counted (another device's seat). */

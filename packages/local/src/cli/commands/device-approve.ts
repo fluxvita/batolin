@@ -17,6 +17,7 @@ import { pickOne, yesNoIn } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { confirmPage } from "../confirm-page.ts";
 import { decide, lanDevice, pendingContent } from "../confirming.ts";
+import { localTime } from "../person-time.ts";
 import { visible } from "../picker.ts";
 import { CONFIRM_HANG, note } from "../window-lines.ts";
 import type { Language } from "../words/catalogue.ts";
@@ -235,7 +236,7 @@ const joinLine = (say: ReturnType<typeof approveWords>, r: Join) =>
     index: visible(String(r.index)),
     name: quoted(r.device_name),
     address: visible(r.address),
-    time: visible(r.created),
+    time: localTime(r.created),
   });
 
 /**

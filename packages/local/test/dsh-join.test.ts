@@ -16,6 +16,9 @@ import { identity, inProcessWithStore, type RawConn, Sandbox } from "./helpers.t
 import { clearLine } from "./sessions-rig.ts";
 import { code, ok } from "./world.ts";
 
+// Times in sentences are this computer's (4.13).
+process.env["TZ"] = "UTC";
+
 type Frame = Record<string, unknown>;
 const ENV = { DSH_HOME: "/work" };
 
@@ -259,10 +262,7 @@ describe("the seat of a session closed for long", () => {
     };
     const args = { values: {}, positionals: ["team:dev"] };
     await joinCommand.run(ctx as unknown as CommandContext, args);
-    assert.match(
-      text[0] ?? "",
-      /it was “mine”'s, closed since 2026-12-24T01:02:03Z; 1 message waits/,
-    );
+    assert.match(text[0] ?? "", /it was “mine”'s, closed since 2026-12-24 01:02; 1 message waits/);
   });
 
   // Fails if a seat of one batolin started, one that may be open for all its adapter knows, or one

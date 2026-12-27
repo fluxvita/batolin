@@ -13,6 +13,9 @@ import { seatRow } from "../src/ui/page/model.js";
 import { assertNotRoot } from "./helpers.ts";
 import { GH, ok, world } from "./world.ts";
 
+// Times in sentences are this computer's (4.13).
+process.env["TZ"] = "UTC";
+
 assertNotRoot();
 
 // A usage limit running out, said before it is used up and once it is (4.10): by status, doctor,
@@ -44,7 +47,7 @@ describe("what a sender is told", () => {
       sentNotes({ deliveries: [to("line_day"), to("line_day", "qa")], near_limit: day(0) }, "ops"),
       [
         "accepted, but it does not wake dev, qa: this computer has used all 1000 wake-ups of the " +
-          `last 24 hours on line ops; the earliest of them comes back at ${AT}, the others after it`,
+          `last 24 hours on line ops; the earliest of them comes back at 2026-12-02 03:04, the others after it`,
       ],
     );
     const both = sentNotes({ deliveries: [to("sender_seat_hour")], near_limit: day(5) }, "ops");

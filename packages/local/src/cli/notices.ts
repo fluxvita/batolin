@@ -14,6 +14,7 @@ import { inCurly } from "../names.ts";
 import { hubFollowedText } from "./doctor-lan.ts";
 import type { Language } from "./language.ts";
 import { acceptedWaits, namesOpened } from "./opened.ts";
+import { localTime } from "./person-time.ts";
 import { inARow, ours } from "./words/catalogue.ts";
 import { noticeWords } from "./words/notices.ts";
 
@@ -143,12 +144,8 @@ function plain(value: unknown): string {
   return typeof value === "string" ? value.replace(new RegExp(`[${UNSEEN}]`, "gu"), "?") : "";
 }
 
-/** A notice's time (Unix seconds) as RFC 3339, or ? when it is not one a Date can show. */
-function when(at: unknown): string {
-  if (typeof at !== "number" || !Number.isSafeInteger(at)) return "?";
-  const d = new Date(at * 1000);
-  return Number.isNaN(d.getTime()) ? "?" : d.toISOString();
-}
+/** A notice's time (Unix seconds), or ? when it is not one a Date can show. */
+const when = (at: unknown): string => localTime(typeof at === "number" ? at * 1000 : null);
 
 /**
  * `notices` without a device approved on this one, and without the confirm key this device has just
