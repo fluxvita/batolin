@@ -9,6 +9,9 @@ import { type Chinese, type English, speaker } from "./catalogue.ts";
 export const en = {
   named:
     "batolin, {when}: this session is named {seat}, but it is no seat, so it gets no messages and can send none. {why} {how} If not, tell it so, and later openings do not say this again.",
+  // Antigravity's window, which shows what the session is told: this first, for the person (4.11).
+  in_window:
+    "batolin, {when}: this session is named {seat}, but it is no seat. {why} The session gets no messages and can send none.",
   on: " on {date}",
   left: "It left the seat{on}; the seat is still there.",
   left_waiting: {
@@ -31,6 +34,10 @@ export const zh: Chinese<typeof en> = {
   named: [
     "6e79f37c",
     "batolin（{when}）：这个会话叫 {seat}，但它不是席位，收不到消息，也发不出。{why}{how}不用的话，对它说「不用」，以后再打开就不再说。",
+  ],
+  in_window: [
+    "9dc8a106",
+    "batolin（{when}）：这个会话叫 {seat}，但它不是席位。{why}这个会话收不到消息，也发不出。",
   ],
   on: ["e8a6241b", "在 {date}"],
   left: ["a0b9b03e", "它{on}离开了，席位还在。"],
