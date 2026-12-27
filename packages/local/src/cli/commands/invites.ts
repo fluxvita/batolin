@@ -27,6 +27,7 @@ import { namesOpened, namesToOpen, waitingOpeningLine } from "../opened.ts";
 import { personTime } from "../person-time.ts";
 import { visible } from "../picker.ts";
 import { type Submitted, showable, waitForProposal } from "../proposal-wait.ts";
+import { CONFIRM_HANG, lineBreaks, note } from "../window-lines.ts";
 import { inARow, type Language, ours } from "../words/catalogue.ts";
 import { confirmWords } from "../words/confirm.ts";
 import { invitedWords } from "../words/invited.ts";
@@ -384,7 +385,8 @@ export async function askAboutInvites(
 ): Promise<void> {
   const { language } = o;
   const say = invitedWords(language);
-  const write = (text: string) => ctx.stderr.write(`${text}\n`);
+  const broken = await lineBreaks(ctx, "stderr");
+  const write = (text: string) => ctx.stderr.write(`${broken(text)}\n`);
   let d: LanDevice;
   let received: WaitingInvite[];
   try {
@@ -406,7 +408,7 @@ export async function askAboutInvites(
       const { submitted, joins } = await askedToAccept(ctx, i.line, language);
       const id = submitted.proposal_id;
       const content = await pendingContent(d.control, id, "confirm", language, "invite.accept");
-      write(confirmPage(content, language).join("\n"));
+      await note(ctx, confirmPage(content, language).join("\n"), CONFIRM_HANG);
       const yes = await yesNoIn(language)(ctx, say("accept"));
       const kind = yes ? "confirm" : "reject";
       const answer = await decideWith(d, id, content, kind, passphrase, language);

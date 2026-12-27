@@ -127,14 +127,15 @@
     去掉一项授权：lan:carol：{"user":"lan:carol"} ->（没    |
         有写）                                              |
     增加一项授权：lan:dave：（没有写）-> {"user":"lan:dave"}|
-    去掉一处放开："Bob" lan:bob -> 所有者：                 |
-        {"from":{"user":"lan:bob","match":["bob-dev"]},"to":{"match":["orch"]}}|
-        ->（没有写）                                        |
     增加一处放开：所有者 -> "Bob" lan:bob：（没有写）->     |
         {"from":{"match":["orch"]},"to":{"user":"lan:bob","match":["bob-dev"]}}|
     去掉了 names：任何名字都可以用：["dev"] ->（没有写）    |
     limits.seat_hour 调高：60 -> 90                         |
     去掉 limits.line_day：回到 1000：100 ->（没有写）       |
+  其他改动：                                                |
+    去掉一处放开："Bob" lan:bob -> 所有者：                 |
+        {"from":{"user":"lan:bob","match":["bob-dev"]},"to":{"match":["orch"]}}|
+        ->（没有写）                                        |
   放掉的名字：                                              |
     b（席位）                                               |
     ci（来源）                                              |
@@ -325,14 +326,15 @@ Claude Code                                                 |
         {"user":"lan:bob","limits":{"seat_hour":5}}                             |
     去掉一项授权：lan:carol：{"user":"lan:carol"} ->（没有写）                  |
     增加一项授权：lan:dave：（没有写）-> {"user":"lan:dave"}                    |
-    去掉一处放开："Bob" lan:bob -> 所有者：                                     |
-        {"from":{"user":"lan:bob","match":["bob-dev"]},"to":{"match":["orch"]}} |
-        ->（没有写）                                                            |
     增加一处放开：所有者 -> "Bob" lan:bob：（没有写）->                         |
         {"from":{"match":["orch"]},"to":{"user":"lan:bob","match":["bob-dev"]}} |
     去掉了 names：任何名字都可以用：["dev"] ->（没有写）                        |
     limits.seat_hour 调高：60 -> 90                                             |
     去掉 limits.line_day：回到 1000：100 ->（没有写）                           |
+  其他改动：                                                                    |
+    去掉一处放开："Bob" lan:bob -> 所有者：                                     |
+        {"from":{"user":"lan:bob","match":["bob-dev"]},"to":{"match":["orch"]}} |
+        ->（没有写）                                                            |
   放掉的名字：                                                                  |
     b（席位）                                                                   |
     ci（来源）                                                                  |

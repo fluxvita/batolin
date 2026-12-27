@@ -5,6 +5,7 @@ import type { Problem } from "@fluxvita/batolin-protocol/rules.ts";
 import { RequestError } from "../../client.ts";
 import { upstreamForEnv } from "../../cloud/deployment.ts";
 import { seen } from "../../seen.ts";
+import { timeoutOf } from "../cloud-lines.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { askInTerminal, confirmHere, inTerminal, tellPending } from "../confirming.ts";
 import {
@@ -16,6 +17,9 @@ import {
   waitForProposal,
 } from "../proposal-wait.ts";
 import { onLine } from "../text.ts";
+import { confirmWords } from "../words/confirm.ts";
+import { linesWords } from "../words/lines.ts";
+import { rulesWords } from "../words/rules.ts";
 
 export interface CheckResult {
   ok: boolean;
@@ -118,13 +122,14 @@ export function rulesPushCommand(deps: WaitDeps = {}): Command {
       "on a line on the cloud or LAN hub: submit the draft as a rule change, and wait for it",
     usage: "batolin rules push <line> [--timeout <seconds>] [--passphrase-file <path>]",
     options: { timeout: { type: "string" }, "passphrase-file": { type: "string" } },
+    chinese: true,
     async run(ctx, { values, positionals }) {
-      const line = one(positionals, "line");
+      const [language, out] = [await ctx.language("stderr"), await ctx.language("stdout")];
+      const say = rulesWords(language);
+      if (positionals.length !== 1) throw new UsageError(linesWords(language)("one_line"));
+      const line = positionals[0] as string;
       // 0, the default: until it is decided (the proposal expires by itself in 15 minutes).
-      const timeoutS = values["timeout"] === undefined ? 0 : Number(values["timeout"]);
-      if (!Number.isSafeInteger(timeoutS) || timeoutS < 0) {
-        throw new UsageError("--timeout is whole seconds");
-      }
+      const timeoutS = timeoutOf(values, language);
       const client = await ctx.connect();
       let submitted: Submitted;
       try {
@@ -140,23 +145,24 @@ export function rulesPushCommand(deps: WaitDeps = {}): Command {
       if (!showable(submitted)) {
         throw new RequestError({
           code: "internal",
-          message: "the local process's answer to rules.push cannot be shown",
+          message: confirmWords(language)("answer_not_shown"),
         });
       }
       const file = values["passphrase-file"];
       const passphraseFile = typeof file === "string" ? file : undefined;
-      const ask = deps.ask ?? (inTerminal(ctx) ? (q: string) => askInTerminal(ctx, q, "en") : null);
+      const ask =
+        deps.ask ?? (inTerminal(ctx) ? (q: string) => askInTerminal(ctx, q, language) : null);
       tellPending(ctx, submitted, { ask, passphraseFile }, () =>
         [
-          `To change the rules of ${line}, confirm at:`,
-          `  ${confirmWhere(submitted, "en")}`,
-          "Waiting for the confirmation… (the rules in effect stay until then)",
+          say("confirm_at", { line }),
+          `  ${confirmWhere(submitted, language)}`,
+          say("waiting"),
         ].join("\n"),
       );
       // On a LAN hub, confirmed right here when this account confirms it (4.13); left pending (by
       // the person, or nothing to confirm it with here): not waited for.
       const done = await confirmHere(ctx, {
-        language: "en",
+        language,
         command: "batolin rules push",
         submitted,
         kind: "line.rules",
@@ -169,19 +175,16 @@ export function rulesPushCommand(deps: WaitDeps = {}): Command {
         client,
         submitted.proposal_id,
         {
-          language: "en",
-          what: "the rule change",
-          unchanged: "the rules in effect stay",
+          language,
+          what: say("the_change"),
+          unchanged: say("stay"),
           ms: timeoutS * 1000,
-          timeoutMessage:
-            "the rule change is not confirmed yet; the rules in effect stay (the proposal can " +
-            "still be confirmed: once it is, the draft can be changed again without a pull)",
+          timeoutMessage: say("not_yet"),
         },
         deps,
       );
-      ctx.emit(
-        { state: "confirmed", proposal_id: submitted.proposal_id },
-        () => `the rules of ${line} are changed (confirmed); they take effect here once pulled`,
+      ctx.emit({ state: "confirmed", proposal_id: submitted.proposal_id }, () =>
+        rulesWords(out)("changed", { line }),
       );
       return EXIT.ok;
     },

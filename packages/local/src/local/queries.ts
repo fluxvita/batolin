@@ -32,6 +32,7 @@ import { mayRead } from "./seat-gate.ts";
 import { ownSetupEvent, type SessionOf } from "./setup.ts";
 import type { Stage } from "./store/messaging.ts";
 import type { RunEvent, Store, StoredMessage } from "./store/store.ts";
+import { type HeldBy, type UsageLimits, wakes } from "./usage.ts";
 
 /** queue.list's stage values (4.14). `hold` is derived, never stored. */
 export const QUEUE_STAGES = ["queued", "hold", "handed", "unconfirmed", "failed"] as const;
@@ -68,6 +69,8 @@ export interface QueriesOptions {
    */
   frameBytes?: number;
   rules: RulesSource;
+  /** Which limit holds a message back (4.10); absent, none does. */
+  usage?: Pick<UsageLimits, "heldBy">;
   /** Brings a line in step with its rules before its queues are read (Messages.sync). */
   sync: (line: string) => void;
   now?: () => number;
@@ -292,6 +295,14 @@ export class Queries {
     this.o.sync(line);
     const caps = record?.instance?.capabilities;
     const stages: Stage[] = ["queued", "handed", "unconfirmed", "failed"];
+    const known = new Map<string, HeldBy | null>();
+    const heldBy = (sender: string) => {
+      const its = known.get(sender);
+      if (its !== undefined) return its;
+      const held = this.o.usage?.heldBy(line, seat, sender) ?? null;
+      known.set(sender, held);
+      return held;
+    };
     return store.messaging.queueOf(line, seat, stages).flatMap((d) => {
       const message = store.getMessage(d.messageId);
       if (message === null) return [];
@@ -304,7 +315,12 @@ export class Queries {
       const mode = d.modeUsed ?? currentMode(caps, d.ceiling);
       const stage: QueueStage =
         d.stage === "queued" && mode === "hold" ? "hold" : (d.stage as QueueStage);
-      return [{ message: seen === "full" ? message : envelope(message), stage, mode }];
+      const shown = seen === "full" ? message : envelope(message);
+      // Only what would wake the seat now, but for a limit (4.6 item 5).
+      const held = d.stage === "queued" && mode !== null && wakes(mode) ? heldBy(d.sender) : null;
+      if (held === null) return [{ message: shown, stage, mode }];
+      const { limit, max, resets_at } = held;
+      return [{ message: shown, stage, mode, limited_by: limit, max, resets_at }];
     });
   }
 

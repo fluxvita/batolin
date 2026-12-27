@@ -509,8 +509,8 @@ test("collaborator.remove: rewritten rules that do not pass change nothing", asy
   assert.ok(s.r.logs.some((l) => l.includes("INTERNAL") && l.includes("corp:bob")));
 });
 
-// Fails if a rules change touching grants or open is not listed as one that may give more,
-// with the users it is about: the owner's side as such, a collaborator by name and identifier,
+// Fails if a grant changed is not listed as one that may give more, or an opening only taken back
+// is, and not with the other changes (5.10, #987); each with the users it is about: the owner's side as such, a collaborator by name and identifier,
 // the name as it was when proposed (users_shown), not looked up when the page is drawn; or if a
 // device may give users_shown itself.
 test("line.rules page: grants and open changes, with whom", async (t) => {
@@ -542,12 +542,15 @@ test("line.rules page: grants and open changes, with whom", async (t) => {
     .run();
   const page = await get(s.r.cloud, `/confirm/${made.proposal_id}`, s.alice.session);
   assert.doesNotMatch(page.body, /Robert/);
-  const raising = page.body.slice(
-    page.body.indexOf("May give more than before"),
-    page.body.indexOf("Names released"),
-  );
+  const [more, others] = ["May give more than before", "Other changes"].map((h) =>
+    page.body.indexOf(h),
+  ) as [number, number];
+  assert.ok(more >= 0 && others > more);
+  const raising = page.body.slice(more, others);
+  const other = page.body.slice(others, page.body.indexOf("New rules", others));
   assert.match(raising, /a grant changed: “User bob” <code>corp:bob<\/code>/);
-  assert.match(raising, /an opening removed: the owner → “User bob” <code>corp:bob<\/code>/);
+  assert.doesNotMatch(raising, /an opening removed/);
+  assert.match(other, /an opening removed: the owner → “User bob” <code>corp:bob<\/code>/);
 });
 
 // Fails if the control plane carries out a removal confirmed by someone who is neither the
