@@ -302,6 +302,7 @@ const EXPECTED_PAGE_SCRIPTS = [
   "ending-lines.js",
   "for-you.js",
   "graph.js",
+  "host-bridge.js",
   "hub-notices.js",
   "icons.js",
   "inbox-sheet.js",
@@ -22188,6 +22189,78 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       } finally {
         dom.restore();
       }
+    });
+  });
+
+  describe("host-bridge", () => {
+    it("detects web, desktop, and overlay surfaces without conflating main window and overlay", async () => {
+      const hb = await import("../src/ui/page/host-bridge.js");
+      assert.equal(hb.detectHostSurface({}, { documentElement: { dataset: {} } }), "web");
+      assert.equal(hb.copyToHostClipboard("noop", {}), false);
+      assert.equal(hb.syncHostQuietMode(true, {}), false);
+      assert.equal(
+        hb.notifyDesktopHost({ title: "batolin", body: "noop", urgent: false }, {}),
+        false,
+      );
+
+      const desktopMessages: unknown[] = [];
+      const desktopWin = {
+        webkit: {
+          messageHandlers: {
+            batolinDesktop: {
+              postMessage: (p: Record<string, unknown>) => desktopMessages.push(p),
+            },
+          },
+        },
+      };
+      const desktopDoc = {
+        documentElement: { dataset: {} as Record<string, string | undefined> },
+      };
+      assert.equal(hb.initHostSurface(desktopWin, desktopDoc), "desktop");
+      assert.equal(desktopDoc.documentElement.dataset["batolinSurface"], "desktop");
+
+      const overlayWin = {
+        webkit: {
+          messageHandlers: {
+            batolinOverlay: { postMessage: () => {} },
+          },
+        },
+      };
+      const overlayDoc = {
+        documentElement: { dataset: {} as Record<string, string | undefined> },
+      };
+      assert.equal(hb.initHostSurface(overlayWin, overlayDoc), "overlay");
+      assert.equal(overlayDoc.documentElement.dataset["batolinSurface"], "overlay");
+
+      const syncer = hb.createDesktopBadgeSync(desktopWin);
+      const sample = {
+        pending: 4,
+        working: 2,
+        seatsCount: 13,
+        forYouCount: 2,
+        hasAlert: true,
+        quietMode: false,
+        constellationOn: false,
+        lineName: "my-fleet",
+        activeView: "now",
+        connText: "live",
+        connTone: "conn",
+        title: "batolin",
+      };
+      assert.equal(syncer.sync(sample), true);
+      assert.equal(syncer.sync(sample), false, "identical badge snapshot must deduplicate");
+      assert.equal(desktopMessages.length, 1);
+
+      assert.equal(hb.copyToHostClipboard("btl status", desktopWin), true);
+      assert.equal(hb.syncHostQuietMode(true, desktopWin), true);
+      assert.equal(
+        hb.notifyDesktopHost(
+          { title: "batolin · @lead", body: "Needs confirmation", urgent: true },
+          desktopWin,
+        ),
+        true,
+      );
+      assert.equal(desktopMessages.length, 4);
     });
   });
 });

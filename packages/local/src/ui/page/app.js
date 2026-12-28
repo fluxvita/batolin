@@ -44,6 +44,14 @@ import {
   seatDisplayInfo,
   stateClass,
 } from "./graph.js";
+import {
+  copyToHostClipboard,
+  createDesktopBadgeSync,
+  initHostSurface,
+  notifyDesktopHost,
+  postDesktopHost,
+  syncHostQuietMode,
+} from "./host-bridge.js";
 import { createHubNoticesController } from "./hub-notices.js";
 import { hostIconName, iconEl } from "./icons.js";
 import { createInboxSheetController } from "./inbox-sheet.js";
@@ -132,6 +140,8 @@ import {
 import { createWakesNote } from "./wakes.js";
 
 const MAX_LOG_ROWS = 500;
+const desktopSurface = initHostSurface();
+const desktopBadgeSync = createDesktopBadgeSync();
 const MSG_FETCH_CONCURRENCY = 4;
 const PREF_DEFAULT_VIEW = "batolin.ui.defaultView";
 const PREF_QUIET_MODE = "batolin.ui.quietMode";
@@ -1154,7 +1164,7 @@ function startBrowserApp() {
 
   /** @param {string} text @param {HTMLElement | null} [btn] */
   function copyText(text, btn = null) {
-    postNativeOverlay({ type: "copy", text });
+    copyToHostClipboard(text);
     void navigator.clipboard?.writeText(text).catch(() => {});
     if (btn !== null) {
       const prev = btn.textContent;
@@ -1220,7 +1230,7 @@ function startBrowserApp() {
     const btn = el("quiet-toggle-btn");
     btn.classList.toggle("is-on", enabled);
     btn.setAttribute("aria-pressed", String(enabled));
-    postNativeOverlay({ type: "quietMode", enabled });
+    syncHostQuietMode(enabled);
     draw();
   }
 
@@ -2277,6 +2287,7 @@ function startBrowserApp() {
       if (isOverlaySurface && page.wsFailCount >= 2) {
         postNativeOverlay({ type: "reconnect", reason: "ws_closed" });
       } else if (!isOverlaySurface && page.wsFailCount >= 2) {
+        postDesktopHost({ type: "reconnect", reason: "ws_closed" });
         showReceipt("Disconnected from local UI process; reconnecting…", true);
       }
       say("reconnecting", "off");
@@ -2787,6 +2798,7 @@ function startBrowserApp() {
       liveQuotaAccounts,
       { skipPersonMessages: page.forYouSupported },
     ).filter((it) => !hiddenAlerts.has(it.key));
+    const seatCount = [...page.status.objects.values()].filter(isSeat).length;
     const workingCount = [...page.status.objects.values()].filter(
       (o) => isSeat(o) && stateClass(o["state"]) === "working",
     ).length;
@@ -2801,6 +2813,23 @@ function startBrowserApp() {
     if (document.title !== alertState.title) document.title = alertState.title;
     const fav = /** @type {HTMLLinkElement | null} */ (document.getElementById("app-favicon"));
     if (fav !== null && !fav.href.endsWith(alertState.favicon)) fav.href = alertState.favicon;
+    if (desktopSurface === "desktop") {
+      const statusNode = document.getElementById("status");
+      desktopBadgeSync.sync({
+        pending: alertState.total,
+        working: workingCount,
+        seatsCount: seatCount,
+        forYouCount: fyQuestions,
+        hasAlert: alertState.tone === "alert",
+        quietMode: page.quietMode,
+        constellationOn: page.constellationMode,
+        lineName: page.line ?? "",
+        activeView: page.view,
+        connText: statusNode?.textContent ?? "",
+        connTone: statusNode?.className ?? "",
+        title: alertState.title,
+      });
+    }
 
     // Gate live nudge / desktop notification seeding until initial backfill & msg.get drain finish,
     // persist bounded seen IDs in sessionStorage, and ignore historical threads predating activation.
@@ -2861,6 +2890,14 @@ function startBrowserApp() {
         urgent: it.priority === "P0",
         ...(openAlertSeat === undefined ? {} : { onAction: openAlertSeat }),
       });
+      if (desktopSurface === "desktop") {
+        notifyDesktopHost({
+          title: `batolin · @${it.seat ?? it.badge}`,
+          body: it.detail || it.title,
+          urgent: it.priority === "P0",
+          key: it.key,
+        });
+      }
     }
     if (nudgeEval.freshAlerts.length === 0 && !page.quietMode) {
       const freshDone = nudgeEval.freshDone[0];
@@ -2893,7 +2930,6 @@ function startBrowserApp() {
 
     // Line summary badges
     const badgesEl = el("line-badges");
-    const seatCount = [...page.status.objects.values()].filter(isSeat).length;
     badgesEl.replaceChildren(
       t("span", `${seatCount} seats`, { className: "badge-muted" }),
       ...(workingCount > 0

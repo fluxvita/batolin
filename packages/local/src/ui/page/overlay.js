@@ -617,18 +617,18 @@ export function createOverlayController(deps) {
       page.activeProposal !== null ||
       page.activeJoin !== null;
     const sheetVisible = !lbVisible && sheet !== null && !sheet.hidden && sheetActive;
-    const hasUndo = page.pendingUndo !== null;
+    const hasUndo = Boolean(page.pendingUndo);
     const hasOvToast = document.getElementById("ov-toast") !== null;
-    const measuredW =
-      state.mode === "hidden" || vessel === null
-        ? 0
-        : Math.max(vessel.offsetWidth, Math.ceil(vessel.scrollWidth));
     const measuredH =
       state.mode === "hidden" || vessel === null
         ? 0
-        : Math.max(vessel.offsetHeight, Math.ceil(vessel.scrollHeight));
-    const rawSheetW = sheetVisible ? Math.max(sheet.offsetWidth, Math.ceil(sheet.scrollWidth)) : 0;
-    const paintedSheetH = sheetVisible ? Math.floor(sheet.getBoundingClientRect().height) : 0;
+        : vessel.offsetHeight > 0
+          ? Math.ceil(vessel.offsetHeight)
+          : Math.ceil(vessel.getBoundingClientRect().height);
+    const rawSheetW = sheetVisible
+      ? Math.max(sheet.offsetWidth, Math.ceil(sheet.getBoundingClientRect().width))
+      : 0;
+    const paintedSheetH = sheetVisible ? Math.ceil(sheet.getBoundingClientRect().height) : 0;
     const scrollBody = sheetVisible ? sheet.querySelector(".dec-sheet-scroll") : null;
     const extraScrollH =
       scrollBody instanceof HTMLElement
@@ -640,28 +640,25 @@ export function createOverlayController(deps) {
 
     let surfaceW = 576;
     let surfaceH = 240;
-    let w = 600;
-    let h = 260;
-    const extraBottom = hasUndo ? 76 : !sheetVisible && hasOvToast ? 44 : 20;
+    let w = 576;
+    let h = 240;
+    const extraBottom = hasUndo ? 60 : !sheetVisible && hasOvToast ? 40 : 0;
 
     if (lbVisible) {
       const availW = window.screen?.availWidth || 1280;
       const availH = window.screen?.availHeight || 860;
       surfaceW = Math.min(820, availW - 48);
       surfaceH = Math.min(580, availH - 72);
-      w = surfaceW + 24;
-      h = surfaceH + 24;
+      w = surfaceW;
+      h = surfaceH;
     } else if (sheetVisible) {
       const availH = window.screen?.availHeight || 860;
       const maxSheetH = Math.max(360, Math.min(760, availH - extraBottom - 76));
       const desiredSheetH = Math.max(120, Math.min(maxSheetH, Math.round(rawSheetH)));
       surfaceW = Math.max(576, Math.round(rawSheetW));
-      // Never allow native NSVisualEffectView to overhang painted `#proposal-sheet` even by 1px.
       surfaceH =
-        paintedSheetH > 0
-          ? Math.max(32, Math.min(desiredSheetH, paintedSheetH - 1))
-          : desiredSheetH;
-      w = surfaceW + 24;
+        paintedSheetH > 0 ? Math.max(32, Math.min(desiredSheetH, paintedSheetH)) : desiredSheetH;
+      w = surfaceW;
       h = desiredSheetH + extraBottom;
     } else if (state.mode === "bead") {
       const multi = pendingCount > 1 && state.doneBanner === null;
@@ -681,9 +678,9 @@ export function createOverlayController(deps) {
       h = surfaceH + (hasOvToast ? 48 : 40);
     } else if (state.mode === "expanded") {
       const wantW = state.inspectedSeat !== null ? 720 : 576;
-      surfaceW = state.inspectedSeat !== null ? wantW : Math.max(576, Math.round(measuredW || 576));
+      surfaceW = wantW;
       surfaceH = Math.max(120, Math.round(measuredH || 240));
-      w = surfaceW + 24;
+      w = surfaceW;
       h = surfaceH + extraBottom;
     } else {
       surfaceW = 44;

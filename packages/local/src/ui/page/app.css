@@ -11506,7 +11506,25 @@ html[data-batolin-surface="overlay"] .proposal-sheet.is-open {
   transform: scaleX(1) scaleY(1);
 }
 html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
-  max-height: calc(100vh - 76px);
+  max-height: calc(100vh - 60px);
+}
+
+/* Native macOS overlay panel uses NSPanel native rounded shadow — zero dead outer padding */
+html[data-batolin-surface="overlay"] body:not(.is-overlay-preview) .overlay-shell {
+  padding: 0;
+}
+html[data-batolin-surface="overlay"] body:not(.is-overlay-preview) .ov-vessel {
+  max-width: 100vw;
+}
+html[data-batolin-surface="overlay"]
+  body:not(.is-overlay-preview)
+  .ov-vessel:not(.is-bead):not(.is-pill):not(.is-drop) {
+  box-shadow: inset 0 0 0 1px rgba(17, 19, 24, 0.08);
+}
+html[data-batolin-surface="overlay"] body:not(.is-overlay-preview) .proposal-sheet {
+  max-width: 100vw;
+  max-height: 100vh;
+  box-shadow: inset 0 0 0 1px rgba(17, 19, 24, 0.09);
 }
 
 .overlay-shell {
@@ -15726,4 +15744,122 @@ button.who-pill.is-seat:hover {
   .hn-not-you {
     flex-basis: 100%;
   }
+}
+
+/* Native desktop workspace shell (`dataset.batolinSurface === "desktop"`):
+   seamless full-bleed gradient canvas behind macOS traffic lights, zero white topbar cards,
+   no redundant web brand logo, and frameless inline line-about subtitle. */
+html[data-batolin-surface="desktop"] body {
+  background:
+    radial-gradient(
+      54% 50% at 88% 4%,
+      rgba(229, 161, 25, 0.13) 0%,
+      rgba(229, 161, 25, 0.02) 56%,
+      transparent 78%
+    ),
+    radial-gradient(
+      54% 52% at 8% 92%,
+      rgba(56, 189, 248, 0.12) 0%,
+      rgba(56, 189, 248, 0.02) 56%,
+      transparent 78%
+    ),
+    linear-gradient(155deg, #f6f5f0 0%, #f1f0ea 100%);
+}
+html[data-batolin-surface="desktop"] .workspace-shell {
+  background: transparent;
+  --board-top-offset: 48px;
+}
+html[data-batolin-surface="desktop"] .top {
+  height: 40px;
+  padding: 6px 14px 6px 80px;
+}
+html[data-batolin-surface="desktop"][data-batolin-fullscreen="1"] .top {
+  height: 44px;
+  padding: 8px 16px 8px 16px;
+}
+html[data-batolin-surface="desktop"] #brand-home-btn,
+html[data-batolin-surface="desktop"] .top-left > .top-sep {
+  display: none;
+}
+html[data-batolin-surface="desktop"] .top-left,
+html[data-batolin-surface="desktop"] .views,
+html[data-batolin-surface="desktop"] .top-right {
+  height: 28px;
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
+  border-radius: 0;
+}
+html[data-batolin-surface="desktop"] .top-right {
+  gap: 3px;
+}
+html[data-batolin-surface="desktop"] .views {
+  gap: 2px;
+}
+html[data-batolin-surface="desktop"] .nav-slider {
+  top: 2px;
+  height: 24px;
+  border-radius: 7px;
+}
+html[data-batolin-surface="desktop"] .views button {
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 7px;
+  font-size: 11.5px;
+}
+html[data-batolin-surface="desktop"] .line-picker-btn {
+  height: 26px;
+  padding: 0 7px;
+  font-size: 12px;
+}
+html[data-batolin-surface="desktop"] .bg-pill-btn,
+html[data-batolin-surface="desktop"] .needs-btn,
+html[data-batolin-surface="desktop"] .hdr-btn,
+html[data-batolin-surface="desktop"] .conn {
+  height: 26px;
+  border-radius: 7px;
+  font-size: 11px;
+}
+html[data-batolin-surface="desktop"] .hdr-btn.is-icon-only {
+  width: 26px;
+}
+html[data-batolin-surface="desktop"] .bg-popover,
+html[data-batolin-surface="desktop"] .history-popover,
+html[data-batolin-surface="desktop"] .notify-popover {
+  top: 44px;
+}
+html[data-batolin-surface="desktop"] .top-notes {
+  position: fixed;
+  top: 42px;
+  left: 14px;
+  right: 14px;
+  margin: 0;
+  z-index: 20;
+  pointer-events: none;
+}
+html[data-batolin-surface="desktop"] .top-notes > * {
+  pointer-events: auto;
+}
+html[data-batolin-surface="desktop"] .top-notes:has(> :not([hidden])) {
+  margin: 0;
+}
+html[data-batolin-surface="desktop"] .top-notes:has(> :not([hidden])) + .workspace-shell {
+  --board-top-offset: 74px;
+}
+html[data-batolin-surface="desktop"] .line-about-bar {
+  background: transparent;
+  box-shadow: none;
+  padding: 2px 4px;
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+html[data-batolin-surface="desktop"] .line-about-bar .btn-subtle {
+  background: transparent;
+  box-shadow: none;
+  color: var(--ink-3);
+  padding: 2px 6px;
+}
+html[data-batolin-surface="desktop"] .line-about-bar .btn-subtle:hover {
+  background: rgba(17, 19, 24, 0.06);
+  color: var(--ink);
 }
