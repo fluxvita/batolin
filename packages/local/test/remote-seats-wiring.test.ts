@@ -11,6 +11,7 @@ import {
 } from "../src/cloud/status-link.ts";
 import type { StreamHandlers } from "../src/cloud/streams.ts";
 import type { Store } from "../src/local/store/store.ts";
+import { oneHub } from "./by-line.ts";
 import { world } from "./world.ts";
 
 // Seats on other devices through the local process (5.10; 4.14 as !227 gives it): status.get
@@ -360,7 +361,13 @@ async function setupWhole(t: TestContext) {
       log: () => {},
     }),
   };
-  const w = await world(t, { version: 1 }, { cloud: l.cloud, remote } as never);
+  const hubs = oneHub(
+    { cloud: l.cloud, remote },
+    {
+      hubOf: (line) => holder.store?.cloudLines.hubOf(line) ?? null,
+    },
+  );
+  const w = await world(t, { version: 1 }, { cloud: l.cloud, hubs, remote: hubs.remote });
   holder.store = w.store;
   const snapshot = (
     names: { kind: "seat" | "source"; name: string; device: string; holder?: number }[],

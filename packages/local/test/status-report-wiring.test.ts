@@ -11,6 +11,7 @@ import { localParts } from "../src/local/process.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
 import type { SeatSignals } from "../src/local/signals.ts";
 import type { Store } from "../src/local/store/store.ts";
+import { firstOf, partsByLine } from "./by-line.ts";
 import { identity, inProcessWithStore, Sandbox, until, writeFileSync } from "./helpers.ts";
 import { world } from "./world.ts";
 
@@ -55,7 +56,7 @@ it("localParts: step 6 and a change reported on the cloud link", async (t) => {
   const local = inProcessWithStore(t, sb, (store) => {
     parts = localParts(sb.paths, store, () => {}, undefined, makeLink);
     return {
-      ...parts,
+      ...partsByLine(parts, store),
       snapshots: new ProcessSnapshots({ read: async () => "" }),
       envReader: async () => null,
     };
@@ -81,7 +82,7 @@ it("localParts: step 6 and a change reported on the cloud link", async (t) => {
     hostPid: null,
     hostStart: null,
   });
-  const reporter = (parts as unknown as ReturnType<typeof localParts>).statusReporter;
+  const reporter = firstOf((parts as unknown as ReturnType<typeof localParts>).hubs).statusReporter;
   await reporter.ready();
   assert.equal(reports.length, 1, "step 6: the seat held here");
   // local.status's cloud lists the remote seats past the follow cap (none here, !237).
@@ -220,7 +221,7 @@ it("localParts: a seat first held here after a pull is reported then", async (t)
   const local = inProcessWithStore(t, sb, (store) => {
     parts = localParts(sb.paths, store, () => {}, undefined, makeLink);
     return {
-      ...parts,
+      ...partsByLine(parts, store),
       snapshots: new ProcessSnapshots({ read: async () => "" }),
       envReader: async () => null,
     };
@@ -240,7 +241,7 @@ it("localParts: a seat first held here after a pull is reported then", async (t)
     });
   store.cloudLines.setJoined(["ops"]);
   pulled([]);
-  const reporter = (parts as unknown as ReturnType<typeof localParts>).statusReporter;
+  const reporter = firstOf((parts as unknown as ReturnType<typeof localParts>).hubs).statusReporter;
   await reporter.ready();
   assert.equal(reports.length, 0, "no seat held here yet");
   // seat.register: the control plane answers, the seat is made here, its change told before
@@ -297,7 +298,7 @@ it("localParts: an account's quota level changes: every seat in it is told and r
   const local = inProcessWithStore(t, sb, (store) => {
     parts = localParts(sb.paths, store, () => {}, undefined, makeLink);
     return {
-      ...parts,
+      ...partsByLine(parts, store),
       snapshots: new ProcessSnapshots({ read: async () => "" }),
       envReader: async () => null,
     };
@@ -321,7 +322,7 @@ it("localParts: an account's quota level changes: every seat in it is told and r
     });
   }
   const wired = parts as unknown as ReturnType<typeof localParts>;
-  await wired.statusReporter.ready();
+  await firstOf(wired.hubs).statusReporter.ready();
   const op = await sb.raw();
   t.after(() => op.close());
   assert.equal((await op.helloReply({ line: "ops" }))["ok"], true);

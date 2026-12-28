@@ -13,7 +13,9 @@ import { GATHER_MS } from "../src/local/delivery.ts";
 import { localParts } from "../src/local/process.ts";
 import { type Stats, statsOf, timesOf, waitedFor } from "../src/local/stats.ts";
 import type { Store } from "../src/local/store/store.ts";
+import { portsOf } from "./by-line.ts";
 import { assertNotRoot, identity, inProcessWithStore, Sandbox } from "./helpers.ts";
+import { hubsOver } from "./two-hubs.ts";
 import { code, ok, world } from "./world.ts";
 
 assertNotRoot();
@@ -235,6 +237,35 @@ describe("log.stats (4.14)", () => {
     assert.deepEqual(await asked(), [["others", "seat"]], "the owner's not named, hers is");
     lines.setSelfUser(null);
     assert.deepEqual(await asked(), [["others", "others"]], "not known who");
+  });
+
+  // Fails if who this computer's person is on a line is what another hub says they are (0043).
+  it("on two hubs: by the user the line's own hub says", async (t) => {
+    let two!: ReturnType<typeof hubsOver>;
+    const w = await world(t, { version: 1 }, (store) => {
+      two = hubsOver(t, store);
+      return { ...portsOf(two.hubs), cloud: two.a.parts.cloud };
+    });
+    const now = Date.now();
+    log(w.store, "beta", now).sent("boss", "ann-fe", [0, 0, 1_600]);
+    two.joined(two.a, "alpha");
+    const its = w.store.cloudLines.of("second");
+    its.setJoined(["beta"]);
+    its.put({
+      ...{ line: "beta", version: 1, retention_days: 14, rulesProblem: null, subscriptions: [] },
+      rulesText: JSON.stringify({ version: 3 }),
+      names: [{ kind: "seat", name: "ann-fe", device: null, holder: 1, user: "lan:ann" }],
+      ...{ view: "collaborator", owner: "lan:boss" },
+      collaborators: [{ user: "lan:ann", name: "Ann", prefix: "ann-" }],
+    });
+    const op = await w.open({ line: "beta" });
+    const asked = async () => {
+      const s = ok(await op.request("log.stats", { from: at(-DAY, now) })) as unknown as Stats;
+      return s.pairs.map((p) => [p.from.kind, p.to.kind]);
+    };
+    w.store.cloudLines.of("").setSelfUser("lan:else");
+    its.setSelfUser("lan:ann");
+    assert.deepEqual(await asked(), [["others", "seat"]]);
   });
 
   // Fails if other people's seats are named, or told apart, to one who shares a line with them: the

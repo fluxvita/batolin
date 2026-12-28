@@ -1,4 +1,4 @@
-// The tests of a line's names and messages once more, one registration gone by line as several are
+// The tests of a line's names, messages and states once more, one registration gone by line as several are
 // (hubs.ts `throughAlways`): with one it is not, so that nobody would be the first to go that way
 // when there are two. Fails if any of them comes to something else than it does without.
 
@@ -12,3 +12,5 @@ await import("./seat-unregister.test.ts");
 await import("./messages-hooks.test.ts");
 await import("./messages-relay.test.ts");
 await import("./messages-shared.test.ts");
+await import("./remote-seats-wiring.test.ts");
+await import("./status-report-wiring.test.ts");
