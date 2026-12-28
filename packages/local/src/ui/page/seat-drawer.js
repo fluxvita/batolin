@@ -9,6 +9,7 @@
 //     `log.follow` `rejected` entries in-place, and falls back gracefully if sending is unavailable.
 // Pure DOM nodes only; 100% CSP safe.
 
+import { seatStateLabel } from "./canvas-shared.js";
 import {
   buildPersonPublishParams,
   CANNOT_ANSWER_WARNING,
@@ -3868,7 +3869,7 @@ export function createSeatDrawerController(deps) {
     el("drawer-seat-name").textContent = visible(formatSeatHeading(o, seat, page.localDevice));
     const statePill = el("drawer-seat-state");
     statePill.className = `state-pill st-${st}`;
-    statePill.textContent = st;
+    statePill.textContent = gone ? "gone" : seatStateLabel(o, st);
     el("drawer-seat-sub").textContent = visible(
       gone ? `${line ?? ""}` : `${line ?? ""} · ${hostName || "unknown host"} · ${dev}`,
     );

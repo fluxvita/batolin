@@ -3255,7 +3255,7 @@ button.skydive-pill:not(:disabled):active {
   stroke-width: 1;
 }
 .t-node.st-stopped .t-node-box,
-.t-node.st-unknown .t-node-box {
+.t-node.is-offline .t-node-box {
   fill: #f5f4ef;
   stroke: rgba(17, 19, 24, 0.06);
   stroke-width: 1;
@@ -3479,6 +3479,10 @@ button.skydive-pill:not(:disabled):active {
 }
 .t-dot-unknown {
   fill: none;
+  stroke: #64748b;
+  stroke-width: 1.5;
+}
+.t-node.is-offline .t-dot-unknown {
   stroke: #94a3b8;
   stroke-width: 1.4;
   stroke-dasharray: 2 1.5;

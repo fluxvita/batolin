@@ -43,6 +43,7 @@ import {
   nextPaletteIndex,
   rebuildAllLineThreads,
 } from "../src/ui/page/app.js";
+import { createAvatarMedallion, getSeatAvatar } from "../src/ui/page/avatars.js";
 import {
   call,
   STORAGE_KEY,
@@ -55,6 +56,7 @@ import {
   initCanvasPanZoom,
   pruneStaleSelectedNodes,
 } from "../src/ui/page/canvas-camera.js";
+import { isSeatOffline, SEAT_STATE_TEXT, seatStateLabel } from "../src/ui/page/canvas-shared.js";
 import {
   accountEnvPayload,
   buildPersonPublishParams,
@@ -116,6 +118,7 @@ import {
   syncBoardThreadsDrawerLayout,
 } from "../src/ui/page/collab-view.js";
 import { renderConstellationCosmos } from "../src/ui/page/constellation.js";
+import { seatVisualState } from "../src/ui/page/constellation-interior.js";
 import {
   applyInlineMentionCompletion,
   BINARY_ATTACHMENT_UNSUPPORTED_NOTE,
@@ -18654,6 +18657,210 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         });
         await forYouCtrl.refreshInbox();
         assert.equal(fyTurnBtns().length, 0);
+      } finally {
+        dom.restore();
+      }
+    });
+  });
+
+  describe("unknown seat state is never mislabeled as offline (spec §4.7 / §4.14)", () => {
+    it("distinguishes live/unreported unknown seats from holder_offline/offline across labels, stars, avatars, and Seat Details", () => {
+      assert.equal(SEAT_STATE_TEXT["unknown"], "unknown");
+
+      const liveJoined = {
+        seat: "ui",
+        state: "unknown",
+        host: "antigravity",
+        instance: "inst-ui-1",
+        user: "alice",
+        remote_reason: null,
+      };
+      const localUnreported = {
+        seat: "dev",
+        state: "unknown",
+        host: "claude-code",
+        instance: null,
+        user: "alice",
+        remote_reason: null,
+      };
+      const remoteNotReported = {
+        seat: "remote-a",
+        state: "unknown",
+        host: "codex",
+        instance: null,
+        user: "alice",
+        device_name: "office-box",
+        remote_reason: "not_reported",
+      };
+      const remoteHolderOffline = {
+        seat: "remote-b",
+        state: "unknown",
+        host: "codex",
+        instance: null,
+        user: "alice",
+        device_name: "office-box",
+        remote_reason: "holder_offline",
+      };
+      const remoteOffline = {
+        seat: "remote-c",
+        state: "unknown",
+        host: "codex",
+        instance: null,
+        user: "alice",
+        device_name: "office-box",
+        remote_reason: "offline",
+      };
+
+      assert.equal(isSeatOffline(liveJoined, "unknown"), false);
+      assert.equal(isSeatOffline(localUnreported, "unknown"), false);
+      assert.equal(isSeatOffline(remoteNotReported, "unknown"), false);
+      assert.equal(isSeatOffline(remoteHolderOffline, "unknown"), true);
+      assert.equal(isSeatOffline(remoteOffline, "unknown"), true);
+      assert.equal(isSeatOffline({ state: "offline" }, "offline"), true);
+
+      assert.equal(seatStateLabel(liveJoined, "unknown"), "joined");
+      assert.equal(seatStateLabel(localUnreported, "unknown"), "unknown");
+      assert.equal(seatStateLabel(remoteNotReported, "unknown"), "not reported");
+      assert.equal(seatStateLabel(remoteHolderOffline, "unknown"), "offline");
+      assert.equal(seatStateLabel(remoteOffline, "unknown"), "offline");
+
+      // Island interior treats live joined unknown seat as bright idle, not dimmed waiting
+      assert.equal(seatVisualState(liveJoined), "idle");
+      assert.equal(seatVisualState(remoteHolderOffline), "waiting");
+      assert.equal(seatVisualState(localUnreported), "waiting");
+
+      // Avatar keeps full color & brightness for state:"unknown" while dimming/sleeping state:"offline"
+      const dom = installFakeDom([
+        "seat-drawer",
+        "drawer-backdrop",
+        "drawer-tabs",
+        "drawer-tab-overview",
+        "drawer-tab-transcript",
+        "drawer-tx-badge",
+        "drawer-overview-pane",
+        "drawer-transcript-pane",
+        "drawer-describe-sec",
+        "drawer-ephemeral-sec",
+        "drawer-question-sec",
+        "drawer-health-sec",
+        "drawer-bg-sec",
+        "drawer-steps-sec",
+        "drawer-steps",
+        "drawer-stats-sec",
+        "drawer-queue-cnt",
+        "drawer-queue",
+        "drawer-lost",
+        "drawer-detail",
+        "drawer-result-sec",
+        "drawer-tx-filters",
+        "drawer-tx-scope",
+        "drawer-tx-broken",
+        "drawer-tx-notice",
+        "drawer-tx-list",
+        "drawer-tx-rail",
+        "drawer-host-ic",
+        "drawer-seat-name",
+        "drawer-seat-state",
+        "drawer-seat-sub",
+        "drawer-actions",
+        "drawer-composer",
+        "drawer-compose-warn",
+        "drawer-compose-perm-note",
+        "drawer-sent-list",
+        "drawer-fanout-bar",
+        "drawer-attach-tray",
+        "drawer-ref-popover",
+        "drawer-compose-file",
+        "drawer-compose-input",
+        "drawer-compose-now-note",
+        "drawer-compose-hint",
+        "drawer-compose-attach",
+        "drawer-compose-at",
+        "drawer-compose-delivery",
+        "drawer-compose-turn",
+        "drawer-compose-now",
+        "drawer-compose-send",
+      ]);
+      try {
+        const cfg = { ...getSeatAvatar("ui"), eyewear: "sunglasses" as const };
+        const docRef = (
+          globalThis as unknown as { document: Parameters<typeof createAvatarMedallion>[0] }
+        ).document;
+        const liveAv = createAvatarMedallion(docRef, cfg, { size: 32, state: "unknown" });
+        const offAv = createAvatarMedallion(docRef, cfg, { size: 32, state: "offline" });
+        const serializeAttrs = (node: unknown): string => {
+          const n = node as { attrs?: Record<string, string>; childNodes?: unknown[] };
+          const pairs = n.attrs
+            ? Object.entries(n.attrs)
+                .map(([k, v]) => `${k}=${v}`)
+                .join(" ")
+            : "";
+          return `${pairs};${(n.childNodes ?? []).map(serializeAttrs).join(";")}`;
+        };
+        const liveStr = serializeAttrs(liveAv);
+        const offStr = serializeAttrs(offAv);
+        assert.equal(liveStr.includes("opacity=0.35"), false, "unknown avatar must not dim");
+        assert.equal(
+          liveStr.includes("translate(0 9)"),
+          false,
+          "unknown avatar must not duck asleep",
+        );
+        assert.equal(offStr.includes("opacity=0.35"), true, "offline avatar should dim");
+        assert.equal(offStr.includes("translate(0 9)"), true, "offline avatar should duck asleep");
+
+        // Seat Drawer state pill shows honest label ("joined" / "unknown" / "offline")
+        const objects = new Map<string, Record<string, unknown>>([
+          ["ui", liveJoined],
+          ["dev", localUnreported],
+          ["remote-b", remoteHolderOffline],
+        ]);
+        const page = {
+          connected: true,
+          me: "alice",
+          localDevice: "macbook",
+          line: "batolin",
+          queueLine: null as string | null,
+          queueSeat: null as string | null,
+          queueTickets: latestOnly(),
+          drawerTab: "overview",
+          transcriptId: null as string | null,
+          transcriptSeat: null as string | null,
+          transcriptEntries: [],
+          transcriptError: null,
+          transcriptFilter: "chat",
+          status: { objects },
+          messages: new Map(),
+          threads: new Map(),
+          allLines: new Map(),
+          rules: null,
+          rulesText: "",
+          localRawStatus: { adapters: [{ host: "antigravity", transcript: true }] },
+          rejectedMessages: new Map(),
+          handedMessages: new Map(),
+          turnEndedByMsg: new Map(),
+          sentBySeat: new Map(),
+          cannotAnswerByLine: new Map(),
+        };
+        const ctrl = createSeatDrawerController({
+          page: page as never,
+          el: (id: string) => dom.el(id) as never,
+          ask: async () => ({ ok: true, result: [] }),
+          sendWs: () => true,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          closeMenus: () => {},
+          copyText: async () => true,
+          showReceipt: () => {},
+          recordHistory: () => {},
+          draw: () => {},
+        });
+        ctrl.openSeatDrawer("ui", { line: "batolin" });
+        assert.equal(dom.el("drawer-seat-state").textContent, "joined");
+        ctrl.openSeatDrawer("dev", { line: "batolin" });
+        assert.equal(dom.el("drawer-seat-state").textContent, "unknown");
+        ctrl.openSeatDrawer("remote-b", { line: "batolin" });
+        assert.equal(dom.el("drawer-seat-state").textContent, "offline");
+        ctrl.closeDrawer();
       } finally {
         dom.restore();
       }
