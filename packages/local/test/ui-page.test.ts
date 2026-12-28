@@ -226,6 +226,7 @@ import {
   createSeatFormController,
   describeSeatRemovalImpact,
   mapSeatAddErrorField,
+  splitDirectoryLabel,
 } from "../src/ui/page/seat-form.js";
 import {
   buildRebindParams,
@@ -8589,6 +8590,139 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
           promptLine?.className.includes("seat-confirm-indent-4"),
           "nested prompt line uses indent-4 so wrapped continuation indents at 6ch (> 4ch key start)",
         );
+      } finally {
+        dom.restore();
+      }
+    });
+
+    it("renders Working directory as a searchable Drafting-Line combobox across all saved directories and replaces native selects with custom pickers", async () => {
+      assert.deepEqual(splitDirectoryLabel("/Users/admin/.gemini/scratch/batolin"), {
+        name: "batolin",
+        path: "/Users/admin/.gemini/scratch/batolin",
+      });
+      assert.deepEqual(splitDirectoryLabel("/Users/admin/"), {
+        name: "admin",
+        path: "/Users/admin/",
+      });
+      assert.deepEqual(splitDirectoryLabel("/"), { name: "/", path: "/" });
+      assert.deepEqual(splitDirectoryLabel("C:\\work\\alpha\\"), {
+        name: "alpha",
+        path: "C:\\work\\alpha\\",
+      });
+
+      const dom = installFakeDom(["seat-form-sheet", "seat-form-backdrop"]);
+      try {
+        const manyDirs = Array.from({ length: 12 }, (_, i) => `/srv/workspaces/repo-${i + 1}`);
+        const choices: SeatChoices = {
+          hosts: [
+            {
+              host: "antigravity",
+              accounts: [{ config_dir: null, label: null, allows_batolin: null, profiles: null }],
+              permission_modes: [],
+              mode_required: false,
+              mode_default: null,
+              options: {},
+            },
+            {
+              host: "claude-code",
+              accounts: [
+                {
+                  config_dir: "/home/a/.claude",
+                  label: "work",
+                  allows_batolin: true,
+                  profiles: null,
+                },
+              ],
+              permission_modes: ["manual", "plan"],
+              mode_required: true,
+              mode_default: "manual",
+              options: {},
+            },
+          ],
+          directories: manyDirs,
+        };
+        const ctrl = createSeatFormController({
+          page: { line: "agentx", lineOrder: ["agentx", "batolin", "ops"] },
+          ask: (async (op: string) => {
+            if (op === "seat.choices") return { ok: true, result: choices };
+            return { ok: true, result: {} };
+          }) as never,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          onLinesChanged: () => {},
+          onSeatRemoved: () => {},
+        });
+
+        await ctrl.openNewSeatSheet({ line: "agentx" });
+        const sheet = dom.el("seat-form-sheet");
+
+        // Zero inline directory chip wall; all 12 directories are reachable via the combobox dropdown.
+        const textOf = (node: { children: unknown[]; textContent: string }) =>
+          dom
+            .findAll(node as never, () => true)
+            .map((n) => n.textContent)
+            .join(" ");
+        assert.equal(dom.findAll(sheet, (n) => n.className.includes("sf-chip")).length, 0);
+        assert.equal(dom.findAll(sheet, (n) => n.className.includes("sf-dir-chips")).length, 0);
+        const cwdBtn = dom.findAll(sheet, (n) => n.id === "sf-cwd-btn")[0];
+        assert.ok(cwdBtn !== undefined, "expected #sf-cwd-btn combobox trigger");
+        assert.equal(textOf(cwdBtn).trim(), "12");
+
+        // Native <select> controls are visually hidden (.sr-only-sel) and backed by custom triggers.
+        for (const id of ["sf-host", "sf-account", "sf-run", "sf-permission-mode"]) {
+          const sel = dom.findAll(sheet, (n) => n.id === id)[0];
+          const btn = dom.findAll(sheet, (n) => n.id === `${id}-btn`)[0];
+          assert.ok(sel?.className.includes("sr-only-sel"), `${id} must use .sr-only-sel`);
+          assert.ok(
+            btn?.className.includes("sf-select-btn"),
+            `${id}-btn must render custom picker`,
+          );
+        }
+
+        // Open directory dropdown: mounts on document.body and lists all 12 directories (no 6-item cap).
+        const ddRoot = ((dom.doc as unknown as { body?: unknown }).body ?? sheet) as never;
+        cwdBtn.dispatch("click");
+        const dd = dom.findAll(ddRoot, (n) => n.attrs["data-sf-dropdown"] === "sf-cwd")[0];
+        assert.ok(dd !== undefined, "directory dropdown should mount when triggered");
+        const opts = dom.findAll(dd, (n) => n.className.includes("sf-dd-item"));
+        assert.equal(opts.length, 12);
+        assert.ok(opts[11] !== undefined && textOf(opts[11]).includes("repo-12"));
+
+        // Live filtering narrows visible options while typing in #sf-cwd.
+        const cwdInp = dom.findAll(sheet, (n) => n.id === "sf-cwd")[0];
+        assert.ok(cwdInp !== undefined);
+        cwdInp.value = "repo-11";
+        cwdInp.dispatch("input");
+        const filtered = dom.findAll(dd, (n) => n.className.includes("sf-dd-item"));
+        assert.equal(filtered.length, 1);
+        filtered[0]?.dispatch("click");
+        assert.equal(cwdInp.value, "/srv/workspaces/repo-11");
+        assert.equal(
+          dom.findAll(ddRoot, (n) => n.attrs["data-sf-dropdown"] === "sf-cwd").length,
+          0,
+          "selecting a directory closes the dropdown",
+        );
+
+        // Picking a run mode via custom trigger updates the synced hidden <select> and terminal preview.
+        const runBtn = dom.findAll(sheet, (n) => n.id === "sf-run-btn")[0];
+        runBtn?.dispatch("click");
+        const runDd = dom.findAll(ddRoot, (n) => n.attrs["data-sf-dropdown"] === "sf-run")[0];
+        assert.ok(runDd !== undefined, "run mode dropdown should open");
+        const manualOpt = dom
+          .findAll(runDd, (n) => n.className.includes("sf-dd-item"))
+          .find((n) => n.dataset["value"] === "manual");
+        manualOpt?.dispatch("click");
+        const runSel = dom.findAll(sheet, (n) => n.id === "sf-run")[0];
+        assert.equal(runSel?.value, "manual");
+        assert.ok(
+          dom
+            .findAll(sheet, (n) => n.id === "sf-term-cmd")[0]
+            ?.textContent.includes("--run manual"),
+        );
+
+        ctrl.closeSeatFormSheet();
       } finally {
         dom.restore();
       }
