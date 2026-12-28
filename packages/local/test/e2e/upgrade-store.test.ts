@@ -29,6 +29,7 @@ const RELEASES = [
   "v0.4.1",
   "v0.4.2",
   "v0.5.0",
+  "v0.5.1",
 ];
 const fixture = (name: string) => fileURLToPath(new URL(`../fixtures/${name}.ts`, import.meta.url));
 
