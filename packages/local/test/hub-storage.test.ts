@@ -238,6 +238,85 @@ describe("two hubs in one store", () => {
     assert.equal(store.cloudHolds.all().length, 2);
   });
 
+  // Fails if what is written of one hub takes the place of the other's (#1024): when it was reached,
+  // that it was seen restored, the certificates followed and those gone back from.
+  it("what is remembered of a hub: each its own, also after a restart", (t) => {
+    const s = two(t);
+    const [NET_A, NET_B] = ["lan:net-a", "lan:net-b"];
+    const pin = (fingerprint: string) => ({
+      ...{ origin: "https://192.0.2.1:7443", certificate: "c", fingerprint, epoch: 1 },
+    });
+    /** The device goes over to `to` and back again: not followed any more. */
+    const backFrom = (hub: string, link: string, to: string) => {
+      const { follows } = s.store.hubSettings(hub);
+      follows.follow(link, `device-${hub}`, pin("first"), to, false);
+      const step = follows.last(link, to);
+      assert.ok(step !== null);
+      follows.goBack(link, `device-${hub}`, step);
+    };
+    const first = s.store.hubSettings("");
+    first.setLastConnectedAt(NET_A, 1);
+    backFrom("", NET_A, "bad");
+    first.setWentBackAt(NET_A, 2);
+    // Then the same of the other hub, its going back too, which forgets that it was restored.
+    const second = s.store.hubSettings("second");
+    second.setLastConnectedAt(NET_B, 10);
+    second.setWentBackAt(NET_B, 20);
+    backFrom("second", NET_B, "worse");
+    const is = (store: Store) => {
+      const [a, b] = [store.hubSettings(""), store.hubSettings("second")];
+      assert.deepEqual([a.lastConnectedAt(NET_A), b.lastConnectedAt(NET_B)], [1, 10]);
+      assert.deepEqual([a.wentBackAt(NET_A), b.wentBackAt(NET_B)], [2, null]);
+      assert.deepEqual(
+        [a.follows.isUnwanted(NET_A, "bad"), b.follows.isUnwanted(NET_B, "worse")],
+        [true, true],
+        "gone back from: not followed again",
+      );
+      assert.equal(a.follows.isUnwanted(NET_A, "worse"), false);
+      // Of a network it is not of: nothing, as ever.
+      assert.equal(a.lastConnectedAt(NET_B), null);
+    };
+    is(s.store);
+    s.store.close();
+    const again = Store.open(s.path, { fullfsync: false });
+    t.after(() => again.close());
+    is(again);
+  });
+
+  // Fails if the upgrade loses what was remembered of the one hub: a certificate gone back from would
+  // be followed again; or leaves it in both places.
+  it("remembered before the upgrade: the first registration's", (t) => {
+    const { paths } = new Sandbox(t);
+    // As 0.4.0 left it, whose store has the table they were in.
+    const next = MIGRATIONS.findIndex((m) => m.includes("CREATE TABLE start_values"));
+    const old = openDatabase(paths.store, { migrations: MIGRATIONS.slice(0, next) });
+    const put = old.prepare("INSERT INTO local_settings (key, value) VALUES (?, ?)");
+    const link = "lan:net-a";
+    put.run("cloud_last_connected_at", JSON.stringify({ link, at: 5 }));
+    put.run("hub_went_back_at", JSON.stringify({ link, at: 6 }));
+    put.run("hub_follows", JSON.stringify({ link, steps: [], unwanted: ["bad"] }));
+    put.run("current_line", "team");
+    old.close();
+    const store = Store.open(paths.store, { fullfsync: false });
+    const its = store.hubSettings("");
+    assert.deepEqual([its.lastConnectedAt(link), its.wentBackAt(link)], [5, 6]);
+    assert.ok(its.follows.isUnwanted(link, "bad"));
+    assert.equal(store.hubSettings("second").lastConnectedAt(link), null);
+    assert.equal(store.currentLine(), "team");
+    store.close();
+    const raw = openDatabase(paths.store, { migrations: MIGRATIONS });
+    t.after(() => raw.close());
+    const left = raw
+      .prepare("SELECT key FROM local_settings")
+      .all()
+      .map((r) => String(r["key"]));
+    assert.ok(left.includes("current_line"));
+    assert.deepEqual(
+      left.filter((k) => /^hub_|^cloud_last/.test(k)),
+      [],
+    );
+  });
+
   // Fails if the upgrade loses whose the one cache was, or anything in it is not the first's.
   it("a store of before: all of it the first registration's", (t) => {
     const { paths } = new Sandbox(t);

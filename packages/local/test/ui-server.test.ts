@@ -552,6 +552,7 @@ describe("batolin ui: the lists, as the specification has them", () => {
       "line.use",
       "msg.publish",
       "person.mark",
+      "queue.drop",
       "rules.write",
       "seat.add",
       "seat.clear",

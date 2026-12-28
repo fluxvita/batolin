@@ -702,7 +702,7 @@ export function parseSeatEnterResult(raw) {
  * (matching `builtinSeatFacts` in `packages/local/src/local/seat-session.ts`). Whenever an adapter
  * is present in `local.status.adapters`, its declared `accounts` and `account_env` take precedence.
  */
-const OFFLINE_SINGLE_ACCOUNT_HOSTS = new Set(["antigravity"]);
+const OFFLINE_SINGLE_ACCOUNT_HOSTS = new Set(["antigravity", "opencode"]);
 const OFFLINE_DIR_ENV = {
   "claude-code": "CLAUDE_CONFIG_DIR",
   dsh: "DSH_HOME",
@@ -721,7 +721,9 @@ const OFFLINE_DIR_ENV = {
  *   sessionPermissionModes: string[],
  *   readOnlyPermissionModes: string[],
  *   sandboxWriteModes: string[],
+ *   guardedWriteModes: string[],
  *   seatSocketModes: string[],
+ *   seatSocketFor: "sandbox" | "tool" | null,
  *   defaultPermissionMode: string | null,
  *   openCommand: string[] | null,
  *   attachCommand: string[] | null,
@@ -779,7 +781,14 @@ export function findAdapterDeclaration(host, adapters = []) {
     sessionPermissionModes: stringArray(ad["session_permission_modes"]),
     readOnlyPermissionModes: stringArray(ad["read_only_permission_modes"]),
     sandboxWriteModes: stringArray(ad["sandbox_write_modes"]),
+    guardedWriteModes: stringArray(ad["guarded_write_modes"]),
     seatSocketModes: stringArray(ad["seat_socket_modes"]),
+    seatSocketFor:
+      ad["seat_socket_for"] === "tool"
+        ? "tool"
+        : ad["seat_socket_for"] === "sandbox"
+          ? "sandbox"
+          : null,
     defaultPermissionMode:
       typeof ad["default_permission_mode"] === "string" && ad["default_permission_mode"] !== ""
         ? ad["default_permission_mode"]
@@ -842,7 +851,7 @@ export function collectAccountHostOptions(localRawStatus, rawAccountsList = []) 
   if (Array.isArray(rawAccountsList)) {
     for (const item of rawAccountsList) add(item?.host);
   }
-  for (const builtin of ["claude-code", "codex", "dsh", "antigravity"]) {
+  for (const builtin of ["claude-code", "codex", "dsh", "antigravity", "opencode"]) {
     add(builtin);
   }
   return [...seen];
@@ -880,11 +889,13 @@ export function accountEnvPayload(host, configDir, adapters = []) {
   return { host: cleanHost, env: { [fallbackVar]: cleanDir } };
 }
 
-const KNOWN_SANDBOX_MODES = new Set(["read-only", "workspace-write", "danger-full-access"]);
+const SANDBOX_ONLY_MODES = new Set(["workspace-write", "danger-full-access"]);
+const OFFLINE_SANDBOX_HOSTS = new Set(["codex", "dsh"]);
 
 /**
  * Resolves a seat's known sandbox or permission mode strictly from live reported data (never
- * guessing by prefix or caching across edits to config.json):
+ * guessing by prefix, never fabricating a mode when unreported, and distinguishing OS sandboxes
+ * from rule-based permission modes such as OpenCode's `seat_socket_for: "tool"`):
  *   1. `o.sandbox` or `o.permission_mode` on the seat's state object;
  *   2. an entry in `local.status.wildcard_seats` on `line` whose `names` list explicitly contains
  *      `seat` and whose `kind` equals `o.host` (`w.permission_mode`, or the online adapter's
@@ -911,8 +922,10 @@ export function resolveSeatSandbox(o, opts = {}) {
 
   /** @type {string | null} */
   let mode = null;
+  let fromExplicitSandbox = false;
   if (typeof o["sandbox"] === "string" && o["sandbox"].trim() !== "") {
     mode = o["sandbox"].trim();
+    fromExplicitSandbox = true;
   } else if (typeof o["permission_mode"] === "string" && o["permission_mode"].trim() !== "") {
     mode = o["permission_mode"].trim();
   } else if (
@@ -938,10 +951,26 @@ export function resolveSeatSandbox(o, opts = {}) {
     }
   }
   if (mode === null || mode === "") return null;
-  const isSandbox =
-    KNOWN_SANDBOX_MODES.has(mode) ||
-    host === "codex" ||
-    Boolean(ad && (ad.sandboxWriteModes.length > 0 || ad.seatSocketModes.length > 0));
+
+  let isSandbox = false;
+  if (fromExplicitSandbox || SANDBOX_ONLY_MODES.has(mode)) {
+    isSandbox = true;
+  } else if (ad !== null) {
+    if (ad.seatSocketFor === "tool") {
+      isSandbox = false;
+    } else if (
+      ad.sandboxWriteModes.length > 0 ||
+      ad.seatSocketFor === "sandbox" ||
+      ad.permissionModes.some((m) => SANDBOX_ONLY_MODES.has(m)) ||
+      (ad.seatSocketModes.length > 0 &&
+        ad.guardedWriteModes.length === 0 &&
+        ad.permissionModes.length === 0)
+    ) {
+      isSandbox = true;
+    }
+  } else {
+    isSandbox = OFFLINE_SANDBOX_HOSTS.has(host);
+  }
   return { mode, isSandbox };
 }
 
@@ -991,11 +1020,21 @@ const SANDBOX_REPLY_BLOCKED = {
  * }} ReplyBlockedDescription
  */
 
+const TOOL_SOCKET_PLATFORM_BLOCKED = {
+  why: "this system has no such endpoint",
+  action: "Have this seat on another computer, or of another host.",
+};
+
 /**
  * Explains why a seat with `reply_blocked` cannot answer, and what to do (spec §4.11, §4.14).
  * Returns `null` when `reason` is null/empty. Unknown non-empty strings still surface clearly.
  * @param {unknown} reason
- * @param {{ cause?: string | null }} [opts]
+ * @param {{
+ *   cause?: string | null | undefined,
+ *   host?: string | null | undefined,
+ *   adapters?: readonly unknown[] | null | undefined,
+ *   seatSocketFor?: "sandbox" | "tool" | null | undefined,
+ * }} [opts]
  * @returns {ReplyBlockedDescription | null}
  */
 export function describeReplyBlocked(reason, opts = {}) {
@@ -1023,13 +1062,21 @@ export function describeReplyBlocked(reason, opts = {}) {
   }
 
   if (Object.hasOwn(SANDBOX_REPLY_BLOCKED, r)) {
-    const entry = SANDBOX_REPLY_BLOCKED[r];
+    const ad = findAdapterDeclaration(opts.host, opts.adapters);
+    const byTool =
+      opts.seatSocketFor === "tool" ||
+      ad?.seatSocketFor === "tool" ||
+      (ad === null && opts.host === "opencode");
+    const entry =
+      byTool && r === "platform" ? TOOL_SOCKET_PLATFORM_BLOCKED : SANDBOX_REPLY_BLOCKED[r];
     if (entry !== undefined) {
       const passesByItself = r === "line_pending";
       const causePart = r === "socket_failed" && cleanCause !== null ? ` (${cleanCause})` : "";
       const summary = passesByItself
         ? `Receives messages, cannot answer yet: ${entry.why}${causePart}.`
-        : `Receives messages, cannot answer: ${entry.why}${causePart}.`;
+        : byTool
+          ? `Receives messages, cannot answer, as batolin's tool does not work for it: ${entry.why}${causePart}.`
+          : `Receives messages, cannot answer: ${entry.why}${causePart}.`;
       return {
         reason: r,
         receives: true,
@@ -1082,4 +1129,215 @@ export function handleBoardEnded(page, m, deps) {
   deps.showReceipt(`Board follow ended (${code}${msg}); live updates stopped.`, true);
   deps.draw();
   return true;
+}
+
+const CANONICAL_ULID_RE = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
+const QUEUE_SNIPPET_MAX = 60;
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
+
+export const QUEUE_DROP_UNSUPPORTED_NOTE =
+  "Restart batolin (batolin start) to take waiting messages out of a queue from this page.";
+
+/**
+ * Returns true when `value` is a canonical 26-character Crockford Base32 ULID (spec §4.14).
+ * @param {unknown} value
+ * @returns {value is string}
+ */
+export function isCanonicalMessageUlid(value) {
+  return typeof value === "string" && CANONICAL_ULID_RE.test(value);
+}
+
+/**
+ * Returns true when a rejected/expired log record represents a message the person took out of
+ * a seat's queue (`type === "expired"` with `reason === "dropped"`, #966) — never labeled as
+ * `"Not delivered"`.
+ * @param {{ type?: unknown, reason?: unknown } | null | undefined} rej
+ * @returns {boolean}
+ */
+export function isDroppedByPersonRecord(rej) {
+  if (rej === null || rej === undefined) return false;
+  return (
+    String(rej.type ?? "") === "expired" &&
+    String(rej.reason ?? "")
+      .trim()
+      .toLowerCase() === "dropped"
+  );
+}
+
+/**
+ * Returns true when a `queue.list` entry's stage has not yet gone to the session and can be
+ * taken out via `queue.drop` (`queued`, `hold`, or `failed`, matching `cli/commands/queue-drop.ts`).
+ * @param {unknown} stage
+ * @returns {boolean}
+ */
+export function canDropQueueStage(stage) {
+  return stage === "queued" || stage === "hold" || stage === "failed";
+}
+
+/**
+ * Formats who sent a queued message (`@seat`, `you`, `person "…"`, `source "…"`, or `system`),
+ * sanitizing untrusted strings via `visible()` / `quoted()` (#966).
+ * @param {unknown} fromRaw
+ * @param {string | null | undefined} [me]
+ * @returns {string}
+ */
+export function formatQueueSender(fromRaw, me = "") {
+  if (fromRaw === null || fromRaw === undefined || typeof fromRaw !== "object") {
+    return "unknown sender";
+  }
+  const f = /** @type {Record<string, unknown>} */ (fromRaw);
+  const kind = f["kind"];
+  if (kind === "seat") {
+    const name = typeof f["name"] === "string" && f["name"] !== "" ? visible(f["name"]) : "?";
+    const inst =
+      typeof f["instance"] === "string" && f["instance"] !== ""
+        ? ` (${visible(f["instance"])})`
+        : "";
+    return `@${name}${inst}`;
+  }
+  if (kind === "source") {
+    const name = typeof f["name"] === "string" && f["name"] !== "" ? f["name"] : "?";
+    return `source ${quoted(name)}`;
+  }
+  if (kind === "person") {
+    const rawUser =
+      typeof f["user"] === "string" ? f["user"] : typeof f["name"] === "string" ? f["name"] : null;
+    if (rawUser === null || rawUser === "" || (me !== "" && rawUser === me)) {
+      return "you";
+    }
+    return `person ${quoted(rawUser)}`;
+  }
+  if (kind === "system") return "system";
+  return "unknown sender";
+}
+
+/**
+ * Formats how long ago `ts` was in at most two significant figures (`3 min ago`, `1.5 s ago`),
+ * matching `cli/commands/queue-drop.ts` (`goingText` / `took()`), or `""` when `ts` is invalid.
+ * @param {unknown} ts
+ * @param {number} [nowMs]
+ * @returns {string}
+ */
+export function formatQueueAge(ts, nowMs = Date.now()) {
+  if (typeof ts !== "string" || ts === "") return "";
+  const parsed = Date.parse(ts);
+  if (!Number.isFinite(parsed)) return "";
+  const ms = Math.max(0, nowMs - parsed);
+  let span = "";
+  if (ms < 9_950) span = `${Math.round(ms / 100) / 10} s`;
+  else if (ms < 59_500) span = `${Math.round(ms / 1000)} s`;
+  else if (ms < 59.5 * MINUTE_MS) span = `${Math.round(ms / MINUTE_MS)} min`;
+  else if (ms < 47.5 * HOUR_MS) span = `${Math.round(ms / HOUR_MS)} h`;
+  else span = `${Math.round(ms / DAY_MS)} d`;
+  return `${span} ago`;
+}
+
+/**
+ * Formats the first line of a queued message's body (sanitized with `visible()`, cut at 60 code
+ * points with `…`, and wrapped in `quoted()`, matching `cli/commands/queue-drop.ts` `firstLine`),
+ * or `null` when no body text is available.
+ * @param {unknown} body
+ * @returns {string | null}
+ */
+export function formatQueueBeginning(body) {
+  if (typeof body !== "string") return null;
+  const first = visible(body.trim().split("\n", 1)[0] ?? "");
+  if (first === "") return null;
+  const cps = [...first];
+  const cut =
+    cps.length > QUEUE_SNIPPET_MAX ? `${cps.slice(0, QUEUE_SNIPPET_MAX - 1).join("")}…` : first;
+  return quoted(cut);
+}
+
+/**
+ * Translates the real `{ dropped, kept }` reply of `queue.drop` into honest user-facing text
+ * (never assuming what was asked for was dropped, never calling a dropped message `"not delivered"`,
+ * and never claiming a sender on another computer was told; #966).
+ * @param {unknown} raw
+ * @param {{ seat: string }} opts
+ * @returns {{ kind: "dropped" | "kept" | "error", droppedIds: string[], text: string }}
+ */
+export function describeQueueDropReply(raw, opts) {
+  if (raw === null || raw === undefined || typeof raw !== "object") {
+    return { kind: "error", droppedIds: [], text: "Unexpected response from queue.drop." };
+  }
+  const obj = /** @type {Record<string, unknown>} */ (raw);
+  const droppedArr = Array.isArray(obj["dropped"]) ? obj["dropped"] : null;
+  const keptArr = Array.isArray(obj["kept"]) ? obj["kept"] : null;
+  if (droppedArr === null || keptArr === null) {
+    return { kind: "error", droppedIds: [], text: "Unexpected response from queue.drop." };
+  }
+
+  if (droppedArr.length > 0) {
+    /** @type {string[]} */
+    const droppedIds = [];
+    let anyTold = false;
+    /** @type {string[]} */
+    const toldSenders = [];
+    /** @type {string[]} */
+    const awaySenders = [];
+    for (const item of droppedArr) {
+      if (item === null || typeof item !== "object") continue;
+      const d = /** @type {Record<string, unknown>} */ (item);
+      if (typeof d["id"] === "string" && d["id"] !== "") droppedIds.push(d["id"]);
+      const sender =
+        typeof d["sender"] === "string" && d["sender"] !== "" ? visible(d["sender"]) : null;
+      if (d["told"] === true) {
+        anyTold = true;
+        if (sender !== null && !toldSenders.includes(sender)) toldSenders.push(sender);
+      } else if (sender !== null && !awaySenders.includes(sender)) {
+        awaySenders.push(sender);
+      }
+    }
+    /** @type {string[]} */
+    const sentences = ["Taken out by you."];
+    if (toldSenders.length === 1) {
+      sentences.push(`@${toldSenders[0]} is told.`);
+    } else if (anyTold) {
+      sentences.push("The sender on this computer is told.");
+    }
+    for (const away of awaySenders) {
+      sentences.push(`@${away} is on another computer and is not told.`);
+    }
+    return {
+      kind: "dropped",
+      droppedIds,
+      text: sentences.join(" "),
+    };
+  }
+
+  if (keptArr.length > 0) {
+    const first =
+      keptArr[0] !== null && typeof keptArr[0] === "object"
+        ? /** @type {Record<string, unknown>} */ (keptArr[0])
+        : {};
+    const stage = first["stage"];
+    if (stage === "handed") {
+      return {
+        kind: "kept",
+        droppedIds: [],
+        text: "Not taken out: this message is in the session already.",
+      };
+    }
+    if (stage === "unconfirmed") {
+      return {
+        kind: "kept",
+        droppedIds: [],
+        text: "Not taken out: this message was given to the session, and whether it got there is not known.",
+      };
+    }
+    return {
+      kind: "kept",
+      droppedIds: [],
+      text: `Not taken out: this message is no longer in the queue of @${visible(opts.seat)}.`,
+    };
+  }
+
+  return {
+    kind: "kept",
+    droppedIds: [],
+    text: `Not taken out: this message is no longer in the queue of @${visible(opts.seat)}.`,
+  };
 }

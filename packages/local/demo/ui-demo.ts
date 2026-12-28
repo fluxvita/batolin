@@ -28,7 +28,7 @@ import { canonicalize } from "../src/hub/proposals/jcs.ts";
 import { rulesChanges } from "../src/hub/proposals/rules-diff.ts";
 import { describeProblem } from "../src/protocol/description.ts";
 import { uiAssets } from "../src/ui/assets.ts";
-import { rebindParams } from "../src/ui/seats.ts";
+import { queueDropParams, rebindParams } from "../src/ui/seats.ts";
 import { type UiBackend, UiServer } from "../src/ui/server.ts";
 
 type Obj = Record<string, unknown>;
@@ -1110,7 +1110,8 @@ function record(l: Line, r: Obj, ts = new Date().toISOString()) {
 }
 
 let seq = 0;
-const mid = () => `01JF${Date.now().toString(36).toUpperCase()}${String(seq++).padStart(4, "0")}`;
+const mid = () =>
+  `01JF${String(Date.now() % 100_000_000_000_000).padStart(14, "0")}${String(seq++).padStart(8, "0")}`;
 
 function send(
   l: Line,
@@ -1123,6 +1124,7 @@ function send(
     ago?: number;
     kind?: MsgKind;
     mode?: string;
+    stage?: "queued" | "hold" | "handed" | "unconfirmed" | "failed";
     urgent?: boolean;
     /** Handed over only after so many ms, as to a session in a turn. */
     wait?: number;
@@ -1131,6 +1133,7 @@ function send(
   } = {},
 ): Msg {
   const ts = new Date(Date.now() - (o.ago ?? 0) * 60_000).toISOString();
+  const stage = o.stage ?? "handed";
   const m: Msg = {
     id: mid(),
     line: l.name,
@@ -1139,7 +1142,7 @@ function send(
     from,
     origin: from.kind === "source" ? "external" : from.kind === "person" ? "person" : "session",
     ...(o.kind !== undefined ? { kind: o.kind } : {}),
-    stage: "handed",
+    stage,
     reply_to: o.reply_to ?? null,
     refs: o.refs ?? [],
     body,
@@ -1150,15 +1153,21 @@ function send(
   const seatName = to.startsWith("seat.") ? to.slice(5) : undefined;
   if (seatName !== undefined) {
     const q = l.queues.get(seatName) ?? [];
-    q.push({ message: { id: m.id, subject: to }, stage: "handed", mode: o.mode ?? "turn" });
+    q.push({
+      message: { id: m.id, ts, subject: to, from, body },
+      stage,
+      mode: o.mode ?? "turn",
+    });
     l.queues.set(seatName, q.slice(-8));
   }
   const said = { subject: to, from, message_id: m.id, ...(o.urgent ? { urgent: true } : {}) };
   record(l, { type: "accepted", ...said }, ts);
-  const handed = () =>
-    record(l, { type: "handed", seat: seatName, ...said, mode: o.mode ?? "turn" }, ts);
-  if (o.wait === undefined) handed();
-  else later(o.wait, handed);
+  if (stage === "handed") {
+    const handed = () =>
+      record(l, { type: "handed", seat: seatName, ...said, mode: o.mode ?? "turn" }, ts);
+    if (o.wait === undefined) handed();
+    else later(o.wait, handed);
+  }
   return m;
 }
 
@@ -1277,7 +1286,7 @@ function seedFleet() {
     S("orch"),
     "seat.ui",
     "发布说明页对齐新样式\n纸色底、琥珀强调、工程线。等你手上的事做完再弄。",
-    { refs: [t1.id], ago: 35 },
+    { refs: [t1.id], ago: 35, stage: "queued" },
   );
   send(
     l,
@@ -1457,6 +1466,7 @@ function seedSolo() {
   const c = send(l, S("lead"), "seat.review", "review 改动，没问题就发 next 预发布包", {
     refs: [t.id],
     ago: 23,
+    stage: "queued",
   });
   send(
     l,
@@ -1770,6 +1780,28 @@ function localStatusSnapshot(): Obj {
         attach_command: null,
         transcript: true,
         start_options: ["model", "batolin_socket"],
+      },
+      {
+        host: "opencode",
+        version: "0.2.1-demo",
+        builtin: true,
+        online_since: new Date(now - 3600_000).toISOString(),
+        default_capabilities: { push: ["turn", "passive"], take: [], confirms: false },
+        account_env: [],
+        accounts: "single",
+        instances: "per_batch",
+        permission_modes: ["read-only", "edit", "full"],
+        default_permission_mode: "read-only",
+        read_only_permission_modes: ["read-only"],
+        session_permission_modes: ["read-only"],
+        guarded_write_modes: ["edit"],
+        skip_permission_modes: ["full"],
+        seat_socket_modes: ["read-only", "edit", "full"],
+        seat_socket_for: "tool",
+        open_command: null,
+        attach_command: null,
+        transcript: false,
+        start_options: ["model"],
       },
     ],
     accounts: [
@@ -2121,6 +2153,59 @@ const backend: UiBackend = {
         return [...l.objects.values()];
       case "queue.list":
         return l.queues.get(String(params["seat"])) ?? [];
+      case "queue.drop": {
+        const { seat, message_ids } = queueDropParams(params);
+        const target = l.objects.get(seat);
+        if (target === undefined || !("instance" in target)) {
+          throw reqErr("not_found", `no seat ${seat} on line ${l.name}`);
+        }
+        const dev = typeof target["device_name"] === "string" ? target["device_name"] : LOCAL;
+        if (dev !== LOCAL) {
+          throw reqErr("not_local", `seat ${seat} is on another computer`);
+        }
+        const q = l.queues.get(seat) ?? [];
+        const dropped: { id: string; sender: string | null; told: boolean }[] = [];
+        const kept: { id: string; stage: "handed" | "unconfirmed" | "gone" }[] = [];
+        for (const id of message_ids) {
+          const idx = q.findIndex((x) => x.message["id"] === id);
+          if (idx < 0) {
+            kept.push({ id, stage: "gone" });
+            continue;
+          }
+          const entry = q[idx] as Obj;
+          const st = String(entry["stage"] ?? "");
+          if (st === "queued" || st === "hold" || st === "failed") {
+            q.splice(idx, 1);
+            const m = l.messages.get(id);
+            const from = m?.from;
+            const senderName =
+              from?.kind === "seat" && from.name !== seat && l.objects.has(from.name)
+                ? from.name
+                : null;
+            const senderObj = senderName !== null ? l.objects.get(senderName) : undefined;
+            const senderDev =
+              senderObj !== undefined && typeof senderObj["device_name"] === "string"
+                ? senderObj["device_name"]
+                : LOCAL;
+            const told = senderName !== null && senderDev === LOCAL;
+            dropped.push({ id, sender: senderName, told });
+            record(l, {
+              type: "expired",
+              seat,
+              message_id: id,
+              reason: "dropped",
+              ...(m !== undefined ? { subject: m.subject, from: m.from } : {}),
+            });
+          } else {
+            kept.push({
+              id,
+              stage: st === "unconfirmed" ? "unconfirmed" : "handed",
+            });
+          }
+        }
+        l.queues.set(seat, q);
+        return { dropped, kept };
+      }
       case "msg.get": {
         const m = l.messages.get(String(params["message_id"]));
         if (m === undefined) throw reqErr("not_found", "no such message");
@@ -2453,6 +2538,21 @@ const backend: UiBackend = {
               mode_default: null,
               options: {},
             },
+            {
+              host: "opencode",
+              accounts: [
+                {
+                  config_dir: null,
+                  label: null,
+                  allows_batolin: null,
+                  profiles: null,
+                },
+              ],
+              permission_modes: ["read-only"],
+              mode_required: false,
+              mode_default: null,
+              options: { model: ["opencode-go/claude-sonnet-4-6"] },
+            },
           ],
           directories: ["/srv/batolin", "/srv/docs"],
         };
@@ -2482,9 +2582,11 @@ const backend: UiBackend = {
             ? ["dsh", "--profile", "batolin"]
             : host === "codex"
               ? ["codex"]
-              : host === "antigravity"
-                ? ["agy"]
-                : ["claude"];
+              : host === "opencode"
+                ? ["opencode", "acp"]
+                : host === "antigravity"
+                  ? ["agy"]
+                  : ["claude"];
         const acctDir =
           typeof params["account"] === "string" && params["account"].trim() !== ""
             ? params["account"].trim()
@@ -2522,7 +2624,7 @@ const backend: UiBackend = {
           account_label: acctLabel,
           ...(params["permission_mode"]
             ? { permission_mode: params["permission_mode"] }
-            : host === "codex"
+            : host === "codex" || host === "opencode"
               ? { permission_mode: "read-only" }
               : {}),
           session_name: null,

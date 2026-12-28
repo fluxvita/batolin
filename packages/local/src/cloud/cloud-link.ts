@@ -125,8 +125,10 @@ export interface HubFollowed {
   certificate: string;
   /** Until when it can go back. */
   until: string;
-  /** Whether a person was told. */
+  /** Whether a person was told; when, and when they put it away on the page (Unix ms, null). */
   seen: boolean;
+  said_at: number | null;
+  put_away_at: number | null;
 }
 
 /** What CloudLink needs of a connection (CloudConnection). */
@@ -760,14 +762,16 @@ export class CloudLink {
       certificate: certificateCode(file.fingerprint as string),
       until: new Date(step.at + GO_BACK_MS).toISOString(),
       seen: step.seen,
+      said_at: step.seen ? (step.said_at ?? step.at) : null,
+      put_away_at: step.put_away_at ?? null,
     };
   }
 
-  /** A person was told that this device went over. */
-  hubFollowedSeen(): void {
+  /** A person was told that this device went over, or put it away on the page. False: before. */
+  hubFollowedSeen(putAway = false): boolean {
     const file = this.current?.file;
-    if (file?.fingerprint === undefined) return;
-    this.o.follows?.markSeen(linkOf(file), file.fingerprint);
+    if (file?.fingerprint === undefined) return false;
+    return this.o.follows?.markSeen(linkOf(file), file.fingerprint, putAway) ?? false;
   }
 
   private lastStep(file: CloudFile): Followed | null {
