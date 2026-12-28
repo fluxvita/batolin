@@ -592,6 +592,147 @@ export function createAppSeatFormOptions(ctx) {
   };
 }
 
+/** @type {Record<string, number>} */
+const PALETTE_STATE_RANK = {
+  failed: 0,
+  blocked: 1,
+  working: 2,
+  idle: 3,
+  stopped: 4,
+};
+
+/**
+ * Wraps keyboard selection index cleanly inside `#cmd-palette`.
+ * @param {number} current
+ * @param {number} delta
+ * @param {number} total
+ * @returns {number}
+ */
+export function nextPaletteIndex(current, delta, total) {
+  if (total <= 0) return -1;
+  const base = current < 0 || current >= total ? 0 : current;
+  return (((base + delta) % total) + total) % total;
+}
+
+/**
+ * Formats `#pal-use-line-btn` label and disabled state naming the viewed line explicitly
+ * (since `"default"` itself can be a line name).
+ * @param {string | null} viewedLine
+ * @param {string | null} currentLine
+ * @returns {{ text: string, disabled: boolean, title: string }}
+ */
+export function formatPaletteDefaultLineButton(viewedLine, currentLine) {
+  const title = "Commands without a line in your terminal act on this one";
+  if (viewedLine === null || viewedLine === "") {
+    return { text: "Make default line", disabled: true, title };
+  }
+  const safeLine = visible(viewedLine);
+  if (viewedLine === currentLine) {
+    return { text: `${safeLine} is the default line`, disabled: true, title };
+  }
+  return { text: `Make ${safeLine} the default line`, disabled: false, title };
+}
+
+/**
+ * Filters and ranks cross-line seats and lines for `#cmd-palette` (⌘K).
+ * Seats on `activeLine` and seats needing attention appear first; lines appear when matching the
+ * search query or whenever multiple lines exist so users can jump straight to a line.
+ * @param {{
+ *   snaps: readonly { line: string, objects: Map<string, Record<string, unknown>> }[],
+ *   lineOrder: readonly string[],
+ *   activeLine: string | null,
+ *   currentLine?: string | null,
+ *   lineMeta: Map<string, import("./line-describe.js").LineMeta>,
+ *   localDevice: string,
+ *   adapters: readonly unknown[],
+ *   query: string,
+ *   maxSeats?: number,
+ *   maxLines?: number,
+ * }} opts
+ */
+export function buildPaletteEntries(opts) {
+  const q = opts.query.trim().toLowerCase();
+  const maxSeats = opts.maxSeats ?? 12;
+  const maxLines = opts.maxLines ?? 12;
+  const currentLine = opts.currentLine ?? null;
+  /** @type {Map<string, { line: string, objects: Map<string, Record<string, unknown>> }>} */
+  const snapByLine = new Map();
+  for (const snap of opts.snaps) snapByLine.set(snap.line, snap);
+
+  /** @type {{ line: string, lineLabel: string, seat: string, state: string, heading: string, canAttach: boolean, replyBlocked: import("./capabilities.js").ReplyBlockedDescription | null }[]} */
+  const seats = [];
+  for (const snap of opts.snaps) {
+    const lMeta = opts.lineMeta.get(snap.line) ?? null;
+    const lineLabel = formatLineHeading(snap.line, lMeta, { maxTitleChars: 22 });
+    for (const o of snap.objects.values()) {
+      if (!isSeat(o)) continue;
+      const seat = String(o["seat"]);
+      const info = seatDisplayInfo(o, seat, opts.localDevice);
+      const heading = formatSeatHeading(o, seat, opts.localDevice);
+      const hay =
+        `${snap.line} ${lMeta?.title ?? ""} ${lMeta?.about ?? ""} ${seat} ${info.title ?? ""} ${info.sessionName ?? ""} ${info.about ?? ""}`.toLowerCase();
+      if (q !== "" && !hay.includes(q)) continue;
+      seats.push({
+        line: snap.line,
+        lineLabel,
+        seat,
+        state: stateClass(o["state"]),
+        heading,
+        canAttach: hostCapabilities(o, opts.adapters).canAttach,
+        replyBlocked: describeReplyBlocked(o["reply_blocked"]),
+      });
+    }
+  }
+  seats.sort((a, b) => {
+    const aCur = a.line === opts.activeLine ? 0 : 1;
+    const bCur = b.line === opts.activeLine ? 0 : 1;
+    if (aCur !== bCur) return aCur - bCur;
+    const aRank = PALETTE_STATE_RANK[a.state] ?? 5;
+    const bRank = PALETTE_STATE_RANK[b.state] ?? 5;
+    if (aRank !== bRank) return aRank - bRank;
+    return a.line.localeCompare(b.line) || a.seat.localeCompare(b.seat);
+  });
+
+  const allLineNames = opts.lineOrder.length > 0 ? [...opts.lineOrder] : [...snapByLine.keys()];
+  /** @type {{ line: string, lineLabel: string, seatCount: number, isViewing: boolean, isCurrent: boolean }[]} */
+  const lines = [];
+  if (q !== "" || allLineNames.length > 1) {
+    for (const ln of allLineNames) {
+      const lMeta = opts.lineMeta.get(ln) ?? null;
+      const hay = `${ln} ${lMeta?.title ?? ""} ${lMeta?.about ?? ""}`.toLowerCase();
+      if (q !== "" && !hay.includes(q)) continue;
+      const snap = snapByLine.get(ln);
+      let seatCount = 0;
+      if (snap !== undefined) {
+        for (const o of snap.objects.values()) {
+          if (isSeat(o)) seatCount += 1;
+        }
+      }
+      lines.push({
+        line: ln,
+        lineLabel: formatLineHeading(ln, lMeta, { maxTitleChars: 28 }),
+        seatCount,
+        isViewing: ln === opts.activeLine,
+        isCurrent: ln === currentLine,
+      });
+    }
+    lines.sort((a, b) => {
+      if (lines.length > maxLines) {
+        const aPin = a.isCurrent || a.isViewing ? 0 : 1;
+        const bPin = b.isCurrent || b.isViewing ? 0 : 1;
+        if (aPin !== bPin) return aPin - bPin;
+      }
+      if (a.isViewing !== b.isViewing) return a.isViewing ? 1 : -1;
+      return a.line.localeCompare(b.line);
+    });
+  }
+
+  return {
+    seats: seats.slice(0, maxSeats),
+    lines: lines.slice(0, maxLines),
+  };
+}
+
 function startBrowserApp() {
   const page = {
     credential: "",
@@ -728,6 +869,7 @@ function startBrowserApp() {
     constellationMode: false,
     paletteOpen: false,
     paletteQuery: "",
+    paletteActiveIndex: 0,
     /** @type {"pan" | "select"} */
     canvasTool: "pan",
     /** @type {"flow" | "perm"} */
@@ -1401,6 +1543,17 @@ function startBrowserApp() {
     return lineName ? (page.lineMeta.get(lineName) ?? null) : null;
   }
 
+  function syncPaletteDefaultLineButton() {
+    const btn = /** @type {HTMLButtonElement | null} */ (
+      document.getElementById("pal-use-line-btn")
+    );
+    if (btn === null) return;
+    const state = formatPaletteDefaultLineButton(page.line, page.current);
+    btn.textContent = state.text;
+    btn.disabled = state.disabled;
+    btn.title = state.title;
+  }
+
   function syncLinePickerButton() {
     const meta = currentLineMeta();
     const compact = formatLineHeading(page.line, meta, { maxTitleChars: 18 });
@@ -1412,6 +1565,7 @@ function startBrowserApp() {
     );
     const palLbl = el("pal-line-label");
     palLbl.textContent = compact;
+    syncPaletteDefaultLineButton();
   }
 
   function hydrateStaticIcons() {
@@ -2144,52 +2298,90 @@ function startBrowserApp() {
     draw();
   }
 
+  /** @param {number} idx @param {{ scroll?: boolean }} [opts] */
+  function setPaletteActiveIndex(idx, opts = {}) {
+    const rows = [...el("pal-results").querySelectorAll(".pal-res-row")];
+    if (rows.length === 0) {
+      page.paletteActiveIndex = -1;
+      return;
+    }
+    const clamped = Math.max(0, Math.min(rows.length - 1, idx));
+    page.paletteActiveIndex = clamped;
+    rows.forEach((row, i) => {
+      const active = i === clamped;
+      row.classList.toggle("is-active", active);
+      row.setAttribute("aria-selected", String(active));
+      if (active && opts.scroll === true && typeof row.scrollIntoView === "function") {
+        row.scrollIntoView({ block: "nearest" });
+      }
+    });
+  }
+
   function renderPaletteResults() {
     const host = el("pal-results");
-    const q = page.paletteQuery.trim().toLowerCase();
-    el("now-note").textContent = WRITE_FROM_DETAILS_MESSAGE;
+    syncPaletteDefaultLineButton();
+    const noteRow = document.getElementById("now-note-row");
+    const noteEl = document.getElementById("now-note");
+    if (noteEl !== null) noteEl.textContent = "";
+    if (noteRow !== null) noteRow.hidden = true;
     const adapters = Array.isArray(page.localRawStatus?.["adapters"])
       ? page.localRawStatus["adapters"]
       : [];
-    /** @type {{ line: string, lineLabel: string, seat: string, state: string, heading: string, canAttach: boolean, replyBlocked: import("./capabilities.js").ReplyBlockedDescription | null }[]} */
-    const matches = [];
-    for (const snap of collectAllLineSnapshots()) {
-      const lMeta = page.lineMeta.get(snap.line) ?? null;
-      const lineLabel = formatLineHeading(snap.line, lMeta, { maxTitleChars: 22 });
-      for (const o of snap.objects.values()) {
-        if (!isSeat(o)) continue;
-        const seat = String(o["seat"]);
-        const info = seatDisplayInfo(o, seat, page.localDevice);
-        const heading = formatSeatHeading(o, seat, page.localDevice);
-        const hay =
-          `${snap.line} ${lMeta?.title ?? ""} ${lMeta?.about ?? ""} ${seat} ${info.title ?? ""} ${info.sessionName ?? ""} ${info.about ?? ""}`.toLowerCase();
-        if (q && !hay.includes(q)) continue;
-        matches.push({
-          line: snap.line,
-          lineLabel,
-          seat,
-          state: stateClass(o["state"]),
-          heading,
-          canAttach: hostCapabilities(o, adapters).canAttach,
-          replyBlocked: describeReplyBlocked(o["reply_blocked"]),
-        });
-      }
-    }
-    if (matches.length === 0) {
-      host.replaceChildren(t("p", "No matching seats", { className: "hint" }));
+    const { seats, lines } = buildPaletteEntries({
+      snaps: collectAllLineSnapshots(),
+      lineOrder: page.lineOrder,
+      activeLine: page.line,
+      currentLine: page.current,
+      lineMeta: page.lineMeta,
+      localDevice: page.localDevice,
+      adapters,
+      query: page.paletteQuery,
+    });
+    const total = seats.length + lines.length;
+    if (total === 0) {
+      page.paletteActiveIndex = -1;
+      host.replaceChildren(t("p", "No matching seats or lines", { className: "pal-empty hint" }));
       return;
     }
-    host.replaceChildren(
-      ...matches.slice(0, 10).map((m) => {
+    const clampedActive =
+      page.paletteActiveIndex >= 0 && page.paletteActiveIndex < total ? page.paletteActiveIndex : 0;
+    page.paletteActiveIndex = clampedActive;
+
+    /** @type {HTMLElement[]} */
+    const nodes = [];
+    let rowIdx = 0;
+
+    if (seats.length > 0) {
+      nodes.push(t("div", "Seats", { className: "pal-sec-label" }));
+      for (const m of seats) {
+        const myIdx = rowIdx++;
         const row = document.createElement("div");
-        row.className = "pal-res-row";
+        row.className = `pal-res-row${myIdx === clampedActive ? " is-active" : ""}`;
+        row.setAttribute("role", "option");
+        row.setAttribute("aria-selected", String(myIdx === clampedActive));
+        row.dataset["palIdx"] = String(myIdx);
+        row.addEventListener("pointerenter", () => setPaletteActiveIndex(myIdx));
+
         const openBtn = document.createElement("button");
         openBtn.type = "button";
-        openBtn.className = "btn-subtle sm";
-        openBtn.textContent = visible(
-          `${m.lineLabel} / ${m.heading} · ${m.state}${m.replyBlocked !== null ? ` · ${m.replyBlocked.badge}` : ""}`,
+        openBtn.className = "pal-row-main";
+        const left = document.createElement("span");
+        left.className = "pal-row-left";
+        left.append(
+          t("span", m.lineLabel, { className: "pal-line-chip" }),
+          t("span", m.heading, { className: "pal-row-title" }),
         );
-        if (m.replyBlocked !== null) openBtn.title = visible(m.replyBlocked.fullText);
+        if (m.replyBlocked !== null) {
+          const warn = t("span", m.replyBlocked.badge, { className: "pal-row-warn" });
+          warn.title = visible(m.replyBlocked.fullText);
+          left.append(warn);
+        }
+        const meta = document.createElement("span");
+        meta.className = "pal-row-meta";
+        const dot = document.createElement("span");
+        dot.className = `pal-st-dot is-${m.state}`;
+        meta.append(dot, t("span", m.state, { className: "pal-st-lbl" }));
+        openBtn.append(left, meta);
         openBtn.addEventListener("click", () => {
           closePalette();
           if (m.line !== page.line) selectLine(m.line);
@@ -2202,22 +2394,69 @@ function startBrowserApp() {
         if (m.canAttach) {
           const enterBtn = document.createElement("button");
           enterBtn.type = "button";
-          enterBtn.className = "btn-gold sm";
-          enterBtn.textContent = "Enter";
-          enterBtn.addEventListener("click", () => {
+          enterBtn.className = "btn-subtle sm pal-row-enter";
+          enterBtn.title = "Open host session in terminal";
+          enterBtn.append(iconEl(document, "terminal", { size: 11 }), t("span", "Enter session"));
+          enterBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
             void drawerCtrl.enterSeatAction(m.seat, m.line, enterBtn);
           });
           row.append(enterBtn);
         }
-        return row;
-      }),
-    );
+        nodes.push(row);
+      }
+    }
+
+    if (lines.length > 0) {
+      nodes.push(t("div", "Lines", { className: "pal-sec-label" }));
+      for (const ln of lines) {
+        const myIdx = rowIdx++;
+        const row = document.createElement("div");
+        row.className = `pal-res-row is-line${myIdx === clampedActive ? " is-active" : ""}`;
+        row.setAttribute("role", "option");
+        row.setAttribute("aria-selected", String(myIdx === clampedActive));
+        row.dataset["palIdx"] = String(myIdx);
+        row.addEventListener("pointerenter", () => setPaletteActiveIndex(myIdx));
+
+        const openBtn = document.createElement("button");
+        openBtn.type = "button";
+        openBtn.className = "pal-row-main";
+        const left = document.createElement("span");
+        left.className = "pal-row-left";
+        left.append(
+          iconEl(document, "orbit", { size: 12, className: "pal-line-ic" }),
+          t("span", ln.lineLabel, { className: "pal-row-title" }),
+          ...(ln.isCurrent ? [t("span", "current", { className: "pal-cur-badge" })] : []),
+          ...(ln.isViewing ? [t("span", "viewing", { className: "pal-view-badge" })] : []),
+        );
+        const meta = document.createElement("span");
+        meta.className = "pal-row-meta";
+        meta.append(
+          t("span", `${ln.seatCount} ${ln.seatCount === 1 ? "seat" : "seats"}`, {
+            className: "pal-st-lbl",
+          }),
+        );
+        openBtn.append(left, meta);
+        openBtn.addEventListener("click", () => {
+          closePalette();
+          if (ln.line !== page.line) selectLine(ln.line);
+          showView("now");
+          setEntryMode(false);
+          setConstellationMode(false);
+        });
+        row.append(openBtn);
+        nodes.push(row);
+      }
+    }
+
+    host.replaceChildren(...nodes);
   }
 
   function openPalette() {
     popoversCtrl.closeAllTopPopovers();
     page.paletteOpen = true;
     page.paletteQuery = "";
+    page.paletteActiveIndex = 0;
     const inp = /** @type {HTMLInputElement} */ (el("now-text"));
     inp.value = "";
     showOverlaySurface(el("cmd-palette"), el("palette-backdrop"));
@@ -3020,22 +3259,41 @@ function startBrowserApp() {
     el("pal-close-btn").addEventListener("click", closePalette);
     el("now-text").addEventListener("input", (e) => {
       page.paletteQuery = /** @type {HTMLInputElement} */ (e.target).value;
+      page.paletteActiveIndex = 0;
       renderPaletteResults();
+    });
+    el("now-text").addEventListener("keydown", (e) => {
+      const ke = /** @type {KeyboardEvent} */ (e);
+      if (isImeComposing(ke)) return;
+      if (ke.key === "ArrowDown" || ke.key === "ArrowUp") {
+        const count = el("pal-results").querySelectorAll(".pal-res-row").length;
+        if (count === 0) return;
+        ke.preventDefault();
+        setPaletteActiveIndex(
+          nextPaletteIndex(page.paletteActiveIndex, ke.key === "ArrowDown" ? 1 : -1, count),
+          { scroll: true },
+        );
+      }
     });
     el("now-composer").addEventListener("submit", (e) => {
       e.preventDefault();
-      const firstBtn = el("pal-results").querySelector("button");
-      if (firstBtn instanceof HTMLButtonElement) firstBtn.click();
+      const targetBtn =
+        el("pal-results").querySelector(".pal-res-row.is-active .pal-row-main") ??
+        el("pal-results").querySelector(".pal-res-row button");
+      if (targetBtn instanceof HTMLButtonElement) targetBtn.click();
     });
     el("pal-use-line-btn").addEventListener("click", async () => {
-      if (page.line === null) return;
-      const r = await ask("line.use", { line: page.line });
+      const targetLine = page.line;
+      if (targetLine === null || targetLine === page.current) return;
+      const r = await ask("line.use", { line: targetLine });
       if (r.ok) {
-        page.current = page.line;
-        showReceipt(`Set ${page.line} as active line`);
+        page.current = targetLine;
+        syncPaletteDefaultLineButton();
+        if (page.paletteOpen) renderPaletteResults();
+        showReceipt(`Made ${visible(targetLine)} the default line`);
         void loadLines();
       } else {
-        showReceipt(`line.use failed (${r.error.code})`, true);
+        showReceipt(`The default line was not changed (${r.error.code})`, true);
       }
     });
 

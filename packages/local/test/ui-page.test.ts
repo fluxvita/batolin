@@ -33,11 +33,14 @@ import { uiAssets } from "../src/ui/assets.ts";
 import type { ForYou } from "../src/ui/board.ts";
 import {
   backfillLineState,
+  buildPaletteEntries,
   bumpLineMessagesRev,
   bumpLineObjectsRev,
   createAppSeatFormOptions,
   ensureLineSnapshot,
+  formatPaletteDefaultLineButton,
   type LineSnapshot,
+  nextPaletteIndex,
   rebuildAllLineThreads,
 } from "../src/ui/page/app.js";
 import {
@@ -18361,6 +18364,130 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       } finally {
         dom.restore();
       }
+    });
+
+    it("ranks active-line and urgent seats first in #cmd-palette, matches lines too, and wraps keyboard selection cleanly", () => {
+      assert.equal(nextPaletteIndex(0, 1, 0), -1);
+      assert.equal(nextPaletteIndex(0, 1, 3), 1);
+      assert.equal(nextPaletteIndex(2, 1, 3), 0);
+      assert.equal(nextPaletteIndex(0, -1, 3), 2);
+      assert.equal(nextPaletteIndex(-1, 1, 3), 1);
+
+      const snaps = [
+        {
+          line: "other-line",
+          objects: new Map<string, Record<string, unknown>>([
+            [
+              "zeta",
+              {
+                seat: "zeta",
+                instance: "i0",
+                state: "failed",
+                host: "claude-code",
+                attach: { argv: ["x"] },
+              },
+            ],
+            ["github-src", { source: "github-src", state: "ok" }],
+          ]),
+        },
+        {
+          line: "agentx",
+          objects: new Map<string, Record<string, unknown>>([
+            [
+              "idle-seat",
+              { seat: "idle-seat", instance: "i1", state: "idle", host: "claude-code" },
+            ],
+            [
+              "blocked-seat",
+              {
+                seat: "blocked-seat",
+                instance: "i2",
+                state: "blocked",
+                host: "claude-code",
+                attach: { argv: ["claude"] },
+              },
+            ],
+            [
+              "stopped-seat",
+              { seat: "stopped-seat", instance: "i3", state: "stopped", host: "codex" },
+            ],
+          ]),
+        },
+      ];
+      const lineMeta = new Map([
+        ["agentx", { line: "agentx", title: "AgentX Core", about: "Main fleet" }],
+        ["other-line", { line: "other-line", title: "QA Lab", about: "Benchmarks" }],
+      ]);
+
+      const initial = buildPaletteEntries({
+        snaps,
+        lineOrder: ["agentx", "other-line"],
+        activeLine: "agentx",
+        currentLine: "other-line",
+        lineMeta: lineMeta as never,
+        localDevice: "mac",
+        adapters: [
+          { host: "claude-code", attach_command: ["claude"] },
+          { host: "codex", attach_command: null },
+        ],
+        query: "",
+      });
+      assert.deepEqual(
+        initial.seats.map((s) => `${s.line}:${s.seat}`),
+        ["agentx:blocked-seat", "agentx:idle-seat", "agentx:stopped-seat", "other-line:zeta"],
+        "active line seats rank first, ordered by urgency before other lines",
+      );
+      assert.equal(initial.seats[0]?.canAttach, true);
+      assert.equal(initial.seats[2]?.canAttach, false, "codex without attach stays non-attachable");
+      assert.deepEqual(
+        initial.lines.map((l) => ({
+          line: l.line,
+          isViewing: l.isViewing,
+          isCurrent: l.isCurrent,
+        })),
+        [
+          { line: "other-line", isViewing: false, isCurrent: true },
+          { line: "agentx", isViewing: true, isCurrent: false },
+        ],
+        "when viewed line differs from default line, only page.current is marked current and page.line is marked viewing",
+      );
+      assert.equal(
+        initial.lines.filter((l) => l.isCurrent).length,
+        1,
+        "never marks two lines as current",
+      );
+
+      // Default line button explicitly names the line (including when the line is named `default`)
+      assert.deepEqual(formatPaletteDefaultLineButton("default", "other-line"), {
+        text: "Make default the default line",
+        disabled: false,
+        title: "Commands without a line in your terminal act on this one",
+      });
+      assert.deepEqual(formatPaletteDefaultLineButton("default", "default"), {
+        text: "default is the default line",
+        disabled: true,
+        title: "Commands without a line in your terminal act on this one",
+      });
+      assert.deepEqual(formatPaletteDefaultLineButton("agentx", "other-line"), {
+        text: "Make agentx the default line",
+        disabled: false,
+        title: "Commands without a line in your terminal act on this one",
+      });
+
+      const lineMatch = buildPaletteEntries({
+        snaps,
+        lineOrder: ["agentx", "other-line"],
+        activeLine: "agentx",
+        currentLine: "other-line",
+        lineMeta: lineMeta as never,
+        localDevice: "mac",
+        adapters: [],
+        query: "qa lab",
+      });
+      assert.equal(lineMatch.lines.length, 1);
+      assert.equal(lineMatch.lines[0]?.line, "other-line");
+      assert.equal(lineMatch.lines[0]?.isCurrent, true);
+      assert.equal(lineMatch.lines[0]?.isViewing, false);
     });
 
     it("skips buildThreads on untouched lines across repeated draws and invalidates only affected lines", () => {
