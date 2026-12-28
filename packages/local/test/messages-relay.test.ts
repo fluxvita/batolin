@@ -9,6 +9,7 @@ import { DEFAULT_SEAT_CAPABILITIES } from "../src/local/callers.ts";
 import { localParts } from "../src/local/process.ts";
 import { ProcessSnapshots } from "../src/local/proctree.ts";
 import { type Store, storeFaults } from "../src/local/store/store.ts";
+import { partsByLine } from "./by-line.ts";
 import {
   identity,
   inProcessWithStore,
@@ -65,7 +66,7 @@ async function serve(
   const local = inProcessWithStore(t, sb, (store) => {
     parts = localParts(sb.paths, store, () => {}, undefined, makeLink);
     return {
-      ...parts,
+      ...partsByLine(parts, store),
       snapshots: new ProcessSnapshots({ read: async () => "" }),
       envReader: async () => null,
     };

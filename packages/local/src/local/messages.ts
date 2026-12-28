@@ -130,8 +130,8 @@ export interface Dropped {
 export interface MessagesOptions {
   /** The seat a connection's session is still named for, and is not (Adapters.wasSeat). */
   wasSeat?: (conn: Conn) => WasSeat | null;
-  /** What this device is joined to, as a person is told (deployment.ts); absent: the cloud. */
-  upstream?: () => Upstream;
+  /** What a line is on, as a person is told (deployment.ts); absent: the cloud. */
+  upstream?: (line: string) => Upstream;
   store: Store;
   /** Whose `line` was, which this user is no longer on (5.0); null for any other. */
   leftLine?: (line: string) => string | null;
@@ -192,8 +192,8 @@ const OF_PERSON_KEPT = 256;
 export interface RelayPort {
   /** Whether `line` is one this device takes part in on the cloud. */
   isJoined(line: string): boolean;
-  /** Whether the connection is up now (else what the relay would decide is unknown). */
-  connected(): boolean;
+  /** Whether its hub is connected now (else what the relay would decide is unknown). */
+  connected(line: string): boolean;
   /** Whether `seat` is a name on `line` as cached (any device's). */
   named(line: string, seat: string): boolean;
   /** Whether this device holds `seat` there. */
@@ -208,18 +208,18 @@ export interface RelayPort {
    * the cache are then not seen, and answered as not there. Absent: never.
    */
   shared?(line: string): boolean;
-  /** Messages were put out for the relay (after their commit): send them. */
-  sent(): void;
+  /** Messages of `line` were put out for the relay (after their commit): send them. */
+  sent(line: string): void;
   /** The user this device is of there, by their stable identifier; null: not told yet. */
   user(line: string): string | null;
   /** The party of `user` on `line` (6.2): null its owner, undefined not known there. */
   partyOfUser(line: string, user: string): string | null | undefined;
   /** Whether what `user`'s invitation to `line` opens waits for this user (5.11 "放开"). */
   opensWaiting?(line: string, user: string): boolean;
-  /** Whether the hub said on this connection that it takes envelope version 2 (0042). */
-  takesPeople(): boolean;
+  /** Whether its hub said on this connection that it takes envelope version 2 (0042). */
+  takesPeople(line: string): boolean;
   /** Whether it said that it takes version 3, with quotes and files (0059). */
-  takesParts(): boolean;
+  takesParts(line: string): boolean;
 }
 
 /** `at` as a clock on this computer shows it, at most a day on from `now`. */
@@ -395,7 +395,7 @@ export class Messages {
     const reason = this.ofPerson.get(id);
     if (typeof reason === "string") return { state: "refused", reason };
     if (this.o.store.cloudLines.outbox().some((i) => i.messageId === id)) {
-      return { state: "waiting", connected: this.o.relay?.connected() === true };
+      return { state: "waiting", connected: this.o.relay?.connected(m.line) === true };
     }
     // Delivered to a seat here, it was never the relay's to take.
     const here = this.o.store.messaging.deliveriesOf(id).length > 0;
@@ -558,10 +558,10 @@ export class Messages {
       !relay.holds(line, inbox) &&
       !relay.named(line, inbox) &&
       relay.held?.(line, inbox) === true;
-    if (underHold && relay?.connected() !== true) {
+    if (underHold && relay?.connected(line) !== true) {
       throw new ProtocolError(
         "offline",
-        `${inbox} on line ${line} is for the hub to register (a wildcard seat's prefix), and ${this.o.upstream?.() ?? "the cloud"} cannot be reached`,
+        `${inbox} on line ${line} is for the hub to register (a wildcard seat's prefix), and ${this.o.upstream?.(line) ?? "the cloud"} cannot be reached`,
       );
     }
     if (
@@ -578,7 +578,7 @@ export class Messages {
     // A hub of an earlier batolin takes neither (0042): a person is told now, and a seat's answer
     // stays here, where its person may read it. Not connected, it is not known: kept, and the
     // refusal told when it comes.
-    const oldHub = relay !== null && relay.connected() && !relay.takesPeople();
+    const oldHub = relay?.connected(line) && !relay.takesPeople(line);
     if (person && !here && oldHub) {
       throw new ProtocolError(
         "not_allowed",
@@ -599,7 +599,7 @@ export class Messages {
           });
     // It would pass the message on without its parts, and say nothing (0059). Not connected, the
     // outbox looks before it sends.
-    if (parts !== null && !here && relay?.connected() === true && !relay.takesParts()) {
+    if (parts !== null && !here && relay?.connected(line) === true && !relay.takesParts(line)) {
       throw new ProtocolError(
         "not_allowed",
         `${inbox} is on another computer, and the batolin on the hub's computer does not carry quotes and files yet: upgrade batolin there`,
@@ -621,12 +621,12 @@ export class Messages {
     }
     // A Thread the relay delivers: not taken while a subscriber here is not one there yet. With
     // the relay out of reach it is delivered here by the table, those subscriptions included.
-    if (relayed && inbox === null && !toPerson && relay?.connected() === true) {
+    if (relayed && inbox === null && !toPerson && relay?.connected(line) === true) {
       const missing = this.o.unreached?.(line, subject) ?? [];
       if (missing.length > 0) {
         throw new ProtocolError(
           "not_registered",
-          `${missing.join(", ")} on line ${line} ${missing.length === 1 ? "subscribes" : "subscribe"} to ${subject}, and ${missing.length === 1 ? "is" : "are"} being registered on ${this.o.upstream?.() ?? "the cloud"} now: try again in a moment`,
+          `${missing.join(", ")} on line ${line} ${missing.length === 1 ? "subscribes" : "subscribe"} to ${subject}, and ${missing.length === 1 ? "is" : "are"} being registered on ${this.o.upstream?.(line) ?? "the cloud"} now: try again in a moment`,
           { pending: true },
         );
       }
@@ -671,7 +671,7 @@ export class Messages {
     // To a person: kept in the run log and for the page to read; nobody is woken (4.3).
     if (toPerson) recipients = [];
     else if (here) recipients = [inbox as string];
-    else if (inbox !== null || (relay !== null && relay.connected())) recipients = [];
+    else if (inbox !== null || relay?.connected(line)) recipients = [];
     else if (relay !== null) {
       const all = this.route(
         rules,
@@ -794,7 +794,7 @@ export class Messages {
       );
     }
     if (!accepted.duplicate && relayed && person) this.noteOfPerson(message.id, null);
-    if (!accepted.duplicate && relayed) relay?.sent();
+    if (!accepted.duplicate && relayed) relay?.sent(line);
     // 4.10: said to whoever sends to a seat here; one elsewhere spends that device's wake-ups.
     const near =
       accepted.duplicate || deliveries.length === 0 ? null : (this.o.usage?.nearDay(line) ?? null);
@@ -859,7 +859,7 @@ export class Messages {
     if (user !== null) return user;
     throw new ProtocolError(
       "offline",
-      `line ${line} is shared with other computers, and ${this.o.upstream?.() ?? "the cloud"} has not said yet whose this one is, which a person's message needs: try again once it is connected`,
+      `line ${line} is shared with other computers, and ${this.o.upstream?.(line) ?? "the cloud"} has not said yet whose this one is, which a person's message needs: try again once it is connected`,
     );
   }
 
@@ -1371,7 +1371,7 @@ export class Messages {
     n: Notice,
     to: string = n.seat,
   ): { message: StoredMessage; delivery: NewDelivery } {
-    const { subject, body } = notice(n, this.o.upstream?.() ?? "the cloud");
+    const { subject, body } = notice(n, this.o.upstream?.(line) ?? "the cloud");
     const message: StoredMessage = {
       id: ulid(this.now()),
       line,
@@ -1410,7 +1410,7 @@ export class Messages {
   private registered(line: string, seat: string): void {
     const state = this.o.notRegistered?.(line, seat) ?? null;
     if (state === null) return;
-    const up = this.o.upstream?.() ?? "the cloud";
+    const up = this.o.upstream?.(line) ?? "the cloud";
     if (state === "pending") {
       throw new ProtocolError(
         "not_registered",
@@ -1428,7 +1428,7 @@ export class Messages {
   private sourceRegistered(line: string, source: string): void {
     const state = this.o.sourceState?.(line, source) ?? null;
     if (state === null) return;
-    const up = this.o.upstream?.() ?? "the cloud";
+    const up = this.o.upstream?.(line) ?? "the cloud";
     if (state === "refused") {
       throw new ProtocolError(
         "not_registered",
