@@ -888,6 +888,26 @@ const NOTICE_IDS = `
   CREATE UNIQUE INDEX cloud_notices_id ON cloud_notices (id);
 `;
 
+// What is remembered of a hub besides its lines, a row for each registration (as HUBS; hub-settings.ts):
+// it was one row in local_settings, the first registration's.
+const HUB_SETTINGS = `
+  CREATE TABLE hub_settings (
+    hub   TEXT NOT NULL,
+    key   TEXT NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY (hub, key)
+  ) STRICT;
+  INSERT INTO hub_settings (hub, key, value)
+    SELECT '', CASE key
+      WHEN 'cloud_last_connected_at' THEN 'last_connected_at'
+      WHEN 'hub_went_back_at' THEN 'went_back_at'
+      ELSE 'follows' END, value
+    FROM local_settings
+    WHERE key IN ('cloud_last_connected_at', 'hub_went_back_at', 'hub_follows');
+  DELETE FROM local_settings
+    WHERE key IN ('cloud_last_connected_at', 'hub_went_back_at', 'hub_follows');
+`;
+
 export const MIGRATIONS: readonly string[] = [
   // 1: messages (the 4.6 envelope plus what the local process fills in: line, ts,
   // redelivered), dedup records by dedup_key and by id (4.6; their `ts` is the arrival time),
@@ -1066,6 +1086,7 @@ export const MIGRATIONS: readonly string[] = [
   LEFT_LINES,
   HUBS,
   NOTICE_IDS,
+  HUB_SETTINGS,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */
@@ -1084,9 +1105,6 @@ export const LAUNCH_MIGRATION = MIGRATIONS.indexOf(LAUNCHES);
 
 /** The index of START_VALUES in MIGRATIONS (tests build the store before it). */
 export const START_VALUES_INDEX = MIGRATIONS.indexOf(START_VALUES);
-
-/** The index of NOTICE_IDS in MIGRATIONS (tests build the store before it). */
-export const NOTICE_IDS_INDEX = MIGRATIONS.indexOf(NOTICE_IDS);
 
 /** The index of LAUNCHER in MIGRATIONS (tests build the store before it). */
 export const LAUNCHER_INDEX = MIGRATIONS.indexOf(LAUNCHER);

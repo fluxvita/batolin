@@ -1313,7 +1313,7 @@ export class LocalProcess {
           // seconds, or null.
           hub_went_back_at: (() => {
             const link = this.cloud?.linkName() ?? null;
-            const at = link === null ? null : (store?.hubWentBackAt(link) ?? null);
+            const at = link === null ? null : (store?.hubSettings("").wentBackAt(link) ?? null);
             return at === null ? null : Math.floor(at / 1000);
           })(),
           // When the pinned hub told of another made with its key (hub.superseded, 0052), for

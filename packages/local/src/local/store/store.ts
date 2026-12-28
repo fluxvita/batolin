@@ -11,7 +11,7 @@ import { CloudNotices } from "./cloud-notices.ts";
 import { DeclaredNames } from "./declared-names.ts";
 import { Descriptions } from "./descriptions.ts";
 import { ForPerson } from "./for-person.ts";
-import { HubFollows } from "./hub-follows.ts";
+import { HubSettings } from "./hub-settings.ts";
 import { Identities } from "./identities.ts";
 import { Joins } from "./joins.ts";
 import { LauncherRecords } from "./launcher.ts";
@@ -198,7 +198,7 @@ export class Store {
   readonly cloudLines: CloudLines;
   /** The cloud's notices to this user's devices, kept once each (5.10). */
   readonly cloudNotices: CloudNotices;
-  readonly hubFollows: HubFollows;
+  private readonly settingsOf = new Map<string, HubSettings>();
   /** The names wildcard seats made seats of (4.8). */
   readonly wildcardNames: WildcardNames;
   /** The names config.json declares, as last seen (4.8, 0051). */
@@ -240,7 +240,6 @@ export class Store {
     this.usage = new UsageRecords(db, now);
     this.cloudLines = new CloudLines(db, now);
     this.cloudNotices = new CloudNotices(db, now);
-    this.hubFollows = new HubFollows(db, now, this.cloudNotices);
     this.wildcardNames = new WildcardNames(db, now);
     this.declaredNames = new DeclaredNames(db);
     this.cloudHolds = new CloudHolds(db);
@@ -847,57 +846,12 @@ export class Store {
       .run(line);
   }
 
-  /**
-   * When a connection to the cloud (or LAN hub) was last accepted, Unix ms; null: never. Kept
-   * across restarts (5.11 "中枢不在线": a laptop back after long is when it matters).
-   */
-  /**
-   * When a connection to `link` (cloud-link.ts linkOf: a LAN hub's network, or a public
-   * deployment's origin) was last accepted, in Unix milliseconds; null when never, or when the
-   * one recorded is another's (joined elsewhere since: its time is not this one's).
-   */
-  lastConnectedAt(link: string): number | null {
-    const r = this.db
-      .prepare("SELECT value FROM local_settings WHERE key = 'cloud_last_connected_at'")
-      .get() as { value: string } | undefined;
-    if (r === undefined) return null;
-    const v = parseJson(r.value);
-    if (!v.ok || typeof v.value !== "object" || v.value === null) return null;
-    const { link: was, at } = v.value as { link?: unknown; at?: unknown };
-    return was === link && Number.isSafeInteger(at) ? (at as number) : null;
-  }
-
-  /** Records a connection to `link` accepted at `ms`: the one recorded before goes. */
-  setLastConnectedAt(link: string, ms: number): void {
-    this.db
-      .prepare(
-        `INSERT INTO local_settings (key, value) VALUES ('cloud_last_connected_at', ?)
-         ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
-      )
-      .run(JSON.stringify({ link, at: ms }));
-  }
-
-  /**
-   * When the LAN hub of network `link` was first seen back at an earlier state, restored from a
-   * backup (decision 0052), in Unix milliseconds; null when it was not.
-   */
-  hubWentBackAt(link: string): number | null {
-    const r = this.db
-      .prepare("SELECT value FROM local_settings WHERE key = 'hub_went_back_at'")
-      .get() as { value: string } | undefined;
-    const v = r === undefined ? null : parseJson(r.value);
-    if (v === null || !v.ok || typeof v.value !== "object" || v.value === null) return null;
-    const { link: was, at } = v.value as { link?: unknown; at?: unknown };
-    return was === link && Number.isSafeInteger(at) ? (at as number) : null;
-  }
-
-  setHubWentBackAt(link: string, ms: number): void {
-    this.db
-      .prepare(
-        `INSERT INTO local_settings (key, value) VALUES ('hub_went_back_at', ?)
-         ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
-      )
-      .run(JSON.stringify({ link, at: ms }));
+  /** What is remembered of the hub of one registration, by its place ("" the first). */
+  hubSettings(hub: string): HubSettings {
+    const its =
+      this.settingsOf.get(hub) ?? new HubSettings(this.db, this.now, this.cloudNotices, hub);
+    this.settingsOf.set(hub, its);
+    return its;
   }
 
   /**
