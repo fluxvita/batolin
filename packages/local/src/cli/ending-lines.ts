@@ -6,6 +6,7 @@
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
 import { inCurly, quoted } from "../names.ts";
 import { seen } from "../seen.ts";
+import { localTime } from "./person-time.ts";
 import type { Language } from "./words/catalogue.ts";
 import { sharedWords } from "./words/shared.ts";
 
@@ -33,13 +34,6 @@ export function endingLines(local: { ending_lines?: unknown }): EndingLine[] {
   );
 }
 
-/** A day as the person's calendar has it, with the time: 2026-12-31 15:04. */
-function when(ms: number): string {
-  const d = new Date(ms);
-  const two = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
-}
-
 export function endingLineText(e: EndingLine, language: Language): string {
   const say = sharedWords(language);
   const { line } = e;
@@ -47,9 +41,34 @@ export function endingLineText(e: EndingLine, language: Language): string {
     return say("gone_with_owner", { line, owner: seen(e.owner_removed) });
   }
   if (e.clears_at === null) return say("gone_by_owner", { line });
-  const its = { line, time: when(e.clears_at) };
+  const its = { line, time: localTime(e.clears_at) };
   if (e.by === null) return say("clears", its);
   return say("clears_by", { ...its, device: language === "zh" ? quoted(e.by) : inCurly(e.by) });
+}
+
+export interface LeftLine {
+  line: string;
+  owner: string;
+  /** Unix seconds. */
+  at: number;
+}
+
+/** Another person's lines this user is no longer on, still here (local.status `left_lines`, 5.0). */
+export function leftLines(local: { left_lines?: unknown }): LeftLine[] {
+  if (!Array.isArray(local.left_lines)) return [];
+  return local.left_lines.filter(
+    (l): l is LeftLine =>
+      typeof l === "object" &&
+      l !== null &&
+      isName(l.line) &&
+      typeof l.owner === "string" &&
+      Number.isFinite(new Date(l.at * 1000).getTime()),
+  );
+}
+
+export function leftLineText(l: LeftLine, language: Language): string {
+  const its = { line: l.line, user: seen(l.owner), time: localTime(l.at * 1000) };
+  return sharedWords(language)("off_line", its);
 }
 
 export interface StoppedRemoval {

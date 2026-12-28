@@ -7,7 +7,7 @@
 
 import { ProtocolError } from "@fluxvita/batolin-protocol/errors.ts";
 import { quoted } from "../../names.ts";
-import { CONTROL_MIGRATIONS, RELAY_MIGRATIONS } from "../storage.ts";
+import { CONTROL_MIGRATIONS, RELAY_MIGRATIONS, VERSIONS_FLOOR } from "../storage.ts";
 import { LAN_CHAIN } from "./accounts.ts";
 
 export interface HubSchema {
@@ -43,6 +43,15 @@ export function parseHubSchema(v: unknown): HubSchema | null {
     if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0) return null;
   }
   return { core: o["core"] as number, lan: o["lan"] as number, relay: o["relay"] as number };
+}
+
+/**
+ * Whether a device whose batolin reports `s` stays out of the lines removed on it when the hub's
+ * storage has gone back (decision 0052, section 4). That came with the storage step a restore
+ * needs, so the step says it, in whichever version both are released. Not said: no.
+ */
+export function keepsRemovedLinesOut(s: HubSchema | null): boolean {
+  return s !== null && s.core > CONTROL_MIGRATIONS.indexOf(VERSIONS_FLOOR);
 }
 
 /** The longest batolin version kept or shown (0040's details; guardrail). */

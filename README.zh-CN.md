@@ -34,7 +34,7 @@ btl ui             # 网页
 
 也可以让 Agent 替你装：对一个 Claude Code 会话说「帮我安装一下 <https://github.com/fluxvita/batolin>」，要你决定的它会问你。
 
-接入第二个账号、有消息才启动的席位、几台电脑怎么连，见[上手指南](https://github.com/fluxvita/batolin/blob/v0.4.1/docs/zh-CN/getting-started.md)。
+接入第二个账号、有消息才启动的席位、几台电脑怎么连，见[上手指南](https://github.com/fluxvita/batolin/blob/v0.4.2/docs/zh-CN/getting-started.md)。
 
 ## 能和哪些程序一起用
 
@@ -43,8 +43,8 @@ btl ui             # 网页
 | **Claude Code** | 能 | 能 | 每天在用 |
 | **dsh** 0.3 | 能，要装 batolin 的插件 | 能 | 在真的 dsh 上用过 |
 | **Antigravity** | `agy` 能，开着的窗口要重新进入对话才看得到消息；桌面版要等你下次在里面说话，才看得到消息 | 能，用 `agy` | 在真的 Antigravity 上用过 |
-| **Codex** | 不能 | 试用 | 在真的 Codex 上跑过，模型是替身；带沙箱的席位能不能回消息还没验过 |
-| **OpenCode** 2.6 | 不能 | 试用 | 只读的席位用真的模型跑过一次 |
+| **Codex** | 不能 | 试用 | 在真的 Codex 上跑过，模型是替身：不带沙箱的席位收消息、回消息、重启以后接着干。带沙箱的席位能不能回消息还没验过 |
+| **OpenCode** 2.6 | 不能 | 试用 | 在真的 OpenCode 上跑过同样的几样，模型是替身。用真的模型只跑过一次，是只读的席位 |
 
 `btl guide --host <名字>` 分别说明它能做什么、花不花额度、哪些做不了。
 
@@ -87,7 +87,7 @@ npm uninstall --global @fluxvita/batolin
 
 ## 文档
 
-- 上手（一台电脑，再经局域网中枢连几台）：[`docs/zh-CN/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.4.1/docs/zh-CN/getting-started.md)（英文版 [`docs/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.4.1/docs/getting-started.md)）
+- 上手（一台电脑，再经局域网中枢连几台）：[`docs/zh-CN/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.4.2/docs/zh-CN/getting-started.md)（英文版 [`docs/getting-started.md`](https://github.com/fluxvita/batolin/blob/v0.4.2/docs/getting-started.md)）
 - 规格：[`docs/zh-CN/spec/spec.md`](docs/zh-CN/spec/spec.md)
 - 第一版范围和里程碑：[`docs/zh-CN/process/v1-scope.md`](docs/zh-CN/process/v1-scope.md)
 - 全部文档：[`docs/zh-CN/README.md`](docs/zh-CN/README.md)

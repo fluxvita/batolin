@@ -9,6 +9,9 @@ import { startFailure } from "../src/cli/text.ts";
 import { BUILTIN_HOSTS } from "../src/local/builtin-adapters.ts";
 import { SANDBOX_COVERS } from "../src/local/sandbox-cover.ts";
 
+// Times in sentences are this computer's (4.13).
+process.env["TZ"] = "UTC";
+
 // doctor's onboarding hints (4.11, 4.13): a session a person opened without the hook and a seat
 // failed because the host was not trusted in its directory (warnings), and turn not available on
 // the host's version (info).
@@ -193,7 +196,7 @@ test("seatChecks: a seat whose launch failed (start_failed)", () => {
   assert.equal(none?.level, "warning");
   assert.match(
     none?.message ?? "",
-    /tester on line default could not be started at 2026-12-18T10:00:00.000Z \(spawn_failed: claude: not found\) .*not tried again.*batolin seat clear tester --line default/,
+    /tester on line default could not be started at 2026-12-18 10:00 \(spawn_failed: claude: not found\) .*not tried again.*batolin seat clear tester --line default/,
   );
   const [onMessage] = seatChecks("en", [failed("on_message", "x\u001b[2J")]);
   assert.match(onMessage?.message ?? "", /tried again when a message can wake it/);
@@ -210,7 +213,7 @@ test("seatChecks: a seat whose launch failed (start_failed)", () => {
     );
   const until = "2026-12-18T10:00:04.000Z";
   assert.deepEqual(one({ code: "backoff", until, restarts: 2, ...at }), [
-    "seat tester on line default could not be started at 2026-12-18T10:00:00.000Z (not_logged_in: run codex login); it is tried again at 2026-12-18T10:00:04.000Z, or now with batolin seat clear tester --line default",
+    "seat tester on line default could not be started at 2026-12-18 10:00 (not_logged_in: run codex login); it is tried again at 2026-12-18 10:00, or now with batolin seat clear tester --line default",
   ]);
   // Its last turn ended in an error (4.16): the class, since when, and what to do for each.
   const turned = (host: string, error: string, language: "en" | "zh" = "en") => {
@@ -222,11 +225,11 @@ test("seatChecks: a seat whose launch failed (start_failed)", () => {
   };
   assert.equal(
     turned("dsh", "account"),
-    "seat tester on line default: its last turn stopped: its account or key was not accepted, since 2026-12-26T10:00:00.000Z. Sign in with dsh again, or store a key that works in it (dsh web, Models). What it had been given is in its session already, and is not sent again: once that is dealt with, write to it to go on",
+    "seat tester on line default: its last turn stopped: its account or key was not accepted, since 2026-12-26 10:00. Sign in with dsh again, or store a key that works in it (dsh web, Models). What it had been given is in its session already, and is not sent again: once that is dealt with, write to it to go on",
   );
   assert.match(turned("codex", "account"), /Sign in to codex with that account again\. What/);
   assert.match(turned("dsh", "quota"), /quota is used up.*use another account\. What/);
-  assert.match(turned("dsh", "transient"), /had an error, since [^ ]+Z\. What/);
+  assert.match(turned("dsh", "transient"), /had an error, since \d{4}-\d\d-\d\d \d\d:\d\d\. What/);
   // The command as it is taken: --transcript goes with --follow.
   const look = /batolin seat show tester --line default --follow --transcript\./;
   for (const e of ["request", "unknown", "of-a-later-version"])
@@ -388,7 +391,7 @@ test("seatChecks: a seat at the limit of unfinished batches", () => {
   // A dsh seat batolin started has no `open`.
   const ours = said({ host: "dsh", open: null, batches_full: { ...at, launched: true } });
   assert.match(ours, /^warning batches_full seat orch on line default was handed 8 batches/);
-  assert.match(ours, /since 2026-12-23T10:00:00\.000Z new messages wait/);
+  assert.match(ours, /since 2026-12-23 10:00 new messages wait/);
   assert.match(ours, /seat stop orch --line default, then batolin seat start orch --line default/);
   const theirs = said({ open: null, batches_full: { ...at, launched: false } });
   assert.match(theirs, /close the session and open it again/);

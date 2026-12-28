@@ -8,6 +8,7 @@ import { quoted } from "../../names.ts";
 import { proposeAndWait, timeoutOf } from "../cloud-lines.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { viaHub } from "../hub-connection.ts";
+import { localTime } from "../person-time.ts";
 import { visible } from "../picker.ts";
 import type { WaitDeps } from "../proposal-wait.ts";
 import type { Language } from "../words/catalogue.ts";
@@ -42,7 +43,7 @@ function line(d: Listed, say: ReturnType<typeof deviceWords>): string {
     visible(String(d.check_code)),
     d.self ? say("this_one") : null,
     typeof d.last_seen === "number"
-      ? say("last_seen", { time: new Date(d.last_seen).toISOString() })
+      ? say("last_seen", { time: localTime(d.last_seen) })
       : say("never"),
     d.revoked ? say("revoked") : null,
   ]

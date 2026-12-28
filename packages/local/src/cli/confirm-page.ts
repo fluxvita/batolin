@@ -20,6 +20,7 @@ import { isDefaultRules } from "../local/line-files.ts";
 import { quoted } from "../names.ts";
 import { invitePage, unknownDevices } from "./invite-page.ts";
 import { nameLines, short as shortName } from "./names.ts";
+import { offLinePage } from "./off-line-page.ts";
 import { personTime } from "./person-time.ts";
 import { visible } from "./picker.ts";
 import { userRemovePage } from "./user-remove-page.ts";
@@ -54,6 +55,10 @@ export interface Draw {
   row: (names: readonly string[]) => string;
   language: Language;
 }
+
+/** What goes with an account, as the page to confirm has it, for a hub restored (hub-restore.ts). */
+export const accountGoes = (params: object, language: Language): string[] =>
+  userRemovePage({ ...params }, drawIn(language), false);
 
 function drawIn(language: Language): Draw {
   const say = pageWords(language);
@@ -173,6 +178,9 @@ export function confirmPage(content: Record<string, unknown>, language: Language
         `  ${say("handover_until")}`,
       );
       break;
+    case "hub.rekey":
+      lines.push(`  ${say("rekey")}`, `  ${say("rekey_then")}`);
+      break;
     case "device.rejoin":
       lines.push(
         `  ${say("mark_rejoin", { user: user(params["account"]) })}`,
@@ -224,6 +232,9 @@ export function confirmPage(content: Record<string, unknown>, language: Language
     }
     case "user.remove":
       lines.push(...userRemovePage(params, draw));
+      break;
+    case "collaborator.remove":
+      lines.push(...offLinePage(params, initiator["user"], draw));
       break;
     case "device.revoke":
       lines.push(

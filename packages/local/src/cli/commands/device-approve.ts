@@ -17,7 +17,9 @@ import { pickOne, yesNoIn } from "../asking.ts";
 import { type Command, type CommandContext, EXIT, UsageError } from "../command.ts";
 import { confirmPage } from "../confirm-page.ts";
 import { decide, lanDevice, pendingContent } from "../confirming.ts";
+import { localTime } from "../person-time.ts";
 import { visible } from "../picker.ts";
+import { CONFIRM_HANG, note } from "../window-lines.ts";
 import type { Language } from "../words/catalogue.ts";
 import { approveWords } from "../words/device-approve.ts";
 import { menuWords } from "../words/menu.ts";
@@ -111,7 +113,7 @@ export function deviceApproveCommand(deps: ApproveDeps = {}): Command {
         const d = await lanDevice(ctx, "batolin device approve", language);
         const index = await pickJoin(ctx, d.control, deps, language);
         if (index === null) {
-          ctx.stderr.write(`batolin: ${say("none_chosen")}\n`);
+          await note(ctx, `batolin: ${say("none_chosen")}`);
           return EXIT.ok;
         }
         let id: string;
@@ -169,9 +171,8 @@ async function decideApproval(
   const say = approveWords(language);
   // What is shown and asked about is the proposal's content: what is signed.
   const content = await pendingContent(d.control, id, "approve", language, "device.approve");
-  ctx.stderr.write(
-    `${confirmPage(content, language).join("\n")}\n\n${menuWords(language)("check_code")}\n`,
-  );
+  await note(ctx, confirmPage(content, language).join("\n"), CONFIRM_HANG);
+  await note(ctx, `\n${menuWords(language)("check_code")}`);
   const params = (content["params"] ?? {}) as Record<string, unknown>;
   let yes = false;
   try {
@@ -191,7 +192,7 @@ async function decideApproval(
     ...(deps.passphrase === undefined ? {} : { passphrase: deps.passphrase }),
   });
   if (decided === null) {
-    ctx.stderr.write(`batolin: ${say("nothing_sent")}\n`);
+    await note(ctx, `batolin: ${say("nothing_sent")}`);
     return EXIT.ok;
   }
   const state = String(decided["state"]);
@@ -235,7 +236,7 @@ const joinLine = (say: ReturnType<typeof approveWords>, r: Join) =>
     index: visible(String(r.index)),
     name: quoted(r.device_name),
     address: visible(r.address),
-    time: visible(r.created),
+    time: localTime(r.created),
   });
 
 /**

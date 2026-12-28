@@ -49,6 +49,7 @@ import {
 } from "../../hub/lan/hand-back.ts";
 import { HANDED_OVER_FILE, type HandedOver, readHandedOver } from "../../hub/lan/handed-over.ts";
 import { type Listen, readHub, setAllowIdleSleep, writeHubFile } from "../../hub/lan/hub-data.ts";
+import { certificateCode } from "../../hub/lan/join-check-code.ts";
 import { listenProblemNow } from "../../local/hub-accept.ts";
 import { hubStanding, leftHub } from "../../local/hub-standing.ts";
 import { quoted } from "../../names.ts";
@@ -66,13 +67,16 @@ import {
   waitText,
 } from "../hub-connection.ts";
 import { askPassphrase, keyTrouble } from "../passphrase.ts";
+import { localTime } from "../person-time.ts";
 import { visible } from "../picker.ts";
 import { isSession } from "../setup-run.ts";
 import { waiting } from "../waiting.ts";
+import { CONFIRM_HANG, note } from "../window-lines.ts";
 import { inARow, type Language } from "../words/catalogue.ts";
 import { joinWords } from "../words/device-join.ts";
 import { type HubWords, hubWords } from "../words/hub.ts";
 import { personWords } from "../words/person.ts";
+import { answerSuperseded, othersToAnswer } from "./hub-superseded.ts";
 import { resetByAdministrator } from "./hub-user.ts";
 
 function noArguments(positionals: string[], language: Language): void {
@@ -198,7 +202,7 @@ const CONNECT_WAIT_MS = 5_000;
  * it now and is waited for a little: the next command (device approve, line share) goes through
  * it. What is in the way is said on standard error; the hub runs all the same.
  */
-async function connectHere(ctx: CommandContext, say: HubWords): Promise<void> {
+export async function connectHere(ctx: CommandContext, say: HubWords): Promise<void> {
   try {
     if (
       await connectedWithin(askWith(ctx, await ctx.connect()), CONNECT_WAIT_MS, { stopped: true })
@@ -220,8 +224,10 @@ export function hubStatusLines(s: HubStatus, language: Language): string[] {
     stateLine(s, say),
     ...(other === null ? [] : [`  ${other}`]),
     ...movedAwayLines(s.moved_away, language),
+    ...othersLines(s, say),
     say("listening", { addresses: s.listen.join(", ") }),
     say("fingerprint", { print: s.fingerprint }),
+    say("code", { code: certificateCode(s.fingerprint) }),
     say("network", { id: s.network_id, epoch: String(s.epoch) }),
     s.admin !== null
       ? say("administrator", { account: s.admin })
@@ -232,8 +238,31 @@ export function hubStatusLines(s: HubStatus, language: Language): string[] {
     ...(waiting === null
       ? []
       : [say(waiting > 0 ? "joins" : "no_joins", { count: String(waiting) })]),
+    s.last_backup === null
+      ? say("no_backup")
+      : say(s.last_backup.current ? "backed_up" : "backed_up_old", {
+          time: localTime(s.last_backup.at),
+        }),
     ...(s.handover === null ? [] : handoverLines(s.handover, language)),
     say("log", { path: s.log }),
+  ];
+}
+
+/** It has seen another made with its key: the same question as hub superseded's (0052). */
+const askWhose = (ctx: CommandContext, home: string, dir: string, language: Language) =>
+  answerSuperseded(ctx, { home, dir, others: othersToAnswer(dir) }, {}, language);
+
+/** What hub status says of other hubs made with this one's key (0052). */
+function othersLines(s: HubStatus, say: HubWords): string[] {
+  if (s.others.length === 0) return [];
+  const unanswered = s.others.some((o) => !o.not_mine);
+  return [
+    say("others"),
+    ...s.others.map((o) => {
+      const what = { code: o.code, origin: o.origin, time: localTime(o.at * 1000) };
+      return `  ${say(o.not_mine ? "other_not_yours" : "other_hub", what)}`;
+    }),
+    `  ${say(unanswered ? (s.running && !s.waiting ? "others_goes_on" : "others_waits") : "others_backup")}`,
   ];
 }
 
@@ -257,13 +286,12 @@ export function handedOverLines(r: HandedOver, language: Language): string[] {
   const say = hubWords(language);
   const name = r.to.device_name;
   const device = name === null ? say("another_device") : say("device", { name: quoted(name) });
-  const iso = (s: number) => new Date(s * 1000).toISOString();
   return [
     say("retired", {
       to: wentTo(device, r.to.address, say),
-      time: iso(r.at),
+      time: localTime(r.at * 1000),
       epoch: String(r.epoch),
-      end: iso(r.exp),
+      end: localTime(r.exp * 1000),
     }),
     say("member_now"),
   ];
@@ -281,9 +309,7 @@ export function movedAwayLines(m: HubStatus["moved_away"], language: Language): 
   if (m.state === "moving") return [say("handing", its)];
   return [
     say("handed", its),
-    m.exp === null
-      ? say("tells")
-      : say("tells_until", { time: new Date(m.exp * 1000).toISOString() }),
+    m.exp === null ? say("tells") : say("tells_until", { time: localTime(m.exp * 1000) }),
   ];
 }
 
@@ -363,7 +389,7 @@ export function interactive(ctx: CommandContext): boolean {
 }
 
 /** The address and port to listen on (5.11 "地址与监听"): --listen, or a candidate. */
-async function chooseListen(
+export async function chooseListen(
   ctx: CommandContext,
   given: string | undefined,
   language: Language,
@@ -452,7 +478,7 @@ export function joinCommand(listen: readonly string[], port: number): string | n
 }
 
 /** This machine's name as a device name: at most MAX_DEVICE_NAME_BYTES bytes. */
-function machineName(): string {
+export function machineName(): string {
   let name = hostname().replace(/\.local$/, "") || "hub";
   while (Buffer.byteLength(name) > MAX_DEVICE_NAME_BYTES) name = name.slice(0, -1);
   return name;
@@ -502,6 +528,7 @@ export const hubStart: Command = {
       }
       enableHub(dir);
       const pid = await runningHub(dir);
+      if ((await hubStatus(dir))?.waiting === true) return askWhose(ctx, home, dir, language);
       if (pid !== null) {
         const allow = values["allow-idle-sleep"] === true;
         const changed = setAllowIdleSleep(dir, allow);
@@ -535,6 +562,7 @@ export const hubStart: Command = {
     }
     const s = await hubStatus(dir);
     if (s === null) throw new RequestError({ code: "internal", message: say("files_gone") });
+    if (s.waiting) return askWhose(ctx, home, dir, language);
     // The hub machine's own device reaches its hub through 127.0.0.1 (5.11), its certificate
     // pinned: cloud.json written once the port is known (the system's pick, for port 0).
     const hub = readHub(dir);
@@ -626,7 +654,7 @@ async function relisten(
 }
 
 /** Whether `--listen`'s value names a port ([<IPv6>]:<port>, <IPv4>:<port>). */
-function portGiven(value: string): boolean {
+export function portGiven(value: string): boolean {
   return /^\[[^\]]+\]:\d+$/.test(value) || /^[^:[\]]+:\d+$/.test(value);
 }
 
@@ -715,7 +743,7 @@ async function firstStart(
 }
 
 /** Removes a confirm key just made and registered nowhere (a first start that failed). */
-function removeConfirmKey(dir: string): void {
+export function removeConfirmKey(dir: string): void {
   try {
     unlinkSync(join(dir, CONFIRM_KEY_FILE));
   } catch {
@@ -729,7 +757,7 @@ function removeConfirmKey(dir: string): void {
  * terminal, else --same-user; a usage error without either off a terminal. False when the person
  * said no ("nothing changed" said).
  */
-async function sameUserConfirmed(
+export async function sameUserConfirmed(
   ctx: CommandContext,
   values: Record<string, unknown>,
   language: Language,
@@ -882,7 +910,7 @@ export const hubAccept: Command = {
       }
       await sayLeftBehind(ctx, control, dir);
       // Shown before the passphrase: what is typed for is what is on the screen.
-      ctx.stderr.write(`${confirmPage(content, "en").join("\n")}\n`);
+      await note(ctx, confirmPage(content, "en").join("\n"), CONFIRM_HANG);
       const decided = await decide(
         ctx,
         { dir: place, networkId: cloud.file.network_id, control },
@@ -938,6 +966,7 @@ export const hubAccept: Command = {
         `this device is the hub now (pid ${r.pid}), at ${r.address}`,
         `certificate fingerprint: ${r.fingerprint}, epoch ${r.epoch}`,
         "the other devices follow it on their own (hub.moved)",
+        "Backups made before are of no use any more. Make a new one now: batolin hub backup <file>",
         ...(off.length === 0
           ? []
           : [

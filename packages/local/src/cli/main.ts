@@ -35,9 +35,10 @@ import {
   lineLeave,
 } from "./commands/collaborators.ts";
 import { confirm } from "./commands/confirm.ts";
-import { deviceConnect, deviceShow } from "./commands/device.ts";
+import { deviceShow } from "./commands/device.ts";
 import { deviceApprove } from "./commands/device-approve.ts";
 import { deviceConfirmKeyReset } from "./commands/device-confirm-key-reset.ts";
+import { deviceConnect } from "./commands/device-connect.ts";
 import { deviceJoin } from "./commands/device-join.ts";
 import { deviceLines, deviceLinesAdd, deviceLinesRemove } from "./commands/device-lines.ts";
 import { deviceList, deviceRevoke } from "./commands/device-list-revoke.ts";
@@ -49,8 +50,12 @@ import { guide, guideRules, guideSkill } from "./commands/guide.ts";
 import { hookAntigravity, hookClaudeCode } from "./commands/hook.ts";
 import { hookInstall, hookPrint, hookUninstall } from "./commands/hook-setup.ts";
 import { hubAccept, hubStart, hubStatusCommand, hubStop, hubUserReset } from "./commands/hub.ts";
+import { hubBackup } from "./commands/hub-backup.ts";
 import { hubHandoverCommand } from "./commands/hub-handover.ts";
+import { hubRekey } from "./commands/hub-rekey.ts";
 import { hubRemove } from "./commands/hub-remove.ts";
+import { hubRestore } from "./commands/hub-restore.ts";
+import { hubSuperseded } from "./commands/hub-superseded.ts";
 import { hubUserAdd, hubUserLs, hubUserRemove } from "./commands/hub-user.ts";
 import {
   inviteAccept,
@@ -104,10 +109,11 @@ import { uninstall } from "./commands/uninstall.ts";
 import { type Language, languageFor } from "./language.ts";
 import { noticesText, slowStart, thisDevice, worthTelling } from "./notices.ts";
 import { visible } from "./picker.ts";
-import { LeftPending } from "./proposal-wait.ts";
+import { DoneByAnother, LeftPending } from "./proposal-wait.ts";
 import { hostOfSession, inHostSession, processTreeForTests, sessionHint } from "./session-env.ts";
 import { unknownSession } from "./text.ts";
 import { waiting } from "./waiting.ts";
+import { lineBreaks } from "./window-lines.ts";
 import { menuWords } from "./words/menu.ts";
 
 export { sessionHint };
@@ -156,6 +162,10 @@ export const COMMANDS: readonly Command[] = [
   lineShare,
   localStatus,
   localStop,
+  hubBackup,
+  hubRestore,
+  hubSuperseded,
+  hubRekey,
   hubRemove,
   hubStart,
   hubStop,
@@ -350,6 +360,8 @@ export async function main(
         (say) =>
           Client.connect({
             client: { kind: "cli", version: VERSION },
+            // Where a person sees them: not a script's standard error, which nobody may read.
+            notices: (io.stderr as { isTTY?: boolean }).isTTY === true,
             env: io.env,
             autospawn: options.autospawn ?? true,
             stoppingWaitMs: options.stoppingWaitMs ?? LOCAL_STOP_WAIT_MS,
@@ -422,7 +434,8 @@ export async function main(
     if (command.quiet === true) return EXIT.ok;
     if (outputClosed.aborted) return closedExit(outputClosed.reason as OutputClosed, io);
     await explainRefusal(e, io);
-    return report(e, command, globals.json, io, await languageOf(command, ctx));
+    const breaks = await lineBreaks(ctx, "stderr");
+    return report(e, command, globals.json, io, await languageOf(command, ctx), breaks);
   } finally {
     for (const c of clients) c.close();
   }
@@ -472,8 +485,15 @@ const languageOf = async (command: Command, ctx: CommandContext): Promise<Langua
   command.chinese === true ? ctx.language("stderr") : "en";
 
 /** Maps an error to its message and exit code (4.13). */
-function report(e: unknown, command: Command, json: boolean, io: Io, language: Language): number {
-  const err = (text: string) => io.stderr.write(`${seenText(text)}\n`);
+function report(
+  e: unknown,
+  command: Command,
+  json: boolean,
+  io: Io,
+  language: Language,
+  breaks: (text: string) => string,
+): number {
+  const err = (text: string) => io.stderr.write(`${breaks(seenText(text))}\n`);
   const failed = (code: string, why: string) =>
     `batolin: ${menuWords(language)("failed", { code, why })}`;
   const asJson = (code: string, message: string, details: Record<string, unknown> = {}) =>
@@ -537,6 +557,13 @@ function report(e: unknown, command: Command, json: boolean, io: Io, language: L
       const pending = { state: "pending", proposal_id: e.proposalId, confirm_by: e.confirmBy };
       io.stdout.write(`${JSON.stringify(pending)}\n`);
     } else if (e.next !== null) err(e.next);
+    return EXIT.ok;
+  }
+  if (e instanceof DoneByAnother) {
+    if (json) {
+      const its = { state: "cancelled", reason: "superseded", proposal_id: e.proposalId };
+      io.stdout.write(`${JSON.stringify(its)}\n`);
+    } else err(`batolin: ${e.message}`);
     return EXIT.ok;
   }
   if (e instanceof AbortedError) {

@@ -4,6 +4,7 @@ import {
   helloNotices,
   type LineRemovedNotice,
   NoticeKeeper,
+  type OffLineNotice,
   parseNotice,
 } from "../src/cloud/notices.ts";
 import { Store } from "../src/local/store/store.ts";
@@ -25,7 +26,16 @@ const FRAME = {
   devices: [ME],
 };
 
-function keeper(t: TestContext, act: (n: LineRemovedNotice) => { own: boolean }) {
+const OFF = {
+  ...{ event: "collaborator.removed", seq: 1, at: 1_800_000_000, line: "team", version: 7 },
+  ...{ account: "lan:alice", self: false, devices: [ME], asked_on: null },
+};
+
+function keeper(
+  t: TestContext,
+  act: (n: LineRemovedNotice) => { own: boolean },
+  offLine: (n: OffLineNotice) => void = () => {},
+) {
   const store = Store.open(new Sandbox(t).paths.store, { fullfsync: false });
   t.after(() => store.close());
   const acked: number[] = [];
@@ -38,6 +48,7 @@ function keeper(t: TestContext, act: (n: LineRemovedNotice) => { own: boolean })
     },
     log: () => {},
     lineRemoved: act,
+    offLine,
   });
   return { store, k, acked };
 }
@@ -96,5 +107,41 @@ describe("a line.removed notice", () => {
     ]) {
       assert.equal(typeof parseNotice({ ...FRAME, ...over }), "string", JSON.stringify(over));
     }
+  });
+});
+
+describe("a collaborator.removed notice (5.0, #984)", () => {
+  // Fails if it is looked at after the lines of the same hello: taken off the line while this
+  // computer was off, and on it again since, it would leave the line it has just come back to. Or
+  // if one that could not be acted on is recorded, and so never given again.
+  it("in hello: acted on before the lines there; not acted on, given again", async (t) => {
+    const did: string[] = [];
+    let broken = false;
+    const { store, k, acked } = keeper(
+      t,
+      () => ({ own: false }),
+      (n) => {
+        if (broken) throw new Error("the store is busy");
+        did.push(`off ${n.removed.line}`);
+      },
+    );
+    const hello = { notices: [OFF], lines: ["team"] };
+    // As the connection's handlers hear it: the keeper's `first`, the lines, then the notices.
+    const heard = () => {
+      k.first.hello(hello);
+      did.push(`on ${hello.lines.join()}`);
+      k.hello(hello);
+    };
+    broken = true;
+    heard();
+    await k.settled();
+    assert.deepEqual([did, acked, store.cloudNotices.isKept(ME, 1)], [["on team"], [], false]);
+    broken = false;
+    did.length = 0;
+    heard();
+    await k.settled();
+    // Before the lines; and once more as it is kept, which is to change nothing then
+    // (ending-lines.test.ts: on it again since).
+    assert.deepEqual([did, acked], [["off team", "on team", "off team"], [1]]);
   });
 });

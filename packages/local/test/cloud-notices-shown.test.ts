@@ -8,6 +8,7 @@ import { PROTOCOL_VERSION } from "@fluxvita/batolin-protocol/limits.ts";
 import { LANGUAGE_ENV } from "../src/cli/language.ts";
 import { COMMANDS, main } from "../src/cli/main.ts";
 import { noticesText, thisDevice, worthTelling } from "../src/cli/notices.ts";
+import { Client } from "../src/client.ts";
 import { writeCloudFile } from "../src/cloud/cloud-file.ts";
 import type { CloudHandler, CloudLink, Link, LinkParams } from "../src/cloud/cloud-link.ts";
 import { helloNotices, parseNotice } from "../src/cloud/notices.ts";
@@ -25,6 +26,9 @@ import { LocalLog } from "../src/log.ts";
 import { identity, inProcessWithStore, RawConn, Sandbox, until, writeFileSync } from "./helpers.ts";
 import { world } from "./world.ts";
 
+// Times in sentences are this computer's (4.13).
+process.env["TZ"] = "UTC";
+
 // The cloud's notices shown to the person (4.14 hello `cloud_notices`, 5.10): in an operator's
 // hello reply, marked shown once written; not in a session's; written by the command line on
 // standard error, also with --json.
@@ -35,13 +39,24 @@ const ORIGIN = "https://cloud.example.test";
 const n = (seq: number, event: string, extra: Record<string, unknown> = {}) =>
   parseNotice({ event, seq, at: 1_765_000_000 + seq, ...extra }) as Notice;
 
-/** A stand-in for the local process's cloud link: joined as DEVICE, nothing more. */
-function link(device: string | null = DEVICE): CloudLink {
+/** A stand-in for the local process's cloud link: joined as DEVICE, nothing more but `followed`. */
+function link(
+  device: string | null = DEVICE,
+  followed: { seen: boolean } | null = null,
+): CloudLink {
   return {
     start() {},
     stop() {},
     deviceId: () => device,
-    status: () => ({ state: "connected", origin: ORIGIN, device_id: device }),
+    linkName: () => null,
+    pinned: () => null,
+    status: () => ({
+      ...{ state: "connected", origin: ORIGIN, device_id: device },
+      ...{ other_hubs: [], hub_followed: followed },
+    }),
+    hubFollowedSeen: () => {
+      if (followed !== null) followed.seen = true;
+    },
     connect: () => "not_joined",
     request: async () => {
       throw new Error("not in these tests");
@@ -100,12 +115,76 @@ describe("cloud_notices in hello", () => {
     assert.equal("cloud_notices" in (await again.helloReply({})), false, "shown once");
   });
 
+  // Fails if this device's own word, that it went over to another hub (0052), counts as said by a
+  // command that shows it to nobody: its person has 30 days to go back, and would not know.
+  it("that the device follows another hub: the same, left for who shows it", async (t) => {
+    const followed = {
+      ...{ at: "2026-12-26T10:00:00.000Z", from: "https://192.0.2.7:7443", seen: false },
+      ...{ certificate: "7Q2M4-XK9TD-0B6HR-W3ENV", until: "2027-01-25T10:00:00.000Z" },
+    };
+    const cloud = link(DEVICE, followed);
+    const w = await world(t, { version: 1 }, { cloud, snapshots: table() });
+    const hello = async (client: object) => {
+      const c = await w.sb.raw();
+      t.after(() => c.close());
+      return (await c.helloReply({ client: { kind: "cli", ...client } }))["cloud_notices"];
+    };
+    assert.equal(await hello({ notices: false }), undefined);
+    assert.equal(followed.seen, false);
+    const [said] = (await hello({ notices: true })) as Record<string, unknown>[];
+    assert.deepEqual([said?.["action"], said?.["back_until"]], ["hub.followed", followed.until]);
+    await until(() => followed.seen, 5_000);
+    assert.equal(await hello({ notices: true }), undefined);
+  });
+
+  // Fails if a client that shows them to nobody is given them, or they count as shown by it; if one
+  // that does not say, an earlier one, is not given them; or if what is no answer passes for one.
+  it("a client that shows them to nobody: kept; one that does not say: as before", async (t) => {
+    const w = await joined(t);
+    const hello = async (client: object) => {
+      const c = await w.sb.raw();
+      t.after(() => c.close());
+      return c.helloReply({ client: { kind: "cli", ...client } });
+    };
+    const unshown = () => w.store.cloudNotices.unshown(DEVICE).length;
+    assert.equal("cloud_notices" in (await hello({ notices: false })), false);
+    assert.equal(unshown(), 2);
+    const wrong = (await hello({ notices: "no" })) as { error?: { code?: string } };
+    assert.equal(wrong.error?.code, "bad_request");
+    // Any connection of this version's, unless it says that it shows them: start's, the page's.
+    const own = { home: w.sb.home, autospawn: false };
+    const quiet = await Client.connect({ client: { kind: "cli" }, ...own });
+    quiet.close();
+    assert.deepEqual([quiet.cloudNotices, unshown()], [[], 2]);
+    assert.equal(((await hello({}))["cloud_notices"] as unknown[]).length, 2);
+    await until(() => unshown() === 0, 5_000);
+  });
+
+  // Fails if a command in no terminal takes them or prints them, or the next one in a terminal does
+  // not say them, once.
+  it("not where nobody reads: kept until a command in a terminal", async (t) => {
+    const w = await joined(t);
+    const run = async (isTTY: boolean, argv: string[]) => {
+      const [stdout, stderr] = [new PassThrough(), Object.assign(new PassThrough(), { isTTY })];
+      const io = { env: { [HOME_ENV]: w.sb.home }, stdin: Readable.from([]), stdout, stderr };
+      assert.equal(await main(argv, { ...io, inHostSession: async () => false }), 0);
+      await new Promise((r) => setImmediate(r));
+      return String(stderr.read() ?? "");
+    };
+    for (const argv of [["line", "ls"], ["--json", "local", "status"], ["status"]]) {
+      assert.doesNotMatch(await run(false, argv), /passkey|notices from/, argv.join(" "));
+    }
+    assert.equal(w.store.cloudNotices.unshown(DEVICE).length, 2);
+    assert.match(await run(true, ["line", "ls"]), /a passkey was registered on your account/);
+    assert.doesNotMatch(await run(true, ["line", "ls"]), /passkey/);
+  });
+
   // Fails if the command line does not write them prominently to standard error, or puts
   // them in --json's standard output.
   it("the command line: on standard error, also with --json", async (t) => {
     const w = await joined(t);
     const stdout = new PassThrough();
-    const stderr = new PassThrough();
+    const stderr = Object.assign(new PassThrough(), { isTTY: true });
     const out: string[] = [];
     const err: string[] = [];
     stdout.on("data", (d: Buffer) => out.push(d.toString()));
@@ -188,7 +267,7 @@ describe("helloNotices and noticesText", () => {
     assert.match(text, /signature counter went back/);
     // Not seen as it is, though not a control or format character (as device names).
     assert.match(noticesText([{ action: "device.added", at: 1, device: "a\u115fb" }]), /“a\?b”/);
-    assert.match(text, /1970-01-01T00:00:01\.000Z/);
+    assert.match(text, /1970-01-01 00:00: /);
   });
 
   // Fails if a time a Date cannot show breaks the command line (the notices are marked shown
@@ -335,6 +414,39 @@ describe("the confirm key this device has just registered itself (5.11)", () => 
     assert.equal(await thisDevice(client(true), signal), null);
     assert.deepEqual(asked, []);
     assert.equal(await thisDevice(client(false), signal), DEVICE);
+  });
+
+  // Fails if, between the hub and the command line, it is lost that a device or its key was
+  // registered as the hub was restored (0052, #1027), or with it which device and key they are; or
+  // if what is no `true` passes for it.
+  it("registered as the hub was restored: kept, and given, with all else", (t) => {
+    const sb = new Sandbox(t);
+    const store = Store.open(sb.paths.store, { fullfsync: false });
+    t.after(() => store.close());
+    const [device, key, proposal] = ["L".repeat(43), "K".repeat(43), "P".repeat(22)];
+    store.cloudNotices.recordApproval(proposal, { device, confirmKey: key });
+    const added = { device_name: "spare", method: "join_key" };
+    const keyed = { device_name: "spare", by: null };
+    const kept = [
+      n(1, "device.added", { ...added, restored: true }),
+      n(2, "device.added", { ...added, restored: true, device_id: device, proposal_id: proposal }),
+      n(3, "confirm_key.added", { ...keyed, restored: true }),
+      n(4, "confirm_key.added", { ...keyed, restored: true, device_id: device, key, first: true }),
+      n(5, "device.added", { ...added, restored: "yes" }),
+      n(6, "confirm_key.revoked", { ...keyed, restored: true }),
+    ];
+    for (const one of kept) store.cloudNotices.keep(DEVICE, one);
+    const given = helloNotices(store.cloudNotices, DEVICE)?.fields.cloud_notices ?? [];
+    assert.deepEqual(
+      given.map((g) => g.restored),
+      [true, true, true, true, undefined, undefined],
+    );
+    assert.deepEqual(
+      given.map((g) => (g as { approved_here?: boolean }).approved_here),
+      [undefined, true, undefined, true, undefined, undefined],
+      "by which device and key, as before",
+    );
+    assert.deepEqual([given[3]?.device_id, given[3]?.key, given[3]?.first], [device, key, true]);
   });
 
   // Fails if a device approved on this computer, or its first confirm key, is told of here; or if

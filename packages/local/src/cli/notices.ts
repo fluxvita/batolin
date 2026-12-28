@@ -11,12 +11,17 @@ import { theRegistration } from "../cloud/registrations.ts";
 import { readConfirmKey } from "../confirm-key.ts";
 import { thumbprint } from "../hub/jws.ts";
 import { inCurly } from "../names.ts";
+import { hubFollowedText } from "./doctor-lan.ts";
 import type { Language } from "./language.ts";
 import { acceptedWaits, namesOpened } from "./opened.ts";
+import { localTime } from "./person-time.ts";
 import { inARow, ours } from "./words/catalogue.ts";
 import { noticeWords } from "./words/notices.ts";
 
-type Said = Record<"device" | "by" | "line" | "typed" | "reason" | "account" | "code", string> & {
+type Said = Record<
+  "device" | "by" | "line" | "typed" | "reason" | "account" | "code" | "at" | "since",
+  string
+> & {
   lan: boolean;
   /** The notice as it came. */
   notice: Record<string, unknown>;
@@ -44,13 +49,15 @@ function saysOf(
     case "device.added": {
       // On a LAN hub: approved on a device of the account (device approve).
       const how =
-        n.reason === "device_code"
-          ? say(lan ? "how_checked" : "how_code")
-          : n.reason === "join_key" && !lan
-            ? say("how_key")
-            : n.reason === "pair_code" && lan
-              ? say("how_paired")
-              : "";
+        n.notice["restored"] === true
+          ? say("how_restored")
+          : n.reason === "device_code"
+            ? say(lan ? "how_checked" : "how_code")
+            : n.reason === "join_key" && !lan
+              ? say("how_key")
+              : n.reason === "pair_code" && lan
+                ? say("how_paired")
+                : "";
       return say("device_added", { device, how: ours(how) });
     }
     // The administrator's, of the codes they gave (0053).
@@ -71,6 +78,12 @@ function saysOf(
     case "line.removed":
       if (n.account !== "") return say("line_with_owner", { line, account: n.account });
       return device === "" ? say("line_by_owner", { line }) : say("line_removed", { line, device });
+    case "hub.superseded":
+      return say("hub_superseded", { code: n.reason, origin: n.at, time: n.since });
+    case "collaborator.left":
+      return say("left_yours", { account: n.account, line });
+    case "collaborator.removed":
+      return say("taken_off", { account: n.account, line });
     case "user.removed": {
       const { lines } = n.notice;
       if (!Array.isArray(lines)) return say("user_removed", { account: n.account, by: ours(by) });
@@ -123,7 +136,9 @@ const ofAnother = (n: Record<string, unknown>) =>
 /** Of others, and nothing done to the person's own account. */
 const ofOthers = (n: Record<string, unknown>) =>
   (n["action"] === "user.removed" && Array.isArray(n["lines"])) ||
-  /^invite\.(?:waiting|opened|accepted|declined|expired)$/.test(plain(n["action"]));
+  /^(?:invite\.(?:waiting|opened|accepted|declined|expired)|collaborator\.(?:left|removed))$/.test(
+    plain(n["action"]),
+  );
 
 /** Text without characters that are not seen as they are (as device names): nothing a
  * terminal would act on, nothing hidden. */
@@ -131,12 +146,8 @@ function plain(value: unknown): string {
   return typeof value === "string" ? value.replace(new RegExp(`[${UNSEEN}]`, "gu"), "?") : "";
 }
 
-/** A notice's time (Unix seconds) as RFC 3339, or ? when it is not one a Date can show. */
-function when(at: unknown): string {
-  if (typeof at !== "number" || !Number.isSafeInteger(at)) return "?";
-  const d = new Date(at * 1000);
-  return Number.isNaN(d.getTime()) ? "?" : d.toISOString();
-}
+/** A notice's time (Unix seconds), or ? when it is not one a Date can show. */
+const when = (at: unknown): string => localTime(typeof at === "number" ? at * 1000 : null);
 
 /**
  * `notices` without a device approved on this one, and without the confirm key this device has just
@@ -187,9 +198,27 @@ export function noticesText(
   language: Language = "en",
 ): string {
   const lan = upstream === "the hub";
+  // This device's own word (0052), not the hub's.
+  const own = notices
+    .filter((n) => n["action"] === "hub.followed")
+    .map((n) => {
+      const f = { from: plain(n["from"]), to: plain(n["address"]) };
+      const text = hubFollowedText(
+        {
+          ...f,
+          certificate: plain(n["reason"]),
+          until: plain(n["back_until"]),
+        },
+        language,
+      );
+      return `batolin: !! ${when(n["at"])}: ${text}\n`;
+    })
+    .join("");
+  const theirs = notices.filter((n) => n["action"] !== "hub.followed");
+  if (theirs.length === 0) return own;
   const say = noticeWords(language);
   const named = (v: unknown) => (typeof v === "string" && v !== "" ? inCurly(plain(v)) : "");
-  const lines = notices.map((n) => {
+  const lines = theirs.map((n) => {
     const action = plain(n["action"]);
     const at = when(n["at"]);
     // The device it was confirmed on (a LAN hub's notices' by), when there was one.
@@ -199,17 +228,20 @@ export function noticesText(
       {
         device: named(n["device"]),
         by:
-          n["how"] === "reset_code"
-            ? say("how_reset")
-            : on === ""
-              ? ""
-              : say(action === "user.reset" ? "by_their_device" : "by_device", { device: on }),
+          n["restored"] === true
+            ? say("how_restored")
+            : n["how"] === "reset_code"
+              ? say("how_reset")
+              : on === ""
+                ? ""
+                : say(action === "user.reset" ? "by_their_device" : "by_device", { device: on }),
         line: inCurly(plain(n["line"])),
         typed: plain(n["line"]),
         reason: plain(n["reason"]),
         account: plain(n["account"]),
         code: plain(n["check_code"]),
         lan,
+        ...{ at: plain(n["address"]), since: when(n["since"]) },
         notice: n,
       },
       say,
@@ -218,15 +250,15 @@ export function noticesText(
     return `batolin: !! ${at}: ${what ?? say("unknown", { action })}`;
   });
   // Another person's: what to do is said with it, and revoking there is not one's own.
-  if (notices.every(ofAnother)) {
-    return [`batolin: !! ${say("from_hub_plain")}`, ...lines, ""].join("\n");
+  if (theirs.every(ofAnother)) {
+    return `${own}${[`batolin: !! ${say("from_hub_plain")}`, ...lines, ""].join("\n")}`;
   }
-  return [
+  return `${own}${[
     `batolin: !! ${say(lan ? "from_hub" : "from_cloud")}`,
     ...lines,
     `batolin: !! ${say(lan ? "not_you_hub" : "not_you_cloud")}`,
     "",
-  ].join("\n");
+  ].join("\n")}`;
 }
 
 /**

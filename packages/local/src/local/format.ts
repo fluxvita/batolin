@@ -12,6 +12,7 @@ import { randomBytes } from "node:crypto";
 import { isMark } from "@fluxvita/batolin-protocol/message.ts";
 import { isCanonicalUlid, isName } from "@fluxvita/batolin-protocol/names.ts";
 import type { Part as MessagePart, QuotePart } from "@fluxvita/batolin-protocol/parts.ts";
+import { isStableUser } from "@fluxvita/batolin-protocol/rules.ts";
 import { isPattern, isSubject } from "@fluxvita/batolin-protocol/subjects.ts";
 import type { Upstream } from "../cloud/deployment.ts";
 import { lineGoneText } from "../line-gone.ts";
@@ -734,6 +735,32 @@ function newLineText(others: readonly string[]): string {
   return `a line made just now by that name${rest}`;
 }
 
+/** A message to another person's seat that nothing in the line's rules opens to its sender (4.15). */
+export interface Unopened {
+  line: string;
+  /** The seat it was to, and whose that is, by their stable identifier. */
+  seat: string;
+  user: string;
+  /** What their invitation opens waits for this user still: `batolin invite open` does it. */
+  waits: boolean;
+}
+
+/** Said to the sender: why, and that only its user can change it. */
+function notOpened(id: string, u: Unopened): string {
+  if (!isName(u.line) || !isName(u.seat)) throw new Error(`not a seat: ${u.line}:${u.seat}`);
+  if (!isStableUser(u.user)) throw new Error(`not a user: ${u.user}`);
+  const name = /^lan:([a-z0-9][a-z0-9._-]*)$/.exec(u.user)?.[1];
+  // The invitation may have been of other seats: what it opens is not known here.
+  const how =
+    u.waits && name !== undefined
+      ? `Only your user can open it. What the invitation of ${u.user} opens still waits for them: batolin invite open ${u.line} --to ${name}. If this seat is not in it, in the line's rules`
+      : "Only your user can open it, in the line's rules";
+  return (
+    `message ${id} to seat ${u.seat} was refused: on line ${u.line} nothing is opened from this seat ` +
+    `to it, a seat of ${u.user}. ${how}. Do not send it again before that\n`
+  );
+}
+
 /** The notices the local process sends a seat, with the values their template takes. */
 export type Notice =
   /** A message stopped at `failed` after the attempts limit (4.14 "收件的各步"). */
@@ -788,6 +815,8 @@ export type Notice =
       recipient?: string;
       /** Delivered to the subscribers here already (a Thread while offline): only not beyond. */
       here?: boolean;
+      /** Why, as this computer sees by the line's rules, which it has as its owner's (6.2). */
+      unopened?: Unopened;
     }
   /**
    * Not sent to the relay: this device left the cloud (cloud.json gone, or naming another) while
@@ -820,6 +849,8 @@ export type Notice =
    * batolin (4.11, decision 0044). Who, and how it is allowed again, is for the person.
    */
   | { kind: "reply_closed"; seat: string; line: string }
+  /** Nobody else is on its line any more: its commands work again, from this batch on. */
+  | { kind: "reply_reopened"; seat: string; line: string }
   /** A session was taken for this seat (4.6, 4.13 as of !270): which seat it is now. */
   | ({ kind: "claimed"; seat: string; line: string } & ClaimedHow)
   /**
@@ -993,14 +1024,21 @@ export function notice(
             : `it is not known whether message ${n.id}, tried once more, has reached seat ${n.recipient}; decide yourself whether to send it again\n`,
       };
     case "reply_closed":
+    case "reply_reopened":
       if (!isName(n.line)) throw new Error(`not a line name: ${n.line}`);
       return {
         subject: inbox,
         body:
-          `other people take part in line ${n.line} now. This session runs in a sandbox, and from ` +
-          "now on cannot reach batolin: messages still arrive, but batolin send, reply and every " +
-          "other batolin command fail. Do not look for another way to reach it. Say what you have " +
-          "to say in your answer here; your user decides whether to allow it again.\n",
+          n.kind === "reply_reopened"
+            ? `nobody else takes part in line ${n.line} any more: from now on your batolin commands ` +
+              "work again, and you can answer. What you could not send before did not go out.\n"
+            : `other people take part in line ${n.line} now. This session runs in a sandbox, and as ` +
+              "long as they do it cannot reach batolin: messages still arrive, but batolin send, " +
+              "reply and every other batolin command fail. Do not look for another way to reach it. " +
+              "Say what you have to say in your answer here; your user decides whether to allow it. " +
+              "Once nobody else is on the line you can answer again. If a later batch asks for a " +
+              "reply, try batolin reply once; if it fails, you still cannot: say it in your answer " +
+              "here.\n",
       };
     case "subscription_removed":
       if (!isPattern(n.pattern)) throw new Error(`not a pattern: ${n.pattern}`);
@@ -1049,6 +1087,9 @@ export function notice(
     case "message_rejected": {
       checkId(n.id);
       if (!WORD.test(n.reason)) throw new Error(`not a code: ${n.reason}`);
+      if (n.unopened !== undefined) {
+        return { subject: inbox, body: notOpened(n.id, n.unopened) };
+      }
       if (n.recipient !== undefined && !isName(n.recipient)) {
         throw new Error(`not a seat name: ${n.recipient}`);
       }

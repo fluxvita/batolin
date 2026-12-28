@@ -11,6 +11,9 @@ import { doctorWords, en } from "../src/cli/words/doctor.ts";
 import { en as shared, sharedWords } from "../src/cli/words/shared.ts";
 import { VERSION } from "../src/version.ts";
 
+// Times in sentences are this computer's (4.13).
+process.env["TZ"] = "UTC";
+
 type Key = keyof typeof en;
 /** Another text, by its key. */
 interface Text {
@@ -31,7 +34,7 @@ const USUAL: Given = {
   ...{ seat: "dev", line: "team", host: "claude-code", other: "dsh", pid: "4242", uid: "501" },
   ...{ dir: `${HOME}/proj`, file: `${HOME}/.claude/settings.json`, home: `${HOME}/.dsh` },
   ...{ path: `${HOME}/.batolin/bin/batolin`, account: `${HOME}/.claude-work`, profile: "work" },
-  ...{ time: "2026-12-26T01:00:00.000Z", was: "0.3.0", version: "0.4.0", code: "1", n: 3 },
+  ...{ time: "2026-12-26 01:00", was: "0.3.0", version: "0.4.0", code: "1", n: 3 },
   ...{ name: "laptop", hub: "https://192.0.2.7:7443", why: "permission denied", id: "3f2a" },
   ...{ command: "batolin account add --host codex", variable: "CLAUDE_CONFIG_DIR", seconds: "42" },
   ...{ env: `CLAUDE_CONFIG_DIR=${HOME}/.claude-work`, open: "205", max: "256", batches: "8" },
@@ -47,8 +50,8 @@ const USUAL: Given = {
   },
   day: { shared: "day_used" },
   // Of the sentences status says too.
-  ...{ at: "2026-12-26T00:55:00.000Z", since: "2026-12-26T00:50:00.000Z", left: "3" },
-  ...{ session: "3f2a", next: "2026-12-26T01:05:00.000Z", known: { shared: "left_ran" } },
+  ...{ at: "2026-12-26 00:55", since: "2026-12-26 00:50", left: "3" },
+  ...{ session: "3f2a", next: "2026-12-26 01:05", known: { shared: "left_ran" } },
   ...{ date: "2026-12-20", devices: { shared: "left_devices" }, its: "0.3.0", ours: "0.4.0" },
   where: { key: "where" },
   seats: ["api", "qa-1"],
@@ -175,6 +178,11 @@ const MORE: Partial<Record<Key, Given[]>> = {
     { which: { key: "hub_at" }, when: { key: "last_connected" } },
   ],
   hub_offline_long: [{ which: { key: "hub_nowhere" } }],
+  hub_not_followed: [
+    { which: { key: "hub_at" }, other: "https://192.0.2.8:7443", why: "it expired" },
+  ],
+  hub_may_wait: [{ off: { key: "hub_offline", with: { which: { key: "hub_at" } } } }],
+  hub_restored: [{ which: { key: "hub_at" } }],
   proposals_expire: [{ waiting: { key: "proposals_wait", with: { n: 1 } } }, {}],
   hub_address_lost: [{}, { interface: { key: "its_interface" } }],
   probe_failed: [

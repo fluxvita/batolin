@@ -10,13 +10,14 @@ import type { RequestError } from "../client.ts";
 import type { PublicJwk } from "../confirm-key.ts";
 import { deviceKey } from "../device-key.ts";
 import { isNetworkId } from "../hub/lan/network-id.ts";
+import { observeHub } from "../hub/lan/observe.ts";
 import { PAIR_CODE_GRANT } from "../hub/lan/pair-grant.ts";
 import type { SecretCode } from "../hub/lan/secret-code.ts";
 import { cloudAddress } from "./address.ts";
 import { type CloudFile, certificateFingerprint, writeCloudFile } from "./cloud-file.ts";
 import { publicJwk } from "./jws.ts";
 import { LanJoinError } from "./lan-join.ts";
-import { observeHub, type Pin, pinnedFetch } from "./pinned.ts";
+import { type Pin, pinnedFetch } from "./pinned.ts";
 import { type OAuthReply, TokenClient, tokenFrom } from "./token-client.ts";
 
 const ACCOUNT = /^lan:[a-z0-9][a-z0-9._-]{0,31}$/;

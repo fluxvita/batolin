@@ -50,7 +50,7 @@ describe("a second person on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     );
 
     await all.wait("the administrator is told, with the same check code", async () => {
-      const { stderr } = await box.ok(["hub", "user", "ls"]);
+      const { stderr } = await box.ok(["hub", "user", "ls"], { answers: [] });
       return stderr.includes("lan:alice joined with the pairing code") && stderr.includes(shown)
         ? true
         : null;
@@ -60,7 +60,7 @@ describe("a second person on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
       users.map((u) => [u.name, u.devices]),
       [
         ["alice", 1],
-        ["julian", 1],
+        ["joseph", 1],
       ],
     );
 

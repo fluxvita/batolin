@@ -249,8 +249,15 @@ describe("seat.start with new_session (4.8, 4.14)", () => {
     const env = { BATOLIN_HOME: w.sb.home, HOME: w.sb.home } as NodeJS.ProcessEnv;
     for (const argv of [["status"], ["seat", "show", "dev"], ["doctor"]]) {
       const said = (await cli(argv, env)).stdout;
-      assert.match(said, new RegExp(`waiting since \\S+ for its session ${w.session}`), argv[0]);
-      assert.match(said, /open elsewhere \(looked at again at \S+\): close it there/);
+      assert.match(
+        said,
+        new RegExp(`waiting since \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d for its session ${w.session}`),
+        argv[0],
+      );
+      assert.match(
+        said,
+        /open elsewhere \(looked at again at \d{4}-\d\d-\d\d \d\d:\d\d\): close it there/,
+      );
       assert.match(said, /batolin seat rebind/);
       assert.match(said, /batolin seat start dev --line default --new-session/);
     }

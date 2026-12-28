@@ -6,7 +6,7 @@ import { NOT_AMONG_FEW } from "./few.ts";
 import { CONFIRMED, connected, hubUp, localsUp, PASSPHRASE } from "./steps.ts";
 
 // An account removed from a LAN hub (5.11 "删除账号", decision 0053), every part a process of its own:
-// box is julian's, the administrator's, and the hub's computer; laptop is alice's, tablet maria's.
+// box is joseph's, the administrator's, and the hub's computer; laptop is alice's, tablet maria's.
 
 const NEW_PASS = [
   { when: /New batolin passphrase for this computer: $/, type: PASS },
@@ -67,7 +67,7 @@ describe("an account removed from a LAN hub", { skip: NOT_AMONG_FEW }, () => {
       });
       return /FOR GOOD/.test(r.stderr) ? true : null;
     });
-    assert.deepEqual(await users(box), ["alice", "julian", "maria"], "nothing on Enter alone");
+    assert.deepEqual(await users(box), ["alice", "joseph", "maria"], "nothing on Enter alone");
 
     const gone = await box.ok(["hub", "user", "remove", "alice"], { answers: MINE });
     assert.match(
@@ -78,7 +78,7 @@ describe("an account removed from a LAN hub", { skip: NOT_AMONG_FEW }, () => {
       gone.stdout,
       /^removed the account lan:alice: 1 device, 1 line of its own \(docs\), and on no line of others\. Told of it: the people whose seats went$/m,
     );
-    assert.deepEqual(await users(box), ["julian", "maria"]);
+    assert.deepEqual(await users(box), ["joseph", "maria"]);
     const again = await box.cli(["hub", "user", "add", "alice"], { answers: [] });
     assert.match(again.stderr, /the name "alice" belonged to an account that owned a line/);
     const nobody = await box.cli(["hub", "user", "remove", "alice"], { answers: [] });
@@ -87,23 +87,27 @@ describe("an account removed from a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     // Said once as a notice, and as long as the line is there still.
     let told = "";
     await all.wait("maria is told why", async () => {
-      const { stdout, stderr } = await tablet.ok(["status"]);
-      told += stderr;
+      told += (await tablet.ok(["line", "ls"], { answers: [] })).stderr;
+      const { stdout } = await tablet.ok(["status"]);
       return /the line docs is gone from the hub: its owner lan:alice was removed by the hub's administrator\. What is on this computer stays/.test(
         stdout,
       )
         ? true
         : null;
     });
+    // It may have come between the two commands of a round: status, not at a terminal, leaves it.
+    told += (await tablet.ok(["line", "ls"], { answers: [] })).stderr;
     assert.match(told, /is gone from the hub: its owner lan:alice was removed/);
+    assert.equal(told.split("is gone from the hub").length, 2, "said once");
     assert.doesNotMatch(told, /by its owner/);
     // Her own computer: revoked, with its line and its seat as they were.
     await all.wait("hers finds itself revoked", async () =>
       /revoked/.test((await laptop.cli(["doctor"])).stdout) ? true : null,
     );
     const { stdout } = await laptop.ok(["status", "--line", "docs"]);
+    assert.match(stdout, /^The hub no longer takes this computer: it was revoked, or its account/m);
     assert.match(stdout, /notes/);
-    assert.doesNotMatch(stdout, /cleared on/);
+    assert.doesNotMatch(stdout, /cleared on|no more, since/);
     all.done();
   });
 
@@ -137,7 +141,7 @@ describe("an account removed from a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     const check = /its check code, ([0-9A-Z]{5}-[0-9A-Z]{5}),/.exec(took.stdout)?.[1] ?? "none";
     await connected(all, thief);
     await all.wait("the administrator is told which computer, by its check code", async () => {
-      const { stderr } = await box.ok(["hub", "user", "ls"]);
+      const { stderr } = await box.ok(["hub", "user", "ls"], { answers: [] });
       if (!stderr.includes("lan:alice joined with the pairing code")) return null;
       assert.ok(stderr.includes(`check code ${check}`), stderr);
       // What to do about it, as it is done below.

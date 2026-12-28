@@ -1,6 +1,6 @@
 # The page
 data directory: /Users/alice/.batolin (checks passed)
-local process: pid 4242, version 0.4.0, started 2026-12-26T01:00:00.000Z
+local process: pid 4242, version 0.4.0, started 2026-12-26 01:00
 command line: version 0.4.0
 device key: none yet (made when this device joins)
 cloud: not joined
@@ -9,7 +9,7 @@ rules and config.json: ok
 built-in adapter: claude-code running (pid 4250)
 built-in adapter: codex unavailable
 adapters: 1 online
-  claude-code 2.1.0 (built in), online since 2026-12-26T01:00:01.000Z
+  claude-code 2.1.0 (built in), online since 2026-12-26 01:00
 error: too many connections: yours outside sessions (at most 256); only how the local process stands could be looked at. Close what holds them, or run batolin local stop, then run this again
 warning: seat dev on line default cannot start yet: Claude Code has not been trusted in /Users/alice/proj with the default account; run cd '/Users/alice/proj' && claude, accept the trust prompt and leave it
 info: batolin's hook for SessionStart, Stop in /Users/alice/.claude/settings.json is written the older way (it does not run the data directory's fixed entry, and breaks when its program goes): run batolin start
@@ -25,7 +25,7 @@ Checking how batolin stands on this computer
 # data_dir
 data directory: /Users/alice/proj (checks passed)
 # local_process
-local process: pid 4242, version 0.4.0, started 2026-12-26T01:00:00.000Z
+local process: pid 4242, version 0.4.0, started 2026-12-26 01:00
 # command_line
 command line: version 0.4.0
 # hub_is
@@ -76,9 +76,9 @@ adapters: none online
 # adapters_online
 adapters: 3 online
 # adapter
-  claude-code 2.1.0, online since 2026-12-26T01:00:00.000Z
+  claude-code 2.1.0, online since 2026-12-26 01:00
 # adapter_builtin
-  claude-code 2.1.0 (built in), online since 2026-12-26T01:00:00.000Z
+  claude-code 2.1.0 (built in), online since 2026-12-26 01:00
 # note
 note: …
 # error
@@ -104,7 +104,7 @@ no claude-code adapter is online: the seats declared with kind claude-code will 
 # builtin_down
 the built-in claude-code adapter is not running: /Users/alice/.batolin/bin/batolin, which batolin recorded for its host, is not there any more, and no other was found: batolin start looks for it again; to use an external adapter instead, set adapters.claude-code.builtin to false in config.json
 the built-in claude-code adapter is not running: its host's command is not on PATH; to use an external adapter instead, set adapters.claude-code.builtin to false in config.json
-the built-in claude-code adapter is not running: it exited (1) and is started again at 2026-12-26T01:00:00.000Z; to use an external adapter instead, set adapters.claude-code.builtin to false in config.json
+the built-in claude-code adapter is not running: it exited (1) and is started again at 2026-12-26 01:00; to use an external adapter instead, set adapters.claude-code.builtin to false in config.json
 # unlisted
 the claude-code adapter cannot list the sessions in CLAUDE_CONFIG_DIR=/Users/alice/.claude-work: sessions there are not visible
 the claude-code adapter cannot list the sessions in the default environment: sessions there are not visible
@@ -126,10 +126,10 @@ the claude-code resident process 4242 carries dev: background sessions go on usi
 the claude-code resident process 4242 also carries: TERM (a session variable, emptied for instances)
 the claude-code resident process 4242 also carries: dev (read with ps on macOS as a best effort: a name may be missing or misread)
 # lookup_over
-the processes of 3 caller(s) could not be read, last at 2026-12-26T01:00:00.000Z: permission denied; they counted as an agent session's then, and it has recovered: they can be read now
+the processes of 3 caller(s) could not be read, last at 2026-12-26 01:00: permission denied; they counted as an agent session's then, and it has recovered: they can be read now
 # lookup_failed
-in the last hour the processes of 3 caller(s) could not be read, last at 2026-12-26T01:00:00.000Z: permission denied; without a credential such a caller counts as an agent session's, your own commands too, until they can be read again
-in the last hour the processes of 3 caller(s) could not be read, last at 2026-12-26T01:00:00.000Z: ps failed; without a credential such a caller counts as an agent session's, your own commands too, until they can be read again
+in the last hour the processes of 3 caller(s) could not be read, last at 2026-12-26 01:00: permission denied; without a credential such a caller counts as an agent session's, your own commands too, until they can be read again
+in the last hour the processes of 3 caller(s) could not be read, last at 2026-12-26 01:00: ps failed; without a credential such a caller counts as an agent session's, your own commands too, until they can be read again
 # plugin_refused
 dsh (profile work) still runs batolin's plugin 0.3.0, which does not work with batolin 0.4.0: no message reaches its sessions until you restart it
 a dsh with /Users/alice/.dsh still runs batolin's plugin 0.3.0, which does not work with batolin 0.4.0: no message reaches its sessions until you restart it
@@ -199,9 +199,9 @@ seat dev on line team: it receives messages and cannot answer them: its start.op
 seat dev on line team: the mode of its dsh session has no batolin tool (dsh's Chat mode has none): it cannot answer, so its messages wait; open a session in Standard mode and have it join this seat, which it can once this one has been so for 3 minutes
 # where_does
 seat dev on line team is not started: permission denied
-seat dev on line team could not be started at 2026-12-26T00:55:00.000Z (permission denied); it is tried again at 2026-12-26T01:00:00.000Z, or now with batolin account add --host codex
+seat dev on line team could not be started at 2026-12-26 00:55 (permission denied); it is tried again at 2026-12-26 01:00, or now with batolin account add --host codex
 # where_waits
-seat dev on line team is waiting since 2026-12-26T00:50:00.000Z for its session 3f2a, which is open elsewhere (looked at again at 2026-12-26T01:05:00.000Z): close it there and the seat goes on in it; or give that session the seat with batolin seat rebind; or give its conversation up and start a new one with batolin seat start dev --line team --new-session
+seat dev on line team is waiting since 2026-12-26 00:50 for its session 3f2a, which is open elsewhere (looked at again at 2026-12-26 01:05): close it there and the seat goes on in it; or give that session the seat with batolin seat rebind; or give its conversation up and start a new one with batolin seat start dev --line team --new-session
 # reserved_source
 seat dev on line team: source is reserved (`From source <name>` names a source); the seat goes on working until it is released or unregistered, and cannot be taken again: give it another name
 # reserved_person
@@ -220,12 +220,12 @@ seat dev on line team is a session you opened without batolin's plugin (or it ha
 seat dev on line team is a session now named team:api, and still this seat: that seat has a live instance, or its name may not be taken by a rename (the rules or the hub do not allow it, it has management rights, or it is under a wildcard seat); to move it, use batolin seat rebind or batolin seat unregister
 seat dev on line team is a session now named team:api, and still this seat: that seat has a live instance, or its name may not be taken by a rename (the rules or the cloud do not allow it, it has management rights, or it is under a wildcard seat); to move it, use batolin seat rebind or batolin seat unregister
 # batches_full
-seat dev on line team was handed 8 batches of messages that are not finished, as many as it may have: since 2026-12-26T01:00:00.000Z new messages wait until one is finished (its turn ends, or its host confirms it). If it is not working and this stays, run batolin seat stop dev --line team, then batolin seat start dev --line team: the messages waiting are sent then, those handed before are shown as unconfirmed
-seat dev on line team was handed 8 batches of messages that are not finished, as many as it may have: since 2026-12-26T01:00:00.000Z new messages wait until one is finished (its turn ends, or its host confirms it). If it is not working and this stays, close the session and open it again: the messages waiting are sent then, those handed before are shown as unconfirmed
+seat dev on line team was handed 8 batches of messages that are not finished, as many as it may have: since 2026-12-26 01:00 new messages wait until one is finished (its turn ends, or its host confirms it). If it is not working and this stays, run batolin seat stop dev --line team, then batolin seat start dev --line team: the messages waiting are sent then, those handed before are shown as unconfirmed
+seat dev on line team was handed 8 batches of messages that are not finished, as many as it may have: since 2026-12-26 01:00 new messages wait until one is finished (its turn ends, or its host confirms it). If it is not working and this stays, close the session and open it again: the messages waiting are sent then, those handed before are shown as unconfirmed
 # turn_stopped
-seat dev on line team: its last turn stopped: its account or key was not accepted, since 2026-12-26T01:00:00.000Z. Sign in with dsh again, or store a key that works in it (dsh web, Models). What it had been given is in its session already, and is not sent again: once that is dealt with, write to it to go on
+seat dev on line team: its last turn stopped: its account or key was not accepted, since 2026-12-26 01:00. Sign in with dsh again, or store a key that works in it (dsh web, Models). What it had been given is in its session already, and is not sent again: once that is dealt with, write to it to go on
 # turn_stopped_only
-seat dev on line team: its last turn stopped: the model's service had an error, since 2026-12-26T01:00:00.000Z. What it had been given is in its session already, and is not sent again: write to it to go on
+seat dev on line team: its last turn stopped: the model's service had an error, since 2026-12-26 01:00. What it had been given is in its session already, and is not sent again: write to it to go on
 # turn_fix_account
 Sign in to claude-code with that account again
 # turn_fix_quota
@@ -261,9 +261,9 @@ values that seats had in start.env are still in batolin's old records: permissio
 # not_started
 seat dev on line team is not started: permission denied
 # path_mute
-seat dev on line team runs, since 2026-12-26T01:00:00.000Z, without these entries of PATH, which its session could write or which depend on the directory it is in: /Users/alice/proj/bin; it gets messages and cannot answer them: give it a working directory that does not hold batolin (not your home directory), or install batolin elsewhere
+seat dev on line team runs, since 2026-12-26 01:00, without these entries of PATH, which its session could write or which depend on the directory it is in: /Users/alice/proj/bin; it gets messages and cannot answer them: give it a working directory that does not hold batolin (not your home directory), or install batolin elsewhere
 # path_shortened
-seat dev on line team runs, since 2026-12-26T01:00:00.000Z, without these entries of PATH, which its session could write or which depend on the directory it is in: /Users/alice/proj/bin; in the session, run a command from there by its full path, or a project's own with pnpm exec or npx
+seat dev on line team runs, since 2026-12-26 01:00, without these entries of PATH, which its session could write or which depend on the directory it is in: /Users/alice/proj/bin; in the session, run a command from there by its full path, or a project's own with pnpm exec or npx
 # cannot_answer_one
 on line team, the rules do not let dev answer you when you write to it (batolin send): to allow it, give the rules version 4 and add person.* to publish.allow
 # cannot_answer
@@ -300,7 +300,7 @@ permission denied; no line on https://192.0.2.7:7443 is newly taken part in unti
 # name_not_registered
 seat laptop on line team is not registered on https://192.0.2.7:7443: offline; it gets no Thread messages there until it is, tried again at the next connection
 source gh on line team is not registered on https://192.0.2.7:7443: not_allowed; it can send nothing there until the line's rules list it in sources and bind it to this device in devices (batolin rules push team)
-source gh on line team is not registered on https://192.0.2.7:7443: offline; it can send nothing there until it is, tried again at 2026-12-26T01:00:00.000Z
+source gh on line team is not registered on https://192.0.2.7:7443: offline; it can send nothing there until it is, tried again at 2026-12-26 01:00
 # revoked
 this device is revoked on https://192.0.2.7:7443: batolin device reset-key, then batolin device join --lan 192.0.2.7
 # reregister
@@ -320,16 +320,23 @@ seat dev on line team is declared here, but another device holds the name: it do
 seat dev on line team is declared here, but your device "mini" holds the name: it does not start here. Take it out of config.json here, or let the name go there: batolin seat unregister dev --line team
 # not_followed
 on line team, the $sys.seat of seats not on this device is not followed (too many subscribed to): api, qa-1
-# hub_offline
-the LAN hub at https://192.0.2.7:7443 is not online (never connected yet): its machine may be asleep or off
-the LAN hub at https://192.0.2.7:7443 is not online (last connected 2026-12-26T01:00:00.000Z): its machine may be asleep or off
+# hub_not_followed
+the LAN hub at https://192.0.2.7:7443 is not online (never connected yet): its machine may be asleep or off. A hub of its network at https://192.0.2.8:7443 was found and is not followed (it expired): waiting does not help. If it is yours, have this device marked to join again (batolin device rejoin on another of your devices), then batolin device join --lan <address> --rejoin here
+# hub_restored
+the LAN hub at https://192.0.2.7:7443 was restored from a backup (seen 2026-12-26 01:00). What was changed on it after the backup (a device revoked, rules, a line shared or removed) may have to be done again
+# hub_no_backup
+the LAN hub has never been backed up: should this machine be lost, every device joins a new network. batolin hub backup <file>, kept on another machine
+# hub_backup_of_no_use
+the LAN hub has a new certificate since its last backup, which is of no use now: should this machine be lost, every device joins a new network. batolin hub backup <file>, kept on another machine
+# hub_backup_old
+the LAN hub was last backed up at 2026-12-26 01:00: should this machine be lost, what was changed since is lost with it. batolin hub backup <file>, kept on another machine
 # hub_offline_long
 the LAN hub is not online (never connected yet): its machine may be asleep or off; if the hub was handed over meanwhile, have this device marked to join again (batolin device rejoin on another of your devices), then batolin device join --lan <address> --rejoin here
 # proposals_expire
 1 proposal waits for this device's confirmation: batolin confirm (a proposal expires: then whoever submitted it has to submit it again)
 3 proposals wait for this device's confirmation: batolin confirm (a proposal expires: then whoever submitted it has to submit it again)
 # user_reset
-the administrator's confirm key was reset locally on the hub's machine (2026-12-26T01:00:00.000Z): if it was not you, look at that machine
+the administrator's confirm key was reset locally on the hub's machine (2026-12-26 01:00): if it was not you, look at that machine
 # hub_unchecked
 this machine has a LAN hub: it is checked when batolin doctor runs in your own terminal
 # hub_not_answering
@@ -375,3 +382,11 @@ probe failed at turn on Claude Code 0.4.0: the probe's time limit passed; nothin
 probe failed at record on Claude Code 0.4.0: the version could not be recorded: permission denied; nothing recorded
 # probe_removed
 removed a session an earlier probe left: laptop
+# hub_may_wait
+the LAN hub at https://192.0.2.7:7443 is not online (never connected yet): its machine may be asleep or off. It is looked for on the network at intervals; batolin device connect looks now. Or it waits for an answer, having said before that another hub was made with its key: batolin hub superseded, on the hub's computer
+# hub_other_works
+another hub of this network was made with this one's key (certificate 1, at https://192.0.2.7:7443): this one goes on as it was. batolin hub superseded asks whether it is one you restored
+# hub_other_waits
+another hub of this network was made with this one's key (certificate 1, at https://192.0.2.7:7443): this one takes nothing until you answer. batolin hub superseded asks whether it is one you restored
+# hub_other_not_yours
+another hub of this network was made with this one's key (certificate 1, at https://192.0.2.7:7443), and you said it is not yours: somebody has a backup of this hub. batolin hub rekey, on a device of the administrator, gives it a new certificate

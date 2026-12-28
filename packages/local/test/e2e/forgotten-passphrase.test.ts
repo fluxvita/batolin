@@ -71,7 +71,9 @@ describe("every passphrase forgotten", { skip: NOT_AMONG_FEW }, () => {
     }
     assert.match((await a.use(first.code)).stderr, /no longer valid/);
     await a.all.wait("the administrator is told", async () =>
-      (await a.box.ok(["hub", "user", "ls"])).stderr.includes("five wrong ones were given")
+      (await a.box.ok(["hub", "user", "ls"], { answers: [] })).stderr.includes(
+        "five wrong ones were given",
+      )
         ? true
         : null,
     );

@@ -15,6 +15,7 @@
 // line shows (it can run the command line, or change the data directory).
 
 import { isName } from "@fluxvita/batolin-protocol/names.ts";
+import { isStableUser } from "@fluxvita/batolin-protocol/rules.ts";
 import type {
   CloudNotices,
   DeviceToAskOf,
@@ -25,6 +26,7 @@ import type {
   OpenedName,
 } from "../local/store/cloud-notices.ts";
 import type { RunEvent, Store } from "../local/store/store.ts";
+import type { CloudLink } from "./cloud-link.ts";
 import { deviceNameProblem } from "./join.ts";
 
 /** The latest `at` a Date can show (seconds). */
@@ -40,6 +42,7 @@ export const NOTICE_EVENTS: readonly NoticeEvent[] = [
   "confirm_key.revoked",
   "user.reset",
   "line.removed",
+  "hub.superseded",
   "pair_code.used",
   "reset_code.used",
   "reset_code.spoilt",
@@ -49,6 +52,8 @@ export const NOTICE_EVENTS: readonly NoticeEvent[] = [
   "invite.expired",
   "invite.opened",
   "user.removed",
+  "collaborator.left",
+  "collaborator.removed",
 ];
 
 /** To a LAN hub's administrator, of a code they gave: whose, and on which device (0053). */
@@ -82,6 +87,10 @@ function noticeKey(f: Record<string, unknown>): NoticeKey | null {
   return { device_id: device, key, first, ...(how === "reset_code" ? { how } : {}) };
 }
 
+/** Whether the device, or its key, was registered as the hub was restored on it (0052). */
+const restored = (f: Record<string, unknown>): { restored?: true } =>
+  f["restored"] === true ? { restored: true } : {};
+
 /** An account of a LAN hub's, as a notice names it. */
 const LOCAL_ACCOUNT = /^lan:[a-z0-9][a-z0-9._-]{0,31}$/;
 
@@ -101,6 +110,43 @@ export interface LineRemovedNotice extends Notice {
     /** Its owner, when the line went with their account (`because`: user_removed, 5.11). */
     account?: string;
   };
+}
+
+/** A collaborator.removed notice as the hub gave it (5.10), before it is kept. */
+export interface OffLineNotice extends Notice {
+  event: "collaborator.removed";
+  removed: {
+    line: string;
+    /** Whether they left by themselves. */
+    own: boolean;
+    /** The line's version from then on. */
+    version: number;
+    /** This user's devices that took part in it. */
+    devices: string[];
+    /** The one they left on, told there already; null: none, or not said. */
+    asked_on: string | null;
+    /** Whose line it is. */
+    account: string;
+  };
+}
+
+function offLine(f: Record<string, unknown>, seq: number, at: number): Notice | string {
+  const { line, version, account, self, devices, asked_on: on } = f;
+  const why = (what: string) => `collaborator.removed ${seq}: ${what}`;
+  if (!isName(line)) return why("line is not a line name");
+  if (typeof version !== "number" || !Number.isSafeInteger(version)) {
+    return why("version is not a whole number");
+  }
+  if (!isStableUser(account)) return why("account is not a user");
+  if (typeof self !== "boolean") return why("self is not true or false");
+  if (!Array.isArray(devices) || devices.some((d) => typeof d !== "string")) {
+    return why("devices is not a list of devices");
+  }
+  const removed: OffLineNotice["removed"] = {
+    ...{ line, own: self, version, account, asked_on: typeof on === "string" ? on : null },
+    devices: devices as string[],
+  };
+  return { seq, event: "collaborator.removed", at, device_name: null, method: null, removed };
 }
 
 function lineRemoved(f: Record<string, unknown>, seq: number, at: number): Notice | string {
@@ -132,6 +178,30 @@ function lineRemoved(f: Record<string, unknown>, seq: number, at: number): Notic
       : {}),
   };
   return { seq, event: "line.removed", at, device_name: by, method: null, removed };
+}
+
+/** hub.superseded (5.11, 0052): another hub made with this one's key, by its certificate's code. */
+function superseded(f: Record<string, unknown>, seq: number, at: number): Notice | string {
+  const { of, code, address, since } = f;
+  const why = (what: string) => `hub.superseded ${seq}: ${what}`;
+  if (typeof of !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(of)) {
+    return why("of is not a certificate's fingerprint");
+  }
+  if (typeof code !== "string" || !/^[0-9A-Z]{5}(-[0-9A-Z]{5}){3}$/.test(code)) {
+    return why("code is not a certificate's");
+  }
+  if (
+    typeof address !== "string" ||
+    address.length > 100 ||
+    !/^https:\/\/[0-9a-f.:[\]]+$/.test(address)
+  ) {
+    return why("address is not a hub's");
+  }
+  if (typeof since !== "number" || !Number.isSafeInteger(since) || since < 0 || since > MAX_AT_S) {
+    return why("since must be Unix seconds");
+  }
+  const other = { of, code, address, since };
+  return { seq, event: "hub.superseded", at, device_name: null, method: code, other };
 }
 
 const CHECK_CODE = /^[0-9A-Z]{5}-[0-9A-Z]{5}$/;
@@ -180,6 +250,14 @@ export function parseNotice(f: Record<string, unknown>): Notice | string {
     return `${event} ${seq}: at must be Unix seconds`;
   }
   if (event === "line.removed") return lineRemoved(f, seq, at);
+  if (event === "hub.superseded") return superseded(f, seq, at);
+  if (event === "collaborator.removed") return offLine(f, seq, at);
+  if (event === "collaborator.left") {
+    const { line, account } = f;
+    if (!isName(line)) return `${event} ${seq}: line is not a line name`;
+    if (!isStableUser(account)) return `${event} ${seq}: account is not a user`;
+    return { seq, event, at, device_name: null, method: null, invite: { line, account } };
+  }
   if (event.startsWith("invite.")) {
     const { line, account } = f;
     if (!isName(line)) return `${event} ${seq}: line is not a line name`;
@@ -228,7 +306,11 @@ export function parseNotice(f: Record<string, unknown>): Notice | string {
       return `${event} ${seq}: device_name is not a device name`;
     }
     const key = event === "confirm_key.added" ? noticeKey(f) : null;
-    return { seq, event, at, device_name: name, method: by, ...(key === null ? {} : { key }) };
+    const more = {
+      ...(key === null ? {} : { key }),
+      ...(event === "confirm_key.added" && restored(f)),
+    };
+    return { seq, event, at, device_name: name, method: by, ...more };
   }
   if (event !== "device.added") {
     return { seq, event: event as NoticeEvent, at, device_name: null, method: null };
@@ -250,7 +332,7 @@ export function parseNotice(f: Record<string, unknown>): Notice | string {
     /^[A-Za-z0-9_-]{22}$/.test(proposal_id)
       ? { approval: { device_id, proposal_id } }
       : {};
-  return { seq, event: "device.added", at, device_name: name, method, ...approval };
+  return { seq, event: "device.added", at, device_name: name, method, ...approval, ...restored(f) };
 }
 
 export interface NoticeKeeperOptions {
@@ -268,6 +350,14 @@ export interface NoticeKeeperOptions {
    * computer. One it throws for is not kept, so not acknowledged, and is given again.
    */
   lineRemoved?(n: LineRemovedNotice): { own: boolean };
+  /**
+   * The hub's storage has gone back (its `notices_id` is another): it says that this device takes
+   * part in `lines`. Before the new name is kept, so that one it throws for, or a stop after it,
+   * has it done again at the next hello.
+   */
+  wentBack?(lines: string[]): void;
+  /** Acts on a collaborator.removed notice, before it is kept, in the same way (5.0). */
+  offLine?(n: OffLineNotice): void;
   /** Told of each notice kept for the first time (for the run log). */
   kept?(deviceId: string, n: Notice): void;
 }
@@ -278,6 +368,8 @@ export class NoticeKeeper {
   private acking: Promise<void> = Promise.resolve();
   /** The gaps logged already (device:seq), each once. */
   private readonly gapsLogged = new Set<string>();
+  /** This connection's notices are of a numbering not taken yet: none is, all are given again. */
+  private held = false;
 
   constructor(o: NoticeKeeperOptions) {
     this.o = o;
@@ -285,41 +377,59 @@ export class NoticeKeeper {
 
   /**
    * As a CloudHandler that hears hello before any other: whether the hub numbers its notices anew,
-   * before any of them is looked at; then the line.removed notices in it are acted on before the
-   * lines it names are looked at (5.0).
+   * before any of them is looked at; then the line.removed and collaborator.removed notices in it are
+   * acted on before the lines it names are looked at (5.0).
    */
   readonly first = {
     hello: (reply: Record<string, unknown>): void => {
-      this.numbering(reply["notices_id"]);
+      this.held = !this.numbering(reply["notices_id"], reply["lines"]);
+      if (this.held) return;
       const list = reply["notices"];
       if (!Array.isArray(list)) return;
       for (const f of list) {
         const event = (f as Record<string, unknown> | null)?.["event"];
-        if (event === "line.removed") this.actOn(parseNotice(f as Record<string, unknown>));
+        if (event === "line.removed" || event === "collaborator.removed")
+          this.actOn(parseNotice(f as Record<string, unknown>));
       }
     },
   };
 
-  /** hello's `notices_id` (5.10): absent from a hub that never numbered them anew. */
-  private numbering(id: unknown): void {
+  /**
+   * hello's `notices_id` (5.10): absent from a hub that never numbered them anew. False when it is
+   * another and could not be taken.
+   */
+  private numbering(id: unknown, lines: unknown): boolean {
     const device = this.o.deviceId();
-    if (id === undefined || device === null) return;
+    if (id === undefined || device === null) return true;
     if (typeof id !== "string" || !/^[A-Za-z0-9_-]{22}$/.test(id)) {
       this.o.log("cloud: hello's notices_id is not one: ignored");
-      return;
+      return true;
     }
-    if (!this.o.notices.renumbered(device, id)) return;
+    if (this.o.notices.numbering(device) === id) return true;
+    try {
+      this.o.wentBack?.(Array.isArray(lines) ? lines.filter((l) => isName(l)) : []);
+      this.o.notices.renumbered(device, id);
+    } catch (err) {
+      this.o.log(`cloud: the hub's notices wait for the next connection: ${String(err)}`);
+      return false;
+    }
     this.gapsLogged.clear();
     this.o.log("cloud: the hub numbers its notices anew: counted from the start here too");
+    return true;
   }
 
-  /** Whether `n` may be kept: a line.removed that could not be acted on may not. */
+  /** Whether `n` may be kept: one to be acted on that could not be may not. */
   private actOn(n: Notice | string): boolean {
-    if (typeof n === "string" || n.event !== "line.removed") return true;
+    if (typeof n === "string") return true;
+    if (n.event !== "line.removed" && n.event !== "collaborator.removed") return true;
     const device = this.o.deviceId();
     if (device !== null && this.o.notices.isKept(device, n.seq)) return true;
-    const notice = n as LineRemovedNotice;
     try {
+      if (n.event === "collaborator.removed") {
+        this.o.offLine?.(n as OffLineNotice);
+        return true;
+      }
+      const notice = n as LineRemovedNotice;
       const { own } = this.o.lineRemoved?.(notice) ?? { own: false };
       notice.removed.own = own;
       return true;
@@ -333,6 +443,7 @@ export class NoticeKeeper {
   hello(reply: Record<string, unknown>): void {
     // Kept as long as the cloud keeps them (90 days).
     this.o.notices.sweep();
+    if (this.held) return;
     const list = reply["notices"];
     if (list === undefined) return;
     if (!Array.isArray(list)) {
@@ -354,6 +465,7 @@ export class NoticeKeeper {
     if (!(NOTICE_EVENTS as readonly unknown[]).includes(f["event"]) && !unknownNotice(f)) {
       return false;
     }
+    if (this.held) return true;
     this.take(f);
     this.ackAfter();
     return true;
@@ -378,7 +490,7 @@ export class NoticeKeeper {
     }
     if (device === null) return;
     if (!this.actOn(n)) return;
-    if (!this.o.notices.keep(device, n.event === "line.removed" ? keptRemoved(n) : n)) return;
+    if (!this.o.notices.keep(device, n.removed === undefined ? n : keptRemoved(n))) return;
     try {
       this.o.kept?.(device, n);
     } catch (err) {
@@ -418,9 +530,9 @@ export class NoticeKeeper {
   }
 }
 
-/** What is kept of a line.removed notice: not the devices, which are of no use later. */
+/** What is kept of a notice of a line gone: not the devices, which are of no use later. */
 function keptRemoved(n: Notice): Notice {
-  const { line, own, account } = (n as LineRemovedNotice).removed;
+  const { line, own, account } = (n as LineRemovedNotice | OffLineNotice).removed;
   return { ...n, removed: { line, own, ...(account === undefined ? {} : { account }) } };
 }
 
@@ -431,7 +543,11 @@ export function noticeRunEvent(n: Notice, ts: string): RunEvent {
     type: "notice",
     action: n.event,
     ...(n.device_name === null ? {} : { device: n.device_name }),
-    ...(n.method === null ? {} : { reason: n.method }),
+    ...(n.restored === true
+      ? { reason: "restored" }
+      : n.method === null
+        ? {}
+        : { reason: n.method }),
     ...(n.removed === undefined ? {} : { line: n.removed.line }),
     ...(n.invite === undefined ? {} : { line: n.invite.line }),
   };
@@ -448,10 +564,17 @@ export interface HelloNotice {
   device_id?: string;
   key?: string;
   first?: boolean;
-  /** line.removed: which line. */
+  /** line.removed, collaborator.*: which line. */
   line?: string;
+  /** hub.superseded, hub.followed: where the other hub is. */
+  address?: string;
+  /** hub.followed: where the hub before was, and until when this device can go back. */
+  from?: string;
+  back_until?: string;
   /** confirm_key.added: by a reset code. */
   how?: string;
+  /** device.added, confirm_key.added: as the hub was restored, on that device. */
+  restored?: true;
   /** CODE_EVENTS, user.removed: whose account; line.removed: its owner's, removed. The check code. */
   account?: string;
   check_code?: string;
@@ -483,6 +606,7 @@ export function helloNotices(
         device: n.device_name,
         reason: n.method,
         ...n.key,
+        ...(n.restored === true ? { restored: true as const } : {}),
         ...(n.removed === undefined
           ? {}
           : {
@@ -492,6 +616,7 @@ export function helloNotices(
         ...n.account,
         ...n.pairing,
         ...n.invite,
+        ...(n.other === undefined ? {} : { address: n.other.address, since: n.other.since }),
         // Done on this device: the command line does not warn of it (5.11).
         ...(notices.approvedHere(n) ? { approved_here: true } : {}),
       })),
@@ -502,6 +627,34 @@ export function helloNotices(
           deviceId,
           unshown.map((n) => n.seq),
         );
+    },
+  };
+}
+
+/**
+ * `extra` with this device's own word, once, that it went over to a hub with another certificate
+ * (0052): told as the hub's notices are, though none of the hub's.
+ */
+export function withHubFollowed(
+  extra: ReturnType<typeof helloNotices>,
+  link: Pick<CloudLink, "status" | "hubFollowedSeen"> | null,
+): ReturnType<typeof helloNotices> {
+  const { hub_followed: f, origin } = link?.status() ?? { hub_followed: null, origin: null };
+  if (link === null || f === null || f.seen) return extra;
+  const own: HelloNotice = {
+    action: "hub.followed",
+    at: Math.floor(Date.parse(f.at) / 1000),
+    device: null,
+    reason: f.certificate,
+    address: origin ?? "",
+    from: f.from,
+    back_until: f.until,
+  };
+  return {
+    fields: { cloud_notices: [...(extra?.fields.cloud_notices ?? []), own] },
+    written: (ok) => {
+      extra?.written(ok);
+      if (ok) link.hubFollowedSeen();
     },
   };
 }
@@ -521,7 +674,7 @@ export function makeNoticeKeeper(
   store: Store,
   link: () => NoticeLink | null,
   log: (line: string) => void,
-  lineRemoved?: NoticeKeeperOptions["lineRemoved"],
+  acts: Pick<NoticeKeeperOptions, "lineRemoved" | "offLine" | "wentBack"> = {},
 ): NoticeKeeper {
   return new NoticeKeeper({
     notices: store.cloudNotices,
@@ -532,7 +685,7 @@ export function makeNoticeKeeper(
       return l.request("notice.ack", { seq });
     },
     log,
-    ...(lineRemoved === undefined ? {} : { lineRemoved }),
+    ...acts,
     kept: (_device, n) => store.appendEvent(noticeRunEvent(n, new Date().toISOString())),
   });
 }

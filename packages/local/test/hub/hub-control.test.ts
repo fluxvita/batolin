@@ -79,7 +79,7 @@ function hubHome(t: TestContext, device?: FakeDevice) {
   const hub = initHub(dir, { networkId: NETWORK, port: 0, listen: loopback });
   const s = openLanStores(dir);
   initNetwork(s.control, {
-    admin: "julian",
+    admin: "joseph",
     device: { id: device?.id ?? "d".repeat(43), name: "box", confirmKey: confirmJwk() },
   });
   s.relay.close();
@@ -150,7 +150,7 @@ describe("the hub's process", () => {
     assert.equal(before.fingerprint, h.hub.file.certificate.fingerprint);
     assert.equal(before.network_id, NETWORK);
     assert.equal(before.epoch, 1);
-    assert.equal(before.admin, "lan:julian");
+    assert.equal(before.admin, "lan:joseph");
     assert.equal(before.online_devices, 0);
     // Its log: written by the process once started (its stderr is read no more).
     assert.equal(before.log, join(h.dir, "hub.log"));
@@ -197,7 +197,7 @@ describe("the hub's process", () => {
     const after = await hubStatus(h.dir);
     assert.equal(after?.running, false);
     assert.equal(after?.online_devices, null);
-    assert.equal(after?.admin, "lan:julian");
+    assert.equal(after?.admin, "lan:joseph");
     // Stopping again: not running, exit 0, the mark still gone.
     assert.deepEqual(await stopHub(h.dir), { state: "not_running" });
   });
@@ -486,7 +486,7 @@ describe("hub start", () => {
     const home = emptyHome(t);
     const first = await cli(
       [
-        ...["hub", "start", "--listen", "127.0.0.1:0", "--admin", "julian", "--same-user"],
+        ...["hub", "start", "--listen", "127.0.0.1:0", "--admin", "joseph", "--same-user"],
         ...["--passphrase-file", passphraseFile(home)],
       ],
       home,
@@ -527,7 +527,7 @@ describe("hub start", () => {
       "--listen",
       "127.0.0.1:0",
       "--admin",
-      "julian",
+      "joseph",
       "--same-user",
       "--passphrase-file",
       passphraseFile(home),
@@ -545,7 +545,7 @@ describe("hub start", () => {
     const s = await hubStatus(dir);
     assert.ok(s !== null);
     assert.equal(s.running, true);
-    assert.equal(s.admin, "lan:julian");
+    assert.equal(s.admin, "lan:joseph");
     assert.equal(s.epoch, 1);
     assert.match(s.network_id, /^[A-Za-z0-9_-]{22}$/);
     assert.equal(s.enabled, true);
@@ -589,7 +589,7 @@ describe("hub start", () => {
       assert.equal(r.code, EXIT.usage, extra.join(" "));
       assert.match(r.stderr, /set up already/);
     }
-    assert.equal((await hubStatus(dir))?.admin, "lan:julian");
+    assert.equal((await hubStatus(dir))?.admin, "lan:joseph");
   });
 
   // Fails if "no" to going on starts a hub that was never set up (it said the hub did not start:
@@ -603,7 +603,7 @@ describe("hub start", () => {
       s.on("data", (d: Buffer) => said.push(d.toString()));
       return s;
     };
-    const argv = ["hub", "start", "--listen", "127.0.0.1:0", "--admin", "julian"];
+    const argv = ["hub", "start", "--listen", "127.0.0.1:0", "--admin", "joseph"];
     const io = {
       env: { [HOME_ENV]: home, PATH: process.env["PATH"] ?? "" },
       stdin: Object.assign(Readable.from(["n\n"]), tty),
@@ -628,9 +628,9 @@ describe("hub start", () => {
     const base = ["hub", "start", "--listen", "127.0.0.1:0", "--same-user"];
     const cases: [string[], number, RegExp, boolean?][] = [
       [[...base, "--passphrase-file", file], EXIT.usage, /--admin/],
-      [[...base, "--admin", "julian"], EXIT.usage, /--passphrase-file/],
+      [[...base, "--admin", "joseph"], EXIT.usage, /--passphrase-file/],
       [
-        [...base, "--admin", "Julian", "--passphrase-file", file],
+        [...base, "--admin", "Joseph", "--passphrase-file", file],
         EXIT.usage,
         /not an account name/,
       ],
@@ -641,7 +641,7 @@ describe("hub start", () => {
           "--listen",
           "0.0.0.0",
           "--admin",
-          "julian",
+          "joseph",
           "--same-user",
           "--passphrase-file",
           file,
@@ -650,7 +650,7 @@ describe("hub start", () => {
         /not an address/,
       ],
       [
-        [...base, "--admin", "julian", "--passphrase-file", file],
+        [...base, "--admin", "joseph", "--passphrase-file", file],
         EXIT.error,
         /for an operator/,
         true,
@@ -666,7 +666,7 @@ describe("hub start", () => {
     // A confirm key there already (this device joined a LAN hub before): refused as such, before
     // anything is asked or made.
     createConfirmKey(home, "another passphrase, long enough");
-    const keyed = await cli([...base, "--admin", "julian", "--passphrase-file", file], home);
+    const keyed = await cli([...base, "--admin", "joseph", "--passphrase-file", file], home);
     assert.equal(keyed.code, EXIT.error, keyed.stderr);
     assert.match(keyed.stderr, /has a confirm key already.*reset-key/);
     assert.equal(existsSync(join(hubDir(home), "hub.json")), false);
@@ -674,7 +674,7 @@ describe("hub start", () => {
     // Without --same-user, off a terminal, and no local process to say whether a host account is
     // attached: taken as attached, so a usage error naming --same-user; nothing made.
     const sameUser = await cli(
-      ["hub", "start", "--listen", "127.0.0.1:0", "--admin", "julian", "--passphrase-file", file],
+      ["hub", "start", "--listen", "127.0.0.1:0", "--admin", "joseph", "--passphrase-file", file],
       home,
     );
     assert.equal(sameUser.code, EXIT.usage, sameUser.stderr);
@@ -684,7 +684,7 @@ describe("hub start", () => {
     // Failing once the confirm key is made (the hub's database cannot be opened: a directory in
     // its place): the key, registered nowhere, and hub.json are removed again.
     mkdirSync(join(hubDir(home), "control.db"), { recursive: true });
-    const broken = await cli([...base, "--admin", "julian", "--passphrase-file", file], home);
+    const broken = await cli([...base, "--admin", "joseph", "--passphrase-file", file], home);
     assert.notEqual(broken.code, EXIT.ok);
     assert.equal(existsSync(join(hubDir(home), "hub.json")), false);
     assert.equal(existsSync(join(home, "confirm-key.json")), false, "the unregistered key is gone");
@@ -693,14 +693,14 @@ describe("hub start", () => {
     // directory in its place): the hub's directory as before, so the next first start works
     // rather than finding a network already initialized with no hub.json.
     mkdirSync(join(hubDir(home), "enabled"));
-    const late = await cli([...base, "--admin", "julian", "--passphrase-file", file], home);
+    const late = await cli([...base, "--admin", "joseph", "--passphrase-file", file], home);
     assert.notEqual(late.code, EXIT.ok);
     for (const f of ["hub.json", "cert.pem", "key.pem", "control.db", "relay.db"]) {
       assert.equal(existsSync(join(hubDir(home), f)), false, f);
     }
     assert.equal(existsSync(join(home, "confirm-key.json")), false);
     rmSync(join(hubDir(home), "enabled"), { recursive: true });
-    const retried = await cli([...base, "--admin", "julian", "--passphrase-file", file], home);
+    const retried = await cli([...base, "--admin", "joseph", "--passphrase-file", file], home);
     assert.equal(retried.code, EXIT.ok, retried.stderr);
     await stopHub(hubDir(home));
     // Back to before the first start, for the case that follows.
@@ -718,7 +718,7 @@ describe("hub start", () => {
       }),
       { mode: 0o600 },
     );
-    const joined = await cli([...base, "--admin", "julian", "--passphrase-file", file], home);
+    const joined = await cli([...base, "--admin", "joseph", "--passphrase-file", file], home);
     assert.equal(joined.code, EXIT.error);
     assert.match(
       joined.stderr,
@@ -831,7 +831,7 @@ describe("the join command hub start prints", () => {
         "--listen",
         "[::1]:0",
         "--admin",
-        "julian",
+        "joseph",
         "--same-user",
         "--passphrase-file",
         passphraseFile(home),
@@ -1007,7 +1007,7 @@ describe("idle sleep, as hub start says", () => {
         "--listen",
         "127.0.0.1:0",
         "--admin",
-        "julian",
+        "joseph",
         "--same-user",
         "--allow-idle-sleep",
         "--passphrase-file",

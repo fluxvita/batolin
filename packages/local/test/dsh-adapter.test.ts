@@ -45,6 +45,13 @@ const ok = (o: Partial<BatchResult> = {}): BatchResult => ({
   ...o,
 });
 
+/** Where a plugin's socket goes, in a directory of its own, gone after the test. */
+function pluginSocket(t: TestContext): string {
+  const dir = mkdtempSync(join(tmpdir(), "bl-dshp-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return join(dir, "dsh-plugin.sock");
+}
+
 function home(t: TestContext): string {
   const dir = mkdtempSync(join(tmpdir(), "bl-dshhome-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -556,7 +563,7 @@ async function pluginRig(
   over: Partial<DshOptions> = {},
 ) {
   const { connect } = await import("node:net");
-  const sock = join(mkdtempSync(join(tmpdir(), "bl-dshp-")), "dsh-plugin.sock");
+  const sock = pluginSocket(t);
   const r = await rig(t, answer, { pluginSocket: sock, ...over });
   const socket = connect(sock);
   await new Promise<void>((res) => socket.once("connect", () => res()));
@@ -991,7 +998,7 @@ test("the plugin back in the middle of a scan: pushes only after the next", asyn
 
 test("a plugin of a DSH_HOME not taken in is disconnected, unanswered", async (t) => {
   const { connect } = await import("node:net");
-  const sock = join(mkdtempSync(join(tmpdir(), "bl-dshp-")), "dsh-plugin.sock");
+  const sock = pluginSocket(t);
   await rig(t, () => ({}), { pluginSocket: sock });
   const socket = connect(sock);
   t.after(() => socket.destroy());
@@ -1122,7 +1129,7 @@ const ownStart = async () => {
 // person's shell, whose commands would all be a session's; 4.14 session_processes).
 test("the processes plugins connect from: checked, each once, gone with the connection", async (t) => {
   const { connect } = await import("node:net");
-  const sock = join(mkdtempSync(join(tmpdir(), "bl-dshp-")), "dsh-plugin.sock");
+  const sock = pluginSocket(t);
   t.after(() => rmSync(dirname(sock), { recursive: true, force: true }));
   const logs: string[] = [];
   const r = await rig(t, () => ({}), { pluginSocket: sock, log: (l) => logs.push(l) });
@@ -1189,7 +1196,7 @@ test("the processes plugins connect from: checked, each once, gone with the conn
 // local process refused counts as made.
 test("a refused plugin's process is reported too, until the local process has it", async (t) => {
   const { connect } = await import("node:net");
-  const sock = join(mkdtempSync(join(tmpdir(), "bl-dshp-")), "dsh-plugin.sock");
+  const sock = pluginSocket(t);
   t.after(() => rmSync(dirname(sock), { recursive: true, force: true }));
   let refusing = false;
   const r = await rig(
@@ -1402,6 +1409,64 @@ test("the tool in a session whose line was removed: said first", async (t) => {
     throw new RequestError("unknown_op", "unknown request");
   };
   assert.match((await said("r3"))["message"] ?? "", /^this session is not a batolin seat/);
+});
+
+// Fails if a session whose seat another has now is still told that it is that seat, until its next
+// report is refused (#981): by a join, or as the local process says it; if one of another seat, or of
+// the same name on another line, is let go of with it; or if an answer that comes late takes the seat
+// from the one that has it since.
+test("a seat another session has now: the one before is told at once that it is none", async (t) => {
+  let seq = 0;
+  let meanwhile = () => {};
+  // No report is refused here: what goes, goes for the other's sake.
+  const p = await pluginRig(t, (op, params) => {
+    if (op !== "adapter.join") return {};
+    const instance = `1.${++seq}`;
+    meanwhile();
+    return { joined: true, line: params["line"], seat: params["name"], instance };
+  });
+  const S3 = "session-9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+  const S4 = "session-1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f";
+  const all = [S1, S2, S3, S4];
+  p.send({
+    type: "sessions",
+    sessions: all.map((session_id) => ({ session_id, title: "notes", status: "idle" })),
+  });
+  let n = 0;
+  const ask = async (session_id: string, m: object) => {
+    const id = `r${++n}`;
+    p.send({ type: "publish", request_id: id, session_id, ...m });
+    await until(() => p.got.some((g) => g["request_id"] === id));
+    return p.got.find((g) => g["request_id"] === id) as Record<string, unknown>;
+  };
+  const seats = async () => {
+    const said: (string | null)[] = [];
+    for (const session of all) {
+      const r = await ask(session, { action: "status" });
+      const s = r["status"] as { line: string; seat: string } | null | undefined;
+      if (!s) assert.equal((r["error"] as { code: string }).code, "not_seat");
+      said.push(s ? `${s.line}:${s.seat}` : null);
+    }
+    return said;
+  };
+  await ask(S1, { action: "join", seat: "team:dev" });
+  await ask(S3, { action: "join", seat: "team:ops" });
+  await ask(S4, { action: "join", seat: "home:dev" });
+  assert.deepEqual(await seats(), ["team:dev", null, "team:ops", "home:dev"]);
+  await ask(S2, { action: "join", seat: "team:dev" });
+  assert.deepEqual(await seats(), [null, "team:dev", "team:ops", "home:dev"], "joined");
+  const assigned = (session_id: string) =>
+    p.adapter.onEvent({
+      ...{ event: "assigned", line: "team", seat: "dev" },
+      ...{ instance: `1.${++seq}`, session_id, pid: null },
+    } as never);
+  await assigned(S1);
+  assert.deepEqual(await seats(), ["team:dev", null, "team:ops", "home:dev"], "assigned");
+  assert.equal(p.adapter.instances().length, 3);
+  // It went on to S1 again before S2 has the answer to its join.
+  meanwhile = () => void assigned(S1);
+  await ask(S2, { action: "join", seat: "team:dev" });
+  assert.deepEqual(await seats(), ["team:dev", null, "team:ops", "home:dev"], "answered late");
 });
 
 // Fails if a publish for a session not claimed is sent (it is not_seat), status is not the
@@ -1655,7 +1720,7 @@ test("a plugin of another version: its sessions may be open, while its dsh runs"
 // is refused (it would not try again until its dsh starts again) or is not heard afterwards.
 test("a plugin there before the accounts are known: not refused, heard once they are", async (t) => {
   const { connect } = await import("node:net");
-  const sock = join(mkdtempSync(join(tmpdir(), "bl-dshp-")), "dsh-plugin.sock");
+  const sock = pluginSocket(t);
   t.after(() => rmSync(dirname(sock), { recursive: true, force: true }));
   let known = () => {};
   const accounts = new Promise<void>((r) => {

@@ -55,6 +55,7 @@ export const SAMPLES: readonly Sample[] = [
     kind: "hub.handover",
     params: { ...who, user: "lan:bob" },
   },
+  { what: "the hub's certificate renewed", kind: "hub.rekey", params: {} },
   { what: "a device marked to join again", kind: "device.rejoin", params: who },
   { what: "a person added", kind: "user.add", params: { name: "bob" } },
   {
@@ -186,6 +187,61 @@ export const SAMPLES: readonly Sample[] = [
     kind: "user.remove",
     params: { name: "bob", devices: [], owns: [], takes_part: [], name_kept: false },
   },
+  {
+    what: "a person taken off a line, with seats and a source there",
+    kind: "collaborator.remove",
+    params: {
+      ...{ line: "ops", user: "lan:bob", name: "bob", prefix: "bob-", owner: "lan:alice" },
+      names_released: [
+        { name: "bob-dev", kind: "seat", device_name: null },
+        { name: "bob-qa", kind: "seat", device_name: null },
+        { name: "bob-ci", kind: "source", device_name: null },
+      ],
+    },
+  },
+  {
+    what: "a person taken off a line, with nothing there",
+    kind: "collaborator.remove",
+    params: {
+      ...{ line: "ops", user: "lan:bob", name: "bob", prefix: "bob-", owner: "lan:alice" },
+      names_released: [],
+    },
+  },
+  {
+    what: "another person's line left, with a seat and a source there",
+    kind: "collaborator.remove",
+    params: {
+      ...{ line: "ops", user: by.user, name: "alice", prefix: "alice-", owner: "lan:bob" },
+      names_released: [
+        { name: "alice-dev", kind: "seat", device_name: "laptop" },
+        { name: "alice-ci", kind: "source", device_name: "laptop" },
+      ],
+    },
+  },
+  {
+    what: "another person's line left, with nothing there",
+    kind: "collaborator.remove",
+    params: {
+      ...{ line: "ops", user: by.user, name: "alice", prefix: "alice-", owner: "lan:bob" },
+      names_released: [],
+    },
+  },
+  {
+    what: "a person taken off a line, by a hub that tells nobody (0.4.1)",
+    kind: "collaborator.remove",
+    params: {
+      ...{ line: "ops", user: "lan:bob", name: "bob", prefix: "bob-" },
+      names_released: [{ name: "bob-dev", kind: "seat", device_name: null }],
+    },
+  },
+  {
+    what: "another person's line left, by a hub that does not say whose (0.4.1)",
+    kind: "collaborator.remove",
+    params: {
+      ...{ line: "ops", user: by.user, name: "alice", prefix: "alice-", owner: "" },
+      names_released: [{ name: "alice-dev", kind: "seat", device_name: "laptop" }],
+    },
+  },
   { what: "a device revoked", kind: "device.revoke", params: who },
   {
     what: "a device with a long name, one that tries to pass for the page",
@@ -238,6 +294,16 @@ export const SAMPLES: readonly Sample[] = [
     kind: "line.create",
     params: { name: "team", rules: "{" },
   },
+  changes(
+    "an opening taken back, and no more",
+    {
+      open: [
+        { from: { match: ["orch"] }, to: { user: "lan:bob", match: [{ prefix: "bob-" }] } },
+        { from: { user: "lan:bob", match: [{ prefix: "bob-" }] }, to: { match: ["orch"] } },
+      ],
+    },
+    { open: [] },
+  ),
   changes(
     "rules that may give more",
     {

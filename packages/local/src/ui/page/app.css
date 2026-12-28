@@ -209,9 +209,7 @@ textarea {
   height: 36px;
   padding: 0 9px 0 8px;
   border-radius: var(--r-md);
-  background: rgba(255, 255, 255, 0.88);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  background: rgba(255, 255, 255, 0.96);
   box-shadow: var(--el-1);
   contain: layout style;
 }
@@ -224,9 +222,7 @@ textarea {
   padding: 0;
   border: 0;
   border-radius: var(--r-md);
-  background: rgba(255, 255, 255, 0.9);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  background: rgba(255, 255, 255, 0.96);
   box-shadow: var(--el-1);
   color: var(--ink-2);
   transition:
@@ -540,16 +536,13 @@ textarea {
     transform: rotate(-7deg);
   }
 }
-.sd-avatar .cr-peek-body.is-working,
-.t-node:hover .cr-peek-body.is-working {
+.sd-avatar .cr-peek-body.is-working {
   animation: cr-work-bob 2.2s ease-in-out infinite;
 }
-.sd-avatar .cr-pupil-scan,
-.t-node:hover .cr-pupil-scan {
+.sd-avatar .cr-pupil-scan {
   animation: cr-pupil-scan 2.4s ease-in-out infinite;
 }
-.sd-avatar .cr-key-wiggle,
-.t-node:hover .cr-key-wiggle {
+.sd-avatar .cr-key-wiggle {
   transform-box: fill-box;
   transform-origin: 50% 90%;
   animation: cr-key-wiggle 2s ease-in-out infinite;
@@ -867,9 +860,7 @@ textarea {
   height: 36px;
   align-items: center;
   border-radius: var(--r-md);
-  background: rgba(255, 255, 255, 0.88);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  background: rgba(255, 255, 255, 0.96);
   box-shadow: var(--el-1);
   justify-self: center;
 }
@@ -923,9 +914,7 @@ textarea {
   height: 36px;
   padding: 3px;
   border-radius: var(--r-md);
-  background: rgba(255, 255, 255, 0.88);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  background: rgba(255, 255, 255, 0.96);
   box-shadow: var(--el-1);
   contain: layout style;
 }
@@ -1758,8 +1747,7 @@ textarea {
   gap: 5px;
   border: 0;
   border-radius: var(--r);
-  background: rgba(255, 255, 255, 0.82);
-  backdrop-filter: blur(14px);
+  background: rgba(255, 255, 255, 0.95);
   box-shadow: var(--el-1);
   color: var(--ink-2);
   padding: 5px 11px;
@@ -1912,7 +1900,7 @@ body.has-depth-layer main {
    ===================================================================== */
 .canvas-top-bar {
   position: absolute;
-  top: 64px;
+  top: var(--board-top-offset, 64px);
   bottom: 12px;
   left: 12px;
   right: 16px;
@@ -1958,8 +1946,7 @@ body.has-depth-layer main {
   padding: 5px 10px 5px 8px;
   border: 0;
   border-radius: var(--r-md);
-  background: var(--glass-strong);
-  backdrop-filter: blur(16px);
+  background: rgba(255, 255, 255, 0.97);
   box-shadow:
     var(--el-2),
     inset 3px 0 0 var(--gold);
@@ -2033,8 +2020,7 @@ body.has-depth-layer main {
   padding: 8px;
   box-sizing: border-box;
   border-radius: var(--r-lg);
-  background: rgba(255, 255, 255, 0.94);
-  backdrop-filter: blur(20px);
+  background: rgba(255, 255, 255, 0.98);
   box-shadow: var(--el-3);
   display: flex;
   flex-direction: column;
@@ -2825,9 +2811,9 @@ button.skydive-pill:not(:disabled):active {
 
 /* SVG Territory Visual Grammar — Borderless Airy Clouds + Floating Porcelain Tiles */
 .t-zone-own {
-  fill: rgba(255, 255, 255, 0.36);
-  stroke: none;
-  filter: drop-shadow(0 8px 28px rgba(30, 58, 110, 0.04));
+  fill: rgba(255, 255, 255, 0.42);
+  stroke: rgba(17, 19, 24, 0.045);
+  stroke-width: 1;
 }
 .t-zone-foreign {
   fill: rgba(226, 236, 250, 0.44);
@@ -2851,9 +2837,9 @@ button.skydive-pill:not(:disabled):active {
   cursor: pointer;
 }
 .t-vis-btn rect {
-  fill: rgba(255, 255, 255, 0.86);
-  stroke: none;
-  filter: drop-shadow(0 2px 6px rgba(15, 23, 42, 0.06));
+  fill: rgba(255, 255, 255, 0.92);
+  stroke: rgba(17, 19, 24, 0.08);
+  stroke-width: 1;
   transition: fill 0.14s;
 }
 .t-vis-btn text {
@@ -2878,9 +2864,9 @@ button.skydive-pill:not(:disabled):active {
   cursor: pointer;
 }
 .t-gate rect {
-  fill: rgba(255, 255, 255, 0.94);
-  stroke: none;
-  filter: drop-shadow(0 4px 14px rgba(245, 158, 11, 0.22));
+  fill: rgba(255, 255, 255, 0.96);
+  stroke: rgba(229, 161, 25, 0.32);
+  stroke-width: 1;
 }
 .t-gate text {
   font: 700 10px var(--mono);
@@ -3017,7 +3003,6 @@ button.skydive-pill:not(:disabled):active {
 .t-flow.is-cross-user {
   stroke: rgba(229, 161, 25, 0.72);
   stroke-dasharray: 5 4;
-  animation: flow-march 1.6s linear infinite;
   opacity: 0.76;
   --flow-opacity: 0.76;
 }
@@ -3080,8 +3065,7 @@ button.skydive-pill:not(:disabled):active {
 .t-svg.is-seat-hover .t-flow.is-hover-hi {
   stroke: url(#bat-flow-grad);
   stroke-width: 2.2;
-  stroke-dasharray: 8 4;
-  animation: flow-march 1.3s linear infinite;
+  stroke-dasharray: none;
   opacity: 1;
 }
 .t-svg.is-seat-hover .t-node:not(.is-hover-peer):not(.is-selected) {
@@ -3099,10 +3083,9 @@ button.skydive-pill:not(:disabled):active {
   cursor: pointer;
 }
 .t-cond-pill rect {
-  fill: rgba(255, 255, 255, 0.94);
-  stroke: rgba(17, 19, 24, 0.09);
+  fill: rgba(255, 255, 255, 0.96);
+  stroke: rgba(17, 19, 24, 0.12);
   stroke-width: 1;
-  filter: drop-shadow(0 2px 8px rgba(17, 19, 24, 0.08));
   transition: fill 0.14s;
 }
 .t-cond-pill text {
@@ -3126,35 +3109,30 @@ button.skydive-pill:not(:disabled):active {
 }
 .t-node-box {
   fill: #ffffff;
-  stroke: rgba(17, 19, 24, 0.06);
+  stroke: rgba(17, 19, 24, 0.085);
   stroke-width: 1;
-  filter: drop-shadow(0 3px 9px rgba(96, 78, 54, 0.065));
   transition:
-    fill 0.2s var(--ease),
-    stroke 0.18s var(--ease),
-    filter 0.18s var(--ease);
+    fill 0.18s var(--ease),
+    stroke 0.16s var(--ease);
 }
 .t-node:hover .t-node-box {
   fill: #ffffff;
-  stroke: rgba(17, 19, 24, 0.14);
-  filter: drop-shadow(0 6px 15px rgba(96, 78, 54, 0.11));
+  stroke: rgba(17, 19, 24, 0.22);
 }
 .t-node.is-selected .t-node-box {
   fill: #ffffff;
-  stroke: rgba(17, 19, 24, 0.22);
-  stroke-width: 1.25;
-  filter: drop-shadow(0 6px 16px rgba(17, 19, 24, 0.12));
+  stroke: rgba(17, 19, 24, 0.34);
+  stroke-width: 1.35;
 }
 .t-node.is-multi-sel .t-node-box {
-  stroke: rgba(14, 165, 233, 0.45);
-  stroke-width: 1.25;
+  stroke: rgba(14, 165, 233, 0.55);
+  stroke-width: 1.35;
   fill: #ffffff;
-  filter: drop-shadow(0 4px 12px rgba(14, 165, 233, 0.14));
 }
 .t-node.is-hi .t-node-box {
   fill: #fffefb;
-  stroke: rgba(17, 19, 24, 0.12);
-  filter: drop-shadow(0 6px 16px rgba(229, 161, 25, 0.14));
+  stroke: rgba(229, 161, 25, 0.38);
+  stroke-width: 1.2;
 }
 .t-node.is-drop-target .t-node-box {
   stroke: var(--blue);
@@ -3163,52 +3141,37 @@ button.skydive-pill:not(:disabled):active {
 }
 .t-node.st-working .t-node-box {
   fill: #ffffff;
-  stroke: rgba(14, 165, 233, 0.12);
-  filter: drop-shadow(0 4px 12px rgba(2, 132, 199, 0.09));
+  stroke: rgba(14, 165, 233, 0.22);
 }
 .t-node.st-blocked .t-node-box,
 .t-node.is-unread-ask .t-node-box {
   fill: url(#bat-wash-ask-rest);
-  stroke: rgba(229, 161, 25, 0.18);
+  stroke: rgba(229, 161, 25, 0.3);
   stroke-width: 1;
-  filter: drop-shadow(0 5px 14px rgba(229, 161, 25, 0.14));
 }
 .t-node.st-failed .t-node-box {
   fill: url(#bat-wash-fail-rest);
-  stroke: rgba(220, 38, 38, 0.18);
+  stroke: rgba(220, 38, 38, 0.28);
   stroke-width: 1;
-  filter: drop-shadow(0 5px 14px rgba(220, 38, 38, 0.12));
 }
 .t-node.st-stopped .t-node-box,
 .t-node.st-unknown .t-node-box {
   fill: #f5f4ef;
   stroke: rgba(17, 19, 24, 0.06);
   stroke-width: 1;
-  filter: none;
 }
 .t-node.is-blackbox .t-node-box {
   fill: rgba(255, 255, 255, 0.82);
   stroke: rgba(17, 19, 24, 0.06);
-  filter: none;
 }
 
-/* GPU-composited clipped flowing gradient washes inside stateful white cards */
+/* Static luminous gradient washes inside stateful white cards (zero idle infinite SVG repaints) */
 .t-state-sheen {
   pointer-events: none;
-  transform-box: fill-box;
-  will-change: transform, opacity;
-}
-.t-state-sheen.is-working {
-  animation: bat-sheen-glide 4.2s ease-in-out infinite alternate;
-}
-.t-state-sheen.is-ask {
-  animation: bat-sheen-flow 3s ease-in-out infinite alternate;
+  opacity: 0.86;
 }
 .t-state-sheen.is-done {
   animation: bat-sheen-once 2.1s ease-out 1 forwards;
-}
-.t-state-sheen.is-failed {
-  animation: bat-sheen-breathe 2.4s ease-in-out infinite;
 }
 @keyframes bat-sheen-glide {
   0% {
@@ -3269,7 +3232,6 @@ button.skydive-pill:not(:disabled):active {
 }
 .t-sel-cta-bg {
   fill: var(--ink-strong);
-  filter: drop-shadow(0 6px 14px rgba(17, 19, 24, 0.22));
   transition: fill 0.15s var(--ease);
 }
 .t-sel-cta:hover .t-sel-cta-bg {
@@ -3310,7 +3272,6 @@ button.skydive-pill:not(:disabled):active {
   fill: #ffffff;
   stroke: var(--blue-bright);
   stroke-width: 1.5;
-  filter: drop-shadow(0 2px 6px rgba(37, 99, 235, 0.22));
 }
 .t-port:hover circle {
   fill: var(--blue);
@@ -3445,11 +3406,11 @@ button.skydive-pill:not(:disabled):active {
 }
 .t-beacon.blocked {
   stroke: var(--gold);
-  animation: pulse-ring 2.2s ease-out infinite;
+  opacity: 0.42;
 }
 .t-beacon.failed {
   stroke: var(--bad);
-  animation: pulse-ring 1.9s ease-out infinite;
+  opacity: 0.46;
 }
 
 /* 90/10 Quiet Telemetry: calm warm graphite at healthy load; glows amber/crimson only when warm/critical! */
@@ -3491,7 +3452,6 @@ button.skydive-pill:not(:disabled):active {
 }
 .t-ctx-health-dot.is-critical {
   fill: var(--bad);
-  animation: pulseBeacon 2.1s ease-out infinite;
 }
 .t-node-ctx.is-warm {
   fill: var(--gold-ink);
@@ -3538,13 +3498,13 @@ button.skydive-pill:not(:disabled):active {
   stroke: none;
 }
 .t-pool-box {
-  fill: rgba(255, 255, 255, 0.92);
-  stroke: none;
-  filter: drop-shadow(0 4px 14px rgba(30, 58, 110, 0.07));
+  fill: rgba(255, 255, 255, 0.94);
+  stroke: rgba(30, 58, 110, 0.1);
+  stroke-width: 1;
 }
 .t-pool:hover .t-pool-box {
   fill: #ffffff;
-  filter: drop-shadow(0 6px 18px rgba(37, 99, 235, 0.12));
+  stroke: rgba(37, 99, 235, 0.28);
 }
 .t-pool.is-multi-sel .t-pool-box {
   stroke: var(--blue);
@@ -3576,12 +3536,12 @@ button.skydive-pill:not(:disabled):active {
   opacity: 0.2;
 }
 .t-src-shape {
-  fill: rgba(255, 255, 255, 0.86);
-  stroke: none;
-  filter: drop-shadow(0 3px 10px rgba(30, 58, 110, 0.06));
+  fill: rgba(255, 255, 255, 0.9);
+  stroke: rgba(30, 58, 110, 0.1);
+  stroke-width: 1;
   transition:
     fill 0.14s,
-    filter 0.14s;
+    stroke 0.14s;
 }
 .t-src.is-multi-sel .t-src-shape {
   stroke: var(--blue);
@@ -3592,11 +3552,10 @@ button.skydive-pill:not(:disabled):active {
   stroke: rgba(148, 163, 184, 0.28);
   stroke-width: 1;
   stroke-dasharray: 3 3;
-  filter: none;
 }
 .t-src:hover .t-src-shape {
   fill: #ffffff;
-  filter: drop-shadow(0 5px 14px rgba(37, 99, 235, 0.12));
+  stroke: rgba(37, 99, 235, 0.26);
 }
 .t-src text {
   font: 600 10.5px var(--mono);
@@ -3618,11 +3577,10 @@ button.skydive-pill:not(:disabled):active {
   fill: #111318;
   stroke: rgba(229, 161, 25, 0.55);
   stroke-width: 1.25;
-  filter: drop-shadow(0 6px 18px rgba(17, 19, 24, 0.22));
-  transition: filter 0.16s var(--ease);
+  transition: stroke 0.16s var(--ease);
 }
 .t-operator:hover .t-op-core {
-  filter: drop-shadow(0 8px 22px rgba(229, 161, 25, 0.28));
+  stroke: rgba(229, 161, 25, 0.88);
 }
 .t-operator.perm-actor .t-op-core {
   stroke: var(--blue-bright);
@@ -3649,12 +3607,9 @@ button.skydive-pill:not(:disabled):active {
 }
 .t-hub-core {
   fill: rgba(255, 255, 255, 0.96);
-  stroke: rgba(17, 19, 24, 0.11);
-  stroke-width: 1.2;
-  filter: drop-shadow(0 3px 8px rgba(96, 78, 54, 0.055))
-    drop-shadow(0 14px 32px rgba(96, 78, 54, 0.09));
+  stroke: rgba(17, 19, 24, 0.14);
+  stroke-width: 1.25;
   transition:
-    filter 0.18s var(--ease),
     stroke-width 0.16s,
     stroke 0.16s;
 }
@@ -3664,7 +3619,6 @@ button.skydive-pill:not(:disabled):active {
   fill: rgba(255, 255, 255, 0.94);
   stroke: rgba(59, 130, 246, 0.22);
   stroke-width: 1.1;
-  filter: drop-shadow(0 3px 10px rgba(37, 99, 235, 0.08));
 }
 .t-pool-ring-outer {
   fill: none;
@@ -3694,15 +3648,15 @@ button.skydive-pill:not(:disabled):active {
   cursor: pointer;
 }
 .t-airlock-body {
-  fill: rgba(255, 255, 255, 0.95);
-  stroke: none;
-  filter: drop-shadow(0 4px 14px rgba(245, 158, 11, 0.22));
+  fill: rgba(255, 255, 255, 0.96);
+  stroke: rgba(229, 161, 25, 0.32);
+  stroke-width: 1;
   transition:
     fill 0.14s,
-    filter 0.14s;
+    stroke 0.14s;
 }
 .t-airlock.is-turn .t-airlock-body {
-  filter: drop-shadow(0 4px 14px rgba(37, 99, 235, 0.2));
+  stroke: rgba(37, 99, 235, 0.28);
 }
 .t-airlock:hover .t-airlock-body {
   fill: #ffffff;
@@ -3777,8 +3731,7 @@ button.skydive-pill:not(:disabled):active {
   box-sizing: border-box;
   padding: 12px 14px;
   border-radius: var(--r-lg);
-  background: rgba(255, 255, 255, 0.86);
-  backdrop-filter: blur(22px) saturate(160%);
+  background: rgba(255, 255, 255, 0.97);
   box-shadow: var(--el-3);
   display: flex;
   flex-direction: column;
@@ -3902,7 +3855,6 @@ button.skydive-pill:not(:disabled):active {
   stroke: var(--blue);
   stroke-width: 2;
   fill: #f5f9ff;
-  filter: drop-shadow(0 6px 20px rgba(37, 99, 235, 0.24));
 }
 .t-node.perm-allow .t-node-box {
   stroke: rgba(16, 185, 129, 0.65);
@@ -3954,9 +3906,9 @@ button.skydive-pill:not(:disabled):active {
 }
 
 .t-perm-badge rect {
-  fill: rgba(255, 255, 255, 0.95);
-  stroke: none;
-  filter: drop-shadow(0 2px 8px rgba(15, 23, 42, 0.1));
+  fill: rgba(255, 255, 255, 0.97);
+  stroke: rgba(15, 23, 42, 0.12);
+  stroke-width: 1;
 }
 .t-perm-badge text {
   font: 700 9px var(--mono);
@@ -4013,7 +3965,7 @@ button.skydive-pill:not(:disabled):active {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 64px 18px 4px;
+  padding: var(--board-top-offset, 64px) 18px 4px;
 }
 .const-title {
   display: inline-flex;
@@ -4746,11 +4698,10 @@ button.skydive-pill:not(:disabled):active {
 
 /* ── Empty-Line Canvas Card ── */
 .t-empty-proj-box {
-  fill: rgba(255, 255, 255, 0.82);
+  fill: rgba(255, 255, 255, 0.88);
   stroke: rgba(14, 165, 233, 0.24);
   stroke-width: 1.2;
   stroke-dasharray: 4 4;
-  filter: drop-shadow(0 12px 30px rgba(15, 23, 42, 0.06));
 }
 .t-empty-proj-title {
   font: 700 13px var(--sans);
@@ -6539,6 +6490,15 @@ button.skydive-pill:not(:disabled):active {
   .seat-drawer.is-focus-transcript .drawer-pane-left {
     display: none;
   }
+  .seat-drawer.is-no-transcript {
+    width: min(560px, calc(100vw - 48px));
+  }
+  .seat-drawer.is-no-transcript .drawer-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.drawer-no-tx-note {
+  margin: 0;
 }
 @media (max-width: 719px) {
   .seat-drawer {
@@ -6734,11 +6694,120 @@ button.skydive-pill:not(:disabled):active {
   box-shadow: inset 0 0 0 1px var(--hair);
   font-size: 11.5px;
 }
+.queue li.q-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+.queue .q-row-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
 .queue .q-main {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
   min-width: 0;
+  flex: 1 1 auto;
+}
+.queue .q-main .mono {
+  overflow-wrap: anywhere;
+}
+.queue .q-preview {
+  color: var(--ink-2);
+  font-size: 11px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.queue .q-actions {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.queue .q-drop-btn {
+  white-space: nowrap;
+}
+.queue .q-drop-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: var(--r);
+  background: var(--bg-elev);
+  box-shadow: inset 0 0 0 1px rgba(17, 19, 24, 0.1);
+}
+.queue .q-drop-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+  line-height: 1.4;
+}
+.queue .q-drop-meta {
+  color: var(--ink-2);
+  font-weight: 500;
+}
+.queue .q-drop-snippet {
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.queue .q-drop-question {
+  margin: 0;
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.queue .q-drop-btns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.queue .q-drop-no.is-default-choice {
+  font-weight: 600;
+  color: var(--ink);
+  background: var(--bg);
+  box-shadow: inset 0 0 0 1.5px var(--ink-strong);
+}
+.queue .q-drop-no.is-default-choice:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 1px;
+}
+.queue .q-drop-yes {
+  color: var(--bad);
+  box-shadow: inset 0 0 0 1px rgba(217, 45, 32, 0.28);
+}
+.queue .q-drop-yes:hover:not(:disabled) {
+  background: rgba(217, 45, 32, 0.06);
+}
+.queue li.q-drop-outcome {
+  align-items: center;
+  gap: 8px;
+  line-height: 1.4;
+}
+.queue li.q-drop-outcome.is-dropped {
+  background: rgba(15, 118, 110, 0.06);
+  box-shadow: inset 0 0 0 1px rgba(15, 118, 110, 0.22);
+  color: var(--ink);
+}
+.queue li.q-drop-outcome.is-kept {
+  background: rgba(180, 83, 9, 0.06);
+  box-shadow: inset 0 0 0 1px rgba(180, 83, 9, 0.24);
+  color: var(--gold-ink);
+}
+.queue li.q-drop-outcome.is-error {
+  background: rgba(217, 45, 32, 0.06);
+  box-shadow: inset 0 0 0 1px rgba(217, 45, 32, 0.24);
+  color: var(--bad);
+}
+.queue .q-drop-outcome-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .queue .stage {
   font: 700 10.5px var(--mono);
@@ -11077,6 +11146,20 @@ body.is-entry-mode #timeline-dock {
 .canvas-tooltip {
   animation: tipIn 0.14s var(--ease);
 }
+#canvas-tooltip {
+  left: 0;
+  top: 0;
+  will-change: transform;
+  animation: tipFadeIn 0.12s var(--ease);
+}
+@keyframes tipFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
 @keyframes tipIn {
   from {
     opacity: 0;
@@ -12873,7 +12956,9 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
    WEB APP PROACTIVE NOTIFICATIONS — LIQUID DROP TOP NUDGE & PREFS POPOVER
    ===================================================================== */
 .needs-btn.is-pulsing {
-  animation: needsPulse 2.4s ease-in-out infinite;
+  box-shadow:
+    inset 0 0 0 1.5px rgba(229, 161, 25, 0.42),
+    var(--el-1);
 }
 .needs-btn.is-alert-tone {
   background: rgba(254, 226, 226, 0.95);
@@ -12949,6 +13034,17 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
 }
 .top-note .btn-subtle {
   margin-left: 8px;
+}
+.top-notes:has(> :not([hidden])):has(+ :where(.workspace-shell)) {
+  z-index: 20;
+  max-height: 34vh;
+  overflow-y: auto;
+}
+.top-notes:has(> :not([hidden])):has(+ :where(.workspace-shell:not([hidden]))) {
+  margin-bottom: 8px;
+}
+.top-notes:has(> :not([hidden])) + .workspace-shell {
+  --board-top-offset: 8px;
 }
 .live-nudge-bar {
   position: fixed;
@@ -14042,29 +14138,23 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
   stroke: #ffffff;
 }
 .t-node.st-working:hover .t-node-box {
-  stroke: rgba(14, 165, 233, 0.26);
-  filter: drop-shadow(0 6px 16px rgba(2, 132, 199, 0.14));
+  stroke: rgba(14, 165, 233, 0.34);
 }
 .t-node.is-dry-target.probe-deny .t-node-box {
   stroke: var(--bad);
   stroke-width: 2.4;
-  filter: drop-shadow(0 0 14px rgba(217, 56, 41, 0.32));
 }
 .t-node.is-dry-target.probe-warn .t-node-box {
   stroke: var(--gold-on);
   stroke-width: 2.3;
-  filter: drop-shadow(0 0 14px rgba(242, 179, 61, 0.32));
 }
 .t-node.is-dry-target.probe-allow .t-node-box {
   stroke: var(--ok-dot);
   stroke-width: 2.3;
-  filter: drop-shadow(0 0 14px rgba(32, 180, 101, 0.28));
 }
 .t-node.is-hub:hover .t-hub-core {
   stroke: var(--ink-strong);
   stroke-width: 1.6;
-  filter: drop-shadow(0 6px 14px rgba(17, 19, 24, 0.09))
-    drop-shadow(0 18px 36px rgba(2, 132, 199, 0.14));
 }
 .t-node.is-hub.is-selected .t-hub-core {
   stroke: var(--ink-strong);
@@ -14074,7 +14164,6 @@ html[data-batolin-surface="overlay"] body.has-undo-toast .proposal-sheet {
   fill: #ffffff;
   stroke: var(--blue);
   stroke-width: 2.2;
-  filter: drop-shadow(0 0 22px rgba(37, 99, 235, 0.28));
 }
 .t-node.is-hub.perm-allow .t-hub-core {
   fill: #ffffff;

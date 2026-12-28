@@ -11,6 +11,7 @@ import { CloudNotices } from "./cloud-notices.ts";
 import { DeclaredNames } from "./declared-names.ts";
 import { Descriptions } from "./descriptions.ts";
 import { ForPerson } from "./for-person.ts";
+import { HubFollows } from "./hub-follows.ts";
 import { Identities } from "./identities.ts";
 import { Joins } from "./joins.ts";
 import { LauncherRecords } from "./launcher.ts";
@@ -18,6 +19,7 @@ import { LineDescriptions } from "./line-descriptions.ts";
 import { LineGoneNotes } from "./line-gone.ts";
 import { LineRemovals } from "./line-removals.ts";
 import { Messaging, type NewDelivery } from "./messaging.ts";
+import { notDelivered } from "./not-delivered.ts";
 import { MIGRATIONS, START_VALUES_INDEX } from "./schema.ts";
 import { StartValues, takeOutValues } from "./start-values.ts";
 import { UsageRecords, WAKES_KEPT_MS } from "./usage.ts";
@@ -196,6 +198,7 @@ export class Store {
   readonly cloudLines: CloudLines;
   /** The cloud's notices to this user's devices, kept once each (5.10). */
   readonly cloudNotices: CloudNotices;
+  readonly hubFollows: HubFollows;
   /** The names wildcard seats made seats of (4.8). */
   readonly wildcardNames: WildcardNames;
   /** The names config.json declares, as last seen (4.8, 0051). */
@@ -237,6 +240,7 @@ export class Store {
     this.usage = new UsageRecords(db, now);
     this.cloudLines = new CloudLines(db, now);
     this.cloudNotices = new CloudNotices(db, now);
+    this.hubFollows = new HubFollows(db, now, this.cloudNotices);
     this.wildcardNames = new WildcardNames(db, now);
     this.declaredNames = new DeclaredNames(db);
     this.cloudHolds = new CloudHolds(db);
@@ -635,6 +639,11 @@ export class Store {
     this.insertEvent(event);
   }
 
+  /** What the person here wrote in the last day that did not get to a session (#993). */
+  notDelivered(): ReturnType<typeof notDelivered> {
+    return notDelivered(this.db, this.now(), this.cloudLines.selfUser());
+  }
+
   getMessage(id: string): StoredMessage | null {
     const row = this.stmt["messageById"]?.get(id) as Row | undefined;
     return row === undefined ? null : toMessage(row);
@@ -863,6 +872,29 @@ export class Store {
     this.db
       .prepare(
         `INSERT INTO local_settings (key, value) VALUES ('cloud_last_connected_at', ?)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+      )
+      .run(JSON.stringify({ link, at: ms }));
+  }
+
+  /**
+   * When the LAN hub of network `link` was first seen back at an earlier state, restored from a
+   * backup (decision 0052), in Unix milliseconds; null when it was not.
+   */
+  hubWentBackAt(link: string): number | null {
+    const r = this.db
+      .prepare("SELECT value FROM local_settings WHERE key = 'hub_went_back_at'")
+      .get() as { value: string } | undefined;
+    const v = r === undefined ? null : parseJson(r.value);
+    if (v === null || !v.ok || typeof v.value !== "object" || v.value === null) return null;
+    const { link: was, at } = v.value as { link?: unknown; at?: unknown };
+    return was === link && Number.isSafeInteger(at) ? (at as number) : null;
+  }
+
+  setHubWentBackAt(link: string, ms: number): void {
+    this.db
+      .prepare(
+        `INSERT INTO local_settings (key, value) VALUES ('hub_went_back_at', ?)
          ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
       )
       .run(JSON.stringify({ link, at: ms }));

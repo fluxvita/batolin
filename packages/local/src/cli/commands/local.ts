@@ -4,6 +4,7 @@ import { AbortedError, type Client, LocalUnavailable, RequestError } from "../..
 import type { LocalStatus } from "../../local/admin.ts";
 import { exited, LOCAL_STOP_WAIT_MS } from "../../local/stop.ts";
 import { type Command, EXIT, UsageError } from "../command.ts";
+import { localTime } from "../person-time.ts";
 
 function noArguments(positionals: string[], usage: string): void {
   if (positionals.length > 0)
@@ -27,7 +28,7 @@ export const localStatus: Command = {
         `version: ${s.version}`,
         `protocols: ${s.protocols.join(", ")}`,
         `data directory: ${s.data_dir}`,
-        `started: ${s.started_at}`,
+        `started: ${localTime(s.started_at)}`,
         // An older local process gives no `cloud`.
         s.cloud === undefined || s.cloud.state === "none"
           ? "cloud: not joined"

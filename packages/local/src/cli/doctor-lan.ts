@@ -4,12 +4,14 @@
 // held off, its LAN address lost). The levels are 5.11's; where it names none, as noted below.
 
 import type { Check } from "../checks.ts";
+import type { HubFollowed, OtherHub } from "../cloud/cloud-link.ts";
 import { answered, type HubStatus, hubDir, hubStatus } from "../hub/lan/control.ts";
 import { readHub } from "../hub/lan/hub-data.ts";
 import { discover, type Found } from "../hub/lan/mdns/service.ts";
-import { hubStanding, leftHub } from "../local/hub-standing.ts";
+import { hubContents, hubStanding, leftHub } from "../local/hub-standing.ts";
 import { VERSION } from "../version.ts";
 import { newerThanThis } from "./hub-renew.ts";
+import { localTime, personTime } from "./person-time.ts";
 import { visible } from "./picker.ts";
 import { inARow, type Language, ours } from "./words/catalogue.ts";
 import { doctorWords } from "./words/doctor.ts";
@@ -39,6 +41,10 @@ export const doctorLanHooks = {
 const MOVED_LIFE_MS = 7 * 24 * 3600_000;
 /** How long a user.reset notice is reported (orch: 7 days). */
 const USER_RESET_SHOWN_MS = 7 * 24 * 3600_000;
+/** How long a hub seen restored from a backup is reported. */
+const WENT_BACK_SHOWN_MS = 7 * 24 * 3600_000;
+/** A backup older than this is said (0052: initial value 30 days). */
+const BACKUP_OLD_MS = 30 * 24 * 3600_000;
 
 /** local.status's cloud, as these checks read it. */
 export interface LanCloud {
@@ -47,6 +53,12 @@ export interface LanCloud {
   origin: string | null;
   last_connected_at?: string | null;
   user_reset_at?: number | null;
+  hub_went_back_at?: number | null;
+  hub_superseded_at?: number | null;
+  hub_waiting?: boolean;
+  other_hubs?: OtherHub[];
+  hub_followed?: HubFollowed | null;
+  not_followed?: { origin: string; why: string } | null;
   /** Proposals waiting for this device's confirmation (4.13); null: not known. */
   confirmable?: number | null;
 }
@@ -63,6 +75,47 @@ export function waitingProposals(language: Language, confirmable: unknown): stri
 }
 
 /**
+ * What status (first) and start say on the computer of a hub that has seen another made with its
+ * key, and not been answered (5.11, 0052). `works`: it goes on as before, met while it ran.
+ */
+export const hubWaits = (works: boolean, language: Language): string =>
+  sharedWords(language)(works ? "hub_waits_works" : "hub_waits");
+
+/** What status and doctor say on a device whose LAN hub, at `at`, waits for its person (0052). */
+export const hubWaitsThere = (at: string, language: Language): string =>
+  sharedWords(language)("hub_waits_there", { hub: at });
+
+/**
+ * What status and doctor say on a device that is not with its LAN hub and has found another made
+ * with its key (0052): what it waits for and until when, or that it went back from that one.
+ */
+export function otherHubs(
+  others: readonly OtherHub[] | undefined,
+  /** Where the hub it knows is. */
+  hub: string,
+  language: Language,
+): string | null {
+  const list = others ?? [];
+  const o = list.find((x) => x.until !== null) ?? list[0];
+  if (o === undefined) return null;
+  const its = { hub, origin: visible(o.origin), code: visible(o.certificate) };
+  const say = sharedWords(language);
+  return o.until === null
+    ? say("other_hub_left", its)
+    : say("other_hub_waited", { ...its, time: personTime(Date.parse(o.until) / 1000) });
+}
+
+/** Of a device that went over to a hub with another certificate: which, and how to go back. */
+export const hubFollowedText = (
+  f: { from: string; to: string; certificate: string; until: string },
+  language: Language,
+): string =>
+  sharedWords(language)("hub_followed", {
+    ...{ code: visible(f.certificate), origin: visible(f.to), before: visible(f.from) },
+    time: personTime(Date.parse(f.until) / 1000),
+  });
+
+/**
  * This device on a LAN hub: offline is a warning (5.11 "中枢不在线"), with when it last connected
  * and where; offline past a hub.moved's life, the rejoin said too. Proposals waiting for this
  * device's confirmation (4.13): a warning. A user.reset notice (5.11 "忘了口令"; no level named: a
@@ -77,17 +130,36 @@ export function lanCloudChecks(
   const say = doctorWords(language);
   const out: Finding[] = [];
   const which = c.origin == null ? say("hub_nowhere") : say("hub_at", { hub: visible(c.origin) });
-  if (c.state === "offline") {
+  const over = c.hub_followed ?? null;
+  if (over !== null && !over.seen) {
+    const message = hubFollowedText({ ...over, to: c.origin ?? "?" }, language);
+    out.push({ level: "info", code: "hub_followed", host: "cloud", message });
+  }
+  if (c.hub_waiting === true) {
+    const message = hubWaitsThere(visible(c.origin ?? "?"), language);
+    out.push({ level: "warning", code: "hub_waiting", host: "cloud", message });
+  } else if (c.state === "offline") {
+    const other = otherHubs(c.other_hubs, visible(c.origin ?? "?"), language);
+    const refused = other === null ? (c.not_followed ?? null) : null;
     const last = c.last_connected_at ?? null;
     const lastMs = last === null ? Number.NaN : Date.parse(last);
     const when =
-      last === null ? say("never_connected") : say("last_connected", { time: visible(last) });
+      last === null ? say("never_connected") : say("last_connected", { time: localTime(last) });
     const long = !Number.isFinite(lastMs) || now - lastMs > MOVED_LIFE_MS;
+    const off =
+      other ??
+      (refused !== null
+        ? say("hub_not_followed", {
+            ...{ which, when, other: visible(refused.origin), why: visible(refused.why) },
+          })
+        : say(long ? "hub_offline_long" : "hub_offline", { which, when }));
     out.push({
       level: "warning",
       code: "hub_offline",
       host: "cloud",
-      message: say(long ? "hub_offline_long" : "hub_offline", { which, when }),
+      message:
+        // It told of another hub made with its key: started again, it waits for an answer.
+        (c.hub_superseded_at ?? null) === null ? off : say("hub_may_wait", { off: ours(off) }),
     });
   }
   const waiting = waitingProposals(language, c.confirmable);
@@ -105,7 +177,16 @@ export function lanCloudChecks(
       level: "warning",
       code: "user_reset",
       host: "cloud",
-      message: say("user_reset", { time: new Date(reset * 1000).toISOString() }),
+      message: say("user_reset", { time: localTime(reset * 1000) }),
+    });
+  }
+  const back = c.hub_went_back_at ?? null;
+  if (back !== null && now - back * 1000 < WENT_BACK_SHOWN_MS) {
+    out.push({
+      level: "info",
+      code: "hub_restored",
+      host: "cloud",
+      message: say("hub_restored", { time: localTime(back * 1000), which }),
     });
   }
   return out;
@@ -124,6 +205,7 @@ export async function hubMachineChecks(
   status: (dir: string) => Promise<HubStatus | null> = hubStatus,
   /** Run from a session: the hub's holder key is not read nor its status asked (operators only). */
   inSession = false,
+  now: number = Date.now(),
 ): Promise<Finding[]> {
   const say = doctorWords(language);
   const dir = hubDir(home);
@@ -168,6 +250,21 @@ export async function hubMachineChecks(
       message: say("hub_not_running", { path: s.log }),
     });
   }
+  // Not one handed over: that has a successor by right.
+  for (const o of s.moved_away === null ? s.others : []) {
+    const works = s.running && !s.waiting;
+    out.push({
+      level: "warning",
+      code: "hub_superseded",
+      host,
+      message: say(
+        o.not_mine ? "hub_other_not_yours" : works ? "hub_other_works" : "hub_other_waits",
+        {
+          ...{ code: o.code, origin: o.origin },
+        },
+      ),
+    });
+  }
   const other = otherVersion(s, language);
   if (other !== null) {
     out.push({
@@ -195,6 +292,27 @@ export async function hubMachineChecks(
       message: say("hub_idle_sleep", { why: visible(s.idle_sleep.reason) }),
     });
   }
+  // Only with other devices to lose it, and not one handed over.
+  if (s.moved_away === null && (hubContents(home)?.others ?? 0) > 0) {
+    const b = s.last_backup;
+    const old = b !== null && now - Date.parse(b.at) > BACKUP_OLD_MS;
+    const message =
+      b === null
+        ? say("hub_no_backup")
+        : !b.current
+          ? say("hub_backup_of_no_use")
+          : old
+            ? say("hub_backup_old", { time: localTime(b.at) })
+            : null;
+    if (message !== null) {
+      out.push({
+        level: "info",
+        code: "hub_backup",
+        host,
+        message,
+      });
+    }
+  }
   const listen = hub.file.listen;
   // Only an address it stopped listening on (listen.lost): a hub on loopback from the start
   // (--listen 127.0.0.1) has none.
@@ -216,8 +334,8 @@ export async function hubMachineChecks(
 }
 
 /**
- * Two hubs advertising one network (5.11: the old one back after a restore, a network split
- * after a forced takeover): a warning. mDNS that cannot be used: an info, the check skipped.
+ * Two hubs advertising one network (5.11: the old one back after a restore): a warning. mDNS that
+ * cannot be used: an info, the check skipped.
  */
 export async function duplicateHubChecks(
   language: Language,

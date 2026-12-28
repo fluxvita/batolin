@@ -101,6 +101,7 @@ export const en = {
   not_running: "not running",
   not_running_stopped: "not running (stopped)",
   listening: "listening on: {addresses}",
+  code: "certificate code: {code}",
   network: "network: {id}, epoch {epoch}",
   administrator: "administrator: {account}",
   administrator_unknown: "administrator: not known",
@@ -110,6 +111,9 @@ export const en = {
   connected: "devices connected: {count}",
   no_joins: "joins waiting for approval: {count}",
   joins: "joins waiting for approval: {count} (batolin device approve --list)",
+  no_backup: "last backup: none (batolin hub backup <file>)",
+  backed_up: "last backup: {time}",
+  backed_up_old: "last backup: {time}, of an earlier certificate: of no use now",
   log: "log: {path}",
 
   another_device: "another device",
@@ -128,12 +132,26 @@ export const en = {
   member_now: "this device is now a member of that hub; batolin hub start here makes a new network",
   taking: "hand-over to this machine: {id}, {stage}",
   next: "next: {what}",
+  taken_over_here: "a hub is being taken over here ({id}, {stage}): nothing changed",
+  accept_goes_on: "batolin hub accept goes on with it",
+  handing_over_to: "the hub is being handed over to {to}: nothing changed",
+  handing_over_ends: "On {to}: batolin hub accept finishes it, or gives it up with --abandon",
   next_begun:
     "batolin hub accept goes on with it; or give it up with batolin hub accept --abandon (nothing was handed over yet)",
   next_committing:
     "the commit was sent and its answer not received: batolin hub accept sends it again (or takes the hub.moved the old hub pushes); batolin hub accept --abandon gives it up only once the old hub has unfrozen, or when it is gone",
   next_committed: "the network is this machine's: batolin hub accept finishes it",
   next_done: "done: this machine is the hub",
+
+  others: "another hub of this network was seen, made with this one's key:",
+  other_hub: "certificate {code}, at {origin}, since {time} by its own word",
+  other_not_yours:
+    "certificate {code}, at {origin}, since {time} by its own word; not yours, you said",
+  others_goes_on: "This one goes on as it was: batolin hub superseded",
+  others_waits:
+    "This one waits for your answer, and takes nothing until then: batolin hub superseded",
+  others_backup:
+    "Somebody has a backup of this hub: batolin hub rekey, on a device of the administrator",
 } as const;
 
 export const zh: Chinese<typeof en> = {
@@ -267,7 +285,8 @@ export const zh: Chinese<typeof en> = {
   not_running: ["415ed734", "没有在运行"],
   not_running_stopped: ["4aebdd3d", "没有在运行（执行过 hub stop，不会自己再起来）"],
   listening: ["e10906c2", "监听：{addresses}"],
-  network: ["1e3b9e70", "网络：{id}，epoch {epoch}"],
+  code: ["7b35a8a3", "证书核对码：{code}"],
+  network: ["1e3b9e70", "网络：{id}，纪元号 {epoch}"],
   administrator: ["583579b6", "管理员：{account}"],
   administrator_unknown: ["104e6012", "管理员：不清楚"],
   administrator_none: ["8ea6f069", "管理员：还没有"],
@@ -275,6 +294,9 @@ export const zh: Chinese<typeof en> = {
   connected: ["ff65d4ae", "连着的电脑：{count}"],
   no_joins: ["67442d22", "等批准的电脑：{count}"],
   joins: ["f83c622c", "等批准的电脑：{count}（batolin device approve --list）"],
+  no_backup: ["20c8b647", "上次备份：还没有过（batolin hub backup <file>）"],
+  backed_up: ["2811c18d", "上次备份：{time}"],
+  backed_up_old: ["dab2d336", "上次备份：{time}，是换证书之前的，现在用不上了"],
   log: ["10fa0ea1", "日志：{path}"],
 
   another_device: ["2fe5d7fa", "另一台电脑"],
@@ -282,8 +304,8 @@ export const zh: Chinese<typeof en> = {
   device_id: ["12991de9", "电脑（{id}）"],
   device_both: ["2a050c77", "电脑 {name}（{id}）"],
   at_address: ["c22c5497", "{device}，地址 {address}"],
-  handing: ["4445e280", "正在移交给{to}，epoch {epoch}：这期间这个中枢是冻结的（不收改动）"],
-  handed: ["93d03ce6", "已经移交给{to}，epoch {epoch}：这个中枢冻结了（不收改动）"],
+  handing: ["4445e280", "正在移交给{to}，纪元号 {epoch}：这期间这个中枢是冻结的（不收改动）"],
+  handed: ["93d03ce6", "已经移交给{to}，纪元号 {epoch}：这个中枢冻结了（不收改动）"],
   tells_until: [
     "ec023ef3",
     "它只负责告诉还没跟过去的电脑网络搬到了哪里（hub.moved），到 {time} 为止",
@@ -294,7 +316,7 @@ export const zh: Chinese<typeof en> = {
   ],
   retired: [
     "bc6ec982",
-    "这台电脑上没有中枢：它在 {time} 移交给了{to}（epoch {epoch}），已在 {end} 停用",
+    "这台电脑上没有中枢：它在 {time} 移交给了{to}（纪元号 {epoch}），已在 {end} 停用",
   ],
   member_now: [
     "4ed53694",
@@ -302,6 +324,13 @@ export const zh: Chinese<typeof en> = {
   ],
   taking: ["3d4bfd6d", "正在移交给这台电脑：{id}，{stage}"],
   next: ["0425bdce", "下一步：{what}"],
+  taken_over_here: ["23d463f4", "这台电脑正在接收一个中枢（{id}，{stage}）：什么都没有变"],
+  accept_goes_on: ["fbdb3461", "接着做：batolin hub accept"],
+  handing_over_to: ["a55feef5", "中枢正在移交到 {to}：什么都没有变"],
+  handing_over_ends: [
+    "184ef6fd",
+    "到 {to} 上执行 batolin hub accept 就做完；要放弃，加上 --abandon",
+  ],
   next_begun: [
     "fd8fe180",
     "接着做：batolin hub accept；不要了：batolin hub accept --abandon（还什么都没有交过来）",
@@ -312,6 +341,22 @@ export const zh: Chinese<typeof en> = {
   ],
   next_committed: ["4b5382d0", "网络已经归这台电脑，把它做完：batolin hub accept"],
   next_done: ["f8c44171", "做完了：这台电脑就是中枢"],
+
+  others: ["3b0ea3a6", "看见另一个同一网络的中枢，是用这一个的钥匙做的："],
+  other_hub: ["325838cc", "证书 {code}，在 {origin}，它自己说是 {time} 开始的"],
+  other_not_yours: [
+    "cc7fc182",
+    "证书 {code}，在 {origin}，它自己说是 {time} 开始的；你说过不是你的",
+  ],
+  others_goes_on: [
+    "7c10b53a",
+    "这一个照常工作。它是不是你的，用这一条回答：batolin hub superseded",
+  ],
+  others_waits: ["b2041232", "这一个在等你回答，回答之前什么都不收：batolin hub superseded"],
+  others_backup: [
+    "027ee408",
+    "有人手里有这个中枢的备份：在管理员的一台电脑上执行 batolin hub rekey",
+  ],
 };
 
 export const hubWords = (language: Language) => speaker(en, zh, language);

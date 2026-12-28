@@ -51,7 +51,7 @@ import { listenProblem } from "../hub/lan/addresses.ts";
 import { enableHub, hubDir, hubEnabled, runningHubAt, spawnHub } from "../hub/lan/control.ts";
 import { handedOverHub, isSetAside, setAside, settle } from "../hub/lan/hand-back.ts";
 import { chunkBytes, HANDED_OVER, TRANSFER_MS } from "../hub/lan/handover.ts";
-import { initHub, type Listen, readHub, writeHubFile } from "../hub/lan/hub-data.ts";
+import { initHub, type Listen, readHub, readHubFile, writeHubFile } from "../hub/lan/hub-data.ts";
 import {
   hubSchema,
   mismatch,
@@ -59,7 +59,7 @@ import {
   parseHubSchema,
   reportedVersion,
 } from "../hub/lan/hub-schema.ts";
-import { keepMoved } from "../hub/lan/kept-moved.ts";
+import { keepMoved, readKeptMoved } from "../hub/lan/kept-moved.ts";
 import {
   type AddressCheck,
   checkMoved,
@@ -674,6 +674,12 @@ export function ownMoved(
   addressCheck?: AddressCheck,
 ): string | null {
   const dir = hubDir(home);
+  // The hub here with a new certificate (hub.rekey): its own device stays on 127.0.0.1.
+  const kept = readKeptMoved(dir);
+  if (kept !== null && kept.content === (moved as { content?: unknown } | null)?.content) {
+    const port = readHubFile(dir)?.port;
+    if (port !== undefined) return `https://127.0.0.1:${port}`;
+  }
   const r = readAcceptRecord(dir);
   if (r === null || r.fingerprint !== content.fingerprint || r.address !== content.address) {
     return null;
@@ -778,14 +784,16 @@ async function finish(
  * the port is written into hub.moved, so it is never changed afterwards; found taken before the
  * hand-over freezes the old hub, or before its state is handed over).
  */
-export function listenProblemNow(address: string, port: number): Promise<string | null> {
+export async function listenProblemNow(address: string, port: number): Promise<string | null> {
+  const why = await listenErrorNow(address, port);
+  return why === null ? null : `${address} port ${port} cannot be listened on (${why})`;
+}
+
+/** The same, the system's code alone (EADDRINUSE), for who says it in the person's language. */
+export function listenErrorNow(address: string, port: number): Promise<string | null> {
   return new Promise((resolve) => {
     const server = createServer();
-    server.once("error", (err) =>
-      resolve(
-        `${address} port ${port} cannot be listened on (${(err as NodeJS.ErrnoException).code ?? err.message})`,
-      ),
-    );
+    server.once("error", (err) => resolve((err as NodeJS.ErrnoException).code ?? err.message));
     server.listen(port, address, () => server.close(() => resolve(null)));
   });
 }

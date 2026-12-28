@@ -96,7 +96,7 @@ export interface AntigravityHookDeps {
   exchange: Exchange;
   /** Unused by this host's hook (no hint at a session's start); kept for one shape of deps. */
   command?: string;
-  /** As the Claude Code hook's; this host shows its person nothing, so the session's part alone. */
+  /** As the Claude Code hook's; here its `window`, for this host shows a userMessage to its person. */
   wasSeat?: HookDeps["wasSeat"];
 }
 
@@ -171,7 +171,7 @@ export async function runAntigravityHook(deps: AntigravityHookDeps): Promise<str
         const plan = { hello, requests: [{ op: "session.tell_was_seat" as const }] };
         const [reply] = await deps.exchange(plan, left());
         const tell = reply?.ok === true && (reply.result as { tell?: unknown } | null)?.tell;
-        return tell === true ? renderInject(was.session) : nothingFor(event);
+        return tell === true ? renderInject(was.window) : nothingFor(event);
       }
       const take = replies[1];
       if (take === undefined || !take.ok) return nothingFor(event);

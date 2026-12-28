@@ -18,6 +18,7 @@ export const en = {
   how_key: " (with a join key)",
   how_checked: " (approved with a check code on one of your devices)",
   how_paired: " (with the pairing code of your account)",
+  how_restored: " (as the hub was restored from a backup, on that computer)",
   pair_used:
     "{account} joined with the pairing code you gave, on {device}, check code {code}: ask them whether it is the one their computer shows (batolin device list there). If it is not, somebody else has the account: remove it at once (batolin hub user remove {name}), then add them anew (batolin hub user add {name}, which says so if that name cannot be used again)",
   key_added: "a confirm key was registered for your device {device}{by}",
@@ -41,6 +42,8 @@ export const en = {
   user_removed: "the account {account} was removed from this hub{by}",
   user_left:
     "the hub's administrator removed the account {account}: it no longer takes part in {lines}",
+  left_yours: "{account} left your line {line}",
+  taken_off: "{account} took you off the line {line}",
   line_removed: "the line {line} was removed (confirmed on your device {device})",
   invite_waiting:
     "{account} invites you to the line {line}: batolin invite accept {line}, or batolin invite decline {line}",
@@ -60,6 +63,8 @@ export const en = {
   not_you_cloud: "if this was not you, check your passkeys and devices on the cloud's pages",
   starting: "batolin is still starting; {n} seconds more at most",
   starting_waits: "batolin is still starting; waiting for it, {n} seconds more at most",
+  hub_superseded:
+    "another hub of your network runs, made with your hub's key: certificate {code}, at {origin}, since {time} by its own word. Your hub goes on as it was. On its computer, batolin hub superseded asks whether the other is one you restored; if not, somebody has a backup of your hub",
 } as const satisfies Record<string, English>;
 
 export const zh: Chinese<typeof en> = {
@@ -75,6 +80,7 @@ export const zh: Chinese<typeof en> = {
   how_key: ["2f2e0c02", "（用入网密钥）"],
   how_checked: ["22f40c11", "（在你的一台电脑上比对核对码之后批准的）"],
   how_paired: ["690ec17d", "（用你账号的配对码）"],
+  how_restored: ["2b51175f", "（在它上面从备份恢复中枢时登记的）"],
   pair_used: [
     "5a718584",
     "{account} 用你给的配对码加入了，电脑是 {device}，核对码 {code}。问一下对方，那台电脑显示的是不是这个（在那边执行 batolin device list）。不是的话，就是别人占了这个账号：马上删掉它（batolin hub user remove {name}），再重新添加对方（batolin hub user add {name}；这个名字不能再用的话，它会说明）",
@@ -105,6 +111,8 @@ export const zh: Chinese<typeof en> = {
   ],
   user_removed: ["b8a56eaf", "账号 {account} 从这个中枢上删掉了{by}"],
   user_left: ["cc15c6e2", "中枢的管理员删掉了账号 {account}：它不再参加这些 line：{lines}"],
+  left_yours: ["66dca2ef", "{account} 退出了你的 line {line}"],
+  taken_off: ["f0489e83", "{account} 把你从 line {line} 上移除了"],
   line_removed: ["e1afefd6", "line {line} 被删除了（在你的电脑 {device} 上确认的）"],
   invite_waiting: [
     "a6ad62e0",
@@ -136,6 +144,10 @@ export const zh: Chinese<typeof en> = {
   not_you_cloud: ["40651cc6", "不是你做的话：到云端的页面上看看你的通行密钥和电脑"],
   starting: ["924149d1", "batolin 还在启动，最多再等 {n} 秒"],
   starting_waits: ["08f4c99d", "batolin 还在启动，最多再等 {n} 秒"],
+  hub_superseded: [
+    "10d71d69",
+    "你的网络里有另一个中枢在运行，是用你的中枢的钥匙做的：证书 {code}，在 {origin}，它自己说是 {time} 开始的。你的中枢照常工作。到中枢那台电脑上执行 batolin hub superseded，回答那一个是不是你恢复的；不是的话，就是有人手里有你的中枢的备份",
+  ],
 };
 
 export const noticeWords = (language: Language) => speaker(en, zh, language);

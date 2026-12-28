@@ -13,6 +13,9 @@ import { main } from "../src/cli/main.ts";
 import { assertNotRoot } from "./helpers.ts";
 import { world } from "./world.ts";
 
+// Times in sentences are this computer's (4.13).
+process.env["TZ"] = "UTC";
+
 assertNotRoot();
 
 async function cli(argv: string[], env: NodeJS.ProcessEnv, input = "") {
@@ -113,7 +116,7 @@ describe("batolin line describe and line show", () => {
     assert.equal(set.code, EXIT.ok, set.stderr);
     assert.match(
       set.stdout,
-      /^line: default\nname: "Tools"\nabout: "The team's tools\."\nlast changed: \S+\neveryone who takes part/,
+      /^line: default\nname: "Tools"\nabout: "The team's tools\."\nlast changed: \d{4}-\d\d-\d\d \d\d:\d\d\neveryone who takes part/,
     );
     const shown = await cli(["line", "show", "default"], env);
     assert.match(shown.stdout, /\nname: "Tools"\n(?:.*\n)*on the hub: no[^\n]*\nseats here: 2\n/);
@@ -145,7 +148,7 @@ describe("batolin line describe and line show", () => {
   it("not on the hub yet: said; where they were changed", () => {
     const w = { title: "Tools", about: null, by: "box", at: "2026-12-26T10:00:00Z", pending: true };
     assert.deepEqual(wordsText(w), [
-      ...['name: "Tools"', "about: -", 'last changed: 2026-12-26T10:00:00Z on "box"'],
+      ...['name: "Tools"', "about: -", 'last changed: 2026-12-26 10:00 on "box"'],
       "not on the hub yet: other computers do not see them",
     ]);
   });

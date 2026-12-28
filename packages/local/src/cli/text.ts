@@ -6,6 +6,7 @@ import type { Client, LineChoice } from "../client.ts";
 import { SANDBOX_COVERS } from "../local/sandbox-cover.ts";
 import { seen } from "../seen.ts";
 import { UsageError } from "./command.ts";
+import { localTime } from "./person-time.ts";
 import { visible } from "./picker.ts";
 import type { Language } from "./words/catalogue.ts";
 import { sharedWords } from "./words/shared.ts";
@@ -169,13 +170,11 @@ export function waitingForSession(
   if (typeof launcher !== "object" || launcher === null) return null;
   const l = launcher as Record<string, unknown>;
   if (l["code"] !== "waiting_for_session") return null;
-  const [session, since, next] = [l["session_id"], l["since"], l["next_at"]].map((v) =>
-    typeof v === "string" ? visible(v) : "?",
-  );
+  const session = typeof l["session_id"] === "string" ? visible(l["session_id"]) : "?";
   return sharedWords(language)("waits_session", {
-    since: since as string,
-    session: session as string,
-    next: next as string,
+    since: localTime(l["since"]),
+    session,
+    next: localTime(l["next_at"]),
     seat,
     line,
   });
@@ -195,7 +194,7 @@ export function turnStopped(
   const error = TURN_ERRORS.find((e) => e === a["error"]) ?? "unknown";
   return {
     error,
-    since: visible(a["since"]),
+    since: localTime(a["since"]),
     text: sharedWords(language)(`turn_${error}`),
   };
 }
@@ -207,15 +206,28 @@ const SIGN_IN_SAID = [
   "opencode_account",
 ] as const;
 
-/** OpenCode's sentence that names a server, in the reader's language; null for any other. */
-function inServerWords(message: unknown, say: ReturnType<typeof sharedWords>): string | null {
-  const [before = "", after = ""] = sharedWords("en")("opencode_server", { server: "\n" }).split(
-    "\n",
-  );
-  if (typeof message !== "string" || !message.startsWith(before) || !message.endsWith(after))
-    return null;
-  const server = message.slice(before.length, message.length - after.length);
-  return server === "" ? null : say("opencode_server", { server: visible(server) });
+/**
+ * An adapter's sentence that names one thing, once or more (OpenCode's server, a seat's directory or
+ * program), in the reader's language, what it names as it is; null for any other.
+ */
+function naming(message: unknown, language: Language): string | null {
+  if (typeof message !== "string") return null;
+  const [say, english] = [sharedWords(language), sharedWords("en")];
+  for (const filled of [
+    (w: typeof say, server: string) => w("opencode_server", { server }),
+    (w: typeof say, dir: string) => w("no_directory", { dir }),
+    (w: typeof say, exe: string) => w("program_not_there", { exe }),
+    (w: typeof say, exe: string) => w("program_does_not_run", { exe }),
+  ]) {
+    const parts = filled(english, "\n").split("\n");
+    const before = parts[0] ?? "";
+    // As long as what the sentence's own words leave, shared by the places it is named in.
+    const length = (message.length - parts.join("").length) / (parts.length - 1);
+    if (!Number.isInteger(length) || length <= 0) continue;
+    const named = message.slice(before.length, before.length + length);
+    if (filled(english, named) === message) return filled(say, visible(named));
+  }
+  return null;
 }
 
 /** A seat whose host's program was not found here (4.14 `no_adapter`); null for any other account. */
@@ -249,14 +261,14 @@ export function startFailure(
   const known = SIGN_IN_SAID.find((k) => l["message"] === english(k));
   const why = [
     said(l["reason"]) ?? say("no_code"),
-    known === undefined ? (inServerWords(l["message"], say) ?? said(l["message"])) : say(known),
+    known === undefined ? (naming(l["message"], language) ?? said(l["message"])) : say(known),
   ]
     .filter((x) => x !== null)
     .join(": ");
-  const its = { at: visible(l["at"]), why, command: `batolin seat clear ${seat} --line ${line}` };
+  const its = { at: localTime(l["at"]), why, command: `batolin seat clear ${seat} --line ${line}` };
   switch (l["code"]) {
     case "backoff":
-      return say("start_backoff", { ...its, time: visible(String(l["until"])) });
+      return say("start_backoff", { ...its, time: localTime(l["until"]) });
     case "too_many_restarts":
       return say("start_restarts", {
         ...its,

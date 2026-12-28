@@ -58,7 +58,7 @@ describe("notices, by deployment", () => {
 
 /** Standard output and error of a command, run as a person runs it; its exit code checked. */
 async function said(c: Computer, argv: string[], code: number = EXIT.ok): Promise<string> {
-  const r = await c.cli(argv);
+  const r = await c.cli(argv, { terminal: true });
   assert.equal(r.code, code, `${argv.join(" ")}: ${r.stdout}${r.stderr}`);
   return r.stdout + r.stderr;
 }
@@ -81,7 +81,7 @@ describe("a LAN hub's commands say the hub (5.11)", () => {
       "--listen",
       `127.0.0.1:${port}`,
       "--admin",
-      "julian",
+      "joseph",
       "--passphrase-file",
       box.passFile,
       "--same-user",
@@ -99,7 +99,7 @@ describe("a LAN hub's commands say the hub (5.11)", () => {
         "--lan",
         `127.0.0.1:${port}`,
         "--account",
-        "lan:julian",
+        "lan:joseph",
         "--name",
         "laptop",
         "--passphrase-file",

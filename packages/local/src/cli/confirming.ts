@@ -26,16 +26,24 @@ import { confirmPage, confirmSummary } from "./confirm-page.ts";
 import { viaHub } from "./hub-connection.ts";
 import { askPassphrase, keyTrouble } from "./passphrase.ts";
 import { visible } from "./picker.ts";
-import type { Submitted } from "./proposal-wait.ts";
+import {
+  type About,
+  type Submitted,
+  type TakesPart,
+  takesPartIn,
+  voided,
+} from "./proposal-wait.ts";
 import { isSession } from "./setup-run.ts";
+import { CONFIRM_HANG, note } from "./window-lines.ts";
 import type { Language } from "./words/catalogue.ts";
 import { confirmWords } from "./words/confirm.ts";
 
 /** An operation forwarded to the hub through cloud.control; its result. */
-export type Control = (
-  op: string,
-  params?: Record<string, unknown>,
-) => Promise<Record<string, unknown>>;
+export interface Control {
+  (op: string, params?: Record<string, unknown>): Promise<Record<string, unknown>>;
+  /** Whether this computer takes part in a line; absent, it is taken not to. */
+  takesPart?: TakesPart;
+}
 
 export interface LanDevice {
   /** The directory of the registration it is there by, its confirm key in it (registrations.ts). */
@@ -85,6 +93,7 @@ export async function lanDevice(
       string,
       unknown
     >;
+  control.takesPart = (line) => takesPartIn(client, line, ctx.signal);
   return {
     dir,
     networkId: cloud.file.network_id,
@@ -140,6 +149,8 @@ export async function pendingContent(
       message: say("other_content", { id: visible(id) }),
     });
   }
+  const over = await voided(shown, about(id, content), language, partOf(control));
+  if (over !== null) throw over;
   if (shown["state"] !== "pending") {
     throw new RequestError({
       code: "not_found",
@@ -148,6 +159,19 @@ export async function pendingContent(
   }
   return content;
 }
+
+/** What proposal `id` is for, by its content. */
+function about(id: string, content: Record<string, unknown>): About {
+  const { bind, name, line } = (content["params"] ?? {}) as Record<string, unknown>;
+  const who = bind ?? name;
+  return {
+    ...{ id, kind: String(content["kind"]) },
+    ...(typeof who === "string" ? { who } : {}),
+    ...(typeof line === "string" ? { line } : {}),
+  };
+}
+
+const partOf = (control: Control): TakesPart => control.takesPart ?? (async () => false);
 
 /**
  * Confirms or rejects proposal `id` whose `content` was just shown: the passphrase asked (or
@@ -173,7 +197,7 @@ export async function decide(
   // Said again right before the passphrase: a long page cannot push it off the screen.
   const say = confirmWords(o.language);
   const summary = confirmSummary(o.content, o.language);
-  ctx.stderr.write(`${say(`to_${o.kind}`, { summary })}\n`);
+  await note(ctx, say(`to_${o.kind}`, { summary }));
   const passphrase = o.passphrase
     ? await o.passphrase()
     : await askPassphrase(ctx, {
@@ -216,7 +240,23 @@ export async function decideWith(
     }
     throw e;
   }
-  return answerChallenge(d, { id, kind, hash, key, language });
+  const over = async () => {
+    // Void while the passphrase was typed: whether because another did the same is asked.
+    const now = await d.control("proposal.show", { proposal_id: id }).catch(() => null);
+    const why =
+      now === null ? null : await voided(now, about(id, content), language, partOf(d.control));
+    if (why !== null) throw why;
+  };
+  let answer: Record<string, unknown>;
+  try {
+    answer = await answerChallenge(d, { id, kind, hash, key, language });
+  } catch (err) {
+    const { code } = err instanceof RequestError ? err : { code: "" };
+    if (code === "not_found" || code === "not_allowed") await over();
+    throw err;
+  }
+  if (answer["state"] === "not_pending") await over();
+  return answer;
 }
 
 /**
@@ -303,7 +343,7 @@ export async function confirmHere(
     // (proposal.list is for operators, which a session is not).
     const about = clock(Date.now() + SUBMISSION_MAX_S * 1000);
     const who = whoConfirms(o.submitted.confirm_by ?? null, hint, language);
-    ctx.stderr.write(`${say("no_terminal_left", { who, time: about })}\n`);
+    await note(ctx, say("no_terminal_left", { who, time: about }));
     return "left";
   }
   const d = await lanDevice(ctx, o.command, language);
@@ -316,14 +356,15 @@ export async function confirmHere(
     !Array.isArray(listed) ||
     !listed.some((p) => p?.proposal_id === id && p.may_confirm === true)
   ) {
-    ctx.stderr.write(
-      `${whoConfirms(o.submitted.confirm_by ?? null, hint, language)}\n${say("waiting_for_it")}\n`,
+    await note(
+      ctx,
+      `${whoConfirms(o.submitted.confirm_by ?? null, hint, language)}\n${say("waiting_for_it")}`,
     );
     return "not_ours";
   }
   // The proposal just submitted, and of its kind: never another pending one (as batolin confirm).
   const content = await pendingContent(d.control, id, "confirm", language, o.kind);
-  ctx.stderr.write(`${confirmPage(content, language).join("\n")}\n`);
+  await note(ctx, confirmPage(content, language).join("\n"), CONFIRM_HANG);
   let choice: Choice = "confirm";
   const typed = o.ask !== null && o.passphraseFile === undefined;
   if (o.ask !== null && !typed) {
@@ -334,19 +375,18 @@ export async function confirmHere(
       choice = "leave";
     }
   }
-  const left = (): "leave" => {
+  const left = async (): Promise<"leave"> => {
     const expires = listed.find((p) => p?.proposal_id === id)?.expires_at;
     const its = { command: hint, reject: `batolin confirm --reject ${idArg}` };
-    ctx.stderr.write(
-      `${
-        typeof expires === "number" && Number.isFinite(expires)
-          ? say("left_until", { ...its, time: clock(expires) })
-          : say("left", its)
-      }\n`,
+    await note(
+      ctx,
+      typeof expires === "number" && Number.isFinite(expires)
+        ? say("left_until", { ...its, time: clock(expires) })
+        : say("left", its),
     );
     return "leave";
   };
-  if (choice === "leave") return left();
+  if (choice === "leave") return await left();
   let decided: Record<string, unknown> | null;
   try {
     decided = await decide(ctx, d, {
@@ -370,20 +410,21 @@ export async function confirmHere(
     // revocation of this device ends it, 5.10). Not a failure: the wait that follows tells
     // (device reset-key's confirmedWhenOffline, say).
     if (err instanceof RequestError && err.code === "offline" && err.details["sent"] === true) {
-      ctx.stderr.write(`${say("sent_lost")}\n`);
+      await note(ctx, say("sent_lost"));
       return "sent";
     }
     throw err;
   }
-  if (decided === null) return left();
+  if (decided === null) return await left();
   o.onAnswer?.(decided, content);
   const state = String(decided["state"]);
   // Confirmed here, another confirmation to come: only a hub.handover has one (its target's,
   // 5.11 confirm_by); pending after any other is not taken for done.
   if (state === "pending" && content["kind"] === "hub.handover") {
     const next = confirmByOf(decided["confirm_by"]);
-    ctx.stderr.write(
-      `${say("confirmed_then", { who: whoConfirms(next, "batolin hub accept", language) })}\n`,
+    await note(
+      ctx,
+      say("confirmed_then", { who: whoConfirms(next, "batolin hub accept", language) }),
     );
     return "pending";
   }

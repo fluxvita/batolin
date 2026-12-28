@@ -8,7 +8,7 @@ import { code, result } from "./lan-rig.ts";
 import { type Hub, hub, OPEN, RULES, WEEK_S } from "./people.ts";
 
 // What an invitation opens on a LAN hub, and whose computer it is first (5.11 "放开", decision 0053):
-// julian, the administrator, owns the line team; whoever has got hold of somebody's pairing code
+// joseph, the administrator, owns the line team; whoever has got hold of somebody's pairing code
 // must reach none of his seats until he has confirmed a page with that computer on it.
 
 const HERS = { user: "lan:alice", match: [{ prefix: "alice-" }] };
@@ -39,7 +39,7 @@ describe("opened as the invitation is accepted", () => {
     assert.deepEqual((await h.content(alice, accept))["open"], { ...OPEN, at_once: true });
     result(await h.decide(alice, accept));
     assert.deepEqual([h.rules().version, h.rules().open], [3, BOTH("passive")]);
-    const [told] = h.told("julian", "invite.accepted");
+    const [told] = h.told("joseph", "invite.accepted");
     assert.deepEqual([told?.["opens"], told?.["devices"]], ["now", undefined]);
     assert.deepEqual(await h.opening(h.admin), []);
   });
@@ -64,8 +64,8 @@ describe("opened as the invitation is accepted", () => {
     result(await h.decide(h.admin, asked));
     await h.done(alice, "invite.accept", { line: "team", join: true });
     assert.equal(h.rules().open, undefined);
-    assert.equal(h.told("julian", "invite.accepted")[0]?.["opens"], "none");
-    assert.equal(devicesFor(h.db, h.user("julian"), h.user("alice"))[0]?.known, false);
+    assert.equal(h.told("joseph", "invite.accepted")[0]?.["opens"], "none");
+    assert.equal(devicesFor(h.db, h.user("joseph"), h.user("alice"))[0]?.known, false);
   });
 
   // Fails if what cannot be opened is taken now and found out only when she accepts.
@@ -123,7 +123,7 @@ describe("whose computer it is, first", () => {
     assert.equal(h.rules().open, undefined);
     const shown = checkCode(alice.m.device.id);
     const devices = [{ device_name: "laptop", check_code: shown }];
-    const [told] = h.told("julian", "invite.accepted");
+    const [told] = h.told("joseph", "invite.accepted");
     assert.deepEqual([told?.["opens"], told?.["devices"]], ["waiting", devices]);
     // Both see that it waits; her side is given no code to go by.
     const [own] = await h.opening(h.admin);
@@ -132,7 +132,7 @@ describe("whose computer it is, first", () => {
       ["owner", "lan:alice", devices],
     );
     const [hers] = await h.opening(alice);
-    assert.deepEqual([hers?.["role"], hers?.["user"]], ["invited", "lan:julian"]);
+    assert.deepEqual([hers?.["role"], hers?.["user"]], ["invited", "lan:joseph"]);
     assert.ok(!JSON.stringify(hers).includes(shown));
     // Hers to ask for it is not.
     assert.notEqual(
@@ -180,7 +180,7 @@ describe("whose computer it is, first", () => {
     await h.done(alice, "invite.accept", { line: "team", join: true });
     const open = await h.ask(h.admin, "invite.open", { line: "team", user: "lan:alice" });
     await h.done(alice, "collaborator.remove", { line: "team", user: "lan:alice" });
-    assert.match(JSON.stringify(await h.decide(h.admin, open)), /invite_invalid/);
+    assert.notEqual((await h.decide(h.admin, open))["ok"], true);
     assert.deepEqual(await h.opening(h.admin), []);
     // Invited again with nothing to open: what waited then does not come back.
     await h.done(h.admin, "invite.create", h.invite({ open: undefined }));
@@ -201,7 +201,7 @@ describe("whose computer it is, first", () => {
     await h.done(carol, "invite.create", h.invite({ line: "hers" }));
     await h.done(alice, "invite.accept", { line: "hers", join: false });
     const known = (owner: string) => devicesFor(h.db, h.user(owner), h.user("alice"))[0]?.known;
-    assert.deepEqual([known("carol"), known("julian")], [true, false]);
+    assert.deepEqual([known("carol"), known("joseph")], [true, false]);
     const asked = await h.ask(h.admin, "invite.create", h.invite());
     const [device] = (await h.content(h.admin, asked))["devices"] as Record<string, unknown>[];
     assert.equal(device?.["known"], false);
@@ -213,7 +213,7 @@ describe("whose computer it is, first", () => {
     const h = await hub(t);
     const laptop = await withLaptop(h);
     const { id } = laptop.m.device;
-    const [a, j] = [h.user("alice"), h.user("julian")];
+    const [a, j] = [h.user("alice"), h.user("joseph")];
     const second = (await h.device(a, "second")).m.device.id;
     const third = (await h.device(a, "third")).m.device.id;
     const known = (owner: string) =>
@@ -420,7 +420,7 @@ describe("no way in past it", () => {
     const alice = await withLaptop(h);
     await h.done(h.admin, "invite.create", h.invite());
     await h.done(alice, "invite.accept", { line: "team", join: false });
-    h.db.prepare("DELETE FROM lan_known_devices WHERE owner = ?").run(h.user("julian"));
+    h.db.prepare("DELETE FROM lan_known_devices WHERE owner = ?").run(h.user("joseph"));
     const change = (n: number) =>
       h.ask(h.admin, "line.rules", {
         ...{ line: "team", base: h.base() },

@@ -80,6 +80,8 @@ import { wildcardChecks } from "../doctor-wildcard.ts";
 import {
   endingLines,
   endingLineText,
+  leftLines,
+  leftLineText,
   stoppedRemovals,
   stoppedRemovalText,
   undeclaredSeats,
@@ -91,6 +93,7 @@ import { joinRefusedLine, joinsRefused } from "../joins-refused.ts";
 import { chosenLanguage, PASSED_OVER } from "../language.ts";
 import { otherPlugins } from "../loaded-plugins.ts";
 import { waitingOpeningLine, waitingOpenings } from "../opened.ts";
+import { localTime } from "../person-time.ts";
 import { visible } from "../picker.ts";
 import { blockedFinding, blockPasses } from "../reply-blocked.ts";
 import { isSession } from "../setup-run.ts";
@@ -277,7 +280,7 @@ export function builtinChecks(
           ? say("builtin_not_on_path")
           : say("builtin_exited", {
               code: String(b.last_exit ?? "?"),
-              time: b.next_start_at ?? "?",
+              time: localTime(b.next_start_at),
             });
     found.push({
       level,
@@ -301,14 +304,11 @@ function lanHost(origin: string | null): string {
   }
 }
 
-/** The cloud checks of 4.13 on local.status's cloud. */
-export function cloudChecks(language: Language, c: CloudStatus | undefined): Finding[] {
-  if (c === undefined || c.state === "none") return [];
-  const out: Finding[] = [];
+/** Why the hub or cloud does not take this device (5.10), or it cannot connect at all; or null. */
+export function connectsNoMore(language: Language, c: CloudStatus): Finding | null {
   const host = "cloud";
   const say = doctorWords(language);
-  const upstream = upstreamSaid(language, upstreamOf(c.mode));
-  const hub = c.origin ?? upstream;
+  const hub = c.origin ?? upstreamSaid(language, upstreamOf(c.mode));
   // How it joins again: a LAN hub's device with --lan <host>[:<port>] (7443 left out), a public
   // deployment's at its address.
   const command =
@@ -317,13 +317,55 @@ export function cloudChecks(language: Language, c: CloudStatus | undefined): Fin
       : `batolin device join ${hub}`;
   const problem = c.problem == null ? null : shown(c.problem);
   if (c.state === "unusable" || problem !== null) {
-    out.push({
+    return {
       level: "error",
       code: "cloud_unusable",
       host,
       message: say("key_unusable", { why: problem ?? say("unknown") }),
-    });
+    };
   }
+  if (c.state === "revoked") {
+    return {
+      level: "error",
+      code: "cloud_revoked",
+      host,
+      message: say("revoked", { hub, command }),
+    };
+  } else if (c.state === "reregister_required") {
+    return {
+      level: "error",
+      code: "cloud_reregister_required",
+      host,
+      message: say("reregister", { hub, command }),
+    };
+  } else if (c.state === "replaced") {
+    return {
+      level: "warning",
+      code: "cloud_replaced",
+      host,
+      message: say("replaced"),
+    };
+  } else if (c.state === "not_admitted") {
+    return {
+      level: "warning",
+      code: "cloud_not_admitted",
+      host,
+      message: say("not_admitted", { hub }),
+    };
+  }
+  return null;
+}
+
+/** The cloud checks of 4.13 on local.status's cloud. */
+export function cloudChecks(language: Language, c: CloudStatus | undefined): Finding[] {
+  if (c === undefined || c.state === "none") return [];
+  const out: Finding[] = [];
+  const host = "cloud";
+  const say = doctorWords(language);
+  const upstream = upstreamSaid(language, upstreamOf(c.mode));
+  const hub = c.origin ?? upstream;
+  const refused = connectsNoMore(language, c);
+  if (refused?.code === "cloud_unusable") out.push(refused);
   if (typeof c.leaving_problem === "string") {
     out.push({
       level: "error",
@@ -340,7 +382,7 @@ export function cloudChecks(language: Language, c: CloudStatus | undefined): Fin
     const when =
       r.next_at === null
         ? ours(say("next_connection"))
-        : say("at_time", { time: shown(r.next_at) });
+        : say("at_time", { time: localTime(r.next_at) });
     out.push({
       level: "warning",
       code: "name_not_registered",
@@ -354,35 +396,7 @@ export function cloudChecks(language: Language, c: CloudStatus | undefined): Fin
       }),
     });
   }
-  if (c.state === "revoked") {
-    out.push({
-      level: "error",
-      code: "cloud_revoked",
-      host,
-      message: say("revoked", { hub, command }),
-    });
-  } else if (c.state === "reregister_required") {
-    out.push({
-      level: "error",
-      code: "cloud_reregister_required",
-      host,
-      message: say("reregister", { hub, command }),
-    });
-  } else if (c.state === "replaced") {
-    out.push({
-      level: "warning",
-      code: "cloud_replaced",
-      host,
-      message: say("replaced"),
-    });
-  } else if (c.state === "not_admitted") {
-    out.push({
-      level: "warning",
-      code: "cloud_not_admitted",
-      host,
-      message: say("not_admitted", { hub }),
-    });
-  }
+  if (refused !== null && refused.code !== "cloud_unusable") out.push(refused);
   const skew = c.skew_ms ?? null;
   if (skew !== null && Math.abs(skew) > 30_000) {
     const seconds = String(Math.round(Math.abs(skew) / 1000));
@@ -606,7 +620,7 @@ export function seatChecks(
         message: say("batches_full", {
           ...{ where, fix },
           batches: String(batches),
-          time: shown(since),
+          time: localTime(since),
         }),
       });
     }
@@ -937,7 +951,7 @@ export function lookupChecks(
         level: "info",
         code: "process_lookup_failed",
         host: "local",
-        message: say("lookup_over", { n: events.length, time: last.ts, why }),
+        message: say("lookup_over", { n: events.length, time: localTime(last.ts), why }),
       },
     ];
   }
@@ -946,7 +960,7 @@ export function lookupChecks(
       level: "warning",
       code: "process_lookup_failed",
       host: "local",
-      message: say("lookup_failed", { n: events.length, time: last.ts, why }),
+      message: say("lookup_failed", { n: events.length, time: localTime(last.ts), why }),
     },
   ];
 }
@@ -968,7 +982,7 @@ export function shortenedChecks(language: Language, events: readonly RunEvent[])
     const mute = left.endsWith(NO_BATOLIN);
     const text = {
       where: say("where", { seat: e.seat ?? "", line: e.line ?? "" }),
-      time: e.ts,
+      time: localTime(e.ts),
       // What the run log says after them, in English, is in the Chinese sentence itself.
       paths: shown(mute && language === "zh" ? left.slice(0, -NO_BATOLIN.length - 2) : left),
     };
@@ -1247,7 +1261,7 @@ export function doctorPage(
   return [
     say("data_dir", { dir: local.data_dir }),
     say("local_process", {
-      ...{ pid: String(local.pid), version: local.version, time: local.started_at },
+      ...{ pid: String(local.pid), version: local.version, time: localTime(local.started_at) },
     }),
     say("command_line", { version: VERSION }),
     // Unusable, it is among the findings below, as an error.
@@ -1269,7 +1283,7 @@ export function doctorPage(
     ...adapters.map((a) =>
       say(a.builtin ? "adapter_builtin" : "adapter", {
         adapter: a.version === null ? a.host : `${a.host} ${a.version}`,
-        time: a.online_since,
+        time: localTime(a.online_since),
       }),
     ),
     // The rules files' are listed above, with where they are.
@@ -1457,6 +1471,11 @@ export async function doctorReport(
       host: "local",
       message: endingLineText(e, language),
     });
+  }
+  // Another person's lines this user is no longer on, still here (5.0): nothing goes by itself.
+  for (const l of leftLines(local)) {
+    const message = leftLineText(l, language);
+    checks.push({ level: "info", code: "line_left", host: "local", message });
   }
   // A removal that stopped half-way (4.13): the line takes nothing meanwhile.
   for (const r of stoppedRemovals(local)) {
@@ -1766,6 +1785,13 @@ export async function doctorReport(
   // Everything found, by level within each kind of check (4.13): the cloud's, the built-in
   // adapters', the device key's, the rules files' and config.json's (rules.check), then the
   // rest above.
+  const onMachine = await hubMachineChecks(
+    language,
+    home,
+    local.configured_accounts,
+    undefined,
+    await isSession(ctx, null),
+  );
   const all: Check[] = [
     ...cloudChecks(language, cloud),
     ...lanCloudChecks(language, cloud as LanCloud | undefined, Date.now()),
@@ -1774,14 +1800,9 @@ export async function doctorReport(
       (local.adapters ?? []) as { host: string; skip_permission_modes?: string[] }[],
       language,
     ),
-    ...(await hubMachineChecks(
-      language,
-      home,
-      local.configured_accounts,
-      undefined,
-      await isSession(ctx, null),
-    )),
-    ...(await twice),
+    ...onMachine,
+    // The hub here has seen the other, and says more of it.
+    ...(onMachine.some((f) => f.code === "hub_superseded") ? [] : await twice),
     ...builtinChecks(language, builtins, local.declared_hosts ?? [], (host) =>
       goneHost(home, host),
     ),

@@ -44,6 +44,7 @@ export const DEVICE_PROPOSAL_KINDS: readonly string[] = [
   "user.reset",
   "user.remove",
   "hub.handover",
+  "hub.rekey",
   "invite.revoke",
   "invite.accept",
   "invite.open",

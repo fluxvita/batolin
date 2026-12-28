@@ -420,7 +420,8 @@ describe("what the step draws", () => {
   // compared and copied whole), if what a command said is not set apart by an empty line, or if the
   // default line's change is said twice (0049).
   it("a command's own lines apart, nothing beside them", async (t) => {
-    const available = [{ line: "team" }];
+    // `line` is all that is read, here as in 0.4.1: what a later hub says beside it is no matter.
+    const available = [{ line: "team", view: "collaborator", prefix: "bob-", later: {} }];
     const r = rig(
       t,
       [
@@ -654,8 +655,8 @@ describe("two computers, start to end", () => {
     } as unknown as CommandContext;
     const approve = deviceApproveCommand({ ask: async () => true, passphrase: async () => PASS });
     const extra: Record<string, OptionValues> = {
-      "hub start": { listen, admin: "julian", "same-user": true },
-      "device join": { account: "lan:julian", name: "desk", timeout: "30" },
+      "hub start": { listen, admin: "joseph", "same-user": true },
+      "device join": { account: "lan:joseph", name: "desk", timeout: "30" },
     };
     const run: SeveralDeps["run"] = async (x, command, values, positionals) => {
       const cmd = command.name === "device approve" ? approve : command;

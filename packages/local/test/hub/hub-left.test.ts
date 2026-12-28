@@ -77,7 +77,7 @@ function hubHome(t: TestContext, cloud?: Partial<CloudFile> | "none") {
   const me = deviceKey(home).thumbprint;
   const s = openLanStores(dir);
   initNetwork(s.control, {
-    admin: "julian",
+    admin: "joseph",
     device: { id: me, name: "box", confirmKey: confirmJwk() },
   });
   s.relay.close();

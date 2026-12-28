@@ -1343,6 +1343,14 @@ export function renderConstellationCosmos(ctx) {
     ig.append(hitPath);
 
     // 4c. Island Interior (glowing seat arcs + non-color geometric state cues)
+    const effVpW = rawVpW > 0 ? rawVpW : vpW;
+    const effVpH = rawVpH > 0 ? rawVpH : vpH;
+    const cosmosSvgScale = Math.min(
+      effVpW / Math.max(1, lay.width),
+      effVpH / Math.max(1, lay.height),
+    );
+    const glyphScale =
+      cosmosSvgScale > 0 && cosmosSvgScale < 1 ? Math.min(1.85, 1 / cosmosSvgScale) : 1;
     const contentGroup = svgEl(doc, "g", { class: "c-isl-content" });
     const {
       coreY,
@@ -1369,6 +1377,7 @@ export function renderConstellationCosmos(ctx) {
       hasBadge,
       failedCount,
       blockedOnlyCount,
+      glyphScale,
       canEditProj: isl.canEdit !== false && typeof ctx.onEditProject === "function",
       onQuickDispatchLine: ctx.onQuickDispatchLine,
       ...(ctx.onEditProject === undefined ? {} : { onEditProject: ctx.onEditProject }),

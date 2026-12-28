@@ -31,6 +31,15 @@ import { describeProblem } from "../src/protocol/description.ts";
 import { uiAssets } from "../src/ui/assets.ts";
 import type { ForYou } from "../src/ui/board.ts";
 import {
+  backfillLineState,
+  bumpLineMessagesRev,
+  bumpLineObjectsRev,
+  createAppSeatFormOptions,
+  ensureLineSnapshot,
+  type LineSnapshot,
+  rebuildAllLineThreads,
+} from "../src/ui/page/app.js";
+import {
   call,
   STORAGE_KEY,
   serviceWorkersPresent,
@@ -46,9 +55,11 @@ import {
   accountEnvPayload,
   buildPersonPublishParams,
   CANNOT_ANSWER_WARNING,
+  canDropQueueStage,
   canShowSeatConversation,
   collectAccountHostOptions,
   DELIVER_NOW_NOTE,
+  describeQueueDropReply,
   describeReplyBlocked,
   extractHandedLogRecord,
   extractRejectedLogRecord,
@@ -57,11 +68,16 @@ import {
   formatDeliveryLimitNotice,
   formatForeignSeatNote,
   formatPersonPublishError,
+  formatQueueAge,
+  formatQueueBeginning,
+  formatQueueSender,
   formatRejectedReason,
   getTurnEndedForSeat,
   handleBoardEnded,
   hasArrivedReplyToMessage,
   hasVersionChanged,
+  isCanonicalMessageUlid,
+  isDroppedByPersonRecord,
   isSendingUnavailableError,
   isSingleAccountHost,
   PERMISSION_WAIT_NOTE,
@@ -69,6 +85,7 @@ import {
   parseMsgSentResult,
   parseSeatEnterResult,
   parseUiInfo,
+  QUEUE_DROP_UNSUPPORTED_NOTE,
   RELAYED_SENT_MESSAGE,
   RELAYED_TAKEN_MESSAGE,
   RELAYED_WAITING_MESSAGE,
@@ -183,7 +200,11 @@ import {
 import { joinBlocker, pruneOverlayDedupeKeys } from "../src/ui/page/overlay.js";
 import { renderTerritoryCanvas } from "../src/ui/page/overview.js";
 import { createPopoversController } from "../src/ui/page/popovers.js";
-import { createSeatDrawerController } from "../src/ui/page/seat-drawer.js";
+import {
+  createSeatDrawerController,
+  NO_TRANSCRIPT_HOST_NOTE,
+  TX_STREAM_THROTTLE_MS,
+} from "../src/ui/page/seat-drawer.js";
 import {
   buildSeatAddParams,
   buildTerminalAddCommand,
@@ -13038,6 +13059,338 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     }
   });
 
+  it("caches SVG DOM without renderRev, refreshes live callbacks, avoids mousemove reflows, and drags in place", () => {
+    const dom = installFakeDom([
+      "territory-viewport",
+      "territory-graph",
+      "canvas-minimap",
+      "canvas-tooltip",
+      "canvas-meta",
+      "account-rail",
+      "line-badges",
+      "attention-swimlane",
+      "canvas-stage",
+      "ctrl-clear-focus",
+      "ctrl-reset-pos",
+    ]);
+    const prevRaf = (globalThis as Record<string, unknown>)["requestAnimationFrame"];
+    delete (globalThis as Record<string, unknown>)["requestAnimationFrame"];
+    try {
+      const winListeners: Record<string, ((ev: unknown) => void)[]> = {};
+      const win = (globalThis as Record<string, unknown>)["window"] as Record<string, unknown>;
+      win["addEventListener"] = (ev: string, fn: (e: unknown) => void) => {
+        winListeners[ev] ??= [];
+        winListeners[ev].push(fn);
+      };
+      win["removeEventListener"] = (ev: string, fn: (e: unknown) => void) => {
+        winListeners[ev] = (winListeners[ev] ?? []).filter((f) => f !== fn);
+      };
+      const tvp = dom.el("territory-viewport") as unknown as Record<string, unknown>;
+      tvp["clientWidth"] = 1280;
+      tvp["clientHeight"] = 720;
+      let vpRectReads = 0;
+      tvp["getBoundingClientRect"] = () => {
+        vpRectReads += 1;
+        return { left: 0, top: 0, width: 1280, height: 720 };
+      };
+
+      const graph = dom.el("territory-graph");
+      let graphReplaces = 0;
+      const origGraphReplace = graph.replaceChildren.bind(graph);
+      graph.replaceChildren = (...ns) => {
+        graphReplaces += 1;
+        origGraphReplace(...ns);
+      };
+
+      const tip = dom.el("canvas-tooltip");
+      let tipReplaces = 0;
+      const origTipReplace = tip.replaceChildren.bind(tip);
+      tip.replaceChildren = (...ns) => {
+        tipReplaces += 1;
+        origTipReplace(...ns);
+      };
+
+      const objs = new Map<string, Record<string, unknown>>([
+        ["hub", { seat: "hub", user: "alice", host: "claude-code", state: "idle", instance: "i0" }],
+        ["api", { seat: "api", user: "alice", host: "codex", state: "working", instance: "i1" }],
+        ["ui", { seat: "ui", user: "alice", host: "claude-code", state: "idle", instance: "i2" }],
+      ]);
+      const nodeOffsets = new Map<string, { dx: number; dy: number }>();
+      const clickedByFirst: string[] = [];
+      const clickedBySecond: string[] = [];
+      let offsetsCommitted = 0;
+
+      const renderWith = (
+        onSelect: (seat: string) => void,
+        localAccounts: readonly Record<string, unknown>[] = [],
+        extra: {
+          messages?: Map<string, Record<string, unknown>>;
+          threads?: Map<string, unknown>;
+          highlightedThread?: string | null;
+        } = {},
+      ) =>
+        renderTerritoryCanvas({
+          doc: dom.doc as never,
+          viewportEl: tvp as never,
+          graphHost: graph as never,
+          minimapEl: dom.el("canvas-minimap") as never,
+          tooltipEl: tip as never,
+          metaEl: dom.el("canvas-meta") as never,
+          accountRailEl: dom.el("account-rail") as never,
+          lineBadgesEl: dom.el("line-badges") as never,
+          swimlaneEl: dom.el("attention-swimlane") as never,
+          stageEl: dom.el("canvas-stage") as never,
+          clearFocusBtn: dom.el("ctrl-clear-focus") as never,
+          resetPosBtn: dom.el("ctrl-reset-pos") as never,
+          objects: objs,
+          line: "my-fleet",
+          rules: { version: 2, star: { hub: "hub" } },
+          messages: (extra.messages ?? new Map()) as never,
+          threads: (extra.threads ?? new Map()) as never,
+          seenPairs: new Set(),
+          localDevice: "desktop",
+          me: "alice",
+          localAccounts,
+          lens: "flow",
+          permActor: "__person__",
+          permDryVerdict: null,
+          showRules: true,
+          activeOnly: false,
+          selectedSeat: null,
+          selectedNodes: new Set(),
+          highlightedThread: extra.highlightedThread ?? null,
+          highlightAccount: null,
+          expandedPools: new Set(),
+          collabVisibility: new Map(),
+          nodeOffsets,
+          getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
+          onPanToSvg: () => {},
+          onInteractionChange: () => {},
+          onOffsetsChanged: () => {
+            offsetsCommitted += 1;
+          },
+          onSelectSeat: onSelect,
+          onClickOperator: () => {},
+          onSelectPermActor: () => {},
+          onInspectAirlock: () => {},
+          onToggleNodeSelect: () => {},
+          onPortConnect: () => {},
+          onTogglePool: () => {},
+          onToggleCollabVis: () => {},
+          onHoverAccount: () => {},
+          onClickAccount: () => {},
+        });
+
+      // 1. Intrinsic render cache hits WITHOUT renderRev and delegates to latest callback closures
+      renderWith((s) => clickedByFirst.push(s));
+      assert.equal(graphReplaces, 1);
+      const svg1 = graph.children[0];
+      assert.ok(svg1 !== undefined);
+
+      dom.el("line-badges").replaceChildren();
+      renderWith(
+        (s) => clickedBySecond.push(s),
+        [
+          {
+            host: "claude-code",
+            config_dir: "/Users/alice/.claude-work",
+            account_label: "claude-work",
+            quota: {
+              state: "known",
+              level: "ok",
+              observed_at: "2026-12-27T10:00:00Z",
+              windows: [{ name: "5h", used_percent: 42, resets_at: "2026-12-27T12:00:00Z" }],
+            },
+          },
+        ],
+      );
+      assert.equal(
+        graphReplaces,
+        1,
+        "identical board inputs and async account-rail refreshes must hit TERRITORY_RENDER_CACHE without renderRev",
+      );
+      assert.equal(graph.children[0], svg1);
+      assert.ok(
+        dom.el("line-badges").children.length >= 1,
+        "cache hit must restore topology line badges after app.js resets #line-badges",
+      );
+
+      const apiNode = dom.findAll(graph, (n) => n.attrs["data-seat"] === "api")[0];
+      assert.ok(apiNode !== undefined);
+      apiNode.listeners["pointerdown"]?.[0]?.({
+        button: 0,
+        clientX: 200,
+        clientY: 200,
+        target: null,
+        stopPropagation: () => {},
+        preventDefault: () => {},
+      } as never);
+      for (const fn of [...(winListeners["pointerup"] ?? [])]) {
+        fn({ button: 0, clientX: 200, clientY: 200, shiftKey: false });
+      }
+      assert.deepEqual(clickedByFirst, []);
+      assert.deepEqual(
+        clickedBySecond,
+        ["api"],
+        "cached SVG must invoke the latest onSelectSeat closure",
+      );
+
+      // 2. 60 consecutive mousemove events measure viewport rect at most once and position via translate3d
+      vpRectReads = 0;
+      tipReplaces = 0;
+      for (let step = 0; step < 60; step++) {
+        apiNode.listeners["mousemove"]?.[0]?.({
+          clientX: 120 + step,
+          clientY: 160,
+        } as never);
+      }
+      assert.equal(tip.hidden, false);
+      assert.ok(
+        vpRectReads <= 1,
+        `expected <= 1 getBoundingClientRect read across 60 mousemoves, got ${vpRectReads}`,
+      );
+      assert.ok(
+        tipReplaces <= 1,
+        `expected <= 1 tooltip replaceChildren across 60 mousemoves, got ${tipReplaces}`,
+      );
+      assert.ok(
+        String(tip.style["transform"] ?? "").startsWith("translate3d("),
+        `expected translate3d tooltip transform, got ${String(tip.style["transform"])}`,
+      );
+
+      // 3. Dragging across 12 pointermove frames translates <g> in place with 0 SVG replacements until drop
+      (svg1 as unknown as Record<string, unknown>)["getBoundingClientRect"] = () => ({
+        left: 0,
+        top: 0,
+        width: Number(svg1.attrs["width"]),
+        height: Number(svg1.attrs["height"]),
+      });
+      const replacesBeforeDrag = graphReplaces;
+      apiNode.listeners["pointerdown"]?.[0]?.({
+        button: 0,
+        clientX: 200,
+        clientY: 200,
+        target: null,
+        stopPropagation: () => {},
+        preventDefault: () => {},
+      } as never);
+      for (let step = 1; step <= 12; step++) {
+        for (const fn of [...(winListeners["pointermove"] ?? [])]) {
+          fn({ clientX: 200 + step * 5, clientY: 200 + step * 3, altKey: true });
+        }
+      }
+      assert.equal(
+        graphReplaces,
+        replacesBeforeDrag,
+        "active pointermove frames must update transforms in place with zero SVG replacements",
+      );
+      assert.equal(apiNode.attrs["transform"], "translate(60 36)");
+
+      for (const fn of [...(winListeners["pointerup"] ?? [])]) {
+        fn({ button: 0, clientX: 260, clientY: 236, shiftKey: false });
+      }
+      assert.equal(offsetsCommitted, 1);
+      assert.deepEqual(nodeOffsets.get("api"), { dx: 60, dy: 36 });
+
+      // Follow-up draw after onOffsetsChanged hits the updated cache with zero extra SVG replacement
+      const replacesAfterDrop = graphReplaces;
+      renderWith((s) => clickedBySecond.push(s));
+      assert.equal(
+        graphReplaces,
+        replacesAfterDrop,
+        "post-drop draw() must hit updated render cache",
+      );
+
+      // 4. Real state mutation invalidates cache immediately even without renderRev
+      objs.set("ui", {
+        seat: "ui",
+        user: "alice",
+        host: "claude-code",
+        state: "blocked",
+        instance: "i2",
+      });
+      renderWith((s) => clickedBySecond.push(s));
+      assert.equal(
+        graphReplaces,
+        replacesAfterDrop + 1,
+        "state change must invalidate render cache",
+      );
+      const uiNode = dom.findAll(graph, (n) => n.attrs["data-seat"] === "ui")[0];
+      assert.ok((uiNode?.attrs["class"] ?? "").includes("st-blocked"));
+
+      // 5. Highlighted thread: a new participant joining via a non-seat topic subject (0 new flow edges)
+      //    invalidates the render cache and undims that seat immediately.
+      const topicMsgs = new Map<string, Record<string, unknown>>([
+        [
+          "m-topic-1",
+          {
+            id: "m-topic-1",
+            subject: "t.notes",
+            from: { kind: "seat", name: "hub" },
+            reply_to: null,
+            refs: [],
+            ts: "2026-12-28T01:00:00Z",
+            body: "Start topic discussion",
+          },
+        ],
+      ]);
+      renderWith((s) => clickedBySecond.push(s), [], {
+        messages: topicMsgs,
+        threads: buildThreads(topicMsgs.values() as never, objs),
+        highlightedThread: "m-topic-1",
+      });
+      const replacesWithHighlightedRoot = graphReplaces;
+      const apiBeforeJoin = dom.findAll(graph, (n) => n.attrs["data-seat"] === "api")[0];
+      assert.ok(
+        (apiBeforeJoin?.attrs["class"] ?? "").includes("is-dim"),
+        "non-participant @api starts dimmed when thread m-topic-1 is highlighted",
+      );
+
+      topicMsgs.set("m-topic-2", {
+        id: "m-topic-2",
+        subject: "t.notes",
+        from: { kind: "seat", name: "api" },
+        reply_to: "m-topic-1",
+        refs: [],
+        ts: "2026-12-28T01:00:05Z",
+        body: "Joining topic without adding a seat-to-seat flow edge",
+      });
+      const updatedThreads = buildThreads(topicMsgs.values() as never, objs);
+      assert.deepEqual(updatedThreads.get("m-topic-1")?.participants, ["hub", "api"]);
+
+      renderWith((s) => clickedBySecond.push(s), [], {
+        messages: topicMsgs,
+        threads: updatedThreads,
+        highlightedThread: "m-topic-1",
+      });
+      assert.equal(
+        graphReplaces,
+        replacesWithHighlightedRoot + 1,
+        "new participant in highlighted thread must invalidate cache even without a new flow edge",
+      );
+      const apiAfterJoin = dom.findAll(graph, (n) => n.attrs["data-seat"] === "api")[0];
+      const uiStillOut = dom.findAll(graph, (n) => n.attrs["data-seat"] === "ui")[0];
+      assert.equal(
+        (apiAfterJoin?.attrs["class"] ?? "").includes("is-dim"),
+        false,
+        "new participant @api must no longer be dimmed",
+      );
+      assert.ok(
+        (apiAfterJoin?.attrs["class"] ?? "").includes("is-hi"),
+        "new participant @api must be highlighted",
+      );
+      assert.ok(
+        (uiStillOut?.attrs["class"] ?? "").includes("is-dim"),
+        "non-participant @ui stays dimmed",
+      );
+    } finally {
+      if (prevRaf !== undefined) {
+        (globalThis as Record<string, unknown>)["requestAnimationFrame"] = prevRaf;
+      }
+      dom.restore();
+    }
+  });
+
   it("guards showOverlaySurface/hideOverlaySurface against same-frame rAF races and cancels active WAAPI animations", () => {
     const dom = installFakeDom(["test-surface", "test-backdrop"]);
     const g = globalThis as Record<string, unknown>;
@@ -13968,7 +14321,8 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     assert.ok(collabs !== null);
     assert.equal(collabs.badge, "Receives only");
     assert.ok(collabs.fullText.includes("other people take part in its line"));
-    assert.ok(collabs.fullText.includes('Set start.options.batolin_socket to "allow"'));
+    assert.ok(collabs.fullText.includes("It can answer again by itself once they have all left."));
+    assert.ok(collabs.fullText.includes('set start.options.batolin_socket to "allow"'));
 
     const pending = describeReplyBlocked("line_pending");
     assert.ok(pending !== null);
@@ -14530,6 +14884,269 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
       assert.equal(dom.el("composer-guard").hidden, false);
       assert.ok(subtreeText(dom.el("composer-guard")).includes("EACCES: bind /tmp/cx.sock"));
       assert.ok(subtreeText(dom.el("roster")).includes("Receives only"));
+    } finally {
+      dom.restore();
+    }
+  });
+
+  it("clips wide CJK seat.describe titles before host/primary icons, keeps reply_blocked card rows disjoint, and renders wide exclamation stems across 9-line overview", () => {
+    const dom = installFakeDom([
+      "territory-viewport",
+      "territory-graph",
+      "canvas-minimap",
+      "canvas-tooltip",
+      "canvas-meta",
+      "account-rail",
+      "line-badges",
+      "attention-swimlane",
+      "canvas-stage",
+      "ctrl-clear-focus",
+      "ctrl-reset-pos",
+      "cosmos-viewport",
+      "cosmos-stage",
+      "cosmos-tooltip",
+    ]);
+    try {
+      const objects = new Map<string, Record<string, unknown>>([
+        [
+          "hub-cjk",
+          {
+            seat: "hub-cjk",
+            state: "working",
+            host: "claude-code",
+            user: "alice",
+            instance: "1.0",
+            title:
+              "\u753b\u5e03\u7269\u7406\u4e0e\u672c\u673a\u5de5\u4f5c\u53f0\u603b\u63a7\u8c03\u5ea6\u4e2d\u5fc3",
+            title_by: "person",
+          },
+        ],
+        [
+          "cjk-no-ctx",
+          {
+            seat: "cjk-no-ctx",
+            state: "working",
+            host: "codex",
+            user: "alice",
+            instance: "1.1",
+            title: "\u753b\u5e03\u7269\u7406\u4e0e\u672c\u673a\u5de5\u4f5c\u53f0",
+            title_by: "person",
+            reply_blocked: "collaborators",
+          },
+        ],
+        [
+          "cjk-primary",
+          {
+            seat: "cjk-primary",
+            state: "idle",
+            host: "codex",
+            user: "alice",
+            instance: "1.2",
+            title: "\u753b\u5e03\u7269\u7406\u4e0e\u672c\u673a\u5de5\u4f5c\u53f0",
+            title_by: "person",
+            reply_blocked: "line_pending",
+            signals: {
+              context: { state: "known", used_percent: 78 },
+              activity: { last_tool: "apply_patch" },
+            },
+          },
+        ],
+        [
+          "latin-short",
+          {
+            seat: "latin-short",
+            state: "idle",
+            host: "claude-code",
+            user: "alice",
+            instance: "1.3",
+            title: "Web Console",
+            title_by: "person",
+          },
+        ],
+      ]);
+
+      renderTerritoryCanvas({
+        doc: (globalThis as Record<string, unknown>)["document"] as never,
+        viewportEl: dom.el("territory-viewport") as never,
+        graphHost: dom.el("territory-graph") as never,
+        minimapEl: dom.el("canvas-minimap") as never,
+        tooltipEl: dom.el("canvas-tooltip") as never,
+        metaEl: dom.el("canvas-meta") as never,
+        accountRailEl: dom.el("account-rail") as never,
+        lineBadgesEl: dom.el("line-badges") as never,
+        swimlaneEl: dom.el("attention-swimlane") as never,
+        stageEl: dom.el("canvas-stage") as never,
+        clearFocusBtn: dom.el("ctrl-clear-focus") as never,
+        resetPosBtn: dom.el("ctrl-reset-pos") as never,
+        objects,
+        line: "team",
+        rules: { star: { hub: "hub-cjk" } },
+        messages: new Map(),
+        threads: new Map(),
+        seenPairs: new Set(),
+        localDevice: "mac",
+        me: "alice",
+        localAccounts: [],
+        lens: "flow",
+        permActor: "__person__",
+        permDryTarget: "",
+        permDryVerdict: null,
+        showRules: true,
+        activeOnly: false,
+        selectedSeat: null,
+        selectedNodes: new Set(),
+        highlightedThread: null,
+        highlightAccount: null,
+        expandedPools: new Set(),
+        collabVisibility: new Map(),
+        nodeOffsets: new Map(),
+        primarySeats: new Set(["cjk-primary"]),
+        wildcardDevices: new Set(),
+        replyBlockedCauses: new Map(),
+        getCamera: () => ({ tx: 0, ty: 0, scale: 1 }),
+        onPanToSvg: () => {},
+        onInteractionChange: () => {},
+        onOffsetsChanged: () => {},
+        onSelectSeat: () => {},
+        onCustomizeAvatar: () => {},
+        onClickOperator: () => {},
+        onSelectPermActor: () => {},
+        onInspectAirlock: () => {},
+        onToggleNodeSelect: () => {},
+        onPortConnect: () => {},
+        onTogglePool: () => {},
+        onCollapseAllPools: () => {},
+        onToggleCollabVis: () => {},
+        onHoverAccount: () => {},
+        onClickAccount: () => {},
+      });
+
+      const seatNodes = dom.findAll(
+        dom.el("territory-graph"),
+        (n) => n.getAttribute("data-seat") !== null,
+      );
+      const findSeat = (name: string) =>
+        seatNodes.find((n) => n.getAttribute("data-seat") === name);
+
+      const shortNode = findSeat("latin-short");
+      assert.ok(shortNode !== undefined);
+      const shortName = dom.findAll(shortNode, (n) =>
+        (n.attrs["class"] ?? "").includes("t-node-name"),
+      )[0];
+      assert.equal(shortName?.textContent, '"Web Console"');
+
+      // CJK titles clip conservatively before the top-right host icon (and tighter when primary star is present)
+      const cjkNoCtx = findSeat("cjk-no-ctx");
+      assert.ok(cjkNoCtx !== undefined);
+      const cjkNoCtxName = dom.findAll(cjkNoCtx, (n) =>
+        (n.attrs["class"] ?? "").includes("t-node-name"),
+      )[0];
+      assert.ok(cjkNoCtxName !== undefined);
+      assert.ok(cjkNoCtxName.textContent.endsWith('…"'));
+      assert.ok(
+        [...cjkNoCtxName.textContent].length <= 7,
+        `expected CJK title clipped to <=4 CJK chars + quotes/ellipsis, got: ${cjkNoCtxName.textContent}`,
+      );
+
+      const cjkPrimary = findSeat("cjk-primary");
+      assert.ok(cjkPrimary !== undefined);
+      const cjkPrimaryName = dom.findAll(cjkPrimary, (n) =>
+        (n.attrs["class"] ?? "").includes("t-node-name"),
+      )[0];
+      assert.ok(cjkPrimaryName !== undefined);
+      assert.ok(
+        [...cjkPrimaryName.textContent].length < [...cjkNoCtxName.textContent].length,
+        `primary star card must reserve extra right clearance (${cjkPrimaryName.textContent} vs ${cjkNoCtxName.textContent})`,
+      );
+
+      // reply_blocked card without context % avoids duplicating "Receives only" over the "No reply" pill
+      const noCtxTexts = dom
+        .findAll(cjkNoCtx, (n) => n.tag === "text")
+        .map((n) => n.textContent.trim());
+      assert.ok(noCtxTexts.includes("No reply"));
+      assert.ok(noCtxTexts.includes("working"));
+      assert.equal(
+        noCtxTexts.includes("Receives only"),
+        false,
+        `bottom-left subtitle must not collide with .t-reply-pill: ${JSON.stringify(noCtxTexts)}`,
+      );
+
+      // reply_blocked card with pair row + context % + tool omits overflowing tool name and spaces 3 text baselines >= 11px apart
+      const primaryTexts = dom.findAll(
+        cjkPrimary,
+        (n) => n.tag === "text" && !(n.attrs["class"] ?? "").includes("t-reply-pill-txt"),
+      );
+      assert.equal(primaryTexts.length, 3);
+      const ys = primaryTexts.map((n) => Number(n.attrs["y"]));
+      assert.ok(
+        (ys[1] ?? 0) - (ys[0] ?? 0) >= 11 && (ys[2] ?? 0) - (ys[1] ?? 0) >= 13,
+        `expected non-overlapping vertical text baselines, got: ${JSON.stringify(ys)}`,
+      );
+      assert.equal(
+        primaryTexts[2]?.textContent,
+        "78%",
+        "narrow reply_blocked context bar must omit tool prefix so text stays clear of Pending pill",
+      );
+
+      // 9-line overview exclamation glyph uses pure <path> wedge geometry >= 4.7 SVG units wide
+      const nineIslands = Array.from({ length: 9 }, (_, i) => ({
+        line: `line-${i + 1}`,
+        mode: "star" as const,
+        team: false,
+        hubName: "lead",
+        seats: [
+          { seat: "lead", state: "working", instance: "1" },
+          {
+            seat: "gate",
+            state: i % 2 === 0 ? "blocked" : "idle",
+            instance: "2",
+          },
+        ],
+        blockedCount: i % 2 === 0 ? 1 : 0,
+        workingCount: 1,
+        waitCount: 0,
+        doneTasks: 0,
+        totalTasks: 1,
+      }));
+      renderConstellationCosmos({
+        doc: (globalThis as Record<string, unknown>)["document"] as never,
+        viewportEl: dom.el("cosmos-viewport") as never,
+        stageEl: dom.el("cosmos-stage") as never,
+        tooltipEl: dom.el("cosmos-tooltip") as never,
+        currentLine: "line-1",
+        islands: nineIslands,
+        resources: { devices: [], quotas: [] },
+        offsets: new Map(),
+        focusKey: null,
+        onFocusChange: () => {},
+        onSelectLine: () => {},
+        onQuickDispatchLine: () => {},
+      });
+      const exclamations = dom.findAll(
+        dom.el("cosmos-stage"),
+        (n) => n.attrs["data-seat-shape"] === "exclamation",
+      );
+      assert.equal(exclamations.length, 5);
+      for (const ex of exclamations) {
+        const circles = dom.findAll(ex, (n) => n.tag === "circle");
+        assert.equal(circles.length, 0, "exclamation glyph must contain zero <circle> nodes");
+        const paths = dom.findAll(ex, (n) => n.tag === "path");
+        const xs: number[] = [];
+        const ysEx: number[] = [];
+        for (const p of paths) {
+          const d = p.attrs["d"] ?? "";
+          for (const m of d.matchAll(/(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)/g)) {
+            xs.push(Number(m[1]));
+            ysEx.push(Number(m[2]));
+          }
+        }
+        const spanW = Math.max(...xs) - Math.min(...xs);
+        const spanH = Math.max(...ysEx) - Math.min(...ysEx);
+        assert.ok(
+          spanW >= 4.7 && spanH >= 11.5,
+          `exclamation SVG span must stay bold under 9-line scaling (got ${spanW.toFixed(2)}x${spanH.toFixed(2)})`,
+        );
+      }
     } finally {
       dom.restore();
     }
@@ -16707,6 +17324,907 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
     });
   });
 
+  describe("#729 and #742 follow-ups: backfill race, app.js seat eviction, per-line thread cache, and cross-line New message outcome refresh", () => {
+    it("reconciles status.get immediately without waiting for log.query and preserves seats added meanwhile by the live stream", async () => {
+      const allLines = new Map<string, LineSnapshot>();
+      const snap = ensureLineSnapshot(allLines, "my-fleet");
+      snap.objects.set("orch", { seat: "orch", state: "idle", instance: { pid: 1 } });
+      snap.objects.set("stale-seat", { seat: "stale-seat", state: "stopped", instance: null });
+
+      const activeObjects = new Map<string, Record<string, unknown>>([
+        ["orch", { seat: "orch", state: "idle", instance: { pid: 1 } }],
+        ["stale-seat", { seat: "stale-seat", state: "stopped", instance: null }],
+      ]);
+      const pageState = {
+        line: "my-fleet" as string | null,
+        backfillDone: false,
+        messages: snap.messages,
+        status: { objects: activeObjects },
+        threads: new Map(),
+        closedThreads: new Set<string>(),
+        allLines,
+        activeThreadCacheKey: "",
+      };
+
+      let resolveStatus!: (val: unknown) => void;
+      let resolveLog!: (val: unknown) => void;
+      const statusPromise = new Promise((r) => {
+        resolveStatus = r;
+      });
+      const logPromise = new Promise((r) => {
+        resolveLog = r;
+      });
+      const ingested: Record<string, unknown>[] = [];
+      let drawCalls = 0;
+
+      const backfillTask = backfillLineState(
+        {
+          page: pageState,
+          ask: (async (op: string) => {
+            if (op === "status.get") return statusPromise;
+            if (op === "log.query") return logPromise;
+            return { ok: true, result: {} };
+          }) as never,
+          ingestLogRecord: (rec) => {
+            ingested.push(rec);
+          },
+          draw: () => {
+            drawCalls += 1;
+          },
+        },
+        "my-fleet",
+      );
+
+      // Live stream (`board.follow`) adds `live-during-status` while `status.get` is in flight.
+      snap.objects.set("live-during-status", {
+        seat: "live-during-status",
+        state: "working",
+        instance: { pid: 22 },
+      });
+      activeObjects.set("live-during-status", {
+        seat: "live-during-status",
+        state: "working",
+        instance: { pid: 22 },
+      });
+
+      // `status.get` answers (omitting `stale-seat` and predating `live-during-status`), while `log.query` is still pending.
+      resolveStatus({
+        ok: true,
+        result: [{ seat: "orch", state: "working", instance: { pid: 1 } }],
+      });
+      await new Promise((r) => setTimeout(r, 0));
+
+      assert.equal(pageState.backfillDone, false, "log.query is still in flight");
+      assert.equal(drawCalls, 1, "reconciles and draws as soon as status.get answers");
+      assert.equal(snap.objects.has("stale-seat"), false, "removes pre-existing absent seat");
+      assert.equal(
+        activeObjects.has("stale-seat"),
+        false,
+        "removes pre-existing absent seat on active line",
+      );
+      assert.equal(snap.objects.get("orch")?.["state"], "working");
+      assert.equal(activeObjects.get("orch")?.["state"], "working");
+      assert.equal(
+        snap.objects.has("live-during-status"),
+        true,
+        "preserves seat added by live stream while status.get was in flight",
+      );
+      assert.equal(
+        activeObjects.has("live-during-status"),
+        true,
+        "preserves live-stream seat in active status.objects while status.get was in flight",
+      );
+
+      // Another live-stream seat arrives while `log.query` is still pending.
+      snap.objects.set("live-during-log", {
+        seat: "live-during-log",
+        state: "idle",
+        instance: { pid: 33 },
+      });
+      activeObjects.set("live-during-log", {
+        seat: "live-during-log",
+        state: "idle",
+        instance: { pid: 33 },
+      });
+
+      resolveLog({
+        ok: true,
+        result: { events: [{ type: "state", seat: "orch", reason: "working" }], next: null },
+      });
+      await backfillTask;
+
+      assert.equal(pageState.backfillDone, true);
+      assert.equal(ingested.length, 1);
+      assert.equal(snap.objects.has("live-during-status"), true);
+      assert.equal(snap.objects.has("live-during-log"), true);
+      assert.equal(activeObjects.has("live-during-status"), true);
+      assert.equal(activeObjects.has("live-during-log"), true);
+    });
+
+    it("exercises app.js createAppSeatFormOptions onSeatRemoved directly so removing evictRemovedSeat fails unit tests", async () => {
+      const dom = installFakeDom(["seat-form-sheet", "seat-form-backdrop"]);
+      try {
+        const allLines = new Map<string, LineSnapshot>();
+        const fleetSnap = ensureLineSnapshot(allLines, "my-fleet");
+        fleetSnap.objects.set("orch", { seat: "orch", state: "idle", instance: { pid: 1 } });
+        fleetSnap.objects.set("e2e-qa", { seat: "e2e-qa", state: "stopped", instance: null });
+        const otherSnap = ensureLineSnapshot(allLines, "other-line");
+        otherSnap.objects.set("helper", { seat: "helper", state: "stopped", instance: null });
+
+        const activeObjects = new Map<string, Record<string, unknown>>([
+          ["orch", { seat: "orch", state: "idle", instance: { pid: 1 } }],
+          ["e2e-qa", { seat: "e2e-qa", state: "stopped", instance: null }],
+        ]);
+        const selectedNodes = new Set<string>(["e2e-qa", "orch"]);
+        const pageState = {
+          line: "my-fleet" as string | null,
+          lineOrder: ["my-fleet", "other-line"],
+          queueSeat: "e2e-qa" as string | null,
+          queueLine: "my-fleet" as string | null,
+          status: { objects: activeObjects },
+          allLines,
+          selectedNodes,
+        };
+
+        let staysReply = false;
+        let drawerClosedCount = 0;
+        const backfilledLines: string[] = [];
+        let drawCount = 0;
+
+        const ctrl = createSeatFormController(
+          createAppSeatFormOptions({
+            page: pageState,
+            ask: (async (op: string) => {
+              if (op === "seat.remove") {
+                return {
+                  ok: true,
+                  result: {
+                    changed: true,
+                    running: staysReply ? "working" : null,
+                    queued: 0,
+                    stays: staysReply,
+                    session: null,
+                    drops_at: null,
+                    sha256: "rm-app-direct",
+                  },
+                };
+              }
+              return { ok: true, result: {} };
+            }) as never,
+            captureFocusTarget: () => null,
+            restoreFocusTarget: () => {},
+            copyText: () => {},
+            showReceipt: () => {},
+            loadLines: async () => {},
+            selectLine: () => {},
+            backfillLine: (ln) => {
+              backfilledLines.push(ln);
+            },
+            openSeatDrawer: () => {},
+            closeDrawer: () => {
+              drawerClosedCount += 1;
+              pageState.queueSeat = null;
+            },
+            draw: () => {
+              drawCount += 1;
+            },
+          }) as never,
+        );
+
+        // 1. stays === true keeps undeclared live seat in place while closing matching drawer
+        staysReply = true;
+        await ctrl.openRemoveSeatSheet("e2e-qa", "my-fleet");
+        dom
+          .findAll(dom.el("seat-form-sheet"), (n) => n.id === "sf-confirm-remove-btn")[0]
+          ?.dispatch("click");
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(drawerClosedCount, 1);
+        assert.equal(fleetSnap.objects.has("e2e-qa"), true);
+        assert.equal(activeObjects.has("e2e-qa"), true);
+
+        // 2. stays === false evicts seat via app.js's real onSeatRemoved wiring
+        staysReply = false;
+        const prevRev = fleetSnap.objRev;
+        await ctrl.openRemoveSeatSheet("e2e-qa", "my-fleet");
+        dom
+          .findAll(dom.el("seat-form-sheet"), (n) => n.id === "sf-confirm-remove-btn")[0]
+          ?.dispatch("click");
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(fleetSnap.objects.has("e2e-qa"), false);
+        assert.equal(activeObjects.has("e2e-qa"), false);
+        assert.equal(selectedNodes.has("e2e-qa"), false);
+        assert.equal(selectedNodes.has("orch"), true);
+        assert.ok(fleetSnap.objRev > prevRev, "bumps line object revision on eviction");
+        assert.ok(drawCount >= 2);
+
+        // 3. Removing a seat on a non-active line also evicts from allLines and schedules backfillLine(other-line)
+        backfilledLines.length = 0;
+        await ctrl.openRemoveSeatSheet("helper", "other-line");
+        dom
+          .findAll(dom.el("seat-form-sheet"), (n) => n.id === "sf-confirm-remove-btn")[0]
+          ?.dispatch("click");
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(otherSnap.objects.has("helper"), false);
+        assert.deepEqual(backfilledLines, ["other-line", "my-fleet"]);
+      } finally {
+        dom.restore();
+      }
+    });
+
+    it("skips buildThreads on untouched lines across repeated draws and invalidates only affected lines", () => {
+      const allLines = new Map<string, LineSnapshot>();
+      const fleet = ensureLineSnapshot(allLines, "my-fleet");
+      const alpha = ensureLineSnapshot(allLines, "team-alpha");
+      const beta = ensureLineSnapshot(allLines, "team-beta");
+
+      const msg1 = {
+        id: "01JT0000000000000000000001",
+        line: "my-fleet",
+        ts: "2026-12-26T10:00:00.000Z",
+        from: { kind: "seat", name: "lead" },
+        subject: "seat.worker",
+        body: "Fleet root task",
+        reply_to: null,
+        refs: [],
+      };
+      const msg2 = {
+        id: "01JT0000000000000000000002",
+        line: "team-alpha",
+        ts: "2026-12-26T10:01:00.000Z",
+        from: { kind: "seat", name: "api" },
+        subject: "person.operator",
+        mark: "question",
+        body: "Alpha question?",
+        reply_to: null,
+        refs: [],
+      };
+      const msg3 = {
+        id: "01JT0000000000000000000003",
+        line: "team-beta",
+        ts: "2026-12-26T10:02:00.000Z",
+        from: { kind: "seat", name: "qa" },
+        subject: "seat.runner",
+        body: "Beta check",
+        reply_to: null,
+        refs: [],
+      };
+
+      fleet.messages.set(msg1.id, msg1 as never);
+      fleet.objects.set("worker", { seat: "worker", state: "idle", instance: { pid: 1 } });
+      alpha.messages.set(msg2.id, msg2 as never);
+      alpha.objects.set("api", { seat: "api", state: "idle", instance: { pid: 2 } });
+      beta.messages.set(msg3.id, msg3 as never);
+      beta.objects.set("runner", { seat: "runner", state: "idle", instance: { pid: 3 } });
+
+      const pageState = {
+        line: "my-fleet" as string | null,
+        messages: fleet.messages,
+        status: { objects: new Map(fleet.objects) },
+        threads: new Map(),
+        closedThreads: new Set<string>(),
+        allLines,
+        activeThreadCacheKey: "",
+      };
+
+      const builtCounts = new Map<string, number>();
+      const countingBuild: typeof buildThreads = (messages, states, opts) => {
+        const arr = [...messages];
+        const ln = (arr[0] as { line?: string } | undefined)?.line ?? "empty";
+        builtCounts.set(ln, (builtCounts.get(ln) ?? 0) + 1);
+        return buildThreads(arr, states, opts);
+      };
+
+      const makeForYou = (alphaWaiting: boolean) => ({
+        waitingIds: alphaWaiting ? new Set([msg2.id]) : new Set<string>(),
+        resolvedIds: alphaWaiting ? new Set<string>() : new Set([msg2.id]),
+        lineStamps: new Map<string, string>([
+          ["team-alpha", alphaWaiting ? `w:${msg2.id}|r:` : `w:|r:${msg2.id}`],
+        ]),
+      });
+
+      // Initial draw builds each line once.
+      rebuildAllLineThreads(pageState, makeForYou(true), countingBuild);
+      assert.deepEqual(Object.fromEntries(builtCounts), {
+        "my-fleet": 1,
+        "team-alpha": 1,
+        "team-beta": 1,
+      });
+      assert.equal(alpha.threads.get(msg2.id)?.status, "needs_you");
+
+      // Repeated draws with no changes perform zero buildThreads work across all lines.
+      rebuildAllLineThreads(pageState, makeForYou(true), countingBuild);
+      rebuildAllLineThreads(pageState, makeForYou(true), countingBuild);
+      assert.deepEqual(Object.fromEntries(builtCounts), {
+        "my-fleet": 1,
+        "team-alpha": 1,
+        "team-beta": 1,
+      });
+
+      // Seat state change on active line `my-fleet` rebuilds ONLY `my-fleet`.
+      pageState.status.objects.set("worker", {
+        seat: "worker",
+        state: "working",
+        instance: { pid: 1 },
+      });
+      bumpLineObjectsRev(allLines, "my-fleet");
+      rebuildAllLineThreads(pageState, makeForYou(true), countingBuild);
+      assert.deepEqual(Object.fromEntries(builtCounts), {
+        "my-fleet": 2,
+        "team-alpha": 1,
+        "team-beta": 1,
+      });
+      assert.equal(pageState.threads.get(msg1.id)?.status, "active");
+
+      // New message on `team-beta` rebuilds ONLY `team-beta`.
+      beta.messages.set("01JT0000000000000000000004", {
+        id: "01JT0000000000000000000004",
+        line: "team-beta",
+        ts: "2026-12-26T10:03:00.000Z",
+        from: { kind: "seat", name: "runner" },
+        subject: "seat.qa",
+        mark: "done",
+        body: "Beta done",
+        reply_to: msg3.id,
+        refs: [],
+      } as never);
+      bumpLineMessagesRev(allLines, "team-beta");
+      rebuildAllLineThreads(pageState, makeForYou(true), countingBuild);
+      assert.deepEqual(Object.fromEntries(builtCounts), {
+        "my-fleet": 2,
+        "team-alpha": 1,
+        "team-beta": 2,
+      });
+      assert.equal(beta.threads.get(msg3.id)?.status, "done");
+
+      // Answering/dismissing the `"For you"` question on `team-alpha` rebuilds ONLY `team-alpha`.
+      rebuildAllLineThreads(pageState, makeForYou(false), countingBuild);
+      assert.deepEqual(Object.fromEntries(builtCounts), {
+        "my-fleet": 2,
+        "team-alpha": 2,
+        "team-beta": 2,
+      });
+      assert.equal(alpha.threads.get(msg2.id)?.status, "quiet");
+
+      // Closing a thread invalidates and marks it done.
+      pageState.closedThreads.add(msg1.id);
+      rebuildAllLineThreads(pageState, makeForYou(false), countingBuild);
+      assert.equal(pageState.threads.get(msg1.id)?.status, "done");
+    });
+
+    it("keeps refreshing cross-line and relayed New message outcomes in For you after the initial post-send check, including while typing", async () => {
+      const dom = installFakeDom([
+        "seat-drawer",
+        "drawer-backdrop",
+        "drawer-host-ic",
+        "drawer-seat-name",
+        "drawer-seat-state",
+        "drawer-seat-sub",
+        "drawer-actions",
+        "drawer-close",
+        "drawer-tabs",
+        "drawer-tab-slider",
+        "drawer-tab-overview",
+        "drawer-tab-transcript",
+        "drawer-tx-badge",
+        "drawer-overview-pane",
+        "drawer-describe-sec",
+        "drawer-ephemeral-sec",
+        "drawer-question-sec",
+        "drawer-health-sec",
+        "drawer-bg-sec",
+        "drawer-steps-sec",
+        "drawer-steps",
+        "drawer-queue-cnt",
+        "drawer-queue",
+        "drawer-lost",
+        "drawer-detail",
+        "drawer-transcript-pane",
+        "drawer-result-sec",
+        "drawer-tx-filters",
+        "drawer-tx-scope",
+        "drawer-tx-broken",
+        "drawer-tx-notice",
+        "drawer-tx-list",
+        "drawer-composer",
+        "drawer-compose-warn",
+        "drawer-compose-perm-note",
+        "drawer-sent-list",
+        "drawer-fanout-bar",
+        "drawer-attach-tray",
+        "drawer-ref-popover",
+        "drawer-compose-file",
+        "drawer-compose-input",
+        "drawer-compose-now-note",
+        "drawer-compose-attach",
+        "drawer-compose-at",
+        "drawer-compose-delivery",
+        "drawer-compose-turn",
+        "drawer-compose-now",
+        "drawer-compose-hint",
+        "drawer-compose-send",
+        "link-confirm-sheet",
+        "link-confirm-backdrop",
+      ]);
+      let forYouCtrl: ReturnType<typeof createForYouController> | null = null;
+      try {
+        const teamObjects = new Map<string, Record<string, unknown>>([
+          [
+            "local-helper",
+            {
+              seat: "local-helper",
+              user: "operator",
+              device_name: "mac-studio",
+              host: "codex",
+              state: "working",
+              instance: { pid: 10 },
+            },
+          ],
+          [
+            "remote-helper",
+            {
+              seat: "remote-helper",
+              user: "operator",
+              device_name: "linux-box",
+              host: "claude-code",
+              state: "idle",
+              instance: { pid: 11 },
+            },
+          ],
+        ]);
+        const pageState: Record<string, unknown> = {
+          connected: true,
+          line: "my-fleet",
+          lineOrder: ["my-fleet", "team-line"],
+          localDevice: "mac-studio",
+          me: "operator",
+          triageOpen: true,
+          forYouSupported: true,
+          forYouCounts: { unread: 0, questions: 0 },
+          capabilities: { supportsApiV1: true },
+          status: { objects: new Map() },
+          messages: new Map(),
+          allLines: new Map([["team-line", { objects: teamObjects, messages: new Map() }]]),
+          cannotAnswerByLine: new Map(),
+          replyBlockedCauses: new Map(),
+          rejectedMessages: new Map(),
+          handedMessages: new Map(),
+          turnEndedMessages: new Map(),
+          queueSeat: null,
+          queueLine: null,
+        };
+
+        let nextMsgNum = 1;
+        let teamLogEvents: Record<string, unknown>[] = [];
+        let msgSentReply: NonNullable<ReturnType<typeof parseMsgSentResult>> = {
+          state: "waiting",
+          connected: true,
+        };
+        let logQueryCount = 0;
+        let msgSentCount = 0;
+
+        const ask = async (
+          op: string,
+          params: Record<string, unknown> = {},
+          line?: string | null,
+        ) => {
+          if (op === "person.inbox") {
+            return { ok: true, result: { messages: [], next: null } };
+          }
+          if (op === "rules.show") {
+            return {
+              ok: true,
+              result: {
+                line: line ?? "my-fleet",
+                source: "default",
+                rules: DEFAULT_RULES,
+                defaulted: [],
+              },
+            };
+          }
+          if (op === "msg.publish") {
+            const id = `01JFYNEW00000000000000000${nextMsgNum++}`;
+            const relayed = params["subject"] === "seat.remote-helper";
+            return {
+              ok: true,
+              result: {
+                id,
+                relayed,
+                deliveries: [{ seat: String(params["subject"]).slice(5), outcome: "queued" }],
+              },
+            };
+          }
+          if (op === "log.query" && line === "team-line") {
+            logQueryCount += 1;
+            return { ok: true, result: { events: [...teamLogEvents], next: null } };
+          }
+          if (op === "msg.sent" && line === "team-line") {
+            msgSentCount += 1;
+            return { ok: true, result: msgSentReply };
+          }
+          return { ok: true, result: {} };
+        };
+
+        const drawerCtrl = createSeatDrawerController({
+          page: pageState,
+          el: (id: string) => dom.el(id) as never,
+          ask: ask as never,
+          sendWs: () => true,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          closeMenus: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          recordHistory: () => {},
+          openRemoveSeatSheet: () => {},
+          openRebindSeatSheet: () => {},
+          sentPollMs: 25,
+          sentPollMaxMs: 80,
+          draw: () => {
+            forYouCtrl?.render();
+          },
+        });
+
+        forYouCtrl = createForYouController({
+          doc: dom.doc as never,
+          page: pageState,
+          ask: ask as never,
+          drawerCtrl: drawerCtrl as never,
+          sentPollMs: 25,
+          sentPollMaxMs: 80,
+          draw: () => {},
+        });
+
+        await forYouCtrl.refreshInbox({ initial: true });
+
+        // Part A: Cross-line local seat (`team-line` -> `local-helper`) starts "Queued" and later becomes "Delivered" via `log.query` polling.
+        forYouCtrl.openNewMessage({ line: "team-line", seat: "local-helper" });
+        const boxA = dom.findAll(
+          forYouCtrl.element as never,
+          (n) => n.className === "fy-new-box",
+        )[0];
+        assert.ok(boxA);
+        const taA = dom.findAll(boxA, (n) => n.tag === "textarea")[0];
+        assert.ok(taA);
+        taA.value = "Ping local helper on another line";
+        taA.dispatch("input");
+        dom.findAll(boxA, (n) => n.tag === "form")[0]?.dispatch("submit");
+        await new Promise((r) => setTimeout(r, 10));
+
+        const initialNoteA = dom.findAll(forYouCtrl.element as never, (n) =>
+          n.className.includes("fy-sent-note"),
+        )[0];
+        assert.equal(initialNoteA?.textContent, "Queued");
+
+        // Outcome arrives AFTER the initial post-send lookup, while the user is actively focused in `<textarea>`.
+        const liveTaA = dom.findAll(forYouCtrl.element as never, (n) => n.tag === "textarea")[0];
+        assert.ok(liveTaA);
+        (dom.doc as unknown as { activeElement: unknown }).activeElement = liveTaA;
+        try {
+          teamLogEvents = [
+            {
+              type: "handed",
+              line: "team-line",
+              seat: "local-helper",
+              message_id: "01JFYNEW000000000000000001",
+              ts: "2026-12-26T12:00:02.000Z",
+            },
+          ];
+          await new Promise((r) => setTimeout(r, 65));
+          const updatedNoteA = dom.findAll(forYouCtrl.element as never, (n) =>
+            n.className.includes("fy-sent-note"),
+          )[0];
+          assert.equal(
+            updatedNoteA?.textContent,
+            "Delivered",
+            "updates cross-line New message outcome after initial send even while textarea keeps focus",
+          );
+        } finally {
+          (dom.doc as unknown as { activeElement: unknown }).activeElement = null;
+        }
+        assert.ok(logQueryCount >= 2, "queried team-line again after initial post-send check");
+
+        // Once settled ("Delivered"), polling stops cleanly.
+        const settledLogQueries = logQueryCount;
+        await new Promise((r) => setTimeout(r, 70));
+        assert.equal(logQueryCount, settledLogQueries, "stops polling once outcome is Delivered");
+
+        // Part B: Cross-line relayed seat (`team-line` -> `remote-helper`) polls `msg.sent` while Seat Drawer remains closed!
+        teamLogEvents = [];
+        msgSentReply = { state: "waiting", connected: true };
+        forYouCtrl.openNewMessage({ line: "team-line", seat: "remote-helper" });
+        const boxB = dom.findAll(
+          forYouCtrl.element as never,
+          (n) => n.className === "fy-new-box",
+        )[0];
+        assert.ok(boxB);
+        const taB = dom.findAll(boxB, (n) => n.tag === "textarea")[0];
+        assert.ok(taB);
+        taB.value = "Ping remote helper on another computer";
+        taB.dispatch("input");
+        dom.findAll(boxB, (n) => n.tag === "form")[0]?.dispatch("submit");
+        await new Promise((r) => setTimeout(r, 15));
+
+        assert.equal(pageState["queueSeat"], null, "Seat Drawer remains closed");
+        const waitingNoteB = dom.findAll(forYouCtrl.element as never, (n) =>
+          n.className.includes("fy-sent-note"),
+        )[0];
+        assert.equal(waitingNoteB?.textContent, RELAYED_WAITING_MESSAGE);
+
+        // Hub later reports the other computer took the message (`state: "taken"`).
+        msgSentReply = { state: "taken" };
+        await new Promise((r) => setTimeout(r, 65));
+        const takenNoteB = dom.findAll(forYouCtrl.element as never, (n) =>
+          n.className.includes("fy-sent-note"),
+        )[0];
+        assert.equal(takenNoteB?.textContent, RELAYED_TAKEN_MESSAGE);
+        assert.ok(msgSentCount >= 2, "polled msg.sent beyond initial post-send lookup");
+      } finally {
+        forYouCtrl?.stopOutcomePoll();
+        dom.restore();
+      }
+    });
+
+    it("invalidates cached getThreadDecisionState when answering or dismissing a question so rebuildAllLineThreads drops Needs you immediately", async () => {
+      const dom = installFakeDom([]);
+      let forYouCtrl: ReturnType<typeof createForYouController> | null = null;
+      try {
+        const q1 = {
+          id: "01JFYREV000000000000000001",
+          line: "my-fleet",
+          ts: "2026-12-26T10:00:00.000Z",
+          from: { kind: "seat", name: "ios" },
+          subject: "person.operator",
+          mark: "question",
+          body: "First question?",
+          reply_to: null,
+          refs: [],
+        };
+        const q2 = {
+          id: "01JFYREV000000000000000002",
+          line: "my-fleet",
+          ts: "2026-12-26T10:01:00.000Z",
+          from: { kind: "seat", name: "api" },
+          subject: "person.operator",
+          mark: "question",
+          body: "Second question?",
+          reply_to: null,
+          refs: [],
+        };
+
+        const allLines = new Map<string, LineSnapshot>();
+        const fleet = ensureLineSnapshot(allLines, "my-fleet");
+        fleet.messages.set(q1.id, q1 as never);
+        fleet.messages.set(q2.id, q2 as never);
+        fleet.objects.set("ios", { seat: "ios", state: "idle", instance: { pid: 1 } });
+        fleet.objects.set("api", { seat: "api", state: "idle", instance: { pid: 2 } });
+
+        const pageState = {
+          connected: true,
+          line: "my-fleet" as string | null,
+          lineOrder: ["my-fleet"],
+          localDevice: "mac-studio",
+          me: "operator",
+          triageOpen: true,
+          forYouSupported: true,
+          forYouCounts: { unread: 2, questions: 2 },
+          capabilities: { supportsApiV1: true },
+          messages: fleet.messages,
+          status: { objects: new Map(fleet.objects) },
+          threads: new Map(),
+          closedThreads: new Set<string>(),
+          allLines,
+          activeThreadCacheKey: "",
+          cannotAnswerByLine: new Map(),
+          replyBlockedCauses: new Map(),
+        };
+
+        let q1Dismissed = false;
+        let q2Answered = false;
+        const inboxRows = () => [
+          {
+            message: q1,
+            read: q1Dismissed,
+            answered: false,
+            dismissed: q1Dismissed,
+          },
+          {
+            message: q2,
+            read: q2Answered,
+            answered: q2Answered,
+            dismissed: false,
+          },
+        ];
+
+        forYouCtrl = createForYouController({
+          doc: dom.doc as never,
+          page: pageState,
+          ask: (async (op: string, params: Record<string, unknown> = {}) => {
+            if (op === "person.inbox") {
+              const rows = inboxRows();
+              const filtered =
+                params["waiting"] === true ? rows.filter((r) => !r.answered && !r.dismissed) : rows;
+              return { ok: true, result: { messages: filtered, next: null } };
+            }
+            if (op === "person.mark") {
+              if (params["as"] === "dismissed") q1Dismissed = true;
+              return { ok: true, result: {} };
+            }
+            return { ok: true, result: {} };
+          }) as never,
+          drawerCtrl: {
+            getSeatDraft: () => "",
+            setSeatDraft: () => {},
+            isSeatInFlight: () => false,
+            syncComposerRules: () => {},
+            getSentOutcome: () => ({ state: "handed", text: "Delivered" }),
+            publishToSeat: async () => {
+              q2Answered = true;
+              return {
+                ok: true,
+                messageId: "01JFYANS000000000000000001",
+                relayed: false,
+                limitNotice: null,
+                errorText: null,
+              };
+            },
+            openLinkConfirm: () => {},
+            openSeatDrawer: () => {},
+            enterSeatAction: () => {},
+          },
+          draw: () => {},
+        });
+
+        await forYouCtrl.refreshInbox({ initial: true });
+        rebuildAllLineThreads(pageState, forYouCtrl.getThreadDecisionState());
+        assert.equal(pageState.threads.get(q1.id)?.status, "needs_you");
+        assert.equal(pageState.threads.get(q2.id)?.status, "needs_you");
+
+        // 1. Clicking "No answer needed" on q1 must invalidate getThreadDecisionState() and clear Needs you
+        const q1Card = dom.findAll(
+          forYouCtrl.element as never,
+          (n) => n.dataset["forYouId"] === q1.id,
+        )[0];
+        assert.ok(q1Card);
+        dom.findAll(q1Card, (n) => n.className.includes("fy-dismiss-btn"))[0]?.dispatch("click");
+        await new Promise((r) => setTimeout(r, 10));
+        rebuildAllLineThreads(pageState, forYouCtrl.getThreadDecisionState());
+        assert.equal(
+          pageState.threads.get(q1.id)?.status,
+          "quiet",
+          "dismissing a question must invalidate cached getThreadDecisionState() so thread leaves Needs you",
+        );
+        assert.equal(pageState.threads.get(q2.id)?.status, "needs_you");
+
+        // 2. Answering q2 must also invalidate getThreadDecisionState() on refreshInbox() and clear Needs you
+        const q2Card = dom.findAll(
+          forYouCtrl.element as never,
+          (n) => n.dataset["forYouId"] === q2.id,
+        )[0];
+        assert.ok(q2Card);
+        dom.findAll(q2Card, (n) => n.className.includes("fy-reply-btn"))[0]?.dispatch("click");
+        const q2CardOpen = dom.findAll(
+          forYouCtrl.element as never,
+          (n) => n.dataset["forYouId"] === q2.id,
+        )[0];
+        assert.ok(q2CardOpen);
+        const ta = dom.findAll(q2CardOpen, (n) => n.tag === "textarea")[0];
+        assert.ok(ta);
+        ta.value = "Proceed with option B";
+        ta.dispatch("input");
+        dom.findAll(q2CardOpen, (n) => n.tag === "form")[0]?.dispatch("submit");
+        await new Promise((r) => setTimeout(r, 15));
+        rebuildAllLineThreads(pageState, forYouCtrl.getThreadDecisionState());
+        assert.equal(
+          pageState.threads.get(q2.id)?.status,
+          "quiet",
+          "answering a question must invalidate cached getThreadDecisionState() so thread leaves Needs you",
+        );
+      } finally {
+        forYouCtrl?.stopOutcomePoll();
+        dom.restore();
+      }
+    });
+
+    it("stops polling unsettled cross-line New message outcomes after MAX_OUTCOME_POLL_ATTEMPTS (8)", async () => {
+      const dom = installFakeDom([]);
+      let forYouCtrl: ReturnType<typeof createForYouController> | null = null;
+      try {
+        const teamObjects = new Map<string, Record<string, unknown>>([
+          [
+            "stopped-helper",
+            {
+              seat: "stopped-helper",
+              user: "operator",
+              device_name: "mac-studio",
+              host: "codex",
+              state: "stopped",
+              instance: null,
+            },
+          ],
+        ]);
+        const pageState: Record<string, unknown> = {
+          connected: true,
+          line: "my-fleet",
+          lineOrder: ["my-fleet", "team-line"],
+          localDevice: "mac-studio",
+          me: "operator",
+          triageOpen: true,
+          forYouSupported: true,
+          forYouCounts: { unread: 0, questions: 0 },
+          capabilities: { supportsApiV1: true },
+          status: { objects: new Map() },
+          messages: new Map(),
+          allLines: new Map([["team-line", { objects: teamObjects, messages: new Map() }]]),
+          cannotAnswerByLine: new Map(),
+          replyBlockedCauses: new Map(),
+        };
+
+        let refreshCalls = 0;
+        forYouCtrl = createForYouController({
+          doc: dom.doc as never,
+          page: pageState,
+          ask: (async (op: string) => {
+            if (op === "person.inbox") {
+              return { ok: true, result: { messages: [], next: null } };
+            }
+            return { ok: true, result: {} };
+          }) as never,
+          drawerCtrl: {
+            getSeatDraft: () => "Queued for a stopped seat",
+            setSeatDraft: () => {},
+            isSeatInFlight: () => false,
+            syncComposerRules: () => {},
+            // Never settles: stays `"sent"` ("Queued") across every lookup.
+            getSentOutcome: () => ({ state: "sent", text: "Queued" }),
+            refreshLineSentEvents: async () => {
+              refreshCalls += 1;
+              return false;
+            },
+            publishToSeat: async () => ({
+              ok: true,
+              messageId: "01JFYUNSETTLED000000000001",
+              relayed: false,
+              limitNotice: null,
+              errorText: null,
+            }),
+            openLinkConfirm: () => {},
+            openSeatDrawer: () => {},
+            enterSeatAction: () => {},
+          },
+          sentPollMs: 10,
+          sentPollMaxMs: 15,
+          draw: () => {},
+        });
+
+        await forYouCtrl.refreshInbox({ initial: true });
+        forYouCtrl.openNewMessage({ line: "team-line", seat: "stopped-helper" });
+        const box = dom.findAll(
+          forYouCtrl.element as never,
+          (n) => n.className === "fy-new-box",
+        )[0];
+        assert.ok(box);
+        dom.findAll(box, (n) => n.tag === "form")[0]?.dispatch("submit");
+        await new Promise((r) => setTimeout(r, 5));
+        const afterInitialLookup = refreshCalls;
+        assert.equal(afterInitialLookup, 1, "initial post-send refreshInbox performs 1 lookup");
+
+        // Wait well past >18 intervals (`10 + 15*7 = 115ms` for 8 attempts; 360ms would run >20 if uncapped).
+        await new Promise((r) => setTimeout(r, 360));
+        assert.equal(
+          refreshCalls - afterInitialLookup,
+          8,
+          "must cap automatic backoff lookups at exactly 8 attempts when outcome stays unsettled",
+        );
+
+        await new Promise((r) => setTimeout(r, 80));
+        assert.equal(refreshCalls - afterInitialLookup, 8);
+      } finally {
+        forYouCtrl?.stopOutcomePoll();
+        dom.restore();
+      }
+    });
+  });
+
   describe("overview island a11y & need-you wording, timeline size preference, and narrow Threads scroll (#643, #730, #499)", () => {
     it("renders focusable overview islands with keyboard Enter/Space actions, 'need you' labels, touch CSS, and no dead .c-seat-overflow rule", () => {
       const css = readFileSync(new URL("app.css", PAGE), "utf8");
@@ -16902,6 +18420,1185 @@ describe("0034 controllers (real server shapes & mutation guards)", () => {
         true,
       );
       assert.equal(scrolledCalls, 1);
+    });
+
+    it("coalesces rapid seat.transcript.follow entry bursts within TX_STREAM_THROTTLE_MS, preserves fold & scroll state, and flushes/cleans timers on lifecycle transitions", async (t) => {
+      t.mock.timers.enable({
+        apis: ["Date", "setTimeout"],
+        now: Date.parse("2026-12-27T12:00:00Z"),
+      });
+      const dom = installFakeDom([
+        "seat-drawer",
+        "drawer-backdrop",
+        "triage-dock",
+        "drawer-tabs",
+        "drawer-tab-slider",
+        "drawer-tab-overview",
+        "drawer-tab-transcript",
+        "drawer-overview-pane",
+        "drawer-transcript-pane",
+        "drawer-host-ic",
+        "drawer-seat-name",
+        "drawer-seat-state",
+        "drawer-seat-sub",
+        "drawer-actions",
+        "drawer-describe-sec",
+        "drawer-question-sec",
+        "drawer-health-sec",
+        "drawer-bg-sec",
+        "drawer-steps-sec",
+        "drawer-steps",
+        "drawer-result-sec",
+        "drawer-detail",
+        "drawer-ephemeral-sec",
+        "drawer-queue",
+        "drawer-queue-cnt",
+        "drawer-lost",
+        "drawer-tx-list",
+        "drawer-tx-notice",
+        "drawer-tx-broken",
+        "drawer-tx-badge",
+        "drawer-tx-scope",
+        "drawer-tx-filters",
+        "drawer-composer",
+        "drawer-compose-warn",
+        "drawer-compose-perm-note",
+        "drawer-sent-list",
+        "drawer-fanout-bar",
+        "drawer-attach-tray",
+        "drawer-ref-popover",
+        "drawer-compose-file",
+        "drawer-compose-input",
+        "drawer-compose-now-note",
+        "drawer-compose-attach",
+        "drawer-compose-at",
+        "drawer-compose-delivery",
+        "drawer-compose-turn",
+        "drawer-compose-now",
+        "drawer-compose-hint",
+        "drawer-compose-send",
+      ]);
+      try {
+        const frames: Record<string, unknown>[] = [];
+        const objects = new Map<string, Record<string, unknown>>([
+          [
+            "dev",
+            {
+              seat: "dev",
+              host: "claude-code",
+              state: "working",
+              user: "alice",
+              instance: "1.1",
+              session_id: "s1",
+            },
+          ],
+          [
+            "other",
+            {
+              seat: "other",
+              host: "claude-code",
+              state: "idle",
+              user: "alice",
+              instance: "1.2",
+              session_id: "s2",
+            },
+          ],
+        ]);
+        const page: Record<string, unknown> = {
+          line: "default",
+          connected: true,
+          nextId: 1,
+          me: "alice",
+          localDevice: "mac",
+          status: { objects },
+          allLines: new Map(),
+          queueSeat: null,
+          queueLine: null,
+          drawerTab: "transcript",
+          triageOpen: false,
+          transcriptId: null,
+          transcriptSeat: null,
+          transcriptEntries: [],
+          transcriptError: null,
+          transcriptFilter: "chat",
+          queueTickets: { begin: () => 1, current: () => true },
+          capabilities: { supportsApiV1: true },
+          localRawStatus: { adapters: [{ host: "claude-code", transcript: true }] },
+        };
+
+        const txList = dom.el("drawer-tx-list") as unknown as {
+          replaceChildren: (...ns: unknown[]) => void;
+          scrollTop: number;
+          scrollHeight?: number;
+          clientHeight?: number;
+        };
+        txList.scrollHeight = 900;
+        txList.clientHeight = 300;
+        let listRenders = 0;
+        const origReplace = txList.replaceChildren.bind(txList);
+        txList.replaceChildren = (...ns: unknown[]) => {
+          listRenders += 1;
+          origReplace(...ns);
+        };
+
+        const drawer = createSeatDrawerController({
+          page: page as never,
+          el: dom.el as never,
+          ask: (async () => ({ ok: true as const, result: [] })) as never,
+          sendWs: (f) => {
+            frames.push(f);
+            return true;
+          },
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          closeMenus: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          recordHistory: () => {},
+          draw: () => {},
+        });
+
+        drawer.openSeatDrawer("dev", { tab: "transcript" });
+        const afterOpenRenders = listRenders;
+
+        // 1. Pre-synced replay of 20 historical entries + synced coalesces into 1 DOM render
+        for (let i = 1; i <= 20; i++) {
+          drawer.transcriptEvent({
+            event: "entry",
+            entry: {
+              at: new Date(Date.now() + i * 100).toISOString(),
+              kind: i === 1 ? "batolin" : "tool_call",
+              ...(i > 1 ? { tool: "read_file" } : {}),
+              text: `history-${i}`,
+            },
+          });
+        }
+        assert.equal(
+          listRenders,
+          afterOpenRenders,
+          "initial tail entries before synced do not rebuild DOM one by one",
+        );
+        drawer.transcriptEvent({ event: "synced" });
+        assert.equal(
+          listRenders,
+          afterOpenRenders + 1,
+          "synced renders the 20-entry tail in 1 pass",
+        );
+
+        // Open a <details> fold and scroll user up (`scrollTop = 120`, far from bottom 900 - 300)
+        const fold = dom.findAll(dom.el("drawer-tx-list"), (n) => n.tag === "details")[0];
+        assert.ok(fold !== undefined);
+        fold.open = true;
+        txList.scrollTop = 120;
+
+        // 2. Live burst of 20 rapid entries arriving 2ms apart (< 85ms window):
+        //    only 1 leading render + 1 trailing render (= 2 total instead of 20)!
+        const beforeBurstRenders = listRenders;
+        for (let i = 1; i <= 20; i++) {
+          if (i > 1) t.mock.timers.tick(2);
+          drawer.transcriptEvent({
+            event: "entry",
+            entry: {
+              at: new Date(Date.now() + 5000 + i * 10).toISOString(),
+              kind: i === 20 ? "assistant" : "tool_call",
+              ...(i < 20 ? { tool: "grep" } : {}),
+              text: `burst-entry-${i}`,
+            },
+          });
+        }
+        assert.equal(
+          listRenders - beforeBurstRenders,
+          1,
+          "entries #2..#20 within 85ms window must coalesce behind the single leading render",
+        );
+        t.mock.timers.tick(TX_STREAM_THROTTLE_MS);
+        assert.equal(
+          listRenders - beforeBurstRenders,
+          2,
+          "20 rapid entries render in 2 passes total (1 leading + 1 coalesced trailing)",
+        );
+        const allDomText = dom
+          .findAll(dom.el("drawer-tx-list"), () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.ok(allDomText.includes("burst-entry-20"), "final streamed content is complete");
+        const foldAfter = dom.findAll(dom.el("drawer-tx-list"), (n) => n.tag === "details")[0];
+        assert.equal(foldAfter?.open, true, "#622 expanded fold state preserved across burst");
+        assert.equal(txList.scrollTop, 120, "scrolled-up position preserved without jumping");
+
+        // 3. Pending entries flush immediately on disconnect and leave zero stray timers
+        t.mock.timers.tick(TX_STREAM_THROTTLE_MS + 10);
+        const beforeDisc = listRenders;
+        drawer.transcriptEvent({
+          event: "entry",
+          entry: { at: new Date().toISOString(), kind: "assistant", text: "lead-before-disc" },
+        });
+        t.mock.timers.tick(5);
+        drawer.transcriptEvent({
+          event: "entry",
+          entry: { at: new Date().toISOString(), kind: "assistant", text: "buffered-before-disc" },
+        });
+        assert.equal(listRenders - beforeDisc, 1);
+        page["connected"] = false;
+        drawer.disconnected();
+        assert.equal(
+          listRenders - beforeDisc,
+          2,
+          "disconnected() immediately flushes buffered entry",
+        );
+        const afterDiscText = dom
+          .findAll(dom.el("drawer-tx-list"), () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.ok(afterDiscText.includes("buffered-before-disc"));
+        const settledRenders = listRenders;
+        t.mock.timers.tick(5_000);
+        assert.equal(
+          listRenders,
+          settledRenders,
+          "no leaked throttle timer fires after disconnect",
+        );
+
+        // 4. Seat switch / closeDrawer cancels any pending throttle timer cleanly
+        page["connected"] = true;
+        drawer.openSeatDrawer("other", { tab: "transcript" });
+        drawer.transcriptEvent({ event: "synced" });
+        const beforeClose = listRenders;
+        drawer.transcriptEvent({
+          event: "entry",
+          entry: { at: new Date().toISOString(), kind: "assistant", text: "other-1" },
+        });
+        t.mock.timers.tick(5);
+        drawer.transcriptEvent({
+          event: "entry",
+          entry: { at: new Date().toISOString(), kind: "assistant", text: "other-2" },
+        });
+        drawer.closeDrawer();
+        const afterClose = listRenders;
+        assert.equal(afterClose - beforeClose, 1);
+        t.mock.timers.tick(5_000);
+        assert.equal(listRenders, afterClose, "closeDrawer() cancels pending throttle timer");
+        await new Promise((resolve) => setImmediate(resolve));
+      } finally {
+        dom.restore();
+      }
+    });
+
+    it("distinguishes non-sandboxed permission modes (OpenCode Mode: read-only) from OS sandboxes and collapses no-transcript hosts to a single-column drawer", async () => {
+      const fullAdapters = [
+        {
+          host: "opencode",
+          accounts: "single",
+          instances: "per_batch",
+          permission_modes: ["read-only", "edit", "full"],
+          default_permission_mode: "read-only",
+          read_only_permission_modes: ["read-only"],
+          session_permission_modes: ["read-only"],
+          guarded_write_modes: ["edit"],
+          skip_permission_modes: ["full"],
+          seat_socket_modes: ["read-only", "edit", "full"],
+          seat_socket_for: "tool",
+          transcript: false,
+        },
+        {
+          host: "codex",
+          accounts: "config_dir",
+          instances: "per_batch",
+          permission_modes: ["read-only", "workspace-write", "danger-full-access"],
+          sandbox_write_modes: ["workspace-write"],
+          seat_socket_modes: ["read-only", "workspace-write"],
+          default_permission_mode: "read-only",
+          transcript: true,
+        },
+      ];
+      // Also test minimal wire shape from local/process.ts (without transcript or seat_socket_for)
+      const wireAdapters = [
+        {
+          host: "opencode",
+          accounts: "single",
+          instances: "per_batch",
+          permission_modes: ["read-only", "edit", "full"],
+          skip_permission_modes: ["full"],
+          session_permission_modes: ["read-only"],
+        },
+        {
+          host: "codex",
+          accounts: "config_dir",
+          instances: "per_batch",
+          permission_modes: ["read-only", "workspace-write", "danger-full-access"],
+          skip_permission_modes: ["danger-full-access"],
+          session_permission_modes: ["read-only"],
+        },
+      ];
+
+      // 1. OpenCode never fabricates a mode when unreported, and reports isSandbox: false for read-only / edit / full
+      assert.equal(
+        resolveSeatSandbox(
+          { seat: "oc", host: "opencode", state: "idle" },
+          { adapters: fullAdapters },
+        ),
+        null,
+      );
+      for (const adSet of [fullAdapters, wireAdapters, []]) {
+        for (const mode of ["read-only", "edit", "full"]) {
+          assert.deepEqual(
+            resolveSeatSandbox(
+              { seat: "oc", host: "opencode", permission_mode: mode },
+              { adapters: adSet },
+            ),
+            { mode, isSandbox: false },
+            `OpenCode ${mode} must be a permission mode (not a sandbox)`,
+          );
+        }
+        assert.deepEqual(
+          resolveSeatSandbox(
+            { seat: "cx", host: "codex", permission_mode: "read-only" },
+            { adapters: adSet },
+          ),
+          { mode: "read-only", isSandbox: true },
+          "Codex read-only remains an OS sandbox",
+        );
+      }
+
+      const ocRow = seatRow(
+        {
+          seat: "oc",
+          state: "idle",
+          host: "opencode",
+          permission_mode: "read-only",
+          reply_blocked: "platform",
+          instance: "1.1",
+          undelivered: 0,
+          unconfirmed: 0,
+          usage: [],
+          waiting_for: null,
+          launcher: null,
+        } as never,
+        { line: "default", adapters: fullAdapters },
+      );
+      assert.ok(
+        ocRow.cells.some(([k, v]) => k === "permission mode" && v === "read-only"),
+        "seatRow labels OpenCode read-only as 'permission mode', never 'sandbox'",
+      );
+      assert.equal(
+        ocRow.cells.some(([k]) => k === "sandbox"),
+        false,
+      );
+      const replyCell = ocRow.cells.find(([k]) => k === "reply")?.[1] ?? "";
+      assert.match(replyCell, /this system has no such endpoint/);
+      assert.doesNotMatch(replyCell, /sandbox/);
+
+      // 2. Seat Drawer layout: collapses cleanly for both `transcript: false` AND runtime `not_available`
+      const dom = installFakeDom([
+        "seat-drawer",
+        "drawer-backdrop",
+        "triage-dock",
+        "drawer-tabs",
+        "drawer-tab-slider",
+        "drawer-tab-overview",
+        "drawer-tab-transcript",
+        "drawer-overview-pane",
+        "drawer-transcript-pane",
+        "drawer-host-ic",
+        "drawer-seat-name",
+        "drawer-seat-state",
+        "drawer-seat-sub",
+        "drawer-actions",
+        "drawer-describe-sec",
+        "drawer-question-sec",
+        "drawer-health-sec",
+        "drawer-bg-sec",
+        "drawer-steps-sec",
+        "drawer-steps",
+        "drawer-result-sec",
+        "drawer-detail",
+        "drawer-ephemeral-sec",
+        "drawer-queue",
+        "drawer-queue-cnt",
+        "drawer-lost",
+        "drawer-tx-list",
+        "drawer-tx-notice",
+        "drawer-tx-broken",
+        "drawer-tx-badge",
+        "drawer-tx-scope",
+        "drawer-tx-filters",
+        "drawer-composer",
+        "drawer-compose-warn",
+        "drawer-compose-perm-note",
+        "drawer-sent-list",
+        "drawer-fanout-bar",
+        "drawer-attach-tray",
+        "drawer-ref-popover",
+        "drawer-compose-file",
+        "drawer-compose-input",
+        "drawer-compose-now-note",
+        "drawer-compose-attach",
+        "drawer-compose-at",
+        "drawer-compose-delivery",
+        "drawer-compose-turn",
+        "drawer-compose-now",
+        "drawer-compose-hint",
+        "drawer-compose-send",
+      ]);
+      try {
+        // Put `#drawer-health-sec` inside `#drawer-overview-pane` as in real DOM
+        dom.el("drawer-overview-pane").append(dom.el("drawer-health-sec"));
+
+        const frames: Record<string, unknown>[] = [];
+        const objects = new Map<string, Record<string, unknown>>([
+          [
+            "oc-declared",
+            {
+              seat: "oc-declared",
+              host: "opencode",
+              state: "idle",
+              user: "alice",
+              permission_mode: "read-only",
+              instance: "1.1",
+              session_id: "s1",
+            },
+          ],
+          [
+            "acp-wire",
+            {
+              seat: "acp-wire",
+              host: "wire-no-tx",
+              state: "idle",
+              user: "alice",
+              instance: "1.2",
+              session_id: "s2",
+            },
+          ],
+          [
+            "cx-seat",
+            {
+              seat: "cx-seat",
+              host: "codex",
+              state: "idle",
+              user: "alice",
+              permission_mode: "read-only",
+              instance: "1.3",
+              session_id: "s3",
+            },
+          ],
+        ]);
+        const page: Record<string, unknown> = {
+          line: "default",
+          connected: true,
+          nextId: 1,
+          me: "alice",
+          localDevice: "mac",
+          status: { objects },
+          allLines: new Map(),
+          queueSeat: null,
+          queueLine: null,
+          drawerTab: "overview",
+          triageOpen: false,
+          transcriptId: null,
+          transcriptSeat: null,
+          transcriptEntries: [],
+          transcriptError: null,
+          transcriptFilter: "chat",
+          queueTickets: { begin: () => 1, current: () => true },
+          capabilities: { supportsApiV1: true },
+          localRawStatus: {
+            adapters: [
+              ...fullAdapters,
+              // Wire adapter omitting `transcript` (discovered via `not_available` on first open)
+              {
+                host: "wire-no-tx",
+                accounts: "single",
+                instances: "per_batch",
+                permission_modes: [],
+              },
+            ],
+          },
+        };
+
+        const drawer = createSeatDrawerController({
+          page: page as never,
+          el: dom.el as never,
+          ask: (async () => ({ ok: true as const, result: [] })) as never,
+          sendWs: (f) => {
+            frames.push(f);
+            return true;
+          },
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          closeMenus: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          recordHistory: () => {},
+          draw: () => {},
+        });
+
+        // Case A: `transcript: false` in adapter declaration -> immediate single-column layout + Mode: read-only
+        drawer.openSeatDrawer("oc-declared");
+        assert.equal(dom.el("seat-drawer").classList.contains("is-no-transcript"), true);
+        assert.equal(dom.el("drawer-tabs").hidden, true);
+        assert.equal(dom.el("drawer-transcript-pane").hidden, true);
+        assert.equal(
+          frames.filter((f) => f["follow"] === "seat.transcript.follow").length,
+          0,
+          "never opens seat.transcript.follow when adapter declares transcript: false",
+        );
+        const modeText = dom
+          .findAll(dom.el("drawer-health-sec"), () => true)
+          .map((n) => n.textContent)
+          .join("");
+        assert.equal(modeText, "Mode: read-only");
+        const noTxNote = dom.findAll(
+          dom.el("drawer-overview-pane"),
+          (n) => n.id === "drawer-no-tx-note",
+        )[0];
+        assert.ok(noTxNote !== undefined && !noTxNote.hidden);
+        assert.ok(
+          dom
+            .findAll(noTxNote, () => true)
+            .map((n) => n.textContent)
+            .join("")
+            .includes(NO_TRANSCRIPT_HOST_NOTE),
+        );
+
+        // Case B: Switching to Codex (`transcript: true`) restores 2-column split, tabs, and Sandbox: read-only
+        drawer.openSeatDrawer("cx-seat");
+        assert.equal(dom.el("seat-drawer").classList.contains("is-no-transcript"), false);
+        assert.equal(dom.el("drawer-tabs").hidden, false);
+        assert.equal(noTxNote.hidden, true);
+        const cxModeText = dom
+          .findAll(dom.el("drawer-health-sec"), () => true)
+          .map((n) => n.textContent)
+          .join("");
+        assert.equal(cxModeText, "Sandbox: read-only");
+
+        // Case C: Wire adapter omitting `transcript` whose `seat.transcript.follow` ends with `not_available`
+        // ("the wire-no-tx adapter does not read its sessions' records") collapses cleanly too!
+        drawer.openSeatDrawer("acp-wire");
+        drawer.transcriptEnded({
+          error: {
+            code: "not_available",
+            message: "the wire-no-tx adapter does not read its sessions' records",
+          },
+        });
+        assert.equal(dom.el("seat-drawer").classList.contains("is-no-transcript"), true);
+        assert.equal(dom.el("drawer-tabs").hidden, true);
+        assert.equal(dom.el("drawer-transcript-pane").hidden, true);
+        assert.equal(noTxNote.hidden, false);
+        drawer.closeDrawer();
+        await new Promise((resolve) => setImmediate(resolve));
+      } finally {
+        dom.restore();
+      }
+    });
+  });
+
+  describe("taking a waiting message out of a seat's queue from Seat Details (#966)", () => {
+    const ID_QUEUED = "01JF0000000000000000000011";
+    const ID_HOLD = "01JF0000000000000000000012";
+    const ID_FAILED = "01JF0000000000000000000013";
+    const ID_HANDED = "01JF0000000000000000000014";
+    const ID_UNCONF = "01JF0000000000000000000015";
+
+    it("formats queue confirmation fields and every dropped / kept reply without claiming 'not delivered' or that a remote sender was told", () => {
+      assert.equal(canDropQueueStage("queued"), true);
+      assert.equal(canDropQueueStage("hold"), true);
+      assert.equal(canDropQueueStage("failed"), true);
+      assert.equal(canDropQueueStage("handed"), false);
+      assert.equal(canDropQueueStage("unconfirmed"), false);
+      assert.equal(isCanonicalMessageUlid(ID_QUEUED), true);
+      assert.equal(isCanonicalMessageUlid("01JF"), false);
+
+      assert.equal(
+        formatQueueSender({ kind: "seat", name: "orch", instance: "1.2" }, "alice"),
+        "@orch (1.2)",
+      );
+      assert.equal(formatQueueSender({ kind: "person", user: null }, "alice"), "you");
+      assert.equal(formatQueueSender({ kind: "person", name: "alice" }, "alice"), "you");
+      assert.equal(formatQueueSender({ kind: "person", user: "sam" }, "alice"), 'person "sam"');
+      assert.equal(
+        formatQueueSender({ kind: "source", name: "feishu" }, "alice"),
+        'source "feishu"',
+      );
+      assert.equal(
+        formatQueueAge("2026-12-27T10:00:00.000Z", Date.parse("2026-12-27T10:04:00.000Z")),
+        "4 min ago",
+      );
+      assert.equal(formatQueueBeginning("First line of task\nSecond line"), '"First line of task"');
+      assert.equal(formatQueueBeginning("   "), null);
+
+      // 3 `dropped` combinations: local seat told, remote seat NOT told, no seat to tell
+      const localTold = describeQueueDropReply(
+        { dropped: [{ id: ID_QUEUED, sender: "lead", told: true }], kept: [] },
+        { seat: "dev" },
+      );
+      assert.equal(localTold.kind, "dropped");
+      assert.equal(localTold.text, "Taken out by you. @lead is told.");
+      assert.equal(/not delivered/i.test(localTold.text), false);
+
+      const remoteNotTold = describeQueueDropReply(
+        { dropped: [{ id: ID_QUEUED, sender: "orch", told: false }], kept: [] },
+        { seat: "dev" },
+      );
+      assert.equal(remoteNotTold.kind, "dropped");
+      assert.equal(
+        remoteNotTold.text,
+        "Taken out by you. @orch is on another computer and is not told.",
+      );
+      assert.equal(/not delivered/i.test(remoteNotTold.text), false);
+
+      const personSent = describeQueueDropReply(
+        { dropped: [{ id: ID_QUEUED, sender: null, told: false }], kept: [] },
+        { seat: "dev" },
+      );
+      assert.equal(personSent.kind, "dropped");
+      assert.equal(personSent.text, "Taken out by you.");
+
+      // 3 `kept` stages: handed, unconfirmed, gone
+      assert.equal(
+        describeQueueDropReply(
+          { dropped: [], kept: [{ id: ID_HANDED, stage: "handed" }] },
+          { seat: "dev" },
+        ).text,
+        "Not taken out: this message is in the session already.",
+      );
+      assert.equal(
+        describeQueueDropReply(
+          { dropped: [], kept: [{ id: ID_UNCONF, stage: "unconfirmed" }] },
+          { seat: "dev" },
+        ).text,
+        "Not taken out: this message was given to the session, and whether it got there is not known.",
+      );
+      assert.equal(
+        describeQueueDropReply(
+          { dropped: [], kept: [{ id: ID_QUEUED, stage: "gone" }] },
+          { seat: "dev" },
+        ).text,
+        "Not taken out: this message is no longer in the queue of @dev.",
+      );
+
+      // `isDroppedByPersonRecord` ensures Threads bubbles omit `"Not delivered: "` prefix
+      assert.equal(isDroppedByPersonRecord({ type: "expired", reason: "dropped" }), true);
+      assert.equal(isDroppedByPersonRecord({ type: "expired", reason: "expired" }), false);
+      const tDom = installFakeDom(["thread-head", "thread-body"]);
+      try {
+        const msg = {
+          id: ID_QUEUED,
+          line: "my-fleet",
+          ts: "2026-12-27T10:00:00.000Z",
+          from: { kind: "person", name: "alice" },
+          subject: "seat.dev",
+          body: "Queued message later taken out",
+          reply_to: null,
+          refs: [],
+        };
+        const threads = buildThreads(
+          [msg as never],
+          new Map([["dev", { seat: "dev", state: "working", instance: "1.1" }]]),
+        );
+        assert.ok(threads.has(ID_QUEUED));
+        renderThread(
+          {
+            head: tDom.el("thread-head") as never,
+            body: tDom.el("thread-body") as never,
+          },
+          {
+            line: "my-fleet",
+            me: "alice",
+            localDevice: "alice-laptop",
+            states: new Map([["dev", { seat: "dev", state: "working", instance: "1.1" }]]),
+            threads,
+            deliveries: new Map(),
+            rules: null,
+            selected: ID_QUEUED,
+            now: Date.now(),
+            rejectedMessages: new Map([
+              [ID_QUEUED, { reason: "dropped", type: "expired", seat: "dev" }],
+            ]),
+            onSelect: () => {},
+            onClear: () => {},
+            onToggleClose: () => {},
+            onFocusReply: () => {},
+          } as never,
+        );
+        const rejNote = tDom.findAll(
+          tDom.el("thread-body"),
+          (n) => n.className === "msg-rejected",
+        )[0];
+        assert.equal(rejNote?.textContent, "Taken out by you.");
+      } finally {
+        tDom.restore();
+      }
+    });
+
+    it("focuses 'No, keep' by default in Seat Drawer, cancels on No or Escape without asking queue.drop, shows real dropped/kept replies, and degrades on older process", async () => {
+      const dom = installFakeDom([
+        "triage-dock",
+        "seat-drawer",
+        "drawer-backdrop",
+        "drawer-host-ic",
+        "drawer-seat-name",
+        "drawer-seat-state",
+        "drawer-seat-sub",
+        "drawer-actions",
+        "drawer-close",
+        "drawer-tabs",
+        "drawer-tab-slider",
+        "drawer-tab-overview",
+        "drawer-tab-transcript",
+        "drawer-tx-badge",
+        "drawer-overview-pane",
+        "drawer-describe-sec",
+        "drawer-ephemeral-sec",
+        "drawer-question-sec",
+        "drawer-health-sec",
+        "drawer-bg-sec",
+        "drawer-steps-sec",
+        "drawer-steps",
+        "drawer-queue-cnt",
+        "drawer-queue",
+        "drawer-lost",
+        "drawer-detail",
+        "drawer-transcript-pane",
+        "drawer-result-sec",
+        "drawer-tx-filters",
+        "drawer-tx-scope",
+        "drawer-tx-broken",
+        "drawer-tx-notice",
+        "drawer-tx-list",
+        "drawer-composer",
+        "drawer-compose-warn",
+        "drawer-compose-perm-note",
+        "drawer-sent-list",
+        "drawer-fanout-bar",
+        "drawer-attach-tray",
+        "drawer-ref-popover",
+        "drawer-compose-file",
+        "drawer-compose-input",
+        "drawer-compose-now-note",
+        "drawer-compose-attach",
+        "drawer-compose-at",
+        "drawer-compose-delivery",
+        "drawer-compose-turn",
+        "drawer-compose-now",
+        "drawer-compose-hint",
+        "drawer-compose-send",
+        "link-confirm-sheet",
+        "link-confirm-backdrop",
+      ]);
+      try {
+        const rejectedMessages = new Map<string, Record<string, unknown>>();
+        const pageState: Record<string, unknown> = {
+          connected: true,
+          line: "my-fleet",
+          lineOrder: ["my-fleet"],
+          localDevice: "alice-laptop",
+          me: "alice",
+          triageOpen: false,
+          capabilities: { supportsApiV1: true },
+          status: {
+            objects: new Map([
+              [
+                "dev",
+                {
+                  seat: "dev",
+                  user: "alice",
+                  device_name: "alice-laptop",
+                  host: "claude-code",
+                  state: "working",
+                  instance: "1.1",
+                },
+              ],
+              [
+                "ops",
+                {
+                  seat: "ops",
+                  user: "alice",
+                  device_name: "alice-laptop",
+                  host: "claude-code",
+                  state: "working",
+                  instance: "1.2",
+                },
+              ],
+            ]),
+          },
+          messages: new Map(),
+          allLines: new Map(),
+          cannotAnswerByLine: new Map(),
+          replyBlockedCauses: new Map(),
+          rejectedMessages,
+          handedMessages: new Map(),
+          turnEndedMessages: new Map(),
+          transcriptEntries: [],
+          transcriptError: null,
+          transcriptFilter: "chat",
+          queueSeat: null,
+          queueLine: null,
+          queueTickets: latestOnly(),
+        };
+
+        let queueItems = [
+          {
+            message: {
+              id: ID_QUEUED,
+              ts: new Date(Date.now() - 180_000).toISOString(),
+              subject: "seat.dev",
+              from: { kind: "seat", name: "orch" },
+              body: "Deploy staging preview\nWith smoke checks",
+            },
+            stage: "queued",
+            mode: "turn",
+          },
+          {
+            message: {
+              id: ID_HOLD,
+              ts: new Date(Date.now() - 120_000).toISOString(),
+              subject: "seat.dev",
+              from: { kind: "seat", name: "copy" },
+              body: "Update copy strings",
+            },
+            stage: "hold",
+            mode: "hold",
+          },
+          {
+            message: {
+              id: ID_FAILED,
+              ts: new Date(Date.now() - 90_000).toISOString(),
+              subject: "seat.dev",
+              from: { kind: "person", user: null },
+              body: "Retry broken pipe",
+            },
+            stage: "failed",
+            mode: "turn",
+          },
+          {
+            message: {
+              id: ID_HANDED,
+              ts: new Date(Date.now() - 60_000).toISOString(),
+              subject: "seat.dev",
+              from: { kind: "seat", name: "orch" },
+              body: "Already running inside session",
+            },
+            stage: "handed",
+            mode: "turn",
+          },
+          {
+            message: {
+              id: ID_UNCONF,
+              ts: new Date(Date.now() - 30_000).toISOString(),
+              subject: "seat.dev",
+              from: { kind: "seat", name: "orch" },
+              body: "Handed without ack yet",
+            },
+            stage: "unconfirmed",
+            mode: "turn",
+          },
+        ];
+
+        const ID_OPS_QUEUED = "01JQ0000000000000000000009";
+        const opsQueueItems = [
+          {
+            message: {
+              id: ID_OPS_QUEUED,
+              ts: new Date(Date.now() - 45_000).toISOString(),
+              subject: "seat.ops",
+              from: { kind: "seat", name: "orch" },
+              body: "Rotate staging token",
+            },
+            stage: "queued",
+            mode: "turn",
+          },
+        ];
+
+        const dropCalls: Array<{ params: Record<string, unknown>; line: string | null }> = [];
+        let dropBehavior: "remote_not_told" | "kept_handed" | "not_listed" | "deferred_dev_failed" =
+          "remote_not_told";
+        let resolveDeferredDrop: (() => void) | null = null;
+
+        const ctrl = createSeatDrawerController({
+          page: pageState,
+          el: (id) => dom.el(id) as never,
+          ask: (async (op: string, params: Record<string, unknown> = {}, line?: string | null) => {
+            if (op === "queue.list") {
+              return {
+                ok: true,
+                result: params["seat"] === "ops" ? [...opsQueueItems] : [...queueItems],
+              };
+            }
+            if (op === "queue.drop") {
+              dropCalls.push({ params, line: line ?? null });
+              if (dropBehavior === "deferred_dev_failed") {
+                await new Promise<void>((resolve) => {
+                  resolveDeferredDrop = resolve;
+                });
+                queueItems = queueItems.filter((x) => x.message.id !== ID_FAILED);
+                return {
+                  ok: true,
+                  result: {
+                    dropped: [{ id: ID_FAILED, sender: null, told: false }],
+                    kept: [],
+                  },
+                };
+              }
+              if (dropBehavior === "not_listed") {
+                return { ok: false, status: 403, error: { code: "not_listed" } };
+              }
+              if (dropBehavior === "kept_handed") {
+                return {
+                  ok: true,
+                  result: { dropped: [], kept: [{ id: ID_HOLD, stage: "handed" }] },
+                };
+              }
+              queueItems = queueItems.filter((x) => x.message.id !== ID_QUEUED);
+              return {
+                ok: true,
+                result: {
+                  dropped: [{ id: ID_QUEUED, sender: "orch", told: false }],
+                  kept: [],
+                },
+              };
+            }
+            if (op === "msg.publish") {
+              return {
+                ok: true,
+                result: {
+                  id: ID_QUEUED,
+                  relayed: false,
+                  deliveries: [{ seat: "dev", outcome: "queued" }],
+                },
+              };
+            }
+            return { ok: true, result: {} };
+          }) as never,
+          sendWs: () => true,
+          captureFocusTarget: () => null,
+          restoreFocusTarget: () => {},
+          closeMenus: () => {},
+          copyText: () => {},
+          showReceipt: () => {},
+          recordHistory: () => {},
+          openRemoveSeatSheet: () => {},
+          openRebindSeatSheet: () => {},
+          draw: () => {},
+        });
+
+        // Also seed a sent message matching ID_QUEUED to verify `.drawer-sent-row` says `"Taken out by you."` (never `"Not delivered:"`)
+        await ctrl.publishToSeat({ line: "my-fleet", seat: "dev", body: "Deploy staging preview" });
+        ctrl.openSeatDrawer("dev", { line: "my-fleet" });
+        await new Promise((r) => setTimeout(r, 10));
+
+        // 1. Only `queued`, `hold`, and `failed` rows offer `Take out`; `handed` and `unconfirmed` do not
+        const askButtons = dom.findAll(
+          dom.el("drawer-queue"),
+          (n) => typeof n.attrs["data-q-drop-ask"] === "string",
+        );
+        assert.deepEqual(
+          askButtons.map((b) => b.attrs["data-q-drop-ask"]),
+          [ID_QUEUED, ID_HOLD, ID_FAILED],
+        );
+
+        // 2. Clicking `Take out` shows from whom, when, and how it begins, and focuses `"No, keep"` by default
+        askButtons[0]?.dispatch("click");
+        const confirmBox = dom.findAll(
+          dom.el("drawer-queue"),
+          (n) => n.attrs["data-q-drop-confirm"] === ID_QUEUED,
+        )[0];
+        assert.ok(confirmBox, "confirmation box rendered");
+        const confirmText = dom
+          .findAll(confirmBox, () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.match(confirmText, /From @orch/);
+        assert.match(confirmText, /ago/);
+        assert.match(confirmText, /Begins: "Deploy staging preview"/);
+
+        const noBtn = dom.findAll(confirmBox, (n) => n.attrs["data-q-drop-no"] === ID_QUEUED)[0];
+        assert.ok(noBtn);
+        assert.equal(
+          dom.doc.activeElement,
+          noBtn,
+          '"No, keep" must be focused initially when confirmation opens',
+        );
+
+        // Clicking `"No, keep"` closes confirmation without calling `queue.drop`
+        noBtn.dispatch("click");
+        assert.equal(
+          dom.findAll(dom.el("drawer-queue"), (n) => Boolean(n.attrs["data-q-drop-confirm"]))
+            .length,
+          0,
+        );
+        assert.equal(dropCalls.length, 0, "clicking No must not send queue.drop");
+
+        // Pressing `Escape` inside confirmation also cancels without calling `queue.drop`
+        dom
+          .findAll(dom.el("drawer-queue"), (n) => n.attrs["data-q-drop-ask"] === ID_QUEUED)[0]
+          ?.dispatch("click");
+        const confirmAgain = dom.findAll(
+          dom.el("drawer-queue"),
+          (n) => n.attrs["data-q-drop-confirm"] === ID_QUEUED,
+        )[0];
+        assert.ok(confirmAgain);
+        let escStopped = false;
+        confirmAgain.listeners["keydown"]?.[0]?.({
+          key: "Escape",
+          preventDefault: () => {},
+          stopPropagation: () => {
+            escStopped = true;
+          },
+        } as never);
+        assert.equal(escStopped, true);
+        assert.equal(dropCalls.length, 0, "Escape must not send queue.drop");
+
+        // 3. Confirming `"Yes, take out"` sends single-id `queue.drop` and displays remote sender not-told notice
+        dom
+          .findAll(dom.el("drawer-queue"), (n) => n.attrs["data-q-drop-ask"] === ID_QUEUED)[0]
+          ?.dispatch("click");
+        dom
+          .findAll(dom.el("drawer-queue"), (n) => n.attrs["data-q-drop-yes"] === ID_QUEUED)[0]
+          ?.dispatch("click");
+        await new Promise((r) => setTimeout(r, 10));
+
+        assert.deepEqual(dropCalls, [
+          {
+            params: { seat: "dev", message_ids: [ID_QUEUED] },
+            line: "my-fleet",
+          },
+        ]);
+        const outcomeEl = dom.findAll(
+          dom.el("drawer-queue"),
+          (n) => n.attrs["data-q-drop-outcome"] === "dropped",
+        )[0];
+        assert.ok(outcomeEl);
+        const outcomeText = dom
+          .findAll(outcomeEl, () => true)
+          .map((n) => n.textContent)
+          .join("");
+        assert.ok(
+          outcomeText.includes("Taken out by you. @orch is on another computer and is not told."),
+          outcomeText,
+        );
+        assert.equal(/not delivered/i.test(outcomeText), false);
+
+        // Sent message row in drawer composer and `getSentOutcome()` say `"Taken out by you."`, never `"Not delivered"`
+        assert.equal(
+          ctrl.getSentOutcome(ID_QUEUED, "my-fleet", "dev", false).text,
+          "Taken out by you.",
+        );
+        const sentRowText = dom
+          .findAll(dom.el("drawer-sent-list"), () => true)
+          .map((n) => n.textContent)
+          .join(" ");
+        assert.ok(sentRowText.includes("Taken out by you."), sentRowText);
+        assert.equal(/Not delivered/i.test(sentRowText), false, sentRowText);
+
+        // 4. When `queue.drop` replies `kept` (`stage: "handed"`), shows what the reply says, NOT what was asked
+        dropBehavior = "kept_handed";
+        dom
+          .findAll(dom.el("drawer-queue"), (n) => n.attrs["data-q-drop-ask"] === ID_HOLD)[0]
+          ?.dispatch("click");
+        dom
+          .findAll(dom.el("drawer-queue"), (n) => n.attrs["data-q-drop-yes"] === ID_HOLD)[0]
+          ?.dispatch("click");
+        await new Promise((r) => setTimeout(r, 10));
+        const keptEl = dom.findAll(
+          dom.el("drawer-queue"),
+          (n) => n.attrs["data-q-drop-outcome"] === "kept",
+        )[0];
+        assert.ok(keptEl);
+        const keptText = dom
+          .findAll(keptEl, () => true)
+          .map((n) => n.textContent)
+          .join("");
+        assert.ok(
+          keptText.includes("Not taken out: this message is in the session already."),
+          keptText,
+        );
+
+        // 5. Older local process (`not_listed`) degrades cleanly
+        dropBehavior = "not_listed";
+        dom
+          .findAll(dom.el("drawer-queue"), (n) => n.attrs["data-q-drop-ask"] === ID_FAILED)[0]
+          ?.dispatch("click");
+        dom
+          .findAll(dom.el("drawer-queue"), (n) => n.attrs["data-q-drop-yes"] === ID_FAILED)[0]
+          ?.dispatch("click");
+        await new Promise((r) => setTimeout(r, 10));
+        const errEl = dom.findAll(
+          dom.el("drawer-queue"),
+          (n) => n.attrs["data-q-drop-outcome"] === "error",
+        )[0];
+        assert.ok(errEl);
+        assert.ok(
+          dom
+            .findAll(errEl, () => true)
+            .map((n) => n.textContent)
+            .join("")
+            .includes(QUEUE_DROP_UNSUPPORTED_NOTE),
+        );
+
+        // 6. In-flight `queue.drop` on `@dev` survives close/reopen of `@dev` and never clears an
+        //    open confirmation prompt on `@ops` when `@dev`'s delayed answer arrives
+        dropBehavior = "deferred_dev_failed";
+        dom
+          .findAll(dom.el("drawer-queue"), (n) => n.attrs["data-q-drop-ask"] === ID_FAILED)[0]
+          ?.dispatch("click");
+        dom
+          .findAll(dom.el("drawer-queue"), (n) => n.attrs["data-q-drop-yes"] === ID_FAILED)[0]
+          ?.dispatch("click");
+        await new Promise((r) => setTimeout(r, 5));
+        assert.ok(resolveDeferredDrop !== null, "dev queue.drop is in flight");
+
+        // Closing and reopening `@dev` while in flight keeps its Taking out… state intact
+        ctrl.closeDrawer();
+        ctrl.openSeatDrawer("dev", { line: "my-fleet" });
+        await new Promise((r) => setTimeout(r, 10));
+        const inFlightYes = dom.findAll(
+          dom.el("drawer-queue"),
+          (n) => n.attrs["data-q-drop-yes"] === ID_FAILED,
+        )[0];
+        assert.equal(inFlightYes?.textContent, "Taking out…");
+        assert.equal(inFlightYes?.disabled, true);
+
+        // Switch to `@ops` and open a confirmation prompt on `ID_OPS_QUEUED`
+        ctrl.openSeatDrawer("ops", { line: "my-fleet" });
+        await new Promise((r) => setTimeout(r, 10));
+        dom
+          .findAll(dom.el("drawer-queue"), (n) => n.attrs["data-q-drop-ask"] === ID_OPS_QUEUED)[0]
+          ?.dispatch("click");
+        assert.equal(
+          dom.findAll(
+            dom.el("drawer-queue"),
+            (n) => n.attrs["data-q-drop-confirm"] === ID_OPS_QUEUED,
+          ).length,
+          1,
+          "confirmation prompt is open on @ops",
+        );
+
+        // Resolve `@dev`'s in-flight `queue.drop` while `@ops` is open: `@ops`'s confirmation stays open!
+        const finishDevDrop: () => void = resolveDeferredDrop ?? (() => {});
+        finishDevDrop();
+        await new Promise((r) => setTimeout(r, 15));
+        assert.equal(
+          dom.findAll(
+            dom.el("drawer-queue"),
+            (n) => n.attrs["data-q-drop-confirm"] === ID_OPS_QUEUED,
+          ).length,
+          1,
+          "late queue.drop completion from @dev must never wipe @ops's open confirmation",
+        );
+
+        // Reopening `@dev` shows `@dev`'s completed `"Taken out by you."` banner
+        ctrl.openSeatDrawer("dev", { line: "my-fleet" });
+        await new Promise((r) => setTimeout(r, 10));
+        const devDroppedBanner = dom.findAll(
+          dom.el("drawer-queue"),
+          (n) => n.attrs["data-q-drop-outcome"] === "dropped",
+        )[0];
+        assert.ok(devDroppedBanner !== undefined);
+        ctrl.closeDrawer();
+        await new Promise((r) => setTimeout(r, 10));
+      } finally {
+        dom.restore();
+      }
     });
   });
 

@@ -11,7 +11,7 @@ import { CONFIRMED, hubUp, joined, localsUp, seat, seats, teamShared } from "./s
 // (devices.ts); who may write to whom is in packages/cloud's relay-person.test.ts.
 
 const OLD = "v0.2.4";
-const ME = "person.lan_3ajulian";
+const ME = "person.lan_3ajoseph";
 
 interface Message {
   id: string;

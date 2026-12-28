@@ -320,7 +320,7 @@ describe("batolin doctor: the adapters", () => {
       r.stdout,
       /\nadapters: 1 online\n {2}claude-code (\S+ )?\(built in\)|\nadapters: 1 online\n {2}claude-code\b/,
     );
-    assert.match(r.stdout, /, online since \S+\n/);
+    assert.match(r.stdout, /, online since \d{4}-\d\d-\d\d \d\d:\d\d\n/);
     assert.match(
       r.stdout,
       /\nwarning: the claude-code adapter cannot list the sessions in the default environment: sessions there are not visible\n/,

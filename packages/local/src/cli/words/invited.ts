@@ -14,7 +14,7 @@ export const en = {
   accept: "Accept this invitation? Your passphrase of just now confirms it.",
   left: "not accepted; the invitation is still there until {time}: batolin invite accept {line}, or batolin invite decline {line}",
   interrupted: "not accepted: batolin invite accept {line}, or batolin invite decline {line}",
-  not_accepted: "not accepted ({why})",
+  not_accepted: "not accepted ({why}); nothing was changed",
   again: "this computer has joined all the same; to try again: batolin invite accept {line}",
   none: "there is no invitation to {line} for you: batolin invite ls shows those there are",
   rules_changed:
@@ -23,9 +23,10 @@ export const en = {
   takes_part:
     "you take part in {line}, with this computer. A session joins it with a name that begins with {prefix}: batolin join {line}:{prefix}<name>",
   to_start: "For batolin to start one itself: btl seat add {line}:{prefix}<name>",
-  not_here: "you take part in {line}, but this computer does not: it has a line {line} of its own.",
-  see_there:
-    "See what is on that line: batolin line show {line}. Once this computer has no line of that name any more: batolin device lines add {line}. Or run that on another computer of yours.",
+  not_here:
+    "you take part in the line {line}, but this computer does not yet: it has a line {line} of its own. To have it take part, with the seats on it: batolin device lines add {line}. {user} then sees them, by name and state. What is on it: batolin line show {line}",
+  later_not:
+    "when this computer takes part, these seats do not go along, as their names do not begin with {prefix}: {names}. They are no seats here either from then on: their sessions go on without one, and messages that wait for them are DROPPED. To keep those, have them dealt with first (batolin queue {line}:<seat>)",
 } as const;
 
 export const zh: Chinese<typeof en> = {
@@ -48,7 +49,7 @@ export const zh: Chinese<typeof en> = {
     "65669073",
     "没有接受。接受用 batolin invite accept {line}，谢绝用 batolin invite decline {line}",
   ],
-  not_accepted: ["09b4738f", "没有接受（{why}）"],
+  not_accepted: ["90c97e33", "没有接受（{why}）。什么都没有变"],
   again: ["b67b9a8a", "不过这台电脑已经加入了。要再试一次：batolin invite accept {line}"],
   none: ["d27413ee", "line {line} 没有给你的邀请。有哪些，用 batolin invite ls 看"],
   rules_changed: [
@@ -62,12 +63,12 @@ export const zh: Chinese<typeof en> = {
   ],
   to_start: ["8a416415", "要让 batolin 自己启动一个会话：btl seat add {line}:{prefix}<name>"],
   not_here: [
-    "5c97bc1a",
-    "你参加了 line {line}，但是这台电脑没有参加：它有一条自己的 line {line}。",
+    "9c5a4737",
+    "你参加了 line {line}，但这台电脑还没有：它有一条自己的 line {line}。要让它带着上面的席位参加：batolin device lines add {line}，之后 {user} 看得到这些席位的名字和状态。先看上面有什么：batolin line show {line}",
   ],
-  see_there: [
-    "336348c0",
-    "看那条 line 上有什么：batolin line show {line}。这台电脑上没有同名的 line 之后，再执行 batolin device lines add {line}。也可以在你的另一台电脑上执行它。",
+  later_not: [
+    "add57662",
+    "以后让这台电脑参加时，这些席位不会一起参加，因为名字不以 {prefix} 开头：{names}。从那时起，它们在这里也不再是席位，会话照常，等着它们的消息会丢掉。不想丢的，先处理完再参加（看有什么：batolin queue {line}:<席位>）",
   ],
 };
 

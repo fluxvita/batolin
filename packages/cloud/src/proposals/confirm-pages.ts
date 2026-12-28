@@ -350,7 +350,7 @@ function render(c: ProposalContent, userShown: UserShown): string {
         "they are unregistered when this is confirmed, and an instance using one ends. What is " +
         "released is decided by the names registered then, which may differ from this list " +
         `made when it was proposed.</p>${released}</dd>` +
-        `<dt>Other changes</dt><dd>${changeList(changes.other, k.devices_shown)}</dd>` +
+        `<dt>Other changes</dt><dd>${changeList(changes.other, k.devices_shown, userShown)}</dd>` +
         // As they will be adopted: nothing removed, invisible characters shown as escapes.
         `<dt>New rules</dt><dd><pre>${visible(k.rules)}</pre></dd>` +
         `<dt>Rules now</dt><dd><pre>${visible(k.previous)}</pre></dd>`;
@@ -512,6 +512,11 @@ function render(c: ProposalContent, userShown: UserShown): string {
       // none is ever shown here; written out all the same, never a page left blank.
       what = "<h2>Hand the LAN hub over</h2><p>A public deployment does not take this.</p>";
       data = `<dt>Device</dt><dd><code>${shown(c.params.device)}</code></dd>`;
+      break;
+    case "hub.rekey":
+      // A LAN hub's only (5.11), as hub.handover.
+      what = "<h2>Renew the hub's certificate</h2><p>A public deployment does not take this.</p>";
+      data = "";
       break;
     case "device.rejoin":
       // A LAN hub's only (5.11), as hub.handover.

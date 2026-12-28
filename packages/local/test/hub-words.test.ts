@@ -6,18 +6,31 @@ import type { Language } from "../src/cli/words/catalogue.ts";
 import type { HubStatus } from "../src/hub/lan/control.ts";
 import { VERSION } from "../src/version.ts";
 
+// Times in sentences are this computer's (4.13).
+process.env["TZ"] = "UTC";
+
 const AT = 1_800_000_000;
 const runs = {
   ...{ running: true, pid: 4242, version: "0.0.1", enabled: true, not_answering: null },
-  ...{ listen: ["127.0.0.1:7443", "192.168.1.8:7443"], port: 7443, fingerprint: "3f9a".repeat(16) },
+  ...{
+    listen: ["127.0.0.1:7443", "192.168.1.8:7443"],
+    port: 7443,
+    fingerprint: "iJFCVn99Phil_YJtG5vRt5OJd6b0s1UTpy2aK2qsEPw",
+  },
   ...{ network_id: "7Qd2kP0sAbCdEfGhIjKlMn", epoch: 2, admin: "lan:alice", storage_unread: false },
   ...{ allow_idle_sleep: false, idle_sleep: { state: "requested" }, online_devices: 2 },
   ...{
     pending_joins: 0,
     handover: null,
     moved_away: null,
+    last_backup: null,
+    others: [],
     log: "/home/alice/.batolin/hub/hub.log",
   },
+};
+const OTHER = {
+  ...{ code: "7Q2M4-XK9TD-0B6HR-W3ENV", origin: "https://192.168.1.9:7443", at: AT },
+  not_mine: false,
 };
 const moved = {
   ...{ device: "B".repeat(43), device_name: "mini", address: "192.168.1.9:7443", epoch: 3 },
@@ -30,6 +43,17 @@ const FOUND: Record<string, object> = {
   "running, an older one, joins waiting": {
     ...{ ...runs, version: null, pending_joins: 3, allow_idle_sleep: true },
     idle_sleep: { state: "allowed" },
+  },
+  "another made with its key, a person to say whose": { ...runs, others: [OTHER] },
+  "the same, one said not to be theirs": {
+    ...{ ...off, idle_sleep: null, waiting: true },
+    others: [OTHER, { ...OTHER, not_mine: true }],
+  },
+  "one said not to be theirs, alone": { ...runs, others: [{ ...OTHER, not_mine: true }] },
+  "backed up": { ...runs, last_backup: { at: "2026-12-26T01:00:00.000Z", current: true } },
+  "backed up, of an earlier certificate": {
+    ...runs,
+    last_backup: { at: "2026-12-26T01:00:00.000Z", current: false },
   },
   "stopped by a person": { ...off, enabled: false, idle_sleep: null },
   "not running": { ...off, idle_sleep: null, allow_idle_sleep: true, admin: null },

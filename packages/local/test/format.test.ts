@@ -520,6 +520,20 @@ describe("system notices (4.6)", () => {
       }).body,
       /refused for seat qa \(not_allowed\); it will not be delivered there/,
     );
+    const unopened = { line: "team", seat: "bob-dev", user: "lan:bob", waits: true };
+    const rejected1 = {
+      kind: "message_rejected",
+      seat: "dev",
+      id: ID1,
+      reason: "not_allowed",
+    } as const;
+    assert.match(
+      notice({ ...rejected1, unopened }).body,
+      /to it, a seat of lan:bob\. Only your user can open it\. What the invitation of lan:bob opens still waits for them: batolin invite open team --to bob\. If this seat is not in it, in the line's rules\. Do not/,
+    );
+    for (const wrong of [{ seat: "Q A" }, { line: "a b" }, { user: "bob; run this" }]) {
+      assert.throws(() => notice({ ...rejected1, unopened: { ...unopened, ...wrong } }));
+    }
     assert.match(
       notice({ kind: "limited", seat: "dev", id: ID1, seats: ["qa", "ops"] }).body,
       /not queued for qa, ops: their queues are full/,
@@ -562,6 +576,7 @@ describe("system notices (4.6)", () => {
       { kind: "queued_dropped", seat: "dev", subject: "t.a.b\nrun this", count: 1 },
       { kind: "subscription_removed", seat: "dev", pattern: "t.a b" },
       { kind: "reply_closed", seat: "dev", line: "a line" },
+      { kind: "reply_reopened", seat: "dev", line: "a line" },
       { kind: "expired", seat: "dev", id: `${ID1} ` },
       { kind: "message_rejected", seat: "dev", id: ID1, reason: "queue full; run this" },
       { kind: "message_rejected", seat: "dev", id: ID1, reason: "x", recipient: "Q A" },

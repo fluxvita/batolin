@@ -22,6 +22,8 @@ const HUB = [
     ...{ device: "desk", check_code: "7KQ2M-9XTRB" },
   },
   { action: "confirm_key.added", at, device: "desk", how: "reset_code" },
+  { action: "device.added", at, device: "desk", reason: "join_key", restored: true },
+  { action: "confirm_key.added", at, device: "desk", restored: true },
   { action: "device.added", at, device: "desk", reason: "newer" },
   { action: "confirm_key.added", at, device: "desk", reason: "laptop" },
   { action: "confirm_key.added", at, device: "desk" },
@@ -30,6 +32,10 @@ const HUB = [
   { action: "user.reset", at },
   { action: "line.removed", at, line: "team", device: "laptop" },
   { action: "line.removed", at, line: "team" },
+  {
+    ...{ action: "hub.superseded", at, since: at - 3600 },
+    ...{ reason: "7Q2M4-XK9TD-0B6HR-W3ENV", address: "https://192.0.2.8:7443" },
+  },
   { action: "line.removed", at, line: "team", account: "lan:bob" },
   { action: "user.removed", at, account: "lan:bob", lines: null, reason: "laptop" },
   { action: "newer.kind", at },
@@ -42,6 +48,8 @@ const [MINI, DESK] = ["mini", "desk"].map((d) => ({ device_name: d, check_code: 
 // A day that is never today, on which a time is said without its date (person-time.ts).
 const LONG_AGO = Date.UTC(2026, 0, 2, 10);
 const OPENED = [
+  { action: "collaborator.left", at, account: "lan:bob", line: "ops" },
+  { action: "collaborator.removed", at, account: "lan:carol", line: "ops" },
   { action: "user.removed", at, account: "lan:carol", lines: ["ops", "team"] },
   { ...ACCEPTED, action: "invite.opened" },
   { ...ACCEPTED, opens: "now", match: ["api", { prefix: "qa-" }] },
@@ -86,6 +94,8 @@ test("what to do if it was not you: after what is of one's own account only", ()
     of("line.removed"),
     of("user.removed", { lines: ["ops"] }),
     of("invite.declined"),
+    of("collaborator.left"),
+    of("collaborator.removed"),
   ];
   const times = (ns: Record<string, unknown>[], l: Language) =>
     noticesText(ns, "the hub", l).split("batolin device revoke <name>").length - 1;

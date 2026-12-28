@@ -1,15 +1,19 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 import { freePort } from "../hub/ports.ts";
-import { devices } from "./devices.ts";
+import { type Device, devices, PASS } from "./devices.ts";
 import { NOT_AMONG_FEW } from "./few.ts";
 import { released, withoutTag } from "./release.ts";
-import { connected, hubUp, joined, localsUp, teamShared } from "./steps.ts";
+import { CONFIRMED, connected, hubUp, joined, localsUp, PASSPHRASE, teamShared } from "./steps.ts";
 
 // A second person on a LAN hub (decision record 0053), asked for from a computer that is brought up
 // to date while the hub's own is not: the hub knows nothing of it. Every part a process of its own.
 
 const OLD = "v0.4.0";
+/** What people have now. */
+const EARLIER = "v0.4.2";
 
 describe("a second person, with an earlier batolin on the hub's computer", {
   skip: NOT_AMONG_FEW,
@@ -51,7 +55,85 @@ describe("a second person, with an earlier batolin on the hub's computer", {
     const users = await laptop.json<{ name: string }[]>(["hub", "user", "ls"]);
     assert.deepEqual(
       users.map((u) => u.name),
-      ["julian"],
+      ["joseph"],
+    );
+    all.done();
+  });
+});
+
+const MINE = [{ when: PASSPHRASE, type: PASS }];
+const NEW_PASS = [
+  { when: /New batolin passphrase for this computer: $/, type: PASS },
+  { when: /New batolin passphrase for this computer, again: $/, type: PASS },
+];
+
+describe("a person off a line, one of the owner's computers with an earlier batolin", {
+  skip: NOT_AMONG_FEW,
+}, () => {
+  // Fails if a notice that computer does not know (collaborator.left) is an error there, is shown,
+  // or holds up the next one it does; or if it cannot confirm a removal whose page has a field
+  // more than it knows (#983, #984).
+  it(`its other computer on ${EARLIER}: goes on, and still confirms`, {
+    timeout: 300_000,
+    skip: withoutTag(EARLIER),
+  }, async (t) => {
+    const all = devices(t);
+    const [box, desk, laptop] = ["box", "desk", "laptop"].map((n) => all.device(n)) as [
+      Device,
+      Device,
+      Device,
+    ];
+    desk.runs(released(all.root, EARLIER));
+    const port = await freePort("127.0.0.1");
+    await localsUp(all, [box, desk, laptop]);
+    await hubUp(all, box, port);
+    await joined(all, box, desk, port);
+    await teamShared(all, box, desk);
+    const { stdout } = await box.ok(["hub", "user", "add", "alice"], { answers: MINE });
+    const code = /\n {2}([0-9A-Z-]{92})\n/.exec(stdout)?.[1] ?? "";
+    await laptop.ok(
+      ["device", "join", "--lan", `127.0.0.1:${port}`, "--pair", "-", "--name", "laptop"],
+      { answers: [{ when: /not shown\): $/, type: code }, ...NEW_PASS] },
+    );
+    await connected(all, laptop);
+    const on = async () => {
+      await box.ok(["invite", "create", "team", "--to", "alice"], { answers: MINE });
+      await laptop.ok(["invite", "accept", "team"], { answers: MINE });
+    };
+    await on();
+    await laptop.ok(["line", "leave", "team"], { answers: MINE });
+    await all.wait("box is told", async () =>
+      /lan:alice left your line/.test((await box.ok(["line", "ls"], { answers: [] })).stderr)
+        ? true
+        : null,
+    );
+    // A later notice it knows: there, so the one before did not hold it up.
+    await box.ok(["line", "init", "later"]);
+    await box.ok(["line", "share", "later"], { answers: CONFIRMED });
+    await box.ok(["line", "remove", "later"], {
+      answers: [{ when: /Remove it\?[^◇]*$/, type: "y" }, ...MINE],
+    });
+    let shown = "";
+    await all.wait("desk has the next", async () => {
+      shown += (await desk.ok(["line", "ls"])).stderr;
+      return /the line “later” was removed/.test(shown) ? true : null;
+    });
+    assert.doesNotMatch(shown, /collaborator|alice left/);
+    const log = readFileSync(join(desk.home, "local.log"), "utf8");
+    assert.equal(log.match(/cloud: connected/g)?.length, 1, "connected all along");
+    await connected(all, desk);
+
+    await on();
+    const left = await box.cli(["collaborator", "rm", "team", "alice"], {
+      answers: [{ when: PASSPHRASE, type: "" }],
+    });
+    const id = /batolin confirm (?:-- )?([A-Za-z0-9_-]{22})/.exec(left.all)?.[1] ?? "none";
+    const done = await desk.ok(["confirm", "--", id], { answers: MINE });
+    assert.match(done.all, /owner: "lan:joseph"/, "what it does not know, as it came");
+    await all.wait("alice is off it", async () =>
+      (await laptop.json<{ lines: string[] }>(["device", "lines"])).lines.length === 0
+        ? true
+        : null,
     );
     all.done();
   });

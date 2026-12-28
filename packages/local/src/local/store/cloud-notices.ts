@@ -16,6 +16,7 @@ export type NoticeEvent =
   | "confirm_key.revoked"
   | "user.reset"
   | "line.removed"
+  | "hub.superseded"
   /** To the administrator: a pairing code was used (0053). */
   | "pair_code.used"
   /** To the administrator: a reset code was used, or spoilt by wrong ones (0053). */
@@ -28,7 +29,10 @@ export type NoticeEvent =
   | "invite.expired"
   | "invite.opened"
   /** An account was removed (5.11 "删除账号"): to the administrator, and to owners of its lines. */
-  | "user.removed";
+  | "user.removed"
+  /** Of a person off a line (5.10): to its owner, that they left; to them, on all their devices. */
+  | "collaborator.left"
+  | "collaborator.removed";
 
 /** A notice as the cloud sent it, checked. */
 export interface Notice {
@@ -47,14 +51,31 @@ export interface Notice {
   key?: NoticeKey;
   /** device.added on a LAN hub: which device, by which proposal; an older hub does not say. */
   approval?: NoticeApproval;
-  /** line.removed: which line, and whether it was asked for on this computer (5.10). */
+  /** device.added, confirm_key.added: as the hub was restored from a backup, on that device (0052). */
+  restored?: true;
+  /**
+   * line.removed: which line, and whether it was asked for on this computer (5.10).
+   * collaborator.removed: which line, whose, and as `own` whether they left by themselves.
+   */
   removed?: NoticeRemoved;
   /** pair_code.used, reset_code.used, reset_code.spoilt: whose account it is, and the device's check code. */
   pairing?: NoticePairing;
-  /** invite.*: which line, and the other person's account. */
+  /** invite.*, collaborator.left: which line, and the other person's account. */
   invite?: NoticeInvite;
   /** user.removed: which. */
   account?: NoticeAccount;
+  /** hub.superseded: the other hub (5.11). */
+  other?: NoticeOther;
+}
+
+/** The other hub a hub.superseded notice is of: its certificate's code, and its own word. */
+export interface NoticeOther {
+  /** The certificate (its fingerprint) of the hub that told of it. */
+  of: string;
+  code: string;
+  address: string;
+  /** Since when it runs (Unix seconds). */
+  since: number;
 }
 
 /** An account removed; `lines`: the receiver's own it took part in, null to the administrator. */
@@ -208,46 +229,58 @@ export class CloudNotices {
     return Number(r.changes) > 0;
   }
 
+  /** What the hub called the numbering of its notices last (renumbered); null when never said. */
+  numbering(deviceId: string): string | null {
+    const r = this.db
+      .prepare("SELECT notices_id AS id FROM cloud_notice_numbering WHERE device_id = ?")
+      .get(deviceId) as { id: string } | undefined;
+    return r?.id ?? null;
+  }
+
   /**
    * The hub calls the numbering of its notices `id` (5.10 `notices_id`). Another than it said last:
    * what is kept here is of the earlier one, and no new notice is taken for it, nor waited for
    * after it. It stays, in its order, for what was not shown yet. Whether it was another.
    */
   renumbered(deviceId: string, id: string): boolean {
+    if (this.numbering(deviceId) === id) return false;
+    this.countAnew(deviceId, id);
+    return true;
+  }
+
+  /** As renumbered, whatever it was called last; `id` null: a hub that never said. */
+  countAnew(deviceId: string, id: string | null): void {
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      const said = this.db
-        .prepare("SELECT notices_id AS id FROM cloud_notice_numbering WHERE device_id = ?")
-        .get(deviceId) as { id: string } | undefined;
-      const other = said?.id !== id;
-      if (other) {
-        // Counted anew as -n to -1, in their order: by way of numbers far below any other, so that
-        // no two meet. Done in SQL: a seq near 2^53, which a hub may give, is past what JS reads.
-        this.db
-          .prepare(
-            `UPDATE cloud_notices SET seq = r.n - ${FAR}
-             FROM (SELECT rowid AS id, row_number() OVER (ORDER BY seq) AS n
-                   FROM cloud_notices WHERE device_id = ?) AS r
-             WHERE cloud_notices.rowid = r.id`,
-          )
-          .run(deviceId);
-        this.db
-          .prepare(
-            `UPDATE cloud_notices SET seq = seq + ${FAR} - 1
-               - (SELECT count(*) FROM cloud_notices WHERE device_id = ?1)
-             WHERE device_id = ?1`,
-          )
-          .run(deviceId);
-        this.db.prepare("DELETE FROM cloud_notice_cursor WHERE device_id = ?").run(deviceId);
+      // Counted anew as -n to -1, in their order: by way of numbers far below any other, so that
+      // no two meet. Done in SQL: a seq near 2^53, which a hub may give, is past what JS reads.
+      this.db
+        .prepare(
+          `UPDATE cloud_notices SET seq = r.n - ${FAR}
+           FROM (SELECT rowid AS id, row_number() OVER (ORDER BY seq) AS n
+                 FROM cloud_notices WHERE device_id = ?) AS r
+           WHERE cloud_notices.rowid = r.id`,
+        )
+        .run(deviceId);
+      this.db
+        .prepare(
+          `UPDATE cloud_notices SET seq = seq + ${FAR} - 1
+             - (SELECT count(*) FROM cloud_notices WHERE device_id = ?1)
+           WHERE device_id = ?1`,
+        )
+        .run(deviceId);
+      this.db.prepare("DELETE FROM cloud_notice_cursor WHERE device_id = ?").run(deviceId);
+      if (id === null) {
+        this.db.prepare("DELETE FROM cloud_notice_numbering WHERE device_id = ?").run(deviceId);
+      } else {
         this.db
           .prepare(
             `INSERT INTO cloud_notice_numbering (device_id, notices_id) VALUES (?, ?)
-             ON CONFLICT (device_id) DO UPDATE SET notices_id = excluded.notices_id`,
+           ON CONFLICT (device_id) DO UPDATE SET notices_id = excluded.notices_id`,
           )
           .run(deviceId, id);
       }
       this.db.exec("COMMIT");
-      return other;
     } catch (err) {
       if (this.db.isTransaction) this.db.exec("ROLLBACK");
       throw err;
@@ -341,7 +374,8 @@ export class CloudNotices {
    * say just that.
    */
   approvedHere(n: Notice): boolean {
-    if (n.event === "line.removed") return n.removed?.own === true;
+    if (n.event === "line.removed" || n.event === "collaborator.removed")
+      return n.removed?.own === true;
     const since = this.now() - APPROVAL_RETENTION_MS;
     if (n.event === "confirm_key.added") {
       if (n.key?.first !== true) return false;
@@ -364,6 +398,20 @@ export class CloudNotices {
     return r?.at ?? null;
   }
 
+  /**
+   * When the hub with the certificate `fingerprint` last told of another made with its key
+   * (hub.superseded; Unix seconds), or null. One of an earlier certificate is over.
+   */
+  supersededAt(deviceId: string, fingerprint: string): number | null {
+    const r = this.db
+      .prepare(
+        `SELECT MAX(at) AS at FROM cloud_notices
+         WHERE device_id = ? AND event = 'hub.superseded' AND key_json ->> 'of' = ?`,
+      )
+      .get(deviceId, fingerprint) as { at: number | null };
+    return r.at;
+  }
+
   /** Removes notices received before the retention; returns how many. */
   sweep(): number {
     const r = this.st("sweep").run(this.now() - NOTICE_RETENTION_MS);
@@ -372,22 +420,30 @@ export class CloudNotices {
 }
 
 function detailOf(n: Notice): string | null {
-  const detail = n.key ?? n.approval ?? n.removed ?? n.pairing ?? n.invite ?? n.account;
+  const detail = n.key ?? n.approval ?? n.removed ?? n.pairing ?? n.invite ?? n.account ?? n.other;
+  if (n.restored === true) return JSON.stringify({ ...detail, restored: true });
   return detail === undefined ? null : JSON.stringify(detail);
 }
 
 /** What key_json holds, by the notice's event. */
-function more(
-  event: unknown,
-  json: unknown,
-): Pick<Notice, "key" | "approval" | "removed" | "pairing" | "invite" | "account"> {
+function more(event: unknown, json: unknown): Partial<Notice> {
   if (typeof json !== "string") return {};
-  if (event === "line.removed") return { removed: JSON.parse(json) as NoticeRemoved };
+  if (event === "line.removed" || event === "collaborator.removed")
+    return { removed: JSON.parse(json) as NoticeRemoved };
   if (event === "pair_code.used" || String(event).startsWith("reset_code."))
     return { pairing: JSON.parse(json) as NoticePairing };
   if (event === "user.removed") return { account: JSON.parse(json) as NoticeAccount };
-  if (String(event).startsWith("invite.")) return { invite: JSON.parse(json) as NoticeInvite };
-  return event === "device.added"
-    ? { approval: JSON.parse(json) as NoticeApproval }
-    : { key: JSON.parse(json) as NoticeKey };
+  if (event === "collaborator.left" || String(event).startsWith("invite."))
+    return { invite: JSON.parse(json) as NoticeInvite };
+  if (event === "hub.superseded") return { other: JSON.parse(json) as NoticeOther };
+  const { restored, ...detail } = JSON.parse(json) as { restored?: true; device_id?: string };
+  return {
+    ...(restored === true ? { restored } : {}),
+    // Alone, when the hub said neither which device nor which key.
+    ...(detail.device_id === undefined
+      ? {}
+      : event === "device.added"
+        ? { approval: detail as NoticeApproval }
+        : { key: detail as NoticeKey }),
+  };
 }

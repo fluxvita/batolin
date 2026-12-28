@@ -301,7 +301,18 @@ export const en = {
     "on line {line}, the $sys.seat of seats not on this device is not followed (too many subscribed to): {seats}",
   hub_at: "the LAN hub at {hub}",
   hub_nowhere: "the LAN hub",
-  hub_offline: "{which} is not online ({when}): its machine may be asleep or off",
+  hub_offline:
+    "{which} is not online ({when}): its machine may be asleep or off. It is looked for on the network at intervals; batolin device connect looks now",
+  hub_not_followed:
+    "{which} is not online ({when}): its machine may be asleep or off. A hub of its network at {other} was found and is not followed ({why}): waiting does not help. If it is yours, have this device marked to join again (batolin device rejoin on another of your devices), then batolin device join --lan <address> --rejoin here",
+  hub_restored:
+    "{which} was restored from a backup (seen {time}). What was changed on it after the backup (a device revoked, rules, a line shared or removed) may have to be done again",
+  hub_no_backup:
+    "the LAN hub has never been backed up: should this machine be lost, every device joins a new network. batolin hub backup <file>, kept on another machine",
+  hub_backup_of_no_use:
+    "the LAN hub has a new certificate since its last backup, which is of no use now: should this machine be lost, every device joins a new network. batolin hub backup <file>, kept on another machine",
+  hub_backup_old:
+    "the LAN hub was last backed up at {time}: should this machine be lost, what was changed since is lost with it. batolin hub backup <file>, kept on another machine",
   hub_offline_long:
     "{which} is not online ({when}): its machine may be asleep or off; if the hub was handed over meanwhile, have this device marked to join again (batolin device rejoin on another of your devices), then batolin device join --lan <address> --rejoin here",
   never_connected: "never connected yet",
@@ -359,6 +370,15 @@ export const en = {
   probe_not_cleaned: "the test session was not cleaned up: {why}",
   probe_not_recorded: "the version could not be recorded: {why}",
   ps_failed: "ps failed",
+
+  hub_may_wait:
+    "{off}. Or it waits for an answer, having said before that another hub was made with its key: batolin hub superseded, on the hub's computer",
+  hub_other_works:
+    "another hub of this network was made with this one's key (certificate {code}, at {origin}): this one goes on as it was. batolin hub superseded asks whether it is one you restored",
+  hub_other_waits:
+    "another hub of this network was made with this one's key (certificate {code}, at {origin}): this one takes nothing until you answer. batolin hub superseded asks whether it is one you restored",
+  hub_other_not_yours:
+    "another hub of this network was made with this one's key (certificate {code}, at {origin}), and you said it is not yours: somebody has a backup of this hub. batolin hub rekey, on a device of the administrator, gives it a new certificate",
 } as const;
 
 export const zh: Chinese<typeof en> = {
@@ -812,7 +832,30 @@ export const zh: Chinese<typeof en> = {
   ],
   hub_at: ["6e1aae83", "{hub} 上的局域网中枢"],
   hub_nowhere: ["484b7923", "局域网中枢"],
-  hub_offline: ["aab91909", "{which}不在线（{when}）：那台电脑可能睡着了，或者关了"],
+  hub_offline: [
+    "406b2424",
+    "{which}不在线（{when}）：那台电脑可能睡着了，或者关了。batolin 会隔一阵在网络里找一次；现在就找：batolin device connect",
+  ],
+  hub_not_followed: [
+    "2fc7ca6e",
+    "{which}不在线（{when}）：那台电脑可能睡着了，或者关了。在 {other} 找到一个同一网络的中枢，但没有跟过去（{why}），等着也没有用。如果它是你的：先在你的另一台电脑上执行 batolin device rejoin，允许这台重新加入，再到这里执行 batolin device join --lan <address> --rejoin",
+  ],
+  hub_restored: [
+    "a2ca993c",
+    "{which}从备份恢复过（{time} 看到的）。备份之后在它上面改过的（吊销电脑、改规则、共享或删除 line），可能要再做一遍",
+  ],
+  hub_no_backup: [
+    "102b3a24",
+    "局域网中枢从来没有备份过：这台电脑要是没了，每台电脑都得加入一个新的网络。执行 batolin hub backup <file>，把文件放在另一台电脑上",
+  ],
+  hub_backup_of_no_use: [
+    "05499c70",
+    "局域网中枢上次备份之后换过证书，那份备份现在用不上了：这台电脑要是没了，每台电脑都得加入一个新的网络。执行 batolin hub backup <file>，把文件放在另一台电脑上",
+  ],
+  hub_backup_old: [
+    "c7d90908",
+    "局域网中枢上次备份是 {time}：这台电脑要是没了，那以后改的也就没了。执行 batolin hub backup <file>，把文件放在另一台电脑上",
+  ],
   hub_offline_long: [
     "7fb353fd",
     "{which}不在线（{when}）：那台电脑可能睡着了，或者关了。如果中枢这期间移交走了：先在你的另一台电脑上执行 batolin device rejoin，允许这台重新加入，再到这里执行 batolin device join --lan <address> --rejoin",
@@ -894,6 +937,23 @@ export const zh: Chinese<typeof en> = {
   probe_not_cleaned: ["4663a017", "测试会话没有清理掉：{why}"],
   probe_not_recorded: ["9bae4537", "没能记下这个版本：{why}"],
   ps_failed: ["68595459", "ps 执行失败"],
+
+  hub_may_wait: [
+    "995bcfce",
+    "{off}。它之前说过，有人用它的钥匙另做了一个中枢，所以也可能是在等人回答：到中枢那台电脑上执行 batolin hub superseded",
+  ],
+  hub_other_works: [
+    "1a5d5c12",
+    "有人用这个中枢的钥匙另做了一个同一网络的中枢（证书 {code}，在 {origin}）：这一个照常工作。它是不是你恢复的，用 batolin hub superseded 回答",
+  ],
+  hub_other_waits: [
+    "31ba2bba",
+    "有人用这个中枢的钥匙另做了一个同一网络的中枢（证书 {code}，在 {origin}）：你回答之前，这一个什么都不收。它是不是你恢复的，用 batolin hub superseded 回答",
+  ],
+  hub_other_not_yours: [
+    "19008252",
+    "有人用这个中枢的钥匙另做了一个同一网络的中枢（证书 {code}，在 {origin}），你说过不是你的：有人手里有这个中枢的备份。在管理员的一台电脑上执行 batolin hub rekey，给它换一张新证书",
+  ],
 };
 
 export const doctorWords = (language: Language) => speaker(en, zh, language);

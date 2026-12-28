@@ -161,7 +161,7 @@ async function moving(r: Rig) {
 describe("hub accept: the target's half (5.11)", () => {
   // Fails if the new hub is not made from the transfer (every device, the network kept), is
   // started before the old hub's hub.moved is checked, does not take the new epoch, does not
-  // move the administrator's identity to the target's account (maria's, not julian's), or this
+  // move the administrator's identity to the target's account (maria's, not joseph's), or this
   // device is not pointed at it through 127.0.0.1 with its certificate and epoch.
   it("transferred, committed, then started; maria administers; 127.0.0.1", async (t) => {
     // ::1 stands in for the LAN address where there is one: its address then differs from the

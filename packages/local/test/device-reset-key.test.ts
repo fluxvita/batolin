@@ -202,13 +202,14 @@ describe("batolin device reset-key", () => {
   });
 
   // Fails if a refused, expired, failed or cancelled revocation, a timeout, or an interrupt
-  // changes anything, or the code (and reason) is not the command's error.
+  // changes anything, or the code (and reason) is not the command's error: why one failed in words,
+  // the hub's code beside them.
   it("refused, expired, timed out, interrupted: nothing changed", async (t) => {
-    for (const [state, reason] of [
-      ["rejected", undefined],
-      ["expired", undefined],
-      ["failed", "not_allowed"],
-      ["cancelled", "initiator_revoked"],
+    for (const [state, reason, said] of [
+      ["rejected", undefined, ""],
+      ["expired", undefined, ""],
+      ["failed", "not_allowed", "(you may not do this any more)"],
+      ["cancelled", "initiator_revoked", "(initiator_revoked)"],
     ] as const) {
       const r = rig(t);
       const before = r.files();
@@ -223,7 +224,8 @@ describe("batolin device reset-key", () => {
           err instanceof RequestError &&
           err.code === state &&
           /nothing changed/.test(err.message) &&
-          (reason === undefined || err.message.includes(reason)),
+          err.message.includes(said) &&
+          err.details["reason"] === reason,
         state,
       );
       assert.deepEqual(r.files(), before, state);

@@ -1860,7 +1860,7 @@ describe("batolin start on a real terminal (a pseudo-terminal)", () => {
       "Ctrl-C at the passphrase",
       [
         ["Go on?", "y\r"],
-        ["administrator's account name", "julian\r"],
+        ["administrator's account name", "joseph\r"],
         ["New batolin passphrase", "\u0003"],
       ],
     ],
