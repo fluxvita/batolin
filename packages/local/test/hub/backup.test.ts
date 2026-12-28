@@ -65,9 +65,20 @@ describe("a hub's backup", () => {
     const before = readdirSync(dir).sort();
     const text = makeBackup(dir, PASS, null, new Date("2026-01-02T03:04:05Z"));
     assert.deepEqual(readdirSync(dir).sort(), before, "no file made on the way");
-    for (const word of ["joseph", "maria", NETWORK, "PRIVATE KEY"]) {
-      assert.ok(!text.includes(word), word);
-    }
+    // What is outside: these, and nothing else a person or a hub could be known by.
+    const file = JSON.parse(text) as { kdf: object; ciphertext: string };
+    assert.deepEqual(Object.keys(file).sort(), ["ciphertext", "kdf", "nonce", "version"]);
+    assert.deepEqual(Object.keys(file.kdf).sort(), ["N", "name", "p", "r", "salt"]);
+    // What is sealed, looked for in the bytes: in their base64 a short word comes up by chance. The
+    // state is base64 in there itself, so it is known by how its file begins, not by a name in it.
+    const words = [NETWORK, "PRIVATE KEY", Buffer.from("SQLite format 3").toString("base64url")];
+    const bytes = Buffer.from(file.ciphertext, "base64url");
+    for (const word of words) assert.ok(!bytes.includes(word), `readable outside: ${word}`);
+    resealed(text, (c) => {
+      const inside = JSON.stringify(c);
+      for (const word of words) assert.ok(inside.includes(word), `looked for in vain: ${word}`);
+      return c;
+    });
     const b = openBackup(text, PASS);
     assert.equal(b.at.toISOString(), "2026-01-02T03:04:05.000Z");
     assert.equal(b.hub.network_id, NETWORK);

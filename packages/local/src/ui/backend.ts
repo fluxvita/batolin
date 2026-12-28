@@ -34,8 +34,15 @@ import {
   type ForYou,
   type Inbox,
   linesParam,
+  type NoticesCount,
 } from "./board.ts";
 import { INBOX_OPS, PRESENCE, UiInbox } from "./inbox.ts";
+import {
+  adjustNoticesSummary,
+  listNoticesForPage,
+  noticeDismissParams,
+  parseNoticesSummary,
+} from "./notices.ts";
 import { Presence } from "./presence.ts";
 import { RulesGuard } from "./rules-guard.ts";
 import {
@@ -182,6 +189,19 @@ export class CliBackend implements UiBackend {
     if (op === "rules.check" && RulesGuard.asks(params)) {
       return this.rulesGuard(client).check(params);
     }
+    if (op === "notice.list") {
+      return listNoticesForPage(client, params, { home: this.o.home, signal: this.o.ctx.signal });
+    }
+    if (op === "notice.dismiss") {
+      return client.request(op, noticeDismissParams(params), { signal: this.o.ctx.signal });
+    }
+    if (op === "local.status") {
+      const raw = (await client.request(op, asked, { signal: this.o.ctx.signal })) as Record<
+        string,
+        unknown
+      > | null;
+      return this.adjustLocalStatus(client, raw);
+    }
     return client.request(op, asked, { signal: this.o.ctx.signal });
   }
 
@@ -235,6 +255,9 @@ export class CliBackend implements UiBackend {
       first = resolve;
     });
     let given = false;
+    let closed = false;
+    let lastCloud: Record<string, unknown> | null = null;
+    let chain: Promise<void> = Promise.resolve();
     let stream: Awaited<ReturnType<Client["stream"]>>;
     try {
       stream = await client.stream(
@@ -242,12 +265,25 @@ export class CliBackend implements UiBackend {
         {},
         (event) => {
           if (event["event"] !== "status") return;
-          if (!given) {
-            given = true;
-            first(event["status"]);
-            return;
+          const raw = event["status"] as Record<string, unknown> | null;
+          if (raw !== null && typeof raw === "object" && raw["cloud"] !== undefined) {
+            lastCloud =
+              raw["cloud"] !== null && typeof raw["cloud"] === "object"
+                ? (raw["cloud"] as Record<string, unknown>)
+                : null;
           }
-          onEvent({ status: event["status"] });
+          const cloudHint = lastCloud;
+          chain = chain.then(async () => {
+            if (closed) return;
+            const adjusted = await this.adjustLocalStatus(client, raw, cloudHint);
+            if (closed) return;
+            if (!given) {
+              given = true;
+              first(adjusted);
+              return;
+            }
+            onEvent({ status: adjusted });
+          });
         },
         { signal },
       );
@@ -256,7 +292,37 @@ export class CliBackend implements UiBackend {
       throw err;
     }
     const result = await Promise.race([whole, stream.ended.then(() => null)]);
-    return { result, ended: stream.ended, close: () => void stream.close().catch(() => {}) };
+    return {
+      result,
+      ended: stream.ended,
+      close: () => {
+        closed = true;
+        void stream.close().catch(() => {});
+      },
+    };
+  }
+
+  /**
+   * Adjusts `notices` in a `local.status` snapshot or `local.follow` patch so `waiting` excludes
+   * this device's own first confirm key before reaching the page.
+   */
+  private async adjustLocalStatus(
+    client: Client,
+    raw: Record<string, unknown> | null,
+    cloudHint?: Record<string, unknown> | null,
+  ): Promise<Record<string, unknown> | null> {
+    if (raw === null || typeof raw !== "object" || !("notices" in raw)) return raw;
+    if (parseNoticesSummary(raw["notices"]) === null) return raw;
+    const cloud =
+      raw["cloud"] !== null && typeof raw["cloud"] === "object"
+        ? (raw["cloud"] as Record<string, unknown>)
+        : (cloudHint ?? null);
+    const notices = await adjustNoticesSummary(client, raw["notices"], {
+      home: this.o.home,
+      signal: this.o.ctx.signal,
+      cloud,
+    });
+    return { ...raw, notices };
   }
 
   private boards: Boards | null = null;
@@ -308,11 +374,16 @@ export class CliBackend implements UiBackend {
     let inboxRev: unknown;
     const listeners = new Set<() => void>();
     const forYou = new Set<(now: ForYou) => void>();
+    const notices = new Set<(now: NoticesCount) => void>();
     let following: { close(): void } | null = null;
     const followLocal = async () => {
       const s = await this.localFollow((e) => {
         const now = (e["status"] as { for_you?: ForYou } | undefined)?.for_you;
         if (now !== undefined && now !== null) for (const l of [...forYou]) l(now);
+        const nextNotices = parseNoticesSummary(
+          (e["status"] as { notices?: unknown } | undefined)?.notices,
+        );
+        if (nextNotices !== null) for (const l of [...notices]) l(nextNotices);
         const cloud = (e["status"] as { cloud?: { inbox_rev?: unknown } } | undefined)?.cloud;
         if (cloud === undefined || cloud.inbox_rev === inboxRev) return;
         inboxRev = cloud.inbox_rev;
@@ -322,7 +393,7 @@ export class CliBackend implements UiBackend {
       following = s;
     };
     const unwatched = () => {
-      if (listeners.size > 0 || forYou.size > 0) return;
+      if (listeners.size > 0 || forYou.size > 0 || notices.size > 0) return;
       following?.close();
       following = null;
     };
@@ -369,6 +440,25 @@ export class CliBackend implements UiBackend {
           unwatched();
         };
       },
+      notices: async () => {
+        const { client } = await this.clientFor(null);
+        const s = (await client.request("local.status", {}, { signal: this.o.ctx.signal })) as {
+          notices?: unknown;
+          cloud?: Record<string, unknown> | null;
+        };
+        return adjustNoticesSummary(client, s.notices, {
+          home: this.o.home,
+          signal: this.o.ctx.signal,
+          cloud: s.cloud ?? null,
+        });
+      },
+      onNotices: (listener) => {
+        notices.add(listener);
+        return () => {
+          notices.delete(listener);
+          unwatched();
+        };
+      },
     };
   }
 
@@ -405,10 +495,12 @@ export class CliBackend implements UiBackend {
   ): Promise<{ result: unknown; ended: Promise<{ reason: string }>; close(): void }> {
     const ask = async () => {
       const { client } = await this.clientFor(null);
-      return (await client.request("local.status", {}, { signal: this.o.ctx.signal })) as Record<
-        string,
-        unknown
-      >;
+      const raw = (await client.request(
+        "local.status",
+        {},
+        { signal: this.o.ctx.signal },
+      )) as Record<string, unknown> | null;
+      return ((await this.adjustLocalStatus(client, raw)) ?? {}) as Record<string, unknown>;
     };
     const result = await ask();
     const last = new Map(FOLLOWED_FIELDS.map((k) => [k, JSON.stringify(result[k] ?? null)]));

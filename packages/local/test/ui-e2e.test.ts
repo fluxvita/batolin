@@ -1410,11 +1410,20 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       })()`);
       await cdp.waitFor('document.querySelectorAll("#territory-graph [data-seat]").length >= 5');
 
-      // Open Threads view (collab) and verify real content + zero [hidden] leaks
-      await cdp.click('button[data-view="collab"]');
-      await cdp.waitFor('!document.getElementById("view-collab").hidden');
+      // Top nav shows only Board and Ops; open Board-docked Threads drawer and verify real content + zero [hidden] leaks
+      assert.deepEqual(
+        await cdp.eval<string[]>(
+          'Array.from(document.querySelectorAll("nav.views button[data-view]")).map((b) => b.getAttribute("data-view") ?? "")',
+        ),
+        ["now", "dev"],
+      );
+      assert.equal(await cdp.eval<boolean>('document.getElementById("roster") === null'), true);
+      await cdp.click("#board-threads-btn");
+      await cdp.waitFor('!document.getElementById("board-threads-drawer").hidden');
       await cdp.waitFor('document.querySelectorAll("#tasks .task-item").length >= 1');
-      await cdp.waitFor('document.querySelectorAll("#roster .member").length >= 1');
+      await cdp.waitFor(
+        'document.querySelectorAll("#territory-graph [data-seat].is-hi").length >= 1',
+      );
       const threadBodyLen = await cdp.eval<number>(
         '(document.getElementById("thread-body")?.textContent ?? "").trim().length',
       );
@@ -1567,6 +1576,8 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         deviceScaleFactor: 2,
         mobile: false,
       });
+      await cdp.click("#board-threads-close");
+      await cdp.waitFor('document.getElementById("board-threads-drawer").hidden');
 
       // Open Operations view (rules / accounts / doctor) and verify [hidden] + log.query backfill
       await cdp.click('button[data-view="dev"]');
@@ -2602,7 +2613,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       const text = await cdp.eval<string>(`${note}.textContent`);
       assert.match(text, /"old-line" was removed on your computer "box"/);
       assert.match(text, /batolin line keep old-line/);
-      for (const view of ["now", "collab", "dev"]) {
+      for (const view of ["now", "dev"]) {
         await cdp.click(`[data-view="${view}"]`);
         const onTop = await cdp.eval<boolean>(`(() => {
           const r = ${note}.getBoundingClientRect();
@@ -4951,9 +4962,9 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.click("#tl-toggle-size");
       await cdp.waitFor('document.getElementById("tl-body").hidden === false');
 
-      // 2. Threads list marks both rows with '@<seat> · also to @<other>' without horizontal overflow at 420px.
-      await cdp.click('button[data-view="collab"]');
-      await cdp.waitFor('!document.getElementById("view-collab").hidden');
+      // 2. Board Threads list marks both rows with '@<seat> · also to @<other>' without horizontal overflow at 420px.
+      await cdp.click("#board-threads-btn");
+      await cdp.waitFor('!document.getElementById("board-threads-drawer").hidden');
       await cdp.waitFor(
         'Array.from(document.querySelectorAll("#tasks button.task")).filter((b) => (b.textContent ?? "").includes("Audit release tag together")).length === 2',
       );
@@ -5134,9 +5145,9 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         deviceScaleFactor: 2,
         mobile: false,
       });
-      await cdp.click('button[data-view="collab"]');
+      await cdp.click("#board-threads-btn");
       await cdp.waitFor(
-        '!document.getElementById("view-collab").hidden && Array.from(document.querySelectorAll("#tasks button.task")).some((b) => (b.textContent ?? "").includes("Run checkJs in your window"))',
+        '!document.getElementById("board-threads-drawer").hidden && Array.from(document.querySelectorAll("#tasks button.task")).some((b) => (b.textContent ?? "").includes("Run checkJs in your window"))',
       );
       await cdp.eval(`(() => {
         const btn = Array.from(document.querySelectorAll("#tasks button.task")).find((b) =>
@@ -5558,39 +5569,259 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         'document.getElementById("constellation-view").hidden && document.getElementById("line-select").value === "my-fleet"',
       );
 
-      // 3. Narrow 420×800 Threads view: clicking a thread scrolls its message section into view (#499).
+      // 3. Board Threads drawer: 4 entry points (Board button, Timeline, ⌘K from Ops, Seat Drawer "Threads (N)"),
+      //    canvas highlight linkage, participant / "Open @<seat> details" -> #seat-drawer, Esc close,
+      //    and single-column "← Threads" back navigation across 1470 / 900 / 720 / 420px with zero overflow.
       await cdp.send("Emulation.setDeviceMetricsOverride", {
-        width: 420,
-        height: 800,
+        width: 1470,
+        height: 900,
         deviceScaleFactor: 2,
         mobile: false,
       });
-      await cdp.click('button[data-view="collab"]');
+      await cdp.waitFor("window.innerWidth === 1470");
+
+      // Entry 2: Bottom timeline row opens #board-threads-drawer and highlights seats on canvas; Esc closes both.
+      await cdp.click("#tl-toggle-size");
       await cdp.waitFor(
-        '!document.getElementById("view-collab").hidden && document.querySelectorAll("#tasks button.task").length >= 2',
+        '!document.getElementById("tl-body").hidden && document.querySelectorAll("#tl-body .tl-row").length >= 1',
       );
-      await cdp.eval('document.getElementById("view-collab").scrollTop = 0');
-      const beforeTop = await cdp.eval<number>(
-        'document.querySelector("#view-collab > section.thread").getBoundingClientRect().top',
+      await cdp.clickReal("#tl-body .tl-row");
+      await cdp.waitFor(
+        '!document.getElementById("board-threads-drawer").hidden && document.getElementById("board-threads-btn").getAttribute("aria-expanded") === "true" && document.querySelectorAll("#territory-graph [data-seat].is-hi").length >= 1',
       );
-      assert.ok(
-        beforeTop > 300,
-        `expected stacked thread pane below rail at 420px (got ${beforeTop})`,
+      await cdp.eval(
+        'window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))',
+      );
+      await cdp.waitFor(
+        'document.getElementById("board-threads-drawer").hidden && document.getElementById("board-threads-btn").getAttribute("aria-expanded") === "false" && document.querySelectorAll("#territory-graph [data-seat].is-hi").length === 0',
       );
 
-      await cdp.eval('document.querySelectorAll("#tasks button.task")[1].click()');
+      // Entry 3: ⌘K from Ops searches a thread and switches back to Board with #board-threads-drawer open.
+      await cdp.click('button[data-view="dev"]');
+      await cdp.waitFor('!document.getElementById("view-dev").hidden');
+      await cdp.click("#quick-dispatch-btn");
       await cdp.waitFor(
-        'document.getElementById("view-collab").scrollTop > 0 && document.querySelector("#view-collab > section.thread").getBoundingClientRect().top < 160',
+        '!document.getElementById("cmd-palette").hidden && document.querySelectorAll("#pal-results .pal-res-row.is-thread button").length >= 1',
       );
-      const afterScroll = await cdp.eval<{ scrollTop: number; threadTop: number }>(`({
-        scrollTop: document.getElementById("view-collab").scrollTop,
-        threadTop: document.querySelector("#view-collab > section.thread").getBoundingClientRect().top,
-      })`);
-      assert.ok(afterScroll.scrollTop > 0);
+      await cdp.click("#pal-results .pal-res-row.is-thread button");
+      await cdp.waitFor(
+        'document.getElementById("cmd-palette").hidden && !document.getElementById("view-now").hidden && !document.getElementById("board-threads-drawer").hidden',
+      );
+
+      // Clicking "Open @<seat> details" seamlessly opens #seat-drawer, and #drawer-threads-btn ("Threads (N)") jumps back!
+      await cdp.waitFor(
+        'document.querySelector("#composer-note button[data-open-seat-details]") !== null',
+      );
+      await cdp.click("#composer-note button[data-open-seat-details]");
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && document.getElementById("drawer-threads-btn") !== null',
+      );
+      assert.match(
+        await cdp.eval<string>('document.getElementById("drawer-threads-btn")?.textContent ?? ""'),
+        /^Threads \(\d+\)$/,
+      );
+      // Close #seat-drawer, click a participant pill inside #board-threads-drawer to re-open #seat-drawer,
+      // then close #board-threads-drawer and verify Entry 4 (#drawer-threads-btn "Threads (N)") re-opens it!
+      await cdp.click("#drawer-close");
+      await cdp.waitFor('document.getElementById("seat-drawer").hidden');
+      await cdp.waitFor('document.querySelector("#participants button.who-pill.is-seat") !== null');
+      await cdp.click("#participants button.who-pill.is-seat");
+      await cdp.waitFor(
+        '!document.getElementById("seat-drawer").hidden && document.getElementById("drawer-threads-btn") !== null',
+      );
+      await cdp.eval('document.getElementById("board-threads-close")?.click()');
+      await cdp.waitFor('document.getElementById("board-threads-drawer").hidden');
+      await cdp.click("#drawer-threads-btn");
+      await cdp.waitFor(
+        'document.getElementById("seat-drawer").hidden && !document.getElementById("board-threads-drawer").hidden',
+      );
+
+      // Single-row status filter pills on desktop + drag resize + Expand/Restore toggle + sessionStorage reload persistence.
+      const desktopPills = await cdp.eval<{ tops: number[]; pillCount: number }>(`(() => {
+        const pills = Array.from(document.querySelectorAll("#tasks-status-pills .tasks-st-pill"));
+        return {
+          pillCount: pills.length,
+          tops: pills.map((p) => Math.round(p.getBoundingClientRect().top)),
+        };
+      })()`);
+      assert.equal(desktopPills.pillCount, 4);
+      assert.equal(
+        new Set(desktopPills.tops).size,
+        1,
+        `expected all 4 thread status pills on a single row, got tops=${JSON.stringify(desktopPills.tops)}`,
+      );
+
+      const resized = await cdp.eval<{
+        beforeW: number;
+        draggedW: number;
+        expandedW: number;
+        expandedPressed: string | null;
+        expandedText: string;
+        restoredW: number;
+        storedPref: string | null;
+      }>(`(() => {
+        const drawer = document.getElementById("board-threads-drawer");
+        const resizer = document.getElementById("board-threads-resizer");
+        const expandBtn = document.getElementById("board-threads-expand");
+        const beforeW = Math.round(drawer.getBoundingClientRect().width);
+        const startX = Math.round(drawer.getBoundingClientRect().left + 2);
+        resizer.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, pointerId: 7, clientX: startX }));
+        resizer.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, cancelable: true, pointerId: 7, clientX: startX - 96 }));
+        resizer.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, pointerId: 7, clientX: startX - 96 }));
+        const draggedW = Math.round(drawer.getBoundingClientRect().width);
+        expandBtn.click();
+        const expandedW = Math.round(drawer.getBoundingClientRect().width);
+        const expandedPressed = expandBtn.getAttribute("aria-pressed");
+        const expandedText = (expandBtn.textContent ?? "").trim();
+        expandBtn.click();
+        const restoredW = Math.round(drawer.getBoundingClientRect().width);
+        const storedPref = sessionStorage.getItem("batolin.ui.boardThreadsWidth");
+        return { beforeW, draggedW, expandedW, expandedPressed, expandedText, restoredW, storedPref };
+      })()`);
       assert.ok(
-        afterScroll.threadTop < 160,
-        `thread section scrolled into view: ${JSON.stringify(afterScroll)}`,
+        resized.draggedW >= resized.beforeW + 80,
+        `expected dragging resizer left to widen drawer (before=${resized.beforeW}, dragged=${resized.draggedW})`,
       );
+      assert.ok(
+        resized.expandedW >= 1400,
+        `expected Expand to span board width at 1470px, got ${resized.expandedW}`,
+      );
+      assert.equal(resized.expandedPressed, "true");
+      assert.equal(resized.expandedText, "Restore");
+      assert.equal(resized.restoredW, resized.draggedW);
+      assert.equal(resized.storedPref, String(resized.draggedW));
+
+      // Reload tab and confirm custom width persists from sessionStorage.
+      await cdp.eval("location.reload()");
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.querySelectorAll("#territory-graph [data-seat]").length >= 1',
+      );
+      await cdp.chooseLine("my-fleet");
+      await cdp.click("#board-threads-btn");
+      await cdp.waitFor('!document.getElementById("board-threads-drawer").hidden');
+      const afterReloadW = await cdp.eval<number>(
+        'Math.round(document.getElementById("board-threads-drawer").getBoundingClientRect().width)',
+      );
+      assert.equal(
+        afterReloadW,
+        resized.draggedW,
+        "custom drawer width persists across tab reload",
+      );
+
+      // Verify all 4 breakpoints (1470, 900, 720, 420) have zero horizontal overflow, and <= 900px clearly distinguishes
+      // "← Threads" (back to list) from "Back to board" (closes drawer back to Board).
+      for (const width of [1470, 900, 720, 420]) {
+        await cdp.send("Emulation.setDeviceMetricsOverride", {
+          width,
+          height: 800,
+          deviceScaleFactor: 2,
+          mobile: false,
+        });
+        await cdp.waitFor(`window.innerWidth === ${width}`);
+        const check = await cdp.eval<{ scrollW: number; innerW: number }>(`({
+          scrollW: document.documentElement.scrollWidth,
+          innerW: window.innerWidth,
+        })`);
+        assert.ok(
+          check.scrollW <= check.innerW + 1,
+          `expected zero horizontal overflow at ${width}px: ${JSON.stringify(check)}`,
+        );
+      }
+      // Ensure we are in detail pane first (reload opened drawer in list pane), or click a thread into detail pane,
+      // then verify list <-> detail navigation and explicit "← Threads" vs "Back to board" labels at 420px.
+      const listPaneCheck = await cdp.eval<{
+        pane: string | null;
+        backDisplay: string;
+        closeText: string;
+        closeAria: string | null;
+      }>(`(() => {
+        const drawer = document.getElementById("board-threads-drawer");
+        if (drawer.getAttribute("data-mobile-pane") === "detail") {
+          document.getElementById("board-threads-back")?.click();
+        }
+        const backBtn = document.getElementById("board-threads-back");
+        const closeBtn = document.getElementById("board-threads-close");
+        return {
+          pane: drawer.getAttribute("data-mobile-pane"),
+          backDisplay: getComputedStyle(backBtn).display,
+          closeText: (closeBtn?.textContent ?? "").trim(),
+          closeAria: closeBtn?.getAttribute("aria-label") ?? null,
+        };
+      })()`);
+      assert.equal(listPaneCheck.pane, "list");
+      assert.equal(listPaneCheck.backDisplay, "none");
+      assert.equal(listPaneCheck.closeText, "Back to board");
+      assert.equal(listPaneCheck.closeAria, "Back to board");
+
+      await cdp.eval('document.querySelectorAll("#tasks button.task")[0]?.click()');
+      await cdp.waitFor(
+        'document.getElementById("board-threads-drawer").getAttribute("data-mobile-pane") === "detail" && getComputedStyle(document.querySelector("#board-threads-drawer .btd-list-pane")).display === "none" && getComputedStyle(document.getElementById("board-threads-back")).display !== "none"',
+      );
+      const detailNavCheck = await cdp.eval<{
+        backText: string;
+        backAria: string | null;
+        closeText: string;
+        backRight: number;
+        closeLeft: number;
+      }>(`(() => {
+        const backBtn = document.getElementById("board-threads-back");
+        const closeBtn = document.getElementById("board-threads-close");
+        return {
+          backText: (backBtn?.textContent ?? "").trim(),
+          backAria: backBtn?.getAttribute("aria-label") ?? null,
+          closeText: (closeBtn?.textContent ?? "").trim(),
+          backRight: Math.round(backBtn.getBoundingClientRect().right),
+          closeLeft: Math.round(closeBtn.getBoundingClientRect().left),
+        };
+      })()`);
+      assert.equal(detailNavCheck.backText, "← Threads");
+      assert.equal(detailNavCheck.backAria, "Back to thread list");
+      assert.equal(detailNavCheck.closeText, "Back to board");
+      assert.ok(
+        detailNavCheck.backRight < detailNavCheck.closeLeft,
+        `expected ← Threads on left and Back to board on right: ${JSON.stringify(detailNavCheck)}`,
+      );
+      await cdp.click("#board-threads-back");
+      await cdp.waitFor(
+        'document.getElementById("board-threads-drawer").getAttribute("data-mobile-pane") === "list" && !document.getElementById("board-threads-drawer").hidden',
+      );
+      await cdp.click("#board-threads-close");
+      await cdp.waitFor('document.getElementById("board-threads-drawer").hidden');
+
+      // 4. At 1470px on `scale-fleet` (> 12 seats), opening ⌘K with empty input lists EVERY seat of `scale-fleet`.
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1470,
+        height: 900,
+        deviceScaleFactor: 2,
+        mobile: false,
+      });
+      await cdp.waitFor("window.innerWidth === 1470");
+      await cdp.chooseLine("scale-fleet");
+      await cdp.waitFor(
+        'document.getElementById("line-select").value === "scale-fleet" && document.querySelectorAll("#territory-graph [data-seat], #territory-graph [data-pool-prefix]").length >= 1',
+      );
+      await cdp.click("#quick-dispatch-btn");
+      await cdp.waitFor(
+        '!document.getElementById("cmd-palette").hidden && document.querySelectorAll("#pal-results .pal-res-row").length >= 15',
+      );
+      const scalePalette = await cdp.eval<{
+        scaleRows: number;
+        moreNote: string;
+      }>(`(() => {
+        const seatRows = Array.from(document.querySelectorAll("#pal-results .pal-res-row:not(.is-thread):not(.is-line)"));
+        const scaleRows = seatRows.filter((r) =>
+          (r.querySelector(".pal-line-chip")?.textContent ?? "").includes("scale-fleet"),
+        ).length;
+        const moreNote = (document.querySelector("#pal-results .pal-more-note")?.textContent ?? "").trim();
+        return { scaleRows, moreNote };
+      })()`);
+      assert.ok(
+        scalePalette.scaleRows >= 15,
+        `expected all seats of scale-fleet (>=15) in empty-input ⌘K, got ${scalePalette.scaleRows}`,
+      );
+      assert.match(scalePalette.moreNote, /more on other lines/);
+      await cdp.click("#pal-close-btn");
+      await cdp.waitFor('document.getElementById("cmd-palette").hidden');
 
       assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
       assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
@@ -5854,6 +6085,217 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
           `shared line Stats must never name foreign seat ${foreignName}`,
         );
       }
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
+  // Fails if hub notices (#1004) are not shown across views, auto-dismiss on reload, allow
+  // putting away an account-safety notice before opening it with not_you beside it, expose a
+  // "Put all away" bulk action, dismiss by anything other than id, fail to show 90-day history,
+  // or overflow at 1470px / 420px alongside left_lines and For you.
+  it("shows hub notices across views, gates account-safety notices behind open-to-read with not-you beside them, puts away one by id, shows 90d history, and stays overflow-free at 1470px and 420px (#1004)", async () => {
+    const { cdp, targetId } = await openPage("about:blank");
+    try {
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          window.__noticeDismissCalls = [];
+          const origFetch = window.fetch.bind(window);
+          window.fetch = async (input, init) => {
+            if (typeof init?.body === "string") {
+              try {
+                const parsed = JSON.parse(init.body);
+                if (parsed?.op === "notice.dismiss") {
+                  window.__noticeDismissCalls.push(parsed.params);
+                }
+              } catch {}
+            }
+            return origFetch(input, init);
+          };
+          const Real = window.WebSocket;
+          window.WebSocket = class extends Real {
+            send(frame) {
+              try {
+                const m = JSON.parse(frame);
+                if (m.follow === "local.follow") window.__localWs = { ws: this, id: m.id };
+              } catch {}
+              super.send(frame);
+            }
+          };
+          window.__pushLocal = (status) => window.__localWs.ws.dispatchEvent(new MessageEvent("message", {
+            data: JSON.stringify({ type: "event", id: window.__localWs.id, event: { status } }),
+          }));
+        })();`,
+      });
+
+      await cdp.load(`http://127.0.0.1:${demoPort}/`);
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1470,
+        height: 860,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && !document.getElementById("hub-notices").hidden && document.querySelector("#hub-notices .hn-list-toggle") !== null',
+      );
+
+      // 1. Visible in Board and Ops; zero "Put all away" button; zero auto-dismiss
+      for (const view of ["now", "dev"]) {
+        await cdp.click(`button[data-view="${view}"]`);
+        await cdp.waitFor(`!document.getElementById("view-${view}").hidden`);
+        const vis = await cdp.eval<boolean>(
+          '!document.getElementById("hub-notices").hidden && document.getElementById("hub-notices").getBoundingClientRect().height > 20',
+        );
+        assert.equal(vis, true, `hub notices must stay visible in ${view}`);
+      }
+      await cdp.click('button[data-view="now"]');
+      await cdp.waitFor('!document.getElementById("view-now").hidden');
+
+      await cdp.click("#hub-notices .hn-list-toggle");
+      await cdp.waitFor('document.querySelectorAll("#hub-notices .hn-item").length === 2');
+
+      const initialAudit = await cdp.eval<{
+        dismissCalls: unknown[];
+        hasBulkBtn: boolean;
+        secDisabled: boolean;
+        secHasFullTextBeforeOpen: boolean;
+        infoDisabled: boolean;
+      }>(`(() => {
+        const box = document.getElementById("hub-notices");
+        const sec = box.querySelector('[data-notice-id="hn-demo-1"]');
+        const info = box.querySelector('[data-notice-id="hn-demo-2"]');
+        return {
+          dismissCalls: window.__noticeDismissCalls,
+          hasBulkBtn: Array.from(box.querySelectorAll("button")).some((b) =>
+            /put all away|dismiss all|clear all/i.test(b.textContent ?? ""),
+          ),
+          secDisabled: Boolean(sec?.querySelector(".hn-dismiss-btn")?.disabled),
+          secHasFullTextBeforeOpen: (sec?.textContent ?? "").includes("alice-studio"),
+          infoDisabled: Boolean(info?.querySelector(".hn-dismiss-btn")?.disabled),
+        };
+      })()`);
+      assert.deepEqual(initialAudit.dismissCalls, [], "showing notices must never auto-dismiss");
+      assert.equal(initialAudit.hasBulkBtn, false, "must never expose a Put all away button");
+      assert.equal(initialAudit.secDisabled, true, "account-safety notice disabled before opening");
+      assert.equal(initialAudit.secHasFullTextBeforeOpen, false);
+      assert.equal(initialAudit.infoDisabled, false);
+
+      // 2. Reloading the page must NEVER auto-dismiss waiting notices
+      await cdp.send("Page.reload", {});
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && !document.getElementById("hub-notices").hidden && document.querySelector("#hub-notices .hn-list-toggle") !== null',
+      );
+      await cdp.click("#hub-notices .hn-list-toggle");
+      await cdp.waitFor('document.querySelectorAll("#hub-notices .hn-item").length === 2');
+      assert.deepEqual(
+        await cdp.eval<unknown[]>("window.__noticeDismissCalls"),
+        [],
+        "reload must never auto-dismiss notices",
+      );
+
+      // 3. Opening account-safety notice reveals full CLI text + not_you beside it and enables Put away
+      await cdp.click('#hub-notices [data-notice-id="hn-demo-1"] .hn-open-btn');
+      await cdp.waitFor(
+        "document.querySelector('#hub-notices [data-notice-id=\"hn-demo-1\"] .hn-not-you') !== null",
+      );
+      const openedCheck = await cdp.eval<{
+        fullText: string;
+        notYouText: string;
+        dismissDisabled: boolean;
+      }>(`(() => {
+        const sec = document.querySelector('#hub-notices [data-notice-id="hn-demo-1"]');
+        return {
+          fullText: sec.querySelector(".hn-text")?.textContent ?? "",
+          notYouText: sec.querySelector(".hn-not-you")?.textContent ?? "",
+          dismissDisabled: Boolean(sec.querySelector(".hn-dismiss-btn")?.disabled),
+        };
+      })()`);
+      assert.match(openedCheck.fullText, /device “alice-studio” was registered on your account/);
+      assert.match(openedCheck.notYouText, /batolin device list/);
+      assert.match(openedCheck.notYouText, /batolin device revoke <name>/);
+      assert.equal(openedCheck.dismissDisabled, false);
+
+      // 4. Layout check at BOTH 1470px and 420px alongside left_lines (#1054) and For you (#1056)
+      const leftItem = {
+        line: "ops-shared",
+        owner: "lan:bob",
+        at: Math.floor(Date.now() / 1000) - 900,
+      };
+      await cdp.eval(`window.__pushLocal(${JSON.stringify({ left_lines: [leftItem] })})`);
+      await cdp.waitFor('!document.getElementById("ending-lines").hidden');
+
+      for (const width of [1470, 420]) {
+        await cdp.send("Emulation.setDeviceMetricsOverride", {
+          width,
+          height: 860,
+          deviceScaleFactor: 1,
+          mobile: false,
+        });
+        await cdp.waitFor(`window.innerWidth === ${width}`);
+        const layoutIssues = await cdp.eval<string[]>(`(() => {
+          const issues = [];
+          if (document.documentElement.scrollWidth > window.innerWidth + 1) {
+            issues.push("horizontal overflow " + document.documentElement.scrollWidth + " > " + window.innerWidth);
+          }
+          const hn = document.getElementById("hub-notices").getBoundingClientRect();
+          const el = document.getElementById("ending-lines").getBoundingClientRect();
+          if (hn.right > window.innerWidth + 1) issues.push("hub-notices right overflow");
+          if (hn.bottom > el.top + 1) issues.push("hub-notices overlaps ending-lines");
+          for (const node of document.querySelectorAll("#hub-notices .hn-item, #hub-notices .hn-not-you, #hub-notices button")) {
+            const r = node.getBoundingClientRect();
+            if (r.width > 0 && (r.left < -1 || r.right > window.innerWidth + 1)) {
+              issues.push("child overflows viewport: " + node.className);
+            }
+          }
+          return issues;
+        })()`);
+        assert.deepEqual(layoutIssues, [], `layout issues at ${width}px`);
+      }
+
+      // Restore width & clear injected left_lines before dismiss assertions
+      await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: 1280,
+        height: 860,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      await cdp.eval("window.__pushLocal({ left_lines: [] })");
+      await cdp.waitFor('document.getElementById("ending-lines").hidden');
+
+      // 5. Put away one at a time by id (never seq)
+      await cdp.click('#hub-notices [data-notice-id="hn-demo-1"] .hn-dismiss-btn');
+      await cdp.waitFor(
+        'document.querySelector(\'#hub-notices [data-notice-id="hn-demo-1"]\') === null && document.querySelectorAll("#hub-notices .hn-item").length === 1',
+      );
+      assert.deepEqual(await cdp.eval<unknown[]>("window.__noticeDismissCalls"), [
+        { ids: ["hn-demo-1"] },
+      ]);
+
+      await cdp.click('#hub-notices [data-notice-id="hn-demo-2"] .hn-dismiss-btn');
+      await cdp.waitFor('document.getElementById("hub-notices").hidden');
+      assert.deepEqual(await cdp.eval<unknown[]>("window.__noticeDismissCalls"), [
+        { ids: ["hn-demo-1"] },
+        { ids: ["hn-demo-2"] },
+      ]);
+
+      // 6. Past 90 days history remains accessible in Ops view even when 0 notices are waiting
+      await cdp.click('button[data-view="dev"]');
+      await cdp.waitFor(
+        '!document.getElementById("view-dev").hidden && !document.getElementById("hub-notices-panel").hidden',
+      );
+      await cdp.click("#hub-notices-panel .hn-hist-toggle");
+      await cdp.waitFor(
+        'document.querySelectorAll("#hub-notices-panel .hn-hist-item").length >= 4',
+      );
+      const historyText = await cdp.eval<string>(
+        'document.getElementById("hub-notices-panel")?.textContent ?? ""',
+      );
+      assert.match(historyText, /alice-studio/);
+      assert.match(historyText, /Put away /);
+      assert.match(historyText, /Shown /);
 
       assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
       assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
