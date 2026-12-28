@@ -2,4 +2,4 @@
 "@fluxvita/batolin": patch
 ---
 
-`batolin doctor` and `batolin start` ask you to restart dsh only when that loads another plugin of batolin's: no longer after every update.
+`batolin doctor` and `batolin start` ask you to restart dsh only when batolin's plugin has changed, and no longer after every update. Run by an agent session, `batolin doctor` says that it does not see all that you would.

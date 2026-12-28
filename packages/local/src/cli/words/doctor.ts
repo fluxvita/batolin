@@ -93,6 +93,8 @@ export const en = {
   plugin_may_be_old:
     "a dsh that is open may still run batolin's older plugin: restart it to load {version}",
   plugin_not_reloaded: "{which} still runs batolin's plugin {was}: restart it to load {version}",
+  asked_by_session:
+    "run from an agent session, batolin doctor does not see what only you are told, such as an open dsh with an older plugin or a session that is not the seat it joined: run it in your own terminal for those",
   plugin_home: "a {host} with {home}",
   plugin_profile: "{host} (profile {profile})",
 
@@ -500,6 +502,10 @@ export const zh: Chinese<typeof en> = {
   plugin_not_reloaded: [
     "87b4723e",
     "{which} 用的还是 batolin 的旧插件 {was}：重启它才会用上 {version}",
+  ],
+  asked_by_session: [
+    "0d716557",
+    "在会话里执行的 batolin doctor 看不到只告诉你本人的几项，例如哪个开着的 dsh 还在用旧插件、哪个会话没有当上它加入的席位：要看这些，在你自己的终端里执行它",
   ],
   plugin_home: ["ed617bd3", "{host}（{home}）"],
   plugin_profile: ["91438691", "{host}（profile {profile}）"],
