@@ -1,5 +1,16 @@
 # @fluxvita/batolin
 
+## 0.5.1
+
+### Patch Changes
+
+- 3b337ab: `batolin doctor` and `batolin start` ask you to restart dsh only when batolin's plugin has changed, and no longer after every update. Run by an agent session, `batolin doctor` says that it does not see all that you would.
+- 8726560: A line that you keep on your computer alone takes part in a hub only once you say so, on that computer. When a hub has a line of the same name for it, `batolin device join` asks whether yours is to take part, with what is on it. Later, `batolin device lines add <line>` has it take part, with your batolin passphrase, and `batolin device lines remove <line>` has the hub no longer list it. Until then yours stays as it is, and `batolin doctor` names it. Lines your computer takes part in already go on as they are. `batolin status` says once when a hub has your computer take part in a line of a new name.
+- 86ad5ed: `batolin device join --lan <address> --pair -` says first what whoever runs that hub can read and do, before it asks for anything.
+- 4204f57: On the page, resting the pointer on an icon button shows what it does; before, that hint was there and could not be seen.
+- f215bce: On the page, the menu of lines and the panel of a seat's avatar can be seen when opened; before, they opened invisible. Escape closes them first, and then what is behind them.
+- @fluxvita/batolin-protocol@0.5.1
+
 ## 0.5.0
 
 ### Minor Changes
