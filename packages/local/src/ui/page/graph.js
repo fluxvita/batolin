@@ -3148,14 +3148,65 @@ export function polygonChordAtY(poly, y) {
  * @param {number} ty
  * @param {"device" | "quota"} kind
  */
+/**
+ * Computes direction-aware shore and card edge endpoints `(sx, sy) -> (tx, ty)` for an overview
+ * tether so left-wing devices, right-wing account quotas, and user-dragged cards connect cleanly.
+ * @param {number} islCx
+ * @param {number} islCy
+ * @param {number} islR
+ * @param {number} resX
+ * @param {number} resY
+ * @param {number} resW
+ * @param {number} resH
+ */
+export function resolveCosmosTetherEndpoints(islCx, islCy, islR, resX, resY, resW, resH) {
+  const rcx = resX + resW / 2;
+  const rcy = resY + resH / 2;
+  if (resX + resW <= islCx - islR * 0.25) {
+    const tx = resX + resW;
+    const ty = rcy;
+    const syOff = Math.max(-islR * 0.55, Math.min(islR * 0.55, (ty - islCy) * 0.32));
+    const sx = islCx - Math.sqrt(Math.max(0, islR * islR - syOff * syOff));
+    const sy = islCy + syOff;
+    return { sx, sy, tx, ty };
+  }
+  if (resX >= islCx + islR * 0.25) {
+    const tx = resX;
+    const ty = rcy;
+    const syOff = Math.max(-islR * 0.55, Math.min(islR * 0.55, (ty - islCy) * 0.32));
+    const sx = islCx + Math.sqrt(Math.max(0, islR * islR - syOff * syOff));
+    const sy = islCy + syOff;
+    return { sx, sy, tx, ty };
+  }
+  const tx = rcx;
+  const cardBelow = rcy >= islCy;
+  const ty = cardBelow ? resY : resY + resH;
+  const sx = islCx + Math.max(-20, Math.min(20, (tx - islCx) * 0.1));
+  const sy = cardBelow ? islCy + islR : islCy - islR;
+  return { sx, sy, tx, ty };
+}
+
+/**
+ * Builds a smooth cubic tether path from an island shore to a shared resource card.
+ * @param {number} sx
+ * @param {number} sy
+ * @param {number} tx
+ * @param {number} ty
+ * @param {"device" | "quota"} kind
+ */
 export function cosmosTetherPath(sx, sy, tx, ty, kind) {
+  if (Math.abs(tx - sx) >= Math.abs(ty - sy)) {
+    const midX = Math.round((sx + tx) / 2 + (kind === "quota" ? 8 : -8));
+    return `M ${sx.toFixed(1)} ${sy.toFixed(1)} C ${midX} ${sy.toFixed(1)} ${midX} ${ty.toFixed(1)} ${tx.toFixed(1)} ${ty.toFixed(1)}`;
+  }
   const midY = Math.round((sy + ty) / 2 + (kind === "quota" ? 12 : -4));
   return `M ${sx.toFixed(1)} ${sy.toFixed(1)} C ${sx.toFixed(1)} ${midY} ${tx.toFixed(1)} ${midY} ${tx.toFixed(1)} ${ty.toFixed(1)}`;
 }
 
 /**
  * Computes bounded soft-body Power-Voronoi pebble placement and shared resource cards for the
- * all-lines overview canvas.
+ * all-lines overview canvas, placing shared devices on the left wing and shared account quotas on
+ * the right wing around the central pebble cluster.
  *
  * @typedef {{ left: number, right: number, top: number, bottom: number }} CosmosBounds
  * @param {{
@@ -3180,46 +3231,52 @@ export function cosmosTetherPath(sx, sy, tx, ty, kind) {
 export function constellationLayout(opts) {
   const showGhost = opts.showAddGhost === true;
   const count = opts.islands.length;
-  const hasResources = opts.devices.length > 0 || opts.quotas.length > 0;
   const resW = 168;
   const resH = 46;
-  const resGap = 10;
-  const wingGap = 28;
+  const resCardGap = 16;
+  const wingClearance = 22;
 
-  const devW =
-    opts.devices.length > 0 ? opts.devices.length * resW + (opts.devices.length - 1) * resGap : 0;
-  const quotaW =
-    opts.quotas.length > 0 ? opts.quotas.length * resW + (opts.quotas.length - 1) * resGap : 0;
-  const totalResW = devW + (devW > 0 && quotaW > 0 ? wingGap : 0) + quotaW;
-  const finalW = Math.max(960, Math.round(opts.width), totalResW + 36);
-
-  // 1. Seat-scaled base radii + viewport bounds with full radius clearance so pebbles never shear flat
+  // 1. Seat-scaled base radii + side wing reserves (devices on the left, account quotas on the right)
   const radii = opts.islands.map((item) => islandPebbleRadius(item));
   const maxR = radii.reduce((acc, r) => Math.max(acc, r), 64);
 
-  // Fill the full viewport height (reserving bottom space for resource spine + floating Cmd+K pill)
+  const rawW = Math.max(960, Math.round(opts.width));
+  const wingPadX = rawW >= 1280 ? 36 : 24;
+  const leftReserve = opts.devices.length > 0 ? wingPadX + resW + wingClearance : 18;
+  const rightReserve = opts.quotas.length > 0 ? wingPadX + resW + wingClearance : 18;
+  const minCenterSpanX = Math.max(460, maxR * 3 + 72);
+  const finalW = Math.max(rawW, leftReserve + minCenterSpanX + rightReserve);
+
+  const devStackH =
+    opts.devices.length > 0
+      ? opts.devices.length * resH + (opts.devices.length - 1) * resCardGap
+      : 0;
+  const quotaStackH =
+    opts.quotas.length > 0 ? opts.quotas.length * resH + (opts.quotas.length - 1) * resCardGap : 0;
+  const maxWingBlockH = Math.max(
+    devStackH > 0 ? devStackH + 28 : 0,
+    quotaStackH > 0 ? quotaStackH + 28 : 0,
+  );
+
+  // Fill the full viewport height (reserving bottom space for floating Cmd+K pill)
   const minH = count >= 5 ? 520 : 480;
   const bottomPillReserve = 82;
   const minBoundsSpanY = maxR * 2 + 44;
   const topMargin = 18;
-  const spineGap = 24;
-  const minSpineY = topMargin + minBoundsSpanY + spineGap;
   const rawFinalH = Math.max(minH, Math.round(opts.height ?? minH));
-  const spineY = hasResources
-    ? Math.max(minSpineY, rawFinalH - resH - 28 - bottomPillReserve)
-    : Math.max(minSpineY, rawFinalH - bottomPillReserve);
-  const finalH = hasResources
-    ? Math.max(rawFinalH, spineY + resH + 28 + bottomPillReserve)
-    : Math.max(rawFinalH, spineY + bottomPillReserve);
+  const finalH = Math.max(
+    rawFinalH,
+    topMargin + Math.max(minBoundsSpanY, maxWingBlockH) + bottomPillReserve + 12,
+  );
 
   /** @type {CosmosBounds} */
   const bounds = {
-    left: 18,
-    right: finalW - 18,
+    left: leftReserve,
+    right: finalW - rightReserve,
     top: topMargin,
-    bottom: hasResources ? spineY - spineGap : finalH - bottomPillReserve - 12,
+    bottom: finalH - bottomPillReserve - 12,
   };
-  const centerX = Math.round(finalW / 2);
+  const centerX = Math.round((bounds.left + bounds.right) / 2);
   const centerY = Math.round((bounds.top + bounds.bottom) / 2);
   const offsets = opts.offsets ?? new Map();
   const saved = opts.savedPositions ?? new Map();
@@ -3314,12 +3371,13 @@ export function constellationLayout(opts) {
     };
   }
 
-  // 2. Shared Physical Resource Spine along the lower cosmos (each card freely draggable & persisted)
+  // 2. Left Shared Devices Wing & Right Shared Account Quotas Wing (each card freely draggable & persisted)
   const clampResX = (/** @type {number} */ v) =>
     Math.round(Math.max(12, Math.min(finalW - resW - 12, v)));
   const clampResY = (/** @type {number} */ v) =>
     Math.round(Math.max(16, Math.min(finalH - resH - 14, v)));
-  let rx = Math.round((finalW - totalResW) / 2);
+  const devX = wingPadX;
+  let devY = Math.max(topMargin + 12, Math.round(centerY - devStackH / 2));
   /** @type {CosmosResource[]} */
   const devices = [];
   for (const d of opts.devices) {
@@ -3329,8 +3387,8 @@ export function constellationLayout(opts) {
       kind: "device",
       label: d.label,
       sub: d.sub,
-      x: pRes !== undefined ? clampResX(pRes.x) : rx,
-      y: pRes !== undefined ? clampResY(pRes.y) : spineY,
+      x: pRes !== undefined ? clampResX(pRes.x) : devX,
+      y: pRes !== undefined ? clampResY(pRes.y) : clampResY(devY),
       w: resW,
       h: resH,
       level: d.level,
@@ -3338,9 +3396,11 @@ export function constellationLayout(opts) {
       contended: d.contended,
       lines: d.lines,
     });
-    rx += resW + resGap;
+    devY += resH + resCardGap;
   }
-  if (devW > 0 && quotaW > 0) rx += wingGap - resGap;
+
+  const quotaX = finalW - wingPadX - resW;
+  let quotaY = Math.max(topMargin + 12, Math.round(centerY - quotaStackH / 2));
   /** @type {CosmosResource[]} */
   const quotas = [];
   for (const q of opts.quotas) {
@@ -3351,8 +3411,8 @@ export function constellationLayout(opts) {
       label: q.label,
       ...(q.accountPath ? { accountPath: q.accountPath } : {}),
       sub: q.sub,
-      x: pRes !== undefined ? clampResX(pRes.x) : rx,
-      y: pRes !== undefined ? clampResY(pRes.y) : spineY,
+      x: pRes !== undefined ? clampResX(pRes.x) : quotaX,
+      y: pRes !== undefined ? clampResY(pRes.y) : clampResY(quotaY),
       w: resW,
       h: resH,
       level: q.level,
@@ -3363,20 +3423,25 @@ export function constellationLayout(opts) {
       contended: q.contended,
       lines: q.lines,
     });
-    rx += resW + resGap;
+    quotaY += resH + resCardGap;
   }
 
   // 3. Smooth Tether Arcs connecting each Line Island to every shared Machine & Quota it uses
   /** @type {CosmosTether[]} */
   const tethers = [];
   for (const res of [...devices, ...quotas]) {
-    const tx = Math.round(res.x + res.w / 2);
-    const ty = res.y;
     for (const ln of res.lines) {
       const isl = islandByName.get(ln.line);
       if (isl === undefined) continue;
-      const sx = Math.round(isl.cx + Math.max(-22, Math.min(22, (tx - isl.cx) * 0.1)));
-      const sy = Math.round(isl.cy + isl.r);
+      const { sx, sy, tx, ty } = resolveCosmosTetherEndpoints(
+        isl.cx,
+        isl.cy,
+        isl.r,
+        res.x,
+        res.y,
+        res.w,
+        res.h,
+      );
       tethers.push({
         id: `${ln.line}->${res.id}`,
         line: ln.line,

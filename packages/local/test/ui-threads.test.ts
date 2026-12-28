@@ -1372,6 +1372,14 @@ describe("batolin ui: 4D territory canvas & Layer-2 task logic", () => {
     });
     assert.equal(cos.islands.length, 2);
     assert.ok(cos.tethers.length >= 4, "emits tethers linking islands to shared machines & quotas");
+    assert.ok(
+      cos.devices.length > 0 && cos.devices.every((d) => d.x + d.w <= cos.bounds.left),
+      "places shared devices in a left vertical wing outside the central pebble bay",
+    );
+    assert.ok(
+      cos.quotas.length > 0 && cos.quotas.every((q) => q.x >= cos.bounds.right),
+      "places shared account quotas in a right vertical wing outside the central pebble bay",
+    );
   });
 });
 

@@ -2173,11 +2173,27 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
           }
         }
 
-        // Verify every resource card's name & subtitle keep >= 6px margin from the right card border
+        // Verify every resource card's name & subtitle keep >= 6px margin from the right card border,
+        // and initial wing placement puts shared devices on the left and shared account quotas on the right.
+        const islandCenterMeanX =
+          Array.from(svg.querySelectorAll("[data-const-line]"))
+            .map((isl) => {
+              const pr = isl.querySelector(".c-pebble-hit")?.getBoundingClientRect();
+              return pr ? pr.left + pr.width / 2 : sr.left + sr.width / 2;
+            })
+            .reduce((a, b) => a + b, 0) /
+          Math.max(1, svg.querySelectorAll("[data-const-line]").length);
         for (const res of svg.querySelectorAll(".c-res")) {
           const box = res.querySelector(".c-res-box")?.getBoundingClientRect();
           if (!box) continue;
           const rid = res.getAttribute("data-cosmos-res") ?? "";
+          const rcx = box.left + box.width / 2;
+          if (rid.startsWith("dev:") && rcx >= islandCenterMeanX) {
+            geometryIssues.push(rid + " expected on left wing, got centerX=" + rcx.toFixed(1));
+          }
+          if (rid.startsWith("quota:") && rcx <= islandCenterMeanX) {
+            geometryIssues.push(rid + " expected on right wing, got centerX=" + rcx.toFixed(1));
+          }
           for (const cls of [".c-res-name", ".c-res-sub"]) {
             const te = res.querySelector(cls);
             if (!te) continue;
