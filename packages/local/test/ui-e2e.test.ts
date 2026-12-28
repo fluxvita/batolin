@@ -6040,6 +6040,8 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         const report = await cdp.eval<{
           drawerWidth: number;
           paneWidth: number;
+          spareRightPx: number;
+          tops: number[];
           labels: string[];
           overflowingButtons: string[];
           outsidePane: string[];
@@ -6047,6 +6049,7 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         }>(`(() => {
           const drawer = document.getElementById("board-threads-drawer").getBoundingClientRect();
           const pane = document.querySelector("#board-threads-drawer .btd-list-pane").getBoundingClientRect();
+          const bar = document.getElementById("tasks-status-pills").getBoundingClientRect();
           const pills = Array.from(document.querySelectorAll("#tasks-status-pills .tasks-st-pill"));
           const items = pills.map((btn) => {
             const br = btn.getBoundingClientRect();
@@ -6093,9 +6096,12 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
               }
             }
           }
+          const maxPillRight = items.reduce((m, it) => Math.max(m, it.br.right), bar.left);
           return {
             drawerWidth: Math.round(drawer.width),
             paneWidth: Math.round(pane.width),
+            spareRightPx: Math.round(bar.right - maxPillRight),
+            tops: items.map((it) => Math.round(it.br.top)),
             labels: items.map((it) => it.text),
             overflowingButtons,
             outsidePane,
@@ -6144,6 +6150,32 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         firstWidthReport.drawerWidth >= 640 && firstWidthReport.drawerWidth <= 660,
         `expected initial 1440px drawer width ~648px, got ${firstWidthReport.drawerWidth}`,
       );
+      assert.equal(
+        new Set(firstWidthReport.tops).size,
+        1,
+        `expected all 4 filter headings on a single row at 1440px initial width: ${JSON.stringify(firstWidthReport)}`,
+      );
+      assert.ok(
+        firstWidthReport.spareRightPx >= 18,
+        `expected >= 18px horizontal headroom at 1440px initial width for wider Linux fonts, got ${firstWidthReport.spareRightPx}px`,
+      );
+      // Verify Linux wide-font resilience (Verdana / DejaVu Sans ~15-18% wider than SF Pro) still fits on 1 row at 1440px
+      await cdp.eval(`(() => {
+        for (const p of document.querySelectorAll("#tasks-status-pills .tasks-st-pill")) {
+          p.style.fontFamily = 'Verdana, "DejaVu Sans", sans-serif';
+        }
+      })()`);
+      const wideFontReport = await auditThreadsFilterHeadings("1440px-wide-font");
+      assert.equal(
+        new Set(wideFontReport.tops).size,
+        1,
+        `expected all 4 filter headings on 1 row under wider Linux-equivalent font at 1440px: ${JSON.stringify(wideFontReport)}`,
+      );
+      await cdp.eval(`(() => {
+        for (const p of document.querySelectorAll("#tasks-status-pills .tasks-st-pill")) {
+          p.style.removeProperty("font-family");
+        }
+      })()`);
       await cdp.screenshot("issue-1119-threads-1440-first-width");
 
       // Drag resizer all the way right to narrowest allowed desktop width (MIN_BOARD_THREADS_WIDTH = 480px)
