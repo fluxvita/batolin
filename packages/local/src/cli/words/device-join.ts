@@ -151,11 +151,16 @@ export const en = {
   pair_expired:
     "this pairing code is no longer valid (it lasts 24 hours, and a newer one replaces it): ask the hub's administrator for a new one",
   pair_refused: "the hub did not take the pairing code ({why})",
-  paired:
-    "This computer is {account}'s. Tell the administrator its check code, {code}, so that they know it is you (batolin device list shows it again).",
+  paired: "This computer is {account}'s.",
   paired_only: "It is the account's only device.",
   paired_others:
     "The account has other devices too: {devices}. One you do not know: tell the administrator at once.",
+  check_code: "This computer has joined. Its check code: {code}",
+  read_to:
+    "Read it to {owner} now, in person or by phone, not by chat. Nothing gets through until they have checked it. batolin device list shows it again.",
+  read_to_admin:
+    "Read it to the hub's administrator now, in person or by phone, not by chat, so that they know it is you. batolin device list shows it again.",
+  back_to_agent: "You can go back to your agent: it goes on from here.",
 } as const;
 
 export const zh: Chinese<typeof en> = {
@@ -366,12 +371,19 @@ export const zh: Chinese<typeof en> = {
     "这个配对码已经失效（它只在 24 小时内有效，有了新的，旧的就作废）。请中枢的管理员给你一个新的",
   ],
   pair_refused: ["d07d1ad6", "中枢没有接受这个配对码（{why}）"],
-  paired: [
-    "cc60ba6f",
-    "这台电脑现在属于 {account}。把它的核对码 {code} 告诉管理员，好确认加入的是你（以后再看：batolin device list）。",
-  ],
+  paired: ["f6e49fa9", "这台电脑现在属于 {account}。"],
   paired_only: ["204c32fc", "这个账号只有这一台电脑。"],
   paired_others: ["5c37da7a", "这个账号还有别的电脑：{devices}。有你不认识的，马上告诉管理员。"],
+  check_code: ["7ebe99d0", "这台电脑加入了。核对码：{code}"],
+  read_to: [
+    "9cfa17ec",
+    "现在当面或打电话念给 {owner}，不要用聊天发。TA 核对完，两边才通。以后再看：batolin device list。",
+  ],
+  read_to_admin: [
+    "f7e71e4a",
+    "现在当面或打电话念给中枢的管理员，不要用聊天发，好确认加入的是你。以后再看：batolin device list。",
+  ],
+  back_to_agent: ["798978e5", "你可以回到 Agent 那里了，它会接着做。"],
 };
 
 export const joinWords = (language: Language) => speaker(en, zh, language);

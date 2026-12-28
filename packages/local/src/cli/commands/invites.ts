@@ -379,6 +379,12 @@ const notAccepted = (i: WaitingInvite, language: Language): Partial<Record<strin
   };
 };
 
+/** Who invited whoever just joined, and whether this computer takes part in a line of theirs now. */
+interface Asked {
+  inviters: string[];
+  joined: boolean;
+}
+
 /**
  * The invitations of whoever has just joined with a pairing code (5.11 "一次做完"): each shown as the
  * hub has it and asked about by itself, none accepted unless they say so; confirmed with the
@@ -389,9 +395,10 @@ export async function askAboutInvites(
   ctx: CommandContext,
   passphrase: string,
   o: { terminal: boolean; language: Language },
-): Promise<void> {
+): Promise<Asked> {
   const { language } = o;
   const say = invitedWords(language);
+  const asked: Asked = { inviters: [], joined: false };
   const broken = await lineBreaks(ctx, "stderr");
   const write = (text: string) => ctx.stderr.write(`${broken(text)}\n`);
   let d: LanDevice;
@@ -401,13 +408,14 @@ export async function askAboutInvites(
     received = (await listed(d, language)).received.filter((i) => isName(i.line));
   } catch {
     write(say("not_read"));
-    return;
+    return asked;
   }
-  if (received.length === 0) return;
+  if (received.length === 0) return asked;
+  asked.inviters = [...new Set(received.map((i) => i.inviter))];
   const of = (i: WaitingInvite) => ({ line: i.line, time: personTime(i.expires / 1000) });
   if (!o.terminal) {
     for (const i of received) write(say("nobody_to_ask", { ...of(i), who: visible(i.inviter) }));
-    return;
+    return asked;
   }
   write(received.length === 1 ? say("one") : say("several", { count: String(received.length) }));
   for (const [n, i] of received.entries()) {
@@ -421,6 +429,7 @@ export async function askAboutInvites(
       const answer = await decideWith(d, id, content, kind, passphrase, language);
       if (!yes) write(say("left", of(i)));
       else if (answer["state"] === "confirmed") {
+        if (joins) asked.joined = true;
         write(joins ? takesPart(i.line, i.prefix, language) : await doesNot(ctx, i, language));
       } else {
         const reason = String(answer["reason"]);
@@ -432,7 +441,7 @@ export async function askAboutInvites(
     } catch (err) {
       if (err instanceof AbortedError || ctx.signal.aborted) {
         for (const rest of received.slice(n)) write(say("interrupted", { line: rest.line }));
-        return;
+        return asked;
       }
       // Accepted already, here or on another computer: it says what there is to do.
       const { reason } = err instanceof RequestError ? err.details : { reason: null };
@@ -443,6 +452,7 @@ export async function askAboutInvites(
       write(`${(err as Error).message}\n${say("again", { line: i.line })}`);
     }
   }
+  return asked;
 }
 
 const takesPart = (line: string, prefix: string, language: Language) => {

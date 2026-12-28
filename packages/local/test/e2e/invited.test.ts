@@ -5,7 +5,16 @@ import { describe, it } from "node:test";
 import { bindable, freePort } from "../hub/ports.ts";
 import { type Device, type Devices, devices, PASS } from "./devices.ts";
 import { NOT_AMONG_FEW } from "./few.ts";
-import { CONFIRMED, connected, hubUp, joined, localsUp, PASSPHRASE, seat } from "./steps.ts";
+import {
+  CONFIRMED,
+  connected,
+  hubUp,
+  joined,
+  localsUp,
+  ownCheckCode,
+  PASSPHRASE,
+  seat,
+} from "./steps.ts";
 
 // Another person invited to a line on a LAN hub (5.11 "邀请", decision 0053), every part a process of
 // its own (devices.ts): box is joseph's, the hub's computer; laptop is alice's.
@@ -361,7 +370,7 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     );
     assert.match(made.stdout, /Then ask them whether that computer is theirs, and confirm it/);
     const joined = await paired(all, laptop, `127.0.0.1:${port}`, code);
-    const check = /its check code, ([0-9A-Z]{5}-[0-9A-Z]{5}),/.exec(joined)?.[1] ?? "none";
+    const check = ownCheckCode(joined);
     await seesIt(all, laptop);
     const accepted = await laptop.ok(["invite", "accept", "team"], { answers: MINE });
     assert.match(accepted.stderr, /not at once: lan:joseph first asks you which computer is yours/);
@@ -574,7 +583,7 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     await hubUp(all, box, port);
     await shared(box);
     const joined = await paired(all, laptop, `127.0.0.1:${port}`, await added(box));
-    const check = /its check code, ([0-9A-Z]{5}-[0-9A-Z]{5}),/.exec(joined)?.[1] ?? "none";
+    const check = ownCheckCode(joined);
     await invited(box);
     await seesIt(all, laptop);
     await laptop.ok(["invite", "accept", "team"], { answers: MINE });
@@ -703,7 +712,7 @@ describe("invited to a line on a LAN hub", { skip: NOT_AMONG_FEW }, () => {
     assert.match(made.stderr, /FIRST, the account:[\s\S]*AND, at the same time, the invitation:/);
     assert.match(
       made.stdout,
-      /They are invited to team, too: once they have joined with this code/,
+      /What to send to alice, by any chat[\s\S]*The invitation lasts until /,
     );
     // Names that are taken: nothing at all is done.
     const taken = await add("bob", "--prefix", "alice-");
