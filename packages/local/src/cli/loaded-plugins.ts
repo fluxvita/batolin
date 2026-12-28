@@ -1,6 +1,7 @@
 // batolin's plugin as an open dsh has it loaded, when that is not this batolin's (4.13 doctor, start;
-// 4.14 local.status `host_plugins`): another plugin, not only one of another version. dsh goes on with the one it has loaded until it is restarted,
-// or loads its plugins anew: which it does by itself only when something in its profile changes.
+// 4.14 local.status `host_plugins`): another plugin, not only one of another version. dsh goes on
+// with the one it has loaded until it is restarted, or loads its plugins anew: which it does by
+// itself only when something in its profile changes.
 
 import { isSamePlugin } from "../adapters/dsh/plugin-files.ts";
 import type { HostPlugin } from "../local/adapters.ts";

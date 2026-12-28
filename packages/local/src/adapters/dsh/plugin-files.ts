@@ -28,6 +28,10 @@ export const PLUGIN_PACKAGE = "batolin-dsh-plugin";
  * version that comes next, when what pluginFiles() gives changes. e2e/dsh-plugin-since.test.ts
  * compares it with the releases'. A plugin tells its version only, so this is what says whether
  * restarting a dsh would load anything new.
+ *
+ * A change that goes out in a patch release first has that release's version, on main too. Until it
+ * is brought back, main takes that release's plugin for its own; the test goes red once the release
+ * is in its list.
  */
 export const PLUGIN_SINCE = "0.4.0";
 
