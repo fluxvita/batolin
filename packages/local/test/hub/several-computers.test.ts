@@ -324,7 +324,7 @@ describe("start's several-computers step", () => {
   });
 
   // Fails if one who gives up at the address, or whose code is refused, is said to have joined, or
-  // is not told how to go on.
+  // is not told how to go on: with the address chosen, but for one that is not the code's hub.
   it("a pairing code: given up, or refused", async (t) => {
     const up = rig(t, [
       [/Several/, "Somebody gave me"],
@@ -346,6 +346,18 @@ describe("start's several-computers step", () => {
     });
     assert.equal(refused.failed, true);
     assert.equal(refused.stopped?.[0], "Stopped here: not the hub it is for");
+    // That address again would be refused again.
+    const goOn = (to: string) =>
+      `Go on: batolin start --several (only this: batolin device join --lan ${to}--pair -)`;
+    assert.equal(refused.stopped?.at(-1), goOn(""));
+    const away = rig(t, [
+      [/Several/, "Somebody gave me"],
+      [/address/, "192.0.2.9"],
+    ]);
+    const off = await away.go(async () => {
+      throw new RequestError({ code: "unavailable", message: "no answer" });
+    });
+    assert.equal(off.stopped?.at(-1), goOn("192.0.2.9 "), "one chosen is kept");
   });
 });
 

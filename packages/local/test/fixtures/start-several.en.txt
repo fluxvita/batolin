@@ -129,7 +129,7 @@ The pairing code tells which hub it is for: another one is refused, before the c
 =
 Stopped here: not joined
 Not done: this computer joined with the pairing code
-Go on: batolin start --several (only this: batolin device join --lan --pair -)
+Go on: batolin start --several (only this: batolin device join --lan 192.0.2.7:7443 --pair -)
 
 # a pairing code: given up at the address
 ?

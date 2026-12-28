@@ -686,14 +686,22 @@ class Step {
    */
   private async asGuest(): Promise<void> {
     this.left = [this.say("to_join_code")];
-    this.single = "batolin device join --lan --pair -";
+    const alone = "batolin device join --lan --pair -";
+    this.single = alone;
     const address = await this.hubAddress(this.say("code_tells"));
+    this.single = `batolin device join --lan ${visible(address)} --pair -`;
     this.doing = {
       what: this.say("joined"),
       done: async () => theRegistration(this.o.home).cloud.kind === "present",
       next: "batolin invite ls",
     };
-    await this.run(deviceJoin, { lan: true, pair: "-" }, [address]);
+    try {
+      await this.run(deviceJoin, { lan: true, pair: "-" }, [address]);
+    } catch (err) {
+      // Not the hub the code is for, it may be: that address again would be refused again.
+      if (err instanceof RequestError && err.code === "bad_credential") this.single = alone;
+      throw err;
+    }
     if ((await this.part()) === null) throw new GaveUp(this.say("not_joined"));
     this.did(this.say("joined"));
     const { lines } = await cloudLines(this.ctx, await this.ctx.connect(), this.o.language);

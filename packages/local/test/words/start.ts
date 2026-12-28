@@ -20,6 +20,6 @@ export const words: Words = {
     // Command lines to type.
     /^batolin account add (?:<directory>$|--host \$\{)/,
     /^batolin device lines add \$\{wanted\./,
-    /^batolin device join --lan --pair -$/,
+    /^batolin device join --lan (?:\$\{visible\(address\)\} )?--pair -$/,
   ],
 };

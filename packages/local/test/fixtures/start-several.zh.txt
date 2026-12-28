@@ -129,7 +129,7 @@ line 是一组互相发消息的会话，比如一个项目一条。
 =
 停在这里：没有加入
 还没有做的：用配对码加入
-接着做：batolin start --several（只做这一步：batolin device join --lan --pair -）
+接着做：batolin start --several（只做这一步：batolin device join --lan 192.0.2.7:7443 --pair -）
 
 # a pairing code: given up at the address
 ?
