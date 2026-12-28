@@ -1,6 +1,6 @@
-// An account removed from a LAN hub (5.11 "删除账号", decision 0053): alice, whom julian, the
+// An account removed from a LAN hub (5.11 "删除账号", decision 0053): alice, whom joseph, the
 // administrator, removes. She owns docs, where maria takes part, and notes, alone; she takes part in
-// julian's team and maria's ops.
+// joseph's team and maria's ops.
 
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
@@ -63,7 +63,7 @@ describe("user.remove (5.11)", () => {
       ],
       takes_part: [
         { line: "ops", owner: "lan:maria" },
-        { line: "team", owner: "lan:julian" },
+        { line: "team", owner: "lan:joseph" },
       ],
       name_kept: true,
     });
@@ -86,7 +86,7 @@ describe("user.remove (5.11)", () => {
     // Who is told, and of what.
     const gone = { event: "user.removed", account: "lan:alice" };
     const without = (n: Record<string, unknown> | undefined) => ({ ...n, at: undefined });
-    assert.deepEqual(h.told("julian", "user.removed").map(without), [
+    assert.deepEqual(h.told("joseph", "user.removed").map(without), [
       { ...gone, lines: null, by: "box", at: undefined },
     ]);
     assert.deepEqual(h.told("maria", "user.removed").map(without), [
@@ -103,10 +103,10 @@ describe("user.remove (5.11)", () => {
       ],
       ["docs", "user_removed", "lan:alice", false, 0],
     );
-    assert.deepEqual(h.told("julian", "line.removed"), []);
+    assert.deepEqual(h.told("joseph", "line.removed"), []);
     // Once: not that she left ops and team too, as when a person is taken off a line alone (#984).
     // Of hers nothing is left to be told (user_notices, above).
-    for (const who of ["julian", "maria"]) {
+    for (const who of ["joseph", "maria"]) {
       for (const event of ["collaborator.left", "collaborator.removed"]) {
         assert.deepEqual(h.told(who, event), [], `${who}: ${event}`);
       }
@@ -186,7 +186,7 @@ describe("user.remove (5.11)", () => {
     const h = await people(t);
     const as = async (by: Side, name: unknown, more = {}) =>
       code(await h.ask(by, "user.remove", { name, ...more }));
-    assert.equal(await as(h.admin, "julian"), "not_allowed", "the administrator");
+    assert.equal(await as(h.admin, "joseph"), "not_allowed", "the administrator");
     assert.equal(await as(h.admin, "nobody"), "not_found");
     assert.equal(await as(h.admin, "A b"), "bad_request");
     assert.equal(await as(h.admin, "alice", { devices: [] }), "bad_request");
@@ -270,16 +270,16 @@ describe("what the hub knew of her computers", () => {
   // no owner any more, and it is nobody's.
   it("whose they are, compared by her and of hers: forgotten", async (t) => {
     const h = await people(t);
-    const julian = h.user("julian");
+    const joseph = h.user("joseph");
     const [mine, theirs] = [h.alice.m.device.id, h.maria.m.device.id];
-    markKnown(h.db, julian, [mine, theirs]);
+    markKnown(h.db, joseph, [mine, theirs]);
     markKnown(h.db, h.user("alice"), [theirs]);
     result(await h.decide(h.admin, await h.remove()));
     const left = h.db
       .prepare("SELECT owner, device FROM lan_known_devices WHERE owner != ''")
       .all()
       .map((r) => [r["owner"], r["device"]]);
-    assert.deepEqual(left, [[julian, theirs]], "what is of others stays");
+    assert.deepEqual(left, [[joseph, theirs]], "what is of others stays");
   });
 
   // Fails if a computer she claimed, not approved yet, waits on until its time is over.

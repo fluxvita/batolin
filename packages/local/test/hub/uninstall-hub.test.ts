@@ -33,7 +33,7 @@ async function hubComputer(t: TestContext) {
     "--listen",
     "127.0.0.1:0",
     "--admin",
-    "julian",
+    "joseph",
     "--passphrase-file",
     box.passFile,
     "--same-user",
@@ -83,7 +83,7 @@ describe("uninstall on a LAN hub's computer (5.11)", () => {
     const sb = new Sandbox(t);
     const listen = { address: null, explicit: true, interface: null, network: null, gateway: null };
     initializeHub(sb.home, {
-      ...{ port: 7443, listen, admin: "julian" },
+      ...{ port: 7443, listen, admin: "joseph" },
       device: { id: "A".repeat(43), name: "box", confirmKey: confirmJwk() },
     });
     const dir = hubDir(sb.home);

@@ -27,11 +27,11 @@ describe("proposal.submit's confirm_by (5.11)", () => {
       return result(await ch.ask("proposal.submit", { proposal }));
     };
     const line = await submit("line.create", { name: "team", rules: '{"version": 1}' });
-    assert.deepEqual(line["confirm_by"], { account: "lan:julian", device_name: null });
+    assert.deepEqual(line["confirm_by"], { account: "lan:joseph", device_name: null });
     assert.equal(line["confirm_url"], null);
     const handover = await submit("hub.handover", { device: r.members.other.device.id });
     // The administrator confirms first: the target device's turn comes with that reply.
-    assert.deepEqual(handover["confirm_by"], { account: "lan:julian", device_name: null });
+    assert.deepEqual(handover["confirm_by"], { account: "lan:joseph", device_name: null });
   });
 });
 
@@ -79,13 +79,13 @@ describe("confirm_by goes by the proposal's confirmer (5.11)", () => {
 
 describe("proposal.confirm's confirm_by while another confirmation is to come (5.11)", () => {
   // Fails if a hub.handover's first confirmation does not name the target's account and the
-  // target device as who confirms next (maria's other; julian's own spare).
+  // target device as who confirms next (maria's other; joseph's own spare).
   it("a hand-over's first confirmation: the target device", async (t) => {
     const r = await rig(t);
     const admin = await r.connect(r.members.admin);
     for (const [target, account] of [
       ["other", "lan:maria"],
-      ["spare", "lan:julian"],
+      ["spare", "lan:joseph"],
     ] as const) {
       const submitted = await r.submit(admin, r.members.admin, "hub.handover", {
         device: r.members[target].device.id,

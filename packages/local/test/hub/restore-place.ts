@@ -46,7 +46,7 @@ export function place(
   initializeHub(box.home, {
     port: 7443,
     listen: LISTEN,
-    admin: "julian",
+    admin: "joseph",
     device: { id: BOX, name: "box", confirmKey: confirmJwk() },
   });
   const here = deviceKey(spare.home).thumbprint;

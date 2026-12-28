@@ -64,7 +64,7 @@ describe("person.me", () => {
     const m = r.w.store.getMessage(id);
     assert.deepEqual([m?.subject, m?.mark], ["person.local", "done"]);
     r.w.store.cloudLines.claim("net-1", "D1");
-    r.w.store.cloudLines.setSelfUser("lan:julian");
+    r.w.store.cloudLines.setSelfUser("lan:joseph");
     const log = r.w.store.queryEvents({ line: "default", limit: 100 });
     assert.ok(log.some(({ event }) => event.message_id === id));
     assert.ok(!JSON.stringify([m, log]).includes("person.me"));

@@ -18,7 +18,7 @@ import { code, NETWORK, result, rig } from "./lan-rig.ts";
 
 const RULES = '{"version": 1}';
 
-/** A LAN hub's store with julian's two devices; Proposals and the control plane over it. */
+/** A LAN hub's store with joseph's two devices; Proposals and the control plane over it. */
 function store(t: TestContext) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "bl-joining-")));
   chmodSync(dir, 0o700);
@@ -30,7 +30,7 @@ function store(t: TestContext) {
   });
   const db = s.control;
   const { user } = initNetwork(db, {
-    admin: "julian",
+    admin: "joseph",
     device: { id: "D".repeat(43), name: "box", confirmKey: confirmJwk() },
   });
   addLanDevice(db, { id: "E".repeat(43), user, name: "spare" });

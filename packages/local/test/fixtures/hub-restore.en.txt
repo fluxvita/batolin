@@ -1,5 +1,5 @@
 # box lost: every question, then given up at the last
-The backup is of network <network>, made at 2026-12-26 10:05 by batolin <version>: administrator julian, 4 devices, 1 line.
+The backup is of network <network>, made at 2026-12-26 10:05 by batolin <version>: administrator joseph, 4 devices, 1 line.
 The network goes back to then. What was changed since is not in it, and is to be done again:
 - a device revoked, a collaborator removed, rules made stricter: as before that change, until it is made again
 - an account removed: valid again, and its devices with it: say so when asked (or with --removed-user), and it is removed again before the hub starts
@@ -38,7 +38,7 @@ The other devices in the backup; those of other accounts say whose:
 batolin: nothing changed
 
 # the old hub said to be gone, and nobody removed since
-The backup is of network <network>, made at 2026-12-26 10:05 by batolin <version>: administrator julian, 4 devices, 1 line.
+The backup is of network <network>, made at 2026-12-26 10:05 by batolin <version>: administrator joseph, 4 devices, 1 line.
 The network goes back to then. What was changed since is not in it, and is to be done again:
 - a device revoked, a collaborator removed, rules made stricter: as before that change, until it is made again
 - an account removed: valid again, and its devices with it: say so when asked (or with --removed-user), and it is removed again before the hub starts
@@ -63,7 +63,7 @@ The other devices in the backup; those of other accounts say whose:
 batolin: nothing changed
 
 # the old hub runs, and is not in other hands
-The backup is of network <network>, made at 2026-12-26 10:05 by batolin <version>: administrator julian, 4 devices, 1 line.
+The backup is of network <network>, made at 2026-12-26 10:05 by batolin <version>: administrator joseph, 4 devices, 1 line.
 The network goes back to then. What was changed since is not in it, and is to be done again:
 - a device revoked, a collaborator removed, rules made stricter: as before that change, until it is made again
 - an account removed: valid again, and its devices with it: say so when asked (or with --removed-user), and it is removed again before the hub starts
@@ -87,7 +87,7 @@ If it is yours, and somebody may have a backup of it: batolin hub rekey, on a de
 If it is in somebody else's hands: --old-hub-taken
 
 # the old hub runs, in other hands
-The backup is of network <network>, made at 2026-12-26 10:05 by batolin <version>: administrator julian, 4 devices, 1 line.
+The backup is of network <network>, made at 2026-12-26 10:05 by batolin <version>: administrator joseph, 4 devices, 1 line.
 The network goes back to then. What was changed since is not in it, and is to be done again:
 - a device revoked, a collaborator removed, rules made stricter: as before that change, until it is made again
 - an account removed: valid again, and its devices with it: say so when asked (or with --removed-user), and it is removed again before the hub starts
@@ -111,7 +111,7 @@ The other accounts in the backup, with their devices:
 batolin: nothing changed
 
 # another made with its key, theirs
-The backup is of network <network>, made at 2026-12-26 10:05 by batolin <version>: administrator julian, 4 devices, 1 line.
+The backup is of network <network>, made at 2026-12-26 10:05 by batolin <version>: administrator joseph, 4 devices, 1 line.
 The network goes back to then. What was changed since is not in it, and is to be done again:
 - a device revoked, a collaborator removed, rules made stricter: as before that change, until it is made again
 - an account removed: valid again, and its devices with it: say so when asked (or with --removed-user), and it is removed again before the hub starts
@@ -131,7 +131,7 @@ batolin: the network has its hub already: nothing changed
 Its devices follow it. To move it here: batolin hub handover <this device>, there
 
 # another made with its key, not theirs
-The backup is of network <network>, made at 2026-12-26 10:05 by batolin <version>: administrator julian, 4 devices, 1 line.
+The backup is of network <network>, made at 2026-12-26 10:05 by batolin <version>: administrator joseph, 4 devices, 1 line.
 The network goes back to then. What was changed since is not in it, and is to be done again:
 - a device revoked, a collaborator removed, rules made stricter: as before that change, until it is made again
 - an account removed: valid again, and its devices with it: say so when asked (or with --removed-user), and it is removed again before the hub starts
@@ -161,7 +161,7 @@ batolin: this device belongs to another hub, at https://192.0.2.7:7443
 Restore on a computer of the backup's network, or on one that is in none
 
 # a clock behind the backup
-The backup is of network <network>, made at 2026-12-26 10:05 by batolin <version>: administrator julian, 4 devices, 1 line.
+The backup is of network <network>, made at 2026-12-26 10:05 by batolin <version>: administrator joseph, 4 devices, 1 line.
 The network goes back to then. What was changed since is not in it, and is to be done again:
 - a device revoked, a collaborator removed, rules made stricter: as before that change, until it is made again
 - an account removed: valid again, and its devices with it: say so when asked (or with --removed-user), and it is removed again before the hub starts
@@ -177,7 +177,7 @@ This computer's clock (2026-12-26 10:05:30) is behind the time the backup was ma
 batolin: nothing changed
 
 # an address this computer has not
-The backup is of network <network>, made at 2026-12-26 10:05 by batolin <version>: administrator julian, 4 devices, 1 line.
+The backup is of network <network>, made at 2026-12-26 10:05 by batolin <version>: administrator joseph, 4 devices, 1 line.
 The network goes back to then. What was changed since is not in it, and is to be done again:
 - a device revoked, a collaborator removed, rules made stricter: as before that change, until it is made again
 - an account removed: valid again, and its devices with it: say so when asked (or with --removed-user), and it is removed again before the hub starts

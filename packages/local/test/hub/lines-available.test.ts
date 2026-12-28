@@ -16,19 +16,19 @@ describe("line.available", () => {
     const db = r.reopen();
     const userOf = (id: string) =>
       (db.prepare("SELECT user FROM devices WHERE id = ?").get(id) as { user: string }).user;
-    const julian = userOf(r.members.admin.device.id);
+    const joseph = userOf(r.members.admin.device.id);
     const maria = userOf(r.members.other.device.id);
     const make = (owner: string, name: string) =>
       r.cloud.controlPlane.createLine(owner, { name, rules: '{"version": 1}' });
-    make(julian, "team");
-    make(julian, "alone");
+    make(joseph, "team");
+    make(joseph, "alone");
     make(maria, "hers");
     const collaborate = (line: string, user: string) =>
       db
         .prepare("INSERT INTO collaborators (line, user_id, prefix, added) VALUES (?, ?, ?, 'now')")
         .run(line, user, `${line}-`);
     collaborate("team", maria);
-    // A third user on maria's line: nothing of it is julian's to see.
+    // A third user on maria's line: nothing of it is joseph's to see.
     collaborate("hers", addLanUser(db, "ana"));
     const spare = await r.connect(r.members.spare);
     const other = await r.connect(r.members.other);
@@ -41,7 +41,7 @@ describe("line.available", () => {
       { line: "team", view: "collaborator", prefix: "team-" },
     ];
     assert.deepEqual(result(await other.ask("line.available")), hers);
-    assert.deepEqual(result(await other.ask("line.available", { user: julian })), hers);
+    assert.deepEqual(result(await other.ask("line.available", { user: joseph })), hers);
     assert.ok(CONTROL_OPS.includes("line.available"));
   });
 
