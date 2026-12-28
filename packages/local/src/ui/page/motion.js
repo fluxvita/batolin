@@ -38,6 +38,8 @@ export function showOverlaySurface(surface, backdrop = null, onDepthSync) {
   }
   cancelElementAnimations(surface);
   cancelElementAnimations(backdrop);
+  surface.classList.remove("is-closing");
+  backdrop?.classList.remove("is-closing");
   const wasHidden = surface.hidden;
   if (backdrop !== null) backdrop.hidden = false;
   surface.hidden = false;
@@ -79,6 +81,8 @@ export function hideOverlaySurface(surface, backdrop = null, opts = {}) {
   cancelElementAnimations(backdrop);
   opts.onDepthSync?.();
   if (surface.hidden) {
+    surface.classList.remove("is-closing");
+    backdrop?.classList.remove("is-closing");
     opts.onHidden?.();
     return;
   }
@@ -88,13 +92,19 @@ export function hideOverlaySurface(surface, backdrop = null, opts = {}) {
   const prevTimer = surfaceHideTimers.get(surface);
   if (prevTimer !== undefined) window.clearTimeout(prevTimer);
   if (delay === 0) {
+    surface.classList.remove("is-closing");
+    backdrop?.classList.remove("is-closing");
     surface.hidden = true;
     if (backdrop !== null) backdrop.hidden = true;
     surfaceHideTimers.delete(surface);
     opts.onHidden?.();
     return;
   }
+  surface.classList.add("is-closing");
+  backdrop?.classList.add("is-closing");
   const tid = window.setTimeout(() => {
+    surface.classList.remove("is-closing");
+    backdrop?.classList.remove("is-closing");
     if (!surface.classList.contains("is-open")) {
       surface.hidden = true;
       if (backdrop !== null) backdrop.hidden = true;

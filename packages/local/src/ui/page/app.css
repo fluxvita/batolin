@@ -7929,6 +7929,12 @@ button.prio-tag:hover {
 .seat-form-backdrop {
   z-index: 82;
 }
+.proposal-sheet.is-closing,
+.link-confirm-sheet.is-closing,
+.seat-form-sheet.is-closing,
+.palette-backdrop.is-closing {
+  pointer-events: none;
+}
 .seat-form-sheet {
   position: fixed;
   top: 50%;

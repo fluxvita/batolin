@@ -931,7 +931,7 @@ export function createSeatFormController(deps) {
   }
 
   async function runAddCheck() {
-    if (busy) return;
+    if (!open || busy || writing) return;
     const mySeq = openSeq;
     const hc = selectedHostChoice();
     const params = buildSeatAddParams(draft, hc);
@@ -1032,19 +1032,23 @@ export function createSeatFormController(deps) {
       renderDeclarationBlock(declaration),
     );
 
+    const renderSeq = openSeq;
     const foot = h("div", "prop-foot");
     const backBtn = document.createElement("button");
     backBtn.type = "button";
     backBtn.className = "btn-subtle sm";
     backBtn.textContent = "Back";
-    backBtn.addEventListener("click", () => renderForm());
+    backBtn.addEventListener("click", () => {
+      if (!open || openSeq !== renderSeq || busy || writing) return;
+      renderForm();
+    });
     const confirmBtn = document.createElement("button");
     confirmBtn.type = "button";
     confirmBtn.id = "sf-confirm-add-btn";
     confirmBtn.className = "btn-gold sm";
     confirmBtn.textContent = "Declare seat";
     confirmBtn.addEventListener("click", async () => {
-      if (busy || writing) return;
+      if (!open || openSeq !== renderSeq || busy || writing) return;
       const mySeq = openSeq;
       busy = true;
       writing = true;
@@ -1214,6 +1218,7 @@ export function createSeatFormController(deps) {
     }
     body.append(list);
 
+    const renderSeq = openSeq;
     const foot = h("div", "prop-foot");
     const cancelBtn = document.createElement("button");
     cancelBtn.type = "button";
@@ -1226,7 +1231,7 @@ export function createSeatFormController(deps) {
     rmBtn.className = "btn-danger sm";
     rmBtn.textContent = "Remove declaration";
     rmBtn.addEventListener("click", async () => {
-      if (busy || writing) return;
+      if (!open || openSeq !== renderSeq || busy || writing) return;
       const mySeq = openSeq;
       busy = true;
       writing = true;
