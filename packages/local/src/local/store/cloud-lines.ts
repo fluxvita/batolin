@@ -4,6 +4,7 @@
 
 import type { DatabaseSync } from "node:sqlite";
 import { canonicalize } from "../../hub/proposals/jcs.ts";
+import { AskedLines } from "./asked-lines.ts";
 import { LINE_NOT_DESCRIBED, type LineDescription, LineDescriptions } from "./line-descriptions.ts";
 
 /** A name in a line (5.10 sync.pull `names`), as checked when pulled. */
@@ -207,9 +208,13 @@ export class CloudLines {
     (messageIds: readonly string[], why: OutboxDropped) => void
   >();
 
+  /** What its person agreed to take part in, on this computer (asked-lines.ts). */
+  readonly asked: AskedLines;
+
   constructor(db: DatabaseSync, now: () => number) {
     this.db = db;
     this.now = now;
+    this.asked = new AskedLines(db, now);
   }
 
   /**
@@ -406,6 +411,43 @@ export class CloudLines {
    */
   beforeLeft: (lines: readonly string[]) => void = () => {};
 
+  /**
+   * Whether a line of this name is here, one of this computer's own (5.0: a seat or a source, a
+   * message that waits, its directory, a seat declared). Set by the local process.
+   */
+  lineHere: (line: string, hub: string) => boolean = () => false;
+
+  /** What the hub this is the cache of is known by (claim); null: never claimed. */
+  link(): string | null {
+    const r = this.db.prepare("SELECT origin FROM cloud_owners WHERE hub = ?").get(this.writes) as
+      | { origin: string }
+      | undefined;
+    return r?.origin ?? null;
+  }
+
+  /**
+   * Of the hub's list, the lines to take part in: those that are already, those whose name is not
+   * here, and of the rest what the person of this computer agreed to. `refused`: the others that
+   * were not on its list before.
+   */
+  ofList(lines: readonly string[]): { taken: string[]; refused: string[] } {
+    const link = this.link();
+    const its = new Set(this.of(this.writes).joined());
+    const not = lines.filter(
+      (l) =>
+        !its.has(l) &&
+        this.lineHere(l, this.writes) &&
+        (link === null || !this.asked.agreed(link, l)),
+    );
+    const refused = link === null ? not : this.asked.refuse(link, not);
+    const taken = lines.filter((l) => !not.includes(l));
+    if (link !== null) {
+      const given = taken.filter((l) => !its.has(l) && !this.asked.agreed(link, l));
+      if (given.length > 0) this.asked.given(link, given);
+    }
+    return { taken, refused };
+  }
+
   /** The device whose cache this is (claim), or null. */
   ownerDevice(): string | null {
     const r = this.db
@@ -476,7 +518,11 @@ export class CloudLines {
    * new ones get an empty row. The outbox's messages of a line no longer taken part in go
    * unsent, their senders told (onOutboxDropped). Returns the lines added and removed.
    */
-  setJoined(lines: readonly string[]): { added: string[]; removed: string[] } {
+  setJoined(
+    lines: readonly string[],
+    /** They are a hello's: what was kept until then goes in the same step (asked-lines.ts). */
+    greeted = false,
+  ): { added: string[]; removed: string[] } {
     const hub = this.writes;
     const before = new Set(this.of(hub).joined());
     // A name another hub has here already: that line stays that hub's (an alias comes with 0043's
@@ -519,6 +565,9 @@ export class CloudLines {
         ins.run(l, hub);
         shared.run(l, hub);
       }
+      const link = this.link();
+      this.asked.settled(link, [...added, ...removed]);
+      if (greeted && link !== null) this.asked.greeted(link);
       this.db.exec("COMMIT");
       this.changed();
       this.tell([...added, ...removed]);
@@ -560,6 +609,7 @@ export class CloudLines {
     const dropped = mine.outbox().map((i) => i.messageId);
     this.db.exec("BEGIN IMMEDIATE");
     try {
+      this.asked.left();
       this.forget(this.writes);
       this.db.prepare("DELETE FROM cloud_owners WHERE hub = ?").run(this.writes);
       this.db.exec("COMMIT");
@@ -605,8 +655,21 @@ export class CloudLines {
     const before = mine.joined();
     if (before.length > 0) this.beforeLeft(before);
     const dropped = mine.outbox().map((i) => i.messageId);
+    // To be cleared here, and its person not having said to keep them (5.0): the hub may have them
+    // back, and which hub it was is forgotten below.
+    const ending = (
+      this.db
+        .prepare(
+          `SELECT line FROM ending_lines AS e WHERE clears_at IS NOT NULL AND ? =
+             (SELECT hub FROM former_lines AS f WHERE f.line = e.line ORDER BY seq DESC LIMIT 1)`,
+        )
+        .all(this.writes) as { line: string }[]
+    ).map((r) => r.line);
     this.db.exec("BEGIN IMMEDIATE");
     try {
+      // Under what the hub is known by now, when it was kept under its address before.
+      const was = owner?.origin === origin ? cloud : (owner?.origin ?? null);
+      this.asked.registered(cloud, was, [...before, ...ending]);
       this.forget(this.writes);
       this.db
         .prepare(

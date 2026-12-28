@@ -298,6 +298,8 @@ cloud.json 或这台电脑的密钥用不了：permission denied
 cloud.json 或这台电脑的密钥用不了：不清楚
 # leaving
 permission denied。修好之前，不会参加 https://192.0.2.7:7443 上新的 line（删掉 leaving.json，等于放弃还没有告诉对方的那几次退出）
+# not_asked
+https://192.0.2.7:7443 给这台电脑列了 line team，而这台电脑上已经有一条自己的 team。没有人在这台电脑上要参加它，所以没有参加，你自己的那条照旧。要参加：batolin device lines add team。不要它：batolin device lines remove team，中枢就不再列它
 # name_not_registered
 line team 上的席位 laptop 没有在 https://192.0.2.7:7443 登记：offline。登记之前收不到那边 Thread 里的消息，下次连上时再试
 line team 上的来源 gh 没有在 https://192.0.2.7:7443 登记：not_allowed。现在什么都发不过去：要先在这条 line 的规则里，把它写进 sources，并在 devices 里绑定到这台电脑（batolin rules push team）

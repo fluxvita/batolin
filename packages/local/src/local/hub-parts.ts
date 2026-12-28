@@ -109,6 +109,11 @@ export function hubParts(o: HubPartsOptions) {
   const leaving = new LeavingLines(dir, log, () => deviceId());
   const sync = new CloudSync({
     lines,
+    notAsked: (line) => {
+      log(`cloud: not taking part in ${line}: a line of this computer's own, not asked for here`);
+      const ts = new Date().toISOString();
+      store.appendEvent({ ts, type: "rejected", line, reason: "not_asked_for" });
+    },
     leaving,
     log,
     // The rules file there, for the draft's base on a line newly taken part in (5.0).
@@ -256,6 +261,19 @@ export function hubParts(o: HubPartsOptions) {
     log,
   });
   sync.onReady(() => lineSender.look());
+  // Lines asked for here whose proposal came to something meanwhile (5.0). Confirmed, the list that
+  // has them may be on its way: they are let go only by a hello after this without them.
+  sync.onReady(async () => {
+    for (const id of store.cloudLines.asked.open(lines.link() ?? "")) {
+      const { state } = await proposalState(
+        home,
+        { request: (op, params) => cloud.request(op, params) },
+        id,
+      );
+      if (state === "confirmed") store.cloudLines.asked.confirmed(id);
+      else if (state !== "pending") store.cloudLines.asked.ended(id);
+    }
+  });
   sync.onReady(() => accountLink.ready());
   // How many proposals wait for this device's confirmation (4.13): asked at each connection
   // and on each proposals.changed (5.11).

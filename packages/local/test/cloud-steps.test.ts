@@ -280,6 +280,8 @@ describe("a line joined while connected", () => {
   it("its declared seats registered before its subscriptions are sent", async (t) => {
     const s = await serve(t, { declared: ["w-1"] });
     s.store.messaging.putSubscription("ops", "w-1", "t.w.>", false);
+    // Its seat is here before the line is: asked for on this computer, as a person does (5.0).
+    s.store.cloudLines.asked.ask(s.store.cloudLines.link() as string, ["ops"]);
     await s.hello([]);
     s.event({ event: "lines.changed", lines: ["ops"] });
     await until(() => s.cloud.ops.includes("sub.add ops t.w.>"), 10_000);
@@ -296,6 +298,8 @@ describe("a declared seat unregistered", () => {
   // sent for a name no longer this device's.
   it("its queued subscription changes go", async (t) => {
     const s = await serve(t, { declared: ["w-1"], keptMs: 1000 });
+    // Its seat is here before the line is: asked for on this computer, as a person does (5.0).
+    s.store.cloudLines.asked.ask(s.store.cloudLines.link() as string, ["ops"]);
     await s.hello(["ops"]);
     await until(() => s.store.cloudLines.declared().length === 1, 10_000);
     s.store.cloudLines.enqueue("ops", {

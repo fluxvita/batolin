@@ -490,6 +490,12 @@ export class Messaging {
     );
   }
 
+  /** Whether a message waits in `line`, for any seat. */
+  waitsIn(line: string): boolean {
+    const sql = "SELECT 1 FROM deliveries WHERE line = ? AND stage = 'queued' LIMIT 1";
+    return this.db.prepare(sql).get(line) !== undefined;
+  }
+
   /** A seat's deliveries in the given stages, oldest message first (queue.list). */
   queueOf(line: string, seat: string, stages: readonly Stage[]): Delivery[] {
     const list = stages.map((s) => `'${s}'`).join(", ");
