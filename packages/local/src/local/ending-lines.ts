@@ -146,7 +146,8 @@ export class EndingLines {
     if (this.o.removals.get(line) !== null || !this.o.exists(line)) return;
     const former = this.o.removals.formerVersion(line, from.hub);
     if (former === null || former > version) return;
-    this.o.removals.left({ line, owner: account, at: n.at }, n.removed.asked_on === device);
+    const quiet = n.removed.asked_on === device;
+    this.o.removals.left({ line, owner: account, at: n.at }, quiet, from.hub);
     this.o.changed();
   }
 

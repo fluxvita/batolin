@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
 import { describe, it, type TestContext } from "node:test";
 import type { LineRemovedNotice, OffLineNotice } from "../src/cloud/notices.ts";
 import {
@@ -21,7 +22,8 @@ const T0 = Date.parse("2026-12-24T12:00:00Z");
 
 function world(t: TestContext) {
   let now = T0;
-  const store = Store.open(new Sandbox(t).paths.store, { fullfsync: false, now: () => now });
+  const path = new Sandbox(t).paths.store;
+  const store = Store.open(path, { fullfsync: false, now: () => now });
   t.after(() => store.close());
   const did: string[] = [];
   const dropped: string[] = [];
@@ -108,6 +110,7 @@ function world(t: TestContext) {
     },
   });
   return {
+    path,
     off,
     store,
     ending,
@@ -466,6 +469,24 @@ describe("another person's line this user is no longer on (5.0, #984)", () => {
     assert.deepEqual([since.did, since.ending.leftLines()], [[], []]);
     since.left(since.off(), "second");
     assert.deepEqual(since.ending.leftLines(), left);
+  });
+
+  // Fails if whose line it was is kept as of another hub than the one whose word it is: an owner is
+  // named by their own hub.
+  it("kept with the hub whose word it is", (t) => {
+    const w = world(t);
+    w.store.cloudLines.of("").claim("lan:net-1", ME);
+    w.store.cloudLines.of("second").claim("lan:net-2", ME);
+    w.join(3, "second");
+    w.left(w.off(), "second");
+    assert.deepEqual(w.ending.leftLines(), left);
+    const db = new DatabaseSync(w.path, { readOnly: true });
+    const kept = db.prepare("SELECT line, cloud FROM left_lines").all();
+    db.close();
+    assert.deepEqual(
+      kept.map((r) => ({ ...r })),
+      [{ line: "team", cloud: "lan:net-2" }],
+    );
   });
 
   // Fails if the computer the person left from says it, or one whose line of that name is another:

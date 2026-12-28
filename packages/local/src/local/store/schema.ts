@@ -908,6 +908,15 @@ const HUB_SETTINGS = `
     WHERE key IN ('cloud_last_connected_at', 'hub_went_back_at', 'hub_follows');
 `;
 
+// Which hub a person named here is of: `lan:ann` of one is not the `lan:ann` of another. It is what
+// the hub is known by (cloud_owners' origin), not its place among the registrations: it outlasts it.
+// messages: '' for a line on no hub as it was kept. NULL, of both: kept by a batolin before this
+// one, which hub is not known, and it is not made up.
+const WHOSE_NAMES = `
+  ALTER TABLE messages ADD COLUMN cloud TEXT;
+  ALTER TABLE left_lines ADD COLUMN cloud TEXT;
+`;
+
 export const MIGRATIONS: readonly string[] = [
   // 1: messages (the 4.6 envelope plus what the local process fills in: line, ts,
   // redelivered), dedup records by dedup_key and by id (4.6; their `ts` is the arrival time),
@@ -1087,6 +1096,7 @@ export const MIGRATIONS: readonly string[] = [
   HUBS,
   NOTICE_IDS,
   HUB_SETTINGS,
+  WHOSE_NAMES,
 ];
 
 /** The index of TURN_STARTED_BACKFILL in MIGRATIONS (tests build the store before it). */
@@ -1129,3 +1139,6 @@ export const INSTANCE_HOLDER_INDEX = MIGRATIONS.indexOf(INSTANCE_HOLDER);
 
 /** The index of CLOUD_LINES_PARTIES in MIGRATIONS (tests build the store before it). */
 export const CLOUD_LINES_PARTIES_INDEX = MIGRATIONS.indexOf(CLOUD_LINES_PARTIES);
+
+/** The index of WHOSE_NAMES in MIGRATIONS (tests build the store before it). */
+export const WHOSE_NAMES_INDEX = MIGRATIONS.indexOf(WHOSE_NAMES);

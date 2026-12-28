@@ -647,7 +647,9 @@ export class CloudLines {
       if (owner.origin === cloud) return false;
       if (owner.origin === origin) {
         this.db.prepare("UPDATE cloud_owners SET origin = ? WHERE hub = ?").run(cloud, this.writes);
-        this.db.prepare("UPDATE for_person SET cloud = ? WHERE cloud = ?").run(cloud, origin);
+        for (const table of ["for_person", "messages", "left_lines"]) {
+          this.db.prepare(`UPDATE ${table} SET cloud = ? WHERE cloud = ?`).run(cloud, origin);
+        }
         return false;
       }
     }

@@ -319,11 +319,17 @@ export class LineRemovals {
     return Number(this.db.prepare("DELETE FROM ending_lines WHERE line = ?").run(line).changes) > 0;
   }
 
-  /** This user is no longer on `l.line`: the last word of it stands. `quiet`: status says nothing. */
-  left(l: LeftLine, quiet: boolean): void {
+  /**
+   * This user is no longer on `l.line`, of the registration `hub`: the last word of it stands.
+   * `quiet`: status says nothing.
+   */
+  left(l: LeftLine, quiet: boolean, hub: string): void {
     this.db
-      .prepare("INSERT OR REPLACE INTO left_lines (line, owner, at, quiet) VALUES (?, ?, ?, ?)")
-      .run(l.line, l.owner, l.at, quiet ? 1 : 0);
+      .prepare(
+        `INSERT OR REPLACE INTO left_lines (line, owner, at, quiet, cloud)
+         VALUES (?, ?, ?, ?, (SELECT origin FROM cloud_owners WHERE hub = ?))`,
+      )
+      .run(l.line, l.owner, l.at, quiet ? 1 : 0, hub);
   }
 
   leftOwner(line: string): string | null {
