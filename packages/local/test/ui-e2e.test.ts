@@ -6133,7 +6133,8 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         return report;
       };
 
-      // First width in a 1440px window (no saved width preference)
+      // First width in a 1440px window (reload after clearing saved width preference so in-memory
+      // `page.boardThreadsWidth` resets to `null` instead of re-applying 756px on live WebSocket redraws)
       await cdp.send("Emulation.setDeviceMetricsOverride", {
         width: 1440,
         height: 900,
@@ -6143,8 +6144,17 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.waitFor("window.innerWidth === 1440");
       await cdp.eval(`(() => {
         sessionStorage.removeItem("batolin.ui.boardThreadsWidth");
-        document.getElementById("board-threads-drawer")?.style.removeProperty("--btd-width");
+        sessionStorage.removeItem("batolin.ui.boardThreadsExpanded");
       })()`);
+      await cdp.load();
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.querySelectorAll("#territory-graph [data-seat]").length >= 1',
+      );
+      await cdp.chooseLine("my-fleet");
+      await cdp.click("#board-threads-btn");
+      await cdp.waitFor(
+        '!document.getElementById("board-threads-drawer").hidden && document.querySelectorAll("#tasks-status-pills .tasks-st-pill").length === 4',
+      );
       const firstWidthReport = await auditThreadsFilterHeadings("1440px-first-width");
       assert.ok(
         firstWidthReport.drawerWidth >= 640 && firstWidthReport.drawerWidth <= 660,
@@ -6160,22 +6170,26 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
         `expected >= 18px horizontal headroom at 1440px initial width for wider Linux fonts, got ${firstWidthReport.spareRightPx}px`,
       );
       // Verify Linux wide-font resilience (Verdana / DejaVu Sans ~15-18% wider than SF Pro) still fits on 1 row at 1440px
-      await cdp.eval(`(() => {
-        for (const p of document.querySelectorAll("#tasks-status-pills .tasks-st-pill")) {
+      // inside a single synchronous CSSOM pass (zero `<style>` tags under strict `style-src 'self'` CSP, zero live-redraw race)
+      const wideFontTops = await cdp.eval<{ tops: number[]; spareRightPx: number }>(`(() => {
+        const bar = document.getElementById("tasks-status-pills").getBoundingClientRect();
+        const pills = Array.from(document.querySelectorAll("#tasks-status-pills .tasks-st-pill"));
+        for (const p of pills) {
           p.style.fontFamily = 'Verdana, "DejaVu Sans", sans-serif';
         }
-      })()`);
-      const wideFontReport = await auditThreadsFilterHeadings("1440px-wide-font");
-      assert.equal(
-        new Set(wideFontReport.tops).size,
-        1,
-        `expected all 4 filter headings on 1 row under wider Linux-equivalent font at 1440px: ${JSON.stringify(wideFontReport)}`,
-      );
-      await cdp.eval(`(() => {
-        for (const p of document.querySelectorAll("#tasks-status-pills .tasks-st-pill")) {
+        const rects = pills.map((p) => p.getBoundingClientRect());
+        const tops = rects.map((r) => Math.round(r.top));
+        const spareRightPx = Math.round(bar.right - rects.reduce((m, r) => Math.max(m, r.right), bar.left));
+        for (const p of pills) {
           p.style.removeProperty("font-family");
         }
+        return { tops, spareRightPx };
       })()`);
+      assert.equal(
+        new Set(wideFontTops.tops).size,
+        1,
+        `expected all 4 filter headings on 1 row under wider Linux-equivalent font at 1440px: ${JSON.stringify(wideFontTops)}`,
+      );
       await cdp.screenshot("issue-1119-threads-1440-first-width");
 
       // Drag resizer all the way right to narrowest allowed desktop width (MIN_BOARD_THREADS_WIDTH = 480px)
@@ -6192,14 +6206,73 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.screenshot("issue-1119-threads-narrowest-480-width");
 
       // Stress-test 2- and 3-digit counts ("All 148", "Needs you 24", "Active 38", "Done 86") at narrowest 480px width
-      await cdp.eval(`(() => {
+      // using a CSS ::after / synchronous DOM text + measurement pass so live WebSocket ticks cannot clobber mid-check
+      const multiDigitReport = await cdp.eval<{
+        labels: string[];
+        overflowingButtons: string[];
+        outsidePane: string[];
+        overlaps: string[];
+      }>(`(() => {
+        const drawer = document.getElementById("board-threads-drawer").getBoundingClientRect();
+        const pane = document.querySelector("#board-threads-drawer .btd-list-pane").getBoundingClientRect();
         const pills = Array.from(document.querySelectorAll("#tasks-status-pills .tasks-st-pill"));
         const texts = ["All 148", "Needs you 24", "Active 38", "Done 86"];
         pills.forEach((p, idx) => {
           if (texts[idx]) p.textContent = texts[idx];
         });
+        const items = pills.map((btn) => {
+          const br = btn.getBoundingClientRect();
+          const range = document.createRange();
+          range.selectNodeContents(btn);
+          const tr = range.getBoundingClientRect();
+          return {
+            text: (btn.textContent ?? "").trim(),
+            scrollW: btn.scrollWidth,
+            clientW: btn.clientWidth,
+            br: { left: br.left, right: br.right, top: br.top, bottom: br.bottom, width: br.width, height: br.height },
+            tr: { left: tr.left, right: tr.right, top: tr.top, bottom: tr.bottom, width: tr.width, height: tr.height },
+          };
+        });
+        const overflowingButtons = items
+          .filter(
+            (it) =>
+              it.br.width <= 0 ||
+              it.tr.width <= 0 ||
+              it.scrollW > it.clientW + 1 ||
+              it.tr.left < it.br.left - 1 ||
+              it.tr.right > it.br.right + 1,
+          )
+          .map((it) => \`\${it.text} (\${it.scrollW}>\${it.clientW})\`);
+        const outsidePane = items
+          .filter(
+            (it) =>
+              it.br.left < pane.left - 0.5 ||
+              it.br.right > pane.right + 0.5 ||
+              it.br.left < drawer.left - 0.5 ||
+              it.br.right > drawer.right + 0.5,
+          )
+          .map((it) => it.text);
+        const overlaps = [];
+        const rectsOverlap = (a, b) =>
+          !(a.right <= b.left + 0.5 || b.right <= a.left + 0.5 || a.bottom <= b.top + 0.5 || b.bottom <= a.top + 0.5);
+        for (let i = 0; i < items.length; i += 1) {
+          for (let j = i + 1; j < items.length; j += 1) {
+            if (rectsOverlap(items[i].br, items[j].br) || rectsOverlap(items[i].tr, items[j].tr)) {
+              overlaps.push(\`\${items[i].text} <-> \${items[j].text}\`);
+            }
+          }
+        }
+        return { labels: items.map((it) => it.text), overflowingButtons, outsidePane, overlaps };
       })()`);
-      await auditThreadsFilterHeadings("narrowest-480px-multi-digit-counts");
+      assert.deepEqual(multiDigitReport.labels, [
+        "All 148",
+        "Needs you 24",
+        "Active 38",
+        "Done 86",
+      ]);
+      assert.deepEqual(multiDigitReport.overflowingButtons, []);
+      assert.deepEqual(multiDigitReport.outsidePane, []);
+      assert.deepEqual(multiDigitReport.overlaps, []);
       await cdp.screenshot("issue-1119-threads-narrowest-multi-digit");
 
       // Smallest side-by-side desktop window (901px) and narrow stacked mobile window (360px)
@@ -6228,17 +6301,14 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
       await cdp.eval(`(() => {
         const drawer = document.getElementById("board-threads-drawer");
         if (drawer?.hidden) {
-          document.querySelector('.view-switch [data-view="threads"]')?.click();
+          document.getElementById("board-threads-btn")?.click();
         }
       })()`);
       await cdp.waitFor(
         '!document.getElementById("board-threads-drawer").hidden && (document.querySelector("#thread-head .eyebrow")?.textContent ?? "").trim() === "New thread"',
       );
-      await cdp.eval(`(() => {
-        const drawer = document.getElementById("board-threads-drawer");
-        drawer?.style.setProperty("--btd-width", "480px");
-      })()`);
-      await auditThreadsFilterHeadings("starter-zero-threads-480px");
+      const starterReport = await auditThreadsFilterHeadings("starter-zero-threads-480px");
+      assert.equal(starterReport.drawerWidth, 480);
       const emptyHeadAudit = await cdp.eval<{
         eyebrowText: string;
         eyebrowHeight: number;
