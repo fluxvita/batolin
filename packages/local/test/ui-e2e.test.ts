@@ -3870,6 +3870,140 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     }
   });
 
+  it("renders full-width #cmd-palette search and aligned rows without stale warning/disabled button, and navigates seats and lines with ArrowDown/Up + Enter", async () => {
+    const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/`);
+    try {
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && document.querySelectorAll("#territory-graph [data-seat]").length >= 1',
+      );
+      await cdp.click("#quick-dispatch-btn");
+      await cdp.waitFor(
+        '!document.getElementById("cmd-palette").hidden && document.querySelectorAll("#pal-results .pal-res-row").length >= 3',
+      );
+
+      const geom = await cdp.eval<{
+        inputWidth: number;
+        paletteWidth: number;
+        hasDisabledSend: boolean;
+        noteHidden: boolean;
+        noteText: string;
+        rowCount: number;
+        minRowWidth: number;
+        enterRightSpread: number;
+        enterLabels: string[];
+        firstActive: boolean;
+      }>(`(() => {
+        const pal = document.getElementById("cmd-palette");
+        const inp = document.getElementById("now-text");
+        const noteRow = document.getElementById("now-note-row");
+        const note = document.getElementById("now-note");
+        const rows = Array.from(document.querySelectorAll("#pal-results .pal-res-row"));
+        const enters = Array.from(document.querySelectorAll("#pal-results .pal-row-enter"));
+        const enterRights = enters.map((b) => Math.round(b.getBoundingClientRect().right));
+        const enterRightSpread =
+          enterRights.length > 1 ? Math.max(...enterRights) - Math.min(...enterRights) : 0;
+        return {
+          inputWidth: Math.round(inp.getBoundingClientRect().width),
+          paletteWidth: Math.round(pal.getBoundingClientRect().width),
+          hasDisabledSend: document.getElementById("now-send") !== null,
+          noteHidden: Boolean(noteRow?.hidden),
+          noteText: (note?.textContent ?? "").trim(),
+          rowCount: rows.length,
+          minRowWidth: Math.min(...rows.map((r) => Math.round(r.getBoundingClientRect().width))),
+          enterRightSpread,
+          enterLabels: enters.map((b) => (b.textContent ?? "").trim()),
+          firstActive: rows[0]?.classList.contains("is-active") === true,
+        };
+      })()`);
+
+      assert.ok(
+        geom.inputWidth >= geom.paletteWidth - 110,
+        `search input must span full palette width (input=${geom.inputWidth}, palette=${geom.paletteWidth})`,
+      );
+      assert.equal(geom.hasDisabledSend, false, "stale disabled #now-send button must be removed");
+      assert.equal(geom.noteHidden, true, "note row stays hidden without permanent warning text");
+      assert.equal(geom.noteText, "");
+      assert.ok(
+        geom.minRowWidth >= geom.paletteWidth - 40,
+        `every result row must span full width (minRow=${geom.minRowWidth}, palette=${geom.paletteWidth})`,
+      );
+      assert.ok(
+        geom.enterRightSpread <= 2,
+        `Enter session buttons must align cleanly along right edge (spread=${geom.enterRightSpread}px)`,
+      );
+      for (const lbl of geom.enterLabels) {
+        assert.equal(lbl, "Enter session");
+      }
+      assert.equal(geom.firstActive, true, "first palette row starts active for keyboard Enter");
+
+      // ArrowDown / ArrowUp moves active selection cleanly
+      await cdp.eval(`(() => {
+        const inp = document.getElementById("now-text");
+        inp.focus();
+        inp.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+      })()`);
+      assert.equal(
+        await cdp.eval<number>(
+          'Number(document.querySelector("#pal-results .pal-res-row.is-active")?.getAttribute("data-pal-idx") ?? -1)',
+        ),
+        1,
+      );
+      await cdp.eval(`(() => {
+        const inp = document.getElementById("now-text");
+        inp.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }));
+      })()`);
+      assert.equal(
+        await cdp.eval<number>(
+          'Number(document.querySelector("#pal-results .pal-res-row.is-active")?.getAttribute("data-pal-idx") ?? -1)',
+        ),
+        0,
+      );
+
+      // Search a line name (`solo-desk`), move to the Lines row, press Enter -> switches line!
+      await cdp.eval(`(() => {
+        const inp = document.getElementById("now-text");
+        inp.value = "solo-desk";
+        inp.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await cdp.waitFor('document.querySelector("#pal-results .pal-res-row.is-line") !== null');
+      await cdp.eval(`(() => {
+        const lineRow = document.querySelector("#pal-results .pal-res-row.is-line");
+        const targetIdx = Number(lineRow.getAttribute("data-pal-idx"));
+        const inp = document.getElementById("now-text");
+        for (let i = 0; i < targetIdx; i += 1) {
+          inp.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+        }
+        document.getElementById("now-composer").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      })()`);
+      await cdp.waitFor(
+        'document.getElementById("cmd-palette").hidden && document.getElementById("line-select").value === "solo-desk"',
+      );
+
+      // Search a seat on another line (`orch`) and submit -> switches line and opens Seat Drawer!
+      await cdp.click("#quick-dispatch-btn");
+      await cdp.waitFor('!document.getElementById("cmd-palette").hidden');
+      await cdp.eval(`(() => {
+        const inp = document.getElementById("now-text");
+        inp.value = "orch";
+        inp.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await cdp.waitFor(
+        '(document.querySelector("#pal-results .pal-res-row.is-active")?.textContent ?? "").includes("@orch")',
+      );
+      await cdp.eval(
+        'document.getElementById("now-composer").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }))',
+      );
+      await cdp.waitFor(
+        'document.getElementById("cmd-palette").hidden && !document.getElementById("seat-drawer").hidden && (document.getElementById("drawer-seat-name")?.textContent ?? "").includes("orch")',
+      );
+
+      assert.deepEqual(cdp.pageErrors, [], `Page errors: ${cdp.pageErrors.join("; ")}`);
+      assert.deepEqual(cdp.consoleErrors, [], `Console errors: ${cdp.consoleErrors.join("; ")}`);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
   it("Signal Bead Lab (/signal-lab): alabaster default, zero borders, zero console errors", async () => {
     const { cdp, targetId } = await openPage(`http://127.0.0.1:${demoPort}/signal-lab`);
     try {

@@ -270,24 +270,23 @@ const SHELL = `<!doctype html>
 <div id="palette-backdrop" class="palette-backdrop" hidden></div>
 <section id="cmd-palette" class="cmd-palette" role="dialog" aria-label="Quick jump to seat or line" hidden>
 <form id="now-composer" class="pal-form">
-<div class="pal-top">
-<div class="pal-top-left">
-<select id="pal-line-select" class="sr-only-sel" tabindex="-1" aria-hidden="true"></select>
-<button type="button" id="pal-line-btn" class="ui-picker-btn is-pal" title="Switch active line" aria-haspopup="listbox" aria-expanded="false"><span id="pal-line-dot" class="ui-picker-dot"></span><span id="pal-line-label">…</span><span class="ui-picker-chev" data-icon="chevron-down"></span></button>
+<div class="pal-search-bar">
+<span class="pal-search-ic" data-icon="search" aria-hidden="true"></span>
+<input id="now-text" type="search" autocomplete="off" class="ov-search-input pal-search-input" placeholder="Jump to @seat or line across all lines…" aria-label="Search seats or lines">
+<button type="button" id="pal-close-btn" class="ic-btn sm" title="Close (Esc)" aria-label="Close"><span class="btn-ic" data-icon="close"></span></button>
 </div>
-<button type="button" id="pal-close-btn" class="ic-btn" title="Close (Esc)"><span class="btn-ic" data-icon="close"></span></button>
-</div>
-<div class="cmd-input-wrap">
-<input id="now-text" type="search" autocomplete="off" class="ov-search-input" placeholder="Search seats or lines (Enter to open)…">
-</div>
-<div id="pal-results" class="pal-results"></div>
-<div id="now-note-row" class="cmd-note-row"><span id="now-note" class="cmd-note"></span></div>
+<div id="pal-results" class="pal-results" role="listbox" aria-label="Matching seats and lines"></div>
+<div id="now-note-row" class="cmd-note-row" hidden><span id="now-note" class="cmd-note"></span></div>
 <div class="pal-foot">
 <div class="pal-tools">
-<button type="button" id="pal-use-line-btn" class="btn-subtle sm" title="Set selected line as the local active line (line.use)">Set active line</button>
+<select id="pal-line-select" class="sr-only-sel" tabindex="-1" aria-hidden="true"></select>
+<button type="button" id="pal-line-btn" class="ui-picker-btn is-pal" title="Switch current board line" aria-haspopup="listbox" aria-expanded="false"><span id="pal-line-dot" class="ui-picker-dot"></span><span id="pal-line-label">…</span><span class="ui-picker-chev" data-icon="chevron-down"></span></button>
+<button type="button" id="pal-use-line-btn" class="btn-subtle sm" title="Set this line as the local default for CLI commands (line.use)">Set default line</button>
 </div>
-<div class="pal-submit-wrap">
-<button type="submit" id="now-send" class="btn-gold" disabled title="Write to a seat from its details."><span class="btn-ic" data-icon="send"></span><span>Open seat</span></button>
+<div class="pal-kbd-hints" aria-hidden="true">
+<span class="pal-hint"><kbd>↑</kbd><kbd>↓</kbd> select</span>
+<span class="pal-hint"><kbd>↵</kbd> open</span>
+<span class="pal-hint"><kbd>Esc</kbd> close</span>
 </div>
 </div>
 </form>
