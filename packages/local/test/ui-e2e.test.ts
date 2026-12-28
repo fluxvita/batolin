@@ -2578,6 +2578,103 @@ describe("batolin ui: opt-in headless Chromium E2E suite", {
     }
   });
 
+  // Fails if local.follow's `left_lines` (#996) is not shown across lines, is mislabeled as removed
+  // by its owner or as a warning, fails to copy keep/remove commands, or stays after being cleared.
+  it("another person's line one is no longer on is said at the top, copies keep/remove commands, and goes away once kept (#996)", async () => {
+    const { cdp, targetId } = await openPage("about:blank");
+    try {
+      await cdp.send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `(() => {
+          const Real = window.WebSocket;
+          window.WebSocket = class extends Real {
+            send(frame) {
+              try {
+                const m = JSON.parse(frame);
+                if (m.follow === "local.follow") window.__local = { ws: this, id: m.id };
+              } catch {}
+              super.send(frame);
+            }
+          };
+          window.__push = (status) => window.__local.ws.dispatchEvent(new MessageEvent("message", {
+            data: JSON.stringify({ type: "event", id: window.__local.id, event: { status } }),
+          }));
+          window.__copied = [];
+          Object.defineProperty(navigator, "clipboard", {
+            configurable: true,
+            value: {
+              writeText: (text) => {
+                window.__copied.push(text);
+                return Promise.resolve();
+              },
+            },
+          });
+        })();`,
+      });
+      await cdp.send("Page.navigate", { url: `http://127.0.0.1:${demoPort}/` });
+      await cdp.waitFor(
+        'document.getElementById("status")?.classList.contains("on") && window.__local !== undefined',
+      );
+      const note = 'document.getElementById("ending-lines")';
+      assert.equal(await cdp.eval<boolean>(`${note}.hidden`), true);
+
+      const leftItem = {
+        line: "ops",
+        owner: "lan:bob",
+        at: Math.floor(Date.now() / 1000) - 1800,
+      };
+      await cdp.eval(`window.__push(${JSON.stringify({ left_lines: [leftItem] })})`);
+      await cdp.waitFor(`!${note}.hidden`);
+
+      const info = await cdp.eval<{
+        text: string;
+        isWarn: boolean;
+        btnCount: number;
+      }>(`(() => {
+        const row = document.querySelector("#ending-lines > .top-note");
+        return {
+          text: document.getElementById("ending-lines").textContent ?? "",
+          isWarn: Boolean(row?.classList.contains("is-warn")),
+          btnCount: document.querySelectorAll("#ending-lines button").length,
+        };
+      })()`);
+      assert.equal(info.isWarn, false, "left_lines note must not render as a time-limit warning");
+      assert.equal(info.btnCount, 2);
+      assert.match(info.text, /You take part in the line "ops" of "lan:bob" no more, since /);
+      assert.match(info.text, /What is on this computer stays, as a line of its own\./);
+      assert.match(info.text, /batolin line keep ops/);
+      assert.match(info.text, /batolin line remove ops/);
+      assert.doesNotMatch(info.text, /removed by its owner/i);
+      assert.doesNotMatch(info.text, /about to be cleared/i);
+
+      await cdp.eval('document.querySelectorAll("#ending-lines button").forEach((b) => b.click())');
+      const copied = await cdp.eval<string[]>("window.__copied");
+      assert.deepEqual(copied, ["batolin line keep ops", "batolin line remove ops"]);
+
+      // Stays visible across line switches
+      await cdp.eval(`(() => {
+        const sel = document.getElementById("line-select");
+        if (sel.options.length > 1) {
+          sel.selectedIndex = (sel.selectedIndex + 1) % sel.options.length;
+          sel.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+      })()`);
+      assert.equal(await cdp.eval<boolean>(`${note}.hidden`), false);
+
+      // Hidden when cloud.state is "revoked" (4.13), and shown again otherwise
+      await cdp.eval('window.__push({ cloud: { state: "revoked" } })');
+      await cdp.waitFor(`${note}.hidden`);
+      await cdp.eval('window.__push({ cloud: { state: "connected" } })');
+      await cdp.waitFor(`!${note}.hidden`);
+
+      await cdp.eval("window.__push({ left_lines: [] })");
+      await cdp.waitFor(`${note}.hidden`);
+      assert.deepEqual(cdp.pageErrors, []);
+      assert.deepEqual(cdp.consoleErrors, []);
+    } finally {
+      await closePage(cdp, targetId);
+    }
+  });
+
   // Fails if app.js does not ask for a line's refused names as it is shown, or for what was not
   // delivered as a seat's details open, or a seat's card does not show its count (#731).
   it("what was not delivered: in the seat's details, on its card, at the top of its line", async () => {

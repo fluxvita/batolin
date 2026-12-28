@@ -1885,9 +1885,11 @@ function startBrowserApp() {
     draw();
   }
 
-  /** The lines this computer is about to clear, at the top of the page. */
+  /** The lines this computer is about to clear or no longer takes part in, at the top of the page. */
   function drawEndingLines() {
     renderEndingLines(el("ending-lines"), page.localRawStatus?.["ending_lines"], {
+      left: page.localRawStatus?.["left_lines"],
+      cloud: page.localRawStatus?.["cloud"],
       now: Date.now(),
       copyText,
     });
