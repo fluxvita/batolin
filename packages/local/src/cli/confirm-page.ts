@@ -24,7 +24,7 @@ import { offLinePage } from "./off-line-page.ts";
 import { personTime } from "./person-time.ts";
 import { visible } from "./picker.ts";
 import { userRemovePage } from "./user-remove-page.ts";
-import { inARow, type Language } from "./words/catalogue.ts";
+import { inARow, type Language, ours } from "./words/catalogue.ts";
 import { type PageWords, pageWords } from "./words/confirm-page.ts";
 
 interface Shown {
@@ -465,8 +465,27 @@ function changeLine(draw: Draw, params: Record<string, unknown>): (c: RulesChang
 }
 
 /**
+ * What a session may do with what it is sent (8.2), once for all the changes that newly let seats of
+ * other people write to the owner's; nothing where none does. Between two collaborators, or from the
+ * owner to one, is not the owner's risk to weigh.
+ */
+function openedNote(
+  draw: Draw,
+  params: Record<string, unknown>,
+  changes: ReturnType<typeof rulesChanges>,
+): string[] {
+  const who = users(draw, params);
+  const writers = changes.raising
+    .filter((c) => c.change === "opening_added" && c.users?.[1] === null)
+    .flatMap((c) => c.users?.[0] ?? []);
+  if (writers.length === 0) return [];
+  return [`  ${draw.say("open_note", { user: draw.row([...new Set(writers)].map(who)) })}`];
+}
+
+/**
  * What changes from the rules text `previous` to `next`, as the page's lines: those that may give
- * more than before (5.10), and the others. Both must be valid rules (4.15).
+ * more than before (5.10), and the others, after what an opening among the first means. Both must be
+ * valid rules (4.15).
  */
 export function rulesChangeLines(
   previous: string,
@@ -474,8 +493,10 @@ export function rulesChangeLines(
   language: Language,
 ): { widens: string[]; lines: string[] } {
   const changes = rulesChanges(previous, next);
-  const show = changeLine(drawIn(language), {});
-  return { widens: changes.raising.map(show), lines: changes.other.map(show) };
+  const draw = drawIn(language);
+  const show = changeLine(draw, {});
+  const note = openedNote(draw, {}, changes);
+  return { widens: changes.raising.map(show), lines: [...note, ...changes.other.map(show)] };
 }
 
 /**
@@ -502,12 +523,15 @@ function rulesLines(draw: Draw, params: Record<string, unknown>): string[] {
   try {
     changes = rulesChanges(String(params["previous"]), String(params["rules"]));
   } catch {
-    return [...lines, `  ${say("not_compared")}`, ...fullTexts(draw, params)];
+    // Whether they open anything cannot be told: said all the same.
+    const note = `  ${say("open_note", { user: ours(say("another_person")) })}`;
+    return [...lines, `  ${say("not_compared")}`, note, ...fullTexts(draw, params)];
   }
   const show = changeLine(draw, params);
   lines.push(
     `  ${say(changes.raising.length === 0 ? "widens_nothing" : "widens")}`,
     ...changes.raising.map(show),
+    ...openedNote(draw, params, changes),
   );
   if (changes.other.length > 0) {
     lines.push(`  ${say("other_changes")}`, ...changes.other.map(show));

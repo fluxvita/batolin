@@ -495,6 +495,7 @@ export async function askedToOpen(
   const term = terminalOf(ctx);
   // A terminal no list can be drawn on: typed.
   if (typeof term.input.setRawMode !== "function") {
+    await note(ctx, say("which_note"));
     const typed = await readLine(
       ctx,
       say("which_typed", { question: ours(title), seats: inARow(mine, language) }),
@@ -508,7 +509,7 @@ export async function askedToOpen(
   }
   const choices = mine.map((label) => ({ label, selected: false }));
   const { ending } = await new Steps(term, ctx.env, language).some(
-    { title, after: [say("open_later")] },
+    { title, before: [say("which_note")], after: [say("open_later")] },
     choices,
     { none: say("open_none") },
   );
@@ -517,8 +518,10 @@ export async function askedToOpen(
   return match.length === 0 ? null : { match, wake: await wakes(ctx, language) };
 }
 
-const wakes = (ctx: CommandContext, language: Language) =>
-  yesNoIn(language)(ctx, personWords(language)("open_wake"));
+const wakes = (ctx: CommandContext, language: Language) => {
+  const say = personWords(language);
+  return yesNoIn(language)(ctx, say("open_wake"), false, [say("wake_note")]);
+};
 
 /** Whether the invitation's page had a computer of theirs on it: else it waits for the owner. */
 const hasDevices = (content: Record<string, unknown>) => {

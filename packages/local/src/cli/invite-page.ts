@@ -60,6 +60,7 @@ export function invitePage(
     const them = user(p["user"]);
     return [
       `  ${say("open", { user: them, line, names: opened(open.match) })}`,
+      `  ${say("open_note", { user: them })}`,
       wakes(open.wake),
       `  ${say("open_ask", { user: them })}`,
       ...computersToAskOf(withCodes(list(p["devices"])), say),
@@ -81,6 +82,7 @@ export function invitePage(
         : [
             `  ${say("invite_then_see")}`,
             `  ${say(none ? "invite_open_later" : "invite_open", { names: opened(open.match) })}`,
+            `  ${say("open_note", { user: them })}`,
             wakes(open.wake),
             `  ${say("invite_seen")}`,
           ]),
@@ -119,6 +121,7 @@ export function invitePage(
           `  ${say(open.wake === true ? "accept_wakes" : "accept_no_wake")}`,
           `  ${say("accept_more", { user: owner })}`,
         ]),
+    `  ${say("accept_note", { user: owner })}`,
     `  ${say("accept_leave", { line: typed })}`,
     joining != null
       ? `  ${say("accept_here", { device: quoted(joining.name), line: typed })}`
