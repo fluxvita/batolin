@@ -134,6 +134,9 @@ export const en = {
 
   pair_alone: "--pair says the account: no --{option}",
   pair_whole: "--pair takes the whole pairing code the administrator gave you",
+  // Before anything is asked: what the person decides on (5.6, 8.2).
+  pair_who_reads:
+    "Whoever runs this hub can read what goes through it: the messages on its lines, the names of your seats and computers, what state your seats are in and what they ask you, and the names and usage of the agent accounts on this computer. If they mean to, they can also change the rules of those lines, and send messages to your sessions on them, which act on them. Join only the hub of somebody you trust. Not to join: Ctrl-C.",
   pair_asked: "The pairing code (what you paste is not shown): ",
   pair_not_hidden:
     "this terminal cannot hide what is typed: put the code in a file, and give that as standard input to --pair - (with --passphrase-file)",
@@ -335,6 +338,10 @@ export const zh: Chinese<typeof en> = {
 
   pair_alone: ["d269f726", "--pair 已经带着账号，不能再写 --{option}"],
   pair_whole: ["8a11954c", "--pair 要写管理员给你的整个配对码"],
+  pair_who_reads: [
+    "d9325c0f",
+    "这个中枢的主人读得到经过它的东西：它的 line 上的消息，你的席位和电脑的名字，席位的状态和它们问你的问题，这台电脑上 Agent 账号的名字和用量。存心的话，还能改这些 line 的规则，往你在上面的会话里送消息，会话会照着做。只加入你信得过的人的中枢。不想加入：按 Ctrl-C。",
+  ],
   pair_asked: ["dffa6133", "配对码（粘贴的内容不会显示）："],
   pair_not_hidden: [
     "4b0dfb99",
