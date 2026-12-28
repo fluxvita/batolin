@@ -309,12 +309,12 @@ describe("the last connection, kept (4.14, 5.11)", () => {
   it("kept in the store, read back by another opening", (t) => {
     const sb = new Sandbox(t);
     const s = Store.open(sb.paths.store, { fullfsync: false });
-    assert.equal(s.lastConnectedAt("lan:A"), null);
-    s.setLastConnectedAt("lan:A", NOW);
+    assert.equal(s.hubSettings("").lastConnectedAt("lan:A"), null);
+    s.hubSettings("").setLastConnectedAt("lan:A", NOW);
     s.close();
     const again = Store.open(sb.paths.store, { fullfsync: false });
     t.after(() => again.close());
-    assert.equal(again.lastConnectedAt("lan:A"), NOW);
+    assert.equal(again.hubSettings("").lastConnectedAt("lan:A"), NOW);
   });
 
   // Fails if, joined to another hub, the time this device last reached the one before is given as
@@ -324,11 +324,11 @@ describe("the last connection, kept (4.14, 5.11)", () => {
     const sb = new Sandbox(t);
     const s = Store.open(sb.paths.store, { fullfsync: false });
     t.after(() => s.close());
-    s.setLastConnectedAt("lan:A", NOW - 9 * DAY);
-    assert.equal(s.lastConnectedAt("lan:B"), null);
-    s.setLastConnectedAt("lan:B", NOW);
-    assert.equal(s.lastConnectedAt("lan:B"), NOW);
-    assert.equal(s.lastConnectedAt("lan:A"), null, "the one before goes");
+    s.hubSettings("").setLastConnectedAt("lan:A", NOW - 9 * DAY);
+    assert.equal(s.hubSettings("").lastConnectedAt("lan:B"), null);
+    s.hubSettings("").setLastConnectedAt("lan:B", NOW);
+    assert.equal(s.hubSettings("").lastConnectedAt("lan:B"), NOW);
+    assert.equal(s.hubSettings("").lastConnectedAt("lan:A"), null, "the one before goes");
   });
 });
 
