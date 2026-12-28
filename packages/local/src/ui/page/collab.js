@@ -12,7 +12,6 @@
 import { createCritterPeekSvg, getSeatAvatar } from "./avatars.js";
 import {
   canShowSeatConversation,
-  describeReplyBlocked,
   formatRejectedReason,
   getTurnEndedForSeat,
   hasArrivedReplyToMessage,
@@ -33,13 +32,11 @@ import {
   formatSeatHeading,
   hostCapabilities,
   isSeat,
-  seatDisplayInfo,
   seatQuestion,
   stateClass,
-  topology,
 } from "./graph.js";
 import { iconEl } from "./icons.js";
-import { quoted, renderPlainText, textElement, visible } from "./text.js";
+import { renderPlainText, textElement, visible } from "./text.js";
 import {
   agoText,
   clock,
@@ -53,7 +50,6 @@ import {
   recipient,
   relations,
   STATUS_TEXT,
-  seatActivity,
   seatAttentionKey,
   senderName,
   threadAlsoTo,
@@ -420,91 +416,6 @@ function fillThreadListItem(li, x, depth, v) {
   } else if (sub !== null) {
     sub.remove();
   }
-}
-
-// --- Hard-state member roster (NO guessed currentWork!) ----------------------------------------
-
-/** @param {HTMLElement} target @param {View} v */
-export function renderRoster(target, v) {
-  const topo = topology(v.states.values(), v.rules, v.localDevice);
-  const nodes = [];
-  /** @param {Record<string, unknown>} o @param {boolean} hub */
-  const member = (o, hub) => {
-    const name = String(o["seat"]);
-    const info = seatDisplayInfo(o, name, v.localDevice);
-    const addrFirst = formatSeatAddressFirst(o, name, v.localDevice);
-    const avatarSeed = info.title ?? info.sessionName ?? name;
-    const st = stateClass(o["state"]);
-    const b = h("button", `member st-${st}${hub ? " hub" : ""}`);
-    b.type = "button";
-    const act = seatActivity(o);
-    const what =
-      o["state"] === "blocked"
-        ? String(o["waiting_for"] ?? "Needs your input")
-        : act !== null
-          ? act
-          : stateWord(o);
-    const text = h("span", "member-text");
-    const primaryLine =
-      info.kind === "title" && info.title !== null ? `@${name} ${quoted(info.title)}` : `@${name}`;
-    const sub =
-      info.kind === "session" && info.sessionName !== null
-        ? `session ${quoted(clip(info.sessionName, 14))} · ${clip(what, 18)}`
-        : clip(what, 32);
-    text.append(t("b", primaryLine), t("small", sub));
-    b.append(
-      avatar(name, kindOf(v, name), avatarSeed, seatAvOpts(v, name, 26, true)),
-      text,
-      h("i", "presence"),
-    );
-    if (hub) b.append(t("span", "Hub", { className: "tag" }));
-    const rb = describeReplyBlocked(o["reply_blocked"]);
-    if (rb !== null) {
-      const rbTag = t("span", rb.badge, { className: "tag is-warn" });
-      rbTag.title = rb.fullText;
-      b.append(rbTag);
-    }
-    // Jump to latest open thread involving this seat, or focus composer to message this seat directly!
-    const latest = [...v.threads.values()]
-      .filter(
-        (th) =>
-          th.status !== "done" && (th.assignees.includes(name) || th.participants.includes(name)),
-      )
-      .sort((a, b2) => (b2.updated < a.updated ? -1 : b2.updated > a.updated ? 1 : 0))[0];
-    const aboutTail = info.about ? ` — ${clip(info.about, 80)}` : "";
-    b.title = visible(
-      latest !== undefined
-        ? `Open latest thread for ${addrFirst}${aboutTail}`
-        : `Send to ${addrFirst}${aboutTail}`,
-    );
-    b.addEventListener("click", () => {
-      if (latest !== undefined) v.onSelect(latest.id);
-      v.onFocusReply(name);
-    });
-    return b;
-  };
-  if (topo.hub?.obj) nodes.push(member(topo.hub.obj, true));
-  for (const p of topo.people) {
-    const group = h("div", "group");
-    if (topo.team) group.append(t("p", p.user ?? "", { className: "group-person" }));
-    for (const d of p.devices) {
-      const dev = h("div", "device");
-      dev.append(t("p", `${d.name}${d.local ? " · local" : ""}`, { className: "group-device" }));
-      for (const o of d.seats) dev.append(member(o, false));
-      if (d.seats.length > 0) group.append(dev);
-    }
-    nodes.push(group);
-  }
-  for (const src of topo.sources) {
-    const row = h("div", "member source");
-    const text = h("span", "member-text");
-    text.append(t("b", String(src["seat"])), t("small", `source · ${String(src["state"])}`));
-    row.append(avatar(String(src["seat"]), "source"), text);
-    nodes.push(row);
-  }
-  target.replaceChildren(
-    ...(nodes.length > 0 ? nodes : [t("p", "No live seats yet.", { className: "empty" })]),
-  );
 }
 
 /** @param {Record<string, unknown>} o */
@@ -1400,7 +1311,15 @@ function causalSplitStrip(root, v) {
 export function renderRelations(target, v) {
   const th = v.selected === null ? undefined : v.threads.get(v.selected);
   const open = [...v.threads.values()].filter((x) => x.status !== "done" && x.id !== v.selected);
+  const refsDetails =
+    typeof document !== "undefined" ? document.getElementById("btd-refs-details") : null;
+  const peopleRow =
+    typeof document !== "undefined" ? document.getElementById("btd-people-row") : null;
+  const ctxStrip =
+    typeof document !== "undefined" ? document.getElementById("btd-context-strip") : null;
   if (th === undefined) {
+    if (refsDetails !== null) refsDetails.hidden = true;
+    if (ctxStrip !== null) ctxStrip.hidden = true;
     target.map.replaceChildren(
       t("p", "Select a thread to view its causal refs and concurrent seat activity.", {
         className: "hint",
@@ -1496,16 +1415,50 @@ export function renderRelations(target, v) {
 
   target.list.replaceChildren(...openList(open, v, th));
 
+  const refsBadge =
+    typeof document !== "undefined" ? document.getElementById("btd-refs-badge") : null;
+  const refCount = (rel.parent !== null ? 1 : 0) + rel.children.length;
+  const hasRefsOrShared = refCount > 0 || rel.shared.length > 0;
+  if (refsBadge !== null) {
+    refsBadge.hidden = refCount === 0;
+    refsBadge.textContent = refCount > 0 ? String(refCount) : "";
+  }
+  if (refsDetails !== null) {
+    refsDetails.hidden = !hasRefsOrShared;
+    if (!hasRefsOrShared && "open" in refsDetails) {
+      /** @type {HTMLDetailsElement} */ (refsDetails).open = false;
+    }
+  }
+  if (peopleRow !== null) {
+    peopleRow.hidden = th.participants.length === 0;
+  }
+  if (ctxStrip !== null) {
+    ctxStrip.hidden = th.participants.length === 0 && !hasRefsOrShared;
+  }
+
   const rows = th.participants.map((p) => {
     const li = h("li", "who");
     const o = v.states.get(p);
     const label = seatLabel(v, p);
+    const seatParticipant = o !== undefined && isSeat(o);
     const text = h("span", "member-text");
     text.append(
       t("b", p === v.me ? `${label} (you)` : label),
       t("small", o === undefined ? "person / external" : stateWord(o)),
     );
-    li.append(avatar(p, kindOf(v, p), label, seatAvOpts(v, p, 26, true)), text);
+    if (seatParticipant) {
+      const pill = h("button", "who-pill is-seat");
+      pill.type = "button";
+      pill.setAttribute("data-participant-seat", p);
+      pill.title = visible(`Open ${formatSeatAddressFirst(o, p, v.localDevice)} details`);
+      pill.append(avatar(p, kindOf(v, p), label, seatAvOpts(v, p, 20, false)), text);
+      pill.addEventListener("click", () => v.onFocusReply(p));
+      li.append(pill);
+    } else {
+      const pill = h("span", "who-pill");
+      pill.append(avatar(p, kindOf(v, p), label, seatAvOpts(v, p, 20, false)), text);
+      li.append(pill);
+    }
     return li;
   });
   target.people.replaceChildren(...rows);

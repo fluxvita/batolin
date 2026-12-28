@@ -1,19 +1,88 @@
-// Secondary view: Threads (`#view-collab`).
-// Renders thread list, message timeline, causal relations (`refs`), and participants.
-// Sending happens from the seat detail drawer (decision 0042).
+// Board-docked Threads drawer (`#board-threads-drawer`).
+// Renders thread list, message timeline, causal relations (`refs`), and clickable participant pills
+// alongside the live Board canvas; sending happens from `#seat-drawer` (decision 0042).
 // Pure DOM nodes only; 100% CSP safe.
 
 import { describeReplyBlocked, WRITE_FROM_DETAILS_MESSAGE } from "./capabilities.js";
-import { renderRelations, renderRoster, renderTasks, renderThread } from "./collab.js";
+import { renderRelations, renderTasks, renderThread } from "./collab.js";
 import { formatSeatAddressFirst, isSeat } from "./graph.js";
 import { textElement, visible } from "./text.js";
 import {
   buildThreads,
   filterThreads,
   recipient,
+  rootOf,
   systemSubjectSeat,
   threadOrder,
 } from "./threads.js";
+
+export const BOARD_THREADS_WIDTH_PREF_KEY = "batolin.ui.boardThreadsWidth";
+export const BOARD_THREADS_EXPANDED_PREF_KEY = "batolin.ui.boardThreadsExpanded";
+export const MIN_BOARD_THREADS_WIDTH = 480;
+
+/**
+ * Clamps the docked Board Threads drawer width so both the drawer and the remaining Board stage
+ * stay usable across desktop viewports.
+ * @param {number} rawPx
+ * @param {number} [viewportWidth]
+ * @returns {number}
+ */
+export function clampBoardThreadsWidth(rawPx, viewportWidth = 1440) {
+  const vw = Number.isFinite(viewportWidth) && viewportWidth > 0 ? viewportWidth : 1440;
+  const maxW = vw > 900 ? Math.max(560, Math.min(1280, Math.round(vw - 220))) : 760;
+  return Math.max(MIN_BOARD_THREADS_WIDTH, Math.min(maxW, Math.round(rawPx)));
+}
+
+/**
+ * Parses a session-stored drawer width preference (`sessionStorage`), returning `null` when unset
+ * so the responsive CSS clamp applies by default.
+ * @param {string | null | undefined} raw
+ * @param {number} [viewportWidth]
+ * @returns {number | null}
+ */
+export function parseBoardThreadsWidthPref(raw, viewportWidth = 1440) {
+  if (typeof raw !== "string" || raw.trim() === "") return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return clampBoardThreadsWidth(n, viewportWidth);
+}
+
+/**
+ * Applies custom drawer width (`--btd-width`) and full-board expanded state to `#board-threads-drawer`
+ * and its header `#board-threads-expand` toggle button.
+ * @param {HTMLElement | null} drawerEl
+ * @param {HTMLElement | null} expandBtn
+ * @param {number | null} widthPx
+ * @param {boolean} expanded
+ */
+export function syncBoardThreadsDrawerLayout(drawerEl, expandBtn, widthPx, expanded) {
+  const isExpanded = Boolean(expanded);
+  if (drawerEl !== null) {
+    drawerEl.classList.toggle("is-expanded", isExpanded);
+    if (widthPx !== null && Number.isFinite(widthPx) && widthPx > 0) {
+      const val = `${Math.round(widthPx)}px`;
+      if (typeof drawerEl.style?.setProperty === "function") {
+        drawerEl.style.setProperty("--btd-width", val);
+      } else if (drawerEl.style !== undefined) {
+        /** @type {any} */ (drawerEl.style)["--btd-width"] = val;
+      }
+    } else if (typeof drawerEl.style?.removeProperty === "function") {
+      drawerEl.style.removeProperty("--btd-width");
+    } else if (drawerEl.style !== undefined) {
+      delete (/** @type {any} */ (drawerEl.style)["--btd-width"]);
+    }
+  }
+  if (expandBtn !== null) {
+    expandBtn.classList.toggle("is-on", isExpanded);
+    expandBtn.setAttribute("aria-pressed", String(isExpanded));
+    expandBtn.title = isExpanded ? "Restore docked drawer width" : "Expand threads across board";
+    const span =
+      typeof expandBtn.querySelector === "function" ? expandBtn.querySelector("span") : null;
+    const label = isExpanded ? "Restore" : "Expand";
+    if (span !== null) span.textContent = label;
+    else expandBtn.textContent = label;
+  }
+}
 
 /**
  * Picks the seat on this line that the chosen thread involves so the recipient box
@@ -96,24 +165,39 @@ function t(tag, text, o) {
 export function createCollabViewController(deps) {
   const { page, el } = deps;
 
+  /** @param {string} id @returns {HTMLElement | null} */
+  function optEl(id) {
+    try {
+      return el(id);
+    } catch {
+      return typeof document !== "undefined" ? document.getElementById(id) : null;
+    }
+  }
+
   /** @param {string | null} id @param {boolean} explicit */
   function selectThread(id, explicit) {
     const prev = page.selectedThread;
     page.selectedThread = id;
     page.selectedExplicit = explicit;
+    if (explicit && id !== null) {
+      page.boardThreadsMobilePane = "detail";
+    }
+    if (page.boardThreadsOpen) {
+      page.highlightedThread =
+        id !== null && page.threads instanceof Map && page.threads.has(id)
+          ? rootOf(page.threads, id)
+          : id;
+    }
     deps.draw();
     if (explicit && id !== null) {
-      if (prev !== id) {
-        const bodyEl = document.getElementById("thread-body");
-        if (bodyEl !== null) bodyEl.scrollTop = 0;
+      const bodyEl = optEl("thread-body");
+      if (prev !== id && bodyEl !== null) {
+        bodyEl.scrollTop = 0;
       }
-      const collabEl = document.getElementById("view-collab");
-      const threadSec = /** @type {HTMLElement | null} */ (
-        collabEl?.querySelector?.(":scope > section.thread") ??
-          document.getElementById("thread-head")?.parentElement ??
-          null
-      );
-      revealSelectedThreadOnNarrow(collabEl, threadSec);
+      const drawerEl = optEl("board-threads-drawer");
+      if (drawerEl !== null) {
+        drawerEl.setAttribute("data-mobile-pane", "detail");
+      }
     }
   }
 
@@ -132,6 +216,11 @@ export function createCollabViewController(deps) {
     page.threads = threadsMap;
 
     const allRoots = [...threadsMap.values()].filter((th) => th.parent === null).sort(threadOrder);
+
+    const countEl = optEl("board-threads-count");
+    if (countEl !== null) {
+      countEl.textContent = String(allRoots.length);
+    }
 
     // Status filter pills
     const pillsHost = el("tasks-status-pills");
@@ -211,57 +300,80 @@ export function createCollabViewController(deps) {
       view.selected = page.selectedThread;
     }
 
+    if (page.boardThreadsOpen) {
+      page.highlightedThread =
+        view.selected !== null && threadsMap.has(view.selected)
+          ? rootOf(threadsMap, view.selected)
+          : null;
+    }
+    const drawerEl = optEl("board-threads-drawer");
+    if (drawerEl !== null) {
+      const mobilePane =
+        page.boardThreadsMobilePane === "detail" && view.selected !== null ? "detail" : "list";
+      drawerEl.setAttribute("data-mobile-pane", mobilePane);
+    }
+
     renderTasks(el("tasks"), covBanner, view);
-    renderRoster(el("roster"), view);
     renderThread(
       {
         head: el("thread-head"),
         body: el("thread-body"),
-        rail: document.getElementById("thread-jump-rail"),
+        rail: optEl("thread-jump-rail"),
       },
       view,
     );
     renderRelations({ map: el("rel-map"), list: el("rel-list"), people: el("participants") }, view);
 
-    // Composer is read-only / disabled under the shipped 0034 UI page API.
+    // Sending happens strictly from `#seat-drawer` (decision 0042).
     const selectedThread = view.selected !== null ? (threadsMap.get(view.selected) ?? null) : null;
     const targetSeat = resolveThreadTargetSeat(selectedThread, seatNames);
-    const toSel = /** @type {HTMLSelectElement} */ (el("composer-to"));
-    toSel.replaceChildren(
-      ...seatNames.map((s) => {
-        const opt = document.createElement("option");
-        opt.value = s;
-        opt.textContent = visible(
-          formatSeatAddressFirst(page.status.objects.get(s), s, page.localDevice),
-        );
-        return opt;
-      }),
-    );
-    if (targetSeat !== null) {
-      toSel.value = targetSeat;
+    const toSel = /** @type {HTMLSelectElement | null} */ (optEl("composer-to"));
+    if (toSel !== null) {
+      toSel.replaceChildren(
+        ...seatNames.map((s) => {
+          const opt = document.createElement("option");
+          opt.value = s;
+          opt.textContent = visible(
+            formatSeatAddressFirst(page.status.objects.get(s), s, page.localDevice),
+          );
+          return opt;
+        }),
+      );
+      if (targetSeat !== null) {
+        toSel.value = targetSeat;
+      }
     }
-    const toBtn = /** @type {HTMLButtonElement} */ (el("composer-to-btn"));
-    toBtn.disabled = true;
+    const toBtn = /** @type {HTMLButtonElement | null} */ (optEl("composer-to-btn"));
+    if (toBtn !== null) toBtn.disabled = true;
     const targetLabel =
       targetSeat !== null
         ? formatSeatAddressFirst(page.status.objects.get(targetSeat), targetSeat, page.localDevice)
         : null;
-    el("composer-to-label").textContent = targetLabel !== null ? visible(targetLabel) : "—";
-    el("composer-cc-wrap").hidden = true;
-    const nowChk = /** @type {HTMLInputElement} */ (el("composer-now-mode"));
-    nowChk.disabled = true;
-    const ta = /** @type {HTMLTextAreaElement} */ (el("composer-text"));
-    ta.disabled = true;
-    ta.value = "";
-    ta.placeholder = WRITE_FROM_DETAILS_MESSAGE;
-    const sendBtn = /** @type {HTMLButtonElement} */ (el("composer-send"));
-    sendBtn.disabled = true;
-    sendBtn.hidden = true;
+    const toLbl = optEl("composer-to-label");
+    if (toLbl !== null) {
+      toLbl.textContent = targetLabel !== null ? visible(targetLabel) : "—";
+    }
+    const ccWrap = optEl("composer-cc-wrap");
+    if (ccWrap !== null) ccWrap.hidden = true;
+    const nowChk = /** @type {HTMLInputElement | null} */ (optEl("composer-now-mode"));
+    if (nowChk !== null) nowChk.disabled = true;
+    const ta = /** @type {HTMLTextAreaElement | null} */ (optEl("composer-text"));
+    if (ta !== null) {
+      ta.disabled = true;
+      ta.value = "";
+      ta.placeholder = WRITE_FROM_DETAILS_MESSAGE;
+    }
+    const sendBtn = /** @type {HTMLButtonElement | null} */ (optEl("composer-send"));
+    if (sendBtn !== null) {
+      sendBtn.disabled = true;
+      sendBtn.hidden = true;
+    }
     const note = el("composer-note");
     if (targetSeat !== null && targetLabel !== null) {
       const openBtn = document.createElement("button");
       openBtn.type = "button";
-      openBtn.className = "btn-subtle sm";
+      openBtn.className = "btn-gold sm btd-open-seat-btn";
+      openBtn.setAttribute("data-open-seat-details", targetSeat);
       openBtn.textContent = visible(`Open ${targetLabel} details`);
       openBtn.addEventListener("click", () => deps.openSeatDrawer(targetSeat));
       note.replaceChildren(
@@ -285,7 +397,8 @@ export function createCollabViewController(deps) {
       guardEl.hidden = true;
       guardEl.textContent = "";
     }
-    el("composer-risks").hidden = true;
+    const risksEl = optEl("composer-risks");
+    if (risksEl !== null) risksEl.hidden = true;
   }
 
   return { selectThread, renderCollabView };
